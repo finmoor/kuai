@@ -26,6 +26,7 @@ pub mod open_dir;
 pub mod open_with;
 pub mod packaging;
 pub mod palette;
+pub mod plugin_form;
 pub mod port_forward;
 mod preset_form;
 pub mod presets;

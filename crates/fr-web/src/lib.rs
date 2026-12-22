@@ -152,6 +152,80 @@ pub fn plugins_view(list: &str) -> Result<String, JsError> {
     Ok(json(&list.view()))
 }
 
+/// 插件要人填的几样（[`fr_core::form`]）列成表单的各格：`fields` 是清单里的字段，`values`、`set` 是存着的值和
+/// 已经填了的密码类。
+#[wasm_bindgen]
+pub fn form_cells(fields: &str, values: &str, set: &str) -> Result<String, JsError> {
+    let fields: Vec<fr_core::form::Field> = serde_json::from_str(fields).map_err(bad)?;
+    let values: fr_core::form::Values = serde_json::from_str(values).map_err(bad)?;
+    let set: Vec<String> = serde_json::from_str(set).map_err(bad)?;
+    Ok(json(&fr_core::form::cells(&fields, &values, &set)))
+}
+
+/// 各格里写着的（编号 → 文字）收成值：`{ok}`，没填对的是 `{error}`。
+#[wasm_bindgen]
+pub fn form_submit(fields: &str, typed: &str, set: &str) -> Result<String, JsError> {
+    let fields: Vec<fr_core::form::Field> = serde_json::from_str(fields).map_err(bad)?;
+    let typed = serde_json::from_str(typed).map_err(bad)?;
+    let set: Vec<String> = serde_json::from_str(set).map_err(bad)?;
+    Ok(answer(fr_core::form::submit(&fields, &typed, &set)))
+}
+
+/// 「通知」页的各行（[`fr_core::notice::Row`]）：`board` 是 `notify.list` 回的，下面几个也是。
+#[wasm_bindgen]
+pub fn notify_view(board: &str) -> Result<String, JsError> {
+    let board: fr_core::notice::Board = serde_json::from_str(board).map_err(bad)?;
+    Ok(json(&board.view()))
+}
+
+/// 添加（`id` 空着）、编辑通知渠道的对话框（[`fr_core::notice::Draft`]）。
+#[wasm_bindgen]
+pub fn notify_draft(board: &str, id: &str) -> Result<String, JsError> {
+    let board: fr_core::notice::Board = serde_json::from_str(board).map_err(bad)?;
+    Ok(json(&board.draft(id)))
+}
+
+/// 对话框里填好的（[`fr_core::notice::Filled`]）收成 `notify.set` 的参数：`{ok}`，没填对的是 `{error}`。
+#[wasm_bindgen]
+pub fn notify_build(board: &str, filled: &str) -> Result<String, JsError> {
+    let board: fr_core::notice::Board = serde_json::from_str(board).map_err(bad)?;
+    let filled = serde_json::from_str(filled).map_err(bad)?;
+    Ok(answer(board.build(&filled)))
+}
+
+/// 停用、启用一个要交给 `notify.set` 的；没有这个的是 `null`。
+#[wasm_bindgen]
+pub fn notify_toggled(board: &str, id: &str) -> Result<String, JsError> {
+    let board: fr_core::notice::Board = serde_json::from_str(board).map_err(bad)?;
+    Ok(json(&board.toggled(id)))
+}
+
+/// 任务编辑框里的「触发器」一栏（[`fr_core::tasks::TriggerDraft`]）：`triggers` 是 `task.triggers` 回的，
+/// `on` 是任务挂着的（没有是 `null`）。
+#[wasm_bindgen]
+pub fn trigger_draft(triggers: &str, on: &str) -> Result<String, JsError> {
+    let triggers: fr_core::tasks::Triggers = serde_json::from_str(triggers).map_err(bad)?;
+    let on: Option<fr_core::tasks::On> = serde_json::from_str(on).map_err(bad)?;
+    Ok(json(&triggers.draft(on.as_ref())))
+}
+
+/// 选的、填的收成任务挂着的触发器（不使用是 `null`）：`{ok}`，没填对的是 `{error}`。
+#[wasm_bindgen]
+pub fn trigger_build(triggers: &str, key: &str, typed: &str, on: &str) -> Result<String, JsError> {
+    let triggers: fr_core::tasks::Triggers = serde_json::from_str(triggers).map_err(bad)?;
+    let typed = serde_json::from_str(typed).map_err(bad)?;
+    let on: Option<fr_core::tasks::On> = serde_json::from_str(on).map_err(bad)?;
+    Ok(answer(triggers.build(key, &typed, on.as_ref())))
+}
+
+/// 填表的结果：填对了是 `{ok}`，不对是 `{error}`（给人看的一句）。
+fn answer<T: Serialize>(done: Result<T, String>) -> String {
+    json(&match done {
+        Ok(value) => serde_json::json!({ "ok": value }),
+        Err(error) => serde_json::json!({ "error": error }),
+    })
+}
+
 /// 网页访问页：`web.get` 问来的（JSON）算成 [`web_access::WebView`]。`offsets`：各浏览器到期那一刻浏览器
 /// 所在时区比 UTC 快几分钟（JSON `[[到期的 Unix 秒, 分钟], …]`，夏令时前后不同）。
 #[wasm_bindgen]
@@ -1305,6 +1379,15 @@ impl Host {
     /// 新建、编辑定时任务的表单里先填好的（[`task_form::Draft`]）；`id` 空着是新建。
     pub fn task_draft(&self, id: &str) -> Result<String, JsError> {
         (task_form::draft(&self.board, id).map(|draft| json(&draft))).map_err(bad)
+    }
+
+    /// 任务详情里写的触发器（[`fr_core::tasks::TriggerLook`]）：`triggers` 是 `task.triggers` 回的；没挂的是
+    /// `null`。
+    pub fn task_trigger(&self, id: &str, triggers: &str) -> Result<String, JsError> {
+        let triggers: fr_core::tasks::Triggers = serde_json::from_str(triggers).map_err(bad)?;
+        Ok(json(
+            &(self.board.task_def(id)).and_then(|task| triggers.look(task)),
+        ))
     }
 
     /// 任务详情的「尚未信任」提示要问的（[`task_form::TrustLook`]）；不用问的是 `null`。

@@ -474,7 +474,7 @@ private fun SshHostSheet(core: Core, host: String, id: String, onDismiss: () -> 
 
 /** 表单里的一个输入框：上面是名称，下面可以有说明。 */
 @Composable
-private fun FormField(
+internal fun FormField(
     label: String,
     value: String,
     onChange: (String) -> Unit,
@@ -713,7 +713,7 @@ private fun GroupSheet(options: List<GroupOption>, current: String, onDismiss: (
 
 /** 占满一行的主按钮，忙着时转圈。 */
 @Composable
-private fun WideButton(text: String, enabled: Boolean, busy: Boolean, onClick: () -> Unit) {
+internal fun WideButton(text: String, enabled: Boolean, busy: Boolean, onClick: () -> Unit) {
     val p = kuai
     Box(
         Modifier

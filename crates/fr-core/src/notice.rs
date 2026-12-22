@@ -3,10 +3,13 @@
 //!
 //! 发到哪由用户在主机上配（[`Destination`]）：哪个渠道、填的地址和令牌、要哪几类。没人连着时也发。
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
-use crate::form::{Field, Values};
+use crate::form::{self, Cell, Field, Values};
 use crate::i18n::tr;
+use crate::tf;
 
 pub mod method {
     /// 有哪些渠道、配了哪些去处（回 [`super::Board`]）
@@ -15,7 +18,8 @@ pub mod method {
     pub const SET: &str = "notify.set";
     /// 删一个（`id`）。回新的 [`super::Board`]
     pub const REMOVE: &str = "notify.remove";
-    /// 往一个去处发一条测试的（`id`）；发不出去报错
+    /// 往一个去处发一条测试的：存着的给 `id`，还没存的给 `destination`（改着的带 `id`，密码类的空着照存着的）。
+    /// 发不出去报错
     pub const TEST: &str = "notify.test";
 }
 
@@ -143,6 +147,9 @@ pub struct Channel {
     pub plugin: String,
     pub id: String,
     pub name: String,
+    /// 随 Kuai 提供的插件带来的
+    #[serde(default)]
+    pub builtin: bool,
     #[serde(default)]
     pub fields: Vec<Field>,
 }
@@ -222,5 +229,345 @@ impl Board {
                 .map_or(destination.channel.clone(), |channel| channel.name.clone()),
             name => name.to_string(),
         }
+    }
+}
+
+/// 「通知」页的一行（[`Board::view`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Row {
+    pub id: String,
+    pub name: String,
+    /// 哪个渠道：「Webhook · 飞书」，另装的插件带来的后面写插件名
+    pub channel: String,
+    /// 要哪几类（「、」连着）
+    pub kinds: String,
+    pub state: String,
+    /// 状态的颜色：`ok`、`warn`、`bad`；空的不上色
+    pub tone: &'static str,
+    /// 没发出去、不能用的原因
+    pub note: String,
+    pub enabled: bool,
+    /// 提供它的插件在：能测试、编辑、停用。不在的只能删除
+    pub usable: bool,
+}
+
+/// 添加、编辑的对话框（[`Board::draft`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Draft {
+    /// 改的是哪个；新加的是空的
+    pub id: String,
+    pub name: String,
+    /// 选着的那种渠道（[`ChannelDraft::key`]）
+    pub channel: String,
+    pub channels: Vec<ChannelDraft>,
+    pub kinds: Vec<KindDraft>,
+}
+
+/// 能选的一种渠道，和选了它要填的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ChannelDraft {
+    /// `插件名/编号`
+    pub key: String,
+    pub name: String,
+    /// 另装的：哪个插件的
+    pub plugin: String,
+    /// 名称空着时框里的字
+    pub unnamed: String,
+    pub cells: Vec<Cell>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct KindDraft {
+    pub id: String,
+    pub name: String,
+    pub plugin: String,
+    pub on: bool,
+}
+
+/// 对话框里填好的（[`Board::build`] 收）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Filled {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// [`ChannelDraft::key`]
+    pub channel: String,
+    /// 各格的编号 → 写着的
+    #[serde(default)]
+    pub typed: BTreeMap<String, String>,
+    /// 勾着的类型
+    #[serde(default)]
+    pub kinds: Vec<String>,
+}
+
+impl Channel {
+    fn key(&self) -> String {
+        format!("{}/{}", self.plugin, self.id)
+    }
+}
+
+impl Board {
+    fn find(&self, id: &str) -> Option<&Destination> {
+        (self.destinations.iter()).find(|one| !id.is_empty() && one.id == id)
+    }
+
+    /// 哪个渠道的一句：「Webhook · 飞书」。选择类的不是默认值时写出来。
+    fn channel_text(&self, destination: &Destination) -> String {
+        let Some(channel) = self.channel(&destination.plugin, &destination.channel) else {
+            return format!("{} · {}", destination.channel, destination.plugin);
+        };
+        let mut parts = vec![channel.name.clone()];
+        for field in &channel.fields {
+            let value = destination.values.get(&field.id);
+            if field.kind == form::Kind::Choice
+                && value.is_some()
+                && value != field.default.as_ref()
+            {
+                parts.push(form::value_text(field, value));
+            }
+        }
+        if !channel.builtin {
+            parts.push(channel.plugin.clone());
+        }
+        parts.join(" · ")
+    }
+
+    /// 「通知」页的各行。
+    pub fn view(&self) -> Vec<Row> {
+        (self.destinations.iter())
+            .map(|one| {
+                let usable = self.channel(&one.plugin, &one.channel).is_some();
+                let (state, tone) = match (usable, one.enabled, one.error.is_empty()) {
+                    (false, _, _) => (tr("无法使用"), "warn"),
+                    (true, false, _) => (tr("已停用"), ""),
+                    (true, true, false) => (tr("发送失败"), "bad"),
+                    (true, true, true) => (tr("已启用"), "ok"),
+                };
+                let kinds: Vec<&str> = one.kinds.iter().map(|id| self.kind_name(id)).collect();
+                Row {
+                    id: one.id.clone(),
+                    name: self.name_of(one),
+                    channel: self.channel_text(one),
+                    kinds: match kinds.is_empty() {
+                        true => tr("无").to_string(),
+                        false => kinds.join(tr("、")),
+                    },
+                    state: state.to_string(),
+                    tone,
+                    note: match usable && !one.enabled {
+                        true => String::new(),
+                        false => one.error.clone(),
+                    },
+                    enabled: one.enabled,
+                    usable,
+                }
+            })
+            .collect()
+    }
+
+    /// 添加（`id` 空着）、编辑一个的对话框。
+    pub fn draft(&self, id: &str) -> Draft {
+        let old = self.find(id);
+        let channels: Vec<ChannelDraft> = (self.channels.iter())
+            .map(|channel| {
+                let kept =
+                    old.filter(|one| one.plugin == channel.plugin && one.channel == channel.id);
+                let (values, set) = match kept {
+                    Some(one) => (one.values.clone(), one.set.clone()),
+                    None => Default::default(),
+                };
+                ChannelDraft {
+                    key: channel.key(),
+                    name: channel.name.clone(),
+                    plugin: match channel.builtin {
+                        true => String::new(),
+                        false => channel.plugin.clone(),
+                    },
+                    unnamed: tf!("留空使用 {value}", value = channel.name.as_str()),
+                    cells: form::cells(&channel.fields, &values, &set),
+                }
+            })
+            .collect();
+        let channel = match old {
+            Some(one) => format!("{}/{}", one.plugin, one.channel),
+            None => (channels.first()).map_or(String::new(), |one| one.key.clone()),
+        };
+        Draft {
+            id: old.map_or(String::new(), |one| one.id.clone()),
+            name: old.map_or(String::new(), |one| one.name.clone()),
+            channel,
+            channels,
+            kinds: (self.kinds.iter())
+                .map(|kind| KindDraft {
+                    id: kind.id.clone(),
+                    name: kind.name.clone(),
+                    plugin: kind.plugin.clone(),
+                    on: old.map_or(kind.default, |one| one.kinds.contains(&kind.id)),
+                })
+                .collect(),
+        }
+    }
+
+    /// 对话框里填好的收成一个去处，交给 `notify.set`、`notify.test`。原来勾着、插件停用后没列出来的
+    /// 类型留着。
+    pub fn build(&self, filled: &Filled) -> Result<Destination, String> {
+        let channel = (self.channels.iter())
+            .find(|one| one.key() == filled.channel)
+            .ok_or_else(|| tr("请选择种类").to_string())?;
+        let old = self.find(&filled.id);
+        let same = old.filter(|one| one.plugin == channel.plugin && one.channel == channel.id);
+        let set = same.map_or(&[][..], |one| one.set.as_slice());
+        let values = form::submit(&channel.fields, &filled.typed, set)?;
+        let hidden = (old.iter().flat_map(|one| &one.kinds))
+            .filter(|id| !self.kinds.iter().any(|kind| kind.id == **id));
+        let kinds: Vec<String> = filled.kinds.iter().chain(hidden).cloned().collect();
+        if kinds.is_empty() {
+            return Err(tr("请至少选择一种通知类型").to_string());
+        }
+        Ok(Destination {
+            id: filled.id.clone(),
+            plugin: channel.plugin.clone(),
+            channel: channel.id.clone(),
+            name: filled.name.trim().to_string(),
+            kinds,
+            enabled: old.is_none_or(|one| one.enabled),
+            lang: old.map_or(String::new(), |one| one.lang.clone()),
+            values,
+            ..Destination::default()
+        })
+    }
+
+    /// 停用、启用一个：别的照旧（密码类的空着交，kuaid 照存着的）。
+    pub fn toggled(&self, id: &str) -> Option<Destination> {
+        let one = self.find(id)?;
+        Some(Destination {
+            enabled: !one.enabled,
+            ..one.clone()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn board() -> Board {
+        let field = |id: &str, kind: form::Kind| Field {
+            id: id.into(),
+            kind,
+            ..Field::default()
+        };
+        let hook = Channel {
+            plugin: "notify-official".into(),
+            id: "webhook".into(),
+            name: "Webhook".into(),
+            builtin: true,
+            fields: vec![
+                Field {
+                    required: true,
+                    ..field("url", form::Kind::Text)
+                },
+                Field {
+                    options: vec!["json".into(), "feishu".into()],
+                    option_names: vec!["JSON".into(), "飞书".into()],
+                    default: Some(json!("json")),
+                    ..field("format", form::Kind::Choice)
+                },
+                Field {
+                    required: true,
+                    ..field("auth", form::Kind::Secret)
+                },
+            ],
+        };
+        let file = Channel {
+            plugin: "example".into(),
+            id: "file".into(),
+            name: "写入文件".into(),
+            builtin: false,
+            fields: Vec::new(),
+        };
+        let kept = Destination {
+            id: "n1".into(),
+            plugin: "notify-official".into(),
+            channel: "webhook".into(),
+            kinds: vec!["ask".into(), "gone/low".into()],
+            enabled: true,
+            lang: "zh".into(),
+            values: [
+                ("url".to_string(), json!("http://a")),
+                ("format".to_string(), json!("feishu")),
+            ]
+            .into(),
+            set: vec!["auth".into()],
+            error: "HTTP 403".into(),
+            ..Destination::default()
+        };
+        let lost = Destination {
+            id: "n2".into(),
+            plugin: "gone".into(),
+            channel: "sms".into(),
+            enabled: true,
+            error: "未安装".into(),
+            ..Destination::default()
+        };
+        Board {
+            channels: vec![hook, file],
+            kinds: builtin_kinds(),
+            destinations: vec![kept, lost],
+        }
+    }
+
+    #[test]
+    fn 列表的各行() {
+        let rows = board().view();
+        assert_eq!(rows[0].name, "Webhook");
+        assert_eq!(rows[0].channel, "Webhook · 飞书");
+        assert_eq!(rows[0].kinds, "等待确认或回答、gone/low");
+        assert_eq!((rows[0].tone, rows[0].note.as_str()), ("bad", "HTTP 403"));
+        assert!(rows[0].usable && !rows[1].usable);
+        assert_eq!((rows[1].tone, rows[1].kinds.as_str()), ("warn", "无"));
+        // 停用的不写上次没发出去的原因
+        let mut board = board();
+        board.destinations[0] = board.toggled("n1").unwrap();
+        assert_eq!(board.view()[0].note, "");
+        assert_eq!(board.view()[0].state, "已停用");
+    }
+
+    #[test]
+    fn 对话框填好的收成去处() {
+        let board = board();
+        // 新加的：默认勾要人处理的两类
+        let new = board.draft("");
+        let on: Vec<&str> = (new.kinds.iter().filter(|one| one.on))
+            .map(|one| one.id.as_str())
+            .collect();
+        assert_eq!(on, ["ask", "task_failed"]);
+        assert_eq!(new.channel, "notify-official/webhook");
+        assert_eq!(new.channels[1].plugin, "example");
+
+        let edit = board.draft("n1");
+        assert_eq!(edit.channels[0].cells[0].text, "http://a");
+        assert_eq!(edit.channels[0].cells[2].placeholder, "已填，留空则不修改");
+        let mut filled = Filled {
+            id: "n1".into(),
+            channel: edit.channel.clone(),
+            typed: [("url".to_string(), "http://b".to_string())].into(),
+            kinds: vec!["done".into()],
+            ..Filled::default()
+        };
+        let built = board.build(&filled).unwrap();
+        // 没列出来的类型留着；密码没改就不带
+        assert_eq!(built.kinds, ["done", "gone/low"]);
+        assert!(!built.values.contains_key("auth"));
+        assert_eq!(built.lang, "zh");
+        // 新加的要填密码、要勾一类
+        filled.id.clear();
+        assert!(board.build(&filled).is_err());
+        filled.typed.insert("auth".into(), "k".into());
+        assert!(board.build(&filled).is_ok());
+        filled.kinds.clear();
+        assert!(board.build(&filled).is_err());
     }
 }

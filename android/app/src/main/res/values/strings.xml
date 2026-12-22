@@ -149,6 +149,7 @@
     <string name="delete_ellipsis">Delete…</string>
     <string name="delete_archive_title">Delete this archive?</string>
     <string name="delete_archive_body">This cannot be undone.</string>
+    <string name="save">Save</string>
     <string name="delete">Delete</string>
     <string name="host_info">Host info</string>
     <string name="connection">Connection</string>
@@ -210,6 +211,8 @@
     <string name="enable_task">Enable task</string>
     <string name="location">Location</string>
     <string name="next_run">Next run</string>
+    <string name="trigger">Trigger</string>
+    <string name="trigger_error">Trigger not active: %1$s</string>
     <string name="run_now">Run now</string>
     <string name="runs">Runs</string>
     <string name="no_runs">No runs yet</string>
@@ -394,6 +397,20 @@
     <string name="ai_programs">AI programs</string>
     <string name="plugins">Plugins</string>
     <string name="plugins_sub">Plugins provide the chat view for AI programs. A plugin you install runs only after you confirm it.</string>
+    <string name="notify">Notifications</string>
+    <string name="notify_sub">This host sends notifications to the channels below, even when Kuai is not open.</string>
+    <string name="notify_none">No notification channels</string>
+    <string name="notify_add">Add channel…</string>
+    <string name="notify_add_title">Add notification channel</string>
+    <string name="notify_edit_title">Edit notification channel</string>
+    <string name="notify_type">Type</string>
+    <string name="notify_kinds">Notification types</string>
+    <string name="notify_test">Test</string>
+    <string name="notify_edit">Edit</string>
+    <string name="notify_send_test">Send test notification</string>
+    <string name="notify_sent">Test notification sent</string>
+    <string name="notify_remove_title">Delete notification channel?</string>
+    <string name="notify_remove_body">“%1$s” and its settings will be deleted. This cannot be undone.</string>
     <string name="provider">Provider</string>
     <string name="provider_of">Provider for %1$s</string>
     <string name="sign_in_state">Sign-in</string>

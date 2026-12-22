@@ -240,8 +240,10 @@ label = "令牌"
 label_en = "Token"    # 可不写
 kind = "secret"       # text（默认）、secret、bool、choice、number
 required = true
-hint = "在后台的「接口」页生成"
-# choice 的另写 options = ["a", "b"]
+hint = "在后台的「接口」页生成"   # 框下面的一句说明；英文的写 hint_en
+# default = "origin"      没填时插件用的值，写在空框里；bool、choice 直接是它（secret 不能写）
+# example = "https://…"   空框里的示例
+# choice 的另写 options = ["a", "b"]，给人看的名字写 option_names = ["甲", "乙"]（英文 option_names_en）
 ```
 
 握手时带在 `initialize` 的 `settings` 里（`{"token": "…"}`）。用户改了设置，kuaid 结束这个进程，下次用到照新的起。

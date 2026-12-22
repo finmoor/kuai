@@ -1020,6 +1020,22 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 通知渠道（`notify.*`，能力 `notify`，见 [`fr_core::notice`]）：都回改完以后的整份。
+    pub fn notify(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> BoxFuture<'static, Result<fr_core::notice::Board>> {
+        let call = self.call(method, params, Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 有哪些触发器、哪些任务的没生效（`task.triggers`，能力 `notify`）。
+    pub fn task_triggers(&self) -> BoxFuture<'static, Result<fr_core::tasks::Triggers>> {
+        let call = self.call(fr_core::tasks::TRIGGERS, json!({}), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     /// 卸载 kuai 技能（`skill.uninstall`）。
     pub fn skill_uninstall(&self, dir: &str) -> BoxFuture<'static, Result<()>> {
         let ask = fr_core::skill::UninstallAsk {

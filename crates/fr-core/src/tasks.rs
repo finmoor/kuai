@@ -110,6 +110,13 @@ pub struct On {
     pub params: crate::form::Values,
 }
 
+impl On {
+    /// 是哪一种：「插件/编号」。
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.plugin, self.trigger)
+    }
+}
+
 /// 一种触发器（插件清单里的 `[[trigger]]`）：`task.triggers` 列出来的。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TriggerKind {
@@ -120,7 +127,146 @@ pub struct TriggerKind {
     pub fields: Vec<crate::form::Field>,
 }
 
-/// 有哪些触发器（回 `{ "triggers": [TriggerKind], "errors": { 任务的编号: 盯不了的原因 } }`）。
+/// `task.triggers` 回的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Triggers {
+    #[serde(default)]
+    pub triggers: Vec<TriggerKind>,
+    /// 挂着的触发器没生效的任务：编号 → 原因
+    #[serde(default)]
+    pub errors: std::collections::BTreeMap<String, String>,
+}
+
+impl Triggers {
+    /// 任务挂着的那一种；提供它的插件不在的是 None。
+    pub fn kind_of(&self, on: &On) -> Option<&TriggerKind> {
+        (self.triggers.iter()).find(|one| one.plugin == on.plugin && one.id == on.trigger)
+    }
+
+    /// 任务详情里写的一句：「文件有改动 · ~/app/src」。读不到是哪一种时写编号。
+    pub fn text(&self, on: &On) -> String {
+        let kind = self.kind_of(on);
+        let name = kind.map_or(on.trigger.clone(), |kind| kind.name.clone());
+        let fields = kind.map_or(&[][..], |kind| kind.fields.as_slice());
+        let params = (fields.iter())
+            .map(|field| crate::form::value_text(field, on.params.get(&field.id)))
+            .filter(|text| !text.is_empty());
+        std::iter::once(name)
+            .chain(params)
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
+/// 任务编辑框里的「触发器」一栏。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct TriggerDraft {
+    /// 选着的哪一种（[`On::key`]）；空的是不使用
+    pub key: String,
+    pub choices: Vec<TriggerChoice>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct TriggerChoice {
+    pub key: String,
+    pub name: String,
+    pub cells: Vec<crate::form::Cell>,
+}
+
+/// 任务详情里写的触发器。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct TriggerLook {
+    /// 「文件有改动 · ~/app/src」
+    pub text: String,
+    /// 没生效的原因；生效着、任务暂停着的是空的
+    pub error: String,
+}
+
+/// 一种要填的几样、存着的值、已经填了的密码类。
+type Filled = (Vec<crate::form::Field>, crate::form::Values, Vec<String>);
+
+impl Triggers {
+    fn kind(&self, key: &str) -> Option<&TriggerKind> {
+        let (plugin, id) = key.split_once('/')?;
+        (self.triggers.iter()).find(|one| one.plugin == plugin && one.id == id)
+    }
+
+    /// `key` 那一种要填的；`old`（任务原来挂着的）是同一种的带上它填着的。
+    pub fn filled(&self, key: &str, old: Option<&On>) -> Option<Filled> {
+        let fields = self.kind(key)?.fields.clone();
+        let (values, set) = old
+            .filter(|on| on.key() == key)
+            .map(|on| crate::form::public(&fields, &on.params))
+            .unwrap_or_default();
+        Some((fields, values, set))
+    }
+
+    /// 编辑框里能选哪些、各要填什么；`on` 是任务原来挂着的。提供它的插件不在的也列着，不选别的就不动它。
+    pub fn draft(&self, on: Option<&On>) -> TriggerDraft {
+        let mut choices: Vec<TriggerChoice> = (self.triggers.iter())
+            .map(|kind| {
+                let key = format!("{}/{}", kind.plugin, kind.id);
+                let (fields, values, set) = self.filled(&key, on).unwrap_or_default();
+                TriggerChoice {
+                    name: kind.name.clone(),
+                    cells: crate::form::cells(&fields, &values, &set),
+                    key,
+                }
+            })
+            .collect();
+        if let Some(on) = on.filter(|on| self.kind_of(on).is_none()) {
+            choices.push(TriggerChoice {
+                key: on.key(),
+                name: tf!("{name}（不可用）", name = on.trigger.as_str()),
+                cells: Vec::new(),
+            });
+        }
+        TriggerDraft {
+            key: on.map(On::key).unwrap_or_default(),
+            choices,
+        }
+    }
+
+    /// 选的、填的收成任务挂着的触发器；没填对的说是哪一项。
+    pub fn build(
+        &self,
+        key: &str,
+        typed: &std::collections::BTreeMap<String, String>,
+        old: Option<&On>,
+    ) -> Result<Option<On>, String> {
+        if key.is_empty() {
+            return Ok(None);
+        }
+        let old = old.filter(|on| on.key() == key);
+        let Some((fields, _, set)) = self.filled(key, old) else {
+            return match old {
+                Some(on) => Ok(Some(on.clone())),
+                None => Err(tr("没有这种触发器").to_string()),
+            };
+        };
+        let mut params = crate::form::submit(&fields, typed, &set)?;
+        if let Some(old) = old {
+            params = crate::form::merge(&fields, &old.params, &params);
+        }
+        let (plugin, trigger) = key.split_once('/').unwrap_or_default();
+        Ok(Some(On {
+            plugin: plugin.to_string(),
+            trigger: trigger.to_string(),
+            params,
+        }))
+    }
+
+    /// 任务详情里写的；没挂触发器的是 None。
+    pub fn look(&self, task: &Task) -> Option<TriggerLook> {
+        let on = task.on.as_ref()?;
+        Some(TriggerLook {
+            text: self.text(on),
+            error: self.errors.get(&task.id).cloned().unwrap_or_default(),
+        })
+    }
+}
+
+/// 有哪些触发器（回 [`Triggers`]）。
 pub const TRIGGERS: &str = "task.triggers";
 
 impl Task {
@@ -1144,6 +1290,56 @@ mod tests {
     use super::*;
     use crate::schedule::Time;
     use crate::task::{PromptVia, compose};
+
+    #[test]
+    fn 触发器一栏_选了填了收成任务挂着的_插件不在的原样留着() {
+        let got: Triggers = serde_json::from_value(serde_json::json!({
+            "triggers": [{
+                "plugin": "triggers-official", "id": "file", "name": "文件有改动",
+                "fields": [{ "id": "path", "label": "文件或目录", "required": true }],
+            }],
+            "errors": { "k1": "目录不存在" },
+        }))
+        .unwrap();
+        let draft = got.draft(None);
+        assert_eq!((draft.key.as_str(), draft.choices.len()), ("", 1));
+        let key = "triggers-official/file";
+        assert_eq!(got.build("", &Default::default(), None), Ok(None));
+        assert_eq!(
+            got.build(key, &Default::default(), None),
+            Err("请填写「文件或目录」".to_string())
+        );
+        let typed = [("path".to_string(), " ~/app ".to_string())].into();
+        let on = got.build(key, &typed, None).unwrap().unwrap();
+        assert_eq!(on.key(), key);
+        assert_eq!(got.draft(Some(&on)).choices[0].cells[0].text, "~/app");
+        let mut one = task("k1");
+        assert_eq!(got.look(&one), None);
+        one.on = Some(on);
+        assert_eq!(
+            got.look(&one),
+            Some(TriggerLook {
+                text: "文件有改动 · ~/app".into(),
+                error: "目录不存在".into(),
+            })
+        );
+        // 提供它的插件不在：列着，不动它就原样留着
+        let gone = On {
+            plugin: "mine".into(),
+            trigger: "mail".into(),
+            params: Default::default(),
+        };
+        let draft = got.draft(Some(&gone));
+        assert_eq!(
+            (draft.key.as_str(), draft.choices[1].name.as_str()),
+            ("mine/mail", "mail（不可用）")
+        );
+        assert_eq!(
+            got.build("mine/mail", &Default::default(), Some(&gone)),
+            Ok(Some(gone.clone()))
+        );
+        assert!(got.build("mine/mail", &Default::default(), None).is_err());
+    }
 
     fn task(id: &str) -> Task {
         Task {

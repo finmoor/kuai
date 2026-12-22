@@ -12,7 +12,7 @@ id = "url"
 label = "地址"
 label_en = "URL"
 required = true
-hint = "https://example.com/hook"
+example = "https://example.com/hook"
 
 [[notify.field]]
 id = "format"
@@ -20,6 +20,9 @@ label = "格式"
 label_en = "Format"
 kind = "choice"
 options = ["json", "slack", "feishu", "wecom", "dingtalk"]
+option_names = ["JSON", "Slack", "飞书", "企业微信", "钉钉"]
+option_names_en = ["JSON", "Slack", "Feishu", "WeCom", "DingTalk"]
+default = "json"
 
 [[notify.field]]
 id = "auth"
@@ -48,4 +51,4 @@ required = true
 id = "api"
 label = "API 地址"
 label_en = "API base URL"
-hint = "https://api.telegram.org"
+default = "https://api.telegram.org"

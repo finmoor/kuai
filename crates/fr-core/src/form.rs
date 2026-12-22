@@ -38,11 +38,24 @@ pub struct Field {
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    /// 各选项给人看的名字，和 `options` 一一对应；没写就写选项本身
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub option_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub option_names_en: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub required: bool,
-    /// 框里的示例、下面的一句说明
+    /// 没填时插件用的值：文字、数字写在空框里，开关、选项直接是它
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Value>,
+    /// 空框里的示例
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub example: String,
+    /// 框下面的一句说明；`hint_en` 是英文的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hint: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hint_en: String,
 }
 
 impl Field {
@@ -58,6 +71,147 @@ impl Field {
             _ => &self.id,
         }
     }
+
+    /// 照现在的语言写的说明。
+    fn shown_hint(&self) -> &str {
+        match (crate::i18n::lang(), self.hint_en.is_empty()) {
+            (Lang::En, false) => &self.hint_en,
+            _ => &self.hint,
+        }
+    }
+
+    /// 选项 `value` 给人看的名字。
+    pub fn option_name<'a>(&'a self, value: &'a str) -> &'a str {
+        let names = match (crate::i18n::lang(), self.option_names_en.is_empty()) {
+            (Lang::En, false) => &self.option_names_en,
+            _ => &self.option_names,
+        };
+        (self.options.iter().position(|one| one == value))
+            .and_then(|at| names.get(at))
+            .map_or(value, String::as_str)
+    }
+
+    /// 这个值的类型对得上：选择类的在选项里。
+    fn fits(&self, value: &Value) -> bool {
+        match (self.kind, value) {
+            (Kind::Text | Kind::Secret, Value::String(_)) => true,
+            (Kind::Bool, Value::Bool(_)) => true,
+            (Kind::Number, Value::Number(_)) => true,
+            (Kind::Choice, Value::String(picked)) => self.options.contains(picked),
+            _ => false,
+        }
+    }
+}
+
+/// 表单上的一格：各端照着画。写着的、选着的都用文字（开关是 `true`、`false`），交回来时由 [`submit`] 收。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Cell {
+    pub id: String,
+    pub label: String,
+    pub kind: Kind,
+    pub required: bool,
+    /// 选择类的
+    pub options: Vec<Opt>,
+    /// 现在的值；密码类的一律空着
+    pub text: String,
+    /// 空框里的字
+    pub placeholder: String,
+    /// 框下面的一句说明
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Opt {
+    pub value: String,
+    pub label: String,
+}
+
+/// 照字段和存着的值（`set`：已经填了的密码类，见 [`public`]）列出表单上的各格。
+pub fn cells(fields: &[Field], values: &Values, set: &[String]) -> Vec<Cell> {
+    let plain = |value: &Value| match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    (fields.iter())
+        .map(|field| {
+            let kept = values.get(&field.id).filter(|value| field.fits(value));
+            let default = field.default.as_ref();
+            let picks = matches!(field.kind, Kind::Bool | Kind::Choice);
+            let text = match (field.kind, kept.or(default.filter(|_| picks))) {
+                (Kind::Secret, _) => String::new(),
+                (Kind::Bool, None) => "false".to_string(),
+                (_, None) => String::new(),
+                (_, Some(value)) => plain(value),
+            };
+            // 可以不选的多一项「未选择」
+            let none =
+                (field.kind == Kind::Choice && !field.required && default.is_none()).then(|| Opt {
+                    value: String::new(),
+                    label: tr("未选择").to_string(),
+                });
+            let options = none
+                .into_iter()
+                .chain(field.options.iter().map(|value| Opt {
+                    value: value.clone(),
+                    label: field.option_name(value).to_string(),
+                }));
+            let placeholder = match (field.kind, default) {
+                (Kind::Secret, _) if set.contains(&field.id) => {
+                    tr("已填，留空则不修改").to_string()
+                }
+                (Kind::Choice, _) => tr("请选择").to_string(),
+                (Kind::Bool, _) => String::new(),
+                (_, Some(value)) => tf!("默认 {value}", value = plain(value)),
+                (_, None) if !field.example.is_empty() => {
+                    tf!("例如 {example}", example = field.example.as_str())
+                }
+                _ => String::new(),
+            };
+            Cell {
+                id: field.id.clone(),
+                label: field.shown().to_string(),
+                kind: field.kind,
+                required: field.required,
+                options: options.collect(),
+                text,
+                placeholder,
+                hint: field.shown_hint().to_string(),
+            }
+        })
+        .collect()
+}
+
+/// 各格里写着的（编号 → 文字）收成值，查一遍。空着的不带（[`merge`] 时密码类的照存着的）；`set` 里的
+/// 密码类空着不算没填。
+pub fn submit(
+    fields: &[Field],
+    typed: &BTreeMap<String, String>,
+    set: &[String],
+) -> Result<Values, String> {
+    let mut values = Values::new();
+    for field in fields {
+        let text = typed.get(&field.id).map_or("", |text| text.trim());
+        if text.is_empty() {
+            if field.required && !set.contains(&field.id) {
+                return Err(tf!("请填写「{name}」", name = field.shown()));
+            }
+            continue;
+        }
+        let value = match field.kind {
+            Kind::Bool => Value::Bool(text == "true"),
+            Kind::Number => match (text.parse::<i64>(), text.parse::<f64>()) {
+                (Ok(whole), _) => Value::from(whole),
+                (_, Ok(number)) if number.is_finite() => Value::from(number),
+                _ => return Err(tf!("「{name}」须为数字", name = field.shown())),
+            },
+            _ => Value::from(text),
+        };
+        if !field.fits(&value) {
+            return Err(tf!("「{name}」的值无效", name = field.shown()));
+        }
+        values.insert(field.id.clone(), value);
+    }
+    Ok(values)
 }
 
 /// 清单里的字段声明对不对：编号不空、不重复，选择类的有选项。
@@ -75,6 +229,18 @@ pub fn check_fields(fields: &[Field]) -> Result<(), String> {
         seen.push(&field.id);
         if field.kind == Kind::Choice && field.options.is_empty() {
             return Err(format!("字段 {} 没写选项", field.id));
+        }
+        for names in [&field.option_names, &field.option_names_en] {
+            if !names.is_empty() && names.len() != field.options.len() {
+                return Err(format!("字段 {} 的选项和选项的名字个数不一样", field.id));
+            }
+        }
+        let allowed = match &field.default {
+            None => true,
+            Some(value) => field.kind != Kind::Secret && field.fits(value),
+        };
+        if !allowed {
+            return Err(format!("字段 {} 的默认值不对", field.id));
         }
     }
     Ok(())
@@ -123,14 +289,7 @@ pub fn check(fields: &[Field], values: &Values) -> Result<(), String> {
             }
             continue;
         }
-        let fits = match (field.kind, value) {
-            (Kind::Text | Kind::Secret, Some(Value::String(_))) => true,
-            (Kind::Bool, Some(Value::Bool(_))) => true,
-            (Kind::Number, Some(Value::Number(_))) => true,
-            (Kind::Choice, Some(Value::String(picked))) => field.options.contains(picked),
-            _ => false,
-        };
-        if !fits {
+        if !value.is_some_and(|value| field.fits(value)) {
             return Err(tf!("「{name}」的值无效", name = field.shown()));
         }
     }
@@ -154,7 +313,7 @@ pub fn value_text(field: &Field, value: Option<&Value>) -> String {
     match (field.kind, value) {
         (_, None | Some(Value::Null)) => String::new(),
         (Kind::Secret, _) => tr("已填").to_string(),
-        (_, Some(Value::String(text))) => text.clone(),
+        (_, Some(Value::String(text))) => field.option_name(text).to_string(),
         (_, Some(other)) => other.to_string(),
     }
 }
@@ -234,5 +393,60 @@ mod tests {
         assert!(check_fields(&fields).is_ok());
         let twice = vec![fields[0].clone(), fields[0].clone()];
         assert!(check_fields(&twice).is_err());
+    }
+
+    #[test]
+    fn 画出来的各格_交回来的收成值() {
+        let mut fields = fields();
+        fields[0].example = "https://example.com".into();
+        fields[2].default = Some(json!("b"));
+        fields[2].option_names = vec!["甲".into(), "乙".into()];
+        fields.push(Field {
+            id: "every".into(),
+            kind: Kind::Number,
+            default: Some(json!(5)),
+            ..Field::default()
+        });
+        assert!(check_fields(&fields).is_ok());
+        let kept: Values = [("url".to_string(), json!("http://a"))].into();
+        let set = ["token".to_string()];
+        let shown = cells(&fields, &kept, &set);
+        let texts: Vec<&str> = shown.iter().map(|cell| cell.text.as_str()).collect();
+        assert_eq!(texts, ["http://a", "", "b", "false", ""]);
+        assert_eq!(shown[0].placeholder, "例如 https://example.com");
+        assert_eq!(shown[1].placeholder, "已填，留空则不修改");
+        assert_eq!(shown[2].options[1].label, "乙");
+        assert_eq!(shown[2].options.len(), 2);
+        assert_eq!(shown[4].placeholder, "默认 5");
+        // 没有默认、不是必填的选择：多一项「未选择」
+        fields[2].default = None;
+        assert_eq!(cells(&fields, &kept, &set)[2].options.len(), 3);
+
+        let typed = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            (pairs.iter())
+                .map(|(id, text)| (id.to_string(), text.to_string()))
+                .collect()
+        };
+        let good = typed(&[("url", " http://b "), ("quiet", "true"), ("every", "7")]);
+        let values = submit(&fields, &good, &set).unwrap();
+        assert_eq!(values.get("url"), Some(&json!("http://b")));
+        assert_eq!(values.get("quiet"), Some(&json!(true)));
+        assert_eq!(values.get("every"), Some(&json!(7)));
+        assert!(!values.contains_key("token"));
+        // 密码没填过就要填；数字写错了
+        assert!(submit(&fields, &good, &[]).is_err());
+        let wrong = typed(&[("url", "x"), ("every", "abc")]);
+        assert!(submit(&fields, &wrong, &set).is_err());
+    }
+
+    #[test]
+    fn 声明里的默认值_选项的名字要对得上() {
+        let mut one = fields().remove(2);
+        one.default = Some(json!("c"));
+        assert!(check_fields(&[one.clone()]).is_err());
+        one.default = Some(json!("a"));
+        assert!(check_fields(&[one.clone()]).is_ok());
+        one.option_names = vec!["甲".into()];
+        assert!(check_fields(&[one]).is_err());
     }
 }

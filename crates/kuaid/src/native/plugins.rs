@@ -467,6 +467,7 @@ impl Plugins {
                         plugin: one.manifest.name.clone(),
                         id: channel.id.clone(),
                         name: channel.shown().to_string(),
+                        builtin: matches!(one.origin, Origin::Builtin { .. }),
                         fields: channel.fields.clone(),
                     })
             })
