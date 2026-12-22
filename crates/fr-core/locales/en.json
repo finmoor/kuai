@@ -4900,7 +4900,6 @@
   "列出通知渠道": "List notification channels",
   "删除通知渠道": "Delete a notification channel",
   "发送一条测试通知": "Send a test notification",
-  "发送哪几类，逗号分隔：ask、done、task_done、task_failed、all；默认 ask,task_failed": "Kinds to send, comma-separated: ask, done, task_done, task_failed, all; default ask,task_failed",
   "名称=值|参数名": "name=value",
   "如 webhook、telegram": "For example webhook, telegram",
   "查看或填写插件的设置": "Show or change a plugin's settings",
@@ -4917,7 +4916,6 @@
   "已添加通知渠道 {id}": "Added notification channel {id}",
   "应写成「名称=值」：{text}": "Expected \"name=value\": {text}",
   "暂无通知渠道": "No notification channels",
-  "没有这一类：{id}。可用：ask、done、task_done、task_failed、all": "Unknown kind: {id}. Available: ask, done, task_done, task_failed, all",
   "没有这一项：{id}": "Unknown field: {id}",
   "测试通知已发送": "Test notification sent",
   "要填的": "Fields",
@@ -4966,7 +4964,10 @@
   "适用于": "Applies to",
   "此命令不适用于所选对象": "This command does not apply to the selected item",
   "没有这条命令": "No such command",
-  "插件的消息": "Messages from plugins",
   "导出格式": "Export formats",
-  "扩展": "Extension"
+  "扩展": "Extension",
+  "通知类型": "Notification type",
+  "列出通知类型": "List notification types",
+  "发送哪几类，逗号分隔，编号见 kuai notify kinds；all 为全部": "Notification types to send, comma-separated; see kuai notify kinds for IDs. all for every type",
+  "没有这种通知类型：{id}。可用：{all}": "No such notification type: {id}. Available: {all}"
 }

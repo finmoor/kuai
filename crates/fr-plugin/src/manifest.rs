@@ -113,6 +113,9 @@ pub struct Manifest {
     /// 通知渠道
     #[serde(default)]
     pub notify: Vec<Notify>,
+    /// 通知类型：它会报的几类事（`host.notice`），用户按类选要不要
+    #[serde(default)]
+    pub notice: Vec<NoticeDef>,
     /// 要哪几类发生的事（`events.push`）
     #[serde(default)]
     pub events: Events,
@@ -233,6 +236,31 @@ pub struct Notify {
     pub fields: Vec<fr_core::form::Field>,
 }
 
+/// 一种通知类型：插件自己报的一类事。别处写成 `插件名/编号`。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct NoticeDef {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub name_en: String,
+    /// 新加的通知渠道默认勾上它：只给要人处理的写
+    #[serde(default)]
+    pub default: bool,
+}
+
+impl NoticeDef {
+    /// 照现在的语言写的名字。
+    pub fn shown(&self) -> &str {
+        let english = fr_core::i18n::lang() == fr_core::i18n::Lang::En;
+        match (english, self.name_en.is_empty(), self.name.is_empty()) {
+            (true, false, _) => &self.name_en,
+            (_, _, false) => &self.name,
+            _ => &self.id,
+        }
+    }
+}
+
 /// 菜单里的一条命令（`command.run`）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct CommandDef {
@@ -297,7 +325,7 @@ impl Notify {
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Events {
-    /// 要哪几类（`ask`、`done`、`task_done`、`task_failed`）
+    /// 要哪几类：`ask`、`done`、`task_done`、`task_failed`，或别的插件的 `插件名/编号`
     #[serde(default)]
     pub subscribe: Vec<String>,
 }
@@ -308,6 +336,14 @@ pub struct Preview {
     pub extensions: Vec<String>,
     #[serde(default)]
     pub name: String,
+}
+
+/// 名字、编号的写法：小写字母、数字、- 和 _，最多 64 个字。
+fn plain(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && (text.bytes())
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 impl Manifest {
@@ -322,11 +358,7 @@ impl Manifest {
                 crate::PROTOCOL
             ));
         }
-        let name_ok = !manifest.name.is_empty()
-            && manifest.name.len() <= 64
-            && (manifest.name.bytes())
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
-        if !name_ok {
+        if !plain(&manifest.name) {
             return Err("插件的名字只能是小写字母、数字、- 和 _".to_string());
         }
         if let Some(resume) = manifest
@@ -378,9 +410,24 @@ impl Manifest {
             }
             formats.push(&format.id);
         }
+        let mut notices: Vec<&str> = Vec::new();
+        for notice in &manifest.notice {
+            if !plain(&notice.id) || notices.contains(&notice.id.as_str()) {
+                return Err(format!(
+                    "通知类型的编号只能是小写字母、数字、- 和 _，不能重复：{}",
+                    notice.id
+                ));
+            }
+            notices.push(&notice.id);
+        }
         for kind in &manifest.events.subscribe {
-            if fr_core::notice::Kind::by_id(kind).is_none() {
-                return Err(format!("没有这一类事：{kind}"));
+            let known = match kind.split_once('/') {
+                // 自己报的不能自己订：会来回叫
+                Some((plugin, id)) => plain(plugin) && plain(id) && plugin != manifest.name,
+                None => fr_core::notice::Kind::by_id(kind).is_some(),
+            };
+            if !known {
+                return Err(format!("没有这一类事，或是它自己报的：{kind}"));
             }
         }
         if let Some(agent) = &manifest.agent {
@@ -522,5 +569,17 @@ pattern = "(\\d+\\.\\d+\\.\\d+)"
             "ranges = [{ since = \"2.0\", until = \"1.0\" }]"
         ));
         assert!(bad("{ id = \"option:model\" }", "{ id = \"view\" }"));
+    }
+
+    #[test]
+    fn 通知类型_编号要像样_订别家的可以订自己的不行() {
+        let with = |more: &str| Manifest::parse(&format!("{TEXT}\n{more}"));
+        let good = with("[[notice]]\nid = \"low\"\nname = \"磁盘将满\"\ndefault = true");
+        assert!(good.unwrap().notice[0].default);
+        assert!(with("[[notice]]\nid = \"a/b\"").is_err());
+        assert!(with("[[notice]]\nid = \"a\"\n[[notice]]\nid = \"a\"").is_err());
+        assert!(with("[events]\nsubscribe = [\"ask\", \"disk-watch/low\"]").is_ok());
+        assert!(with("[events]\nsubscribe = [\"pi-screen-fix/low\"]").is_err());
+        assert!(with("[events]\nsubscribe = [\"plugin\"]").is_err());
     }
 }

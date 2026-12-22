@@ -186,10 +186,11 @@ fn program_id(plugin: &str, program: &str) -> String {
     format!("{plugin}/{program}")
 }
 
-/// 清单里的通知渠道的名字。
+/// 清单里带来的各样的名字：通知渠道、触发器、通知类型、导出格式、命令。
 fn channel_names(manifest: &Manifest) -> Vec<String> {
     (manifest.notify.iter().chain(&manifest.trigger))
         .map(|channel| channel.shown().to_string())
+        .chain((manifest.notice.iter()).map(|notice| notice.shown().to_string()))
         .chain(
             manifest
                 .export
@@ -209,6 +210,7 @@ fn channel_names(manifest: &Manifest) -> Vec<String> {
 fn kinds(manifest: &Manifest) -> Vec<String> {
     [
         ("notify", manifest.notify.is_empty()),
+        ("notice", manifest.notice.is_empty()),
         ("trigger", manifest.trigger.is_empty()),
         ("export", manifest.export.is_empty()),
         ("command", manifest.command.is_empty()),
@@ -471,6 +473,23 @@ impl Plugins {
             .collect()
     }
 
+    /// 现在有哪几种通知类型：内置的，和能用的插件声明的。
+    pub fn notice_kinds(&self) -> Vec<fr_core::notice::KindDef> {
+        let mut all = fr_core::notice::builtin_kinds();
+        for one in self.known().iter().filter(|one| one.usable) {
+            let plugin = &one.manifest.name;
+            all.extend(
+                (one.manifest.notice.iter()).map(|notice| fr_core::notice::KindDef {
+                    id: format!("{plugin}/{}", notice.id),
+                    name: notice.shown().to_string(),
+                    plugin: plugin.clone(),
+                    default: notice.default,
+                }),
+            );
+        }
+        all
+    }
+
     /// 能用的插件带来的命令。
     pub fn commands(&self) -> Vec<api::Command> {
         (self.known().iter())
@@ -551,16 +570,10 @@ impl Plugins {
     }
 
     /// 订阅了这一类事的插件（能用的）。
-    pub fn subscribers(&self, kind: fr_core::notice::Kind) -> Vec<String> {
+    pub fn subscribers(&self, kind: &str) -> Vec<String> {
         (self.known().iter())
             .filter(|one| one.usable)
-            .filter(|one| {
-                one.manifest
-                    .events
-                    .subscribe
-                    .iter()
-                    .any(|id| id == kind.id())
-            })
+            .filter(|one| one.manifest.events.subscribe.iter().any(|id| id == kind))
             .map(|one| one.manifest.name.clone())
             .collect()
     }
@@ -1706,8 +1719,7 @@ name_en = "Append to file"
                 .unwrap()
         };
         // 没确认的：不订阅、不带渠道
-        use fr_core::notice::Kind;
-        assert!(plugins.subscribers(Kind::Ask).is_empty() && !plugins.subscribes("events-test"));
+        assert!(plugins.subscribers("ask").is_empty() && !plugins.subscribes("events-test"));
         assert!(
             plugins
                 .channels()
@@ -1718,8 +1730,8 @@ name_en = "Append to file"
         assert!(one.resident && one.settings.len() == 2);
         assert_eq!(one.channels, ["写入文件"]);
         plugins.enable("events-test", &one.digest).unwrap();
-        assert_eq!(plugins.subscribers(Kind::Ask), ["events-test"]);
-        assert!(plugins.subscribers(Kind::Done).is_empty());
+        assert_eq!(plugins.subscribers("ask"), ["events-test"]);
+        assert!(plugins.subscribers("done").is_empty());
         assert!(
             plugins
                 .channels()

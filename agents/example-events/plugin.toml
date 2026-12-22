@@ -1,6 +1,7 @@
 # 示例插件（Node.js）：不做哪家 AI 程序，只接「发生的事」。
 # - 订阅：会话等待确认、定时任务没跑成时收到 events.push，记进数据目录的 events.jsonl
 # - 通知渠道：把一件事追加到用户填的文件里
+# - 通知类型：自己报的一类事（命令「发一条通知」报它），用户在通知渠道里勾
 # - 设置：每行前面加的一段字
 # - 导出格式：把对话的条目原样写成 JSON
 # - 命令：会话菜单里「复制会话目录」、文件菜单里「文件大小」
@@ -31,6 +32,11 @@ id = "path"
 label = "文件路径"
 label_en = "File path"
 required = true
+
+[[notice]]
+id = "announce"
+name = "示例通知"
+name_en = "Example notification"
 
 [[export]]
 id = "json"

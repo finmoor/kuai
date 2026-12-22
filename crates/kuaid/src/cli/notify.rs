@@ -4,7 +4,7 @@
 use anyhow::Result;
 use fr_core::form::{self, Field, Kind as FieldKind, Values};
 use fr_core::i18n::tr;
-use fr_core::notice::{Board, Channel, Destination, Kind, default_kinds, method as m};
+use fr_core::notice::{Board, Channel, Destination, method as m};
 use fr_core::tf;
 use serde_json::{Value, json};
 
@@ -18,6 +18,7 @@ pub fn notify(ctx: &Ctx, cmd: NotifyCmd) -> Result<()> {
     match cmd {
         NotifyCmd::List => print(ctx, &board),
         NotifyCmd::Types => types(ctx, &board),
+        NotifyCmd::Kinds => kind_list(ctx, &board),
         NotifyCmd::Add {
             channel,
             values,
@@ -30,11 +31,8 @@ pub fn notify(ctx: &Ctx, cmd: NotifyCmd) -> Result<()> {
                 channel: found.id.clone(),
                 name: name.unwrap_or_default(),
                 kinds: match on {
-                    Some(on) => kinds(&on)?,
-                    None => default_kinds()
-                        .iter()
-                        .map(|kind| kind.id().to_string())
-                        .collect(),
+                    Some(on) => kinds(&board, &on)?,
+                    None => board.default_kinds(),
                 },
                 enabled: true,
                 values: parse(&found.fields, &values)?,
@@ -71,7 +69,7 @@ pub fn notify(ctx: &Ctx, cmd: NotifyCmd) -> Result<()> {
                 wanted.name = name;
             }
             if let Some(on) = on {
-                wanted.kinds = kinds(&on)?;
+                wanted.kinds = kinds(&board, &on)?;
             }
             wanted.enabled = match (enable, disable) {
                 (true, _) => true,
@@ -128,19 +126,24 @@ fn channel_of<'a>(board: &'a Board, text: &str) -> Result<&'a Channel> {
     }
 }
 
-/// `ask,task_failed` → 各类的编号；`all` 是全部。
-fn kinds(text: &str) -> Result<Vec<String>> {
+/// `ask,disk-watch/low` → 各类的编号；`all` 是现在有的全部。
+fn kinds(board: &Board, text: &str) -> Result<Vec<String>> {
+    let all = || board.kinds.iter().map(|kind| kind.id.clone());
     if text.trim() == "all" {
-        return Ok(Kind::ALL.iter().map(|kind| kind.id().to_string()).collect());
+        return Ok(all().collect());
     }
     (text.split(','))
         .map(str::trim)
         .filter(|id| !id.is_empty())
-        .map(|id| match Kind::by_id(id) {
-            Some(kind) => Ok(kind.id().to_string()),
-            None => Err(out::usage(tf!(
-                "没有这一类：{id}。可用：ask、done、task_done、task_failed、all",
-                id
+        .map(|id| match all().any(|one| one == id) {
+            true => Ok(id.to_string()),
+            false => Err(out::usage(tf!(
+                "没有这种通知类型：{id}。可用：{all}",
+                id,
+                all = all()
+                    .chain(["all".to_string()])
+                    .collect::<Vec<_>>()
+                    .join(tr("、"))
             ))),
         })
         .collect()
@@ -199,10 +202,7 @@ fn print(ctx: &Ctx, board: &Board) -> Result<()> {
     let mut table =
         Table::new(&[tr("编号"), tr("名称"), tr("通知"), tr("状态"), tr("设置")]).cap(4, 56);
     for one in &board.destinations {
-        let kinds: Vec<&str> = (one.kinds.iter())
-            .filter_map(|id| Kind::by_id(id))
-            .map(Kind::label)
-            .collect();
+        let kinds: Vec<&str> = (one.kinds.iter()).map(|id| board.kind_name(id)).collect();
         let state = match (one.enabled, one.error.as_str()) {
             (false, _) => tr("已停用").to_string(),
             (true, "") => tr("已启用").to_string(),
@@ -217,6 +217,31 @@ fn print(ctx: &Ctx, board: &Board) -> Result<()> {
             kinds.join(tr("、")),
             state,
             filled(fields, &one.values, &one.set),
+        ]);
+    }
+    table.print()
+}
+
+fn kind_list(ctx: &Ctx, board: &Board) -> Result<()> {
+    if ctx.json {
+        return out::json(&board.kinds);
+    }
+    if ctx.quiet {
+        return out::ids(board.kinds.iter().map(|one| one.id.as_str()));
+    }
+    let mut table = Table::new(&[tr("编号"), tr("名称"), tr("插件"), tr("默认")]);
+    for one in &board.kinds {
+        table.row(vec![
+            one.id.clone(),
+            one.name.clone(),
+            match one.plugin.as_str() {
+                "" => tr("内置").to_string(),
+                plugin => plugin.to_string(),
+            },
+            match one.default {
+                true => tr("是").to_string(),
+                false => tr("否").to_string(),
+            },
         ]);
     }
     table.print()

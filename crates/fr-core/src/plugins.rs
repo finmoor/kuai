@@ -148,10 +148,10 @@ pub struct Plugin {
     /// 能预览哪些文件（扩展名，小写）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previews: Vec<String>,
-    /// 带来的通知渠道、触发器、导出格式、命令（名字）
+    /// 带来的通知渠道、通知类型、触发器、导出格式、命令（名字）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<String>,
-    /// `channels` 里有哪几类：`notify`、`trigger`、`export`、`command`
+    /// `channels` 里有哪几类：`notify`、`notice`、`trigger`、`export`、`command`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
     /// 它的设置：要填的几样、现在填的（不带密码类的）、密码类里已经填了的
@@ -193,6 +193,7 @@ impl Plugin {
             let label = match kinds.as_slice() {
                 ["preview"] => tr("文件预览"),
                 ["notify"] => tr("通知渠道"),
+                ["notice"] => tr("通知类型"),
                 ["trigger"] => tr("触发器"),
                 ["export"] => tr("导出格式"),
                 ["command"] => tr("命令"),

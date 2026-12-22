@@ -1149,7 +1149,7 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
 
 /// 插件问 kuaid 的（`host.*`）：答了。
 /// - `host.sessions`：这台主机上现在的会话。
-/// - `host.notice`：报一件事，经通知渠道发出去。
+/// - `host.notice`：报一件事（清单里声明过的类型），经通知渠道发出去。
 fn answer(inner: &Arc<Inner>, terms: &Registry) {
     use fr_plugin::rpc::RpcError;
     for asked in inner.plugins.take_asks() {
@@ -1171,10 +1171,10 @@ fn answer(inner: &Arc<Inner>, terms: &Registry) {
             }
             "host.notice" => {
                 let text = |name: &str| asked.params[name].as_str().unwrap_or_default();
+                let words = (text("title"), text("text"));
                 (inner.notices)
-                    .plugin_notice(&inner.plugins, &asked.plugin, text("title"), text("text"))
+                    .plugin_notice(&inner.plugins, &asked.plugin, text("kind"), words)
                     .map(|()| serde_json::json!({}))
-                    .map_err(|err| RpcError::new(RpcError::BUSY, err))
             }
             other => Err(RpcError::new(
                 RpcError::METHOD_NOT_FOUND,

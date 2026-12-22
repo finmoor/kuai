@@ -19,7 +19,7 @@ pub mod method {
     pub const TEST: &str = "notify.test";
 }
 
-/// 是什么事。
+/// kuaid 自己看得出的几类事。插件另可声明自己的（清单的 `[[notice]]`），合成一张表见 [`KindDef`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -31,18 +31,10 @@ pub enum Kind {
     TaskDone,
     /// 定时任务运行不了（工作树建不了、终端开不了）；照设定跳过的不算
     TaskFailed,
-    /// 插件自己报的（`host.notice`）
-    Plugin,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [
-        Kind::Ask,
-        Kind::Done,
-        Kind::TaskDone,
-        Kind::TaskFailed,
-        Kind::Plugin,
-    ];
+    pub const ALL: [Kind; 4] = [Kind::Ask, Kind::Done, Kind::TaskDone, Kind::TaskFailed];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -50,7 +42,6 @@ impl Kind {
             Kind::Done => "done",
             Kind::TaskDone => "task_done",
             Kind::TaskFailed => "task_failed",
-            Kind::Plugin => "plugin",
         }
     }
 
@@ -64,14 +55,39 @@ impl Kind {
             Kind::Done => tr("会话有新回复"),
             Kind::TaskDone => tr("定时任务完成"),
             Kind::TaskFailed => tr("定时任务未能运行"),
-            Kind::Plugin => tr("插件的消息"),
         }
+    }
+
+    /// 新加的去处默认要不要：只要人处理的两类，做完了的不要。
+    pub fn by_default(self) -> bool {
+        matches!(self, Kind::Ask | Kind::TaskFailed)
     }
 }
 
-/// 新加的去处默认要的：要人处理的两类。做完了的不默认发。
-pub fn default_kinds() -> Vec<Kind> {
-    vec![Kind::Ask, Kind::TaskFailed]
+/// 一种通知类型：内置的（[`Kind`]），或插件声明的。各端照着列出来给人勾。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KindDef {
+    /// 内置的是 [`Kind::id`]，插件的是 `插件名/编号`
+    pub id: String,
+    pub name: String,
+    /// 哪个插件的；内置的是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plugin: String,
+    /// 新加的去处默认勾上
+    #[serde(default)]
+    pub default: bool,
+}
+
+/// 内置的几类。
+pub fn builtin_kinds() -> Vec<KindDef> {
+    (Kind::ALL.into_iter())
+        .map(|kind| KindDef {
+            id: kind.id().to_string(),
+            name: kind.label().to_string(),
+            plugin: String::new(),
+            default: kind.by_default(),
+        })
+        .collect()
 }
 
 /// 一件发生的事。
@@ -79,6 +95,7 @@ pub fn default_kinds() -> Vec<Kind> {
 pub struct Notice {
     /// 这台主机上从 1 起的编号，不重复
     pub seq: u64,
+    /// [`KindDef::id`]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
     /// 什么时候（1970 年以来的毫秒数）
@@ -141,7 +158,7 @@ pub struct Destination {
     /// 起的名字；空着写渠道的名字
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
-    /// 要哪几类（[`Kind::id`]）
+    /// 要哪几类（[`KindDef::id`]）。提供它的插件停用着的也留着
     #[serde(default)]
     pub kinds: Vec<String>,
     #[serde(default = "yes")]
@@ -164,8 +181,8 @@ fn yes() -> bool {
 }
 
 impl Destination {
-    pub fn wants(&self, kind: Kind) -> bool {
-        self.enabled && self.kinds.iter().any(|one| one == kind.id())
+    pub fn wants(&self, kind: &str) -> bool {
+        self.enabled && self.kinds.iter().any(|one| one == kind)
     }
 }
 
@@ -174,6 +191,9 @@ impl Destination {
 pub struct Board {
     #[serde(default)]
     pub channels: Vec<Channel>,
+    /// 现在有哪几种通知类型：内置的在前
+    #[serde(default)]
+    pub kinds: Vec<KindDef>,
     #[serde(default)]
     pub destinations: Vec<Destination>,
 }
@@ -181,6 +201,18 @@ pub struct Board {
 impl Board {
     pub fn channel(&self, plugin: &str, id: &str) -> Option<&Channel> {
         (self.channels.iter()).find(|one| one.plugin == plugin && one.id == id)
+    }
+
+    /// 新加的去处默认要的几类。
+    pub fn default_kinds(&self) -> Vec<String> {
+        (self.kinds.iter().filter(|one| one.default))
+            .map(|one| one.id.clone())
+            .collect()
+    }
+
+    /// 一种通知类型的名字；提供它的插件不在的写编号。
+    pub fn kind_name<'a>(&'a self, id: &'a str) -> &'a str {
+        (self.kinds.iter().find(|one| one.id == id)).map_or(id, |one| one.name.as_str())
     }
 
     /// 一个去处写出来的名字：起的名字，没起写渠道的名字。
