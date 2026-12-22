@@ -16,10 +16,13 @@ import itertools
 import json
 import os
 import queue
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
+import types
 
 # 协议号：和 kuaid 的不一样就起不来
 PROTOCOL = 4
@@ -123,8 +126,11 @@ def sessions():
 
 
 def notice(what):
-    """报一件事：`{kind, title, text, title_en, text_en}`，`kind` 是清单里 `[[notice]]` 的编号。"""
-    return ask("host.notice", what)
+    """报一件事：`{kind, title, text, title_en, text_en}`，`kind` 是清单里 `[[notice]]` 的编号。
+
+    回有没有人收：没有渠道勾这一类的是 False，别记成报过了。
+    """
+    return ask("host.notice", what).get("heard") is True
 
 
 def ask_user(by, what):
@@ -291,9 +297,90 @@ class web_socket:
             self._to.sendall(bytes([128 | kind]) + lead + body)
 
 
+def _which(name, env):
+    """命令的完整路径，照 PATH 找；没有是 None。不看当前目录：不然仓库里放一个 git.exe，就会被当成 git 运行。"""
+    windows = os.name == "nt"
+    ends = [".exe", ".com", ".cmd", ".bat"]
+    if not windows or name.lower().endswith(tuple(ends)):
+        ends = [""]
+    folders = [""] if os.path.dirname(name) else [one for one in env.get("PATH", "").split(os.pathsep) if os.path.isabs(one)]
+    for folder in folders:
+        for end in ends:
+            full = os.path.join(folder, os.path.expanduser(name) + end)
+            if os.path.isfile(full) and os.access(full, os.X_OK):
+                return full
+    return None
+
+
+def _batch(words):
+    """`.cmd`、`.bat`（npm 装的命令都是）只能经 cmd.exe 起：各个参数加引号，在引号里也会变样的字不收。"""
+    name = os.path.basename(words[0])
+    for word in words:
+        if any(mark in word for mark in '"%\r\n\0'):
+            raise fail(f"不能传给 {name} 的参数：{word}", codes.BAD_PARAMS, f"Cannot pass this argument to {name}: {word}")
+    quoted = " ".join('"' + word + "\\" * (len(word) - len(word.rstrip("\\"))) + '"' for word in words)
+    return f'"{os.environ.get("ComSpec", "cmd.exe")}" /d /v:off /s /c "{quoted}"'
+
+
+def _end(process):
+    """结束一个程序。Windows 上连它起的一起：结束了 cmd.exe，它起的那个还在。"""
+    if os.name == "nt":
+        taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+        subprocess.run([taskkill, "/pid", str(process.pid), "/t", "/f"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        process.terminate()
+    # 收尸，不等它
+    threading.Thread(target=process.wait, daemon=True).start()
+
+
+def run(command, args=(), stop=None, timeout=20, cwd=None, env=None, input=b""):
+    """运行一个程序，回 `file`（它的完整路径）、`code`、`stdout`、`stderr`；退出码不是 0 也照回，自己看 `code`。
+
+    没有这个程序抛 `MISSING`，`timeout` 秒里没做完抛 `TIMEOUT`。`command` 是名字或完整路径，写几个的用头一个有的；
+    Windows 上 npm 装的命令也起得来。`stop` 是处理函数收到的那个，kuaid 不等了就结束它。`env` 加在现在的环境变量
+    上。`input` 写进它的标准输入。`stdout`、`stderr` 是字节，要字的自己 `decode()`。
+    """
+    names = [command] if isinstance(command, str) else list(command)
+    env = {**os.environ, **(env or {})}
+    file = next(filter(None, (_which(name, env) for name in names)), None)
+    if file is None:
+        raise fail(f"未找到命令 {names[0]}", codes.MISSING, f"Command not found: {names[0]}")
+    if cwd and not os.path.isdir(cwd):
+        raise fail(f"目录不存在：{cwd}", codes.MISSING, f"No such directory: {cwd}")
+    if stop:
+        stop.check()
+    words = [file, *map(str, args)]
+    process = subprocess.Popen(
+        _batch(words) if os.name == "nt" and file.lower().endswith((".cmd", ".bat")) else words,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    until = time.monotonic() + timeout
+    while True:
+        try:
+            out, err = process.communicate(input, 0.1)
+            return types.SimpleNamespace(file=file, code=process.returncode, stdout=out, stderr=err)
+        except subprocess.TimeoutExpired:
+            input = None
+        if (stop and stop.is_set()) or time.monotonic() > until:
+            _end(process)
+            if stop:
+                stop.check()
+            raise fail(f"{names[0]} 没有响应", codes.TIMEOUT, f"No response from {names[0]}")
+
+
 def fired(key, summary=""):
     """触发器该运行了：`key` 是 `trigger.watch` 给的，`summary` 写进运行记录。"""
     notify("trigger.fired", {"key": key, "summary": summary})
+
+
+def trouble(key, err=None):
+    """触发器盯不了了：`err` 是原因（`fail(…)`），写进任务。自己接着试，好了再叫一次，不带 `err`。"""
+    notify("trigger.state", {"key": key, **({"error": _error("trigger.state", err)} if err else {})})
 
 
 def dirty(at):

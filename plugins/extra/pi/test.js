@@ -7,9 +7,10 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
+const { Books } = require("./jsonl.js");
 const { codes } = require("./kuai.js");
 const { modelsOf, notifications, plan, requests } = require("./main.js");
-const { Book, image, said } = require("./records.js");
+const { image, reader, said, title } = require("./records.js");
 const sessions = require("./sessions.js");
 const { marker, view } = require("./view.js");
 
@@ -61,72 +62,75 @@ test("人敲的字里有 cancel 不当成面板", () => {
   assert.equal(seen.draft.text, "press esc to cancel");
 });
 
-test("记录：一轮里的思考、调用、结果、回答；往后追只给变了的", () => {
-  const dir = scratch();
-  const entries = [
+/** 读一次 `file`：同一个 `books` 接着上次的。 */
+const books = new Books(reader);
+const read = (file, ask = {}) => books.read(file, { mode: "open", ...ask });
+const lines = (entries) => entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+const answer = (id, parentId, toolCallId, content, seconds) => ({ type: "message", id, parentId, timestamp: at(seconds), message: { role: "toolResult", toolCallId, content, isError: false } });
+
+test("记录：一轮里的思考、调用、结果、回答；往后追只给变了的", async () => {
+  const file = write(scratch(), "s1", "/work/demo", Date.UTC(2026, 0, 1), [
     { type: "model_change", id: "m1", parentId: null, timestamp: at(0), provider: "acme", modelId: "big" },
     { type: "thinking_level_change", id: "m2", parentId: "m1", timestamp: at(0), thinkingLevel: "low" },
     user("u1", "m2", "跑一下", 1),
     assistant("a1", "u1", [{ type: "thinking", thinking: "想一想" }, { type: "toolCall", id: "c1", name: "bash", arguments: { command: "echo hi" } }], "toolUse", 2),
-  ];
-  const file = write(dir, "s1", "/work/demo", Date.UTC(2026, 0, 1), entries);
-  const book = new Book(file);
-  book.refresh();
-  const first = book.answer("b", { mode: "open" });
+  ]);
+  const first = await read(file);
   assert.deepEqual(first.items.map((item) => [item.kind, item.status]), [["user", "done"], ["reasoning", "done"], ["command", "running"]]);
   assert.deepEqual([first.open_turn, first.info.model, first.info.effort], [true, "acme/big", "low"]);
 
   // 结果和回答写进来：调用那一条改了（修订号加一），多出回答和一轮结束
-  fs.appendFileSync(file, [
-    { type: "message", id: "r1", parentId: "a1", timestamp: at(3), message: { role: "toolResult", toolCallId: "c1", content: [{ type: "text", text: "hi\n" }], isError: false } },
-    assistant("a2", "r1", [{ type: "text", text: "好了" }], "stop", 4),
-  ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
-  book.refresh();
-  const more = book.answer("b", { mode: "tail", gen: first.gen, tail: first.tail });
+  fs.appendFileSync(file, lines([answer("r1", "a1", "c1", [{ type: "text", text: "hi\n" }], 3), assistant("a2", "r1", [{ type: "text", text: "好了" }], "stop", 4)]));
+  const more = await read(file, { mode: "tail", gen: first.gen, tail: first.tail });
   assert.deepEqual(more.items.map((item) => [item.kind, item.rev]), [["command", 2], ["assistant", 1], ["turn", 1]]);
   assert.deepEqual([more.items[0].output, more.items[0].status, more.items[2].stop, more.items[2].ms], ["hi\n", "done", "done", 3000]);
   assert.equal(more.open_turn, false);
-  // 没变：什么都不给
-  assert.equal(book.answer("b", { mode: "tail", gen: more.gen, tail: more.tail }).items.length, 0);
-  // 往前翻
-  const page = book.answer("b", { mode: "open", limit: 2 });
-  assert.deepEqual([page.items.length, page.more_before], [2, true]);
-  const before = book.answer("b", { mode: "before", gen: page.gen, head: page.head, limit: 10 });
-  assert.deepEqual([before.items.length, before.more_before], [3, false]);
 });
 
-test("记录里的图：人附的、read 读出来的，要看时再取", () => {
+test("记录：打断的这一轮里没等到结果的调用算停下了", async () => {
+  const call = (id) => ({ type: "toolCall", id, name: "bash", arguments: { command: "sleep 9" } });
+  const file = write(scratch(), "s1", "/work/demo", Date.UTC(2026, 0, 1), [user("u1", null, "跑一下", 1), assistant("a1", "u1", [call("c1"), call("c2")], "toolUse", 2), answer("r1", "a1", "c1", [], 3)]);
+  assert.deepEqual((await read(file)).items.map((item) => item.status), ["done", "done", "running"]);
+  fs.appendFileSync(file, lines([user("u2", "r1", "算了", 4)]));
+  const { items } = await read(file);
+  assert.deepEqual(items.map((item) => [item.kind, item.status]), [["user", "done"], ["command", "done"], ["command", "stopped"], ["turn", "done"], ["user", "done"]]);
+  assert.equal(items[3].stop, "interrupted");
+});
+
+test("记录里的图：人附的、read 读出来的，要看时再取", async () => {
   const picture = (data) => ({ type: "image", data, mimeType: "image/png" });
   const file = write(scratch(), "s1", "/work/demo", Date.UTC(2026, 0, 1), [
     { ...user("u1", null, "", 1), message: { role: "user", content: [{ type: "text", text: "看这两张" }, picture("AAAA"), picture("BBBB")] } },
     assistant("a1", "u1", [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "shot.png" } }], "toolUse", 2),
-    { type: "message", id: "r1", parentId: "a1", timestamp: at(3), message: { role: "toolResult", toolCallId: "c1", content: [{ type: "text", text: "Read image file [image/png]" }, picture("CCCC")], isError: false } },
+    answer("r1", "a1", "c1", [{ type: "text", text: "Read image file [image/png]" }, picture("CCCC")], 3),
     assistant("a2", "r1", [{ type: "text", text: "看到了" }], "stop", 4),
   ]);
-  const book = new Book(file);
-  book.refresh();
-  const items = book.answer("b", { mode: "open" }).items;
+  const { items } = await read(file);
   const png = (id) => ({ id, mime: "image/png" });
   assert.deepEqual(items.map((item) => item.images), [[png("u1#0"), png("u1#1")], [png("r1#0")], undefined, undefined]);
-  assert.deepEqual(["u1#1", "r1#0"].map((id) => image(file, id)), [{ mime: "image/png", data: "BBBB" }, { mime: "image/png", data: "CCCC" }]);
-  assert.deepEqual(["u1#2", "u1", "zz#0", "a2#0"].map((id) => image(file, id)), [null, null, null, null]);
+  assert.deepEqual(await image(file, "u1#1"), { mime: "image/png", data: "BBBB" });
+  assert.deepEqual(await image(file, "r1#0"), { mime: "image/png", data: "CCCC" });
+  for (const none of ["u1#2", "u1", "zz#0", "a2#0"]) assert.equal(await image(file, none), null, none);
 });
 
-test("记录：回到前面另起一支，换一代", () => {
-  const dir = scratch();
-  const file = write(dir, "s1", "/work/demo", Date.UTC(2026, 0, 1), [user("u1", null, "第一句", 1), assistant("a1", "u1", [{ type: "text", text: "甲" }], "stop", 2), user("u2", "a1", "第二句", 3)]);
-  const book = new Book(file);
-  book.refresh();
-  const first = book.answer("b", { mode: "open" });
+test("记录：回到前面另起一支，换一代", async () => {
+  const file = write(scratch(), "s1", "/work/demo", Date.UTC(2026, 0, 1), [user("u1", null, "第一句", 1), assistant("a1", "u1", [{ type: "text", text: "甲" }], "stop", 2), user("u2", "a1", "第二句", 3)]);
+  const first = await read(file);
   assert.equal(first.items.length, 4);
   // 新的一条接在第一轮的回答下面：现在这一支不带「第二句」
-  fs.appendFileSync(file, JSON.stringify(user("u3", "a1", "换个问法", 4)) + "\n");
-  book.refresh();
-  const stale = book.answer("b", { mode: "tail", gen: first.gen, tail: first.tail });
+  fs.appendFileSync(file, lines([user("u3", "a1", "换个问法", 4)]));
+  const stale = await read(file, { mode: "tail", gen: first.gen, tail: first.tail });
   assert.notEqual(stale.gen, first.gen);
   assert.equal(stale.items.length, 0);
-  const again = book.answer("b", { mode: "open" });
-  assert.deepEqual(again.items.filter((item) => item.kind === "user").map((item) => item.text), ["第一句", "换个问法"]);
+  assert.deepEqual((await read(file)).items.filter((item) => item.kind === "user").map((item) => item.text), ["第一句", "换个问法"]);
+});
+
+test("标题：第一句话；附着大图的也读得到", async () => {
+  const picture = { type: "image", data: "A".repeat(300_000), mimeType: "image/png" };
+  const file = write(scratch(), "s1", "/work/demo", Date.UTC(2026, 0, 1), []);
+  assert.equal(await title(file), "");
+  fs.appendFileSync(file, lines([{ ...user("u1", null, "", 1), message: { role: "user", content: [picture, { type: "text", text: "看这张\n第二行" }] } }]));
+  assert.equal(await title(file), "看这张");
 });
 
 test("会话存在哪、这次运行连着哪个", () => {
@@ -135,7 +139,21 @@ test("会话存在哪、这次运行连着哪个", () => {
   const cwd = process.platform === "win32" ? "C:\\work\\demo" : "/work/demo";
   const name = process.platform === "win32" ? "--C--work-demo--" : "--work-demo--";
   assert.equal(sessions.sessionDir(cwd, [], env), path.join(home, "sessions", name));
-  assert.equal(sessions.sessionDir(cwd, ["pi", "--session-dir", path.join(home, "flat")], env), path.join(home, "flat"));
+  // 另指了目录的：参数、变量、`cwd` 里的设置、配置目录里的设置，先写的优先
+  assert.equal(sessions.movedTo(cwd, [], env), "");
+  const here = scratch();
+  const setting = (dir, sessionDir) => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ sessionDir }));
+  };
+  setting(home, "~/talks");
+  assert.equal(sessions.sessionDir(here, [], env), path.join(os.homedir(), "talks"));
+  setting(path.join(here, ".pi"), "talks");
+  assert.equal(sessions.sessionDir(here, [], env), path.join(here, "talks"));
+  const moved = { ...env, PI_CODING_AGENT_SESSION_DIR: path.join(home, "moved") };
+  assert.equal(sessions.sessionDir(here, [], moved), path.join(home, "moved"));
+  assert.equal(sessions.sessionDir(here, ["pi", "--session-dir", "~/flat"], moved), path.join(os.homedir(), "flat"));
+  fs.unlinkSync(path.join(home, "settings.json"));
 
   const dir = sessions.sessionDir(cwd, [], env);
   fs.mkdirSync(dir, { recursive: true });
@@ -159,7 +177,7 @@ test("会话存在哪、这次运行连着哪个", () => {
   assert.deepEqual(sessions.locate(fresh), { file: next, id: "next", sure: true });
 });
 
-test("在同一个终端里退出再启动：上一次的关闭晚到，不动新的", () => {
+test("在同一个终端里退出再启动：上一次的关闭晚到，不动新的", async () => {
   const cwd = process.platform === "win32" ? "C:\\work\\demo" : "/work/demo";
   const env = { PI_CODING_AGENT_DIR: scratch() };
   const dir = sessions.sessionDir(cwd, [], env);
@@ -168,19 +186,19 @@ test("在同一个终端里退出再启动：上一次的关闭晚到，不动�
   write(dir, "two", cwd, Date.UTC(2026, 0, 2), [user("u1", null, "第二次", 1)]);
   const at = (run) => ({ session: "t1", run, bind: 1, serve: 1 });
   const open = (run, id) => requests["session.open"]({ at: at(run), group: "session", ctx: { cwd, env }, argv: ["pi", "--session-id", id] });
-  const read = (run) => requests["records.read"]({ at: at(run), mode: "open" }).items[0].text;
+  const read = async (run) => (await requests["records.read"]({ at: at(run), mode: "open" })).items[0].text;
   open(1, "one");
-  assert.equal(read(1), "第一次");
+  assert.equal(await read(1), "第一次");
   open(2, "two");
   notifications["session.close"]({ at: at(1), group: "session" });
-  assert.equal(read(2), "第二次");
+  assert.equal(await read(2), "第二次");
   // 过期的、关了的都回「过期」
   const stale = { code: codes.STALE };
-  assert.throws(() => read(1), stale);
+  await assert.rejects(read(1), stale);
   open(1, "one");
-  assert.equal(read(2), "第二次");
+  assert.equal(await read(2), "第二次");
   notifications["session.close"]({ at: at(2), group: "session" });
-  assert.throws(() => read(2), stale);
+  await assert.rejects(read(2), stale);
 });
 
 test("启动、恢复的参数表", () => {
@@ -198,7 +216,7 @@ test("启动、恢复的参数表", () => {
   assert.equal(back.conversation, "s9");
 });
 
-test("预设用了另一套配置：没在跑的对话照那一套找", () => {
+test("预设用了另一套配置：没在跑的对话照那一套找", async () => {
   const home = scratch();
   const cwd = process.platform === "win32" ? "C:\\work\\demo" : "/work/demo";
   const env = { PI_CODING_AGENT_DIR: home };
@@ -209,8 +227,18 @@ test("预设用了另一套配置：没在跑的对话照那一套找", () => {
   assert.deepEqual(origin, { config_dir: home, cwd });
   const ref = { conversation: "s9", origin };
   assert.equal(requests["handoff.path"]({ ref }).path, file);
-  assert.equal(requests["records.read"]({ ref, mode: "open" }).items[0].text, "在另一套里");
+  assert.equal((await requests["records.read"]({ ref, mode: "open" })).items[0].text, "在另一套里");
   assert.deepEqual(plan({ ctx: { argv: [], cwd }, ref }, true).argv, ["pi", "--session", file]);
+
+  // 会话另放在别处的预设：在哪也记进引用
+  const flat = scratch();
+  const other = write(flat, "s8", cwd, Date.UTC(2026, 0, 1), [user("u1", null, "另放的", 1)]);
+  const made = requests["config.resolve"]({ ctx: { cwd, env, argv: ["pi", "--session-dir", flat] } });
+  assert.deepEqual(made.records, { dir: flat });
+  assert.equal(requests["handoff.path"]({ ref: { conversation: "s8", ...made } }).path, other);
+  assert.throws(() => requests["handoff.path"]({ ref: { conversation: "s9", ...made } }), { code: codes.MISSING });
+  const { sessions: listed } = await requests["sessions.list"]({ ctx: { cwd, env, argv: ["pi", "--session-dir", flat], program: "pi-agent/pi" } });
+  assert.deepEqual(listed.map((one) => [one.ref.conversation, one.title]), [["s8", "另放的"]]);
 });
 
 test("在程序里换到别的对话（/resume）：照屏幕上重画的那几句认是哪个", () => {

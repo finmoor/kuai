@@ -4,7 +4,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
-const { flavorOf, page, web } = require("./web.js");
+const { aliased, flavorOf, page, web } = require("./web.js");
 
 test("远程地址 → 网页：各种写法，账号、密码、ssh 的端口不带", () => {
   const base = (url) => web(url)?.base;
@@ -18,7 +18,23 @@ test("远程地址 → 网页：各种写法，账号、密码、ssh 的端口�
   }
 });
 
-test("平台：公开的站点直接认，自己搭的看名字，看不出是空的", () => {
+test("ssh 配置里起的名字换成真正的主机；走 443 端口的换回网页的域名", () => {
+  assert.equal(aliased("git@github-work:acme/app.git"), "github-work");
+  assert.equal(aliased("ssh://git@Git-Work:2222/acme/app.git"), "git-work");
+  for (const plain of ["git@github.com:acme/app.git", "https://git.example.com/acme/app", "ssh://git@ssh.github.com:443/acme/app.git", "/srv/app.git", ""]) {
+    assert.equal(aliased(plain), "", plain);
+  }
+  assert.equal(web("git@github-work:acme/app.git", "github.com").base, "https://github.com/acme/app");
+  assert.equal(web("git@github-work:acme/app.git", "ssh.github.com").base, "https://github.com/acme/app");
+  assert.equal(web("git@git-work:acme/app.git", "").base, "https://git-work/acme/app");
+  assert.equal(web("ssh://git@ssh.github.com:443/acme/app.git").base, "https://github.com/acme/app");
+  assert.equal(web("ssh://git@altssh.gitlab.com:443/acme/app.git").base, "https://gitlab.com/acme/app");
+});
+
+test("平台：公开的站点直接认，设置只管别的，都没有就看名字", () => {
+  assert.equal(flavorOf("github.com", "gitea"), "github");
+  assert.equal(flavorOf("git.example.com", "gitea"), "gitea");
+  assert.equal(flavorOf("gitlab.example.com", "gitea"), "gitea");
   assert.equal(flavorOf("codeberg.org"), "gitea");
   assert.equal(flavorOf("gitlab.example.com:8443"), "gitlab");
   assert.equal(flavorOf("git.example.com"), "");

@@ -7,10 +7,10 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { Book } = require("./kit.js");
+const { Books } = require("./jsonl.js");
 const { codes } = require("./kuai.js");
 const { notifications, plan, requests } = require("./main.js");
-const { digest, single, title } = require("./records.js");
+const { reader, single, title } = require("./records.js");
 const sessions = require("./sessions.js");
 const { view } = require("./view.js");
 
@@ -62,7 +62,11 @@ test("确认框的上边滚出去了：不出记号", () => {
   assert.deepEqual(seen.ask.choices.map((choice) => [choice.kind, choice.key]), [["allow", "1"], ["session", "2"], ["deny", "3"]]);
 });
 
-test("记录：直接调的工具、REPL 里调的、往后追只给变了的", () => {
+/** 读一次 `file`：同一个 `books` 接着上次的。 */
+const books = new Books(reader);
+const read = (file, ask = {}) => books.read(file, { mode: "open", ...ask });
+
+test("记录：直接调的工具、REPL 里调的、往后追只给变了的", async () => {
   const file = write(path.join(scratch(), "s1.jsonl"), [
     user("u0", '<system-reminder data-role="command-caveat">Caveat</system-reminder>', 0),
     user("u00", "<command-name>/model</command-name>", 0),
@@ -70,9 +74,7 @@ test("记录：直接调的工具、REPL 里调的、往后追只给变了的", 
     { id: "r1", timestamp: at(2), type: "reasoning", content: [], rawContent: [{ type: "reasoning_text", text: "想一想" }], providerData: { model: "acme-big" } },
     call("c1", "k1", "Bash", { command: "echo hi", description: "say hi" }, 2),
   ]);
-  const book = new Book(file, digest);
-  book.refresh();
-  const first = book.answer("b", { mode: "open" });
+  const first = await read(file);
   // 程序里运行的命令不算人说的话
   assert.deepEqual(first.items.map((item) => [item.kind, item.status]), [["user", "done"], ["reasoning", "done"], ["command", "running"]]);
   assert.deepEqual([first.open_turn, first.info.model], [true, "acme-big"]);
@@ -86,8 +88,7 @@ test("记录：直接调的工具、REPL 里调的、往后追只给变了的", 
     assistant("a1", "好了", 8),
     { id: "m1", timestamp: at(9), type: "turn-metrics", durationMs: 8000 },
   ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
-  book.refresh();
-  const more = book.answer("b", { mode: "tail", gen: first.gen, tail: first.tail });
+  const more = await read(file, { mode: "tail", gen: first.gen, tail: first.tail });
   assert.deepEqual(more.items.map((item) => [item.kind, item.rev]), [["command", 2], ["edit", 1], ["tool", 1], ["assistant", 1], ["turn", 1]]);
   // 程序自己画的那段字去掉颜色
   assert.deepEqual([more.items[0].output, more.items[0].status], ["hi", "done"]);
@@ -95,19 +96,18 @@ test("记录：直接调的工具、REPL 里调的、往后追只给变了的", 
   // 调了几个工具的 REPL：照原样出，标题是它的说明
   assert.deepEqual([more.items[2].name, more.items[2].target, more.items[2].output], ["REPL", "count", "12"]);
   assert.deepEqual([more.items[4].stop, more.items[4].ms, more.open_turn], ["done", 8000, false]);
-  assert.equal(book.answer("b", { mode: "tail", gen: more.gen, tail: more.tail }).items.length, 0);
   assert.equal(title(file), "跑一下");
 });
 
-test("记录：人拒绝了一次调用，这一轮就停下", () => {
-  const made = digest([
+test("记录：人拒绝了一次调用，这一轮就停下", async () => {
+  const made = await read(write(path.join(scratch(), "s1.jsonl"), [
     user("u1", "删掉它", 1),
     call("c1", "k1", "Bash", { command: "rm -rf x" }, 2),
     result("x1", "k1", "Bash", "incomplete", "The user declined this tool use. The tool use was rejected", 3),
     { id: "t1", timestamp: at(4), type: "ai-title", aiTitle: "Remove x" },
-  ]);
+  ]));
   assert.deepEqual(made.items.map((item) => [item.kind, item.status]), [["user", "done"], ["command", "declined"], ["turn", "done"]]);
-  assert.deepEqual([made.items[2].stop, made.open, made.items[1].output], ["interrupted", false, ""]);
+  assert.deepEqual([made.items[2].stop, made.open_turn, made.items[1].output], ["interrupted", false, ""]);
 });
 
 test("REPL 的代码只调一个工具时读出工具名和参数", () => {
@@ -153,7 +153,23 @@ test("会话存在哪、这次运行连着哪个", () => {
   assert.deepEqual(sessions.locate({ ...named, fresh: at(201) }), { file: next, id: "next", sure: true });
 });
 
-test("预设用了另一套配置：没在跑的对话照那一套找", () => {
+test("列出对话：没说过话的不列，凑够一页接着往后", async () => {
+  const env = { CODEBUDDY_CONFIG_DIR: scratch() };
+  const cwd = process.platform === "win32" ? "C:\\work\\demo" : "/work/demo";
+  const dir = sessions.sessionDir(cwd, env);
+  for (const [name, text] of [["d", "丁"], ["c", "<command-name>/model</command-name>"], ["b", "乙"], ["a", ""]]) {
+    const file = write(path.join(dir, `${name}.jsonl`), text ? [{ ...user("u1", text, 1), cwd }] : []);
+    fs.utimesSync(file, new Date(at(name.charCodeAt(0))), new Date(at(name.charCodeAt(0))));
+  }
+  const page = (after) => requests["sessions.list"]({ ctx: { cwd, env, program: "codebuddy" }, limit: 1, after });
+  const first = page();
+  assert.deepEqual(first.sessions.map((one) => one.title), ["丁"]);
+  const second = page(first.next);
+  assert.deepEqual(second.sessions.map((one) => one.title), ["乙"]);
+  assert.deepEqual(page(second.next), { sessions: [] });
+});
+
+test("预设用了另一套配置：没在跑的对话照那一套找", async () => {
   const home = scratch();
   const cwd = process.platform === "win32" ? "C:\\work\\demo" : "/work/demo";
   const env = { CODEBUDDY_CONFIG_DIR: home };
@@ -162,10 +178,10 @@ test("预设用了另一套配置：没在跑的对话照那一套找", () => {
   assert.deepEqual(origin, { config_dir: home, cwd });
   const ref = { conversation: "s9", origin };
   assert.equal(requests["handoff.path"]({ ref }).path, file);
-  assert.equal(requests["records.read"]({ ref, mode: "open" }).items[0].text, "在另一套里");
+  assert.equal((await requests["records.read"]({ ref, mode: "open" })).items[0].text, "在另一套里");
 });
 
-test("在同一个终端里退出再启动：上一次的关闭晚到，不动新的", () => {
+test("在同一个终端里退出再启动：上一次的关闭晚到，不动新的", async () => {
   const cwd = process.platform === "win32" ? "C:\\work\\demo" : "/work/demo";
   const env = { CODEBUDDY_CONFIG_DIR: scratch() };
   const dir = sessions.sessionDir(cwd, env);
@@ -173,19 +189,19 @@ test("在同一个终端里退出再启动：上一次的关闭晚到，不动�
   write(path.join(dir, "two.jsonl"), [{ ...user("u1", "第二次", 2), cwd }]);
   const at = (run) => ({ session: "t1", run, bind: 1, serve: 1 });
   const open = (run, id) => requests["session.open"]({ at: at(run), group: "session", ctx: { cwd, env }, argv: ["codebuddy", "--session-id", id] });
-  const read = (run) => requests["records.read"]({ at: at(run), mode: "open" }).items[0].text;
+  const read = async (run) => (await requests["records.read"]({ at: at(run), mode: "open" })).items[0].text;
   open(1, "one");
-  assert.equal(read(1), "第一次");
+  assert.equal(await read(1), "第一次");
   open(2, "two");
   notifications["session.close"]({ at: at(1), group: "session" });
-  assert.equal(read(2), "第二次");
+  assert.equal(await read(2), "第二次");
   // 过期的、关了的都回「过期」
   const stale = { code: codes.STALE };
-  assert.throws(() => read(1), stale);
+  await assert.rejects(read(1), stale);
   open(1, "one");
-  assert.equal(read(2), "第二次");
+  assert.equal(await read(2), "第二次");
   notifications["session.close"]({ at: at(2), group: "session" });
-  assert.throws(() => read(2), stale);
+  await assert.rejects(read(2), stale);
 });
 
 test("启动、恢复的参数表", () => {

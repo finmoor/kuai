@@ -76,7 +76,7 @@ bins = ["pi"]
 
 - 做了画面组的，那一组也来一次，`group` 是 `screen`，`ctx` 里没有 `env`。
 - `pid` 是程序自己的进程（不是 shell，不是包装脚本），`argv` 是它的命令行，`started` 是它什么时候起的，查不到是 0。
-- `ctx.cwd` 是终端开在哪；`ctx.env` 里只有指定配置目录的那个变量（程序表里的，或 `[program]` 的 `config` 写的），是程序现在用的；用默认目录的没有。`ctx.version` 是程序的版本，`locate` 报过才有。`ctx.user.root` 是不是管理员（有的程序不让管理员用某种权限模式）。
+- `ctx.cwd` 是终端开在哪；`ctx.env` 里只有说东西放在哪的几个变量（程序表里的，或 `[program.config]` 的 `env`、`also` 写的），是程序现在用的；没设的没有。`ctx.version` 是程序的版本，`locate` 报过才有。`ctx.user.root` 是不是管理员（有的程序不让管理员用某种权限模式）。
 - `title` 是终端现在的标题，刚起来是空的。启动时指定了会话号的以后会放在 `conversation`，现在还没有，照命令行认。
 - 回了才会来问别的，所以在这里把 `at.session`、`at.run` 和要用的几样记下来。`at.run` 比手上的大就是新的一次，上一次记的都不要。
 
@@ -226,11 +226,13 @@ bins = ["pi"]
 - `open_turn`：最后一轮还没写完。
 - `state`：`ok`；`busy` 暂时读不了（库锁着），过会再来；`cursor` 位置认不得了，会重新 `open`；`gone` 记录没了。
 - `info` 是对话的情况，知道几样写几样：到第几轮、模型、思考深度、权限模式、标题、工作目录、上下文用了多少（`max` 不知道写 0）。
-- `ref` 里没有 `records` 的（休眠、归档了的），照会话号和 `origin` 去找：`cwd` 是开在哪个目录，`config_dir` 是 `config.resolve` 回的。
+- `ref` 里的 `records` 不一定指着文件（休眠、归档了的，是 `config.resolve` 回的，没回就没有）：照会话号和 `origin` 去找，`cwd` 是开在哪个目录，`config_dir` 是 `config.resolve` 回的。找不到的 `state` 回 `gone`。
 
 每条是什么、各带什么见「[条目](#条目)」。
 
 `watched`：这份记录插件自己盯着，变了会说（见下）。没有它时 kuaid 干活时 1 秒、闲着 3 秒来问一次；有它的 3 秒、30 秒。
+
+记录是一行一条 JSON 的，用 SDK 的 [`jsonl.js`](#用-jsonljs-读) 读，上面这些都不用自己做。
 
 ### `records.dirty`
 
@@ -269,7 +271,7 @@ bins = ["pi"]
   "env": {"set": {"PI_QUIET": "1"}},
   "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
   "ready_ms": 60000,
-  "refused": [{"option": "mode", "why": "pi 没有权限模式"}]
+  "refused": [{"option": "mode", "why": "pi 没有权限模式", "why_en": "pi has no permission modes"}]
 }}
 ```
 
@@ -278,12 +280,12 @@ bins = ["pi"]
 - `with_prompt`：第一句话能当参数传的写它，`{prompt}` 放在最后，前面最多比 `argv` 多一个参数：`--`，或 `-p` 这样的（kuaid 在话前面补一个空格，免得以 `-` 开头的被当成选项）。不写、shell 里传不了的，kuaid 等程序停在输入框再贴进去，要有 `view`。
 - `env.set` 加进终端的环境变量。
 - `ready_ms`：从启动到连上对话最多等多久，不到 30 秒的按 30 秒。
-- `refused`：选了、但这次用不上的，`why` 告诉用户为什么；有它就不启动。
+- `refused`：选了、但这次用不上的，`why` 告诉用户为什么（`why_en` 是英文的）；有它就不启动。
 - `conversation`：定得下来的会话号。请求里也会有（由 kuaid 起号），两样现在都还没用上。
 
 ### `resume`
 
-接着一个旧对话。多一个 `ref`（没有 `records`，和读归档的一样），回的和 `launch` 一样。
+接着一个旧对话。多一个 `ref`（和读归档的一样），回的和 `launch` 一样。
 
 ```json
 {"jsonrpc": "2.0", "id": 13, "method": "resume", "params": {
@@ -383,16 +385,21 @@ bins = ["pi"]
 
 ### `config.resolve`
 
-预设用的是哪一套配置：填了「配置目录」的在 `ctx.env` 里，没填的回默认的。读休眠、归档的对话和继续对话时先问它，回的 `origin` 放进 `ref`。只有一套配置的不用做，`origin` 里只有 `cwd`。
+预设用的是哪一套配置：填了「配置目录」的在 `ctx.env` 里，没填的回默认的。读休眠、归档的对话和继续对话时先问它，回的 `origin`、`records` 放进 `ref`。只有一套配置的不用做，`origin` 里只有 `cwd`。
+
+`ctx.argv` 是预设的命令拆成的参数。程序的参数能把记录换个地方放的，照它算出来写进 `records`（格式自己定），没换的不写。
 
 ```json
 {"jsonrpc": "2.0", "id": 17, "method": "config.resolve", "params": {
   "ctx": {
     "os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi",
-    "argv": [], "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"}, "user": {"root": false}
+    "argv": ["pi", "--session-dir", "talks"], "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"}, "user": {"root": false}
   }
 }}
-{"jsonrpc": "2.0", "id": 17, "result": {"origin": {"config_dir": "/home/me/.pi-work", "cwd": "/home/me/app"}}}
+{"jsonrpc": "2.0", "id": 17, "result": {
+  "origin": {"config_dir": "/home/me/.pi-work", "cwd": "/home/me/app"},
+  "records": {"dir": "/home/me/app/talks"}
+}}
 ```
 
 ## 条目
@@ -457,6 +464,92 @@ bins = ["pi"]
 - `error` 的 `fail`：`overloaded` 服务器过载、`rate_limited` 请求太频繁、`server` 服务器出错、`network` 网络断了、`auth` 登录失效、`context_full` 上下文满了、`limit` 额度用完（另写是哪一项 `limit`、什么时候重置 `resets`，这一处是秒）、`compaction` 压缩失败、`refused` 被拒绝、`execution` 程序自己出错、`other`。程序重试过几次写 `retries`。各端照它写提示、给按钮。
 - `turn` 的 `stop`：`done`（不写就是它）、`interrupted` 用户打断、`limit` 额度用完、`auth` 没登录、`error`。后三样都显示「失败」，原因在前面另写一条 `error`。
 - 图只写编号和格式，要看时来取（`records.image`）。
+
+## 用 jsonl.js 读
+
+[`jsonl.js`](../sdk/jsonl.js) 替你做 `records.read`：从上次读到的地方接着读、攒成条目、数修订号、翻页，文件被重写、换掉、删掉都认得，运行中的顺便盯着。和 `kuai.js` 一起拷进插件目录，也不要改。
+
+下面是一个完整的插件：这家程序一个对话一个文件 `~/.aide/<会话号>.jsonl`，一行是一条 `{"id", "role", "text", "time"}`。
+
+```js
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const { Books, unwatch } = require("./jsonl.js");
+const { codes, fail, serve } = require("./kuai.js");
+
+const dir = path.join(os.homedir(), ".aide");
+const fileOf = (conversation) => path.join(dir, `${conversation}.jsonl`);
+
+/** 各个终端里的这一次运行：session → {run, started, file} */
+const runs = new Map();
+
+function running(at) {
+  const found = runs.get(at.session);
+  if (found?.run !== at.run) throw fail("没有这个会话", { code: codes.STALE, en: "No such session" });
+  return found;
+}
+
+// 每份文件从头读时叫一次，回的 add 一行收一条
+const books = new Books((items) => {
+  let turn = 0;
+  items.info = { turn };
+  return {
+    add({ id, role, text, time }) {
+      if (role === "user") {
+        turn += 1;
+        items.info = { turn };
+      }
+      items.open = role === "user";
+      items.put({ id, turn, at: time, status: "done", kind: role, text });
+    },
+  };
+});
+
+serve(
+  {
+    "session.open"({ at, started }) {
+      if (!(runs.get(at.session)?.run > at.run)) runs.set(at.session, { run: at.run, started, file: "" });
+      return {};
+    },
+
+    // 程序起来以后建的那个文件
+    locate({ at }) {
+      const run = running(at);
+      const names = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+      const born = names.filter((name) => fs.statSync(path.join(dir, name)).birthtimeMs >= run.started);
+      if (born.length === 0) return { state: "pending" };
+      const conversation = path.basename(born[0], ".jsonl");
+      run.file = fileOf(conversation);
+      return { state: "bound", conversation, records: {}, sure: born.length === 1 };
+    },
+
+    // 第一个参数是哪个文件，还没有的给空的
+    "records.read": (ask) => books.read(ask.at ? running(ask.at).file : fileOf(ask.ref.conversation), ask),
+  },
+  {
+    on: {
+      "session.close"({ at }) {
+        if (runs.get(at.session)?.run !== at.run) return;
+        runs.delete(at.session);
+        unwatch(at.session);
+      },
+    },
+  },
+);
+```
+
+- `new Books(reader)`：`reader(items)` 造一个从头读的，回 `{add, pick}`。
+  - `add(entry)` 收一条。回 `false` 是接不上（程序退回前面另起了一支），会从头再读一遍。
+  - `pick(entries)` 可以不写：从头读时先问它哪几条算数、照什么先后。
+- `items.put(item)`：放一条，写成「[条目](#条目)」那样，`rev` 不用写。编号没见过的接在最后，见过的换掉原来那条。
+- `items.get(id)`：现在的那一条，要改它就展开了再 `put`：`items.put({ ...items.get(id), output, status: "done" })`。
+- `items.info` 是对话的情况，改了就整个换；`items.open` 是最后一轮还没写完。
+- `books.read(file, ask)`：就是 `records.read` 的回答。
+- `unwatch(session)`：不再盯这个会话的文件。
+- `peek(file, bytes, {end, only})`：只看文件的开头，`end: true` 看末尾；`only(行)` 回假的不解析。找标题、认是不是这个目录的对话用它。
+- `entries(file, only)`：从头一条条给，`for await` 着用，够了就 `break`。找一张图用它。
 
 ## 时限和出错
 

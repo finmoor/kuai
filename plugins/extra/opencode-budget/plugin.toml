@@ -20,4 +20,5 @@ label = "每月预算（美元）"
 label_en = "Monthly budget (USD)"
 kind = "number"
 required = true
+min = 1
 example = "50"

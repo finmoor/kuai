@@ -2,7 +2,7 @@
 
 要人填的几样（令牌、地址、预算）写在清单里，各端照着画表单，kuaid 存值、查值，插件起来时拿到。
 
-填的地方：「管理此主机」的「插件」页，手机在主机页的「插件」里。命令行：`kuai plugin config <插件名>` 看，`kuai plugin config <插件名> 名称=值…` 填。
+填的地方：「管理此主机」的「插件」页，手机在主机页的「插件」里。命令行用 `kuai plugin config`，见[调试](#调试)。
 
 外挂插件：[`opencode-budget`](../extra/opencode-budget) 要填每月预算，[`http-trigger`](../extra/http-trigger) 要填口令，[`disk-watch`](../extra/disk-watch)、[`permalink`](../extra/permalink) 都有默认值，不填也能用。
 
@@ -23,11 +23,14 @@ id = "port"
 label = "端口"
 kind = "number"
 default = 8795
+min = 1                    # 数的范围，两头都算在内；可以只写一头
+max = 65535
 
 [[setting]]
 id = "server"
 label = "服务器"
 example = "https://git.example.com"    # 空框里的示例，不是默认值
+endpoint = true            # 决定连到哪：改了它，存着的密码要重填，见下面
 
 [[setting]]
 id = "flavor"
@@ -56,9 +59,19 @@ source = true              # 有哪些可选由插件给，见 field.options；�
 | `secret` | 一段字。密码、令牌用它：Windows 上存在凭据管理器里，别的系统上存在只有自己能读的文件里，存下后各端只看得到「已填」；不能写 `default` |
 | `bool` | `true`、`false` |
 | `choice` | `options` 里的一个 |
-| `number` | 数 |
+| `number` | 数，整数和小数都收；要整数的自己核对 |
 
-通知渠道每个去处要填的（`[[notify.field]]`，见 [notify.md](notify.md)）、SSH 页的主机要填的（`[[connect.field]]`，见 [connect.md](connect.md)）、触发器每个任务要填的（`[[trigger.field]]`，见 [trigger.md](trigger.md)）是同一种写法。
+**有密码、又能改地址的，地址那一格写上 `endpoint = true`。** 密码跟着填它时的地址走：地址改了，存着的不再交给插件，保存时要求重填。不写的话，别人改一下地址，就能让插件把存着的密码发到那里去。
+
+别处要填的是同一种写法：
+
+| | |
+|---|---|
+| `[[notify.field]]` | 通知渠道的每个去处，见 [notify.md](notify.md) |
+| `[[connect.field]]` | SSH 页的主机，见 [connect.md](connect.md) |
+| `[[trigger.field]]` | 触发器的每个任务，见 [trigger.md](trigger.md)。不能有密码类的 |
+| `[[hosts.field]]` | 主机来源，见 [hosts.md](hosts.md) |
+| `[[reach.field]]` | 接入方式的每台主机，见 [reach.md](reach.md)。不能有密码类的 |
 
 ## 消息
 
@@ -101,7 +114,7 @@ SDK 里是 `kuai.settings`，握手时填好：`kuai.settings.token`。
 ```
 
 - `for` 是哪一样东西的字段：插件自己的设置是 `setting`，别的写成 `种类/编号`，如 `notify/ntfy`。
-- `values` 是别的格现在填着的，密码类存过的也在。
+- `values` 是别的格现在填着的，密码类存过的也在（`endpoint` 的那一格和存的时候不一样了就不在）。
 - `query` 是已经打的字，空的是全部。照它筛好再回，最多 1000 个。
 - `value` 是存下的值；`text` 是给人看的名字，不写就是值本身；`detail` 是名字后面的一句，可以没有。
 
@@ -120,8 +133,12 @@ if (!settings.token) {
 ## 调试
 
 ```sh
-kuai plugin config http-trigger                          # 各项和现在的值，密码类的只写「已填」
-kuai plugin config http-trigger token=k7Q2 port=8800     # 只写要改的，没提到的照旧
+kuai plugin config http-trigger                # 各项和现在的值，密码类的只写「已填」
+kuai plugin config http-trigger port=8800      # 只写要改的，没提到的照旧
+kuai plugin config http-trigger token          # 密码类的只写名称：在终端里问，输入不显示；不在终端里时从标准输入读一行
+kuai plugin config http-trigger port= token=   # 等号后面空着是清掉
 kuai plugin config http-trigger --json
-kuai plugin options my-plugin setting project app        # 问 project 这一格有哪些可选
+kuai plugin options my-plugin setting project app    # 问 project 这一格有哪些可选
 ```
+
+密码不要写成 `token=…`：会留在 shell 的历史里，运行时别的用户也看得到。

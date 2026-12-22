@@ -7,7 +7,7 @@
 ## 清单
 
 ```toml
-resident = true              # 一直跑着。要自己盯着什么的才写
+resident = true              # 一直跑着。要自己盯着什么的才写。写在清单最上面，各个 [[…]] 之前
 
 [[notice]]
 id = "low"                   # 小写字母、数字、-、_。别处写成「插件名/编号」：disk-watch/low
@@ -38,15 +38,33 @@ default = true               # 新加的通知渠道默认勾上。只给要人�
   "title_en": "/ is 93% full",
   "text_en": "6.8 GB left"
 }}
-{"jsonrpc": "2.0", "id": 1, "result": {}}
+{"jsonrpc": "2.0", "id": 1, "result": {"heard": true}}
 ```
 
 - `kind` 是 `[[notice]]` 的 `id`。
 - `title`、`text` 是给人看的两行，`text` 可以不写。`title_en`、`text_en` 是英文的，去处选了英文时用；不写就用前两样。
-- 回 `{}` 是收下了，不是已经发出去了。没人勾这一类、没人订阅时也回 `{}`。
-- 同一件事不要反复报：报过的记在数据目录里，好转了再重新算（`disk-watch` 要降到通知的线以下 2 个百分点，再满才再报）。
+- `heard`：有没有人收，就是有没有渠道勾了这一类、有没有插件订阅它。`true` 只说明 kuaid 收下了，发送失败的由它重试。
+- 同一件事不要反复报：报过的记在数据目录里，好转了再重新算（`disk-watch` 要降到通知的线以下 2 个百分点，再满才再报）。`heard` 是 `false` 的不要记：装插件往往在添加渠道之前，记了就再也不报了。
 
-SDK：`await kuai.notice({ kind: "low", title, text, title_en, text_en })`。
+SDK 里 `notice()` 直接回 `heard`：
+
+```js
+const { load, notice, save, serve } = require("./kuai.js");
+
+/** 报过的记下，好了再清掉。 */
+async function check() {
+  const told = load("told.json", false);
+  const low = freePercent() < 10;    // 自己的检查
+  if (low && !told) save("told.json", await notice({ kind: "low", title: "磁盘将满", title_en: "Disk almost full" }));
+  if (!low && told) save("told.json", false);
+}
+
+serve({}, {
+  start() {
+    setInterval(() => check().catch(console.error), 300_000);    // 握手以后才能问 kuaid
+  },
+});
+```
 
 ## 时限和出错
 

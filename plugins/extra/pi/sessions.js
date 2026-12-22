@@ -1,7 +1,8 @@
 // pi 把会话存在哪、哪个文件是这次运行的。
 //
 // - 默认在 `~/.pi/agent/sessions/--<目录>--/<时刻>_<会话号>.jsonl`，`<目录>` 是工作目录去掉开头的
-//   分隔符、把 `/`、`\`、`:` 换成 `-`。`--session-dir <目录>` 时直接放在那个目录里。
+//   分隔符、把 `/`、`\`、`:` 换成 `-`。另指了目录的（`--session-dir`、`PI_CODING_AGENT_SESSION_DIR`、设置里
+//   的 `sessionDir`，先写的优先）直接放在那里，各个工作目录的混在一起。
 // - 文件的第一行是 `{"type":"session","id":…,"cwd":…}`。说第一句话之前不写文件。
 "use strict";
 
@@ -9,9 +10,29 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
+const { peek } = require("./jsonl.js");
+
+/** 展开开头的 `~`；相对的从 `cwd` 算。 */
+function full(text, cwd = os.homedir()) {
+  return path.resolve(cwd, text.replace(/^~(?=$|[/\\])/, () => os.homedir()));
+}
+
 /** pi 的配置目录。`env` 是开这个终端时另设的变量。 */
 function agentDir(env = {}) {
-  return env.PI_CODING_AGENT_DIR || process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
+  return full(env.PI_CODING_AGENT_DIR || process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent"));
+}
+
+/** 在 `cwd` 里运行时的设置：配置目录里的，盖上 `cwd` 里的。 */
+function settings(cwd, env = {}) {
+  const read = (dir) => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(dir, "settings.json"), "utf8"));
+    } catch {
+      // 没有设置文件
+      return {};
+    }
+  };
+  return { ...read(agentDir(env)), ...(cwd ? read(path.join(cwd, ".pi")) : {}) };
 }
 
 /** 参数表里 `name` 后面的那个值；没有是 undefined。 */
@@ -22,12 +43,17 @@ function flag(argv, ...names) {
   return undefined;
 }
 
+/** 会话另放在哪个目录；没另指的是空的。 */
+function movedTo(cwd, argv = [], env = {}) {
+  const given =
+    flag(argv, "--session-dir") || env.PI_CODING_AGENT_SESSION_DIR || process.env.PI_CODING_AGENT_SESSION_DIR || settings(cwd, env).sessionDir;
+  return typeof given === "string" && given ? full(given, cwd) : "";
+}
+
 /** 在 `cwd` 里运行的 pi 把会话存在哪个目录。 */
-function sessionDir(cwd, argv = [], env = {}) {
-  const given = flag(argv, "--session-dir");
-  if (given) return path.resolve(cwd, given);
+function sessionDir(cwd, argv, env) {
   const name = cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-");
-  return path.join(agentDir(env), "sessions", `--${name}--`);
+  return movedTo(cwd, argv, env) || path.join(agentDir(env), "sessions", `--${name}--`);
 }
 
 function samePath(a, b) {
@@ -35,26 +61,35 @@ function samePath(a, b) {
   return process.platform === "win32" ? clean(a).toLowerCase() === clean(b).toLowerCase() : clean(a) === clean(b);
 }
 
-/** 文件开头的那一行（会话号、目录、什么时候建的）；不是会话文件是 null。 */
+/** 各个会话文件的第一行，写下就不变：文件 → {id, cwd, created} */
+const heads = new Map();
+
+/** 会话号、目录、什么时候建的；不是会话文件（或还没写好第一行）是 undefined。 */
 function header(file) {
-  let handle;
-  try {
-    handle = fs.openSync(file, "r");
-    const buffer = Buffer.alloc(4096);
-    const read = fs.readSync(handle, buffer, 0, buffer.length, 0);
-    const line = buffer.subarray(0, read).toString("utf8").split("\n")[0];
-    const head = JSON.parse(line);
-    if (head.type !== "session" || typeof head.id !== "string") return null;
-    return { id: head.id, cwd: head.cwd ?? "", created: Date.parse(head.timestamp) || 0 };
-  } catch {
-    return null;
-  } finally {
-    if (handle !== undefined) fs.closeSync(handle);
+  if (!heads.has(file)) {
+    const [head] = peek(file, 4096);
+    if (head?.type !== "session" || typeof head.id !== "string") return undefined;
+    heads.set(file, { id: head.id, cwd: head.cwd ?? "", created: Date.parse(head.timestamp) || 0 });
+  }
+  return heads.get(file);
+}
+
+/** 一个会话文件。什么时候改的要用时才去问：一个目录里可能有几千个。 */
+class Session {
+  constructor(file, head) {
+    Object.assign(this, head, { file });
+  }
+
+  get updated() {
+    this.modified ??= Math.round(fs.statSync(this.file, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+    return this.modified;
   }
 }
 
-/** `dir` 里的会话文件，最近改的在前。`cwd` 给了的只要这个目录的（`--session-dir` 里各个目录的混在一起）。 */
-function list(dir, cwd) {
+const latest = (a, b) => b.updated - a.updated;
+
+/** `dir` 里的会话文件。`cwd` 给了的只要这个目录的。 */
+function files(dir, cwd) {
   let names;
   try {
     names = fs.readdirSync(dir);
@@ -65,22 +100,20 @@ function list(dir, cwd) {
   for (const name of names) {
     if (!name.endsWith(".jsonl")) continue;
     const file = path.join(dir, name);
-    let stat;
-    try {
-      stat = fs.statSync(file);
-    } catch {
-      continue;
-    }
     const head = header(file);
-    if (!head || (cwd && head.cwd && !samePath(head.cwd, cwd))) continue;
-    found.push({ file, ...head, updated: Math.round(stat.mtimeMs), size: stat.size });
+    if (head && (!cwd || !head.cwd || samePath(head.cwd, cwd))) found.push(new Session(file, head));
   }
-  return found.sort((a, b) => b.updated - a.updated);
+  return found;
+}
+
+/** 同 [`files`]，最近改的在前。 */
+function list(dir, cwd) {
+  return files(dir, cwd).sort(latest);
 }
 
 /** 会话号是 `id` 的那个文件。 */
 function byId(dir, id) {
-  return list(dir).find((one) => one.id === id) ?? null;
+  return files(dir).find((one) => one.id === id) ?? null;
 }
 
 /**
@@ -88,13 +121,12 @@ function byId(dir, id) {
  * 指定的会话号）, fresh（在程序里新开对话是什么时候，没有过是 0）}。回 {file, id, sure}，认不出是 null。
  */
 function locate(run) {
-  const dir = sessionDir(run.cwd, run.argv, run.env);
-  const all = list(dir, run.cwd);
+  const all = files(sessionDir(run.cwd, run.argv, run.env), run.cwd);
   if (run.switched) {
     // 在程序里换到了别的对话（/resume）：照屏幕上重画的那几句话认出来的；认不出的等它被写（说了下一句话）
     const guessed = run.guess && all.find((one) => samePath(one.file, run.guess));
     if (guessed) return { file: guessed.file, id: guessed.id, sure: false };
-    const after = all.filter((one) => one.updated >= run.switched);
+    const after = all.filter((one) => one.updated >= run.switched).sort(latest);
     if (after.length === 0) return null;
     run.guess = after[0].file;
     return { file: after[0].file, id: after[0].id, sure: after.length === 1 };
@@ -105,10 +137,10 @@ function locate(run) {
     return after.length > 0 ? { file: after[0].file, id: after[0].id, sure: after.length === 1 } : null;
   }
   // 进程起来以后建的：在程序里新开过对话（/new）就换到新的那个
-  const born = all.filter((one) => run.started > 0 && one.created >= run.started - 2000);
+  const born = all.filter((one) => run.started > 0 && one.created >= run.started - 2000).sort(latest);
   const wanted = run.conversation || flag(run.argv, "--session-id", "--session");
   if (wanted) {
-    const named = all.find((one) => one.id === wanted || one.id.startsWith(wanted) || samePath(one.file, path.resolve(run.cwd, wanted)));
+    const named = all.find((one) => one.id === wanted || one.id.startsWith(wanted) || samePath(one.file, full(wanted, run.cwd)));
     const newer = named && born.find((one) => one.created > named.created && one.updated > named.updated);
     if (newer) return { file: newer.file, id: newer.id, sure: false };
     if (named) return { file: named.file, id: named.id, sure: true };
@@ -117,7 +149,7 @@ function locate(run) {
   }
   if (born.length > 0) return { file: born[0].file, id: born[0].id, sure: born.length === 1 };
   // 接着原来的会话（-c、--resume）：进程起来以后改过的
-  const touched = all.filter((one) => run.started > 0 && one.updated >= run.started);
+  const touched = all.filter((one) => run.started > 0 && one.updated >= run.started).sort(latest);
   if (touched.length > 0) return { file: touched[0].file, id: touched[0].id, sure: touched.length === 1 };
   return null;
 }
@@ -145,4 +177,4 @@ function shown(all, rows, said) {
   return tie ? null : best;
 }
 
-module.exports = { agentDir, byId, flag, header, list, locate, sessionDir, shown };
+module.exports = { agentDir, byId, list, locate, movedTo, sessionDir, settings, shown };

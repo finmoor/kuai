@@ -3,57 +3,50 @@
 // 收发在 kuai.js 里；各条消息带什么见 plugins/docs/session.md、screen.md。
 "use strict";
 
-const childProcess = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { Book, emptyAnswer, unwatch, watch } = require("./kit.js");
-const { codes, fail, serve } = require("./kuai.js");
-const { digest, title } = require("./records.js");
+const { Books, unwatch } = require("./jsonl.js");
+const { codes, fail, run, serve } = require("./kuai.js");
+const { reader, title } = require("./records.js");
 const sessions = require("./sessions.js");
 const { view } = require("./view.js");
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 // 统一的权限模式 → `--permission-mode` 的值
 const MODES = { supervised: "default", edits: "acceptEdits", auto: "auto", plan: "plan", full: "bypassPermissions" };
-// 这个进程的记号：进程重起以后，记录的游标都不认
-const BOOT = Date.now().toString(36);
+/** 问到的版本用这么久（毫秒）：几个终端一起恢复时只问一次，程序更新了也看得到 */
+const FRESH = 60_000;
 
 /** 各个终端里的这一次运行：`at.session` → {run, cwd, argv, env, pid, started, conversation, …} */
 const runs = new Map();
-/** 读过的记录：文件 → Book */
-const books = new Map();
+/** 读过的记录 */
+const books = new Books(reader);
 
 /** `at` 说的那次运行。没收到过它的 `session.open`（这个进程重起过）、已经换成下一次的：回「过期」，kuaid 会重新打开。 */
 function running(at) {
-  const run = runs.get(at.session);
-  if (run?.run !== at.run) throw fail("没有这个会话", { code: codes.STALE });
-  return run;
-}
-
-function book(file) {
-  if (!books.has(file)) books.set(file, new Book(file, digest));
-  const found = books.get(file);
-  found.refresh();
+  const found = runs.get(at.session);
+  if (found?.run !== at.run) throw fail("没有这个会话", { code: codes.STALE, en: "No such session" });
   return found;
 }
 
-/** 运行 `codebuddy <参数>`，回它的输出；起不来、超时是空的。`set` 是预设里另设的变量。 */
-function codebuddy(args, set = {}) {
-  try {
-    // Windows 上是 npm 的 .cmd，要经 shell 起；参数都是写死的，不用加引号
-    const env = { ...process.env, ...set };
-    return childProcess.execSync(`codebuddy ${args}`, { env, encoding: "utf8", timeout: 20000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
-    return "";
-  }
-}
+let asked = { at: 0, version: null };
 
-let version;
+/** 装着的是哪一版。先回手上的，不等：问一次要几秒，问到了下一次 `locate` 带上。没问到的下次再问。 */
 function programVersion() {
-  if (version === undefined) version = /\d+\.\d+\.\d+/.exec(codebuddy("--version"))?.[0] ?? null;
-  return version;
+  if (Date.now() - asked.at >= FRESH) {
+    asked = { ...asked, at: Date.now() };
+    run("codebuddy", ["--version"]).then(
+      ({ stdout }) => {
+        asked.version = /\d+\.\d+\.\d+/.exec(stdout)?.[0] ?? null;
+      },
+      () => {
+        asked.version = null;
+      },
+    );
+  }
+  return asked.version ? { version: asked.version } : {};
 }
 
 /** 一个对话引用指的那个文件。 */
@@ -71,7 +64,7 @@ function plan(ask, resume) {
   let conversation;
   if (resume) {
     conversation = ask.ref?.conversation;
-    if (!conversation) throw fail("没有会话号", { code: codes.BAD_PARAMS });
+    if (!conversation) throw fail("没有会话号", { code: codes.BAD_PARAMS, en: "No conversation ID" });
     argv.push("--resume", conversation);
   } else {
     // 会话号自己定：定了号才认得出是哪次运行
@@ -84,7 +77,7 @@ function plan(ask, resume) {
     if (option === "model") argv.push("--model", String(value));
     else if (option === "effort" && EFFORTS.includes(value)) argv.push("--effort", String(value));
     else if (option === "mode" && MODES[value]) argv.push("--permission-mode", MODES[value]);
-    else refused.push({ option, why: "不认得这个选项" });
+    else refused.push({ option, why: "不认得这个选项", why_en: "Unknown option" });
   }
   return {
     argv,
@@ -97,15 +90,15 @@ function plan(ask, resume) {
 }
 
 /** 能选的模型、思考深度、权限模式：模型在 `codebuddy --help` 里 `--model` 的说明中列着。 */
-function caps(ask) {
-  const env = ask.ctx?.env ?? {};
+async function caps({ ctx }, { signal }) {
   let settings = {};
   try {
-    settings = JSON.parse(fs.readFileSync(path.join(sessions.configDir(env), "settings.json"), "utf8"));
+    settings = JSON.parse(fs.readFileSync(path.join(sessions.configDir(ctx.env), "settings.json"), "utf8"));
   } catch {
     // 没有设置文件
   }
-  const listed = /Currently supported:\s*\(([^)]*)\)/.exec(codebuddy("--help", env))?.[1] ?? "";
+  const { stdout } = await run("codebuddy", ["--help"], { signal, timeout: 60_000, env: ctx.env });
+  const listed = /Currently supported:\s*\(([^)]*)\)/.exec(stdout)?.[1] ?? "";
   const ids = listed.split(",").map((id) => id.trim()).filter(Boolean);
   // 设置里的那个不在说明里列着的也算
   if (typeof settings.model === "string" && settings.model && !ids.includes(settings.model)) ids.unshift(settings.model);
@@ -126,16 +119,16 @@ const requests = {
     const known = runs.get(session);
     if (known?.run > number) return {};
     // 上一次运行留下的不要
-    const run = known?.run === number ? known : {};
+    const old = known?.run === number ? known : {};
     runs.set(session, {
-      ...run,
+      ...old,
       run: number,
-      cwd: params.ctx?.cwd || run.cwd || "",
-      argv: params.argv?.length ? params.argv : (run.argv ?? []),
-      env: { ...run.env, ...params.ctx?.env },
-      pid: params.pid || run.pid || 0,
-      started: params.started || run.started || 0,
-      conversation: params.conversation ?? run.conversation ?? null,
+      cwd: params.ctx?.cwd || old.cwd || "",
+      argv: params.argv?.length ? params.argv : (old.argv ?? []),
+      env: { ...old.env, ...params.ctx?.env },
+      pid: params.pid || old.pid || 0,
+      started: params.started || old.started || 0,
+      conversation: params.conversation ?? old.conversation ?? null,
     });
     return {};
   },
@@ -147,56 +140,47 @@ const requests = {
   resume: (ask) => plan(ask, true),
 
   // 这次运行连着哪个对话
-  locate(ask) {
-    const run = running(ask.at);
-    const found = sessions.locate(run);
-    const version = programVersion();
-    if (!found) return { state: "pending", ...(version ? { version } : {}) };
-    run.file = found.file;
+  locate({ at }) {
+    const now = running(at);
+    const found = sessions.locate(now);
+    if (!found) return { state: "pending", ...programVersion() };
+    now.file = found.file;
     return {
       state: "bound",
       conversation: found.id,
-      records: { file: found.file, dir: sessions.sessionDir(run.cwd, run.env) },
+      records: { file: found.file, dir: sessions.sessionDir(now.cwd, now.env) },
       sure: found.sure,
-      ...(version ? { version } : {}),
+      ...programVersion(),
     };
   },
 
   "records.read"(ask) {
     // 运行中的：locate 认出的那个文件，指定了会话号、还没说第一句话的还没有；没在跑的：照引用找
-    const run = ask.at ? running(ask.at) : null;
-    if (run) run.file ||= sessions.locate(run)?.file ?? "";
-    const file = run ? run.file : fileOf(ask.ref);
-    if (!file) return emptyAnswer(BOOT);
-    const answer = book(file).answer(BOOT, ask);
-    // 运行中的：盯着记录文件，变了告诉 kuaid
-    return ask.at && watch(ask.at, file) ? { ...answer, watched: true } : answer;
+    const now = ask.at ? running(ask.at) : null;
+    if (now) now.file ||= sessions.locate(now)?.file ?? "";
+    return books.read(now ? now.file : fileOf(ask.ref), ask);
   },
 
   // 一个目录下的对话，最近的在前。没说过话的（空文件、只运行过命令）不列
-  "sessions.list"(ask) {
-    const cwd = ask.ctx?.cwd ?? "";
-    const dir = sessions.sessionDir(cwd, ask.ctx?.env ?? {});
-    const all = sessions
-      .list(dir)
-      .map((one) => ({ ...one, title: one.size > 0 ? title(one.file) : "" }))
-      .filter((one) => one.title !== "");
-    const from = Number(ask.after ?? 0) || 0;
-    const limit = ask.limit > 0 ? ask.limit : 50;
-    return {
-      sessions: all.slice(from, from + limit).map((one) => ({
-        ref: { program: ask.ctx?.program ?? "", conversation: one.id, origin: { cwd: one.cwd || cwd }, records: { file: one.file, dir } },
-        title: one.title,
-        updated: one.updated,
-      })),
-      ...(from + limit < all.length ? { next: String(from + limit) } : {}),
-    };
+  "sessions.list"({ ctx, after, limit }) {
+    const dir = sessions.sessionDir(ctx.cwd, ctx.env);
+    const all = sessions.list(dir);
+    const page = [];
+    let from = Number(after ?? 0) || 0;
+    // 说没说过话要读文件才知道：凑够一页就停，下一页从这里接着
+    for (; from < all.length && page.length < (limit > 0 ? limit : 50); from++) {
+      const { file, id, cwd, updated, size } = all[from];
+      const name = size > 0 ? title(file) : "";
+      if (name === "") continue;
+      page.push({ ref: { program: ctx.program, conversation: id, origin: { cwd: cwd || ctx.cwd }, records: { file, dir } }, title: name, updated });
+    }
+    return { sessions: page, ...(from < all.length ? { next: String(from) } : {}) };
   },
 
   // 转交给别家时：记录在哪个文件
   "handoff.path"(ask) {
     const file = fileOf(ask.ref);
-    if (!file) throw fail("找不到这个对话的记录", { code: codes.BAD_PARAMS });
+    if (!file) throw fail("找不到这个对话的记录", { code: codes.MISSING, en: "The record of this conversation was not found" });
     return { path: file };
   },
 
@@ -205,18 +189,18 @@ const requests = {
   // 一屏字 → 现在是哪种界面
   view(ask) {
     const seen = view(ask.screen);
-    const run = runs.get(ask.at.session);
-    if (run?.run === ask.at.run) {
+    const now = runs.get(ask.at.session);
+    if (now?.run === ask.at.run) {
       // 只看输入框那一屏：屏幕上新出现「新开了对话」，从这时起原来那个不算数了
       if (seen.screen === "input") {
-        if (seen.rebind && !run.marked) {
+        if (seen.rebind && !now.marked) {
           // 头一屏就带着的（这个插件重起过）：不知道是什么时候换的，从进程起来算
-          run.fresh = run.viewed ? Date.now() : run.started || Date.now();
-          run.file = "";
+          now.fresh = now.viewed ? Date.now() : now.started || Date.now();
+          now.file = "";
         }
-        run.marked = Boolean(seen.rebind);
+        now.marked = Boolean(seen.rebind);
       }
-      run.viewed = true;
+      now.viewed = true;
     }
     return seen;
   },

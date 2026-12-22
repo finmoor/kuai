@@ -6,11 +6,11 @@ const PHONES = new Set(["iOS", "android", "tvOS"]);
 /** 借给别人当出口的节点，不是自己的主机 */
 const EXITS = "tag:mullvad-exit-node";
 
-/** 自己这台不列。`values`：`address` 是 `ip` 或 `name`；`tag` 只要带这个标签的。 */
+/** 自己这台不列；把主机共享给别人以后，对方的电脑也在里面（`ShareeNode`），不列。`values`：`address` 是 `ip` 或 `name`；`tag` 只要带这个标签的。 */
 function hosts(status, { address = "ip", tag = "" } = {}) {
   const wanted = tag.trim() && (tag.startsWith("tag:") ? tag.trim() : `tag:${tag.trim()}`);
   return Object.values(status.Peer ?? {})
-    .filter((peer) => !PHONES.has(peer.OS) && !peer.Tags?.includes(EXITS))
+    .filter((peer) => !PHONES.has(peer.OS) && !peer.Tags?.includes(EXITS) && !peer.ShareeNode)
     .filter((peer) => !wanted || peer.Tags?.includes(wanted))
     .map((peer) => {
       const dns = (peer.DNSName ?? "").replace(/\.$/, "");

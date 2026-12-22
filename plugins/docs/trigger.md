@@ -81,7 +81,7 @@ SDK：`kuai.fired(key, "POST /deploy")`。
 {"jsonrpc": "2.0", "method": "trigger.state", "params": {"key": "task1797871210983"}}
 ```
 
-`error` 和请求报错一个写法。
+`error` 和请求报错一个写法。SDK 里是 `trouble(key, fail("…"))`、`trouble(key)`。
 
 ## 时限和出错
 
@@ -107,7 +107,7 @@ SDK：`kuai.fired(key, "POST /deploy")`。
 
 ```sh
 kuai task triggers                    # 有哪些触发器、各要填什么
-kuai plugin config http-trigger token=k7Q2
+kuai plugin config http-trigger token    # 随后输入口令
 kuai task add --name 部署 --repo - --command echo --prompt 部署 --on http --with path=deploy --enabled yes
 kuai task show 部署                   # 没盯上的写着原因
 curl -X POST -H "Authorization: Bearer k7Q2" http://127.0.0.1:8795/deploy

@@ -17,7 +17,12 @@
 - **请求**带 `id`，要有回答：`result` 或 `error`，`id` 照抄。回答不用照先后。
 - **通知**不带 `id`，不用回。
 
-只在 `\n` 处断行（正文里可能有 U+2028 这样的字符，有的语言的「读一行」会在那里断开）。标准输出只写协议，日志写到标准错误输出。不认得的字段忽略；kuaid 以后会加新的。
+写法上：
+
+- 只在 `\n` 处断行：正文里可能有 U+2028 这样的字符，有的语言的「读一行」会在那里断开。
+- 一行最多 64 MB，超过的 kuaid 结束这个插件。
+- 标准输出只写协议，日志写到标准错误输出。混进去的别的字丢掉，写进日志：「往标准输出写了不是消息的一行」。
+- 不认得的字段忽略；kuaid 以后会加新的。
 
 ## 握手
 
@@ -31,7 +36,7 @@
 - `protocol` 是协议号，两边要一样，清单里写的也是它。
 - `os`：`linux`、`macos`、`windows`。
 - 有设置的插件另带 `settings`，见 [settings.md](settings.md)。
-- `lanes`：同时最多给几个请求，不写都是 4。`act` 是做得久的几种（`command.run`、`files.get`、`reach.command`），`watch` 是别的，各排各的。多的 kuaid 排着，排队的时间不算进时限；排了 30 秒还轮不到的不给了，用户看到「插件正忙」。
+- `lanes`：同时最多给几个请求，不写都是 4。`act` 是做得久的几种（`caps`、`command.run`、`connect.open`、`files.get`、`quota`、`reach.command`），`watch` 是别的，各排各的。多的 kuaid 排着，排队的时间不算进时限；排了 30 秒还轮不到的不给了，用户看到「插件正忙」。
 
 ## 心跳
 
@@ -70,11 +75,13 @@ kuaid 每 10 秒发一次，照抄 `n` 回去。连着 3 次没回算卡死了�
 | `-32013` | 没有权限 | `DENIED` |
 | `-32014` | 已经有了 | `EXISTS` |
 
-清单里声明了、可以不做的方法回 `-32601` 或 `-32001`，kuaid 当没有这个功能处理，不当出错。
+- 清单里声明了、可以不做的方法回 `-32601` 或 `-32001`，kuaid 当没有这个功能处理，不当出错。
+- 回答的形状不对，用户看到的是「`方法名` 的回答格式不对」，后面是哪里不对。
+- `message` 会显示给用户、写进日志：不要带密码、令牌，也不要原样转对方回的整段内容。kuaid 知道的那几样（密码类的设置、`host.keep` 里存的）会换成 `***`，用 Base64、URL 编码过的认不出来。
 
 ## 时限
 
-过了时限 kuaid 就不等了，发 `cancel`，用户看到「没有响应」。等用户回答（[`host.ask`](#hostask)）的时间不算。
+过了时限 kuaid 就不等了，发 `cancel`，用户看到「没有等到回答」。等用户回答（[`host.ask`](#hostask)）的时间不算。
 
 | | |
 |---|---|
@@ -87,7 +94,7 @@ kuaid 每 10 秒发一次，照抄 `n` 回去。连着 3 次没回算卡死了�
 
 ## 取消
 
-不等了的请求（到了时限、用户取消了、发起的那一端断开了），kuaid 发一条 `cancel`，`id` 是那个请求的。停手，回 `-32007`；来不及停的照常回，没人看。
+不等了的请求（到了时限、用户取消了、发起的那一端断开了），kuaid 发一条 `cancel`，`id` 是那个请求的。停手，回 `-32007`；来不及停的照常回，没人看。回了以后（最多等 10 秒）它占的位置才让给下一个请求。
 
 ```json
 {"jsonrpc": "2.0", "method": "cancel", "params": {"id": 7}}
@@ -233,13 +240,16 @@ serve({
 | `settings` | 设置里现在填的 |
 | `fail(message, {code, en})`、`codes` | 给人看的错 |
 | `log(…)` | 写日志。`console.log` 也改到了日志里 |
-| `sessions()`、`notice({kind, title, text, title_en, text_en})` | 问 kuaid |
+| `sessions()` | 现在有哪些会话 |
+| `notice({kind, title, text, title_en, text_en})` | 报一件事，回有没有人收 |
 | `askUser(by, {title, text, fields, errors, confirm})` | 问用户，回各格的值 |
 | `progress(by, {text, done, total})` | 做到哪了 |
 | `keep.get(id)`、`keep.set(id, value)`、`keep.delete(id)` | 插件自己的密码、令牌 |
+| `run(command, args, {signal, timeout, cwd, env, input, encoding})` | 运行别的程序，见[下面](#运行别的程序) |
 | `webPage(handler, {height, socket})` | 开一个网页，见[下面](#给一个网页) |
 | `webSocket(req, socket, head)` | 接下网页来的 WebSocket，见[下面](#给一个网页) |
-| `fired(key, summary)`、`dirty(at)` | 触发器该运行了、记录变了 |
+| `fired(key, summary)`、`trouble(key, err)` | 触发器该运行了；盯不了了（好了再叫一次，不带 `err`） |
+| `dirty(at)` | 记录变了 |
 | `ask(method, params, ms)`、`notify(method, params)` | 别的请求、通知 |
 | `PROTOCOL` | 协议号 |
 | `dataDir()`、`load(name, fallback)`、`save(name, value)` | 数据目录，读写里面的 JSON 文件 |
@@ -275,18 +285,41 @@ serve(
 
 | | |
 |---|---|
-| `settings`、`PROTOCOL`、`sessions()`、`notice({…})`、`fired(key, summary)`、`dirty(at)`、`notify(method, params)` | 一样 |
+| `settings`、`PROTOCOL`、`sessions()`、`notice({…})`、`fired(key, summary)`、`trouble(key, err)`、`dirty(at)`、`notify(method, params)` | 一样 |
 | `fail(message, code, en)`、`codes` | 拿去 `raise`。要接住的接 `Failure`，有 `code`、`en` |
 | `log(…)` | 写日志。`print`、起的子程序打印的也到日志里 |
 | `ask_user(by, {…})`、`progress(by, {…})` | 问用户，回各格的值；做到哪了 |
 | `keep.get(id)`、`keep.set(id, value)`、`keep.delete(id)` | 没存过的 `get` 回 `None` |
 | `ask(method, params, timeout)` | 别的请求，`timeout` 是秒 |
+| `run(command, args, stop, timeout, cwd, env, input)` | 运行别的程序，见[下面](#运行别的程序)。`timeout` 是秒，回的 `stdout`、`stderr` 是字节 |
 | `web_page(handler, height)` | 开一个网页，见[下面](#给一个网页)。`handler` 是 `BaseHTTPRequestHandler` 的子类，回 `(web, close)` |
 | `web_socket(handler)` | 接下网页来的 WebSocket：`recv()`、`send(what)`、`close()` |
 | `data_dir()`、`load(name, fallback)`、`save(name, value)` | 数据目录，读写里面的 JSON 文件 |
 | `Stop` | 处理函数的第二个参数：`is_set()`、`check()`，等的用 `wait(秒)`，返回真就是取消了 |
 
 kuaid 起它时设了 `PYTHONUTF8`，读写文件默认是 UTF-8；不会在插件的目录里写 `__pycache__`。
+
+## 运行别的程序
+
+`git`、`docker` 这样的用 SDK 的 `run`，回 `{file, code, stdout, stderr}`：
+
+```js
+const { fail, run, serve } = require("./kuai.js");
+
+serve({
+  async "command.run"({ target }, { signal }) {
+    const { code, stdout, stderr } = await run("git", ["-C", target.path, "log", "-1", "--format=%s"], { signal });
+    if (code !== 0) throw fail(stderr.trim());
+    return { message: stdout.trim() };
+  },
+});
+```
+
+- 带上 `signal`（Python 是 `stop`）：kuaid 不等了就结束它，连它起的一起。`timeout` 不写是 20 秒，到时候抛 `TIMEOUT`。
+- 退出码不是 0 也照回，自己看 `code`。没有这个程序抛 `MISSING`；`command` 写几个的用头一个有的：`["docker", "C:\\Program Files\\Docker\\…\\docker.exe"]`。
+- Windows 上 npm 装的命令（`.cmd`）写名字就行；它的参数里不能有引号、百分号、换行。
+- 只照 PATH 找，不认当前目录里同名的程序：仓库里的东西不能冒充 `git`。
+- 自己起的话不要用同步的写法（`execSync`）：它没做完以前，整个插件什么都不回，会被当成卡死。
 
 ## 给一个网页
 

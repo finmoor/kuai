@@ -1,9 +1,7 @@
 // 打开容器的 shell：`docker exec -it`，不在容器里安装 Kuai。
 "use strict";
 
-const { execFile } = require("node:child_process");
-
-const { codes, fail, serve } = require("./kuai.js");
+const { codes, fail, run, serve } = require("./kuai.js");
 const { base, hosts, inspected, options, shell } = require("./docker.js");
 
 /** 不在 PATH 里时，安装程序放在哪。 */
@@ -14,19 +12,10 @@ const PLACES = {
 
 /** 运行一次，回用的是哪个命令和它的标准输出。 */
 async function docker(values, args, signal) {
-  const places = values.command ? [values.command] : (PLACES[process.platform] ?? ["docker"]);
-  const options = { signal, timeout: 40000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 };
-  for (const command of places) {
-    const out = await new Promise((resolve, reject) => {
-      execFile(command, [...base(values), ...args], options, (err, stdout, stderr) => {
-        if (err?.code === "ENOENT") return resolve(null);
-        if (err) return reject(err.name === "AbortError" ? err : fail(stderr.trim() || err.message));
-        resolve(stdout);
-      });
-    });
-    if (out !== null) return { command, out };
-  }
-  throw fail(`未找到命令 ${places[0]}`, { en: `Command ${places[0]} was not found` });
+  const places = values.command || (PLACES[process.platform] ?? "docker");
+  const { file, code, stdout, stderr } = await run(places, [...base(values), ...args], { signal, timeout: 40_000 });
+  if (code !== 0) throw fail(stderr.trim() || `docker 的退出码是 ${code}`, stderr.trim() ? {} : { en: `docker exited with code ${code}` });
+  return { command: file, out: stdout };
 }
 
 async function look(values, signal) {

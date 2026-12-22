@@ -12,7 +12,7 @@
 //   调了哪几个。
 "use strict";
 
-const { jsonLines, slice } = require("./kit.js");
+const { peek } = require("./jsonl.js");
 
 const OUTPUT_MAX = 64 * 1024;
 // 程序自己记的、不是人说的话
@@ -149,88 +149,93 @@ function resultText(entry) {
   return parts.join("\n");
 }
 
-/** 各行记录 → 条目、会话信息。 */
-function digest(entries) {
-  const items = [];
+/** 从头读一份记录的，见 jsonl.js 的 `Book`。 */
+function reader(items) {
+  // 调用的编号 → 条目的编号；还没等到结果的几条
   const calls = new Map();
-  const info = { turn: 0 };
+  const waiting = new Set();
   let turn = 0;
   let began = 0;
-  let open = false;
-  const close = (at, stop, ms) => {
-    items.push({ id: `t${turn}`, turn, at, end: at, status: "done", kind: "turn", ms: ms ?? Math.max(0, at - began), stop });
-    open = false;
+
+  const tell = (more) => {
+    items.info = { turn: 0, ...items.info, ...more };
   };
-  for (const entry of entries) {
-    const at = Number(entry.timestamp) || 0;
-    const model = entry.providerData?.model;
-    if (typeof model === "string" && model) info.model = model;
-    switch (entry.type) {
-      case "message": {
-        if (entry.role === "user") {
-          const text = said(entry);
-          if (text === null) break;
-          // 上一轮没写完就说了下一句（被打断的）
-          if (open) close(at, "interrupted");
-          turn += 1;
-          began = at;
-          open = true;
-          items.push({ id: entry.id, turn, at, status: "done", kind: "user", text });
-        } else if (entry.role === "assistant") {
-          const text = textOf(entry.content, "output_text");
-          if (text) items.push({ id: entry.id, turn, at, status: "done", kind: "assistant", text });
-          const usage = entry.providerData?.usage;
-          if (usage?.totalTokens) info.context = { used: usage.totalTokens, max: 0 };
-          info.turn = turn;
-        }
-        break;
+  tell({});
+
+  const close = (at, stop, ms) => {
+    items.put({ id: `t${turn}`, turn, at, end: at, status: "done", kind: "turn", ms: ms ?? Math.max(0, at - began), stop });
+    items.open = false;
+    // 停下的这一轮里没等到结果的调用
+    for (const id of waiting) items.put({ ...items.get(id), status: "stopped" });
+    waiting.clear();
+  };
+
+  const kinds = {
+    message(entry, at) {
+      if (entry.role === "user") {
+        const text = said(entry);
+        if (text === null) return;
+        // 上一轮没写完就说了下一句（被打断的）
+        if (items.open) close(at, "interrupted");
+        turn += 1;
+        began = at;
+        items.open = true;
+        items.put({ id: entry.id, turn, at, status: "done", kind: "user", text });
+      } else if (entry.role === "assistant") {
+        const text = textOf(entry.content, "output_text");
+        if (text) items.put({ id: entry.id, turn, at, status: "done", kind: "assistant", text });
+        const used = entry.providerData?.usage?.totalTokens;
+        tell({ turn, ...(used ? { context: { used, max: 0 } } : {}) });
       }
-      case "reasoning": {
-        const text = textOf(entry.rawContent, "reasoning_text");
-        if (text) items.push({ id: entry.id, turn, at, status: "done", kind: "reasoning", text });
-        break;
-      }
-      case "function_call": {
-        const item = { id: entry.id, turn, at, status: "running", ...callBody(String(entry.name ?? ""), parse(entry.arguments)) };
-        calls.set(entry.callId, item);
-        items.push(item);
-        info.turn = turn;
-        break;
-      }
-      case "function_call_result": {
-        const item = calls.get(entry.callId);
-        if (!item) break;
-        const raw = typeof entry.output === "string" ? entry.output : String(entry.output?.text ?? "");
-        const declined = entry.status !== "completed" && DECLINED.test(raw);
-        const text = declined ? "" : resultText(entry);
-        item.output = clip(text);
-        item.status = entry.status === "completed" ? "done" : declined ? "declined" : "failed";
-        item.end = at;
-        // 人拒绝了：这一轮就停下
-        if (declined && open) close(at, "interrupted");
-        break;
-      }
-      case "turn-metrics":
-        if (open) close(at, "done", Number(entry.durationMs) || undefined);
-        break;
-      default:
-        break;
-    }
-  }
-  // 停下的这一轮里没等到结果的调用
-  if (!open) for (const item of calls.values()) if (item.status === "running") item.status = "stopped";
-  return { items, info, open };
+    },
+
+    reasoning(entry, at) {
+      const text = textOf(entry.rawContent, "reasoning_text");
+      if (text) items.put({ id: entry.id, turn, at, status: "done", kind: "reasoning", text });
+    },
+
+    function_call(entry, at) {
+      items.put({ id: entry.id, turn, at, status: "running", ...callBody(String(entry.name ?? ""), parse(entry.arguments)) });
+      calls.set(entry.callId, entry.id);
+      waiting.add(entry.id);
+      tell({ turn });
+    },
+
+    function_call_result(entry, at) {
+      const call = calls.get(entry.callId);
+      if (call === undefined) return;
+      waiting.delete(call);
+      const raw = typeof entry.output === "string" ? entry.output : String(entry.output?.text ?? "");
+      const declined = entry.status !== "completed" && DECLINED.test(raw);
+      const status = entry.status === "completed" ? "done" : declined ? "declined" : "failed";
+      items.put({ ...items.get(call), output: declined ? "" : clip(resultText(entry)), status, end: at });
+      // 人拒绝了：这一轮就停下
+      if (declined && items.open) close(at, "interrupted");
+    },
+
+    "turn-metrics"(entry, at) {
+      if (items.open) close(at, "done", Number(entry.durationMs) || undefined);
+    },
+  };
+
+  return {
+    add(entry) {
+      const model = entry.providerData?.model;
+      if (typeof model === "string" && model) tell({ model });
+      if (Object.hasOwn(kinds, entry.type)) kinds[entry.type](entry, Number(entry.timestamp) || 0);
+    },
+  };
 }
 
-/** 一份记录的标题：程序起的（`ai-title`），没有就是第一句话的开头。 */
+/** 一份记录的标题：程序起的（`ai-title`），没有就是第一句话的开头。没说过话的是空的。 */
 function title(file) {
   let first = "";
   let named = "";
-  for (const entry of jsonLines(slice(file, 256 * 1024))) {
+  for (const entry of peek(file, 256 * 1024)) {
     if (entry.type === "ai-title" && typeof entry.aiTitle === "string") named = entry.aiTitle;
     else if (!first) first = (said(entry) ?? "").split("\n")[0];
   }
   return (named || first).slice(0, 80);
 }
 
-module.exports = { callBody, digest, said, single, title };
+module.exports = { callBody, reader, said, single, title };
