@@ -1742,7 +1742,12 @@ fn 不经_ssh_的_照插件给的命令装上再握手_测试连接_转发端口
     let closed = nobody.local_addr().unwrap().port();
     drop(nobody);
     let (other, dead) = forwarded(&mut b, json!({ "host": "s1", "port": closed }));
+    // 这里的「主机」和这台电脑共用网络：在同一个端口上听，那头连的就是自己
+    assert_ne!(dead, closed);
     assert!(!echoed(dead));
+    let strict = json!({ "host": "s1", "port": closed, "listen": closed, "strict": true });
+    let same = format!("主机与此电脑共用网络，无需转发端口 {closed}");
+    assert_eq!(failed(&mut b, "host.forward", strict).message, same);
     assert!(echoed(port));
     // 开着转发的链路不收；取消了就不听了
     drop(a);

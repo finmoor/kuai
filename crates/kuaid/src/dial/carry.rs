@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use fr_core::protocol::{ApiError, ErrorCode};
@@ -23,6 +23,8 @@ const WAIT: u64 = 10_000;
 const MOST: usize = 256;
 /// 隔这么久看一遍链路断了没有
 const LOOK: Duration = Duration::from_millis(200);
+/// 看那头是不是共用网络，最多等这么久
+const PROBE: Duration = Duration::from_secs(3);
 
 /// 听着的端口。叫停它（[`Ctl::kill`]）就不听了，开着的连接都断开。
 pub struct Port {
@@ -133,6 +135,44 @@ impl Port {
         self.open.locked().remove(&id);
         Ok(())
     }
+}
+
+/// `link` 那头和这台电脑共用网络（容器用主机的网络、WSL 的镜像网络）：它连它的 `127.0.0.1`，连到的就是
+/// 这台电脑。这时在同一个端口上听着转发，那头连的又是这个监听，一层套一层没有头。
+///
+/// 在这台电脑上临时听一个端口，请那头来连，看它收不收得到这边写的一串随机数。
+pub fn same_network(link: &Arc<Link>) -> bool {
+    let probe = || -> Result<bool> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        listener.set_nonblocking(true)?;
+        let at = listener.local_addr()?.port();
+        let mark = fr_core::askpass::random_token();
+        let Pipes {
+            stdin, stdout, ctl, ..
+        } = link.net(("127.0.0.1", at), WAIT, true)?;
+        let done = Arc::new(AtomicBool::new(false));
+        let answering = {
+            let (done, ctl, mark) = (done.clone(), ctl.clone(), mark.clone());
+            let until = Instant::now() + PROBE;
+            std::thread::spawn(move || {
+                while !done.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => drop(stream.write_all(mark.as_bytes())),
+                        Err(_) if Instant::now() > until => return ctl.kill(),
+                        Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                    }
+                }
+            })
+        };
+        let mut said = Vec::new();
+        let _ = stdout.take(mark.len() as u64).read_to_end(&mut said);
+        done.store(true, Ordering::Release);
+        drop(stdin);
+        ctl.kill();
+        let _ = answering.join();
+        Ok(said == mark.as_bytes())
+    };
+    probe().unwrap_or(false)
 }
 
 /// 读到头为止，读到一点写一点。

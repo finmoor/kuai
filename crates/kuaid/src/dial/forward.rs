@@ -27,6 +27,9 @@ use super::link::{Down, Stream, Streamed};
 use super::pipes::Ctl;
 use super::{Front, Hop, Hosts, Local, Node, Plan, Way, carry, start};
 
+/// 在这台电脑的哪个端口上听，是不是非它不可。
+type Listen = (u16, bool);
+
 /// 一条开着（或者正在开）的转发。
 pub(super) struct Live {
     /// 哪台主机
@@ -79,12 +82,14 @@ impl Live {
     }
 }
 
+/// 这台电脑的 `port` 空着就是它（0 是随便一个空着的）。
+fn free(port: u16) -> Option<u16> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
+    Some(listener.local_addr().ok()?.port())
+}
+
 /// 这台电脑上监听哪个端口（见 [`HostForward::listen`]、[`HostForward::strict`]）。
 fn pick_port(ask: &HostForward) -> Result<u16> {
-    let free = |port: u16| {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
-        Some(listener.local_addr().ok()?.port())
-    };
     let wanted = ask.listen.unwrap_or(ask.port);
     if ask.strict {
         let taken = || {
@@ -122,7 +127,7 @@ impl Hosts {
             true => None,
             false => Some(self.plan(first, front, local, (None, false))?),
         };
-        let listen = pick_port(ask)?;
+        let listen = (pick_port(ask)?, ask.strict);
         let live = Arc::new(Live {
             key: key.to_string(),
             way,
@@ -143,7 +148,7 @@ impl Hosts {
         (plan, local): (Option<&Plan>, &Local),
         front: &Front,
         key: &str,
-        (listen, to): (u16, (&str, u16)),
+        (listen, to): (Listen, (&str, u16)),
         live: &Arc<Live>,
     ) -> Result<()> {
         let (host, port) = to;
@@ -152,7 +157,7 @@ impl Hosts {
                 return self.forward_over(local, front, key, (listen, to), live);
             };
             return self.retry_plain(plan, front, |plain| {
-                self.forward_once(plan, front, plain, (listen, (host, port)), live)
+                self.forward_once(plan, front, plain, (listen.0, (host, port)), live)
             });
         };
         let stream = self.forward_on(local, front, (via, server), to)?;
@@ -236,7 +241,7 @@ impl Hosts {
         local: &Local,
         front: &Front,
         key: &str,
-        (listen, to): (u16, (&str, u16)),
+        ((mut listen, strict), to): (Listen, (&str, u16)),
         live: &Arc<Live>,
     ) -> Result<()> {
         let way = Way::of(&local.store, key)?;
@@ -247,6 +252,15 @@ impl Hosts {
         };
         // 转着的时候链路算有人用
         let _hold = link.hold().ok_or_else(lost)?;
+        if listen == to.1 && carry::same_network(&link) {
+            // 换一个听：在那个端口上听着，转过去的连接又连回这里，那头的程序也用不了它
+            listen = free(0).filter(|_| !strict).ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::Conflict,
+                    tf!("主机与此电脑共用网络，无需转发端口 {port}", port = listen),
+                )
+            })?;
+        }
         let (listener, port) = carry::Port::listen(listen)?;
         let ctl: Arc<dyn Ctl> = port.clone();
         front.abort.watch(&ctl);

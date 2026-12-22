@@ -3000,6 +3000,7 @@
   "未找到密钥": "Key not found",
   "动态": "Dynamic",
   "端口 {port} 已被占用": "Port {port} is already in use",
+  "主机与此电脑共用网络，无需转发端口 {port}": "The host shares this computer's network. Port {port} does not need forwarding",
   "删除端口转发 {name}？": "Delete port forward {name}?",
   "正在转发的连接将断开。": "Connections using this forward will be closed.",
   "端口转发已断开": "Port forwarding stopped",
