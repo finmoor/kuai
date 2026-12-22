@@ -1258,6 +1258,104 @@ fn 结束终端会把里面的程序都带走() {
     client.call("ping", json!({}));
 }
 
+/// 终端里跑的替身：把这个测试程序再起一遍，只跑这一条，按环境变量当不同的角色。平时什么也不做。
+#[test]
+#[ignore = "替身，由「结束终端时放过别处正连着的后台服务」起"]
+fn stand_in_service() {
+    use std::os::windows::process::CommandExt as _;
+    const DETACHED_PROCESS: u32 = 0x8;
+    let Some(file) = std::env::var_os("KUAI_TEST_FILE").map(PathBuf::from) else {
+        return;
+    };
+    // 起一个脱离了终端的，自己马上退出（Node.js 的 `detached` 就是这样起）
+    if std::env::var_os("KUAI_TEST_DETACH").is_some() {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "stand_in_service"])
+            .env_remove("KUAI_TEST_DETACH")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(DETACHED_PROCESS)
+            .spawn()
+            .unwrap();
+        return;
+    }
+    // 服务：把进程号、口写进文件，连上来的都留着；文件没了、过了一分钟就退出
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let temp = file.with_extension("tmp");
+    std::fs::write(&temp, format!("{} {port}", std::process::id())).unwrap();
+    std::fs::rename(&temp, &file).unwrap();
+    let (mut held, started) = (Vec::new(), Instant::now());
+    while file.exists() && started.elapsed() < Duration::from_secs(60) {
+        held.extend(listener.accept().map(|(stream, _)| stream));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// 谁先用到共用的后台服务（MCP 拉起的、OpenCode 的），它就在谁的终端里：关了这个终端，别处正用着的
+/// 不能跟着没了。
+#[test]
+fn 结束终端时放过别处正连着的后台服务() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-aaaaaaaaaaaa");
+    let mut client = home.connect(&exe);
+    client.hello();
+    let me = std::env::current_exe().unwrap();
+    // 在终端里起一个，返回它的进程号、口
+    let start = |client: &mut Client, term: &str, name: &str, detach: bool| {
+        let file = home.dir.join(name);
+        let set = |name: &str, value: &str| format!("$env:{name}='{value}'; ");
+        let args = "'--ignored','--exact','stand_in_service'";
+        let line = format!(
+            "{}{}$null = Start-Process '{}' -ArgumentList {args} -NoNewWindow -PassThru",
+            set("KUAI_TEST_FILE", &file.display().to_string()),
+            set("KUAI_TEST_DETACH", if detach { "1" } else { "" }),
+            me.display(),
+        );
+        client.line(term, &line);
+        wait_until(name, || file.exists());
+        let text = std::fs::read_to_string(&file).unwrap();
+        let (pid, port) = text.split_once(' ').unwrap();
+        (pid.to_string(), port.parse::<u16>().unwrap())
+    };
+    let connect = |port: u16| std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+
+    let (stream, opened) = client.open("a", &home.dir);
+    client.output_until(stream, "PS ");
+    let (shared, port) = start(&mut client, &opened.term, "shared", true);
+    let (idle, _) = start(&mut client, &opened.term, "idle", true);
+    let (dev, dev_port) = start(&mut client, &opened.term, "dev", false);
+    // 等三个都接上：接了才在连接表里
+    let _held = (connect(port), connect(dev_port));
+    std::thread::sleep(Duration::from_millis(200));
+    client.call("session.close", json!({ "id": opened.term }));
+    client.exit_of(stream);
+    wait_until("没人连着的后台服务结束", || {
+        !process_exists(&idle)
+    });
+    wait_until("没脱离终端的结束，有人连着也一样", || {
+        !process_exists(&dev)
+    });
+    assert!(process_exists(&shared), "别处正连着的后台服务留下");
+
+    // 自己退出的终端也一样
+    let (stream, opened) = client.open("b", &home.dir);
+    client.output_until(stream, "PS ");
+    let (other, port) = start(&mut client, &opened.term, "other", true);
+    let _held_too = connect(port);
+    std::thread::sleep(Duration::from_millis(200));
+    client.line(&opened.term, "exit");
+    client.exit_of(stream);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(process_exists(&other), "别处正连着的后台服务留下");
+    for (name, pid) in [("shared", &shared), ("other", &other)] {
+        std::fs::remove_file(home.dir.join(name)).unwrap();
+        wait_until("替身退出", || !process_exists(pid));
+    }
+}
+
 #[test]
 fn 没人看着时结束的终端_归档里看得到() {
     let home = Home::new();

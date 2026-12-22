@@ -29,6 +29,7 @@
 - 修复 `kuai session send --wait` 误报程序已结束、返回上一次的回复、在命令执行前返回
 - 修复数据目录无法写入时启动崩溃
 - 修复查询 Antigravity CLI 的额度、模型和 OpenCode 的登录状态时反复启动、结束 MCP 服务，使其他会话的 MCP 断开
+- 修复 Windows 主机上关闭、归档、休眠会话时，一并结束其他会话正在使用的后台服务（OpenCode、MCP 等）
 
 ## 2.24.0
 

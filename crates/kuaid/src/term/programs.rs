@@ -180,6 +180,40 @@ fn ancestry(
     at == shell
 }
 
+/// `pid` 的父进程。比它晚启动的不是（原来的父进程退了，号被别的进程用了）。
+#[cfg(windows)]
+pub fn parent(procs: &Procs, pid: u32) -> Option<u32> {
+    let up = procs.all.iter().find(|p| p.pid == pid)?.ppid;
+    let later = (win::created(pid).zip(win::created(up))).is_some_and(|(at, born)| born > at);
+    (up != pid && up != 0 && !later).then_some(up)
+}
+
+/// 脱离了终端的程序：启动它时要求不带控制台（`DETACHED_PROCESS`）。看不见的控制台也是控制台；窗口
+/// 程序本来就没有，不算。读不了的不算。
+#[cfg(windows)]
+pub fn detached(pid: u32) -> bool {
+    win::console(pid) == Some(false)
+}
+
+/// 是 kuaid（按程序文件的名字，哪个版本都算）。
+#[cfg(windows)]
+pub fn is_kuaid(procs: &Procs, pid: u32) -> bool {
+    let me = crate::exe().ok();
+    let me = me.as_ref().and_then(|exe| exe.file_name()?.to_str());
+    let name = (procs.all.iter()).find(|p| p.pid == pid).map(|p| &p.name);
+    name.zip(me)
+        .is_some_and(|(name, me)| name.eq_ignore_ascii_case(me))
+}
+
+/// 是 shell（按程序名，[`SHELLS`]）。
+#[cfg(windows)]
+pub fn is_shell(procs: &Procs, pid: u32) -> bool {
+    let name = (procs.all.iter())
+        .find(|p| p.pid == pid)
+        .map(|p| plain(&p.name));
+    name.is_some_and(|name| SHELLS.contains(&name.as_str()))
+}
+
 /// `shell` 起的进程（子进程、孙进程……，往下最多 [`ANCESTRY`] 层，不含它自己）。对话视图在默认目录里
 /// 找不到 Claude Code 的登记时，挨个看它们用的配置目录（`chat.rs`）。
 pub fn descendants(procs: &Procs, shell: u32) -> Vec<u32> {
@@ -889,7 +923,7 @@ mod win {
         NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
     };
     use windows_sys::Win32::Foundation::{
-        CloseHandle, FILETIME, INVALID_HANDLE_VALUE, UNICODE_STRING,
+        CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, UNICODE_STRING,
     };
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -1000,32 +1034,34 @@ mod win {
         super::command_of(&super::split_command_line(&line))
     }
 
-    /// 进程的环境块。打不开（没有权限、进程没了）、读不出是 None。没有现成的接口，从它的 PEB 找：
-    /// `PEB.ProcessParameters` 指着的结构里有环境块的地址和长度，偏移是 64 位的。
-    #[cfg(target_pointer_width = "64")]
-    pub fn environment(pid: u32) -> Option<Vec<u16>> {
+    /// 看别的进程的内存：它的 PEB、启动参数（`PEB.ProcessParameters`）在哪。环境块、有没有控制台没有
+    /// 现成的接口，从这里找。
+    struct Memory {
+        process: HANDLE,
+        peb: usize,
+        parameters: usize,
+    }
+
+    impl Memory {
         const PARAMETERS: usize = 0x20;
-        const ENVIRONMENT: usize = 0x80;
-        const ENVIRONMENT_SIZE: usize = 0x3f0;
-        /// 环境块最多读这么多字节
-        const MOST: usize = 1 << 20;
-        // SAFETY: 句柄用完关掉；每次读都写进给够长度的缓冲区，读不全的当读不出
-        unsafe {
-            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
-            if process.is_null() {
+
+        /// 打不开（没有权限、进程没了）、读不出是 None。偏移都是 64 位的。
+        fn open(pid: u32) -> Option<Memory> {
+            if size_of::<usize>() != 8 {
                 return None;
             }
-            let read = |at: usize, into: *mut u8, len: usize| {
-                let mut got = 0;
-                let ok = ReadProcessMemory(process, at as _, into.cast(), len, &mut got);
-                (ok != 0 && got == len).then_some(())
-            };
-            let pointer = |at: usize| {
-                let mut value = 0usize;
-                read(at, (&raw mut value).cast(), size_of::<usize>())?;
-                (value != 0).then_some(value)
-            };
-            let block = || {
+            // SAFETY: 句柄归 Memory 管；结构的大小如实给了
+            unsafe {
+                let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ;
+                let process = OpenProcess(access, 0, pid);
+                if process.is_null() {
+                    return None;
+                }
+                let mut memory = Memory {
+                    process,
+                    peb: 0,
+                    parameters: 0,
+                };
                 // PROCESS_BASIC_INFORMATION：第二个是 PEB 的地址
                 let mut basic = [0usize; 6];
                 let status = NtQueryInformationProcess(
@@ -1038,22 +1074,60 @@ mod win {
                 if status < 0 || basic[1] == 0 {
                     return None;
                 }
-                let parameters = pointer(basic[1] + PARAMETERS)?;
-                let at = pointer(parameters + ENVIRONMENT)?;
-                let size = pointer(parameters + ENVIRONMENT_SIZE)?.min(MOST);
-                let mut block = vec![0u16; size / 2];
-                read(at, block.as_mut_ptr().cast(), block.len() * 2)?;
-                Some(block)
+                memory.peb = basic[1];
+                memory.parameters = memory.pointer(memory.peb + Self::PARAMETERS)?;
+                Some(memory)
+            }
+        }
+
+        /// 读 `at` 处的若干个数。读不全的当读不出。
+        fn read<T: Copy + Default>(&self, at: usize, count: usize) -> Option<Vec<T>> {
+            let mut into = vec![T::default(); count];
+            let len = size_of_val(&into[..]);
+            let mut got = 0;
+            // SAFETY: 缓冲区和它的长度如实给了；只用来读整数，什么值都合法
+            let ok = unsafe {
+                let into = into.as_mut_ptr().cast();
+                ReadProcessMemory(self.process, at as _, into, len, &mut got)
             };
-            let block = block();
-            CloseHandle(process);
-            block
+            (ok != 0 && got == len).then_some(into)
+        }
+
+        /// 读一个地址（或长度），空的是 None。
+        fn pointer(&self, at: usize) -> Option<usize> {
+            self.read::<usize>(at, 1).map(|v| v[0]).filter(|v| *v != 0)
         }
     }
 
-    #[cfg(not(target_pointer_width = "64"))]
-    pub fn environment(_: u32) -> Option<Vec<u16>> {
-        None
+    impl Drop for Memory {
+        fn drop(&mut self) {
+            // SAFETY: 句柄是自己开的，只关这一次
+            unsafe { CloseHandle(self.process) };
+        }
+    }
+
+    /// 进程的环境块。打不开、读不出是 None。
+    pub fn environment(pid: u32) -> Option<Vec<u16>> {
+        const ENVIRONMENT: usize = 0x80;
+        const ENVIRONMENT_SIZE: usize = 0x3f0;
+        /// 环境块最多读这么多字节
+        const MOST: usize = 1 << 20;
+        let memory = Memory::open(pid)?;
+        let at = memory.pointer(memory.parameters + ENVIRONMENT)?;
+        let size = memory.pointer(memory.parameters + ENVIRONMENT_SIZE)?;
+        memory.read(at, size.min(MOST) / 2)
+    }
+
+    /// 命令行程序有没有控制台（`ConsoleHandle`，-1 是启动时要求不带、还没初始化好）。窗口程序、读不出
+    /// 的是 None。
+    pub fn console(pid: u32) -> Option<bool> {
+        const CONSOLE: usize = 0x10;
+        const SUBSYSTEM: usize = 0x128;
+        const COMMAND_LINE: u32 = 3;
+        let memory = Memory::open(pid)?;
+        let subsystem = memory.read::<u32>(memory.peb + SUBSYSTEM, 1)?[0];
+        let handle = memory.read::<usize>(memory.parameters + CONSOLE, 1)?[0];
+        (subsystem == COMMAND_LINE).then_some(handle != 0 && handle != usize::MAX)
     }
 
     /// 进程的命令行（启动它时给的那一整行）。打不开、读不出是 None。
@@ -1101,6 +1175,32 @@ mod win {
 mod tests {
     use super::*;
     use crate::files::tests::TempDir;
+
+    /// 不带控制台、带看不见的、跟着这个终端的。
+    #[cfg(windows)]
+    #[test]
+    fn 认得出脱离了终端的程序() {
+        use std::os::windows::process::CommandExt as _;
+        const DETACHED_PROCESS: u32 = 0x8;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        for (flags, want) in [(DETACHED_PROCESS, true), (CREATE_NO_WINDOW, false)] {
+            let mut child = std::process::Command::new("ping.exe")
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .creation_flags(flags)
+                .spawn()
+                .unwrap();
+            // 刚起来的一瞬间还没初始化好：等一下再看
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let got = detached(child.id());
+            let _ = (child.kill(), child.wait());
+            assert_eq!(got, want, "{flags:#x}");
+        }
+        assert!(!detached(4), "读不了的不算");
+        let procs = Procs::take();
+        assert!(parent(&procs, std::process::id()).is_some());
+        assert!(!is_shell(&procs, std::process::id()));
+    }
 
     #[test]
     fn 环境块里找变量_名字不分大小写() {

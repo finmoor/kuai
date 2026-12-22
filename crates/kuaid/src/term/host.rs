@@ -436,8 +436,9 @@ pub fn run(launch_path: &str) -> Result<()> {
     Ok(())
 }
 
-/// 退出码送到了：把连接好好关掉再退出（作业对象跟着关，剩下的程序一起结束）。
+/// 退出码送到了：结束剩下的程序，把连接好好关掉再退出。
 fn finish(host: &Host) -> ! {
+    host.console.terminate();
     if let Some(stream) = host.link.locked().stream.take() {
         let _ = stream.shutdown(Shutdown::Write);
         // 等对面读完关掉
