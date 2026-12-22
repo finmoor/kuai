@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
-use fr_core::i18n::{lang, tr, trc};
+use fr_core::i18n::{lang, tr};
 use fr_core::protocol::{
     self, Ask, AskKind, Hello, HelloAsk, HostEvent, Request, Response, method as m,
 };
@@ -224,11 +224,7 @@ impl Client {
     pub fn locate(&mut self, query: &str) -> Result<(String, String)> {
         let named = |server: &'_ fr_core::store::Server| (server.id.clone(), server.name.clone());
         let find = |store: &fr_core::store::Store, query: &str| {
-            let what = trc("对象", "主机");
-            super::out::resolve(&store.servers, query, what, |server| {
-                (&server.id, &server.name)
-            })
-            .map(named)
+            super::data::find_server(store, query).map(named)
         };
         let mut parts = query.split('>').map(str::trim);
         let (mut key, mut name) = find(&self.store()?, parts.next().unwrap_or_default())?;

@@ -11,6 +11,11 @@ use serde::Serialize;
 
 /// 发起请求的那一头。
 pub trait Person: Send + Sync {
+    /// 在不在场：不在场的不给插件问人的记号。
+    fn here(&self) -> bool {
+        true
+    }
+
     /// 要他填几样、确认一下：等他答（各字段的值写成的 JSON）。取消了、断开了、等太久是 None。
     fn ask(&self, form: AskForm) -> Option<String>;
     /// 做到哪了。
@@ -38,7 +43,31 @@ pub struct Caller {
     pub stopped: Arc<AtomicBool>,
 }
 
+/// 没人在场：不问，进度没人看。
+struct Nobody;
+
+impl Person for Nobody {
+    fn here(&self) -> bool {
+        false
+    }
+
+    fn ask(&self, _: AskForm) -> Option<String> {
+        None
+    }
+
+    fn progress(&self, _: &Progress) {}
+}
+
 impl Caller {
+    /// 没人在场，但能叫停（后台重连）。
+    pub fn nobody(stopped: Arc<AtomicBool>) -> Caller {
+        Caller {
+            client: None,
+            person: Arc::new(Nobody),
+            stopped,
+        }
+    }
+
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
     }

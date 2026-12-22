@@ -11,6 +11,8 @@
 //!
 //! 停用着的不给连。连着的时候名单里这台的地址、登录方式、跳板机改了，或者它停用、删了：照旧设置
 //! 起的那个 ssh 结束掉（[`Relays::follow`]），客户端那头的连接跟着断，再连照新的。
+//!
+//! 名单里不经 ssh 的那些（[`fr_core::store::Reach`]）一样转，起的是插件给的命令。
 
 use crate::sync::LockExt as _;
 use std::collections::HashMap;
@@ -25,6 +27,7 @@ use serde_json::json;
 
 use crate::dial::Way;
 use crate::dial::pipes::{Ctl, Pipes};
+use crate::dial::window::{Taken, Window};
 use crate::out::Outbox;
 use crate::sshx::login::{self, Asker};
 
@@ -66,9 +69,28 @@ enum Input {
 /// 一条转接。
 struct Relay {
     input: mpsc::Sender<Input>,
-    ctl: Arc<dyn Ctl>,
+    /// 还没起来的（[`Relays::reserve`]）是 None
+    ctl: Option<Arc<dyn Ctl>>,
     /// 照什么连的；TCP 连接（`net.open`）没有
     way: Option<Way>,
+    /// 没起来的：先来的输入在这等着
+    early: Option<mpsc::Receiver<Input>>,
+    /// 没起来就不要了
+    killed: bool,
+    /// 输出的流量控制（见 [`fr_core::protocol::NetOpen`]）
+    window: Option<Arc<Window>>,
+}
+
+impl Relay {
+    fn kill(&mut self) {
+        self.killed = true;
+        if let Some(window) = &self.window {
+            window.close();
+        }
+        if let Some(ctl) = &self.ctl {
+            ctl.kill();
+        }
+    }
 }
 
 /// 一个客户端开着的转接，按请求的编号记。
@@ -76,6 +98,35 @@ struct Relay {
 pub struct Relays(Mutex<HashMap<u64, Relay>>);
 
 impl Relays {
+    /// 要等一会儿才起得来的先占着编号：这之间来的输入留着，来的取消记着。起不来的要
+    /// [`Self::release`]。
+    pub fn reserve(&self, id: u64) {
+        let (input, early) = mpsc::channel();
+        let relay = Relay {
+            input,
+            ctl: None,
+            way: None,
+            early: Some(early),
+            killed: false,
+            window: None,
+        };
+        self.0.locked().insert(id, relay);
+    }
+
+    /// 占着的没起来：不要了。
+    pub fn release(&self, id: u64) {
+        let mut relays = self.0.locked();
+        if relays.get(&id).is_some_and(|relay| relay.ctl.is_none()) {
+            relays.remove(&id);
+        }
+    }
+
+    /// 接上 `net.open` 开的 TCP 连接。`window` 不是 0 的带流量控制。
+    pub fn open_net(self: &Arc<Self>, id: u64, pipes: Pipes, window: u64, out: &Outbox) {
+        let window = (window > 0).then_some(window);
+        self.start(id, (pipes, None, false), window, out, |_| {});
+    }
+
     /// 接上起好的 ssh（`pipes`，照 `way` 连的），它的输出作为请求 `id` 的流发给客户端：标准输出
     /// `chunk: true`，标准错误 `chunk: true, err: true`，结束时最后一条 `result` 是 `{code}`；`keyed`
     /// （用知道的私钥口令只试了公钥认证）又被拒绝了的，带上 `keyed: true`。登录得怎么样告诉
@@ -83,7 +134,18 @@ impl Relays {
     pub fn open(
         self: &Arc<Self>,
         id: u64,
+        opened: (Pipes, Option<Way>, bool),
+        out: &Outbox,
+        on_login: impl Fn(Login) + Send + 'static,
+    ) {
+        self.start(id, opened, None, out, on_login);
+    }
+
+    fn start(
+        self: &Arc<Self>,
+        id: u64,
         (pipes, way, keyed): (Pipes, Option<Way>, bool),
+        window: Option<u64>,
         out: &Outbox,
         on_login: impl Fn(Login) + Send + 'static,
     ) {
@@ -93,16 +155,33 @@ impl Relays {
             stderr,
             ctl,
         } = pipes;
-        let (input, inputs) = mpsc::channel();
-        let relay = Relay {
-            input,
-            ctl: ctl.clone(),
-            way,
+        let flow = window.map(|size| Arc::new(Window::new(size)));
+        let inputs = {
+            let mut relays = self.0.locked();
+            let reserved = relays.remove(&id);
+            let killed = reserved.as_ref().is_some_and(|relay| relay.killed);
+            let (input, inputs) = match reserved.map(|relay| (relay.input, relay.early)) {
+                Some((input, Some(early))) => (input, early),
+                _ => mpsc::channel(),
+            };
+            let mut relay = Relay {
+                input,
+                ctl: Some(ctl.clone()),
+                way,
+                early: None,
+                killed: false,
+                window: flow.clone(),
+            };
+            if killed {
+                relay.kill();
+            }
+            relays.insert(id, relay);
+            inputs
         };
-        self.0.locked().insert(id, relay);
 
         // 写标准输入放在自己的线程里：ssh 收得慢时不能卡住读这个客户端的下一个请求
         // （其中可能就有 ssh 在等的密码回答）
+        let mut taken = window.map(|size| (Taken::new(size), out.clone()));
         std::thread::spawn(move || {
             while let Ok(Input::Bytes(bytes)) = inputs.recv() {
                 if stdin
@@ -111,6 +190,17 @@ impl Relays {
                     .is_err()
                 {
                     break;
+                }
+                if let Some((taken, out)) = &mut taken
+                    && let Some(count) = taken.add(bytes.len())
+                {
+                    let ack = Response {
+                        id,
+                        chunk: true,
+                        result: Some(json!({ "ack": count })),
+                        ..Default::default()
+                    };
+                    out.push(&ack, &[]);
                 }
             }
             // 收到 Eof、或者转接结束了：丢掉 stdin 就是关掉 ssh 的标准输入
@@ -129,9 +219,12 @@ impl Relays {
         let out = out.clone();
         std::thread::spawn(move || {
             let mut passed = false;
-            pump(stdout, id, false, &out, |_| {
+            pump(stdout, id, false, &out, |bytes| {
                 if !std::mem::replace(&mut passed, true) {
                     on_login(Login::Passed);
+                }
+                if let Some(flow) = &flow {
+                    flow.take(bytes.len());
                 }
             });
             let _ = errors.join();
@@ -171,34 +264,34 @@ impl Relays {
         }
     }
 
+    /// 客户端又收下了转接 `relay` 的 `count` 字节输出（带流量控制的才说）。
+    pub fn ack(&self, relay: u64, count: u64) {
+        let window = (self.0.locked().get(&relay)).and_then(|relay| relay.window.clone());
+        if let Some(window) = window {
+            window.give(count);
+        }
+    }
+
     /// 结束一条转接（客户端取消了）；不是转接的编号就什么也不做。
     pub fn kill(&self, id: u64) {
-        let ctl = (self.0.locked().get(&id)).map(|relay| relay.ctl.clone());
         // 不会卡住读下一个请求：Windows 上要启动 taskkill，kill 放在别的线程里做
-        if let Some(ctl) = ctl {
-            ctl.kill();
+        if let Some(relay) = self.0.locked().get_mut(&id) {
+            relay.kill();
         }
     }
 
     /// 名单变了（现在是 `store`）：照旧设置连着的转接结束掉。
     pub fn follow(&self, store: &Store) {
-        let stale: Vec<Arc<dyn Ctl>> = (self.0.locked().values())
-            .filter(|relay| relay.way.as_ref().is_some_and(|way| !way.holds(store)))
-            .map(|relay| relay.ctl.clone())
-            .collect();
-        for ctl in stale {
-            ctl.kill();
+        for relay in self.0.locked().values_mut() {
+            if relay.way.as_ref().is_some_and(|way| !way.holds(store)) {
+                relay.kill();
+            }
         }
     }
 
     /// 结束所有转接（客户端断开了）。
     pub fn kill_all(&self) {
-        let ctls: Vec<Arc<dyn Ctl>> = (self.0.locked().values())
-            .map(|relay| relay.ctl.clone())
-            .collect();
-        for ctl in ctls {
-            ctl.kill();
-        }
+        self.0.locked().values_mut().for_each(Relay::kill);
     }
 }
 
@@ -423,6 +516,74 @@ mod tests {
         );
         // 结束了的转接不再记着
         assert!(relays.0.locked().is_empty());
+        out.close();
+    }
+
+    #[test]
+    fn 占着编号时来的输入留着_取消记着_收下了才接着发() {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let at = listener.local_addr().unwrap();
+        let (reader, writer) = std::io::pipe().unwrap();
+        let out = Outbox::new(writer);
+        let mut reader = std::io::BufReader::new(reader);
+        let mut next = move || {
+            fr_core::protocol::read_message::<_, Response>(&mut reader)
+                .unwrap()
+                .unwrap()
+        };
+        let relays = Arc::new(Relays::default());
+        relays.reserve(3);
+        relays.input(3, b"early".to_vec(), true);
+        let near = TcpStream::connect(at).unwrap();
+        let (mut far, _) = listener.accept().unwrap();
+        // 一个窗口 100 字节
+        relays.open_net(3, crate::dial::pipes::tcp(near), 100, &out);
+        // 收下的攒够四分之一才说：5 字节不说
+        let mut got = String::new();
+        far.read_to_string(&mut got).unwrap();
+        assert_eq!(got, "early");
+        // 头一块不管多大都发；没说收下，后面的不发
+        far.write_all(&[1; 200]).unwrap();
+        let mut seen = 0;
+        while seen < 200 {
+            let (response, payload) = next();
+            assert!(response.chunk && response.result.is_none());
+            seen += payload.len();
+            relays.ack(3, payload.len() as u64);
+        }
+        far.write_all(&[2; 150]).unwrap();
+        let (_, first) = next();
+        far.write_all(&[3; 50]).unwrap();
+        drop(far);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        relays.ack(3, first.len() as u64);
+        let mut rest = first.len();
+        let done = loop {
+            let (response, payload) = next();
+            if !response.chunk {
+                break response;
+            }
+            rest += payload.len();
+            relays.ack(3, payload.len() as u64);
+        };
+        assert_eq!(
+            (rest, done.result.unwrap()["code"].clone()),
+            (200, json!(0))
+        );
+        assert!(relays.0.locked().is_empty());
+
+        // 起来以前取消了的：一起来就断开
+        relays.reserve(4);
+        relays.kill(4);
+        let near = TcpStream::connect(at).unwrap();
+        let (mut far, _) = listener.accept().unwrap();
+        relays.open_net(4, crate::dial::pipes::tcp(near), 100, &out);
+        assert!(matches!(far.read(&mut [0; 8]), Ok(0) | Err(_)));
+        // 没起来就不要了的
+        relays.reserve(5);
+        relays.release(5);
+        assert!(!relays.0.locked().contains_key(&5));
         out.close();
     }
 

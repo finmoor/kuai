@@ -144,7 +144,8 @@ fn parts_of(store: &Store) -> Part {
     }
 }
 
-/// 和这台交换的名单里的主机：启用的、不是这台自己、它和这台都没关同步。
+/// 和这台交换的名单里的主机：启用的、不是这台自己、它和这台都没关同步。容器这类不经 ssh 的不算：
+/// 多半是临时的环境，不把密钥、密码放进去。
 fn peers_of<'a>(store: &'a Store, me: &str) -> Vec<&'a Server> {
     if store
         .replica
@@ -160,7 +161,8 @@ fn peers_of<'a>(store: &'a Store, me: &str) -> Vec<&'a Server> {
             .is_some_and(|member| member.off)
     };
     (store.servers.iter())
-        .filter(|server| !server.disabled && server.machine.as_deref() != Some(me) && !off(server))
+        .filter(|server| !server.disabled && server.reach.is_none())
+        .filter(|server| server.machine.as_deref() != Some(me) && !off(server))
         .collect()
 }
 

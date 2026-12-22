@@ -95,6 +95,29 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             }
             table.print()
         }
+        PluginCmd::Reaches => {
+            let reaches = fr_core::offers::of(&client.hello.machine, "reach");
+            if ctx.json {
+                return out::json(&json!({ "reaches": reaches }));
+            }
+            if ctx.quiet {
+                let ids: Vec<String> = reaches.iter().map(|one| one.key()).collect();
+                return out::ids(ids.iter().map(String::as_str));
+            }
+            if reaches.is_empty() {
+                errln!("{}", tr("没有插件提供接入方式"));
+                return Ok(());
+            }
+            let mut table = Table::new(&[tr("接入方式"), tr("名称"), tr("要填的项")]);
+            for one in &reaches {
+                let fields: Vec<String> = (one.fields.iter())
+                    .map(|field| format!("{}（{}）", field.id, field.shown()))
+                    .collect();
+                let name = one.shown().to_string();
+                table.row(vec![one.key(), name, fields.join(tr("、"))]);
+            }
+            table.print()
+        }
         PluginCmd::Run {
             command,
             session,
@@ -614,15 +637,20 @@ fn hosts(
     if ctx.json {
         return out::json(&listed);
     }
-    let all = || (listed.sources.iter()).flat_map(|one| one.found.hosts.iter());
+    let ids = || {
+        (listed.sources.iter()).flat_map(|one| {
+            let servers = one.found.servers.iter().map(|server| server.id.as_str());
+            servers.chain(one.found.hosts.iter().map(|host| host.id.as_str()))
+        })
+    };
     if ctx.quiet {
-        return out::ids(all().map(|host| host.id.as_str()));
+        return out::ids(ids());
     }
     if listed.sources.is_empty() {
         errln!("{}", tr("没有插件提供主机来源"));
         return Ok(());
     }
-    if all().next().is_some() {
+    if ids().next().is_some() {
         let mut table = Table::new(&[
             tr("编号"),
             tr("名称"),
@@ -632,6 +660,16 @@ fn hosts(
             tr("备注"),
         ]);
         for one in &listed.sources {
+            for server in &one.found.servers {
+                table.row(vec![
+                    server.id.clone(),
+                    server.name.clone(),
+                    server.shown_target(),
+                    one.found.shown().to_string(),
+                    out::yes_no(!one.found.off.contains(&server.id)),
+                    String::new(),
+                ]);
+            }
             for host in &one.found.hosts {
                 table.row(vec![
                     host.id.clone(),
@@ -657,7 +695,8 @@ fn hosts(
     }
     for one in &listed.sources {
         let name = one.found.shown();
-        match (one.found.error.as_str(), one.found.hosts.is_empty()) {
+        let none = one.found.hosts.is_empty() && one.found.servers.is_empty();
+        match (one.found.error.as_str(), none) {
             ("", true) => errln!("{}", tf!("「{name}」没有列出主机", name)),
             ("", false) => {}
             (reason, _) => errln!("{}", tf!("「{name}」列出主机失败：{reason}", name, reason)),

@@ -132,6 +132,8 @@ pub enum What {
     Trigger {},
     /// 主机来源
     Hosts {},
+    /// 接入方式：不经 ssh 连主机
+    Reach {},
     /// 这一版不认得的
     #[default]
     #[serde(other)]
@@ -150,6 +152,7 @@ impl What {
             What::Notice { .. } => "notice",
             What::Trigger {} => "trigger",
             What::Hosts {} => "hosts",
+            What::Reach {} => "reach",
             What::Unknown => "",
         }
     }

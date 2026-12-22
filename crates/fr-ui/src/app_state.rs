@@ -1134,11 +1134,12 @@ impl AppState {
     }
 }
 
-/// 一台主机怎么连：地址、跳板机、登录方式、用的私钥文件、转发 ssh-agent。有一样变了，原来的连接就
-/// 不能接着用。用密码登录时留着的私钥文件（换回密钥登录时用）不算。
-fn login_of(server: &Server) -> (&str, Option<&str>, Auth, Option<&str>, bool) {
+/// 一台主机怎么连：接入方式、地址、跳板机、登录方式、用的私钥文件、转发 ssh-agent。有一样变了，原来的
+/// 连接就不能接着用。用密码登录时留着的私钥文件（换回密钥登录时用）不算。
+fn login_of(server: &Server) -> impl PartialEq + '_ {
     (
-        &server.destination,
+        server.reach.as_ref(),
+        server.destination.as_str(),
         server.jump.as_deref(),
         server.auth,
         server.key_file(),

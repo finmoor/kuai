@@ -1657,6 +1657,286 @@ fn 测试连接_登录不了_设置不对_说清原因_可以取消() {
     assert_eq!(build_of(&mut a), "1.0.0-local");
 }
 
+/// 主机 `server` 改成不经 ssh 的，由插件给出怎么进去：没开着、又不许开起来（`wake`）的说没开。返回问过
+/// 插件的那几次的 `wake`。
+fn reachable(shared: &Arc<Shared>, server: &Server, keep: bool) -> Arc<Mutex<Vec<bool>>> {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let noted = asked.clone();
+    shared.hosts.set_reacher(Box::new(move |reach, wake| {
+        noted.locked().push(wake);
+        assert_eq!(reach.kind(), "box/docker");
+        if !wake {
+            anyhow::bail!("容器 web 未运行");
+        }
+        Ok(into_web(keep))
+    }));
+    plugged(shared, server);
+    asked
+}
+
+/// 进到容器 web 里的命令。
+fn into_web(keep: bool) -> fr_plugin::proto::ReachCommand {
+    fr_plugin::proto::ReachCommand {
+        prefix: ["docker", "exec", "-i", "web"].map(String::from).into(),
+        shell: ["sh", "-c"].map(String::from).into(),
+        env: Default::default(),
+        os: Some(fr_plugin::proto::ReachOs::Linux),
+        keep,
+    }
+}
+
+/// 名单里的 `server` 改成照 `box/docker` 接入的。
+fn plugged(shared: &Shared, server: &Server) {
+    let reach = fr_core::store::Reach {
+        plugin: "box".into(),
+        id: "docker".into(),
+        values: Default::default(),
+    };
+    let server = Server {
+        destination: String::new(),
+        reach: Some(reach),
+        ..server.clone()
+    };
+    shared
+        .workspaces
+        .apply(&[Op::SetServer { server }])
+        .unwrap();
+}
+
+#[test]
+fn 不经_ssh_的_照插件给的命令装上再握手_测试连接_转发端口() {
+    let world = world(false);
+    let asked = reachable(&world.local, &world.server(), false);
+    *world.host.git.locked() = Some("git version 2.43.0".into());
+    let (mut a, _) = world.front();
+    let tested = test_of(&world.server(), json!({ "bundle": world.bundle }));
+    let tested = a.call("host.test", tested);
+    assert_eq!(
+        (&tested["os"], &tested["kuaid"]),
+        (&json!("Linux"), &json!(false))
+    );
+    let hello = world.hello(json!({ "bundle": world.bundle }));
+    assert_eq!(joined(&mut a, hello.clone())["build"], "9.9.9-remote");
+    let installed = world.host.installed.locked().clone();
+    assert_eq!(installed.as_deref(), Some(&b"fake-kuaid"[..]));
+    for args in world.host.options.locked().iter() {
+        assert_eq!(args[..5], ["exec", "-i", "web", "sh", "-c"]);
+        assert_eq!(args.len(), 6);
+    }
+    // 一次拨号问一次插件，不是每起一个命令都问
+    assert_eq!(*asked.locked(), [true, true]);
+
+    // 转发端口：没有另起的命令，在链路上搬
+    let runs = world.host.runs().len();
+    let service = echo();
+    let (mut b, _) = world.front();
+    let (id, port) = forwarded(&mut b, json!({ "host": "s1", "port": service }));
+    assert!(echoed(port));
+    assert!(echoed(port));
+    assert_eq!(
+        (world.host.forwards().len(), world.host.runs().len()),
+        (0, runs)
+    );
+    // 那头没人听的：这一条关掉，别的照常
+    let nobody = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let closed = nobody.local_addr().unwrap().port();
+    drop(nobody);
+    let (other, dead) = forwarded(&mut b, json!({ "host": "s1", "port": closed }));
+    assert!(!echoed(dead));
+    assert!(echoed(port));
+    // 开着转发的链路不收；取消了就不听了
+    drop(a);
+    wait_until("前端走了", || world.host.conns() == 1);
+    world.local.hosts.sweep(Duration::ZERO);
+    assert!(echoed(port));
+    b.send("cancel", json!({ "id": id }), &[]);
+    let (ended, _) = b.next();
+    assert_eq!((ended.id, ended.error), (id, None));
+    wait_until("不再听", || !echoed(port));
+
+    // 进去的那个程序停了：连着的断开，原因是它说的
+    let (mut c, _) = world.front();
+    joined(&mut c, hello);
+    let (last, port) = forwarded(&mut b, json!({ "host": "s1", "port": service }));
+    world.host.last().die("Error: container web is not running");
+    let said = "主机连接已断开：Error: container web is not running";
+    assert_eq!(dropped(&mut c), said);
+    // 两条转发都停：没人听的那条也在
+    let mut ends = [b.next().0, b.next().0];
+    ends.sort_by_key(|end| end.id);
+    assert_eq!((ends[0].id, ends[1].id), (other, last));
+    for end in ends {
+        assert_eq!(end.error.unwrap().message, said);
+    }
+    wait_until("不再听", || !echoed(port));
+}
+
+#[test]
+fn 不经_ssh_的_插件说进不去就到此为止_后台重连不把它开起来() {
+    let world = world(false);
+    world.host.install();
+    let asked = reachable(&world.local, &world.server(), false);
+    let (mut a, _) = world.front();
+    let error = refused(&mut a, world.hello(json!({ "quiet": true })));
+    assert_eq!(error.message, "容器 web 未运行");
+    assert!(error.details.is_null(), "{}", error.details);
+    assert!(world.host.runs().is_empty());
+    assert_eq!(*asked.locked(), [false]);
+    // 用不成跳板机
+    let through = Server {
+        id: "s3".into(),
+        name: "里面".into(),
+        destination: "u@in".into(),
+        jump: Some("s1".into()),
+        ..Default::default()
+    };
+    let error = failed(&mut a, "host.test", test_of(&through, json!({})));
+    assert!(
+        error.message.contains("不能用作跳板机"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn 问插件怎么进去时_它问得到连主机的人_叫停得了_后台重连不问() {
+    use crate::native::caller;
+    let world = world(false);
+    world.list_far(false);
+    let remote = world.host.remote.clone();
+    let s2 = remote.workspaces.get().server("s2").unwrap().clone();
+    // 问一句验证码才给进；答「等」的一直等到叫停
+    for shared in [&world.local, &remote] {
+        shared.hosts.set_reacher(Box::new(|_, wake| {
+            let caller = caller::current().expect("知道替谁连的");
+            assert_eq!(caller.person.here(), wake);
+            let form = protocol::AskForm {
+                title: "输入验证码".into(),
+                ..Default::default()
+            };
+            let answer = caller.person.ask(form);
+            while answer.as_deref() == Some("等") && !caller.stopped() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            match answer.as_deref() {
+                Some("402713") => Ok(into_web(false)),
+                _ => Err(protocol::ApiError::new(ErrorCode::Cancelled, "没有验证码").into()),
+            }
+        }));
+    }
+    plugged(&remote, &s2);
+    let far = |extra| world.hello_far(extra);
+    let (mut a, _) = world.front();
+    // 主机名下的：那边的插件问的转到这边的人；后台重连的不问
+    let quiet = refused(&mut a, far(json!({ "quiet": true })));
+    assert_eq!(quiet.message, "没有验证码");
+    let answer = |client: &mut Client, params: Value, said: &str| {
+        let id = client.send("hello", params, &[]);
+        loop {
+            let response = client.next().0;
+            if let Some(ask) = response.ask {
+                assert_eq!((ask.request, ask.prompt.as_str()), (id, "输入验证码"));
+                assert_eq!(ask.form.unwrap().title, "输入验证码");
+                client.send("answer", json!({ "id": ask.id, "answer": said }), &[]);
+                if said == "等" {
+                    client.send("cancel", json!({ "id": id }), &[]);
+                }
+            } else if !response.chunk {
+                return response;
+            }
+        }
+    };
+    let stopped = answer(&mut a, far(json!({})), "等");
+    assert_eq!(stopped.error.unwrap().code, ErrorCode::Cancelled);
+    let joined = answer(&mut a, far(json!({})), "402713");
+    assert_eq!(joined.result.unwrap()["build"], "8.8.8-far");
+    // 这台电脑名单里的一样
+    plugged(&world.local, &world.server());
+    let direct = |extra| world.hello(extra);
+    let (mut b, _) = world.front();
+    world.local.hosts.sweep(Duration::ZERO);
+    let quiet = refused(&mut b, direct(json!({ "quiet": true })));
+    assert_eq!(quiet.message, "没有验证码");
+    let stopped = answer(&mut b, direct(json!({})), "等");
+    assert_eq!(stopped.error.unwrap().code, ErrorCode::Cancelled);
+    let joined = answer(&mut b, direct(json!({})), "402713");
+    assert_eq!(joined.result.unwrap()["build"], "9.9.9-remote");
+}
+
+#[test]
+fn 主机名下不经_ssh_的_经它进去_转发端口_进不去的照它说的() {
+    let world = world(false);
+    world.list_far(false);
+    let s2 = world
+        .host
+        .remote
+        .workspaces
+        .get()
+        .server("s2")
+        .unwrap()
+        .clone();
+    let asked = reachable(&world.host.remote, &s2, false);
+    let (mut a, _) = world.front();
+    let quiet = world.hello_far(json!({ "quiet": true }));
+    assert_eq!(refused(&mut a, quiet).message, "容器 web 未运行");
+    assert!(world.far.runs().is_empty());
+    let hello = joined(&mut a, world.hello_far(json!({})));
+    assert_eq!(hello["build"], "8.8.8-far");
+    let args = world.far.options.locked()[0].clone();
+    assert_eq!(args[..5], ["exec", "-i", "web", "sh", "-c"]);
+    assert!(!asked.locked().is_empty());
+    let service = echo();
+    let (mut b, _) = world.front();
+    let (id, port) = forwarded(&mut b, json!({ "host": "s1>s2", "port": service }));
+    assert!(echoed(port));
+    b.send("cancel", json!({ "id": id }), &[]);
+    assert_eq!(b.next().0.error, None);
+    wait_until("不再听", || !echoed(port));
+    // 主机的名单里停用了：断开
+    let mut s2 = world
+        .host
+        .remote
+        .workspaces
+        .get()
+        .server("s2")
+        .unwrap()
+        .clone();
+    s2.disabled = true;
+    let off = Op::SetServer { server: s2 };
+    let applied = json!({ "ops": [off] });
+    let (mut c, _) = world.front();
+    joined(&mut c, world.hello(json!({})));
+    c.call("state.apply", applied);
+    dropped(&mut a);
+}
+
+#[test]
+fn 里面有会话的链路没人用也不收_会话没了才收() {
+    let world = world(false);
+    world.host.install();
+    reachable(&world.local, &world.server(), true);
+    let (mut a, _) = world.front();
+    joined(&mut a, world.hello(json!({})));
+    let open = json!({ "cwd": world.dir.0, "cols": 80, "rows": 24 });
+    let stream = a.send("term.open", open, &[]);
+    let (opened, _) = a.next();
+    assert_eq!((opened.id, opened.error), (stream, None));
+    drop(a);
+    wait_until("前端走了", || world.host.conns() == 1);
+    for _ in 0..5 {
+        world.local.hosts.sweep(Duration::ZERO);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(world.local.hosts.busy());
+    for session in world.host.remote.terms.sessions() {
+        assert!(world.host.remote.terms.close(&session.term));
+    }
+    wait_until("收掉", || {
+        world.local.hosts.sweep(Duration::ZERO);
+        !world.local.hosts.busy()
+    });
+}
+
 /// 「主机上」的一个服务：收到什么回什么。返回它的端口。
 fn echo() -> u16 {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();

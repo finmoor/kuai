@@ -126,6 +126,14 @@ impl Shared {
                 }
             }));
         }
+        // 不经 ssh 的主机怎么进去问插件（单元测试自己给）
+        if !cfg!(test) {
+            let weak = Arc::downgrade(&shared);
+            shared.hosts.set_reacher(Box::new(move |reach, wake| {
+                let shared = weak.upgrade().context(tr("连接失败"))?;
+                shared.native.reach(reach, wake)
+            }));
+        }
         // 程序结束时归档
         let weak = Arc::downgrade(&shared);
         shared.terms.on_end(Box::new(move |session, code| {
@@ -304,7 +312,7 @@ impl Shared {
     /// 名单变了（从 `before` 到 `after`），跟着收拾：照旧设置连着的链路断开；删掉的主机、登录方式
     /// 改了的主机，存着的和输入过的密码、口令不留（旧密码不交给新地址）。
     pub fn follow_servers(&self, before: &Store, after: &Store) {
-        if before.servers == after.servers {
+        if before.every_server().eq(after.every_server()) {
             return;
         }
         self.hosts.follow(after);

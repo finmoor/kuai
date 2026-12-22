@@ -4,7 +4,7 @@
 
 列出来的只读：不存盘，不同步到别的主机，插件停用就不见了。要改的由用户另存为自己的主机。命令行：`kuai plugin hosts`，`kuai ssh host list`、`kuai ssh connect` 里也有。
 
-外挂插件：[`tailscale-hosts`](../extra/tailscale-hosts)，列出 Tailscale 网络里的主机。
+外挂插件：[`tailscale-hosts`](../extra/tailscale-hosts)，列出 Tailscale 网络里的主机；[`docker-reach`](../extra/docker-reach)，列出容器。
 
 ## 清单
 
@@ -49,6 +49,14 @@ example = "tag:server"
 - `state`：`on` 开着，`off` 没开。不写当开着。没开的照样列。
 - 每次给全部：没给的就从名单上拿掉。最多 2000 台。
 - 编号、地址、用户名写得不对的那一台不列。
+- 不经 SSH 进去的（容器）不写 `address`，写 `reach`：用自己的哪一种[接入方式](reach.md)、替用户填好的值。它列在主机菜单里，不在 SSH 页上，命令行是 `kuai host list`。
+
+```json
+{"jsonrpc": "2.0", "id": 4, "method": "hosts.list", "params": {"hosts": "containers", "values": {}, "by": {"lang": "zh-CN"}}}
+{"jsonrpc": "2.0", "id": 4, "result": {"hosts": [
+  {"id": "web", "name": "web", "note": "nginx", "state": "on", "reach": {"id": "docker", "values": {"container": "web"}}}
+]}}
+```
 
 在名单里的编号是 `插件名.来源.id`，如 `tailscale-hosts.tailscale.nWeb`。
 

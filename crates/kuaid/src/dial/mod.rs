@@ -15,16 +15,21 @@
 //! 测试连接（[`Hosts::test`]）照给的设置另起一个 ssh 登录一次，只问主机的情况：不占链路，不装、不启动
 //! kuaid。
 //!
+//! 不经 ssh 的主机（[`fr_core::store::Reach`]）：起的是插件给的命令，其余一样，见 [`reach`]。
+//!
 //! 名单里的主机名下的主机（键是 `sa>sb`，可以再往后）：不逐级转发。先接通 `sa`，在那条链路自己的
 //! 连接上请它起 ssh 连 `sb`（[`Link::relay`]：怎么登录照它的名单、用它知道的密码，没有的经这边问
 //! 前端），在这个 ssh 的管子上照常装、启动、握手，成了另一条链路，各占连接池里的一个位置。
 
 pub mod boot;
+mod carry;
 pub mod forward;
 pub mod kit;
 pub mod link;
 pub mod pipes;
+pub mod reach;
 pub mod start;
+pub mod window;
 
 use crate::sync::{CondvarExt as _, LockExt as _};
 use std::collections::{HashMap, HashSet};
@@ -43,6 +48,7 @@ use fr_core::protocol::{
 };
 use fr_core::store::{Server, Store};
 use fr_core::tf;
+use fr_plugin::proto::ReachCommand;
 use serde_json::{Value, json};
 
 use self::boot::Os;
@@ -97,6 +103,8 @@ pub struct Hosts {
     /// 开着、正在开的端口转发（见 [`forward`]）
     forwards: Mutex<Vec<Arc<forward::Live>>>,
     runner: Box<dyn Runner>,
+    /// 不经 ssh 的怎么进去
+    reacher: std::sync::OnceLock<reach::Reacher>,
 }
 
 /// 输入过的一条。
@@ -191,7 +199,7 @@ struct Failed {
 /// 一次拨号的「停下」：发起的前端取消、断开时结束正在跑的那个 ssh。
 #[derive(Default)]
 pub struct Abort {
-    fired: AtomicBool,
+    fired: Arc<AtomicBool>,
     current: Mutex<Option<Arc<dyn Ctl>>>,
 }
 
@@ -205,6 +213,11 @@ impl Abort {
 
     pub fn fired(&self) -> bool {
         self.fired.load(Ordering::Acquire)
+    }
+
+    /// 停下了没有的标记：替它等的（问插件的）照着看。
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        self.fired.clone()
     }
 
     /// 现在在跑的是 `ctl`；已经要停了就马上结束它。
@@ -317,6 +330,8 @@ struct Plan<'a> {
     no_saved: bool,
     /// 经转接的：转接的那台用知道的私钥口令只试了公钥认证，被拒绝了（见 [`Dialer::retry_plain`]）
     relay_keyed: AtomicBool,
+    /// 主机是什么系统，接入的插件说了的：不用两种写法来回试
+    os: Option<Os>,
 }
 
 /// 怎么到目标主机上执行一条命令。
@@ -337,37 +352,65 @@ enum Hop {
         /// 这次拨号期间占着 `link`：前后几个 ssh 之间不让它因为没人用被收掉
         _hold: Hold,
     },
+    /// 这台电脑起插件给的命令，不经 ssh
+    Reach(ReachCommand),
 }
 
-impl<'a> Plan<'a> {
-    /// 照 `local` 的名单连 `key`，进度报给 `front`。`(given, no_saved)` 见同名的两项。
-    fn new(
+impl Hosts {
+    /// 照 `local` 的名单连 `key`，进度报给 `front`。`(given, no_saved)` 见 [`Plan`] 同名的两项。
+    fn plan<'a>(
+        &self,
         key: &'a str,
         front: &Front,
         local: &'a Local,
         (given, no_saved): (Option<&'a str>, bool),
-    ) -> Result<Self> {
+    ) -> Result<Plan<'a>> {
         let (target, route) = (local.store.route(key))
             .map_err(|err| ApiError::new(ErrorCode::NotFound, format!("{err:#}")))?;
+        let mut watch = watch(front, target, &route);
+        let (hop, os) = match &target.reach {
+            Some(reach) => {
+                // 后台重连、只看一眼的不把它开起来：多半是人关的
+                let reached = self.reach(reach, !front.quiet && !front.attach)?;
+                watch.keep = reached.keep;
+                let os = reach::os(&reached);
+                (Hop::Reach(reached), os)
+            }
+            None => {
+                let hop = Hop::Ssh {
+                    target: Node::from(target),
+                    route: route.into_iter().map(Node::from).collect(),
+                };
+                (hop, None)
+            }
+        };
         Ok(Plan {
             key,
-            watch: watch(front, target, &route),
-            hop: Hop::Ssh {
-                target: Node::from(target),
-                route: route.into_iter().map(Node::from).collect(),
-            },
+            watch,
+            hop,
             local,
             given,
             no_saved,
             relay_keyed: AtomicBool::new(false),
+            os,
         })
     }
 
+    /// 先用哪种写法问：接入的插件说了的照它，上次是 Windows 的用 Windows 的，不然是 Linux 的。
+    fn windows_first(&self, plan: &Plan) -> bool {
+        match plan.os {
+            Some(os) => os == Os::Windows,
+            None => self.windows.locked().contains(plan.key),
+        }
+    }
+}
+
+impl Plan<'_> {
     /// 这台电脑登录的那几台：依次的跳板机，最后是目标主机。经转接的没有。
     fn nodes(&self) -> impl Iterator<Item = &Node> {
         let (target, route): (Option<&Node>, &[Node]) = match &self.hop {
             Hop::Ssh { target, route } => (Some(target), route),
-            Hop::Relay { .. } => (None, &[]),
+            Hop::Relay { .. } | Hop::Reach(_) => (None, &[]),
         };
         route.iter().chain(target)
     }
@@ -393,7 +436,12 @@ impl<'a> Plan<'a> {
 fn watch(front: &Front, target: &Server, route: &[&Server]) -> Watch {
     let progress = front.progress.clone();
     Watch {
-        destination: target.destination.clone(),
+        destination: match target.reach {
+            Some(_) => target.name.clone(),
+            None => target.destination.clone(),
+        },
+        reach: target.reach.is_some(),
+        keep: false,
         jumps: (route.iter())
             .map(|jump| Jump {
                 name: jump.name.clone(),
@@ -420,6 +468,7 @@ impl Hosts {
             windows: Mutex::default(),
             forwards: Mutex::default(),
             runner,
+            reacher: Default::default(),
         });
         let weak = Arc::downgrade(&hosts);
         let _ = std::thread::Builder::new()
@@ -712,13 +761,13 @@ impl Hosts {
     /// 拨号：登录、必要时安装、启动、握手。
     fn dial(&self, key: &str, front: &Front, local: &Local) -> Result<Arc<Link>> {
         if front.attach {
-            let plan = Plan::new(key, front, local, (None, false))?;
+            let plan = self.plan(key, front, local, (None, false))?;
             return Ok(Link::start(self.establish_running(&plan, front)?));
         }
         let kit = Kit::pick(front.bundle, (&local.build, &local.exe))?;
         let ready = match key.rsplit_once('>') {
             None => {
-                let plan = Plan::new(key, front, local, (None, false))?;
+                let plan = self.plan(key, front, local, (None, false))?;
                 self.retry_plain(&plan, front, |plain| {
                     self.establish(&plan, &kit, front, plain)
                 })?
@@ -797,9 +846,17 @@ impl Hosts {
         let listed: Store =
             serde_json::from_value(listed).context(tr("常驻进程返回的结果格式错误"))?;
         let (target, route) = routed(&listed, server)?;
+        let mut watch = watch(front, target, &route);
+        // 不经 ssh 的：它那边的插件说是什么系统、要不要一直连着
+        let mut os = None;
+        if target.reach.is_some() {
+            let told = reach::ask(&link, front, (via, server))?;
+            watch.keep = told.keep;
+            os = reach::told_os(&told);
+        }
         Ok(Plan {
             key,
-            watch: watch(front, target, &route),
+            watch,
             hop: Hop::Relay {
                 link,
                 server: server.to_string(),
@@ -810,6 +867,7 @@ impl Hosts {
             given: None,
             no_saved: false,
             relay_keyed: AtomicBool::new(false),
+            os,
         })
     }
 
@@ -848,7 +906,7 @@ impl Hosts {
             build: local.build.clone(),
             exe: local.exe.clone(),
         };
-        let plan = Plan::new(&id, front, &local, (given, no_saved))?;
+        let plan = self.plan(&id, front, &local, (given, no_saved))?;
         let kit = Kit::pick(front.bundle, (&local.build, &local.exe))?;
         self.retry_plain(&plan, front, |plain| self.probe(&plan, &kit, front, plain))
     }
@@ -868,7 +926,7 @@ impl Hosts {
         let first = run(false);
         let keyed = match &plan.hop {
             Hop::Relay { .. } => plan.relay_keyed.load(Ordering::Acquire),
-            Hop::Ssh { .. } => (plan.nodes())
+            Hop::Ssh { .. } | Hop::Reach(_) => (plan.nodes())
                 .any(|node| !node.password_auth && plan.secret(self, &node.id).is_some()),
         };
         let denied = matches!(&first, Err(err) if DialFailure::of(err).is_some_and(|failure| failure.denied));
@@ -881,7 +939,7 @@ impl Hosts {
     /// 登录上去问一遍主机的情况（见 [`Self::test`]）。
     fn probe(&self, plan: &Plan, kit: &Kit, front: &Front, plain: bool) -> Result<HostTested> {
         // 和连接时一样：先按 Linux 的写法问（已经知道是 Windows 的先按 Windows），跑不了再换另一种
-        let mut windows = self.windows.locked().contains(plan.key);
+        let mut windows = self.windows_first(plan);
         let (mut tried_sh, mut tried_cmd) = (false, false);
         let mut refused: Option<String> = None;
         // sh 那一遍问出来是 Windows（Git Bash、MSYS）时的结果：cmd 的写法跑不了就用它
@@ -949,7 +1007,7 @@ impl Hosts {
                         return Ok(tested);
                     }
                     let first = refused.get_or_insert(message).clone();
-                    if tried_sh && tried_cmd {
+                    if (tried_sh && tried_cmd) || plan.os.is_some() {
                         bail!("{first}");
                     }
                     windows = !windows;
@@ -969,7 +1027,7 @@ impl Hosts {
         let mut installed = false;
         // 主机是 Linux 还是 Windows 事先不知道：先按 Linux 的写法问（上次是 Windows 的先按 Windows），
         // 主机跑不了这种写法再换另一种。两种都不行，报头一次的错
-        let mut windows = self.windows.locked().contains(plan.key);
+        let mut windows = self.windows_first(plan);
         let (mut tried_sh, mut tried_cmd) = (false, false);
         let mut refused: Option<String> = None;
         // 没有给这种主机装的安装包（里面是那句报错）：改经主机上的固定入口，用它已有的那一版。入口
@@ -1009,7 +1067,7 @@ impl Hosts {
                         false => tried_sh = true,
                     }
                     let first = refused.get_or_insert(message).clone();
-                    if tried_sh && tried_cmd {
+                    if (tried_sh && tried_cmd) || plan.os.is_some() {
                         bail!("{first}");
                     }
                     windows = !windows;
@@ -1074,7 +1132,7 @@ impl Hosts {
     /// 连上去、握手，主机上的 kuaid 得已经在跑（见 [`Self::attach`]）。连不上的原因是一句短的，
     /// 直接给人看。
     fn establish_running(&self, plan: &Plan, front: &Front) -> Result<Ready> {
-        let mut windows = self.windows.locked().contains(plan.key);
+        let mut windows = self.windows_first(plan);
         let mut refused: Option<String> = None;
         loop {
             let script = match windows {
@@ -1094,6 +1152,7 @@ impl Hosts {
                     return Ok(ready);
                 }
                 // 两种写法各试一次，见 `establish`
+                Started::Refused(message) if plan.os.is_some() => bail!("{message}"),
                 Started::Refused(message) => match refused.take() {
                     Some(first) => bail!("{first}"),
                     None => {
@@ -1128,7 +1187,7 @@ impl Hosts {
     }
 
     /// 在主机上执行 `script`，管子交给 `body`：这台电脑起一个 ssh（`agent`：这次转不转发 ssh-agent），
-    /// 或者请转接的那台起（见 [`Hop`]）。这台电脑起的，登录上了就把这次输入的密码、口令记下（同一次
+    /// 或者插件给的命令，或者请转接的那台起（见 [`Hop`]）。这台电脑起的，登录上了就把这次输入的密码、口令记下（同一次
     /// 连接里后面的 ssh、之后重连不用再问），被拒绝的把自动回答过的那个丢掉；转接的那台自己记。
     fn session<T>(
         &self,
@@ -1156,6 +1215,7 @@ impl Hosts {
                 relay_keyed = Some(keyed);
                 (pipes, None)
             }
+            Hop::Reach(reached) => (self.runner.spawn(reach::command(reached, script))?, None),
         };
         front.abort.watch(&pipes.ctl);
         let result = body(pipes);

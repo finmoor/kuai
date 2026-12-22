@@ -10,6 +10,7 @@ use anyhow::{Context as _, Result, anyhow};
 use fr_core::exec::Tree;
 use fr_core::i18n::tr;
 use fr_core::ssh;
+use fr_core::tf;
 
 pub struct Pipes {
     pub stdin: Box<dyn Write + Send>,
@@ -44,15 +45,20 @@ impl Ctl for Process {
     }
 }
 
-/// 起本机的进程（ssh），接上它的标准输入输出。
+/// 起本机的进程（ssh，或者插件给的命令），接上它的标准输入输出。
 pub fn spawn(mut cmd: Command) -> Result<Pipes> {
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     ssh::no_window(&mut cmd);
-    let (tree, pipes) = Tree::spawn(&mut cmd).map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => anyhow!("{}", ssh::missing()),
-        _ => anyhow::Error::new(err).context(tr("无法启动 ssh")),
+    let name = (std::path::Path::new(cmd.get_program()).file_stem())
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let missing = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
+    let (tree, pipes) = Tree::spawn(&mut cmd).map_err(|err| match name == "ssh" {
+        true if missing(&err) => anyhow!("{}", ssh::missing()),
+        true => anyhow::Error::new(err).context(tr("无法启动 ssh")),
+        false if missing(&err) => anyhow!("{}", tf!("未找到命令 {name}", name)),
+        false => anyhow::Error::new(err).context(tf!("无法启动 {program}", program = name)),
     })?;
     let stdin = pipes.stdin.context(tr("无法获取 ssh 的标准输入"))?;
     let stdout = pipes.stdout.context(tr("无法获取 ssh 的标准输出"))?;
@@ -70,31 +76,40 @@ pub fn spawn(mut cmd: Command) -> Result<Pipes> {
 
 /// 一条 TCP 连接当作管子（`net.open`）：标准输入写过去，丢掉时只关写的那一半；标准输出是收到的；
 /// 没有标准错误。
-pub fn tcp(stream: std::net::TcpStream) -> Result<Pipes> {
+///
+/// 几处共用一个套接字，不 `try_clone`：Windows 上刚连上就克隆的那份有时还记着「没连上」，以后关写的
+/// 那一半总是失败，那头等不到头。
+pub fn tcp(stream: std::net::TcpStream) -> Pipes {
     let _ = stream.set_nodelay(true);
-    let failed = |err| anyhow::Error::new(err).context(tr("套接字不可用"));
-    let reader = stream.try_clone().map_err(failed)?;
-    let writer = stream.try_clone().map_err(failed)?;
-    Ok(Pipes {
-        stdin: Box::new(TcpIn(writer)),
-        stdout: Box::new(reader),
+    let stream = Arc::new(stream);
+    Pipes {
+        stdin: Box::new(TcpIn(stream.clone())),
+        stdout: Box::new(TcpOut(stream.clone())),
         stderr: Box::new(std::io::empty()),
         ctl: Arc::new(TcpCtl {
             stream,
             killed: AtomicBool::new(false),
         }),
-    })
+    }
 }
 
-struct TcpIn(std::net::TcpStream);
+struct TcpIn(Arc<std::net::TcpStream>);
 
 impl Write for TcpIn {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.write(buf)
+        (&*self.0).write(buf)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.0.flush()
+        (&*self.0).flush()
+    }
+}
+
+struct TcpOut(Arc<std::net::TcpStream>);
+
+impl Read for TcpOut {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        (&*self.0).read(buf)
     }
 }
 
@@ -105,7 +120,7 @@ impl Drop for TcpIn {
 }
 
 struct TcpCtl {
-    stream: std::net::TcpStream,
+    stream: Arc<std::net::TcpStream>,
     killed: AtomicBool,
 }
 
@@ -124,6 +139,28 @@ impl Ctl for TcpCtl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tcp_不写了那头读得到头() {
+        use std::net::TcpStream;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let wait = std::time::Duration::from_secs(5);
+        for round in 0..300 {
+            let pipes = tcp(TcpStream::connect_timeout(&address, wait).unwrap());
+            let (mut far, _) = listener.accept().unwrap();
+            far.set_read_timeout(Some(wait)).unwrap();
+            let Pipes {
+                mut stdin, stdout, ..
+            } = pipes;
+            stdin.write_all(b"hi").unwrap();
+            drop(stdin);
+            let mut got = String::new();
+            let read = far.read_to_string(&mut got);
+            assert!(read.is_ok() && got == "hi", "第 {round} 次：{read:?} {got}");
+            drop(stdout);
+        }
+    }
 
     /// 执行 shell 的一句命令。
     fn shell(line: &str) -> Command {

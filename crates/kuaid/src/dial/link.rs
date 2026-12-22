@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 
 use super::pipes::{Ctl, Pipes};
 use super::start::{Ready, StderrLog};
+use super::window::{self, Taken, Window};
 
 /// 链路自己的连接上的请求最多等这么久
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -80,6 +81,12 @@ pub struct Link {
     writer: Mutex<Option<BufWriter<Box<dyn Write + Send>>>>,
     ctl: Arc<dyn Ctl>,
     stderr: Arc<StderrLog>,
+    /// 不是 ssh 接通的：断开的原因照原话说
+    reach: bool,
+    /// 主机上有会话时，没人用也不收（见 [`fr_plugin::proto::ReachCommand::keep`]）
+    keep: bool,
+    /// 正在问主机上有没有会话
+    asking: AtomicBool,
     state: Mutex<State>,
     /// 链路自己的连接上的请求编号
     next_id: AtomicU64,
@@ -118,6 +125,18 @@ struct RelayEnd {
     stderr: mpsc::Sender<Vec<u8>>,
     exit: Arc<RelayExit>,
     ask: Asker,
+    /// 写过去的流量控制（`net.open` 才有）
+    window: Option<Arc<Window>>,
+}
+
+impl RelayEnd {
+    /// 只记头一次的退出码。
+    fn finish(&self, code: Option<i32>) {
+        if let Some(window) = &self.window {
+            window.close();
+        }
+        self.exit.finish(code);
+    }
 }
 
 /// 一个流式请求这一头：一块块的结果、最后的结果送到哪，那台主机替它问的话问谁。
@@ -165,12 +184,17 @@ impl Link {
             writer,
             stderr,
             ctl,
+            reach,
+            keep,
             ..
         } = ready;
         let link = Arc::new(Link {
             writer: Mutex::new(Some(BufWriter::with_capacity(1 << 16, writer))),
             ctl,
             stderr,
+            reach,
+            keep,
+            asking: AtomicBool::new(false),
             state: Mutex::new(State {
                 down: None,
                 scopes: HashMap::new(),
@@ -223,7 +247,11 @@ impl Link {
             None => {
                 // 读标准错误的线程可能还没把最后几行收齐
                 std::thread::sleep(Duration::from_millis(50));
-                Down::Closed(self.stderr.tail())
+                let said = self.stderr.tail();
+                match self.reach && !said.is_empty() {
+                    true => Down::Far(tf!("主机连接已断开：{said}", said)),
+                    false => Down::Closed(said),
+                }
             }
         });
     }
@@ -253,6 +281,11 @@ impl Link {
         if response.chunk {
             let state = self.state.locked();
             if let Some(end) = state.relays.get(&response.id) {
+                // 写过去的那头收下了多少
+                let ack = response.result.as_ref().and_then(|said| said.get("ack"));
+                if let (Some(window), Some(count)) = (&end.window, ack.and_then(Value::as_u64)) {
+                    return window.give(count);
+                }
                 let pipe = match response.err {
                     true => &end.stderr,
                     false => &end.stdout,
@@ -297,7 +330,7 @@ impl Link {
                         .and_then(|code| i32::try_from(code).ok())
                 }
             };
-            end.exit.finish(code);
+            end.finish(code);
         }
         if let Some(call) = call {
             let _ = call.send(match response.error {
@@ -342,7 +375,7 @@ impl Link {
             )
         };
         for end in relays.into_values() {
-            end.exit.finish(None);
+            end.finish(None);
         }
         for sink in scopes.into_values() {
             sink.down(Some(&down));
@@ -356,7 +389,44 @@ impl Link {
     }
 
     /// 没人用满了 `idle` 就收掉。返回这条链路是不是已经到头了（刚收的、早就断了的）。
-    pub fn retire_if_idle(&self, idle: Duration) -> bool {
+    /// 主机上有会话就不收的（[`Self::keep`]）先问一声，没有了才收。
+    pub fn retire_if_idle(self: &Arc<Self>, idle: Duration) -> bool {
+        if self.keep {
+            let state = self.state.locked();
+            let since = state.idle_since.filter(|_| state.users == 0);
+            if state.down.is_none() && since.is_some_and(|since| since.elapsed() >= idle) {
+                drop(state);
+                self.ask_then_retire(idle);
+                return false;
+            }
+        }
+        self.retire_unused(idle)
+    }
+
+    /// 另起线程问主机上还有没有会话：有就过 `idle` 再问，没有（或者问不出来）就收掉。
+    fn ask_then_retire(self: &Arc<Self>, idle: Duration) {
+        if self.asking.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let link = self.clone();
+        std::thread::spawn(move || {
+            let listed = link.call(m::SESSION_LIST, json!({}));
+            let busy = (listed.as_ref().ok())
+                .and_then(|listed| listed.get("items")?.as_array())
+                .is_some_and(|items| !items.is_empty());
+            if busy {
+                let mut state = link.state.locked();
+                if state.idle_since.is_some() {
+                    state.idle_since = Some(Instant::now());
+                }
+            } else {
+                link.retire_unused(idle);
+            }
+            link.asking.store(false, Ordering::Release);
+        });
+    }
+
+    fn retire_unused(&self, idle: Duration) -> bool {
         {
             let mut state = self.state.locked();
             if state.down.is_some() {
@@ -379,7 +449,12 @@ impl Link {
     }
 
     pub fn is_down(&self) -> bool {
-        self.state.locked().down.is_some()
+        self.down().is_some()
+    }
+
+    /// 断了的原因；连着的是 None。
+    pub fn down(&self) -> Option<Down> {
+        self.state.locked().down.clone()
     }
 
     /// 往主机写一条消息：`scope` 是哪条虚拟连接的，`line` 是不带 `scope` 的那一行 JSON。主机收得慢
@@ -446,20 +521,30 @@ impl Link {
     ) -> Result<(Pipes, Arc<AtomicBool>)> {
         let params =
             json!({ "server": server, "command": command, "quiet": quiet, "plain": plain });
-        self.open_relay(m::RELAY_OPEN, params, ask)
+        self.open_relay(m::RELAY_OPEN, params, ask, None)
     }
 
     /// 请那台主机连 `host:port`、最多等 `wait` 毫秒（它的 `net.open`），交回这条 TCP 连接的管子：标准
     /// 输入写过去，标准输出是它收到的；没连上时原因在标准错误里，结束时没有退出码。
-    pub fn net(self: &Arc<Self>, (host, port): (&str, u16), wait: u64) -> Result<Pipes> {
+    ///
+    /// `flow`：带流量控制。里面走的是 ssh 的不用，它自己有。
+    pub fn net(
+        self: &Arc<Self>,
+        (host, port): (&str, u16),
+        wait: u64,
+        flow: bool,
+    ) -> Result<Pipes> {
+        let window = if flow { window::SIZE } else { 0 };
         let ask = fr_core::protocol::NetOpen {
             host: host.to_string(),
             port,
             wait,
+            window,
             ..Default::default()
         };
         let params = serde_json::to_value(ask)?;
-        let (pipes, _) = self.open_relay(m::NET_OPEN, params, Arc::new(|_| None))?;
+        let window = flow.then_some(window);
+        let (pipes, _) = self.open_relay(m::NET_OPEN, params, Arc::new(|_| None), window)?;
         Ok(pipes)
     }
 
@@ -469,12 +554,14 @@ impl Link {
         method: &str,
         params: Value,
         ask: Asker,
+        window: Option<u64>,
     ) -> Result<(Pipes, Arc<AtomicBool>)> {
         let (id, line) = self.request(method, params);
         let (stdout, out) = mpsc::channel();
         let (stderr, err) = mpsc::channel();
         let exit = Arc::new(RelayExit::default());
         let keyed = exit.keyed.clone();
+        let flow = window.map(|size| Arc::new(Window::new(size)));
         {
             let mut state = self.state.locked();
             if let Some(down) = &state.down {
@@ -485,6 +572,7 @@ impl Link {
                 stderr,
                 exit: exit.clone(),
                 ask,
+                window: flow.clone(),
             };
             state.relays.insert(id, end);
             state.users += 1;
@@ -497,8 +585,12 @@ impl Link {
             stdin: Box::new(RelayIn {
                 link: link.clone(),
                 id,
+                window: flow,
             }),
-            stdout: Box::new(RelayOut::new(out)),
+            stdout: Box::new(RelayOut {
+                taken: window.map(|size| (Taken::new(size), link.clone(), id)),
+                ..RelayOut::new(out)
+            }),
             stderr: Box::new(RelayOut::new(err)),
             ctl: Arc::new(RelayCtl { link, id, exit }),
         };
@@ -524,7 +616,7 @@ impl Link {
             end
         };
         if let Some(end) = end {
-            end.exit.finish(None);
+            end.finish(None);
         }
     }
 
@@ -734,12 +826,16 @@ impl Drop for Hold {
 struct RelayIn {
     link: Arc<Link>,
     id: u64,
+    window: Option<Arc<Window>>,
 }
 
 impl Write for RelayIn {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         // 一条消息带这么多：那台主机也是照这个大小一块块转的
         let count = buf.len().min(fr_core::exec::CHUNK_SIZE);
+        if (self.window.as_ref()).is_some_and(|window| !window.take(count)) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
         self.link.relay_input(self.id, &buf[..count], false)?;
         Ok(count)
     }
@@ -760,6 +856,8 @@ struct RelayOut {
     chunks: mpsc::Receiver<Vec<u8>>,
     chunk: Vec<u8>,
     at: usize,
+    /// 带流量控制的：收下多少告诉那台主机
+    taken: Option<(Taken, Arc<Link>, u64)>,
 }
 
 impl RelayOut {
@@ -768,6 +866,7 @@ impl RelayOut {
             chunks,
             chunk: Vec::new(),
             at: 0,
+            taken: None,
         }
     }
 }
@@ -783,6 +882,11 @@ impl Read for RelayOut {
         let count = (self.chunk.len() - self.at).min(buf.len());
         buf[..count].copy_from_slice(&self.chunk[self.at..self.at + count]);
         self.at += count;
+        if let Some((taken, link, id)) = &mut self.taken
+            && let Some(count) = taken.add(count)
+        {
+            let _ = link.notify(m::RELAY_INPUT, json!({ "relay": *id, "ack": count }), &[]);
+        }
         Ok(count)
     }
 }
