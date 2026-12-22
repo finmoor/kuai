@@ -432,11 +432,11 @@ impl Notices {
                     None => state.ask.clear(),
                 }
                 match brief.status {
-                    Status::Starting | Status::Running => {
+                    Status::Running => {
                         state.running.get_or_insert_with(Instant::now);
                     }
-                    // 等人回答时这一轮还没完
-                    Status::Waiting => {}
+                    // 启动不是干活；等人回答时这一轮还没完
+                    Status::Starting | Status::Waiting => {}
                     Status::Idle | Status::Stopped | Status::Failed | Status::Other => {
                         let took = state.running.take().map(|since| since.elapsed());
                         // 启动得慢的：还没问过它，没有回复
@@ -887,18 +887,15 @@ mod tests {
             let describe = |_: &str| Described::default();
             notices.observe(&plugins, &talks(brief(busy, None)), &describe);
             let since = Instant::now().checked_sub(Duration::from_secs(30));
-            notices
-                .0
-                .seen
-                .lock()
-                .unwrap()
-                .get_mut("t1")
-                .unwrap()
-                .running = since;
+            let mut seen = notices.0.seen.lock().unwrap();
+            let running = &mut seen.get_mut("t1").unwrap().running;
+            *running = running.and(since);
+            drop(seen);
             let idle = brief(Status::Idle, None).map(|brief| Brief { blank, ..brief });
             notices.observe(&plugins, &talks(idle), &describe);
         };
-        round(Status::Starting, true);
+        round(Status::Starting, false);
+        round(Status::Running, true);
         assert!(got.recv_timeout(Duration::from_millis(600)).is_err());
         round(Status::Running, false);
         let sent = got.recv_timeout(Duration::from_secs(10)).unwrap();

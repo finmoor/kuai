@@ -12,7 +12,8 @@ use crate::term::tests::{Fake, Inbox, fake_registry, mailbox};
 const RULE: &str = "────────────────────────────────────────────────────────────";
 const FIRST: &str = "c323b398-7bc2-40fc-9210-a4de57fa9f5e";
 const SECOND: &str = "0f0f0f0f-7bc2-40fc-9210-a4de57fa9f5e";
-const PID: u32 = 4321;
+/// 两个系统上都不会有这个进程
+const PID: u32 = 4_194_321;
 
 /// 一个假终端，里面「跑着」Claude Code：它的配置目录是个临时目录，登记文件、记录由测试自己写，
 /// 屏幕由测试自己画。agent 实现是真的那一份（进程里起）。
@@ -1952,6 +1953,70 @@ fn 新建对话的第一句话_没交之前算正在启动_交了算在干活() 
     assert_eq!(stage.step().info.status, Status::Starting);
     stage.talk.held_done(false);
     assert_eq!(stage.step().info.status, Status::Idle);
+}
+
+#[test]
+fn 程序启动好以前报正在启动_报闲着时对话已经读全() {
+    let idle = [
+        "",
+        RULE,
+        "❯ ",
+        RULE,
+        "  ⏵⏵ auto mode on (shift+tab to cycle)",
+    ];
+    let asked = json!({"type": "user", "uuid": "u1", "parentUuid": null,
+        "message": {"role": "user", "content": "以前问的"}});
+    let answered = json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1",
+        "message": {"role": "assistant", "model": "claude-opus-5-5",
+            "content": [{"type": "text", "text": "以前答的"}]}});
+    // 画面停下来的那一步，不管上一次认对话、读记录是多久以前
+    let land = |stage: &Stage| {
+        stage.draw(&idle);
+        stage.talk.step(&stage.session);
+        let state = stage.talk.state();
+        assert_eq!(state.info.status, Status::Idle);
+        assert_eq!(state.info.session, FIRST);
+        assert_eq!(kinds(&state), ["user", "assistant"]);
+    };
+
+    // 对话先认出来，记录才写了一半
+    let mut stage = Stage::new("starting-bound");
+    stage.register(FIRST);
+    stage.record(FIRST, asked.clone());
+    assert_eq!(stage.step().info.status, Status::Starting);
+    let brief = stage.talk.brief().unwrap();
+    assert_eq!(
+        (brief.session.as_str(), brief.status),
+        (FIRST, Status::Starting)
+    );
+    stage.record(FIRST, answered.clone());
+    land(&stage);
+
+    // 画面先出来：先问信任目录，答完才认得出对话
+    let mut stage = Stage::new("starting-pending");
+    assert_eq!(stage.step().info.status, Status::Starting);
+    stage.draw(&[
+        " Do you trust the files in this folder?",
+        "",
+        " ❯ 1. Yes, proceed",
+        "   2. No, exit",
+        "",
+        " Enter to confirm · Esc to cancel",
+    ]);
+    stage.talk.step(&stage.session);
+    assert_eq!(stage.inspect()["bound"], "pending");
+    stage.register(FIRST);
+    stage.record(FIRST, asked);
+    stage.record(FIRST, answered);
+    land(&stage);
+
+    // 一直认不出界面：等过一阵照认出的对话算
+    let stage = Stage::new("starting-unseen");
+    stage.register(FIRST);
+    assert_eq!(stage.step().info.status, Status::Starting);
+    stage.talk.age_unseen();
+    let info = stage.step().info;
+    assert_eq!((info.status, info.unseen), (Status::Idle, true));
 }
 
 #[test]

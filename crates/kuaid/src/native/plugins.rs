@@ -1664,7 +1664,7 @@ fn spawn_process(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     hide_window(&mut command);
-    let mut child = command.spawn().map_err(|err| match err.kind() {
+    let mut child = fr_core::exe::launch(&mut command).map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => {
             let program = std::path::Path::new(command.get_program());
             let program = program.file_name().unwrap_or_default().to_string_lossy();

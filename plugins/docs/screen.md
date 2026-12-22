@@ -116,6 +116,8 @@ features = [
 
 认不出就写 `unknown`，不要猜：连着 5 秒（刚启动时 20 秒）认不出，对话里会请用户到终端看。
 
+程序启动后，回 `starting`、`unknown`（最多 20 秒）期间各端写「正在启动」。头一次回别的，kuaid 马上问一次 `locate`、`records.read`，读完才报闲着。
+
 ### 提问
 
 `ask` 的 `state` 是 `present` 时写全：

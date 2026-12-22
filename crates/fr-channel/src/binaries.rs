@@ -155,7 +155,7 @@ impl Binaries {
 }
 
 /// 把 `source` 放到 `dir` 下名为 `name` 的文件；那里已经有一样大的就不动。返回这次放了没有。
-fn place(source: &Path, dir: &Path, name: &str) -> Result<bool> {
+pub(crate) fn place(source: &Path, dir: &Path, name: &str) -> Result<bool> {
     let target = dir.join(name);
     let same = || match (target.metadata(), source.metadata()) {
         (Ok(a), Ok(b)) => a.is_file() && a.len() == b.len(),
