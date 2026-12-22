@@ -301,6 +301,36 @@ class Sdk(unittest.TestCase):
         one.close()
         self.assertEqual(one.log(), "")
 
+    def test_网页_只认带着那一段的(self):
+        import http.client
+        import http.server
+
+        sys.path.insert(0, HERE)
+        import kuai
+
+        class Page(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(self.path.encode())
+
+        web, close = kuai.web_page(Page, height=240)
+        self.assertEqual(web["height"], 240)
+        self.assertRegex(web["path"], r"^/[0-9a-f]{48}/$")
+
+        def get(path):
+            one = http.client.HTTPConnection("127.0.0.1", web["port"], timeout=5)
+            one.request("GET", path)
+            reply = one.getresponse()
+            return reply.status, reply.read().decode() if reply.status == 200 else ""
+
+        self.assertEqual(get(f"{web['path']}app.js?v=1"), (200, "/app.js?v=1"))
+        for wrong in ["/", web["path"][:-1], f"/{'0' * 48}/", f"/x{web['path']}"]:
+            self.assertEqual(get(wrong), (403, ""))
+        close()
+        with self.assertRaises(OSError):
+            get(web["path"])
+
     def test_数据目录_存下读得回_读不了的是给的那个(self):
         with tempfile.TemporaryDirectory() as root:
             data = os.path.join(root, "data")

@@ -4,10 +4,10 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 
 use fr_core::offers::Client;
-use fr_core::plugins::UsingItem;
+use fr_core::plugins::{UsingItem, WebPage};
 
 use super::caller;
 use super::plugins::Plugins;
@@ -30,6 +30,19 @@ struct Entry {
     reopen: Option<Reopen>,
     /// 正在重发
     busy: bool,
+    /// 开的是网页：在哪
+    web: Option<WebPage>,
+    /// 等着看网页在哪的（网关），见 [`Opens::follow`]
+    followers: Vec<mpsc::Sender<WebPage>>,
+}
+
+impl Entry {
+    fn show(&mut self, web: WebPage) {
+        if self.web.as_ref() != Some(&web) {
+            (self.followers).retain(|follower| follower.send(web.clone()).is_ok());
+            self.web = Some(web);
+        }
+    }
 }
 
 /// 登记着的一样；丢掉就是关了。
@@ -61,6 +74,8 @@ impl Opens {
             instance: 0,
             reopen: None,
             busy: false,
+            web: None,
+            followers: Vec::new(),
         };
         self.table().insert(key.clone(), entry);
         Held {
@@ -88,11 +103,31 @@ impl Opens {
             .collect()
     }
 
+    /// 跟着 `key` 这一样的网页：现在在哪，插件重起后换到哪（退出了、还没重新开时端口是 0）；关了就
+    /// 到头。没有这一样、开的不是网页的是 None。
+    pub fn follow(&self, key: &str) -> Option<mpsc::Receiver<WebPage>> {
+        let mut table = self.table();
+        let one = table.get_mut(key)?;
+        let web = one.web.clone()?;
+        let (tx, rx) = mpsc::channel();
+        let _ = tx.send(web);
+        one.followers.push(tx);
+        Some(rx)
+    }
+
     /// 隔一阵看一遍：要一直开着的、插件退出了的，把插件起起来重发。起不来的过一阵再试
     /// （[`Plugins::resting`]）。
     pub fn revive(&self, plugins: &Arc<Plugins>) {
         let mut lost: BTreeMap<String, Vec<(String, Reopen)>> = BTreeMap::new();
         for (key, one) in self.table().iter_mut() {
+            // 端口没人听了，换成别的程序听上之前先告诉在看的
+            if one.web.is_some()
+                && one.instance != 0
+                && !one.busy
+                && plugins.instance(&one.plugin) != Some(one.instance)
+            {
+                one.show(WebPage::default());
+            }
             let Some(reopen) = one
                 .reopen
                 .clone()
@@ -138,6 +173,16 @@ impl Held {
         (self.opens.table().get(&self.key)).is_some_and(|one| one.instance != 0)
     }
 
+    /// 插件回的是网页，在 `web`；重起后换了端口的再调一次。写得不对的不收。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn web(&self, web: WebPage) -> Result<(), String> {
+        web.check()?;
+        if let Some(one) = self.opens.table().get_mut(&self.key) {
+            one.show(web);
+        }
+        Ok(())
+    }
+
     /// 插件退出了马上起起来，由 `reopen` 重发 `*.open`（带 `again`）。
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn on_restart(&self, reopen: impl Fn(&Arc<Running>) + Send + Sync + 'static) {
@@ -153,6 +198,28 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn 网页在哪_换了端口跟着变_关了就到头() {
+        let opens = Opens::default();
+        let held = opens.add("vnc", "connect", "办公室");
+        assert!(opens.follow(&held.key).is_none());
+        let page = |port| WebPage {
+            port,
+            path: "/0123456789abcdef/".into(),
+            height: 0,
+        };
+        assert!(held.web(page(0)).is_err());
+        held.web(page(5001)).unwrap();
+        let rx = opens.follow(&held.key).unwrap();
+        held.web(page(5002)).unwrap();
+        assert_eq!(
+            (rx.recv().unwrap().port, rx.recv().unwrap().port),
+            (5001, 5002)
+        );
+        drop(held);
+        assert!(rx.recv().is_err());
+    }
+
+    #[test]
     fn 开着的不算闲_插件重起了照原来的_key_重发_关了就没了() {
         let plugins = Arc::new(Plugins::default());
         let opens = plugins.opens.clone();
@@ -161,6 +228,15 @@ mod tests {
         assert!(!held.again());
         held.opened(&running);
         assert!(held.again());
+        // 开的是网页：插件一退出就说没有了，不等它再起来
+        held.web(WebPage {
+            port: 5001,
+            path: "/0123456789abcdef/".into(),
+            height: 0,
+        })
+        .unwrap();
+        let pages = opens.follow(&held.key).unwrap();
+        assert_eq!(pages.recv().unwrap().port, 5001);
         assert_eq!(
             opens.using("office-official"),
             [UsingItem {
@@ -177,6 +253,7 @@ mod tests {
         running.stop();
         opens.revive(&plugins);
         let again = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(pages.try_recv().unwrap(), WebPage::default());
         assert!(again != running.instance);
         // 记上新的那个以后不再重发
         let since = Instant::now();

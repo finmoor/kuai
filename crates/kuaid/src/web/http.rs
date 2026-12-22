@@ -6,15 +6,20 @@ use std::io::{self, BufRead, Read, Write};
 /// 请求行加全部头最多这么长
 const HEAD_LIMIT: usize = 16 << 10;
 /// 请求体最多这么长（只有登录这类小 JSON）
-const BODY_LIMIT: usize = 64 << 10;
+const BODY_LIMIT: u64 = 64 << 10;
 
 #[derive(Debug, Default)]
 pub struct Request {
     pub method: String,
     /// 路径，不含 `?` 以后的，已解开 `%XX`
     pub path: String,
+    /// 请求行里原样的路径，带 `?` 以后的
+    pub target: String,
     /// 头，名字已转小写
     pub headers: Vec<(String, String)>,
+    /// 请求体有多长
+    pub length: u64,
+    /// 请求体；转发给插件的不读进来（见 [`super::views`]）
     pub body: Vec<u8>,
 }
 
@@ -65,8 +70,8 @@ impl From<io::Error> for Bad {
     }
 }
 
-/// 读一个请求。对方没再发、关了连接是 `Bad::Gone`。
-pub fn read(input: &mut impl BufRead) -> Result<Request, Bad> {
+/// 读一个请求的头，体还没读（[`body`]）。对方没再发、关了连接是 `Bad::Gone`。
+pub fn head(input: &mut impl BufRead) -> Result<Request, Bad> {
     let mut used = 0;
     let mut line = String::new();
     let mut next = |line: &mut String| -> Result<bool, Bad> {
@@ -100,6 +105,7 @@ pub fn read(input: &mut impl BufRead) -> Result<Request, Bad> {
     let mut request = Request {
         method: method.to_string(),
         path: unescape(path).ok_or(Bad::Status(400))?,
+        target: target.to_string(),
         ..Default::default()
     };
     while next(&mut line)? {
@@ -112,18 +118,22 @@ pub fn read(input: &mut impl BufRead) -> Result<Request, Bad> {
         return Err(Bad::Status(501));
     }
     if let Some(length) = request.header("content-length") {
-        let length: usize = length.parse().map_err(|_| Bad::Status(400))?;
-        if length > BODY_LIMIT {
-            return Err(Bad::Status(413));
-        }
-        request.body = vec![0; length];
-        input.read_exact(&mut request.body)?;
+        request.length = length.parse().map_err(|_| Bad::Status(400))?;
     }
     Ok(request)
 }
 
+/// 把请求体读进来；太长的不收。
+pub fn body(input: &mut impl BufRead, request: &mut Request) -> Result<(), Bad> {
+    if request.length > BODY_LIMIT {
+        return Err(Bad::Status(413));
+    }
+    request.body = vec![0; request.length as usize];
+    Ok(input.read_exact(&mut request.body)?)
+}
+
 /// 解开路径里的 `%XX`。解出来不是 UTF-8、含 0 字节的不要。
-fn unescape(path: &str) -> Option<String> {
+pub fn unescape(path: &str) -> Option<String> {
     let bytes = path.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -200,7 +210,7 @@ impl Response {
     }
 }
 
-fn reason(status: u16) -> &'static str {
+pub fn reason(status: u16) -> &'static str {
     match status {
         101 => "Switching Protocols",
         200 => "OK",
@@ -216,6 +226,7 @@ fn reason(status: u16) -> &'static str {
         429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         501 => "Not Implemented",
+        502 => "Bad Gateway",
         _ => "Error",
     }
 }
@@ -225,7 +236,10 @@ mod tests {
     use super::*;
 
     fn parse(text: &str) -> Result<Request, Bad> {
-        read(&mut text.as_bytes())
+        let mut input = text.as_bytes();
+        let mut request = head(&mut input)?;
+        body(&mut input, &mut request)?;
+        Ok(request)
     }
 
     #[test]
@@ -237,6 +251,7 @@ mod tests {
         .unwrap();
         assert_eq!(request.method, "POST");
         assert_eq!(request.path, "/api/login");
+        assert_eq!(request.target, "/api/login?x=1");
         assert_eq!(request.header("host"), Some("localhost:5824"));
         assert_eq!(request.cookie("kuai_ab"), Some("tok"));
         assert_eq!(request.cookie("kuai"), None);

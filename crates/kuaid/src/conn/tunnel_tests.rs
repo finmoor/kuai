@@ -2809,6 +2809,103 @@ fn 找路_经名单里的主机开连接_字节来回_结果记下() {
     assert!(error.contains(fr_core::i18n::tr("连接被拒绝")), "{error}");
 }
 
+#[test]
+fn 插件在别的主机上开的网页_经链路转给浏览器() {
+    use crate::web::Web;
+    use fr_core::plugins::{TicketAsk, WebPage};
+    let world = world(false);
+    world.host.entry.store(true, Ordering::SeqCst);
+    let web = &world.local.web;
+    web.set_verify(Box::new(|typed| Ok(typed == "right")));
+    let port = {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port()
+    };
+    let set = fr_core::web::Set {
+        enabled: Some(true),
+        port: Some(port),
+        origin: None,
+    };
+    let port = Web::set(&world.local, set).unwrap().listening.unwrap();
+    // 每条连接只有一个请求，读到头
+    let send = |head: &str, body: &str| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let text = format!(
+            "{head} HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\n\
+             X-Kuai: 1\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(text.as_bytes()).unwrap();
+        let mut reply = String::new();
+        let _ = stream.read_to_string(&mut reply);
+        reply
+    };
+    assert!(send("POST /api/login", r#"{"password":"right"}"#).starts_with("HTTP/1.1 200"));
+    let browser = web.status().browsers[0].id.clone();
+
+    // 插件在主机 s1 上
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let own = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 1024];
+            let got = stream.read(&mut buf).unwrap();
+            let first = String::from_utf8_lossy(&buf[..got]);
+            let first = first.lines().next().unwrap_or_default().to_string();
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{first}",
+                    first.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let opens = &world.host.remote.native.plugins().opens;
+    let held = opens.add("vnc", "connect", "办公室");
+    let page = |port| WebPage {
+        port,
+        path: "/0123456789abcdef/".into(),
+        height: 0,
+    };
+    held.web(page(own)).unwrap();
+    let ask = |host: &str, view: &str| {
+        let ask = TicketAsk {
+            host: host.into(),
+            view: view.into(),
+        };
+        crate::web::ticket(&world.local, Some(&browser), &ask)
+    };
+    assert!(ask("", &held.key).is_err(), "网关这台没有这一样");
+    assert!(ask("s1", "k0").is_err());
+    assert!(ask("s9", &held.key).is_err());
+    let path = ask("s1", &held.key).unwrap().path;
+    let reply = send(&format!("GET {path}a?b=1"), "");
+    assert!(
+        reply.ends_with("\r\n\r\nGET /0123456789abcdef/a?b=1 HTTP/1.1"),
+        "{reply}"
+    );
+    assert!(reply.contains("sandbox allow-scripts allow-forms"));
+    // 端口上没人听了：说原因
+    let gone = {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port()
+    };
+    held.web(page(gone)).unwrap();
+    wait_until("换到新的端口", || {
+        send(&format!("GET {path}"), "").starts_with("HTTP/1.1 502")
+    });
+    drop(held);
+    wait_until("票作废", || {
+        send(&format!("GET {path}"), "").starts_with("HTTP/1.1 404")
+    });
+    let off = fr_core::web::Set {
+        enabled: Some(false),
+        ..Default::default()
+    };
+    Web::set(&world.local, off).unwrap();
+}
+
 /// `net.open` 没连上：出错的原因，或者标准错误里说的。
 fn failed_or_said(client: &mut Client, open: Value) -> String {
     let id = client.send("net.open", open, &[]);

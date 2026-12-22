@@ -40,6 +40,76 @@ pub mod method {
     /// 一个插件现在开着哪些（参数 `{ "plugin" }`），回 [`Using`](super::Using)：更新、停用、改设置、卸载
     /// 前先问，逐个告诉用户
     pub const USING: &str = "plugin.using";
+    /// kuaid 之间：开着的一样（参数 `{ "view" }`，它的 `key`）的网页在哪，一块一个
+    /// [`WebPage`](super::WebPage)，插件重起换了端口再来一块，关了才结束
+    pub const VIEW_WEB: &str = "plugin.view.web";
+    /// 浏览器问网关：开着的一样的网页经什么地址看（[`TicketAsk`](super::TicketAsk)），回
+    /// [`Ticket`](super::Ticket)
+    pub const VIEW_TICKET: &str = "plugin.view.ticket";
+}
+
+/// 网关转发插件的网页用的地址都以它开头，后面是票。
+pub const VIEW_PATH: &str = "/plugin-view/";
+
+/// 插件在主机的 127.0.0.1 上开着的网页（页面、面板、连接的画面）。电脑、手机把端口转到本地直接开，
+/// 浏览器经网关（见 [`method::VIEW_TICKET`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebPage {
+    pub port: u16,
+    /// 以一段随机的字开头、`/` 结尾，如 `/3f9c…/`：同一台电脑上别的程序、别的网站连得到这个端口，
+    /// 靠它挡
+    pub path: String,
+    /// 面板里占多高（像素）；0 由各端定
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub height: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+impl WebPage {
+    /// 随机的那段至少这么长
+    const SECRET: usize = 16;
+
+    /// 写得对不对：端口不是 0；`path` 只有字母、数字、`-_.~/`，头一段够长，没有 `.`、`..` 和空的段。
+    pub fn check(&self) -> Result<(), String> {
+        let inner = (self.path.strip_prefix('/')).and_then(|path| path.strip_suffix('/'));
+        let segment = |segment: &str| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && (segment.bytes())
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte))
+        };
+        let fine = self.port != 0
+            && inner.is_some_and(|inner| {
+                inner.split('/').all(segment)
+                    && inner
+                        .split('/')
+                        .next()
+                        .is_some_and(|first| first.len() >= Self::SECRET)
+            });
+        match fine {
+            true => Ok(()),
+            false => Err(tr("插件返回的网页地址无效").into()),
+        }
+    }
+}
+
+/// `plugin.view.ticket`：哪台主机上（名单里的编号，空的是网关这台）开着的哪一样。端口不由浏览器报，
+/// 网关自己去问那台主机。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketAsk {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
+    pub view: String,
+}
+
+/// 从网关看这个网页的地址：`/plugin-view/<票>/`。只在这个浏览器登录着、那一样开着的时候有效。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ticket {
+    pub path: String,
 }
 
 /// `plugin.hosts.refresh`：哪个来源（`插件/编号`），空的是全部。
@@ -945,6 +1015,36 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 网页的地址要有一段随机的字() {
+        let fine = |path: &str| {
+            let page = WebPage {
+                port: 5123,
+                path: path.into(),
+                height: 0,
+            };
+            page.check().is_ok()
+        };
+        assert!(fine("/3f9c2b7a10de4c55/"));
+        assert!(fine("/3f9c2b7a10de4c55/ui/"));
+        for path in [
+            "",
+            "/",
+            "/short/",
+            "3f9c2b7a10de4c55/",
+            "/3f9c2b7a10de4c55",
+            "/3f9c2b7a10de4c55/../",
+            "/3f9c2b7a10de4c55//",
+            "/3f9c2b7a10de4c55/?a/",
+            "/3f9c2b7a10de4c55/%2e%2e/",
+            "//3f9c2b7a10de4c55/",
+            "/3f9c2b7a10de4c55\r\nHost: x/",
+        ] {
+            assert!(!fine(path), "{path:?}");
+        }
+        assert!(WebPage::default().check().is_err());
+    }
 
     fn plugin(name: &str, program: &str, groups: &[&str], state: State) -> Plugin {
         Plugin {

@@ -82,6 +82,7 @@ export default defineConfig({
     proxy: {
       "/api": forward,
       "/ws": { ...forward, ws: true },
+      "/plugin-view": { ...forward, ws: true },
     },
   },
 });

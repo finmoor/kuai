@@ -16,7 +16,7 @@ mod host;
 mod images;
 mod installed;
 pub mod notices;
-mod open;
+pub mod open;
 mod plugins;
 mod points;
 mod running;

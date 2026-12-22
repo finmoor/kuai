@@ -227,7 +227,7 @@ pub(super) fn relay_reach(shared: &Shared, conn: &Arc<Conn>, id: u64, ask: &Rela
 }
 
 /// 接通到名单里的 `server` 的链路（不许问人），最多等一会儿。
-fn link_within(
+pub(crate) fn link_within(
     shared: &Arc<Shared>,
     server: &str,
 ) -> Result<(Arc<crate::dial::link::Link>, crate::dial::link::Hold)> {

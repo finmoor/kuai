@@ -235,6 +235,7 @@ serve({
 | `askUser(by, {title, text, fields, errors, confirm})` | 问用户，回各格的值 |
 | `progress(by, {text, done, total})` | 做到哪了 |
 | `keep.get(id)`、`keep.set(id, value)`、`keep.delete(id)` | 插件自己的密码、令牌 |
+| `webPage(handler, {height, socket})` | 开一个网页，见[下面](#给一个网页) |
 | `fired(key, summary)`、`dirty(at)` | 触发器该运行了、记录变了 |
 | `ask(method, params, ms)`、`notify(method, params)` | 别的请求、通知 |
 | `PROTOCOL` | 协议号 |
@@ -277,10 +278,40 @@ serve(
 | `ask_user(by, {…})`、`progress(by, {…})` | 问用户，回各格的值；做到哪了 |
 | `keep.get(id)`、`keep.set(id, value)`、`keep.delete(id)` | 没存过的 `get` 回 `None` |
 | `ask(method, params, timeout)` | 别的请求，`timeout` 是秒 |
+| `web_page(handler, height)` | 开一个网页，见[下面](#给一个网页)。`handler` 是 `BaseHTTPRequestHandler` 的子类，回 `(web, close)` |
 | `data_dir()`、`load(name, fallback)`、`save(name, value)` | 数据目录，读写里面的 JSON 文件 |
 | `Stop` | 处理函数的第二个参数：`is_set()`、`check()`，等的用 `wait(秒)`，返回真就是取消了 |
 
 kuaid 起它时设了 `PYTHONUTF8`，读写文件默认是 UTF-8；不会在插件的目录里写 `__pycache__`。
+
+## 给一个网页
+
+能放网页的功能点，回答里的 `web` 说它开在哪；页面由插件自己在本机的一个端口上提供。
+
+| | |
+|---|---|
+| `port` | 端口。只听 127.0.0.1 |
+| `path` | `/` 开头、`/` 结尾，头一段是每次新起的随机字，至少 16 个字母、数字：端口谁都连得到，靠它挡别的程序和别的网站，请求里没有它的一律拒绝 |
+| `height` | 放在面板里的占多高（像素），不写由各端定 |
+
+SDK 的 `webPage`（Python 的 `web_page`）都做了，`req.url` 已经去掉随机的那段：
+
+```js
+const kuai = require("./kuai.js");
+
+const page = await kuai.webPage((req, res) => {
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.end("<!doctype html><p>你好</p>");
+}, { height: 240 });
+// 回答里写 { web: page.web }，关的时候 page.close()
+```
+
+电脑、手机把端口转到本地直接开，浏览器经 kuaid 转，看到的地址不一样：
+
+- 页面里只用相对地址（`app.js`、`./save`，不是 `/app.js`），跳转也是，不能往上走（`..`）。WebSocket 这样写：`new WebSocket(new URL("ws", location.href.replace(/^http/, "ws")))`。
+- 页面关在沙盒里：没有 Cookie、`localStorage`，不能弹窗、开新窗口，碰不到 Kuai 的页面，也调不了它的接口。要记的东西交给插件存。
+- 经浏览器看的，请求里只有 `Accept`、`Accept-Encoding`、`Accept-Language`、`Content-Type`、`If-*`、`Last-Event-ID`、`Range`、`User-Agent` 和 `X-Plugin-` 开头的头，自己要带的用后一种；回答里的 `Set-Cookie` 和管缓存、管整个网站的头不转。
+- 等着推消息的（SSE）、WebSocket 都通。插件退出又起来的，回新的端口和路径。
 
 ## 用 Rust 写
 

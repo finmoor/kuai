@@ -95,15 +95,22 @@ pub fn now() -> u64 {
 }
 
 fn hash(secret: &str) -> String {
-    (Sha256::digest(secret.as_bytes()).iter())
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex(&Sha256::digest(secret.as_bytes()))
 }
 
 fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0u8; N];
     getrandom::fill(&mut bytes).map_err(|err| anyhow::anyhow!("{err}"))?;
     Ok(bytes)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 猜不出的一串，64 个字。
+pub fn token() -> Result<String> {
+    Ok(hex(&random::<32>()?))
 }
 
 impl Auth {
@@ -198,12 +205,8 @@ impl Auth {
     /// 登记一个浏览器，给它口令。
     fn grant(&self, inner: &mut Inner, agent: &str) -> Result<Granted, Denied> {
         let failed = |err: anyhow::Error| Denied::Failed(format!("{err:#}"));
-        let token: String = (random::<32>().map_err(failed)?.iter())
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let id: String = (random::<6>().map_err(failed)?.iter())
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let token = token().map_err(failed)?;
+        let id = hex(&random::<6>().map_err(failed)?);
         let now = now();
         inner.fails = 0;
         inner.saved.browsers.retain(|entry| entry.expires() > now);

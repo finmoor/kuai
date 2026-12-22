@@ -48,6 +48,7 @@ mod hosts;
 mod requests;
 mod shared;
 use dispatch::handle;
+pub(crate) use hosts::link_within;
 use hosts::{
     connect_host, forward_host, host_secret, net_open, open_ssh, reach_host, relay_reach,
     sftp_request, ssh_forward_request, ssh_import_request, ssh_key_request, ssh_load_request,
@@ -159,6 +160,8 @@ pub struct Conn {
     /// 请求从哪个进程来：直接连上来的是它自己，链路上的虚拟连接是链路连上来的那个（转接程序）
     #[cfg_attr(not(windows), allow(dead_code))]
     origin: Option<Arc<Peer>>,
+    /// 网页来的：是哪个登录着的浏览器
+    browser: std::sync::OnceLock<String>,
 }
 
 /// 直接连上来的那个进程（Windows 上的本机通道；经转接的是转接程序）。
@@ -695,6 +698,7 @@ impl Conn {
                 .clone()
                 .or_else(|| link.and_then(|link| link.origin.clone())),
             peer,
+            browser: Default::default(),
         });
         shared.conns.locked().insert(conn.id, conn.clone());
         shared.sources.poke();
@@ -801,7 +805,7 @@ pub fn serve_peer(
     hangup: impl Fn() + Send + Sync + 'static,
     peer: Option<Peer>,
 ) {
-    serve_from(shared, reader, writer, hangup, peer, false);
+    serve_from(shared, reader, writer, hangup, peer, None);
 }
 
 /// 同 [`serve`]，浏览器经网关（[`crate::web`]）连上来的：只放行名单里的方法
@@ -811,8 +815,9 @@ pub fn serve_web(
     reader: impl Read,
     writer: impl Write + Send + 'static,
     hangup: impl Fn() + Send + Sync + 'static,
+    browser: String,
 ) {
-    serve_from(shared, reader, writer, hangup, None, true);
+    serve_from(shared, reader, writer, hangup, None, Some(browser));
 }
 
 /// 一条消息的头里只看这几样（网页来的先核对方法、参数，再决定收不收）。
@@ -832,8 +837,9 @@ fn serve_from(
     writer: impl Write + Send + 'static,
     hangup: impl Fn() + Send + Sync + 'static,
     peer: Option<Peer>,
-    web: bool,
+    browser: Option<String>,
 ) {
+    let web = browser.is_some();
     let wire = Wire::new(writer);
     let root = Conn::join_peer(
         shared,
@@ -842,6 +848,9 @@ fn serve_from(
         Arc::new(hangup),
         peer.map(Arc::new),
     );
+    if let Some(browser) = browser {
+        let _ = root.browser.set(browser);
+    }
     let mut root_watchers = Watchers::new();
     let mut scopes: HashMap<Scope, (Arc<Conn>, Watchers)> = HashMap::new();
     let mut input = BufReader::with_capacity(1 << 16, reader);

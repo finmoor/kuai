@@ -8,10 +8,12 @@
 //!   Cookie（[`auth`]）。只认 `Host` 是本机或外部地址的请求（挡 DNS 重绑定），改东西的请求和
 //!   WebSocket 握手核对 `Origin`（挡别的网站借浏览器发请求）。
 //! - **能调用的方法**有名单（[`fr_core::web::method_allowed`]）。
+//! - **插件的网页**经它转给浏览器，和 Kuai 自己的页面隔开（[`views`]）。
 
 mod auth;
 mod http;
 mod password;
+mod views;
 mod ws;
 
 use std::collections::HashMap;
@@ -54,6 +56,8 @@ pub struct Web {
     store: PathBuf,
     state: Mutex<State>,
     next_live: AtomicU64,
+    /// 正在看的插件的网页
+    views: views::Views,
     /// 核对密码（测试里换成假的）。一次核对一个：系统那边本来就慢，不让几个浏览器一起试
     verify: Mutex<Verify>,
 }
@@ -79,6 +83,8 @@ enum Outcome {
         browser: String,
         accept: String,
     },
+    /// 转给插件开的网页
+    View,
 }
 
 impl Web {
@@ -90,6 +96,7 @@ impl Web {
             store,
             state: Mutex::default(),
             next_live: AtomicU64::new(1),
+            views: views::Views::default(),
             verify: Mutex::new(Box::new(password::verify)),
         }
     }
@@ -197,8 +204,9 @@ impl Web {
         Ok(())
     }
 
-    /// 挂断连着的 WebSocket 里符合条件的。
+    /// 挂断连着的 WebSocket 里符合条件的，它们看插件网页的票作废。
     fn cut(&self, which: impl Fn(&str) -> bool) {
+        self.views.revoke(&which);
         let hangups: Vec<Hangup> = (self.state.locked().live.values())
             .filter(|(browser, _)| which(browser))
             .map(|(_, hangup)| hangup.clone())
@@ -307,6 +315,9 @@ impl Web {
                 true => text(403, &unlisted_host(request.header("host"))),
                 false => text(403, "Forbidden"),
             });
+        }
+        if request.target.starts_with(fr_core::plugins::VIEW_PATH) {
+            return Outcome::View;
         }
         match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/ws") => self.upgrade(request, &origin),
@@ -433,6 +444,17 @@ impl Web {
             None => Outcome::Reply(text(401, "Unauthorized")),
         }
     }
+}
+
+/// `plugin.view.ticket`：`browser` 这个浏览器要看插件的一个网页。
+pub fn ticket(
+    shared: &Arc<Shared>,
+    browser: Option<&str>,
+    ask: &fr_core::plugins::TicketAsk,
+) -> Result<fr_core::plugins::Ticket> {
+    let browser =
+        browser.ok_or_else(|| ApiError::new(ErrorCode::BadRequest, tr("此操作仅适用于网页端")))?;
+    views::ticket(shared, browser, ask)
 }
 
 /// `web.*`：设置、登录码、移除浏览器。只有本机通道、经 ssh 来的客户端调得到（网页自己调不到）。
@@ -604,7 +626,14 @@ fn serve_conn(shared: &Arc<Shared>, stream: TcpStream) {
     let mut input = BufReader::new(read_half);
     let mut out = stream;
     loop {
-        let request = match http::read(&mut input) {
+        // 转给插件的不把体读进来：可能很大，边收边转
+        let read = http::head(&mut input).and_then(|mut request| {
+            if !request.target.starts_with(fr_core::plugins::VIEW_PATH) {
+                http::body(&mut input, &mut request)?;
+            }
+            Ok(request)
+        });
+        let request = match read {
             Ok(request) => request,
             Err(Bad::Gone) => return,
             Err(Bad::Status(status)) => {
@@ -620,6 +649,7 @@ fn serve_conn(shared: &Arc<Shared>, stream: TcpStream) {
                     return;
                 }
             }
+            Outcome::View => return views::serve(shared, &request, input, out),
             Outcome::Upgrade { browser, accept } => {
                 let switching = Response::new(101)
                     .header("Upgrade", "websocket")
@@ -636,10 +666,10 @@ fn serve_conn(shared: &Arc<Shared>, stream: TcpStream) {
                 };
                 let hangup: Hangup = Arc::new(move || drop(closer.shutdown(Shutdown::Both)));
                 let live = web.next_live.fetch_add(1, Ordering::Relaxed);
-                (web.state.locked().live).insert(live, (browser, hangup.clone()));
+                (web.state.locked().live).insert(live, (browser.clone(), hangup.clone()));
                 let sender = ws::Sender::new(out);
                 let reader = ws::Reader::new(input, sender.clone());
-                crate::conn::serve_web(shared, reader, sender, move || hangup());
+                crate::conn::serve_web(shared, reader, sender, move || hangup(), browser);
                 web.state.locked().live.remove(&live);
                 return;
             }

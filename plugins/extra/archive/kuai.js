@@ -127,6 +127,41 @@ const keep = {
   delete: (id) => ask("host.keep.delete", { id }),
 };
 
+/**
+ * 在本机开一个网页，给能放网页的功能点用（回答里的 `web`）。`handler(req, res)` 同 `node:http` 的，
+ * `req.url` 已经去掉地址里随机的那段，是 `/`、`/app.js?v=1`；`socket(req, socket, head)` 收 WebSocket 的
+ * 握手。只听 127.0.0.1，不带那一段的一律拒绝。回 `{web, close}`：`web` 原样放进回答，不用了调 `close()`。
+ */
+async function webPage(handler, { height, socket } = {}) {
+  const key = `/${require("node:crypto").randomBytes(24).toString("hex")}`;
+  const ours = (req) => {
+    if (!req.url.startsWith(`${key}/`)) return false;
+    req.url = req.url.slice(key.length);
+    return true;
+  };
+  const server = require("node:http").createServer((req, res) => {
+    if (ours(req)) handler(req, res);
+    else res.writeHead(403).end();
+  });
+  const sockets = new Set();
+  server.on("connection", (one) => {
+    sockets.add(one);
+    one.on("close", () => sockets.delete(one));
+  });
+  server.on("upgrade", (req, one, head) => {
+    if (socket && ours(req)) socket(req, one, head);
+    else one.destroy();
+  });
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  return {
+    web: { port: server.address().port, path: `${key}/`, height },
+    close() {
+      server.close();
+      for (const one of sockets) one.destroy();
+    },
+  };
+}
+
 /** 触发器该运行了：`key` 是 `trigger.watch` 给的，`summary` 写进运行记录。 */
 function fired(key, summary = "") {
   notify("trigger.fired", { key, summary });
@@ -276,4 +311,5 @@ module.exports = {
   serve,
   sessions,
   settings,
+  webPage,
 };

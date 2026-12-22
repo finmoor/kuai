@@ -158,6 +158,41 @@ class keep:
         return ask("host.keep.delete", {"id": id})
 
 
+def web_page(handler, height=0):
+    """在本机开一个网页，给能放网页的功能点用。回 `(web, close)`：`web` 原样放进回答的 `web`，不用了调 `close()`。
+
+    `handler` 是 `http.server.BaseHTTPRequestHandler` 的子类，`self.path` 已经去掉地址里随机的那段，是 `/`、
+    `/app.js?v=1`。只听 127.0.0.1，不带那一段的一律拒绝。
+    """
+    import http.server
+    import secrets
+
+    key = f"/{secrets.token_hex(24)}"
+
+    class Ours(handler):
+        def parse_request(self):
+            if not super().parse_request():
+                return False
+            if not self.path.startswith(f"{key}/"):
+                self.send_error(403)
+                return False
+            self.path = self.path[len(key):]
+            return True
+
+        def log_request(self, *_):
+            """随机的那段不写进日志。"""
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Ours)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def close():
+        server.shutdown()
+        server.server_close()
+
+    return {"port": server.server_address[1], "path": f"{key}/", "height": height}, close
+
+
 def fired(key, summary=""):
     """触发器该运行了：`key` 是 `trigger.watch` 给的，`summary` 写进运行记录。"""
     notify("trigger.fired", {"key": key, "summary": summary})
