@@ -1,0 +1,104 @@
+# 额度
+
+一家程序的订阅用了百分之多少、什么时候重置。显示在左栏底部、对话的输入框上方，也用来在额度用完、重置以后自动继续对话。
+
+外挂插件：[`opencode-budget`](../extra/opencode-budget)，OpenCode 本月的花费占预算的百分之几。只做这一组，会话、画面照旧由随 Kuai 提供的插件做。
+
+## 清单
+
+```toml
+[agent]
+for = "opencode"
+
+[[agent.group]]
+id = "quota"
+features = [{ id = "quota" }]
+```
+
+只有一个功能点 `quota`。同一家程序的几个组可以由不同的插件做；已经有插件做的，用 `kuai plugin use opencode opencode-budget --group quota` 指定。
+
+## 消息
+
+### `quota`
+
+按登录问：用不同配置目录的几个预设是几个登录，同一个登录只问一次。结果存 5 分钟；没查成的 1 分钟以后再试，界面上留着上次的，带上原因。用户改了插件的设置，下次显示时重新查。
+
+```json
+{"jsonrpc": "2.0", "id": 2, "method": "quota", "params": {
+  "ctx": {
+    "os": "linux",
+    "home": "/home/me",
+    "cwd": "/home/me",
+    "program": "opencode",
+    "argv": [],
+    "command": "opencode",
+    "user": {"root": false}
+  }
+}}
+{"jsonrpc": "2.0", "id": 2, "result": {
+  "plan": "$12.34 / $50",
+  "windows": [{"span": "30d", "used": 25, "resets": 1798732800, "minutes": 44640}]
+}}
+```
+
+`ctx.command` 是预设的命令，要起程序去问的照它起（空的用程序的名字）；命令前面设的变量在 `ctx.env` 里，配置目录照它找。
+
+有几档的都给。订阅的 5 小时、每周两档，其中一档只算某个模型：
+
+```json
+{"jsonrpc": "2.0", "id": 3, "method": "quota", "params": {
+  "ctx": {
+    "os": "linux", "home": "/home/me", "cwd": "/home/me", "program": "pi-agent/pi",
+    "argv": [], "command": "PI_CODING_AGENT_DIR=~/.pi-work pi", "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"},
+    "user": {"root": false}
+  }
+}}
+{"jsonrpc": "2.0", "id": 3, "result": {
+  "identity": "org-7f3a",
+  "plan": "Max",
+  "windows": [
+    {"span": "5h", "used": 40, "resets": 1797886800, "minutes": 300},
+    {"span": "7d", "used": 63, "resets": 1798300800, "minutes": 10080},
+    {"span": "7d", "scope": "Big", "used": 12, "resets": 1798300800, "minutes": 10080}
+  ],
+  "extra_usage": false,
+  "resets_left": 2
+}}
+```
+
+| | |
+|---|---|
+| `windows` | 一档一项，先后不拘，显示时短的在前 |
+| `span` | 这一档多长：`5h`、`7d`、`1d`、`30d`（一个月），别的写分钟数 `90m` |
+| `used` | 用了百分之多少，0～100 的整数 |
+| `resets` | 什么时候重置（1970 年以来的**秒**数），不知道不写 |
+| `minutes` | 这一档多少分钟，用来画「匀速用到现在该在哪」；不知道写 0 |
+| `scope` | 只算某个模型的，写它的名字 |
+| `plan` | 订阅的名字，写在程序后面 |
+| `identity` | 认同一个订阅用的（组织、账号的编号）：几个登录写的一样，合成一项。不发给客户端 |
+| `extra_usage` | 用完以后开没开按量付费；不知道不写 |
+| `resets_left` | 还能重置几次；没有这回事不写 |
+
+## 时限和出错
+
+- 100 秒。起程序去问的，收到取消要把它结束（见 [protocol.md](protocol.md#取消)）。
+- 没登录回 `-32004`；回答不是预期的样子回 `-32002`；别的原因写在 `message` 里，界面上照着显示。
+
+```json
+{"jsonrpc": "2.0", "id": 4, "method": "quota", "params": {
+  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me", "program": "opencode", "argv": [], "command": "opencode", "user": {"root": false}}
+}}
+{"jsonrpc": "2.0", "id": 4, "error": {"code": -32000, "message": "OpenCode 的后台服务未在运行", "data": {"en": "The OpenCode service is not running"}}}
+```
+
+读登录凭据的插件，不要把它写进日志、数据目录。
+
+## 调试
+
+```sh
+kuai plugin dev .
+kuai plugin config opencode-budget budget=50
+kuai plugin use opencode opencode-budget --group quota
+kuai quota --provider opencode --refresh     # 不用存着的，马上问一次
+kuai plugin log opencode-budget -f
+```

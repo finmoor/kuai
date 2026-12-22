@@ -1,0 +1,474 @@
+# 会话
+
+一家 AI 程序怎么启动、怎么接着上次的对话，终端里这次运行连着哪个对话，对话记在哪、怎么读。
+
+有插件做这一组的程序才能开成「对话」：Kuai 不和程序的服务打交道，对话底下就是终端里的原生程序，显示的内容从它自己存的记录里读。没有的只在终端里用。往里发话、回答提问是另一组，见 [screen.md](screen.md)。
+
+外挂插件：[`pi`](../extra/pi)、[`codebuddy`](../extra/codebuddy)。随 Kuai 提供的三家在 [`claude`](../builtin/claude)、[`codex`](../builtin/codex)、[`opencode`](../builtin/opencode)。
+
+## 清单
+
+```toml
+[agent]
+for = "pi"                       # 哪家程序，见 program.md
+
+[[agent.group]]
+id = "session"
+ranges = [{ since = "1.0.0" }]   # 能用的程序版本，见 program.md
+features = [                     # 做哪几样，没列的就是不做
+  { id = "launch" },
+  { id = "resume" },
+  { id = "locate" },
+  { id = "records" },
+  { id = "records.image" },
+  { id = "sessions.list" },
+  { id = "handoff.path" },
+  { id = "caps" },
+]
+
+[program]                        # 程序表里没有的程序才写，见 program.md
+id = "pi"
+name = "pi"
+bins = ["pi"]
+```
+
+| 功能点 | 用在哪 | 没有时 |
+|---|---|---|
+| `locate` | 认出终端里这次运行连着哪个对话 | 连不上对话，只是个终端 |
+| `records` | 显示、搜索、导出对话，定时任务的回答 | 同上 |
+| `records.image` | 看对话里的图 | 图显示不了 |
+| `launch` | 新建对话 | 只能自己在终端里起，起来了照样连得上 |
+| `resume` | 定时任务的运行记录里「继续对话」 | 继续不了。休眠后恢复、归档的「继续」不靠它，照 `[program]` 的 `resume` |
+| `handoff.path` | 把对话转交给别家程序 | 不能从它转交 |
+| `caps` | 新建对话时能选的模型、思考深度、权限模式，输入框的 `/` 菜单 | 没得选 |
+| `sessions.list` | 列出一个目录下的旧对话。各端还没有这一页，用 `kuai api conversations.list` 看 | 列不出 |
+
+先做 `locate` 和 `records`，别的一样一样加。
+
+## 消息
+
+会话的请求都带 `at`：`session` 是终端的编号，`run` 是这个终端里第几次起这家程序，`bind` 是这次运行连着的第几个对话，`serve` 是这一组第几次接手。四样合起来是这次运行的记号：原样存、原样带，不用解释。不认得它（进程刚重起，没收到过它的 `session.open`）就回 `-32005`，kuaid 会重新 `session.open`。
+
+### `session.open`
+
+终端里起了这家程序。插件重起、换成这个插件做时，正在跑的也重新来一次。
+
+```json
+{"jsonrpc": "2.0", "id": 2, "method": "session.open", "params": {
+  "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1},
+  "group": "session",
+  "ctx": {
+    "os": "linux",
+    "home": "/home/me",
+    "cwd": "/home/me/app",
+    "program": "pi-agent/pi",
+    "argv": ["pi", "--thinking", "low"],
+    "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"},
+    "user": {"root": false}
+  },
+  "pid": 4242,
+  "started": 1797870100000,
+  "argv": ["pi", "--thinking", "low"],
+  "title": ""
+}}
+{"jsonrpc": "2.0", "id": 2, "result": {}}
+```
+
+- 做了画面组的，那一组也来一次，`group` 是 `screen`，`ctx` 里没有 `env`。
+- `pid` 是程序自己的进程（不是 shell，不是包装脚本），`argv` 是它的命令行，`started` 是它什么时候起的，查不到是 0。
+- `ctx.cwd` 是终端开在哪；`ctx.env` 是开终端时设的变量，配置目录照它找（程序自己又换过的，已经换成它现在用的）。`ctx.version` 是程序的版本，`locate` 报过才有。`ctx.user.root` 是不是管理员（有的程序不让管理员用某种权限模式）。
+- `title` 是终端现在的标题，刚起来是空的。启动时指定了会话号的以后会放在 `conversation`，现在还没有，照命令行认。
+- 回了才会来问别的，所以在这里把 `at.session` 和要用的几样记下来。
+
+### `session.close`
+
+程序退出了、终端关了。通知，不用回。
+
+```json
+{"jsonrpc": "2.0", "method": "session.close", "params": {
+  "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1},
+  "group": "session"
+}}
+```
+
+### `locate`
+
+这次运行连着哪个对话。没认出来时每 1 秒问一次，认出来以后每 3 秒一次；标题变了、`view` 说换了对话（`rebind`）时马上问。
+
+```json
+{"jsonrpc": "2.0", "id": 4, "method": "locate", "params": {
+  "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1},
+  "title": "pi - app"
+}}
+{"jsonrpc": "2.0", "id": 4, "result": {
+  "state": "bound",
+  "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
+  "records": {"file": "/home/me/.pi-work/sessions/app/afb561dc.jsonl"},
+  "sure": true,
+  "version": "1.2.0",
+  "status": "idle"
+}}
+{"jsonrpc": "2.0", "id": 5, "method": "locate", "params": {
+  "at": {"session": "t13", "run": 1, "bind": 1, "serve": 1},
+  "title": ""
+}}
+{"jsonrpc": "2.0", "id": 5, "result": {"state": "pending"}}
+```
+
+- `state`：`bound` 认出来了；`pending` 还认不出，过会再问；`ambiguous` 分不清是哪个；`gone` 原来连着的没了。
+- `conversation` 是程序自己的会话号，恢复时照它。认出来以后又回了别的，就是在程序里换了对话。
+- `records` 写记录在哪，格式自己定，kuaid 不看，存着以后放进 `ref` 带回来。
+- `sure`：有没有把握没认反（同一个目录里开着两个时）。没把握的照样显示，但不能休眠后恢复。
+- `version` 是程序的版本，知道就写，清单的 `ranges` 照它挑。
+- `status` 是程序自己登记的状态：`idle`、`busy`、`waiting`。没有就不写，照画面和记录判断。
+
+程序按进程登记会话号的（在一个文件里写着「进程 4242 是哪个会话」）照登记认最准；没有的照命令行里写的会话号，再照进程起来以后新建的记录文件。
+
+### `bind.set`
+
+连着的对话定下来了、换了。通知，`at` 是新的，之后的请求都带它。
+
+```json
+{"jsonrpc": "2.0", "method": "bind.set", "params": {
+  "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1},
+  "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7"
+}}
+```
+
+### `records.read`
+
+读对话的记录。运行中的带 `at`；没在跑的（归档、休眠的）带 `ref`。
+
+```json
+{"jsonrpc": "2.0", "id": 6, "method": "records.read", "params": {
+  "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1},
+  "mode": "open",
+  "limit": 300
+}}
+{"jsonrpc": "2.0", "id": 6, "result": {
+  "state": "ok",
+  "gen": "k3-1",
+  "tail": "1:0",
+  "head": "0",
+  "more_before": false,
+  "open_turn": false,
+  "watched": true,
+  "info": {"turn": 1, "model": "acme/big", "effort": "low", "mode": "edits", "title": "修登录",
+           "cwd": "/home/me/app", "context": {"used": 18400, "max": 200000}},
+  "items": [
+    {"id": "u1", "rev": 1, "turn": 1, "at": 1797870100000, "status": "done", "kind": "user", "text": "跑一下测试"},
+    {"id": "a1.0", "rev": 1, "turn": 1, "at": 1797870102000, "status": "done", "kind": "reasoning", "text": "先看怎么跑。"},
+    {"id": "c1", "rev": 2, "turn": 1, "at": 1797870104000, "end": 1797870109000, "status": "done",
+     "kind": "command", "command": "npm test", "output": "12 passing\n", "exit": 0},
+    {"id": "a2.0", "rev": 1, "turn": 1, "at": 1797870110000, "status": "done", "kind": "assistant", "text": "全过了。"},
+    {"id": "t1", "rev": 1, "turn": 1, "at": 1797870110000, "end": 1797870110000, "status": "done",
+     "kind": "turn", "ms": 10000, "stop": "done"}
+  ]
+}}
+```
+
+读法有三种，`mode` 说是哪种：
+
+| `mode` | 要什么 | 带着 |
+|---|---|---|
+| `open` | 最近的 `limit` 条 | |
+| `tail` | 上次以后新增的、改了的 | 上次回的 `gen`、`tail` |
+| `before` | 更早的一页 | 上次回的 `gen`、`head` |
+
+```json
+{"jsonrpc": "2.0", "id": 9, "method": "records.read", "params": {
+  "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1},
+  "mode": "tail",
+  "gen": "k3-1",
+  "tail": "1:0",
+  "limit": 300
+}}
+{"jsonrpc": "2.0", "id": 9, "result": {
+  "state": "ok",
+  "gen": "k3-1",
+  "tail": "2:1",
+  "open_turn": true,
+  "watched": true,
+  "info": {"turn": 2, "model": "acme/big"},
+  "items": [
+    {"id": "u2", "rev": 1, "turn": 2, "at": 1797870200000, "status": "done", "kind": "user", "text": "再跑一次"},
+    {"id": "c2", "rev": 1, "turn": 2, "at": 1797870203000, "status": "running", "kind": "command", "command": "npm test"}
+  ]
+}}
+{"jsonrpc": "2.0", "id": 10, "method": "records.read", "params": {
+  "ref": {
+    "program": "pi-agent/pi",
+    "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
+    "origin": {"config_dir": "/home/me/.pi-work", "cwd": "/home/me/app"},
+    "records": {"file": "/home/me/.pi-work/sessions/app/afb561dc.jsonl"}
+  },
+  "mode": "before",
+  "gen": "k3-1",
+  "head": "420",
+  "limit": 500
+}}
+{"jsonrpc": "2.0", "id": 10, "result": {
+  "state": "ok",
+  "gen": "k3-1",
+  "head": "0",
+  "more_before": false,
+  "items": [
+    {"id": "u0", "rev": 1, "turn": 1, "at": 1797860100000, "status": "done", "kind": "user", "text": "先看看目录"}
+  ]
+}}
+```
+
+- `tail`、`head` 是自己定的位置，kuaid 原样带回来。`more_before` 是 `head` 前面还有没有。
+- 一条改了（命令有了输出）就把它的 `rev` 加一、整条再给一次；`rev` 没变大的 kuaid 当没变。
+- `gen` 是这份记录的代次。记录被重写、退回前面另起一支、插件重起以后换一个新的：kuaid 看到对不上，会丢掉手上的，重新 `open`。
+- `open_turn`：最后一轮还没写完。
+- `state`：`ok`；`busy` 暂时读不了（库锁着），过会再来；`cursor` 位置认不得了，会重新 `open`；`gone` 记录没了。
+- `info` 是对话的情况，知道几样写几样：到第几轮、模型、思考深度、权限模式、标题、工作目录、上下文用了多少（`max` 不知道写 0）。
+- `ref` 里可能没有 `records`（没连上过），照会话号和 `origin` 去找。
+
+每条是什么、各带什么见「[条目](#条目)」。
+
+`watched`：这份记录插件自己盯着，变了会说（见下）。没有它时 kuaid 干活时 1 秒、闲着 3 秒来问一次；有它的 3 秒、30 秒。
+
+### `records.dirty`
+
+插件发的通知：盯着的记录变了，kuaid 马上来读。`at` 照 `records.read` 问来的那个。SDK：`kuai.dirty(at)`。
+
+```json
+{"jsonrpc": "2.0", "method": "records.dirty", "params": {"at": {"session": "t12", "run": 1, "bind": 1, "serve": 1}}}
+```
+
+### `records.image`
+
+取对话里的一张图。`id` 是读记录时给它编的，运行中的带 `at`，没在跑的带 `ref`。回的 `data` 是 base64。
+
+```json
+{"jsonrpc": "2.0", "id": 11, "method": "records.image", "params": {
+  "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1},
+  "id": "u3#0"
+}}
+{"jsonrpc": "2.0", "id": 11, "result": {"mime": "image/png", "data": "iVBORw0KGgo="}}
+```
+
+### `launch`
+
+新建对话：要用的参数。回的是参数表，不是一行命令，怎么加引号是 kuaid 的事。
+
+```json
+{"jsonrpc": "2.0", "id": 12, "method": "launch", "params": {
+  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi", "argv": [], "user": {"root": false}},
+  "options": {"model": "acme/big", "effort": "high", "mode": "plan"}
+}}
+{"jsonrpc": "2.0", "id": 12, "result": {
+  "argv": ["pi", "--session-id", "afb561dc-d9ef-4424-a1a5-924cf671e2e7", "--model", "acme/big", "--thinking", "high"],
+  "with_prompt": {
+    "argv": ["pi", "--session-id", "afb561dc-d9ef-4424-a1a5-924cf671e2e7", "--model", "acme/big", "--thinking", "high", "--", "{prompt}"]
+  },
+  "env": {"set": {"PI_QUIET": "1"}},
+  "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
+  "ready_ms": 60000,
+  "refused": [{"option": "mode", "why": "pi 没有权限模式"}]
+}}
+```
+
+- `options` 里选了的才有：`model`、`effort`、`mode`、`tier`（速度档），值是 `caps` 里报的编号。
+- `argv` 第一个是程序的名字，运行时换成预设的命令（用户可能写了配置目录、别的参数），后面的接上去。
+- `with_prompt`：第一句话能当参数传的写它，`{prompt}` 放在最后，前面最多比 `argv` 多一个参数（`--` 或 `--prompt`）。不写、shell 里传不了的，kuaid 等程序停在输入框再贴进去，要有 `view`。
+- `env.set` 加进终端的环境变量。
+- `ready_ms`：从启动到连上对话最多等多久，不到 30 秒的按 30 秒。
+- `refused`：选了、但这次用不上的，`why` 告诉用户为什么；有它就不启动。
+- `conversation`：定得下来的会话号。请求里也会有（由 kuaid 起号），两样现在都还没用上。
+
+### `resume`
+
+接着一个旧对话。多一个 `ref`，回的和 `launch` 一样。
+
+```json
+{"jsonrpc": "2.0", "id": 13, "method": "resume", "params": {
+  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi", "argv": [], "user": {"root": false}},
+  "options": {},
+  "ref": {"program": "pi-agent/pi", "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7", "origin": {}}
+}}
+{"jsonrpc": "2.0", "id": 13, "result": {"argv": ["pi", "--session-id", "afb561dc-d9ef-4424-a1a5-924cf671e2e7"]}}
+```
+
+会话号要当参数传，先查一遍样子，不像的报 `-32602`。
+
+### `caps`
+
+这家程序能选什么。结果存 10 分钟。
+
+```json
+{"jsonrpc": "2.0", "id": 14, "method": "caps", "params": {
+  "ctx": {
+    "os": "linux", "home": "/home/me", "cwd": "/home/me", "program": "pi-agent/pi",
+    "argv": [], "command": "PI_CODING_AGENT_DIR=~/.pi-work pi", "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"},
+    "user": {"root": false}
+  }
+}}
+{"jsonrpc": "2.0", "id": 14, "result": {
+  "models": [
+    {"id": "acme/big", "name": "Big", "detail": "难的活用它", "efforts": ["low", "medium", "high"], "effort": "medium", "default": true,
+     "tiers": [{"id": "priority", "name": "Fast", "detail": "快一倍，额度也多用一倍"}]},
+    {"id": "acme/small", "name": "Small"}
+  ],
+  "modes": [{"id": "supervised"}, {"id": "edits", "default": true}, {"id": "plan"}],
+  "commands": [
+    {"name": "compact", "detail": "压缩对话", "hint": "[要点]"},
+    {"name": "review", "detail": "看一遍改动", "skill": true}
+  ],
+  "steer": true,
+  "tier": "priority"
+}}
+```
+
+- 问的时候没有哪个会话在跑。要起程序去问的，照 `ctx.command`（预设的命令，整条；空的用程序的名字），在用户的主目录里跑。
+- `models`：`id` 交给程序，`name`、`detail` 给人看。`efforts` 是能选的思考深度，不写就是不能选；`effort` 是默认的那个。`tiers` 是标准以外的速度档。
+- `modes`：权限模式各家叫法不同，编号统一：`supervised` 每次确认，`edits` 自动接受修改，`auto` 自动，`full` 完全访问，`plan` 规划。程序没有的不写。
+- `commands`：`/` 菜单里列的，`skill` 是技能。
+- `steer`：干活时发的话插进这一轮（`true`），还是等这一轮完了再看。
+- 最外面的 `tier`：程序设置里现在的速度档，空着是标准。
+- 没登录回 `-32004`，界面上请用户先登录。
+
+### `sessions.list`
+
+一个目录（`ctx.cwd`）下有过的对话，最近的在前，Kuai 之外开的也算。还有的回 `next`，下一页带在 `after` 里。
+
+```json
+{"jsonrpc": "2.0", "id": 15, "method": "sessions.list", "params": {
+  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi", "argv": [], "user": {"root": false}},
+  "limit": 50,
+  "after": "50"
+}}
+{"jsonrpc": "2.0", "id": 15, "result": {
+  "sessions": [
+    {
+      "ref": {
+        "program": "pi-agent/pi",
+        "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
+        "origin": {"cwd": "/home/me/app"},
+        "records": {"file": "/home/me/.pi/agent/sessions/app/afb561dc.jsonl"}
+      },
+      "title": "跑一下测试",
+      "updated": 1797870200000
+    }
+  ],
+  "next": "100"
+}}
+```
+
+标题从文件的开头、末尾找，不要整份读：记录能有几百 MB。
+
+### `handoff.path`
+
+把对话转交给别家程序：回一个它打得开的文件，写进新对话的第一句话里。一个文件里有好几个对话的（数据库）另写 `conversation`。自己的格式别家看不懂的，先导出成一个文件再回它。
+
+```json
+{"jsonrpc": "2.0", "id": 16, "method": "handoff.path", "params": {
+  "ref": {
+    "program": "pi-agent/pi",
+    "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
+    "origin": {"cwd": "/home/me/app"},
+    "records": {"file": "/home/me/.pi/agent/sessions/app/afb561dc.jsonl"}
+  }
+}}
+{"jsonrpc": "2.0", "id": 16, "result": {"path": "/home/me/.pi/agent/sessions/app/afb561dc.jsonl"}}
+```
+
+### `config.resolve`
+
+照预设的命令，这家程序用的是哪一套配置。读归档、休眠的对话时先问它，回的 `origin` 放进 `ref`。只有一套配置的不用做。
+
+```json
+{"jsonrpc": "2.0", "id": 17, "method": "config.resolve", "params": {
+  "ctx": {
+    "os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi",
+    "argv": [], "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"}, "user": {"root": false}
+  }
+}}
+{"jsonrpc": "2.0", "id": 17, "result": {"origin": {"config_dir": "/home/me/.pi-work", "cwd": "/home/me/app"}}}
+```
+
+## 条目
+
+`records.read` 的 `items` 照先后，一条一样东西。每条都有：
+
+| | |
+|---|---|
+| `id` | 这个对话里唯一，重读还是它 |
+| `rev` | 第几次改，从 1 起 |
+| `turn` | 第几轮，从 1 起；0 是不属于哪一轮的 |
+| `at`、`end` | 开始、结束的时刻（1970 年以来的毫秒数） |
+| `status` | `running`、`done`、`failed`、`declined`（用户没批准）、`stopped`（用户停下了） |
+| `kind` | 是什么，见下 |
+
+一轮是用户说一句到程序做完：从 `user` 开始，末尾是一条 `turn`。
+
+| `kind` | 是什么 | 带什么 |
+|---|---|---|
+| `user` | 用户说的 | `text`，附的图 `images` |
+| `assistant` | 程序说的，Markdown | `text` |
+| `reasoning` | 思考 | `text` |
+| `command` | 运行命令 | `command`、`output`；`cwd`、一句说明 `detail`、退出码 `exit`、放到后台的 `background` |
+| `edit` | 改文件 | `files`；出错时程序说的 `output` |
+| `tool` | 用别的工具 | `class`、工具名 `name`、对什么做 `target`、`output`；次要的参数 `detail`、参数原文 `input`、结果里的图 `images`、子任务做的事 `sub` |
+| `todo` | 待办清单 | `todos`：`text` 和 `state`（`pending`、`active`、`done`） |
+| `plan` | 提出的计划，Markdown | `text` |
+| `notice` | 提示：换了模型、压缩了对话 | `text`；要人留意的 `warn` |
+| `error` | 出错 | `text` 是程序的原话；归得了类的写 `fail` |
+| `turn` | 一轮结束 | `ms` 用了多久，`stop` 怎么停的 |
+
+```json RecItem
+{"id": "u3", "rev": 1, "turn": 3, "at": 1797870300000, "status": "done", "kind": "user", "text": "照这张图改",
+ "images": [{"id": "u3#0", "mime": "image/png", "name": "稿子.png"}]}
+{"id": "e1", "rev": 2, "turn": 3, "at": 1797870310000, "end": 1797870311000, "status": "done", "kind": "edit", "files": [
+  {"path": "src/login.ts", "op": "update", "added": 1, "removed": 1, "hunks": [
+    {"old_start": 12, "new_start": 12, "lines": [" const user = find(name);", "-return user.id;", "+return user?.id;"]}
+  ]},
+  {"path": "src/user.ts", "op": "move", "to": "src/account.ts"}
+]}
+{"id": "r1", "rev": 1, "turn": 3, "at": 1797870312000, "end": 1797870312000, "status": "done",
+ "kind": "tool", "class": "read", "name": "Read", "target": "src/login.ts", "detail": "1-80", "output": "import …"}
+{"id": "s1", "rev": 5, "turn": 3, "at": 1797870313000, "status": "running",
+ "kind": "tool", "class": "agent", "name": "Task", "target": "查登录页的调用方", "input": "{\"depth\": 2}", "output": "",
+ "sub": {"total": 7, "steps": [
+   {"id": "s1.7", "turn": 3, "at": 1797870320000, "status": "running", "kind": "tool", "class": "search", "name": "Grep", "target": "login("}
+ ]}}
+{"id": "c3", "rev": 1, "turn": 3, "at": 1797870330000, "status": "running", "kind": "command",
+ "command": "npm run dev", "cwd": "/home/me/app", "detail": "起开发服务器", "background": true}
+{"id": "d1", "rev": 3, "turn": 3, "at": 1797870331000, "status": "done", "kind": "todo",
+ "todos": [{"text": "改登录页", "state": "done"}, {"text": "补测试", "state": "active"}, {"text": "写说明", "state": "pending"}]}
+{"id": "p1", "rev": 1, "turn": 3, "at": 1797870332000, "status": "done", "kind": "plan", "text": "1. 先改接口\n2. 再改页面"}
+{"id": "n1", "rev": 1, "turn": 3, "at": 1797870333000, "status": "done", "kind": "notice", "text": "已压缩对话", "warn": false}
+{"id": "x1", "rev": 1, "turn": 3, "at": 1797870334000, "status": "done", "kind": "error",
+ "text": "You've hit your 5-hour limit", "fail": "limit", "limit": "5h", "resets": 1797886800, "retries": 2}
+{"id": "t3", "rev": 1, "turn": 3, "at": 1797870334000, "end": 1797870334000, "status": "done", "kind": "turn", "ms": 34000, "stop": "limit"}
+```
+
+- `edit` 的 `op`：`add`、`update`、`delete`、`move`（改到哪写 `to`）。`hunks` 每行开头是 `+`、`-` 或空格；行号不知道写 0，几行对比给不出就空着。
+- `tool` 的 `class`：`read` 读文件、`list` 列目录、`search` 搜内容、`web` 搜网页、`fetch` 打开网页、`agent` 子任务、`mcp`、`other`。
+- `sub`：子任务一共用了几次工具，最近的若干步。每步是一条，只写画一行要的；它最后答的放 `output`。
+- `error` 的 `fail`：`overloaded` 服务器过载、`rate_limited` 请求太频繁、`server` 服务器出错、`network` 网络断了、`auth` 登录失效、`context_full` 上下文满了、`limit` 额度用完（另写是哪一项 `limit`、什么时候重置 `resets`，这一处是秒）、`compaction` 压缩失败、`refused` 被拒绝、`execution` 程序自己出错、`other`。程序重试过几次写 `retries`。各端照它写提示、给按钮。
+- `turn` 的 `stop`：`done`（不写就是它）、`interrupted` 用户打断、`limit` 额度用完、`auth` 没登录、`error`。后三样都显示「失败」，原因在前面另写一条 `error`。
+- 图只写编号和格式，要看时来取（`records.image`）。
+
+## 时限和出错
+
+- `locate`、`records.read`、`session.open` 10 秒，第一次读（`open`）60 秒，`caps` 100 秒，别的 60 秒。
+- `locate`、`records.read` 问得勤，问一次不要整份重读：记着读到哪了，从那里往后读。
+- 没做的方法回 `-32601`（SDK 替你回），这个版本做不了的回 `-32001`：都当没有这个功能。
+- `launch`、`resume` 报错的 `message` 直接给用户看。
+- 一个会话里出错只影响它自己。插件退出了 kuaid 会再起，正在跑的会话重新 `session.open`。
+
+## 调试
+
+```sh
+kuai plugin dev .
+kuai session new -- pi                          # 开个终端起这家程序
+kuai plugin log pi-agent -f                     # 问了什么、回了什么
+kuai api talk.inspect '{}'                      # 各个终端认成了什么：连着哪个对话、读到几条、谁在做
+kuai session capture t12                        # 对话读出来是什么样
+kuai models pi-agent/pi                         # caps
+kuai session new --chat pi-agent/pi 跑一下测试     # launch
+kuai api conversations.list '{"program": "pi-agent/pi", "cwd": "/home/me/app"}'
+```

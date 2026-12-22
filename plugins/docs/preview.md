@@ -1,0 +1,104 @@
+# 文件预览
+
+把 Kuai 自己显示不了的文件转成能画的东西：文字、Markdown、表格、网页。插件只管转，画是各端的事。
+
+用在文件页（不是文字、图片的文件）和命令行 `kuai fs preview <路径>`；AI 程序也用这条命令读文件。文字类的文件（`.ipynb`、`.csv`）文件页照原文显示，只有命令行走预览。
+
+外挂插件：[`notebook`](../extra/notebook)，预览 Jupyter 笔记本。随 Kuai 提供的 Word、Excel、PowerPoint 在 [`office`](../builtin/office)。
+
+## 清单
+
+```toml
+[[preview]]
+extensions = ["ipynb"]   # 不带点，不分大小写
+name = "Jupyter"         # 是什么文件。现在还没有地方显示
+```
+
+几个插件都能转同一种扩展名时，随 Kuai 提供的在前，另装的照装的先后。
+
+## 消息
+
+### `preview.open`
+
+```json
+{"jsonrpc": "2.0", "id": 2, "method": "preview.open", "params": {
+  "path": "/home/me/app/sales.ipynb",
+  "limit": 2097152,
+  "purpose": "view",
+  "by": {"lang": "zh-CN"}
+}}
+{"jsonrpc": "2.0", "id": 2, "result": {
+  "format": "markdown",
+  "text": "# 销量\n按月汇总。\n\n`In [2]`\n\n```python\ndf.groupby('month').sum()\n```\n\n```\n1 320\n2 415\n```\n\n*[图片]*",
+  "plain": true
+}}
+```
+
+- `path`：主机上的完整路径。kuaid 看过，是一个在的文件。
+- `limit`：内容最多给这么多字节，超了截掉并回 `cut`。给人看是 2 MB，给 AI 程序读是 256 KB。
+- `purpose`：`view` 给人看；`agent` 给 AI 程序读，尽量只给文字。
+- `by.lang`：插件自己加的字（「图片」）用哪种语言，`zh-CN` 或 `en`。
+
+回的 `format` 四选一：
+
+| `format` | 内容放在 | |
+|---|---|---|
+| `text` | `text` | 纯文字 |
+| `markdown` | `text` | Markdown |
+| `html` | `text` | 一份网页。画在隔离的框里，不运行脚本、不联网，样式和图片要写在里面 |
+| `sheets` | `sheets` | 表格 |
+
+表格是一张张表、一行行格子，每格是显示的字：
+
+```json Preview
+{
+  "format": "sheets",
+  "sheets": [
+    {"name": "订单", "rows": [["名称", "数量"], ["螺丝", "300"]], "more": 3000, "more_cols": 4}
+  ],
+  "more_sheets": 2
+}
+```
+
+没给全的写明，各端照着告诉用户：
+
+| | |
+|---|---|
+| `cut` | 内容太多，后面的没给 |
+| `more`、`more_cols` | 这张表后面还有几行、右边还有几列没给 |
+| `more_sheets` | 后面还有几张表没给 |
+| `pages`、`pages_shown` | 一页一页的（演示文稿）：一共几页，给了前几页 |
+| `plain` | 只带了文字和表格，图片、样式没带 |
+
+## 时限和出错
+
+60 秒。报错时界面上写的：
+
+| 错误码 | 什么时候用 | 界面上 |
+|---|---|---|
+| `-32009` | 文件坏了，或不是这种格式 | 文件已损坏或格式不符 |
+| `-32010` | 太大，不转 | 文件过大，无法预览 |
+| `-32011` | 加了密 | 文件已加密，无法预览 |
+| 别的 | | 无法预览此文件：`message` |
+
+前三种的 `message` 不显示，写进 kuaid 的日志。回了空的内容，界面上写「文件中没有可显示的文字」。
+
+```json
+{"jsonrpc": "2.0", "id": 3, "method": "preview.open", "params": {
+  "path": "/home/me/app/broken.ipynb",
+  "limit": 2097152,
+  "purpose": "view",
+  "by": {"lang": "zh-CN"}
+}}
+{"jsonrpc": "2.0", "id": 3, "error": {"code": -32009, "message": "不是 JSON", "data": {"en": "Not a JSON file"}}}
+```
+
+## 调试
+
+```sh
+kuai plugin dev .
+kuai fs preview sales.ipynb           # 给人看的那一份
+kuai fs preview sales.ipynb --agent   # 给 AI 程序读的那一份
+kuai fs preview sales.ipynb --json    # 插件回的原样
+kuai plugin log notebook -f
+```

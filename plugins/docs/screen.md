@@ -1,0 +1,299 @@
+# 画面和操作
+
+看终端里的一屏字，说出程序现在是什么样：停在输入框、在干活、在问人。有了它，才能在对话里发话、打断、回答提问、换模型。
+
+没有插件做这一组的程序，对话照样看得到，操作要到终端里。
+
+外挂插件：[`codebuddy`](../extra/codebuddy)（确认框、两种面板、权限模式）、[`pi`](../extra/pi)。随 Kuai 提供的 [`claude`](../builtin/claude)、[`codex`](../builtin/codex) 也用默认做法；[`opencode`](../builtin/opencode) 的动作交给程序的服务，由插件自己做。
+
+## 清单
+
+```toml
+[agent]
+for = "codebuddy"
+
+[[agent.group]]
+id = "screen"
+ranges = [{ since = "2.191.0" }]
+features = [
+  { id = "view" },
+  { id = "act.send", by = "default", clear = "ctrl+u backspace" },
+  { id = "act.interrupt", by = "default", keys = ["esc"] },
+  { id = "act.answer", by = "default" },
+  { id = "option:model", by = "default", open = "/model", via = ["model-scope"] },
+  { id = "option:effort", by = "default", open = "/model", via = ["model-scope"] },
+  { id = "option:mode", by = "default", cycle = "shift+tab" },
+]
+```
+
+| 功能点 | 做什么 |
+|---|---|
+| `view` | 一屏字是哪种界面。别的几样都靠它 |
+| `act.send` | 发话 |
+| `act.interrupt` | 打断正在干的这一轮 |
+| `act.answer` | 回答提问、菜单 |
+| `option:model`、`option:effort`、`option:mode` | 运行中换模型、思考深度、权限模式 |
+
+除了 `view`，动作有两种做法，写在 `by` 里：
+
+- `default`：kuaid 照 `view` 的回答往终端里写键，每写一步重新看屏幕核对，对不上就停下。插件不用写代码，把 `view` 认全就行。怎么按见「[默认做法](#默认做法)」。
+- `plugin`（不写就是它）：插件自己做，比如交给程序的服务。收到的是 `act.send`、`act.interrupt`、`act.answer`、`option.set`。
+
+默认做法另要写的：
+
+| 键 | 哪个功能点 | |
+|---|---|---|
+| `clear` | `act.send` | 清掉输入框里没发的字，按一次清一行；清一行要按几个键的用空格隔开。不写的话框里有字就不发 |
+| `keys` | `act.interrupt` | 按哪个键打断，取第一个。不写是 `esc` |
+| `cycle` | `option:*` | 按这个键轮着换，按到 `status` 里是要的那个为止 |
+| `open` | `option:*` | 输入这句、回车打开面板，在面板里挪。和 `cycle` 写一个 |
+| `via` | `option:*` | `open` 先开出来的是别的面板时，是哪几个：照指着的那一项确认，走过去 |
+
+键的写法：`esc`、`enter`、`tab`、`up`、`backspace`、`ctrl+u`、`shift+tab`、`s`。
+
+## 消息
+
+请求都带 `at`，见 [session.md](session.md#消息)。`session.open` 也来一次，`group` 是 `screen`。
+
+### `view`
+
+屏幕变了就问，一秒最多 4 次；程序在干活时一直在变，所以要快，不要在里面读文件、起程序。
+
+```json
+{"jsonrpc": "2.0", "id": 21, "method": "view", "params": {
+  "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1},
+  "screen": {
+    "rev": 8, "cols": 80, "rows": 7, "alt": true, "title": "π - app",
+    "cursor": {"row": 4, "col": 2, "shown": true},
+    "modes": {"paste": true, "mouse": false, "app_cursor": false},
+    "lines": [
+      {"text": "先看看怎么跑测试。", "at": 5},
+      {"text": "", "at": 1},
+      {"text": "── ⠋ Working ───────────────────────────────────────────────────────────────────", "at": 8},
+      {"text": "", "at": 1},
+      {"text": "────────────────────────────────────────────────────────────────────────────────", "at": 1},
+      {"text": "~/app", "faint": 5, "at": 1},
+      {"text": "$0.017 1.5%/500k (auto)                                                big • low", "faint": 80, "at": 7}
+    ]
+  }
+}}
+{"jsonrpc": "2.0", "id": 21, "result": {
+  "noise": [[0, 2], [5, 6]],
+  "screen": "input",
+  "busy": "yes",
+  "can_send": true,
+  "draft": {"state": "empty"},
+  "progress": {"secs": 12, "why": "work"},
+  "ask": {"state": "none"},
+  "status": {"effort": "low"}
+}}
+```
+
+问的（`screen`）：
+
+- `rev` 是第几版：字、光标、大小变了就加一；每行的 `at` 是它最后一次变在第几版。
+- `lines` 正好 `rows` 行。行尾的空白去掉了；写满了折到下一行的带 `wraps`；`faint` 是行尾这么多个字是淡色的（占位提示、灰字建议都是淡色的）。没有别的颜色和样式。
+- `alt`：在备用屏里。`modes`：程序开着哪些终端模式（括号粘贴、鼠标、光标键）。`cursor` 的 `col` 按格算，宽字占两格。
+- `over`：滚出屏幕顶上的几行，要了才有，见 `above`。
+
+回的：
+
+| | |
+|---|---|
+| `screen` | `input` 停在输入框（干活时也算，只要能打字）；`ask` 在问人；`terminal` 登录、设置页这类，要到终端操作；`starting` 还在启动；`unknown` 认不出 |
+| `noise` | 可以随便变的行（转圈、计时、上面的内容），每段 `[从, 到]`，含两头。kuaid 写键以前要有一次还作数的回答：别的行变过就不作数了 |
+| `busy` | 在不在干活：`yes`、`no`、`unknown` |
+| `can_send` | 现在发话收不收 |
+| `draft` | 输入框里的字。`state`：`empty`；`text`，字放 `text`；`folded` 程序把贴进去的折成了一行摘要，摘要里写着几行的放 `lines`；`partial` 只看得见一部分；`unknown`。图片换成了记号的，几个写 `images` |
+| `progress` | 在干活时：干了几秒 `secs`，在做什么 `why`（`work`、`compact` 压缩对话） |
+| `ask` | 在问什么，见「[提问](#提问)」。`state`：`present` 在问；`none` 没在问；`unknown` 看不清，上一个提问留着；`unsupported` 这个版本认不了提问。没在问要写明 `none`：不写是 `unknown` |
+| `status` | 状态行上写的 `model`、`effort`、`mode`，写 `caps` 里报的编号；没写着的不给 |
+| `panel`、`panels` | 开着的选项面板，见「[面板](#面板)」 |
+| `rebind` | 看得出换了对话（在程序里新开、恢复了别的）：马上重新 `locate` |
+| `above` | 提问比屏幕高，顶上滚出去了几行（最多 3000）：kuaid 把它们放进 `screen.over` 再问一次。带 `kept` 的是早先记下的，不用再对行数 |
+| `ttl_ms` | 回答不是从屏幕上来的（问程序的服务）：屏幕没变，过这么多毫秒也再问一次 |
+| `hint` | `terminal` 时的原因，只在 `kuai api talk.inspect` 里看得到 |
+
+认不出就写 `unknown`，不要猜：连着 5 秒（刚启动时 20 秒）认不出，对话里会请用户到终端看。
+
+### 提问
+
+`ask` 的 `state` 是 `present` 时写全：
+
+```json AskView
+{
+  "state": "present",
+  "mark": "1fb386a13950a843",
+  "kind": "approve",
+  "title": "Bash",
+  "detail": "运行测试",
+  "body": ["npm test"],
+  "complete": true,
+  "item": "c1",
+  "choices": [
+    {"id": "allow", "kind": "allow", "label": "Yes", "key": "1", "selected": true},
+    {"id": "session", "kind": "session", "label": "Yes, and don't ask again for npm test", "key": "2", "scope": "npm test"},
+    {"id": "deny", "kind": "deny", "label": "No, and tell what to do differently", "key": "3"}
+  ]
+}
+```
+
+- `mark`：按内容算的记号。内容没变就不变（光标挪了、指着另一项都不算），换了一个提问就变。
+- `kind`：
+
+| | 是什么 |
+|---|---|
+| `approve` | 要人批准：`title` 是工具，`detail` 是做什么，`body` 是全文（命令、对比） |
+| `question` | 程序问人，几选一或多选：`title` 是问的话，`detail` 是短标题 |
+| `plan` | 确认计划：`body` 是屏幕上的计划；全文另存成文件的，路径写进 `file` |
+| `menu` | 程序的菜单：一列选项选一个。信任目录也用它 |
+| `dialog` | 别的样子的对话框：只出一个「关闭」，请人到终端操作 |
+
+- `complete`：要做的事和每个选项会放开什么都读全了。没读全的不出选项，请人到终端看。
+- `item`：问的是记录里哪一条（它的 `id`），各端照那一条画命令、对比。认不出不写。
+- `choices` 照屏幕上的先后。`id` 自己定；`key` 是按哪个键选它；`selected` 是指着的那一项；`checked` 勾上了；`hint` 是写在后面的说明；`current` 是现在用着的（`label` 里去掉打的勾、`(current)`）；`scope` 是「以后不再询问」放开到什么范围。
+- 选项的 `kind`：`allow` 允许、`session` 本会话不再询问、`always` 一直不再询问、`deny` 拒绝、`abort` 拒绝并停下、`cancel` 关掉、`other` 别的。`question`、`plan` 里另有 `text`（指着它能自己写，`label` 是已经写的字）和 `submit`（多选的「交」）。
+- 选项没有自己的键时写 `nav`：挪动的 `prev`、`next`，确认的 `confirm`，勾选的 `toggle`。
+
+```json AskView
+{
+  "state": "present",
+  "mark": "8850f598ca5e0856",
+  "kind": "question",
+  "title": "要哪几样配料？",
+  "detail": "配料",
+  "complete": true,
+  "choices": [
+    {"id": "o1", "kind": "other", "label": "奶酪", "hint": "马苏里拉", "selected": true},
+    {"id": "o2", "kind": "other", "label": "火腿", "checked": true},
+    {"id": "text", "kind": "text", "label": ""},
+    {"id": "submit", "kind": "submit", "label": ""},
+    {"id": "cancel", "kind": "cancel", "label": "", "key": "esc"}
+  ],
+  "nav": {"prev": "up", "next": "down", "confirm": "enter", "toggle": "space"}
+}
+{
+  "state": "present",
+  "mark": "c0c250dc1335a208",
+  "kind": "dialog",
+  "title": "Select Model",
+  "complete": true,
+  "choices": [{"id": "cancel", "kind": "cancel", "label": "", "key": "esc"}]
+}
+```
+
+几题分几页的，一页一个提问；最后问交不交的那一页写 `menu`，都答了的「交」的 `kind` 写 `submit`，kuaid 替人按。
+
+### 面板
+
+换模型、思考深度的面板开着时，除了 `ask`（`dialog` 或 `menu`），另写 `panel`：
+
+```json Panel
+{
+  "id": "model",
+  "options": [
+    {"id": "acme/big", "label": "Big", "pointed": true, "current": true, "hint": "难的活用它"},
+    {"id": "acme/small", "label": "Small"},
+    {"id": "more", "label": "More models…", "more": true}
+  ],
+  "prev": "up",
+  "next": "down",
+  "apply": "enter"
+}
+```
+
+- `id` 是换的哪个选项：`model`、`effort`、`mode`；要先走过去的别的面板（选范围）自己起名，写进清单的 `via`。
+- `options` 的 `id` 和 `caps` 里报的一样。`pointed` 是指着的，`current` 是现在用着的，`more` 是进下一层的那一项（里面是更多的值）。
+- `apply` 是让指着的这一项只在这一个会话生效的键。有的程序回车是存成以后的默认，另有一个键只管这次：写那个键。
+- 同一屏上还能调别的选项的（选模型时左右键调思考深度），放进 `panels`，写法一样。
+
+用户自己打开面板时（`ask` 是 `dialog`），kuaid 把各项出成选项，让他在对话里选。
+
+### 默认做法
+
+kuaid 每写一步都等屏幕上出现结果，最多 3 秒，等不到就停下、告诉用户。要认得出的：
+
+- **发话**：`screen` 是 `input`、`can_send`、`ask` 是 `none`。框里有字先照 `clear` 清掉，把话贴进去，等 `draft` 就是这句（空白不比；折成摘要的比行数），按回车，等 `draft` 变空。附的图片是把路径接在话后面贴进去：程序换成附件的，`images` 要对得上。
+- **打断**：`busy` 是 `yes` 时按 `keys`，等它不是。
+- **回答**：选项有 `key` 的按它；没有的照 `nav` 挪到 `selected` 是它，再按 `confirm`。多选的把 `checked` 对上再按 `submit` 那一项；自己写的挪到 `text` 那一项打进去。最后等 `mark` 变了。
+- **换选项**：`cycle` 的一下一下按，看 `status`，转了一圈没有就报没有这一项。`open` 的先清空输入框，输入那句、回车，等 `panel`（或 `panels` 里）出现要换的那个，挪到要的值，按 `apply`，等面板关掉。干活时不换。
+
+### `act.send`
+
+往下四样只有写了由插件自己做的才会来。做完回 `{}`；报错的 `message` 给用户看。
+
+```json
+{"jsonrpc": "2.0", "id": 22, "method": "act.send", "params": {
+  "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1},
+  "text": "再跑一次测试"
+}}
+{"jsonrpc": "2.0", "id": 22, "result": {}}
+```
+
+附的图片已经存成这台主机上的文件，路径接在话后面。
+
+### `act.interrupt`
+
+```json
+{"jsonrpc": "2.0", "id": 23, "method": "act.interrupt", "params": {
+  "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1}
+}}
+{"jsonrpc": "2.0", "id": 23, "result": {}}
+```
+
+### `act.answer`
+
+`mark`、`choice` 是 `view` 里给的那个提问、那一项的 `id`。`question` 的看 `answers`：每题一组，写选中的 `label` 和用户自己写的字。
+
+```json
+{"jsonrpc": "2.0", "id": 24, "method": "act.answer", "params": {
+  "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1},
+  "mark": "1fb386a13950a843",
+  "choice": "allow"
+}}
+{"jsonrpc": "2.0", "id": 24, "result": {}}
+{"jsonrpc": "2.0", "id": 25, "method": "act.answer", "params": {
+  "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1},
+  "mark": "8850f598ca5e0856",
+  "choice": "",
+  "answers": [["奶酪", "多放点"]]
+}}
+{"jsonrpc": "2.0", "id": 25, "error": {"code": -32000, "message": "该提问已结束", "data": {"en": "That question is already closed"}}}
+```
+
+拒绝时用户另写了话的，那句话随后再来一次 `act.send`。
+
+### `option.set`
+
+```json
+{"jsonrpc": "2.0", "id": 26, "method": "option.set", "params": {
+  "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1},
+  "id": "model",
+  "value": "acme/small"
+}}
+{"jsonrpc": "2.0", "id": 26, "result": {}}
+```
+
+`id` 是 `model`、`effort`、`mode`，`value` 是 `caps` 里报的编号。
+
+## 时限和出错
+
+- `view` 1 秒，动作 60 秒。`view` 超时、报错的当认不出，下一次再问。
+- 做不了的动作（没认出来、按了没反应）对话里报原因；有别的插件能做这一组的，同时提示换一个。
+- 一个会话一次只做一个动作。做完 kuaid 马上重新问 `view`、读记录。
+
+## 调试
+
+把各种画面开出来，一样录一份：空的输入框、有字、贴了很多行、在干活、各种提问、菜单、面板。
+
+```sh
+kuai plugin dev .
+kuai plugin record t12 . ask-command --about "要人确认：运行命令"   # 存成 samples/<版本>/ask-command.json
+kuai plugin check .                                             # 拿每个样本问一次 view，和样本里记的比
+kuai plugin log codebuddy-agent -f                               # 问了什么、回了什么
+kuai api talk.inspect '{}'                                       # 现在的 view、上一次的错
+```
+
+- 样本是 `{"about", "screen", "view"}`，`view` 是录的时候的回答：认错的改成对的。
+- 公开以前去掉画面里的路径、账号。
+- 窗口宽窄会折行，窄的（60 列）也录几份。

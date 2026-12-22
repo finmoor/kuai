@@ -14,7 +14,6 @@ features = [
   { id = "launch" },
   { id = "resume" },
   { id = "locate" },
-  # 没有便宜的线索（它不按进程登记）
   { id = "records" },
   # 看的图、发的图：图在记录里（发给模型的原文）
   { id = "records.image" },
