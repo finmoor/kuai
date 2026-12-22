@@ -1590,7 +1590,7 @@ mod tests {
         let list = plugins.list();
         assert!(list.programs.iter().all(|one| !one.program.is_empty()));
         let office = (list.plugins.iter()).find(|one| one.name == "office-official");
-        assert_eq!(office.unwrap().offers.len(), 3);
+        assert_eq!(office.unwrap().offers.len(), 4);
 
         let file = std::env::temp_dir().join(format!("kuai-preview-{}.docx", std::process::id()));
         std::fs::write(&file, b"not a zip").unwrap();

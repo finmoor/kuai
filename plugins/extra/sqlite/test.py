@@ -83,6 +83,7 @@ class Preview(unittest.TestCase):
         base.close()
         shown = self.open()
         self.assertEqual(shown["sheets"][2]["rows"], [["无法读取：no such function: no_such"]])
+        self.assertEqual([sheet.get("head") for sheet in shown["sheets"]], [True, True, None])
         self.assertEqual(shown["sheets"][1]["rows"], [["n"]])
 
     def test_不在旁边留下文件_开着的也读得到最新的(self):

@@ -535,6 +535,17 @@ pub(super) fn handle(
                 conn.reply(id, shared.native.preview(params));
             });
         }
+        fr_core::preview_diff::METHOD => {
+            let called = Called::new(conn, id, &request.params);
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            called.spawn(move || {
+                let done = (serde_json::from_value(params).map_err(|err| {
+                    ApiError::new(ErrorCode::BadRequest, tf!("参数无效：{err}", err)).into()
+                }))
+                .and_then(|ask| shared.native.preview_diff(&ask));
+                conn.reply(id, done.and_then(|done| Ok(serde_json::to_value(done)?)));
+            });
+        }
         // 插件：装着哪些、各家程序的各组由谁做；装、更新、卸、启用、停用、指定。要取代码、算摘要，
         // 放到自己的线程里
         // 装到其他主机：这台打成一份交给客户端，客户端再交给那台装上

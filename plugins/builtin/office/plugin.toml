@@ -1,4 +1,4 @@
-# Word、Excel、PowerPoint 文件的预览（官方的，编进 kuaid，没有 run）。
+# Word、Excel、PowerPoint、CSV 文件的预览（官方的，编进 kuaid，没有 run）。
 protocol = 4
 name = "office-official"
 version = "0.1.0"
@@ -12,6 +12,11 @@ extensions = ["docx"]
 id = "excel"
 name = "Excel"
 extensions = ["xlsx", "xlsm"]
+
+[[preview]]
+id = "csv"
+name = "CSV"
+extensions = ["csv", "tsv"]
 
 [[preview]]
 id = "powerpoint"

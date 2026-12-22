@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "plugins/compare.rs"]
+mod compare;
 #[path = "plugins/docs.rs"]
 mod docs;
 #[path = "plugins/forge.rs"]
@@ -3984,8 +3986,8 @@ fn 文件预览_sqlite_用_python_写的() {
             { "name": "结构", "rows": [
                 ["名称", "种类", "行数", "建表语句"],
                 ["t", "表", "1", "CREATE TABLE t (n)"],
-            ] },
-            { "name": "t", "rows": [["n"], ["螺丝"]] },
+            ], "head": true },
+            { "name": "t", "rows": [["n"], ["螺丝"]], "head": true },
         ])
     );
     let bad = home.write("坏的.db", "not a database");

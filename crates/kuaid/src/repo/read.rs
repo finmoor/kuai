@@ -78,7 +78,7 @@ enum Ends {
 }
 
 /// `from` 没给时用哪个：提交比它的第一个父提交，暂存区比 HEAD，工作区比暂存区。
-fn default_from(root: &Path, to: &End) -> Result<End> {
+pub(super) fn default_from(root: &Path, to: &End) -> Result<End> {
     Ok(match to {
         End::Commit(rev) => {
             let args = [

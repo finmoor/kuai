@@ -41,6 +41,7 @@ des = "0.9"
 blowfish = { version = "0.10", features = ["bcrypt"] }
 aes = "0.9"
 encoding_rs.workspace = true
+similar = "2"
 # Kuai 文件：口令经 Argon2id 派生密钥，AES-256-GCM 加密
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }

@@ -2,9 +2,9 @@
 
 把 Kuai 自己显示不了的文件转成能画的东西：文字、Markdown、表格、网页。插件只管转，画是各端的事。
 
-用在文件页（不是文字、图片的文件）和命令行 `kuai fs preview <路径>`；AI 程序也用这条命令读文件。文字类的文件（`.ipynb`、`.csv`）文件页照原文显示，只有命令行走预览。
+用在文件页（不是文字、图片的文件）、看改动时的[两版对比](#改动对比)和命令行 `kuai fs preview <路径>`；AI 程序也用这条命令读文件。文字类的文件（`.ipynb`、`.csv`）文件页照原文显示，只有命令行走预览。
 
-外挂插件：[`notebook`](../extra/notebook)，预览 Jupyter 笔记本；[`sqlite`](../extra/sqlite)，预览 SQLite 数据库，用 Python 写的。随 Kuai 提供的 Word、Excel、PowerPoint 在 [`office`](../builtin/office)。
+外挂插件：[`notebook`](../extra/notebook)，预览 Jupyter 笔记本；[`sqlite`](../extra/sqlite)，预览 SQLite 数据库，用 Python 写的。随 Kuai 提供的 Word、Excel、PowerPoint、CSV 在 [`office`](../builtin/office)。
 
 ## 清单
 
@@ -90,11 +90,13 @@ serve({
 {
   "format": "sheets",
   "sheets": [
-    {"name": "订单", "rows": [["名称", "数量"], ["螺丝", "300"]], "more": 3000, "more_cols": 4}
+    {"name": "订单", "head": true, "rows": [["名称", "数量"], ["螺丝", "300"]], "more": 3000, "more_cols": 4}
   ],
   "more_sheets": 2
 }
 ```
+
+`head` 是头一行是列名：不算进行数，对比两版时照列名对列。知道是列名的才写（数据库的表），不要猜。
 
 没给全的写明，各端照着告诉用户：
 
@@ -105,6 +107,20 @@ serve({
 | `more_sheets` | 后面还有几张表没给 |
 | `pages`、`pages_shown` | 一页一页的（演示文稿）：一共几页，给了前几页 |
 | `plain` | 只带了文字和表格，图片、样式没带 |
+
+## 改动对比
+
+看改动时，同一个文件的两版（工作区和暂存区、暂存区和 HEAD、提交和它的上一个）各转一次，Kuai 自己比，插件不用另外做什么，也不知道有两版：
+
+- 表格比格子。同名的表对同一张；有 `head` 的照列名对列，没有的照内容对；插进、删掉一行一列时，后面的照样对得上。
+- 别的比文字，一行一行比。`html` 的另要一次 `purpose` 是 `agent` 的，比那份文字。
+- 一版转不了时，另一版照样显示，写明原因。
+
+要对比得准：
+
+- 同一个文件每次转出来要一样：不要写上时间、路径、随机的编号。
+- 仓库里的那一版写成临时的文件交给插件，`path` 只有扩展名和原来一样。
+- 转好的 Kuai 留几分钟，来回切换不会再问。
 
 ## 时限和出错
 
@@ -137,5 +153,6 @@ kuai plugin dev .
 kuai fs preview sales.ipynb           # 给人看的那一份
 kuai fs preview sales.ipynb --agent   # 给 AI 程序读的那一份
 kuai fs preview sales.ipynb --json    # 插件回的原样
+kuai fs preview sales.ipynb --diff    # 工作区和暂存区比；--staged 是暂存区和 HEAD，--commit <提交> 是和上一个提交
 kuai plugin log notebook -f
 ```

@@ -1897,6 +1897,14 @@ pub enum FsCmd {
         path: String,
         #[arg(long, help = tr("按供 AI 程序读取的长度截断"))]
         agent: bool,
+        #[arg(long, conflicts_with = "agent", help = tr("比较两版：默认为工作区与暂存区"))]
+        diff: bool,
+        #[arg(long, requires = "diff", help = tr("比较暂存区与 HEAD"))]
+        staged: bool,
+        #[arg(long, value_name = trc("参数名", "提交"), requires = "diff", conflicts_with = "staged", help = tr("比较此提交与其父提交"))]
+        commit: Option<String>,
+        #[arg(long, value_name = trc("参数名", "提交"), requires = "commit", help = tr("与此提交比较，而非父提交"))]
+        from: Option<String>,
     },
     #[command(about = tr("将标准输入写入文件"))]
     Write {

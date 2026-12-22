@@ -257,6 +257,7 @@ fn rows_of(text: &str, name: String, book: &Book, limit: usize) -> Fallible<(She
     sheet.more = last_row.saturating_sub(rows.len()) as u32;
     sheet.more_cols = last_col.saturating_sub(COLS) as u32;
     sheet.rows = rows;
+    sheet.head = sheet.looks_headed();
     Ok((sheet, over))
 }
 
@@ -459,6 +460,8 @@ mod tests {
         assert_eq!(rows[3], ["垫片", "12", "垫片"]);
         assert!(preview.sheets[1].rows.is_empty());
         assert!(!preview.cut);
+        // 头一行中间空着一格：不像列名
+        assert!(!preview.sheets[0].head);
     }
 
     #[test]
