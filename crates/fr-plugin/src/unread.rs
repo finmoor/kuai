@@ -3,11 +3,13 @@
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-/// `value` 读成 `T` 时没用上的键，写成 `notice[0].defualt` 这样；读不成的回原因。
+/// `value` 读成 `T` 时没用上的键，写成 `notice[0].defualt` 这样，按字母排好；读不成的回原因。
 pub fn unread<T: DeserializeOwned + PartialEq>(value: &Value) -> Result<Vec<String>, String> {
     let whole: T = serde_json::from_value(value.clone()).map_err(|err| err.to_string())?;
     let mut found = Vec::new();
     walk(&mut value.clone(), "", "", &whole, &mut found);
+    // 键的先后看 serde_json 是怎么编的（`preserve_order`）
+    found.sort();
     Ok(found)
 }
 
