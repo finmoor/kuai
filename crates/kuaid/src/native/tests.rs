@@ -1420,14 +1420,23 @@ fn 比屏幕高的确认框_从滚出去的行里补全_行数对不上的请人
 fn 确认计划_全文读程序存的文件_对不上的照屏幕() {
     let stage = Stage::new("plan");
     stage.register(FIRST);
-    let file = stage.dir.join("plans").join("neat-plan.md");
+    // 名字长到一行放不下
+    let name = format!("neat-{}plan.md", "long-".repeat(18));
+    let file = stage.dir.join("plans").join(name);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // 程序自己折的行：折在空格处；路径自己就放不下的顶到头折开（终端 100 列，左右各空一列）
+    let path: Vec<char> = file.to_string_lossy().chars().collect();
+    let mut foot: Vec<String> = (path.chunks(98))
+        .map(|part| format!(" {}", part.iter().collect::<String>()))
+        .collect();
+    match foot.last_mut().unwrap() {
+        last if last.chars().count() < 80 => last.push_str(" · esc to cancel"),
+        _ => foot.push(" · esc to cancel".to_string()),
+    }
     let plan = |shown: &str| {
         let dashed = "╌".repeat(60);
-        // 程序自己折的行：一整行放不下
-        let foot = format!(" {} · esc to cancel", file.display());
         let shown = format!(" {shown}");
-        stage.draw(&[
+        let mut lines = vec![
             RULE,
             " Ready to code?",
             " Here is Claude's plan:",
@@ -1445,8 +1454,9 @@ fn 确认计划_全文读程序存的文件_对不上的照屏幕() {
             "      shift+tab to approve with this feedback",
             "",
             " ctrl+g to edit in Notepad ·",
-            &foot,
-        ]);
+        ];
+        lines.extend(foot.iter().map(String::as_str));
+        stage.draw(&lines);
         let asks = stage.step().asks;
         let AskKind::Plan { text, choices } = asks[0].kind.clone() else {
             panic!("{asks:?}");

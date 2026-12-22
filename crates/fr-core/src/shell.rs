@@ -202,7 +202,11 @@ fn prompt(pattern: &str) -> Result<Option<Regex>, String> {
     let named = |name: &str| regex.capture_names().flatten().any(|one| one == name);
     match named("dir") || named("typed") {
         true => Ok(Some(regex)),
-        false => Err("要有括号 (?P<dir>…) 或 (?P<typed>…)".into()),
+        false => Err(tf!(
+            "缺少捕获组 {dir} 或 {typed}",
+            dir = "(?P<dir>…)",
+            typed = "(?P<typed>…)"
+        )),
     }
 }
 

@@ -87,9 +87,9 @@ pub fn check(way: &Way, fields: &[Field]) -> Result<(), String> {
         field.endpoint && !pieces.iter().any(|(_, hole)| *hole == Some(&*field.id))
     };
     if let Some(field) = (fields.iter().find(outside)).filter(|_| !way.address.is_empty()) {
-        return Err(format!(
-            "写了 endpoint 的字段要写进地址（address）：{}",
-            field.id
+        return Err(tf!(
+            "标了 endpoint 的字段必须写进地址（address）：{id}",
+            id = field.id
         ));
     }
     for (_, hole) in pieces {
