@@ -231,46 +231,36 @@ function color256(index: number, base: string[]): string {
   return `rgb(${gray},${gray},${gray})`;
 }
 
-/** 终端第 `y` 行（缓冲区里的行号）所在的那一行字（写满折下去的连起来）：每个字在第几行第几格。 */
-function logicalLine(terminal: Terminal, y: number): { text: string; cells: { x: number; y: number; w: number }[] } {
+/** 认第 `y` 行的链接时连着看上下这么多行：折成几行的要接起来 */
+const AROUND = 60;
+
+/** 第 `y` 行（缓冲区里的行号）上的链接（核心认的网址、路径）。有宽字的行带上每个字在第几格（`at`）。 */
+function linksOn(terminal: Terminal, y: number, id: string): TermLink[] {
   const buffer = terminal.buffer.active;
-  let top = y;
-  while (top > 0 && buffer.getLine(top)?.isWrapped) top--;
-  let bottom = y;
-  while (buffer.getLine(bottom + 1)?.isWrapped) bottom++;
-  let text = "";
-  const cells: { x: number; y: number; w: number }[] = [];
-  for (let row = top; row <= bottom; row++) {
-    const line = buffer.getLine(row);
-    if (!line) break;
-    for (let x = 0; x < line.length; x++) {
-      const cell = line.getCell(x);
+  const first = Math.max(0, y - AROUND);
+  const rows = readRows(terminal, first, Math.min(buffer.length, y + AROUND + 1)).map((row, index) => {
+    // 一个字占一格的：英文、制表线
+    if (/^[\x20-\x7e\u2500-\u257f]*$/.test(row.text)) return row;
+    const line = buffer.getLine(first + index);
+    let text = "";
+    const at: number[] = [];
+    for (let x = 0; x < terminal.cols; x++) {
+      const cell = line?.getCell(x);
       if (!cell || cell.getWidth() === 0) continue;
-      const chars = Array.from(cell.getChars() || " ");
-      for (const char of chars) {
+      for (const char of cell.getChars() || " ") {
         text += char;
-        cells.push({ x, y: row, w: cell.getWidth() });
+        at.push(x);
       }
     }
-  }
-  return { text, cells };
-}
-
-/** 一行字里的链接（核心认的网址、路径），按字的位置换成格子。 */
-function linksOn(terminal: Terminal, y: number, id: string): { link: TermLink; from: { x: number; y: number }; to: { x: number; y: number } }[] {
-  const { text, cells } = logicalLine(terminal, y);
-  if (!text.trim()) return [];
-  let found: TermLink[];
+    return { text, at, wraps: row.wraps };
+  });
   try {
-    found = JSON.parse(term_links(text, core()?.session_root(id) ?? "", sessionInfo(id)?.cwd ?? "", handshake()?.home ?? "")) as TermLink[];
+    const repo = core()?.session_root(id) ?? "";
+    const cwd = sessionInfo(id)?.cwd ?? "";
+    return JSON.parse(term_links(JSON.stringify(rows), first, terminal.cols, y, repo, cwd, handshake()?.home ?? "")) as TermLink[];
   } catch {
     return [];
   }
-  return found.flatMap((link) => {
-    const first = cells[link.start];
-    const last = cells[link.end - 1];
-    return first && last ? [{ link, from: { x: first.x, y: first.y }, to: { x: last.x + last.w - 1, y: last.y } }] : [];
-  });
 }
 
 /** 终端上鼠标所在的格子（缓冲区里的行号）；不在画面上是 null。 */
@@ -325,6 +315,8 @@ export function TermView(props: {
   const [hovered, setHovered] = useState<number | null>(null);
   const [jumped, setJumped] = useState<number | null>(null);
   const [beat, setBeat] = useState(0);
+  // 按住 Ctrl 指着的链接占哪几截（画线）
+  const [lined, setLined] = useState<TermLink["pieces"] | null>(null);
   const round = generation.value;
   // 最新的回调、状态（终端只建一次，回调跟着换）
   const typedRef = useRef(props.onTyped);
@@ -492,36 +484,56 @@ export function TermView(props: {
       }
       return true;
     });
-    // 链接：按住 Ctrl 单击打开（同电脑版），按着 Ctrl 时才画下划线
+    // 链接：按住 Ctrl 单击打开（同电脑版），按着 Ctrl 时才画下划线。xterm 的一个链接只能是连着的一段，折成
+    // 几行的一行给一截；线自己画（见 `Lined`），几截一起出
+    let under: TermLink["pieces"] | null = null;
+    // Ctrl 按没按着，照最近的那个事件：画面变了，xterm 会拿之前的鼠标事件再来一遍，那时按没按着不算数
+    let ctrl = { on: false, at: 0 };
+    const underline = (event?: Event, on = false) => {
+      if (event && event.timeStamp >= ctrl.at) ctrl = { on, at: event.timeStamp };
+      setLined(ctrl.on ? under : null);
+      terminal.element?.classList.toggle("xterm-cursor-pointer", ctrl.on && under !== null);
+    };
+    const pressed = (event: MouseEvent | KeyboardEvent) => event.ctrlKey || event.metaKey;
     const provider = terminal.registerLinkProvider({
       provideLinks(y, callback) {
-        const found = linksOn(terminal, y - 1, id).filter((one) => one.from.y <= y - 1 && one.to.y >= y - 1);
         callback(
-          found.map(({ link, from, to }) => {
-            const made = {
-              range: { start: { x: from.x + 1, y: from.y + 1 }, end: { x: to.x + 1, y: to.y + 1 } },
-              text: link.shown,
-              decorations: { underline: false, pointerCursor: false },
-              activate: (event: MouseEvent) => {
-                if (!event.ctrlKey && !event.metaKey) return;
-                if (sshRef.current && link.kind === "url" && loopback(link.url)) {
-                  void navigator.clipboard?.writeText(link.url);
-                  fail(t("已复制 SSH 主机上的地址。请在「端口转发」中添加转发后打开。"));
-                  return;
-                }
-                void termLink(link);
-              },
-              hover: (event: MouseEvent) => {
-                const on = event.ctrlKey || event.metaKey;
-                made.decorations.underline = on;
-                made.decorations.pointerCursor = on;
-              },
-            };
-            return made;
-          }),
+          linksOn(terminal, y - 1, id).flatMap((link) =>
+            link.pieces
+              .filter((piece) => piece.row === y - 1)
+              .map((piece) => ({
+                range: { start: { x: piece.start + 1, y }, end: { x: piece.end, y } },
+                text: link.shown,
+                decorations: { underline: false, pointerCursor: false },
+                activate: (event: MouseEvent) => {
+                  if (!pressed(event)) return;
+                  const target = link.targets[0];
+                  if (sshRef.current && target.kind === "url" && loopback(target.url)) {
+                    void navigator.clipboard?.writeText(target.url);
+                    fail(t("已复制 SSH 主机上的地址。请在「端口转发」中添加转发后打开。"));
+                    return;
+                  }
+                  void termLink(link);
+                },
+                hover: (event: MouseEvent) => {
+                  under = link.pieces;
+                  underline(event, pressed(event));
+                },
+                leave: () => {
+                  under = null;
+                  underline();
+                },
+              })),
+          ),
         );
       },
     });
+    // 停在链接上时按下、松开 Ctrl
+    const held = (event: KeyboardEvent) => underline(event, pressed(event));
+    const away = (event: Event) => underline(event);
+    window.addEventListener("keydown", held, true);
+    window.addEventListener("keyup", held, true);
+    window.addEventListener("blur", away);
     // 粘贴里只有文件（截图）：传到主机
     const pasted = (event: ClipboardEvent) => {
       const files = [...(event.clipboardData?.files ?? [])];
@@ -537,6 +549,9 @@ export function TermView(props: {
     keepSide.on = false;
     return () => {
       box.current?.removeEventListener("paste", pasted, true);
+      window.removeEventListener("keydown", held, true);
+      window.removeEventListener("keyup", held, true);
+      window.removeEventListener("blur", away);
       watch.disconnect();
       typed.dispose();
       binary.dispose();
@@ -710,6 +725,7 @@ export function TermView(props: {
             }}
           >
             <div class="term" ref={box} />
+            {terminal && lined && <Lined terminal={terminal} box={box.current} wrap={wrap.current} pieces={lined} />}
             {terminal && !view.alt && (
               <Scrolling
                 terminal={terminal}
@@ -736,6 +752,32 @@ export function TermView(props: {
         </div>
         {props.side}
       </div>
+    </>
+  );
+}
+
+/** 按住 Ctrl 指着的链接画的线：折成几行的，几截一起画。 */
+function Lined(props: { terminal: Terminal; box: HTMLElement | null; wrap: HTMLElement | null; pieces: TermLink["pieces"] }) {
+  const { terminal, wrap } = props;
+  const screen = props.box?.querySelector(".xterm-screen")?.getBoundingClientRect();
+  const outer = wrap?.getBoundingClientRect();
+  if (!screen || !wrap || !outer) return null;
+  const left = screen.left - outer.left - wrap.clientLeft;
+  const top = screen.top - outer.top - wrap.clientTop;
+  const width = screen.width / terminal.cols;
+  const height = screen.height / terminal.rows;
+  const shown = props.pieces.map((piece) => ({ ...piece, row: piece.row - terminal.buffer.active.viewportY }));
+  return (
+    <>
+      {shown
+        .filter((piece) => piece.row >= 0 && piece.row < terminal.rows)
+        .map((piece) => (
+          <i
+            key={piece.row}
+            class="tmk-line"
+            style={{ left: `${left + piece.start * width}px`, width: `${(piece.end - piece.start) * width}px`, top: `${top + (piece.row + 1) * height - 2}px` }}
+          />
+        ))}
     </>
   );
 }
@@ -828,13 +870,9 @@ function rightClick(terminal: Terminal, box: HTMLElement | null, event: MouseEve
   event.preventDefault();
   if (terminal.modes.mouseTrackingMode !== "none" && !event.shiftKey) return;
   const at = cellAt(terminal, box?.querySelector(".xterm-screen") ?? null, event);
-  const hit = at && linksOn(terminal, at.y, id).find(({ from, to }) => {
-    const after = at.y > from.y || (at.y === from.y && at.x >= from.x);
-    const before = at.y < to.y || (at.y === to.y && at.x <= to.x);
-    return after && before;
-  });
+  const hit = at && linksOn(terminal, at.y, id).find((link) => link.pieces.some((piece) => piece.row === at.y && at.x >= piece.start && at.x < piece.end));
   if (hit) {
-    void termLink(hit.link, { x: event.clientX, y: event.clientY });
+    void termLink(hit, { x: event.clientX, y: event.clientY });
     return;
   }
   // 设置里选了「显示菜单」：复制、粘贴

@@ -2560,10 +2560,21 @@ pub fn with_paths(text: &str, paths: Vec<String>) -> String {
     fr_core::agent::with_paths(text, &paths)
 }
 
-/// 终端一行字里的网址、路径（[`links::term_links`]），JSON。
+/// 终端第 `row` 行上的网址、路径（[`links::term_links`]），JSON。`rows`：它和上下几行
+/// （[`links::TermRow`]，JSON），从第 `first` 行起；`cols`：终端几列宽。
 #[wasm_bindgen]
-pub fn term_links(text: &str, root: &str, cwd: &str, home: &str) -> String {
-    json(&links::term_links(text, root, cwd, home))
+pub fn term_links(
+    rows: &str,
+    first: i32,
+    cols: usize,
+    row: i32,
+    root: &str,
+    cwd: &str,
+    home: &str,
+) -> Result<String, JsError> {
+    let rows = serde_json::from_str(rows).map_err(bad)?;
+    let rows = links::TermRows::new(first, cols, rows);
+    Ok(json(&links::term_links(&rows, row, root, cwd, home)))
 }
 
 /// 终端里的一行字（xterm.js 读出来的）：`wraps` 是写满了接着写到下一行。

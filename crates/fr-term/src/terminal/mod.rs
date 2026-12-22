@@ -1234,8 +1234,8 @@ mod tests {
             &palette,
             white,
             super::scroll::Fixed::default(),
-            None,
-            None,
+            &[],
+            &[],
         );
         cursor.map(|cursor| (cursor.row, cursor.col, cursor.shape))
     }
@@ -1269,10 +1269,40 @@ mod tests {
             &palette,
             white,
             super::scroll::Fixed::default(),
-            None,
-            None,
+            &[],
+            &[],
         );
         runs.into_iter().map(|run| (run.col, run.text)).collect()
+    }
+
+    #[test]
+    fn 链接折成几截_只在每一截下面画线() {
+        use fr_core::term_wrap::Piece;
+        let (proxy, _rx) = Proxy::new();
+        let grid = Grid { cols: 40, rows: 10 };
+        let mut term = Term::new(Default::default(), &grid, proxy);
+        let mut parser: Processor = Processor::new();
+        parser.advance(
+            &mut term,
+            "│ docs/design/table-li │ abc │\r\n│ nks/index.html       │ def │".as_bytes(),
+        );
+        let white = gpui_kit::rgb(0xeeeeee).into();
+        let black = gpui_kit::rgb(0x111111).into();
+        let palette = Palette::new(white, black, true);
+        let fixed = super::scroll::Fixed::default();
+        let pieces = [(0, 2, 21), (1, 2, 15)].map(|(row, start, end)| Piece { row, start, end });
+        let (.., dashes) = snapshot(&term, &palette, white, fixed, &[], &pieces);
+        assert_eq!(dashes, [(0, 2, 20), (1, 2, 14)]);
+        let (_, _, runs, _, dashes) = snapshot(&term, &palette, white, fixed, &pieces, &[]);
+        assert!(dashes.is_empty());
+        let lined: Vec<(usize, usize, &str)> = (runs.iter())
+            .filter(|run| run.style.underline)
+            .map(|run| (run.row, run.col, run.text.as_str()))
+            .collect();
+        assert_eq!(
+            lined,
+            [(0, 2, "docs/design/table-li"), (1, 2, "nks/index.html")]
+        );
     }
 
     #[test]

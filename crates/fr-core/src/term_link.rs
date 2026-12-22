@@ -37,7 +37,7 @@ pub fn link_at(text: &str, at: usize) -> Option<Link> {
 }
 
 /// 网址开头的这几种
-const SCHEMES: [&str; 3] = ["https://", "http://", "file://"];
+pub(crate) const SCHEMES: [&str; 3] = ["https://", "http://", "file://"];
 
 /// 网址里能有的字：ASCII 里看得见的，除了引号、尖括号这些常拿来把网址括起来的。中文、全角标点
 /// 紧挨着写在后面的（「见https://x.com说明」）不算网址
