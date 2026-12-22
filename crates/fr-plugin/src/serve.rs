@@ -182,6 +182,11 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::unsupported())
     }
 
+    // `@` 候选
+    fn mention_list(&self, list: MentionList) -> Reply<MentionsListed> {
+        Err(RpcError::unsupported())
+    }
+
     // 导出对话
     fn export_render(&self, render: ExportRender) -> Reply<fr_core::export::Exported> {
         Err(RpcError::unsupported())
@@ -266,6 +271,7 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "field.options" => rpc::result(agent.field_options(rpc::params(params)?)?),
         "command.run" => rpc::result(agent.command_run(rpc::params(params)?)?),
         "link.open" => rpc::result(agent.link_open(rpc::params(params)?)?),
+        "mention.list" => rpc::result(agent.mention_list(rpc::params(params)?)?),
         "trigger.watch" => done(agent.trigger_watch(rpc::params(params)?)),
         "trigger.unwatch" => done(agent.trigger_unwatch(rpc::params(params)?)),
         "events.push" => done(agent.events_push(rpc::params(params)?)),

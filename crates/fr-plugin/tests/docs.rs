@@ -106,6 +106,11 @@ const FROM_KUAID: &[(&str, Check, Option<Check>)] = &[
     ),
     ("command.run", exact::<CommandRun>, Some(read::<Outcome>)),
     ("link.open", exact::<LinkOpen>, Some(read::<Outcome>)),
+    (
+        "mention.list",
+        exact::<MentionList>,
+        Some(read::<MentionsListed>),
+    ),
     ("field.options", exact::<FieldAsk>, Some(read::<Options>)),
     ("ping", any, None),
     ("cancel", exact::<Cancel>, None),

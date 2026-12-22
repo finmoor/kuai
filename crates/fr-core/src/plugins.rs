@@ -43,6 +43,9 @@ pub mod method {
     /// 目录 `cwd` 所在仓库的网页地址（参数 `{ "cwd" }`），回 [`RepoWeb`](super::RepoWeb)：认链接时代进
     /// `{web}`
     pub const LINK_WEB: &str = "plugin.link.web";
+    /// 输入框里打了 `@`，插件有哪些候选（[`MentionAsk`](super::MentionAsk)），回
+    /// [`Mentions`](super::Mentions)。最多等 2 秒；字变了就取消上一次的
+    pub const MENTION: &str = "plugin.mention";
     /// 一个插件现在开着哪些（参数 `{ "plugin" }`），回 [`Using`](super::Using)：更新、停用、改设置、卸载
     /// 前先问，逐个告诉用户
     pub const USING: &str = "plugin.using";
@@ -254,6 +257,43 @@ pub struct LinkAsk {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoWeb {
     pub web: String,
+}
+
+/// `plugin.mention` 的参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MentionAsk {
+    /// `@` 后面的字；空的只把插件起起来，不问
+    #[serde(default)]
+    pub query: String,
+    /// 有会话的不用给
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    /// 一种最多几条；0 是 20
+    #[serde(default)]
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mentions {
+    /// 照插件的先后排
+    pub items: Vec<MentionItem>,
+    /// 没给出来的几种（`插件/编号`）和原因：各端不用提示，写插件的人在命令行里看
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub failed: BTreeMap<String, String>,
+}
+
+/// 一条候选。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MentionItem {
+    /// 选了它，换掉 `@` 和后面的字的；可以有几行
+    pub text: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// 哪一种给的（`插件/编号`）：照它取图标、分段
+    pub mention: String,
 }
 
 /// `plugin.field.options` 的参数。

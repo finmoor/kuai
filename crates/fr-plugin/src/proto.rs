@@ -557,6 +557,43 @@ pub struct LinkOpen {
     pub by: By,
 }
 
+/// `mention.list`：输入框里打了 `@` 和 `query`，有哪些能接上。回 [`MentionsListed`]。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MentionList {
+    /// 清单里的编号
+    pub mention: String,
+    /// `@` 后面的字，不会是空的
+    pub query: String,
+    /// 会话的目录；新建会话时是选的那个目录
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cwd: String,
+    /// 会话的编号；还没开起来的没有
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    /// 最多要几条
+    pub limit: usize,
+    #[serde(default)]
+    pub by: By,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MentionsListed {
+    pub items: Vec<MentionEntry>,
+}
+
+/// 一条候选。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MentionEntry {
+    /// 选了它，换掉 `@` 和后面的字的
+    pub text: String,
+    /// 列表里写的；不写是 `text` 的头一行
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// 右边的小字
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
 /// `export.render`：把一段对话写成这种格式的一个文件。回 [`fr_core::export::Exported`]（`name` 空着
 /// 由 kuaid 起）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

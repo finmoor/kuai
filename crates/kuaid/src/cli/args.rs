@@ -230,6 +230,17 @@ pub enum PluginCmd {
         #[arg(long, value_name = trc("参数名", "名称=值"), requires = "open", help = tr("预先回答插件的提问，可重复使用"))]
         answer: Vec<String>,
     },
+    #[command(about = tr("列出插件为输入框中的 @ 提供的候选"))]
+    Mention {
+        #[arg(value_name = trc("参数名", "文字"), help = tr("@ 之后的内容"))]
+        query: String,
+        #[arg(long, value_name = trc("参数名", "路径"), help = tr("所在的目录；默认为当前目录"))]
+        cwd: Option<String>,
+        #[arg(long, value_name = trc("参数名", "会话"), conflicts_with = "cwd", help = tr("在此会话中：编号"))]
+        session: Option<String>,
+        #[arg(long, value_name = trc("参数名", "条数"), help = tr("每种最多几条"))]
+        limit: Option<usize>,
+    },
     #[command(about = tr("列出字段的可选值，由插件提供"))]
     Options {
         #[arg(value_name = trc("参数名", "名称"), help = tr("插件名称"))]

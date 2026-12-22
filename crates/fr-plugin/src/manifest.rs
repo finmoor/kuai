@@ -162,6 +162,9 @@ pub struct Manifest {
     /// 终端、对话、提交说明里认的链接（`[[link]]`）
     #[serde(default)]
     pub link: Vec<LinkDef>,
+    /// 输入框里打 `@` 时的候选（`[[mention]]`）
+    #[serde(default)]
+    pub mention: Vec<MentionDef>,
     /// 一直跑着：kuaid 起来就起它，没人用也不结束。启用时会告诉用户
     #[serde(default)]
     pub resident: bool,
@@ -171,9 +174,9 @@ pub struct Manifest {
 }
 
 /// 清单最上面认得的 `[[…]]`。
-const KINDS: [&str; 11] = [
+const KINDS: [&str; 12] = [
     "setting", "notify", "notice", "trigger", "export", "command", "preview", "files", "hosts",
-    "reach", "link",
+    "reach", "link", "mention",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -426,6 +429,18 @@ impl LinkDef {
     }
 }
 
+/// 一种 `@` 候选（`mention.list`）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MentionDef {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
+}
+
 /// 每种都有的几样。
 struct Head<'a> {
     id: &'a String,
@@ -458,7 +473,7 @@ macro_rules! headed {
     )*};
 }
 
-headed!(Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef LinkDef);
+headed!(Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef LinkDef MentionDef);
 
 /// 后缀的写法归一：小写、不带点，去掉空的。
 fn suffixes(list: &[String]) -> Vec<String> {
@@ -550,6 +565,7 @@ impl Manifest {
         for link in &manifest.link {
             link.check(&manifest.settings)?;
         }
+        check_heads("mention", manifest.mention.iter().map(MentionDef::head))?;
         let ends = (manifest
             .preview
             .iter()
@@ -706,6 +722,9 @@ impl Manifest {
                 programs: one.programs.clone(),
             };
             add(one.head(), &[], what);
+        }
+        for one in &self.mention {
+            add(one.head(), &[], What::Mention {});
         }
         all
     }
@@ -882,6 +901,7 @@ features = [
             ("preview", "extensions = [\"docx\"]"),
             ("reach", ""),
             ("link", "pattern = 'x'"),
+            ("mention", ""),
         ] {
             let one = |id: &str| format!("[[{kind}]]\nid = \"{id}\"\n{more}\n");
             assert!(with(&one("a")).is_ok(), "{kind}");

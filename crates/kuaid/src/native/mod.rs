@@ -15,6 +15,7 @@ pub mod fake;
 mod host;
 mod images;
 mod installed;
+mod mention;
 pub mod notices;
 pub mod open;
 mod plugins;
@@ -173,6 +174,7 @@ struct Inner {
     notices: notices::Notices,
     triggers: triggers::Triggers,
     archives: archives::Archives,
+    slow: mention::Slow,
     /// 各个终端（[`Native::start`]）：插件往里插字、问有哪些会话
     terms: std::sync::OnceLock<Registry>,
     talks: Mutex<HashMap<String, Entry>>,

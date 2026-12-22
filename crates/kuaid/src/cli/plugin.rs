@@ -154,6 +154,53 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             };
             outcome(ctx, moving(&mut client, m::RUN, json!(ask))?)
         }
+        PluginCmd::Mention {
+            query,
+            cwd,
+            session,
+            limit,
+        } => {
+            let query = query.trim_start_matches('@').to_string();
+            if query.is_empty() {
+                return Err(out::usage(tr("请填写 @ 之后的内容")));
+            }
+            let ask = api::MentionAsk {
+                query: String::new(),
+                cwd: match &session {
+                    Some(_) => String::new(),
+                    None => absolute(&cwd.unwrap_or_else(|| ".".into())),
+                },
+                session: session.unwrap_or_default(),
+                limit: limit.unwrap_or_default(),
+            };
+            // 先起起来，同界面上刚打 `@` 的时候
+            let _: api::Mentions = client.call_as(m::MENTION, json!(ask))?;
+            let ask = api::MentionAsk { query, ..ask };
+            let found: api::Mentions = client.call_as(m::MENTION, json!(ask))?;
+            if ctx.json {
+                return out::json(&found);
+            }
+            for (key, reason) in &found.failed {
+                errln!("{key}{}{reason}", tr("："));
+            }
+            if ctx.quiet {
+                return out::ids(found.items.iter().map(|one| one.text.as_str()));
+            }
+            if found.items.is_empty() {
+                if fr_core::offers::of(&client.hello.machine, "mention").is_empty() {
+                    errln!("{}", tr("没有插件提供 @ 候选"));
+                } else {
+                    errln!("{}", tr("没有匹配的候选"));
+                }
+                return Ok(());
+            }
+            let mut table = Table::new(&[tr("名称"), tr("说明"), tr("插入的内容"), tr("候选")]);
+            for one in found.items {
+                let text = one.text.lines().next().unwrap_or_default().to_string();
+                table.row(vec![one.label, one.detail, text, one.mention]);
+            }
+            table.print()
+        }
         PluginCmd::Links {
             text,
             program,
