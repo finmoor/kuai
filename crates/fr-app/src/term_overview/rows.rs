@@ -680,12 +680,12 @@ impl TermOverview {
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             this.focus.focus(window, cx);
             let clicks = event.click_count();
-            // 双击：第二下把第一下的收起、展开换回去，再打开仓库
+            // 双击：第二下把第一下的收起、展开换回去，再打开仓库、目录
             if foldable && clicks <= 2 {
                 this.toggle_repo(&for_click, cx);
             }
-            if clicks == 2 && this.is_git_repo(&for_go, cx) {
-                cx.emit(Go::Repo(for_go.clone()));
+            if clicks == 2 {
+                cx.emit(this.go_to(for_go.clone(), cx));
             }
         }))
         .context_menu(repo_menu(cx.entity().downgrade(), entry.clone(), pinned))

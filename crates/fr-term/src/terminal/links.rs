@@ -10,8 +10,9 @@
 //!   [`TerminalEvent::OpenFile`]。相对路径按那一段输出当时所在的目录算：往上找最近一行写着目录的
 //!   提示符（见 [`prompt_dir_above`]），`cd` 过也对得上；找不到（提示符里没写目录）时从终端开在的
 //!   目录、仓库根算。
-//! - 仓库外的本机文件、目录：用系统给它设的默认程序打开、在资源管理器里打开。主机上仓库外的文件
-//!   （`/tmp/build.log` 这类日志）：取一份副本用默认程序打开（只读，改了不回写）；目录只能复制路径。
+//! - 仓库外的文件、目录（`/tmp/build.log` 这类日志、别的仓库里的）：也到文件页打开，由主窗口找它所在
+//!   的仓库，不在仓库里的按普通目录打开。菜单里还能用默认程序打开（主机上的取一份副本，改了不回写）、
+//!   在资源管理器里打开（本机的）。
 //! - 主机上的终端打印的本地地址（`http://localhost:3000`）：问过以后经 SSH 转发到本机再打开（见
 //!   `port_forward`）。
 //!
@@ -832,17 +833,7 @@ impl TerminalView {
 
     fn open_target(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
         log::info!("按住 Ctrl 单击了终端里的链接");
-        match open {
-            Open::Url(url) => self.open_url(url, window, cx),
-            Open::Repo { path, at, dir } => cx.emit(TerminalEvent::OpenFile { path, at, dir }),
-            Open::Outside { path, dir } if !self.links_local() => {
-                self.open_remote_outside(path, dir, window, cx)
-            }
-            Open::Outside { path, dir: true } => {
-                fr_ui::shell::report(fr_ui::shell::open_folder(&path), window, cx)
-            }
-            Open::Outside { path, dir: false } => fr_ui::shell::open_file(&path, window, cx),
-        }
+        self.menu_action(MenuAction::Link(open.action()), window, cx);
     }
 
     /// 终端开在这台电脑上（仓库外的路径是本机的）。
@@ -850,7 +841,8 @@ impl TerminalView {
         self.links.base.as_ref().is_none_or(|base| base.local)
     }
 
-    /// 主机上仓库外的路径：文件取一份副本用默认程序打开；目录打不开，复制路径并说一声。
+    /// 主机上仓库外的路径：文件取一份副本用默认程序打开；目录（只有网络路径走到这里）打不开，复制路径
+    /// 并说一声。
     fn open_remote_outside(
         &mut self,
         path: String,
@@ -869,7 +861,7 @@ impl TerminalView {
             }
             _ => {
                 cx.write_to_clipboard(ClipboardItem::new_string(path));
-                let text = tr("主机上仓库外的目录无法在此打开，已复制路径。");
+                let text = tr("无法打开主机上的网络路径，已复制路径。");
                 fr_ui::shell::report(Err(text.into()), window, cx);
             }
         }
@@ -1007,15 +999,16 @@ impl TerminalView {
         let mouse = self.links.mouse_at?;
         let what = match &hover.open {
             Open::Url(_) => tr("Ctrl+单击在浏览器中打开"),
-            Open::Repo { dir: true, .. } => tr("Ctrl+单击在文件页中显示"),
-            Open::Repo { dir: false, .. } => tr("Ctrl+单击在文件页中打开"),
-            Open::Outside { dir: true, .. } if !self.links_local() => tr("Ctrl+单击复制路径"),
-            Open::Outside { dir: false, .. } if !self.links_local() => {
-                tr("Ctrl+单击用默认程序打开副本")
-            }
-            Open::Outside { dir: true, .. } if cfg!(windows) => tr("Ctrl+单击在资源管理器中打开"),
-            Open::Outside { dir: true, .. } => tr("Ctrl+单击在文件管理器中打开"),
-            Open::Outside { dir: false, .. } => tr("Ctrl+单击用默认程序打开"),
+            // 网络路径照系统的打开
+            Open::Outside { path, dir, .. } if network_path(path) => match dir {
+                true if cfg!(windows) => tr("Ctrl+单击在资源管理器中打开"),
+                true => tr("Ctrl+单击在文件管理器中打开"),
+                false => tr("Ctrl+单击用默认程序打开"),
+            },
+            Open::Repo { dir, .. } | Open::Outside { dir, .. } => match dir {
+                true => tr("Ctrl+单击在文件页中显示"),
+                false => tr("Ctrl+单击在文件页中打开"),
+            },
         };
         // 程序要了鼠标（opencode）：右键归程序，按着 Shift 才是 Kuai 的
         let more = match self.mouse_mode(false) {

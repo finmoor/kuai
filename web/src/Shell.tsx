@@ -6,13 +6,14 @@ import { ArchivePage } from "./Archive";
 import { CommandPaletteRoot, usePaletteKey } from "./CommandPalette";
 import { ChatPane } from "./Chat";
 import { FilesPage, FilesSide } from "./FilesPage";
-import { GitPage, GitSide } from "./GitPage";
+import { gitBare, GitPage, GitSide } from "./GitPage";
 import { SessionHead } from "./Head";
 import { Icon, Logo } from "./icons";
 import { t, tf } from "./i18n";
 import { NewPage } from "./New";
 import { announce, badge, type WaitingRow } from "./notify";
 import { RepoTabs } from "./RepoTabs";
+import { dirOf, openDir } from "./openPath";
 import { firstOf, goneTo, openRepo, pickSession, rememberSession, renaming } from "./sessionMenu";
 import { inSplit, SessionSplit, splitKey, syncSplit } from "./sessionSplit";
 import { SessionDetails } from "./SessionDetails";
@@ -34,6 +35,7 @@ import {
   counts,
   failure,
   go,
+  groupOf,
   groups,
   held,
   link,
@@ -142,12 +144,13 @@ export function Shell(props: { me: Me }) {
   const sideMin = ssh ? 150 : 160;
   const sideMax = Math.max(sideMin, Math.min(480, viewW - 560));
   const sideShown = Math.max(sideMin, Math.min(sideMax, ssh ? sshW : sideW));
+  const bare = gitBare(at);
   return (
     <>
       <TitleBar me={props.me} login={login} />
       {(at.page === "git" || at.page === "files") && <RepoTabs at={at} />}
       {/* 窄屏上一次只显示一栏：在首页是列表，别的页是主区 */}
-      <div class={`body ${listing(at) ? "at-list" : "at-main"} ${sideHidden.value ? "noside" : ""}`} style={{ "--side-w": `${sideShown}px` }}>
+      <div class={`body ${listing(at) && !bare ? "at-list" : "at-main"} ${sideHidden.value || bare ? "noside" : ""}`} style={{ "--side-w": `${sideShown}px` }}>
         {at.page === "git" ? (
           <GitSide at={at} />
         ) : at.page === "files" ? (
@@ -163,7 +166,7 @@ export function Shell(props: { me: Me }) {
         )}
         {/* 侧栏和主区之间的分隔条：拖着调宽，双击恢复默认；Git、文件页往左拖到头收起，别的页停在最窄（同电脑版） */}
         {/* SSH 页叠着分组栏时不拖（同电脑版） */}
-        {!narrow.value && !sideHidden.value && at.page !== "settings" && !(at.page === "ssh" && sshLayered(at)) && (
+        {!narrow.value && !sideHidden.value && !bare && at.page !== "settings" && !(at.page === "ssh" && sshLayered(at)) && (
           <Sash
             axis="x"
             value={sideShown}
@@ -210,7 +213,7 @@ function useShellKeys(): void {
   useKey("tab.close", () => (page() === "settings" || page() === "manage" ? closeAdmin() : false));
   useKey("page.hub", () => go("/"));
   useKey("page.ssh", () => go("/ssh"));
-  useKey("page.files", () => go(sideUrl(true, route.value)));
+  useKey("page.files", () => goSide(true, route.value));
   useKey("new.pick", () => go("/new"));
   useKey("new.default", () => {
     const repo = repoHere(route.value);
@@ -221,7 +224,8 @@ function useShellKeys(): void {
   useKey("page.terminal", () => {
     const at = route.value;
     if (at.page === "session" || at.page === "home") {
-      go(termFrom ?? sideUrl(false, at));
+      if (termFrom) go(termFrom);
+      else goSide(false, at);
       termFrom = null;
       return;
     }
@@ -290,6 +294,15 @@ function sideUrl(files: boolean, at: Route): string {
   }
   if (!repo) return files ? "/files" : "/git";
   return files ? filesUrl(repo, activeOf(repo)) : gitUrl(repo);
+}
+
+/** 标题栏的「Git」「文件」。看着的会话没开在登记过的仓库里：打开它的目录；临时会话的目录只有文件可看，「Git」照旧到
+ *  上次看的仓库。 */
+function goSide(files: boolean, at: Route): void {
+  const dir = at.page === "session" ? dirOf(at.id) : null;
+  const scratch = at.page === "session" && groupOf(at.id)?.kind === "scratch";
+  if (dir && (files || !scratch)) void openDir(dir, files);
+  else go(sideUrl(files, at));
 }
 
 /** 在浏览器的新窗口里打开一台主机（同电脑版「在新窗口打开」）。 */
@@ -407,11 +420,11 @@ function TitleBar(props: { me: Me; login: string }) {
           <Icon name="term" />
           <span class="pl">{t("会话")}</span>
         </button>
-        <button class={`ptab ${at.page === "git" ? "on" : ""}`} title="Git" onClick={() => go(sideUrl(false, at))}>
+        <button class={`ptab ${at.page === "git" ? "on" : ""}`} title="Git" onClick={() => goSide(false, at)}>
           <Icon name="branch" />
           <span class="pl">Git</span>
         </button>
-        <button class={`ptab ${at.page === "files" ? "on" : ""}`} title={t("文件")} onClick={() => go(sideUrl(true, at))}>
+        <button class={`ptab ${at.page === "files" ? "on" : ""}`} title={t("文件")} onClick={() => goSide(true, at)}>
           <Icon name="files" />
           <span class="pl">{t("文件")}</span>
         </button>

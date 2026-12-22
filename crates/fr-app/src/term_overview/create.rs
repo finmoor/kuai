@@ -380,6 +380,9 @@ impl TermOverview {
                 NewSessionEvent::Begin(begin) => {
                     this.close_composer(cx);
                     let begin = crate::session_new::Begin::clone(begin);
+                    if let Some(entry) = &begin.repo {
+                        this.recognize_dir(entry, cx);
+                    }
                     if let Some(chat) = begin.chat {
                         let (repo, drafts, place) = (begin.repo, begin.drafts, begin.place);
                         return this.new_agent(repo, chat, drafts, place, window, cx);
@@ -412,6 +415,34 @@ impl TermOverview {
         composer.focus_handle(cx).focus(window, cx);
         self.composer = Some(composer);
         cx.notify();
+    }
+
+    /// 会话开在「其他目录…」里、按普通目录打开的成了仓库：那个目录自己就是仓库的话登记进列表（没加入
+    /// 工作区的那一组），它的分支、改动、Git 页才看得到。别的仓库的工作树、列表里的仓库里面的不登记。
+    pub(crate) fn recognize_dir(&self, entry: &RepoEntry, cx: &mut Context<Self>) {
+        let known = crate::workspace::scope::candidates(self.app.read(cx), &self.host);
+        if (known.iter()).any(|repo| repo.same_repo(entry) || repo.contains(entry)) {
+            return;
+        }
+        let channel = match &entry.server {
+            None => Some(Channel::Local),
+            Some(_) => (self.board.read(cx).conn(machine_of(entry))).map(Channel::Remote),
+        };
+        let Some(asked) = channel.map(|channel| channel.repo_locate(&entry.path)) else {
+            return;
+        };
+        let (app, host, entry) = (self.app.clone(), self.host.clone(), entry.clone());
+        cx.spawn(async move |_, cx| {
+            let Ok(found) = asked.await else {
+                return;
+            };
+            let here = (found.root.as_deref())
+                .is_some_and(|root| fr_core::repo_tabs::same_path(root, &entry.path));
+            if here && !found.worktree {
+                app.update(cx, |app, cx| app.adopt_repo(&host, &entry, cx));
+            }
+        })
+        .detach();
     }
 
     pub(super) fn close_composer(&mut self, cx: &mut Context<Self>) {

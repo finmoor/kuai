@@ -2357,33 +2357,39 @@ impl ManagerView {
             .into_any_element()
     }
 
-    /// 「仓库」那一行：个数、一句说明，右边克隆、打开（本机是添加本机仓库）。
+    /// 「仓库」那一行：个数、一句说明，右边克隆、打开（本机是添加本机仓库）。`into`：下面筛着的工作区，
+    /// 这几个按钮加的仓库也放进去。
     fn render_repos_bar(
         &self,
         key: &str,
         count: usize,
         live: bool,
         buttons: bool,
+        into: Option<WorkspaceKey>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let local = key == LOCAL;
         let (clone_id, open_id, new_id) = (key.to_string(), key.to_string(), key.to_string());
-        let add = match local {
-            true => Button::new("server-add-local")
-                .small()
-                .icon(ui::icon(IconName::FolderPlus))
-                .label(tr("添加本机仓库…"))
-                .on_click(cx.listener(|this, _, window, cx| this.add_local(None, window, cx))),
-            false => Button::new("server-open-repo")
-                .small()
-                .primary()
-                .disabled(!live)
-                .icon(ui::icon(IconName::FolderSearch))
-                .label(tr("打开仓库…"))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_remote_dialog(open_id.clone(), None, window, cx)
-                })),
-        };
+        let (clone_into, new_into) = (into.clone(), into.clone());
+        let add =
+            match local {
+                true => Button::new("server-add-local")
+                    .small()
+                    .icon(ui::icon(IconName::FolderPlus))
+                    .label(tr("添加本机仓库…"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.add_local(into.clone(), window, cx)
+                    })),
+                false => Button::new("server-open-repo")
+                    .small()
+                    .primary()
+                    .disabled(!live)
+                    .icon(ui::icon(IconName::FolderSearch))
+                    .label(tr("打开仓库…"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_remote_dialog(open_id.clone(), into.clone(), window, cx)
+                    })),
+            };
         h_flex()
             .gap(px(8.))
             .child(
@@ -2406,7 +2412,7 @@ impl ManagerView {
                         .tooltip(tr("新建文件夹并初始化为 Git 仓库"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let server = (new_id != LOCAL).then(|| new_id.clone());
-                            this.new_project_dialog(server, None, window, cx)
+                            this.new_project_dialog(server, new_into.clone(), window, cx)
                         })),
                 )
                 .child(
@@ -2417,7 +2423,7 @@ impl ManagerView {
                         .label(tr("克隆…"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let server = (clone_id != LOCAL).then(|| clone_id.clone());
-                            this.clone_dialog(server, None, window, cx)
+                            this.clone_dialog(server, clone_into.clone(), window, cx)
                         })),
                 )
                 .child(add)
@@ -2620,7 +2626,15 @@ impl ManagerView {
         let count = repos.as_ref().map_or(0, Vec::len);
         // 一个仓库都没有时下面是「下一步」三张卡片，同样的三个按钮不再放在这一排
         let buttons = !(repos.is_some() && count == 0 && !jump_only);
-        let bar = self.render_repos_bar(key, count, live, buttons, cx);
+        // 按工作区筛：全部、某个工作区里的、哪个工作区都不在的
+        let filter = match filtered {
+            true => self.filter_now(key, cx),
+            false => String::new(),
+        };
+        // 看着某个工作区时，新加的仓库也放进去
+        let into = (!matches!(filter.as_str(), "" | UNBOUND))
+            .then(|| fr_ui::machines::WorkspaceKey::new(key, &filter));
+        let bar = self.render_repos_bar(key, count, live, buttons, into, cx);
         let card = v_flex()
             .p(px(4.))
             .border_1()
@@ -2634,11 +2648,6 @@ impl ManagerView {
                 .child(bar)
                 .child(card.child(blank))
                 .into_any_element();
-        };
-        // 按工作区筛：全部、某个工作区里的、哪个工作区都不在的
-        let filter = match filtered {
-            true => self.filter_now(key, cx),
-            false => String::new(),
         };
         let (repos, filters, total) = {
             let app = self.app.read(cx);

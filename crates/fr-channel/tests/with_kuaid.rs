@@ -932,7 +932,9 @@ fn 仓库的读_历史分页_比较_找提交_详情_改动_追溯_文件内容_
     // 认仓库根、文件清单、影响预览、作者、找回：类型对得上
     let sub = dir.join("deeper");
     std::fs::create_dir_all(&sub).unwrap();
-    let root = done(channel.repo_locate(&sub.to_string_lossy())).unwrap();
+    let root = done(channel.repo_locate(&sub.to_string_lossy()))
+        .root
+        .unwrap();
     assert_eq!(
         std::fs::canonicalize(root).unwrap(),
         std::fs::canonicalize(&dir).unwrap()

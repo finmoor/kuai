@@ -109,8 +109,8 @@ const UNPIN_AFTER: Duration = Duration::from_secs(3);
 pub enum Go {
     /// 打开这个仓库的标签页，显示 Git 页
     Repo(RepoEntry),
-    /// 打开这个仓库的标签页，在文件页打开里面的文件、目录（终端里按住 Ctrl 单击的，见
-    /// [`TerminalEvent::OpenFile`]）
+    /// 在文件页打开文件、目录（终端里按住 Ctrl 单击的、对话里点的，见 [`TerminalEvent::OpenFile`]）：
+    /// `entry` 是会话所在的仓库、目录，`path` 相对它；在它外面的是绝对路径
     File {
         entry: RepoEntry,
         path: String,
@@ -580,14 +580,17 @@ impl TermOverview {
         cx.notify();
     }
 
-    /// 右边显示着的会话所在的仓库（没有显示着的就是选中的仓库）：标题栏的「Git」「文件」打开它。
-    pub fn current_repo(&self, cx: &App) -> Option<RepoEntry> {
+    /// 右边显示着的会话所在的仓库、目录（没有显示着的就是选中的那个）。
+    pub fn current_entry(&self) -> Option<RepoEntry> {
         let shown = self.focused_slot().map(|slot| slot.entry.clone());
-        shown
-            .or_else(|| self.repo.clone())
-            // 不绑仓库的会话、开在不是仓库的目录里的会话没有仓库
-            .filter(|entry| !fr_core::protocol::is_session_dir(&entry.path))
-            .filter(|entry| !self.plain_dir(entry, cx))
+        shown.or_else(|| self.repo.clone())
+    }
+
+    /// 同 [`Self::current_entry`]，不绑仓库的会话、开在不是仓库的目录里的会话没有仓库：标题栏的「Git」
+    /// 「文件」打开它。
+    pub fn current_repo(&self, cx: &App) -> Option<RepoEntry> {
+        self.current_entry()
+            .filter(|entry| self.is_git_repo(entry, cx))
     }
 
     /// 正在看的会话：并排时是焦点那一格（换格只改格子，不改 `shown`），否则是 `shown`。
@@ -603,7 +606,7 @@ impl TermOverview {
         !fr_core::protocol::is_session_dir(&entry.path) && !self.plain_dir(entry, cx)
     }
 
-    /// 这是新建会话页的「其他目录…」选的目录（不是仓库）：Git、文件不看它，列表里画文件夹。
+    /// 这是新建会话页的「其他目录…」选的目录（不是仓库）：Git、文件按普通目录打开它。
     fn plain_dir(&self, entry: &RepoEntry, cx: &App) -> bool {
         self.app
             .read(cx)
@@ -1249,10 +1252,20 @@ impl TermOverview {
             (None, Some(entry)) => entry.clone(),
             (None, None) => return,
         };
-        if !self.is_git_repo(&entry, cx) {
-            return;
+        cx.emit(self.go_to(entry, cx));
+    }
+
+    /// 打开会话所在的仓库、目录：不是仓库的没有 Git 可看，到文件页。
+    fn go_to(&self, entry: RepoEntry, cx: &App) -> Go {
+        match self.is_git_repo(&entry, cx) {
+            true => Go::Repo(entry),
+            false => Go::File {
+                entry,
+                path: String::new(),
+                at: None,
+                dir: true,
+            },
         }
-        cx.emit(Go::Repo(entry));
     }
 
     /// 会话所在的那一层收着的话展开（仓库，或者「临时会话」）。

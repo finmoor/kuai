@@ -1,4 +1,4 @@
-// 会话页右边的详情面板（同电脑版 term_overview/details.rs）：主机和目录（仓库的有「在文件页中打开」）；分支、
+// 会话页右边的详情面板（同电脑版 term_overview/details.rs）：主机和目录、「在文件页中打开」；分支、
 // 提交、改动（没有改动时是未推送的提交）；此仓库的会话。主区宽时排在会话右边，开、关记下来；窄时默认收起，
 // 点按钮浮在会话上（不记）。网页没有「在 VS Code 中打开」那一行。
 import { signal } from "@preact/signals";
@@ -8,6 +8,7 @@ import { filesUrl } from "./filesState";
 import { gitUrl } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { openDir } from "./openPath";
 import { AgentIcon, RowBadge } from "./SideList";
 import { sidePrefs } from "./sessionMenu";
 import { connection, go, groupOf, groups, hostName, see, sessionInfo, tick, type SessionRow } from "./state";
@@ -163,8 +164,8 @@ function Card(props: { row: SessionRow; floating: boolean }) {
           <span class="path" title={dir}>
             {path}
           </span>
-          {git && (
-            <button class="cp" title={t("在文件页中打开")} onClick={() => go(filesUrl(dir))}>
+          {dir && (
+            <button class="cp" title={t("在文件页中打开")} onClick={() => (git ? go(filesUrl(dir)) : void openDir(dir, true))}>
               <Icon name="folder" />
             </button>
           )}

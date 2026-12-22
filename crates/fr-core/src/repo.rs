@@ -668,7 +668,8 @@ pub enum FilesKind {
     Ignored,
 }
 
-/// `repo.files` 的参数。结果 `{items}`：相对仓库根、用 `/` 分隔的路径，按字节排，目录末尾带 `/`。
+/// `repo.files` 的参数。结果 `{items}`：相对仓库根、用 `/` 分隔的路径，按字节排，目录末尾带 `/`。不是
+/// 仓库的目录也列得出 [`FilesKind::All`]（见 `files::walk_files`），别的报错。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilesAsk {
     pub repo: String,
@@ -700,6 +701,9 @@ pub struct LocateAsk {
 pub struct Located {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
+    /// 是别的仓库的工作树（`git worktree add` 建的）：点到它里面的文件时不登记进仓库列表
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worktree: bool,
 }
 
 /// 提交时用的作者。

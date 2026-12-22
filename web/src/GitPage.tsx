@@ -16,6 +16,7 @@ import { compareItems, ComparePane } from "./GitCompare";
 import { RecoverPane } from "./RecoverPane";
 import { CuratePane } from "./CuratePane";
 import { NewTreeDialog, SubreposPane, WorktreesPane } from "./TreesPane";
+import { isHome } from "./DirBrowser";
 import { lastRepo, NoRepo, rememberRepo, renameRepo } from "./RepoTabs";
 import { customItems } from "./gitCustom";
 import { entered, findSubrepos, hasTreesItem, leaveChild, newTreeAsk, openSubmodule, subrepos, treeHolding, updateSubmodules, worktrees } from "./gitTrees";
@@ -34,6 +35,9 @@ import {
   cancelBusy,
   gitUrl,
   head,
+  initHere,
+  initing,
+  isPlain,
   nameOf,
   openRepo,
   pathOf,
@@ -108,6 +112,12 @@ type GitRoute = Extract<Route, { page: "git" }>;
 /** 这一页看的是哪个仓库（路径）。 */
 function repoOf(at: GitRoute): string | null {
   return at.repo ? pathOf(at.repo) : lastRepo();
+}
+
+/** 看的是不是仓库的目录：没有分支、提交可列，不画左栏（同电脑版）。 */
+export function gitBare(at: Route): boolean {
+  const path = at.page === "git" ? repoOf(at) : null;
+  return !!path && isPlain(path);
 }
 
 const copy = (text: string) => void navigator.clipboard?.writeText(text);
@@ -1240,6 +1250,8 @@ function BranchPicker(props: { onAll: () => void; onNew: () => void }) {
 
 function GitHead(props: { path: string; back: string; changes: boolean }) {
   const now = head.value;
+  // 不是仓库的目录没有分支
+  const plain = isPlain(props.path);
   const doing = busy.value;
   const stashes = refs.value?.stashes ?? [];
   const off = !now?.ready || !!doing;
@@ -1289,7 +1301,7 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
       >
         <Icon name="left" />
       </button>
-      <BranchPicker onAll={revealBranches} onNew={newBranchHere} />
+      {!plain && <BranchPicker onAll={revealBranches} onNew={newBranchHere} />}
       {/* 不归四个按钮的写操作（提交、切换、合并……）：转圈加「正在…」的胶囊，点了看输出，联网的那一步能取消 */}
       {doing && !ownOp && (
         <span
@@ -1493,6 +1505,24 @@ function Holder(props: { text: string; error: boolean }) {
   );
 }
 
+/** 不是仓库的目录（同电脑版 render_not_repo）：说一声，带「初始化仓库」。主目录不给初始化（多半是点错了，整个
+ *  主目录变成仓库很难收拾）。 */
+function NotRepo(props: { path: string }) {
+  return (
+    <div class="gwait notrepo">
+      <Icon name="folder" />
+      <b>{t("此目录不是 Git 仓库")}</b>
+      <div class="gw-t">{props.path}</div>
+      {!isHome(props.path) && (
+        <button class="btn pri" title={t("初始化不影响现有文件")} disabled={initing.value} onClick={() => void initHere()}>
+          {initing.value && <i class="spin sm" />}
+          {t("初始化仓库")}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** 各仓库正在看 Git 页的哪一页（网址里仓库后面那段）：回到这个仓库接着看（同电脑版） */
 const lastView = new Map<string, string>();
 
@@ -1549,7 +1579,9 @@ export function GitPage(props: { at: GitRoute }) {
       {newTreeAsk.value && <NewTreeDialog repo={path} branch={newTreeAsk.value.branch} onClose={() => (newTreeAsk.value = null)} />}
       {/* 内容区：详情面板浮在它的右上角，在操作横幅下面（同电脑版） */}
       <div class="gbody">
-      {error || wait ? (
+      {live && isPlain(path) ? (
+        <NotRepo path={path} />
+      ) : error || wait ? (
         <Holder text={error ?? wait ?? ""} error={!!error} />
       ) : at.bare ? (
         <div class="empty" />

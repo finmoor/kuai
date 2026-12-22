@@ -212,6 +212,8 @@ pub(super) fn tree_menu(
             return menu;
         };
         let remote = this.read(cx).entry.server.is_some();
+        // 不是仓库的目录没有历史
+        let plain = this.read(cx).is_plain();
         // 新建、上传的目标：目录就是它自己，文件是它所在的目录，空白处是仓库根
         let dir = match &row {
             Some(row) if row.dir => row.path.clone(),
@@ -242,36 +244,40 @@ pub(super) fn tree_menu(
                     }),
                 ));
             }
-            menu = menu
-                .item(item(
-                    tr("文件历史"),
-                    Box::new(move |this, window, cx| {
-                        this.show_page(Page::Git, window, cx);
-                        this.show_file_history(history.clone(), window, cx);
-                    }),
-                ))
-                .item(item(
-                    tr("逐行追溯"),
-                    Box::new(move |this, window, cx| {
-                        this.show_page(Page::Git, window, cx);
-                        this.show_blame(blame.clone(), cx);
-                    }),
-                ))
-                .separator();
+            if !plain {
+                menu = menu
+                    .item(item(
+                        tr("文件历史"),
+                        Box::new(move |this, window, cx| {
+                            this.show_page(Page::Git, window, cx);
+                            this.show_file_history(history.clone(), window, cx);
+                        }),
+                    ))
+                    .item(item(
+                        tr("逐行追溯"),
+                        Box::new(move |this, window, cx| {
+                            this.show_page(Page::Git, window, cx);
+                            this.show_blame(blame.clone(), cx);
+                        }),
+                    ))
+                    .separator();
+            }
         }
         // 目录：看改过它里面文件的提交；固定到左栏
         if let Some(row) = row.as_ref().filter(|row| row.dir && !row.path.is_empty()) {
             let history = format!("{}/", row.path.trim_end_matches('/'));
             let pin = row.path.clone();
             let pinned = this.read(cx).pinned_dirs(cx).contains(&row.path);
-            menu = menu
-                .item(item(
+            if !plain {
+                menu = menu.item(item(
                     tr("目录历史"),
                     Box::new(move |this, window, cx| {
                         this.show_page(Page::Git, window, cx);
                         this.show_file_history(history.clone(), window, cx);
                     }),
-                ))
+                ));
+            }
+            menu = menu
                 .item(item(
                     match pinned {
                         true => tr("取消固定"),

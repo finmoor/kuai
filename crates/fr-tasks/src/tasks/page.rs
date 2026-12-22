@@ -67,7 +67,7 @@ pub enum TaskPageEvent {
     SwapProvider { program: String },
     /// 在标签页中打开（工作树里有改动的那一次）
     OpenRepo(RepoEntry),
-    /// 运行的终端里按住 Ctrl 单击了仓库里的文件、目录：到那个仓库的文件页打开。`path` 相对仓库根，
+    /// 运行的终端里按住 Ctrl 单击了文件、目录：到文件页打开。`path` 相对仓库根，仓库外的是绝对路径；
     /// `at` 是行号、列号（从 1 起）
     OpenFile {
         entry: RepoEntry,

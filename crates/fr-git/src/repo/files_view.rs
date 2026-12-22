@@ -471,6 +471,7 @@ impl RepoView {
                     }));
                 h_flex()
                     .id(("open-file", ix))
+                    .test_support()
                     .group("open-file")
                     .flex_none()
                     .h(px(ROW_HEIGHT))
@@ -1022,6 +1023,8 @@ impl RepoView {
                 d.child(pill(text, mark_of(kind, cx).1))
             });
         let on_file = path.is_some();
+        // 不是仓库的目录没有历史
+        let has_history = on_file && !self.is_plain();
         let changed = mark.is_some();
         let (changes_path, history_path) = (path.clone(), path.clone());
         // Markdown：「源文件｜预览」（原型 `.segs`）
@@ -1143,9 +1146,9 @@ impl RepoView {
                     }
                 }))
             });
-        let history = icon_button("file-history", IconName::FileClock, on_file, cx)
+        let history = icon_button("file-history", IconName::FileClock, has_history, cx)
             .tooltip(|window, cx| ui::tip(tr("查看改过此文件的提交"), window, cx))
-            .when(on_file, |button| {
+            .when(has_history, |button| {
                 button.on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(path) = history_path.clone() {
                         this.show_page(Page::Git, window, cx);
@@ -1240,6 +1243,8 @@ impl RepoView {
     + 'static {
         let view = cx.entity().downgrade();
         let remote = self.entry.server.is_some();
+        // 不是仓库的目录没有历史
+        let plain = self.is_plain();
         let server = self
             .entry
             .server
@@ -1265,15 +1270,19 @@ impl RepoView {
                 path.clone(),
             );
             let server = server.clone();
+            let menu = match plain {
+                true => menu,
+                false => menu
+                    .item(item(
+                        tr("逐行追溯"),
+                        Box::new(move |this, window, cx| {
+                            this.show_page(Page::Git, window, cx);
+                            this.show_blame(blame.clone(), cx);
+                        }),
+                    ))
+                    .separator(),
+            };
             let mut menu = menu
-                .item(item(
-                    tr("逐行追溯"),
-                    Box::new(move |this, window, cx| {
-                        this.show_page(Page::Git, window, cx);
-                        this.show_blame(blame.clone(), cx);
-                    }),
-                ))
-                .separator()
                 .item(item(
                     tr("复制路径"),
                     Box::new(move |this, _, cx| this.copy_path(&full, false, cx)),

@@ -21,6 +21,7 @@
 //! 一下还有几个本机终端在运行，有就问一下。还有别的窗口开着时，关主窗口只是把它藏起来（`park`）。
 
 mod bar;
+mod open_path;
 mod repo_tabs;
 pub(crate) mod scope;
 
@@ -459,7 +460,7 @@ impl Workspace {
                         path,
                         at,
                         dir,
-                    } => this.open_repo_path(entry, path.clone(), *at, *dir, window, cx),
+                    } => this.open_session_path(entry, path.clone(), *at, *dir, window, cx),
                 },
             ),
             // 设置变了：服务器改名要刷新标签上的名字；服务器被移除了，它上面的仓库的标签页跟着关掉；
@@ -525,7 +526,7 @@ impl Workspace {
                         path,
                         at,
                         dir,
-                    } => this.open_repo_path(entry, path.clone(), *at, *dir, window, cx),
+                    } => this.open_session_path(entry, path.clone(), *at, *dir, window, cx),
                     Go::Task { machine, id } => {
                         let (machine, id) = (machine.clone(), id.clone());
                         this.show_page(Page::Tasks, window, cx);
@@ -1014,16 +1015,23 @@ impl Workspace {
             return;
         }
         let this = cx.entity().downgrade();
-        self.confirm_discard(unsaved, busy, window, cx, move |window, cx| {
-            this.update(cx, |this, cx| {
-                // 问的时候别的窗口可能已经关了：这个成了看得见的最后一个，就是退出
-                match crate::windows::others_shown(this.handle, cx) > 0 {
-                    true => this.park_now(window, cx),
-                    false => this.quit_or_ask(window, cx),
-                }
-            })
-            .ok();
-        });
+        self.confirm_discard(
+            tr("关闭此窗口？"),
+            unsaved,
+            busy,
+            window,
+            cx,
+            move |window, cx| {
+                this.update(cx, |this, cx| {
+                    // 问的时候别的窗口可能已经关了：这个成了看得见的最后一个，就是退出
+                    match crate::windows::others_shown(this.handle, cx) > 0 {
+                        true => this.park_now(window, cx),
+                        false => this.quit_or_ask(window, cx),
+                    }
+                })
+                .ok();
+            },
+        );
     }
 
     /// 要退出了：会丢东西或者设置里要确认的先问，不用问的当场退出。
@@ -1098,19 +1106,26 @@ impl Workspace {
         let (unsaved, busy) = (self.unsaved_files(cx), self.busy_repos(cx));
         if unsaved + busy > 0 {
             let this = cx.entity().downgrade();
-            self.confirm_discard(unsaved, busy, window, cx, move |window, cx| {
-                this.update(cx, |this, cx| {
-                    // 问的时候别的窗口可能已经关了：这个成了看得见的最后一个，就是退出
-                    match crate::windows::others_shown(this.handle, cx) > 0 {
-                        true => {
-                            this.release_window(cx);
-                            window.remove_window();
+            self.confirm_discard(
+                tr("关闭此窗口？"),
+                unsaved,
+                busy,
+                window,
+                cx,
+                move |window, cx| {
+                    this.update(cx, |this, cx| {
+                        // 问的时候别的窗口可能已经关了：这个成了看得见的最后一个，就是退出
+                        match crate::windows::others_shown(this.handle, cx) > 0 {
+                            true => {
+                                this.release_window(cx);
+                                window.remove_window();
+                            }
+                            false => this.quit_or_ask(window, cx),
                         }
-                        false => this.quit_or_ask(window, cx),
-                    }
-                })
-                .ok();
-            });
+                    })
+                    .ok();
+                },
+            );
             return false;
         }
         // 拿着实体等到这一轮之后：Linux 上自己画的关闭按钮当场就把窗口去掉了，只留弱引用的话
@@ -1131,10 +1146,11 @@ impl Workspace {
         crate::windows::forget(handle, cx);
     }
 
-    /// 关窗口前问一下：`unsaved` 个文件没保存，关掉修改就丢了；`busy` 个仓库正在做 Git 操作，关掉
+    /// 关窗口、关标签前问一下：`unsaved` 个文件没保存，关掉修改就丢了；`busy` 个仓库正在做 Git 操作，关掉
     /// 会中断。点了确认做 `then`。
     fn confirm_discard(
         &mut self,
+        title: impl Into<SharedString>,
         unsaved: usize,
         busy: usize,
         window: &mut Window,
@@ -1154,10 +1170,11 @@ impl Workspace {
             _ => tr("放弃修改并关闭"),
         };
         let then = Rc::new(then);
+        let title = title.into();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let then = then.clone();
             alert
-                .title(tr("关闭此窗口？"))
+                .title(title.clone())
                 .description(description.clone())
                 // 回车不执行，要明确点按钮
                 .on_ok(|_, _, _| false)
@@ -2086,6 +2103,10 @@ impl Workspace {
                     overview.new_terminal_in(entry, dir, start, window, cx)
                 });
             }
+            // 按普通目录打开的成了仓库：登记进列表
+            RepoEvent::Inited(entry) => {
+                (this.overview).update(cx, |overview, cx| overview.recognize_dir(entry, cx))
+            }
             RepoEvent::Page => {
                 // 仓库自己换了页（工作树菜单「在文件页中打开」、子仓库里）：标题栏选的跟着实际的
                 // 走，切仓库标签、Ctrl+Tab 照它选页。原来只记下，切到别的仓库跳回原来选的那页
@@ -2413,7 +2434,7 @@ impl Workspace {
         self.open(entry.clone(), window, cx);
         self.hint_home(home, cx);
         // 这个标签页里之前进了子仓库、别的工作树：先退回这个仓库本身，不然显示的是里面那一层的
-        // Git 页，和会话页里那个终端所在的仓库对不上（同 `open_repo_path`）
+        // Git 页，和会话页里那个终端所在的仓库对不上（同 `open_at`）
         if let Some(view) = self.active_repo().map(|tab| tab.view.clone()) {
             view.update(cx, |view, cx| {
                 for _ in 0..4 {
@@ -2424,36 +2445,6 @@ impl Workspace {
                 view.show_git_page(window, cx);
             });
         }
-    }
-
-    /// 会话页里按住 Ctrl 单击了仓库里的文件、目录：打开这个仓库的标签页（进了子仓库的退回这个仓库），
-    /// 在文件页打开它（见 [`RepoView::show_path`]）。
-    fn open_repo_path(
-        &mut self,
-        entry: &RepoEntry,
-        path: String,
-        at: Option<(u32, u32)>,
-        dir: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.overview.read(cx).is_git_repo(entry, cx) {
-            return;
-        }
-        self.want_files = true;
-        self.open(entry.clone(), window, cx);
-        let Some(view) = self.active_repo().map(|tab| tab.view.clone()) else {
-            return;
-        };
-        view.update(cx, |view, cx| {
-            // 一次退一层（子仓库的工作树里又进了一层的也退得回来）
-            for _ in 0..4 {
-                if !view.back_to_root(window, cx) {
-                    break;
-                }
-            }
-            view.show_path(path, at, dir, window, cx);
-        });
     }
 
     /// 点了系统通知：把窗口叫到前面，前往那个终端（它已经不在了就只叫窗口）。

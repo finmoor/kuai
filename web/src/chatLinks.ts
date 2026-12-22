@@ -1,11 +1,11 @@
 // 对话回复里的链接：核心把问过确实在的路径改写成 `kuai:` 地址（`fr-web/src/links.rs`），这里去问主机、
 // 点了打开。单击：仓库里的文件到文件页打开（带行号的跳到那一行），目录在文件页里展开，网址在新标签页
-// 打开；右键出菜单。仓库外的按所在仓库（不在仓库里用所在目录）在文件页里打开。终端里 Ctrl+单击的
-// 网址、路径（`termLink`）同样打开。
+// 打开；右键出菜单。在哪个仓库里、不在仓库里怎么打开见 openPath.ts。终端里 Ctrl+单击的网址、路径
+// （`termLink`）同样打开。
 import type { Chat } from "./core/fr_web";
-import { download, type FsStat, openInFiles } from "./filesState";
+import { download, type FsStat } from "./filesState";
 import { t, tf } from "./i18n";
-import { repos } from "./gitState";
+import { locate, openPath } from "./openPath";
 import { call } from "./state";
 import { fail, menuAt, type MenuEntry } from "./ui";
 
@@ -57,45 +57,18 @@ export function askLinks(chat: Chat, alive: () => boolean, done: () => void): vo
   void run(chat, asks, alive).then(() => alive() && done());
 }
 
-const norm = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-
-/** 登记过的仓库照登记的写法（文件页里认得是哪个仓库）。 */
-function known(root: string): string {
-  return repos.value.find((repo) => norm(repo.path) === norm(root))?.path ?? root;
-}
-
 type Place = Extract<LinkOpen, { kind: "repo" | "outside" }>;
 
-/** 在文件页里怎么开：所在 Git 仓库的根和相对它的路径（登记过的照登记的写法）；不在仓库里的，仓库外的
- *  文件用所在目录、目录用它自己，会话目录里的照核心给的。 */
-async function scope(open: Place): Promise<{ root: string; path: string }> {
-  const whole = full(open);
-  const normal = whole.length > 1 ? whole.replace(/[\\/]+$/, "") : whole;
-  const cut = Math.max(normal.lastIndexOf("/"), normal.lastIndexOf("\\"));
-  // `/a.log`、`C:\a.log` 的上一级是根（`/`、`C:\`）
-  const parent = cut < 0 ? normal : normal.slice(0, cut === 0 || normal[cut - 1] === ":" ? cut + 1 : cut);
-  try {
-    const found = await call<{ root?: string | null }>("repo.locate", { path: open.dir ? normal : parent });
-    const root = found.root ? found.root.replace(/[\\/]+$/, "") : "";
-    if (root && (norm(normal) === norm(root) || norm(normal).startsWith(`${norm(root)}/`))) {
-      const rest = normal.slice(root.length).replace(/^[\\/]+/, "").replace(/\\/g, "/");
-      return { root: known(found.root!), path: rest };
-    }
-  } catch {
-    // 照不在仓库里算
-  }
-  if (open.kind === "repo") return { root: known(open.root), path: open.path };
-  return open.dir ? { root: normal, path: "" } : { root: parent, path: normal.slice(cut + 1) };
-}
+/** 会话开在的目录：里面的不在仓库里时按它打开。 */
+const homeOf = (open: Place) => (open.kind === "repo" ? open.root : undefined);
 
 /** 在文件页打开（文件，带行号的跳到那一行）、显示（目录）。 */
-async function reveal(open: Place): Promise<void> {
-  const { root, path } = await scope(open);
-  openInFiles(root, path, { line: open.line ?? undefined, col: open.col ?? undefined, dir: open.dir || !path });
+function reveal(open: Place): Promise<void> {
+  return openPath(full(open), { line: open.line ?? undefined, col: open.col ?? undefined, dir: open.dir }, homeOf(open));
 }
 
 async function save(open: Place): Promise<void> {
-  const { root, path } = await scope(open);
+  const { root, path } = await locate(full(open), false, homeOf(open));
   await download(path, root);
 }
 

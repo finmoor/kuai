@@ -61,7 +61,7 @@ const PENDING_MAX: Duration = Duration::from_secs(5);
 
 /// 对话页要外面（会话页）做的事。
 pub enum ChatEvent {
-    /// 点了回复里仓库中的文件（相对仓库根）：到文件页打开
+    /// 点了回复里的文件、目录：到文件页打开。`path` 相对仓库根；仓库外的是绝对路径
     OpenFile {
         path: String,
         at: Option<(u32, u32)>,

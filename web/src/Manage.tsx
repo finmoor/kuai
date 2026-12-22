@@ -42,7 +42,7 @@ import {
 } from "./state";
 import { busy as gitBusy, pathOf, repoPath, slugOf } from "./gitState";
 import { unsavedIn } from "./filesState";
-import { markOpened, openedRepos } from "./RepoTabs";
+import { forgetOpened, markOpened, openedRepos } from "./RepoTabs";
 import { attempt, confirm, input, menu, say, type MenuEntry } from "./ui";
 import "./manage.css";
 
@@ -461,14 +461,15 @@ function ReposSection() {
       body: `${tf("{path}\n仓库不受影响。", { path: row.path })}\n${tf("列表保存在 {machine}，所有电脑将同步移除。", { machine: hostName() })}`,
       action: t("移除"),
     });
-    if (ok) await apply(JSON.parse(host.repo_remove(row.path)));
+    if (ok && (await apply(JSON.parse(host.repo_remove(row.path))))) forgetOpened(row.path);
   };
   const workspaces = page.filters.filter((one) => one.key !== "" && one.key !== UNBOUND);
-  /** 新加的仓库：只登记进主机的列表（同电脑版：筛选只筛列表，加进哪个工作区从仓库标签行的「+」选）；
-   *  几个一起的都记成打开了，看最后一个。 */
+  /** 新加的仓库：登记进主机的列表，筛着某个工作区时也放进去（同电脑版）；几个一起的都记成打开了，
+   *  看最后一个。 */
   const addRepos = async (roots: string[]) => {
     setAdding(null);
     const ops: unknown[] = roots.map((path) => ({ op: "add_repo", path }));
+    if (workspace) for (const path of roots) ops.push(...(JSON.parse(host.workspace_member(workspace.key, path, true)) as unknown[]));
     if ((await apply(ops)) && roots.length > 0) {
       markOpened(roots);
       go(`/git/${encodeURIComponent(slugOf(roots[roots.length - 1]))}`);

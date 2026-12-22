@@ -169,7 +169,7 @@ pub fn open_dirs<T: 'static>(
 /// （不归自己、`safe.directory` 没放行）的照 git 的原话报，不当成不是仓库（那样会问要不要初始化，
 /// 而 `git init` 会把不在的目录建出来）。
 pub async fn find(channel: &Channel, dir: &str) -> Result<Found, String> {
-    match channel.repo_locate(dir).await {
+    match channel.repo_locate(dir).await.map(|found| found.root) {
         Ok(Some(root)) => Ok(Found::Repo(root)),
         Ok(None) => Ok(Found::NotRepo),
         Err(err) => Err(tf!("无法打开 {dir}：{err}", dir, err = format!("{err:#}"))),
@@ -177,7 +177,7 @@ pub async fn find(channel: &Channel, dir: &str) -> Result<Found, String> {
 }
 
 /// `dir` 是不是这台主机的主目录（只比写法，两种斜杠、末尾的斜杠、Windows 上的大小写都不算）。
-pub(crate) fn is_home(channel: &Channel, dir: &str) -> bool {
+pub fn is_home(channel: &Channel, dir: &str) -> bool {
     let home = match channel {
         Channel::Local => fr_core::dir::home(),
         Channel::Remote(conn) => conn.hello.home.clone(),

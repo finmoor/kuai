@@ -156,8 +156,10 @@ fn locate_root(path: &str) -> Result<r::Located> {
     let err = match git_refind(dir, args) {
         Ok(out) => {
             let root = String::from_utf8_lossy(&out).trim().to_string();
+            let worktree = fr_core::files::linked_worktree(Path::new(&root));
             return Ok(r::Located {
                 root: (!root.is_empty()).then_some(root),
+                worktree,
             });
         }
         Err(err) => err,
@@ -648,7 +650,14 @@ impl Repos {
             }
             m::REPO_FILES => {
                 let ask: r::FilesAsk = ask(params)?;
-                plain(json!({ "items": read::files(&root(&ask.repo)?, &ask)? }))
+                let items = match root(&ask.repo).and_then(|root| read::files(&root, &ask)) {
+                    // 不是仓库的目录（会话里点到的）：照目录列
+                    Err(_) if ask.kind == r::FilesKind::All && Path::new(&ask.repo).is_dir() => {
+                        fr_core::files::walk_files(&ask.repo)?
+                    }
+                    items => items?,
+                };
+                plain(json!({ "items": items }))
             }
             m::REPO_REFLOG => {
                 let ask: r::ReflogAsk = ask(params)?;

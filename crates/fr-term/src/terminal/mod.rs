@@ -406,8 +406,8 @@ pub enum SshState {
 
 /// 终端要外面那一层做的事。
 pub enum TerminalEvent {
-    /// 按住 Ctrl 单击了仓库里的文件、目录：到这个仓库的文件页打开它。`path` 相对仓库根、`/`
-    /// 分隔；`at` 是行号、列号（从 1 起）
+    /// 按住 Ctrl 单击了文件、目录：到文件页打开它。`path` 相对仓库根、`/` 分隔，仓库外的是绝对路径；
+    /// `at` 是行号、列号（从 1 起）
     OpenFile {
         path: String,
         at: Option<(u32, u32)>,

@@ -7,7 +7,7 @@ import { ModeChip, modelHit, SEARCH_FROM, Trigger } from "./chatPick";
 import { effort_name } from "./core/fr_web";
 import { DirBrowser } from "./DirBrowser";
 import { Avatar } from "./Head";
-import { statusOf } from "./gitState";
+import { recognizeDir, statusOf } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf, tk } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
@@ -27,10 +27,12 @@ interface PresetView {
   chat_name: string;
 }
 
-export interface RepoView {
+interface RepoView {
   path: string;
   name: string;
   workspace: string;
+  /** 在仓库列表里；假的是开过会话的别的目录 */
+  listed: boolean;
 }
 
 interface NewForm {
@@ -226,7 +228,7 @@ export function NewPage(props: { dir?: string }) {
     el.style.overflowY = el.scrollHeight > most ? "auto" : "hidden";
   }, [text, takesText]);
 
-  const repo = form?.repos.find((one) => one.path === dir) ?? null;
+  const repo = form?.repos.find((one) => one.listed && one.path === dir) ?? null;
   const menu = useTokenMenu(text, caret, asChat ? (choices?.commands ?? []) : [], dir, asChat);
   const take = (index: number) => {
     const next = menu.take(index);
@@ -262,6 +264,8 @@ export function NewPage(props: { dir?: string }) {
       const { cols, rows } = termSize();
       const what = JSON.parse(host.start(JSON.stringify(request), where, await listedKeys(), cols, rows)) as Call;
       const id = await open(what);
+      // 「其他目录…」选的就是仓库：登记进列表，它的分支、改动、Git 页才看得到
+      if (dir) void recognizeDir(dir);
       const next: Saved = { chat, preset, dir, chatPicks, termPicks };
       localStorage.setItem(KEY, JSON.stringify(next));
       drafts.forEach(dropDraft);

@@ -616,6 +616,25 @@ pub fn split_absolute(path: &str) -> Option<(String, String)> {
     None
 }
 
+/// 绝对路径 `path` 所在的目录：`/tmp/a.log` → `/tmp`，`/a.log` → `/`，`C:\a.log` → `C:\`。
+pub fn parent_dir(path: &str) -> String {
+    let path = path.trim_end_matches(['/', '\\']);
+    let Some(cut) = path.rfind(['/', '\\']) else {
+        return path.to_string();
+    };
+    // 上一级是根时留着那个斜杠
+    let root = cut == 0 || path[..cut].ends_with(':');
+    path[..cut + usize::from(root)].to_string()
+}
+
+/// 完整路径 `full` 在目录 `root` 里的话，相对它的路径（`/` 分隔，就是 `root` 自己的是空的）。
+pub fn within(root: &str, full: &str) -> Option<String> {
+    match resolve(root, "", full)? {
+        Place::Repo(path) => Some(path),
+        Place::Outside(_) => None,
+    }
+}
+
 /// 网络路径（`\\主机\共享`）：Windows 上看它在不在会去连那台主机，可能把登录凭据发过去，不主动问。
 pub fn network_path(path: &str) -> bool {
     path.starts_with(r"\\") || path.starts_with("//")
@@ -711,6 +730,31 @@ mod tests {
                 .take(link.span.len())
                 .collect()
         })
+    }
+
+    #[test]
+    fn 所在的目录_根留着斜杠() {
+        assert_eq!(parent_dir("/tmp/a.log"), "/tmp");
+        assert_eq!(parent_dir("/a.log"), "/");
+        assert_eq!(parent_dir(r"C:\logs\a.log"), r"C:\logs");
+        assert_eq!(parent_dir(r"C:\a.log"), r"C:\");
+        assert_eq!(parent_dir("C:/a.log"), "C:/");
+        assert_eq!(parent_dir("/tmp/dir/"), "/tmp");
+    }
+
+    #[test]
+    fn 完整路径在目录里的给相对的() {
+        assert_eq!(
+            within("/w/kuai", "/w/kuai/src/a.rs").as_deref(),
+            Some("src/a.rs")
+        );
+        assert_eq!(within("/w/kuai", "/w/kuai").as_deref(), Some(""));
+        assert_eq!(within("/w/kuai", "/w/kuai2/a.rs"), None);
+        // git 给的根是正斜杠，点到的是反斜杠、大小写不同
+        assert_eq!(
+            within("C:/W/kuai", r"c:\w\kuai\docs\a.md").as_deref(),
+            Some("docs/a.md")
+        );
     }
 
     #[test]

@@ -6,7 +6,7 @@ import { ApiError } from "./conn";
 import { current, nameOf as nameOfRepo, repoPath, rtick, slugOf } from "./gitState";
 import { subrepos } from "./gitTrees";
 import { t, tf } from "./i18n";
-import { connection, go, handshake } from "./state";
+import { connection, go, handshake, sideHidden, toggleSide } from "./state";
 import { MEMORY_MAX, STREAM_FROM, ZIP_BYTES_MAX, ZIP_ITEMS_MAX, sink, writeZip, type ZipItem } from "./save";
 import { confirm, confirmAlt, fail, form, reason } from "./ui";
 
@@ -563,6 +563,16 @@ export interface Doc {
   write?: (force: boolean) => Promise<boolean>;
 }
 
+/** 关掉这个仓库、目录打开着的文件（关了它的标签）。 */
+export function dropDocs(repo: string): void {
+  const here = spaces.get(repo);
+  if (!here) return;
+  here.docs.forEach(release);
+  here.docs = [];
+  here.active = "";
+  bump();
+}
+
 /** 这个仓库里有没保存的文件（移除仓库前查）。 */
 export function unsavedIn(repo: string): boolean {
   return spaces.get(repo)?.docs.some((doc) => doc.dirty) ?? false;
@@ -740,12 +750,22 @@ export function show(path: string, keep: boolean, asPreview = false): void {
   bump();
 }
 
+/** 上次开着、还没读过的那个文件（重开页面以后）：显示着就读。 */
+export function readActive(): void {
+  const doc = activeDoc();
+  if (doc?.state !== "idle") return;
+  doc.state = "loading";
+  void load(doc);
+}
+
 /** 别的页要文件页做的：打开文件后跳到的行列、要展开的目录。 */
 let wanted: { repo: string; path: string; line?: number; col?: number; dir?: boolean } | null = null;
 
-/** 别的页里的「在文件页中打开」：文件（`line`、`col` 跳到那里），目录（`dir`）在树里展开。 */
+/** 别的页里的「在文件页中打开」：文件（`line`、`col` 跳到那里），目录（`dir`）在树里展开（左栏收着的展开：目录只在
+ *  树里看得到）。 */
 export function openInFiles(repo: string, path: string, at: { line?: number; col?: number; dir?: boolean } = {}): void {
   wanted = { repo, path, ...at };
+  if (at.dir && sideHidden.value) toggleSide();
   go(filesUrl(repo, at.dir ? "" : path));
 }
 
