@@ -62,6 +62,7 @@ pub const API: u32 = 1;
 /// - `system`：主机信息（`system.watch`，见 [`crate::system`]）
 /// - `shells`：列出能选的 shell（[`crate::shell::LIST`]）；插件的 `@` 候选、链接识别（`plugin.mention`、
 ///   `plugin.link.*`）
+/// - `steps`：定时任务的步骤、任务种类（`task.kinds`、`task.step`，见 [`crate::steps`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -93,6 +94,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_NOTIFY,
     CAP_SYSTEM,
     CAP_SHELLS,
+    CAP_STEPS,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
@@ -111,6 +113,9 @@ pub const CAP_SYSTEM: &str = "system";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_SHELLS: &str = "shells";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_STEPS: &str = "steps";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PROXY: &str = "proxy";
@@ -506,6 +511,8 @@ pub mod method {
     pub const TASK_RUN: &str = "task.run";
     pub const TASK_CANCEL: &str = "task.cancel";
     pub const TASK_SCREEN: &str = "task.screen";
+    /// 一次运行里一步的输出：`{run, index}`（从 0 数）→ [`crate::steps::StepOutput`]
+    pub const TASK_STEP: &str = "task.step";
     /// 一次运行的对话（程序自己存的，见 kuaid 的 `agent::transcript`）：`{run}` → `{items}`
     pub const TASK_TURN: &str = "task.turn";
     /// 「继续对话」：开对话会话接着这次运行的程序会话：`{run}` → `{id}`

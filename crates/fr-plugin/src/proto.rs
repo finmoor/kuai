@@ -466,6 +466,122 @@ pub struct TriggerState {
     pub error: Option<crate::rpc::RpcError>,
 }
 
+/// `job.plan`：定时任务到点了，运行什么。回 [`JobPlan`]。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct JobAsk {
+    /// 清单里的编号
+    pub job: String,
+    #[serde(default)]
+    pub values: fr_core::form::Values,
+    /// 在哪个目录里运行：仓库、新建的工作树、任务目录
+    pub cwd: String,
+    pub task: TaskName,
+    #[serde(default)]
+    pub by: By,
+}
+
+/// 哪个定时任务。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskName {
+    pub id: String,
+    pub name: String,
+}
+
+/// 在主机上的一个终端里直接运行，不经 shell。退出码 0 算成功，最后一行输出是这次运行的结果。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct JobPlan {
+    /// 程序和参数。程序没写目录的照用户登录 shell 的 PATH 找
+    pub argv: Vec<String>,
+    /// 另加的环境变量
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// 换个目录；空的不换
+    #[serde(default)]
+    pub cwd: String,
+}
+
+/// `step.run`：做定时任务运行前后的一步。回 [`StepDone`]；做不成的报错，这一步就算失败。常驻进程中途退出的，
+/// 重启后再叫一次，要写得能重来。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StepAsk {
+    /// 这一次的编号，报输出（`step.output`）时带上
+    pub key: String,
+    /// 清单里的编号
+    pub step: String,
+    #[serde(default)]
+    pub values: fr_core::form::Values,
+    pub when: fr_core::steps::When,
+    pub run: StepAt,
+    #[serde(default)]
+    pub by: By,
+}
+
+/// 是哪次运行里的一步，和主体运行得怎么样。没有的是空的。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StepAt {
+    /// 这次运行的编号
+    pub id: String,
+    pub task: TaskName,
+    /// 任务的仓库
+    #[serde(default)]
+    pub repo: String,
+    /// 在哪个目录里运行：工作树、仓库、任务目录
+    pub cwd: String,
+    /// 新建的工作树、它的分支、从哪个提交开出来的
+    #[serde(default)]
+    pub worktree: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub base: String,
+    /// 运行它的会话；运行前的还没有
+    #[serde(default)]
+    pub session: String,
+    /// 哪家 AI 程序、它的哪个对话；命令类的没有
+    #[serde(default)]
+    pub program: String,
+    #[serde(default)]
+    pub conversation: String,
+    /// 命令类的退出码
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
+    /// AI 最后一条回复的全文；命令类的是最后一行输出
+    #[serde(default)]
+    pub reply: String,
+    /// 怎么运行起来的：`scheduled`、`catchup`、`manual`、`event`
+    #[serde(default)]
+    pub trigger: String,
+    /// 触发器说的原因
+    #[serde(default)]
+    pub cause: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StepDone {
+    /// 一句结果
+    #[serde(default)]
+    pub message: String,
+    /// 有网页可看的（合并请求）
+    #[serde(default)]
+    pub url: String,
+    /// 后面的步骤和运行的程序带上的环境变量，只有运行前的看
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// 改动已经交出去了：没有别的改动就删掉工作树
+    #[serde(default)]
+    pub clean: bool,
+    /// 不用做。运行前的这么说，这次就不运行，记成已跳过；运行后的只是这一步记成已跳过。原因写在 `message`
+    #[serde(default)]
+    pub skip: bool,
+}
+
+/// 通知 `step.output`（插件发给 kuaid）：正在做的这一步的输出，接在后面。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StepSaid {
+    pub key: String,
+    pub text: String,
+}
+
 /// 请求是谁发起的。kuaid 发的时候填（发请求的地方写默认值就行）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct By {

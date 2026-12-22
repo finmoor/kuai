@@ -55,8 +55,10 @@ pub fn make(repo: &str, name: &str, base: WorktreeBase, dir: &str) -> Result<Mad
             n => format!("{name}-{n}"),
         };
         let path = place(repo, dir, &branch);
-        let taken =
-            |path: &str| Path::new(path).exists() || branch_exists(Path::new(repo), &branch);
+        let taken = |path: &str| {
+            let root = Path::new(repo);
+            Path::new(path).exists() || branch_exists(root, &branch) || pushed(root, &branch)
+        };
         if taken(&path) {
             continue;
         }
@@ -170,6 +172,13 @@ fn start_of(repo: &Path, base: WorktreeBase, env: &[(String, String)]) -> Result
 fn branch_exists(repo: &Path, branch: &str) -> bool {
     let reference = format!("refs/heads/{branch}");
     fr_core::git::run(repo, &["rev-parse", "--verify", "--quiet", &reference]).is_ok()
+}
+
+/// 远程上有没有叫 `branch` 的分支（照本地记着的）：上一次运行推送完，本地的已经删了，再用这个名字推不上去。
+fn pushed(repo: &Path, branch: &str) -> bool {
+    let pattern = format!("refs/remotes/*/{branch}");
+    fr_core::git::run(repo, &["for-each-ref", "--count=1", &pattern])
+        .is_ok_and(|found| !found.is_empty())
 }
 
 /// 分支 `branch` 的工作树放哪：`dir`（`~` 开头的从主目录算）下，空着是仓库旁边的 `仓库.worktrees`。
@@ -531,16 +540,7 @@ fn left_over(repo: &Path, dir: &Path, guard: &Guard) -> bool {
     if dir_id(dir) != Some(guard.id) || touched_since(dir, guard.since) {
         return false;
     }
-    let link = dir.join(".git");
-    let unlinked = match std::fs::read_to_string(&link) {
-        Ok(text) => text
-            .trim()
-            .strip_prefix("gitdir:")
-            .is_some_and(|target| !dir.join(target.trim()).exists()),
-        // `.git` 是目录（不是工作树）、读不了的都不算
-        Err(_) => !link.exists(),
-    };
-    if !unlinked {
+    if !unlinked(dir) {
         return false;
     }
     let Ok(trees) = fr_core::worktree::read(repo) else {
@@ -552,6 +552,17 @@ fn left_over(repo: &Path, dir: &Path, guard: &Guard) -> bool {
         fr_core::worktree::same_path(&wt.path, &path)
             || (real.is_some() && std::fs::canonicalize(&wt.path).ok() == real)
     })
+}
+
+/// git 已经注销了这个工作树：目录里的 `.git` 没了，或者指的地方没了。
+pub fn unlinked(dir: &Path) -> bool {
+    let link = dir.join(".git");
+    match std::fs::read_to_string(&link) {
+        Ok(text) => (text.trim().strip_prefix("gitdir:"))
+            .is_some_and(|target| !dir.join(target.trim()).exists()),
+        // `.git` 是目录（不是工作树）、读不了的都不算
+        Err(_) => !link.exists(),
+    }
 }
 
 /// 目录里有 `since` 以后才改过的文件（不进链接；目录本身的时间删文件时会变，不看）。读不了、太多的都
@@ -766,6 +777,13 @@ mod tests {
         // 定时任务的照旧重名加序号
         let task = make(&repo, "kuai/feat", WorktreeBase::Head, "").unwrap();
         assert_eq!(task.branch, "kuai/feat-2");
+        // 推送过、本地已经删了的也算占着
+        git(
+            &root,
+            &["update-ref", "refs/remotes/origin/nightly", "HEAD"],
+        );
+        let task = make(&repo, "nightly", WorktreeBase::Head, "").unwrap();
+        assert_eq!(task.branch, "nightly-2");
         clean(&root);
     }
 

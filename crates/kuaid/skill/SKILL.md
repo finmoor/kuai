@@ -118,6 +118,8 @@ kuai task list --json
 kuai task show <任务>
 kuai task runs [<任务>] -n 10 --json    # 运行记录
 kuai task screen <运行>                 # 运行结束时的终端画面
+kuai task step <运行> 2                 # 第 2 步的输出；省略序号时列出各步
+kuai task kinds --json                  # 可用的任务种类、步骤，和各自要填的项
 kuai task run <任务> --wait             # 立即运行，等会话结束后输出最后一行
 kuai task enable|disable <任务>…
 kuai task add --name <名称> --preset <预设> --prompt '<首条消息>' --repo <仓库> --schedule 'weekdays 09:00'
@@ -126,6 +128,8 @@ kuai task delete <任务>… --yes          # 连同运行记录
 ```
 
 - `--schedule`：`manual`、`hourly`、`daily 09:00`、`weekdays 09:00`、`weekly 1,3,5 09:00`、`once 2026-12-24 09:00`，或 cron 表达式。
+- `--before <步骤>`、`--after <步骤>`：运行前后的步骤，可重复，按先后执行。`'command npm ci'`、`'check git diff --quiet'`、`'worktree remote'`（仅运行前），或 `'插件名/编号 名称=值'`。会替换原有步骤；以 `+` 开头时加在原有步骤之后，`-` 清空。运行后的步骤只在运行成功后执行。
+- `--job 'command <命令>'`、`--job '插件名/编号 名称=值'`：不运行 AI 程序，直接运行命令或插件的任务，退出码 0 为成功。
 - 其他选项：`--model`、`--effort`；`--confirm default|read-only|accept-edits|auto|skip-all`（程序需要确认时）；`--check <命令>`（运行前检查：退出码不为 0 时跳过这次，不开程序）；`--worktree no|head|remote`（每次运行新建工作树）；`--trust yes|no`（替程序信任运行目录）；`--keep N`（保留最近 N 次运行的会话，0 全部保留；交互的 AI 程序不用此项，回答完闲置 10 分钟后结束）；`--missed catch-up|skip`；`--overlap skip|run`；`--notify-done yes|no`（跑完时也通知；等待确认、启动失败总会通知）；`--enabled yes|no`；`--command`（自定义运行命令）；`--from <JSON 文件>`。部分选项写 `-` 表示清空或用默认，见 `kuai help task add`。
 
 ## 仓库、工作区、预设

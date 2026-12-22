@@ -108,6 +108,8 @@ struct Inbox {
     triggers: Mutex<Vec<TriggerNews>>,
     /// 开着的页面、面板：`key` → 变了的往哪放
     pages: Mutex<HashMap<String, Arc<Mail>>>,
+    /// 在做的步骤：`key` → 它的输出往哪放（`step.output`）
+    said: Mutex<HashMap<String, super::steps::Said>>,
     /// 它的输出读完了
     ended: AtomicBool,
 }
@@ -410,6 +412,15 @@ impl Running {
         };
     }
 
+    /// 步骤 `key` 的输出交给 `said`；None 是做完了，不再收。
+    pub fn listen(&self, key: &str, said: Option<super::steps::Said>) {
+        let mut all = self.inbox.said.lock().unwrap_or_else(|e| e.into_inner());
+        match said {
+            Some(said) => all.insert(key.to_string(), said),
+            None => all.remove(key),
+        };
+    }
+
     /// 停了以后取它最后说的：等读完它的输出，最多 [`LAST`]。
     pub fn last_triggers(&self) -> Vec<TriggerNews> {
         let since = Instant::now();
@@ -532,6 +543,15 @@ fn incoming(peer: &Arc<Peer>, inbox: &Inbox, host: &Arc<Host>, incoming: Incomin
                     .cloned();
                 if let Some(mail) = mail {
                     mail.changed(params);
+                }
+            }
+            "step.output" => {
+                let key = params["key"].as_str().unwrap_or_default();
+                let said = (inbox.said.lock().unwrap_or_else(|e| e.into_inner()))
+                    .get(key)
+                    .cloned();
+                if let Some(said) = said {
+                    said(&host.masks.text(params["text"].as_str().unwrap_or_default()));
                 }
             }
             "records.dirty" => {

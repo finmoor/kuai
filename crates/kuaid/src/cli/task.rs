@@ -1,5 +1,7 @@
 //! 定时任务：`task`。改动经 `task.apply` 交给常驻进程，和桌面端的任务页是同一份。
 
+mod steps;
+
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -7,6 +9,7 @@ use fr_core::form;
 use fr_core::i18n::{tr, trc};
 use fr_core::program::Program;
 use fr_core::schedule::{Cron, Date, Schedule, Time};
+use fr_core::steps::{End, Kinds, When};
 use fr_core::task::{self, Confirm};
 use fr_core::task_text;
 use fr_core::tasks::{
@@ -119,26 +122,6 @@ fn next_run(file: &TaskFile, task: &Task) -> String {
         .unwrap_or_default()
 }
 
-/// 一次运行的状态，和任务页一致（能由运行记录定下的那几种）。
-fn outcome_text(run: &Run) -> String {
-    // 启动了、但有事要说的（提示词没发出去）跟在后面
-    let started = |state: &str| match run.reason.is_empty() {
-        true => state.to_string(),
-        false => format!("{state} · {}", task_text::reason(&run.reason)),
-    };
-    match run.outcome {
-        Outcome::Started if run.detached => started(tr("已转为会话")),
-        Outcome::Started if run.ended.is_some() => started(tr("已完成")),
-        Outcome::Started => started(tr("运行中")),
-        Outcome::Skipped => tf!("已跳过：{reason}", reason = task_text::reason(&run.reason)),
-        Outcome::Failed => tf!("失败：{reason}", reason = task_text::reason(&run.reason)),
-        Outcome::Waiting => match &run.wait {
-            Some(wait) => tf!("等待代理就绪 · {proxy}", proxy = wait.proxy.as_str()),
-            None => tr("等待代理就绪").into(),
-        },
-    }
-}
-
 fn run_json(run: &Run) -> Value {
     let mut value = serde_json::to_value(run).unwrap_or_default();
     out::times(&mut value, &["started", "ended", "term_at"], &[]);
@@ -161,9 +144,19 @@ fn follow_run(
         let Some(run) = file.runs.iter().find(|item| item.id == id).cloned() else {
             bail!("{}", tr("运行记录已删除"));
         };
+        let failed = run.end.is_some_and(|end| end != End::Ok);
         match run.outcome {
-            Outcome::Skipped | Outcome::Failed => bail!("{}", outcome_text(&run)),
-            Outcome::Started if run.ended.is_some() => return Ok((run, false)),
+            Outcome::Skipped | Outcome::Failed => bail!("{}", steps::outcome(&run)),
+            // 命令的最后一行多半写着原因
+            _ if failed && !run.last.is_empty() => {
+                bail!("{}\n{}", steps::outcome(&run), run.last)
+            }
+            _ if failed => bail!("{}", steps::outcome(&run)),
+            // 步骤都做完了才算完
+            _ if run.unfinished() => {}
+            Outcome::Started if run.ended.is_some() || !run.steps.is_empty() => {
+                return Ok((run, false));
+            }
             // 命令还没输完的不看
             Outcome::Started if !run.pending => {
                 calm = match finished(client, &run, stays)? {
@@ -244,7 +237,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             .cap(1, 32);
             for task in &file.tasks {
                 let last = (file.runs_of(&task.id).next())
-                    .map(|run| format!("{} {}", started_at(&file, run), outcome_text(run)))
+                    .map(|run| format!("{} {}", started_at(&file, run), steps::outcome(run)))
                     .unwrap_or_default();
                 table.row(vec![
                     task.id.clone(),
@@ -282,11 +275,18 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             }
             table.print()
         }
+        TaskCmd::Kinds => steps::print_kinds(ctx, &mut client),
+        TaskCmd::Step { run, step } => steps::print_step(ctx, &mut client, &file, &run, step),
         TaskCmd::Show { task } => {
             let task = find(&file, &task)?;
             if ctx.json {
                 return out::json(task);
             }
+            let stepped = !task.before.is_empty() || !task.after.is_empty();
+            let kinds = match stepped || task.job.is_some() {
+                true => steps::kinds(&mut client)?,
+                false => Kinds::own(),
+            };
             let place = match task.repo.is_empty() {
                 true => task_text::task_dir(&task.dir),
                 false => task.repo.clone(),
@@ -309,9 +309,14 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 (tr("需要确认时"), task_text::confirm(task.confirm).into()),
                 (
                     tr("将运行"),
-                    fr_core::task::shown_command(&task.launch.command),
+                    match &task.job {
+                        Some(job) => kinds.job_text(job),
+                        None => fr_core::task::shown_command(&task.launch.command),
+                    },
                 ),
                 (tr("运行前检查"), task.check.clone()),
+                (tr("运行前的步骤"), steps::lines(&kinds, &task.before)),
+                (tr("运行后的步骤"), steps::lines(&kinds, &task.after)),
                 (
                     tr("触发器"),
                     match &task.on {
@@ -385,7 +390,9 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                     .map(|task| task.name.clone())
                     .unwrap_or_default()
             };
-            let mut table = Table::new(&[
+            // 都没有步骤的不占一列
+            let stepped = runs.iter().any(|run| !run.steps.is_empty());
+            let mut heads = vec![
                 tr("编号"),
                 tr("任务"),
                 tr("开始时间"),
@@ -394,21 +401,26 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 tr("会话"),
                 tr("用时"),
                 tr("最后一行"),
-            ])
-            .cap(1, 24)
-            .cap(3, 32)
-            .cap(7, 48);
+            ];
+            if stepped {
+                heads.push(tr("步骤"));
+            }
+            let mut table = Table::new(&heads).cap(1, 24).cap(3, 32).cap(7, 48);
             for run in runs {
-                table.row(vec![
+                let mut row = vec![
                     run.id.clone(),
                     name(&run.task),
                     started_at(&file, run),
                     run.cause.clone(),
-                    outcome_text(run),
+                    steps::outcome(run),
                     run.term.clone().unwrap_or_default(),
                     run.seconds.map(out::span).unwrap_or_default(),
                     run.last.clone(),
-                ]);
+                ];
+                if stepped {
+                    row.push(steps::summary(run));
+                }
+                table.row(row);
             }
             table.print()
         }
@@ -425,14 +437,14 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             )?;
             // 等代理就绪的已经交给常驻进程了（就绪后照常运行），不是失败
             if matches!(run.outcome, Outcome::Skipped | Outcome::Failed) {
-                bail!("{}", outcome_text(&run));
+                bail!("{}", steps::outcome(&run));
             }
             if !wait {
                 return match (ctx.json, ctx.quiet) {
                     (true, _) => out::json(&run_json(&run)),
                     (_, true) => out::ids([run.id.as_str()]),
                     _ if run.outcome == Outcome::Waiting => {
-                        outln!("{}", outcome_text(&run));
+                        outln!("{} {}", run.id, steps::outcome(&run));
                         Ok(())
                     }
                     _ => {
@@ -469,7 +481,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 Some(path) => {
                     let value: Value = read_json(path)?;
                     let has_trust = mentions_trust(&value);
-                    (task_of(path, value)?, has_trust)
+                    (task_of(path, value, &blank())?, has_trust)
                 }
                 None => (blank(), false),
             };
@@ -509,7 +521,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             let store = client.store()?;
             let mut task = find(&file, &task)?.clone();
             if let Some(path) = &fields.from {
-                let mut read: Task = read_json(path)?;
+                let mut read = task_of(path, read_json(path)?, &task)?;
                 read.id = task.id.clone();
                 read.rev = task.rev;
                 task = read;
@@ -616,6 +628,9 @@ fn blank() -> Task {
         notify_done: false,
         rev: 0,
         on: None,
+        job: None,
+        before: Vec::new(),
+        after: Vec::new(),
     }
 }
 
@@ -634,9 +649,19 @@ fn trust_of(given: Option<Toggle>, default_trust: bool, current: bool, asks: boo
     }
 }
 
-/// `--from` 读出来的 JSON 当任务读。
-fn task_of(path: &std::path::Path, value: Value) -> Result<Task> {
-    serde_json::from_value(value).map_err(|err| {
+/// `--from` 读出来的 JSON：写了的几样盖在 `old` 上。
+fn task_of(path: &std::path::Path, value: Value, old: &Task) -> Result<Task> {
+    let read = match value {
+        Value::Object(given) => {
+            let mut all = serde_json::to_value(old)?;
+            for (key, value) in given {
+                all[key] = value;
+            }
+            serde_json::from_value(all).map_err(|err| err.to_string())
+        }
+        _ => Err("not a JSON object".to_string()),
+    };
+    read.map_err(|err| {
         out::usage(tf!(
             "{path} 的内容无效：{err}",
             path = path.display(),
@@ -744,20 +769,37 @@ fn edit(
         task.enabled = task.enabled_after(&schedule);
         task.schedule = schedule;
     }
+    if fields.job.is_some() || !fields.before.is_empty() || !fields.after.is_empty() {
+        let kinds = steps::kinds(client)?;
+        if let Some(job) = &fields.job {
+            task.job = steps::job(&kinds, job)?;
+        }
+        if !fields.before.is_empty() {
+            task.before = steps::list(&kinds, &task.before, &fields.before, When::Before)?;
+            // 那两格跟着写的步骤（下面的 `--worktree`、`--check` 再改）
+            let line = (task.before.iter()).find(|one| one.step == fr_core::steps::CHECK);
+            task.check = line.map(|one| one.line().to_string()).unwrap_or_default();
+            let tree = (task.before.iter()).find(|one| one.step == fr_core::steps::WORKTREE);
+            task.worktree = tree.map(|one| one.base());
+        }
+        if !fields.after.is_empty() {
+            task.after = steps::list(&kinds, &task.after, &fields.after, When::After)?;
+        }
+    }
     if let Some(worktree) = fields.worktree {
-        task.worktree = match worktree {
+        task.set_worktree(match worktree {
             WorktreeArg::No => None,
             WorktreeArg::Head => Some(WorktreeBase::Head),
             WorktreeArg::Remote => Some(WorktreeBase::Remote),
-        };
+        });
     }
     if let Some(check) = &fields.check {
         // 旧的常驻进程不认得这一项，存下去会丢掉
         client.require(fr_core::protocol::CAP_TASK_CHECK)?;
-        task.check = match check.trim() {
-            "-" => String::new(),
-            text => text.to_string(),
-        };
+        task.set_check(match check.trim() {
+            "-" => "",
+            text => text,
+        });
     }
     if let Some(keep) = fields.keep {
         task.keep = keep;
@@ -823,7 +865,7 @@ fn edit(
     }
     task.enabled = toggle(fields.enabled, task.enabled);
     if task.repo.is_empty() {
-        task.worktree = None;
+        task.set_worktree(None);
     }
     // 没选仓库的在自己的目录里运行：新建时起名
     if task.repo.is_empty() && task.dir.is_empty() {
@@ -833,7 +875,7 @@ fn edit(
     if !task.repo.is_empty() {
         task.dir.clear();
     }
-    if !task.custom {
+    if !task.custom && task.job.is_none() {
         if task.preset.command.is_empty() {
             return Err(out::usage(tr(
                 "请使用 --preset 选择预设，或使用 --command 指定命令",

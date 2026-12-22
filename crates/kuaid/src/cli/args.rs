@@ -1734,6 +1734,8 @@ pub enum TaskCmd {
     List,
     #[command(about = tr("列出可用的触发器及各自要填的项"))]
     Triggers,
+    #[command(about = tr("列出可用的步骤和任务种类，及各自要填的项"))]
+    Kinds,
     #[command(about = tr("查看定时任务"))]
     Show {
         #[arg(value_name = trc("参数名", "任务"))]
@@ -1784,6 +1786,13 @@ pub enum TaskCmd {
         #[arg(value_name = trc("参数名", "运行"))]
         run: String,
     },
+    #[command(about = tr("查看一次运行的各步，或输出其中一步的输出"))]
+    Step {
+        #[arg(value_name = trc("参数名", "运行"))]
+        run: String,
+        #[arg(value_name = "N", help = tr("第几步，从 1 开始；省略时列出各步"))]
+        step: Option<usize>,
+    },
 }
 
 #[derive(Args)]
@@ -1804,6 +1813,12 @@ pub struct TaskFields {
     pub confirm: Option<ConfirmArg>,
     #[arg(long, value_name = trc("参数名", "命令"), help = tr("自定义运行命令；- 表示按预设生成"))]
     pub command: Option<String>,
+    #[arg(long, value_name = trc("参数名", "任务种类"), help = tr("不运行 AI 程序，直接运行命令或插件的任务，如 \"command ./sync.sh\"、\"http url=https://example.com\"（见 kuai task kinds）；- 表示不用"))]
+    pub job: Option<String>,
+    #[arg(long, value_name = trc("参数名", "步骤"), allow_hyphen_values = true, help = tr("运行前的步骤，可重复，按先后执行：\"command npm ci\"、\"check git diff --quiet\"、\"worktree remote\"，或插件的步骤（见 kuai task kinds）。替换原有步骤；以 + 开头时加在原有步骤之后；- 表示清空"))]
+    pub before: Vec<String>,
+    #[arg(long, value_name = trc("参数名", "步骤"), allow_hyphen_values = true, help = tr("运行后的步骤，写法同 --before，如 \"command npm test\"、\"publish target=main\"。运行失败时不执行"))]
+    pub after: Vec<String>,
     #[arg(long, value_name = trc("参数名", "时间"), help = tr("manual、hourly、daily 09:00、weekdays 09:00、weekly 1,3,5 09:00、once 2026-12-24 09:00，或 cron 表达式；新建时默认 manual"))]
     pub schedule: Option<String>,
     #[arg(long, value_name = trc("参数名", "命令"), help = tr("运行前检查：退出码不为 0 时跳过这次；- 表示不检查"))]
@@ -1826,7 +1841,7 @@ pub struct TaskFields {
     pub notify_done: Option<Toggle>,
     #[arg(long, value_name = "yes|no", help = tr("启用"))]
     pub enabled: Option<Toggle>,
-    #[arg(long, value_name = trc("参数名", "文件"), help = tr("从 JSON 文件读取全部字段"))]
+    #[arg(long, value_name = trc("参数名", "文件"), help = tr("从 JSON 文件读取字段（格式同 kuai task show --json），未写的字段不变"))]
     pub from: Option<PathBuf>,
 }
 

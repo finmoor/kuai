@@ -229,18 +229,22 @@ pub(super) fn handle(
         }
         "task.apply" => {
             let client = conn.client.locked().clone();
-            let applied = serde_json::from_value::<TaskApply>(request.params)
+            let mut params = request.params;
+            shared.tasks.fill(&mut params);
+            let applied = serde_json::from_value::<TaskApply>(params)
                 .map_err(bad)
                 .and_then(|params| {
-                    // 挂的触发器：有这一种、要填的填了才收
+                    let bad = |err| ApiError::new(fr_core::protocol::ErrorCode::BadRequest, err);
+                    // 挂的触发器、插件带来的步骤和任务种类：有这一种、要填的填了才收
                     for op in &params.ops {
-                        if let fr_core::tasks::TaskOp::Set { task, .. } = op
-                            && let Some(on) = &task.on
-                        {
-                            shared.native.check_on(on).map_err(|err| {
-                                ApiError::new(fr_core::protocol::ErrorCode::BadRequest, err)
-                            })?;
+                        let fr_core::tasks::TaskOp::Set { task, .. } = op else {
+                            continue;
+                        };
+                        if let Some(on) = &task.on {
+                            shared.native.check_on(on).map_err(bad)?;
                         }
+                        let old = shared.tasks.task(&task.id);
+                        (shared.native.check_steps(task, old.as_ref())).map_err(bad)?;
                     }
                     shared.tasks.apply_from(params.ops, &client)
                 })
@@ -254,6 +258,17 @@ pub(super) fn handle(
             let errors = shared.native.triggers().errors();
             let listed = serde_json::json!({ "triggers": triggers, "errors": errors });
             conn.reply(id, Ok(listed));
+        }
+        fr_core::steps::KINDS => {
+            let kinds = shared.native.task_kinds();
+            conn.reply(id, Ok(json!(kinds)));
+        }
+        m::TASK_STEP => {
+            let index = (request.params.get("index").and_then(Value::as_u64)).unwrap_or_default();
+            let output = required(&request.params, "run")
+                .and_then(|run| shared.tasks.output(&run, index as usize))
+                .map(|output| json!(output));
+            conn.reply(id, output);
         }
         // 读对话（Codex 要先起它的服务）、开对话会话要等一会儿：放到自己的线程里
         m::TASK_TURN | m::TASK_CONTINUE => match required(&request.params, "run") {

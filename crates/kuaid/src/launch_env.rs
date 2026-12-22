@@ -372,16 +372,17 @@ pub fn run_exe(
     finish(cmd, wait)
 }
 
-/// 定时任务的运行前检查（`Task::check`）：像在它的终端里那样在 `dir` 里运行 `script`，带上代理，
-/// 最多等 `wait`。用任务的 shell `shell`，空的照终端的默认；PowerShell 加 `-NoProfile`。
-pub fn check(
+/// 定时任务的步骤：像在它的终端里那样在 `dir` 里运行 `script`，带上代理和 `env`。用任务的 shell `shell`，
+/// 空的照终端的默认；PowerShell 加 `-NoProfile`。
+fn command_in(
     script: &str,
     shell: &[String],
     dir: &std::path::Path,
-    wait: Duration,
-) -> Result<Output> {
+    env: &[(String, String)],
+) -> Command {
     let mut extra = Vec::new();
     crate::proxy::add_env(&mut extra);
+    extra.extend(env.iter().cloned());
     #[cfg(unix)]
     {
         let login = match shell.first() {
@@ -393,7 +394,7 @@ pub fn check(
             .envs(crate::term::pty::shell_env(&login.0, &extra))
             .env("NO_COLOR", "1")
             .current_dir(dir);
-        finish(cmd, wait)
+        cmd
     }
     #[cfg(windows)]
     {
@@ -419,8 +420,104 @@ pub fn check(
             .current_dir(dir)
             // CREATE_NO_WINDOW
             .creation_flags(0x0800_0000);
-        finish(cmd, wait)
+        cmd
     }
+}
+
+/// [`follow`] 的命令怎么结束的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Left {
+    /// 退出码；被信号结束的没有
+    Exit(Option<i32>),
+    /// 到时候了，结束了它
+    Late,
+    /// 叫停的
+    Stopped,
+}
+
+/// 见 [`command_in`]，最多等 `wait`，两路输出照先后交给 `said`。`stop` 随时会被问到：是 true 就连同它起的
+/// 一起结束。
+/// 它自己退了、留在后台的程序还占着输出的，不等。
+pub fn follow(
+    script: &str,
+    shell: &[String],
+    dir: &std::path::Path,
+    env: &[(String, String)],
+    wait: Duration,
+    stop: impl Fn() -> bool,
+    mut said: impl FnMut(&[u8]),
+) -> Result<Left> {
+    use std::io::Read as _;
+    let (mut reader, writer) = std::io::pipe().context(tr("无法获取标准输出"))?;
+    let tree = {
+        let mut cmd = command_in(script, shell, dir, env);
+        cmd.stdin(Stdio::null())
+            .stdout(writer.try_clone().context(tr("无法获取标准输出"))?)
+            .stderr(writer);
+        // 写的那一头跟着 `cmd` 关掉，不然读不到头
+        (fr_core::exec::Tree::spawn(&mut cmd))
+            .context(tr("无法启动 shell"))?
+            .0
+    };
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n @ 1..) = reader.read(&mut chunk) {
+            if tx.send(chunk[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let ended = {
+        let tree = tree.clone();
+        std::thread::spawn(move || tree.wait())
+    };
+    const BEAT: Duration = Duration::from_millis(100);
+    let deadline = Instant::now() + wait;
+    // 结束了、叫停了以后再等到什么时候
+    let mut until: Option<Instant> = None;
+    let mut cut = None;
+    let mut forced = false;
+    let mut open = true;
+    loop {
+        match rx.recv_timeout(BEAT) {
+            Ok(chunk) => said(&chunk),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                open = false;
+                std::thread::sleep(BEAT / 5);
+            }
+        }
+        let now = Instant::now();
+        if ended.is_finished() && (!open || until.is_some_and(|until| now >= until)) {
+            break;
+        }
+        match until {
+            None if ended.is_finished() => until = Some(now + Duration::from_secs(1)),
+            None => {
+                cut = match stop() {
+                    true => Some(Left::Stopped),
+                    false => (now >= deadline).then_some(Left::Late),
+                };
+                if cut.is_some() {
+                    tree.killer().kill();
+                    until = Some(now + KILL_GRACE);
+                }
+            }
+            Some(at) if now >= at && forced => break,
+            Some(at) if now >= at => {
+                tree.killer().force();
+                (forced, until) = (true, Some(now + KILL_GRACE));
+            }
+            Some(_) => {}
+        }
+    }
+    if let Some(cut) = cut {
+        return Ok(cut);
+    }
+    let status = ended.join().ok().transpose();
+    let status = status.context(tr("等待命令结束失败"))?;
+    Ok(Left::Exit(status.and_then(|status| status.code())))
 }
 
 /// 终端默认开的那个 shell：程序，和它的写法。

@@ -356,11 +356,19 @@ fn env_block(env: &[(String, String)]) -> Vec<u16> {
     block
 }
 
-/// 把程序和参数拼成一条命令行，按 C 运行库拆命令行的规则加引号。
+/// 把程序和参数拼成一条命令行，按 C 运行库拆命令行的规则加引号。cmd 不照那套规则拆：`/c` 后面的一条
+/// 命令写在一对引号里，里面的原样给它。
 pub fn command_line(program: &[String]) -> String {
-    program
-        .iter()
-        .map(|arg| quote_arg(arg))
+    use fr_core::task::Shell;
+    let cmd = (program.first()).is_some_and(|one| Shell::of_program(one) == Some(Shell::Cmd));
+    let line = |at: usize| {
+        cmd && at > 0 && at + 1 == program.len() && program[at - 1].eq_ignore_ascii_case("/c")
+    };
+    (program.iter().enumerate())
+        .map(|(at, arg)| match line(at) {
+            true => format!("\"{arg}\""),
+            false => quote_arg(arg),
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -413,6 +421,12 @@ mod tests {
         // 结尾的反斜杠不能把收尾的引号吃掉
         assert_eq!(line(&[r"C:\a b\"]), r#""C:\a b\\""#);
         assert_eq!(line(&[r#"a\\"b c"#]), r#""a\\\\\"b c""#);
+        // cmd 的 /c 后面那条命令整条加一层引号，里面的原样：它只去掉最外面这一层
+        assert_eq!(
+            line(&[r"C:\Windows\System32\cmd.exe", "/c", r#""a b" "c" > d"#]),
+            r#"C:\Windows\System32\cmd.exe /c ""a b" "c" > d""#
+        );
+        assert_eq!(line(&["sh.exe", "/c", "a"]), "sh.exe /c a");
     }
 
     #[test]

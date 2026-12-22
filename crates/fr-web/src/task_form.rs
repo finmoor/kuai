@@ -763,7 +763,7 @@ pub fn save(
             Some(old) if !repo.is_empty() && !draft.untrusted => old.trust,
             _ => repo.is_empty() || !draft.untrusted || draft.trust_on_save,
         };
-    let task = Task {
+    let mut task = Task {
         id: match old {
             Some(old) => old.id.clone(),
             None => new_id(file, millis),
@@ -790,6 +790,9 @@ pub fn save(
             (false, Some(old)) => old.check.clone(),
             (false, None) => String::new(),
         },
+        job: old.and_then(|old| old.job.clone()),
+        before: old.map(|old| old.before.clone()).unwrap_or_default(),
+        after: old.map(|old| old.after.clone()).unwrap_or_default(),
         missed: draft.missed,
         overlap: draft.overlap,
         keep: draft.keep,
@@ -797,6 +800,7 @@ pub fn save(
         rev: old.map_or(0, |old| old.rev),
         on: draft.on.clone(),
     };
+    task.follow_cells();
     tasks::check(&task)?;
     let new = old.is_none();
     let id = task.id.clone();

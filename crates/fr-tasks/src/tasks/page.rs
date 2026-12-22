@@ -152,9 +152,9 @@ fn state_color(state: RunState, cx: &App) -> Hsla {
     let theme = cx.theme();
     match state {
         RunState::Running => theme.primary,
-        RunState::Asking | RunState::Proxy => theme.warning,
+        RunState::Asking | RunState::Proxy | RunState::Quota => theme.warning,
         RunState::Done => theme.success,
-        RunState::Failed => theme.danger,
+        state if state.failed() => theme.danger,
         _ => theme.muted_foreground,
     }
 }
@@ -2157,7 +2157,9 @@ impl TaskPage {
                     )
                 }
                 RunState::Skipped => (text::reason(&run.reason).to_string(), Some(muted)),
-                RunState::Failed => (run.reason.clone(), Some(danger)),
+                state if state.failed() && !run.reason.is_empty() => {
+                    (run.reason.clone(), Some(danger))
+                }
                 // 运行了但要人处理（信任没写上、提示词没送到）：显示原因
                 _ if !run.reason.is_empty() => (run.reason.clone(), Some(warning)),
                 _ => (run.last.clone(), None),
@@ -2166,8 +2168,8 @@ impl TaskPage {
             // （或者「查看」）右边换成存下的画面
             // 接着聊的对话还在的：点这一行右边是它的对话页
             let chatting = own_chat(run, machine).is_some_and(|id| board.row(&id).is_some());
-            let opens = (state.open() && run.term.is_some() || chatting) && live;
-            let views = state == RunState::Ended && run.screen && live;
+            let opens = (run.enterable(state) || chatting) && live;
+            let views = state.over() && run.ended.is_some() && run.screen && live;
             let open = {
                 let (machine, task_id, run_id) =
                     (machine.to_string(), task.id.clone(), run.id.clone());

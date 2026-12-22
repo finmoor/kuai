@@ -508,6 +508,12 @@ def fired(key, summary=""):
     notify("trigger.fired", {"key": key, "summary": summary})
 
 
+def output(key, text):
+    """正在做的这一步（`step.run`）的输出，接在后面。`key` 是请求里的。"""
+    if text:
+        notify("step.output", {"key": key, "text": text})
+
+
 def trouble(key, err=None):
     """触发器盯不了了：`err` 是原因（`fail(…)`），写进任务。自己接着试，好了再叫一次，不带 `err`。"""
     notify("trigger.state", {"key": key, **({"error": _error("trigger.state", err)} if err else {})})

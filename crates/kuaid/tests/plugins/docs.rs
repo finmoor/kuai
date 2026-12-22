@@ -11,6 +11,7 @@ const PAGES: &[(&str, usize)] = &[
     ("files", 1),
     ("forge", 1),
     ("hosts", 1),
+    ("job", 1),
     ("link", 1),
     ("mention", 1),
     ("notice", 1),
@@ -24,6 +25,7 @@ const PAGES: &[(&str, usize)] = &[
     ("secret", 1),
     ("session", 1),
     ("settings", 1),
+    ("step", 1),
     ("trigger", 1),
 ];
 
@@ -428,6 +430,36 @@ fn 托管平台那篇() {
     let words = one.words(&[(method, again)]);
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     assert!(home.fails(&words).contains("-32014"));
+}
+
+#[test]
+fn 定时任务的几篇() {
+    let Some(home) = Home::new() else { return };
+    app(&home);
+    let one = Example::new(&home, "job", 0);
+    let (said, wanted) = one.asked(2, |_| {});
+    let argv = said["argv"].as_array().unwrap();
+    assert_eq!(argv[0], wanted["argv"][0]);
+    assert_eq!(argv.last(), wanted["argv"].as_array().unwrap().last());
+    let (err, wanted) = one.refused(3, |_| {});
+    assert!(err.contains(&wanted), "{err}");
+
+    let one = Example::new(&home, "step", 0);
+    let (said, _) = one.asked(2, |_| {});
+    let port = said["env"]["PORT"].as_str().unwrap();
+    assert_eq!(said["message"], format!("端口 {port}"));
+    let (said, wanted) = one.asked(3, |_| {});
+    assert_eq!(said, wanted);
+    let tag = git(&home.dir.join("app"), &["tag", "--points-at", "HEAD"]);
+    assert_eq!(wanted["message"], format!("已添加标签 {tag}"));
+    // 重来一次：做过的不再做
+    let (said, _) = one.asked(3, |_| {});
+    assert_eq!(
+        said,
+        json!({ "skip": true, "message": format!("已有标签 {tag}") })
+    );
+    let (err, wanted) = one.refused(4, |_| {});
+    assert!(err.contains(&wanted), "{err}");
 }
 
 #[test]

@@ -152,6 +152,12 @@ pub struct Manifest {
     /// 触发器：叫定时任务运行
     #[serde(default)]
     pub trigger: Vec<Notify>,
+    /// 定时任务运行什么（`[[job]]`，`job.plan`）
+    #[serde(default)]
+    pub job: Vec<Notify>,
+    /// 定时任务运行前后的步骤（`[[step]]`，`step.run`）
+    #[serde(default)]
+    pub step: Vec<StepDef>,
     /// 对话能导出成的格式
     #[serde(default)]
     pub export: Vec<Export>,
@@ -200,9 +206,10 @@ pub struct Manifest {
 }
 
 /// 清单最上面认得的 `[[…]]`。
-const KINDS: [&str; 18] = [
-    "setting", "notify", "notice", "trigger", "export", "command", "preview", "files", "hosts",
-    "reach", "connect", "link", "mention", "secret", "shell", "page", "panel", "forge",
+const KINDS: [&str; 20] = [
+    "setting", "notify", "notice", "trigger", "job", "step", "export", "command", "preview",
+    "files", "hosts", "reach", "connect", "link", "mention", "secret", "shell", "page", "panel",
+    "forge",
 ];
 
 /// 插件库的目录里的一种，这一版认不认得。
@@ -287,7 +294,7 @@ pub struct ProgramDef {
 // 每种都有的几样：`id`（别处写成 `插件名/编号`）、`name`、`name_en`（没写用 `name`）、`os`（哪几种系统的
 // 主机上有，空的是都有）、`clients`（哪几端上有，空的是都有）、`icon`（插件目录里的一个 SVG 文件，单色）。
 
-/// 一个通知渠道（把一件发生的事发到外面），或一种触发器（叫定时任务运行）。
+/// 一个通知渠道（把一件发生的事发到外面）、一种触发器（叫定时任务运行），或一种任务（定时任务运行什么）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Notify {
@@ -298,6 +305,23 @@ pub struct Notify {
     pub clients: Vec<Client>,
     pub icon: String,
     /// 每个去处（每个任务）要填的：地址、令牌；盯哪个目录
+    #[serde(rename = "field")]
+    pub fields: Vec<fr_core::form::Field>,
+}
+
+/// 定时任务运行前后的一步。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct StepDef {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
+    /// 能放在哪：运行前 `before`，运行后 `after`
+    pub when: Vec<fr_core::steps::When>,
+    /// 每个任务里要填的
     #[serde(rename = "field")]
     pub fields: Vec<fr_core::form::Field>,
 }
@@ -636,7 +660,7 @@ macro_rules! headed {
 
 headed!(
     Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef ConnectDef LinkDef MentionDef
-    SecretDef ShellDef PageDef PanelDef ForgeDef
+    SecretDef ShellDef PageDef PanelDef ForgeDef StepDef
 );
 
 /// 后缀的写法归一：小写、不带点，去掉空的。
@@ -706,6 +730,8 @@ impl Manifest {
         each("notify", &self.notify, Notify::head)
             .chain(each("notice", &self.notice, NoticeDef::head))
             .chain(each("trigger", &self.trigger, Notify::head))
+            .chain(each("job", &self.job, Notify::head))
+            .chain(each("step", &self.step, StepDef::head))
             .chain(each("command", &self.command, CommandDef::head))
             .chain(each("export", &self.export, Export::head))
             .chain(each("preview", &self.preview, Preview::head))
@@ -794,16 +820,26 @@ impl Manifest {
         for channel in &manifest.notify {
             fr_core::form::check_fields(&channel.fields)?;
         }
-        for trigger in &manifest.trigger {
-            fr_core::form::check_fields(&trigger.fields)?;
+        let in_task = (manifest.trigger.iter().map(|one| ("trigger", &one.fields)))
+            .chain(manifest.job.iter().map(|one| ("job", &one.fields)))
+            .chain(manifest.step.iter().map(|one| ("step", &one.fields)));
+        for (kind, fields) in in_task {
+            fr_core::form::check_fields(fields)?;
             // 每个任务填的随任务发给各端，藏不住
             let secret = |field: &&fr_core::form::Field| field.kind == fr_core::form::Kind::Secret;
-            if let Some(field) = trigger.fields.iter().find(secret) {
+            if let Some(field) = fields.iter().find(secret) {
                 return Err(tf!(
-                    "触发器的字段不能为 secret，请写成插件的设置（[[setting]]）：{id}",
+                    "{kind}的字段不能为 secret，请写成插件的设置（[[setting]]）：{id}",
+                    kind = fr_core::offers::label(kind),
                     id = field.id
                 ));
             }
+        }
+        if let Some(step) = manifest.step.iter().find(|step| step.when.is_empty()) {
+            return Err(tf!(
+                "任务步骤的 when 至少写一个（before、after）：{id}",
+                id = step.id
+            ));
         }
         for command in &manifest.command {
             let known = |one: &String| matches!(one.as_str(), "session" | "file" | "repo");
@@ -993,6 +1029,13 @@ impl Manifest {
         }
         for one in &self.trigger {
             add(one.head(), &one.fields, What::Trigger {});
+        }
+        for one in &self.job {
+            add(one.head(), &one.fields, What::Job {});
+        }
+        for one in &self.step {
+            let when = one.when.clone();
+            add(one.head(), &one.fields, What::Step { when });
         }
         for one in &self.notice {
             let default = one.default;
@@ -1253,6 +1296,8 @@ features = [
             ("notify", ""),
             ("notice", ""),
             ("trigger", ""),
+            ("job", ""),
+            ("step", "when = [\"after\"]"),
             ("command", "where = [\"repo\"]"),
             ("export", "extension = \"html\""),
             ("files", "extensions = [\"zip\"]"),
@@ -1273,6 +1318,8 @@ features = [
             assert!(with(&one("a/b")).is_err(), "{kind}");
             assert!(with(&(one("a") + &one("a"))).is_err(), "{kind}");
         }
+        assert!(with("[[step]]\nid = \"a\"").is_err());
+        assert!(with("[[step]]\nid = \"a\"\nwhen = [\"later\"]").is_err());
         assert!(with("[[command]]\nid = \"a\"\nwhere = []").is_err());
         assert!(with("[[command]]\nid = \"a\"\nwhere = [\"page\"]").is_err());
         assert!(with("[[panel]]\nid = \"a\"").is_err());

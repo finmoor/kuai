@@ -444,7 +444,7 @@ pub fn argv(command: &str) -> Vec<String> {
 }
 
 /// 命令拆成词：空白分开，引号里的不分，引号去掉（不认反斜杠转义）。
-fn words(command: &str) -> Vec<String> {
+pub fn words(command: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = command.trim_start();
     while !rest.is_empty() {

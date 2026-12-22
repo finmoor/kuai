@@ -20,6 +20,7 @@ use fr_core::agent_view::Ctx;
 use fr_core::form;
 use fr_core::i18n::{Lang, scoped, tr};
 use fr_core::notice::{Board, Destination, Kind, Notice, SessionRef, TaskRef};
+use fr_core::tasks::RunState;
 use fr_core::tf;
 use fr_plugin::proto::{EventsPush, HostNotice, NotifySend};
 use fr_plugin::rpc::RpcError;
@@ -167,8 +168,9 @@ impl Drop for Sending {
     }
 }
 
-/// 按终端找它是哪个定时任务的哪次运行。
-pub type TaskOf = Box<dyn Fn(&str) -> Option<TaskRef> + Send + Sync>;
+/// 按终端找它是哪个定时任务的哪次运行；`true`：答完了不用在这里报，后面还有步骤，做完由定时任务报
+/// （[`Notices::task_ended`]）。
+pub type TaskOf = Box<dyn Fn(&str) -> Option<(TaskRef, bool)> + Send + Sync>;
 
 /// 一个会话给人看的几样（要发的时候才问）。
 #[derive(Default)]
@@ -573,9 +575,11 @@ impl Notices {
             let task = tasks.as_ref().and_then(|tasks| tasks(term));
             drop(tasks);
             let kind = match (kind, &task) {
+                (Kind::Done, Some((_, true))) => continue,
                 (Kind::Done, Some(_)) => Kind::TaskDone,
                 (kind, _) => kind,
             };
+            let task = task.map(|(task, _)| task);
             if !self.wants(plugins, kind.id()) {
                 continue;
             }
@@ -681,6 +685,26 @@ impl Notices {
             (title, reason.to_string())
         };
         self.emit(plugins, Kind::TaskFailed.id(), None, Some(task), &words);
+    }
+
+    /// 定时任务的一次运行（含运行后的步骤）做完了、没做成。
+    pub fn task_ended(&self, plugins: &Plugins, task: TaskRef, state: RunState, text: &str) {
+        let kind = match state.failed() {
+            true => Kind::TaskFailed,
+            false => Kind::TaskDone,
+        };
+        if !self.wants(plugins, kind.id()) {
+            return;
+        }
+        let name = task.name.clone();
+        let words = || {
+            let title = tf!("定时任务「{name}」", name = name.as_str());
+            (
+                format!("{title}{}{}", tr("："), state.label()),
+                text.to_string(),
+            )
+        };
+        self.emit(plugins, kind.id(), None, Some(task), &words);
     }
 
     // ---------- 发 ----------

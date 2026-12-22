@@ -31,6 +31,7 @@ mod running;
 mod safe;
 mod secrets;
 mod source;
+mod steps;
 mod talk;
 mod trace;
 mod tree;
@@ -373,6 +374,16 @@ impl Native {
     /// 定时任务的一次运行没跑成。
     pub fn task_failed(&self, task: fr_core::notice::TaskRef, reason: &str) {
         self.0.notices.task_failed(&self.0.plugins, task, reason);
+    }
+
+    /// 定时任务的一次运行（含运行后的步骤）做完了、没做成。
+    pub fn task_ended(
+        &self,
+        task: fr_core::notice::TaskRef,
+        state: fr_core::tasks::RunState,
+        text: &str,
+    ) {
+        (self.0.notices).task_ended(&self.0.plugins, task, state, text);
     }
 
     /// `notify.*`：有哪些通知渠道、配了哪些；加、改、删、发一条测试的。改完回新的一份。
@@ -809,6 +820,11 @@ impl Native {
     /// 终端 `term` 的输入框里有没有没发出去的字（[`talk::Talk::draft`]）；没连着对话、认不出是 None。
     pub fn draft(&self, term: &str) -> Option<bool> {
         self.0.talk(term)?.draft()
+    }
+
+    /// 终端 `term` 里的程序答完了这一轮没有：没连着对话、还在干活、在等人的是 None。
+    pub fn turned(&self, term: &str) -> Option<talk::Turned> {
+        self.0.talk(term)?.turned()
     }
 
     /// 终端 `term` 里的程序连上对话了。

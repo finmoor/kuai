@@ -131,6 +131,14 @@ pub enum What {
     },
     /// 触发器
     Trigger {},
+    /// 定时任务运行什么（[`crate::steps::Job`]）
+    Job {},
+    /// 定时任务运行前后的步骤（[`crate::steps::Step`]）
+    Step {
+        /// 能放在哪
+        #[serde(default)]
+        when: Vec<crate::steps::When>,
+    },
     /// 主机来源
     Hosts {},
     /// 接入方式：不经 ssh 连主机
@@ -181,6 +189,8 @@ impl What {
             What::Notify {} => "notify",
             What::Notice { .. } => "notice",
             What::Trigger {} => "trigger",
+            What::Job {} => "job",
+            What::Step { .. } => "step",
             What::Hosts {} => "hosts",
             What::Reach {} => "reach",
             What::Connect(_) => "connect",

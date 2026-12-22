@@ -289,6 +289,8 @@ pub(crate) struct TaskEditor {
     kept_dir: Option<String>,
     /// 程序还没信任所选的仓库时，「保存时信任此目录」勾没勾
     trust_on_save: bool,
+    /// 编辑、复制的那个任务原来的：任务种类、步骤照它留着（这里还没有这几栏）
+    kept: model::Task,
     /// 新任务的目录名后面的几位随机字符：删了再建同名任务、两台电脑同时建同名任务，目录不重
     dir_tag: String,
     /// 模型的列表开着
@@ -595,6 +597,9 @@ impl TaskEditor {
             shell: Vec::new(),
             schedule: Schedule::Manual,
             check: String::new(),
+            job: None,
+            before: Vec::new(),
+            after: Vec::new(),
             enabled: true,
             missed: Missed::default(),
             overlap: Overlap::default(),
@@ -644,6 +649,7 @@ impl TaskEditor {
             saving: false,
             kept_dir,
             trust_on_save,
+            kept: base.clone(),
             dir_tag: new_dir_tag(),
             models_open: false,
             model_query,
@@ -1187,13 +1193,16 @@ impl TaskEditor {
             .worktree
             .then_some(self.base)
             .filter(|_| !repo.is_empty());
-        let task = model::Task {
+        let mut task = model::Task {
             id,
             name,
             prompt,
             repo,
             dir,
             worktree,
+            job: self.kept.job.clone(),
+            before: self.kept.before.clone(),
+            after: self.kept.after.clone(),
             trust,
             preset: self.preset.clone(),
             model,
@@ -1218,6 +1227,7 @@ impl TaskEditor {
             rev: self.editing.as_ref().map_or(0, |old| old.rev),
             on: self.trigger.read(cx).build(cx)?,
         };
+        task.follow_cells();
         model::check(&task).map_err(|err| format!("{err:#}"))?;
         Ok((machine, task))
     }

@@ -18,6 +18,7 @@ use crate::i18n::tr;
 use crate::moment::Moment;
 use crate::program::Program;
 use crate::schedule::{Schedule, Wall};
+use crate::steps::{self, End, Job, Step, StepRun, StepState, When};
 use crate::task::{Confirm, Launch};
 use crate::tf;
 
@@ -47,7 +48,8 @@ pub struct Task {
     /// 第一次运行时新建。选了仓库的是空的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dir: String,
-    /// 每次运行新建一个工作树；None 是直接在仓库里运行
+    /// 每次运行新建一个工作树；None 是直接在仓库里运行。跟着 `before` 里的 [`steps::WORKTREE`]
+    /// （[`Task::align`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeBase>,
     /// 替程序信任运行的目录：每次运行前 kuaid 看程序信任了没有，没有就写进它自己记
@@ -74,9 +76,20 @@ pub struct Task {
     pub shell: Vec<String>,
     pub schedule: Schedule,
     /// 运行前检查：到点先在仓库（没选仓库的在任务目录）里像在终端里那样运行这条命令，退出码不为 0
-    /// 就跳过这次（记「已跳过」和退出码），不建工作树、不开程序。空着不检查（能力 `task_check`）
+    /// 就跳过这次（记「已跳过」和退出码），不建工作树、不开程序。空着不检查（能力 `task_check`）。跟着
+    /// `before` 里的 [`steps::CHECK`]（[`Task::align`]）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub check: String,
+    /// 命令类的：直接运行它，不开 AI 程序，不用提示词、预设。下面这几样总是写出来：发来的任务里没有
+    /// 这一项，是客户端不认得它（[`fill_absent`]）
+    #[serde(default)]
+    pub job: Option<Job>,
+    /// 运行前依次做的：一步失败，这次就不运行
+    #[serde(default)]
+    pub before: Vec<Step>,
+    /// 运行后依次做的：AI 答完这一轮、命令的退出码是 0 才做，一步失败，后面的不做
+    #[serde(default)]
+    pub after: Vec<Step>,
     #[serde(default = "yes")]
     pub enabled: bool,
     #[serde(default)]
@@ -272,16 +285,83 @@ pub const TRIGGERS: &str = "task.triggers";
 
 impl Task {
     /// 运行的是哪个程序（程序表里写了参数写法的，[`Program::with_args`]）：命令是自定义的看命令本身，
-    /// 不然看预设。
+    /// 不然看预设。命令类的不算哪家。
     pub fn program(&self) -> Option<Program> {
-        Program::with_args(self.program_command())
+        Program::with_args(self.program_command()).filter(|_| self.job.is_none())
     }
 
-    /// 运行的程序的命令（认是哪家 AI 助手用）：自定义的是写的那条，不然是预设的。
+    /// 运行的程序的命令（认是哪家 AI 助手用）：自定义的是写的那条，不然是预设的。命令类的是它的命令，
+    /// 插件带来的没有。
     pub fn program_command(&self) -> &str {
-        match self.custom {
-            true => &self.launch.command,
-            false => &self.preset.command,
+        match (&self.job, self.custom) {
+            (Some(job), _) => job.line(),
+            (None, true) => &self.launch.command,
+            (None, false) => &self.preset.command,
+        }
+    }
+
+    /// 直接运行命令，不在 shell 里输入：运行完终端就结束，退出码说成没成。命令类的，和会自己退出、后面
+    /// 还有事要做的（运行后的步骤要看退出码）。
+    pub fn direct(&self) -> bool {
+        self.job.is_some() || !self.stays() && !self.after.is_empty()
+    }
+
+    /// `worktree`、`check` 两格和 `before` 里对应的两步是同一回事，改了哪边另一边跟着：只认得那两格的
+    /// 客户端改的是格子，别的改的是步骤。`old` 是存着的那一份。
+    pub(crate) fn align(&mut self, old: Option<&Task>) {
+        let find = |key: &str| self.before.iter().position(|one| one.step == key);
+        let (at, step) = match find(steps::CHECK) {
+            Some(at) => (Some(at), self.before[at].line().to_string()),
+            None => (None, String::new()),
+        };
+        // 新来的两边都写了：照步骤的
+        let moved = self.check != old.map_or("", |old| old.check.as_str());
+        if self.check.trim() != step {
+            match moved && (old.is_some() || at.is_none()) {
+                true => self.set_check(&self.check.clone()),
+                false => self.check = step,
+            }
+        }
+        let step = (self.before.iter().find(|one| one.step == steps::WORKTREE)).map(Step::base);
+        let moved = self.worktree != old.and_then(|old| old.worktree);
+        if self.worktree != step {
+            match moved && (old.is_some() || step.is_none()) {
+                true => self.set_worktree(self.worktree),
+                false => self.worktree = step,
+            }
+        }
+    }
+
+    /// 改过 `worktree`、`check` 两格以后，让步骤跟着它们。
+    pub fn follow_cells(&mut self) {
+        self.set_check(&self.check.clone());
+        self.set_worktree(self.worktree);
+    }
+
+    /// 运行前检查改成 `line`，空的去掉。原来没有的放在最前面：不通过就不用建工作树。
+    pub fn set_check(&mut self, line: &str) {
+        let at = (self.before.iter()).position(|one| one.step == steps::CHECK);
+        self.check = line.trim().to_string();
+        match (at, line.trim().is_empty()) {
+            (Some(at), true) => drop(self.before.remove(at)),
+            (Some(at), false) => self.before[at] = Step::check(line),
+            (None, true) => {}
+            (None, false) => self.before.insert(0, Step::check(line)),
+        }
+    }
+
+    /// 改成从 `base` 新建工作树，None 是不建。原来没有的放在检查后面、别的前面。
+    pub fn set_worktree(&mut self, base: Option<WorktreeBase>) {
+        let at = (self.before.iter()).position(|one| one.step == steps::WORKTREE);
+        self.worktree = base;
+        match (at, base) {
+            (Some(at), None) => drop(self.before.remove(at)),
+            (Some(at), Some(base)) => self.before[at] = Step::worktree(base),
+            (None, None) => {}
+            (None, Some(base)) => {
+                let checked = (self.before.iter()).position(|one| one.step == steps::CHECK);
+                (self.before).insert(checked.map_or(0, |at| at + 1), Step::worktree(base));
+            }
         }
     }
 
@@ -293,7 +373,7 @@ impl Task {
     /// 运行的是交互的 AI 程序：回答完不退出，停在输入框上等下一句，kuaid 闲置久了结束它，不按「保留
     /// 会话」结束。`opencode run` 这类运行结束即退出的不算。
     pub fn stays(&self) -> bool {
-        self.program().is_some() && !self.launch.exits
+        self.job.is_none() && self.program().is_some() && !self.launch.exits
     }
 
     /// 改成 `schedule` 以后启不启用（没说要启用、暂停时）：仅一次的任务运行过就停用了，改了时间算
@@ -384,8 +464,8 @@ pub enum Outcome {
     Skipped,
     /// 运行不了（工作树建不了、终端开不了）：原因在 [`Run::reason`]
     Failed,
-    /// 在等代理就绪（[`Run::wait`]），还没开终端。只出现在推给客户端的那份里，不存盘：常驻进程中途
-    /// 退出时，到期的运行在重启后照「错过的」重新排
+    /// 还没开终端：在等代理就绪（[`Run::wait`]），或者在做运行前的步骤。等代理的只出现在推给客户端的那份
+    /// 里，不存盘：常驻进程中途退出时，到期的运行在重启后照「错过的」重新排
     Waiting,
 }
 
@@ -496,9 +576,44 @@ pub struct Run {
     /// 那个对话会话转成了普通会话（[`TaskOp::Detach`]）：列在会话页里，不再算这次运行的
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chat_free: bool,
+    /// 终端里直接运行命令，运行完就结束（[`Task::direct`]）；退出码在 `exit`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
+    /// 怎么结束的；没有步骤、不是命令类的不记
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<End>,
+    /// 各步怎么样：运行前的，接着运行后的。没设步骤的是空的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<StepRun>,
+    /// 有一步说改动已经交出去了（合并请求开好了）：那时工作树在哪个提交。没有别的改动就删工作树
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean: Option<String>,
 }
 
 impl Run {
+    /// 还有步骤没做完：运行前的在做，或者运行后的还没做、在做。
+    pub fn unfinished(&self) -> bool {
+        self.outcome == Outcome::Waiting || self.steps.iter().any(|step| step.state.left())
+    }
+
+    /// 没做到的步骤不做了。
+    pub fn skip_rest(&mut self) {
+        for step in &mut self.steps {
+            if step.state.left() {
+                step.state = StepState::Skipped;
+            }
+        }
+    }
+
+    /// 会话还开着、能进它的终端（`state` 是 [`run_state`] 说的）。
+    pub fn enterable(&self, state: RunState) -> bool {
+        self.term.is_some()
+            && self.ended.is_none()
+            && !matches!(state, RunState::Ended | RunState::Detached)
+    }
+
     /// 这次运行名下的对话会话（「继续对话」开的、没转成普通会话的）。
     pub fn own_chat(&self) -> Option<&str> {
         self.chat.as_deref().filter(|_| !self.chat_free)
@@ -524,6 +639,16 @@ pub enum RunState {
     Failed,
     /// 在等主机的代理就绪，还没开终端
     Proxy,
+    /// 运行前、运行后有一步失败了
+    StepFailed,
+    /// 命令的退出码不是 0，AI 程序报错
+    RunFailed,
+    /// 等人回答等到了时限
+    Timeout,
+    /// 常驻进程断了，不知道做到哪了
+    Interrupted,
+    /// 额度用完了，在等重置
+    Quota,
 }
 
 impl Task {
@@ -544,12 +669,29 @@ impl RunState {
             RunState::Skipped => tr("已跳过"),
             RunState::Failed => tr("启动失败"),
             RunState::Proxy => tr("等待代理就绪"),
+            RunState::StepFailed => tr("步骤失败"),
+            RunState::RunFailed => tr("运行失败"),
+            RunState::Timeout => tr("已超时"),
+            RunState::Interrupted => tr("已中断"),
+            RunState::Quota => tr("等待额度重置"),
         }
     }
 
-    /// 要人处理的那两种（等待确认、启动失败）。算不算数还要看是哪一次，见 [`attention`]。
+    /// 没成。
+    pub fn failed(self) -> bool {
+        matches!(
+            self,
+            RunState::Failed
+                | RunState::StepFailed
+                | RunState::RunFailed
+                | RunState::Timeout
+                | RunState::Interrupted
+        )
+    }
+
+    /// 要人处理的（等待确认、没成的）。算不算数还要看是哪一次，见 [`attention`]。
     pub fn needs_hand(self) -> bool {
-        matches!(self, RunState::Asking | RunState::Failed)
+        self == RunState::Asking || self.failed()
     }
 
     /// 跑完了（「完成时通知」的那种）。
@@ -557,12 +699,9 @@ impl RunState {
         matches!(self, RunState::Done | RunState::Ended)
     }
 
-    /// 会话还开着、能进它的终端。
-    pub fn open(self) -> bool {
-        matches!(
-            self,
-            RunState::Running | RunState::Asking | RunState::Done | RunState::Unknown
-        )
+    /// 运行过、现在停着：看得到它的回答，能接着聊。
+    pub fn over(self) -> bool {
+        self.finished() || self.failed() && self != RunState::Failed
     }
 }
 
@@ -591,28 +730,39 @@ pub fn run_state(
     use crate::session_state::TermState;
     match run.outcome {
         Outcome::Skipped => return RunState::Skipped,
+        Outcome::Failed if run.end == Some(End::Step) => return RunState::StepFailed,
         Outcome::Failed => return RunState::Failed,
-        Outcome::Waiting => return RunState::Proxy,
+        Outcome::Waiting if run.wait.is_some() => return RunState::Proxy,
+        Outcome::Waiting => return RunState::Running,
         Outcome::Started => {}
     }
     if run.detached {
         return RunState::Detached;
     }
+    // 跑完了：运行后的步骤还没做完的不算
+    let over = |state: RunState| match run.end {
+        _ if run.unfinished() => RunState::Running,
+        Some(End::Step) => RunState::StepFailed,
+        Some(End::Failed) => RunState::RunFailed,
+        Some(End::Timeout) => RunState::Timeout,
+        Some(End::Interrupted) => RunState::Interrupted,
+        Some(End::Ok) | None => state,
+    };
     if run.ended.is_some() {
         return match chat.filter(|_| run.own_chat().is_some()) {
             Some(Status::Waiting) => RunState::Asking,
             Some(Status::Starting | Status::Running) => RunState::Running,
-            _ => RunState::Ended,
+            _ => over(RunState::Ended),
         };
     }
     let Some(look) = term else {
         // 会话已经没了，kuaid 下一次看的时候记上结束
         return match online {
-            true => RunState::Ended,
+            true => over(RunState::Ended),
             false => RunState::Unknown,
         };
     };
-    match (look.state, look.hook) {
+    let state = match (look.state, look.hook) {
         (TermState::Unknown, _) => RunState::Unknown,
         (_, Some(HookState::Asking)) => RunState::Asking,
         (_, Some(HookState::Working | HookState::Ready)) => RunState::Running,
@@ -620,15 +770,19 @@ pub fn run_state(
         (TermState::Running, None) => RunState::Running,
         (TermState::Quiet, None) if !look.seen => RunState::Running,
         (TermState::Quiet | TermState::Waiting | TermState::Idle, None) => RunState::Done,
+    };
+    match state {
+        RunState::Done => over(state),
+        _ => state,
     }
 }
 
-/// 这次运行要人处理（任务上计数、进「待查看」、通知）：等待确认的；启动失败的只算任务最近的一次，
+/// 这次运行要人处理（任务上计数、进「待查看」、通知）：等待确认的；没成的只算任务最近的一次，
 /// 任务还启用着（再运行成功了、暂停了就不算）。正常跑完的不算，要通知见 [`Task::notify_done`]。
 pub fn attention(file: &TaskFile, run: &Run, state: RunState) -> bool {
     match state {
         RunState::Asking => true,
-        RunState::Failed => {
+        state if state.failed() => {
             file.task(&run.task).is_some_and(|task| task.enabled)
                 && file
                     .runs_of(&run.task)
@@ -751,6 +905,20 @@ pub struct Owed {
     pub summary: String,
 }
 
+/// 有步骤没做完的运行，启动时那一刻的任务，见 [`TaskFile::snaps`]。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snap {
+    /// 运行记录编号
+    pub run: String,
+    pub task: Task,
+    /// 运行前的步骤给后面的环境变量
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<(String, String)>,
+    /// AI 最后一条回复，给运行后的步骤
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reply: String,
+}
+
 /// 一台主机上的全部任务和运行记录。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskFile {
@@ -771,6 +939,10 @@ pub struct TaskFile {
     /// 触发器叫了、还没启动完的（命令还没输完）：kuaid 退出、换成新程序的，下一个接着启动。不推给客户端
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owed: Vec<Owed>,
+    /// 步骤没做完的几次运行启动时的任务：步骤照这一份做，之后改了、删了任务不影响；kuaid 退出、换成新程序
+    /// 的，下一个照它接着做。不推给客户端
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snaps: Vec<Snap>,
     /// 推给客户端时带上的主机的钟，不存盘
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<Clock>,
@@ -812,6 +984,7 @@ impl TaskFile {
                     if *new && next.task(&task.id).is_some() {
                         bail!(tr("任务编号已存在，请重试"));
                     }
+                    task.align(next.task(&task.id));
                     if let Some(old) = next.task(&task.id)
                         && task.rev != 0
                         && task.rev != old.rev
@@ -885,6 +1058,7 @@ impl TaskFile {
                     let now = now_secs();
                     run.detached = true;
                     run.ended = Some(now);
+                    run.skip_rest();
                     // 还没停下过：用时记到转的时候
                     run.seconds.get_or_insert(now.saturating_sub(run.started));
                 }
@@ -892,10 +1066,24 @@ impl TaskFile {
         }
         let changed = next != *self;
         if changed {
+            next.trim_snaps();
             next.version = self.version + 1;
             *self = next;
         }
         Ok(changed)
+    }
+
+    /// 做完了的、运行记录已经没有了的，启动时的任务不再留着。
+    pub fn trim_snaps(&mut self) {
+        let runs = &self.runs;
+        (self.snaps).retain(|snap| {
+            runs.iter()
+                .any(|run| run.id == snap.run && run.unfinished())
+        });
+    }
+
+    pub fn snap(&self, run: &str) -> Option<&Snap> {
+        self.snaps.iter().find(|snap| snap.run == run)
     }
 
     /// 先占一个运行记录的编号：等代理时显示的和记下来的是同一个编号，客户端拿它跟到底。
@@ -913,13 +1101,20 @@ impl TaskFile {
         }
         let id = run.id.clone();
         let task = run.task.clone();
+        // 做运行前的步骤时已经有一条了：原地换掉
+        if let Some(kept) = self.run_mut(&id) {
+            *kept = run;
+            self.version += 1;
+            return id;
+        }
         self.runs.insert(0, run);
         let mut seen = 0;
         self.runs.retain(|run| {
             if run.task != task {
                 return true;
             }
-            if run.term.is_some() && run.ended.is_none() || run.own_chat().is_some() {
+            let open = run.term.is_some() && run.ended.is_none();
+            if open || run.own_chat().is_some() || run.unfinished() {
                 return true;
             }
             seen += 1;
@@ -952,6 +1147,32 @@ pub fn keep_unknown(ops: &mut [TaskOp], file: &TaskFile, client: &str) {
         // 运行前检查：2.4.0 加的
         if version < (2, 4, 0) {
             task.check = old.check.clone();
+        }
+    }
+}
+
+/// 不认得就不会写出来的几项（认得的总是写，见 [`Task::job`]）
+const LATER: [&str; 3] = ["job", "before", "after"];
+
+/// 发来的 `task.apply`（没解析的）里整个换掉的任务少了 [`LATER`] 里的：发来的一方不认得，照存着的补上。
+pub fn fill_absent(params: &mut serde_json::Value, file: &TaskFile) {
+    let ops = params.get_mut("ops").and_then(|ops| ops.as_array_mut());
+    for op in ops.into_iter().flatten() {
+        let Some(task) = op.get_mut("task").and_then(|task| task.as_object_mut()) else {
+            continue;
+        };
+        let Some(old) = (task.get("id").and_then(|id| id.as_str())).and_then(|id| file.task(id))
+        else {
+            continue;
+        };
+        if LATER.iter().all(|key| task.contains_key(*key)) {
+            continue;
+        }
+        let old = serde_json::to_value(old).unwrap_or_default();
+        for key in LATER {
+            if !task.contains_key(key) {
+                task.insert(key.to_string(), old[key].clone());
+            }
         }
     }
 }
@@ -1043,7 +1264,7 @@ fn now_secs() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// 检查一个任务能不能存：名字、提示词、仓库、命令不能空，表达式不能写错。
+/// 检查一个任务能不能存：名字、提示词、仓库、命令不能空，步骤、表达式不能写错。
 pub fn check(task: &Task) -> Result<()> {
     if task.id.trim().is_empty() {
         bail!(tr("任务 ID 为空"));
@@ -1051,8 +1272,14 @@ pub fn check(task: &Task) -> Result<()> {
     if task.name.trim().is_empty() {
         bail!(tr("请填写名称"));
     }
-    if task.prompt.trim().is_empty() {
-        bail!(tr("请填写提示词"));
+    match &task.job {
+        Some(job) => {
+            if let Some(problem) = job.problem() {
+                bail!(problem);
+            }
+        }
+        None if task.prompt.trim().is_empty() => bail!(tr("请填写提示词")),
+        None => {}
     }
     match (task.repo.trim().is_empty(), task.dir.is_empty()) {
         (true, true) => bail!(tr("请选择仓库")),
@@ -1070,11 +1297,20 @@ pub fn check(task: &Task) -> Result<()> {
             }
         }
     }
-    if task.launch.command.trim().is_empty() {
+    for (when, list) in [(When::Before, &task.before), (When::After, &task.after)] {
+        if let Some(problem) = list.iter().find_map(|step| step.problem(when)) {
+            bail!(problem);
+        }
+    }
+    let trees = (task.before.iter()).filter(|one| one.step == steps::WORKTREE);
+    if trees.count() > 1 {
+        bail!(tr("只能新建一个工作树"));
+    }
+    if task.job.is_none() && task.launch.command.trim().is_empty() {
         bail!(tr("预设命令为空"));
     }
     // 自定义的命令里不加模型，填着也不用
-    if let Some(problem) = (!task.custom)
+    if let Some(problem) = (!task.custom && task.job.is_none())
         .then(|| crate::task::model_problem(&task.model))
         .flatten()
     {
@@ -1089,7 +1325,7 @@ pub fn check(task: &Task) -> Result<()> {
         let name = program.rsplit(['\\', '/']).next().unwrap_or_default();
         name.to_lowercase().trim_end_matches(".exe") == "cmd"
     });
-    if cmd && task.launch.unreachable_in(crate::task::Shell::Cmd) {
+    if cmd && task.job.is_none() && task.launch.unreachable_in(crate::task::Shell::Cmd) {
         bail!(tr(CMD_NO_PROMPT));
     }
     Ok(())
@@ -1158,9 +1394,11 @@ pub fn load(path: &Path) -> TaskFile {
             backup()
         }
     };
-    // 旧版本存的任务没有修订号：从 1 起，保存时才查得出别处改过（从上一份读的也一样）
     for task in &mut file.tasks {
+        // 旧版本存的任务没有修订号：从 1 起，保存时才查得出别处改过（从上一份读的也一样）
         task.rev = task.rev.max(1);
+        // 旧版本存的「在新工作树中运行」「运行前检查」转成步骤
+        task.align(None);
     }
     file
 }
@@ -1385,6 +1623,9 @@ mod tests {
                 time: Time::new(9, 0),
             },
             check: String::new(),
+            job: None,
+            before: Vec::new(),
+            after: Vec::new(),
             enabled: true,
             missed: Missed::CatchUp,
             overlap: Overlap::Skip,
@@ -1393,6 +1634,175 @@ mod tests {
             rev: 0,
             on: None,
         }
+    }
+
+    #[test]
+    fn 工作树和检查两格跟着步骤走_只认得格子的改了也算() {
+        let keys = |task: &Task| -> Vec<String> {
+            (task.before.iter())
+                .map(|one| one.step.trim_start_matches("kuai/").to_string())
+                .collect()
+        };
+        // 旧的存下来的：转成步骤，先检查再建工作树，两格不变
+        let mut kept = task("a");
+        kept.check = "test -f ready".into();
+        kept.worktree = Some(WorktreeBase::Remote);
+        let wanted = (kept.check.clone(), kept.worktree);
+        kept.align(None);
+        assert_eq!(keys(&kept), ["check", "worktree"]);
+        assert_eq!((kept.check.clone(), kept.worktree), wanted);
+        assert_eq!(kept.before[1].base(), WorktreeBase::Remote);
+        let again = kept.clone();
+        kept.align(Some(&again));
+        assert_eq!(kept, again, "转好了的不再动");
+        // 只认得格子的：步骤原样带回来，改的是格子
+        let mut sent = kept.clone();
+        sent.before.push(Step::command("npm ci"));
+        let stored = sent.clone();
+        sent.check = String::new();
+        sent.worktree = Some(WorktreeBase::Head);
+        sent.align(Some(&stored));
+        assert_eq!(keys(&sent), ["worktree", "command"]);
+        assert_eq!(sent.before[0].base(), WorktreeBase::Head);
+        // 改步骤的：格子跟着
+        let mut sent = stored.clone();
+        sent.before.retain(|one| one.step != steps::WORKTREE);
+        sent.before[0] = Step::check("true");
+        sent.align(Some(&stored));
+        assert_eq!((sent.check.as_str(), sent.worktree), ("true", None));
+        // 新建的两边都写了：照步骤的
+        let mut fresh = task("b");
+        fresh.check = "one".into();
+        fresh.before = vec![Step::command("npm ci"), Step::check("two")];
+        fresh.align(None);
+        assert_eq!((fresh.check.as_str(), fresh.before.len()), ("two", 2));
+    }
+
+    #[test]
+    fn 不认得步骤的客户端发来的_照存着的补上() {
+        let mut file = TaskFile::default();
+        let mut kept = task("a");
+        kept.after = vec![Step::command("npm test")];
+        kept.job = Some(Job::command("make"));
+        file.apply(&[TaskOp::Set {
+            task: Box::new(kept),
+            new: true,
+        }])
+        .unwrap();
+        let mut sent = serde_json::json!({ "ops": [
+            { "op": "set", "task": task("a") },
+            { "op": "set", "task": task("b") },
+            { "op": "remove", "id": "a" },
+        ]});
+        let old = sent["ops"][0]["task"].as_object_mut().unwrap();
+        old.remove("job");
+        old.remove("after");
+        old.insert("before".into(), serde_json::json!([]));
+        fill_absent(&mut sent, &file);
+        let task = &sent["ops"][0]["task"];
+        assert_eq!(task["after"][0]["values"]["line"], "npm test");
+        assert_eq!(task["job"]["job"], steps::COMMAND);
+        assert_eq!(task["before"], serde_json::json!([]), "写了的照写的");
+        assert_eq!(sent["ops"][1]["task"]["after"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn 命令类的不用提示词和预设_步骤写错了存不了() {
+        let _zh = crate::i18n::scoped(Some(crate::i18n::Lang::Zh));
+        let mut one = task("a");
+        one.prompt.clear();
+        one.launch.command.clear();
+        assert!(check(&one).is_err());
+        one.job = Some(Job::command("make"));
+        check(&one).unwrap();
+        assert!(one.direct() && !one.stays() && one.program().is_none());
+        assert_eq!(one.program_command(), "make");
+        one.job = Some(Job::command(""));
+        assert_eq!(check(&one).unwrap_err().to_string(), "请填写命令");
+        let mut one = task("a");
+        assert!(!one.direct());
+        one.after = vec![Step::command("npm test")];
+        check(&one).unwrap();
+        assert!(!one.direct(), "AI 程序答完不退出");
+        one.after.push(Step::worktree(WorktreeBase::Head));
+        assert!(check(&one).is_err());
+        one.after.pop();
+        one.before = vec![Step::worktree(WorktreeBase::Head); 2];
+        assert_eq!(check(&one).unwrap_err().to_string(), "只能新建一个工作树");
+    }
+
+    #[test]
+    fn 步骤没做完的运行_算运行中_不裁掉_启动时的任务留着() {
+        let step = |when, state| StepRun {
+            when,
+            state,
+            ..StepRun::default()
+        };
+        let mut run = Run {
+            id: "r1".into(),
+            task: "a".into(),
+            outcome: Outcome::Waiting,
+            steps: vec![
+                step(When::Before, StepState::Running),
+                step(When::After, StepState::Waiting),
+            ],
+            ..Run::default()
+        };
+        let state = |run: &Run| run_state(run, None, None, true);
+        assert_eq!(state(&run), RunState::Running);
+        let mut file = TaskFile::default();
+        file.apply(&[TaskOp::Set {
+            task: Box::new(task("a")),
+            new: true,
+        }])
+        .unwrap();
+        file.add_run(run.clone());
+        file.snaps.push(Snap {
+            run: "r1".into(),
+            task: task("a"),
+            env: Vec::new(),
+            reply: String::new(),
+        });
+        for n in 2..70 {
+            file.add_run(Run {
+                id: format!("r{n}"),
+                task: "a".into(),
+                outcome: Outcome::Skipped,
+                ..Run::default()
+            });
+        }
+        file.trim_snaps();
+        assert_eq!(file.runs.len(), RUNS_KEPT + 1);
+        assert!(file.snap("r1").is_some());
+        // 终端结束了、运行后的步骤还没做完：还在运行
+        run.outcome = Outcome::Started;
+        run.steps[0].state = StepState::Ok;
+        run.ended = Some(9);
+        run.end = Some(End::Ok);
+        assert_eq!(state(&run), RunState::Running);
+        file.add_run(run.clone());
+        assert_eq!(file.runs.len(), RUNS_KEPT + 1, "原地换掉，不多一条");
+        run.steps[1].state = StepState::Failed;
+        run.end = Some(End::Step);
+        assert_eq!(state(&run), RunState::StepFailed);
+        assert!(!run.unfinished());
+        *file.run_mut("r1").unwrap() = run.clone();
+        file.trim_snaps();
+        assert!(file.snaps.is_empty());
+        for (end, wanted) in [
+            (End::Ok, RunState::Ended),
+            (End::Failed, RunState::RunFailed),
+            (End::Timeout, RunState::Timeout),
+            (End::Interrupted, RunState::Interrupted),
+        ] {
+            run.end = Some(end);
+            assert_eq!(state(&run), wanted);
+        }
+        // 运行前就失败的：没开过终端
+        run.outcome = Outcome::Failed;
+        run.end = Some(End::Step);
+        assert_eq!(state(&run), RunState::StepFailed);
+        assert!(RunState::StepFailed.needs_hand());
     }
 
     #[test]

@@ -483,6 +483,11 @@ function trouble(key, err) {
   notify("trigger.state", { key, ...(err ? { error: errorOf("trigger.state", err) } : {}) });
 }
 
+/** 正在做的这一步（`step.run`）的输出，接在后面。`key` 是请求里的。 */
+function output(key, text) {
+  if (text) notify("step.output", { key, text });
+}
+
 /** 这个会话的记录变了，请 kuaid 来读。 */
 function dirty(at) {
   notify("records.dirty", { at });
@@ -623,6 +628,7 @@ module.exports = {
   log,
   notice,
   notify,
+  output,
   pages,
   progress,
   run,

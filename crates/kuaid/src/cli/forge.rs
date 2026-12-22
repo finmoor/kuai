@@ -7,6 +7,7 @@ use fr_core::forge::{
     Requests, RequestsAsk, Review, SetAsk, Site, State, Tested, Trouble, method as m,
 };
 use fr_core::i18n::{tr, trc};
+use fr_core::protocol::ApiError;
 use fr_core::tf;
 use serde_json::json;
 
@@ -135,7 +136,19 @@ pub fn forge(ctx: &Ctx, cmd: ForgeCmd) -> Result<()> {
                 },
                 draft,
             };
-            let made: Created = client.call_as(m::CREATE, json!(ask))?;
+            let made = client.call_as::<Created>(m::CREATE, json!(ask));
+            // 没建成是哪一种、已经有了的是哪一个：脚本照它分
+            if let Err(err) = &made
+                && ctx.json
+                && let Some(ApiError { details, .. }) = err.downcast_ref()
+                && !details.is_null()
+            {
+                out::json(&match details.get("why") {
+                    Some(_) => json!({ "trouble": details }),
+                    None => details.clone(),
+                })?;
+            }
+            let made = made?;
             if ctx.json {
                 return out::json(&made);
             }

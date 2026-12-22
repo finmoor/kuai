@@ -80,6 +80,7 @@ pub mod ssh_import;
 pub mod stash;
 pub mod state;
 pub mod status;
+pub mod steps;
 pub mod store;
 pub mod sync_view;
 pub mod system;
