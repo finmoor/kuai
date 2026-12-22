@@ -1,0 +1,811 @@
+//! 另装的插件（`plugins/extra`）真的装上用一遍：起一个隔离的常驻进程，`kuai plugin add`、`enable`，从命令行
+//! 用一次它做的功能点，核对结果。每个插件一条，Windows、Linux 都跑。
+//!
+//! 网络上的东西是本机的假服务器，AI 程序是替身，不起真的。插件都是 Node.js 写的：没有 Node 时在 CI 上算失败，
+//! 在别处跳过。
+#![cfg(any(windows, target_os = "linux"))]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 不让测试继承的代理变量（大小写两种都去掉）：假服务器在本机
+const PROXY_VARS: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
+
+/// 仓库里的一个目录。
+fn repo(dir: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(dir)
+}
+
+/// 一个临时的主目录，装着 kuaid。丢弃时让常驻进程退出、删掉目录。
+struct Home {
+    dir: PathBuf,
+    exe: PathBuf,
+    env: Vec<(String, String)>,
+}
+
+impl Home {
+    /// 没有 Node.js 的是 None。
+    fn new() -> Option<Home> {
+        let node = Command::new("node").arg("--version").output();
+        if !node.is_ok_and(|out| out.status.success()) {
+            assert!(std::env::var_os("CI").is_none(), "CI 上要有 Node.js");
+            eprintln!("没有 Node.js，跳过");
+            return None;
+        }
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        // Windows 上放 target/tmp：Defender 拦系统临时目录里没签名的程序。Linux 上放系统的临时目录：
+        // 套接字的路径不能太长
+        let tmp = match cfg!(windows) {
+            true => Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .components()
+                .collect(),
+            false => std::env::temp_dir(),
+        };
+        let dir: PathBuf = tmp.join(format!(
+            "kuaid-plugin-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join(".kuai").join("1.0.0-plugins");
+        std::fs::create_dir_all(&bin).unwrap();
+        let kuaid = std::env::var_os("KUAID_BIN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_kuaid")));
+        let exe = bin.join(kuaid.file_name().unwrap());
+        link(&kuaid, &exe);
+        if cfg!(windows) {
+            for file in ["conpty.dll", "OpenConsole.exe"] {
+                link(&repo("vendor/conpty/x64").join(file), &bin.join(file));
+            }
+        }
+        Some(Home {
+            dir,
+            exe,
+            env: Vec::new(),
+        })
+    }
+
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.exe);
+        for name in PROXY_VARS {
+            cmd.env_remove(name).env_remove(name.to_ascii_lowercase());
+        }
+        cmd.env("KUAI_LANG", "zh-CN")
+            // 终端里不开 PowerShell：它把敲的命令记进用户的历史
+            .env("FR_TEST_SHELL", "cmd.exe")
+            .env("SHELL", "/bin/sh")
+            .env("FR_PROFILE", "release")
+            .env("FR_SETTINGS", self.dir.join("settings.json"))
+            .env("FR_KUAID_HOME", &self.dir)
+            .env_remove("SSH_AUTH_SOCK")
+            .env_remove("XDG_CONFIG_HOME")
+            .envs(self.env.iter().cloned())
+            .current_dir(&self.dir);
+        if !cfg!(windows) {
+            cmd.env("HOME", &self.dir);
+        }
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> (bool, String, String) {
+        let out = (self.command().args(args))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+        (out.status.success(), text(&out.stdout), text(&out.stderr))
+    }
+
+    /// 运行一条该成功的 `kuai …`，回它写的。
+    fn kuai(&self, args: &[&str]) -> String {
+        let (ok, out, err) = self.run(args);
+        assert!(ok, "{args:?}：{out}\n{err}");
+        out
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let mut args = args.to_vec();
+        args.push("--json");
+        let out = self.kuai(&args);
+        serde_json::from_str(&out).unwrap_or_else(|err| panic!("{args:?}：{err}\n{out}"))
+    }
+
+    /// 运行一条该失败的，回它报的错。
+    fn fails(&self, args: &[&str]) -> String {
+        let (ok, out, err) = self.run(args);
+        assert!(!ok, "{args:?} 应当失败：{out}");
+        err
+    }
+
+    /// 装上 `plugins/extra` 里的一个插件，启用。
+    fn add(&self, plugin: &str) {
+        let source = repo("plugins/extra").join(plugin);
+        self.kuai(&["plugin", "add", &source.to_string_lossy(), "-q"]);
+        self.kuai(&["plugin", "enable", &self.newest(), "--yes"]);
+    }
+
+    /// 最后装的那个插件的名字（和目录名不一定一样）。
+    fn newest(&self) -> String {
+        let listed = self.json(&["plugin", "list"]);
+        let last = listed["plugins"].as_array().unwrap().last().unwrap();
+        last["name"].as_str().unwrap().to_string()
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join(".kuai/run/kuaid.log")).unwrap_or_default()
+    }
+
+    /// 等到 `check` 回的不是 None。
+    fn wait<T>(&self, what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(found) = check() {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "等不到：{what}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// 在主目录下写一个文件，回它的完整路径。
+    fn write(&self, path: &str, text: &str) -> String {
+        let file = self.dir.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        file.to_string_lossy().into_owned()
+    }
+
+    fn stop(&self) {
+        let _ = self.command().arg("--stop").output();
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        self.stop();
+        if std::thread::panicking() {
+            eprintln!("---- 常驻进程的日志 ----\n{}", self.log());
+        }
+        // 程序文件要等进程真的退出才删得掉
+        for _ in 0..50 {
+            if std::fs::remove_dir_all(&self.dir).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// 硬链接，不在一个盘上才拷贝。
+fn link(from: &Path, to: &Path) {
+    if std::fs::hard_link(from, to).is_err() {
+        std::fs::copy(from, to).unwrap();
+    }
+}
+
+/// 一个没人用的端口，已经占着。各条测试用的不一样。
+fn listener() -> TcpListener {
+    static NEXT: AtomicU16 = AtomicU16::new(47110);
+    loop {
+        let port = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert!(port < 47130, "47110～47129 都占着");
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+            return listener;
+        }
+    }
+}
+
+/// 收到的一个 HTTP 请求。
+struct Asked {
+    /// `POST /path`
+    line: String,
+    /// 小写
+    headers: String,
+    body: Value,
+}
+
+/// 本机的假服务器：照 `answer` 回（状态码、JSON），收到的留在 `seen`。
+struct Server {
+    url: String,
+    seen: Receiver<Asked>,
+}
+
+impl Server {
+    fn new(answer: impl Fn(&Asked) -> (u16, Value) + Send + 'static) -> Server {
+        let listener = listener();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let Some(asked) = read_request(&stream) else {
+                    continue;
+                };
+                let (status, body) = answer(&asked);
+                let body = body.to_string();
+                let _ = write!(
+                    &stream,
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                if tx.send(asked).is_err() {
+                    break;
+                }
+            }
+        });
+        Server { url, seen }
+    }
+
+    fn next(&self, what: &str) -> Asked {
+        (self.seen.recv_timeout(TIMEOUT)).unwrap_or_else(|_| panic!("没收到：{what}"))
+    }
+}
+
+fn read_request(stream: &TcpStream) -> Option<Asked> {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") && headers != "\r\n" {
+        if reader.read_line(&mut headers).ok()? == 0 {
+            return None;
+        }
+    }
+    let headers = headers.to_lowercase();
+    let length = (headers.lines())
+        .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok())
+        .unwrap_or(0);
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    Some(Asked {
+        line: line.rsplit_once(' ')?.0.to_string(),
+        headers,
+        body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+    })
+}
+
+/// 发一个 HTTP 请求，回状态码。连不上是 None。
+fn request(port: u16, line: &str, token: &str) -> Option<u16> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    write!(
+        stream,
+        "{line} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).ok()?;
+    reply.split(' ').nth(1)?.parse().ok()
+}
+
+#[test]
+fn 文件预览_notebook() {
+    let Some(home) = Home::new() else { return };
+    let book = json!({
+        "nbformat": 4, "nbformat_minor": 5,
+        "metadata": { "language_info": { "name": "python" } },
+        "cells": [
+            { "cell_type": "markdown", "source": ["# 标题\n", "说明"] },
+            { "cell_type": "code", "execution_count": 2, "source": "print('hi')",
+              "outputs": [
+                { "output_type": "stream", "name": "stdout", "text": ["hi\n"] },
+                { "output_type": "display_data", "data": { "image/png": "AAAA", "text/plain": "<Figure>" } },
+              ] },
+        ],
+    });
+    let file = home.write("分析.ipynb", &book.to_string());
+    // 没装的时候预览不了
+    assert!(home.fails(&["fs", "preview", &file]).contains("预览"));
+    home.add("notebook");
+    let preview = home.json(&["fs", "preview", &file]);
+    assert_eq!(
+        (preview["format"].as_str(), preview["by"].as_str()),
+        (Some("markdown"), Some("notebook"))
+    );
+    assert_eq!(
+        preview["text"],
+        "# 标题\n说明\n\n`In [2]`\n\n```python\nprint('hi')\n```\n\n```\nhi\n```\n\n*[图片]*"
+    );
+    // 没写明的（图片没给出来）要说
+    assert_eq!(preview["plain"], true);
+    // 打不开的：几种常见的有统一的说法，插件说的原因进日志
+    let bad = home.write("坏的.ipynb", "not json");
+    let err = home.fails(&["fs", "preview", &bad]);
+    assert!(err.contains("文件已损坏"), "{err}");
+    assert!(home.log().contains("不是 JSON"));
+}
+
+#[test]
+fn 通知渠道_ntfy() {
+    let Some(home) = Home::new() else { return };
+    home.add("ntfy");
+    let server = Server::new(|asked| match asked.body["topic"].as_str() {
+        Some("closed") => (403, json!({ "code": 40301, "error": "forbidden" })),
+        _ => (200, json!({ "id": "x" })),
+    });
+    let at = format!("server={}", server.url);
+    let id = home.kuai(&[
+        "notify",
+        "add",
+        "ntfy",
+        "topic=demo",
+        &at,
+        "token=s3cret",
+        "-q",
+    ]);
+    home.kuai(&["notify", "test", &id]);
+    let asked = server.next("测试通知");
+    assert_eq!(asked.line, "POST /");
+    assert!(asked.headers.contains("authorization: bearer s3cret"));
+    assert_eq!(asked.body["topic"], "demo");
+    for key in ["title", "message"] {
+        assert!(!asked.body[key].as_str().unwrap().is_empty(), "{key}");
+    }
+    assert!(asked.body["priority"].is_number());
+    // 密码类的不写出来
+    let listed = home.kuai(&["notify", "list", "--json"]);
+    assert!(!listed.contains("s3cret"), "{listed}");
+    // 对方不收的，原因要看得到
+    home.kuai(&["notify", "set", &id, "topic=closed"]);
+    let err = home.fails(&["notify", "test", &id]);
+    assert!(err.contains("HTTP 403 forbidden"), "{err}");
+}
+
+#[test]
+fn 通知类型_订阅_常驻_disk_watch() {
+    let Some(home) = Home::new() else { return };
+    home.add("disk-watch");
+    let hook = Server::new(|_| (200, json!({})));
+    let url = format!("url={}/hook", hook.url);
+    home.kuai(&["notify", "add", "webhook", &url, "--on", "disk-watch/low"]);
+    // 随便哪个盘都用了 1% 以上；改了设置，插件重起，起来就看一次
+    home.kuai(&["plugin", "config", "disk-watch", "percent=1"]);
+    let told = hook.next("磁盘将满").body;
+    assert_eq!(told["kind"], "disk-watch/low", "{told}");
+    let text = told["title"].as_str().unwrap();
+    assert!(text.contains("已用 ") && text.ends_with('%'), "{told}");
+    assert!(
+        told["text"].as_str().unwrap().starts_with("剩余 "),
+        "{told}"
+    );
+
+    // 订阅着「定时任务未能运行」：马上再看一次，写上是哪个任务。仓库没了，任务起不来
+    let gone = home.dir.join("gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    home.kuai(&[
+        "task",
+        "add",
+        "--name",
+        "夜间构建",
+        "--repo",
+        &gone.to_string_lossy(),
+        "--command",
+        "echo",
+        "--prompt",
+        "hi",
+    ]);
+    std::fs::remove_dir_all(&gone).unwrap();
+    let _ = home.run(&["task", "run", "夜间构建"]);
+    let told = hook.next("任务没跑成以后的磁盘将满").body;
+    assert!(
+        (told["text"].as_str().unwrap()).contains("任务「夜间构建」刚才没有运行成功"),
+        "{told}"
+    );
+    // 它报的时候还问了有哪些会话
+    assert!(!home.log().contains("没问到会话"));
+}
+
+#[test]
+fn 触发器_http_trigger() {
+    let Some(home) = Home::new() else { return };
+    home.add("http-trigger");
+    let port = listener().local_addr().unwrap().port();
+    let add = |name: &str, path: &str| {
+        let with = format!("path={path}");
+        home.kuai(&[
+            "task",
+            "add",
+            "--name",
+            name,
+            "--repo",
+            "-",
+            "--command",
+            "echo",
+            "--prompt",
+            "built",
+            "--on",
+            "http",
+            "--with",
+            &with,
+            "--enabled",
+            "yes",
+        ])
+    };
+    home.kuai(&[
+        "plugin",
+        "config",
+        "http-trigger",
+        "token=s3cret",
+        &format!("port={port}"),
+    ]);
+    add("构建", "/build/");
+    home.wait("端口开了", || request(port, "POST /other", "s3cret"));
+    assert_eq!(request(port, "POST /other", "s3cret"), Some(404));
+    assert_eq!(request(port, "POST /build", "wrong"), Some(401));
+    assert_eq!(request(port, "POST /build", "s3cret"), Some(202));
+    let run = home.wait("任务运行了", || {
+        let runs = home.json(&["task", "runs", "构建"]);
+        (runs["items"].as_array().unwrap().iter())
+            .find(|run| run["cause"].is_string())
+            .cloned()
+    });
+    assert_eq!(run["cause"], "POST /build", "{run}");
+    let runs = home.json(&["task", "runs"]);
+    assert_eq!(
+        runs["items"].as_array().unwrap().len(),
+        1,
+        "口令不对的不运行"
+    );
+
+    // 叫停常驻进程：插件跟着退出，端口放开
+    home.stop();
+    home.wait("端口放开", || {
+        TcpListener::bind(("127.0.0.1", port)).ok()
+    });
+}
+
+/// 替身的 `pi`：起来就写好一轮对话的记录，画出输入框；说一句答一句。
+const FAKE_PI: &str = r#"
+const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
+const args = process.argv.slice(2);
+if (args.includes("--version")) return console.log("1.2.0");
+if (args.includes("--list-models")) return console.log("provider  model  context  output  thinking\nacme  big  200K  32K  yes");
+const cwd = process.cwd(), id = crypto.randomUUID(), started = new Date().toISOString();
+const dir = path.join(process.env.PI_CODING_AGENT_DIR, "sessions", `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
+const file = path.join(dir, `${started.replace(/[:.]/g, "-")}_${id}.jsonl`);
+let last = null;
+const put = (entry) => fs.appendFileSync(file, JSON.stringify({ timestamp: new Date().toISOString(), ...entry }) + "\n");
+const say = (message) => { const id = crypto.randomUUID(); put({ type: "message", id, parentId: last, message }); last = id; };
+const text = (text) => [{ type: "text", text }];
+fs.mkdirSync(dir, { recursive: true });
+put({ type: "session", version: 3, id, timestamp: started, cwd });
+put({ type: "model_change", id: (last = "m1"), parentId: null, provider: "acme", modelId: "big" });
+say({ role: "user", content: text("跑一下 <script>alert(1)</script>") });
+say({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "c1", name: "bash", arguments: { command: "echo built" } }] });
+say({ role: "toolResult", toolCallId: "c1", content: text("built\n"), isError: false });
+say({ role: "assistant", stopReason: "stop", content: text("**好了**") });
+
+const rule = "─".repeat(60);
+let draft = "";
+const draw = () => process.stdout.write("\x1b[H\x1b[2J" + [rule, draft, rule, cwd, "$0.000 0.0%/200k (auto)   big • low"].join("\r\n"));
+process.stdout.write("\x1b[?1049h\x1b[?2004h");
+draw();
+process.stdin.setRawMode(true);
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (data) => {
+  for (const key of data.replace(/\x1b\[20[01]~/g, "")) {
+    if (key === "\x03") process.exit(0);
+    else if (key === "\x15") draft = "";
+    else if (key === "\r" && draft) {
+      say({ role: "user", content: text(draft) });
+      say({ role: "assistant", stopReason: "stop", content: text(`收到：${draft}`) });
+      draft = "";
+    } else if (key >= " ") draft += key;
+  }
+  draw();
+});
+"#;
+
+/// 把 [`FAKE_PI`] 照 npm 装命令的样子放进主目录的 `bin`，回运行它的命令。
+fn fake_pi(home: &mut Home) -> String {
+    let script = home.write("bin/node_modules/fake-pi/cli.js", FAKE_PI);
+    home.write(
+        "bin/node_modules/fake-pi/package.json",
+        &json!({ "name": "fake-pi", "bin": { "pi": "cli.js" } }).to_string(),
+    );
+    let command = match cfg!(windows) {
+        true => home.write("bin/pi.cmd", &format!("@node \"{script}\" %*\r\n")),
+        false => home.write(
+            "bin/pi",
+            &format!("#!/bin/sh\nexec node '{script}' \"$@\"\n"),
+        ),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // 插件自己也运行 pi（问版本、模型）：找到的要是替身，不是这台机器上装的
+    let mut dirs = vec![home.dir.join("bin")];
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let dirs = std::env::join_paths(dirs).unwrap();
+    let dirs = dirs.to_string_lossy().into_owned();
+    home.env = vec![
+        ("PATH".into(), dirs.clone()),
+        ("FR_TEST_PATH".into(), dirs),
+        (
+            "PI_CODING_AGENT_DIR".into(),
+            home.dir.join("pi-home").to_string_lossy().into_owned(),
+        ),
+    ];
+    command
+}
+
+#[test]
+fn 自带程序_会话_画面_pi_和导出_export_html() {
+    let Some(mut home) = Home::new() else { return };
+    let command = fake_pi(&mut home);
+    home.add("pi");
+    home.add("export-html");
+    let code = home.dir.join("code");
+    std::fs::create_dir_all(&code).unwrap();
+
+    // 终端里起它：认出是哪家程序、连上对话、停在输入框上
+    let code = code.to_string_lossy();
+    let term = home.kuai(&["session", "new", "--cwd", &code, "-q", "--", &command]);
+    let session = home.wait("连上对话", || {
+        let shown = home.json(&["session", "show", &term]);
+        (shown["talk"]["status"] == "idle").then_some(shown)
+    });
+    assert_eq!(session["talk"]["agent"], "pi-agent/pi", "{session}");
+    // 能选的模型是它问替身问来的
+    assert_eq!(home.kuai(&["models", "pi-agent/pi", "-q"]), "acme/big");
+    // 对话里说一句：kuaid 照插件认的画面写进输入框、核对、回车，回答从记录里读出来
+    let said = home.kuai(&[
+        "session",
+        "send",
+        &term,
+        "再跑一次",
+        "--wait",
+        "--timeout",
+        "30s",
+    ]);
+    assert!(said.contains("收到：再跑一次"), "{said}");
+
+    // 导出成网页：里面的字全都转义过
+    let formats = home.kuai(&["session", "formats", "-q"]);
+    assert!(
+        formats.lines().any(|id| id == "export-html/html"),
+        "{formats}"
+    );
+    let page = |args: &[&str]| {
+        let mut args = args.to_vec();
+        args.extend(["--format", "export-html/html"]);
+        let page = home.kuai(&args);
+        for part in [
+            "跑一下 &#60;script&#62;alert(1)&#60;/script&#62;",
+            "echo built",
+            "<strong>好了</strong>",
+            "收到：再跑一次",
+        ] {
+            assert!(page.contains(part), "没有 {part}：{page}");
+        }
+        assert!(!page.contains("<script"), "{page}");
+        assert!(page.starts_with("<!doctype html>"), "{page}");
+    };
+    page(&["session", "export", &term]);
+    // 归档以后程序不在了，照记录导出
+    home.kuai(&["session", "archive", &term, "--yes"]);
+    let archive = home.wait("归档", || {
+        let ids = home.kuai(&["archive", "list", "-q"]);
+        ids.lines().next().map(str::to_string)
+    });
+    page(&["archive", "export", &archive]);
+}
+
+#[test]
+fn 自带程序_codebuddy() {
+    let Some(mut home) = Home::new() else { return };
+    home.env = vec![(
+        "CODEBUDDY_CONFIG_DIR".into(),
+        home.dir.join("codebuddy").to_string_lossy().into_owned(),
+    )];
+    let source = repo("plugins/extra/codebuddy");
+    let checked = home.kuai(&["plugin", "check", &source.to_string_lossy()]);
+    assert!(checked.contains("，0 个不一致"), "{checked}");
+    home.add("codebuddy");
+    // 一个目录下有过的对话、其中一个的记录：都是它读出来的
+    let code = home.dir.join("code");
+    let say = |id: &str, role: &str, kind: &str, text: &str| {
+        let content = json!([{ "type": kind, "text": text }]);
+        json!({ "id": id, "timestamp": 1_767_225_600_000_u64, "type": "message", "role": role,
+                "status": "completed", "content": content, "cwd": code })
+        .to_string()
+    };
+    let slug: String = (code.to_string_lossy().chars())
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let lines = [
+        say("u1", "user", "input_text", "看一下构建"),
+        say("a1", "assistant", "output_text", "构建通过"),
+    ];
+    let file = format!("codebuddy/projects/{}/s1.jsonl", slug.trim_matches('-'));
+    home.write(&file, &(lines.join("\n") + "\n"));
+    let api = |method: &str, ask: Value| -> Value {
+        serde_json::from_str(&home.kuai(&["api", method, &ask.to_string()])).unwrap()
+    };
+    let listed = api(
+        "conversations.list",
+        json!({ "program": "codebuddy", "cwd": code }),
+    );
+    assert_eq!(listed["sessions"][0]["title"], "看一下构建", "{listed}");
+    let read = api("chat.read", json!({ "ref": listed["sessions"][0]["ref"] }));
+    let said: Vec<&Value> = (read["items"].as_array().unwrap().iter())
+        .map(|item| &item["text"])
+        .take(2)
+        .collect();
+    assert_eq!(said, ["看一下构建", "构建通过"], "{read}");
+    assert!(home.log().contains("codebuddy-agent@0.1.0 起来了"));
+}
+
+/// 在 `dir` 里运行 git。不看这台机器上的配置。
+fn git(dir: &Path, args: &[&str]) -> String {
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let out = (Command::new("git").arg("-C").arg(dir).args(args))
+        .env("GIT_CONFIG_GLOBAL", null)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .envs([
+            ("GIT_AUTHOR_NAME", "t"),
+            ("GIT_AUTHOR_EMAIL", "t@example.com"),
+        ])
+        .envs([
+            ("GIT_COMMITTER_NAME", "t"),
+            ("GIT_COMMITTER_EMAIL", "t@example.com"),
+        ])
+        .output()
+        .unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+    assert!(out.status.success(), "{args:?}：{}", text(&out.stderr));
+    text(&out.stdout)
+}
+
+#[test]
+fn 命令_permalink() {
+    let Some(home) = Home::new() else { return };
+    home.add("permalink");
+    let root = home.dir.join("app");
+    let file = home.write("app/src/主 页.rs", "fn main() {}\n");
+    git(&root, &["init", "-q", "-b", "main"]);
+    let run =
+        |target: &str, path: &str| home.run(&["plugin", "run", "permalink/copy", target, path]);
+    let (ok, _, err) = run("--file", &file);
+    assert!(!ok && err.contains("仓库中没有提交"), "{err}");
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "x"]);
+    git(
+        &root,
+        &["remote", "add", "origin", "git@github.com:acme/app.git"],
+    );
+    let commit = git(&root, &["rev-parse", "HEAD"]);
+
+    // 当前提交没推送：链接照给，说一句
+    let (ok, out, err) = run("--file", &file);
+    assert!(ok, "{err}");
+    assert!(out.contains("尚未推送"), "{out}");
+    let link = format!("https://github.com/acme/app/blob/{commit}/src/%E4%B8%BB%20%E9%A1%B5.rs");
+    assert!(out.lines().any(|line| line == link), "{out}");
+    // 推送过的只给链接；仓库的
+    git(&root, &["update-ref", "refs/remotes/origin/main", &commit]);
+    let (_, out, _) = run("--repo", &root.to_string_lossy());
+    assert_eq!(out, format!("https://github.com/acme/app/tree/{commit}"));
+
+    // 自己搭的服务器认不出是哪种，在设置里选
+    git(
+        &root,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "ssh://git@git.example.com:2222/acme/app.git",
+        ],
+    );
+    let (ok, _, err) = run("--file", &file);
+    assert!(!ok && err.contains("git.example.com"), "{err}");
+    home.kuai(&["plugin", "config", "permalink", "flavor=gitlab"]);
+    let (_, out, _) = run("--repo", &root.to_string_lossy());
+    assert_eq!(
+        out,
+        format!("https://git.example.com/acme/app/-/tree/{commit}")
+    );
+}
+
+#[test]
+fn 额度_opencode_budget() {
+    let Some(mut home) = Home::new() else { return };
+    let service = Server::new(|asked| {
+        match asked
+            .line
+            .starts_with("GET /api/experimental/session/stats?")
+        {
+            true => (200, json!({ "data": { "cost": 12.344 } })),
+            false => (404, json!({})),
+        }
+    });
+    home.env = vec![(
+        "XDG_STATE_HOME".into(),
+        home.dir.join("state").to_string_lossy().into_owned(),
+    )];
+    let state = home.write(
+        "state/opencode/service.json",
+        &json!({ "url": service.url, "password": "pw" }).to_string(),
+    );
+    // 没装的时候 OpenCode 没有额度可查
+    let err = home.fails(&["quota", "--provider", "opencode"]);
+    assert!(err.contains("--provider"), "{err}");
+    home.add("opencode-budget");
+    let read = |args: &[&str]| {
+        let mut all = vec!["quota", "--provider", "opencode"];
+        all.extend(args);
+        home.json(&all)
+    };
+    // 没填预算：说该怎么办
+    let (ok, out, err) = home.run(&["quota", "--provider", "opencode"]);
+    assert!(
+        ok && out.is_empty() && err.contains("OpenCode：请在插件的设置中填写每月预算"),
+        "{out}\n{err}"
+    );
+    // 填了马上能读，不用等一分钟再试
+    home.kuai(&["plugin", "config", "opencode-budget", "budget=50"]);
+    let quota = read(&[]);
+    let account = &quota["accounts"][0];
+    assert_eq!(account["plan"], "$12.34 / $50", "{quota}");
+    let window = &account["windows"][0];
+    assert_eq!(
+        (window["span"].as_str(), window["used"].as_u64()),
+        (Some("30d"), Some(25))
+    );
+    assert!(
+        window["resets"].is_number() || window["resets"].is_string(),
+        "{window}"
+    );
+    let asked = service.next("花费的请求");
+    assert!(
+        asked
+            .headers
+            .contains("authorization: basic b3blbmnvzgu6chc="),
+        "{}",
+        asked.headers
+    );
+
+    // 服务停了：照上次读到的
+    std::fs::remove_file(state).unwrap();
+    let quota = read(&["--refresh"]);
+    assert_eq!(quota["accounts"][0]["plan"], "$12.34 / $50", "{quota}");
+}
+
+#[test]
+fn 生成的插件_不改就能用_开发模式() {
+    let Some(home) = Home::new() else { return };
+    home.kuai(&["plugin", "new", "my-tool"]);
+    let checked = home.kuai(&["plugin", "check", "my-tool"]);
+    assert!(checked.contains("握手：通过"), "{checked}");
+    // 有东西的目录不动；目录名就是插件名，要合规矩
+    assert!(home.fails(&["plugin", "new", "my-tool"]).contains("不为空"));
+    assert!(
+        home.fails(&["plugin", "new", "My Tool"])
+            .contains("小写字母")
+    );
+
+    home.kuai(&["plugin", "dev", "my-tool"]);
+    let file = home.write("a.txt", "a");
+    let hello = |greeting: &str| {
+        let said = home.kuai(&["plugin", "run", "my-tool/hello", "--file", &file]);
+        assert_eq!(said, format!("{greeting}，{file}"));
+    };
+    hello("你好");
+    home.kuai(&["plugin", "config", "my-tool", "greeting=早"]);
+    hello("早");
+    // 收发的消息看得到
+    let log = home.kuai(&["plugin", "log", "my-tool"]);
+    assert!(log.contains("command.run") && log.contains("早"), "{log}");
+}

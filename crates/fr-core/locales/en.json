@@ -4307,6 +4307,7 @@
   "新工作树从远程默认分支的最新提交新建（先获取）": "Create the new worktree from the latest commit on the remote default branch (fetches first)",
   "新建此分支和工作树，会话在其中运行；按仓库的工作树设置复制文件、运行准备命令": "Create this branch and a worktree and run the session in it; copies files and runs the setup command per the repository's worktree settings",
   "部分订阅额度更新失败": "Some subscription quotas failed to update",
+  "{name}：{error}": "{name}: {error}",
   "本机缺少 {system}（{arch}）版 kuaid。请先用 Kuai 连接该主机。": "No kuaid for {system} ({arch}) on this computer. Connect to the host with Kuai first.",
   "接入需要交互式终端": "Attaching requires an interactive terminal",
   "设置口令需要交互式终端": "Setting a passphrase requires an interactive terminal",

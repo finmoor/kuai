@@ -13,8 +13,15 @@ Kuai 的对话底下是终端里各家原生的 AI 程序。认会话、读记�
 
 - `pi`：[pi](https://pi.dev) 的实现。完整的参考：自己带程序的定义，启动、恢复、认会话、读记录、列对话、认画面都做了。
 - `codebuddy`：[CodeBuddy Code](https://www.codebuddy.ai/cli) 的实现。程序在 Kuai 的程序表里，清单不带定义；确认框、换模型和思考深度的面板、权限模式都做了。
-- `example-node`：最小的示例，只握手、回心跳，照它起头。
-- `example-events`：不做 AI 程序的示例：订阅发生的事、做一个通知渠道、报一种通知类型、带一项设置。
+- `notebook`：预览 Jupyter 的 `.ipynb`。
+- `ntfy`：通知渠道 ntfy。
+- `disk-watch`：磁盘将满时通知（通知类型、订阅、常驻、设置）。
+- `http-trigger`：触发器「收到 HTTP 请求」。
+- `export-html`：把对话导出成一个网页文件。
+- `permalink`：文件、仓库菜单里「复制网页链接」。
+- `opencode-budget`：OpenCode 本月的花费占预算的百分之几（额度组）。
+
+`sdk/kuai.js` 是写插件用的 SDK（一个文件，Node.js 18 以上），各个插件里各放一份。`kuai plugin new <目录>` 照 `sdk/template` 生成一个能运行的插件。
 
 另装的插件和这三家走同一条路，任何语言都能写。
 
@@ -39,13 +46,14 @@ kuai plugin config <名字> [名称=值…]        # 看、填插件的设置
 ## 写一个
 
 ```sh
+kuai plugin new <目录>                    # 生成一个能运行的插件，名字取目录名
 kuai plugin dev <目录>                    # 开发模式：直接运行这个目录里的代码，不用确认，文件改了自动重起
 kuai plugin log <名字> -f                 # 看 kuaid 和它之间收发的每一行（→ 发给插件，← 插件发来，! 它的标准错误输出）
 kuai plugin record <会话> <目录> <样本名>   # 把终端现在的一屏存成样本
 kuai plugin check <目录>                  # 握手，拿每个样本的画面问一次 view，和样本里记的比
 ```
 
-1. 清单里先只写程序的定义和 `session`、`screen` 两个组各一个功能点（照 `example-node`），`kuai plugin dev` 关联上。
+1. 清单里先只写程序的定义和 `session`、`screen` 两个组各一个功能点，`kuai plugin dev` 关联上。
 2. 在 Kuai 的终端里起那个程序，`kuai plugin log -f` 里看得到 kuaid 问了什么、屏幕长什么样。
 3. 一样一样做：`view`（认画面）→ `locate`（这次运行连着哪个对话）→ `records.read`（读记录）→ `launch`（启动的参数）。改了文件马上生效，会话不用重开。
 4. 把各种画面开出来（空的输入框、有字、在干活、提问、菜单），各 `kuai plugin record` 一份。样本里的 `view` 是当时的识别结果：认错的改成对的再提交；公开前去掉画面里的路径、账号。
