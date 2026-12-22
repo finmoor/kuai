@@ -1085,10 +1085,10 @@ pub struct Send {
 /// `chat.send` 的回答。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sent {
-    /// 这句话的编号：排着时是 [`Queued::id`]，交给程序后是对话里那一条的 [`Item::id`]。旧版 kuaid
-    /// 不回，是空的
+    /// 交之前对话里最后一句用户的话的 [`Item::id`]，还没说过话是空的。这句话在记录里出现时才有编号，
+    /// 要认出它就在这一条后面找原文一样的：前面可能说过一模一样的话
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub id: String,
+    pub after: String,
 }
 
 /// `chat.answer` 的参数。

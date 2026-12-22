@@ -3,8 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
@@ -26,6 +26,7 @@ use super::args::{
 use super::client::{self, Chunk, Client, Writer};
 use super::out::{self, Ctx, Table};
 use super::path::absolute;
+use crate::sync::LockExt as _;
 
 // ---------- session ----------
 
@@ -1388,10 +1389,11 @@ fn chat_follow(
     let mut wait = match &send {
         Some(send) => {
             let sent: agent::Sent = client.call_as(m::CHAT_SEND, json!(send)).map_err(late)?;
-            Some(Wait::new(sent.id, send.text.clone()))
+            Some(Wait::new(sent.after, send.text.clone()))
         }
         None => None,
     };
+    let stalled = wait.is_some().then(|| Stalled::watch(&client.writer));
     let mut follow = Follow::default();
     let watch = (client.send(m::CHAT_WATCH, json!({ "id": id }), &[])).map_err(late)?;
     let mut printer = Printer::default();
@@ -1402,9 +1404,13 @@ fn chat_follow(
         let events: Vec<ChatEvent> =
             serde_json::from_value(result["events"].clone()).unwrap_or_default();
         for event in events {
-            let going = match wait.as_mut() {
-                Some(wait) => wait.event(&event, ctx.json, &mut printer)?,
-                None => follow.event(&event, ctx.json, &mut printer)?,
+            let going = match (wait.as_mut(), &stalled) {
+                (Some(wait), Some(stalled)) => {
+                    let going = wait.event(&event, ctx.json, &mut printer)?;
+                    stalled.since(wait.idle);
+                    going
+                }
+                _ => follow.event(&event, ctx.json, &mut printer)?,
             };
             if !going {
                 return Ok(false);
@@ -1415,6 +1421,11 @@ fn chat_follow(
     printer.finish();
     if expired.load(Ordering::Relaxed) {
         return Err(timed_out());
+    }
+    if stalled.is_some_and(|stalled| stalled.given_up()) {
+        return Err(out::failed(tr(
+            "无法确认本轮是否已结束。请在 Kuai 中查看。",
+        )));
     }
     result?;
     match wait {
@@ -1470,12 +1481,54 @@ impl Follow {
     }
 }
 
+/// `send --wait` 时程序空闲着、记录里一直没有这一轮的结束：再等这么久就不等了
+const END_WAIT: Duration = Duration::from_secs(30);
+
+/// 看着 [`Wait::idle`]：空闲满 [`END_WAIT`] 关掉连接，卡在读上的马上回来。
+struct Stalled {
+    since: Arc<Mutex<Option<Instant>>>,
+    given_up: Arc<AtomicBool>,
+}
+
+impl Stalled {
+    fn watch(writer: &Writer) -> Stalled {
+        let stalled = Stalled {
+            since: Arc::default(),
+            given_up: Arc::default(),
+        };
+        let (writer, since) = (writer.clone(), stalled.since.clone());
+        let given_up = stalled.given_up.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(POLL);
+                let since = *since.locked();
+                if since.is_some_and(|since| since.elapsed() >= END_WAIT) {
+                    given_up.store(true, Ordering::Relaxed);
+                    writer.close();
+                    return;
+                }
+            }
+        });
+        stalled
+    }
+
+    fn since(&self, idle: Option<Instant>) {
+        *self.since.locked() = idle;
+    }
+
+    fn given_up(&self) -> bool {
+        self.given_up.load(Ordering::Relaxed)
+    }
+}
+
 /// `send --wait`：认出刚说的那句话所在的一轮，只给这一轮里它之后的，等这一轮结束。别人同时说的话、
 /// 排在前面的话的回复都不算。
 struct Wait {
-    /// 这句话的编号（`chat.send` 回的）。旧版 kuaid 不回：按原文认，认出来以后填上
-    id: String,
+    /// 交之前对话里最后一句用户的话（`chat.send` 回的）：它和它前面的都不是
+    after: String,
     text: String,
+    /// 这句话的编号：在记录里出现、认出来以后才有
+    id: String,
     /// 它在第几轮：交给程序以后才知道
     turn: Option<u32>,
     /// 认出它之前就有的条：插进正在干的一轮时，前面那些是别的话的回复
@@ -1486,20 +1539,25 @@ struct Wait {
     end: Option<agent::TurnEnd>,
     /// 交给程序以后程序忙过
     busy: bool,
+    /// 从什么时候起空闲着，还没读到这一轮的结束。空闲不等于结束：程序的钩子先报做完，记录里的那一条
+    /// 晚一点才有；两次工具调用之间画面也会停一下
+    idle: Option<Instant>,
     failure: Option<String>,
     needs_answer: bool,
 }
 
 impl Wait {
-    fn new(id: String, text: String) -> Wait {
+    fn new(after: String, text: String) -> Wait {
         Wait {
-            id,
+            after,
             text,
+            id: String::new(),
             turn: None,
             before: HashSet::new(),
             shown: HashSet::new(),
             end: None,
             busy: false,
+            idle: None,
             failure: None,
             needs_answer: false,
         }
@@ -1509,15 +1567,14 @@ impl Wait {
     fn event(&mut self, event: &ChatEvent, json: bool, printer: &mut Printer) -> Result<bool> {
         match event {
             ChatEvent::Snapshot(snapshot) => {
-                if self.id.is_empty() {
-                    self.bind_by_text(snapshot);
+                if self.turn.is_none() {
+                    // 到交之前的最后一句为止都是以前的（里面可能有一模一样的话）。那一句不在了：换了
+                    // 对话，都是新的
+                    let old = (snapshot.items.iter()).position(|item| item.id == self.after);
+                    let old = old.map_or(0, |at| at + 1);
+                    (self.before).extend(snapshot.items[..old].iter().map(|item| item.id.clone()));
                 }
                 for item in &snapshot.items {
-                    // 旧版没认出来（还排着）：快照里的都是以前的
-                    if self.id.is_empty() {
-                        self.before.insert(item.id.clone());
-                        continue;
-                    }
                     self.item(item, json, printer)?;
                 }
                 if self.end.is_some() {
@@ -1552,31 +1609,15 @@ impl Wait {
         }
     }
 
-    /// 旧版 kuaid（不回编号）：快照里最后一句话的原文和这句一样就是它。这句话还排着的等它交出去，
-    /// 不认成以前说过的同一句。
-    fn bind_by_text(&mut self, snapshot: &agent::Snapshot) {
-        if (snapshot.info.queued.iter()).any(|queued| queued.text == self.text) {
-            return;
-        }
-        let last =
-            (snapshot.items.iter().rev()).find(|item| matches!(item.body, Body::User { .. }));
-        if let Some(item) = last.filter(|item| self.said(item)) {
-            self.id = item.id.clone();
-        }
-    }
-
-    /// 是这句话：用户说的、原文一样。
+    /// 是这句话：用户说的、原文一样（换行的写法、头尾的空白不算，交给程序时会去掉）。
     fn said(&self, item: &agent::Item) -> bool {
-        matches!(&item.body, Body::User { text, .. } if *text == self.text)
+        let bare = |text: &str| text.replace("\r\n", "\n").trim().to_string();
+        matches!(&item.body, Body::User { text, .. } if bare(text) == bare(&self.text))
     }
 
     fn item(&mut self, item: &agent::Item, json: bool, printer: &mut Printer) -> Result<()> {
         let Some(turn) = self.turn else {
-            let mine = match self.id.is_empty() {
-                false => item.id == self.id && matches!(item.body, Body::User { .. }),
-                true => !self.before.contains(&item.id) && self.said(item),
-            };
-            match mine {
+            match !self.before.contains(&item.id) && self.said(item) {
                 true => {
                     self.id = item.id.clone();
                     self.turn = Some(item.turn);
@@ -1602,21 +1643,19 @@ impl Wait {
         Ok(())
     }
 
-    /// 会话的状态变了，返回还要不要接着等：出错了（`fresh`：是这句话说出以后的）不等；交给程序以后
-    /// 程序忙过又停了，没收到这一轮结束的那一条（程序退出了），也不等。
+    /// 会话的状态变了，返回还要不要接着等：出错了（`fresh`：是这句话说出以后的）、程序退出了不等。
+    /// 空闲了接着等这一轮结束的那一条（见 [`Self::idle`]）。
     fn status(&mut self, status: Status, error: &str, fresh: bool) -> bool {
         if status == Status::Failed && fresh {
             self.failure = Some(error.to_string());
             return false;
         }
-        if self.turn.is_none() {
-            return true;
-        }
-        if status.busy() {
-            self.busy = true;
-            return true;
-        }
-        !self.busy
+        self.idle = match status {
+            Status::Idle => self.idle.or_else(|| Some(Instant::now())),
+            _ => None,
+        };
+        self.busy |= status.busy();
+        status != Status::Stopped || !fresh
     }
 
     fn outcome(self) -> Result<()> {
@@ -2121,8 +2160,8 @@ mod tests {
     }
 
     #[test]
-    fn 等回复_按编号认出自己那一轮_前面排着的回复和别人插的话不算() {
-        let mut wait = Wait::new("u9".into(), "我的".into());
+    fn 等回复_认出自己那一轮_前面排着的回复和别人插的话不算() {
+        let mut wait = Wait::new("u5".into(), "我的".into());
         let events = vec![
             // 别人的话正在干，我的还排着；快照里有同样原文的旧话
             snapshot(
@@ -2158,7 +2197,7 @@ mod tests {
 
     #[test]
     fn 等回复_插进正在干的一轮_只给自己之后的() {
-        let mut wait = Wait::new("u9".into(), "插一句".into());
+        let mut wait = Wait::new("u5".into(), "插一句".into());
         let events = vec![
             snapshot(
                 info(Status::Running, &[]),
@@ -2178,42 +2217,77 @@ mod tests {
     }
 
     #[test]
-    fn 等回复_旧版不回编号_按原文认_排着的不认成以前的() {
-        let mut wait = Wait::new(String::new(), "我的".into());
+    fn 等回复_连着说一样的话_不认成上一次那句() {
+        let said_before = || {
+            vec![
+                user("u1", 1, "继续"),
+                reply("r1", 1),
+                turn_end("k1", 1, agent::TurnEnd::Done),
+            ]
+        };
+        // 这一句还没写进记录：快照里只有上一次的
+        let mut wait = Wait::new("u1".into(), "继续".into());
         let events = vec![
-            snapshot(
-                info(Status::Running, &[("u9", "我的")]),
-                vec![
-                    user("u1", 1, "我的"),
-                    reply("r0", 1),
-                    user("u5", 2, "别人的"),
-                ],
-            ),
+            snapshot(info(Status::Idle, &[]), said_before()),
+            ChatEvent::Info(Box::new(info(Status::Running, &[]))),
+            ChatEvent::Item(Box::new(user("u2", 2, "继续"))),
+            ChatEvent::Item(Box::new(reply("r2", 2))),
             ChatEvent::Item(Box::new(turn_end("k2", 2, agent::TurnEnd::Done))),
-            ChatEvent::Item(Box::new(user("u9", 3, "我的"))),
-            ChatEvent::Item(Box::new(reply("r2", 3))),
-            ChatEvent::Item(Box::new(turn_end("k3", 3, agent::TurnEnd::Done))),
         ];
         assert_eq!(run(&mut wait, events), Some(4));
-        assert_eq!(wait.turn, Some(3));
+        assert_eq!((wait.turn, wait.id.as_str()), (Some(2), "u2"));
         assert_eq!(wait.shown, HashSet::from(["r2".to_string()]));
-        // 已经交出去的：快照里最后一句就是
-        let mut wait = Wait::new(String::new(), "我的".into());
+        // 快照里已经有了：认后面那一句，不认前面的
+        let mut wait = Wait::new("u1".into(), "继续\r\n".into());
+        let mut items = said_before();
+        items.extend([user("u2", 2, "继续"), reply("r2", 2)]);
         let events = vec![
-            snapshot(
-                info(Status::Running, &[]),
-                vec![user("u1", 1, "旧的"), user("u9", 2, "我的"), reply("r2", 2)],
-            ),
+            snapshot(info(Status::Running, &[]), items),
             ChatEvent::Item(Box::new(turn_end("k2", 2, agent::TurnEnd::Done))),
         ];
         assert_eq!(run(&mut wait, events), Some(1));
         assert_eq!(wait.shown, HashSet::from(["r2".to_string()]));
+        // 换了对话（`/clear`），以前那一句不在了：都是新的
+        let mut wait = Wait::new("u1".into(), "继续".into());
+        let events = vec![snapshot(
+            info(Status::Idle, &[]),
+            vec![
+                user("n1", 1, "继续"),
+                turn_end("n2", 1, agent::TurnEnd::Done),
+            ],
+        )];
+        assert_eq!(run(&mut wait, events), Some(0));
+        assert!(wait.outcome().is_ok());
+    }
+
+    #[test]
+    fn 等回复_程序先空闲了_接着等这一轮结束的那一条() {
+        let mut wait = Wait::new(String::new(), "x".into());
+        let events = vec![
+            snapshot(info(Status::Running, &[]), vec![user("u9", 1, "x")]),
+            ChatEvent::Info(Box::new(info(Status::Idle, &[]))),
+        ];
+        assert_eq!(run(&mut wait, events), None, "空闲不等于结束");
+        let since = wait.idle.expect("从空闲时算起");
+        // 空闲着别的变了（额度）：不重新算；又忙起来：不算了
+        let still = ChatEvent::Info(Box::new(info(Status::Idle, &[("q", "y")])));
+        assert_eq!(run(&mut wait, vec![still]), None);
+        assert_eq!(wait.idle, Some(since));
+        let events = vec![ChatEvent::Info(Box::new(info(Status::Running, &[])))];
+        assert_eq!(run(&mut wait, events), None);
+        assert_eq!(wait.idle, None);
+        let events = vec![
+            ChatEvent::Info(Box::new(info(Status::Idle, &[]))),
+            ChatEvent::Item(Box::new(turn_end("k", 1, agent::TurnEnd::Done))),
+        ];
+        assert_eq!(run(&mut wait, events), Some(1));
+        assert!(wait.outcome().is_ok());
     }
 
     #[test]
     fn 等回复_交出去以后程序等确认或出错就停_之前的出错不算() {
         // 快照里的出错是以前的：这句话还排着
-        let mut wait = Wait::new("u9".into(), "x".into());
+        let mut wait = Wait::new(String::new(), "x".into());
         let events = vec![
             snapshot(info(Status::Failed, &[("u9", "x")]), Vec::new()),
             ChatEvent::Item(Box::new(user("u9", 1, "x"))),
@@ -2222,7 +2296,7 @@ mod tests {
         assert_eq!(run(&mut wait, events), Some(2));
         assert!(wait.needs_answer);
         // 交出去以后出错
-        let mut wait = Wait::new("u9".into(), "x".into());
+        let mut wait = Wait::new(String::new(), "x".into());
         let events = vec![
             snapshot(info(Status::Starting, &[("u9", "x")]), Vec::new()),
             ChatEvent::Info(Box::new(info(Status::Failed, &[]))),
@@ -2230,7 +2304,7 @@ mod tests {
         assert_eq!(run(&mut wait, events), Some(1));
         assert!(wait.outcome().is_err());
         // 程序忙过又停了、没有这一轮结束的那一条（程序退出了）
-        let mut wait = Wait::new("u9".into(), "x".into());
+        let mut wait = Wait::new(String::new(), "x".into());
         let events = vec![
             snapshot(info(Status::Running, &[]), vec![user("u9", 1, "x")]),
             ChatEvent::Info(Box::new(info(Status::Stopped, &[]))),

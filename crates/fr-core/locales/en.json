@@ -1155,6 +1155,7 @@
   "运行中": "Running",
   "选择": "Select",
   "程序已结束": "Process exited",
+  "无法确认本轮是否已结束。请在 Kuai 中查看。": "Could not confirm that this turn has ended. Check it in Kuai.",
   "退出码 {code}": "Exit code {code}",
   "发送 Windows 通知": "Send Windows notifications",
   "{n} 个文件": "{n} {n|file|files}",

@@ -496,9 +496,16 @@ impl Native {
     }
 
     /// `chat.send`（编号是终端的）：把这句话交给终端里的程序。
-    pub fn send(&self, term: &str, text: &str, images: &[fr_core::agent::NewImage]) -> Result<()> {
+    pub fn send(
+        &self,
+        term: &str,
+        text: &str,
+        images: &[fr_core::agent::NewImage],
+    ) -> Result<fr_core::agent::Sent> {
         let talk = self.started(term)?;
-        talk.send(&self.attach(text, images)?)
+        let after = talk.last_said();
+        talk.send(&self.attach(text, images)?)?;
+        Ok(fr_core::agent::Sent { after })
     }
 
     /// 图片存到主机上，路径接在这句话后面（程序自己去读）。

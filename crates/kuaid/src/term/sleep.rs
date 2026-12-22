@@ -962,7 +962,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (registry, _fakes, live, _inbox) = opened();
         registry.set_sleep_dir(dir.clone());
-        registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
+        // 里面有现在的时刻：存的、比的是同一份，不然跨秒就不一样
+        let plan = plan();
+        (registry.put_to_sleep(&live, plan.clone(), Sleep::Gone)).unwrap();
         assert!(dir.join(format!("{}.json", live.id)).exists());
 
         let (again, _) = fake_registry();
@@ -970,7 +972,7 @@ mod tests {
         assert_eq!(again.restore_asleep(), 1);
         let restored = again.get(&live.id).unwrap();
         assert_eq!(restored.created_at(), live.created_at());
-        assert_eq!(restored.asleep().unwrap().plan, plan());
+        assert_eq!(restored.asleep().unwrap().plan, plan);
         assert_eq!(restored.tail_text(4).lines().next(), Some("hello"));
         let (out, mut inbox) = mailbox();
         let params = TermOpen {
