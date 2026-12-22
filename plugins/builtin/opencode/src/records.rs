@@ -478,6 +478,14 @@ impl Maker {
                     Some("failed") => Stop::Error,
                     _ => Stop::Done,
                 };
+                // 没问到模型就失败的（没有这个模型、没登录）回答里没有错误，只有这里写着原因
+                let why = error_text(&message["error"]);
+                let told = (self.items.iter())
+                    .any(|rec| matches!(&rec.item.body, Body::Error { text, .. } if *text == why));
+                if stop == Stop::Error && !why.is_empty() && !told {
+                    let body = Body::failure(why, Fail::Other);
+                    self.push(format!("{id}:e"), at, Some(at), ItemStatus::Done, body);
+                }
                 let took = at.saturating_sub(self.started);
                 let mut rec = RecItem::turn(self.turn, at, took, stop);
                 rec.item.id = id;
@@ -861,6 +869,47 @@ mod tests {
         ));
         assert_eq!(maker.items[6].item.id, "m4");
         assert_eq!(maker.items[2].item.id, "call_1");
+    }
+
+    #[test]
+    fn 失败的一轮写出原因_回答里写过的不重复() {
+        let failed = |id: &str, at: u64, error: Value| json!({"id": id, "type": "idle", "outcome": "failed", "error": error, "time": {"created": at}});
+        let user = |id: &str, at: u64| json!({"id": id, "type": "user", "text": "跑一下", "time": {"created": at}});
+        let no_route = json!({"type": "provider.no-route", "message": "No route for model"});
+        let no_auth = json!({"type": "provider.auth", "message": "Not logged in"});
+        let mut maker = Maker::default();
+        for message in [
+            // 没问到模型：没有回答
+            user("m1", 1_000_000),
+            failed("m2", 1_001_000, no_route),
+            // 问到了、回答里带着错误
+            user("m3", 1_002_000),
+            json!({"id": "m4", "type": "assistant", "content": [], "error": no_auth.clone(), "time": {"created": 1_002_500}}),
+            failed("m5", 1_003_000, no_auth),
+        ] {
+            maker.message(&message);
+        }
+        let said: Vec<(&str, &str)> = (maker.items.iter())
+            .map(|rec| match &rec.item.body {
+                Body::Error { text, .. } => (rec.item.id.as_str(), text.as_str()),
+                Body::Turn { outcome, .. } => {
+                    assert_eq!(*outcome, TurnEnd::Failed);
+                    (rec.item.id.as_str(), "")
+                }
+                _ => (rec.item.id.as_str(), "话"),
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("m1", "话"),
+                ("m2:e", "No route for model"),
+                ("m2", ""),
+                ("m3", "话"),
+                ("m4:e", "Not logged in"),
+                ("m5", ""),
+            ]
+        );
     }
 
     /// 只答子会话 `ses_child` 的消息（新的在前），数问了几次。
