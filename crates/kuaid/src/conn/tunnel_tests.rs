@@ -1737,7 +1737,7 @@ fn 不经_ssh_的_照插件给的命令装上再握手_测试连接_转发端口
         (world.host.forwards().len(), world.host.runs().len()),
         (0, runs)
     );
-    // 那头没人听的：这一条关掉，别的照常
+    // 那头没人听的：这一条关掉，别的照常。测试里两头是同一台，那头连到的就是这里转的端口
     let nobody = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let closed = nobody.local_addr().unwrap().port();
     drop(nobody);

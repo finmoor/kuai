@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,6 +18,9 @@ use crate::sync::LockExt as _;
 
 /// 那头连它自己的端口最多等这么久（毫秒）
 const WAIT: u64 = 10_000;
+/// 一个端口同时最多转这么多条连接。那头和这台电脑共用网络（WSL 的镜像模式、`--network host` 的容器）、
+/// 那个端口又没人听时，那头连到的就是这里：一条引出下一条，不拦着就一直开下去
+const MOST: usize = 256;
 /// 隔这么久看一遍链路断了没有
 const LOOK: Duration = Duration::from_millis(200);
 
@@ -28,6 +31,8 @@ pub struct Port {
     /// 开着的连接：这一头，和那头开的那条
     open: Mutex<HashMap<u64, (TcpStream, Arc<dyn Ctl>)>>,
     next: AtomicU64,
+    /// 转着的几条，还没连上那头的也算
+    busy: AtomicUsize,
 }
 
 impl Ctl for Port {
@@ -58,6 +63,7 @@ impl Port {
             stopped: AtomicBool::new(false),
             open: Mutex::default(),
             next: AtomicU64::new(1),
+            busy: AtomicUsize::new(0),
         });
         Ok((listener, port))
     }
@@ -82,9 +88,14 @@ impl Port {
                 std::thread::sleep(LOOK);
                 continue;
             };
+            if self.busy.load(Ordering::Relaxed) >= MOST {
+                continue;
+            }
+            self.busy.fetch_add(1, Ordering::Relaxed);
             let (port, link, host, at) = (self.clone(), link.clone(), to.0.to_string(), to.1);
             std::thread::spawn(move || {
                 let _ = port.carry(stream, &link, (&host, at));
+                port.busy.fetch_sub(1, Ordering::Relaxed);
             });
         }
     }
