@@ -16,6 +16,7 @@ pub mod manifest;
 pub mod proto;
 pub mod rpc;
 pub mod run;
+pub mod search;
 pub mod serve;
 pub mod shape;
 pub mod unread;

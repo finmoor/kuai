@@ -642,6 +642,18 @@ pub struct ApiArgs {
 
 // ---------- 会话 ----------
 
+#[derive(Args)]
+pub struct SessionSearch {
+    #[arg(value_name = trc("参数名", "文字"), help = tr("要查找的文字，不区分大小写；仅查找发送的消息和回复"))]
+    pub query: String,
+    #[arg(long = "program", value_name = trc("参数名", "程序"), help = tr("仅搜索此程序的对话，如 claude、codex；可重复"))]
+    pub programs: Vec<String>,
+    #[arg(short = 'n', long, default_value_t = 20, value_name = "N", help = tr("最多列出的对话数"))]
+    pub limit: usize,
+    #[arg(long, value_name = trc("参数名", "位置"), help = tr("接着上次继续搜索（上次 --json 的 cursor）"))]
+    pub cursor: Option<String>,
+}
+
 /// 会话的种类（终端、SSH、对话）不同，同一个动作对应的做法不同；只对一种有用的选项标明。
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)] // 命令行参数，只建一次
@@ -667,6 +679,8 @@ pub enum SessionCmd {
         #[arg(long, value_name = "N", help = tr("读第 N 条之前的，往前翻页（仅对话；--json 的 first 是下一页的 N）"))]
         before: Option<usize>,
     },
+    #[command(about = tr("搜索此主机上各 AI 程序保存的全部对话"))]
+    Search(SessionSearch),
     #[command(about = tr("列出新建终端时可选的 shell"))]
     Shells,
     #[command(about = tr("列出对话可导出的格式"))]

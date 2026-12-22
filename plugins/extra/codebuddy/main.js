@@ -7,7 +7,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { Books, unwatch } = require("./jsonl.js");
+const { Books, search, unwatch } = require("./jsonl.js");
 const { codes, fail, run, serve } = require("./kuai.js");
 const { reader, title } = require("./records.js");
 const sessions = require("./sessions.js");
@@ -175,6 +175,14 @@ const requests = {
       page.push({ ref: { program: ctx.program, conversation: id, origin: { cwd: cwd || ctx.cwd }, records: { file, dir } }, title: name, updated });
     }
     return { sessions: page, ...(from < all.length ? { next: String(from) } : {}) };
+  },
+
+  // 在存着的全部对话里找字
+  "sessions.search"(ask) {
+    return search(ask, sessions.everything(ask.ctxs), reader, ({ file, id, cwd, config }) => ({
+      ref: { program: ask.ctxs[0].program, conversation: id, origin: { config_dir: config, cwd }, records: { file, dir: path.dirname(file) } },
+      title: title(file),
+    }));
   },
 
   // 转交给别家时：记录在哪个文件

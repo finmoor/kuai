@@ -79,6 +79,61 @@ impl Books {
     }
 }
 
+/// 现在这一支上，原文里 `wanted` 认的那几行出的条目；会话信息只有标题（没有的是头一句话）、目录。搜对话
+/// 用：记录能有几百 MB，别的行只看接在哪，不解析。
+pub fn matching(path: &Path, wanted: impl Fn(&[u8]) -> bool) -> (Vec<Item>, RecInfo) {
+    let mut book = Book::new(path);
+    let Ok(mut file) = File::open(path) else {
+        return Default::default();
+    };
+    let mut marked = HashSet::new();
+    let mut lines = BufReader::with_capacity(1 << 20, &mut file);
+    let mut line = Vec::new();
+    while lines.read_until(b'\n', &mut line).is_ok() && line.last() == Some(&b'\n') {
+        let start = book.offset;
+        book.offset += line.len() as u64;
+        if let Some(index) = book.scan(start, &line)
+            && wanted(&line)
+        {
+            marked.insert(index);
+        }
+        line.clear();
+    }
+    drop(lines);
+    let chain = book.branch().map_or(Vec::new(), |(_, chain)| chain);
+    let mut read = |rows: &mut Reader, index: usize| {
+        if let Some(value) = read_row(&mut file, &book.nodes[index]) {
+            rows.line(&value);
+        }
+    };
+    let mut rows = Reader::default();
+    for &index in chain.iter().filter(|index| marked.contains(index)) {
+        read(&mut rows, index);
+    }
+    let title = book.custom_title.clone().or_else(|| book.title.clone());
+    let title = title.or_else(|| {
+        let mut head = Reader::default();
+        chain.iter().find_map(|&index| {
+            read(&mut head, index);
+            head.items
+                .iter()
+                .find_map(|entry| match &entry.rec.item.body {
+                    Body::User { text, .. } => {
+                        Some(text.lines().next()?.chars().take(80).collect())
+                    }
+                    _ => None,
+                })
+        })
+    });
+    let info = RecInfo {
+        title,
+        cwd: rows.info.cwd.take(),
+        ..RecInfo::default()
+    };
+    let items = rows.items.into_iter().map(|entry| entry.rec.item);
+    (items.collect(), info)
+}
+
 /// 树上的一行。
 struct Node {
     parent: Option<String>,
@@ -343,15 +398,11 @@ impl Book {
         true
     }
 
-    /// 重新找当前这一支：从最后一行（不算只带结果的）顺着父编号往回，再从头读一遍出条目。条目和
-    /// 原来的对得上（原来的都在、先后没变，只是后面多了）就还是这一代，不然换代。
-    fn rebuild(&mut self, file: &mut File) {
-        let Some(leaf) = (0..self.nodes.len())
+    /// 当前这一支：末尾是哪一行（不算只带结果的），从头到尾是哪几行。
+    fn branch(&self) -> Option<(usize, Vec<usize>)> {
+        let leaf = (0..self.nodes.len())
             .rev()
-            .find(|&at| !self.nodes[at].result)
-        else {
-            return;
-        };
+            .find(|&at| !self.nodes[at].result)?;
         let mut chain = Vec::new();
         let mut seen = HashSet::new();
         let mut at = Some(leaf);
@@ -372,6 +423,15 @@ impl Book {
             };
         }
         chain.reverse();
+        Some((leaf, chain))
+    }
+
+    /// 重新找当前这一支：从最后一行（不算只带结果的）顺着父编号往回，再从头读一遍出条目。条目和
+    /// 原来的对得上（原来的都在、先后没变，只是后面多了）就还是这一代，不然换代。
+    fn rebuild(&mut self, file: &mut File) {
+        let Some((leaf, chain)) = self.branch() else {
+            return;
+        };
         let old = std::mem::take(&mut self.reader);
         let mut reader = Reader {
             epoch: self.epoch,
@@ -537,9 +597,7 @@ fn has_text_block(line: &[u8]) -> bool {
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+    memchr::memmem::find(haystack, needle)
 }
 
 /// 两条除了修订号以外一样。

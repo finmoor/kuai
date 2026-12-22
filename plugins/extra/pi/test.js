@@ -241,6 +241,30 @@ test("预设用了另一套配置：没在跑的对话照那一套找", async ()
   assert.deepEqual(listed.map((one) => [one.ref.conversation, one.title]), [["s8", "另放的"]]);
 });
 
+test("在存着的全部对话里找字：几套配置存在同一处的只看一遍", async () => {
+  const home = scratch();
+  const env = { PI_CODING_AGENT_DIR: home };
+  const dir = path.join(home, "sessions", "--work-demo--");
+  fs.mkdirSync(dir, { recursive: true });
+  const text = (text) => [{ type: "text", text }];
+  const one = write(dir, "s1", "/work/demo", Date.UTC(2026, 0, 1), [user("u1", null, "修登录\n失败要重试", 1), assistant("a1", "u1", text("加了 Retry，重试 2 次"), "stop", 2)]);
+  const flat = path.join(home, "flat");
+  fs.mkdirSync(flat);
+  // 另放在别处的那一套；只有工具里有的不算
+  const tool = { type: "message", id: "r1", parentId: "u1", timestamp: at(2), message: { role: "toolResult", toolCallId: "c1", content: text("重试") } };
+  write(flat, "s2", "/work/demo", Date.UTC(2026, 0, 2), [user("u1", null, "看看", 1), tool]);
+  const ctxs = [{ env, program: "pi" }, { env, argv: ["pi", "--session-dir", flat], program: "pi" }];
+  const find = (query) => requests["sessions.search"]({ ctxs, query, limit: 10, ms: 60000 });
+  const { sessions: found, until } = await find("重试");
+  assert.equal(until, undefined);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].title, "修登录");
+  assert.deepEqual(found[0].ref, { program: "pi", conversation: "s1", origin: { config_dir: home, cwd: "/work/demo" }, records: { file: one, dir } });
+  assert.deepEqual(found[0].hits.map(({ item, role }) => [item, role]), [["u1", "user"], [found[0].hits[1].item, "assistant"]]);
+  assert.equal((await find("RETRY")).sessions[0].hits.length, 1);
+  assert.deepEqual((await find("看看")).sessions.map(({ ref }) => ref.conversation), ["s2"]);
+});
+
 test("在程序里换到别的对话（/resume）：照屏幕上重画的那几句认是哪个", () => {
   const sample = JSON.parse(fs.readFileSync(path.join(__dirname, "samples/1.2.0/idle-resumed.json"), "utf8"));
   const mark = marker(sample.screen);

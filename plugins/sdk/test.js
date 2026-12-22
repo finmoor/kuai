@@ -10,7 +10,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const { Books, entries, peek } = require("./jsonl.js");
+const { Books, entries, peek, search } = require("./jsonl.js");
 const { HELLO, stand } = require("./stand.js");
 
 const SDK = path.join(__dirname, "kuai.js");
@@ -663,6 +663,41 @@ test("记录：几兆长的一行、断在字中间的读得全；同时来的�
   assert.deepEqual(seen, ["a", "b", "c"]);
 });
 
+test("搜对话：从新往旧，够了、到时间了先回，接着要不漏不重", async () => {
+  const talk = (items) => ({ add: ({ id, kind, text }) => items.put({ id, kind, text }) });
+  const said = (text, kind = "user") => record({ id: "a", kind: "tool", text: "工具里的重试" }, { id: "b", kind, text });
+  // 前面垫够一截，要找的字正好断在两截中间
+  const cut = 4 * 1024 * 1024 - Buffer.byteLength('{"id":"b","kind":"user","text":"') - 4;
+  const files = [
+    { file: said("失败要重试"), updated: 50 },
+    { file: said("没有"), updated: 40 },
+    { file: said('say "RETRY\\now"', "assistant"), updated: 40 },
+    { file: record({ id: "b", kind: "user", text: `${"x".repeat(cut)}重试` }), updated: 30 },
+    { file: path.join(os.tmpdir(), "kuai-none.jsonl"), updated: 20 },
+    { file: said("Ёлка 重试"), updated: 10 },
+  ];
+  const find = (ask) => search({ limit: 9, ms: 60000, ...ask }, files, talk, ({ updated }) => ({ ref: { conversation: String(updated) }, title: "" }));
+  const of = ({ sessions }) => sessions.map((one) => one.updated);
+
+  const all = await find({ query: "重试" });
+  assert.deepEqual([of(all), all.until], [[50, 30, 10], undefined]);
+  assert.deepEqual(all.sessions[0].hits, [{ item: "b", role: "user", text: "失败要重试" }]);
+  // 长的只给命中前后一段
+  assert.equal(all.sessions[1].hits[0].text, `${"x".repeat(300)}重试`);
+  // 不分大小写，引号、反斜杠照字面
+  assert.deepEqual(of(await find({ query: '"retry\\N' })), [40]);
+  assert.deepEqual(of(await find({ query: " ёЛКА " })), [10]);
+  assert.deepEqual(await find({ query: " " }), { sessions: [] });
+
+  // 同一时刻的不拆开
+  const first = await find({ query: "重试", limit: 1 });
+  assert.deepEqual([of(first), first.until], [[50], 50]);
+  const second = await find({ query: "重试", before: 50, ms: 0 });
+  assert.deepEqual([of(second), second.until], [[], 40]);
+  const rest = await find({ query: "重试", before: 40 });
+  assert.deepEqual([of(rest), rest.until], [[30, 10], undefined]);
+});
+
 test("记录：从头一条条看、只看开头和末尾", async () => {
   const file = record(...[1, 2, 3, 4].map((id) => ({ id })));
   fs.appendFileSync(file, '{"id":5');
@@ -678,7 +713,7 @@ test("记录：从头一条条看、只看开头和末尾", async () => {
   assert.deepEqual(peek(`${file}.none`, 20), []);
 });
 
-test("会话那篇的例子：认对话、读记录，盯着的文件变了会说", async () => {
+test("会话那篇的例子：认对话、读记录、找字，盯着的文件变了会说", async () => {
   const [example] = [...fs.readFileSync(path.join(__dirname, "..", "docs", "session.md"), "utf8").matchAll(/^```js main\.js\r?\n([\s\S]*?)^```/gm)].map((found) => found[1]);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kuai-sdk-"));
   const source = example.replace('"./kuai.js"', JSON.stringify(SDK)).replace('"./jsonl.js"', JSON.stringify(JSONL));
@@ -706,6 +741,8 @@ test("会话那篇的例子：认对话、读记录，盯着的文件变了会�
   const ref = (conversation) => one.call("records.read", { ref: { conversation }, mode: "open" });
   assert.equal((await ref("c1")).result.items.length, 2);
   assert.equal((await ref("c2")).result.state, "gone");
+  const { sessions } = (await one.call("sessions.search", { ctxs: [{}], query: "你好！", limit: 5, ms: 900 })).result;
+  assert.deepEqual([sessions.length, sessions[0].ref.conversation, sessions[0].hits], [1, "c1", [{ item: "a1", role: "assistant", text: "你好！" }]]);
   one.send({ method: "session.close", params: { at, group: "session" } });
   assert.equal((await one.call("locate", { at })).error.code, require(SDK).codes.STALE);
   assert.equal(await one.end(), 0);

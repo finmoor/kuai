@@ -89,6 +89,21 @@ pub(crate) fn resolve(home: &str) -> Option<PathBuf> {
     dir.is_absolute().then_some(dir)
 }
 
+/// 命令 `command` 起的这家程序用哪个配置目录：命令里设的，没设是默认的。这家没有这个变量、展开不了的是
+/// None。
+pub(crate) fn dir_of(program: Program, command: &str) -> Option<PathBuf> {
+    let var = program.config_env?;
+    // `--settings` 里的比命令前面的优先
+    let set = (crate::launch_env::lift(command).into_iter())
+        .chain(fr_core::task::command_settings_env(command, None))
+        .filter(|(name, value)| name == var && !value.trim().is_empty())
+        .last();
+    match set {
+        Some((_, home)) => resolve(&home),
+        None => default_dir(program),
+    }
+}
+
 /// 目录里有没有这家程序的配置（主目录下名字相近的目录不一定是它的）。
 fn configured(program: Program, dir: &Path) -> bool {
     let files: &[&str] = match program.setup.status {

@@ -50,7 +50,7 @@ pub struct Lanes {
 
 impl Lanes {
     /// 走 `act` 那条道的方法。
-    pub const ACT: [&str; 14] = [
+    pub const ACT: [&str; 15] = [
         "caps",
         "command.run",
         "connect.open",
@@ -63,6 +63,7 @@ impl Lanes {
         "reach.command",
         "secret.get",
         "secret.list",
+        "sessions.search",
         "step.run",
         "view.action",
     ];
@@ -403,6 +404,52 @@ pub struct SessionEntry {
     pub title: String,
     #[serde(default)]
     pub updated: u64,
+}
+
+/// `sessions.search`：在存着的全部对话里找字，不限目录。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SearchAsk {
+    /// 这家程序的几套配置：头一个是默认的，后面是各个预设的。几套可能存在同一处，认真实的路径
+    pub ctxs: Vec<Ctx>,
+    /// 照字面找，不分大小写；只看用户说的、程序回答的
+    pub query: String,
+    /// 找够这么多个对话就回
+    #[serde(default)]
+    pub limit: usize,
+    /// 只要在这之前写的（毫秒数，不含）：上一次回的 `until`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<u64>,
+    /// 搜了这么久（毫秒）就先回，写上 `until`
+    #[serde(default)]
+    pub ms: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Searched {
+    /// 有命中的对话，新的在前
+    #[serde(default)]
+    pub sessions: Vec<Matched>,
+    /// 搜到了哪：在这个时刻和之后写的都搜过了。不写是全搜完了
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
+}
+
+/// 一个有命中的对话。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Matched {
+    #[serde(rename = "ref")]
+    pub reference: Ref,
+    #[serde(default)]
+    pub title: String,
+    /// 最近一次写是什么时候
+    #[serde(default)]
+    pub updated: u64,
+    /// 命中的各条，照对话里的先后；最多要 [`fr_core::talk_search::HITS`] 条
+    #[serde(default)]
+    pub hits: Vec<fr_core::talk_search::Hit>,
+    /// 没列的还有几条
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: usize,
 }
 
 // ---------- 记录 ----------

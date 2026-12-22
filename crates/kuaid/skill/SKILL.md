@@ -45,6 +45,7 @@ kuai session list --json        # --kind terminal|ssh|chat，--repo <仓库>
 kuai session capture <终端>                                        # 当前屏幕
 kuai session capture <终端> --area history -n 200 --join-wrapped   # 滚动历史末尾 200 行，合并自动折行
 kuai session capture <对话> -n 20                                   # 对话：最近 20 条消息
+kuai session search '<文字>' -n 10 --json                           # 在各 AI 程序保存的全部对话中查找，新的在前；--program <程序>
 ```
 
 在用户看得见的终端中运行命令（测试、构建、开发服务器等，不放在自己的后台进程中）：

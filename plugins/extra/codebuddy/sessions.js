@@ -99,6 +99,26 @@ function list(dir) {
   return files(dir).sort(latest);
 }
 
+/** 几套配置（`ctxs`）存着的全部会话文件，各带着是哪套配置的（`config`）。几套存在同一处的只算一次。 */
+function everything(ctxs) {
+  const seen = new Set();
+  return ctxs.flatMap(({ env }) => {
+    const config = configDir(env);
+    const root = path.join(config, "projects");
+    let names;
+    try {
+      const real = fs.realpathSync.native(root);
+      if (seen.has(real)) return [];
+      seen.add(real);
+      names = fs.readdirSync(root);
+    } catch {
+      // 没用过的
+      return [];
+    }
+    return names.flatMap((name) => files(path.join(root, name))).map((one) => Object.assign(one, { config }));
+  });
+}
+
 function byId(dir, id) {
   return files(dir).find((one) => one.id === id) ?? null;
 }
@@ -179,4 +199,4 @@ function locate(run) {
   return null;
 }
 
-module.exports = { byId, configDir, list, locate, sessionDir };
+module.exports = { byId, configDir, everything, list, locate, sessionDir };

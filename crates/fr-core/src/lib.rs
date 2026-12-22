@@ -84,6 +84,7 @@ pub mod steps;
 pub mod store;
 pub mod sync_view;
 pub mod system;
+pub mod talk_search;
 pub mod task;
 pub mod task_text;
 pub mod tasks;

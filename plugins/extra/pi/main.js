@@ -6,7 +6,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 
-const { Books, unwatch } = require("./jsonl.js");
+const { Books, search, unwatch } = require("./jsonl.js");
 const { codes, fail, run, serve } = require("./kuai.js");
 const { image, reader, said, title } = require("./records.js");
 const sessions = require("./sessions.js");
@@ -195,6 +195,18 @@ const requests = {
       updated,
     }));
     return { sessions: await Promise.all(page), ...(to < all.length ? { next: String(to) } : {}) };
+  },
+
+  // 在存着的全部对话里找字
+  "sessions.search"(ask) {
+    return search(ask, sessions.everything(ask.ctxs), reader, async ({ file, dir, config }) => {
+      const head = sessions.header(file);
+      if (!head) return null;
+      return {
+        ref: { program: ask.ctxs[0].program, conversation: head.id, origin: { config_dir: config, cwd: head.cwd }, records: { file, dir } },
+        title: await title(file),
+      };
+    });
   },
 
   // 转交给别家时：记录在哪个文件

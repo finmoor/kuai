@@ -45,6 +45,7 @@ Inspect the contents of other sessions:
 kuai session capture <terminal>                                        # Current screen
 kuai session capture <terminal> --area history -n 200 --join-wrapped   # Last 200 lines of scrollback, joining wrapped lines
 kuai session capture <chat> -n 20                                      # Chat: last 20 messages
+kuai session search '<text>' -n 10 --json                              # Search all chats saved by the AI programs, newest first; --program <program>
 ```
 
 Run commands in a terminal the user can see (tests, builds, development servers, etc.), not in your own background process:

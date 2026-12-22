@@ -17,12 +17,14 @@ use fr_core::protocol::{
     TermOpened, method as m,
 };
 use fr_core::shell::Shells;
+use fr_core::talk_search::{self, Ask, Found, Role};
 use fr_core::task::{Launch, PromptVia};
 use fr_core::tf;
 use serde_json::{Value, json};
 
 use super::args::{
-    ArchiveCmd, AreaArg, KindArg, ModelsArgs, SessionCmd, SessionList, SessionNew, SessionTarget,
+    ArchiveCmd, AreaArg, KindArg, ModelsArgs, SessionCmd, SessionList, SessionNew, SessionSearch,
+    SessionTarget,
 };
 use super::client::{self, Chunk, Client, Writer};
 use super::out::{self, Ctx, Table};
@@ -66,6 +68,7 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                 }
             }
         }
+        SessionCmd::Search(args) => search(ctx, args),
         SessionCmd::Shells => {
             let mut client = Client::connect(true)?;
             client.require(fr_core::protocol::CAP_SHELLS)?;
@@ -471,6 +474,94 @@ fn session_json(info: &TermInfo) -> Value {
         object.insert("started_at".into(), json!(out::rfc3339(started)));
     }
     value
+}
+
+/// `kuai session search`：一页可能是空的、后面还有，要到够了为止。
+fn search(ctx: &Ctx, args: SessionSearch) -> Result<()> {
+    let mut client = Client::connect(true)?;
+    let mut ask = Ask {
+        query: args.query,
+        programs: args.programs,
+        limit: args.limit.max(1),
+        cursor: args.cursor,
+    };
+    let mut all = Found::default();
+    loop {
+        let found: Found = client.call_as(talk_search::METHOD, json!(ask))?;
+        if let Some(unknown) = (ask.programs.iter()).find(|id| !found.programs.contains(id)) {
+            let message = tf!("无法搜索 {program} 的对话", program = unknown);
+            return Err(out::failed(message));
+        }
+        all.talks.extend(found.talks);
+        (all.cursor, all.failed) = (found.cursor, found.failed);
+        ask.limit = args.limit.max(1).saturating_sub(all.talks.len());
+        if all.cursor.is_none() || ask.limit == 0 {
+            break;
+        }
+        ask.cursor = all.cursor.clone();
+    }
+    // 慢的那家晚一页才到
+    all.talks
+        .sort_by_key(|talk| std::cmp::Reverse(talk.updated));
+    let label = |id: &str| Program::by_id(id).map_or(id.to_string(), |one| one.label().to_string());
+    if ctx.json {
+        let mut value = json!(all);
+        if let Some(object) = value.as_object_mut() {
+            object.remove("programs");
+        }
+        for talk in value["talks"].as_array_mut().into_iter().flatten() {
+            out::times(talk, &[], &["updated"]);
+        }
+        out::json(&value)?;
+    } else if ctx.quiet {
+        out::ids(all.talks.iter().map(|talk| talk.conversation.as_str()))?;
+    } else {
+        for (nth, talk) in all.talks.iter().enumerate() {
+            if nth > 0 {
+                outln!();
+            }
+            let at = match (&talk.session, &talk.archive) {
+                (Some(term), _) => tf!("会话 {term}", term),
+                (_, Some(id)) => tf!("归档 {id}", id),
+                _ => talk.conversation.clone(),
+            };
+            let about = [
+                label(&talk.program),
+                shown(&talk.cwd, &client.hello.home),
+                out::local(talk.updated / 1000),
+                at,
+            ];
+            outln!("{}", talk.title);
+            outln!("  {}", about.join(" · "));
+            for hit in &talk.hits {
+                match hit.role {
+                    Role::User => outln!("  > {}", hit.text),
+                    Role::Assistant => outln!("    {}", hit.text),
+                }
+            }
+            if talk.more > 0 {
+                outln!("    {}", tf!("另有 {n} 条", n = talk.more));
+            }
+        }
+        if all.talks.is_empty() && all.failed.is_empty() {
+            errln!("{}", tr("未找到匹配的对话"));
+        } else if all.cursor.is_some() {
+            errln!("{}", tr("还有更多：加大 -n"));
+        }
+    }
+    let failed: Vec<String> = (all.failed.iter())
+        .map(|(program, reason)| {
+            let program = label(program);
+            tf!("无法搜索 {program} 的对话：{reason}", program, reason)
+        })
+        .collect();
+    match all.talks.is_empty() && !failed.is_empty() {
+        true => Err(out::failed(failed.join("\n"))),
+        false => {
+            failed.iter().for_each(|line| errln!("{line}"));
+            Ok(())
+        }
+    }
 }
 
 fn list(ctx: &Ctx, args: SessionList) -> Result<()> {

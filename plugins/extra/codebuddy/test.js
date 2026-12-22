@@ -169,6 +169,22 @@ test("列出对话：没说过话的不列，凑够一页接着往后", async ()
   assert.deepEqual(page(second.next), { sessions: [] });
 });
 
+test("在存着的全部对话里找字：几套配置存在同一处的只看一遍", async () => {
+  const home = scratch();
+  const file = write(path.join(home, "projects", "work-demo", "s1.jsonl"), [user("u1", "失败要重试", 1), assistant("a1", "加了 Retry", 2)]);
+  write(path.join(home, "projects", "work-other", "s2.jsonl"), [user("u1", "看看", 1), call("c1", "c1", "Bash", { command: "grep 重试" }, 2)]);
+  const other = path.join(scratch(), "again");
+  fs.symlinkSync(home, other, "junction");
+  const ctxs = [{ env: { CODEBUDDY_CONFIG_DIR: home }, program: "codebuddy" }, { env: { CODEBUDDY_CONFIG_DIR: other }, program: "codebuddy" }];
+  const find = (query) => requests["sessions.search"]({ ctxs, query, limit: 10, ms: 60000 });
+  const { sessions: found } = await find("重试");
+  assert.deepEqual(found.map(({ ref, title }) => [ref, title]), [
+    [{ program: "codebuddy", conversation: "s1", origin: { config_dir: home, cwd: "/work/demo" }, records: { file, dir: path.dirname(file) } }, "失败要重试"],
+  ]);
+  assert.deepEqual(found[0].hits, [{ item: "u1", role: "user", text: "失败要重试" }]);
+  assert.equal((await find("retry")).sessions[0].hits[0].role, "assistant");
+});
+
 test("预设用了另一套配置：没在跑的对话照那一套找", async () => {
   const home = scratch();
   const cwd = process.platform === "win32" ? "C:\\work\\demo" : "/work/demo";

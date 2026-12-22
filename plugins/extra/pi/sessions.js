@@ -111,6 +111,34 @@ function list(dir, cwd) {
   return files(dir, cwd).sort(latest);
 }
 
+/** 几套配置（`ctxs`）存着的全部会话文件，不看第一行。几套存在同一处的只算一次。 */
+function everything(ctxs) {
+  const inside = (dir) => {
+    try {
+      return fs.readdirSync(dir).map((name) => path.join(dir, name));
+    } catch {
+      return [];
+    }
+  };
+  const dirs = new Map();
+  for (const { cwd, argv, env } of ctxs) {
+    const moved = movedTo(cwd, argv, env);
+    for (const dir of [...(moved ? [moved] : []), ...inside(path.join(agentDir(env), "sessions"))]) {
+      try {
+        const real = fs.realpathSync.native(dir);
+        if (!dirs.has(real)) dirs.set(real, { dir, config: agentDir(env) });
+      } catch {
+        // 另指的目录还没建
+      }
+    }
+  }
+  return [...dirs.values()].flatMap(({ dir, config }) =>
+    inside(dir)
+      .filter((file) => file.endsWith(".jsonl"))
+      .map((file) => new Session(file, { dir, config })),
+  );
+}
+
 /** 会话号是 `id` 的那个文件。 */
 function byId(dir, id) {
   return files(dir).find((one) => one.id === id) ?? null;
@@ -177,4 +205,4 @@ function shown(all, rows, said) {
   return tie ? null : best;
 }
 
-module.exports = { agentDir, byId, list, locate, movedTo, sessionDir, settings, shown };
+module.exports = { agentDir, byId, everything, header, list, locate, movedTo, sessionDir, settings, shown };
