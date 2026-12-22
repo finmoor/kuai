@@ -24,6 +24,7 @@
 | 叫定时任务运行 | [触发器](docs/trigger.md) | [`http-trigger`](extra/http-trigger)：收到一个 HTTP 请求 |
 | 菜单里加一条命令 | [命令](docs/command.md) | [`permalink`](extra/permalink)：复制网页链接 |
 | 认出一段字，点了打开 | [链接识别](docs/link.md) | [`issue-links`](extra/issue-links)：工单号、`#12`、提交号 |
+| 输入框里打 `@` 时的候选 | [`@` 候选](docs/mention.md) | [`mention-git`](extra/mention-git)：提交、分支和标签 |
 | 把对话导出成一种文件 | [导出](docs/export.md) | [`export-html`](extra/export-html)：不联网也能看的网页 |
 | 要用户填几样东西 | [设置](docs/settings.md) | `opencode-budget`、`http-trigger`、`disk-watch`、`permalink` |
 

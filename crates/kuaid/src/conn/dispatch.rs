@@ -400,14 +400,24 @@ pub(super) fn handle(
                 let done = serde_json::from_value::<fr_core::plugins::LinkAsk>(params)
                     .map_err(bad)
                     .and_then(|mut ask| {
-                        let info = (shared.terms.sessions().into_iter())
-                            .find(|info| !ask.session.is_empty() && info.term == ask.session);
-                        if let Some(info) = info {
-                            ask.cwd = info.cwd;
-                        }
+                        place(&shared, &ask.session, &mut ask.cwd);
                         shared.native.open_link(ask)
                     });
                 conn.reply(id, done.and_then(|done| Ok(serde_json::to_value(done)?)));
+            });
+        }
+        // 打一个字问一次，字变了客户端取消上一次的
+        fr_core::plugins::method::MENTION => {
+            let called = Called::new(conn, id, &request.params);
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            called.spawn(move || {
+                let done = serde_json::from_value::<fr_core::plugins::MentionAsk>(params)
+                    .map_err(bad)
+                    .and_then(|mut ask| {
+                        place(&shared, &ask.session, &mut ask.cwd);
+                        Ok(serde_json::to_value(shared.native.mentions(ask))?)
+                    });
+                conn.reply(id, done);
             });
         }
         // 要跑 git
@@ -1140,6 +1150,15 @@ pub(super) fn handle(
         | m::DAEMON_KEYS_TAKE
         | m::DAEMON_KEYS_DONE => logon_request(shared, conn, request),
         _ => conn.reply(id, simple(shared, &request)),
+    }
+}
+
+/// 会话 `session` 在的话，`cwd` 换成它现在的目录。
+fn place(shared: &Shared, session: &str, cwd: &mut String) {
+    let info = (shared.terms.sessions().into_iter())
+        .find(|info| !session.is_empty() && info.term == session);
+    if let Some(info) = info {
+        *cwd = info.cwd;
     }
 }
 

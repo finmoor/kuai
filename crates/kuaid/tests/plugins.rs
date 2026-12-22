@@ -2059,6 +2059,106 @@ fn 链接识别_issue_links() {
     assert!(!open("issue-links/ticket", "CORE-7").0);
 }
 
+/// 一个问了不答的插件，另一个好好答的跟着它一起问。
+const SLOW: (&str, &str) = (
+    r#"
+protocol = 4
+name = "slow"
+version = "0.1.0"
+run = ["node", "main.js"]
+
+[[mention]]
+id = "never"
+
+[[mention]]
+id = "bad"
+"#,
+    r#"
+"use strict";
+const { fail, serve } = require("./kuai.js");
+serve({
+  "mention.list": ({ mention, by }) => {
+    if (mention === "bad") throw fail(by.ask ? "不该能问人" : "没登录");
+    return new Promise(() => {});
+  },
+});
+"#,
+);
+
+#[test]
+fn 候选_mention_git_慢的不拖住别家() {
+    let Some(home) = Home::new() else { return };
+    home.add("mention-git");
+    let root = home.dir.join("app");
+    home.write("app/a.txt", "x");
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "修复登录"]);
+    git(
+        &root,
+        &["commit", "-q", "--allow-empty", "-m", "Login page"],
+    );
+    git(&root, &["branch", "feature/login"]);
+    git(&root, &["tag", "v1.0"]);
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    let dir = root.to_string_lossy().into_owned();
+    let texts = |found: &Value| -> Vec<String> {
+        let items = found["items"].as_array().unwrap().iter();
+        items
+            .map(|one| one["text"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let find = |query: &str| {
+        let found = home.json(&["plugin", "mention", query, "--cwd", &dir]);
+        texts(&found)
+    };
+    let short = git(&root, &["rev-parse", "--short", "HEAD"]);
+    // 大小写不分；两种都问，提交的在前
+    let login = format!("{short} (Login page)");
+    assert_eq!(find("login"), [login.as_str(), "feature/login"]);
+    assert_eq!(find(&head[..12]), [login.as_str()]);
+    assert_eq!(find("v1"), ["v1.0"]);
+    assert!(find("登录")[0].ends_with("(修复登录)"));
+    assert!(find("没有的").is_empty());
+    let found = home.json(&["plugin", "mention", "l", "--cwd", &dir, "--limit", "1"]);
+    let first = &found["items"][0];
+    assert_eq!(first["mention"], "mention-git/commit");
+    assert_eq!(found["items"].as_array().unwrap().len(), 2, "{found}");
+    assert!(first["detail"].as_str().unwrap().contains(", 20"));
+    // 会话里：目录是会话的
+    let term = home.kuai(&["session", "new", "--cwd", &dir, "-q"]);
+    let found = home.json(&["plugin", "mention", "v1", "--session", &term]);
+    assert_eq!(texts(&found), ["v1.0"]);
+    // 不是仓库的没有
+    let outside = std::env::temp_dir().to_string_lossy().into_owned();
+    let (ok, out, err) = home.run(&["plugin", "mention", "v1", "--cwd", &outside]);
+    assert!(
+        ok && out.is_empty() && err.contains("没有匹配的候选"),
+        "{err}"
+    );
+
+    // 旁边有一个不答的：头一回等满 2 秒，之后不等它
+    let slow = home.write("slow/plugin.toml", SLOW.0);
+    home.write("slow/main.js", SLOW.1);
+    let slow = Path::new(&slow).parent().unwrap();
+    std::fs::copy(repo("plugins/sdk/kuai.js"), slow.join("kuai.js")).unwrap();
+    home.kuai(&["plugin", "add", &slow.to_string_lossy(), "-q"]);
+    home.kuai(&["plugin", "enable", "slow", "--yes"]);
+    let timed = || {
+        let start = Instant::now();
+        let ask = json!({ "query": "v1", "cwd": dir });
+        (home.api("plugin.mention", ask), start.elapsed())
+    };
+    let (found, took) = timed();
+    assert_eq!(texts(&found), ["v1.0"]);
+    assert!(took >= Duration::from_secs(2), "{took:?}");
+    assert_eq!(found["failed"]["slow/bad"], "没登录", "{found}");
+    assert!(found["failed"]["slow/never"].is_string(), "{found}");
+    let (found, took) = timed();
+    assert_eq!(texts(&found), ["v1.0"]);
+    assert!(took < Duration::from_millis(1500), "{took:?}");
+}
+
 #[test]
 fn 额度_opencode_budget() {
     let Some(mut home) = Home::new() else { return };

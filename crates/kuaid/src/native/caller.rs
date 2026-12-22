@@ -68,6 +68,14 @@ impl Caller {
         }
     }
 
+    /// 还是这一端发起的，但不问他。
+    pub fn silent(self) -> Caller {
+        Caller {
+            person: Arc::new(Nobody),
+            ..self
+        }
+    }
+
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
     }

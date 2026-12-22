@@ -145,6 +145,8 @@ pub enum What {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         programs: Vec<String>,
     },
+    /// 输入框里打 `@` 时的候选
+    Mention {},
     /// 这一版不认得的
     #[default]
     #[serde(other)]
@@ -165,6 +167,7 @@ impl What {
             What::Hosts {} => "hosts",
             What::Reach {} => "reach",
             What::Link { .. } => "link",
+            What::Mention {} => "mention",
             What::Unknown => "",
         }
     }
