@@ -74,8 +74,8 @@ const BUILTIN: &[Builtin] = &[
     },
 ];
 
-/// 握手最多等多久
-const HANDSHAKE: Duration = Duration::from_secs(10);
+/// 握手最多等多久。磁盘慢的电脑头一次载入 Node.js 就要十来秒
+pub const HANDSHAKE: Duration = Duration::from_secs(30);
 /// 关了标准输入等它自己退的时间，过了就结束它
 const LEAVE: Duration = Duration::from_millis(500);
 /// 心跳：隔这么久一次，连着这么多次没回算没了
@@ -981,7 +981,7 @@ impl Plugins {
     }
 
     /// 要一直跑着的（清单 `resident`）、能用而没起着的：起它。没起来的过 [`RETRY`] 再试。握手可能等
-    /// 十来秒，另起线程，不挡着调用的人。
+    /// 很久（[`HANDSHAKE`]），另起线程，不挡着调用的人。
     fn keep_residents(self: &Arc<Self>) {
         let wanted: Vec<String> = {
             let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
