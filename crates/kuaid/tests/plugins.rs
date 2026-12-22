@@ -680,6 +680,7 @@ serve({
   "act.answer"(act) { did("act.answer", act); end("答过了"); },
   "act.interrupt"(act) { did("act.interrupt", act); end("停下了"); },
   "option.set"(act) { did("option.set", act); picked[act.id] = act.value; },
+  "sessions.list": ({ limit, after }) => ({ next: `${limit}/${after}` }),
 });
 "#;
 
@@ -697,7 +698,7 @@ fn 插件自己做的动作() {
              [agent]\nfor = \"robot\"\n\
              [[agent.group]]\nid = \"session\"\nfeatures = [{}]\n\
              [[agent.group]]\nid = \"screen\"\nfeatures = [{}]\n",
-            features(&["locate", "records"]),
+            features(&["locate", "records", "sessions.list"]),
             features(&[
                 "view",
                 "act.send",
@@ -784,6 +785,11 @@ fn 插件自己做的动作() {
     api("chat.send", json!({ "text": "慢慢来" }));
     home.kuai(&["session", "cancel", &term]);
     assert_eq!(last(), (json!("act.interrupt"), json!({})));
+
+    // 没说要几条的，插件收到的也是正数
+    let ask = json!({ "program": "robot-agent/robot", "cwd": cwd }).to_string();
+    let listed = home.kuai(&["api", "conversations.list", &ask]);
+    assert!(listed.contains("50/null"), "{listed}");
 
     for (id, value) in [("model", "big"), ("mode", "plan")] {
         api("chat.set", json!({ id: value }));

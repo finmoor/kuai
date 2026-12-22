@@ -925,7 +925,7 @@ impl Native {
         let plugin = self.session_plugin(&ask.program)?;
         let ask = SessionsAsk {
             ctx: ctx_of(&ask.program, &ask.cwd),
-            limit: ask.limit,
+            limit: page(ask.limit, 50),
             after: ask.after.clone(),
         };
         match plugin.call("sessions.list", &ask) {
@@ -950,7 +950,7 @@ impl Native {
             r#gen: ask.r#gen.clone(),
             tail: None,
             head: ask.head.clone(),
-            limit: ask.limit,
+            limit: page(ask.limit, 300),
         };
         let mut records: Records =
             (plugin.call("records.read", &ask)).map_err(|err| anyhow::anyhow!(err.said()))?;
@@ -1243,6 +1243,14 @@ pub fn with_swap(native: &Native, term: &str, err: anyhow::Error) -> anyhow::Err
             .with_details(serde_json::json!({ "swap": true }))
             .into(),
         false => err,
+    }
+}
+
+/// 一页最多几条：没说的是 `usual`。插件收到的一定是正数。
+fn page(limit: usize, usual: usize) -> usize {
+    match limit {
+        0 => usual,
+        limit => limit,
     }
 }
 
