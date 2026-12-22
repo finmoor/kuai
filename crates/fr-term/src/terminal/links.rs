@@ -183,6 +183,22 @@ impl LinkUi {
     }
 }
 
+/// 鼠标最后在哪个终端里。
+struct Pointed(WeakEntity<TerminalView>);
+
+impl Global for Pointed {}
+
+/// 按下、松开 Ctrl：鼠标底下的终端重新看一下链接。GPUI 只把它发给从窗口最外层到焦点那条路上的元素，焦点
+/// 在左栏、输入框里时终端收不到，所以由窗口最外层转来。
+pub fn modifiers_changed(event: &ModifiersChangedEvent, cx: &mut App) {
+    let pointed = (cx.try_global::<Pointed>()).and_then(|pointed| pointed.0.upgrade());
+    if let Some(view) = pointed {
+        view.update(cx, |this, cx| {
+            this.ctrl_changed(event.modifiers.control, cx)
+        });
+    }
+}
+
 /// 终端的画面，连同往回翻的记录，给 [`term_wrap`] 认链接用。
 struct Rows<'a>(&'a Term<Proxy>);
 
@@ -327,6 +343,10 @@ impl TerminalView {
         ctrl: bool,
         cx: &mut Context<Self>,
     ) {
+        let this = cx.weak_entity();
+        if (cx.try_global::<Pointed>()).is_none_or(|pointed| pointed.0 != this) {
+            cx.set_global(Pointed(this));
+        }
         self.links.mouse_at = Some(position);
         self.links.ctrl = ctrl;
         self.links.waiting = None;
@@ -397,8 +417,8 @@ impl TerminalView {
         }
     }
 
-    /// 按下、松开 Ctrl：鼠标还在终端里的话重新看一下。
-    pub(super) fn ctrl_changed(&mut self, ctrl: bool, cx: &mut Context<Self>) {
+    /// 按下、松开 Ctrl（见 [`modifiers_changed`]）：鼠标还在终端里的话重新看一下。
+    fn ctrl_changed(&mut self, ctrl: bool, cx: &mut Context<Self>) {
         if let Some(position) = self.links.mouse_at
             && ctrl != self.links.ctrl
         {
@@ -1128,6 +1148,32 @@ pub(super) fn fill_menu(
     }
     menu.item(act(tr("复制"), MenuAction::Copy).disabled(!has_selection))
         .item(act(tr("粘贴"), MenuAction::Paste).disabled(!alive))
+}
+
+/// 界面测试用。
+#[cfg(feature = "test-support")]
+impl TerminalView {
+    /// 画面上最后一处 `text` 在窗口里的位置：第一个字的格子正中。
+    pub fn place_of(&self, text: &str) -> Option<Point<Pixels>> {
+        let term = self.session.as_ref()?.term.lock();
+        let rows = Rows(&term);
+        let (row, col) = (0..=*rows.rows().end()).rev().find_map(|row| {
+            let line = rows.line(row);
+            let line_text: String = line.cells.iter().map(|cell| cell.ch).collect();
+            let at = line_text[..line_text.find(text)?].chars().count();
+            Some((row, line.cells[at].col))
+        })?;
+        let geometry = self.geometry.get();
+        Some(point(
+            geometry.origin.x + geometry.cell.width * (col as f32 + 0.5),
+            geometry.origin.y + geometry.cell.height * (row as f32 + 0.5),
+        ))
+    }
+
+    /// 鼠标底下的链接画的是哪种线：按着 Ctrl 的实线（鼠标是手形）是 true，停着的虚线是 false。
+    pub fn link_solid(&self) -> Option<bool> {
+        self.links.hover.as_ref().map(|hover| !hover.soft)
+    }
 }
 
 #[cfg(test)]
