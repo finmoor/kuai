@@ -1,0 +1,312 @@
+# 写 Kuai 插件用的 SDK：一个文件，Python 3.9 以上，只用标准库。
+#
+# 插件装上去是整个目录拷走，所以每个插件目录里各放一份，不要改（源文件是 Kuai 仓库的 plugins/sdk/kuai.py）。
+# 写法见 plugins/README.md，各条消息带什么见 plugins/docs/。
+#
+#   import kuai
+#
+#   def run(params):
+#       return {"message": params["target"]["path"]}
+#
+#   kuai.serve({"command.run": run})
+from __future__ import annotations
+
+import inspect
+import itertools
+import json
+import os
+import queue
+import sys
+import tempfile
+import threading
+import traceback
+
+# 协议号：和 kuaid 的不一样就起不来
+PROTOCOL = 4
+
+
+class codes:
+    """错误码：`raise fail("文件已损坏", code=codes.BROKEN)`。"""
+
+    NO_METHOD = -32601  # 没有这个方法
+    BAD_PARAMS = -32602  # 参数不对
+    OTHER = -32000  # 别的错，不写就是它
+    UNSUPPORTED = -32001  # 这个版本、这种情形不支持
+    UNEXPECTED = -32002  # 程序的画面、回答不是预期的样子
+    TIMEOUT = -32003  # 没等到
+    LOGIN = -32004  # 没登录
+    STALE = -32005  # 请求里的 `at` 过期了
+    BUSY = -32006  # 正忙
+    CANCELLED = -32007  # 取消了
+    BROKEN = -32009  # 文件坏了，或不是说的那种格式
+    TOO_BIG = -32010  # 文件太大
+    LOCKED = -32011  # 文件加了密
+    MISSING = -32012  # 要的那一样不存在
+    DENIED = -32013  # 没有权限
+    EXISTS = -32014  # 已经有了
+
+
+# 设置里现在填的（清单的 `[[setting]]`）：握手时填好，改了设置 kuaid 会重起插件
+settings = {}
+
+_out = None  # 和 kuaid 说话的标准输出，`serve` 里收过来
+_writing = threading.Lock()
+_numbers = itertools.count(1)
+_waiting = {}  # 问出去、等着回答的：编号 → _Answer
+_working = {}  # 正在做的：kuaid 的请求的编号 → Stop
+
+
+class Failure(Exception):
+    """给人看的错，用 `fail` 建。"""
+
+    def __init__(self, message, code, en):
+        super().__init__(message)
+        self.code = code
+        self.en = en
+
+
+def fail(message, code=codes.OTHER, en=None):
+    """一个给人看的错，拿去 `raise`：`code` 见 `codes`，`en` 是英文的说法。"""
+    return Failure(message, code, en)
+
+
+class Stop(threading.Event):
+    """kuaid 不等了（取消、超时）就设上。做得久的在循环里 `check()`；要等的用 `wait(秒)`，等到了就停手。"""
+
+    def check(self):
+        if self.is_set():
+            raise fail("已取消", codes.CANCELLED, "Canceled")
+
+
+class _Answer:
+    def __init__(self):
+        self.came = threading.Event()
+        self.message = {}
+
+
+def log(*parts):
+    """写一行日志：进 kuaid 的日志，开发模式下 `kuai plugin log` 也看得到。"""
+    print(*parts, file=sys.stderr, flush=True)
+
+
+def _send(message):
+    line = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False, allow_nan=False)
+    # 单独的半个代理对编不成 UTF-8：换成问号，别让整条发不出去
+    data = line.encode("utf-8", "replace") + b"\n"
+    with _writing:
+        _out.write(data)
+        _out.flush()
+
+
+def notify(method, params=None):
+    """给 kuaid 发一条通知，不等回答。"""
+    _send({"method": method, "params": params or {}})
+
+
+def ask(method, params=None, timeout=10):
+    """问 kuaid 一件事，最多等 `timeout` 秒；None 是一直等。"""
+    number, answer = next(_numbers), _Answer()
+    _waiting[number] = answer
+    _send({"id": number, "method": method, "params": params or {}})
+    if not answer.came.wait(timeout):
+        _waiting.pop(number, None)
+        raise fail("Kuai 没有回答", codes.TIMEOUT, "No answer from Kuai")
+    error = answer.message.get("error")
+    if error:
+        raise fail(error.get("message", ""), error.get("code", codes.OTHER), (error.get("data") or {}).get("en"))
+    return answer.message.get("result") or {}
+
+
+def sessions():
+    """这台主机上现在的会话：`[{id, name, cwd, program, status}]`。"""
+    return ask("host.sessions")["sessions"]
+
+
+def notice(what):
+    """报一件事：`{kind, title, text, title_en, text_en}`，`kind` 是清单里 `[[notice]]` 的编号。"""
+    return ask("host.notice", what)
+
+
+def ask_user(by, what):
+    """做到一半问用户：弹一个框，等他填好，回各格的值。
+
+    `by` 是请求里带着的那个；`what` 是 `{title, text, fields, errors, confirm}`，`fields` 和清单里的字段一个
+    写法，不写就是问他确不确定。他取消了、没人在场时抛 `CANCELLED`，不接就是这个请求也取消了。
+    """
+    return ask("host.ask", {**what, "ask": (by or {}).get("ask", "")}, None)["values"]
+
+
+def progress(by, what):
+    """做到哪了，显示给用户：`{text, done, total}`，都可以不写。`by` 是请求里带着的那个。"""
+    if (by or {}).get("ask"):
+        notify("host.progress", {**what, "ask": by["ask"]})
+
+
+class keep:
+    """插件自己的密码、令牌，存在系统的密钥库里：`get` 没存过的是 None。"""
+
+    @staticmethod
+    def get(id):
+        return ask("host.keep.get", {"id": id})["value"]
+
+    @staticmethod
+    def set(id, value):
+        return ask("host.keep.set", {"id": id, "value": value})
+
+    @staticmethod
+    def delete(id):
+        return ask("host.keep.delete", {"id": id})
+
+
+def fired(key, summary=""):
+    """触发器该运行了：`key` 是 `trigger.watch` 给的，`summary` 写进运行记录。"""
+    notify("trigger.fired", {"key": key, "summary": summary})
+
+
+def dirty(at):
+    """这个会话的记录变了，请 kuaid 来读。"""
+    notify("records.dirty", {"at": at})
+
+
+def data_dir():
+    """放数据的目录，更新插件时留着。装着插件的那个目录不要写：文件变了要重新确认。"""
+    here = os.path.basename(os.path.dirname(os.path.abspath(__file__)))
+    path = os.environ.get("KUAI_PLUGIN_DATA") or os.path.join(tempfile.gettempdir(), f"kuai-plugin-{here}")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def load(name, fallback=None):
+    """读数据目录里的一个 JSON 文件；没有、读不了是 `fallback`。"""
+    try:
+        with open(os.path.join(data_dir(), name), encoding="utf-8") as file:
+            return json.load(file)
+    except (OSError, ValueError):
+        return fallback
+
+
+def save(name, value):
+    """存成数据目录里的一个 JSON 文件。先写到旁边再换上去：写到一半被结束，原来的还在。"""
+    path = os.path.join(data_dir(), name)
+    text = json.dumps(value, ensure_ascii=False).encode("utf-8", "replace")
+    with open(os.open(f"{path}.new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600), "wb") as file:
+        file.write(text)
+    os.replace(f"{path}.new", path)
+
+
+def _error(method, err):
+    """错误写成协议的样子。不是 `fail` 出来的把堆栈写进日志。"""
+    if isinstance(err, Failure):
+        return {"code": err.code, "message": str(err), **({"data": {"en": err.en}} if err.en else {})}
+    log(f"{method}: " + "".join(traceback.format_exception(type(err), err, err.__traceback__)).rstrip())
+    return {"code": codes.OTHER, "message": str(err) or type(err).__name__}
+
+
+def _own_pipes():
+    """标准输入输出收归协议用，回标准输入。
+
+    插件起的子程序继承的换成空的输入和日志：不然它的输出会混进协议，Windows 上还会卡在这边正读着的管子上。
+    """
+    global _out
+    source = os.fdopen(os.dup(0), "rb")
+    _out = os.fdopen(os.dup(1), "wb")
+    nothing = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nothing, 0)
+    os.close(nothing)
+    os.dup2(2, 1)
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+    # 顺手写的 print 也到日志里
+    sys.stdout = sys.stderr
+    return source
+
+
+def _takes_stop(work):
+    """这个函数收不收第二个参数（`Stop`）。"""
+    try:
+        found = inspect.signature(work).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    places = [one for one in found if one.kind in (one.POSITIONAL_ONLY, one.POSITIONAL_OR_KEYWORD)]
+    return len(places) > 1 or any(one.kind == one.VAR_POSITIONAL for one in found)
+
+
+def serve(methods, start=None, on=None, lanes=None):
+    """在标准输入输出上服务，一直到 kuaid 让它退出。
+
+    - `methods`：方法名 → 函数。函数收 `params`，回答是一个 dict，没东西可回就不回；做不成抛 `fail(…)`。
+      各在各的线程里跑。再收一个参数的给它 `Stop`：kuaid 不等了（取消、超时）就设上，做得久的看着它停手。
+    - `start`：握手前先做的（连上什么、起本机的服务），收握手的参数，做完才算起来；抛错就是起不来，原因写进日志。
+    - `on`：kuaid 发的通知，方法名 → 函数，收 `params`。
+    - `lanes`：能同时处理几个请求，多的 kuaid 排着。默认 `{"watch": 4, "act": 4}`，`act` 是做得久的那几种（见
+      docs/protocol.md）；一次只做一件的写 1。
+    """
+    source = _own_pipes()
+    listeners = on or {}
+    heard = queue.Queue()
+
+    def initialize(params):
+        settings.clear()
+        settings.update(params.get("settings") or {})
+        if start:
+            start(params)
+        return {"protocol": PROTOCOL, **({"lanes": lanes} if lanes else {})}
+
+    works = {name: (work, _takes_stop(work)) for name, work in {**methods, "initialize": initialize}.items()}
+
+    def answer(id, method, params, stop):
+        try:
+            work, takes_stop = works.get(method, (None, False))
+            if work is None:
+                raise fail(f"没有这个方法：{method}", codes.NO_METHOD, f"No such method: {method}")
+            result = work(params, stop) if takes_stop else work(params)
+            _send({"id": id, "result": {} if result is None else result})
+        except Exception as err:
+            # 停手时抛的不是毛病，不记日志
+            cancelled = stop.is_set() and not isinstance(err, Failure)
+            _send({"id": id, "error": _error(method, fail("已取消", codes.CANCELLED, "Canceled") if cancelled else err)})
+        finally:
+            _working.pop(id, None)
+
+    # 通知照先后一条条做
+    def listen():
+        while True:
+            method, params = heard.get()
+            try:
+                listeners[method](params)
+            except Exception as err:
+                _error(method, err)
+
+    def receive(message):
+        id, method, params = message.get("id"), message.get("method"), message.get("params") or {}
+        if method is None:
+            found = _waiting.pop(id, None)
+            if found:
+                found.message = message
+                found.came.set()
+        elif id is not None:
+            stop = _working[id] = Stop()
+            threading.Thread(target=answer, args=(id, method, params, stop), daemon=True).start()
+        elif method == "ping":
+            notify("pong", {"n": params.get("n")})
+        elif method == "cancel":
+            stop = _working.get(params.get("id"))
+            if stop:
+                stop.set()
+        elif method in listeners:
+            heard.put((method, params))
+
+    threading.Thread(target=listen, daemon=True).start()
+    try:
+        for line in source:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(message, dict):
+                receive(message)
+    except (OSError, KeyboardInterrupt):
+        pass
+    finally:
+        # kuaid 关了标准输入就是让它退出：不自己退的话开着的线程、端口会一直留着它
+        os._exit(0)

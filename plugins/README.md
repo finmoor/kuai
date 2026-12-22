@@ -1,6 +1,6 @@
 # Kuai 的插件
 
-插件往 Kuai 里加东西：认得一家新的 AI 程序、预览一种文件、打开压缩包、多一个通知渠道、菜单里多一条命令。它是主机上的一个独立进程，和 kuaid 用标准输入输出说话，任何语言都能写；用 Node.js 写的有现成的 SDK。
+插件往 Kuai 里加东西：认得一家新的 AI 程序、预览一种文件、打开压缩包、多一个通知渠道、菜单里多一条命令。它是主机上的一个独立进程，和 kuaid 用标准输入输出说话，任何语言都能写；用 Node.js、Python 写的有现成的 SDK。
 
 随 Kuai 提供的和另装的走同一条路，能做的一样多。
 
@@ -14,7 +14,7 @@
 | 启动、恢复、认会话、读对话的记录 | [会话](docs/session.md) | 同上 |
 | 认画面，在对话里发话、打断、回答、换模型 | [画面和操作](docs/screen.md) | 同上 |
 | 额度用了多少 | [额度](docs/quota.md) | [`opencode-budget`](extra/opencode-budget)：OpenCode 本月花费占预算的百分之几 |
-| 预览一种文件 | [文件预览](docs/preview.md) | [`notebook`](extra/notebook)：Jupyter 的 `.ipynb` |
+| 预览一种文件 | [文件预览](docs/preview.md) | [`notebook`](extra/notebook)：Jupyter 的 `.ipynb`；[`sqlite`](extra/sqlite)：SQLite 数据库，用 Python 写的 |
 | 把一种文件当目录打开 | [文件系统](docs/files.md) | [`archive`](extra/archive)：zip、tar、tar.gz、tgz |
 | 自动列出一批主机 | [主机来源](docs/hosts.md) | [`tailscale-hosts`](extra/tailscale-hosts)：Tailscale 网络里的主机 |
 | 不经 SSH 连接一台主机 | [接入方式](docs/reach.md) | [`docker-reach`](extra/docker-reach)：Docker、Podman 容器；[`wsl-reach`](extra/wsl-reach)：WSL 发行版 |
@@ -55,7 +55,7 @@ kuai plugin use <程序> <插件|auto> # 指定由谁做，--group 只指定一�
 ## 写一个
 
 ```sh
-kuai plugin new my-plugin         # 生成一个能运行的：清单、SDK、main.js
+kuai plugin new my-plugin         # 生成一个能运行的：清单、SDK、main.js。用 Python 写的加 --lang python
 cd my-plugin
 kuai plugin dev .                 # 开发模式：直接运行这个目录里的代码，不用确认，文件改了自动重起
 kuai plugin run my-plugin/hello --file main.js
@@ -64,7 +64,7 @@ kuai plugin check .               # 不安装：查清单、起一次、握手�
 kuai plugin remove my-plugin      # 写完了：解除关联，再照正常的装法装一遍试试
 ```
 
-照着改：清单里换成要做的那一样，`main.js` 里写它的方法。要做 AI 程序的，先后见 [AI 程序](docs/program.md#调试)。
+照着改：清单里换成要做的那一样，`main.js`（Python 的是 `main.py`）里写它的方法。要做 AI 程序的，先后见 [AI 程序](docs/program.md#调试)。
 
 开发模式的插件不经确认就运行，只给自己写的代码用；界面上它的状态写「开发模式」。
 
@@ -73,7 +73,7 @@ kuai plugin remove my-plugin      # 写完了：解除关联，再照正常的�
 ```
 plugin.toml        清单
 main.js            代码（怎么起写在清单的 run）
-kuai.js            SDK，原样留着
+kuai.js            SDK，原样留着；Python 的是 kuai.py
 samples/<版本>/     录下来的画面，做 AI 程序的才有（<版本> 是那个程序的），kuai plugin check 用
 ```
 
@@ -87,7 +87,7 @@ name = "my-plugin"             # 小写字母、数字、-、_，最多 64 个�
 version = "0.1.0"
 about = "打招呼"                # 一句话说它做什么
 about_en = "Says hello"
-run = ["node", "main.js"]      # 怎么起：在插件的目录里；第一个词是目录里的文件就用它，不是的照 PATH 找
+run = ["node", "main.js"]      # 怎么起：在插件的目录里；第一个词是目录里的文件就用它，不是的照 PATH 找。Python 写 "python3"
 needs = "Node.js 18 以上"       # 起不来时提示用
 resident = false               # 一直跑着，见 docs/notice.md。多数不用写
 

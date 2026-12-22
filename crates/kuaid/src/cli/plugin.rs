@@ -12,7 +12,7 @@ use fr_core::program::Program;
 use fr_core::tf;
 use serde_json::json;
 
-use super::args::PluginCmd;
+use super::args::{LangArg, PluginCmd};
 use super::client::Client;
 use super::out::{self, Ctx, Table};
 use super::path::absolute;
@@ -32,7 +32,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
         )));
     }
     match cmd {
-        PluginCmd::New { dir } => return new(ctx, &dir),
+        PluginCmd::New { dir, lang } => return new(ctx, &dir, lang),
         PluginCmd::Check { dir } => return check(ctx, &dir),
         _ => {}
     }
@@ -780,23 +780,39 @@ fn chosen(all: &str, group: &GroupImpl) -> String {
     }
 }
 
-/// `kuai plugin new` 写出来的几个文件（仓库里的 `plugins/sdk`）。
-const TEMPLATE: [(&str, &str); 3] = [
-    (
-        "plugin.toml",
-        include_str!("../../../../plugins/sdk/template/plugin.toml"),
-    ),
-    (
-        "main.js",
-        include_str!("../../../../plugins/sdk/template/main.js"),
-    ),
-    ("kuai.js", include_str!("../../../../plugins/sdk/kuai.js")),
-];
-/// 模板的清单里写的名字
+/// `kuai plugin new` 写出来的清单（仓库里的 `plugins/sdk/template`）：名字、怎么运行、需要什么照生成的换。
+const TEMPLATE: &str = include_str!("../../../../plugins/sdk/template/plugin.toml");
 const TEMPLATE_NAME: &str = "my-plugin";
+const TEMPLATE_RUN: &str = "run = [\"node\", \"main.js\"]\nneeds = \"Node.js 18 以上\"\n";
+
+/// 用这种语言写的：清单里那两行，和代码、SDK。
+fn template(lang: LangArg) -> (&'static str, [(&'static str, &'static str); 2]) {
+    match lang {
+        LangArg::Js => (
+            TEMPLATE_RUN,
+            [
+                (
+                    "main.js",
+                    include_str!("../../../../plugins/sdk/template/main.js"),
+                ),
+                ("kuai.js", include_str!("../../../../plugins/sdk/kuai.js")),
+            ],
+        ),
+        LangArg::Python => (
+            "run = [\"python3\", \"main.py\"]\nneeds = \"Python 3.9 以上\"\n",
+            [
+                (
+                    "main.py",
+                    include_str!("../../../../plugins/sdk/template/main.py"),
+                ),
+                ("kuai.py", include_str!("../../../../plugins/sdk/kuai.py")),
+            ],
+        ),
+    }
+}
 
 /// `kuai plugin new <目录>`：照模板生成一个能运行的插件，名字取目录名。目录里有东西的不动。
-fn new(ctx: &Ctx, dir: &str) -> Result<()> {
+fn new(ctx: &Ctx, dir: &str, lang: LangArg) -> Result<()> {
     let path = std::path::PathBuf::from(absolute(dir));
     let name = path
         .file_name()
@@ -816,10 +832,15 @@ fn new(ctx: &Ctx, dir: &str) -> Result<()> {
     }
     let write = || -> std::io::Result<()> {
         std::fs::create_dir_all(&path)?;
-        for (file, text) in TEMPLATE {
-            // Windows 上编译的，源文件可能是 CRLF
-            let text = text.replace("\r\n", "\n").replace(TEMPLATE_NAME, &name);
-            std::fs::write(path.join(file), text)?;
+        // Windows 上编译的，源文件可能是 CRLF
+        let unix = |text: &str| text.replace("\r\n", "\n");
+        let (run, files) = template(lang);
+        let manifest = unix(TEMPLATE)
+            .replace(TEMPLATE_NAME, &name)
+            .replace(TEMPLATE_RUN, run);
+        std::fs::write(path.join("plugin.toml"), manifest)?;
+        for (file, text) in files {
+            std::fs::write(path.join(file), unix(text))?;
         }
         Ok(())
     };

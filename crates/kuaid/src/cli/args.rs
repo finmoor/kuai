@@ -268,6 +268,8 @@ pub enum PluginCmd {
     New {
         #[arg(value_name = trc("参数名", "目录"))]
         dir: String,
+        #[arg(long, value_enum, default_value = "js", value_name = trc("参数名", "语言"), help = tr("使用的编程语言"))]
+        lang: LangArg,
     },
     #[command(about = tr("检查目录中的插件：清单、能否启动和握手，用 samples 中的样本核对识别结果"))]
     Check {
@@ -592,6 +594,15 @@ pub struct SessionList {
     pub repo: Option<String>,
     #[arg(short, long, help = tr("有变化时重新列出"))]
     pub watch: bool,
+}
+
+/// `kuai plugin new --lang`
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LangArg {
+    #[value(help = "Node.js")]
+    Js,
+    #[value(help = "Python")]
+    Python,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]

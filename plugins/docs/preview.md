@@ -4,7 +4,7 @@
 
 用在文件页（不是文字、图片的文件）和命令行 `kuai fs preview <路径>`；AI 程序也用这条命令读文件。文字类的文件（`.ipynb`、`.csv`）文件页照原文显示，只有命令行走预览。
 
-外挂插件：[`notebook`](../extra/notebook)，预览 Jupyter 笔记本。随 Kuai 提供的 Word、Excel、PowerPoint 在 [`office`](../builtin/office)。
+外挂插件：[`notebook`](../extra/notebook)，预览 Jupyter 笔记本；[`sqlite`](../extra/sqlite)，预览 SQLite 数据库，用 Python 写的。随 Kuai 提供的 Word、Excel、PowerPoint 在 [`office`](../builtin/office)。
 
 ## 清单
 

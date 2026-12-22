@@ -468,39 +468,81 @@ pub fn search_path() -> Option<String> {
     env.get("PATH").map(str::to_string)
 }
 
-/// 命令 `name` 在 `path` 的哪个目录里。Windows 上没写扩展名的试几个。
+/// 命令 `name` 在 `path` 的哪个目录里。
 pub fn find_in(path: &str, name: &str) -> Option<PathBuf> {
-    if name.contains(['/', '\\']) {
-        return None;
-    }
+    all_in(path, name).next()
+}
+
+/// `path` 上叫 `name` 的程序，照先后。Windows 上没写扩展名的试几个。
+fn all_in(path: &str, name: &str) -> impl Iterator<Item = PathBuf> {
     let tails: &[&str] = match cfg!(windows) && Path::new(name).extension().is_none() {
         true => &[".exe", ".cmd", ".bat", ".com"],
         false => &[""],
     };
-    std::env::split_paths(path)
+    // 带目录的不是照 PATH 找的
+    let path = match name.contains(['/', '\\']) {
+        true => "",
+        false => path,
+    };
+    let dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
+    (dirs.into_iter())
         .filter(|dir| !dir.as_os_str().is_empty())
-        .flat_map(|dir| {
+        .flat_map(move |dir| {
             tails
                 .iter()
                 .map(move |tail| dir.join(format!("{name}{tail}")))
         })
-        .find(|file| file.is_file())
+        .filter(|file| file.is_file())
+}
+
+/// Python 是哪个程序：`name`（清单里写的）没有就试别的名字。Windows 上装了 Python 常常只有 `python`、`py`，
+/// 叫 `python3` 的是应用商店的占位，运行它只会叫人去装。
+fn python(path: &str, name: &str) -> Option<PathBuf> {
+    let others: &[&str] = match cfg!(windows) {
+        true => &["python3", "python", "py"],
+        false => &["python3", "python"],
+    };
+    (std::iter::once(&name).chain(others))
+        .flat_map(|name| all_in(path, name))
+        .find(|exe| !cfg!(windows) || !fr_core::pwsh::is_store(exe) || runs(exe))
+}
+
+/// 商店目录里的 Python 运行得了吗：真的、占位的看文件分不出来。
+fn runs(exe: &Path) -> bool {
+    let mut command = Command::new(exe);
+    hide_window(&mut command);
+    (command.args(["-c", ""]))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// 另装的插件怎么起：照清单的 `run`，在它自己的目录里。第一个词是目录里的文件就用它，不是的照
-/// PATH 找（`node`、`python`；`start.path` 是登录 shell 里的）。告诉它自己装在哪、数据放哪、
+/// PATH 找（`node`、`python3`；`start.path` 是登录 shell 里的）。告诉它自己装在哪、数据放哪、
 /// `kuai` 命令在哪（`KUAI_PLUGIN_DIR`、`KUAI_PLUGIN_DATA`、`KUAI_BIN`）。
 fn external(manifest: &Manifest, dir: &Path, start: &Start) -> Result<Command, RpcError> {
     let (first, rest) = (manifest.run.split_first())
         .ok_or_else(|| RpcError::other(format!("{} 的清单没写怎么运行", manifest.name)))?;
     let inside = dir.join(first);
-    let found = (start.path.as_deref()).and_then(|path| find_in(path, first));
+    let is_python = matches!(first.as_str(), "python3" | "python");
+    let found = (start.path.as_deref()).and_then(|path| match is_python {
+        true => python(path, first),
+        false => find_in(path, first),
+    });
     let mut command = match (inside.is_file(), found) {
         (true, _) => Command::new(inside),
         (false, Some(found)) => Command::new(found),
         (false, None) => Command::new(first),
     };
     command.args(rest).current_dir(dir);
+    if is_python {
+        // 编译的缓存不写进插件的目录：文件变了就要重新确认。Windows 上读写文件也用 UTF-8；写出来的马上到
+        for name in ["PYTHONDONTWRITEBYTECODE", "PYTHONUTF8", "PYTHONUNBUFFERED"] {
+            command.env(name, "1");
+        }
+    }
     command.env("KUAI_PLUGIN_DIR", dir);
     // kuaid 自己就是 `kuai` 命令；测试实例的主目录在环境变量里，插件跟着带上
     if let Ok(exe) = crate::exe() {
@@ -635,4 +677,42 @@ fn spawn_builtin(
     let peer = Peer::new(to_plugin_write);
     read_from(peer.clone(), BufReader::new(from_plugin_read), inbox, host);
     Ok((peer, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 找_python_写的名字没有就试别的() {
+        let root = std::env::temp_dir().join(format!("kuaid-python-{}", std::process::id()));
+        let place = |dir: &str, name: &str| {
+            let dir = root.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            // 不是程序：运行不了
+            std::fs::write(&file, "").unwrap();
+            file
+        };
+        let path = |dirs: &[&str]| {
+            let dirs = dirs.iter().map(|dir| root.join(dir));
+            std::env::join_paths(dirs).unwrap().into_string().unwrap()
+        };
+        let (three, plain) = (place("a", "python3"), place("b", "python"));
+        assert_eq!(python(&path(&["b", "a"]), "python3"), Some(three));
+        assert_eq!(python(&path(&["a", "b"]), "python"), Some(plain.clone()));
+        assert_eq!(python(&path(&["b"]), "python3"), Some(plain.clone()));
+        assert_eq!(python(&path(&["none"]), "python3"), None);
+        if cfg!(windows) {
+            // 应用商店的占位运行不了：用后面真的
+            place("WindowsApps", "python3");
+            place("WindowsApps", "python");
+            let found = python(&path(&["WindowsApps", "b"]), "python3");
+            assert_eq!(found, Some(plain));
+            let launcher = place("c", "py");
+            let found = python(&path(&["WindowsApps", "c"]), "python3");
+            assert_eq!(found, Some(launcher));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
