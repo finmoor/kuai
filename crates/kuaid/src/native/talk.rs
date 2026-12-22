@@ -1260,6 +1260,17 @@ impl Talk {
         let (doing, swap) =
             (self.plugins).standby(self.program.id, Group::Screen, version.as_ref());
         let mut core = self.core();
+        // 拿着的第一句话交出去了、记录里有了用户的话：不用再垫着。画面还没转起来的那一下照算在干活
+        let said = || {
+            (core.state.items.iter())
+                .any(|item| matches!(item.body, fr_core::agent::Body::User { .. }))
+        };
+        if core.held.as_ref().is_some_and(|(_, sent)| *sent) && said() {
+            core.held = None;
+            if core.open_turn {
+                core.busy_at = Some(Instant::now());
+            }
+        }
         // 启动时画面空着的那一阵不算
         let patience = match core.recognized {
             true => UNSEEN,
@@ -1309,14 +1320,6 @@ impl Talk {
             Status::Starting
         };
         core.stage = status;
-        // 拿着的第一句话交出去了、记录里有了用户的话：不用再垫着
-        let said = || {
-            (core.state.items.iter())
-                .any(|item| matches!(item.body, fr_core::agent::Body::User { .. }))
-        };
-        if core.held.as_ref().is_some_and(|(_, sent)| *sent) && said() {
-            core.held = None;
-        }
         // 第一句话还没交：程序停在输入框上也还是在启动，不是做完了一轮（各端会当成有新回复来提醒）。
         // 交了、记录里还没有的算在干活
         let status = match (status, core.held.as_ref()) {

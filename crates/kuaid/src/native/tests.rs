@@ -1926,12 +1926,17 @@ fn 新建对话的第一句话_没交之前算正在启动_交了算在干活() 
     assert_eq!(state.info.status, Status::Running);
     assert_eq!(state.info.queued.len(), 1);
 
-    // 记录里有了、答完了：平常的闲着
+    // 记录里有了，画面还没转起来：还是在干活，闪一下闲着会被当成有新回复
     stage.record(
         FIRST,
         json!({"type": "user", "uuid": "u1", "parentUuid": null,
         "message": {"role": "user", "content": "跑一下测试"}}),
     );
+    let state = stage.step();
+    assert_eq!(state.info.status, Status::Running);
+    assert!(state.info.queued.is_empty());
+
+    // 答完了：平常的闲着
     stage.record(
         FIRST,
         json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1",
@@ -1941,7 +1946,6 @@ fn 新建对话的第一句话_没交之前算正在启动_交了算在干活() 
     stage.draw(&idle);
     let state = stage.step();
     assert_eq!(state.info.status, Status::Idle);
-    assert!(state.info.queued.is_empty());
 
     // 交不出去的不再拿着
     stage.talk.hold("第二句".into());
