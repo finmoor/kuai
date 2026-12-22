@@ -211,6 +211,9 @@ kuai models <程序或预设> [--refresh] --json                 # 可用的模�
 kuai programs [--refresh] --json                            # 四家 AI 程序的版本、新版、登录状态
 kuai system [--all] --json                                  # 此主机的 CPU、内存、磁盘、网络、显卡、进程；--all：名单中的全部主机
 kuai ssh system <主机> --json                               # SSH 主机的，仅支持 Linux
+kuai ssh file list <主机> [路径] | stat <主机> <路径>        # SSH 主机上的文件；路径从它的主目录算
+kuai ssh file get <主机> <路径> [目标] | put <主机> <路径> [目标]   # 下载、上传，目录一并；目标已存在时加 --yes 覆盖
+kuai ssh file mkdir <主机> <路径> | rename <主机> <路径> <新路径> | chmod <主机> <权限> <路径> | delete <主机> <路径>…
 kuai status                                                  # 版本、运行时长、终端、任务、开机启动
 kuai paths | version
 kuai log [-f] [-n 100] [--since 10m]

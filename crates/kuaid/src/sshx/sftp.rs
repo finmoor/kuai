@@ -5,9 +5,12 @@
 //! 一个客户端用到的连接留着复用（[`Pool`]），闲置一阵就断开，客户端断开时都结束。传文件（[`copy`]）
 //! 两头各用一条连接，在途的读、写请求有多个（一问一答太慢）。[`Place::host`] 为空的一头是这台电脑
 //! 自己的文件（[`local`]）。
+//!
+//! 插件连的主机（FTP 这些）也走这里：一头换成 [`Drive`]，别的一样。
 
 use crate::sync::LockExt as _;
 use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
 use std::io::{BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, Stdio};
@@ -22,7 +25,11 @@ use fr_core::protocol::{Place, SftpCopy, SftpEntry, SftpListing, SftpProgress};
 use fr_core::store::Store;
 use fr_core::{ssh, tf};
 
+use self::drive::{Drive, Getting};
+use crate::native::Native;
+
 mod direct;
+mod drive;
 
 /// 一块读写这么多字节：各家服务器都认
 const BLOCK: usize = 32 * 1024;
@@ -270,6 +277,8 @@ pub struct Dial {
     pub helper: PathBuf,
     /// 放 ssh 日志的目录
     pub run: PathBuf,
+    /// 插件连的主机要问插件
+    pub native: Native,
 }
 
 /// 到一台主机的一条 SFTP 连接。
@@ -663,6 +672,128 @@ impl Client {
     }
 }
 
+/// 到一台主机的一条连接。
+enum Line {
+    Sftp(Client),
+    /// 插件连的
+    Plugin(Drive),
+}
+
+impl Line {
+    fn connect(dial: &Dial, host: &str, spawned: &mut dyn FnMut(Killer)) -> Result<Line> {
+        match dial.store.host(host).filter(|one| one.connect.is_some()) {
+            Some(plugged) => Ok(Line::Plugin(Drive::connect(dial, plugged)?)),
+            None => Ok(Line::Sftp(Client::connect(dial, host, spawned)?)),
+        }
+    }
+
+    fn broken(&self) -> bool {
+        match self {
+            Line::Sftp(client) => client.broken,
+            Line::Plugin(drive) => drive.broken,
+        }
+    }
+
+    /// 断了；停在半路上（可能做成了）的不算。
+    fn gone(&self) -> bool {
+        match self {
+            Line::Sftp(client) => client.broken,
+            Line::Plugin(drive) => drive.gone,
+        }
+    }
+
+    fn sig(&self) -> &str {
+        match self {
+            Line::Sftp(client) => &client.sig,
+            Line::Plugin(drive) => &drive.sig,
+        }
+    }
+
+    fn list(&mut self, path: &str) -> Result<SftpListing> {
+        let (path, mut entries, can) = match self {
+            Line::Sftp(client) => {
+                let path = client.realpath(path)?;
+                let entries = client.list(&path)?;
+                (path, entries, None)
+            }
+            Line::Plugin(drive) => {
+                let path = drive.resolve(path)?;
+                let entries = drive.list(&path)?;
+                (path, entries, Some(drive.can().to_vec()))
+            }
+        };
+        sort(&mut entries);
+        Ok(SftpListing {
+            parent: parent(&path),
+            path,
+            entries,
+            can,
+        })
+    }
+
+    fn stat(&mut self, path: &str) -> Result<Option<SftpEntry>> {
+        let name = (path.trim_end_matches('/').rsplit('/').next()).unwrap_or_default();
+        let client = match self {
+            Line::Sftp(client) => client,
+            Line::Plugin(drive) => {
+                let found = drive.stat(&drive.resolve(path)?)?;
+                return Ok(found.map(|entry| SftpEntry {
+                    name: name.to_string(),
+                    ..entry
+                }));
+            }
+        };
+        let Some(own) = client.stat(path, false)? else {
+            return Ok(None);
+        };
+        let mut entry = own.entry(name.to_string());
+        if entry.link
+            && let Some(target) = client.stat(path, true)?
+        {
+            entry.dir = target.is_dir();
+            entry.size = target.size.unwrap_or(0);
+        }
+        Ok(Some(entry))
+    }
+
+    fn mkdir(&mut self, path: &str) -> Result<()> {
+        match self {
+            Line::Sftp(client) => client.mkdir(path),
+            Line::Plugin(drive) => drive.mkdir(&drive.resolve(path)?),
+        }
+    }
+
+    fn remove(&mut self, path: &str) -> Result<()> {
+        match self {
+            Line::Sftp(client) => client.remove(path),
+            Line::Plugin(drive) => drive.remove(&drive.resolve(path)?),
+        }
+    }
+
+    fn rename(&mut self, from: &str, to: &str, replace: bool) -> Result<()> {
+        match self {
+            Line::Sftp(client) => client.rename(from, to, replace),
+            Line::Plugin(drive) => {
+                let (from, to) = (drive.resolve(from)?, drive.resolve(to)?);
+                drive.rename(&from, &to, replace)
+            }
+        }
+    }
+
+    fn chmod(&mut self, path: &str, mode: u32) -> Result<()> {
+        match self {
+            Line::Sftp(client) => {
+                let attrs = Attrs {
+                    mode: Some(mode & 0o7777),
+                    ..Attrs::default()
+                };
+                client.set(path, &attrs)
+            }
+            Line::Plugin(drive) => drive.chmod(&drive.resolve(path)?, mode),
+        }
+    }
+}
+
 /// 没传完时在目标旁边叫这个（见 [`End::write_open`]）：每次各起各的，同时往同一处传的不会写进
 /// 同一个临时文件。
 fn part_path(path: &str) -> String {
@@ -767,6 +898,7 @@ pub mod local {
                 path: "/".into(),
                 parent: None,
                 entries,
+                can: None,
             });
         }
         let real = real(path);
@@ -792,6 +924,7 @@ pub mod local {
             parent: up,
             path: shown,
             entries,
+            can: None,
         })
     }
 
@@ -953,7 +1086,7 @@ impl Job {
 pub struct Pool {
     /// 客户端随请求带来的密码、口令（本机的 Kuai 从系统的凭据管理器取的），之后的请求接着用
     secrets: Mutex<BTreeMap<String, String>>,
-    idle: Mutex<HashMap<String, Vec<(Client, Instant)>>>,
+    idle: Mutex<HashMap<String, Vec<(Line, Instant)>>>,
     jobs: Mutex<HashMap<u64, Arc<Job>>>,
     /// [`open`] 打开着的文件
     opened: Mutex<HashMap<u64, Arc<Opened>>>,
@@ -1040,30 +1173,30 @@ impl Pool {
     }
 
     /// 取一条到 `host` 的连接：有闲着的用闲着的（`true`），没有就连。
-    fn take(&self, dial: &Dial, host: &str, job: &Job) -> Result<(Client, bool)> {
+    fn take(&self, dial: &Dial, host: &str, job: &Job) -> Result<(Line, bool)> {
         self.prune();
         // 主机改过（地址、跳板机、登录方式）：闲着的连的还是原来那台，不用
         let sig = super::route_sig(&dial.store, host);
         let spare = (self.idle.locked().get_mut(host)).and_then(|clients| {
-            clients.retain(|(client, _)| client.sig == sig);
+            clients.retain(|(line, _)| line.sig() == sig);
             clients.pop()
         });
-        let (client, pooled) = match spare {
-            Some((client, _)) => (client, true),
+        let (line, pooled) = match spare {
+            Some((line, _)) => (line, true),
             None => {
                 let mut spawned = |killer: Killer| job.killers.locked().push(killer);
-                (Client::connect(dial, host, &mut spawned)?, false)
+                (Line::connect(dial, host, &mut spawned)?, false)
             }
         };
-        if pooled {
+        if pooled && let Line::Sftp(client) = &line {
             job.killers.locked().push(client.tree.killer());
         }
-        Ok((client, pooled))
+        Ok((line, pooled))
     }
 
     /// 用完放回去；出过错的、多出来的不留。
-    fn give(self: &Arc<Self>, host: &str, client: Client) {
-        if client.broken || self.closed.load(Ordering::Relaxed) {
+    fn give(self: &Arc<Self>, host: &str, line: Line) {
+        if line.broken() || self.closed.load(Ordering::Relaxed) {
             return;
         }
         {
@@ -1072,7 +1205,7 @@ impl Pool {
             if clients.len() >= SPARE {
                 return;
             }
-            clients.push((client, Instant::now()));
+            clients.push((line, Instant::now()));
         }
         // 闲置的到时候断开：有闲着的连接期间留一个线程看着
         if self.reaping.swap(true, Ordering::Relaxed) {
@@ -1099,87 +1232,61 @@ impl Pool {
         self: &Arc<Self>,
         dial: &Dial,
         host: &str,
-        work: impl Fn(&mut Client) -> Result<T>,
+        work: impl Fn(&mut Line) -> Result<T>,
     ) -> Result<T> {
         let job = Job::default();
-        let (mut client, pooled) = self.take(dial, host, &job)?;
-        let mut outcome = work(&mut client);
-        if outcome.is_err() && client.broken && pooled {
-            drop(client);
-            client = self.take(dial, host, &job)?.0;
-            outcome = work(&mut client);
+        let (mut line, pooled) = self.take(dial, host, &job)?;
+        let mut outcome = work(&mut line);
+        if outcome.is_err() && line.gone() && pooled {
+            drop(line);
+            line = self.take(dial, host, &job)?.0;
+            outcome = work(&mut line);
         }
-        self.give(host, client);
+        self.give(host, line);
         outcome
     }
 }
 
 /// `sftp.list`：列出一个目录。
 pub fn list(pool: &Arc<Pool>, dial: &Dial, place: &Place) -> Result<SftpListing> {
-    let Some(host) = &place.host else {
-        return local::list(&place.path);
-    };
-    pool.with(dial, host, |client| {
-        let path = client.realpath(&place.path)?;
-        let mut entries = client.list(&path)?;
-        sort(&mut entries);
-        Ok(SftpListing {
-            parent: parent(&path),
-            path,
-            entries,
-        })
-    })
+    match &place.host {
+        Some(host) => pool.with(dial, host, |line| line.list(&place.path)),
+        None => local::list(&place.path),
+    }
 }
 
 /// `sftp.stat`：一个文件或目录；不存在是 None。
 pub fn stat(pool: &Arc<Pool>, dial: &Dial, place: &Place) -> Result<Option<SftpEntry>> {
-    let Some(host) = &place.host else {
-        return Ok(local::stat(&place.path));
-    };
-    pool.with(dial, host, |client| {
-        let name = (place.path.trim_end_matches('/').rsplit('/').next()).unwrap_or_default();
-        let Some(own) = client.stat(&place.path, false)? else {
-            return Ok(None);
-        };
-        let mut entry = own.entry(name.to_string());
-        if entry.link
-            && let Some(target) = client.stat(&place.path, true)?
-        {
-            entry.dir = target.is_dir();
-            entry.size = target.size.unwrap_or(0);
-        }
-        Ok(Some(entry))
-    })
+    match &place.host {
+        Some(host) => pool.with(dial, host, |line| line.stat(&place.path)),
+        None => Ok(local::stat(&place.path)),
+    }
 }
 
 pub fn mkdir(pool: &Arc<Pool>, dial: &Dial, place: &Place) -> Result<()> {
     match &place.host {
-        Some(host) => pool.with(dial, host, |client| client.mkdir(&place.path)),
+        Some(host) => pool.with(dial, host, |line| line.mkdir(&place.path)),
         None => local::mkdir(&place.path),
     }
 }
 
 pub fn remove(pool: &Arc<Pool>, dial: &Dial, place: &Place) -> Result<()> {
     match &place.host {
-        Some(host) => pool.with(dial, host, |client| client.remove(&place.path)),
+        Some(host) => pool.with(dial, host, |line| line.remove(&place.path)),
         None => local::remove(&place.path),
     }
 }
 
 pub fn rename(pool: &Arc<Pool>, dial: &Dial, place: &Place, to: &str, replace: bool) -> Result<()> {
     match &place.host {
-        Some(host) => pool.with(dial, host, |client| client.rename(&place.path, to, replace)),
+        Some(host) => pool.with(dial, host, |line| line.rename(&place.path, to, replace)),
         None => local::rename(&place.path, to, replace),
     }
 }
 
 pub fn chmod(pool: &Arc<Pool>, dial: &Dial, place: &Place, mode: u32) -> Result<()> {
-    let attrs = Attrs {
-        mode: Some(mode & 0o7777),
-        ..Attrs::default()
-    };
     match &place.host {
-        Some(host) => pool.with(dial, host, |client| client.set(&place.path, &attrs)),
+        Some(host) => pool.with(dial, host, |line| line.chmod(&place.path, mode)),
         None => local::chmod(&place.path, mode),
     }
 }
@@ -1188,6 +1295,7 @@ pub fn chmod(pool: &Arc<Pool>, dial: &Dial, place: &Place, mode: u32) -> Result<
 enum End {
     Local,
     Remote(Box<Client>),
+    Plugin(Box<Drive>),
 }
 
 /// 正在读的文件。
@@ -1205,6 +1313,12 @@ enum Reading {
         at: u64,
         /// 读到这里为止
         end: u64,
+    },
+    /// 插件正往这台电脑上的 `path` 里取，跟着读
+    Fetched {
+        file: File,
+        path: PathBuf,
+        getting: Getting,
     },
 }
 
@@ -1245,14 +1359,22 @@ enum How {
 impl End {
     fn open(pool: &Arc<Pool>, dial: &Dial, place: &Place, job: &Job) -> Result<End> {
         match &place.host {
-            Some(host) => Ok(End::Remote(Box::new(pool.take(dial, host, job)?.0))),
+            Some(host) => Ok(match pool.take(dial, host, job)?.0 {
+                Line::Sftp(client) => End::Remote(Box::new(client)),
+                Line::Plugin(drive) => End::Plugin(Box::new(drive)),
+            }),
             None => Ok(End::Local),
         }
     }
 
     fn close(self, pool: &Arc<Pool>, place: &Place) {
-        if let (End::Remote(client), Some(host)) = (self, &place.host) {
-            pool.give(host, *client);
+        let line = match self {
+            End::Local => return,
+            End::Remote(client) => Line::Sftp(*client),
+            End::Plugin(drive) => Line::Plugin(*drive),
+        };
+        if let Some(host) = &place.host {
+            pool.give(host, line);
         }
     }
 
@@ -1268,6 +1390,7 @@ impl End {
                 })
             }
             End::Remote(_) => Ok(path.to_string()),
+            End::Plugin(drive) => drive.resolve(path),
         }
     }
 
@@ -1278,6 +1401,7 @@ impl End {
             End::Remote(client) => Ok(client
                 .stat(path, true)?
                 .map(|attrs| attrs.entry(String::new()))),
+            End::Plugin(drive) => drive.stat(path),
         }
     }
 
@@ -1285,6 +1409,7 @@ impl End {
         match self {
             End::Local => Ok(local::list(path)?.entries),
             End::Remote(client) => client.list(path),
+            End::Plugin(drive) => drive.list(path),
         }
     }
 
@@ -1292,10 +1417,11 @@ impl End {
         match self {
             End::Local => local::mkdir(path),
             End::Remote(client) => client.mkdir(path),
+            End::Plugin(drive) => drive.mkdir(path),
         }
     }
 
-    fn read_open(&mut self, path: &str, size: u64) -> Result<Reading> {
+    fn read_open(&mut self, path: &str, size: u64, spool: &Path) -> Result<Reading> {
         match self {
             End::Local => {
                 let real = local::real(path);
@@ -1312,6 +1438,20 @@ impl End {
                 // 报的大小是 0 的（/proc 里的）读到头为止
                 end: if size == 0 { u64::MAX } else { size },
             }),
+            End::Plugin(drive) => {
+                let (file, spooled) = spool_file(spool)?;
+                match drive.get(path, &spooled, size) {
+                    Ok(getting) => Ok(Reading::Fetched {
+                        file,
+                        path: spooled,
+                        getting,
+                    }),
+                    Err(err) => {
+                        let _ = std::fs::remove_file(&spooled);
+                        Err(err)
+                    }
+                }
+            }
         }
     }
 
@@ -1324,6 +1464,20 @@ impl End {
                 buf.truncate(got);
                 Ok((got > 0).then_some(buf))
             }
+            (_, Reading::Fetched { file, getting, .. }) => loop {
+                // 先看完没完再读：反过来的话，最后写的那几个字节会漏
+                let finished = getting.finished();
+                let mut buf = vec![0u8; 8 * BLOCK];
+                let got = file.read(&mut buf).context(tr("读取文件失败"))?;
+                if got > 0 {
+                    buf.truncate(got);
+                    return Ok(Some(buf));
+                }
+                if finished {
+                    return getting.outcome().map(|()| None);
+                }
+                drive::pause()?;
+            },
             (
                 End::Remote(client),
                 Reading::Remote {
@@ -1382,6 +1536,19 @@ impl End {
     }
 
     fn read_close(&mut self, reading: Reading) {
+        if let Reading::Fetched {
+            file,
+            path,
+            getting,
+        } = reading
+        {
+            if let (End::Plugin(drive), false) = (&mut *self, getting.finished()) {
+                drive.spoiled();
+            }
+            drop((getting, file));
+            let _ = std::fs::remove_file(path);
+            return;
+        }
         if let (
             End::Remote(client),
             Reading::Remote {
@@ -1503,6 +1670,10 @@ impl End {
                     how: How::Fresh,
                 })
             }
+            End::Plugin(drive) => {
+                drive.writable(path)?;
+                spool_open(spool)
+            }
         }
     }
 
@@ -1572,7 +1743,7 @@ impl End {
             End::Remote(client) if !client.broken => {
                 let _ = client.remove_file(path);
             }
-            End::Remote(_) => {}
+            End::Remote(_) | End::Plugin(_) => {}
         }
     }
 
@@ -1595,6 +1766,8 @@ impl End {
                     let _ = client.set(path, &attrs);
                 }
             }
+            // 交给插件时一起说了
+            End::Plugin(_) => {}
         }
     }
 
@@ -1623,11 +1796,22 @@ impl End {
                 }
                 Err(err) => Err(err),
             },
+            End::Plugin(_) => bail!(tr("操作失败")),
         }
     }
 
-    /// 收在这台电脑上的 `spool` 原地写进 `path`。
-    fn unspool(&mut self, spool: &Path, path: &str) -> Result<()> {
+    /// 收在这台电脑上的 `spool` 原地写进 `path`。插件连的由插件写，照来源 `from` 设修改时间和权限，
+    /// `moved` 是又写了几个字节。
+    fn unspool(
+        &mut self,
+        spool: &Path,
+        path: &str,
+        from: &SftpEntry,
+        moved: &mut dyn FnMut(u64),
+    ) -> Result<()> {
+        if let End::Plugin(drive) = self {
+            return drive.put(path, spool, from, moved);
+        }
         let mut source = std::fs::File::open(spool).context(tr("读取文件失败"))?;
         let mut sink = match self {
             End::Local => {
@@ -1644,6 +1828,7 @@ impl End {
                 at: 0,
                 waiting: 0,
             },
+            End::Plugin(_) => bail!(tr("操作失败")),
         };
         let mut buf = vec![0u8; 8 * BLOCK];
         let pumped = loop {
@@ -1663,8 +1848,14 @@ impl End {
     }
 
     /// 写完：落了盘，照来源设修改时间和权限，就位（见 [`How`]）。没成的只删这次建的，原来的文件
-    /// 不删。
-    fn write_close(&mut self, writing: Writing, path: &str, from: &SftpEntry) -> Result<()> {
+    /// 不删。`moved` 见 [`Self::unspool`]。
+    fn write_close(
+        &mut self,
+        writing: Writing,
+        path: &str,
+        from: &SftpEntry,
+        moved: &mut dyn FnMut(u64),
+    ) -> Result<()> {
         let Writing { sink, how } = writing;
         let placed = self.seal(sink).and_then(|()| match &how {
             How::Temp {
@@ -1680,7 +1871,7 @@ impl End {
                 Ok(())
             }
             How::Spool(spool) => {
-                self.unspool(spool, path)?;
+                self.unspool(spool, path, from, moved)?;
                 self.finish(path, from, None);
                 Ok(())
             }
@@ -1726,8 +1917,16 @@ impl End {
     }
 }
 
-/// 收在 `dir` 里的临时文件（见 [`How::Spool`]）：只有自己能读。
 fn spool_open(dir: &Path) -> Result<Writing> {
+    let (file, path) = spool_file(dir)?;
+    Ok(Writing {
+        sink: Sink::Local(file),
+        how: How::Spool(path),
+    })
+}
+
+/// 收在 `dir` 里的临时文件（见 [`How::Spool`]）：只有自己能读。
+fn spool_file(dir: &Path) -> Result<(File, PathBuf)> {
     let dir = dir.join("spool");
     std::fs::create_dir_all(&dir).with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
     let mut last = None;
@@ -1741,12 +1940,7 @@ fn spool_open(dir: &Path) -> Result<Writing> {
             options.mode(0o600);
         }
         match options.open(&path) {
-            Ok(file) => {
-                return Ok(Writing {
-                    sink: Sink::Local(file),
-                    how: How::Spool(path),
-                });
-            }
+            Ok(file) => return Ok((file, path)),
             Err(err) => last = Some(err),
         }
     }
@@ -1808,7 +2002,31 @@ fn copy_file(
     job: &Job,
     moved: &mut dyn FnMut(u64),
 ) -> Result<()> {
-    let mut reading = src.read_open(from, entry.size)?;
+    // 一头是这台电脑的文件、一头是插件连的：插件直接读写它，不另收一份
+    match (&mut *src, &mut *dst) {
+        (End::Local, End::Plugin(drive)) => {
+            return drive.put(to, Path::new(&local::real(from)), entry, moved);
+        }
+        (End::Plugin(drive), End::Local) => {
+            let writing = dst.write_open(to, spool)?;
+            let file = match &writing.how {
+                How::Temp { temp, .. } => PathBuf::from(local::real(temp)),
+                How::Fresh => PathBuf::from(local::real(to)),
+                How::Spool(spool) => spool.clone(),
+            };
+            let got = (drive.get(from, &file, entry.size)).and_then(|getting| getting.wait(moved));
+            return match got {
+                Ok(()) => dst.write_close(writing, to, entry, &mut |_| {}),
+                Err(err) => {
+                    drive.spoiled();
+                    dst.write_abort(writing, to);
+                    Err(err)
+                }
+            };
+        }
+        _ => {}
+    }
+    let mut reading = src.read_open(from, entry.size, spool)?;
     let mut writing = match dst.write_open(to, spool) {
         Ok(writing) => writing,
         Err(err) => {
@@ -1816,17 +2034,32 @@ fn copy_file(
             return Err(err);
         }
     };
+    // 先收在这台电脑上、再交给插件的：收和交各算一半
+    let twice = matches!(dst, End::Plugin(_));
+    let (mut got, mut told) = (0, 0);
+    let mut tell = |got: u64, sent: u64| {
+        let now = if twice { (got + sent) / 2 } else { got };
+        moved(now - told);
+        told = now;
+    };
     let pumped = (|| {
         while let Some(data) = src.read(&mut reading)? {
             job.check()?;
             dst.write(&mut writing, &data)?;
-            moved(data.len() as u64);
+            got += data.len() as u64;
+            tell(got, 0);
         }
         job.check()
     })();
     src.read_close(reading);
     match pumped {
-        Ok(()) => dst.write_close(writing, to, entry),
+        Ok(()) => {
+            let mut sent = 0;
+            dst.write_close(writing, to, entry, &mut |more| {
+                sent += more;
+                tell(got, sent);
+            })
+        }
         Err(err) => {
             dst.write_abort(writing, to);
             Err(err)
@@ -1905,7 +2138,7 @@ fn copy_between(
     };
     // 直传：目标已有的（要合并、覆盖）、目录里有指向目录的链接的（scp 会跟进去）照常中转
     if let (true, None, false, Some(from_host), Some(to_host), End::Remote(client)) = (
-        ask.direct,
+        ask.direct && matches!(src, End::Remote(_)),
         &target,
         linked,
         &ask.from.host,
@@ -2003,7 +2236,9 @@ impl Opened {
                 end.read_close(reading);
                 Ok(())
             }
-            (Flow::Writing(writing), Some(from)) => end.write_close(writing, &self.path, from),
+            (Flow::Writing(writing), Some(from)) => {
+                end.write_close(writing, &self.path, from, &mut |_| {})
+            }
             (Flow::Writing(writing), None) => {
                 end.write_abort(writing, &self.path);
                 Ok(())
@@ -2033,7 +2268,7 @@ pub fn open(
         if entry.dir {
             bail!(tr("操作失败"));
         }
-        let reading = end.read_open(&path, entry.size)?;
+        let reading = end.read_open(&path, entry.size, &dial.run)?;
         Ok((path, Flow::Reading(reading), Some(entry)))
     })();
     let (path, flow, entry) = match opened {
@@ -2189,6 +2424,7 @@ mod tests {
             env: Vec::new(),
             helper: PathBuf::from("kuaid"),
             run: dir.join("run"),
+            native: Default::default(),
         };
         let job = Job::default();
         for (from, to) in [("one.txt", "one.txt"), ("d", "d")] {
@@ -2227,6 +2463,7 @@ mod tests {
             env: Vec::new(),
             helper: PathBuf::from("kuaid"),
             run: dir.join("run"),
+            native: Default::default(),
         };
         let from = SftpEntry::default();
         let (half, _) = open(&pool, &dial, &place("link.txt"), true).unwrap();
@@ -2344,6 +2581,7 @@ mod tests {
             env: Vec::new(),
             helper: PathBuf::from("kuaid"),
             run: dir.clone(),
+            native: Default::default(),
         };
         let listing = list(&pool, &dial, &place("src")).unwrap();
         let names: Vec<&str> = listing

@@ -756,8 +756,9 @@ pub(super) fn handle(
         }
         // 可能要等登录、等网络：各在各的线程里做，这边接着读下一个请求（其中可能就有密码的回答）
         method if method.starts_with("sftp.") => {
+            let called = Called::new(conn, id, &request.params);
             let (shared, conn) = (shared.clone(), conn.clone());
-            spawn(move || {
+            called.spawn(move || {
                 let result = sftp_request(&shared, &conn, request, &payload);
                 conn.sftp.end(id);
                 match result {

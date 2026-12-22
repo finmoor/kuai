@@ -18,6 +18,7 @@ use fr_core::tf;
 
 use super::{Link, Plan, RUN_FLAG, log_path, path_text, secrets};
 use crate::conn::Shared;
+use crate::native::Native;
 use crate::native::connects::Dial;
 
 /// 存了这些改动以后，这几台主机的密码类要存成什么；空的是删掉。
@@ -213,14 +214,24 @@ pub fn saved_fields(
 
 /// 存着的主机 `host` 怎么连：填的和密码合到一起，没填的用默认值。
 pub fn dial(shared: &Shared, store: &Store, host: &Host) -> Result<Dial> {
-    let connect = host.connect.clone().unwrap_or_default();
-    let values = stored(shared, store, &host.id);
-    let name = host.name.clone();
-    ready(shared, connect, values, name)
+    let secrets = secrets::one(&shared.ssh_secrets(), store, &host.id);
+    dial_with(&shared.native, host, secrets.as_deref())
 }
 
-fn ready(shared: &Shared, connect: Connect, secrets: Values, name: String) -> Result<Dial> {
-    let offer = shared.native.connect_offer(&connect)?;
+/// 同 [`dial`]，`secrets` 是存着的密码类（那一条 JSON）。
+pub fn dial_with(native: &Native, host: &Host, secrets: Option<&str>) -> Result<Dial> {
+    let connect = host.connect.clone().unwrap_or_default();
+    let secrets = secrets.and_then(|text| serde_json::from_str(text).ok());
+    ready(
+        native,
+        connect,
+        secrets.unwrap_or_default(),
+        host.name.clone(),
+    )
+}
+
+fn ready(native: &Native, connect: Connect, secrets: Values, name: String) -> Result<Dial> {
+    let offer = native.connect_offer(&connect)?;
     let mut values = connect.values;
     values.extend(secrets);
     let values = form::filled(&offer.fields, &values);
@@ -244,7 +255,7 @@ pub fn test(shared: &Shared, ask: ConnectAsk) -> Result<String> {
     };
     shared
         .native
-        .test_connect(&ready(shared, connect, secrets, name)?)
+        .test_connect(&ready(&shared.native, connect, secrets, name)?)
 }
 
 /// 主机 `host` 的终端怎么起：在伪终端里运行插件给的命令，标准错误接到日志（同 ssh，见 [`super::run`]）。

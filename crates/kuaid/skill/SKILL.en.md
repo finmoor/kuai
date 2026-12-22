@@ -211,6 +211,9 @@ kuai models <program-or-preset> [--refresh] --json            # Available models
 kuai programs [--refresh] --json                               # Versions, updates, and sign-in status of the four AI programs
 kuai system [--all] --json                                     # CPU, memory, disks, network, GPUs, and processes of this host; --all: every host in the list
 kuai ssh system <host> --json                                  # The same for an SSH host (Linux only)
+kuai ssh file list <host> [path] | stat <host> <path>          # Files on an SSH host; paths are relative to its home directory
+kuai ssh file get <host> <path> [target] | put <host> <path> [target]   # Download or upload files and directories; add --yes to overwrite
+kuai ssh file mkdir <host> <path> | rename <host> <path> <new-path> | chmod <host> <mode> <path> | delete <host> <path>…
 kuai status                                                 # Version, uptime, terminals, tasks, and autostart
 kuai paths | version
 kuai log [-f] [-n 100] [--since 10m]

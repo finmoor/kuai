@@ -686,36 +686,24 @@ fn moving<T: serde::de::DeserializeOwned>(
     method: &str,
     mut params: serde_json::Value,
 ) -> Result<T> {
-    use std::io::{IsTerminal as _, Write as _};
     params["progress"] = json!(true);
     let id = client.send(method, params, &[])?;
-    let tty = std::io::stderr().is_terminal();
-    let (mut result, mut wrote) = (None, false);
-    let done = client.follow(id, &mut |chunk| {
+    let (mut result, mut line) = (None, out::Moving::new());
+    client.follow(id, &mut |chunk| {
         let value = chunk.result.unwrap_or_default();
         if chunk.last {
             result = Some(value);
-        } else if tty {
+        } else {
             let (now, text) = (&value["progress"], &value["progress"]["text"]);
             let percent = match (now["done"].as_u64(), now["total"].as_u64()) {
                 (Some(done), Some(total)) if total > 0 => format!(" {}%", done * 100 / total),
                 _ => String::new(),
             };
-            wrote = true;
-            let mut err = std::io::stderr().lock();
-            let _ = write!(
-                err,
-                "\r\x1b[K{}{percent}",
-                text.as_str().unwrap_or_default()
-            );
-            let _ = err.flush();
+            line.show(&format!("{}{percent}", text.as_str().unwrap_or_default()));
         }
         Ok(true)
-    });
-    if wrote {
-        errln!("\r\x1b[K");
-    }
-    done?;
+    })?;
+    drop(line);
     Ok(serde_json::from_value(result.unwrap_or_default())?)
 }
 

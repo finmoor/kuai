@@ -404,6 +404,7 @@ mod tests {
             env: Vec::new(),
             helper: PathBuf::from("kuaid"),
             run: PathBuf::from("."),
+            native: Default::default(),
         };
         let args = |kind, target: &str| {
             let forward = Forward {

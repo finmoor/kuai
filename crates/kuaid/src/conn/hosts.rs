@@ -627,16 +627,7 @@ pub(super) fn ssh_forward_request(
             Ok(serde_json::to_value(store)?)
         }
         "ssh.forward.open" => {
-            let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);
-            secrets.extend(ask.secrets);
-            let dial = crate::sshx::sftp::Dial {
-                store,
-                secrets,
-                conn: conn.id,
-                env: conn.env(),
-                helper: own_exe()?,
-                run: shared.ssh_run_dir(),
-            };
+            let dial = shared.ssh_dial(Some(conn), ask.secrets)?;
             // 取消（`cancel`、客户端断开）时结束它
             let spawned = |killer| drop(conn.running.locked().insert(id, Stop::Kill(killer)));
             let mut up = |port: u16| {
@@ -698,17 +689,7 @@ pub(super) fn ssh_load_request(
 ) -> Result<Value> {
     let id = request.id;
     let ask: fr_core::protocol::SshLoadAsk = serde_json::from_value(request.params).map_err(bad)?;
-    let store = shared.workspaces.get();
-    let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);
-    secrets.extend(ask.secrets);
-    let dial = crate::sshx::sftp::Dial {
-        store,
-        secrets,
-        conn: conn.id,
-        env: conn.env(),
-        helper: own_exe()?,
-        run: shared.ssh_run_dir(),
-    };
+    let dial = shared.ssh_dial(Some(conn), ask.secrets)?;
     // 取消（`cancel`、客户端断开）时结束它
     let spawned = |killer| drop(conn.running.locked().insert(id, Stop::Kill(killer)));
     let mut each = |load: SystemInfo| {
@@ -844,16 +825,7 @@ pub(super) fn ssh_key_request(
             let store = shared.workspaces.get();
             let key = store.key(&ask.key).cloned();
             let key = key.ok_or_else(|| gone(tr("未找到密钥")))?;
-            let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);
-            secrets.extend(ask.secrets);
-            let dial = crate::sshx::sftp::Dial {
-                store,
-                secrets,
-                conn: conn.id,
-                env: conn.env(),
-                helper: own_exe()?,
-                run: shared.ssh_run_dir(),
-            };
+            let dial = shared.ssh_dial(Some(conn), ask.secrets)?;
             keys::install_public(&dial, &key.public, &ask.host)?;
             // 主机自己没选密钥的（沿用分组、照 ssh 自己的、用密码登录）：此后用这把。插件列出来的改不了
             let store = shared.workspaces.get();
@@ -886,16 +858,7 @@ pub(super) fn ssh_pair_request(
     request: Request,
 ) -> Result<Value> {
     let ask: fr_core::pair::SshJump = serde_json::from_value(request.params).map_err(bad)?;
-    let store = shared.workspaces.get();
-    let secrets = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);
-    let dial = crate::sshx::sftp::Dial {
-        store,
-        secrets,
-        conn: conn.id,
-        env: conn.env(),
-        helper: own_exe()?,
-        run: shared.ssh_run_dir(),
-    };
+    let dial = shared.ssh_dial(Some(conn), BTreeMap::new())?;
     crate::sshx::phone::request(&dial, &request.method, ask)
 }
 
@@ -924,19 +887,7 @@ pub(super) fn sftp_request(
         };
     }
     // 这台电脑存着的密码，加上客户端带来的（这次连接期间输入的）
-    let dial = |carried| {
-        let store = shared.workspaces.get();
-        let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);
-        secrets.extend(conn.sftp.remember(carried));
-        Ok::<_, anyhow::Error>(sftp::Dial {
-            store,
-            secrets,
-            conn: conn.id,
-            env: conn.env(),
-            helper: own_exe()?,
-            run: shared.ssh_run_dir(),
-        })
-    };
+    let dial = |carried| shared.ssh_dial(Some(conn), conn.sftp.remember(carried));
     if request.method == "sftp.copy" {
         let mut ask: SftpCopy = serde_json::from_value(request.params).map_err(bad)?;
         let dial = dial(std::mem::take(&mut ask.secrets))?;

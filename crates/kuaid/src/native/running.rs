@@ -37,7 +37,7 @@ const MISSED: u64 = 3;
 /// 一个请求最多等多久（从交给插件算起，等人的时间不算）。
 pub fn limit(method: &str, params: &Value) -> Limit {
     Limit::Total(Duration::from_secs(match method {
-        "files.get" | "files.put" => return Limit::Still(Duration::from_secs(30)),
+        "files.get" | "files.put" | "files.remove" => return Limit::Still(Duration::from_secs(30)),
         "view" => 1,
         "mention.list" => 2,
         "records.read" if params["mode"] == "open" => 60,

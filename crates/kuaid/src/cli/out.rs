@@ -650,6 +650,42 @@ pub fn times(value: &mut Value, secs: &[&str], millis: &[&str]) {
     }
 }
 
+/// 写在一行里、随时改写的进度：标准错误是终端时才写，丢掉时擦掉。
+pub struct Moving {
+    tty: bool,
+    wrote: bool,
+}
+
+impl Moving {
+    pub fn new() -> Moving {
+        Moving {
+            tty: std::io::stderr().is_terminal(),
+            wrote: false,
+        }
+    }
+
+    pub fn show(&mut self, text: &str) {
+        if self.tty {
+            self.wrote = true;
+            self.write(text);
+        }
+    }
+
+    fn write(&self, text: &str) {
+        let mut err = std::io::stderr().lock();
+        let _ = write!(err, "\r\x1b[K{text}");
+        let _ = err.flush();
+    }
+}
+
+impl Drop for Moving {
+    fn drop(&mut self) {
+        if self.wrote {
+            self.write("");
+        }
+    }
+}
+
 /// 字节数：512 B、3.2 KB、1.5 MB、2.0 GB。
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];

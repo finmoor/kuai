@@ -42,9 +42,6 @@ pub fn fill(form: &AskForm) -> Result<String> {
     if given_all {
         return Ok(serde_json::to_string(&submit(&form.fields, given)?)?);
     }
-    if !out::can_ask() {
-        bail!(tr("已取消"));
-    }
     errln!(
         "{}",
         tf!(
@@ -55,6 +52,15 @@ pub fn fill(form: &AskForm) -> Result<String> {
     );
     if !form.text.is_empty() {
         errln!("{}", form.text);
+    }
+    // 没人答得了：至少写明要的是什么
+    if !out::can_ask() {
+        for (field, error) in (form.fields.iter())
+            .filter_map(|field| Some((field.shown(), form.errors.get(&field.id)?)))
+        {
+            errln!("{field}{}{error}", tr("："));
+        }
+        bail!(tr("已取消"));
     }
     if form.fields.is_empty() {
         let label = match form.confirm.as_str() {

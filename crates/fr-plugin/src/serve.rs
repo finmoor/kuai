@@ -247,6 +247,21 @@ pub trait Agent: Send + Sync + 'static {
     fn files_get(&self, get: FilesGet) -> Reply<()> {
         Err(RpcError::unsupported())
     }
+    fn files_put(&self, put: FilesPut) -> Reply<()> {
+        Err(RpcError::unsupported())
+    }
+    fn files_mkdir(&self, at: FilesAt) -> Reply<()> {
+        Err(RpcError::unsupported())
+    }
+    fn files_rename(&self, rename: FilesRename) -> Reply<()> {
+        Err(RpcError::unsupported())
+    }
+    fn files_chmod(&self, chmod: FilesChmod) -> Reply<()> {
+        Err(RpcError::unsupported())
+    }
+    fn files_remove(&self, remove: FilesRemove) -> Reply<()> {
+        Err(RpcError::unsupported())
+    }
     fn files_close(&self, close: FilesClose) {}
 
     /// 上面没有的方法。
@@ -287,6 +302,11 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "files.list" => rpc::result(agent.files_list(rpc::params(params)?)?),
         "files.stat" => rpc::result(agent.files_stat(rpc::params(params)?)?),
         "files.get" => done(agent.files_get(rpc::params(params)?)),
+        "files.put" => done(agent.files_put(rpc::params(params)?)),
+        "files.mkdir" => done(agent.files_mkdir(rpc::params(params)?)),
+        "files.rename" => done(agent.files_rename(rpc::params(params)?)),
+        "files.chmod" => done(agent.files_chmod(rpc::params(params)?)),
+        "files.remove" => done(agent.files_remove(rpc::params(params)?)),
         "notify.send" => done(agent.notify_send(rpc::params(params)?)),
         "export.render" => rpc::result(agent.export_render(rpc::params(params)?)?),
         "field.options" => rpc::result(agent.field_options(rpc::params(params)?)?),
