@@ -122,6 +122,29 @@ impl Home {
         serde_json::from_str(&out).unwrap_or_else(|err| panic!("{args:?}：{err}\n{out}"))
     }
 
+    /// `kuai api <方法>`，回它的结果。
+    fn api(&self, method: &str, ask: Value) -> Value {
+        let out = self.kuai(&["api", method, &ask.to_string()]);
+        serde_json::from_str(&out).unwrap_or_else(|err| panic!("{method} {ask}：{err}\n{out}"))
+    }
+
+    /// 等到会话 `term` 的对话是 `status`（`idle`、`running`），回这个会话。
+    fn talking(&self, term: &str, status: &str) -> Value {
+        self.wait(status, || {
+            let shown = self.json(&["session", "show", term]);
+            (shown["talk"]["status"] == status).then_some(shown)
+        })
+    }
+
+    /// 归档会话 `term`，回归档的编号。
+    fn archive(&self, term: &str) -> String {
+        self.kuai(&["session", "archive", term, "--yes"]);
+        self.wait("归档", || {
+            let ids = self.kuai(&["archive", "list", "-q"]);
+            ids.lines().next().map(str::to_string)
+        })
+    }
+
     /// 运行一条该失败的，回它报的错。
     fn fails(&self, args: &[&str]) -> String {
         let (ok, out, err) = self.run(args);
@@ -464,44 +487,93 @@ fn 触发器_http_trigger() {
     });
 }
 
-/// 替身的 `pi`：起来就写好一轮对话的记录，画出输入框；说一句答一句。
+/// 替身的 `pi`：认得插件用到的参数、按键，画得出那几种画面。不带会话号起来就有一轮对话；说一句答一句，
+/// 「慢慢来」一直干活，「问我」弹一个菜单。
 const FAKE_PI: &str = r#"
 const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
 const args = process.argv.slice(2);
+const value = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : "");
 if (args.includes("--version")) return console.log("1.2.0");
-if (args.includes("--list-models")) return console.log("provider  model  context  output  thinking\nacme  big  200K  32K  yes");
-const cwd = process.cwd(), id = crypto.randomUUID(), started = new Date().toISOString();
-const dir = path.join(process.env.PI_CODING_AGENT_DIR, "sessions", `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
-const file = path.join(dir, `${started.replace(/[:.]/g, "-")}_${id}.jsonl`);
-let last = null;
-const put = (entry) => fs.appendFileSync(file, JSON.stringify({ timestamp: new Date().toISOString(), ...entry }) + "\n");
-const say = (message) => { const id = crypto.randomUUID(); put({ type: "message", id, parentId: last, message }); last = id; };
-const text = (text) => [{ type: "text", text }];
-fs.mkdirSync(dir, { recursive: true });
-put({ type: "session", version: 3, id, timestamp: started, cwd });
-put({ type: "model_change", id: (last = "m1"), parentId: null, provider: "acme", modelId: "big" });
-say({ role: "user", content: text("跑一下 <script>alert(1)</script>") });
-say({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "c1", name: "bash", arguments: { command: "echo built" } }] });
-say({ role: "toolResult", toolCallId: "c1", content: text("built\n"), isError: false });
-say({ role: "assistant", stopReason: "stop", content: text("**好了**") });
+if (args.includes("--list-models")) return console.log("provider  model  context  output  thinking\nacme  big  200K  32K  yes\nacme  small  8K  4K  yes");
+const EFFORTS = ["off", "minimal", "low", "medium", "high"], MODELS = ["big", "small"], MENU = ["继续", "停下"];
 
-const rule = "─".repeat(60);
-let draft = "";
-const draw = () => process.stdout.write("\x1b[H\x1b[2J" + [rule, draft, rule, cwd, "$0.000 0.0%/200k (auto)   big • low"].join("\r\n"));
+// 记录：说第一句话之前不写文件；--session、--session-id 指着已有的就接着写
+const cwd = process.cwd(), id = value("--session-id") || crypto.randomUUID();
+const dir = path.join(process.env.PI_CODING_AGENT_DIR, "sessions", `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
+fs.mkdirSync(dir, { recursive: true });
+const now = () => new Date().toISOString();
+const line = (entry) => JSON.stringify({ timestamp: now(), ...entry }) + "\n";
+const own = fs.readdirSync(dir).find((name) => name.endsWith(`_${id}.jsonl`));
+const file = value("--session") || path.join(dir, own ?? `${now().replace(/[:.]/g, "-")}_${id}.jsonl`);
+const kept = fs.existsSync(file);
+let last = kept ? JSON.parse(fs.readFileSync(file, "utf8").trim().split("\n").at(-1)).id : null;
+const put = (entry) => {
+  if (!fs.existsSync(file)) fs.writeFileSync(file, line({ type: "session", version: 3, id, cwd }));
+  const own = crypto.randomUUID();
+  fs.appendFileSync(file, line({ id: own, parentId: last, ...entry }));
+  last = own;
+};
+const text = (text) => ({ type: "text", text });
+const picture = (data) => ({ type: "image", data, mimeType: "image/png" });
+const say = (role, content, more) => put({ type: "message", message: { role, content, ...more } });
+const answer = (words) => say("assistant", [text(words)], { stopReason: "stop" });
+
+let model = "big", effort = "low", draft = "", pasting = false, busy = false, panel = null, menu = null;
+const submit = (words) => {
+  draft = "";
+  if (words === "/model") return void (panel = MODELS.indexOf(model));
+  say("user", [text(words)]);
+  if (words === "慢慢来") busy = true;
+  else if (words === "问我") menu = 0;
+  else answer(`收到：${words}`);
+};
+const step = (at, key, count) => Math.min(Math.max(at + ({ "\x1b[A": -1, "\x1b[B": 1 }[key] ?? 0), 0), count - 1);
+const press = (key) => {
+  if (key === "\x03") process.exit(0);
+  if (/^\x1b\[20[01]~$/.test(key)) return void (pasting = key === "\x1b[200~");
+  if (pasting) return void (draft += key.replace("\r", "\n"));
+  if (panel !== null) {
+    panel = step(panel, key, MODELS.length);
+    if (key === "\r") put({ type: "model_change", provider: "acme", modelId: (model = MODELS[panel]) });
+    if (key === "\r" || key === "\x1b") panel = null;
+  } else if (menu !== null) {
+    menu = step(menu, key, MENU.length);
+    if (key === "\r") answer(`选了：${MENU[menu]}`);
+    if (key === "\r" || key === "\x1b") menu = null;
+  } else if (key === "\x1b[Z") {
+    effort = EFFORTS[(EFFORTS.indexOf(effort) + 1) % EFFORTS.length];
+    put({ type: "thinking_level_change", thinkingLevel: effort });
+  } else if (key === "\x1b" && busy) {
+    busy = false;
+    say("assistant", [], { stopReason: "aborted" });
+  } else if (key === "\x15") draft = "";
+  else if (key === "\r") draft && submit(draft);
+  else if (key >= " ") draft += key;
+};
+
+const RULE = "─".repeat(60), faint = (text) => `\x1b[2m${text}\x1b[0m`;
+const body = () => {
+  if (panel !== null) return [RULE, "", ">", "", ...MODELS.map((one, at) => `${at === panel ? "→" : " "} ${one === model ? "✓" : " "} ${one} [acme]`), "", faint("  Enter to select · Escape/Ctrl+C to cancel")];
+  if (menu !== null) return [RULE, "", " 要继续吗？", "", ...MENU.map((one, at) => ` ${at === menu ? "→" : " "} ${one}`), "", faint(" ↑↓ navigate  enter select  escape/ctrl+c cancel"), ""];
+  return [busy ? `── ⠋ Working ${"─".repeat(40)}` : RULE, ...draft.split("\n")];
+};
+const draw = () => process.stdout.write("\x1b[H\x1b[2J" + [...body(), RULE, cwd, `$0.000 0.0%/200k (auto)   ${model} • ${effort}`].join("\r\n"));
+
+if (args.includes("--")) submit(args.slice(args.indexOf("--") + 1).join(" "));
+else if (!kept && !value("--session-id")) {
+  put({ type: "model_change", provider: "acme", modelId: model });
+  say("user", [text("跑一下 <script>alert(1)</script>"), picture("AAEC")]);
+  say("assistant", [["c1", "bash", { command: "echo built" }], ["c2", "read", { path: "shot.png" }]].map(([id, name, args]) => ({ type: "toolCall", id, name, arguments: args })), { stopReason: "toolUse" });
+  say("toolResult", [text("built\n")], { toolCallId: "c1", isError: false });
+  say("toolResult", [text("Read image file [image/png]"), picture("AwQF")], { toolCallId: "c2", isError: false });
+  answer("**好了**");
+}
 process.stdout.write("\x1b[?1049h\x1b[?2004h");
 draw();
 process.stdin.setRawMode(true);
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (data) => {
-  for (const key of data.replace(/\x1b\[20[01]~/g, "")) {
-    if (key === "\x03") process.exit(0);
-    else if (key === "\x15") draft = "";
-    else if (key === "\r" && draft) {
-      say({ role: "user", content: text(draft) });
-      say({ role: "assistant", stopReason: "stop", content: text(`收到：${draft}`) });
-      draft = "";
-    } else if (key >= " ") draft += key;
-  }
+  for (const key of data.match(/\x1b\[\d*[~A-Z]|[^]/g)) press(key);
   draw();
 });
 "#;
@@ -537,27 +609,104 @@ fn fake_program(home: &mut Home, name: &str, script: &str) -> String {
     command
 }
 
+/// 装好替身的 `pi` 和它的插件：用 `command` 运行，在 `code` 目录里。
+struct Pi {
+    home: Home,
+    command: String,
+    code: String,
+}
+
+impl Pi {
+    fn new() -> Option<Pi> {
+        let mut home = Home::new()?;
+        let command = fake_program(&mut home, "pi", FAKE_PI);
+        let dir = |name: &str| home.dir.join(name).to_string_lossy().into_owned();
+        let (default, code) = (dir("pi-home"), dir("code"));
+        std::fs::create_dir_all(&code).unwrap();
+        home.env.push(("PI_CODING_AGENT_DIR".into(), default));
+        home.add("pi");
+        Some(Pi {
+            home,
+            command,
+            code,
+        })
+    }
+
+    /// 新建对话，回会话的编号。`more` 盖在上面。
+    fn open(&self, key: &str, more: Value) -> String {
+        let mut ask = json!({ "agent": "pi-agent/pi", "command": self.command, "cwd": self.code, "key": key });
+        for (name, value) in more.as_object().unwrap() {
+            ask[name] = value.clone();
+        }
+        let opened = self.home.api("chat.open", ask);
+        let term = opened["id"].as_str().unwrap().to_string();
+        self.home.talking(&term, "idle");
+        term
+    }
+
+    /// 对话里的各条。
+    fn items(&self, term: &str) -> Vec<Value> {
+        let ask = json!({ "id": term, "before": 1000, "limit": 1000 });
+        let found = self.home.api("chat.history", ask);
+        found["items"].as_array().unwrap().clone()
+    }
+
+    fn send(&self, term: &str, text: &str) {
+        (self.home).api("chat.send", json!({ "id": term, "text": text }));
+    }
+
+    /// 等到有一条回答带着 `part`，回它整条。
+    fn said(&self, term: &str, part: &str) -> String {
+        self.home.wait(part, || {
+            let items = self.items(term);
+            let mut said = (items.iter())
+                .filter(|item| item["kind"] == "assistant")
+                .filter_map(|item| item["text"].as_str());
+            said.find(|text| text.contains(part)).map(str::to_string)
+        })
+    }
+
+    /// 对话开头那一轮里的图（人附的、它读出来的）的编号。
+    fn images(&self, term: &str) -> Vec<Value> {
+        let items = self.items(term);
+        let ids = items.iter().map(|item| item["images"][0]["id"].clone());
+        let ids: Vec<Value> = ids.filter(|id| !id.is_null()).collect();
+        assert_eq!(ids.len(), 2, "{items:?}");
+        ids
+    }
+
+    /// 那两张图取得到。
+    fn shows(&self, term: &str, images: &[Value]) {
+        for (id, want) in images.iter().zip([[0, 1, 2], [3, 4, 5]]) {
+            let file = self.home.dir.join("picture");
+            let ask = json!({ "id": term, "image": id }).to_string();
+            let to = file.to_string_lossy();
+            let got = (self.home).kuai(&["api", "chat.image", &ask, "--output", &to]);
+            assert!(got.contains("image/png"), "{got}");
+            assert_eq!(std::fs::read(&file).unwrap(), want);
+        }
+    }
+}
+
 #[test]
 fn 自带程序_会话_画面_pi_和导出_export_html() {
-    let Some(mut home) = Home::new() else { return };
-    let command = fake_program(&mut home, "pi", FAKE_PI);
-    let pi_home = home.dir.join("pi-home").to_string_lossy().into_owned();
-    home.env.push(("PI_CODING_AGENT_DIR".into(), pi_home));
-    home.add("pi");
+    let Some(pi) = Pi::new() else { return };
+    let Pi {
+        home,
+        command,
+        code,
+    } = &pi;
     home.add("export-html");
-    let code = home.dir.join("code");
-    std::fs::create_dir_all(&code).unwrap();
 
     // 终端里起它：认出是哪家程序、连上对话、停在输入框上
-    let code = code.to_string_lossy();
-    let term = home.kuai(&["session", "new", "--cwd", &code, "-q", "--", &command]);
-    let session = home.wait("连上对话", || {
-        let shown = home.json(&["session", "show", &term]);
-        (shown["talk"]["status"] == "idle").then_some(shown)
-    });
+    let term = home.kuai(&["session", "new", "--cwd", code, "-q", "--", command]);
+    let session = home.talking(&term, "idle");
     assert_eq!(session["talk"]["agent"], "pi-agent/pi", "{session}");
     // 能选的模型是它问替身问来的
-    assert_eq!(home.kuai(&["models", "pi-agent/pi", "-q"]), "acme/big");
+    assert_eq!(
+        home.kuai(&["models", "pi-agent/pi", "-q"]),
+        "acme/big\nacme/small"
+    );
     // 对话里说一句：kuaid 照插件认的画面写进输入框、核对、回车，回答从记录里读出来
     let said = home.kuai(&[
         "session",
@@ -593,12 +742,7 @@ fn 自带程序_会话_画面_pi_和导出_export_html() {
     };
     page(&["session", "export", &term]);
     // 归档以后程序不在了，照记录导出
-    home.kuai(&["session", "archive", &term, "--yes"]);
-    let archive = home.wait("归档", || {
-        let ids = home.kuai(&["archive", "list", "-q"]);
-        ids.lines().next().map(str::to_string)
-    });
-    page(&["archive", "export", &archive]);
+    page(&["archive", "export", &home.archive(&term)]);
 }
 
 /// 订阅一个对话：`kuai api chat.watch` 一行一块，一块里有几件事。
@@ -628,14 +772,28 @@ impl Events {
         Events { child, events }
     }
 
-    /// 等到程序问的下一句。
-    fn asked(&self) -> Value {
+    fn until(&self, what: &str, check: impl Fn(&Value) -> bool) -> Value {
         loop {
-            let event = (self.events.recv_timeout(TIMEOUT)).expect("等不到提问");
-            if event["ev"] == "ask" {
+            let event = self.events.recv_timeout(TIMEOUT);
+            let event = event.unwrap_or_else(|_| panic!("等不到：{what}"));
+            if check(&event) {
                 return event;
             }
         }
+    }
+
+    /// 等到程序问的下一句。
+    fn asked(&self) -> Value {
+        self.until("提问", |event| event["ev"] == "ask")
+    }
+
+    /// 等到会话信息里的这一项是 `value`。
+    fn info(&self, name: &str, value: &str) {
+        self.until(value, |event| match event["ev"].as_str() {
+            Some("snapshot") => event["info"][name] == value,
+            Some("info") => event[name] == value,
+            _ => false,
+        });
     }
 }
 
@@ -644,6 +802,88 @@ impl Drop for Events {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[test]
+fn 自带程序_pi_看图_换选项_打断_回答_转交() {
+    let Some(pi) = Pi::new() else { return };
+    let Pi {
+        home,
+        command,
+        code,
+    } = &pi;
+    let term = home.kuai(&["session", "new", "--cwd", code, "-q", "--", command]);
+    home.talking(&term, "idle");
+    pi.shows(&term, &pi.images(&term));
+
+    // 换思考深度：按到状态行上是它为止；换模型：在 /model 的面板里挪过去
+    let events = Events::new(home, &term);
+    for (name, value) in [("effort", "high"), ("model", "acme/small")] {
+        let mut ask = json!({ "id": term });
+        ask[name] = json!(value);
+        home.api("chat.set", ask);
+        events.info(name, value);
+    }
+
+    // 打断：按 Esc，这一轮记成停下的
+    pi.send(&term, "慢慢来");
+    home.talking(&term, "running");
+    home.kuai(&["session", "cancel", &term]);
+    home.talking(&term, "idle");
+    let turn = pi.items(&term).pop().unwrap();
+    assert_eq!(turn["outcome"], "stopped", "{turn}");
+
+    // 程序弹的菜单：挪到第二项、回车
+    pi.send(&term, "问我");
+    let ask = events.asked();
+    let choice = &ask["choices"][1];
+    assert_eq!(choice["label"], "停下", "{ask}");
+    let answer = json!({ "id": term, "ask": ask["id"], "choice": choice["id"] });
+    home.api("chat.answer", answer);
+    pi.said(&term, "选了：停下");
+
+    // 转交：新开的那个，第一句话写着这个对话的记录在哪
+    let next = pi.open("转交", json!({ "from": term, "text": "接着做" }));
+    let first = pi.said(&next, "收到：请接续会话");
+    let (file, rest) = (first.trim_start_matches("收到：请接续会话 "))
+        .split_once("（pi 的对话记录）")
+        .unwrap();
+    assert!(rest.ends_with("接着做"), "{first}");
+    assert!(std::fs::read_to_string(file).unwrap().contains("慢慢来"));
+}
+
+#[test]
+fn 自带程序_pi_另一套配置_休眠_归档后继续() {
+    let Some(pi) = Pi::new() else { return };
+    let (home, code) = (&pi.home, &pi.code);
+    // 预设里填了「配置目录」：记录都在那里，不在默认的那个里
+    let work = home.dir.join("pi work").to_string_lossy().into_owned();
+    let preset = ["--name", "work", "--command", &pi.command, "--home", &work];
+    home.kuai(&[&["preset", "add"], &preset[..]].concat());
+    let term = home.kuai(&["session", "new", "--cwd", code, "-q", "--preset", "work"]);
+    let shown = home.talking(&term, "idle");
+    let conversation = &shown["talk"]["session"];
+    let images = pi.images(&term);
+    assert!(Path::new(&work).join("sessions").is_dir());
+
+    // 休眠：程序不在了，照记录看；恢复以后还是这个对话
+    home.kuai(&["session", "sleep", &term]);
+    pi.shows(&term, &images);
+    home.kuai(&["session", "wake", &term]);
+    let shown = home.talking(&term, "idle");
+    assert_eq!(&shown["talk"]["session"], conversation, "{shown}");
+    pi.send(&term, "醒了");
+    pi.said(&term, "收到：醒了");
+
+    // 归档以后照记录看；接着它新开一个，说过的都在
+    let archive = home.archive(&term);
+    pi.shows(&format!("archive:{archive}"), &images);
+    let command = format!("PI_CODING_AGENT_DIR=\"{work}\" {}", pi.command);
+    let resume = json!({ "command": command, "resume": conversation });
+    let next = pi.open("继续", resume);
+    pi.send(&next, "还在吗");
+    pi.said(&next, "收到：还在吗");
+    pi.said(&next, "收到：醒了");
 }
 
 /// 自己做动作的插件：不往终端里写，记下 kuaid 交来的，再照它变。说「问我」「要批准」「慢慢来」各有各的
@@ -733,10 +973,7 @@ fn 插件自己做的动作() {
 
     let cwd = home.dir.to_string_lossy().into_owned();
     let term = home.kuai(&["session", "new", "--cwd", &cwd, "-q", "--", &command]);
-    home.wait("连上对话", || {
-        let shown = home.json(&["session", "show", &term]);
-        (shown["talk"]["status"] == "idle").then_some(())
-    });
+    home.talking(&term, "idle");
     let events = Events::new(&home, &term);
     // 插件收到的最后一个动作
     let acts = home
@@ -870,15 +1107,12 @@ fn 自带程序_codebuddy() {
     ];
     let file = format!("codebuddy/projects/{}/s1.jsonl", slug.trim_matches('-'));
     home.write(&file, &(lines.join("\n") + "\n"));
-    let api = |method: &str, ask: Value| -> Value {
-        serde_json::from_str(&home.kuai(&["api", method, &ask.to_string()])).unwrap()
-    };
-    let listed = api(
+    let listed = home.api(
         "conversations.list",
         json!({ "program": "codebuddy", "cwd": code }),
     );
     assert_eq!(listed["sessions"][0]["title"], "看一下构建", "{listed}");
-    let read = api("chat.read", json!({ "ref": listed["sessions"][0]["ref"] }));
+    let read = home.api("chat.read", json!({ "ref": listed["sessions"][0]["ref"] }));
     let said: Vec<&Value> = (read["items"].as_array().unwrap().iter())
         .map(|item| &item["text"])
         .take(2)

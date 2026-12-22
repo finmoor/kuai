@@ -922,10 +922,15 @@ pub(crate) fn chat_open_native(
             options.insert(name.to_string(), json!(value));
         }
     }
-    let resume = (!open.resume.is_empty()).then(|| fr_plugin::proto::Ref {
-        program: program.id.to_string(),
-        conversation: open.resume.clone(),
-        ..Default::default()
+    // 和读归档的一样认是哪一套配置、哪个目录，插件照它找记录
+    let resume = (!open.resume.is_empty()).then(|| {
+        (shared.native)
+            .reference(program.id, &open.command, &open.cwd, &open.resume)
+            .unwrap_or_else(|| fr_plugin::proto::Ref {
+                program: program.id.to_string(),
+                conversation: open.resume.clone(),
+                ..Default::default()
+            })
     });
     let plan = shared.native.plan(program.id, &open.cwd, options, resume)?;
     // 这家启动时指定不了速度：选了标准的不用管，别的报出来

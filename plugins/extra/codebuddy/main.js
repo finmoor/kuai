@@ -32,11 +32,12 @@ function book(file) {
   return found;
 }
 
-/** 运行 `codebuddy <参数>`，回它的输出；起不来、超时是空的。 */
-function codebuddy(args) {
+/** 运行 `codebuddy <参数>`，回它的输出；起不来、超时是空的。`set` 是预设里另设的变量。 */
+function codebuddy(args, set = {}) {
   try {
     // Windows 上是 npm 的 .cmd，要经 shell 起；参数都是写死的，不用加引号
-    return childProcess.execSync(`codebuddy ${args}`, { encoding: "utf8", timeout: 20000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    const env = { ...process.env, ...set };
+    return childProcess.execSync(`codebuddy ${args}`, { env, encoding: "utf8", timeout: 20000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
   } catch {
     return "";
   }
@@ -52,7 +53,8 @@ function programVersion() {
 function fileOf(reference) {
   const known = reference?.records?.file;
   if (known && fs.existsSync(known)) return known;
-  const dir = reference?.records?.dir || sessions.sessionDir(reference?.origin?.cwd ?? "");
+  const { cwd = "", config_dir: config } = reference?.origin ?? {};
+  const dir = reference?.records?.dir || sessions.sessionDir(cwd, { CODEBUDDY_CONFIG_DIR: config });
   return sessions.byId(dir, reference?.conversation ?? "")?.file ?? "";
 }
 
@@ -89,13 +91,14 @@ function plan(ask, resume) {
 
 /** 能选的模型、思考深度、权限模式：模型在 `codebuddy --help` 里 `--model` 的说明中列着。 */
 function caps(ask) {
+  const env = ask.ctx?.env ?? {};
   let settings = {};
   try {
-    settings = JSON.parse(fs.readFileSync(path.join(sessions.configDir(ask?.ctx?.env), "settings.json"), "utf8"));
+    settings = JSON.parse(fs.readFileSync(path.join(sessions.configDir(env), "settings.json"), "utf8"));
   } catch {
     // 没有设置文件
   }
-  const listed = /Currently supported:\s*\(([^)]*)\)/.exec(codebuddy("--help"))?.[1] ?? "";
+  const listed = /Currently supported:\s*\(([^)]*)\)/.exec(codebuddy("--help", env))?.[1] ?? "";
   const ids = listed.split(",").map((id) => id.trim()).filter(Boolean);
   // 设置里的那个不在说明里列着的也算
   if (typeof settings.model === "string" && settings.model && !ids.includes(settings.model)) ids.unshift(settings.model);
@@ -124,6 +127,9 @@ const requests = {
     });
     return {};
   },
+
+  // 预设用的是哪一套配置：休眠、归档以后照它找记录
+  "config.resolve": ({ ctx }) => ({ origin: { config_dir: sessions.configDir(ctx.env), cwd: ctx.cwd } }),
 
   launch: (ask) => plan(ask, false),
   resume: (ask) => plan(ask, true),

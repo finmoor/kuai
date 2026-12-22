@@ -479,6 +479,7 @@ impl Plugins {
                     resume: def.resume.clone(),
                     setup: def.setup.clone(),
                     args: def.args.clone(),
+                    config: def.config.clone(),
                 })
             })
             .collect();

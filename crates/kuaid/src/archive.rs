@@ -341,6 +341,8 @@ impl Archive {
         }
         live.switch(program);
         live.resume = Some(conversation);
+        // 连着对话就是在跑
+        live.running = true;
     }
 
     /// 归档这个会话（不结束它）。`force`：没输入过、没跑过 AI 程序的也留（用户点的）。返回存下的；
@@ -1659,6 +1661,7 @@ mod tests {
             (live.program.clone(), live.resume.clone(), live.dir.clone())
         };
         assert_eq!(resume(&archive), ("pi".into(), Some("s1".into()), None));
+        assert!(archive.agent_state(&session).0, "马上就能休眠");
 
         let dir = Some("/repo/web".to_string());
         (archive.state.locked().live.get_mut(&session.id).unwrap()).dir = dir.clone();

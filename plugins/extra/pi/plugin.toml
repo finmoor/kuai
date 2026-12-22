@@ -20,6 +20,8 @@ resume = { flag = "--session-id", drop = ["-c", "--continue", "-r", "--resume", 
 setup = { npm = "@earendil-works/pi-coding-agent", update = "pi update self" }
 # 开成终端时选模型、定时任务拼命令：第一条消息跟在 -- 后面
 args = { model = "--model", effort = "--thinking" }
+# 预设里能填「配置目录」：另一套设置、另一个账号
+config = { env = "PI_CODING_AGENT_DIR", dir = ".pi/agent" }
 
 [agent]
 for = "pi"
@@ -33,6 +35,7 @@ features = [
   { id = "resume" },
   { id = "locate" },
   { id = "records" },
+  { id = "records.image" },
   { id = "sessions.list" },
   { id = "handoff.path" },
   # 能选的模型、思考深度：pi --list-models
