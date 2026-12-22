@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -192,7 +193,8 @@ fun SshHome(
     }
     val id = info
     if (id != null) {
-        SshHostSheet(core, host.id, id, onDismiss = { info = null }) {
+        val connected = page?.groups.orEmpty().any { group -> group.hosts.any { it.id == id && it.connected } }
+        SshHostSheet(core, host.id, id, connected, onDismiss = { info = null }) {
             info = null
             open(id)
         }
@@ -441,12 +443,18 @@ private fun SheetTitle(text: String) {
     )
 }
 
-/** 主机详情（只看，编辑在电脑版）。 */
+/** 主机详情（只看，编辑在电脑版）；连着时有「负载」，点了看全部。 */
 @Composable
-private fun SshHostSheet(core: Core, host: String, id: String, onDismiss: () -> Unit, onOpen: () -> Unit) {
+private fun SshHostSheet(core: Core, host: String, id: String, connected: Boolean, onDismiss: () -> Unit, onOpen: () -> Unit) {
     val p = kuai
     var detail by remember { mutableStateOf<SshHostDetail?>(null) }
-    LaunchedEffect(id) { detail = call { core.sshHostDetail(host, id) }.getOrNull() }
+    var whole by remember { mutableStateOf(false) }
+    LaunchedEffect(id, connected) { detail = call { core.sshHostDetail(host, id) }.getOrNull() }
+    val name = detail?.name ?: ""
+    // 占用最多的进程打开了全部才读
+    val load = rememberLoad("$host/$id", on = connected && name.isNotEmpty(), more = whole) { core.watchSsh(host, id, name, whole, it) }
+    val none by load.none.collectAsState()
+    if (whole) FullPage({ whole = false }) { LoadScreen(stringResource(R.string.load), name, connected, load) { whole = false } }
     Sheet(onDismiss) {
         val d = detail
         if (d == null) {
@@ -465,6 +473,11 @@ private fun SshHostSheet(core: Core, host: String, id: String, onDismiss: () -> 
             Field(stringResource(R.string.jump_host), d.jump.ifEmpty { stringResource(R.string.none) })
             if (d.group.isNotEmpty()) Field(stringResource(R.string.group), d.group)
             if (d.note.isNotEmpty()) Field(stringResource(R.string.note), d.note)
+        }
+        if (connected && !none) {
+            val info by load.info.collectAsState()
+            SectionLabel(stringResource(R.string.load), info?.brief ?: "")
+            Group { LoadCard(load) { whole = true } }
         }
         Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
             WideButton(stringResource(R.string.open_terminal), enabled = true, busy = false, onClick = onOpen)
