@@ -1,0 +1,182 @@
+{
+  "about": "提问：多选",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 51,
+      "row": 24,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "  Ask · Toppings"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Which toppings?"
+      },
+      {
+        "text": "  ❯ 1. [ ] Cheese"
+      },
+      {
+        "text": "           Mozzarella-style melted cheese layer"
+      },
+      {
+        "text": "    2. [ ] Ham"
+      },
+      {
+        "text": "           Sliced cooked ham"
+      },
+      {
+        "text": "    3. [ ] Olives"
+      },
+      {
+        "text": "           Sliced black or green olives"
+      },
+      {
+        "text": "    4. [ ] Type something else"
+      },
+      {
+        "text": "       Submit"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ↑/↓ to navigate · space to toggle · esc to cancel"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "hint": "Mozzarella-style melted cheese layer",
+          "id": "o1",
+          "kind": "other",
+          "label": "Cheese",
+          "selected": true
+        },
+        {
+          "hint": "Sliced cooked ham",
+          "id": "o2",
+          "kind": "other",
+          "label": "Ham"
+        },
+        {
+          "hint": "Sliced black or green olives",
+          "id": "o3",
+          "kind": "other",
+          "label": "Olives"
+        },
+        {
+          "id": "text",
+          "kind": "text",
+          "label": ""
+        },
+        {
+          "id": "submit",
+          "kind": "submit",
+          "label": ""
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "detail": "Toppings",
+      "kind": "question",
+      "mark": "8850f598ca5e0856",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up",
+        "toggle": "space"
+      },
+      "note": "after",
+      "state": "present",
+      "title": "Which toppings?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        10
+      ]
+    ],
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

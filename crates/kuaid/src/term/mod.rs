@@ -1105,6 +1105,11 @@ impl Session {
         state.screen.shot()
     }
 
+    /// 屏幕上面滚出去的最后 `count` 行（见 [`screen::Screen::above`]）。
+    pub(crate) fn above(&self, count: usize) -> Vec<fr_core::term_text::Row> {
+        self.state.locked().screen.above(count)
+    }
+
     /// shell 里有程序在跑（见 [`Self::running`]）。
     pub(crate) fn busy(&self) -> bool {
         !self.running(&programs::Procs::take()).is_empty()

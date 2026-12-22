@@ -1,0 +1,159 @@
+{
+  "about": "/hooks：一张表",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "faint": 11,
+        "text": "  >_ OpenAI Codex (v0.179.0)"
+      },
+      {
+        "faint": 102,
+        "text": "     ~\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\proj"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Hooks"
+      },
+      {
+        "faint": 50,
+        "text": "  Lifecycle hooks from config and enabled plugins."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Event                 Installed   Active      Description"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› PreToolUse            0           0           Before a tool executes"
+      },
+      {
+        "faint": 57,
+        "text": "  PermissionRequest     0           0           When permission is requested"
+      },
+      {
+        "faint": 56,
+        "text": "  PostToolUse           0           0           After a tool executes"
+      },
+      {
+        "faint": 61,
+        "text": "  PreCompact            0           0           Before context compaction"
+      },
+      {
+        "faint": 59,
+        "text": "  PostCompact           0           0           After context compaction"
+      },
+      {
+        "faint": 59,
+        "text": "  SessionStart          0           0           When a new session starts"
+      },
+      {
+        "faint": 108,
+        "text": "  SessionEnd            0           0           Right before a session ends                                             ",
+        "wraps": true
+      },
+      {
+        "faint": 60,
+        "text": "  UserPromptSubmit      0           0           When the user submits a prompt"
+      },
+      {
+        "text": "↓"
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 6,
+        "text": "  enter details · esc close"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": ""
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "d80e973b8d82608d",
+      "note": "no",
+      "state": "present",
+      "title": "Hooks"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        13
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

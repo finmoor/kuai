@@ -836,6 +836,13 @@ pub struct Screen {
     #[serde(default)]
     pub modes: Modes,
     pub lines: Vec<Line>,
+    /// 屏幕上面滚出去的几行，紧接着 `lines`。只在上一次回答的 [`View::above`] 要了才带
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub over: Vec<Line>,
+    /// `over` 不是滚动缓冲里的，是 kuaid 在这个提问刚出来时记下的（改过大小，滚出去的几行重画乱了）：和屏幕上
+    /// 看得见的核对过接得上，行数不用再对
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub kept: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -872,6 +879,10 @@ pub struct Line {
 }
 
 fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+fn is_zero_u16(value: &u16) -> bool {
     *value == 0
 }
 
@@ -944,6 +955,10 @@ pub struct View {
     pub ask: AskView,
     #[serde(default)]
     pub status: Status,
+    /// 提问比屏幕高，顶上滚出去了这么多行：kuaid 把它们放进 [`Screen::over`] 马上再问一次。行号还是照
+    /// 屏幕上的算
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub above: u16,
     /// 画面像是换了对话
     #[serde(default, skip_serializing_if = "is_false")]
     pub rebind: bool,
@@ -994,6 +1009,9 @@ pub struct Nav {
     pub prev: String,
     pub next: String,
     pub confirm: String,
+    /// 多选的提问：勾上、去掉指着的那一项
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub toggle: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1060,7 +1078,10 @@ pub struct AskView {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mark: String,
     /// `approve`、`question`、`plan`、`form`、`trust`、`menu`（程序的菜单：一列选项选一个）、
-    /// `dialog`（别的样子的菜单、对话框：要操作得到终端，选项里至多一个关掉它的）
+    /// `dialog`（别的样子的菜单、对话框：要操作得到终端，选项里至多一个关掉它的）。
+    ///
+    /// `question`：`title` 是问的话、`detail` 是短标题；`plan`：`body` 是屏幕上的计划。这两种的选项里可以有
+    /// `text`、`submit`（见 [`AskChoice::kind`]），要带 `nav`
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1070,6 +1091,9 @@ pub struct AskView {
     /// 要做的事的全文（命令、对比、新文件的内容）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub body: Vec<String>,
+    /// 要做的事的全文另存在这台主机的哪个文件（计划），照屏幕上写的（`~/…`，窗口窄时开头省略成 `…`）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
     /// 要做的事和每个选项会放开的范围都读全了
     #[serde(default)]
     pub complete: bool,
@@ -1093,7 +1117,9 @@ pub struct AskView {
 pub struct AskChoice {
     /// 这一项是什么意思，和排第几无关
     pub id: String,
-    /// `allow`、`session`、`always`、`deny`、`abort`、`cancel`（关掉菜单）、`other`
+    /// `allow`、`session`、`always`、`deny`、`abort`、`cancel`（关掉菜单）、`other`；提问、计划里还有
+    /// `text`（指着它能自己写，`label` 是已经写的，没写是空的）、`submit`（多选选完了交；菜单里的是把前面
+    /// 几题一起交，kuaid 替人按）
     pub kind: String,
     #[serde(default)]
     pub label: String,
@@ -1102,6 +1128,9 @@ pub struct AskChoice {
     pub key: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub selected: bool,
+    /// 多选的提问里勾上了
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub checked: bool,
     /// 这一项放开到什么范围
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub scope: String,

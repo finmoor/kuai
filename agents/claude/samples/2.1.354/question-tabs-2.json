@@ -1,0 +1,183 @@
+{
+  "about": "两题的第二页：多选，勾了两项",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 10,
+      "row": 20,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "  Ask  Size ✔   Extras ✔   Submit"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Which extras?"
+      },
+      {
+        "text": "  ❯ 1. [✔] Bag"
+      },
+      {
+        "text": "           Add a bag extra"
+      },
+      {
+        "text": "    2. [ ] Card"
+      },
+      {
+        "text": "           Add a card extra"
+      },
+      {
+        "text": "    3. [✔] Box"
+      },
+      {
+        "text": "           Add a box extra"
+      },
+      {
+        "text": "    4. [ ] Type something else"
+      },
+      {
+        "text": "       Next"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "checked": true,
+          "hint": "Add a bag extra",
+          "id": "o1",
+          "kind": "other",
+          "label": "Bag",
+          "selected": true
+        },
+        {
+          "hint": "Add a card extra",
+          "id": "o2",
+          "kind": "other",
+          "label": "Card"
+        },
+        {
+          "checked": true,
+          "hint": "Add a box extra",
+          "id": "o3",
+          "kind": "other",
+          "label": "Box"
+        },
+        {
+          "id": "text",
+          "kind": "text",
+          "label": ""
+        },
+        {
+          "id": "submit",
+          "kind": "submit",
+          "label": ""
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "question",
+      "mark": "9a373ff0ea59ac63",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up",
+        "toggle": "space"
+      },
+      "note": "after",
+      "state": "present",
+      "title": "Which extras?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        11
+      ]
+    ],
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

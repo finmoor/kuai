@@ -77,8 +77,68 @@ pub(super) fn offer(view: &mut View) {
         prev: panel.prev.clone(),
         next: panel.next.clone(),
         confirm: panel.apply.clone(),
+        ..Nav::default()
     });
     view.screen = ScreenKind::Ask;
+}
+
+/// 确认计划：全文换成程序存的那个文件（屏幕上的折过行、去掉了 Markdown 的记号）。文件对不上屏幕上看得见
+/// 的那几行的不用；屏幕上又没读全的，只好请人到终端。
+pub(super) fn planned(view: &mut View) {
+    if view.ask.kind != "plan" {
+        return;
+    }
+    let bare = |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).collect() };
+    let file = plan_text(&view.ask.file).filter(|text| {
+        let whole = bare(text);
+        let seen: Vec<String> = (view.ask.body.iter().map(|line| bare(line)))
+            .filter(|line| !line.is_empty())
+            .collect();
+        !seen.is_empty() && seen.iter().all(|line| whole.contains(line.as_str()))
+    });
+    match file {
+        Some(text) => {
+            view.ask.body = text.trim_end().lines().map(str::to_string).collect();
+            view.ask.complete = true;
+        }
+        None if !view.ask.complete => {
+            view.ask.kind = "dialog".into();
+            view.ask.complete = true;
+            (view.ask.choices).retain(|choice| choice.kind == "deny");
+            for choice in &mut view.ask.choices {
+                choice.kind = "cancel".into();
+            }
+        }
+        None => {}
+    }
+}
+
+/// 读计划的文件。`path` 照屏幕上写的：`~/.claude/plans/x.md`；窗口窄时是 `…se-sifakis.md`，到默认的目录里
+/// 找名字这样结尾的，不止一个的不算。
+fn plan_text(path: &str) -> Option<String> {
+    const MOST: u64 = 1 << 20;
+    let home = std::path::PathBuf::from(fr_core::dir::home());
+    let file = match path.strip_prefix('…') {
+        Some(tail) => {
+            let tail = tail.rsplit(['/', '\\']).next()?;
+            let mut found = (std::fs::read_dir(home.join(".claude/plans"))
+                .ok()?
+                .flatten())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(tail));
+            let one = found.next()?.path();
+            if found.next().is_some() {
+                return None;
+            }
+            one
+        }
+        None => match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+            Some(rest) => home.join(rest),
+            None => std::path::PathBuf::from(path),
+        },
+    };
+    let meta = std::fs::metadata(&file).ok()?;
+    (file.is_absolute() && meta.is_file() && meta.len() <= MOST)
+        .then(|| std::fs::read_to_string(&file).ok())?
 }
 
 fn panel_label(option: &PanelOption) -> &str {
@@ -348,8 +408,15 @@ impl Talk {
         Ok(())
     }
 
-    /// `chat.answer`：选屏幕上那个提问的一项。
-    pub fn answer(&self, ask: &str, choice: &str) -> Result<()> {
+    /// `chat.answer`：选屏幕上那个提问的一项。`message` 是拒绝时附的话，`answers` 是提问的回答（选的
+    /// 选项的名字、自己写的）。返回附的话是不是已经交给程序了（没有的由上层当下一句话发）。
+    pub fn answer(
+        &self,
+        ask: &str,
+        choice: &str,
+        message: &str,
+        answers: &[Vec<String>],
+    ) -> Result<bool> {
         if self.by_plugin("act.answer") {
             // 提问的记号是插件给的，照它回给插件
             let mark = {
@@ -360,7 +427,8 @@ impl Talk {
                 }
             };
             let params = serde_json::json!({ "mark": mark, "choice": choice });
-            return self.plugin_act("act.answer", params);
+            self.plugin_act("act.answer", params)?;
+            return Ok(false);
         }
         self.default_act("act.answer")?;
         let (session, plugin) = self.hands()?;
@@ -374,6 +442,24 @@ impl Talk {
         };
         if !current || asked.state != Presence::Present || !asked.complete {
             bail!(tr("该提问已结束"));
+        }
+        // 提问、说计划要改什么：要挪、要勾、要打字，好几步
+        let message = message.trim();
+        let own = asked.kind == "plan"
+            && !message.is_empty()
+            && (asked.choices.iter()).any(|one| one.id == choice && one.kind == "deny")
+            && asked.choices.iter().any(|one| one.kind == "text");
+        if asked.kind == "question" || own {
+            self.core().driving = true;
+            let done = match own {
+                true => (self.write(&session, &plugin, &view, message))
+                    .and_then(|view| self.confirm(&session, &plugin, &view))
+                    .map(|_| true),
+                false => (self.reply(&session, &plugin, &view, answers)).map(|()| false),
+            };
+            self.shown();
+            self.nudge();
+            return done;
         }
         let Some(chosen) = asked.choices.iter().find(|one| one.id == choice) else {
             bail!(tr("未找到该选项"));
@@ -406,7 +492,149 @@ impl Talk {
             }
         }
         self.nudge();
+        Ok(false)
+    }
+
+    /// 回答程序的一个提问：照名字找选项，单选的挪到它确认，多选的把勾没勾对上再交；对不上名字的是自己
+    /// 写的，打进程序让人写的那一项。一样都没选的是不回答。
+    fn reply(
+        &self,
+        session: &Arc<Session>,
+        plugin: &Arc<Running>,
+        view: &View,
+        answers: &[Vec<String>],
+    ) -> Result<()> {
+        let picked: Vec<&str> = (answers.iter().flatten())
+            .map(|text| text.trim())
+            .filter(|text| !text.is_empty())
+            .collect();
+        let find = |kind: &str| {
+            (view.ask.choices.iter())
+                .find(|one| one.kind == kind)
+                .cloned()
+        };
+        if picked.is_empty() {
+            let cancel = find("cancel").ok_or_else(|| anyhow!(tr("该选项需在终端中操作")))?;
+            return self.choose(session, plugin, view, &cancel.id).map(drop);
+        }
+        let nav = (view.ask.nav.as_ref()).ok_or_else(|| anyhow!(tr("该选项需在终端中操作")))?;
+        let options: Vec<AskChoice> = (view.ask.choices.iter())
+            .filter(|one| one.kind == "other")
+            .cloned()
+            .collect();
+        let own: Vec<&str> = (picked.iter().copied())
+            .filter(|text| !options.iter().any(|one| one.label == *text))
+            .collect();
+        let own = own.join(" ");
+        let text = find("text");
+        if !own.is_empty() && text.is_none() {
+            bail!(tr("未找到该选项"));
+        }
+        let after = match find("submit") {
+            None => match own.is_empty() {
+                true => {
+                    let one = (options.iter())
+                        .find(|one| picked.contains(&one.label.as_str()))
+                        .ok_or_else(|| anyhow!(tr("未找到该选项")))?;
+                    self.choose(session, plugin, view, &one.id)?
+                }
+                false => {
+                    let view = self.write(session, plugin, view, &own)?;
+                    self.confirm(session, plugin, &view)?
+                }
+            },
+            Some(submit) => {
+                let mut view = view.clone();
+                for one in &options {
+                    let on = |view: &View| {
+                        (view.ask.choices.iter()).any(|now| now.id == one.id && now.checked)
+                    };
+                    let want = picked.contains(&one.label.as_str());
+                    if on(&view) == want {
+                        continue;
+                    }
+                    let there = self.point(session, plugin, &view, &one.id, nav)?;
+                    session.keys(std::slice::from_ref(&nav.toggle))?;
+                    let mark = there.ask.mark.clone();
+                    view = (self.judge(session, plugin, SHOWN, |view| {
+                        view.ask.mark != mark || on(view) == want
+                    }))
+                    .filter(|view| view.ask.mark == mark)
+                    .ok_or_else(|| anyhow!(tr("未能选中该选项，请切换到终端")))?;
+                }
+                // 终端里先写过字的那一项也要对上
+                let written = text.as_ref().is_some_and(|one| !one.label.is_empty());
+                if !own.is_empty() || written {
+                    view = self.write(session, plugin, &view, &own)?;
+                }
+                self.choose(session, plugin, &view, &submit.id)?
+            }
+        };
+        // 几题的答完最后一题：程序列出回答再问一次交不交，都答了的替人交
+        let submit = (after.ask.choices.iter())
+            .find(|one| one.kind == "submit")
+            .filter(|_| after.ask.kind == "menu" && after.ask.state == Presence::Present);
+        if let Some(submit) = submit {
+            self.choose(session, plugin, &after, &submit.id)?;
+        }
         Ok(())
+    }
+
+    /// 挪到让人自己写的那一项，换成 `text`，等屏幕上就是这句。换行写成空格（那里回车是确认）。
+    fn write(
+        &self,
+        session: &Arc<Session>,
+        plugin: &Arc<Running>,
+        view: &View,
+        text: &str,
+    ) -> Result<View> {
+        let (Some(nav), Some(own)) = (
+            view.ask.nav.as_ref(),
+            view.ask.choices.iter().find(|one| one.kind == "text"),
+        ) else {
+            bail!(tr("该选项需在终端中操作"));
+        };
+        // 折行的地方有没有空格看不出，都不比
+        let bare = |text: &str| -> String { text.split_whitespace().collect() };
+        let written = |view: &View| {
+            (view.ask.choices.iter())
+                .find(|one| one.kind == "text")
+                .map(|one| bare(&one.label))
+        };
+        let mark = view.ask.mark.clone();
+        let mut view = self.point(session, plugin, view, &own.id, nav)?;
+        let until = |want: String| {
+            (self.judge(session, plugin, SHOWN, |view| {
+                view.ask.mark != mark || written(view).as_deref() == Some(want.as_str())
+            }))
+            .filter(|view| view.ask.mark == mark)
+            .ok_or_else(|| anyhow!(tr("未能确认内容已输入，请到终端查看")))
+        };
+        if written(&view).is_some_and(|text| !text.is_empty()) {
+            session.keys(&["ctrl+u".to_string()])?;
+            view = until(String::new())?;
+        }
+        if text.is_empty() {
+            return Ok(view);
+        }
+        let line: Vec<&str> = text.split_whitespace().collect();
+        session.send(&line.join(" "), false, false);
+        until(bare(text))
+    }
+
+    /// 按确认，等这个提问消失，给之后的那一屏。
+    fn confirm(&self, session: &Arc<Session>, plugin: &Arc<Running>, view: &View) -> Result<View> {
+        let nav = (view.ask.nav.as_ref()).ok_or_else(|| anyhow!(tr("该选项需在终端中操作")))?;
+        session.keys(std::slice::from_ref(&nav.confirm))?;
+        self.gone(session, plugin, &view.ask.mark)
+    }
+
+    /// 等记号是 `mark` 的提问消失，给之后的那一屏。
+    fn gone(&self, session: &Arc<Session>, plugin: &Arc<Running>, mark: &str) -> Result<View> {
+        (self.judge(session, plugin, SHOWN, |view| {
+            view.ask.state != Presence::Present || view.ask.mark != mark
+        }))
+        .ok_or_else(|| anyhow!(tr("未能确认已回答，请到终端查看")))
     }
 
     /// 按屏幕上那个提问的一项，等它消失，给之后的那一屏。
@@ -435,10 +663,7 @@ impl Talk {
             }
             (true, None) => bail!(tr("该选项需在终端中操作")),
         };
-        (self.judge(session, plugin, SHOWN, |view| {
-            view.ask.state != Presence::Present || view.ask.mark != mark
-        }))
-        .ok_or_else(|| anyhow!(tr("未能确认已回答，请到终端查看")))
+        self.gone(session, plugin, &mark)
     }
 
     /// 答完替人换选项时程序再问的那一句（`mine` 是当时换的哪个选项、换成什么）：回到了那个面板是

@@ -5,8 +5,8 @@
 
 use fr_core::term_text::{self, Prompt, Row};
 use fr_plugin::proto::{
-    AskChoice, AskView, Draft, DraftState, Nav, Panel, PanelOption, Presence, Progress, Screen,
-    ScreenKind, Status, Tri, View,
+    AskChoice, AskView, Draft, DraftState, Line, Nav, Panel, PanelOption, Presence, Progress,
+    Screen, ScreenKind, Status, Tri, View,
 };
 use sha2::{Digest, Sha256};
 
@@ -17,14 +17,83 @@ const COMPACTING: &str = "Compacting conversation";
 /// 干活时底下写的（能打断）
 const INTERRUPT: &str = "esc to interrupt";
 
+/// 提问比屏幕高的，程序在提示行上面写着顶上滚出去了几行：`↑ 44 more lines`。在第几行、几行。
+fn clipped(rows: &[Row]) -> Option<(usize, u16)> {
+    let end = rows.iter().rposition(|row| !row.text.trim().is_empty())? + 1;
+    (end.saturating_sub(4)..end).find_map(|at| {
+        let rest = rows[at].text.trim().strip_prefix("↑ ")?;
+        let count =
+            (rest.strip_suffix(" more lines")).or_else(|| rest.strip_suffix(" more line"))?;
+        Some((at, count.parse().ok()?))
+    })
+}
+
 pub fn view(screen: &Screen) -> View {
-    let rows: Vec<Row> = (screen.lines.iter())
-        .map(|line| Row {
-            text: line.text.clone(),
-            wraps: line.wraps,
-            faint: line.faint,
-        })
-        .collect();
+    let to_rows = |lines: &[Line]| -> Vec<Row> {
+        (lines.iter())
+            .map(|line| Row {
+                text: line.text.clone(),
+                wraps: line.wraps,
+                faint: line.faint,
+            })
+            .collect()
+    };
+    let mut rows = to_rows(&screen.lines);
+    let Some((at, count)) = clipped(&rows) else {
+        return look(rows, screen.cols);
+    };
+    // 这一行不是提问里的字
+    rows[at].text.clear();
+    let mut over = to_rows(&screen.over);
+    // 补上来的头一行正好是框顶上的线才对得上（别的是重画过、改过大小）
+    let fits = screen.kept || over.len() == usize::from(count);
+    if fits && over.first().is_some_and(|row| rule(&row.text)) {
+        over.append(&mut rows);
+        let mut view = look(over, screen.cols);
+        // 行号照屏幕上的
+        let above = screen.over.len() as u16;
+        view.noise = (view.noise.iter())
+            .filter(|[_, to]| *to >= above)
+            .map(|[from, to]| [from.saturating_sub(above), to - above])
+            .collect();
+        return view;
+    }
+    let mut view = look(rows, screen.cols);
+    if screen.over.is_empty() {
+        view.above = count;
+    }
+    // 补不上：认得是在问什么，只是没读全，请人到终端答
+    if view.screen == ScreenKind::Ask && view.ask.state == Presence::Unknown {
+        view.screen = ScreenKind::Terminal;
+        let title = view.ask.detail.clone();
+        view.ask = dialog(title, true);
+    }
+    view
+}
+
+/// 要到终端操作的对话框：只说有这么个东西，`esc` 是按 Esc 能不能关掉。
+fn dialog(title: String, esc: bool) -> AskView {
+    AskView {
+        state: Presence::Present,
+        mark: digest(["dialog", title.as_str()].into_iter()),
+        kind: "dialog".into(),
+        title,
+        complete: true,
+        choices: match esc {
+            true => vec![AskChoice {
+                id: "cancel".into(),
+                kind: "cancel".into(),
+                key: "esc".into(),
+                ..AskChoice::default()
+            }],
+            false => Vec::new(),
+        },
+        note: "no".into(),
+        ..AskView::default()
+    }
+}
+
+fn look(rows: Vec<Row>, cols: u16) -> View {
     let mut view = View::default();
 
     // 转圈的那一行（计时、token 数一直在变）和它下面的提示行：判断不依据它们。认出了输入框、确认框
@@ -41,7 +110,20 @@ pub fn view(screen: &Screen) -> View {
     let interruptible = (rows[end.saturating_sub(12)..end].iter())
         .any(|row| row.text.to_lowercase().contains(INTERRUPT));
 
-    if let Some(prompt) = term_text::claude_prompt(&rows) {
+    // 提问、确认计划：也是编号的选项加「esc to cancel」，先于一般的确认框认
+    let cols = usize::from(cols);
+    if let Some((top, ask)) = question(&rows, end, cols).or_else(|| plan(&rows, end, cols)) {
+        view.screen = ScreenKind::Ask;
+        view.busy = Tri::No;
+        above(&mut view, top);
+        view.ask = ask;
+        return view;
+    }
+    // 样子没见过的提问（带预览的）不当成批准工具调用，照对话框请人到终端
+    let prompt = term_text::claude_prompt(&rows).filter(|prompt| {
+        !(prompt.head.first()).is_some_and(|head| head.starts_with("Ask ") && head.len() > 4)
+    });
+    if let Some(prompt) = prompt {
         view.screen = ScreenKind::Ask;
         view.busy = Tri::No;
         view.ask = ask(&prompt);
@@ -112,7 +194,12 @@ pub fn view(screen: &Screen) -> View {
                 above(&mut view, top);
                 view.panel = Some(panel);
             }
-            let tail = end.saturating_sub(12);
+            // 从框顶上的线起看（有的提示写在标题下面，不在最底下）；线滚出去了的看最后几行
+            let tail = (end.saturating_sub(BOX_ROWS)..end.saturating_sub(1))
+                .rev()
+                .find(|&at| rule(&rows[at].text))
+                .unwrap_or(0)
+                .min(end.saturating_sub(12));
             let lower: Vec<String> = (rows[tail..end].iter())
                 .map(|row| row.text.to_lowercase())
                 .collect();
@@ -121,6 +208,7 @@ pub fn view(screen: &Screen) -> View {
                 "enter to confirm",
                 "esc to exit",
                 "esc to close",
+                "esc to go back",
                 "enter to select",
                 "enter to save",
             ];
@@ -145,24 +233,7 @@ pub fn view(screen: &Screen) -> View {
                     above(&mut view, top);
                 }
                 let esc = lower.iter().any(|text| text.contains("esc to "));
-                view.ask = AskView {
-                    state: Presence::Present,
-                    mark: digest(["dialog", title.as_str()].into_iter()),
-                    kind: "dialog".into(),
-                    title,
-                    complete: true,
-                    choices: match esc {
-                        true => vec![AskChoice {
-                            id: "cancel".into(),
-                            kind: "cancel".into(),
-                            key: "esc".into(),
-                            ..AskChoice::default()
-                        }],
-                        false => Vec::new(),
-                    },
-                    note: "no".into(),
-                    ..AskView::default()
-                };
+                view.ask = dialog(title, esc);
             } else if banner_model(&rows).is_some() {
                 // 开头那几行在、输入框还没画出来
                 view.screen = ScreenKind::Starting;
@@ -217,6 +288,405 @@ fn entry(text: &str) -> Option<Entry> {
     })
 }
 
+/// 底下的提示行：窗口窄时折成几行，接起来。返回它从第几行开始和小写的字。
+fn footer(rows: &[Row], end: usize) -> Option<(usize, String)> {
+    let last = end.checked_sub(1)?;
+    let from = (last.saturating_sub(2)..=last)
+        .rev()
+        .take_while(|&at| {
+            let text = rows[at].text.trim();
+            !text.is_empty() && !rule(text)
+        })
+        .last()?;
+    let text: Vec<&str> = (rows[from..end].iter())
+        .map(|row| row.text.trim())
+        .collect();
+    Some((from, text.join(" ").to_lowercase()))
+}
+
+/// 占几格（中日韩的字占两格）。
+fn cells(text: &str) -> usize {
+    (text.chars())
+        .map(|c| match c as u32 {
+            0x1100..=0x115f | 0x2e80..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff => 2,
+            0xfe30..=0xfe6f | 0xff00..=0xff60 | 0xffe0..=0xffe6 | 0x1f300..=0x1faff => 2,
+            _ => 1,
+        })
+        .sum()
+}
+
+/// 程序自己折的几行接成一段：上一行放不下下一行的头一个词的是折行，别的是另起一行。
+fn unfold<'a>(lines: impl Iterator<Item = &'a str>, cols: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut before = 0;
+    for line in lines {
+        let text = line.trim();
+        let word = cells(text.split(' ').next().unwrap_or_default());
+        match out.last_mut() {
+            // 左右各留着一点边
+            Some(last) if before + 1 + word + 3 > cols => {
+                last.push(' ');
+                last.push_str(text);
+            }
+            _ => out.push(text.to_string()),
+        }
+        before = cells(line.trim_end());
+    }
+    out
+}
+
+/// 提问、计划里的一项。
+struct Pick {
+    pointed: bool,
+    /// 没编号的是最后那个「交」
+    numbered: bool,
+    /// 多选的：勾没勾
+    checked: Option<bool>,
+    /// 第一行是名字，折下来的、说明在后面
+    lines: Vec<String>,
+}
+
+/// 从 `rows` 开头起连着的一列选项（到末尾为止全是），认不出是 None。
+fn picks(rows: &[Row]) -> Option<Vec<Pick>> {
+    let mut out: Vec<Pick> = Vec::new();
+    // 名字从第几格开始
+    let mut column = 0;
+    for row in rows {
+        let text = row.text.trim_end();
+        let (pointed, rest) = match text.trim_start().strip_prefix('❯') {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        let bare = rest.trim_start();
+        // 边框、分栏：带预览的，不认
+        if bare.is_empty() || bare.contains(['│', '┌', '└']) {
+            return None;
+        }
+        let number = format!("{}. ", out.len() + 1);
+        if let Some(label) = bare.strip_prefix(number.as_str()) {
+            let (checked, label) = match label.strip_prefix('[').and_then(|s| s.split_once("] ")) {
+                Some((mark, label)) if mark.chars().count() == 1 => (Some(mark != " "), label),
+                _ => (None, label),
+            };
+            column = cells(&text[..text.len() - label.len()]);
+            out.push(Pick {
+                pointed,
+                numbered: true,
+                checked,
+                lines: vec![text.to_string(), label.trim().to_string()],
+            });
+            continue;
+        }
+        let last = out.last_mut()?;
+        // 指着的没编号、和名字对齐的「Submit」「Next」：交
+        let submits = last.checked.is_some() && matches!(bare, "Submit" | "Next");
+        if submits {
+            out.push(Pick {
+                pointed,
+                numbered: false,
+                checked: None,
+                lines: vec![text.to_string(), bare.to_string()],
+            });
+            continue;
+        }
+        if pointed || !last.numbered || cells(&text[..text.len() - bare.len()]) + 4 < column {
+            return None;
+        }
+        last.lines.push(text.to_string());
+    }
+    let one = out.iter().filter(|pick| pick.pointed).count() == 1;
+    (one && out.iter().filter(|pick| pick.numbered).count() >= 2).then_some(out)
+}
+
+impl Pick {
+    /// 名字和说明。`lines` 头一个是带编号的整行（看折没折行用），第二个是名字。
+    fn split(&self, cols: usize) -> (String, String) {
+        let name = &self.lines[1];
+        let mut before = cells(&self.lines[0]);
+        let mut label = name.clone();
+        let mut rest = self.lines[2..].iter();
+        let mut hint: Vec<&str> = Vec::new();
+        for line in rest.by_ref() {
+            let text = line.trim();
+            let word = cells(text.split(' ').next().unwrap_or_default());
+            if before + 1 + word + 3 <= cols {
+                hint.push(line);
+                break;
+            }
+            label.push(' ');
+            label.push_str(text);
+            before = cells(line);
+        }
+        hint.extend(rest.map(String::as_str));
+        (label, unfold(hint.into_iter(), cols).join("\n"))
+    }
+
+    /// 自己写的那一项里写了的字（折成几行的接起来）。
+    fn typed(&self, placeholder: &str) -> String {
+        let text: Vec<&str> = (self.lines[1..].iter()).map(|line| line.trim()).collect();
+        match text.join(" ") {
+            text if text == placeholder => String::new(),
+            text => text,
+        }
+    }
+}
+
+const WRITE_OWN: &str = "Type something else";
+const CHANGE_PLAN: &str = "Tell Claude what to change";
+
+fn arrows(toggle: &str) -> Nav {
+    Nav {
+        prev: "up".into(),
+        next: "down".into(),
+        confirm: "enter".into(),
+        toggle: toggle.into(),
+    }
+}
+
+/// Claude 的提问（`AskUserQuestion`）。几题的一题一页，顶上一排短标题，答完一题自己翻到下一页：
+///
+/// ```text
+/// ────────────────────────────────
+///   Ask · Toppings                      （几题的：`Ask  Size ✔   Extras   Submit`）
+///
+///   Which toppings?
+///   ❯ 1. [ ] Cheese
+///            Melted cheese layer
+///     2. [✔] Ham
+///     3. [ ] Type something else
+///        Submit
+///
+///   ↑/↓ to navigate · space to toggle · esc to cancel
+/// ```
+///
+/// 最后一个编号的是自己写：指着它打字，字替掉 `Type something else`。
+fn question(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
+    let (foot, hint) = footer(rows, end)?;
+    if !hint.contains("esc to cancel") {
+        return None;
+    }
+    let top = (foot.saturating_sub(QUESTION_ROWS)..foot)
+        .rev()
+        .find(|&at| rule(&rows[at].text))?;
+    let head = rows.get(top + 1)?.text.trim();
+    let (header, tabs) = match head.strip_prefix("Ask · ") {
+        Some(header) => (header.trim(), None),
+        None => ("", Some(head.strip_prefix("Ask  ")?.trim())),
+    };
+    let blank = |at: &usize| rows[*at].text.trim().is_empty();
+    let last = (top + 2..foot).rev().find(|at| !blank(at))?;
+    // 问的话和选项之间不空行：从第一个编号的选项起
+    let first = (top + 2..=last).find(|&at| {
+        let text = rows[at].text.trim_start().trim_start_matches('❯');
+        text.trim_start().starts_with("1. ")
+    })?;
+    let list = picks(&rows[first..=last])?;
+    let said: Vec<&str> = (rows[top + 2..first].iter())
+        .map(|row| row.text.trim_end())
+        .filter(|text| !text.trim().is_empty())
+        .collect();
+
+    // 几题的最后一页：列着各题的回答，选「交」
+    if let Some(tabs) = tabs
+        && list[0].lines[1] == "Submit answers"
+    {
+        let all = (tabs.trim_end_matches("Submit").split("   "))
+            .map(str::trim)
+            .filter(|tab| !tab.is_empty())
+            .all(|tab| tab.ends_with('✔'));
+        let choices: Vec<AskChoice> = (list.iter().enumerate())
+            .map(|(at, pick)| AskChoice {
+                id: format!("o{}", at + 1),
+                kind: match (at, all) {
+                    (0, true) => "submit".into(),
+                    _ => "other".into(),
+                },
+                label: pick.lines[1].clone(),
+                selected: pick.pointed,
+                ..AskChoice::default()
+            })
+            .collect();
+        let detail: Vec<&str> = said.iter().map(|text| text.trim()).collect();
+        let ask = AskView {
+            state: Presence::Present,
+            mark: digest(["submit"].into_iter().chain(detail.iter().copied())),
+            kind: "menu".into(),
+            title: "Submit answers?".into(),
+            detail: detail.join("\n"),
+            complete: true,
+            choices,
+            note: "no".into(),
+            nav: Some(arrows("")),
+            ..AskView::default()
+        };
+        return Some((top, ask));
+    }
+
+    let title = unfold(said.into_iter(), cols).join("\n");
+    if title.is_empty() {
+        return None;
+    }
+    let numbered = list.iter().filter(|pick| pick.numbered).count();
+    let multi = list.iter().any(|pick| pick.checked.is_some());
+    // 多选的要有「交」，没有的是没读全
+    if multi && list.last().is_none_or(|pick| pick.numbered) {
+        return None;
+    }
+    let mut choices: Vec<AskChoice> = Vec::new();
+    for (at, pick) in list.iter().enumerate() {
+        let (kind, (label, hint)) = match (pick.numbered, at + 1 == numbered) {
+            (false, _) => ("submit", (String::new(), String::new())),
+            (true, true) => ("text", (pick.typed(WRITE_OWN), String::new())),
+            (true, false) => ("other", pick.split(cols)),
+        };
+        choices.push(AskChoice {
+            id: match kind {
+                "other" => format!("o{}", at + 1),
+                kind => kind.to_string(),
+            },
+            kind: kind.into(),
+            label,
+            hint,
+            selected: pick.pointed,
+            checked: pick.checked == Some(true),
+            ..AskChoice::default()
+        });
+    }
+    let labels = (choices.iter())
+        .filter(|choice| choice.kind == "other")
+        .map(|choice| choice.label.as_str());
+    let mark = digest(
+        ["question", header, title.as_str()]
+            .into_iter()
+            .chain(labels),
+    );
+    choices.push(AskChoice {
+        id: "cancel".into(),
+        kind: "cancel".into(),
+        key: "esc".into(),
+        ..AskChoice::default()
+    });
+    let ask = AskView {
+        state: Presence::Present,
+        mark,
+        kind: "question".into(),
+        title,
+        detail: header.to_string(),
+        complete: true,
+        choices,
+        note: "after".into(),
+        nav: Some(arrows("space")),
+        ..AskView::default()
+    };
+    Some((top, ask))
+}
+
+/// 确认计划（`ExitPlanMode`）：计划在上面两条虚线之间，下面另一条线、问话、几个选项。最后一项是说要改
+/// 什么，指着它打字。
+fn plan(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
+    let (foot, hint) = footer(rows, end)?;
+    if !hint.contains("esc to cancel") {
+        return None;
+    }
+    let line = (foot.saturating_sub(QUESTION_ROWS)..foot)
+        .rev()
+        .find(|&at| rule(&rows[at].text))?;
+    let inside: Vec<&Row> = rows[line + 1..foot].iter().collect();
+    // 写着「带着这句话批准」的才是计划
+    let extra =
+        (inside.iter()).rposition(|row| row.text.contains("to approve with this feedback"))?;
+    let title = inside.first()?.text.trim();
+    let first = inside.iter().position(|row| {
+        let text = row.text.trim_start().trim_start_matches('❯');
+        text.trim_start().starts_with("1. ")
+    })?;
+    let list = picks(&rows[line + 1 + first..line + 1 + extra])?;
+    if list.iter().any(|pick| pick.checked.is_some()) {
+        return None;
+    }
+    let mut choices: Vec<AskChoice> = Vec::new();
+    for (at, pick) in list.iter().enumerate() {
+        let (label, _) = pick.split(cols);
+        let lower = label.to_lowercase();
+        let (id, kind) = match () {
+            () if at + 1 == list.len() => ("text".to_string(), "text"),
+            // 逐个确认修改的是一般的批准；自动接受修改的有自己的说法。放开更多的照程序写的显示
+            () if lower.contains("manually approve") => ("allow".to_string(), "allow"),
+            () if lower.contains("auto-accept edits") => ("session".to_string(), "session"),
+            () => (format!("o{}", at + 1), "other"),
+        };
+        choices.push(AskChoice {
+            id,
+            kind: kind.into(),
+            label: match kind {
+                "text" => pick.typed(CHANGE_PLAN),
+                _ => label,
+            },
+            selected: pick.pointed,
+            ..AskChoice::default()
+        });
+    }
+    let labels = (choices.iter())
+        .filter(|choice| choice.kind != "text")
+        .map(|choice| choice.label.as_str());
+    let mark = digest(["plan", title].into_iter().chain(labels));
+    choices.push(AskChoice {
+        id: "deny".into(),
+        kind: "deny".into(),
+        key: "esc".into(),
+        ..AskChoice::default()
+    });
+    // 计划：上面两条虚线之间的；滚出屏幕了的没有，由 kuaid 从记录里取
+    let dashed: Vec<usize> = (0..line)
+        .rev()
+        .filter(|&at| {
+            let text = rows[at].text.trim();
+            text.chars().count() >= 20 && text.chars().all(|c| c == '╌')
+        })
+        .take(2)
+        .collect();
+    let (top, body) = match dashed.as_slice() {
+        [below, over] => (
+            (over.saturating_sub(4)..*over)
+                .rev()
+                .find(|&at| rule(&rows[at].text))
+                .unwrap_or(*over),
+            (rows[over + 1..*below].iter())
+                .map(|row| row.text.trim_end())
+                .map(|text| text.strip_prefix(' ').unwrap_or(text).to_string())
+                .collect(),
+        ),
+        _ => (line, Vec::new()),
+    };
+    let ask = AskView {
+        state: Presence::Present,
+        mark,
+        kind: "plan".into(),
+        title: title.to_string(),
+        // 顶上那条虚线滚出去了的没读全
+        complete: dashed.len() == 2,
+        file: plan_file(&rows[line + 1..end]).unwrap_or_default(),
+        body,
+        choices,
+        note: "after".into(),
+        nav: Some(arrows("")),
+        ..AskView::default()
+    };
+    Some((top, ask))
+}
+
+/// 提示行上写的计划存在哪：`ctrl+g to edit in Notepad · ~/.claude/plans/x.md · esc to cancel`。
+fn plan_file(rows: &[Row]) -> Option<String> {
+    let text: Vec<&str> = rows.iter().map(|row| row.text.trim()).collect();
+    (text.join(" ").split(" · "))
+        .map(str::trim)
+        .find(|part| part.ends_with(".md"))
+        .map(str::to_string)
+}
+
+/// 提问的框可以很高：几个选项各带几行说明
+const QUESTION_ROWS: usize = 80;
+
 /// 菜单最多这么多项（再多的是要翻、要搜的列表）
 const MENU_OPTIONS: usize = 9;
 /// 菜单、面板顶上的线离底下的提示行最多这么远
@@ -235,8 +705,7 @@ struct Menu {
 /// 程序的菜单：一条线，标题、说明，空一行，连着的一列选项（指着一个），空一行，底下一行提示写着回车
 /// 选。别的样子（带预览、带搜索框、分页、选项里还有别的控件）都不认，宁可请人到终端看。
 fn menu(rows: &[Row], end: usize) -> Option<Menu> {
-    let foot = end.checked_sub(1)?;
-    let hint = rows[foot].text.to_lowercase();
+    let (foot, hint) = footer(rows, end)?;
     if !(hint.contains("enter to select") || hint.contains("enter to confirm")) {
         return None;
     }
@@ -315,11 +784,7 @@ fn menu_ask(menu: &Menu) -> AskView {
         complete: true,
         choices,
         note: "no".into(),
-        nav: Some(Nav {
-            prev: "up".into(),
-            next: "down".into(),
-            confirm: "enter".into(),
-        }),
+        nav: Some(arrows("")),
         ..AskView::default()
     }
 }
@@ -327,8 +792,7 @@ fn menu_ask(menu: &Menu) -> AskView {
 /// 换模型、思考深度的面板（`/model`、`/effort`）：底下的提示行写着按哪个键只管这一个会话
 /// （`s to use this session only`；思考深度指着 max 时是 `enter to use this session only`）。
 fn panel(rows: &[Row], end: usize) -> Option<(usize, Panel)> {
-    let foot = end.checked_sub(1)?;
-    let hint = rows[foot].text.to_lowercase();
+    let (foot, hint) = footer(rows, end)?;
     let apply = (hint.split('·'))
         .find_map(|part| part.trim().strip_suffix(" to use this session only"))
         .filter(|key| matches!(*key, "s" | "enter"))?
@@ -538,7 +1002,7 @@ fn ask(prompt: &Prompt) -> AskView {
                 true => option.label.clone(),
                 false => String::new(),
             },
-            hint: String::new(),
+            ..AskChoice::default()
         });
     }
     // 框顶上的实线在屏幕上才读得到要做的事；它滚出去了就是没读全，不出记号

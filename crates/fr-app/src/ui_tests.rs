@@ -1334,9 +1334,13 @@ async fn 新建对话开的是终端里的_claude_code_先显示对话_能切到
     })
     .await;
 
-    // 切到终端：同一个会话，画面上是程序自己的界面
+    // 切到终端：同一个会话，画面上是程序自己的界面。两种显示都能转交
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "hub-handoff"))
+        .await;
     in_window(cx, handle, |window, cx| window.click("hub-talk", cx));
     cx.wait_for(handle, WAIT, |_, cx| !ws.read(cx).chat_shown(cx))
+        .await;
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "hub-handoff"))
         .await;
     // 连着对话的终端，命令行默认读对话；给了 --area 才读画面
     let screen = ui.kuai(&["session", "capture", &id, "--area", "screen"]);

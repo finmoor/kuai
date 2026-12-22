@@ -1546,6 +1546,7 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
             choices,
             custom,
             terminal,
+            code,
             ..
         } => {
             let (allow, deny, others) = match custom {
@@ -1579,6 +1580,11 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
                 ),
                 Some(Body::Tool { target, .. }) => (target.clone(), Vec::new(), false),
                 _ => (String::new(), Vec::new(), false),
+            };
+            // 从屏幕上读到的全文：放进等宽、能滚的框
+            let (what, detail) = match *code && what.is_empty() && files.is_empty() {
+                true => (detail, String::new()),
+                false => (what, detail),
             };
             AskViewKind::Approve {
                 title: ctx.ask_title(ask),

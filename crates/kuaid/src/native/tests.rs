@@ -566,6 +566,161 @@ struct Mock {
     /// 换成别的模型前再问一句（`switch`），要换成第几个
     confirm: bool,
     target: usize,
+    /// 正在问的提问
+    quiz: Option<Quiz>,
+}
+
+/// 假程序的提问：一题一页，几题的最后一页问交不交。
+#[derive(Default)]
+struct Quiz {
+    pages: Vec<Page>,
+    page: usize,
+    at: usize,
+}
+
+#[derive(Default)]
+struct Page {
+    text: &'static str,
+    options: Vec<&'static str>,
+    /// 多选的：各项勾没勾（末尾一项是自己写的）
+    checked: Option<Vec<bool>>,
+    own: String,
+    answer: Option<String>,
+}
+
+impl Quiz {
+    fn new(pages: &[(&'static str, bool, &[&'static str])]) -> Option<Quiz> {
+        let pages = (pages.iter())
+            .map(|(text, multi, options)| Page {
+                text,
+                options: options.to_vec(),
+                checked: multi.then(|| vec![false; options.len() + 1]),
+                ..Page::default()
+            })
+            .collect();
+        Some(Quiz {
+            pages,
+            ..Quiz::default()
+        })
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let mut lines = vec![RULE.to_string()];
+        let tab = |page: &Page| match page.answer {
+            Some(_) => format!("{} ✔", page.text),
+            None => page.text.to_string(),
+        };
+        lines.push(match self.pages.as_slice() {
+            [one] => format!("  Ask · {}", one.text),
+            more => {
+                let tabs: Vec<String> = more.iter().map(tab).collect();
+                format!("  Ask  {}   Submit", tabs.join("   "))
+            }
+        });
+        lines.push(String::new());
+        let pointer = |index: usize| match index == self.at {
+            true => "  ❯ ",
+            false => "    ",
+        };
+        let Some(page) = self.pages.get(self.page) else {
+            lines.extend((self.pages.iter()).map(|page| {
+                format!(
+                    "  {}:  {}",
+                    page.text,
+                    page.answer.as_deref().unwrap_or("-")
+                )
+            }));
+            lines.extend([
+                String::new(),
+                format!("{}1. Submit answers", pointer(0)),
+                format!("{}2. Cancel", pointer(1)),
+                String::new(),
+                "  ↑/↓ to navigate · enter to select · esc to cancel".into(),
+            ]);
+            return lines;
+        };
+        lines.push(format!("  Which {}?", page.text));
+        let own = match page.own.is_empty() {
+            true => "Type something else",
+            false => &page.own,
+        };
+        for (index, name) in page.options.iter().copied().chain([own]).enumerate() {
+            let box_ = match page.checked.as_ref().map(|on| on[index]) {
+                Some(true) => "[✔] ",
+                Some(false) => "[ ] ",
+                None => "",
+            };
+            lines.push(format!("{}{}. {box_}{name}", pointer(index), index + 1));
+            if index < page.options.len() {
+                lines.push(format!("           About {name}"));
+            }
+        }
+        if page.checked.is_some() {
+            lines.push(format!("{}   Submit", pointer(page.options.len() + 1)));
+        }
+        lines.push(String::new());
+        lines.push("  ↑/↓ to navigate · enter to select · esc to cancel".into());
+        lines
+    }
+
+    /// 按了一个键（`up`、`down`、别的照字符）；问完了返回 true。
+    fn key(&mut self, key: &str) -> bool {
+        let Some(page) = self.pages.get_mut(self.page) else {
+            match key {
+                "up" => self.at = 0,
+                "down" => self.at = 1,
+                "\r" => return true,
+                _ => {}
+            }
+            return false;
+        };
+        let own = page.options.len();
+        let last = own + usize::from(page.checked.is_some());
+        match key {
+            "up" => self.at = self.at.saturating_sub(1),
+            "down" => self.at = (self.at + 1).min(last),
+            "\x15" if self.at == own => {
+                page.own.clear();
+                if let Some(on) = &mut page.checked {
+                    on[own] = false;
+                }
+            }
+            "\r" => {
+                let picked: Vec<&str> = match &page.checked {
+                    // 多选的只有指着「交」时回车才交
+                    Some(_) if self.at != last => return false,
+                    Some(on) => (page
+                        .options
+                        .iter()
+                        .copied()
+                        .chain([page.own.as_str()])
+                        .zip(on))
+                    .filter(|(_, on)| **on)
+                    .map(|(name, _)| name)
+                    .collect(),
+                    None if self.at == own => vec![page.own.as_str()],
+                    None => vec![page.options[self.at]],
+                };
+                page.answer = Some(picked.join(","));
+                self.page += 1;
+                self.at = 0;
+                return self.pages.len() == 1;
+            }
+            " " if self.at < own => {
+                if let Some(on) = &mut page.checked {
+                    on[self.at] = !on[self.at];
+                }
+            }
+            key if self.at == own && !key.starts_with(char::is_control) => {
+                page.own.push_str(key);
+                if let Some(on) = &mut page.checked {
+                    on[own] = true;
+                }
+            }
+            _ => {}
+        }
+        false
+    }
 }
 
 const EXPORTS: [&str; 2] = ["Copy to clipboard", "Save to file"];
@@ -612,6 +767,10 @@ impl Mock {
                 });
             if let Some((last, by, after)) = arrow {
                 rest = after;
+                if let Some(quiz) = &mut self.quiz {
+                    quiz.key(if by < 0 { "up" } else { "down" });
+                    continue;
+                }
                 if let (Some((kind, at)), false) = (self.overlay, self.stuck) {
                     let (len, sideways) = match kind {
                         "export" => (EXPORTS.len(), false),
@@ -628,6 +787,18 @@ impl Mock {
             }
             let key = rest.chars().next().unwrap();
             rest = &rest[key.len_utf8()..];
+            if let Some(quiz) = &mut self.quiz {
+                if key == '\x1b' {
+                    self.cancelled += 1;
+                    self.quiz = None;
+                } else if quiz.key(&key.to_string()) {
+                    self.chosen = (quiz.pages.iter())
+                        .map(|page| page.answer.clone().unwrap_or_default())
+                        .collect();
+                    self.quiz = None;
+                }
+                continue;
+            }
             if let Some((kind, at)) = self.overlay {
                 match (kind, key) {
                     ("model", 's' | '\r') if self.confirm && at != self.model => {
@@ -716,6 +887,10 @@ impl Mock {
     fn lines(&mut self) -> Vec<String> {
         self.ticks += 1;
         let mut lines = vec!["● 好".to_string(), String::new()];
+        if let Some(quiz) = &self.quiz {
+            lines.extend(quiz.lines());
+            return lines;
+        }
         if let Some((kind, at)) = self.overlay {
             let pointer = |index: usize| match index == at {
                 true => "❯ ",
@@ -954,25 +1129,234 @@ fn 发话_打断_回答_照屏幕上的判断往终端里写() {
     assert!(stage.act(&mut program, |talk| talk.interrupt()).is_err());
     assert!(
         stage
-            .act(&mut program, |talk| talk.answer("q99", "allow"))
+            .act(&mut program, |talk| talk.answer("q99", "allow", "", &[]))
             .is_err()
     );
     let asked = ask.clone();
     assert!(
         stage
-            .act(&mut program, move |talk| talk.answer(&asked, "nope"))
+            .act(&mut program, move |talk| talk.answer(
+                &asked,
+                "nope",
+                "",
+                &[]
+            ))
             .is_err()
     );
     assert_eq!((program.sent.len(), program.asking), (before, true));
     assert!(program.answered.is_empty());
     stage
-        .act(&mut program, move |talk| talk.answer(&ask, "deny"))
+        .act(&mut program, move |talk| talk.answer(&ask, "deny", "", &[]))
         .unwrap();
     assert_eq!(
         (program.answered.as_slice(), program.asking),
         (&['2'][..], false)
     );
     assert!(stage.step().asks.is_empty());
+}
+
+#[test]
+fn 程序的提问_单选多选自己写_几题一起交_不回答() {
+    let stage = Stage::new("quiz");
+    let mut program = Mock::default();
+    stage.register(FIRST);
+    stage.show(&mut program);
+    stage.step();
+    stage.fake.written.lock().unwrap().clear();
+
+    let picks = |names: &[&str]| vec![names.iter().map(|name| name.to_string()).collect()];
+    let ask = |program: &mut Mock, pages: &[(&'static str, bool, &[&'static str])]| {
+        program.quiz = Quiz::new(pages);
+        stage.show(program);
+        let state = stage.step();
+        assert_eq!(state.info.status, Status::Waiting);
+        state.asks[0].clone()
+    };
+    let answer = |program: &mut Mock, id: String, names: &[&str]| {
+        let answers: Vec<Vec<String>> = picks(names);
+        stage.act(program, move |talk| talk.answer(&id, "", "", &answers))
+    };
+
+    // 单选
+    let one = ask(&mut program, &[("color", false, &["Red", "Blue"])]);
+    let AskKind::Question { questions } = &one.kind else {
+        panic!("{one:?}");
+    };
+    let question = &questions[0];
+    assert_eq!(
+        (question.header.as_str(), question.text.as_str()),
+        ("color", "Which color?")
+    );
+    assert!(!question.multi && question.other);
+    let shown: Vec<(&str, &str)> = (question.options.iter())
+        .map(|one| (one.label.as_str(), one.detail.as_str()))
+        .collect();
+    assert_eq!(shown, [("Red", "About Red"), ("Blue", "About Blue")]);
+    answer(&mut program, one.id, &["Blue"]).unwrap();
+    assert_eq!(program.chosen, ["Blue"]);
+    assert!(stage.step().asks.is_empty());
+
+    // 自己写：打进程序让人写的那一项，换行写成空格
+    let one = ask(&mut program, &[("color", false, &["Red", "Blue"])]);
+    answer(&mut program, one.id, &["青 色\n偏蓝"]).unwrap();
+    assert_eq!(program.chosen, ["青 色 偏蓝"]);
+
+    // 多选：终端里先勾过、写过的也对上
+    program.quiz = Quiz::new(&[("extra", true, &["Bag", "Card", "Box"])]);
+    let page = &mut program.quiz.as_mut().unwrap().pages[0];
+    page.checked = Some(vec![true, false, false, true]);
+    page.own = "old".into();
+    stage.show(&mut program);
+    let many = stage.step().asks[0].clone();
+    assert!(matches!(&many.kind, AskKind::Question { questions } if questions[0].multi));
+    answer(&mut program, many.id, &["Box", "Card"]).unwrap();
+    assert_eq!(program.chosen, ["Card,Box"]);
+    let many = ask(&mut program, &[("extra", true, &["Bag", "Card", "Box"])]);
+    answer(&mut program, many.id, &["Bag", "a pen"]).unwrap();
+    assert_eq!(program.chosen, ["Bag,a pen"]);
+
+    // 几题：一题一张，答完最后一题一起交
+    let first = ask(
+        &mut program,
+        &[
+            ("size", false, &["Small", "Large"]),
+            ("extra", true, &["Bag", "Card"]),
+        ],
+    );
+    answer(&mut program, first.id.clone(), &["Large"]).unwrap();
+    let state = stage.step();
+    let second = state.asks[0].clone();
+    assert_ne!(second.id, first.id);
+    assert!(matches!(&second.kind, AskKind::Question { questions }
+        if questions[0].text == "Which extra?"));
+    answer(&mut program, second.id, &["Card"]).unwrap();
+    assert_eq!(program.chosen, ["Large", "Card"]);
+    assert!(program.quiz.is_none() && stage.step().asks.is_empty());
+
+    // 一样都没选：不回答
+    let one = ask(&mut program, &[("color", false, &["Red", "Blue"])]);
+    let before = program.cancelled;
+    answer(&mut program, one.id, &[]).unwrap();
+    assert_eq!(
+        (program.cancelled, program.quiz.is_none()),
+        (before + 1, true)
+    );
+}
+
+#[test]
+fn 比屏幕高的确认框_从滚出去的行里补全_行数对不上的请人到终端() {
+    let stage = Stage::new("tall");
+    stage.register(FIRST);
+    let draw = |said: usize| {
+        let mut lines: Vec<String> = vec!["● Write(big.txt)".into(), String::new(), RULE.into()];
+        lines.extend([" Create file".into(), " big.txt".into(), String::new()]);
+        let dashed = "╌".repeat(60);
+        lines.push(dashed.clone());
+        lines.extend((1..=60).map(|n| format!(" {n:>3} line {n}")));
+        lines.extend([
+            dashed,
+            " Do you want to create big.txt?".into(),
+            " ❯ 1. Yes".into(),
+            "   2. No".into(),
+            format!(" ↑ {said} more lines"),
+            " tab to amend · esc to cancel".into(),
+        ]);
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        stage.draw(&lines);
+        // 框一共这么高，屏幕 30 行
+        lines.len() - 2 - 30
+    };
+    let right = draw(0);
+    draw(right);
+    let state = stage.step();
+    let AskKind::Approve {
+        title,
+        detail,
+        choices,
+        code,
+        ..
+    } = &state.asks[0].kind
+    else {
+        panic!("{:?}", state.asks);
+    };
+    assert_eq!((title.as_str(), *code), ("Create file · big.txt", true));
+    assert!(
+        detail.starts_with(" 1 line 1\n") && detail.ends_with("60 line 60"),
+        "{detail}"
+    );
+    assert_eq!(choices.len(), 2);
+
+    // 改过大小、重画时少了一行：看得见的正好是刚才那一份的结尾，用记下的补
+    draw(right - 1);
+    let state = stage.step();
+    assert!(
+        matches!(&state.asks[0].kind, AskKind::Approve { code: true, detail, .. }
+            if detail.starts_with(" 1 line 1\n") && detail.ends_with("60 line 60")),
+        "{:?}",
+        state.asks
+    );
+
+    // 收回以后又问，滚出去的对不上：不拿半截的给人批
+    stage.draw(&["● 好", "", RULE, "❯ ", RULE, "  ⏵⏵ auto mode on"]);
+    assert!(stage.step().asks.is_empty());
+    draw(right - 5);
+    let state = stage.step();
+    assert!(
+        matches!(&state.asks[0].kind, AskKind::Approve { terminal: true, choices, .. }
+            if choices.iter().all(|one| one.kind == ChoiceKind::Cancel)),
+        "{:?}",
+        state.asks
+    );
+}
+
+#[test]
+fn 确认计划_全文读程序存的文件_对不上的照屏幕() {
+    let stage = Stage::new("plan");
+    stage.register(FIRST);
+    let file = stage.dir.join("plans").join("neat-plan.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let plan = |shown: &str| {
+        let dashed = "╌".repeat(60);
+        // 程序自己折的行：一整行放不下
+        let foot = format!(" {} · esc to cancel", file.display());
+        let shown = format!(" {shown}");
+        stage.draw(&[
+            RULE,
+            " Ready to code?",
+            " Here is Claude's plan:",
+            "",
+            &dashed,
+            &shown,
+            &dashed,
+            "",
+            RULE,
+            " Would you like to proceed?",
+            "",
+            " ❯ 1. Yes, and auto-accept edits",
+            "   2. Yes, manually approve edits",
+            "   3. Tell Claude what to change",
+            "      shift+tab to approve with this feedback",
+            "",
+            " ctrl+g to edit in Notepad ·",
+            &foot,
+        ]);
+        let asks = stage.step().asks;
+        let AskKind::Plan { text, choices } = asks[0].kind.clone() else {
+            panic!("{asks:?}");
+        };
+        let kinds: Vec<ChoiceKind> = choices.iter().map(|one| one.kind).collect();
+        assert_eq!(
+            kinds,
+            [ChoiceKind::Session, ChoiceKind::Allow, ChoiceKind::Deny]
+        );
+        text
+    };
+    std::fs::write(&file, "# 计划\n\n1. 写 **hello.txt**\n").unwrap();
+    assert_eq!(plan("1. 写 hello.txt"), "# 计划\n\n1. 写 **hello.txt**");
+    // 收回、再出一份：文件还是上一份的不用
+    stage.draw(&["● 好", "", RULE, "❯ ", RULE, "  ⏵⏵ auto mode on"]);
+    assert!(stage.step().asks.is_empty());
+    assert_eq!(plan("1. 写 hey.txt"), "1. 写 hey.txt");
 }
 
 #[test]
@@ -996,6 +1380,7 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
         choices,
         custom,
         terminal,
+        ..
     } = &ask.kind
     else {
         panic!("{ask:?}");
@@ -1020,7 +1405,7 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
     // 选第二项：按下、看到指过去了、回车
     let id = ask.id.clone();
     stage
-        .act(&mut program, move |talk| talk.answer(&id, "o2"))
+        .act(&mut program, move |talk| talk.answer(&id, "o2", "", &[]))
         .unwrap();
     assert_eq!(program.chosen, ["Save to file"]);
     assert!(stage.step().asks.is_empty());
@@ -1031,7 +1416,7 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
     let id = stage.step().asks[0].id.clone();
     let again = id.clone();
     stage
-        .act(&mut program, move |talk| talk.answer(&again, "o1"))
+        .act(&mut program, move |talk| talk.answer(&again, "o1", "", &[]))
         .unwrap();
     assert_eq!(program.chosen.last().unwrap(), "Copy to clipboard");
     // 同样的菜单再开一次：是另一个提问，旧编号不认
@@ -1041,7 +1426,7 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
     assert_ne!(next, id);
     assert!(
         stage
-            .act(&mut program, move |talk| talk.answer(&id, "o2"))
+            .act(&mut program, move |talk| talk.answer(&id, "o2", "", &[]))
             .is_err()
     );
     // 方向键没反应：不回车
@@ -1049,7 +1434,7 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
     let id = next.clone();
     assert!(
         stage
-            .act(&mut program, move |talk| talk.answer(&id, "o2"))
+            .act(&mut program, move |talk| talk.answer(&id, "o2", "", &[]))
             .is_err()
     );
     assert_eq!(
@@ -1058,7 +1443,9 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
     );
     program.stuck = false;
     stage
-        .act(&mut program, move |talk| talk.answer(&next, "cancel"))
+        .act(&mut program, move |talk| {
+            talk.answer(&next, "cancel", "", &[])
+        })
         .unwrap();
     assert_eq!((program.cancelled, program.overlay), (1, None));
 
@@ -1120,7 +1507,9 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
         assert_eq!(labels, ["low", "medium", "high", ""]);
         let (ask, picked) = (state.asks[0].id.clone(), format!("p:{choice}"));
         stage
-            .act(&mut program, move |talk| talk.answer(&ask, &picked))
+            .act(&mut program, move |talk| {
+                talk.answer(&ask, &picked, "", &[])
+            })
             .unwrap();
         assert_eq!(
             program.chosen.last().unwrap(),
@@ -1140,7 +1529,9 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
         let state = stage.step();
         let id = state.asks[0].id.clone();
         stage
-            .act(&mut program, move |talk| talk.answer(&id, "p:Sonnet"))
+            .act(&mut program, move |talk| {
+                talk.answer(&id, "p:Sonnet", "", &[])
+            })
             .unwrap();
         let state = stage.step();
         let AskKind::Approve { title, .. } = &state.asks[0].kind else {
@@ -1149,7 +1540,7 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
         assert_eq!(title, "Switch model?");
         let id = state.asks[0].id.clone();
         stage
-            .act(&mut program, move |talk| talk.answer(&id, answer))
+            .act(&mut program, move |talk| talk.answer(&id, answer, "", &[]))
             .unwrap();
         let state = stage.step();
         assert!(state.asks.is_empty() && program.overlay.is_none());
@@ -1168,7 +1559,9 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
     assert_eq!(title, "Select model");
     let id = state.asks[0].id.clone();
     stage
-        .act(&mut program, move |talk| talk.answer(&id, "cancel"))
+        .act(&mut program, move |talk| {
+            talk.answer(&id, "cancel", "", &[])
+        })
         .unwrap();
     assert_eq!((program.cancelled, program.overlay), (3, None));
     assert!(stage.step().asks.is_empty());
@@ -1214,7 +1607,7 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
         );
         let id = state.asks[0].id.clone();
         stage
-            .act(&mut program, move |talk| talk.answer(&id, choice))
+            .act(&mut program, move |talk| talk.answer(&id, choice, "", &[]))
             .unwrap();
         // 不换、取消：程序回到选模型的面板，kuaid 把它也关掉；换了的会话信息跟着改
         let state = stage.step();

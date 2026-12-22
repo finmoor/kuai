@@ -1,0 +1,144 @@
+{
+  "about": "/resume：按键之间隔着空白",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 28,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": " Resume a previous session"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Filter:  Cwd  All    Status:  Active  Archived    Sort:  Updated  Created"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Type to search"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Loading sessions…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 2,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────── 0 / 0… · 0% ─",
+        "wraps": true
+      },
+      {
+        "text": " enter resume   esc exit   ctrl+c exit   tab focus sort/filter   ←/→ change option"
+      },
+      {
+        "text": " ctrl+o comfortable view   ctrl+t transcript   ctrl+e expand   ↑/↓ browse"
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": ""
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "bdbb5802d21b61c1",
+      "note": "no",
+      "state": "present",
+      "title": "Resume a previous session"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着菜单或对话框",
+    "noise": [],
+    "screen": "terminal",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

@@ -672,7 +672,10 @@ impl ChatView {
             .border_color(border);
         match &ask.kind {
             AskKind::Approve {
-                detail, terminal, ..
+                detail,
+                terminal,
+                code,
+                ..
             } => {
                 let title = self.ctx().ask_title(ask);
                 // 程序给的说明只是重复了路径、命令的不再写一遍
@@ -707,7 +710,16 @@ impl ChatView {
                             .text_size(fonts::chat_px(13.))
                             .into_any_element(),
                     ),
+                    // 从屏幕上读到的全文
+                    _ if *code && !detail.is_empty() => {
+                        let code = self.linked_code(&key("body"), &detail, cx);
+                        Some(command_box(code, cx))
+                    }
                     _ => None,
+                };
+                let detail = match what.is_some() && *code {
+                    true => String::new(),
+                    false => detail,
                 };
                 let what = what.map(|what| {
                     div()

@@ -1,0 +1,144 @@
+{
+  "about": "输入框上方有横幅：还是输入框",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 2,
+      "row": 26,
+      "shown": true
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "faint": 11,
+        "text": "  >_ OpenAI Codex (v0.179.0)"
+      },
+      {
+        "faint": 102,
+        "text": "     ~\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\proj"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 6,
+        "text": "  Local  ctrl+x b cycle"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Your 2026 Codex Recap"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› Watch now"
+      },
+      {
+        "text": "  Don’t ask again for 2026"
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 59,
+        "text": "  ↑↓ choose · enter select · esc dismiss · type to continue"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "faint": 119,
+        "text": "› Ask Codex to do anything                                                                                              ",
+        "wraps": true
+      },
+      {
+        "faint": 120,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  GPT-6.3-Astra max · ~\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\proj"
+      },
+      {
+        "text": "  ← for agents · ? for shortcuts                                                               ⚠ 1 warning · f2 to view"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": ""
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "noise": [
+      [
+        0,
+        24
+      ]
+    ],
+    "screen": "input",
+    "status": {
+      "effort": "max",
+      "model": "gpt-6.3-astra",
+      "state": "present"
+    }
+  }
+}

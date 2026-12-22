@@ -1537,6 +1537,7 @@ mod tests {
                 ],
                 custom: false,
                 terminal: false,
+                code: false,
             },
         };
         let command = Item {

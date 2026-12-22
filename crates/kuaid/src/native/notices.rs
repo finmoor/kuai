@@ -708,6 +708,7 @@ mod tests {
                     }],
                     custom: true,
                     terminal: false,
+                    code: false,
                 },
             },
             item: None,

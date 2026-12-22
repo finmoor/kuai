@@ -753,6 +753,9 @@ pub enum AskKind {
         /// 菜单或对话框」（这些话由各端照自己的语言写，kuaid 不写）
         #[serde(default, skip_serializing_if = "is_false")]
         terminal: bool,
+        /// `detail` 是要做的事的全文（命令、对比、新文件的内容）：等宽、放在能滚的框里
+        #[serde(default, skip_serializing_if = "is_false")]
+        code: bool,
     },
     /// 提问
     Question { questions: Vec<Question> },
@@ -1378,6 +1381,7 @@ mod tests {
                 }],
                 custom: false,
                 terminal: false,
+                code: false,
             },
         }));
         let json = serde_json::to_string(&ask).unwrap();
@@ -1601,6 +1605,7 @@ mod tests {
                 choices: Vec::new(),
                 custom: false,
                 terminal: false,
+                code: false,
             },
         };
         let command = Body::Command {

@@ -13,16 +13,16 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use fr_core::agent::{
-    Ask, AskKind, Brief, Choice, ChoiceKind, Context, Event, History, Info, Item, SNAPSHOT_ITEMS,
-    State, Status,
+    Ask, AskKind, Brief, Choice, ChoiceKind, Context, Event, History, Info, Item, Question,
+    QuestionOption, SNAPSHOT_ITEMS, State, Status,
 };
 use fr_core::program::Program;
 use fr_core::protocol::{HookState, Response};
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::{
-    AskView, At, BindSet, Ctx, Cursor, Line, LocateAsk, LocateState, Located, Modes, Presence,
-    ReadMode, RecInfo, Records, RecordsAsk, RecordsState, Screen, ScreenKind, SessionClose,
-    SessionOpen, Size, Tri, User, View, ViewAsk,
+    AskChoice, AskView, At, BindSet, Ctx, Cursor, Line, LocateAsk, LocateState, Located, Modes,
+    Presence, ReadMode, RecInfo, Records, RecordsAsk, RecordsState, Screen, ScreenKind,
+    SessionClose, SessionOpen, Size, Tri, User, View, ViewAsk,
 };
 use fr_plugin::rpc::RpcError;
 use fr_plugin::version::Version;
@@ -56,6 +56,79 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
 }
+
+/// 屏幕上的提问读全了、能在对话里答。
+fn readable(view: &View) -> bool {
+    view.screen == ScreenKind::Ask
+        && view.ask.state == Presence::Present
+        && view.ask.complete
+        && view.ask.kind != "dialog"
+}
+
+/// 正在问的那个提问的全文（从框顶到最后一行）。
+#[derive(Default)]
+struct Whole(Vec<Line>);
+
+impl Whole {
+    fn of(screen: &Screen, view: &View) -> Whole {
+        // 框以上的行都写在 `noise` 里，是从头起的一段
+        let top = match (screen.over.is_empty(), view.noise.first()) {
+            (true, Some([0, to])) => usize::from(*to) + 1,
+            _ => 0,
+        };
+        let lines = screen.over.iter().chain(screen.lines.iter().skip(top));
+        Whole(lines.filter(|line| !counts(&line.text)).cloned().collect())
+    }
+
+    /// 屏幕上现在是 `lines`、顶上滚出去了一截：它正好是全文的结尾时，给前面缺的那几行。只比字，改了宽度
+    /// 折行的地方不一样也对得上。
+    fn over(&self, lines: &[Line]) -> Option<Vec<Line>> {
+        let count = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).count();
+        let bare = |lines: &[Line]| -> String {
+            (lines.iter())
+                .filter(|line| !counts(&line.text))
+                .flat_map(|line| line.text.chars())
+                .filter(|c| c.is_alphanumeric())
+                .collect()
+        };
+        let (whole, seen) = (bare(&self.0), bare(lines));
+        let before = whole
+            .strip_suffix(seen.as_str())
+            .filter(|_| !seen.is_empty())?;
+        let mut left = before.chars().count();
+        let mut out = Vec::new();
+        for line in &self.0 {
+            let own = count(&line.text);
+            if own > left {
+                // 折行的地方不一样：这一行只有前半截滚出去了
+                if left > 0 {
+                    let mut taken = 0;
+                    let head = (line.text.chars()).take_while(|c| {
+                        taken += usize::from(c.is_alphanumeric());
+                        taken <= left
+                    });
+                    out.push(Line {
+                        text: head.collect(),
+                        ..line.clone()
+                    });
+                }
+                break;
+            }
+            left -= own;
+            out.push(line.clone());
+        }
+        Some(out)
+    }
+}
+
+/// 程序写的「上面还有几行」（`↑ 44 more lines`）：改了大小数就变，不算提问里的字。
+fn counts(text: &str) -> bool {
+    let text = text.trim();
+    text.starts_with('↑') && text.contains(|c: char| c.is_ascii_digit())
+}
+
+/// 提问滚出屏幕的行数最多补这么多（再长的请人到终端看）
+const OVER_ROWS: u16 = 3000;
 
 struct Watcher {
     conn: u64,
@@ -131,6 +204,8 @@ impl Tracker {
                 app_cursor: shot.app_cursor,
             },
             lines: self.lines.clone(),
+            over: Vec::new(),
+            kept: false,
         })
     }
 }
@@ -203,6 +278,7 @@ struct Core {
     ask_mark: String,
     ask_id: String,
     asks: u64,
+    whole: Whole,
     title: String,
     /// 在对话里换成的模型，和换的时候记录里写的模型：记录里的变了就照记录
     picked_model: Option<(String, Option<String>)>,
@@ -384,6 +460,7 @@ impl Talk {
                 ask_mark: String::new(),
                 ask_id: String::new(),
                 asks: 0,
+                whole: Whole::default(),
                 title: String::new(),
                 picked_model: None,
                 picked_effort: None,
@@ -896,7 +973,7 @@ impl Talk {
         let Some(shot) = session.shot() else {
             return;
         };
-        let ask = {
+        let mut ask = {
             let mut core = self.core();
             if core.title != shot.title {
                 // 标题变了：马上认一次会话（有的程序换对话时改标题）
@@ -928,6 +1005,37 @@ impl Talk {
             Ok(view) => view,
             Err(err) => return self.failed(Group::Screen, plugin, &err),
         };
+        // 提问比屏幕高：把滚出去的那几行补上再问一次
+        if (1..=OVER_ROWS).contains(&view.above) {
+            ask.screen.over = (session.above(view.above.into()).into_iter())
+                .map(|row| Line {
+                    text: row.text,
+                    wraps: row.wraps,
+                    faint: row.faint,
+                    at: 0,
+                })
+                .collect();
+            if !ask.screen.over.is_empty()
+                && let Ok(whole) = plugin.call("view", &ask)
+            {
+                view = whole;
+            }
+            // 改过大小的，滚出去的几行重画乱了：用它刚出来时记下的
+            if !readable(&view)
+                && let Some(over) = self.core().whole.over(&ask.screen.lines)
+            {
+                (ask.screen.over, ask.screen.kept) = (over, true);
+                if let Ok(whole) = plugin.call("view", &ask) {
+                    view = whole;
+                }
+            }
+        }
+        if readable(&view) {
+            self.core().whole = Whole::of(&ask.screen, &view);
+        } else if view.screen == ScreenKind::Input {
+            self.core().whole = Whole::default();
+        }
+        act::planned(&mut view);
         // 插件自己答的：它不认得这里拼的选项
         if !self.by_plugin("act.answer") {
             act::offer(&mut view);
@@ -992,7 +1100,12 @@ impl Talk {
                     core.ask_mark = ask.mark.clone();
                     // 程序的菜单：让人选一样，按钮写选项自己的说法
                     let menu = matches!(ask.kind.as_str(), "menu" | "dialog");
-                    let choices = (ask.choices.iter())
+                    // 自己写的、多选的「交」不是给人点的选项（`text`、`submit`）
+                    let listed = |choice: &&AskChoice| {
+                        choice.kind != "text" && (menu || choice.kind != "submit")
+                    };
+                    let choices: Vec<Choice> = (ask.choices.iter())
+                        .filter(listed)
                         .map(|choice| Choice {
                             id: choice.id.clone(),
                             kind: match choice.kind.as_str() {
@@ -1018,11 +1131,37 @@ impl Talk {
                         }
                         detail.push_str(&format!("{}：{}", choice.label, choice.hint));
                     }
-                    events.push(Event::Ask(Box::new(Ask {
-                        id: core.ask_id.clone(),
-                        item: String::new(),
-                        kind: AskKind::Approve {
-                            title: ask.title.clone(),
+                    let has = |kind: &str| ask.choices.iter().any(|one| one.kind == kind);
+                    let kind = match ask.kind.as_str() {
+                        "question" => AskKind::Question {
+                            questions: vec![Question {
+                                id: "q".into(),
+                                header: ask.detail.clone(),
+                                text: ask.title.clone(),
+                                options: (ask.choices.iter())
+                                    .filter(|one| one.kind == "other")
+                                    .map(|one| QuestionOption {
+                                        label: one.label.clone(),
+                                        detail: one.hint.clone(),
+                                    })
+                                    .collect(),
+                                multi: has("submit"),
+                                other: has("text"),
+                            }],
+                        },
+                        "plan" => AskKind::Plan {
+                            text: ask.body.join("\n"),
+                            choices,
+                        },
+                        _ => AskKind::Approve {
+                            // 有全文的说明里只放全文：文件名、做什么的那几行接在标题后面
+                            title: match ask.body.is_empty() || ask.detail.is_empty() {
+                                true => ask.title.clone(),
+                                false => {
+                                    let more = ask.detail.lines().collect::<Vec<_>>();
+                                    format!("{} · {}", ask.title, more.join(" · "))
+                                }
+                            },
                             detail,
                             // 读全了的才给选项
                             choices: match ask.complete {
@@ -1031,7 +1170,13 @@ impl Talk {
                             },
                             custom: menu,
                             terminal,
+                            code: !ask.body.is_empty(),
                         },
+                    };
+                    events.push(Event::Ask(Box::new(Ask {
+                        id: core.ask_id.clone(),
+                        item: String::new(),
+                        kind,
                     })));
                     core.emit(events);
                 }
