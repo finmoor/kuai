@@ -8,6 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use regex_lite::{Regex, RegexBuilder};
 
+use crate::i18n::tr;
 use crate::offers::{Offer, What};
 use crate::term_link::Target;
 
@@ -25,7 +26,7 @@ pub fn compile(pattern: &str) -> Result<Regex, String> {
     let built = RegexBuilder::new(pattern).size_limit(SIZE).build();
     let regex = built.map_err(|err| err.to_string())?;
     match regex.is_match("") {
-        true => Err("什么都不写也对得上".into()),
+        true => Err(tr("能匹配空文本").into()),
         false => Ok(regex),
     }
 }

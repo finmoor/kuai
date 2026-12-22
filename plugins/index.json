@@ -15,7 +15,7 @@
       ],
       "needs": "Node.js 18 以上",
       "path": "plugins/extra/archive",
-      "digest": "f951bf28839fc5e8f1c1e20547d0a1807b641dbe41460ad1ce53ce53535941e9",
+      "digest": "abbda037e3b88862536d30e371daf15097c179d5b4bb7e42367f3e8ee9ec8151",
       "updated": "2026-12-22"
     },
     {
@@ -32,7 +32,7 @@
       ],
       "needs": "Node.js 20 以上",
       "path": "plugins/extra/codebuddy",
-      "digest": "b2ff86b5ef4ae37744f10337478577e6d2569674149ffff50056d99631c00432",
+      "digest": "5a0735983d2698bf413594c3901324614a0ffc965ee4556b76f760f1d29c3710",
       "updated": "2026-12-22"
     },
     {
@@ -59,7 +59,7 @@
       ],
       "resident": true,
       "path": "plugins/extra/disk-watch",
-      "digest": "4cec854524a10be6b434ab68b5183fc72fca2805b12b3c1f0cf7cd87d2c3abbb",
+      "digest": "3847db7270a2c21dffb709c8645a2bca5f80775d8606c5c680323b32dd1d9750",
       "updated": "2026-12-22"
     },
     {
@@ -82,7 +82,7 @@
       ],
       "needs": "Node.js 18 以上、Docker 或 Podman",
       "path": "plugins/extra/docker-reach",
-      "digest": "40c51d1890e29e3d6c7a03b824b530a6bc4565000e35eea1aa4d74a8e427826a",
+      "digest": "080318a5875facd7ecd022d24343d0e8087c2b935ee6a31fb2d53e3ce21e7dac",
       "updated": "2026-12-22"
     },
     {
@@ -105,7 +105,7 @@
       ],
       "needs": "Node.js 18 以上、Docker 或 Podman",
       "path": "plugins/extra/docker-shell",
-      "digest": "c4c7cd221ad6556101f4b075622d3e2c3e0cf4e6b301959890041f67503dafef",
+      "digest": "baae05ae8e86d478e17a2604e89c1c84ae4a478092da9c206ffca13442de542f",
       "updated": "2026-12-22"
     },
     {
@@ -123,7 +123,7 @@
       ],
       "needs": "Node.js 18 以上",
       "path": "plugins/extra/export-html",
-      "digest": "f3fae66aa790ee9a2885d29d0ad6883483994a10abe7f081a7b0b55a0bcfa19e",
+      "digest": "cd828d3fd55eea5479048292846f0888351483f88b4da43a7af2bcaf2acf5066",
       "updated": "2026-12-22"
     },
     {
@@ -140,7 +140,7 @@
       ],
       "needs": "Node.js 18 以上",
       "path": "plugins/extra/ftp",
-      "digest": "00312ac29f2e24811b8655146dac0c1c52e519ca060d94d9f2e79890a8a51837",
+      "digest": "49cb9854b2fb3ec5ee9c457f5dae4cf582cd7ce39b5cb062e40e0a5aea409a40",
       "updated": "2026-12-23"
     },
     {
@@ -158,7 +158,7 @@
       ],
       "needs": "Node.js 18 以上",
       "path": "plugins/extra/http-trigger",
-      "digest": "b46d3988148b40754d948f9205ee3c61f174d126f608050d53df8228997d8123",
+      "digest": "fbb30800632e3afa94e3d7859a9d78c3d191b73400d5ba62bad49fddc93d40ef",
       "updated": "2026-12-22"
     },
     {
@@ -186,7 +186,7 @@
       ],
       "needs": "Node.js 18 以上、Git",
       "path": "plugins/extra/issue-links",
-      "digest": "7b2aa259706ece676cfd1a095634e300c80ad48cb73c5d215d2ba0c0be4efea6",
+      "digest": "7623e29aae1384902321906a68cb8259ec559b9fbefbb91b88900dadf212bf24",
       "updated": "2026-12-22"
     },
     {
@@ -209,7 +209,7 @@
       ],
       "needs": "Node.js 18 以上、Git",
       "path": "plugins/extra/mention-git",
-      "digest": "61b2e9c2dd2a6b9e62024a00d52a95f535f270b9429c8c277e67b8c11cf01e25",
+      "digest": "bba14d1140ca06fb9d559d237b6bd68f034ef34aa3d3346740834429cad5b2be",
       "updated": "2026-12-22"
     },
     {
@@ -226,7 +226,7 @@
       ],
       "needs": "Node.js 18 以上",
       "path": "plugins/extra/notebook",
-      "digest": "d487c72efcf681790f65f1782652f7f7cf2fc2d5674fa71aa5dc1eafba6003c1",
+      "digest": "2acc09b460bbac16b5ae84031f29184ad9ba4616fd1c8245f700720b245892d2",
       "updated": "2026-12-22"
     },
     {
@@ -243,7 +243,7 @@
       ],
       "needs": "Node.js 18.17 以上",
       "path": "plugins/extra/ntfy",
-      "digest": "996280a4c098924171ca2ba24163e1fc416599fb00f6a57479ac822351be1c8a",
+      "digest": "7216352f16f35c8eb27c3bdc0cb02d9503f1eaa5aba979291a0906a87a8991d7",
       "updated": "2026-12-22"
     },
     {
@@ -261,7 +261,7 @@
       "needs": "Nushell 0.96 以上",
       "declared": true,
       "path": "plugins/extra/nushell",
-      "digest": "3ce879d4e80c9428dcb107df049f763f10ec7783c4c71fd8e3575f0c23d52d2f",
+      "digest": "9fa2f2c347eaba14e1622a1d7644b952a2aaffb738e030c2197dc5ba99959cb1",
       "updated": "2026-12-22"
     },
     {
@@ -278,7 +278,7 @@
       ],
       "needs": "Node.js 18 以上、OpenCode 2.5 以上",
       "path": "plugins/extra/opencode-budget",
-      "digest": "3856a412a6a08e79525c0ff544d2b8b7e05c7e95eeddc60d870a4d79476631af",
+      "digest": "57dbd33c1ebcde2260d28568b39430d96f29e6d11dd1659cc027832c05ae501c",
       "updated": "2026-12-22"
     },
     {
@@ -296,7 +296,7 @@
       ],
       "needs": "Node.js 18 以上、Git",
       "path": "plugins/extra/permalink",
-      "digest": "0cc06b5907662cb3e82ea35b897b7fbdb5efba4002c54905850ae759baae183e",
+      "digest": "89c985e849dfb94e4d3f248734d990d947578767f8bfd2a4e39878a1b6f3124e",
       "updated": "2026-12-22"
     },
     {
@@ -313,7 +313,7 @@
       ],
       "needs": "Node.js 20 以上",
       "path": "plugins/extra/pi",
-      "digest": "c51e5a18937430fb750ac81a451568e760e3f6c7ae0c78e222df0c314fdfdf7e",
+      "digest": "12587c13935c83575c11681e8318a523d6a4fc9343cfc0011f8ccdc1a813da3c",
       "updated": "2026-12-22"
     },
     {
@@ -331,7 +331,7 @@
       ],
       "needs": "Node.js 18 以上、Git",
       "path": "plugins/extra/session-stats",
-      "digest": "1571da415c2e5b775b9b11a9056cf806ccf12aa1cd1d8a279e06efb312b2f278",
+      "digest": "5ad22cf959ef7854d479b634a934dbc157dfbd1d3969d253b5397a9269c6e6ab",
       "updated": "2026-12-23"
     },
     {
@@ -348,7 +348,7 @@
       ],
       "needs": "Python 3.9 以上",
       "path": "plugins/extra/sqlite",
-      "digest": "193e89b763cb1a588350249e05225a0afbb75892efb31e2767eb92fd84cf8bc1",
+      "digest": "fec69f7fe8b8e3c2024e537b61c11f54e400d7657c928bacde0be29b838844d4",
       "updated": "2026-12-22"
     },
     {
@@ -365,7 +365,7 @@
       ],
       "needs": "Node.js 18 以上、Tailscale",
       "path": "plugins/extra/tailscale-hosts",
-      "digest": "49145816c05f94249713b80434a6be0cf8aa550ec0f9339ccd712ad6e7c034bf",
+      "digest": "e31f6c02aef0125d0076036126e600b69dc4693cf18041d4f5ff7f595b1b30f7",
       "updated": "2026-12-22"
     },
     {
@@ -382,7 +382,7 @@
       ],
       "needs": "Node.js 18 以上",
       "path": "plugins/extra/telnet",
-      "digest": "737161cec70484ed9c20d8854348fa33a967d22a27a3fc425c15793bd6ad5e46",
+      "digest": "9b6290540424b93e517c8b54e8ef8b8145aebb5b8ca5ea77fde6102058c974c9",
       "updated": "2026-12-22"
     },
     {
@@ -405,7 +405,7 @@
       ],
       "needs": "Node.js 18 以上",
       "path": "plugins/extra/todo",
-      "digest": "21e7e744b4b549133c14fab76eca62adf35f057e622e92cc491c2d50a7022802",
+      "digest": "6d51e71f4c2959c9f76f0a5f612fa4509715cc82f86a2a8d29840ff0f759df15",
       "updated": "2026-12-23"
     },
     {
@@ -422,7 +422,7 @@
       ],
       "needs": "Node.js 18 以上",
       "path": "plugins/extra/vnc",
-      "digest": "18b90088d409cd9f8166eda1f436e36e9741d6f44f79112f06a1c7099aced144",
+      "digest": "4925990853619f90c5a15a45386f339a18d4fb066f4b94632cab1fab46f80bd1",
       "updated": "2026-12-23"
     },
     {
@@ -440,7 +440,7 @@
       ],
       "needs": "Node.js 18 以上",
       "path": "plugins/extra/web-page",
-      "digest": "34121eb38e779726a47b723cfc8a40ffc4db0313c3db193c52a1531d9a20c8f2",
+      "digest": "4b39e4f93804ea1577bbf89d9e4f7db25d228863fc9f0177077b4ecc3165d407",
       "updated": "2026-12-23"
     },
     {
@@ -466,7 +466,7 @@
       ],
       "needs": "Node.js 18 以上、WSL",
       "path": "plugins/extra/wsl-reach",
-      "digest": "960b3cab44f09fc160d091028e9e49ee0f6fc5e0a3299f5d2508b1b3d373dd82",
+      "digest": "bc76c92ebee85657b7cdca8a0b9774eee7265070cd3b0409887bc90f2b910353",
       "updated": "2026-12-22"
     }
   ]

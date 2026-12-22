@@ -667,7 +667,7 @@ fn plan(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
         title: title.to_string(),
         // 顶上那条虚线滚出去了的没读全
         complete: dashed.len() == 2,
-        file: plan_file(&rows[line + 1..end]).unwrap_or_default(),
+        file: plan_file(&rows[line + 1..end], cols).unwrap_or_default(),
         body,
         choices,
         nav: Some(arrows("")),
@@ -676,10 +676,20 @@ fn plan(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
     Some((top, ask))
 }
 
-/// 提示行上写的计划存在哪：`ctrl+g to edit in Notepad · ~/.claude/plans/x.md · esc to cancel`。
-fn plan_file(rows: &[Row]) -> Option<String> {
-    let text: Vec<&str> = rows.iter().map(|row| row.text.trim()).collect();
-    (text.join(" ").split(" · "))
+/// 提示行上写的计划存在哪：`ctrl+g to edit in Notepad · ~/.claude/plans/x.md · esc to cancel`。折在空格处的接
+/// 回空格；路径自己就放不下的顶到头折开，直接接上。
+fn plan_file(rows: &[Row], cols: usize) -> Option<String> {
+    let mut text = String::new();
+    let mut full = false;
+    for row in rows {
+        let line = row.text.trim();
+        if !full || text.ends_with('·') || line.starts_with('·') {
+            text.push(' ');
+        }
+        text.push_str(line);
+        full = cells(row.text.trim_end()) + 3 >= cols;
+    }
+    (text.split(" · "))
         .map(str::trim)
         .find(|part| part.ends_with(".md"))
         .map(str::to_string)
@@ -1085,6 +1095,35 @@ mod tests {
                 .collect(),
             ..Screen::default()
         }
+    }
+
+    #[test]
+    fn 计划存在哪_窄的终端里折开了也接得回来() {
+        let found = |lines: &[&str], cols: usize| {
+            let rows: Vec<Row> = (lines.iter())
+                .map(|text| Row {
+                    text: text.to_string(),
+                    ..Row::default()
+                })
+                .collect();
+            plan_file(&rows, cols)
+        };
+        let whole = " ctrl+g to edit in Notepad · ~\\.claude\\plans\\neat-plan.md · esc to cancel";
+        assert_eq!(
+            found(&[whole], 160).as_deref(),
+            Some("~\\.claude\\plans\\neat-plan.md")
+        );
+        let split = [
+            " ctrl+g to edit in Notepad ·",
+            " ~/.claude/plans/plan-create-hello-txt",
+            " -containing-polished-bear.md · esc to",
+            " cancel",
+        ];
+        assert_eq!(
+            found(&split, 40).as_deref(),
+            Some("~/.claude/plans/plan-create-hello-txt-containing-polished-bear.md")
+        );
+        assert_eq!(found(&[" esc to cancel"], 40), None);
     }
 
     #[test]

@@ -555,8 +555,9 @@ mod tests {
         let names = Names::default();
         names.load(path.clone());
         // 起过名字的、什么都没记的，都是原来开着的；第三个是新开的
-        names.opened("t3", now, "", None, None, &[]);
-        let sessions = [("t1", now - 600), ("t2", now - 600), ("t3", now)];
+        let fresh = fr_core::store::now_ms() / 1000;
+        names.opened("t3", fresh, "", None, None, &[]);
+        let sessions = [("t1", now - 600), ("t2", now - 600), ("t3", fresh)];
         let seen = names.seen(&sessions);
         assert!(seen[0].is_some() && seen[1].is_some() && seen[2].is_none());
         // 再启动一次：照记下的，没看过的不会跟着算看过

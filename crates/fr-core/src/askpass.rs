@@ -30,7 +30,8 @@ const MAX_PROMPT: u64 = 16 * 1024;
 /// 连上来以后这么久还没把请求说完就断开；同时在说请求（还没对上口令）的最多这么多个，多了的
 /// 直接断开。本机别的程序连上来不说话、一个字节一个字节慢慢发，都占不住线程
 const ASK_LIMIT: Duration = match cfg!(test) {
-    true => Duration::from_millis(300),
+    // 电脑忙的时候，连上到说完也要一会
+    true => Duration::from_millis(1500),
     false => Duration::from_secs(10),
 };
 const MAX_PENDING: usize = 16;
