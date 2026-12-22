@@ -474,7 +474,12 @@ fn apart(before: &str, after: &str) -> bool {
     }
     let ends = ['/', '\\', ':', '#', '?'];
     let name = before.rsplit(ends).next().unwrap_or_default();
-    let more = after.split(ends).next().unwrap_or_default();
+    // 收尾的括号、标点不是文件名里的：`(docs/a.htm` 后面接着 `l)`
+    let more = after
+        .split(|c| ends.contains(&c) || !term_link::path_char(c))
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.');
     // `a.log` 接 `.1`、`-old` 这样的照样接
     more.starts_with(char::is_alphanumeric)
         && file_name(name)
@@ -960,6 +965,24 @@ mod tests {
                 }
             }
         }
+        // 写在括号里、后面紧跟着标点的；`.htm`、`.cs`、`.js` 自己也是扩展名，断在那里照样接
+        for text in [
+            "docs/table/dir-1.html",
+            "src/theme/main.css",
+            "web/package.json",
+        ] {
+            for (before, after) in [("(", ")"), ("(", ")里的"), ("`", "`"), ("", ","), ("", ".")]
+            {
+                let whole = format!("{before}{text}{after}");
+                for cols in 6..width(&whole) {
+                    let page = page(&column(cols, &whole));
+                    // 右括号后面还有字的，连着括号的一段排在前面，先问它
+                    let mut found = links_at(&page, 1, 3).into_iter();
+                    let whole_path = found.any(|link| link.target == path(text));
+                    assert!(whole_path, "{whole} {cols} 列宽");
+                }
+            }
+        }
         assert!(column(6, "/home/me/kuai/docs/design/table-links/shots/dir-10.html").len() > 11);
 
         // 路径里成对的括号连着认；不能先问时按括号断开
@@ -1285,6 +1308,7 @@ mod tests {
             ("src/a.rs", "src/b.rs"),
             ("src/a.rs", "里的函数"),
             ("(docs/a.md", "for"),
+            ("src/a.rs", "for)"),
         ] {
             assert!(apart(before, after), "{before} {after}");
         }
@@ -1292,6 +1316,9 @@ mod tests {
             ("C:/work/a", "bc/d"),
             ("http", "s://example.com"),
             ("docs/a.ht", "ml"),
+            ("(docs/a.htm", "l)"),
+            ("(docs/a.htm", "l)里，"),
+            ("src/a.js", "on."),
             ("src/a.js", "on"),
             ("src/a.rs", ":12"),
             ("src/a.rs:1", "2"),
