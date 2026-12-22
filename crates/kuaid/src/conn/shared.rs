@@ -98,6 +98,7 @@ impl Shared {
             operations: Default::default(),
             awake: Default::default(),
             replica: Default::default(),
+            sources: Default::default(),
             events,
             last_busy: Mutex::new(Instant::now()),
             started: Instant::now(),
@@ -293,6 +294,11 @@ impl Shared {
             logon: None,
             awake: Some(self.awake.status(!self.workspaces.get().awake_off)),
         }
+    }
+
+    /// 有客户端连着。
+    pub fn has_clients(&self) -> bool {
+        !self.conns.locked().is_empty()
     }
 
     /// 名单变了（从 `before` 到 `after`），跟着收拾：照旧设置连着的链路断开；删掉的主机、登录方式

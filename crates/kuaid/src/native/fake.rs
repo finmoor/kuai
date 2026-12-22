@@ -17,6 +17,23 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+/// 替身的外部程序：kuaid 拷成 `tailscale` 这样的名字，运行时照旁边的 `<名字>.out` 原样输出，参数记进
+/// `<名字>.args`。不是替身的回 false。
+pub fn stand_in() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let name = (exe.file_stem()).map(|stem| stem.to_string_lossy().to_lowercase());
+    if name.as_deref() != Some("tailscale") {
+        return false;
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let _ = std::fs::write(exe.with_extension("args"), args.join("\n"));
+    let said = std::fs::read(exe.with_extension("out")).unwrap_or_default();
+    let _ = std::io::stdout().write_all(&said);
+    true
+}
+
 const RULE: &str =
     "────────────────────────────────────────────────────────────────────────────────";
 const MODES: [(&str, &str); 4] = [

@@ -409,12 +409,15 @@ fn zip(files: &[(&str, &str)]) -> Vec<u8> {
 fn 文件系统_archive() {
     let Some(home) = Home::new() else { return };
     let long = "一行字\n".repeat(600_000);
-    home.write("pack/src/长.txt", &long);
+    // 英文名：有的 Windows 上 tar 打不了中文名（中文名在插件自己的测试里）
+    home.write("pack/src/long.txt", &long);
     home.write("pack/src/a.txt", "one\n");
     let packed = (Command::new("tar").args(["-czf", "pack.tar.gz", "pack"]))
         .current_dir(&home.dir)
-        .status();
-    assert!(packed.unwrap().success());
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&packed.stderr);
+    assert!(packed.status.success(), "{said}");
     let file = |name: &str| home.dir.join(name).to_string_lossy().into_owned();
     let tar = file("pack.tar.gz");
     let inside = format!("{tar}/pack/src");
@@ -432,9 +435,9 @@ fn 文件系统_archive() {
             )
         })
         .collect();
-    assert_eq!(sizes, [("a.txt", 4), ("长.txt", long.len() as u64)]);
+    assert_eq!(sizes, [("a.txt", 4), ("long.txt", long.len() as u64)]);
     // 比一次读的（4 MB）大：一段段读，拼起来和原来的一样
-    let read = home.kuai(&["fs", "read", &format!("{inside}/长.txt")]);
+    let read = home.kuai(&["fs", "read", &format!("{inside}/long.txt")]);
     assert!(read == long.trim(), "读出来 {} 个字节", read.len());
     let stat = home.json(&["fs", "stat", &format!("{inside}/a.txt")]);
     assert_eq!(
@@ -486,6 +489,105 @@ fn 文件系统_archive() {
     let bad = home.write("bad.zip", "not a zip");
     let err = home.fails(&["fs", "list", &bad]);
     assert!(err.contains("文件已损坏"), "{err}");
+}
+
+/// 替身的外部程序 `name`：kuaid 自己拷一份叫这个名字（见 `native::fake::stand_in`），放在主目录的
+/// `bin` 里。它的输出由返回的那个文件定。
+fn stand_in(home: &mut Home, name: &str) -> PathBuf {
+    let bin = home.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let exe = bin
+        .join(name)
+        .with_extension(std::env::consts::EXE_EXTENSION);
+    link(&home.exe, &exe);
+    bin_first(home);
+    exe.with_extension("out")
+}
+
+#[test]
+fn 主机来源_tailscale_hosts() {
+    let Some(mut home) = Home::new() else { return };
+    let out = stand_in(&mut home, "tailscale");
+    let status = |state: &str, web: &str| {
+        let peers = json!({
+            "a": { "ID": "nWeb", "HostName": "web", "DNSName": "web.tail1.ts.net.", "OS": "linux",
+                   "TailscaleIPs": [web], "Online": true, "Tags": ["tag:server"] },
+            "b": { "ID": "nOld", "HostName": "old", "OS": "linux",
+                   "TailscaleIPs": ["100.64.0.9"], "Online": false },
+        });
+        let said = json!({ "BackendState": state, "Peer": peers });
+        std::fs::write(&out, said.to_string()).unwrap();
+    };
+    status("Running", "100.64.0.8");
+    assert!(home.kuai(&["plugin", "hosts", "-q"]).is_empty());
+    home.add("tailscale-hosts");
+    let source = "tailscale-hosts/tailscale";
+    let (web, old) = (
+        "tailscale-hosts.tailscale.nWeb",
+        "tailscale-hosts.tailscale.nOld",
+    );
+    // 启用后有客户端连着就自己列，推给它
+    let listed = home.wait("列出主机", || {
+        let ids = home.kuai(&["ssh", "host", "list", "-q"]);
+        (!ids.is_empty()).then_some(ids)
+    });
+    assert_eq!(listed, format!("{old}\n{web}"));
+    let args = std::fs::read_to_string(out.with_extension("args")).unwrap();
+    assert_eq!(args, "status\n--json");
+    let hosts = home.json(&["plugin", "hosts", source]);
+    let one = &hosts["sources"][0];
+    assert_eq!((&one["id"], &one["off"]), (&json!(source), &json!([old])));
+
+    // 默认用户名、来源的设置
+    home.kuai(&["plugin", "hosts", source, "--user", "root", "tag=server"]);
+    let shown = home.json(&["ssh", "host", "show", "web"]);
+    assert_eq!(shown["destination"], "root@100.64.0.8");
+    assert_eq!(home.kuai(&["ssh", "host", "list", "-q"]), web);
+
+    // 只读；另存为自己的才能改
+    let err = home.fails(&["ssh", "host", "set", web, "--name", "x"]);
+    assert!(err.contains("由插件列出"), "{err}");
+    let mut host = shown.clone();
+    host["id"] = json!("h1");
+    let op = json!([{ "op": "put_host", "host": host }]);
+    home.api("state.apply", json!({ "ops": op }));
+    home.kuai(&["ssh", "host", "set", "h1", "--name", "我的"]);
+
+    // 存着的口令：换了默认密钥就不作数，不进同步
+    home.api("ssh.secret.set", json!({ "host": web, "secret": "s3cret" }));
+    let saved = || home.api("ssh.secret.list", json!({}))["items"].clone();
+    assert_eq!(saved(), json!([web]));
+    let synced = home.api("ssh.sync.status", json!({}));
+    assert_eq!(synced["secrets"], 0, "{synced}");
+    home.kuai(&["ssh", "key", "new", "work"]);
+    home.kuai(&["plugin", "hosts", source, "--key", "work"]);
+    assert!(home.json(&["ssh", "host", "show", web])["key"].is_string());
+    assert_eq!(saved(), json!([]));
+    home.api("ssh.secret.set", json!({ "host": web, "secret": "s3cret" }));
+
+    // 列不成的留着上次的，写明原因
+    status("Stopped", "100.64.0.8");
+    let err = home.fails(&["plugin", "hosts", source]);
+    assert!(err.contains("Tailscale 未连接"), "{err}");
+    assert!(home.kuai(&["ssh", "host", "list", "-q"]).contains(web));
+
+    // 停用就不见了，自己另存的还在；名单文件里没有它。存着的密码等卸载才删
+    home.kuai(&["plugin", "disable", "tailscale-hosts"]);
+    home.wait("停用后不列", || {
+        (home.kuai(&["ssh", "host", "list", "-q"]) == "h1").then_some(())
+    });
+    let kept = std::fs::read_to_string(home.dir.join("kuai/workspaces.json"));
+    assert!(!kept.unwrap().contains(web));
+    status("Running", "100.64.0.88");
+    home.kuai(&["plugin", "enable", "tailscale-hosts", "--yes"]);
+    home.kuai(&["plugin", "hosts"]);
+    let shown = home.json(&["ssh", "host", "show", web]);
+    assert_eq!(shown["destination"], "root@100.64.0.88");
+    assert_eq!(saved(), json!([web]));
+    home.kuai(&["plugin", "remove", "tailscale-hosts", "--yes"]);
+    home.add("tailscale-hosts");
+    home.kuai(&["plugin", "hosts"]);
+    assert_eq!(saved(), json!([]));
 }
 
 #[test]
@@ -747,13 +849,17 @@ fn fake_program(home: &mut Home, name: &str, script: &str) -> String {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    // 插件自己也运行这个程序（问版本、模型）：找到的要是替身，不是这台机器上装的
+    bin_first(home);
+    command
+}
+
+/// 主目录的 `bin` 放在 `PATH` 最前面。插件自己也运行外面的程序：找到的要是替身，不是这台机器上装的。
+fn bin_first(home: &mut Home) {
     let mut dirs = vec![home.dir.join("bin")];
     dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let dirs = std::env::join_paths(dirs).unwrap();
     let dirs = dirs.to_string_lossy().into_owned();
     home.env = vec![("PATH".into(), dirs.clone()), ("FR_TEST_PATH".into(), dirs)];
-    command
 }
 
 /// 装好替身的 `pi` 和它的插件：用 `command` 运行，在 `code` 目录里。只能照 `command` 运行：Windows 上终端的

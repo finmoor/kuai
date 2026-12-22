@@ -150,6 +150,9 @@ pub struct Manifest {
     /// 能当目录打开的文件（压缩包）
     #[serde(default)]
     pub files: Vec<FilesDef>,
+    /// 主机来源：自动列出一批主机
+    #[serde(default)]
+    pub hosts: Vec<HostsDef>,
     /// 一直跑着：kuaid 起来就起它，没人用也不结束。启用时会告诉用户
     #[serde(default)]
     pub resident: bool,
@@ -373,6 +376,31 @@ impl FilesDef {
     }
 }
 
+/// 一个主机来源（`hosts.list`）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct HostsDef {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub name_en: String,
+    /// 哪几种系统的主机上有；空的是都有
+    #[serde(default)]
+    pub os: Vec<Os>,
+    /// 几分钟列一次；0 是 10 分钟
+    #[serde(default)]
+    pub every: u64,
+    #[serde(default, rename = "field")]
+    pub fields: Vec<fr_core::form::Field>,
+}
+
+impl HostsDef {
+    /// 照现在的语言写的名字。
+    pub fn shown(&self) -> &str {
+        shown(&self.name, &self.name_en, &self.id)
+    }
+}
+
 /// 照现在的语言写的名字：没写英文的用中文的，都没写用编号。
 fn shown<'a>(name: &'a str, name_en: &'a str, id: &'a str) -> &'a str {
     let english = fr_core::i18n::lang() == fr_core::i18n::Lang::En;
@@ -441,6 +469,10 @@ impl Manifest {
         check_ids("命令", manifest.command.iter().map(|one| &one.id))?;
         check_ids("导出格式", manifest.export.iter().map(|one| &one.id))?;
         check_ids("文件系统", manifest.files.iter().map(|one| &one.id))?;
+        check_ids("主机来源", manifest.hosts.iter().map(|one| &one.id))?;
+        for hosts in &manifest.hosts {
+            fr_core::form::check_fields(&hosts.fields)?;
+        }
         for files in &manifest.files {
             if files.suffixes().next().is_none() {
                 return Err(format!("没写认哪几种后缀（extensions）：{}", files.id));
@@ -693,6 +725,7 @@ features = [
             ("command", "where = [\"repo\"]"),
             ("export", "extension = \"html\""),
             ("files", "extensions = [\"zip\"]"),
+            ("hosts", ""),
         ] {
             let one = |id: &str| format!("[[{kind}]]\nid = \"{id}\"\n{more}\n");
             assert!(with(&one("a")).is_ok(), "{kind}");

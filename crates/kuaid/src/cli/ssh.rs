@@ -135,14 +135,29 @@ fn set_sync(client: &mut Client, query: &str, off: bool) -> Result<()> {
     Ok(())
 }
 
+/// 自己加的，和插件列出来的（自己加的在前）。
 fn find_host<'a>(store: &'a Store, query: &str) -> Result<&'a Host> {
+    if store.found_by(query).is_some()
+        && let Some(host) = store.host(query)
+    {
+        return Ok(host);
+    }
+    let own = |host: &&Host| host.name.to_lowercase() == query.to_lowercase();
+    if !(store.hosts.iter()).any(|host| host.id == query || own(&host)) {
+        let mut found = (store.found.iter()).filter(|one| one.hosts.iter().any(|host| own(&host)));
+        if let (Some(one), None) = (found.next(), found.next()) {
+            return out::resolve(&one.hosts, query, trc("对象", "SSH 主机"), |host| {
+                (&host.id, &host.name)
+            });
+        }
+    }
     out::resolve(&store.hosts, query, trc("对象", "SSH 主机"), |host| {
         (&host.id, &host.name)
     })
 }
 
 /// 密钥：编号或名称。
-fn find_key<'a>(store: &'a Store, query: &str) -> Result<&'a fr_core::store::Key> {
+pub(super) fn find_key<'a>(store: &'a Store, query: &str) -> Result<&'a fr_core::store::Key> {
     out::resolve(&store.keys, query, trc("对象", "密钥"), |key| {
         (&key.id, &key.name)
     })
@@ -323,13 +338,29 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                     })
                 })
                 .collect();
+            // 插件列出来的排在后面，一个来源一组
+            let found: Vec<(&fr_core::store::Found, &Host)> = (store.found.iter())
+                .filter(|_| within.is_none())
+                .flat_map(|one| one.hosts.iter().map(move |host| (one, host)))
+                .collect();
             if ctx.json {
-                return out::json(&json!({ "items": hosts }));
+                let mut items = serde_json::to_value(&hosts)?;
+                for (one, host) in &found {
+                    let mut item = serde_json::to_value(host)?;
+                    item["source"] = json!(one.id);
+                    item["off"] = json!(one.off.contains(&host.id));
+                    items
+                        .as_array_mut()
+                        .into_iter()
+                        .for_each(|items| items.push(item.clone()));
+                }
+                return out::json(&json!({ "items": items }));
             }
             if ctx.quiet {
-                return out::ids(hosts.iter().map(|host| host.id.as_str()));
+                let all = hosts.iter().chain(found.iter().map(|(_, host)| host));
+                return out::ids(all.map(|host| host.id.as_str()));
             }
-            if hosts.is_empty() {
+            if hosts.is_empty() && found.is_empty() {
                 errln!("{}", tr("暂无 SSH 主机"));
                 return Ok(());
             }
@@ -358,6 +389,15 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                     recent,
                 ]);
             }
+            for (one, host) in found {
+                table.row(vec![
+                    host.id.clone(),
+                    host.name.clone(),
+                    host.destination.clone(),
+                    one.shown().to_string(),
+                    String::new(),
+                ]);
+            }
             table.print()
         }
         SshHostCmd::Show { host } => {
@@ -381,10 +421,12 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                 (tr("目标"), host.destination.clone()),
                 (
                     tr("分组"),
-                    host.group
-                        .as_deref()
-                        .map(|id| tree.path(id, "/"))
-                        .unwrap_or_default(),
+                    match store.found_by(&host.id) {
+                        Some(one) => one.shown().to_string(),
+                        None => (host.group.as_deref())
+                            .map(|id| tree.path(id, "/"))
+                            .unwrap_or_default(),
+                    },
                 ),
                 (tr("跳板机"), name_of_host(&store, &host.jump)),
                 (

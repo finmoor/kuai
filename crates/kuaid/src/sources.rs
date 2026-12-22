@@ -1,0 +1,489 @@
+//! 主机来源：插件列出一批主机（清单的 `[[hosts]]`），叠在名单上（[`fr_core::store::Found`]）推给各端。
+//! 不存盘、不同步。有客户端连着时照清单写的隔几分钟列一次；列不成的留着上次的，写明原因。
+//!
+//! 各个来源的设置（默认用户名、默认密钥、清单里声明的几样）存在 [`FILE`]。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use fr_core::form::{self, Values};
+use fr_core::i18n::tr;
+use fr_core::plugins::{HostSource, SourceAsk, SourceSet, Sources as Listed, method as m};
+use fr_core::protocol::{ApiError, ErrorCode};
+use fr_core::ssh::Target;
+use fr_core::store::{Found, Host};
+use fr_core::tf;
+use fr_plugin::manifest::HostsDef;
+use fr_plugin::proto::{HostUp, ListedHost};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::conn::Shared;
+use crate::sync::LockExt as _;
+
+const FILE: &str = "plugin-hosts.json";
+/// 多久看一次该不该列
+const TICK: Duration = Duration::from_secs(5);
+/// 清单没写隔多久列一次的
+const EVERY: u64 = 10;
+/// 一个来源最多列这么多台
+const MOST: usize = 2000;
+/// 名字、备注最长这么多个字
+const TEXT: usize = 200;
+
+/// 一个来源的设置。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Config {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    user: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    key: String,
+    #[serde(default, skip_serializing_if = "Values::is_empty")]
+    values: Values,
+}
+
+#[derive(Default)]
+pub struct Sources {
+    state: Mutex<State>,
+    wake: Condvar,
+    /// 叠上去的时候持着：后算出来的后叠
+    laying: Mutex<()>,
+}
+
+#[derive(Default)]
+struct State {
+    file: Option<PathBuf>,
+    configs: BTreeMap<String, Config>,
+    /// 各个来源（`插件/编号`）上次列的；停用的也留着，再启用时先给它
+    last: BTreeMap<String, Last>,
+    /// 各个来源列的时候持着自己的：同一时刻一个来源只列一遍，不等别的
+    turns: BTreeMap<String, Arc<Mutex<()>>>,
+    /// 到时候了、正在列的
+    busy: BTreeSet<String>,
+    poked: bool,
+}
+
+struct Last {
+    at: Instant,
+    listed: Vec<ListedHost>,
+    error: String,
+}
+
+/// 开始隔一阵看一遍。`file` 存设置，放在状态文件旁边。
+pub fn start(shared: &Arc<Shared>) {
+    {
+        let mut state = shared.sources.state.locked();
+        let file = shared.workspaces.path().with_file_name(FILE);
+        state.configs = crate::private::load(&file);
+        state.file = Some(file);
+    }
+    let weak = Arc::downgrade(shared);
+    let spawned = std::thread::Builder::new()
+        .name("host-sources".into())
+        .spawn(move || run(weak));
+    if let Err(err) = spawned {
+        crate::daemon::log(&format!("起不了列主机的线程：{err}"));
+    }
+}
+
+fn run(weak: Weak<Shared>) {
+    loop {
+        let Some(shared) = weak.upgrade() else {
+            return;
+        };
+        if shared.has_clients() {
+            look(&shared);
+        }
+        let mut state = shared.sources.state.locked();
+        if !state.poked {
+            state = (shared.sources.wake)
+                .wait_timeout(state, TICK)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        state.poked = false;
+    }
+}
+
+/// 现在的叠上去；到时候的各起一个线程列，列完再叠。
+fn look(shared: &Arc<Shared>) {
+    shared.sources.lay(shared);
+    for (plugin, def) in shared.native.host_sources() {
+        let id = format!("{plugin}/{}", def.id);
+        let every = if def.every == 0 { EVERY } else { def.every };
+        {
+            let mut state = shared.sources.state.locked();
+            let due = (state.last.get(&id))
+                .is_none_or(|last| last.at.elapsed() >= Duration::from_secs(every * 60));
+            if !due || !state.busy.insert(id.clone()) {
+                continue;
+            }
+        }
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            shared.sources.list(&shared, &plugin, &def);
+            shared.sources.state.locked().busy.remove(&id);
+            shared.sources.lay(&shared);
+        });
+    }
+}
+
+impl Sources {
+    /// 插件变了（启用、停用、卸载、改设置）：马上看一遍。
+    pub fn poke(&self) {
+        self.state.locked().poked = true;
+        self.wake.notify_all();
+    }
+
+    /// 请插件列一遍，记下。
+    fn list(&self, shared: &Shared, plugin: &str, def: &HostsDef) {
+        let id = format!("{plugin}/{}", def.id);
+        let turn = (self.state.locked().turns.entry(id.clone()).or_default()).clone();
+        let _turn = turn.locked();
+        let values = {
+            let state = self.state.locked();
+            let kept = state.configs.get(&id).cloned().unwrap_or_default();
+            form::filled(&def.fields, &form::declared(&def.fields, &kept.values))
+        };
+        let done = shared.native.list_hosts(plugin, &def.id, values);
+        let mut state = self.state.locked();
+        let last = state.last.entry(id.clone()).or_insert_with(|| Last {
+            at: Instant::now(),
+            listed: Vec::new(),
+            error: String::new(),
+        });
+        last.at = Instant::now();
+        last.error = match done {
+            Ok(mut listed) => {
+                listed.truncate(MOST);
+                last.listed = listed;
+                String::new()
+            }
+            Err(err) => {
+                if last.error != err {
+                    crate::daemon::log(&format!("主机来源 {id} 没列成：{err}"));
+                }
+                err
+            }
+        };
+    }
+
+    /// 现在的叠在名单上，变了的推给各端。
+    fn lay(&self, shared: &Shared) {
+        let _laying = self.laying.locked();
+        let store = shared.workspaces.get();
+        let found = {
+            let state = self.state.locked();
+            let has_key = |key: &str| store.key(key).is_some();
+            (shared.native.host_sources().iter())
+                .map(|(plugin, def)| state.found(plugin, def, &has_key))
+                .collect::<Vec<Found>>()
+        };
+        if store.found == found {
+            return;
+        }
+        let (before, after) = shared.workspaces.lay_found(found);
+        // 登录变了的不再交出存着的密码。不见了的不动：多半只是停用了插件，或者对面暂时没列
+        let changed: Vec<String> = (before.found.iter().flat_map(|one| &one.hosts))
+            .map(|host| host.id.clone())
+            .filter(|id| after.host(id).is_some())
+            .filter(|id| {
+                use crate::sshx::secrets::current;
+                current(&before, id) != current(&after, id)
+            })
+            .collect();
+        shared.ssh_logins_changed(&changed);
+    }
+
+    /// `plugin.hosts.*`
+    pub fn request(&self, shared: &Shared, method: &str, params: Value) -> Result<Value> {
+        let bad = |err: serde_json::Error| ApiError::new(ErrorCode::BadRequest, err.to_string());
+        let sources = shared.native.host_sources();
+        let missing = |id: &str| {
+            let message = tf!("未找到主机来源 {id}", id);
+            ApiError::new(ErrorCode::NotFound, message)
+        };
+        let find = |id: &str| {
+            (sources.iter())
+                .find(|(plugin, def)| format!("{plugin}/{}", def.id) == id)
+                .ok_or_else(|| missing(id))
+        };
+        let wanted = match method {
+            m::HOSTS_CONFIGURE => {
+                let ask: SourceSet = serde_json::from_value(params).map_err(bad)?;
+                let (_, def) = find(&ask.hosts)?;
+                self.configure(shared, def, &ask)?;
+                ask.hosts
+            }
+            _ => {
+                let ask: SourceAsk = serde_json::from_value(params).map_err(bad)?;
+                if !ask.hosts.is_empty() {
+                    find(&ask.hosts)?;
+                }
+                ask.hosts
+            }
+        };
+        let picked: Vec<_> = (sources.iter())
+            .filter(|(plugin, def)| wanted.is_empty() || format!("{plugin}/{}", def.id) == wanted)
+            .collect();
+        let lang = fr_core::i18n::lang();
+        std::thread::scope(|scope| {
+            for (plugin, def) in &picked {
+                scope.spawn(move || {
+                    let _lang = fr_core::i18n::scoped(Some(lang));
+                    self.list(shared, plugin, def);
+                });
+            }
+        });
+        self.lay(shared);
+        let store = shared.workspaces.get();
+        let state = self.state.locked();
+        let sources = (picked.iter())
+            .map(|(plugin, def)| {
+                let config = (state.configs.get(&format!("{plugin}/{}", def.id)))
+                    .cloned()
+                    .unwrap_or_default();
+                let (values, set) = form::public(&def.fields, &config.values);
+                HostSource {
+                    found: state.found(plugin, def, &|key| store.key(key).is_some()),
+                    user: config.user,
+                    key: config.key,
+                    fields: def.fields.clone(),
+                    values,
+                    set,
+                }
+            })
+            .collect();
+        Ok(serde_json::to_value(Listed { sources })?)
+    }
+
+    fn configure(&self, shared: &Shared, def: &HostsDef, ask: &SourceSet) -> Result<()> {
+        let user = ask.user.as_deref().map(str::trim);
+        if user.is_some_and(|user| !user.is_empty() && !plain_user(user)) {
+            return Err(ApiError::new(ErrorCode::BadRequest, tr("用户名无效")).into());
+        }
+        let key = ask.key.as_deref().map(str::trim);
+        if let Some(key) = key.filter(|key| !key.is_empty())
+            && shared.workspaces.get().key(key).is_none()
+        {
+            return Err(ApiError::new(ErrorCode::NotFound, tr("未找到密钥")).into());
+        }
+        let mut state = self.state.locked();
+        let mut config = state.configs.get(&ask.hosts).cloned().unwrap_or_default();
+        if let Some(user) = user {
+            config.user = user.to_string();
+        }
+        if let Some(key) = key {
+            config.key = key.to_string();
+        }
+        if !ask.values.is_empty() {
+            config.values = form::merge(&def.fields, &config.values, &ask.values);
+            form::check(&def.fields, &config.values)
+                .map_err(|err| ApiError::new(ErrorCode::BadRequest, err))?;
+        }
+        let mut configs = state.configs.clone();
+        configs.insert(ask.hosts.clone(), config);
+        if let Some(file) = &state.file {
+            crate::private::save(file, Some(&configs))?;
+        }
+        state.configs = configs;
+        Ok(())
+    }
+
+    /// 插件卸载了：它列出来的忘掉，存着的密码、口令删掉。`data`：设置也不留。
+    pub fn removed(&self, shared: &Shared, plugin: &str, data: bool) {
+        let prefix = format!("{plugin}/");
+        let gone: Vec<String> = {
+            let mut state = self.state.locked();
+            if data {
+                let mut configs = state.configs.clone();
+                configs.retain(|id, _| !id.starts_with(&prefix));
+                if configs != state.configs {
+                    if let Some(file) = &state.file
+                        && let Err(err) = crate::private::save(file, Some(&configs))
+                    {
+                        crate::daemon::log(&format!("删不掉插件 {plugin} 的主机来源设置：{err:#}"));
+                    }
+                    state.configs = configs;
+                }
+            }
+            let last = std::mem::take(&mut state.last);
+            let (gone, kept): (BTreeMap<_, _>, _) =
+                (last.into_iter()).partition(|(id, _)| id.starts_with(&prefix));
+            state.last = kept;
+            (gone.iter())
+                .flat_map(|(id, last)| last.listed.iter().map(|host| Found::id_of(id, &host.id)))
+                .collect()
+        };
+        let forgotten =
+            crate::sshx::secrets::forget_found(&shared.ssh_secrets(), &format!("{plugin}."), &gone);
+        if let Err(err) = forgotten {
+            crate::daemon::log(&format!(
+                "删不掉插件 {plugin} 列出的主机存着的密码、口令：{err:#}"
+            ));
+        }
+    }
+}
+
+impl State {
+    /// 来源 `def` 上次列的，写成名单里的样子。
+    fn found(&self, plugin: &str, def: &HostsDef, has_key: &dyn Fn(&str) -> bool) -> Found {
+        let id = format!("{plugin}/{}", def.id);
+        let config = self.configs.get(&id).cloned().unwrap_or_default();
+        let name = match def.name.is_empty() {
+            true => def.id.clone(),
+            false => def.name.clone(),
+        };
+        let mut found = Found {
+            name,
+            name_en: def.name_en.clone(),
+            ..Found::default()
+        };
+        if let Some(last) = self.last.get(&id) {
+            found.error = last.error.clone();
+            let key = Some(config.key.clone()).filter(|key| !key.is_empty() && has_key(key));
+            for listed in &last.listed {
+                let Some(mut host) = host_of(&id, listed, &config.user) else {
+                    continue;
+                };
+                if found.hosts.iter().any(|one| one.id == host.id) {
+                    continue;
+                }
+                host.key = key.clone();
+                if listed.state == HostUp::Off {
+                    found.off.push(host.id.clone());
+                }
+                found.hosts.push(host);
+            }
+        }
+        found.id = id;
+        found
+    }
+}
+
+/// 用户名能不能原样交给 ssh。
+fn plain_user(user: &str) -> bool {
+    !user.starts_with('-')
+        && (user.chars()).all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | '@' | '\\'))
+}
+
+/// 列出来的一台写成 SSH 主机。编号、地址、用户名写得不对的不要：地址要原样交给 ssh。
+fn host_of(source: &str, listed: &ListedHost, user: &str) -> Option<Host> {
+    let known = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    let id = listed.id.as_str();
+    if id.is_empty() || id.len() > 100 || !id.chars().all(known) {
+        return None;
+    }
+    let user = match listed.user.trim() {
+        "" => user,
+        user => user,
+    };
+    let host = listed.address.trim();
+    if !Target::plain_host(host) || !plain_user(user) {
+        return None;
+    }
+    let target = Target {
+        host: host.to_string(),
+        user: user.to_string(),
+        port: match listed.port {
+            0 => String::new(),
+            port => port.to_string(),
+        },
+    };
+    let text = |text: &str| -> String {
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (line.chars().filter(|c| !c.is_control()).take(TEXT)).collect()
+    };
+    let name = text(&listed.name);
+    Some(Host {
+        id: Found::id_of(source, id),
+        name: if name.is_empty() { host.into() } else { name },
+        destination: target.compose(),
+        note: Some(text(&listed.note)).filter(|note| !note.is_empty()),
+        ..Host::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(id: &str, address: &str) -> ListedHost {
+        ListedHost {
+            id: id.into(),
+            address: address.into(),
+            ..ListedHost::default()
+        }
+    }
+
+    #[test]
+    fn 列出来的写成主机_写得不对的不要() {
+        let host = |listed: &ListedHost| host_of("ts/main", listed, "root");
+        let one = host(&listed("n1", "10.0.0.8")).unwrap();
+        assert_eq!(
+            (one.id.as_str(), one.name.as_str(), one.destination.as_str()),
+            ("ts.main.n1", "10.0.0.8", "root@10.0.0.8")
+        );
+        let full = ListedHost {
+            name: " 网页\n服务器 ".into(),
+            user: "me".into(),
+            port: 2222,
+            ..listed("n2", "fd7a:115c::1")
+        };
+        let one = host(&full).unwrap();
+        assert_eq!(one.name, "网页 服务器");
+        assert_eq!(Target::parse(&one.destination).port, "2222");
+        assert_eq!(Target::parse(&one.destination).host, "fd7a:115c::1");
+        for bad in [
+            listed("", "a"),
+            listed("a b", "a"),
+            listed("a/b", "a"),
+            listed("a", ""),
+            listed("a", "-oProxyCommand=x"),
+            listed("a", "a;b"),
+        ] {
+            assert!(host(&bad).is_none(), "{bad:?}");
+        }
+        let user = ListedHost {
+            user: "-l".into(),
+            ..listed("a", "a")
+        };
+        assert!(host(&user).is_none());
+    }
+
+    #[test]
+    fn 默认密钥没了的不带_重了的只要第一个() {
+        let def = HostsDef {
+            id: "main".into(),
+            ..HostsDef::default()
+        };
+        let mut state = State::default();
+        let config = Config {
+            user: "root".into(),
+            key: "k1".into(),
+            ..Config::default()
+        };
+        state.configs.insert("ts/main".into(), config);
+        let off = ListedHost {
+            state: HostUp::Off,
+            ..listed("b", "b")
+        };
+        let last = Last {
+            at: Instant::now(),
+            listed: vec![listed("a", "a"), listed("a", "other"), off],
+            error: "上次没成".into(),
+        };
+        state.last.insert("ts/main".into(), last);
+        let found = state.found("ts", &def, &|key| key == "k1");
+        assert_eq!(found.hosts.len(), 2);
+        assert_eq!(found.hosts[0].key.as_deref(), Some("k1"));
+        assert_eq!(
+            (found.off, found.error.as_str()),
+            (vec!["ts.main.b".to_string()], "上次没成")
+        );
+        assert!(state.found("ts", &def, &|_| false).hosts[0].key.is_none());
+    }
+}

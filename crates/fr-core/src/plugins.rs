@@ -25,10 +25,61 @@ pub mod method {
     pub const IMPORT: &str = "plugin.import";
     /// 填插件的设置（[`Configure`]）。回 [`Plugins`]
     pub const CONFIGURE: &str = "plugin.configure";
+    /// 主机来源：现在列一遍（[`SourceAsk`](super::SourceAsk)），回 [`Sources`](super::Sources)
+    pub const HOSTS_REFRESH: &str = "plugin.hosts.refresh";
+    /// 填主机来源的设置（[`SourceSet`](super::SourceSet)），再列一遍。回的同上
+    pub const HOSTS_CONFIGURE: &str = "plugin.hosts.configure";
     /// 插件带来的命令（回 `{ "commands": [Command] }`）
     pub const COMMANDS: &str = "plugin.commands";
     /// 运行一条（[`RunAsk`]），回 [`Outcome`]
     pub const RUN: &str = "plugin.run";
+}
+
+/// `plugin.hosts.refresh`：哪个来源（`插件/编号`），空的是全部。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SourceAsk {
+    #[serde(default)]
+    pub hosts: String,
+}
+
+/// `plugin.hosts.configure`：没给的不改，给了空的是清掉。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SourceSet {
+    /// `插件/编号`
+    pub hosts: String,
+    /// 默认用户名：插件没给用户名的用它
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// 默认密钥（Kuai 保存的密钥的编号）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// 清单里声明的那几样
+    #[serde(default, skip_serializing_if = "crate::form::Values::is_empty")]
+    pub values: crate::form::Values,
+}
+
+/// 各个主机来源。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sources {
+    pub sources: Vec<HostSource>,
+}
+
+/// 一个主机来源：设置，和它列出来的。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostSource {
+    #[serde(flatten)]
+    pub found: crate::store::Found,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<crate::form::Field>,
+    #[serde(default, skip_serializing_if = "crate::form::Values::is_empty")]
+    pub values: crate::form::Values,
+    /// 密码类里已经填了的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set: Vec<String>,
 }
 
 /// 插件带来的一条命令：出现在会话、文件、仓库的菜单里，点了由插件去做。
@@ -183,7 +234,7 @@ pub struct Plugin {
     /// 带来的通知渠道、通知类型、触发器、导出格式、命令（名字）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<String>,
-    /// `channels` 里有哪几类：`notify`、`notice`、`trigger`、`export`、`command`、`files`
+    /// `channels` 里有哪几类：`notify`、`notice`、`trigger`、`export`、`command`、`files`、`hosts`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
     /// 它的设置：要填的几样、现在填的（不带密码类的）、密码类里已经填了的
@@ -233,6 +284,7 @@ impl Plugin {
                 ["export"] => tr("导出格式"),
                 ["command"] => tr("命令"),
                 ["files"] => tr("压缩包"),
+                ["hosts"] => tr("主机来源"),
                 _ => tr("扩展"),
             };
             let names: Vec<&str> = (self.previews.iter().chain(&self.channels))
@@ -405,6 +457,12 @@ pub fn confirm_lines(plugin: &Plugin, program: &str) -> Vec<String> {
     let mut points = confirm_points(program);
     if plugin.resident {
         points.insert(1, tr("启用后一直在后台运行。").to_string());
+    }
+    if plugin.kinds.iter().any(|kind| kind == "hosts") {
+        points.insert(
+            1,
+            tr("可向 SSH 主机列表添加主机，并决定其地址。").to_string(),
+        );
     }
     lines.extend(points.into_iter().map(|point| format!("· {point}")));
     if !plugin.run.is_empty() {

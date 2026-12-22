@@ -778,10 +778,12 @@ pub(super) fn ssh_key_request(
                 run: shared.ssh_run_dir(),
             };
             keys::install_public(&dial, &key.public, &ask.host)?;
-            // 主机自己没选密钥的（沿用分组、照 ssh 自己的、用密码登录）：此后用这把
-            let host = shared.workspaces.get().host(&ask.host).cloned();
+            // 主机自己没选密钥的（沿用分组、照 ssh 自己的、用密码登录）：此后用这把。插件列出来的改不了
+            let store = shared.workspaces.get();
+            let own = store.found_by(&ask.host).is_none();
+            let host = store.host(&ask.host).cloned();
             let used = match host {
-                Some(host) if host.key.is_none() => {
+                Some(host) if own && host.key.is_none() => {
                     let host = fr_core::store::Host {
                         key: Some(key.id.clone()),
                         password_auth: false,

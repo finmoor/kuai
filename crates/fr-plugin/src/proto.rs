@@ -499,6 +499,57 @@ pub struct EventsPush {
     pub events: Vec<fr_core::notice::Notice>,
 }
 
+// ---------- 主机 ----------
+
+/// `hosts.list`：现在有哪些主机。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostsAsk {
+    /// 清单里 `[[hosts]]` 的编号
+    pub hosts: String,
+    /// 它的设置里填的（清单的 `[[hosts.field]]`）
+    #[serde(default)]
+    pub values: fr_core::form::Values,
+    #[serde(default)]
+    pub by: By,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostsListed {
+    pub hosts: Vec<ListedHost>,
+}
+
+/// 列出来的一台。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ListedHost {
+    /// 每次列都一样，认得出还是这一台。字母、数字和 `-`、`_`、`.`
+    pub id: String,
+    /// 没写用地址
+    #[serde(default)]
+    pub name: String,
+    /// 主机名或 IP
+    #[serde(default)]
+    pub address: String,
+    /// 不知道的空着：用来源设置里的默认用户名
+    #[serde(default)]
+    pub user: String,
+    /// 不写是 22
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub state: HostUp,
+}
+
+/// 开没开机。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostUp {
+    #[default]
+    On,
+    Off,
+}
+
 // ---------- 文件系统 ----------
 
 /// `files.open`：打开一个压缩包。
