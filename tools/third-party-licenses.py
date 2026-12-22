@@ -6,8 +6,9 @@
 
 只算编进程序的依赖：这个平台的客户端 fr-app，和包里带的 kuaid（Linux 版、Windows 版）的
 普通依赖（连带过程宏），不算只在编译时跑的构建脚本依赖和测试用的。全文一样的许可证只印一次，
-后面列出用它的库。另外加上不是 cargo 依赖、原样随包带的程序文件（VENDORED；Linux 版的清单里还有
-AppImage 开头的运行时和它静态链接的库，见 vendor/appimage-runtime/README.md）。
+后面列出用它的库。另外加上不是 cargo 依赖、原样随包带的程序文件（VENDORED；Windows 版的清单里还有
+静态链接的 WebView2 加载器，见 vendor/webview2/README.md；Linux 版的还有 AppImage 开头的运行时和它静态
+链接的库，见 vendor/appimage-runtime/README.md）。
 Windows 版的清单用 CRLF，Linux 版的用 LF。
 """
 import collections
@@ -23,7 +24,7 @@ KUAID = ['x86_64-unknown-linux-musl', 'x86_64-pc-windows-msvc']
 LICENSE_PREFIXES = ('license', 'licence', 'copying', 'notice', 'unlicense', 'copyright')
 REPO = pathlib.Path(__file__).resolve().parent.parent
 # 原样随包带的程序文件：许可证全文在 manifest_path 所在的目录里。换版本时和 vendor/conpty/README.md、
-# vendor/appimage-runtime/README.md 一起改。platforms：只在这几个平台的包里（不写是都有）
+# vendor/webview2/README.md、vendor/appimage-runtime/README.md 一起改。platforms：只在这几个平台的包里（不写是都有）
 RUNTIME = REPO / 'vendor' / 'appimage-runtime'
 VENDORED = [
     {
@@ -31,6 +32,13 @@ VENDORED = [
         'version': '1.25.260930003',
         'license': 'MIT',
         'manifest_path': str(REPO / 'vendor' / 'conpty' / 'README.md'),
+    },
+    {
+        'name': 'Microsoft.Web.WebView2 (WebView2LoaderStatic.lib)',
+        'version': '1.0.3800.47',
+        'license': 'BSD-3-Clause',
+        'manifest_path': str(REPO / 'vendor' / 'webview2' / 'README.md'),
+        'platforms': ['windows'],
     },
     {
         'name': 'AppImage type2-runtime (runtime of the .AppImage)',

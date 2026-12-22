@@ -29,8 +29,10 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, Position, Search, TabSize};
 use gpui_kit::*;
 
+use super::html::HtmlPreview;
 use super::{Page, RepoView};
 pub(crate) use fr_ui::copies::{copies_dir, local_file_name, modified, same_version};
+use fr_ui::open_with::{is_html, is_markdown};
 
 // 编码和换行、扩展名、名字和过滤的规矩在 fr-core（和网页端共用）
 pub(super) use fr_core::textfile::{
@@ -226,8 +228,10 @@ pub(super) struct OpenFile {
     stat_task: Option<Task<()>>,
     /// 读回来以后光标跳到这里（终端里按住 Ctrl 单击了带行号的路径，见 [`RepoView::show_path`]）
     jump: Option<Position>,
-    /// Markdown 显示成排好的样子（预览），不是源文件（见 [`RepoView::toggle_markdown_preview`]）
+    /// Markdown、网页显示成预览，不是源文件（见 [`RepoView::toggle_preview`]）
     pub(crate) rendered: bool,
+    /// 网页的预览，头一次看时才有（见 [`super::html`]）
+    pub(super) web: Option<HtmlPreview>,
 }
 
 impl OpenFile {
@@ -254,6 +258,11 @@ impl OpenFile {
             Body::Opaque(doc) => Some(doc),
             _ => None,
         }
+    }
+
+    /// 能在预览和源文件之间切的。
+    pub(super) fn has_preview(&self) -> bool {
+        self.text().is_some() && (is_markdown(&self.path) || is_html(&self.path))
     }
 
     /// 正预览着的（插件转出来的）。
@@ -692,6 +701,9 @@ impl RepoView {
     /// 切到文件页时：焦点放到打开的文件上，没有就放到树上。
     pub(super) fn focus_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.files.active_tab();
+        if let Some(web) = tab.and_then(OpenFile::shown_web) {
+            return web.focus_handle(cx).focus(window, cx);
+        }
         match (tab.and_then(OpenFile::text), tab) {
             (Some(doc), _) => doc.editor.focus_handle(cx).focus(window, cx),
             (None, Some(tab)) if tab.shown().is_some() => self.focus_preview(tab, window, cx),
@@ -699,16 +711,15 @@ impl RepoView {
         }
     }
 
-    /// 键盘焦点是不是在文件页里（树、过滤框或者编辑器）。
+    /// 键盘焦点是不是在文件页里（树、过滤框、编辑器或者预览着的网页）。
     pub(super) fn files_focused(&self, window: &Window, cx: &App) -> bool {
         self.files.focus.is_focused(window)
             || self.files.filter.focus_handle(cx).is_focused(window)
-            || self
-                .files
-                .tabs
-                .iter()
-                .filter_map(OpenFile::text)
-                .any(|doc| doc.editor.focus_handle(cx).is_focused(window))
+            || self.files.tabs.iter().any(|tab| {
+                let editor = tab.text().map(|doc| doc.editor.focus_handle(cx));
+                let web = tab.shown_web().map(|web| web.focus_handle(cx));
+                (editor.into_iter().chain(web)).any(|focus| focus.is_focused(window))
+            })
     }
 
     /// 列一个目录（相对仓库根，空字符串是根）。
@@ -889,25 +900,33 @@ impl RepoView {
 
     /// 看一遍打开的文件在磁盘上变了没有。
     fn check_open_files(&mut self, cx: &mut Context<Self>) {
-        let Some(channel) = self.channel.clone() else {
+        let ids: Vec<u64> = self.files.tabs.iter().map(|tab| tab.id).collect();
+        for id in ids {
+            self.check_open_file(id, cx);
+        }
+    }
+
+    /// 看这个打开着的文件在磁盘上变了没有。
+    pub(super) fn check_open_file(&mut self, id: u64, cx: &mut Context<Self>) {
+        let (Some(channel), repo) = (self.channel.clone(), self.entry.path.clone()) else {
             return;
         };
-        let repo = self.entry.path.clone();
-        for tab in &mut self.files.tabs {
-            let saving = tab.text().is_some_and(|doc| doc.saving);
-            if saving || matches!(tab.body, Body::Loading) {
-                continue;
-            }
-            let (id, epoch) = (tab.id, tab.epoch);
-            let request = channel.fs_stat(&repo, &tab.path);
-            tab.stat_task = Some(cx.spawn(async move |this, cx| {
-                let Ok(stat) = request.await else {
-                    return;
-                };
-                this.update(cx, |this, cx| this.file_stat_checked(id, epoch, stat, cx))
-                    .ok();
-            }));
+        let Some(tab) = self.files.tab_mut(id) else {
+            return;
+        };
+        let saving = tab.text().is_some_and(|doc| doc.saving);
+        if saving || matches!(tab.body, Body::Loading) {
+            return;
         }
+        let epoch = tab.epoch;
+        let request = channel.fs_stat(&repo, &tab.path);
+        tab.stat_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(stat) = request.await else {
+                return;
+            };
+            this.update(cx, |this, cx| this.file_stat_checked(id, epoch, stat, cx))
+                .ok();
+        }));
     }
 
     fn file_stat_checked(&mut self, id: u64, epoch: u64, stat: FsStat, cx: &mut Context<Self>) {
@@ -1158,6 +1177,7 @@ impl RepoView {
             stat_task: None,
             jump: None,
             rendered: false,
+            web: None,
         };
         // 预览的那个标签（没改过的）换成这个文件，位置不变
         let reuse = self
@@ -1198,36 +1218,39 @@ impl RepoView {
         cx.notify();
     }
 
-    /// 现在能不能切 Markdown 预览：在文件页上，当前打开的是读出了文字的 Markdown（命令面板按它灰）。
-    pub fn can_preview_markdown(&self) -> bool {
+    /// 现在能不能在预览和源文件之间切：在文件页上，当前打开的是读出了文字的 Markdown、网页（命令面板
+    /// 按它灰）。
+    pub fn can_toggle_preview(&self) -> bool {
         self.page == Page::Files
-            && (self.files.tabs.get(self.files.active))
-                .is_some_and(|tab| fr_ui::open_with::is_markdown(&tab.path) && tab.text().is_some())
+            && (self.files.tabs.get(self.files.active)).is_some_and(OpenFile::has_preview)
     }
 
-    /// 当前的 Markdown 在预览和源文件之间切换（工具栏的「预览」、Ctrl+Shift+V）。不是 Markdown、
-    /// 不在文件页上时不做什么。
-    pub fn toggle_markdown_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_preview_markdown() {
+    /// 当前的 Markdown、网页在预览和源文件之间切换（工具栏的「预览」、Ctrl+Shift+V）。别的文件、不在
+    /// 文件页上时不做什么。
+    pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_toggle_preview() {
             return;
         }
         let Some(tab) = self.files.tabs.get_mut(self.files.active) else {
             return;
         };
         tab.rendered = !tab.rendered;
-        // 回到源文件：焦点放回编辑器，接着就能打字
-        if !tab.rendered
-            && let Some(doc) = tab.text()
-        {
-            doc.editor.focus_handle(cx).focus(window, cx);
+        log::info!("换成{}", if tab.rendered { "预览" } else { "源文件" });
+        let id = tab.id;
+        match (tab.rendered, tab.text()) {
+            // 回到源文件：焦点放回编辑器，接着就能打字
+            (false, Some(doc)) => doc.editor.focus_handle(cx).focus(window, cx),
+            (true, _) if is_html(&tab.path) => {
+                if let Some(web) = self.html_preview(id, window, cx) {
+                    web.focus_handle(cx).focus(window, cx);
+                }
+            }
+            // 打开预览时图片重新读（主机上可能换过）
+            _ => {
+                self.files.md_images.clear();
+                self.start_md_images(cx);
+            }
         }
-        // 打开预览时图片重新读（主机上可能换过）
-        let rendered = tab.rendered;
-        if rendered {
-            self.files.md_images.clear();
-            self.start_md_images(cx);
-        }
-        log::info!("Markdown 换成{}", if rendered { "预览" } else { "源文件" });
         cx.notify();
     }
 
@@ -1477,6 +1500,7 @@ impl RepoView {
             if let Some(position) = tab.jump.take() {
                 jump_to(editor, position, window);
             }
+            self.reload_html(id, cx);
             return;
         }
         let (lang, label) = language(&path);
@@ -1596,9 +1620,14 @@ impl RepoView {
     }
 
     /// Ctrl+F 在文件页上：在显示着的文件里查找；没有打开文本文件（一个都没开、开的是图片）时
-    /// 把焦点放到按名称过滤文件的框里。Markdown 正预览着的先回到源文件（查找条在编辑器上）。
+    /// 把焦点放到按名称过滤文件的框里。正预览着的网页有自己的查找条，Markdown 先回到源文件（查找条在
+    /// 编辑器上）。
     pub(super) fn find_in_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find_in_preview(window, cx) {
+            return;
+        }
+        let web = self.files.active_tab().and_then(OpenFile::shown_web);
+        if web.is_some_and(|web| web.read(cx).find()) {
             return;
         }
         // 预览着：先回到源文件。编辑器这时还不在画面上，查找条要等它画出来再开（同 `jump_to`）
@@ -1737,6 +1766,7 @@ impl RepoView {
                     // 保存的这段时间里可能又改了
                     doc.dirty = doc.editor.read(cx).value() != text;
                     doc.saved = text;
+                    this.reload_html(id, cx);
                     // 本地修改里多了（或者少了）这个文件
                     this.refresh(cx);
                 }
@@ -1814,6 +1844,9 @@ impl RepoView {
                     if inside(&tab.path) {
                         tab.path = moved(&tab.path, to);
                         tab.epoch += 1;
+                        // 原来的地址没了，画的时候照新的路径再开
+                        tab.web = None;
+                        tab.rendered &= tab.has_preview();
                     }
                 }
                 // 展开着的目录也跟着改名

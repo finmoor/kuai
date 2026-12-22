@@ -30,6 +30,8 @@ const ROW_HEIGHT: f32 = 30.;
 const INDENT: f32 = 16.;
 /// 状态条的高度
 const STATUS_HEIGHT: f32 = 28.;
+/// 右边装着打开的文件的框，圆角
+const FRAME_RADIUS: f32 = 12.;
 /// 打开的文件多了：那一节最多占窗口这么高，再多的在里面滚
 const OPEN_MAX_SHARE: f32 = 0.3;
 /// 没打开文件时列出改动的文件，最多这么多个
@@ -864,23 +866,42 @@ impl RepoView {
         let (border, frame_bg) = (theme.border, theme.background);
         let details = self.details_open.then(|| self.render_details(cx));
         let active = self.files.active;
+        let rendered = (self.files.tabs.get(active)).filter(|tab| tab.rendered);
+        let web = rendered
+            .map(|tab| tab.id)
+            .and_then(|id| self.html_preview(id, window, cx));
         let content = match self.files.tabs.get(active) {
             None => self.render_files_empty(cx),
             Some(tab) => {
+                let banner = self.render_file_banner(tab, cx);
+                // 预览时不要状态条：行列、编码说的是源文件
+                let status = (!tab.rendered).then(|| self.render_file_status(tab, cx));
+                // 网页自己有底色，贴着框的角要跟着圆
+                let round = |edge: bool| if edge { px(FRAME_RADIUS - 1.) } else { px(0.) };
+                let (top, bottom) = (round(banner.is_none()), round(status.is_none()));
+                let corners = Corners {
+                    top_left: top,
+                    top_right: top,
+                    bottom_right: bottom,
+                    bottom_left: bottom,
+                };
                 let body = match &tab.body {
                     Body::Loading => self.render_file_note(tr("正在读取文件…").into(), false, cx),
                     Body::Failed(error) => self.render_file_note(error.clone(), true, cx),
-                    Body::Text(doc) if tab.rendered => self.render_markdown(tab, doc, cx),
+                    Body::Text(doc) if tab.rendered => match web {
+                        Some(web) => {
+                            web.update(cx, |web, _| web.set_corners(corners));
+                            web.into_any_element()
+                        }
+                        None => self.render_markdown(tab, doc, cx),
+                    },
                     Body::Text(doc) => self.render_editor(doc),
                     Body::Image(doc) => self.render_image(tab, doc, cx),
                     Body::Opaque(doc) => match &doc.shown {
-                        Some(shown) => self.render_preview(tab, shown, window, cx),
+                        Some(shown) => self.render_preview(tab, shown, corners, window, cx),
                         None => self.render_opaque(tab, doc, cx),
                     },
                 };
-                let banner = self.render_file_banner(tab, cx);
-                // 预览 Markdown 时不要状态条：行列、编码说的是源文件
-                let status = (!tab.rendered).then(|| self.render_file_status(tab, cx));
                 div()
                     .size_full()
                     .px(px(12.))
@@ -888,7 +909,7 @@ impl RepoView {
                     .child(
                         v_flex()
                             .size_full()
-                            .rounded(px(12.))
+                            .rounded(px(FRAME_RADIUS))
                             .border_1()
                             .border_color(border)
                             .bg(frame_bg)
@@ -917,7 +938,7 @@ impl RepoView {
     }
 
     /// 顶栏（同 Git 页）：左边面包屑「仓库 / 目录 / 文件名」和状态，右边保存、改动、历史、新建会话
-    /// （Markdown 前面多「源文件｜预览」，网页多「在浏览器中打开」），最右详情面板和「⋯」。
+    /// （Markdown、网页前面多「源文件｜预览」，网页还多「在浏览器中打开」），最右详情面板和「⋯」。
     fn render_files_head(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, fg, hover, track, picked, danger) = (
@@ -1027,9 +1048,8 @@ impl RepoView {
         let has_history = on_file && !self.is_plain();
         let changed = mark.is_some();
         let (changes_path, history_path) = (path.clone(), path.clone());
-        // Markdown：「源文件｜预览」（原型 `.segs`）
-        let markdown = path.as_deref().is_some_and(fr_ui::open_with::is_markdown) && text.is_some();
-        let segments = markdown.then(|| {
+        // Markdown、网页：「源文件｜预览」（原型 `.segs`）
+        let segments = tab.is_some_and(OpenFile::has_preview).then(|| {
             let key = fr_ui::keymap::label("file.preview", cx);
             h_flex()
                 .flex_none()
@@ -1047,6 +1067,7 @@ impl RepoView {
                                 true => "file-view-preview",
                                 false => "file-view-source",
                             })
+                            .test_support()
                             .h(px(26.))
                             .px(px(10.))
                             .flex()
@@ -1058,7 +1079,7 @@ impl RepoView {
                             .when(!on, |seg| {
                                 seg.cursor_pointer().hover(|s| s.text_color(fg)).on_click(
                                     cx.listener(|this, _, window, cx| {
-                                        this.toggle_markdown_preview(window, cx)
+                                        this.toggle_preview(window, cx)
                                     }),
                                 )
                             })
@@ -1465,6 +1486,10 @@ impl RepoView {
                         .into_any_element(),
                 );
             }
+        }
+        if tab.shown_web().is_some() && doc.is_some_and(|doc| doc.dirty) {
+            let bar = bar(muted, IconName::Info, tr("预览显示已保存版本。").into());
+            return Some(bar.id("file-saved-only").test_support().into_any_element());
         }
         let reason = doc.and_then(|doc| doc.readonly)?;
         Some(bar(muted, IconName::Lock, reason.into()).into_any_element())

@@ -5,8 +5,8 @@
 //! 程序打开、下载、改完传回去和卡片上的是同一套。转不了的照旧画卡片，写明原因。
 //!
 //! - Markdown 和 Markdown 预览同一套排版；表格见 [`super::sheet_grid`]，工作表在底部切换；纯文字放进
-//!   只读的编辑器；网页只排版，不跑脚本。
-//! - Ctrl+F 打开查找条（同「在改动中搜索」）：表格找的是显示着的那一张。
+//!   只读的编辑器；网页用网页视图显示（不跑脚本、不联网），这台电脑显示不了网页的只排版。
+//! - Ctrl+F 打开查找条（同「在改动中搜索」）：表格找的是显示着的那一张，网页用它自己的。
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use fr_core::diff_find::{MAX_HITS, count_text, occurrences};
 use fr_core::i18n::tr;
 use fr_core::preview::{Format, Preview, Refusal};
 use fr_ui::ui;
+use fr_webview::WebView;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{
     SelectDown, SelectNextColumn, SelectPageDown, SelectPageUp, SelectPrevColumn, SelectUp,
@@ -46,8 +47,9 @@ pub(super) struct Shown {
 }
 
 enum View {
-    /// Markdown、网页
+    /// Markdown；显示不了网页时，网页也这样排
     Doc(Entity<TextViewState>),
+    Web(Entity<WebView>),
     Text(Entity<EditorState>),
     Sheets {
         table: Entity<TableState<Grid>>,
@@ -103,11 +105,6 @@ pub(super) async fn ask(channel: &Channel, repo: &str, path: &str) -> Option<Ask
 }
 
 impl Shown {
-    /// 有查找条的：网页的字不能标，不给找。
-    fn searchable(&self) -> bool {
-        self.preview.format != Format::Html
-    }
-
     pub(super) fn note(&self) -> String {
         let mut parts = Vec::new();
         if let View::Sheets { at, .. } = &self.view
@@ -174,6 +171,21 @@ impl RepoView {
                 }),
             ];
         let view = match preview.format {
+            Format::Html if fr_webview::available(cx) => {
+                let html = preview.text.clone();
+                // 重新转了一遍的换内容就行，停在原来看到的地方
+                let old = old.and_then(|old| match old.view {
+                    View::Web(web) => Some(web),
+                    _ => None,
+                });
+                View::Web(match old {
+                    Some(web) => {
+                        web.update(cx, |web, cx| web.set_html(html, cx));
+                        web
+                    }
+                    None => cx.new(|cx| WebView::html(html, window, cx)),
+                })
+            }
             Format::Markdown | Format::Html => {
                 let html = preview.format == Format::Html;
                 let state = cx.new(|cx| match html {
@@ -263,6 +275,7 @@ impl RepoView {
                 let focus = state.read(cx).focus_handle().clone();
                 focus.focus(window, cx)
             }
+            Some(View::Web(web)) => web.focus_handle(cx).focus(window, cx),
             None => {}
         }
     }
@@ -306,7 +319,8 @@ impl RepoView {
             open_editor_search(&editor.clone(), window, cx);
             return true;
         }
-        if !shown.searchable() {
+        if let View::Web(web) = &shown.view {
+            web.read(cx).find();
             return true;
         }
         shown.find.open = true;
@@ -355,7 +369,7 @@ impl RepoView {
                 shown.find.searched = Some(text);
                 Hits::Ranges(ranges)
             }
-            View::Text(_) => return,
+            View::Text(_) | View::Web(_) => return,
         };
         let count = hits.len();
         shown.find.hits = hits;
@@ -447,12 +461,17 @@ impl RepoView {
         &self,
         tab: &OpenFile,
         shown: &Shown,
+        corners: Corners<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = tab.id;
         let body = match &shown.view {
             View::Doc(state) => self.render_doc(tab, state, cx),
+            View::Web(web) => {
+                web.update(cx, |web, _| web.set_corners(corners));
+                web.clone().into_any_element()
+            }
             View::Text(editor) => Editor::new(editor)
                 .bordered(false)
                 .readonly(true)

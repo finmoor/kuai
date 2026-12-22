@@ -40,6 +40,7 @@ mod files_view;
 mod head;
 mod history;
 mod hooks;
+mod html;
 mod image_diff;
 mod impact;
 mod inline_diff;

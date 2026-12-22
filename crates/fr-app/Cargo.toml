@@ -16,6 +16,7 @@ fr-channel.workspace = true
 fr-mount.workspace = true
 fr-ui.workspace = true
 fr-term.workspace = true
+fr-webview.workspace = true
 fr-git.workspace = true
 fr-chat.workspace = true
 fr-tasks.workspace = true

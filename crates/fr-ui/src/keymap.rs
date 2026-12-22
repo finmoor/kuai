@@ -188,7 +188,7 @@ fn rows() -> Vec<Row> {
         ("git.find", Git, tr_key("查找"), tr_key("Git 页中搜索提交，文件页中查找打开的文件"), &["ctrl-f"], Pass, Some(|| Box::new(crate::FindCommit))),
         ("file.save", File, tr_key("保存文件"), "", &["ctrl-s"], Pass, Some(|| Box::new(crate::SaveFile))),
         // 和 VS Code 一样；焦点在终端里时归终端（粘贴）
-        ("file.preview", File, tr_key("切换 Markdown 预览"), "", &["ctrl-shift-v"], Pass, Some(|| Box::new(crate::TogglePreview))),
+        ("file.preview", File, tr_key("切换预览"), "", &["ctrl-shift-v"], Pass, Some(|| Box::new(crate::TogglePreview))),
         ("term.interrupt", Terminal, tr_key("中断"), tr_key("选中文字时为复制"), &["ctrl-c"], Fixed, None),
         ("term.copy", Terminal, tr_key("复制"), "", &["ctrl-shift-c"], Fixed, None),
         ("term.paste", Terminal, tr_key("粘贴"), tr_key("粘贴剪贴板中图片或文件的路径"), &["ctrl-v", "shift-insert"], Fixed, None),
@@ -642,6 +642,36 @@ pub fn terminal_keeps(cx: &App) -> Vec<String> {
         })
         .map(|(keys, _)| keys.clone())
         .collect()
+}
+
+/// 只在会话页的侧栏里有用的操作：焦点在网页里时，这些键归网页。
+const SIDEBAR_ONLY: [&str; 2] = ["hub.open_repo", "hub.rename"];
+
+/// 焦点在网页（`fr-webview`）里时仍归 Kuai 的键（统一的写法，见 [`canonical`]）。
+pub fn web_keeps(cx: &App) -> Vec<String> {
+    let Some(bound) = cx.try_global::<Bound>() else {
+        return Vec::new();
+    };
+    bound
+        .keys
+        .iter()
+        .filter(|(_, id)| !SIDEBAR_ONLY.contains(&id.as_str()))
+        .map(|(keys, _)| keys.clone())
+        .collect()
+}
+
+/// 在焦点所在的地方按一下 `keys`（统一的写法）：和在键盘上按一样，按键位表找操作。
+pub fn press(keys: &str, window: &mut Window, cx: &mut App) {
+    let Ok(binding) = KeyBinding::load(keys, Box::new(NoAction), None, false, None, cx) else {
+        return;
+    };
+    // 键位表里存的写法就是按下时收到的
+    let pressed: Vec<Keystroke> = (binding.keystrokes().iter())
+        .map(|key| key.inner().clone())
+        .collect();
+    for keystroke in pressed {
+        window.dispatch_keystroke(keystroke, cx);
+    }
 }
 
 // ---------- 界面上的写法 ----------

@@ -1020,6 +1020,7 @@ impl TerminalView {
             Some((shown, tip)) if *shown == text => tip.clone(),
             _ => {
                 let tip = Tooltip::new(text.clone()).build(window, cx);
+                let tip = fr_ui::floating::tracked(tip, cx);
                 self.links.tip = Some((text, tip.clone()));
                 tip
             }
