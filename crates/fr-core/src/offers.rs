@@ -162,6 +162,8 @@ pub enum What {
         #[serde(default, rename = "where")]
         place: String,
     },
+    /// 托管平台（[`crate::hosting`]、[`crate::forge`]）。指定、认主机名都不分端，不看 `clients`
+    Forge(crate::hosting::Def),
     /// 这一版不认得的
     #[default]
     #[serde(other)]
@@ -188,6 +190,7 @@ impl What {
             What::Shell(_) => "shell",
             What::Page {} => "page",
             What::Panel { .. } => "panel",
+            What::Forge(_) => "forge",
             What::Unknown => "",
         }
     }

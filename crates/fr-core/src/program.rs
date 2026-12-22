@@ -728,6 +728,9 @@ pub struct Hosted {
     /// 某种后缀的文件指定由谁打开：后缀 → `插件/编号`，见 [`crate::offers::opener`]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub openers: BTreeMap<String, String>,
+    /// 指定过是哪种托管平台的主机名 → 平台的编号，见 [`crate::hosting::forge_of`]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub forges: BTreeMap<String, String>,
 }
 
 struct Registry {
@@ -743,6 +746,8 @@ struct Registry {
     offers: BTreeMap<String, Vec<Offer>>,
     /// 各台主机上某种后缀的文件指定由谁打开
     openers: BTreeMap<String, BTreeMap<String, String>>,
+    /// 各台主机上指定过是哪种托管平台的主机名
+    forges: BTreeMap<String, BTreeMap<String, String>>,
     /// `offers` 里的各种 shell，几台主机的合在一起：在这台电脑的屏幕上认提示符时说不清是哪台的
     shells: &'static [&'static crate::shell::Rule],
 }
@@ -763,6 +768,7 @@ const fn empty_registry() -> RwLock<Registry> {
         quotas: BTreeMap::new(),
         offers: BTreeMap::new(),
         openers: BTreeMap::new(),
+        forges: BTreeMap::new(),
         shells: &[],
     })
 }
@@ -912,6 +918,7 @@ pub fn hosted(host: &str, hosted: &Hosted) {
     registry.quotas.insert(host.to_string(), quotas);
     (registry.offers).insert(host.to_string(), hosted.offers.clone());
     (registry.openers).insert(host.to_string(), hosted.openers.clone());
+    (registry.forges).insert(host.to_string(), hosted.forges.clone());
     registry.shells = crate::shell::rules(registry.offers.values().flatten(), registry.shells);
 }
 
@@ -928,6 +935,11 @@ pub(crate) fn offers(host: &str) -> Vec<Offer> {
 /// 主机 `host` 上某种后缀的文件指定由谁打开。
 pub(crate) fn openers(host: &str) -> BTreeMap<String, String> {
     registry().openers.get(host).cloned().unwrap_or_default()
+}
+
+/// 主机 `host` 上指定过是哪种托管平台的主机名。
+pub(crate) fn forges(host: &str) -> BTreeMap<String, String> {
+    registry().forges.get(host).cloned().unwrap_or_default()
 }
 
 /// 运行时记下的一条是照哪份 [`ResumeDef`] 建的（比有没有变用）。

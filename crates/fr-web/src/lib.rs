@@ -40,7 +40,6 @@ pub mod web_access;
 
 use anyhow::Result;
 use fr_core::events::{Event, Items, StateFeed, Topic};
-use fr_core::hosting::Flavor;
 use fr_core::i18n::Lang;
 use fr_core::moment::Moment;
 use fr_core::protocol::{Archived, TermInfo};
@@ -342,11 +341,13 @@ pub fn push_summary(push: &str, branch: &str) -> String {
     push.summary((!branch.is_empty()).then_some(branch))
 }
 
-/// 托管平台的几种（问「使用哪种托管平台」时列的）：`[{key, label, request}]`。
+/// 主机 `machine` 上能选的几种托管平台（问「使用哪种托管平台」时列的）：`[{key, label, request}]`。
 #[wasm_bindgen]
-pub fn hosting_flavors() -> String {
-    let rows: Vec<_> = (Flavor::ALL.iter())
-        .map(|flavor| serde_json::json!({ "key": flavor, "label": flavor.label(), "request": flavor.request() }))
+pub fn hosting_forges(machine: &str) -> String {
+    let rows: Vec<_> = (fr_core::hosting::forges_on(machine).iter())
+        .map(|forge| {
+            serde_json::json!({ "key": forge.key(), "label": forge.label(), "request": forge.request() })
+        })
         .collect();
     json(&rows)
 }
@@ -2350,9 +2351,9 @@ impl Repo {
         fr_core::refs::merge_rev(short, full, self.state.refs_snapshot())
     }
 
-    /// 有网页的远程（[`hosting::WebRemote`]）。
-    pub fn web_remotes(&self) -> String {
-        json(&hosting::web_remotes(self.state.snapshot()))
+    /// 有网页的远程（[`hosting::WebRemote`]）。`machine`：仓库在哪台主机上。
+    pub fn web_remotes(&self, machine: &str) -> String {
+        json(&hosting::web_remotes(self.state.snapshot(), machine))
     }
 
     /// 看提交、建合并请求用哪个远程；没有远程是空的。
@@ -2370,17 +2371,24 @@ impl Repo {
         json(&hosting::split_remote_ref(self.state.snapshot(), name))
     }
 
-    /// 远程 `remote` 上的网页：`kind` 是 `commit`、`branch`、`new_request`，`flavor` 是平台（[`Flavor`]
-    /// 的写法）。回 `{url, fallback}`（`fallback`：拼不出，退回仓库首页）；不是托管平台的地址是 `null`。
-    pub fn web_page(&self, remote: &str, flavor: &str, kind: &str, arg: &str) -> String {
-        let flavor = serde_json::from_value(serde_json::Value::String(flavor.into()))
-            .unwrap_or(Flavor::Other);
+    /// 远程 `remote` 上的网页：`kind` 是 `commit`、`branch`、`new_request`，`forge` 是主机
+    /// `machine` 上的哪种平台（编号）。回 `{url, fallback}`（`fallback`：拼不出，退回仓库首页）；不是托管平台的
+    /// 地址是 `null`。
+    pub fn web_page(
+        &self,
+        machine: &str,
+        remote: &str,
+        forge: &str,
+        kind: &str,
+        arg: &str,
+    ) -> String {
+        let forge = fr_core::hosting::find_on(machine, forge);
         let page = match kind {
             "commit" => hosting::Page::Commit(arg),
             "branch" => hosting::Page::Branch(arg),
             _ => hosting::Page::NewRequest(arg),
         };
-        let url = hosting::page_url(self.state.snapshot(), remote, flavor, page);
+        let url = hosting::page_url(self.state.snapshot(), remote, &forge, page);
         json(&url.map(|(url, fallback)| serde_json::json!({ "url": url, "fallback": fallback })))
     }
 

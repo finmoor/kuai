@@ -113,18 +113,21 @@ class Sdk(unittest.TestCase):
         one = Plugin(
             "def known(params): raise kuai.fail('文件已损坏', code=kuai.codes.BROKEN, en='The file is damaged')\n"
             "def plain(params): raise kuai.fail('不行')\n"
+            "def limited(params): raise kuai.fail('请求过于频繁', kuai.codes.BUSY, retry=30000)\n"
             "def system(params): open('/no/such/file')\n"
             "def circular(params):\n"
             "    it = {}\n"
             "    it['it'] = it\n"
             "    return it\n"
-            "kuai.serve({'known': known, 'plain': plain, 'system': system, 'circular': circular,\n"
+            "kuai.serve({'known': known, 'plain': plain, 'system': system, 'circular': circular, 'limited': limited,\n"
             "            'nothing': lambda params: None, 'number': lambda params: {'n': float('nan')}})"
         )
         one.call("initialize", HELLO)
         broken = {"code": -32009, "message": "文件已损坏", "data": {"en": "The file is damaged"}}
         self.assertEqual(one.call("known")["error"], broken)
         self.assertEqual(one.call("plain")["error"], {"code": -32000, "message": "不行"})
+        limited = {"code": -32006, "message": "请求过于频繁", "data": {"retry_ms": 30000}}
+        self.assertEqual(one.call("limited")["error"], limited)
         system = one.call("system")["error"]
         self.assertEqual(system["code"], -32000)
         self.assertIn("No such file", system["message"])

@@ -664,6 +664,97 @@ fn unquoted<'de, D: Deserializer<'de>>(from: D) -> Result<String, D::Error> {
     }
 }
 
+/// `forge.requests`：一个仓库的合并请求，新的在前。回 [`RequestsListed`]。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ForgeRequests {
+    /// 清单里的编号
+    pub forge: String,
+    /// 这个主机名填的：令牌、接口的地址
+    pub values: fr_core::form::Values,
+    pub repo: ForgeRepo,
+    /// 只要从这个分支来的；没有是全部
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
+    /// 只要这一种；没有是全部
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<fr_core::forge::State>,
+    /// 一页几个
+    pub limit: usize,
+    /// 上次回的 `next`；没有是第一页
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub page: String,
+    #[serde(default)]
+    pub by: By,
+}
+
+/// 托管平台上的一个仓库。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ForgeRepo {
+    /// 首页，末尾没有 `/`
+    pub web: String,
+    /// 所有者和仓库名：`组/仓库`，组可以有几层
+    pub path: String,
+    /// 远程的地址；写在里面的账号密码已经去掉
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RequestsListed {
+    pub requests: Vec<fr_core::forge::Request>,
+    /// 下一页从哪开始，原样带回来；没有了不写
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub next: String,
+}
+
+/// `forge.checks`：几个提交的检查。回 [`ChecksListed`]。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ForgeChecks {
+    pub forge: String,
+    pub values: fr_core::form::Values,
+    pub repo: ForgeRepo,
+    /// 完整的提交号，最多 [`fr_core::forge::COMMITS`] 个
+    pub commits: Vec<String>,
+    #[serde(default)]
+    pub by: By,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChecksListed {
+    /// 提交 → 它的检查；没写的当没有检查
+    pub checks: BTreeMap<String, fr_core::forge::Checks>,
+}
+
+/// `forge.test`：照填的登录得了吗。回 [`Tested`]：登录的是谁。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ForgeTest {
+    pub forge: String,
+    pub values: fr_core::form::Values,
+    /// 主机名，带端口
+    pub host: String,
+    /// 它的首页：`https://git.example.com`
+    pub web: String,
+    #[serde(default)]
+    pub by: By,
+}
+
+/// `forge.create`：创建一个合并请求。来源分支已经推送。回 [`fr_core::forge::Request`]；已经有打开着的回
+/// `-32014`。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ForgeCreate {
+    pub forge: String,
+    pub values: fr_core::form::Values,
+    pub repo: ForgeRepo,
+    pub source: String,
+    pub target: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub draft: bool,
+    #[serde(default)]
+    pub by: By,
+}
+
 /// `export.render`：把一段对话写成这种格式的一个文件。回 [`fr_core::export::Exported`]（`name` 空着
 /// 由 kuaid 起）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

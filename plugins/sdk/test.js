@@ -41,6 +41,7 @@ test("报错：给人看的带码和英文；意外的把堆栈写进日志；�
     kuai.serve({
       known: () => { throw kuai.fail("文件已损坏", { code: kuai.codes.BROKEN, en: "The file is damaged" }); },
       plain: async () => { throw kuai.fail("不行"); },
+      limited: () => { throw kuai.fail("请求过于频繁", { code: kuai.codes.BUSY, retry: 30000 }); },
       system: () => require("node:fs").readFileSync("/no/such/file"),
       fetched: () => fetch("data:,x", { signal: AbortSignal.abort() }),
       nothing: () => {},
@@ -49,6 +50,7 @@ test("报错：给人看的带码和英文；意外的把堆栈写进日志；�
   await one.call("initialize", HELLO);
   assert.deepEqual((await one.call("known")).error, { code: -32009, message: "文件已损坏", data: { en: "The file is damaged" } });
   assert.deepEqual((await one.call("plain")).error, { code: -32000, message: "不行" });
+  assert.deepEqual((await one.call("limited")).error, { code: -32006, message: "请求过于频繁", data: { retry_ms: 30000 } });
   // 系统的错 code 是字，不能当协议里的码
   const system = (await one.call("system")).error;
   assert.equal(system.code, -32000);

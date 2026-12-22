@@ -1,12 +1,13 @@
 // 托管平台的网页（同电脑版 fr-git/src/repo/web.rs）：在浏览器新标签页打开仓库、分支、提交，创建拉取请求。
-// 自己搭的平台第一次用到时问是哪种，记在浏览器里（按平台的主机，各台 Kuai 主机共用）。
-import { hosting_flavors } from "./core/fr_web";
+// 自己搭的平台在主机上指定过的照它，没有的第一次用到时问是哪种，记在浏览器里（按平台的主机名，各台 Kuai 主机
+// 共用）。
+import { hosting_forges } from "./core/fr_web";
 import { current, head, repoPath } from "./gitState";
 import { t, tf } from "./i18n";
-import { connection } from "./state";
+import { connection, machine } from "./state";
 import { choose, fail, say, type MenuEntry } from "./ui";
 
-const FLAVORS = "kuai.git.hosting";
+const PICKED = "kuai.git.hosting";
 
 interface WebRemote {
   remote: string;
@@ -15,19 +16,19 @@ interface WebRemote {
   known?: string;
 }
 
-interface FlavorRow {
+interface ForgeRow {
   key: string;
   label: string;
   request: string;
 }
 
-function flavors(): FlavorRow[] {
-  return JSON.parse(hosting_flavors()) as FlavorRow[];
+function forges(): ForgeRow[] {
+  return JSON.parse(hosting_forges(machine())) as ForgeRow[];
 }
 
 function saved(): Record<string, string> {
   try {
-    return JSON.parse(localStorage.getItem(FLAVORS) ?? "{}") as Record<string, string>;
+    return JSON.parse(localStorage.getItem(PICKED) ?? "{}") as Record<string, string>;
   } catch {
     return {};
   }
@@ -35,11 +36,11 @@ function saved(): Record<string, string> {
 
 function webRemotes(): WebRemote[] {
   const mine = current();
-  return mine ? (JSON.parse(mine.web_remotes()) as WebRemote[]) : [];
+  return mine ? (JSON.parse(mine.web_remotes(machine())) as WebRemote[]) : [];
 }
 
-/** 这个平台主机是哪种：公开的站点直接认，别的看记下的；没记过是 null。 */
-function flavorOf(web: WebRemote): string | null {
+/** 这个主机名是哪种平台：主机上指定过的、公开的站点直接认，别的看记下的；没记过是 null。 */
+function forgeOf(web: WebRemote): string | null {
   return web.known ?? saved()[web.host] ?? null;
 }
 
@@ -48,8 +49,8 @@ export function requestName(): string {
   const mine = current();
   const remote = mine?.web_remote() ?? "";
   const web = webRemotes().find((one) => one.remote === remote);
-  const flavor = (web && flavorOf(web)) ?? "other";
-  return flavors().find((row) => row.key === flavor)?.request ?? t("合并请求");
+  const forge = (web && forgeOf(web)) ?? "other";
+  return forges().find((row) => row.key === forge)?.request ?? t("合并请求");
 }
 
 /** 在新标签页打开（只在点击里调，浏览器才不拦）。 */
@@ -58,8 +59,8 @@ function open(url: string): void {
 }
 
 /** 问这个主机是哪种平台，记下来。取消是 null。 */
-async function askFlavor(web: WebRemote): Promise<string | null> {
-  const rows = flavors();
+async function askForge(web: WebRemote): Promise<string | null> {
+  const rows = forges();
   const picked = await choose({
     title: tf("{host} 使用哪种托管平台？", { host: web.host }),
     body: t("「其他」仅支持打开仓库首页。"),
@@ -68,9 +69,9 @@ async function askFlavor(web: WebRemote): Promise<string | null> {
     action: t("确定"),
   });
   if (!picked) return null;
-  const flavor = rows[picked.index]?.key ?? "other";
-  localStorage.setItem(FLAVORS, JSON.stringify({ ...saved(), [web.host]: flavor }));
-  return flavor;
+  const forge = rows[picked.index]?.key ?? "other";
+  localStorage.setItem(PICKED, JSON.stringify({ ...saved(), [web.host]: forge }));
+  return forge;
 }
 
 /** 打开远程 `remote` 上的网页：`kind` 是 `repo`、`commit`、`branch`、`new_request`。 */
@@ -81,9 +82,9 @@ export async function openWeb(remote: string, kind: "repo" | "commit" | "branch"
     return;
   }
   if (kind === "repo") return open(web.base);
-  const flavor = flavorOf(web) ?? (await askFlavor(web));
-  if (!flavor) return;
-  const got = JSON.parse(current()?.web_page(remote, flavor, kind, arg) ?? "null") as { url: string; fallback: boolean } | null;
+  const forge = forgeOf(web) ?? (await askForge(web));
+  if (!forge) return;
+  const got = JSON.parse(current()?.web_page(machine(), remote, forge, kind, arg) ?? "null") as { url: string; fallback: boolean } | null;
   if (!got) return;
   open(got.url);
   if (got.fallback && kind === "new_request") say({ text: t("无法打开合并请求创建页，已打开仓库首页。"), info: true });
@@ -166,8 +167,8 @@ export async function commitWebItems(id: string): Promise<MenuEntry[]> {
       run: () => void openWeb(remote, "commit", id),
     },
   ];
-  const flavor = flavorOf(web);
-  const link = flavor ? (JSON.parse(mine.web_page(remote, flavor, "commit", id)) as { url: string; fallback: boolean } | null) : null;
+  const forge = forgeOf(web);
+  const link = forge ? (JSON.parse(mine.web_page(machine(), remote, forge, "commit", id)) as { url: string; fallback: boolean } | null) : null;
   if (link && !link.fallback) {
     items.push({ text: t("复制提交链接"), disabled: unpushed, run: () => void navigator.clipboard?.writeText(link.url) });
   }

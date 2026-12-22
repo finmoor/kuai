@@ -25,6 +25,7 @@ use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::Agent;
 use fr_plugin::version::Version;
 
+use super::forges::Forges;
 use super::host::{Host, Outside};
 use super::installed::{Installed, Picked};
 use super::library::Library;
@@ -294,6 +295,8 @@ pub struct Plugins {
     builtin: Vec<Arc<Known>>,
     store: Installed,
     pub library: Library,
+    /// 哪个主机名是哪种托管平台、读到的合并请求和检查
+    pub forges: Forges,
     /// 编进来的在前，另装的照装的先后
     known: RwLock<Vec<Arc<Known>>>,
     /// 各家程序指定了谁（程序的编号 → 整家的、各组的）
@@ -343,6 +346,7 @@ impl Default for Plugins {
             builtin,
             store: Installed::default(),
             library: Library::default(),
+            forges: Forges::default(),
             picks: RwLock::default(),
             running: Mutex::new(HashMap::new()),
             starting: Mutex::default(),
@@ -364,6 +368,7 @@ impl Plugins {
         *self.settings.locked() = Stored::open(root.join(SETTINGS));
         self.safe.load(&root);
         self.library.load(&root);
+        self.forges.load(&root);
         self.store.load(root);
         for (owner, login) in self.store.take_logins() {
             if let Err(err) = self.safe.set(&owner, LOGIN, &login) {
@@ -592,6 +597,7 @@ impl Plugins {
         *self.known.write().unwrap_or_else(|e| e.into_inner()) = known;
         *self.picks.write().unwrap_or_else(|e| e.into_inner()) = self.store.picks();
         self.move_secrets();
+        self.forges.changed();
         // 插件带来的程序、哪些程序能开成对话：这个进程自己先认得，握手时报给各端。单元测试里不记：
         // 记下的是整个进程的，别的测试会多看到一家程序
         self.announce();
@@ -607,7 +613,7 @@ impl Plugins {
     }
 
     /// 带来的东西变了：记下来，随会话列表推给各端。
-    fn announce(&self) {
+    pub(super) fn announce(&self) {
         if !cfg!(test) {
             let hosted = self.hosted();
             fr_core::program::hosted("", &hosted);
@@ -657,6 +663,7 @@ impl Plugins {
             quotas,
             offers: self.offers(),
             openers: self.store.openers(),
+            forges: self.forges.picked(),
         }
     }
 
@@ -1356,6 +1363,9 @@ impl Plugins {
             done.map_err(|err| format!("{err:#}"))
         };
         let done = self.halted(name, || self.store.remove(name, data, rest));
+        if data && done.is_ok() {
+            self.forges.dropped(name);
+        }
         self.retry(name);
         self.refresh();
         done

@@ -439,6 +439,11 @@ fn 字段都写到了() {
             ]),
         ),
         (core("shell.rs"), listed(&["Def", "Quote"])),
+        (core("hosting.rs"), listed(&["Def"])),
+        (
+            core("forge.rs"),
+            listed(&["State", "Review", "Outcome", "Request", "Check", "Checks"]),
+        ),
         (
             core("program.rs"),
             listed(&["ResumeDef", "SetupDef", "ArgsDef", "ConfigDef"]),

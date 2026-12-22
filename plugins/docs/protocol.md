@@ -77,6 +77,7 @@ kuaid 每 10 秒发一次，照抄 `n` 回去。连着 3 次没回算卡死了�
 
 - 清单里声明了、可以不做的方法回 `-32601` 或 `-32001`，kuaid 当没有这个功能处理，不当出错。
 - 回答的形状不对，用户看到的是「`方法名` 的回答格式不对」，后面是哪里不对。
+- `data.en` 是英文的说法。限流了的写 `data.retry_ms`，多少毫秒以后再来（见 [forge.md](forge.md#时限和出错)）。
 - `message` 会显示给用户、写进日志：不要带密码、令牌，也不要原样转对方回的整段内容。kuaid 知道的那几样（密码类的设置、`host.keep` 里存的）会换成 `***`，用 Base64、URL 编码过的认不出来。
 
 ## 时限
@@ -240,7 +241,7 @@ serve({
 | | |
 |---|---|
 | `settings` | 设置里现在填的 |
-| `fail(message, {code, en})`、`codes` | 给人看的错 |
+| `fail(message, {code, en, retry})`、`codes` | 给人看的错。`retry` 是 `data.retry_ms` |
 | `log(…)` | 写日志。`console.log` 也改到了日志里 |
 | `sessions()` | 现在有哪些会话 |
 | `notice({kind, title, text, title_en, text_en})` | 报一件事，回有没有人收 |
@@ -289,7 +290,7 @@ serve(
 | | |
 |---|---|
 | `settings`、`PROTOCOL`、`sessions()`、`notice({…})`、`fired(key, summary)`、`trouble(key, err)`、`dirty(at)`、`notify(method, params)` | 一样 |
-| `fail(message, code, en)`、`codes` | 拿去 `raise`。要接住的接 `Failure`，有 `code`、`en` |
+| `fail(message, code, en, retry)`、`codes` | 拿去 `raise`。要接住的接 `Failure`，有 `code`、`en` |
 | `log(…)` | 写日志。`print`、起的子程序打印的也到日志里 |
 | `ask_user(by, {…})`、`progress(by, {…})` | 问用户，回各格的值；做到哪了 |
 | `keep.get(id)`、`keep.set(id, value)`、`keep.delete(id)` | 没存过的 `get` 回 `None` |

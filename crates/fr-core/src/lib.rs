@@ -23,6 +23,7 @@ pub mod fetch_state;
 pub mod file_pick;
 pub mod file_tree;
 pub mod files;
+pub mod forge;
 pub mod form;
 pub mod git;
 pub mod git_hint;

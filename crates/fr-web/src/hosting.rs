@@ -1,7 +1,7 @@
 //! 托管平台的网页（同电脑版 fr-git/src/repo/web.rs）：「更多 › 在浏览器中打开」、分支和提交的「在网页上
-//! 查看」、创建拉取请求。只拼地址，由浏览器打开；平台按主机记在浏览器里（[`Flavor`]，网页传进来）。
+//! 查看」、创建拉取请求。只拼地址，由浏览器打开；平台照主机上指定的，没指定过的按主机名记在浏览器里（网页传进来）。
 
-use fr_core::hosting::{self, Flavor, Web};
+use fr_core::hosting::{self, Forge, Web};
 use fr_core::repo::Snapshot;
 use serde::Serialize;
 
@@ -12,9 +12,9 @@ pub struct WebRemote {
     pub base: String,
     /// 按它记是哪种平台
     pub host: String,
-    /// 公开站点直接认得的平台；认不得是 None，由网页按主机查记下的
+    /// 主机上指定过的、公开站点直接认得的平台（编号）；都不是的没有，由网页按主机名查记下的
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub known: Option<Flavor>,
+    pub known: Option<String>,
 }
 
 fn web_of(snapshot: &Snapshot, remote: &str) -> Option<Web> {
@@ -22,14 +22,14 @@ fn web_of(snapshot: &Snapshot, remote: &str) -> Option<Web> {
     hosting::web(info.url.as_deref()?)
 }
 
-/// 有网页可开的远程。
-pub fn web_remotes(snapshot: &Snapshot) -> Vec<WebRemote> {
+/// 有网页可开的远程。`machine`：仓库在哪台主机上。
+pub fn web_remotes(snapshot: &Snapshot, machine: &str) -> Vec<WebRemote> {
     (snapshot.remotes.iter())
         .filter_map(|(name, info)| {
             let web = hosting::web(info.url.as_deref()?)?;
             Some(WebRemote {
                 remote: name.clone(),
-                known: Flavor::known(&web.host),
+                known: hosting::forge_on(machine, &web.host, None).map(|forge| forge.key()),
                 base: web.base,
                 host: web.host,
             })
@@ -62,9 +62,11 @@ pub fn request_source(snapshot: &Snapshot, branch: &str) -> Option<(String, Stri
         .and_then(|upstream| split_remote_ref(snapshot, upstream))
         .filter(|(remote, _)| web_of(snapshot, remote).is_some());
     upstream.or_else(|| {
-        web_remotes(snapshot).into_iter().find_map(|web| {
-            let full = format!("{}/{branch}", web.remote);
-            (refs.remotes.iter().any(|b| b.name == full)).then(|| (web.remote, branch.to_string()))
+        (snapshot.remotes.iter()).find_map(|(remote, _)| {
+            web_of(snapshot, remote)?;
+            let full = format!("{remote}/{branch}");
+            (refs.remotes.iter().any(|b| b.name == full))
+                .then(|| (remote.clone(), branch.to_string()))
         })
     })
 }
@@ -107,21 +109,21 @@ pub enum Page<'a> {
     NewRequest(&'a str),
 }
 
-/// 远程 `remote` 上的网页；平台认不出来（`Other`）、拼不出的回仓库首页，第二项说明是不是退回了首页。远程
+/// 远程 `remote` 上的网页；平台认不出来（「其他」）、拼不出的回仓库首页，第二项说明是不是退回了首页。远程
 /// 不是托管平台的地址是 None。
 pub fn page_url(
     snapshot: &Snapshot,
     remote: &str,
-    flavor: Flavor,
+    forge: &Forge,
     page: Page,
 ) -> Option<(String, bool)> {
     let web = web_of(snapshot, remote)?;
     let url = match page {
-        Page::Commit(id) => web.commit(flavor, id),
-        Page::Branch(branch) => web.branch(flavor, branch),
+        Page::Commit(id) => web.commit(forge, id),
+        Page::Branch(branch) => web.branch(forge, branch),
         Page::NewRequest(branch) => {
             let target = default_branch(snapshot, remote).filter(|target| target != branch);
-            web.new_request(flavor, branch, target.as_deref())
+            web.new_request(forge, branch, target.as_deref())
         }
     };
     Some(match url {
@@ -203,28 +205,25 @@ mod tests {
         );
         assert_eq!(request_source(&snapshot, "none"), None);
         // 本机路径的远程没有网页
-        assert_eq!(web_remotes(&snapshot).len(), 2);
+        let known: Vec<_> = (web_remotes(&snapshot, "").into_iter().map(|web| web.known)).collect();
+        assert_eq!(known, [Some("github".into()), None]);
     }
 
     #[test]
     fn 合并请求合并到远程默认分支() {
         let snapshot = snapshot();
-        let (url, fallback) = page_url(
-            &snapshot,
-            "origin",
-            Flavor::GitHub,
-            Page::NewRequest("solo"),
-        )
-        .unwrap();
+        let github = hosting::find_on("", "github");
+        let (url, fallback) =
+            page_url(&snapshot, "origin", &github, Page::NewRequest("solo")).unwrap();
         assert_eq!(
             url,
             "https://github.com/me/kuai/compare/main...solo?expand=1"
         );
         assert!(!fallback);
         let (url, fallback) =
-            page_url(&snapshot, "origin", Flavor::Other, Page::Commit("abc")).unwrap();
+            page_url(&snapshot, "origin", &Forge::other(), Page::Commit("abc")).unwrap();
         assert_eq!(url, "https://github.com/me/kuai");
         assert!(fallback);
-        assert!(page_url(&snapshot, "local", Flavor::GitHub, Page::Commit("abc")).is_none());
+        assert!(page_url(&snapshot, "local", &github, Page::Commit("abc")).is_none());
     }
 }

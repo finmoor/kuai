@@ -112,6 +112,97 @@ pub enum Cmd {
     Plugin(PluginCmd),
     #[command(subcommand, about = tr("通知渠道：会话等待确认、定时任务未能运行时发送到 Webhook、Telegram 等"))]
     Notify(NotifyCmd),
+    #[command(subcommand, about = tr("托管平台：GitHub、GitLab 等，查看和创建合并请求"))]
+    Forge(ForgeCmd),
+}
+
+#[derive(Subcommand)]
+pub enum ForgeCmd {
+    #[command(about = tr("列出仓库用到的托管平台"))]
+    List {
+        #[arg(long, help = tr("逐个测试登录"))]
+        check: bool,
+    },
+    #[command(about = tr("列出可指定的平台及各自要填的项"))]
+    Types,
+    #[command(about = tr("指定主机名使用的平台，填写令牌"))]
+    Set {
+        #[arg(value_name = trc("参数名", "主机名"), help = tr("如 git.example.com，有端口时一并写上"))]
+        host: String,
+        #[arg(value_name = trc("参数名", "名称=值"), help = tr("要改的项；「名称=」清除，密码只写名称，随后输入"))]
+        values: Vec<String>,
+        #[arg(long, value_name = trc("参数名", "平台"), help = tr("编号见 kuai forge types；不写则不变"))]
+        forge: Option<String>,
+    },
+    #[command(about = tr("删除对主机名的设置"))]
+    Delete {
+        #[arg(value_name = trc("参数名", "主机名"))]
+        host: String,
+    },
+    #[command(about = tr("测试登录"))]
+    Test {
+        #[arg(value_name = trc("参数名", "主机名"))]
+        host: String,
+    },
+    #[command(about = tr("列出合并请求"))]
+    Requests {
+        #[command(flatten)]
+        at: ForgeRepo,
+        #[arg(long, value_name = trc("参数名", "分支"), help = tr("仅列出此来源分支的"))]
+        branch: Option<String>,
+        #[arg(long, value_enum, default_value = "open", value_name = trc("参数名", "状态"))]
+        state: RequestStateArg,
+        #[arg(long, default_value_t = 0, hide_default_value = true, value_name = trc("参数名", "数量"), help = tr("每页数量，默认 20"))]
+        limit: usize,
+        #[arg(long, value_name = trc("参数名", "页"), help = tr("从此页继续"))]
+        page: Option<String>,
+        #[arg(long, help = tr("立即读取；默认使用一分钟内的结果"))]
+        refresh: bool,
+    },
+    #[command(about = tr("列出提交的检查"))]
+    Checks {
+        #[arg(value_name = trc("参数名", "提交"), help = tr("默认为 HEAD"))]
+        commits: Vec<String>,
+        #[command(flatten)]
+        at: ForgeRepo,
+        #[arg(long, help = tr("立即读取；默认使用一分钟内的结果"))]
+        refresh: bool,
+    },
+    #[command(about = tr("创建合并请求；来源分支须已推送"))]
+    Create {
+        #[command(flatten)]
+        at: ForgeRepo,
+        #[arg(long, value_name = trc("参数名", "文字"), help = tr("默认为提交说明的首行；有多个提交时为分支名"))]
+        title: Option<String>,
+        #[arg(long, value_name = trc("参数名", "文字"), help = tr("描述；- 表示从标准输入读取"))]
+        body: Option<String>,
+        #[arg(long, value_name = trc("参数名", "分支"), help = tr("来源分支，默认为当前分支"))]
+        source: Option<String>,
+        #[arg(long, value_name = trc("参数名", "分支"), help = tr("目标分支，默认为远程的默认分支"))]
+        target: Option<String>,
+        #[arg(long, help = tr("创建为草稿"))]
+        draft: bool,
+    },
+}
+
+#[derive(Args)]
+pub struct ForgeRepo {
+    #[arg(long, value_name = trc("参数名", "仓库"), help = tr("仓库的路径或名称；默认为当前目录"))]
+    pub repo: Option<String>,
+    #[arg(long, value_name = trc("参数名", "远程"), help = tr("默认为当前分支的上游所在的远程"))]
+    pub remote: Option<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum RequestStateArg {
+    #[value(help = trc("合并请求", "打开"))]
+    Open,
+    #[value(help = tr("已合并"))]
+    Merged,
+    #[value(help = trc("合并请求", "已关闭"))]
+    Closed,
+    #[value(help = tr("全部"))]
+    All,
 }
 
 #[derive(Subcommand)]

@@ -615,6 +615,15 @@ impl Channel {
         }
     }
 
+    /// 是哪台电脑（[`Hello::machine`]）：查它上面的插件带来了什么。本机的还没连上 kuaid 时是空的。
+    pub fn machine(&self) -> String {
+        match self {
+            Channel::Local => remote::Connection::shared_local_ready()
+                .map_or(String::new(), |conn| conn.hello.machine.clone()),
+            Channel::Remote(conn) => conn.hello.machine.clone(),
+        }
+    }
+
     /// 仓库目录里面还有哪些仓库（相对仓库根的路径），见 [`fr_core::files::find_repos`]。
     pub fn fs_repos(&self, repo: &str) -> BoxFuture<'static, Result<SubRepos>> {
         match self {

@@ -39,6 +39,7 @@ pub(crate) mod client;
 mod daemon;
 mod data;
 mod files;
+mod forge;
 mod form;
 mod library;
 mod notify;
@@ -210,6 +211,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Skill(cmd) => skill::skill(ctx, cmd),
         Cmd::Plugin(cmd) => plugin::plugin(ctx, cmd),
         Cmd::Notify(cmd) => notify::notify(ctx, cmd),
+        Cmd::Forge(cmd) => forge::forge(ctx, cmd),
     }
 }
 

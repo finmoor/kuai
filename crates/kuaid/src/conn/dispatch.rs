@@ -566,6 +566,17 @@ pub(super) fn handle(
                 conn.reply(id, shared.sources.request(&shared, &method, params));
             });
         }
+        // 托管平台：要读仓库的远程、问平台
+        method if method.starts_with(fr_core::forge::PREFIX) => {
+            let called = Called::new(conn, id, &request.params);
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let (method, params) = (method.to_string(), request.params);
+            called.spawn(move || {
+                let repos = || shared.workspaces.get().repos.clone();
+                let done = (shared.native.plugins()).forge_request(&method, params, repos);
+                conn.reply(id, done);
+            });
+        }
         method if method.starts_with("plugin.") => {
             let (conn, shared) = (conn.clone(), shared.clone());
             let (method, params) = (method.to_string(), request.params);

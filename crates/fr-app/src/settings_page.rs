@@ -46,16 +46,13 @@ pub struct SettingsPage {
 /// 各主机用的是哪种托管平台（打开提交、分支、合并请求的网页时按它拼地址）：一行一个主机，
 /// 可以换一种、可以删掉。
 fn hosting_table(app: &Entity<AppState>, cx: &mut App) -> AnyElement {
-    use fr_core::hosting::Flavor;
+    use fr_core::hosting::{find_on, forges_on};
     let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
-    let hosts: Vec<(String, Flavor)> = app
-        .read(cx)
-        .settings
-        .hosting
-        .iter()
-        .map(|(host, flavor)| (host.clone(), *flavor))
-        .collect();
-    let rows = hosts.into_iter().enumerate().map(|(ix, (host, flavor))| {
+    // 能选的照本机装的插件：各台主机上指定的在那台主机上改
+    let machine = fr_channel::Channel::Local.machine();
+    let hosts: Vec<(String, String)> = app.read(cx).settings.hosting.clone().into_iter().collect();
+    let rows = hosts.into_iter().enumerate().map(|(ix, (host, key))| {
+        let (picked, machine) = (find_on(&machine, &key), machine.clone());
         let (pick_app, pick_host) = (app.clone(), host.clone());
         let (drop_app, drop_host) = (app.clone(), host.clone());
         h_flex()
@@ -72,19 +69,20 @@ fn hosting_table(app: &Entity<AppState>, cx: &mut App) -> AnyElement {
                 Button::new(("hosting-flavor", ix))
                     .small()
                     .outline()
-                    .label(flavor.label())
+                    .label(picked.label().to_string())
                     .dropdown_caret(true)
                     .dropdown_menu(move |mut menu, _, _| {
-                        for choice in Flavor::ALL {
+                        for choice in forges_on(&machine) {
                             let (app, host) = (pick_app.clone(), pick_host.clone());
+                            let key = choice.key();
                             menu = menu.item(
-                                PopupMenuItem::new(choice.label())
-                                    .checked(choice == flavor)
+                                PopupMenuItem::new(choice.label().to_string())
+                                    .checked(choice == picked)
                                     .on_click(move |_, _, cx| {
-                                        let host = host.clone();
+                                        let (host, key) = (host.clone(), key.clone());
                                         app.update(cx, |app, cx| {
                                             app.update_settings(cx, |s| {
-                                                s.hosting.insert(host, choice);
+                                                s.hosting.insert(host, key);
                                             })
                                         });
                                     }),
