@@ -1,7 +1,8 @@
 //! Windows 的伪终端（ConPTY）：开一个伪控制台，在里面启动 shell。只在终端托管进程（[`super::host`]）里用。
 //!
-//! shell 放进一个作业对象：托管进程退出（或者明说结束）时，里面的程序连同它们起的子进程一起结束；
-//! 自己声明要脱离作业的程序（`CREATE_BREAKAWAY_FROM_JOB`）可以留下，相当于 Linux 上的 nohup。
+//! shell 放进一个作业对象：托管进程退出（或者明说结束）时，里面的程序连同它们起的子进程一起结束。
+//! 留下的只有两种：自己声明要脱离作业的（`CREATE_BREAKAWAY_FROM_JOB`），相当于 Linux 上的 nohup；
+//! 别的会话正用着的后台服务（[`super::shared`]）。
 //!
 //! 伪控制台优先用 kuaid 旁边的新版 ConPTY（`conpty.dll` 加 `OpenConsole.exe`，Windows 终端用的那套，
 //! 随 Kuai 带来，见 `vendor/conpty`），没有或开不了才用系统自带的。系统自带的把程序要鼠标的请求
@@ -21,11 +22,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{
     COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
 };
-use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
-};
+use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
 };
@@ -39,7 +36,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::core::HRESULT;
 use windows_sys::s;
 
-use super::Size;
+use super::{Size, shared};
 
 /// 一套伪控制台的函数：系统自带的，或者随带的 `conpty.dll` 里的（签名一样，见它的 `conpty.h`）。
 #[derive(Clone, Copy)]
@@ -217,15 +214,13 @@ impl Console {
         }
     }
 
-    /// 强行结束 shell 和它起的所有程序。
+    /// 强行结束 shell 和它起的所有程序，别的会话正用着的后台服务除外。
     pub fn terminate(&self) {
-        // SAFETY: 两个句柄一直留着
-        unsafe {
-            if !self.job.is_null() {
-                TerminateJobObject(self.job, 1);
-            }
-            TerminateProcess(self.process, 1);
+        if !self.job.is_null() {
+            shared::end(self.job);
         }
+        // SAFETY: 句柄一直留着
+        unsafe { TerminateProcess(self.process, 1) };
     }
 }
 
@@ -300,15 +295,7 @@ fn start_process(
     let job = unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if !job.is_null() {
-            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            limits.BasicLimitInformation.LimitFlags =
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-            SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                (&raw const limits).cast(),
-                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
+            shared::limit(job, shared::TOGETHER);
             AssignProcessToJobObject(job, info.hProcess);
         }
         ResumeThread(info.hThread);
