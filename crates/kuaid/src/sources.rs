@@ -1,7 +1,8 @@
 //! 主机来源：插件列出一批主机（清单的 `[[hosts]]`），叠在名单上（[`fr_core::store::Found`]）推给各端。
 //! 不存盘、不同步。有客户端连着时照清单写的隔几分钟列一次；列不成的留着上次的，写明原因。
 //!
-//! 各个来源的设置（默认用户名、默认密钥、清单里声明的几样）存在 [`FILE`]。
+//! 各个来源的设置（默认用户名、默认密钥、清单里声明的几样）存在 [`FILE`]，密码类的另存（见
+//! `native::safe`）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -143,12 +144,10 @@ impl Sources {
         let id = format!("{plugin}/{}", def.id);
         let turn = (self.state.locked().turns.entry(id.clone()).or_default()).clone();
         let _turn = turn.locked();
-        let values = {
-            let state = self.state.locked();
-            let kept = state.configs.get(&id).cloned().unwrap_or_default();
-            form::filled(&def.fields, &form::declared(&def.fields, &kept.values))
-        };
-        let done = shared.native.list_hosts(plugin, &def.id, values);
+        self.move_secrets(shared, plugin, def);
+        let kept = (self.state.locked().configs.get(&id).cloned()).unwrap_or_default();
+        let values = form::filled(&def.fields, &whole(shared, plugin, def, &kept));
+        let done = shared.native.list_hosts(plugin, def, values);
         let mut state = self.state.locked();
         let last = state.last.entry(id.clone()).or_insert_with(|| Last {
             at: Instant::now(),
@@ -169,6 +168,22 @@ impl Sources {
                 err
             }
         };
+    }
+
+    /// 以前写在文件里的密码类搬走。
+    fn move_secrets(&self, shared: &Shared, plugin: &str, def: &HostsDef) {
+        let mut state = self.state.locked();
+        let Some(config) = state.configs.get_mut(&format!("{plugin}/{}", def.id)) else {
+            return;
+        };
+        let plugins = shared.native.plugins();
+        let changed = plugins.take_in(plugin, &safe_id(def), &def.fields, &mut config.values);
+        if changed
+            && let Some(file) = &state.file
+            && let Err(err) = crate::private::save(file, Some(&state.configs))
+        {
+            crate::daemon::log(&format!("主机来源的设置存不下来：{err:#}"));
+        }
     }
 
     /// 现在的叠在名单上，变了的推给各端。
@@ -214,8 +229,8 @@ impl Sources {
         let wanted = match method {
             m::HOSTS_CONFIGURE => {
                 let ask: SourceSet = serde_json::from_value(params).map_err(bad)?;
-                let (_, def) = find(&ask.hosts)?;
-                self.configure(shared, def, &ask)?;
+                let (plugin, def) = find(&ask.hosts)?;
+                self.configure(shared, plugin, def, &ask)?;
                 ask.hosts
             }
             _ => {
@@ -229,11 +244,13 @@ impl Sources {
         let picked: Vec<_> = (sources.iter())
             .filter(|(plugin, def)| wanted.is_empty() || format!("{plugin}/{}", def.id) == wanted)
             .collect();
-        let lang = fr_core::i18n::lang();
+        let (lang, caller) = (fr_core::i18n::lang(), crate::native::caller::current());
         std::thread::scope(|scope| {
             for (plugin, def) in &picked {
+                let caller = caller.clone();
                 scope.spawn(move || {
                     let _lang = fr_core::i18n::scoped(Some(lang));
+                    let _caller = crate::native::caller::scoped(caller);
                     self.list(shared, plugin, def);
                 });
             }
@@ -246,7 +263,7 @@ impl Sources {
                 let config = (state.configs.get(&format!("{plugin}/{}", def.id)))
                     .cloned()
                     .unwrap_or_default();
-                let (values, set) = form::public(&def.fields, &config.values);
+                let (values, set) = form::public(&def.fields, &whole(shared, plugin, def, &config));
                 HostSource {
                     found: state.found(plugin, def, &|key| store.key(key).is_some()),
                     user: config.user,
@@ -260,7 +277,13 @@ impl Sources {
         Ok(serde_json::to_value(Listed { sources })?)
     }
 
-    fn configure(&self, shared: &Shared, def: &HostsDef, ask: &SourceSet) -> Result<()> {
+    fn configure(
+        &self,
+        shared: &Shared,
+        plugin: &str,
+        def: &HostsDef,
+        ask: &SourceSet,
+    ) -> Result<()> {
         let user = ask.user.as_deref().map(str::trim);
         if user.is_some_and(|user| !user.is_empty() && !plain_user(user)) {
             return Err(ApiError::new(ErrorCode::BadRequest, tr("用户名无效")).into());
@@ -280,9 +303,13 @@ impl Sources {
             config.key = key.to_string();
         }
         if !ask.values.is_empty() {
-            config.values = form::merge(&def.fields, &config.values, &ask.values);
-            form::check(&def.fields, &config.values)
+            let kept = whole(shared, plugin, def, &config);
+            let values = form::merge(&def.fields, &kept, &ask.values);
+            form::check(&def.fields, &values)
                 .map_err(|err| ApiError::new(ErrorCode::BadRequest, err))?;
+            config.values = (shared.native.plugins())
+                .put_away(plugin, &safe_id(def), &def.fields, values)
+                .map_err(anyhow::Error::msg)?;
         }
         let mut configs = state.configs.clone();
         configs.insert(ask.hosts.clone(), config);
@@ -326,6 +353,16 @@ impl Sources {
             ));
         }
     }
+}
+
+/// 来源的密码类存在 `native::safe` 的哪一份里。
+fn safe_id(def: &HostsDef) -> String {
+    format!("hosts/{}", def.id)
+}
+
+/// 来源现在填的，密码类的也在。
+fn whole(shared: &Shared, plugin: &str, def: &HostsDef, config: &Config) -> Values {
+    (shared.native.plugins()).whole(plugin, &safe_id(def), &def.fields, &config.values)
 }
 
 impl State {

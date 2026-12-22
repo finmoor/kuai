@@ -10,6 +10,7 @@
 
 ```toml
 [[preview]]
+id = "jupyter"
 extensions = ["ipynb"]   # 不带点，不分大小写
 name = "Jupyter"         # 是什么文件。现在还没有地方显示
 ```

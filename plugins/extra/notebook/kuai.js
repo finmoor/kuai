@@ -82,14 +82,15 @@ function notify(method, params = {}) {
   send({ method, params });
 }
 
-/** 问 kuaid 一件事，最多等 `ms` 毫秒。 */
+/** 问 kuaid 一件事，最多等 `ms` 毫秒；0 是一直等。 */
 function ask(method, params = {}, ms = 10000) {
   return new Promise((resolve, reject) => {
     const id = ++asked;
-    const timer = setTimeout(() => {
+    const late = () => {
       waiting.delete(id);
       reject(fail("Kuai 没有回答", { code: codes.TIMEOUT, en: "No answer from Kuai" }));
-    }, ms);
+    };
+    const timer = ms ? setTimeout(late, ms) : undefined;
     waiting.set(id, { resolve, reject, timer });
     send({ id, method, params });
   });
@@ -104,6 +105,27 @@ async function sessions() {
 function notice(what) {
   return ask("host.notice", what);
 }
+
+/**
+ * 做到一半问用户：弹一个框，等他填好，回各格的值。`by` 是请求里带着的那个；`what` 是
+ * `{title, text, fields, errors, confirm}`，`fields` 和清单里的字段一个写法，不写就是问他确不确定。他取消了、
+ * 没人在场时抛 `CANCELLED`，不接就是这个请求也取消了。
+ */
+async function askUser(by, what) {
+  return (await ask("host.ask", { ...what, ask: by?.ask ?? "" }, 0)).values;
+}
+
+/** 做到哪了，显示给用户：`{text, done, total}`，都可以不写。`by` 是请求里带着的那个。 */
+function progress(by, what) {
+  if (by?.ask) notify("host.progress", { ...what, ask: by.ask });
+}
+
+/** 插件自己的密码、令牌，存在系统的密钥库里：`get` 没存过的是 null。 */
+const keep = {
+  get: async (id) => (await ask("host.keep.get", { id })).value,
+  set: (id, value) => ask("host.keep.set", { id, value }),
+  delete: (id) => ask("host.keep.delete", { id }),
+};
 
 /** 触发器该运行了：`key` 是 `trigger.watch` 给的，`summary` 写进运行记录。 */
 function fired(key, summary = "") {
@@ -155,7 +177,8 @@ function errorOf(method, err) {
  *   `fail(…)`。`signal` 是 AbortSignal：kuaid 不等了（取消、超时）就触发，做得久的看着它停手。
  * - `start`：握手前先做的（连上什么、起本机的服务），做完才算起来；抛错就是起不来，原因写进日志。
  * - `on`：kuaid 发的通知，方法名 → `(params) => {}`。
- * - `lanes`：能同时处理几个请求。默认 `{ watch: 4 }`；一次只做一件的写 `{ watch: 1 }`，多的 kuaid 排着。
+ * - `lanes`：能同时处理几个请求，多的 kuaid 排着。默认 `{ watch: 4, act: 4 }`，`act` 是做得久的那几种（见
+ *   docs/protocol.md）；一次只做一件的写 1。
  */
 function serve(methods, { start, on = {}, lanes } = {}) {
   // 标准输出是协议用的：顺手写的 console.log 改到日志里
@@ -234,4 +257,23 @@ function serve(methods, { start, on = {}, lanes } = {}) {
   }
 }
 
-module.exports = { PROTOCOL, ask, codes, dataDir, dirty, fail, fired, load, log, notice, notify, save, serve, sessions, settings };
+module.exports = {
+  PROTOCOL,
+  ask,
+  askUser,
+  codes,
+  dataDir,
+  dirty,
+  fail,
+  fired,
+  keep,
+  load,
+  log,
+  notice,
+  notify,
+  progress,
+  save,
+  serve,
+  sessions,
+  settings,
+};

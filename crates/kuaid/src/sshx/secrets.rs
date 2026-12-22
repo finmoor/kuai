@@ -24,6 +24,7 @@ use fr_core::secrets::{Entry, Login};
 use fr_core::store::{Host, Store};
 use serde::{Deserialize, Serialize};
 
+use crate::keyring::{self, Kept, Kepts, Keyring, credman};
 use crate::private;
 
 const FILE: &str = "ssh-secrets.json";
@@ -33,28 +34,17 @@ const META: &str = "ssh-secrets-meta.json";
 /// 读写排着队做
 static LOCK: Mutex<()> = Mutex::new(());
 
-/// 文件里的一条。
-#[derive(Serialize, Deserialize)]
-#[serde(untagged)]
-enum Kept {
-    Bound {
-        secret: String,
-        binding: String,
-    },
-    /// 2.6 以前存的：没记对哪种登录作数，不用（连接时再问），整理时删掉
-    Legacy(String),
-}
+/// 凭据管理器里的名字是 `kuai:server:<主机 id>`，和名单里的主机（[`crate::secrets`]）是同一套
+const RING: Keyring = Keyring::new("kuai:server:");
 
-impl Kept {
-    /// 对得上 `binding` 的密码、口令。
-    fn for_login(&self, binding: &str) -> Option<&str> {
-        match self {
-            Kept::Bound {
-                secret,
-                binding: saved,
-            } if saved == binding => Some(secret),
-            _ => None,
-        }
+/// 对得上 `binding` 的密码、口令。
+fn for_login<'a>(kept: &'a Kept, binding: &str) -> Option<&'a str> {
+    match kept {
+        Kept::Bound {
+            secret,
+            binding: saved,
+        } if saved == binding => Some(secret),
+        _ => None,
     }
 }
 
@@ -86,59 +76,9 @@ pub fn path(store: &Path) -> PathBuf {
     store.with_file_name(FILE)
 }
 
-/// 用不用凭据管理器（见上）。
-#[cfg(all(windows, not(test)))]
-fn credman() -> bool {
-    !crate::dirs::isolated()
-}
-
-#[cfg(not(all(windows, not(test))))]
-fn credman() -> bool {
-    false
-}
-
-/// 凭据管理器里主机 `id` 那一条；只在 [`credman`] 为真时用。
-#[cfg(windows)]
-mod cred {
-    use fr_core::secrets::{Entry, credman};
-
-    fn target(id: &str) -> String {
-        format!("kuai:server:{id}")
-    }
-
-    pub fn read(id: &str) -> Result<Vec<Entry>, String> {
-        credman::read(&target(id))
-    }
-
-    pub fn write(id: &str, account: &str, binding: &str, secret: &str) -> Result<(), String> {
-        credman::write(&target(id), account, binding, secret)
-    }
-
-    pub fn delete(id: &str) -> Result<(), String> {
-        credman::delete(&target(id))
-    }
-}
-
-#[cfg(not(windows))]
-mod cred {
-    use fr_core::secrets::Entry;
-
-    pub fn read(_: &str) -> Result<Vec<Entry>, String> {
-        Ok(Vec::new())
-    }
-
-    pub fn write(_: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
-        Err(String::new())
-    }
-
-    pub fn delete(_: &str) -> Result<(), String> {
-        Ok(())
-    }
-}
-
 /// 凭据管理器里主机 `host`（套上分组默认值以后的）那一条对得上它现在这种登录的；没有、读不了是 None。
 fn cred_usable(host: &Host) -> Option<String> {
-    (cred::read(&host.id).ok()?.into_iter())
+    (RING.stored(&host.id).ok()?.into_iter())
         .find(|entry: &Entry| with_login(host, |login| fr_core::secrets::usable(entry, login)))
         .map(|entry| entry.secret)
 }
@@ -146,10 +86,10 @@ fn cred_usable(host: &Host) -> Option<String> {
 /// 存着的、对得上各台主机现在这种登录的，按主机 id。没有、读不了是空的。
 pub fn load(path: &Path, store: &Store) -> BTreeMap<String, String> {
     let _lock = LOCK.locked();
-    let all: BTreeMap<String, Kept> = private::load(path);
+    let all: Kepts = private::load(path);
     let mut found: BTreeMap<String, String> = (all.into_iter())
         .filter_map(|(id, kept)| {
-            let secret = kept.for_login(&current(store, &id)?)?.to_string();
+            let secret = for_login(&kept, &current(store, &id)?)?.to_string();
             Some((id, secret))
         })
         .collect();
@@ -186,42 +126,18 @@ pub fn set(path: &Path, store: &Store, host: &str, secret: Option<&str>) -> Resu
                     .resolved(host)
                     .ok_or_else(|| anyhow::anyhow!(fr_core::tf!("未找到主机 {id}", id = host)))?;
                 let binding = binding_of(&resolved);
-                let stored = credman()
-                    && match cred::write(host, &resolved.destination, &binding, secret) {
-                        Ok(()) => true,
-                        Err(err) => {
-                            crate::daemon::log(&format!(
-                                "SSH 主机 {host} 的密码存不进凭据管理器，存进文件：{err}"
-                            ));
-                            false
-                        }
-                    };
-                let mut all: BTreeMap<String, Kept> = private::read(path)?;
-                let changed = match stored {
-                    // 存进了凭据管理器：文件里原来的不留
-                    true => all.remove(host).is_some(),
-                    false => {
-                        // 凭据管理器里原来的那条排在前面：删得掉就删
-                        if credman() {
-                            let _ = cred::delete(host);
-                        }
-                        let secret = secret.to_string();
-                        all.insert(host.to_string(), Kept::Bound { secret, binding });
-                        true
-                    }
-                };
+                let mut all: Kepts = private::read(path)?;
+                let changed = RING.put(&mut all, host, (&resolved.destination, &binding), secret);
                 if changed {
-                    write(path, &all)?;
+                    keyring::save(path, &all)?;
                 }
             }
             None => {
-                let mut all: BTreeMap<String, Kept> = private::read(path)?;
+                let mut all: Kepts = private::read(path)?;
                 if all.remove(host).is_some() {
-                    write(path, &all)?;
+                    keyring::save(path, &all)?;
                 }
-                if credman() {
-                    cred::delete(host).map_err(|err| anyhow::anyhow!("{err}"))?;
-                }
+                RING.forget(host)?;
             }
         }
     }
@@ -231,17 +147,15 @@ pub fn set(path: &Path, store: &Store, host: &str, secret: Option<&str>) -> Resu
 /// 插件卸载了：它列出来的主机（编号以 `prefix` 开头，凭据管理器里的照 `ids`）存着的都删掉。
 pub fn forget_found(path: &Path, prefix: &str, ids: &[String]) -> Result<()> {
     let _lock = LOCK.locked();
-    if credman() {
-        for id in ids {
-            cred::delete(id).map_err(|err| anyhow::anyhow!("{err}"))?;
-        }
+    for id in ids {
+        RING.forget(id)?;
     }
-    let mut all: BTreeMap<String, Kept> = private::read(path)?;
+    let mut all: Kepts = private::read(path)?;
     let before = all.len();
     all.retain(|id, _| !id.starts_with(prefix));
     match all.len() == before {
         true => Ok(()),
-        false => write(path, &all),
+        false => keyring::save(path, &all),
     }
 }
 
@@ -253,24 +167,24 @@ pub fn prune(path: &Path, store: &Store, changed: &[String]) -> Vec<String> {
         for id in changed {
             let usable = store.resolved(id).as_ref().and_then(cred_usable).is_some();
             // 读不了的不动：取的时候反正要对一遍
-            let stored = cred::read(id).is_ok_and(|entries| !entries.is_empty());
+            let stored = RING.stored(id).is_ok_and(|entries| !entries.is_empty());
             if stored
                 && !usable
-                && let Err(err) = cred::delete(id)
+                && let Err(err) = RING.forget(id)
             {
                 crate::daemon::log(&format!("删不掉 SSH 主机 {id} 不再作数的密码、口令：{err}"));
             }
         }
     }
     // 读不出来就不动：照空表写回会冲掉存着的
-    let Ok(mut all) = private::read::<BTreeMap<String, Kept>>(path) else {
+    let Ok(mut all) = private::read::<Kepts>(path) else {
         return Vec::new();
     };
     let mut dropped = Vec::new();
     all.retain(|id, kept| {
         // 插件列出来的现在不在名单上（还没列、停用了）：留着，卸载时再删
         let keep = match current(store, id) {
-            Some(now) => kept.for_login(&now).is_some(),
+            Some(now) => for_login(kept, &now).is_some(),
             None => found(id),
         };
         if !keep {
@@ -279,7 +193,7 @@ pub fn prune(path: &Path, store: &Store, changed: &[String]) -> Vec<String> {
         keep
     });
     if !dropped.is_empty()
-        && let Err(err) = write(path, &all)
+        && let Err(err) = keyring::save(path, &all)
     {
         crate::daemon::log(&format!("删不掉 SSH 主机不再作数的密码、口令：{err:#}"));
     }
@@ -343,22 +257,15 @@ fn mark(path: &Path, host: &str, binding: String, gone: bool) -> Result<()> {
 }
 
 /// 存着的原样读出来（不看现在作不作数）：主机 `id`、对 `binding` 作数的那一条。
-fn stored(all: &BTreeMap<String, Kept>, id: &str, binding: &str) -> Option<String> {
-    if credman()
-        && let Ok(entries) = cred::read(id)
+fn stored(all: &Kepts, id: &str, binding: &str) -> Option<String> {
+    if let Ok(entries) = RING.stored(id)
         && let Some(entry) = entries
             .into_iter()
             .find(|entry| entry.binding.as_deref() == Some(binding))
     {
         return Some(entry.secret);
     }
-    match all.get(id) {
-        Some(Kept::Bound {
-            secret,
-            binding: saved,
-        }) if saved == binding => Some(secret.clone()),
-        _ => None,
-    }
+    for_login(all.get(id)?, binding).map(str::to_string)
 }
 
 /// 交换用：存着的密码、口令和墓碑，带着时间戳（键是 `h:<主机 id>`）。没记过时间戳的（升级上来的）现在
@@ -373,7 +280,7 @@ fn export_locked(path: &Path, store: &Store) -> BTreeMap<String, Secret> {
     let Ok(mut marks) = private::read::<BTreeMap<String, Mark>>(&meta) else {
         return BTreeMap::new();
     };
-    let all: BTreeMap<String, Kept> = private::load(path);
+    let all: Kepts = private::load(path);
     let mut added = false;
     // 升级上来的：存着、还作数，但没有时间戳
     for host in &store.hosts {
@@ -448,7 +355,7 @@ pub fn import(
 ) -> Result<bool> {
     let _lock = LOCK.locked();
     let mut mine = export_locked(path, store);
-    let mut all: BTreeMap<String, Kept> = private::read(path)?;
+    let mut all: Kepts = private::read(path)?;
     let mut moved = false;
     for (from, to) in renamed {
         if let Some(secret) = mine.remove(from) {
@@ -466,9 +373,7 @@ pub fn import(
     for (from, _) in renamed {
         if let Some(id) = from.strip_prefix("h:") {
             file_changed |= all.remove(id).is_some();
-            if credman() {
-                let _ = cred::delete(id);
-            }
+            let _ = RING.forget(id);
         }
     }
     let keys = path.with_file_name(super::vault::FOLDER);
@@ -494,23 +399,11 @@ pub fn import(
             Some(value) => {
                 let account =
                     (store.host(id).map(|host| host.destination.clone())).unwrap_or_default();
-                let stored = credman() && cred::write(id, &account, &secret.binding, value).is_ok();
-                if stored {
-                    file_changed |= all.remove(id).is_some();
-                } else {
-                    let kept = Kept::Bound {
-                        secret: value.clone(),
-                        binding: secret.binding.clone(),
-                    };
-                    all.insert(id.to_string(), kept);
-                    file_changed = true;
-                }
+                file_changed |= RING.put(&mut all, id, (&account, &secret.binding), value);
             }
             None => {
                 file_changed |= all.remove(id).is_some();
-                if credman() {
-                    let _ = cred::delete(id);
-                }
+                let _ = RING.forget(id);
             }
         }
     }
@@ -518,13 +411,11 @@ pub fn import(
     for key in before.keys().filter(|key| !mine.contains_key(*key)) {
         if let Some(id) = key.strip_prefix("h:") {
             file_changed |= all.remove(id).is_some();
-            if credman() {
-                let _ = cred::delete(id);
-            }
+            let _ = RING.forget(id);
         }
     }
     if file_changed {
-        write(path, &all)?;
+        keyring::save(path, &all)?;
     }
     let marks: BTreeMap<String, Mark> = (mine.into_iter())
         .map(|(key, secret)| {
@@ -538,11 +429,6 @@ pub fn import(
         .collect();
     private::save(&meta_path(path), (!marks.is_empty()).then_some(&marks))?;
     Ok(true)
-}
-
-/// 整份换掉；一条都没有了，文件也不留。
-fn write(path: &Path, all: &BTreeMap<String, Kept>) -> Result<()> {
-    private::save(path, (!all.is_empty()).then_some(all))
 }
 
 #[cfg(test)]

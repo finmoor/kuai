@@ -191,7 +191,7 @@ impl Client {
         };
         let ask = json!({
             "api": protocol::API,
-            "client": format!("kuai-cli/{}", crate::VERSION),
+            "client": fr_core::offers::Client::hello(),
             "lang": lang().code(),
         });
         client.hello = client.call_as(m::HELLO, ask)?;
@@ -252,7 +252,7 @@ impl Client {
     fn join(&mut self, key: &str, name: &str) -> Result<()> {
         let ask = HelloAsk {
             api: protocol::API,
-            client: format!("kuai-cli/{}", crate::VERSION),
+            client: fr_core::offers::Client::hello(),
             lang: lang().code().into(),
             host: key.to_string(),
             ..HelloAsk::default()
@@ -424,6 +424,15 @@ impl Client {
 
 /// kuaid 问的话：在终端里问人，回答原样给；不在终端里取消（null）。
 fn answer(ask: &Ask) -> Value {
+    if let Some(form) = &ask.form {
+        return match super::form::fill(form) {
+            Ok(text) => Value::String(text),
+            Err(err) => {
+                errln!("{err:#}");
+                Value::Null
+            }
+        };
+    }
     if !super::out::can_ask() {
         return Value::Null;
     }
@@ -447,7 +456,7 @@ fn answer(ask: &Ask) -> Value {
                 }
             })
         }
-        AskKind::Text => super::tty::line(&prompt_text(&ask.prompt)),
+        AskKind::Text | AskKind::Form => super::tty::line(&prompt_text(&ask.prompt)),
     };
     match asked {
         Ok(text) => Value::String(text),

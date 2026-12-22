@@ -164,6 +164,11 @@ pub enum NotifyCmd {
 pub enum PluginCmd {
     #[command(about = tr("列出插件"))]
     List,
+    #[command(about = tr("查看插件：提供哪些功能、正在使用的项目"))]
+    Show {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+    },
     #[command(about = tr("列出各 AI 程序的各组由哪个插件提供"))]
     Programs,
     #[command(about = tr("安装插件；安装后需启用"))]
@@ -207,6 +212,21 @@ pub enum PluginCmd {
         file: Option<String>,
         #[arg(long, value_name = trc("参数名", "路径"), conflicts_with_all = ["session", "file"], help = tr("对这个仓库"))]
         repo: Option<String>,
+        #[arg(long, value_name = trc("参数名", "名称=值"), help = tr("预先回答插件的提问，可重复使用"))]
+        answer: Vec<String>,
+    },
+    #[command(about = tr("列出字段的可选值，由插件提供"))]
+    Options {
+        #[arg(value_name = trc("参数名", "名称"), help = tr("插件名称"))]
+        name: String,
+        #[arg(value_name = trc("参数名", "对象"), help = tr("写成「种类/编号」；插件自己的设置写 setting"))]
+        of: String,
+        #[arg(value_name = trc("参数名", "字段"))]
+        field: String,
+        #[arg(value_name = trc("参数名", "文字"), help = tr("只列出匹配的值"))]
+        query: Option<String>,
+        #[arg(long = "with", value_name = trc("参数名", "名称=值"), help = tr("其他字段的值，可重复使用"))]
+        with: Vec<String>,
     },
     #[command(about = tr("查看或填写插件的设置"))]
     Config {

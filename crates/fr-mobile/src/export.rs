@@ -73,7 +73,7 @@ impl Core {
         let Some(conn) = self.inner.conn_of(&host) else {
             return Vec::new();
         };
-        (fr_core::program::commands(&conn.hello.machine, "session").iter())
+        (fr_core::offers::commands(&conn.hello.machine, "session").iter())
             .map(|command| PluginCommand {
                 plugin: command.plugin.clone(),
                 id: command.id.clone(),

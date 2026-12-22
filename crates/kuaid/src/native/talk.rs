@@ -28,7 +28,8 @@ use fr_plugin::rpc::RpcError;
 use fr_plugin::version::Version;
 use serde_json::json;
 
-use super::plugins::{Plugins, Running};
+use super::plugins::Plugins;
+use super::running::Running;
 use crate::out::Outbox;
 use crate::term::Session;
 use crate::term::screen::Shot;

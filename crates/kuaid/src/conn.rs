@@ -35,6 +35,7 @@ use crate::dial::link::{Down, Sink};
 use crate::dial::{Abort, Front, Hosts, Local, Tunnel};
 use crate::events::Events;
 use crate::files::{self, Uploads};
+use crate::native::caller::{Person, Progress};
 use crate::out::{Outbox, Wire};
 use crate::relay::{Login, Relays};
 use crate::secrets::Secrets;
@@ -242,6 +243,82 @@ fn spawn(job: impl FnOnce() + Send + 'static) {
         let _lang = fr_core::i18n::scoped(Some(lang));
         job();
     });
+}
+
+/// 请求的发起人：插件做到一半要问的、报进度的都到他那里（见 [`crate::native::caller`]）。
+struct Asker {
+    conn: std::sync::Weak<Conn>,
+    request: u64,
+    /// 要不要进度（参数里有 `"progress": true`）
+    progress: bool,
+}
+
+impl Person for Asker {
+    fn ask(&self, form: protocol::AskForm) -> Option<String> {
+        self.conn.upgrade()?.put(Ask {
+            request: self.request,
+            kind: protocol::AskKind::Form,
+            prompt: form.title.clone(),
+            form: Some(Box::new(form)),
+            ..Ask::default()
+        })
+    }
+
+    fn progress(&self, progress: &Progress) {
+        let Some(conn) = self.conn.upgrade().filter(|_| self.progress) else {
+            return;
+        };
+        let chunk = Response {
+            id: self.request,
+            chunk: true,
+            result: Some(json!({ "progress": progress })),
+            ..Default::default()
+        };
+        conn.out.push_latest(self.request, &chunk, &[]);
+    }
+}
+
+/// 一个要交给插件做的请求：插件知道是哪一端发起的、问得到他；取消、断开时请插件停手。
+struct Called {
+    conn: Arc<Conn>,
+    request: u64,
+    caller: crate::native::caller::Caller,
+}
+
+impl Called {
+    fn new(conn: &Arc<Conn>, request: u64, params: &Value) -> Called {
+        let stopped = Arc::new(AtomicBool::new(false));
+        (conn.running.locked()).insert(request, Stop::Flag(stopped.clone()));
+        let caller = crate::native::caller::Caller {
+            client: fr_core::offers::Client::of(&conn.client.locked()),
+            person: Arc::new(Asker {
+                conn: Arc::downgrade(conn),
+                request,
+                progress: params["progress"] == true,
+            }),
+            stopped,
+        };
+        Called {
+            conn: conn.clone(),
+            request,
+            caller,
+        }
+    }
+
+    /// 把 `job` 包成替这个请求做的；在哪个线程里做由调用的人定。
+    fn wrap<T>(self, job: impl FnOnce() -> T) -> impl FnOnce() -> T {
+        move || {
+            let _caller = crate::native::caller::scoped(Some(self.caller));
+            let done = job();
+            self.conn.running.locked().remove(&self.request);
+            done
+        }
+    }
+
+    /// 同 [`spawn`]，替这个请求做。
+    fn spawn(self, job: impl FnOnce() + Send + 'static) {
+        spawn(self.wrap(job));
+    }
 }
 
 /// 参数读不出来。

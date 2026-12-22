@@ -1,10 +1,14 @@
 //! 用 Rust 写插件时的架子：读标准输入、把请求分给 [`Agent`] 的各个方法、把回答写到标准输出。
 //!
 //! 请求各在自己的线程里做（处理请求时不能挡住读输入；同时来几个由 kuaid 照握手报的道数管着）；
-//! 通知按来的先后当场做。心跳当场回。
+//! 通知按来的先后当场做。心跳当场回。kuaid 不等了的请求记下来，做得久的自己隔一会儿看一眼
+//! [`cancelled`]。
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -44,6 +48,40 @@ impl Host {
     pub fn trigger_fired(&self, key: &str, summary: &str) {
         self.0
             .notify("trigger.fired", json!({ "key": key, "summary": summary }));
+    }
+
+    /// 做到一半要人填几样、确认一下（`host.ask`）：等他填完。取消了、没人在场是
+    /// [`RpcError::CANCELLED`]。
+    pub fn ask(&self, ask: &HostAsk) -> Reply<fr_core::form::Values> {
+        // kuaid 那边管着等多久
+        let answer = (self.0).call("host.ask", json!(ask), Duration::from_secs(3600))?;
+        rpc::params(answer).map(|found: HostAnswer| found.values)
+    }
+
+    /// 做到哪了（`host.progress`）。
+    pub fn progress(&self, progress: &HostProgress) {
+        self.0.notify("host.progress", json!(progress));
+    }
+
+    /// 自己存着的密钥 `id`；没存过是 None。
+    pub fn kept(&self, id: &str) -> Reply<Option<String>> {
+        let answer = self.keep("get", id, "")?;
+        rpc::params(answer).map(|found: HostKept| found.value)
+    }
+
+    /// 存一个自己的密钥；空的是删掉。
+    pub fn set_kept(&self, id: &str, value: &str) -> Reply<()> {
+        let what = if value.is_empty() { "delete" } else { "set" };
+        self.keep(what, id, value).map(drop)
+    }
+
+    fn keep(&self, what: &str, id: &str, value: &str) -> Reply<Value> {
+        let keep = HostKeep {
+            id: id.to_string(),
+            value: value.to_string(),
+        };
+        let method = format!("host.keep.{what}");
+        (self.0).call(&method, json!(keep), Duration::from_secs(10))
     }
 
     /// 别的 `host.*` 请求。
@@ -129,6 +167,11 @@ pub trait Agent: Send + Sync + 'static {
         Ok(())
     }
 
+    // 由插件给选项的字段
+    fn field_options(&self, ask: FieldAsk) -> Reply<fr_core::plugins::Options> {
+        Err(RpcError::unsupported())
+    }
+
     // 菜单里的命令
     fn command_run(&self, run: CommandRun) -> Reply<fr_core::plugins::Outcome> {
         Err(RpcError::unsupported())
@@ -174,10 +217,7 @@ pub trait Agent: Send + Sync + 'static {
 
     /// 上面没有的方法。
     fn other(&self, method: &str, params: Value) -> Reply<Value> {
-        Err(RpcError::new(
-            RpcError::METHOD_NOT_FOUND,
-            format!("没有这个方法：{method}"),
-        ))
+        Err(RpcError::no_method(method))
     }
 }
 
@@ -212,6 +252,7 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "files.get" => done(agent.files_get(rpc::params(params)?)),
         "notify.send" => done(agent.notify_send(rpc::params(params)?)),
         "export.render" => rpc::result(agent.export_render(rpc::params(params)?)?),
+        "field.options" => rpc::result(agent.field_options(rpc::params(params)?)?),
         "command.run" => rpc::result(agent.command_run(rpc::params(params)?)?),
         "trigger.watch" => done(agent.trigger_watch(rpc::params(params)?)),
         "trigger.unwatch" => done(agent.trigger_unwatch(rpc::params(params)?)),
@@ -241,6 +282,20 @@ fn notified(agent: &dyn Agent, method: &str, params: Value) {
     }
 }
 
+thread_local! {
+    /// 这个线程做的请求 kuaid 还等不等
+    static STOPPED: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// 现在这个线程做的请求 kuaid 不等了（超时、用户取消、发起的那一端断开）：做得久的看着它停手。
+pub fn cancelled() -> bool {
+    STOPPED.with_borrow(|stopped| {
+        stopped
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    })
+}
+
 /// 在标准输入输出上服务，读到头返回。
 pub fn serve(agent: Arc<dyn Agent>) {
     serve_on(agent, BufReader::new(std::io::stdin()), std::io::stdout());
@@ -250,6 +305,8 @@ pub fn serve(agent: Arc<dyn Agent>) {
 pub fn serve_on(agent: Arc<dyn Agent>, input: impl BufRead, output: impl Write + Send + 'static) {
     let peer = Peer::new(output);
     let reader = peer.clone();
+    // 正在做的：请求的编号 → 不等了
+    let working: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>> = Arc::default();
     reader.read(input, |incoming| match incoming {
         Incoming::Request { id, method, params } => {
             if method == "initialize" {
@@ -258,15 +315,61 @@ pub fn serve_on(agent: Arc<dyn Agent>, input: impl BufRead, output: impl Write +
                 peer.respond(id, reply);
                 return;
             }
-            let (agent, peer) = (agent.clone(), peer.clone());
+            let stopped = Arc::new(AtomicBool::new(false));
+            let number = id.as_u64().unwrap_or_default();
+            (working.lock().unwrap_or_else(|e| e.into_inner())).insert(number, stopped.clone());
+            let (agent, peer, working) = (agent.clone(), peer.clone(), working.clone());
             std::thread::spawn(move || {
+                STOPPED.set(Some(stopped));
                 let reply = request(agent.as_ref(), &method, params);
+                (working.lock().unwrap_or_else(|e| e.into_inner())).remove(&number);
                 peer.respond(id, reply);
             });
         }
         Incoming::Notify { method, params } => match method.as_str() {
             "ping" => peer.notify("pong", params),
+            "cancel" => {
+                let working = working.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(stopped) = params["id"].as_u64().and_then(|id| working.get(&id)) {
+                    stopped.store(true, Ordering::Relaxed);
+                }
+            }
             _ => notified(agent.as_ref(), &method, params),
         },
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 不等了的请求_做的那个线程看得到() {
+        struct Slow;
+        impl Agent for Slow {
+            fn other(&self, method: &str, _: Value) -> Reply<Value> {
+                for _ in 0..500 {
+                    if cancelled() {
+                        return Ok(json!("停了"));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(RpcError::other(method))
+            }
+        }
+        let (read, mut write) = std::io::pipe().unwrap();
+        let (answers, out) = std::io::pipe().unwrap();
+        std::thread::spawn(move || serve_on(Arc::new(Slow), BufReader::new(read), out));
+        for id in [1, 2] {
+            writeln!(write, r#"{{"id":{id},"method":"slow","params":{{}}}}"#).unwrap();
+        }
+        writeln!(write, r#"{{"method":"cancel","params":{{"id":2}}}}"#).unwrap();
+        let mut line = String::new();
+        BufReader::new(answers).read_line(&mut line).unwrap();
+        let answer: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            (&answer["id"], &answer["result"]),
+            (&json!(2), &json!("停了"))
+        );
+    }
 }

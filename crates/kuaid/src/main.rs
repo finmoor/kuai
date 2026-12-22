@@ -46,6 +46,7 @@ mod files;
 mod homes;
 mod hooks;
 mod inspect;
+mod keyring;
 mod launch_env;
 #[cfg(windows)]
 mod logon;

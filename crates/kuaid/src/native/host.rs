@@ -1,0 +1,588 @@
+//! 插件问 kuaid 的（`host.*`）：每件另起线程答，不挡着收它别的消息。
+//!
+//! 做到一半问人（`host.ask`）、报进度（`host.progress`）要带着正在做的那个请求的记号（`by.ask`，见
+//! [`Doing`]）：记号只在请求做的时候、只对收到它的那个插件有用。等人的时间不算进时限，也不占着道。
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use fr_core::form;
+use fr_core::protocol::AskForm;
+use fr_plugin::proto::{HostAnswer, HostAsk, HostKeep, HostKept, HostProgress};
+use fr_plugin::rpc::{self, RpcError};
+use serde_json::{Value, json};
+
+use super::caller::{Caller, Progress};
+use super::safe::{Owner, Safe};
+use super::trace::Trace;
+
+/// 排队最多等这么久
+const QUEUE: Duration = Duration::from_secs(30);
+/// 有人在等的请求，隔这么久看一眼他还等不等
+const LOOK: Duration = Duration::from_millis(100);
+/// 进度最多隔这么久报给客户端一次
+const GAP: Duration = Duration::from_millis(100);
+/// 一个插件同时问着的最多这么多件
+const MOST: u32 = 32;
+/// 提问框里标题、正文、按钮最多几个字，最多几格
+const TITLE: usize = 200;
+const TEXT: usize = 4000;
+const BUTTON: usize = 30;
+const FIELDS: usize = 20;
+/// 插件自己存的一个密钥最长几个字节
+const KEEP: usize = 64 * 1024;
+
+/// 一条道：同时最多放进去几个请求，多的排队。
+pub struct Lane {
+    /// 还能放几个。等人的请求让出来、答完再拿回去时不排队，会少于零
+    free: Mutex<i32>,
+    freed: Condvar,
+}
+
+impl Lane {
+    pub fn new(size: u32) -> Arc<Lane> {
+        Arc::new(Lane {
+            free: Mutex::new(size.clamp(1, 1000) as i32),
+            freed: Condvar::new(),
+        })
+    }
+
+    fn free(&self) -> MutexGuard<'_, i32> {
+        self.free.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 排队进去；排了 [`QUEUE`] 还没轮到、`stopped` 说不等了的不排了。
+    pub fn enter(&self, stopped: impl Fn() -> bool) -> Result<(), RpcError> {
+        let since = Instant::now();
+        let mut free = self.free();
+        while *free <= 0 {
+            if stopped() {
+                return Err(RpcError::cancelled());
+            }
+            if since.elapsed() >= QUEUE {
+                return Err(RpcError::new(RpcError::BUSY, "插件正忙").en("The plugin is busy"));
+            }
+            free = (self.freed.wait_timeout(free, LOOK))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        *free -= 1;
+        Ok(())
+    }
+
+    fn take(&self) {
+        *self.free() -= 1;
+    }
+
+    fn leave(&self) {
+        *self.free() += 1;
+        self.freed.notify_one();
+    }
+}
+
+/// 一个请求最多等多久（从交给插件算起，等人的时间不算）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Limit {
+    Total(Duration),
+    /// 做得久的：这么久没动静才算
+    Still(Duration),
+}
+
+/// 交给了插件、还没答的一个请求。占着一条道的一个位置，[`Doing::done`] 时让出来。
+pub struct Doing {
+    lane: Arc<Lane>,
+    limit: Limit,
+    /// 没人在场的没有
+    caller: Option<Caller>,
+    clock: Mutex<Clock>,
+    /// 上次把进度报给客户端是什么时候
+    told: Mutex<Option<Instant>>,
+}
+
+struct Clock {
+    /// 停表以前走了多久
+    spent: Duration,
+    /// 从什么时候又走起；停着的没有
+    since: Option<Instant>,
+    /// 正在等人答的几件
+    asking: u32,
+    over: bool,
+}
+
+impl Doing {
+    /// `lane` 是已经排进去了的。
+    pub fn new(lane: Arc<Lane>, limit: Limit, caller: Option<Caller>) -> Arc<Doing> {
+        Arc::new(Doing {
+            lane,
+            limit,
+            caller,
+            clock: Mutex::new(Clock {
+                spent: Duration::ZERO,
+                since: Some(Instant::now()),
+                asking: 0,
+                over: false,
+            }),
+            told: Mutex::new(None),
+        })
+    }
+
+    fn clock(&self) -> MutexGuard<'_, Clock> {
+        self.clock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 接着等多久再来问；不等了是 Err。
+    pub fn left(&self) -> Result<Duration, RpcError> {
+        if self.caller.as_ref().is_some_and(Caller::stopped) {
+            return Err(RpcError::cancelled());
+        }
+        let left = {
+            let clock = self.clock();
+            let Some(since) = clock.since else {
+                return Ok(LOOK);
+            };
+            let (Limit::Total(limit) | Limit::Still(limit)) = self.limit;
+            limit.saturating_sub(clock.spent + since.elapsed())
+        };
+        match (left.is_zero(), &self.caller, self.limit) {
+            (true, ..) => Err(RpcError::timeout()),
+            (_, None, Limit::Total(_)) => Ok(left),
+            _ => Ok(left.min(LOOK)),
+        }
+    }
+
+    /// 有动静：没动静才算的从头算起。
+    pub fn moved(&self) {
+        let mut clock = self.clock();
+        if let (Limit::Still(_), Some(since)) = (self.limit, &mut clock.since) {
+            *since = Instant::now();
+            clock.spent = Duration::ZERO;
+        }
+    }
+
+    /// 做完了（答了、不等了）。
+    pub fn done(&self) {
+        let mut clock = self.clock();
+        if !std::mem::replace(&mut clock.over, true) && clock.asking == 0 {
+            self.lane.leave();
+        }
+    }
+
+    /// 等人答：停表、让出道。`wait` 返回以后接着走。请求已经做完了的不问。
+    fn asking<T>(&self, wait: impl FnOnce() -> Option<T>) -> Option<T> {
+        {
+            let mut clock = self.clock();
+            if clock.over {
+                return None;
+            }
+            clock.asking += 1;
+            if clock.asking == 1 {
+                let since = clock.since.take();
+                clock.spent += since.map_or(Duration::ZERO, |at| at.elapsed());
+                self.lane.leave();
+            }
+        }
+        let answer = wait();
+        let mut clock = self.clock();
+        clock.asking -= 1;
+        if clock.asking == 0 && !clock.over {
+            clock.since = Some(Instant::now());
+            self.lane.take();
+        }
+        answer
+    }
+}
+
+/// 要会话列表、要通知渠道的那几件怎么答（插件的名字、方法、参数）；不认得的方法是 None。
+pub type Outside = Box<dyn Fn(&str, &str, Value) -> Option<Result<Value, RpcError>> + Send + Sync>;
+
+/// 一个起着的插件问得到的。
+pub struct Host {
+    pub plugin: String,
+    pub owner: Owner,
+    pub safe: Arc<Safe>,
+    pub outside: Arc<OnceLock<Outside>>,
+    /// 开发模式的收发记录：人填的密码、它存的密钥遮掉
+    pub trace: Option<Trace>,
+    /// 正在做的：记号 → 请求
+    doing: Mutex<HashMap<String, Arc<Doing>>>,
+    answering: AtomicU32,
+}
+
+/// 记号：丢掉就作废。
+pub struct Token<'a> {
+    host: &'a Host,
+    pub text: String,
+}
+
+impl Drop for Token<'_> {
+    fn drop(&mut self) {
+        self.host.table().remove(&self.text);
+    }
+}
+
+fn plain(text: &str, most: usize, lines: bool) -> String {
+    let text = text.replace("\r\n", "\n");
+    (text.trim().chars())
+        .filter(|c| !c.is_control() || (lines && *c == '\n'))
+        .take(most)
+        .collect()
+}
+
+impl Host {
+    pub fn new(
+        plugin: &str,
+        owner: Owner,
+        safe: Arc<Safe>,
+        outside: Arc<OnceLock<Outside>>,
+    ) -> Host {
+        Host {
+            plugin: plugin.to_string(),
+            owner,
+            safe,
+            outside,
+            trace: None,
+            doing: Mutex::default(),
+            answering: AtomicU32::new(0),
+        }
+    }
+
+    fn table(&self) -> MutexGuard<'_, HashMap<String, Arc<Doing>>> {
+        self.doing.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 给一个请求发记号。
+    pub fn token(&self, doing: &Arc<Doing>) -> Token<'_> {
+        let text = fr_core::askpass::random_token();
+        self.table().insert(text.clone(), doing.clone());
+        Token { host: self, text }
+    }
+
+    /// 不许写进收发记录的。
+    pub fn hide(&self, secret: &str) {
+        if let Some(trace) = &self.trace {
+            trace.hide(secret);
+        }
+    }
+
+    /// 答插件问的一件：另起线程，`answer` 把结果发回去。
+    pub fn answer(
+        self: &Arc<Self>,
+        method: String,
+        params: Value,
+        answer: impl FnOnce(Result<Value, RpcError>) + Send + 'static,
+    ) {
+        if self.answering.fetch_add(1, Ordering::Relaxed) >= MOST {
+            self.answering.fetch_sub(1, Ordering::Relaxed);
+            return answer(Err(RpcError::new(RpcError::BUSY, "同时问得太多")));
+        }
+        let host = self.clone();
+        std::thread::spawn(move || {
+            let result = host.result(&method, params);
+            host.answering.fetch_sub(1, Ordering::Relaxed);
+            answer(result);
+        });
+    }
+
+    fn result(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        match method {
+            "host.ask" => rpc::result(HostAnswer {
+                values: self.ask(rpc::params(params)?)?,
+            }),
+            "host.keep.get" | "host.keep.set" | "host.keep.delete" => self.keep(method, params),
+            _ => (self.outside.get())
+                .and_then(|outside| outside(&self.plugin, method, params))
+                .unwrap_or_else(|| Err(RpcError::no_method(method))),
+        }
+    }
+
+    /// `host.ask`。
+    fn ask(&self, ask: HostAsk) -> Result<form::Values, RpcError> {
+        let invalid = |text: String| RpcError::new(RpcError::INVALID_PARAMS, text);
+        let title = plain(&ask.title, TITLE, false);
+        if title.is_empty() {
+            return Err(invalid("没写 title".into()));
+        }
+        if ask.fields.len() > FIELDS {
+            return Err(invalid(format!("最多 {FIELDS} 个字段")));
+        }
+        form::check_fields(&ask.fields).map_err(invalid)?;
+        // 中途问的字段不属于哪一样东西，没处问选项
+        if let Some(field) = ask.fields.iter().find(|field| field.source) {
+            return Err(invalid(format!(
+                "host.ask 的字段不能写 source：{}",
+                field.id
+            )));
+        }
+        let doing = (self.table().get(&ask.ask).cloned()).ok_or_else(RpcError::cancelled)?;
+        let caller = doing.caller.as_ref().ok_or_else(RpcError::cancelled)?;
+        let form = AskForm {
+            plugin: self.plugin.clone(),
+            title,
+            text: plain(&ask.text, TEXT, true),
+            errors: (ask.errors.iter())
+                .filter(|(id, _)| ask.fields.iter().any(|field| field.id == **id))
+                .map(|(id, text)| (id.clone(), plain(text, TITLE, false)))
+                .collect(),
+            fields: ask.fields.clone(),
+            confirm: plain(&ask.confirm, BUTTON, false),
+        };
+        let answer = (doing.asking(|| caller.person.ask(form))).ok_or_else(RpcError::cancelled)?;
+        let values: form::Values = serde_json::from_str(&answer)
+            .map_err(|err| RpcError::other(format!("认不出填的：{err}")))?;
+        let values = form::declared(&ask.fields, &values);
+        form::check(&ask.fields, &values).map_err(RpcError::other)?;
+        for field in ask
+            .fields
+            .iter()
+            .filter(|one| one.kind == form::Kind::Secret)
+        {
+            if let Some(secret) = values.get(&field.id).and_then(Value::as_str) {
+                self.hide(secret);
+            }
+        }
+        Ok(form::filled(&ask.fields, &values))
+    }
+
+    /// `host.progress`：报给发起的那一端。
+    pub fn progress(&self, progress: HostProgress) {
+        let Some(doing) = self.table().get(&progress.ask).cloned() else {
+            return;
+        };
+        doing.moved();
+        let Some(caller) = &doing.caller else {
+            return;
+        };
+        {
+            let mut told = doing.told.lock().unwrap_or_else(|e| e.into_inner());
+            let last = progress.total > 0 && progress.done >= progress.total;
+            if !last && told.is_some_and(|at| at.elapsed() < GAP) {
+                return;
+            }
+            *told = Some(Instant::now());
+        }
+        caller.person.progress(&Progress {
+            plugin: self.plugin.clone(),
+            text: plain(&progress.text, TITLE, false),
+            done: progress.done,
+            total: progress.total,
+        });
+    }
+
+    /// `host.keep.*`。
+    fn keep(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let ask: HostKeep = rpc::params(params)?;
+        let named = !ask.id.is_empty()
+            && ask.id.len() <= 100
+            && (ask.id.bytes()).all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+        if !named {
+            let text = "id 只能是字母、数字和 -、_、.，最多 100 个";
+            return Err(RpcError::new(RpcError::INVALID_PARAMS, text));
+        }
+        let id = format!("keep/{}", ask.id);
+        let failed = |err: anyhow::Error| RpcError::other(format!("{err:#}"));
+        match method {
+            "host.keep.get" => {
+                let value = self.safe.get(&self.owner, &id).map_err(failed)?;
+                if let Some(value) = &value {
+                    self.hide(value);
+                }
+                rpc::result(HostKept { value })
+            }
+            "host.keep.set" => {
+                if ask.value.len() > KEEP {
+                    return Err(RpcError::new(RpcError::TOO_BIG, "太长，最多 64 KB"));
+                }
+                self.safe
+                    .set(&self.owner, &id, &ask.value)
+                    .map_err(failed)?;
+                Ok(json!({}))
+            }
+            _ => {
+                self.safe.set(&self.owner, &id, "").map_err(failed)?;
+                Ok(json!({}))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fr_core::offers::Client;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+
+    /// 照给的答；进度记下来。
+    struct Told {
+        answers: Mutex<mpsc::Receiver<Option<String>>>,
+        asked: Mutex<Vec<AskForm>>,
+        progress: Mutex<Vec<Progress>>,
+    }
+
+    impl super::super::caller::Person for Told {
+        fn ask(&self, form: AskForm) -> Option<String> {
+            self.asked.lock().unwrap().push(form);
+            self.answers.lock().unwrap().recv().ok().flatten()
+        }
+
+        fn progress(&self, progress: &Progress) {
+            self.progress.lock().unwrap().push(progress.clone());
+        }
+    }
+
+    fn person() -> (Arc<Told>, Caller, mpsc::Sender<Option<String>>) {
+        let (tx, rx) = mpsc::channel();
+        let told = Arc::new(Told {
+            answers: Mutex::new(rx),
+            asked: Mutex::default(),
+            progress: Mutex::default(),
+        });
+        let caller = Caller {
+            client: Some(Client::Desktop),
+            person: told.clone(),
+            stopped: Arc::new(AtomicBool::new(false)),
+        };
+        (told, caller, tx)
+    }
+
+    fn host(plugin: &str) -> Host {
+        Host::new(
+            plugin,
+            Owner::new(plugin, ""),
+            Arc::default(),
+            Arc::default(),
+        )
+    }
+
+    fn ask(token: &str) -> Value {
+        json!({
+            "ask": token, "title": "登录\u{7} 跳板机", "text": "第一行\n第二行\u{1b}",
+            "fields": [{ "id": "code", "label": "验证码", "kind": "text", "required": true }],
+            "errors": { "code": "不对", "other": "没有这一格" },
+        })
+    }
+
+    #[test]
+    fn 问人_写明是哪个插件_填的带回去_取消了没人在场的都是取消() {
+        let host = host("jump");
+        let (told, caller, answers) = person();
+        let lane = Lane::new(1);
+        lane.enter(|| false).unwrap();
+        let doing = Doing::new(
+            lane.clone(),
+            Limit::Total(Duration::from_secs(60)),
+            Some(caller),
+        );
+        let token = host.token(&doing);
+        answers
+            .send(Some(r#"{"code":"123","x":1}"#.into()))
+            .unwrap();
+        let values = host.result("host.ask", ask(&token.text)).unwrap();
+        assert_eq!(values, json!({ "values": { "code": "123" } }));
+        let asked = told.asked.lock().unwrap().remove(0);
+        assert_eq!(
+            (
+                asked.plugin.as_str(),
+                asked.title.as_str(),
+                asked.text.as_str()
+            ),
+            ("jump", "登录 跳板机", "第一行\n第二行")
+        );
+        assert_eq!(asked.errors.len(), 1);
+        // 取消
+        answers.send(None).unwrap();
+        let cancelled = |params| {
+            host.result("host.ask", params)
+                .unwrap_err()
+                .is(RpcError::CANCELLED)
+        };
+        assert!(cancelled(ask(&token.text)));
+        // 没有记号（没人在场）、别的插件的记号、做完了的
+        assert!(cancelled(ask("")));
+        let other = super::tests::host("other");
+        assert!((other.result("host.ask", ask(&token.text)).unwrap_err()).is(RpcError::CANCELLED));
+        let text = token.text.clone();
+        drop(token);
+        doing.done();
+        assert!(cancelled(ask(&text)));
+        assert_eq!(*lane.free(), 1);
+    }
+
+    #[test]
+    fn 等人的时候_停表_让出道_答完接着走() {
+        let host = Arc::new(host("jump"));
+        let (_told, caller, answers) = person();
+        let lane = Lane::new(1);
+        lane.enter(|| false).unwrap();
+        let limit = Limit::Total(Duration::from_millis(400));
+        let doing = Doing::new(lane.clone(), limit, Some(caller));
+        let token = host.token(&doing);
+        let asking = {
+            let (host, params) = (host.clone(), ask(&token.text));
+            std::thread::spawn(move || host.result("host.ask", params))
+        };
+        // 让出来了：别的请求进得去
+        lane.enter(|| false).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(doing.left().is_ok());
+        answers.send(Some(r#"{"code":"1"}"#.into())).unwrap();
+        asking.join().unwrap().unwrap();
+        assert!(doing.left().is_ok());
+        assert_eq!(*lane.free(), -1);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(doing.left().unwrap_err().is(RpcError::TIMEOUT));
+        doing.done();
+        lane.leave();
+        assert_eq!(*lane.free(), 1);
+    }
+
+    #[test]
+    fn 有动静的接着等_不等了的马上停_进度报给发起的那一端() {
+        let host = host("get");
+        let (told, caller, _answers) = person();
+        let stopped = caller.stopped.clone();
+        let lane = Lane::new(1);
+        lane.enter(|| false).unwrap();
+        let limit = Limit::Still(Duration::from_millis(300));
+        let doing = Doing::new(lane.clone(), limit, Some(caller));
+        let token = host.token(&doing);
+        for done in 1..=3 {
+            std::thread::sleep(Duration::from_millis(200));
+            host.progress(HostProgress {
+                ask: token.text.clone(),
+                done,
+                total: 3,
+                ..HostProgress::default()
+            });
+            assert!(doing.left().is_ok());
+        }
+        assert_eq!(told.progress.lock().unwrap().len(), 3);
+        assert!(lane.enter(|| true).unwrap_err().is(RpcError::CANCELLED));
+        stopped.store(true, Ordering::Relaxed);
+        assert!(doing.left().unwrap_err().is(RpcError::CANCELLED));
+    }
+
+    #[test]
+    fn 自己存的密钥_各存各的() {
+        let safe: Arc<Safe> = Arc::default();
+        let host =
+            |plugin: &str| Host::new(plugin, Owner::new(plugin, ""), safe.clone(), Arc::default());
+        let (one, two) = (host("one"), host("two"));
+        let get = |host: &Host| {
+            host.result("host.keep.get", json!({ "id": "token" }))
+                .unwrap()
+        };
+        assert_eq!(get(&one), json!({ "value": null }));
+        let set = json!({ "id": "token", "value": "s3" });
+        one.result("host.keep.set", set).unwrap();
+        assert_eq!(get(&one), json!({ "value": "s3" }));
+        assert_eq!(get(&two), json!({ "value": null }));
+        one.result("host.keep.delete", json!({ "id": "token" }))
+            .unwrap();
+        assert_eq!(get(&one), json!({ "value": null }));
+        let bad = one.result("host.keep.get", json!({ "id": "a/b" }));
+        assert!(bad.unwrap_err().is(RpcError::INVALID_PARAMS));
+    }
+}

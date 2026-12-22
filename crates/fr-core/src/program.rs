@@ -20,6 +20,7 @@ use std::sync::{LazyLock, RwLock};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::i18n::tr_key;
+use crate::offers::Offer;
 
 /// 一家程序。
 #[derive(Debug)]
@@ -690,15 +691,9 @@ pub struct Hosted {
     /// 查得了订阅额度的程序的编号（有插件做它的额度组）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quotas: Vec<String>,
-    /// 有插件能预览的文件（扩展名，小写）：`fs.preview`
+    /// 能用的插件带来的各样（命令、文件预览、主机来源……），见 [`crate::offers`]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub previews: Vec<String>,
-    /// 能当目录打开的文件（后缀，小写，如 `tar.gz`）：把它当 `repo` 用 `fs.*` 看里面
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub archives: Vec<String>,
-    /// 插件带来的命令：会话、文件、仓库的菜单最下面一组
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub commands: Vec<crate::plugins::Command>,
+    pub offers: Vec<Offer>,
 }
 
 struct Registry {
@@ -708,10 +703,8 @@ struct Registry {
     chats: BTreeMap<String, BTreeSet<String>>,
     /// 各台主机上查得了额度的（主机的标识 → 程序的编号）
     quotas: BTreeMap<String, BTreeSet<String>>,
-    /// 各台主机上能预览的文件（主机的标识 → 扩展名）
-    previews: BTreeMap<String, BTreeSet<String>>,
-    /// 各台主机上插件带来的命令
-    commands: BTreeMap<String, Vec<crate::plugins::Command>>,
+    /// 各台主机上插件带来的各样
+    offers: BTreeMap<String, Vec<Offer>>,
 }
 
 const fn empty_registry() -> RwLock<Registry> {
@@ -719,8 +712,7 @@ const fn empty_registry() -> RwLock<Registry> {
         extra: Vec::new(),
         chats: BTreeMap::new(),
         quotas: BTreeMap::new(),
-        previews: BTreeMap::new(),
-        commands: BTreeMap::new(),
+        offers: BTreeMap::new(),
     })
 }
 
@@ -862,26 +854,12 @@ pub fn hosted(host: &str, hosted: &Hosted) {
     registry.chats.insert(host.to_string(), chats);
     let quotas = hosted.quotas.iter().cloned().collect();
     registry.quotas.insert(host.to_string(), quotas);
-    let previews = hosted.previews.iter().cloned().collect();
-    registry.previews.insert(host.to_string(), previews);
-    (registry.commands).insert(host.to_string(), hosted.commands.clone());
+    (registry.offers).insert(host.to_string(), hosted.offers.clone());
 }
 
-/// 主机 `host` 上插件带来的命令里，对 `kind`（`session`、`file`、`repo`）这种对象的。
-pub fn commands(host: &str, kind: &str) -> Vec<crate::plugins::Command> {
-    (registry().commands.get(host).into_iter().flatten())
-        .filter(|command| command.wheres.iter().any(|one| one == kind))
-        .cloned()
-        .collect()
-}
-
-/// 主机 `host` 上有插件能预览这个文件（照扩展名）：打开它时问 `fs.preview`，不当二进制文件。
-pub fn previewable(host: &str, name: &str) -> bool {
-    let Some((_, extension)) = name.rsplit_once('.') else {
-        return false;
-    };
-    let extension = extension.to_lowercase();
-    (registry().previews.get(host)).is_some_and(|known| known.contains(&extension))
+/// 主机 `host` 上的插件带来的各样；各端照种类取用 [`crate::offers::of`]。
+pub(crate) fn offers(host: &str) -> Vec<Offer> {
+    registry().offers.get(host).cloned().unwrap_or_default()
 }
 
 /// 运行时记下的一条是照哪份 [`ResumeDef`] 建的（比有没有变用）。

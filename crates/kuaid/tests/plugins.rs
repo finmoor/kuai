@@ -480,7 +480,12 @@ fn 文件系统_archive() {
     std::fs::write(home.dir.join("a.zip"), zip(&[("x.ipynb", book)])).unwrap();
     let book = format!("{}/x.ipynb", file("a.zip"));
     assert_eq!(home.json(&["fs", "stat", &book])["exists"], true);
-    home.kuai(&["plugin", "disable", "archive"]);
+    // 正看着的写明白再停
+    let using = home.json(&["plugin", "show", "archive"])["using"].clone();
+    assert_eq!(using[0]["kind"], "files", "{using}");
+    let err = home.fails(&["plugin", "disable", "archive"]);
+    assert!(err.contains("需要确认"), "{err}");
+    home.kuai(&["plugin", "disable", "archive", "--yes"]);
     home.fails(&["fs", "preview", &book]);
     home.kuai(&["plugin", "enable", "archive", "--yes"]);
     home.add("notebook");
@@ -620,6 +625,9 @@ fn 通知渠道_ntfy() {
     // 密码类的不写出来
     let listed = home.kuai(&["notify", "list", "--json"]);
     assert!(!listed.contains("s3cret"), "{listed}");
+    let kept = |name: &str| std::fs::read_to_string(home.dir.join(".kuai").join(name)).unwrap();
+    assert!(kept("notify.json").contains("demo") && !kept("notify.json").contains("s3cret"));
+    assert!(kept("plugin-secrets.json").contains("s3cret"));
     // 对方不收的，原因要看得到
     home.kuai(&["notify", "set", &id, "topic=closed"]);
     let err = home.fails(&["notify", "test", &id]);
@@ -660,6 +668,8 @@ fn 通知类型_订阅_常驻_disk_watch() {
         "hi",
     ]);
     std::fs::remove_dir_all(&gone).unwrap();
+    // 同一类两秒内再报的不收
+    std::thread::sleep(Duration::from_secs(2));
     let _ = home.run(&["task", "run", "夜间构建"]);
     let told = hook.next("任务没跑成以后的磁盘将满").body;
     assert!(
@@ -1826,6 +1836,215 @@ fn 额度_opencode_budget() {
     std::fs::remove_file(state).unwrap();
     let quota = read(&["--refresh"]);
     assert_eq!(quota["accounts"][0]["plan"], "$12.34 / $50", "{quota}");
+}
+
+/// 用到公共那几样的一个插件：谁发起的、中途问人、进度、自己的密钥、字段的选项、停手、往会话插字。
+const KIT: (&str, &str) = (
+    r#"
+protocol = 4
+name = "kit"
+version = "0.1.0"
+about = "公共的几样"
+run = ["node", "main.js"]
+
+[[setting]]
+id = "token"
+kind = "secret"
+
+[[setting]]
+id = "project"
+source = true
+
+[[command]]
+id = "login"
+name = "登录"
+where = ["repo"]
+
+[[command]]
+id = "who"
+name = "看看"
+where = ["repo"]
+
+[[command]]
+id = "slow"
+name = "慢慢做"
+where = ["repo"]
+
+[[command]]
+id = "write"
+name = "写一句"
+where = ["session"]
+
+[[command]]
+id = "elsewhere"
+name = "别的系统上的"
+where = ["repo"]
+os = ["macos"]
+
+[[command]]
+id = "phone"
+name = "手机上的"
+where = ["repo"]
+clients = ["mobile"]
+
+[[future]]
+id = "x"
+"#,
+    r#"
+const { execFileSync } = require("node:child_process");
+const { askUser, keep, log, progress, serve, settings } = require("./kuai.js");
+const commands = {
+  async login(by) {
+    const fields = [{ id: "code", label: "验证码", kind: "secret", required: true }];
+    let errors = {};
+    for (;;) {
+      const { code } = await askUser(by, { title: "登录", fields, errors });
+      if (code === "right-1234") {
+        await keep.set("session", `kept-${code}`);
+        return { message: "已登录" };
+      }
+      errors = { code: "验证码不正确" };
+    }
+  },
+  who: async (by) => ({
+    message: JSON.stringify({
+      lang: by.lang,
+      client: by.client,
+      kept: await keep.get("session"),
+      bin: execFileSync(process.env.KUAI_BIN, ["--version"], { encoding: "utf8" }).trim(),
+    }),
+  }),
+  slow: (by, signal) =>
+    new Promise(() => {
+      progress(by, { text: "开始", done: 1, total: 4 });
+      signal.addEventListener("abort", () => log("停手了"));
+    }),
+  write: async () => ({ message: "写好了", insert: { text: "echo in\u001bserted\n" }, open: { session: "none" } }),
+};
+serve({
+  "command.run": ({ command, by }, { signal }) => commands[command](by, signal),
+  "field.options": ({ for: of, field, values, query }) => ({
+    options: [`${of} ${field} ${values.token} ${settings.token}`, "other"]
+      .filter((value) => value.includes(query))
+      .map((value) => ({ value })),
+  }),
+});
+"#,
+);
+
+#[test]
+fn 公共的几样_谁发起的_问人_密钥_选项_停手_插字() {
+    let Some(home) = Home::new() else { return };
+    home.write("kit/plugin.toml", KIT.0);
+    home.write("kit/main.js", KIT.1);
+    std::fs::copy(repo("plugins/sdk/kuai.js"), home.dir.join("kit/kuai.js")).unwrap();
+    let said = home.kuai(&["plugin", "add", "kit"]);
+    assert!(said.contains("此版本不支持：future"), "{said}");
+    home.kuai(&["plugin", "remove", "kit", "--yes"]);
+    home.kuai(&["plugin", "dev", "kit"]);
+
+    // 照系统、照哪一端筛；看得到它带来什么
+    let commands = home.kuai(&["plugin", "commands", "-q"]);
+    assert_eq!(commands, "kit/login\nkit/who\nkit/slow\nkit/write");
+    let shown = home.kuai(&["plugin", "show", "kit"]);
+    assert!(
+        shown.contains("公共的几样") && shown.contains("kit/phone"),
+        "{shown}"
+    );
+
+    // 密码类的不在设置文件里；给选项的时候带着
+    home.kuai(&["plugin", "config", "kit", "token=s3cret-token"]);
+    let kept = |name: &str| std::fs::read_to_string(home.dir.join(".kuai").join(name)).unwrap();
+    assert!(!kept("plugin-settings.json").contains("s3cret-token"));
+    assert!(kept("plugin-secrets.json").contains("s3cret-token"));
+    let options = |more: &[&str]| {
+        let args = ["plugin", "options", "kit", "setting", "project"];
+        home.kuai(&[&args[..], more, &["-q"]].concat())
+    };
+    assert_eq!(
+        options(&["setting"]),
+        "setting project s3cret-token s3cret-token"
+    );
+    assert_eq!(
+        options(&["setting", "--with", "token=new"]),
+        "setting project new s3cret-token"
+    );
+    let err = home.fails(&["plugin", "options", "kit", "setting", "token"]);
+    assert!(err.contains("没有这个字段"), "{err}");
+
+    // 问人：没人答是取消；答错了再问；答对了存下，插件重起过还在
+    let run = |command: &str, more: &[&str]| {
+        let command = format!("kit/{command}");
+        let args = ["plugin", "run", command.as_str(), "--repo", "."];
+        home.run(&[&args[..], more].concat())
+    };
+    for more in [&[][..], &["--answer", "code=wrong-1234"]] {
+        let (ok, _, err) = run("login", more);
+        assert!(!ok && err.contains("已取消"), "{err}");
+    }
+    let (ok, out, err) = run("login", &["--answer", "code=right-1234"]);
+    assert!(ok && out == "已登录", "{out}\n{err}");
+    // 收发记录里没有密码
+    let no_secrets = || {
+        let log = home.kuai(&["plugin", "log", "kit"]);
+        for secret in ["s3cret-token", "right-1234"] {
+            assert!(log.contains("***") && !log.contains(secret), "{log}");
+        }
+    };
+    no_secrets();
+    home.write("kit/changed.txt", "1");
+    let who = home.wait("重起后还读得到存的", || {
+        let (ok, out, err) = run("who", &[]);
+        assert!(ok, "{err}");
+        let who: Value = serde_json::from_str(&out).unwrap();
+        (!home.log().is_empty()).then_some(who)
+    });
+    assert_eq!(
+        (&who["lang"], &who["client"]),
+        (&json!("zh-CN"), &json!("cli"))
+    );
+    assert_eq!(who["kept"], "kept-right-1234");
+    assert_eq!(who["bin"], home.kuai(&["--version"]));
+
+    // 进度当一块块发来；断开了插件知道
+    let ask = json!({
+        "plugin": "kit", "command": "slow", "progress": true,
+        "target": { "kind": "repo", "path": home.dir },
+    });
+    let mut child = (home.command().args(["api", "plugin.run", &ask.to_string()]))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let told: Value = serde_json::from_str(&line).unwrap();
+    let progress = json!({ "plugin": "kit", "text": "开始", "done": 1, "total": 4 });
+    assert_eq!(told["progress"], progress);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    home.wait("停手", || {
+        let log = home.kuai(&["plugin", "log", "kit"]);
+        log.contains("停手了").then_some(())
+    });
+
+    // 插进会话的输入框，没有按回车；不在了的会话不跳过去
+    let term = home.kuai(&["session", "new", "-q"]);
+    let done = home.json(&["plugin", "run", "kit/write", "--session", &term]);
+    assert_eq!(done, json!({ "message": "写好了" }));
+    home.wait("插进去的字", || {
+        let screen = home.kuai(&["session", "capture", &term]);
+        (screen.matches("echo inserted").count() == 1).then_some(())
+    });
+
+    no_secrets();
+
+    // 不留数据的卸载：存的密码一起删
+    home.kuai(&["plugin", "remove", "kit", "--data", "--yes"]);
+    let left = std::fs::read_to_string(home.dir.join(".kuai/plugin-secrets.json"));
+    assert!(!left.unwrap_or_default().contains("kit:"));
 }
 
 #[test]

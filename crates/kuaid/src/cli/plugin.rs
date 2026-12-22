@@ -48,20 +48,50 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             force,
         } => record(ctx, &mut client, &session, &dir, &sample, about, force),
         PluginCmd::Commands => {
-            let listed = client.call(m::COMMANDS, json!({}))?;
-            let commands: Vec<api::Command> = serde_json::from_value(listed["commands"].clone())?;
+            let commands = fr_core::offers::of(&client.hello.machine, "command");
             if ctx.json {
                 return out::json(&json!({ "commands": commands }));
             }
-            // `kuai plugin run` 认的写法
-            let full = |one: &api::Command| format!("{}/{}", one.plugin, one.id);
             if ctx.quiet {
-                let ids: Vec<String> = commands.iter().map(full).collect();
+                let ids: Vec<String> = commands.iter().map(|one| one.key()).collect();
                 return out::ids(ids.iter().map(String::as_str));
             }
             let mut table = Table::new(&[tr("命令"), tr("名称"), tr("适用于")]);
             for one in &commands {
-                table.row(vec![full(one), one.name.clone(), one.wheres.join(tr("、"))]);
+                let fr_core::offers::What::Command { wheres } = &one.what else {
+                    continue;
+                };
+                let name = one.shown().to_string();
+                table.row(vec![one.key(), name, wheres.join(tr("、"))]);
+            }
+            table.print()
+        }
+        PluginCmd::Show { name } => show(ctx, &mut client, &name),
+        PluginCmd::Options {
+            name,
+            of,
+            field,
+            query,
+            with,
+        } => {
+            let ask = api::OptionsAsk {
+                plugin: name,
+                of,
+                field,
+                values: with_values(&with)?,
+                query: query.unwrap_or_default(),
+                saved: String::new(),
+            };
+            let found: api::Options = client.call_as(m::FIELD_OPTIONS, json!(ask))?;
+            if ctx.json {
+                return out::json(&found);
+            }
+            if ctx.quiet {
+                return out::ids(found.options.iter().map(|one| one.value.as_str()));
+            }
+            let mut table = Table::new(&[tr("值"), tr("名称"), tr("说明")]);
+            for one in found.options {
+                table.row(vec![one.value, one.text, one.detail]);
             }
             table.print()
         }
@@ -70,7 +100,9 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             session,
             file,
             repo,
+            answer,
         } => {
+            super::form::give(&answer)?;
             let (plugin, id) = command
                 .split_once('/')
                 .ok_or_else(|| out::usage(tr("命令应写成「插件名/命令」")))?;
@@ -97,12 +129,23 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 command: id.to_string(),
                 target,
             };
-            let done: api::Outcome = client.call_as(m::RUN, json!(ask))?;
+            let done: api::Outcome = moving(&mut client, m::RUN, json!(ask))?;
             if ctx.json {
                 return out::json(&done);
             }
+            for (field, reason) in &done.errors {
+                errln!("{field}{}{reason}", tr("："));
+            }
             // 命令行里不替人打开网址、不动剪贴板：照样写出来
-            for line in [&done.message, &done.url, &done.copy] {
+            let open = done.open.unwrap_or_default();
+            for line in [
+                &done.message,
+                &done.url,
+                &done.copy,
+                &open.session,
+                &open.file,
+                &open.page,
+            ] {
                 if !line.is_empty() {
                     outln!("{line}");
                 }
@@ -147,6 +190,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 name: name.clone(),
                 values: merged,
             };
+            closing(ctx, &mut client, &name)?;
             let list: Plugins = client.call_as(m::CONFIGURE, json!(ask))?;
             done(
                 ctx,
@@ -192,6 +236,9 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                             name = one.name.as_str()
                         )
                     );
+                    if let Some(line) = one.unsupported() {
+                        outln!("{line}");
+                    }
                     Ok(())
                 }
                 _ => Ok(()),
@@ -202,6 +249,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 name: name.clone(),
                 ..Source::default()
             };
+            closing(ctx, &mut client, &name)?;
             let list: Plugins = client.call_as(m::UPDATE, json!(ask))?;
             if ctx.json {
                 return out::json(&list);
@@ -249,6 +297,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 }
                 (_, None) => tr("它修改过的程序配置不会还原。").to_string(),
             });
+            impact.extend(using_lines(&mut client, &name)?);
             out::confirm(ctx, &impact, tr("确认卸载？"))?;
             let ask = Named {
                 name: name.clone(),
@@ -285,6 +334,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 name: name.clone(),
                 ..Named::default()
             };
+            closing(ctx, &mut client, &name)?;
             let list: Plugins = client.call_as(m::DISABLE, json!(ask))?;
             done(ctx, &list, tf!("已停用「{name}」", name = name.as_str()))
         }
@@ -361,6 +411,140 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
         }
         PluginCmd::New { .. } | PluginCmd::Check { .. } => Ok(()),
     }
+}
+
+/// `名称=值` 收成值：种类由 kuaid 照清单核对，这里都当文字。
+fn with_values(pairs: &[String]) -> Result<fr_core::form::Values> {
+    (pairs.iter())
+        .map(|pair| {
+            let (id, text) = pair.split_once('=').ok_or_else(|| {
+                out::usage(tf!("应写成「名称=值」：{text}", text = pair.as_str()))
+            })?;
+            Ok((id.to_string(), json!(text)))
+        })
+        .collect()
+}
+
+/// 调一个要插件做一阵的方法：它报的进度写在一行里（标准错误是终端时）。
+fn moving<T: serde::de::DeserializeOwned>(
+    client: &mut Client,
+    method: &str,
+    mut params: serde_json::Value,
+) -> Result<T> {
+    use std::io::{IsTerminal as _, Write as _};
+    params["progress"] = json!(true);
+    let id = client.send(method, params, &[])?;
+    let tty = std::io::stderr().is_terminal();
+    let (mut result, mut wrote) = (None, false);
+    let done = client.follow(id, &mut |chunk| {
+        let value = chunk.result.unwrap_or_default();
+        if chunk.last {
+            result = Some(value);
+        } else if tty {
+            let (now, text) = (&value["progress"], &value["progress"]["text"]);
+            let percent = match (now["done"].as_u64(), now["total"].as_u64()) {
+                (Some(done), Some(total)) if total > 0 => format!(" {}%", done * 100 / total),
+                _ => String::new(),
+            };
+            wrote = true;
+            let mut err = std::io::stderr().lock();
+            let _ = write!(
+                err,
+                "\r\x1b[K{}{percent}",
+                text.as_str().unwrap_or_default()
+            );
+            let _ = err.flush();
+        }
+        Ok(true)
+    });
+    if wrote {
+        errln!("\r\x1b[K");
+    }
+    done?;
+    Ok(serde_json::from_value(result.unwrap_or_default())?)
+}
+
+/// 插件现在开着的，逐个写一行；没有是空的。
+fn using_lines(client: &mut Client, name: &str) -> Result<Vec<String>> {
+    let using: api::Using = client.call_as(m::USING, json!({ "plugin": name }))?;
+    if using.items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let head = tf!(
+        "将关闭插件「{name}」正在使用的 {n} 项：",
+        name,
+        n = using.items.len()
+    );
+    let each = (using.items.iter())
+        .map(|one| format!("· {} {}", fr_core::offers::label(&one.kind), one.name));
+    Ok(std::iter::once(head).chain(each).collect())
+}
+
+/// 要停一下插件的（更新、停用、改设置）：有开着的先问。
+fn closing(ctx: &Ctx, client: &mut Client, name: &str) -> Result<()> {
+    let lines = using_lines(client, name)?;
+    match lines.is_empty() {
+        true => Ok(()),
+        false => out::confirm(ctx, &lines, tr("是否继续？")),
+    }
+}
+
+/// `kuai plugin show`
+fn show(ctx: &Ctx, client: &mut Client, name: &str) -> Result<()> {
+    let list: Plugins = client.call_as(m::LIST, json!({}))?;
+    let one = (list.plugins.iter())
+        .find(|one| one.name == name)
+        .ok_or_else(|| out::not_found(tr("插件"), name))?;
+    let using: api::Using = client.call_as(m::USING, json!({ "plugin": name }))?;
+    if ctx.json {
+        return out::json(&json!({ "plugin": one, "using": using.items }));
+    }
+    if ctx.quiet {
+        let offers: Vec<String> = (one.offers.iter()).map(|offer| offer.key()).collect();
+        return out::ids(offers.iter().map(String::as_str));
+    }
+    let state = match (one.builtin, one.dev) {
+        (true, _) => tr("随 Kuai 提供"),
+        (_, true) => tr("开发模式"),
+        _ => one.state.label(),
+    };
+    outln!("{} {}  {state}", one.name, one.version);
+    let about = [one.about(), &one.note, &one.source, &one.dir];
+    for line in about.into_iter().filter(|line| !line.is_empty()) {
+        outln!("{line}");
+    }
+    if let Some(line) = one.unsupported() {
+        outln!("{line}");
+    }
+    let program = (!one.program.is_empty()).then(|| one.shown());
+    if let Some((program, groups)) = program {
+        outln!("{program}{}{groups}", tr("："));
+    }
+    if !one.offers.is_empty() {
+        outln!();
+        let mut table = Table::new(&[tr("功能"), tr("编号"), tr("名称")]);
+        for offer in &one.offers {
+            table.row(vec![
+                fr_core::offers::label(offer.what.kind()).to_string(),
+                offer.key(),
+                offer.shown().to_string(),
+            ]);
+        }
+        table.print()?;
+    }
+    if !using.items.is_empty() {
+        outln!();
+        let mut table = Table::new(&[tr("正在使用"), tr("名称"), tr("客户端")]);
+        for item in using.items {
+            table.row(vec![
+                fr_core::offers::label(&item.kind).to_string(),
+                item.name,
+                item.client,
+            ]);
+        }
+        table.print()?;
+    }
+    Ok(())
 }
 
 fn find<'a>(list: &'a Plugins, name: &str) -> Result<&'a Plugin> {

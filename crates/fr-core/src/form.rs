@@ -56,20 +56,18 @@ pub struct Field {
     pub hint: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hint_en: String,
+    /// 不常用的：收进「高级选项」
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub advanced: bool,
+    /// 选项由插件给（`plugin.field.options`），也能手填。只用在 `text` 上
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub source: bool,
 }
 
 impl Field {
     /// 照现在的语言写的名字。
     pub fn shown(&self) -> &str {
-        match (
-            crate::i18n::lang(),
-            self.label_en.is_empty(),
-            self.label.is_empty(),
-        ) {
-            (Lang::En, false, _) => &self.label_en,
-            (_, _, false) => &self.label,
-            _ => &self.id,
-        }
+        crate::i18n::either(&self.label, &self.label_en, &self.id)
     }
 
     /// 照现在的语言写的说明。
@@ -118,6 +116,10 @@ pub struct Cell {
     pub placeholder: String,
     /// 框下面的一句说明
     pub hint: String,
+    /// 收进「高级选项」
+    pub advanced: bool,
+    /// 选项问插件要，也能手填
+    pub source: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -176,6 +178,8 @@ pub fn cells(fields: &[Field], values: &Values, set: &[String]) -> Vec<Cell> {
                 text,
                 placeholder,
                 hint: field.shown_hint().to_string(),
+                advanced: field.advanced,
+                source: field.source,
             }
         })
         .collect()
@@ -229,6 +233,9 @@ pub fn check_fields(fields: &[Field]) -> Result<(), String> {
         seen.push(&field.id);
         if field.kind == Kind::Choice && field.options.is_empty() {
             return Err(format!("字段 {} 没写选项", field.id));
+        }
+        if field.source && field.kind != Kind::Text {
+            return Err(format!("source 只能用在 text 字段上：{}", field.id));
         }
         for names in [&field.option_names, &field.option_names_en] {
             if !names.is_empty() && names.len() != field.options.len() {

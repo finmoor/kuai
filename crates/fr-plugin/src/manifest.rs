@@ -3,6 +3,7 @@
 //! 一个功能点由谁做（[`By`]）：插件自己、kuaid 的默认做法、不做。没列的就是不做；列了但版本、系统
 //! 不在范围里也是不做。三种情况都不落到默认。
 
+use fr_core::offers::{Client, Offer, What};
 use serde::{Deserialize, Serialize};
 
 use crate::version::{self, Range, Version};
@@ -113,6 +114,11 @@ pub struct Manifest {
     pub name: String,
     /// 插件自己的版本
     pub version: String,
+    /// 一句话说它做什么；`about_en` 是英文的
+    #[serde(default)]
+    pub about: String,
+    #[serde(default)]
+    pub about_en: String,
     /// 怎么起它，相对清单所在的目录。官方的几家没有（由 kuaid 自己起）
     #[serde(default)]
     pub run: Vec<String>,
@@ -156,7 +162,15 @@ pub struct Manifest {
     /// 一直跑着：kuaid 起来就起它，没人用也不结束。启用时会告诉用户
     #[serde(default)]
     pub resident: bool,
+    /// 写了、这一版不认得的种类（最上面的 `[[…]]`，见 [`KINDS`]）
+    #[serde(skip)]
+    pub unknown: Vec<String>,
 }
+
+/// 清单最上面认得的 `[[…]]`。
+const KINDS: [&str; 9] = [
+    "setting", "notify", "notice", "trigger", "export", "command", "preview", "files", "hosts",
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Agent {
@@ -230,105 +244,67 @@ pub struct ProgramDef {
     pub config: Option<fr_core::program::ConfigDef>,
 }
 
-/// 一个通知渠道（把一件发生的事发到外面），或一种触发器（叫定时任务运行）：编号、名字、要填的几样。
+// ---------- 各种功能点 ----------
+//
+// 每种都有的几样：`id`（别处写成 `插件名/编号`）、`name`、`name_en`（没写用 `name`）、`os`（哪几种系统的
+// 主机上有，空的是都有）、`clients`（哪几端上有，空的是都有）、`icon`（插件目录里的一个 SVG 文件，单色）。
+
+/// 一个通知渠道（把一件发生的事发到外面），或一种触发器（叫定时任务运行）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Notify {
     pub id: String,
-    /// 给人看的名字；`name_en` 是英文的（没写用 `name`）
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
     pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
     /// 每个去处（每个任务）要填的：地址、令牌；盯哪个目录
-    #[serde(default, rename = "field")]
+    #[serde(rename = "field")]
     pub fields: Vec<fr_core::form::Field>,
 }
 
-/// 一种通知类型：插件自己报的一类事。别处写成 `插件名/编号`。
+/// 一种通知类型：插件自己报的一类事。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct NoticeDef {
     pub id: String,
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
     pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
     /// 新加的通知渠道默认勾上它：只给要人处理的写
-    #[serde(default)]
     pub default: bool,
-}
-
-impl NoticeDef {
-    /// 照现在的语言写的名字。
-    pub fn shown(&self) -> &str {
-        let english = fr_core::i18n::lang() == fr_core::i18n::Lang::En;
-        match (english, self.name_en.is_empty(), self.name.is_empty()) {
-            (true, false, _) => &self.name_en,
-            (_, _, false) => &self.name,
-            _ => &self.id,
-        }
-    }
 }
 
 /// 菜单里的一条命令（`command.run`）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct CommandDef {
     pub id: String,
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
     pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
     /// 对哪种对象：`session`、`file`、`repo`
-    #[serde(default, rename = "where")]
+    #[serde(rename = "where")]
     pub wheres: Vec<String>,
-}
-
-impl CommandDef {
-    /// 照现在的语言写的名字。
-    pub fn shown(&self) -> &str {
-        let english = fr_core::i18n::lang() == fr_core::i18n::Lang::En;
-        match (english, self.name_en.is_empty(), self.name.is_empty()) {
-            (true, false, _) => &self.name_en,
-            (_, _, false) => &self.name,
-            _ => &self.id,
-        }
-    }
 }
 
 /// 一种导出的格式：把一段对话写成一个文件（`export.render`）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Export {
     pub id: String,
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
     pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
     /// 文件的扩展名（不带点）
-    #[serde(default)]
     pub extension: String,
-}
-
-impl Export {
-    /// 照现在的语言写的名字。
-    pub fn shown(&self) -> &str {
-        let english = fr_core::i18n::lang() == fr_core::i18n::Lang::En;
-        match (english, self.name_en.is_empty(), self.name.is_empty()) {
-            (true, false, _) => &self.name_en,
-            (_, _, false) => &self.name,
-            _ => &self.id,
-        }
-    }
-}
-
-impl Notify {
-    /// 照现在的语言写的名字。
-    pub fn shown(&self) -> &str {
-        let english = fr_core::i18n::lang() == fr_core::i18n::Lang::En;
-        match (english, self.name_en.is_empty(), self.name.is_empty()) {
-            (true, false, _) => &self.name_en,
-            (_, _, false) => &self.name,
-            _ => &self.id,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -338,77 +314,90 @@ pub struct Events {
     pub subscribe: Vec<String>,
 }
 
+/// 一种能预览的文件（`preview.open`）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Preview {
-    #[serde(default)]
-    pub extensions: Vec<String>,
-    #[serde(default)]
+    pub id: String,
     pub name: String,
+    pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
+    /// 扩展名，不带点：`docx`
+    pub extensions: Vec<String>,
 }
 
 /// 一种能当目录打开的文件（`files.*`）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct FilesDef {
     pub id: String,
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
     pub name_en: String,
-    /// 哪几种系统的主机上有；空的是都有
-    #[serde(default)]
     pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
     /// 后缀，不带点：`zip`、`tar.gz`
-    #[serde(default)]
     pub extensions: Vec<String>,
-}
-
-impl FilesDef {
-    /// 照现在的语言写的名字。
-    pub fn shown(&self) -> &str {
-        shown(&self.name, &self.name_en, &self.id)
-    }
-
-    /// 认哪几种后缀：小写、不带点。
-    pub fn suffixes(&self) -> impl Iterator<Item = String> {
-        (self.extensions.iter())
-            .map(|one| one.trim_start_matches('.').to_lowercase())
-            .filter(|one| !one.is_empty())
-    }
 }
 
 /// 一个主机来源（`hosts.list`）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct HostsDef {
     pub id: String,
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
     pub name_en: String,
-    /// 哪几种系统的主机上有；空的是都有
-    #[serde(default)]
     pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
     /// 几分钟列一次；0 是 10 分钟
-    #[serde(default)]
     pub every: u64,
-    #[serde(default, rename = "field")]
+    #[serde(rename = "field")]
     pub fields: Vec<fr_core::form::Field>,
 }
 
-impl HostsDef {
-    /// 照现在的语言写的名字。
-    pub fn shown(&self) -> &str {
-        shown(&self.name, &self.name_en, &self.id)
-    }
+/// 每种都有的几样。
+struct Head<'a> {
+    id: &'a String,
+    name: &'a str,
+    name_en: &'a str,
+    os: &'a [Os],
+    clients: &'a [Client],
+    icon: &'a str,
 }
 
-/// 照现在的语言写的名字：没写英文的用中文的，都没写用编号。
-fn shown<'a>(name: &'a str, name_en: &'a str, id: &'a str) -> &'a str {
-    let english = fr_core::i18n::lang() == fr_core::i18n::Lang::En;
-    match (english, name_en.is_empty(), name.is_empty()) {
-        (true, false, _) => name_en,
-        (_, _, false) => name,
-        _ => id,
-    }
+macro_rules! headed {
+    ($($kind:ident)*) => {$(
+        impl $kind {
+            /// 照现在的语言写的名字。
+            pub fn shown(&self) -> &str {
+                fr_core::i18n::either(&self.name, &self.name_en, &self.id)
+            }
+
+            fn head(&self) -> Head<'_> {
+                Head {
+                    id: &self.id,
+                    name: &self.name,
+                    name_en: &self.name_en,
+                    os: &self.os,
+                    clients: &self.clients,
+                    icon: &self.icon,
+                }
+            }
+        }
+    )*};
+}
+
+headed!(Notify NoticeDef CommandDef Export Preview FilesDef HostsDef);
+
+/// 后缀的写法归一：小写、不带点，去掉空的。
+fn suffixes(list: &[String]) -> Vec<String> {
+    (list.iter())
+        .map(|one| one.trim_start_matches('.').to_lowercase())
+        .filter(|one| !one.is_empty())
+        .collect()
 }
 
 /// 这种系统的主机上有没有：没写的都有。
@@ -424,13 +413,19 @@ pub fn valid_name(text: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-/// 一种里各条的编号：照 [`valid_name`] 写，不重复（别处写成「插件名/编号」）。
-fn check_ids<'a>(what: &str, ids: impl Iterator<Item = &'a String>) -> Result<(), String> {
+/// 一种里各条的编号照 [`valid_name`] 写，不重复；图标是插件目录里的一个 SVG 文件。
+fn check_heads<'a>(kind: &str, heads: impl Iterator<Item = Head<'a>>) -> Result<(), String> {
     let mut seen: Vec<&str> = Vec::new();
-    for id in ids {
+    for Head { id, icon, .. } in heads {
         if !valid_name(id) || seen.contains(&id.as_str()) {
             return Err(format!(
-                "{what}的编号只能是小写字母、数字、- 和 _，不能重复：{id}"
+                "[[{kind}]] 的编号只能是小写字母、数字、- 和 _，不能重复：{id}"
+            ));
+        }
+        let inside = (icon.split(['/', '\\'])).all(|part| part != ".." && !part.contains(':'));
+        if !icon.is_empty() && !(icon.ends_with(".svg") && inside && !icon.starts_with('/')) {
+            return Err(format!(
+                "[[{kind}]] 的图标（icon）只能是插件目录里的 .svg 文件：{icon}"
             ));
         }
         seen.push(id);
@@ -442,7 +437,7 @@ impl Manifest {
     /// 读清单并查一遍：协议对得上、名字像样、区间不重叠不倒着写、组不重复、`default` 只用在有默认
     /// 做法的功能点上。
     pub fn parse(text: &str) -> Result<Manifest, String> {
-        let manifest: Manifest = toml::from_str(text).map_err(|err| err.to_string())?;
+        let mut manifest: Manifest = toml::from_str(text).map_err(|err| err.to_string())?;
         if manifest.protocol != crate::PROTOCOL {
             return Err(format!(
                 "协议版本对不上：清单是 {}，这里是 {}",
@@ -463,19 +458,25 @@ impl Manifest {
             def.args.as_ref().map_or(Ok(()), |args| args.check())?;
             def.config.as_ref().map_or(Ok(()), |one| one.check())?;
         }
-        check_ids("通知渠道", manifest.notify.iter().map(|one| &one.id))?;
-        check_ids("通知类型", manifest.notice.iter().map(|one| &one.id))?;
-        check_ids("触发器", manifest.trigger.iter().map(|one| &one.id))?;
-        check_ids("命令", manifest.command.iter().map(|one| &one.id))?;
-        check_ids("导出格式", manifest.export.iter().map(|one| &one.id))?;
-        check_ids("文件系统", manifest.files.iter().map(|one| &one.id))?;
-        check_ids("主机来源", manifest.hosts.iter().map(|one| &one.id))?;
+        check_heads("notify", manifest.notify.iter().map(Notify::head))?;
+        check_heads("notice", manifest.notice.iter().map(NoticeDef::head))?;
+        check_heads("trigger", manifest.trigger.iter().map(Notify::head))?;
+        check_heads("command", manifest.command.iter().map(CommandDef::head))?;
+        check_heads("export", manifest.export.iter().map(Export::head))?;
+        check_heads("preview", manifest.preview.iter().map(Preview::head))?;
+        check_heads("files", manifest.files.iter().map(FilesDef::head))?;
+        check_heads("hosts", manifest.hosts.iter().map(HostsDef::head))?;
         for hosts in &manifest.hosts {
             fr_core::form::check_fields(&hosts.fields)?;
         }
-        for files in &manifest.files {
-            if files.suffixes().next().is_none() {
-                return Err(format!("没写认哪几种后缀（extensions）：{}", files.id));
+        let ends = (manifest
+            .preview
+            .iter()
+            .map(|one| (&one.id, &one.extensions)))
+        .chain(manifest.files.iter().map(|one| (&one.id, &one.extensions)));
+        for (id, extensions) in ends {
+            if suffixes(extensions).is_empty() {
+                return Err(format!("没写认哪几种后缀（extensions）：{id}"));
             }
         }
         fr_core::form::check_fields(&manifest.settings)?;
@@ -554,7 +555,67 @@ impl Manifest {
                 }
             }
         }
+        manifest.unknown = (toml::from_str::<toml::Table>(text).into_iter().flatten())
+            .filter(|(key, value)| {
+                let tables = (value.as_array())
+                    .is_some_and(|list| !list.is_empty() && list.iter().all(toml::Value::is_table));
+                tables && !KINDS.contains(&key.as_str())
+            })
+            .map(|(key, _)| key)
+            .collect();
         Ok(manifest)
+    }
+
+    /// 它带来的各样，这种系统的主机上有的。`icon` 照文件名（相对插件的目录）读出图标的 SVG。
+    pub fn offers(&self, icon: impl Fn(&str) -> String) -> Vec<Offer> {
+        let mut all = Vec::new();
+        let mut add = |head: Head, fields: &[fr_core::form::Field], what: What| {
+            if fits(head.os) {
+                all.push(Offer {
+                    plugin: self.name.clone(),
+                    id: head.id.clone(),
+                    name: head.name.to_string(),
+                    name_en: head.name_en.to_string(),
+                    icon: match head.icon {
+                        "" => String::new(),
+                        file => icon(file),
+                    },
+                    clients: head.clients.to_vec(),
+                    fields: fields.to_vec(),
+                    what,
+                });
+            }
+        };
+        for one in &self.preview {
+            let extensions = suffixes(&one.extensions);
+            add(one.head(), &[], What::Preview { extensions });
+        }
+        for one in &self.notify {
+            add(one.head(), &one.fields, What::Notify {});
+        }
+        for one in &self.trigger {
+            add(one.head(), &one.fields, What::Trigger {});
+        }
+        for one in &self.notice {
+            let default = one.default;
+            add(one.head(), &[], What::Notice { default });
+        }
+        for one in &self.export {
+            let extension = one.extension.clone();
+            add(one.head(), &[], What::Export { extension });
+        }
+        for one in &self.command {
+            let wheres = one.wheres.clone();
+            add(one.head(), &[], What::Command { wheres });
+        }
+        for one in &self.files {
+            let extensions = suffixes(&one.extensions);
+            add(one.head(), &[], What::Files { extensions });
+        }
+        for one in &self.hosts {
+            add(one.head(), &one.fields, What::Hosts {});
+        }
+        all
     }
 
     /// 清单里写了而没人看的：键（[`crate::unread`]）、没有的功能点。多半是写错了名字。读清单时不因为它们报错
@@ -726,6 +787,7 @@ features = [
             ("export", "extension = \"html\""),
             ("files", "extensions = [\"zip\"]"),
             ("hosts", ""),
+            ("preview", "extensions = [\"docx\"]"),
         ] {
             let one = |id: &str| format!("[[{kind}]]\nid = \"{id}\"\n{more}\n");
             assert!(with(&one("a")).is_ok(), "{kind}");
@@ -737,12 +799,71 @@ features = [
         assert!(with("[[command]]\nid = \"a\"\nwhere = [\"page\"]").is_err());
         assert!(with("[[export]]\nid = \"a\"\nextension = \".html\"").is_err());
         assert!(with("[[files]]\nid = \"a\"\nextensions = [\".\"]").is_err());
+        // 图标只能是插件目录里的 SVG
+        let icon = |file: &str| with(&format!("[[hosts]]\nid = \"a\"\nicon = '{file}'"));
+        assert!(icon("icons/a.svg").is_ok());
+        for bad in ["a.png", "../a.svg", "/etc/a.svg", r"C:\a.svg", r"..\a.svg"] {
+            assert!(icon(bad).is_err(), "{bad}");
+        }
         let field = |kind: &str| {
             with(&format!(
                 "[[trigger]]\nid = \"a\"\n[[trigger.field]]\nid = \"b\"\nkind = \"{kind}\""
             ))
         };
         assert!(field("text").is_ok() && field("secret").is_err());
+    }
+
+    #[test]
+    fn 带来的各样排成一个列表_系统不对的不列_不认得的种类记下来() {
+        let more = r#"
+[[command]]
+id = "link"
+name = "复制链接"
+name_en = "Copy link"
+where = ["file"]
+clients = ["desktop", "web"]
+icon = "link.svg"
+
+[[files]]
+id = "zip"
+extensions = [".ZIP", "tar.gz"]
+
+[[hosts]]
+id = "none"
+os = []
+
+[[later]]
+id = "x"
+"#;
+        let manifest = Manifest::parse(&format!("{TEXT}\n{more}")).unwrap();
+        assert_eq!(manifest.unknown, ["later"]);
+        let offers = manifest.offers(|file| format!("<svg {file}>"));
+        let kinds: Vec<&str> = offers.iter().map(|one| one.what.kind()).collect();
+        assert_eq!(kinds, ["command", "files", "hosts"]);
+        assert_eq!(offers[0].key(), "pi-screen-fix/link");
+        assert_eq!(offers[0].icon, "<svg link.svg>");
+        assert!(offers[0].fits(Client::Web) && !offers[0].fits(Client::Mobile));
+        assert_eq!(
+            offers[1].what,
+            What::Files {
+                extensions: vec!["zip".into(), "tar.gz".into()]
+            }
+        );
+        let other = if cfg!(windows) { "linux" } else { "windows" };
+        let gone = more.replace("os = []", &format!("os = [\"{other}\"]"));
+        let manifest = Manifest::parse(&format!("{TEXT}\n{gone}")).unwrap();
+        assert_eq!(manifest.offers(|_| String::new()).len(), 2);
+    }
+
+    #[test]
+    fn 列着的种类都真有人读() {
+        for kind in KINDS {
+            let text = format!("{TEXT}\n[[{kind}]]\nid = \"a\"\n");
+            assert!(
+                !Manifest::unread(&text).iter().any(|one| one == kind),
+                "{kind}"
+            );
+        }
     }
 
     #[test]

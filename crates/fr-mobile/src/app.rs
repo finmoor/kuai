@@ -260,6 +260,7 @@ impl Core {
                         .build(),
                 ),
         );
+        fr_core::offers::Client::Mobile.set();
         if let Some(lang) = fr_core::i18n::Lang::parse(&lang) {
             fr_core::i18n::set_lang(lang);
         }

@@ -6,5 +6,6 @@ run = ["node", "main.js"]
 needs = "Node.js 18 以上"
 
 [[preview]]
+id = "jupyter"
 name = "Jupyter"
 extensions = ["ipynb"]

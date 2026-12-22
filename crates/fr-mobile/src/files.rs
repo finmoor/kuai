@@ -838,7 +838,7 @@ impl Core {
     ) -> Result<PreviewView, CoreError> {
         use fr_core::preview::Refusal;
         let conn = self.live(&host)?;
-        if !fr_core::program::previewable(&conn.hello.machine, &path) {
+        if !fr_core::offers::previewable(&conn.hello.machine, &path) {
             return Ok(PreviewView::None);
         }
         let channel = Channel::Remote(conn);

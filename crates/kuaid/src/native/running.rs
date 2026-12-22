@@ -1,0 +1,626 @@
+//! 一个起着的插件：起进程、握手、收发、心跳、停。请求分两条道（[`Lanes`]），各有时限（[`limit`]）；
+//! 是谁发起的照 [`super::caller`] 填进 `by`。插件问 kuaid 的见 [`super::host`]。
+
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use fr_core::exec::Tree;
+use fr_core::form;
+use fr_core::i18n::tr;
+use fr_core::tf;
+use fr_plugin::manifest::{Manifest, Os};
+use fr_plugin::proto::{By, Initialize, Initialized, Lanes, TriggerFired};
+use fr_plugin::rpc::{Incoming, Peer, RpcError};
+use fr_plugin::serve::Agent;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use super::caller;
+use super::host::{Doing, Host, Lane, Limit};
+use super::trace::{Seen, Sent, Trace};
+
+/// 握手最多等多久。磁盘慢的电脑头一次载入 Node.js 就要十来秒
+pub const HANDSHAKE: Duration = Duration::from_secs(30);
+/// 关了标准输入等它自己退的时间，过了就结束它
+const LEAVE: Duration = Duration::from_millis(500);
+/// 心跳连着这么多次没回算没了
+const MISSED: u64 = 3;
+
+/// 一个请求最多等多久（从交给插件算起，等人的时间不算）。
+pub fn limit(method: &str, params: &Value) -> Limit {
+    Limit::Total(Duration::from_secs(match method {
+        "files.get" | "files.put" => return Limit::Still(Duration::from_secs(30)),
+        "view" | "links" => 1,
+        "mention.list" => 2,
+        "records.read" if params["mode"] == "open" => 60,
+        "locate" | "records.read" | "session.open" => 10,
+        "field.options" | "view.select" | "files.list" | "files.stat" => 10,
+        "notify.send" | "events.push" | "trigger.watch" | "trigger.unwatch" => 30,
+        // 要起一次程序问
+        "caps" | "quota" => 100,
+        "oneshot" => 300,
+        "step.run" => 600,
+        _ => 60,
+    }))
+}
+
+/// 从哪来的。
+pub enum Origin {
+    /// 编进来的
+    Builtin {
+        #[cfg_attr(not(test), allow(dead_code))]
+        agent: fn() -> Arc<dyn Agent>,
+    },
+    /// 另装的：装在哪个目录；`dev` 是开发模式（直接运行那个目录）
+    Installed { dir: PathBuf, dev: bool },
+}
+
+/// 怎么起一个插件。
+#[derive(Default)]
+pub struct Start {
+    /// 给它放数据的目录
+    pub data: Option<PathBuf>,
+    /// 照哪个 PATH 找解释器、给它什么 PATH；None 是常驻进程自己的
+    pub path: Option<String>,
+    /// 开发模式的：起它时目录的样子
+    pub stamp: String,
+    /// 收发的消息记下来
+    pub trace: bool,
+    /// 插件的设置现在填的
+    pub settings: form::Values,
+}
+
+/// 插件发来、等着取的。
+#[derive(Default)]
+struct Inbox {
+    pongs: AtomicU64,
+    /// 记录变了的会话（`records.dirty`）
+    dirty: Mutex<HashSet<String>>,
+    /// 该运行了的触发器（`trigger.fired`）：`key`、原因
+    fired: Mutex<Vec<(String, String)>>,
+}
+
+/// 一个起着的插件。
+pub struct Running {
+    /// `名字@版本`
+    pub label: String,
+    /// 这个进程里第几个起来的插件进程：同一个插件重起以后是另一个数
+    pub instance: u64,
+    /// 开发模式的：起它时目录的样子（`Installed::dev_stamp`）；别的是空的
+    pub stamp: String,
+    /// 上次看目录变没变是什么时候
+    pub checked: Mutex<Instant>,
+    peer: Arc<Peer>,
+    child: Mutex<Option<Arc<Tree>>>,
+    watch: Arc<Lane>,
+    act: Arc<Lane>,
+    dead: AtomicBool,
+    pings: AtomicU64,
+    used: Mutex<Instant>,
+    /// 交给了它、还没答的几个请求
+    working: AtomicU32,
+    /// 插件发来、等着取的
+    inbox: Arc<Inbox>,
+    host: Arc<Host>,
+}
+
+/// 给人看的错，两种语言各写一份：记下来的（触发器没交成的原因）到给人看时才知道用哪种。
+pub fn both(words: impl Fn() -> String) -> RpcError {
+    use fr_core::i18n::{Lang, scoped};
+    let said = |lang: Lang| {
+        let _lang = scoped(Some(lang));
+        words()
+    };
+    RpcError::other(said(Lang::Zh)).en(said(Lang::En))
+}
+
+/// 要一直盯着的请求数：丢掉就减一。
+struct Working<'a>(&'a Running);
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        self.0.touch();
+        self.0.working.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Running {
+    /// 起一个、握手。起不来的写明原因和它需要什么。
+    pub fn start(
+        manifest: &Manifest,
+        origin: &Origin,
+        start: Start,
+        host: Host,
+    ) -> Result<Arc<Running>, RpcError> {
+        Running::open(manifest, origin, start, host).map_err(|err| {
+            let (name, needs) = (&manifest.name, &manifest.needs);
+            both(|| match needs.is_empty() {
+                true => tf!("无法启动插件「{name}」：{err}", name, err = err.said()),
+                false => tf!(
+                    "无法启动插件「{name}」：{err}（需要 {needs}）",
+                    name,
+                    err = err.said(),
+                    needs
+                ),
+            })
+        })
+    }
+
+    fn open(
+        manifest: &Manifest,
+        origin: &Origin,
+        start: Start,
+        mut host: Host,
+    ) -> Result<Arc<Running>, RpcError> {
+        let name = manifest.name.clone();
+        let inbox: Arc<Inbox> = Arc::default();
+        let (peer, child, host) = match origin {
+            Origin::Builtin { agent } => {
+                let host = Arc::new(host);
+                let (peer, child) = spawn_builtin(*agent, &name, inbox.clone(), host.clone())?;
+                (peer, child, host)
+            }
+            Origin::Installed { dir, dev } => {
+                if *dev {
+                    crate::daemon::log(&format!(
+                        "插件 {name} 是开发模式：直接运行 {} 里未经确认的代码",
+                        dir.display()
+                    ));
+                }
+                host.trace = (start.data.as_deref().filter(|_| start.trace)).map(Trace::open);
+                let host = Arc::new(host);
+                for field in (manifest.settings.iter()).filter(|one| one.kind == form::Kind::Secret)
+                {
+                    if let Some(secret) = start.settings.get(&field.id).and_then(Value::as_str) {
+                        host.hide(secret);
+                    }
+                }
+                let command = external(manifest, dir, &start)?;
+                let (peer, child) = spawn_process(command, &name, inbox.clone(), host.clone())?;
+                (peer, child, host)
+            }
+        };
+        let init = Initialize {
+            protocol: fr_plugin::PROTOCOL,
+            kuaid: crate::VERSION.to_string(),
+            os: Os::here().id().to_string(),
+            settings: start.settings,
+        };
+        let stop = |child: Option<Arc<Tree>>| {
+            peer.close();
+            if let Some(child) = child {
+                child.end(Duration::ZERO);
+            }
+        };
+        let answer = (peer.call("initialize", json!(init), HANDSHAKE))
+            .and_then(|value| fr_plugin::rpc::params::<Initialized>(value));
+        let lanes = match answer {
+            Ok(answer) if answer.protocol == fr_plugin::PROTOCOL => answer.lanes,
+            Ok(answer) => {
+                stop(child);
+                return Err(both(|| {
+                    tf!(
+                        "协议版本不一致：插件为 {theirs}，此版本的 Kuai 为 {ours}",
+                        theirs = answer.protocol,
+                        ours = fr_plugin::PROTOCOL
+                    )
+                }));
+            }
+            Err(err) => {
+                stop(child);
+                // 一起来就退出了：原因在它写到标准错误输出的那几行里，已经进了日志
+                return Err(match err.is(RpcError::CLOSED) {
+                    true => both(|| tr("插件已退出，请运行 kuai log 查看日志").to_string()),
+                    false => err,
+                });
+            }
+        };
+        crate::daemon::log(&format!("agent 实现 {} 起来了", manifest.label()));
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Ok(Arc::new(Running {
+            label: manifest.label(),
+            instance: NEXT.fetch_add(1, Ordering::Relaxed),
+            stamp: start.stamp,
+            checked: Mutex::new(Instant::now()),
+            peer,
+            child: Mutex::new(child),
+            watch: Lane::new(lanes.watch),
+            act: Lane::new(lanes.act),
+            dead: AtomicBool::new(false),
+            pings: AtomicU64::new(0),
+            used: Mutex::new(Instant::now()),
+            working: AtomicU32::new(0),
+            inbox,
+            host,
+        }))
+    }
+
+    /// 发一个请求，等回答，最多等 [`limit`]。排队、等人的时间不算；不等了的（到时候了、发起的人取消了、
+    /// 断开了）请插件停手。参数里有 `by` 的照现在替谁做事填上。
+    pub fn call<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl Serialize,
+    ) -> Result<T, RpcError> {
+        self.call_moving(method, params, || 0)
+    }
+
+    /// 同 [`Self::call`]。没动静才算到时候的（[`Limit::Still`]）：`size` 变了、它报了进度都算有动静。
+    pub fn call_moving<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl Serialize,
+        size: impl Fn() -> u64,
+    ) -> Result<T, RpcError> {
+        let gone = || RpcError::new(RpcError::CLOSED, "插件已退出").en("The plugin has exited");
+        if !self.alive() {
+            return Err(gone());
+        }
+        let mut params = fr_plugin::rpc::result(params)?;
+        let limit = limit(method, &params);
+        let caller = caller::current();
+        let lane = match Lanes::ACT.contains(&method) {
+            true => &self.act,
+            false => &self.watch,
+        };
+        self.working.fetch_add(1, Ordering::SeqCst);
+        let _working = Working(self);
+        let stopped = || caller.as_ref().is_some_and(|caller| caller.stopped());
+        (lane.enter(|| stopped() || !self.alive())).map_err(|err| match self.alive() {
+            true => err,
+            false => gone(),
+        })?;
+        let client = caller.as_ref().and_then(|caller| caller.client);
+        let asks = caller.is_some();
+        let doing = Doing::new(lane.clone(), limit, caller);
+        let token = asks.then(|| self.host.token(&doing));
+        if let Some(by) = params.get_mut("by") {
+            *by = json!(By {
+                lang: fr_core::i18n::lang().code().to_string(),
+                client,
+                ask: token.as_ref().map_or(String::new(), |one| one.text.clone()),
+            });
+        }
+        let mut last = size();
+        let answer = self.peer.call_while(method, params, || {
+            let now = size();
+            if std::mem::replace(&mut last, now) != now {
+                doing.moved();
+            }
+            doing.left()
+        });
+        drop(token);
+        doing.done();
+        fr_plugin::rpc::params(answer?)
+    }
+
+    /// 要交给它的这些值里密码类的，收发记录里遮掉。
+    pub fn hide(&self, fields: &[form::Field], values: &form::Values) {
+        for field in fields.iter().filter(|one| one.kind == form::Kind::Secret) {
+            if let Some(secret) = values.get(&field.id).and_then(Value::as_str) {
+                self.host.hide(secret);
+            }
+        }
+    }
+
+    pub fn notify(&self, method: &str, params: impl Serialize) {
+        if let Ok(params) = serde_json::to_value(params) {
+            self.peer.notify(method, params);
+        }
+    }
+
+    pub fn alive(&self) -> bool {
+        !self.dead.load(Ordering::SeqCst) && !self.peer.is_closed()
+    }
+
+    /// 它报的该运行了的触发器（取走）。
+    pub fn take_fired(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.inbox.fired.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// 插件说过这个会话的记录变了没有（问过就清掉）。
+    pub fn take_dirty(&self, session: &str) -> bool {
+        (self.inbox.dirty.lock().unwrap_or_else(|e| e.into_inner())).remove(session)
+    }
+
+    pub fn touch(&self) {
+        *self.used.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+
+    /// 闲了多久；还有请求没答的不算闲。
+    pub fn idle(&self) -> Duration {
+        match self.working.load(Ordering::SeqCst) {
+            0 => (self.used.lock().unwrap_or_else(|e| e.into_inner())).elapsed(),
+            _ => Duration::ZERO,
+        }
+    }
+
+    /// 它回过第几次心跳。
+    #[cfg(test)]
+    pub fn pongs(&self) -> u64 {
+        self.inbox.pongs.load(Ordering::SeqCst)
+    }
+
+    /// 发一次心跳；连着 [`MISSED`] 次没回的当它没了，返回 false。
+    pub fn ping(&self) -> bool {
+        let sent = self.pings.load(Ordering::SeqCst);
+        if sent.saturating_sub(self.inbox.pongs.load(Ordering::SeqCst)) >= MISSED {
+            crate::daemon::log(&format!("agent 实现 {} 没有回心跳，结束它", self.label));
+            return false;
+        }
+        let n = self.pings.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peer.notify("ping", json!({ "n": n }));
+        true
+    }
+
+    /// 关了它的标准输入：插件读到头就自己退。
+    pub fn close(&self) {
+        self.peer.close();
+    }
+
+    /// 结束它，连同它起的进程：先让它自己退，等不到就结束。
+    pub fn stop(&self) {
+        self.dead.store(true, Ordering::SeqCst);
+        self.peer.close();
+        let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(child) = child {
+            child.end(LEAVE);
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// 插件发来的：心跳的回话、日志、进度、记录变了、触发器该运行了当场收下；它问 kuaid 的（`host.*`）
+/// 另起线程答。
+fn incoming(peer: &Arc<Peer>, inbox: &Inbox, host: &Arc<Host>, incoming: Incoming) {
+    match incoming {
+        Incoming::Notify { method, params } => match method.as_str() {
+            "pong" => {
+                if let Some(n) = params["n"].as_u64() {
+                    inbox.pongs.fetch_max(n, Ordering::SeqCst);
+                }
+            }
+            "host.log" => {
+                let text = params["text"].as_str().unwrap_or_default();
+                crate::daemon::log(&format!("[{}] {text}", host.plugin));
+            }
+            "host.progress" => {
+                if let Ok(progress) = serde_json::from_value(params) {
+                    host.progress(progress);
+                }
+            }
+            "records.dirty" => {
+                if let Some(session) = params["at"]["session"].as_str() {
+                    (inbox.dirty.lock().unwrap_or_else(|e| e.into_inner()))
+                        .insert(session.to_string());
+                }
+            }
+            "trigger.fired" => {
+                if let Ok(fired) = serde_json::from_value::<TriggerFired>(params) {
+                    (inbox.fired.lock().unwrap_or_else(|e| e.into_inner()))
+                        .push((fired.key, fired.summary));
+                }
+            }
+            _ => {}
+        },
+        Incoming::Request { id, method, params } if method.starts_with("host.") => {
+            let peer = peer.clone();
+            host.answer(method, params, move |result| peer.respond(id, result));
+        }
+        Incoming::Request { id, method, .. } => peer.respond(id, Err(RpcError::no_method(&method))),
+    }
+}
+
+/// 把读的那一头接上：一个线程读到头为止。
+fn read_from(
+    peer: Arc<Peer>,
+    input: impl BufRead + Send + 'static,
+    inbox: Arc<Inbox>,
+    host: Arc<Host>,
+) {
+    let spawned = std::thread::Builder::new()
+        .name(format!("plugin-{}", host.plugin))
+        .spawn(move || {
+            let reader = peer.clone();
+            reader.read(input, |message| incoming(&peer, &inbox, &host, message));
+        });
+    if let Err(err) = spawned {
+        crate::daemon::log(&format!("起不了读插件的线程：{err}"));
+    }
+}
+
+/// 另装的插件照登录 shell 的 PATH 找解释器（`node`、`python`）：开机时起的常驻进程自己的 PATH 里多半
+/// 没有 nvm 这类装的。
+pub fn search_path() -> Option<String> {
+    // 单元测试里不问登录 shell
+    if cfg!(test) {
+        return None;
+    }
+    // 集成测试里插件要找到的是替身程序，不是这台机器上装的
+    #[cfg(debug_assertions)]
+    if let Ok(path) = std::env::var("FR_TEST_PATH") {
+        return Some(path);
+    }
+    let env = crate::launch_env::Env::for_command("");
+    env.get("PATH").map(str::to_string)
+}
+
+/// 命令 `name` 在 `path` 的哪个目录里。Windows 上没写扩展名的试几个。
+fn find_in(path: &str, name: &str) -> Option<PathBuf> {
+    if name.contains(['/', '\\']) {
+        return None;
+    }
+    let tails: &[&str] = match cfg!(windows) && Path::new(name).extension().is_none() {
+        true => &[".exe", ".cmd", ".bat", ".com"],
+        false => &[""],
+    };
+    std::env::split_paths(path)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .flat_map(|dir| {
+            tails
+                .iter()
+                .map(move |tail| dir.join(format!("{name}{tail}")))
+        })
+        .find(|file| file.is_file())
+}
+
+/// 另装的插件怎么起：照清单的 `run`，在它自己的目录里。第一个词是目录里的文件就用它，不是的照
+/// PATH 找（`node`、`python`；`start.path` 是登录 shell 里的）。告诉它自己装在哪、数据放哪、
+/// `kuai` 命令在哪（`KUAI_PLUGIN_DIR`、`KUAI_PLUGIN_DATA`、`KUAI_BIN`）。
+fn external(manifest: &Manifest, dir: &Path, start: &Start) -> Result<Command, RpcError> {
+    let (first, rest) = (manifest.run.split_first())
+        .ok_or_else(|| RpcError::other(format!("{} 的清单没写怎么运行", manifest.name)))?;
+    let inside = dir.join(first);
+    let found = (start.path.as_deref()).and_then(|path| find_in(path, first));
+    let mut command = match (inside.is_file(), found) {
+        (true, _) => Command::new(inside),
+        (false, Some(found)) => Command::new(found),
+        (false, None) => Command::new(first),
+    };
+    command.args(rest).current_dir(dir);
+    command.env("KUAI_PLUGIN_DIR", dir);
+    // kuaid 自己就是 `kuai` 命令；测试实例的主目录在环境变量里，插件跟着带上
+    if let Ok(exe) = crate::exe() {
+        command.env("KUAI_BIN", exe);
+    }
+    if let Some(path) = &start.path {
+        command.env("PATH", path);
+    }
+    if let Some(data) = &start.data {
+        let _ = std::fs::create_dir_all(data);
+        command.env("KUAI_PLUGIN_DATA", data);
+    }
+    let mut env = Vec::new();
+    crate::proxy::add_env(&mut env);
+    if !env.is_empty() {
+        // Node.js 的 fetch 默认不看代理变量，设了这个才看（22.21、24.5 起）
+        env.push(("NODE_USE_ENV_PROXY".into(), "1".into()));
+    }
+    command.envs(env);
+    Ok(command)
+}
+
+/// 照常驻进程起它的办法拼出命令（`kuai plugin check` 用）：数据放 `data`。
+pub fn plugin_command(manifest: &Manifest, dir: &Path, data: PathBuf) -> Result<Command, RpcError> {
+    let start = Start {
+        data: Some(data),
+        path: search_path(),
+        ..Start::default()
+    };
+    let mut command = external(manifest, dir, &start)?;
+    hide_window(&mut command);
+    Ok(command)
+}
+
+/// Windows 上不给它新开控制台（CREATE_NO_WINDOW）：常驻进程自己没有控制台，不加就会开一个。
+fn hide_window(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
+type Spawned = Result<(Arc<Peer>, Option<Arc<Tree>>), RpcError>;
+
+/// 起编进来的那一家：`kuaid agent-impl <名字>`。
+#[cfg(not(test))]
+fn spawn_builtin(
+    _agent: fn() -> Arc<dyn Agent>,
+    name: &str,
+    inbox: Arc<Inbox>,
+    host: Arc<Host>,
+) -> Spawned {
+    let exe = crate::exe().map_err(|err| RpcError::other(format!("找不到 kuaid 自己：{err}")))?;
+    let mut command = Command::new(exe);
+    command.args(["agent-impl", name]);
+    // 要联网的（通知渠道）照主机设的代理走
+    let mut env = Vec::new();
+    crate::proxy::add_env(&mut env);
+    command.envs(env);
+    spawn_process(command, name, inbox, host)
+}
+
+/// 起插件进程：标准输入输出接成管子，标准错误输出进日志。开发模式的收发的每一行另记一份。
+fn spawn_process(mut command: Command, name: &str, inbox: Arc<Inbox>, host: Arc<Host>) -> Spawned {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_window(&mut command);
+    let (child, pipes) = Tree::spawn(&mut command).map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => {
+            let program = Path::new(command.get_program());
+            let program = program.file_name().unwrap_or_default().to_string_lossy();
+            both(|| tf!("未找到 {program} 命令", program))
+        }
+        _ => RpcError::other(err.to_string()),
+    })?;
+    let (Some(stdin), Some(stdout), Some(stderr)) = (pipes.stdin, pipes.stdout, pipes.stderr)
+    else {
+        child.end(Duration::ZERO);
+        return Err(both(|| tr("无法运行插件").to_string()));
+    };
+    let stdout = BufReader::new(stdout);
+    let trace = host.trace.clone();
+    let peer = match &trace {
+        Some(trace) => {
+            let peer = Peer::new(Sent::new(stdin, trace.clone()));
+            let seen = Seen::new(stdout, trace.clone());
+            read_from(peer.clone(), seen, inbox, host);
+            peer
+        }
+        None => {
+            let peer = Peer::new(stdin);
+            read_from(peer.clone(), stdout, inbox, host);
+            peer
+        }
+    };
+    let label = name.to_string();
+    let _ = std::thread::Builder::new()
+        .name(format!("plugin-{name}-err"))
+        .spawn(move || {
+            // 不是 UTF-8 的（Windows 上它起的程序报的错）也要读完：没人读了它再写就出错
+            fr_plugin::rpc::lines(BufReader::new(stderr), |line| {
+                let line = crate::launch_env::text_of(line);
+                if let Some(trace) = &trace {
+                    trace.line('!', line.as_bytes());
+                }
+                crate::daemon::log(&format!("[{label}] {line}"));
+            });
+        });
+    Ok((peer, Some(child)))
+}
+
+/// 测试里编进来的：在进程里起，用两根管子接上，走的还是那一套收发。
+#[cfg(test)]
+fn spawn_builtin(
+    agent: fn() -> Arc<dyn Agent>,
+    _name: &str,
+    inbox: Arc<Inbox>,
+    host: Arc<Host>,
+) -> Spawned {
+    let pipe = || std::io::pipe().map_err(|err| RpcError::other(err.to_string()));
+    let (to_plugin_read, to_plugin_write) = pipe()?;
+    let (from_plugin_read, from_plugin_write) = pipe()?;
+    let agent = agent();
+    std::thread::spawn(move || {
+        fr_plugin::serve::serve_on(agent, BufReader::new(to_plugin_read), from_plugin_write);
+    });
+    let peer = Peer::new(to_plugin_write);
+    read_from(peer.clone(), BufReader::new(from_plugin_read), inbox, host);
+    Ok((peer, None))
+}

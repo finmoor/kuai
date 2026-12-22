@@ -226,6 +226,42 @@ test("问 kuaid：答了、报了错、没答；触发、记录变了是通知",
   await one.closed;
 });
 
+test("问用户、报进度、存密钥：带着请求里的记号；取消了这个请求也是取消", async () => {
+  const one = plugin(`
+    kuai.serve({
+      code: async ({ by }) => {
+        kuai.progress(by, { text: "登录", done: 1, total: 2 });
+        const { code } = await kuai.askUser(by, { title: "验证码", fields: [{ id: "code", label: "验证码" }] });
+        await kuai.keep.set("token", code);
+        return { was: await kuai.keep.get("none"), gone: await kuai.keep.delete("token") };
+      },
+    });`);
+  await one.call("initialize", HELLO);
+  const start = (id, by) => one.send({ id, method: "code", params: { by } });
+  const next = async (method, result) => {
+    const message = await one.next((message) => message.method === method);
+    if (result) one.send({ id: message.id, ...result });
+    return message.params;
+  };
+  start("a", { lang: "zh-CN", client: "desktop", ask: "k1" });
+  assert.deepEqual(await next("host.progress"), { text: "登录", done: 1, total: 2, ask: "k1" });
+  const asked = await next("host.ask", { result: { values: { code: "123" } } });
+  assert.deepEqual(asked, { title: "验证码", fields: [{ id: "code", label: "验证码" }], ask: "k1" });
+  assert.deepEqual(await next("host.keep.set", { result: {} }), { id: "token", value: "123" });
+  assert.deepEqual(await next("host.keep.get", { result: { value: null } }), { id: "none" });
+  assert.deepEqual(await next("host.keep.delete", { result: {} }), { id: "token" });
+  assert.deepEqual((await one.next((message) => message.id === "a")).result, { was: null, gone: {} });
+
+  // 没人在场：不报进度，问了就是取消
+  start("b", { lang: "zh-CN" });
+  const cancelled = { code: -32007, message: "已取消", data: { en: "Canceled" } };
+  assert.equal((await next("host.ask", { error: cancelled })).ask, "");
+  assert.deepEqual((await one.next((message) => message.id === "b")).error, cancelled);
+  one.child.stdin.end();
+  await one.closed;
+  assert.equal(one.errors(), "");
+});
+
 test("开发文档：代码都读得进去，SDK 那一段运行得了，每个函数都写到了", async () => {
   const docs = path.join(__dirname, "..", "docs");
   const code = (file) => [...fs.readFileSync(path.join(docs, file), "utf8").matchAll(/^```js\r?\n([\s\S]*?)^```/gm)].map((found) => found[1]);

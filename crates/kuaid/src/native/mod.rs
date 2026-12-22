@@ -10,11 +10,17 @@
 
 #[cfg(debug_assertions)]
 mod archives;
+pub mod caller;
 pub mod fake;
+mod host;
 mod images;
 mod installed;
 pub mod notices;
+mod open;
 mod plugins;
+mod points;
+mod running;
+mod safe;
 mod talk;
 mod trace;
 pub mod triggers;
@@ -27,6 +33,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use fr_core::agent::{Brief, Event, History, HistoryAsk, Info, State, Status};
 use fr_core::i18n::tr;
+use fr_core::offers::What;
 use fr_core::program::Program;
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::tf;
@@ -38,9 +45,9 @@ use fr_plugin::proto::{
 
 pub use installed::{digest, read_manifest};
 use plugins::{BEAT, Plugins};
-pub use plugins::{
-    HANDSHAKE, hosted_item, hosted_programs, plugin_command, provides, serve, set_machine,
-};
+pub use plugins::{hosted_item, hosted_programs, provides, serve, set_machine};
+use running::Running;
+pub use running::{HANDSHAKE, plugin_command};
 pub use talk::Picks;
 use talk::Talk;
 pub use talk::plain_screen;
@@ -166,6 +173,8 @@ struct Inner {
     notices: notices::Notices,
     triggers: triggers::Triggers,
     archives: archives::Archives,
+    /// 各个终端（[`Native::start`]）：插件往里插字、问有哪些会话
+    terms: std::sync::OnceLock<Registry>,
     talks: Mutex<HashMap<String, Entry>>,
     /// 等着程序起来的（[`Native::expect`]）。和 `talks` 一起拿时先拿 `talks`
     pending: Mutex<HashMap<String, Pending>>,
@@ -179,6 +188,39 @@ struct Inner {
 }
 
 impl Inner {
+    /// 插件问 kuaid 的（`host.*`）里要会话、要通知渠道的：
+    /// - `host.sessions`：这台主机上现在的会话。
+    /// - `host.notice`：报一件事（清单里声明过的类型），经通知渠道发出去。
+    fn answer(
+        &self,
+        plugin: &str,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Option<std::result::Result<serde_json::Value, fr_plugin::rpc::RpcError>> {
+        use fr_plugin::proto::{HostNotice, HostSession, HostSessions};
+        use fr_plugin::rpc;
+        Some(match method {
+            "host.sessions" => {
+                let sessions = (self.terms.get()?.sessions().into_iter())
+                    .map(|info| HostSession {
+                        id: info.term.clone(),
+                        name: fr_core::session_name::shown(&info),
+                        program: (info.talk.as_ref())
+                            .map(|talk| talk.agent.id.to_string())
+                            .unwrap_or_default(),
+                        status: info.talk.as_ref().map(|talk| talk.status),
+                        cwd: info.cwd,
+                    })
+                    .collect();
+                rpc::result(HostSessions { sessions })
+            }
+            "host.notice" => (rpc::params::<HostNotice>(params))
+                .and_then(|notice| self.notices.plugin_notice(&self.plugins, plugin, &notice))
+                .map(|()| serde_json::json!({})),
+            _ => return None,
+        })
+    }
+
     /// 会话列表里带的（[`fr_core::protocol::TermInfo::talk`]）：连着的对话；换成新程序前连着、还没认回来的
     /// 照那时的；「新建对话」刚开的是「正在启动」。
     fn brief(&self, term: &str) -> Option<Brief> {
@@ -245,6 +287,11 @@ impl Native {
                 self.recall(&term, brief);
             }
         }
+        let _ = self.0.terms.set(terms.clone());
+        let weak = Arc::downgrade(&self.0);
+        (self.0.plugins).set_outside(Box::new(move |plugin, method, params| {
+            weak.upgrade()?.answer(plugin, method, params)
+        }));
         let (weak, terms) = (Arc::downgrade(&self.0), terms.clone());
         let spawned = std::thread::Builder::new()
             .name("native".into())
@@ -255,6 +302,10 @@ impl Native {
     }
 
     /// 这台主机上另有的 AI 程序（插件带来的）、哪些程序能开成对话：握手时报给各端。
+    pub fn plugins(&self) -> &Arc<Plugins> {
+        &self.0.plugins
+    }
+
     pub fn hosted(&self) -> fr_core::program::Hosted {
         self.0.plugins.hosted()
     }
@@ -319,7 +370,7 @@ impl Native {
                     .map_err(|err| ApiError::new(ErrorCode::BadRequest, err.to_string()))?;
                 notices.set(plugins, wanted, fr_core::i18n::lang())
             }
-            m::REMOVE => notices.remove(&id()),
+            m::REMOVE => notices.remove(plugins, &id()),
             m::TEST if params.get("destination").is_some() => {
                 let wanted = serde_json::from_value(params["destination"].clone())
                     .map_err(|err| ApiError::new(ErrorCode::BadRequest, err.to_string()))?;
@@ -394,20 +445,22 @@ impl Native {
         self.0.plugins.host_sources()
     }
 
-    /// `hosts.list`：请插件 `plugin` 的来源 `hosts` 列一遍。
+    /// `hosts.list`：请插件 `plugin` 的来源 `def` 列一遍。
     pub fn list_hosts(
         &self,
         plugin: &str,
-        hosts: &str,
+        def: &fr_plugin::manifest::HostsDef,
         values: fr_core::form::Values,
     ) -> std::result::Result<Vec<fr_plugin::proto::ListedHost>, String> {
-        let ask = fr_plugin::proto::HostsAsk {
-            hosts: hosts.to_string(),
-            values,
-            by: by(),
-        };
-        let done = (self.0.plugins.get(plugin))
-            .and_then(|plugin| plugin.call::<fr_plugin::proto::HostsListed>("hosts.list", ask));
+        let done = (self.0.plugins.get(plugin)).and_then(|plugin| {
+            plugin.hide(&def.fields, &values);
+            let ask = fr_plugin::proto::HostsAsk {
+                hosts: def.id.clone(),
+                values,
+                by: Default::default(),
+            };
+            plugin.call::<fr_plugin::proto::HostsListed>("hosts.list", ask)
+        });
         done.map(|listed| listed.hosts).map_err(|err| err.said())
     }
 
@@ -447,10 +500,11 @@ impl Native {
     ) -> Result<serde_json::Value> {
         use fr_core::preview::Preview;
         use fr_plugin::rpc::RpcError;
-        let extension = (full.extension().and_then(|ext| ext.to_str())).unwrap_or_default();
+        let file = (full.file_name().and_then(|name| name.to_str())).unwrap_or_default();
         let plugins = &self.0.plugins;
         let name = plugins
-            .previewer(extension)
+            .opener("preview", file)
+            .map(|offer| offer.plugin)
             .ok_or_else(|| ApiError::new(ErrorCode::Unsupported, tr("没有可预览此类文件的插件")))?;
         let failed = |err: RpcError| {
             crate::daemon::log(&format!("插件 {name} 没预览成：{}", err.message));
@@ -468,7 +522,7 @@ impl Native {
             path: full.to_string_lossy().into_owned(),
             limit: purpose.limit(),
             purpose,
-            by: by(),
+            by: Default::default(),
         };
         let plugin = plugins.get(&name).map_err(failed)?;
         let mut preview: Preview = plugin.call("preview.open", ask).map_err(failed)?;
@@ -836,53 +890,19 @@ impl Native {
             .map_err(|err| anyhow::anyhow!(err.said()))
     }
 
-    /// `plugin.commands`：插件带来的命令。
-    pub fn commands(&self) -> Vec<fr_core::plugins::Command> {
-        self.0.plugins.commands()
-    }
-
-    /// `plugin.run`：运行一条。`target` 里会话的名字、目录、程序由调用的人填好。
-    pub fn run_command(&self, ask: fr_core::plugins::RunAsk) -> Result<fr_core::plugins::Outcome> {
-        let known = (self.0.plugins.commands().into_iter())
-            .find(|one| one.plugin == ask.plugin && one.id == ask.command)
-            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, tr("没有这条命令")))?;
-        if !known.wheres.contains(&ask.target.kind) {
-            return Err(ApiError::new(ErrorCode::BadRequest, tr("此命令不适用于所选对象")).into());
-        }
-        let failed = |err: fr_plugin::rpc::RpcError| {
-            crate::daemon::log(&format!(
-                "插件 {} 的命令没做成：{}",
-                ask.plugin, err.message
-            ));
-            ApiError::new(ErrorCode::Failed, err.said())
-        };
-        let run = fr_plugin::proto::CommandRun {
-            command: ask.command.clone(),
-            target: ask.target.clone(),
-            by: by(),
-        };
-        let running = self.0.plugins.get(&ask.plugin).map_err(failed)?;
-        let mut done: fr_core::plugins::Outcome =
-            running.call("command.run", &run).map_err(failed)?;
-        // 只让各端打开网页地址
-        if !(done.url.starts_with("https://") || done.url.starts_with("http://")) {
-            done.url.clear();
-        }
-        Ok(done)
-    }
-
     /// `chat.formats`：对话能导出成哪些格式。Markdown 是自己写的，别的是插件带来的。
     pub fn formats(&self) -> Vec<fr_core::export::Format> {
         use fr_core::export::Format;
-        let plugged = self
-            .0
-            .plugins
-            .exports()
-            .into_iter()
-            .map(|(plugin, format)| Format {
-                id: format!("{plugin}/{}", format.id),
-                name: format.shown().to_string(),
-                extension: format.extension,
+        let client = caller::current().and_then(|caller| caller.client);
+        let plugged = (self.0.plugins.of_kind("export"))
+            .filter(|offer| client.is_none_or(|client| offer.fits(client)))
+            .filter_map(|offer| match &offer.what {
+                What::Export { extension } => Some(Format {
+                    id: offer.key(),
+                    name: offer.shown().to_string(),
+                    extension: extension.clone(),
+                }),
+                _ => None,
             });
         std::iter::once(Format::markdown()).chain(plugged).collect()
     }
@@ -944,7 +964,7 @@ impl Native {
             format: id.to_string(),
             meta,
             items,
-            by: by(),
+            by: Default::default(),
         };
         let failed = |err: fr_plugin::rpc::RpcError| {
             crate::daemon::log(&format!("插件 {plugin} 没导出成：{}", err.message));
@@ -1010,7 +1030,7 @@ impl Native {
     }
 
     /// 做 `program` 这家会话组的插件（照装着的算：认不出版本当最新）。
-    fn session_plugin(&self, program: &str) -> Result<Arc<plugins::Running>> {
+    fn session_plugin(&self, program: &str) -> Result<Arc<Running>> {
         let name = (self.0.plugins.pick(program, Group::Session, None))
             .map(|manifest| manifest.name.clone())
             .ok_or_else(|| anyhow::anyhow!(tr("无法读取该程序的对话")))?;
@@ -1392,13 +1412,6 @@ fn probe_error(err: &fr_plugin::rpc::RpcError) -> anyhow::Error {
     anyhow::anyhow!("{text}")
 }
 
-/// 这个请求是谁发起的：插件写给人看的字照他的语言写。
-fn by() -> fr_plugin::proto::By {
-    fr_plugin::proto::By {
-        lang: fr_core::i18n::lang().code().to_string(),
-    }
-}
-
 fn scan_loop(inner: Weak<Inner>, terms: Registry) {
     let mut beat = Instant::now();
     // 看插件的来源里有没有新版：起来后过一阵看第一次，之后隔 [`UPDATES_EVERY`]
@@ -1424,7 +1437,7 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
         scan(&inner, &terms);
         observe(&inner, &terms);
         inner.triggers.poll(&inner.plugins);
-        answer(&inner, &terms);
+        inner.plugins.opens.revive(&inner.plugins);
         if beat.elapsed() >= BEAT {
             beat = Instant::now();
             // 插件重起过、任务改了没对上的：补上。要等插件回，另起线程：不挡着认终端
@@ -1437,48 +1450,11 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
                 (talks.values())
                     .flat_map(|entry| entry.talk.plugins_used())
                     .chain(inner.triggers.used())
-                    .chain(inner.archives.used())
                     .collect()
             };
             inner.plugins.beat(&used);
             inner.archives.sweep();
         }
-    }
-}
-
-/// 插件问 kuaid 的（`host.*`）：答了。
-/// - `host.sessions`：这台主机上现在的会话。
-/// - `host.notice`：报一件事（清单里声明过的类型），经通知渠道发出去。
-fn answer(inner: &Arc<Inner>, terms: &Registry) {
-    use fr_plugin::proto::{HostNotice, HostSession, HostSessions};
-    use fr_plugin::rpc::{self, RpcError};
-    for asked in inner.plugins.take_asks() {
-        let result = match asked.method.as_str() {
-            "host.sessions" => {
-                let sessions = (terms.sessions().into_iter())
-                    .map(|info| HostSession {
-                        id: info.term.clone(),
-                        name: fr_core::session_name::shown(&info),
-                        program: (info.talk.as_ref())
-                            .map(|talk| talk.agent.id.to_string())
-                            .unwrap_or_default(),
-                        status: info.talk.as_ref().map(|talk| talk.status),
-                        cwd: info.cwd,
-                    })
-                    .collect();
-                rpc::result(HostSessions { sessions })
-            }
-            "host.notice" => rpc::params::<HostNotice>(asked.params.clone())
-                .and_then(|notice| {
-                    (inner.notices).plugin_notice(&inner.plugins, &asked.plugin, &notice)
-                })
-                .map(|()| serde_json::json!({})),
-            other => Err(RpcError::new(
-                RpcError::METHOD_NOT_FOUND,
-                format!("没有这个方法：{other}"),
-            )),
-        };
-        asked.answer(result);
     }
 }
 
