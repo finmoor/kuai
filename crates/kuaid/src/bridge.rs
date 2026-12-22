@@ -20,7 +20,9 @@ use std::net::Shutdown;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-use fr_core::protocol::{self, DaemonInfo, Frame, Request, method as m};
+use fr_core::protocol::{
+    self, ApiError, DaemonInfo, ErrorCode, Frame, Request, Response, method as m,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -148,6 +150,20 @@ pub fn connect() -> Result<()> {
     // 开头这几步可能设了读超时（Windows），之后客户端多久不说话都行
     let _ = stream.set_read_timeout(None);
     pump(stream)
+}
+
+/// `kuaid --attach`：只接到在跑的常驻进程上，不拉起、不换版本。没在跑的替它回答握手：说没在跑。
+pub fn attach() -> Result<()> {
+    if let Ok(stream) = dial(&Paths::new()?) {
+        return pump(stream);
+    }
+    let response = Response {
+        error: Some(ApiError::new(ErrorCode::NotFound, tr("常驻进程未运行"))),
+        ..Default::default()
+    };
+    let mut stdout = std::io::stdout().lock();
+    protocol::write_message(&mut stdout, &response, &[])?;
+    Ok(stdout.flush()?)
 }
 
 /// 命令行连常驻进程：没在跑就拉起来（和 `--connect` 一样，只是不换版本：换版本是

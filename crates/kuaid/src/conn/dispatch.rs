@@ -674,7 +674,8 @@ pub(super) fn handle(
             spawn(move || conn.reply(id, ssh_import_request(&shared, request)));
         }
         // 一直开着，隔几秒回一份：同上
-        "ssh.load" => {
+        m::SYSTEM_WATCH => system_watch(shared, conn, request),
+        m::SSH_LOAD => {
             let (shared, conn) = (shared.clone(), conn.clone());
             spawn(move || {
                 conn.reply(id, ssh_load_request(&shared, &conn, request));

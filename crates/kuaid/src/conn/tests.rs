@@ -170,6 +170,30 @@ fn 仓库目录没了_监听以出错结束() {
 }
 
 #[test]
+fn 主机信息一份份来_取消就停() {
+    let (registry, _) = fake_registry();
+    let shared = Shared::new(registry, None, String::new());
+    let mut client = connect(&shared);
+    let id = client.send("system.watch", json!({ "brief": true }), &[]);
+    for percent in [false, true] {
+        let (round, _) = client.next();
+        assert_eq!((round.id, round.chunk), (id, true));
+        let info: protocol::SystemInfo = serde_json::from_value(round.result.unwrap()).unwrap();
+        assert!(info.mem.total > 0 && !info.disks.is_empty());
+        assert_eq!(info.cpu.percent.is_some(), percent, "第一份没有占用率");
+        assert!(info.os.is_empty() && info.top.is_empty());
+    }
+    client.send("cancel", json!({ "id": id }), &[]);
+    let end = loop {
+        let (response, _) = client.next();
+        if response.id == id && !response.chunk {
+            break response;
+        }
+    };
+    assert_eq!(end.result.unwrap()["supported"], true);
+}
+
+#[test]
 fn 握手和未知方法() {
     let dir = files::tests::TempDir::new();
     let file = dir.0.join("kuai").join("workspaces.json");
@@ -233,6 +257,7 @@ fn 握手和未知方法() {
         protocol::CAP_SESSION_MENTIONS,
         protocol::CAP_PLUGINS,
         protocol::CAP_NOTIFY,
+        protocol::CAP_SYSTEM,
     ]);
     assert_eq!(hello.capabilities, capabilities);
     assert_eq!(hello.build, "1.0.0-abc");

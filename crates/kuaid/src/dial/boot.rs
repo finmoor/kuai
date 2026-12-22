@@ -3,7 +3,10 @@
 //! 启动脚本的写法、它打的标记（[`START_MARKER`]、[`MISSING_MARKER`]）和经固定入口的那一条在
 //! [`fr_core::boot`]，手机自带的 SSH 连主机时也用。
 
-pub(super) use fr_core::boot::{MISSING_MARKER, START_MARKER, entry_script, windows_entry_script};
+pub(super) use fr_core::boot::{
+    MISSING_MARKER, START_MARKER, attach_script, entry_script, windows_attach_script,
+    windows_entry_script,
+};
 use fr_core::boot::{cmd_home, launch_script, sh_home, windows_launch_script};
 use fr_core::profile::{self, Profile};
 

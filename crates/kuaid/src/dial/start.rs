@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::hop;
 use fr_core::i18n::tr;
 use fr_core::protocol::{
@@ -68,6 +68,30 @@ pub enum Started {
     },
     /// 登录上了，但主机跑不了启动脚本（比如拿 Linux 的写法去问 Windows）。里面是报错
     Refused(String),
+    /// kuaid 启动了，没回握手就退出了、卡住了。`said` 是它说的
+    Silent {
+        said: String,
+        timed_out: bool,
+    },
+    /// kuaid 回了握手，说不行
+    Rejected(ApiError),
+}
+
+impl Started {
+    /// 没握成手的那两种报给人看的错。
+    pub fn failure(self) -> Option<anyhow::Error> {
+        match self {
+            Started::Silent { said, .. } if said.is_empty() => {
+                Some(anyhow!("{}", tr("主机上的 kuaid 已启动，握手未完成")))
+            }
+            Started::Silent { said, .. } => Some(anyhow!(
+                "{}",
+                tf!("主机上的 kuaid 已启动，握手未完成：{said}", said)
+            )),
+            Started::Rejected(err) => Some(anyhow!("{}", tf!("常驻进程握手失败：{err}", err))),
+            _ => None,
+        }
+    }
 }
 
 /// 在接好的管子上完成握手。`expect_marker`：管子那头是启动脚本，先等它的标记行。
@@ -160,30 +184,28 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
         // 已经看到 kuaid 起来了（登录上了），它却没回握手：起来就退出了、卡住了。不是登录失败，
         // 不按连不上去重试，诊断也不停在登录那一步
         Ok(None) | Err(_) if expect_marker => {
+            let timed_out = timed_out();
             ctl.kill();
             let _ = ctl.wait();
             let said = stderr.tail();
-            match said.is_empty() {
-                true => bail!("{}", tr("主机上的 kuaid 已启动，握手未完成")),
-                false => bail!("{}", tf!("主机上的 kuaid 已启动，握手未完成：{said}", said)),
-            }
+            return Ok(Started::Silent { said, timed_out });
         }
         // 读到头了，或者期限到了、ssh 被结束了：按连接失败报
         Ok(None) | Err(_) => return Err(failed(&stderr, give_up(&[]))),
     };
     drop(watchdog);
     drop(deadline);
-    let greeted = match response.error {
-        Some(err) => Err(anyhow::anyhow!("{}", tf!("常驻进程握手失败：{err}", err))),
-        None => greeting(response.result.unwrap_or_default()),
+    let end = |result: Result<Started>| {
+        ctl.kill();
+        let _ = ctl.wait();
+        result
     };
-    let hello = match greeted {
+    if let Some(err) = response.error {
+        return end(Ok(Started::Rejected(err)));
+    }
+    let hello = match greeting(response.result.unwrap_or_default()) {
         Ok(hello) => hello,
-        Err(err) => {
-            ctl.kill();
-            let _ = ctl.wait();
-            return Err(err);
-        }
+        Err(err) => return end(Err(err)),
     };
     Ok(Started::Ready(Ready {
         reader,

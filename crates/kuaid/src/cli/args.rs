@@ -58,6 +58,8 @@ pub enum Cmd {
     Log(LogArgs),
     #[command(about = tr("订阅额度"))]
     Quota(QuotaArgs),
+    #[command(about = tr("此主机的系统、CPU、内存、磁盘、网络、显卡、进程"))]
+    System(SystemArgs),
     #[command(about = tr("此主机上 AI 程序的版本和登录状态"))]
     Programs(ProgramsArgs),
     #[command(about = tr("程序在此主机上可用的模型和权限模式"))]
@@ -405,6 +407,14 @@ pub struct QuotaArgs {
     pub provider: Option<String>,
     #[arg(long, help = tr("重新读取，不使用缓存"))]
     pub refresh: bool,
+}
+
+#[derive(Args)]
+pub struct SystemArgs {
+    #[arg(short, long, help = tr("持续更新"))]
+    pub watch: bool,
+    #[arg(long, help = tr("列出主机菜单中的全部主机"))]
+    pub all: bool,
 }
 
 #[derive(Args)]
@@ -985,6 +995,13 @@ pub enum SshCmd {
         host: String,
         #[arg(long, help = tr("连接后接入"))]
         attach: bool,
+    },
+    #[command(about = tr("SSH 主机的系统、CPU、内存、磁盘、网络、显卡、进程；仅支持 Linux"))]
+    System {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(short, long, help = tr("持续更新"))]
+        watch: bool,
     },
     #[command(subcommand, about = tr("SSH 主机"))]
     Host(SshHostCmd),

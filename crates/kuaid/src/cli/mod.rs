@@ -46,6 +46,7 @@ mod plugin;
 mod session;
 mod skill;
 mod ssh;
+mod system;
 mod task;
 pub(crate) mod tty;
 mod worktree;
@@ -177,6 +178,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Paths => daemon::paths(ctx),
         Cmd::Log(args) => daemon::log(ctx, args),
         Cmd::Quota(args) => daemon::quota(ctx, args),
+        Cmd::System(args) => system::system(ctx, args),
         Cmd::Programs(args) => daemon::programs(ctx, args),
         Cmd::Models(args) => session::models(ctx, args),
         Cmd::Api(args) => daemon::api(ctx, args),

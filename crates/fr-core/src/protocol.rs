@@ -18,6 +18,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::system::{AskHosts, HostInfo, HostState, HostsInfo, SystemAsk, SystemInfo};
+
 /// 接口的主版本，握手时交换。破坏性的改动才加一。
 pub const API: u32 = 1;
 
@@ -56,6 +58,7 @@ pub const API: u32 = 1;
 /// - `glance`：订阅主题 `glance`（[`crate::events::Topic::Glance`]，会话列表只在状态变了时推）
 /// - `plugins`：插件的安装、启用，各家程序由谁提供（`plugin.*`，见 [`crate::plugins`]）
 /// - `notify`：通知渠道（`notify.*`，见 [`crate::notice`]）和定时任务的触发器（`task.triggers`）
+/// - `system`：主机信息（`system.watch`，见 [`crate::system`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -85,6 +88,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_SESSION_MENTIONS,
     CAP_PLUGINS,
     CAP_NOTIFY,
+    CAP_SYSTEM,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
@@ -97,6 +101,9 @@ pub const CAP_PLUGINS: &str = "plugins";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_NOTIFY: &str = "notify";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_SYSTEM: &str = "system";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PROXY: &str = "proxy";
@@ -434,6 +441,9 @@ pub mod method {
     pub const HOST_SECRET_DELETE: &str = "host.secret.delete";
     pub const HOST_SECRET_STATUS: &str = "host.secret.status";
     pub const HOST_FORWARD: &str = "host.forward";
+
+    /// 主机信息（[`super::SystemAsk`]）：隔几秒一份，取消为止
+    pub const SYSTEM_WATCH: &str = "system.watch";
 
     pub const SSH_OPEN: &str = "ssh.open";
     pub const SSH_LOAD: &str = "ssh.load";
@@ -1580,7 +1590,8 @@ pub struct NetOpen {
     pub step: usize,
 }
 
-/// `ssh.load` 的参数（SSH 页的「负载」）。
+/// `ssh.load` 的参数（SSH 页的「负载」）。隔几秒回一份 [`SystemInfo`]；没有 `/proc` 的系统报不出，最后
+/// 回的 `supported` 是假。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SshLoadAsk {
     /// 主机的 id
@@ -1588,23 +1599,9 @@ pub struct SshLoadAsk {
     /// 同 [`SshOpen::secrets`]
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub secrets: std::collections::BTreeMap<String, String>,
-}
-
-/// 主机的负载：`ssh.load` 隔几秒来一份。大小的单位是字节，读不到的是 0。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SshLoad {
-    /// CPU 占用的百分比；头一份没有（要两次读数）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cpu: Option<u32>,
-    #[serde(default)]
-    pub mem_total: u64,
-    #[serde(default)]
-    pub mem_used: u64,
-    /// 根目录所在的那个分区
-    #[serde(default)]
-    pub disk_total: u64,
-    #[serde(default)]
-    pub disk_used: u64,
+    /// 连同占用最多的进程（[`SystemInfo::top`]）：展开了才要，主机上进程多时字节不少
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub top: bool,
 }
 
 /// `ssh.import.scan` 的结果：这台上存着会话的程序，各有几台。

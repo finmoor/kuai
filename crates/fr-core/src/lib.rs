@@ -75,6 +75,7 @@ pub mod state;
 pub mod status;
 pub mod store;
 pub mod sync_view;
+pub mod system;
 pub mod task;
 pub mod task_text;
 pub mod tasks;

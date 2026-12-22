@@ -579,6 +579,40 @@ pub(super) fn ssh_forward_request(
     }
 }
 
+/// `system.watch`（见 [`crate::system`]）：在自己的线程里一份份回，取消、客户端断开了才算完。
+pub(super) fn system_watch(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) {
+    let id = request.id;
+    let ask: SystemAsk = match serde_json::from_value(request.params) {
+        Ok(ask) => ask,
+        Err(err) => return conn.reply(id, Err(bad(err))),
+    };
+    let flag = Arc::new(AtomicBool::new(false));
+    (conn.running.locked()).insert(id, Stop::Flag(flag.clone()));
+    let (shared, conn) = (shared.clone(), conn.clone());
+    spawn(move || {
+        let stopped = || flag.load(Ordering::Relaxed);
+        // 收得慢的只要最新一份
+        let push = |info: Value| {
+            let round = Response {
+                id,
+                chunk: true,
+                result: Some(info),
+                ..Default::default()
+            };
+            conn.out.push_latest(id, &round, &[]);
+        };
+        let supported = match ask.hosts {
+            Some(hosts) => {
+                crate::system::hosts::watch(&shared, hosts, &stopped, &mut |all| push(json!(all)));
+                true
+            }
+            None => crate::system::watch(ask.brief, &stopped, &mut |info| push(json!(info))),
+        };
+        conn.running.locked().remove(&id);
+        conn.reply(id, Ok(json!({ "supported": supported })));
+    });
+}
+
 /// 主机的负载（见 [`crate::sshx::load`]）：每一轮回一份，ssh 结束了才算完。
 pub(super) fn ssh_load_request(
     shared: &Arc<Shared>,
@@ -600,16 +634,16 @@ pub(super) fn ssh_load_request(
     };
     // 取消（`cancel`、客户端断开）时结束它
     let spawned = |killer| drop(conn.running.locked().insert(id, Stop::Kill(killer)));
-    let mut each = |load: fr_core::protocol::SshLoad| {
+    let mut each = |load: SystemInfo| {
         let round = Response {
             id,
             chunk: true,
             result: serde_json::to_value(load).ok(),
             ..Default::default()
         };
-        conn.send(&round, &[]);
+        conn.out.push_latest(id, &round, &[]);
     };
-    let ended = crate::sshx::load::watch(&dial, &ask.host, &spawned, &mut each);
+    let ended = crate::sshx::load::watch(&dial, (&ask.host, ask.top), &spawned, &mut each);
     conn.running.locked().remove(&id);
     ended.map(|supported| json!({ "supported": supported }))
 }

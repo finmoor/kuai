@@ -262,12 +262,12 @@ impl Stream for ForwardStream {
 /// 主机的负载（见 [`Connection::ssh_load`]）：隔几秒来一份；连不上以一个错误结束，那边的 ssh 自己
 /// 退出了就到头。丢弃就是停下。
 pub struct LoadStream {
-    rx: mpsc::UnboundedReceiver<Result<fr_core::protocol::SshLoad>>,
+    rx: mpsc::UnboundedReceiver<Result<fr_core::protocol::SystemInfo>>,
     _cancel: Box<dyn Send>,
 }
 
 impl Stream for LoadStream {
-    type Item = Result<fr_core::protocol::SshLoad>;
+    type Item = Result<fr_core::protocol::SystemInfo>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         Pin::new(&mut self.rx).poll_next(cx)

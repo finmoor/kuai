@@ -111,7 +111,7 @@ pub(crate) enum Pending {
     /// 问的话写明是哪一台（`host.forward` 要转的那台、依次经过的跳板机）
     Forward(mpsc::UnboundedSender<Result<u16>>, Names),
     /// `ssh.load`：隔几秒来一份，出了错来一个错误
-    Load(mpsc::UnboundedSender<Result<fr_core::protocol::SshLoad>>),
+    Load(mpsc::UnboundedSender<Result<fr_core::protocol::SystemInfo>>),
     /// 连主机、测试连接（握手带 `host`、`host.test`）：途中来进度，最后是结果
     Dial(Dial),
     /// 订阅 `repo`：推来的快照、改动照做，交出还原的整份
@@ -1724,6 +1724,7 @@ impl Connection {
         let ask = fr_core::protocol::SshLoadAsk {
             host: host.to_string(),
             secrets,
+            top: false,
         };
         let (tx, rx) = mpsc::unbounded();
         let id = self.inner.next_id();

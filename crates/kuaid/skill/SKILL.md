@@ -209,6 +209,8 @@ kuai proxy status | set <地址> | clear | opencode yes|no    # 此主机新会�
 kuai quota [--provider claude|codex|agy] [--refresh] --json # 订阅额度：派活前查看剩余
 kuai models <程序或预设> [--refresh] --json                 # 可用的模型、思考深度、速度档、权限模式
 kuai programs [--refresh] --json                            # 四家 AI 程序的版本、新版、登录状态
+kuai system [--all] --json                                  # 此主机的 CPU、内存、磁盘、网络、显卡、进程；--all：名单中的全部主机
+kuai ssh system <主机> --json                               # SSH 主机的，仅支持 Linux
 kuai status                                                  # 版本、运行时长、终端、任务、开机启动
 kuai paths | version
 kuai log [-f] [-n 100] [--since 10m]

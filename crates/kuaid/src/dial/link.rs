@@ -124,6 +124,8 @@ struct RelayEnd {
 struct StreamEnd {
     tx: mpsc::Sender<Streamed>,
     ask: Asker,
+    /// 算用着这条链路；旁观的不算（见 [`Link::observe`]）
+    uses: bool,
 }
 
 /// 流式请求那头来的。
@@ -266,7 +268,7 @@ impl Link {
             let mut state = self.state.locked();
             let relay = state.relays.remove(&response.id);
             let stream = state.streams.remove(&response.id);
-            if relay.is_some() || stream.is_some() {
+            if relay.is_some() || stream.as_ref().is_some_and(|end| end.uses) {
                 state.release();
             }
             (state.calls.remove(&response.id), relay, stream)
@@ -529,6 +531,21 @@ impl Link {
     /// 在链路自己的连接上发一个结果一块块来的请求（经那台主机转发它名下主机的端口）。那台主机替它问
     /// 的话交给 `ask`。开着的时候这条链路算有人用。
     pub fn stream(self: &Arc<Self>, method: &str, params: Value, ask: Asker) -> Result<Stream> {
+        self.open_stream(method, params, ask, true)
+    }
+
+    /// 同 [`Self::stream`]，但只是旁观：开着也不算有人用，链路没有别人用了照常收掉。不替它问人。
+    pub fn observe(self: &Arc<Self>, method: &str, params: Value) -> Result<Stream> {
+        self.open_stream(method, params, Arc::new(|_| None), false)
+    }
+
+    fn open_stream(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        ask: Asker,
+        uses: bool,
+    ) -> Result<Stream> {
         let (id, line) = self.request(method, params);
         let (tx, rx) = mpsc::channel();
         {
@@ -536,9 +553,11 @@ impl Link {
             if let Some(down) = &state.down {
                 bail!("{}", down.message());
             }
-            state.streams.insert(id, StreamEnd { tx, ask });
-            state.users += 1;
-            state.idle_since = None;
+            state.streams.insert(id, StreamEnd { tx, ask, uses });
+            if uses {
+                state.users += 1;
+                state.idle_since = None;
+            }
         }
         // 写不进去的不在这里返回：链路跟着断，等着的看到到头了（见 [`Self::fail`]）
         let _ = self.write(protocol::ROOT, &line, &[]);
@@ -554,11 +573,11 @@ impl Link {
     fn drop_stream(&self, id: u64) {
         let open = {
             let mut state = self.state.locked();
-            let open = state.streams.remove(&id).is_some();
-            if open {
+            let end = state.streams.remove(&id);
+            if end.as_ref().is_some_and(|end| end.uses) {
                 state.release();
             }
-            open
+            end.is_some()
         };
         if open {
             let _ = self.notify(m::CANCEL, json!({ "id": id }), &[]);
