@@ -121,13 +121,16 @@ private class TermFeed : TermListener {
 private class Key(val label: String, val name: String, val key: TermKey, val weight: Float)
 
 private val KEYS = listOf(
-    Key("Esc", "Esc", TermKey.ESCAPE, 1f),
-    Key("Tab", "Tab", TermKey.TAB, 1f),
-    Key("⇧Tab", "Shift+Tab", TermKey.BACK_TAB, 1.15f),
-    Key("Ctrl+C", "Ctrl+C", TermKey.CTRL_C, 1.45f),
+    Key("Esc", "Esc", TermKey.ESCAPE, 0.9f),
+    Key("Tab", "Tab", TermKey.TAB, 0.9f),
+    Key("⇧Tab", "Shift+Tab", TermKey.BACK_TAB, 1.1f),
+    Key("Ctrl+C", "Ctrl+C", TermKey.CTRL_C, 1.5f),
+    // 左右两个：选模型时调思考深度（Antigravity CLI）、在选项卡之间换，只能用它们
+    Key("←", "Left", TermKey.LEFT, 0.8f),
     Key("↑", "Up", TermKey.UP, 0.8f),
     Key("↓", "Down", TermKey.DOWN, 0.8f),
-    Key("", "Enter", TermKey.ENTER, 1f),
+    Key("→", "Right", TermKey.RIGHT, 0.8f),
+    Key("", "Enter", TermKey.ENTER, 0.9f),
 )
 
 /** 从终端外面往里送命令（SSH 终端的快捷命令）：终端打开着时挂着它的句柄。 */
@@ -677,12 +680,12 @@ private fun KeyBar(enabled: Boolean, compact: Boolean = false, onKey: (TermKey) 
     val keyLine = if (p.dark) Color(0xFF33363D) else Color(0xFFD9DCE2)
     Row(
         if (compact) Modifier else Modifier.fillMaxWidth().background(p.bg).padding(start = 10.dp, end = 10.dp, top = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         KEYS.forEach { k ->
             Box(
                 Modifier
-                    .then(if (compact) Modifier.width(54.dp * k.weight) else Modifier.weight(k.weight))
+                    .then(if (compact) Modifier.width(48.dp * k.weight) else Modifier.weight(k.weight))
                     .height(40.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(key)
@@ -695,7 +698,8 @@ private fun KeyBar(enabled: Boolean, compact: Boolean = false, onKey: (TermKey) 
                 if (k.label.isEmpty()) {
                     Ico(R.drawable.ic_corner_down_left, tint, size = 18.dp)
                 } else {
-                    // 字号调大时也排在一行：放不下就缩小
+                    // 字号调大时也排在一行：放不下就缩小。箭头只有一个字，画大一点
+                    val largest = if (k.label.length == 1) 15.sp else 11.5.sp
                     Text(
                         k.label,
                         color = tint,
@@ -703,7 +707,7 @@ private fun KeyBar(enabled: Boolean, compact: Boolean = false, onKey: (TermKey) 
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         softWrap = false,
-                        autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 12.5.sp, stepSize = 0.5.sp),
+                        autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = largest, stepSize = 0.5.sp),
                         modifier = Modifier.padding(horizontal = 2.dp),
                     )
                 }
