@@ -45,6 +45,9 @@ pub mod method {
     /// 目录 `cwd` 所在仓库的网页地址（参数 `{ "cwd" }`），回 [`RepoWeb`](super::RepoWeb)：认链接时代进
     /// `{web}`
     pub const LINK_WEB: &str = "plugin.link.web";
+    /// 密钥来源里有哪些（[`SecretsAsk`](super::SecretsAsk)），回 [`Secrets`](super::Secrets)：挑一条写成
+    /// 引用（[`SecretRef`](crate::secrets::SecretRef)）。不给密码本身
+    pub const SECRET_LIST: &str = "plugin.secret.list";
     /// 输入框里打了 `@`，插件有哪些候选（[`MentionAsk`](super::MentionAsk)），回
     /// [`Mentions`](super::Mentions)。最多等 2 秒；字变了就取消上一次的
     pub const MENTION: &str = "plugin.mention";
@@ -364,6 +367,34 @@ pub struct MentionItem {
     pub detail: String,
     /// 哪一种给的（`插件/编号`）：照它取图标、分段
     pub mention: String,
+}
+
+/// `plugin.secret.list` 的参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretsAsk {
+    /// 哪个来源：`插件/编号`
+    pub secret: String,
+    /// 他打的字；空的列全部
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub query: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Secrets {
+    pub items: Vec<SecretItem>,
+}
+
+/// 密钥来源里的一条。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretItem {
+    /// 写进引用的
+    pub name: String,
+    /// 列表里写的；不写是 `name`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// 右边的小字：用户名、在哪个库里
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
 }
 
 /// `plugin.field.options` 的参数。

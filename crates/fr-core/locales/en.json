@@ -5373,5 +5373,20 @@
   "{file} 中没有版本": "No versions in {file}",
   "有两个插件叫「{name}」": "Two plugins are named \"{name}\"",
   "清单未写明 {key}": "The manifest does not specify {key}",
-  "清单的版本是 {manifest}，{file} 最新的是 {latest}": "The manifest's version is {manifest}, but the latest in {file} is {latest}"
+  "清单的版本是 {manifest}，{file} 最新的是 {latest}": "The manifest's version is {manifest}, but the latest in {file} is {latest}",
+  "取自 {from}：{name}": "From {from}: {name}",
+  "需要解锁「{name}」": "\"{name}\" needs to be unlocked",
+  "无法从「{name}」获取密码：{err}": "Could not get the password from \"{name}\": {err}",
+  "此条目没有密码": "This item has no password",
+  "未找到密钥来源 {from}": "Secret source {from} was not found",
+  "提供密钥来源的插件，其密码不能取自密钥来源": "A plugin that provides a secret source cannot take its own passwords from one",
+  "没有插件提供密钥来源": "No plugin provides a secret source",
+  "没有匹配的条目": "No matching items",
+  "条目": "Item",
+  "条目|参数名": "item",
+  "列出插件提供的密钥来源，或来源中的条目": "List secret sources provided by plugins, or the items in one",
+  "只列出匹配的条目": "Only list matching items",
+  "不保存密码，连接时从密钥来源获取，写成「插件名/来源」（见 kuai plugin secrets）": "Get the password from a secret source when connecting instead of saving it, as plugin/source (see kuai plugin secrets)",
+  "密钥来源中的条目": "Item in the secret source",
+  "密钥来源应写成「插件名/来源」：{from}": "Secret source must be written as plugin/source: {from}"
 }

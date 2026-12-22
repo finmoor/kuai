@@ -60,25 +60,59 @@ struct Ask {
     tag: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Answer {
+/// 回给助手的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
     /// 用户取消时为空
     answer: Option<String>,
+    /// 为什么没有：助手写到标准错误（[`SAID`]），进 ssh、git 的报错里
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+impl From<Option<String>> for Answer {
+    fn from(answer: Option<String>) -> Answer {
+        Answer {
+            answer,
+            reason: None,
+        }
+    }
+}
+
+/// 没有的，说得出原因就写着。
+impl From<Result<String, Option<String>>> for Answer {
+    fn from(answer: Result<String, Option<String>>) -> Answer {
+        let (answer, reason) = match answer {
+            Ok(answer) => (Some(answer), None),
+            Err(reason) => (None, reason),
+        };
+        Answer { answer, reason }
+    }
+}
+
+/// 助手在标准错误里写原因的那一行这样开头。
+pub const SAID: &str = "kuai-askpass: ";
+
+/// 日志里助手最后一次写的原因。
+pub fn told(log: &str) -> Option<&str> {
+    log.lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix(SAID))
 }
 
 /// 开始接收密码请求。`on_prompt` 在后台线程里调用，可以一直等到用户回答；返回 None 表示取消。
-/// 返回要加到 git、ssh 进程上的环境变量。`helper` 是进入助手模式的程序，一般就是当前程序。
-pub fn serve(
+/// 说得出原因的返回 `Result`。返回要加到 git、ssh 进程上的环境变量。`helper` 是进入助手模式的程序，一般就是当前程序。
+pub fn serve<A: Into<Answer>>(
     helper: &Path,
-    on_prompt: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    on_prompt: impl Fn(&str) -> A + Send + Sync + 'static,
 ) -> Result<Vec<(String, String)>> {
     serve_tagged(helper, move |prompt, _| on_prompt(prompt))
 }
 
 /// 同 [`serve`]，`on_prompt` 多拿到一个参数：发问的进程环境变量 [`TAG_ENV`] 的值（没设就是 None）。
-pub fn serve_tagged(
+pub fn serve_tagged<A: Into<Answer>>(
     helper: &Path,
-    on_prompt: impl Fn(&str, Option<&str>) -> Option<String> + Send + Sync + 'static,
+    on_prompt: impl Fn(&str, Option<&str>) -> A + Send + Sync + 'static,
 ) -> Result<Vec<(String, String)>> {
     let dir = helper.parent().unwrap_or(Path::new("/tmp"));
     serve_tagged_in(dir, helper, on_prompt)
@@ -86,14 +120,14 @@ pub fn serve_tagged(
 
 /// 同 [`serve_tagged`]，套接字文件放在 `dir` 里（Windows 上用不到）。常驻的 kuaid 把它放在
 /// 自己的运行目录里：程序所在的目录会随升级换掉，套接字不能跟着没。
-pub fn serve_tagged_in(
+pub fn serve_tagged_in<A: Into<Answer>>(
     dir: &Path,
     helper: &Path,
-    on_prompt: impl Fn(&str, Option<&str>) -> Option<String> + Send + Sync + 'static,
+    on_prompt: impl Fn(&str, Option<&str>) -> A + Send + Sync + 'static,
 ) -> Result<Vec<(String, String)>> {
     let token = random_token();
     let (listener, addr) = Listener::bind(dir)?;
-    let on_prompt = Arc::new(on_prompt);
+    let on_prompt = Arc::new(move |prompt: &str, tag: Option<&str>| on_prompt(prompt, tag).into());
     let expected = token.clone();
     let pending = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new()
@@ -158,7 +192,7 @@ fn answer_one(
     mut stream: Box<dyn Stream>,
     waiting: Pending,
     expected: &str,
-    on_prompt: &(dyn Fn(&str, Option<&str>) -> Option<String> + Send + Sync),
+    on_prompt: &(dyn Fn(&str, Option<&str>) -> Answer + Send + Sync),
 ) -> Result<()> {
     let mut line = String::new();
     let deadline = Deadline {
@@ -175,9 +209,7 @@ fn answer_one(
     // 对上口令了：等用户回答可以等很久，不算还在说请求的
     drop(waiting);
     stream.read_timeout(None)?;
-    let answer = Answer {
-        answer: on_prompt(&ask.prompt, ask.tag.as_deref()),
-    };
+    let answer = on_prompt(&ask.prompt, ask.tag.as_deref());
     serde_json::to_writer(&mut stream, &answer)?;
     stream.write_all(b"\n")?;
     stream.flush()?;
@@ -201,7 +233,7 @@ pub fn run_helper() -> Option<i32> {
     if no_prompt(std::env::var("GIT_CONFIG_PARAMETERS").ok().as_deref()) {
         return Some(1);
     }
-    let ask = || -> Result<Option<String>> {
+    let ask = || -> Result<Answer> {
         let mut stream = connect(&addr)?;
         let tag = std::env::var(TAG_ENV).ok();
         serde_json::to_writer(&mut stream, &Ask { token, prompt, tag })?;
@@ -209,17 +241,18 @@ pub fn run_helper() -> Option<i32> {
         stream.flush()?;
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line)?;
-        let answer: Answer = serde_json::from_str(&line)?;
-        Ok(answer.answer)
+        Ok(serde_json::from_str(&line)?)
     };
-    match ask() {
-        Ok(Some(answer)) => {
-            println!("{answer}");
-            Some(0)
-        }
-        // 取消或者连不上主进程：以失败退出，git 和 ssh 会放弃这次认证
-        _ => Some(1),
+    let Answer { answer, reason } = ask().unwrap_or_default();
+    if let Some(answer) = answer {
+        println!("{answer}");
+        return Some(0);
     }
+    if let Some(reason) = reason {
+        eprintln!("{SAID}{}", reason.replace(['\r', '\n'], " "));
+    }
+    // 取消、没取到、连不上主进程：以失败退出，git 和 ssh 会放弃这次认证
+    Some(1)
 }
 
 trait Stream: Read + Write + Send {
@@ -666,9 +699,13 @@ mod tests {
     fn 标记原样带给主进程() {
         let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
         let dir = std::env::temp_dir();
-        let env = serve_tagged(&dir.join("fr-askpass-test-helper"), |prompt, tag| {
-            Some(format!("{prompt}/{}", tag.unwrap_or("无")))
-        })
+        let env = serve_tagged(
+            &dir.join("fr-askpass-test-helper"),
+            |prompt, tag| match tag {
+                Some("t2") => Err(Some("没取到".to_string())),
+                tag => Ok(format!("{prompt}/{}", tag.unwrap_or("无"))),
+            },
+        )
         .unwrap();
         let get = |key: &str| env.iter().find(|(k, _)| k == key).unwrap().1.clone();
         let (addr, token) = (get(ENV_ADDR), get(ENV_TOKEN));
@@ -683,17 +720,23 @@ mod tests {
             stream.write_all(b"\n").unwrap();
             let mut line = String::new();
             BufReader::new(stream).read_line(&mut line).ok()?;
-            serde_json::from_str::<Answer>(&line).ok()?.answer
+            let answer: Answer = serde_json::from_str(&line).ok()?;
+            answer.answer.or(answer.reason)
         };
         assert_eq!(ask(Some("t1")).as_deref(), Some("问/t1"));
         assert_eq!(ask(None).as_deref(), Some("问/无"));
+        // 没答的带着原因
+        assert_eq!(ask(Some("t2")).as_deref(), Some("没取到"));
     }
 
     #[test]
     fn 连上来不说话_慢慢发的_到时间就断开() {
         let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
         let dir = std::env::temp_dir();
-        let env = serve(&dir.join("fr-askpass-test-helper"), |_| Some("答".into())).unwrap();
+        let env = serve(&dir.join("fr-askpass-test-helper"), |_| {
+            Some("答".to_string())
+        })
+        .unwrap();
         let addr = env.iter().find(|(k, _)| k == ENV_ADDR).unwrap().1.clone();
         // 一个字节一个字节慢慢发：每次读都不超时，总期限到了照样断开
         let mut slow = connect(&addr).unwrap();

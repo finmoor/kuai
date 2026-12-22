@@ -5,6 +5,7 @@ use anyhow::Result;
 use fr_core::form::{self, Field, Kind as FieldKind, Values};
 use fr_core::i18n::tr;
 use fr_core::notice::{Board, Channel, Destination, method as m};
+use fr_core::secrets::SecretRef;
 use fr_core::tf;
 use serde_json::{Value, json};
 
@@ -191,7 +192,12 @@ pub(super) fn parse(fields: &[Field], pairs: &[String]) -> Result<Values> {
                 Ok(whole) => json!(whole),
                 Err(_) => json!(text.parse::<f64>().map_err(|_| invalid())?),
             },
-            _ => Value::String(text.to_string()),
+            // 写成 {"from", "name"} 的是引用：从密钥来源取
+            FieldKind::Secret => match SecretRef::read(text) {
+                Some(one) => one.value(),
+                None => Value::from(text),
+            },
+            _ => Value::from(text),
         };
         values.insert(id.to_string(), value);
     }
@@ -202,9 +208,10 @@ pub(super) fn parse(fields: &[Field], pairs: &[String]) -> Result<Values> {
 pub(super) fn filled(fields: &[Field], values: &Values, set: &[String]) -> String {
     let parts: Vec<String> = (fields.iter())
         .filter_map(|field| {
-            let text = match set.contains(&field.id) {
-                true => tr("已填").to_string(),
-                false => form::value_text(field, values.get(&field.id)),
+            // 填了、不给看的只在 `set` 里
+            let text = match values.get(&field.id) {
+                None if set.contains(&field.id) => tr("已填").to_string(),
+                value => form::value_text(field, value),
             };
             (!text.is_empty()).then(|| format!("{}={text}", field.id))
         })

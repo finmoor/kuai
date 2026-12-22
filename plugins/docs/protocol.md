@@ -36,7 +36,7 @@
 - `protocol` 是协议号，两边要一样，清单里写的也是它。
 - `os`：`linux`、`macos`、`windows`。
 - 有设置的插件另带 `settings`，见 [settings.md](settings.md)。
-- `lanes`：同时最多给几个请求，不写都是 4。`act` 是做得久的几种（`caps`、`command.run`、`connect.open`、`files.get`、`quota`、`reach.command`、`view.action`），`watch` 是别的，各排各的。多的 kuaid 排着，排队的时间不算进时限；排了 30 秒还轮不到的不给了，用户看到「插件正忙」。
+- `lanes`：同时最多给几个请求，不写都是 4。`act` 是做得久的几种（`caps`、`command.run`、`connect.open`、`files.get`、`quota`、`reach.command`、`secret.get`、`secret.list`、`view.action`），`watch` 是别的，各排各的。多的 kuaid 排着，排队的时间不算进时限；排了 30 秒还轮不到的不给了，用户看到「插件正忙」。
 
 ## 心跳
 
@@ -70,7 +70,7 @@ kuaid 每 10 秒发一次，照抄 `n` 回去。连着 3 次没回算卡死了�
 | `-32007` | 取消了 | `CANCELLED` |
 | `-32009` | 文件坏了，或不是那种格式 | `BROKEN` |
 | `-32010` | 文件太大 | `TOO_BIG` |
-| `-32011` | 文件加了密 | `LOCKED` |
+| `-32011` | 文件加了密；密码库还锁着 | `LOCKED` |
 | `-32012` | 要的那一样不存在 | `MISSING` |
 | `-32013` | 没有权限 | `DENIED` |
 | `-32014` | 已经有了 | `EXISTS` |
@@ -89,6 +89,7 @@ kuaid 每 10 秒发一次，照抄 `n` 回去。连着 3 次没回算卡死了�
 | `locate`、`session.open`、`records.read`（`mode` 不是 `open` 的）、`files.list`、`files.stat`、`field.options` | 10 秒 |
 | `notify.send`、`events.push`、`trigger.watch`、`trigger.unwatch`、`view.open`、`view.select` | 30 秒 |
 | `caps`、`quota` | 100 秒 |
+| `secret.get`、`secret.list` | 120 秒 |
 | `files.get` | 写的文件 30 秒没变大，也没报[进度](#hostprogress) |
 | 别的，`records.read` 第一次读 | 60 秒 |
 

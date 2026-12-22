@@ -31,6 +31,7 @@ use super::library::Library;
 use super::open::Opens;
 use super::running::{Origin, Running, Start, TriggerNews, both, exited, search_path};
 use super::safe::{Owner, Safe};
+use super::secrets::own_refs;
 use crate::private::Stored;
 use crate::sync::LockExt as _;
 
@@ -467,6 +468,8 @@ impl Plugins {
         let before = self.settings_of(&known);
         let merged = form::merge(fields, &before, values)?;
         form::check(fields, &merged)?;
+        own_refs(&known.manifest, &merged).map_err(|err| err.said())?;
+        self.vouch_all(fields, &merged, &before)?;
         let saved = self
             .put_away(name, "setting", fields, merged)
             .and_then(|rest| {
@@ -1012,9 +1015,14 @@ impl Plugins {
         let known = (self.known().into_iter())
             .find(|known| known.usable && known.manifest.name == name)
             .ok_or_else(|| both(|| tf!("插件「{name}」未安装或未启用", name)))?;
+        let fields = &known.manifest.settings;
+        let settings = self.settings_of(&known);
+        let settings = own_refs(&known.manifest, &settings)
+            .and_then(|()| self.reveal(fields, settings))
+            .inspect_err(|err| self.note_failed(name, err.clone(), false))?;
         let mut start = Start {
             data: self.store.data_dir(name),
-            settings: form::filled(&known.manifest.settings, &self.settings_of(&known)),
+            settings: form::filled(fields, &settings),
             ..Start::default()
         };
         if let Origin::Installed { dev, .. } = known.origin {

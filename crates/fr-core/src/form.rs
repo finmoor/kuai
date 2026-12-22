@@ -1,5 +1,6 @@
 //! 表单：插件要人填的几样（插件的设置、通知渠道的地址和令牌、触发器的参数）。清单里声明字段，各端照
-//! 着画，kuaid 存值、查值。密码类的值存下以后不再读出来，只说「已填」。
+//! 着画，kuaid 存值、查值。密码类的值存下以后不再读出来，只说「已填」；写成引用的（[`SecretRef`]，要用时
+//! 向密钥来源取）不保密，照样给出来。
 
 use std::collections::BTreeMap;
 
@@ -7,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
 use crate::i18n::{Lang, tr};
+use crate::secrets::SecretRef;
 use crate::tf;
 
 /// 字段的编号 → 值。
@@ -102,6 +104,7 @@ impl Field {
     fn fits(&self, value: &Value) -> bool {
         match (self.kind, value) {
             (Kind::Text | Kind::Secret, Value::String(_)) => true,
+            (Kind::Secret, value) => SecretRef::of(value).is_some(),
             (Kind::Bool, Value::Bool(_)) => true,
             (Kind::Number, Value::Number(_)) => true,
             (Kind::Choice, Value::String(picked)) => self.options.contains(picked),
@@ -155,6 +158,8 @@ pub struct Cell {
     pub options: Vec<Opt>,
     /// 现在的值；密码类的一律空着
     pub text: String,
+    /// 密码类的写成引用时是哪一条；要改成引用，`text` 交它的 JSON 文字
+    pub from: Option<SecretRef>,
     /// 空框里的字
     pub placeholder: String,
     /// 框下面的一句说明
@@ -178,6 +183,7 @@ pub fn cells(fields: &[Field], values: &Values, set: &[String]) -> Vec<Cell> {
             let kept = values.get(&field.id).filter(|value| field.fits(value));
             let default = field.default.as_ref();
             let picks = matches!(field.kind, Kind::Bool | Kind::Choice);
+            let from = kept.and_then(SecretRef::of);
             let text = match (field.kind, kept.or(default.filter(|_| picks))) {
                 (Kind::Secret, _) => String::new(),
                 (Kind::Bool, None) => "false".to_string(),
@@ -197,6 +203,7 @@ pub fn cells(fields: &[Field], values: &Values, set: &[String]) -> Vec<Cell> {
                     label: field.option_name(value).to_string(),
                 }));
             let placeholder = match (field.kind, default) {
+                (Kind::Secret, _) if from.is_some() => String::new(),
                 (Kind::Secret, _) if set.contains(&field.id) => {
                     tr("已填，留空则不修改").to_string()
                 }
@@ -215,6 +222,7 @@ pub fn cells(fields: &[Field], values: &Values, set: &[String]) -> Vec<Cell> {
                 required: field.required,
                 options: options.collect(),
                 text,
+                from,
                 placeholder,
                 hint: field.shown_hint().to_string(),
                 advanced: field.advanced,
@@ -247,6 +255,7 @@ pub fn submit(
                 (_, Ok(number)) if number.is_finite() => Value::from(number),
                 _ => return Err(tf!("「{name}」须为数字", name = field.shown())),
             },
+            Kind::Secret => SecretRef::read(text).map_or(Value::from(text), |one| one.value()),
             _ => Value::from(text),
         };
         if !field.fits(&value) {
@@ -343,7 +352,12 @@ pub fn endpoint(fields: &[Field], values: &Values) -> Vec<Value> {
 /// 连到哪变了，存着的密码类就不能照用：没带来的报出来，请他重填。
 pub fn merge(fields: &[Field], kept: &Values, filled: &Values) -> Result<Values, String> {
     let mut out = given(fields, filled);
-    let secret = |field: &&Field| field.kind == Kind::Secret && !filled.contains_key(&field.id);
+    let secret = |field: &&Field| {
+        // 引用原样带回来的也是没重填
+        let same =
+            |value: &Value| SecretRef::of(value).is_some() && kept.get(&field.id) == Some(value);
+        field.kind == Kind::Secret && filled.get(&field.id).is_none_or(same)
+    };
     let moved = (fields.iter()).find(|field| {
         let one = std::slice::from_ref(*field);
         field.endpoint && endpoint(one, kept) != endpoint(one, filled)
@@ -402,26 +416,47 @@ pub fn check(fields: &[Field], values: &Values) -> Result<(), String> {
     Ok(())
 }
 
-/// 给各端看的值：密码类的拿掉，另报哪几个已经填了。
+/// 写成引用的那几样：字段和引用。
+pub fn refs<'a>(
+    fields: &'a [Field],
+    values: &'a Values,
+) -> impl Iterator<Item = (&'a Field, SecretRef)> {
+    (fields.iter().filter(|field| field.kind == Kind::Secret))
+        .filter_map(|field| Some((field, SecretRef::of(values.get(&field.id)?)?)))
+}
+
+/// 给各端看的值：密码类的拿掉（引用留着），另报哪几个已经填了。
 pub fn public(fields: &[Field], values: &Values) -> (Values, Vec<String>) {
     let secret =
         |id: &str| (fields.iter()).any(|field| field.id == id && field.kind == Kind::Secret);
     let shown = (values.iter())
-        .filter(|(id, _)| !secret(id))
+        .filter(|(id, value)| !secret(id) || SecretRef::of(value).is_some())
         .map(|(id, value)| (id.clone(), value.clone()))
         .collect();
     let set = (values.keys()).filter(|id| secret(id)).cloned().collect();
     (shown, set)
 }
 
-/// 一个字段的值写成一句（命令行列出来用）：密码类的写「已填」。
+/// 一个字段的值写成一句（命令行列出来用）：密码类的写「已填」，引用写从哪来。
 pub fn value_text(field: &Field, value: Option<&Value>) -> String {
     match (field.kind, value) {
         (_, None | Some(Value::Null)) => String::new(),
-        (Kind::Secret, _) => tr("已填").to_string(),
+        (Kind::Secret, Some(value)) => match SecretRef::of(value) {
+            Some(one) => from_text(&one),
+            None => tr("已填").to_string(),
+        },
         (_, Some(Value::String(text))) => field.option_name(text).to_string(),
         (_, Some(other)) => plain(other),
     }
+}
+
+/// 引用写成一句。
+pub fn from_text(one: &SecretRef) -> String {
+    tf!(
+        "取自 {from}：{name}",
+        from = one.from.as_str(),
+        name = one.name.as_str()
+    )
 }
 
 /// 值写成文字。整数不带小数点：网页交来的 `80` 存成了 `80.0`。
@@ -568,6 +603,56 @@ mod tests {
         assert_eq!(merge(&fields, &kept, &same).unwrap()["token"], "s3");
         fields[1].endpoint = true;
         assert!(check_fields(&fields).is_err());
+    }
+
+    #[test]
+    fn 密码写成引用_给各端看_交回来_地址改了要重填() {
+        let mut fields = fields();
+        let one = json!({ "from": "onepassword/op", "name": "op://a/b/c" });
+        let values = |url: &str| -> Values {
+            [
+                ("url".to_string(), json!(url)),
+                ("token".to_string(), one.clone()),
+            ]
+            .into()
+        };
+        let kept = values("http://a");
+        assert!(check(&fields, &kept).is_ok());
+        let (shown, set) = public(&fields, &kept);
+        assert_eq!(
+            (shown.get("token"), set.as_slice()),
+            (Some(&one), &["token".to_string()][..])
+        );
+        assert_eq!(refs(&fields, &kept).count(), 1);
+        let cell = &cells(&fields, &shown, &set)[1];
+        assert_eq!((cell.text.as_str(), cell.placeholder.as_str()), ("", ""));
+        let from = cell.from.clone().unwrap();
+        assert_eq!(
+            value_text(&fields[1], shown.get("token")),
+            "取自 onepassword/op：op://a/b/c"
+        );
+        // 交回来的是它的文字
+        let typed = [("url", "http://a".to_string()), ("token", from.text())];
+        let typed = typed.map(|(id, text)| (id.to_string(), text)).into();
+        assert_eq!(submit(&fields, &typed, &[]).unwrap(), kept);
+        // 不是密码类的、写得不对的不认
+        assert!(check(&fields, &[("url".to_string(), one.clone())].into()).is_err());
+        let wrong = [
+            ("url".to_string(), json!("x")),
+            ("token".to_string(), json!({ "from": "a" })),
+        ];
+        assert!(check(&fields, &wrong.into()).is_err());
+        // 改了地址：原样带回来的引用也不算重填
+        fields[0].endpoint = true;
+        assert!(merge(&fields, &kept, &values("http://b")).is_err());
+        assert_eq!(
+            merge(&fields, &kept, &values(" http://a ")).unwrap()["token"],
+            one
+        );
+        assert_eq!(
+            merge(&fields, &Values::new(), &values("http://b")).unwrap()["token"],
+            one
+        );
     }
 
     #[test]

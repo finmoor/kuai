@@ -190,6 +190,23 @@
       "updated": "2026-12-22"
     },
     {
+      "name": "keepassxc",
+      "version": "1.0.0",
+      "about": "从 KeePassXC 数据库获取密码",
+      "about_en": "Gets passwords from a KeePassXC database",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "secret",
+          "name": "KeePassXC"
+        }
+      ],
+      "needs": "Node.js 18 以上、KeePassXC",
+      "path": "plugins/extra/keepassxc",
+      "digest": "88a74fe742dad8e7e471acad3828890ae5f59dab4fd14ca7b2fe4c743e7c9463",
+      "updated": "2026-12-23"
+    },
+    {
       "name": "mention-git",
       "version": "1.0.0",
       "about": "在输入框中用 @ 引用提交、分支和标签",
@@ -263,6 +280,23 @@
       "path": "plugins/extra/nushell",
       "digest": "9fa2f2c347eaba14e1622a1d7644b952a2aaffb738e030c2197dc5ba99959cb1",
       "updated": "2026-12-22"
+    },
+    {
+      "name": "onepassword",
+      "version": "1.0.0",
+      "about": "从 1Password 获取密码",
+      "about_en": "Gets passwords from 1Password",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "secret",
+          "name": "1Password"
+        }
+      ],
+      "needs": "Node.js 18 以上、1Password 命令行 op",
+      "path": "plugins/extra/onepassword",
+      "digest": "8954ea09068ab4c32b4b3b6e60b9c5b41589b87d0d88fcb08840824b683bc035",
+      "updated": "2026-12-23"
     },
     {
       "name": "opencode-budget",

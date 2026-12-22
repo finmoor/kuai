@@ -1689,6 +1689,246 @@ fn 主机来源_启用停用时没有别的客户端连着() {
     }
 }
 
+/// `.kuai` 里的文件（日志、收发记录、设置）都没有这几个密码。
+fn not_kept(home: &Home, secrets: &[&str]) {
+    let mut dirs = vec![home.dir.join(".kuai")];
+    while let Some(dir) = dirs.pop() {
+        for one in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = one.path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            // 程序文件里有的是这个测试自己写的字
+            if path.metadata().is_ok_and(|meta| meta.len() > 8 << 20) {
+                continue;
+            }
+            let text = std::fs::read(&path).unwrap_or_default();
+            let text = String::from_utf8_lossy(&text);
+            for secret in secrets {
+                assert!(!text.contains(secret), "{} 里有 {secret}", path.display());
+            }
+        }
+    }
+}
+
+/// 跳板机、连接方式、通知渠道的密码都从 KeePassXC 取：用时才取，锁着、没有的说得出原因，哪里都不留。
+#[test]
+fn 密钥来源_keepassxc() {
+    let Some(mut home) = Home::new() else { return };
+    let cli = stand_in(&mut home, "keepassxc-cli");
+    let ssh = stand_in(&mut home, "ssh");
+    let exe = ssh.with_extension(std::env::consts::EXE_EXTENSION);
+    let exe = exe.to_string_lossy().into_owned();
+    home.env.push(("FR_TEST_SSH".into(), exe));
+    std::fs::write(cli.with_extension("password"), "main-word").unwrap();
+    let entries = "机房/跳板=pw-jump-1\n机房/交换机=pw-switch-1\nntfy=pw-token-1\n";
+    std::fs::write(cli.with_extension("entries"), entries).unwrap();
+    let (port, passwords) = telnet_device();
+    let near = format!("switch.inner:2323=127.0.0.1:{port}\n");
+    std::fs::write(ssh.with_extension("hosts"), near).unwrap();
+    std::fs::write(ssh.with_extension("password"), "pw-jump-1").unwrap();
+
+    // 没装的不收：写错了当场就知道
+    home.add("telnet");
+    let jump = ["跳板", "ops@jump", "--password-auth", "yes", "-q"];
+    home.kuai(&[&["ssh", "host", "add"][..], &jump].concat());
+    let from = |host: &'static str, name: &'static str| {
+        [
+            "ssh",
+            "secret",
+            "set",
+            host,
+            "--from",
+            "keepassxc/db",
+            "--name",
+            name,
+        ]
+    };
+    let err = home.fails(&from("跳板", "机房/跳板"));
+    assert!(err.contains("未找到密钥来源 keepassxc/db"), "{err}");
+
+    let source = repo("plugins/extra/keepassxc");
+    home.kuai(&["plugin", "dev", &source.to_string_lossy()]);
+    assert_eq!(home.kuai(&["plugin", "secrets", "-q"]), "keepassxc/db");
+    let file = format!("file={}", home.write("a.kdbx", ""));
+    home.kuai(&["plugin", "config", "keepassxc", &file]);
+    // 主密码没存：问他；这里没人答
+    let list = ["plugin", "secrets", "keepassxc/db", "机房"];
+    let err = home.fails(&list);
+    assert!(
+        err.contains("解锁 KeePassXC") && err.contains("已取消"),
+        "{err}"
+    );
+
+    home.kuai(&from("跳板", "机房/跳板"));
+    let switch = r#"password={"from":"keepassxc/db","name":"机房/交换机"}"#;
+    let more = ["--jump", "跳板", "-q"];
+    let with = ["host=switch.inner", "port=2323", "user=ops", switch];
+    let mut args = vec!["ssh", "host", "add", "交换机", "--connect", "telnet/telnet"];
+    args.extend(with.iter().flat_map(|with| ["--with", *with]));
+    args.extend(more);
+    let id = home.kuai(&args);
+    // 从哪取的看得到，跳板机的和插件连的都是
+    let shown = home.kuai(&["ssh", "host", "show", "跳板"]);
+    assert!(shown.contains("取自 keepassxc/db：机房/跳板"), "{shown}");
+    let shown = home.kuai(&["ssh", "host", "show", "交换机"]);
+    assert!(
+        shown.contains("password=取自 keepassxc/db：机房/交换机"),
+        "{shown}"
+    );
+    let saved = home.json(&["ssh", "secret", "list"]);
+    let one = json!({ "from": "keepassxc/db", "name": "机房/交换机" });
+    assert_eq!(saved["refs"][&id], json!({ "password": one }), "{saved}");
+    let listed = home.kuai(&["ssh", "secret", "list"]);
+    assert_eq!(listed.matches("取自 keepassxc/db").count(), 2, "{listed}");
+
+    // 沿路要的第一个就取不到：说的是取不到，不是「登录被拒绝」
+    let test = ["ssh", "host", "test", "交换机"];
+    let err = home.fails(&test);
+    assert!(err.contains("无法从「KeePassXC」获取密码：已取消"), "{err}");
+    let config = |input: &str| {
+        let (ok, _, err) = home.typed(&["plugin", "config", "keepassxc", "password"], input);
+        assert!(ok, "{err}");
+    };
+    config("wrong-word\n");
+    let err = home.fails(&test);
+    assert!(err.contains("主密码或密钥文件不正确"), "{err}");
+    config("main-word\n");
+    let names = home.kuai(&[&list[..], &["-q"]].concat());
+    assert_eq!(names, "机房/跳板\n机房/交换机");
+
+    // 取得到：两台都登录上了
+    let tested = home.json(&test);
+    assert_eq!(tested["message"], "车间交换机");
+    home.kuai(&["ssh", "connect", "交换机", "-q"]);
+    assert_eq!(passwords.recv_timeout(TIMEOUT).unwrap(), "pw-switch-1");
+
+    // 那一条没有了：哪一台的都说得清楚，终端里也是
+    let entries = |text: &str| std::fs::write(cli.with_extension("entries"), text).unwrap();
+    entries("机房/跳板=pw-jump-1\n");
+    let err = home.fails(&test);
+    assert!(err.contains("未找到条目 机房/交换机"), "{err}");
+    entries("机房/交换机=pw-switch-1\n");
+    let gone = "无法从「KeePassXC」获取密码：未找到条目 机房/跳板";
+    let err = home.fails(&test);
+    assert!(
+        err.contains(&format!("无法连接跳板机 跳板：{gone}")),
+        "{err}"
+    );
+    let err = home.fails(&["ssh", "connect", "交换机"]);
+    assert!(
+        err.contains(gone) && !err.contains("Permission denied"),
+        "{err}"
+    );
+    entries("ntfy=pw-token-1\n");
+
+    // 通知渠道的令牌；填的地方只看得到从哪取
+    home.add("ntfy");
+    home.add("disk-watch");
+    let server = Server::new(|_| (200, json!({ "id": "x", "event": "message" })));
+    let at = format!("server={}", server.url);
+    let token = r#"token={"from":"keepassxc/db","name":"ntfy"}"#;
+    let add = [
+        "notify",
+        "add",
+        "ntfy",
+        "topic=demo",
+        &at,
+        token,
+        "--on",
+        "disk-watch/low",
+        "-q",
+    ];
+    let sent = home.kuai(&add);
+    home.kuai(&["notify", "test", &sent]);
+    let asked = server.next("测试通知");
+    assert!(
+        asked.headers.contains("authorization: bearer pw-token-1"),
+        "{}",
+        asked.headers
+    );
+    let board = home.json(&["notify", "list"]);
+    let one = json!({ "from": "keepassxc/db", "name": "ntfy" });
+    assert_eq!(board["destinations"][0]["values"]["token"], one, "{board}");
+
+    // 日志、收发记录、设置里都没有取来的密码
+    let log = home.kuai(&["plugin", "log", "keepassxc"]);
+    assert!(
+        log.contains("secret.get") && log.contains(r#""value":"***""#),
+        "{log}"
+    );
+    not_kept(&home, &["pw-jump-1", "pw-switch-1", "pw-token-1"]);
+
+    // 没人在场、又锁着：不等人，不重试，写明要解锁
+    home.kuai(&["plugin", "config", "keepassxc", "password="]);
+    home.kuai(&["plugin", "config", "disk-watch", "percent=1"]);
+    home.wait("没发出去", || {
+        let board = home.kuai(&["notify", "list"]);
+        board.contains("需要解锁「KeePassXC」").then_some(())
+    });
+}
+
+/// 插件设置里的密码从 1Password 取；自己是来源的插件不能再向来源取。
+#[test]
+fn 密钥来源_onepassword() {
+    let Some(mut home) = Home::new() else { return };
+    let op = stand_in(&mut home, "op");
+    std::fs::write(
+        op.with_extension("entries"),
+        "op://Work/Kit/password=pw-kit-1\n",
+    )
+    .unwrap();
+    let items = json!([
+        { "id": "i1", "title": "Kit", "vault": { "id": "v1", "name": "Work" }, "category": "LOGIN" },
+    ]);
+    std::fs::write(op.with_extension("items"), items.to_string()).unwrap();
+    home.add("onepassword");
+    let (ok, _, err) = home.typed(&["plugin", "config", "onepassword", "token"], "ops_ok\n");
+    assert!(ok, "{err}");
+    let found = home.json(&["plugin", "secrets", "onepassword/op", "kit"]);
+    let item = json!({ "name": "op://Work/Kit/password", "label": "Kit", "detail": "Work" });
+    assert_eq!(found["items"], json!([item]));
+    let err = home.fails(&["plugin", "secrets", "onepassword/none"]);
+    assert!(err.contains("未找到密钥来源 onepassword/none"), "{err}");
+
+    home.write("kit/plugin.toml", KIT.0);
+    home.write("kit/main.js", KIT.1);
+    std::fs::copy(repo("plugins/sdk/kuai.js"), home.dir.join("kit/kuai.js")).unwrap();
+    home.kuai(&["plugin", "dev", "kit"]);
+    let from = |name: &str| format!(r#"token={{"from":"onepassword/op","name":"{name}"}}"#);
+    let kit = from("op://Work/Kit/password");
+    home.kuai(&["plugin", "config", "kit", &kit]);
+    let shown = home.kuai(&["plugin", "config", "kit"]);
+    assert!(
+        shown.contains("取自 onepassword/op：op://Work/Kit/password"),
+        "{shown}"
+    );
+    // 起它时、问它选项时，给的都是取来的
+    let options = [
+        "plugin", "options", "kit", "setting", "project", "setting", "-q",
+    ];
+    assert_eq!(home.kuai(&options), "setting project pw-kit-1 pw-kit-1");
+    // 它把密码写进报错、日志，也遮得掉
+    let err = home.fails(&["plugin", "run", "kit/leak", "--repo", "."]);
+    assert!(err.contains("登录失败 ***"), "{err}");
+    not_kept(&home, &["pw-kit-1"]);
+
+    // 改了地址要重填：写着引用的也是
+    let err = home.fails(&["plugin", "config", "kit", "server=https://b.example"]);
+    assert!(err.contains("请重新填写「token」"), "{err}");
+    // 取不到的起不来，写明原因
+    home.kuai(&["plugin", "config", "kit", &from("op://Work/None/password")]);
+    let err = home.fails(&["plugin", "run", "kit/who", "--repo", "."]);
+    assert!(
+        err.contains("无法从「1Password」获取密码：item not found"),
+        "{err}"
+    );
+
+    let err = home.fails(&["plugin", "config", "onepassword", &kit]);
+    assert!(err.contains("不能取自密钥来源"), "{err}");
+}
+
 #[test]
 fn 通知渠道_ntfy() {
     let Some(home) = Home::new() else { return };

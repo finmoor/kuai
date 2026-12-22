@@ -27,10 +27,16 @@ pub fn stand_in() -> bool {
         return false;
     };
     let name = (exe.file_stem()).map(|stem| stem.to_string_lossy().to_lowercase());
-    if !["tailscale", "docker", "wsl", "ssh"].contains(&name.as_deref().unwrap_or_default()) {
+    const KNOWN: [&str; 6] = ["tailscale", "docker", "wsl", "ssh", "keepassxc-cli", "op"];
+    if !KNOWN.contains(&name.as_deref().unwrap_or_default()) {
         return false;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    match name.as_deref() {
+        Some("keepassxc-cli") => std::process::exit(keepassxc(&exe, &args)),
+        Some("op") => std::process::exit(onepassword(&exe, &args)),
+        _ => {}
+    }
     if name.as_deref() == Some("ssh") {
         // `-G`（问配置）：什么都没有
         if !args.iter().any(|arg| arg == "-G") {
@@ -62,14 +68,90 @@ pub fn stand_in() -> bool {
     true
 }
 
+/// `<名字>.entries` 里一行一条 `条目=密码`。
+fn entries(exe: &std::path::Path) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(exe.with_extension("entries")).unwrap_or_default();
+    (text.lines().filter_map(|line| line.split_once('=')))
+        .map(|(name, secret)| (name.to_string(), secret.to_string()))
+        .collect()
+}
+
+/// 替身的 `keepassxc-cli`：主密码在 `keepassxc-cli.password` 里。
+fn keepassxc(exe: &std::path::Path, args: &[String]) -> i32 {
+    let mut typed = String::new();
+    let _ = std::io::stdin().read_line(&mut typed);
+    let word = std::fs::read_to_string(exe.with_extension("password")).unwrap_or_default();
+    let quiet = args.iter().any(|arg| arg == "-q");
+    if typed.trim_end() != word {
+        if !quiet {
+            eprintln!(
+                "Enter password to unlock: \nInvalid credentials were provided. (HMAC mismatch)"
+            );
+        }
+        return 1;
+    }
+    let entries = entries(exe);
+    if args.first().is_some_and(|arg| arg == "ls") {
+        entries.iter().for_each(|(name, _)| println!("{name}"));
+        return 0;
+    }
+    match entries.iter().find(|(name, _)| Some(name) == args.last()) {
+        Some((_, secret)) => println!("{secret}"),
+        None => {
+            eprintln!("Could not find entry.");
+            return 1;
+        }
+    }
+    0
+}
+
+/// 替身的 `op`：只认令牌 `ops_ok`；`item list` 照 `op.items` 输出。
+fn onepassword(exe: &std::path::Path, args: &[String]) -> i32 {
+    let fail = |said: &str| {
+        eprintln!("[ERROR] 2026/01/02 03:04:05 {said}");
+        1
+    };
+    if !std::env::var("OP_SERVICE_ACCOUNT_TOKEN").is_ok_and(|token| token == "ops_ok") {
+        return fail("account is not signed in");
+    }
+    if args.first().is_some_and(|arg| arg == "item") {
+        print!(
+            "{}",
+            std::fs::read_to_string(exe.with_extension("items")).unwrap_or_default()
+        );
+        return 0;
+    }
+    match entries(exe)
+        .iter()
+        .find(|(name, _)| Some(name) == args.last())
+    {
+        Some((_, secret)) => print!("{secret}"),
+        None => return fail("item not found"),
+    }
+    0
+}
+
 /// 替身的 `ssh`，只做 `-L` 转发：目标照 `ssh.hosts`（一行一个 `名字:端口=地址:端口`）改写，没有的连
-/// 不过去。参数记进 `ssh.args`；有 `ssh.deny` 的登录不上；出现 `ssh.drop` 就断开。
+/// 不过去。参数记进 `ssh.args`；有 `ssh.password` 的要密码；有 `ssh.deny` 的登录不上；出现 `ssh.drop` 就断开。
 fn jump(exe: &std::path::Path, args: &[String]) -> i32 {
     use std::net::{TcpListener, TcpStream};
     let _ = std::fs::write(exe.with_extension("args"), args.join("\n"));
     if exe.with_extension("deny").exists() {
         eprintln!("ops@jump: Permission denied (publickey).");
         return 255;
+    }
+    if let Ok(password) = std::fs::read_to_string(exe.with_extension("password")) {
+        let helper = std::env::var_os("SSH_ASKPASS").unwrap_or_default();
+        let mut helper = std::process::Command::new(helper);
+        // 它写在标准错误里的，和真的 ssh 一样混进来
+        let typed = (helper.arg("ops@jump's password: "))
+            .stderr(std::process::Stdio::inherit())
+            .output();
+        let typed = typed.map(|out| String::from_utf8_lossy(&out.stdout).trim_end().to_string());
+        if typed.ok().as_ref() != Some(&password) {
+            eprintln!("ops@jump: Permission denied (password).");
+            return 255;
+        }
     }
     let rule = args.iter().skip_while(|arg| *arg != "-L").nth(1);
     let Some((port, target)) = rule

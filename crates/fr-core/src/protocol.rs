@@ -782,6 +782,9 @@ pub struct DialFailure {
     /// ssh 说登录被拒绝：密钥、密码不对，或者取消了输入。连不上、超时不算
     #[serde(default, skip_serializing_if = "is_false")]
     pub denied: bool,
+    /// 密码要向密钥来源取，没取到（`reason` 是为什么）：再试一次、手工输入都不会发生
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unfetched: bool,
 }
 
 /// 登录阶段的哪一步失败了。
@@ -820,6 +823,8 @@ impl DialFailure {
 pub struct HostSecretSet {
     /// 主机的 id
     pub host: String,
+    /// 密码，或者引用（[`crate::secrets::SecretRef`]，写成对象、写成它的 JSON 文字都行）
+    #[serde(deserialize_with = "crate::secrets::either")]
     pub secret: String,
     /// 这是哪一种。给了就核对：和主机现在的登录方式对不上（输入以后改过设置）回 `conflict`，不存
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -845,9 +850,12 @@ pub enum SecretKind {
 }
 
 /// 一台主机存着的密码、口令的情况。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostSecret {
     pub status: SecretStatus,
+    /// 存的是引用：从哪取
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<crate::secrets::SecretRef>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -321,7 +321,7 @@ impl FakeHost {
                 let answer = match (batch, tag, &local) {
                     (false, Some(tag), Some(local)) => {
                         self.asked.fetch_add(1, Ordering::SeqCst);
-                        local.prompted(tag, &prompt)
+                        local.prompted(tag, &prompt).ok()
                     }
                     _ => None,
                 };

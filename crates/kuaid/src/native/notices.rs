@@ -319,6 +319,7 @@ impl Notices {
         let old = (same.map(|one| whole(plugins, &channel.fields, one))).unwrap_or_default();
         wanted.values = form::merge(&channel.fields, &old, &wanted.values)?;
         form::check(&channel.fields, &wanted.values)?;
+        plugins.vouch_all(&channel.fields, &wanted.values, &old)?;
         // 照表里的先后。表里没有的只留原来就选了的：提供它的插件停用着，再启用时还算数
         let had = (before.as_ref()).map_or(&[][..], |one| one.kinds.as_slice());
         let mut picked: Vec<String> = (plugins.notice_kinds().into_iter())
@@ -742,7 +743,9 @@ impl Notices {
         if sent.is_err() && plugins.closing() {
             return;
         }
-        let again = RETRY.get(one.tries).filter(|_| sent.is_err());
+        // 密钥来源锁着的，等一阵也不会自己解开
+        let locked = matches!(&sent, Err(err) if err.is(RpcError::LOCKED));
+        let again = (RETRY.get(one.tries)).filter(|_| sent.is_err() && !locked);
         {
             let mut state = self.state();
             // 发的时候渠道删了
@@ -844,7 +847,7 @@ fn send(plugins: &Plugins, destination: &Destination, job: &Job) -> Result<(), R
     // 插件停用着的没有清单可看，这里起它时报错
     let running = plugins.get(&destination.plugin)?;
     let fields = channel.map(|channel| channel.fields).unwrap_or_default();
-    let values = whole(plugins, &fields, destination);
+    let values = plugins.reveal(&fields, whole(plugins, &fields, destination))?;
     running.hide(&fields, &values);
     let send = NotifySend {
         channel: destination.channel.clone(),

@@ -19,6 +19,7 @@
 | 自动列出一批主机 | [主机来源](docs/hosts.md) | [`tailscale-hosts`](extra/tailscale-hosts)：Tailscale 网络里的主机 |
 | 不经 SSH 连接一台主机 | [接入方式](docs/reach.md) | [`docker-reach`](extra/docker-reach)：Docker、Podman 容器；[`wsl-reach`](extra/wsl-reach)：WSL 发行版 |
 | 在 SSH 页里不用 SSH 连接 | [连接方式](docs/connect.md) | [`telnet`](extra/telnet)：Telnet 设备；[`docker-shell`](extra/docker-shell)：容器的 shell；[`ftp`](extra/ftp)：FTP 服务器上的文件；[`vnc`](extra/vnc)：VNC 远程桌面 |
+| 从密码管理器取密码 | [密钥来源](docs/secret.md) | [`keepassxc`](extra/keepassxc)：KeePassXC 的数据库；[`onepassword`](extra/onepassword)：1Password |
 | 把发生的事发到外面 | [通知渠道](docs/notify.md) | [`ntfy`](extra/ntfy)：发到 ntfy |
 | 自己盯着什么，出了事报 | [通知类型](docs/notice.md) | [`disk-watch`](extra/disk-watch)：磁盘将满 |
 | 发生了事告诉插件 | [订阅](docs/events.md) | 同上 |
@@ -116,7 +117,7 @@ clients = ["desktop", "web"]   # 只在这些端上有。不写是都有；另�
 ```
 
 - 各样的编号（`id`）只能用小写字母、数字、`-`、`_`。别处写成 `插件名/编号`。
-- `name`、`name_en`、`icon`、`os`、`clients` 哪一种都能写。通知渠道、通知类型、触发器、主机来源、shell 不分端，`clients` 写了不管。
+- `name`、`name_en`、`icon`、`os`、`clients` 哪一种都能写。通知渠道、通知类型、触发器、主机来源、密钥来源、shell 不分端，`clients` 写了不管。
 - 启用前的确认照清单逐样写明插件能做什么；这一版不认得的种类照样装得上，会写明「此版本不支持」。
 - 给人看的字都有一个 `_en` 的：界面是英文时用它，不写用中文的。
 - 写错的键不挡着装（给新版写的清单在旧版上还能用），`kuai plugin check` 会提出来。

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -128,6 +128,8 @@ pub struct Conn {
     running: Mutex<HashMap<u64, Stop>>,
     /// 发给客户端、还没得到回答的密码请求，按询问的编号记
     asks: Mutex<HashMap<u64, mpsc::Sender<Option<String>>>>,
+    /// 正在替它向密钥来源取几个密码：同等着回答一样，不算进连接的时限
+    fetching: AtomicU32,
     next_ask: AtomicU64,
     /// 这条 ssh 连接转发过来的 ssh-agent 套接字（链路上的虚拟连接和链路共用一份）
     auth_sock: Arc<Mutex<Option<String>>>,
@@ -558,7 +560,9 @@ impl Conn {
                 };
                 progress.out.push(&chunk, &[]);
             }),
-            asking: Arc::new(move || !asking.asks.locked().is_empty()),
+            asking: Arc::new(move || {
+                asking.fetching.load(Ordering::Relaxed) > 0 || !asking.asks.locked().is_empty()
+            }),
         }
     }
 
@@ -673,6 +677,7 @@ impl Conn {
             out,
             running: Mutex::default(),
             asks: Mutex::default(),
+            fetching: AtomicU32::new(0),
             next_ask: AtomicU64::new(1),
             auth_sock: link.map_or_else(Arc::default, |link| link.auth_sock.clone()),
             scoped: link.is_some(),

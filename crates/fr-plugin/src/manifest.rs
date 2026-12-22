@@ -176,6 +176,9 @@ pub struct Manifest {
     /// 输入框里打 `@` 时的候选（`[[mention]]`）
     #[serde(default)]
     pub mention: Vec<MentionDef>,
+    /// 密钥来源：密码存成引用，要用时向它取（`[[secret]]`）
+    #[serde(default)]
+    pub secret: Vec<SecretDef>,
     /// 终端里开的 shell 怎么写（`[[shell]]`）
     #[serde(default)]
     pub shell: Vec<ShellDef>,
@@ -194,9 +197,9 @@ pub struct Manifest {
 }
 
 /// 清单最上面认得的 `[[…]]`。
-const KINDS: [&str; 16] = [
+const KINDS: [&str; 17] = [
     "setting", "notify", "notice", "trigger", "export", "command", "preview", "files", "hosts",
-    "reach", "connect", "link", "mention", "shell", "page", "panel",
+    "reach", "connect", "link", "mention", "secret", "shell", "page", "panel",
 ];
 
 /// 插件库的目录里的一种，这一版认不认得。
@@ -504,6 +507,18 @@ pub struct MentionDef {
     pub icon: String,
 }
 
+/// 一个密钥来源（`secret.list`、`secret.get`）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SecretDef {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
+}
+
 /// 一种 shell（[`fr_core::shell`]）。只声明，不问插件。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -600,8 +615,8 @@ macro_rules! headed {
 }
 
 headed!(
-    Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef ConnectDef LinkDef MentionDef ShellDef
-    PageDef PanelDef
+    Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef ConnectDef LinkDef MentionDef
+    SecretDef ShellDef PageDef PanelDef
 );
 
 /// 后缀的写法归一：小写、不带点，去掉空的。
@@ -680,6 +695,7 @@ impl Manifest {
             .chain(each("connect", &self.connect, ConnectDef::head))
             .chain(each("link", &self.link, LinkDef::head))
             .chain(each("mention", &self.mention, MentionDef::head))
+            .chain(each("secret", &self.secret, SecretDef::head))
             .chain(each("shell", &self.shell, ShellDef::head))
             .chain(each("page", &self.page, PageDef::head))
             .chain(each("panel", &self.panel, PanelDef::head))
@@ -986,6 +1002,9 @@ impl Manifest {
         for one in &self.mention {
             add(one.head(), &[], What::Mention {});
         }
+        for one in &self.secret {
+            add(one.head(), &[], What::Secret {});
+        }
         for one in &self.shell {
             add(one.head(), &[], What::Shell(one.rule.clone()));
         }
@@ -1206,6 +1225,7 @@ features = [
             ("reach", ""),
             ("link", "pattern = 'x'"),
             ("mention", ""),
+            ("secret", ""),
             ("shell", "bins = ['x']"),
             ("page", ""),
             ("panel", "where = \"session\""),

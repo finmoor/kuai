@@ -1,5 +1,6 @@
 //! 主机和 ssh：接通、测试、转发主机，ssh 会话，导入书签、主机密码，ssh 的转发、密钥、配对和 sftp。
 
+use fr_core::secrets::SecretRef;
 use fr_plugin::proto::ReachCommand;
 
 use super::*;
@@ -579,6 +580,7 @@ pub(super) fn host_secret(shared: &Shared, request: &Request) -> Result<Value> {
                     tr("主机的地址或登录方式已更改。请重新填写。")
                 ));
             }
+            shared.native.vouch_text(&set.secret)?;
             match set.keep_usable {
                 true => drop(shared.secrets.set_unless_usable(server, &set.secret)?),
                 false => shared.secrets.set(server, &set.secret)?,
@@ -593,7 +595,8 @@ pub(super) fn host_secret(shared: &Shared, request: &Request) -> Result<Value> {
         _ => {}
     }
     let status = shared.secrets.status(server);
-    Ok(serde_json::to_value(HostSecret { status })?)
+    let from = (shared.secrets.get(server)).and_then(|text| SecretRef::read(&text));
+    Ok(serde_json::to_value(HostSecret { status, from })?)
 }
 
 /// SSH 页的端口转发（见 [`crate::sshx::forward`]）。

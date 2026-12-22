@@ -9,9 +9,11 @@
 
 use crate::sync::LockExt as _;
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use fr_core::askpass::{PromptKind, prompt_kind};
+use fr_core::secrets::SecretRef;
 
 /// 标记的开头：和客户端连接的标记（`c<连接号>`）分开
 const PREFIX: &str = "ssh-";
@@ -33,6 +35,14 @@ struct Entry {
     typed: Option<String>,
     /// 已经问过客户端哪几种（密码、口令）：同一种再问就是上次答错了
     asked: Vec<PromptKind>,
+    /// 撤掉了（ssh 结束了）：还在取密码的不等了
+    stopped: Arc<AtomicBool>,
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
 }
 
 static ENTRIES: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Mutex::default);
@@ -61,12 +71,19 @@ fn asks_new_passphrase(prompt: &str) -> bool {
         || (prompt.starts_with("Enter passphrase") && prompt.contains("empty for no passphrase"))
 }
 
-/// 连 `host` 用的密码、口令：存着的（`saved`），没有就是这个客户端连着的期间输入过的。
+fn is_ref(secret: &str) -> bool {
+    SecretRef::read(secret).is_some()
+}
+
+/// 连 `host` 用的密码、口令：存着的（`saved`），没有就是这个客户端连着的期间输入过的。存的是引用的，
+/// 连着的期间取过的先用，不再取一遍。
 pub fn known(conn: u64, host: &str, saved: Option<String>) -> Option<String> {
-    saved.or_else(|| {
-        let typed = TYPED.locked();
-        typed.get(&(conn, host.to_string())).cloned()
-    })
+    let typed = || TYPED.locked().get(&(conn, host.to_string())).cloned();
+    match saved {
+        Some(saved) if is_ref(&saved) => Some(typed().unwrap_or(saved)),
+        Some(saved) => Some(saved),
+        None => typed(),
+    }
 }
 
 /// `prompt` 问的是不是 `kind` 这一种。私钥口令只认 ssh 自己解私钥时的那一句（见 [`reply`]）。
@@ -81,6 +98,12 @@ fn asks_for(kind: PromptKind, prompt: &str) -> bool {
 pub enum Reply {
     /// 用存着的回答
     Saved(String),
+    /// 存着的是引用：向密钥来源取（`ask`：问不问得到人）。取到了 [`answered`]，没取到 [`declined`]
+    Fetch {
+        from: SecretRef,
+        asked: Asked,
+        ask: bool,
+    },
     /// 问发起的客户端
     Ask(Asked),
     /// 不答（ssh 的这次认证失败）
@@ -150,6 +173,7 @@ pub fn register_for(
         ask,
         typed: None,
         asked: Vec::new(),
+        stopped: Arc::default(),
     };
     ENTRIES.locked().insert(tag.clone(), entry);
     tag
@@ -165,7 +189,15 @@ pub fn answered(tag: &str, prompt: &str, answer: &str) {
     }
 }
 
-/// 客户端没答（取消了、走了）带着标记 `tag` 的 ssh 问的：它再问什么都不再问客户端。OpenSSH 先键盘交互
+/// 带着标记 `tag` 的 ssh 撤掉了没有。
+pub fn stopper(tag: &str) -> Arc<AtomicBool> {
+    match ENTRIES.locked().get(tag) {
+        Some(entry) => entry.stopped.clone(),
+        None => Arc::new(AtomicBool::new(true)),
+    }
+}
+
+/// 客户端没答（取消了、走了）、向密钥来源没取到带着标记 `tag` 的 ssh 问的：它再问什么都不再问客户端。OpenSSH 先键盘交互
 /// 再密码，取消了头一种，换第二种还会再问一遍。
 pub fn declined(tag: &str) {
     if let Some(entry) = ENTRIES.locked().get_mut(tag) {
@@ -182,7 +214,7 @@ pub fn confirm(tags: &[String]) {
         let Some(entry) = entries.get_mut(tag) else {
             continue;
         };
-        let used = entry.secret.clone().filter(|_| entry.used);
+        let used = (entry.secret.clone()).filter(|secret| entry.used && !is_ref(secret));
         if let Some(answer) = entry.typed.take().or(used) {
             typed.insert((entry.conn, entry.host.clone()), answer);
         }
@@ -262,7 +294,14 @@ pub fn reply(tag: &str, prompt: &str) -> Option<Reply> {
     match (fits, entry.secret.clone()) {
         (true, Some(secret)) => {
             entry.used = true;
-            Some(Reply::Saved(secret))
+            Some(match SecretRef::read(&secret) {
+                Some(from) => Reply::Fetch {
+                    from,
+                    asked: Asked::new(entry.conn, entry.request, &entry.host, false),
+                    ask: entry.ask,
+                },
+                None => Reply::Saved(secret),
+            })
         }
         _ if entry.ask => {
             // 这一种自动答过、或者问过客户端了，ssh 还问：上次的不对。换一种认证方式时提示的写法会变
@@ -357,6 +396,50 @@ mod tests {
             Some(Reply::Saved("pw".into()))
         );
         assert_eq!(reply(&silent, "u@h's password: "), Some(Reply::Refuse));
+    }
+
+    #[test]
+    fn 存的是引用_取一次_连着的期间不再取() {
+        let (ask, host) = ("u@h's password: ", "ref-host");
+        let from = SecretRef {
+            from: "keepassxc/db".into(),
+            name: "servers/web".into(),
+        };
+        let saved = || known(95, host, Some(from.text()));
+        let first = register_with(95, host, saved(), true, false);
+        let stopped = stopper(&first);
+        let fetch = Reply::Fetch {
+            from: from.clone(),
+            asked: Asked::new(95, 0, host, false),
+            ask: false,
+        };
+        assert_eq!(reply(&first, ask), Some(fetch));
+        // 登录上了才留；引用本身不当密码留
+        confirm(std::slice::from_ref(&first));
+        assert_eq!(saved(), Some(from.text()));
+        answered(&first, ask, "pw1");
+        for _ in 0..2 {
+            confirm(std::slice::from_ref(&first));
+            assert_eq!(saved(), Some("pw1".to_string()));
+        }
+        assert!(!stopped.load(Ordering::Relaxed));
+        forget(&first);
+        assert!(stopped.load(Ordering::Relaxed) && stopper(&first).load(Ordering::Relaxed));
+        // 用它没登录上（来源里改了密码）：下次再取
+        let second = register(95, host, saved(), true);
+        assert_eq!(reply(&second, ask), Some(Reply::Saved("pw1".into())));
+        reject(std::slice::from_ref(&second));
+        forget(&second);
+        assert_eq!(saved(), Some(from.text()));
+        // 没取到：不再问，也不再取
+        let third = register(95, host, saved(), true);
+        assert!(matches!(
+            reply(&third, ask),
+            Some(Reply::Fetch { ask: true, .. })
+        ));
+        declined(&third);
+        assert_eq!(reply(&third, ask), Some(Reply::Refuse));
+        forget(&third);
     }
 
     #[test]

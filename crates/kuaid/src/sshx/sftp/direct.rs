@@ -143,6 +143,10 @@ fn target_key(dial: &Dial, target: &Host) -> Result<PrivateKey> {
         let saved = dial.secrets.get(&target.id).cloned();
         let passphrase =
             answers::known(dial.conn, &target.id, saved).context("目标的私钥口令没存")?;
+        let passphrase = dial
+            .native
+            .reveal_text(passphrase)
+            .map_err(|why| anyhow!(why))?;
         key = key
             .decrypt(passphrase.as_bytes())
             .map_err(|_| anyhow!("目标的私钥口令不对"))?;

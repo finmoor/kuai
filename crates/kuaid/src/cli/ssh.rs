@@ -1,6 +1,8 @@
 //! SSH 页的东西：`ssh connect`、主机、分组、密码、端口转发、快捷命令、密钥、导入。主机表经
 //! `state.apply` 改，和桌面端的 SSH 页是同一份；密码存在这台主机上。
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context as _, Result, bail};
 use fr_core::connect::View;
 use fr_core::i18n::{tr, trc};
@@ -10,6 +12,7 @@ use fr_core::protocol::{
     ExportFormat, ForwardState, ImportFile, ImportScan, KeyScan, SshExportAsk, SshExported,
     SshImported, SshKey, method as m,
 };
+use fr_core::secrets::SecretRef;
 use fr_core::ssh_import::{Batch, Candidate, Source};
 use fr_core::store::{Connect, Forward, ForwardKind, Group, Host, Key, Op, Snippet, Store};
 use fr_core::tf;
@@ -21,7 +24,7 @@ use super::args::{
     SshHostCmd, SshImportArgs, SshKeyCmd, SshSecretCmd, SshSnippetCmd, SshSyncCmd, ViewArg,
 };
 use super::client::Client;
-use super::data::{find_server, optional, read_json, read_secret, toggle};
+use super::data::{find_server, optional, read_json, read_secret, secret_arg, toggle};
 use super::out::{self, Ctx, Table};
 
 pub fn ssh(ctx: &Ctx, cmd: SshCmd) -> Result<()> {
@@ -433,7 +436,11 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
             if let Some(connect) = &host.connect {
                 return show_plugged(client, &store, host, connect);
             }
-            let secrets = saved_secrets(client)?;
+            let listed = client.call(m::SSH_SECRET_LIST, json!({}))?;
+            let saved = match refs_of(&listed, &host.id).get("") {
+                Some(one) => fr_core::form::from_text(one),
+                None => out::yes_no(saved_secrets(&listed)?.contains(&host.id)),
+            };
             let run = (host.run.as_deref())
                 .map(|id| {
                     store
@@ -476,7 +483,7 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                 }),
                 (tr("转发 ssh-agent"), out::yes_no(host.forward_agent)),
                 (tr("用密码登录"), out::yes_no(host.password_auth)),
-                (tr("已保存密码"), out::yes_no(secrets.contains(&host.id))),
+                (tr("已保存密码"), saved),
                 (tr("初始目录"), host.start_dir.clone().unwrap_or_default()),
                 (tr("连接后运行"), run.to_string()),
                 (tr("备注"), host.note.clone().unwrap_or_default()),
@@ -656,7 +663,12 @@ fn show_plugged(client: &mut Client, store: &Store, host: &Host, connect: &Conne
     let kinds = fr_core::offers::of(&client.hello.machine, "connect");
     let kind = kinds.iter().find(|kind| kind.key() == connect.kind());
     let filled = match kind {
-        Some(kind) => super::notify::filled(&kind.fields, &connect.values, &set),
+        Some(kind) => {
+            let refs = refs_of(&listed, &host.id);
+            let mut values = connect.values.clone();
+            values.extend((refs.into_iter()).map(|(field, one)| (field, one.value())));
+            super::notify::filled(&kind.fields, &values, &set)
+        }
         None => (connect.values.iter())
             .filter_map(|(id, value)| Some(format!("{id}={}", fr_core::connect::text(value)?)))
             .collect::<Vec<_>>()
@@ -694,9 +706,13 @@ fn show_plugged(client: &mut Client, store: &Store, host: &Host, connect: &Conne
     ])
 }
 
-fn saved_secrets(client: &mut Client) -> Result<Vec<String>> {
-    let listed = client.call(m::SSH_SECRET_LIST, json!({}))?;
+fn saved_secrets(listed: &Value) -> Result<Vec<String>> {
     serde_json::from_value(listed["items"].clone()).context(tr("常驻进程返回的结果格式错误"))
+}
+
+/// 主机存成引用的密码：哪一样（SSH 主机的是空的）→ 引用。
+fn refs_of(listed: &Value, host: &str) -> BTreeMap<String, SecretRef> {
+    serde_json::from_value(listed["refs"][host].clone()).unwrap_or_default()
 }
 
 fn edit_group(store: &Store, group: &mut Group, fields: &GroupFields) -> Result<()> {
@@ -827,9 +843,10 @@ fn secret(ctx: &Ctx, client: &mut Client, cmd: SshSecretCmd) -> Result<()> {
     let store = client.store()?;
     match cmd {
         SshSecretCmd::List => {
-            let saved = saved_secrets(client)?;
+            let listed = client.call(m::SSH_SECRET_LIST, json!({}))?;
+            let saved = saved_secrets(&listed)?;
             if ctx.json {
-                return out::json(&json!({ "items": saved }));
+                return out::json(&json!({ "items": saved, "refs": listed["refs"] }));
             }
             if ctx.quiet {
                 return out::ids(saved.iter().map(String::as_str));
@@ -838,16 +855,35 @@ fn secret(ctx: &Ctx, client: &mut Client, cmd: SshSecretCmd) -> Result<()> {
                 errln!("{}", tr("暂无已保存的密码"));
                 return Ok(());
             }
-            let mut table = Table::new(&[tr("编号"), tr("名称")]);
+            let mut table = Table::new(&[tr("编号"), tr("名称"), tr("密码")]);
             for id in &saved {
-                table.row(vec![id.clone(), name_of_host(&store, &Some(id.clone()))]);
+                let refs: Vec<String> = (refs_of(&listed, id).iter())
+                    .map(|(field, one)| match field.as_str() {
+                        "" => fr_core::form::from_text(one),
+                        field => format!("{field}={}", fr_core::form::from_text(one)),
+                    })
+                    .collect();
+                let how = match refs.is_empty() {
+                    true => trc("密码", "已保存").to_string(),
+                    false => refs.join(" "),
+                };
+                table.row(vec![
+                    id.clone(),
+                    name_of_host(&store, &Some(id.clone())),
+                    how,
+                ]);
             }
             table.print()
         }
-        SshSecretCmd::Set { host, field, stdin } => {
+        SshSecretCmd::Set {
+            host,
+            field,
+            stdin,
+            from,
+        } => {
             let host = find_host(&store, &host)?;
-            let secret = read_secret(stdin, &tf!("{host} 的密码：", host = host.name))?;
-            if secret.is_empty() {
+            let secret = secret_arg(from, stdin, &tf!("{host} 的密码：", host = host.name))?;
+            if secret == "" {
                 return Err(out::usage(tr("请提供密码")));
             }
             client.call(

@@ -425,6 +425,8 @@ fn 字段都写到了() {
                 "Insert",
                 "Open",
                 "Options",
+                "Secrets",
+                "SecretItem",
                 "OptionItem",
             ]),
         ),

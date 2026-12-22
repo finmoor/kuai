@@ -231,7 +231,7 @@ impl Relays {
             // 输出都读完了才等：ssh 这时已经结束或者正在结束
             let code = ctl.wait();
             let said = String::from_utf8_lossy(&said.locked()).into_owned();
-            let denied = !passed && crate::dial::start::auth_refused(&said);
+            let denied = !passed && fr_core::ssh::refuses(&said);
             if denied {
                 on_login(Login::Denied);
             }

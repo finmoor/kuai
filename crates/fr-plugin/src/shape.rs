@@ -4,7 +4,7 @@
 use fr_core::agent::Caps;
 use fr_core::export::Exported;
 use fr_core::i18n::tr;
-use fr_core::plugins::{Options, Outcome};
+use fr_core::plugins::{Options, Outcome, Secrets};
 use fr_core::preview::Preview;
 use fr_core::tf;
 use fr_core::view;
@@ -177,6 +177,8 @@ pub const FROM_KUAID: &[Method] = methods! {
     "view.select" ViewSelect => ViewContent [blocks];
     "view.action" ViewAction => Outcome;
     "view.close" ViewClose;
+    "secret.list" SecretList => Secrets;
+    "secret.get" SecretGet => SecretGot;
     "field.options" FieldAsk => Options;
     "ping" Value;
     "cancel" Cancel;

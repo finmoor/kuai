@@ -150,6 +150,8 @@ pub enum What {
     },
     /// 输入框里打 `@` 时的候选
     Mention {},
+    /// 密钥来源：密码可以写成引用（[`crate::secrets::SecretRef`]），要用时向它取。不看 `clients`
+    Secret {},
     /// 一种 shell（[`crate::shell`]）。各端都要认它的提示符，不看 `clients`
     Shell(crate::shell::Def),
     /// 标题栏上的一个页面（[`crate::view`]）
@@ -182,6 +184,7 @@ impl What {
             What::Connect(_) => "connect",
             What::Link { .. } => "link",
             What::Mention {} => "mention",
+            What::Secret {} => "secret",
             What::Shell(_) => "shell",
             What::Page {} => "page",
             What::Panel { .. } => "panel",

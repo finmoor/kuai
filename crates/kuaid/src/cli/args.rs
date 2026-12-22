@@ -213,6 +213,13 @@ pub enum PluginCmd {
     Reaches,
     #[command(about = tr("列出插件提供的连接方式"))]
     Connects,
+    #[command(about = tr("列出插件提供的密钥来源，或来源中的条目"))]
+    Secrets {
+        #[arg(value_name = trc("参数名", "来源"), help = tr("写成「插件名/来源」；不写则列出全部"))]
+        source: Option<String>,
+        #[arg(value_name = trc("参数名", "文字"), requires = "source", help = tr("只列出匹配的条目"))]
+        query: Option<String>,
+    },
     #[command(about = tr("运行插件提供的命令"))]
     Run {
         #[arg(value_name = trc("参数名", "命令"), help = tr("写成「插件名/命令」（见 kuai plugin commands）"))]
@@ -1087,12 +1094,23 @@ pub enum HostSecretCmd {
         host: String,
         #[arg(long, help = tr("从标准输入读取密码或口令"))]
         stdin: bool,
+        #[command(flatten)]
+        from: SecretFrom,
     },
     #[command(about = tr("删除已保存的密码或私钥口令"))]
     Delete {
         #[arg(required = true, value_name = trc("参数名", "主机"), help = tr("编号或名称；- 表示从标准输入读取"))]
         hosts: Vec<String>,
     },
+}
+
+/// 不存密码，存从哪取
+#[derive(Args)]
+pub struct SecretFrom {
+    #[arg(long, value_name = trc("参数名", "来源"), requires = "name", conflicts_with = "stdin", help = tr("不保存密码，连接时从密钥来源获取，写成「插件名/来源」（见 kuai plugin secrets）"))]
+    pub from: Option<String>,
+    #[arg(long, value_name = trc("参数名", "条目"), requires = "from", help = tr("密钥来源中的条目"))]
+    pub name: Option<String>,
 }
 
 #[derive(Args)]
@@ -1385,6 +1403,8 @@ pub enum SshSecretCmd {
         field: Option<String>,
         #[arg(long, help = tr("从标准输入读取密码"))]
         stdin: bool,
+        #[command(flatten)]
+        from: SecretFrom,
     },
     #[command(about = tr("删除已保存的密码"))]
     Delete {

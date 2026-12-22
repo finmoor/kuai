@@ -8,13 +8,12 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use fr_core::hop;
 use fr_core::i18n::tr;
 use fr_core::protocol::{
     self, ApiError, DialFailure, ErrorCode, FailedAt, Hello, HelloAsk, Request, Response,
     method as m,
 };
-use fr_core::tf;
+use fr_core::{askpass, hop, ssh, tf};
 use serde_json::{Value, json};
 
 use super::boot::{MISSING_MARKER, START_MARKER};
@@ -556,20 +555,12 @@ fn failed(log: &StderrLog, failure: GaveUp) -> anyhow::Error {
         },
         ssh: failure.ssh,
         reason: failure.reason,
-        denied: auth_refused(&log.tail.locked()),
+        denied: ssh::refuses(&log.tail.locked()),
+        unfetched: failure.unfetched,
     };
     ApiError::new(ErrorCode::Failed, failure.message)
         .with_details(json!(details))
         .into()
-}
-
-/// ssh 说主机不让登录：密钥、密码不对（Permission denied），试的密钥太多、超过了主机的上限
-/// （Too many authentication failures：ssh-agent 里的密钥多于 MaxAuthTries 时主机直接断开，不说
-/// Permission denied），或者能用的认证方式都试完了。再试也一样，一直试还会被当成在猜密码。
-pub(crate) fn auth_refused(stderr: &str) -> bool {
-    stderr.contains("Permission denied")
-        || stderr.contains("Too many authentication failures")
-        || stderr.contains("No more authentication methods")
 }
 
 /// 连接失败：给人看的话、问题在哪一段、原因、ssh 的原话。
@@ -578,6 +569,8 @@ struct GaveUp {
     trouble: Trouble,
     reason: String,
     ssh: String,
+    /// 见 [`DialFailure::unfetched`]
+    unfetched: bool,
 }
 
 /// 不经 ssh 的没进去：照它的原话说。`noise`：标准输出里的（有的程序把错写在这里）。
@@ -602,6 +595,7 @@ fn reach_error(name: &str, log: &StderrLog, noise: &[String], timed_out: bool) -
         trouble: Trouble::Target,
         reason: hint,
         ssh: stderr,
+        unfetched: false,
     }
 }
 
@@ -615,12 +609,18 @@ fn connect_error(
 ) -> GaveUp {
     // 读线程可能还没把最后的报错收齐
     std::thread::sleep(Duration::from_millis(50));
+    let tail = log.tail.locked().clone();
+    // 密码要向密钥来源取、没取到的：ssh 只会说登录被拒绝
+    let told = askpass::told(&tail).filter(|_| ssh::refuses(&tail));
+    let login_hint = |stderr: &str, timed_out: bool| match told {
+        Some(why) => why,
+        None => login_hint(stderr, timed_out),
+    };
     // 首次连接时 ssh 说的「已把主机记进 known_hosts」不是问题，不放进报错
-    let mut stderr = log
-        .tail
-        .locked()
+    let mut stderr = tail
         .lines()
         .filter(|line| !line.starts_with("Warning: Permanently added"))
+        .filter(|line| !line.starts_with(askpass::SAID))
         .collect::<Vec<_>>()
         .join("\n")
         .trim()
@@ -678,6 +678,7 @@ fn connect_error(
     }
     GaveUp {
         message,
+        unfetched: told.is_some() && !matches!(trouble, Trouble::Beyond(_)),
         trouble,
         reason,
         ssh: stderr,
@@ -698,7 +699,7 @@ fn without_banner(stderr: &str) -> String {
 fn login_hint(stderr: &str, timed_out: bool) -> &'static str {
     if stderr.contains("Too many authentication failures") {
         tr("登录被拒绝：尝试的密钥过多。请在主机设置中指定私钥文件。")
-    } else if auth_refused(stderr) {
+    } else if ssh::refuses(stderr) {
         tr("登录被拒绝：密钥或密码错误，或已取消输入")
     } else if stderr.contains("Could not resolve hostname") {
         tr("无法解析主机名")
@@ -769,10 +770,10 @@ mod tests {
         }
         // 试的密钥太多、主机直接断开（不说 Permission denied）：也是登录被拒绝，不再试
         let many = "Received disconnect from 10.0.0.1 port 22:2: Too many authentication failures";
-        assert!(auth_refused(many));
-        assert!(auth_refused("user@host: Permission denied (publickey)."));
-        assert!(auth_refused("No more authentication methods to try."));
-        assert!(!auth_refused("Connection timed out during banner exchange"));
+        assert!(ssh::refuses(many));
+        assert!(ssh::refuses("user@host: Permission denied (publickey)."));
+        assert!(ssh::refuses("No more authentication methods to try."));
+        assert!(!ssh::refuses("Connection timed out during banner exchange"));
         assert_ne!(
             login_hint(many, false),
             login_hint("Permission denied", false)

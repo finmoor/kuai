@@ -46,6 +46,7 @@ use fr_core::protocol::{
     ApiError, Ask, Bundle, CAP_HOSTS, CAP_LOGON, DialFailure, ErrorCode, HelloAsk, HostEvent,
     HostTested, Scope, ScopeOpen, method as m,
 };
+use fr_core::secrets::SecretRef;
 use fr_core::store::{Server, Store};
 use fr_core::tf;
 use fr_plugin::proto::ReachCommand;
@@ -810,6 +811,8 @@ impl Hosts {
         (windows && capable)
             .then(|| self.secrets.get(server))
             .flatten()
+            // 引用不是密码
+            .filter(|secret| SecretRef::read(secret).is_none())
     }
 
     /// 连 `via`（链路的键）名下的主机 `server`（`key` 是两段合起来）怎么走：先接通 `via`，问它名单
@@ -929,7 +932,9 @@ impl Hosts {
             Hop::Ssh { .. } | Hop::Reach(_) => (plan.nodes())
                 .any(|node| !node.password_auth && plan.secret(self, &node.id).is_some()),
         };
-        let denied = matches!(&first, Err(err) if DialFailure::of(err).is_some_and(|failure| failure.denied));
+        // 口令没取到的不算：再来一次就成了请他手工输入
+        let denied = matches!(&first, Err(err) if DialFailure::of(err)
+            .is_some_and(|failure| failure.denied && !failure.unfetched));
         match denied && keyed && !front.quiet {
             true => run(true),
             false => first,

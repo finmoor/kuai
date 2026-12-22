@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 use anyhow::Result;
 use fr_core::form::{self, Field, Kind, Values};
+use fr_core::secrets::{self, SecretRef};
 use serde_json::Value;
 
 use crate::keyring::{self, Kept, Kepts, Keyring};
@@ -64,7 +65,12 @@ impl Inner {
     }
 }
 
-fn secrets(fields: &[Field]) -> impl Iterator<Item = &Field> {
+/// 存着的文字还原成值：引用是对象。
+fn back(secret: String) -> Value {
+    SecretRef::read(&secret).map_or(Value::from(secret), |one| one.value())
+}
+
+fn hidden(fields: &[Field]) -> impl Iterator<Item = &Field> {
     fields.iter().filter(|field| field.kind == Kind::Secret)
 }
 
@@ -161,10 +167,10 @@ impl Safe {
     pub fn whole(&self, owner: &Owner, what: &str, fields: &[Field], kept: &Values) -> Values {
         let mut values = form::declared(fields, kept);
         let here = binding(fields, kept);
-        for field in secrets(fields).filter(|field| !kept.contains_key(&field.id)) {
+        for field in hidden(fields).filter(|field| !kept.contains_key(&field.id)) {
             match self.bound(owner, &format!("{what}/{}", field.id)) {
                 Ok(Some((secret, bound))) if bound.is_empty() || bound == here => {
-                    values.insert(field.id.clone(), Value::from(secret));
+                    values.insert(field.id.clone(), back(secret));
                 }
                 Ok(_) => {}
                 Err(err) => crate::daemon::log(&format!("读不了插件存着的密码：{err:#}")),
@@ -182,10 +188,10 @@ impl Safe {
         mut values: Values,
     ) -> Result<Values> {
         let here = binding(fields, &values);
-        for field in secrets(fields) {
+        for field in hidden(fields) {
             let secret = values.remove(&field.id);
-            let secret = secret.as_ref().and_then(Value::as_str).unwrap_or_default();
-            self.bind(owner, &format!("{what}/{}", field.id), secret, &here)?;
+            let secret = secret.as_ref().and_then(secrets::given).unwrap_or_default();
+            self.bind(owner, &format!("{what}/{}", field.id), &secret, &here)?;
         }
         Ok(values)
     }
@@ -195,11 +201,11 @@ impl Safe {
     pub fn take_in(&self, owner: &Owner, what: &str, fields: &[Field], kept: &mut Values) -> bool {
         let mut changed = false;
         let here = binding(fields, kept);
-        for field in secrets(fields) {
-            let Some(secret) = kept.get(&field.id).and_then(Value::as_str) else {
+        for field in hidden(fields) {
+            let Some(secret) = kept.get(&field.id).and_then(secrets::given) else {
                 continue;
             };
-            match self.bind(owner, &format!("{what}/{}", field.id), secret, &here) {
+            match self.bind(owner, &format!("{what}/{}", field.id), &secret, &here) {
                 Ok(()) => {
                     kept.remove(&field.id);
                     changed = true;
@@ -238,6 +244,15 @@ mod tests {
         let kept = safe.put(&one, "setting", &fields, values.clone()).unwrap();
         assert!(!kept.contains_key("token"));
         assert_eq!(safe.whole(&one, "setting", &fields, &kept), values);
+        // 写成引用的，取出来还是引用
+        let mut refs = values.clone();
+        refs.insert("token".into(), json!({ "from": "a/b", "name": "x" }));
+        assert_eq!(
+            safe.put(&one, "other", &fields, refs.clone()).unwrap(),
+            kept
+        );
+        assert_eq!(safe.whole(&one, "other", &fields, &kept), refs);
+        safe.forget("ntfy", "other/").unwrap();
         let other = Owner::new("ntfy", "https://example.com/b/ntfy");
         assert_eq!(safe.whole(&other, "setting", &fields, &kept), kept);
         // 别的一份（通知的去处）各存各的，删只删它自己的
