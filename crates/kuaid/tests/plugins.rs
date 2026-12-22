@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "plugins/docs.rs"]
+mod docs;
 #[path = "plugins/forge.rs"]
 mod forge;
 #[path = "plugins/library.rs"]
@@ -2066,6 +2068,8 @@ fn 触发器_http_trigger() {
             .cloned()
     });
     assert_eq!(run["cause"], "POST /build", "{run}");
+    let shown = home.kuai(&["task", "runs", "构建"]);
+    assert!(shown.contains("POST /build"), "{shown}");
     let runs = home.json(&["task", "runs"]);
     assert_eq!(
         runs["items"].as_array().unwrap().len(),

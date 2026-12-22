@@ -24,6 +24,33 @@ default = true               # 新加的通知渠道默认勾上。只给要人�
 
 只是等着被叫的（订阅、渠道、触发器）不用写：有事时 kuaid 会起它。
 
+## 代码
+
+```js main.js
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const { load, notice, save, serve } = require("./kuai.js");
+
+/** 满了报一次，记下；降下来了再重新算。 */
+async function check() {
+  const { bavail, blocks } = await fs.statfs(os.homedir());
+  const used = Math.round((1 - bavail / blocks) * 100);
+  const told = load("told.json", false);
+  if (used >= 90 && !told) {
+    // 没人收的是 false，不算报过
+    save("told.json", await notice({ kind: "low", title: `磁盘已用 ${used}%`, title_en: `Disk is ${used}% full` }));
+  }
+  if (used < 88 && told) save("told.json", false);
+}
+
+serve({}, {
+  start() {
+    // 握手以后才能问 kuaid，所以隔一会儿再看第一次
+    setInterval(() => check().catch(console.error), 60_000);
+  },
+});
+```
+
 ## 消息
 
 ### `host.notice`
@@ -46,25 +73,7 @@ default = true               # 新加的通知渠道默认勾上。只给要人�
 - `heard`：有没有人收，就是有没有渠道勾了这一类、有没有插件订阅它。`true` 只说明 kuaid 收下了，发送失败的由它重试。
 - 同一件事不要反复报：报过的记在数据目录里，好转了再重新算（`disk-watch` 要降到通知的线以下 2 个百分点，再满才再报）。`heard` 是 `false` 的不要记：装插件往往在添加渠道之前，记了就再也不报了。
 
-SDK 里 `notice()` 直接回 `heard`：
-
-```js
-const { load, notice, save, serve } = require("./kuai.js");
-
-/** 报过的记下，好了再清掉。 */
-async function check() {
-  const told = load("told.json", false);
-  const low = freePercent() < 10;    // 自己的检查
-  if (low && !told) save("told.json", await notice({ kind: "low", title: "磁盘将满", title_en: "Disk almost full" }));
-  if (!low && told) save("told.json", false);
-}
-
-serve({}, {
-  start() {
-    setInterval(() => check().catch(console.error), 300_000);    // 握手以后才能问 kuaid
-  },
-});
-```
+SDK 里 `notice()` 直接回 `heard`。
 
 ## 时限和出错
 
@@ -83,8 +92,9 @@ kuaid 一秒左右就有回答。
 ## 调试
 
 ```sh
-kuai notify kinds              # 现有的类型，看有没有自己的
+kuai plugin call . --wait 2m   # 不装，起来看两分钟：报了什么写出来
 kuai plugin dev .
+kuai notify kinds              # 现有的类型，看有没有自己的
 kuai plugin log disk-watch -f  # 报了什么、收没收
 kuai log                       # 常驻的起来了没有，退出的原因
 ```

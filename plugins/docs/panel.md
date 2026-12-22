@@ -18,6 +18,36 @@ name_en = "Change summary"   # 界面是英文时用；不写用 name
 where = "session"            # 放在哪。目前只有会话的详情
 ```
 
+## 代码
+
+`show`、`actions` 的写法同[页面](page.md#代码)：
+
+```js main.js
+const { pages, run, serve } = require("./kuai.js");
+
+const panels = pages({
+  stats: {
+    async show({ target, by }) {
+      const none = { blocks: [{ kind: "text", text: by.lang === "en" ? "No changes" : "没有改动" }] };
+      if (!target.path) return none;
+      const { stdout } = await run("git", ["diff", "--numstat", "HEAD"], { cwd: target.path });
+      const rows = stdout.split("\n").filter(Boolean).map((line) => line.split("\t"));
+      if (rows.length === 0) return none;
+      return {
+        blocks: [{
+          kind: "table",
+          columns: [{ name: "文件" }, { name: "新增", align: "right" }, { name: "删除", align: "right" }],
+          rows: rows.map(([added, removed, file]) => ({ cells: [file, added, removed] })),
+        }],
+      };
+    },
+    every: 10_000,    // 开着的时候隔 10 秒再问一遍
+  },
+});
+
+serve(panels.methods, { on: panels.on });
+```
+
 ## 消息
 
 同页面的五条，见 [page.md](page.md#消息)。`view.open` 里是 `panel` 和对着的会话 `target`：
@@ -50,6 +80,7 @@ where = "session"            # 放在哪。目前只有会话的详情
 ## 调试
 
 ```sh
+kuai plugin call . view.open '{"key": "a", "panel": "stats", "target": {"kind": "session", "path": "/home/me/app"}}'
 kuai plugin dev .
 kuai plugin view session-stats/stats --session t12
 kuai plugin view session-stats/stats --session t12 --watch

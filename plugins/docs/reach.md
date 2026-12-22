@@ -26,6 +26,36 @@ source = true              # 有哪些可选由插件给，见 settings.md 的 f
 
 填的跟着主机名单走，各端都看得到，所以不能有密码（`kind = "secret"`）。要登录的，进去时用 [`host.ask`](protocol.md#hostask) 问，换来的令牌放 [`host.keep`](protocol.md#hostkeepgethostkeepsethostkeepdelete)。
 
+## 代码
+
+```js main.js
+const { fail, run, serve } = require("./kuai.js");
+
+/** 运行一条 docker 命令，回它写的；不成的把它写的错报出去。 */
+async function docker(args, signal) {
+  const { code, stdout, stderr } = await run("docker", args, { signal });
+  if (code) throw fail(stderr.trim());
+  return stdout.trim();
+}
+
+serve({
+  async "reach.command"({ values: { container }, wake }, { signal }) {
+    const running = await docker(["container", "inspect", "-f", "{{.State.Running}}", container], signal);
+    if (running !== "true") {
+      if (!wake) throw fail(`容器 ${container} 未运行`, { en: `Container ${container} is not running` });
+      await docker(["start", container], signal);
+    }
+    return { prefix: ["docker", "exec", "-i", container], os: "linux" };
+  },
+
+  // container 这一格有哪些可选
+  async "field.options"({ query }, { signal }) {
+    const names = (await docker(["ps", "-a", "--format", "{{.Names}}"], signal)).split("\n");
+    return { options: names.filter((name) => name.includes(query)).map((value) => ({ value })) };
+  },
+});
+```
+
 ## 消息
 
 ### `reach.command`
@@ -86,6 +116,7 @@ source = true              # 有哪些可选由插件给，见 settings.md 的 f
 ## 调试
 
 ```sh
+kuai plugin call . reach.command '{"reach": "docker", "values": {"container": "web"}, "wake": false}'
 kuai plugin dev .
 kuai plugin reaches                                               # 有哪些、要填什么
 kuai plugin options docker-reach reach/docker container           # container 这一格有哪些可选

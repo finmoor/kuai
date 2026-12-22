@@ -33,6 +33,31 @@ kind = "secret"
 
 一个插件可以有几个 `[[notify]]`。同一个渠道用户可以加几个去处，各填各的，所以地址、令牌写成 `field`，不写成插件的设置。
 
+## 代码
+
+```js main.js
+const { fail, serve } = require("./kuai.js");
+
+serve({
+  async "notify.send"({ values: { server, topic, token }, notice }) {
+    const { host } = new URL(server);
+    let reply;
+    try {
+      reply = await fetch(new URL(encodeURIComponent(topic), server), {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: [notice.title, notice.text].filter(Boolean).join("\n"),
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (err) {
+      const why = err.cause?.message ?? err.message;
+      throw fail(`无法连接 ${host}：${why}`, { en: `Cannot connect to ${host}: ${why}` });
+    }
+    if (!reply.ok) throw fail(`${host} 拒收：HTTP ${reply.status}`, { en: `${host} refused it: HTTP ${reply.status}` });
+  },
+});
+```
+
 ## 消息
 
 ### `notify.send`
@@ -90,12 +115,15 @@ kind = "secret"
 
 - 30 秒。自己的网络请求定短一些（`ntfy` 是 20 秒），超时才说得出原因。
 - 没发出去就报错：kuaid 隔 10 秒、60 秒各再试一次，还不行就放下。`message` 显示在这个去处下面，发成了一次才消失，所以写清楚是什么原因、要改哪里。
+- `message` 会进日志、发给各端：不要带令牌，地址里有令牌的（Telegram 这样的）也不要整个写上；对方回的内容挑要紧的一句，不要原样转。
 - 同一件事可能发两次：对方收到了、回答没赶上。
 - 主机设了代理时，环境变量里有 `HTTPS_PROXY` 这些，见 [protocol.md](protocol.md#起进程)。
 
 ## 调试
 
 ```sh
+kuai plugin call . notify.send '{"channel": "ntfy", "values": {"topic": "kuai-7f3a", "server": "https://ntfy.sh"}, "notice": {"seq": 0, "kind": "ask", "at": 0, "host": "", "title": "测试"}}'
+kuai plugin dev .
 kuai notify types                             # 有哪些渠道、各要填什么
 kuai notify add ntfy topic=kuai-7f3a --on all
 kuai notify test n1                           # 发一条测试的，发不出去写出原因

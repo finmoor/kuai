@@ -75,6 +75,26 @@ source = true              # 有哪些可选由插件给，见 field.options；�
 | `[[hosts.field]]` | 主机来源，见 [hosts.md](hosts.md) |
 | `[[reach.field]]` | 接入方式的每台主机，见 [reach.md](reach.md)。不能有密码类的 |
 
+## 代码
+
+填的在 `settings` 里，直接用。`source = true` 的字段才要写 `field.options`：
+
+```js main.js
+const { fail, serve } = require("./kuai.js");
+
+serve({
+  // 「项目」这一格有哪些可选：向填的那台 GitLab 要
+  async "field.options"({ values: { server, token }, query }, { signal }) {
+    if (!server) throw fail("请先填写服务器", { en: "Fill in the server first" });
+    const url = new URL(`/api/v4/projects?membership=true&search=${encodeURIComponent(query)}`, server);
+    const reply = await fetch(url, { headers: { "PRIVATE-TOKEN": token ?? "" }, signal });
+    if (!reply.ok) throw fail(`服务器拒绝了请求：HTTP ${reply.status}`, { en: `The server refused: HTTP ${reply.status}` });
+    const projects = await reply.json();
+    return { options: projects.map(({ id, path_with_namespace }) => ({ value: String(id), text: path_with_namespace })) };
+  },
+});
+```
+
 ## 消息
 
 ### `initialize`
@@ -105,7 +125,7 @@ SDK 里是 `kuai.settings`，握手时填好：`kuai.settings.token`。
 {"jsonrpc": "2.0", "id": 2, "method": "field.options", "params": {
   "for": "setting",
   "field": "project",
-  "values": {"token": "k7Q2…", "port": 8795.0, "flavor": "auto"},
+  "values": {"token": "k7Q2…", "port": 8795.0, "server": "https://git.example.com", "flavor": "auto"},
   "query": "app",
   "by": {"lang": "zh-CN", "client": "desktop", "ask": "f0c1a9…"}
 }}
@@ -135,6 +155,7 @@ if (!settings.token) {
 ## 调试
 
 ```sh
+kuai plugin call . field.options '{"for": "setting", "field": "project", "values": {"server": "https://gitlab.com"}, "query": "app"}'
 kuai plugin config http-trigger                # 各项和现在的值，密码类的只写「已填」
 kuai plugin config http-trigger port=8800      # 只写要改的，没提到的照旧
 kuai plugin config http-trigger token          # 密码类的只写名称：在终端里问，输入不显示；不在终端里时从标准输入读一行

@@ -23,6 +23,28 @@ subscribe = ["ask", "task_failed", "backup/failed"]
 
 `kuai notify kinds` 列出这台主机上现有的。
 
+## 代码
+
+把发生的事记成一个文件：
+
+```js main.js
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const { dataDir, load, save, serve } = require("./kuai.js");
+
+serve({
+  async "events.push"({ events }) {
+    // 同一件可能来两次：记着做到第几件
+    const done = load("done.json", 0);
+    const fresh = events.filter(({ seq }) => seq > done);
+    if (fresh.length === 0) return;
+    const lines = fresh.map(({ at, title, text }) => `${new Date(at).toISOString()} ${title}：${text ?? ""}\n`);
+    await fs.appendFile(path.join(dataDir(), "events.log"), lines.join(""));
+    save("done.json", fresh.at(-1).seq);
+  },
+});
+```
+
 ## 消息
 
 ### `events.push`
@@ -66,11 +88,12 @@ subscribe = ["ask", "task_failed", "backup/failed"]
 ## 调试
 
 ```sh
+kuai plugin call . events.push '{"events": [{"seq": 1, "kind": "ask", "at": 0, "host": "", "title": "测试"}]}'
 kuai plugin dev .
 kuai plugin log disk-watch -f
 ```
 
-造一件事最快的办法是让一个任务运行不了，仓库的目录没了就是：
+装上以后，造一件事最快的办法是让一个任务运行不了，仓库的目录没了就是：
 
 ```sh
 mkdir gone && kuai task add --name 试一下 --repo gone --command echo --prompt hi && rmdir gone

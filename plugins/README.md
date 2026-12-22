@@ -71,16 +71,25 @@ kuai plugin use .docx <插件|auto>  # 指定这种文件由谁打开
 ```sh
 kuai plugin new my-plugin         # 生成一个能运行的：清单、SDK、main.js。用 Python 写的加 --lang python
 cd my-plugin
+kuai plugin check .               # 不安装：查清单、起一次、握手、对样本
+kuai plugin call . command.run '{"command": "hello", "target": {"kind": "file", "path": "/a.txt"}}'   # 不安装：问它一句，写错的说得出是哪里
 kuai plugin dev .                 # 开发模式：直接运行这个目录里的代码，不用确认，文件改了自动重起
 kuai plugin run my-plugin/hello --file main.js
-kuai plugin log my-plugin -f      # 收发的每一行：→ 发给插件，← 插件发来，! 它的标准错误输出
-kuai plugin check .               # 不安装：查清单、起一次、握手、对样本
+kuai plugin log my-plugin -f      # 收发的每一行：→ 发给插件，← 插件发来，! 它的标准错误输出，? 写错了什么
 kuai plugin remove my-plugin      # 写完了：解除关联，再照正常的装法装一遍试试
 ```
 
-照着改：清单里换成要做的那一样，`main.js`（Python 的是 `main.py`）里写它的方法。要做 AI 程序的，先后见 [AI 程序](docs/program.md#调试)。
+照着改：清单里换成要做的那一样，`main.js`（Python 的是 `main.py`）里写它的方法。各篇开发文档的「清单」接在生成的那几行后面、「代码」换掉 `main.js`，就是一个能运行的插件。要做 AI 程序的，先后见 [AI 程序](docs/program.md#调试)。
 
-开发模式的插件不经确认就运行，只给自己写的代码用；界面上它的状态写「开发模式」。
+`kuai plugin call` 后面是方法和它的参数，写几组就照先后问几句；谁发起的（`by`）不用写。参数写 `-` 从标准输入读：PowerShell 5.1 会去掉参数里的引号，用这个办法。插件发来的、问人的写在标准错误里，`--wait` 是问完再听一阵。
+
+开发模式：
+
+- 不经确认就运行，只给自己写的代码用；界面上它的状态写「开发模式」。
+- 改了文件，下次用到时重起；开着的页面马上重新打开。`node_modules`、`target`、`samples` 和 `.` 开头的不看，改了那里面的运行一次 `kuai plugin dev .`。
+- 收发的消息只有开发模式的才记，密码换成 `***`。
+
+自己的测试可以用 [`sdk/stand.js`](sdk/stand.js)：替 kuaid 起插件、收发消息，`extra/` 里各个的 `test.js` 都是这样写的。
 
 ### 目录
 
@@ -92,7 +101,7 @@ jsonl.js           也是 SDK：读程序存的对话，做 AI 程序的才有�
 samples/<版本>/     录下来的画面，做 AI 程序的才有（<版本> 是那个程序的），kuai plugin check 用
 ```
 
-装的时候整个目录拷走，所以要自成一体：依赖的包也放在里面，不要有指到外面的链接。
+装的时候整个目录拷走，所以要自成一体，不要有指到外面的链接。装上以后不会替你运行 `npm install`、`pip install`：依赖的包（`node_modules`）一起提交，或者打包成一个文件。
 
 ### 清单 `plugin.toml`
 
@@ -105,23 +114,35 @@ about_en = "Says hello"
 run = ["node", "main.js"]      # 怎么起：在插件的目录里；第一个词是目录里的文件就用它，不是的照 PATH 找。Python 写 "python3"。只写了 shell、带网址的链接的不用写
 needs = "Node.js 18 以上"       # 起不来时提示用
 needs_en = "Node.js 18 or later"   # 界面是英文时用；不写用 needs
-resident = false               # 一直跑着，见 docs/notice.md。多数不用写
+# resident = true              # 一直跑着，见 docs/notice.md。多数不用写
 
 [[command]]                    # 做什么就写什么，一样都不写的装了没用
 id = "hello"
 name = "打招呼"
 name_en = "Say hello"
 where = ["session", "file", "repo"]
-icon = "hello.svg"             # 图标：目录里的 SVG，单色，32 KB 以内。不写用这一种的
-os = ["linux", "macos"]        # 只在这些系统的主机上有。不写是都有；另有 windows
-clients = ["desktop", "web"]   # 只在这些端上有。不写是都有；另有 mobile、cli
+# icon = "hello.svg"           # 图标：目录里的 SVG。不写用这一种的
+# os = ["linux", "macos"]      # 只在这些系统的主机上有。不写是都有；另有 windows
+# clients = ["desktop", "web"] # 只在这些端上有。不写是都有；另有 mobile、cli
 ```
 
+- 整个插件的几项（`name`、`run`、`resident`……）写在最前面：TOML 里写到第一个 `[[…]]` 后面的算那一样的。
 - 各样的编号（`id`）只能用小写字母、数字、`-`、`_`。别处写成 `插件名/编号`。
 - `name`、`name_en`、`icon`、`os`、`clients` 哪一种都能写。通知渠道、通知类型、触发器、主机来源、密钥来源、shell 不分端，`clients` 写了不管。
+- `os`、`clients` 对不上的不报错，只是看不到：`kuai plugin check`、`dev` 会写明。
+- 图标只看形状，颜色照各端的界面来：单色、透明底，画布是正方形，四周留一点边，32 KB 以内。不是 SVG、文件不在的用默认的。
 - 启用前的确认照清单逐样写明插件能做什么；这一版不认得的种类照样装得上，会写明「此版本不支持」。
 - 给人看的字都有一个 `_en` 的：界面是英文时用它，不写用中文的。
 - 写错的键不挡着装（给新版写的清单在旧版上还能用），`kuai plugin check` 会提出来。
+
+### 发布
+
+放进一个 git 仓库，根上就是 `plugin.toml`，别人 `kuai plugin add <git 地址>` 就能装；一个仓库一个插件。
+
+- 装的、更新的都是默认分支最新的提交，不看标签、发行版：没写完的放在别的分支。
+- `kuai plugin outdated` 比的是提交，`version` 只给人看。
+- 用的人每次更新都要重新确认，零碎的改动攒着一起推。
+- 协议号要和 Kuai 的一样，不能同时支持几个：Kuai 换了协议号，插件要跟着出一版。清单里的新写法，旧版的 Kuai 忽略。
 
 ## 收进插件库
 

@@ -400,11 +400,17 @@ mod tests {
         command().debug_assert();
     }
 
-    /// 一行 shell 拆成几条命令、各个词：引号里的是一个词，`#` 起是注释，`<…>` 是要人填的一个词。
-    fn commands(line: &str) -> Vec<Vec<String>> {
-        let mut found = vec![Vec::new()];
+    /// 一行 shell 拆成几条命令、各个词：引号里的是一个词，`#` 起是注释，`<…>` 是要人填的一个词，`[…]` 是可以
+    /// 不写的，`$(…)` 取里面那条。文档里几条写在一起的（`task list | show <任务>`、`task enable|disable`）
+    /// 一条条拆开，后面的几条可以没写全（回的第二样）。
+    fn commands(line: &str) -> Vec<(Vec<String>, bool)> {
+        // 没加引号的 `|`：不会和字里的混
+        const OR: char = '\u{1}';
+        let mut lines = vec![Vec::new()];
         let mut word = String::new();
         let mut quote = None;
+        // 在几层 `[…]` 里；这一对里的第二种写法起略过
+        let (mut depth, mut skip) = (0, false);
         for c in line.chars().chain([' ']) {
             match (quote, c) {
                 (Some(end), _) if c == end => quote = None,
@@ -415,27 +421,96 @@ mod tests {
                     quote = Some('>');
                 }
                 (None, '#') if word.is_empty() => break,
-                (None, ' ') => match std::mem::take(&mut word) {
-                    empty if empty.is_empty() || empty == "…" => {}
-                    and if and == "&&" => found.push(Vec::new()),
-                    word => found.last_mut().unwrap().push(word),
-                },
+                (None, '|') => word.push(OR),
+                (None, '(') if word.ends_with('$') => word.clear(),
+                (None, ' ' | '[' | ']' | ')') => {
+                    match std::mem::take(&mut word) {
+                        empty if empty.is_empty() || empty == "…" => {}
+                        and if and == "&&" => lines.push(Vec::new()),
+                        or if depth > 0 && or.chars().eq([OR]) => skip = true,
+                        _ if skip => {}
+                        word => lines.last_mut().unwrap().push(word),
+                    }
+                    depth += i32::from(c == '[') - i32::from(c == ']');
+                    skip &= depth > 0;
+                }
                 (None, _) => word.push(c),
+            }
+        }
+        let mut found = Vec::new();
+        for words in lines {
+            let mut parts = words.split(|word| word.chars().eq([OR]));
+            let first = parts.next().unwrap_or_default();
+            // 几条共用的那几个词：第一条认到最里面的那个子命令，去掉它
+            let mut at = &command();
+            let mut shared = first.len().min(1);
+            while let Some(inner) = (first.get(shared))
+                .and_then(|word| at.find_subcommand(word.split(OR).next().unwrap()))
+            {
+                at = inner;
+                shared += 1;
+            }
+            let shared = &first[..shared.saturating_sub(1)];
+            for (nth, part) in std::iter::once(first).chain(parts).enumerate() {
+                let own = part.first().is_some_and(|word| word == "kuai");
+                let words = match nth == 0 || own {
+                    true => part.to_vec(),
+                    false => [shared, part].concat(),
+                };
+                let many = (words.iter())
+                    .map(|word| word.split(OR).count())
+                    .max()
+                    .unwrap_or(0);
+                for nth_word in 0..many {
+                    let pick = |word: &String| {
+                        let mut ways: Vec<&str> = word.split(OR).collect();
+                        ways.swap_remove(nth_word.min(ways.len() - 1)).to_string()
+                    };
+                    found.push((words.iter().map(pick).collect(), nth > 0));
+                }
             }
         }
         found
     }
 
-    /// 插件的开发文档里写的命令都认得：代码块里的整条读得进去；文字里提到的可以没写全，子命令、选项不能错。
     #[test]
-    fn 插件文档里的命令都认得() {
-        use clap::error::ErrorKind::*;
-        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        let mut files = vec![plugins.join("README.md")];
+    fn 文档里的命令拆得开() {
+        let split = |line: &str| -> Vec<String> {
+            (commands(line).into_iter())
+                .map(|(words, _)| words.join(" "))
+                .collect()
+        };
+        assert_eq!(
+            split("kuai task list | show <任务> [--json] && ls  # 都行"),
+            ["kuai task list", "kuai task show x任务 --json", "ls"]
+        );
+        assert_eq!(
+            split("kuai task enable|disable '我 的'"),
+            ["kuai task enable 我 的", "kuai task disable 我 的"]
+        );
+        assert_eq!(
+            split("id=$(kuai preset default [<预设> | --none])"),
+            ["kuai preset default x预设"]
+        );
+        assert_eq!(split("ls | kuai fs read -"), ["ls", "kuai fs read -"]);
+    }
+
+    /// 插件的开发文档、给 AI 的技能里写的命令都认得：代码块里的整条读得进去，`plugin call` 问的那几句也对；
+    /// 文字里提到的可以没写全，子命令、选项不能错。
+    #[test]
+    fn 文档里的命令都认得() {
+        use clap::error::{ContextKind, ErrorKind::*};
+        let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let plugins = own.join("../../plugins");
+        let mut files = vec![
+            plugins.join("README.md"),
+            own.join("skill/SKILL.md"),
+            own.join("skill/SKILL.en.md"),
+        ];
         files.extend(
             (std::fs::read_dir(plugins.join("docs")).unwrap()).map(|entry| entry.unwrap().path()),
         );
-        let mut found = 0;
+        let (mut found, mut wrong) = (0, Vec::new());
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap();
             let mut block: Option<&str> = None;
@@ -457,13 +532,23 @@ mod tests {
                     true => vec![line],
                     false => line.split('`').skip(1).step_by(2).collect(),
                 };
-                for words in lines.into_iter().flat_map(commands) {
+                for (words, more) in lines.into_iter().flat_map(commands) {
                     if words.first().is_none_or(|first| first != "kuai") {
                         continue;
                     }
                     found += 1;
-                    let Err(err) = command().try_get_matches_from(&words) else {
-                        continue;
+                    let err = match command().try_get_matches_from(&words) {
+                        Err(err) => err,
+                        Ok(matches) => {
+                            let cli = Cli::from_arg_matches(&matches).unwrap();
+                            if let Cmd::Plugin(args::PluginCmd::Call { calls, .. }) = cli.command
+                                && !calls.iter().any(|word| word == "-")
+                                && let Err(err) = probe::asks(calls)
+                            {
+                                wrong.push(format!("{file:?}\n{line}\n{err}"));
+                            }
+                            continue;
+                        }
                     };
                     let short = matches!(
                         err.kind(),
@@ -471,11 +556,46 @@ mod tests {
                             | MissingSubcommand
                             | DisplayHelpOnMissingArgumentOrSubcommand
                     );
-                    assert!(!whole && short, "{file:?}\n{line}\n{words:?}\n{err}");
+                    // 要人填的那个词填不进去（端口、几选一、一串选项）：不算
+                    let blank = [ContextKind::InvalidValue, ContextKind::InvalidArg]
+                        .iter()
+                        .filter_map(|kind| err.get(*kind))
+                        .any(|value| value.to_string().starts_with('x'));
+                    if !(blank || short && (!whole || more)) {
+                        wrong.push(format!("{file:?}\n{line}\n{words:?}\n{err}"));
+                    }
                 }
             }
         }
-        assert!(found > 50, "{found}");
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert!(found > 250, "{found}");
+    }
+
+    /// 给 AI 的技能中英文两份写的是同样的命令。
+    #[test]
+    fn 技能的两份命令一样() {
+        let blocks = |text: &str| -> Vec<String> {
+            let mut inside = false;
+            let mut found = Vec::new();
+            for line in text.lines().map(str::trim) {
+                match line.strip_prefix("```") {
+                    Some(info) => inside = info == "sh",
+                    None if inside => found.extend(commands(line)),
+                    None => {}
+                }
+            }
+            // 要人填的、说给人听的字两份不一样
+            let blank = |word: &String| match word.starts_with(['x', '<']) || !word.is_ascii() {
+                true => "…".to_string(),
+                false => word.clone(),
+            };
+            (found.into_iter())
+                .map(|(words, _)| words.iter().map(blank).collect::<Vec<_>>().join(" "))
+                .collect()
+        };
+        let zh = blocks(include_str!("../../skill/SKILL.md"));
+        assert!(zh.len() > 100, "{}", zh.len());
+        assert_eq!(zh, blocks(include_str!("../../skill/SKILL.en.md")));
     }
 
     #[test]

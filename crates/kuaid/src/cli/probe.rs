@@ -114,8 +114,12 @@ pub fn call(
         return Err(out::failed(tr("仅含声明，无需运行")));
     }
     let calls = asks(calls)?;
+    // 没给的照没填过设置的样子起：必填的空着也起得来
     let typed = super::form::typed(set)?;
-    let values = form::submit(&manifest.settings, &typed, &[]).map_err(out::usage)?;
+    let values = match typed.is_empty() {
+        true => form::Values::new(),
+        false => form::submit(&manifest.settings, &typed, &[]).map_err(out::usage)?,
+    };
 
     let (name, kept) = (manifest.name.clone(), Mutex::new(HashMap::new()));
     let on = move |peer: &Arc<Peer>, incoming| answered(&name, &kept, peer, incoming);
@@ -159,7 +163,7 @@ pub fn call(
 }
 
 /// 命令行上写的几句：方法后面跟着 `{…}` 的是它的参数（`-` 从标准输入读），没跟的是 `{}`。写错的先报，不起插件。
-fn asks(words: Vec<String>) -> Result<Vec<(&'static shape::Method, Value)>> {
+pub fn asks(words: Vec<String>) -> Result<Vec<(&'static shape::Method, Value)>> {
     let mut found: Vec<(&'static shape::Method, Value)> = Vec::new();
     let mut words = words.into_iter().peekable();
     while let Some(name) = words.next() {
@@ -177,19 +181,29 @@ fn asks(words: Vec<String>) -> Result<Vec<(&'static shape::Method, Value)>> {
         let bad = |wrong: String| out::usage(tf!("{method} 的参数：{wrong}", method = name, wrong));
         let params: Value =
             (serde_json::from_str(&text)).map_err(|err| bad(tf!("格式错误：{err}", err = err)))?;
-        if let Some(said) = method.params.wrong(&params) {
-            return Err(bad(said));
-        }
-        // 没写的几样照 kuaid 真发的补上
-        let mut params = method.params.written(&params).map_err(bad)?;
-        if let Some(by) = params.get_mut("by") {
-            *by = json!(By {
+        // 谁发起的总是这里填，不用写；有的方法没有这一格
+        let mut signed = params.clone();
+        if let Some(fields) = signed.as_object_mut() {
+            let by = By {
                 lang: fr_core::i18n::lang().code().to_string(),
                 client: Some(Client::Cli),
                 ask: "call".to_string(),
-            });
+            };
+            fields.insert("by".to_string(), json!(by));
         }
-        found.push((method, params));
+        let wrong = |params: &Value| method.params.wrong(params);
+        let params = match (wrong(&signed), wrong(&params)) {
+            (None, _) => signed,
+            (_, None) => params,
+            (Some(signed), Some(plain)) => {
+                return Err(bad(match plain.contains("`by`") {
+                    true => signed,
+                    false => plain,
+                }));
+            }
+        };
+        // 没写的几样照 kuaid 真发的补上
+        found.push((method, method.params.written(&params).map_err(bad)?));
     }
     Ok(found)
 }
@@ -221,7 +235,8 @@ fn answered(
             return;
         }
         "host.sessions" => rpc::result(HostSessions::default()),
-        "host.notice" => rpc::result(HostNoticed::default()),
+        // 当有人收着：插件报过一次就不再报的，走得到那一步
+        "host.notice" => rpc::result(HostNoticed { heard: true }),
         "host.keep.get" | "host.keep.set" | "host.keep.delete" => {
             rpc::params(params).and_then(|HostKeep { id, value }| match method.as_str() {
                 "host.keep.get" => rpc::result(HostKept {

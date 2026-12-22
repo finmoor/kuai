@@ -5212,6 +5212,7 @@
   "触发器要填的项，可重复，如 --with path=/srv/app": "Fields for the trigger, repeatable, for example --with path=/srv/app",
   "--with 要和 --on 一起用": "--with requires --on",
   "触发器": "Trigger",
+  "触发原因": "Trigger",
   "触发器未生效：{err}": "Trigger not active: {err}",
   "仅由触发器运行时，时间请选择「手动」。": "To run on the trigger only, set the time to Manual.",
   "{name}（不可用）": "{name} (unavailable)",

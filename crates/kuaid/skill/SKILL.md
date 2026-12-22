@@ -1,6 +1,6 @@
 ---
 name: kuai
-description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出、查看、新建、输入、结束终端和对话会话，读取其他终端的输出，新建 Claude Code、Codex、OpenCode、Antigravity 对话会话派活并等待回复，在用户看得见的终端中运行耗时的命令并等它结束；管理定时任务、归档、仓库和工作区、预设、主机和 SSH 主机、端口转发、发送到终端的文件、代理，查看订阅额度和可用的模型；经 --host 在其他主机上做这些。在 Kuai 打开的终端或对话会话中（环境变量有 KUAI_TERM），或用户提到 Kuai、其他终端或会话、派活给其他 AI、定时任务、端口转发、额度时使用。
+description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出、查看、新建、输入、结束终端和对话会话，读取其他终端的输出，新建 Claude Code、Codex、OpenCode 对话会话派活并等待回复，在用户看得见的终端中运行耗时的命令并等它结束；管理定时任务、归档、仓库和工作区、预设、主机和 SSH 主机、端口转发、发送到终端的文件、代理，查看订阅额度和可用的模型；经 --host 在其他主机上做这些。在 Kuai 打开的终端或对话会话中（环境变量有 KUAI_TERM），或用户提到 Kuai、其他终端或会话、派活给其他 AI、定时任务、端口转发、额度时使用。
 ---
 
 # kuai
@@ -211,8 +211,8 @@ kuai models <程序或预设> [--refresh] --json                 # 可用的模�
 kuai programs [--refresh] --json                            # 四家 AI 程序的版本、新版、登录状态
 kuai system [--all] --json                                  # 此主机的 CPU、内存、磁盘、网络、显卡、进程；--all：名单中的全部主机
 kuai ssh system <主机> --json                               # SSH 主机的，仅支持 Linux
-kuai ssh file list <主机> [路径] | stat <主机> <路径>        # SSH 主机上的文件；路径从它的主目录算
-kuai ssh file get <主机> <路径> [目标] | put <主机> <路径> [目标]   # 下载、上传，目录一并；目标已存在时加 --yes 覆盖
+kuai ssh file list <主机> [<路径>] | stat <主机> <路径>        # SSH 主机上的文件；路径从它的主目录算
+kuai ssh file get <主机> <路径> [<目标>] | put <主机> <路径> [<目标>]   # 下载、上传，目录一并；目标已存在时加 --yes 覆盖
 kuai ssh file mkdir <主机> <路径> | rename <主机> <路径> <新路径> | chmod <主机> <权限> <路径> | delete <主机> <路径>…
 kuai status                                                  # 版本、运行时长、终端、任务、开机启动
 kuai paths | version

@@ -25,11 +25,17 @@ icon = "icon.svg"
 
 标题栏里先照插件的名字、再照清单里的先后排。
 
-## 消息
+## 代码
 
-用 SDK 的不用自己收发这几条：`pages` 照 `show` 给的算出变了的几样再发。
+用 SDK 的不用自己收发[消息](#消息)里那几条：`pages` 照 `show` 给的算出变了的几样再发。
 
-```js
+```toml
+[[page]]
+id = "build"
+name = "构建"
+```
+
+```js main.js
 const kuai = require("./kuai.js");
 
 const jobs = [{ id: "1", name: "web", state: "正在构建" }];
@@ -59,7 +65,15 @@ kuai.serve({ ...board.methods }, { on: board.on });
 
 Python 的一样，`show`、`actions` 是函数，`every` 是秒：
 
-```python
+```toml
+run = ["python3", "main.py"]
+
+[[page]]
+id = "counter"
+name = "计数"
+```
+
+```python main.py
 import kuai
 
 count = 0
@@ -79,6 +93,8 @@ kuai.serve({**board.methods}, on=board.on)
 ```
 
 是网页的，`show` 直接回 `webPage(…)`（Python 回 `{"web": web, "close": close}`），关页面时自动关掉。
+
+## 消息
 
 ### `view.open`
 
@@ -249,6 +265,7 @@ kuai.serve({**board.methods}, on=board.on)
 ## 调试
 
 ```sh
+kuai plugin call . view.open '{"key": "a", "page": "build"}' view.action '{"key": "a", "action": "stop", "item": "1"}'
 kuai plugin dev .                                    # 文件改了，开着的页面自己重新打开
 kuai plugin view todo/todo                           # 写成文字；按钮后面是给 --action 用的编号
 kuai plugin view todo/todo --action add --value text=写文档

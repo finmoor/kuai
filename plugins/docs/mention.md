@@ -15,6 +15,24 @@ name_en = "Commits"
 
 一个插件可以有几种，各问各的。
 
+## 代码
+
+```js main.js
+const { fail, run, serve } = require("./kuai.js");
+
+serve({
+  // 字变了，signal 就触发：run 看着它，马上结束 git
+  async "mention.list"({ query, cwd, limit }, { signal }) {
+    if (!cwd) return { items: [] };
+    const args = ["log", `--max-count=${limit}`, "--fixed-strings", "--regexp-ignore-case", `--grep=${query}`, "--format=%h%x09%s%x09%an, %as"];
+    const { code, stdout, stderr } = await run("git", args, { cwd, signal });
+    if (code) throw fail(stderr.trim());
+    const commits = stdout.split("\n").filter(Boolean).map((line) => line.split("\t"));
+    return { items: commits.map(([hash, subject, detail]) => ({ text: `${hash} (${subject})`, label: `${hash} ${subject}`, detail })) };
+  },
+});
+```
+
 ## 消息
 
 ### `mention.list`
@@ -65,6 +83,7 @@ name_en = "Commits"
 ## 调试
 
 ```sh
+kuai plugin call . mention.list '{"mention": "commit", "query": "登录", "cwd": "/home/me/app", "limit": 20}'
 kuai plugin dev .
 kuai plugin mention 登录 --cwd ~/app      # 列出各种候选、插入的内容，没给出来的写原因
 kuai plugin log mention-git -f            # 收到什么、回了什么

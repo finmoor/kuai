@@ -13,9 +13,58 @@ for = "opencode"
 [[agent.group]]
 id = "quota"
 features = [{ id = "quota" }]
+
+[[setting]]
+id = "budget"
+label = "每月预算（美元）"
+label_en = "Monthly budget (US$)"
+kind = "number"
+required = true
 ```
 
 只有一个功能点 `quota`。同一家程序的几个组可以由不同的插件做；已经有插件做的，用 `kuai plugin use opencode opencode-budget --group quota` 指定。
+
+## 代码
+
+花费是 OpenCode 自己记的，向它在本机的后台服务要：
+
+```js main.js
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const { codes, fail, serve, settings } = require("./kuai.js");
+
+/** 后台服务的地址和密码，它写在状态目录里。 */
+async function service(home) {
+  const state = process.env.XDG_STATE_HOME || path.join(home, ".local", "state");
+  try {
+    return JSON.parse(await fs.readFile(path.join(state, "opencode", "service.json"), "utf8"));
+  } catch {
+    throw fail("OpenCode 的后台服务未在运行", { en: "The OpenCode service is not running" });
+  }
+}
+
+serve({
+  async quota({ ctx }, { signal }) {
+    const { budget } = settings;
+    if (!(budget > 0)) throw fail("请在插件的设置中填写每月预算", { en: "Set the monthly budget in the plugin settings" });
+
+    const { url, password } = await service(ctx.home);
+    const now = new Date();
+    const [from, to] = [0, 1].map((next) => new Date(now.getFullYear(), now.getMonth() + next, 1).getTime());
+    const reply = await fetch(new URL(`/api/experimental/session/stats?from=${from}&tools=none`, url), {
+      headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}` },
+      signal,
+    });
+    const cost = (await reply.json()).data?.cost;
+    if (typeof cost !== "number") throw fail("OpenCode 未返回花费", { code: codes.UNEXPECTED, en: "OpenCode did not report its spending" });
+
+    return {
+      plan: `$${cost.toFixed(2)} / $${budget}`,
+      windows: [{ span: "30d", used: Math.min(100, Math.ceil((cost / budget) * 100)), resets: to / 1000, minutes: (to - from) / 60_000 }],
+    };
+  },
+});
+```
 
 ## 消息
 
@@ -98,6 +147,7 @@ features = [{ id = "quota" }]
 ## 调试
 
 ```sh
+kuai plugin call . quota '{"ctx": {"os": "linux", "home": "/home/me"}}' --set budget=50
 kuai plugin dev .
 kuai plugin config opencode-budget budget=50
 kuai plugin use opencode opencode-budget --group quota

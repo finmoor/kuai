@@ -16,6 +16,33 @@ name_en = "Copy web link"  # 界面是英文时用；不写用 name
 where = ["file", "repo"]   # 放在哪种菜单里：session、file、repo，至少写一个
 ```
 
+## 代码
+
+复制 `origin` 上的网页地址，文件的指到现在这次提交：
+
+```js main.js
+const path = require("node:path");
+const { fail, run, serve } = require("./kuai.js");
+
+serve({
+  // 有几条命令的照 command 分
+  async "command.run"({ command, target }) {
+    const cwd = target.kind === "file" ? path.dirname(target.path) : target.path;
+    const git = async (...args) => {
+      const { code, stdout, stderr } = await run("git", args, { cwd });
+      if (code) throw fail(stderr.trim());
+      return stdout.trim();
+    };
+    const remote = await git("remote", "get-url", "origin");
+    const web = remote.replace(/^git@(.+?):/, "https://$1/").replace(/\.git$/, "");
+    if (target.kind === "repo") return { copy: web };
+    const commit = await git("rev-parse", "HEAD");
+    const dir = await git("rev-parse", "--show-prefix");
+    return { copy: `${web}/blob/${commit}/${encodeURI(dir + path.basename(target.path))}` };
+  },
+});
+```
+
 ## 消息
 
 ### `command.run`
@@ -88,6 +115,7 @@ where = ["file", "repo"]   # 放在哪种菜单里：session、file、repo，至
 ## 调试
 
 ```sh
+kuai plugin call . command.run '{"command": "copy", "target": {"kind": "repo", "path": "/home/me/app"}}'   # 不装，直接问它一句
 kuai plugin dev .                                   # 直接运行正在写的目录
 kuai plugin run permalink/copy --file src/main.rs   # 不用点菜单
 kuai plugin run my-plugin/login --repo . --answer code=402713   # 插件中途问的，先答好
