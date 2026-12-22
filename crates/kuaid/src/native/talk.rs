@@ -1437,6 +1437,15 @@ impl Talk {
         self.sync();
     }
 
+    /// 对话里最后一句用户的话的编号；还没有是空的。
+    pub fn last_said(&self) -> String {
+        let core = self.core();
+        (core.state.items.iter().rev())
+            .find(|item| matches!(item.body, fr_core::agent::Body::User { .. }))
+            .map(|item| item.id.clone())
+            .unwrap_or_default()
+    }
+
     pub fn unwatch(&self, conn: u64, request: Option<u64>) {
         (self.core().watchers).retain(|watcher| {
             !(watcher.conn == conn && request.is_none_or(|id| id == watcher.request))

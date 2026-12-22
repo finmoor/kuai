@@ -255,7 +255,7 @@ pub(super) fn export_chat(
             (title, archived.cwd.clone())
         }
         _ => {
-            return Err(ApiError::not_found(tr("未找到终端会话（可能已结束）")).into());
+            return Err(ApiError::not_found(tr("未找到终端会话（可能已结束）")));
         }
     };
     let asleep = info.as_ref().is_some_and(|info| info.slept.is_some());
@@ -302,7 +302,7 @@ impl TermSource {
     fn found(&self, shared: &Shared) -> Result<fr_plugin::proto::Ref> {
         self.reference(shared)
             .ok_or_else(|| match shared.native.reads(self.agent.id) {
-                true => ApiError::not_found(tr("未找到会话记录")).into(),
+                true => ApiError::not_found(tr("未找到会话记录")),
                 false => anyhow::anyhow!(tr("无法读取该程序的对话")),
             })
     }
@@ -567,7 +567,7 @@ pub(super) fn agent_request(
                     "chat.send" => serde_json::from_value::<agent::Send>(params)
                         .map_err(bad)
                         .and_then(|send| native.send(&send.id, &send.text, &send.images))
-                        .and_then(|()| Ok(serde_json::to_value(agent::Sent::default())?)),
+                        .and_then(|sent| Ok(serde_json::to_value(sent)?)),
                     "chat.cancel" => native.interrupt(&target).map(|()| json!({})),
                     "chat.set" => serde_json::from_value::<agent::Set>(params)
                         .map_err(bad)
@@ -1103,7 +1103,7 @@ fn first_when_idle(shared: &Shared, session: &crate::term::Session, text: &str) 
                 match shared.native.send(&session.id, text, &[]) {
                     // 刚看到的输入框又被盖住了（启动时一闪而过，接着问信任目录）：什么都还没写，接着等
                     Err(err) if crate::native::not_ready(&err) && waiting() => {}
-                    sent => break sent,
+                    sent => break sent.map(|_| ()),
                 }
             }
             Some(_) if waiting() => {}
