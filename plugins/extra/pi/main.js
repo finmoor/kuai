@@ -125,7 +125,25 @@ function plan(ask, resume) {
   };
 }
 
-/** 能选的模型、思考深度：`pi --list-models` 的表。 */
+/** `pi --list-models` 打印的表里的各个模型。一个也没有时 pi 打印的是一段说明，不是表：回空的。 */
+function modelsOf(text, settings) {
+  const lines = text.split("\n").map((line) => line.trim().split(/\s+/));
+  const head = lines.findIndex(([first, second]) => first === "provider" && second === "model");
+  if (head < 0) return [];
+  return lines
+    .slice(head + 1)
+    .filter((row) => row.length >= 5)
+    .map(([provider, model, context, , thinking]) => ({
+      id: `${provider}/${model}`,
+      name: model,
+      detail: `${provider} · ${context}`,
+      efforts: thinking === "yes" ? EFFORTS : [],
+      effort: thinking === "yes" ? (settings.defaultThinkingLevel ?? "") : "",
+      default: provider === settings.defaultProvider && model === settings.defaultModel,
+    }));
+}
+
+/** 能选的模型、思考深度。 */
 function caps() {
   let settings = {};
   try {
@@ -133,19 +151,8 @@ function caps() {
   } catch {
     // 没有设置文件
   }
-  const models = [];
-  for (const line of pi("--list-models").split("\n").slice(1)) {
-    const [provider, model, context, , thinking] = line.trim().split(/\s+/);
-    if (!provider || !model) continue;
-    models.push({
-      id: `${provider}/${model}`,
-      name: model,
-      detail: `${provider} · ${context}`,
-      efforts: thinking === "yes" ? EFFORTS : [],
-      effort: thinking === "yes" ? (settings.defaultThinkingLevel ?? "") : "",
-      default: provider === settings.defaultProvider && model === settings.defaultModel,
-    });
-  }
+  const models = modelsOf(pi("--list-models"), settings);
+  if (models.length === 0) throw fail("pi 没有可用的模型，请先登录", { code: codes.LOGIN, en: "pi has no models available; sign in first" });
   // 干活时发的话排着，这一步做完交给模型
   return { models, modes: [], commands: [], steer: true };
 }
@@ -270,4 +277,4 @@ const notifications = {
 
 if (require.main === module) serve(requests, { on: notifications, lanes: { watch: 4, act: 2 }, screen: { styles: false } });
 
-module.exports = { plan, requests };
+module.exports = { modelsOf, plan, requests };

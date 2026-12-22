@@ -7,7 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { plan } = require("./main.js");
+const { modelsOf, plan } = require("./main.js");
 const { Book, said } = require("./records.js");
 const sessions = require("./sessions.js");
 const { marker, view } = require("./view.js");
@@ -40,6 +40,15 @@ test("录下来的每一屏都认成原来的结果", () => {
     }
   }
   assert.ok(count > 0);
+});
+
+test("模型列表：只认表里的行，没有模型时的说明不算", () => {
+  const table = "provider  model  context  max-out  thinking  images\nacme      big    200K     32K      yes       no    \nacme      small  8K       4K       no        no    \n";
+  const models = modelsOf(table, { defaultProvider: "acme", defaultModel: "small", defaultThinkingLevel: "low" });
+  assert.deepEqual(models.map((one) => [one.id, one.effort, one.default]), [["acme/big", "low", false], ["acme/small", "", true]]);
+  const help = "No models available. Use /login or set an API key. See:\n  /opt/my tools/pi/docs/providers.md\n  /opt/my tools/pi/docs/models.md\n";
+  assert.deepEqual(modelsOf(help, {}), []);
+  assert.deepEqual(modelsOf("", {}), []);
 });
 
 test("人敲的字里有 cancel 不当成面板", () => {
