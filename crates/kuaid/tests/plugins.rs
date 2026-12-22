@@ -593,6 +593,32 @@ fn forwarded(home: &Home, host: &str) {
     assert!(echoed == sent, "收到 {} 字节", echoed.len());
 }
 
+/// 主机 `host` 上一台 VNC 的网页：开在那台上，转到这台来看。
+fn far_view(home: &Home, host: &str) {
+    let desktop = Fake::new("vnc", json!({}));
+    let port = format!("port={}", desktop.port);
+    let source = repo("plugins/extra/vnc").to_string_lossy().into_owned();
+    let on = |args: &[&str]| home.kuai(&[&["--host", host], args].concat());
+    on(&["plugin", "add", &source, "-q"]);
+    on(&["plugin", "enable", "vnc", "--yes"]);
+    let mut args = vec!["ssh", "host", "add", "前台", "--connect", "vnc/vnc", "-q"];
+    args.extend(["--with", "host=127.0.0.1", "--with", &port]);
+    on(&args);
+    let opened = Opened::new(home, &["--host", host, "ssh", "connect", "前台"]);
+    let now = opened.next();
+    let near = now["web"]["port"].as_u64().unwrap() as u16;
+    let path = now["web"]["path"].as_str().unwrap();
+    assert!(fetch(near, path).1.contains("page.js"), "{now}");
+    let mut screen = Socket::new(near, path);
+    assert_eq!(screen.read(12), b"RFB 003.008\n");
+    drop(opened);
+    home.wait("转发停了", || {
+        TcpStream::connect(("127.0.0.1", near))
+            .is_err()
+            .then_some(())
+    });
+}
+
 #[test]
 fn 接入方式_docker_reach() {
     let Some(mut home) = Home::new() else { return };
@@ -667,6 +693,7 @@ fn 接入方式_docker_reach() {
     );
     assert!(home.kuai(&["session", "list", "-q"]).is_empty());
     forwarded(&home, "网站");
+    far_view(&home, "网站");
     // 列出来的是同一台：认得出
     assert_eq!(home.kuai(&["--host", found, "session", "list", "-q"]), term);
     let machine = |host: &str| home.json(&["host", "show", host])["machine"].clone();
@@ -913,35 +940,49 @@ fn 连接方式_telnet() {
     home.fails(&["ssh", "host", "set", &id, "--with", "user=x"]);
 }
 
-/// `plugins/extra/ftp` 自己带的服务器，放出 `how` 里的 `root`；丢掉就停。
-struct Ftp {
+/// 插件自带的假服务器（它目录里的 `test-server.js`）：头一行写出端口，后面一行一样收到的。
+struct Fake {
     port: u16,
     server: std::process::Child,
+    lines: Receiver<String>,
 }
 
-impl Ftp {
-    fn new(how: Value) -> Ftp {
+impl Fake {
+    fn new(plugin: &str, how: Value) -> Fake {
         let mut cmd = Command::new("node");
-        cmd.arg(repo("plugins/extra/ftp/test-server.js"))
+        cmd.arg(repo("plugins/extra").join(plugin).join("test-server.js"))
             .arg(how.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::piped());
         let mut server = cmd.spawn().unwrap();
-        let mut line = String::new();
-        let mut out = BufReader::new(server.stdout.take().unwrap());
-        out.read_line(&mut line).unwrap();
-        Ftp {
-            port: line.trim().parse().unwrap(),
+        let lines = lines_of(server.stdout.take().unwrap());
+        let port = lines.recv_timeout(TIMEOUT).unwrap().parse().unwrap();
+        Fake {
+            port,
             server,
+            lines,
         }
     }
 }
 
-impl Drop for Ftp {
+impl Drop for Fake {
     fn drop(&mut self) {
         let _ = self.server.kill();
         let _ = self.server.wait();
     }
+}
+
+/// 一行一行读，读到头为止。
+fn lines_of(out: impl Read + Send + 'static) -> Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    rx
 }
 
 #[test]
@@ -951,7 +992,7 @@ fn 连接方式_ftp() {
     home.write("site/资料/说明 书.txt", "你好");
     std::fs::write(home.dir.join("site/资料/大.bin"), &big).unwrap();
     let site = home.dir.join("site");
-    let ftp = Ftp::new(json!({ "root": &site, "tls": "explicit" }));
+    let ftp = Fake::new("ftp", json!({ "root": &site, "tls": "explicit" }));
     home.add("ftp");
     let add = |name: &str, port: u16, password: &str| {
         let (port, password) = (format!("port={port}"), format!("password={password}"));
@@ -1032,7 +1073,10 @@ fn 连接方式_ftp() {
 
     // 两台之间：先收到这台电脑，再交给另一台
     std::fs::create_dir(home.dir.join("other")).unwrap();
-    let other = Ftp::new(json!({ "root": home.dir.join("other"), "mlsd": false, "epsv": false }));
+    let other = Fake::new(
+        "ftp",
+        json!({ "root": home.dir.join("other"), "mlsd": false, "epsv": false }),
+    );
     let to = add("另一台", other.port, "secret");
     let ask = json!({
         "from": { "host": &id, "path": "/资料" },
@@ -1082,6 +1126,212 @@ fn 连接方式_ftp() {
     home.kuai(&["plugin", "disable", "ftp"]);
     let err = home.fails(&["ssh", "file", "list", "资料"]);
     assert!(err.contains("需要插件「ftp」"), "{err}");
+}
+
+/// 一条到插件网页的 WebSocket。
+struct Socket(TcpStream);
+
+impl Socket {
+    fn new(port: u16, path: &str) -> Socket {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        let head = format!(
+            "GET {path}ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        let mut got = Vec::new();
+        while !got.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            got.push(byte[0]);
+        }
+        assert!(got.starts_with(b"HTTP/1.1 101 "));
+        Socket(stream)
+    }
+
+    /// 蒙版全是零：内容不变。
+    fn send(&mut self, body: &[u8]) {
+        let mut frame = vec![0x82, 0x80 | body.len() as u8, 0, 0, 0, 0];
+        frame.extend(body);
+        self.0.write_all(&frame).unwrap();
+    }
+
+    /// 收够 `size` 字节，不管分了几条。
+    fn read(&mut self, size: usize) -> Vec<u8> {
+        let mut got = Vec::new();
+        while got.len() < size {
+            let mut lead = [0; 2];
+            self.0.read_exact(&mut lead).unwrap();
+            assert_eq!(lead[0], 0x82, "应当还连着");
+            let mut long = [0; 8];
+            let size = match lead[1] {
+                126 => {
+                    self.0.read_exact(&mut long[6..]).unwrap();
+                    u64::from_be_bytes(long)
+                }
+                127 => {
+                    self.0.read_exact(&mut long).unwrap();
+                    u64::from_be_bytes(long)
+                }
+                size => size.into(),
+            };
+            let mut body = vec![0; size as usize];
+            self.0.read_exact(&mut body).unwrap();
+            got.extend(body);
+        }
+        got
+    }
+}
+
+/// 开着的 `kuai ssh connect … --json`，一行一份网页视图的样子。
+struct Opened {
+    child: std::process::Child,
+    lines: Receiver<String>,
+}
+
+impl Opened {
+    fn new(home: &Home, args: &[&str]) -> Opened {
+        let mut cmd = home.command();
+        cmd.args(args)
+            .arg("--json")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let lines = lines_of(child.stdout.take().unwrap());
+        Opened { child, lines }
+    }
+
+    fn next(&self) -> Value {
+        let line = self.lines.recv_timeout(TIMEOUT).expect("等不到网页视图变");
+        serde_json::from_str(&line).unwrap()
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// 从网页取一个文件：状态行和内容。
+fn fetch(port: u16, path: &str) -> (String, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let head = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
+    stream.write_all(head.as_bytes()).unwrap();
+    let mut got = Vec::new();
+    stream.read_to_end(&mut got).unwrap();
+    let got = String::from_utf8_lossy(&got).into_owned();
+    let (head, body) = got.split_once("\r\n\r\n").unwrap();
+    (head.lines().next().unwrap().to_string(), body.to_string())
+}
+
+#[test]
+fn 连接方式_vnc() {
+    let Some(home) = Home::new() else { return };
+    let desktop = Fake::new("vnc", json!({ "name": "前台" }));
+    home.add("vnc");
+    let port = format!("port={}", desktop.port);
+    let mut args = vec!["ssh", "host", "add", "前台", "--connect", "vnc/vnc", "-q"];
+    args.extend(["--with", "host=127.0.0.1", "--with", &port]);
+    let id = home.kuai(&args);
+    let tested = home.json(&["ssh", "host", "test", "前台"]);
+    assert_eq!(tested["message"], "前台 · RFB 3.8");
+    // 没有终端、文件；网页视图不能接入
+    let err = home.fails(&["ssh", "connect", "前台", "--view", "terminal"]);
+    assert!(err.contains("「VNC」没有此视图：终端"), "{err}");
+    let err = home.fails(&["ssh", "file", "list", "前台"]);
+    assert!(err.contains("「VNC」没有此视图：文件"), "{err}");
+    let err = home.fails(&["ssh", "connect", "前台", "--attach"]);
+    assert!(err.contains("--attach 仅用于终端"), "{err}");
+
+    let opened = Opened::new(&home, &["ssh", "connect", "前台"]);
+    let now = opened.next();
+    assert_eq!(now["state"], "up", "{now}");
+    let place = |now: &Value| {
+        let port = now["web"]["port"].as_u64().unwrap() as u16;
+        (port, now["web"]["path"].as_str().unwrap().to_string())
+    };
+    let (port, path) = place(&now);
+    assert_eq!(now["url"], format!("http://127.0.0.1:{port}{path}"));
+    // 网页、noVNC 拿得到，不带那段随机字的拿不到
+    let (status, page) = fetch(port, &path);
+    assert!(
+        status.contains("200") && page.contains("page.js"),
+        "{status}\n{page}"
+    );
+    let (status, code) = fetch(port, &format!("{path}novnc/core/rfb.js"));
+    assert!(status.contains("200") && code.contains("export default class RFB"));
+    assert!(fetch(port, "/").0.contains("403"));
+    let using = home.api("plugin.using", json!({ "plugin": "vnc" }));
+    let shown = &using["items"][0];
+    assert_eq!(
+        (&shown["kind"], &shown["name"]),
+        (&json!("connect"), &json!("前台"))
+    );
+
+    // 经 WebSocket 连到服务器：握手、登录、按一个键
+    let mut screen = Socket::new(port, &path);
+    assert_eq!(screen.read(12), b"RFB 003.008\n");
+    screen.send(b"RFB 003.008\n");
+    assert_eq!(screen.read(2), [1, 1]);
+    screen.send(&[1]);
+    assert_eq!(screen.read(4), [0; 4]);
+    screen.send(&[1]);
+    let init = screen.read(24 + "前台".len());
+    assert_eq!(
+        &init[..4],
+        [320u16.to_be_bytes(), 200u16.to_be_bytes()].concat()
+    );
+    screen.send(&[4, 1, 0, 0, 0, 0, 0, 0x61]);
+    let heard = desktop.lines.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(heard, r#"{"key":97,"down":true}"#);
+
+    // 服务器没了：说断了；再连的说得出原因
+    drop(desktop);
+    let now = opened.next();
+    assert_eq!(
+        (&now["state"], &now["web"]["port"]),
+        (&json!("down"), &json!(port))
+    );
+    drop(Socket::new(port, &path));
+    assert_eq!(opened.next()["text"], "连接被拒绝");
+
+    // 插件停了：网页没了；又起来了照原来的再打开，开在新的地方
+    home.kuai(&["plugin", "disable", "vnc", "--yes"]);
+    let now = opened.next();
+    assert_eq!(
+        (&now["url"], &now["text"]),
+        (&Value::Null, &json!("插件已退出"))
+    );
+    let err = home.fails(&["ssh", "connect", "前台"]);
+    assert!(err.contains("需要插件「vnc」"), "{err}");
+    home.kuai(&["plugin", "enable", "vnc", "--yes"]);
+    let now = opened.next();
+    assert_eq!(now["state"], "up", "{now}");
+    let (port, again) = place(&now);
+    assert!(again != path && fetch(port, &again).0.contains("200"));
+    // 头一次打开的连不上就直说
+    let err = home.fails(&["ssh", "connect", "前台"]);
+    assert!(err.contains("连接被拒绝"), "{err}");
+
+    // 命令结束了，网页跟着关
+    drop(opened);
+    home.wait("网页关了", || {
+        TcpStream::connect(("127.0.0.1", port))
+            .is_err()
+            .then_some(())
+    });
+    let using = home.api("plugin.using", json!({ "plugin": "vnc" }));
+    assert_eq!(using["items"], json!([]));
+
+    // 用 SSH 的主机没有网页
+    home.kuai(&["ssh", "host", "delete", &id, "--yes"]);
+    home.kuai(&["ssh", "host", "add", "前台", "ops@127.0.0.1"]);
+    let err = home.fails(&["ssh", "connect", "前台", "--view", "web"]);
+    assert!(err.contains("使用 SSH 连接，没有网页"), "{err}");
 }
 
 #[test]

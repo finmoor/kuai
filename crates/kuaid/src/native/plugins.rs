@@ -1007,12 +1007,13 @@ impl Plugins {
             start.stamp = (dev.then(|| self.store.dev_stamp(name)).flatten()).unwrap_or_default();
             start.trace = dev;
         }
-        let host = Host::new(
+        let mut host = Host::new(
             name,
             known.owner.clone(),
             self.safe.clone(),
             self.outside.clone(),
         );
+        host.opens = self.opens.clone();
         let started =
             Running::start(&known.manifest, &known.origin, start, host).inspect_err(|err| {
                 crate::daemon::log(&err.message);

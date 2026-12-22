@@ -5232,5 +5232,15 @@
   "所选主机均不使用 SSH 连接，只能导出为 Kuai 文件": "None of the selected hosts connect over SSH. They can only be exported to a Kuai file",
   "「{name}」不支持跳板机": "\"{name}\" does not support jump hosts",
   "「{name}」没有密码": "\"{name}\" has no password",
-  "请指定保存哪一项：{fields}": "Specify which one to save: {fields}"
+  "请指定保存哪一项：{fields}": "Specify which one to save: {fields}",
+  "插件「{name}」未打开网页": "The plugin \"{name}\" did not open a page",
+  "插件已退出": "The plugin has exited",
+  "主机 {name} 使用 SSH 连接，没有网页": "The host {name} connects over SSH and has no web view",
+  "在浏览器中打开以上地址，按 Ctrl+C 关闭": "Open the address above in a browser. Press Ctrl+C to close",
+  "已重新连接": "Reconnected",
+  "连接已断开：{reason}": "Disconnected: {reason}",
+  "打开哪种视图；未指定时用连接方式的第一种": "Which view to open; defaults to the first one of the connection type",
+  "网页，如远程桌面；写出地址，在浏览器中打开，按 Ctrl+C 关闭": "Web view such as a remote desktop; prints an address to open in a browser, press Ctrl+C to close",
+  "--attach 仅用于终端": "--attach only works with terminals",
+  "视图|参数名": "view"
 }

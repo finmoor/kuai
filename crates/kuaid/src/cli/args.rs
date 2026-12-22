@@ -1073,6 +1073,8 @@ pub enum SshCmd {
         host: String,
         #[arg(long, help = tr("连接后接入"))]
         attach: bool,
+        #[arg(long, value_name = trc("参数名", "视图"), help = tr("打开哪种视图；未指定时用连接方式的第一种"))]
+        view: Option<ViewArg>,
     },
     #[command(about = tr("SSH 主机的系统、CPU、内存、磁盘、网络、显卡、进程；仅支持 Linux"))]
     System {
@@ -1101,6 +1103,14 @@ pub enum SshCmd {
     Export(SshExportArgs),
     #[command(subcommand, about = tr("和其他主机同步"))]
     Sync(SshSyncCmd),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ViewArg {
+    #[value(help = tr("终端"))]
+    Terminal,
+    #[value(help = tr("网页，如远程桌面；写出地址，在浏览器中打开，按 Ctrl+C 关闭"))]
+    Web,
 }
 
 /// SSH 主机上的路径从它的主目录算。

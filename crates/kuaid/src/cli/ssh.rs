@@ -2,7 +2,9 @@
 //! `state.apply` 改，和桌面端的 SSH 页是同一份；密码存在这台主机上。
 
 use anyhow::{Context as _, Result, bail};
+use fr_core::connect::View;
 use fr_core::i18n::{tr, trc};
+use fr_core::offers::What;
 use fr_core::plugins::{ConnectAsk, Connected, method as pm};
 use fr_core::protocol::{
     ExportFormat, ForwardState, ImportFile, ImportScan, KeyScan, SshExportAsk, SshExported,
@@ -16,7 +18,7 @@ use serde_json::{Value, json};
 use super::args::{
     ExportFormatArg, ForwardFields, ForwardKindArg, GroupFields, HostFields, ImportGroupsArg,
     ImportSourceArg, KeyKindArg, ServerFields, SshCmd, SshExportArgs, SshForwardCmd, SshGroupCmd,
-    SshHostCmd, SshImportArgs, SshKeyCmd, SshSecretCmd, SshSnippetCmd, SshSyncCmd,
+    SshHostCmd, SshImportArgs, SshKeyCmd, SshSecretCmd, SshSnippetCmd, SshSyncCmd, ViewArg,
 };
 use super::client::Client;
 use super::data::{find_server, optional, read_json, read_secret, toggle};
@@ -25,10 +27,16 @@ use super::out::{self, Ctx, Table};
 pub fn ssh(ctx: &Ctx, cmd: SshCmd) -> Result<()> {
     let mut client = Client::connect(true)?;
     match cmd {
-        SshCmd::Connect { host, attach } => {
+        SshCmd::Connect { host, attach, view } => {
             let store = client.store()?;
-            let id = find_host(&store, &host)?.id.clone();
-            super::session::ssh_connect(ctx, &mut client, &id, attach)
+            let host = find_host(&store, &host)?;
+            match view.unwrap_or_else(|| first_view(&client, host)) {
+                ViewArg::Terminal => {
+                    super::session::ssh_connect(ctx, &mut client, &host.id, attach)
+                }
+                ViewArg::Web if attach => Err(out::usage(tr("--attach 仅用于终端"))),
+                ViewArg::Web => super::view::web(ctx, &mut client, &host.id),
+            }
         }
         SshCmd::System { host, watch } => {
             let id = find_host(&client.store()?, &host)?.id.clone();
@@ -44,6 +52,21 @@ pub fn ssh(ctx: &Ctx, cmd: SshCmd) -> Result<()> {
         SshCmd::Import(args) => import(ctx, &mut client, args),
         SshCmd::Export(args) => export(ctx, &mut client, args),
         SshCmd::Sync(cmd) => sync(ctx, &mut client, cmd),
+    }
+}
+
+/// 没指定视图时开哪种：连接方式的第一种，文件的不算（用 `ssh file`）。
+fn first_view(client: &Client, host: &Host) -> ViewArg {
+    let connect = host.connect.as_ref().map(Connect::kind);
+    let kinds = fr_core::offers::of(&client.hello.machine, "connect");
+    let kind = kinds.iter().find(|kind| Some(kind.key()) == connect);
+    let views = match kind.map(|kind| &kind.what) {
+        Some(What::Connect(way)) => way.views.as_slice(),
+        _ => &[],
+    };
+    match views.iter().find(|view| **view != View::Files) {
+        Some(View::Web) => ViewArg::Web,
+        _ => ViewArg::Terminal,
     }
 }
 

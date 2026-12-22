@@ -90,7 +90,7 @@ kuai session send <对话> '<追问>' --wait
 其他：
 
 - 开在新工作树里（并行修改同一仓库）：`kuai session new … --cwd <仓库> --worktree <分支>`（终端、对话都可以；`--remote` 从远程默认分支最新的提交开），按仓库的工作树设置拷文件、运行准备命令。设置：`kuai worktree show|set <仓库>`（`--dir`、`--prep`、`--copy`、`--after keep|ask|clean`）；`kuai worktree list <仓库>`；`kuai worktree remove <目录>` 删除工作树、保留分支。
-- SSH 会话：`kuai ssh connect <SSH 主机>`（`--attach` 连上后接入，供人交互）。需要密码而未保存密码的，只能由用户在终端中连接。
+- SSH 会话：`kuai ssh connect <SSH 主机>`（`--attach` 连上后接入，供人交互）。需要密码而未保存密码的，只能由用户在终端中连接。远程桌面这类网页视图（`--view web`）写出地址后一直开着，供人在浏览器中查看，不要使用。
 - 重命名：`kuai session rename <会话> [<名称>]`，省略名称恢复默认。
 - 马上休眠（结束程序、留下会话，释放内存）：`kuai session sleep <会话>`；AI 在工作、等确认、有命令在跑时不休眠。
 - 不自动休眠：`kuai session no-sleep <会话>`，`--off` 取消。

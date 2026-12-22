@@ -331,6 +331,63 @@ class Sdk(unittest.TestCase):
         with self.assertRaises(OSError):
             get(web["path"])
 
+    def test_WebSocket_收发文字_二进制_分几段的_答_ping(self):
+        import http.server
+        import socket
+
+        import kuai
+
+        seen = []
+
+        class Page(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                with kuai.web_socket(self) as ws:
+                    while (one := ws.recv()) is not None:
+                        ws.send(f"{one}！" if isinstance(one, str) else one)
+                seen.append(self.path)
+
+            def log_message(self, *_):
+                pass
+
+        web, close = kuai.web_page(Page)
+
+        def frame(first, body, mask=True):
+            size = len(body)
+            lead = bytes([first, (128 if mask else 0) | (size if size < 126 else 126 if size < 65536 else 127)])
+            lead += b"" if size < 126 else size.to_bytes(2 if size < 65536 else 8, "big")
+            key = bytes([1, 2, 3, 4])
+            return lead + (key + bytes(b ^ key[i & 3] for i, b in enumerate(body)) if mask else body)
+
+        def talk(sent, version=13):
+            with socket.create_connection(("127.0.0.1", web["port"]), timeout=10) as one:
+                hello = (
+                    f"GET {web['path']}ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+                    f"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: {version}\r\n\r\n"
+                )
+                one.sendall(hello.encode() + sent)
+                got = b""
+                while part := one.recv(65536):
+                    got += part
+                return got
+
+        big = b"k" * 70_000
+        bye = (1000).to_bytes(2, "big")
+        got = talk(
+            frame(0x81, "你好".encode())
+            + frame(0x01, "分".encode())
+            + frame(0x89, b"p")
+            + frame(0x80, "段".encode())
+            + frame(0x82, big)
+            + frame(0x88, bye)
+        )
+        head, body = got.split(b"\r\n\r\n", 1)
+        self.assertIn(b"Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", head)
+        said = [(0x81, "你好！".encode()), (0x8A, b"p"), (0x81, "分段！".encode()), (0x82, big), (0x88, bye)]
+        self.assertEqual(body, b"".join(frame(first, what, False) for first, what in said))
+        self.assertTrue(talk(b"", version=8).startswith(b"HTTP/1.0 400 "))
+        close()
+        self.assertEqual(seen, ["/ws", "/ws"])
+
     def test_数据目录_存下读得回_读不了的是给的那个(self):
         with tempfile.TemporaryDirectory() as root:
             data = os.path.join(root, "data")

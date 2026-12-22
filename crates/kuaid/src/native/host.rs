@@ -205,6 +205,8 @@ pub struct Host {
     pub outside: Arc<OnceLock<Outside>>,
     /// 开发模式的收发记录：人填的密码、它存的密钥遮掉
     pub trace: Option<Trace>,
+    /// 它开着的东西（`connect.state` 说的是哪一样）
+    pub opens: super::open::Opens,
     /// 正在做的：记号 → 请求
     doing: Mutex<HashMap<String, Arc<Doing>>>,
     answering: AtomicU32,
@@ -243,6 +245,7 @@ impl Host {
             safe,
             outside,
             trace: None,
+            opens: Default::default(),
             doing: Mutex::default(),
             answering: AtomicU32::new(0),
         }

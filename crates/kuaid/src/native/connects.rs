@@ -3,15 +3,16 @@
 //!
 //! 打开着的一条登记在 [`super::open`]，丢掉 [`Open`] 就告诉插件关了。
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 
 use anyhow::Result;
 use fr_core::connect::{View, Way};
 use fr_core::form::Values;
 use fr_core::offers::{Offer, What};
+use fr_core::plugins::{Up, ViewNow};
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::store::Connect;
-use fr_core::tf;
+use fr_core::{i18n, tf};
 use fr_plugin::proto::{
     ConnectClose, ConnectOpen, ConnectOpened, ConnectTest, FilesOpened, TerminalPlan, Tested,
 };
@@ -20,6 +21,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::Native;
+use super::caller::{self, Caller};
 use super::open::Held;
 use super::points::failed;
 use super::running::{Running, find_in, search_path};
@@ -49,7 +51,12 @@ pub fn way(offer: &Offer) -> Way {
 pub struct Open {
     plugin: String,
     held: Held,
-    running: Arc<Running>,
+    /// 开在哪一个进程里：插件重起过就是新的那个
+    running: Arc<Mutex<Arc<Running>>>,
+}
+
+fn locked(running: &Mutex<Arc<Running>>) -> MutexGuard<'_, Arc<Running>> {
+    running.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Open {
@@ -64,7 +71,8 @@ impl Open {
         params: impl Serialize,
         size: impl Fn() -> u64,
     ) -> Result<T, RpcError> {
-        self.running.call_moving(method, params, size)
+        let running = locked(&self.running).clone();
+        running.call_moving(method, params, size)
     }
 
     /// 插件报的错写成给人看的；原话进日志。
@@ -75,8 +83,10 @@ impl Open {
 
 impl Drop for Open {
     fn drop(&mut self) {
+        // 先从登记里去掉：这时正好在重新打开的，打开后自己关
+        self.held.release();
         let key = self.held.key.clone();
-        self.running.notify("connect.close", ConnectClose { key });
+        locked(&self.running).notify("connect.close", ConnectClose { key });
     }
 }
 
@@ -128,13 +138,7 @@ impl Native {
         }
         let running = self.plugin_for(dial)?;
         let held = self.0.plugins.opens.add(name, "connect", &dial.name);
-        let ask = ConnectOpen {
-            key: held.key.clone(),
-            connect: dial.offer.id.clone(),
-            values: dial.values.clone(),
-            view,
-            by: Default::default(),
-        };
+        let ask = ask_open(dial, &held.key, view);
         let done: ConnectOpened =
             (running.call("connect.open", &ask)).map_err(failed(name, "连接"))?;
         held.opened(&running);
@@ -142,7 +146,7 @@ impl Native {
         let open = Open {
             plugin,
             held,
-            running,
+            running: Arc::new(Mutex::new(running)),
         };
         Ok((open, done))
     }
@@ -157,6 +161,49 @@ impl Native {
         Ok((open, files))
     }
 
+    /// 打开网页视图：开在哪、连着没有，变了再来一份。插件重起过照原样再打开一次。
+    pub fn open_web(&self, dial: &Dial) -> Result<(Open, mpsc::Receiver<ViewNow>)> {
+        let name = &dial.offer.plugin;
+        let (open, done) = self.open_connect(dial, View::Web)?;
+        let failure = |why| ApiError::new(ErrorCode::Failed, why);
+        let web = (done.web)
+            .ok_or_else(|| failure(tf!("插件「{name}」未打开网页", name = name.as_str())))?;
+        open.held.web(web).map_err(failure)?;
+        let now = open.held.watch();
+        let ask = ConnectOpen {
+            again: true,
+            ..ask_open(dial, &open.held.key, View::Web)
+        };
+        let (fields, key) = (dial.offer.fields.clone(), open.held.key.clone());
+        let (opens, slot) = (self.0.plugins.opens.clone(), open.running.clone());
+        // 还是这一端开的，但不再问他：网页里自己说
+        let caller = caller::current().map(Caller::silent);
+        let (lang, plugin) = (i18n::lang(), name.clone());
+        open.held.on_restart(move |running| {
+            let _caller = caller::scoped(caller.clone());
+            let _lang = i18n::scoped(Some(lang));
+            running.hide(&fields, &ask.values);
+            let done = (running.call("connect.open", &ask))
+                .map_err(failed(&plugin, "连接"))
+                .map_err(|err| err.message)
+                .and_then(|done: ConnectOpened| {
+                    let web = done.web.unwrap_or_default();
+                    *locked(&slot) = running.clone();
+                    opens.web(&key, web)
+                });
+            match done {
+                Ok(true) => {}
+                // 打开的这一阵里关了
+                Ok(false) => {
+                    let key = key.clone();
+                    running.notify("connect.close", ConnectClose { key });
+                }
+                Err(why) => opens.state(&plugin, &key, Up::Down, why),
+            }
+        });
+        Ok((open, now))
+    }
+
     /// 打开终端视图：在伪终端里运行什么。程序照起插件时那样找好，把 PATH 带上。
     pub fn open_terminal(&self, dial: &Dial) -> Result<(Open, TerminalPlan)> {
         let name = &dial.offer.plugin;
@@ -169,6 +216,16 @@ impl Native {
             })?;
         find_program(&mut plan)?;
         Ok((open, plan))
+    }
+}
+
+fn ask_open(dial: &Dial, key: &str, view: View) -> ConnectOpen {
+    ConnectOpen {
+        key: key.to_string(),
+        connect: dial.offer.id.clone(),
+        values: dial.values.clone(),
+        view,
+        ..ConnectOpen::default()
     }
 }
 

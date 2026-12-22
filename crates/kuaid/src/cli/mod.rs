@@ -51,6 +51,7 @@ mod ssh;
 mod system;
 mod task;
 pub(crate) mod tty;
+mod view;
 mod worktree;
 
 use std::ffi::OsString;
