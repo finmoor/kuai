@@ -1,24 +1,12 @@
-// 写 agent 实现用的几样通用东西：标准输入输出上的 JSON-RPC、记录的游标。不依赖别的包。
-//
-// 插件装上去是整个目录拷走，所以各个插件目录里各放一份，内容一样。
+// 读记录用的几样：盯文件、游标、各行 JSON。
 "use strict";
 
 const fs = require("node:fs");
 const path = require("node:path");
-const readline = require("node:readline");
 
-const UNSUPPORTED = -32001;
-const METHOD_NOT_FOUND = -32601;
-const BAD_PARAMS = -32602;
+const { dirty } = require("./kuai.js");
+
 const PAGE = 200;
-
-function fail(code, message) {
-  return Object.assign(new Error(message), { code });
-}
-
-function send(message) {
-  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
-}
 
 /** 各个会话盯着的记录文件：`at.session` → {file, at, watcher} */
 const watching = new Map();
@@ -39,7 +27,7 @@ function watch(at, file) {
     const name = path.basename(file);
     // 装在目录上：文件被换掉也收得到；旁边别的会话的文件变了不算
     entry.watcher = fs.watch(path.dirname(file), (_event, changed) => {
-      if (changed === null || String(changed).startsWith(name)) send({ method: "records.dirty", params: { at: entry.at } });
+      if (changed === null || String(changed).startsWith(name)) dirty(entry.at);
     });
     entry.watcher.on("error", () => unwatch(at.session));
     watching.set(at.session, entry);
@@ -52,41 +40,6 @@ function watch(at, file) {
 function unwatch(session) {
   watching.get(session)?.watcher?.close();
   watching.delete(session);
-}
-
-/**
- * 在标准输入输出上应答。`requests`：方法名 → 回答（抛出带 code 的错误就回错误）；`notifications`：kuaid 发的
- * 通知。`ping` 自己回。
- */
-function serve(requests, notifications = {}) {
-  const input = readline.createInterface({ input: process.stdin });
-  // kuaid 关了输入就退出（盯着文件时进程不会自己结束）
-  input.on("close", () => process.exit(0));
-  input.on("line", (line) => {
-    let message;
-    try {
-      message = JSON.parse(line);
-    } catch {
-      return;
-    }
-    const { id, method, params = {} } = message;
-    if (id === undefined) {
-      if (method === "ping") send({ method: "pong", params: { n: params.n } });
-      else notifications[method]?.(params);
-      return;
-    }
-    const handler = requests[method];
-    if (!handler) {
-      send({ id, error: { code: METHOD_NOT_FOUND, message: `no such method: ${method}` } });
-      return;
-    }
-    try {
-      send({ id, result: handler(params) });
-    } catch (err) {
-      console.error(`${method}: ${err.stack ?? err}`);
-      send({ id, error: { code: err.code ?? UNSUPPORTED, message: String(err.message ?? err) } });
-    }
-  });
 }
 
 /** 一个文件里的各行 JSON；没写完的最后一行、读不了的行不要。 */
@@ -233,9 +186,8 @@ function flag(argv, ...names) {
 }
 
 function samePath(a, b) {
-  const path = require("node:path");
   const clean = (text) => path.resolve(text).replace(/[/\\]+$/, "");
   return process.platform === "win32" ? clean(a).toLowerCase() === clean(b).toLowerCase() : clean(a) === clean(b);
 }
 
-module.exports = { BAD_PARAMS, Book, METHOD_NOT_FOUND, UNSUPPORTED, emptyAnswer, fail, flag, jsonLines, samePath, send, serve, slice, unwatch, watch };
+module.exports = { Book, emptyAnswer, flag, jsonLines, samePath, slice, unwatch, watch };

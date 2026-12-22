@@ -1,6 +1,6 @@
 // CodeBuddy Code（https://www.codebuddy.ai/cli）的 agent 实现：Node.js 写的插件，不依赖别的包。
 //
-// 标准输入输出上一行一条 JSON-RPC 2.0；日志写标准错误输出。各条消息带什么见 ../../README.md。
+// 收发在 kuai.js 里；各条消息带什么见 plugins/docs/session.md、screen.md。
 "use strict";
 
 const childProcess = require("node:child_process");
@@ -8,12 +8,12 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { BAD_PARAMS, Book, UNSUPPORTED, emptyAnswer, fail, serve, unwatch, watch } = require("./kit.js");
+const { Book, emptyAnswer, unwatch, watch } = require("./kit.js");
+const { codes, fail, serve } = require("./kuai.js");
 const { digest, title } = require("./records.js");
 const sessions = require("./sessions.js");
 const { view } = require("./view.js");
 
-const PROTOCOL = 4;
 const NAME = "codebuddy-agent";
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 // 统一的权限模式 → `--permission-mode` 的值
@@ -63,7 +63,7 @@ function plan(ask, resume) {
   let conversation;
   if (resume) {
     conversation = ask.ref?.conversation;
-    if (!conversation) throw fail(BAD_PARAMS, "没有会话号");
+    if (!conversation) throw fail("没有会话号", { code: codes.BAD_PARAMS });
     argv.push("--resume", conversation);
   } else {
     // 会话号自己定：定了号才认得出是哪次运行
@@ -112,10 +112,6 @@ function caps(ask) {
 }
 
 const requests = {
-  initialize() {
-    return { protocol: PROTOCOL, lanes: { watch: 4, act: 2 }, screen: { styles: false } };
-  },
-
   // 一个终端里起了 CodeBuddy：记下这次运行（会话组、画面组各来一次）
   "session.open"(params) {
     const run = runs.get(params.at.session) ?? {};
@@ -137,7 +133,7 @@ const requests = {
   // 这次运行连着哪个对话
   locate(ask) {
     const run = runs.get(ask.at.session);
-    if (!run) throw fail(UNSUPPORTED, "还没有 session.open");
+    if (!run) throw fail("还没有 session.open", { code: codes.UNSUPPORTED });
     const found = sessions.locate(run);
     const version = programVersion();
     if (!found) return { state: "pending", ...(version ? { version } : {}) };
@@ -189,7 +185,7 @@ const requests = {
   // 转交给别家时：记录在哪个文件
   "handoff.path"(ask) {
     const file = fileOf(ask.ref);
-    if (!file) throw fail(BAD_PARAMS, "找不到这个对话的记录");
+    if (!file) throw fail("找不到这个对话的记录", { code: codes.BAD_PARAMS });
     return { path: file };
   },
 
@@ -223,6 +219,6 @@ const notifications = {
   },
 };
 
-if (require.main === module) serve(requests, notifications);
+if (require.main === module) serve(requests, { on: notifications, lanes: { watch: 4, act: 2 }, screen: { styles: false } });
 
 module.exports = { plan, requests };

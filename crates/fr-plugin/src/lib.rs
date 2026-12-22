@@ -7,6 +7,7 @@
 //! - [`serve`]：用 Rust 写插件时的架子
 //! - [`run`]：起自己那家程序问几句（能选什么、额度）
 //! - [`watch`]：盯记录文件，变了告诉 kuaid
+//! - [`unread`]：找出写了而没人读的键
 //!
 //! 官方的几家编进 kuaid，由它用同一个文件另起进程（`kuaid agent-impl <名字>`），走的是同一套消息。
 
@@ -15,6 +16,7 @@ pub mod proto;
 pub mod rpc;
 pub mod run;
 pub mod serve;
+pub mod unread;
 pub mod version;
 pub mod watch;
 

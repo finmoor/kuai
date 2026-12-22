@@ -52,9 +52,9 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      # Node.js 写的插件（plugins/extra/pi）：认画面的样本、读记录、认会话
+      # Node.js 写的插件和它们用的 SDK：认画面的样本、读记录、认会话、收发
       - name: 插件的测试
-        run: node --test plugins/extra/pi/test.js
+        run: node --test plugins/sdk/test.js plugins/extra/*/test.js
       - name: 装 wasm-bindgen（版本同 crates/fr-web/Cargo.toml）
         run: |
           version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' crates/fr-web/Cargo.toml)
