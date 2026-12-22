@@ -26,6 +26,8 @@ mod forge;
 mod library;
 #[path = "plugins/pages.rs"]
 mod pages;
+#[path = "plugins/rules.rs"]
+mod rules;
 #[path = "plugins/talks.rs"]
 mod talks;
 #[path = "plugins/tasks.rs"]

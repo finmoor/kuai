@@ -1017,6 +1017,7 @@ fn ask(prompt: &Prompt) -> AskView {
     }
     // 框顶上的实线在屏幕上才读得到要做的事；它滚出去了就是没读全，不出记号
     let complete = !prompt.head.is_empty();
+    let title = prompt.head.first().map_or("", |title| title.trim());
     AskView {
         state: match complete {
             true => Presence::Present,
@@ -1027,7 +1028,15 @@ fn ask(prompt: &Prompt) -> AskView {
             false => String::new(),
         },
         kind: kind.to_string(),
-        title: prompt.head.first().cloned().unwrap_or_default(),
+        about: match title {
+            _ if kind != "approve" => "",
+            "Bash command" | "PowerShell command" => "command",
+            "Edit file" | "Create file" | "Overwrite file" | "Edit notebook" => "edit",
+            "Fetch" => "web",
+            _ => "",
+        }
+        .into(),
+        title: title.to_string(),
         detail: match prompt.head.len() {
             0 | 1 => prompt.question.clone(),
             _ => prompt.head[1..].join("\n"),

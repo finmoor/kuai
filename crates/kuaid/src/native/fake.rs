@@ -4,7 +4,10 @@
 //!
 //! 学的是 2.1.353 的样子：输入框上下两条线、底下一行权限模式；交一句话就干 `FAKE_CLAUDE_WORK` 毫秒
 //! （默认 1500）再回一句；话里有 `ask` 的先弹确认框，有 `slow` 的干 8 秒，有 `touch <路径>` 的记一次改那个
-//! 文件。Ctrl+U 清一行，Esc 打断，
+//! 文件。写成几行（或用 ` // ` 隔开）`run: <命令>`、`edit: <路径>` 的依次要批准，批了哪些、拒绝了哪些
+//! 写在配置目录的 `acts.log`（并不真的做）；`full` 一行是额度用完了。问它额度的，照配置目录的
+//! `usage.json` 回。
+//! Ctrl+U 清一行，Esc 打断，
 //! Shift+Tab 换模式，干活时交的排着。`/export` 开一个菜单，`/model`、`/effort` 开选项面板（按 s 只管
 //! 这一个会话；答过话以后换模型先再问一句）。`/blur` 换成一屏谁也认不出的界面，按回车复原。`--resume <会话号>` 接着这个目录里的那份记录写（没有的报错
 //! 退出）。配置目录照命令行的 `--settings`、`CLAUDE_CONFIG_DIR`（都没有是
@@ -27,6 +30,10 @@ pub fn stand_in() -> bool {
         return false;
     };
     let name = (exe.file_stem()).map(|stem| stem.to_string_lossy().to_lowercase());
+    if name.as_deref() == Some("claude") && std::env::args().any(|arg| arg == "--input-format") {
+        probe();
+        return true;
+    }
     const KNOWN: [&str; 6] = ["tailscale", "docker", "wsl", "ssh", "keepassxc-cli", "op"];
     if !KNOWN.contains(&name.as_deref().unwrap_or_default()) {
         return false;
@@ -292,6 +299,69 @@ enum Overlay {
     Switch(usize, usize),
 }
 
+/// 不在终端里问的（控制协议）：额度照 `usage.json`，没有的退出。
+fn probe() {
+    let usage = std::fs::read_to_string(Fake::new().dir.join("usage.json")).ok();
+    let Some(usage) = usage.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
+        eprintln!("没有 usage.json");
+        std::process::exit(1);
+    };
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        let Ok(asked) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let answer = match asked["request"]["subtype"].as_str() {
+            Some("get_usage") => usage.clone(),
+            _ => json!({}),
+        };
+        println!(
+            "{}",
+            json!({"type": "control_response", "response": {"subtype": "success",
+                "request_id": asked["request_id"], "response": answer}})
+        );
+    }
+}
+
+/// 话里写的要批准的一件事：工具叫什么、参数，确认框的标题、说明、框里的字。
+#[derive(Clone)]
+struct Act {
+    tool: &'static str,
+    input: Value,
+    title: &'static str,
+    about: String,
+    body: String,
+}
+
+/// 话里写的几件事，见文件开头；`None` 是额度用完。
+fn acts(text: &str) -> std::collections::VecDeque<Option<Act>> {
+    (text.lines().flat_map(|line| line.split(" // ")))
+        .filter_map(|line| {
+            let line = line.trim();
+            if line == "full" {
+                return Some(None);
+            }
+            let (kind, value) = line.split_once(": ")?;
+            Some(Some(match kind {
+                "run" => Act {
+                    tool: "Bash",
+                    input: json!({"command": value, "description": "Fake step"}),
+                    title: "Bash command",
+                    about: "Fake step".into(),
+                    body: value.to_string(),
+                },
+                "edit" => Act {
+                    tool: "Edit",
+                    input: json!({"file_path": value, "old_string": "a", "new_string": "b"}),
+                    title: "Edit file",
+                    about: value.to_string(),
+                    body: "1 -a\n1 +b".into(),
+                },
+                _ => return None,
+            }))
+        })
+        .collect()
+}
+
 struct Fake {
     dir: PathBuf,
     cwd: String,
@@ -304,6 +374,9 @@ struct Fake {
     working: Option<(String, Instant, Instant)>,
     /// 弹着确认框：等回答的那一句
     asking: Option<String>,
+    /// 在等批准的是哪一件；没有的是 `echo fake`
+    act: Option<Act>,
+    todo: std::collections::VecDeque<Option<Act>>,
     overlay: Option<Overlay>,
     /// 画着认不出的界面（`/blur`）
     blurred: bool,
@@ -413,6 +486,8 @@ impl Fake {
             queued: Vec::new(),
             working: None,
             asking: None,
+            act: None,
+            todo: Default::default(),
             overlay: None,
             blurred: false,
             model: model.unwrap_or(2),
@@ -472,6 +547,11 @@ impl Fake {
         self.log.push(String::new());
         self.record(json!({"type": "user", "permissionMode": MODES[self.mode].1,
             "message": {"role": "user", "content": text}}));
+        self.todo = acts(&text);
+        if !self.todo.is_empty() {
+            self.next(text);
+            return;
+        }
         if text.contains("ask") {
             self.record(json!({"type": "assistant", "message": {"role": "assistant",
                 "model": "claude-fake", "content": [
@@ -502,6 +582,66 @@ impl Fake {
             false => self.work,
         };
         self.working = Some((text, Instant::now(), Instant::now() + long));
+    }
+
+    /// 话里写的下一件事；没有了就答完。
+    fn next(&mut self, text: String) {
+        let Some(act) = self.todo.pop_front() else {
+            self.working = Some((text, Instant::now(), Instant::now() + self.work));
+            return;
+        };
+        let Some(act) = act else {
+            let said = "You've hit your session limit · resets 5pm (UTC)";
+            self.record(json!({"type": "assistant", "isApiErrorMessage": true,
+                "message": {"role": "assistant", "model": "<synthetic>",
+                    "content": [{"type": "text", "text": said}]}}));
+            self.log.push(format!("  ⎿  {said}"));
+            self.log.push(String::new());
+            self.todo.clear();
+            return;
+        };
+        self.record(json!({"type": "assistant", "message": {"role": "assistant",
+            "model": "claude-fake", "content": [{"type": "tool_use",
+                "id": format!("toolu_{}", self.lines), "name": act.tool, "input": act.input}]}}));
+        self.asking = Some(text);
+        self.act = Some(act);
+    }
+
+    /// 批了、拒绝了话里写的那件事。
+    fn acted(&mut self, text: String, act: Act, allowed: bool) {
+        let what = match act.tool {
+            "Edit" => act.about.clone(),
+            _ => act.body.clone(),
+        };
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("acts.log"));
+        if let Ok(mut file) = file {
+            let mark = if allowed { '+' } else { '-' };
+            let _ = writeln!(file, "{mark} {what}");
+        }
+        let id = format!("toolu_{}", self.lines - 1);
+        let said = match allowed {
+            true => "ok",
+            false => "The user doesn't want to proceed with this tool use.",
+        };
+        self.record(
+            json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": id, "content": said, "is_error": !allowed}]}}),
+        );
+        if allowed {
+            self.next(text);
+            return;
+        }
+        // 和真的一样：拒绝了就停下，等人说怎么办
+        self.todo.clear();
+        self.record(
+            json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "text", "text": "[Request interrupted by user for tool use]"}]}}),
+        );
+        self.log.push("  ⎿  Denied".into());
+        self.log.push(String::new());
     }
 
     /// 这一轮做完：回一句，写一轮结束，接着做排着的。
@@ -681,6 +821,10 @@ impl Fake {
                 ('\x03' | '\x04', _) => return false,
                 ('1' | '2', true) => {
                     let text = self.asking.take().unwrap_or_default();
+                    if let Some(act) = self.act.take() {
+                        self.acted(text, act, key == '1');
+                        continue;
+                    }
                     match key {
                         '1' => {
                             self.working = Some((text, Instant::now(), Instant::now() + self.work))
@@ -690,6 +834,7 @@ impl Fake {
                 }
                 ('\x1b', true) => {
                     self.asking = None;
+                    self.act = None;
                     self.log.push("  ⎿  Cancelled".into());
                 }
                 (_, true) => {}
@@ -858,6 +1003,27 @@ impl Fake {
                     lines.push("  enter to confirm · esc to cancel".into());
                 }
             }
+        } else if let Some(act) = &self.act {
+            let dashed = "╌".repeat(rule.chars().count());
+            lines.extend([
+                rule.clone(),
+                format!(" {}", act.title),
+                format!(" {}", act.about),
+                String::new(),
+                dashed.clone(),
+            ]);
+            lines.extend(act.body.lines().map(|line| format!(" {line}")));
+            lines.extend([dashed, String::new()]);
+            lines.extend(
+                [
+                    " Do you want to proceed?",
+                    " ❯ 1. Yes",
+                    "   2. No",
+                    "",
+                    " tab to amend · esc to cancel",
+                ]
+                .map(str::to_string),
+            );
         } else if self.asking.is_some() {
             lines.extend(
                 [

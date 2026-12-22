@@ -150,6 +150,7 @@
   },
   "view": {
     "ask": {
+      "about": "command",
       "body": [
         "Set-Content -LiteralPath .\\b.txt -Value 'hi' -NoNewline"
       ],

@@ -1,0 +1,236 @@
+//! 定时任务的收场规则：自动回答、等人回答的时限、重试、额度用完。程序是假的 Claude Code（kuaid 的
+//! `native::fake`，不联网）。
+
+use super::tasks::Work;
+use super::*;
+
+/// 装上假的 Claude Code，回启动它的命令。
+fn claude(home: &Home) -> String {
+    let exe = (home.dir.join("fake")).join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::create_dir_all(home.dir.join("fake/config")).unwrap();
+    std::fs::copy(&home.exe, &exe).unwrap();
+    let config = json!({"env": {"CLAUDE_CONFIG_DIR": home.dir.join("fake/config")}});
+    let settings = home.write("fake/settings.json", &config.to_string());
+    format!("{} fake-claude --settings {settings}", exe.display())
+}
+
+impl Work {
+    /// 假的 Claude Code 被批准、被拒绝了哪些事。
+    fn acts(&self) -> Vec<String> {
+        let log = std::fs::read_to_string(self.home.dir.join("fake/config/acts.log"));
+        log.unwrap_or_default().lines().map(String::from).collect()
+    }
+
+    fn runs(&self) -> Vec<Value> {
+        self.home.json(&["task", "runs"])["items"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+}
+
+#[test]
+fn 自动回答_写明的照规则_没写明的等人_逐条记下() {
+    let Some(work) = Work::new() else { return };
+    let home = &work.home;
+    let command = claude(home);
+    let prompt = "run: npm test -- --ci && npm run build // edit: docs/a.md // run: rm -rf dist // run: npm run never";
+    let rules = [
+        "--command",
+        &command,
+        "--prompt",
+        prompt,
+        "--answer",
+        "command npm * = allow",
+        "--answer",
+        "command rm * = deny 不要删除",
+        "--answer",
+        "edit docs/* = allow",
+    ];
+    work.add("更新", &rules);
+    let shown = home.kuai(&["task", "show", "更新"]);
+    assert!(shown.contains("2. 运行命令 rm * → 拒绝"), "{shown}");
+    let id = work.start("更新");
+    // 拒绝以后附的那句话交给它，它接着答完
+    let run = home.wait("答完", || {
+        Some(work.run(&id)).filter(|run| run["end"] == "ok")
+    });
+    assert_eq!(
+        work.acts(),
+        [
+            "+ npm test -- --ci && npm run build",
+            "+ docs/a.md",
+            "- rm -rf dist"
+        ]
+    );
+    let answered = run["answered"].as_array().unwrap();
+    let noted: Vec<(&str, &str)> = (answered.iter())
+        .map(|one| (one["asked"].as_str().unwrap(), one["do"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        noted,
+        [
+            ("npm test -- --ci && npm run build", "allow"),
+            ("docs/a.md", "allow"),
+            ("rm -rf dist", "deny")
+        ]
+    );
+    assert_eq!(answered[2]["rules"][0]["match"], "rm *");
+    assert!(run["last"].as_str().unwrap().contains("不要删除"), "{run}");
+    let table = home.kuai(&["task", "answers", &id]);
+    assert!(table.contains("修改文件 docs/* → 允许"), "{table}");
+
+    // 没写明的：一直等人，不算在运行，旁边的不受影响
+    home.kuai(&[
+        "task",
+        "set",
+        "更新",
+        "--prompt",
+        "run: npm test; make deploy",
+    ]);
+    let id = work.start("更新");
+    let run = home.wait("等人", || {
+        let run = work.run(&id);
+        let term = run["term"].as_str()?;
+        let info = home.api("session.get", json!({ "id": term }));
+        (info["talk"]["status"] == "waiting").then_some(run)
+    });
+    assert!(run["answered"].is_null() && run["deadline"].is_null());
+    // 人答了接着干
+    let term = run["term"].as_str().unwrap();
+    let ask = home.api("session.get", json!({ "id": term }))["talk"]["ask"]["ask"].clone();
+    let choice = ask["choices"][0]["id"].clone();
+    home.api(
+        "chat.answer",
+        json!({"id": term, "ask": ask["id"], "choice": choice}),
+    );
+    let run = home.wait("答完", || {
+        Some(work.run(&id)).filter(|run| run["end"] == "ok")
+    });
+    assert!(run["answered"].is_null());
+    assert_eq!(work.acts().last().unwrap(), "+ npm test; make deploy");
+}
+
+#[test]
+fn 等人回答有时限_到了结束这次_照规则重试() {
+    let Some(work) = Work::new() else { return };
+    let home = &work.home;
+    let command = claude(home);
+    let rules = [
+        "--command",
+        &command,
+        "--prompt",
+        "run: make deploy",
+        "--answer-within",
+        "3s",
+        "--retry",
+        "1",
+        "--retry-every",
+        "1s",
+    ];
+    work.add("发布", &rules);
+    let shown = home.kuai(&["task", "show", "发布"]);
+    assert!(shown.contains("重试 1 次，间隔 1 秒"), "{shown}");
+    let first = work.start("发布");
+    let waiting = home.wait("在等人回答", || {
+        Some(work.run(&first)).filter(|run| run["deadline"].is_u64())
+    });
+    assert_eq!(waiting["asked"], "运行 make deploy");
+    assert!(home.kuai(&["task", "runs"]).contains("等待回答 · "));
+    let runs = home.wait("两次都超时", || {
+        let runs = work.runs();
+        (runs.len() == 2 && runs.iter().all(|run| run["end"] == "timeout")).then_some(runs)
+    });
+    let (again, first) = (&runs[0], &runs[1]);
+    assert_eq!(
+        (&again["trigger"], &again["attempt"]),
+        (&json!("retry"), &json!(1))
+    );
+    for run in [first, again] {
+        assert!(!run["ended"].is_null() && run["deadline"].is_null() && run["retry"].is_null());
+        assert_eq!(run["asked"], "运行 make deploy");
+        assert_eq!(run["reason"], "等待确认超过 3 秒");
+    }
+    // 次数用完了，不再跑
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(work.runs().len(), 2);
+    assert!(work.acts().is_empty());
+}
+
+#[test]
+fn 额度用完_重置以后接着跑_或者结束() {
+    let Some(mut home) = Home::new() else { return };
+    home.env.push(("FR_KUAID_TASK_TICK".into(), "300".into()));
+    home.env.push(("FR_KUAID_TASK_RESUME".into(), "0".into()));
+    let work = Work::at(home);
+    let home = &work.home;
+    let command = claude(home);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let resets = now + 25;
+    let at = fr_core::schedule::Wall::from_minutes((resets / 60) as i64);
+    let stamp = format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        at.year,
+        at.month,
+        at.day,
+        at.hour,
+        at.minute,
+        resets % 60
+    );
+    home.write(
+        "fake/config/usage.json",
+        &json!({"rate_limits": {"limits": [
+            {"group": "session", "percent": 100, "resets_at": stamp}]}})
+        .to_string(),
+    );
+    work.add("更新", &["--command", &command, "--prompt", "full"]);
+    let id = work.start("更新");
+    let run = home.wait("查到什么时候重置", || {
+        Some(work.run(&id)).filter(|run| run["limit"]["resets"].is_u64())
+    });
+    assert_eq!(run["limit"]["resets"], resets);
+    assert!(run["end"].is_null() && run["ended"].is_null());
+    assert!(home.kuai(&["task", "runs"]).contains("等待额度重置 · "));
+    // 换成新程序照样等
+    home.run(&[
+        "api",
+        "daemon.upgrade",
+        &json!({ "exe": home.exe }).to_string(),
+    ]);
+    let run = home.wait("接着干完", || {
+        Some(work.run(&id)).filter(|run| run["end"] == "ok" || !run["ended"].is_null())
+    });
+    assert_eq!(run["end"], "ok", "{run}");
+    assert!(run["last"].as_str().unwrap().contains("继续"), "{run}");
+    assert!(run["limit"].is_null());
+
+    home.kuai(&["task", "set", "更新", "--on-quota", "stop", "--retry", "3"]);
+    let id = work.start("更新");
+    let run = home.wait("结束", || {
+        Some(work.run(&id)).filter(|run| !run["ended"].is_null())
+    });
+    assert_eq!(
+        (&run["end"], &run["reason"]),
+        (&json!("failed"), &json!("已达到用量上限"))
+    );
+    assert!(run["retry"].is_null(), "等也没用的不重试");
+}
+
+#[test]
+fn 等着额度重置时常驻进程停了_记成中断() {
+    let Some(work) = Work::new() else { return };
+    let home = &work.home;
+    let command = claude(home);
+    work.add("更新", &["--command", &command, "--prompt", "full"]);
+    let id = work.start("更新");
+    home.wait("等额度", || {
+        Some(work.run(&id)).filter(|run| run["limit"].is_object())
+    });
+    home.stop();
+    let run = work.run(&id);
+    assert_eq!(run["end"], "interrupted", "{run}");
+    assert!(run["limit"].is_null() && !run["ended"].is_null());
+}

@@ -27,6 +27,8 @@ const BANNER = /CodeBuddy Code v\d/;
 // 输入框、方框最多看这么多行
 const DRAFT_ROWS = 20;
 const BOX_ROWS = 40;
+/** 确认框的标题说的是要批准什么 */
+const ABOUT = { "Bash command": "command", "Edit file": "edit", "Create file": "edit", "Overwrite file": "edit", "Fetch": "web" };
 
 function mark(parts) {
   return crypto.createHash("sha256").update(parts.join("\u0000")).digest("hex").slice(0, 16);
@@ -129,6 +131,7 @@ function confirm(rows, end) {
       detail: body.length > 1 ? body.slice(1).join("\n") : question,
       ...(body.length > 1 ? { body: body.slice(1) } : {}),
       complete,
+      ...(ABOUT[body[0]] ? { about: ABOUT[body[0]] } : {}),
       choices,
     },
   };

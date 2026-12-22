@@ -526,6 +526,11 @@ fn ask(block: &Block) -> AskView {
             true => "approve".into(),
             false => "menu".into(),
         },
+        about: match block.title.as_str() {
+            title if title.contains("run the following command") => "command".into(),
+            title if title.contains("make the following edits") => "edit".into(),
+            _ => String::new(),
+        },
         title: block.title.clone(),
         detail: block.detail.join("\n"),
         body: block.body.clone(),

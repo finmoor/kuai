@@ -32,7 +32,7 @@
       ],
       "needs": "Node.js 20 以上",
       "path": "plugins/extra/codebuddy",
-      "digest": "5a0318f6acd1cab249c439aab7f17fb2709d5b2be73291289257d87612994192",
+      "digest": "2d25dcf6b350278a20147d113f31ea919c4c247eb9f6a32a7fe2c5d7a7926f89",
       "updated": "2026-12-22"
     },
     {

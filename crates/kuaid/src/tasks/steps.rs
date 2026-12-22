@@ -445,7 +445,7 @@ impl Tasks {
     }
 
     /// 改运行记录 `id` 并存盘；已经没有了的是 false。
-    fn edit(&self, id: &str, change: impl FnOnce(&mut Run)) -> bool {
+    pub(super) fn edit(&self, id: &str, change: impl FnOnce(&mut Run)) -> bool {
         let mut file = self.file.locked();
         let Some(run) = file.run_mut(id) else {
             return false;

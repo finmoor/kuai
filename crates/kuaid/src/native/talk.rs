@@ -14,11 +14,12 @@ use std::time::{Duration, Instant};
 
 use fr_core::agent::{
     Ask, AskKind, Brief, Choice, ChoiceKind, Context, Event, History, Info, Item, Question,
-    QuestionOption, SNAPSHOT_ITEMS, State, Status,
+    QuestionOption, SNAPSHOT_ITEMS, State, Status, ToolClass,
 };
 use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::protocol::{HookState, Response};
+use fr_core::tf;
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::{
     AskChoice, AskView, At, BindSet, Ctx, Cursor, Line, LocateAsk, LocateState, Located, Modes,
@@ -57,6 +58,8 @@ const UNSEEN: Duration = Duration::from_secs(5);
 const UNSEEN_START: Duration = Duration::from_secs(20);
 /// 记录里更早的还没给时，整份里「第一条是第几条」从这个数起（往前翻一页减一页，见 [`Core::pages`]）
 const FAR: usize = 1_000_000_000;
+/// 自动回答还没说答不答得了的提问，最多这么久不给会话列表看
+const HUSH: Duration = Duration::from_secs(10);
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -242,6 +245,41 @@ pub struct Turned {
     pub error: Option<fr_core::agent::Body>,
 }
 
+/// 程序在等人回答的一件事（[`Talk::pending`]）。
+#[derive(Debug, Clone)]
+pub struct Pending {
+    pub ask: Ask,
+    pub what: Wanted,
+    /// 一句话写它问的什么
+    pub title: String,
+}
+
+/// 停在用量上限上（[`Talk::limited`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limited {
+    /// 记录里的哪一条
+    pub item: String,
+    /// 到了哪一项，不知道是空的
+    pub which: String,
+    /// 什么时候重置（记录里写了的）
+    pub resets: Option<u64>,
+}
+
+/// 等人批准的是什么，读得准的才有。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Wanted {
+    Command {
+        line: String,
+        /// 在哪个目录里运行；空的是会话的目录
+        cwd: String,
+    },
+    Edit(Vec<fr_core::agent::FileEdit>),
+    Web(String),
+    Question,
+    /// 别的，或者读不准
+    Unclear,
+}
+
 /// 「新建对话」启动时选的（空的是没选）。
 #[derive(Debug, Clone, Default)]
 pub struct Picks {
@@ -318,6 +356,10 @@ struct Core {
     ask_mark: String,
     ask_id: String,
     asks: u64,
+    /// 新来的提问先不给会话列表看：定时任务的自动回答要先看答不答得了（[`Talk::guard`]）
+    guarded: bool,
+    /// 先不给看的那一个，和从什么时候起
+    hushed: Option<(String, Instant)>,
     whole: Whole,
     title: String,
     /// 在对话里换成的模型，和换的时候记录里写的模型：记录里的变了就照记录
@@ -360,7 +402,9 @@ pub struct Talk {
     /// 终端什么时候开的（1970 年以来的毫秒数）
     opened: u64,
     /// 程序用的哪个登录（额度按它查）
-    login: crate::quota::Login,
+    pub login: crate::quota::Login,
+    /// 开它的预设命令
+    pub command: String,
     pub program: Program,
     pub pid: u32,
     argv: Vec<String>,
@@ -488,6 +532,7 @@ impl Talk {
             cwd: session.cwd.clone(),
             opened: session.created_at() * 1000,
             login: crate::quota::Login::running(program, pid, &argv, &command),
+            command,
             program,
             pid,
             argv,
@@ -538,6 +583,8 @@ impl Talk {
                 ask_mark: String::new(),
                 ask_id: String::new(),
                 asks: 0,
+                guarded: false,
+                hushed: None,
                 whole: Whole::default(),
                 title: String::new(),
                 picked_model: None,
@@ -1233,6 +1280,7 @@ impl Talk {
                     }
                     core.asks += 1;
                     core.ask_id = format!("q{}", core.asks);
+                    core.hushed = (core.guarded).then(|| (core.ask_id.clone(), Instant::now()));
                     core.ask_mark = ask.mark.clone();
                     // 程序的菜单：让人选一样，按钮写选项自己的说法
                     let menu = matches!(ask.kind.as_str(), "menu" | "dialog");
@@ -1597,6 +1645,70 @@ impl Talk {
             .unwrap_or_default()
     }
 
+    /// 定时任务有自动回答的：新来的提问先不给会话列表看，等它说答不了（[`Self::show`]）。
+    pub fn guard(&self, on: bool) {
+        let mut core = self.core();
+        core.guarded = on;
+        if !on {
+            core.hushed = None;
+        }
+    }
+
+    /// 这个提问要人来答。
+    pub fn show(&self, ask: &str) {
+        self.core().hushed.take_if(|(id, _)| id == ask);
+    }
+
+    /// 程序在等人回答的事。
+    pub fn pending(&self) -> Option<Pending> {
+        let core = self.core();
+        let ask = core.state.asks.first()?.clone();
+        let items = &core.state.items;
+        let ctx = fr_core::agent_view::Ctx {
+            items,
+            cwd: &core.state.info.cwd,
+            asked: &ask.item,
+        };
+        let what = match &core.view {
+            Some(view) if view.ask.mark == core.ask_mark => asked(&ask, &view.ask, items),
+            _ => Wanted::Unclear,
+        };
+        let short = |path: &str| fr_core::agent_view::short_path(path, ctx.cwd);
+        let title = match &what {
+            Wanted::Command { line, .. } => {
+                let command = line.lines().next().unwrap_or_default();
+                tf!("运行 {command}", command)
+            }
+            Wanted::Edit(files) => tf!("修改 {path}", path = short(&files[0].path)),
+            _ => ctx.ask_doing(&ask).unwrap_or_else(|| ctx.ask_title(&ask)),
+        };
+        Some(Pending { ask, what, title })
+    }
+
+    /// 是不是停在用量上限上（接着说过话的不算）；还没读到记录的是 None。
+    pub fn limited(&self) -> Option<Option<Limited>> {
+        use fr_core::agent::{Body, Fail};
+        let core = self.core();
+        if core.bound != LocateState::Bound || core.r#gen.is_none() {
+            return None;
+        }
+        let last = (core.state.items.iter().rev())
+            .find(|item| !matches!(item.body, Body::Turn { .. } | Body::Notice { .. }));
+        Some(last.and_then(|item| match &item.body {
+            Body::Error {
+                fail: Fail::Limit,
+                limit,
+                resets,
+                ..
+            } if core.stage != Status::Running => Some(Limited {
+                item: item.id.clone(),
+                which: limit.clone(),
+                resets: *resets,
+            }),
+            _ => None,
+        }))
+    }
+
     /// 最后问的那一句答完了：它最后说的、出的错。还没问过、还在干、在等人回答、被打断的是 None。
     pub fn turned(&self) -> Option<Turned> {
         use fr_core::agent::Body;
@@ -1656,8 +1768,15 @@ impl Talk {
         let asked = (core.state.items.last())
             .is_some_and(|item| item.at == 0 || item.end.unwrap_or(item.at) >= self.opened);
         brief.blank = !core.worked && !asked;
-        brief.ask = (core.state.asks.first())
-            .map(|ask| fr_core::agent::AskBrief::of(ask, &core.state.items));
+        let hushed = (core.hushed.as_ref())
+            .filter(|(_, since)| since.elapsed() < HUSH)
+            .map(|(id, _)| id.as_str());
+        match core.state.asks.first() {
+            Some(ask) if Some(ask.id.as_str()) == hushed => brief.status = Status::Running,
+            ask => {
+                brief.ask = ask.map(|ask| fr_core::agent::AskBrief::of(ask, &core.state.items));
+            }
+        }
         Some(brief)
     }
 
@@ -1822,6 +1941,103 @@ impl Talk {
             };
             watcher.out.push(&done, &[]);
         }
+    }
+}
+
+/// 屏幕上的提问 `view`（出成了 `ask`）要批准的是什么：照记录里的那一条，内容和屏幕上的对得上才算。记录里
+/// 还没有的（一条回复里调用几次的，问第一次时还没写进去），命令照屏幕上的全文，改文件、访问网址的说不准。
+fn asked(ask: &Ask, view: &AskView, items: &[Item]) -> Wanted {
+    use fr_core::agent::Body;
+    match &ask.kind {
+        AskKind::Question { .. } => return Wanted::Question,
+        AskKind::Approve {
+            custom: false,
+            terminal: false,
+            ..
+        } if view.complete => {}
+        _ => return Wanted::Unclear,
+    }
+    let of = |body: &Body| match body {
+        Body::Command { command, cwd, .. } => Wanted::Command {
+            line: command.clone(),
+            cwd: cwd.clone(),
+        },
+        Body::Edit { files, .. } if !files.is_empty() => Wanted::Edit(files.clone()),
+        Body::Tool {
+            class: ToolClass::Fetch,
+            target,
+            ..
+        } => Wanted::Web(target.clone()),
+        _ => Wanted::Unclear,
+    };
+    if !ask.item.is_empty() {
+        let item = items.iter().rev().find(|item| item.id == ask.item);
+        return item.map_or(Wanted::Unclear, |item| of(&item.body));
+    }
+    // 折行、缩进不算
+    let flat = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
+    let body = view.body.join("\n");
+    let shown = match body.is_empty() {
+        true => flat(&view.detail),
+        false => flat(&body),
+    };
+    let calls = || {
+        (items.iter().rev())
+            .take_while(|item| !matches!(item.body, Body::User { .. }))
+            .filter(|item| item.running())
+            .map(|item| &item.body)
+    };
+    match view.about.as_str() {
+        "command" => {
+            let found = calls().find(|call| match call {
+                Body::Command {
+                    command, detail, ..
+                } => {
+                    let line = flat(command);
+                    line == shown || format!("{line}{}", flat(detail)) == shown
+                }
+                _ => false,
+            });
+            match found {
+                Some(call) => of(call),
+                // 屏幕上省略了的不算全文
+                None if !body.is_empty() && !body.contains('…') => Wanted::Command {
+                    line: body,
+                    cwd: String::new(),
+                },
+                None => Wanted::Unclear,
+            }
+        }
+        // 屏幕上只写着文件，写法是从会话的目录算起的
+        "edit" => {
+            let named = view.detail.lines().next().unwrap_or_default().trim();
+            let named = flat(named).replace('\\', "/");
+            let named = named.strip_prefix("./").unwrap_or(&named);
+            let mut files = Vec::new();
+            for call in calls() {
+                if let Body::Edit { files: all, .. } = call
+                    && !named.is_empty()
+                    && (all.iter()).any(|file| {
+                        let path = flat(&file.path).replace('\\', "/");
+                        path == named || path.ends_with(&format!("/{named}"))
+                    })
+                {
+                    files.extend(all.iter().cloned());
+                }
+            }
+            match files.is_empty() {
+                true => Wanted::Unclear,
+                false => Wanted::Edit(files),
+            }
+        }
+        "web" => {
+            let found = calls().find(|call| {
+                matches!(call, Body::Tool { class: ToolClass::Fetch, target, .. }
+                    if !target.is_empty() && shown.contains(&flat(target)))
+            });
+            found.map_or(Wanted::Unclear, of)
+        }
+        _ => Wanted::Unclear,
     }
 }
 

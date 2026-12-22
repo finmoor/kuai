@@ -1807,6 +1807,11 @@ pub enum TaskCmd {
         #[arg(value_name = "N", help = tr("第几步，从 1 开始；省略时列出各步"))]
         step: Option<usize>,
     },
+    #[command(about = tr("查看一次运行中自动回答了什么，依据哪条规则"))]
+    Answers {
+        #[arg(value_name = trc("参数名", "运行"))]
+        run: String,
+    },
 }
 
 #[derive(Args)]
@@ -1851,6 +1856,16 @@ pub struct TaskFields {
     pub missed: Option<MissedArg>,
     #[arg(long, value_enum, value_name = trc("参数名", "方式"), help = tr("上次运行尚未结束时"))]
     pub overlap: Option<OverlapArg>,
+    #[arg(long = "answer-within", value_name = trc("参数名", "时长"), help = tr("等待回答最多多久，超过后结束本次运行，如 30m、2h；0 表示一直等待（默认）"))]
+    pub answer_within: Option<String>,
+    #[arg(long = "on-quota", value_enum, value_name = trc("参数名", "方式"), help = tr("额度用完时"))]
+    pub on_quota: Option<QuotaArg>,
+    #[arg(long, value_name = "N", help = tr("启动失败、运行失败、超时后重试几次；0 表示不重试（默认）"))]
+    pub retry: Option<u32>,
+    #[arg(long = "retry-every", value_name = trc("参数名", "时长"), help = tr("重试的间隔，如 30s、10m；新设重试时默认 10m"))]
+    pub retry_every: Option<String>,
+    #[arg(long, value_name = trc("参数名", "规则"), allow_hyphen_values = true, help = tr("自动回答，可重复，自上而下匹配，* 匹配任意文字：\"command npm test* = allow\"、\"edit .env* = deny\"、\"web docs.example.com = allow\"、\"question 是否提交 = 不提交\"（first 表示选择第一项）。未匹配的等待回答。替换原有规则；以 + 开头时加在原有规则之后；- 表示清空"))]
+    pub answer: Vec<String>,
     #[arg(long = "notify-done", value_name = "yes|no", help = tr("完成时通知（等待确认、启动失败总是通知）"))]
     pub notify_done: Option<Toggle>,
     #[arg(long, value_name = "yes|no", help = tr("启用"))]
@@ -1889,6 +1904,14 @@ pub enum MissedArg {
     CatchUp,
     #[value(help = tr("跳过"))]
     Skip,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum QuotaArg {
+    #[value(help = tr("等待重置后继续"))]
+    Wait,
+    #[value(help = tr("结束本次运行"))]
+    Stop,
 }
 
 #[derive(Clone, Copy, ValueEnum)]

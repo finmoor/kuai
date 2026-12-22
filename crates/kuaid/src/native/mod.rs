@@ -62,9 +62,9 @@ pub use plugins::{hosted_item, hosted_programs, provides, serve, set_machine};
 use running::Running;
 pub use running::{HANDSHAKE, find_in, plugin_command, search_path, stray};
 pub use source::{is_git, split_login};
-pub use talk::Picks;
 use talk::Talk;
 pub use talk::plain_screen;
+pub use talk::{Limited as Hit, Pending as Asked, Picks, Wanted};
 pub use trace::FILE as TRACE_FILE;
 
 use crate::out::Outbox;
@@ -376,6 +376,11 @@ impl Native {
     /// 定时任务的一次运行没跑成。
     pub fn task_failed(&self, task: fr_core::notice::TaskRef, reason: &str) {
         self.0.notices.task_failed(&self.0.plugins, task, reason);
+    }
+
+    /// 定时任务的一次运行还在等人回答，快到时限了。
+    pub fn task_asks(&self, task: fr_core::notice::TaskRef, text: &str) {
+        self.0.notices.task_asks(&self.0.plugins, task, text);
     }
 
     /// 定时任务的一次运行（含运行后的步骤）做完了、没做成。
@@ -827,6 +832,58 @@ impl Native {
     /// 终端 `term` 里的程序答完了这一轮没有：没连着对话、还在干活、在等人的是 None。
     pub fn turned(&self, term: &str) -> Option<talk::Turned> {
         self.0.talk(term)?.turned()
+    }
+
+    /// 终端 `term` 里的程序在等人回答的事。
+    pub fn pending(&self, term: &str) -> Option<talk::Pending> {
+        self.0.talk(term)?.pending()
+    }
+
+    /// 见 [`Talk::guard`]。
+    pub fn guard(&self, term: &str, on: bool) {
+        if let Some(talk) = self.0.talk(term) {
+            talk.guard(on);
+        }
+    }
+
+    /// 见 [`Talk::show`]。
+    pub fn show_ask(&self, term: &str, ask: &str) {
+        if let Some(talk) = self.0.talk(term) {
+            talk.show(ask);
+        }
+    }
+
+    /// 见 [`Talk::limited`]。
+    pub fn limited(&self, term: &str) -> Option<Option<talk::Limited>> {
+        self.0.talk(term)?.limited()
+    }
+
+    /// 终端 `term` 里的程序用的登录，用满的那几项额度都重置是什么时候（1970 年以来的秒数）；查不到是
+    /// None。会去读一次，要一会儿。
+    pub fn quota_resets(&self, term: &str) -> Option<u64> {
+        let talk = self.0.talk(term)?;
+        crate::quota::resets(self, &talk.login, &talk.command)
+    }
+
+    /// 额度重置了：关掉程序自己开的菜单，发一句「继续」。
+    pub fn go_on(&self, term: &str) -> Result<()> {
+        let talk = self.talk(term)?;
+        if let Some(pending) = talk.pending()
+            && let fr_core::agent::AskKind::Approve { choices, .. } = &pending.ask.kind
+            && let Some(cancel) =
+                (choices.iter()).find(|choice| choice.kind == fr_core::agent::ChoiceKind::Cancel)
+        {
+            talk.answer(&pending.ask.id, &cancel.id, "", &[])?;
+        }
+        let since = Instant::now();
+        loop {
+            match talk.send(tr("继续")) {
+                Err(err) if not_ready(&err) && since.elapsed() < AFTER_ANSWER => {
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                sent => return sent,
+            }
+        }
     }
 
     /// 终端 `term` 里的程序连上对话了。

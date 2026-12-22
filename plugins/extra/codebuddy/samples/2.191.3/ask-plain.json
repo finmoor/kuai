@@ -171,6 +171,7 @@
         "Echo test string"
       ],
       "complete": true,
+      "about": "command",
       "choices": [
         {
           "id": "allow",

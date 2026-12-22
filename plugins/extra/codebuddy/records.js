@@ -58,7 +58,7 @@ function toolBody(name, args) {
   const target = String(args.file_path ?? args.path ?? args.notebook_path ?? "");
   switch (name.toLowerCase()) {
     case "bash":
-      return { kind: "command", command: String(args.command ?? ""), output: "" };
+      return { kind: "command", command: String(args.command ?? ""), ...(args.description ? { detail: String(args.description) } : {}), output: "" };
     case "read":
       return { kind: "tool", class: "read", name, target, detail: args.offset ? `${args.offset}+${args.limit ?? ""}` : "", output: "" };
     case "glob":

@@ -166,6 +166,7 @@ serve({
   "body": ["npm test"],
   "complete": true,
   "item": "c1",
+  "about": "command",
   "choices": [
     {"id": "allow", "kind": "allow", "label": "Yes", "key": "1", "selected": true},
     {"id": "session", "kind": "session", "label": "Yes, and don't ask again for npm test", "key": "2", "scope": "npm test"},
@@ -187,6 +188,7 @@ serve({
 
 - `complete`：要做的事和每个选项会放开什么都读全了。没读全的不出选项，请人到终端看。
 - `item`：问的是记录里哪一条（它的 `id`），各端照那一条画命令、对比。认不出不写。
+- `about`：要批准的是什么。`command` 运行命令（`body` 是命令）、`edit` 改文件、`web` 访问网址，别的不写。定时任务的自动回答照它和记录里的那一条判断，两样都没有的等人回答。
 - `choices` 照屏幕上的先后。`id` 自己定；`key` 是按哪个键选它；`selected` 是指着的那一项；`checked` 勾上了；`hint` 是写在后面的说明；`current` 是现在用着的（`label` 里去掉打的勾、`(current)`）；`scope` 是「以后不再询问」放开到什么范围。
 - 选项的 `kind`：`allow` 允许、`session` 本会话不再询问、`always` 一直不再询问、`deny` 拒绝、`abort` 拒绝并停下、`cancel` 关掉、`other` 别的。`question`、`plan` 里另有 `text`（指着它能自己写，`label` 是已经写的字）和 `submit`（多选的「交」）。
 - 选项没有自己的键时写 `nav`：挪动的 `prev`、`next`，确认的 `confirm`，勾选的 `toggle`。

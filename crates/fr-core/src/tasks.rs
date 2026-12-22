@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::i18n::tr;
 use crate::moment::Moment;
 use crate::program::Program;
+use crate::rules::{Answered, Rules};
 use crate::schedule::{Schedule, Wall};
 use crate::steps::{self, End, Job, Step, StepRun, StepState, When};
 use crate::task::{Confirm, Launch};
@@ -90,6 +91,9 @@ pub struct Task {
     /// 运行后依次做的：AI 答完这一轮、命令的退出码是 0 才做，一步失败，后面的不做
     #[serde(default)]
     pub after: Vec<Step>,
+    /// 等人回答、额度用完、没成时怎么办，自动回答
+    #[serde(default)]
+    pub rules: Rules,
     #[serde(default = "yes")]
     pub enabled: bool,
     #[serde(default)]
@@ -451,6 +455,15 @@ pub enum Trigger {
     Manual,
     /// 触发器叫起来的（[`Task::on`]）
     Event,
+    /// 上一次没成，照规则再跑一次（[`crate::rules::Retry`]）
+    Retry,
+}
+
+impl Trigger {
+    /// 到点、触发器叫起来的：任务停用了、改了计划的不再运行。
+    pub fn planned(self) -> bool {
+        !matches!(self, Trigger::Manual | Trigger::Retry)
+    }
 }
 
 /// 一次运行的结果。会话还在不在、程序在不在输出，看终端列表。
@@ -590,12 +603,61 @@ pub struct Run {
     /// 有一步说改动已经交出去了（合并请求开好了）：那时工作树在哪个提交。没有别的改动就删工作树
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clean: Option<String>,
+    /// 自动回答过的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered: Vec<Answered>,
+    /// 设了等待时限的：现在在等人回答什么。超时结束的留着
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub asked: String,
+    /// 到这时还没人回答就结束这次（1970 年以来的秒数）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<u64>,
+    /// 快到时限了，已经再提醒过一次
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reminded: bool,
+    /// 额度用完了，在等重置
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<Limited>,
+    /// 这是第几次重试；0 不是重试的
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub attempt: u32,
+    /// 没成，到这时再跑一次（1970 年以来的秒数）；跑了、不跑了的清掉
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<u64>,
+}
+
+/// 额度用完了。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limited {
+    /// 哪一项：`5h`、`7d` 这样的编号，不知道是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub which: String,
+    /// 什么时候接着跑（1970 年以来的秒数）；还不知道是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets: Option<u64>,
 }
 
 impl Run {
+    /// 收场规则管着的：AI 的第一轮还没完。
+    pub fn ruled(&self) -> bool {
+        self.outcome == Outcome::Started
+            && self.term.is_some()
+            && self.ended.is_none()
+            && self.end.is_none()
+            && !(self.detached || self.direct || self.pending)
+    }
+
     /// 还有步骤没做完：运行前的在做，或者运行后的还没做、在做。
     pub fn unfinished(&self) -> bool {
         self.outcome == Outcome::Waiting || self.steps.iter().any(|step| step.state.left())
+    }
+
+    /// 不再等人回答、等额度了。
+    pub fn heard(&mut self) {
+        self.asked.clear();
+        self.deadline = None;
+        self.reminded = false;
+        self.limit = None;
     }
 
     /// 没做到的步骤不做了。
@@ -762,6 +824,9 @@ pub fn run_state(
             false => RunState::Unknown,
         };
     };
+    if run.limit.is_some() && look.state != TermState::Unknown {
+        return RunState::Quota;
+    }
     let state = match (look.state, look.hook) {
         (TermState::Unknown, _) => RunState::Unknown,
         (_, Some(HookState::Asking)) => RunState::Asking,
@@ -894,7 +959,7 @@ impl Clock {
     }
 }
 
-/// 触发器叫起来的一次，见 [`TaskFile::owed`]。
+/// 触发器叫起来的、要重试的一次，见 [`TaskFile::owed`]。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Owed {
     /// 占好的运行记录编号
@@ -903,6 +968,14 @@ pub struct Owed {
     /// 触发器说的原因
     #[serde(default)]
     pub summary: String,
+    /// 重试的是第几次（[`Run::attempt`]）；0 是触发器叫的
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub attempt: u32,
+    /// 重试的：到这时才启动（1970 年以来的秒数），重试的是哪一次运行
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub due: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub of: String,
 }
 
 /// 有步骤没做完的运行，启动时那一刻的任务，见 [`TaskFile::snaps`]。
@@ -936,7 +1009,8 @@ pub struct TaskFile {
     /// 下一个运行记录的编号
     #[serde(default)]
     pub next_run: u64,
-    /// 触发器叫了、还没启动完的（命令还没输完）：kuaid 退出、换成新程序的，下一个接着启动。不推给客户端
+    /// 触发器叫了、等着重试的，还没启动完（命令还没输完）：kuaid 退出、换成新程序的，下一个接着启动。
+    /// 不推给客户端
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owed: Vec<Owed>,
     /// 步骤没做完的几次运行启动时的任务：步骤照这一份做，之后改了、删了任务不影响；kuaid 退出、换成新程序
@@ -992,6 +1066,7 @@ impl TaskFile {
                         bail!(tr("任务已在别处修改，请关闭后重新打开"));
                     }
                     check(&task)?;
+                    task.rules.check().map_err(|why| anyhow::anyhow!(why))?;
                     if !task.dir.is_empty()
                         && next.tasks.iter().any(|other| {
                             other.id != task.id && other.dir.eq_ignore_ascii_case(&task.dir)
@@ -1001,10 +1076,18 @@ impl TaskFile {
                     }
                     match next.task_mut(&task.id) {
                         Some(old) => {
+                            let (id, calm) = (
+                                task.id.clone(),
+                                task.rules.retry.is_none() || old.enabled && !task.enabled,
+                            );
                             task.rev = old.rev;
                             if task != *old {
                                 task.rev += 1;
                                 *old = task;
+                            }
+                            // 不再重试了、暂停了的，等着的也不跑了
+                            if calm {
+                                next.drop_retries(&id);
                             }
                         }
                         None => {
@@ -1023,6 +1106,7 @@ impl TaskFile {
                     }
                     next.tasks.retain(|task| task.id != *id);
                     next.runs.retain(|run| run.task != *id);
+                    next.drop_retries(id);
                 }
                 TaskOp::Enable { id, enabled } => {
                     let task = next
@@ -1031,6 +1115,10 @@ impl TaskFile {
                     if task.enabled != *enabled {
                         task.enabled = *enabled;
                         task.rev += 1;
+                    }
+                    // 暂停了：等着的重试也不跑了
+                    if !*enabled {
+                        next.drop_retries(id);
                     }
                 }
                 TaskOp::Detach { run } => {
@@ -1071,6 +1159,24 @@ impl TaskFile {
             *self = next;
         }
         Ok(changed)
+    }
+
+    /// 任务 `id` 等着的重试不跑了。
+    pub fn drop_retries(&mut self, id: &str) {
+        self.owed.retain(|one| one.task != id || one.attempt == 0);
+        for run in self.runs.iter_mut().filter(|run| run.task == id) {
+            run.retry = None;
+        }
+    }
+
+    /// 运行 `id` 没成、等着的重试不跑了；没有在等的是 false。
+    pub fn drop_retry(&mut self, id: &str) -> bool {
+        let before = self.owed.len();
+        self.owed.retain(|one| one.of != id || id.is_empty());
+        if let Some(run) = self.run_mut(id) {
+            run.retry = None;
+        }
+        self.owed.len() != before
     }
 
     /// 做完了的、运行记录已经没有了的，启动时的任务不再留着。
@@ -1126,7 +1232,34 @@ impl TaskFile {
 
     /// 有没有启用的、会按时运行的任务：有就不该因为空闲退出。
     pub fn has_scheduled(&self) -> bool {
-        self.tasks.iter().any(|task| task.enabled && task.timed())
+        !self.owed.is_empty() || self.tasks.iter().any(|task| task.enabled && task.timed())
+    }
+
+    /// 运行 `id` 没成：照任务的规则排一次重试。不用重试了的是 false。
+    pub fn owe(&mut self, id: &str, now: u64) -> bool {
+        let Some(run) = self.runs.iter().find(|run| run.id == id) else {
+            return false;
+        };
+        let retry = (self.task(&run.task)).and_then(|task| task.rules.retry);
+        let Some(retry) = retry.filter(|retry| run.attempt < retry.times && run.retry.is_none())
+        else {
+            return false;
+        };
+        let due = now + retry.every;
+        let (task, summary, attempt) = (run.task.clone(), run.cause.clone(), run.attempt + 1);
+        let run = self.reserve_run();
+        self.owed.push(Owed {
+            run,
+            task,
+            summary,
+            attempt,
+            due,
+            of: id.to_string(),
+        });
+        if let Some(run) = self.run_mut(id) {
+            run.retry = Some(due);
+        }
+        true
     }
 }
 
@@ -1152,7 +1285,7 @@ pub fn keep_unknown(ops: &mut [TaskOp], file: &TaskFile, client: &str) {
 }
 
 /// 不认得就不会写出来的几项（认得的总是写，见 [`Task::job`]）
-const LATER: [&str; 3] = ["job", "before", "after"];
+const LATER: [&str; 4] = ["job", "before", "after", "rules"];
 
 /// 发来的 `task.apply`（没解析的）里整个换掉的任务少了 [`LATER`] 里的：发来的一方不认得，照存着的补上。
 pub fn fill_absent(params: &mut serde_json::Value, file: &TaskFile) {
@@ -1626,6 +1759,7 @@ mod tests {
             job: None,
             before: Vec::new(),
             after: Vec::new(),
+            rules: Default::default(),
             enabled: true,
             missed: Missed::CatchUp,
             overlap: Overlap::Skip,
@@ -2522,6 +2656,109 @@ mod tests {
         let same = file.task("a").unwrap().clone();
         assert!(!file.apply(&[set(&same)]).unwrap());
         assert_eq!(file.task("a").unwrap().rev, 1);
+    }
+
+    #[test]
+    fn 没成的照规则排重试_暂停了去掉了的不再跑() {
+        use crate::rules::Retry;
+        let mut file = TaskFile::default();
+        let mut one = task("a");
+        one.schedule = Schedule::Manual;
+        one.enabled = true;
+        file.apply(&[set(&one)]).unwrap();
+        let failed = |file: &mut TaskFile, attempt| {
+            file.add_run(Run {
+                task: "a".into(),
+                outcome: Outcome::Failed,
+                attempt,
+                cause: "b.txt".into(),
+                ..Default::default()
+            })
+        };
+        let first = failed(&mut file, 0);
+        assert!(!file.owe(&first, 100), "没设重试");
+        assert!(!file.has_scheduled());
+
+        let retry = |file: &mut TaskFile, times| {
+            let mut one = file.task("a").unwrap().clone();
+            one.rules.retry = Some(Retry { times, every: 60 });
+            file.apply(&[set(&one)]).unwrap();
+        };
+        retry(&mut file, 2);
+        assert!(file.owe(&first, 100));
+        assert!(!file.owe(&first, 100), "一次只排一回");
+        assert!(file.has_scheduled(), "等着重试的不空闲退出");
+        let owed = file.owed[0].clone();
+        assert_eq!(
+            (owed.attempt, owed.due, owed.of.as_str()),
+            (1, 160, &*first)
+        );
+        assert_eq!((owed.task.as_str(), owed.summary.as_str()), ("a", "b.txt"));
+        assert_ne!(owed.run, first);
+        assert_eq!(file.run_mut(&first).unwrap().retry, Some(160));
+        // 用完了次数
+        let last = failed(&mut file, 2);
+        assert!(!file.owe(&last, 100));
+
+        // 改别的不影响；暂停、次数改成 0、点取消、删了任务的不再跑
+        retry(&mut file, 3);
+        assert_eq!(file.owed.len(), 1);
+        assert!(file.drop_retry(&first) && !file.drop_retry(&first));
+        assert_eq!(file.run_mut(&first).unwrap().retry, None);
+        assert!(file.owe(&first, 100));
+        let enable = |enabled| TaskOp::Enable {
+            id: "a".into(),
+            enabled,
+        };
+        file.apply(&[enable(false)]).unwrap();
+        assert!(file.owed.is_empty() && file.run_mut(&first).unwrap().retry.is_none());
+        // 停用着的（一次性的用掉了计划）照样重试
+        assert!(file.owe(&first, 100));
+        retry(&mut file, 0);
+        assert!(file.owed.is_empty());
+        assert!(file.task("a").unwrap().rules.retry.is_none());
+        retry(&mut file, 1);
+        assert!(file.owe(&first, 100));
+        file.apply(&[TaskOp::Remove { id: "a".into() }]).unwrap();
+        assert!(file.owed.is_empty());
+    }
+
+    #[test]
+    fn 等额度重置的状态_规则填错了存不下() {
+        let run = Run {
+            outcome: Outcome::Started,
+            term: Some("t1".into()),
+            limit: Some(Limited {
+                which: "5h".into(),
+                resets: Some(1),
+            }),
+            ..Default::default()
+        };
+        let look = RunLook {
+            state: crate::session_state::TermState::Idle,
+            seen: true,
+            hook: None,
+        };
+        assert_eq!(run_state(&run, Some(look), None, true), RunState::Quota);
+        // 会话结束了就不等了
+        assert_ne!(run_state(&run, None, None, true), RunState::Quota);
+
+        let mut one = task("a");
+        one.rules.wait = 31 * 86400;
+        let mut file = TaskFile::default();
+        assert_eq!(
+            file.apply(&[set(&one)]).unwrap_err().to_string(),
+            "等待时限最多 30 天"
+        );
+        // 不认得规则的客户端发来的，照存着的留下
+        one.rules.wait = 60;
+        file.apply(&[set(&one)]).unwrap();
+        let mut old = serde_json::to_value(&one).unwrap();
+        assert_eq!(old["rules"], serde_json::json!({"wait": 60}));
+        old.as_object_mut().unwrap().remove("rules");
+        let mut params = serde_json::json!({"ops": [{"op": "set", "task": old}]});
+        fill_absent(&mut params, &file);
+        assert_eq!(params["ops"][0]["task"]["rules"]["wait"], 60);
     }
 
     #[test]
