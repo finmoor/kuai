@@ -1,7 +1,7 @@
 # VNC 远程桌面。功能点：连接方式的网页视图（plugins/docs/connect.md）。画面用 noVNC，见 page/novnc/README.md。
 protocol = 4
 name = "vnc"
-version = "0.1.0"
+version = "1.0.0"
 about = "在 SSH 页连接 VNC 远程桌面：画面、键盘、鼠标、剪贴板"
 about_en = "Connects to VNC remote desktops from the SSH page: screen, keyboard, mouse, and clipboard"
 run = ["node", "main.js"]

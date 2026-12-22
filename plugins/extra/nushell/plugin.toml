@@ -1,7 +1,7 @@
 # 在 Nushell 的终端里敲命令、认提示符。功能点：shell（plugins/docs/shell.md）。
 protocol = 4
 name = "nushell"
-version = "0.1.0"
+version = "1.0.0"
 about = "在 Nushell 终端中运行命令、识别提示符"
 about_en = "Runs commands and recognizes the prompt in Nushell terminals"
 needs = "Nushell 0.96 以上"

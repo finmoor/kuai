@@ -1,7 +1,9 @@
 # 文件、仓库菜单里「复制网页链接」。功能点：命令（plugins/docs/command.md）、设置（plugins/docs/settings.md）。
 protocol = 4
 name = "permalink"
-version = "0.1.0"
+version = "1.0.0"
+about = "复制文件和仓库的网页链接"
+about_en = "Copies web links to files and repositories"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上、Git"
 

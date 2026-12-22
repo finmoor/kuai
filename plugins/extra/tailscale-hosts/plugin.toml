@@ -1,7 +1,9 @@
 # 列出 Tailscale 网络里的主机。功能点：主机来源（plugins/docs/hosts.md）。
 protocol = 4
 name = "tailscale-hosts"
-version = "0.1.0"
+version = "1.0.0"
+about = "列出 Tailscale 网络中的主机"
+about_en = "Lists the hosts in your Tailscale network"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上、Tailscale"
 

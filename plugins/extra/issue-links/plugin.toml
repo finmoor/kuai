@@ -1,7 +1,7 @@
 # 工单号、`#12`、提交号变成链接。功能点：链接识别（plugins/docs/link.md）、设置（plugins/docs/settings.md）。
 protocol = 4
 name = "issue-links"
-version = "0.1.0"
+version = "1.0.0"
 about = "识别终端、对话和提交说明中的工单号、#12 和提交号"
 about_en = "Recognizes ticket keys, #12 and commit hashes in terminals, chats and commit messages"
 run = ["node", "main.js"]

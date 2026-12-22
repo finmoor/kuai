@@ -2,7 +2,9 @@
 # 设置（plugins/docs/settings.md）。
 protocol = 4
 name = "opencode-budget"
-version = "0.1.0"
+version = "1.0.0"
+about = "显示 OpenCode 本月花费占预算的比例"
+about_en = "Shows OpenCode spending this month against a budget"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上、OpenCode 2.5 以上"
 

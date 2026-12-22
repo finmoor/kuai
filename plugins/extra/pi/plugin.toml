@@ -5,7 +5,9 @@
 #   kuai plugin check <这个目录>    握手，拿 samples/ 里的画面核对认得对不对
 protocol = 4
 name = "pi-agent"
-version = "0.1.0"
+version = "1.0.0"
+about = "在对话中使用 pi"
+about_en = "Use pi in chats"
 run = ["node", "main.js"]
 needs = "Node.js 20 以上"
 

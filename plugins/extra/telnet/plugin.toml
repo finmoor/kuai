@@ -1,7 +1,7 @@
 # Telnet 连接。功能点：连接方式（plugins/docs/connect.md）。
 protocol = 4
 name = "telnet"
-version = "0.1.0"
+version = "1.0.0"
 about = "在 SSH 页连接 Telnet 设备和服务"
 about_en = "Connects to Telnet devices and services from the SSH page"
 run = ["node", "main.js"]

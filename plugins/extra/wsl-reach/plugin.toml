@@ -1,7 +1,9 @@
 # 连接这台电脑上的 WSL 发行版。功能点：接入方式（plugins/docs/reach.md）、主机来源（plugins/docs/hosts.md）。
 protocol = 4
 name = "wsl-reach"
-version = "0.1.0"
+version = "1.0.0"
+about = "将 WSL 发行版作为主机管理"
+about_en = "Manage WSL distributions as hosts"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上、WSL"
 

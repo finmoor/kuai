@@ -2,7 +2,9 @@
 # 设置（plugins/docs/settings.md）。
 protocol = 4
 name = "disk-watch"
-version = "0.1.0"
+version = "1.0.0"
+about = "磁盘将满时通知"
+about_en = "Notifies you when a disk is almost full"
 run = ["node", "main.js"]
 needs = "Node.js 18.15 以上"
 # 隔几分钟看一次磁盘：一直跑着
