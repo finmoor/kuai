@@ -24,7 +24,7 @@ use fr_core::tasks::{ModelAsk, ModelInfo, ModelList};
 use fr_core::tf;
 use serde_json::Value;
 
-use crate::launch_env::{self, Env};
+use crate::launch_env::Env;
 
 /// 读到的存多久
 const KEPT: Duration = Duration::from_secs(600);
@@ -63,12 +63,10 @@ pub fn list(
     let list = match source {
         Some(Models::CodexCache) => codex(&ask.command)?,
         Some(Models::OpenCode) => {
-            run_models(&ask.command, &format!("models{server}"), parse_opencode)?
+            let args = format!("models{server}");
+            run_models(program, &ask.command, &args, parse_opencode)?
         }
-        Some(Models::Agy) => {
-            let args = crate::programs::quiet_args(program, "models");
-            run_models(&ask.command, &args, parse_agy)?
-        }
+        Some(Models::Agy) => run_models(program, &ask.command, "models", parse_agy)?,
         Some(Models::QwenSettings) => qwen(&ask.command)?,
         Some(Models::Plugin) => {
             let caps = plugin(program, &ask.command, ask.refresh)
@@ -221,12 +219,18 @@ fn parse_codex(text: &str) -> Result<Vec<ModelInfo>> {
 }
 
 /// 运行 `<程序> <args>`（`models`），按 `parse` 读出模型。
-fn run_models(command: &str, args: &str, parse: fn(&str) -> Vec<ModelInfo>) -> Result<ModelList> {
+fn run_models(
+    program: Program,
+    command: &str,
+    args: &str,
+    parse: fn(&str) -> Vec<ModelInfo>,
+) -> Result<ModelList> {
+    let asked = crate::programs::ask(program, command, args, WAIT);
     let program = task::program_word(command)
         .map(task::program_name)
         .unwrap_or_default();
-    let out = launch_env::run(command, args, WAIT)
-        .with_context(|| tf!("运行 {program} models 失败", program = program.as_str()))?;
+    let out =
+        asked.with_context(|| tf!("运行 {program} models 失败", program = program.as_str()))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let models = parse(&strip_ansi(&text));
     // 找不到命令：sh 是 127，cmd 是 9009
