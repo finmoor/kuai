@@ -4,10 +4,12 @@
 const assert = require("node:assert/strict");
 const childProcess = require("node:child_process");
 const fs = require("node:fs");
+const http = require("node:http");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const vm = require("node:vm");
 
 const SDK = path.join(__dirname, "kuai.js");
 
@@ -222,6 +224,26 @@ test("问 kuaid：答了、报了错、没答；触发、记录变了是通知",
   assert.deepEqual((await one.next((message) => message.method === "records.dirty")).params, { at: { session: "t1" } });
   one.child.stdin.end();
   await one.closed;
+});
+
+test("开发文档：代码都读得进去，SDK 那一段运行得了，每个函数都写到了", async () => {
+  const docs = path.join(__dirname, "..", "docs");
+  const code = (file) => [...fs.readFileSync(path.join(docs, file), "utf8").matchAll(/^```js\r?\n([\s\S]*?)^```/gm)].map((found) => found[1]);
+  for (const block of fs.readdirSync(docs).flatMap(code)) new vm.Script(`(async () => {${block}\n})`);
+
+  const about = fs.readFileSync(path.join(docs, "protocol.md"), "utf8");
+  for (const name of Object.keys(require(SDK))) assert.match(about, new RegExp(`\\b${name}\\b`), `没写 ${name}`);
+
+  const [example] = code("protocol.md");
+  const server = http.createServer((_, reply) => reply.end()).listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.on("listening", resolve));
+  const one = plugin(example.replace('"./kuai.js"', JSON.stringify(SDK)));
+  await one.call("initialize", { ...HELLO, settings: { server: `http://127.0.0.1:${server.address().port}/` } });
+  const target = { kind: "file", path: "/srv/a.txt" };
+  assert.deepEqual((await one.call("command.run", { command: "hello", target, by: { lang: "zh-CN" } })).result, { message: "/srv/a.txt" });
+  one.child.stdin.end();
+  await one.closed;
+  server.close();
 });
 
 test("数据目录：存下读得回，读不了的是给的那个", async () => {

@@ -14,7 +14,6 @@ features = [
   { id = "launch" },
   { id = "resume" },
   { id = "locate" },
-  # 会话号写在启动的命令里，不用另找线索
   { id = "records" },
   # 能选的模型、思考深度、命令问服务
   { id = "caps" },
