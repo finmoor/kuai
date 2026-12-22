@@ -396,6 +396,9 @@ fn starts_input(row: &Row) -> bool {
 pub fn prompt_rest(text: &str) -> Option<&str> {
     let text = unbox(text);
     let trimmed = text.trim_start();
+    if let Some(typed) = crate::shell::typed(trimmed) {
+        return Some(typed);
+    }
     // Claude Code、Codex、Python、starship 这类；`>> ` 是 PowerShell 多行语句的续行
     for prefix in ["❯ ", "› ", "> ", ">>> ", "... ", ">> "] {
         if let Some(rest) = trimmed.strip_prefix(prefix) {
@@ -432,10 +435,14 @@ pub fn prompt_rest(text: &str) -> Option<&str> {
 ///   `HKLM:\` 这类不是文件系统的不算）。
 /// - bash、sh（Debian、Ubuntu 默认）：`user@host:/path$ `、`root@host:~/dir# `，前面可以有 `(环境名) `。
 /// - fish：`user@host ~/dir> `。
+/// - 插件带来的 shell（[`crate::shell`]）：照它写的，先于上面几种。
 ///
 /// 终端里点相对路径时，往上找最近的一行，按它写的目录算（命令打出来的路径是相对它当时所在的目录的）。
 pub fn prompt_dir(text: &str) -> Option<String> {
     let text = unbox(text).trim_start();
+    if let Some(dir) = crate::shell::dir(text) {
+        return Some(dir.to_string());
+    }
     if let Some(rest) = text.strip_prefix("PS ") {
         let dir = match rest.find("> ") {
             Some(at) => &rest[..at],
@@ -1800,6 +1807,24 @@ mod tests {
         ]);
         assert_eq!(reply_after(&history, 0, 6, 2), ["● 第一行回复", "第二行"]);
         assert_eq!(reply_after(&history, 5, 6, 2), Vec::<String>::new());
+    }
+
+    #[test]
+    fn 插件带来的_shell_照它的提示符认() {
+        crate::shell::tests::install(crate::shell::tests::nu());
+        for (line, typed, dir) in [
+            ("~/app> ls -a", "ls -a", Some("~/app")),
+            ("~/app>", "", Some("~/app")),
+            (r"C:\a b\c> git status", "git status", Some(r"C:\a b\c")),
+            // 自带的几种照旧
+            (r"PS C:\x> ls", "ls", Some(r"C:\x")),
+            ("me@box:~/a$ ls", "ls", Some("~/a")),
+            ("❯ 你好", "你好", None),
+        ] {
+            assert_eq!(super::prompt_rest(line), Some(typed), "{line}");
+            assert_eq!(super::prompt_dir(line).as_deref(), dir, "{line}");
+        }
+        assert_eq!(super::prompt_rest("a> b"), None);
     }
 
     #[test]

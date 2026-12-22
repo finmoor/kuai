@@ -60,6 +60,8 @@ pub const API: u32 = 1;
 /// - `plugins`：插件的安装、启用，各家程序由谁提供（`plugin.*`，见 [`crate::plugins`]）
 /// - `notify`：通知渠道（`notify.*`，见 [`crate::notice`]）和定时任务的触发器（`task.triggers`）
 /// - `system`：主机信息（`system.watch`，见 [`crate::system`]）
+/// - `shells`：列出能选的 shell（[`crate::shell::LIST`]）；插件的 `@` 候选、链接识别（`plugin.mention`、
+///   `plugin.link.*`）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -90,6 +92,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_PLUGINS,
     CAP_NOTIFY,
     CAP_SYSTEM,
+    CAP_SHELLS,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
@@ -105,6 +108,9 @@ pub const CAP_NOTIFY: &str = "notify";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_SYSTEM: &str = "system";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_SHELLS: &str = "shells";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PROXY: &str = "proxy";
@@ -1068,8 +1074,8 @@ pub struct Hello {
     /// [`crate::program::Program::confirm_usable`]）
     #[serde(default)]
     pub root: bool,
-    /// Windows 上终端默认开的 shell（程序路径，sshd 配的或找到的）：客户端按它引用命令里的参数。
-    /// 别的系统、旧版 kuaid 为空
+    /// 终端默认开的 shell（程序路径，登录 shell，Windows 上是 sshd 配的或找到的）：客户端按它引用命令里
+    /// 的参数。旧版 kuaid 为空
     #[serde(default)]
     pub shell: String,
     /// 这台主机上另有的 AI 程序（插件带来的）、哪些程序能开成对话
@@ -1285,7 +1291,7 @@ pub struct TermOpen {
     pub rows: u16,
     /// 开哪个 shell：程序和参数。空着由 kuaid 定：Linux 上是登录 shell，
     /// Windows 上是 sshd 配的默认 shell。只在新开会话时用，接上已有的会话时不管。
-    /// 现在只有 Windows 上的 kuaid 认：本机的 Kuai 经它开终端时带上设置里选的 shell
+    /// 能选哪些见 [`crate::shell::LIST`]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shell: Vec<String>,
     /// 新开的会话里由 kuaid 替用户输入的命令和第一句话（见 [`TermLaunch`]）。接上已有的

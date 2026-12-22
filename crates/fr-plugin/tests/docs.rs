@@ -447,14 +447,16 @@ fn names_in(source: &str, kind: &str) -> Vec<String> {
     lines.next().unwrap_or_else(|| panic!("找不到类型 {kind}"));
     let mut names = Vec::new();
     let mut renamed: Option<String> = None;
-    // 不认得的（`serde(other)`）不是一个取值
+    // 不认得的（`serde(other)`）、清单里写不了的（`skip`）不是一个取值；摊开的（`flatten`）看它自己的类型
     let mut unknown = false;
     for line in lines.take_while(|line| *line != "}") {
         let line = line.trim();
         if let Some((_, rest)) = line.split_once("rename = \"") {
             renamed = rest.split('"').next().map(str::to_string);
         }
-        unknown |= line == "#[serde(other)]";
+        unknown |= ["other", "skip", "flatten"]
+            .iter()
+            .any(|one| line == format!("#[serde({one})]"));
         let word = line.trim_start_matches("pub ").trim_start_matches("r#");
         let end = word.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
         let (word, rest) = word.split_at(end.unwrap_or(word.len()));
@@ -526,6 +528,7 @@ fn 字段都写到了() {
             ]),
         ),
         (core("quota.rs"), listed(&["Window"])),
+        (core("shell.rs"), listed(&["Def", "Quote"])),
         (
             core("program.rs"),
             listed(&["ResumeDef", "SetupDef", "ArgsDef"]),

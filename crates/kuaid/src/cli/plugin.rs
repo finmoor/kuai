@@ -160,6 +160,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             session,
             limit,
         } => {
+            client.require(fr_core::protocol::CAP_SHELLS)?;
             let query = query.trim_start_matches('@').to_string();
             if query.is_empty() {
                 return Err(out::usage(tr("请填写 @ 之后的内容")));
@@ -208,6 +209,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             open,
             answer,
         } => {
+            client.require(fr_core::protocol::CAP_SHELLS)?;
             super::form::give(&answer)?;
             let cwd = absolute(&repo.unwrap_or_else(|| ".".into()));
             links(
@@ -1267,15 +1269,22 @@ fn check(ctx: &Ctx, dir: &str) -> Result<()> {
     if !provides.is_empty() {
         lines.push(format!("{what}{}{provides}", tr("：")));
     }
-    if manifest.run.is_empty() {
+    if !manifest.runnable() {
         return Err(out::failed(tr("清单未写明如何运行（run）")));
     }
-    let probe = Probe::start(&manifest, &dir).map_err(out::failed)?;
-    probe.handshake().map_err(out::failed)?;
-    lines.push(tr("握手：通过").to_string());
     let samples = samples(&dir);
-    let wrong = probe.views(&samples);
-    drop(probe);
+    let wrong = match manifest.run.is_empty() {
+        true => {
+            lines.push(tr("仅含声明，无需运行").to_string());
+            Vec::new()
+        }
+        false => {
+            let probe = Probe::start(&manifest, &dir).map_err(out::failed)?;
+            probe.handshake().map_err(out::failed)?;
+            lines.push(tr("握手：通过").to_string());
+            probe.views(&samples)
+        }
+    };
     if !samples.is_empty() {
         lines.push(tf!(
             "样本：{total} 个，{wrong} 个不一致",

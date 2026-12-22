@@ -16,6 +16,7 @@ use fr_core::protocol::{
     ArchiveReason, Archived, HookState, SessionKind, SessionStart, TermExit, TermInfo, TermLaunch,
     TermOpened, method as m,
 };
+use fr_core::shell::Shells;
 use fr_core::task::{Launch, PromptVia};
 use fr_core::tf;
 use serde_json::{Value, json};
@@ -64,6 +65,30 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                     capture(ctx, &mut client, &info.term, area, tail, ansi, join_wrapped)
                 }
             }
+        }
+        SessionCmd::Shells => {
+            let mut client = Client::connect(true)?;
+            client.require(fr_core::protocol::CAP_SHELLS)?;
+            let found: Shells = client.call_as(fr_core::shell::LIST, json!({}))?;
+            if ctx.json {
+                return out::json(&found);
+            }
+            if ctx.quiet {
+                return out::ids(found.shells.iter().map(|shell| shell.id.as_str()));
+            }
+            let mut table = Table::new(&[tr("编号"), tr("名称"), tr("默认"), tr("命令")]);
+            for shell in found.shells {
+                let mut command = vec![shell.program.to_string_lossy().into_owned()];
+                command.extend(shell.args);
+                let default = shell.id == found.default;
+                table.row(vec![
+                    shell.id,
+                    shell.label,
+                    out::yes_no(default),
+                    command.join(" "),
+                ]);
+            }
+            table.print()
         }
         SessionCmd::Formats => {
             let mut client = Client::connect(true)?;
@@ -806,6 +831,7 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
     let mut params = json!({
         "cwd": cwd, "cols": cols, "rows": rows, "launch": launch, "start": start,
         "name": args.name.unwrap_or_default(), "worktree": worktree, "argv": argv,
+        "shell": shell_words(&mut client, args.shell.as_deref())?,
     });
     // 同一个名字的会话已经有了，kuaid 接上它、回 created 为假（别的 kuai 同时在这个目录新建，
     // 挑中了同一个名字）：那不是这次新建的，换一个名字再开
@@ -887,6 +913,30 @@ fn new_worktree(
         false => fr_core::tasks::WorktreeBase::Head,
     };
     Ok(Some(fr_core::worktree::NewWorktree { branch, base }))
+}
+
+/// `--shell`：程序和参数；没给的是空的，由常驻进程定。
+fn shell_words(client: &mut Client, wanted: Option<&str>) -> Result<Vec<String>> {
+    let Some(wanted) = wanted else {
+        return Ok(Vec::new());
+    };
+    client.require(fr_core::protocol::CAP_SHELLS)?;
+    let found: Shells = client.call_as(fr_core::shell::LIST, json!({}))?;
+    if let Some(shell) = found.shells.into_iter().find(|shell| shell.id == wanted) {
+        let mut words = vec![shell.program.to_string_lossy().into_owned()];
+        words.extend(shell.args);
+        return Ok(words);
+    }
+    if !wanted.contains(['/', '\\']) {
+        return Err(out::usage(tf!(
+            "未找到 shell：{shell}。可用的见 kuai session shells。",
+            shell = wanted
+        )));
+    }
+    let args = fr_core::task::Shell::of_program(wanted)
+        .map(|shell| shell.def().args.clone())
+        .unwrap_or_default();
+    Ok(std::iter::once(wanted.to_string()).chain(args).collect())
 }
 
 fn report_opened(ctx: &Ctx, term: &str) -> Result<()> {
@@ -1224,6 +1274,7 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
         key: free_key(&mut client, &cwd)?,
         cwd,
         worktree,
+        shell: shell_words(&mut client, args.shell.as_deref())?,
         from: from.map(|info| info.term).unwrap_or_default(),
         model: args.model.unwrap_or_default(),
         effort: args.effort.unwrap_or_default(),

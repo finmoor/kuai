@@ -277,7 +277,7 @@ fn prompt_dir_above(term: &Term<Proxy>, point: GridPoint) -> Option<String> {
             .map(|col| row[GridColumn(col)].c)
             .collect();
         let head = head.trim_start();
-        if head.starts_with("PS ") || head.contains('@') {
+        if fr_core::shell::may_prompt(head) {
             let cells = term_wrap::line_at(&Rows(term), line);
             let text: String = cells.iter().map(|cell| cell.ch).collect();
             if let Some(dir) = term_text::prompt_dir(&text) {

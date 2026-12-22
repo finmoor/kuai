@@ -132,7 +132,6 @@ pub fn add_env(env: &mut Vec<(String, String)>) {
 /// 开 shell 时带的代理是 `opened`，现在是 [`current`]：不一样时（等的时候改了、清了）在要输入的命令
 /// 前面加一句改这个 shell 的环境（`shell` 的写法），没改是空的。
 pub fn env_prefix(opened: Option<&Proxy>, shell: fr_core::task::Shell) -> String {
-    use fr_core::task::Shell;
     let now = current();
     if now.as_ref() == opened {
         return String::new();
@@ -149,34 +148,16 @@ pub fn env_prefix(opened: Option<&Proxy>, shell: fr_core::task::Shell) -> String
         .map(|(key, _)| key)
         .filter(|key| !set.iter().any(|(name, _)| name == key))
         .collect();
-    let (mut parts, join): (Vec<String>, &str) = match shell {
-        Shell::Posix => (
-            (set.iter())
-                .map(|(key, value)| format!("export {key}='{}'", value.replace('\'', r"'\''")))
-                .chain(unset.iter().map(|key| format!("unset {key}")))
-                .collect(),
-            "; ",
-        ),
-        Shell::PowerShell => (
-            (set.iter())
-                .map(|(key, value)| format!("$env:{key}='{}'", value.replace('\'', "''")))
-                .chain(unset.iter().map(|key| format!("$env:{key}=$null")))
-                .collect(),
-            "; ",
-        ),
-        Shell::Cmd => (
-            (set.iter())
-                .map(|(key, value)| format!("set \"{key}={value}\""))
-                .chain(unset.iter().map(|key| format!("set \"{key}=\"")))
-                .collect(),
-            " & ",
-        ),
-    };
+    // 没有写法的 shell 不改，照开的时候的
+    let mut parts: Vec<String> = (set.iter())
+        .filter_map(|(key, value)| shell.set_env(key, Some(value)))
+        .chain(unset.iter().filter_map(|key| shell.set_env(key, None)))
+        .collect();
     if parts.is_empty() {
         return String::new();
     }
     parts.push(String::new());
-    parts.join(join)
+    shell.join(&parts)
 }
 
 /// kuaid 替用户输入的命令按代理的设置改：OpenCode 以 `--standalone` 启动（[`opencode_standalone`]）。

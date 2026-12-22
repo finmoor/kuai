@@ -210,18 +210,15 @@ impl RepoView {
         })
     }
 
-    /// 仓库里新开的终端用哪种 shell：本机看设置里选的；Windows 主机看 kuaid 说的默认 shell（sshd
-    /// 配的，旧版 kuaid 不说，按 PowerShell），别的是 sh 一类。
+    /// 仓库里新开的终端用哪种 shell：本机看设置里选的，别的主机看 kuaid 说的默认 shell。
     fn terminal_shell(&self, cx: &App) -> fr_core::task::Shell {
         use fr_core::task::Shell;
         match &self.entry.server {
-            None if cfg!(windows) => Shell::of_windows_program(
-                &fr_ui::shell::local_shell_command(&self.app, cx)
-                    .into_iter()
-                    .next()
-                    .unwrap_or_default(),
-            ),
-            None => Shell::Posix,
+            None => {
+                let command = fr_ui::shell::local_shell_command(&self.app, cx);
+                let program = command.first().map_or("", String::as_str);
+                Shell::of_host(std::env::consts::OS, program)
+            }
             Some(id) => match self.app.read(cx).status(id) {
                 fr_ui::app_state::ConnStatus::Ready(conn) => {
                     Shell::of_host(&conn.hello.os, &conn.hello.shell)

@@ -48,7 +48,7 @@ pub use installed::{digest, read_manifest};
 use plugins::{BEAT, Plugins};
 pub use plugins::{hosted_item, hosted_programs, provides, serve, set_machine};
 use running::Running;
-pub use running::{HANDSHAKE, plugin_command};
+pub use running::{HANDSHAKE, find_in, plugin_command, search_path};
 pub use talk::Picks;
 use talk::Talk;
 pub use talk::plain_screen;

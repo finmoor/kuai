@@ -235,7 +235,7 @@ impl Installed {
         let digest = self.digest(name, &dir);
         let (state, note) = match (&manifest, &digest) {
             (Err(err), _) | (_, Err(err)) => (State::Broken, err.clone()),
-            (Ok(manifest), _) if manifest.run.is_empty() => {
+            (Ok(manifest), _) if !manifest.runnable() => {
                 (State::Broken, tr("清单未写明如何运行（run）").to_string())
             }
             (Ok(_), Ok(_)) if entry.confirmed.is_empty() => (State::Unconfirmed, String::new()),
@@ -308,7 +308,7 @@ impl Installed {
     ) -> Result<String, String> {
         let placed = (|| {
             let manifest = read_manifest(&staged)?;
-            if manifest.run.is_empty() {
+            if !manifest.runnable() {
                 return Err(tr("清单未写明如何运行（run）").to_string());
             }
             let target = plugins.join(&manifest.name);
@@ -477,7 +477,7 @@ impl Installed {
             .ok_or_else(|| tf!("找不到目录 {path}", path = source.trim()))?;
         let dir = clean_path(&dir);
         let manifest = read_manifest(Path::new(&dir))?;
-        if manifest.run.is_empty() {
+        if !manifest.runnable() {
             return Err(tr("清单未写明如何运行（run）").to_string());
         }
         let plugins = self.plugins_dir()?;
@@ -648,7 +648,7 @@ fn look_dev(name: &str, entry: Entry) -> Found {
     });
     let (state, note) = match &manifest {
         Err(err) => (State::Broken, err.clone()),
-        Ok(manifest) if manifest.run.is_empty() => {
+        Ok(manifest) if !manifest.runnable() => {
             (State::Broken, tr("清单未写明如何运行（run）").to_string())
         }
         Ok(_) if !entry.enabled => (State::Disabled, String::new()),

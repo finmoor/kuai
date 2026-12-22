@@ -921,7 +921,7 @@ impl Tasks {
         at: &Wall,
         run: &mut Run,
     ) -> Result<Option<Typing>> {
-        // 命令提示符里 `opencode run` 收不到提示词：不建工作树、不开终端（不然带着空消息运行一次）
+        // 命令提示符这样的 shell 里 `opencode run` 收不到提示词：不建工作树、不开终端（不然带着空消息运行一次）
         if task.launch.unreachable_in(shell_kind(&task.shell)) {
             bail!("{}", tr(tasks::CMD_NO_PROMPT));
         }
@@ -2084,33 +2084,13 @@ pub(crate) fn free_key(keys: &[String], repo: &str, from: u32) -> String {
     task::term_key(repo, number)
 }
 
-/// 命令在哪种 shell 里输入。Linux 上是登录 shell（bash、zsh、fish 引用变量的写法一样）；Windows
-/// 上看要开的 shell（没指定就是 kuaid 默认开的那个）。
+/// 命令在哪种 shell 里输入：要开的 `shell`（没指定就是 kuaid 默认开的那个）。认不出的照 sh 的写。
 pub(crate) fn shell_kind(shell: &[String]) -> Shell {
-    if !cfg!(windows) {
-        return Shell::Posix;
-    }
-    #[cfg(windows)]
-    let shell = if shell.is_empty() {
-        crate::term::hosted::default_shell()
-    } else {
-        shell.to_vec()
+    let program = match shell.first() {
+        Some(program) => program.clone(),
+        None => crate::term::default_shell(),
     };
-    let program = shell
-        .first()
-        .map(|program| {
-            program
-                .rsplit(['\\', '/'])
-                .next()
-                .unwrap_or_default()
-                .to_lowercase()
-        })
-        .unwrap_or_default();
-    match program.trim_end_matches(".exe") {
-        "pwsh" | "powershell" => Shell::PowerShell,
-        "cmd" => Shell::Cmd,
-        _ => Shell::Posix,
-    }
+    Shell::of_program(&program).unwrap_or(Shell::Posix)
 }
 
 /// 新开的会话里要运行的命令（`term.open` 的 `launch`：新建会话页、预设、归档的「继续」）：和任务
@@ -2491,21 +2471,18 @@ mod tests {
     }
 
     #[test]
-    fn linux_上一律按_sh_的写法引用() {
+    fn 照要开的_shell_引用() {
         if !cfg!(windows) {
             assert_eq!(shell_kind(&[]), Shell::Posix);
         }
-        #[cfg(windows)]
-        {
-            let kind = |program: &str| shell_kind(&[program.to_string()]);
-            assert_eq!(
-                kind(r"C:\Program Files\PowerShell\7\pwsh.exe"),
-                Shell::PowerShell
-            );
-            assert_eq!(kind("powershell.exe"), Shell::PowerShell);
-            assert_eq!(kind(r"C:\Windows\system32\cmd.exe"), Shell::Cmd);
-            assert_eq!(kind(r"C:\Program Files\Git\bin\bash.exe"), Shell::Posix);
-        }
+        let kind = |program: &str| shell_kind(&[program.to_string()]);
+        assert_eq!(
+            kind(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+            Shell::PowerShell
+        );
+        assert_eq!(kind(r"C:\Windows\system32\cmd.exe"), Shell::Cmd);
+        assert_eq!(kind("/usr/bin/fish"), Shell::Posix);
+        assert_eq!(kind("/opt/xonsh"), Shell::Posix);
     }
 
     fn sample(id: &str, schedule: Schedule, missed: Missed) -> Task {
