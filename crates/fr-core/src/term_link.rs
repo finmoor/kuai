@@ -41,7 +41,7 @@ pub(crate) const SCHEMES: [&str; 3] = ["https://", "http://", "file://"];
 
 /// 网址里能有的字：ASCII 里看得见的，除了引号、尖括号这些常拿来把网址括起来的。中文、全角标点
 /// 紧挨着写在后面的（「见https://x.com说明」）不算网址
-fn url_char(c: char) -> bool {
+pub(crate) fn url_char(c: char) -> bool {
     c.is_ascii_graphic()
         && !matches!(
             c,
@@ -71,12 +71,13 @@ fn url_at(chars: &[char], at: usize) -> Option<Link> {
             && (i == 0 || !chars[i - 1].is_ascii_alphanumeric())
     })?;
     let scheme = SCHEMES.iter().find(|scheme| starts_with(start, scheme))?;
-    let mut end = start + scheme.len();
-    while end < chars.len() && url_char(chars[end]) {
+    let body = start + scheme.len();
+    let mut end = body;
+    while end < chars.len() && url_char(chars[end]) && !closes_outside(&chars[body..=end]) {
         end += 1;
     }
-    let end = trim_url_end(chars, start + scheme.len(), end);
-    if at >= end || end == start + scheme.len() {
+    let end = trim_url_end(chars, body, end);
+    if at >= end || end == body {
         return None;
     }
     let url: String = chars[start..end].iter().collect();
@@ -94,19 +95,19 @@ fn url_at(chars: &[char], at: usize) -> Option<Link> {
     })
 }
 
-/// 网址末尾的标点不算（句号、逗号、配不上对的右括号）。
+/// 最后一个字是配不上对的右括号：它配的是网址前面的左括号，网址到它为止。
+fn closes_outside(url: &[char]) -> bool {
+    let count = |c: char| url.iter().filter(|&&x| x == c).count();
+    match url[url.len() - 1] {
+        ')' => count('(') < count(')'),
+        ']' => count('[') < count(']'),
+        _ => false,
+    }
+}
+
+/// 网址末尾的标点不算（句号、逗号）。
 fn trim_url_end(chars: &[char], body: usize, mut end: usize) -> usize {
-    while end > body {
-        let count = |c: char| chars[body..end].iter().filter(|&&x| x == c).count();
-        let drop = match chars[end - 1] {
-            '.' | ',' | ';' | ':' | '!' | '?' => true,
-            ')' => count('(') < count(')'),
-            ']' => count('[') < count(']'),
-            _ => false,
-        };
-        if !drop {
-            break;
-        }
+    while end > body && matches!(chars[end - 1], '.' | ',' | ';' | ':' | '!' | '?') {
         end -= 1;
     }
     end
@@ -776,6 +777,12 @@ mod tests {
         assert_eq!(
             at("https://en.wikipedia.org/wiki/Rust_(language), ok", "wiki").map(|l| l.1),
             Some(url("https://en.wikipedia.org/wiki/Rust_(language)"))
+        );
+        // 右括号配的是外面的：后面紧跟着字的也到它为止
+        let text = "[a](https://example.com/x)[b](https://example.com/y)";
+        assert_eq!(
+            at(text, "x)").map(|l| l.1),
+            Some(url("https://example.com/x"))
         );
         // 鼠标在 `https` 上也算；中文紧挨着结束
         assert_eq!(

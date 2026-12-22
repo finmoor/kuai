@@ -135,7 +135,9 @@ pub fn links_at(screen: &impl Screen, row: i32, col: usize) -> Vec<Found> {
         add(link);
         return found;
     }
-    if let Some(link) = hard_wrapped(screen, here) {
+    if let Some(link) =
+        hard_wrapped(screen, here, true).or_else(|| hard_wrapped(screen, here, false))
+    {
         add(link);
     }
     for (link, likely) in links_in(&whole.cells, at) {
@@ -384,35 +386,18 @@ impl Joined {
         seams.filter(move |seam| span.contains(&seam.at))
     }
 
-    /// 网址 `span` 跨过的接口里，第一处不像网址里的在第几个字。
-    fn torn(&self, span: &Range<usize>) -> Option<usize> {
-        let mut seams = self.crossed(span).map(|seam| seam.at).peekable();
-        while let Some(seam) = seams.next() {
-            let end = seams.peek().copied().unwrap_or(span.end);
-            if !url_join(&self.cells[..seam], &self.cells[seam..end]) {
-                return Some(seam);
-            }
-        }
-        None
-    }
-
-    /// `here` 那里跨行的链接。
+    /// `here` 那里跨行的链接。网址不问在不在，一行放得下的不要（见 [`hard_wrapped`]）。
     fn links(&self, here: Cell) -> Vec<Found> {
         let Some(at) = self.cells.iter().position(|cell| *cell == here) else {
             return Vec::new();
         };
-        let crossing = |(mut link, likely): (Link, bool)| {
-            let mut cells = &self.cells[..];
-            let url = matches!(link.target, Target::Url(_));
-            if url && let Some(seam) = self.torn(&link.span) {
-                // 接到不像网址里的地方为止
-                cells = &cells[..seam];
-                link = term_link::link_at(&string(cells), at)?;
-            }
+        let crossing = |(link, likely): (Link, bool)| {
             let room = self.crossed(&link.span).map(|seam| seam.room).max()?;
-            let long = run_width(cells, &link.span) > room;
-            let likely = likely && long && !self.crossed(&link.span).any(|seam| seam.twins);
-            (long || !url).then(|| Found::new(&cells[link.span], link.target, likely))
+            let long = run_width(&self.cells, &link.span) > room;
+            let url = matches!(link.target, Target::Url(_));
+            let twins = self.crossed(&link.span).any(|seam| seam.twins);
+            let likely = likely && long && (url || !twins);
+            (long || !url).then(|| Found::new(&self.cells[link.span], link.target, likely))
         };
         links_in(&self.cells, at).filter_map(crossing).collect()
     }
@@ -422,8 +407,7 @@ impl Joined {
 /// 头尾都是竖线，旁边还有别的列。接起来（[`cell_rows`]）再认，没有跨行的不要。
 ///
 /// 接错了的路径查不到：头一行、末一行是单个词的，可能是旁边的词正好写满，去掉再问；还不在，退回只看
-/// 这一行的。网址不问在不在，所以每处接口都要像网址里的，还得是一行放不下的（放得下的程序会整个换到
-/// 下一行，不会从中间断开）。
+/// 这一行的。
 fn boxed(screen: &impl Screen, line: &TableRow, here: Cell) -> Vec<Found> {
     let Some((parts, at)) = cell_rows(screen, line, here) else {
         return Vec::new();
@@ -586,19 +570,6 @@ fn wrapped_path_at(screen: &impl Screen, here: Cell) -> Option<Found> {
     None
 }
 
-/// 网址里常见、普通的词里少见的字：接上的一截像不像网址的一部分。
-fn urlish(cell: &Cell) -> bool {
-    matches!(
-        cell.ch,
-        '/' | '.' | '?' | '=' | '&' | '#' | '%' | '-' | '_' | '~' | '+' | ':'
-    )
-}
-
-/// 网址不问在不在，接口要像网址里的才接：前一截以 `/`、`.` 这些结尾，或者后一截里有。
-fn url_join(before: &[Cell], after: &[Cell]) -> bool {
-    before.last().is_some_and(urlish) || after.iter().any(urlish)
-}
-
 /// 程序自己换行接着写的一段：Claude Code 这类自己排版的程序把放不下的长路径、长网址直接断到下一行，
 /// 下一行还按段落缩进，行尾没有终端的折行标记，[`line_at`] 接不起来。一行最后一段字写到了最右边
 /// （离右边不超过 [`EDGE_SLACK`] 格）、下一行去掉开头的空白紧接着又是一段字，就当成同一段接起来，
@@ -607,19 +578,29 @@ fn url_join(before: &[Cell], after: &[Cell]) -> bool {
 /// 终端改过宽度（手机看过、拖过窗口）以后，之前按原来的宽度折的行到不了现在的右边：路径的话，写到了
 /// 上面 [`WIDTH_SCAN`] 行里最靠右的地方也算写到了头。
 ///
-/// 也会接错：一行字正好写满、路径后面的词换到了下一行。路径要问过在不在才算，接错的查不到，退回只看
-/// 这一行的（见 [`links_at`]）；网址不问，所以每处接口都要像网址里的（[`url_join`]）才接，也只认写到
-/// 终端最右边的。
-fn hard_wrapped(screen: &impl Screen, here: Cell) -> Option<Found> {
+/// 也会接错：一行字正好写满、后面的词换到了下一行。路径要问过在不在才算，接错的查不到，退回只看这一行
+/// 的（见 [`links_at`]）。
+///
+/// `url`：找的是网址，头尾按网址里能有的字取。网址不问在不在，只认写到终端最右边的；接起来一行放得下的不接
+/// （程序会整个换到下一行，不会从中间断开），两边像是两个的（[`apart`]）不接。后一截是普通的词照样接：网址
+/// 正好写满的机会只有列宽分之一，断在字母中间的多得多，不接就打开半截的网址。
+fn hard_wrapped(screen: &impl Screen, here: Cell, url: bool) -> Option<Found> {
     let cols = screen.cols();
     let bounds = screen.rows();
-    let is_path = |cell: &&Cell| term_link::path_char(cell.ch);
+    let inside = |cell: &&Cell| match url {
+        true => term_link::url_char(cell.ch),
+        false => term_link::path_char(cell.ch),
+    };
+    let split = |above: &[Cell], below: &[Cell]| url && apart(&string(above), &string(below));
     // 这一行最后一段字，写到了头才算：写到了最右边；或者写到了上面几行里最靠右的地方（只认路径，
     // 第二项为真）
     let tail = |row: i32, cells: &[Cell]| {
         let end = cells.iter().rposition(|cell| !blank(cell))? + 1;
         let right = cells[end - 1].col + 1;
         let narrow = right + EDGE_SLACK < cols;
+        if narrow && url {
+            return None;
+        }
         if narrow {
             let widest = ((row - WIDTH_SCAN).max(*bounds.start())..row)
                 .map(|above| line_right(screen, above))
@@ -629,26 +610,26 @@ fn hard_wrapped(screen: &impl Screen, here: Cell) -> Option<Found> {
                 return None;
             }
         }
-        let start = end - cells[..end].iter().rev().take_while(is_path).count();
+        let start = end - cells[..end].iter().rev().take_while(inside).count();
         (start < end).then_some((start..end, narrow))
     };
     // 这一行开头的一段字（去掉缩进）
     let head = |cells: &[Cell]| {
         let start = cells.iter().position(|cell| !blank(cell))?;
-        let len = cells[start..].iter().take_while(is_path).count();
+        let len = cells[start..].iter().take_while(inside).count();
         (len > 0 && !bullet(&cells[start..])).then_some(start..start + len)
     };
 
     let line = line_of(screen, here.row);
     let at = line.cells.iter().position(|cell| *cell == here)?;
-    if !is_path(&&here) {
+    if !inside(&&here) {
         return None;
     }
-    let start = at - line.cells[..at].iter().rev().take_while(is_path).count();
-    let end = at + line.cells[at..].iter().take_while(is_path).count();
+    let start = at - line.cells[..at].iter().rev().take_while(inside).count();
+    let end = at + line.cells[at..].iter().take_while(inside).count();
     let mut text: Vec<Cell> = line.cells[start..end].to_vec();
     // 接了几行；有没有按上面几行定的头接的（只认路径）
-    let (mut joins, mut url_ok, mut narrow) = (0, true, false);
+    let (mut joins, mut narrow) = (0, false);
     // 往上接：`here` 那一段在行首（前面只有缩进），上一行最后一段写到了头。终端自己折的行由
     // `line_at` 接，这里不管
     let (mut row, mut at_head) = (
@@ -663,8 +644,10 @@ fn hard_wrapped(screen: &impl Screen, here: Cell) -> Option<Found> {
         let Some((piece, short)) = tail(row - 1, &above.cells) else {
             break;
         };
+        if split(&above.cells[piece.clone()], &text) {
+            break;
+        }
         narrow |= short;
-        url_ok &= url_join(&above.cells[piece.clone()], &text);
         at_head = above.cells[..piece.start].iter().all(blank);
         text.splice(0..0, above.cells[piece].iter().copied());
         row -= 1;
@@ -682,8 +665,10 @@ fn hard_wrapped(screen: &impl Screen, here: Cell) -> Option<Found> {
         let Some(piece) = head(&below.cells) else {
             break;
         };
+        if split(&text, &below.cells[piece.clone()]) {
+            break;
+        }
         narrow |= short;
-        url_ok &= url_join(&text, &below.cells[piece.clone()]);
         text.extend_from_slice(&below.cells[piece.clone()]);
         // 下一行整行就是这一段、又写到了头：再往下接
         edge = tail(row + 1, &below.cells).filter(|(whole, _)| *whole == piece);
@@ -698,37 +683,33 @@ fn hard_wrapped(screen: &impl Screen, here: Cell) -> Option<Found> {
     let link = term_link::link_at(&string(&text), at)?;
     let cells = &text[link.span];
     // 认出来的没跨行（行尾的标点去掉以后只剩这一行的）：和只看这一行的一样
-    let url = matches!(link.target, Target::Url(_));
-    if cells[0].row == cells[cells.len() - 1].row || (url && (!url_ok || narrow)) {
+    if cells[0].row == cells[cells.len() - 1].row || url != matches!(link.target, Target::Url(_)) {
         return None;
     }
-    Some(Found::new(
-        cells,
-        link.target,
-        !narrow && torn_apart(screen, cells),
-    ))
+    let lines: Vec<&[Cell]> = cells.chunk_by(|a, b| a.row == b.row).collect();
+    let long = too_long(screen, &lines);
+    let two = lines.windows(2).any(|pair| {
+        let (above, below) = (string(pair[0]), string(pair[1]));
+        apart(&above, &below) || twins(&above, &below)
+    });
+    let likely = long && (url || (!narrow && !two));
+    (long || !url).then(|| Found::new(cells, link.target, likely))
 }
 
-/// 程序自己换行接起来的 `cells` 看着是从中间断开的：连同前后紧挨着的字一行放不下（放得下的程序会整个
-/// 换到下一行），各处接口也不像两个（见 [`apart`]、[`twins`]）。
-fn torn_apart(screen: &impl Screen, cells: &[Cell]) -> bool {
-    let (first, last) = (cells[0], cells[cells.len() - 1]);
-    let mut around = line_of(screen, first.row).cells.clone();
-    around.retain(|cell| cell.col < first.col);
+/// 折成几行的一段（每行一截）连同前后紧挨着的字，一行放不下。
+fn too_long(screen: &impl Screen, lines: &[&[Cell]]) -> bool {
+    let (first, last) = (lines[0], lines[lines.len() - 1]);
+    let mut around = line_of(screen, first[0].row).cells.clone();
+    around.retain(|cell| cell.col < first[0].col);
     let start = around.len();
-    around.extend_from_slice(cells);
+    around.extend(lines.iter().copied().flatten());
     let end = around.len();
+    let last = last[last.len() - 1];
     let after = line_of(screen, last.row);
     around.extend(after.cells.iter().filter(|cell| cell.col > last.col));
-    let lines: Vec<&[Cell]> = cells.chunk_by(|a, b| a.row == b.row).collect();
-    let pairs = || lines.windows(2).map(|pair| (pair[0], pair[1]));
-    let room =
-        pairs().map(|(above, below)| right(&above[above.len() - 1]).saturating_sub(below[0].col));
-    let two = |(above, below): (&[Cell], &[Cell])| {
-        let (above, below) = (string(above), string(below));
-        apart(&above, &below) || twins(&above, &below)
-    };
-    run_width(&around, &(start..end)) > room.max().unwrap_or(0) && !pairs().any(two)
+    let room = (lines.windows(2))
+        .map(|pair| right(&pair[0][pair[0].len() - 1]).saturating_sub(pair[1][0].col));
+    run_width(&around, &(start..end)) > room.max().unwrap_or(0)
 }
 
 /// 一行最后一个不是空白的字到第几列为止（列号从 0 数，加 1；空行是 0）。
@@ -1133,20 +1114,19 @@ mod tests {
     }
 
     #[test]
-    fn 格子里折行的网址_接口像网址才接() {
+    fn 格子里折行的网址_一行放不下的才接() {
         check(
             &page(&[
                 "│ see https://example.com/docs/ver │",
                 "│ sion/guide.html?tab=a for more   │",
                 "├──────────────────────────────────┤",
-                // 接上的一截是普通的词
+                // 接上的一截是普通的词也接：网址正好写满的机会只有列宽分之一，多半是从中间断开的
                 "│ see https://example.com/docs/two │",
                 "│ words here                       │",
                 "├──────────────────────────────────┤",
-                // 接到不像网址里的地方为止
-                "│ https://example.com/docs/version │",
-                "│ /2.24.0/guide/of/the/whole/thing │",
-                "│ words here                       │",
+                // 文件名写完了：后面是另一个词
+                "│ see https://example.com/doc/a.md │",
+                "│ for more                         │",
                 "├──────────────────────────────────┤",
                 // 各是一条
                 "│ https://example.com/docs/a/b/c/d │",
@@ -1165,28 +1145,108 @@ mod tests {
                     ],
                 ),
                 (
-                    url("https://example.com/docs/two"),
-                    &[(3, "https://example.com/docs/two")],
+                    url("https://example.com/docs/twowords"),
+                    &[(3, "https://example.com/docs/two"), (4, "words")],
                 ),
                 (
-                    url("https://example.com/docs/version/2.24.0/guide/of/the/whole/thing"),
-                    &[
-                        (6, "https://example.com/docs/version"),
-                        (7, "/2.24.0/guide/of/the/whole/thing"),
-                    ],
+                    url("https://example.com/doc/a.md"),
+                    &[(6, "https://example.com/doc/a.md")],
                 ),
                 (
                     url("https://example.com/docs/a/b/c/d"),
-                    &[(10, "https://example.com/docs/a/b/c/d")],
+                    &[(9, "https://example.com/docs/a/b/c/d")],
                 ),
                 (
                     url("https://example.com/docs/e"),
-                    &[(11, "https://example.com/docs/e")],
+                    &[(10, "https://example.com/docs/e")],
                 ),
-                (url("https://a.com/kk/"), &[(13, "https://a.com/kk/")]),
-                (path("docs/index.html"), &[(14, "docs/index.html")]),
+                (url("https://a.com/kk/"), &[(12, "https://a.com/kk/")]),
+                (path("docs/index.html"), &[(13, "docs/index.html")]),
             ],
         );
+    }
+
+    /// 不在格子里的，同一条规则。
+    #[test]
+    fn 程序换行的网址_一行放不下的才接() {
+        let printed = |rows: &[&str]| printed(width(rows[0]), rows);
+        // 带 `?`、`,`、括号的，三行
+        check(
+            &printed(&[
+                "  see https://example.com/find?q=a,",
+                "  b&page=(2)&sort=[name,size]&view=",
+                "  list#top. ok",
+            ]),
+            &[(
+                url("https://example.com/find?q=a,b&page=(2)&sort=[name,size]&view=list#top"),
+                &[
+                    (0, "https://example.com/find?q=a,"),
+                    (1, "b&page=(2)&sort=[name,size]&view="),
+                    (2, "list#top"),
+                ],
+            )],
+        );
+        // 断在字母中间，后一截没有标点
+        check(
+            &printed(&["  https://example.com/docs/informat", "  ion for more"]),
+            &[(
+                url("https://example.com/docs/information"),
+                &[(0, "https://example.com/docs/informat"), (1, "ion")],
+            )],
+        );
+        // 右括号正好在行尾：网址写完了
+        check(
+            &printed(&[
+                "  (https://example.com/docs/informa",
+                "  tion/of/the/whole/thing/a/b/c/de)",
+                "  words",
+            ]),
+            &[(
+                url("https://example.com/docs/information/of/the/whole/thing/a/b/c/de"),
+                &[
+                    (0, "https://example.com/docs/informa"),
+                    (1, "tion/of/the/whole/thing/a/b/c/de"),
+                ],
+            )],
+        );
+        for (rows, links) in [
+            // 一行放得下：是另一个词换到了下一行
+            (
+                ["  see https://example.com/a/", "  b/c"],
+                [
+                    (url("https://example.com/a/"), "https://example.com/a/"),
+                    (path("b/c"), "b/c"),
+                ],
+            ),
+            // 各是一条
+            (
+                ["  https://example.com/docs/a", "  https://example.com/b"],
+                [
+                    (
+                        url("https://example.com/docs/a"),
+                        "https://example.com/docs/a",
+                    ),
+                    (url("https://example.com/b"), "https://example.com/b"),
+                ],
+            ),
+            // 文件名写完了：后面是另一个词
+            (
+                ["  https://example.com/index.html", "  src/a.rs"],
+                [
+                    (
+                        url("https://example.com/index.html"),
+                        "https://example.com/index.html",
+                    ),
+                    (path("src/a.rs"), "src/a.rs"),
+                ],
+            ),
+        ] {
+            let [(first, above), (second, below)] = links;
+            check(
+                &printed(&rows),
+                &[(first, &[(0, above)]), (second, &[(1, below)])],
+            );
+        }
     }
 
     #[test]
@@ -1325,7 +1385,7 @@ mod tests {
         let two = printed(28, &["  see this file: docs/design", "  notes"]);
         assert_eq!(pick(&two, 0, 20), (path("docs/design"), false));
         let two = printed(28, &["  see https://example.com/a/", "  b/c"]);
-        assert_eq!(pick(&two, 0, 20), (url("https://example.com/a/"), false));
+        assert_eq!(pick(&two, 0, 20), (url("https://example.com/a/"), true));
         // 一行一个文件
         let list = printed(13, &["  src/aaaa.rs", "  src/bbbb.rs", "  src/cccc.rs"]);
         assert_eq!(pick(&list, 1, 5), (path("src/bbbb.rs"), false));
