@@ -2121,6 +2121,20 @@ impl Connection {
         .boxed()
     }
 
+    pub(crate) fn fs_preview(
+        &self,
+        repo: &str,
+        path: &str,
+        confine: bool,
+    ) -> BoxFuture<'static, Result<fr_core::preview::Preview>> {
+        let mut params = json!({ "repo": repo, "path": path });
+        if confine {
+            params["confine"] = json!(true);
+        }
+        let call = self.call(fr_core::preview::METHOD, params, Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     pub(crate) fn fs_write(
         &self,
         params: FsWrite,

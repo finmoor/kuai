@@ -52,8 +52,10 @@ mod ops;
 mod output;
 mod palette;
 mod patch_io;
+mod preview;
 mod recover;
 mod restore;
+mod sheet_grid;
 mod sidebar;
 mod stage_diff;
 mod subs;
@@ -1300,7 +1302,7 @@ impl Render for RepoView {
         self.sync_commit_placeholder(window, cx);
         let right = match self.page {
             Page::Git => self.render_git_page(cx),
-            Page::Files => self.render_files_page(cx),
+            Page::Files => self.render_files_page(window, cx),
         };
         h_flex()
             .size_full()

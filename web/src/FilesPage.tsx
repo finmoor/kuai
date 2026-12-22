@@ -1,7 +1,7 @@
 // 文件页：左栏（过滤、已固定、打开的文件、目录树、传输），主区（顶栏，圆角框里横幅、编辑器或图片、状态条）。
 // 布局、菜单照电脑版 files_view.rs、files_ops.rs。编辑器（CodeMirror）用到时才加载。
 import { signal } from "@preact/signals";
-import type { ComponentChildren } from "preact";
+import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { file_opening } from "./core/fr_web";
 import {
@@ -66,6 +66,7 @@ import { fileIconOf, Icon } from "./icons";
 import { DetailsButton, DetailsCard } from "./RepoDetails";
 import { t, tf } from "./i18n";
 import { markdownFile } from "./md";
+import { askFind, PreviewView } from "./PreviewView";
 import { hint, useKey, withKey } from "./keys";
 import { generation, go, link, narrow, type Route } from "./state";
 import { termMenu } from "./termMenu";
@@ -834,6 +835,8 @@ function DocHead(props: { doc?: Doc; repo: string }) {
   const canSave = !!doc && text && !doc.readonly && !doc.saving && (doc.dirty || doc.gone);
   const saveTip = canSave ? hint("file.save") || undefined : text && !doc.readonly && !doc.saving ? t("无未保存的修改") : undefined;
   const pills: ComponentChildren[] = [];
+  const shown = doc?.state === "ready" && !!doc.shown;
+  if (shown) pills.push(<span class="fpill"><i class="ro" />{t("预览")}</span>);
   if (doc?.dirty) pills.push(<span class="fpill"><i class="un" />{t("未保存")}</span>);
   if (doc?.gone) pills.push(<span class="fpill"><i class="k-del" />{t("已删除")}</span>);
   if (doc?.readonly) pills.push(<span class="fpill"><i class="ro" />{t("只读")}</span>);
@@ -874,10 +877,18 @@ function DocHead(props: { doc?: Doc; repo: string }) {
           </button>
         </span>
       )}
-      <button class="fsave" disabled={!canSave} title={saveTip} onClick={() => doc && void save(doc)}>
-        {doc?.saving ? <i class="spin sm" /> : <Icon name="save" />}
-        {t("保存")}
-      </button>
+      {shown ? (
+        // 预览着的改不了：保存的位置换成下载（同电脑版）
+        <button class="fsave" onClick={() => void download(doc.path)}>
+          <Icon name="download" />
+          {t("下载…")}
+        </button>
+      ) : (
+        <button class="fsave" disabled={!canSave} title={saveTip} onClick={() => doc && void save(doc)}>
+          {doc?.saving ? <i class="spin sm" /> : <Icon name="save" />}
+          {t("保存")}
+        </button>
+      )}
       <button class="ib" disabled={!mark} title={mark ? t("在「本地修改」中查看改动") : t("无未提交的改动")} onClick={() => doc && showChanges(repo, doc.path)}>
         <Icon name="fileDiff" />
       </button>
@@ -1036,8 +1047,14 @@ async function openLink(path: string): Promise<void> {
 function Preview(props: { doc: Doc }) {
   void ftick.value;
   const { doc } = props;
-  const box = useRef<HTMLDivElement>(null);
-  const text = doc.read?.() ?? doc.text;
+  return <Rendered doc={doc} text={doc.read?.() ?? doc.text} />;
+}
+
+/** 排好的 Markdown：文件自己的，或插件转出来的（`box` 给查找用）。相对地址照文件所在的目录算。 */
+function Rendered(props: { doc: Doc; text: string; box?: RefObject<HTMLDivElement | null> }) {
+  const { doc, text } = props;
+  const own = useRef<HTMLDivElement>(null);
+  const box = props.box ?? own;
   const html = useMemo(() => markdownFile(text), [text]);
   const dir = split(doc.path)[0];
   // 仓库里的图片：读出来再显示
@@ -1134,8 +1151,15 @@ function StatusBar(props: { doc: Doc }) {
   const { doc } = props;
   const size = doc.stat ? sizeText(doc.stat.size) : "";
   const ready = doc.state === "ready";
+  // 预览着的：几行、几页，哪些没给全
+  const note = ready && doc.shown ? [doc.shown.layout.sheets[doc.shown.sheet]?.note, doc.shown.layout.note].filter(Boolean).join(" · ") : "";
   return (
     <div class="fstat">
+      {note && (
+        <span class="fnt" title={note}>
+          {note}
+        </span>
+      )}
       <span class="sp" />
       {ready && doc.kind === "text" && (
         <>
@@ -1165,7 +1189,8 @@ function DocBody(props: { doc: Doc }) {
         </button>
       </div>
     );
-  } else if (doc.kind === "card") body = <Card doc={doc} />;
+  } else if (doc.shown) body = <PreviewView doc={doc} shown={doc.shown} rendered={(text, box) => <Rendered doc={doc} text={text} box={box} />} />;
+  else if (doc.kind === "card") body = <Card doc={doc} />;
   else if (doc.kind === "image") body = <ImageView doc={doc} />;
   else if (doc.markdown && doc.preview) body = <Preview doc={doc} />;
   else {
@@ -1245,6 +1270,8 @@ export function FilesPage(props: { at: FilesRoute }) {
   useKey("git.find", () => {
     const doc = activeDoc();
     if (inEditor()) return false;
+    // 纯文字、网页的预览整个都在页面上：用浏览器自己的查找
+    if (doc?.state === "ready" && doc.shown) return askFind(doc.shown) ? undefined : false;
     if (!doc || doc.kind !== "text" || doc.state !== "ready") {
       const box = document.querySelector<HTMLInputElement>(".ffil input");
       if (!box) return false;

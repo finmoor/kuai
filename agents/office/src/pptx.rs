@@ -28,7 +28,7 @@ pub fn convert(pack: &mut Pack, limit: usize) -> Fallible<Preview> {
         .filter_map(|id| links.iter().find(|(link, _)| link == id))
         .map(|(_, path)| path.clone())
         .collect();
-    let (mut out, mut cut) = (String::new(), false);
+    let (mut out, mut cut, mut shown) = (String::new(), false, 0);
     for (index, path) in paths.iter().enumerate() {
         let Some(text) = pack.read(path)? else {
             continue;
@@ -37,11 +37,16 @@ pub fn convert(pack: &mut Pack, limit: usize) -> Fallible<Preview> {
             cut = true;
             break;
         }
+        shown = index as u32 + 1;
     }
+    let pages = paths.len() as u32;
     Ok(Preview {
         format: Format::Markdown,
         text: out,
         cut,
+        pages,
+        pages_shown: if cut { shown } else { pages },
+        plain: true,
         ..Preview::default()
     })
 }

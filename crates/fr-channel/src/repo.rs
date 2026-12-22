@@ -153,7 +153,7 @@ impl Connection {
 
 impl Channel {
     /// 仓库的请求发给谁：主机上的是它的连接，本机的是共用的那条（连不上报错）。
-    fn kuaid(&self) -> BoxFuture<'static, Result<Arc<Connection>>> {
+    pub(crate) fn kuaid(&self) -> BoxFuture<'static, Result<Arc<Connection>>> {
         match self {
             Channel::Local => Connection::shared_local(),
             Channel::Remote(conn) => futures::future::ready(Ok(conn.clone())).boxed(),

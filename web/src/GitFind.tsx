@@ -26,15 +26,17 @@ export interface FindMarks {
   turn: number;
 }
 
-export interface Find {
+export interface Find<H = Hit> {
   open: boolean;
   /** 搜索条右边写搜的是哪些 */
   scope: string;
+  /** 输入框里的占位字，不给是「在改动中搜索…」 */
+  placeholder?: string;
   needle: string;
   matchCase: boolean;
-  hits: Hit[];
+  hits: H[];
   pos: number | null;
-  marks: FindMarks | undefined;
+  marks?: FindMarks;
   input: RefObject<HTMLInputElement | null>;
   show: () => void;
   close: () => void;
@@ -42,7 +44,7 @@ export interface Find {
   toggleCase: () => void;
   step: (by: 1 | -1) => void;
   /** 改动卡片上的按键：Ctrl+F 打开 */
-  keys: (event: KeyboardEvent) => void;
+  keys?: (event: KeyboardEvent) => void;
 }
 
 /** 一张改动卡片的搜索。`file` 换了（换文件、忽略空白）重新找，停的位置尽量留着。几个文件时各文件的行接着排。 */
@@ -129,7 +131,7 @@ export function FindToggle(props: { find: Find }) {
 }
 
 /** 改动上方的搜索条；没打开时没有。 */
-export function FindBar(props: { find: Find }) {
+export function FindBar(props: { find: Find<unknown> }) {
   const { find } = props;
   if (!find.open) return null;
   const any = find.hits.length > 0;
@@ -140,7 +142,7 @@ export function FindBar(props: { find: Find }) {
         <input
           ref={find.input}
           type="text"
-          placeholder={t("在改动中搜索…")}
+          placeholder={find.placeholder ?? t("在改动中搜索…")}
           value={find.needle}
           spellcheck={false}
           onInput={(event) => find.type(event.currentTarget.value)}
@@ -218,6 +220,14 @@ export function useFindMarks(view: RefObject<HTMLElement | null>, marks: FindMar
       publish();
     };
   }, [marks, shown]);
+}
+
+/** 别处（文件预览）标的范围；`now` 是停着的那一处，都空着是不标了。 */
+export function markRanges(key: object, all: Range[], now: Range[]): void {
+  if (!canHighlight) return;
+  if (all.length + now.length === 0) parts.delete(key);
+  else parts.set(key, { all, now });
+  publish();
 }
 
 /** 各段改动正文标的范围（一个提交的几个文件各一段），合起来交给浏览器。 */

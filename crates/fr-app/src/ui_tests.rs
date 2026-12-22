@@ -18,6 +18,7 @@ use crate::workspace::Workspace;
 
 mod export;
 mod notify;
+mod preview;
 mod providers;
 
 /// 本地修改列表里的第一个文件

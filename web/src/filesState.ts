@@ -1,11 +1,12 @@
 // 文件页的状态：目录树（一层层列）、打开着的文件、保存和冲突、上传下载。规矩（怎么打开、编码、名字、
 // 过滤、改动标记）在核心里（crates/fr-web 的 files.rs），这里管请求和通知界面重画。
 import { computed, signal } from "@preact/signals";
-import { FileIndex, file_decode, file_encode, file_name_error, file_opening, human_size } from "./core/fr_web";
+import { FileIndex, file_decode, file_encode, file_name_error, file_opening, file_previewable, human_size, preview_layout } from "./core/fr_web";
+import { ApiError } from "./conn";
 import { current, nameOf as nameOfRepo, repoPath, rtick, slugOf } from "./gitState";
 import { subrepos } from "./gitTrees";
 import { t, tf } from "./i18n";
-import { connection, go } from "./state";
+import { connection, go, handshake } from "./state";
 import { MEMORY_MAX, STREAM_FROM, ZIP_BYTES_MAX, ZIP_ITEMS_MAX, sink, writeZip, type ZipItem } from "./save";
 import { confirm, confirmAlt, fail, form, reason } from "./ui";
 
@@ -38,6 +39,33 @@ export interface Opening {
   lang: string;
   /** 默认自动换行（文档、纯文本） */
   wrap: boolean;
+}
+
+/** 一张表：一行行的格子，每格是显示的字。 */
+export interface Sheet {
+  name?: string;
+  rows?: string[][];
+}
+
+/** `fs.preview` 的结果（fr_core::preview::Preview）。 */
+export interface PreviewData {
+  format: "text" | "markdown" | "sheets" | "html";
+  text?: string;
+  sheets?: Sheet[];
+}
+
+/** 预览里由核心写的字、各列最宽的一格（crates/fr-web 的 files.rs `PreviewLayout`）。 */
+export interface PreviewLayout {
+  note: string;
+  sheets: { note: string; tail: string; columns: { name: string; widest: string }[] }[];
+}
+
+/** 不能直接显示的文件由主机上的插件转出来的样子。 */
+export interface Shown {
+  data: PreviewData;
+  layout: PreviewLayout;
+  /** 显示着第几张表 */
+  sheet: number;
 }
 
 export interface Decoded {
@@ -494,6 +522,8 @@ export interface Doc {
   label?: string;
   /** 卡片上多写的一句（大文件的上限） */
   note?: string;
+  /** 是 `card`，但有插件转出来能看的：画它，不画卡片 */
+  shown?: Shown;
   /** 自动换行 */
   wrap: boolean;
   markdown: boolean;
@@ -588,6 +618,33 @@ export async function readAll(repo: string, path: string, size: number, progress
   return whole;
 }
 
+/** 不能直接显示的（已经记成 `card`）：主机上有插件能转就去转，转不了的卡片上写原因。没问到的照样抛出去。 */
+async function preview(doc: Doc): Promise<void> {
+  const was = doc.shown;
+  doc.shown = undefined;
+  if (!file_previewable(handshake()?.machine ?? "", doc.path)) return;
+  let data: PreviewData;
+  try {
+    data = await rpc<PreviewData>("fs.preview", { repo: doc.repo, path: doc.path });
+  } catch (err) {
+    if (!(err instanceof ApiError)) throw err;
+    if (err.code !== "unsupported") {
+      doc.label = err.message;
+      doc.note = undefined;
+    }
+    return;
+  }
+  const count = data.sheets?.length ?? 0;
+  doc.shown = { data, layout: JSON.parse(preview_layout(JSON.stringify(data))) as PreviewLayout, sheet: was && was.sheet < count ? was.sheet : 0 };
+}
+
+/** 换一张工作表。 */
+export function pickSheet(doc: Doc, at: number): void {
+  if (!doc.shown || doc.shown.sheet === at) return;
+  doc.shown.sheet = at;
+  bump();
+}
+
 /** 读文件。`keepDraft`：磁盘变了自动重读的，读回来时这边已经开始改了就留着改的、当冲突问（同电脑版）。 */
 async function load(doc: Doc, keepDraft = false): Promise<void> {
   const { repo, path } = doc;
@@ -637,6 +694,8 @@ async function load(doc: Doc, keepDraft = false): Promise<void> {
         }
       }
     }
+    if (doc.kind === "card") await preview(doc);
+    else doc.shown = undefined;
     doc.state = "ready";
     doc.error = undefined;
   } catch (err) {

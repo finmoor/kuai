@@ -637,6 +637,28 @@ impl Channel {
         }
     }
 
+    /// 这台电脑上有没有插件能预览这个文件（照扩展名）：有的话打开它时问 [`Self::fs_preview`]。本机的
+    /// 还没连上 kuaid 时等它连上，连不上算没有。
+    pub fn previewable(&self, path: &str) -> BoxFuture<'static, bool> {
+        let (conn, path) = (self.kuaid(), path.to_string());
+        async move {
+            (conn.await).is_ok_and(|conn| fr_core::program::previewable(&conn.hello.machine, &path))
+        }
+        .boxed()
+    }
+
+    /// 把一个不能直接显示的文件转成能画的（`fs.preview`，由主机上的插件转）；`confine` 见
+    /// [`Self::fs_open_confined`]。没成是怎么回事看 [`fr_core::preview::Refusal::of`]。
+    pub fn fs_preview(
+        &self,
+        repo: &str,
+        path: &str,
+        confine: bool,
+    ) -> BoxFuture<'static, Result<fr_core::preview::Preview>> {
+        let (conn, repo, path) = (self.kuaid(), repo.to_string(), path.to_string());
+        async move { conn.await?.fs_preview(&repo, &path, confine).await }.boxed()
+    }
+
     /// 读出整个文件。比 `limit` 大的不读：字节是空的，调用方看 [`FsStat::size`] 决定怎么办。
     pub fn fs_open(
         &self,

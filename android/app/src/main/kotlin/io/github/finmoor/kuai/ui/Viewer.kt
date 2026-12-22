@@ -95,6 +95,8 @@ import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.FileKind
 import io.github.finmoor.kuai.core.FileRef
 import io.github.finmoor.kuai.core.MdBlock
+import io.github.finmoor.kuai.core.PreviewView
+import io.github.finmoor.kuai.core.SheetView
 import io.github.finmoor.kuai.core.WebForward
 import io.github.finmoor.kuai.core.fileAt
 import io.github.finmoor.kuai.core.fileKind
@@ -133,18 +135,25 @@ private sealed class Content {
 
     /** 网页：WebView 自己读，这里只记修改时间 */
     data class Page(val mtime: ULong) : Content()
-    class Lines(val lines: List<String>, val cols: Int, val size: ULong, val cut: Boolean, val mtime: ULong) : Content()
-    class Md(val blocks: List<MdBlock>, val mtime: ULong) : Content()
+    /** `note`：没给全时写什么（空的写「仅显示前 4 MB」） */
+    class Lines(val lines: List<String>, val cols: Int, val size: ULong, val cut: Boolean, val mtime: ULong, val note: String = "") : Content()
+    class Md(val blocks: List<MdBlock>, val mtime: ULong, val cut: String = "") : Content()
+
+    /** 插件转出来的表格、网页 */
+    class Sheets(val sheets: List<SheetView>, val cut: String, val mtime: ULong) : Content()
+    class Html(val text: String, val mtime: ULong) : Content()
     class Picture(val bitmap: ImageBitmap, val width: Int, val height: Int, val size: ULong, val mtime: ULong) : Content()
 
-    /** 显示不了：二进制、太大、认不出的图片 */
-    data class Other(val size: ULong, val mtime: ULong) : Content()
+    /** 显示不了：二进制、太大、认不出的图片；`why` 是插件转不了的原因 */
+    data class Other(val size: ULong, val mtime: ULong, val why: String = "") : Content()
 }
 
 private fun Content.mtime(): ULong? = when (this) {
     is Content.Page -> mtime
     is Content.Lines -> mtime
     is Content.Md -> mtime
+    is Content.Sheets -> mtime
+    is Content.Html -> mtime
     is Content.Picture -> mtime
     is Content.Other -> mtime
     else -> null
@@ -197,7 +206,7 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
     var info by remember { mutableStateOf<String?>(null) }
     val source = page.source && (kind == FileKind.HTML || kind == FileKind.MARKDOWN)
     LaunchedEffect(file, round, source) {
-        if (content !is Content.Lines && content !is Content.Md) content = Content.Busy
+        if (content !is Content.Lines && content !is Content.Md && content !is Content.Sheets) content = Content.Busy
         content = load(nav, file, kind, source)
     }
     val now = content
@@ -262,11 +271,16 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
                 is Content.Failed -> Empty(R.drawable.ic_triangle_alert, stringResource(R.string.file_failed), now.reason, action = stringResource(R.string.retry)) { round++ }
                 is Content.Other -> OtherBody(nav, file, now)
                 is Content.Page -> FilePageView(nav, file, page.width, round) { info = it }
-                is Content.Md -> MarkdownDoc(nav, file, now.blocks, page.scroll)
+                is Content.Md -> {
+                    CutBand(now.cut)
+                    MarkdownDoc(nav, file, now.blocks, page.scroll)
+                }
+                is Content.Sheets -> SheetsView(now.sheets, now.cut)
+                is Content.Html -> HtmlView(now.text)
                 is Content.Lines -> CodeLines(
                     now.lines,
                     wrap = page.wrap ?: (now.cols > LINE_MAX),
-                    band = if (now.cut) stringResource(R.string.file_cut, sizeText(now.size)) else null,
+                    band = if (now.cut) now.note.ifEmpty { stringResource(R.string.file_cut, sizeText(now.size)) } else null,
                     state = page.list,
                     cols = now.cols,
                 )
@@ -281,19 +295,34 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
 
 private suspend fun load(nav: FileNav, file: FileRef, kind: FileKind, source: Boolean): Content {
     val core = nav.core
+    // 不能直接显示的：主机上有插件能转就转出来
+    suspend fun preview(size: ULong, mtime: ULong): Content = call {
+        when (val got = core.readPreview(nav.host, file.root, file.path)) {
+            is PreviewView.None -> Content.Other(size, mtime)
+            is PreviewView.Refused -> Content.Other(size, mtime, got.why)
+            is PreviewView.Markdown -> Content.Md(got.blocks, mtime, got.cut)
+            is PreviewView.Text -> {
+                val (lines, cols) = linesOf(got.text)
+                Content.Lines(lines, cols, size, got.cut.isNotEmpty(), mtime, got.cut)
+            }
+            is PreviewView.Html -> Content.Html(got.text, mtime)
+            is PreviewView.Sheets -> Content.Sheets(got.sheets, got.cut, mtime)
+        }
+    }.getOrElse { Content.Failed(it.reason()) }
     val stat = call { core.statFile(nav.host, file.root, file.path) }.getOrElse { return Content.Failed(it.reason()) }
     if (!stat.exists) return Content.Missing
     if (stat.dir) return Content.Dir(file)
     if (source || kind == FileKind.TEXT) {
-        return call {
+        val shown = call {
             val text = core.readText(nav.host, file.root, file.path)
             if (text.binary) {
-                Content.Other(text.size, text.mtime)
+                null
             } else {
                 val (lines, cols) = linesOf(text.text)
                 Content.Lines(lines, cols, text.size, text.cut, text.mtime)
             }
-        }.getOrElse { Content.Failed(it.reason()) }
+        }.getOrElse { return Content.Failed(it.reason()) }
+        return shown ?: preview(stat.size, stat.mtime)
     }
     return when (kind) {
         FileKind.HTML -> Content.Page(stat.mtime)
@@ -310,7 +339,7 @@ private suspend fun load(nav: FileNav, file: FileRef, kind: FileKind, source: Bo
                 Content.Picture(image.first.asImageBitmap(), image.second, image.third, blob.size, blob.mtime)
             }
         }.getOrElse { Content.Failed(it.reason()) }
-        else -> Content.Other(stat.size, stat.mtime)
+        else -> preview(stat.size, stat.mtime)
     }
 }
 
@@ -359,7 +388,7 @@ private fun OtherBody(nav: FileNav, file: FileRef, other: Content.Other) {
     ) {
         Box(Modifier.clip(CircleShape).background(p.surf).padding(16.dp)) { Ico(R.drawable.ic_file, p.mute, size = 36.dp) }
         Spacer(Modifier.height(16.dp))
-        Text(stringResource(R.string.file_unpreviewable), color = p.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        Text(other.why.ifEmpty { stringResource(R.string.file_unpreviewable) }, color = p.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
         Spacer(Modifier.height(4.dp))
         Text(meta, color = p.mute, fontSize = 14.5.sp, textAlign = TextAlign.Center)
         Spacer(Modifier.height(20.dp))
@@ -486,6 +515,44 @@ private fun WidthRow(width: PageWidth, info: String?, onPick: (PageWidth) -> Uni
     }
 }
 
+/** 没给全的说明（顶上一条）；空的不画。 */
+@Composable
+internal fun CutBand(text: String) {
+    if (text.isEmpty()) return
+    val p = kuai
+    Text(
+        text,
+        color = p.waitText,
+        fontSize = 12.5.sp,
+        modifier = Modifier.fillMaxWidth().background(p.waitBg).padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+}
+
+/** 插件转出来的网页：不跑脚本、不联网。 */
+@Composable
+private fun HtmlView(text: String) {
+    val context = LocalContext.current
+    val web = remember {
+        WebView(context).apply {
+            settings.javaScriptEnabled = false
+            settings.blockNetworkLoads = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    openUrl(context, request.url.toString())
+                    return true
+                }
+            }
+        }
+    }
+    DisposableEffect(web) { onDispose { web.destroy() } }
+    LaunchedEffect(text) { web.loadDataWithBaseURL(null, text, "text/html", "utf-8", null) }
+    AndroidView({ web }, Modifier.fillMaxSize().clipToBounds())
+}
+
 // ---------------- 文字 ----------------
 
 /** 等宽的文字带行号。不换行时整块横着滑（宽度照最长的一行，最多 [LINE_MAX] 列）。 */
@@ -499,14 +566,7 @@ private fun CodeLines(lines: List<String>, wrap: Boolean, band: String?, state: 
     val digits = lines.size.toString().length
     val gutter = with(density) { (charW * digits).toDp() } + 22.dp
     Column(Modifier.fillMaxSize()) {
-        if (band != null) {
-            Text(
-                band,
-                color = p.waitText,
-                fontSize = 12.5.sp,
-                modifier = Modifier.fillMaxWidth().background(p.waitBg).padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-        }
+        CutBand(band.orEmpty())
         val row: @Composable (Int) -> Unit = { i ->
             Row(Modifier.fillMaxWidth().padding(end = 12.dp)) {
                 Text(
