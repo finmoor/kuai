@@ -192,7 +192,12 @@ fn builtin_preset(program: Program) -> Option<Preset> {
 
 /// 编号是 `id` 的内置预设；不是内置的是 None。
 pub fn builtin_of(id: &str) -> Option<Preset> {
-    Program::by_id(id).and_then(builtin_preset)
+    (Program::all().find(|program| program.id == id)).and_then(builtin_preset)
+}
+
+/// 存着的内置预设（只有 id 和「显示」），带来它的插件停用、卸掉了：不列出来，存着，插件回来时照旧。
+fn absent(preset: &Preset) -> bool {
+    preset.command.is_empty() && !preset.builtin()
 }
 
 /// 主机上存的预设 `saved`（没改过是 None）加上内置的，就是界面上列的。
@@ -209,10 +214,12 @@ pub fn arrange(saved: Option<&[Preset]>) -> Vec<Preset> {
     let old = !saved
         .iter()
         .any(|preset| preset.command.is_empty() && preset.builtin());
-    complete(saved, old)
+    let mut list = complete(saved, old);
+    list.retain(|preset| !absent(preset));
+    list
 }
 
-/// `saved` 加上内置的。`old`：是 2.18 以前存的一份（见 [`arrange`]）；不是的，内置预设的内容一律照程序表
+/// `saved` 加上内置的，[`absent`] 的留着。`old`：是 2.18 以前存的一份（见 [`arrange`]）；不是的，内置预设的内容一律照程序表
 /// （给的不算），漏了的补上、照常显示。
 fn complete(saved: &[Preset], old: bool) -> Vec<Preset> {
     let mut list: Vec<Preset> = Vec::with_capacity(saved.len() + 4);
@@ -261,9 +268,19 @@ fn complete(saved: &[Preset], old: bool) -> Vec<Preset> {
 }
 
 /// [`arrange`] 反过来：界面上列的 `list` 存进主机的写法。内置的只存 id 和「显示」；和内置的全部一样
-/// （一个没加、都显示、先后没动）就不存，是 None。
-pub fn stored(list: &[Preset]) -> Option<Vec<Preset>> {
-    let list = complete(list, false);
+/// （一个没加、都显示、先后没动）就不存，是 None。`before`：原来存着的，里面没列出来的（[`absent`]）
+/// 接着存在它前面那个后面。
+pub fn stored(list: &[Preset], before: &[Preset]) -> Option<Vec<Preset>> {
+    let mut list = complete(list, false);
+    for (order, gone) in before.iter().enumerate() {
+        if !absent(gone) || list.iter().any(|preset| preset.id == gone.id) {
+            continue;
+        }
+        let at = (before[..order].iter().rev())
+            .find_map(|before| list.iter().position(|preset| preset.id == before.id))
+            .map_or(0, |at| at + 1);
+        list.insert(at, gone.clone());
+    }
     if list == builtins() {
         return None;
     }
@@ -844,6 +861,7 @@ mod tests {
         let all = builtins();
         assert!(all.iter().all(Preset::builtin) && all.len() >= 7);
         assert_eq!(arrange(None), all);
+        let stored = |list: &[Preset]| stored(list, &[]);
         assert_eq!(stored(&all), None);
         // 关一个、挪一个、加一个
         let mut list = all.clone();
@@ -869,6 +887,46 @@ mod tests {
         assert_eq!(at(&all[all.len() - 1].id), at(&all[all.len() - 2].id) + 1);
         assert!(back[at(&all[3].id)].shown);
         // 只剩自己加的也算新的一份吗？不算：一个内置的都没存是以前的写法，见下一条
+    }
+
+    #[test]
+    fn 插件带来的内置预设_插件停用时不列_回来时照旧() {
+        let pi = crate::program::Defined {
+            id: "pi-official/pi".into(),
+            name: "pi".into(),
+            bins: vec!["pi-preset".into()],
+            ..Default::default()
+        };
+        let tell = |extra: &[crate::program::Defined]| {
+            let hosted = crate::program::Hosted {
+                extra: extra.to_vec(),
+                ..Default::default()
+            };
+            crate::program::hosted("host-preset", &hosted);
+        };
+        tell(std::slice::from_ref(&pi));
+        let mut list = builtins();
+        let at = list.iter().position(|p| p.id == pi.id).unwrap();
+        let mut moved = list.remove(at);
+        moved.shown = false;
+        list.insert(1, moved);
+        let saved = stored(&list, &[]).unwrap();
+        assert_eq!(arrange(Some(&saved)), list);
+        // 停用了：不列（没有名字、命令的一行），改别的时接着存着
+        tell(&[]);
+        let mut fewer = arrange(Some(&saved));
+        assert_eq!(fewer.len(), list.len() - 1);
+        assert!(fewer.iter().all(|p| !p.command.is_empty()));
+        fewer[0].shown = false;
+        let after = stored(&fewer, &saved).unwrap();
+        assert_eq!(after[1].id, pi.id);
+        // 界面连着的别的主机有这个插件：它发来的那一行也照存
+        assert_eq!(stored(&saved, &[]).unwrap(), saved);
+        // 恢复成内置的样子就都不存
+        assert_eq!(stored(&builtins(), &[]), None);
+        tell(&[pi]);
+        list[0].shown = false;
+        assert_eq!(arrange(Some(&after)), list);
     }
 
     #[test]
@@ -900,7 +958,7 @@ mod tests {
         // 删掉的：加回来，关着
         assert!(list[4..].iter().all(|p| p.builtin() && !p.shown));
         // 存一次以后就是现在的写法，再读不变
-        let saved = stored(&list).unwrap();
+        let saved = stored(&list, &old).unwrap();
         assert_eq!(arrange(Some(&saved)), list);
         // 一个内置的都没存（以前全删了）：也算以前的写法，加回来的关着
         let none = arrange(Some(&[preset("custom-1", "开发服务器", "npm run dev")]));

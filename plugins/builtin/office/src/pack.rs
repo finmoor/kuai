@@ -12,6 +12,7 @@ pub type Fallible<T> = Result<T, RpcError>;
 /// 文件坏了，或不是这种格式。
 pub fn broken() -> RpcError {
     RpcError::new(RpcError::BROKEN, "文件已损坏或不是这种格式")
+        .en("The file is damaged or not in this format")
 }
 
 fn other(err: impl ToString) -> RpcError {
@@ -35,7 +36,7 @@ impl Pack {
         let mut magic = [0u8; 8];
         let size = file.read(&mut magic).map_err(other)?;
         if magic[..size] == COMPOUND {
-            return Err(RpcError::new(RpcError::LOCKED, "文件加了密"));
+            return Err(RpcError::new(RpcError::LOCKED, "文件加了密").en("The file is encrypted"));
         }
         file.rewind().map_err(other)?;
         let archive = zip::ZipArchive::new(file).map_err(|_| broken())?;
@@ -65,7 +66,7 @@ impl Pack {
             Err(_) => return Err(broken()),
         };
         if entry.size() > ENTRY_MAX {
-            return Err(RpcError::new(RpcError::TOO_BIG, "文件过大"));
+            return Err(RpcError::new(RpcError::TOO_BIG, "文件过大").en("The file is too large"));
         }
         let mut bytes = Vec::new();
         (&mut entry)

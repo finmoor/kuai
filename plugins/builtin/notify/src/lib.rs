@@ -70,7 +70,10 @@ pub fn request(
     values: &Values,
     notice: &Notice,
 ) -> Reply<(String, Value, Option<String>)> {
-    let missing = |what: &str| RpcError::new(RpcError::INVALID_PARAMS, format!("没填 {what}"));
+    let missing = |what: &str| {
+        RpcError::new(RpcError::INVALID_PARAMS, format!("没填 {what}"))
+            .en(format!("{what} is required"))
+    };
     match channel {
         "webhook" => {
             let url = text(values, "url").ok_or_else(|| missing("url"))?;
@@ -110,14 +113,16 @@ const TIMEOUT: &str = "20";
 /// 命令行，地址和头里有令牌）。代理照环境变量走。
 fn post(url: &str, body: &Value, auth: Option<&str>) -> Reply<()> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
-        let err = RpcError::other("地址要以 http:// 或 https:// 开头");
+        let err = RpcError::other("地址要以 http:// 或 https:// 开头")
+            .en("The address must start with http:// or https://");
         return Err(err.en("The URL must start with http:// or https://"));
     }
     let mut config = String::new();
     let mut set = |key: &str, value: &str| -> Reply<()> {
         // 一项一行：值里带换行的不发（地址、头里混进别的头）
         if value.contains(['\n', '\r']) {
-            let err = RpcError::other("地址、令牌中不能有换行");
+            let err = RpcError::other("地址、令牌中不能有换行")
+                .en("The address and token cannot contain line breaks");
             return Err(err.en("The URL and token cannot contain line breaks"));
         }
         let quoted = value.replace('\\', "\\\\").replace('"', "\\\"");

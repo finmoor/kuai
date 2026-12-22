@@ -641,10 +641,7 @@ fn edit_connect(client: &Client, host: &mut Host, fields: &HostFields) -> Result
     let kinds = fr_core::offers::of(&client.hello.machine, "connect");
     let kind = (kinds.iter().find(|kind| kind.key() == wanted))
         .ok_or_else(|| out::not_found(tr("连接方式"), &wanted))?;
-    let given = super::notify::parse(&kind.fields, &fields.with)?;
-    // 写成空的是不填
-    connect.values.extend(given);
-    connect.values.retain(|_, value| *value != Value::from(""));
+    (connect.values).extend(super::notify::parse(&kind.fields, &fields.with)?);
     Ok(())
 }
 

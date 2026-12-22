@@ -1134,6 +1134,7 @@ fn edit_reach(client: &Client, server: &mut Server, fields: &ServerSettings) -> 
     let kind = (kinds.iter().find(|kind| kind.key() == wanted))
         .ok_or_else(|| out::not_found(tr("接入方式"), &wanted))?;
     (reach.values).extend(super::notify::parse(&kind.fields, &fields.with)?);
+    reach.values = fr_core::form::given(&kind.fields, &reach.values);
     fr_core::form::check(&kind.fields, &reach.values).map_err(out::usage)
 }
 
@@ -1326,7 +1327,7 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 server.destination = destination;
             }
             edit_server(&store, &mut server, &fields)?;
-            edit_reach(&mut client, &mut server, &fields)?;
+            edit_reach(&client, &mut server, &fields)?;
             let nowhere = server.reach.is_none() && server.destination.trim().is_empty();
             if server.name.trim().is_empty() || nowhere {
                 return Err(out::usage(tr("请指定名称和目标")));
@@ -1362,7 +1363,7 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 server.reach = None;
             }
             edit_server(&store, &mut server, &fields)?;
-            edit_reach(&mut client, &mut server, &fields)?;
+            edit_reach(&client, &mut server, &fields)?;
             // 整条换掉：只在主机上还是读到的那一份时存
             client.apply_at(vec![Op::SetServer { server }], store.version)?;
             Ok(())

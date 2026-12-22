@@ -60,7 +60,7 @@ impl Claude {
         let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         match sessions.get(&at.session) {
             Some(open) if open.open.at.run == at.run => Ok(open.clone()),
-            _ => Err(RpcError::stale("没有这个会话")),
+            _ => Err(RpcError::stale("没有这个会话").en("No such session")),
         }
     }
 }
@@ -114,7 +114,9 @@ impl Agent for Claude {
 
     fn resume(&self, ask: LaunchAsk) -> Reply<Plan> {
         let Some(reference) = ask.reference.clone() else {
-            return Err(RpcError::bad_params("没给要恢复的对话"));
+            return Err(
+                RpcError::bad_params("没给要恢复的对话").en("No conversation to resume was given")
+            );
         };
         launch::plan(&ask, Some(&reference))
     }
@@ -161,7 +163,11 @@ impl Agent for Claude {
                     });
                 }
             },
-            (None, None) => return Err(RpcError::bad_params("没说读哪个对话")),
+            (None, None) => {
+                return Err(
+                    RpcError::bad_params("没说读哪个对话").en("No conversation to read was given")
+                );
+            }
         };
         // 运行中的：盯着记录文件和子任务的目录，变了告诉 kuaid
         let watched = match (&ask.at, &path) {
@@ -181,10 +187,14 @@ impl Agent for Claude {
         let path = match (&ask.at, &ask.reference) {
             (Some(at), _) => self.session(at)?.records,
             (None, Some(reference)) => sessions::records_of(reference),
-            (None, None) => return Err(RpcError::bad_params("没说读哪个对话")),
+            (None, None) => {
+                return Err(
+                    RpcError::bad_params("没说读哪个对话").en("No conversation to read was given")
+                );
+            }
         };
         path.and_then(|path| records::image(&path, &ask.id))
-            .ok_or_else(|| RpcError::bad_params("没有这张图"))
+            .ok_or_else(|| RpcError::bad_params("没有这张图").en("Image not found"))
     }
 
     fn sessions_list(&self, ask: SessionsAsk) -> Reply<Sessions> {
@@ -192,8 +202,10 @@ impl Agent for Claude {
     }
 
     fn handoff_path(&self, ask: HandoffAsk) -> Reply<HandoffPath> {
-        let path = sessions::records_of(&ask.reference)
-            .ok_or_else(|| RpcError::other("找不到这个对话的记录"))?;
+        let path = sessions::records_of(&ask.reference).ok_or_else(|| {
+            RpcError::other("找不到这个对话的记录")
+                .en("The record of this conversation was not found")
+        })?;
         Ok(HandoffPath {
             path: path.to_string_lossy().into(),
             conversation: None,

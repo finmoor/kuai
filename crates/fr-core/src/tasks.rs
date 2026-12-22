@@ -247,7 +247,7 @@ impl Triggers {
         };
         let mut params = crate::form::submit(&fields, typed, &set)?;
         if let Some(old) = old {
-            params = crate::form::merge(&fields, &old.params, &params);
+            params = crate::form::merge(&fields, &old.params, &params)?;
         }
         let (plugin, trigger) = key.split_once('/').unwrap_or_default();
         Ok(Some(On {

@@ -66,19 +66,19 @@ fn 随_kuai_提供的几家只依赖接口包() {
     }
 }
 
-/// 插件装上去是整个目录拷走，所以各带一份 SDK。改了 `plugins/sdk/kuai.js`、`kuai.py` 要拷到各个插件里：
+/// 插件装上去是整个目录拷走，所以各带一份 SDK。改了 `plugins/sdk/` 里的要拷到各个插件里：
 ///
 /// ```text
-/// for file in plugins/extra/*/kuai.*; do cp "plugins/sdk/${file##*/}" "$file"; done
+/// for file in plugins/extra/*/{kuai.*,jsonl.js}; do cp "plugins/sdk/${file##*/}" "$file"; done
 /// ```
 #[test]
 fn 各个插件里的_sdk_和源文件一样() {
     for dir in dirs("extra") {
         let mut copies = 0;
-        for name in ["kuai.js", "kuai.py"] {
+        for name in ["kuai.js", "kuai.py", "jsonl.js"] {
             let copy = dir.join(name);
             if copy.is_file() {
-                copies += 1;
+                copies += usize::from(name != "jsonl.js");
                 let source = plugins().join("sdk").join(name);
                 assert!(
                     read(&copy) == read(&source),

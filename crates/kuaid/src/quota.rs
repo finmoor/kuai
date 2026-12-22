@@ -23,6 +23,8 @@ use crate::native::Native;
 const KEPT: u64 = 300;
 /// 读失败的过多久再试（秒）
 const RETRY: u64 = 60;
+/// 同一家程序同时最多问几个登录：问一个起一次程序，一起问会占满这家的插件
+const AT_ONCE: usize = 2;
 /// `agy usage --json` 最多等多久
 const AGY_WAIT: Duration = Duration::from_secs(30);
 
@@ -201,23 +203,46 @@ pub(crate) fn get(native: &Native, ask: &QuotaAsk) -> Quota {
     }
     let now = now();
     let force = ask.refresh;
-    let jobs: Vec<_> = logins
-        .iter()
-        .filter(|(login, _, _)| force || due(login, now))
-        .map(|(login, command, _)| {
-            let (login, command, native) = (login.clone(), command.clone(), native.clone());
-            std::thread::spawn(move || refresh(&native, &login, &command, force))
-        })
-        .collect();
-    for job in jobs {
-        let _ = job.join();
+    let mut waiting: HashMap<Program, Vec<(&Login, &str)>> = HashMap::new();
+    for (login, command, _) in &logins {
+        if force || due(login, now) {
+            (waiting.entry(login.program).or_default()).push((login, command));
+        }
     }
+    each(waiting.into_values(), AT_ONCE, |(login, command)| {
+        refresh(native, login, command, force)
+    });
     let cache = lock(cache());
     Quota {
         // 问完以后的（上面的 `now` 是开始问的时候）
         now: now_ms() / 1000,
         ..merged(&logins, &cache)
     }
+}
+
+/// 每一队里的都做一遍：各队一起做，一队里同时最多做 `most` 个。
+fn each<T: Send>(
+    queues: impl Iterator<Item = Vec<T>>,
+    most: usize,
+    work: impl Fn(T) + Send + Sync,
+) {
+    std::thread::scope(|scope| {
+        for queue in queues {
+            let workers = queue.len().min(most);
+            let queue = Arc::new(Mutex::new(queue.into_iter()));
+            for _ in 0..workers {
+                let (queue, work) = (queue.clone(), &work);
+                scope.spawn(move || {
+                    loop {
+                        let Some(one) = lock(&queue).next() else {
+                            return;
+                        };
+                        work(one);
+                    }
+                });
+            }
+        }
+    });
 }
 
 /// 去读一个登录的额度，记下来。别的请求刚读过的（等锁时）不再读，`force` 时照读。

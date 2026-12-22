@@ -30,6 +30,8 @@ alacritty_terminal.workspace = true
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "wrap_help", "string", "unicode"] }
 clap_complete = "4.5"
 clap_mangen = "0.2"
+# 日志、收发记录里把密码遮掉：一次找好多段字（终端仿真已经带着它）
+aho-corasick = "1.1"
 # 表格按显示宽度对齐（中文占两格）
 unicode-width = "0.2"
 # 导入别的程序存的会话：解它们存的密码（Xshell、SecureCRT、FinalShell），读 GBK、UTF-16 的文件

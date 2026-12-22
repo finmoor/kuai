@@ -71,7 +71,7 @@ pub fn plan(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
     let conversation = match resume {
         Some(reference) => {
             if !valid_session(&reference.conversation) {
-                return Err(RpcError::bad_params("会话号不对"));
+                return Err(RpcError::bad_params("会话号不对").en("Invalid conversation ID"));
             }
             argv.extend(["resume".to_string(), reference.conversation.clone()]);
             // 回到当初的目录（哪个账号）
@@ -94,21 +94,20 @@ pub fn plan(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
             "effort" => argv.extend(["-c".to_string(), format!("model_reasoning_effort={text}")]),
             // 速度档（`default` 是标准）
             "tier" => argv.extend(["-c".to_string(), format!("service_tier={text}")]),
-            "mode" if text == "plan" => refused.push(Refused {
-                option: option.clone(),
-                why: "启动时不能指定计划模式，请在程序中切换".into(),
-            }),
+            "mode" if text == "plan" => refused.push(Refused::new(
+                option,
+                "启动时不能指定计划模式，请在程序中切换",
+                "Plan mode cannot be set at launch. Switch to it in the program",
+            )),
             "mode" => match mode_args(text) {
                 Some(args) => argv.extend(args.iter().map(|arg| arg.to_string())),
-                None => refused.push(Refused {
-                    option: option.clone(),
-                    why: format!("没有「{text}」这个模式"),
-                }),
+                None => refused.push(Refused::new(
+                    option,
+                    format!("没有「{text}」这个模式"),
+                    format!("No such mode: {text}"),
+                )),
             },
-            _ => refused.push(Refused {
-                option: option.clone(),
-                why: "不认得这个选项".into(),
-            }),
+            _ => refused.push(Refused::new(option, "不认得这个选项", "Unknown option")),
         }
     }
     let mut with_prompt = argv.clone();

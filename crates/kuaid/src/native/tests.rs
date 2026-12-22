@@ -327,6 +327,52 @@ fn 界面认不出一阵才说_认出来就撤_发不出去怪提供方_列表�
 }
 
 #[test]
+fn 画面没问出来_屏幕不再变也再问_连着几次越歇越久_有人要用时马上问() {
+    let stage = Stage::new("deaf");
+    stage.register(FIRST);
+    let idle = ["", RULE, "❯ ", RULE, "  ⏵⏵ auto mode on"];
+    stage.draw(&idle);
+    assert_eq!(stage.step().info.status, Status::Idle);
+    // 弹出确认框的那一下没等到：框不会再变，过一会照样认出来
+    let ask = [
+        RULE,
+        " Bash command",
+        "",
+        "   cargo test",
+        "",
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        "   2. No",
+        "",
+        " Esc to cancel · Tab to amend",
+    ];
+    stage.draw(&ask);
+    stage.talk.deafen(5);
+    assert!(stage.step().asks.is_empty());
+    for wait in [1, 2, 4, 8, 10] {
+        // 歇着的时候不问
+        assert!(stage.step().asks.is_empty());
+        let left = stage.talk.rested().unwrap().as_millis();
+        assert!(
+            left <= wait * 1000 && left > wait * 1000 - 900,
+            "{left} {wait}"
+        );
+        stage.step();
+    }
+    assert_eq!(stage.talk.state().info.status, Status::Waiting);
+    assert!(stage.talk.rested().is_none());
+
+    // 正歇着时有人发话：马上再问一次
+    stage.draw(&["something new"]);
+    stage.talk.deafen(1);
+    stage.step();
+    stage.draw(&ask);
+    let err = stage.talk.send("你好").unwrap_err();
+    assert!(!talk::blamed(&err), "{err:#}");
+    assert!(stage.talk.rested().is_none());
+}
+
+#[test]
 fn 接续_在跑的对话给得出记录的路径_找不到记录的给不出() {
     let mut stage = Stage::new("handoff");
     stage.register(FIRST);

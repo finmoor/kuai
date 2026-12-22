@@ -17,7 +17,7 @@ use fr_plugin::manifest::{Manifest, Os};
 use fr_plugin::proto::{
     By, ConnectState, Initialize, Initialized, Lanes, TriggerFired, TriggerState,
 };
-use fr_plugin::rpc::{Incoming, Peer, RpcError};
+use fr_plugin::rpc::{self, Incoming, Peer, RpcError};
 use fr_plugin::serve::Agent;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -35,6 +35,11 @@ const LEAVE: Duration = Duration::from_millis(500);
 const LAST: Duration = Duration::from_millis(200);
 /// 心跳连着这么多次没回算没了
 const MISSED: u64 = 3;
+/// 它写到标准错误输出的一行最多记这么多字节
+const STDERR: usize = 64 << 10;
+/// 它往标准输出写了不是消息的：一次起来最多记几行，一行最多几个字
+const STRAYS: usize = 10;
+const STRAY: usize = 200;
 
 /// 一个请求最多等多久（从交给插件算起，等人的时间不算）。
 pub fn limit(method: &str, params: &Value) -> Limit {
@@ -181,6 +186,7 @@ impl Running {
     ) -> Result<Arc<Running>, RpcError> {
         let name = manifest.name.clone();
         let inbox: Arc<Inbox> = Arc::default();
+        hide(&host, &manifest.settings, &start.settings);
         let (peer, child, host) = match origin {
             Origin::Builtin { agent } => {
                 let host = Arc::new(host);
@@ -195,14 +201,10 @@ impl Running {
                         dir.display()
                     ));
                 }
-                host.trace = (start.data.as_deref().filter(|_| start.trace)).map(Trace::open);
+                let masks = host.masks.clone();
+                host.trace = (start.data.as_deref().filter(|_| start.trace))
+                    .map(|dir| Trace::open(dir, masks));
                 let host = Arc::new(host);
-                for field in (manifest.settings.iter()).filter(|one| one.kind == form::Kind::Secret)
-                {
-                    if let Some(secret) = start.settings.get(&field.id).and_then(Value::as_str) {
-                        host.hide(secret);
-                    }
-                }
                 let command = external(manifest, dir, &start)?;
                 let (peer, child) = spawn_process(command, &name, inbox.clone(), host.clone())?;
                 (peer, child, host)
@@ -221,7 +223,8 @@ impl Running {
             }
         };
         let answer = (peer.call("initialize", json!(init), HANDSHAKE))
-            .and_then(|value| fr_plugin::rpc::params::<Initialized>(value));
+            .and_then(|value| rpc::answer::<Initialized>("initialize", value))
+            .map_err(|err| host.clean(err));
         let lanes = match answer {
             Ok(answer) if answer.protocol == fr_plugin::PROTOCOL => answer.lanes,
             Ok(answer) => {
@@ -271,21 +274,22 @@ impl Running {
         method: &str,
         params: impl Serialize,
     ) -> Result<T, RpcError> {
-        self.call_moving(method, params, || 0)
+        self.call_moving(method, params, || Ok(0))
     }
 
-    /// 同 [`Self::call`]。没动静才算到时候的（[`Limit::Still`]）：`size` 变了、它报了进度都算有动静。
+    /// 同 [`Self::call`]。没动静才算到时候的（[`Limit::Still`]）：`size` 变了、它报了进度都算有动静。`size`
+    /// 报错就不等了，请它停手。
     pub fn call_moving<T: DeserializeOwned>(
         &self,
         method: &str,
         params: impl Serialize,
-        size: impl Fn() -> u64,
+        size: impl Fn() -> Result<u64, RpcError>,
     ) -> Result<T, RpcError> {
         let gone = || RpcError::new(RpcError::CLOSED, "插件已退出").en("The plugin has exited");
         if !self.alive() {
             return Err(gone());
         }
-        let mut params = fr_plugin::rpc::result(params)?;
+        let mut params = rpc::result(params)?;
         let limit = limit(method, &params);
         let caller = caller::current();
         let lane = match Lanes::ACT.contains(&method) {
@@ -310,26 +314,23 @@ impl Running {
                 ask: token.as_ref().map_or(String::new(), |one| one.text.clone()),
             });
         }
-        let mut last = size();
-        let answer = self.peer.call_while(method, params, || {
-            let now = size();
+        let mut last = size()?;
+        let wait = || {
+            let now = size()?;
             if std::mem::replace(&mut last, now) != now {
                 doing.moved();
             }
             doing.left()
-        });
+        };
+        let answer = self.peer.call_while(method, params, wait, || doing.late());
         drop(token);
         doing.done();
-        fr_plugin::rpc::params(answer?)
+        (answer.and_then(|answer| rpc::answer(method, answer))).map_err(|err| self.host.clean(err))
     }
 
-    /// 要交给它的这些值里密码类的，收发记录里遮掉。
+    /// 要交给它的这些值里密码类的：不写进收发记录、日志、报错。
     pub fn hide(&self, fields: &[form::Field], values: &form::Values) {
-        for field in fields.iter().filter(|one| one.kind == form::Kind::Secret) {
-            if let Some(secret) = values.get(&field.id).and_then(Value::as_str) {
-                self.host.hide(secret);
-            }
-        }
+        hide(&self.host, fields, values);
     }
 
     pub fn notify(&self, method: &str, params: impl Serialize) {
@@ -413,6 +414,14 @@ impl Running {
     }
 }
 
+fn hide(host: &Host, fields: &[form::Field], values: &form::Values) {
+    for field in fields.iter().filter(|one| one.kind == form::Kind::Secret) {
+        if let Some(secret) = values.get(&field.id).and_then(Value::as_str) {
+            host.masks.add(secret);
+        }
+    }
+}
+
 /// 结束插件的进程和它起的。它起的后台服务别处正连着的留下（OpenCode 的插件会起各会话共用的那个）：
 /// Linux 上这类程序自成一个会话，本来就不在这一组里。
 fn end(child: &Tree) {
@@ -442,7 +451,7 @@ fn incoming(peer: &Arc<Peer>, inbox: &Inbox, host: &Arc<Host>, incoming: Incomin
                 }
             }
             "host.log" => {
-                let text = params["text"].as_str().unwrap_or_default();
+                let text = host.masks.text(params["text"].as_str().unwrap_or_default());
                 crate::daemon::log(&format!("[{}] {text}", host.plugin));
             }
             "host.progress" => {
@@ -491,11 +500,41 @@ fn read_from(
         .name(format!("plugin-{}", host.plugin))
         .spawn(move || {
             let reader = peer.clone();
-            reader.read(input, |message| incoming(&peer, &inbox, &host, message));
+            let mut strays = 0;
+            let on = |message| incoming(&peer, &inbox, &host, message);
+            reader.read(input, on, |line| {
+                strays += 1;
+                let log = |text: &str| {
+                    crate::daemon::log(&format!("插件 {} {text}", host.plugin));
+                };
+                if line.len() >= rpc::LINE {
+                    // 不读了就算断开，跟着结束它
+                    log("发来的一行超过 64 MB，结束它");
+                } else if strays <= STRAYS {
+                    let line = host.masks.text(&stray(line));
+                    log(&format!("往标准输出写了不是消息的一行：{line}"));
+                }
+            });
             inbox.ended.store(true, Ordering::SeqCst);
         });
     if let Err(err) = spawned {
         crate::daemon::log(&format!("起不了读插件的线程：{err}"));
+    }
+}
+
+/// 往标准输出写的、不是消息的一行，写成给人看的。
+pub fn stray(line: &[u8]) -> String {
+    let line = whole(&line[..line.len().min(STRAY * 4)]);
+    (crate::launch_env::text_of(line).chars())
+        .take(STRAY)
+        .collect()
+}
+
+/// 截断在半个字上的去掉那半个：不然整行都不像 UTF-8，会照系统的编码去读。
+fn whole(line: &[u8]) -> &[u8] {
+    match std::str::from_utf8(line) {
+        Err(err) if err.error_len().is_none() => &line[..err.valid_up_to()],
+        _ => line,
     }
 }
 
@@ -570,8 +609,12 @@ fn runs(exe: &Path) -> bool {
 /// PATH 找（`node`、`python3`；`start.path` 是登录 shell 里的）。告诉它自己装在哪、数据放哪、
 /// `kuai` 命令在哪（`KUAI_PLUGIN_DIR`、`KUAI_PLUGIN_DATA`、`KUAI_BIN`）。
 fn external(manifest: &Manifest, dir: &Path, start: &Start) -> Result<Command, RpcError> {
-    let (first, rest) = (manifest.run.split_first())
-        .ok_or_else(|| RpcError::other(format!("{} 的清单没写怎么运行", manifest.name)))?;
+    let (first, rest) = (manifest.run.split_first()).ok_or_else(|| {
+        RpcError::other(format!("{} 的清单没写怎么运行", manifest.name)).en(format!(
+            "The manifest of {} does not say how to run it",
+            manifest.name
+        ))
+    })?;
     let inside = dir.join(first);
     let is_python = matches!(first.as_str(), "python3" | "python");
     let found = (start.path.as_deref()).and_then(|path| match is_python {
@@ -651,7 +694,10 @@ fn spawn_builtin(
     inbox: Arc<Inbox>,
     host: Arc<Host>,
 ) -> Spawned {
-    let exe = crate::exe().map_err(|err| RpcError::other(format!("找不到 kuaid 自己：{err}")))?;
+    let exe = crate::exe().map_err(|err| {
+        RpcError::other(format!("找不到 kuaid 自己：{err}"))
+            .en(format!("Cannot find the kuaid program: {err}"))
+    })?;
     let mut command = Command::new(exe);
     command.args(["agent-impl", name]);
     give_data(&mut command, start.data.as_deref());
@@ -683,7 +729,7 @@ fn spawn_process(mut command: Command, name: &str, inbox: Arc<Inbox>, host: Arc<
         return Err(both(|| tr("无法运行插件").to_string()));
     };
     let stdout = BufReader::new(stdout);
-    let trace = host.trace.clone();
+    let (trace, masks) = (host.trace.clone(), host.masks.clone());
     let peer = match &trace {
         Some(trace) => {
             let peer = Peer::new(Sent::new(stdin, trace.clone()));
@@ -702,12 +748,15 @@ fn spawn_process(mut command: Command, name: &str, inbox: Arc<Inbox>, host: Arc<
         .name(format!("plugin-{name}-err"))
         .spawn(move || {
             // 不是 UTF-8 的（Windows 上它起的程序报的错）也要读完：没人读了它再写就出错
-            fr_plugin::rpc::lines(BufReader::new(stderr), |line| {
-                let line = crate::launch_env::text_of(line);
+            rpc::lines(BufReader::new(stderr), STDERR, |line, cut| {
+                let line = if cut { whole(line) } else { line };
+                let line = masks.text(&crate::launch_env::text_of(line));
                 if let Some(trace) = &trace {
                     trace.line('!', line.as_bytes());
                 }
-                crate::daemon::log(&format!("[{label}] {line}"));
+                let more = if cut { "…" } else { "" };
+                crate::daemon::log(&format!("[{label}] {line}{more}"));
+                true
             });
         });
     Ok((peer, Some(child)))

@@ -126,7 +126,7 @@ pub enum NotifyCmd {
     Add {
         #[arg(value_name = trc("参数名", "种类"), help = tr("如 webhook、telegram"))]
         channel: String,
-        #[arg(value_name = trc("参数名", "名称=值"), help = tr("要填的项，如 url=https://example.com/hook"))]
+        #[arg(value_name = trc("参数名", "名称=值"), help = tr("要填的项，如 url=https://example.com/hook；密码只写名称，随后输入"))]
         values: Vec<String>,
         #[arg(long, value_name = trc("参数名", "名称"))]
         name: Option<String>,
@@ -137,7 +137,7 @@ pub enum NotifyCmd {
     Set {
         #[arg(value_name = trc("参数名", "编号"))]
         id: String,
-        #[arg(value_name = trc("参数名", "名称=值"))]
+        #[arg(value_name = trc("参数名", "名称=值"), help = tr("要改的项；「名称=」清除，密码只写名称，随后输入"))]
         values: Vec<String>,
         #[arg(long, value_name = trc("参数名", "名称"))]
         name: Option<String>,
@@ -260,14 +260,14 @@ pub enum PluginCmd {
     Config {
         #[arg(value_name = trc("参数名", "名称"))]
         name: String,
-        #[arg(value_name = trc("参数名", "名称=值"), help = tr("不写则列出各项"))]
+        #[arg(value_name = trc("参数名", "名称=值"), help = tr("不写则列出各项；「名称=」清除，密码只写名称，随后输入"))]
         values: Vec<String>,
     },
     #[command(about = tr("列出插件提供的主机来源及其主机，或填写来源的设置"))]
     Hosts {
         #[arg(value_name = trc("参数名", "来源"), help = tr("写成「插件名/来源」；不写则列出全部"))]
         source: Option<String>,
-        #[arg(value_name = trc("参数名", "名称=值"), requires = "source", help = tr("来源的设置；不写则不修改"))]
+        #[arg(value_name = trc("参数名", "名称=值"), requires = "source", help = tr("来源的设置；不写则不修改，「名称=」清除，密码只写名称，随后输入"))]
         values: Vec<String>,
         #[arg(long, value_name = tr("用户名"), requires = "source", help = tr("默认用户名；空文本表示清除"))]
         user: Option<String>,
@@ -1256,7 +1256,7 @@ pub struct HostFields {
     pub server: ServerFields,
     #[arg(long, value_name = trc("参数名", "连接方式"), conflicts_with_all = ["identity_file", "forward_agent", "password_auth", "key", "route", "start_dir"], help = tr("不使用 SSH，按插件提供的方式连接，写成「插件名/方式」（见 kuai plugin connects）；- 表示使用 SSH"))]
     pub connect: Option<String>,
-    #[arg(long = "with", value_name = trc("参数名", "名称=值"), help = tr("连接方式要填的项，可重复，如 --with host=10.0.0.5"))]
+    #[arg(long = "with", value_name = trc("参数名", "名称=值"), help = tr("连接方式要填的项，可重复，如 --with host=10.0.0.5；密码只写名称，随后输入"))]
     pub with: Vec<String>,
     #[arg(long, value_name = trc("参数名", "备注"))]
     pub note: Option<String>,

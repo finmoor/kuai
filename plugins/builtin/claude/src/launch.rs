@@ -44,28 +44,27 @@ pub fn plan(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
             "model" => argv.extend(["--model".to_string(), text.to_string()]),
             "effort" => argv.extend(["--effort".to_string(), text.to_string()]),
             // root 用 `--dangerously-skip-permissions` 一启动就报错退出
-            "mode" if text == "full" && ask.ctx.user.root => refused.push(Refused {
-                option: option.clone(),
-                why: "root 用户不能用「完全访问」".into(),
-            }),
+            "mode" if text == "full" && ask.ctx.user.root => refused.push(Refused::new(
+                option,
+                "root 用户不能用「完全访问」",
+                "Full access is not available to root",
+            )),
             "mode" => match mode_args(text) {
                 Some(args) => argv.extend(args.iter().map(|arg| arg.to_string())),
-                None => refused.push(Refused {
-                    option: option.clone(),
-                    why: format!("没有「{text}」这个模式"),
-                }),
+                None => refused.push(Refused::new(
+                    option,
+                    format!("没有「{text}」这个模式"),
+                    format!("No such mode: {text}"),
+                )),
             },
-            _ => refused.push(Refused {
-                option: option.clone(),
-                why: "不认得这个选项".into(),
-            }),
+            _ => refused.push(Refused::new(option, "不认得这个选项", "Unknown option")),
         }
     }
     let mut env = EnvPlan::default();
     let conversation = match (resume, &ask.conversation) {
         (Some(reference), _) => {
             if !valid_session(&reference.conversation) {
-                return Err(RpcError::bad_params("会话号不对"));
+                return Err(RpcError::bad_params("会话号不对").en("Invalid conversation ID"));
             }
             argv.extend(["--resume".to_string(), reference.conversation.clone()]);
             // 回到当初的配置目录（哪个账号）

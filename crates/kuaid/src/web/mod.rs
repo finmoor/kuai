@@ -162,7 +162,7 @@ impl Web {
                 ApiError::new(ErrorCode::BadRequest, tr("端口须为 1～65535 的整数")).into(),
             );
         }
-        shared.web.auth.set(&set);
+        shared.web.auth.set(&set)?;
         if set.enabled == Some(true)
             && !cfg!(test)
             && !crate::autostart::enabled().unwrap_or(false)

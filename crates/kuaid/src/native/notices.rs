@@ -317,7 +317,7 @@ impl Notices {
         let same = (before.as_ref())
             .filter(|one| one.plugin == wanted.plugin && one.channel == wanted.channel);
         let old = (same.map(|one| whole(plugins, &channel.fields, one))).unwrap_or_default();
-        wanted.values = form::merge(&channel.fields, &old, &wanted.values);
+        wanted.values = form::merge(&channel.fields, &old, &wanted.values)?;
         form::check(&channel.fields, &wanted.values)?;
         // 照表里的先后。表里没有的只留原来就选了的：提供它的插件停用着，再启用时还算数
         let had = (before.as_ref()).map_or(&[][..], |one| one.kinds.as_slice());
@@ -435,7 +435,7 @@ impl Notices {
             })
             .map(|one| whole(plugins, &channel.fields, one))
             .unwrap_or_default();
-        wanted.values = form::merge(&channel.fields, &old, &wanted.values);
+        wanted.values = form::merge(&channel.fields, &old, &wanted.values)?;
         form::check(&channel.fields, &wanted.values)?;
         // 值已经合好了：别再照编号补存着的（可能是换渠道之前的）
         wanted.id.clear();
@@ -627,13 +627,13 @@ impl Notices {
     }
 
     /// 插件自己报的一件（`host.notice`）：两行照它给的，去处选了英文的发它写的英文。同一类
-    /// [`PLUGIN_GAP`] 以内再报的不收。
+    /// [`PLUGIN_GAP`] 以内再报的不收。返回有没有人收。
     pub fn plugin_notice(
         &self,
         plugins: &Plugins,
         plugin: &str,
         notice: &HostNotice,
-    ) -> Result<(), RpcError> {
+    ) -> Result<bool, RpcError> {
         let invalid = |text: String| RpcError::new(RpcError::INVALID_PARAMS, text);
         let id = format!("{plugin}/{}", notice.kind);
         if !plugins.notice_kinds().iter().any(|one| one.id == id) {
@@ -646,11 +646,13 @@ impl Notices {
         {
             let mut last = self.0.plugin_last.lock().unwrap_or_else(|e| e.into_inner());
             if last.get(&id).is_some_and(|at| at.elapsed() < PLUGIN_GAP) {
-                return Err(RpcError::new(RpcError::BUSY, "报得太勤".to_string()));
+                return Err(RpcError::new(RpcError::BUSY, "报得太勤".to_string())
+                    .en("Notices are sent too often"));
             }
             last.insert(id.clone(), Instant::now());
         }
-        if self.wants(plugins, &id) {
+        let heard = self.wants(plugins, &id);
+        if heard {
             let words = || {
                 let said = |text: &str, english: &str| {
                     let english = Some(english.trim()).filter(|text| !text.is_empty());
@@ -664,7 +666,7 @@ impl Notices {
             };
             self.emit(plugins, &id, None, None, &words);
         }
-        Ok(())
+        Ok(heard)
     }
 
     /// 定时任务的一次运行运行不了（启动失败）。

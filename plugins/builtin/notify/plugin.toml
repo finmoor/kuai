@@ -12,6 +12,7 @@ id = "url"
 label = "地址"
 label_en = "URL"
 required = true
+endpoint = true
 example = "https://example.com/hook"
 
 [[notify.field]]
@@ -52,3 +53,4 @@ id = "api"
 label = "API 地址"
 label_en = "API base URL"
 default = "https://api.telegram.org"
+endpoint = true

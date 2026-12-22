@@ -121,7 +121,9 @@ impl Agent for Codex {
 
     fn resume(&self, ask: LaunchAsk) -> Reply<Plan> {
         let Some(reference) = ask.reference.clone() else {
-            return Err(RpcError::bad_params("没给要恢复的对话"));
+            return Err(
+                RpcError::bad_params("没给要恢复的对话").en("No conversation to resume was given")
+            );
         };
         launch::plan(&ask, Some(&reference))
     }
@@ -130,7 +132,7 @@ impl Agent for Codex {
         let mut sessions = self.sessions();
         let open = match sessions.get(&ask.at.session) {
             Some(open) if open.open.at.run == ask.at.run => open.clone(),
-            _ => return Err(RpcError::stale("没有这个会话")),
+            _ => return Err(RpcError::stale("没有这个会话").en("No such session")),
         };
         // 用同一个目录的别的终端：认了的不抢，同一个工作目录里还没认出来的要分清
         let place = locate::place_key(&open.open.ctx.cwd);
@@ -175,7 +177,7 @@ impl Agent for Codex {
                 let mut sessions = self.sessions();
                 let open = match sessions.get_mut(&at.session) {
                     Some(open) if open.open.at.run == at.run => open,
-                    _ => return Err(RpcError::stale("没有这个会话")),
+                    _ => return Err(RpcError::stale("没有这个会话").en("No such session")),
                 };
                 let dir = open.dir.clone();
                 match open.claim.as_mut() {
@@ -198,7 +200,11 @@ impl Agent for Codex {
                     });
                 }
             },
-            (None, None) => return Err(RpcError::bad_params("没说读哪个对话")),
+            (None, None) => {
+                return Err(
+                    RpcError::bad_params("没说读哪个对话").en("No conversation to read was given")
+                );
+            }
         };
         // 运行中的：盯着记录文件，变了告诉 kuaid
         let watched = match (&ask.at, &path) {
@@ -216,14 +222,19 @@ impl Agent for Codex {
             (Some(at), _) => {
                 let sessions = self.sessions();
                 let open = (sessions.get(&at.session)).filter(|open| open.open.at.run == at.run);
-                let open = open.ok_or_else(|| RpcError::stale("没有这个会话"))?;
+                let open =
+                    open.ok_or_else(|| RpcError::stale("没有这个会话").en("No such session"))?;
                 open.claim.as_ref().and_then(|claim| claim.path.clone())
             }
             (None, Some(reference)) => sessions::records_of(&mut self.scan(), reference),
-            (None, None) => return Err(RpcError::bad_params("没说读哪个对话")),
+            (None, None) => {
+                return Err(
+                    RpcError::bad_params("没说读哪个对话").en("No conversation to read was given")
+                );
+            }
         };
         path.and_then(|path| records::image(&path, &ask.id))
-            .ok_or_else(|| RpcError::bad_params("没有这张图"))
+            .ok_or_else(|| RpcError::bad_params("没有这张图").en("Image not found"))
     }
 
     fn sessions_list(&self, ask: SessionsAsk) -> Reply<Sessions> {
@@ -231,8 +242,10 @@ impl Agent for Codex {
     }
 
     fn handoff_path(&self, ask: HandoffAsk) -> Reply<HandoffPath> {
-        let path = sessions::records_of(&mut self.scan(), &ask.reference)
-            .ok_or_else(|| RpcError::other("找不到这个对话的记录"))?;
+        let path = sessions::records_of(&mut self.scan(), &ask.reference).ok_or_else(|| {
+            RpcError::other("找不到这个对话的记录")
+                .en("The record of this conversation was not found")
+        })?;
         Ok(HandoffPath {
             path: path.to_string_lossy().into(),
             conversation: None,

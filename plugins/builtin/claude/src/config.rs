@@ -48,6 +48,7 @@ pub fn resolve(ctx: &Ctx) -> ConfigResolved {
             config_dir: dir(ctx, &[]).to_string_lossy().into_owned(),
             cwd: ctx.cwd.clone(),
         },
+        ..ConfigResolved::default()
     }
 }
 

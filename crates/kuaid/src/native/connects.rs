@@ -64,7 +64,7 @@ impl Open {
         &self.held.key
     }
 
-    /// 在这条连接上问插件。`size` 见 [`Running::call_moving`]。
+    /// 在这条连接上问插件。`size` 是做到多大了，变了就是有动静，见 [`Running::call_moving`]。
     pub fn call<T: DeserializeOwned>(
         &self,
         method: &str,
@@ -72,7 +72,7 @@ impl Open {
         size: impl Fn() -> u64,
     ) -> Result<T, RpcError> {
         let running = locked(&self.running).clone();
-        running.call_moving(method, params, size)
+        running.call_moving(method, params, || Ok(size()))
     }
 
     /// 插件报的错写成给人看的；原话进日志。

@@ -271,10 +271,19 @@ impl Archives {
                 to: taken.file.to_string_lossy().into_owned(),
                 limit: stat.size,
             };
-            let size = || std::fs::metadata(&taken.file).map_or(0, |meta| meta.len());
-            let done = (opened.running).call_moving::<serde_json::Value>("files.get", ask, size);
-            done.map_err(|err| said(at, err))?;
-            stat.size = size();
+            // 压缩包里写的大小可以是假的：比它大就停，不写到磁盘满
+            let size = || match std::fs::metadata(&taken.file).map_or(0, |meta| meta.len()) {
+                size if size > stat.size => {
+                    Err(RpcError::new(RpcError::BROKEN, "比写着的大").en("Larger than stated"))
+                }
+                size => Ok(size),
+            };
+            (opened
+                .running
+                .call_moving::<serde_json::Value>("files.get", ask, size))
+            .and_then(|_| size())
+            .map(|size| stat.size = size)
+            .map_err(|err| said(at, err))?;
             taken.stat = stat;
         }
         Ok(taken)

@@ -4936,6 +4936,7 @@ dependencies = [
  "agent-claude",
  "agent-codex",
  "agent-opencode",
+ "aho-corasick",
  "alacritty_terminal",
  "anyhow",
  "argon2",

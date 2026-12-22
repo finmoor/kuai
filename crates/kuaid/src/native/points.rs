@@ -94,9 +94,17 @@ impl Native {
                 "" => session,
                 id => id,
             };
-            let term =
-                term(id).ok_or_else(|| ApiError::not_found(tr("未找到终端会话（可能已结束）")))?;
-            term.insert(&insert.text);
+            match term(id) {
+                Some(term) => term.insert(&insert.text),
+                // 命令已经做完了：别的几样照样回，附一句没插成
+                None => {
+                    let missed = tr("终端会话已结束，未能插入文字");
+                    done.message = match done.message.is_empty() {
+                        true => missed.to_string(),
+                        false => format!("{}\n{missed}", done.message),
+                    };
+                }
+            }
         }
         done.open = done.open.filter(|open| {
             let file = std::path::Path::new(&open.file);

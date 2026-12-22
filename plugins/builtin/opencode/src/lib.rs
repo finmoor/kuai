@@ -105,10 +105,11 @@ fn model_ref(model: &str, effort: &str) -> Option<Value> {
 }
 
 fn failed(err: (u16, String)) -> RpcError {
-    RpcError::other(match err {
-        (0, text) => format!("连不上 OpenCode 的后台服务：{text}"),
-        (_, text) => text,
-    })
+    match err {
+        (0, text) => RpcError::other(format!("连不上 OpenCode 的后台服务：{text}"))
+            .en(format!("Cannot connect to the OpenCode service: {text}")),
+        (_, text) => RpcError::other(text),
+    }
 }
 
 impl OpenCode {
@@ -123,13 +124,15 @@ impl OpenCode {
     fn open(&self, at: &At) -> Reply<Open> {
         match self.sessions().get(&at.session) {
             Some(open) if open.open.at.run == at.run => Ok(open.clone()),
-            _ => Err(RpcError::stale("没有这个会话")),
+            _ => Err(RpcError::stale("没有这个会话").en("No such session")),
         }
     }
 
     /// 这个终端里的会话号。
     fn conversation(&self, at: &At) -> Reply<String> {
-        (self.open(at)?.conversation).ok_or_else(|| RpcError::other("还没认出是哪个会话"))
+        (self.open(at)?.conversation).ok_or_else(|| {
+            RpcError::other("还没认出是哪个会话").en("The conversation is not identified yet")
+        })
     }
 
     /// 连着的服务；`start`：没在运行就起。
@@ -228,7 +231,7 @@ impl OpenCode {
         {
             return Err(RpcError::other(
                 "OpenCode 带 --standalone、--server 时没法在对话中使用，请切换到终端",
-            ));
+            ).en("OpenCode started with --standalone or --server cannot be used as a chat. Switch to the terminal"));
         }
         let option = |name: &str| {
             (ask.options.get(name))
@@ -238,10 +241,11 @@ impl OpenCode {
         let (model, effort, mode) = (option("model"), option("effort"), option("mode"));
         let mut refused = Vec::new();
         if !option("tier").is_empty() {
-            refused.push(Refused {
-                option: "tier".into(),
-                why: "OpenCode 不分速度档".into(),
-            });
+            refused.push(Refused::new(
+                "tier",
+                "OpenCode 不分速度档",
+                "OpenCode has no speed tiers",
+            ));
         }
         let http = self.http(&ask.ctx, true)?;
         let call = |method: &str, path: &str, body: &Value| {
@@ -252,7 +256,7 @@ impl OpenCode {
             Some(reference) => {
                 let id = reference.conversation.clone();
                 if !id.starts_with("ses") {
-                    return Err(RpcError::bad_params("会话号不对"));
+                    return Err(RpcError::bad_params("会话号不对").en("Invalid conversation ID"));
                 }
                 if let Some(model) = model_ref(model, effort) {
                     call(
@@ -437,6 +441,7 @@ impl Agent for OpenCode {
                 config_dir: dir,
                 cwd: ctx.cwd.clone(),
             },
+            ..ConfigResolved::default()
         })
     }
 
@@ -446,7 +451,9 @@ impl Agent for OpenCode {
 
     fn resume(&self, ask: LaunchAsk) -> Reply<Plan> {
         let Some(reference) = ask.reference.clone() else {
-            return Err(RpcError::bad_params("没给要恢复的对话"));
+            return Err(
+                RpcError::bad_params("没给要恢复的对话").en("No conversation to resume was given")
+            );
         };
         self.plan(&ask, Some(&reference))
     }
@@ -488,7 +495,11 @@ impl Agent for OpenCode {
                 };
                 (ctx, reference.conversation.clone())
             }
-            (None, None) => return Err(RpcError::bad_params("没说读哪个对话")),
+            (None, None) => {
+                return Err(
+                    RpcError::bad_params("没说读哪个对话").en("No conversation to read was given")
+                );
+            }
         };
         // 没在跑的对话也要服务在：没起就起
         let http = match ask.at.is_some() {
@@ -620,7 +631,7 @@ impl Agent for OpenCode {
         let safe =
             id.starts_with("ses") && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
         if !safe {
-            return Err(RpcError::bad_params("会话号不对"));
+            return Err(RpcError::bad_params("会话号不对").en("Invalid conversation ID"));
         }
         let ctx = Ctx {
             home: fr_core::dir::home(),
@@ -671,7 +682,7 @@ impl Agent for OpenCode {
             "allow" => "once",
             "always" => "always",
             "deny" => "reject",
-            _ => return Err(RpcError::bad_params("没有这一项")),
+            _ => return Err(RpcError::bad_params("没有这一项").en("No such item")),
         };
         let path = format!("/permission/{}/reply", act.mark);
         self.post(&act.at, &path, json!({ "decision": decision }))
@@ -680,8 +691,10 @@ impl Agent for OpenCode {
     fn option_set(&self, set: OptionSet) -> Reply<()> {
         match set.id.as_str() {
             "model" => {
-                let model = model_ref(&set.value, "")
-                    .ok_or_else(|| RpcError::bad_params("模型要写成 提供方/模型"))?;
+                let model = model_ref(&set.value, "").ok_or_else(|| {
+                    RpcError::bad_params("模型要写成 提供方/模型")
+                        .en("The model must be written as provider/model")
+                })?;
                 self.post(&set.at, "/model", json!({ "model": model }))
             }
             // 思考深度是模型的一档：模型不变，换这一档

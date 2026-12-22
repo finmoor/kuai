@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use fr_core::form;
 use fr_core::i18n::{tr, trc};
 use fr_core::program::Program;
 use fr_core::schedule::{Cron, Date, Schedule, Time};
@@ -790,7 +791,10 @@ fn edit(
             task.on = Some(On {
                 plugin: kind.plugin.clone(),
                 trigger: kind.id.clone(),
-                params: super::notify::parse(&kind.fields, &fields.with)?,
+                params: form::given(
+                    &kind.fields,
+                    &super::notify::parse(&kind.fields, &fields.with)?,
+                ),
             });
         }
         None if !fields.with.is_empty() => {
@@ -802,8 +806,10 @@ fn edit(
                 .find(|kind| kind.plugin == on.plugin && kind.id == on.trigger)
                 .map(|kind| kind.fields.clone())
                 .unwrap_or_default();
-            on.params
-                .extend(super::notify::parse(&fields_of, &fields.with)?);
+            // 写成空的（`path=`）是清掉
+            let mut params = on.params.clone();
+            params.extend(super::notify::parse(&fields_of, &fields.with)?);
+            on.params = form::given(&fields_of, &params);
         }
         None => {}
     }

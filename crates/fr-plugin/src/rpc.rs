@@ -1,11 +1,12 @@
 //! 收发：一行一条 JSON（UTF-8），JSON-RPC 2.0，双向（两边都能发请求和通知）。kuaid 和插件用同一份。
 
 use std::collections::HashMap;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -94,6 +95,12 @@ impl RpcError {
         error.en(format!("Invalid parameters: {err}"))
     }
 
+    /// 对方答了，但答的读不成要的样子。
+    fn bad_answer(method: &str, err: impl std::fmt::Display) -> RpcError {
+        let error = RpcError::other(format!("{method} 的回答格式不对：{err}"));
+        error.en(format!("Malformed answer to {method}: {err}"))
+    }
+
     /// 带上英文的说法。
     pub fn en(mut self, english: impl Into<String>) -> RpcError {
         self.data = json!({ "en": english.into() });
@@ -139,7 +146,17 @@ pub enum Incoming {
     },
 }
 
-type Waiting = mpsc::Sender<Result<Value, RpcError>>;
+/// kuaid 收的一行最多这么长（字节）。再长的不是消息，是对方写坏了：接着攒会把内存用完
+pub const LINE: usize = 64 << 20;
+/// 不等了的请求，对方过这么久还不答，就当它不会答了
+pub const LATE: Duration = Duration::from_secs(10);
+
+/// 发出去、对方还没答的一个请求。
+enum Waiting {
+    Answer(mpsc::Sender<Result<Value, RpcError>>),
+    /// 不等了的：从什么时候起；给的东西等对方答了、断开了、过了 [`LATE`] 才丢掉
+    Late(Instant, #[allow(dead_code)] Box<dyn Send>),
+}
 
 /// 一条连接的这一头。
 pub struct Peer {
@@ -193,38 +210,39 @@ impl Peer {
     /// 发请求，等回答，最多等 `limit`；到了不等了，请对方停手（通知 `cancel`）。
     pub fn call(&self, method: &str, params: Value, limit: Duration) -> Result<Value, RpcError> {
         let end = Instant::now() + limit;
-        self.call_while(method, params, || {
-            match end.saturating_duration_since(Instant::now()) {
-                Duration::ZERO => Err(RpcError::timeout()),
-                left => Ok(left),
-            }
-        })
+        let wait = || match end.saturating_duration_since(Instant::now()) {
+            Duration::ZERO => Err(RpcError::timeout()),
+            left => Ok(left),
+        };
+        self.call_while(method, params, wait, || Box::new(()))
     }
 
     /// 发请求，等回答。`wait` 说接着等多久再问它一次；它说不等了（`Err`）就照它的错回，请对方停手（通知
-    /// `cancel`，带着请求的编号）。
+    /// `cancel`，带着请求的编号）。这时对方多半还在做：`late` 给的留到它答了、断开了、过了 [`LATE`] 才
+    /// 丢掉。
     pub fn call_while(
         &self,
         method: &str,
         params: Value,
         mut wait: impl FnMut() -> Result<Duration, RpcError>,
+        late: impl FnOnce() -> Box<dyn Send>,
     ) -> Result<Value, RpcError> {
         if self.is_closed() {
             return Err(RpcError::closed());
         }
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (send, receive) = mpsc::channel();
-        (self.waiting.lock().unwrap_or_else(|e| e.into_inner())).insert(id, send);
+        self.waiting().insert(id, Waiting::Answer(send));
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         if !self.write(&message) {
-            self.forget(id);
+            self.waiting().remove(&id);
             return Err(RpcError::closed());
         }
         loop {
             let left = match wait() {
                 Ok(left) => left,
                 Err(err) => {
-                    self.forget(id);
+                    self.leave(id, late());
                     self.notify("cancel", json!({ "id": id }));
                     return Err(err);
                 }
@@ -237,8 +255,18 @@ impl Peer {
         }
     }
 
-    fn forget(&self, id: u64) {
-        (self.waiting.lock().unwrap_or_else(|e| e.into_inner())).remove(&id);
+    fn waiting(&self) -> MutexGuard<'_, HashMap<u64, Waiting>> {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 请求 `id` 不等了。`kept` 见 [`Self::call_while`]；正好已经答了的当场丢掉。
+    fn leave(&self, id: u64, kept: Box<dyn Send>) {
+        let now = Instant::now();
+        let mut waiting = self.waiting();
+        waiting.retain(|_, one| !matches!(one, Waiting::Late(at, _) if now - *at >= LATE));
+        if let Some(one) = waiting.get_mut(&id) {
+            *one = Waiting::Late(now, kept);
+        }
     }
 
     pub fn notify(&self, method: &str, params: Value) {
@@ -256,16 +284,29 @@ impl Peer {
 
     /// 一行行读，读到头为止。回答交给等着的 [`Peer::call`]；对方的请求和通知交给 `on`（它不能
     /// 久占：做得久的自己另开线程）。读到头以后等着的都按断开回。
-    pub fn read(&self, input: impl BufRead, on: impl FnMut(Incoming)) {
-        self.each(input, on);
+    ///
+    /// 不是消息的行（对方把别的字写进了标准输出）交给 `bad`；一行超过 [`LINE`] 的也交给它（前面那一段），
+    /// 不接着读了。
+    pub fn read(&self, input: impl BufRead, on: impl FnMut(Incoming), bad: impl FnMut(&[u8])) {
+        self.each(input, LINE, on, bad);
         self.close();
     }
 
-    /// 同 [`Self::read`]，读到头不断开：还有话要说的自己断（[`Self::finish`]）。
-    pub fn each(&self, input: impl BufRead, mut on: impl FnMut(Incoming)) {
-        lines(input, |line| {
-            let Ok(Value::Object(mut map)) = serde_json::from_slice(line) else {
-                return;
+    /// 同 [`Self::read`]，一行最多 `most` 字节，读到头不断开：还有话要说的自己断（[`Self::finish`]）。
+    pub fn each(
+        &self,
+        input: impl BufRead,
+        most: usize,
+        mut on: impl FnMut(Incoming),
+        mut bad: impl FnMut(&[u8]),
+    ) {
+        lines(input, most, |line, cut| {
+            let message = (!cut).then(|| serde_json::from_slice(line).ok()).flatten();
+            let Some(Value::Object(mut map)) = message else {
+                if !line.is_empty() {
+                    bad(line);
+                }
+                return !cut;
             };
             let id = map.remove("id").filter(|id| !id.is_null());
             let method = (map.remove("method")).and_then(|m| m.as_str().map(str::to_string));
@@ -280,19 +321,24 @@ impl Peer {
                     params: map.remove("params").unwrap_or(Value::Null),
                 }),
                 (None, Some(id)) => {
-                    let Some(id) = id.as_u64() else { return };
-                    let waiting =
-                        (self.waiting.lock().unwrap_or_else(|e| e.into_inner())).remove(&id);
-                    let Some(waiting) = waiting else { return };
-                    let result = match map.remove("error") {
-                        Some(error) => Err(serde_json::from_value(error)
-                            .unwrap_or_else(|_| RpcError::other("对方报了看不懂的错"))),
-                        None => Ok(map.remove("result").unwrap_or(Value::Null)),
-                    };
-                    let _ = waiting.send(result);
+                    // 不等了的（[`Waiting::Late`]）在这里丢掉
+                    let waiting = id.as_u64().and_then(|id| self.waiting().remove(&id));
+                    if let Some(Waiting::Answer(waiting)) = waiting {
+                        let result = match map.remove("error") {
+                            Some(error) => {
+                                Err(serde_json::from_value(error).unwrap_or_else(|_| {
+                                    RpcError::other("对方报了看不懂的错")
+                                        .en("The other side reported an error in an unknown form")
+                                }))
+                            }
+                            None => Ok(map.remove("result").unwrap_or(Value::Null)),
+                        };
+                        let _ = waiting.send(result);
+                    }
                 }
-                (None, None) => {}
+                (None, None) => bad(line),
             }
+            true
         });
     }
 
@@ -309,7 +355,7 @@ impl Peer {
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         *self.out.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        (self.waiting.lock().unwrap_or_else(|e| e.into_inner())).clear();
+        self.waiting().clear();
     }
 
     pub fn is_closed(&self) -> bool {
@@ -317,19 +363,44 @@ impl Peer {
     }
 }
 
-/// 一行行读到头，每行（不带换行）交给 `on`。照字节断行：有一行不是 UTF-8，后面的照样读。
-pub fn lines(mut input: impl BufRead, mut on: impl FnMut(&[u8])) {
+/// 一行行读，每行（不带换行）交给 `on`，读到头、`on` 返回 false 为止。照字节断行：有一行不是 UTF-8，后面
+/// 的照样读。
+///
+/// 一行只留 `most` 个字节：到了就把前面这些交出去（第二个参数是 true，不等这一行写完），剩下的跳过。
+pub fn lines(mut input: impl BufRead, most: usize, mut on: impl FnMut(&[u8], bool) -> bool) {
     let mut line = Vec::new();
-    while matches!(input.read_until(b'\n', &mut line), Ok(read) if read > 0) {
-        let text = line.strip_suffix(b"\n").unwrap_or(&line);
-        on(text.strip_suffix(b"\r").unwrap_or(text));
+    loop {
+        // 多读一个字节：正好 `most` 长的带得上换行
+        let mut head = input.by_ref().take((most as u64).saturating_add(1));
+        if !matches!(head.read_until(b'\n', &mut line), Ok(read) if read > 0) {
+            return;
+        }
+        let whole = line.strip_suffix(b"\n");
+        let cut = whole.is_none() && line.len() > most;
+        let more = match (whole, cut) {
+            (_, true) => on(&line[..most], true) && input.skip_until(b'\n').is_ok(),
+            (whole, false) => {
+                let text = whole.unwrap_or(&line);
+                on(text.strip_suffix(b"\r").unwrap_or(text), false)
+            }
+        };
+        if !more {
+            return;
+        }
         line.clear();
+        // 偶尔一行很长的，不一直占着那么多内存
+        line.shrink_to(1 << 20);
     }
 }
 
 /// 把参数读成 `T`；读不成报参数不对。
 pub fn params<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, RpcError> {
     serde_json::from_value(value).map_err(RpcError::bad_params)
+}
+
+/// 把对方对 `method` 的回答读成 `T`；读不成是它答得不对。
+pub fn answer<T: DeserializeOwned>(method: &str, value: Value) -> Result<T, RpcError> {
+    serde_json::from_value(value).map_err(|err| RpcError::bad_answer(method, err))
 }
 
 /// 把回答写成 JSON。
@@ -340,7 +411,7 @@ pub fn result<T: Serialize>(value: T) -> Result<Value, RpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufReader, Read};
+    use std::io::BufReader;
 
     /// 进程里的一根管子：一头写、一头读。
     fn pipe() -> (impl Write + Send + 'static, impl Read + Send + 'static) {
@@ -379,26 +450,109 @@ mod tests {
         let (write, read) = pipe();
         let peer = Peer::new(write);
         let mut left = 2;
-        let done = peer.call_while("files.get", json!({}), || {
+        let wait = || {
             left -= 1;
             match left {
                 0 => Err(RpcError::cancelled()),
                 _ => Ok(Duration::from_millis(1)),
             }
-        });
+        };
+        let done = peer.call_while("files.get", json!({}), wait, || Box::new(()));
         assert!(done.unwrap_err().is(RpcError::CANCELLED));
         let done = peer.call("view", json!({}), Duration::from_millis(1));
         assert!(done.unwrap_err().is(RpcError::TIMEOUT));
         peer.close();
         let mut sent = Vec::new();
-        lines(BufReader::new(read), |line| {
+        lines(BufReader::new(read), usize::MAX, |line, _| {
             sent.push(serde_json::from_slice::<Value>(line).unwrap());
+            true
         });
         assert_eq!(sent.len(), 4);
         for pair in sent.chunks(2) {
             assert_eq!(pair[1]["method"], "cancel");
             assert_eq!(pair[1]["params"]["id"], pair[0]["id"]);
         }
+    }
+
+    #[test]
+    fn 不等了的_留着的东西等对方答了_断开了才丢掉() {
+        struct Kept(mpsc::Sender<u64>, u64);
+        impl Drop for Kept {
+            fn drop(&mut self) {
+                let _ = self.0.send(self.1);
+            }
+        }
+        let peer = Peer::new(std::io::sink());
+        let (gone, dropped) = mpsc::channel();
+        let ask = |n: u64| {
+            let kept = Kept(gone.clone(), n);
+            let stop = || Err(RpcError::timeout());
+            let done = peer.call_while("view", json!({}), stop, || Box::new(kept));
+            assert!(done.unwrap_err().is(RpcError::TIMEOUT));
+        };
+        ask(1);
+        ask(2);
+        assert!(dropped.try_recv().is_err());
+        // 迟到的回答没人看，但知道它做完了
+        peer.each(
+            &b"{\"id\":1,\"result\":{}}\n"[..],
+            LINE,
+            |_| {},
+            |_| panic!("是回答"),
+        );
+        assert_eq!(dropped.try_iter().collect::<Vec<_>>(), [1]);
+        peer.close();
+        assert_eq!(dropped.try_iter().collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn 一行太长的_不接着攒_不是消息的行说得出来() {
+        let mut seen = Vec::new();
+        let input = b"12345\n1234567890\r\nab\r\n\nlast";
+        lines(&input[..], 5, |line, cut| {
+            seen.push((String::from_utf8(line.to_vec()).unwrap(), cut));
+            true
+        });
+        let whole = |text: &str| (text.to_string(), false);
+        assert_eq!(
+            seen,
+            [
+                whole("12345"),
+                ("12345".to_string(), true),
+                whole("ab"),
+                whole(""),
+                whole("last")
+            ]
+        );
+
+        // 一直写、不换行的：到了上限就知道，不等它写完
+        struct Endless;
+        impl Read for Endless {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                buf.fill(b'x');
+                Ok(buf.len())
+            }
+        }
+        let peer = Peer::new(std::io::sink());
+        let mut bad = Vec::new();
+        let on = |_| panic!("不是消息");
+        peer.each(BufReader::new(Endless), 100, on, |line| {
+            bad.push(line.len())
+        });
+        assert_eq!(bad, [100]);
+        let mut bad = Vec::new();
+        let input = b"hello\n\n{\"id\":9,\"result\":1}\n[1]\n{\"a\":1}\n";
+        peer.each(&input[..], LINE, on, |line| {
+            bad.push(String::from_utf8(line.to_vec()).unwrap());
+        });
+        assert_eq!(bad, ["hello", "[1]", "{\"a\":1}"]);
+    }
+
+    #[test]
+    fn 回答读不成的_写明是哪个方法_不说参数不对() {
+        let err = answer::<String>("command.run", json!(5)).unwrap_err();
+        assert!(err.message.starts_with("command.run 的回答格式不对："));
+        assert!(err.is(RpcError::OTHER) && err.data["en"].as_str().is_some());
     }
 
     #[test]
@@ -437,14 +591,18 @@ mod tests {
     fn 有一行不是_utf8_后面的照样读() {
         let input = b"{\"method\":\"a\"}\n\xb4\xed\xce\xf3\r\n[1]\n{\"method\":\"\xe4\xb8\xad\"}";
         let mut seen = Vec::new();
-        Peer::new(std::io::sink()).read(&input[..], |incoming| {
+        let on = |incoming| {
             if let Incoming::Notify { method, .. } = incoming {
                 seen.push(method);
             }
-        });
+        };
+        Peer::new(std::io::sink()).read(&input[..], on, |_| {});
         assert_eq!(seen, ["a", "中"]);
         let mut count = 0;
-        lines(&input[..], |_| count += 1);
+        lines(&input[..], usize::MAX, |_, _| {
+            count += 1;
+            true
+        });
         assert_eq!(count, 4);
     }
 
@@ -457,7 +615,7 @@ mod tests {
         let b_reader = b.clone();
         let b_thread = std::thread::spawn(move || {
             let peer = b_reader.clone();
-            b_reader.read(BufReader::new(b_in), |incoming| {
+            let on = |incoming| {
                 if let Incoming::Request { id, method, params } = incoming {
                     match method.as_str() {
                         "echo" => peer.respond(id, Ok(params)),
@@ -468,10 +626,12 @@ mod tests {
                         ),
                     }
                 }
-            });
+            };
+            b_reader.read(BufReader::new(b_in), on, |_| {});
         });
         let a_reader = a.clone();
-        let a_thread = std::thread::spawn(move || a_reader.read(BufReader::new(a_in), |_| {}));
+        let a_thread =
+            std::thread::spawn(move || a_reader.read(BufReader::new(a_in), |_| {}, |_| {}));
         let second = Duration::from_secs(5);
         assert_eq!(
             a.call("echo", json!({"x": "中文"}), second).unwrap()["x"],

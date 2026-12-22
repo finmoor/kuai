@@ -270,9 +270,16 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 }
                 let mut table = Table::new(&[tr("名称"), tr("说明"), tr("值")]);
                 for field in &one.settings {
-                    let value = match one.set.contains(&field.id) {
-                        true => tr("已填").to_string(),
-                        false => fr_core::form::value_text(field, one.values.get(&field.id)),
+                    use fr_core::form::value_text;
+                    let value = match (one.values.get(&field.id), &field.default) {
+                        _ if one.set.contains(&field.id) => tr("已填").to_string(),
+                        (None, default @ Some(_)) => {
+                            tf!(
+                                "{value}（默认）",
+                                value = value_text(field, default.as_ref())
+                            )
+                        }
+                        (value, _) => value_text(field, value),
                     };
                     table.row(vec![field.id.clone(), field.shown().to_string(), value]);
                 }
@@ -1434,20 +1441,25 @@ impl Probe {
             return Err(tr("无法运行插件").to_string());
         };
         std::thread::spawn(move || {
-            fr_plugin::rpc::lines(BufReader::new(stderr), |line| {
+            fr_plugin::rpc::lines(BufReader::new(stderr), fr_plugin::rpc::LINE, |line, _| {
                 errln!("{}", crate::launch_env::text_of(line));
+                true
             });
         });
         let peer = Peer::new(stdin);
         let ponged = std::sync::Arc::new(AtomicBool::new(false));
         let (reader, seen) = (peer.clone(), ponged.clone());
         std::thread::spawn(move || {
-            reader.read(BufReader::new(stdout), |incoming| {
+            let on = |incoming| {
                 if let Incoming::Notify { method, .. } = incoming
                     && method == "pong"
                 {
                     seen.store(true, Ordering::SeqCst);
                 }
+            };
+            reader.read(BufReader::new(stdout), on, |line| {
+                let line = crate::native::stray(line);
+                errln!("{}", tf!("标准输出中有非协议内容：{line}", line));
             });
         });
         Ok(Probe {
@@ -1472,7 +1484,7 @@ impl Probe {
         };
         let answer: Initialized = (self.peer)
             .call("initialize", json!(init), crate::native::HANDSHAKE)
-            .and_then(fr_plugin::rpc::params)
+            .and_then(|answer| fr_plugin::rpc::answer("initialize", answer))
             .map_err(|err| {
                 tf!(
                     "握手失败：{err}{needs}",
@@ -1541,7 +1553,7 @@ impl Probe {
             };
             let answer: std::result::Result<View, _> = (self.peer)
                 .call("view", json!(ask), Duration::from_secs(5))
-                .and_then(fr_plugin::rpc::params);
+                .and_then(|answer| fr_plugin::rpc::answer("view", answer));
             match answer {
                 Ok(view) if view == expected => {}
                 Ok(view) => wrong.push((

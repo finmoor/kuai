@@ -284,6 +284,12 @@ struct Core {
     view_rev: u64,
     /// 这个判断是什么时候问来的
     view_at: Option<Instant>,
+    /// 问画面连着几次没问出来（插件慢、报错），和到什么时候再问（[`Core::missed`]）
+    misses: u32,
+    ask_again: Option<Instant>,
+    /// 测试用：接下来这么多次问画面都当没等到
+    #[cfg(test)]
+    deaf: u32,
     /// 认出过这家程序的界面
     recognized: bool,
     /// 程序启动好了，对话也认过、记录也读过一遍了（见 [`Talk::step`]）。这之前都报正在启动：先报闲着，
@@ -387,6 +393,15 @@ pub(super) fn events_chunk(request: u64, events: &[Event]) -> Response {
 }
 
 impl Core {
+    /// 问画面没问出来：过 1、2、4……秒（最多 10）再问。没等到的，插件多半还在做，接着问会占满它的道，它的
+    /// 别的会话都认不出了。
+    fn missed(&mut self) {
+        let wait = Duration::from_secs(1 << self.misses.min(4)).min(Duration::from_secs(10));
+        self.misses += 1;
+        self.ask_again = Some(Instant::now() + wait);
+        self.unseen.get_or_insert_with(Instant::now);
+    }
+
     /// 会话列表里有没有它（见 [`Talk::brief`]）。
     fn shown(&self) -> bool {
         match self.bound {
@@ -498,6 +513,10 @@ impl Talk {
                 view: None,
                 view_rev: 0,
                 view_at: None,
+                misses: 0,
+                ask_again: None,
+                #[cfg(test)]
+                deaf: 0,
                 recognized: false,
                 up: false,
                 patience: Instant::now()
@@ -701,12 +720,12 @@ impl Talk {
         let env = match group {
             Group::Session => {
                 let mut env: BTreeMap<String, String> = session.lifted().into_iter().collect();
-                let own = (self.program.config_env)
-                    .and_then(|var| Some((var, crate::term::process_var(self.pid, var)?)));
-                match own {
-                    Some((var, Some(dir))) => drop(env.insert(var.to_string(), dir)),
-                    Some((var, None)) => drop(env.remove(var)),
-                    None => {}
+                for var in self.program.config_vars() {
+                    match crate::term::process_var(self.pid, var) {
+                        Some(Some(dir)) => drop(env.insert(var.to_string(), dir)),
+                        Some(None) => drop(env.remove(var)),
+                        None => {}
+                    }
                 }
                 env
             }
@@ -735,6 +754,7 @@ impl Talk {
             core.locate_now = true;
         }
         core.view = None;
+        (core.misses, core.ask_again) = (0, None);
     }
 
     fn failed(&self, group: Group, plugin: &Running, err: &RpcError) {
@@ -1025,10 +1045,13 @@ impl Talk {
         let records: Records = self.reader()?.call("records.read", &ask)?;
         let mut core = self.core();
         if core.r#gen != known || Some(records.r#gen.as_str()) != known.as_deref() {
-            return Err(RpcError::stale("对话已经变了，请重新打开"));
+            return Err(RpcError::stale("对话已经变了，请重新打开")
+                .en("The conversation has changed. Open it again"));
         }
         if records.state != RecordsState::Ok {
-            return Err(RpcError::other("读不到更早的对话"));
+            return Err(
+                RpcError::other("读不到更早的对话").en("Earlier messages could not be read")
+            );
         }
         let mut items: Vec<Item> = records.items.into_iter().map(|rec| rec.item).collect();
         items.iter_mut().for_each(super::images::lift);
@@ -1044,6 +1067,18 @@ impl Talk {
 
     // ---------- 画面 ----------
 
+    fn view(&self, plugin: &Running, ask: &ViewAsk) -> Result<View, RpcError> {
+        #[cfg(test)]
+        {
+            let mut core = self.core();
+            if core.deaf > 0 {
+                core.deaf -= 1;
+                return Err(RpcError::timeout());
+            }
+        }
+        plugin.call("view", ask)
+    }
+
     fn look(&self, session: &Session, plugin: &Arc<Running>) {
         let Some(shot) = session.shot() else {
             return;
@@ -1055,14 +1090,16 @@ impl Talk {
                 core.title = shot.title.clone();
                 core.locate_now = true;
             }
-            let changed = core.tracker.update(shot);
+            core.tracker.update(shot);
             // 判断不是从屏幕上来的（问程序的服务）：屏幕没变也隔一阵再问
             let expired = (core.view.as_ref()).is_some_and(|view| view.ttl_ms > 0)
                 && core.view_at.is_none_or(|at| {
                     let ttl = core.view.as_ref().map_or(0, |view| view.ttl_ms);
                     at.elapsed() >= Duration::from_millis(ttl)
                 });
-            if !changed && core.view.is_some() && !expired {
+            // 手上的就是对着这一屏的。上次没问出来、问来的作废了的不是
+            let fresh = core.view.is_some() && core.view_rev == core.tracker.rev && !expired;
+            if fresh || core.ask_again.is_some_and(|at| Instant::now() < at) {
                 return;
             }
             if !core.opened.get(&Group::Screen).copied().unwrap_or(false) {
@@ -1076,10 +1113,10 @@ impl Talk {
                 screen,
             }
         };
-        let mut view: View = match plugin.call("view", &ask) {
+        let mut view: View = match self.view(plugin, &ask) {
             Ok(view) => view,
             Err(err) => {
-                self.core().unseen.get_or_insert_with(Instant::now);
+                self.core().missed();
                 return self.failed(Group::Screen, plugin, &err);
             }
         };
@@ -1119,6 +1156,7 @@ impl Talk {
             act::offer(&mut view);
         }
         let mut core = self.core();
+        (core.misses, core.ask_again) = (0, None);
         if ask.at != self.at(&core, Group::Screen) {
             return;
         }
@@ -1602,7 +1640,6 @@ impl Talk {
                 ..Default::default()
             },
             records: core.records.clone(),
-            ..Ref::default()
         })
     }
 
@@ -1665,7 +1702,19 @@ impl Talk {
         Some((core.tracker.screen()?, core.view.clone()))
     }
 
-    /// 测试用：不等各种间隔，下一步就认会话、读记录；画面上刚才的「在干活」不算数。
+    /// 测试用：接下来 `times` 次问画面都当没等到。
+    #[cfg(test)]
+    pub(super) fn deafen(&self, times: u32) {
+        self.core().deaf = times;
+    }
+
+    /// 测试用：没问出来画面的不用再歇了，返回本来还要歇多久。
+    #[cfg(test)]
+    pub(super) fn rested(&self) -> Option<Duration> {
+        let again = self.core().ask_again.take();
+        again.map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
     /// 测试用：认不出界面已经很久了（不等 [`UNSEEN_START`]）。
     #[cfg(test)]
     pub fn age_unseen(&self) {
@@ -1674,6 +1723,7 @@ impl Talk {
         core.patience = Instant::now();
     }
 
+    /// 测试用：不等各种间隔，下一步就认会话、读记录；画面上刚才的「在干活」不算数。
     #[cfg(test)]
     pub(super) fn rush(&self) {
         let mut core = self.core();

@@ -13,6 +13,7 @@ use fr_core::web::{self, Browser, CODE_LEN, CODE_TTL, LOCK_SECS, MAX_FAILS, SESS
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use crate::private::Stored;
 use crate::sync::LockExt as _;
 
 /// 「最近一次用」隔这么久才存一次盘：不为每个请求写文件
@@ -75,13 +76,12 @@ pub struct Settings {
 }
 
 pub struct Auth {
-    path: PathBuf,
     inner: Mutex<Inner>,
 }
 
 #[derive(Default)]
 struct Inner {
-    saved: Saved,
+    saved: Stored<Saved>,
     /// 没用过的登录码：散列、到什么时候失效
     codes: Vec<(String, u64)>,
     fails: u32,
@@ -115,49 +115,40 @@ pub fn token() -> Result<String> {
 
 impl Auth {
     pub fn load(path: PathBuf) -> Auth {
-        let mut saved: Saved = crate::private::load(&path);
-        let now = now();
-        saved.browsers.retain(|entry| entry.expires() > now);
         Auth {
-            path,
             inner: Mutex::new(Inner {
-                saved,
+                saved: Stored::open(path),
                 ..Default::default()
             }),
         }
     }
 
-    fn save(&self, inner: &Inner) {
-        if let Err(err) = crate::private::save(&self.path, Some(&inner.saved)) {
-            crate::daemon::log(&format!("网页访问的设置没存下：{err:#}"));
-        }
-    }
-
     pub fn settings(&self) -> Settings {
-        let inner = self.inner.locked();
+        let mut inner = self.inner.locked();
+        let saved = inner.saved.get();
         Settings {
-            enabled: inner.saved.enabled,
-            port: match inner.saved.port {
+            enabled: saved.enabled,
+            port: match saved.port {
                 0 => web::DEFAULT_PORT,
                 port => port,
             },
-            origin: inner.saved.origin.clone(),
+            origin: saved.origin.clone(),
         }
     }
 
     /// 改设置，没给的不变。
-    pub fn set(&self, set: &web::Set) {
-        let mut inner = self.inner.locked();
-        if let Some(enabled) = set.enabled {
-            inner.saved.enabled = enabled;
-        }
-        if let Some(port) = set.port {
-            inner.saved.port = port;
-        }
-        if let Some(origin) = &set.origin {
-            inner.saved.origin = origin.clone();
-        }
-        self.save(&inner);
+    pub fn set(&self, set: &web::Set) -> Result<()> {
+        self.inner.locked().saved.change(|saved| {
+            if let Some(enabled) = set.enabled {
+                saved.enabled = enabled;
+            }
+            if let Some(port) = set.port {
+                saved.port = port;
+            }
+            if let Some(origin) = &set.origin {
+                saved.origin = origin.clone();
+            }
+        })
     }
 
     /// 出一个登录码（不带横线的写法）和它的失效时间。
@@ -205,19 +196,22 @@ impl Auth {
     /// 登记一个浏览器，给它口令。
     fn grant(&self, inner: &mut Inner, agent: &str) -> Result<Granted, Denied> {
         let failed = |err: anyhow::Error| Denied::Failed(format!("{err:#}"));
+        inner.saved.ready().map_err(failed)?;
         let token = token().map_err(failed)?;
         let id = hex(&random::<6>().map_err(failed)?);
         let now = now();
         inner.fails = 0;
-        inner.saved.browsers.retain(|entry| entry.expires() > now);
-        inner.saved.browsers.push(Entry {
+        let entry = Entry {
             id: id.clone(),
             name: web::browser_name(agent),
             hash: hash(&token),
             created: now,
             seen: now,
+        };
+        inner.saved.apply(|saved| {
+            saved.browsers.retain(|entry| entry.expires() > now);
+            saved.browsers.push(entry);
         });
-        self.save(inner);
         Ok(Granted { token, id })
     }
 
@@ -267,19 +261,29 @@ impl Auth {
         let wanted = hash(token);
         let mut inner = self.inner.locked();
         let now = now();
-        let entry = (inner.saved.browsers.iter_mut())
+        let entry = (inner.saved.get().browsers.iter())
             .find(|entry| entry.hash == wanted && entry.expires() > now)?;
         let id = entry.id.clone();
         if now.saturating_sub(entry.seen) >= SEEN_STEP {
-            entry.seen = now;
-            self.save(&inner);
+            self.put(&mut inner, &id, |entry| entry.seen = now);
         }
         Some(id)
     }
 
+    /// 改 `id` 这个浏览器记着的。
+    fn put(&self, inner: &mut Inner, id: &str, change: impl FnOnce(&mut Entry)) {
+        if (inner.saved.get().browsers.iter()).any(|entry| entry.id == id) {
+            inner.saved.apply(|saved| {
+                if let Some(entry) = saved.browsers.iter_mut().find(|entry| entry.id == id) {
+                    change(entry);
+                }
+            });
+        }
+    }
+
     pub fn browsers(&self) -> Vec<Browser> {
         let now = now();
-        (self.inner.locked().saved.browsers.iter())
+        (self.inner.locked().saved.get().browsers.iter())
             .filter(|entry| entry.expires() > now)
             .map(|entry| Browser {
                 id: entry.id.clone(),
@@ -295,13 +299,11 @@ impl Auth {
     /// 移除一个浏览器；本来就没有是 false。
     pub fn revoke(&self, id: &str) -> bool {
         let mut inner = self.inner.locked();
-        let before = inner.saved.browsers.len();
-        inner.saved.browsers.retain(|entry| entry.id != id);
-        let removed = inner.saved.browsers.len() != before;
-        if removed {
-            self.save(&inner);
+        let known = (inner.saved.get().browsers.iter()).any(|entry| entry.id == id);
+        if known {
+            (inner.saved).apply(|saved| saved.browsers.retain(|entry| entry.id != id));
         }
-        removed
+        known
     }
 
     /// 给浏览器改名（空的不改）。
@@ -310,11 +312,7 @@ impl Auth {
         if name.is_empty() {
             return;
         }
-        let mut inner = self.inner.locked();
-        if let Some(entry) = inner.saved.browsers.iter_mut().find(|entry| entry.id == id) {
-            entry.name = name;
-            self.save(&inner);
-        }
+        self.put(&mut self.inner.locked(), id, |entry| entry.name = name);
     }
 }
 
@@ -427,7 +425,8 @@ mod tests {
             enabled: Some(true),
             port: Some(6000),
             origin: None,
-        });
+        })
+        .unwrap();
         let granted = auth.login_password("p", UA, |_| Ok(true)).unwrap();
         auth.rename(&granted.id, "  公司电脑  ");
         auth.rename(&granted.id, "   ");

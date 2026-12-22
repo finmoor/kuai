@@ -166,7 +166,7 @@ fn edit(machine: &str, cx: &mut App, f: impl FnOnce(&mut Vec<Preset>, &mut Strin
     if !list.iter().any(|preset| preset.id == default) {
         default.clear();
     }
-    let presets = fr_core::preset::stored(&list);
+    let presets = fr_core::preset::stored(&list, &[]);
     let machine = machine.to_string();
     app.update(cx, |app, cx| {
         app.set_presets(&machine, presets, default, cx);

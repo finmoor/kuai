@@ -110,7 +110,7 @@ struct Filled {
 fn fill(shared: &Shared, store: &Store, host: &str, wanted: Connect) -> Result<Filled> {
     let offer = shared.native.connect_offer(&wanted)?;
     let fields = &offer.fields;
-    let (plain, _) = split(fields, form::merge(fields, &Values::new(), &wanted.values));
+    let (plain, _) = split(fields, form::given(fields, &wanted.values));
     let way = crate::native::connects::way(&offer);
     let address = connect::address(&way.address, fields, &plain, &wanted.kind());
     let connect = Connect {
@@ -125,8 +125,9 @@ fn fill(shared: &Shared, store: &Store, host: &str, wanted: Connect) -> Result<F
         true => stored(shared, store, host),
         false => Values::new(),
     };
-    let whole = form::merge(fields, &kept, &wanted.values);
-    form::check(fields, &whole).map_err(|said| ApiError::new(ErrorCode::BadRequest, said))?;
+    let whole = (form::merge(fields, &kept, &wanted.values))
+        .and_then(|whole| form::check(fields, &whole).map(|()| whole))
+        .map_err(|said| ApiError::new(ErrorCode::BadRequest, said))?;
     let (_, secrets) = split(fields, whole);
     Ok(Filled {
         connect,

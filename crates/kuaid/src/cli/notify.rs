@@ -63,7 +63,7 @@ pub fn notify(ctx: &Ctx, cmd: NotifyCmd) -> Result<()> {
             let fields = (board.channel(&wanted.plugin, &wanted.channel))
                 .map(|channel| channel.fields.clone())
                 .unwrap_or_default();
-            // 没提到的照原来的：密码类的空着就是不改
+            // 没提到的照原来的
             wanted.values.extend(parse(&fields, &values)?);
             if let Some(name) = name {
                 wanted.name = name;
@@ -149,18 +149,39 @@ fn kinds(board: &Board, text: &str) -> Result<Vec<String>> {
         .collect()
 }
 
-/// `键=值` 照字段的种类换成值。
+/// `名称=值` 照字段的种类换成值。`名称=` 是清掉（空的）。密码类只写名称的在终端里问，不在终端里时从标准输入
+/// 读一行：写成参数会留在 shell 的历史里。
 pub(super) fn parse(fields: &[Field], pairs: &[String]) -> Result<Values> {
     let mut values = Values::new();
     for pair in pairs {
-        let (id, text) = pair
-            .split_once('=')
-            .ok_or_else(|| out::usage(tf!("应写成「名称=值」：{text}", text = pair.as_str())))?;
+        let (id, text) = match pair.split_once('=') {
+            Some((id, text)) => (id, Some(text)),
+            None => (pair.as_str(), None),
+        };
         let field = (fields.iter())
             .find(|field| field.id == id)
             .ok_or_else(|| out::usage(tf!("没有这一项：{id}", id)))?;
+        let asked;
+        let text = match text {
+            Some(text) => text,
+            None if field.kind == FieldKind::Secret => {
+                let prompt = format!("{}{}", field.shown(), tr("："));
+                asked = super::data::read_secret(false, &prompt)?;
+                if asked.trim().is_empty() {
+                    return Err(out::usage(tf!("请填写「{name}」", name = field.shown())));
+                }
+                &asked
+            }
+            None => {
+                return Err(out::usage(tf!(
+                    "应写成「名称=值」：{text}",
+                    text = pair.as_str()
+                )));
+            }
+        };
         let invalid = || out::usage(tf!("「{id}」的值无效：{text}", id, text));
         let value = match field.kind {
+            _ if text.trim().is_empty() => Value::from(""),
             FieldKind::Bool => Value::Bool(match text {
                 "true" | "yes" | "on" | "1" => true,
                 "false" | "no" | "off" | "0" => false,
