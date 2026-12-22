@@ -242,6 +242,11 @@ fn right(cell: &Cell) -> usize {
     cell.col + 1 + usize::from(cell.wide)
 }
 
+/// 列表项的开头：单独一个 `-`、`*`、`+`、`•`，后面空着。它不是接着上一行写的。
+fn bullet(cells: &[Cell]) -> bool {
+    matches!(cells[0].ch, '-' | '*' | '+' | '•') && cells.get(1).is_none_or(blank)
+}
+
 /// 格子、框左右的竖线。ASCII 的 `|` 不算。
 fn bar(cell: &Cell) -> bool {
     matches!(cell.ch, '│' | '┃' | '║')
@@ -293,6 +298,7 @@ impl Part {
     /// 写满了、`next` 是接着它写的：右边空的不比左边的留白多，下一行开头是宽字时放不下、多空一格。
     fn runs_into(&self, next: &Part) -> bool {
         self.right <= self.left.min(CELL_PAD) + usize::from(next.cells[0].wide)
+            && !bullet(&next.cells)
             && !apart(&self.tail(), &next.head())
     }
 }
@@ -630,7 +636,7 @@ fn hard_wrapped(screen: &impl Screen, here: Cell) -> Option<Found> {
     let head = |cells: &[Cell]| {
         let start = cells.iter().position(|cell| !blank(cell))?;
         let len = cells[start..].iter().take_while(is_path).count();
-        (len > 0).then_some(start..start + len)
+        (len > 0 && !bullet(&cells[start..])).then_some(start..start + len)
     };
 
     let line = line_of(screen, here.row);
@@ -645,7 +651,10 @@ fn hard_wrapped(screen: &impl Screen, here: Cell) -> Option<Found> {
     let (mut joins, mut url_ok, mut narrow) = (0, true, false);
     // 往上接：`here` 那一段在行首（前面只有缩进），上一行最后一段写到了头。终端自己折的行由
     // `line_at` 接，这里不管
-    let (mut row, mut at_head) = (here.row, line.cells[..start].iter().all(blank));
+    let (mut row, mut at_head) = (
+        here.row,
+        line.cells[..start].iter().all(blank) && !bullet(&line.cells[start..]),
+    );
     while at_head && row > *bounds.start() && joins < HARD_WRAP_ROWS {
         let above = line_of(screen, row - 1);
         if above.wraps {
@@ -1177,6 +1186,43 @@ mod tests {
                 (url("https://a.com/kk/"), &[(13, "https://a.com/kk/")]),
                 (path("docs/index.html"), &[(14, "docs/index.html")]),
             ],
+        );
+    }
+
+    #[test]
+    fn 下一行是列表项的不接() {
+        for mark in ["-", "*", "+", "•"] {
+            let rows = [
+                "  see docs/design".to_string(),
+                format!("  {mark} notes/a.md"),
+            ];
+            check(
+                &printed(17, &rows),
+                &[
+                    (path("docs/design"), &[(0, "docs/design")]),
+                    (path("notes/a.md"), &[(1, "notes/a.md")]),
+                ],
+            );
+            let rows = [
+                "│ see docs/design/notes │".to_string(),
+                format!("│ {mark} src/a.rs            │"),
+            ];
+            check(
+                &page(&rows),
+                &[
+                    (path("docs/design/notes"), &[(0, "docs/design/notes")]),
+                    (path("src/a.rs"), &[(1, "src/a.rs")]),
+                ],
+            );
+        }
+        // 后面紧跟着字的照样接
+        let page = printed(17, &["  see docs/design", "  -notes/a.md"]);
+        check(
+            &page,
+            &[(
+                path("docs/design-notes/a.md"),
+                &[(0, "docs/design"), (1, "-notes/a.md")],
+            )],
         );
     }
 
