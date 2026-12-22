@@ -372,6 +372,122 @@ fn 文件预览_notebook() {
     assert!(home.log().contains("不是 JSON"));
 }
 
+/// 一份 zip，里面的都没压。
+fn zip(files: &[(&str, &str)]) -> Vec<u8> {
+    let (mut out, mut listed) = (Vec::new(), Vec::new());
+    let u16s = |out: &mut Vec<u8>, all: &[u16]| {
+        for one in all {
+            out.extend(one.to_le_bytes());
+        }
+    };
+    for (name, text) in files {
+        let at = out.len() as u32;
+        let (size, named) = (text.len() as u16, name.len() as u16);
+        // 版本、标志、方法、时间、日期、校验和、两个大小、名字和附加的长度
+        let shared = [20, 0, 0, 0, 0x5000, 0, 0, size, 0, size, 0, named, 0];
+        out.extend(b"PK\x03\x04");
+        u16s(&mut out, &shared);
+        out.extend(name.bytes().chain(text.bytes()));
+        listed.extend(b"PK\x01\x02");
+        u16s(&mut listed, &[20]);
+        u16s(&mut listed, &shared);
+        u16s(&mut listed, &[0, 0, 0, 0, 0]);
+        listed.extend(at.to_le_bytes());
+        listed.extend(name.bytes());
+    }
+    let (at, size, count) = (out.len() as u32, listed.len() as u32, files.len() as u16);
+    out.append(&mut listed);
+    out.extend(b"PK\x05\x06");
+    u16s(&mut out, &[0, 0, count, count]);
+    out.extend(size.to_le_bytes());
+    out.extend(at.to_le_bytes());
+    out.extend([0, 0]);
+    out
+}
+
+#[test]
+fn 文件系统_archive() {
+    let Some(home) = Home::new() else { return };
+    let long = "一行字\n".repeat(600_000);
+    home.write("pack/src/长.txt", &long);
+    home.write("pack/src/a.txt", "one\n");
+    let packed = (Command::new("tar").args(["-czf", "pack.tar.gz", "pack"]))
+        .current_dir(&home.dir)
+        .status();
+    assert!(packed.unwrap().success());
+    let file = |name: &str| home.dir.join(name).to_string_lossy().into_owned();
+    let tar = file("pack.tar.gz");
+    let inside = format!("{tar}/pack/src");
+    // 没装的时候只是一个文件
+    home.fails(&["fs", "list", &inside]);
+    home.add("archive");
+    assert_eq!(home.kuai(&["fs", "list", &tar, "-q"]), "pack");
+    let listed = home.json(&["fs", "list", &inside]);
+    let items = listed["items"].as_array().unwrap();
+    let sizes: Vec<_> = (items.iter())
+        .map(|item| {
+            (
+                item["name"].as_str().unwrap(),
+                item["size"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(sizes, [("a.txt", 4), ("长.txt", long.len() as u64)]);
+    // 比一次读的（4 MB）大：一段段读，拼起来和原来的一样
+    let read = home.kuai(&["fs", "read", &format!("{inside}/长.txt")]);
+    assert!(read == long.trim(), "读出来 {} 个字节", read.len());
+    let stat = home.json(&["fs", "stat", &format!("{inside}/a.txt")]);
+    assert_eq!(
+        (&stat["size"], &stat["readonly"]),
+        (&json!(4), &json!(true))
+    );
+    let err = home.fails(&["fs", "stat", &format!("{inside}/没有")]);
+    assert!(err.contains("未找到"), "{err}");
+    // 压缩包自己照文件看
+    assert_ne!(home.json(&["fs", "stat", &tar])["dir"], true);
+    // 改不了
+    for args in [
+        vec!["fs", "delete", &format!("{inside}/a.txt"), "--yes"],
+        vec!["fs", "write", &format!("{inside}/b.txt"), "--create"],
+    ] {
+        let err = home.fails(&args);
+        assert!(err.contains("只读"), "{args:?}：{err}");
+    }
+
+    // 里面的路径走不到外面；客户端把它当仓库打开也一样
+    let bytes = zip(&[("docs/说明.md", "# 你好"), ("../evil.txt", "x")]);
+    std::fs::write(home.dir.join("a.zip"), bytes).unwrap();
+    let ask = |path: &str| json!({ "repo": file("a.zip"), "path": path });
+    let top = home.api("fs.list", ask(""));
+    assert_eq!(top["items"].as_array().unwrap().len(), 1);
+    assert_eq!(top["items"][0]["name"], "docs");
+    assert_eq!(home.api("fs.stat", ask("docs/说明.md"))["size"], 8);
+    let out = ask("docs/../../pack/src/a.txt").to_string();
+    home.fails(&["api", "fs.read", &out]);
+    // 取出来的在 kuaid 自己的目录里
+    assert_eq!(
+        home.kuai(&["fs", "read", &format!("{}/docs/说明.md", file("a.zip"))]),
+        "# 你好"
+    );
+    // 换了一份：看到的是新的
+    std::fs::write(home.dir.join("a.zip"), zip(&[("new.txt", "12345")])).unwrap();
+    assert_eq!(home.kuai(&["fs", "list", &file("a.zip"), "-q"]), "new.txt");
+    // 里面的文件也能预览；插件重起过的接着看
+    let book = r##"{"cells": [{"cell_type": "markdown", "source": "# 标题"}]}"##;
+    std::fs::write(home.dir.join("a.zip"), zip(&[("x.ipynb", book)])).unwrap();
+    let book = format!("{}/x.ipynb", file("a.zip"));
+    assert_eq!(home.json(&["fs", "stat", &book])["exists"], true);
+    home.kuai(&["plugin", "disable", "archive"]);
+    home.fails(&["fs", "preview", &book]);
+    home.kuai(&["plugin", "enable", "archive", "--yes"]);
+    home.add("notebook");
+    assert_eq!(home.json(&["fs", "preview", &book])["text"], "# 标题");
+    // 坏的
+    let bad = home.write("bad.zip", "not a zip");
+    let err = home.fails(&["fs", "list", &bad]);
+    assert!(err.contains("文件已损坏"), "{err}");
+}
+
 #[test]
 fn 通知渠道_ntfy() {
     let Some(home) = Home::new() else { return };

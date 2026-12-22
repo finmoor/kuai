@@ -499,6 +499,84 @@ pub struct EventsPush {
     pub events: Vec<fr_core::notice::Notice>,
 }
 
+// ---------- 文件系统 ----------
+
+/// `files.open`：打开一个压缩包。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FilesOpen {
+    /// kuaid 起的，后面几个请求照它说是哪一个
+    pub key: String,
+    /// 清单里 `[[files]]` 的编号
+    pub files: String,
+    /// 压缩包在主机上的完整路径
+    pub source: String,
+    #[serde(default)]
+    pub by: By,
+    /// 插件重起过，把开着的再打开一次
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub again: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FilesOpened {
+    /// 从哪个目录看起；空的是 `/`
+    #[serde(default)]
+    pub root: String,
+    /// 能做哪几样：`write`、`mkdir`、`rename`、`remove`、`chmod`。空的是只读
+    #[serde(default)]
+    pub can: Vec<String>,
+}
+
+/// `files.list`、`files.stat`：哪一处。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FilesAt {
+    pub key: String,
+    /// `/` 开头
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FilesListed {
+    #[serde(default)]
+    pub entries: Vec<FileEntry>,
+}
+
+/// 目录里的一项，也是 `files.stat` 的回答。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    /// 是目录（链接看它指向的）
+    #[serde(default)]
+    pub dir: bool,
+    /// 是符号链接
+    #[serde(default)]
+    pub link: bool,
+    #[serde(default)]
+    pub size: u64,
+    /// 修改时间
+    #[serde(default)]
+    pub mtime: u64,
+    /// 权限位；不知道是 0
+    #[serde(default)]
+    pub mode: u32,
+}
+
+/// `files.get`：把一个文件边取边写进主机上的 `to`（kuaid 建好的空文件）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FilesGet {
+    pub key: String,
+    pub path: String,
+    pub to: String,
+    /// 最多写这么多字节，到了就停，不算出错
+    pub limit: u64,
+}
+
+/// 通知 `files.close`：不看了。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FilesClose {
+    pub key: String,
+}
+
 /// `preview.open`：把一个文件转成能画的（[`fr_core::preview::Preview`]）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PreviewAsk {

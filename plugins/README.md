@@ -1,6 +1,6 @@
 # Kuai 的插件
 
-插件往 Kuai 里加东西：认得一家新的 AI 程序、预览一种文件、多一个通知渠道、菜单里多一条命令。它是主机上的一个独立进程，和 kuaid 用标准输入输出说话，任何语言都能写；用 Node.js 写的有现成的 SDK。
+插件往 Kuai 里加东西：认得一家新的 AI 程序、预览一种文件、打开压缩包、多一个通知渠道、菜单里多一条命令。它是主机上的一个独立进程，和 kuaid 用标准输入输出说话，任何语言都能写；用 Node.js 写的有现成的 SDK。
 
 随 Kuai 提供的和另装的走同一条路，能做的一样多。
 
@@ -15,6 +15,7 @@
 | 认画面，在对话里发话、打断、回答、换模型 | [画面和操作](docs/screen.md) | 同上 |
 | 额度用了多少 | [额度](docs/quota.md) | [`opencode-budget`](extra/opencode-budget)：OpenCode 本月花费占预算的百分之几 |
 | 预览一种文件 | [文件预览](docs/preview.md) | [`notebook`](extra/notebook)：Jupyter 的 `.ipynb` |
+| 把一种文件当目录打开 | [文件系统](docs/files.md) | [`archive`](extra/archive)：zip、tar、tar.gz、tgz |
 | 把发生的事发到外面 | [通知渠道](docs/notify.md) | [`ntfy`](extra/ntfy)：发到 ntfy |
 | 自己盯着什么，出了事报 | [通知类型](docs/notice.md) | [`disk-watch`](extra/disk-watch)：磁盘将满 |
 | 发生了事告诉插件 | [订阅](docs/events.md) | 同上 |

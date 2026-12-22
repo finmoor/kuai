@@ -676,6 +676,9 @@ pub struct Hosted {
     /// 有插件能预览的文件（扩展名，小写）：`fs.preview`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previews: Vec<String>,
+    /// 能当目录打开的文件（后缀，小写，如 `tar.gz`）：把它当 `repo` 用 `fs.*` 看里面
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archives: Vec<String>,
     /// 插件带来的命令：会话、文件、仓库的菜单最下面一组
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<crate::plugins::Command>,

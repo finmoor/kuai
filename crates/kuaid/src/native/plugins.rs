@@ -20,7 +20,7 @@ use fr_core::form;
 use fr_core::i18n::tr;
 use fr_core::plugins as api;
 use fr_core::tf;
-use fr_plugin::manifest::{Group, Manifest, Os};
+use fr_plugin::manifest::{Group, Manifest, Os, fits};
 use fr_plugin::proto::{Initialize, Initialized, Lanes};
 use fr_plugin::rpc::{Incoming, Peer, RpcError};
 use fr_plugin::serve::Agent;
@@ -87,6 +87,8 @@ const IDLE: Duration = Duration::from_secs(600);
 const DOWN: Duration = Duration::from_secs(3600);
 /// 另装的、正起着的插件，隔这么多次心跳看一眼它的目录变没变
 const RECHECK: u64 = 6;
+/// 边做边写的（`files.get`）这么久没动静就不等了
+const STALL: Duration = Duration::from_secs(30);
 /// 各个插件的设置存在哪（`~/.kuai` 下）
 const SETTINGS: &str = "plugin-settings.json";
 /// 没起来的插件，自己要起它的（要一直跑着的、挂着触发器的）过这么久再试
@@ -141,7 +143,7 @@ pub fn limit(method: &str, params: &Value) -> Duration {
     Duration::from_secs(match method {
         "view" | "links" => 1,
         "records.read" if params["mode"] == "open" => 60,
-        "locate" | "records.read" | "session.open" => 10,
+        "locate" | "records.read" | "session.open" | "files.list" | "files.stat" => 10,
         "notify.send" | "events.push" | "trigger.watch" | "trigger.unwatch" => 30,
         // 要起一次程序问
         "caps" | "quota" => 100,
@@ -188,7 +190,7 @@ fn program_id(plugin: &str, program: &str) -> String {
     format!("{plugin}/{program}")
 }
 
-/// 清单里带来的各样的名字：通知渠道、触发器、通知类型、导出格式、命令。
+/// 清单里带来的各样的名字：通知渠道、触发器、通知类型、导出格式、命令、能当目录打开的文件。
 fn channel_names(manifest: &Manifest) -> Vec<String> {
     (manifest.notify.iter().chain(&manifest.trigger))
         .map(|channel| channel.shown().to_string())
@@ -205,6 +207,7 @@ fn channel_names(manifest: &Manifest) -> Vec<String> {
                 .iter()
                 .map(|command| command.shown().to_string()),
         )
+        .chain(manifest.files.iter().map(|files| files.shown().to_string()))
         .collect()
 }
 
@@ -216,6 +219,7 @@ fn kinds(manifest: &Manifest) -> Vec<String> {
         ("trigger", manifest.trigger.is_empty()),
         ("export", manifest.export.is_empty()),
         ("command", manifest.command.is_empty()),
+        ("files", manifest.files.is_empty()),
     ]
     .into_iter()
     .filter(|(_, none)| !none)
@@ -502,7 +506,12 @@ impl Plugins {
             usable().flat_map(|one| extensions(&one.manifest)).collect();
         previews.sort();
         previews.dedup();
+        let mut archives: Vec<String> =
+            (self.archives().into_iter()).map(|(.., end)| end).collect();
+        archives.sort();
+        archives.dedup();
         fr_core::program::Hosted {
+            archives,
             machine: String::new(),
             extra,
             chats,
@@ -665,6 +674,20 @@ impl Plugins {
         (self.known().iter())
             .find(|one| one.usable && extensions(&one.manifest).contains(&extension))
             .map(|one| one.manifest.name.clone())
+    }
+
+    /// 能当目录打开的文件：插件、清单里的编号、后缀。编进来的在前，另装的照装的先后。
+    pub fn archives(&self) -> Vec<(String, String, String)> {
+        (self.known().iter())
+            .filter(|one| one.usable)
+            .flat_map(|one| {
+                let plugin = &one.manifest.name;
+                (one.manifest.files.iter())
+                    .filter(|files| fits(&files.os))
+                    .flat_map(|files| files.suffixes().map(|end| (files.id.clone(), end)))
+                    .map(|(id, end)| (plugin.clone(), id, end))
+            })
+            .collect()
     }
 
     /// 程序 `program` 的 `group` 这一组，在这个版本上由谁做。没有人做是 None。
@@ -1425,6 +1448,27 @@ impl Running {
         let limit = limit(method, &params);
         self.watch.enter();
         let answer = self.peer.call(method, params, limit);
+        self.watch.leave();
+        fr_plugin::rpc::params(answer?)
+    }
+
+    /// 同 [`Self::call`]，没有总的时限：`size` 说做到哪了，[`STALL`] 没动就不等了，请它停手。
+    pub fn call_moving<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl Serialize,
+        size: impl Fn() -> u64,
+    ) -> Result<T, RpcError> {
+        let params = fr_plugin::rpc::result(params)?;
+        self.watch.enter();
+        let mut last = (size(), Instant::now());
+        let answer = self.peer.call_while(method, params, || {
+            let now = size();
+            if now != last.0 {
+                last = (now, Instant::now());
+            }
+            last.1.elapsed() >= STALL
+        });
         self.watch.leave();
         fr_plugin::rpc::params(answer?)
     }

@@ -43,6 +43,12 @@ impl RpcError {
     pub const TOO_BIG: i64 = -32010;
     /// 文件加了密，打不开（`preview.open`）
     pub const LOCKED: i64 = -32011;
+    /// 要的那一样不存在（`files.*`）
+    pub const MISSING: i64 = -32012;
+    /// 没有权限（`files.*`）
+    pub const DENIED: i64 = -32013;
+    /// 已经有了（`files.*`）
+    pub const EXISTS: i64 = -32014;
     /// 对方没了（进程退出、管子断了）。不是协议里的码，只在本地用
     pub const CLOSED: i64 = -32099;
 
@@ -120,6 +126,9 @@ pub enum Incoming {
     },
 }
 
+/// [`Peer::call_while`] 隔多久问一次还等不等
+const LOOK: Duration = Duration::from_millis(500);
+
 type Waiting = mpsc::Sender<Result<Value, RpcError>>;
 
 /// 一条连接的这一头。
@@ -169,6 +178,26 @@ impl Peer {
 
     /// 发请求，等回答，最多等 `limit`。
     pub fn call(&self, method: &str, params: Value, limit: Duration) -> Result<Value, RpcError> {
+        self.call_until(method, params, Some(limit), || false)
+    }
+
+    /// 发请求，等回答：每隔 [`LOOK`] 问一次 `stop`，说停就不等了，告诉对方停手（`cancel`）。
+    pub fn call_while(
+        &self,
+        method: &str,
+        params: Value,
+        stop: impl FnMut() -> bool,
+    ) -> Result<Value, RpcError> {
+        self.call_until(method, params, None, stop)
+    }
+
+    fn call_until(
+        &self,
+        method: &str,
+        params: Value,
+        limit: Option<Duration>,
+        mut stop: impl FnMut() -> bool,
+    ) -> Result<Value, RpcError> {
         if self.is_closed() {
             return Err(RpcError::closed());
         }
@@ -180,13 +209,19 @@ impl Peer {
             self.forget(id);
             return Err(RpcError::closed());
         }
-        match receive.recv_timeout(limit) {
-            Ok(result) => result,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.forget(id);
-                Err(RpcError::new(RpcError::TIMEOUT, "没有等到回答").en("Timed out"))
+        loop {
+            match receive.recv_timeout(limit.unwrap_or(LOOK)) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Timeout) if limit.is_none() && !stop() => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.forget(id);
+                    if limit.is_none() {
+                        self.notify("cancel", json!({ "id": id }));
+                    }
+                    return Err(RpcError::new(RpcError::TIMEOUT, "没有等到回答").en("Timed out"));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(RpcError::closed()),
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(RpcError::closed()),
         }
     }
 
@@ -311,6 +346,26 @@ mod tests {
         }
         let (send, receive) = mpsc::channel();
         (W(send), R(receive, Vec::new()))
+    }
+
+    #[test]
+    fn 没有时限的_说停才停_请对方停手() {
+        let (write, read) = pipe();
+        let peer = Peer::new(write);
+        let mut left = 2;
+        let done = peer.call_while("files.get", json!({}), || {
+            left -= 1;
+            left == 0
+        });
+        assert!(done.unwrap_err().is(RpcError::TIMEOUT));
+        peer.close();
+        let mut sent = Vec::new();
+        lines(BufReader::new(read), |line| {
+            sent.push(serde_json::from_slice::<Value>(line).unwrap());
+        });
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1]["method"], "cancel");
+        assert_eq!(sent[1]["params"]["id"], sent[0]["id"]);
     }
 
     #[test]

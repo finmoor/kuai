@@ -905,8 +905,10 @@ pub(super) fn handle(
             }
         }
         "fs.upload" => {
-            let reply = serde_json::from_value::<FilePut>(request.params)
-                .map_err(bad)
+            // 压缩包里不能写
+            let reply = (shared.native)
+                .archive_request("fs.upload", &request.params)
+                .and_then(|_| serde_json::from_value::<FilePut>(request.params).map_err(bad))
                 .and_then(|params| conn.uploads.locked().put(params, &payload))
                 .and_then(|mut reply| {
                     reply.path = reply.path.map(|path| crate::dirs::shown(&path));
@@ -922,12 +924,16 @@ pub(super) fn handle(
                 format!("{}\n{}", text("repo"), text("path"))
             });
             let writes = conn.writes.clone();
-            let conn = conn.clone();
+            let (conn, shared) = (conn.clone(), shared.clone());
             let lang = fr_core::i18n::lang();
             let job = move || {
                 let done = {
                     let _lang = fr_core::i18n::scoped(Some(lang));
-                    fs_request(request, &payload)
+                    let inside = (shared.native).archive_request(&request.method, &request.params);
+                    inside.and_then(|done| match done {
+                        Some(done) => Ok(done),
+                        None => fs_request(request, &payload),
+                    })
                 };
                 match done {
                     Ok((result, bytes)) => {
