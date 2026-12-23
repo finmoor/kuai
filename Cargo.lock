@@ -2543,6 +2543,7 @@ dependencies = [
  "chrono",
  "fr-channel",
  "fr-core",
+ "fr-front",
  "fr-term",
  "fr-ui",
  "futures",

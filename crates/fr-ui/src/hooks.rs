@@ -59,6 +59,11 @@ pub(crate) fn front_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) +
     }
 }
 
+/// 各窗口共用的应用状态（没登记时没有）。
+pub fn app(cx: &App) -> Option<Entity<AppState>> {
+    cx.try_global::<Hooks>().map(|hooks| hooks.app.clone())
+}
+
 /// 在最前面的窗口上、拿着应用状态做一件事。
 pub fn with_app(cx: &mut App, f: impl FnOnce(Entity<AppState>, &mut Window, &mut App) + 'static) {
     let Some(app) = cx.try_global::<Hooks>().map(|hooks| hooks.app.clone()) else {

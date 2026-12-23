@@ -4,6 +4,7 @@
 //! 菜单在点右键时才构建；构建函数里只带要用到的名字和哈希，点了菜单项再回到 [`RepoView`] 上执行。
 
 use fr_core::i18n::{tr, tr_key};
+use fr_core::plugins::Target;
 use fr_core::state::InProgress;
 use fr_core::status::{Entry, Kind};
 use fr_core::tf;
@@ -72,6 +73,26 @@ fn item(
     PopupMenuItem::new(label).on_click(move |_, window, cx| {
         view.update(cx, |this, cx| f(this, window, cx)).ok();
     })
+}
+
+/// 菜单最下面加上插件对这个仓库里的提交、分支 `target` 的命令。
+fn plugin_items(menu: PopupMenu, view: &View, mut target: Target, cx: &App) -> PopupMenu {
+    let Some(view) = view.upgrade() else {
+        return menu;
+    };
+    let view = view.read(cx);
+    target.path = view.entry.path.clone();
+    let machine = fr_ui::machines::machine_of(&view.entry);
+    fr_ui::plugin_commands::items(menu, &view.app, machine, target, cx)
+}
+
+/// 分支 `name`；远程分支写成「远程/分支」。
+fn branch_target(name: &str) -> Target {
+    Target {
+        kind: "branch".to_string(),
+        branch: name.to_string(),
+        ..Target::default()
+    }
 }
 
 /// 把一段文字复制到剪贴板的菜单项。
@@ -411,13 +432,19 @@ impl RepoView {
                 None => menu,
             };
             // 自定义命令（设置 → 终端里勾了「提交」的）
-            super::custom::items(
+            let menu = super::custom::items(
                 menu,
                 &view,
                 fr_ui::presets::Place::Commit,
                 super::custom::At::commit(&id),
                 cx,
-            )
+            );
+            let target = Target {
+                kind: "commit".to_string(),
+                commit: id.clone(),
+                ..Target::default()
+            };
+            plugin_items(menu, &view, target, cx)
         }))
     }
 
@@ -646,8 +673,12 @@ impl RepoView {
                             );
                     }
                     let at = super::custom::At::branch(&name);
-                    let menu = menu.separator().item(copy_item(tr("复制分支名"), name));
-                    super::custom::items(menu, &view, fr_ui::presets::Place::Branch, at, cx)
+                    let menu = menu
+                        .separator()
+                        .item(copy_item(tr("复制分支名"), name.clone()));
+                    let place = fr_ui::presets::Place::Branch;
+                    let menu = super::custom::items(menu, &view, place, at, cx);
+                    plugin_items(menu, &view, branch_target(&name), cx)
                 }))
             }
             SideItem::Remote(i) => {
@@ -729,13 +760,10 @@ impl RepoView {
                     let menu = menu
                         .separator()
                         .item(copy_item(tr("复制分支名"), name.clone()));
-                    super::custom::items(
-                        menu,
-                        &view,
-                        fr_ui::presets::Place::Branch,
-                        super::custom::At::branch(&name),
-                        cx,
-                    )
+                    let at = super::custom::At::branch(&name);
+                    let place = fr_ui::presets::Place::Branch;
+                    let menu = super::custom::items(menu, &view, place, at, cx);
+                    plugin_items(menu, &view, branch_target(&name), cx)
                 }))
             }
             SideItem::Tag(i) => {

@@ -1,7 +1,8 @@
 //! 输入框里打 `/`、`$`、`@` 弹的菜单（第六版 `.pop.slash`）：对话页、新建会话页共用。
 //!
 //! 光标前面那个词是 `/`（只在最前面）、`$`、`@` 开头就在输入框旁弹出命令、技能、文件，
-//! 上下键选，回车或 Tab 换进去，Esc 收起。
+//! 上下键选，回车或 Tab 换进去，Esc 收起。插件的接在后面：`/` 里是它的命令，`@` 里一种候选一段（提交、
+//! 分支）。怎么认、怎么列在 [`fr_front::tokens`]，几端一样。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,6 +10,9 @@ use std::time::Duration;
 use fr_channel::Connection;
 use fr_core::agent::{Command, FilesAsk};
 use fr_core::i18n::tr;
+use fr_core::plugins::MentionAsk;
+use fr_core::protocol::CAP_SHELLS;
+use fr_front::tokens::{self, MENTIONS_EACH, MOST, Token, TokenItem, TokenKind, TokenSection};
 use fr_ui::{fonts, ui};
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -17,34 +21,28 @@ use gpui_kit::*;
 
 use super::picker;
 
-/// 最多列这么多
-const MENU_MAX: usize = 50;
-/// 打字停下这么久再去找文件
+/// 打字停下这么久再去找文件、问插件
 const FILES_DELAY: Duration = Duration::from_millis(90);
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum MenuKind {
-    Command,
-    Skill,
-    File,
-}
-
-#[derive(Clone)]
-struct MenuItem {
-    /// 换进输入框的字（不带后面的空格）
-    insert: String,
-    label: String,
-    detail: String,
-}
 
 /// 弹着的菜单。
 struct Open {
-    kind: MenuKind,
+    kind: TokenKind,
     /// 触发的那个字在输入框里的位置（字节）
     start: usize,
     query: String,
-    items: Vec<MenuItem>,
+    sections: Vec<TokenSection>,
+    /// 各段连起来数的第几条
     selected: usize,
+}
+
+impl Open {
+    fn items(&self) -> impl Iterator<Item = &TokenItem> {
+        self.sections.iter().flat_map(|section| &section.items)
+    }
+
+    fn count(&self) -> usize {
+        self.sections.iter().map(|one| one.items.len()).sum()
+    }
 }
 
 /// 菜单的状态，放在用它的那一页里。
@@ -57,6 +55,12 @@ pub struct TokenMenu {
     files: Option<(String, Vec<String>)>,
     /// 正在找的
     files_task: Option<Task<()>>,
+    /// 插件给的候选（按输入的字）
+    mentions: Option<(String, Vec<TokenSection>)>,
+    /// 正在问的：字、那一问。丢掉就是取消
+    mentions_task: Option<(String, Task<()>)>,
+    /// 这一次打 `@` 叫插件先起来了
+    warmed: bool,
 }
 
 impl TokenMenu {
@@ -65,11 +69,19 @@ impl TokenMenu {
         self.open = None;
     }
 
-    /// 换了目录：收起，找过的文件不再算。
+    /// 换了目录：收起，找过的文件、插件的候选不再算。
     pub fn reset_files(&mut self) {
         self.open = None;
         self.files = None;
         self.files_task = None;
+        self.drop_mentions();
+    }
+
+    /// 不在打 `@` 了：插件的候选不要了，正在问的取消。
+    fn drop_mentions(&mut self) {
+        self.mentions = None;
+        self.mentions_task = None;
+        self.warmed = false;
     }
 }
 
@@ -83,8 +95,18 @@ pub trait MenuHost: Sized + 'static {
     }
     /// 能列的命令、技能
     fn menu_commands(&self, cx: &App) -> Vec<Command>;
-    /// 在哪台主机的哪个目录里找文件；没有就不找
-    fn menu_files(&self, cx: &App) -> Option<(Arc<Connection>, String)>;
+    /// 哪台主机：插件的命令、候选是它的
+    fn menu_conn(&self, cx: &App) -> Option<Arc<Connection>>;
+    /// 在哪个目录里找文件；没有就不找
+    fn menu_files(&self, cx: &App) -> Option<String>;
+    /// 已经开着的会话（编号）；新建会话页没有
+    fn menu_session(&self) -> String {
+        String::new()
+    }
+    /// 列不列插件的命令：要有会话；等着回答确认、提问时，打的字是给它的
+    fn menu_plugins(&self) -> bool {
+        false
+    }
     fn menu_focus(&mut self, window: &mut Window, cx: &mut Context<Self>);
 }
 
@@ -94,105 +116,88 @@ pub fn refresh<T: MenuHost>(this: &mut T, cx: &mut Context<T>) {
         let input = this.menu_input().read(cx);
         (input.value().to_string(), input.cursor())
     };
+    let before = text.get(..cursor).unwrap_or_default();
     let token = match this.menu_enabled(cx) {
-        true => token(&text, cursor),
+        true => tokens::token(before),
         false => None,
     };
-    let Some((kind, start, query)) = token else {
+    let Some(token) = token else {
         let menu = this.token_menu();
         menu.open = None;
         menu.closed = None;
+        menu.drop_mentions();
         return;
     };
+    let start = start_of(before, &token);
     let menu = this.token_menu();
-    if menu
-        .closed
-        .as_ref()
-        .is_some_and(|(at, closed)| *at == start && *closed == query)
-    {
+    if (menu.closed.as_ref()).is_some_and(|(at, closed)| *at == start && *closed == token.query) {
         return;
     }
     menu.closed = None;
-    let items = match kind {
-        MenuKind::Command | MenuKind::Skill => command_items(&this.menu_commands(cx), kind, &query),
-        MenuKind::File => {
-            find_files(this, &query, cx);
+    let conn = this.menu_conn(cx);
+    let host = conn.as_ref().map(|conn| conn.hello.machine.clone());
+    let host = host.as_deref().unwrap_or_default();
+    let sections = match token.kind {
+        TokenKind::File => {
+            find_files(this, &token.query, cx);
+            find_mentions(this, &token.query, cx);
             let menu = this.token_menu();
+            let mentioned = match (&menu.mentions, token.query.is_empty()) {
+                (Some((_, sections)), false) => sections.as_slice(),
+                _ => &[],
+            };
             match &menu.files {
-                Some((asked, paths)) if *asked == query => paths
-                    .iter()
-                    .take(MENU_MAX)
-                    .map(|path| MenuItem {
-                        insert: format!("@{path}"),
-                        label: path.clone(),
-                        detail: String::new(),
-                    })
-                    .collect(),
-                // 还在找：先留着上一次的
+                Some((asked, paths)) if *asked == token.query => tokens::files(paths, mentioned),
+                // 文件还在找：先留着上一次的，免得插件的先到、文件再插到前面
                 _ => match &menu.open {
-                    Some(open) if open.kind == MenuKind::File => open.items.clone(),
+                    Some(open) if open.kind == TokenKind::File => open.sections.clone(),
                     _ => Vec::new(),
                 },
             }
         }
+        _ => {
+            let (own, plugins) = (this.menu_commands(cx), this.menu_plugins());
+            this.token_menu().drop_mentions();
+            tokens::commands(host, &token, &own, plugins)
+        }
     };
     let menu = this.token_menu();
-    if items.is_empty() && kind != MenuKind::File {
+    if sections.is_empty() && token.kind != TokenKind::File {
         menu.open = None;
         return;
     }
-    let selected = match &menu.open {
-        Some(open) if open.kind == kind && open.start == start && open.query == query => {
-            open.selected.min(items.len().saturating_sub(1))
-        }
-        _ => 0,
-    };
-    menu.open = Some(Open {
-        kind,
+    let mut open = Open {
+        kind: token.kind,
         start,
-        query,
-        items,
-        selected,
-    });
+        query: token.query,
+        sections,
+        selected: 0,
+    };
+    let count = open.count();
+    let kept = menu
+        .open
+        .as_ref()
+        .filter(|old| old.kind == open.kind && old.start == open.start && old.query == open.query);
+    if let Some(old) = kept {
+        open.selected = old.selected.min(count.saturating_sub(1));
+    }
+    menu.open = Some(open);
 }
 
-/// 命令、技能里对得上的，开头对上的排前面。
-fn command_items(commands: &[Command], kind: MenuKind, query: &str) -> Vec<MenuItem> {
-    let skill = kind == MenuKind::Skill;
-    let sigil = if skill { '$' } else { '/' };
-    let mut list: Vec<(usize, MenuItem)> = commands
-        .iter()
-        .filter(|command| command.skill == skill)
-        .filter_map(|command| {
-            let rank = rank(&command.name, query)?;
-            Some((
-                rank,
-                MenuItem {
-                    insert: format!("{sigil}{}", command.name),
-                    label: format!("{sigil}{}", command.name),
-                    detail: command.detail.clone(),
-                },
-            ))
-        })
-        .collect();
-    list.sort_by_key(|(rank, _)| *rank);
-    list.into_iter()
-        .map(|(_, item)| item)
-        .take(MENU_MAX)
-        .collect()
+/// 记号在输入框里的位置（字节）。`before` 是光标前面的字，记号后面的字一直到光标。
+fn start_of(before: &str, token: &Token) -> usize {
+    let word = before.len() - token.query.len();
+    let mark = before[..word].chars().next_back();
+    word - mark.map_or(0, char::len_utf8)
 }
 
 /// 去主机上找文件（打字停下一会儿再找；找过的同一个词不再找）。没有目录的算没找到。
 fn find_files<T: MenuHost>(this: &mut T, query: &str, cx: &mut Context<T>) {
-    if this
-        .token_menu()
-        .files
-        .as_ref()
-        .is_some_and(|(asked, _)| asked == query)
-    {
+    let menu = this.token_menu();
+    if (menu.files.as_ref()).is_some_and(|(asked, _)| asked == query) {
         return;
     }
-    let Some((conn, cwd)) = this.menu_files(cx) else {
+    let (Some(conn), Some(cwd)) = (this.menu_conn(cx), this.menu_files(cx)) else {
         let menu = this.token_menu();
         menu.files_task = None;
         menu.files = Some((query.to_string(), Vec::new()));
@@ -201,7 +206,7 @@ fn find_files<T: MenuHost>(this: &mut T, query: &str, cx: &mut Context<T>) {
     let ask = FilesAsk {
         cwd,
         query: query.to_string(),
-        limit: MENU_MAX,
+        limit: MOST,
     };
     let task = cx.spawn(async move |this, cx| {
         cx.background_executor().timer(FILES_DELAY).await;
@@ -225,12 +230,70 @@ fn find_files<T: MenuHost>(this: &mut T, query: &str, cx: &mut Context<T>) {
     this.token_menu().files_task = Some(task);
 }
 
+/// 问插件要候选：字变了取消上一问，问着时留着上一次的。只打了 `@` 时不等，叫插件先起来。
+fn find_mentions<T: MenuHost>(this: &mut T, query: &str, cx: &mut Context<T>) {
+    let conn = this.menu_conn(cx).filter(|conn| {
+        conn.can(CAP_SHELLS) && !fr_core::offers::of(&conn.hello.machine, "mention").is_empty()
+    });
+    let Some(conn) = conn else {
+        return this.token_menu().drop_mentions();
+    };
+    let menu = this.token_menu();
+    if query.is_empty() && menu.warmed {
+        menu.mentions = None;
+        // 只叫它起来的那一问留着，找字的取消
+        menu.mentions_task.take_if(|(asking, _)| !asking.is_empty());
+        return;
+    }
+    let known = match (&menu.mentions_task, &menu.mentions) {
+        (Some((asking, _)), _) if !asking.is_empty() => asking == query,
+        (_, Some((asked, _))) => asked == query,
+        _ => false,
+    };
+    if known {
+        return;
+    }
+    menu.warmed = true;
+    let ask = MentionAsk {
+        query: query.to_string(),
+        cwd: this.menu_files(cx).unwrap_or_default(),
+        session: this.menu_session(),
+        limit: MENTIONS_EACH,
+    };
+    let asking = query.to_string();
+    let task = cx.spawn(async move |this, cx| {
+        if !ask.query.is_empty() {
+            cx.background_executor().timer(FILES_DELAY).await;
+        }
+        let result = conn.plugin_mention(&ask).await;
+        this.update(cx, |this, cx| {
+            let found = match result {
+                Ok(found) => tokens::mentions(&conn.hello.machine, found),
+                Err(err) => {
+                    log::info!("输入框菜单：插件没给候选：{err:#}");
+                    Vec::new()
+                }
+            };
+            let menu = this.token_menu();
+            menu.mentions_task = None;
+            if ask.query.is_empty() {
+                return;
+            }
+            menu.mentions = Some((ask.query.clone(), found));
+            refresh(this, cx);
+            cx.notify();
+        })
+        .ok();
+    });
+    this.token_menu().mentions_task = Some((asking, task));
+}
+
 /// 上下键在菜单里挪；没弹菜单返回 false（交给输入框）。
 pub(crate) fn step<T: MenuHost>(this: &mut T, delta: i32, cx: &mut Context<T>) -> bool {
     let Some(open) = &mut this.token_menu().open else {
         return false;
     };
-    let count = open.items.len();
+    let count = open.count();
     if count == 0 {
         return false;
     }
@@ -244,7 +307,7 @@ pub(crate) fn pick<T: MenuHost>(this: &mut T, window: &mut Window, cx: &mut Cont
     let Some(open) = &this.token_menu().open else {
         return false;
     };
-    let Some(item) = open.items.get(open.selected).cloned() else {
+    let Some(item) = open.items().nth(open.selected).cloned() else {
         return false;
     };
     let start = open.start;
@@ -255,7 +318,7 @@ pub(crate) fn pick<T: MenuHost>(this: &mut T, window: &mut Window, cx: &mut Cont
 fn insert<T: MenuHost>(
     this: &mut T,
     start: usize,
-    item: &MenuItem,
+    item: &TokenItem,
     window: &mut Window,
     cx: &mut Context<T>,
 ) {
@@ -320,73 +383,64 @@ pub enum Side {
 /// 菜单。放在输入框所在的卡片里（卡片要 `relative`）。
 pub fn render<T: MenuHost>(this: &mut T, side: Side, cx: &mut Context<T>) -> Option<AnyElement> {
     let menu = this.token_menu();
-    let searching = menu.files_task.is_some();
+    let searching = menu.files_task.is_some()
+        || (menu.mentions_task.as_ref()).is_some_and(|(asking, _)| !asking.is_empty());
     let open = menu.open.as_ref()?;
     let (kind, start, selected) = (open.kind, open.start, open.selected);
-    let items = open.items.clone();
+    let sections = open.sections.clone();
     let theme = cx.theme();
     let (muted, hover, popover) = (theme.muted_foreground, theme.list_hover, theme.popover);
     let tones = ui::tones(cx);
-    let title = match kind {
-        MenuKind::Command => tr("命令"),
-        MenuKind::Skill => tr("技能"),
-        MenuKind::File => tr("文件"),
-    };
-    let rows: Vec<AnyElement> = match items.is_empty() {
-        true => vec![
-            picker::empty(
-                match searching {
-                    true => tr("正在查找…"),
-                    false => tr("无匹配结果"),
-                },
-                cx,
-            )
-            .into_any_element(),
-        ],
-        false => items
-            .into_iter()
-            .enumerate()
-            .map(|(at, item)| {
-                let mono = kind == MenuKind::File;
-                let detail = item.detail.clone();
-                h_flex()
-                    .id(("chat-menu", at))
-                    .w_full()
-                    .min_h(px(32.))
-                    .px(px(10.))
-                    .gap(px(10.))
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .when(at == selected, |el| el.bg(hover))
-                    .hover(|s| s.bg(hover))
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(relative(if mono { 1. } else { 0.5 }))
-                            .truncate()
-                            .font_family(fonts::mono())
-                            .text_size(fonts::chat_px(13.))
-                            .child(item.label.clone()),
-                    )
-                    .when(!detail.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(fonts::chat_px(12.5))
-                                .text_color(muted)
-                                .child(detail),
-                        )
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(move |this: &mut T, _, window, cx| {
-                        insert(this, start, &item, window, cx)
-                    }))
-                    .into_any_element()
+    // 一段的标题；插件给的前面是它的图标，右边写哪个插件
+    let head = |section: &TokenSection, first: bool| {
+        let plugged = !section.plugin.is_empty();
+        h_flex()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(4.))
+            .when(!first, |el| el.mt(px(4.)))
+            .text_size(fonts::chat_px(12.))
+            .text_color(tones.dim)
+            .when(plugged, |el| {
+                el.child(ui::plugin_mark(&section.icon, 13., tones.dim))
             })
-            .collect(),
+            .child((div().flex_1().min_w_0().truncate()).child(section.title.clone()))
+            .when(plugged, |el| {
+                el.child(div().flex_none().child(section.plugin.clone()))
+            })
+            .into_any_element()
     };
+    let mut rows: Vec<AnyElement> = Vec::new();
+    if sections.is_empty() {
+        let text = match searching {
+            true => tr("正在查找…"),
+            false => tr("无匹配结果"),
+        };
+        let files = TokenSection {
+            title: tr("文件").to_string(),
+            ..TokenSection::default()
+        };
+        rows.push(head(&files, true));
+        rows.push(picker::empty(text, cx).into_any_element());
+    }
+    let mut at = 0;
+    for (n, section) in sections.into_iter().enumerate() {
+        rows.push(head(&section, n == 0));
+        for item in section.items {
+            let mine = at;
+            at += 1;
+            rows.push(row(
+                mine,
+                item,
+                kind,
+                mine == selected,
+                muted,
+                hover,
+                start,
+                cx,
+            ));
+        }
+    }
     Some(
         deferred(
             v_flex()
@@ -405,14 +459,6 @@ pub fn render<T: MenuHost>(this: &mut T, side: Side, cx: &mut Context<T>) -> Opt
                 .border_color(tones.line_strong)
                 .bg(popover)
                 .shadow_lg()
-                .child(
-                    div()
-                        .px(px(10.))
-                        .py(px(4.))
-                        .text_size(fonts::chat_px(12.))
-                        .text_color(tones.dim)
-                        .child(title),
-                )
                 .children(rows)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()),
         )
@@ -421,83 +467,87 @@ pub fn render<T: MenuHost>(this: &mut T, side: Side, cx: &mut Context<T>) -> Opt
     )
 }
 
-/// 光标前面那个词是不是 `/` 命令（只在最前面）、`$` 技能、`@` 文件：给类别、它在哪、后面的字。
-fn token(text: &str, cursor: usize) -> Option<(MenuKind, usize, String)> {
-    let before = text.get(..cursor)?;
-    let start = before
-        .char_indices()
-        .rev()
-        .find(|(_, c)| c.is_whitespace())
-        .map_or(0, |(at, c)| at + c.len_utf8());
-    let word = &before[start..];
-    let mut chars = word.chars();
-    let kind = match chars.next()? {
-        '/' if start == 0 => MenuKind::Command,
-        '$' => MenuKind::Skill,
-        '@' => MenuKind::File,
-        _ => return None,
-    };
-    Some((kind, start, chars.as_str().to_string()))
-}
-
-/// 名字对不对得上输入的字：开头对上的排前面，中间有的排后面，对不上是 None。
-fn rank(name: &str, query: &str) -> Option<usize> {
-    if query.is_empty() {
-        return Some(1);
-    }
-    let (name, query) = (name.to_lowercase(), query.to_lowercase());
-    match name.find(&query) {
-        Some(0) => Some(0),
-        Some(_) => Some(1),
-        None => None,
-    }
+/// 一条候选。
+#[allow(clippy::too_many_arguments)]
+fn row<T: MenuHost>(
+    at: usize,
+    item: TokenItem,
+    kind: TokenKind,
+    on: bool,
+    muted: Hsla,
+    hover: Hsla,
+    start: usize,
+    cx: &mut Context<T>,
+) -> AnyElement {
+    let dim = ui::tones(cx).dim;
+    let (detail, trail) = (item.detail.clone(), item.trail.clone());
+    // 文件独占一行；插件给的写它的名字，说明靠右，都放不下时先省说明
+    let (wide, plain) = (kind == TokenKind::File && !item.plain, item.plain);
+    let label = div()
+        .truncate()
+        .text_size(fonts::chat_px(13.))
+        .child(item.label.clone())
+        .map(|el| match plain {
+            true => el.flex_shrink(1.).min_w_0(),
+            false => el
+                .flex_none()
+                .max_w(relative(if wide { 1. } else { 0.5 }))
+                .font_family(fonts::mono()),
+        });
+    h_flex()
+        .id(("chat-menu", at))
+        .test_support()
+        .w_full()
+        .min_h(px(32.))
+        .px(px(10.))
+        .gap(px(10.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .when(on, |el| el.bg(hover))
+        .hover(|s| s.bg(hover))
+        .child(label)
+        .when(!detail.is_empty(), |el| {
+            let said = div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(fonts::chat_px(12.5))
+                .text_color(muted)
+                .child(detail);
+            el.child(match plain {
+                true => said.flex_auto().flex_shrink(1000.).text_right(),
+                false => said,
+            })
+        })
+        .when(!trail.is_empty(), |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .ml_auto()
+                    .text_size(fonts::chat_px(12.))
+                    .text_color(dim)
+                    .child(trail),
+            )
+        })
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(
+            cx.listener(move |this: &mut T, _, window, cx| insert(this, start, &item, window, cx)),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     // 不整个引进来：界面库里也有一个叫 test 的属性宏，会顶掉标准的 #[test]
-    use super::{MenuKind, command_items, rank, token};
-    use fr_core::agent::Command;
+    use super::{start_of, tokens::token};
 
     #[test]
-    fn 光标前面的词() {
-        assert!(matches!(token("/com", 4), Some((MenuKind::Command, 0, q)) if q == "com"));
-        // `/` 只在最前面算命令
-        assert_eq!(token("看看 /com", "看看 /com".len()), None);
-        assert!(
-            matches!(token("改 @src/ma", "改 @src/ma".len()), Some((MenuKind::File, at, q)) if at == "改 ".len() && q == "src/ma")
-        );
-        assert!(
-            matches!(token("用 $rev", "用 $rev".len()), Some((MenuKind::Skill, _, q)) if q == "rev")
-        );
-        assert_eq!(token("hello", 5), None);
-        assert_eq!(rank("compact", "com"), Some(0));
-        assert_eq!(rank("init-compact", "com"), Some(1));
-        assert_eq!(rank("review", "xyz"), None);
-    }
-
-    #[test]
-    fn 命令和技能分开列() {
-        let command = |name: &str, skill: bool| Command {
-            name: name.into(),
-            skill,
-            ..Default::default()
-        };
-        let list = [
-            command("init-compact", false),
-            command("compact", false),
-            command("commit-helper", true),
-        ];
-        let names = |kind, query| -> Vec<String> {
-            command_items(&list, kind, query)
-                .into_iter()
-                .map(|item| item.insert)
-                .collect()
-        };
-        assert_eq!(
-            names(MenuKind::Command, "com"),
-            ["/compact", "/init-compact"]
-        );
-        assert_eq!(names(MenuKind::Skill, ""), ["$commit-helper"]);
+    fn 记号在输入框里的位置按字节算() {
+        let at = |before: &str| start_of(before, &token(before).unwrap());
+        assert_eq!(at("/com"), 0);
+        assert_eq!(at("改 @src/ma"), "改 ".len());
+        assert_eq!(at("看 ＠src"), "看 ".len());
+        assert_eq!(at("😀\n$审"), "😀\n".len());
+        assert_eq!(at("看 @"), "看 ".len());
     }
 }

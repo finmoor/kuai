@@ -2237,6 +2237,12 @@ impl Workspace {
         self.overview.read(cx).chat_shown()
     }
 
+    /// 会话页的对话输入框里的字（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn typed(&self, cx: &App) -> String {
+        self.overview.read(cx).typed(cx)
+    }
+
     /// 会话页显示着的终端盖没盖着对话（界面测试核对用）。
     #[cfg(test)]
     pub(crate) fn shown_covers(&self, cx: &App) -> Vec<bool> {
@@ -3165,6 +3171,7 @@ impl Workspace {
                 group: entry.group.title().into(),
                 keys: keys.into(),
                 why_not: why_not.map(Into::into),
+                mark: None,
             });
             runners.insert(entry.id.clone(), PaletteRun::Action(action));
         }
@@ -3177,6 +3184,7 @@ impl Workspace {
                 also: "",
                 keys: SharedString::default(),
                 why_not: command.why_not,
+                mark: None,
             });
             runners.insert(command.id.to_string(), PaletteRun::Repo(command.run));
         }
@@ -3252,8 +3260,36 @@ impl Workspace {
                 also: "",
                 keys: SharedString::default(),
                 why_not: None,
+                mark: None,
             });
             runners.insert(id.to_string(), PaletteRun::App(run));
+        }
+        // 插件的：页面，放在这里的命令
+        let mut plugged = |key: String, name: String, group: String, icon: String, run| {
+            let id = format!("plugin.{key}");
+            rows.push(CommandRow {
+                id: id.clone(),
+                name: name.into(),
+                group: group.into(),
+                also: "",
+                keys: SharedString::default(),
+                why_not: None,
+                mark: Some(icon.into()),
+            });
+            runners.insert(id, run);
+        };
+        let app = self.app.read(cx);
+        for tab in crate::plugin_page::host_tabs(app, &self.host, "page") {
+            let run = PaletteRun::Plugin(tab.key.clone());
+            plugged(tab.key, tab.name, tr("页面").to_string(), tab.icon, run);
+        }
+        let commands = (app.live_conn(&self.host))
+            .map(|conn| fr_core::offers::commands(&conn.hello.machine, "app"))
+            .unwrap_or_default();
+        for command in commands {
+            let (name, plugin) = (command.shown().to_string(), command.plugin.clone());
+            let (key, icon) = (command.key(), command.icon.clone());
+            plugged(key, name, plugin, icon, PaletteRun::Command(command));
         }
         (rows, runners)
     }
@@ -3300,6 +3336,24 @@ impl Workspace {
                         }
                     }
                     Some(PaletteRun::App(run)) => run(self, window, cx),
+                    Some(PaletteRun::Plugin(key)) => self.show_plugin(key, None, window, cx),
+                    Some(PaletteRun::Command(command)) => {
+                        let target = fr_core::plugins::Target {
+                            kind: "app".to_string(),
+                            ..Default::default()
+                        };
+                        let (app, host) = (self.app.clone(), self.host.clone());
+                        let command = command.clone();
+                        fr_ui::plugin_commands::run(
+                            &app,
+                            &host,
+                            command,
+                            target,
+                            window,
+                            cx,
+                            |_, _, _| {},
+                        );
+                    }
                     None => {}
                 }
             }
@@ -3833,6 +3887,10 @@ enum PaletteRun {
     Repo(fn(&mut RepoView, &mut Window, &mut Context<RepoView>)),
     /// 主窗口的
     App(PaletteAppRun),
+    /// 插件的页面（`插件/编号`）
+    Plugin(String),
+    /// 插件放在快速打开里的命令
+    Command(fr_core::offers::Offer),
 }
 
 /// 选仓库的框里选中了一个仓库；路径是空的是「不选仓库」（[`no_repo`]）。

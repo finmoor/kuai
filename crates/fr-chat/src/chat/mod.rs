@@ -270,6 +270,8 @@ pub struct ChatView {
     placeholder: Option<SharedString>,
     /// `/ $ @` 菜单
     menu: menu::TokenMenu,
+    /// 插件正在做输入框里打的那条命令
+    commanding: bool,
     pending: Option<Pending>,
     /// 正在回答的那件事：回来以前不再接受点击
     answering: Option<String>,
@@ -321,15 +323,27 @@ impl menu::MenuHost for ChatView {
         self.state.caps.commands.clone()
     }
 
+    fn menu_conn(&self, _: &App) -> Option<Arc<Connection>> {
+        Some(self.conn.clone())
+    }
+
     /// `@` 找文件的目录：程序切到了别的工作树的找那个工作树，不然是会话开在的目录。
-    fn menu_files(&self, _: &App) -> Option<(Arc<Connection>, String)> {
+    fn menu_files(&self, _: &App) -> Option<String> {
         let info = &self.state.info;
         let cwd = [&info.work, &info.cwd, &self.entry.path]
             .into_iter()
             .find(|dir| !dir.is_empty())
             .cloned()
             .unwrap_or_default();
-        Some((self.conn.clone(), cwd))
+        Some(cwd)
+    }
+
+    fn menu_session(&self) -> String {
+        self.id.term.clone()
+    }
+
+    fn menu_plugins(&self) -> bool {
+        self.current_ask().is_none()
     }
 
     fn menu_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -451,6 +465,7 @@ impl ChatView {
             drafts,
             placeholder: None,
             menu: Default::default(),
+            commanding: false,
             pending: None,
             answering: None,
             typed_answer: None,
@@ -478,6 +493,12 @@ impl ChatView {
     }
 
     /// 正在发送、回答确认：这时丢掉对话页会把正在做的停在半路。
+    /// 输入框里的字（界面测试核对用）。
+    #[cfg(feature = "test-support")]
+    pub fn typed(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
     pub fn busy(&self, cx: &App) -> bool {
         self.pending.is_some() || self.sending(cx) || self.answering.is_some()
     }
@@ -1232,10 +1253,13 @@ impl ChatView {
                 AskKind::Unknown => {}
             }
         }
-        if !self.has_draft(cx) || self.sending(cx) {
+        if !self.has_draft(cx) || self.sending(cx) || self.commanding {
             return;
         }
         let text = self.input.read(cx).value().trim().to_string();
+        if self.run_command(&text, window, cx) {
+            return;
+        }
         let drafts = self
             .drafts
             .update(cx, |drafts, _| std::mem::take(&mut drafts.0));
@@ -1245,6 +1269,35 @@ impl ChatView {
         self.menu.hide();
         self.notice = None;
         self.send_message(text, drafts, noted, window, cx);
+    }
+
+    /// 输入框里打的是插件的命令：不发给程序，交给插件；做成了清掉这一条，没成的留着。不是的返回 false。
+    fn run_command(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let own = &self.state.caps.commands;
+        let slashed = fr_core::offers::slashed(&self.conn.hello.machine, text, own);
+        let (Some((slash, rest)), Some(app)) = (slashed, fr_ui::hooks::app(cx)) else {
+            return false;
+        };
+        self.menu.hide();
+        self.notice = None;
+        self.commanding = true;
+        let target = fr_core::plugins::Target {
+            kind: "input".to_string(),
+            session: self.id.term.clone(),
+            text: rest,
+            ..Default::default()
+        };
+        let (this, input, typed) = (cx.weak_entity(), self.input.clone(), text.to_string());
+        let then = move |done: bool, window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, _| this.commanding = false).ok();
+            if done && input.read(cx).value().trim() == typed {
+                input.update(cx, |input, cx| input.set_value("", window, cx));
+            }
+        };
+        let machine = self.id.machine.clone();
+        fr_ui::plugin_commands::run(&app, &machine, slash.offer, target, window, cx, then);
+        cx.notify();
+        true
     }
 
     /// 输入框里填着几条批注（[`fill`]）。

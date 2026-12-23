@@ -92,6 +92,14 @@ impl TermOverview {
         (self.chat.as_ref()).is_some_and(|chat| self.shown.as_ref() == Some(&chat.slot))
     }
 
+    /// 右边的对话输入框里的字（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn typed(&self, cx: &App) -> String {
+        (self.chat.as_ref())
+            .map(|chat| chat.view.read(cx).typed(cx))
+            .unwrap_or_default()
+    }
+
     /// 显示着的终端（右边的、并排的每一格）盖没盖着对话（界面测试核对用）。
     #[cfg(test)]
     pub(crate) fn shown_covers(&self, cx: &App) -> Vec<bool> {

@@ -339,6 +339,27 @@ pub async fn wait_some<T>(
     }
 }
 
+/// 同 `cx.wait_for`，等不到时说明在等什么，打出窗口里有哪些元素。
+pub async fn until(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    what: &str,
+    mut ready: impl FnMut(&mut Window, &mut App) -> bool,
+) {
+    let since = std::time::Instant::now();
+    while !in_window(cx, handle, |window, cx| {
+        TestWindowExt::render_frame(window, cx);
+        ready(window, cx)
+    }) {
+        assert!(
+            since.elapsed() < WAIT,
+            "等了 {WAIT:?} 还没有：{what}\n{}",
+            in_window(cx, handle, |window, _| dump(window))
+        );
+        cx.executor().timer(Duration::from_millis(20)).await;
+    }
+}
+
 /// 登记了、看得见。露出一点就算，动画可能还在走；要点会动的东西用 [`settled`]。
 pub fn shown(window: &Window, id: impl Into<ElementId>) -> bool {
     window.try_find(id).is_some_and(|element| element.visible())
