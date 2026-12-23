@@ -8,6 +8,7 @@ mod new_project;
 mod notify_page;
 mod overview_page;
 mod phones;
+mod plugin_asks;
 mod plugin_host;
 mod plugin_page;
 mod plugin_panels;
@@ -212,6 +213,8 @@ pub(crate) fn with_main_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut Ap
 
 /// 下层的模块要上层来做的事（见 `hooks`）：`main` 和测试建好应用状态就登记。
 pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
+    // 插件做到一半要人填的：弹对话框
+    plugin_asks::show_in_front(app.clone(), plugin_asks::init(), cx).detach();
     cx.set_global(hooks::Hooks {
         app: app.clone(),
         settings_changed: |settings, cx| {
