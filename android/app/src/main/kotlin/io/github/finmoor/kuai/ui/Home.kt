@@ -116,6 +116,7 @@ fun App(app: Kuai) {
     val host = hosts.firstOrNull { it.id == picked } ?: hosts.firstOrNull()
     // 手机登录的电脑：别的主机都经它连接
     val hub = hosts.firstOrNull { it.hub }
+    val sources by app.board.sources.collectAsState()
     var sheet by remember { mutableStateOf(false) }
     // 更新说明开着（首页的小牌、设置里「检查更新」点开）
     var updating by remember { mutableStateOf(false) }
@@ -185,6 +186,11 @@ fun App(app: Kuai) {
         sheet = false
         quotaOpen = false
         openId = null
+    }
+
+    // 上次看着的是自动列出的一台：开着的接着连，没开着的等人点（连它要先把它开起来）
+    LaunchedEffect(core, host?.id, host?.status, host?.off) {
+        if (core != null && host != null && host.status is HostStatus.Idle && !host.off) call { core.openHost(host.id) }
     }
 
     /** 打开「远程」页的一台：终端 `term`，空的是它的网页视图。 */
@@ -467,6 +473,12 @@ fun App(app: Kuai) {
                 },
                 groups = sessions[host.id],
                 onHosts = { sheet = true },
+                lack = {
+                    if (core != null && hub != null) {
+                        val fix = rememberFix(core, hub.id, host)
+                        Empty(R.drawable.ic_unplug, fix.text, body = fix.error, action = fix.button.ifEmpty { null }, onAction = fix.act)
+                    }
+                },
                 onReconnect = { app.core?.reconnect(it) },
                 onScan = { pairing = true },
                 onOpen = {
@@ -502,13 +514,16 @@ fun App(app: Kuai) {
         if (prompt != null && core != null) {
             PromptDialog(prompt, host?.name ?: "") { app.board.answer(core, prompt.id, it) }
         }
-        if (sheet) {
+        if (sheet && core != null) {
             HostSheet(
+                core,
                 hosts = hosts,
+                sources = sources,
                 current = host?.id,
                 onPick = {
                     app.select(it)
                     sheet = false
+                    scope.launch { call { core.openHost(it) } }
                 },
                 onInfo = {
                     sheet = false
@@ -653,6 +668,7 @@ private fun Home(
     optin: (@Composable () -> Unit)?,
     groups: List<SessionGroup>?,
     onHosts: () -> Unit,
+    lack: @Composable () -> Unit,
     onReconnect: (String) -> Unit,
     onScan: () -> Unit,
     onOpen: (String) -> Unit,
@@ -685,7 +701,7 @@ private fun Home(
             Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            HostButton(host.name, host.hub, others, onHosts)
+            HostButton(host, others, onHosts)
             Spacer(Modifier.weight(1f))
             UpdatePill(updater, onUpdate)
             if (host.status is HostStatus.Connected) QuotaRing(quota, onQuota)
@@ -728,6 +744,7 @@ private fun Home(
                 }
                 if (connected) NewButton(Modifier.align(Alignment.BottomEnd), onClick = onNew)
             }
+            lacking(host, hub) -> lack()
             status is HostStatus.Connecting || connected -> Connecting(host.name)
             // 电脑连不上：它自己和经它连接的主机都显示电脑的情况
             hub != null && (host.hub || status is HostStatus.Unavailable) &&
@@ -745,6 +762,12 @@ private fun Home(
                 title = stringResource(R.string.host_disabled_title),
                 action = stringResource(R.string.host_info),
                 onAction = onHostInfo,
+            )
+            status is HostStatus.Idle || (status is HostStatus.Failed && host.off) -> Empty(
+                icon = R.drawable.ic_power,
+                title = stringResource(if (host.off) R.string.host_off_title else R.string.host_idle_title, host.name),
+                action = stringResource(R.string.connect),
+                onAction = { onReconnect(host.id) },
             )
             status is HostStatus.Failed -> Empty(
                 icon = R.drawable.ic_cloud_off,
@@ -840,7 +863,7 @@ private fun InboxLine(row: WaitingRow, other: HostView?, onClick: () -> Unit) {
 private fun HostTag(host: HostView) {
     val p = kuai
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        Ico(if (host.hub) R.drawable.ic_monitor else R.drawable.ic_server, p.dim, size = 13.dp)
+        HostIcon(host, p.dim, 13.dp)
         Text(host.name, color = p.dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -974,7 +997,7 @@ internal fun lastConnected(at: ULong): String? =
     if (at == 0uL) null else stringResource(R.string.last_connected, whenText(at))
 
 @Composable
-private fun HostButton(name: String, hub: Boolean, others: Boolean, onClick: () -> Unit) {
+private fun HostButton(host: HostView, others: Boolean, onClick: () -> Unit) {
     val p = kuai
     Box(Modifier.padding(start = 10.dp)) {
         Row(
@@ -988,9 +1011,9 @@ private fun HostButton(name: String, hub: Boolean, others: Boolean, onClick: () 
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Ico(if (hub) R.drawable.ic_monitor else R.drawable.ic_server, p.accText, size = 20.dp)
+            HostIcon(host, p.accText, 20.dp)
             Text(
-                name,
+                host.name,
                 color = p.fg,
                 fontSize = 15.5.sp,
                 fontWeight = FontWeight.SemiBold,

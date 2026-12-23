@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
@@ -87,7 +88,7 @@ internal fun MendPlugin(core: Core, host: String, name: String, action: String, 
         }
         return
     }
-    FullPage({ done(null) }) { PluginsScreen(core, host, name) { done(null) } }
+    FullPage({ done(null) }) { PluginsScreen(core, host, open = name) { done(null) } }
 }
 
 @Composable
@@ -295,7 +296,7 @@ internal fun SourceHead(core: Core, host: String, source: RemoteSource) {
         if (now) Spinner(12.dp)
         val said = if (now) stringResource(R.string.updating) else view?.`when`.orEmpty()
         Text(said, color = p.mute, fontSize = 12.5.sp, maxLines = 1, modifier = Modifier.padding(start = 6.dp, end = 2.dp))
-        HeadButton(R.drawable.ic_refresh_cw, stringResource(R.string.update_now), on = !now, ::refresh)
+        HeadButton(R.drawable.ic_refresh_cw, stringResource(R.string.update_now), on = !now, onClick = ::refresh)
         HeadButton(R.drawable.ic_settings, stringResource(R.string.source_settings), on = view != null) { setting = true }
     }
     val trouble = error ?: view?.trouble.orEmpty()
@@ -318,10 +319,23 @@ internal fun SourceHead(core: Core, host: String, source: RemoteSource) {
     view?.takeIf { setting }?.let { SourceSheet(core, host, source.id, it, onDismiss = { setting = false }) { setting = false } }
 }
 
+/** 不在「远程」页打开来源的设置：先读出来。 */
 @Composable
-private fun HeadButton(icon: Int, label: String, on: Boolean, onClick: () -> Unit) {
+internal fun SourceSettings(core: Core, host: String, source: String, onDone: () -> Unit) {
+    var view by remember(source) { mutableStateOf<SourceView?>(null) }
+    var error by remember(source) { mutableStateOf<String?>(null) }
+    LaunchedEffect(source) {
+        call { core.remoteSource(host, source, refresh = false) }.fold({ view = it }) { error = it.reason() }
+    }
+    val opened = view
+    if (opened != null) return SourceSheet(core, host, source, opened, onDismiss = onDone, onSaved = onDone)
+    error?.let { Sheet(onDone) { ErrorLine(it) } }
+}
+
+@Composable
+internal fun HeadButton(icon: Int, label: String, on: Boolean, size: Dp = 40.dp, onClick: () -> Unit) {
     Box(
-        Modifier.size(40.dp).clip(CircleShape).clickable(enabled = on, onClick = onClick).semantics { contentDescription = label },
+        Modifier.size(size).clip(CircleShape).clickable(enabled = on, onClick = onClick).semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) { Ico(icon, if (on) kuai.mute else kuai.dim, size = 17.dp) }
 }

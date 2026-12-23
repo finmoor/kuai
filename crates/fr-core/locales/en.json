@@ -5039,7 +5039,7 @@
   "未找到主机来源 {id}": "Host source not found: {id}",
   "用户名无效": "Invalid user name",
   "「{name}」由插件列出，不能修改。请另存为自己的主机。": "“{name}” is listed by a plugin and cannot be changed. Save it as your own host first.",
-  "可向 SSH 主机列表添加主机，并决定其地址。": "It can add hosts to the SSH host list and set their addresses.",
+  "可向主机列表添加主机，并决定其地址。": "It can add hosts to the host list and set their addresses.",
   "接入方式|参数名": "method",
   "要填的项": "Fields",
   "列出插件提供的接入方式": "List the access methods plugins provide",
