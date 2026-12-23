@@ -72,7 +72,7 @@ internal fun PluginWeb(
         error = null
         loaded = false
         if (!up) return@LaunchedEffect
-        call { core.forwardUrl(host, "http://127.0.0.1:${web.port}${web.path}") }.fold({ forward = it }, { error = it.reason() })
+        call { core.forwardPage(host, web.port, web.path) }.fold({ forward = it }, { error = it.reason() })
     }
     val now = forward
     DisposableEffect(now) {

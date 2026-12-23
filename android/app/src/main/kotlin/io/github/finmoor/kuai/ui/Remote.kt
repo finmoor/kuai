@@ -182,9 +182,9 @@ internal fun RemoteHostSheet(
         }
         Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (d.source.isNotEmpty()) {
-                SecondaryButton(stringResource(R.string.keep_host_ellipsis)) { keeping = true }
+                SecondaryButton(stringResource(R.string.keep_host_ellipsis), tall = true, fill = p.high) { keeping = true }
             } else if (way.missing.isEmpty()) {
-                SecondaryButton(stringResource(R.string.edit_ellipsis), onClick = onEdit)
+                SecondaryButton(stringResource(R.string.edit_ellipsis), tall = true, fill = p.high, onClick = onEdit)
             }
             val fix = lack
             when {
@@ -277,28 +277,24 @@ internal fun SourceHead(core: Core, host: String, source: RemoteSource) {
     }
     val now = source.pending || busy
     Row(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 12.dp),
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 18.dp, top = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PluginIcon(source.icon, "hosts", p.mute, size = 16.dp)
-        Text(
-            source.name,
-            color = p.mute,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 8.dp).weight(1f, fill = false),
-        )
-        Row(
-            Modifier.weight(1f).padding(start = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-        ) {
-            if (now) Spinner(12.dp)
-            val said = if (now) stringResource(R.string.updating) else view?.`when`.orEmpty()
-            Text(said, color = p.mute, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PluginIcon(source.icon, "hosts", p.mute, size = 16.dp)
+            Text(
+                source.name,
+                color = p.mute,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
         }
+        if (now) Spinner(12.dp)
+        val said = if (now) stringResource(R.string.updating) else view?.`when`.orEmpty()
+        Text(said, color = p.mute, fontSize = 12.5.sp, maxLines = 1, modifier = Modifier.padding(start = 6.dp, end = 2.dp))
         HeadButton(R.drawable.ic_refresh_cw, stringResource(R.string.update_now), on = !now, ::refresh)
         HeadButton(R.drawable.ic_settings, stringResource(R.string.source_settings), on = view != null) { setting = true }
     }

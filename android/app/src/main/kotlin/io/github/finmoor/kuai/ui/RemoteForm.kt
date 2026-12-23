@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -36,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -57,7 +60,8 @@ import io.github.finmoor.kuai.front.RemoteFormView
 import io.github.finmoor.kuai.front.RemoteWay
 import kotlinx.coroutines.launch
 
-/** 中文输入法打出的全角符号（「。」「：」「＠」等）换成半角，去掉首尾空白。 */
+/** 中文输入法打出的全角符号（「。」「：」「＠」等）换成半角，去掉首尾空白。交的时候才换：边打边换，拼音输入法接下来的
+ * 字会插错地方。 */
 private fun halfWidth(text: String): String =
     java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC).replace('。', '.').trim()
 
@@ -136,6 +140,11 @@ internal fun RemoteFormScreen(
         return now + view.cells.filter(::shared).associate { it.id to if (it.id == "host") carry.address else carry.user }
     }
 
+    fun sent(view: RemoteFormView): Map<String, String> {
+        val now = cells(view)
+        return now + view.cells.filter(::shared).associate { it.id to halfWidth(now[it.id].orEmpty()) }
+    }
+
     fun draft(): RemoteDraft? {
         // 现读：刚读到、刚存下时也在这里算 [base]，那时还没重画
         if (way.isNotEmpty()) {
@@ -143,7 +152,7 @@ internal fun RemoteFormScreen(
             return RemoteDraft.Plug(
                 view.form.copy(
                     id = at,
-                    typed = cells(view),
+                    typed = sent(view),
                     name = carry.name,
                     group = carry.group,
                     jump = if (view.jump) carry.jump else view.form.jump,
@@ -155,9 +164,9 @@ internal fun RemoteFormScreen(
         return RemoteDraft.Ssh(
             now.copy(
                 id = at,
-                address = carry.address,
+                address = halfWidth(carry.address),
                 port = carry.port,
-                user = carry.user,
+                user = halfWidth(carry.user),
                 passwordAuth = byPassword,
                 key = key,
                 name = carry.name,
@@ -308,7 +317,7 @@ internal fun RemoteFormScreen(
                     error = null
                     failed = false
                     // 地址格里写的是一整串的：别的连接方式只要主机名
-                    splitAddress(carry.address)?.let { carry = carry.copy(address = it.host, user = it.user.ifEmpty { carry.user }) }
+                    splitAddress(halfWidth(carry.address))?.let { carry = carry.copy(address = it.host, user = it.user.ifEmpty { carry.user }) }
                     way = next
                 }
             }
@@ -317,10 +326,9 @@ internal fun RemoteFormScreen(
                     FormField(
                         stringResource(R.string.host_address),
                         carry.address,
-                        { typing ->
-                            val next = halfWidth(typing)
+                        { next ->
                             // 粘贴进整串 `用户名@地址:端口`、`ssh -p 端口 用户名@地址` 的拆进各格；一个字一个字敲的不拆
-                            val split = if (next.length >= carry.address.length + 2) splitAddress(next) else null
+                            val split = if (next.length >= carry.address.length + 2) splitAddress(halfWidth(next)) else null
                             carry = if (split == null) {
                                 carry.copy(address = next)
                             } else {
@@ -345,7 +353,7 @@ internal fun RemoteFormScreen(
                     )
                 }
                 FormField(stringResource(R.string.user_name), carry.user, {
-                    carry = carry.copy(user = halfWidth(it))
+                    carry = carry.copy(user = it)
                     touched()
                 }, hint = hints.user)
                 Text(
@@ -387,7 +395,7 @@ internal fun RemoteFormScreen(
                     }
                 }
             } else if (plug != null) {
-                val side = remember(way) { FormSide(core, host.id, fieldsOf("connect", way, at), refs = true) }
+                val side = remember(way) { FormSide(core, host.id, fieldsOf("connect", way, at), refs = true, latin = true) }
                 PluginForm(plug.cells, cells(plug), side = side) { next ->
                     typed = typed + (way to next)
                     if (plug.cells.any { it.id == "host" && shared(it) }) carry = carry.copy(address = next["host"].orEmpty())
@@ -425,7 +433,7 @@ internal fun RemoteFormScreen(
                 listOf(stringResource(R.string.test_ok), it).filter(String::isNotEmpty).joinToString(" · "),
                 color = p.green,
                 fontSize = 13.sp,
-                modifier = Modifier.wide().padding(horizontal = 20.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
             )
         }
         if (tight) return@Column
@@ -434,24 +442,25 @@ internal fun RemoteFormScreen(
         Actions(
             listOfNotNull(
                 if (doing == Doing.ADD) {
-                    { SecondaryButton(stringResource(R.string.cancel), onClick = ::quit) }
+                    { SecondaryButton(stringResource(R.string.cancel), tall = true, onClick = ::quit) }
                 } else if (way.isNotEmpty()) {
-                    { SecondaryButton(stringResource(R.string.test_connection), busy = doing == Doing.TEST, onClick = ::test) }
+                    { SecondaryButton(stringResource(R.string.test_connection), busy = doing == Doing.TEST, tall = true, onClick = ::test) }
                 } else {
                     null
                 },
                 if (at.isEmpty() && failed && doing != Doing.ADD) {
-                    { SecondaryButton(stringResource(R.string.save_anyway), busy = doing == Doing.KEEP) { save(Doing.KEEP) } }
+                    { SecondaryButton(stringResource(R.string.save_anyway), busy = doing == Doing.KEEP, tall = true) { save(Doing.KEEP) } }
                 } else {
                     null
                 },
-                if (at.isEmpty()) {
-                    { WideButton(stringResource(if (failed) R.string.reconnect else R.string.connect), enabled = filled, busy = doing == Doing.ADD, onClick = ::add) }
-                } else {
-                    { WideButton(stringResource(R.string.save), enabled = dirty, busy = doing == Doing.SAVE) { save(Doing.SAVE) } }
-                },
             ),
-        )
+        ) {
+            if (at.isEmpty()) {
+                WideButton(stringResource(if (failed) R.string.reconnect else R.string.connect), enabled = filled, busy = doing == Doing.ADD, onClick = ::add)
+            } else {
+                WideButton(stringResource(R.string.save), enabled = dirty, busy = doing == Doing.SAVE) { save(Doing.SAVE) }
+            }
+        }
     }
 }
 
@@ -481,15 +490,20 @@ private fun Ways(ways: List<RemoteWay>, now: String, onPick: (String) -> Unit) {
     }
 }
 
-/** 按钮：竖着的一个一行，横屏时排成一行（矮）。 */
+/** 下面的按钮：摆得下的一行；次要的有两个、字放大了的，主按钮另起一行。打着字、横屏时总是一行，把地方留给表单。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Actions(buttons: List<@Composable () -> Unit>) {
-    val around = Modifier.wide().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 16.dp)
-    if (isLandscape()) {
-        Row(around, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            buttons.forEach { Box(Modifier.weight(1f)) { it() } }
+private fun Actions(others: List<@Composable () -> Unit>, main: @Composable () -> Unit) {
+    val line: @Composable (List<@Composable () -> Unit>) -> Unit = { buttons ->
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { buttons.forEach { Box(Modifier.weight(1f)) { it() } } }
+    }
+    Column(Modifier.wide().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val fits = others.size < 2 && LocalDensity.current.fontScale <= 1.3f
+        if (fits || isLandscape() || WindowInsets.isImeVisible) {
+            line(others + main)
+        } else {
+            if (others.isNotEmpty()) line(others)
+            main()
         }
-    } else {
-        Column(around, verticalArrangement = Arrangement.spacedBy(10.dp)) { buttons.forEach { it() } }
     }
 }

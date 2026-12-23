@@ -37,6 +37,7 @@ pub mod tasks;
 pub mod term;
 pub mod tokens;
 pub mod view;
+mod webpage;
 pub mod work;
 
 pub use ssh::{Hop, Line, Route, Timings, Via, connect, load_key, parse_public_key};
