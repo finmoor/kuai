@@ -151,6 +151,7 @@ fun App(app: Kuai) {
     var sshPrefill by rememberSaveable { mutableStateOf("") }
     var sshTermHost by rememberSaveable { mutableStateOf<String?>(null) }
     var sshTermId by rememberSaveable { mutableStateOf<String?>(null) }
+    var sshTermOf by rememberSaveable { mutableStateOf("") }
     var sshWeb by rememberSaveable { mutableStateOf<String?>(null) }
     // 打开着的插件页面（哪台主机上的、`插件/编号`）
     var pluginHost by rememberSaveable { mutableStateOf<String?>(null) }
@@ -186,11 +187,12 @@ fun App(app: Kuai) {
         openId = null
     }
 
-    /** 打开「远程」页的一台：终端，或者它的网页视图。 */
-    fun openRemote(hostId: String, term: String?, web: String?) {
+    /** 打开「远程」页的一台：终端 `term`，空的是它的网页视图。 */
+    fun openRemote(hostId: String, one: String, term: String) {
         sshTermHost = hostId
-        sshTermId = term
-        sshWeb = web
+        sshTermId = term.ifEmpty { null }
+        sshTermOf = one
+        sshWeb = one.takeIf { term.isEmpty() }
     }
 
     /** 打开别的主机上的会话（首页「待查看」、点了通知）：切到那台，关掉别的页面。 */
@@ -363,7 +365,7 @@ fun App(app: Kuai) {
                 onClose = { sshAddOn = null },
             ) {
                 sshAddOn = null
-                if (it.view == "web") openRemote(host.id, null, it.host) else openRemote(host.id, it.term, null)
+                openRemote(host.id, it.host, it.term)
             }
             core != null && sshWeb != null && sshTermHost == host.id -> {
                 val one = sshWeb!!
@@ -377,7 +379,7 @@ fun App(app: Kuai) {
                         sshEdit = one
                         sshAddOn = host.id
                     },
-                    onTerm = { openRemote(host.id, it, null) },
+                    onTerm = { openRemote(host.id, one, it) },
                 )
             }
             core != null && sshTermId != null && sshTermHost == host.id -> drafts.SaveableStateProvider("ssh/${host.id}/$sshTermId") {
@@ -385,9 +387,9 @@ fun App(app: Kuai) {
                     core,
                     host,
                     sshTermId!!,
+                    sshTermOf,
                     sshPages[host.id],
-                    onSwitch = { sshTermId = it },
-                    onWeb = { openRemote(host.id, null, it) },
+                    onOpen = { openRemote(host.id, sshTermOf, it) },
                 ) {
                     sshTermId = null
                 }
@@ -431,8 +433,7 @@ fun App(app: Kuai) {
                             host,
                             sshPages[host.id],
                             modifier,
-                            onTerm = { openRemote(host.id, it, null) },
-                            onWeb = { openRemote(host.id, null, it) },
+                            onOpen = { one, term -> openRemote(host.id, one, term) },
                             onAdd = {
                                 sshEdit = ""
                                 sshPrefill = it

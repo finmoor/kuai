@@ -153,8 +153,7 @@ internal fun SshHome(
     host: HostView,
     page: SshPage?,
     modifier: Modifier,
-    onTerm: (String) -> Unit,
-    onWeb: (String) -> Unit,
+    onOpen: (String, String) -> Unit,
     onAdd: (String) -> Unit,
     onEdit: (String) -> Unit,
 ) {
@@ -168,7 +167,7 @@ internal fun SshHome(
         opening = id
         error = null
         scope.launch {
-            call { core.remoteOpen(host.id, id, "") }.fold({ if (it.view == "web") onWeb(it.host) else onTerm(it.term) }, { error = it.reason() })
+            call { core.remoteOpen(host.id, id, "") }.fold({ onOpen(it.host, it.term) }, { error = it.reason() })
             opening = null
         }
     }
@@ -183,7 +182,7 @@ internal fun SshHome(
             else -> Column(Modifier.fillMaxSize()) {
                 Spacer(Modifier.height(8.dp))
                 Box(Modifier.wide()) { SearchField(query, stringResource(R.string.ssh_search_hint)) { query = it } }
-                SshList(core, host.id, page, query.trim(), opening, error, onTerm, onWeb, ::open, { info = it }) { onAdd(query.trim()) }
+                SshList(core, host.id, page, query.trim(), opening, error, onOpen, ::open, { info = it }) { onAdd(query.trim()) }
             }
         }
         NewButton(Modifier.align(Alignment.BottomEnd), R.string.add_host) { onAdd(if (looksLikeAddress(query)) query.trim() else "") }
@@ -217,8 +216,7 @@ private fun SshList(
     query: String,
     opening: String?,
     error: String?,
-    onTerm: (String) -> Unit,
-    onWeb: (String) -> Unit,
+    onView: (String, String) -> Unit,
     onOpen: (String) -> Unit,
     onInfo: (String) -> Unit,
     onQuick: () -> Unit,
@@ -264,7 +262,7 @@ private fun SshList(
                     Card {
                         terms.forEachIndexed { i, row ->
                             if (i > 0) Line()
-                            TermLine(row) { if (row.view == "web") onWeb(row.host) else onTerm(row.id) }
+                            TermLine(row) { onView(row.host, row.id) }
                         }
                     }
                 }
@@ -566,15 +564,15 @@ internal fun WideButton(text: String, enabled: Boolean, busy: Boolean, onClick: 
 }
 
 /** 远程主机的终端：和会话页的终端同一套画面、按键栏、输入框；右上角是快捷命令和「更多」（结束终端…）。没连上、
- * 断了时「重新连接」另开一个终端，`onSwitch` 换过去。 */
+ * 断了时「重新连接」另开一个终端。`of` 是哪台的；`onOpen` 换成看它的另一个终端，空的是网页视图。 */
 @Composable
 fun SshTermScreen(
     core: Core,
     host: HostView,
     id: String,
+    of: String,
     page: SshPage?,
-    onSwitch: (String) -> Unit,
-    onWeb: (String) -> Unit,
+    onOpen: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -592,14 +590,16 @@ fun SshTermScreen(
     listed?.let { last = it }
     val row = last
     val gone = listed == null && row != null
+    // 一开就没连上的，终端没在列表里出现过：名字从主机那张表里找
+    val saved = page?.groups?.firstNotNullOfOrNull { group -> group.hosts.firstOrNull { it.id == of } }
+    val name = row?.name ?: saved?.name.orEmpty()
     var reconnecting by remember(id) { mutableStateOf(false) }
     fun reconnect() {
-        val target = row?.host ?: return
         if (reconnecting) return
         reconnecting = true
         error = null
         scope.launch {
-            call { core.remoteOpen(host.id, target, "terminal") }.fold({ onSwitch(it.term) }, {
+            call { core.remoteOpen(host.id, of, "terminal") }.fold({ onOpen(it.term) }, {
                 error = it.reason()
                 reconnecting = false
             })
@@ -608,17 +608,16 @@ fun SshTermScreen(
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         // 「经由」后面是这次经过的几台：发起的电脑、经的那台、跳板机
         val via = row?.path?.takeIf { it.isNotEmpty() }?.let { "${host.name} › $it" } ?: host.name
-        TitleBar(row?.name ?: "", row?.let { stringResource(R.string.ssh_term_sub, it.label, via) }, onBack) {
+        TitleBar(name, row?.let { stringResource(R.string.ssh_term_sub, it.label, via) }, onBack) {
             ToolButton(R.drawable.ic_zap, stringResource(R.string.snippets)) { snippets = true }
             ToolButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { menu = true }
         }
         when {
-            reconnecting -> Strip(null, stringResource(R.string.connecting_to, row?.name ?: ""), spin = true)
+            reconnecting -> Strip(null, stringResource(R.string.connecting_to, name), spin = true)
             !error.isNullOrEmpty() -> Strip(R.drawable.ic_triangle_alert, error ?: "")
             gone -> {}
             row?.state == TermState.CONNECTING -> {
-                val address = page?.groups?.flatMap { it.hosts }?.firstOrNull { it.id == row.host }?.address ?: row.name
-                Strip(null, stringResource(R.string.connecting_to, address), spin = true)
+                Strip(null, stringResource(R.string.connecting_to, saved?.address ?: row.name), spin = true)
             }
             row?.state == TermState.FAILED && row.reason.isNotEmpty() -> Strip(R.drawable.ic_triangle_alert, row.reason)
         }
@@ -671,7 +670,7 @@ fun SshTermScreen(
             row?.way?.views?.firstOrNull { it.id == "web" }?.let {
                 MenuRow(R.drawable.ic_globe, it.name) {
                     menu = false
-                    onWeb(row.host)
+                    onOpen("")
                 }
             }
             MenuRow(R.drawable.ic_square, stringResource(if (row?.many == false) R.string.close_connection else R.string.end_terminal_ellipsis), danger = true) {

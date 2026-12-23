@@ -156,7 +156,7 @@ internal fun RemoteHostSheet(
                     if (d.live > 0u) {
                         Field(stringResource(R.string.status), stringResource(R.string.host_connected), color = p.green)
                     } else {
-                        Field(stringResource(R.string.status), stringResource(R.string.not_connected))
+                        Field(stringResource(R.string.status), d.state)
                     }
                 }
                 d.rows.forEach { row ->
@@ -216,7 +216,7 @@ private fun KeepSheet(core: Core, host: String, from: SshHostDetail, groups: Lis
     var group by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    Sheet(onDismiss) {
+    Sheet(onDismiss, color = kuai.bg) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             Text(
                 stringResource(R.string.keep_host),
@@ -339,7 +339,7 @@ private fun SourceSheet(core: Core, host: String, source: String, opened: Source
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val side = remember { FormSide(core, host, fieldsOf("hosts", source, source), refs = true) }
-    Sheet(onDismiss) {
+    Sheet(onDismiss, color = kuai.bg) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             Text(
                 form.title,
