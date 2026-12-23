@@ -2,8 +2,15 @@ package io.github.finmoor.kuai.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.text.InputType
 import android.view.ContextThemeWrapper
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.view.ViewGroup
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -12,7 +19,10 @@ import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -40,10 +50,19 @@ import kotlinx.coroutines.delay
  * 插件自己的网页：主机上的端口经链路转到手机上，在沙盒的框里打开：不能弹窗，读不到手机上的文件。深浅色照 Kuai 的
  * 外观。没有 Cookie、`localStorage`：框里的页面不算哪个网站的（没给 `allow-same-origin`：127.0.0.1 的 Cookie 不分端口，
  * 给了会碰到别的本机网页）。
- * `turn` 变了重新加载，`onUrl` 是转到手机上的地址（没有是空的）。
+ * `turn` 变了重新加载，`onUrl` 是转到手机上的地址（没有是空的）；`keys`：能弹出软键盘，把打的字当成按键交给网页。
  */
 @Composable
-internal fun PluginWeb(core: Core, host: String, view: String, web: ViewWeb, turn: Int, onUrl: (String) -> Unit, onRetry: () -> Unit) {
+internal fun PluginWeb(
+    core: Core,
+    host: String,
+    view: String,
+    web: ViewWeb,
+    turn: Int,
+    onUrl: (String) -> Unit,
+    keys: WebKeys? = null,
+    onRetry: () -> Unit,
+) {
     val up = web.port.toInt() > 0
     var forward by remember { mutableStateOf<WebForward?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -79,8 +98,62 @@ internal fun PluginWeb(core: Core, host: String, view: String, web: ViewWeb, tur
         return
     }
     Box(Modifier.fillMaxSize().alpha(if (up) 1f else 0.5f)) {
-        if (now != null) SandboxPage(now.url(), onLoaded = { loaded = true }) { error = it }
+        if (now != null) SandboxPage(now.url(), keys, onLoaded = { loaded = true }) { error = it }
         if (!loaded || !up) Box(Modifier.align(Alignment.Center)) { Spinner(22.dp) }
+    }
+}
+
+/** 给网页弹出软键盘：远程桌面这类的画面不是输入框，点它不弹。 */
+internal class WebKeys {
+    var page: KeyPage? = null
+
+    fun show() {
+        page?.type()
+    }
+}
+
+/** 能把软键盘上打的字当成按键交给网页的 WebView。按键里没有的字（如汉字）打不进去。 */
+internal class KeyPage(context: Context) : WebView(context) {
+    /** 软键盘是 [type] 弹出的 */
+    var typing = false
+
+    fun type() {
+        typing = true
+        requestFocus()
+        val input = context.getSystemService(InputMethodManager::class.java)
+        input.restartInput(this)
+        input.showSoftInput(this, 0)
+    }
+
+    override fun onCheckIsTextEditor(): Boolean = typing || super.onCheckIsTextEditor()
+
+    override fun onCreateInputConnection(attrs: EditorInfo): InputConnection? {
+        if (!typing) return super.onCreateInputConnection(attrs)
+        // 打一个字交一个，不联想
+        attrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        attrs.imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+        return object : BaseInputConnection(this, false) {
+            override fun commitText(text: CharSequence, cursor: Int): Boolean {
+                val map = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+                text.forEach { char ->
+                    if (char == '\n') press(KeyEvent.KEYCODE_ENTER) else map.getEvents(charArrayOf(char))?.forEach(::sendKeyEvent)
+                }
+                return true
+            }
+
+            override fun setComposingText(text: CharSequence, cursor: Int): Boolean = true
+
+            override fun deleteSurroundingText(before: Int, after: Int): Boolean {
+                repeat(before) { press(KeyEvent.KEYCODE_DEL) }
+                repeat(after) { press(KeyEvent.KEYCODE_FORWARD_DEL) }
+                return true
+            }
+
+            private fun press(code: Int) {
+                sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+                sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+            }
+        }
     }
 }
 
@@ -98,14 +171,15 @@ private fun shell(url: String, dark: Boolean, back: Int): String {
 private fun themed(context: Context, dark: Boolean): Context =
     ContextThemeWrapper(context, if (dark) android.R.style.Theme_DeviceDefault_NoActionBar else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
 
+@OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun SandboxPage(url: String, onLoaded: () -> Unit, onError: (String) -> Unit) {
+private fun SandboxPage(url: String, keys: WebKeys?, onLoaded: () -> Unit, onError: (String) -> Unit) {
     val context = LocalContext.current
     val p = kuai
     val back = p.bg.toArgb()
     val web = remember(url, p.dark) {
-        WebView(themed(context, p.dark)).apply {
+        KeyPage(themed(context, p.dark)).apply {
             // 不写明的按随内容的高度算，框的 100% 成了 0
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             settings.javaScriptEnabled = true
@@ -135,7 +209,9 @@ private fun SandboxPage(url: String, onLoaded: () -> Unit, onError: (String) -> 
         }
     }
     DisposableEffect(web) {
+        keys?.page = web
         onDispose {
+            if (keys?.page === web) keys.page = null
             web.stopLoading()
             web.destroy()
         }
@@ -155,5 +231,8 @@ private fun SandboxPage(url: String, onLoaded: () -> Unit, onError: (String) -> 
         presses?.addCallback(owner, back)
         onDispose { back.remove() }
     }
+    // 软键盘收起了：之后点网页自己的输入框，照平常的打字
+    val typing = WindowInsets.isImeVisible
+    LaunchedEffect(web, typing) { if (!typing) web.typing = false }
     AndroidView({ web }, Modifier.fillMaxSize().clipToBounds())
 }

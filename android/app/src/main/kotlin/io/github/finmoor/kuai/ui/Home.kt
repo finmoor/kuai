@@ -143,12 +143,15 @@ fun App(app: Kuai) {
     var taskOpen by rememberSaveable { mutableStateOf<String?>(null) }
     var runOpen by rememberSaveable { mutableStateOf<String?>(null) }
     var runTerm by rememberSaveable { mutableStateOf(false) }
-    // 首页在哪个标签；添加主机页开着（在哪台主机上、搜索框带过来的地址）；打开着的 SSH 终端
+    // 首页在哪个标签；「远程」页添加、编辑主机开着（在哪台主机上、编辑的哪台、搜索框带过来的地址）；打开着的终端、
+    // 网页视图（哪台的）
     var homeTab by rememberSaveable { mutableStateOf(HomeTab.SESSIONS) }
     var sshAddOn by rememberSaveable { mutableStateOf<String?>(null) }
+    var sshEdit by rememberSaveable { mutableStateOf("") }
     var sshPrefill by rememberSaveable { mutableStateOf("") }
     var sshTermHost by rememberSaveable { mutableStateOf<String?>(null) }
     var sshTermId by rememberSaveable { mutableStateOf<String?>(null) }
+    var sshWeb by rememberSaveable { mutableStateOf<String?>(null) }
     // 打开着的插件页面（哪台主机上的、`插件/编号`）
     var pluginHost by rememberSaveable { mutableStateOf<String?>(null) }
     var pluginPage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -176,10 +179,18 @@ fun App(app: Kuai) {
         archiveOpen = null
         sshAddOn = null
         sshTermId = null
+        sshWeb = null
         pluginPage = null
         sheet = false
         quotaOpen = false
         openId = null
+    }
+
+    /** 打开「远程」页的一台：终端，或者它的网页视图。 */
+    fun openRemote(hostId: String, term: String?, web: String?) {
+        sshTermHost = hostId
+        sshTermId = term
+        sshWeb = web
     }
 
     /** 打开别的主机上的会话（首页「待查看」、点了通知）：切到那台，关掉别的页面。 */
@@ -343,16 +354,31 @@ fun App(app: Kuai) {
                     else -> ArchivesScreen(list, onBack = { archivesOn = null }) { archiveGroup = it.id() }
                 }
             }
-            core != null && sshAddOn == host.id -> SshAddScreen(
+            core != null && sshAddOn == host.id -> RemoteFormScreen(
                 core,
                 host,
                 sshPages[host.id],
+                sshEdit,
                 sshPrefill,
                 onClose = { sshAddOn = null },
             ) {
                 sshAddOn = null
-                sshTermHost = host.id
-                sshTermId = it
+                if (it.view == "web") openRemote(host.id, null, it.host) else openRemote(host.id, it.term, null)
+            }
+            core != null && sshWeb != null && sshTermHost == host.id -> {
+                val one = sshWeb!!
+                RemoteWebScreen(
+                    core,
+                    host,
+                    one,
+                    sshPages[host.id],
+                    onBack = { sshWeb = null },
+                    onEdit = {
+                        sshEdit = one
+                        sshAddOn = host.id
+                    },
+                    onTerm = { openRemote(host.id, it, null) },
+                )
             }
             core != null && sshTermId != null && sshTermHost == host.id -> drafts.SaveableStateProvider("ssh/${host.id}/$sshTermId") {
                 SshTermScreen(
@@ -361,6 +387,7 @@ fun App(app: Kuai) {
                     sshTermId!!,
                     sshPages[host.id],
                     onSwitch = { sshTermId = it },
+                    onWeb = { openRemote(host.id, null, it) },
                 ) {
                     sshTermId = null
                 }
@@ -404,12 +431,15 @@ fun App(app: Kuai) {
                             host,
                             sshPages[host.id],
                             modifier,
-                            onTerm = {
-                                sshTermHost = host.id
-                                sshTermId = it
-                            },
+                            onTerm = { openRemote(host.id, it, null) },
+                            onWeb = { openRemote(host.id, null, it) },
                             onAdd = {
+                                sshEdit = ""
                                 sshPrefill = it
+                                sshAddOn = host.id
+                            },
+                            onEdit = {
+                                sshEdit = it
                                 sshAddOn = host.id
                             },
                         )
@@ -680,7 +710,7 @@ private fun Home(
         // 别的标签下按返回先回到会话
         BackHandler(enabled = tabs && tab != HomeTab.SESSIONS) { onTab(HomeTab.SESSIONS) }
         when {
-            tabs && tab == HomeTab.SSH -> sshContent(Modifier.weight(1f))
+            tabs && tab == HomeTab.REMOTE -> sshContent(Modifier.weight(1f))
             tabs && tab == HomeTab.TASKS -> tasksContent(Modifier.weight(1f))
             tabs && tab == HomeTab.PLUGINS && pages.isNotEmpty() -> PluginsTab(pages, Modifier.weight(1f), onPage)
             groups != null && host.listed && (connected || again) -> Box(Modifier.weight(1f)) {

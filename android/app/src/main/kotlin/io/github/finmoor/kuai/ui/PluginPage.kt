@@ -30,7 +30,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -71,7 +70,6 @@ import io.github.finmoor.kuai.core.PluginPlaces
 import io.github.finmoor.kuai.core.ViewListener
 import io.github.finmoor.kuai.core.ViewState
 import io.github.finmoor.kuai.core.ViewWhat
-import io.github.finmoor.kuai.front.Drawn
 import io.github.finmoor.kuai.front.ViewBlocked
 import io.github.finmoor.kuai.front.ViewItem
 import io.github.finmoor.kuai.front.ViewTab

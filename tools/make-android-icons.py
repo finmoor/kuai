@@ -20,7 +20,7 @@ ICONS = [
     "chevron-down", "chevron-right", "chevron-up", "circle", "circle-arrow-up", "circle-check", "circle-x", "clock",
     "cloud-off", "code", "copy", "corner-down-left", "download", "ellipsis-vertical", "external-link", "eye", "eye-off", "file",
     "file-diff", "file-minus", "file-plus", "file-text", "file-x", "files", "fingerprint-pattern", "folder",
-    "folder-search", "globe", "image", "info",
+    "folder-search", "globe", "image", "info", "keyboard",
     "list", "list-todo", "lock", "menu", "message-square", "monitor", "moon", "paperclip", "pen", "pencil", "play",
     "pin", "plug", "plus", "power", "refresh-cw", "route", "scan-line", "search", "server", "settings",
     "shield", "shield-alert", "shield-check", "share-2", "smartphone", "sparkles", "square", "terminal", "text-wrap",
