@@ -1054,15 +1054,6 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 运行插件带来的一条命令（`plugin.run`）：回一句话、要打开的网址、要复制的字。
-    pub fn plugin_run(
-        &self,
-        ask: &fr_core::plugins::RunAsk,
-    ) -> BoxFuture<'static, Result<fr_core::plugins::Outcome>> {
-        let call = self.call(fr_core::plugins::method::RUN, json!(ask), Vec::new());
-        async move { parsed(call.await?.0) }.boxed()
-    }
-
     /// 跟着看插件 `name` 的日志（`plugin.log`）：先来留着的最近 `limit` 条，之后有新的就来一份。
     pub fn plugin_log(&self, name: &str, limit: usize) -> crate::Samples<fr_core::plugins::Log> {
         let ask = fr_core::plugins::LogAsk {

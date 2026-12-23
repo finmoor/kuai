@@ -509,4 +509,6 @@
     <string name="copy_new">Copy new value</string>
     <string name="copy_old">Copy old value</string>
     <string name="empty_cell">empty</string>
+    <string name="finding">Searching…</string>
+    <string name="no_match">No matches</string>
 </resources>

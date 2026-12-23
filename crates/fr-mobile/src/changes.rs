@@ -24,6 +24,8 @@ const MAX_BYTES: u64 = 4 << 20;
 /// 一个仓库的改动。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ChangesView {
+    /// 仓库根
+    pub root: String,
     /// 当前分支；分离的 HEAD 写提交号的前 7 位，还没有提交的是空的
     pub branch: String,
     /// 有几个提交没推送
@@ -36,7 +38,10 @@ pub struct ChangesView {
 /// 一个有改动的文件（未提交的，暂存的和没暂存的合在一起，和 HEAD 比）。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ChangedView {
+    /// 从仓库根算起
     pub path: String,
+    /// 主机上的完整路径
+    pub full: String,
     /// 改名前的路径
     pub old_path: Option<String>,
     pub kind: ChangeKind,
@@ -142,6 +147,9 @@ impl Core {
                 Err(_) => Err(anyhow::anyhow!(tr("主机响应超时"))),
             }
         })?;
+        let located = runtime().block_on(channel.repo_locate(&dir));
+        let root = located.ok().and_then(|found| found.root);
+        let root = root.unwrap_or_else(|| dir.clone());
         let head = &snapshot.head;
         // 增删的行数：和 HEAD 比（暂存的、没暂存的一起）；还没有提交的仓库不算
         let counts = match head.head.is_some() {
@@ -163,6 +171,7 @@ impl Core {
                 let count = counts.iter().find(|file| file.path == entry.path);
                 ChangedView {
                     path: entry.path.clone(),
+                    full: crate::files::full_of(&root, &entry.path),
                     old_path: entry.orig_path.clone(),
                     kind,
                     added: count.and_then(|file| file.added),
@@ -176,6 +185,7 @@ impl Core {
             (None, None) => String::new(),
         };
         Ok(ChangesView {
+            root,
             branch,
             ahead: head.ahead,
             files,

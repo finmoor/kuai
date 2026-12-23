@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.text.format.DateUtils
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,8 +14,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -89,6 +92,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -96,6 +100,8 @@ import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.ChatHandle
 import io.github.finmoor.kuai.core.ChatListener
+import io.github.finmoor.kuai.core.CommandOn
+import io.github.finmoor.kuai.core.CommandPlace
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.MdBlock
 import io.github.finmoor.kuai.core.TermPhase
@@ -229,8 +235,8 @@ private class BlockEntry(
     override val type: Int get() = (if (card) 40 else 20) + block.kind.ordinal
 }
 
-/** 计划卡片的头：图标和「计划」，下面各块是 [BlockEntry]。 */
-private class PlanHeadEntry(override val key: String) : Entry {
+/** 计划卡片的头：图标和「计划」，下面各块是 [BlockEntry]。`item`：是哪一条。 */
+private class PlanHeadEntry(override val key: String, val item: String) : Entry {
     override val type: Int get() = 30
 }
 
@@ -245,7 +251,7 @@ private fun entries(rows: List<ChatRow>): List<Entry> {
         when {
             row is ChatRow.Answer && row.md.isNotEmpty() -> blocks(row.key, row.md, card = false)
             row is ChatRow.Plan && row.md.isNotEmpty() -> {
-                out += PlanHeadEntry("${row.key}#h")
+                out += PlanHeadEntry("${row.key}#h", row.key)
                 blocks(row.key, row.md, card = true)
             }
             else -> out += RowEntry(row)
@@ -337,6 +343,10 @@ fun ChatBody(
         sent = emptyList()
         feed.unsent.value = null
     }
+    val desk = LocalDesk.current
+    // 插件的命令正在做：不再发
+    var working by remember(host, id) { mutableStateOf(false) }
+    val typing = if (still) null else rememberTyping(core, host, id, draft, info?.commands.orEmpty(), asking = info?.asks?.isNotEmpty() == true)
     // 别处往输入框里接的字（插件的）
     if (!still) {
         DisposableEffect(host, id) {
@@ -394,6 +404,10 @@ fun ChatBody(
     val live = phase is TermPhase.Live
     val ask = info?.asks?.firstOrNull()
     var sheet by remember(host, id) { mutableStateOf<ChatSheet?>(null) }
+    // 一条消息、回复的菜单；归档的、定时任务的运行不是会话，没有插件的命令
+    val session = if (run != null || id.startsWith("archive:")) "" else id
+    var said by remember(host, id) { mutableStateOf<Said?>(null) }
+    val says = Says(rememberCommands(core, host, CommandPlace.MESSAGE).isNotEmpty() && session.isNotEmpty()) { said = it }
     // 「更换提供方」：叠着打开「AI 程序」页（对话照常连着）
     var swapping by remember(host, id) { mutableStateOf(false) }
     if (swapping) FullPage({ swapping = false }) { ProgramsScreen(core, host, point = info?.program) { swapping = false } }
@@ -434,8 +448,8 @@ fun ChatBody(
                 }
                 items(entries, key = { it.key }, contentType = { it.type }) { entry ->
                     when (entry) {
-                        is RowEntry -> ChatRowView(entry.row, open, handle)
-                        is PlanHeadEntry -> PlanHead()
+                        is RowEntry -> ChatRowView(entry.row, open, says)
+                        is PlanHeadEntry -> PlanHead(if (says.commands) ({ said = Said(entry.item, handle.said(entry.item)) }) else null)
                         is BlockEntry -> if (entry.card) {
                             PlanBlock(entry)
                         } else {
@@ -478,14 +492,40 @@ fun ChatBody(
             if (live && ask == null && now != null) {
                 SetRow(now, tool, onModel = { sheet = ChatSheet.MODEL }, onMode = { sheet = ChatSheet.MODE })
             }
+            val menu = typing?.menu?.collectAsState()?.value
+            if (menu != null && live) {
+                BackHandler { typing.dismiss() }
+                TokenMenuView(menu, Modifier.weight(1f, fill = false).padding(start = 12.dp, end = 12.dp, top = 4.dp)) { item ->
+                    typing.take(menu, item, draft)?.let { draft = it }
+                }
+            }
             Composer(
                 info = info,
                 ask = ask,
                 enabled = live,
-                draft = draft,
-                onDraft = { draft = it },
+                field = typing?.value(draft) ?: TextFieldValue(draft),
+                onField = {
+                    typing?.set(it)
+                    draft = it.text
+                },
                 images = images,
-                onSend = {
+                busy = working,
+                onSend = send@{
+                    val said = draft.trim()
+                    // 插件的命令：不发给程序，做成了清掉这一条，没成的留着
+                    val typed = if (ask == null && desk != null && said.startsWith("/")) {
+                        core.typedCommand(host, said, info?.commands.orEmpty())
+                    } else {
+                        null
+                    }
+                    if (typed != null && desk != null) {
+                        working = true
+                        val clear = { if (draft.trim() == said) draft = "" }
+                        desk.run(typed.command.name, before = clear) {
+                            core.runCommand(host, typed.command, CommandOn.Input(id, typed.text))
+                        }.invokeOnCompletion { working = false }
+                        return@send
+                    }
                     // 让人选一样的卡片（登录、打开链接）：输入框照常发消息，不当拒绝的原因
                     val deny = (ask?.kind as? AskViewKind.Approve)?.takeUnless { it.custom }?.deny
                     if (ask != null && deny != null && draft.isNotBlank()) {
@@ -510,6 +550,7 @@ fun ChatBody(
         ChatSheet.MODE -> ModeSettings(handle, info) { sheet = null }
         null -> {}
     }
+    said?.let { MessageSheet(core, host, session, it) { said = null } }
 }
 
 // ---------- 模型、思考深度、速度、模式（同电脑版对话输入框旁的） ----------
@@ -662,10 +703,10 @@ private fun OlderButton(loading: Boolean, onClick: () -> Unit) {
 // ---------- 一行行 ----------
 
 @Composable
-private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, handle: ChatHandle) {
+private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, says: Says) {
     val p = kuai
     when (row) {
-        is ChatRow.User -> Bubble(row.text, row.images.size, Modifier.padding(top = 18.dp, bottom = 10.dp))
+        is ChatRow.User -> Bubble(row.text, row.images.size, Modifier.padding(top = 18.dp, bottom = 10.dp)) { says.show(Said(row.key, row.text)) }
         is ChatRow.Pending -> Bubble(row.text, 0, Modifier.padding(top = 18.dp, bottom = 10.dp).alpha(0.55f))
         is ChatRow.Queued -> Bubble(
             row.text,
@@ -716,7 +757,10 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, handle:
             Spacer(Modifier.height(8.dp))
             Markdown(row.md, size = 14.sp)
         }
-        is ChatRow.Copy -> CopyButton(row.text)
+        is ChatRow.Copy -> Row(verticalAlignment = Alignment.CenterVertically) {
+            CopyButton(row.text)
+            if (says.commands) SaidButton { says.show(Said(row.item, row.text, copies = false)) }
+        }
         is ChatRow.Changes -> ChangesCard(row, open)
         is ChatRow.Notice -> NoteLine(row.text, if (row.warn) p.waitText else p.mute, if (row.warn) R.drawable.ic_triangle_alert else R.drawable.ic_info)
         is ChatRow.Error -> ErrorLine(row)
@@ -724,7 +768,20 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, handle:
     }
 }
 
-/** 用户的话：靠右的气泡。排着队的是虚线框，下面写「排队中」。 */
+/** 一条话的菜单怎么开。`commands`：有插件的命令，回复下面才有「⋯」；用户自己的话长按就有（只有复制也给）。 */
+private class Says(val commands: Boolean, val show: (Said) -> Unit)
+
+/** 回复下面、计划卡片头上的「⋯」：[MessageSheet]。 */
+@Composable
+private fun SaidButton(onClick: () -> Unit) {
+    val label = stringResource(R.string.more)
+    Box(
+        Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) { Ico(R.drawable.ic_ellipsis_vertical, kuai.mute, size = 16.dp) }
+}
+
+/** 用户的话：靠右的气泡，长按出菜单。排着队的是虚线框，下面写「排队中」。 */
 @Composable
 private fun Bubble(
     text: String,
@@ -732,6 +789,7 @@ private fun Bubble(
     modifier: Modifier,
     dashed: Boolean = false,
     note: String? = null,
+    onLong: (() -> Unit)? = null,
 ) {
     val p = kuai
     // 最宽占八成四：按比例限宽用测量时的约束算，不用 BoxWithConstraints（每次测量都要另起一次组合）
@@ -739,9 +797,11 @@ private fun Bubble(
         Column(Modifier.maxWidthFraction(0.84f), horizontalAlignment = Alignment.End) {
             val shape = RoundedCornerShape(18.dp)
             val line = p.line
+            val touch = remember { MutableInteractionSource() }
             Column(
                 Modifier
                     .clip(shape)
+                    .then(if (onLong == null) Modifier else Modifier.combinedClickable(touch, indication = null, onLongClick = onLong) {})
                     .then(
                         if (dashed) {
                             Modifier.drawBehind {
@@ -776,7 +836,7 @@ private fun Bubble(
 
 /** 计划卡片的头：同 [Card] 的上半截（底色、上圆角），下面接 [PlanBlock]。 */
 @Composable
-private fun PlanHead() {
+private fun PlanHead(onMore: (() -> Unit)?) {
     val p = kuai
     Row(
         Modifier
@@ -784,12 +844,13 @@ private fun PlanHead() {
             .fillMaxWidth()
             .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
             .background(p.surf)
-            .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp),
+            .padding(start = 14.dp, end = if (onMore == null) 14.dp else 6.dp, top = if (onMore == null) 14.dp else 6.dp, bottom = if (onMore == null) 8.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Ico(R.drawable.ic_list_todo, p.accText, size = 16.dp)
-        Text(stringResource(R.string.plan), color = p.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Text(stringResource(R.string.plan), color = p.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        if (onMore != null) SaidButton(onMore)
     }
 }
 
@@ -1496,13 +1557,16 @@ private fun Composer(
     info: ChatInfo?,
     ask: AskView?,
     enabled: Boolean,
-    draft: String,
-    onDraft: (String) -> Unit,
+    field: TextFieldValue,
+    onField: (TextFieldValue) -> Unit,
     images: MutableList<Picked>,
+    // 插件的命令正在做：发送那儿转圈
+    busy: Boolean,
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
     val p = kuai
+    val draft = field.text
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
@@ -1518,7 +1582,7 @@ private fun Composer(
         approve?.deny != null -> stringResource(R.string.chat_hint_deny)
         else -> stringResource(R.string.chat_hint)
     }
-    val busy = info?.busy == true
+    val running = info?.busy == true
     val empty = draft.isBlank() && images.isEmpty()
     Column(Modifier.background(p.bg).padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp)) {
         if (images.isNotEmpty()) {
@@ -1571,8 +1635,8 @@ private fun Composer(
             }
             // 整块都是输入框（点留白也能打字），占位的字画在里面
             BasicTextField(
-                value = draft,
-                onValueChange = onDraft,
+                value = field,
+                onValueChange = onField,
                 enabled = enabled,
                 maxLines = 6,
                 textStyle = TextStyle(color = p.fg, fontSize = 15.sp, lineHeight = 22.sp),
@@ -1597,7 +1661,8 @@ private fun Composer(
                 ) {
                     Text(stringResource(R.string.deny_and_send), color = p.onAcc, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
-                busy && empty && approve == null -> RoundButton(R.drawable.ic_square, stringResource(R.string.stop), true, enabled, onStop)
+                busy -> Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { Spinner(18.dp) }
+                running && empty && approve == null -> RoundButton(R.drawable.ic_square, stringResource(R.string.stop), true, enabled, onStop)
                 else -> RoundButton(R.drawable.ic_arrow_up, stringResource(R.string.send), !empty, enabled && !empty && approve == null, onSend)
             }
         }

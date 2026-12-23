@@ -20,6 +20,7 @@ pub mod keys;
 pub mod manage;
 pub mod md;
 pub mod notify;
+pub mod offers;
 pub mod pair;
 pub mod pdiff;
 pub mod plog;
@@ -33,6 +34,7 @@ pub mod svg;
 pub mod system;
 pub mod tasks;
 pub mod term;
+pub mod tokens;
 pub mod view;
 pub mod work;
 

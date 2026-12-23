@@ -119,9 +119,11 @@ impl Shared {
         let cwd = {
             let mut state = self.state.lock().unwrap();
             state.core.links.home = conn.hello.home.clone();
+            state.core.links.host = conn.hello.machine.clone();
             state.transcript = Some(conn);
             state.core.cwd.clone()
         };
+        self.ask_web();
         let snapshot = agent::Snapshot {
             info: agent::Info {
                 agent,
@@ -207,6 +209,38 @@ impl Shared {
         });
     }
 
+    /// 主机上的插件变了：它们加的链接重新认。
+    pub(crate) fn offers_changed(self: &Arc<Self>) {
+        self.ask_web();
+        self.schedule();
+    }
+
+    /// 插件加的链接里用得到仓库的网页首页的，问主机；问到了重排。
+    fn ask_web(self: &Arc<Self>) {
+        let (conn, cwd) = {
+            let state = self.state.lock().unwrap();
+            let Some(conn) = state.asker() else {
+                return;
+            };
+            (conn, state.core.links.root.clone())
+        };
+        let (weak, session) = (Arc::downgrade(self), self.id.clone());
+        runtime().spawn(async move {
+            let web = crate::offers::link_web(conn, session, cwd).await;
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            {
+                let mut state = shared.state.lock().unwrap();
+                if state.core.links.web == web {
+                    return;
+                }
+                state.core.links.web = web;
+            }
+            shared.schedule();
+        });
+    }
+
     /// 程序现在的工作目录：切了工作树的是那个（[`fr_core::agent::Info::work`]），没报的用会话列表里的。
     pub(crate) fn cwd_now(&self) -> String {
         let state = self.state.lock().unwrap();
@@ -237,6 +271,7 @@ impl Shared {
                 pump.abort();
             }
             state.core.links.home = conn.hello.home.clone();
+            state.core.links.host = conn.hello.machine.clone();
             state.conn = Some(conn.clone());
             state.attached += 1;
             state.loaded = false;
@@ -247,6 +282,7 @@ impl Shared {
             }
         };
         self.set_phase(TermPhase::Connecting);
+        self.ask_web();
         let Some((stream, round)) = stream else {
             return;
         };
@@ -561,6 +597,12 @@ impl ChatHandle {
             answers,
         };
         self.shared.call(conn.agent_answer(&answer));
+    }
+
+    /// 编号是 `item` 的那条消息、回复、计划的原文；没有的是空的。
+    pub fn said(&self, item: String) -> String {
+        let state = self.shared.state.lock().unwrap();
+        state.core.said(&item).unwrap_or_default().to_string()
     }
 
     /// 停下这一轮。

@@ -508,4 +508,6 @@
     <string name="copy_new">复制新值</string>
     <string name="copy_old">复制旧值</string>
     <string name="empty_cell">空</string>
+    <string name="finding">正在查找…</string>
+    <string name="no_match">无匹配结果</string>
 </resources>

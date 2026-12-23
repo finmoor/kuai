@@ -3,9 +3,7 @@ package io.github.finmoor.kuai.ui
 import android.Manifest
 import android.app.LocaleManager
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -51,7 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -65,25 +62,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import io.github.finmoor.kuai.Appearance
-import io.github.finmoor.kuai.SessionShow
 import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.Notifier
 import io.github.finmoor.kuai.NotifyLevel
 import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.SessionShow
 import io.github.finmoor.kuai.SystemSide
 import io.github.finmoor.kuai.Updater
+import io.github.finmoor.kuai.core.CommandOn
+import io.github.finmoor.kuai.core.CommandPlace
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HandoffChoice
 import io.github.finmoor.kuai.core.HostDetail
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
-import io.github.finmoor.kuai.core.PluginCommand
 import io.github.finmoor.kuai.core.SessionActions
 import io.github.finmoor.kuai.front.ViewTab
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 /** 在后台线程调核心，出错交给 `onError`。 */
 internal suspend fun <T> call(block: () -> T): Result<T> = withContext(Dispatchers.IO) { runCatching(block) }
@@ -191,33 +189,13 @@ fun SessionMenu(
     var error by remember { mutableStateOf<String?>(null) }
     var ending by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val clipboard = LocalClipboard.current
-    var commands by remember { mutableStateOf<List<PluginCommand>>(emptyList()) }
-    // 正在做的：导出、哪条命令
-    var busy by remember { mutableStateOf<String?>(null) }
+    val commands = rememberCommands(core, host, CommandPlace.SESSION)
+    var exporting by remember { mutableStateOf(false) }
     var formats by remember { mutableStateOf(false) }
     var handoff by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf<Pair<String, String>?>(null) }
-    LaunchedEffect(id) {
-        actions = call { core.sessionActions(host, id) }.getOrNull()
-        commands = call { core.sessionCommands(host) }.getOrDefault(emptyList())
-    }
+    LaunchedEffect(id) { actions = call { core.sessionActions(host, id) }.getOrNull() }
     if (formats) return ExportSheet(core, host, id, onDismiss)
     if (handoff) return HandoffSheet(core, host, id, onDismiss, onOpen)
-    note?.let { (name, text) -> return NoteSheet(name, text, onDismiss) }
-    fun command(one: PluginCommand) {
-        if (busy != null) return
-        busy = one.plugin + "/" + one.id
-        error = null
-        scope.launch {
-            call { core.runSessionCommand(host, id, one) }.fold({ done ->
-                if (done.copy.isNotEmpty()) clipboard.put(done.copy)
-                if (done.url.isNotEmpty()) runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(done.url))) }
-                if (done.note.isEmpty()) onDismiss() else note = one.name to done.note
-            }, { error = it.reason() })
-            busy = null
-        }
-    }
     fun run(block: () -> Unit, gone: Boolean) {
         scope.launch {
             call(block).fold({ if (gone) onGone() else onDismiss() }, { error = it.reason() })
@@ -238,15 +216,15 @@ fun SessionMenu(
             MenuRow(
                 R.drawable.ic_share_2,
                 stringResource(R.string.export_chat),
-                busy = busy == "export",
-                onLong = { if (busy == null) formats = true },
+                busy = exporting,
+                onLong = { if (!exporting) formats = true },
             ) {
-                if (busy != null) return@MenuRow
-                busy = "export"
+                if (exporting) return@MenuRow
+                exporting = true
                 error = null
                 scope.launch {
                     shareChat(context, core, host, id).fold({ onDismiss() }, { error = it.reason() })
-                    busy = null
+                    exporting = false
                 }
             }
         }
@@ -255,9 +233,7 @@ fun SessionMenu(
             panels.forEach { one ->
                 MenuRow(0, one.name, lead = { PluginIcon(one.icon, "panel", p.fg, 22.dp) }, trail = one.plugin) { onPanel(one) }
             }
-            commands.forEach { one ->
-                MenuRow(R.drawable.ic_plug, one.name, trail = one.plugin, busy = busy == one.plugin + "/" + one.id) { command(one) }
-            }
+            CommandRows(commands, sep = false, onDismiss = onDismiss) { CommandOn.Session(id) }
         }
         if (panels.isNotEmpty() || commands.isNotEmpty() || (a != null && (a.dir.isNotEmpty() || a.exports || a.handoff))) MenuSep()
         // 休眠那一组（同电脑版右键）：休眠或继续、不自动休眠

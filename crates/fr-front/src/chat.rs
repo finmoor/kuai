@@ -426,6 +426,15 @@ pub struct CommandView {
     pub skill: bool,
 }
 
+pub fn command_view(command: &agent::Command) -> CommandView {
+    CommandView {
+        name: command.name.clone(),
+        detail: command.detail.clone(),
+        hint: command.hint.clone(),
+        skill: command.skill,
+    }
+}
+
 /// 一项用量（同电脑版输入框上方的额度提示）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -1319,14 +1328,7 @@ fn info_of(state: &ChatState) -> ChatInfo {
         loading_older: state.older,
         context_used: info.context.as_ref().map_or(0, |context| context.used),
         context_max: info.context.as_ref().map_or(0, |context| context.max),
-        commands: (chat.caps.commands.iter())
-            .map(|command| CommandView {
-                name: command.name.clone(),
-                detail: command.detail.clone(),
-                hint: command.hint.clone(),
-                skill: command.skill,
-            })
-            .collect(),
+        commands: chat.caps.commands.iter().map(command_view).collect(),
         limits: (info.limits.iter())
             .map(|limit| LimitView {
                 name: limit.name.clone(),

@@ -65,7 +65,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -84,7 +83,6 @@ import io.github.finmoor.kuai.core.FoundRow
 import io.github.finmoor.kuai.core.LinkTarget
 import io.github.finmoor.kuai.core.MentionAct
 import io.github.finmoor.kuai.core.MentionsView
-import io.github.finmoor.kuai.core.TermLink
 import io.github.finmoor.kuai.core.fileAt
 import io.github.finmoor.kuai.core.fileKind
 import io.github.finmoor.kuai.core.mimeOf
@@ -138,11 +136,14 @@ internal class FileNav(
     val core: Core,
     val host: String,
     val hostName: String,
-    private val session: String,
+    val session: String,
     private val scope: CoroutineScope,
     private val context: Context,
 ) {
     val pages = mutableStateListOf<FilePage>()
+
+    /** 点了插件认的链接：交给它 */
+    var desk: PluginDesk? = null
     private var resolving = false
 
     fun push(page: FilePage) {
@@ -173,6 +174,7 @@ internal class FileNav(
             is LinkTarget.File -> push(FilePage.View(target.file))
             is LinkTarget.Dir -> push(FilePage.Browse(target.file.root, rootLabel(target.file.root), target.file.path))
             is LinkTarget.Url -> if (target.local) push(FilePage.Web(target.url)) else openUrl(context, target.url)
+            is LinkTarget.Rule -> desk?.run(target.rule.name) { core.openRule(host, session, target.rule) }
             is LinkTarget.Missing -> push(FilePage.Missing(target.shown, null))
         }
     }
@@ -454,41 +456,6 @@ private fun GroupLabel(text: String) {
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
     )
-}
-
-/** 终端里长按的路径或网址：上面写它，下面「打开」「复制」。 */
-@Composable
-internal fun PressSheet(nav: FileNav, link: TermLink, onDismiss: () -> Unit) {
-    val p = kuai
-    val context = LocalContext.current
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    val local = remember(link) { link.url && isLoopback(link.text) }
-    Sheet(onDismiss) {
-        Text(
-            link.text,
-            color = p.mute,
-            fontSize = 12.5.sp,
-            lineHeight = 18.sp,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 10.dp),
-        )
-        if (link.url && !local) {
-            MenuRow(R.drawable.ic_external_link, stringResource(R.string.open_in_browser)) {
-                onDismiss()
-                openUrl(context, link.text)
-            }
-        } else {
-            MenuRow(if (local) R.drawable.ic_monitor else R.drawable.ic_file_text, stringResource(R.string.open)) {
-                onDismiss()
-                nav.openText(link.text)
-            }
-        }
-        MenuRow(R.drawable.ic_copy, stringResource(if (link.url) R.string.copy_url else R.string.copy_path)) {
-            copyText(clipboard, scope, link.text)
-            onDismiss()
-        }
-    }
 }
 
 /** 主机上的本机地址（localhost、127.0.0.1、[::1]）。 */

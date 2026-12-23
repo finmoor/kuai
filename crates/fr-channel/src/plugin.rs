@@ -6,16 +6,17 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::task::{Context, Poll};
 
 use anyhow::Result;
+use fr_core::i18n::tr;
 use fr_core::library::{self, Intro, Listing};
 use fr_core::plugins::{
-    self as api, Opener, Options, OptionsAsk, Outcome, Progress, Secrets, SecretsAsk, Using,
-    method as m,
+    self as api, MentionAsk, Mentions, Opener, Options, OptionsAsk, Outcome, Progress, RepoWeb,
+    Secrets, SecretsAsk, Using, WebAsk, method as m,
 };
 use fr_core::protocol::AskForm;
 use fr_core::view::{ActionAsk, Chunk, OpenAsk, SelectAsk};
 use futures::channel::mpsc;
 use futures::future::BoxFuture;
-use futures::{FutureExt as _, Stream};
+use futures::{FutureExt as _, Stream, StreamExt as _};
 use serde_json::{Value, json};
 
 use crate::Samples;
@@ -84,6 +85,26 @@ impl Connection {
     /// 由插件给选项的字段现在有哪些。
     pub fn plugin_field_options(&self, ask: &OptionsAsk) -> BoxFuture<'static, Result<Options>> {
         self.read(m::FIELD_OPTIONS, json!(ask))
+    }
+
+    /// 输入框里打 `@` 时插件给的候选。丢弃就是取消：字变了，上一次的不用再找。
+    pub fn plugin_mention(&self, ask: &MentionAsk) -> BoxFuture<'static, Result<Mentions>> {
+        let mut work = self.work(m::MENTION, json!(ask));
+        async move {
+            while let Some(item) = work.next().await {
+                if let WorkItem::Done(done) = item? {
+                    return parsed(done);
+                }
+            }
+            Err(anyhow::anyhow!(tr("主机连接已断开")))
+        }
+        .boxed()
+    }
+
+    /// 仓库的网页首页，末尾不带 `/`；没有的是空的。插件加的链接里用得到。
+    pub fn plugin_link_web(&self, ask: &WebAsk) -> BoxFuture<'static, Result<String>> {
+        let web = self.read::<RepoWeb>(m::LINK_WEB, json!(ask));
+        async move { Ok(web.await?.web) }.boxed()
     }
 
     /// 密钥来源里有哪些。

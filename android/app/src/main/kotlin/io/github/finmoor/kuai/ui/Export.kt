@@ -3,7 +3,6 @@ package io.github.finmoor.kuai.ui
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,8 +22,8 @@ import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.ExportFormat
 import io.github.finmoor.kuai.core.mimeOf
-import kotlinx.coroutines.launch
 import java.io.File
+import kotlinx.coroutines.launch
 
 /** 导出一段对话，交给系统的分享面板：`term` 是会话的编号（归档的是 `archive:` 加编号），`format` 空着是 Markdown。 */
 internal suspend fun shareChat(context: Context, core: Core, host: String, term: String, format: String = ""): Result<Unit> = call {
@@ -65,17 +64,6 @@ internal fun ExportSheet(core: Core, host: String, term: String, onDismiss: () -
             }
         }
         ErrorLine(error)
-    }
-}
-
-/** 插件的命令回的一句话。 */
-@Composable
-internal fun NoteSheet(title: String, text: String, onDismiss: () -> Unit) {
-    Sheet(onDismiss) {
-        MenuTitle(title)
-        SelectionContainer {
-            Text(text, color = kuai.mute, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
-        }
     }
 }
 

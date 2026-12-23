@@ -3,6 +3,7 @@ package io.github.finmoor.kuai.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,11 +32,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -53,6 +56,8 @@ import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.ChangeKind
 import io.github.finmoor.kuai.core.ChangedView
 import io.github.finmoor.kuai.core.ChangesView
+import io.github.finmoor.kuai.core.CommandOn
+import io.github.finmoor.kuai.core.CommandPlace
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.FileDiff
 import io.github.finmoor.kuai.core.PreviewDiffView
@@ -107,19 +112,52 @@ fun ChangesScreen(core: Core, host: String, dir: String, name: String, onBack: (
         load = call { core.repoChanges(host, dir) }.fold({ Load.Done(it) }, { Load.Failed(it.reason()) })
     }
     val view = (load as? Load.Done)?.value
+    val commands = rememberCommands(core, host, CommandPlace.REPO)
+    var more by remember { mutableStateOf(false) }
+    var held by remember { mutableStateOf<ChangedView?>(null) }
     val sub = listOf(name, view?.branch.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        TitleBar(stringResource(R.string.changes), sub, onBack) { RefreshButton { round++ } }
+        TitleBar(stringResource(R.string.changes), sub, onBack) {
+            RefreshButton { round++ }
+            if (view != null && commands.isNotEmpty()) BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { more = true }
+        }
         when (val now = load) {
             is Load.Busy -> Box(Modifier.fillMaxWidth().padding(top = 64.dp), contentAlignment = Alignment.Center) { Spinner(22.dp) }
             is Load.Failed -> Empty(R.drawable.ic_triangle_alert, now.reason)
-            is Load.Done -> ChangesList(now.value, onFile)
+            is Load.Done -> ChangesList(now.value, onLong = { held = it }, onFile)
+        }
+    }
+    if (more && view != null) RepoCommands(name, view.root, commands) { more = false }
+    held?.let { ChangedSheet(core, host, it) { held = null } }
+}
+
+/** 长按一个改动的文件：复制路径，插件的命令（删掉了的没有）。 */
+@Composable
+private fun ChangedSheet(core: Core, host: String, file: ChangedView, onDismiss: () -> Unit) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val commands = rememberCommands(core, host, CommandPlace.FILE)
+    Sheet(onDismiss) {
+        Text(
+            file.path,
+            color = kuai.mute,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 10.dp),
+        )
+        MenuRow(R.drawable.ic_copy, stringResource(R.string.copy_path)) {
+            copyText(clipboard, scope, file.full)
+            onDismiss()
+        }
+        if (file.kind != ChangeKind.DELETED) {
+            CommandRows(commands, onDismiss = onDismiss) { CommandOn.File(file.full, 0u, "") }
         }
     }
 }
 
 @Composable
-private fun ChangesList(view: ChangesView, onFile: (ChangedView) -> Unit) {
+private fun ChangesList(view: ChangesView, onLong: (ChangedView) -> Unit, onFile: (ChangedView) -> Unit) {
     val p = kuai
     // 横屏时内容限宽居中，滑动仍是整个宽度
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -170,7 +208,7 @@ private fun ChangesList(view: ChangesView, onFile: (ChangedView) -> Unit) {
                 )
                 Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(shape).background(p.surf)) {
                     if (!first) Box(Modifier.fillMaxWidth().padding(start = 50.dp).height(1.dp).background(p.line))
-                    FileLine(file) { onFile(file) }
+                    FileLine(file, onLong = { onLong(file) }) { onFile(file) }
                 }
             }
             if (view.truncated) {
@@ -189,7 +227,7 @@ private fun ChangesList(view: ChangesView, onFile: (ChangedView) -> Unit) {
 }
 
 @Composable
-private fun FileLine(file: ChangedView, onClick: () -> Unit) {
+private fun FileLine(file: ChangedView, onLong: () -> Unit, onClick: () -> Unit) {
     val p = kuai
     val slash = file.path.lastIndexOf('/')
     val base = file.path.substring(slash + 1)
@@ -198,7 +236,7 @@ private fun FileLine(file: ChangedView, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .clickable(onClick = onClick)
+            .combinedClickable(onLongClick = onLong, onClick = onClick)
             .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

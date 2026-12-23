@@ -17,8 +17,9 @@ use fr_core::repo::FilesKind;
 use fr_core::term_link::{self, Place, Target, network_path, split_absolute};
 use fr_core::textfile::{self, Class};
 
-use crate::app::{Core, CoreError};
+use crate::app::{Core, CoreError, Inner};
 use crate::md::{self, MdBlock};
+use crate::offers::RuleLink;
 use crate::ssh::runtime;
 
 /// 文本最多读这么多（超过的只显示开头）
@@ -622,6 +623,10 @@ pub enum LinkTarget {
         url: String,
         local: bool,
     },
+    /// 插件认的，点了交给插件（[`Core::open_rule`]）
+    Rule {
+        rule: RuleLink,
+    },
     /// 主机上没有
     Missing {
         shown: String,
@@ -700,7 +705,7 @@ impl Core {
             return Err(failed(tr("主机 kuaid 版本过旧。请更新 kuaid。")));
         }
         let found = runtime().block_on(conn.session_mentions(&session))?;
-        let (home, _) = self.session_dirs(&host, &session);
+        let (home, _) = self.inner.session_dirs(&host, &session);
         let files = found
             .files
             .into_iter()
@@ -739,7 +744,7 @@ impl Core {
 
     /// 浏览会话的目录从哪开始。
     pub fn browse_start(&self, host: String, session: String) -> Result<BrowseStart, CoreError> {
-        let (root, cwd) = self.session_dirs(&host, &session);
+        let (root, cwd) = self.inner.session_dirs(&host, &session);
         if root.is_empty() {
             return Err(failed(tr("未找到会话所在的目录")));
         }
@@ -914,6 +919,14 @@ impl Core {
             .unwrap_or_default()
     }
 
+    /// `file` 在压缩包这样当目录打开的里面：主机上没有这么个文件，插件的命令用不了。
+    pub fn in_pack(&self, host: String, file: FileRef) -> bool {
+        let packs = (self.inner)
+            .read_board(&host, |board| fr_core::offers::folders(board.machine()))
+            .unwrap_or_default();
+        inside_pack(&packs, &file.root, &file.path)
+    }
+
     /// 后缀是 `extension` 的文件以后由 `choice`（`插件/编号`）打开，记在主机上。
     pub fn set_opener(
         &self,
@@ -1023,7 +1036,13 @@ impl Core {
             Some((shown, Target::Path { path, .. })) => {
                 self.resolve_path(&host, &session, &path, shown)
             }
-            Some((_, Target::Rule { text, url, .. })) => Ok(url_target(&url.unwrap_or(text))),
+            Some((_, Target::Rule { url: Some(url), .. })) => Ok(url_target(&url)),
+            Some((shown, Target::Rule { link, .. })) => {
+                let conn = self.live(&host)?;
+                Ok(LinkTarget::Rule {
+                    rule: RuleLink::new(&conn.hello.machine, shown, link),
+                })
+            }
             None => Ok(url_target(url.trim())),
         }
     }
@@ -1043,11 +1062,19 @@ impl Core {
     }
 }
 
-impl Core {
+/// 当目录打开的后缀是 `packs` 时，`root` 里的 `path` 在不在这样的文件里面。
+fn inside_pack(packs: &[String], root: &str, path: &str) -> bool {
+    let mut ups: Vec<&str> = path.split('/').collect();
+    ups.pop();
+    ups.push(root.rsplit(['/', '\\']).next().unwrap_or(root));
+    ups.iter().any(|name| foldered(packs, name))
+}
+
+impl Inner {
     /// 会话的仓库根（或临时会话的目录）和工作目录：开着的对话用程序报的（切了工作树的用那个），
     /// 别的用会话列表里的。
     pub(crate) fn session_dirs(&self, host: &str, session: &str) -> (String, String) {
-        let listed = (self.inner)
+        let listed = self
             .read_board(host, |board| {
                 board.info(session).map(|info| {
                     let root = fr_core::session_name::split_key(&info.key).0.to_string();
@@ -1056,10 +1083,12 @@ impl Core {
             })
             .flatten();
         let (root, cwd) = listed.unwrap_or_default();
-        let cwd = self.inner.chat_cwd(host, session).unwrap_or(cwd);
+        let cwd = self.chat_cwd(host, session).unwrap_or(cwd);
         (root, cwd)
     }
+}
 
+impl Core {
     fn resolve_path(
         &self,
         host: &str,
@@ -1068,7 +1097,7 @@ impl Core {
         shown: String,
     ) -> Result<LinkTarget, CoreError> {
         let conn = self.live(host)?;
-        let (root, cwd) = self.session_dirs(host, session);
+        let (root, cwd) = self.inner.session_dirs(host, session);
         let found = runtime().block_on(locate(&conn, &root, &cwd, path));
         Ok(match found {
             Some(Located { file, dir: true }) => LinkTarget::Dir { file },
@@ -1228,6 +1257,17 @@ mod tests {
         assert!(is_ignored(&list, "a/.env", false));
         assert!(!is_ignored(&list, "a", true));
         assert!(!is_ignored(&list, "targets.md", false));
+    }
+
+    #[test]
+    fn 在压缩包里面() {
+        let packs = ["zip".to_string(), "tar.gz".to_string()];
+        let at = |root, path| inside_pack(&packs, root, path);
+        assert!(at("/work", "dist/a.zip/readme.md"));
+        assert!(at("C:\\work\\a.tar.gz", "readme.md"));
+        // 压缩包自己在外面
+        assert!(!at("/work", "dist/a.zip"));
+        assert!(!at("/work", "zip/readme.md"));
     }
 
     #[test]

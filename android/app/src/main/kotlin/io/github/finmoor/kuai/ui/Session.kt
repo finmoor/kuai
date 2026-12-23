@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +42,7 @@ import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.SessionShow
 import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.TermLink
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.front.SessionGroup
 import io.github.finmoor.kuai.front.SessionRow
@@ -82,10 +84,13 @@ fun SessionScreen(
     // 这次打开期间切到了哪种（null 是没切过）
     var picked by remember(host.id, id) { mutableStateOf<Boolean?>(null) }
     val nav = remember(host.id, id) { FileNav(core, host.id, host.name, id, scope, context) }
+    SideEffect { nav.desk = desk }
+    var held by remember(host.id, id) { mutableStateOf<TermLink?>(null) }
+    val hold = remember(nav) { { url: String -> held = core.heldLink(host.id, url) } }
     val links = remember(nav) { object : UriHandler { override fun openUri(uri: String) = nav.openLink(uri) } }
     // 主机的 kuaid 列得出会话中的文件时才有顶栏「文件」；列表刷新时再看一次（连上以后）
     val canFiles = remember(groups) { core.canViewFiles(host.id) }
-    CompositionLocalProvider(LocalFileNav provides nav, LocalUriHandler provides links) {
+    CompositionLocalProvider(LocalFileNav provides nav, LocalUriHandler provides links, LocalLinkHold provides hold) {
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().background(kuai.bg).statusBarsPadding()) {
                 // 终端中的 AI 程序关联了对话：终端、对话能切换；没切过的，从「新建对话」开的是对话，别的照设置。
@@ -112,6 +117,7 @@ fun SessionScreen(
         }
     }
     if (files) FilesSheet(nav, id) { files = false }
+    held?.let { PressSheet(nav, it) { held = null } }
     // 停用了那个插件的收起来
     panel?.takeIf { open -> panels.any { it.key == open.key } }?.let { open ->
         if (desk != null) PluginPanelSheet(core, host.id, id, open, desk) { panel = null }

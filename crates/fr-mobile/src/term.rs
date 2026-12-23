@@ -31,6 +31,7 @@ use fr_core::{keys, term_colors, term_wrap, tf};
 use futures::StreamExt as _;
 
 use crate::app::CoreError;
+use crate::offers::RuleLink;
 use crate::ssh::runtime;
 
 /// 往回翻最多这么多行（和 kuaid 记的一样多）
@@ -474,12 +475,39 @@ fn snapshot(emu: &Emu, palette: &Palette) -> (Vec<TermLine>, i32, i32, bool) {
     (lines, row, col, offset > 0)
 }
 
-/// 终端里长按处认出来的路径或网址。
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// 终端里长按处认出来的路径或网址，或者插件认的一段字。
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct TermLink {
-    /// 路径（照原样，可能是相对的）或网址
+    /// 路径（照原样，可能是相对的）、网址、那段字
     pub text: String,
     pub url: bool,
+    /// 路径后面写的第几行，没写是 0
+    pub line: u32,
+    /// 插件认的，点了交给插件；别的是 None
+    pub rule: Option<RuleLink>,
+}
+
+impl TermLink {
+    /// `machine` 是哪台主机。
+    pub(crate) fn of(target: &Target, machine: &str) -> TermLink {
+        match target {
+            Target::Url(url) | Target::Rule { url: Some(url), .. } => TermLink {
+                text: url.clone(),
+                url: true,
+                ..TermLink::default()
+            },
+            Target::Path { path, line, .. } => TermLink {
+                text: path.clone(),
+                line: line.unwrap_or_default(),
+                ..TermLink::default()
+            },
+            Target::Rule { link, text, .. } => TermLink {
+                text: text.clone(),
+                rule: Some(RuleLink::new(machine, text.clone(), link.clone())),
+                ..TermLink::default()
+            },
+        }
+    }
 }
 
 /// 终端的画面，连同往回翻的记录，给 [`term_wrap`] 认链接用。
@@ -517,23 +545,17 @@ impl term_wrap::Screen for Rows<'_> {
 }
 
 /// [`TermHandle::link_at`]：屏幕上 `row` 行（显示着的那一屏）`col` 列上的路径、网址。
-fn link_at(term: &alacritty_terminal::Term<Quiet>, row: i32, col: usize) -> Option<TermLink> {
+/// 插件加的照 `rules`，`machine` 是哪台主机。
+fn link_at(
+    term: &alacritty_terminal::Term<Quiet>,
+    row: i32,
+    col: usize,
+    rules: &Rules,
+    machine: &str,
+) -> Option<TermLink> {
     let line = row - term.grid().display_offset() as i32;
-    let found = term_wrap::links_at(&Rows(term), line, col, Rules::none());
-    Some(match &term_wrap::best(&found)?.target {
-        Target::Url(url) => TermLink {
-            text: url.clone(),
-            url: true,
-        },
-        Target::Path { path, .. } => TermLink {
-            text: path.clone(),
-            url: false,
-        },
-        Target::Rule { url, .. } => TermLink {
-            text: url.clone()?,
-            url: true,
-        },
-    })
+    let found = term_wrap::links_at(&Rows(term), line, col, rules);
+    Some(TermLink::of(&term_wrap::best(&found)?.target, machine))
 }
 
 /// 最近一次量的手机上放得下几列几行（高 16 位列、低 16 位行）：新开的终端照它开
@@ -595,6 +617,9 @@ struct State {
     /// 只看的一屏（[`Shared::still`]）：不接连接，大小不跟手机
     still: bool,
     wheel: Wheel,
+    /// 里面是哪家程序（编号，没有是空的）、仓库的网页首页：认插件加的链接用
+    program: String,
+    web: String,
 }
 
 impl State {
@@ -680,6 +705,8 @@ impl Shared {
                 attached: 0,
                 still: false,
                 wheel: Wheel::default(),
+                program: String::new(),
+                web: String::new(),
             }),
             out: Mutex::new(()),
             sends: AtomicU64::new(0),
@@ -752,6 +779,7 @@ impl Shared {
             }
         };
         self.set_phase(TermPhase::Connecting);
+        self.ask_web();
         let Some((stream, round)) = stream else {
             return;
         };
@@ -844,6 +872,8 @@ impl Shared {
                     state.mine = state.view == Some(size);
                 }
             }
+            let talk = info.talk.as_ref();
+            state.program = talk.map_or(String::new(), |talk| talk.agent.id.to_string());
             state.slept = info.slept.as_ref().map(|slept| TermSlept {
                 freed: slept.freed.unwrap_or_default(),
                 waking: slept.waking,
@@ -853,6 +883,20 @@ impl Shared {
             });
         }
         self.schedule();
+    }
+
+    /// 插件加的链接里用得到仓库的网页首页的，问主机。接上时、插件变了时。
+    pub(crate) fn ask_web(self: &Arc<Self>) {
+        let Some(conn) = self.state.lock().unwrap().conn.clone() else {
+            return;
+        };
+        let (weak, session) = (Arc::downgrade(self), self.id.clone());
+        runtime().spawn(async move {
+            let web = crate::offers::link_web(conn, session, String::new()).await;
+            if let Some(shared) = weak.upgrade() {
+                shared.state.lock().unwrap().web = web;
+            }
+        });
     }
 
     /// 画面变了：攒 [`FRAME`] 再交给界面。
@@ -1275,7 +1319,9 @@ impl TermHandle {
     /// 折成几行的接起来再认，规则同电脑版终端（[`term_wrap::links_at`]）。不是是 None。
     pub fn link_at(&self, row: u32, col: u32) -> Option<TermLink> {
         let state = self.shared.state.lock().unwrap();
-        link_at(&state.emu.term, row as i32, col as usize)
+        let machine = (state.conn.as_ref()).map_or("", |conn| conn.hello.machine.as_str());
+        let rules = Rules::of(machine, &state.program, &state.web);
+        link_at(&state.emu.term, row as i32, col as usize, &rules, machine)
     }
 
     /// 往回翻 `lines` 行（正的往上，负的往下）。占整屏的程序没有可以往回翻的输出，和电脑版终端的滚轮
@@ -1315,6 +1361,8 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use fr_core::link_rule::Rules;
+    use fr_core::offers::{Offer, What};
     use fr_core::protocol::TermInfo;
 
     use super::{
@@ -1460,22 +1508,49 @@ mod tests {
     fn 长按处的路径和网址() {
         let mut emu = Emu::new(Size::new(20, 6));
         emu.feed("看 docs/design/android/a.html 和\r\nhttp://localhost:5173/x\r\n".as_bytes());
+        let at = |row, col| link_at(&emu.term, row, col, Rules::none(), "");
         // 第一行：「看」占两格，路径从第 3 列起，折到第二行
         let path = TermLink {
             text: "docs/design/android/a.html".into(),
-            url: false,
+            ..TermLink::default()
         };
-        assert_eq!(link_at(&emu.term, 0, 5), Some(path.clone()));
-        assert_eq!(link_at(&emu.term, 1, 2), Some(path));
-        assert_eq!(link_at(&emu.term, 0, 0), None);
-        let url = link_at(&emu.term, 2, 3).unwrap();
+        assert_eq!(at(0, 5), Some(path.clone()));
+        assert_eq!(at(1, 2), Some(path));
+        assert_eq!(at(0, 0), None);
+        let url = at(2, 3).unwrap();
         assert_eq!(url.text, "http://localhost:5173/x");
         assert!(url.url);
-        assert_eq!(
-            link_at(&emu.term, 3, 1).map(|link| link.text),
-            Some(url.text)
-        );
-        assert_eq!(link_at(&emu.term, 4, 0), None);
+        assert_eq!(at(3, 1).map(|link| link.text), Some(url.text));
+        assert_eq!(at(4, 0), None);
+    }
+
+    #[test]
+    fn 长按处_插件认的() {
+        let rule = |id: &str, pattern: &str, url: &str| Offer {
+            plugin: "tickets".into(),
+            id: id.into(),
+            what: What::Link {
+                pattern: pattern.into(),
+                url: url.into(),
+                programs: Vec::new(),
+            },
+            ..Offer::default()
+        };
+        let offers = [
+            rule("issue", "#([0-9]+)", "{web}/issues/{1}"),
+            rule("ticket", "AB-[0-9]+", ""),
+        ];
+        let mut emu = Emu::new(Size::new(40, 4));
+        emu.feed("#12 AB-7 a.rs:9".as_bytes());
+        let rules = Rules::new(&offers, "", "https://git.example/a/b");
+        let at = |col| link_at(&emu.term, 0, col, &rules, "").unwrap();
+        // 写了网址的当网址，没写的交给插件
+        assert_eq!(at(1).text, "https://git.example/a/b/issues/12");
+        assert!(at(1).url);
+        let ticket = at(5);
+        assert_eq!((ticket.text.as_str(), ticket.url), ("AB-7", false));
+        assert_eq!(ticket.rule.unwrap().link, "tickets/ticket");
+        assert_eq!((at(10).text.as_str(), at(10).line), ("a.rs", 9));
     }
 
     /// 表格的格子里折成几行的路径，长按哪一截都是整条；终端改窄以后表格的一行折成了几行也一样。
@@ -1490,7 +1565,9 @@ mod tests {
             "└────────────────────────┴──────────────┘",
         ];
         emu.feed(rows.join("\r\n").as_bytes());
-        let text = |emu: &Emu, row, col| link_at(&emu.term, row, col).map(|link| link.text);
+        let text = |emu: &Emu, row, col| {
+            link_at(&emu.term, row, col, Rules::none(), "").map(|link| link.text)
+        };
         let path = "C:/work/kuai/docs/design/table-links/prototype/dir-1.html";
         for (row, col) in [(1, 3), (2, 2), (2, 23), (3, 15)] {
             assert_eq!(text(&emu, row, col).as_deref(), Some(path), "{row} {col}");
