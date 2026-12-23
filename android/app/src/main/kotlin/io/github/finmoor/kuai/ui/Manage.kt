@@ -79,6 +79,7 @@ import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.PluginCommand
 import io.github.finmoor.kuai.core.SessionActions
+import io.github.finmoor.kuai.front.ViewTab
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -89,12 +90,12 @@ internal suspend fun <T> call(block: () -> T): Result<T> = withContext(Dispatche
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun Sheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun Sheet(onDismiss: () -> Unit, color: Color = kuai.raised, content: @Composable ColumnScope.() -> Unit) {
     val p = kuai
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = p.raised,
+        containerColor = color,
         scrimColor = p.scrim,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         dragHandle = {
@@ -111,11 +112,13 @@ internal fun Sheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() ->
     }
 }
 
-/** 菜单里的一行。`trail`：行尾的小字；`busy`：正在做，行尾转圈；`onLong`：长按。 */
+/** 菜单里的一行。`trail`：行尾的小字；`busy`：正在做，行尾转圈；`onLong`：长按；`lead`：不画 `icon`，画这个（插件自己的
+ * 图标）。 */
 @Composable
 internal fun MenuRow(
     icon: Int,
     text: String,
+    lead: (@Composable () -> Unit)? = null,
     danger: Boolean = false,
     checked: Boolean = false,
     trail: String = "",
@@ -130,7 +133,7 @@ internal fun MenuRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Ico(icon, color, size = 22.dp)
+        if (lead != null) lead() else Ico(icon, color, size = 22.dp)
         Text(text, color = color, fontSize = 16.sp, modifier = Modifier.weight(1f))
         if (trail.isNotEmpty()) Text(trail, color = p.mute, fontSize = 12.5.sp, maxLines = 1)
         if (busy) Spinner(18.dp)
@@ -165,20 +168,23 @@ internal fun ErrorLine(text: String?) {
 }
 
 /** 会话的「⋯」：浏览文件（给了 `onBrowse` 时），查看改动（在仓库、目录里的），转交（连着对话的），导出对话（长按选
- * 格式），休眠或继续、不自动休眠（AI 会话）、归档、结束并删除，最下面一组是插件带来的命令。做完关掉会话页
- * （`onGone`）；「查看改动」把会话所在的目录交给 `onChanges`，转交开的新会话交给 `onOpen`。 */
+ * 格式），插件的面板（点了交给 `onPanel`）和命令，休眠或继续、不自动休眠（AI 会话）、归档、结束并删除。做完关掉
+ * 会话页（`onGone`）；「查看改动」把会话所在的目录交给 `onChanges`，转交开的新会话交给 `onOpen`。 */
 @Composable
 fun SessionMenu(
     core: Core,
     host: String,
     id: String,
     title: String,
+    panels: List<ViewTab>,
     onDismiss: () -> Unit,
+    onPanel: (ViewTab) -> Unit,
     onChanges: (String) -> Unit,
     onBrowse: (() -> Unit)? = null,
     onOpen: (String) -> Unit,
     onGone: () -> Unit,
 ) {
+    val p = kuai
     val scope = rememberCoroutineScope()
     var actions by remember { mutableStateOf<SessionActions?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -216,7 +222,7 @@ fun SessionMenu(
             call(block).fold({ if (gone) onGone() else onDismiss() }, { error = it.reason() })
         }
     }
-    Sheet(onDismiss) {
+    Sheet(onDismiss) { Column(Modifier.verticalScroll(rememberScrollState())) {
         val a = actions
         if (onBrowse != null && a != null && a.dir.isNotEmpty()) {
             MenuRow(R.drawable.ic_folder, stringResource(R.string.browse_files), onClick = onBrowse)
@@ -243,7 +249,16 @@ fun SessionMenu(
                 }
             }
         }
-        if (a != null && (a.dir.isNotEmpty() || a.exports || a.handoff)) MenuSep()
+        if (panels.isNotEmpty() || commands.isNotEmpty()) {
+            SectionLabel(stringResource(R.string.plugins))
+            panels.forEach { one ->
+                MenuRow(0, one.name, lead = { PluginIcon(one.icon, "panel", p.fg, 22.dp) }, trail = one.plugin) { onPanel(one) }
+            }
+            commands.forEach { one ->
+                MenuRow(R.drawable.ic_plug, one.name, trail = one.plugin, busy = busy == one.plugin + "/" + one.id) { command(one) }
+            }
+        }
+        if (panels.isNotEmpty() || commands.isNotEmpty() || (a != null && (a.dir.isNotEmpty() || a.exports || a.handoff))) MenuSep()
         // 休眠那一组（同电脑版右键）：休眠或继续、不自动休眠
         if (a?.sleep == true) {
             MenuRow(R.drawable.ic_moon, stringResource(R.string.sleep_now)) { run({ core.sleepSession(host, id) }, gone = false) }
@@ -259,13 +274,9 @@ fun SessionMenu(
         if (a?.sleep == true || a?.wake == true || a?.noSleep != null) MenuSep()
         MenuRow(R.drawable.ic_archive, stringResource(R.string.archive)) { run({ core.archiveSession(host, id) }, gone = true) }
         MenuRow(R.drawable.ic_trash, stringResource(R.string.end_delete), danger = true) { ending = true }
-        if (commands.isNotEmpty()) MenuSep()
-        commands.forEach { one ->
-            MenuRow(R.drawable.ic_plug, one.name, trail = one.plugin, busy = busy == one.plugin + "/" + one.id) { command(one) }
-        }
         ProviderLines(core, host, id)
         ErrorLine(error)
-    }
+    } }
     if (ending) {
         Confirm(
             title = stringResource(R.string.end_delete_title),
