@@ -454,3 +454,93 @@ async fn 会话详情里的面板_跟着会话换_收起了不开(cx: &mut TestA
         .await;
     ui.finish(cx);
 }
+
+#[gpui_kit::test]
+async fn 插件中途问人_填错了再问_那件事没了就收起来_做得久的有进度能取消(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    let (handle, _ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    install(&ui, "demo", PAGES);
+    cx.wait_for(handle, WAIT, |window, _| shown(window, tab(0)))
+        .await;
+    in_window(cx, handle, |window, cx| window.click(tab(0), cx));
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "pv-head-login-"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("pv-head-login-", cx));
+    let copied = |cx: &gpui_kit::App| cx.read_from_clipboard().and_then(|item| item.text());
+
+    // 没填全的交不了；验证码不对的再问一次，用户名、先填好的备注留着。等着人填时不出进度的卡片
+    cx.wait_for(handle, WAIT, settled("ok")).await;
+    let stop =
+        |window: &gpui_kit::Window| (0..50u64).find(|at| shown(window, ("plugin-work-stop", *at)));
+    cx.executor().timer(Duration::from_millis(1200)).await;
+    assert!(in_window(cx, handle, |window, _| stop(window).is_none()));
+    // 打字和提交分两次：改了字要等这一轮更新完才算数
+    in_window(cx, handle, |window, cx| window.input("finn", cx));
+    in_window(cx, handle, |window, cx| window.click("ok", cx));
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "plugin-ask-bad"))
+        .await;
+    let code = |code: &'static str| {
+        move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+            let field = find_in(window, "plugin-ask", ("plugin-field", 1usize)).unwrap();
+            let at = field.bounds().center();
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
+            window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
+            window.input(code, cx);
+        }
+    };
+    in_window(cx, handle, code("1"));
+    in_window(cx, handle, |window, cx| window.press("enter", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        find_in(window, "plugin-ask", ("plugin-field-error", 1usize)).is_some()
+    })
+    .await;
+    // 上一个框收完了、这一个停稳了再点
+    let mut last = None;
+    cx.wait_for(handle, WAIT, move |window, _| {
+        let all = window.find_all("ok");
+        let now = (all.len() == 1).then(|| all[0].bounds());
+        now.is_some() && std::mem::replace(&mut last, now) == now
+    })
+    .await;
+    in_window(cx, handle, code("123456"));
+    in_window(cx, handle, |window, cx| window.press("enter", cx));
+    wait(cx, "登录成了", move |cx| {
+        copied(cx).as_deref() == Some("已登录：finn 常用")
+    })
+    .await;
+    cx.wait_for(handle, WAIT, |window, _| {
+        !shown(window, "plugin-ask") && ready(window, "pv-head-leave-")
+    })
+    .await;
+
+    // 那件事自己做完了：问的那个框收起来
+    in_window(cx, handle, |window, cx| window.click("pv-head-leave-", cx));
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "plugin-ask"))
+        .await;
+    cx.wait_for(handle, WAIT, |window, _| !shown(window, "plugin-ask"))
+        .await;
+
+    // 做得久的：右下角一张卡片，能取消
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "pv-head-long-"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("pv-head-long-", cx));
+    cx.wait_for(handle, WAIT, |window, _| stop(window).is_some())
+        .await;
+    assert!(!in_window(cx, handle, |window, _| ready(
+        window,
+        "pv-head-long-"
+    )));
+    in_window(cx, handle, |window, cx| {
+        let at = stop(window).unwrap();
+        window.click(("plugin-work-stop", at), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        stop(window).is_none() && ready(window, "pv-head-long-")
+    })
+    .await;
+    ui.finish(cx);
+}
