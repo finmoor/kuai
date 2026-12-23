@@ -1545,6 +1545,30 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 自动写提交说明用哪家程序、哪个模型。
+    pub fn oneshot(&self) -> BoxFuture<'static, Result<fr_core::oneshot::Setting>> {
+        let call = self.call(fr_core::oneshot::GET, json!({}), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 换一家程序、换个模型，存在主机上。
+    pub fn oneshot_set(
+        &self,
+        choice: &fr_core::oneshot::Choice,
+    ) -> BoxFuture<'static, Result<fr_core::oneshot::Setting>> {
+        let call = self.call(fr_core::oneshot::SET, json!(choice), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 照要提交的改动写提交说明，要等程序答完。丢弃就是取消。
+    pub fn repo_message(
+        &self,
+        ask: &fr_core::oneshot::MessageAsk,
+    ) -> BoxFuture<'static, Result<fr_core::oneshot::Message>> {
+        let call = self.call(fr_core::oneshot::MESSAGE, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     /// 各个订阅的额度。没存着的要启动程序问，第一次要几秒。
     pub fn agent_quota(
         &self,

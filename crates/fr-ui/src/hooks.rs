@@ -14,6 +14,8 @@ pub enum HostPage {
     Presets,
     /// 常驻进程
     Daemon,
+    /// AI 程序
+    Programs,
 }
 
 /// 主机的插件页里打开哪一处。

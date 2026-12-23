@@ -35,6 +35,7 @@ mod requests;
 mod secrets;
 mod seen;
 mod unwritable;
+mod writer;
 
 /// 本地修改列表里的第一个文件
 const FIRST_FILE: (&str, usize) = ("change-file", 0);

@@ -227,6 +227,9 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
                 hooks::HostPage::Daemon => {
                     ws.open_host_section(manager::Section::Daemon, window, cx)
                 }
+                hooks::HostPage::Programs => {
+                    ws.open_host_section(manager::Section::Programs, window, cx)
+                }
             })
         },
         go_to_workspace: workspace::go_to_workspace,
