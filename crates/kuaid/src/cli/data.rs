@@ -12,6 +12,7 @@ use fr_core::protocol::{
 };
 use fr_core::repo::StatusItem;
 use fr_core::secrets::SecretRef;
+use fr_core::ssh::Target;
 use fr_core::store::{Op, Reach, RepoRef, Server, Store};
 use fr_core::tf;
 use serde_json::{Value, json};
@@ -1371,7 +1372,7 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 server.name = name;
             }
             if let Some(destination) = destination {
-                server.destination = destination;
+                server.destination = Target::parse(&destination).compose();
             }
             edit_server(&store, &mut server, &fields)?;
             edit_reach(&client, &mut server, &fields)?;
@@ -1405,7 +1406,7 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 server.name = name;
             }
             if let Some(destination) = destination {
-                server.destination = destination;
+                server.destination = Target::parse(&destination).compose();
                 // 给了地址就是经 SSH
                 server.reach = None;
             }
