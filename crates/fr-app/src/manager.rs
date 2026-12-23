@@ -1885,7 +1885,14 @@ impl ManagerView {
 
     /// 「连接」右边的卡片：连没连上（版本、用时），连不上的原因，正在转发的端口；下面「连接」或
     /// 「重新连接」「诊断…」「停用」，停用着的只有「启用」。
-    fn render_conn_card(&self, key: &str, colors: Colors, cx: &mut Context<Self>) -> AnyElement {
+    /// `stacked`：排在表单下面。
+    fn render_conn_card(
+        &self,
+        key: &str,
+        stacked: bool,
+        colors: Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (dot, text, retry, notice) = self.conn_state(key, colors, cx);
         let (blocker, status) = {
             let app = self.app.read(cx);
@@ -2008,10 +2015,11 @@ impl ManagerView {
         }
         let notice = notice.map(|notice| self.render_notice(key, notice, colors, cx));
         v_flex()
-            .flex_1()
-            .min_w(px(260.))
-            // 卡片和左边第一格的输入框顶上对齐（上面是那一格的标题）
-            .pt(px(25.))
+            .map(|card| match stacked {
+                true => card.w_full(),
+                // 卡片和左边第一格的输入框顶上对齐（上面是那一格的标题）
+                false => card.flex_1().min_w(px(260.)).pt(px(25.)),
+            })
             .child(
                 v_flex()
                     .gap(px(10.))
@@ -3018,15 +3026,14 @@ impl Render for ManagerView {
         } else if section == Section::Conn {
             // 表单在左（和添加主机页是同一张），状态在右
             let form = self.conn_form(&selected, cx);
-            let card = self.render_conn_card(&selected, colors, cx);
-            parts.push(
-                h_flex()
-                    .items_start()
-                    .gap(px(30.))
-                    .children(form)
-                    .child(card)
-                    .into_any_element(),
-            );
+            // 并排放不下时表单先变窄，再窄就上下排
+            let stacked = viewport - width - 56. < 640.;
+            let card = self.render_conn_card(&selected, stacked, colors, cx);
+            let columns = match stacked {
+                true => v_flex().gap(px(20.)),
+                false => h_flex().items_start().gap(px(30.)),
+            };
+            parts.push(columns.children(form).child(card).into_any_element());
         }
         if !relay && section == Section::Overview {
             parts.push(self.overview_page(&selected, cx).into_any_element());

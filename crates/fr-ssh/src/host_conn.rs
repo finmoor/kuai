@@ -236,7 +236,7 @@ impl Render for HostConn {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.app.read(cx);
         let way = servers::server_way(app.ssh_store(LOCAL), &machine(app), &self.id);
-        let column = v_flex().w(px(FORM_WIDTH)).flex_none();
+        let column = v_flex().w(px(FORM_WIDTH)).max_w_full().min_w_0();
         let Some(way) = way else {
             return column;
         };

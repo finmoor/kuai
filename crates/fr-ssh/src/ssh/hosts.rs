@@ -1244,10 +1244,25 @@ impl SshPage {
             line.retain(|(text, _)| !text.is_empty());
             line
         };
-        let line_tip: SharedString = {
-            let words: Vec<&str> = line.iter().map(|(text, _)| text.as_ref()).collect();
-            words.join(" · ").into()
-        };
+        // 整行一起截断；需要插件的那一段用警告色
+        let (mut words, mut marks) = (String::new(), Vec::new());
+        for (text, need) in &line {
+            if !words.is_empty() {
+                words.push_str(" · ");
+            }
+            let from = words.len();
+            words.push_str(text);
+            if *need {
+                let mark = HighlightStyle {
+                    color: Some(warning),
+                    font_weight: Some(FontWeight::MEDIUM),
+                    ..Default::default()
+                };
+                marks.push((from..words.len(), mark));
+            }
+        }
+        let words = SharedString::from(words);
+        let line_tip = words.clone();
         let (for_pick, for_go) = (server.id.clone(), server.id.clone());
         let go_text: Option<SharedString> = match &lack {
             Some(lack) => (!lack.action.is_empty()).then(|| lack.button.clone().into()),
@@ -1283,6 +1298,11 @@ impl SshPage {
             super::route::tag(("ssh-card-route", index), app, &self.home, &now, &path, cx)
         });
         let menu = self.host_menu(host, &way, open.is_some(), false, cx);
+        // 按钮底下的颜色：和卡片悬停、选中时的底一样
+        let under = cx.theme().background.blend(match on {
+            true => primary.opacity(0.08),
+            false => hover,
+        });
         let dot = (open.filter(|_| lack.is_none())).map(|open| {
             let (color, tip) = open.dot(cx);
             div()
@@ -1298,6 +1318,7 @@ impl SshPage {
             .test_support()
             .aria_label(server.name.clone())
             .group("ssh-card")
+            .relative()
             .flex_none()
             .w(px(width))
             .h(px(62.))
@@ -1333,38 +1354,33 @@ impl SshPage {
                             .children(tag.flatten()),
                     )
                     .child(
-                        h_flex()
+                        div()
                             .id(("ssh-card-line", index))
                             .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
+                            .truncate()
                             .text_size(ui::text_px(12.5))
                             .text_color(muted)
-                            .children(line.into_iter().enumerate().map(|(at, (text, need))| {
-                                h_flex()
-                                    .min_w_0()
-                                    .when(at > 0, |one| {
-                                        one.child(div().flex_none().px(px(4.)).child("·"))
-                                    })
-                                    .child(div().min_w_0().truncate().child(text).when(
-                                        need,
-                                        |one| {
-                                            one.font_weight(FontWeight::MEDIUM).text_color(warning)
-                                        },
-                                    ))
-                            }))
+                            .child(StyledText::new(words).with_highlights(marks))
                             .tooltip(move |window, cx| ui::tip(line_tip.clone(), window, cx)),
                     ),
             )
-            // 按钮平时不显示也占着位置：放在标记左边，圆点才贴着卡片右边
-            .child(
-                div()
-                    .flex_none()
+            .children(dot)
+            // 指着时按钮盖在右边，不占位置：地址、需要插件留得宽
+            .children(go.map(|go| {
+                h_flex()
+                    .absolute()
+                    .right(px(11.))
+                    .top_0()
+                    .bottom_0()
                     .invisible()
                     .group_hover("ssh-card", |s| s.visible())
-                    .children(go),
-            )
-            .children(dot)
+                    .child(div().w(px(22.)).h_full().bg(linear_gradient(
+                        90.,
+                        linear_color_stop(under.opacity(0.), 0.),
+                        linear_color_stop(under, 1.),
+                    )))
+                    .child(h_flex().h_full().pl(px(4.)).bg(under).child(go))
+            }))
             // 自动列出的不能移到分组里
             .when(own, |card| {
                 card.on_drag(dragged, |drag, _, _, cx| cx.new(|_| drag.clone()))

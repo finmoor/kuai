@@ -694,7 +694,13 @@ impl Workspace {
                     )
                     .tooltip(tip)
                     .dropdown_menu(move |menu, window, cx| {
-                        let mut menu = menu.min_w(px(260.)).scrollable(true);
+                        // 放得下时不滚：滚动的菜单打开时会把勾着的那台顶到最上面
+                        let room = window.viewport_size().height - px(90.);
+                        let long = menu_height(&groups) > room;
+                        let mut menu = menu.min_w(px(260.));
+                        if long {
+                            menu = menu.max_h(room).scrollable(true);
+                        }
                         for group in groups.iter() {
                             if !group.id.is_empty() {
                                 menu = menu.separator().item(source_head(group, &app, cx));
@@ -724,7 +730,10 @@ impl Workspace {
                             window,
                             cx,
                             move |sub, _, _| {
-                                let mut sub = sub.scrollable(true);
+                                let mut sub = match long {
+                                    true => sub.max_h(room).scrollable(true),
+                                    false => sub,
+                                };
                                 for group in hosts.iter().filter(|group| !group.rows.is_empty()) {
                                     if !group.id.is_empty() {
                                         sub = sub.separator().label(group.name.clone());
@@ -1000,6 +1009,17 @@ impl Workspace {
             )
             .into_any_element()
     }
+}
+
+/// 主机菜单大约多高：主机和来源的名字一样一行，下面三行加三条分隔线。
+fn menu_height(groups: &[HostGroup]) -> Pixels {
+    let lines: usize = (groups.iter())
+        .map(|group| match group.id.is_empty() {
+            true => group.rows.len(),
+            false => group.rows.len() + 2,
+        })
+        .sum();
+    px(28. * lines as f32 + 120.)
 }
 
 /// 主机菜单里的一台。
