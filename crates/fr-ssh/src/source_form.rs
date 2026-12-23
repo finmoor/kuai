@@ -9,6 +9,7 @@ use fr_core::store::Key;
 use fr_core::tf;
 use fr_front::remote::{self, SourceForm};
 use fr_ui::app_state::AppState;
+use fr_ui::machines::LOCAL;
 use fr_ui::plugin_form::{self, Changed, Layout, PluginForm, Source};
 use fr_ui::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -88,10 +89,14 @@ pub fn open(
                 cx,
             )
         });
-        let hint = tf!(
-            "留空使用 {home} 的用户名",
-            home = app.read(cx).machine_name(home)
-        );
+        let me = fr_core::ssh::local_user();
+        let hint = match home == LOCAL && !me.is_empty() {
+            true => tf!("留空使用本机用户名 {user}", user = me),
+            false => tf!(
+                "留空使用 {home} 的用户名",
+                home = app.read(cx).machine_name(home)
+            ),
+        };
         let user = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder(hint);
             state.set_value(form.user.clone(), window, cx);
