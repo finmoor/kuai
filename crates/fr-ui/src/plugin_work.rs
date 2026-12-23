@@ -1,6 +1,7 @@
 //! 叫插件做一件事（菜单里的命令、页面里的按钮和表单）：做得久的在右下角出一张卡片，写做到哪了、能取消；做完
 //! 照它回的复制、打开网址、跳过去、提示一句（[`settle`]）。
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -159,6 +160,34 @@ pub fn run(
 pub fn asking(owners: Vec<FormOwner>, cx: &mut App) {
     cx.default_global::<Works>().asking = owners;
     cx.refresh_windows();
+}
+
+thread_local! {
+    static ABOUT: RefCell<Vec<(FormOwner, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// 那件事做完（丢掉）就不再认。
+pub struct About(FormOwner);
+
+impl Drop for About {
+    fn drop(&mut self) {
+        ABOUT.with_borrow_mut(|list| list.retain(|(owner, _)| *owner != self.0));
+    }
+}
+
+/// `owner` 这件事是替主机 `name` 做的：途中要人填的写明是哪台。还没存下的主机（「测试连接」）没有
+/// 编号，kuaid 说不出是哪台。
+pub fn about(owner: FormOwner, name: String) -> About {
+    ABOUT.with_borrow_mut(|list| list.push((owner, name)));
+    About(owner)
+}
+
+/// `owner` 这件事是替哪台主机做的（见 [`about`]）。
+pub fn about_whom(owner: FormOwner) -> Option<String> {
+    ABOUT.with_borrow(|list| {
+        let found = list.iter().find(|(of, _)| *of == owner);
+        found.map(|(_, name)| name.clone())
+    })
 }
 
 fn shown(progress: &Progress) -> ViewProgress {

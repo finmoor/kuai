@@ -15,7 +15,7 @@ use fr_core::{patch, tf};
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::DiffFile;
+use gpui_kit::component::diff::{DiffFile, DiffState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -154,18 +154,24 @@ pub(super) fn narrow_strip(
         .into_any_element()
 }
 
-/// 垫在改动视图上的一层，只量宽度：和上一次画出来的（`seen`）不一样就再画一帧。
+/// 改动视图上一次画出来的：哪一份、多宽（见 [`width_guard`]）。
+pub(super) type Drawn = Rc<Cell<(Option<EntityId>, f32)>>;
+
+/// 垫在改动视图 `state` 上的一层，只量宽度：和上一次画出来的（`drawn`）不一样就再画一帧。画别的（「选择
+/// 文件以查看改动」）时不要垫：那时量到的不是它画出来的。
 ///
 /// 组件按它上一次画出来的宽度排版（行、文件标题至少这么宽，并排时按它折行），宽度要到画的时候
 /// 才知道；它在画的过程中发的重画通知不起作用（gpui 在画的过程中不安排下一帧）。平时拖窗口、
 /// 动鼠标会接着画，看不出来；只画一帧的时候（头一次显示、收起侧栏、从上下排换回并排）不补，
 /// 这一帧按旧宽度排：短 diff 的行和标题只有最长那行宽、文件名被省略，并排的一侧被挤出画面，
 /// 要等鼠标动一下才对。
-pub(super) fn width_guard(seen: Rc<Cell<f32>>) -> AnyElement {
+pub(super) fn width_guard(state: &Entity<DiffState>, drawn: Drawn) -> AnyElement {
+    let id = Some(state.entity_id());
     canvas(
         move |bounds, window, _| {
             let width = f32::from(bounds.size.width);
-            if (seen.replace(width) - width).abs() >= 1. {
+            let (of, was) = drawn.replace((id, width));
+            if of != id || (was - width).abs() >= 1. {
                 window.request_animation_frame();
             }
         },
@@ -198,7 +204,12 @@ impl RepoView {
     }
 
     pub(super) fn width_guard(&self, at: DiffAt) -> AnyElement {
-        width_guard(self.diff_seen[at as usize].clone())
+        let state = match at {
+            DiffAt::Changes => self.changes_split_state(),
+            DiffAt::History => self.history_diff_state(),
+            DiffAt::Compare => self.compare_diff_state(),
+        };
+        width_guard(&state, self.diff_seen[at as usize].clone())
     }
 
     /// 改动区不够宽也并排。
@@ -240,7 +251,58 @@ impl RepoView {
 
 #[cfg(test)]
 mod tests {
-    use super::hidden_lines;
+    use gpui_kit::component::diff::{Diff, DiffState};
+    use gpui_kit::prelude::*;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{Context, Entity, TestAppContext, Window, div};
+
+    use super::{Drawn, hidden_lines, parse_patch, width_guard};
+
+    /// 改动区：没选文件时写一句话。
+    struct Pane {
+        diff: Option<Entity<DiffState>>,
+        drawn: Drawn,
+    }
+
+    impl Render for Pane {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().relative().map(|pane| match &self.diff {
+                None => pane.child("选择文件"),
+                Some(diff) => pane
+                    .child(Diff::new(diff).size_full())
+                    .child(width_guard(diff, self.drawn.clone())),
+            })
+        }
+    }
+
+    /// 改动视图照上一次画出来的宽度排版：头一次画、换了一份的都要再画一帧，之后不用。
+    #[gpui_kit::test]
+    fn 头一次画改动时补一帧(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let patch = b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b\n";
+        let files = parse_patch(patch).1.unwrap();
+        let window = cx.add_window(|_, _| Pane {
+            diff: None,
+            drawn: Drawn::default(),
+        });
+        // 画一帧，回有没有要接着画的
+        let mut draw = |fresh: bool| {
+            let files = files.clone();
+            (window.update(cx, |pane, window, cx| {
+                if fresh {
+                    pane.diff = Some(cx.new(|cx| DiffState::new(files, cx)));
+                }
+                window.defer(cx, |window, cx| window.render_frame(cx));
+            }))
+            .unwrap();
+            (window.update(cx, |_, window, cx| window.simulate_next_frame(cx) > 0)).unwrap()
+        };
+        assert!(!draw(false), "还没有改动视图");
+        for _ in 0..2 {
+            assert!(draw(true), "刚换上的一份");
+            assert!(!draw(false), "宽度没变");
+        }
+    }
 
     #[test]
     fn 数忽略空白以后少显示的行() {

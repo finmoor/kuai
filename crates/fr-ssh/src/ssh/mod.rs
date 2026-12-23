@@ -656,19 +656,17 @@ impl SshPage {
             };
             lines.push((host.to_string(), line));
         }
-        // 按主机表里的先后。表里已经没有的主机（刚移除，终端正在结束）不列；主机表还没读到时
-        // 排在后面
+        // 按主机名排，同网页。表里已经没有的主机（刚移除，终端正在结束）不列；主机表还没读到时照样列
         let loaded = self.app.read(cx).machine(&self.home).is_some();
         let hosts = self.app.read(cx).ssh_every_host(&self.home);
-        let mut order: Vec<String> = hosts.iter().map(|host| host.id.clone()).collect();
+        let mut ids: Vec<String> = Vec::new();
         let views = self.views.iter().map(|view| view.host().to_string());
         for host in (lines.iter().map(|(host, _)| host.clone())).chain(views) {
-            if !order.contains(&host) {
-                order.push(host);
+            if !ids.contains(&host) {
+                ids.push(host);
             }
         }
-        order
-            .into_iter()
+        let mut groups: Vec<HostLines> = (ids.into_iter())
             .filter_map(|id| {
                 let mut mine: Vec<Line> = lines
                     .iter()
@@ -726,7 +724,9 @@ impl SshPage {
                     hidden,
                 })
             })
-            .collect()
+            .collect();
+        groups.sort_by_key(|group| group.name.to_lowercase());
+        groups
     }
 
     /// 主机 `id` 开着的终端（序号）。

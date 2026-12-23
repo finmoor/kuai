@@ -305,7 +305,7 @@ pub struct RepoView {
     split_forced: bool,
     /// 改动视图上一次画出来多宽（本地修改、提交详情、比较各记各的，见
     /// [`RepoView::width_guard`]）
-    diff_seen: [std::rc::Rc<std::cell::Cell<f32>>; 3],
+    diff_seen: [diff_tools::Drawn; 3],
     /// 在改动中搜索：三处各一个搜索条，见 [`diff_search`]
     diff_search: diff_search::DiffSearches,
     _subscriptions: Vec<Subscription>,

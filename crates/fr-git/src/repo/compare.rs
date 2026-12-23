@@ -2205,6 +2205,8 @@ impl RepoView {
         };
         // 图片不显示「二进制文件有差异」，显示两张图（读没读到它自己会写）
         let image = self.compare.image.clone().filter(|_| item.is_some());
+        let guard = (note.is_none() && image.is_none() && viewed.is_none())
+            .then(|| self.width_guard(super::diff_tools::DiffAt::Compare));
         let body: AnyElement = match note {
             _ if viewed.is_some() => div().size_full().children(viewed).into_any_element(),
             _ if image.is_some() => div().size_full().children(image).into_any_element(),
@@ -2244,7 +2246,7 @@ impl RepoView {
                     .flex_1()
                     .min_h_0()
                     .child(body)
-                    .child(self.width_guard(super::diff_tools::DiffAt::Compare))
+                    .children(guard)
                     // 按住 Ctrl 滚滚轮调代码字号
                     .child(fr_ui::zoom::wheel_zoom(self.app.clone())),
             )

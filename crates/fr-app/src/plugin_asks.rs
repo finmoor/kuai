@@ -12,6 +12,7 @@ use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
 use fr_ui::plugin_form::{Changed, Layout, PluginForm};
+use fr_ui::plugin_work;
 use fr_ui::ui;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -81,7 +82,7 @@ fn next(app: &Entity<AppState>, cx: &mut App) {
     let waiting = (asks.queue.iter().map(|ask| ask.owner))
         .chain(shown)
         .collect();
-    fr_ui::plugin_work::asking(waiting, cx);
+    plugin_work::asking(waiting, cx);
     let asks = cx.default_global::<Asks>();
     if asks
         .shown
@@ -184,6 +185,9 @@ impl Render for AskDialog {
             .gap(px(12.))
             .child(
                 div()
+                    .id("plugin-ask-who")
+                    .test_support()
+                    .aria_label(self.who.clone())
                     .text_size(ui::text_px(12.5))
                     .text_color(muted)
                     .child(self.who.clone()),
@@ -241,7 +245,8 @@ fn target(app: &AppState, ask: &FormAsk) -> Option<String> {
 fn open(app: Entity<AppState>, ask: FormAsk, window: &mut Window, cx: &mut App) {
     let form = ask.form.clone();
     let plugin = tf!("插件 {name}", name = form.plugin.as_str());
-    let who = match target(app.read(cx), &ask) {
+    let who = plugin_work::about_whom(ask.owner).or_else(|| target(app.read(cx), &ask));
+    let who = match who {
         Some(host) => format!("{host} · {plugin}"),
         None => plugin,
     };

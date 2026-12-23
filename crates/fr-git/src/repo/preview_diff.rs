@@ -7,7 +7,6 @@
 //!
 //! 表格见 [`super::diff_grid`]，只有一版的照看文件的画法画（[`Shown`]）。
 
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -208,7 +207,7 @@ pub(super) struct PreviewDiff {
 
     find: Find,
     focus: FocusHandle,
-    seen: Rc<Cell<f32>>,
+    seen: diff_tools::Drawn,
 }
 
 impl PreviewDiff {
@@ -1139,7 +1138,7 @@ impl PreviewDiff {
                             .header_visible(false)
                             .size_full(),
                     )
-                    .child(diff_tools::width_guard(self.seen.clone()))
+                    .child(diff_tools::width_guard(&state, self.seen.clone()))
                     .child(fr_ui::zoom::wheel_zoom(self.app.clone())),
             )
             .into_any_element()
