@@ -614,6 +614,34 @@
       "updated": "2026-12-23"
     },
     {
+      "name": "worklog",
+      "version": "1.0.0",
+      "about": "统计各仓库每天 AI 工作和等待您的时长",
+      "about_en": "Tracks how long AI worked and waited for you, per repository and day",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "command",
+          "name": "导出工时…",
+          "name_en": "Export work log…"
+        },
+        {
+          "kind": "page",
+          "name": "工时",
+          "name_en": "Work log"
+        }
+      ],
+      "needs": "Node.js 18 以上",
+      "needs_en": "Node.js 18 or later",
+      "events": [
+        "session"
+      ],
+      "resident": true,
+      "path": "plugins/extra/worklog",
+      "digest": "75c33939853e85624868a25ff73ece51274e98e44f1ca44518a9a3dd80c1bfbc",
+      "updated": "2026-12-23"
+    },
+    {
       "name": "wsl-reach",
       "version": "1.0.0",
       "about": "将 WSL 发行版作为主机管理",

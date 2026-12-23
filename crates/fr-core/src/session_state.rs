@@ -21,10 +21,13 @@
 
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
+use crate::agent::Status;
 use crate::i18n::tr;
 use crate::moment::Moment;
 use crate::program::Program;
-use crate::protocol::SessionStart;
+use crate::protocol::{HookState, SessionStart, TermInfo};
 use crate::tf;
 
 /// 这么久没有新输出就不算在运行了
@@ -192,6 +195,57 @@ pub fn chat_state(
     }
 }
 
+/// 会话在做什么，和有没有人看过无关：交给订阅的插件（[`crate::notice::SESSION`]）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Doing {
+    /// AI 程序在干活
+    Running,
+    /// AI 程序等人确认、回答
+    Waiting,
+    /// 别的：刚打开、做完了、没有 AI 程序的终端
+    Idle,
+    Asleep,
+    /// 程序退出了，会话没了
+    Closed,
+}
+
+/// 会话 `info` 在做什么：连着对话的照对话的状态，没连着的照钩子报的，都没有的看屏幕（同
+/// [`state_of`]）。
+pub fn doing(info: &TermInfo) -> Doing {
+    if !info.alive {
+        return Doing::Closed;
+    }
+    if info.slept.is_some() {
+        return Doing::Asleep;
+    }
+    match (info.talk.as_ref().map(|talk| talk.status), info.hook) {
+        (Some(Status::Running), _) | (None, Some(HookState::Working)) => Doing::Running,
+        (Some(Status::Waiting), _) | (None, Some(HookState::Asking)) => Doing::Waiting,
+        (Some(_), _) | (None, Some(_)) => Doing::Idle,
+        (None, None) => {
+            let now = Moment::now();
+            let work = info.work_ms.map(|ms| now - Duration::from_millis(ms));
+            let kind = kind_of_info(info);
+            let running = state_of(work, None, kind, QUIET, now) == TermState::Running;
+            match running && matches!(kind, Kind::Agent(_)) {
+                true => Doing::Running,
+                false => Doing::Idle,
+            }
+        }
+    }
+}
+
+/// 会话里的 AI 程序（休眠前的也算）；没有是空的。
+pub fn program_in(info: &TermInfo) -> String {
+    match (&info.talk, &info.slept, kind_of_info(info)) {
+        (Some(talk), ..) => talk.agent.id.to_string(),
+        (_, Some(slept), _) if !slept.program.is_empty() => slept.program.clone(),
+        (_, _, Kind::Agent(program)) => program.id.to_string(),
+        _ => String::new(),
+    }
+}
+
 /// 一段时长粗略地说：40 秒、3 分钟、2 小时、1 天。
 pub fn span(duration: Duration) -> String {
     let secs = duration.as_secs();
@@ -307,6 +361,61 @@ mod tests {
         assert_eq!(state(Status::Idle, true, None), TermState::Idle);
         // 一打开就问信任目录的照样要人处理
         assert_eq!(state(Status::Waiting, true, None), TermState::Waiting);
+    }
+
+    #[test]
+    fn 在做什么_照对话_钩子_屏幕的先后_没有_ai_的只有闲着() {
+        use super::{Doing, Status, doing, program_in};
+        use crate::protocol::{HookState, TermInfo, TermSlept};
+        let term = |program: &str, work: u64| TermInfo {
+            alive: true,
+            programs: Some(vec![program.to_string()]),
+            work_ms: Some(work),
+            ..Default::default()
+        };
+        let talk = |status| crate::agent::Brief {
+            agent: Program::CODEX,
+            status,
+            ..Default::default()
+        };
+        let shell = term("pwsh.exe", 1);
+        assert_eq!(
+            (doing(&shell), program_in(&shell).as_str()),
+            (Doing::Idle, "")
+        );
+        // 看屏幕猜的
+        let guessed = term("claude.exe", 1);
+        assert_eq!(doing(&guessed), Doing::Running);
+        assert_eq!(program_in(&guessed), "claude");
+        assert_eq!(doing(&term("claude.exe", 60_000)), Doing::Idle);
+        let hooked = |hook| TermInfo {
+            hook: Some(hook),
+            ..guessed.clone()
+        };
+        assert_eq!(doing(&hooked(HookState::Asking)), Doing::Waiting);
+        assert_eq!(doing(&hooked(HookState::Done)), Doing::Idle);
+        let talking = |status| TermInfo {
+            talk: Some(talk(status)),
+            ..hooked(HookState::Working)
+        };
+        assert_eq!(doing(&talking(Status::Waiting)), Doing::Waiting);
+        // 启动不是干活
+        assert_eq!(doing(&talking(Status::Starting)), Doing::Idle);
+        assert_eq!(program_in(&talking(Status::Idle)), "codex");
+        let slept = TermInfo {
+            slept: Some(TermSlept {
+                program: "opencode".to_string(),
+                ..Default::default()
+            }),
+            ..shell
+        };
+        assert_eq!(doing(&slept), Doing::Asleep);
+        assert_eq!(program_in(&slept), "opencode");
+        let gone = TermInfo {
+            alive: false,
+            ..slept
+        };
+        assert_eq!(doing(&gone), Doing::Closed);
     }
 
     #[test]

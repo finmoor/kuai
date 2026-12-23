@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::form::{self, Cell, Field, Values};
 use crate::i18n::tr;
+use crate::session_state::Doing;
 use crate::tf;
 
 pub mod method {
@@ -68,6 +69,9 @@ impl Kind {
     }
 }
 
+/// 会话的状态变了（[`Notice::state`]）：只给订阅的插件，不经通知渠道发，不在 [`Kind`] 里。
+pub const SESSION: &str = "session";
+
 /// 一种通知类型：内置的（[`Kind`]），或插件声明的。各端照着列出来给人勾。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KindDef {
@@ -99,7 +103,7 @@ pub fn builtin_kinds() -> Vec<KindDef> {
 pub struct Notice {
     /// 这台主机上从 1 起的编号，不重复
     pub seq: u64,
-    /// [`KindDef::id`]
+    /// [`KindDef::id`]，或 [`SESSION`]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
     /// 什么时候（1970 年以来的毫秒数）
@@ -116,6 +120,12 @@ pub struct Notice {
     pub title: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    /// [`SESSION`]：会话变成了哪样
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<Doing>,
+    /// [`SESSION`]：插件刚起来，把现有的给它一遍，不是刚变的
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

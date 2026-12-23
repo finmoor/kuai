@@ -3,7 +3,7 @@
 use super::*;
 
 /// 开发模式下运行一个插件：清单里 `more` 接在共同的几行后面，代码是 `code`。
-fn dev(home: &Home, name: &str, more: &str, code: &str) {
+pub(super) fn dev(home: &Home, name: &str, more: &str, code: &str) {
     let head = format!(
         "protocol = 4\nname = \"{name}\"\nversion = \"0.1.0\"\nrun = [\"node\", \"main.js\"]\n"
     );

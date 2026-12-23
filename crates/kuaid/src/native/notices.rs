@@ -4,12 +4,14 @@
 //! - 有哪几类：内置的四类，和插件声明的（`[[notice]]`，插件用 `host.notice` 报）。
 //! - 从哪知道：盯终端的线程每看一遍，把各个对话现在的样子交过来（[`Notices::observe`]），这里和上一次
 //!   比；定时任务没跑成的由它自己报（[`Notices::task_failed`]）。
+//! - 会话的状态（[`SESSION`]）只给订阅的插件，是状态、不是发生的事：不攒着，交的时候照现在的给，没收到的
+//!   同一个会话只有最新一条。插件每次起来先给一遍现有的（[`Notices::sessions`]）。
 //! - 发：各个去处（渠道、订阅的插件）各排各的，一处卡住不耽误别处。渠道没发出去的隔一阵再试两次；
 //!   订阅的插件没收下的攒着（每家最多 [`PENDING`] 件），下次有事、隔一阵再交。
 //! - 存：`~/.kuai/notify.json`，密码类的另存（[`super::safe`]）。没发完的也在里面，重启后接着发；编号
 //!   接着往下编，重启不重复。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -19,7 +21,9 @@ use fr_core::agent::{AskBrief, AskKind, Brief, Status};
 use fr_core::agent_view::Ctx;
 use fr_core::form;
 use fr_core::i18n::{Lang, scoped, tr};
-use fr_core::notice::{Board, Destination, Kind, Notice, SessionRef, TaskRef};
+use fr_core::notice::{Board, Destination, Kind, Notice, SESSION, SessionRef, TaskRef};
+use fr_core::protocol::TermInfo;
+use fr_core::session_state::{Doing, doing, program_in};
 use fr_core::tasks::RunState;
 use fr_core::tf;
 use fr_plugin::proto::{EventsPush, HostNotice, NotifySend};
@@ -109,12 +113,117 @@ enum To {
 /// 到时候了的一份。
 enum Due {
     Send(Unsent),
-    Push(String, Vec<Notice>),
+    Push(String),
+}
+
+/// 会话状态的订阅：各个会话最近一次变成了哪样（`seq` 是第几件），和各个插件知道到第几件。
+#[derive(Default)]
+struct Sessions {
+    now: BTreeMap<String, Notice>,
+    told: HashMap<String, Told>,
+}
+
+/// 一个订阅的插件知道到哪了。
+#[derive(Default)]
+struct Told {
+    /// 告诉的是哪一个进程（[`Running`] 的 `instance`）：换了一个要从头给
+    to: Option<u64>,
+    seq: u64,
+}
+
+impl Sessions {
+    /// 看了一遍，现在有这些会话。变了的编号接着 `seq`，回有没有变。
+    fn look(&mut self, list: &[TermInfo], seq: &mut u64) -> bool {
+        let before = *seq;
+        let mut stamp = || {
+            *seq += 1;
+            (*seq, now_ms())
+        };
+        let mut open = HashSet::new();
+        for info in list {
+            open.insert(info.term.as_str());
+            let state = doing(info);
+            let session = SessionRef {
+                id: info.term.clone(),
+                name: fr_core::session_name::shown(info),
+                program: program_in(info),
+                cwd: info.cwd.clone(),
+            };
+            let same = |one: &&mut Notice| {
+                let was = one.session.as_ref().map(|session| &session.program);
+                // 退出时程序也没了，不另算一次
+                one.state == Some(state)
+                    && (state == Doing::Closed || was == Some(&session.program))
+            };
+            if let Some(one) = self.now.get_mut(&info.term).filter(same) {
+                // 改了名字的不另报，下次变的时候带上
+                one.session = Some(session);
+                continue;
+            }
+            if state == Doing::Closed && !self.now.contains_key(&info.term) {
+                continue;
+            }
+            let (seq, at) = stamp();
+            let one = Notice {
+                seq,
+                kind: SESSION.to_string(),
+                at,
+                host: fr_core::pair::computer_name(),
+                session: Some(session),
+                state: Some(state),
+                ..Notice::default()
+            };
+            self.now.insert(info.term.clone(), one);
+        }
+        for (_, one) in (self.now.iter_mut()).filter(|(term, _)| !open.contains(term.as_str())) {
+            if one.state != Some(Doing::Closed) {
+                one.state = Some(Doing::Closed);
+                (one.seq, one.at) = stamp();
+            }
+        }
+        before != *seq
+    }
+
+    /// 最近变的是第几件。
+    fn last(&self) -> u64 {
+        (self.now.values()).map(|one| one.seq).max().unwrap_or(0)
+    }
+
+    /// 要给 `name` 的：它知道的以后变了的；`fresh`：刚起来的，给开着的每一个。
+    fn owed(&self, name: &str, fresh: bool) -> Vec<Notice> {
+        let Some(told) = self.told.get(name) else {
+            return Vec::new();
+        };
+        (self.now.values())
+            .filter(|one| match fresh {
+                true => one.state != Some(Doing::Closed),
+                false => one.seq > told.seq,
+            })
+            .map(|one| Notice {
+                first: fresh,
+                ..one.clone()
+            })
+            .collect()
+    }
+
+    /// 都知道已经结束了的不用再记。一直不收的插件不拖着：只留最近的 [`PENDING`] 个。
+    fn tidy(&mut self) {
+        let known = self.told.values().map(|one| one.seq).min().unwrap_or(0);
+        let mut closed: Vec<u64> = (self.now.values())
+            .filter(|one| one.state == Some(Doing::Closed))
+            .map(|one| one.seq)
+            .collect();
+        closed.sort_unstable();
+        let old = (closed.len().checked_sub(PENDING + 1)).map_or(0, |at| closed[at]);
+        self.now
+            .retain(|_, one| one.state != Some(Doing::Closed) || one.seq > known.max(old));
+    }
 }
 
 #[derive(Default)]
 struct State {
     file: Stored<Kept>,
+    sessions: Sessions,
     /// 正在发的：一处同时只发一份
     busy: HashSet<To>,
     /// 没发出去的什么时候再试：发给谁、哪一件（交给插件的是攒着的一起交，写 0）
@@ -124,18 +233,27 @@ struct State {
 impl State {
     /// 到时候了的，和离下一份还有多久。
     fn due(&mut self) -> (Vec<(To, u64, Due)>, Duration) {
-        let State { file, busy, later } = self;
+        let State {
+            file,
+            sessions,
+            busy,
+            later,
+        } = self;
         let kept = file.get();
         let sends = (kept.unsent.iter()).map(|one| {
             let to = To::Channel(one.to.clone());
             (to, one.job.notice.seq, Due::Send(one.clone()))
         });
-        let pushes = (kept.pending.iter())
+        let last = sessions.last();
+        let waiting: BTreeSet<&String> = (kept.pending.iter())
             .filter(|(_, events)| !events.is_empty())
-            .map(|(name, events)| {
-                let push = Due::Push(name.clone(), events.clone());
-                (To::Plugin(name.clone()), 0, push)
-            });
+            .map(|(name, _)| name)
+            .chain(
+                (sessions.told.iter()).filter_map(|(name, one)| (one.seq < last).then_some(name)),
+            )
+            .collect();
+        let pushes = (waiting.into_iter())
+            .map(|name| (To::Plugin(name.clone()), 0, Due::Push(name.clone())));
         let now = Instant::now();
         let mut wait = Duration::from_secs(3600);
         let mut due = Vec::new();
@@ -631,6 +749,51 @@ impl Notices {
         }
     }
 
+    /// 会话现在的样子（`list`，有人订阅才问）：变了的交给订阅了 [`SESSION`] 的插件。
+    pub fn sessions(&self, plugins: &Plugins, list: impl FnOnce() -> Vec<TermInfo>) {
+        let subscribers = plugins.subscribers(SESSION);
+        if subscribers.is_empty() {
+            self.state().sessions = Sessions::default();
+            return;
+        }
+        let list = list();
+        let up: Vec<(String, Option<u64>)> = (subscribers.into_iter())
+            .map(|name| {
+                let instance = plugins.instance(&name);
+                (name, instance)
+            })
+            .collect();
+        let mut state = self.state();
+        let State {
+            file,
+            sessions,
+            later,
+            ..
+        } = &mut *state;
+        (sessions.told).retain(|name, _| up.iter().any(|(one, _)| one == name));
+        let mut seq = file.get().seq;
+        let mut changed = sessions.look(&list, &mut seq);
+        if changed {
+            file.apply(|kept| kept.seq = seq);
+        }
+        for (name, instance) in &up {
+            let told = sessions.told.entry(name.clone()).or_default();
+            // 自己退出又起来的：从头给，不等下一次变
+            if instance.is_some() && told.seq > 0 && told.to != *instance {
+                told.seq = 0;
+                changed = true;
+            }
+        }
+        sessions.tidy();
+        if changed {
+            for (name, _) in up {
+                later.remove(&(To::Plugin(name), 0));
+            }
+            drop(state);
+            self.0.wake.notify_all();
+        }
+    }
+
     /// 插件自己报的一件（`host.notice`）：两行照它给的，去处选了英文的发它写的英文。同一类
     /// [`PLUGIN_GAP`] 以内再报的不收。返回有没有人收。
     pub fn plugin_notice(
@@ -759,7 +922,7 @@ impl Notices {
             };
             match due {
                 Due::Send(one) => notices.deliver(&plugins, &one),
-                Due::Push(name, events) => notices.push(&plugins, &name, events),
+                Due::Push(name) => notices.push(&plugins, &name),
             }
             drop(sending);
         };
@@ -809,30 +972,51 @@ impl Notices {
         }
     }
 
+    /// 攒着的，和会话的状态变成了哪样，照先后；到第几件为止。
+    fn owed(&self, name: &str, instance: u64) -> (Vec<Notice>, u64) {
+        let mut state = self.state();
+        let State { file, sessions, .. } = &mut *state;
+        let kept = file.get();
+        let mut events = kept.pending.get(name).cloned().unwrap_or_default();
+        let fresh = (sessions.told.get(name)).is_some_and(|told| told.to != Some(instance));
+        events.extend(sessions.owed(name, fresh));
+        events.sort_by_key(|one| one.seq);
+        // 存不了盘时编号没记下，照会话的
+        (events, kept.seq.max(sessions.last()))
+    }
+
     /// 把攒着的交给订阅的插件：收下了的清掉，没收下的留着。不订阅了、卸了的那几家的丢掉。
-    fn push(&self, plugins: &Plugins, name: &str, events: Vec<Notice>) {
-        let last = events.last().map_or(0, |one| one.seq);
-        let taken = !plugins.subscribes(name)
-            || (plugins.steady(name))
-                .and_then(|running| running.call::<Value>("events.push", EventsPush { events }))
-                .inspect_err(|err| {
-                    let err = &err.message;
-                    crate::daemon::log(&format!("插件 {name} 没收下订阅的事：{err}"));
-                })
-                .is_ok();
+    fn push(&self, plugins: &Plugins, name: &str) {
+        let given = match plugins.subscribes(name) {
+            false => Ok((None, u64::MAX)),
+            true => plugins.steady(name).and_then(|running| {
+                let (events, last) = self.owed(name, running.instance);
+                if !events.is_empty() {
+                    running.call::<Value>("events.push", EventsPush { events })?;
+                }
+                Ok((Some(running.instance), last))
+            }),
+        };
         let mut state = self.state();
         let key = (To::Plugin(name.to_string()), 0);
-        match taken {
-            true => {
-                state.file.apply(|kept| {
-                    if let Some(left) = kept.pending.get_mut(name) {
-                        left.retain(|one| one.seq > last);
-                    }
-                    kept.pending.retain(|_, left| !left.is_empty());
-                });
+        match given {
+            Ok((to, last)) => {
+                if (state.file.get().pending.get(name)).is_some_and(|left| !left.is_empty()) {
+                    state.file.apply(|kept| {
+                        if let Some(left) = kept.pending.get_mut(name) {
+                            left.retain(|one| one.seq > last);
+                        }
+                        kept.pending.retain(|_, left| !left.is_empty());
+                    });
+                }
+                if let Some(told) = state.sessions.told.get_mut(name) {
+                    *told = Told { to, seq: last };
+                }
                 state.later.remove(&key);
             }
-            false => {
+            Err(err) => {
+                let err = &err.message;
+                crate::daemon::log(&format!("插件 {name} 没收下订阅的事：{err}"));
                 state.later.insert(key, Instant::now() + AGAIN);
             }
         }
@@ -859,6 +1043,7 @@ fn job(
         task,
         title,
         text,
+        ..Notice::default()
     };
     Job {
         notice,
@@ -939,6 +1124,69 @@ mod tests {
             }
         });
         (url, rx)
+    }
+
+    #[test]
+    fn 会话的状态_变了才算_没给的只留最新一条_都知道结束了的不再记() {
+        let term = |term: &str, program: &str, status: Option<Status>| TermInfo {
+            term: term.into(),
+            name: "修登录".into(),
+            cwd: "/app".into(),
+            alive: true,
+            programs: Some(vec![program.to_string()]),
+            talk: status.map(|status| Brief {
+                agent: Program::CLAUDE,
+                status,
+                ..Brief::default()
+            }),
+            ..TermInfo::default()
+        };
+        let mut all = Sessions::default();
+        all.told.insert("log".into(), Told::default());
+        let mut seq = 7;
+        let owed = |all: &Sessions, fresh: bool| -> Vec<(u64, String, Doing, bool)> {
+            (all.owed("log", fresh).into_iter())
+                .map(|one| {
+                    let session = one.session.unwrap();
+                    let who = format!("{} {}", session.id, session.program);
+                    (one.seq, who, one.state.unwrap(), one.first)
+                })
+                .collect()
+        };
+        let is = |seq, who: &str, state, first| (seq, who.to_string(), state, first);
+        // 头一次看到就已经退出的不算
+        let mut gone = term("t3", "claude", None);
+        gone.alive = false;
+        let shell = term("t1", "bash", None);
+        assert!(all.look(&[shell.clone(), gone], &mut seq));
+        assert!(!all.look(&[shell.clone()], &mut seq), "没变");
+        assert_eq!(owed(&all, true), [is(8, "t1 ", Doing::Idle, true)]);
+        assert_eq!(owed(&all, false), [is(8, "t1 ", Doing::Idle, false)]);
+        // 里面起了程序；连着变了几次，没给的只有最后一次
+        all.told.get_mut("log").unwrap().seq = 8;
+        assert!(all.look(&[term("t1", "claude", Some(Status::Idle))], &mut seq));
+        assert!(all.look(&[term("t1", "claude", Some(Status::Running))], &mut seq));
+        assert!(all.look(&[term("t1", "claude", Some(Status::Waiting))], &mut seq));
+        let waiting = is(11, "t1 claude", Doing::Waiting, false);
+        assert_eq!(owed(&all, false), [waiting]);
+        // 没了的：没给过的留着，给过了清掉；刚起来的不用知道
+        assert!(all.look(&[], &mut seq) && !all.look(&[], &mut seq));
+        all.tidy();
+        assert_eq!(
+            owed(&all, false),
+            [is(12, "t1 claude", Doing::Closed, false)]
+        );
+        assert_eq!(owed(&all, true), []);
+        all.told.get_mut("log").unwrap().seq = 12;
+        all.tidy();
+        assert!(all.now.is_empty());
+        // 有一家一直不收：只留最近的
+        all.told.get_mut("log").unwrap().seq = 0;
+        for at in 0..PENDING + 5 {
+            all.look(&[term(&format!("t{}", at + 10), "bash", None)], &mut seq);
+        }
+        all.tidy();
+        assert_eq!(all.now.len(), PENDING + 1);
     }
 
     fn brief(status: Status, ask: Option<&str>) -> Option<Brief> {

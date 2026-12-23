@@ -6,7 +6,7 @@ use super::*;
 const PAGES: &[(&str, usize)] = &[
     ("command", 1),
     ("connect", 3),
-    ("events", 1),
+    ("events", 2),
     ("export", 1),
     ("files", 1),
     ("forge", 1),
@@ -747,6 +747,13 @@ fn 自己盯着的几篇() {
         "{log}"
     );
     assert_eq!(log.lines().count(), 2, "{log}");
+    let one = Example::new(&home, "events", 1);
+    let (method, params, _) = one.said(3);
+    let mut closed = params.clone();
+    closed["events"][0]["state"] = json!("closed");
+    let (_, said) = one.ask(&[(method.clone(), params), (method, closed)]);
+    let at = |text: &str| said.find(text).unwrap_or_else(|| panic!("{said}"));
+    assert!(at("在等确认的：修登录") < at("在等确认的：没有"), "{said}");
 
     // 报过一次就不再报
     let mut one = Example::new(&home, "notice", 0)

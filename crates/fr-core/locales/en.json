@@ -5756,5 +5756,6 @@
   "删除的列": "Deleted column",
   "复制新值": "Copy new value",
   "复制旧值": "Copy old value",
-  "原名「{name}」": "renamed from “{name}”"
+  "原名「{name}」": "renamed from “{name}”",
+  "可读取各个会话的名称、目录和状态。": "Can read the name, directory and state of every session."
 }
