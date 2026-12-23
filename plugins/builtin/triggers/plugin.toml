@@ -3,6 +3,9 @@ protocol = 4
 name = "triggers-official"
 version = "0.1.0"
 
+[uses]
+run = ["git"]
+
 [[trigger]]
 id = "file"
 name = "文件有改动"

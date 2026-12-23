@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { askUser, dataDir, fail, load, pages, run, save, serve } = require("./kuai.js");
+const { askUser, dataDir, fail, load, pages, save, serve } = require("./kuai.js");
 const { Clock, TICK, csv, dayOf, names, shift, span, startOf } = require("./clock.js");
 
 const english = (by) => by?.lang === "en";
@@ -93,11 +93,20 @@ function show(view) {
   };
 }
 
+/** Linux 的桌面上改过的下载目录；没改过、没有桌面的是空的。 */
+function moved(home) {
+  try {
+    const text = fs.readFileSync(path.join(home, ".config", "user-dirs.dirs"), "utf8");
+    return (/^XDG_DOWNLOAD_DIR="(.+)"/m.exec(text)?.[1] ?? "").replace(/^\$HOME(?=\/|$)/, () => home);
+  } catch {
+    return "";
+  }
+}
+
 /** 主机的下载目录；没有的是主目录。 */
-async function downloads() {
+function downloads() {
   const home = os.homedir();
-  const asked = process.platform === "linux" ? await run("xdg-user-dir", ["DOWNLOAD"]).catch(() => null) : null;
-  const wanted = [asked?.code === 0 ? asked.stdout.trim() : "", path.join(home, "Downloads")];
+  const wanted = [process.platform === "linux" ? moved(home) : "", path.join(home, "Downloads")];
   return wanted.find((dir) => dir && fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) ?? home;
 }
 
@@ -141,7 +150,7 @@ async function exportAs({ by }) {
     last: [`${last.slice(0, 7)}-01`, last],
     all: [[...clock.days.keys()].sort()[0], today],
   }[range];
-  const file = write(await downloads(), `${en ? "worklog" : "工时"} ${from} – ${to}`, csv(clock, from, to, en));
+  const file = write(downloads(), `${en ? "worklog" : "工时"} ${from} – ${to}`, csv(clock, from, to, en));
   return { message: en ? `Saved to ${file}` : `已保存到 ${file}`, open: { file } };
 }
 

@@ -50,6 +50,9 @@ pub struct Item {
     pub needs: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub needs_en: String,
+    /// 作者声明会用到什么；没声明是 None
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uses: Option<crate::uses::Uses>,
     /// 订阅了哪几类事
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<String>,
@@ -133,11 +136,6 @@ impl Item {
         (query.to_lowercase().split_whitespace()).all(|word| text.contains(word))
     }
 
-    /// 启用以后能做什么：没装时给人看的，和启用前的确认说的一样。
-    pub fn points(&self) -> Vec<String> {
-        crate::plugins::Grants::from(self).points()
-    }
-
     /// 给人看的系统；都能用的是空的。
     pub fn os_shown(&self) -> String {
         let names: Vec<&str> = self.os.iter().map(|id| os_name(id)).collect();
@@ -191,6 +189,16 @@ pub struct Listed {
     /// 这台主机装不了的原因；能装的是空的
     #[serde(skip_serializing_if = "String::is_empty")]
     pub blocked: String,
+    /// 声明会运行、这台主机上没有的程序
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+}
+
+impl Listed {
+    /// 启用以后能做什么：没装时给人看的，和启用前的确认说的一样。
+    pub fn points(&self) -> Vec<String> {
+        crate::plugins::Grants::from(self).points()
+    }
 }
 
 /// `plugin.store.show`

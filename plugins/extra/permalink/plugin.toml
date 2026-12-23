@@ -8,6 +8,9 @@ run = ["node", "main.js"]
 needs = "Node.js 18 以上、Git"
 needs_en = "Node.js 18 or later, Git"
 
+[uses]
+run = ["git", "ssh"]
+
 [[command]]
 id = "copy"
 name = "复制网页链接"

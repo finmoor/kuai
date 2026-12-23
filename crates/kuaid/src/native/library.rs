@@ -19,6 +19,7 @@ use fr_core::tf;
 use fr_plugin::manifest::{Os, knows_kind, valid_name};
 use serde::{Deserialize, Serialize};
 
+use super::running::{known_path, missing};
 use super::source::{Staged, Taken};
 use super::tree;
 use crate::sync::LockExt as _;
@@ -337,11 +338,13 @@ impl Library {
     pub fn list(&self, ask: &library::ListAsk) -> Listing {
         let (shelf, error) = self.read(ask.refresh);
         let items = shelf.iter().flat_map(|shelf| shelf.note.plugins.iter());
+        let path = known_path();
         Listing {
             plugins: (items.filter(|item| item.matches(&ask.query)))
                 .map(|item| Listed {
                     item: item.clone(),
                     blocked: blocked(item).unwrap_or_default(),
+                    missing: missing(item.uses.as_ref(), path.as_deref()),
                 })
                 .collect(),
             source: (shelf.as_ref()).map_or(String::new(), |shelf| shelf.note.url.clone()),

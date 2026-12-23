@@ -3,6 +3,10 @@ protocol = 4
 name = "notify-official"
 version = "0.1.0"
 
+[uses]
+net = ["api.telegram.org", "*"]
+run = ["curl"]
+
 [[notify]]
 id = "webhook"
 name = "Webhook"

@@ -46,6 +46,11 @@ pub fn check(ctx: &Ctx, dir: &str) -> Result<()> {
         lines.push(format!("{what}{}{provides}", tr("：")));
     }
     lines.extend(crate::native::lint::hidden(&manifest));
+    let path = crate::native::search_path();
+    let missing = crate::native::missing(manifest.uses.as_ref(), path.as_deref());
+    lines.extend(fr_core::uses::absent(&missing));
+    let undeclared = crate::native::lint::undeclared(&dir, &manifest);
+    lines.extend(undeclared.iter().cloned());
     if !manifest.runnable() {
         return Err(out::failed(tr("清单未写明如何运行（run）")));
     }
@@ -77,6 +82,8 @@ pub fn check(ctx: &Ctx, dir: &str) -> Result<()> {
             "version": manifest.version,
             "digest": digest,
             "mistakes": mistakes,
+            "missing": missing,
+            "undeclared": undeclared,
             "samples": samples.len(),
             "wrong": wrong.iter().map(|(name, why)| json!({ "sample": name, "why": why })).collect::<Vec<_>>(),
             "ok": wrong.is_empty() && mistakes.is_empty(),

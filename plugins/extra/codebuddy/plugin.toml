@@ -12,6 +12,11 @@ run = ["node", "main.js"]
 needs = "Node.js 20 以上"
 needs_en = "Node.js 20 or later"
 
+[uses]
+run = ["codebuddy"]
+files = ["~/.codebuddy"]
+env = ["CODEBUDDY_CONFIG_DIR"]
+
 [agent]
 for = "codebuddy"
 

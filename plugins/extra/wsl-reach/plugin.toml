@@ -8,6 +8,9 @@ run = ["node", "main.js"]
 needs = "Node.js 18 以上、WSL"
 needs_en = "Node.js 18 or later, WSL"
 
+[uses]
+run = ["wsl.exe"]
+
 [[reach]]
 id = "wsl"
 name = "WSL 发行版"

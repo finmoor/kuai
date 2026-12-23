@@ -8,6 +8,9 @@ run = ["node", "main.js"]
 needs = "Node.js 18 以上"
 needs_en = "Node.js 18 or later"
 
+# 只用插件自己的数据目录
+[uses]
+
 [[page]]
 id = "todo"
 name = "待办"

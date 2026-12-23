@@ -11,6 +11,7 @@ use fr_core::library::{Given, Item};
 use fr_core::link_rule::opens;
 use fr_core::offers::{Client, Offer, What};
 use fr_core::tf;
+use fr_core::uses::Uses;
 use serde::{Deserialize, Serialize};
 
 use crate::version::{self, Range, Version};
@@ -132,6 +133,9 @@ pub struct Manifest {
     pub needs: String,
     #[serde(default)]
     pub needs_en: String,
+    /// 会用到什么，启用前给人看；没写是「作者未声明」
+    #[serde(default)]
+    pub uses: Option<Uses>,
     #[serde(default)]
     pub agent: Option<Agent>,
     /// 程序表里没有的程序，插件另带的定义
@@ -801,6 +805,7 @@ impl Manifest {
             def.config.as_ref().map_or(Ok(()), |one| one.check())?;
         }
         check_heads(&manifest.heads())?;
+        manifest.uses.as_ref().map_or(Ok(()), Uses::check)?;
         for hosts in &manifest.hosts {
             fr_core::form::check_fields(&hosts.fields)?;
         }
@@ -967,6 +972,7 @@ impl Manifest {
             about_en: self.about_en.clone(),
             needs: self.needs.clone(),
             needs_en: self.needs_en.clone(),
+            uses: self.uses.clone(),
             ..Manifest::default()
         };
         let some = !(self.shell.is_empty() && self.link.is_empty() && self.forge.is_empty());
@@ -1031,6 +1037,7 @@ impl Manifest {
             clients,
             needs: self.needs.clone(),
             needs_en: self.needs_en.clone(),
+            uses: self.uses.clone(),
             events: self.events.subscribe.clone(),
             resident: self.resident,
             declared: self.run.is_empty(),
@@ -1316,6 +1323,34 @@ features = [
             ]
         );
         assert!(Manifest::unread(TEXT).is_empty());
+    }
+
+    #[test]
+    fn 会用到什么_类型不对的装不上_不认得的键找得出来() {
+        let with = |uses: &str| format!("{TEXT}\n{uses}\n");
+        let good = with("[uses]\nnet = [\"*\"]\nrun = [\"git\"]");
+        let manifest = Manifest::parse(&good).unwrap();
+        assert_eq!(manifest.uses.as_ref().unwrap().run, ["git"]);
+        assert_eq!(manifest.listed().uses, manifest.uses);
+        assert!(Manifest::unread(&good).is_empty());
+        // 一样都不用、没有声明不是一回事
+        assert_eq!(
+            Manifest::parse(&with("[uses]")).unwrap().uses,
+            Some(Uses::default())
+        );
+        assert_eq!(Manifest::parse(TEXT).unwrap().uses, None);
+        for wrong in [
+            "[uses]\nnet = \"a.b\"",
+            "[uses]\nrun = [1]",
+            "[uses]\nnet = [\"https://a.b\"]",
+        ] {
+            assert!(Manifest::parse(&with(wrong)).is_err(), "{wrong}");
+        }
+        assert!(Manifest::parse(&format!("uses = [\"git\"]\n{TEXT}")).is_err());
+        assert_eq!(
+            Manifest::unread(&with("[uses]\nnets = [\"a.b\"]")),
+            ["uses.nets"]
+        );
     }
 
     #[test]

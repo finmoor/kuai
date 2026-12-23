@@ -119,6 +119,12 @@ needs = "Node.js 18 以上"       # 起不来时提示用
 needs_en = "Node.js 18 or later"   # 界面是英文时用；不写用 needs
 # resident = true              # 一直跑着，见 docs/notice.md。多数不用写
 
+[uses]                         # 会用到什么，启用前给人看
+net = ["api.github.com"]       # 会连的主机，"*" 是任意
+run = ["git", "docker"]        # 会运行的程序
+files = ["~/.ssh/config"]      # 插件目录、数据目录以外会读写的
+env = ["GITHUB_TOKEN"]         # 会读的环境变量
+
 [[command]]                    # 做什么就写什么，一样都不写的装了没用
 id = "hello"
 name = "打招呼"
@@ -130,6 +136,10 @@ where = ["session", "file", "repo"]
 ```
 
 - 整个插件的几项（`name`、`run`、`resident`……）写在最前面：TOML 里写到第一个 `[[…]]` 后面的算那一样的。
+- `[uses]` 只给人看，不拦：启用前写「作者声明会用到：连接 api.github.com；运行 git、docker……未声明的不会被阻止。」四样用到哪样写哪样；什么都不用的只写 `[uses]` 这一行，整节没有的写「作者未声明……」。
+  - 不用写的：交给它的文件、会话所在的仓库，`run` 里的解释器，Kuai 自己的命令和 `KUAI_` 开头的变量。
+  - `run` 的程序照插件的 `PATH` 找一遍，没有的写「未找到 docker」，不挡着启用。装在别处的把那一处也写上，算同一个程序：`["keepassxc-cli", 'C:\Program Files\KeePassXC\keepassxc-cli.exe']`。
+  - `kuai plugin check` 照字面看一遍 `.js`、`.py` 里用了什么，没声明的提醒一句，不算错。
 - 各样的编号（`id`）只能用小写字母、数字、`-`、`_`。别处写成 `插件名/编号`。
 - `name`、`name_en`、`icon`、`os`、`clients` 哪一种都能写。通知渠道、通知类型、触发器、任务种类、任务步骤、主机来源、密钥来源、shell 不分端，`clients` 写了不管。
 - `os`、`clients` 对不上的不报错，只是看不到：`kuai plugin check`、`dev` 会写明。

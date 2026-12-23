@@ -13,6 +13,7 @@ use fr_core::exec::Tree;
 use fr_core::form;
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_core::uses::Uses;
 use fr_plugin::manifest::{Manifest, Os};
 use fr_plugin::proto::{
     By, ConnectState, Initialize, Initialized, Lanes, TriggerFired, TriggerState,
@@ -642,6 +643,32 @@ pub fn search_path() -> Option<String> {
     }
     let env = crate::launch_env::Env::for_command("");
     env.get("PATH").map(str::to_string)
+}
+
+/// 同 [`search_path`]，只是看看有没有时用：登录 shell 的读过一次就照那次的，不等它再读。
+pub fn known_path() -> Option<String> {
+    #[cfg(debug_assertions)]
+    if cfg!(test) || std::env::var_os("FR_TEST_PATH").is_some() {
+        return search_path();
+    }
+    crate::launch_env::known_path()
+}
+
+/// 作者声明会运行的程序里，`path` 上没有的。
+pub fn missing(uses: Option<&Uses>, path: Option<&str>) -> Vec<String> {
+    let (Some(uses), Some(path)) = (uses, path) else {
+        return Vec::new();
+    };
+    let there = |place: &&str| match place.contains(['/', '\\']) {
+        true => Path::new(place).is_file(),
+        false => find_in(path, place).is_some(),
+    };
+    // 相对的在插件自己的目录里
+    let own = |place: &&str| place.contains('/') && !place.starts_with('/') && !place.contains(':');
+    (uses.programs().into_iter())
+        .filter(|(_, places)| !places.iter().any(|place| own(place) || there(place)))
+        .map(|(name, _)| name.to_string())
+        .collect()
 }
 
 /// 命令 `name` 在 `path` 的哪个目录里。

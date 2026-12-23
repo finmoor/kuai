@@ -12,6 +12,9 @@ run = ["node", "main.js"]
 needs = "Node.js 18 以上"
 needs_en = "Node.js 18 or later"
 
+# 只开一个端口，不往外连
+[uses]
+
 [[setting]]
 id = "token"
 label = "口令"

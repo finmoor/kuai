@@ -6,6 +6,13 @@ run = ["node", "main.js"]
 needs = "Node.js 18 以上"
 needs_en = "Node.js 18 or later"
 
+# 会用到的，启用前给人看。什么都不用的留着 [uses] 这一行
+[uses]
+# net = ["api.example.com"]
+# run = ["git"]
+# files = ["~/.ssh/config"]
+# env = ["GITHUB_TOKEN"]
+
 # 会话、文件、仓库菜单里的一条命令（docs/command.md）
 [[command]]
 id = "hello"

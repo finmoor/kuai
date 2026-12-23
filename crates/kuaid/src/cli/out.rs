@@ -129,10 +129,14 @@ pub fn confirm(ctx: &Ctx, impact: &[String], question: &str) -> Result<()> {
     if ctx.yes {
         return Ok(());
     }
+    let mut err = std::io::stderr().lock();
     if !can_ask() {
+        // 没人答也把影响列出来：加 `--yes` 之前看得到。`--json` 的标准错误是给程序读的
+        for line in impact.iter().filter(|_| !ctx.json) {
+            let _ = writeln!(err, "{line}");
+        }
         return Err(usage(tr("此操作需要确认。请使用 --yes。")));
     }
-    let mut err = std::io::stderr().lock();
     // 经 `--host` 办在别的主机上：写明是哪台
     if let Some(host) = super::client::target() {
         let _ = writeln!(err, "{}", tf!("主机：{name}", name = host));

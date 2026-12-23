@@ -141,7 +141,7 @@ pub fn show(ctx: &Ctx, client: &mut Client, name: &str) -> Result<Option<()>> {
     table.print()?;
     outln!();
     outln!("{}", tr("启用后："));
-    for point in item.points() {
+    for point in one.points() {
         outln!("· {point}");
     }
     outln!();
@@ -167,7 +167,7 @@ fn facts<'a>(item: &Item, source: &str) -> Vec<(&'a str, String)> {
     let all = [
         (tr("系统"), item.os_shown()),
         (tr("客户端"), item.clients_shown()),
-        (tr("需要"), item.needs.clone()),
+        (tr("需要"), item.needs().to_string()),
         (tr("更新于"), item.updated.clone()),
         (tr("来源"), format!("{source} {}", item.path)),
     ];

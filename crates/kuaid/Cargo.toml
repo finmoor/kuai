@@ -32,6 +32,8 @@ clap_complete = "4.5"
 clap_mangen = "0.2"
 # 日志、收发记录里把密码遮掉：一次找好多段字（终端仿真已经带着它）
 aho-corasick = "1.1"
+# `kuai plugin check` 在插件的代码里找它连谁、运行什么（fr-core 已经带着它）
+regex-lite = "0.1.9"
 # 表格按显示宽度对齐（中文占两格）
 unicode-width = "0.2"
 # 导入别的程序存的会话：解它们存的密码（Xshell、SecureCRT、FinalShell），读 GBK、UTF-16 的文件

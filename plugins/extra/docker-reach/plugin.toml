@@ -8,6 +8,9 @@ run = ["node", "main.js"]
 needs = "Node.js 18 以上、Docker 或 Podman"
 needs_en = "Node.js 18 or later, Docker or Podman"
 
+[uses]
+run = ["docker"]
+
 [[reach]]
 id = "docker"
 name = "Docker 容器"

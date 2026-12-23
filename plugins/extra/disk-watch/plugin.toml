@@ -11,6 +11,9 @@ needs_en = "Node.js 18.15 or later"
 # 隔几分钟看一次磁盘：一直跑着
 resident = true
 
+# 只看各个磁盘还剩多少
+[uses]
+
 [[notice]]
 id = "low"
 name = "磁盘将满"

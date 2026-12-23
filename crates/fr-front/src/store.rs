@@ -414,7 +414,7 @@ pub fn intro_view(
             .collect(),
         points: match (whole, listed) {
             (Some(plugin), _) => plugin.points(),
-            (None, Some(one)) => one.item.points(),
+            (None, Some(one)) => one.points(),
             (None, None) => Vec::new(),
         },
         gives,
@@ -620,7 +620,7 @@ mod tests {
                 path: format!("plugins/extra/{name}"),
                 ..Item::default()
             },
-            blocked: String::new(),
+            ..Listed::default()
         }
     }
 
