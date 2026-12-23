@@ -31,10 +31,10 @@ function changed(origin) {
   }, 1000);
 }
 
-/** 填的网址；没写 `http://` 的补上。 */
+/** 填的网址；没写 `http://` 的补上。没填的说一声，界面上有「插件设置…」。 */
 function address() {
   const text = String(settings.url ?? "").trim();
-  if (!text) return null;
+  if (!text) throw fail("请在插件的设置中填写网址", { en: "Set the address in the plugin settings" });
   const url = parse(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`);
   if (!url || !["http:", "https:"].includes(url.protocol)) throw fail(`网址无效：${text}`, { en: `Invalid address: ${text}` });
   return url;
@@ -43,10 +43,6 @@ function address() {
 async function show({ by }) {
   const en = by?.lang === "en";
   const url = address();
-  if (!url) {
-    const text = en ? "Set the address in the plugin's settings." : "请在插件的设置中填写网址。";
-    return { blocks: [{ kind: "text", text }] };
-  }
   const proxy = new Proxy({
     address: url,
     // 网址里写了账号的：用它

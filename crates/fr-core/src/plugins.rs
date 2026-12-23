@@ -452,6 +452,20 @@ pub struct UsingItem {
     pub client: String,
 }
 
+/// 插件报的做到哪了：请求的参数里带 `"progress": true` 的，当流的一块发来。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    /// 哪个插件报的
+    pub plugin: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default)]
+    pub done: u64,
+    /// 不知道一共多少的是 0
+    #[serde(default)]
+    pub total: u64,
+}
+
 impl Outcome {
     /// 提示里写什么：插件回的一句，复制了的加一行「已复制」。空的不用提示（只打开了网址、什么都没回）。
     pub fn note(&self) -> String {

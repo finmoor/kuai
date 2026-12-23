@@ -256,8 +256,13 @@ pub fn serve(
     mut out: TcpStream,
 ) {
     let head_only = request.method == "HEAD";
+    let framed = request.header("sec-fetch-dest") == Some("iframe");
     let refuse = |out: &mut TcpStream, status: u16, said: &str| {
-        let _ = open(text(status, said)).write(out, false, head_only);
+        let answer = match framed {
+            true => tell(status, said),
+            false => open(text(status, said)),
+        };
+        let _ = answer.write(out, false, head_only);
     };
     let rest = &request.target[VIEW_PATH.len()..];
     let web = &shared.web;
@@ -593,6 +598,25 @@ fn open(response: Response) -> Response {
     response
         .header("X-Content-Type-Options", "nosniff")
         .header("Access-Control-Allow-Origin", "*")
+}
+
+/// 放在框里的网页打不开：原因交给外面的 Kuai 页面，由它照自己的样子画（网页版的 PluginPage.tsx 收）。
+fn tell(status: u16, said: &str) -> Response {
+    let said = json!({ "kuaiView": said })
+        .to_string()
+        .replace('<', "\\u003c");
+    let page = format!(
+        "<!doctype html><meta charset=utf-8><script>parent.postMessage({said},\"*\")</script>"
+    );
+    Response::new(status)
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .header(
+            "Content-Security-Policy",
+            "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'",
+        )
+        .body(page.into_bytes())
 }
 
 fn preflight(request: &Request) -> Response {

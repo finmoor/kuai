@@ -4,7 +4,7 @@
 use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::offers::What;
-use fr_core::plugins::{LinkAsk, Options, OptionsAsk, Outcome, RunAsk, Using};
+use fr_core::plugins::{LinkAsk, Open, Options, OptionsAsk, Outcome, RunAsk, Using};
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::store::Reach;
 use fr_core::tf;
@@ -33,6 +33,14 @@ pub(super) fn failed(plugin: &str, what: &str) -> impl Fn(RpcError) -> ApiError 
         };
         ApiError::new(code, err.said())
     }
+}
+
+/// 事情已经做完了，插件要的一样没做成：别的照样回，提示里附一句。
+fn add(done: &mut Outcome, missed: &str) {
+    done.message = match done.message.is_empty() {
+        true => missed.to_string(),
+        false => format!("{}\n{missed}", done.message),
+    };
 }
 
 impl Native {
@@ -104,31 +112,37 @@ impl Native {
             };
             match term(id) {
                 Some(term) => term.insert(&insert.text),
-                // 命令已经做完了：别的几样照样回，附一句没插成
-                None => {
-                    let missed = tr("终端会话已结束，未能插入文字");
-                    done.message = match done.message.is_empty() {
-                        true => missed.to_string(),
-                        false => format!("{}\n{missed}", done.message),
-                    };
-                }
+                None => add(&mut done, tr("终端会话已结束，未能插入文字")),
             }
         }
-        done.open = done.open.filter(|open| {
-            let file = std::path::Path::new(&open.file);
-            match (
-                open.session.as_str(),
-                open.file.as_str(),
-                open.page.as_str(),
-            ) {
-                (id, "", "") => term(id).is_some(),
-                ("", _, "") => file.is_absolute() && file.exists(),
-                ("", "", page) => (page.split_once('/'))
-                    .is_some_and(|(plugin, id)| self.0.plugins.offer(plugin, "page", id).is_some()),
-                _ => false,
-            }
-        });
+        if let Some(open) = &done.open
+            && let Err(missed) = self.reachable(open, |id| term(id).is_some())
+        {
+            done.open = None;
+            add(&mut done, &missed);
+        }
         Ok(done)
+    }
+
+    /// 要跳过去看的那一样还在不在；不在了的说一句。
+    fn reachable(&self, open: &Open, alive: impl Fn(&str) -> bool) -> Result<(), String> {
+        let (session, file, page) = (&open.session, &open.file, &open.page);
+        match (session.is_empty(), file.is_empty(), page.is_empty()) {
+            (false, true, true) if alive(session) => Ok(()),
+            (false, true, true) => Err(tr("会话已结束").to_string()),
+            (true, false, true) => match std::path::Path::new(file) {
+                path if path.is_absolute() && path.exists() => Ok(()),
+                _ => Err(tf!("文件不存在：{file}", file)),
+            },
+            (true, true, false) => {
+                let (plugin, id) = page.split_once('/').unwrap_or((page, ""));
+                match self.0.plugins.offer(plugin, "page", id) {
+                    Some(_) => Ok(()),
+                    None => Err(tf!("页面不存在：{page}", page)),
+                }
+            }
+            _ => Err(tr("打开目标无效").to_string()),
+        }
     }
 
     /// `reach.command`：不经 ssh 怎么进到 `reach`。命令照 [`search_path`] 找好，把它带上。`wake`：没

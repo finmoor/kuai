@@ -323,14 +323,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             }
             let ask = api::Configure {
                 name: name.clone(),
-                values: super::notify::parse(&one.settings, &values)?,
-            };
-            // 没提到的照原来的
-            let mut merged = one.values.clone();
-            merged.extend(ask.values);
-            let ask = api::Configure {
-                name: name.clone(),
-                values: merged,
+                values: super::notify::over(&one.settings, &one.values, &values)?,
             };
             closing(ctx, &mut client, &name)?;
             let list: Plugins = client.call_as(m::CONFIGURE, json!(ask))?;
@@ -920,10 +913,7 @@ fn hosts(
     if !values.is_empty() || user.is_some() || key.is_some() {
         let one = listed.sources.first();
         let one = one.ok_or_else(|| out::not_found(tr("主机来源"), &hosts))?;
-        let mut merged = one.values.clone();
-        if !values.is_empty() {
-            merged.extend(super::notify::parse(&one.fields, values)?);
-        }
+        let merged = super::notify::over(&one.fields, &one.values, values)?;
         let key = match key.as_deref() {
             None | Some("") => key,
             Some(key) => Some(super::ssh::find_key(&client.store()?, key)?.id.clone()),

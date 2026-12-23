@@ -3,7 +3,7 @@
 //! 内容三选一：几块（[`Block`]）、一个网页、一个终端。插件给的先由 kuaid 查一遍再发给各端，各端不用防怪
 //! 东西；不认得的、写坏的块读成 [`Shape::Other`]，画它的 `text`。
 
-use serde::de::Deserializer;
+use serde::de::{DeserializeOwned, Deserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -216,6 +216,84 @@ impl Content {
     }
 }
 
+/// 左栏、列表里能用的图标，就是 Lucide 的名字；别的不画。三端都带着这些：改了要运行
+/// `tools/make-android-icons.py`，安卓、网页的两份照这里生成。
+pub const ICONS: &[&str] = &[
+    "activity",
+    "archive",
+    "bell",
+    "book-open",
+    "bookmark",
+    "bug",
+    "calendar",
+    "chart-column",
+    "check",
+    "circle",
+    "circle-check",
+    "circle-x",
+    "clock",
+    "cloud",
+    "code",
+    "container",
+    "cpu",
+    "database",
+    "download",
+    "eye",
+    "file",
+    "file-code",
+    "file-diff",
+    "file-text",
+    "files",
+    "flag",
+    "flask-conical",
+    "folder",
+    "folder-git-2",
+    "folder-open",
+    "git-branch",
+    "git-commit-horizontal",
+    "git-merge",
+    "git-pull-request",
+    "globe",
+    "hammer",
+    "hard-drive",
+    "house",
+    "image",
+    "info",
+    "key-round",
+    "link",
+    "list",
+    "list-todo",
+    "lock",
+    "mail",
+    "map",
+    "message-square",
+    "monitor",
+    "network",
+    "package",
+    "pin",
+    "play",
+    "plug",
+    "plus",
+    "refresh-cw",
+    "rocket",
+    "search",
+    "server",
+    "settings",
+    "shield",
+    "square",
+    "star",
+    "tag",
+    "terminal",
+    "trash",
+    "triangle-alert",
+    "upload",
+    "user",
+    "users",
+    "wrench",
+    "x",
+    "zap",
+];
+
 /// 左栏的一项，列表里的一项。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -228,7 +306,7 @@ pub struct Item {
     pub detail: String,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
     pub status: Option<Status>,
-    /// Kuai 自带的图标的名字（`tag`、`fileText`）；不认得的不画
+    /// 图标的名字，[`ICONS`] 里的
     #[serde(skip_serializing_if = "String::is_empty")]
     pub icon: String,
     /// 分段：写在这一段头一项上面
@@ -362,7 +440,8 @@ pub enum Shape {
         #[serde(default = "yes")]
         open: bool,
     },
-    /// 不认得的、写坏的：显示 `text`，没有就不画
+    /// 不认得的：显示 `text`，没有就不画。认得的种类写坏了的 `kind` 是空的：留着种类的话，各端读回来
+    /// 会当成一张没有格子的表单
     #[serde(untagged, skip_deserializing)]
     Other {
         kind: String,
@@ -424,7 +503,9 @@ impl<'de> Deserialize<'de> for Block {
         Ok(Block {
             id: word("id"),
             what: Shape::deserialize(&value).unwrap_or_else(|_| Shape::Other {
-                kind: word("kind"),
+                kind: Some(word("kind"))
+                    .filter(|kind| !Shape::KINDS.contains(&kind.as_str()))
+                    .unwrap_or_default(),
                 text: word("text"),
             }),
         })
@@ -437,10 +518,13 @@ pub fn faults(blocks: &Value) -> Vec<String> {
         for (index, block) in blocks.as_array().into_iter().flatten().enumerate() {
             let at = format!("{at}[{index}]");
             let kind = block["kind"].as_str().unwrap_or_default();
-            if let Err(err) = Shape::deserialize(block)
+            if kind.is_empty() {
+                found.push(format!("{at}：没有写 kind"));
+            } else if let Err(err) = Shape::deserialize(block)
                 && Shape::KINDS.contains(&kind)
             {
-                found.push(format!("{at}（{kind}）：{err}"));
+                let why = wrong(block).unwrap_or_else(|| err.to_string());
+                found.push(format!("{at}（{kind}）：{why}"));
             }
             walk(&block["blocks"], &format!("{at}.blocks"), found);
         }
@@ -448,6 +532,52 @@ pub fn faults(blocks: &Value) -> Vec<String> {
     let mut found = Vec::new();
     walk(blocks, "blocks", &mut found);
     found
+}
+
+/// 哪一格写得不对：整块读不出来时，挨个读各种块带的几格（同名的几种块里写法一样）。
+fn wrong(block: &Value) -> Option<String> {
+    fn one<T: DeserializeOwned>(block: &Value, key: &str) -> Option<String> {
+        let value = &block[key];
+        if value.is_null() {
+            return None;
+        }
+        let said = T::deserialize(value).err()?;
+        Some(format!("{key}：{said}"))
+    }
+    fn each<T: DeserializeOwned>(block: &Value, key: &str) -> Option<String> {
+        let Some(all) = block[key].as_array() else {
+            return one::<Vec<T>>(block, key);
+        };
+        (all.iter().enumerate()).find_map(|(index, value)| {
+            let said = T::deserialize(value).err()?;
+            Some(format!("{key}[{index}]：{said}"))
+        })
+    }
+    let needs: &[&str] = match block["kind"].as_str()? {
+        "text" | "code" | "diff" => &["text"],
+        "image" => &["path"],
+        _ => &[],
+    };
+    (needs.iter())
+        .find(|key| block[**key].is_null())
+        .map(|key| format!("没有写 {key}"))
+        .or_else(|| one::<String>(block, "text"))
+        .or_else(|| one::<String>(block, "lang"))
+        .or_else(|| one::<String>(block, "path"))
+        .or_else(|| one::<String>(block, "alt"))
+        .or_else(|| one::<String>(block, "title"))
+        .or_else(|| one::<String>(block, "submit"))
+        .or_else(|| one::<bool>(block, "open"))
+        .or_else(|| one::<f64>(block, "done"))
+        .or_else(|| one::<f64>(block, "total"))
+        .or_else(|| each::<Column>(block, "columns"))
+        .or_else(|| each::<Row>(block, "rows"))
+        .or_else(|| each::<(Value, Value)>(block, "pairs"))
+        .or_else(|| each::<Item>(block, "items"))
+        .or_else(|| each::<Field>(block, "fields"))
+        .or_else(|| one::<Values>(block, "values"))
+        .or_else(|| each::<String>(block, "set"))
+        .or_else(|| each::<Button>(block, "buttons"))
 }
 
 /// 认不得的值当没写：后来的版本多出一种颜色，不能让整块画不出来。
@@ -486,6 +616,23 @@ fn yes() -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn 插件能用的图标三端都有() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
+        let kotlin = "android/app/src/main/kotlin/io/github/finmoor/kuai/ui/PluginIcons.kt";
+        for made in ["web/src/pluginIcons.ts", kotlin] {
+            let made = std::fs::read_to_string(format!("{root}{made}")).unwrap();
+            let names: Vec<&str> = (made.lines())
+                .filter_map(|line| line.trim_start().strip_prefix('"')?.split('"').next())
+                .collect();
+            assert_eq!(names, ICONS, "先运行 tools/make-android-icons.py");
+        }
+        let doc = std::fs::read_to_string(format!("{root}plugins/docs/page.md")).unwrap();
+        for name in ICONS {
+            assert!(doc.contains(&format!("`{name}`")), "文档里没写 {name}");
+        }
+    }
 
     #[test]
     fn 各种块读得进写得出_不认得的_写坏的留着种类和字() {
@@ -532,11 +679,12 @@ mod tests {
             text: text.into(),
         };
         assert_eq!(inner[0].what, other("later", "新的"));
-        // 认得的种类，少了要紧的
-        assert_eq!(inner[1].what, other("code", ""));
-        let faults = faults(&blocks);
-        assert_eq!(faults.len(), 1, "{faults:?}");
-        assert!(faults[0].starts_with("blocks[4].blocks[1]（code）"));
+        // 认得的种类，少了要紧的：不留种类，免得各端读回来又当成那一种
+        assert_eq!(inner[1].what, other("", ""));
+        assert_eq!(
+            faults(&blocks),
+            ["blocks[4].blocks[1]（code）：没有写 text"]
+        );
         // 各端读回来是同一份
         let again: Vec<Block> = serde_json::from_value(json!(read)).unwrap();
         assert_eq!(again, read);

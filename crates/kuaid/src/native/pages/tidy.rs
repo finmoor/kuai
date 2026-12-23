@@ -105,6 +105,14 @@ struct Tidy {
     faults: Vec<String>,
 }
 
+/// 认得的种类写得不对：只写一句话。种类不留，留着的话各端读回来又当成那一种。
+fn broken(text: String) -> Shape {
+    Shape::Other {
+        kind: String::new(),
+        text,
+    }
+}
+
 fn says(text: String) -> Block {
     Block {
         id: String::new(),
@@ -165,6 +173,18 @@ impl Tidy {
         id
     }
 
+    /// 图标的名字：不认得的去掉。
+    fn icon(&mut self, icon: String) -> String {
+        if icon.is_empty() || fr_core::view::ICONS.contains(&icon.as_str()) {
+            return icon;
+        }
+        let said = format!("没有名为 {} 的图标", self.id(icon));
+        if !self.faults.contains(&said) {
+            self.faults.push(said);
+        }
+        String::new()
+    }
+
     fn items(&mut self, items: Vec<Item>) -> Vec<Item> {
         let mut left = ITEMS;
         self.items_in(items, &mut left, DEPTH)
@@ -186,7 +206,7 @@ impl Tidy {
                 text,
                 detail: self.line(item.detail),
                 status: item.status,
-                icon: self.id(item.icon),
+                icon: self.icon(item.icon),
                 group: self.line(item.group),
                 children: match depth {
                     0 | 1 => Vec::new(),
@@ -264,13 +284,10 @@ impl Tidy {
                     self.faults
                         .push(format!("image.path 不是主机上文件的完整路径：{path}"));
                     let alt = self.line(alt);
-                    Shape::Other {
-                        kind: "image".into(),
-                        text: match alt.is_empty() {
-                            true => tr("图片不存在").to_string(),
-                            false => alt,
-                        },
-                    }
+                    broken(match alt.is_empty() {
+                        true => tr("图片不存在").to_string(),
+                        false => alt,
+                    })
                 }
             },
             Shape::Table { mut columns, rows } => {
@@ -350,10 +367,17 @@ impl Tidy {
                 },
                 open,
             },
-            Shape::Other { kind, text } => Shape::Other {
-                kind: self.line(kind),
-                text: self.text(text),
-            },
+            Shape::Other { kind, text } => {
+                let text = self.text(text);
+                match kind.is_empty() {
+                    // 认得的种类写坏了：没有自己的字也说一声，不悄悄少一块
+                    true if text.is_empty() => broken(tr("无法显示此内容").to_string()),
+                    _ => Shape::Other {
+                        kind: self.line(kind),
+                        text,
+                    },
+                }
+            }
         };
         (shape, more)
     }
@@ -370,10 +394,7 @@ impl Tidy {
         fields.truncate(FIELDS);
         if let Err(said) = form::check_fields(&fields) {
             self.faults.push(format!("form：{said}"));
-            return Shape::Other {
-                kind: "form".into(),
-                text: tr("表单无效").to_string(),
-            };
+            return broken(tr("表单无效").to_string());
         }
         for field in &mut fields {
             field.source = false;
@@ -473,13 +494,7 @@ mod tests {
             { "kind": "form", "fields": [{ "id": "a" }, { "id": "a" }] },
         ]));
         assert!(matches!(&found[0].what, Shape::Image { .. }));
-        assert_eq!(
-            found[1].what,
-            Shape::Other {
-                kind: "image".into(),
-                text: "标志".into()
-            }
-        );
+        assert_eq!(found[1].what, broken("标志".into()));
         let Shape::List { items } = &found[2].what else {
             panic!("{found:?}");
         };
@@ -498,8 +513,45 @@ mod tests {
         assert!(!fields[0].source);
         assert_eq!(json!(values), json!({ "name": "甲" }));
         assert_eq!(set, &["token", "key"]);
-        assert!(matches!(&found[4].what, Shape::Other { kind, .. } if kind == "form"));
+        assert_eq!(found[4].what, broken("表单无效".into()));
         assert_eq!(faults.len(), 2, "{faults:?}");
+    }
+
+    #[test]
+    fn 写错的说清是哪一格_各端读回来不会当成空的一块() {
+        let (found, faults) = blocks(json!([
+            { "id": "a", "kind": "form", "fields": [{ "id": "x" }, { "id": "y", "kind": "select" }] },
+            { "kind": "table", "rows": [{ "cells": ["1"], "buttons": [{ "id": 3 }] }] },
+            { "text": "没写种类" },
+            { "kind": "code", "lang": "rust" },
+            { "kind": "later" },
+        ]));
+        assert!(
+            faults[0].starts_with(
+                "blocks[0]（form）：fields[1]：unknown variant `select`, expected one of `text`"
+            ),
+            "{faults:?}"
+        );
+        assert!(faults[1].starts_with("blocks[1]（table）：rows[0]：invalid type: integer `3`"));
+        assert_eq!(faults[2], "blocks[2]：没有写 kind");
+        assert_eq!(faults[3], "blocks[3]（code）：没有写 text");
+        assert_eq!(faults.len(), 4, "{faults:?}");
+        let again: Vec<Block> = serde_json::from_value(json!(found)).unwrap();
+        let said: Vec<Shape> = again.into_iter().map(|block| block.what).collect();
+        let other = |kind: &str, text: &str| Shape::Other {
+            kind: kind.into(),
+            text: text.into(),
+        };
+        assert_eq!(
+            said,
+            [
+                other("", "无法显示此内容"),
+                other("", "无法显示此内容"),
+                other("", "没写种类"),
+                other("", "无法显示此内容"),
+                other("later", ""),
+            ]
+        );
     }
 
     #[test]

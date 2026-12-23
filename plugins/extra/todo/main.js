@@ -108,7 +108,7 @@ function show(view) {
       ? [
           { id: ALL, text: en ? "All" : "全部", detail: count(list.items) },
           ...(loose.length ? [{ id: LOOSE, text: en ? "No repository" : "未关联仓库", detail: count(loose) }] : []),
-          ...repos.map(({ repo, name, left }) => ({ id: repo, text: name, detail: String(left), icon: "folderGit", group: en ? "Repositories" : "仓库" })),
+          ...repos.map(({ repo, name, left }) => ({ id: repo, text: name, detail: String(left), icon: "folder-git-2", group: en ? "Repositories" : "仓库" })),
         ]
       : [],
     blocks,

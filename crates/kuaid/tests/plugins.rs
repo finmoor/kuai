@@ -3683,7 +3683,7 @@ const commands = {
       signal.addEventListener("abort", () => log("停手了"));
     }),
   write: async () => ({ message: "写好了", insert: { text: "echo in\u001bserted\n" }, open: { session: "none" } }),
-  gone: async () => ({ message: "写好了", insert: { session: "t999", text: "x" } }),
+  gone: async () => ({ message: "写好了", insert: { session: "t999", text: "x" }, open: { file: "/none/x" } }),
   async leak() {
     process.stdout.write(`顺手写的 ${settings.token}\n`);
     process.stderr.write(`标准错误 ${settings.token}\n${"长".repeat(30000)}\n`);
@@ -3836,10 +3836,10 @@ fn 公共的几样_谁发起的_问人_密钥_选项_停手_插字() {
         log.contains("停手了").then_some(())
     });
 
-    // 插进会话的输入框，没有按回车；不在了的会话不跳过去
+    // 插进会话的输入框，没有按回车；要跳过去的会话不在了，附一句
     let term = home.kuai(&["session", "new", "-q"]);
     let done = home.json(&["plugin", "run", "kit/write", "--session", &term]);
-    assert_eq!(done, json!({ "message": "写好了" }));
+    assert_eq!(done, json!({ "message": "写好了\n会话已结束" }));
     home.wait("插进去的字", || {
         let screen = home.kuai(&["session", "capture", &term]);
         (screen.matches("echo inserted").count() == 1).then_some(())
@@ -3848,7 +3848,10 @@ fn 公共的几样_谁发起的_问人_密钥_选项_停手_插字() {
     // 会话没了：别的照样做完，附一句
     let (ok, out, err) = run("gone", &[]);
     assert!(ok, "{err}");
-    assert_eq!(out, "写好了\n终端会话已结束，未能插入文字");
+    assert_eq!(
+        out,
+        "写好了\n终端会话已结束，未能插入文字\n文件不存在：/none/x"
+    );
     // 报的错、日志里的密码遮掉；往标准输出写的别的字记下来，不碍事；太长的一行截断
     let (ok, _, err) = run("leak", &[]);
     assert!(!ok && err.contains("登录失败 ***"), "{err}");

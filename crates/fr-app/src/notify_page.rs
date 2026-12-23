@@ -378,8 +378,8 @@ fn cells(
         .border_t_1()
         .border_color(border)
         .child(div().flex_1().min_w(px(120.)).child(name))
-        .child(div().flex_1().min_w(px(80.)).child(kinds))
-        .child(div().w(px(150.)).min_w(px(110.)).child(state))
+        .child(div().flex_1().flex_grow(2.).min_w(px(80.)).child(kinds))
+        .child(div().w(px(130.)).min_w(px(110.)).child(state))
         .child(div().flex_none().w(px(212.)).child(act))
 }
 

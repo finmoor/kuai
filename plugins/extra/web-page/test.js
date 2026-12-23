@@ -180,7 +180,7 @@ test("整个起来：没填网址的说一声，填了的给网页，关了端�
     return { one, open: () => one.call("view.open", { key: "1", page: "page", by }) };
   };
   const empty = await start({});
-  assert.equal((await empty.open()).result.blocks[0].text, "请在插件的设置中填写网址。");
+  assert.equal((await empty.open()).error.message, "请在插件的设置中填写网址");
   await empty.one.end();
   const bad = await start({ url: "file:///etc/passwd" });
   assert.match((await bad.open()).error.message, /网址无效/);

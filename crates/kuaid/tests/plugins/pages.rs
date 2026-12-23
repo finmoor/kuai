@@ -241,8 +241,8 @@ fn 页面_web_page() {
         shown["plugin"]["offers"][0]["name"].clone()
     };
     assert_eq!(name(), "网页");
-    let text = home.kuai(&["plugin", "view", "web-page/page"]);
-    assert!(text.contains("请在插件的设置中填写网址"), "{text}");
+    let err = home.fails(&["plugin", "view", "web-page/page"]);
+    assert!(err.contains("请在插件的设置中填写网址"), "{err}");
 
     // 上游：另一个网站连不到
     let site = listener();
@@ -400,7 +400,7 @@ fn 页面_怪东西收拾过再给_退出了重新打开_终端不算会话() {
         std::fs::read_to_string(file).unwrap_or_default()
     };
 
-    // 怪东西：控制字符没了，地址、路径不对的没了，不认得的写它的 text，密码不给
+    // 怪东西：控制字符没了，地址、路径不对的没了，不认得的写它的 text，写坏的不留种类，密码不给
     let shown = home.json(&["plugin", "view", "odd/blocks"]);
     let text = shown.to_string();
     for bad in [
@@ -420,7 +420,7 @@ fn 页面_怪东西收拾过再给_退出了重新打开_终端不算会话() {
     let kinds: Vec<&str> = (shown["blocks"].as_array().unwrap().iter())
         .map(|one| one["kind"].as_str().unwrap_or_default())
         .collect();
-    assert_eq!(kinds[..4], ["text", "image", "list", "hologram"]);
+    assert_eq!(kinds[..5], ["text", "", "list", "hologram", ""]);
     assert_eq!(shown["blocks"][1]["text"], "没有");
     assert_eq!(shown["blocks"][3]["text"], "全息");
     assert_eq!(shown["blocks"][5]["set"], json!(["token"]));
