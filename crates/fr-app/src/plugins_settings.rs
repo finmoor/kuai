@@ -164,11 +164,12 @@ impl Render for SettingsDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let danger = cx.theme().danger;
         v_flex()
+            // 焦点的外框画在框外面，留出位置免得被裁掉：对话框在标题下面裁一次，滚动区自己裁一次
+            .pt(px(4.))
             .gap(px(10.))
             .child(
                 div()
                     .id("plugin-settings")
-                    // 焦点的外框画在框外面，留出位置免得被裁掉
                     .m(px(-4.))
                     .p(px(4.))
                     .max_h(px(420.))

@@ -337,7 +337,7 @@ impl PluginPage {
         let title = tf!("无法打开「{name}」", name = tab.name.as_str());
         let plugins = self.plugins.read(cx);
         let settings = (plugins.row(&tab.plugin)).is_some_and(|row| row.settings.is_some());
-        let name = tab.plugin.clone();
+        let (name, logged) = (tab.plugin.clone(), tab.plugin.clone());
         let retry = ui::note_button(Button::new("plugin-retry"), tr("重试"))
             .primary()
             .on_click(cx.listener(|this, _, window, cx| this.retry(window, cx)));
@@ -354,6 +354,13 @@ impl PluginPage {
                                 })),
                         )
                     })
+                    .child(
+                        ui::note_button(Button::new("plugin-page-log"), tr("查看日志")).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                crate::plugin_log::open(&this.app, &this.host, &logged, window, cx)
+                            }),
+                        ),
+                    )
                     .child(self.manage_button(cx)),
             )
             .into_any_element()

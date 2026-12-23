@@ -559,7 +559,7 @@ fn shape(block: &Block, at: &str) -> Option<ViewShape> {
                 true => trc("表单", "提交").to_string(),
                 false => submit.clone(),
             },
-            single: fields.len() == 1 && fields[0].kind != form::Kind::Bool,
+            single: matches!(&fields[..], [one] if one.kind != form::Kind::Bool && !one.multiline),
         },
         Shape::Buttons { buttons: all } => ViewShape::Buttons {
             buttons: buttons(all),

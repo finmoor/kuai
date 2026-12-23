@@ -102,8 +102,8 @@ const board = pages({
   lost: { show: () => { throw fail("未登录"); } },
   setup: { show: () => {
     if (!settings.place) throw fail("未填写地址");
-    return { blocks: [{ kind: "text", text: "好了" }] };
-  } },
+    return { blocks: [{ kind: "text", text: "好了" }, { id: "words", kind: "form", fields: [{ id: "text", label: "内容", multiline: true }], submit: "存" }] };
+  }, actions: { words: ({ values }) => ({ copy: values.text }) } },
 });
 serve(board.methods, { on: board.on });
 "##,
@@ -260,6 +260,19 @@ async fn 插件的页面打不开_填了设置再试_停用了能在原处启用
         window,
         "plugin-why"
     )));
+    // 「查看日志」：起来时说的都在
+    cx.wait_for(handle, WAIT, settled("plugin-page-log")).await;
+    in_window(cx, handle, |window, cx| window.click("plugin-page-log", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, ("plugin-log-line", 0usize))
+    })
+    .await;
+    cx.wait_for(handle, WAIT, settled("plugin-log-close")).await;
+    in_window(cx, handle, |window, cx| {
+        window.click("plugin-log-close", cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| !shown(window, "plugin-log"))
+        .await;
     in_window(cx, handle, |window, cx| {
         window.click("plugin-page-settings", cx)
     });
@@ -278,6 +291,20 @@ async fn 插件的页面打不开_填了设置再试_停用了能在原处启用
     })
     .await;
     cx.wait_for(handle, WAIT, closed).await;
+
+    // 多行的框：回车换行，Ctrl+回车提交
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-field", 0usize), cx);
+        window.input("一", cx);
+        window.press("enter", cx);
+        window.input("二", cx);
+        window.press("ctrl-enter", cx);
+    });
+    wait(cx, "多行框里 Ctrl+回车提交", |cx| {
+        let copied = cx.read_from_clipboard();
+        copied.and_then(|item| item.text()).as_deref() == Some("一\n二")
+    })
+    .await;
 
     // 右键停用：标签没了，页面留着，说已停用；启用以后接着看
     in_window(cx, handle, |window, cx| window.right_click(tab(1), cx));
