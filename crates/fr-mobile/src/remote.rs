@@ -412,6 +412,19 @@ pub struct RemoteSaved {
     pub note: String,
 }
 
+/// 「连接」「测试连接」的结果；填得不对的是报错，不在这里。
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum RemoteTried {
+    /// 添加的连上了
+    Opened { opened: RemoteOpened },
+    /// 测试的能连上；`text` 是插件说的一句，可以是空的
+    Passed { text: String },
+    /// 没连上：原因
+    Refused { reason: String },
+    /// 点了取消、弹框里不答
+    Cancelled,
+}
+
 /// 一次「测试连接」「连接」，能取消。
 #[derive(uniffi::Object)]
 pub struct RemoteRun {
@@ -568,14 +581,13 @@ impl Core {
         self.save_remote(&host, &conn, &draft, base.as_ref())
     }
 
-    /// 添加一台并连上：连上了才算加好，回打开了哪一样。没连上的删掉刚加的主机和密码：点了取消、弹框里不答的是
-    /// None，别的是原因。
+    /// 添加一台并连上：连上了才算加好，回打开了哪一样。没连上的删掉刚加的主机和密码。
     pub fn remote_add(
         &self,
         host: String,
         draft: RemoteDraft,
         run: Arc<RemoteRun>,
-    ) -> Result<Option<RemoteOpened>, CoreError> {
+    ) -> Result<RemoteTried, CoreError> {
         let conn = self.live(&host)?;
         let view = match &draft {
             RemoteDraft::Ssh { .. } => "terminal".to_string(),
@@ -593,11 +605,12 @@ impl Core {
         };
         let why = match done {
             Ok(term) => {
-                return Ok(Some(RemoteOpened {
+                let opened = RemoteOpened {
                     host: id,
                     view,
                     term,
-                }));
+                };
+                return Ok(RemoteTried::Opened { opened });
             }
             Err(why) => why,
         };
@@ -611,19 +624,21 @@ impl Core {
         if matches!(&draft, RemoteDraft::Ssh { secret, .. } if !secret.is_empty()) {
             let _ = runtime().block_on(conn.ssh_secret(&id, None));
         }
-        match why {
-            Some(reason) if crate::prompts::declined() == declined => Err(said(reason)),
-            _ => Ok(None),
-        }
+        Ok(match why {
+            Some(reason) if crate::prompts::declined() == declined => {
+                RemoteTried::Refused { reason }
+            }
+            _ => RemoteTried::Cancelled,
+        })
     }
 
-    /// 照正填着的试一次能不能连上：回插件说的一句。点了取消、弹框里不答的是 None。
+    /// 照正填着的试一次能不能连上。
     pub fn remote_test(
         &self,
         host: String,
         form: RemoteForm,
         run: Arc<RemoteRun>,
-    ) -> Result<Option<String>, CoreError> {
+    ) -> Result<RemoteTried, CoreError> {
         let conn = self.live(&host)?;
         let stored = stored(&conn, &form.id);
         let ask = (self.inner)
@@ -641,12 +656,14 @@ impl Core {
             }
             Err(anyhow::anyhow!(tr("主机连接已断开")))
         }));
-        match done {
-            None => Ok(None),
-            Some(Ok(done)) => Ok(Some(done.message)),
-            Some(Err(err)) if ApiError::code_of(&err) == Some(ErrorCode::Cancelled) => Ok(None),
-            Some(Err(err)) => Err(err.into()),
-        }
+        Ok(match done {
+            Some(Ok(done)) => RemoteTried::Passed { text: done.message },
+            Some(Err(err)) if ApiError::code_of(&err) != Some(ErrorCode::Cancelled) => {
+                let CoreError::Failed { reason } = err.into();
+                RemoteTried::Refused { reason }
+            }
+            _ => RemoteTried::Cancelled,
+        })
     }
 
     /// 自动列出的主机 `id` 另存一份，之后和来源没有关系；返回新的编号。
