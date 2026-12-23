@@ -236,6 +236,11 @@
     <plurals name="unpushed"><item quantity="one">%d commit not pushed</item><item quantity="other">%d commits not pushed</item></plurals>
     <plurals name="files_count"><item quantity="one">%d file</item><item quantity="other">%d files</item></plurals>
     <string name="no_changes">No changes in the working tree</string>
+    <string name="request_source">Source</string>
+    <string name="request_target">Target</string>
+    <string name="request_review">Review</string>
+    <string name="checks">Checks</string>
+    <string name="checks_count">Checks · %1$s passed</string>
     <string name="files_truncated">Too many files; only the first ones are listed</string>
     <string name="untracked">Untracked</string>
     <string name="conflicted">Conflicted</string>

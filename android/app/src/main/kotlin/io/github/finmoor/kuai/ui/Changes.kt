@@ -33,6 +33,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,17 +91,17 @@ private fun Counts(added: UInt?, removed: UInt?) {
 }
 
 @Composable
-private fun RefreshButton(onClick: () -> Unit) {
+internal fun RefreshButton(busy: Boolean = false, onClick: () -> Unit) {
     val label = stringResource(R.string.refresh)
     Box(
-        Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = label },
+        Modifier.size(44.dp).clip(CircleShape).clickable(enabled = !busy, onClick = onClick).semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        Ico(R.drawable.ic_refresh_cw, kuai.fg, size = 20.dp)
+        if (busy) Spinner(18.dp) else Ico(R.drawable.ic_refresh_cw, kuai.fg, size = 20.dp)
     }
 }
 
-/** 查看改动（只读）：会话所在仓库没提交的改动，和 HEAD 比。`name` 是仓库的名字。 */
+/** 查看改动（只读）：会话所在仓库没提交的改动，和 HEAD 比；顶上是当前分支的合并请求。`name` 是仓库的名字。 */
 @Composable
 fun ChangesScreen(core: Core, host: String, dir: String, name: String, onBack: () -> Unit, onFile: (ChangedView) -> Unit) {
     BackHandler(onBack = onBack)
@@ -116,15 +117,35 @@ fun ChangesScreen(core: Core, host: String, dir: String, name: String, onBack: (
     var more by remember { mutableStateOf(false) }
     var held by remember { mutableStateOf<ChangedView?>(null) }
     val sub = listOf(name, view?.branch.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
+    val feed = rememberForge(core, host, dir)
+    val turn by feed.turn.collectAsState()
+    val strip = remember(feed, turn) { feed.forge.strip(zoneMinutes()) }
+    // 换了分支、又改了文件：读到新的再换掉
+    val moved = remember(feed, turn) { feed.forge.moved() }
+    val from = remember(feed) { moved }
+    LaunchedEffect(feed, moved) {
+        if (moved != from) call { core.repoChanges(host, dir) }.onSuccess { load = Load.Done(it) }
+    }
+    // 点进去看着的：合并请求的编号、提交
+    var request by rememberSaveable(dir) { mutableStateOf<List<String>?>(null) }
+    request?.let { (id, commit) ->
+        RequestScreen(feed, name, id, commit) { request = null }
+        return
+    }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TitleBar(stringResource(R.string.changes), sub, onBack) {
-            RefreshButton { round++ }
+            RefreshButton {
+                round++
+                feed.forge.refresh()
+            }
             if (view != null && commands.isNotEmpty()) BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { more = true }
         }
         when (val now = load) {
             is Load.Busy -> Box(Modifier.fillMaxWidth().padding(top = 64.dp), contentAlignment = Alignment.Center) { Spinner(22.dp) }
             is Load.Failed -> Empty(R.drawable.ic_triangle_alert, now.reason)
-            is Load.Done -> ChangesList(now.value, onLong = { held = it }, onFile)
+            is Load.Done -> ChangesList(now.value, onLong = { held = it }, onFile) {
+                if (strip != null) RequestStrip(strip, onOpen = { request = listOf(strip.request, strip.commit) }) { feed.forge.refresh() }
+            }
         }
     }
     if (more && view != null) RepoCommands(name, view.root, commands) { more = false }
@@ -157,11 +178,12 @@ private fun ChangedSheet(core: Core, host: String, file: ChangedView, onDismiss:
 }
 
 @Composable
-private fun ChangesList(view: ChangesView, onLong: (ChangedView) -> Unit, onFile: (ChangedView) -> Unit) {
+private fun ChangesList(view: ChangesView, onLong: (ChangedView) -> Unit, onFile: (ChangedView) -> Unit, top: @Composable () -> Unit) {
     val p = kuai
     // 横屏时内容限宽居中，滑动仍是整个宽度
     BoxWithConstraints(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = sideOf(maxWidth))) {
+            item { top() }
             if (view.ahead > 0u) {
                 item {
                     Strip(R.drawable.ic_arrow_up, pluralStringResource(R.plurals.unpushed, view.ahead.toInt(), view.ahead.toInt()))

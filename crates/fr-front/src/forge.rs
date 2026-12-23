@@ -481,6 +481,15 @@ pub struct CheckList {
     pub items: Vec<CheckLine>,
 }
 
+/// 一行里写检查的结果：「检查 3/5 通过」；不知道有几项的写「检查通过」，没有检查是空的。
+pub fn checks_text(kind: CheckKind, count: &str) -> String {
+    match (kind, count) {
+        (CheckKind::None, _) => String::new(),
+        (kind, "") => checked(kind).to_string(),
+        (_, count) => tf!("检查 {count} 通过", count),
+    }
+}
+
 pub fn checks(checks: &Checks) -> CheckList {
     let ran = |one: &&Check| !matches!(one.state, Outcome::Skipped | Outcome::None);
     let all = checks.items.iter().filter(ran).count();

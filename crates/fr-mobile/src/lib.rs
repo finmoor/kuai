@@ -13,6 +13,7 @@ pub mod chat;
 pub mod export;
 pub mod fields;
 pub mod files;
+pub mod forge;
 pub mod form;
 pub mod forward;
 pub mod hosts;

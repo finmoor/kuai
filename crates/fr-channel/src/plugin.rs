@@ -110,6 +110,12 @@ impl Connection {
         async move { Ok(web.await?.web) }.boxed()
     }
 
+    /// 托管平台的合并请求、检查（`plugin.forge.*`）：问什么由 `fr_front::forge::ForgeBook` 给，结果原样交回它。
+    pub fn plugin_forge(&self, method: &str, params: Value) -> BoxFuture<'static, Result<Value>> {
+        let call = self.call(method, params, Vec::new());
+        async move { Ok(call.await?.0) }.boxed()
+    }
+
     /// 密钥来源里有哪些。
     pub fn plugin_secrets(&self, ask: &SecretsAsk) -> BoxFuture<'static, Result<Secrets>> {
         self.read(m::SECRET_LIST, json!(ask))
