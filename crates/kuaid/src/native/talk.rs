@@ -383,6 +383,12 @@ struct Core {
     handed: Option<Instant>,
     /// 干过活（问过它）：没干过、记录里也没有终端开了以后的是刚打开的（[`Brief::blank`]）
     worked: bool,
+    /// 告诉过会话在干活了（[`Session::turn`]）
+    told: bool,
+    /// 最近一次看到它在干活的时候（Unix 毫秒）
+    busy_until: u64,
+    /// 两次读记录之间问完、答完了一轮，没赶上看它干活
+    missed: bool,
     /// 照画面、钩子、记录合成的状态。给外面的在 `state` 里：第一句话还拿着时，停在输入框上不算闲着
     stage: Status,
 
@@ -607,6 +613,9 @@ impl Talk {
                 held: None,
                 handed: None,
                 worked: false,
+                told: false,
+                busy_until: 0,
+                missed: false,
                 stage: Status::Starting,
                 locate_at: None,
                 locate_now: true,
@@ -986,6 +995,12 @@ impl Talk {
         }
         core.tail = records.tail;
         core.open_turn = records.open_turn;
+        // 用户最后说的那句比最近一次看到它干活还晚，这一轮又已经完了：没赶上看
+        let said = (records.items.iter().rev())
+            .find(|rec| matches!(rec.item.body, fr_core::agent::Body::User { .. }));
+        if let Some(rec) = said.filter(|_| !opening && !core.open_turn && !core.told) {
+            core.missed |= rec.item.at > core.busy_until;
+        }
         core.watched = records.watched;
         if let Some(info) = records.info {
             // 旧的不盖新的
@@ -1497,6 +1512,21 @@ impl Talk {
         let compacting = (view.as_ref())
             .and_then(|view| view.progress.as_ref())
             .is_some_and(|progress| progress.why == "compact");
+        // 会话照它记最近一次干活的时候。闲着时自己压缩对话的不算，干到一半压缩的接着算。拿着 `core` 告诉它：
+        // 几处同时合成时，先后不会颠倒
+        let busy = status == Status::Running && (core.told || !compacting);
+        let missed = std::mem::take(&mut core.missed);
+        if let Some(session) = self.session.upgrade() {
+            if busy != core.told || (missed && !busy) {
+                session.turn(busy);
+            } else if status == Status::Idle && core.r#gen.is_some() && !core.open_turn {
+                session.rested(self.asked(&core));
+            }
+        }
+        if busy || core.told {
+            core.busy_until = now_ms();
+        }
+        core.told = busy;
         let shown = view.as_ref().map(|view| &view.status);
         // 在对话里换过模型：记录里写的模型变了（新的一轮答过了）以后照记录
         if (core.picked_model.as_ref()).is_some_and(|(_, was)| *was != core.info.model) {
@@ -1778,10 +1808,7 @@ impl Talk {
         }
         let mut brief = core.state.info.brief();
         brief.home = Some(self.login.home.clone());
-        // 最后一条比终端还早的是接着以前的对话开的，在这里没问过。没写时间的当问过
-        let asked = (core.state.items.last())
-            .is_some_and(|item| item.at == 0 || item.end.unwrap_or(item.at) >= self.opened);
-        brief.blank = !core.worked && !asked;
+        brief.blank = !core.worked && !self.asked(&core);
         let hushed = (core.hushed.as_ref())
             .filter(|(_, since)| since.elapsed() < HUSH)
             .map(|(id, _)| id.as_str());
@@ -1792,6 +1819,12 @@ impl Talk {
             }
         }
         Some(brief)
+    }
+
+    /// 在这个终端里问过它：记录的最后一条比终端还早的是接着以前的对话开的，没问过。没写时间的当问过。
+    fn asked(&self, core: &Core) -> bool {
+        (core.state.items.last())
+            .is_some_and(|item| item.at == 0 || item.end.unwrap_or(item.at) >= self.opened)
     }
 
     /// 认出了是哪个对话，记录也读过一遍，状态也定下来了：整份推出去不是空的。
@@ -1860,6 +1893,9 @@ impl Talk {
             "items": core.state.items.len(),
             "more_before": core.state.first > 0,
             "open_turn": core.open_turn,
+            "worked": core.worked,
+            "told": core.told,
+            "held": core.held.as_ref().map(|(_, sent)| sent),
             "watched": core.watched,
             "hook": core.hook.map(|(state, _)| state),
             "by": core.state.info.by,

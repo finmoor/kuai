@@ -365,8 +365,17 @@ struct State {
     viewed: Option<Moment>,
     /// 里面的 AI 程序的钩子报的（见 `crate::hooks`）：有就不看屏幕猜干没干活。回到 shell 时去掉
     hook: Option<crate::hooks::Hooked>,
+    /// 连着的对话报的（[`Session::turn`]）：没有钩子的程序照它，也不看屏幕猜
+    turn: Option<Turn>,
     /// 现在的大小只在某个客户端看着时有效（见 [`Session::resize`]）
     held: Option<Held>,
+}
+
+/// 连着的对话（`crate::native`）报的：在干活，或者那时停下了。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    Working,
+    Stopped(Moment),
 }
 
 /// 只在一个客户端看着时有效的大小：手机打开电脑上的终端，改成手机的大小；手机不看了（切走、切到
@@ -415,11 +424,24 @@ impl State {
             && !self.screen.shows_near_end(SPINNER_ROWS, &[COMPACTING])
     }
 
-    /// 最近一次干活的时候：有钩子按钩子（在干的是现在），没有看屏幕（[`Activity::work`]）。
+    /// 最近一次干活的时候：有钩子按钩子，没有的按连着的对话（在干的都是现在），都没有看屏幕
+    /// （[`Activity::work`]）。
     fn work(&self, now: Moment) -> Option<Moment> {
-        match self.hook {
-            Some(hook) => hook.work(now),
-            None => self.activity.work,
+        match (self.hook, self.turn) {
+            (Some(hook), _) => hook.work(now),
+            (None, Some(Turn::Working)) => Some(now),
+            (None, Some(Turn::Stopped(at))) => Some(at),
+            (None, None) => self.activity.work,
+        }
+    }
+
+    /// 里面的 AI 程序退出了，回到 shell：钩子、对话报的作废，最近一次干活的时候留着。
+    fn left(&mut self) {
+        self.hook = None;
+        match self.turn.take() {
+            Some(Turn::Working) => self.activity.work = Some(Moment::now()),
+            Some(Turn::Stopped(at)) => self.activity.work = Some(at),
+            None => {}
         }
     }
 
@@ -966,9 +988,8 @@ impl Session {
             None => self.running(procs),
         };
         let mut state = self.state.locked();
-        // 程序退出、回到了 shell：钩子报的作废
         if programs.is_empty() {
-            state.hook = None;
+            state.left();
         }
         let size = state.screen.size();
         let ago = |at: Moment| now.since(at).as_millis() as u64;
@@ -1044,7 +1065,7 @@ impl Session {
                 && event == fr_core::protocol::HookEvent::Idle
                 && let Some(next) = &mut next
             {
-                next.stopped = state.activity.work;
+                next.stopped = state.work(Moment::now());
             }
             // 报做完时干活的字可能还没擦掉：记下现在的，擦掉以后再冒出来才算接着干
             state.hook = next.map(|hook| crate::hooks::Hooked {
@@ -1054,10 +1075,34 @@ impl Session {
         }
     }
 
-    /// 钩子报的作废：里面的程序退出了（见 [`Registry::sweep`]）。
+    /// 钩子、对话报的作废：里面的程序退出了（见 [`Registry::sweep`]）。
     fn unhook_if_idle(&self, procs: &programs::Procs) {
-        if self.state.locked().hook.is_some() && self.running(procs).is_empty() {
-            self.state.locked().hook = None;
+        let told = {
+            let state = self.state.locked();
+            state.hook.is_some() || state.turn.is_some()
+        };
+        if told && self.running(procs).is_empty() {
+            self.state.locked().left();
+        }
+    }
+
+    /// 连着的对话报的：开始干活，或者刚停下。没有钩子的程序照它算最近一次干活的时候：答得快的，屏幕上
+    /// 来不及认；停下以后屏幕再重画也不算。
+    pub fn turn(&self, working: bool) {
+        self.state.locked().turn = Some(match working {
+            true => Turn::Working,
+            false => Turn::Stopped(Moment::now()),
+        });
+    }
+
+    /// 连着的对话闲着，没赶上看它干活（刚认出来、刚升级完）：最近一次干活照现在记着的定住。`asked`：
+    /// 在这个终端里问过它，没记着的就是刚才。
+    pub fn rested(&self, asked: bool) {
+        let mut state = self.state.locked();
+        if state.turn.is_none() {
+            state.turn = (state.activity.work)
+                .or(asked.then(Moment::now))
+                .map(Turn::Stopped);
         }
     }
 
@@ -2012,6 +2057,7 @@ impl Registry {
                 marks: Vec::new(),
                 viewed: None,
                 hook: None,
+                turn: None,
                 held: None,
             }),
             registry: Arc::downgrade(&self.0),
@@ -2442,6 +2488,7 @@ impl Registry {
                 viewed: frozen.viewed,
                 // 钩子报的不带过来：下一次报来以前看屏幕（干活的时刻带过来了）
                 hook: None,
+                turn: None,
                 held: None,
             }),
             registry: Arc::downgrade(&self.0),
@@ -3364,6 +3411,45 @@ pub(crate) mod tests {
         session.output(b"\r\nhello");
         session.tick();
         assert!(registry.list()[0].work_ms.is_some_and(|ms| ms < 5_000));
+    }
+
+    #[test]
+    fn 连着对话的_没有钩子也不看屏幕_停下以后重画不算() {
+        let (registry, fakes) = fake_registry();
+        let (out, mut inbox) = mailbox();
+        open(&registry, "/repo", 1, 1, &out);
+        inbox.opened();
+        let fake = fakes.locked()[0].clone();
+        let session = fake.session.locked().clone().unwrap();
+        *fake.programs.locked() = vec!["pi".to_string()];
+        let work = || registry.list()[0].work_ms;
+        session.rested(false);
+        assert_eq!(work(), None, "还没干过");
+        // 答得快，屏幕上来不及认：照样算
+        session.turn(true);
+        assert_eq!(work(), Some(0), "在干的是现在");
+        session.turn(false);
+        let stopped = session.last_work().unwrap();
+        // 停下以后敲字、重画，时刻不往后挪
+        session.typed(b"/model\r".to_vec());
+        session.output(b"\r\n* Hashing (2s) esc to interrupt");
+        session.tick();
+        session.rested(true);
+        assert_eq!(session.last_work(), Some(stopped));
+        // 回到 shell：时刻留着，接着看屏幕
+        fake.programs.locked().clear();
+        assert!(work().is_some());
+        assert_eq!(session.last_work(), Some(stopped));
+        session.typed(b"claude\r".to_vec());
+        session.output(b"\x1b[2J\x1b[H> ");
+        session.tick();
+        let typed = session.last_work().unwrap();
+        assert_ne!(typed, stopped);
+        // 没赶上看它干活的：照屏幕上认出来的定住
+        session.rested(true);
+        session.output(b"\r\n* Hashing (2s) esc to interrupt");
+        session.tick();
+        assert_eq!(session.last_work(), Some(typed));
     }
 
     #[test]
