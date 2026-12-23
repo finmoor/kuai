@@ -27,6 +27,7 @@ pub mod plog;
 pub mod plugins;
 pub mod prompts;
 pub mod remote;
+pub mod servers;
 pub mod ssh;
 pub mod sshpage;
 pub mod start;
