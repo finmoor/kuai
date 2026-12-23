@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "plugins/commands.rs"]
+mod commands;
 #[path = "plugins/compare.rs"]
 mod compare;
 #[path = "plugins/docs.rs"]
@@ -3629,6 +3631,11 @@ name = "插进没了的会话"
 where = ["repo"]
 
 [[command]]
+id = "serve"
+name = "打开主机上的网页"
+where = ["repo"]
+
+[[command]]
 id = "leak"
 name = "把令牌写得到处都是"
 where = ["repo"]
@@ -3684,6 +3691,7 @@ const commands = {
     }),
   write: async () => ({ message: "写好了", insert: { text: "echo in\u001bserted\n" }, open: { session: "none" } }),
   gone: async () => ({ message: "写好了", insert: { session: "t999", text: "x" }, open: { file: "/none/x" } }),
+  serve: async () => ({ url: "http://localhost:3000/app", insert: { text: "x" } }),
   async leak() {
     process.stdout.write(`顺手写的 ${settings.token}\n`);
     process.stderr.write(`标准错误 ${settings.token}\n${"长".repeat(30000)}\n`);
@@ -3716,7 +3724,9 @@ fn 公共的几样_谁发起的_问人_密钥_选项_停手_插字() {
 
     // 照系统、照哪一端筛；看得到它带来什么
     let commands = home.kuai(&["plugin", "commands", "-q"]);
-    let known = ["login", "who", "slow", "write", "gone", "leak", "odd"];
+    let known = [
+        "login", "who", "slow", "write", "gone", "serve", "leak", "odd",
+    ];
     assert_eq!(commands, known.map(|id| format!("kit/{id}")).join("\n"));
     let shown = home.kuai(&["plugin", "show", "kit"]);
     assert!(
@@ -3836,8 +3846,19 @@ fn 公共的几样_谁发起的_问人_密钥_选项_停手_插字() {
         log.contains("停手了").then_some(())
     });
 
-    // 插进会话的输入框，没有按回车；要跳过去的会话不在了，附一句
+    // 要插的字原样交回来，写明是哪个会话；要跳过去的会话不在了，附一句
     let term = home.kuai(&["session", "new", "-q"]);
+    let ask = json!({
+        "plugin": "kit", "command": "write", "target": { "kind": "session", "session": term },
+    });
+    let done: Value =
+        serde_json::from_str(&home.kuai(&["api", "plugin.run", &ask.to_string()])).unwrap();
+    let insert = json!({ "session": term, "text": "echo inserted" });
+    assert_eq!(
+        done,
+        json!({ "message": "写好了\n会话已结束", "insert": insert })
+    );
+    // 命令行：没有对话的会话直接插进去，没有按回车
     let done = home.json(&["plugin", "run", "kit/write", "--session", &term]);
     assert_eq!(done, json!({ "message": "写好了\n会话已结束" }));
     home.wait("插进去的字", || {
@@ -3848,9 +3869,14 @@ fn 公共的几样_谁发起的_问人_密钥_选项_停手_插字() {
     // 会话没了：别的照样做完，附一句
     let (ok, out, err) = run("gone", &[]);
     assert!(ok, "{err}");
+    assert_eq!(out, "写好了\n会话已结束，未能插入文字\n文件不存在：/none/x");
+    let ask = json!({ "term": "t999", "text": "x" });
+    let err = home.fails(&["api", "session.insert", &ask.to_string()]);
+    assert!(err.contains("会话已结束"), "{err}");
+    // 没有会话可插的附一句；主机自己的网址标出来
     assert_eq!(
-        out,
-        "写好了\n终端会话已结束，未能插入文字\n文件不存在：/none/x"
+        home.json(&["plugin", "run", "kit/serve", "--repo", "."]),
+        json!({ "message": "没有可插入的会话", "url": "http://localhost:3000/app", "local": true })
     );
     // 报的错、日志里的密码遮掉；往标准输出写的别的字记下来，不碍事；太长的一行截断
     let (ok, _, err) = run("leak", &[]);

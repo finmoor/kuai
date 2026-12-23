@@ -195,7 +195,9 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 command: id.to_string(),
                 target,
             };
-            outcome(ctx, moving(&mut client, m::RUN, json!(ask))?)
+            let mut done = moving(&mut client, m::RUN, json!(ask))?;
+            insert(&mut done, &mut |method, params| client.call(method, params))?;
+            outcome(ctx, done)
         }
         PluginCmd::View {
             key,
@@ -634,6 +636,30 @@ fn with_values(pairs: &[String]) -> Result<fr_core::form::Values> {
         .collect())
 }
 
+/// 做完了要往会话里插字的：没有对话的贴进终端，有对话的留着写出来（贴进去的看着对话的人看不到，还会挡住
+/// 下一句）。`call`：问 kuaid。
+pub fn insert(
+    done: &mut api::Outcome,
+    call: &mut dyn FnMut(&str, serde_json::Value) -> Result<serde_json::Value>,
+) -> Result<()> {
+    use fr_core::protocol::{SessionInsert, TermInfo, method as calls};
+    let Some(insert) = &done.insert else {
+        return Ok(());
+    };
+    let mut listed = call(calls::SESSION_LIST, json!({}))?;
+    let all: Vec<TermInfo> = serde_json::from_value(listed["items"].take())?;
+    let talks = (all.iter()).any(|info| info.term == insert.session && info.talks());
+    if !talks {
+        let ask = SessionInsert {
+            term: insert.session.clone(),
+            text: insert.text.clone(),
+        };
+        call(calls::SESSION_INSERT, json!(ask))?;
+        done.insert = None;
+    }
+    Ok(())
+}
+
 /// 命令、点开的链接做完了回的。命令行里不替人打开网址、不动剪贴板：照样写出来。
 pub fn outcome(ctx: &Ctx, done: api::Outcome) -> Result<()> {
     if ctx.json {
@@ -643,10 +669,12 @@ pub fn outcome(ctx: &Ctx, done: api::Outcome) -> Result<()> {
         errln!("{field}{}{reason}", tr("："));
     }
     let open = done.open.unwrap_or_default();
+    let insert = done.insert.unwrap_or_default();
     for line in [
         &done.message,
         &done.url,
         &done.copy,
+        &insert.text,
         &open.session,
         &open.file,
         &open.page,
@@ -691,7 +719,7 @@ fn links(
                 false => tr("识别到多个链接，请只写其中一个"),
             }));
         };
-        let done = match url {
+        let mut done = match url {
             Some(url) => api::Outcome {
                 url: url.clone(),
                 ..api::Outcome::default()
@@ -706,6 +734,7 @@ fn links(
                 moving(client, m::LINK_OPEN, json!(ask))?
             }
         };
+        insert(&mut done, &mut |method, params| client.call(method, params))?;
         return outcome(ctx, done);
     }
     // 对得上、网址却凑不齐的：说明差什么

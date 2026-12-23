@@ -168,7 +168,8 @@ pub fn view(ctx: &Ctx, client: &mut Client, ask: View) -> Result<()> {
             item: ask.item.clone().unwrap_or_default(),
             values,
         };
-        let outcome: Outcome = serde_json::from_value(now.call(m::VIEW_ACTION, json!(act))?)?;
+        let mut outcome: Outcome = serde_json::from_value(now.call(m::VIEW_ACTION, json!(act))?)?;
+        super::plugin::insert(&mut outcome, &mut |method, params| now.call(method, params))?;
         done = Some(outcome);
     } else if !ask.values.is_empty() {
         return Err(out::usage(tr("请用 --action 指定要提交的表单")));

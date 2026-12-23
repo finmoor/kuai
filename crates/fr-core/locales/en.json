@@ -3534,7 +3534,6 @@
   "命令发送失败：常驻进程已退出": "Could not send the command: the daemon exited",
   "未找到程序配置，无法信任运行目录。运行时可能需要确认。": "Program configuration not found; cannot trust the working directory. The run may ask for confirmation.",
   "未找到终端会话（可能已结束）": "Terminal session not found (it may have ended)",
-  "终端会话已结束，未能插入文字": "The terminal session has ended; the text was not inserted",
   "「{moved}」已更改，请重新填写「{secret}」": "“{moved}” has changed; enter “{secret}” again",
   "{value}（默认）": "{value} (default)",
   "标准输出中有非协议内容：{line}": "Not a protocol message on standard output: {line}",
@@ -5710,5 +5709,7 @@
   "命令|插件": "Commands",
   "文件系统|插件": "File systems",
   "通知类型|插件": "Notification types",
-  "触发器|插件": "Triggers"
+  "触发器|插件": "Triggers",
+  "会话已结束，未能插入文字": "The session has ended; the text was not inserted",
+  "没有可插入的会话": "No session to insert into"
 }

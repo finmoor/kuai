@@ -1,5 +1,5 @@
 //! 功能点里各端来问的（`plugin.run`、`plugin.link.open`、`plugin.field.options`、`plugin.using`）、连主机时要问的
-//! （`reach.command`），和插件回的 [`Outcome`] 里 kuaid 自己做的那几样。
+//! （`reach.command`），和插件回的 [`Outcome`] 交给各端以前的核对。
 
 use anyhow::Result;
 use fr_core::i18n::tr;
@@ -98,25 +98,30 @@ impl Native {
         self.finish(done, &ask.session)
     }
 
-    /// 插件回的查一遍，kuaid 自己做的做了：往会话里插字。`session`：对着哪个会话做的。
+    /// 插件回的查一遍，做不到的去掉、附一句，剩下的由发起的那一端做。`session`：对着哪个会话做的。
     pub fn finish(&self, mut done: Outcome, session: &str) -> Result<Outcome> {
         // 只让各端打开网页地址
         if !(done.url.starts_with("https://") || done.url.starts_with("http://")) {
             done.url.clear();
         }
-        let term = |id: &str| (self.0.terms.get()?.get(id)).filter(|term| term.is_alive());
-        if let Some(insert) = done.insert.take() {
-            let id = match insert.session.as_str() {
-                "" => session,
-                id => id,
-            };
-            match term(id) {
-                Some(term) => term.insert(&insert.text),
-                None => add(&mut done, tr("终端会话已结束，未能插入文字")),
+        done.local = fr_core::term_link::loopback(&done.url).is_some();
+        let alive = |id: &str| {
+            (self.0.terms.get().and_then(|terms| terms.get(id))).is_some_and(|term| term.is_alive())
+        };
+        if let Some(mut insert) = done.insert.take() {
+            if insert.session.is_empty() {
+                insert.session = session.to_string();
+            }
+            insert.text = fr_core::keys::insertable(&insert.text, true);
+            match insert.session.as_str() {
+                _ if insert.text.is_empty() => {}
+                "" => add(&mut done, tr("没有可插入的会话")),
+                id if alive(id) => done.insert = Some(insert),
+                _ => add(&mut done, tr("会话已结束，未能插入文字")),
             }
         }
         if let Some(open) = &done.open
-            && let Err(missed) = self.reachable(open, |id| term(id).is_some())
+            && let Err(missed) = self.reachable(open, alive)
         {
             done.open = None;
             add(&mut done, &missed);

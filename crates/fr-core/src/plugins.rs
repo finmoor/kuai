@@ -220,10 +220,15 @@ pub struct Outcome {
     /// 打开这个网址（只认 http、https）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub url: String,
+    /// `url` 是主机自己的地址（localhost 这些，见 [`crate::term_link::loopback`]）：把端口转过来再打开。
+    /// kuaid 标
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local: bool,
     /// 复制这段字
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub copy: String,
-    /// 插进一个会话的输入框。kuaid 自己插，不用发起的那一端做
+    /// 插进一个会话的输入框。发起的那一端做：显示着对话的接在草稿后面，别的调
+    /// [`SESSION_INSERT`](crate::protocol::method::SESSION_INSERT)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insert: Option<Insert>,
     /// 跳过去看哪一样
@@ -237,7 +242,7 @@ pub struct Outcome {
 /// 往会话 `session` 的输入框里插的字。去掉控制字符、末尾不带换行，不会替用户按回车。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Insert {
-    /// 会话的编号；空的是命令对着的那个
+    /// 会话的编号；插件没写的是命令对着的那个，kuaid 填
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub session: String,
     pub text: String,
