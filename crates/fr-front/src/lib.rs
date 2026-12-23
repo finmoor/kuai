@@ -2,6 +2,7 @@
 
 pub mod board;
 pub mod chat;
+pub mod forge;
 pub mod form;
 pub mod links;
 pub mod remote;

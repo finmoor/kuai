@@ -326,6 +326,13 @@ pub fn forge_on(machine: &str, host: &str, mine: Option<&str>) -> Option<Forge> 
     forge_of(&offers, &crate::program::forges(machine), host).or_else(|| Some(find(&offers, mine?)))
 }
 
+/// 主机 `machine` 上给 `host` 指定的是插件带来的平台，而它没装、没启用：插件的名字。
+pub fn missing_on(machine: &str, host: &str) -> Option<String> {
+    let key = crate::program::forges(machine).remove(&host.to_ascii_lowercase())?;
+    let (plugin, _) = key.split_once('/')?;
+    (find_on(machine, &key).key() != key).then(|| plugin.to_string())
+}
+
 /// 一个远程对应的网页。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Web {

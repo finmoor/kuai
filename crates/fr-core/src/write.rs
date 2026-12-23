@@ -669,6 +669,9 @@ pub struct Fetch {
     pub prune: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
+    /// 只取 `remote` 上的这一个提交，不更新远程分支、不取标签：别的仓库来的合并请求，这个远程的分支里没有它
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 /// [`Write::Pull`]：拉取当前分支：获取一次，再照 `mode` 并进来（不给照配置，见 [`crate::pull`]）。

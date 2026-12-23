@@ -17,6 +17,7 @@ pub mod conn;
 pub mod daemon;
 pub mod fetch;
 pub mod files;
+pub mod forge;
 pub mod git;
 pub mod git_diff;
 pub mod git_log;
@@ -428,17 +429,6 @@ pub fn image_limit() -> f64 {
 pub fn push_summary(push: &str, branch: &str) -> String {
     let push: fr_core::write::Push = serde_json::from_str(push).unwrap_or_default();
     push.summary((!branch.is_empty()).then_some(branch))
-}
-
-/// 主机 `machine` 上能选的几种托管平台（问「使用哪种托管平台」时列的）：`[{key, label, request}]`。
-#[wasm_bindgen]
-pub fn hosting_forges(machine: &str) -> String {
-    let rows: Vec<_> = (fr_core::hosting::forges_on(machine).iter())
-        .map(|forge| {
-            serde_json::json!({ "key": forge.key(), "label": forge.label(), "request": forge.request() })
-        })
-        .collect();
-    json(&rows)
 }
 
 /// `text` 的二维码（[`web_access::Qr`]，JSON）；画不了是 `null`。
@@ -2655,9 +2645,12 @@ impl Repo {
         fr_core::refs::merge_rev(short, full, self.state.refs_snapshot())
     }
 
-    /// 有网页的远程（[`hosting::WebRemote`]）。`machine`：仓库在哪台主机上。
+    /// 有网页的远程（[`fr_front::forge::ForgeSpot`]）。`machine`：仓库在哪台主机上。
     pub fn web_remotes(&self, machine: &str) -> String {
-        json(&hosting::web_remotes(self.state.snapshot(), machine))
+        json(&fr_front::forge::spots(
+            &self.state.snapshot().remotes,
+            machine,
+        ))
     }
 
     /// 看提交、建合并请求用哪个远程；没有远程是空的。
@@ -2672,7 +2665,10 @@ impl Repo {
 
     /// 远程分支名拆成 `[远程, 分支]`。
     pub fn split_remote_ref(&self, name: &str) -> String {
-        json(&hosting::split_remote_ref(self.state.snapshot(), name))
+        json(&fr_front::forge::split(
+            name,
+            &self.state.snapshot().remotes,
+        ))
     }
 
     /// 远程 `remote` 上的网页：`kind` 是 `commit`、`branch`、`new_request`，`forge` 是主机

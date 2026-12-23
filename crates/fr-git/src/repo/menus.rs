@@ -1817,8 +1817,8 @@ impl RepoView {
         // 后台的获取：不问密码（要密码的算失败，按上次获取的说），别的写来了让路
         let fetch = write::Fetch {
             remote: Some(remote.clone()),
-            prune: false,
             background: true,
+            ..Default::default()
         };
         let fetch = WriteAsk::new(&repo, Write::Fetch(fetch));
         let id = self.activity.begin(

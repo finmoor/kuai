@@ -905,7 +905,8 @@ export type Route =
   | { page: "settings"; section?: string }
   /** Git 页：`repo` 是仓库在网址里的写法（见 git.ts 的 `slugOf`）；没有是 Git 的首页（窄屏上的左栏） */
   /** `bare`：网址只到仓库（`/git/<仓库>`），看哪一页由 Git 页定（同电脑版：上次看的，没有按改动定） */
-  | { page: "git"; repo?: string; view: GitView; commit?: string; file?: string; rev?: string; bare?: boolean }
+  /** `request`：「合并请求」页选中的那一个 */
+  | { page: "git"; repo?: string; view: GitView; commit?: string; file?: string; rev?: string; request?: string; bare?: boolean }
   /** 文件页：`repo` 同 Git 页，`path` 是仓库里的文件（相对仓库根） */
   | { page: "files"; repo?: string; path?: string }
   /** 远程页：`host` 是主机的 id，`n` 是它的第几个终端 */
@@ -916,11 +917,11 @@ export type Route =
    *  是「插件」页的哪一半，`plugin` 是看哪个插件的介绍 */
   | { page: "manage"; section?: ManageSection; repo?: string; view?: "store" | "installed"; plugin?: string };
 
-/** Git 页的几种主区：本地修改、所有提交、比较、文件历史、逐行追溯、找回提交、子仓库、工作树 */
-export type GitView = "changes" | "log" | "compare" | "file" | "blame" | "merge" | "recover" | "curate" | "subrepos" | "worktrees";
+/** Git 页的几种主区：本地修改、所有提交、比较、文件历史、逐行追溯、合并冲突、找回提交、整理、子仓库、工作树、合并请求 */
+export type GitView = "changes" | "log" | "compare" | "file" | "blame" | "merge" | "recover" | "curate" | "subrepos" | "worktrees" | "requests";
 
-export type ManageSection = "overview" | "repos" | "presets" | "programs" | "plugins" | "notify" | "conn" | "daemon" | "web";
-const MANAGE_SECTIONS: ManageSection[] = ["overview", "repos", "presets", "programs", "plugins", "notify", "conn", "daemon", "web"];
+export type ManageSection = "overview" | "repos" | "presets" | "programs" | "plugins" | "notify" | "forges" | "conn" | "daemon" | "web";
+const MANAGE_SECTIONS: ManageSection[] = ["overview", "repos", "presets", "programs", "plugins", "notify", "forges", "conn", "daemon", "web"];
 
 export type SshView = "hosts" | "new" | "edit" | "forwards" | "snippets" | "keys" | "term" | "files" | "web";
 
@@ -955,8 +956,10 @@ export function parse(address: string): Route {
     case "git":
       // `/git/<仓库>` 上次看的（见 Git 页），`/git/<仓库>/changes` 本地修改，`/git/<仓库>/log` 所有提交，`/git/<仓库>/commit/<提交>` 选中一个提交
       // `/git/<仓库>/file/<路径>?commit=<提交>` 文件历史，`/git/<仓库>/blame/<路径>?rev=<版本>` 逐行追溯；
-      // `/merge/<路径>` 合并编辑器；`/compare`、`/recover`、`/curate`、`/subrepos`、`/worktrees`
+      // `/merge/<路径>` 合并编辑器；`/requests/<编号>` 合并请求；`/compare`、`/recover`、`/curate`、`/subrepos`、
+      // `/worktrees`
       if (parts[2] === "commit") return { page: "git", repo: parts[1], view: "log", commit: parts[3] };
+      if (parts[2] === "requests") return { page: "git", repo: parts[1], view: "requests", request: parts[3] };
       if (parts[2] === "file" || parts[2] === "blame" || parts[2] === "merge") {
         const ask = new URLSearchParams(query);
         return {

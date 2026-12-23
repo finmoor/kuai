@@ -89,6 +89,19 @@ function here(): string {
   return JSON.stringify({ os: handshake()?.os ?? "", now: Date.now(), zone: -new Date().getTimezoneOffset() });
 }
 
+/** 别的页也要看目录：读一遍。 */
+export function loadStore(): void {
+  void load(false);
+}
+
+/** 目录里认得托管平台 `forge`（平台的名字）的插件；没有、还没读到目录是空的。 */
+export function forgePlugin(forge: string): string {
+  type Item = { name: string; blocked?: string; offers?: { kind: string; name: string }[] };
+  const { plugins = [] } = JSON.parse(listing.value || NONE) as { plugins?: Item[] };
+  const knows = (one: Item) => one.offers?.some((offer) => offer.kind === "forge" && offer.name === forge);
+  return plugins.find((one) => !one.blocked && knows(one))?.name ?? "";
+}
+
 /** 进来时、重连上：读一遍（主机自己定要不要真的去取）。 */
 function useListing(): void {
   const live = link.value.phase === "live";

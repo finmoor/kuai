@@ -3,10 +3,10 @@
 
 use anyhow::Result;
 use fr_core::forge::{
-    Board, Checks, ChecksAsk, Commits, CreateAsk, Created, Kind, ListAsk, Outcome, Request,
-    Requests, RequestsAsk, Review, SetAsk, Site, State, Tested, Trouble, method as m,
+    Board, Checks, ChecksAsk, Commits, CreateAsk, Created, Kind, ListAsk, Requests, RequestsAsk,
+    SetAsk, Site, State, Tested, Trouble, method as m,
 };
-use fr_core::i18n::{tr, trc};
+use fr_core::i18n::tr;
 use fr_core::protocol::ApiError;
 use fr_core::tf;
 use serde_json::json;
@@ -19,6 +19,7 @@ use super::out::{self, Ctx, Table};
 
 pub fn forge(ctx: &Ctx, cmd: ForgeCmd) -> Result<()> {
     let mut client = Client::connect(true)?;
+    client.require(fr_core::protocol::CAP_FORGES)?;
     match cmd {
         ForgeCmd::List { check } => {
             let board: Board = client.call_as(m::LIST, json!(ListAsk { check }))?;
@@ -276,25 +277,6 @@ fn types(ctx: &Ctx, board: &Board) -> Result<()> {
     table.print()
 }
 
-pub(super) fn outcome(outcome: Outcome) -> &'static str {
-    match outcome {
-        Outcome::None => "",
-        Outcome::Pass => tr("通过"),
-        Outcome::Fail => tr("失败"),
-        Outcome::Running => tr("运行中"),
-        Outcome::Skipped => tr("已跳过"),
-    }
-}
-
-fn state(one: &Request) -> &'static str {
-    match one.state {
-        State::Open if one.draft => tr("草稿"),
-        State::Open => trc("合并请求", "打开"),
-        State::Merged => tr("已合并"),
-        State::Closed => trc("合并请求", "已关闭"),
-    }
-}
-
 fn requests(ctx: &Ctx, got: &Requests) -> Result<()> {
     if ctx.json {
         return out::json(got);
@@ -326,15 +308,9 @@ fn requests(ctx: &Ctx, got: &Requests) -> Result<()> {
         table.row(vec![
             one.id.clone(),
             one.title.clone(),
-            state(one).to_string(),
-            outcome(one.checks).to_string(),
-            match one.review {
-                Review::None => "",
-                Review::Approved => tr("已批准"),
-                Review::Changes => tr("要求修改"),
-                Review::Waiting => tr("等待评审"),
-            }
-            .to_string(),
+            one.label().to_string(),
+            one.checks.label().to_string(),
+            one.review.label().to_string(),
             format!("{} → {}", one.source, one.target),
             one.author.clone(),
             out::local(one.updated / 1000),
@@ -361,7 +337,7 @@ fn checks(ctx: &Ctx, got: &Commits) -> Result<()> {
             table.row(vec![
                 short.to_string(),
                 item.name.clone(),
-                outcome(item.state).to_string(),
+                item.state.label().to_string(),
                 match item.ms {
                     0 => String::new(),
                     ms => out::span(ms / 1000),

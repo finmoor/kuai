@@ -96,9 +96,8 @@ impl RepoView {
             return;
         };
         let fetch = write::Fetch {
-            remote: None,
-            prune: false,
             background: true,
+            ..Default::default()
         };
         let ask = WriteAsk::new(&self.entry.path, Write::Fetch(fetch));
         let id = (self.activity).begin(tr("自动获取").into(), "git fetch --all --quiet".into());

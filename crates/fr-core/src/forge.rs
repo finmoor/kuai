@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::form::{Field, Values};
+use crate::i18n::{tr, trc};
 
 /// 都以它开头。
 pub const PREFIX: &str = "plugin.forge.";
@@ -26,8 +27,12 @@ pub mod method {
     pub const REQUESTS: &str = "plugin.forge.requests";
     /// 几个提交的检查（[`super::ChecksAsk`]），回 [`super::Commits`]
     pub const CHECKS: &str = "plugin.forge.checks";
+    /// 创建之前先看一眼（[`super::DraftAsk`]）：没填的照仓库补齐，还没推送的也给。回 [`super::Draft`]
+    pub const DRAFT: &str = "plugin.forge.draft";
     /// 创建一个合并请求（[`super::CreateAsk`]），回 [`super::Created`]
     pub const CREATE: &str = "plugin.forge.create";
+    /// 一个合并请求改了什么（[`super::RangeAsk`]）：由 git 算，不问平台。回 [`super::Range`]
+    pub const RANGE: &str = "plugin.forge.range";
 }
 
 /// 一次最多问几个提交的检查。
@@ -72,6 +77,17 @@ pub enum Review {
     Waiting,
 }
 
+impl Review {
+    pub fn label(self) -> &'static str {
+        match self {
+            Review::None => "",
+            Review::Approved => tr("已批准"),
+            Review::Changes => tr("要求修改"),
+            Review::Waiting => tr("等待评审"),
+        }
+    }
+}
+
 /// 检查的结果。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -85,6 +101,18 @@ pub enum Outcome {
     Running,
     /// 没运行：跳过了、条件不满足、等人手动运行
     Skipped,
+}
+
+impl Outcome {
+    pub fn label(self) -> &'static str {
+        match self {
+            Outcome::None => "",
+            Outcome::Pass => tr("通过"),
+            Outcome::Fail => tr("失败"),
+            Outcome::Running => tr("进行中"),
+            Outcome::Skipped => tr("未运行"),
+        }
+    }
 }
 
 /// 一个合并请求（GitHub 叫拉取请求）。
@@ -117,6 +145,18 @@ pub struct Request {
     pub checks: Outcome,
     #[serde(default)]
     pub review: Review,
+}
+
+impl Request {
+    /// 现在怎样，写成一个词。
+    pub fn label(&self) -> &'static str {
+        match self.state {
+            State::Open if self.draft => tr("草稿"),
+            State::Open => trc("合并请求", "打开"),
+            State::Merged => tr("已合并"),
+            State::Closed => trc("合并请求", "已关闭"),
+        }
+    }
 }
 
 /// 一项检查。
@@ -253,6 +293,65 @@ pub struct Commits {
     pub checks: BTreeMap<String, Checks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<Trouble>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DraftAsk {
+    pub repo: String,
+    pub remote: String,
+    /// 本地分支；空的是当前分支
+    pub source: String,
+    /// 合并到远程的哪个分支；空的是默认分支
+    pub target: String,
+}
+
+/// 创建合并请求的框里先填着的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Draft {
+    pub place: Place,
+    /// 来源分支；不在任何分支上的是空的
+    pub source: String,
+    /// 它在远程上叫什么；还没推送过的是将要推成的名字
+    pub pushed_as: String,
+    /// 能选的来源分支：本地的，当前的在前
+    pub sources: Vec<String>,
+    /// 合并到哪个分支；定不下来的是空的
+    pub target: String,
+    /// 能选的目标分支：远程上的，默认的在前
+    pub targets: Vec<String>,
+    pub title: String,
+    pub body: String,
+    /// 比目标分支多几个提交，改了几个文件、增删几行：连还没推送的一起算
+    pub commits: u64,
+    pub files: u64,
+    pub added: u64,
+    pub removed: u64,
+    /// 其中还没推送的提交
+    pub unpushed: u64,
+    /// 还没推送过这个分支
+    pub fresh: bool,
+    /// 还不能创建的原因
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RangeAsk {
+    pub repo: String,
+    pub remote: String,
+    /// 合并到哪个分支（[`Request::target`]）
+    pub target: String,
+    /// 来源分支最新的提交（[`Request::head`]）
+    pub head: String,
+    pub state: State,
+}
+
+/// 从哪个提交比到 [`RangeAsk::head`]。来源或目标还没获取到本地的报 `not_found`。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Range {
+    pub base: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -53,6 +53,9 @@ pub fn github(limited: Arc<Mutex<bool>>) -> Server {
         }
         let query = asked.body["query"].as_str().unwrap_or_default();
         if asked.line == "POST /api/v3/repos/team/app/pulls" {
+            if asked.body["title"] == "拒绝" {
+                return (403, json!({ "message": "Must be a collaborator" }));
+            }
             if std::mem::replace(&mut *made.lock().unwrap(), true) {
                 let said = "A pull request already exists for team:topic.";
                 return (
@@ -187,10 +190,48 @@ else process.exit(1);"#;
     assert!(err.contains("未找到提交 nothing"), "{err}");
     count(&server);
 
-    // 创建：没写的照仓库补齐，本地没推送的说一声；再来一次说已经有了是哪一个
+    // 这个合并请求改了什么：从两边分开的地方比；没获取到本地的说是哪个提交
     let root = home.dir.join("app");
+    let main = git(&root, &["rev-parse", "main"]);
+    let range = |head: &str| json!({ "repo": repo, "target": "main", "head": head });
+    let got = home.api("plugin.forge.range", range(&head));
+    assert_eq!(got["base"], json!(main));
+    let asked = range(SHA).to_string();
+    let err = home.fails(&["api", "plugin.forge.range", &asked]);
+    assert!(err.contains("尚未获取提交 01234567"), "{err}");
+
+    // 创建之前看一眼：两头照仓库补齐，标题、说明照提交
     git(&root, &["commit", "-q", "--allow-empty", "-m", "later"]);
+    let draft = |target: &str| {
+        let ask = json!({ "repo": repo, "remote": "", "source": "", "target": target });
+        home.api("plugin.forge.draft", ask)
+    };
+    let got = draft("");
+    assert_eq!(
+        (&got["source"], &got["pushed_as"], &got["target"]),
+        (&json!("topic"), &json!("topic"), &json!("main"))
+    );
+    assert_eq!(
+        (&got["sources"], &got["targets"]),
+        (&json!(["topic", "main"]), &json!(["main", "topic"]))
+    );
+    assert_eq!(
+        (&got["commits"], &got["unpushed"], &got["title"]),
+        (&json!(2), &json!(1), &json!("登录改版"))
+    );
+    assert_eq!(got["body"], "改成手机号\n\n- later");
+    assert!(got["problem"].is_null(), "{got}");
+    let got = draft("topic");
+    assert!(got["problem"].as_str().unwrap().contains("相同"), "{got}");
+    assert_eq!(count(&server), 0);
+
+    // 创建：没写的照仓库补齐，本地没推送的说一声；再来一次说已经有了是哪一个。不让创建的，照样能读
     let create = ["forge", "create", "--repo", &repo, "--draft"];
+    let err = home.fails(&[&create[..], &["--title", "拒绝"]].concat());
+    assert!(err.contains("Must be a collaborator"), "{err}");
+    let merged = home.json(&[&requests[..], &["--state", "merged"]].concat());
+    assert!(merged["trouble"].is_null(), "{merged}");
+    count(&server);
     let (ok, out, err) = home.run(&create);
     assert!(ok, "{err}");
     assert_eq!(out, "#13  https://x.example/13");

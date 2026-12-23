@@ -27,12 +27,17 @@ pub fn fetch(run: &Run, ask: w::Fetch) -> Done {
     if ask.prune {
         args.push("--prune".into());
     }
-    match &ask.remote {
-        Some(remote) => {
+    match (&ask.remote, &ask.commit) {
+        (Some(remote), commit) => {
             plain(remote, "remote")?;
+            if let Some(commit) = commit {
+                plain(commit, "commit")?;
+                args.extend(["--no-tags".into(), "--no-write-fetch-head".into()]);
+            }
             args.extend(["--".into(), remote.clone()]);
+            args.extend(commit.clone());
         }
-        None => args.push("--all".into()),
+        (None, _) => args.push("--all".into()),
     }
     run.must(Step::args(args).net())?;
     Ok(None)

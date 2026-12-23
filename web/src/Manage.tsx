@@ -11,6 +11,8 @@ import { PresetsSection } from "./ManagePresets";
 import { ProgramsSection } from "./ManagePrograms";
 import { PluginsSection } from "./ManagePlugins";
 import { NotifySection } from "./ManageNotify";
+import { board, loadForges } from "./forge";
+import { ForgesSection } from "./ManageForges";
 import { loadPlugins, plugins } from "./plugins";
 import { DaemonSection } from "./ManageDaemon";
 import { ConnSection, removeHost } from "./ManageConn";
@@ -67,6 +69,7 @@ const SECTIONS: {
   // 等着确认的插件有几个（未确认、文件变了）
   { key: "plugins", icon: "pkg", text: () => t("插件|列表"), when: () => can("plugins"), wait: () => plugins.value?.view?.waiting ?? 0 },
   { key: "notify", icon: "bell", text: () => t("通知"), when: () => can("notify") },
+  { key: "forges", icon: "pr", text: () => t("托管平台"), when: () => can("forges"), count: () => board.value?.now?.sites.length },
   // 经由转接看的这台：它在上一台名单里的连接设置（登录的这台没有）
   { key: "conn", icon: "plug", text: () => t("连接"), when: () => Boolean(via) },
   { key: "daemon", icon: "cpu", text: () => t("常驻进程") },
@@ -118,10 +121,11 @@ export function ManageSide(props: { at: ManageRoute }) {
   void lang.value;
   void tick.value;
   const now = props.at.section ?? (narrow.value ? null : firstSection());
-  // 左栏「插件」后面的数：连上了读一次（各页自己还会再读）
+  // 左栏「插件」「托管平台」后面的数：连上了读一次（各页自己还会再读）
   const phase = link.value.phase;
   useEffect(() => {
     void loadPlugins();
+    if (can("forges")) void loadForges();
   }, [phase, generation.value]);
   // 经此主机连接的（它名单里的主机，同电脑版 relays）：点了换到那台的管理页。插件自动列出的按来源分开
   const relays = groupsHere.value;
@@ -194,6 +198,8 @@ export function ManagePage(props: { at: ManageRoute }) {
       return <PluginsSection view={props.at.view} plugin={props.at.plugin} />;
     case "notify":
       return <NotifySection />;
+    case "forges":
+      return <ForgesSection />;
     case "conn":
       return <ConnSection />;
     case "daemon":
