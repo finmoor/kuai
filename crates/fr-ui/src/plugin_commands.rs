@@ -1,5 +1,5 @@
-//! 插件带来的命令（[`fr_core::offers`] 的 `command`）：会话、文件、仓库的右键菜单最下面一组，右边小字写是
-//! 哪个插件的。点了交给主机上的插件做，做完照它回的办（[`plugin_work`]）。
+//! 插件带来的命令（[`fr_core::offers`] 的 `command`）：各处右键菜单最下面一组，右边小字写是哪个插件的；对话
+//! 输入框里打 `/`、快速打开里也有。点了交给主机上的插件做，做完照它回的办（[`plugin_work`]）。
 
 use fr_core::offers::Offer;
 use fr_core::plugins::{Outcome, RunAsk, Target, method};
@@ -33,24 +33,30 @@ pub fn items(
         let (app, machine, target) = (app.clone(), machine.to_string(), target.clone());
         let id = SharedString::from(format!("plugin-command-{}-{}", command.plugin, command.id));
         let (name, plugin) = (command.shown().to_string(), command.plugin.clone());
+        let icon = command.icon.clone();
         let item = PopupMenuItem::element(move |_, cx| {
             let muted = cx.theme().muted_foreground;
             h_flex()
                 .id(id.clone())
                 .test_support()
                 .w_full()
-                .gap(px(16.))
+                .gap(px(8.))
+                .when(!icon.is_empty(), |row| {
+                    row.child(crate::ui::plugin_mark(&icon, 14., muted))
+                })
                 .child(div().flex_1().min_w_0().child(name.clone()))
                 .child(
                     div()
                         .flex_none()
+                        .pl(px(8.))
                         .text_size(crate::ui::text_px(12.))
                         .text_color(muted)
                         .child(plugin.clone()),
                 )
         });
         menu = menu.item(item.on_click(move |_, window, cx| {
-            run(&app, &machine, command.clone(), target.clone(), window, cx)
+            let (command, target) = (command.clone(), target.clone());
+            run(&app, &machine, command, target, window, cx, |_, _, _| {})
         }));
     }
     menu
@@ -71,13 +77,16 @@ pub fn repo_items(
     items(menu, app, crate::machines::machine_of(entry), target, cx)
 }
 
-fn run(
+/// 叫主机 `machine` 上的插件运行一条。`then` 收做成了没有（取消了的算没做成），在照插件回的办之前叫：输入框里打的
+/// 那条先清掉，插件回的字才接得上。
+pub fn run(
     app: &Entity<AppState>,
     machine: &str,
     command: Offer,
     target: Target,
     window: &mut Window,
     cx: &mut App,
+    then: impl FnOnce(bool, &mut Window, &mut App) + 'static,
 ) {
     let name = command.shown().to_string();
     let job = Job {
@@ -91,6 +100,7 @@ fn run(
     });
     let (at, key) = (app.clone(), machine.to_string());
     let done = move |done: Result<Option<Outcome>, String>, window: &mut Window, cx: &mut App| {
+        then(matches!(done, Ok(Some(_))), window, cx);
         finish(&at, &key, &name, done, window, cx)
     };
     plugin_work::run(app, machine, job, (method::RUN, ask), window, cx, done);

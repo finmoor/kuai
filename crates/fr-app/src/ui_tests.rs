@@ -23,6 +23,7 @@ mod html;
 mod links;
 mod notify;
 mod outside;
+mod plugin_places;
 mod plugins;
 mod plugins_store;
 mod preview;

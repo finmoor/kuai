@@ -931,7 +931,8 @@ impl SshPage {
             )
         });
         // 程序打印的本地地址在 SSH 主机上：不在本机直接打开
-        view.update(cx, |view, _| view.set_ssh_links());
+        let home = self.home.clone();
+        view.update(cx, |view, _| view.set_ssh_links(home));
         // 「同时输入」：这个终端里敲的字交给这一页，由它送进并排的其余几个（见 `split`）
         let (page, from) = (cx.entity().downgrade(), slot.clone());
         view.update(cx, |view, _| {

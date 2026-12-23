@@ -11,6 +11,7 @@ use fr_core::tf;
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner as Busy;
 use gpui_kit::component::text::TextView;
@@ -214,7 +215,9 @@ impl ChatView {
                         .children(thumbs),
                 )
             })
-            .when(!text.is_empty(), |el| el.child(bubble(text, cx)))
+            .when(!text.is_empty(), |el| {
+                el.child(self.plugged(bubble(text, cx), &item.id, text, cx))
+            })
             .when(undelivered, |el| {
                 el.child(
                     div()
@@ -303,10 +306,39 @@ impl ChatView {
     fn render_answer(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let item = self.state.items[at].clone();
         match &item.body {
-            Body::Assistant { text } => self.markdown(&item.id, text.clone(), cx),
+            Body::Assistant { text } => self.render_said(&item.id, text, cx),
             Body::Plan { text } => self.render_plan(&item.id, text, cx),
             _ => self.render_note(at, cx),
         }
+    }
+
+    /// 程序说的一段话。
+    fn render_said(&mut self, id: &str, text: &str, cx: &mut Context<Self>) -> AnyElement {
+        let body = div()
+            .w_full()
+            .child(self.markdown(id, text.to_string(), cx));
+        self.plugged(body, id, text, cx).into_any_element()
+    }
+
+    /// 一条消息的那块字 `body`：右键出插件对它的命令（[`ChatView::message_menu`]）。`id` 是条目的编号。
+    fn plugged(
+        &self,
+        body: Div,
+        id: &str,
+        said: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let listen = self.message_commands().then(|| {
+            let (id, said) = (id.to_string(), said.to_string());
+            cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                this.message_menu(&id, said.clone(), event.position, window, cx)
+            })
+        });
+        body.id(SharedString::from(format!("chat-said-{id}")))
+            .test_support()
+            .when_some(listen, |body, listen| {
+                body.on_mouse_up(MouseButton::Right, listen)
+            })
     }
 
     /// 回复里的 Markdown（见 [`ChatView::linked_text`]）。
@@ -370,6 +402,9 @@ impl ChatView {
         TextView::markdown(SharedString::from(format!("chat-md-{key}")), text)
             .selectable(true)
             .w_full()
+            .when(!self.links.menu_open(), |text| {
+                text.link_tooltip(fr_ui::plugin_links::tip)
+            })
             .on_link_click(move |url, event, window, cx| {
                 view.update(cx, |this, cx| this.link_clicked(url, event, window, cx))
                     .ok();
@@ -391,11 +426,12 @@ impl ChatView {
             cx,
         );
         let body = (open && !text.trim().is_empty()).then(|| {
-            div().px(px(14.)).pb(px(10.)).child(self.markdown(
+            let body = div().px(px(14.)).pb(px(10.)).child(self.markdown(
                 &format!("{key}-plan"),
                 text.to_string(),
                 cx,
-            ))
+            ));
+            self.plugged(body, &key, text, cx)
         });
         card(cx)
             .child(div().px(px(10.)).py(px(2.)).child(head))
@@ -710,7 +746,7 @@ impl ChatView {
     fn render_item_step(&mut self, key: &str, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let item = self.state.items[at].clone();
         match &item.body {
-            Body::Assistant { text } => self.markdown(&item.id, text.clone(), cx),
+            Body::Assistant { text } => self.render_said(&item.id, text, cx),
             Body::Plan { text } => self.render_plan(&item.id, text, cx),
             Body::Notice { .. } | Body::Error { .. } => self.render_note(at, cx),
             Body::User { .. } => self.render_user(at, cx),
@@ -1042,12 +1078,26 @@ impl ChatView {
         .into_any_element()
     }
 
-    /// 回答下面：复制这一轮的回答（靠右）。
+    /// 回答下面：复制这一轮的回答（靠右）；有插件对消息的命令时再加一个「⋯」，对着这一轮最后一段话。
     fn render_copy(&mut self, t: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(turn) = self.layout.turns.get(t) else {
             return div().into_any_element();
         };
         let key = self.turn_key(turn, "copy");
+        let last = (turn.answer.iter().rev())
+            .map(|&at| &self.state.items[at])
+            .find(|item| matches!(item.body, Body::Assistant { .. }))
+            .filter(|_| self.message_commands())
+            .map(|item| item.id.clone());
+        let more = last.map(|item| {
+            let commands = self.message_items(&item, cx);
+            Button::new(SharedString::from(format!("chat-more-{key}")))
+                .ghost()
+                .xsmall()
+                .icon(ui::icon_small(IconName::Ellipsis))
+                .tooltip(tr("更多操作"))
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| commands(menu, cx))
+        });
         let copied = self.copied.as_deref() == Some(key.as_str());
         let (icon, tip) = match copied {
             true => (IconName::Check, tr("已复制")),
@@ -1064,6 +1114,7 @@ impl ChatView {
                     .tooltip(tip)
                     .on_click(cx.listener(move |this, _, _, cx| this.copy_answer(t, cx))),
             )
+            .children(more)
             .into_any_element()
     }
 
@@ -1492,6 +1543,7 @@ impl ChatView {
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_placeholder(window, cx);
+        self.refresh_rules(cx);
         let bg = cx.theme().background;
         // 设置里改了字号、字体：每一行重新量高度
         let family = fonts::chat_family();

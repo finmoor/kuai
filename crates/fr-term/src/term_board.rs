@@ -1376,7 +1376,14 @@ impl TermBoard {
         Some(self.make_row(&id.machine, listed))
     }
 
-    /// 这个会话在等代理就绪（[`Row::wait`]，不另算整行）。
+    /// 终端 `id` 里连着对话的是哪家程序（编号）；没有是空的。鼠标挪一下问一次，不另算整行。
+    pub(crate) fn program_of(&self, id: &TermId) -> &'static str {
+        (self.lists.get(&id.machine))
+            .and_then(|list| list.iter().find(|listed| listed.info.term == id.term))
+            .and_then(|listed| talk_of(&listed.info))
+            .map_or("", |talk| talk.agent.spec().id)
+    }
+
     /// 终端 `id` 休眠了：kuaid 随列表报的（[`fr_core::protocol::TermInfo::slept`]）。
     pub(crate) fn slept_of(&self, id: &TermId) -> Option<&fr_core::protocol::TermSlept> {
         self.lists

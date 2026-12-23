@@ -6,6 +6,9 @@
 //! 认出来的那几处在源里改写成链接（[`rewrite`]），指向 `kuai:` 开头的地址（[`dest`]）；选中复制出来的
 //! 是画出来的字，不带这个地址。
 //!
+//! 插件加的（工单号、`#12`，见 `fr_core::link_rule`）停在上面写是哪个插件的；没写网址的点了交给插件。文件、
+//! 网址的菜单最下面是插件的命令；用户的话、回答上右键也有（[`ChatView::message_menu`]）。
+//!
 //! - 相对路径从会话开在的目录算，再试仓库根；`a/`、`b/` 开头的（git 改动里的写法）去掉再试。
 //! - 正在写的那一条回复先不问：路径可能才写了一半。一轮结束时把问过不在的忘掉（这一轮新建的文件）。
 //! - 网络路径（`\\主机\共享`）不主动问，见 [`fr_ui::link_open::network_path`]。
@@ -16,10 +19,14 @@ use fr_channel::Channel;
 use fr_core::i18n::tr;
 use fr_core::link_rule::Rules;
 use fr_core::md_link::{Spot, clicked, rewrite, rewrite_plain, scan, scan_text};
+use fr_core::plugins::Target as CommandTarget;
 use fr_core::term_link::{self, Place, Target};
 use fr_core::tf;
 use fr_ui::link_open::{self, LinkAction, Open};
-use fr_ui::open_with;
+use fr_ui::menu_at::MenuAt;
+use fr_ui::plugin_links::{self, LinkAt, PluginLinks};
+use fr_ui::{open_with, plugin_commands};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
 
@@ -61,9 +68,18 @@ pub(super) struct Links {
     /// 改写好的回复（按行的 key）：原文多长、改写成什么。问到新结果时清掉
     cache: HashMap<String, (usize, SharedString)>,
     pending: Option<Pending>,
-    /// 开着的链接菜单：开在哪
-    menu: Option<(Point<Pixels>, Entity<PopupMenu>)>,
-    menu_closed: Option<Subscription>,
+    /// 插件加的链接照哪些规则认：每次画以前换成现在的
+    plugins: PluginLinks,
+    rules: Rules,
+    /// 链接、消息的菜单
+    menu: MenuAt,
+}
+
+impl Links {
+    /// 菜单正开着（这时链接不提示）。
+    pub(super) fn menu_open(&self) -> bool {
+        self.menu.is_open()
+    }
 }
 
 impl ChatView {
@@ -71,6 +87,37 @@ impl ChatView {
     pub(super) fn rebase_links(&mut self) {
         self.links.checked.clear();
         self.links.cache.clear();
+    }
+
+    /// 插件管得到的会话的编号：归档、只看的一次运行没有。
+    pub(super) fn plugged_session(&self) -> Option<&str> {
+        let id = self.id.term.as_str();
+        let live = !self.archived || self.transcript.is_some();
+        (live && !id.starts_with("archive:")).then_some(id)
+    }
+
+    /// 在哪个会话、哪个目录里（插件打开链接、插件的命令对着它）。
+    fn link_place(&self) -> LinkAt {
+        let session = self.plugged_session().unwrap_or_default().to_string();
+        LinkAt {
+            machine: self.id.machine.clone(),
+            cwd: match session.is_empty() {
+                true => self.entry.path.clone(),
+                false => String::new(),
+            },
+            session,
+        }
+    }
+
+    /// 插件加的链接换成现在的规则；变了的话改写好的全部重来。
+    pub(super) fn refresh_rules(&mut self, cx: &mut Context<Self>) {
+        let at = self.link_place();
+        let program = self.state.info.agent.spec().id;
+        let rules = self.links.plugins.rules(&at, program, cx);
+        if !rules.same(&self.links.rules) {
+            self.links.rules = rules;
+            self.links.cache.clear();
+        }
     }
 
     /// 仓库通道：问路径在不在、读主机上的文件。
@@ -89,7 +136,7 @@ impl ChatView {
         {
             return done.clone();
         }
-        let spots = scan(text, Rules::none());
+        let spots = scan(text, &self.links.rules);
         // 正在写的那一条：路径可能才写了一半，先不问
         let writing = self.state.info.status.busy()
             && self.state.items.last().is_some_and(|last| last.id == key);
@@ -123,7 +170,7 @@ impl ChatView {
         {
             return done.clone();
         }
-        let spots = scan_text(text, Rules::none());
+        let spots = scan_text(text, &self.links.rules);
         self.ask_spots(&spots, cx);
         let checked = &self.links.checked;
         let done: SharedString = rewrite_plain(text, &spots, |spot| match &spot.target {
@@ -298,7 +345,11 @@ impl ChatView {
             Target::Url(url) | Target::Rule { url: Some(url), .. } => {
                 return self.link_do(want, shown, Open::Url(url), window, cx);
             }
-            Target::Rule { url: None, .. } => return,
+            Target::Rule {
+                link,
+                text,
+                url: None,
+            } => return self.link_do(want, shown, Open::Rule { link, text }, window, cx),
             Target::Path { path, line, col } => (path, line.map(|line| (line, col.unwrap_or(1)))),
         };
         if let Some(Some(found)) = self.links.checked.get(&path).cloned() {
@@ -342,48 +393,94 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let view = cx.entity().downgrade();
-        let (root, local) = (self.entry.path.clone(), self.local());
+        let (root, local, at) = (self.entry.path.clone(), self.local(), self.link_place());
         let back = self.input.focus_handle(cx);
-        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+        let menu = PopupMenu::build(window, cx, move |menu, _, cx| {
             let menu = menu
                 .action_context(back)
                 .label(link_open::middle_cut(&shown, SHOWN_MAX))
                 .separator();
-            link_open::items(
-                menu,
-                open,
-                Some((root.as_str(), local)),
-                &|label, action, _| {
-                    let view = view.clone();
-                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        view.update(cx, |this, cx| this.link_action(action.clone(), window, cx))
-                            .ok();
-                    })
-                },
-            )
+            let base = Some((root.as_str(), local));
+            let muted = cx.theme().muted_foreground;
+            let menu = link_open::items(menu, open.clone(), base, &|label, action, kind| {
+                let view = view.clone();
+                link_open::entry(label, kind, muted).on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| this.link_action(action.clone(), window, cx))
+                        .ok();
+                })
+            });
+            link_open::plugin_items(menu, &open, base, &at, cx)
         });
-        self.links.menu_closed = Some(cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
-            this.links.menu = None;
-            cx.notify();
-        }));
-        menu.focus_handle(cx).focus(window, cx);
-        self.links.menu = Some((position, menu));
-        cx.notify();
+        MenuAt::show(
+            self,
+            |this| &mut this.links.menu,
+            position,
+            menu,
+            window,
+            cx,
+        );
     }
 
-    /// 开着的链接菜单（画在最上面一层）。
+    /// 有没有插件对一条消息的命令。
+    pub(super) fn message_commands(&self) -> bool {
+        let host = &self.conn.hello.machine;
+        self.plugged_session().is_some() && !fr_core::offers::commands(host, "message").is_empty()
+    }
+
+    /// 往菜单里加插件对消息 `item`（条目编号）的命令。先取好再建菜单：建的时候这一页正在改，读不了。
+    pub(super) fn message_items(
+        &self,
+        item: &str,
+        cx: &App,
+    ) -> impl Fn(PopupMenu, &App) -> PopupMenu + use<> {
+        let target = CommandTarget {
+            kind: "message".to_string(),
+            session: self.plugged_session().unwrap_or_default().to_string(),
+            item: item.to_string(),
+            ..CommandTarget::default()
+        };
+        let (app, machine) = (fr_ui::hooks::app(cx), self.id.machine.clone());
+        move |menu, cx| match &app {
+            Some(app) if !target.session.is_empty() => {
+                plugin_commands::items(menu, app, &machine, target.clone(), cx)
+            }
+            _ => menu,
+        }
+    }
+
+    /// 用户的话、回答、计划 `item`（条目编号）上右键：有插件的命令才出，「复制」加命令；选着字的不出。
+    pub(super) fn message_menu(
+        &mut self,
+        item: &str,
+        said: String,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.message_commands() || base::TextSelection::has_selection(window, cx) {
+            return;
+        }
+        let back = self.input.focus_handle(cx);
+        let commands = self.message_items(item, cx);
+        let menu = PopupMenu::build(window, cx, move |menu, _, cx| {
+            let copy = PopupMenuItem::new(tr("复制")).on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(said.clone()))
+            });
+            commands(menu.action_context(back).item(copy), cx)
+        });
+        MenuAt::show(
+            self,
+            |this| &mut this.links.menu,
+            position,
+            menu,
+            window,
+            cx,
+        );
+    }
+
+    /// 开着的菜单（画在最上面一层）。
     pub(super) fn render_link_menu(&self) -> Option<AnyElement> {
-        let (position, menu) = self.links.menu.clone()?;
-        Some(
-            deferred(
-                anchored()
-                    .position(position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            )
-            .with_priority(gpui_kit::base::POPUP_PRIORITY)
-            .into_any_element(),
-        )
+        self.links.menu.render()
     }
 
     /// 链接菜单里点了一项（单击链接是其中的第一项）。
@@ -410,6 +507,9 @@ impl ChatView {
                 }
                 _ => fr_ui::shell::report(fr_ui::shell::open_link(&url), window, cx),
             },
+            LinkAction::Rule { link, text } => {
+                plugin_links::open(&link, &text, &self.link_place(), window, cx)
+            }
             LinkAction::OutsideFile(path) if self.local() => {
                 fr_ui::shell::open_file(&path, window, cx)
             }

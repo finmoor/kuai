@@ -1195,11 +1195,13 @@ impl MenuHost for NewSession {
         }
     }
 
+    fn menu_conn(&self, cx: &App) -> Option<std::sync::Arc<fr_channel::Connection>> {
+        self.app.read(cx).live_conn(&self.target())
+    }
+
     /// 选了仓库（目录）才找；临时会话的目录开始时才建。
-    fn menu_files(&self, cx: &App) -> Option<(std::sync::Arc<fr_channel::Connection>, String)> {
-        let entry = self.repo.as_ref()?;
-        let conn = self.app.read(cx).live_conn(&self.target())?;
-        Some((conn, entry.path.clone()))
+    fn menu_files(&self, _: &App) -> Option<String> {
+        Some(self.repo.as_ref()?.path.clone())
     }
 
     fn menu_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {

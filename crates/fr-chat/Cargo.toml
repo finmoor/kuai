@@ -6,9 +6,14 @@ publish.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# 给上层包的测试用的帮手（`ChatView::typed`）
+test-support = []
+
 [dependencies]
 fr-core.workspace = true
 fr-channel.workspace = true
+fr-front.workspace = true
 fr-ui.workspace = true
 fr-term.workspace = true
 futures.workspace = true

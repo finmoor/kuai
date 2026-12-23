@@ -13,6 +13,8 @@
 //! - 仓库外的文件、目录（`/tmp/build.log` 这类日志、别的仓库里的）：也到文件页打开，由主窗口找它所在
 //!   的仓库，不在仓库里的按普通目录打开。菜单里还能用默认程序打开（主机上的取一份副本，改了不回写）、
 //!   在资源管理器里打开（本机的）。
+//! - 插件加的（工单号、`#12`，见 `fr_core::link_rule`）：写了网址的照网址，没写的交给插件打开；提示里写是哪个
+//!   插件的。文件、网址的菜单最下面是插件的命令。
 //! - 主机上的终端打印的本地地址（`http://localhost:3000`）：问过以后经 SSH 转发到本机再打开（见
 //!   `port_forward`）。
 //!
@@ -35,8 +37,11 @@ use fr_core::link_rule::Rules;
 use fr_core::term_link::{self, Place, Target};
 use fr_core::term_text;
 use fr_core::term_wrap::{self, Cell, Found, Line, Piece, Screen};
-use fr_ui::link_open::{self, LinkAction, Open, middle_cut, network_path, opening, remote_split};
+use fr_ui::link_open::{
+    self, Kind, LinkAction, Open, middle_cut, network_path, opening, remote_split,
+};
 use fr_ui::open_with;
+use fr_ui::plugin_links::{self, LinkAt, PluginLinks};
 use fr_ui::settings::RepoEntry;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
@@ -80,6 +85,8 @@ pub(super) struct Hover {
     /// 没按 Ctrl、停够了显示的：画虚线、出提示，单击不打开
     pub(crate) soft: bool,
     open: Open,
+    /// 插件加的：哪个插件，提示里写；别的是空的
+    plugin: SharedString,
 }
 
 /// 鼠标那里可能的一个链接（见 [`candidates`]）：占哪几截、指向哪；路径的话还有提示符里的目录（见
@@ -142,8 +149,12 @@ struct Pending {
 pub(super) struct LinkUi {
     /// 终端开在哪个仓库：认路径用；没有就只认网址
     base: Option<LinkBase>,
-    /// SSH 页的终端：程序打印的本地地址（localhost:3000）在 SSH 主机上，本机打开连不到它
-    ssh: bool,
+    /// SSH 页的终端，是哪台主机（设备键）的：程序打印的本地地址（localhost:3000）在 SSH 主机上，本机打开
+    /// 连不到它；插件的命令也管不到那边
+    ssh: Option<String>,
+    /// 插件加的链接照哪些规则认：看鼠标底下、开菜单以前换成现在的
+    plugins: PluginLinks,
+    rules: Rules,
     /// 鼠标底下的链接：按着 Ctrl 的画下划线，单击打开；没按 Ctrl、停够了的画虚线、出提示
     pub(crate) hover: Option<Hover>,
     /// 鼠标最后在终端里的哪里（离开了是 None）、那时按着 Ctrl 没有：按下、松开 Ctrl 时重新看
@@ -293,10 +304,10 @@ fn prompt_dir_above(term: &Term<Proxy>, point: GridPoint) -> Option<String> {
 
 /// 网格上 `point` 那里可能的链接，按先后，路径问过不在再看下一个（见 [`TerminalView::link_under`]）。
 /// 程序用 OSC 8 写的超链接排最前；它指的路径不在（相对的目录不对）、协议不认时，再按屏幕上的字认（见
-/// [`term_wrap::links_at`]）。
-fn candidates(term: &Term<Proxy>, point: GridPoint) -> Vec<Found> {
+/// [`term_wrap::links_at`]）。`rules` 是插件加的。
+fn candidates(term: &Term<Proxy>, point: GridPoint, rules: &Rules) -> Vec<Found> {
     let mut found: Vec<Found> = hyperlink_at(term, point).into_iter().collect();
-    for link in term_wrap::links_at(&Rows(term), point.line.0, point.column.0, Rules::none()) {
+    for link in term_wrap::links_at(&Rows(term), point.line.0, point.column.0, rules) {
         let same = |other: &Found| other.pieces == link.pieces && other.target == link.target;
         if !found.iter().any(same) {
             found.push(link);
@@ -325,12 +336,49 @@ fn hyperlink_at(term: &Term<Proxy>, point: GridPoint) -> Option<Found> {
 }
 
 impl TerminalView {
-    /// 告诉终端它开在哪个仓库（认链接里的路径用，见 [`LinkBase`]）。
-    /// SSH 页的终端（见 [`LinkUi::ssh`]）。
-    pub fn set_ssh_links(&mut self) {
-        self.links.ssh = true;
+    /// SSH 页的终端，`home` 是配置在哪台主机（设备键）上（见 [`LinkUi::ssh`]）。
+    pub fn set_ssh_links(&mut self, home: String) {
+        self.links.ssh = Some(home);
     }
 
+    /// 在哪个会话里（插件打开链接、插件的命令对着它）。不是会话的（任务的一次运行）给仓库的目录。
+    fn link_place(&self) -> LinkAt {
+        if let Some(home) = &self.links.ssh {
+            return LinkAt {
+                machine: home.clone(),
+                session: self.term_id().unwrap_or_default(),
+                ..LinkAt::default()
+            };
+        }
+        let base = self.links.base.as_ref();
+        match self.board_id() {
+            Some(id) => LinkAt {
+                machine: id.machine,
+                session: id.term,
+                ..LinkAt::default()
+            },
+            None => LinkAt {
+                machine: base.and_then(|b| b.server.clone()).unwrap_or_default(),
+                cwd: base.map(|base| base.root.clone()).unwrap_or_default(),
+                ..LinkAt::default()
+            },
+        }
+    }
+
+    /// 插件加的链接换成现在的规则。
+    fn refresh_rules(&mut self, cx: &mut Context<Self>) {
+        let at = self.link_place();
+        // 里面跑的是哪家程序：只在那几家里认的规则看它
+        let program = (self.board_id())
+            .and_then(|id| {
+                let board = &cx.try_global::<crate::term_board::BoardHandle>()?.0;
+                Some(board.read(cx).program_of(&id))
+            })
+            .unwrap_or_default();
+        self.links.rules = self.links.plugins.rules(&at, program, cx);
+    }
+
+    /// 告诉终端它开在哪个仓库（认链接里的路径用，见 [`LinkBase`]）。
     pub fn set_link_base(&mut self, base: LinkBase) {
         self.links.base = Some(base);
         self.links.checked.clear();
@@ -354,6 +402,8 @@ impl TerminalView {
         self.links.waiting = None;
         self.rest_at(position, cx);
         let usable = !self.selecting && self.mouse_held.is_none() && self.links.menu.is_none();
+        // 挪进来就换：要问仓库网页的，停够了、按 Ctrl 时多半已经问到
+        self.refresh_rules(cx);
         let found = match (ctrl || self.links.rested) && usable {
             true => self.link_under(position, cx).map(|hover| Hover {
                 soft: !ctrl,
@@ -439,7 +489,7 @@ impl TerminalView {
         let term = session.term.lock();
         // 往上找提示符要看很多行：几个写法从同一行起的只找一次
         let mut dirs: HashMap<i32, Option<String>> = HashMap::new();
-        candidates(&term, point)
+        candidates(&term, point, &self.links.rules)
             .into_iter()
             .map(|Found { pieces, target, .. }| {
                 let start = GridPoint::new(GridLine(pieces[0].row), GridColumn(0));
@@ -467,9 +517,13 @@ impl TerminalView {
             dir,
         } in self.targets_at(position)
         {
+            let mut plugin = SharedString::default();
             let open = match target {
-                Target::Url(url) | Target::Rule { url: Some(url), .. } => Open::Url(url),
-                Target::Rule { url: None, .. } => continue,
+                Target::Url(url) => Open::Url(url),
+                Target::Rule { link, text, url } => {
+                    plugin = plugin_links::plugin_of(&link).to_string().into();
+                    rule_open(link, text, url)
+                }
                 Target::Path { path, line, col } => {
                     let at = line.map(|line| (line, col.unwrap_or(1)));
                     let key = ask_key(dir.as_deref(), &path);
@@ -499,6 +553,7 @@ impl TerminalView {
                 pieces,
                 soft: false,
                 open,
+                plugin,
             });
         }
         None
@@ -682,10 +737,10 @@ impl TerminalView {
         while !rest.is_empty() {
             let Candidate { target, dir, .. } = rest.remove(0);
             let (path, at) = match target {
-                Target::Url(url) | Target::Rule { url: Some(url), .. } => {
-                    return Some((Open::Url(url), window));
+                Target::Url(url) => return Some((Open::Url(url), window)),
+                Target::Rule { link, text, url } => {
+                    return Some((rule_open(link, text, url), window));
                 }
-                Target::Rule { url: None, .. } => continue,
                 Target::Path { path, line, col } => {
                     (path, line.map(|line| (line, col.unwrap_or(1))))
                 }
@@ -827,7 +882,7 @@ impl TerminalView {
                     fr_ui::port_forward::open(app, host, url, window, cx);
                 });
             }
-            None if loopback && self.links.ssh => {
+            None if loopback && self.links.ssh.is_some() => {
                 cx.write_to_clipboard(ClipboardItem::new_string(url));
                 let text = tr("已复制 SSH 主机上的地址。请在「端口转发」中添加转发后打开。");
                 fr_ui::shell::report(Err(text.into()), window, cx);
@@ -879,6 +934,7 @@ impl TerminalView {
         self.links.menu = None;
         self.links.menu_view = None;
         self.hide_link_tip(cx);
+        self.refresh_rules(cx);
         let mut rest = self.targets_at(position);
         rest.reverse();
         let Some(menu) = self.menu_for(rest, cx) else {
@@ -903,10 +959,11 @@ impl TerminalView {
         }) = rest.pop()
         {
             let (shown, state) = match target {
-                Target::Url(url) | Target::Rule { url: Some(url), .. } => {
-                    (url.clone(), MenuState::Ready(Open::Url(url)))
-                }
-                Target::Rule { url: None, .. } => continue,
+                Target::Url(url) => (url.clone(), MenuState::Ready(Open::Url(url))),
+                Target::Rule { link, text, url } => (
+                    url.clone().unwrap_or_else(|| text.clone()),
+                    MenuState::Ready(rule_open(link, text, url)),
+                ),
                 Target::Path { path, line, col } => {
                     let at = line.map(|line| (line, col.unwrap_or(1)));
                     let shown = match line {
@@ -983,6 +1040,9 @@ impl TerminalView {
                 None => {}
             },
             LinkAction::Url(url) => self.open_url(url, window, cx),
+            LinkAction::Rule { link, text } => {
+                plugin_links::open(&link, &text, &self.link_place(), window, cx)
+            }
             LinkAction::OutsideFile(path) if !self.links_local() => {
                 self.open_remote_outside(path, false, window, cx)
             }
@@ -1007,6 +1067,7 @@ impl TerminalView {
         let mouse = self.links.mouse_at?;
         let what = match &hover.open {
             Open::Url(_) => tr("Ctrl+单击在浏览器中打开"),
+            Open::Rule { .. } => tr("Ctrl+单击打开"),
             // 网络路径照系统的打开
             Open::Outside { path, dir, .. } if network_path(path) => match dir {
                 true if cfg!(windows) => tr("Ctrl+单击在资源管理器中打开"),
@@ -1023,7 +1084,10 @@ impl TerminalView {
             Some(_) => tr("Shift+右键更多"),
             None => tr("右键更多"),
         };
-        let text: SharedString = format!("{what} · {more}").into();
+        let text: SharedString = match hover.plugin.is_empty() {
+            true => format!("{what} · {more}").into(),
+            false => format!("{} · {what} · {more}", hover.plugin).into(),
+        };
         let tip = match &self.links.tip {
             Some((shown, tip)) if *shown == text => tip.clone(),
             _ => {
@@ -1049,6 +1113,14 @@ impl TerminalView {
             .with_priority(1)
             .into_any_element(),
         )
+    }
+}
+
+/// 插件加的链接单击时打开什么：写了网址的照网址，没写的交给插件。
+fn rule_open(link: String, text: String, url: Option<String>) -> Open {
+    match url {
+        Some(url) => Open::Url(url),
+        None => Open::Rule { link, text },
     }
 }
 
@@ -1090,7 +1162,7 @@ pub(super) fn fill_menu(
     let Some(this) = view.upgrade() else {
         return menu;
     };
-    let (link, base, has_selection, alive) = {
+    let (link, base, at, has_selection, alive) = {
         let this = this.read(cx);
         (
             this.links
@@ -1098,6 +1170,8 @@ pub(super) fn fill_menu(
                 .as_ref()
                 .map(|menu| (menu.shown.clone(), menu.state.clone())),
             this.links.base.clone(),
+            // SSH 会话里的不在这台主机上：不列插件的命令
+            (this.links.ssh.is_none()).then(|| this.link_place()),
             this.selected_text().is_some(),
             this.is_alive(),
         )
@@ -1110,8 +1184,8 @@ pub(super) fn fill_menu(
                 .ok();
         })
     };
-    // 第一项（和按住 Ctrl 单击一样）：右边写着「Ctrl+单击」
-    let first = |label: &'static str, action: MenuAction| {
+    // 第一项（和按住 Ctrl 单击一样）：右边写着「Ctrl+单击」；交给插件的写哪个插件
+    let first = |label: &'static str, action: MenuAction, trail: SharedString| {
         let view = view.clone();
         PopupMenuItem::element(move |_, _| {
             h_flex().w_full().gap(px(24.)).child(label).child(
@@ -1119,7 +1193,7 @@ pub(super) fn fill_menu(
                     .ml_auto()
                     .text_xs()
                     .text_color(muted)
-                    .child(tr("Ctrl+单击")),
+                    .child(trail.clone()),
             )
         })
         .on_click(move |_, window, cx| {
@@ -1135,15 +1209,18 @@ pub(super) fn fill_menu(
             MenuState::Missing => menu.item(PopupMenuItem::new(tr("未找到路径")).disabled(true)),
             MenuState::Ready(open) => {
                 let base = base.as_ref().map(|base| (base.root.as_str(), base.local));
-                link_open::items(
-                    menu,
-                    open,
-                    base,
-                    &|label, action, is_first| match is_first {
-                        true => first(label, MenuAction::Link(action)),
-                        false => act(label, MenuAction::Link(action)),
-                    },
-                )
+                let menu = link_open::items(menu, open.clone(), base, &|label, action, kind| {
+                    let action = MenuAction::Link(action);
+                    match kind {
+                        Kind::First => first(label, action, tr("Ctrl+单击").into()),
+                        Kind::Plugin(plugin) => first(label, action, plugin),
+                        Kind::Plain => act(label, action),
+                    }
+                });
+                match at {
+                    Some(at) => link_open::plugin_items(menu, &open, base, &at, cx),
+                    None => menu,
+                }
             }
         };
         menu = menu.separator();
@@ -1172,6 +1249,11 @@ impl TerminalView {
         ))
     }
 
+    /// 停着的链接的提示。
+    pub fn link_said(&self) -> Option<SharedString> {
+        self.links.tip.as_ref().map(|(text, _)| text.clone())
+    }
+
     /// 鼠标底下的链接画的是哪种线：按着 Ctrl 的实线（鼠标是手形）是 true，停着的虚线是 false。
     pub fn link_solid(&self) -> Option<bool> {
         self.links.hover.as_ref().map(|hover| !hover.soft)
@@ -1180,6 +1262,7 @@ impl TerminalView {
 
 #[cfg(test)]
 mod tests {
+    use super::Rules;
     use super::{Candidate, GridColumn, GridLine, GridPoint, Piece, Target, Term};
     use super::{after_key, ask_key, prompt_dir_above};
     use crate::terminal::{Grid, Proxy};
@@ -1225,7 +1308,7 @@ mod tests {
 
     /// 那里可能的链接，按先后：从哪一格到哪一格、指向哪
     fn candidates(term: &Term<Proxy>, point: GridPoint) -> Vec<(GridPoint, GridPoint, Target)> {
-        let found = super::candidates(term, point).into_iter();
+        let found = super::candidates(term, point, &Rules::none()).into_iter();
         found
             .map(|link| {
                 let (first, last) = (link.pieces[0], link.pieces[link.pieces.len() - 1]);
@@ -1392,7 +1475,8 @@ mod tests {
         ];
         let joined = path("C:/work/kuai/资料/design/table-links/dir-10.html");
         let mut t = term(44, 6, rows.join("\r\n").as_bytes());
-        let first = |t: &Term<Proxy>, point| super::candidates(t, point).into_iter().next();
+        let none = Rules::none();
+        let first = |t: &Term<Proxy>, point| super::candidates(t, point, &none).into_iter().next();
         let piece = |row, start, end| Piece { row, start, end };
         let pieces = [piece(1, 3, 23), piece(2, 2, 23), piece(3, 2, 6)];
         for point in [at(1, 3), at(1, 17), at(2, 2), at(2, 23), at(3, 4)] {

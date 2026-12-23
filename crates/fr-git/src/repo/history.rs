@@ -31,6 +31,8 @@ use fr_core::repo::{
 };
 use fr_core::show::Details;
 use fr_core::tf;
+use fr_ui::linked_text::LinkedText;
+use fr_ui::plugin_links::LinkAt;
 use fr_ui::{graph_paint, ui};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -327,6 +329,8 @@ pub(super) struct History {
     /// 要跳到的匹配还没取到：取到这一行再滚过去、选中
     pending_match: Option<usize>,
     details: Option<Details>,
+    /// 详情里的提交说明
+    said: Entity<LinkedText>,
     /// 详情里列的是这个提交时的全部文件（不是改动的文件），见 `commit_tree.rs`
     pub(super) all_files: bool,
     pub(super) tree: Option<super::commit_tree::CommitTree>,
@@ -378,8 +382,10 @@ impl History {
                 }
             }),
         ];
+        let focus = cx.focus_handle();
+        let back = focus.clone();
         let history = Self {
-            focus: cx.focus_handle(),
+            focus,
             pending_reveal: None,
             files: Vec::new(),
             file_filter,
@@ -415,6 +421,7 @@ impl History {
             remote_find: None,
             pending_match: None,
             details: None,
+            said: cx.new(|_| LinkedText::new(back)),
             all_files: false,
             tree: None,
             preview: None,
@@ -2559,6 +2566,14 @@ impl RepoView {
                 .cleanable(true)
                 .prefix(ui::icon(IconName::Search).text_color(colors.muted))
         });
+        if let Some(d) = &self.history.details {
+            let at = LinkAt {
+                machine: fr_ui::machines::machine_of(&self.entry).to_string(),
+                cwd: self.entry.path.clone(),
+                ..LinkAt::default()
+            };
+            (self.history.said).update(cx, |said, cx| said.set(&d.id, &d.message, at, cx));
+        }
         let Some(d) = &self.history.details else {
             let text = if self.history.selected.is_some() {
                 tr("正在读取…")
@@ -2641,7 +2656,7 @@ impl RepoView {
                     .p_3()
                     .gap_3()
                     .child(author)
-                    .child(div().text_sm().whitespace_normal().child(d.message.clone()))
+                    .child(div().text_sm().child(self.history.said.clone()))
                     .child(div().h(px(1.)).bg(colors.border))
                     .child(info)
                     .child(div().h(px(1.)).bg(colors.border))

@@ -6,7 +6,8 @@
 //! 里定位，文件是看它的历史。选中分支、标签、文件时按 Tab 列出对它能做的别的事。
 //!
 //! 面板只是快路：每条命令在界面上另有鼠标能找到的地方。命令从三处来：快捷键登记表（`keymap.rs`）、
-//! 当前仓库页（`repo/palette.rs`）、主窗口（`workspace.rs`）；现在用不了的灰着，行尾写原因。
+//! 当前仓库页（`repo/palette.rs`）、主窗口（`workspace.rs`，连同插件的页面、放在这里的命令）；现在用不了的灰着，
+//! 行尾写原因。
 //! 选中以后的事由主窗口做（订阅 [`Chosen`]）。
 
 use std::collections::HashSet;
@@ -49,6 +50,8 @@ pub struct CommandRow {
     pub keys: SharedString,
     /// 现在用不了的原因
     pub why_not: Option<SharedString>,
+    /// 插件的：它的图标（SVG，没给的是空的）；Kuai 自己的是 None
+    pub mark: Option<SharedString>,
 }
 
 /// 只看哪一组；None 是全部。
@@ -546,6 +549,7 @@ impl Palette {
         );
         let row = h_flex()
             .id(("palette-item", ix))
+            .test_support()
             .min_h(px(30.))
             .px_2()
             .py(px(3.))
@@ -587,11 +591,13 @@ impl Palette {
                 };
                 let off = command.why_not.is_some();
                 row.when(off, |row| row.opacity(0.55))
-                    .child(
-                        ui::icon(IconName::ChevronRight)
+                    .child(match &command.mark {
+                        Some(mark) => ui::plugin_mark(mark, 14., muted),
+                        None => ui::icon(IconName::ChevronRight)
                             .flex_none()
-                            .text_color(muted),
-                    )
+                            .text_color(muted)
+                            .into_any_element(),
+                    })
                     .child(
                         ui::clipped(("palette-command", ix), command.name.clone())
                             .flex_1()
