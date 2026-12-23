@@ -389,3 +389,68 @@ async fn 插件说插进会话的字_显示着终端的插进终端(cx: &mut Tes
     assert!(screen.contains("echo from-plugin"), "{screen}");
     ui.finish(cx);
 }
+
+#[gpui_kit::test]
+async fn 会话详情里的面板_跟着会话换_收起了不开(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "panels");
+    let mut settings = Ui::settings();
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    settings.layout.details_shown = true;
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+    install(&ui, "demo", PAGES);
+    let cwd = repo.to_string_lossy().into_owned();
+    let shell = if cfg!(windows) { "cmd" } else { "sh" };
+    ui.kuai(&["session", "new", "--cwd", &cwd, "-q", "--", shell]);
+    ui.kuai(&["session", "new", "--cwd", &cwd, "-q", "--", shell]);
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.open_sessions(window, cx))
+    });
+    cx.wait_for(handle, WAIT, |window, _| term_rows(window).len() == 2)
+        .await;
+    // 哪个会话的面板：里面那一行的编号就是会话的
+    let of = |window: &gpui_kit::Window| (1..9).find(|at| shown(window, format!("pv-item-t{at}")));
+    let rows = in_window(cx, handle, |window, _| term_rows(window));
+    in_window(cx, handle, |window, cx| {
+        window.click(("hub-term", rows[0]), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| of(window).is_some())
+        .await;
+    let first = in_window(cx, handle, |window, _| of(window));
+    in_window(cx, handle, |window, cx| {
+        window.click(("hub-term", rows[1]), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        of(window).is_some() && of(window) != first
+    })
+    .await;
+    // 读不到的写原因、能重试
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, ("plugin-panel-error", 1usize))
+            && ready(window, ("plugin-panel-retry", 1usize))
+    })
+    .await;
+
+    // 收起：不开着了；离开这一页再回来还是收着
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-panel", 0usize), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| of(window).is_none())
+        .await;
+    in_window(cx, handle, |window, cx| window.click("page-ssh", cx));
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.open_sessions(window, cx))
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, ("plugin-panel-error", 1usize))
+    })
+    .await;
+    assert!(in_window(cx, handle, |window, _| of(window).is_none()));
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-panel", 0usize), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| of(window).is_some())
+        .await;
+    ui.finish(cx);
+}

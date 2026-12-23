@@ -298,6 +298,8 @@ pub struct TermOverview {
     archive_wide: bool,
     /// 详情面板里的改动行数（[`details`]）
     diffstat: details::DiffStats,
+    /// 详情面板里插件的面板
+    panels: Entity<crate::plugin_panels::PluginPanels>,
     /// 正在改名的终端
     renaming: Option<Renaming>,
     /// 侧栏里勾上、要并排查看的终端（还没点「并排查看」时）
@@ -473,6 +475,7 @@ impl TermOverview {
         let above = hosts.clone();
         let quota = cx
             .new(|cx| quota::QuotaPanel::new(app.clone(), board.clone(), host.clone(), above, cx));
+        let panels = cx.new(|_| crate::plugin_panels::PluginPanels::new(&app));
         Self {
             app,
             board,
@@ -501,6 +504,7 @@ impl TermOverview {
             details_inline: true,
             archive_wide: true,
             diffstat: details::DiffStats::default(),
+            panels,
             renaming: None,
             picks: Vec::new(),
             split: None,
@@ -703,6 +707,7 @@ impl TermOverview {
     /// 放掉的话 kuaid 里已经开好的 shell 等不到这条命令（等提示符的计时在画面上）。
     pub fn hidden(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
+        self.panels.update(cx, |panels, _| panels.close());
         self.cancel_rename(cx);
         // 对话页不显示了就不再接着：主机把接着的算作有人在看，这个会话就一直不自动休眠。没发的字和图
         // 存在全局里（见 `ChatView::new`），回来时重新接。正在发送、回答的留着，免得停在半路

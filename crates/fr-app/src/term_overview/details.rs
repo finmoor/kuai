@@ -97,6 +97,20 @@ impl TermOverview {
         }
     }
 
+    /// 插件的面板跟着显示着的会话；详情面板没开着的不开。
+    pub(super) fn sync_panels(
+        &mut self,
+        hub: &[RepoGroup],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.details_shown(cx) && self.details_entry(hub, cx).is_some();
+        let row = (self.shown.as_ref()).filter(|_| shown);
+        let at = (row.and_then(|slot| row_in(hub, slot)))
+            .map(|row| (row.id.machine.clone(), row.id.term.clone()));
+        (self.panels).update(cx, |panels, cx| panels.show(at, window, cx));
+    }
+
     /// 顶栏的按钮：收起、展开详情面板。窗口宽时记在设置里，窄时只是这一次。
     pub(super) fn toggle_details(&mut self, cx: &mut Context<Self>) {
         match self.details_inline {
@@ -513,7 +527,8 @@ impl TermOverview {
             .border_1()
             .border_color(border)
             .bg(tones.card)
-            .overflow_hidden()
+            .max_h_full()
+            .overflow_y_scroll()
             .text_size(ui::text_px(13.5))
             .when(shadow_float, |card| {
                 let mark = fr_ui::floating::mark(px(16.)).inset(px(-1.));
@@ -521,6 +536,7 @@ impl TermOverview {
             })
             .child(section().child(host_row).child(code_row))
             .children(git_rows)
+            .children((!self.panels.read(cx).is_empty()).then(|| self.panels.clone()))
             .children(providers)
             .children(sessions)
             .into_any_element()

@@ -602,19 +602,23 @@ impl TermOverview {
                     .flex_1()
                     .min_h_0()
                     .child(body)
+                    // 高过这一块的在里面滚
                     .children(card.map(|card| {
                         match float {
                             // 窗口窄：浮在对话上
-                            true => div()
+                            true => v_flex()
                                 .absolute()
                                 .top(px(2.))
                                 .right(px(12.))
+                                .bottom(px(12.))
                                 .child(card)
                                 .into_any_element(),
                             false => v_flex()
                                 .flex_none()
-                                .mt(px(2.))
-                                .mr(px(12.))
+                                .h_full()
+                                .pt(px(2.))
+                                .pb(px(12.))
+                                .pr(px(12.))
                                 .child(card)
                                 .into_any_element(),
                         }
@@ -653,6 +657,7 @@ impl Render for TermOverview {
         // 详情面板排得下就排在旁边；开着的话读它要的分支、改动
         self.details_inline = viewport - width >= details::INLINE_MIN;
         self.archive_wide = viewport - width >= archive::WIDE_MIN;
+        self.sync_panels(&hub, window, cx);
         if self.details_shown(cx)
             && let Some(entry) = self.details_entry(&hub, cx)
             && self.is_git_repo(&entry, cx)
