@@ -505,4 +505,8 @@
     <string name="table">Table</string>
     <string name="converted_text">Converted text</string>
     <string name="as_text">Text</string>
+    <string name="no_change_in_sheet">No changes in this sheet</string>
+    <string name="copy_new">Copy new value</string>
+    <string name="copy_old">Copy old value</string>
+    <string name="empty_cell">empty</string>
 </resources>

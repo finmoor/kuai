@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -46,12 +48,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.ChangeKind
 import io.github.finmoor.kuai.core.ChangedView
 import io.github.finmoor.kuai.core.ChangesView
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.FileDiff
+import io.github.finmoor.kuai.core.PreviewDiffView
 import io.github.finmoor.kuai.front.DiffKind
 import io.github.finmoor.kuai.front.DiffLine
 
@@ -225,26 +229,62 @@ private fun FileLine(file: ChangedView, onClick: () -> Unit) {
 fun DiffScreen(core: Core, host: String, dir: String, file: ChangedView, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val p = kuai
+    val app = LocalContext.current.applicationContext as Kuai
+    val places by app.board.places.collectAsState()
+    val untracked = file.kind == ChangeKind.UNTRACKED
     var load by remember(dir, file.path) { mutableStateOf<Load<FileDiff>>(Load.Busy) }
-    LaunchedEffect(dir, file.path) {
-        load = call { core.fileDiff(host, dir, file.path, file.oldPath, file.kind == ChangeKind.UNTRACKED) }
+    var round by remember { mutableIntStateOf(0) }
+    LaunchedEffect(dir, file.path, round) {
+        load = call { core.fileDiff(host, dir, file.path, file.oldPath, untracked) }
             .fold({ Load.Done(it) }, { Load.Failed(it.reason()) })
     }
+    // 插件能预览的另有一面，比两版的预览；有冲突的没有
+    val face = remember(file, places[host]?.turn) {
+        if (file.kind == ChangeKind.CONFLICTED) null else core.diffFace(host, file.path, file.oldPath)
+    }
+    val plain = (load as? Load.Done)?.value
+    // 二进制的只有这一面
+    val sided = face != null && plain != null && !plain.binary
+    var chosen by remember(file.path) { mutableStateOf<Boolean?>(null) }
+    val preview = face != null && (plain?.binary == true || (chosen ?: app.side("diff", face.extension) ?: face.first))
+    var pair by remember(dir, file.path, face?.by) { mutableStateOf<Load<PreviewDiffView?>>(Load.Busy) }
+    LaunchedEffect(dir, file.path, face?.by, preview, round) {
+        if (!preview || (pair as? Load.Done)?.value?.bad == false) return@LaunchedEffect
+        pair = Load.Busy
+        pair = call { core.previewDiff(host, dir, file.path, file.oldPath, untracked) }.fold({ Load.Done(it) }, { Load.Failed(it.reason()) })
+    }
+    val compared = pair as? Load.Done
     val slash = file.path.lastIndexOf('/')
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TitleBar(file.path.substring(slash + 1), file.oldPath?.let { "$it → ${file.path}" } ?: file.path, onBack) {
             Box(Modifier.padding(end = 8.dp)) { Counts(file.added, file.removed) }
         }
-        when (val now = load) {
-            is Load.Busy -> Box(Modifier.fillMaxWidth().padding(top = 64.dp), contentAlignment = Alignment.Center) { Spinner(22.dp) }
-            is Load.Failed -> Empty(R.drawable.ic_triangle_alert, now.reason)
-            is Load.Done -> DiffLines(now.value)
+        if (sided) {
+            val names = when (compared?.value?.grid ?: face.grid) {
+                true -> listOf(stringResource(R.string.table), stringResource(R.string.as_text))
+                false -> listOf(stringResource(R.string.preview), stringResource(R.string.source_file))
+            }
+            Sides(names, if (preview) 0 else 1) {
+                chosen = it == 0
+                app.setSide("diff", face.extension, it == 0)
+            }
+        }
+        // 插件刚停用了、认不出来的，照普通的改动看
+        val now = if (preview && !(compared != null && compared.value == null)) pair else load
+        when (now) {
+            is Load.Busy -> Waiting(stringResource(R.string.reading))
+            is Load.Failed -> Empty(R.drawable.ic_triangle_alert, now.reason, action = stringResource(R.string.retry)) { round++ }
+            is Load.Done -> when (val value = now.value) {
+                is PreviewDiffView -> PreviewDiffBody(value, sided) { round++ }
+                is FileDiff -> DiffLines(value)
+                else -> {}
+            }
         }
     }
 }
 
 @Composable
-private fun DiffLines(diff: FileDiff) {
+internal fun DiffLines(diff: FileDiff) {
     val p = kuai
     if (diff.binary || diff.lines.isEmpty()) {
         Text(

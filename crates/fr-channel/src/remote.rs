@@ -2232,6 +2232,14 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    pub(crate) fn fs_preview_diff(
+        &self,
+        ask: &fr_core::preview_diff::Ask,
+    ) -> BoxFuture<'static, Result<fr_core::preview_diff::Compared>> {
+        let call = self.call(fr_core::preview_diff::METHOD, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     pub(crate) fn fs_write(
         &self,
         params: FsWrite,
