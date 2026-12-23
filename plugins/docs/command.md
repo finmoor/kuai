@@ -14,7 +14,7 @@ id = "copy"                # 这个插件里唯一
 name = "复制网页链接"
 name_en = "Copy web link"  # 界面是英文时用；不写用 name
 where = ["file", "repo"]   # 放在哪几处，至少写一个，见下
-# slash = "copy"           # 放在输入框里的（input）打什么运行，不带 /，不能有空格、/ 和冒号。不写用 id
+# slash = "copy"           # 放在输入框里的（input）打什么运行，不带 /，不能有空格、/ 和冒号，几条不能一样。不写用 id
 ```
 
 ### 位置

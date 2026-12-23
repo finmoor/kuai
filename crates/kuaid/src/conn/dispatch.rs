@@ -499,6 +499,7 @@ pub(super) fn handle(
                 .and_then(|using| Ok(serde_json::to_value(using)?));
             conn.reply(id, done);
         }
+        fr_core::plugins::method::LOG => plugin_log(shared, conn, request),
         fr_core::plugins::method::VIEW_OPEN => open_view(shared, conn, request),
         fr_core::plugins::method::VIEW_SELECT => {
             let called = Called::new(conn, id, &request.params);
@@ -1326,6 +1327,52 @@ fn connect_web(
         }
     }
     Ok(())
+}
+
+/// `plugin.log`：不跟着时回一次；跟着时先回已有的，之后新的一块块回，直到取消、断开。
+fn plugin_log(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) {
+    use fr_core::plugins::LogAsk;
+    /// 隔这么久看一眼还要不要
+    const LOOK: Duration = Duration::from_millis(500);
+    /// 一条接一条来的攒一下再给
+    const GATHER: Duration = Duration::from_millis(100);
+    let id = request.id;
+    let found = serde_json::from_value::<LogAsk>(request.params.clone())
+        .map_err(bad)
+        .and_then(|ask| {
+            let journal = shared.native.plugins().journal_of(&ask.name);
+            let none = || tf!("插件「{name}」未安装", name = ask.name.as_str());
+            Ok((journal.ok_or_else(|| ApiError::not_found(none()))?, ask))
+        });
+    let (journal, ask) = match found {
+        Err(err) => return conn.reply(id, Err(err)),
+        Ok((journal, ask)) if !ask.follow => {
+            return conn.reply(id, Ok(json!(journal.read(&ask, 0))));
+        }
+        Ok(found) => found,
+    };
+    let called = Called::new(conn, id, &request.params);
+    let stop = called.caller.stopped.clone();
+    let conn = conn.clone();
+    called.spawn(move || {
+        let mut last = None;
+        while !stop.load(Ordering::Relaxed) {
+            let log = journal.read(&ask, last.unwrap_or(0));
+            if last.is_none() || !log.lines.is_empty() {
+                last = Some(log.lines.last().map_or(last.unwrap_or(0), |line| line.seq));
+                let chunk = Response {
+                    id,
+                    chunk: true,
+                    result: serde_json::to_value(log).ok(),
+                    ..Default::default()
+                };
+                conn.out.push(&chunk, &[]);
+            }
+            journal.wait(last.unwrap_or(0), LOOK);
+            std::thread::sleep(GATHER);
+        }
+        conn.reply(id, Ok(json!({})));
+    });
 }
 
 /// `plugin.view.open`：先回内容，之后每次变化一块，取消、断开就是关。

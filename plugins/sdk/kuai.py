@@ -90,7 +90,7 @@ class _Answer:
 
 
 def log(*parts):
-    """写一行日志：进 kuaid 的日志，开发模式下 `kuai plugin log` 也看得到。"""
+    """写一行日志：`kuai plugin log` 看得到，也进 kuaid 的日志。"""
     print(*parts, file=sys.stderr, flush=True)
 
 

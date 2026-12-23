@@ -95,8 +95,7 @@ kuaid 一秒左右就有回答。
 kuai plugin call . --wait 2m   # 不装，起来看两分钟：报了什么写出来
 kuai plugin dev .
 kuai notify kinds              # 现有的类型，看有没有自己的
-kuai plugin log disk-watch -f  # 报了什么、收没收
-kuai log                       # 常驻的起来了没有，退出的原因
+kuai plugin log disk-watch -f  # 起来了没有、报了什么、收没收、退出的原因
 ```
 
 等不到条件出现时，把条件调低来试：`kuai plugin config disk-watch percent=1`。

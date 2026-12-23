@@ -706,6 +706,11 @@ pub fn fits(os: &[Os]) -> bool {
     os.is_empty() || os.contains(&Os::here())
 }
 
+/// 两条各限了几样（不写是都行），有没有都在的时候。
+fn overlap<T: PartialEq>(a: &[T], b: &[T]) -> bool {
+    a.is_empty() || b.is_empty() || a.iter().any(|one| b.contains(one))
+}
+
 /// 名字、编号的写法：小写字母、数字、- 和 _，最多 64 个字。
 pub fn valid_name(text: &str) -> bool {
     !text.is_empty()
@@ -874,7 +879,7 @@ impl Manifest {
                 id = step.id
             ));
         }
-        for command in &manifest.command {
+        for (at, command) in manifest.command.iter().enumerate() {
             if command.wheres.is_empty() {
                 return Err(tf!("命令的 where 至少写一个：{id}", id = command.id));
             }
@@ -883,6 +888,16 @@ impl Manifest {
                     "命令的 slash 不能包含空格、/ 和冒号：{id}",
                     id = command.id
                 ));
+            }
+            // 同一台主机、同一端看得到两条一样的，后一条打不出来
+            let typed = command.typed();
+            let taken = |one: &CommandDef| {
+                one.typed().eq_ignore_ascii_case(&typed)
+                    && overlap(&one.os, &command.os)
+                    && overlap(&one.clients, &command.clients)
+            };
+            if !typed.is_empty() && manifest.command[..at].iter().any(taken) {
+                return Err(tf!("命令的 slash 重复：{id}", id = command.id));
             }
         }
         for format in &manifest.export {
@@ -1518,6 +1533,16 @@ id = "x"
         ] {
             assert!(first(bad).is_err(), "{bad}");
         }
+        // 打的一样的只能有一条；不会同时看得到的不算
+        let twice = |os: &str| {
+            let more = format!("where = [\"input\"]\nslash = \"Two\"\n{os}");
+            let text = with(&more).replace(
+                "where = [\"later\"]",
+                "where = [\"input\"]\nos = [\"linux\"]",
+            );
+            Manifest::parse(&text).is_err()
+        };
+        assert!(twice("") && twice("os = [\"linux\"]") && !twice("os = [\"windows\"]"));
     }
 
     #[test]

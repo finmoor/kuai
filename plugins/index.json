@@ -17,7 +17,7 @@
       "needs_en": "Node.js 18 or later",
       "uses": {},
       "path": "plugins/extra/archive",
-      "digest": "71abad7d4e232096fc4b10c3bf9da058cc736a3c226079227e71d0211ba25974",
+      "digest": "756e9401dba6435bc129d577bf9ec3a229bb0994ee5b5a394842d6046d894f2c",
       "updated": "2026-12-22"
     },
     {
@@ -46,7 +46,7 @@
         ]
       },
       "path": "plugins/extra/codebuddy",
-      "digest": "e0f3d6a024b4aa25971c31267e0ad443a1def5b4cab8ecb8f198da97e99baed1",
+      "digest": "717af361b9dcacc5dea48cc8cbc5c561e55d88ce2a5b9e051b8fa76802036888",
       "updated": "2026-12-22"
     },
     {
@@ -75,7 +75,7 @@
       ],
       "resident": true,
       "path": "plugins/extra/disk-watch",
-      "digest": "92a7baead6b4ebd9cc8be1a5bc87c6aba9257bb919c6aa61895b29b367c48a5a",
+      "digest": "72bbe3563e4124b772b66bcc25cb3892790e672c197879467c95c93e54bab142",
       "updated": "2026-12-22"
     },
     {
@@ -104,7 +104,7 @@
         ]
       },
       "path": "plugins/extra/docker-reach",
-      "digest": "85a8e7e8cea98565727f3c9551a2906cab5ba50faa1d672105eb86c773c1892b",
+      "digest": "ab29a316eb3bfc907fa6b2743d7f38ddd2eba8f575b28a0a0c7d4f36c9052636",
       "updated": "2026-12-22"
     },
     {
@@ -131,7 +131,7 @@
         ]
       },
       "path": "plugins/extra/docker-runner",
-      "digest": "d9982b3a0edc8eb7d7b53b4aac7b444711f0222cd9b27bccb8a3f36613bbe284",
+      "digest": "06194b5053cd4872f0c784ee937f021fa1e8e0f599bc97f8fcf95fc63f5ba9e6",
       "updated": "2026-12-23"
     },
     {
@@ -160,7 +160,7 @@
         ]
       },
       "path": "plugins/extra/docker-shell",
-      "digest": "e563d5df35bc6d625f8b03b5f73e79bf298240470f4c4c6eeab2dc2b2a3e5426",
+      "digest": "013d4ca7a46539c97fc2f635c09b0819632400f3d5126d5a06c504b1f238b19b",
       "updated": "2026-12-22"
     },
     {
@@ -180,7 +180,7 @@
       "needs_en": "Node.js 18 or later",
       "uses": {},
       "path": "plugins/extra/export-html",
-      "digest": "6581947648bb544b40e3dd9d933602b926359f60bdc8e4038238964467b55c9c",
+      "digest": "a13dd54dd73c1e6e8d9c3b5d36e4d050497394215cc7c0c57836f4f788cbf2c7",
       "updated": "2026-12-22"
     },
     {
@@ -203,7 +203,7 @@
         ]
       },
       "path": "plugins/extra/ftp",
-      "digest": "0745ec5a8cb747cc53e3e1a1c48e9327b542d7b422ae8fecfa72bc85404462e0",
+      "digest": "6cefe5fb7b876c03671458cd87a8f213b5e71ea8c52943590569e160e278277e",
       "updated": "2026-12-23"
     },
     {
@@ -227,7 +227,7 @@
         ]
       },
       "path": "plugins/extra/git-publish",
-      "digest": "cf7d9c632fe97f20d16cca23950610041d174d9aa9871ca8ea9b9d7816fe7e25",
+      "digest": "12ad99d3ef7537cb4f965fd2be2fd2ad1229df6eda1e396815b344709ff106ec",
       "updated": "2026-12-23"
     },
     {
@@ -254,7 +254,7 @@
         ]
       },
       "path": "plugins/extra/github",
-      "digest": "08c13af4cc329753e631be2cc4d58e22cc24700bf34342d5f4fdc645b210975f",
+      "digest": "e53fa2510254f834632f3ed10001951ff4000ff44001523df58281660b735ad5",
       "updated": "2026-12-23"
     },
     {
@@ -281,7 +281,7 @@
         ]
       },
       "path": "plugins/extra/gitlab",
-      "digest": "7943fd33b985f26e3ce2e1395e48f627288365bfcacd8e80a7e2638d21695849",
+      "digest": "21fb5a50085be93026072367416d28340a2fff6f8cd44f4a272777efeeeced0a",
       "updated": "2026-12-23"
     },
     {
@@ -305,7 +305,7 @@
         ]
       },
       "path": "plugins/extra/http-check",
-      "digest": "03f7d8772b48a8e3297756abe0f4803c3cb06ef7470e0a232727e01ff9774f87",
+      "digest": "8cf167e9ef51d3bb23491a58b06e2a8b2751bfe359d90c2754c8ce0fd162d034",
       "updated": "2026-12-23"
     },
     {
@@ -325,7 +325,7 @@
       "needs_en": "Node.js 18 or later",
       "uses": {},
       "path": "plugins/extra/http-trigger",
-      "digest": "7f5af450aecfad9c17155645c599704b4310c5d82b6f64f7ce66166b8d2c0345",
+      "digest": "86a297cc5a585bb9bfc85d6b9be489d9c784c83b2a0ff17871e3b56bd2125415",
       "updated": "2026-12-22"
     },
     {
@@ -359,7 +359,7 @@
         ]
       },
       "path": "plugins/extra/issue-links",
-      "digest": "3569d0166de9a21a5c52518037336e36b2df3220bf6d0bf6f637d9e0d527490e",
+      "digest": "53f3d04997c50ce7c84c8f044bf586edbcebbe328117ffb45e52d1cb1ea97f72",
       "updated": "2026-12-22"
     },
     {
@@ -387,7 +387,7 @@
         ]
       },
       "path": "plugins/extra/keepassxc",
-      "digest": "ebc2baf603adcfb4c9ef2d0fe55d56ec3b7641726e84aa3691da035291623103",
+      "digest": "f3f88388fb8d3d714e3204d4bc6af56f42e22ccd63bb43cf4e48c5ed7a91f89f",
       "updated": "2026-12-23"
     },
     {
@@ -416,7 +416,7 @@
         ]
       },
       "path": "plugins/extra/mention-git",
-      "digest": "10da678d5995e4ad615513020e04a4bf00622fd1f5154c14784f4e051d8202ea",
+      "digest": "f4a7356be64e5ab33ffb073290d797aee1887821fb9f12f7e00cbfb3d4950e75",
       "updated": "2026-12-22"
     },
     {
@@ -435,7 +435,7 @@
       "needs_en": "Node.js 18 or later",
       "uses": {},
       "path": "plugins/extra/notebook",
-      "digest": "088dba99ebfeb9e8ca5f858d03fa7ac3ab739df9b96cefea41c587bcc4a97730",
+      "digest": "53e393e156dc4f6b3b69e18dc7202d8c1a2d7d4b941b6a5e9d4044eba991dda0",
       "updated": "2026-12-22"
     },
     {
@@ -459,7 +459,7 @@
         ]
       },
       "path": "plugins/extra/ntfy",
-      "digest": "54e7b446a89baa9faa4a7fd0e682fa62fb794d93672ca5a854fe2a6201fdf630",
+      "digest": "40e040dec7365db1355f4f40a36a9fc13bff31d291b65c968a4504b036afb83d",
       "updated": "2026-12-22"
     },
     {
@@ -501,7 +501,7 @@
         ]
       },
       "path": "plugins/extra/onepassword",
-      "digest": "c5fc8fae7ed286725fd1552c7f9b35edd0a2e1bb1e4bec48ca027eb63976bb3d",
+      "digest": "a8fe9a06c579d78d60675b1eb45714eb0ae8fec002a5e678a11a192a3d4d91dc",
       "updated": "2026-12-23"
     },
     {
@@ -530,7 +530,7 @@
         ]
       },
       "path": "plugins/extra/opencode-budget",
-      "digest": "7fc1a0d8f747f8936b074e1513e537e60f984fbcd9540e58b3285c0a8deb6dab",
+      "digest": "58b26fc0c0d6b1a87f3b99a11183a080bc4345a288177509be5c4ca4ae8981a5",
       "updated": "2026-12-22"
     },
     {
@@ -555,7 +555,7 @@
         ]
       },
       "path": "plugins/extra/permalink",
-      "digest": "e5ac631492519dd018972c5b949eed3a0a2ca0bc44c6cb0c1a6fd1e8b7b4d1df",
+      "digest": "3dc9ac2cc07740e74a4e3f49c870399553db9b45e380a1cfbe5beb702b611af5",
       "updated": "2026-12-23"
     },
     {
@@ -585,7 +585,7 @@
         ]
       },
       "path": "plugins/extra/pi",
-      "digest": "adac14d56fb4724afef06f0d3726b429c7026333686124d71cb8a19aefba4a54",
+      "digest": "a7cc4a85a536df83dbd489144d222e5263ebdd42c71d92baaa964bdfb3c011a8",
       "updated": "2026-12-22"
     },
     {
@@ -609,7 +609,7 @@
         ]
       },
       "path": "plugins/extra/session-stats",
-      "digest": "3701ce27f9e2cef926129944c4b3962d47d2358a432d997dd84f5250715e2db6",
+      "digest": "6615204aea76e4503f63f66d52ebdd7c39b306b07f7e23a8af0caf258556aa58",
       "updated": "2026-12-23"
     },
     {
@@ -628,7 +628,7 @@
       "needs_en": "Python 3.9 or later",
       "uses": {},
       "path": "plugins/extra/sqlite",
-      "digest": "9964e3bf5a5b67fe36b241b75c231aa87b5d2c48e74dbf69142e10f4891b3fbd",
+      "digest": "056307303509d7b07a7c0dd95adcf422d6461f6a8910ace8595329a54266b6d0",
       "updated": "2026-12-22"
     },
     {
@@ -653,7 +653,7 @@
         ]
       },
       "path": "plugins/extra/tailscale-hosts",
-      "digest": "7096746c517a652b9f5df3fb27cdacd1bc1c25f6721bfe5800e45da17ed232b3",
+      "digest": "c2299c03ed439131f2d904590cc09b2baaecebba996100619c9ea3a6506c6d09",
       "updated": "2026-12-22"
     },
     {
@@ -676,7 +676,7 @@
         ]
       },
       "path": "plugins/extra/telnet",
-      "digest": "21a326f5e3681fc0ea8d5085d89f20350b7295c5766abe728d22b48bbdb8b471",
+      "digest": "82c30c1f9d70b2f007b289da69321e90866ec08cd2b2b208a3cae8baaa820678",
       "updated": "2026-12-22"
     },
     {
@@ -716,7 +716,7 @@
       "needs_en": "Node.js 18 or later",
       "uses": {},
       "path": "plugins/extra/todo",
-      "digest": "fc8372a8e3ccb6363dc592ca0cc808dfbc31592d349713cd7e7f51c8504024d4",
+      "digest": "c9038902fca8c1b9b98586697a0a4bd9987d4d175159e2e6bf6b54ae23c0ec01",
       "updated": "2026-12-23"
     },
     {
@@ -739,7 +739,7 @@
         ]
       },
       "path": "plugins/extra/vnc",
-      "digest": "8726c26e1433f0717dfe261cd9212c524b6d3c8c2f8255beb3f4def9e81d06ae",
+      "digest": "562006f81e692bf67f4cad67e9ed4c12c389f4336308ec2e085518fb3eba284c",
       "updated": "2026-12-23"
     },
     {
@@ -763,7 +763,7 @@
         ]
       },
       "path": "plugins/extra/web-page",
-      "digest": "d73bb23ce9664abdabd6dd8f30817aa51567d05444dafd944149015f89d02353",
+      "digest": "cfc7494bcbcbc61763508309a981b551616ecd8c78439b5ff5dd4b0190930f43",
       "updated": "2026-12-23"
     },
     {
@@ -797,7 +797,7 @@
       ],
       "resident": true,
       "path": "plugins/extra/worklog",
-      "digest": "eb0737ac4b4452fb9723098619acbee67940a178eea3297918abed62b394374f",
+      "digest": "3ed60e7d8d4c7dee7fc2bbea4ffb7d236baea0f39a0921c52294465670ac230c",
       "updated": "2026-12-23"
     },
     {
@@ -829,7 +829,7 @@
         ]
       },
       "path": "plugins/extra/wsl-reach",
-      "digest": "d37745f44a081b57e90600e07dd8affadc73a53d2c37ce331b993da7c2ff8f03",
+      "digest": "a4d19c1bf2bdb8359fd0a6ed2238c5aec9b08e478d377e1662e014ac26be16d9",
       "updated": "2026-12-22"
     }
   ]

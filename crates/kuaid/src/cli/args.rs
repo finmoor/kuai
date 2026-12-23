@@ -473,12 +473,14 @@ pub enum PluginCmd {
         #[arg(value_name = trc("参数名", "目录"))]
         dir: String,
     },
-    #[command(about = tr("查看开发模式的插件收发的消息"))]
+    #[command(about = tr("查看插件的日志：收发的消息和标准错误输出"))]
     Log {
         #[arg(value_name = trc("参数名", "名称"))]
         name: String,
         #[arg(short = 'f', long, help = tr("持续输出新的消息"))]
         follow: bool,
+        #[arg(short = 'n', long, value_name = "N", help = tr("仅显示最近几条"))]
+        tail: Option<usize>,
     },
     #[command(about = tr("将终端当前的画面录成样本，保存到插件目录的 samples 中"))]
     Record {

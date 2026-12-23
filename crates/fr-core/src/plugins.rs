@@ -21,6 +21,9 @@ pub mod method {
     pub const ENABLE: &str = "plugin.enable";
     pub const DISABLE: &str = "plugin.disable";
     pub const PICK: &str = "plugin.pick";
+    /// 一个插件的日志：和它收发的消息、它写到标准错误输出的（[`LogAsk`](super::LogAsk)），回 [`Log`](super::Log)。
+    /// 跟着看时每块是新的几条
+    pub const LOG: &str = "plugin.log";
     /// [`super::Opener`]：某种后缀的文件由谁打开
     pub const OPENER: &str = "plugin.opener.set";
     /// 现在就看一遍各个插件的来源里有没有新版，回 [`Plugins`]（平时主机隔几小时自己看一次）
@@ -92,8 +95,8 @@ pub struct WebPage {
     pub height: u32,
 }
 
-fn is_zero(value: &u32) -> bool {
-    *value == 0
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 impl WebPage {
@@ -600,6 +603,80 @@ pub struct OpenerImpl {
     /// 能打开它的，照自动时的先后
     #[serde(default)]
     pub candidates: Vec<String>,
+}
+
+/// `plugin.log`
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LogAsk {
+    pub name: String,
+    /// 最多几条，留最近的；0 是留着的都要
+    #[serde(skip_serializing_if = "is_zero")]
+    pub limit: usize,
+    /// 一条最多多少字节，长的截断；0 是 4 KB
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cut: usize,
+    /// 跟着看：先回已有的，之后有新的就回一块，直到取消
+    #[serde(skip_serializing_if = "is_false")]
+    pub follow: bool,
+}
+
+/// 最近的几条，先记的在前。没运行过、kuaid 重启过的是空的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Log {
+    pub lines: Vec<LogLine>,
+}
+
+/// 日志里的一条。密码换成了 `***`，心跳不记。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LogLine {
+    /// 第几条。跟着看时断了的，是来得太快、没来得及给的
+    pub seq: u64,
+    /// 什么时候的（1970 年以来的毫秒数）
+    pub at: u64,
+    pub kind: LogKind,
+    /// kuaid 说的照这一端的语言
+    pub text: String,
+    /// 截断了的：整条多少字节
+    #[serde(skip_serializing_if = "is_zero")]
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogKind {
+    /// kuaid 发给它的
+    Sent,
+    /// 它发来的
+    Received,
+    /// 它写到标准错误输出的
+    #[default]
+    Stderr,
+    /// kuaid 说的：起来了、退出了、它哪里写错了
+    Kuai,
+}
+
+impl LogKind {
+    /// 每条前面的记号，各端一样。
+    pub fn mark(self) -> &'static str {
+        match self {
+            LogKind::Sent => "→",
+            LogKind::Received => "←",
+            LogKind::Stderr => "!",
+            LogKind::Kuai => "·",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LogKind::Sent => tr("发给插件"),
+            LogKind::Received => tr("插件发来"),
+            LogKind::Stderr => tr("标准错误输出"),
+            LogKind::Kuai => "Kuai",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

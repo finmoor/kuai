@@ -364,7 +364,7 @@ impl Native {
             return Err(not_open(RpcError::other("没有内容").en("No content")).into());
         };
         let done = tidy::tidy(raw);
-        note(&page.plugin, &done.faults);
+        note(&running, &done.faults);
         let mut content = Content::default();
         content.take(done.changed);
         match (&content.web, done.terminal) {
@@ -429,7 +429,7 @@ impl Native {
             if !alive && opened.terminal.is_none() {
                 return Left::Quit;
             }
-            if let Some(running) = running.filter(|one| alive && !one.stamp.is_empty())
+            if let Some(running) = (running.as_ref()).filter(|one| alive && !one.stamp.is_empty())
                 && looked.elapsed() >= RELOAD
             {
                 looked = Instant::now();
@@ -444,7 +444,9 @@ impl Native {
                 continue;
             };
             let done = tidy::tidy(raw);
-            note(&page.plugin, &done.faults);
+            if let Some(running) = &running {
+                note(running, &done.faults);
+            }
             let mut changed = done.changed;
             if opened.terminal.is_some() {
                 changed = fr_core::view::Changed {
@@ -562,9 +564,10 @@ enum Left {
 }
 
 /// 插件写得不对的记进日志。
-fn note(plugin: &str, faults: &[String]) {
+fn note(running: &Running, faults: &[String]) {
     for fault in faults {
-        crate::daemon::log(&format!("插件 {plugin} 的页面：{fault}"));
+        crate::daemon::log(&format!("插件 {} 的页面：{fault}", running.label));
+        running.note(|| tf!("页面：{fault}", fault = fault.as_str()));
     }
 }
 

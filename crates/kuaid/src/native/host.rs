@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use super::caller::{Caller, Progress};
 use super::mask::Masks;
 use super::safe::{Owner, Safe};
-use super::trace::Trace;
+use super::trace::{Journal, Trace};
 
 /// 排队最多等这么久
 const QUEUE: Duration = Duration::from_secs(30);
@@ -269,8 +269,8 @@ pub struct Host {
     pub outside: Arc<OnceLock<Outside>>,
     /// 人填的密码、它存的密钥：不写进收发记录、日志、报错
     pub masks: Masks,
-    /// 开发模式的收发记录
-    pub trace: Option<Trace>,
+    /// 往它的日志里记
+    pub trace: Trace,
     /// 提醒过的写错的（[`Self::review`]）
     told: Mutex<HashSet<String>>,
     /// 它开着的东西（`connect.state` 说的是哪一样）
@@ -300,6 +300,22 @@ fn plain(text: &str, most: usize, lines: bool) -> String {
         .collect()
 }
 
+/// 插件写的 `value` 哪里写错了：`answer` 是它对 `method` 的回答，不是的是它发来的参数。
+fn wrong(method: &str, answer: bool, value: &Value) -> Option<String> {
+    let known = match answer {
+        true => shape::from_kuaid(method).map(|one| one.answer),
+        false => shape::from_plugin(method).map(|one| Some(one.params)),
+    };
+    let wrong = match known {
+        Some(shape) => shape?.wrong(value)?,
+        None => tr("无法识别的方法").to_string(),
+    };
+    Some(match answer {
+        true => tf!("{method} 的回答：{wrong}", method, wrong),
+        false => format!("{method}{}{wrong}", tr("：")),
+    })
+}
+
 impl Host {
     pub fn new(
         plugin: &str,
@@ -307,13 +323,14 @@ impl Host {
         safe: Arc<Safe>,
         outside: Arc<OnceLock<Outside>>,
     ) -> Host {
+        let masks = Masks::default();
         Host {
             plugin: plugin.to_string(),
             owner,
             safe,
             outside,
-            masks: Masks::default(),
-            trace: None,
+            trace: Trace::new(Arc::default(), masks.clone(), false),
+            masks,
             told: Mutex::default(),
             opens: Default::default(),
             doing: Mutex::default(),
@@ -343,30 +360,23 @@ impl Host {
         error
     }
 
-    /// 开发模式：插件写的 `value`（`answer` 是它对 `method` 的回答，不是的是它发来的参数）写错了的，在收发
-    /// 记录里提醒一句。一样的只说一次。
+    /// 以后记到 `journal` 里。
+    pub fn log_to(&mut self, journal: Arc<Journal>, dev: bool) {
+        self.trace = Trace::new(journal, self.masks.clone(), dev);
+    }
+
+    /// 开发模式：插件写的 `value`（`answer` 是它对 `method` 的回答，不是的是它发来的参数）写错了的，在日志里
+    /// 提醒一句。一样的只说一次。
     pub fn review(&self, method: &str, answer: bool, value: &Value) {
-        let Some(trace) = &self.trace else {
+        if !self.trace.dev {
             return;
-        };
-        let known = match answer {
-            true => shape::from_kuaid(method).map(|one| one.answer),
-            false => shape::from_plugin(method).map(|one| Some(one.params)),
-        };
-        let wrong = match known {
-            Some(shape) => shape.and_then(|shape| shape.wrong(value)),
-            None => Some(tr("无法识别的方法").to_string()),
-        };
-        let Some(wrong) = wrong else {
+        }
+        let Some(line) = wrong(method, answer, value) else {
             return;
-        };
-        let line = match answer {
-            true => tf!("{method} 的回答：{wrong}", method, wrong),
-            false => format!("{method}{}{wrong}", tr("：")),
         };
         let mut told = self.told.lock().unwrap_or_else(|e| e.into_inner());
         if !told.contains(&line) {
-            trace.line('?', line.as_bytes());
+            (self.trace).note(|| wrong(method, answer, value).unwrap_or_default());
             told.insert(line);
         }
     }

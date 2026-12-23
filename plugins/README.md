@@ -50,6 +50,7 @@ kuai plugin add <名字|目录|git 地址> # 装到 ~/.kuai/plugins/<名字>/。
 kuai plugin enable <名字>         # 确认并启用
 kuai plugin config <名字>         # 看设置；后面写 名称=值… 是填
 kuai plugin list                 # 装着哪些
+kuai plugin log <名字>            # 日志：收发的消息、标准错误输出、什么时候起停。-f 一直看着
 kuai plugin outdated             # 哪些有新版本
 kuai plugin update <名字>         # 照安装时的来源更新，有改动的要重新 enable
 kuai plugin disable <名字>
@@ -78,7 +79,7 @@ kuai plugin check .               # 不安装：查清单、起一次、握手�
 kuai plugin call . command.run '{"command": "hello", "target": {"kind": "file", "path": "/a.txt"}}'   # 不安装：问它一句，写错的说得出是哪里
 kuai plugin dev .                 # 开发模式：直接运行这个目录里的代码，不用确认，文件改了自动重起
 kuai plugin run my-plugin/hello --file main.js
-kuai plugin log my-plugin -f      # 收发的每一行：→ 发给插件，← 插件发来，! 它的标准错误输出，? 写错了什么
+kuai plugin log my-plugin -f      # 收发的每一行：→ 发给插件，← 插件发来，! 它的标准错误输出，· Kuai 说的（起来了、退出了、哪里写错了）
 kuai plugin remove my-plugin      # 写完了：解除关联，再照正常的装法装一遍试试
 ```
 
@@ -90,7 +91,7 @@ kuai plugin remove my-plugin      # 写完了：解除关联，再照正常的�
 
 - 不经确认就运行，只给自己写的代码用；界面上它的状态写「开发模式」。
 - 改了文件，下次用到时重起；开着的页面马上重新打开。`node_modules`、`target`、`samples` 和 `.` 开头的不看，改了那里面的运行一次 `kuai plugin dev .`。
-- 收发的消息只有开发模式的才记，密码换成 `***`。
+- 日志（`kuai plugin log`）各个插件都有，只在内存里留最近的约 512 KB，一行 8 KB 以内；开发模式的留 8 MB，一行 4 MB 以内。密码换成 `***`。
 
 自己的测试可以用 [`sdk/stand.js`](sdk/stand.js)：替 kuaid 起插件、收发消息，`extra/` 里各个的 `test.js` 都是这样写的。
 

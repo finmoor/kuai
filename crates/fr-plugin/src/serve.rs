@@ -497,8 +497,8 @@ pub fn serve_on(agent: Arc<dyn Agent>, input: impl BufRead, output: impl Write +
 }
 
 fn broken() -> RpcError {
-    RpcError::other("插件内部出错，请运行 kuai log 查看日志")
-        .en("The plugin failed internally. Run kuai log to see the log.")
+    RpcError::other("插件内部出错，请查看插件日志")
+        .en("The plugin failed internally. See the plugin's log.")
 }
 
 #[cfg(test)]

@@ -1055,6 +1055,17 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 跟着看插件 `name` 的日志（`plugin.log`）：先来留着的最近 `limit` 条，之后有新的就来一份。
+    pub fn plugin_log(&self, name: &str, limit: usize) -> crate::Samples<fr_core::plugins::Log> {
+        let ask = fr_core::plugins::LogAsk {
+            name: name.to_string(),
+            limit,
+            follow: true,
+            ..Default::default()
+        };
+        self.samples(fr_core::plugins::method::LOG, json!(ask))
+    }
+
     /// 对话能导出成哪些格式（`chat.formats`）。
     pub fn chat_formats(&self) -> BoxFuture<'static, Result<Vec<fr_core::export::Format>>> {
         let call = self.call(fr_core::export::FORMATS, json!({}), Vec::new());
