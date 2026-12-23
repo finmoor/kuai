@@ -354,7 +354,20 @@ fn sweep_at(dir: &Path, now: SystemTime) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+
+    /// 没人用的端口，不在系统随手分配的那一段里（Linux 从 32768 起）：同时跑的别的测试不会碰巧分到它。
+    pub(crate) fn spare_port() -> u16 {
+        static NEXT: AtomicU16 = AtomicU16::new(0);
+        let from = 16_000 + (std::process::id() % 8_000) as u16;
+        loop {
+            let port = from + NEXT.fetch_add(1, Ordering::Relaxed);
+            if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+                return port;
+            }
+        }
+    }
 
     /// 测试用的临时目录，丢弃时删掉。
     pub(crate) struct TempDir(pub PathBuf);

@@ -23,7 +23,7 @@ use super::tests::{Client, wait_until};
 use super::{Shared, serve};
 use crate::dial::Runner;
 use crate::dial::pipes::{Ctl, Pipes};
-use crate::files::tests::TempDir;
+use crate::files::tests::{TempDir, spare_port};
 use crate::term::tests::fake_registry;
 use crate::workspaces::Workspaces;
 
@@ -1738,9 +1738,7 @@ fn 不经_ssh_的_照插件给的命令装上再握手_测试连接_转发端口
         (0, runs)
     );
     // 那头没人听的：这一条关掉，别的照常。测试里两头是同一台，那头连到的就是这里转的端口
-    let nobody = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let closed = nobody.local_addr().unwrap().port();
-    drop(nobody);
+    let closed = spare_port();
     let (other, dead) = forwarded(&mut b, json!({ "host": "s1", "port": closed }));
     // 这里的「主机」和这台电脑共用网络：在同一个端口上听，那头连的就是自己
     assert_ne!(dead, closed);
@@ -2018,9 +2016,7 @@ fn 端口转发_开起来回本机端口_接得通_取消就停() {
     wait_until("不再听", || !echoed(port));
 
     // 点名要的端口：空着就用它；被占着、又不许换的报错，不起 ssh
-    let spare = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let wanted = spare.local_addr().unwrap().port();
-    drop(spare);
+    let wanted = spare_port();
     let mut strict = ask.clone();
     (strict["listen"], strict["strict"]) = (json!(wanted), json!(true));
     let (_, port) = forwarded(&mut a, strict.clone());
