@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use fr_core::agent::{AskKind, Body, Choice, ChoiceKind, Model, Set};
 use fr_core::agent_view::{PickShape, dismisses, pick_label, pick_shape};
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, trc};
 use fr_core::tf;
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
@@ -932,7 +932,7 @@ impl ChatView {
                     .into_any_element(),
                 Button::new("chat-q-submit")
                     .primary()
-                    .label(tr("提交"))
+                    .label(trc("回答", "提交"))
                     .loading(answering)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                     .into_any_element(),

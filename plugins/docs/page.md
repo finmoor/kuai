@@ -111,7 +111,7 @@ kuai.serve({**board.methods}, on=board.on)
   "item": "all",
   "side": [
     {"id": "all", "text": "全部", "detail": "3"},
-    {"id": "/home/me/app", "text": "app", "detail": "2", "icon": "folderGit", "group": "仓库"}
+    {"id": "/home/me/app", "text": "app", "detail": "2", "icon": "folder-git-2", "group": "仓库"}
   ],
   "buttons": [{"id": "sync", "text": "同步", "style": "primary"}],
   "blocks": [{"kind": "text", "text": "暂无待办"}]
@@ -244,15 +244,28 @@ kuai.serve({**board.methods}, on=board.on)
 ```
 
 - `detail` 是右边的小字；`status` 是 `ok`、`busy`、`warn`、`error` 之一，画成一个点。
-- `icon` 是 Kuai 自带的图标的名字（`tag`、`fileText`、`folderGit`、`gear`、`check`），不认得的不画。
+- `icon` 是[图标](#图标)的名字。
 - `group`：和上一项的不一样时，在它上面写一行小标题。
 - `children`：下一层。
 - 列表里的可以带 `url`、`path`（主机上的完整路径）、`session`，点了打开。左栏的点了是选它，要有 `id`。
 
+### 图标
+
+写 [Lucide](https://lucide.dev/icons) 的名字，能用下面这些，别的不画：
+
+`activity` `archive` `bell` `book-open` `bookmark` `bug` `calendar` `chart-column` `check` `circle` `circle-check`
+`circle-x` `clock` `cloud` `code` `container` `cpu` `database` `download` `eye` `file` `file-code` `file-diff`
+`file-text` `files` `flag` `flask-conical` `folder` `folder-git-2` `folder-open` `git-branch` `git-commit-horizontal`
+`git-merge` `git-pull-request` `globe` `hammer` `hard-drive` `house` `image` `info` `key-round` `link` `list`
+`list-todo` `lock` `mail` `map` `message-square` `monitor` `network` `package` `pin` `play` `plug` `plus` `refresh-cw`
+`rocket` `search` `server` `settings` `shield` `square` `star` `tag` `terminal` `trash` `triangle-alert` `upload`
+`user` `users` `wrench` `x` `zap`
+
 ## 时限和出错
 
 - `view.open`、`view.select` 30 秒，`view.action` 60 秒。回得慢的先给一份「正在读取」，算好了发 `view.changed`。
-- 报错的原因原样给用户看：`view.open` 的写在页面里，可以重试；另两个是提示。
+- 报错的原因原样给用户看：`view.open` 的写在页面里，可以重试；另两个是提示。还没填设置的也这样报：旁边有
+  「插件设置…」，填好自动再打开一次。
 - 插件退出了，kuaid 马上起它、照原来的 `key` 重新打开，连着三次不成写明原因。页面开着、`refresh` 时出的错只进日志，画面留着上一次的。
 
 给各端以前 kuaid 收拾一遍，不对的在日志里写明（开发时看 `kuai plugin log`、`kuai log`）：
@@ -260,7 +273,7 @@ kuai.serve({**board.methods}, on=board.on)
 - 一共最多 2 MB、500 块；一张表 1000 行、30 列，一个列表 1000 项，组和下一层最多 5 层。多的截掉，写明只显示前面的。
 - 颜色转义、控制字符去掉。
 - 图片、`path` 要是主机上有的完整路径，网址只许 `http://`、`https://`，不对的去掉。
-- 哪一块写坏了只坏那一块。
+- 哪一块写坏了只坏那一块，画成「无法显示此内容」，日志里写明是哪一格、哪里不对。
 
 ## 调试
 

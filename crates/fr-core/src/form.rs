@@ -160,6 +160,8 @@ pub struct Cell {
     pub text: String,
     /// 密码类的写成引用时是哪一条；要改成引用，`text` 交它的 JSON 文字
     pub from: Option<SecretRef>,
+    /// 密码类的存着值：空着是不改，要清掉交 [`CLEARED`]
+    pub stored: bool,
     /// 空框里的字
     pub placeholder: String,
     /// 框下面的一句说明
@@ -175,6 +177,9 @@ pub struct Opt {
     pub value: String,
     pub label: String,
 }
+
+/// 密码类那一格交这个：清掉存着的。
+pub const CLEARED: &str = "\0";
 
 /// 照字段和存着的值（`set`：已经填了的密码类，见 [`public`]）列出表单上的各格。
 pub fn cells(fields: &[Field], values: &Values, set: &[String]) -> Vec<Cell> {
@@ -222,6 +227,7 @@ pub fn cells(fields: &[Field], values: &Values, set: &[String]) -> Vec<Cell> {
                 required: field.required,
                 options: options.collect(),
                 text,
+                stored: field.kind == Kind::Secret && (from.is_some() || set.contains(&field.id)),
                 from,
                 placeholder,
                 hint: field.shown_hint().to_string(),
@@ -233,7 +239,7 @@ pub fn cells(fields: &[Field], values: &Values, set: &[String]) -> Vec<Cell> {
 }
 
 /// 各格里写着的（编号 → 文字）收成值，查一遍。空着的不带（[`merge`] 时密码类的照存着的）；`set` 里的
-/// 密码类空着不算没填。
+/// 密码类空着不算没填，写着 [`CLEARED`] 的带空的。
 pub fn submit(
     fields: &[Field],
     typed: &BTreeMap<String, String>,
@@ -242,9 +248,13 @@ pub fn submit(
     let mut values = Values::new();
     for field in fields {
         let text = typed.get(&field.id).map_or("", |text| text.trim());
-        if text.is_empty() {
-            if field.required && !set.contains(&field.id) {
+        let cleared = field.kind == Kind::Secret && text == CLEARED;
+        if text.is_empty() || cleared {
+            if field.required && (cleared || !set.contains(&field.id)) {
                 return Err(tf!("请填写「{name}」", name = field.shown()));
+            }
+            if cleared {
+                values.insert(field.id.clone(), "".into());
             }
             continue;
         }
@@ -349,15 +359,10 @@ pub fn endpoint(fields: &[Field], values: &Values) -> Vec<Value> {
 
 /// 把新填的并进存着的：只留声明过的字段。空着的去掉；密码类的没带来是没改，照存着的，带来空的是清掉。
 ///
-/// 连到哪变了，存着的密码类就不能照用：没带来的报出来，请他重填。
+/// 连到哪变了，存着的密码类就不能照用：没带来的报出来，请他重填（引用再选一次同一条也算）。
 pub fn merge(fields: &[Field], kept: &Values, filled: &Values) -> Result<Values, String> {
     let mut out = given(fields, filled);
-    let secret = |field: &&Field| {
-        // 引用原样带回来的也是没重填
-        let same =
-            |value: &Value| SecretRef::of(value).is_some() && kept.get(&field.id) == Some(value);
-        field.kind == Kind::Secret && filled.get(&field.id).is_none_or(same)
-    };
+    let secret = |field: &&Field| field.kind == Kind::Secret && !filled.contains_key(&field.id);
     let moved = (fields.iter()).find(|field| {
         let one = std::slice::from_ref(*field);
         field.endpoint && endpoint(one, kept) != endpoint(one, filled)
@@ -606,6 +611,34 @@ mod tests {
     }
 
     #[test]
+    fn 说了清除的带空的_必填的不让清() {
+        let mut fields = fields();
+        let set = ["token".to_string()];
+        let typed: BTreeMap<String, String> = [
+            ("url".to_string(), "http://a".to_string()),
+            ("token".to_string(), CLEARED.to_string()),
+        ]
+        .into();
+        fields[1].required = false;
+        assert!(cells(&fields, &Values::new(), &set)[1].stored);
+        assert!(!cells(&fields, &Values::new(), &[])[1].stored);
+        let values = submit(&fields, &typed, &set).unwrap();
+        assert_eq!(values["token"], "");
+        let kept: Values = [
+            ("url".to_string(), json!("http://a")),
+            ("token".to_string(), json!("s3")),
+        ]
+        .into();
+        assert!(
+            !merge(&fields, &kept, &values)
+                .unwrap()
+                .contains_key("token")
+        );
+        fields[1].required = true;
+        assert!(submit(&fields, &typed, &set).unwrap_err().contains("token"));
+    }
+
+    #[test]
     fn 密码写成引用_给各端看_交回来_地址改了要重填() {
         let mut fields = fields();
         let one = json!({ "from": "onepassword/op", "name": "op://a/b/c" });
@@ -642,13 +675,13 @@ mod tests {
             ("token".to_string(), json!({ "from": "a" })),
         ];
         assert!(check(&fields, &wrong.into()).is_err());
-        // 改了地址：原样带回来的引用也不算重填
+        // 改了地址：没带来的要重填，又选了一次的作数，哪怕是同一条
         fields[0].endpoint = true;
-        assert!(merge(&fields, &kept, &values("http://b")).is_err());
-        assert_eq!(
-            merge(&fields, &kept, &values(" http://a ")).unwrap()["token"],
-            one
-        );
+        let url = |url: &str| -> Values { [("url".to_string(), json!(url))].into() };
+        assert!(merge(&fields, &kept, &url("http://b")).is_err());
+        for filled in [values("http://b"), url(" http://a ")] {
+            assert_eq!(merge(&fields, &kept, &filled).unwrap()["token"], one);
+        }
         assert_eq!(
             merge(&fields, &Values::new(), &values("http://b")).unwrap()["token"],
             one

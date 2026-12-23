@@ -64,8 +64,7 @@ pub fn notify(ctx: &Ctx, cmd: NotifyCmd) -> Result<()> {
             let fields = (board.channel(&wanted.plugin, &wanted.channel))
                 .map(|channel| channel.fields.clone())
                 .unwrap_or_default();
-            // 没提到的照原来的
-            wanted.values.extend(parse(&fields, &values)?);
+            wanted.values = over(&fields, &wanted.values, &values)?;
             if let Some(name) = name {
                 wanted.name = name;
             }
@@ -148,6 +147,16 @@ fn kinds(board: &Board, text: &str) -> Result<Vec<String>> {
             ))),
         })
         .collect()
+}
+
+/// 新填的盖在存着的（`kept`）上面。密码类没提到的不带：由 kuaid 照存着的，连到哪变了时它会要求重填。
+pub(super) fn over(fields: &[Field], kept: &Values, pairs: &[String]) -> Result<Values> {
+    let mut values = kept.clone();
+    for field in fields.iter().filter(|one| one.kind == FieldKind::Secret) {
+        values.remove(&field.id);
+    }
+    values.extend(parse(fields, pairs)?);
+    Ok(values)
 }
 
 /// `名称=值` 照字段的种类换成值。`名称=` 是清掉（空的）。密码类只写名称的在终端里问，不在终端里时从标准输入

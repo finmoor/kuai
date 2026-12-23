@@ -530,7 +530,7 @@
       ],
       "needs": "Node.js 18 以上",
       "path": "plugins/extra/todo",
-      "digest": "aba022bd21d59c13e1284f496a05b3397c2e45b231691c1f673662854b83d158",
+      "digest": "fca401ede6f553a1ca124efbb8846bf40c6662decacf2695fc28b0b55619b2f2",
       "updated": "2026-12-23"
     },
     {
@@ -565,7 +565,7 @@
       ],
       "needs": "Node.js 18 以上",
       "path": "plugins/extra/web-page",
-      "digest": "5215d632dc6fe0f41306196dd7e575f91b06de60e57a1bd4e0d73bd16967d8f1",
+      "digest": "3cffd70ca6ea256ed61564356c8aeeffcb6c505add1517641d65fedbdd399341",
       "updated": "2026-12-23"
     },
     {

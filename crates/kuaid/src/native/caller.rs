@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use fr_core::offers::Client;
+pub use fr_core::plugins::Progress;
 use fr_core::protocol::AskForm;
-use serde::Serialize;
 
 /// 发起请求的那一头。
 pub trait Person: Send + Sync {
@@ -20,18 +20,6 @@ pub trait Person: Send + Sync {
     fn ask(&self, form: AskForm) -> Option<String>;
     /// 做到哪了。
     fn progress(&self, progress: &Progress);
-}
-
-/// 插件报的做到哪了：当流的一块发给要进度的请求（参数里有 `"progress": true`）。
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct Progress {
-    /// 哪个插件报的
-    pub plugin: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub text: String,
-    pub done: u64,
-    /// 不知道一共多少的是 0
-    pub total: u64,
 }
 
 #[derive(Clone)]

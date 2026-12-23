@@ -546,6 +546,15 @@ fn 插件换了端口跟过去_退出了的说一声() {
         assert!(since.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(20));
     }
+    // 放在框里的：原因交给外面的 Kuai 页面
+    let framed = world.get(&path, "Sec-Fetch-Dest: iframe\r\n");
+    assert_eq!(framed.status, 502);
+    let said = framed.body.split_once("postMessage(").unwrap().1;
+    let said = said.rsplit_once(",\"*\")</script>").unwrap().0;
+    let said: Value = serde_json::from_str(said).unwrap();
+    let why = said["kuaiView"].as_str().unwrap();
+    assert!(why.starts_with("无法连接插件的页面"), "{why}");
+    assert_eq!(framed.body.matches('<').count(), 4, "{}", framed.body);
 }
 
 /// 沙盒里的页面（来源是空的）照着攻击者的样子试 Kuai 自己的接口；反过来，Kuai 的页面不从插件那里装脚本。

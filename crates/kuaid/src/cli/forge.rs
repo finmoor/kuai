@@ -14,7 +14,7 @@ use serde_json::json;
 use super::args::{ForgeCmd, ForgeRepo, RequestStateArg};
 use super::client::Client;
 use super::data::{is_dir, repo_path};
-use super::notify::{filled, parse};
+use super::notify::{filled, over};
 use super::out::{self, Ctx, Table};
 
 pub fn forge(ctx: &Ctx, cmd: ForgeCmd) -> Result<()> {
@@ -41,15 +41,13 @@ pub fn forge(ctx: &Ctx, cmd: ForgeCmd) -> Result<()> {
                 (None, Some(site)) if !site.forge.is_empty() => find(&board, &site.forge)?,
                 _ => return Err(out::usage(tr("请用 --forge 指定平台"))),
             };
-            // 没提到的照原来的
-            let mut all = (site.filter(|site| site.forge == kind.key))
+            let kept = (site.filter(|site| site.forge == kind.key))
                 .map(|site| site.values.clone())
                 .unwrap_or_default();
-            all.extend(parse(&kind.fields, &values)?);
             let ask = SetAsk {
                 host: host.clone(),
                 forge: kind.key.clone(),
-                values: all,
+                values: over(&kind.fields, &kept, &values)?,
             };
             let after: Board = client.call_as(m::SET, json!(ask))?;
             done(ctx, &after, tf!("已更新 {host}", host))

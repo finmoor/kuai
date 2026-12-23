@@ -1,8 +1,10 @@
-"""把安卓版要用的图标转成矢量图，输出到 android/app/src/main/res/drawable。
+"""把安卓版要用的图标转成矢量图，输出到 android/app/src/main/res/drawable；插件能用的图标也写给网页。
 
 - 界面图标：Lucide（和电脑版同一份，取自 cargo 依赖 gpui-kit-assets，ISC 许可证），`ic_<名字>.xml`，
   描边，颜色由界面着色。
 - 程序图标：crates/fr-app/assets/logos 里的单色形状，`logo_<名字>.xml`，填充。
+- 插件在左栏、列表里能用的图标：名单在 crates/fr-core/src/view.rs 的 `ICONS`，照它写
+  PluginIcons.kt（名字 → 资源）和 web/src/pluginIcons.ts（名字 → SVG 的内容）。
 
 要加图标时把名字加进 ICONS 再运行：python tools/make-android-icons.py
 """
@@ -36,6 +38,9 @@ LOGOS = {
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "android" / "app" / "src" / "main" / "res" / "drawable"
+PLUGIN_NAMES = ROOT / "crates" / "fr-core" / "src" / "view.rs"
+PLUGIN_KOTLIN = ROOT / "android/app/src/main/kotlin/io/github/finmoor/kuai/ui/PluginIcons.kt"
+PLUGIN_WEB = ROOT / "web" / "src" / "pluginIcons.ts"
 HEADER = '<?xml version="1.0" encoding="utf-8"?>\n<!-- tools/make-android-icons.py 生成 -->\n'
 
 
@@ -128,10 +133,45 @@ def vector(box: list[float], body: str) -> str:
     )
 
 
+def plugin_names() -> list[str]:
+    text = PLUGIN_NAMES.read_text(encoding="utf-8")
+    listed = re.search(r"pub const ICONS: &\[&str\] = &\[(.*?)\];", text, re.S)
+    if not listed:
+        raise SystemExit(f"{PLUGIN_NAMES} 里没有 ICONS")
+    return re.findall(r'"([a-z0-9-]+)"', listed.group(1))
+
+
+def inner(svg: Path) -> str:
+    """SVG 里面的内容，写成一行。"""
+    text = svg.read_text(encoding="utf-8")
+    body = text[text.index(">", text.index("<svg")) + 1:text.rindex("</svg>")]
+    return "".join(line.strip() for line in body.splitlines()).replace(" />", "/>")
+
+
+def plugin_icons(icons: Path, names: list[str]) -> None:
+    rows = "".join(f'    "{name}" to R.drawable.ic_{name.replace("-", "_")},\n' for name in names)
+    PLUGIN_KOTLIN.write_text(
+        "// tools/make-android-icons.py 生成\npackage io.github.finmoor.kuai.ui\n\n"
+        "import io.github.finmoor.kuai.R\n\n"
+        "/** 插件在左栏、列表里能用的图标（`fr_core::view::ICONS`）。 */\n"
+        f"internal val PLUGIN_ICONS = mapOf(\n{rows})\n",
+        encoding="utf-8",
+    )
+    rows = "".join(f'  "{name}": {json.dumps(inner(icons / f"{name}.svg"))},\n' for name in names)
+    PLUGIN_WEB.write_text(
+        "// tools/make-android-icons.py 生成\n"
+        "/** 插件在左栏、列表里能用的图标（`fr_core::view::ICONS`）：24 格的 SVG 里的内容。 */\n"
+        f"export const PLUGIN_ICONS: Record<string, string> = {{\n{rows}}};\n",
+        encoding="utf-8",
+    )
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     icons = lucide_dir()
-    for name in ICONS:
+    names = plugin_names()
+    plugin_icons(icons, names)
+    for name in sorted({*ICONS, *names}):
         paths, box = shapes(icons / f"{name}.svg")
         body = "".join(
             f'    <path\n        android:pathData="{d}"\n        android:strokeColor="#FF000000"\n'
@@ -148,7 +188,7 @@ def main() -> None:
             for d in paths
         )
         (OUT / f"logo_{name}.xml").write_text(vector(box, body), encoding="utf-8")
-    print(f"写好了：{OUT}（{len(ICONS)} 个图标、{len(LOGOS)} 个程序图标）")
+    print(f"写好了：{OUT}（{len({*ICONS, *names})} 个图标、{len(LOGOS)} 个程序图标）")
 
 
 if __name__ == "__main__":
