@@ -19,14 +19,18 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.graphics.drawable.toDrawable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.finmoor.kuai.ui.App
+import io.github.finmoor.kuai.ui.DarkPalette
 import io.github.finmoor.kuai.ui.KuaiTheme
+import io.github.finmoor.kuai.ui.LightPalette
 import io.github.finmoor.kuai.ui.LockScreen
 import io.github.finmoor.kuai.ui.kuai as kuaiPalette
 import kotlinx.coroutines.Dispatchers
@@ -92,6 +96,8 @@ class MainActivity : ComponentActivity() {
                     statusBarStyle = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
                     navigationBarStyle = if (dark) SystemBarStyle.dark(DARK_SCRIM) else SystemBarStyle.light(LIGHT_SCRIM, DARK_SCRIM),
                 )
+                // 启动时的窗口底色跟着系统的，换了外观自己换
+                window.setBackgroundDrawable((if (dark) DarkPalette else LightPalette).bg.toArgb().toDrawable())
                 onDispose {}
             }
             KuaiTheme(dark = dark) {
