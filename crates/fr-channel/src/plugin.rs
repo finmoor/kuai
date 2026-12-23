@@ -9,9 +9,9 @@ use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::library::{self, Intro, Listing};
 use fr_core::plugins::{
-    self as api, ConnectAsk, Connected, MentionAsk, Mentions, Opener, Options, OptionsAsk, Outcome,
-    Progress, RepoWeb, Secrets, SecretsAsk, SourceAsk, SourceSet, Sources, Using, ViewNow,
-    ViewOpen, WebAsk, method as m,
+    self as api, ConnectAsk, Connected, HostSource, MentionAsk, Mentions, Opener, Options,
+    OptionsAsk, Outcome, Progress, RepoWeb, Secrets, SecretsAsk, SourceAsk, SourceSet, Sources,
+    Using, ViewNow, ViewOpen, WebAsk, method as m,
 };
 use fr_core::protocol::AskForm;
 use fr_core::view::{ActionAsk, Chunk, OpenAsk, SelectAsk};
@@ -101,16 +101,7 @@ impl Connection {
 
     /// 输入框里打 `@` 时插件给的候选。丢弃就是取消：字变了，上一次的不用再找。
     pub fn plugin_mention(&self, ask: &MentionAsk) -> BoxFuture<'static, Result<Mentions>> {
-        let mut work = self.work(m::MENTION, json!(ask));
-        async move {
-            while let Some(item) = work.next().await {
-                if let WorkItem::Done(done) = item? {
-                    return parsed(done);
-                }
-            }
-            Err(anyhow::anyhow!(tr("主机连接已断开")))
-        }
-        .boxed()
+        finished(self.work(m::MENTION, json!(ask)))
     }
 
     /// 仓库的网页首页，末尾不带 `/`；没有的是空的。插件加的链接里用得到。
@@ -154,6 +145,16 @@ impl Connection {
         self.read(m::HOSTS_CONFIGURE, json!(set))
     }
 
+    /// 只要主机来源 `id` 那一个（见 [`Self::plugin_hosts`]）。
+    pub fn plugin_source(&self, id: &str, refresh: bool) -> BoxFuture<'static, Result<HostSource>> {
+        one_source(self.plugin_hosts(id, refresh), id)
+    }
+
+    /// 同 [`Self::plugin_hosts_set`]，只要改的那一个。
+    pub fn plugin_source_set(&self, set: &SourceSet) -> BoxFuture<'static, Result<HostSource>> {
+        one_source(self.plugin_hosts_set(set), &set.hosts)
+    }
+
     /// 插件库的目录；`refresh` 是让主机再去取一遍，不然它自己定。
     pub fn plugin_store(&self, refresh: bool) -> BoxFuture<'static, Result<Listing>> {
         self.read(library::method::LIST, json!({ "refresh": refresh }))
@@ -177,6 +178,34 @@ impl Connection {
 /// 收成 [`Outcome`]。
 pub fn outcome(done: Value) -> Result<Outcome> {
     parsed::<api::Outcome>(done)
+}
+
+fn one_source(
+    read: BoxFuture<'static, Result<Sources>>,
+    id: &str,
+) -> BoxFuture<'static, Result<HostSource>> {
+    let id = id.to_string();
+    async move {
+        let mut sources = read.await?.sources.into_iter();
+        (sources.find(|one| one.found.id == id))
+            .ok_or_else(|| anyhow::anyhow!(tr("常驻进程返回的结果格式错误")))
+    }
+    .boxed()
+}
+
+/// 等它做完，途中到哪了不看。丢弃就是取消。
+pub fn finished<T: serde::de::DeserializeOwned + 'static>(
+    mut work: Work,
+) -> BoxFuture<'static, Result<T>> {
+    async move {
+        while let Some(item) = work.next().await {
+            if let WorkItem::Done(done) = item? {
+                return parsed(done);
+            }
+        }
+        Err(anyhow::anyhow!(tr("主机连接已断开")))
+    }
+    .boxed()
 }
 
 /// 收成 [`Connected`]。

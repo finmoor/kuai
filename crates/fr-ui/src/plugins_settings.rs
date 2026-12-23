@@ -1,13 +1,13 @@
-//! 插件的「设置」：清单里声明的几样照着画（[`fr_ui::plugin_form`]），存到主机上。
+//! 插件的「设置」：清单里声明的几样照着画（[`crate::plugin_form`]），存到主机上。
 
 use std::rc::Rc;
 
+use crate::app_state::AppState;
+use crate::plugin_form::{Changed, Layout, PluginForm, Source};
+use crate::ui;
 use fr_core::i18n::tr;
 use fr_core::plugins::{Settings, Using};
 use fr_front::store::using_note;
-use fr_ui::app_state::AppState;
-use fr_ui::plugin_form::{Changed, Layout, PluginForm, Source};
-use fr_ui::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};

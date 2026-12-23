@@ -6,13 +6,13 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::app_state::AppState;
+use crate::ui;
 use fr_core::i18n::{tr, tr_key};
 use fr_core::plugins::{
     Configure, Confirm, Named, PluginRow, Plugins, Remove, Source, Using, View, method,
 };
 use fr_front::store::{StoreWork, store_ask, using_text};
-use fr_ui::app_state::AppState;
-use fr_ui::ui;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
@@ -177,7 +177,7 @@ impl HostPlugins {
                     Ok(list) => this.take(list),
                     Err(err) => {
                         log::warn!("插件：{method}：{err:#}");
-                        let note = fr_ui::failure::from_text(&format!("{err:#}"));
+                        let note = crate::failure::from_text(&format!("{err:#}"));
                         window.push_notification(note, cx);
                         this.load(cx);
                     }

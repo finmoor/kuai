@@ -18,6 +18,7 @@ use fr_channel::Connection;
 use fr_core::i18n::tr;
 use fr_core::store::{AUTO, DIRECT, Forward, Group, Host, Key, Op, RouteTry, Snippet, Store};
 use fr_core::tf;
+use fr_front::remote::{self, HostWay, RemoteSource};
 use gpui_kit::*;
 
 use crate::app_state::{AppState, ConnStatus, Connecting};
@@ -115,6 +116,29 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    /// 同 [`Self::ssh_hosts`]，插件自动列出的在后面。
+    pub fn ssh_every_host(&self, home: &str) -> Vec<Host> {
+        self.ssh_store(home).every_host().cloned().collect()
+    }
+
+    /// 主机 `id` 是哪个来源自动列出的（`插件/编号`、名字）；自己加的没有。
+    pub fn ssh_found(&self, home: &str, id: &str) -> Option<(String, String)> {
+        let found = self.ssh_store(home).found_by(id)?;
+        Some((found.id.clone(), found.shown().to_string()))
+    }
+
+    /// 主机怎么连：SSH，或者 `home` 上的插件带来的连接方式。
+    pub fn ssh_way(&self, home: &str, host: &Host) -> HostWay {
+        remote::host_way(&self.ssh_machine(home).unwrap_or_default(), host)
+    }
+
+    /// `home` 上自动列出主机的各个来源。
+    pub fn ssh_sources(&self, home: &str) -> Vec<RemoteSource> {
+        let machine = self.ssh_machine(home).unwrap_or_default();
+        remote::sources(self.ssh_store(home), &machine)
+    }
+
+    /// 自己加的、自动列出的都认。
     pub fn ssh_host(&self, home: &str, id: &str) -> Option<Host> {
         self.machine(home)?.store.host(id).cloned()
     }
@@ -337,11 +361,7 @@ impl AppState {
     }
 
     /// 加一台 SSH 页的主机，或者按 id 换掉它的设置。
-    /// 表单还不认得插件的连接方式：没带着的照存着的留。
-    pub fn put_host(&mut self, home: &str, mut host: Host, cx: &mut Context<Self>) -> bool {
-        if host.connect.is_none() {
-            host.connect = (self.ssh_host(home, &host.id)).and_then(|old| old.connect);
-        }
+    pub fn put_host(&mut self, home: &str, host: Host, cx: &mut Context<Self>) -> bool {
         self.apply(home, vec![Op::PutHost { host }], cx)
     }
 

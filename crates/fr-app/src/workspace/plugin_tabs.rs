@@ -350,6 +350,20 @@ pub(crate) fn plugin_open(
     });
 }
 
+/// 到主机 `key` 的插件库，打开插件 `name` 的介绍（登记给 [`fr_ui::hooks::Hooks::plugin_intro`]）。
+pub(crate) fn plugin_intro(key: &str, name: &str, window: &mut Window, cx: &mut App) {
+    let Some(at) = crate::windows::of(window.window_handle(), cx) else {
+        return;
+    };
+    let (this, host, name) = (at.workspace, key.to_string(), name.to_string());
+    window.defer(cx, move |window, cx| {
+        this.update(cx, |this, cx| {
+            this.show_plugin_intro(host, name, window, cx)
+        })
+        .ok();
+    });
+}
+
 /// 往主机 `key` 的会话里插一段字（登记给 [`fr_ui::hooks::Hooks::plugin_insert`]）；`stay` 是不跳过去。
 pub(crate) fn plugin_insert(
     key: &str,

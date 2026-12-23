@@ -1587,6 +1587,16 @@ impl Connection {
         saved_hosts(call)
     }
 
+    /// 主机 `host` 的字段 `field` 不再存着（插件连的主机的密码类）。
+    pub fn ssh_secret_clear(
+        &self,
+        host: &str,
+        field: &str,
+    ) -> BoxFuture<'static, Result<Vec<String>>> {
+        let params = json!({ "host": host, "field": field });
+        saved_hosts(self.call(m::SSH_SECRET_DELETE, params, Vec::new()))
+    }
+
     /// 这台电脑上哪些主机存着密码。
     pub fn ssh_secrets(&self) -> BoxFuture<'static, Result<Vec<String>>> {
         let kept = self.ssh_kept();

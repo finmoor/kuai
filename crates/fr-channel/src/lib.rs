@@ -44,7 +44,7 @@ pub use fr_core::protocol::{
 };
 pub use plugin::{
     ConnectItem, FormAsk, FormEvent, FormOwner, Work, WorkItem, connected as plugin_connected,
-    init_forms, outcome as plugin_outcome,
+    finished as plugin_finished, init_forms, outcome as plugin_outcome,
 };
 #[cfg(unix)]
 pub use remote::local_run_dir;
