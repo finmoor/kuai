@@ -76,9 +76,10 @@ pub(crate) fn origin(store: &Store, machine: &str, id: &str) -> Origin {
 
 #[uniffi::export]
 impl Core {
-    /// 在表里点了这一台：自动列出的还没连，现在连。别的已经自己连着。
-    pub fn open_host(&self, host: String) {
-        self.inner.open_listed(&host);
+    /// 看这一台：自动列出的还没连，现在连。别的已经自己连着。`ask`：是人刚点的，可以问人、可以把没开着的
+    /// 开起来；不是的（App 重开，接着看上次那台）没开着就算了。
+    pub fn open_host(&self, host: String, ask: bool) {
+        self.inner.open_listed(&host, ask);
     }
 
     /// 这台缺插件时写的一句，和怎么办（装在电脑上）；不缺的是 None。

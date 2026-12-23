@@ -581,7 +581,7 @@ impl Core {
         };
         match (away, idle) {
             (true, _) => self.inner.reroute(HUB, false),
-            (_, true) => self.inner.open_listed(&host),
+            (_, true) => self.inner.open_listed(&host, true),
             _ => self.inner.reroute(&host, true),
         }
     }
@@ -837,8 +837,9 @@ impl Inner {
         self.changed.notify_all();
     }
 
-    /// 人点了自动列出的一台：没连过的现在开线程连，没连上的再试一次；连着的、别的主机不动。
-    pub(crate) fn open_listed(self: &Arc<Self>, id: &str) {
+    /// 打开自动列出的一台：没连过的现在开线程连，没连上的再试一次；连着的、别的主机不动。
+    /// `ask`：是人点的（见 [`dial_host`]）。
+    pub(crate) fn open_listed(self: &Arc<Self>, id: &str, ask: bool) {
         let spawn = {
             let mut state = self.state.lock().unwrap();
             if !state.listed(id) {
@@ -859,7 +860,7 @@ impl Inner {
                 HostStatus::Failed { .. } => run.reroute = true,
                 _ => return,
             }
-            run.ask = true;
+            run.ask |= ask;
             run.wake += 1;
             (run.generation == generation).then_some(generation)
         };
@@ -1664,19 +1665,29 @@ fn dial_host(
     session: &Arc<Session>,
     ask: bool,
 ) -> Option<anyhow::Result<Connection>> {
-    let name = {
+    let (name, jumps) = {
         let state = inner.state.lock().unwrap();
         let server = state.servers.iter().find(|server| server.id == id)?;
         if server.disabled {
             return None;
         }
-        server.name.clone()
+        let hub = state.runs.get(HUB)?.board.store();
+        // 问话时写明是哪一台：途中的跳板机也要问
+        let jumps = hub.route(id).map_or_else(
+            |_| Vec::new(),
+            |(_, route)| {
+                let one = |jump: &&Server| (jump.id.clone(), jump.name.clone());
+                route.iter().map(one).collect()
+            },
+        );
+        (server.name.clone(), jumps)
     };
     let result = (|| {
         let (conn, _) = session.connect()?;
         let options = HostOptions {
             quiet: !ask,
             name: Some(name),
+            jumps,
             ..Default::default()
         };
         runtime().block_on(conn.onward(id, options))
@@ -1846,8 +1857,8 @@ mod tests {
         assert_eq!(core.hosts()[2].status, HostStatus::Unavailable);
 
         // 自己加的不归它管；自动列出的点了才有线程
-        core.open_host("nas".into());
-        core.open_host("docker.list.web".into());
+        core.open_host("nas".into(), true);
+        core.open_host("docker.list.web".into(), true);
         assert_eq!(status("docker.list.web"), Some(HostStatus::Unavailable));
         let asked = |id: &str| inner.state.lock().unwrap().runs[id].ask;
         assert!(!asked("nas"));
