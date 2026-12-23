@@ -34,6 +34,7 @@ use crate::chat::{self, ChatHandle, ChatListener};
 use crate::hosts::{self, Config, KEY_FILE};
 use crate::keys::{Identity, KeySigner, Keys};
 use crate::prompts::PromptView;
+use crate::remote::Webs;
 use crate::ssh::{self, KeyChanged, Line, Rejected, Session, Via, runtime};
 use crate::sshpage::SshPage;
 use crate::store::PluginStore;
@@ -201,6 +202,8 @@ struct HostRun {
     chats: Vec<Weak<chat::Shared>>,
     /// 打开着的插件页面、面板
     views: Vec<Weak<view::Shared>>,
+    /// 「远程」页打开着的网页视图
+    webs: Webs,
 }
 
 impl HostRun {
@@ -225,6 +228,7 @@ impl HostRun {
             terms: Vec::new(),
             chats: Vec::new(),
             views: Vec::new(),
+            webs: Webs::default(),
         }
     }
 
@@ -288,6 +292,8 @@ pub(crate) struct Inner {
     foreground_tx: tokio::sync::watch::Sender<bool>,
     /// 在后台、开着通知时定时重算待查看
     keep_ticker: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// 切到后台了，等一会儿放下「远程」页的网页视图
+    pub(crate) webs_linger: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// 插件正在做的
     pub(crate) jobs: Jobs,
     /// 各台主机的「插件」管理页
@@ -343,6 +349,7 @@ impl Core {
                 signer: Mutex::new(None),
                 foreground_tx: tokio::sync::watch::Sender::new(true),
                 keep_ticker: Mutex::new(None),
+                webs_linger: Mutex::new(None),
                 jobs: Jobs::default(),
                 stores: Mutex::default(),
             }),
@@ -474,6 +481,7 @@ impl Core {
                 false => view.pause(),
             }
         }
+        self.inner.linger_webs(on);
         self.inner.update_keep_ticker();
     }
 
@@ -732,13 +740,32 @@ impl Inner {
         state.runs.get(host).map(|run| f(&run.board))
     }
 
+    /// 同 [`Self::read_board`]，连同「远程」页打开着的网页视图。
+    pub(crate) fn read_remote<T>(
+        &self,
+        host: &str,
+        f: impl FnOnce(&Board, &Webs) -> T,
+    ) -> Option<T> {
+        let state = self.state.lock().unwrap();
+        state.runs.get(host).map(|run| f(&run.board, &run.webs))
+    }
+
+    /// 改「远程」页打开着的网页视图；没有这台主机是 None。改完另外调 [`Self::publish`]。
+    pub(crate) fn with_webs<T>(&self, host: &str, f: impl FnOnce(&mut Webs) -> T) -> Option<T> {
+        let mut state = self.state.lock().unwrap();
+        state.runs.get_mut(host).map(|run| f(&mut run.webs))
+    }
+
+    /// 各台主机的编号。
+    pub(crate) fn run_ids(&self) -> Vec<String> {
+        self.state.lock().unwrap().runs.keys().cloned().collect()
+    }
+
     /// 主机 `machine`（它的标识）的 SSH 页上那台 `id` 叫什么。
     pub(crate) fn ssh_name(&self, machine: &str, id: &str) -> Option<String> {
         let state = self.state.lock().unwrap();
         let run = (state.runs.values()).find(|run| run.board.machine() == machine)?;
-        let store = run.board.store();
-        let host = store.hosts.iter().find(|one| one.id == id)?;
-        Some(host.name.clone())
+        Some(run.board.store().host(id)?.name.clone())
     }
 
     /// 开着的对话会话 `session` 现在的工作目录（见 [`chat::Shared::cwd_now`]）；没开着是 None。
@@ -1066,8 +1093,7 @@ impl Inner {
 
     /// 各台都重算一次（状态里有时长，到时候会变）。
     fn publish_all(&self) {
-        let ids: Vec<String> = self.state.lock().unwrap().runs.keys().cloned().collect();
-        for id in ids {
+        for id in self.run_ids() {
             self.publish(&id);
         }
     }
@@ -1087,7 +1113,8 @@ impl Inner {
     }
 
     /// 这台的会话列表、归档、定时任务变了就交给界面（待查看的个数也可能变了）。
-    fn publish(&self, id: &str) {
+    pub(crate) fn publish(&self, id: &str) {
+        let me = self.name_of(id);
         let out = self.out.lock().unwrap();
         let (groups, archives, tasks, ssh, places, followers) = {
             let mut state = self.state.lock().unwrap();
@@ -1101,7 +1128,10 @@ impl Inner {
                 .filter(|groups| run.shown_archives.as_ref() != Some(groups));
             let tasks = Some(run.board.tasks(online))
                 .filter(|tasks| run.shown_tasks.as_ref() != Some(tasks));
-            let ssh = Some(crate::sshpage::page(&run.board, online))
+            if online {
+                run.webs.prune(run.board.store());
+            }
+            let ssh = Some(crate::sshpage::page(&run.board, online, &me, &run.webs))
                 .filter(|page| run.shown_ssh.as_ref() != Some(page));
             let offers = fr_core::offers::kept(run.board.machine());
             let mut followers = None;
@@ -1210,6 +1240,8 @@ impl Inner {
         for view in views {
             view.detach();
         }
+        self.rest_webs(id);
+        self.publish(id);
     }
 
     /// 会话列表变了：打开着的终端跟着改大小、休眠。

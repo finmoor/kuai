@@ -89,6 +89,7 @@ fn shown_address(target: &Target) -> String {
 /// SSH 终端连到哪一步了。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TermState {
     Connecting,
     Connected,
@@ -1400,6 +1401,7 @@ pub fn save_forward(
 /// 主机表单（新建是空的）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HostForm {
     /// 新建是空的
     pub id: String,
@@ -1452,6 +1454,7 @@ fn group_choices(tree: GroupTree, skip: &[&str]) -> Vec<GroupChoice> {
 
 /// 密钥下拉里的一项：`encrypted` 是设了口令（用它才要填口令）。
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct KeyChoice {
     pub id: String,
     pub name: String,
@@ -1460,6 +1463,7 @@ pub struct KeyChoice {
 
 /// 跳板机下拉里的一项（同电脑版 `JumpChoice`）：地址照存着的写，`via` 是连它要先经过的跳板机。
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct JumpChoice {
     pub id: String,
     pub name: String,
