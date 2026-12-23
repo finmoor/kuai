@@ -162,8 +162,11 @@ async fn 插件的页面_选左栏_填表单_做事_退出了自己回来(cx: &m
     cx.wait_for(handle, WAIT, |window, _| title(window) == "db")
         .await;
     in_window(cx, handle, |window, cx| window.click("nav-back", cx));
-    cx.wait_for(handle, WAIT, |window, _| title(window) == "web")
-        .await;
+    // 主机还没答完的时候，下面的点不了
+    cx.wait_for(handle, WAIT, |window, _| {
+        title(window) == "web" && !shown(window, "plugin-stale")
+    })
+    .await;
     // 收起「网页服务」：副本没了，数据库成了第二行
     in_window(cx, handle, |window, cx| {
         window.click(("plugin-side-fold", 0usize), cx)
