@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
-use crate::program::{Place as ResumePlace, Program};
+use crate::program::{Place as ResumePlace, Program, PromptArg};
 use crate::shell::Quote;
 use crate::task::{PROGRAM_ENV, PROGRAM_NONE, Shell};
 use crate::tf;
@@ -319,11 +319,13 @@ pub fn program_of(command: &str) -> String {
 }
 
 /// 接着 `program`（`claude` 这样）的会话 `id` 运行的命令：`command` 是平时启动它的命令，里面原来的
-/// 「继续」参数先去掉（[`without_resume`]），照程序表的 [`crate::program::Resume`] 加上会话号。程序表里
-/// 没写的是 None。归档的「继续」、定时任务的「继续对话」、休眠的终端恢复都用它。
+/// 「继续」参数、写着的第一句话先去掉（[`without_resume`]、[`without_first`]），照程序表的
+/// [`crate::program::Resume`] 加上会话号。程序表里没写的是 None。归档的「继续」、定时任务的「继续对话」、
+/// 休眠的终端恢复都用它。
 pub fn resume_command(program: &str, command: &str, id: &str) -> Option<String> {
     let resume = Program::by_bin(program)?.spec().term.resume.as_ref()?;
     let command = without_resume(program, command.trim());
+    let command = without_first(program, command.trim());
     let command = command.trim();
     Some(match resume.place {
         ResumePlace::Flag(flag) => format!("{command} {flag} {id}"),
@@ -396,21 +398,84 @@ pub fn without_resume(program: &str, command: &str) -> String {
         }
         i += 1;
     }
-    // 去掉一个词连同它前面的空白
-    let mut out = String::new();
-    let mut from = 0;
-    for (index, (start, end, _)) in words.iter().enumerate() {
-        if drop[index] {
-            let before = index.checked_sub(1).map_or(*start, |prev| words[prev].1);
-            out.push_str(&command[from..before]);
-            from = *end;
-        }
-    }
-    out.push_str(&command[from..]);
-    out
+    crate::task::drop_words(command, &words, &drop)
 }
 
-/// 主机上现在的预设：存的加上内置的（[`arrange`]）。
+/// 去掉命令里写着的第一句话（`claude "看看改动"`、`opencode --prompt …`）：开头已经说过，继续时不再说一遍。
+/// 直接写在后面的（[`PromptArg::Dashes`]）只认拿得准的：`--` 后面的；紧跟程序、写在最后的一句（带空白、
+/// 不是英文），又不是前一个参数的值。
+pub fn without_first(program: &str, command: &str) -> String {
+    let Some(args) = Program::by_bin(program).and_then(Program::args) else {
+        return command.to_string();
+    };
+    let words = crate::task::word_spans(command);
+    let at = crate::task::program_span(command)
+        .and_then(|(_, end)| words.iter().position(|(_, word_end, _)| *word_end == end));
+    let Some(first) = at.map(|at| at + 1) else {
+        return command.to_string();
+    };
+    // `Bash(git log *)`：允许的工具，不是一句话
+    let tool = |word: &str| {
+        let name = word.strip_suffix(')').and_then(|word| word.split_once('('));
+        name.is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+    let sentence =
+        |word: &str| (word.contains(char::is_whitespace) || !word.is_ascii()) && !tool(word);
+    // 自己就是一个参数、后面不跟值的
+    let bare = |word: &str| args.confirm.iter().flatten().any(|flag| *flag == word);
+    let mut drop = vec![false; words.len()];
+    let mut value = false;
+    let mut i = first;
+    while let Some((_, _, word)) = words.get(i) {
+        let word = word.as_str();
+        match args.prompt {
+            PromptArg::Dashes if word == "--" => {
+                drop[i..].fill(true);
+                break;
+            }
+            PromptArg::Dashes => {
+                let placed = i == first || i + 1 == words.len();
+                drop[i] = placed && !value && !word.starts_with('-') && sentence(word);
+            }
+            PromptArg::Equals(flag) | PromptArg::Flag(flag) if word == flag => {
+                drop[i] = true;
+                if let Some(next) = drop.get_mut(i + 1) {
+                    *next = true;
+                    i += 1;
+                }
+            }
+            PromptArg::Equals(flag) | PromptArg::Flag(flag) => {
+                drop[i] = word.split_once('=').is_some_and(|(name, _)| name == flag);
+            }
+        }
+        value = word.starts_with('-') && !word.contains('=') && !bare(word);
+        i += 1;
+    }
+    crate::task::drop_words(command, &words, &drop)
+}
+
+/// 直接给命令开的会话（`kuai session new -- claude …`）恢复、重启时照哪条命令开：写着的第一句话去掉
+/// （[`without_first`]）。分不清去干净了没有的（`codex login`、`codex --search "fix it"`）只留下程序，它要写着
+/// 路径；没写路径的是 None，照这个程序的预设。
+pub fn reopen_command(program: &str, command: &str) -> Option<String> {
+    let command = without_first(program, command);
+    let words = crate::task::word_spans(&command);
+    let (_, end) = crate::task::program_span(&command)?;
+    let at = (words.iter()).position(|(_, word_end, _)| *word_end == end)?;
+    let mut option = false;
+    let sure = words[at + 1..].iter().all(|(_, _, word)| {
+        let value = option && word.is_ascii() && !word.contains(char::is_whitespace);
+        option = word.starts_with('-') && !word.contains('=');
+        value || word.starts_with('-')
+    });
+    match sure {
+        true => Some(command),
+        false => (words[at].2.contains(['/', '\\'])).then(|| command[..end].to_string()),
+    }
+}
+
 /// 照开终端时的预设（名字 `name`、命令 `command`）认回是哪个预设，和命令里带的模型、思考深度（「设为
 /// 定时任务…」带入；电脑版、网页共用）。同名的先认，认不出命令的退回同名的那个。
 pub fn started_with(all: &[Preset], name: &str, command: &str) -> Option<(String, String, String)> {
@@ -430,6 +495,7 @@ pub fn started_with(all: &[Preset], name: &str, command: &str) -> Option<(String
         })
 }
 
+/// 主机上现在的预设：存的加上内置的（[`arrange`]）。
 pub fn resolved(store: &crate::store::Store) -> Vec<Preset> {
     arrange(store.presets.as_deref())
 }
@@ -684,6 +750,79 @@ mod tests {
             resume_command("opencode", "opencode --session abc", id).unwrap(),
             format!("opencode --session {id}")
         );
+    }
+
+    #[test]
+    fn 继续时不再说一遍命令里写着的第一句话() {
+        let id = "0199a2b3-c4d5";
+        let claude = |rest: &str| resume_command("claude", &format!("claude{rest}"), id).unwrap();
+        let bare = format!("claude --resume {id}");
+        for said in [
+            r#" "修 登录的 bug""#,
+            " 继续做",
+            r#" -c "接着 做""#,
+            r#" -- "- 列表" 第二段"#,
+        ] {
+            assert_eq!(claude(said), bare, "{said}");
+        }
+        let skip = "claude --dangerously-skip-permissions";
+        assert_eq!(
+            claude(r#" --dangerously-skip-permissions "fix the bug""#),
+            format!("{skip} --resume {id}")
+        );
+        assert_eq!(
+            claude(r#" --model opus "fix the bug""#),
+            format!("claude --model opus --resume {id}")
+        );
+        // 是参数的值、允许的工具、一个英文词的不动
+        for kept in [
+            r#" --append-system-prompt "说 中文""#,
+            r#" --allowedTools "Bash(git log *)" "Bash(git diff *)""#,
+            " fake-claude --settings x.json",
+        ] {
+            assert_eq!(claude(kept), format!("claude{kept} --resume {id}"));
+        }
+        assert_eq!(
+            resume_command("codex", r#"codex --no-alt-screen "fix it""#, id).unwrap(),
+            format!(r#"codex resume {id} --no-alt-screen "fix it""#),
+            "不知道前一个参数带不带值的留着"
+        );
+        assert_eq!(
+            resume_command("opencode", r#"opencode ./web --prompt "看 看""#, id).unwrap(),
+            format!("opencode ./web --session {id}")
+        );
+        assert_eq!(
+            resume_command("opencode", r#"opencode --prompt="看 看" ./web"#, id).unwrap(),
+            format!("opencode ./web --session {id}")
+        );
+    }
+
+    #[test]
+    fn 直接给命令开的_照什么命令恢复() {
+        let claude = |command: &str| reopen_command("claude", command);
+        for kept in [
+            "claude",
+            "CLAUDE_CONFIG_DIR=~/b claude --model opus --verbose",
+            r"C:\bin\claude.exe --permission-mode=plan",
+        ] {
+            assert_eq!(claude(kept).as_deref(), Some(kept));
+        }
+        let said = claude(r#"claude --dangerously-skip-permissions "fix the bug""#);
+        assert_eq!(
+            said.as_deref(),
+            Some("claude --dangerously-skip-permissions")
+        );
+        // 子命令、分不清是不是参数的值的
+        for unsure in [
+            "claude mcp list",
+            "claude hello",
+            r#"claude --verbose "fix it""#,
+        ] {
+            assert_eq!(claude(unsure), None, "{unsure}");
+        }
+        let pathed = claude(r#""C:/my bin/claude.exe" fake-claude --settings a.json"#);
+        assert_eq!(pathed.as_deref(), Some(r#""C:/my bin/claude.exe""#));
+        assert_eq!(reopen_command("codex", "codex login"), None);
     }
 
     fn preset(id: &str, name: &str, command: &str) -> Preset {

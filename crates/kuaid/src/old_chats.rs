@@ -102,6 +102,7 @@ pub fn adopt(shared: &Shared, dir: &Path) {
             program: meta.agent.bin().to_string(),
             resume: meta.session,
             dir: None,
+            used: None,
             // 没有画面：显示程序自己存的对话
             dump: crate::archive::EMPTY_FULL_SCREEN.to_vec(),
             work: None,

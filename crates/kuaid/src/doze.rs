@@ -8,7 +8,8 @@
 //! - 电脑重启、常驻进程停了：里面跑着 AI 程序的终端照样留着，按休眠（[`on_end`]、[`on_stop`]、
 //!   [`recovered`]）。
 //! - 恢复：往休眠的终端里输入就开始（[`wake`]）：照原来的 shell 另开一个终端，输入恢复的命令（照开它的
-//!   预设，带上会话号；Claude Code 带上原来的权限模式），程序就绪后换上去，再交出输入的字。
+//!   预设、程序用着的配置目录，带上会话号；Claude Code 带上原来的权限模式），程序就绪后换上去，再交出
+//!   输入的字。
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -21,6 +22,7 @@ use fr_core::program::Program;
 use crate::archive::{Recovered, agent_of};
 use crate::conn::Shared;
 use crate::deliver;
+use crate::homes::Used;
 use crate::term::{Plan, Procs, Session, Size, Sleep, Snapshot};
 
 /// 没接上时看整个屏幕（恢复时新开的 shell，屏幕上只有输入的命令和程序写的）
@@ -117,7 +119,8 @@ pub fn sleep_now(shared: &Shared, session: &Session) -> Result<(), String> {
         return Err(tr("此会话不能休眠。").to_string());
     }
     let unknown = || tr("未识别出可继续的 AI 程序会话，无法休眠。").to_string();
-    let (program, resume) = resumable(shared, session).ok_or_else(unknown)?;
+    let procs = Procs::take();
+    let agent = resumable(shared, session, &procs).ok_or_else(unknown)?;
     let (running, status) = shared.archive.agent_state(session);
     if !session.glance().alive || !running {
         return Err(unknown());
@@ -144,9 +147,8 @@ pub fn sleep_now(shared: &Shared, session: &Session) -> Result<(), String> {
     if has_draft(shared, session) {
         return Err(tr("输入区有未发送的文字，无法休眠。").to_string());
     }
-    let procs = Procs::take();
     let shell = session.shell_pid().ok_or_else(unknown)?;
-    if !runs(session, &procs, &program) {
+    if !runs(session, &procs, &agent.program) {
         return Err(unknown());
     }
     // 休眠会连它们一起结束
@@ -157,7 +159,7 @@ pub fn sleep_now(shared: &Shared, session: &Session) -> Result<(), String> {
     let plan = plan_for(
         shared,
         (session.id.as_str(), session.created_at()),
-        (&program, &resume, shared.archive.agent_dir(session)),
+        agent,
         session.claude_mode(),
         SleepReason::Idle,
         freed,
@@ -201,7 +203,8 @@ fn idle_plan(
     {
         return None;
     }
-    let (program, resume) = resumable(shared, session)?;
+    let procs = procs.get_or_insert_with(Procs::take);
+    let agent = resumable(shared, session, procs)?;
     let (running, status) = shared.archive.agent_state(session);
     // Claude Code 登记着在忙、在等人确认的不动
     if !running || status.is_some_and(|status| status != "idle") {
@@ -215,10 +218,11 @@ fn idle_plan(
     {
         return None;
     }
-    let procs = procs.get_or_insert_with(Procs::take);
     let shell = session.shell_pid()?;
     // 下面还有在跑的命令不动：休眠会连它一起结束。只看命令，程序自己起的常驻进程不算
-    if !runs(session, procs, &program) || session.commands_in(procs) || hosts_service(procs, shell)
+    if !runs(session, procs, &agent.program)
+        || session.commands_in(procs)
+        || hosts_service(procs, shell)
     {
         return None;
     }
@@ -227,7 +231,7 @@ fn idle_plan(
     plan_for(
         shared,
         id,
-        (&program, &resume, shared.archive.agent_dir(session)),
+        agent,
         session.claude_mode(),
         SleepReason::Idle,
         freed,
@@ -242,21 +246,46 @@ fn freed_of(session: &Session, procs: &Procs, shell: u32) -> Option<u64> {
     }
 }
 
-/// 终端里认出的 AI 程序和它的会话号：接得上的才有（见 [`resumes`]）。
-fn resumable(shared: &Shared, session: &Session) -> Option<(String, String)> {
+/// 终端里认出的、接得上的 AI 程序：恢复时照它拼命令（见 [`plan_for`]）。
+struct Agent {
+    /// 程序名（`claude` 这样）
+    program: String,
+    /// 会话号
+    resume: String,
+    /// 程序实际的工作目录；查不到是 None
+    dir: Option<String>,
+    /// 用着哪几个目录（哪个账号）；查不到是 None
+    used: Option<Used>,
+}
+
+/// 终端里认出的 AI 程序：接得上的才有（见 [`resumes`]）。用着哪个账号照它的进程，进程没了的照上一轮记的。
+fn resumable(shared: &Shared, session: &Session, procs: &Procs) -> Option<Agent> {
     let (program, resume) = shared.resume_of(session)?;
     let resume = resume.filter(|id| fr_core::claude_code::valid_session(id))?;
-    resumes(&program).then_some((program, resume))
+    if !resumes(&program) {
+        return None;
+    }
+    let now = || {
+        let program = Program::by_bin(&program)?;
+        let pid = crate::term::find_program(procs, session.shell_pid()?, program)?;
+        Used::of(program, pid, &crate::term::process_args(pid))
+    };
+    Some(Agent {
+        dir: shared.archive.agent_dir(session),
+        used: now().or_else(|| shared.archive.agent_used(session)),
+        program,
+        resume,
+    })
 }
 
 /// 醒着的终端里认得出、接得上的 AI 程序：照休眠时的算法算出恢复要用的（读它的对话记录用，见
 /// `crate::mentions`）。认不出是 None。
 pub(crate) fn live_plan(shared: &Shared, session: &Session) -> Option<Plan> {
-    let (program, resume) = resumable(shared, session)?;
+    let agent = resumable(shared, session, &Procs::take())?;
     plan_for(
         shared,
         (session.id.as_str(), session.created_at()),
-        (&program, &resume, shared.archive.agent_dir(session)),
+        agent,
         None,
         SleepReason::Idle,
         None,
@@ -301,7 +330,7 @@ pub fn on_end(shared: &Shared, session: &Session, code: Option<i32>) -> bool {
     if !killed(code) || session.asleep().is_some() || session.ssh.is_some() {
         return false;
     }
-    let Some((program, resume)) = resumable(shared, session) else {
+    let Some(agent) = resumable(shared, session, &Procs::take()) else {
         return false;
     };
     if !shared.archive.agent_state(session).0 {
@@ -311,7 +340,7 @@ pub fn on_end(shared: &Shared, session: &Session, code: Option<i32>) -> bool {
     let Some(plan) = plan_for(
         shared,
         id,
-        (&program, &resume, shared.archive.agent_dir(session)),
+        agent,
         session.claude_mode(),
         SleepReason::Restart,
         None,
@@ -344,17 +373,18 @@ pub fn on_stop(shared: &Shared, session: &Session) -> bool {
     if session.ssh.is_some() {
         return false;
     }
-    let Some((program, resume)) = resumable(shared, session) else {
+    let procs = Procs::take();
+    let Some(agent) = resumable(shared, session, &procs) else {
         return false;
     };
-    if !runs(session, &Procs::take(), &program) {
+    if !runs(session, &procs, &agent.program) {
         return false;
     }
     let id = (session.id.as_str(), session.created_at());
     let Some(plan) = plan_for(
         shared,
         id,
-        (&program, &resume, shared.archive.agent_dir(session)),
+        agent,
         session.claude_mode(),
         SleepReason::Restart,
         None,
@@ -397,6 +427,7 @@ fn put_back(shared: &Shared, recovered: Recovered, mode: Option<&str>) -> bool {
         program,
         resume,
         dir,
+        used,
         dump,
         work,
     } = recovered;
@@ -410,7 +441,12 @@ fn put_back(shared: &Shared, recovered: Recovered, mode: Option<&str>) -> bool {
     let Some(plan) = plan_for(
         shared,
         (&term, created),
-        (&program, &resume, dir),
+        Agent {
+            program,
+            resume,
+            dir,
+            used,
+        },
         mode.or_else(|| crate::term::dump_claude_mode(&dump, size)),
         SleepReason::Restart,
         None,
@@ -430,38 +466,35 @@ fn put_back(shared: &Shared, recovered: Recovered, mode: Option<&str>) -> bool {
     shared.terms.put_asleep(snapshot, plan).is_some()
 }
 
-/// 恢复要用的：命令照开它的预设（程序对得上的；对不上的照这个程序的预设，自己加的优先），去掉原来的
-/// 「继续」参数，带上会话号；Claude Code 再带上休眠前状态行上的权限模式 `mode`（见 [`with_mode`]）。
-/// `id`：会话编号和开出来的时刻；`agent`：程序、会话号、程序实际的工作目录（查不到是 None）。
+/// 恢复要用的：照哪条命令开见 [`crate::homes::start_of`]，去掉原来的「继续」参数，带上会话号；Claude Code
+/// 再带上休眠前状态行上的权限模式 `mode`（见 [`with_mode`]）。`id`：会话编号和开出来的时刻。
 fn plan_for(
     shared: &Shared,
     id: (&str, u64),
-    agent: (&str, &str, Option<String>),
+    agent: Agent,
     mode: Option<&str>,
     reason: SleepReason,
     freed: Option<u64>,
 ) -> Option<Plan> {
-    let (program, resume, cwd) = agent;
-    let started = (shared.terms.names().start(id.0, id.1))
-        .map(|start| start.command)
-        .filter(|command| fr_core::preset::program_of(command) == program);
-    let base = match started {
-        Some(command) => command,
-        None => {
-            let presets = fr_core::preset::resolved(&shared.workspaces.get());
-            fr_core::session_name::program_start(&[program.to_string()], &presets)
-                .map_or_else(|| program.to_string(), |start| start.command)
-        }
-    };
-    let mut command = fr_core::preset::resume_command(program, &base, resume)?;
-    if Program::by_bin(program) == Some(Program::CLAUDE) {
+    let Agent {
+        program,
+        resume,
+        dir,
+        used,
+    } = agent;
+    let own = shared.terms.names().start(id.0, id.1);
+    let base = crate::homes::start_of(own, &program, used.as_ref(), &shared.presets())
+        .map_or_else(|| program.clone(), |start| start.command);
+    let mut command = fr_core::preset::resume_command(&program, &base, &resume)?;
+    if Program::by_bin(&program) == Some(Program::CLAUDE) {
         command = with_mode(&command, mode);
     }
     Some(Plan {
-        program: program.to_string(),
-        resume: resume.to_string(),
+        program,
+        resume,
         command,
-        cwd,
+        cwd: dir,
+        used,
         reason,
         freed,
         at: unix_now(),
@@ -495,16 +528,7 @@ fn with_mode(command: &str, mode: Option<&str>) -> String {
         i += 1;
     }
     let had = drop.iter().any(|dropped| *dropped);
-    let mut out = String::new();
-    let mut from = 0;
-    for (index, (start, end, _)) in words.iter().enumerate() {
-        if drop[index] {
-            let before = index.checked_sub(1).map_or(*start, |prev| words[prev].1);
-            out.push_str(&command[from..before]);
-            from = *end;
-        }
-    }
-    out.push_str(&command[from..]);
+    let out = fr_core::task::drop_words(command, &words, &drop);
     if mode == "default" && !had {
         return out;
     }
@@ -618,9 +642,7 @@ fn box_again(
         picked,
         command: &plan.command,
         program: Program::by_bin(&plan.program),
-        env: crate::launch_env::lift(&start.command)
-            .into_iter()
-            .collect(),
+        env: (crate::launch_env::lift(&plan.command).into_iter()).collect(),
         cwd,
         tty: true,
         ..Default::default()
@@ -662,7 +684,8 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<bool, S
             launch.typed_line(shell)
         }
     };
-    let line = woke.typed_line(&line);
+    // 配置目录开终端时设进去了（见 `Registry::wake_begin`）
+    let line = crate::launch_env::typed(&line, &crate::launch_env::lift(&plan.command));
     let line = crate::proxy::env_prefix(opened.as_ref(), shell) + &line;
     let begun = Instant::now();
     loop {
@@ -739,6 +762,7 @@ mod tests {
             resume: id.into(),
             command: format!("claude --resume {id} --permission-mode auto"),
             cwd: None,
+            used: None,
             reason: fr_core::protocol::SleepReason::Idle,
             freed: None,
             at: 0,

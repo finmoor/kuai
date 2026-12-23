@@ -215,6 +215,7 @@ pub(super) fn archive_term(
             fr_core::protocol::ArchiveReason::Manual,
             name,
             true,
+            &shared.presets(),
         )?
         .ok_or_else(|| ApiError::new(ErrorCode::Unsupported, tr("当前主机未开启归档")))?;
     session.discard();

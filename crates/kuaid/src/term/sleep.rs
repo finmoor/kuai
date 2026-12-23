@@ -23,6 +23,8 @@ use fr_core::protocol::{HookState, SleepReason, TermMark, TermSlept};
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
 
+use crate::homes::Used;
+
 use super::{
     Activity, Caller, Client, Ended, Inner, Launch, Registry, SPINNER_ROWS, Screen, Session, Size,
     Spawn, State, interrupt_hints, marks_message, push_dump,
@@ -58,6 +60,9 @@ pub struct Plan {
     /// AI 程序实际的工作目录（在终端里 `cd` 过再开的）：恢复时 shell 开在这里；没有的开在终端的目录
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// AI 程序用着哪几个目录（哪个账号）：归档、「继续」照它（`command` 里已经带上了）；查不到是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<Used>,
     pub reason: SleepReason,
     /// 结束程序时释放的内存（字节）
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -546,9 +551,9 @@ impl Registry {
             Waking(self.0.clone())
         };
         let shell = self.0.names.shell(&dormant.id, dormant.created);
-        // 和新开时一样带上预设的配置目录
+        // 和新开时一样带上命令前面写的配置目录
         let mut env = env;
-        env.extend(dormant.lifted());
+        env.extend(crate::launch_env::lift(&asleep.plan.command));
         let size = dormant.state.locked().screen.size();
         // 程序当初开在哪就在哪恢复（目录没了的开在终端的目录）；会话照旧算终端的目录
         let dir = (asleep.plan.cwd.clone())
@@ -813,6 +818,7 @@ mod tests {
             resume: "49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
             command: "claude --resume 49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
             cwd: None,
+            used: None,
             reason: SleepReason::Idle,
             freed: Some(512 << 20),
             at: now_secs(),
@@ -1353,6 +1359,7 @@ mod tests {
             resume: "49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
             command: "claude --resume 49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
             cwd: None,
+            used: None,
             reason: SleepReason::Idle,
             freed: None,
             at: now_secs(),
@@ -1376,6 +1383,7 @@ mod tests {
             resume: "49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
             command: "claude --resume 49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
             cwd: None,
+            used: None,
             reason: SleepReason::Idle,
             freed: None,
             at: now_secs(),

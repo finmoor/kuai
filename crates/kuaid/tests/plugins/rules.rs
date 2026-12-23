@@ -5,7 +5,7 @@ use super::tasks::Work;
 use super::*;
 
 /// 装上假的 Claude Code，回启动它的命令。
-fn claude(home: &Home) -> String {
+pub(super) fn claude(home: &Home) -> String {
     let exe = (home.dir.join("fake")).join(format!("claude{}", std::env::consts::EXE_SUFFIX));
     std::fs::create_dir_all(home.dir.join("fake/config")).unwrap();
     std::fs::copy(&home.exe, &exe).unwrap();

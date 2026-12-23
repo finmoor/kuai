@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "plugins/accounts.rs"]
+mod accounts;
 #[path = "plugins/commands.rs"]
 mod commands;
 #[path = "plugins/compare.rs"]

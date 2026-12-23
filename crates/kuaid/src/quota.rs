@@ -81,23 +81,10 @@ impl Login {
     /// 正在跑的进程 `pid`（参数是 `argv`）用的登录：`--settings` 里设的、它的环境变量里的配置目录。读不到
     /// 它的环境时照开它的命令 `command`（[`Login::of`]）。
     pub(crate) fn running(program: Program, pid: u32, argv: &[String], command: &str) -> Login {
-        let set = program.config_env.and_then(|var| {
-            let settings = match program.settings {
-                true => {
-                    let cwd = crate::term::process_cwd(pid);
-                    fr_core::task::settings_env(argv, cwd.as_deref())
-                }
-                false => Vec::new(),
-            };
-            (settings.into_iter().rev())
-                .find(|(name, _)| name == var)
-                .map(|(_, value)| value)
-                .or_else(|| Some(crate::term::process_var(pid, var)?.unwrap_or_default()))
-        });
-        match set {
-            Some(home) => Login {
+        match crate::homes::Used::of(program, pid, argv) {
+            Some(used) => Login {
                 program,
-                home: crate::homes::plain(program, &home),
+                home: used.home(program),
             },
             None => Self::of(program, command),
         }

@@ -21,11 +21,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, Result};
 use fr_core::events::Topic;
 use fr_core::moment::Moment;
+use fr_core::preset::Preset;
 use fr_core::protocol::{ARCHIVE_KEEP, ArchiveReason, Archived};
 use serde::{Deserialize, Serialize};
 
 use crate::conn::Shared;
 use crate::events::{Events, Item, Now};
+use crate::homes::Used;
 use crate::out::Outbox;
 use crate::term::{Procs, Session};
 
@@ -60,6 +62,8 @@ pub struct Recovered {
     pub resume: String,
     /// AI 程序实际的工作目录（见 `Live::dir`）
     pub dir: Option<String>,
+    /// AI 程序用着哪几个目录（见 `Live::used`）
+    pub used: Option<Used>,
     /// 最后存下的画面
     pub dump: Vec<u8>,
     /// 最近一次干活（见 `Live::work`）
@@ -116,6 +120,12 @@ struct Live {
     /// Linux 上按进程的；查不到是 None（当终端的目录）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dir: Option<String>,
+    /// AI 程序用着哪几个目录（哪个账号）；读不到是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    used: Option<Used>,
+    /// AI 程序是哪个进程：换了才重读上面那项
+    #[serde(skip)]
+    pid: Option<u32>,
     #[serde(default)]
     entered: bool,
     /// 存这份画面时最近一次干活的时候（见 `term::Session::last_work`；没干过存成 0）。更早的程序存的没有，按
@@ -141,9 +151,18 @@ struct Live {
     /// 上次存画面时屏幕最后一次变的时候
     #[serde(skip)]
     saved: Option<Option<Moment>>,
-    /// 上次写盘时的程序、会话号、在不在跑：变了的画面没变也要写（意外退出后按盘上的补）
+    /// 上次写盘时的那几样：变了的画面没变也要写（意外退出后按盘上的补）
     #[serde(skip)]
-    written: Option<(String, Option<String>, bool)>,
+    written: Option<Identity>,
+}
+
+/// 见 [`Live::identity`]。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Identity {
+    program: String,
+    resume: Option<String>,
+    used: Option<Used>,
+    running: bool,
 }
 
 impl Live {
@@ -155,14 +174,35 @@ impl Live {
         self.program = program.to_string();
         self.resume = None;
         self.dir = None;
+        self.used = None;
+        self.pid = None;
         self.since = None;
         self.agy = None;
         self.opencode = Default::default();
     }
 
+    /// AI 程序 `agent` 是终端（shell 进程号 `shell`）里的哪个进程、用着哪几个目录：进程换了才重读。在运行
+    /// 环境里的看不见，是 None。
+    fn follow(&mut self, procs: &Procs, shell: u32, agent: Program) {
+        let same = self.pid.is_some_and(|pid| {
+            crate::term::descends(procs, pid, shell) && crate::term::is_program(procs, pid, agent)
+        });
+        if same && self.used.is_some() {
+            return;
+        }
+        self.pid = crate::term::find_program(procs, shell, agent);
+        self.used =
+            (self.pid).and_then(|pid| Used::of(agent, pid, &crate::term::process_args(pid)));
+    }
+
     /// 意外退出后补存、按休眠放回要的那几样（见 [`Archive::recover`]）。
-    fn identity(&self) -> (String, Option<String>, bool) {
-        (self.program.clone(), self.resume.clone(), self.running)
+    fn identity(&self) -> Identity {
+        Identity {
+            program: self.program.clone(),
+            resume: self.resume.clone(),
+            used: self.used.clone(),
+            running: self.running,
+        }
     }
 
     /// 这一轮该写盘：画面变了（`changed` 是屏幕最后一次变的时候），或者程序、会话号、在不在跑变了。
@@ -345,14 +385,15 @@ impl Archive {
         live.running = true;
     }
 
-    /// 归档这个会话（不结束它）。`force`：没输入过、没跑过 AI 程序的也留（用户点的）。返回存下的；
-    /// 不该留的是 None。
+    /// 归档这个会话（不结束它）。`force`：没输入过、没跑过 AI 程序的也留（用户点的）。`presets`：主机上的
+    /// 预设，「继续」时照哪条命令开要看它（见 [`crate::homes::start_of`]）。返回存下的；不该留的是 None。
     pub fn save(
         &self,
         session: &Session,
         reason: ArchiveReason,
         name: &str,
         force: bool,
+        presets: &[Preset],
     ) -> Result<Option<Archived>> {
         let Some(dir) = &self.dir else {
             return Ok(None);
@@ -371,8 +412,10 @@ impl Archive {
         {
             live.program = asleep.plan.program.clone();
             live.resume = Some(asleep.plan.resume.clone());
+            live.used = asleep.plan.used.clone();
         }
         let live_dir = Self::live_dir(dir);
+        let start = start(session.start(), &live, presets);
         let drop_live = || remove_pair(&live_dir, &session.id);
         if !force && !view.entered && !live.entered && live.program.is_empty() {
             drop_live();
@@ -406,7 +449,7 @@ impl Archive {
             rows: view.rows,
             last,
             made: session.made(),
-            start: session.start(),
+            start,
             full_screen: view.full_screen,
         };
         let stored = Stored { info: info.clone() };
@@ -638,12 +681,14 @@ impl Archive {
 
     /// 启动时：上次在跑、这次接过来了的（`adopted`：会话编号和开出来的时刻）接着记；没接过来的
     /// （常驻进程意外退出了）按最后存下的归档，名字、为它新建的工作树、开它的预设照 `named`（会话编号、
-    /// 开出来的时刻 → [`Named`]）。读不了的留着下次再补；记录坏了的照存下的画面归档，画面不丢。
+    /// 开出来的时刻 → [`Named`]）。读不了的留着下次再补；记录坏了的照存下的画面归档，画面不丢。`presets` 同
+    /// [`Self::save`]。
     pub fn recover(
         &self,
         adopted: &[(String, u64)],
         asleep: impl Fn(Recovered) -> bool,
         named: impl Fn(&str, u64) -> Named,
+        presets: &[Preset],
     ) {
         let Some(dir) = &self.dir else {
             return;
@@ -721,6 +766,7 @@ impl Archive {
                     program: live.program.clone(),
                     resume,
                     dir: live.dir.clone(),
+                    used: live.used.clone(),
                     dump: dump.clone(),
                     work: (live.work)
                         .or(Some(Moment::from_unix_ms(changed.as_millis() as u64)))
@@ -732,7 +778,12 @@ impl Archive {
                     continue;
                 }
             }
-            let Named { name, made, start } = named(&term, live.created);
+            let Named {
+                name,
+                made,
+                start: own,
+            } = named(&term, live.created);
+            let start = start(own, &live, presets);
             let info = Archived {
                 id: format!("{}-{term}", changed.as_millis()),
                 term: term.clone(),
@@ -826,6 +877,7 @@ impl Archive {
                     if live.resume.is_none() {
                         live.program = asleep.plan.program.clone();
                         live.resume = Some(asleep.plan.resume.clone());
+                        live.used = asleep.plan.used.clone();
                     }
                 }
                 None => {
@@ -833,13 +885,16 @@ impl Archive {
                     live.status = None;
                 }
             }
-            // Linux 上读得到进程的工作目录（Claude Code 的按它登记的，见下面）
             let finder = agent.and_then(|agent| agent.term.finder);
-            if let (Some(agent), Some(shell)) = (agent, shell)
-                && finder != Some(Finder::Claude)
-                && let Some(dir) = agent_cwd(&procs, shell, agent)
-            {
-                live.dir = Some(dir);
+            if let (Some(agent), Some(shell)) = (agent, shell) {
+                live.follow(&procs, shell, agent);
+                // Linux 上读得到进程的工作目录（Claude Code 的按它登记的，见下面）
+                if finder != Some(Finder::Claude)
+                    && cfg!(target_os = "linux")
+                    && let Some(dir) = live.pid.and_then(crate::term::process_cwd)
+                {
+                    live.dir = Some(dir.to_string_lossy().into_owned());
+                }
             }
             let cwd = live.dir.clone().unwrap_or_else(|| session.cwd.clone());
             // 连着对话的：agent 实现认的更准（它问得到程序自己），不用再按目录、标题猜
@@ -968,6 +1023,14 @@ impl Archive {
             .and_then(|live| live.dir.clone())
     }
 
+    /// 会话里的 AI 程序用着哪几个目录（见 `Live::used`），上一轮看的；没看到是 None。
+    pub fn agent_used(&self, session: &Session) -> Option<Used> {
+        let state = self.state.locked();
+        (state.live.get(&session.id))
+            .filter(|live| live.created == session.created_at())
+            .and_then(|live| live.used.clone())
+    }
+
     /// 上一轮看的时候会话里的 AI 程序还在跑，和 Claude Code 登记的状态（别的程序是 None）。
     pub fn agent_state(&self, session: &Session) -> (bool, Option<String>) {
         let state = self.state.locked();
@@ -991,6 +1054,7 @@ impl Archive {
     pub fn stop_all(&self, shared: &Shared) {
         // 存成休眠的下次启动接回来：会话关掉以后记下的名字、预设不跟着去掉
         shared.terms.names().freeze();
+        let presets = shared.presets();
         for session in shared.terms.all() {
             // 休眠的存在盘上，下次启动读回来；当初没存下的现在存
             if session.asleep().is_some() {
@@ -1013,7 +1077,7 @@ impl Archive {
             if shared.tasks.owns_chat(&session.id) {
                 continue;
             }
-            if let Err(err) = self.save(&session, ArchiveReason::Stopped, "", false) {
+            if let Err(err) = self.save(&session, ArchiveReason::Stopped, "", false, &presets) {
                 crate::daemon::log(&format!("无法归档终端 {}：{err:#}", session.id));
             }
             session.discard();
@@ -1061,10 +1125,8 @@ impl Archive {
         if shared.tasks.owns_chat(&session.id) {
             return false;
         }
-        match shared
-            .archive
-            .save(session, ArchiveReason::Exited, "", false)
-        {
+        let presets = shared.presets();
+        match (shared.archive).save(session, ArchiveReason::Exited, "", false, &presets) {
             Ok(saved) => saved.is_some(),
             Err(err) => {
                 crate::daemon::log(&format!("无法归档终端 {}：{err:#}", session.id));
@@ -1086,16 +1148,16 @@ fn items(list: &[Stored]) -> Vec<Item> {
         .collect()
 }
 
-/// 终端（shell 进程号 `shell`）里的 AI 程序 `agent` 的工作目录：只有 Linux 读得到。
-fn agent_cwd(procs: &Procs, shell: u32, agent: Program) -> Option<String> {
-    if !cfg!(target_os = "linux") {
-        return None;
+/// 归档的会话「继续」时照哪条命令开（见 [`crate::homes::start_of`]）；没跑过 AI 程序的照开它的 `own`。
+fn start(
+    own: Option<fr_core::protocol::SessionStart>,
+    live: &Live,
+    presets: &[Preset],
+) -> Option<fr_core::protocol::SessionStart> {
+    if Program::by_bin(&live.program).is_none() {
+        return own;
     }
-    let pid = (crate::term::descendants(procs, shell).into_iter()).find(|pid| {
-        crate::term::started_as(procs, *pid).is_some_and(|name| agent_of(&name) == Some(agent))
-    })?;
-    let dir = crate::term::process_cwd(pid)?;
-    Some(dir.to_string_lossy().into_owned())
+    crate::homes::start_of(own.clone(), &live.program, live.used.as_ref(), presets).or(own)
 }
 
 /// 进程名是哪个 AI 程序（程序表里的）；不是的是 None。
@@ -1427,6 +1489,7 @@ mod tests {
                 },
                 _ => Default::default(),
             },
+            &[],
         );
         let list = archive.list();
         assert_eq!(list.len(), 1);
@@ -1470,6 +1533,7 @@ mod tests {
                 true
             },
             |_, _| Default::default(),
+            &[],
         );
         let found = found.into_inner();
         assert_eq!(found["t1"], Some(worked));
@@ -1496,7 +1560,7 @@ mod tests {
         std::fs::write(live_dir.join("t5.json"), b"{broken").unwrap();
         std::fs::write(live_dir.join("t5.bin"), b"last screen").unwrap();
         let archive = Archive::new(dir.clone());
-        archive.recover(&[], |_| false, |_, _| Default::default());
+        archive.recover(&[], |_| false, |_, _| Default::default(), &[]);
         assert!(live_dir.join("t4.json").exists(), "读不了的留着");
         let list = archive.list();
         assert_eq!(list.len(), 1);
@@ -1626,8 +1690,9 @@ mod tests {
         let plan = crate::term::Plan {
             program: "claude".into(),
             resume: id.into(),
-            command: format!("claude --resume {id}"),
+            command: format!("CLAUDE_CONFIG_DIR=~/.claude-b claude --resume {id}"),
             cwd: None,
+            used: serde_json::from_str(r#"{"dirs":{"CLAUDE_CONFIG_DIR":"~/.claude-b"}}"#).unwrap(),
             reason: fr_core::protocol::SleepReason::Restart,
             freed: None,
             at: 1,
@@ -1636,12 +1701,17 @@ mod tests {
             .put_to_sleep(&live, plan, crate::term::Sleep::Gone)
             .unwrap();
         let info = (archive
-            .save(&dormant, ArchiveReason::Manual, "", true)
+            .save(&dormant, ArchiveReason::Manual, "", true, &[])
             .unwrap())
         .unwrap();
         assert_eq!(
             (info.program.as_str(), info.resume.as_deref()),
             ("claude", Some(id))
+        );
+        // 用着哪个账号也照恢复计划
+        assert_eq!(
+            info.start.unwrap().command,
+            "CLAUDE_CONFIG_DIR=~/.claude-b claude"
         );
     }
 
@@ -1672,7 +1742,7 @@ mod tests {
         // 没连着对话的不动
         archive.note_talk(&session, None);
 
-        let info = archive.save(&session, ArchiveReason::Manual, "", true);
+        let info = archive.save(&session, ArchiveReason::Manual, "", true, &[]);
         let info = info.unwrap().unwrap();
         assert_eq!(
             (info.program.as_str(), info.resume.as_deref()),
@@ -1744,7 +1814,7 @@ mod tests {
                 },
             );
         }
-        let info = archive.save(&live, ArchiveReason::Manual, "", true);
+        let info = archive.save(&live, ArchiveReason::Manual, "", true, &[]);
         info.unwrap().unwrap()
     }
 

@@ -1764,18 +1764,13 @@ fn detect(inner: &Inner, session: &Session, procs: &Procs) -> Option<Found> {
     if !inner.plugins.knows(program.id) {
         return None;
     }
-    // shell 下面的进程里，名字是这家的第一个（由近到远）
-    crate::term::descendants(procs, shell)
-        .into_iter()
-        .find_map(|pid| {
-            let name = crate::term::process_name(procs, pid)?;
-            (Program::by_bin(&name) == Some(program)).then(|| Found {
-                program,
-                pid,
-                argv: crate::term::process_args(pid),
-                wrapped: None,
-            })
-        })
+    let pid = crate::term::find_program(procs, shell, program)?;
+    Some(Found {
+        program,
+        pid,
+        argv: crate::term::process_args(pid),
+        wrapped: None,
+    })
 }
 
 /// 终端里在跑的程序（[`detect`]）。

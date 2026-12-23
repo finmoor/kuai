@@ -21,8 +21,8 @@ use fr_core::i18n::{Lang, tr};
 use fr_core::protocol::{
     self, ARCHIVE_TERM, ApiError, Ask, DaemonInfo, DaemonStatus, ErrorCode, FilePut, FsWrite,
     GitResult, Hello, HelloAsk, HostForward, HostSecret, HostSecretSet, HostTest, LogAsk, LogLines,
-    Request, Response, Scope, ScopeOpen, SecretKind, SshOpen, SystemAsk, SystemInfo, TermCapture,
-    TermKeys, TermOpen, TermOpened, TermSend, method as m,
+    Request, Response, Scope, ScopeOpen, SecretKind, SessionStart, SshOpen, SystemAsk, SystemInfo,
+    TermCapture, TermKeys, TermOpen, TermOpened, TermSend, method as m,
 };
 use fr_core::store::Store;
 use fr_core::tf;
@@ -327,31 +327,54 @@ fn bad(err: serde_json::Error) -> anyhow::Error {
 
 /// `term.open` 给了程序和参数（[`TermOpen::argv`]）：按这个终端开的 shell 加引号拼成一行，当作要替
 /// 用户输入的命令。拼不了的（见 [`fr_core::task::Shell::argv_line`]）报错，不开终端。
-fn argv_launch(mut params: TermOpen) -> Result<TermOpen> {
-    if params.argv.is_empty() {
-        return Ok(params);
+///
+/// 没说从哪个预设开的（[`TermOpen::start`]），命令运行的又是 AI 程序：也记下这条命令，恢复、「继续」、重启照它开
+/// （[`fr_core::preset::reopen_command`]），不去找 PATH 里同名的那个；名字、图标同手动运行的，照 `presets`。
+fn argv_launch(
+    mut params: TermOpen,
+    presets: impl FnOnce() -> Vec<fr_core::preset::Preset>,
+) -> Result<TermOpen> {
+    // 记下的写法同预设的命令：引号照这种 shell 的，前面不带它的调用运算符（输入时再加）
+    let mut own = params
+        .launch
+        .as_ref()
+        .map(|first| first.launch.command.clone());
+    if !params.argv.is_empty() {
+        let shell = crate::tasks::shell_kind(&params.shell);
+        let refused = |word: String| {
+            ApiError::new(
+                ErrorCode::BadRequest,
+                tf!(
+                    "无法在此主机的 shell 中原样传入参数 {word}。请将命令写成一行。",
+                    word = word
+                ),
+            )
+        };
+        let argv = std::mem::take(&mut params.argv);
+        let command = shell.argv_line(&argv).map_err(refused)?;
+        own = Some(shell.args_line(&argv).map_err(refused)?);
+        params.launch = Some(fr_core::protocol::TermLaunch {
+            launch: fr_core::task::Launch {
+                command,
+                prompt: fr_core::task::PromptVia::Paste,
+                prompt_flag: String::new(),
+                exits: false,
+            },
+            prompt: String::new(),
+            repo_vars: false,
+        });
     }
-    let shell = crate::tasks::shell_kind(&params.shell);
-    let command = shell.argv_line(&params.argv).map_err(|word| {
-        ApiError::new(
-            ErrorCode::BadRequest,
-            tf!(
-                "无法在此主机的 shell 中原样传入参数 {word}。请将命令写成一行。",
-                word = word
-            ),
-        )
-    })?;
-    params.argv.clear();
-    params.launch = Some(fr_core::protocol::TermLaunch {
-        launch: fr_core::task::Launch {
-            command,
-            prompt: fr_core::task::PromptVia::Paste,
-            prompt_flag: String::new(),
-            exits: false,
-        },
-        prompt: String::new(),
-        repo_vars: false,
-    });
+    if let (None, Some(command)) = (&params.start, own)
+        && let Some(program) = fr_core::program::Program::of_command(&command)
+        && let Some(command) = fr_core::preset::reopen_command(program.bin(), &command)
+    {
+        let start = fr_core::session_name::program_start(&[program.bin().into()], &presets());
+        params.start = Some(SessionStart {
+            command: command.clone(),
+            runner: None,
+            ..start.unwrap_or_else(|| SessionStart::command(&command))
+        });
+    }
     Ok(params)
 }
 

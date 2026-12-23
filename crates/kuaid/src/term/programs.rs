@@ -11,6 +11,8 @@
 //!   `.ps1`、`.cmd` 包装，里面用 node 运行包里的脚本（Codex 的 node 下面才是 `codex.exe`）；Linux 上
 //!   没改进程名的（Gemini CLI、旧版 Node 上的 Codex）也叫 node。
 
+use fr_core::program::Program;
+
 /// 前台那一组进程不是 shell 自己时，返回它的名字；shell 在等输入时是空的。查不到名字（/proc 挂了
 /// hidepid 看不到别的用户的进程、组长刚退出）时是一个空串：客户端照样当作有程序在跑，结束前先问，
 /// 只是确认框里写不出名字。
@@ -462,6 +464,16 @@ pub fn process_name(procs: &Procs, pid: u32) -> Option<String> {
         let _ = (procs, pid);
         None
     }
+}
+
+/// `shell` 起的进程里 AI 程序 `program` 自己的那个（不是包装脚本），由近到远头一个。
+pub fn find_program(procs: &Procs, shell: u32, program: Program) -> Option<u32> {
+    (descendants(procs, shell).into_iter()).find(|pid| is_program(procs, *pid, program))
+}
+
+/// 进程 `pid` 是 AI 程序 `program`。
+pub fn is_program(procs: &Procs, pid: u32, program: Program) -> bool {
+    process_name(procs, pid).is_some_and(|name| Program::by_bin(&name) == Some(program))
 }
 
 /// 进程的命令行拆成的参数（第一个是程序）。读不出是空的。
