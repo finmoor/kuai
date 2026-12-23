@@ -1,5 +1,7 @@
-//! 插件的页面、面板（[`fr_front::view`]）和表单里写成引用的密码，给网页用的一层。
+//! 插件的页面、面板（[`fr_front::view`]）、插件库（[`fr_front::store`]）和表单里写成引用的密码，给网页用的
+//! 一层。
 
+use fr_front::store;
 use fr_front::view::{self, Fit};
 use wasm_bindgen::prelude::*;
 
@@ -38,6 +40,81 @@ pub fn plugin_progress(one: &str) -> Result<String, JsError> {
     Ok(json(&view::progress(
         &serde_json::from_str(one).map_err(bad)?,
     )))
+}
+
+/// 插件库画成什么（[`store::store_view`]）：`listing` 是 `plugin.store.list` 回的，`plugins` 是
+/// `plugin.list` 回的，`works`、`here` 是 [`store::StoreWork`]、[`store::StoreHere`]。
+#[wasm_bindgen]
+pub fn plugin_store(
+    listing: &str,
+    plugins: &str,
+    works: &str,
+    here: &str,
+    query: &str,
+    tag: &str,
+) -> Result<String, JsError> {
+    let listing = serde_json::from_str(listing).map_err(bad)?;
+    let plugins = serde_json::from_str(plugins).map_err(bad)?;
+    let works: Vec<store::StoreWork> = serde_json::from_str(works).map_err(bad)?;
+    let here = serde_json::from_str(here).map_err(bad)?;
+    Ok(json(&store::store_view(
+        &listing, &plugins, &works, &here, query, tag,
+    )))
+}
+
+/// 插件 `name` 的介绍（[`store::intro_view`]）；`intro` 是 `plugin.store.show` 回的，还没回来是空的。
+#[wasm_bindgen]
+pub fn plugin_intro(
+    name: &str,
+    listing: &str,
+    plugins: &str,
+    works: &str,
+    here: &str,
+    intro: &str,
+) -> Result<String, JsError> {
+    let listing = serde_json::from_str(listing).map_err(bad)?;
+    let plugins = serde_json::from_str(plugins).map_err(bad)?;
+    let works: Vec<store::StoreWork> = serde_json::from_str(works).map_err(bad)?;
+    let here = serde_json::from_str(here).map_err(bad)?;
+    let intro = match intro.is_empty() {
+        true => None,
+        false => Some(serde_json::from_str(intro).map_err(bad)?),
+    };
+    Ok(json(&store::intro_view(
+        name,
+        &listing,
+        &plugins,
+        &works,
+        &here,
+        intro.as_ref(),
+    )))
+}
+
+/// 更新、停用插件 `name` 前要不要先问（[`store::store_ask`]）；`using` 是 `plugin.using` 回的。
+#[wasm_bindgen]
+pub fn plugin_store_ask(
+    plugins: &str,
+    name: &str,
+    what: &str,
+    using: &str,
+) -> Result<String, JsError> {
+    let plugins = serde_json::from_str(plugins).map_err(bad)?;
+    let using = serde_json::from_str(using).map_err(bad)?;
+    Ok(json(&store::store_ask(&plugins, name, what, &using)))
+}
+
+/// 开着的写成一句（[`store::using_text`]）。
+#[wasm_bindgen]
+pub fn plugin_using_text(using: &str) -> Result<String, JsError> {
+    let using = serde_json::from_str(using).map_err(bad)?;
+    Ok(store::using_text(&using))
+}
+
+/// 改设置时写在「保存」旁边的（[`store::using_note`]）。
+#[wasm_bindgen]
+pub fn plugin_using_note(using: &str) -> Result<String, JsError> {
+    let using = serde_json::from_str(using).map_err(bad)?;
+    Ok(store::using_note(&using))
 }
 
 /// 开着的一个页面、面板（[`view::Open`]）。

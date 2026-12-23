@@ -680,6 +680,21 @@ impl Plugin {
         crate::i18n::either(&self.about, &self.about_en, "")
     }
 
+    /// 要先装什么。
+    pub fn needs(&self) -> &str {
+        crate::i18n::either(&self.needs, &self.needs_en, "")
+    }
+
+    /// 启用以后它能做什么，一条一行。
+    pub fn points(&self) -> Vec<String> {
+        let program = match (self.program.is_empty(), self.program_name.is_empty()) {
+            (true, _) => String::new(),
+            (_, true) => program_name(&self.program),
+            _ => self.program_name.clone(),
+        };
+        confirm_points(self, &program)
+    }
+
     /// 有这一版不支持的种类时说一句；没有是 None。
     pub fn unsupported(&self) -> Option<String> {
         let names: Vec<&str> = (self.unknown.iter())

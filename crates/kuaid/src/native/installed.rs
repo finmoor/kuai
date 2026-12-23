@@ -552,19 +552,9 @@ impl Installed {
         let mut found = BTreeMap::new();
         for (name, entry) in entries {
             let newer = match source::is_git(&entry.source) {
-                _ if !entry.path.is_empty() => shelved().map(|shelf| {
-                    // 目录里没有了的、这台主机装不了的不提
-                    let item = (shelf.find(&name))
-                        .filter(|item| item.digest != entry.taken && blocked(item).is_none())?;
-                    let ours = self.one(&name).and_then(|found| found.manifest.ok());
-                    // 版本没变、内容变了的，写版本反而看不懂
-                    let same = ours.is_some_and(|ours| ours.version == item.version);
-                    Some(if same {
-                        String::new()
-                    } else {
-                        item.version.clone()
-                    })
-                }),
+                _ if !entry.path.is_empty() => {
+                    shelved().map(|shelf| self.newer_on(&shelf, &name, &entry))
+                }
                 true => self.remote_head(&entry.source, &logins(&name)).map(|head| {
                     (!entry.commit.is_empty() && head != entry.commit)
                         .then(|| head.chars().take(7).collect::<String>())
@@ -584,6 +574,42 @@ impl Installed {
         let changed = *updates != found;
         *updates = found;
         changed
+    }
+
+    /// 插件库里 `name` 的新版：[`Found::newer`]。
+    fn newer_on(&self, shelf: &Shelf, name: &str, entry: &Entry) -> Option<String> {
+        // 目录里没有了的、这台主机装不了的不提
+        let item = (shelf.find(name))
+            .filter(|item| item.digest != entry.taken && blocked(item).is_none())?;
+        let ours = self.one(name).and_then(|found| found.manifest.ok());
+        // 版本没变、内容变了的，写版本反而看不懂
+        let same = ours.is_some_and(|ours| ours.version == item.version);
+        Some(match same {
+            true => String::new(),
+            false => item.version.clone(),
+        })
+    }
+
+    /// 插件库的目录读回来了：从插件库装的照它看一遍，不等下次检查更新。
+    pub fn check_shelf(&self, shelf: &Shelf) {
+        let entries: Vec<(String, Entry)> = (self.file.locked().get().plugins.iter())
+            .filter(|(_, entry)| entry.dev.is_empty() && !entry.path.is_empty())
+            .map(|(name, entry)| (name.clone(), entry.clone()))
+            .collect();
+        let seen: Vec<(String, Option<String>)> = entries
+            .into_iter()
+            .map(|(name, entry)| {
+                let newer = self.newer_on(shelf, &name, &entry);
+                (name, newer)
+            })
+            .collect();
+        let mut updates = self.updates.locked();
+        for (name, newer) in seen {
+            match newer {
+                Some(newer) => drop(updates.insert(name, Some(newer))),
+                None => drop(updates.remove(&name)),
+            }
+        }
     }
 
     /// 开发模式：记下 `source` 这个目录，直接运行里面的代码，不用确认。回它的名字。

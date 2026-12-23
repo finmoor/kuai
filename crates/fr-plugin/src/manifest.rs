@@ -1001,6 +1001,7 @@ impl Manifest {
             os,
             clients,
             needs: self.needs.clone(),
+            needs_en: self.needs_en.clone(),
             events: self.events.subscribe.clone(),
             resident: self.resident,
             declared: self.run.is_empty(),

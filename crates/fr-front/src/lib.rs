@@ -4,6 +4,7 @@ pub mod board;
 pub mod chat;
 pub mod form;
 pub mod links;
+pub mod store;
 pub mod system;
 pub mod tasks;
 pub mod view;

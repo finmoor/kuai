@@ -192,7 +192,7 @@ export function ManagePage(props: { at: ManageRoute }) {
     case "programs":
       return <ProgramsSection />;
     case "plugins":
-      return <PluginsSection />;
+      return <PluginsSection view={props.at.view} plugin={props.at.plugin} />;
     case "notify":
       return <NotifySection />;
     case "conn":

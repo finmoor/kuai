@@ -86,6 +86,39 @@ function take(got: unknown): void {
   plugins.value = { view: JSON.parse(plugins_view(pluginsRaw.value)) as View };
 }
 
+/** 这一端正在装、正在更新的，和没成的（同公用层 `StoreWork`）：插件库里写在那一行 */
+export interface Work {
+  name: string;
+  update: boolean;
+  /** 没成的原因；空的是正在做 */
+  error: string;
+}
+export const works = signal<Work[]>([]);
+
+/** 装、更新一个：别的按钮不用等它。 */
+async function work(name: string, update: boolean, method: string, params: object): Promise<void> {
+  const others = () => works.value.filter((one) => one.name !== name);
+  if (works.value.some((one) => one.name === name && !one.error)) return;
+  works.value = [...others(), { name, update, error: "" }];
+  try {
+    take(await call(method, params));
+    works.value = others();
+  } catch (err) {
+    works.value = [...others(), { name, update, error: reason(err) }];
+    void loadPlugins();
+  }
+}
+
+/** 装插件库里的 `name`。 */
+export function installPlugin(name: string): Promise<void> {
+  return work(name, false, "plugin.add", { store: name });
+}
+
+/** 有开着的连接时先问一句，见 `updateAsked`。 */
+export function updatePlugin(name: string): Promise<void> {
+  return work(name, true, "plugin.update", { name });
+}
+
 /** 问主机（它顺带核对一遍各个插件的文件变没变）。 */
 export function loadPlugins(): Promise<void> {
   if (link.value.phase !== "live" || !can("plugins")) return Promise.resolve();

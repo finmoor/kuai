@@ -48,6 +48,8 @@ pub struct Item {
     /// 要先装什么
     #[serde(skip_serializing_if = "String::is_empty")]
     pub needs: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub needs_en: String,
     /// 订阅了哪几类事
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<String>,
@@ -75,6 +77,16 @@ pub struct Given {
     pub name_en: String,
 }
 
+/// 系统给人看的名字。
+pub fn os_name(id: &str) -> &str {
+    match id {
+        "windows" => "Windows",
+        "linux" => "Linux",
+        "macos" => "macOS",
+        other => other,
+    }
+}
+
 impl Given {
     pub fn shown(&self) -> &str {
         crate::i18n::either(&self.name, &self.name_en, &self.kind)
@@ -84,6 +96,10 @@ impl Given {
 impl Item {
     pub fn about(&self) -> &str {
         crate::i18n::either(&self.about, &self.about_en, "")
+    }
+
+    pub fn needs(&self) -> &str {
+        crate::i18n::either(&self.needs, &self.needs_en, "")
     }
 
     /// 带来的各种，一种一次。
@@ -124,14 +140,7 @@ impl Item {
 
     /// 给人看的系统；都能用的是空的。
     pub fn os_shown(&self) -> String {
-        let names: Vec<&str> = (self.os.iter())
-            .map(|id| match id.as_str() {
-                "windows" => "Windows",
-                "linux" => "Linux",
-                "macos" => "macOS",
-                other => other,
-            })
-            .collect();
+        let names: Vec<&str> = self.os.iter().map(|id| os_name(id)).collect();
         names.join(tr("、"))
     }
 
