@@ -102,9 +102,12 @@ pub struct Offer {
 pub enum What {
     /// 菜单里的命令
     Command {
-        /// 对哪种对象：`session`、`file`、`repo`
+        /// 放在哪几处（[`WHERES`] 里的），也是对着的那种对象（[`Target::kind`](crate::plugins::Target::kind)）
         #[serde(default, rename = "where")]
         wheres: Vec<String>,
+        /// 放在输入框里的：打 `/` 和它运行，见 [`slashes`]
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        slash: String,
     },
     /// 对话能导出成的格式
     Export {
@@ -328,7 +331,7 @@ pub fn icon(kind: &str) -> &'static str {
 /// 启用以后这一种能做什么（启用前的确认逐样列出来）。
 pub fn does(kind: &str) -> &'static str {
     match kind {
-        "command" => tr("在菜单中添加命令，点击后运行。"),
+        "command" => tr("添加命令，运行时可读取所选的内容。"),
         "export" => tr("可读取导出的对话。"),
         "preview" | "files" => tr("打开此类文件时读取其内容。"),
         "notify" => tr("可将通知内容发送到外部。"),
@@ -436,14 +439,89 @@ pub fn of(host: &str, kind: &str) -> Vec<Offer> {
         .collect()
 }
 
-/// 主机 `host` 上插件带来的命令里，对 `target`（`session`、`file`、`repo`）这种对象的。
+/// 命令能放的位置：会话、文件、仓库、提交、分支的菜单，对话里一条消息的菜单，链接的右键菜单，对话的输入框
+/// （打 `/`），快速打开。
+pub const WHERES: [&str; 9] = [
+    "session", "file", "repo", "commit", "branch", "message", "link", "input", "app",
+];
+
+/// 位置的名字。
+pub fn where_label(place: &str) -> &str {
+    match place {
+        "session" => tr("会话"),
+        "file" => tr("文件"),
+        "repo" => tr("仓库"),
+        "commit" => tr("提交"),
+        "branch" => tr("分支"),
+        "message" => tr("消息"),
+        "link" => tr("链接"),
+        "input" => tr("输入框"),
+        "app" => tr("快速打开"),
+        other => other,
+    }
+}
+
+/// 主机 `host` 上插件带来的命令里，放在 `target`（[`WHERES`] 里的）这一处的。
 pub fn commands(host: &str, target: &str) -> Vec<Offer> {
     (of(host, "command").into_iter())
         .filter(|offer| match &offer.what {
-            What::Command { wheres } => wheres.iter().any(|one| one == target),
+            What::Command { wheres, .. } => wheres.iter().any(|one| one == target),
             _ => false,
         })
         .collect()
+}
+
+/// 输入框里能打的一条插件命令。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Slash {
+    /// 不带 `/` 的名字
+    pub name: String,
+    pub offer: Offer,
+}
+
+/// 主机 `host` 上输入框里能打的插件命令，名字对得上 `query`（`/` 后面打的字）的，开头对上的在前。`own` 是程序
+/// 自己的：撞名的归程序，不列。几个插件撞名的，先装的用这个名字，后面的写成 `插件:名字`。
+pub fn slashes(host: &str, query: &str, own: &[crate::agent::Command]) -> Vec<Slash> {
+    fits_slash(named(commands(host, "input"), own), query)
+}
+
+/// 要发的这句是不是一条插件命令：是哪条，和后面的字。不是的照常发给程序。
+pub fn slashed(host: &str, text: &str, own: &[crate::agent::Command]) -> Option<(Slash, String)> {
+    typed_slash(named(commands(host, "input"), own), text)
+}
+
+fn named(offers: Vec<Offer>, own: &[crate::agent::Command]) -> Vec<Slash> {
+    let mut all: Vec<Slash> = Vec::new();
+    for offer in offers {
+        let What::Command { slash, .. } = &offer.what else {
+            continue;
+        };
+        let mut name = slash.clone();
+        if (own.iter()).any(|one| one.name.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        if (all.iter()).any(|one| one.name.eq_ignore_ascii_case(&name)) {
+            name = format!("{}:{name}", offer.plugin);
+        }
+        all.push(Slash { name, offer });
+    }
+    all
+}
+
+fn fits_slash(all: Vec<Slash>, query: &str) -> Vec<Slash> {
+    let query = query.to_lowercase();
+    let mut found: Vec<(usize, Slash)> = (all.into_iter())
+        .filter_map(|one| Some((one.name.to_lowercase().find(&query)?.min(1), one)))
+        .collect();
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, one)| one).collect()
+}
+
+fn typed_slash(all: Vec<Slash>, text: &str) -> Option<(Slash, String)> {
+    let line = text.trim_start().strip_prefix('/')?;
+    let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let found = (all.into_iter()).find(|one| one.name.eq_ignore_ascii_case(name))?;
+    Some((found, rest.trim().to_string()))
 }
 
 /// 主机 `host` 上有插件能预览这个文件（照扩展名）：打开它时问 `fs.preview`，不当二进制文件。
@@ -478,11 +556,55 @@ mod tests {
     }
 
     #[test]
+    fn 输入框里的命令_撞名的归程序_插件之间的写上插件名() {
+        let input = |plugin: &str, slash: &str| Offer {
+            plugin: plugin.into(),
+            ..offer(
+                slash,
+                What::Command {
+                    wheres: vec!["input".into()],
+                    slash: slash.into(),
+                },
+            )
+        };
+        let own = [crate::agent::Command {
+            name: "Compact".into(),
+            ..Default::default()
+        }];
+        let offers = vec![
+            input("a", "compact"),
+            input("a", "auto-do"),
+            input("a", "todo"),
+            input("b", "todo"),
+        ];
+        let all = named(offers, &own);
+        let names =
+            |found: Vec<Slash>| -> Vec<String> { found.into_iter().map(|one| one.name).collect() };
+        assert_eq!(names(all.clone()), ["auto-do", "todo", "b:todo"]);
+        assert_eq!(
+            names(fits_slash(all.clone(), "TO")),
+            ["todo", "auto-do", "b:todo"]
+        );
+        let typed = |text: &str| {
+            typed_slash(all.clone(), text).map(|(one, rest)| (one.offer.plugin, one.name, rest))
+        };
+        let is = |plugin: &str, name: &str, rest: &str| {
+            Some((plugin.to_string(), name.to_string(), rest.to_string()))
+        };
+        assert_eq!(typed("/todo 买菜\n和米 "), is("a", "todo", "买菜\n和米"));
+        assert_eq!(typed("/b:todo"), is("b", "b:todo", ""));
+        for text in ["todo", "/tod", "/compact", "看 /todo", "/"] {
+            assert_eq!(typed(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn 一样东西写成_json_不认得的种类也读得进来() {
         let command = offer(
             "link",
             What::Command {
                 wheres: vec!["file".into()],
+                slash: String::new(),
             },
         );
         let text = serde_json::to_value(&command).unwrap();

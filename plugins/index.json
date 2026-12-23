@@ -429,9 +429,9 @@
     },
     {
       "name": "permalink",
-      "version": "1.0.0",
-      "about": "复制文件和仓库的网页链接",
-      "about_en": "Copies web links to files and repositories",
+      "version": "1.1.0",
+      "about": "复制文件、仓库、提交和分支的网页链接",
+      "about_en": "Copies web links to files, repositories, commits and branches",
       "protocol": 4,
       "offers": [
         {
@@ -443,8 +443,8 @@
       "needs": "Node.js 18 以上、Git",
       "needs_en": "Node.js 18 or later, Git",
       "path": "plugins/extra/permalink",
-      "digest": "73f5fd3f91c9d88a879fcb1f0f37896368ea2d52c328cf560fb81346f52d9d7d",
-      "updated": "2026-12-22"
+      "digest": "947948c73b7ec89acf9315ea41d9c9b8f9321ff1eca2691ea75af3139d6781a6",
+      "updated": "2026-12-23"
     },
     {
       "name": "pi-agent",
@@ -539,7 +539,7 @@
     },
     {
       "name": "todo",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "about": "待办列表，按仓库分组",
       "about_en": "A to-do list grouped by repository",
       "protocol": 4,
@@ -550,6 +550,21 @@
           "name_en": "Add to-do…"
         },
         {
+          "kind": "command",
+          "name": "添加待办",
+          "name_en": "Add to-do"
+        },
+        {
+          "kind": "command",
+          "name": "打开待办",
+          "name_en": "Open to-dos"
+        },
+        {
+          "kind": "command",
+          "name": "清空已完成的待办…",
+          "name_en": "Clear completed to-dos…"
+        },
+        {
           "kind": "page",
           "name": "待办",
           "name_en": "To-do"
@@ -558,7 +573,7 @@
       "needs": "Node.js 18 以上",
       "needs_en": "Node.js 18 or later",
       "path": "plugins/extra/todo",
-      "digest": "fca401ede6f553a1ca124efbb8846bf40c6662decacf2695fc28b0b55619b2f2",
+      "digest": "99a2031ed92c8d1a003ed761e2a2c75e2d0c1604df8936f86c877d6bd5b553d7",
       "updated": "2026-12-23"
     },
     {

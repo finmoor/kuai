@@ -48,18 +48,34 @@ function flavorOf(host, chosen = "auto") {
   return [["github", /github/], ["gitlab", /gitlab/], ["gitea", /gitea|forgejo/]].find(([, seen]) => seen.test(name))?.[0] ?? "";
 }
 
-/** 各平台的写法：文件、目录在某个提交上的样子。 */
+/** 各平台的写法：某个提交上的文件、目录，提交，分支。 */
 const PAGES = {
-  github: ["blob", "tree"],
-  gitee: ["blob", "tree"],
-  gitlab: ["-/blob", "-/tree"],
-  gitea: ["src/commit", "src/commit"],
-  bitbucket: ["src", "src"],
+  github: ["blob", "tree", "commit", "tree"],
+  gitee: ["blob", "tree", "commit", "tree"],
+  gitlab: ["-/blob", "-/tree", "-/commit", "-/tree"],
+  gitea: ["src/commit", "src/commit", "commit", "src/branch"],
+  bitbucket: ["src", "src", "commits", "branch"],
 };
+
+const escaped = (path) => path.split("/").filter(Boolean).map(encodeURIComponent);
 
 /** `path` 是从仓库根目录起的，用 `/` 隔开；空的是整个仓库。 */
 function page(base, flavor, commit, dir, path) {
-  return [base, PAGES[flavor][dir ? 1 : 0], commit, ...path.split("/").filter(Boolean).map(encodeURIComponent)].join("/");
+  return [base, PAGES[flavor][dir ? 1 : 0], commit, ...escaped(path)].join("/");
 }
 
-module.exports = { aliased, flavorOf, page, web };
+/** 一个提交。 */
+const commitPage = (base, flavor, commit) => [base, PAGES[flavor][2], commit].join("/");
+
+/** 一个分支，名字里可以有 `/`。 */
+const branchPage = (base, flavor, branch) => [base, PAGES[flavor][3], ...escaped(branch)].join("/");
+
+/** 接在文件的网页后面，跳到第几行；0 是不知道第几行。 */
+function lineMark(flavor, path, line) {
+  if (!line) return "";
+  // 渲染出来的 Markdown 没有行号，要看原文
+  const plain = flavor === "github" && /\.(md|markdown)$/i.test(path) ? "?plain=1" : "";
+  return `${plain}#${flavor === "bitbucket" ? "lines-" : "L"}${line}`;
+}
+
+module.exports = { aliased, branchPage, commitPage, flavorOf, lineMark, page, web };

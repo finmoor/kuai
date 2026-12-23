@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use fr_core::plugins::Target;
 use fr_core::preview::Preview;
 use fr_core::view::Item;
 use fr_plugin::manifest::{Group, Manifest};
@@ -41,6 +42,7 @@ const PIECES: &[(&str, Shape)] = &[
     ("Preview", Shape::of::<Preview>()),
     ("Block", Shape::BLOCK),
     ("Item", Shape::of::<Item>()),
+    ("Target", Shape::of::<Target>()),
 ];
 
 /// 方法，和它的参数、回答哪一头是 kuaid 写的。
@@ -275,6 +277,13 @@ fn 各篇照模板写_功能点_插件都写到了() {
         for feature in group.features() {
             assert!(text.contains(&format!("`{feature}`")), "没写 {feature}");
         }
+    }
+
+    // 命令能放的几处，各有一行
+    let command = pages.iter().find(|page| page.name == "command").unwrap();
+    for place in fr_core::offers::WHERES {
+        let row = format!("\n| `{place}` | ");
+        assert!(command.text.matches(&row).count() >= 2, "{place}");
     }
 
     // 总览里列着每一篇、每个插件；每个外挂插件有一篇说它

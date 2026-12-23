@@ -1,10 +1,11 @@
-// 待办：标题栏里的一个页面，和会话、文件、仓库菜单里的「添加待办…」。
+// 待办：标题栏里的一个页面，会话、文件、仓库、消息菜单里的「添加待办…」，对话输入框里的 `/todo 买菜`，快速打开里
+// 的「打开待办」「清空已完成的待办…」。
 "use strict";
 
 const path = require("node:path");
 
 const { askUser, codes, fail, load, pages, save, serve } = require("./kuai.js");
-const { LONGEST, List, repoOf, when } = require("./list.js");
+const { List, repoOf, tidy, when } = require("./list.js");
 
 /** 左栏里不是仓库的两项 */
 const ALL = "all";
@@ -19,6 +20,13 @@ const field = (en, more = {}) => ({
   label: en ? "To-do" : "事项",
   required: true,
   ...more,
+});
+
+/** 清空之前问的 */
+const clearing = (n, en) => ({
+  title: en ? "Clear completed to-dos?" : "清空已完成的待办？",
+  text: en ? `${n} will be deleted. This cannot be undone.` : `将删除 ${n} 项，此操作无法撤销。`,
+  button: en ? "Clear" : "清空",
 });
 
 /** 从哪加的：仓库、会话、文件。 */
@@ -89,11 +97,7 @@ function show(view) {
               id: "clear",
               text: en ? "Clear completed" : "清空已完成",
               style: "danger",
-              confirm: {
-                title: en ? "Clear completed to-dos?" : "清空已完成的待办？",
-                text: en ? `${done.length} will be deleted. This cannot be undone.` : `将删除 ${done.length} 项，此操作无法撤销。`,
-                button: en ? "Clear" : "清空",
-              },
+              confirm: clearing(done.length, en),
             },
           ],
         },
@@ -150,7 +154,7 @@ const board = pages({
           confirm: en ? "Save" : "保存",
         });
         // 等他填的时候可能被别处删了
-        known(item).text = text.replace(/\s+/g, " ").trim().slice(0, LONGEST);
+        known(item).text = tidy(text);
         store();
       },
       clear: (_, view) => {
@@ -161,21 +165,41 @@ const board = pages({
   },
 });
 
-/** 菜单里的「添加待办…」：问一句，记下是从哪加的。 */
+/** 问一句，记下是从哪加的。从消息加的先填上那条消息；`/todo` 后面写了字的不用问。 */
 async function add({ target, by }) {
   const en = english(by);
-  const { text } = await askUser(by, {
-    title: en ? "Add to-do" : "添加待办",
-    fields: [field(en)],
-    confirm: en ? "Add" : "添加",
-  });
+  const given = target.kind === "input" ? target.text : "";
+  const { text } = given
+    ? { text: given }
+    : await askUser(by, {
+        title: en ? "Add to-do" : "添加待办",
+        fields: [field(en, target.kind === "message" ? { default: tidy(target.text ?? "") } : {})],
+        confirm: en ? "Add" : "添加",
+      });
   const file = target.kind === "file";
   const repo = repoOf(file ? path.dirname(target.path) : target.path);
-  const from = target.kind === "repo" ? null : { kind: target.kind, name: file ? path.relative(repo || path.dirname(target.path), target.path) : target.name };
+  const from = target.session
+    ? { kind: "session", name: target.name }
+    : file
+      ? { kind: "file", name: path.relative(repo || path.dirname(target.path), target.path) }
+      : null;
   if (!list.add({ text, repo, from }, Date.now())) return {};
   store();
   await board.refresh();
   return { message: en ? "To-do added" : "已添加待办" };
 }
 
-serve({ ...board.methods, "command.run": add }, { on: board.on });
+async function clear({ by }) {
+  const en = english(by);
+  const n = list.items.filter((one) => one.done).length;
+  if (!n) return { message: en ? "No completed to-dos" : "没有已完成的待办" };
+  const { title, text, button } = clearing(n, en);
+  await askUser(by, { title, text, confirm: button });
+  list.remove((one) => one.done);
+  store();
+  await board.refresh();
+  return { message: en ? "Completed to-dos cleared" : "已清空" };
+}
+
+const commands = { add, note: add, clear, open: () => ({ open: { page: "todo/todo" } }) };
+serve({ ...board.methods, "command.run": (asked) => commands[asked.command](asked) }, { on: board.on });

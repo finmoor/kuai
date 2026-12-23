@@ -4,7 +4,7 @@
 use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::offers::What;
-use fr_core::plugins::{LinkAsk, Open, Options, OptionsAsk, Outcome, RunAsk, Using};
+use fr_core::plugins::{LinkAsk, Open, Options, OptionsAsk, Outcome, RunAsk, Target, Using};
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::store::Reach;
 use fr_core::tf;
@@ -44,23 +44,25 @@ fn add(done: &mut Outcome, missed: &str) {
 }
 
 impl Native {
-    /// `plugin.run`：运行一条。
-    pub fn run_command(&self, mut ask: RunAsk) -> Result<Outcome> {
+    /// `plugin.run`：运行一条。`fill`：核对、补齐对着的对象。
+    pub fn run_command(
+        &self,
+        ask: RunAsk,
+        fill: impl Fn(Target) -> Result<Target>,
+    ) -> Result<Outcome> {
         let plugins = &self.0.plugins;
         let known = (plugins.offer(&ask.plugin, "command", &ask.command))
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, tr("没有这条命令")))?;
         let fits = matches!(&known.what,
-            What::Command { wheres } if wheres.contains(&ask.target.kind));
+            What::Command { wheres, .. } if wheres.contains(&ask.target.kind));
         if !fits {
             return Err(ApiError::new(ErrorCode::BadRequest, tr("此命令不适用于所选对象")).into());
         }
-        let session = ask.target.session.clone();
-        if ask.target.kind == "session" {
-            ask.target = self.target(&session)?;
-        }
+        let target = fill(ask.target)?;
+        let session = target.session.clone();
         let run = CommandRun {
             command: ask.command,
-            target: ask.target,
+            target,
             by: Default::default(),
         };
         let done: Outcome = (plugins.get(&ask.plugin))

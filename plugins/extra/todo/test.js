@@ -49,6 +49,33 @@ test("时间的写法", () => {
   assert.equal(when(at(2026, 0, 1, 23, 5), at(2026, 5, 1), true), "01-01");
 });
 
+test("从消息、输入框加；快速打开里清空", async () => {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), "kuai-todo-"));
+  const one = stand([path.join(__dirname, "main.js")], { env: { KUAI_PLUGIN_DATA: data } });
+  await one.hello();
+  const by = { lang: "zh-CN", ask: "1" };
+  const run = (command, target) => one.call("command.run", { command, target, by });
+  const inside = { session: "t1", name: "修登录", path: data };
+  // 后面写了字的不用问
+  const done = await run("note", { kind: "input", text: "买菜", ...inside });
+  assert.deepEqual(done.result, { message: "已添加待办" });
+  // 消息的字先填上，写成一行
+  const asked = run("add", { kind: "message", item: "a", role: "assistant", text: "第一行\n第二行", ...inside });
+  const ask = await one.next((message) => message.method === "host.ask");
+  assert.equal(ask.params.fields[0].default, "第一行 第二行");
+  one.send({ id: ask.id, result: { values: { text: "改过的" } } });
+  assert.deepEqual((await asked).result, { message: "已添加待办" });
+  const kept = () => JSON.parse(fs.readFileSync(path.join(data, "list.json"), "utf8"));
+  assert.deepEqual(kept().map((one) => [one.text, one.from]), [
+    ["改过的", { kind: "session", name: "修登录" }],
+    ["买菜", { kind: "session", name: "修登录" }],
+  ]);
+  assert.deepEqual((await run("open", { kind: "app" })).result, { open: { page: "todo/todo" } });
+  assert.deepEqual((await run("clear", { kind: "app" })).result, { message: "没有已完成的待办" });
+  assert.equal(await one.end(), 0);
+  fs.rmSync(data, { recursive: true });
+});
+
 test("两端开着：一端加了，另一端跟着变；存下来，重起还在", async () => {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "kuai-todo-"));
   const start = async () => {

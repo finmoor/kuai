@@ -1,7 +1,7 @@
 # 待办列表：每台主机一份，各端看同一份。功能点：页面（plugins/docs/page.md）、命令（plugins/docs/command.md）。
 protocol = 4
 name = "todo"
-version = "1.0.0"
+version = "1.1.0"
 about = "待办列表，按仓库分组"
 about_en = "A to-do list grouped by repository"
 run = ["node", "main.js"]
@@ -18,5 +18,27 @@ icon = "icon.svg"
 id = "add"
 name = "添加待办…"
 name_en = "Add to-do…"
-where = ["session", "file", "repo"]
+where = ["session", "file", "repo", "message"]
+icon = "icon.svg"
+
+[[command]]
+id = "note"
+name = "添加待办"
+name_en = "Add to-do"
+where = ["input"]
+slash = "todo"
+icon = "icon.svg"
+
+[[command]]
+id = "open"
+name = "打开待办"
+name_en = "Open to-dos"
+where = ["app"]
+icon = "icon.svg"
+
+[[command]]
+id = "clear"
+name = "清空已完成的待办…"
+name_en = "Clear completed to-dos…"
+where = ["app"]
 icon = "icon.svg"

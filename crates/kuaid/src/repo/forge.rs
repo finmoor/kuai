@@ -9,7 +9,7 @@ use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::tf;
 
 use super::read::check_rev;
-use super::{git_ok, remote_of};
+use super::{git, git_ok, remote_of};
 
 /// 远程没说默认分支时挨个找。
 const DEFAULTS: [&str; 3] = ["main", "master", "develop"];
@@ -58,6 +58,66 @@ pub fn commit_at(dir: &str, rev: &str) -> Option<String> {
     let name = format!("{rev}^{{commit}}");
     let found = read(dir, &["rev-parse", "--verify", "--quiet", &name]);
     (!found.is_empty()).then_some(found)
+}
+
+/// 仓库 `dir` 里真有的提交，完整的提交号。没有的、不是仓库的说明白。
+pub fn known_commit(dir: &str, rev: &str) -> Result<String> {
+    let found = match check_rev(rev) {
+        Ok(()) => read(
+            dir,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{rev}^{{commit}}"),
+            ],
+        ),
+        Err(_) => String::new(),
+    };
+    match found.is_empty() {
+        true => Err(lost(dir, tf!("未找到提交 {id}", id = rev))),
+        false => Ok(found),
+    }
+}
+
+/// 仓库 `dir` 里真有的分支：名字、在哪个远程（本地的是空的）。`remote` 空着而没有这个本地分支的，再当
+/// `远程/分支` 找一遍。
+pub fn known_branch(dir: &str, branch: &str, remote: &str) -> Result<(String, String)> {
+    let is = |name: &str| {
+        let args = ["show-ref", "--verify", "--quiet", &format!("refs/{name}")];
+        git(Path::new(dir), args.map(String::from).to_vec(), None).is_ok()
+    };
+    let found = match (branch, remote) {
+        ("", _) => None,
+        (_, "") if is(&format!("heads/{branch}")) => Some((branch, "")),
+        (_, "") if is(&format!("remotes/{branch}")) => {
+            let remotes = read(dir, &["remote"]);
+            // 远程的名字里可以有 `/`：最长的那个
+            (remotes.lines())
+                .filter_map(|remote| {
+                    Some((branch.strip_prefix(remote)?.strip_prefix('/')?, remote))
+                })
+                .max_by_key(|(_, remote)| remote.len())
+                .map(|(name, remote)| (name, &branch[..remote.len()]))
+        }
+        _ if !remote.is_empty() && is(&format!("remotes/{remote}/{branch}")) => {
+            Some((branch, remote))
+        }
+        _ => None,
+    };
+    let (branch, remote) =
+        found.ok_or_else(|| lost(dir, tf!("未找到分支 {name}", name = branch)))?;
+    Ok((branch.to_string(), remote.to_string()))
+}
+
+/// 找不到：不是仓库的说不是仓库，是的照 `said` 说。
+fn lost(dir: &str, said: String) -> anyhow::Error {
+    let repo = !read(dir, &["rev-parse", "--git-dir"]).is_empty();
+    let said = match repo {
+        true => said,
+        false => tf!("{dir} 不是 Git 仓库", dir),
+    };
+    fr_core::protocol::ApiError::not_found(&said)
 }
 
 /// 照仓库补齐的合并请求。

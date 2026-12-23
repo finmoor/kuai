@@ -253,6 +253,29 @@ pub enum NotifyCmd {
     },
 }
 
+/// `kuai plugin run` 对着的对象。
+#[derive(Args)]
+pub struct RunOn {
+    #[arg(long, value_name = trc("参数名", "会话"), help = tr("对这个会话：编号"))]
+    pub session: Option<String>,
+    #[arg(long, value_name = trc("参数名", "路径"), conflicts_with = "session", help = tr("对这个文件"))]
+    pub file: Option<String>,
+    #[arg(long, value_name = trc("参数名", "路径"), conflicts_with_all = ["session", "file"], help = tr("对这个仓库"))]
+    pub repo: Option<String>,
+    #[arg(long, value_name = trc("参数名", "提交"), conflicts_with_all = ["session", "file"], help = tr("对这个提交；仓库用 --repo 指定，默认为当前目录"))]
+    pub commit: Option<String>,
+    #[arg(long, value_name = trc("参数名", "分支"), conflicts_with_all = ["session", "file", "commit"], help = tr("对这个分支，远程分支写成「远程/分支」；仓库用 --repo 指定，默认为当前目录"))]
+    pub branch: Option<String>,
+    #[arg(long, value_name = trc("参数名", "编号"), requires = "session", help = tr("对会话中的这条消息（编号见 kuai session capture --json）"))]
+    pub message: Option<String>,
+    #[arg(long, value_name = trc("参数名", "链接"), requires = "session", conflicts_with = "message", help = tr("对会话中的这个链接：网址，或文件路径，可加「:行号」"))]
+    pub link: Option<String>,
+    #[arg(long, value_name = trc("参数名", "文字"), requires = "session", conflicts_with_all = ["message", "link"], help = tr("如同在会话的输入框中输入此命令，后接这段文字"))]
+    pub input: Option<String>,
+    #[arg(long, conflicts_with_all = ["session", "file", "repo", "commit", "branch"], help = tr("不对任何对象，如同在快速打开中运行"))]
+    pub app: bool,
+}
+
 #[derive(Subcommand)]
 pub enum PluginCmd {
     #[command(about = tr("列出插件"))]
@@ -301,7 +324,10 @@ pub enum PluginCmd {
     #[command(about = tr("检查各插件的来源是否有新版本"))]
     Outdated,
     #[command(about = tr("列出插件提供的命令"))]
-    Commands,
+    Commands {
+        #[arg(value_name = trc("参数名", "位置"), help = tr("只列出该位置的命令：session、file、repo、commit、branch、message、link、input、app"))]
+        place: Option<String>,
+    },
     #[command(about = tr("列出插件提供的接入方式"))]
     Reaches,
     #[command(about = tr("列出插件提供的连接方式"))]
@@ -317,12 +343,8 @@ pub enum PluginCmd {
     Run {
         #[arg(value_name = trc("参数名", "命令"), help = tr("写成「插件名/命令」（见 kuai plugin commands）"))]
         command: String,
-        #[arg(long, value_name = trc("参数名", "会话"), help = tr("对这个会话：编号"))]
-        session: Option<String>,
-        #[arg(long, value_name = trc("参数名", "路径"), conflicts_with = "session", help = tr("对这个文件"))]
-        file: Option<String>,
-        #[arg(long, value_name = trc("参数名", "路径"), conflicts_with_all = ["session", "file"], help = tr("对这个仓库"))]
-        repo: Option<String>,
+        #[command(flatten)]
+        on: RunOn,
         #[arg(long, value_name = trc("参数名", "名称=值"), help = tr("预先回答插件的提问，可重复使用"))]
         answer: Vec<String>,
     },

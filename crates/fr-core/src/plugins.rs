@@ -186,22 +186,50 @@ pub struct HostSource {
     pub set: Vec<String>,
 }
 
-/// 命令对着的那个对象。
+/// 命令对着的那个对象。各端照 `kind` 给写着「给」的几样，别的 kuaid 填。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
-    /// `session`、`file`、`repo`
+    /// 点的是哪一种，也就是命令放的位置（[`crate::offers::WHERES`]）
     pub kind: String,
-    /// 会话的编号
+    /// 会话的编号：`session`、`message`、`link`、`input` 给
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub session: String,
-    /// 会话的名字、里面的程序（kuaid 填）
+    /// 会话的名字、里面的程序
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub program: String,
-    /// 文件的完整路径；会话的目录；仓库的目录
+    /// 文件的完整路径（`file` 给）；仓库的目录（`repo`、`commit`、`branch` 给）；会话的目录
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
+    /// `commit` 给：提交的编号。交给插件的是完整的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub commit: String,
+    /// `branch` 给：分支的名字，远程分支的不带远程
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
+    /// `branch` 给：远程分支在哪个远程
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub remote: String,
+    /// `message` 给：是哪一条（[`Item::id`](crate::agent::Item::id)）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub item: String,
+    /// `message`：`user`、`assistant`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    /// `message`：那一条的字；`input` 给：命令后面打的字
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// `message`：`text` 太长，只有开头
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cut: bool,
+    /// `link` 给一样：网址，或者文件的完整路径、第几行（不知道是 0）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub line: u32,
 }
 
 /// `plugin.run`
@@ -702,8 +730,11 @@ impl Plugin {
 
     /// 有这一版不支持的种类时说一句；没有是 None。
     pub fn unsupported(&self) -> Option<String> {
-        let names: Vec<&str> = (self.unknown.iter())
-            .map(|kind| crate::offers::label(kind))
+        let names: Vec<String> = (self.unknown.iter())
+            .map(|what| match what.split_once('/') {
+                Some((kind, id)) => format!("{} {id}", crate::offers::label(kind)),
+                None => crate::offers::label(what).to_string(),
+            })
             .collect();
         (!names.is_empty())
             .then(|| crate::tf!("此版本不支持：{names}", names = names.join(tr("、"))))

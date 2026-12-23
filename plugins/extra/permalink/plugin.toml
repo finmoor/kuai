@@ -1,9 +1,9 @@
-# 文件、仓库菜单里「复制网页链接」。功能点：命令（plugins/docs/command.md）、设置（plugins/docs/settings.md）。
+# 文件、仓库、提交、分支、链接的菜单里「复制网页链接」。功能点：命令（plugins/docs/command.md）、设置（plugins/docs/settings.md）。
 protocol = 4
 name = "permalink"
-version = "1.0.0"
-about = "复制文件和仓库的网页链接"
-about_en = "Copies web links to files and repositories"
+version = "1.1.0"
+about = "复制文件、仓库、提交和分支的网页链接"
+about_en = "Copies web links to files, repositories, commits and branches"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上、Git"
 needs_en = "Node.js 18 or later, Git"
@@ -12,7 +12,7 @@ needs_en = "Node.js 18 or later, Git"
 id = "copy"
 name = "复制网页链接"
 name_en = "Copy web link"
-where = ["file", "repo"]
+where = ["file", "repo", "commit", "branch", "link"]
 
 [[setting]]
 id = "flavor"

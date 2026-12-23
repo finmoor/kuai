@@ -10,6 +10,9 @@ const KEEP = 30 * 24 * 3600 * 1000;
 /** 一条最多几个字 */
 const LONGEST = 500;
 
+/** 写成一行，太长的截断。 */
+const tidy = (text) => text.replace(/\s+/g, " ").trim().slice(0, LONGEST);
+
 /** 目录所在的仓库：往上找 `.git`；工作树算到它的主仓库。不在仓库里是空的。 */
 function repoOf(dir) {
   for (let at = path.resolve(dir); ; at = path.dirname(at)) {
@@ -32,7 +35,7 @@ class List {
   }
 
   add({ text, repo = "", from = null }, now) {
-    const line = text.replace(/\s+/g, " ").trim().slice(0, LONGEST);
+    const line = tidy(text);
     if (!line) return false;
     this.items.unshift({ id: crypto.randomUUID(), text: line, repo, from, at: now, done: 0 });
     return true;
@@ -81,4 +84,4 @@ function when(at, now, en) {
   return then.getFullYear() === today.getFullYear() ? day : `${then.getFullYear()}-${day}`;
 }
 
-module.exports = { KEEP, LONGEST, List, repoOf, when };
+module.exports = { KEEP, List, repoOf, tidy, when };

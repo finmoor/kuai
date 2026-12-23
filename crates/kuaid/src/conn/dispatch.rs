@@ -402,7 +402,10 @@ pub(super) fn handle(
             called.spawn(move || {
                 let done = serde_json::from_value::<fr_core::plugins::RunAsk>(params)
                     .map_err(bad)
-                    .and_then(|ask| shared.native.run_command(ask));
+                    .and_then(|ask| {
+                        let fill = |target| targets::fill(&shared, target);
+                        shared.native.run_command(ask, fill)
+                    });
                 conn.reply(id, done.and_then(|done| Ok(serde_json::to_value(done)?)));
             });
         }

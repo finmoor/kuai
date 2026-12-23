@@ -222,6 +222,7 @@ impl Native {
             name: fr_core::session_name::shown(&info),
             program: program.unwrap_or_default(),
             path: info.cwd,
+            ..Target::default()
         })
     }
 
