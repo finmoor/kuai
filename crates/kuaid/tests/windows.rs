@@ -1561,7 +1561,10 @@ fn 几个客户端同时连_只拉起一个常驻进程() {
     let mut clients: Vec<Client> = (0..4).map(|_| home.connect(&exe)).collect();
     let pids: Vec<u32> = clients.iter_mut().map(|client| client.info().pid).collect();
     assert!(pids.iter().all(|pid| *pid == pids[0]), "{pids:?}");
-    assert_eq!(clients[0].info().clients, 4);
+    // 拉起时试探用的那几条连接断开要一会儿
+    wait_until("在线的只有这四个", || {
+        clients[0].info().clients == 4
+    });
     // 各自执行 git，互不相干
     for client in &mut clients {
         let id = client.send(

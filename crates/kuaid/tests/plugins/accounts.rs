@@ -27,7 +27,7 @@ fn 换过账号的会话_休眠恢复_归档后继续_还是那个账号() {
     let command = rules::claude(&home);
     let (command, _) = command.split_once(" --settings").unwrap();
     let dir = |name: &str| home.dir.join(name).to_string_lossy().into_owned();
-    let (first, second) = (dir("a"), dir("b"));
+    let (first, second) = (dir("first"), dir("second"));
     let preset = ["--name", "a", "--command", command, "--home", &first];
     home.kuai(&[&["preset", "add"], &preset[..]].concat());
     let term = home.kuai(&["session", "new", "--cwd", &code, "-q", "--preset", "a"]);
@@ -77,12 +77,7 @@ fn 换过账号的会话_休眠恢复_归档后继续_还是那个账号() {
         "{start}"
     );
     let (dir, _) = start.split_once(' ').unwrap();
-    let dir = dir.trim_start_matches("CLAUDE_CONFIG_DIR=");
-    let shown = second.replace('\\', "/");
-    assert!(
-        dir.trim_matches('"')
-            .replace('\\', "/")
-            .ends_with(&shown[shown.len() - 20..]),
-        "{dir}"
-    );
+    // 主目录里的写成 `~/…`
+    let dir = dir.trim_matches('"').replace('\\', "/");
+    assert!(dir.ends_with("/second"), "{dir}");
 }

@@ -243,6 +243,24 @@ impl Ui {
 
 impl Drop for Ui {
     fn drop(&mut self) {
+        // 挂了：带出常驻进程那边的样子，CI 上没有别的可看
+        if std::thread::panicking() {
+            let asks: [&[&str]; 3] = [
+                &["session", "list", "--json"],
+                &["api", "talk.inspect", "{}"],
+                &["log", "-n", "60"],
+            ];
+            for ask in asks {
+                let said = std::process::Command::new(&self.kuaid)
+                    .args(ask)
+                    .env("FR_KUAID_HOME", self.dir.join("kuaid-home"))
+                    .output();
+                if let Ok(said) = said {
+                    let text = String::from_utf8_lossy(&said.stdout).into_owned();
+                    eprintln!("--- kuai {}\n{text}", ask.join(" "));
+                }
+            }
+        }
         // 设置、kuaid 的主目录和程序指到空目录（见模块说明），不还原成没设：没设就是这台电脑真的 Kuai
         let done = target_tmp().join(format!("ui-{}-done", std::process::id()));
         // SAFETY: 同 `Ui::new`
