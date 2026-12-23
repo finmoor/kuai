@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -82,6 +83,7 @@ import io.github.finmoor.kuai.front.RowState
 import io.github.finmoor.kuai.front.SessionGroup
 import io.github.finmoor.kuai.front.SessionRow
 import io.github.finmoor.kuai.front.Tool
+import io.github.finmoor.kuai.front.ViewTab
 import io.github.finmoor.kuai.front.WaitWhy
 import io.github.finmoor.kuai.front.WaitingRow
 import java.time.Instant
@@ -104,6 +106,7 @@ fun App(app: Kuai) {
     val sshPages by app.board.ssh.collectAsState()
     val prompts by app.board.prompts.collectAsState()
     val waiting by app.board.waiting.collectAsState()
+    val places by app.board.places.collectAsState()
     val decided by app.notifier.decided.collectAsState()
     val openRequest by app.openRequest.collectAsState()
     val picked by app.current.collectAsState()
@@ -143,6 +146,9 @@ fun App(app: Kuai) {
     var sshPrefill by rememberSaveable { mutableStateOf("") }
     var sshTermHost by rememberSaveable { mutableStateOf<String?>(null) }
     var sshTermId by rememberSaveable { mutableStateOf<String?>(null) }
+    // 打开着的插件页面（哪台主机上的、`插件/编号`）
+    var pluginHost by rememberSaveable { mutableStateOf<String?>(null) }
+    var pluginPage by rememberSaveable { mutableStateOf<String?>(null) }
     val core = app.core
     // 当前主机的额度（顶栏的环）；弹层开着
     val quota = rememberQuota(core, host?.id, host?.status is HostStatus.Connected)
@@ -165,6 +171,7 @@ fun App(app: Kuai) {
         archiveOpen = null
         sshAddOn = null
         sshTermId = null
+        pluginPage = null
         sheet = false
         quotaOpen = false
         openId = null
@@ -195,7 +202,27 @@ fun App(app: Kuai) {
     }
     // 离开会话再回来，输入框里没发的字还在（按会话分开存）
     val drafts = rememberSaveableStateHolder()
-    Box(Modifier.fillMaxSize().background(kuai.bg)) {
+    // 插件做完以后要跳过去的：从页面、会话里点的都叠在它们上面打开
+    val desk = if (core != null && host != null) {
+        rememberDesk(
+            core,
+            host.id,
+            host.name,
+            find = { wanted -> sessions[host.id].orEmpty().firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.id == wanted } } },
+            toSession = {
+                openHost = host.id
+                openId = it
+            },
+            toPage = {
+                openId = null
+                pluginHost = host.id
+                pluginPage = it
+            },
+        )
+    } else {
+        null
+    }
+    CompositionLocalProvider(LocalDesk provides desk) { Box(Modifier.fillMaxSize().background(kuai.bg)) {
         val id = openId
         when {
             pairing && core != null -> PairScreen(app) { pairing = false }
@@ -325,6 +352,16 @@ fun App(app: Kuai) {
                     sshTermId = null
                 }
             }
+            core != null && desk != null && pluginPage != null && pluginHost == host.id -> {
+                // 盖着打开了会话再回来：还在左栏的那一项
+                val page = pluginPage!!
+                drafts.SaveableStateProvider("plugin/${host.id}/$page") {
+                    PluginPageScreen(core, host, page, places[host.id], desk) {
+                        drafts.removeState("plugin/${host.id}/$page")
+                        pluginPage = null
+                    }
+                }
+            }
             else -> Home(
                 host = host,
                 hub = hub,
@@ -359,6 +396,11 @@ fun App(app: Kuai) {
                             },
                         )
                     }
+                },
+                pages = places[host.id]?.pages.orEmpty(),
+                onPage = {
+                    pluginHost = host.id
+                    pluginPage = it
                 },
                 others = hosts.any { it.id != host.id && it.waiting + it.unread > 0u },
                 hosts = hosts,
@@ -398,6 +440,11 @@ fun App(app: Kuai) {
                 },
             )
         }
+        if (desk != null) {
+            // 插件让打开的文件、本机网址
+            desk.nav.pages.lastOrNull()?.let { FilePageHost(desk.nav, it) }
+            if (desk.covers == 0) DeskLayer(desk, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 52.dp))
+        }
         // kuaid 替 ssh 问的话（主机密钥、密码）：一次一个，先来的先问
         val prompt = prompts.firstOrNull()
         if (prompt != null && core != null) {
@@ -427,7 +474,7 @@ fun App(app: Kuai) {
                 onDismiss = { quotaOpen = false },
             )
         }
-    }
+    } }
 }
 
 /** 还没有主机：Kuai 的标志，扫码的按钮，下面写二维码在哪。`legacy`：存着旧版逐台添加的主机，要在电脑上
@@ -544,6 +591,8 @@ private fun Home(
     attention: Int,
     tasksContent: (@Composable (Modifier) -> Unit)?,
     sshContent: (@Composable (Modifier) -> Unit)?,
+    pages: List<ViewTab>,
+    onPage: (String) -> Unit,
     others: Boolean,
     hosts: List<HostView>,
     waiting: List<WaitingRow>,
@@ -601,13 +650,18 @@ private fun Home(
         // 重连时先照上次的显示，标签也留着；头一份还没到时空着的不算
         val again = status is HostStatus.Connecting && host.listed && groups != null
         val tabs = (connected || again) && sshContent != null && tasksContent != null
-        if (tabs) Box(Modifier.wide()) { HomeTabs(tab, attention, onTab) }
+        if (tabs) Box(Modifier.wide()) { HomeTabs(tab, attention, plugins = pages.isNotEmpty(), onTab) }
+        // 插件都停用了：回到会话
+        LaunchedEffect(connected && pages.isEmpty()) {
+            if (tab == HomeTab.PLUGINS && connected && pages.isEmpty()) onTab(HomeTab.SESSIONS)
+        }
         if (again) Banner(stringResource(R.string.connecting_to, host.name))
         // 别的标签下按返回先回到会话
         BackHandler(enabled = tabs && tab != HomeTab.SESSIONS) { onTab(HomeTab.SESSIONS) }
         when {
             tabs && tab == HomeTab.SSH -> sshContent(Modifier.weight(1f))
             tabs && tab == HomeTab.TASKS -> tasksContent(Modifier.weight(1f))
+            tabs && tab == HomeTab.PLUGINS && pages.isNotEmpty() -> PluginsTab(pages, Modifier.weight(1f), onPage)
             groups != null && host.listed && (connected || again) -> Box(Modifier.weight(1f)) {
                 val header = @Composable {
                     optin?.invoke()

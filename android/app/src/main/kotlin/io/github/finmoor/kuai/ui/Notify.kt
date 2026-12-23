@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.FieldFrom
 import io.github.finmoor.kuai.core.NotifyDraft
 import io.github.finmoor.kuai.core.NotifyFilled
 import io.github.finmoor.kuai.core.NotifyLine
@@ -286,7 +287,10 @@ private fun NotifyForm(core: Core, host: String, draft: NotifyDraft, onBack: () 
                 touched()
             }, hint = picked?.unnamed.orEmpty(), mono = false)
             picked?.let { one ->
-                PluginForm(one.cells, typed[one.key].orEmpty()) {
+                val side = remember(one.key) {
+                    FormSide(core, host, FieldFrom(one.key.substringBefore('/'), "notify/" + one.key.substringAfter('/'), draft.id), refs = true)
+                }
+                PluginForm(one.cells, typed[one.key].orEmpty(), side = side) {
                     typed = typed + (one.key to it)
                     touched()
                 }

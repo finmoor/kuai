@@ -1,7 +1,9 @@
 //! 插件要人填的几样（[`fr_core::form`]）给界面画的各格。填的一律是「编号 → 文字」，收成值用
 //! [`fr_core::form::submit`]。
 
-use fr_core::form::{self, Cell, Kind};
+use std::collections::BTreeMap;
+
+use fr_core::form::{self, Cell, Kind, Values};
 use fr_core::offers;
 use fr_core::secrets::SecretRef;
 
@@ -104,10 +106,33 @@ pub fn source_name(machine: &str, from: &str) -> String {
         .map_or(from.to_string(), |one| one.shown().to_string())
 }
 
+/// 给字段 `but` 问选项（`plugin.field.options`）时带上的：别的格现在填着的，空着的、要清掉的不带。
+pub fn filled(cells: &[FormCell], typed: &BTreeMap<String, String>, but: &str) -> Values {
+    (cells.iter())
+        .filter(|cell| cell.id != but)
+        .filter_map(|cell| {
+            let text = typed.get(&cell.id)?.trim();
+            if text.is_empty() || text == form::CLEARED {
+                return None;
+            }
+            let value = match cell.kind.as_str() {
+                "bool" => (text == "true").into(),
+                "number" => match text.parse::<i64>() {
+                    Ok(whole) => whole.into(),
+                    Err(_) => text.parse::<f64>().ok()?.into(),
+                },
+                "secret" => SecretRef::read(text).map_or(text.into(), |one| one.value()),
+                _ => text.into(),
+            };
+            Some((cell.id.clone(), value))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fr_core::form::{Field, Values, cells, submit};
+    use fr_core::form::{Field, cells, submit};
     use serde_json::json;
 
     #[test]
@@ -128,5 +153,43 @@ mod tests {
         let typed = [("token".to_string(), secret_text(&from.from, &from.name))];
         assert_eq!(submit(&fields, &typed.into(), &[]).unwrap(), kept);
         assert_eq!(source_name("没有这台", &from.from), "keepassxc/keepassxc");
+    }
+
+    #[test]
+    fn 问选项时带上别的格填着的() {
+        let cell = |id: &str, kind: &str| FormCell {
+            id: id.into(),
+            kind: kind.into(),
+            ..FormCell::default()
+        };
+        let cells = [
+            cell("server", "text"),
+            cell("token", "secret"),
+            cell("old", "secret"),
+            cell("count", "number"),
+            cell("deep", "bool"),
+            cell("empty", "text"),
+            cell("project", "text"),
+        ];
+        let secret = secret_text("pass/pass", "git");
+        let typed = [
+            ("server", " https://git.example.com "),
+            ("token", secret.as_str()),
+            ("old", form::CLEARED),
+            ("count", "3"),
+            ("deep", "true"),
+            ("empty", " "),
+            ("project", "打了一半"),
+        ];
+        let typed = typed.map(|(id, text)| (id.to_string(), text.to_string()));
+        assert_eq!(
+            json!(filled(&cells, &typed.into(), "project")),
+            json!({
+                "server": "https://git.example.com",
+                "token": { "from": "pass/pass", "name": "git" },
+                "count": 3,
+                "deep": true,
+            })
+        );
     }
 }

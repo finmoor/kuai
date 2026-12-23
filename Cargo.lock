@@ -2617,6 +2617,7 @@ dependencies = [
  "futures",
  "log",
  "markdown",
+ "resvg 0.46.0",
  "russh",
  "serde",
  "serde_json",

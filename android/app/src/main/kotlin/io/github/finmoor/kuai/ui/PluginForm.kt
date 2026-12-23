@@ -1,98 +1,435 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.FieldFrom
+import io.github.finmoor.kuai.core.PickItem
+import io.github.finmoor.kuai.core.formCleared
+import io.github.finmoor.kuai.core.secretRef
+import io.github.finmoor.kuai.core.secretText
 import io.github.finmoor.kuai.front.FormCell
+import io.github.finmoor.kuai.front.ViewTab
+import kotlinx.coroutines.delay
 
 /** 打开时各格里写着的（编号 → 文字，开关是 true、false）。 */
 internal fun typedOf(cells: List<FormCell>): Map<String, String> = cells.associate { it.id to it.text }
 
+/** 表单要问主机的：`from` 是选项由插件现给的格去问谁，没有的照普通的文字填；`refs`：密码能写成引用（向密钥来源取）。 */
+internal class FormSide(val core: Core, val host: String, val from: FieldFrom? = null, val refs: Boolean = false)
+
+/** 从密钥来源挑一条：给哪一格、哪个来源、现在选着的。 */
+private class SecretAsk(val cell: FormCell, val source: ViewTab, val chosen: String)
+
 /**
- * 插件要人填的几样画成表单（同电脑版 plugin_form.rs）：一栏一行，通知渠道、插件的设置共用。有哪几格、写什么由
- * 核心算；[typed] 是各格里写着的，存的时候整份交给核心收。
+ * 插件要人填的几样画成表单（同电脑版 plugin_form.rs）：一栏一行，通知渠道、插件的设置、页面、途中问人的共用。
+ * 有哪几格、写什么由核心算；[typed] 是各格里写着的，存的时候整份交给核心收。[errors] 是哪一格不对、为什么，写在
+ * 那一格下面。
  */
 @Composable
-internal fun PluginForm(cells: List<FormCell>, typed: Map<String, String>, onChange: (Map<String, String>) -> Unit) {
+internal fun PluginForm(
+    cells: List<FormCell>,
+    typed: Map<String, String>,
+    errors: Map<String, String> = emptyMap(),
+    side: FormSide? = null,
+    onChange: (Map<String, String>) -> Unit,
+) {
     var picking by remember { mutableStateOf<FormCell?>(null) }
-    Column(Modifier.fillMaxWidth()) {
-        cells.forEach { cell ->
-            val value = typed[cell.id].orEmpty()
-            val set = { next: String -> onChange(typed + (cell.id to next)) }
-            val label = if (cell.required) cell.label + " *" else cell.label
-            val note = cell.hint.ifEmpty { null }
-            when (cell.kind) {
-                "bool" -> Box(Modifier.padding(top = 14.dp).clip(RoundedCornerShape(14.dp)).background(kuai.surf)) {
-                    SwitchRow(cell.label, value == "true", sub = note) { set(it.toString()) }
+    var asking by remember { mutableStateOf<FormCell?>(null) }
+    var secret by remember { mutableStateOf<SecretAsk?>(null) }
+    // 选密钥来源：有好几个时
+    var sourcing by remember { mutableStateOf<FormCell?>(null) }
+    var open by remember { mutableStateOf(false) }
+    // 从列表里选的：存的是它的值，名字写在框下面
+    val names = remember { mutableStateMapOf<String, PickItem>() }
+    val sources = remember(side) { side?.takeIf { it.refs }?.let { it.core.secretSources(it.host) }.orEmpty() }
+    val put = { cell: FormCell, next: String -> onChange(typed + (cell.id to next)) }
+    val line: @Composable (FormCell) -> Unit = { cell ->
+        val value = typed[cell.id].orEmpty()
+        val error = errors[cell.id]
+        when {
+            cell.kind == "bool" -> Column(Modifier.padding(top = 14.dp)) {
+                Box(Modifier.clip(RoundedCornerShape(14.dp)).background(kuai.surf)) {
+                    SwitchRow(cell.label, value == "true", sub = cell.hint.ifEmpty { null }) { put(cell, it.toString()) }
                 }
-                "choice" -> ChoiceField(
-                    label,
-                    cell.options.firstOrNull { it.value == value }?.label ?: cell.placeholder,
-                    note,
-                ) { picking = cell }
-                else -> FormField(
-                    label,
-                    value,
-                    set,
-                    hint = cell.placeholder,
-                    mono = cell.kind == "text",
-                    number = cell.kind == "number",
-                    secret = cell.kind == "secret",
-                    note = note,
-                )
+                if (error != null) FieldError(error)
             }
+            cell.kind == "secret" -> SecretField(cell, value, error, side, sources, { put(cell, it) }) {
+                val from = if (value.isEmpty()) cell.from else secretRef(value)
+                val known = sources.firstOrNull { it.key == from?.from } ?: sources.singleOrNull()
+                if (known != null) secret = SecretAsk(cell, known, from?.takeIf { it.from == known.key }?.name.orEmpty()) else sourcing = cell
+            }
+            cell.source && side?.from != null -> {
+                // 一开始就有值的问一次：值是编号的，下面写它的名字
+                LaunchedEffect(cell.id) {
+                    if (value.isNotEmpty() && cell.id !in names) {
+                        call { side.core.fieldOptions(side.host, side.from, cell.id, cells, typed, "") }.onSuccess { found ->
+                            found.firstOrNull { it.value == value }?.let { names[cell.id] = it }
+                        }
+                    }
+                }
+                val name = names[cell.id]?.takeIf { it.value == value && it.text != value }?.text
+                Field(cell, value, listOfNotNull(name, cell.hint.ifEmpty { null }).joinToString("\n"), error, { put(cell, it) }) {
+                    FieldButton(R.drawable.ic_chevron_down, stringResource(R.string.pick)) { asking = cell }
+                }
+            }
+            cell.kind == "choice" -> FieldBox(cell, error) {
+                PickBox(cell.options.firstOrNull { it.value == value }?.label ?: cell.placeholder) { picking = cell }
+            }
+            else -> Field(cell, value, cell.hint, error, { put(cell, it) })
+        }
+    }
+    val more = cells.filter { it.advanced }
+    // 收着的那几格有不对的：展开给他看
+    val spread = open || more.any { it.id in errors }
+    Column(Modifier.fillMaxWidth()) {
+        cells.filter { !it.advanced }.forEach { line(it) }
+        if (more.isNotEmpty()) {
+            val p = kuai
+            Row(
+                Modifier
+                    .padding(top = 10.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { open = !spread }
+                    .heightIn(min = 44.dp)
+                    .padding(start = 4.dp, end = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Ico(if (spread) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, p.mute, size = 16.dp)
+                Text(stringResource(R.string.advanced_options), color = p.mute, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
+            if (spread) more.forEach { line(it) }
         }
     }
     picking?.let { cell ->
         PickSheet(cell.label, onDismiss = { picking = null }) {
-            cell.options.forEach { option ->
-                PickLine(option.label, on = option.value == typed[cell.id].orEmpty()) {
-                    picking = null
-                    onChange(typed + (cell.id to option.value))
+            LazyColumn {
+                items(cell.options) { option ->
+                    PickLine(option.label, on = option.value == typed[cell.id].orEmpty()) {
+                        picking = null
+                        put(cell, option.value)
+                    }
+                }
+            }
+        }
+    }
+    asking?.let { cell ->
+        val from = side?.from ?: return@let
+        ItemSheet(
+            cell.label,
+            stringResource(R.string.search_options),
+            stringResource(R.string.no_match_options),
+            typed[cell.id].orEmpty(),
+            load = { side.core.fieldOptions(side.host, from, cell.id, cells, typed, it) },
+            onDismiss = { asking = null },
+        ) {
+            asking = null
+            names[cell.id] = it
+            put(cell, it.value)
+        }
+    }
+    sourcing?.let { cell ->
+        PickSheet(cell.label, onDismiss = { sourcing = null }) {
+            sources.forEach { source ->
+                PickLine(source.name, on = false, icon = { PluginIcon(source.icon, "secret", kuai.mute) }) {
+                    sourcing = null
+                    secret = SecretAsk(cell, source, "")
+                }
+            }
+        }
+    }
+    secret?.let { ask ->
+        if (side == null) return@let
+        ItemSheet(
+            stringResource(R.string.secret_title, ask.source.name),
+            stringResource(R.string.secret_search),
+            stringResource(R.string.secret_none),
+            ask.chosen,
+            note = stringResource(R.string.secret_note),
+            // 没列出来的也能照名字填
+            own = stringResource(R.string.secret_by_name),
+            load = { side.core.secretItems(side.host, ask.source.key, it) },
+            onDismiss = { secret = null },
+        ) {
+            secret = null
+            put(ask.cell, secretText(ask.source.key, it.value))
+        }
+    }
+}
+
+/** 一栏：名字、框、哪里不对、说明；`aside` 是框下面右边的小按钮。 */
+@Composable
+private fun FieldBox(
+    cell: FormCell,
+    error: String?,
+    note: String = cell.hint,
+    aside: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val p = kuai
+    Column(Modifier.padding(top = 14.dp)) {
+        Text(
+            if (cell.required) cell.label + " *" else cell.label,
+            color = p.mute,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+        )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(p.surf)
+                .then(if (error != null) Modifier.border(1.5.dp, p.red, RoundedCornerShape(14.dp)) else Modifier),
+        ) { content() }
+        if (error != null) FieldError(error)
+        if (note.isNotEmpty()) Text(note, color = p.mute, fontSize = 12.5.sp, lineHeight = 18.sp, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+        // 小按钮的点按区比字大：往左挪，字和框对齐
+        if (aside != null) FlowRow(Modifier.offset(x = (-6).dp)) { aside() }
+    }
+}
+
+@Composable
+private fun FieldError(text: String) {
+    Text(text, color = kuai.red, fontSize = 12.5.sp, lineHeight = 18.sp, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+}
+
+/** 一格文字、数字；`trailing` 在框里的右边。 */
+@Composable
+private fun Field(
+    cell: FormCell,
+    value: String,
+    note: String,
+    error: String?,
+    onChange: (String) -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    FieldBox(cell, error, note) {
+        Input(value, cell.placeholder, number = cell.kind == "number", secret = false, trailing = trailing, onChange = onChange)
+    }
+}
+
+@Composable
+private fun Input(
+    value: String,
+    hint: String,
+    number: Boolean,
+    secret: Boolean,
+    trailing: (@Composable () -> Unit)?,
+    onChange: (String) -> Unit,
+) {
+    val p = kuai
+    BasicTextField(
+        value = value,
+        onValueChange = onChange,
+        singleLine = true,
+        textStyle = TextStyle(color = p.fg, fontSize = 15.5.sp, fontFamily = if (secret) null else FontFamily.Monospace),
+        cursorBrush = SolidColor(p.accText),
+        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (number) KeyboardType.Number else if (secret) KeyboardType.Password else KeyboardType.Text,
+            autoCorrectEnabled = false,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+        decorationBox = { inner ->
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(start = 14.dp, end = if (trailing != null) 3.dp else 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty() && hint.isNotEmpty()) {
+                        Text(hint, color = p.dim, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    inner()
+                }
+                trailing?.invoke()
+            }
+        },
+    )
+}
+
+@Composable
+private fun FieldButton(icon: Int, label: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) { Ico(icon, kuai.mute, size = 18.dp) }
+}
+
+/** 一格密码：自己填，或者写成引用（只写取自哪个来源的哪一条）。存着的不读出来，能清掉。 */
+@Composable
+private fun SecretField(
+    cell: FormCell,
+    value: String,
+    error: String?,
+    side: FormSide?,
+    sources: List<ViewTab>,
+    onChange: (String) -> Unit,
+    onPick: () -> Unit,
+) {
+    val p = kuai
+    val empty = remember { formCleared() }
+    var shown by remember { mutableStateOf(false) }
+    // 清掉以后又填、又删空：还是清掉
+    var dropped by remember { mutableStateOf(false) }
+    val cleared = value == empty
+    val ref = remember(value, cell.from) { if (value.isEmpty()) cell.from else secretRef(value) }
+    val clearable = ref != null || (cell.stored && !cell.required && value.isEmpty())
+    val pickable = ref == null && sources.isNotEmpty() && (value.isEmpty() || cleared)
+    val aside: (@Composable () -> Unit)? = if (!clearable && !pickable) {
+        null
+    } else {
+        {
+            if (clearable) {
+                TextLink(stringResource(R.string.clear)) {
+                    dropped = cell.stored
+                    onChange(if (cell.stored) empty else "")
+                }
+            }
+            if (pickable) {
+                val one = sources.singleOrNull()
+                TextLink(if (one != null) stringResource(R.string.secret_from, one.name) else stringResource(R.string.secret_from_source), onPick)
+            }
+        }
+    }
+    FieldBox(cell, error, aside = aside) {
+        if (ref != null) {
+            Row(
+                Modifier.fillMaxWidth().clickable(enabled = sources.isNotEmpty(), onClick = onPick).heightIn(min = 50.dp).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                Ico(R.drawable.ic_key_round, p.mute, size = 17.dp)
+                val source = remember(ref) { side?.core?.secretSource(side.host, ref.from) ?: ref.from }
+                Text(source, color = p.mute, fontSize = 14.5.sp, maxLines = 1)
+                Text(ref.name, color = p.fg, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f))
+            }
+        } else {
+            Input(
+                if (cleared) "" else value,
+                if (cleared || dropped) "" else cell.placeholder,
+                number = false,
+                secret = !shown,
+                trailing = {
+                    FieldButton(
+                        if (shown) R.drawable.ic_eye_off else R.drawable.ic_eye,
+                        stringResource(if (shown) R.string.hide_password else R.string.show_password),
+                    ) { shown = !shown }
+                },
+            ) { onChange(it.ifEmpty { if (dropped) empty else "" }) }
+        }
+    }
+}
+
+/** 问主机要的一列里挑一个：上面能搜，打字时等停一下再问（有的来源问一次要一两秒）。`own`：没列出来的照打的字用，写这个。 */
+@Composable
+private fun ItemSheet(
+    title: String,
+    hint: String,
+    none: String,
+    chosen: String,
+    note: String = "",
+    own: String = "",
+    load: (String) -> List<PickItem>,
+    onDismiss: () -> Unit,
+    onPick: (PickItem) -> Unit,
+) {
+    val p = kuai
+    var query by remember { mutableStateOf("") }
+    var round by remember { mutableIntStateOf(0) }
+    val found by produceState<Result<List<PickItem>>?>(null, query, round) {
+        if (value?.isFailure == true) value = null
+        if (query.isNotEmpty()) delay(300)
+        value = call { load(query.trim()) }
+    }
+    PickSheet(title, onDismiss) {
+        SearchField(query, hint) { query = it }
+        val items = found?.getOrNull()
+        val error = found?.exceptionOrNull()
+        val typed = query.trim()
+        val mine = typed.takeIf { own.isNotEmpty() && it.isNotEmpty() && items != null && items.none { one -> one.value == it } }
+        when {
+            error != null -> Row(Modifier.padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(R.string.read_failed, error.reason()),
+                    color = p.red,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+                )
+                TextLink(stringResource(R.string.retry)) { round++ }
+            }
+            items == null -> Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Spinner(16.dp)
+                Text(stringResource(R.string.reading), color = p.mute, fontSize = 14.sp)
+            }
+            items.isEmpty() && mine == null -> Text(none, color = p.mute, fontSize = 14.sp, modifier = Modifier.padding(16.dp))
+            else -> LazyColumn {
+                items(items) { one -> PickLine(one.text, on = one.value == chosen, sub = one.detail) { onPick(one) } }
+                if (mine != null) item { PickLine(mine, on = false, sub = own) { onPick(PickItem(mine, mine, "")) } }
+                if (note.isNotEmpty()) {
+                    item {
+                        Text(note, color = p.mute, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp))
+                    }
                 }
             }
         }
     }
 }
 
-/** 选一样的一格：样子同输入框，右边一个箭头，点开选。 */
+/** 选一样的框：右边一个箭头，点开选。 */
 @Composable
-internal fun ChoiceField(label: String, value: String, note: String? = null, onClick: () -> Unit) {
+private fun PickBox(value: String, onClick: () -> Unit) {
     val p = kuai
-    Column(Modifier.padding(top = 14.dp)) {
-        Text(label, color = p.mute, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp))
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(p.surf)
-                .clickable(onClick = onClick)
-                .padding(start = 14.dp, end = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(value, color = p.fg, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Ico(R.drawable.ic_chevron_down, p.mute, size = 18.dp)
-        }
-        if (note != null) Text(note, color = p.mute, fontSize = 12.5.sp, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 50.dp).padding(start = 14.dp, end = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(value, color = p.fg, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Ico(R.drawable.ic_chevron_down, p.mute, size = 18.dp)
     }
 }

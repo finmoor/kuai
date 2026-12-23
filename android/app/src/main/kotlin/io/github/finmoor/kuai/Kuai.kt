@@ -8,7 +8,9 @@ import android.os.SystemClock
 import android.util.Log
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostView
+import io.github.finmoor.kuai.core.JobView
 import io.github.finmoor.kuai.core.Listener
+import io.github.finmoor.kuai.core.PluginPlaces
 import io.github.finmoor.kuai.core.PromptView
 import io.github.finmoor.kuai.core.SshPage
 import io.github.finmoor.kuai.front.ArchiveGroup
@@ -31,6 +33,8 @@ class Board : Listener {
     private val _ssh = MutableStateFlow<Map<String, SshPage>>(emptyMap())
     private val _prompts = MutableStateFlow<List<PromptView>>(emptyList())
     private val _waiting = MutableStateFlow<List<WaitingRow>>(emptyList())
+    private val _places = MutableStateFlow<Map<String, PluginPlaces>>(emptyMap())
+    private val _jobs = MutableStateFlow<List<JobView>>(emptyList())
     val hosts: StateFlow<List<HostView>?> = _hosts
     val sessions: StateFlow<Map<String, List<SessionGroup>>> = _sessions
 
@@ -44,6 +48,12 @@ class Board : Listener {
 
     /** 各台待查看的会话，新停下的在前（首页「待查看」、通知） */
     val waiting: StateFlow<List<WaitingRow>> = _waiting
+
+    /** 各主机上的插件带来的页面、面板 */
+    val places: StateFlow<Map<String, PluginPlaces>> = _places
+
+    /** 插件正在做的（做得久的才有） */
+    val jobs: StateFlow<List<JobView>> = _jobs
 
     override fun hostsChanged(hosts: List<HostView>) {
         _hosts.value = hosts
@@ -75,6 +85,14 @@ class Board : Listener {
 
     override fun waitingChanged(rows: List<WaitingRow>) {
         _waiting.value = rows
+    }
+
+    override fun placesChanged(host: String, places: PluginPlaces) {
+        _places.update { it + (host to places) }
+    }
+
+    override fun jobsChanged(jobs: List<JobView>) {
+        _jobs.value = jobs
     }
 
     /** 答了（或取消了）：从列表里去掉，交回核心。 */
