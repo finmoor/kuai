@@ -412,6 +412,8 @@ pub struct Preview {
     pub icon: String,
     /// 扩展名，不带点：`docx`
     pub extensions: Vec<String>,
+    /// 能当文字打开的（`.ipynb`）也先给预览看；不写的先给原文，能切换
+    pub first: bool,
 }
 
 /// 一种能当目录打开的文件（`files.*`）。
@@ -1055,7 +1057,8 @@ impl Manifest {
         };
         for one in &self.preview {
             let extensions = suffixes(&one.extensions);
-            add(one.head(), &[], What::Preview { extensions });
+            let first = one.first;
+            add(one.head(), &[], What::Preview { extensions, first });
         }
         for one in &self.notify {
             add(one.head(), &one.fields, What::Notify {});

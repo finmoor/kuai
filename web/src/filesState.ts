@@ -1,12 +1,12 @@
 // 文件页的状态：目录树（一层层列）、打开着的文件、保存和冲突、上传下载。规矩（怎么打开、编码、名字、
 // 过滤、改动标记）在核心里（crates/fr-web 的 files.rs），这里管请求和通知界面重画。
 import { computed, signal } from "@preact/signals";
-import { FileIndex, file_decode, file_encode, file_name_error, file_opening, file_previewable, human_size, preview_layout } from "./core/fr_web";
+import { FileIndex, archive_ends, file_decode, file_encode, file_name_error, file_opener, file_opening, human_size, preview_layout } from "./core/fr_web";
 import { ApiError } from "./conn";
 import { current, nameOf as nameOfRepo, repoPath, rtick, slugOf } from "./gitState";
 import { subrepos } from "./gitTrees";
 import { t, tf } from "./i18n";
-import { connection, go, handshake, sideHidden, toggleSide } from "./state";
+import { connection, go, machine, sideHidden, tick, toggleSide } from "./state";
 import { MEMORY_MAX, STREAM_FROM, ZIP_BYTES_MAX, ZIP_ITEMS_MAX, sink, writeZip, type ZipItem } from "./save";
 import { confirm, confirmAlt, fail, form, reason } from "./ui";
 
@@ -45,6 +45,8 @@ export interface Opening {
 export interface Sheet {
   name?: string;
   rows?: string[][];
+  /** 头一行是列名 */
+  head?: boolean;
 }
 
 /** `fs.preview` 的结果（fr_core::preview::Preview）。 */
@@ -151,6 +153,10 @@ interface Space {
   dirs: Map<string, FsEntry[]>;
   /** 列不出来的目录和原因 */
   broken: Map<string, string>;
+  /** 头一次列、过了一会儿还没列完的 */
+  slow: Set<string>;
+  /** 展开过的压缩包，和列它时的样子（大小、修改时间）：没变的不重列 */
+  stamps: Map<string, string>;
   open: Set<string>;
   ignored: Set<string>;
   docs: Doc[];
@@ -193,6 +199,8 @@ function space(repo = repoPath.value): Space {
       repo,
       dirs: new Map(),
       broken: new Map(),
+      slow: new Set(),
+      stamps: new Map(),
       open: new Set(saved<Record<string, string[]>>(OPEN, {})[repo] ?? []),
       ignored: new Set(),
       docs: restored,
@@ -229,15 +237,31 @@ function sorted(items: FsEntry[]): FsEntry[] {
   return items.sort((a, b) => Number(!!b.dir) - Number(!!a.dir) || (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
 }
 
+/** 头一次列一层，这么久（毫秒）还没列完的写「正在读取…」 */
+const SLOW = 300;
+
 /** 列一层目录；和上次一样就不重画。 */
 async function list(dir: string, repo = repoPath.value): Promise<void> {
   const here = space(repo);
+  const zip = isArchive(dir, here) ? dir : archiveOf(dir, here);
+  if (zip) here.stamps.set(zip, stampOf(zip, here));
+  const late = here.dirs.has(dir)
+    ? undefined
+    : window.setTimeout(() => {
+        here.slow.add(dir);
+        bump();
+      }, SLOW);
   try {
     const { items } = await rpc<{ items: FsEntry[] }>("fs.list", { repo, path: dir });
     const next = sorted(items);
     const same = JSON.stringify(here.dirs.get(dir)) === JSON.stringify(next);
     here.dirs.set(dir, next);
     if (here.broken.delete(dir) || !same) bump();
+    // 展开着的压缩包换了内容：里面的重列
+    for (const [file, was] of here.stamps) {
+      if (file === dir || split(file)[0] !== dir || stampOf(file, here) === was) continue;
+      for (const one of here.open) if (one === file || one.startsWith(`${file}/`)) void list(one, repo);
+    }
   } catch (err) {
     // 目录没了：收起来，下次不再列
     if (dir && here.dirs.has(dir)) {
@@ -245,7 +269,51 @@ async function list(dir: string, repo = repoPath.value): Promise<void> {
       here.open.delete(dir);
     } else here.broken.set(dir, reason(err));
     bump();
+  } finally {
+    window.clearTimeout(late);
+    if (here.slow.delete(dir)) bump();
   }
+}
+
+// ---------- 当目录打开的文件（压缩包） ----------
+
+/** 主机上哪些后缀的文件当目录打开；插件变了跟着变 */
+const ends = computed(() => {
+  void tick.value;
+  return archive_ends(machine());
+});
+const endings = computed(() => (JSON.parse(ends.value) as string[]).map((end) => `.${end}`));
+
+/** 这个名字的文件当目录打开。 */
+export function foldered(name: string): boolean {
+  const low = name.toLowerCase();
+  return endings.value.some((end) => low.length > end.length && low.endsWith(end)) && openerOf(name).kind === "files";
+}
+
+/** 上级列过、它是个真的目录（名字像压缩包的目录）。 */
+function realDir(path: string, here: Space): boolean {
+  const [dir, name] = split(path);
+  return !!here.dirs.get(dir)?.some((entry) => entry.dir && entry.name === name);
+}
+
+/** `path` 在哪个压缩包里；不在的是空串，压缩包自己不算。里面的只读。 */
+export function archiveOf(path: string, here = space()): string {
+  for (let at = path.indexOf("/"); at > 0; at = path.indexOf("/", at + 1)) {
+    const one = path.slice(0, at);
+    if (foldered(split(one)[1]) && !realDir(one, here)) return one;
+  }
+  return "";
+}
+
+/** 是一个当目录打开的压缩包。 */
+export function isArchive(path: string, here = space()): boolean {
+  return foldered(split(path)[1]) && !realDir(path, here) && !archiveOf(path, here);
+}
+
+function stampOf(zip: string, here: Space): string {
+  const [dir, name] = split(zip);
+  const entry = here.dirs.get(dir)?.find((one) => one.name === name);
+  return entry ? `${entry.size}:${entry.mtime}` : "";
 }
 
 async function loadIgnored(repo: string): Promise<void> {
@@ -279,7 +347,10 @@ export function refresh(soon = false): void {
       if (!repo || !connection()) return;
       const here = space(repo);
       void list("", repo);
-      for (const dir of here.open) if (here.dirs.has(dir) || dirShown(here, dir)) void list(dir, repo);
+      for (const dir of here.open) {
+        // 压缩包里的等它自己变了再列（见 `list`）
+        if ((here.dirs.has(dir) || dirShown(here, dir)) && !isArchive(dir, here) && !archiveOf(dir, here)) void list(dir, repo);
+      }
       void loadIgnored(repo);
       for (const doc of here.docs) void check(doc);
     },
@@ -382,6 +453,12 @@ export interface TreeRow {
   /** 子仓库的目录（不跟着仓库根的忽略规则变淡） */
   repo: boolean;
   size: number;
+  /** 当目录打开的文件（压缩包） */
+  zip: boolean;
+  /** 在压缩包里：只读 */
+  inside: boolean;
+  /** 不是文件：上面那个目录正在读，或读不出来的原因 */
+  note?: { text: string; bad: boolean };
 }
 
 /** 树上现在列着的行。 */
@@ -390,18 +467,25 @@ export function treeRows(): TreeRow[] {
   const here = space();
   const nested = new Set(subrepos.value[here.repo]?.repos ?? []);
   const rows: TreeRow[] = [];
-  const walk = (dir: string, depth: number, inherited: boolean) => {
+  const note = (dir: string, depth: number, text: string, bad: boolean) =>
+    rows.push({ path: `${dir}/`, name: "", depth, dir: false, link: false, open: false, ignored: false, repo: false, size: 0, zip: false, inside: false, note: { text, bad } });
+  const walk = (dir: string, depth: number, inherited: boolean, inside: boolean) => {
     for (const entry of here.dirs.get(dir) ?? []) {
       const path = join(dir, entry.name);
       const repo = !!entry.dir && nested.has(path);
       const ignored = !repo && (inherited || here.ignored.has(path));
       if (ignored && !showIgnored.value) continue;
-      const open = !!entry.dir && here.open.has(path);
-      rows.push({ path, name: entry.name, depth, dir: !!entry.dir, link: !!entry.link, open, ignored, repo, size: entry.size ?? 0 });
-      if (open) walk(path, depth + 1, ignored);
+      const zip = !entry.dir && !inside && foldered(entry.name);
+      const open = (!!entry.dir || zip) && here.open.has(path);
+      rows.push({ path, name: entry.name, depth, dir: !!entry.dir, link: !!entry.link, open, ignored, repo, size: entry.size ?? 0, zip, inside });
+      if (!open) continue;
+      walk(path, depth + 1, ignored, inside || zip);
+      const why = here.broken.get(path);
+      if (why !== undefined) note(path, depth + 1, why, true);
+      else if (here.slow.has(path)) note(path, depth + 1, t("正在读取…"), false);
     }
   };
-  walk("", 0, false);
+  walk("", 0, false, false);
   return rows;
 }
 
@@ -484,7 +568,7 @@ async function loadIndex(here: Space): Promise<void> {
     // 不是 Git 仓库：只在树上列着的里面找
     console.warn("repo.files", err);
     here.index?.free();
-    here.index = new FileIndex(JSON.stringify(treeRows().filter((row) => !row.dir).map((row) => row.path)));
+    here.index = new FileIndex(JSON.stringify(treeRows().filter((row) => !row.dir && !row.note).map((row) => row.path)));
     here.indexAt = at;
   } finally {
     here.indexing = false;
@@ -502,7 +586,7 @@ export function matches(): Match[] | null {
   if (!here.index) return null;
   // 同电脑版：清单之外，树上列着的文件（含被忽略的）也搜
   const shown = treeRows()
-    .filter((row) => !row.dir)
+    .filter((row) => !row.dir && !row.note)
     .map((row) => [row.path, row.ignored]);
   return JSON.parse(here.index.filter(typed, JSON.stringify(shown))) as Match[];
 }
@@ -522,8 +606,16 @@ export interface Doc {
   label?: string;
   /** 卡片上多写的一句（大文件的上限） */
   note?: string;
-  /** 是 `card`，但有插件转出来能看的：画它，不画卡片 */
+  /** 主机上谁打开它 */
+  by: OpenedBy;
+  /** 插件转出来的：`card` 有它就画它，不画卡片；`text` 切到预览时画它 */
   shown?: Shown;
+  /** `text` 的 `shown` 是照哪一版、由谁转的：没变的不重转 */
+  shownOf?: string;
+  /** `text`：正在转 */
+  turning?: boolean;
+  /** `text`：转不了的原因 */
+  noview?: string;
   /** 自动换行 */
   wrap: boolean;
   markdown: boolean;
@@ -545,8 +637,10 @@ export interface Doc {
   /** 磁盘上的文件没了 */
   gone: boolean;
   saving: boolean;
-  /** Markdown：看预览 */
+  /** Markdown、有插件能预览的文字：看预览 */
   preview: boolean;
+  /** 看哪一面已经定了（切换过、跳到某一行）；没定的读进来时照这种后缀上次的 */
+  picked: boolean;
   /** 图片的地址（`blob:`）和尺寸 */
   url?: string;
   line: number;
@@ -628,24 +722,109 @@ export async function readAll(repo: string, path: string, size: number, progress
   return whole;
 }
 
-/** 不能直接显示的（已经记成 `card`）：主机上有插件能转就去转，转不了的卡片上写原因。没问到的照样抛出去。 */
-async function preview(doc: Doc): Promise<void> {
-  const was = doc.shown;
-  doc.shown = undefined;
-  if (!file_previewable(handshake()?.machine ?? "", doc.path)) return;
+/** 主机上谁打开一个文件（同核心 `offers::OpenedBy`）：`files` 当目录打开（压缩包），`preview` 由插件转出来看，
+ * 空的照普通文件。 */
+export interface OpenedBy {
+  kind: "files" | "preview" | "";
+  /** `插件/编号` */
+  key: string;
+  plugin: string;
+  /** 能当文字打开的也先给预览看 */
+  first: boolean;
+  extension: string;
+  /** 能打开它的几个，不止一个的能换 */
+  choices: { key: string; label: string }[];
+}
+
+const NOBODY: OpenedBy = { kind: "", key: "", plugin: "", first: false, extension: "", choices: [] };
+
+export function openerOf(path: string): OpenedBy {
+  return JSON.parse(file_opener(machine(), path)) as OpenedBy;
+}
+
+/** 正在看的文件由谁打开（JSON）：插件变了、换了一个，跟着变。 */
+export const openerKey = computed(() => {
+  void tick.value;
+  const doc = activeDoc();
+  return doc ? file_opener(machine(), doc.path) : "";
+});
+
+/** 换了谁打开的：照新的来。 */
+export function checkOpener(): void {
+  const doc = activeDoc();
+  if (doc?.state !== "ready") return;
+  const now = openerOf(doc.path);
+  if (JSON.stringify(now) === JSON.stringify(doc.by)) return;
+  doc.by = now;
+  if (doc.kind === "card") void load(doc);
+  else if (viaPlugin(doc)) void render(doc);
+  bump();
+}
+
+/** 换一个插件打开这种文件，记在主机上。 */
+export async function pickOpener(extension: string, offer: string): Promise<void> {
+  try {
+    await rpc("plugin.opener.set", { extension, offer });
+  } catch (err) {
+    fail(tf("保存失败：{err}", { err: reason(err) }));
+  }
+}
+
+/** 文字类的文件，切到了插件转出来的预览。 */
+export function viaPlugin(doc: Doc): boolean {
+  return doc.kind === "text" && doc.preview && doc.by.kind === "preview";
+}
+
+/** 有两面能切：Markdown、有插件能预览的文字。 */
+export function twoSided(doc: Doc): boolean {
+  return doc.kind === "text" && (doc.markdown || doc.by.kind === "preview");
+}
+
+const SIDES = "kuai.files.side";
+
+/** 这种后缀先看哪一面：上次切到的，没切过的照插件说的。 */
+function previewFirst(by: OpenedBy): boolean {
+  return by.kind === "preview" && (saved<Record<string, boolean>>(SIDES, {})[by.extension] ?? by.first);
+}
+
+/** 请插件转出来，放进 `doc.shown`。转不了的回原因（没有插件能转的是空串），没问到的照样抛出去。 */
+async function convert(doc: Doc): Promise<string> {
+  const was = doc.shown?.sheet ?? 0;
+  if (doc.by.kind !== "preview") {
+    doc.shown = undefined;
+    return "";
+  }
   let data: PreviewData;
   try {
     data = await rpc<PreviewData>("fs.preview", { repo: doc.repo, path: doc.path });
   } catch (err) {
+    doc.shown = undefined;
     if (!(err instanceof ApiError)) throw err;
-    if (err.code !== "unsupported") {
-      doc.label = err.message;
-      doc.note = undefined;
-    }
-    return;
+    return err.code === "unsupported" ? "" : err.message;
   }
   const count = data.sheets?.length ?? 0;
-  doc.shown = { data, layout: JSON.parse(preview_layout(JSON.stringify(data))) as PreviewLayout, sheet: was && was.sheet < count ? was.sheet : 0 };
+  doc.shown = { data, layout: JSON.parse(preview_layout(JSON.stringify(data))) as PreviewLayout, sheet: was < count ? was : 0 };
+  return "";
+}
+
+/** 文字类的预览：文件没变、还是那个插件的不重转。 */
+export async function render(doc: Doc): Promise<void> {
+  const version = () => `${doc.stat?.mtime}:${doc.stat?.size}:${doc.by.key}`;
+  const now = version();
+  if (doc.turning || (doc.shown && doc.shownOf === now)) return;
+  doc.turning = true;
+  doc.noview = undefined;
+  bump();
+  try {
+    doc.noview = (await convert(doc)) || (doc.shown ? undefined : t("无法预览此文件"));
+  } catch (err) {
+    doc.noview = reason(err);
+  }
+  doc.shownOf = now;
+  doc.turning = false;
+  bump();
+  // 转的时候文件又变了、换了插件
+  if (viaPlugin(doc) && version() !== now) void render(doc);
 }
 
 /** 换一张工作表。 */
@@ -668,6 +847,7 @@ async function load(doc: Doc, keepDraft = false): Promise<void> {
     doc.gone = false;
     doc.conflict = false;
     doc.markdown = how.markdown;
+    doc.by = openerOf(path);
     doc.note = undefined;
     if (how.kind === "opaque") {
       doc.kind = "card";
@@ -701,11 +881,18 @@ async function load(doc: Doc, keepDraft = false): Promise<void> {
           doc.readonly = decoded.readonly ?? (stat.readonly ? t("只读") : undefined);
           doc.dirty = false;
           doc.version += 1;
+          if (!doc.picked) doc.preview = previewFirst(doc.by);
+          doc.picked = true;
         }
       }
     }
-    if (doc.kind === "card") await preview(doc);
-    else doc.shown = undefined;
+    if (doc.kind === "card") {
+      const why = await convert(doc);
+      if (why) {
+        doc.label = why;
+        doc.note = undefined;
+      }
+    } else if (viaPlugin(doc)) void render(doc);
     doc.state = "ready";
     doc.error = undefined;
   } catch (err) {
@@ -718,8 +905,8 @@ async function load(doc: Doc, keepDraft = false): Promise<void> {
 export function blank(repo: string, path: string, keep: boolean): Doc {
   return {
     repo, path, keep, state: "loading", kind: "text", markdown: false, text: "", encoding: "utf8", encodingLabel: "UTF-8",
-    bom: false, crlf: false, version: 0, dirty: false, conflict: false, gone: false, saving: false, preview: false, line: 1, col: 1,
-    lang: "", wrap: (JSON.parse(file_opening(path)) as Opening).wrap,
+    bom: false, crlf: false, version: 0, dirty: false, conflict: false, gone: false, saving: false, preview: false, picked: false, line: 1, col: 1,
+    lang: "", wrap: (JSON.parse(file_opening(path)) as Opening).wrap, by: NOBODY,
   };
 }
 
@@ -729,7 +916,7 @@ export function show(path: string, keep: boolean, asPreview = false): void {
   let doc = here.docs.find((one) => one.path === path);
   if (!doc) {
     doc = blank(here.repo, path, keep);
-    doc.preview = !!asPreview && (JSON.parse(file_opening(path)) as Opening).markdown;
+    doc.preview = doc.picked = asPreview;
     // 没改过的预览标签：新开的（要保留的也算）占它的位置（同电脑版）
     const preview = here.docs.findIndex((one) => !one.keep && !one.dirty);
     if (preview >= 0) {
@@ -739,7 +926,7 @@ export function show(path: string, keep: boolean, asPreview = false): void {
     void load(doc);
   } else {
     if (keep) doc.keep = true;
-    if (asPreview && doc.markdown && doc.kind === "text") doc.preview = true;
+    if (asPreview) setPreview(doc, true);
     if (doc.state === "idle") {
       doc.state = "loading";
       void load(doc);
@@ -764,6 +951,8 @@ let wanted: { repo: string; path: string; line?: number; col?: number; dir?: boo
 /** 别的页里的「在文件页中打开」：文件（`line`、`col` 跳到那里），目录（`dir`）在树里展开（左栏收着的展开：目录只在
  *  树里看得到）。 */
 export function openInFiles(repo: string, path: string, at: { line?: number; col?: number; dir?: boolean } = {}): void {
+  // 压缩包在树里展开
+  if (foldered(split(path)[1])) at = { dir: true };
   wanted = { repo, path, ...at };
   if (at.dir && sideHidden.value) toggleSide();
   go(filesUrl(repo, at.dir ? "" : path));
@@ -784,15 +973,16 @@ export function takeWanted(repo: string): { path: string; dir: boolean } | null 
     doc.keep = true;
     if (want.line) {
       doc.goto = { line: want.line, col: want.col ?? 1 };
-      // Markdown 先看的是预览：要跳到行的看源文件
-      if (doc.preview) doc.preview = false;
+      // 要跳到行的看源文件
+      doc.preview = false;
+      doc.picked = true;
     }
     bump();
   }
   return { path: want.path, dir: false };
 }
 
-/** 打开一个文件并换到它的地址。`asPreview`：Markdown 看预览（「打开预览」）。 */
+/** 打开一个文件并换到它的地址。`asPreview`：Markdown、插件能预览的看预览（「打开预览」）。 */
 export function openFile(path: string, keep = false, asPreview = false): void {
   show(path, keep, asPreview);
   go(filesUrl(repoPath.value, path));
@@ -913,6 +1103,7 @@ export async function save(doc: Doc, force = false): Promise<boolean> {
     doc.conflict = false;
     doc.gone = false;
     doc.keep = true;
+    if (viaPlugin(doc)) void render(doc);
     return true;
   } catch (err) {
     fail(tf("保存失败：{err}", { err: reason(err) }));
@@ -947,8 +1138,14 @@ export function named(doc: Doc, lang: string): void {
   bump();
 }
 
-export function setPreview(doc: Doc, on: boolean): void {
+/** 换一面看。`chosen`：用户切的，同一种后缀的下次先看这一面。 */
+export function setPreview(doc: Doc, on: boolean, chosen = false): void {
   doc.preview = on;
+  doc.picked = true;
+  if (chosen && doc.by.kind === "preview") {
+    localStorage.setItem(SIDES, JSON.stringify({ ...saved<Record<string, boolean>>(SIDES, {}), [doc.by.extension]: on }));
+  }
+  if (viaPlugin(doc)) void render(doc);
   bump();
 }
 

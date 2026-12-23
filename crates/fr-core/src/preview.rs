@@ -218,23 +218,15 @@ impl Sheet {
 
     /// 各列的名字和最宽的一格。
     pub fn columns(&self) -> Vec<Column> {
-        let mut widest: Vec<(usize, &str)> = vec![(0, ""); self.width()];
-        for row in &self.rows {
-            for (col, cell) in row.iter().enumerate() {
-                // 字节数不到现在最宽的，显示出来也宽不过它
-                if cell.len() <= widest[col].0 {
-                    continue;
-                }
-                let width = cells(cell, WIDEST_MAX).0;
-                if width > widest[col].0 {
-                    widest[col] = (width, cell);
-                }
-            }
-        }
-        (widest.into_iter().enumerate())
-            .map(|(col, (_, cell))| Column {
+        (0..self.width())
+            .map(|col| Column {
                 name: column_name(col),
-                widest: one_line(&cell[..cells(cell, WIDEST_MAX).1]),
+                widest: widest(
+                    self.rows
+                        .iter()
+                        .filter_map(|row| row.get(col))
+                        .map(String::as_str),
+                ),
             })
             .collect()
     }
@@ -254,6 +246,21 @@ impl Sheet {
             .take(crate::diff_find::MAX_HITS)
             .collect()
     }
+}
+
+/// 几格里显示出来最宽的那格的字，写成一行（太长的只留开头）。
+pub(crate) fn widest<'a>(of: impl IntoIterator<Item = &'a str>) -> String {
+    let mut found = (0, "");
+    for cell in of {
+        // 字节数不到现在最宽的，显示出来也宽不过它
+        if cell.len() > found.0 {
+            let width = cells(cell, WIDEST_MAX).0;
+            if width > found.0 {
+                found = (width, cell);
+            }
+        }
+    }
+    one_line(&found.1[..cells(found.1, WIDEST_MAX).1])
 }
 
 /// 字占几个格子宽（中日韩的字算两格），最多数到 `max`；第二项是数到哪个字节。

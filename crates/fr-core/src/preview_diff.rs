@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::preview::{Format, Preview};
+use crate::preview::{Format, Preview, column_name, widest};
 use crate::repo::End;
 use crate::tf;
 
@@ -168,6 +168,42 @@ impl Default for Cell {
     }
 }
 
+impl Cell {
+    /// 旧值、新值；没改的两样都是那个字。
+    pub fn both(&self) -> (&str, &str) {
+        match self {
+            Cell::Same(text) => (text, text),
+            Cell::Changed(old, new) => (old, new),
+        }
+    }
+}
+
+/// 一列怎么画：列号，照它量列宽的字。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffColumn {
+    /// 在两版里各是哪一列（A、B……）；那一版没有的是空的
+    pub old: String,
+    pub new: String,
+    #[serde(default, skip_serializing_if = "Change::is_same")]
+    pub state: Change,
+    /// 两版各画一边时，最宽的那格
+    pub widest: String,
+    /// 合在一起画时，旧值、新值写在一格里最宽的那格；没有改了的格子时是空的
+    pub pair: (String, String),
+}
+
+/// 「仅改动」时要画的一段，[`SheetDiff::rows`] 里从第几行到第几行（不含）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Band {
+    pub from: usize,
+    pub to: usize,
+    /// 没有改动，折成一行
+    pub fold: bool,
+}
+
+/// 「仅改动」时改了的行上下各留几行
+pub const AROUND: usize = 1;
+
 /// 没给的有多少。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rest {
@@ -187,7 +223,114 @@ impl Rest {
     }
 }
 
+impl DiffColumn {
+    /// 合在一起画时写的列号：新版里的；删掉的列是旧版里的。
+    pub fn name(&self) -> &str {
+        match self.new.is_empty() {
+            true => &self.old,
+            false => &self.new,
+        }
+    }
+}
+
 impl SheetDiff {
+    /// 整张新增、删除的：只有一版，没有哪一处改动可走。
+    pub fn is_whole(&self) -> bool {
+        matches!(self.state, Change::Added | Change::Removed)
+    }
+
+    /// 各列的列号，和照它量列宽的字。
+    pub fn columns(&self) -> Vec<DiffColumn> {
+        let cell = |row: &RowDiff, col: usize| row.cells.get(col).cloned().unwrap_or_default();
+        (self.cols.iter().enumerate())
+            .map(|(col, place)| {
+                let cells: Vec<Cell> = self.rows.iter().map(|row| cell(row, col)).collect();
+                let sides = cells.iter().flat_map(|cell| {
+                    let (old, new) = cell.both();
+                    [old, new]
+                });
+                let pairs = (cells.iter()).filter_map(|cell| match cell {
+                    Cell::Changed(old, new) if !old.is_empty() && !new.is_empty() => {
+                        Some((old, new))
+                    }
+                    _ => None,
+                });
+                let long = pairs.max_by_key(|(old, new)| old.len() + new.len());
+                let name = |at: Option<u32>| {
+                    at.map_or_else(String::new, |at| column_name(at.max(1) as usize - 1))
+                };
+                DiffColumn {
+                    old: name(place.old),
+                    new: name(place.new),
+                    state: match (place.old, place.new) {
+                        _ if self.is_whole() => Change::Same,
+                        (None, _) => Change::Added,
+                        (_, None) => Change::Removed,
+                        _ => Change::Same,
+                    },
+                    widest: widest(sides),
+                    pair: long.map_or_else(Default::default, |(old, new)| {
+                        (widest([old.as_str()]), widest([new.as_str()]))
+                    }),
+                }
+            })
+            .collect()
+    }
+
+    /// 「仅改动」时画哪几段：改了的行和上下各 `around` 行，中间折起来；列名那一行总在。只有一行的不折。
+    pub fn bands(&self, around: usize) -> Vec<Band> {
+        let touched = |row: &RowDiff| {
+            row.state != Change::Same
+                || (row.cells.iter()).any(|cell| {
+                    let (old, new) = cell.both();
+                    old != new
+                })
+        };
+        let mut keep = vec![false; self.rows.len()];
+        for (at, row) in self.rows.iter().enumerate() {
+            let around = match touched(row) {
+                true => around,
+                // 列名没改的，下面那行不用陪着
+                false if at == 0 && self.head => 0,
+                false => continue,
+            };
+            let to = (at + around + 1).min(self.rows.len());
+            keep[at.saturating_sub(around)..to].fill(true);
+        }
+        let mut bands: Vec<Band> = Vec::new();
+        let mut at = 0;
+        while at < keep.len() {
+            let to = (at..keep.len())
+                .find(|&i| keep[i] != keep[at])
+                .unwrap_or(keep.len());
+            let fold = !keep[at] && to - at > 1;
+            match bands.last_mut() {
+                Some(last) if !fold && !last.fold => last.to = to,
+                _ => bands.push(Band { from: at, to, fold }),
+            }
+            at = to;
+        }
+        bands
+    }
+
+    /// 两版后面、右边没给的，写成一句；都给全了是空的。
+    pub fn note(&self) -> String {
+        let Rest {
+            old_rows,
+            new_rows,
+            old_cols,
+            new_cols,
+        } = self.rest;
+        let mut parts = Vec::new();
+        if old_rows.max(new_rows) > 0 {
+            parts.push(tf!("后面 {n} 行未比较", n = old_rows.max(new_rows)));
+        }
+        if old_cols.max(new_cols) > 0 {
+            parts.push(tf!("右侧 {n} 列未比较", n = old_cols.max(new_cols)));
+        }
+        parts.join(" · ")
+    }
+
     /// 改了几处（标签上的数）：一格、一整行、一整列各算一处。
     pub fn count(&self) -> u32 {
         self.cells + self.rows_added + self.rows_removed + self.cols_added + self.cols_removed
@@ -196,6 +339,10 @@ impl SheetDiff {
     /// 改了多少写成一句；没有改动的是空的。
     pub fn summary(&self) -> String {
         let parts = [
+            (
+                !self.was.is_empty() as u32,
+                tf!("原名「{name}」", name = self.was),
+            ),
             (self.cells, tf!("修改 {n} 格", n = self.cells)),
             (self.rows_added, tf!("新增 {n} 行", n = self.rows_added)),
             (self.rows_removed, tf!("删除 {n} 行", n = self.rows_removed)),
@@ -212,7 +359,7 @@ impl SheetDiff {
     /// 每一处改动在 `rows`、`cols` 里的位置（从 0 起），一行一行往下，「下一处改动」照它走。整行的没有
     /// 列；整列的算在头一行，排在最前面。整张新增、删除的没有。
     pub fn spots(&self) -> Vec<(usize, Option<usize>)> {
-        if matches!(self.state, Change::Added | Change::Removed) {
+        if self.is_whole() {
             return Vec::new();
         }
         let one_sided = |col: usize| {
@@ -258,11 +405,101 @@ mod tests {
         .unwrap();
         assert_eq!(sheet.summary(), "修改 1 格 · 删除 1 行 · 新增 1 列");
         assert_eq!(sheet.count(), 3);
+        let renamed = SheetDiff {
+            was: "旧价格".into(),
+            state: Change::Changed,
+            ..SheetDiff::default()
+        };
+        assert_eq!(
+            (renamed.summary().as_str(), renamed.count()),
+            ("原名「旧价格」", 0)
+        );
         assert_eq!(sheet.spots(), [(0, Some(2)), (1, Some(1)), (2, None)]);
         let row = serde_json::to_value(&sheet.rows[1]).unwrap();
         assert_eq!(
             row,
             json!({"state": "changed", "old": 2, "new": 2, "cells": ["P-1", ["128", "149"], ["", "5"]]})
         );
+    }
+
+    #[test]
+    fn 列号和量列宽的字() {
+        let sheet: SheetDiff = serde_json::from_value(json!({
+            "name": "价格", "state": "changed", "head": true,
+            "cols": [{"old": 1, "new": 1}, {"old": 2}, {"old": 3, "new": 2}, {"new": 3}],
+            "rows": [
+                {"old": 1, "new": 1, "cells": ["编号", ["备注", ""], "单价", ["", "库存"]]},
+                {"state": "changed", "old": 2, "new": 2, "cells": ["P-1", "", ["128", "1490"]]},
+                {"old": 3, "new": 3, "cells": ["P-2"]},
+            ],
+        }))
+        .unwrap();
+        let columns = sheet.columns();
+        let names: Vec<_> = (columns.iter())
+            .map(|one| (one.name(), one.state))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("A", Change::Same),
+                ("B", Change::Removed),
+                ("B", Change::Same),
+                ("C", Change::Added)
+            ]
+        );
+        assert_eq!(columns[0].widest, "编号");
+        assert_eq!(columns[2].pair, ("128".into(), "1490".into()));
+        // 只有一边有字的不用留两份的宽
+        assert_eq!(columns[3].pair, Default::default());
+        assert_eq!(columns[3].widest, "库存");
+    }
+
+    #[test]
+    fn 仅改动时折起没改的行() {
+        let rows = |marks: &str| -> Vec<serde_json::Value> {
+            (marks.chars().enumerate())
+                .map(|(at, mark)| match mark {
+                    '+' => json!({"state": "added", "new": at + 1, "cells": ["新"]}),
+                    '*' => json!({"state": "changed", "old": at + 1, "new": at + 1, "cells": [["甲", "乙"]]}),
+                    // 新增的列里有字
+                    '|' => json!({"old": at + 1, "new": at + 1, "cells": ["甲", ["", "5"]]}),
+                    _ => json!({"old": at + 1, "new": at + 1, "cells": ["甲"]}),
+                })
+                .collect()
+        };
+        let bands = |marks: &str, head: bool| -> String {
+            let sheet: SheetDiff =
+                serde_json::from_value(json!({"head": head, "rows": rows(marks)})).unwrap();
+            (sheet.bands(AROUND).iter())
+                .map(|band| match band.fold {
+                    true => format!("({}-{})", band.from, band.to),
+                    false => format!("{}-{}", band.from, band.to),
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        // 列名那一行总在；改了的上下各留一行
+        assert_eq!(bands("......*......", true), "0-1 (1-5) 5-8 (8-13)");
+        assert_eq!(bands("......*......", false), "(0-5) 5-8 (8-13)");
+        // 中间只隔着一行的不折
+        assert_eq!(bands("*...+", false), "0-5");
+        assert_eq!(bands("*....+", false), "0-2 (2-4) 4-6");
+        assert_eq!(bands("....|", true), "0-1 (1-3) 3-5");
+        assert_eq!(bands("....", true), "0-1 (1-4)");
+        assert_eq!(bands("", true), "");
+    }
+
+    #[test]
+    fn 没比的写成一句() {
+        let _lang = crate::i18n::scoped(Some(crate::i18n::Lang::Zh));
+        let mut sheet = SheetDiff::default();
+        assert_eq!(sheet.note(), "");
+        sheet.rest = Rest {
+            old_rows: 10,
+            new_rows: 12,
+            old_cols: 0,
+            new_cols: 3,
+        };
+        assert_eq!(sheet.note(), "后面 12 行未比较 · 右侧 3 列未比较");
     }
 }

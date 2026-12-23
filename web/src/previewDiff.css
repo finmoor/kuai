@@ -1,0 +1,62 @@
+/* 看改动时两版预览的对比（原型 merge-requests.html 第 ⑥ 屏，同电脑版 preview_diff.rs）：头下面一条工具栏、表格、
+   选中那一格的旧值和新值、工作表。格子的样式在 files.css（.sg） */
+.pd-bar { min-height: 40px; padding: 6px 8px 6px 12px; }
+.pd-bar > * { flex: none; }
+.pd-bar > .sp { flex: 1; }
+.pd-bar .imgsz, .pd-bar .imgonly { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pd-bar .imgonly.bad { color: var(--del); }
+.pd-bar .ib { width: 26px; height: 26px; }
+.pd-bar .ib + .ib { margin-left: -4px; }
+.pd-bar .ib svg { width: 14px; height: 14px; }
+.pd-bar + .dview, .dcard > .sg, .dcard > .pd-two, .dcard > .pv { border-top: 1px solid var(--line); }
+.dcard > .sg, .pd-two > .sg, .dcard > .pv { background: var(--main); }
+.dcard > .dfind { position: static; flex: none; height: 34px; border-top: 1px solid var(--line); }
+.pd-none { flex: 1; display: grid; place-items: center; color: var(--mute); font-size: calc(13px * var(--k)); }
+.pd-bad { display: flex; align-items: center; gap: 10px; }
+
+.pd-two { flex: 1; min-height: 0; display: flex; }
+.pd-two > .sg { flex: 1 1 0; min-width: 0; }
+.pd-two > .sg + .sg { border-left: 1px solid var(--line2); }
+
+/* 改了的格子、新增和删除的行列；查找到的盖在上面。旧值、新值放不下时短的给足，剩下的给长的 */
+.sg-r del { color: var(--del); }
+.sg-r ins { color: var(--ok); text-decoration: none; font-weight: 500; }
+.sg-r > .pd-mod { display: flex; gap: 7px; background: color-mix(in srgb, var(--warn) 13%, transparent); }
+.sg-r > .pd-mod.n { justify-content: flex-end; }
+.sg-r > .pd-mod > *, .pd-cell > del, .pd-cell > ins { flex: 1 1 0; min-width: 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; }
+.sg-r > .pd-new, .sg-r.pd-add > .c { background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.sg-r > .pd-old, .sg-r.pd-del > .c { background: color-mix(in srgb, var(--del) 14%, transparent); }
+.sg-r.pd-del > .c { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--del) 60%, transparent); }
+.sg-r.pd-add > .rn { color: var(--ok); }
+.sg-r.pd-del > .rn { color: var(--del); }
+.sg-r > .pd-blank, .sg-r.pd-blank > .c { background: repeating-linear-gradient(135deg, transparent 0 6px, var(--hover) 6px 7px); }
+.sg-r > .c.hit { background: color-mix(in srgb, var(--warn) 24%, transparent); }
+.sg-r > .c.now { background: color-mix(in srgb, var(--warn) 48%, transparent); }
+
+/* 没有改动、折起来的一段 */
+.sg-r.sg-fold { background: var(--hover); color: var(--mute); text-align: left; font-size: calc(12px * var(--k)); }
+.sg-r.sg-fold:hover, .sg-r.sg-fold.sel { color: var(--fg); }
+.sg-r.sg-fold.sel { box-shadow: inset 0 0 0 1px var(--acc); }
+.sg-r.sg-fold > span { position: sticky; left: 0; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; border-right: 0; border-bottom-color: transparent; cursor: pointer; }
+.sg-r.sg-fold svg { width: 12px; height: 12px; }
+
+.pd-cell { flex: none; display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 14px; border-top: 1px solid var(--line); font-size: calc(13px * var(--k)); white-space: nowrap; }
+.pd-cell > * { flex: none; }
+.pd-cell code { min-width: 26px; font: calc(12px * var(--k)) var(--mono); color: var(--mute); }
+.pd-cell svg { width: 12px; height: 12px; color: var(--dim); }
+.pd-cell .v { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pd-cell del, .pd-cell ins, .pd-cell .v { user-select: text; }
+.pd-cell del { color: var(--del); }
+.pd-cell ins { color: var(--ok); text-decoration: none; font-weight: 500; }
+.pd-cell .plus { color: var(--ok); }
+.pd-cell .minus { color: var(--del); }
+
+.sg-tabs .tn { display: inline-block; min-width: 18px; margin-left: 7px; padding: 0 5px; border-radius: 8px; background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); font-size: calc(11px * var(--k)); line-height: 16px; text-align: center; }
+.sg-tabs .tn.added { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+.sg-tabs .tn.removed { background: color-mix(in srgb, var(--del) 16%, transparent); color: var(--del); }
+
+/* 窄屏：改了多少单独一行 */
+@media (max-width: 760px) {
+  .pd-bar { flex-wrap: wrap; row-gap: 4px; }
+  .pd-bar .imgsz { order: 9; flex-basis: 100%; }
+}

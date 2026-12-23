@@ -46,6 +46,7 @@
 .ftr:hover .fx.dirty .un { display: none; }
 .fnote { padding: 6px 10px; font-size: calc(12px * var(--k)); color: var(--mute); white-space: normal; }
 .fnote.bad { color: var(--del); }
+.fnote.in { padding-top: 4px; padding-bottom: 6px; padding-right: 10px; }
 .fnb { margin: 8px 10px 0; height: 26px; padding: 0 10px; font-size: calc(12.5px * var(--k)); }
 
 /* 传输（电脑版 `render_transfers`） */
@@ -163,7 +164,8 @@
 .sg-r > .n { text-align: right; }
 .sg-h > * { text-align: center; }
 .sg-r > .rn { position: sticky; left: 0; z-index: 1; background: var(--side); color: var(--mute); text-align: right; font: calc(11.5px * var(--k))/25px var(--mono); }
-.sg-r.first > .c { font-weight: 600; }
+/* 头一行是列名的：滚下去还留着 */
+.sg-r.head { position: sticky; top: 26px; z-index: 2; background: var(--side); font-weight: 600; }
 .sg-r > .hit { background: color-mix(in srgb, var(--warn) 20%, transparent); }
 .sg-r > .now { background: color-mix(in srgb, var(--warn) 45%, transparent); }
 .sg-r > .sel { box-shadow: inset 0 0 0 1px var(--acc); }

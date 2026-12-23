@@ -1,14 +1,15 @@
 // 一个文件的改动（提交详情、比较、文件历史共用）：文本看补丁；图片（SVG 除外）看新旧两张图，并排、滑动、叠加三种
-// 看法（同电脑版 fr-git/src/repo/image_diff.rs）。
+// 看法（同电脑版 fr-git/src/repo/image_diff.rs）；主机上的插件能预览的，比两版的预览（PreviewDiff.tsx）。
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Diff, image_limit, image_mime, ws_note } from "./core/fr_web";
 import { readAll, sizeText } from "./filesState";
 import { ChangeNav, DiffBody, DiffHead, SplitToggle, statusLetter, useFitSplit, useSplit } from "./GitDiff";
-import { FindBar, FindToggle, useFind } from "./GitFind";
+import { FindBar, FindToggle, useFind, type Find } from "./GitFind";
 import { diffWhole, diffWs, toggleDiffWhole, toggleDiffWs, WHOLE_FILE, type DiffView, type FileView } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { FaceBar, PreviewDiff, useFace, type Face } from "./PreviewDiff";
 import { connection } from "./state";
 import { reason } from "./ui";
 
@@ -56,13 +57,14 @@ export function FileDiffCard(props: {
   sides?: { old: Source; new: Source };
   /** 读的时候写什么（「正在读取 abc123 的改动…」） */
   loading?: string;
+  /** 插件能预览的：不管上次看的哪一面，先看预览 */
+  asPreview?: boolean;
   onClose?: () => void;
   onMenu?: (event: MouseEvent) => void;
   children?: ComponentChildren;
 }) {
   const { repo, ends, file } = props;
   const [wanted, toggleSplit] = useSplit();
-  const [split, fit, strip] = useFitSplit(wanted);
   const image = props.sides ? image_mime(file.path) : "";
   const [shown, setShown] = useState<{ key: string; view: DiffView["files"][number] | null; error: string | null } | null>(null);
   const key = JSON.stringify([repo, ends, file.path, file.old_path, diffWs.value, diffWhole.value]);
@@ -94,38 +96,52 @@ export function FileDiffCard(props: {
     };
   }, [key, image]);
   const current = shown?.key === key ? shown : null;
-  const find = useFind(current?.view);
-  const plain = useWsNote(repo, ends, file, !image && diffWs.value);
+  const { from, to, merge_base } = ends;
+  const face = useFace(image ? null : { repo, path: file.path, old_path: file.old_path, from, to, merge_base }, current?.view, 0, props.asPreview);
+  const viewed = face?.on ? face : null;
+  const sheets = !!viewed?.grid;
+  const [split, fit, strip] = useFitSplit(wanted, sheets ? t("改动区过窄，暂用合并显示。") : undefined);
+  const find = useFind(viewed ? viewed.text : current?.view);
+  const plain = useWsNote(repo, ends, file, !image && !viewed && diffWs.value);
+  // 看文字的补丁：普通的，或转出来的文字比的
+  const lines = !image && (!viewed || !!viewed.text);
   return (
-    <div class="dcard" ref={fit} tabIndex={-1} onKeyDown={image ? undefined : find.keys}>
+    <div class="dcard" ref={fit} tabIndex={-1} onKeyDown={image ? undefined : (event) => cardKeys(event, viewed, find)}>
       <div onContextMenu={props.onMenu}>
         <DiffHead
           letter={statusLetter(file.status)}
           path={file.path}
           oldPath={file.old_path}
-          added={file.added}
-          removed={file.removed}
+          added={viewed ? viewed.text?.added : file.added}
+          removed={viewed ? viewed.text?.removed : file.removed}
           onClose={props.onClose}
         >
           {props.children}
-          {!image && (
+          {lines && (
             <>
               <ChangeNav />
               <FindToggle find={find} />
-              <button class={`ib ${diffWs.value ? "on" : ""}`} aria-pressed={diffWs.value} title={t("忽略空白")} onClick={toggleDiffWs}>
-                <Icon name="pilcrow" />
-              </button>
-              <button class={`ib ${diffWhole.value ? "on" : ""}`} aria-pressed={diffWhole.value} title={t("显示整个文件")} onClick={toggleDiffWhole}>
-                <Icon name="unfold" />
-              </button>
+              {!viewed && (
+                <>
+                  <button class={`ib ${diffWs.value ? "on" : ""}`} aria-pressed={diffWs.value} title={t("忽略空白")} onClick={toggleDiffWs}>
+                    <Icon name="pilcrow" />
+                  </button>
+                  <button class={`ib ${diffWhole.value ? "on" : ""}`} aria-pressed={diffWhole.value} title={t("显示整个文件")} onClick={toggleDiffWhole}>
+                    <Icon name="unfold" />
+                  </button>
+                </>
+              )}
               <SplitToggle split={wanted} toggle={toggleSplit} />
             </>
           )}
         </DiffHead>
       </div>
-      {!image && strip}
+      {!viewed && face && <FaceBar face={face} />}
+      {!image && !viewed && strip}
       {image && props.sides ? (
         <ImageDiff repo={repo} path={file.path} oldPath={file.old_path ?? file.path} sides={props.sides} mime={image} />
+      ) : viewed ? (
+        <PreviewDiff face={viewed} path={file.path} split={split} wanted={wanted} toggleSplit={toggleSplit} strip={strip} find={find} loading={props.loading} />
       ) : (
         <div class={`dview ${split ? "split" : ""}`}>
           <FindBar find={find} />
@@ -138,6 +154,16 @@ export function FileDiffCard(props: {
       )}
     </div>
   );
+}
+
+/** 改动卡片上的 Ctrl+F：看预览的对比时先交给它。 */
+export function cardKeys(event: KeyboardEvent, viewed: Face | null, find: Find): void {
+  const wants = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f";
+  if (viewed && !viewed.text) {
+    if (!wants || !viewed.keys.current?.()) return;
+    event.preventDefault();
+    event.stopPropagation();
+  } else find.keys?.(event);
 }
 
 // ---------- 忽略空白 ----------

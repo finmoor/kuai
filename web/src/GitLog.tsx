@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useKey } from "./keys";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { opensPreview } from "./PreviewDiff";
 import { banner, busy, changes, current, gitUrl, head, refs, reloads, repoPath, type Branch, type Node, type RefsView } from "./gitState";
 import { openFixup } from "./FixupDialog";
 import { checkoutBranch, checkoutCommit, checkoutRemote, cherryPick, currentName, newBranch, newTag, rebase, reset, revert } from "./gitActions";
@@ -1208,6 +1209,9 @@ export function commitFileMenu(path: string, id: string, parent: string | undefi
   ];
 }
 
+/** 点了单独看的文件：图片、先看预览的对比的。别的滚到全部改动里它那一段。 */
+const alone = (one: Changed) => !!image_mime(one.path) || opensPreview(one.path, one.old_path, one.added === undefined);
+
 /** 下半：选中提交的作者、说明、哈希、改动的文件和选中文件的改动。`focus`：文件历史里先选中这个文件。 */
 export function Detail(props: { path: string; row: DetailRow; focus?: string; older?: boolean }) {
   const { path, row } = props;
@@ -1217,19 +1221,19 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string; ol
   const [file, setFile] = useState<string | null>(null);
   /** 右边滚到哪个文件 */
   const [reveal, setReveal] = useState<Reveal | null>(null);
-  /** 看着图片对比的那个文件 */
-  const [image, setImage] = useState<string | null>(null);
+  /** 单独看着的那个文件：图片对比、预览的对比。`ask`：点的是「预览」，不管上次看的哪一面 */
+  const [single, setSingle] = useState<{ path: string; ask?: boolean } | null>(null);
   /** 「改动的文件｜全部文件」 */
   const [allFiles, setAllFiles] = useState(false);
   /** 全部文件里点开预览的 */
   const [preview, setPreview] = useState<string | null>(null);
   const pick = (one: Changed) => {
     setFile(one.path);
-    if (image_mime(one.path)) {
-      setImage(one.path);
+    if (alone(one)) {
+      setSingle({ path: one.path });
       return;
     }
-    setImage(null);
+    setSingle(null);
     setReveal((old) => ({ path: one.path, turn: (old?.turn ?? 0) + 1 }));
   };
   /** 改了的文件多（8 个以上）时的过滤框 */
@@ -1250,7 +1254,7 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string; ol
         setFiles(got.items);
         const focus = props.focus && got.items.find((one) => one.path === props.focus || one.old_path === props.focus);
         if (!narrow.value || focus) setFile(focus ? focus.path : (got.items[0]?.path ?? null));
-        if (focus && image_mime(focus.path)) setImage(focus.path);
+        if (focus && alone(focus)) setSingle({ path: focus.path });
       },
       () => !gone && setFiles([]),
     );
@@ -1258,7 +1262,7 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string; ol
       gone = true;
     };
   }, [row.id]);
-  const picked = files?.find((one) => one.path === image);
+  const picked = files?.find((one) => one.path === single?.path);
   const author = commit?.author ?? row.author;
   const message = (commit?.message ?? row.subject).trimEnd();
   const ends = { to: { commit: row.id } as End };
@@ -1364,11 +1368,12 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string; ol
           repo={path}
           ends={ends}
           file={picked}
+          asPreview={single?.ask}
           sides={sidesOf(ends, picked, parent)}
           loading={tf("正在读取 {id} 的改动…", { id: row.short })}
           onMenu={(event) => menu(event, commitFileMenu(path, row.id, parent, picked))}
         >
-          <button class="btn" onClick={() => setImage(null)}>
+          <button class="btn" onClick={() => setSingle(null)}>
             {t("返回全部改动")}
           </button>
         </FileDiffCard>
@@ -1381,6 +1386,10 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string; ol
             file={props.focus}
             older={!!props.older}
             reveal={reveal}
+            onPreview={(path) => {
+              setFile(path);
+              setSingle({ path, ask: true });
+            }}
             onClose={narrow.value ? () => setFile(null) : undefined}
           />
         )

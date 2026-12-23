@@ -85,8 +85,56 @@ pub struct SheetLayout {
     pub columns: Vec<fr_core::preview::Column>,
 }
 
+/// 两版预览比出来的（`fs.preview.diff`）里由核心写的字、位置。
+#[derive(Debug, Default, Serialize)]
+pub struct ComparedLayout {
+    pub sheets: Vec<SheetDiffLayout>,
+    /// 只有一版能看的，照看文件的画
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub only: Option<PreviewLayout>,
+    /// 转出来的文字比的（不是表格）：拆成各行的补丁
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<crate::git_diff::DiffView>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct SheetDiffLayout {
+    /// 改了多少；没有改动的是空的
+    pub summary: String,
+    pub count: u32,
+    /// 每一处改动：第几行、第几列（整行的没有）
+    pub spots: Vec<(usize, Option<usize>)>,
+    /// 「仅改动」时画哪几段
+    pub bands: Vec<fr_core::preview_diff::Band>,
+    pub columns: Vec<fr_core::preview_diff::DiffColumn>,
+    /// 没给、没比的
+    pub note: String,
+}
+
+pub fn compared_layout(compared: &str) -> ComparedLayout {
+    let compared: fr_core::preview_diff::Compared =
+        serde_json::from_str(compared).unwrap_or_default();
+    ComparedLayout {
+        sheets: (compared.sheets.iter())
+            .map(|sheet| SheetDiffLayout {
+                summary: sheet.summary(),
+                count: sheet.count(),
+                spots: sheet.spots(),
+                bands: sheet.bands(fr_core::preview_diff::AROUND),
+                columns: sheet.columns(),
+                note: sheet.note(),
+            })
+            .collect(),
+        only: compared.only.map(layout_of),
+        text: (!compared.patch.is_empty()).then(|| crate::git_diff::text_view(&compared.patch)),
+    }
+}
+
 pub fn preview_layout(preview: &str) -> PreviewLayout {
-    let preview: fr_core::preview::Preview = serde_json::from_str(preview).unwrap_or_default();
+    layout_of(serde_json::from_str(preview).unwrap_or_default())
+}
+
+fn layout_of(preview: fr_core::preview::Preview) -> PreviewLayout {
     PreviewLayout {
         note: preview.note(),
         sheets: (preview.sheets.iter())
@@ -283,6 +331,40 @@ mod tests {
         assert_eq!((pdf.kind, pdf.label), ("opaque", Some("PDF 文档")));
         // `.ts` 是代码不是视频
         assert_eq!(opening("src/index.ts").kind, "text");
+    }
+
+    #[test]
+    fn 两版预览比出来的_表格和文字() {
+        let layout = compared_layout(
+            &serde_json::json!({
+                "old": {}, "new": {},
+                "sheets": [{
+                    "name": "价格", "state": "changed", "head": true,
+                    "cols": [{"old": 1, "new": 1}, {"old": 2, "new": 2}],
+                    "rows": [
+                        {"old": 1, "new": 1, "cells": ["编号", "单价"]},
+                        {"state": "changed", "old": 2, "new": 2, "cells": ["P-1", ["128", "149"]]},
+                    ],
+                    "cells": 1,
+                }],
+            })
+            .to_string(),
+        );
+        let sheet = &layout.sheets[0];
+        assert_eq!(
+            (sheet.count, sheet.spots.as_slice()),
+            (1, &[(1, Some(1))][..])
+        );
+        assert_eq!(sheet.columns[1].widest, "单价");
+        assert_eq!(sheet.bands.len(), 1);
+        assert!(layout.text.is_none() && layout.only.is_none());
+
+        let patch = "@@ -1,2 +1,3 @@\n 标题\n-旧\n+新\n+又一行\n";
+        let layout =
+            compared_layout(&serde_json::json!({"old": {}, "new": {}, "patch": patch}).to_string());
+        let file = &layout.text.unwrap().files[0];
+        assert_eq!((file.added, file.removed, file.editable), (2, 1, false));
+        assert_eq!(file.hunks[0].lines[1].t, "旧");
     }
 
     #[test]
