@@ -43,14 +43,15 @@ pub use fr_core::protocol::{
     TermMark,
 };
 pub use plugin::{
-    FormAsk, FormEvent, FormOwner, Work, WorkItem, init_forms, outcome as plugin_outcome,
+    ConnectItem, FormAsk, FormEvent, FormOwner, Work, WorkItem, connected as plugin_connected,
+    init_forms, outcome as plugin_outcome,
 };
 #[cfg(unix)]
 pub use remote::local_run_dir;
 pub use remote::{
-    Connection, ExternalLink, ExternalPipes, FailedAt, HostOptions, LocalTrouble, LoginFailure,
-    StageHandler, TestSecret, TypedSecret, bundle, local_kuai_root, local_trouble, login_failure,
-    relang,
+    Connection, ExternalLink, ExternalPipes, FailedAt, HostOptions, Kept, LocalTrouble,
+    LoginFailure, StageHandler, TestSecret, TypedSecret, bundle, local_kuai_root, local_trouble,
+    login_failure, relang,
 };
 pub use repo::{OperationStream, RepoStream};
 pub use restore::Restore;

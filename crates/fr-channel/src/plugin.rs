@@ -9,8 +9,9 @@ use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::library::{self, Intro, Listing};
 use fr_core::plugins::{
-    self as api, MentionAsk, Mentions, Opener, Options, OptionsAsk, Outcome, Progress, RepoWeb,
-    Secrets, SecretsAsk, Using, WebAsk, method as m,
+    self as api, ConnectAsk, Connected, MentionAsk, Mentions, Opener, Options, OptionsAsk, Outcome,
+    Progress, RepoWeb, Secrets, SecretsAsk, SourceAsk, SourceSet, Sources, Using, ViewNow,
+    ViewOpen, WebAsk, method as m,
 };
 use fr_core::protocol::AskForm;
 use fr_core::view::{ActionAsk, Chunk, OpenAsk, SelectAsk};
@@ -41,6 +42,17 @@ impl Stream for Work {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         Pin::new(&mut self.rx).poll_next(cx)
     }
+}
+
+/// 打开主机的网页视图（[`Connection::plugin_connect_open`]）时来的一块。
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(untagged)]
+pub enum ConnectItem {
+    /// 正在连：插件说做到哪了
+    Progress {
+        progress: Progress,
+    },
+    Now(ViewNow),
 }
 
 impl Connection {
@@ -112,6 +124,36 @@ impl Connection {
         self.read(m::SECRET_LIST, json!(ask))
     }
 
+    /// 照正填着的试一次能不能连上，最后回 [`Connected`]（[`connected`]）。丢弃就是取消。
+    pub fn plugin_connect_test(&self, ask: &ConnectAsk) -> Work {
+        self.plugin_work(m::CONNECT_TEST, json!(ask))
+    }
+
+    /// 打开「远程」页一台主机的网页视图：一直不结束，变了再来一块；连不上、插件说的原因是一个错误（带错误码，
+    /// 连接断了的不带）。丢弃就是关。
+    pub fn plugin_connect_open(&self, ask: &ViewOpen) -> Samples<ConnectItem> {
+        let mut params = json!(ask);
+        params["progress"] = json!(true);
+        self.samples(m::CONNECT_OPEN, params)
+    }
+
+    /// 主机来源 `source`（`插件/编号`，空的是全部）的设置、上次列的；`refresh`：现在再列一遍。
+    pub fn plugin_hosts(&self, source: &str, refresh: bool) -> BoxFuture<'static, Result<Sources>> {
+        let ask = SourceAsk {
+            hosts: source.to_string(),
+        };
+        let method = match refresh {
+            true => m::HOSTS_REFRESH,
+            false => m::HOSTS_GET,
+        };
+        self.read(method, json!(ask))
+    }
+
+    /// 存下主机来源的设置，再列一遍。
+    pub fn plugin_hosts_set(&self, set: &SourceSet) -> BoxFuture<'static, Result<Sources>> {
+        self.read(m::HOSTS_CONFIGURE, json!(set))
+    }
+
     /// 插件库的目录；`refresh` 是让主机再去取一遍，不然它自己定。
     pub fn plugin_store(&self, refresh: bool) -> BoxFuture<'static, Result<Listing>> {
         self.read(library::method::LIST, json!({ "refresh": refresh }))
@@ -135,6 +177,11 @@ impl Connection {
 /// 收成 [`Outcome`]。
 pub fn outcome(done: Value) -> Result<Outcome> {
     parsed::<api::Outcome>(done)
+}
+
+/// 收成 [`Connected`]。
+pub fn connected(done: Value) -> Result<Connected> {
+    parsed(done)
 }
 
 /// 插件做到一半要人填的（[`AskForm`]）：经 [`init_forms`] 交给界面。
@@ -184,4 +231,25 @@ pub fn init_forms(handler: impl Fn(FormEvent) + Send + Sync + 'static) {
 
 pub(crate) fn form_handler() -> Option<FormHandler> {
     FORM_HANDLER.get().cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 网页视图的一块_先是进度_开了以后是它的样子() {
+        let read = |value: Value| serde_json::from_value::<ConnectItem>(value).unwrap();
+        match read(json!({ "progress": { "plugin": "vnc", "text": "正在连接" } })) {
+            ConnectItem::Progress { progress } => assert_eq!(progress.text, "正在连接"),
+            one => panic!("是进度：{one:?}"),
+        }
+        let now = json!({ "view": "k", "web": { "port": 5000, "path": "/a/" }, "state": "down", "text": "断了" });
+        match read(now) {
+            ConnectItem::Now(now) => {
+                assert_eq!((now.web.port, now.state), (5000, api::Up::Down));
+            }
+            one => panic!("是样子：{one:?}"),
+        }
+    }
 }
