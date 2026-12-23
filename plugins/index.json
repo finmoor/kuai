@@ -589,6 +589,41 @@
       "updated": "2026-12-22"
     },
     {
+      "name": "prompts",
+      "version": "1.0.0",
+      "about": "保存常用的提示词，插入会话的输入框",
+      "about_en": "Save the prompts you reuse and insert them into a session's input box",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "command",
+          "name": "插入提示词…",
+          "name_en": "Insert prompt…"
+        },
+        {
+          "kind": "command",
+          "name": "存为提示词…",
+          "name_en": "Save as prompt…"
+        },
+        {
+          "kind": "command",
+          "name": "打开提示词",
+          "name_en": "Open prompts"
+        },
+        {
+          "kind": "page",
+          "name": "提示词",
+          "name_en": "Prompts"
+        }
+      ],
+      "needs": "Node.js 18 以上",
+      "needs_en": "Node.js 18 or later",
+      "uses": {},
+      "path": "plugins/extra/prompts",
+      "digest": "9a268e5cb618261d16bea6daa77575388eb2b5425806751a3f6ac793fdc89342",
+      "updated": "2026-12-23"
+    },
+    {
       "name": "session-stats",
       "version": "1.0.0",
       "about": "在会话详情中按目录统计尚未推送的改动",

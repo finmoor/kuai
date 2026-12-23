@@ -86,9 +86,9 @@ pub fn open(
     let first_build = std::cell::Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if first_build.replace(false)
-            && let Some(input) = view.read(cx).form.read(cx).first_input().cloned()
+            && let Some(input) = view.read(cx).form.read(cx).first_focus(cx)
         {
-            input.focus_handle(cx).focus(window, cx);
+            input.focus(window, cx);
         }
         let submit = {
             let (view, save) = (view.clone(), save.clone());

@@ -29,6 +29,8 @@ pub struct FormCell {
     pub advanced: bool,
     /// 选项问插件要（`plugin.field.options`），也能手填
     pub source: bool,
+    /// 能写几行
+    pub multiline: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
@@ -76,6 +78,7 @@ impl From<Cell> for FormCell {
             hint: cell.hint,
             advanced: cell.advanced,
             source: cell.source,
+            multiline: cell.multiline,
         }
     }
 }

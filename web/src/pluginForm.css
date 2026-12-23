@@ -7,6 +7,8 @@
 .pfm-c > small { font-size: calc(12px * var(--k)); color: var(--mute); }
 .pfm-c .field { width: 100%; min-width: 0; height: 32px; padding: 0 10px; border-radius: 6px; font-size: calc(14px * var(--k)); }
 .pfm-c .btn.pickb { height: 32px; padding: 0 10px; font-size: calc(14px * var(--k)); }
+.pfm .pfm-c textarea.field { height: auto; min-height: 96px; max-height: 40vh; padding: 7px 10px; line-height: 1.5; resize: vertical; field-sizing: content; }
+.pfm.above .pfm-c textarea.field { min-height: 72px; padding: 4px 8px; }
 .pfm-s { position: relative; width: 100%; display: flex; align-items: center; }
 .pfm-s .field { padding-right: 32px; }
 .pfm-s .ib { position: absolute; right: 6px; width: 20px; height: 20px; border-radius: 6px; }

@@ -16,7 +16,10 @@ use fr_front::form::{FormCell, source_name};
 use fr_front::view::ViewTab;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_kit::component::dialog::Confirm;
+use gpui_kit::component::input::{
+    Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState,
+};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
@@ -72,9 +75,48 @@ impl Source {
 enum Control {
     /// 文字、数字，选项由插件给的
     Typed(Entity<InputState>),
+    /// 能写几行的文字
+    Long(Entity<TextareaState>),
     /// 开关、选项：现在的值
     Picked(String),
     Secret(Entity<InputState>, Own),
+}
+
+impl Control {
+    /// 值换成 `text`。
+    fn set(&mut self, text: &str, window: &mut Window, cx: &mut App) {
+        let text = text.to_string();
+        match self {
+            Control::Picked(value) => *value = text,
+            Control::Typed(input) | Control::Secret(input, _) => {
+                input.update(cx, |state, cx| state.set_value(text, window, cx))
+            }
+            Control::Long(input) => input.update(cx, |state, cx| state.set_value(text, window, cx)),
+        }
+    }
+
+    /// 占位文字换成 `text`。
+    fn set_placeholder(&self, text: &str, window: &mut Window, cx: &mut App) {
+        let text = text.to_string();
+        match self {
+            Control::Picked(_) => {}
+            Control::Typed(input) | Control::Secret(input, _) => {
+                input.update(cx, |state, cx| state.set_placeholder(text, window, cx))
+            }
+            Control::Long(input) => {
+                input.update(cx, |state, cx| state.set_placeholder(text, window, cx))
+            }
+        }
+    }
+
+    /// 输入框的焦点；开关、选项没有。
+    fn focus(&self, cx: &App) -> Option<FocusHandle> {
+        match self {
+            Control::Picked(_) => None,
+            Control::Typed(input) | Control::Secret(input, _) => Some(input.focus_handle(cx)),
+            Control::Long(input) => Some(input.focus_handle(cx)),
+        }
+    }
 }
 
 /// 一格密码除了填着的字还改成了什么。
@@ -191,19 +233,21 @@ impl PluginForm {
         self.open = None;
         self.cells = (cells.into_iter().enumerate())
             .map(|(index, cell)| {
-                let control = match cell.kind.as_str() {
-                    "bool" | "choice" => Control::Picked(cell.text.clone()),
+                let mut control = match cell.kind.as_str() {
+                    "bool" | "choice" => Control::Picked(String::new()),
+                    _ if cell.multiline => {
+                        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 12));
+                        let heard = cx.subscribe(&input, move |this, _, event, cx| {
+                            if matches!(event, InputEvent::Change) {
+                                this.changed(index, cx);
+                            }
+                        });
+                        self._subscriptions.push(heard);
+                        Control::Long(input)
+                    }
                     kind => {
                         let secret = kind == "secret";
-                        let input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(cell.placeholder.clone())
-                                .masked(secret)
-                        });
-                        if !cell.text.is_empty() {
-                            let text = cell.text.clone();
-                            input.update(cx, |state, cx| state.set_value(text, window, cx));
-                        }
+                        let input = cx.new(|cx| InputState::new(window, cx).masked(secret));
                         let heard =
                             cx.subscribe_in(&input, window, move |this, _, event, _, cx| {
                                 if matches!(event, InputEvent::Change) {
@@ -220,6 +264,10 @@ impl PluginForm {
                         }
                     }
                 };
+                control.set_placeholder(&cell.placeholder, window, cx);
+                if !cell.text.is_empty() {
+                    control.set(&cell.text, window, cx);
+                }
                 (cell, control)
             })
             .collect();
@@ -228,8 +276,9 @@ impl PluginForm {
     /// 插件更新了内容：没改过的几格换成新的，改过的留着。换了哪几格的重建。
     pub fn refill(&mut self, cells: Vec<FormCell>, window: &mut Window, cx: &mut Context<Self>) {
         let same = cells.len() == self.cells.len()
-            && (cells.iter().zip(&self.cells))
-                .all(|(new, (old, _))| new.id == old.id && new.kind == old.kind);
+            && (cells.iter().zip(&self.cells)).all(|(new, (old, _))| {
+                (&new.id, &new.kind, new.multiline) == (&old.id, &old.kind, old.multiline)
+            });
         if !same {
             return self.build(cells, window, cx);
         }
@@ -239,18 +288,9 @@ impl PluginForm {
                 continue;
             }
             if !self.touched.contains(&new.id) && old.text != new.text {
-                match control {
-                    Control::Picked(value) => *value = new.text.clone(),
-                    Control::Typed(input) | Control::Secret(input, _) => {
-                        let text = new.text.clone();
-                        input.update(cx, |state, cx| state.set_value(text, window, cx));
-                    }
-                }
+                control.set(&new.text, window, cx);
             }
-            if let Control::Typed(input) | Control::Secret(input, _) = control {
-                let hint = new.placeholder.clone();
-                input.update(cx, |state, cx| state.set_placeholder(hint, window, cx));
-            }
+            control.set_placeholder(&new.placeholder, window, cx);
             *old = new;
         }
         cx.notify();
@@ -271,6 +311,7 @@ impl PluginForm {
     fn text(&self, index: usize, cx: &App) -> String {
         match &self.cells[index].1 {
             Control::Typed(input) => input.read(cx).value().to_string(),
+            Control::Long(input) => input.read(cx).value().to_string(),
             Control::Picked(value) => value.clone(),
             Control::Secret(input, own) => {
                 let typed = input.read(cx).value().to_string();
@@ -299,16 +340,10 @@ impl PluginForm {
         cx: &mut Context<Self>,
     ) {
         for (cell, control) in &mut self.cells {
-            let Some(text) = typed.get(&cell.id) else {
-                continue;
-            };
-            match control {
-                Control::Picked(value) => *value = text.clone(),
-                Control::Typed(input) => {
-                    let text = text.clone();
-                    input.update(cx, |state, cx| state.set_value(text, window, cx));
-                }
-                Control::Secret(..) => {}
+            if let Some(text) = typed.get(&cell.id)
+                && !matches!(control, Control::Secret(..))
+            {
+                control.set(text, window, cx);
             }
         }
     }
@@ -318,17 +353,9 @@ impl PluginForm {
         form::submit(&self.fields, &self.typed(cx), &self.set)
     }
 
-    /// 第 `index` 格的输入框；开关、选项没有。
-    pub fn input(&self, index: usize) -> Option<&Entity<InputState>> {
-        match &self.cells.get(index)?.1 {
-            Control::Typed(input) | Control::Secret(input, _) => Some(input),
-            Control::Picked(_) => None,
-        }
-    }
-
-    /// 头一个输入框：对话框打开时焦点给它。
-    pub fn first_input(&self) -> Option<&Entity<InputState>> {
-        (0..self.cells.len()).find_map(|index| self.input(index))
+    /// 头一个输入框的焦点：对话框打开时给它。
+    pub fn first_focus(&self, cx: &App) -> Option<FocusHandle> {
+        (self.cells.iter()).find_map(|(_, control)| control.focus(cx))
     }
 
     /// 有这一格。
@@ -949,6 +976,18 @@ impl PluginForm {
                 .id(("plugin-field", index))
                 .test_support()
                 .child(Input::new(input).when(small, |input| input.small()))
+                .into_any_element(),
+            Control::Long(input) => div()
+                .id(("plugin-field", index))
+                .test_support()
+                // 回车是换行；Ctrl+回车同「保存」
+                .capture_action(|action: &Enter, window, cx| {
+                    if action.secondary {
+                        cx.stop_propagation();
+                        window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
+                    }
+                })
+                .child(Textarea::new(input).when(small, |input| input.small()))
                 .into_any_element(),
             Control::Picked(value) if cell.kind == "bool" => h_flex()
                 .child(

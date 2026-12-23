@@ -55,6 +55,8 @@ export interface FormCell {
   advanced?: boolean;
   /** 选项问插件要（[`FieldSource`]），也能手填 */
   source?: boolean;
+  /** 能写几行 */
+  multiline?: boolean;
 }
 
 /** 字段和存着的值列成各格；`set` 是已经填了的密码类。 */
@@ -380,6 +382,21 @@ function Control(props: { cell: FormCell; value: string; page?: boolean; ask?: (
         </button>
       );
     default:
+      if (cell.multiline) {
+        return (
+          <textarea
+            class="field"
+            rows={4}
+            aria-label={cell.label}
+            placeholder={cell.placeholder}
+            value={value}
+            onInput={(event) => onChange(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) event.currentTarget.form?.requestSubmit();
+            }}
+          />
+        );
+      }
       return (
         <input
           class="field"

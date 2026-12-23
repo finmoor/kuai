@@ -36,7 +36,7 @@ function AskDialog(props: { ask: PluginAsk }) {
   const [errors, setErrors] = useState(form.errors ?? {});
   const [bad, setBad] = useState("");
   const box = useRef<HTMLFormElement>(null);
-  useEffect(() => box.current?.querySelector("input")?.focus(), []);
+  useEffect(() => box.current?.querySelector<HTMLElement>("input, textarea")?.focus(), []);
   const answer = (text: string | null) => {
     pluginAsks.value = pluginAsks.value.filter((one) => one !== props.ask);
     conn.answer(id, text);

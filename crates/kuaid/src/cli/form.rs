@@ -110,6 +110,7 @@ fn ask(field: &Field, before: Option<String>) -> Result<String> {
     for _ in 0..TRIES {
         let text = match field.kind {
             Kind::Secret => tty::secret(&prompt)?,
+            _ if field.multiline => lines(&prompt, tty::line)?,
             _ => tty::line(&prompt)?,
         };
         let text = match &before {
@@ -129,8 +130,28 @@ fn ask(field: &Field, before: Option<String>) -> Result<String> {
     bail!(tr("已取消"))
 }
 
+/// 读几行：单独一行 `.` 结束，第一行就是空的也结束（用先填上的）。`read` 读一行。
+fn lines(prompt: &str, read: impl Fn(&str) -> Result<String>) -> Result<String> {
+    let mut all = vec![read(prompt)?];
+    if !all[0].trim().is_empty() {
+        while all.last().is_some_and(|line| line != ".") {
+            all.push(read("")?);
+        }
+        all.pop();
+    }
+    Ok(all.join("\n"))
+}
+
 fn prompt(field: &Field, before: Option<&str>) -> String {
     let start = (before.map(str::to_string)).or_else(|| field.default.as_ref().map(form::plain));
+    if field.multiline {
+        let start = start.map_or(String::new(), |text| format!("[{text}]\n"));
+        return format!(
+            "{}{}{start}",
+            field.shown(),
+            tr("（可写多行，以单独一行 . 结束）：")
+        );
+    }
     let more = match (field.kind, start) {
         (Kind::Bool, Some(on)) if on == "true" => "[Y/n]".to_string(),
         (Kind::Bool, _) => "[y/N]".to_string(),
@@ -190,6 +211,35 @@ mod tests {
             ..AskForm::default()
         };
         assert!(fill(&form).is_err());
+    }
+
+    #[test]
+    fn 多行的读到单独一行点() {
+        let read = |typed: &[&str]| {
+            let left = std::cell::RefCell::new(typed.iter().rev().copied().collect::<Vec<_>>());
+            let text = lines("", |_| {
+                left.borrow_mut()
+                    .pop()
+                    .map(String::from)
+                    .ok_or_else(|| anyhow::anyhow!("读过头了"))
+            });
+            (text.unwrap(), left.into_inner().len())
+        };
+        assert_eq!(
+            read(&["一", "", " 二.", ".", "别的"]),
+            ("一\n\n 二.".into(), 1)
+        );
+        // 直接回车：用先填上的
+        assert_eq!(read(&["", "别的"]), (String::new(), 1));
+        assert_eq!(read(&[".", "别的"]), (String::new(), 1));
+        let field = Field {
+            id: "x".into(),
+            multiline: true,
+            ..Field::default()
+        };
+        let said = "x（可写多行，以单独一行 . 结束）：";
+        assert_eq!(prompt(&field, None), said);
+        assert_eq!(prompt(&field, Some("一\n二")), format!("{said}[一\n二]\n"));
     }
 
     #[test]
