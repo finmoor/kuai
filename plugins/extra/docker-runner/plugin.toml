@@ -10,6 +10,9 @@ run = ["node", "main.js"]
 needs = "Node.js 18 以上、Docker 或 Podman，以及装有所需程序的镜像"
 needs_en = "Node.js 18 or later, Docker or Podman, and an image with the programs you need"
 
+[uses]
+run = ["docker"]
+
 [[setting]]
 id = "command"
 label = "docker 命令"

@@ -10,6 +10,9 @@ run = ["node", "main.js"]
 needs = "Node.js 18 以上"
 needs_en = "Node.js 18 or later"
 
+[uses]
+run = ["git"]
+
 [[setting]]
 id = "message"
 label = "提交说明"

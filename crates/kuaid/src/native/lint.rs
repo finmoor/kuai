@@ -1,10 +1,13 @@
-//! 装得上、但多半写错了的：清单里不认得的项、用不了的图标。`kuai plugin check` 和开发模式提醒这几样。
+//! 装得上、但多半写错了的：清单里不认得的项、用不了的图标。`kuai plugin check` 和开发模式提醒这几样。代码里用了、
+//! `[uses]` 里没声明的只有 `check` 提醒。
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_plugin::manifest::Manifest;
+use regex_lite::Regex;
 
 use super::plugins::ICON;
 
@@ -53,6 +56,119 @@ pub fn hidden(manifest: &Manifest) -> Vec<String> {
     found
 }
 
+/// 插件自己的代码：`.js`、`.py` 这些，去掉整行的注释。SDK、测试、装进来的依赖、录下的画面不看。
+fn code(dir: &Path) -> String {
+    /// 再大的是打包出来的
+    const MAX: u64 = 1024 * 1024;
+    let mut all = String::new();
+    for item in super::tree::walk(dir, false).unwrap_or_default() {
+        let path = item.relative.as_str();
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let end = name.rsplit_once('.').map_or("", |(_, end)| end);
+        let ours = ["js", "cjs", "mjs", "ts", "py"].contains(&end)
+            && !["kuai.js", "kuai.py", "jsonl.js"].contains(&name)
+            && !name.starts_with("test")
+            && !(path.split('/')).any(|one| ["node_modules", "samples"].contains(&one));
+        if !ours {
+            continue;
+        }
+        let text = super::tree::read(dir, path, MAX).unwrap_or_default();
+        let marks: &[&str] = if end == "py" {
+            &["#"]
+        } else {
+            &["//", "/*", "*"]
+        };
+        for line in text.lines() {
+            if !marks.iter().any(|mark| line.trim_start().starts_with(mark)) {
+                all.push_str(line);
+                all.push('\n');
+            }
+        }
+    }
+    all
+}
+
+/// 代码里明显用了、`[uses]` 里没声明的：照字面找的，会漏（地址、程序名是拼出来的），也会多。
+pub fn undeclared(dir: &Path, manifest: &Manifest) -> Vec<String> {
+    if manifest.run.is_empty() {
+        return Vec::new();
+    }
+    let text = code(dir);
+    let every = |pattern: &str| -> BTreeSet<String> {
+        let pattern = Regex::new(pattern).expect("写死的正则");
+        (pattern.captures_iter(&text))
+            .filter_map(|found| Some(found.iter().skip(1).flatten().next()?.as_str().to_string()))
+            .collect()
+    };
+    let mut found = Vec::new();
+    let uses = match &manifest.uses {
+        Some(uses) => uses.clone(),
+        None => {
+            found.push(tr("清单未声明会用到什么（[uses]）").to_string());
+            Default::default()
+        }
+    };
+    let mut miss = |key: &str, what: Vec<String>| {
+        if !what.is_empty() {
+            let what = what.join(tr("、"));
+            found.push(tf!("[uses] 的 {key} 中未声明：{what}", key, what));
+        }
+    };
+
+    let calls = r"\b(?:fetch|urlopen|WebSocket|(?:https?|http2|net|tls|requests|httpx)\.(?:request|get|post|put|connect|createConnection)|socket\.create_connection)\s*\(";
+    let calls = Regex::new(calls).expect("写死的正则").is_match(&text);
+    if calls {
+        // 主机自己的不算；写明了随便连的不用一个个看
+        let local = |host: &str| host == "localhost" || host.starts_with("127.");
+        let hosts: Vec<String> =
+            every(r#"["'`]https?://([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+|localhost)"#)
+                .into_iter()
+                .filter(|host| !uses.connects(host) && !local(host))
+                .collect();
+        match uses.net.is_empty() && hosts.is_empty() {
+            true => miss("net", vec![tr("代码中有网络请求").to_string()]),
+            false => miss("net", hosts),
+        }
+    }
+
+    let own = fr_core::uses::program(&manifest.run[0]);
+    let known: Vec<&str> = uses.programs().into_iter().map(|(name, _)| name).collect();
+    let runs = r#"(?:^|[^.\w]|\b(?:child_process|cp|subprocess|os|kuai)\.)(?:run|spawn|spawnSync|execFile|execFileSync|exec|execSync|Popen|check_output|check_call|call|system)\s*\(\s*\[?\s*["']([^"'\s]+)"#;
+    let runs: BTreeSet<String> = (every(runs).iter())
+        .map(|one| fr_core::uses::program(one).to_string())
+        .filter(|name| name != own && !known.iter().any(|one| one.eq_ignore_ascii_case(name)))
+        .collect();
+    miss("run", runs.into_iter().collect());
+
+    // 谁都有的不算；自己起程序时设给它的不算
+    let common = |name: &str| {
+        const COMMON: [&str; 10] = [
+            "HOME",
+            "USERPROFILE",
+            "PATH",
+            "PATHEXT",
+            "SYSTEMROOT",
+            "WINDIR",
+            "TMP",
+            "TEMP",
+            "TMPDIR",
+            "LANG",
+        ];
+        name.starts_with("KUAI_") || COMMON.iter().any(|one| one.eq_ignore_ascii_case(name))
+    };
+    let given = |name: &str| {
+        let set = Regex::new(&format!(r#"\b{name}["']?\s*:"#));
+        set.is_ok_and(|set| set.is_match(&text))
+    };
+    let names =
+        r#"process\.env(?:\.|\[["'])(\w+)|os\.(?:getenv\(|environ(?:\.get\(|\[))\s*["'](\w+)"#;
+    let names: Vec<String> = (every(names).into_iter())
+        .filter(|name| !uses.env.contains(name) && !common(name) && !given(name))
+        .collect();
+    miss("env", names);
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +213,85 @@ mod tests {
                 "[[preview]] two：仅在 web 中可用".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn 代码里用了没声明的说得出() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let dir = std::env::temp_dir().join(format!("kuaid-uses-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("node_modules/x")).unwrap();
+        let look = |uses: &str, files: &[(&str, &str)]| {
+            for (file, text) in files {
+                std::fs::write(dir.join(file), text).unwrap();
+            }
+            let head = format!(
+                "protocol = {}\nname = \"a\"\nversion = \"1\"",
+                fr_plugin::PROTOCOL
+            );
+            let text = format!("{head}\nrun = [\"node\", \"main.js\"]\n{uses}");
+            undeclared(&dir, &Manifest::parse(&text).unwrap())
+        };
+        let js = r#"
+            // fetch("https://notes.example.com") 是注释
+            const API = "https://api.example.com/v1";
+            await fetch(`${API}/x`); fetch("http://127.0.0.1:1/"); fetch("https://b.example.org");
+            await run("git", ["status"]); spawn("C:\\bin\\Docker.exe"); /x/.exec("no"); run("node", []);
+            const { env } = process; process.env.TOKEN; process.env["OTHER"]; process.env.KUAI_BIN; process.env.Path;
+            spawn(process.execPath, [], { env: { MINE: "1" } }); process.env.MINE;
+        "#;
+        let py = "subprocess.run([\"ssh\", \"-V\"])\nos.environ.get(\"PY_ONE\")\nos.getenv('PY_TWO')\n# run(\"no\")\n";
+        let files = [
+            ("main.js", js),
+            ("other.py", py),
+            ("test.js", r#"run("no")"#),
+            ("node_modules/x/x.js", r#"run("no")"#),
+        ];
+        assert_eq!(
+            look("", &files),
+            [
+                "清单未声明会用到什么（[uses]）",
+                "[uses] 的 net 中未声明：api.example.com、b.example.org",
+                "[uses] 的 run 中未声明：Docker、git、ssh",
+                "[uses] 的 env 中未声明：OTHER、PY_ONE、PY_TWO、TOKEN",
+            ]
+        );
+        let all = "[uses]\nnet = [\"*.example.com\", \"*\"]\nrun = [\"docker\", \"git\", \"/usr/bin/ssh\"]\n\
+                   env = [\"OTHER\", \"PY_ONE\", \"PY_TWO\", \"TOKEN\"]\n";
+        assert_eq!(look(all, &[]), Vec::<String>::new());
+        // 连哪里看不出来的也说一声
+        let bare = [("main.js", "await fetch(url);"), ("other.py", "")];
+        assert_eq!(
+            look("[uses]\n", &bare),
+            ["[uses] 的 net 中未声明：代码中有网络请求"]
+        );
+        assert_eq!(
+            look("[uses]\nnet = [\"a.b\"]\n", &bare),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn 自己的插件都声明了会用到什么() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        let mut seen = 0;
+        for of in ["extra", "builtin"] {
+            for entry in std::fs::read_dir(plugins.join(of)).unwrap().flatten() {
+                let dir = entry.path();
+                let Ok(text) = std::fs::read_to_string(dir.join("plugin.toml")) else {
+                    continue;
+                };
+                let manifest = Manifest::parse(&text).unwrap();
+                let name = &manifest.name;
+                assert_eq!(undeclared(&dir, &manifest), Vec::<String>::new(), "{name}");
+                assert!(
+                    manifest.uses.is_some() || (of == "extra" && manifest.run.is_empty()),
+                    "{name}"
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen > 30, "{seen}");
     }
 }

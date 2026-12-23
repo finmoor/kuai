@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
 use crate::offers::Offer;
+use crate::uses::Uses;
 
 /// 方法名。改动的几个回的都是改完以后的 [`Plugins`]。
 pub mod method {
@@ -647,6 +648,12 @@ pub struct Plugin {
     pub needs: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub needs_en: String,
+    /// 作者声明会用到什么；没声明是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uses: Option<Uses>,
+    /// 另装的：声明会运行、这台主机上没有的程序
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
     /// 开发模式：直接运行 `dir` 里的代码，不用确认，文件变了自动重起
     #[serde(default, skip_serializing_if = "is_false")]
     pub dev: bool,
@@ -882,12 +889,16 @@ pub(crate) struct Grants<'a> {
     pub offers: Vec<(&'a str, &'a str)>,
     pub events: &'a [String],
     pub resident: bool,
+    /// 作者声明会用到什么、其中主机上没有的程序
+    pub uses: Option<&'a Uses>,
+    pub missing: &'a [String],
     /// 这一版不支持哪些
     pub unsupported: Option<String>,
 }
 
-impl<'a> From<&'a crate::library::Item> for Grants<'a> {
-    fn from(item: &'a crate::library::Item) -> Grants<'a> {
+impl<'a> From<&'a crate::library::Listed> for Grants<'a> {
+    fn from(listed: &'a crate::library::Listed) -> Grants<'a> {
+        let item = &listed.item;
         let program = item.offers.iter().find(|one| one.kind == "agent");
         Grants {
             declared: item.declared,
@@ -897,6 +908,8 @@ impl<'a> From<&'a crate::library::Item> for Grants<'a> {
                 .collect(),
             events: &item.events,
             resident: item.resident,
+            uses: item.uses.as_ref(),
+            missing: &listed.missing,
             unsupported: None,
         }
     }
@@ -928,6 +941,7 @@ impl Grants<'_> {
                 ),
             ],
         };
+        points.extend(crate::uses::lines(self.uses, self.missing));
         points.extend(crate::offers::points(&self.offers));
         if (self.events.iter()).any(|id| id == crate::notice::SESSION) {
             points.push(tr("可读取各个会话的名称、目录和状态。").to_string());
@@ -964,6 +978,8 @@ fn confirm_points(plugin: &Plugin, program: &str) -> Vec<String> {
             .collect(),
         events: &plugin.events,
         resident: plugin.resident,
+        uses: plugin.uses.as_ref(),
+        missing: &plugin.missing,
         unsupported: plugin.unsupported(),
     };
     grants.points()
@@ -1507,7 +1523,7 @@ mod tests {
         let fresh = &view.rows[2];
         let enable = fresh.enable.as_ref().expect("未确认的给「启用」");
         assert!(enable.primary && enable.label == "启用" && fresh.tone == "warn");
-        assert_eq!(enable.confirm.points.len(), 5);
+        assert_eq!(enable.confirm.points.len(), 6);
         assert!(view.rows[1].disable && view.rows[1].enable.is_none());
         let provider = &view.providers[0];
         let whole = provider.choice.as_ref().expect("两个能用的：出下拉");

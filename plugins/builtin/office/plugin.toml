@@ -3,6 +3,9 @@ protocol = 4
 name = "office-official"
 version = "0.1.0"
 
+# 只读交给它的文件
+[uses]
+
 [[preview]]
 id = "word"
 name = "Word"

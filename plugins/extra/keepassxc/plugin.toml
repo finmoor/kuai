@@ -8,6 +8,11 @@ run = ["node", "main.js"]
 needs = "Node.js 18 以上、KeePassXC"
 needs_en = "Node.js 18 or later, KeePassXC"
 
+[uses]
+# 后面两处是安装程序放的地方，不在 PATH 里
+run = ["keepassxc-cli", 'C:\Program Files\KeePassXC\keepassxc-cli.exe', "/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli"]
+files = ["*.kdbx"]
+
 [[secret]]
 id = "db"
 name = "KeePassXC"

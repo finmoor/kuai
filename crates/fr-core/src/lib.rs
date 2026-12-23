@@ -98,6 +98,7 @@ pub mod term_text;
 pub mod term_wrap;
 pub mod textfile;
 pub mod user_path;
+pub mod uses;
 pub mod view;
 pub mod watch;
 pub mod web;

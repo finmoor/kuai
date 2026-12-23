@@ -73,9 +73,13 @@ test("收下状态，存成一天一个文件，看得到，导得出；重起�
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "kuai-worklog-"));
   const home = path.join(data, "home");
   const app = path.join(data, "app");
-  for (const dir of [path.join(home, "Downloads"), path.join(app, ".git")]) fs.mkdirSync(dir, { recursive: true });
+  // Linux 的桌面上下载目录能改
+  const linux = process.platform === "linux";
+  const down = path.join(home, linux ? "下载" : "Downloads");
+  for (const dir of [down, path.join(home, ".config"), path.join(app, ".git")]) fs.mkdirSync(dir, { recursive: true });
+  if (linux) fs.writeFileSync(path.join(home, ".config", "user-dirs.dirs"), '# 注释\nXDG_DOWNLOAD_DIR="$HOME/下载"\n');
   const kept = path.join(data, "data");
-  const env = { KUAI_PLUGIN_DATA: kept, HOME: home, USERPROFILE: home, XDG_DOWNLOAD_DIR: path.join(home, "Downloads"), XDG_CONFIG_HOME: home };
+  const env = { KUAI_PLUGIN_DATA: kept, HOME: home, USERPROFILE: home };
   const by = { lang: "zh-CN", ask: "1" };
   const file = path.join(kept, `${dayOf(Date.now())}.json`);
   const ran = () => JSON.parse(fs.readFileSync(file, "utf8"))[app][0];
@@ -94,7 +98,7 @@ test("收下状态，存成一天一个文件，看得到，导得出；重起�
     assert.deepEqual(page.blocks[0].rows, [{ cells: ["app", "不到 1 分钟", "—"] }]);
     assert.deepEqual(page.side.map(({ text }) => text), ["今天", "本周"]);
     const saved = (await one.call("view.action", { key: "a", action: "export", by })).result;
-    assert.equal(path.dirname(saved.open.file), path.join(home, "Downloads"));
+    assert.equal(path.dirname(saved.open.file), down);
     assert.match(path.basename(saved.open.file), first ? /^工时 [\d-]+ – [\d-]+\.csv$/ : / \(2\)\.csv$/);
     assert.ok(fs.readFileSync(saved.open.file, "utf8").includes(`,app,${app},0,0\r\n`));
     assert.equal(await one.end(), 0);

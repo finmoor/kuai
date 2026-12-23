@@ -110,13 +110,9 @@ fn 工时_worklog_工作和等待各算各的_导出() {
     let own = pi.home.dir.join("me");
     std::fs::create_dir_all(own.join("Downloads")).unwrap();
     let own_text = own.to_string_lossy().into_owned();
-    for name in ["HOME", "USERPROFILE", "XDG_CONFIG_HOME"] {
+    for name in ["HOME", "USERPROFILE"] {
         pi.home.env.push((name.into(), own_text.clone()));
     }
-    pi.home.env.push((
-        "XDG_DOWNLOAD_DIR".into(),
-        own.join("Downloads").to_string_lossy().into_owned(),
-    ));
     let home = &pi.home;
     // 装 pi 的插件时起的那个还是原来的环境变量
     home.stop();

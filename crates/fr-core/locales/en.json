@@ -5757,5 +5757,19 @@
   "复制新值": "Copy new value",
   "复制旧值": "Copy old value",
   "原名「{name}」": "renamed from “{name}”",
-  "可读取各个会话的名称、目录和状态。": "Can read the name, directory and state of every session."
+  "可读取各个会话的名称、目录和状态。": "Can read the name, directory and state of every session.",
+  "作者声明会用到：{parts}。未声明的不会被阻止。": "The author declares that it uses: {parts}. Anything not declared is not blocked.",
+  "作者声明不连接网络、不运行其他程序、不读写其他文件。未声明的不会被阻止。": "The author declares that it does not connect to the network, run other programs, or read or write other files. Anything not declared is not blocked.",
+  "作者未声明会用到哪些网址、程序和文件。": "The author has not declared which addresses, programs and files it uses.",
+  "未找到 {programs}。": "Not found: {programs}.",
+  "连接 {hosts}": "connects to {hosts}",
+  "运行 {programs}": "runs {programs}",
+  "读写 {files}": "reads or writes {files}",
+  "读取环境变量 {names}": "reads the environment variables {names}",
+  "任意地址": "any address",
+  "[uses] 中有空的项": "[uses] has an empty entry",
+  "[uses] 的 net 只能写主机名或 *：{one}": "net in [uses] takes host names or *: {one}",
+  "清单未声明会用到什么（[uses]）": "The manifest does not declare what it uses ([uses])",
+  "[uses] 的 {key} 中未声明：{what}": "Not declared in {key} of [uses]: {what}",
+  "代码中有网络请求": "the code makes network requests"
 }

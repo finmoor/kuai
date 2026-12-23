@@ -233,11 +233,33 @@ fn base() -> (Vec<(String, String)>, Option<String>) {
 #[cfg(unix)]
 type Probed = (Instant, Result<Vec<(String, String)>, String>);
 
+#[cfg(unix)]
+static KEPT_VARS: std::sync::Mutex<Option<Probed>> = std::sync::Mutex::new(None);
+
+/// 现在的 `PATH`，只求快：登录 shell 的读过就照那次的，过期了也不等它再读。
+pub fn known_path() -> Option<String> {
+    #[cfg(unix)]
+    {
+        let kept = KEPT_VARS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some((_, probed)) = kept {
+            let own = || std::env::var("PATH").ok();
+            let found = probed
+                .ok()
+                .into_iter()
+                .flatten()
+                .find(|(name, _)| name == "PATH");
+            return (found.map(|(_, value)| value))
+                .filter(|value| !value.is_empty())
+                .or_else(own);
+        }
+    }
+    Env::for_command("").get("PATH").map(str::to_string)
+}
+
 /// 没有命令前面那一段时的环境：常驻进程自己的，盖上登录 shell 里的（存着的；shell 里没设的变量
 /// 也盖成空）。读不到登录 shell 时第二项是原因。
 #[cfg(unix)]
 fn base() -> (Vec<(String, String)>, Option<String>) {
-    static KEPT_VARS: std::sync::Mutex<Option<Probed>> = std::sync::Mutex::new(None);
     let mut vars: Vec<(String, String)> = std::env::vars().collect();
     // 锁只管存取，不在等 shell 的时候持着：那要等十几秒，信任、模型和调度都会被堵住
     let fresh = {

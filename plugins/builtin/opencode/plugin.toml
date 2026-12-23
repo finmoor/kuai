@@ -3,6 +3,13 @@ protocol = 4
 name = "opencode-official"
 version = "0.1.0"
 
+[uses]
+# OpenCode 在本机的后台服务
+net = ["127.0.0.1"]
+run = ["opencode"]
+files = ["~/.config/opencode", "~/.local/share/opencode", "~/.local/state/opencode", "~/.cache/opencode"]
+env = ["OPENCODE_DB", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]
+
 [agent]
 for = "opencode"
 

@@ -8,6 +8,9 @@ run = ["python3", "main.py"]
 needs = "Python 3.9 以上"
 needs_en = "Python 3.9 or later"
 
+# 只读交给它的文件
+[uses]
+
 [[preview]]
 id = "sqlite"
 name = "SQLite"

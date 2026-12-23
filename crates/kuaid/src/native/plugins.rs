@@ -30,7 +30,9 @@ use super::host::{Host, Outside};
 use super::installed::{Installed, Picked};
 use super::library::Library;
 use super::open::Opens;
-use super::running::{Origin, Running, Start, TriggerNews, both, exited, search_path};
+use super::running::{
+    Origin, Running, Start, TriggerNews, both, exited, known_path, missing, search_path,
+};
 use super::safe::{Owner, Safe};
 use super::secrets::own_refs;
 use crate::private::Stored;
@@ -1090,6 +1092,7 @@ impl Plugins {
     pub fn list(&self) -> api::Plugins {
         self.refresh();
         let known = self.known();
+        let path = known_path();
         let groups = |manifest: &Manifest| -> Vec<String> {
             (manifest.agent.iter())
                 .flat_map(|agent| agent.groups.iter())
@@ -1108,6 +1111,7 @@ impl Plugins {
                 groups: groups(&one.manifest),
                 offers: one.offers.clone(),
                 resident: one.manifest.resident,
+                uses: one.manifest.uses.clone(),
                 ..self.settings_shown(one)
             })
             .collect();
@@ -1165,6 +1169,8 @@ impl Plugins {
                 run: manifest.map_or(Vec::new(), |one| one.run.clone()),
                 needs: manifest.map_or(String::new(), |one| one.needs.clone()),
                 needs_en: manifest.map_or(String::new(), |one| one.needs_en.clone()),
+                uses: manifest.and_then(|one| one.uses.clone()),
+                missing: missing(manifest.and_then(|one| one.uses.as_ref()), path.as_deref()),
             });
         }
         // 有人做的各家程序：程序表里的在前

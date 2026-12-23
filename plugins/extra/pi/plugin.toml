@@ -12,6 +12,11 @@ run = ["node", "main.js"]
 needs = "Node.js 20 以上"
 needs_en = "Node.js 20 or later"
 
+[uses]
+run = ["pi"]
+files = ["~/.pi/agent"]
+env = ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"]
+
 [program]
 id = "pi"
 name = "pi"

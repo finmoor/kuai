@@ -8,6 +8,9 @@ run = ["node", "main.js"]
 needs = "Node.js 18 以上、1Password 命令行 op"
 needs_en = "Node.js 18 or later, the 1Password CLI (op)"
 
+[uses]
+run = ["op"]
+
 [[secret]]
 id = "op"
 name = "1Password"

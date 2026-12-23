@@ -11,6 +11,10 @@ needs_en = "Node.js 18 or later"
 # 要一直记着各个会话的状态
 resident = true
 
+[uses]
+# 导出的放在下载目录；Linux 上照 user-dirs.dirs 找它
+files = ["~/Downloads", "~/.config/user-dirs.dirs"]
+
 [events]
 subscribe = ["session"]
 

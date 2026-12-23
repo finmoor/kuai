@@ -3,6 +3,11 @@ protocol = 4
 name = "codex-official"
 version = "0.1.0"
 
+[uses]
+run = ["codex"]
+files = ["~/.codex"]
+env = ["CODEX_HOME"]
+
 [agent]
 for = "codex"
 

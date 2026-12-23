@@ -8,6 +8,10 @@ run = ["node", "main.js"]
 needs = "Node.js 18.17 以上"
 needs_en = "Node.js 18.17 or later"
 
+[uses]
+net = ["api.github.com", "*"]
+run = ["gh"]
+
 [[forge]]
 id = "github"
 name = "GitHub"

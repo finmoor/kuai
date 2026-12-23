@@ -8,6 +8,9 @@ run = ["node", "main.js"]
 needs = "Node.js 18 以上"
 needs_en = "Node.js 18 or later"
 
+# 只读交给它的压缩包
+[uses]
+
 [[files]]
 id = "archive"
 name = "压缩包"
