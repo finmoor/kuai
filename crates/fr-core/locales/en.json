@@ -5892,5 +5892,14 @@
   "添加托管平台": "Add hosting platform",
   "修改 {host}": "Edit {host}",
   "例如 git.example.com": "e.g. git.example.com",
-  "安装后可查看{request}和检查。": "Install it to view {request}s and checks."
+  "安装后可查看{request}和检查。": "Install it to view {request}s and checks.",
+  "正在生成提交说明": "Generating a commit message",
+  "生成提交说明": "Generate commit message",
+  "生成提交说明（{using}）": "Generate commit message ({using})",
+  "生成失败：{reason}": "Generation failed: {reason}",
+  "正在生成…": "Generating…",
+  "已替换原有说明": "Replaced the previous message",
+  "改动过多，仅依据部分内容生成": "Too many changes: based on part of them",
+  "管理 AI 程序": "Manage AI programs",
+  "选择程序和模型": "Choose program and model"
 }

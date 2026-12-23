@@ -315,7 +315,7 @@ function localBranches(): Branch[] {
 
 /** 新建工作树：新建一个分支，或者检出一个已有的分支（已经在别的工作树里检出的选不了）。`branch` 是预先选好的
  * 已有分支（从分支的右键菜单来）。 */
-export function NewTreeDialog(props: { repo: string; branch?: string; onClose: () => void }) {
+export function NewTreeDialog(props: { repo: string; branch?: string; from?: string; onClose: () => void }) {
   const { repo } = props;
   const trees = worktrees();
   const branches = localBranches();
@@ -324,8 +324,8 @@ export function NewTreeDialog(props: { repo: string; branch?: string; onClose: (
   const preset = props.branch && free.includes(props.branch) ? props.branch : undefined;
   const [existing, setExisting] = useState(!!preset);
   const [picked, setPicked] = useState(preset ?? free[0] ?? "");
-  const [name, setName] = useState("");
-  const [base, setBase] = useState(head.value?.branch ?? "");
+  const [name, setName] = useState((props.from && props.branch) || "");
+  const [base, setBase] = useState(props.from ?? head.value?.branch ?? "");
   // 位置跟着分支名变，直到用户自己改过它
   const [place, setPlace] = useState<string | null>(null);
   const [openAfter, setOpenAfter] = useState(true);

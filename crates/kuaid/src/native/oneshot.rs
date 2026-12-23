@@ -85,19 +85,20 @@ impl Native {
     /// `oneshot.get`。
     pub fn oneshot_setting(&self, presets: &[Preset]) -> Setting {
         let path = running::search_path();
-        let programs: Vec<(Program, bool)> = (self.oneshot_programs())
+        let programs: Vec<(Program, String, bool)> = (self.oneshot_programs())
             .map(|program| {
                 let command = command_of(program, presets);
-                (program, installed(&command, path.as_deref()))
+                let there = installed(&command, path.as_deref());
+                (program, command, there)
             })
             .collect();
-        let ready = |program: Program| programs.contains(&(program, true));
+        let ready = |program: Program| programs.iter().any(|one| one.0 == program && one.2);
         let chosen = self.0.oneshots.chosen.locked().get().clone();
         let first = || {
             (presets.iter().filter(|preset| preset.shown))
                 .filter_map(Preset::program)
                 .find(|program| ready(*program))
-                .or_else(|| programs.iter().find(|one| one.1).map(|one| one.0))
+                .or_else(|| programs.iter().find(|one| one.2).map(|one| one.0))
                 .map(|program| Choice {
                     program: program.id.into(),
                     ..Choice::default()
@@ -106,10 +107,11 @@ impl Native {
         Setting {
             using: chosen.clone().or_else(first),
             chosen,
-            programs: (programs.iter())
-                .map(|(program, installed)| Able {
+            programs: (programs.into_iter())
+                .map(|(program, command, installed)| Able {
                     program: program.id.into(),
-                    installed: *installed,
+                    installed,
+                    command,
                 })
                 .collect(),
         }

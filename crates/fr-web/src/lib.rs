@@ -26,6 +26,7 @@ pub mod hosting;
 pub use fr_front::links;
 use fr_front::{remote, servers};
 pub mod manage;
+pub mod message;
 pub mod pair;
 pub mod plugin_view;
 pub mod presets;

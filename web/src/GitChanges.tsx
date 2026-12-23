@@ -2,7 +2,9 @@
 import type { ComponentChildren } from "preact";
 import { customItems } from "./gitCustom";
 import { signal } from "@preact/signals";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { clearWriting, commitBox } from "./commitBox";
+import { CommitWriter, useWriting, writingAct } from "./CommitWriter";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import {
@@ -53,7 +55,7 @@ import { encodePath } from "./gitHistory";
 import { commandItems } from "./pluginCommands";
 import { FaceBar, PreviewDiff, useFace } from "./PreviewDiff";
 import { applyFromClipboard, copyPatch, dropPatch, exportPatch, patchItems, pickPatchFile, type PatchSource } from "./gitPatch";
-import { confirm, confirmAlt, fail, form, Item, menu, MidName, Popup, Sash, say, useSize, useWidth, type MenuEntry } from "./ui";
+import { confirm, confirmAlt, fail, form, Item, menu, MidName, Popup, Sash, say, useSize, useTight, useWidth, type MenuEntry } from "./ui";
 
 // ---------- 文件列表 ----------
 
@@ -637,9 +639,47 @@ function CommitNote(props: { text: string; children?: ComponentChildren }) {
   );
 }
 
+/** 说明框随内容增高，最多十行；再多在框里滚。 */
+function MessageBox(props: { value: string; compact: boolean; readOnly: boolean; onInput: (text: string) => void; onCommit: () => void }) {
+  const area = useRef<HTMLTextAreaElement | null>(null);
+  const [width, watch] = useWidth();
+  const ref = useCallback((el: HTMLTextAreaElement | null) => {
+    area.current = el;
+    watch(el);
+  }, []);
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    el.style.height = "";
+    if (!props.compact && el.scrollHeight > el.clientHeight) el.style.height = `${el.scrollHeight}px`;
+  }, [props.value, props.compact, width]);
+  return (
+    <textarea
+      ref={ref}
+      placeholder={t("提交说明（首行为标题）")}
+      aria-label={t("提交说明")}
+      value={props.value}
+      readOnly={props.readOnly}
+      spellcheck={false}
+      onInput={(event) => props.onInput(event.currentTarget.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+          event.preventDefault();
+          props.onCommit();
+        }
+      }}
+    />
+  );
+}
+
 function CommitCard() {
-  const [text, setText] = useState("");
-  const [amend, setAmend] = useState(false);
+  const path = repoPath.value;
+  const box = commitBox(path);
+  const text = box.text.value;
+  const setText = (next: string | ((old: string) => string)) => {
+    box.text.value = typeof next === "string" ? next : next(box.text.value);
+  };
+  const amend = box.amend.value;
   /** 窄、矮的窗口里点了展开 */
   const [open, setOpen] = useState(false);
   const small = useCompactCommit();
@@ -647,11 +687,8 @@ function CommitCard() {
   /** 勾了「修改上次提交」、上次提交已经在这些远程上（同电脑版 amend_pushed） */
   const [pushedTo, setPushedTo] = useState<string[]>([]);
   const [ident, setIdent] = useState<Ident | null | undefined>(undefined);
-  /** 「修改上次提交」填进来的那句：取消勾选时如果没改过就清掉 */
-  const filled = useRef<string | null>(null);
   const now = head.value;
   const list = changes.value;
-  const path = repoPath.value;
   const round = generation.value;
   const loadIdent = () => {
     const live = connection();
@@ -662,12 +699,23 @@ function CommitCard() {
     );
   };
   useEffect(() => {
-    setText("");
-    setAmend(false);
-    setPushedTo([]);
     setIdent(undefined);
     loadIdent();
   }, [path, round]);
+  // 上次提交已经推送过的：提交框下面先说一声，提交时还会再问
+  useEffect(() => {
+    setPushedTo([]);
+    const live = connection();
+    if (!amend || !live || !path) return;
+    let gone = false;
+    live.call<{ items: string[] }>("repo.branch.contains", { repo: path, commit: "HEAD", remote: true }).then(
+      (got) => !gone && setPushedTo(got.items),
+      () => undefined,
+    );
+    return () => {
+      gone = true;
+    };
+  }, [amend, path, round]);
   useEffect(() => {
     if (identTick.value > 0) loadIdent();
   }, [identTick.value]);
@@ -675,10 +723,9 @@ function CommitCard() {
   // 拆分：要拆的提交的改动放回工作区以后，说明框空着就先填上它原来的说明，免得重写（每个提交填一次）
   const paused = now?.rebase;
   const splitting = paused?.amend && paused.stopped && paused.split?.includes(paused.stopped) && !now?.split_pending ? paused.stopped : "";
-  const prefilled = useRef("");
   useEffect(() => {
-    if (!splitting || prefilled.current === splitting || !path) return;
-    prefilled.current = splitting;
+    if (!splitting || box.split === splitting || !path) return;
+    box.split = splitting;
     void commitMessage(path, splitting).then((message) => message && setText((old) => (old.trim() === "" ? message : old)));
   }, [splitting, path]);
   // 合并停下了：说明框空着就填上 git 准备好的合并说明
@@ -696,27 +743,20 @@ function CommitCard() {
 
   const toggleAmend = async () => {
     const next = !amend;
-    setAmend(next);
-    setPushedTo([]);
+    box.amend.value = next;
     if (!next) {
-      if (filled.current !== null && filled.current === text) setText("");
-      filled.current = null;
+      if (box.filled !== null && box.filled === text) setText("");
+      box.filled = null;
       return;
     }
     const live = connection();
-    if (!live) return;
-    // 上次提交已经推送过的：提交框下面先说一声，提交时还会再问
-    void live
-      .call<{ items: string[] }>("repo.branch.contains", { repo: path, commit: "HEAD", remote: true })
-      .then((got) => setPushedTo(got.items))
-      .catch(() => undefined);
-    if (text.trim() !== "") return;
+    if (!live || text.trim() !== "") return;
     try {
       const got = await live.call<{ items: { message: string }[] }>("repo.commit.get", { repo: path, ids: ["HEAD"] });
       const message = got.items[0]?.message.trimEnd() ?? "";
       setText((old) => {
-        if (old.trim() !== "") return old;
-        filled.current = message;
+        if (old.trim() !== "" || !box.amend.value) return old;
+        box.filled = message;
         return message;
       });
     } catch {
@@ -802,16 +842,18 @@ function CommitCard() {
     remember(sent.trim());
     // 提交期间又接着打字的：留着，只把「修改上次提交」取消掉
     setText((old) => (old === sent ? "" : old));
-    setAmend(false);
-    setPushedTo([]);
-    filled.current = null;
+    box.amend.value = false;
+    box.filled = null;
+    clearWriting(box);
     if (point && !options.push) notifyWritten(t("已修改上次提交"), point, end);
     if (options.push) void push();
   };
 
   // 首行按字算（同电脑版 chars().count()），不按 UTF-16 码元
   const title = [...text.split("\n")[0].trimEnd()].length;
-  const can = merging ? !conflicted : text.trim() !== "" && (amend || staged > 0);
+  const writing = useWriting(box, amend || staged > 0);
+  const row = useTight();
+  const can = !writing.busy && (merging ? !conflicted : text.trim() !== "" && (amend || staged > 0));
   const hint = list?.truncated
     ? list.truncated
     : // 有冲突的算在未暂存里，要先解决（横幅里写着），不说「不会提交」
@@ -833,19 +875,7 @@ function CommitCard() {
           : t("提交");
   const short = merging ? t("提交合并") : amend ? t("修改提交") : staged > 0 ? tf("提交（{n}）", { n: staged }) : t("提交");
   const input = (
-    <textarea
-      placeholder={t("提交说明（首行为标题）")}
-      aria-label={t("提交说明")}
-      value={text}
-      spellcheck={false}
-      onInput={(event) => setText(event.currentTarget.value)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
-          event.preventDefault();
-          if (can) void commit();
-        }
-      }}
-    />
+    <MessageBox value={text} compact={compact} readOnly={writing.busy} onInput={setText} onCommit={() => can && void commit()} />
   );
   commitKey = () => {
     if (can) void commit();
@@ -889,14 +919,14 @@ function CommitCard() {
               </button>
             )}
           </div>
-          <div class="row">
+          <div class="row" ref={row}>
             {!merging && (
               <button
                 class={`amend ${amend ? "on" : ""}`}
                 aria-pressed={amend}
                 // 还没有提交的仓库：没有可修改的
-                disabled={now?.ready === true && !now.head}
-                title={now?.ready === true && !now.head ? t("暂无提交") : undefined}
+                disabled={writing.busy || (now?.ready === true && !now.head)}
+                title={now?.ready === true && !now.head ? t("暂无提交") : t("修改上次提交")}
                 onClick={() => void toggleAmend()}
               >
                 <Icon name="pen" />
@@ -908,7 +938,7 @@ function CommitCard() {
               up
               class="recent"
               button={(open, toggle) => (
-                <button class={`ib ${open ? "on" : ""}`} title={t("最近使用")} onClick={toggle}>
+                <button class={`ib ${open ? "on" : ""}`} title={t("最近使用")} disabled={writing.busy} onClick={toggle}>
                   <Icon name="clock" />
                 </button>
               )}
@@ -932,6 +962,7 @@ function CommitCard() {
                 );
               }}
             </Popup>
+            {!merging && <CommitWriter repo={path} look={writing} />}
             <span class="sp" />
             {ident !== undefined && (
               <button
@@ -990,9 +1021,23 @@ function CommitCard() {
           </div>
         </div>
       )}
-      {(hint || title > 0) && (
+      {(writing.line || hint || title > 0) && (
         <div class="chint">
-          <span title={hint}>{hint}</span>
+          {writing.line ? (
+            <>
+              <span class={`cgl ${writing.line.bad ? "bad" : ""}`} title={writing.line.text}>
+                {writing.line.text}
+              </span>
+              {writing.line.button && (
+                <button class="lk" onClick={() => writing.line && writingAct(box, path, writing.line.act)}>
+                  {writing.line.button}
+                </button>
+              )}
+              <i />
+            </>
+          ) : (
+            <span title={hint}>{hint}</span>
+          )}
           {title > 0 && (
             <b class={title > 72 ? "bad" : title > 50 ? "warn" : ""} title={t("首行建议不超过 50 字符，最多 72 字符")}>
               {tf("首行 {n}/50", { n: title })}
