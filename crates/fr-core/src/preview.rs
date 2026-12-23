@@ -252,9 +252,11 @@ impl Sheet {
 pub(crate) fn widest<'a>(of: impl IntoIterator<Item = &'a str>) -> String {
     let mut found = (0, "");
     for cell in of {
-        // 字节数不到现在最宽的，显示出来也宽不过它
-        if cell.len() > found.0 {
-            let width = cells(cell, WIDEST_MAX).0;
+        // 界面的字体里数字、字母比半个汉字宽一点（23 比 40）：「1599」比「单价」宽
+        if cell.len() * 23 > found.0 {
+            let (width, end) = cells(cell, WIDEST_MAX);
+            let narrow = 2 * cell[..end].chars().count() - width;
+            let width = width * 20 + narrow * 3;
             if width > found.0 {
                 found = (width, cell);
             }
@@ -356,6 +358,8 @@ mod tests {
         assert_eq!(columns[1].widest, "a b");
         assert_eq!(columns[2].widest.chars().count(), 40);
         assert_eq!(columns[2].name, "C");
+        let prices = sheet(&[&["单价"], &["399"], &["1599"]]).columns();
+        assert_eq!(prices[0].widest, "1599");
     }
 
     #[test]
