@@ -410,7 +410,8 @@ impl TerminalView {
                 return;
             }
             // 正在连的时候按回车不管；连接断了是重新接上，别的是重新开
-            if key == "enter" && self.connecting.is_none() && self.watch.is_none() {
+            if key == "enter" && self.connecting.is_none() && self.watch.is_none() && !self.embedded
+            {
                 // 进程结束了按 Enter 是重新启动：从预设开的再输入一遍；连接断了只是重新接上，不再输入
                 if self.exited.is_some() {
                     self.run_armed = self.run.is_some();

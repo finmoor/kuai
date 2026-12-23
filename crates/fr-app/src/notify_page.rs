@@ -9,7 +9,7 @@ use fr_core::i18n::{tr, tr_key};
 use fr_core::notice::{Board, Draft, Filled, Row, method};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
-use fr_ui::plugin_form::{self, Changed, Layout, PluginForm};
+use fr_ui::plugin_form::{self, Changed, Layout, PluginForm, Source};
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -554,8 +554,18 @@ impl NotifyForm {
                 None => Default::default(),
             };
             let fields = channel.fields.clone();
-            let form =
-                cx.new(|cx| PluginForm::new(&fields, &values, &set, Layout::Beside, window, cx));
+            let page = self.page.read(cx);
+            let (app, host) = (page.app.clone(), page.key.clone());
+            let source = Source::of("notify", key, &self.draft.id);
+            let form = cx.new(|cx| {
+                PluginForm::new(&fields, &values, &set, Layout::Beside, window, cx).on_host(
+                    &app,
+                    &host,
+                    Some(source),
+                    true,
+                    cx,
+                )
+            });
             self._subscriptions
                 .push(cx.subscribe(&form, |this, _, _: &Changed, cx| this.quiet(cx)));
             self.forms.insert(key.to_string(), form);

@@ -1,16 +1,17 @@
 //! 插件带来的命令（[`fr_core::offers`] 的 `command`）：会话、文件、仓库的右键菜单最下面一组，右边小字写是
-//! 哪个插件的。点了交给主机上的插件做：回一句话就提示一次，要打开网址、复制的在这台电脑上做。
+//! 哪个插件的。点了交给主机上的插件做，做完照它回的办（[`plugin_work`]）。
 
 use fr_core::offers::Offer;
-use fr_core::plugins::{Outcome, RunAsk, Target};
+use fr_core::plugins::{Outcome, RunAsk, Target, method};
 use fr_core::tf;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use serde_json::json;
 
 use crate::app_state::AppState;
+use crate::plugin_work::{self, Job};
 
 /// 菜单最下面加上主机 `machine` 的插件对 `target` 这种对象的命令；没有的、主机没连着的不加。
 pub fn items(
@@ -78,42 +79,38 @@ fn run(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(conn) = app.read(cx).live_conn(machine) else {
-        return;
-    };
     let name = command.shown().to_string();
-    let done = conn.plugin_run(&RunAsk {
+    let job = Job {
+        name: name.clone(),
+        plugin: command.plugin.clone(),
+    };
+    let ask = json!(RunAsk {
         plugin: command.plugin,
         command: command.id,
         target,
     });
-    window
-        .spawn(cx, async move |cx| {
-            let done = done.await;
-            cx.update(|window, cx| match done {
-                Ok(done) => apply(&name, &done, window, cx),
-                Err(err) => {
-                    let title = tf!("「{name}」失败", name = name);
-                    let note = crate::failure::failed(title, &format!("{err:#}"));
-                    window.push_notification(note, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
+    let (at, key) = (app.clone(), machine.to_string());
+    let done = move |done: Result<Option<Outcome>, String>, window: &mut Window, cx: &mut App| {
+        finish(&at, &key, &name, done, window, cx)
+    };
+    plugin_work::run(app, machine, job, (method::RUN, ask), window, cx, done);
 }
 
-/// 照插件回的做：复制、打开网址、提示一句。
-fn apply(name: &str, done: &Outcome, window: &mut Window, cx: &mut App) {
-    if !done.copy.is_empty() {
-        cx.write_to_clipboard(ClipboardItem::new_string(done.copy.clone()));
-    }
-    if !done.url.is_empty() {
-        crate::shell::report(crate::shell::open_link(&done.url), window, cx);
-    }
-    let text = done.note();
-    if !text.is_empty() {
-        let note = Notification::info(text).title(name.to_string());
-        window.push_notification(note, cx);
+/// 做完了：照插件回的做；没做成的说原因，取消了的不说。
+pub fn finish(
+    app: &Entity<AppState>,
+    key: &str,
+    name: &str,
+    done: Result<Option<Outcome>, String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match done {
+        Ok(None) => {}
+        Ok(Some(done)) => plugin_work::settle(app, key, name, &done, window, cx),
+        Err(err) => {
+            let title = tf!("「{name}」失败", name = name);
+            window.push_notification(crate::failure::failed(title, &err), cx);
+        }
     }
 }

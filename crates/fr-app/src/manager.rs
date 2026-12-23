@@ -1531,7 +1531,7 @@ impl ManagerView {
             .then(|| {
                 (self.plugins.as_ref())
                     .filter(|(page, _)| page.read(cx).key() == host)
-                    .map_or(0, |(page, _)| page.read(cx).waiting())
+                    .map_or(0, |(page, _)| page.read(cx).waiting(cx))
             });
         let shown = self.shown_section(&host, cx);
         let item = |section: Section, icon: IconName, label: &'static str, count: Option<usize>| {

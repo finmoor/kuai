@@ -82,6 +82,62 @@ pub fn open(app: Entity<AppState>, host: String, url: String, window: &mut Windo
     );
 }
 
+/// 悄悄转着的一条（插件页面里的网页）：不进主机页的清单，丢掉就停。
+pub struct Held {
+    pub local: u16,
+    _stream: ForwardStream,
+}
+
+/// 把主机 `host` 的端口 `port` 转到本机，给看着的网页用。
+pub fn hold(
+    app: &Entity<AppState>,
+    host: &str,
+    port: u16,
+    cx: &mut App,
+) -> impl Future<Output = Result<Held, String>> + 'static + use<> {
+    let asked = ask(app, host, port, cx);
+    async move {
+        let (local, stream) = asked?.await?;
+        Ok(Held {
+            local,
+            _stream: stream,
+        })
+    }
+}
+
+/// 请本机的 kuaid 起转发：回本机端口和守着它的流。
+#[allow(clippy::type_complexity)]
+fn ask(
+    app: &Entity<AppState>,
+    host: &str,
+    port: u16,
+    cx: &mut App,
+) -> Result<impl Future<Output = Result<(u16, ForwardStream), String>> + 'static + use<>, String> {
+    let Some((name, jumps)) = app.read(cx).forward_names(host) else {
+        return Err(tr("未找到主机设置").to_string());
+    };
+    if app.read(cx).server_disabled(host) {
+        return Err(tr("主机已停用").to_string());
+    }
+    // 它照自己那份名单连：这边刚改的先等交到它那里
+    let (local, synced) = app.update(cx, |app, cx| (app.connect_local(cx), app.local_synced()));
+    let ask = HostForward {
+        host: host.to_string(),
+        port,
+        ..HostForward::default()
+    };
+    Ok(async move {
+        let local = local.await.map_err(|err| err.to_string())?;
+        synced.await;
+        let mut stream = local.host_forward(&ask, Some(&name), &jumps);
+        match stream.next().await {
+            Some(Ok(local)) => Ok((local, stream)),
+            Some(Err(err)) => Err(format!("{err:#}")),
+            None => Err(tr("主机连接已断开").to_string()),
+        }
+    })
+}
+
 /// 请本机的 kuaid 起转发，开起来了打开浏览器。
 fn start(
     app: Entity<AppState>,
@@ -91,32 +147,12 @@ fn start(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some((name, jumps)) = app.read(cx).forward_names(&host) else {
+    let Ok(asked) = ask(&app, &host, port, cx) else {
         return;
-    };
-    if app.read(cx).server_disabled(&host) {
-        return;
-    }
-    // 它照自己那份名单连：这边刚改的先等交到它那里
-    let (local, synced) = app.update(cx, |app, cx| (app.connect_local(cx), app.local_synced()));
-    let ask = HostForward {
-        host: host.clone(),
-        port,
-        ..HostForward::default()
     };
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
-        let opened = async {
-            let local = local.await.map_err(|err| err.to_string())?;
-            synced.await;
-            let mut stream = local.host_forward(&ask, Some(&name), &jumps);
-            match stream.next().await {
-                Some(Ok(local)) => Ok((local, stream)),
-                Some(Err(err)) => Err(format!("{err:#}")),
-                None => Err(tr("主机连接已断开").to_string()),
-            }
-        }
-        .await;
+        let opened = asked.await;
         handle
             .update(cx, |_, window, cx| match opened {
                 Ok((local, stream)) => {

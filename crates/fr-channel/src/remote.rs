@@ -10,7 +10,7 @@
 
 use fr_core::i18n::tr;
 use fr_core::tf;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead as _, BufReader, BufWriter, Cursor, Read, Write};
 #[cfg(unix)]
@@ -28,11 +28,11 @@ use fr_core::exe::launch;
 use fr_core::moment::Moment;
 use fr_core::operation::Operation;
 use fr_core::protocol::{
-    self, ApiError, Archived, Ask, AskHosts, Bundle, DaemonStatus, DialFailure, DirListing,
-    FilePut, FilePutReply, FsEntry, FsStat, FsWrite, FsWritten, GitResult, Hello, HelloAsk,
-    HostEvent, HostForward, HostSecret, HostSecretSet, HostTest, HostTested, HostsInfo, Request,
-    Response, SecretKind, SecretStatus, SubRepos, SystemAsk, SystemInfo, TermExit, TermInfo,
-    TermMarks, TermOpen, TermOpened, method as m,
+    self, ApiError, Archived, Ask, AskForm, AskHosts, Bundle, DaemonStatus, DialFailure,
+    DirListing, FilePut, FilePutReply, FsEntry, FsStat, FsWrite, FsWritten, GitResult, Hello,
+    HelloAsk, HostEvent, HostForward, HostSecret, HostSecretSet, HostTest, HostTested, HostsInfo,
+    Request, Response, SecretKind, SecretStatus, SubRepos, SystemAsk, SystemInfo, TermExit,
+    TermInfo, TermMarks, TermOpen, TermOpened, method as m,
 };
 use fr_core::repo::Snapshot;
 use fr_core::ssh::no_window;
@@ -46,6 +46,7 @@ use futures::future::{self, BoxFuture};
 use serde_json::{Value, json};
 
 use crate::binaries::Binaries;
+use crate::plugin::{FormAsk, FormEvent, FormOwner, Work, WorkItem};
 use crate::{
     AgentStream, ArchiveStream, Backlog, ChangeStream, GitOutput, GitStream, PromptHost,
     StateStream, StreamItem, TaskStream, TermItem, TermListStream, TermStream, UploadItem,
@@ -74,10 +75,14 @@ pub struct Connection {
     inner: Arc<Inner>,
 }
 
-struct Inner {
+pub(crate) struct Inner {
     /// 交给写线程的请求；取走（变成 None）就关闭连接
     outgoing: Mutex<Option<Outgoing>>,
     pending: Mutex<HashMap<u64, Pending>>,
+    /// 途中要人填过表单的请求：结束时告诉界面收起来（见 [`crate::init_forms`]）
+    forms: Mutex<HashSet<u64>>,
+    /// 连的是哪台主机（`hello.machine`）
+    machine: Mutex<String>,
     next_id: AtomicU64,
     alive: AtomicBool,
     link: Arc<Link>,
@@ -119,6 +124,8 @@ pub(crate) enum Pending {
     Repo(mpsc::UnboundedSender<Result<Snapshot>>, Items),
     /// `operation.wait`：变了来一份，最后是做完的样子
     Operation(mpsc::UnboundedSender<Result<Operation>>),
+    /// 插件做一件事：途中的进度，最后是它回的
+    Work(mpsc::UnboundedSender<Result<WorkItem>>),
 }
 
 /// 等着本机的 kuaid 连主机、测试连接：途中的进度报给谁，它替 ssh 问的话怎么问。
@@ -562,6 +569,7 @@ impl Connection {
             let hello = joined.await?;
             self.hello = serde_json::from_value(hello).context(tr("常驻进程握手响应格式错误"))?;
             fr_core::program::hosted(&self.hello.machine, &self.hello.programs);
+            *self.inner.machine.lock().unwrap() = self.hello.machine.clone();
             self.destination = host;
             self.local = false;
             self.installed = installing.load(Ordering::Relaxed);
@@ -1773,14 +1781,40 @@ impl Connection {
         self.samples(m::SYSTEM_WATCH, json!(ask))
     }
 
-    fn samples<T>(&self, method: &str, params: Value) -> crate::Samples<T> {
+    pub(crate) fn samples<T>(&self, method: &str, params: Value) -> crate::Samples<T> {
         let (tx, rx) = mpsc::unbounded();
+        let cancel = self.stream_of(method, params, Pending::Load(tx.clone()), |err| {
+            let _ = tx.unbounded_send(Err(err));
+        });
+        crate::Samples {
+            rx,
+            _cancel: Box::new(cancel),
+            what: std::marker::PhantomData,
+        }
+    }
+
+    pub(crate) fn work(&self, method: &str, params: Value) -> Work {
+        let (tx, rx) = mpsc::unbounded();
+        let cancel = self.stream_of(method, params, Pending::Work(tx.clone()), |err| {
+            let _ = tx.unbounded_send(Err(err));
+        });
+        Work {
+            rx,
+            owner: self.inner.owner(cancel.id),
+            _cancel: Box::new(cancel),
+        }
+    }
+
+    /// 发一个一块块回的请求；发不出去的经 `failed` 交出原因。回的丢弃就是取消。
+    fn stream_of(
+        &self,
+        method: &str,
+        params: Value,
+        pending: Pending,
+        failed: impl FnOnce(anyhow::Error),
+    ) -> CancelOnDrop {
         let id = self.inner.next_id();
-        self.inner
-            .pending
-            .lock()
-            .unwrap()
-            .insert(id, Pending::Load(tx.clone()));
+        self.inner.pending.lock().unwrap().insert(id, pending);
         let request = Request {
             id,
             method: method.into(),
@@ -1789,15 +1823,11 @@ impl Connection {
         };
         if let Err(err) = self.inner.send(request, Vec::new()) {
             self.inner.pending.lock().unwrap().remove(&id);
-            let _ = tx.unbounded_send(Err(err));
+            failed(err);
         }
-        crate::Samples {
-            rx,
-            _cancel: Box::new(CancelOnDrop {
-                inner: Arc::downgrade(&self.inner),
-                id,
-            }),
-            what: std::marker::PhantomData,
+        CancelOnDrop {
+            inner: Arc::downgrade(&self.inner),
+            id,
         }
     }
 
@@ -2688,7 +2718,10 @@ impl Inner {
 
     /// kuaid 替主机上的 git、替连主机的 ssh 要密码、口令、确认主机密钥：在另一个线程里问用户（要等
     /// 用户填），再把回答发回去。
-    fn ask(self: &Arc<Self>, ask: Ask) {
+    fn ask(self: &Arc<Self>, mut ask: Ask) {
+        if let Some(form) = ask.form.take() {
+            return self.ask_form(ask, *form);
+        }
         // 连主机、测试连接、转发端口途中问的：写明是替哪台问的；连主机时目标主机的回答记下，连上
         // 以后问要不要存
         let (host, typed) = match self.pending.lock().unwrap().get(&ask.request) {
@@ -2698,9 +2731,7 @@ impl Inner {
         };
         let inner = Arc::downgrade(self);
         std::thread::spawn(move || {
-            // 插件要人填的表单还没有对话框：当取消
-            let answer = (crate::prompt_handler())
-                .filter(|_| ask.form.is_none())
+            let answer = crate::prompt_handler()
                 .and_then(|handler| handler(&ask.prompt, host.as_ref(), ask.retry));
             if let (Some(answer), Some(typed)) = (&answer, typed)
                 && let Some(kind) = crate::login_secret(&ask.prompt)
@@ -2708,15 +2739,56 @@ impl Inner {
                 *typed.lock().unwrap() = Some((kind, answer.clone()));
             }
             if let Some(inner) = inner.upgrade() {
-                let reply = Request {
-                    id: 0,
-                    method: m::ANSWER.into(),
-                    params: json!({ "id": ask.id, "answer": answer }),
-                    bytes: 0,
-                };
-                let _ = inner.send(reply, Vec::new());
+                inner.answer(ask.id, answer);
             }
         });
+    }
+
+    /// 回答提问 `id`；None 是取消。
+    pub(crate) fn answer(&self, id: u64, answer: Option<String>) {
+        let reply = Request {
+            id: 0,
+            method: m::ANSWER.into(),
+            params: json!({ "id": id, "answer": answer }),
+            bytes: 0,
+        };
+        let _ = self.send(reply, Vec::new());
+    }
+
+    /// 插件要人填的交给界面（[`crate::init_forms`]）；没有界面的当取消。
+    fn ask_form(self: &Arc<Self>, ask: Ask, form: AskForm) {
+        let Some(handler) = crate::plugin::form_handler() else {
+            return self.answer(ask.id, None);
+        };
+        // 那件事已经不等了（取消了）：不弹。不知道是哪件的（编号 0）照弹
+        if ask.request != 0 && !self.pending.lock().unwrap().contains_key(&ask.request) {
+            return self.answer(ask.id, None);
+        }
+        self.forms.lock().unwrap().insert(ask.request);
+        handler(FormEvent::Ask(FormAsk {
+            form,
+            owner: self.owner(ask.request),
+            server: ask.server.unwrap_or_default(),
+            machine: self.machine.lock().unwrap().clone(),
+            inner: Arc::downgrade(self),
+            id: ask.id,
+        }));
+    }
+
+    fn owner(&self, request: u64) -> FormOwner {
+        FormOwner {
+            conn: std::ptr::from_ref(self) as usize,
+            request,
+        }
+    }
+
+    /// 请求 `id` 结束了：它名下还没答的表单收起来。
+    fn end_forms(&self, id: u64) {
+        if self.forms.lock().unwrap().remove(&id)
+            && let Some(handler) = crate::plugin::form_handler()
+        {
+            handler(FormEvent::End(self.owner(id)));
+        }
     }
 
     /// 把一条响应交给等它的 future 或流。
@@ -2854,6 +2926,14 @@ impl Inner {
                         let _ = tx.unbounded_send(parsed(now));
                     }
                 }
+                Some(Pending::Work(tx)) => {
+                    let progress = (response.result.as_mut())
+                        .and_then(|chunk| chunk.get_mut("progress"))
+                        .map(Value::take);
+                    if let Some(progress) = progress {
+                        let _ = tx.unbounded_send(parsed(progress).map(WorkItem::Progress));
+                    }
+                }
                 _ => {}
             }
             let stop = lagging || broken;
@@ -2874,6 +2954,7 @@ impl Inner {
             return;
         };
         drop(pending);
+        self.end_forms(response.id);
         let outcome = match response.error {
             Some(err) => Err(anyhow::Error::from(err)),
             None => Ok(response.result.unwrap_or(Value::Null)),
@@ -2964,6 +3045,9 @@ impl Inner {
             Pending::Operation(tx) => {
                 let _ = tx.unbounded_send(outcome.and_then(parsed));
             }
+            Pending::Work(tx) => {
+                let _ = tx.unbounded_send(outcome.map(WorkItem::Done));
+            }
         }
     }
 
@@ -2980,6 +3064,10 @@ impl Inner {
         } else {
             tf!("{reason}：{tail}", reason, tail)
         };
+        let asked: Vec<u64> = self.forms.lock().unwrap().iter().copied().collect();
+        for id in asked {
+            self.end_forms(id);
+        }
         for (_, waiter) in self.pending.lock().unwrap().drain() {
             match waiter {
                 Pending::Call(tx) => {
@@ -3024,6 +3112,9 @@ impl Inner {
                 Pending::Operation(tx) => {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
+                Pending::Work(tx) => {
+                    let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
+                }
                 Pending::Watch(_) => {}
             }
         }
@@ -3045,6 +3136,7 @@ impl Drop for CancelOnDrop {
         if was_pending {
             inner.cancel(self.id);
         }
+        inner.end_forms(self.id);
     }
 }
 
@@ -3137,6 +3229,8 @@ fn start(pipes: Pipes, remote: Option<&str>) -> Result<(Arc<Inner>, Hello)> {
     let inner = Arc::new(Inner {
         outgoing: Mutex::new(Some(tx)),
         pending: Mutex::default(),
+        forms: Mutex::default(),
+        machine: Mutex::new(hello.machine.clone()),
         next_id: AtomicU64::new(1),
         alive: AtomicBool::new(true),
         link,
@@ -4053,5 +4147,111 @@ mod tests {
         let err = items[0].as_ref().unwrap_err();
         assert_eq!(ApiError::code_of(err), Some(ErrorCode::Conflict));
         assert!(conn.is_alive());
+    }
+
+    #[test]
+    fn 插件做一件事_进度和结果_途中的表单交给界面_不做了就收起来() {
+        use futures::StreamExt as _;
+        // 表单都交到这里（整个进程只能设一次）
+        static FORMS: Mutex<Vec<FormEvent>> = Mutex::new(Vec::new());
+        crate::init_forms(|event| FORMS.lock().unwrap().push(event));
+        let taken = |count: usize| {
+            for _ in 0..500 {
+                if FORMS.lock().unwrap().len() >= count {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::mem::take(&mut *FORMS.lock().unwrap())
+        };
+        let (tx, sent) = std::sync::mpsc::channel::<Request>();
+        let mut work = 0;
+        let conn = fake_kuaid(move |request, reply| {
+            let _ = tx.send(request.clone());
+            match request.method.as_str() {
+                "plugin.view.action" => {
+                    work = request.id;
+                    reply(Response {
+                        id: work,
+                        chunk: true,
+                        result: Some(
+                            json!({ "progress": { "plugin": "a", "done": 1, "total": 4 } }),
+                        ),
+                        ..Response::default()
+                    });
+                    let mut ask = Ask::new(41, work, "验证码");
+                    ask.form = Some(Box::new(AskForm {
+                        plugin: "a".into(),
+                        title: "验证码".into(),
+                        ..AskForm::default()
+                    }));
+                    reply(Response {
+                        ask: Some(ask),
+                        ..Response::default()
+                    });
+                }
+                m::ANSWER if request.params["answer"].is_string() => {
+                    reply(done(work, json!({ "message": "好了" })));
+                }
+                _ => {}
+            }
+        });
+        let next = || sent.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        // 要进度的写在参数里；进度、表单、结果依次来；答的是值的 JSON 文字
+        let ask = fr_core::view::ActionAsk {
+            view: "v1".into(),
+            action: "go".into(),
+            ..Default::default()
+        };
+        let mut stream = conn.plugin_view_action(&ask);
+        assert_eq!(
+            next().params,
+            json!({ "view": "v1", "action": "go", "progress": true })
+        );
+        let (first, mut stream) = within(async move { (stream.next().await, stream) }.boxed());
+        match first {
+            Some(Ok(WorkItem::Progress(progress))) => {
+                assert_eq!((progress.done, progress.total), (1, 4))
+            }
+            _ => panic!("先来的是进度"),
+        }
+        let mut events = taken(1);
+        let Some(FormEvent::Ask(form)) = events.pop() else {
+            panic!("要人填的没有交给界面");
+        };
+        assert_eq!(
+            (form.form.title.as_str(), form.machine.as_str()),
+            ("验证码", "m-local")
+        );
+        let owner = form.owner;
+        form.answer(Some(r#"{"code":"12"}"#.into()));
+        assert_eq!(
+            next().params,
+            json!({ "id": 41, "answer": r#"{"code":"12"}"# })
+        );
+        let (last, stream) = within(async move { (stream.next().await, stream) }.boxed());
+        match last {
+            Some(Ok(WorkItem::Done(value))) => {
+                assert_eq!(crate::plugin_outcome(value).unwrap().message, "好了")
+            }
+            _ => panic!("最后是结果"),
+        }
+        // 做完了：这件事名下的都收起来
+        assert!(matches!(taken(1)[..], [FormEvent::End(one)] if one == owner));
+        drop(stream);
+
+        // 不等了（丢弃）：发取消，名下的也收起来
+        let stream = conn.plugin_view_action(&ask);
+        assert_eq!(next().method, "plugin.view.action");
+        let mut events = taken(1);
+        let Some(FormEvent::Ask(form)) = events.pop() else {
+            panic!("要人填的没有交给界面");
+        };
+        drop(stream);
+        assert_eq!(next().method, m::CANCEL);
+        assert!(matches!(taken(1)[..], [FormEvent::End(one)] if one == form.owner));
+        form.answer(None);
+        assert_eq!(next().params, json!({ "id": 41, "answer": null }));
     }
 }

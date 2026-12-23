@@ -381,9 +381,40 @@ pub fn actions_note(
     .autohide(false)
 }
 
+/// 页面里的按钮（网页的 `.btn`）：30 高、13 号字。
+pub fn page_button(button: Button, label: impl Into<SharedString>) -> Button {
+    sized_button(button, label.into(), 30., 13., 13.).rounded(px(8.))
+}
+
+/// 小一号的（网页的 `.btn.sm`）：一段说明底下、一行里的按钮。
+pub fn note_button(button: Button, label: impl Into<SharedString>) -> Button {
+    sized_button(button, label.into(), 26., 10., 12.5).rounded(px(8.))
+}
+
+/// 组件库的按钮只有几档大小，字号也改不了：字自己放进去。
+fn sized_button(button: Button, label: SharedString, height: f32, pad: f32, text: f32) -> Button {
+    button
+        .small()
+        .h(px(height))
+        .px(px(pad))
+        .accessibility_label(label.clone())
+        .child(div().text_size(text_px(text)).child(label))
+}
+
 /// 顶栏上的图标按钮（第五版 `.ib`，28 见方）；`on` 是它管的东西开着。会话页、Git、文件三页的顶栏
 /// 共用。
 pub fn head_button(id: impl Into<ElementId>, icon: IconName, on: bool, cx: &App) -> Stateful<Div> {
+    icon_button(id, icon, on, (28., 16.), cx)
+}
+
+/// 同上，自己定框和图标的大小。
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    on: bool,
+    (size, glyph): (f32, f32),
+    cx: &App,
+) -> Stateful<Div> {
     let theme = cx.theme();
     let (fg, muted, hover, selected) = (
         theme.foreground,
@@ -394,7 +425,7 @@ pub fn head_button(id: impl Into<ElementId>, icon: IconName, on: bool, cx: &App)
     div()
         .id(id)
         .flex_none()
-        .size(px(28.))
+        .size(px(size))
         .rounded(px(7.))
         .flex()
         .items_center()
@@ -403,7 +434,7 @@ pub fn head_button(id: impl Into<ElementId>, icon: IconName, on: bool, cx: &App)
         .text_color(if on { fg } else { muted })
         .when(on, |el| el.bg(selected))
         .when(!on, |el| el.hover(|s| s.bg(hover).text_color(fg)))
-        .child(Icon::new(icon).size(px(16.)))
+        .child(Icon::new(icon).size(px(glyph)))
 }
 
 /// 左栏的过滤框（第五版 `.flt`）：浅底、圆角，前面放大镜，没有边框。
@@ -605,13 +636,13 @@ pub fn confirm(
 pub fn confirm_in(
     title: String,
     description: String,
-    ok: &'static str,
+    ok: impl Into<SharedString>,
     danger: bool,
     window: &mut Window,
     cx: &mut App,
     action: impl Fn(&mut Window, &mut App) + 'static,
 ) {
-    let action = Rc::new(action);
+    let (ok, action): (SharedString, _) = (ok.into(), Rc::new(action));
     cancel_pending_tip(window, cx);
     window.open_alert_dialog(cx, move |alert, _, _| {
         let action = action.clone();
@@ -638,7 +669,7 @@ pub fn confirm_in(
                     )
                     .child(
                         Button::new("ok")
-                            .label(ok)
+                            .label(ok.clone())
                             .with_variant(if danger {
                                 ButtonVariant::Danger
                             } else {

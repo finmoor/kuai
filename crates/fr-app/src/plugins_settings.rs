@@ -1,28 +1,52 @@
-//! 插件页的「设置」：清单里声明的几样照着画（[`fr_ui::plugin_form`]），存到主机上。
+//! 插件的「设置」：清单里声明的几样照着画（[`fr_ui::plugin_form`]），存到主机上。
+
+use std::rc::Rc;
 
 use fr_core::i18n::tr;
-use fr_core::plugins::Settings;
-use fr_ui::plugin_form::{Changed, Layout, PluginForm};
+use fr_core::plugins::{Settings, Using};
+use fr_front::store::using_note;
+use fr_ui::app_state::AppState;
+use fr_ui::plugin_form::{Changed, Layout, PluginForm, Source};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::plugin_host::After;
+
 struct SettingsDialog {
     form: Entity<PluginForm>,
     /// 没填对的是哪一项
     error: Option<String>,
+    /// 写在「保存」左边：存了会断开哪些
+    note: String,
     _changed: Subscription,
 }
 
-/// 打开对话框。`save` 收到的是填好的值（密码类空着的不带，主机照存着的）。
+/// 打开插件 `name` 的对话框，它在主机 `at`（应用状态、设备键）上。`using` 是它正开着的；`save` 收到的是填好的
+/// 值（密码类空着的不带，主机照存着的）；`after` 是没存就关了以后接着做的。
+#[allow(clippy::too_many_arguments)]
 pub fn open(
+    at: (Entity<AppState>, String),
+    name: &str,
     settings: Settings,
+    using: impl Future<Output = Using> + 'static,
     save: impl Fn(fr_core::form::Values, &mut Window, &mut App) + 'static,
+    after: Option<After>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let (app, key) = at;
+    // 它自己就是密钥来源的：设置里的密码不能再向它取
+    let refs = (app.read(cx).live_conn(&key)).is_some_and(|conn| {
+        (fr_front::view::tabs(&conn.hello.machine, "secret").iter()).all(|one| one.plugin != name)
+    });
+    let source = Source {
+        plugin: name.to_string(),
+        of: "setting".to_string(),
+        saved: String::new(),
+    };
     let view = cx.new(|cx| {
         let form = cx.new(|cx| {
             PluginForm::new(
@@ -33,6 +57,7 @@ pub fn open(
                 window,
                 cx,
             )
+            .on_host(&app, &key, Some(source), refs, cx)
         });
         let changed = cx.subscribe(&form, |this: &mut SettingsDialog, _, _: &Changed, cx| {
             this.error = None;
@@ -41,14 +66,26 @@ pub fn open(
         SettingsDialog {
             form,
             error: None,
+            note: String::new(),
             _changed: changed,
         }
     });
-    let save = std::rc::Rc::new(save);
+    view.update(cx, |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
+            let note = using_note(&using.await);
+            this.update_in(cx, |this, window, _| {
+                this.note = note;
+                window.refresh();
+            })
+            .ok();
+        })
+        .detach();
+    });
+    let save = Rc::new(save);
     let first_build = std::cell::Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if first_build.replace(false)
-            && let Some(input) = view.read(cx).form.read(cx).input(0).cloned()
+            && let Some(input) = view.read(cx).form.read(cx).first_input().cloned()
         {
             input.focus_handle(cx).focus(window, cx);
         }
@@ -68,7 +105,17 @@ pub fn open(
                 }
             }
         };
-        let enter = submit.clone();
+        let leave = {
+            let after = after.clone();
+            move |window: &mut Window, cx: &mut App| {
+                if let Some(after) = after.clone() {
+                    window.defer(cx, move |window, cx| after(window, cx));
+                }
+            }
+        };
+        let (enter, cancel) = (submit.clone(), leave.clone());
+        let muted = cx.theme().muted_foreground;
+        let note = view.read(cx).note.clone();
         dialog
             .title(settings.title.clone())
             .w(px(520.))
@@ -76,14 +123,32 @@ pub fn open(
                 enter(window, cx);
                 false
             })
+            .on_cancel(move |_, window, cx| {
+                cancel(window, cx);
+                true
+            })
             .child(view.clone())
             .footer(
                 DialogFooter::new()
-                    .child(
-                        Button::new("cancel")
-                            .label(tr("取消"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
+                    .when(!note.is_empty(), |footer| {
+                        footer.child(
+                            div()
+                                .id("plugin-settings-note")
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
+                                .self_center()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(note),
+                        )
+                    })
+                    .child(Button::new("cancel").label(tr("取消")).on_click(
+                        move |_, window, cx| {
+                            window.close_dialog(cx);
+                            leave(window, cx);
+                        },
+                    ))
                     .child(
                         Button::new("ok")
                             .primary()

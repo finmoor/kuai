@@ -128,6 +128,12 @@ pub fn fill(
     window: &mut Window,
     cx: &mut App,
 ) {
+    append(id, text, window, cx);
+    (cx.default_global::<Noted>().0).insert(id.clone(), (entry, notes));
+}
+
+/// 往对话会话 `id` 的输入框里接一段字，已有的字留在前面。对话页没开着也行（同 [`fill`]）。
+pub fn append(id: &TermId, text: &str, window: &mut Window, cx: &mut App) {
     let saved = cx
         .try_global::<Composers>()
         .and_then(|composers| composers.0.get(id).cloned());
@@ -150,7 +156,6 @@ pub fn fill(
         input.set_value(text, window, cx);
         input.set_selected_range(end..end, cx);
     });
-    (cx.default_global::<Noted>().0).insert(id.clone(), (entry, notes));
 }
 
 /// 发出去了、会话里还没出现的话（淡显）。

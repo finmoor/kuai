@@ -227,21 +227,32 @@ fn save_places(cx: &mut App) {
         .update(cx, |app, cx| app.set_extra_windows(places, cx));
 }
 
-/// 再开一个窗口，看主机 `host`；`repo` 有值时一开始就显示这个仓库（`files` 为真是文件页，不然是
-/// Git 页）。主窗口藏着就先把它拿出来用。新窗口比最前面的那个偏一点，不叠在正上面。
-pub(crate) fn open(
-    host: String,
-    repo: Option<(RepoEntry, bool)>,
-    place: Option<WindowState>,
-    cx: &mut App,
-) {
+/// 新窗口一开始显示什么。
+pub(crate) enum First {
+    /// 仓库；为真是文件页，不然是 Git 页
+    Repo(RepoEntry, bool),
+    /// 插件的页面（`插件/编号`）
+    Plugin(String),
+}
+
+impl First {
+    fn show(self, ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+        match self {
+            First::Repo(entry, files) => ws.show_repo(entry, files, window, cx),
+            First::Plugin(key) => ws.show_plugin(&key, None, window, cx),
+        }
+    }
+}
+
+/// 再开一个窗口，看主机 `host`；`first` 有值时一开始就显示它，没有的是会话页。主窗口藏着就先把它拿出来用。新窗口比最前面的那个偏一点，不叠在正上面。
+pub(crate) fn open(host: String, first: Option<First>, place: Option<WindowState>, cx: &mut App) {
     if parked()
         && let Some(primary) = primary(cx)
     {
         on(&primary, cx, |ws, window, cx| {
             ws.unpark(Some(host), window, cx);
-            if let Some((entry, files)) = repo {
-                ws.show_repo(entry, files, window, cx);
+            if let Some(first) = first {
+                first.show(ws, window, cx);
             }
         });
         return;
@@ -269,12 +280,10 @@ pub(crate) fn open(
         let workspace =
             cx.new(|cx| Workspace::new(shared.app, shared.updater, shared.board, role, window, cx));
         register(&workspace, window.window_handle(), cx);
-        if let Some((entry, files)) = repo {
+        if let Some(first) = first {
             let opener = workspace.downgrade();
             window.defer(cx, move |window, cx| {
-                opener
-                    .update(cx, |ws, cx| ws.show_repo(entry, files, window, cx))
-                    .ok();
+                opener.update(cx, |ws, cx| first.show(ws, window, cx)).ok();
             });
         }
         workspace

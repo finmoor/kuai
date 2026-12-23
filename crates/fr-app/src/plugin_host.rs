@@ -1,0 +1,525 @@
+//! 一台主机上的插件（[`fr_core::plugins`]）：读到的那一份，改动和几个对话框（启用前的确认、设置、复制、卸载）。
+//! 「管理此主机 → 插件」、「AI 程序」页的提供方、插件的页面、标题栏标签的菜单用的是同一份（[`HostPlugins::of`]）。
+//!
+//! 更新、停用、卸载、改设置会断开它正开着的连接、页面：先说清楚断开哪些。
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use fr_core::i18n::{tr, tr_key};
+use fr_core::plugins::{
+    Configure, Confirm, Named, PluginRow, Plugins, Remove, Source, Using, View, method,
+};
+use fr_front::store::{StoreWork, store_ask, using_text};
+use fr_ui::app_state::AppState;
+use fr_ui::ui;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use serde_json::{Value, json};
+
+pub struct HostPlugins {
+    app: Entity<AppState>,
+    key: String,
+    /// 主机回的整份，和照它算好的
+    list: Option<(Plugins, View)>,
+    /// 上一次没读成的原因
+    error: Option<String>,
+    loading: bool,
+    /// 正在等主机做完一个改动：按钮灰着
+    busy: bool,
+    /// 这一端正在装、正在更新的，和没成的：写在那一行
+    works: Vec<StoreWork>,
+}
+
+/// 各台主机的，按设备键。
+#[derive(Default)]
+struct All(HashMap<String, Entity<HostPlugins>>);
+
+impl Global for All {}
+
+/// 对话框关了以后做的事。
+pub type After = Rc<dyn Fn(&mut Window, &mut App)>;
+
+impl HostPlugins {
+    /// 主机 `key` 的那一份；第一次用到时建，先读一遍。
+    pub fn of(app: &Entity<AppState>, key: &str, cx: &mut App) -> Entity<HostPlugins> {
+        if let Some(one) = cx.default_global::<All>().0.get(key) {
+            return one.clone();
+        }
+        let one = cx.new(|cx| {
+            let mut this = HostPlugins {
+                app: app.clone(),
+                key: key.to_string(),
+                list: None,
+                error: None,
+                loading: false,
+                busy: false,
+                works: Vec::new(),
+            };
+            this.load(cx);
+            this
+        });
+        let all = cx.default_global::<All>();
+        all.0.insert(key.to_string(), one.clone());
+        one
+    }
+
+    pub fn app(&self) -> &Entity<AppState> {
+        &self.app
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// 读到的那一份；没读到是 None。
+    pub fn view(&self) -> Option<&View> {
+        self.list.as_ref().map(|(_, view)| view)
+    }
+
+    /// 主机回的整份。
+    pub fn plugins(&self) -> Option<&Plugins> {
+        self.list.as_ref().map(|(list, _)| list)
+    }
+
+    /// 没读成的原因；读到过的是 None（留着上次的）。
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref().filter(|_| self.list.is_none())
+    }
+
+    pub fn row(&self, name: &str) -> Option<&PluginRow> {
+        self.view()?.rows.iter().find(|row| row.name == name)
+    }
+
+    pub fn busy(&self) -> bool {
+        self.busy
+    }
+
+    pub fn works(&self) -> &[StoreWork] {
+        &self.works
+    }
+
+    fn take(&mut self, list: Plugins) {
+        let view = list.view();
+        self.list = Some((list, view));
+        self.error = None;
+    }
+
+    /// 问主机（它顺带核对一遍各个插件的文件变没变）；读到之前留着上次的。
+    pub fn load(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
+            self.list = None;
+            self.error = Some(tr("主机未连接").to_string());
+            cx.notify();
+            return;
+        };
+        self.loading = true;
+        let ask = conn.plugins(method::LIST, json!({}));
+        cx.spawn(async move |this, cx| {
+            let got = ask.await;
+            this.update(cx, |this, cx| {
+                this.loading = false;
+                match got {
+                    Ok(list) => this.take(list),
+                    Err(err) => {
+                        this.list = None;
+                        this.error = Some(format!("{err:#}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 让主机做一个改动（回的是改完以后的整份）；出错弹一条不自动消失的通知，再读一遍。
+    pub fn run(
+        &mut self,
+        method: &'static str,
+        params: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_then(method, params, window, cx, |_, _| {});
+    }
+
+    /// 同 [`Self::run`]，做完（成没成都算）接着做 `after`。
+    fn run_then(
+        &mut self,
+        method: &'static str,
+        params: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        after: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        if self.busy {
+            return;
+        }
+        let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
+            return;
+        };
+        self.busy = true;
+        let ask = conn.plugins(method, params);
+        cx.spawn_in(window, async move |this, cx| {
+            let got = ask.await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match got {
+                    Ok(list) => this.take(list),
+                    Err(err) => {
+                        log::warn!("插件：{method}：{err:#}");
+                        let note = fr_ui::failure::from_text(&format!("{err:#}"));
+                        window.push_notification(note, cx);
+                        this.load(cx);
+                    }
+                }
+                cx.notify();
+                window.defer(cx, after);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// 装、更新一个：别的按钮不用等它；没成的原因写在它那一行。
+    fn work(
+        &mut self,
+        name: &str,
+        update: bool,
+        method: &'static str,
+        params: Value,
+        cx: &mut Context<Self>,
+    ) {
+        let doing = |one: &StoreWork| one.name == name && one.error.is_empty();
+        if self.works.iter().any(doing) {
+            return;
+        }
+        let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
+            return;
+        };
+        let name = name.to_string();
+        self.works.retain(|one| one.name != name);
+        self.works.push(StoreWork {
+            name: name.clone(),
+            update,
+            error: String::new(),
+        });
+        let ask = conn.plugins(method, params);
+        cx.spawn(async move |this, cx| {
+            let got = ask.await;
+            this.update(cx, |this, cx| {
+                match got {
+                    Ok(list) => {
+                        this.works.retain(|one| one.name != name);
+                        this.take(list);
+                    }
+                    Err(err) => {
+                        log::warn!("插件 {name}：{method}：{err:#}");
+                        if let Some(one) = this.works.iter_mut().find(|one| one.name == name) {
+                            one.error = format!("{err:#}");
+                        }
+                        this.load(cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// 装插件库里的 `name`。
+    pub fn install(&mut self, name: &str, cx: &mut Context<Self>) {
+        let ask = json!(Source {
+            store: name.to_string(),
+            ..Source::default()
+        });
+        self.work(name, false, method::ADD, ask, cx);
+    }
+
+    /// 插件 `name` 现在开着的；问不到当作没有。
+    fn using(&self, name: &str, cx: &App) -> impl Future<Output = Using> + use<> {
+        let asking = (self.app.read(cx).live_conn(&self.key)).map(|conn| conn.plugin_using(name));
+        async move {
+            match asking {
+                None => Using::default(),
+                Some(asking) => asking.await.unwrap_or_else(|err| {
+                    log::warn!("插件正开着哪些：{err:#}");
+                    Using::default()
+                }),
+            }
+        }
+    }
+
+    /// 有开着的连接、页面才先问一句，写明断开哪几个；没有的直接做。
+    fn may_close(
+        &mut self,
+        name: String,
+        what: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        go: impl Fn(&mut Self, &str, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let using = self.using(&name, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let using = using.await;
+            this.update_in(cx, |this, window, cx| {
+                let ask = (this.plugins()).and_then(|all| store_ask(all, &name, what, &using));
+                let Some(ask) = ask else {
+                    return go(this, &name, window, cx);
+                };
+                let this = cx.entity().downgrade();
+                let (title, body) = (ask.title, ask.body);
+                ui::confirm_in(
+                    title,
+                    body,
+                    ask.button,
+                    false,
+                    window,
+                    cx,
+                    move |window, cx| {
+                        this.update(cx, |this, cx| go(this, &name, window, cx)).ok();
+                    },
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 停用插件 `name`。
+    pub fn disable(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.may_close(name, "disable", window, cx, |this, name, window, cx| {
+            this.run(method::DISABLE, named(name, ""), window, cx)
+        });
+    }
+
+    /// 更新插件 `name`；没成的原因写在它那一行、介绍里。
+    pub fn update(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.may_close(name, "update", window, cx, |this, name, _, cx| {
+            let ask = json!(Source {
+                name: name.to_string(),
+                ..Source::default()
+            });
+            this.work(name, true, method::UPDATE, ask, cx)
+        });
+    }
+
+    /// 启用前的确认：它能做什么、怎么运行、从哪来。回车不算，要点「启用」。
+    pub fn enable_dialog(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(enable) = self.row(name).and_then(|row| row.enable.clone()) else {
+            return;
+        };
+        let (name, confirm): (String, Confirm) = (name.to_string(), enable.confirm);
+        let page = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let theme = cx.theme();
+            let (muted, mono) = (theme.muted_foreground, theme.mono_font_family.clone());
+            let field = |label: &'static str, value: &str| {
+                h_flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .w(px(52.))
+                            .flex_none()
+                            .text_color(muted)
+                            .child(tr(label)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_xs()
+                            .font_family(mono.clone())
+                            .child(value.to_string()),
+                    )
+            };
+            let points = confirm.points.iter().map(|point| {
+                h_flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(div().flex_none().text_color(muted).child("•"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(point.clone()),
+                    )
+            });
+            let (page, name, digest) = (page.clone(), name.clone(), confirm.digest.clone());
+            dialog
+                .title(confirm.title.clone())
+                .w(px(520.))
+                .on_ok(|_, _, _| false)
+                .child(
+                    v_flex()
+                        .gap(px(8.))
+                        .text_sm()
+                        .child(div().whitespace_normal().child(confirm.lead.clone()))
+                        .child(v_flex().gap(px(3.)).children(points))
+                        .when(!confirm.run.is_empty(), |body| {
+                            body.child(field(tr_key("运行"), &confirm.run))
+                        })
+                        .when(!confirm.source.is_empty(), |body| {
+                            body.child(field(tr_key("来源"), &confirm.source))
+                        }),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel")
+                                .label(tr("取消"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(Button::new("ok").primary().label(tr("启用")).on_click(
+                            move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let ask = named(&name, &digest);
+                                page.update(cx, |page, cx| {
+                                    page.run(method::ENABLE, ask, window, cx)
+                                })
+                                .ok();
+                            },
+                        )),
+                )
+        });
+    }
+
+    /// 「设置」：清单里声明的几样；存下后插件照新的重新起。`after`：关了以后（存好了、没改）接着做的。
+    pub fn settings_dialog(
+        &mut self,
+        name: &str,
+        after: Option<After>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = self.row(name).and_then(|row| row.settings.clone()) else {
+            return;
+        };
+        let using = self.using(name, cx);
+        let host = cx.entity();
+        let page = host.downgrade();
+        let (saved, asked) = (after.clone(), name.to_string());
+        let save = move |values: fr_core::form::Values, window: &mut Window, cx: &mut App| {
+            let ask = json!(Configure {
+                name: asked.clone(),
+                values,
+            });
+            let after = saved.clone();
+            page.update(cx, |page, cx| {
+                page.run_then(method::CONFIGURE, ask, window, cx, move |window, cx| {
+                    if let Some(after) = after {
+                        after(window, cx);
+                    }
+                })
+            })
+            .ok();
+        };
+        let at = (self.app.clone(), self.key.clone());
+        crate::plugins_settings::open(at, name, settings, using, save, after, window, cx);
+    }
+
+    /// 「复制到…」：选其他主机；`show` 收到的是「前往启用」点的那台。
+    pub fn copy_dialog(
+        &self,
+        name: String,
+        show: impl Fn(String, &mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        crate::plugins_copy::open(&self.app.clone(), &self.key, name, show, window, cx);
+    }
+
+    /// 卸载前的确认：删什么；它存过数据的多一个勾选项（默认不删）。回车不算。
+    pub fn remove_dialog(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(confirm) = self.row(name).and_then(|row| row.remove.clone()) else {
+            return;
+        };
+        let (name, confirm): (String, Remove) = (name.to_string(), confirm);
+        let page = cx.entity().downgrade();
+        let data = Rc::new(std::cell::Cell::new(false));
+        // 断开哪些：问到了写在前面
+        let closes = Rc::new(std::cell::RefCell::new(String::new()));
+        let (using, said) = (self.using(&name, cx), closes.clone());
+        cx.spawn_in(window, async move |_, cx| {
+            let text = using_text(&using.await);
+            cx.update(|window, _| {
+                *said.borrow_mut() = text;
+                window.refresh();
+            })
+            .ok();
+        })
+        .detach();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let data_box = (!confirm.data.is_empty()).then(|| {
+                let data = data.clone();
+                Checkbox::new("plugin-remove-data")
+                    .label(confirm.data.clone())
+                    .checked(data.get())
+                    .on_click(move |checked: &bool, window, _| {
+                        data.set(*checked);
+                        window.refresh();
+                    })
+            });
+            let body = format!("{}{}", closes.borrow(), confirm.body);
+            let (page, name, data) = (page.clone(), name.clone(), data.clone());
+            dialog
+                .title(confirm.title.clone())
+                .w(px(460.))
+                .on_ok(|_, _, _| false)
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .text_sm()
+                        .child(div().whitespace_normal().child(body))
+                        .children(data_box),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel")
+                                .label(tr("取消"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("ok")
+                                .with_variant(ButtonVariant::Danger)
+                                .label(tr("卸载"))
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let ask = json!(Named {
+                                        name: name.clone(),
+                                        data: data.get(),
+                                        ..Named::default()
+                                    });
+                                    page.update(cx, |page, cx| {
+                                        page.run(method::REMOVE, ask, window, cx)
+                                    })
+                                    .ok();
+                                }),
+                        ),
+                )
+        });
+    }
+}
+
+pub fn named(name: &str, digest: &str) -> Value {
+    json!(Named {
+        name: name.to_string(),
+        digest: digest.to_string(),
+        ..Named::default()
+    })
+}

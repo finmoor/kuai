@@ -1,14 +1,12 @@
 //! 「管理此主机 → 插件」（见 [`fr_core::plugins`]）：此主机上的插件，安装、启用（先确认）、停用、更新、
-//! 卸载。「AI 程序」页的提供方读的也是这里存的那一份（[`PluginsPage::view`]），经这里改
-//! （[`PluginsPage::pick`]）。
+//! 卸载。「AI 程序」页的提供方读的也是同一份（[`PluginsPage::view`]），经这里改（[`PluginsPage::pick`]）。
 
 use fr_core::i18n::{tr, tr_key, trc};
-use fr_core::plugins::{Configure, Confirm, Named, Pick, PluginRow, Remove, Source, View, method};
+use fr_core::plugins::{Pick, PluginRow, Source, View, method};
 use fr_ui::app_state::AppState;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{
@@ -17,6 +15,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{Value, json};
+
+use crate::plugin_host::HostPlugins;
 
 pub enum PluginsEvent {
     /// 到主机（设备键）的插件页：复制过去的插件要在那里启用
@@ -27,26 +27,22 @@ impl EventEmitter<PluginsEvent> for PluginsPage {}
 
 pub struct PluginsPage {
     app: Entity<AppState>,
+    host: Entity<HostPlugins>,
     /// 哪台主机
     key: String,
-    /// 读到的；还没读过是 None
-    list: Option<Result<View, String>>,
-    loading: bool,
-    /// 正在等主机做完一个改动：按钮灰着
-    busy: bool,
+    _watch: Subscription,
 }
 
 impl PluginsPage {
     pub fn new(app: Entity<AppState>, key: &str, cx: &mut Context<Self>) -> Self {
-        let mut page = Self {
+        let host = HostPlugins::of(&app, key, cx);
+        host.update(cx, |host, cx| host.load(cx));
+        Self {
             app,
             key: key.to_string(),
-            list: None,
-            loading: false,
-            busy: false,
-        };
-        page.load(cx);
-        page
+            _watch: cx.observe(&host, |_, _, cx| cx.notify()),
+            host,
+        }
     }
 
     pub fn key(&self) -> &str {
@@ -54,47 +50,23 @@ impl PluginsPage {
     }
 
     /// 读到的那一份；没读到是 None。
-    pub fn view(&self) -> Option<&View> {
-        self.list.as_ref()?.as_ref().ok()
+    pub fn view<'a>(&self, cx: &'a App) -> Option<&'a View> {
+        self.host.read(cx).view()
     }
 
     /// 等着确认的有几个（左栏「插件」后面的数）。
-    pub fn waiting(&self) -> usize {
-        self.view().map_or(0, |view| view.waiting)
+    pub fn waiting(&self, cx: &App) -> usize {
+        self.view(cx).map_or(0, |view| view.waiting)
     }
 
-    pub fn busy(&self) -> bool {
-        self.busy
+    pub fn busy(&self, cx: &App) -> bool {
+        self.host.read(cx).busy()
     }
 
-    /// 问主机（它顺带核对一遍各个插件的文件变没变）；读到之前留着上次的。
     pub fn load(&mut self, cx: &mut Context<Self>) {
-        if self.loading {
-            return;
-        }
-        let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
-            self.list = Some(Err(tr("主机未连接").to_string()));
-            cx.notify();
-            return;
-        };
-        self.loading = true;
-        let ask = conn.plugins(method::LIST, json!({}));
-        cx.spawn(async move |this, cx| {
-            let got = ask.await;
-            this.update(cx, |this, cx| {
-                this.loading = false;
-                this.list = Some(match got {
-                    Ok(list) => Ok(list.view()),
-                    Err(err) => Err(format!("{err:#}")),
-                });
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        self.host.update(cx, |host, cx| host.load(cx));
     }
 
-    /// 让主机做一个改动（回的是改完以后的整份）；出错弹一条不自动消失的通知，再读一遍。
     fn run(
         &mut self,
         method: &'static str,
@@ -102,33 +74,7 @@ impl PluginsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy {
-            return;
-        }
-        let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
-            return;
-        };
-        self.busy = true;
-        let ask = conn.plugins(method, params);
-        cx.spawn_in(window, async move |this, cx| {
-            let got = ask.await;
-            this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match got {
-                    Ok(list) => this.list = Some(Ok(list.view())),
-                    Err(err) => {
-                        log::warn!("插件：{method}：{err:#}");
-                        let note = fr_ui::failure::from_text(&format!("{err:#}"));
-                        window.push_notification(note, cx);
-                        this.load(cx);
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
+        (self.host).update(cx, |host, cx| host.run(method, params, window, cx));
     }
 
     /// 指定 `program`（`group` 不空时是其中一个组）由 `plugin` 提供；`plugin` 空着是自动（组上是跟随整家）。
@@ -146,99 +92,6 @@ impl PluginsPage {
             plugin: plugin.to_string(),
         };
         self.run(method::PICK, json!(ask), window, cx);
-    }
-
-    fn named(name: &str, digest: &str) -> Value {
-        json!(Named {
-            name: name.to_string(),
-            digest: digest.to_string(),
-            ..Named::default()
-        })
-    }
-
-    /// 启用前的确认：它能做什么、怎么运行、从哪来。回车不算，要点「启用」。
-    fn enable_dialog(
-        &mut self,
-        name: String,
-        confirm: Confirm,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let page = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let theme = cx.theme();
-            let (muted, mono) = (theme.muted_foreground, theme.mono_font_family.clone());
-            let field = |label: &'static str, value: &str| {
-                h_flex()
-                    .items_start()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .w(px(52.))
-                            .flex_none()
-                            .text_color(muted)
-                            .child(tr(label)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_xs()
-                            .font_family(mono.clone())
-                            .child(value.to_string()),
-                    )
-            };
-            let points = confirm.points.iter().map(|point| {
-                h_flex()
-                    .items_start()
-                    .gap(px(8.))
-                    .child(div().flex_none().text_color(muted).child("•"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .child(point.clone()),
-                    )
-            });
-            let (page, name, digest) = (page.clone(), name.clone(), confirm.digest.clone());
-            dialog
-                .title(confirm.title.clone())
-                .w(px(520.))
-                .on_ok(|_, _, _| false)
-                .child(
-                    v_flex()
-                        .gap(px(8.))
-                        .text_sm()
-                        .child(div().whitespace_normal().child(confirm.lead.clone()))
-                        .child(v_flex().gap(px(3.)).children(points))
-                        .when(!confirm.run.is_empty(), |body| {
-                            body.child(field(tr_key("运行"), &confirm.run))
-                        })
-                        .when(!confirm.source.is_empty(), |body| {
-                            body.child(field(tr_key("来源"), &confirm.source))
-                        }),
-                )
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            Button::new("cancel")
-                                .label(tr("取消"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(Button::new("ok").primary().label(tr("启用")).on_click(
-                            move |_, window, cx| {
-                                window.close_dialog(cx);
-                                let ask = Self::named(&name, &digest);
-                                page.update(cx, |page, cx| {
-                                    page.run(method::ENABLE, ask, window, cx)
-                                })
-                                .ok();
-                            },
-                        )),
-                )
-        });
     }
 
     /// 「安装插件…」：填主机上的目录或 git 地址。
@@ -301,26 +154,6 @@ impl PluginsPage {
         });
     }
 
-    /// 「设置」：清单里声明的几样；存下后插件下次用到时照新的起。
-    fn settings_dialog(
-        &mut self,
-        name: String,
-        settings: fr_core::plugins::Settings,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let page = cx.entity().downgrade();
-        let save = move |values: fr_core::form::Values, window: &mut Window, cx: &mut App| {
-            let ask = json!(Configure {
-                name: name.clone(),
-                values,
-            });
-            page.update(cx, |page, cx| page.run(method::CONFIGURE, ask, window, cx))
-                .ok();
-        };
-        crate::plugins_settings::open(settings, save, window, cx);
-    }
-
     /// 「复制到…」：选其他主机。
     fn copy_dialog(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
@@ -329,67 +162,6 @@ impl PluginsPage {
                 .ok();
         };
         crate::plugins_copy::open(&self.app.clone(), &self.key, name, show, window, cx);
-    }
-
-    /// 卸载前的确认：删什么；它存过数据的多一个勾选项（默认不删）。回车不算。
-    fn remove_dialog(
-        &mut self,
-        name: String,
-        confirm: Remove,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let page = cx.entity().downgrade();
-        let data = std::rc::Rc::new(std::cell::Cell::new(false));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let data_box = (!confirm.data.is_empty()).then(|| {
-                let data = data.clone();
-                Checkbox::new("plugin-remove-data")
-                    .label(confirm.data.clone())
-                    .checked(data.get())
-                    .on_click(move |checked: &bool, window, _| {
-                        data.set(*checked);
-                        window.refresh();
-                    })
-            });
-            let (page, name, data) = (page.clone(), name.clone(), data.clone());
-            dialog
-                .title(confirm.title.clone())
-                .w(px(460.))
-                .on_ok(|_, _, _| false)
-                .child(
-                    v_flex()
-                        .gap_3()
-                        .text_sm()
-                        .child(div().whitespace_normal().child(confirm.body.clone()))
-                        .children(data_box),
-                )
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            Button::new("cancel")
-                                .label(tr("取消"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("ok")
-                                .with_variant(ButtonVariant::Danger)
-                                .label(tr("卸载"))
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    let ask = json!(Named {
-                                        name: name.clone(),
-                                        data: data.get(),
-                                        ..Named::default()
-                                    });
-                                    page.update(cx, |page, cx| {
-                                        page.run(method::REMOVE, ask, window, cx)
-                                    })
-                                    .ok();
-                                }),
-                        ),
-                )
-        });
     }
 
     fn render_row(&self, index: usize, row: &PluginRow, cx: &mut Context<Self>) -> Div {
@@ -490,22 +262,22 @@ impl PluginsPage {
                 )
             });
         let mut actions = h_flex().flex_wrap().gap(px(6.)).justify_end();
-        let busy = self.busy;
+        let busy = self.busy(cx);
         if let Some(enable) = &row.enable {
-            let (name, confirm) = (row.name.clone(), enable.confirm.clone());
+            let name = row.name.clone();
             let button = Button::new(("plugin-enable", index))
                 .small()
                 .label(enable.label.clone())
                 .disabled(busy)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.enable_dialog(name.clone(), confirm.clone(), window, cx)
+                    (this.host).update(cx, |host, cx| host.enable_dialog(&name, window, cx))
                 }));
             actions = actions.child(match enable.primary {
                 true => button.primary(),
                 false => button.outline(),
             });
         }
-        if let Some(settings) = row.settings.clone() {
+        if row.settings.is_some() {
             let name = row.name.clone();
             actions = actions.child(
                 Button::new(("plugin-settings", index))
@@ -513,7 +285,8 @@ impl PluginsPage {
                     .label(tr("设置"))
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.settings_dialog(name.clone(), settings.clone(), window, cx)
+                        (this.host)
+                            .update(cx, |host, cx| host.settings_dialog(&name, None, window, cx))
                     })),
             );
         }
@@ -526,7 +299,7 @@ impl PluginsPage {
                     .label(tr("停用"))
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.run(method::DISABLE, Self::named(&name, ""), window, cx)
+                        (this.host).update(cx, |host, cx| host.disable(name.clone(), window, cx))
                     })),
             );
         }
@@ -543,11 +316,7 @@ impl PluginsPage {
                     .label(tr("更新"))
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let ask = json!(Source {
-                            name: update.clone(),
-                            ..Source::default()
-                        });
-                        this.run(method::UPDATE, ask, window, cx)
+                        (this.host).update(cx, |host, cx| host.update(update.clone(), window, cx))
                     })),
             );
         }
@@ -566,8 +335,8 @@ impl PluginsPage {
                     })),
             );
         }
-        if let Some(confirm) = &row.remove {
-            let (remove, confirm) = (row.name.clone(), confirm.clone());
+        if row.remove.is_some() {
+            let remove = row.name.clone();
             actions = actions.child(
                 Button::new(("plugin-remove", index))
                     .small()
@@ -575,7 +344,7 @@ impl PluginsPage {
                     .label(tr("卸载"))
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.remove_dialog(remove.clone(), confirm.clone(), window, cx)
+                        (this.host).update(cx, |host, cx| host.remove_dialog(&remove, window, cx))
                     })),
             );
         }
@@ -618,6 +387,7 @@ impl Render for PluginsPage {
         let theme = cx.theme();
         let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.sidebar);
         let live = self.app.read(cx).live_conn(&self.key).is_some();
+        let busy = self.busy(cx);
         // 和「仓库」「常驻进程」一样：标题、说明一行，按钮靠右
         let head = h_flex()
             .gap(px(8.))
@@ -644,7 +414,7 @@ impl Render for PluginsPage {
                     .small()
                     .ghost()
                     .label(tr("检查更新"))
-                    .disabled(!live || self.busy)
+                    .disabled(!live || busy)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.run(method::OUTDATED, json!({}), window, cx)
                     })),
@@ -655,7 +425,7 @@ impl Render for PluginsPage {
                     .outline()
                     .icon(ui::icon(IconName::Plus))
                     .label(tr("安装插件…"))
-                    .disabled(!live || self.busy)
+                    .disabled(!live || busy)
                     .on_click(cx.listener(|this, _, window, cx| this.add_dialog(window, cx))),
             );
         let head_cell = |text: &'static str| {
@@ -693,15 +463,17 @@ impl Render for PluginsPage {
                 .min_h(px(32.))
                 .border_t_0(),
             );
-        match &self.list {
-            None => table = table.child(message(tr("正在读取…").to_string())),
-            Some(Err(err)) => table = table.child(message(err.clone())),
-            Some(Ok(view)) => {
-                let rows: Vec<Div> = (view.rows.iter().enumerate())
+        let host = self.host.read(cx);
+        match (host.view(), host.error()) {
+            (Some(view), _) => {
+                let rows = view.rows.clone();
+                let rows: Vec<Div> = (rows.iter().enumerate())
                     .map(|(index, row)| self.render_row(index, row, cx))
                     .collect();
                 table = table.children(rows);
             }
+            (None, Some(err)) => table = table.child(message(err.to_string())),
+            (None, None) => table = table.child(message(tr("正在读取…").to_string())),
         }
         v_flex().gap(px(16.)).child(head).child(table)
     }
