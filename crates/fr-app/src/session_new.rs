@@ -558,10 +558,10 @@ impl NewSession {
     }
 
     /// 对话会话现在的模式：选过的（程序有这一种），不然是程序没选模式时用的。
-    fn chat_mode_in(&self, caps: &Caps, agent: Program) -> String {
+    fn chat_mode_in(&self, caps: &Caps) -> String {
         match caps.modes.iter().any(|mode| mode.id == self.chat_mode) {
             true => self.chat_mode.clone(),
-            false => fr_core::agent::open_mode(agent, &caps.modes).to_string(),
+            false => fr_core::agent::open_mode(&caps.modes).to_string(),
         }
     }
 
@@ -1037,7 +1037,7 @@ impl NewSession {
         if picker::modes_of(&caps.modes).len() < 2 {
             return None;
         }
-        let info = picker::mode_info(&self.chat_mode_in(&caps, agent))?;
+        let info = picker::mode_info(&self.chat_mode_in(&caps))?;
         let view = cx.entity().downgrade();
         Some(
             Popover::new("new-mode-pick")
@@ -1053,7 +1053,7 @@ impl NewSession {
                     let Some(CapsState::Ready(caps)) = this.read(cx).caps(cx) else {
                         return div().into_any_element();
                     };
-                    let current = this.read(cx).chat_mode_in(&caps, agent);
+                    let current = this.read(cx).chat_mode_in(&caps);
                     let modes = picker::modes_of(&caps.modes);
                     let view = view.clone();
                     let on_pick: picker::OnMode = Rc::new(move |id, cx| {

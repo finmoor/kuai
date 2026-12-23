@@ -106,18 +106,46 @@ pub struct Parts {
     pub argv: Vec<String>,
 }
 
+/// 命令为什么放不进运行环境：有要 shell 才懂的写法，或者没写全。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Knot {
+    /// 含这样的写法：`&&`、`$(`、`$USER`
+    Has(String),
+    /// 引号不成对
+    Quote,
+    /// 不止一行
+    Lines,
+    /// 没写要运行的程序
+    Empty,
+}
+
+impl Knot {
+    /// 说是怎么回事，末尾没有句号。`whose` 是哪条命令（「命令」「「开发服务器」的命令」）。
+    pub fn said(&self, whose: &str) -> String {
+        match self {
+            Knot::Has(what) => tf!("{whose}含「{what}」", whose, what),
+            Knot::Quote => tf!("{whose}的引号不成对", whose),
+            Knot::Lines => tf!("{whose}有多行", whose),
+            Knot::Empty => tf!("{whose}未写明要运行的程序", whose),
+        }
+    }
+
+    /// 选了运行环境，却放不进去的。
+    pub fn refused(&self, whose: &str) -> String {
+        let reason = self.said(whose);
+        match self {
+            Knot::Has(_) | Knot::Lines => {
+                tf!("{reason}，无法在运行环境中运行。可将命令写入脚本。", reason)
+            }
+            Knot::Quote | Knot::Empty => tf!("{reason}。", reason),
+        }
+    }
+}
+
 /// 把命令 `command` 拆成变量、程序、参数，`~`、`$HOME` 换成 `home`。拆不开的说为什么：要 shell 才懂的（管道、
 /// 重定向、命令替换、别的变量、几条命令）放不进运行环境。
-pub fn parts(command: &str, home: &str, windows: bool) -> Result<Parts, String> {
-    let mut words = words(command.trim(), home, windows)
-        .ok_or_else(|| {
-            tf!(
-                "运行环境中只能运行单条命令，不能包含管道、重定向或变量：{command}",
-                command = command.trim()
-            )
-        })?
-        .into_iter()
-        .peekable();
+pub fn parts(command: &str, home: &str, windows: bool) -> Result<Parts, Knot> {
+    let mut words = words(command.trim(), home, windows)?.into_iter().peekable();
     let mut env: Vec<(String, String)> = Vec::new();
     while let Some(word) = words.peek() {
         let assigned = (word.assign).map(|at| (&word.text[..at], &word.text[at + 1..]));
@@ -135,7 +163,7 @@ pub fn parts(command: &str, home: &str, windows: bool) -> Result<Parts, String> 
     }
     let argv: Vec<String> = words.map(|word| word.text).collect();
     match argv.first().is_none_or(|program| program.is_empty()) {
-        true => Err(tr("未写明要运行的程序").to_string()),
+        true => Err(Knot::Empty),
         false => Ok(Parts { env, argv }),
     }
 }
@@ -146,14 +174,15 @@ struct Word {
     assign: Option<usize>,
 }
 
-/// 照 shell 的读法分词。有一处要 shell 才懂的就是 None。
-fn words(line: &str, home: &str, windows: bool) -> Option<Vec<Word>> {
+/// 照 shell 的读法分词。有一处要 shell 才懂的就停在那里。
+fn words(line: &str, home: &str, windows: bool) -> Result<Vec<Word>, Knot> {
+    let has = |what: String| Err(Knot::Has(what));
     let mut out = Vec::new();
     let mut rest = line.chars().peekable();
     loop {
         while rest.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
         if rest.peek().is_none() {
-            return Some(out);
+            return Ok(out);
         }
         let mut text = String::new();
         let mut assign = None;
@@ -167,19 +196,19 @@ fn words(line: &str, home: &str, windows: bool) -> Option<Vec<Word>> {
             let first = std::mem::replace(&mut opening, false);
             match c {
                 '\'' => loop {
-                    match rest.next()? {
+                    match rest.next().ok_or(Knot::Quote)? {
                         '\'' => break,
                         c => text.push(c),
                     }
                 },
                 '"' => loop {
-                    match rest.next()? {
+                    match rest.next().ok_or(Knot::Quote)? {
                         '"' => break,
-                        '`' => return None,
+                        '`' => return has("`".into()),
                         '\\' if rest.peek().is_none_or(|c| "\"\\$`\n".contains(*c)) => {
                             // Windows 上只是个反斜杠；引号前面的各种 shell 读法不一样
                             if !windows || rest.peek() == Some(&'"') {
-                                return None;
+                                return has("\\".into());
                             }
                             text.push('\\');
                         }
@@ -189,19 +218,25 @@ fn words(line: &str, home: &str, windows: bool) -> Option<Vec<Word>> {
                 },
                 '$' => dollar(&mut rest, &mut text, home)?,
                 '~' if first => {
-                    if !rest.peek().is_none_or(|c| " \t/\\".contains(*c)) {
-                        return None;
+                    let ends = |c: &char| " \t/\\".contains(*c);
+                    if !rest.peek().is_none_or(ends) {
+                        let name: String = rest.take_while(|c| !ends(c)).collect();
+                        return has(format!("~{name}"));
                     }
                     text.push_str(home);
                 }
-                '\\' if !windows => return None,
-                '#' if first && text.is_empty() => return None,
+                '\\' if !windows => return has("\\".into()),
+                '#' if first && text.is_empty() => return has("#".into()),
                 '=' if assign.is_none() && is_env_name(&text) => {
                     assign = Some(text.len());
                     text.push('=');
                     opening = true;
                 }
-                c if "|&;<>()`{}*?\n\r".contains(c) => return None,
+                '\n' | '\r' => return Err(Knot::Lines),
+                c if "|&;<>()`{}*?".contains(c) => {
+                    let twice = "|&;<>".contains(c) && rest.peek() == Some(&c);
+                    return has(c.to_string().repeat(1 + usize::from(twice)));
+                }
                 c => text.push(c),
             }
         }
@@ -214,7 +249,7 @@ fn dollar(
     rest: &mut std::iter::Peekable<std::str::Chars>,
     text: &mut String,
     home: &str,
-) -> Option<()> {
+) -> Result<(), Knot> {
     let mut name = String::new();
     while let Some(c) = rest.next_if(|c| c.is_ascii_alphanumeric() || *c == '_') {
         name.push(c);
@@ -223,9 +258,10 @@ fn dollar(
         ("HOME", _) => text.push_str(home),
         ("", None) => text.push('$'),
         ("", Some(c)) if !"({['\"$?!#*@-".contains(*c) => text.push('$'),
-        _ => return None,
+        ("", Some(c)) => return Err(Knot::Has(format!("${c}"))),
+        (name, _) => return Err(Knot::Has(format!("${name}"))),
     }
-    Some(())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -309,6 +345,37 @@ mod tests {
         ] {
             assert_eq!(split(command), None, "{command}");
         }
+    }
+
+    #[test]
+    fn 拆不开的说清是哪里() {
+        let _zh = crate::i18n::scoped(Some(crate::i18n::Lang::Zh));
+        let why = |command: &str| parts(command, "/home/me", false).unwrap_err();
+        for (command, what) in [
+            ("npm ci && npm test", "&&"),
+            ("npm test | tee log", "|"),
+            ("npm test 2>> log", ">>"),
+            ("a; b", ";"),
+            ("echo $(date)", "$("),
+            ("echo \"${HOME}\"", "${"),
+            ("echo $USER/x", "$USER"),
+            ("echo $?", "$?"),
+            ("echo \"`date`\"", "`"),
+            ("~me/bin/x", "~me"),
+            (r"a\ b", r"\"),
+            ("ls *.rs", "*"),
+            ("npm test # 注释", "#"),
+        ] {
+            assert_eq!(why(command), Knot::Has(what.into()), "{command}");
+        }
+        assert_eq!(why("echo 'a"), Knot::Quote);
+        assert_eq!(why("npm ci\nnpm test"), Knot::Lines);
+        assert_eq!(why("A=1"), Knot::Empty);
+        assert_eq!(
+            why("npm ci && npm test").refused("命令"),
+            "命令含「&&」，无法在运行环境中运行。可将命令写入脚本。"
+        );
+        assert_eq!(why("echo 'a").refused("命令"), "命令的引号不成对。");
     }
 
     #[test]

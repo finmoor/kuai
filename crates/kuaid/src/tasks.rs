@@ -512,6 +512,10 @@ impl Tasks {
         };
         let more = crate::conn::ChatMore {
             kept: made,
+            confirm: match task.custom {
+                true => Default::default(),
+                false => task.confirm,
+            },
             ..Default::default()
         };
         let chat = crate::conn::chat_open_native(shared, conn, open, more)?;
@@ -1998,11 +2002,7 @@ fn answered(
 
 /// 任务在哪个运行环境里运行：它自己说的，没说的照它的预设现在选的。
 fn runner_of(shared: &Shared, task: &Task) -> Option<fr_core::runners::Picked> {
-    let presets = fr_core::preset::resolved(&shared.workspaces.get());
-    let preset = (presets.iter())
-        .find(|preset| task.job.is_none() && preset.id == task.preset.id)
-        .and_then(|preset| preset.runner.as_ref());
-    fr_core::runners::chosen(task.runner.as_ref(), preset)
+    task.runner_in(&fr_core::preset::resolved(&shared.workspaces.get()))
 }
 
 /// 存任务之前：选的运行环境在不在、要填的填了没有，命令拆不拆得开。没动过的不查（插件停用了的任务照样改得了
@@ -2663,19 +2663,51 @@ pub(crate) fn type_first(
     shell: &[String],
 ) {
     let (name, shell) = (name.to_string(), shell.to_vec());
+    let mut within = Within::opened(Vec::new());
     std::thread::spawn(move || {
-        type_first_now(&session, first, &name, &shell);
+        type_first_now(&session, first, &name, &shell, &mut within);
     });
 }
 
-/// 同 [`type_first`]，在调用的线程里做，做完才返回：命令输入了没有（等代理时取消了、会话结束了的
-/// 没输入）。
+/// 命令要输入到的 shell 现在是什么环境：和要的不一样的，写在命令前面改掉。
+pub(crate) struct Within {
+    proxy: Option<fr_core::proxy::Proxy>,
+    own: Vec<(String, String)>,
+    changed: Vec<(String, Option<String>)>,
+}
+
+impl Within {
+    /// 刚开的：带着这时的代理（见 `crate::term::pty::shell_env`）和 `own`。
+    pub(crate) fn opened(own: Vec<(String, String)>) -> Within {
+        Within {
+            proxy: crate::proxy::current(),
+            own,
+            changed: Vec::new(),
+        }
+    }
+
+    /// 再输入一次的要带着 `own`。
+    pub(crate) fn want(&mut self, own: Vec<(String, String)>) {
+        self.changed = crate::proxy::env_between(&self.own, &own);
+        self.own = own;
+    }
+
+    fn prefix(&mut self, shell: Shell) -> String {
+        let mut changed = std::mem::take(&mut self.changed);
+        changed.extend(crate::proxy::env_changes(self.proxy.as_ref()));
+        self.proxy = crate::proxy::current();
+        shell.env_prefix(&changed)
+    }
+}
+
+/// 同 [`type_first`]，在调用的线程里做，做完才返回：回输入了什么。等代理时取消了、会话结束了的没输入。
 pub(crate) fn type_first_now(
     session: &Arc<Session>,
     first: fr_core::protocol::TermLaunch,
     name: &str,
     shell: &[String],
-) -> bool {
+    within: &mut Within,
+) -> Option<deliver::Typed> {
     let shell = shell_kind(shell);
     let run = match name.trim() {
         "" => task::program_word(&first.launch.command)
@@ -2683,10 +2715,8 @@ pub(crate) fn type_first_now(
             .unwrap_or_default(),
         name => name.to_string(),
     };
-    // shell 是带着这时的代理开的（见 `crate::term::pty::shell_env`）
-    let opened = crate::proxy::current();
     if session.wait_launch(&run, None) != crate::proxy::Waited::Ready {
-        return false;
+        return None;
     }
     // 等完再拼：等的时候代理的设置可能改了。带上状态钩子（见 `crate::hooks`）。运行环境包好的照原样
     let wrapped = session.wrapped();
@@ -2702,16 +2732,17 @@ pub(crate) fn type_first_now(
     };
     let line = session.typed_line(&line);
     // 等的时候改了、清了代理：shell 里还是开的时候那份，先换成现在的
-    let line = crate::proxy::env_prefix(opened.as_ref(), shell) + &line;
+    let line = within.prefix(shell) + &line;
     let paste = asked
         .then(|| Paste::of(&launch, shell, first.prompt))
         .flatten()
         .map(|paste| paste.inside(wrapped.as_ref()));
-    if !session.glance().alive {
-        return false;
+    if !wait_prompt(session) {
+        return None;
     }
-    type_when_ready(session.clone(), Some(line), paste);
-    true
+    let before = session.tail_text(usize::MAX);
+    type_when_ready(session.clone(), Some(line.clone()), paste);
+    Some(deliver::Typed { line, before })
 }
 
 /// 新工作树里新开的终端（`term.open` 带 `worktree`，见 `crate::worktree`）：先输入准备命令 `prep`，等它
@@ -2725,11 +2756,12 @@ pub(crate) fn type_prep(
     shell: &[String],
 ) {
     let (name, shell) = (name.to_string(), shell.to_vec());
+    let mut within = Within::opened(Vec::new());
     std::thread::spawn(move || {
         if type_prep_now(&session, prep)
             && let Some(first) = first
         {
-            type_first(session, first, &name, &shell);
+            type_first_now(&session, first, &name, &shell, &mut within);
         }
     });
 }
@@ -2751,7 +2783,21 @@ pub(crate) fn type_prep_now(session: &Arc<Session>, prep: String) -> bool {
     }
 }
 
-/// 等提示符出来（屏幕安静了、光标不在行首），输入命令、回车；等不到也照样输入。提示词要粘贴的，
+/// 等提示符出来（屏幕安静了、光标不在行首），最多等 [`PROMPT_WAIT`]。会话结束了是 false。
+fn wait_prompt(session: &Session) -> bool {
+    let start = Instant::now();
+    loop {
+        let glance = session.glance();
+        let ready = glance.quiet.is_some_and(|quiet| quiet >= PROMPT_QUIET)
+            && glance.column.is_some_and(|column| column > 0);
+        if !glance.alive || ready || start.elapsed() >= PROMPT_WAIT {
+            return glance.alive;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// 提示符出来了就输入命令、回车；等不到也照样输入。提示词要粘贴的，
 /// 等程序能收字再粘贴、回车，回车没算数再补按（见 [`crate::deliver`]）。提示词没有送到的返回原因：
 /// 程序没起来、已经退出（不粘贴，免得粘进 shell 的提示词被当成命令执行），一直没闲下来（在等人确认）。
 fn type_when_ready(
@@ -2759,20 +2805,10 @@ fn type_when_ready(
     line: Option<String>,
     paste: Option<Paste>,
 ) -> Option<&'static str> {
-    let start = Instant::now();
-    while line.is_some() {
-        std::thread::sleep(Duration::from_millis(100));
-        let glance = session.glance();
-        if !glance.alive {
+    if let Some(line) = line {
+        if !wait_prompt(&session) {
             return None;
         }
-        let ready = glance.quiet.is_some_and(|quiet| quiet >= PROMPT_QUIET)
-            && glance.column.is_some_and(|column| column > 0);
-        if ready || start.elapsed() >= PROMPT_WAIT {
-            break;
-        }
-    }
-    if let Some(line) = line {
         session.input(format!("{line}\r").into_bytes());
     }
     let Paste { text, program } = paste?;

@@ -355,7 +355,7 @@ impl Core {
                 .map(|mode| crate::chat::mode_view(agent, mode.id))
                 .collect();
             let (modes, mode) = match modes.len() > 1 {
-                true => (modes, agent::open_mode(agent, &caps.modes).to_string()),
+                true => (modes, agent::open_mode(&caps.modes).to_string()),
                 false => (Vec::new(), String::new()),
             };
             return Ok(ModelChoices {
@@ -537,6 +537,7 @@ impl Core {
                     model: request.model.clone(),
                     effort: request.effort.clone(),
                     mode: request.mode.clone(),
+                    runner: preset.as_ref().and_then(Preset::chat_runner),
                     text: text.clone(),
                     ..agent::Open::default()
                 };

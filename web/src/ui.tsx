@@ -584,15 +584,19 @@ export function autofocus(el: HTMLElement | null): void {
 
 // ---------- 菜单 ----------
 
-/** 点按钮弹出的一块；点外面、按 Esc 收起。`align`：贴按钮的哪一边；`up`：往上弹。 */
+/** 点按钮弹出的一块；点外面、按 Esc 收起。`align`：贴按钮的哪一边；`up`：往上弹。要从外面打开的给 `open`、`onOpen`。 */
 export function Popup(props: {
   button: (open: boolean, toggle: () => void) => ComponentChildren;
   children: (close: () => void) => ComponentChildren;
   align?: "left" | "right";
   up?: boolean;
   class?: string;
+  open?: boolean;
+  onOpen?: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [own, setOwn] = useState(false);
+  const open = props.open ?? own;
+  const setOpen = props.onOpen ?? setOwn;
   const box = useRef<HTMLSpanElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const side = props.align ?? "right";

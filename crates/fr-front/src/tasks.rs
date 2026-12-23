@@ -10,6 +10,7 @@ use fr_core::tasks::{self, Outcome, Run, RunLook, Task, TaskFile};
 use fr_core::tf;
 
 use crate::board::{Board, GroupKind, Tool, tool_named};
+use crate::runner::RunnerMark;
 use crate::task_edit::{KindMark, Kit};
 use crate::task_run::{self, AnswerView, ChainStep, Fact, RunStep};
 
@@ -95,6 +96,8 @@ pub struct TaskView {
     pub rules: Vec<Fact>,
     /// 「步骤」一行；没设步骤的是空的
     pub chain: Vec<ChainStep>,
+    /// 在哪个运行环境里运行；在主机上的没有
+    pub runner: Option<RunnerMark>,
 }
 
 /// 一次运行（详情页的运行记录、运行页）。
@@ -175,6 +178,8 @@ pub struct RunView {
     pub cancel: String,
     /// 自动回答过的
     pub answers: Vec<AnswerView>,
+    /// 这次在哪个运行环境里；在主机上的没有
+    pub runner: Option<RunnerMark>,
     /// 能转为普通会话
     pub can_detach: bool,
 }
@@ -297,6 +302,7 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
     }
     let now = file.clock.as_ref().map(|clock| clock.host_now());
     let kit = Kit::of(board.machine());
+    let presets = fr_core::preset::resolved(board.store());
     let mut views: Vec<TaskView> = file
         .tasks
         .iter()
@@ -354,6 +360,7 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
                 facts: task_run::facts(&kit, task),
                 rules: task_run::rules(task),
                 chain: task_run::chain(&kit, task, &program),
+                runner: board.runner_mark(task.runner_in(&presets).as_ref()),
                 job: job.to_string(),
                 mark: kit.job_mark(job),
                 program,
@@ -763,6 +770,7 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
         retry: task_run::retry(run, file.clock.as_ref()),
         cancel: task_run::cancel(run).to_string(),
         answers: task_run::answers(run, file.clock.as_ref()),
+        runner: board.runner_mark(run.runner.as_ref()),
     }
 }
 

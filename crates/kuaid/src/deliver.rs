@@ -4,6 +4,8 @@
 //! 程序画出界面以前收到的字，Claude Code 只放进输入框，跟着的回车不算数：等它起来、闲下来再交
 //! （[`wait_ready`]）；交了按回车，字还留在输入框里（启动慢，交的时候还没画出界面）再补按（[`deliver`]）。
 //! 发没发出去看屏幕，连着对话的（`crate::native`）还看记录：答得快的，屏幕上来不及看到它在干活。
+//!
+//! 程序没起来的，它最后写了什么见 [`last_words`]。
 
 use std::time::{Duration, Instant};
 
@@ -30,6 +32,10 @@ const SENT_CHECK: Duration = Duration::from_secs(15);
 const DRAFT_QUIET: Duration = Duration::from_secs(1);
 /// 最多补按几次
 const RETRIES: usize = 2;
+/// 程序最后写的留几行
+const WORDS: usize = 4;
+/// 程序退出了，最多等 shell 这么久画出新的提示符
+const PROMPT_WAIT: Duration = Duration::from_secs(2);
 
 /// [`wait_ready`] 等到的。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +149,101 @@ fn confirm(session: &Session, program: Option<&str>, at: u64, press: impl Fn()) 
     }
 }
 
+/// 输入到终端里的一行命令。
+#[derive(Default)]
+pub(crate) struct Typed {
+    pub line: String,
+    /// 输入以前屏幕上的字：重新启动时再输入的是同一行，以前的不算
+    pub before: String,
+}
+
+impl Typed {
+    /// 屏幕 `screen` 上命令运行过了，又停在输入以前的提示符上。提示符带时间、退出码的认不出来。
+    fn over(&self, screen: &str) -> bool {
+        let last = |text: &str| -> String {
+            let line = text.lines().rev().find(|line| !line.trim().is_empty());
+            line.unwrap_or_default().trim().to_string()
+        };
+        let line = solid(&self.line);
+        let times = |text: &str| places(&solid(text), &line).len();
+        let prompt = last(&self.before);
+        !prompt.is_empty() && last(screen) == prompt && times(screen) > times(&self.before)
+    }
+}
+
+/// 输入的命令 `typed` 运行完了：又回到了输入以前的提示符。
+pub(crate) fn finished(session: &Session, typed: &Typed) -> bool {
+    let quiet = session.glance().quiet;
+    quiet.is_some_and(|quiet| quiet >= PASTE_SETTLE) && typed.over(&session.tail_text(usize::MAX))
+}
+
+/// 去掉空白：窄屏幕上命令折成几行，折的地方空白也不一样。
+fn solid(text: &str) -> Vec<char> {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// `part` 在 `text` 里的各处。
+fn places(text: &[char], part: &[char]) -> Vec<usize> {
+    let all = text.windows(part.len().max(1)).enumerate();
+    all.filter(|(_, w)| *w == part).map(|(at, _)| at).collect()
+}
+
+/// 输入的命令 `typed` 运行过、又退出了：程序最后写的几行，什么都没写是空的。
+pub(crate) fn last_words(session: &Session, typed: &Typed) -> String {
+    let since = Instant::now();
+    loop {
+        let glance = session.glance();
+        let settled = glance.quiet.is_some_and(|quiet| quiet >= PASTE_SETTLE)
+            && glance.column.is_some_and(|column| column > 0);
+        if settled || !glance.alive || since.elapsed() >= PROMPT_WAIT {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    said_after(&session.tail_text(usize::MAX), typed).join("\n")
+}
+
+/// 屏幕 `screen` 上命令 `typed` 以后、新的提示符以前写的，留最后 [`WORDS`] 行：下载的进度在前面，原因在
+/// 后面。调用栈、标出错位置的那些行不要。
+fn said_after<'a>(screen: &'a str, typed: &Typed) -> Vec<&'a str> {
+    let lines: Vec<&str> = (screen.lines().map(str::trim))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let (screen, rows): (Vec<char>, Vec<usize>) = (lines.iter().enumerate())
+        .flat_map(|(at, line)| solid(line).into_iter().map(move |c| (c, at)))
+        .unzip();
+    let before = solid(&typed.before);
+    // 这次的、最早的在哪
+    let find = |part: &[char]| {
+        let found = places(&screen, part);
+        let this = found.get(places(&before, part).len()).or(found.last());
+        Some((*this?, *found.first()?))
+    };
+    let typed = solid(&typed.line);
+    let whole = find(&typed);
+    // 命令的开头滚出屏幕了的，照它的末尾找
+    let end = whole.map(|(at, _)| at + typed.len()).or_else(|| {
+        let tail = &typed[typed.len().saturating_sub(40)..];
+        find(tail).map(|(at, _)| at + tail.len())
+    });
+    let from = end.map_or(0, |end| rows[end - 1] + 1);
+    let mut said = lines[from..].to_vec();
+    // 新的提示符；两行的提示符，上面那行和最早那次命令上面那行一样（以后几次的上面是前一次写的）
+    said.pop();
+    let above = whole.and_then(|(_, first)| lines.get(rows[first].checked_sub(1)?));
+    if above.is_some() && said.last() == above {
+        said.pop();
+    }
+    let noise = |line: &&str| {
+        line.starts_with("at ")
+            || line.starts_with("+ ")
+            || line.chars().all(|c| "^~| ".contains(c))
+    };
+    said.retain(|line| !noise(line));
+    let skip = said.len().saturating_sub(WORDS);
+    said.split_off(skip)
+}
+
 /// 程序在干活、在等人确认（钩子报的、屏幕上的提示）。
 fn busy(session: &Session) -> bool {
     matches!(
@@ -165,5 +266,72 @@ pub(crate) fn runs(session: &Session, procs: &Procs, program: Option<&str>) -> b
             (running.iter()).any(|name| agent_of(name).is_none_or(|agent| agent.bin() == program))
         }
         None => !running.is_empty(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Typed, said_after};
+
+    fn typed(line: &str) -> Typed {
+        Typed {
+            line: line.into(),
+            before: String::new(),
+        }
+    }
+
+    #[test]
+    fn 没起来时写的_从命令以后算起_不要新的提示符() {
+        let run = "docker run -it --rm --name kuai-1 node:22-bookwrom claude --session-id 5f1c";
+        let reason = "docker: Error response from daemon: manifest for node:22-bookwrom not found";
+        let screen = format!(
+            "Welcome\n\ndev@web:~/app$ docker run -it --rm --name kuai-1\nnode:22-bookwrom claude \
+             --session-id 5f1c\nUnable to find image 'node:22-bookwrom' locally\n{reason}\n\n\
+             dev@web:~/app$\n\n"
+        );
+        let local = "Unable to find image 'node:22-bookwrom' locally";
+        assert_eq!(said_after(&screen, &typed(run)), [local, reason]);
+
+        // 重新启动，敲的是同一行：前一次的不算
+        let again = Typed {
+            line: run.into(),
+            before: screen.clone(),
+        };
+        let twice = format!("{} {run}\n{reason}\ndev@web:~/app$", screen.trim_end());
+        assert_eq!(said_after(&twice, &again), [reason]);
+        assert!(again.over(&twice));
+        // 前面的滚出去了，剩这一次的
+        let kept = format!("dev@web:~/app$ {run}\n{reason}\ndev@web:~/app$");
+        assert_eq!(said_after(&kept, &again), [reason]);
+
+        // 两行的提示符；命令的开头滚出去了、下载写了一屏：留最后几行
+        let screen = "~/app on main\n> claude\nclaude: command not found\n~/app on main\n>";
+        let claude = typed("claude");
+        assert_eq!(said_after(screen, &claude), ["claude: command not found"]);
+        let pulling: String = (0..40)
+            .map(|n| format!("layer {n}: Pull complete\n"))
+            .collect();
+        let screen = format!("--session-id 5f1c\n{pulling}{reason}\n$");
+        let said = said_after(&screen, &typed(run));
+        assert_eq!((said.len(), said[3]), (4, reason));
+
+        // 又回到提示符才算运行完：刚敲、还没回显的不算，在函数里等着的不算
+        let first = Typed {
+            line: "claude".into(),
+            before: "Welcome\n$ ".into(),
+        };
+        assert!(!first.over("Welcome\n$ "));
+        assert!(!first.over("Welcome\n$ claude"));
+        assert!(!first.over("Welcome\n$ claude\n正在检查…"));
+        assert!(first.over("Welcome\n$ claude\nclaude: command not found\n$ \n\n"));
+        assert!(!Typed::default().over("$ "));
+
+        // 调用栈、PowerShell 标的位置不要；什么都没写的是空的
+        let screen = "$ claude\nfile:///cli.js:12\n    throw new Error(\"x\")\n    ^\n\nError: x\n    \
+                      at main (cli.js:12)\n    at run (cli.js:90)\n\nNode.js v24.21.0\n$";
+        let said = said_after(screen, &claude);
+        assert_eq!(said[2..], ["Error: x", "Node.js v24.21.0"]);
+        assert!(said_after("$ claude\n$", &claude).is_empty());
+        assert!(said_after("", &claude).is_empty());
     }
 }

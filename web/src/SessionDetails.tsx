@@ -9,10 +9,13 @@ import { gitUrl } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { openDir } from "./openPath";
+import { pluginRow } from "./PluginDialogs";
 import { PluginPanels } from "./PluginPage";
+import { loadPlugins } from "./plugins";
 import { AgentIcon, RowBadge } from "./SideList";
 import { sidePrefs } from "./sessionMenu";
 import { connection, go, groupOf, groups, hostName, see, sessionInfo, tick, type SessionRow } from "./state";
+import { Mark } from "./taskParts";
 import "./details.css";
 
 /** 主区（左栏右边）至少这么宽，面板才排在会话旁边 */
@@ -116,13 +119,19 @@ function Card(props: { row: SessionRow; floating: boolean }) {
   const { row } = props;
   void tick.value;
   const group = groupOf(row.id);
-  const info = sessionInfo(row.id) as (ReturnType<typeof sessionInfo> & { talk?: { work?: string; by?: unknown[] } }) | null;
+  const info = sessionInfo(row.id) as (ReturnType<typeof sessionInfo> & { tree?: string; talk?: { work?: string; by?: unknown[] } }) | null;
   const home = group && group.kind !== "scratch" ? group.key : (info?.cwd ?? "");
-  const work = info?.talk?.work || "";
+  // 对话实际在改的工作树，没有就是会话开在的那个
+  const work = info?.talk?.work || info?.tree || "";
   const dir = work || home;
   const git = group?.kind === "repo";
   // 这一次运行各组由谁提供
   const by = info?.talk?.by?.length ? (JSON.parse(provider_rows(JSON.stringify(info.talk.by))) as [string, string, string][]) : [];
+  const box = row.runner?.plugin ?? "";
+  useEffect(() => {
+    if (box) void loadPlugins();
+  }, [box]);
+  if (box) by.push([t("运行环境|字段"), box, pluginRow(box)?.version ?? ""]);
   useEffect(() => {
     if (git && dir) void want(dir);
   }, [git, dir, tick.value]);
@@ -171,6 +180,13 @@ function Card(props: { row: SessionRow; floating: boolean }) {
             </button>
           )}
         </div>
+        {row.runner && (
+          <div class="cr" title={row.runner.tip}>
+            <Mark mark={row.runner.mark} />
+            <span class="place">{row.runner.name}</span>
+            <span class="path">{row.runner.label}</span>
+          </div>
+        )}
       </div>
       {git && (
         <div class="sec">

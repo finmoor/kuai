@@ -772,6 +772,8 @@ pub enum SessionCmd {
     },
     #[command(about = tr("停止本轮对话"))]
     Cancel(SessionTarget),
+    #[command(about = tr("对话启动失败时重新启动"))]
+    Restart(SessionTarget),
     #[command(about = tr("结束会话"))]
     Close {
         #[arg(required_unless_present = "current", value_name = trc("参数名", "会话"), help = tr("编号或名称；- 表示从标准输入读取"))]

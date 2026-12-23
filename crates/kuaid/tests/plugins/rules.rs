@@ -234,3 +234,33 @@ fn 等着额度重置时常驻进程停了_记成中断() {
     assert_eq!(run["end"], "interrupted", "{run}");
     assert!(run["limit"].is_null() && !run["ended"].is_null());
 }
+
+#[test]
+fn 任务选了只读_预设写着跳过确认的换掉_接着聊的对话也是只读() {
+    let Some(work) = Work::new() else { return };
+    let home = &work.home;
+    // 配置目录另给：信任目录不写进用户自己的
+    let config = home.dir.join("fake/config");
+    let command = format!("{} --dangerously-skip-permissions", claude(home));
+    let add = ["preset", "add", "--name", "替身", "--program", "claude"];
+    let config = config.to_string_lossy();
+    home.kuai(&[&add[..], &["--home", &*config, "--command", &command]].concat());
+    let read = ["--preset", "替身", "--confirm", "read-only"];
+    work.add("看一眼", &[&read[..], &["--prompt", "你好"]].concat());
+    let only_plan = |line: &Value| {
+        let line = line.as_str().unwrap();
+        assert!(line.contains(" --permission-mode plan"), "{line}");
+        assert!(!line.contains("dangerously"), "{line}");
+    };
+    let shown = home.json(&["task", "show", "看一眼"]);
+    only_plan(&shown["launch"]["command"]);
+
+    let id = work.start("看一眼");
+    home.wait("答完", || {
+        Some(work.run(&id)).filter(|run| run["end"] == "ok")
+    });
+    let next = home.api("task.continue", json!({ "run": id }));
+    let term = next["id"].as_str().unwrap();
+    home.talking(term, "idle");
+    only_plan(&home.json(&["session", "show", term])["start"]["command"]);
+}

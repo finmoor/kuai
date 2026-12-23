@@ -113,20 +113,22 @@ export function ModesSection(props: { modes: ModeView[]; mode: string; onPick: (
   );
 }
 
-/** 模式按钮（同电脑版 `mode_chip`）：能切两种以上才有；图标 16、字 13.5，点开 300 宽的弹层（`below`：往下开）。 */
-export function ModeChip(props: { modes: ModeView[]; mode: string; below?: boolean; onPick: (id: string) => void }) {
+/** 模式按钮（同电脑版 `mode_chip`）：能切两种以上才有；图标 16、字 13.5，点开 300 宽的弹层（`below`：往下开）。
+ * `unset`：不知道是哪种时写的。 */
+export function ModeChip(props: { modes: ModeView[]; mode: string; unset: string; below?: boolean; onPick: (id: string) => void }) {
   if (props.modes.length < 2) return null;
   const current = props.modes.find((one) => one.id === props.mode);
+  const name = current?.name ?? (props.mode || props.unset);
   return (
     <Popup
       up={!props.below}
       align={props.below ? "right" : "left"}
       class="mdpop"
       button={(open, toggle) => (
-        <Trigger open={open} muted onClick={toggle}>
+        <Trigger open={open} muted title={name} onClick={toggle}>
           <span class="mdl2">
             <Icon name={MODE_ICON[props.mode] ?? "shield"} />
-            {current?.name ?? props.mode}
+            <span>{name}</span>
           </span>
         </Trigger>
       )}
@@ -146,7 +148,9 @@ function ModelLabel(props: { settings: ChatSettings; name: string }) {
   return (
     <>
       <ProgramIcon icon={settings.logo} color={settings.logo_color} />
-      <span>{props.name}</span>
+      <span class="mn" title={props.name}>
+        {props.name}
+      </span>
       {settings.efforts.length > 0 && settings.effort && <span class="mut">{effort_name(settings.effort)}</span>}
       {tier && <Icon name="zap" class="zap" />}
     </>

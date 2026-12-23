@@ -216,7 +216,13 @@ button.ln:hover { background: var(--hover); }
 .actv { display: flex; align-items: center; gap: 9px; min-height: 26px; margin: 2px 0 12px; font-size: calc(14px * var(--k)); color: var(--mute); }
 .actv > svg { width: 15px; height: 15px; }
 .actv.waiting, .actv.answer, .actv.plan, .actv.alert { color: var(--warn); }
-.actv .lk { margin-left: 4px; }
+.actv .lk { flex: none; }
+/* 放不下的按钮整个换到下一行，和字左对齐 */
+.actw { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 13px; min-width: 0; }
+/* 在启动、没起来：下面有小字和按钮，字和图标同上 */
+.nrow.start { gap: 9px; margin: 2px 0 12px; font-size: calc(14px * var(--k)); }
+.nrow.start > svg { width: 15px; height: 15px; margin-top: 3px; }
+.nrow.start > .spin { flex: none; margin-top: 4px; }
 
 
 /* 输入框 */
@@ -268,6 +274,13 @@ button.ln:hover { background: var(--hover); }
 .ctlb .ring.warn { background: conic-gradient(var(--warn) var(--p, 0%), var(--line2) 0); }
 .ctlb .mdl2 { display: inline-flex; align-items: center; gap: 7px; font-size: calc(13.5px * var(--k)); }
 .ctlb .mdl2 svg { width: 16px; height: 16px; }
+/* 名字太长时省略，发送按钮不被挤出去 */
+.ctlb .mn { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ctlb:has(> .mn) { flex: 0 1 auto; min-width: 0; }
+.popbox:has(> .ctlb > .mn) { min-width: 0; }
+@media (max-width: 480px) {
+  .ns-row .ns-seg button > span, .ns-row .mdl2 > span { display: none; }
+}
 /* 上下文弹层 240 宽；模式 300；模型 500（右栏 190） */
 .pop.ctxpop { width: 240px; min-width: 0; padding: 4px; }
 .ctxb { display: flex; flex-direction: column; gap: 10px; padding: 4px; }

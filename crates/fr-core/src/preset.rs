@@ -6,8 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::i18n::tr;
+use crate::i18n::{tr, trc};
 use crate::program::{Place as ResumePlace, Program, PromptArg};
+use crate::runners::{self, Knot};
 use crate::shell::Quote;
 use crate::task::{PROGRAM_ENV, PROGRAM_NONE, Shell};
 use crate::tf;
@@ -50,7 +51,7 @@ pub struct Preset {
     pub home: String,
     /// 在运行环境里运行（[`crate::protocol::CAP_RUNNERS`]）；命令要拆得成「变量、程序、参数」
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runner: Option<crate::runners::Picked>,
+    pub runner: Option<runners::Picked>,
 }
 
 impl Preset {
@@ -136,6 +137,12 @@ impl Preset {
     /// 开对话时交给 kuaid 的命令：整条预设命令（它照 agent 实现的启动计划接上参数）。
     pub fn chat_command(&self) -> String {
         self.run()
+    }
+
+    /// 开对话时交给 kuaid 的运行环境（`agent::Open::runner`）：不用的也写明。不写的由 kuaid 照命令去认预设，
+    /// 两个预设的命令一样时会认错。
+    pub fn chat_runner(&self) -> Option<runners::Picked> {
+        Some(self.runner.clone().unwrap_or_default())
     }
 }
 
@@ -515,15 +522,29 @@ pub fn check(preset: &Preset) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// 选了运行环境的，命令、「继续上次对话」的命令拆不拆得开（[`crate::runners::parts`]）；`windows` 是主机跑的
-/// 系统。各端存之前查一遍，返回原因。
+/// 命令 `line`、「继续上次的对话」的命令 `resume` 里放不进运行环境的（[`runners::parts`]）：是哪一条、为什么。
+/// `windows` 是主机跑的系统。
+pub fn knot(line: &str, resume: Option<&str>, windows: bool) -> Option<(String, Knot)> {
+    let check = |line: &str, whose: &str| {
+        let knot = runners::parts(line, "~", windows).err()?;
+        Some((whose.to_string(), knot))
+    };
+    check(line, trc("句首", "命令")).or_else(|| check(resume?, tr("「继续上次的对话」中的命令")))
+}
+
+/// 选了运行环境的，两条命令放不放得进去（[`knot`]）；在后台运行的不经终端，也不经运行环境。各端存之前查一遍，
+/// 返回原因。
 pub fn check_runner(preset: &Preset, windows: bool) -> Result<(), String> {
-    if crate::runners::chosen(None, preset.runner.as_ref()).is_some() {
-        for command in std::iter::once(preset.run()).chain(preset.run_resume()) {
-            crate::runners::parts(&command, "~", windows)?;
-        }
+    if runners::chosen(None, preset.runner.as_ref()).is_none() {
+        return Ok(());
     }
-    Ok(())
+    if preset.background {
+        return Err(tr("在后台运行的命令只能在主机上运行。").to_string());
+    }
+    match knot(&preset.run(), preset.run_resume().as_deref(), windows) {
+        Some((whose, knot)) => Err(knot.refused(&whose)),
+        None => Ok(()),
+    }
 }
 
 /// 配置目录的写法行不行：空着（用默认的）、`~`、`~/…`、`/…`、`C:\…`、`\\主机\…`。

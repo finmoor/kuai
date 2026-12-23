@@ -1069,6 +1069,13 @@ pub fn linked_worktree(dir: &Path) -> bool {
     dir.join(gitdir.trim()).join("commondir").is_file()
 }
 
+/// `dir` 在一个工作树里（`git worktree add` 建的）：工作树的根。在主仓库、子模块里，不在仓库里是 None。
+pub fn worktree_root(dir: &Path) -> Option<&Path> {
+    dir.ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .filter(|root| linked_worktree(root))
+}
+
 /// Linux（和别的 Unix）：把 `full` 移到回收站。先交给 `gio trash`（照 freedesktop 的回收站规范，
 /// 别的盘上的放那块盘自己的 `.Trash-<uid>`，文件管理器里能还原）；没有 gio、gio 也放不了时自己移进
 /// `~/.local/share/Trash`（[`home_trash`]，只能是同一块盘上的）。都不行就报错，不改成直接删：确认框
@@ -1564,6 +1571,11 @@ mod tests {
             "gitdir: ../../.git/worktrees/wt",
         )
         .unwrap();
+        make("trees/wt/src/a");
+        let root = |dir: &str| worktree_root(&temp.0.join(dir)).map(Path::to_path_buf);
+        assert_eq!(root("trees/wt/src/a"), Some(temp.0.join("trees/wt")));
+        assert_eq!(root("trees/rel"), Some(temp.0.join("trees/rel")));
+        assert_eq!((root("libs/sub"), root("packages/core/src")), (None, None));
         // 太深的不找
         make("a/b/c/d/e/f/deep/.git");
         make("a/b/c/d/e/ok/.git");

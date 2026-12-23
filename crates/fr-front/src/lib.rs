@@ -7,6 +7,7 @@ pub mod form;
 pub mod links;
 pub mod message;
 pub mod remote;
+pub mod runner;
 pub mod servers;
 pub mod ssh;
 pub mod store;

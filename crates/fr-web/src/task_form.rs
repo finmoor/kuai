@@ -8,13 +8,13 @@ use anyhow::{Result, anyhow, bail};
 use fr_core::i18n::{tr, trc};
 use fr_core::preset::{self, Preset};
 use fr_core::program::Program;
-use fr_core::runners::Picked;
 use fr_core::schedule::{Date, Schedule, Time, Wall};
 use fr_core::steps::{self, Step, When};
 use fr_core::task::{self, Confirm, Launch, PromptVia};
 use fr_core::tasks::{self, Missed, Overlap, PresetRef, Task, TaskOp};
 use fr_core::{task_text, tf};
 use fr_front::form::FormCell;
+use fr_front::runner::{self, RunnerLook, Runners, Runs, Spot};
 use fr_front::task_edit::{
     AskChoice, Filling, KindChoice, Kit, RulesDraft, StepRow, Unit, asks, steps_text,
 };
@@ -62,9 +62,9 @@ pub struct Draft {
     pub after: Vec<Filling>,
     #[serde(default)]
     pub rules: RulesDraft,
-    /// 在哪个运行环境里；没有是照预设的
+    /// 运行环境选了哪种、填到哪了；没有是照预设的
     #[serde(default)]
-    pub runner: Option<Picked>,
+    pub runner: Option<Filling>,
     pub missed: Missed,
     pub overlap: Overlap,
     pub keep: u32,
@@ -166,6 +166,7 @@ pub struct Look {
     pub prompt_via: String,
     /// 不选仓库时在哪运行
     pub place_note: String,
+    pub runner: RunnerLook,
     /// 按哪台的时间、下次什么时候
     pub time_note: String,
     /// 表达式接下来几次
@@ -383,7 +384,7 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
         before: task.before.iter().map(Filling::from).collect(),
         after: task.after.iter().map(Filling::from).collect(),
         rules: RulesDraft::from(&task.rules),
-        runner: task.runner.clone(),
+        runner: task.runner.as_ref().map(Filling::from),
         missed: task.missed,
         overlap: task.overlap,
         keep: task.keep,
@@ -484,6 +485,42 @@ fn dir_name(board: &Board, draft: &Draft) -> String {
     }
     let taken: Vec<&str> = file.tasks.iter().map(|task| task.dir.as_str()).collect();
     tasks::task_dir_name(draft.name.trim(), &taken)
+}
+
+/// 「运行环境」一项。没动过的照选着的预设（在后台按编号找，删了的预设没有）；插件带来的运行内容没有这一项。
+fn runner_look(
+    board: &Board,
+    draft: &Draft,
+    launch: &Launch,
+    program: Option<Program>,
+) -> RunnerLook {
+    let presets = preset::resolved(board.store());
+    let preset = (presets.iter()).find(|preset| preset.id == draft.preset);
+    let spot = match (draft.before.iter()).any(|one| one.key == steps::WORKTREE) {
+        _ if draft.repo.is_empty() => Spot::Task,
+        true => Spot::Tree,
+        false => Spot::Repo,
+    };
+    let runners = Runners::of(board.machine());
+    let (home, windows) = (board.home(), board.windows());
+    match draft.job.key.as_str() {
+        "" => {
+            let own = preset.and_then(|preset| preset.runner.as_ref());
+            let config = preset.map_or("", |preset| preset.home.as_str());
+            let runs = match launch.command.trim() {
+                // 还没写命令：先不说写得对不对
+                "" => Runs::Any,
+                line => Runs::Command { line, resume: "" },
+            };
+            let reach = runner::reach(spot, program, config, home, windows);
+            runners.look(draft.runner.as_ref(), own, &runs, &reach, windows)
+        }
+        steps::COMMAND => {
+            let reach = runner::reach(spot, None, "", home, windows);
+            runners.look(draft.runner.as_ref(), None, &Runs::Any, &reach, windows)
+        }
+        _ => RunnerLook::default(),
+    }
 }
 
 /// 选项和说明。`host`：这台主机的名称；`root`：它的常驻进程以 root 运行。
@@ -754,6 +791,7 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
             false => task_text::confirm_tip(program, shown, root),
         },
         confirms,
+        runner: runner_look(board, draft, &launch, program),
         command: launch.command.clone(),
         prompt_chip: task_text::prompt_chip(&launch),
         prompt_via: prompt_via.to_string(),
@@ -891,6 +929,25 @@ pub fn save(board: &Board, draft: &Draft, root: bool, millis: u64) -> Result<Sav
         true => dir_name(board, draft),
         false => String::new(),
     };
+    let runner = {
+        let look = runner_look(board, draft, &launch, program);
+        if !look.problem.is_empty() {
+            return Err(Page::Content.miss(look.problem));
+        }
+        let presets = preset::resolved(board.store());
+        let own = (presets.iter())
+            .find(|one| ai && one.id == preset.id)
+            .and_then(|one| one.runner.as_ref());
+        match runner::untouched(
+            draft.runner.as_ref(),
+            old.and_then(|old| old.runner.as_ref()),
+        ) {
+            Some(old) => Some(old.clone()),
+            None => Runners::of(board.machine())
+                .pick(draft.runner.as_ref(), own)
+                .map_err(|err| Page::Content.miss(err))?,
+        }
+    };
     // 替程序信任运行的目录：新建的，程序会问信任就替它记着（没人在场时才不会停在确认上）；编辑的
     // 换了程序、换了地方按新建的来，不然照原来的
     let asks = Program::with_args(&launch.command)
@@ -929,7 +986,7 @@ pub fn save(board: &Board, draft: &Draft, root: bool, millis: u64) -> Result<Sav
         before,
         after,
         rules,
-        runner: draft.runner.clone(),
+        runner,
         missed: draft.missed,
         overlap: draft.overlap,
         keep: draft.keep,
@@ -1299,6 +1356,64 @@ mod tests {
         assert_eq!(again.job.values["line"], json!("./backup.sh\n./verify.sh"));
         assert_eq!(again.preset, "claude");
         assert_eq!(saved(&save(&board, &again, false, 1).unwrap()), task);
+    }
+
+    #[test]
+    fn 运行环境_没动过照预设_动过的留着() {
+        use crate::start::tests::{in_box, with_box};
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let mut board = board();
+        with_box(&mut board, "定时任务的主机");
+        let mut draft = filled(&board);
+        assert_eq!(look(&board, &draft, "dev", false).runner.text, "主机");
+        assert!(
+            saved(&save(&board, &draft, false, 1).unwrap())
+                .runner
+                .is_none()
+        );
+        // 选了没填
+        draft.runner = Some(in_box(""));
+        let miss = save(&board, &draft, false, 1).unwrap_err();
+        assert_eq!(
+            (miss.page, miss.error.as_str()),
+            (Page::Content, "请填写「镜像」")
+        );
+        draft.runner = Some(in_box("node:22"));
+        let one = look(&board, &draft, "dev", false).runner;
+        assert_eq!(one.text, "Docker 容器 · node:22");
+        assert_eq!(one.note, "可访问 任务目录、~/.claude");
+        draft.repo = "/src/demo".into();
+        let note = |draft: &Draft| look(&board, draft, "dev", false).runner.note;
+        assert_eq!(note(&draft), "可访问 仓库目录、~/.claude");
+        draft.before = vec![filling(steps::WORKTREE, &[])];
+        assert_eq!(note(&draft), "可访问 新工作树、~/.claude");
+        // 自定义命令放不进去
+        (draft.custom, draft.command) = (true, "claude | tee log".into());
+        let miss = save(&board, &draft, false, 1).unwrap_err();
+        assert!(miss.error.starts_with("命令含「|」"), "{}", miss.error);
+        draft.custom = false;
+        let task = saved(&save(&board, &draft, false, 1).unwrap());
+        assert_eq!(task.runner.as_ref().unwrap().runner, "box/docker");
+        // 命令类的怎么写都行；插件带来的没有这一项
+        draft.job = filling(steps::COMMAND, &[("line", "a && b")]);
+        let one = look(&board, &draft, "dev", false).runner;
+        assert_eq!((one.shown, one.problem.as_str()), (true, ""));
+        assert_eq!(one.note, "可访问 新工作树");
+        assert!(save(&board, &draft, false, 1).is_ok());
+        draft.job = filling("none/http", &[]);
+        assert!(!look(&board, &draft, "dev", false).runner.shown);
+
+        // 任务上写明了在主机上运行：预设没选运行环境，改别的也不丢
+        let mut host = task;
+        host.runner = Some(fr_core::runners::Picked::none());
+        board.set_tasks(&TaskFile {
+            tasks: vec![host.clone()],
+            ..TaskFile::default()
+        });
+        let mut again = super::draft(&board, &host.id).unwrap();
+        again.name = "改了名".into();
+        let task = saved(&save(&board, &again, false, 1).unwrap());
+        assert_eq!(task.runner, host.runner);
     }
 
     #[test]

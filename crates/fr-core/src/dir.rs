@@ -43,6 +43,15 @@ pub fn tilde(path: &str, home: &str, windows: bool) -> String {
     }
 }
 
+/// 几个路径写在一起给人看时的写法：在主目录 `home` 下的写成 `~` 开头，Windows 主机上一律用反斜杠。
+pub fn spell(path: &str, home: &str, windows: bool) -> String {
+    let path = tilde(path, home, windows);
+    match windows {
+        true => path.replace('/', "\\"),
+        false => path,
+    }
+}
+
 /// Windows 上终端会话的名字怎么比：名字是仓库路径（后面可能还有序号），同一个目录有几种写法
 /// （两种斜杠、盘符和名字的大小写），统一成正斜杠、小写再比。本机的 Kuai 和从别的电脑连上来的
 /// Kuai 这样才认得出是同一个终端。kuaid 和客户端共用。

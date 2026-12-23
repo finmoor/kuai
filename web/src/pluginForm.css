@@ -47,9 +47,10 @@
 .pfm-in > .ib svg { width: 13px; height: 13px; }
 .pfm.above .pfm-in > .ib { width: 20px; height: 20px; margin-top: -10px; }
 .pfm-combo > small { font-size: calc(12px * var(--k)); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pop.pfm-pop { right: 0; top: calc(100% + 4px); min-width: 0; max-width: none; max-height: 212px; padding: 4px; }
+.pop.pfm-pop { position: fixed; right: auto; min-width: 0; max-width: none; max-height: 212px; padding: 4px; }
 .pfm-pop .prow { min-height: 32px; padding: 5px 9px; font-size: calc(13.5px * var(--k)); }
 .pfm-pop .prow .pn { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pfm-pop .prow .psub { flex: none; max-width: 45%; }
 .pfm-msg { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 9px; font-size: calc(13px * var(--k)); color: var(--mute); }
 .pfm-msg span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .pfm-msg svg { flex: none; width: 14px; height: 14px; color: var(--warn); }

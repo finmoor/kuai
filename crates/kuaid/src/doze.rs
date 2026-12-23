@@ -503,36 +503,22 @@ fn plan_for(
 
 /// Claude Code 恢复的命令 `command` 带上休眠前的权限模式 `mode`：只认输入框下面状态行上写的（见
 /// [`fr_core::term_text::claude_mode`]，回答、工具输出里的字不算）。读不出（`None`，确认框、菜单开着）
-/// 照命令原样；命令里写了别的 `--permission-mode` 的换成读出的；写了 `--dangerously-skip-permissions`
-/// 的是预设点名的，照留。
+/// 照命令原样；命令里写了别的换成读出的。写了 `--dangerously-skip-permissions`、休眠前换成了别的模式的，恢复
+/// 后仍能换回去。
 fn with_mode(command: &str, mode: Option<&str>) -> String {
+    const SKIP: &str = "--dangerously-skip-permissions";
     let Some(mode) = mode else {
         return command.to_string();
     };
-    if (command.split_whitespace()).any(|word| word == "--dangerously-skip-permissions") {
-        return command.to_string();
-    }
-    let words = fr_core::task::word_spans(command);
-    let mut drop = vec![false; words.len()];
-    let mut i = 0;
-    while let Some((_, _, word)) = words.get(i) {
-        if word.starts_with("--permission-mode=") {
-            drop[i] = true;
-        } else if word == "--permission-mode" {
-            drop[i] = true;
-            if words.get(i + 1).is_some() {
-                drop[i + 1] = true;
-                i += 1;
-            }
+    let skips = (fr_core::task::word_spans(command).iter()).any(|(_, _, word)| word == SKIP);
+    let bare = fr_core::task::without_confirm(Program::CLAUDE, command);
+    match (skips, mode) {
+        (true, "bypassPermissions") => format!("{bare} {SKIP}"),
+        (true, _) => {
+            format!("{bare} --allow-dangerously-skip-permissions --permission-mode {mode}")
         }
-        i += 1;
+        (false, _) => format!("{bare} --permission-mode {mode}"),
     }
-    let had = drop.iter().any(|dropped| *dropped);
-    let out = fr_core::task::drop_words(command, &words, &drop);
-    if mode == "default" && !had {
-        return out;
-    }
-    format!("{out} --permission-mode {mode}")
 }
 
 /// 往休眠的终端 `dormant` 里输入了（[`crate::term::Registry::on_wake`]）：在别的线程里恢复。
@@ -793,14 +779,18 @@ mod tests {
     }
 
     #[test]
-    fn 恢复带上状态行上的权限模式_读不出照原样_预设点名跳过的照留() {
+    fn 恢复带上状态行上的权限模式_读不出照原样() {
         let id = "49fe8e84-b38b-4794-9ba4-5e4da514d632";
         let base = format!("claude --resume {id}");
         assert_eq!(
             with_mode(&base, Some("auto")),
             format!("{base} --permission-mode auto")
         );
-        assert_eq!(with_mode(&base, Some("default")), base, "默认的不加");
+        // 程序的设置里默认的可能是别的，一样写明
+        assert_eq!(
+            with_mode(&base, Some("default")),
+            format!("{base} --permission-mode default")
+        );
         assert_eq!(with_mode(&base, None), base, "读不出照原样");
         // 预设写了别的模式：换成休眠前的
         assert_eq!(
@@ -817,8 +807,16 @@ mod tests {
             ),
             format!("claude --resume {id} --permission-mode default")
         );
+        // 启动时跳过确认、休眠前换成了别的：照休眠前的，仍能换回去
         let skip = format!("claude --dangerously-skip-permissions --resume {id}");
-        assert_eq!(with_mode(&skip, Some("plan")), skip);
+        assert_eq!(
+            with_mode(&skip, Some("plan")),
+            format!("{base} --allow-dangerously-skip-permissions --permission-mode plan")
+        );
+        assert_eq!(
+            with_mode(&skip, Some("bypassPermissions")),
+            format!("{base} --dangerously-skip-permissions")
+        );
     }
 
     #[test]

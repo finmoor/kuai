@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use fr_core::form;
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, trc};
 use fr_core::offers::{Offer, What};
 use fr_core::program::Program;
 use fr_core::protocol::{ApiError, ErrorCode};
@@ -183,6 +183,11 @@ fn refused(text: impl Into<String>) -> anyhow::Error {
     ApiError::new(ErrorCode::Failed, text).into()
 }
 
+/// 命令拆不开，放不进去。
+fn knotted(knot: fr_core::runners::Knot) -> anyhow::Error {
+    refused(knot.refused(trc("句首", "命令")))
+}
+
 impl Native {
     /// `runner.kinds`：能用的运行环境。
     pub fn runner_kinds(&self) -> Kinds {
@@ -213,7 +218,7 @@ impl Native {
         self.runner(picked)?;
         if let Some(command) = command {
             fr_core::runners::parts(command, &fr_core::dir::home(), cfg!(windows))
-                .map_err(refused)?;
+                .map_err(knotted)?;
         }
         Ok(())
     }
@@ -223,7 +228,7 @@ impl Native {
         let home = fr_core::dir::home();
         let (offer, values) = self.runner(&want.picked)?;
         let parts = match want.argv.is_empty() {
-            true => fr_core::runners::parts(want.command, &home, cfg!(windows)).map_err(refused)?,
+            true => fr_core::runners::parts(want.command, &home, cfg!(windows)).map_err(knotted)?,
             false => fr_core::runners::Parts {
                 argv: want.argv.clone(),
                 ..Default::default()

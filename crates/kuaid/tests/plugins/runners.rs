@@ -3,7 +3,7 @@
 use super::*;
 
 /// 替身的运行环境：`box.js` 替着起里面的程序。请求记进主目录的 `asked.log`，一行一条；镜像写 `gone` 的包不成。主目录
-/// 里有 `stuck` 时收拾不成。
+/// 里有 `missing` 时起来就退出，有 `stuck` 时收拾不成。
 const BOX: &str = r#"
 const { fail, serve } = require("./kuai.js");
 const fs = require("node:fs"), path = require("node:path");
@@ -26,6 +26,10 @@ const INNER: &str = r#"
 const { spawn } = require("node:child_process");
 const [key, file, ...args] = process.argv.slice(2);
 if (process.env.BOX !== key) process.exit(9);
+if (require("node:fs").existsSync(HOME + "/missing")) {
+  console.error("box: 下载不到镜像\n\nbox: 换一个再试");
+  process.exit(125);
+}
 require("node:fs").writeFileSync(HOME + "/box.pid", String(process.pid));
 const shell = file.endsWith(".cmd");
 spawn(shell ? `"${file}"` : file, args, { stdio: "inherit", shell }).on("exit", (code) => process.exit(code ?? 1));
@@ -199,7 +203,7 @@ fn 运行环境_预设选的_收拾不成的再来_常驻进程没了重启后�
     // 拆不开的命令不让选
     let add = ["preset", "add", "--runner", "box image=one", "--name"];
     let refused = home.fails(&[&add[..], &["坏的", "--command", "pi | tee log"]].concat());
-    assert!(refused.contains("单条命令"), "{refused}");
+    assert!(refused.contains("命令含「|」"), "{refused}");
     home.kuai(&[&add[..], &["work", "--command", &pi.command]].concat());
     assert!(home.kuai(&["preset", "show", "work"]).contains("盒子"));
 
@@ -241,6 +245,38 @@ fn 运行环境_预设选的_收拾不成的再来_常驻进程没了重启后�
         (asked(home, "done").len() == 2).then_some(())
     });
     all_done(home, 2);
+}
+
+#[test]
+fn 运行环境_对话没起来_写明原因_重新启动时重新包一次() {
+    let Some(pi) = Pi::new() else { return };
+    let (home, code) = (&pi.home, &pi.code);
+    add_box(home);
+    home.write("missing", "");
+    home.kuai(&["preset", "add", "--name", "work", "--command", &pi.command]);
+    let chat = ["session", "new", "--chat", "work", "--cwd", code, "-q"];
+    let term = home.kuai(&[&chat[..], &["--runner", "box image=one", "第一句"]].concat());
+    let failed = || {
+        let shown = home.talking(&term, "failed");
+        shown["talk"]["error"].as_str().unwrap().to_string()
+    };
+    let why = failed();
+    assert!(why.starts_with("box: 下载不到镜像"), "{why}");
+    assert!(why.ends_with("box: 换一个再试"), "{why}");
+
+    // 每次另包一个，上一个收拾掉
+    home.kuai(&["session", "restart", &term]);
+    home.wait("又包了一次", || {
+        (asked(home, "wrap").len() == 2).then_some(())
+    });
+    failed();
+    std::fs::remove_file(home.dir.join("missing")).unwrap();
+    home.kuai(&["session", "restart", &term]);
+    home.talking(&term, "idle");
+    pi.said(&term, "收到：第一句");
+    assert_eq!(asked(home, "wrap").len(), 3);
+    home.kuai(&["session", "close", &term, "--yes"]);
+    all_done(home, 3);
 }
 
 /// 马上结束进程 `pid`，回它还在不在。

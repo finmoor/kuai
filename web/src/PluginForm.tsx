@@ -1,7 +1,7 @@
 // 插件要人填的几样画成表单（同电脑版 fr-ui/src/plugin_form.rs）：通知渠道、触发器的参数、插件的设置、插件的
 // 页面、插件途中问人的共用。有哪几格、写什么由核心算（`form_cells`），存的时候交给 `form_submit` 这些收。
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Conn } from "./conn";
 import "./pluginForm.css";
 import { form_cells, form_cleared, form_submit, secret_source_name, secret_text } from "./core/fr_web";
@@ -223,6 +223,53 @@ interface Option {
 }
 
 /** 选项由插件现给的一格：点开、打字时去问，选一个，也能手填。 */
+/** 选项的列表最高多高 */
+const LIST = 212;
+
+/** 包着它、自己会滚的那一层。 */
+function scroller(el: HTMLElement): HTMLElement | null {
+  let up = el.parentElement;
+  while (up && !/auto|scroll/.test(getComputedStyle(up).overflowY)) up = up.parentElement;
+  return up;
+}
+
+/** 列表照框的位置浮在最上面：弹层、对话框自己会滚，画在里面会被剪掉。下面放不了几行时往上开：不看有几项，免得读到了
+ *  再跳一下。 */
+function useFloat(open: boolean, box: { current: HTMLElement | null }, list: { current: HTMLElement | null }): void {
+  useLayoutEffect(() => {
+    const el = list.current;
+    const input = box.current;
+    if (!open || !el || !input) return;
+    const outer = scroller(input);
+    const place = () => {
+      const at = input.getBoundingClientRect();
+      const under = window.innerHeight - at.bottom - 12;
+      const above = at.top - 12;
+      const up = under < 150 && above > under;
+      const [near, far] = up ? (["bottom", "top"] as const) : (["top", "bottom"] as const);
+      Object.assign(el.style, { left: "0px", [near]: "0px", [far]: "auto", width: `${at.width}px`, maxHeight: `${Math.min(LIST, up ? above : under)}px` });
+      // 从哪算起不一定是窗口左上角：外面有一层是容器查询的，从那一层算
+      const from = el.getBoundingClientRect();
+      el.style.left = `${at.left - from.left}px`;
+      el.style[near] = `${up ? from.bottom - at.top + 4 : at.bottom + 4 - from.top}px`;
+      // 框滚出去了，列表不单独留在外面
+      const frame = outer?.getBoundingClientRect();
+      el.style.visibility = frame && (at.bottom <= frame.top || at.top >= frame.bottom) ? "hidden" : "";
+    };
+    place();
+    const watch = new ResizeObserver(place);
+    watch.observe(el);
+    watch.observe(input);
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
+    return () => {
+      watch.disconnect();
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+    };
+  }, [open]);
+}
+
 function Combo(props: { cell: FormCell; value: string; ask: (query: string) => Promise<Option[]>; onChange: (value: string) => void }) {
   const { cell, value, onChange } = props;
   const [open, setOpen] = useState(false);
@@ -246,6 +293,9 @@ function Combo(props: { cell: FormCell; value: string; ask: (query: string) => P
   const turn = useRef(0);
   const timer = useRef<number | undefined>(undefined);
   const box = useRef<HTMLSpanElement>(null);
+  const line = useRef<HTMLSpanElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  useFloat(open, line, list);
   const load = (query: string) => {
     const now = ++turn.current;
     setFound((old) => (old.error ? {} : old));
@@ -297,7 +347,7 @@ function Combo(props: { cell: FormCell; value: string; ask: (query: string) => P
   const name = picked?.value === value && picked.text !== value ? picked.text : "";
   return (
     <span class="pfm-combo" ref={box}>
-      <span class="pfm-in">
+      <span class="pfm-in" ref={line}>
         <input
           class="field"
           role="combobox"
@@ -319,7 +369,7 @@ function Combo(props: { cell: FormCell; value: string; ask: (query: string) => P
           <Icon name="down" />
         </button>
         {open && (
-          <div class="pop left pfm-pop">
+          <div class="pop left pfm-pop" ref={list}>
             {found.error ? (
               <div class="pfm-msg">
                 <Icon name="warn" />

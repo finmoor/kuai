@@ -14,9 +14,12 @@ use fr_core::i18n::tr;
 use fr_core::preset::{self, Preset};
 use fr_core::program::Program;
 use fr_core::protocol::{SessionStart, TermLaunch, TermOpen, method as m};
+use fr_core::runners::{self, Picked};
 use fr_core::session_name::split_key;
 use fr_core::task::{self, Confirm, term_efforts};
 use fr_core::tasks::{ModelAsk, ModelList, SessionDirAsk};
+use fr_front::runner::{self, RunnerLook, RunnerMark, Runners, Runs, Spot};
+use fr_front::task_edit::Filling;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -50,6 +53,12 @@ pub struct PresetView {
     pub chat_icon: IconView,
     /// 开成对话时写的名字（[`Preset::shown_name`]）
     pub chat_name: String,
+    /// 预设自己选的运行环境；在主机上运行的没有
+    pub runner: Option<RunnerMark>,
+    /// 命令只能在主机上运行的原因；放得进运行环境的是空的
+    pub bound: String,
+    /// 在运行环境里不能开成对话的原因；能的是空的
+    pub no_chat: String,
 }
 
 /// 能选的模型。
@@ -60,7 +69,8 @@ pub struct ModelChoices {
     pub efforts: Vec<String>,
     /// 程序不能指定思考深度时写的说明
     pub effort_note: String,
-    /// 能选的权限模式（开对话、程序能切的有两种以上时）；`mode`：没选时用的
+    /// 能选的权限模式（开对话、程序能切的有两种以上时）；`mode`：没选时用的，照预设的命令、说不出是哪种的
+    /// 是空的
     pub modes: Vec<ModeView>,
     pub mode: String,
     /// 各模型的速度一节（模型编号 → 行）；程序的模型都没有速度档时是空的
@@ -97,6 +107,9 @@ pub struct NewRequest {
     /// 新开一个工作树、开在里面（`dir` 是仓库，同电脑版新建页的「新工作树」）
     #[serde(default)]
     pub worktree: Option<fr_core::worktree::NewWorktree>,
+    /// 运行环境填到哪了；没动过的没有，照预设的
+    #[serde(default)]
+    pub runner: Option<Filling>,
 }
 
 /// 要界面去调的一个方法。
@@ -160,9 +173,10 @@ fn preset_of(board: &Board, id: &str) -> Result<Option<Preset>> {
 
 pub fn new_form(board: &Board) -> NewForm {
     let store = board.store();
+    let runners = Runners::of(board.machine());
     let presets: Vec<PresetView> = listed(preset::resolved(store))
         .iter()
-        .map(preset_view)
+        .map(|preset| preset_view(&runners, board.windows(), preset))
         .collect();
     let default = match presets
         .iter()
@@ -177,6 +191,47 @@ pub fn new_form(board: &Board) -> NewForm {
         workspaces: store.workspaces.iter().map(|ws| ws.name.clone()).collect(),
         repos: board.repo_views(),
     }
+}
+
+/// 新建会话页的「运行环境」：`preset` 是选着的预设（空的只开 shell），`now` 是填到哪了，`dir` 是仓库、目录
+/// （空的是临时目录），`tree`：开在新工作树里。
+pub fn new_runner(
+    board: &Board,
+    preset: &str,
+    now: Option<&Filling>,
+    dir: &str,
+    tree: bool,
+) -> Result<RunnerLook> {
+    let (home, windows) = (board.home(), board.windows());
+    let preset = preset_of(board, preset)?;
+    let spot = match dir {
+        _ if tree => Spot::Tree,
+        "" => Spot::Temp,
+        _ => Spot::Dir(dir),
+    };
+    let (runs, own, reach) = match &preset {
+        None => (Runs::Shell, None, String::new()),
+        Some(preset) => (
+            Runs::Preset(preset),
+            preset.runner.as_ref(),
+            runner::reach(spot, preset.program(), &preset.home, home, windows),
+        ),
+    };
+    Ok(Runners::of(board.machine()).look(now, own, &runs, &reach, windows))
+}
+
+/// 开在哪个运行环境里：这次选的，没动过的照预设；只开 shell 的在主机上。没填对的是 Err。
+fn runner_of(
+    board: &Board,
+    preset: Option<&Preset>,
+    now: Option<&Filling>,
+) -> Result<Option<Picked>> {
+    let Some(preset) = preset else {
+        return Ok(None);
+    };
+    let own = Runners::of(board.machine()).pick(now, preset.runner.as_ref());
+    let own = own.map_err(|err| anyhow!(err))?;
+    Ok(runners::chosen(own.as_ref(), preset.runner.as_ref()))
 }
 
 /// 预设能选的模型：开对话列程序报的，开终端列主机上读到的（Claude Code 是内置的别名）。
@@ -265,7 +320,7 @@ pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Re
             .map(|mode| mode_view(agent, mode.id))
             .collect();
         let (modes, mode) = match modes.len() > 1 {
-            true => (modes, agent::open_mode(agent, &caps.modes).to_string()),
+            true => (modes, agent::open_mode(&caps.modes).to_string()),
             false => (Vec::new(), String::new()),
         };
         return Ok(ModelChoices {
@@ -337,6 +392,7 @@ pub fn start(
         .as_ref()
         .map(|preset| preset.run())
         .unwrap_or_default();
+    let runner = runner_of(board, preset.as_ref(), request.runner.as_ref())?;
     let text = request.text.trim().to_string();
     let dir = dir.replace('\\', "/");
     let mut keys = listed;
@@ -358,6 +414,8 @@ pub fn start(
             text,
             images: request.images.clone(),
             worktree: request.worktree.clone(),
+            // 总是写明：主机按命令找预设，两个预设的命令一样时会认错
+            runner: Some(runner.unwrap_or_else(Picked::none)),
             ..agent::Open::default()
         };
         return Ok(Call {
@@ -390,6 +448,7 @@ pub fn start(
         .zip(launch.as_ref())
         .map(|(preset, launch)| SessionStart {
             command: launch.launch.command.clone(),
+            runner,
             ..SessionStart::of(preset)
         });
     let open = TermOpen {
@@ -418,7 +477,7 @@ pub struct TermChoices {
     pub default: String,
 }
 
-fn preset_view(preset: &Preset) -> PresetView {
+fn preset_view(runners: &Runners, windows: bool, preset: &Preset) -> PresetView {
     let agent = preset.chat_program();
     PresetView {
         id: preset.id.clone(),
@@ -434,11 +493,16 @@ fn preset_view(preset: &Preset) -> PresetView {
             _ => icon_view(&preset.icon, preset.hue),
         },
         chat_name: preset.shown_name(true),
+        runner: runners.mark(preset.runner.as_ref()),
+        bound: runner::only_host(&Runs::Preset(preset), windows),
+        no_chat: runner::no_chat(agent),
     }
 }
 
 pub fn term_choices(board: &Board) -> TermChoices {
     let store = board.store();
+    let runners = Runners::of(board.machine());
+    let view = |preset: &Preset| preset_view(&runners, board.windows(), preset);
     let shown: Vec<Preset> = preset::resolved(store)
         .into_iter()
         .filter(|preset| preset.shown)
@@ -448,10 +512,10 @@ pub fn term_choices(board: &Board) -> TermChoices {
         .map(|preset| preset.id.clone())
         .unwrap_or_default();
     TermChoices {
-        presets: shown.iter().map(preset_view).collect(),
+        presets: shown.iter().map(view).collect(),
         resumable: (shown.iter())
             .filter(|preset| SessionStart::resume_of(preset).is_some())
-            .map(preset_view)
+            .map(view)
             .collect(),
         default,
     }
@@ -559,11 +623,12 @@ pub fn custom_commands(board: &Board, place: &str) -> Vec<CustomView> {
     let Ok(place) = serde_json::from_value::<preset::Place>(json!(place)) else {
         return Vec::new();
     };
+    let runners = Runners::of(board.machine());
     preset::resolved(board.store())
         .iter()
         .filter(|preset| preset.places.contains(&place))
         .map(|preset| CustomView {
-            preset: preset_view(preset),
+            preset: preset_view(&runners, board.windows(), preset),
             background: preset.background,
         })
         .collect()
@@ -752,8 +817,115 @@ pub fn run_chat(board: &Board, run: &str) -> Option<RunChat> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use fr_core::store::{Op, Store};
+
+    /// 主机 `machine` 上有一种运行环境「Docker 容器」（`box/docker`，镜像必填）。
+    pub(crate) fn with_box(board: &mut Board, machine: &str) {
+        let offer = json!({
+            "plugin": "box", "id": "docker", "name": "Docker 容器", "kind": "runner",
+            "fields": [{ "id": "image", "label": "镜像", "kind": "text", "required": true }]
+        });
+        let hosted = json!({ "offers": [offer] });
+        fr_core::program::hosted(machine, &serde_json::from_value(hosted).unwrap());
+        board.set_machine(machine.into());
+        board.set_home("/home/me".into());
+    }
+
+    /// 选了 `box/docker`，镜像格里写着 `image`。
+    pub(crate) fn in_box(image: &str) -> Filling {
+        Filling {
+            key: "box/docker".into(),
+            typed: Some([("image".to_string(), image.to_string())].into()),
+            ..Filling::default()
+        }
+    }
+
+    #[test]
+    fn 运行环境_照这次选的_没动过照预设() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let mut board = Board::default();
+        with_box(&mut board, "新建会话的主机");
+        let mut store = Store::default();
+        let mut mine = preset::resolved(&store)
+            .into_iter()
+            .find(|preset| preset.id == "claude")
+            .unwrap();
+        (mine.id, mine.name) = ("custom-box".into(), "Claude 容器".into());
+        mine.runner = Some(Picked {
+            runner: "box/docker".into(),
+            values: [("image".to_string(), json!("node:22"))].into(),
+            label: String::new(),
+        });
+        let mut presets = preset::resolved(&store);
+        presets.push(mine);
+        let put = Op::SetPresets {
+            presets: Some(presets),
+            default: String::new(),
+        };
+        store.apply(&[put], false).unwrap();
+        board.set_store(store);
+
+        let form = new_form(&board);
+        let view = form.presets.iter().find(|one| one.id == "custom-box");
+        assert_eq!(view.unwrap().runner.as_ref().unwrap().label, "node:22");
+        let look = |preset: &str, now: Option<&Filling>, dir: &str, tree: bool| {
+            new_runner(&board, preset, now, dir, tree).unwrap()
+        };
+        let one = look("custom-box", None, "/home/me/shop", false);
+        assert_eq!(one.text, "Docker 容器 · node:22");
+        assert_eq!(one.note, "可访问 ~/shop、~/.claude");
+        assert_eq!(
+            look("custom-box", None, "", true).note,
+            "可访问 新工作树、~/.claude"
+        );
+        assert_eq!(look("claude", None, "", false).text, "主机");
+        assert!(
+            !look("", Some(&in_box("x")), "", false).blocked.is_empty(),
+            "只开 shell"
+        );
+
+        let go = |preset: &str, chat: bool, runner: Option<Filling>| {
+            let request = NewRequest {
+                chat,
+                preset: preset.into(),
+                runner,
+                ..NewRequest::default()
+            };
+            start(&board, &request, "/srv/app", vec![], 80, 24)
+        };
+        // 对话：总是写明，命令一样的两个预设不会认错
+        let ran = |call: Result<Call>| call.unwrap().params["runner"].clone();
+        assert_eq!(
+            ran(go("custom-box", true, None))["values"]["image"],
+            "node:22"
+        );
+        assert_eq!(ran(go("claude", true, None))["runner"], "");
+        assert_eq!(
+            ran(go("claude", true, Some(in_box("a"))))["values"]["image"],
+            "a"
+        );
+        assert_eq!(
+            ran(go("custom-box", true, Some(Filling::default())))["runner"],
+            ""
+        );
+        // 终端：登记在会话上
+        let ran = |call: Result<Call>| call.unwrap().params["start"]["runner"].clone();
+        assert_eq!(
+            ran(go("custom-box", false, None))["values"]["image"],
+            "node:22"
+        );
+        assert_eq!(ran(go("claude", false, None)), Value::Null);
+        assert_eq!(
+            ran(go("custom-box", false, Some(Filling::default()))),
+            Value::Null
+        );
+        // 没填对的不开；只开 shell 的不管
+        let err = go("claude", true, Some(in_box(" "))).unwrap_err();
+        assert_eq!(err.to_string(), "请填写「镜像」");
+        assert!(go("", false, Some(in_box(""))).is_ok());
+    }
 
     #[test]
     fn 序号_取没用过的最小的() {
@@ -771,7 +943,6 @@ mod tests {
 
     #[test]
     fn 自定义命令_换好变量_不再让主机换() {
-        use fr_core::store::Store;
         let mut store = Store::default();
         let custom = |id: &str, name: &str, command: &str, places, background| Preset {
             id: id.into(),

@@ -356,6 +356,14 @@ function Info(props: { task: TaskView; trigger?: string }) {
     <div class="tk-info">
       <div class="tk-cells">
         {cell(t("位置"), text(`${hostName()} / ${task.location}`))}
+        {task.runner &&
+          cell(
+            t("运行环境|字段"),
+            <div class="tk-preset" title={task.runner.tip}>
+              <Mark mark={task.runner.mark} />
+              <span>{task.runner.label || task.runner.name}</span>
+            </div>,
+          )}
         {cell(
           task.job ? t("运行内容") : t("终端预设"),
           <div class="tk-preset">

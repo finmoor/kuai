@@ -1424,12 +1424,13 @@ pub struct Host {
 
 #[wasm_bindgen]
 impl Host {
-    /// `os`、`machine`、`root` 是握手（`hello`）的结果里的。
+    /// 几样都是握手（`hello`）的结果里的。
     #[wasm_bindgen(constructor)]
-    pub fn new(os: &str, machine: &str, root: bool) -> Host {
+    pub fn new(os: &str, machine: &str, home: &str, root: bool) -> Host {
         let windows = os == "windows";
         let mut board = Board::new(windows);
         board.set_machine(machine.to_string());
+        board.set_home(home.to_string());
         Host {
             board,
             state: StateFeed::new(windows),
@@ -1657,6 +1658,20 @@ impl Host {
     /// 新建页的选项：预设、仓库、工作区。
     pub fn new_form(&self) -> String {
         json(&start::new_form(&self.board))
+    }
+
+    /// 新建页「运行环境」一项画什么（[`fr_front::runner::RunnerLook`]，见 [`start::new_runner`]）。`now`：填到
+    /// 哪了（[`fr_front::task_edit::Filling`] 的 JSON，没动过的是 `null`）。
+    pub fn new_runner(
+        &self,
+        preset: &str,
+        now: &str,
+        dir: &str,
+        tree: bool,
+    ) -> Result<String, JsError> {
+        let now: Option<fr_front::task_edit::Filling> = serde_json::from_str(now).map_err(bad)?;
+        let look = start::new_runner(&self.board, preset, now.as_ref(), dir, tree);
+        look.map(|look| json(&look)).map_err(bad)
     }
 
     /// 预设能选的模型从哪来：`{kind: "ready", choices}`，或者 `{kind: "ask", call}` 要界面去问，问到的
@@ -2442,6 +2457,11 @@ impl Chat {
     /// 看的是归档：不在干活，没有要回答的事。
     pub fn set_archived(&mut self, archived: bool) {
         self.state.archived = archived;
+    }
+
+    /// 在哪种运行环境里（它的名字）；在主机上的是空的。
+    pub fn set_inside(&mut self, inside: &str) {
+        self.state.inside = inside.to_string();
     }
 
     /// 正在读更早的对话。

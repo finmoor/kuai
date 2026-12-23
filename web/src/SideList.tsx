@@ -6,6 +6,7 @@ import { Avatar, groupName } from "./Head";
 import { Icon, Logo } from "./icons";
 import { t, tf } from "./i18n";
 import { openDir } from "./openPath";
+import { RunnerIcon } from "./Runner";
 import {
   archive,
   closesByArchive,
@@ -149,6 +150,7 @@ function Row(props: { row: SessionRow; on: boolean; pinned?: boolean; place?: st
         <span class="stail">
           {props.pinned && <span class="splace">{props.place}</span>}
           {!props.pinned && pinnedHere && <Icon name="pin" class="spin" />}
+          {row.runner && <RunnerIcon runner={row.runner} />}
           <RowBadge look={look} />
         </span>
       )}

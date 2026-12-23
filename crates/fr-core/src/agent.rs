@@ -32,7 +32,8 @@ pub enum Status {
     Waiting,
     /// 程序没在运行
     Stopped,
-    /// 启动失败、出错退出：原因在 [`Info::error`]
+    /// 从「新建对话」开的，程序没起来（没装、参数不对、镜像没有）：它最后写的几行在 [`Info::error`]，第一句话
+    /// 还在 [`Info::queued`] 里，`chat.restart` 再来一次
     Failed,
     /// 更新的 kuaid 加的
     #[serde(other)]
@@ -72,6 +73,9 @@ pub struct Brief {
     /// 这一次运行各组由哪个插件做（详情面板的「提供方」）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by: Vec<By>,
+    /// 没起来的（[`Status::Failed`]）：程序最后写的几行
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
 }
 
 /// 会话列表里带的等着回答的事（[`Brief::ask`]）：列表、通知里写在问什么，通知上直接允许、拒绝。提问照原样
@@ -237,6 +241,10 @@ impl Info {
             blank: false,
             ask: None,
             by: self.by.clone(),
+            error: match self.status {
+                Status::Failed => self.error.clone(),
+                _ => String::new(),
+            },
         }
     }
 }
@@ -317,6 +325,21 @@ pub struct Queued {
     pub text: String,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub images: usize,
+}
+
+impl Queued {
+    /// 新建对话的第一句话，程序起来就交。
+    pub fn first(text: &str) -> Queued {
+        Queued {
+            id: "first".into(),
+            text: text.to_string(),
+            images: 0,
+        }
+    }
+
+    pub fn is_first(&self) -> bool {
+        self.id == "first"
+    }
 }
 
 /// 程序能用的模型、模式、命令：不常变，单独发。
@@ -404,21 +427,72 @@ pub fn with_paths(text: &str, paths: &[String]) -> String {
     }
 }
 
-/// 开会话时没选模式（[`Open::mode`] 空着）实际用的：程序表里这家先用的（[`crate::program::Chat::modes`]）
-/// 程序报了的那一种，没有再用程序报的默认。`modes` 是程序报的（[`Caps::modes`]）；空的是程序没有模式。
-pub fn open_mode(program: Program, modes: &[Mode]) -> &str {
-    let has = |id: &str| modes.iter().any(|mode| mode.id == id);
-    let preferred =
-        (program.chat.as_ref()).and_then(|chat| chat.modes.iter().copied().find(|id| has(id)));
-    preferred
-        .or_else(|| {
-            modes
-                .iter()
-                .find(|mode| mode.default)
-                .map(|mode| mode.id.as_str())
-        })
-        .or_else(|| modes.first().map(|mode| mode.id.as_str()))
-        .unwrap_or("")
+/// 开会话时没选模式（[`Open::mode`] 空着）用的：主机标成默认的那种（[`Caps::settle_mode`]）。空的是程序没有
+/// 模式，或者照预设的命令、说不出是哪种。
+pub fn open_mode(modes: &[Mode]) -> &str {
+    (modes.iter().find(|mode| mode.default)).map_or("", |mode| mode.id.as_str())
+}
+
+impl Caps {
+    /// 开会话没选模式时用哪种，标成默认的那个：命令 `command` 自己写着确认方式的照它；没写的用程序表里这家
+    /// 先用的（[`crate::program::Chat::modes`]），再没有照程序报的，程序也没说的是第一个。
+    pub fn settle_mode(&mut self, program: Program, command: &str) {
+        let has = |id: &str| self.modes.iter().any(|mode| mode.id == id);
+        let first = match crate::task::own_confirm(program, command) {
+            Some(own) => own.and_then(|own| program.mode_of(own)).map(str::to_string),
+            None => {
+                let listed = program.chat.as_ref().map_or(&[][..], |chat| chat.modes);
+                let said = self.modes.iter().find(|mode| mode.default);
+                (listed
+                    .iter()
+                    .copied()
+                    .find(|id| has(id))
+                    .map(str::to_string))
+                .or_else(|| Some(said.or(self.modes.first())?.id.clone()))
+            }
+        };
+        for mode in &mut self.modes {
+            mode.default = first.as_ref() == Some(&mode.id);
+        }
+    }
+}
+
+/// 没选权限模式的新对话。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Unpicked {
+    /// 启动时给程序写明的；空的是不写，照预设的命令、程序自己的设置
+    pub mode: String,
+    /// 起来以前界面上写的；空的是说不出是哪种
+    pub shown: String,
+}
+
+/// 用命令 `command` 开、没选权限模式的新对话用哪种。`modes`：主机问过的（[`Caps::settle_mode`] 标过），没问过
+/// 是空的，照程序表。
+pub fn unpicked(program: Program, command: &str, modes: &[Mode], root: bool) -> Unpicked {
+    let known = open_mode(modes);
+    if let Some(own) = crate::task::own_confirm(program, command) {
+        let own = own.and_then(|own| program.mode_of(own)).unwrap_or(known);
+        return Unpicked {
+            mode: String::new(),
+            shown: own.to_string(),
+        };
+    }
+    let listed = program.chat.as_ref().map_or(&[][..], |chat| chat.modes);
+    let barred = root && program.args().is_some_and(|args| args.no_root_skip);
+    let mode = match (listed.is_empty(), known) {
+        (true, _) => "",
+        (false, "") => (listed.iter().copied())
+            .find(|id| !(barred && *id == "full"))
+            .unwrap_or(""),
+        (false, known) => known,
+    };
+    Unpicked {
+        mode: mode.to_string(),
+        shown: match known {
+            "" => mode.to_string(),
+            known => known.to_string(),
+        },
+    }
 }
 
 impl Model {
@@ -1074,7 +1148,7 @@ pub struct Open {
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub effort: String,
-    /// 空着用 [`open_mode`] 说的那种
+    /// 空着：新对话用 [`unpicked`] 说的那种，接着旧对话的照程序自己的设置
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mode: String,
     /// 速度档；空着是程序的默认
@@ -1759,33 +1833,76 @@ mod tests {
 
     #[test]
     fn 没选模式时用的() {
-        let modes = |ids: &[&str], default: &str| -> Vec<Mode> {
-            (ids.iter())
-                .map(|id| Mode {
-                    id: id.to_string(),
-                    default: *id == default,
-                })
-                .collect()
+        let settled = |program: Program, command: &str, ids: &[&str], default: &str| {
+            let mut caps = Caps {
+                modes: (ids.iter())
+                    .map(|id| Mode {
+                        id: id.to_string(),
+                        default: *id == default,
+                    })
+                    .collect(),
+                ..Caps::default()
+            };
+            caps.settle_mode(program, command);
+            assert!(caps.modes.iter().filter(|mode| mode.default).count() <= 1);
+            caps.modes
         };
-        let claude = modes(
-            &["supervised", "edits", "auto", "full", "plan"],
-            "supervised",
-        );
-        assert_eq!(open_mode(Program::CLAUDE, &claude), "full");
-        let root = modes(&["supervised", "edits", "auto", "plan"], "supervised");
+        // 写明的、界面上写的
+        let opened = |program: Program, command: &str, modes: &[Mode], root: bool| {
+            let found = unpicked(program, command, modes, root);
+            (found.mode, found.shown)
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let (claude, codex) = (Program::CLAUDE, Program::CODEX);
+        let all = ["supervised", "edits", "auto", "full", "plan"];
+
+        let modes = settled(claude, "claude", &all, "supervised");
+        assert_eq!(open_mode(&modes), "full");
         assert_eq!(
-            open_mode(Program::CLAUDE, &root),
+            opened(claude, "claude", &modes, false),
+            pair("full", "full")
+        );
+        // root 上没有「完全访问」：问没问过都用「自动」
+        let root = settled(
+            claude,
+            "claude",
+            &["supervised", "edits", "auto", "plan"],
+            "",
+        );
+        assert_eq!(open_mode(&root), "auto");
+        assert_eq!(opened(claude, "claude", &root, true), pair("auto", "auto"));
+        assert_eq!(opened(claude, "claude", &[], true), pair("auto", "auto"));
+        assert_eq!(opened(claude, "claude", &[], false), pair("full", "full"));
+
+        // 预设的命令自己写着的照它，不另写；说不出是哪种的哪个都不标
+        let plan = "CLAUDE_CONFIG_DIR=~/b claude --permission-mode plan";
+        let modes = settled(claude, plan, &all, "supervised");
+        assert_eq!(open_mode(&modes), "plan");
+        assert_eq!(opened(claude, plan, &modes, false), pair("", "plan"));
+        assert_eq!(opened(claude, plan, &[], false), pair("", "plan"));
+        let other = "claude --permission-mode dontAsk";
+        let modes = settled(claude, other, &all, "supervised");
+        assert_eq!(open_mode(&modes), "");
+        assert_eq!(opened(claude, other, &modes, false), pair("", ""));
+
+        let modes = settled(
+            codex,
+            "codex",
+            &["supervised", "edits", "auto", "full"],
             "auto",
-            "root 上没有完全访问"
         );
-        let codex = modes(&["supervised", "edits", "auto", "full"], "auto");
-        assert_eq!(open_mode(Program::CODEX, &codex), "auto");
-        let opencode = modes(&["edits", "plan"], "edits");
-        assert_eq!(open_mode(Program::OPENCODE, &opencode), "edits");
+        assert_eq!(opened(codex, "codex", &modes, false), pair("auto", "auto"));
+        // 程序表里没说先用哪种的：不写明，照程序报的显示
+        let opencode = Program::OPENCODE;
+        let modes = settled(opencode, "opencode", &["edits", "plan"], "edits");
         assert_eq!(
-            open_mode(Program::AGY, &modes(&["supervised", "plan"], "plan")),
-            "plan"
+            opened(opencode, "opencode", &modes, false),
+            pair("", "edits")
         );
-        assert_eq!(open_mode(Program::AGY, &[]), "");
+        let modes = settled(Program::AGY, "agy", &["supervised", "plan"], "plan");
+        assert_eq!(open_mode(&modes), "plan");
+        let modes = settled(Program::AGY, "agy", &["supervised", "plan"], "");
+        assert_eq!(open_mode(&modes), "supervised", "程序没说的是第一个");
+        assert_eq!(opened(Program::AGY, "agy", &[], false), pair("", ""));
     }
 }

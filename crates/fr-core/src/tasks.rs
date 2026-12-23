@@ -381,6 +381,14 @@ impl Task {
         }
     }
 
+    /// 在哪个运行环境里运行：自己说的，没说的照它的预设（`presets` 里的）现在选的；不是 AI 程序的不看预设。
+    pub fn runner_in(&self, presets: &[crate::preset::Preset]) -> Option<crate::runners::Picked> {
+        let preset = (presets.iter())
+            .find(|preset| self.job.is_none() && preset.id == self.preset.id)
+            .and_then(|preset| preset.runner.as_ref());
+        crate::runners::chosen(self.runner.as_ref(), preset)
+    }
+
     /// 没选仓库，在任务自己的目录里运行。
     pub fn in_task_dir(&self) -> bool {
         self.repo.is_empty()

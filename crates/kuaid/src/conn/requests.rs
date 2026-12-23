@@ -287,7 +287,7 @@ pub(super) fn export_chat(
 }
 
 /// 休眠、归档的终端里那个对话：哪家程序、起它的命令（认配置目录）、目录、程序那边的会话号。
-struct TermSource {
+pub(super) struct TermSource {
     agent: fr_core::program::Program,
     command: String,
     cwd: String,
@@ -296,7 +296,7 @@ struct TermSource {
 
 impl TermSource {
     /// 给 agent 实现的引用（[`crate::native::Native::reference_of`]）。
-    fn reference(&self, shared: &Shared) -> Option<fr_plugin::proto::Ref> {
+    pub(super) fn reference(&self, shared: &Shared) -> Option<fr_plugin::proto::Ref> {
         (shared.native).reference_of(self.agent, &self.command, &self.cwd, &self.session)
     }
 
@@ -315,7 +315,7 @@ pub(super) fn saved_source(shared: &Shared, term: &str) -> Result<fr_plugin::pro
     term_source(shared, term)?.found(shared)
 }
 
-fn term_source(shared: &Shared, term: &str) -> Result<TermSource> {
+pub(super) fn term_source(shared: &Shared, term: &str) -> Result<TermSource> {
     let unreadable = || anyhow::anyhow!(tr("无法读取该程序的对话"));
     if let Some(id) = term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {
         let info = shared.archive.info(id)?;
@@ -587,6 +587,19 @@ pub(super) fn agent_request(
                 }
             });
         }
+        // 没起来的再来一次，由开它的那个线程动手（见 `start`）
+        m::CHAT_RESTART => {
+            let asked = (shared.terms.get(&target))
+                .ok_or_else(|| gone(tr("终端已结束")))
+                .and_then(|session| match session.busy() {
+                    true => bail!(ApiError::new(
+                        ErrorCode::Conflict,
+                        tr("终端中有程序正在运行，请先结束它。")
+                    )),
+                    false => shared.native.restart(&target),
+                });
+            conn.reply(id, asked.map(|()| json!({})));
+        }
         // 往终端里写的：每一步都要等屏幕上出现结果，另起线程
         "chat.send" | "chat.cancel" | "chat.answer" | "chat.set" => {
             let (conn, shared) = (conn.clone(), shared.clone());
@@ -642,7 +655,9 @@ pub(super) fn agent_request(
                             // 测试用的假 Claude Code 不认问能力的那套参数
                             #[cfg(debug_assertions)]
                             if ask.command.contains("fake-claude") {
-                                return Ok(crate::native::fake::caps());
+                                let mut caps = crate::native::fake::caps();
+                                caps.settle_mode(ask.agent, &ask.command);
+                                return Ok(caps);
                             }
                             (shared.native.caps(ask.agent, &ask.command, ask.refresh))
                                 .unwrap_or_else(|| Err(unable()))
@@ -760,7 +775,6 @@ pub(super) fn term_params(request: &Request) -> Result<TermParams> {
     serde_json::from_value(request.params.clone()).map_err(bad)
 }
 
-/// 终端里的 shell 多带的环境变量：这条连接转发了 ssh-agent 的话，给它一个不随连接变的地址。
 /// 会话 `id` 为它新建的工作树（[`fr_core::protocol::TermInfo::made`]）。
 pub(super) fn made_of(shared: &Shared, id: &str) -> Option<fr_core::worktree::Made> {
     (shared.terms.sessions().into_iter())
@@ -936,350 +950,6 @@ fn term_box(
     Ok(boxed)
 }
 
-/// 程序输入以后这么久还没在 shell 里跑起来：没装、参数不对，不等了
-const CHAT_START_WAIT: Duration = Duration::from_secs(10);
-/// 第一句话最多拿着这么久：程序一直在问（信任目录、登录）没人答，不交了
-const CHAT_FIRST_WAIT: Duration = Duration::from_secs(600);
-/// 连着这么多次（半秒看一次）都停在输入框上才交第一句话
-const CHAT_FIRST_STEADY: u32 = 3;
-
-/// 转交（`chat.open` 带 `from`）时交给新程序的第一句话：一句开场白带着原来那份记录的路径，后面接用户写
-/// 的。不导出原对话（换一家多半是因为原来那家额度用完了，程序自己读得懂）；原会话不动。没带 `from` 是
-/// None。
-fn handoff_text(shared: &Shared, open: &fr_core::agent::Open) -> Result<Option<(String, String)>> {
-    if open.from.is_empty() {
-        return Ok(None);
-    }
-    let unable = || anyhow::anyhow!(tr("无法转交：未找到原会话的记录"));
-    let reference = (shared.native.term_reference(&open.from))
-        .or_else(|| term_source(shared, &open.from).ok()?.reference(shared))
-        .ok_or_else(unable)?;
-    let found = shared.native.handoff_path(&reference)?;
-    let program = fr_core::program::Program::by_id(&reference.program)
-        .map_or(reference.program.as_str(), |program| program.label());
-    let line = match &found.conversation {
-        Some(id) => tf!(
-            "请接续 {path} 中的会话 {id}（{program} 的对话记录）",
-            path = found.path,
-            id = id,
-            program = program
-        ),
-        None => tf!(
-            "请接续会话 {path}（{program} 的对话记录）",
-            path = found.path,
-            program = program
-        ),
-    };
-    let text = match open.text.trim() {
-        "" => line,
-        text => format!("{line}\n\n{text}"),
-    };
-    Ok(Some((text, found.path)))
-}
-
-/// [`chat_open_native`] 另外要知道的。
-#[derive(Default)]
-pub(crate) struct ChatMore {
-    /// 接着用的现成的工作树（定时任务那次运行建的，已经建回原处），结束时照常处理它
-    pub kept: Option<fr_core::worktree::Made>,
-    /// 转交的记录在哪
-    pub handoff: Option<String>,
-}
-
-/// 开成对话的 `open` 用哪个运行环境：这次说的；接着归档的会话照它原来的；别的照命令对得上的预设。
-fn chat_runner(
-    shared: &Shared,
-    open: &fr_core::agent::Open,
-    preset: Option<&fr_core::preset::Preset>,
-) -> Option<fr_core::runners::Picked> {
-    let archived = (!open.resume.is_empty() && open.runner.is_none())
-        .then(|| shared.archive.list())
-        .and_then(|list| {
-            (list.into_iter()).find(|one| one.resume.as_deref() == Some(open.resume.as_str()))
-        });
-    match archived {
-        Some(archived) => fr_core::runners::chosen(archived.start?.runner.as_ref(), None),
-        None => fr_core::runners::chosen(
-            open.runner.as_ref(),
-            preset.and_then(|preset| preset.runner.as_ref()),
-        ),
-    }
-}
-
-/// `chat.open`：开一个没有客户端接着的终端，照 agent 实现
-/// 给的启动计划替用户输入命令和第一句话，回终端的编号。各端先把它显示成对话
-/// （[`fr_core::protocol::SessionStart::chat`]）；程序连上对话以前会话列表里报「正在启动」
-/// （[`crate::native::Native::expect`]），没起来就不再报，各端显示终端，看得到出了什么错。
-pub(crate) fn chat_open_native(
-    shared: &Arc<Shared>,
-    conn: &Arc<Conn>,
-    open: fr_core::agent::Open,
-    more: ChatMore,
-) -> Result<String> {
-    use fr_core::task::{Launch, PromptVia};
-    // 第一句话附的图片：存到主机上，路径接在话后面
-    let mut open = open;
-    if !open.images.is_empty() {
-        open.text = shared
-            .native
-            .attach(&open.text, &std::mem::take(&mut open.images))?;
-    }
-    let program = open.agent;
-    let mut options = std::collections::BTreeMap::new();
-    for (name, value) in [
-        ("model", &open.model),
-        ("effort", &open.effort),
-        ("mode", &open.mode),
-        ("tier", &open.tier),
-    ] {
-        if !value.is_empty() {
-            options.insert(name.to_string(), json!(value));
-        }
-    }
-    // 和读归档的一样认是哪一套配置、哪个目录，插件照它找记录
-    let resume = (!open.resume.is_empty()).then(|| {
-        (shared.native)
-            .reference(program.id, &open.command, &open.cwd, &open.resume)
-            .unwrap_or_else(|| fr_plugin::proto::Ref {
-                program: program.id.to_string(),
-                conversation: open.resume.clone(),
-                ..Default::default()
-            })
-    });
-    let shell = crate::tasks::shell_kind(&open.shell);
-    let unsafe_word = |word: String| {
-        ApiError::new(
-            ErrorCode::BadRequest,
-            tf!(
-                "无法在此主机的 shell 中原样传入参数 {word}。请将命令写成一行。",
-                word = word
-            ),
-        )
-    };
-    // 没用预设的照程序表里的命令（进不进备用屏这些写在那里）
-    let builtin = program.spec().preset.as_ref().map_or("", |own| own.command);
-    let base = match open.command.trim() {
-        "" => builtin,
-        base => base,
-    };
-    // 会话照开它的预设起名、画图标（同从预设开的终端）：命令对得上的那个预设；对不上的照程序的名字
-    let presets = fr_core::preset::resolved(&shared.workspaces.get());
-    let preset = presets.iter().find(|preset| preset.run() == base);
-    let runner = chat_runner(shared, &open, preset);
-    // 选了运行环境的要知道开在哪个目录才问得了：先看能不能包，工作树建好了再问
-    let planned = match &runner {
-        Some(picked) => {
-            (shared.native).check_runner(picked, Some(base).filter(|base| !base.is_empty()))?;
-            None
-        }
-        None => {
-            let plan = (shared.native).plan(program.id, &open.cwd, options.clone(), resume.clone());
-            let plan = plan?;
-            if let Some(why) = crate::native::runners::unmet(&plan, &options, true) {
-                bail!("{why}");
-            }
-            Some(plan)
-        }
-    };
-    // 新开工作树：照仓库的设置建，终端开在里面，先运行准备命令
-    let (mut cwd, mut made, mut prep) = (open.cwd.clone(), more.kept, None);
-    let mut fresh = None;
-    if let Some(new) = &open.worktree {
-        let setup = shared
-            .workspaces
-            .get()
-            .worktree_of(&open.cwd, cfg!(windows));
-        let (tree, failed) = (shared.repos).with_write_lock(Path::new(&open.cwd), || {
-            crate::worktree::for_session(&open.cwd, new, &setup, &conn.env())
-        })?;
-        log_failed(&tree, &failed);
-        cwd = tree.path.clone();
-        prep = (!setup.prep.is_empty()).then(|| setup.prep.clone());
-        fresh = Some(tree.clone());
-        made = Some(tree);
-    }
-    // 开不成：刚建的工作树和分支一起删掉（还没人动过）
-    let undo = || {
-        if let Some(tree) = &fresh {
-            let repo = Path::new(&tree.repo);
-            crate::worktree::remove(repo, &tree.path, Some(&tree.branch), Some(&tree.base));
-        }
-    };
-    let own = program.bin().to_string();
-    let mut boxed = match runner {
-        Some(picked) => {
-            let wrapped = shared.native.wrap(crate::native::runners::Want {
-                picked,
-                command: if base.is_empty() { &own } else { base },
-                program: Some(program),
-                cwd: &cwd,
-                options,
-                resume,
-                handoff: more.handoff,
-                chat: true,
-                tty: true,
-                ..Default::default()
-            });
-            Some(wrapped.inspect_err(|_| undo())?)
-        }
-        None => None,
-    };
-    let plan = planned
-        .or_else(|| boxed.as_mut()?.plan.take())
-        .unwrap_or_default();
-    // 预设的命令（前面带着配置目录）后面接上计划给的参数；没用预设的整条照计划
-    let command = match (&boxed, base) {
-        (Some(boxed), _) => boxed.command.clone(),
-        (None, "") => shell.argv_line(&plan.argv).map_err(unsafe_word)?,
-        (None, base) => {
-            let args = plan.argv.get(1..).unwrap_or_default();
-            let args = shell.args_line(args).map_err(unsafe_word)?;
-            format!("{base} {args}").trim().to_string()
-        }
-    };
-    // 第一句话当参数传（程序自己拿着，先问信任目录也不丢）。传不了的（计划里没有这种写法；PowerShell、
-    // cmd 里引号没法保证原样到达）kuaid 拿着，等程序停在输入框上再交（见 `first_when_idle`）
-    let tail = (plan.with_prompt.as_ref())
-        .filter(|with| with.argv.last().is_some_and(|last| last == "{prompt}"))
-        .and_then(|with| with.argv.get(plan.argv.len()..with.argv.len() - 1));
-    let (prompt, prompt_flag) = match tail {
-        Some([]) => (PromptVia::Arg, String::new()),
-        Some([flag]) => (PromptVia::Arg, flag.clone()),
-        _ => (PromptVia::Paste, String::new()),
-    };
-    let launch = Launch {
-        command: command.clone(),
-        prompt,
-        prompt_flag,
-        exits: false,
-    };
-    let launch = match &boxed {
-        Some(boxed) => boxed.launch(&launch, shell).inspect_err(|_| undo())?,
-        None => launch,
-    };
-    let held = (launch.prompt_via(shell) == PromptVia::Paste && !open.text.trim().is_empty())
-        .then(|| open.text.clone());
-    let first = fr_core::protocol::TermLaunch {
-        launch,
-        prompt: match held {
-            Some(_) => String::new(),
-            None => open.text.clone(),
-        },
-        repo_vars: false,
-    };
-    let start = fr_core::protocol::SessionStart {
-        command: command.clone(),
-        chat: true,
-        runner: boxed.as_ref().map(|boxed| boxed.picked.clone()),
-        ..match preset {
-            Some(preset) => fr_core::protocol::SessionStart::of(preset),
-            None => fr_core::protocol::SessionStart::command(&command),
-        }
-    };
-    let mut env = term_env(shared, conn);
-    env.push((fr_core::task::PROMPT_ENV.to_string(), open.text.clone()));
-    env.extend(plan.env.set.clone());
-    env.extend(boxed.iter().flat_map(|boxed| boxed.env.iter().cloned()));
-    let size = crate::term::Size::new(120, 32);
-    // 进列表以前先记下：列表里头一次出现就带着「正在启动」
-    let (native, first_held) = (shared.native.clone(), held.clone());
-    let picks = crate::native::Picks {
-        model: open.model.clone(),
-        effort: open.effort.clone(),
-        mode: open.mode.clone(),
-    };
-    let opened = (shared.terms).open_detached_made(
-        &open.key,
-        &cwd,
-        size,
-        env,
-        open.shell.clone(),
-        Some(start),
-        made.clone(),
-        Some(Box::new(move |term| {
-            native.expect(term, program, first_held, picks)
-        })),
-    );
-    let session = opened.inspect_err(|_| undo())?;
-    if let Some(boxed) = boxed {
-        session.wrap(boxed.wrapped, &boxed.picked.label);
-    }
-    let ready = Duration::from_millis(plan.ready_ms.max(30_000));
-    let (id, shared, shell) = (session.id.clone(), shared.clone(), open.shell.clone());
-    let watched = std::thread::Builder::new()
-        .name(format!("chat-open-{id}"))
-        .spawn(move || {
-            let term = session.id.clone();
-            let typed = prep.is_none_or(|prep| crate::tasks::type_prep_now(&session, prep))
-                && crate::tasks::type_first_now(&session, first, "", &shell);
-            let since = Instant::now();
-            let mut ran = false;
-            while typed {
-                std::thread::sleep(Duration::from_millis(500));
-                if shared.native.bound(&term) {
-                    if let Some(text) = held {
-                        first_when_idle(&shared, &session, &text);
-                    }
-                    return;
-                }
-                if !session.glance().alive || since.elapsed() >= ready {
-                    break;
-                }
-                // 没跑起来（没装、参数不对），跑起来又退出了
-                let busy = session.busy();
-                ran |= busy;
-                if !busy && (ran || since.elapsed() >= CHAT_START_WAIT) {
-                    break;
-                }
-            }
-            shared.native.unexpect(&term);
-        });
-    if let Err(err) = watched {
-        shared_log(&format!("起不了等 {id} 启动的线程：{err}"));
-    }
-    Ok(id)
-}
-
-fn shared_log(text: &str) {
-    crate::daemon::log(text);
-}
-
-/// 「新建对话」写的第一句话，没当参数传的：等程序停在输入框上（先问信任目录的，答完以后）交给它。程序
-/// 退出了、[`CHAT_FIRST_WAIT`] 还没等到的不交。
-fn first_when_idle(shared: &Shared, session: &crate::term::Session, text: &str) {
-    let since = Instant::now();
-    let waiting = || session.glance().alive && since.elapsed() < CHAT_FIRST_WAIT;
-    // 连着几次都停在输入框上才交：刚起来时输入框会闪一下，接着换成别的（问信任目录）
-    let mut steady = 0;
-    let sent = loop {
-        let status = shared.native.stage(&session.id);
-        steady = match status {
-            Some(fr_core::agent::Status::Idle) => steady + 1,
-            _ => 0,
-        };
-        match status {
-            Some(fr_core::agent::Status::Idle) if steady < CHAT_FIRST_STEADY => {}
-            Some(fr_core::agent::Status::Idle) => {
-                match shared.native.send(&session.id, text, &[]) {
-                    // 刚看到的输入框又被盖住了（启动时一闪而过，接着问信任目录）：什么都还没写，接着等
-                    Err(err) if crate::native::not_ready(&err) && waiting() => {}
-                    sent => break sent.map(|_| ()),
-                }
-            }
-            Some(_) if waiting() => {}
-            _ => break Err(anyhow::anyhow!("没等到程序停在输入框上")),
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    };
-    if let Err(err) = &sent {
-        shared_log(&format!(
-            "会话 {} 的第一句话没交给程序：{err:#}",
-            session.id
-        ));
-    }
-    shared.native.held_done(&session.id, sent.is_ok());
-}
-
 /// 拷不进工作树的文件记日志（终端里没处写）。
 pub(super) fn log_failed(made: &fr_core::worktree::Made, failed: &[String]) {
     for line in failed {
@@ -1302,6 +972,7 @@ pub(super) fn name_back(shared: &Shared, id: &str, name: &str) {
     }
 }
 
+/// 终端里的 shell 多带的环境变量：这条连接转发了 ssh-agent 的话，给它一个不随连接变的地址。
 pub(super) fn term_env(shared: &Shared, conn: &Conn) -> Vec<(String, String)> {
     let sock = conn.auth_sock.locked().clone();
     let stable = match (&shared.control, sock) {

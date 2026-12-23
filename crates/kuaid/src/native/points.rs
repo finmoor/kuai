@@ -18,13 +18,15 @@ use super::running::{exited, find_in, search_path};
 /// 一个字段最多给几个选项
 const OPTIONS: usize = 1000;
 
-/// 插件没做成：原话进日志，给人看的回给各端。
+/// 插件没做成：原话进日志（取消的不记），给人看的回给各端。
 pub(super) fn failed(plugin: &str, what: &str) -> impl Fn(RpcError) -> ApiError {
     move |err| {
-        crate::daemon::log(&format!("插件 {plugin} 的{what}没做成：{}", err.message));
         let code = match err.is(RpcError::CANCELLED) {
             true => ErrorCode::Cancelled,
-            false => ErrorCode::Failed,
+            false => {
+                crate::daemon::log(&format!("插件 {plugin} 的{what}没做成：{}", err.message));
+                ErrorCode::Failed
+            }
         };
         // 做到一半它退出了：管子断了是我们这边的说法
         let err = match err.is(RpcError::CLOSED) {

@@ -280,7 +280,7 @@ bins = ["pi"]
 
 ```json
 {"jsonrpc": "2.0", "id": 12, "method": "launch", "params": {
-  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi", "argv": [], "user": {"root": false}},
+  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi", "argv": [], "command": "pi", "user": {"root": false}},
   "options": {"model": "acme/big", "effort": "high", "mode": "plan"}
 }}
 {"jsonrpc": "2.0", "id": 12, "result": {
@@ -295,7 +295,8 @@ bins = ["pi"]
 }}
 ```
 
-- `options` 里选了的才有：`model`、`effort`、`mode`、`tier`（速度档），值是 `caps` 里报的编号。
+- `ctx.command` 是预设的命令，整条；`ctx.env` 是命令前面设的变量。用的是哪一套配置照它们认。
+- `options` 里选了的才有：`model`、`effort`、`mode`、`tier`（速度档），值是 `caps` 里报的编号。命令里自己写着的权限参数：没另选时照它，不带 `mode`；另选了的，kuaid 先从命令里去掉（认[程序表](program.md)的 `args` 里「需要确认时」那四种的参数名）。
 - `argv` 第一个是程序的名字，运行时换成预设的命令（用户可能写了配置目录、别的参数），后面的接上去。
 - `with_prompt`：第一句话能当参数传的写它，`{prompt}` 放在最后，前面最多比 `argv` 多一个参数：`--`，或 `-p` 这样的（kuaid 在话前面补一个空格，免得以 `-` 开头的被当成选项）。不写、shell 里传不了的，kuaid 等程序停在输入框再贴进去，要有 `view`。
 - `env.set` 加进终端的环境变量。
@@ -367,7 +368,7 @@ bins = ["pi"]
 
 - 问的时候没有哪个会话在跑。要起程序去问的，照 `ctx.command`（预设的命令，整条；空的用程序的名字），在用户的主目录里跑。
 - `models`：`id` 交给程序，`name`、`detail` 给人看。`efforts` 是能选的思考深度，不写就是不能选；`effort` 是默认的那个。`tiers` 是标准以外的速度档。
-- `modes`：权限模式各家叫法不同，编号统一：`supervised` 每次确认，`edits` 自动接受修改，`auto` 自动，`full` 完全访问，`plan` 规划。程序没有的不写。
+- `modes`：权限模式各家叫法不同，编号统一：`supervised` 每次确认，`edits` 自动接受修改，`auto` 自动，`full` 完全访问，`plan` 规划。程序没有的不写。`default` 标没另选时用的那种，都没标算第一种；预设的命令自己写着权限参数的，kuaid 改标成那一种。
 - `commands`：`/` 菜单里列的，`skill` 是技能。
 - `steer`：干活时发的话插进这一轮（`true`），还是等这一轮完了再看。
 - 最外面的 `tier`：程序设置里现在的速度档，空着是标准。

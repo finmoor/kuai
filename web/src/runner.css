@@ -1,0 +1,47 @@
+/* 运行环境（Runner.tsx）：新建会话页的小块和弹层，会话行尾的小图标，标题栏的小牌 */
+.ns-env { flex: 0 1 auto; }
+.ns-env > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ns-env .pmark { width: 13px; height: 13px; }
+.ns-env.bad, .ns-env.bad:hover { color: var(--del); }
+/* 选项的列表要伸出弹层；格子多、窗口矮时在里面滚 */
+.pop.ns-place.ns-envp { overflow: visible; }
+.ns-envp .plist { max-height: var(--room, none); }
+.ns-envp .prow > svg, .ns-envp .prow > .pmark { flex: none; width: 13px; height: 13px; }
+.ns-envp .prow > svg:first-child, .ns-envp .prow > .pmark { color: var(--mute); }
+.ns-envf { gap: 8px; }
+.ns-envf .ns-pnote { margin-top: 0; }
+.ns-envf .ns-pnote.bad { color: var(--del); }
+.ns-pnote.ns-envw { margin: 4px 10px 8px 31px; }
+.ns-envf .pfm .field, .ns-envf .pfm .btn.pickb { height: 28px; }
+.ns-lack { display: flex; align-items: center; gap: 8px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.ns-lack .ted-w { flex: 1; min-width: 0; white-space: normal; }
+/* 会话、预设名字后面的小图标 */
+.rnr-i { flex: none; display: inline-grid; place-items: center; font-style: normal; color: var(--mute); }
+.rnr-i svg, .rnr-i .pmark { width: 13px; height: 13px; }
+.ns-p3 .prow .rnr-i { margin-left: auto; }
+.ns-p3 .prow .rnr-i + .ns-tag, .ns-p3 .prow .rnr-i + .pck { margin-left: 2px; }
+/* 标题栏的小牌：窄的时候只留图标 */
+.rnr-t { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 22px; max-width: 200px; padding: 0 8px; border: 1px solid var(--line2); border-radius: 6px; font-size: calc(12px * var(--k)); color: var(--mute); }
+.rnr-t svg, .rnr-t .pmark { flex: none; width: 13px; height: 13px; }
+.rnr-t > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1000px) { .rnr-t { padding: 0 5px; } .rnr-t > span { display: none; } }
+/* 预设的编辑框、列表 */
+.penv .psel > svg:first-child, .penv .psel .pmark { flex: none; width: 14px; height: 14px; }
+.pf.penv > small.bad { color: var(--del); }
+.penv .ns-lack .ted-w { font-size: calc(13px * var(--k)); }
+.penv .pfm.stack .pfm-r, .penv + .pfm.stack .pfm-r { gap: 4px; }
+.penv .pfm.stack .pfm-l, .penv + .pfm.stack .pfm-l { font-size: calc(14px * var(--k)); color: var(--fg); }
+.pnm .l2.pl2 { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.pl2 svg, .pl2 .pmark { flex: none; width: 12px; height: 12px; }
+.pl2 > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 定时任务的编辑框 */
+.ted-env { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 14px 16px; align-items: start; }
+.ted-env .te-drop { justify-content: flex-start; }
+.ted-env .te-drop > svg:first-child, .ted-env .te-drop .pmark { flex: none; width: 13px; height: 13px; }
+.ted-env .te-drop .pcaret { margin-left: auto; }
+.ted-env .pfm.above { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; align-items: start; }
+.ted-env .pfm.above .pfm-more { grid-column: 1 / -1; }
+.ted-env .pfm.above > .pfm-r:only-child { grid-column: 1 / -1; }
+@media (max-width: 760px) { .ted-env, .ted-env .pfm.above { grid-template-columns: minmax(0, 1fr); } }
+/* 任务的详情 */
+.tk-preset > svg, .tk-preset > .pmark { flex: none; width: 14px; height: 14px; color: var(--mute); }

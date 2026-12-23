@@ -110,7 +110,8 @@ pub struct SleepItems {
 pub fn sleep_items(info: &crate::protocol::TermInfo, can: impl Fn(&str) -> bool) -> SleepItems {
     use crate::protocol::{CAP_SLEEP_NOW, CAP_TERM_SLEEP, CAP_TERM_WAKE};
     let asleep_term = info.slept.is_some();
-    let ai = asleep_term || matches!(kind_of_info(info), Kind::Agent(_));
+    let kind = kind_of(info.programs.as_deref(), info.alive, info.start.as_ref());
+    let ai = asleep_term || matches!(kind, Kind::Agent(_));
     SleepItems {
         no_sleep: (ai && can(CAP_TERM_SLEEP)).then_some(info.no_sleep),
         sleep: ai && info.alive && !asleep_term && can(CAP_SLEEP_NOW),
@@ -118,9 +119,12 @@ pub fn sleep_items(info: &crate::protocol::TermInfo, can: impl Fn(&str) -> bool)
     }
 }
 
-/// 列表里的一个会话算哪一类：按里面跑的（[`kind_of`]）。
+/// 列表里的一个会话算哪一类：连着对话的（程序正在启动、没起来的也是）照对话，别的按里面跑的（[`kind_of`]）。
 pub fn kind_of_info(info: &crate::protocol::TermInfo) -> Kind {
-    kind_of(info.programs.as_deref(), info.alive, info.start.as_ref())
+    match info.talk.as_ref().filter(|_| info.alive) {
+        Some(talk) => Kind::Agent(talk.agent),
+        None => kind_of(info.programs.as_deref(), info.alive, info.start.as_ref()),
+    }
 }
 
 /// 按最近一次输出、最近一次看它的时刻和里面跑的程序算状态。`wait`：AI 终端静默多久算待查看。

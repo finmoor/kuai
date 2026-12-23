@@ -61,7 +61,7 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                 return Err(out::usage(tr("--before 仅用于对话会话")));
             }
             match chat {
-                true => chat_history(ctx, &mut client, &info.term, tail.unwrap_or(50), before),
+                true => chat_history(ctx, &mut client, &info, tail.unwrap_or(50), before),
                 false => {
                     let area = area.unwrap_or(AreaArg::Screen);
                     capture(ctx, &mut client, &info.term, area, tail, ansi, join_wrapped)
@@ -146,6 +146,13 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             let info = find(&mut client, &target)?;
             // 连着对话的终端：说一句话（kuaid 核对着交给程序）；给了 --no-paste、--enter 才照终端逐字输入
             if as_chat(&info, no_paste || enter) {
+                // 休眠的不等它恢复：kuaid 收着，恢复好了交给程序
+                if info.slept.is_some() && !wait {
+                    let params =
+                        json!({ "term": info.term, "text": text, "paste": true, "enter": true });
+                    client.call(m::TERM_SEND, params)?;
+                    return Ok(());
+                }
                 let send = agent::Send {
                     id: info.term.clone(),
                     text,
@@ -155,7 +162,12 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                     client.call(m::CHAT_SEND, json!(send))?;
                     return Ok(());
                 }
-                return chat_follow(ctx, &mut client, &info.term, Some(send), limit);
+                let until = limit.map(|limit| Instant::now() + limit);
+                if info.slept.is_some() {
+                    wake_chat(&mut client, &info.term, until)?;
+                }
+                let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+                return chat_follow(ctx, &mut client, &info.term, Some(send), left);
             }
             let params =
                 json!({ "term": info.term, "text": text, "paste": !no_paste, "enter": enter });
@@ -203,6 +215,12 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                 )));
             }
             client.call(m::CHAT_CANCEL, json!({ "id": info.term }))?;
+            Ok(())
+        }
+        SessionCmd::Restart(target) => {
+            let mut client = Client::connect(true)?;
+            let info = find(&mut client, &target)?;
+            client.call(m::CHAT_RESTART, json!({ "id": info.term }))?;
             Ok(())
         }
         SessionCmd::Close { sessions, current } => {
@@ -315,11 +333,16 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
     }
 }
 
+/// 连着对话；休眠的看里面那个程序的对话读不读得出。
+fn talks(info: &TermInfo) -> bool {
+    info.talk.is_some() || (info.slept.as_ref()).is_some_and(|slept| slept.talk().is_some())
+}
+
 /// 会话的种类：连着对话的终端算对话会话。
 pub(super) fn kind_of(info: &TermInfo) -> KindArg {
     match info.kind {
         SessionKind::Ssh => KindArg::Ssh,
-        SessionKind::Terminal if info.talk.is_some() => KindArg::Chat,
+        SessionKind::Terminal if talks(info) => KindArg::Chat,
         SessionKind::Terminal => KindArg::Terminal,
     }
 }
@@ -381,9 +404,17 @@ fn chat_status(status: Status) -> &'static str {
         Status::Running => tr("运行中"),
         Status::Waiting => tr("等待确认"),
         Status::Stopped => tr("已停止"),
-        Status::Failed => tr("失败"),
+        Status::Failed => tr("启动失败"),
         Status::Other => "",
     }
+}
+
+/// 没起来（[`Status::Failed`]）：`error` 是程序最后写的几行。
+fn start_failed(error: &str) -> anyhow::Error {
+    out::failed(match error {
+        "" => tr("程序启动失败").to_string(),
+        error => tf!("程序启动失败：{error}", error),
+    })
 }
 
 /// 列表里写的名字，和桌面端的一样。
@@ -795,9 +826,36 @@ fn events(ctx: &Ctx, target: Option<String>, since: Option<u64>) -> Result<()> {
 
 // ---------- term ----------
 
-/// 当对话用：连着对话的终端（`raw`：用了只管终端的选项，照终端来）。
+/// 当对话用（`raw`：用了只管终端的选项，照终端来）。
 fn as_chat(info: &TermInfo, raw: bool) -> bool {
-    info.talk.is_some() && !raw
+    talks(info) && !raw
+}
+
+/// 恢复好、认回对话以后，还没认回的再等这么久
+const TALK_WAIT: Duration = Duration::from_secs(20);
+
+/// 恢复休眠的对话，等到能接着说话；恢复失败报原因。
+fn wake_chat(client: &mut Client, term: &str, until: Option<Instant>) -> Result<()> {
+    client.call(m::TERM_WAKE, json!({ "id": term }))?;
+    let mut woke: Option<Instant> = None;
+    loop {
+        std::thread::sleep(POLL);
+        if until.is_some_and(|until| Instant::now() >= until) {
+            return Err(out::failed(tr("等待超时：本轮尚未结束")));
+        }
+        let now: TermInfo = client.call_as(m::SESSION_GET, json!({ "id": term }))?;
+        let Some(slept) = &now.slept else {
+            let woke = *woke.get_or_insert_with(Instant::now);
+            // 一直认不回的、又退出了的，交给发话的那一步报
+            if now.talk.is_some() || !now.alive || woke.elapsed() >= TALK_WAIT {
+                return Ok(());
+            }
+            continue;
+        };
+        if let Some(reason) = slept.failed.as_ref().filter(|_| !slept.waking) {
+            return Err(out::failed(tf!("恢复终端失败：{reason}", reason = reason)));
+        }
+    }
 }
 
 /// 终端画面上的文字。
@@ -1313,14 +1371,18 @@ fn start_input(
 
 // ---------- chat ----------
 
-/// 程序（程序表里能开对话的编号：claude、codex、opencode）或能开成对话的预设：哪家和交给 kuaid 的
-/// 命令（写程序编号时空着，用程序名）。
+/// 程序（程序表里能开对话的编号：claude、codex、opencode）或能开成对话的预设：哪家、交给 kuaid 的
+/// 命令（写程序编号时空着，用程序名）和运行环境（[`Preset::chat_runner`]）。
 ///
 /// 预设优先：内置预设的编号就是程序编号（`claude`），用户改过它的命令（换了配置目录、可执行文件）时，
 /// 和桌面端一样照改过的运行；没有这个预设才按程序编号（[`Preset::chat_program`]）。
 ///
 /// [`Preset::chat_program`]: fr_core::preset::Preset::chat_program
-fn resolve_program(client: &mut Client, query: &str) -> Result<(Program, String)> {
+/// [`Preset::chat_runner`]: fr_core::preset::Preset::chat_runner
+fn resolve_program(
+    client: &mut Client,
+    query: &str,
+) -> Result<(Program, String, Option<fr_core::runners::Picked>)> {
     let store = client.store()?;
     let known = (fr_core::preset::resolved(&store).iter())
         .any(|preset| preset.id == query || preset.name.to_lowercase() == query.to_lowercase());
@@ -1328,7 +1390,7 @@ fn resolve_program(client: &mut Client, query: &str) -> Result<(Program, String)
         let program = Program::by_id(&query.to_lowercase())
             .filter(|program| program.talks())
             .ok_or_else(|| out::usage(tf!("未找到程序或预设：{name}", name = query)))?;
-        return Ok((program, String::new()));
+        return Ok((program, String::new(), None));
     }
     let preset = find_preset(&store, query)?;
     let program = preset.chat_program().ok_or_else(|| {
@@ -1337,7 +1399,7 @@ fn resolve_program(client: &mut Client, query: &str) -> Result<(Program, String)
             name = preset.name.as_str()
         ))
     })?;
-    Ok((program, preset.chat_command()))
+    Ok((program, preset.chat_command(), preset.chat_runner()))
 }
 
 /// `session new --chat`：程序（见 [`resolve_program`]）或能开成对话的预设。`--wait` 时首条消息
@@ -1350,7 +1412,7 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
         return Err(out::usage(tr("使用 --wait 时须提供首条消息")));
     }
     let mut client = Client::connect(true)?;
-    let (agent, command) = resolve_program(&mut client, program)?;
+    let (agent, command, own) = resolve_program(&mut client, program)?;
     // 各程序支持的模式、速度档不一样（root 上 Claude 没有完全访问）：照程序报的核对
     let caps: Option<agent::Caps> = match args.mode.is_some() || args.tier.is_some() {
         true => {
@@ -1386,7 +1448,7 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
             client.require(fr_core::protocol::CAP_HANDOFF)?;
             let all = list_sessions(&mut client)?;
             let info = pick(&all, query)?.clone();
-            if info.talk.is_none() {
+            if !talks(&info) {
                 return Err(out::usage(tr("只能转交对话会话")));
             }
             Some(info)
@@ -1411,9 +1473,10 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
         effort: args.effort.unwrap_or_default(),
         mode,
         tier: args.tier.clone().unwrap_or_default(),
-        runner: (args.runner.as_deref())
-            .map(|text| super::pick::runner(&mut client, text, &args.with))
-            .transpose()?,
+        runner: match args.runner.as_deref() {
+            Some(text) => Some(super::pick::runner(&mut client, text, &args.with)?),
+            None => own,
+        },
         text: match args.wait {
             true => String::new(),
             false => text.clone(),
@@ -1468,7 +1531,7 @@ fn check_tier(caps: &agent::Caps, model: Option<&str>, tier: &str) -> Result<()>
 /// `kuai models`：程序在这台主机上可用的模型、思考深度、速度档和权限模式（四家都问对话接口）。
 pub fn models(ctx: &Ctx, args: ModelsArgs) -> Result<()> {
     let mut client = Client::connect(true)?;
-    let (agent, command) = resolve_program(&mut client, &args.program)?;
+    let (agent, command, _) = resolve_program(&mut client, &args.program)?;
     let ask = agent::CapsAsk {
         agent,
         command,
@@ -1521,20 +1584,24 @@ pub fn models(ctx: &Ctx, args: ModelsArgs) -> Result<()> {
 }
 
 /// 对话会话的 `limit` 条：最近的，给了 `before` 是第 `before` 条之前的（往前翻页）。前面还有的在
-/// 标准错误里说怎么接着读。
+/// 标准错误里说怎么接着读。休眠的读程序存的记录。
 fn chat_history(
     ctx: &Ctx,
     client: &mut Client,
-    id: &str,
+    info: &TermInfo,
     limit: usize,
     before: Option<usize>,
 ) -> Result<()> {
+    let (method, last) = match info.slept {
+        Some(_) => (m::TERM_TRANSCRIPT, 0),
+        None => (m::CHAT_HISTORY, usize::MAX),
+    };
     let ask = agent::HistoryAsk {
-        id: id.to_string(),
-        before: before.unwrap_or(usize::MAX),
+        id: info.term.clone(),
+        before: before.unwrap_or(last),
         limit,
     };
-    let history: agent::History = client.call_as(m::CHAT_HISTORY, json!(ask))?;
+    let history: agent::History = client.call_as(method, json!(ask))?;
     if ctx.json {
         return out::json(&history);
     }
@@ -1660,7 +1727,7 @@ impl Follow {
 
     fn outcome(self) -> Result<()> {
         match self.failure {
-            Some(error) => anyhow::bail!("{}", tf!("对话出错：{error}", error = error)),
+            Some(error) => Err(start_failed(&error)),
             None => Ok(()),
         }
     }
@@ -1848,7 +1915,7 @@ impl Wait {
             return Err(out::failed(tr("程序正在等待确认。请在 Kuai 中处理。")));
         }
         if let Some(error) = self.failure {
-            anyhow::bail!("{}", tf!("对话出错：{error}", error = error));
+            return Err(start_failed(&error));
         }
         match self.end {
             Some(agent::TurnEnd::Failed) => Err(out::failed(tr("本轮出错。"))),
@@ -2716,5 +2783,15 @@ mod tests {
         // 用了只管终端的选项：照终端来
         assert!(!as_chat(&chat, true));
         assert!(!as_chat(&term, false));
+        // 休眠的看里面是什么程序
+        let slept = |program: &str| TermInfo {
+            slept: Some(fr_core::protocol::TermSlept {
+                program: program.into(),
+                ..Default::default()
+            }),
+            ..TermInfo::default()
+        };
+        assert!(kind_of(&slept("claude")) == KindArg::Chat);
+        assert!(kind_of(&slept("agy")) == KindArg::Terminal);
     }
 }
