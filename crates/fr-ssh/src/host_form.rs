@@ -2335,7 +2335,6 @@ impl Render for HostForm {
             theme.secondary,
             theme.danger,
         );
-        // 改已有的：它原来的登录方式（存着的密码、口令是给它的）
         // 别的主机的窗口：主机、密钥、密码都在那台上
         let remote = (self.remote_home()).map(|home| self.app.read(cx).machine_name(home));
         // ~/.ssh/config 里有配好的主机：可以直接选一个；没有就写一句 VPS 控制台里哪一项填在这里
