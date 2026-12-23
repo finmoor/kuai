@@ -1,0 +1,873 @@
+//! 「插件」页的插件库和一个插件的介绍（原型 plugin-store.html）。一行一行、按钮、介绍写什么由
+//! [`fr_front::store`] 算，目录由主机去取。
+
+use std::rc::Rc;
+
+use fr_core::i18n::tr;
+use fr_core::library::{Intro, Listing};
+use fr_core::plugins::Plugins;
+use fr_core::tf;
+use fr_front::store::{
+    IntroView, StoreAct, StoreHere, StoreRow, StoreView, intro_view, store_view,
+};
+use fr_ui::ui;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use super::{PluginsPage, Shown, WIDE, chip};
+use crate::plugin_view::parts::glyph;
+
+/// 窗口窄过它：插件库不列用途
+const NARROW: f32 = 760.;
+
+/// 一个插件的说明和更新记录：读到的，和上一次没读成的原因。
+#[derive(Default)]
+pub(super) struct Read {
+    got: Option<Rc<Intro>>,
+    error: String,
+}
+
+impl PluginsPage {
+    /// 读目录；`refresh` 是让主机再去取一遍。连不上主机的也写成没读成。
+    pub(super) fn load_store(&mut self, refresh: bool, cx: &mut Context<Self>) {
+        let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
+            return;
+        };
+        if self.reading {
+            return;
+        }
+        self.reading = true;
+        let last = self.listing.as_ref().map(|listing| listing.fetched);
+        let ask = conn.plugin_store(refresh);
+        cx.spawn(async move |this, cx| {
+            let got = ask.await;
+            this.update(cx, |this, cx| {
+                this.reading = false;
+                match got {
+                    Ok(listing) => {
+                        // 目录换了一份：装着的有没有新版，主机照它又看了一遍
+                        if last != Some(listing.fetched) {
+                            this.host.update(cx, |host, cx| host.load(cx));
+                        }
+                        this.listing = Some(listing);
+                    }
+                    Err(err) => {
+                        this.listing.get_or_insert_default().error = format!("{err:#}");
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// 读插件 `name` 的说明；装着的版本变了再读一次。
+    pub(super) fn load_intro(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
+            return;
+        };
+        let key = self.intro_key(name, cx);
+        let ask = conn.plugin_intro(name);
+        self.asked = Some(key.clone());
+        cx.spawn(async move |this, cx| {
+            let got = ask.await;
+            this.update(cx, |this, cx| {
+                let read = this.intros.entry(key).or_default();
+                match got {
+                    Ok(intro) => {
+                        *read = Read {
+                            got: Some(Rc::new(intro)),
+                            error: String::new(),
+                        }
+                    }
+                    Err(err) => read.error = format!("{err:#}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn intro_key(&self, name: &str, cx: &App) -> String {
+        let version = self.host.read(cx).row(name).map(|row| row.version.clone());
+        format!("{name} {}", version.unwrap_or_default())
+    }
+
+    /// 装着的版本变了、重新连上：说明再读一次。
+    pub(super) fn follow_intro(&mut self, cx: &mut Context<Self>) {
+        let Shown::Intro { name, .. } = &self.shown else {
+            return;
+        };
+        let name = name.clone();
+        if self.asked.as_ref() != Some(&self.intro_key(&name, cx)) {
+            self.load_intro(&name, cx);
+        }
+    }
+
+    fn here(&self, cx: &App) -> StoreHere {
+        let conn = self.app.read(cx).live_conn(&self.key);
+        let now = chrono::Local::now();
+        StoreHere {
+            os: conn.map(|conn| conn.hello.os.clone()).unwrap_or_default(),
+            now: now.timestamp_millis().max(0) as u64,
+            zone: now.offset().local_minus_utc() / 60,
+        }
+    }
+
+    fn drawn(&self, cx: &App) -> Option<StoreView> {
+        let (host, none) = (self.host.read(cx), Plugins::default());
+        let query = (self.find.as_ref()).map(|find| find.read(cx).value());
+        let query = query.unwrap_or_default();
+        Some(store_view(
+            self.listing.as_ref()?,
+            host.plugins().unwrap_or(&none),
+            host.works(),
+            &self.here(cx),
+            &query,
+            &self.tag,
+        ))
+    }
+
+    /// 插件库的页头右边：什么时候的，刷新。
+    pub(super) fn store_tools(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let live = self.app.read(cx).live_conn(&self.key).is_some();
+        let when = self.drawn(cx).map(|view| view.fetched).unwrap_or_default();
+        h_flex()
+            .gap(px(8.))
+            .when(!when.is_empty(), |row| {
+                row.child(div().text_xs().text_color(muted).child(when.clone()))
+            })
+            .child(
+                Button::new("store-refresh")
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::RotateCw))
+                    .loading(self.reading && self.listing.is_some())
+                    .disabled(!live || self.reading)
+                    .tooltip(tr("刷新"))
+                    .on_click(cx.listener(|this, _, _, cx| this.load_store(true, cx))),
+            )
+    }
+
+    /// 右边那一格：能点的是按钮，不能点的只写字。`big` 是介绍里的。
+    fn act_cell(
+        &self,
+        at: usize,
+        name: &str,
+        act: &StoreAct,
+        big: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if act.label.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let (muted, danger, success) = (theme.muted_foreground, theme.danger, theme.success);
+        if !act.act.is_empty() {
+            let live = self.app.read(cx).live_conn(&self.key).is_some();
+            let (name, what) = (name.to_string(), act.act.clone());
+            let button = Button::new(("store-act", at))
+                .label(act.label.clone())
+                .map(|button| match act.primary {
+                    true => button.primary(),
+                    false => button.outline(),
+                })
+                .when(!big, |button| button.small())
+                .disabled(!live || self.busy(cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.host.update(cx, |host, cx| match what.as_str() {
+                        "install" => host.install(&name, cx),
+                        "update" => host.update(name.clone(), window, cx),
+                        _ => host.enable_dialog(&name, window, cx),
+                    })
+                }));
+            return Some(button.into_any_element());
+        }
+        let tip = SharedString::from(act.tip.clone());
+        Some(
+            h_flex()
+                .id(("store-state", at))
+                .test_support()
+                .aria_label(act.label.clone())
+                .gap(px(6.))
+                .text_size(ui::text_px(13.))
+                .text_color(if act.tone == "bad" { danger } else { muted })
+                .when(act.tone == "busy", |row| row.child(Spinner::new().small()))
+                .when(act.tone == "ok", |row| {
+                    row.child(
+                        Icon::new(IconName::Check)
+                            .size(px(13.))
+                            .flex_none()
+                            .text_color(success),
+                    )
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_right()
+                        .child(act.label.clone()),
+                )
+                .when(!tip.is_empty(), |row| {
+                    row.tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+                })
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn render_store(
+        &mut self,
+        find: Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.sidebar);
+        let live = self.app.read(cx).live_conn(&self.key).is_some();
+        let table = || {
+            v_flex()
+                .border_1()
+                .border_color(border)
+                .rounded(px(8.))
+                .bg(panel)
+                .overflow_hidden()
+                .text_sm()
+        };
+        let Some(view) = self.drawn(cx) else {
+            let text = match live {
+                true => tr("正在读取…"),
+                false => tr("主机未连接"),
+            };
+            return table()
+                .child(message(text.to_string(), muted))
+                .into_any_element();
+        };
+        let retry = |cx: &mut Context<Self>| {
+            Button::new("store-retry")
+                .small()
+                .label(match self.reading {
+                    true => tr("正在读取…"),
+                    false => tr("重试"),
+                })
+                .disabled(!live || self.reading)
+                .on_click(cx.listener(|this, _, _, cx| this.load_store(true, cx)))
+        };
+        if !view.failed.is_empty() {
+            return v_flex()
+                .min_h(px(420.))
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .p(px(20.))
+                .text_color(muted)
+                .child(Icon::new(IconName::CloudOff).size(px(34.)))
+                .child(
+                    div()
+                        .text_size(ui::text_px(15.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(cx.theme().foreground)
+                        .child(tr("无法加载插件库")),
+                )
+                .child(
+                    div()
+                        .id("store-failed")
+                        .test_support()
+                        .max_w(px(640.))
+                        .text_size(ui::text_px(13.))
+                        .text_center()
+                        .whitespace_normal()
+                        .child(view.failed.clone()),
+                )
+                .child(
+                    h_flex().gap(px(8.)).child(retry(cx).primary()).child(
+                        Button::new("store-add")
+                            .small()
+                            .outline()
+                            .label(tr("从目录或 git 地址安装…"))
+                            .disabled(!live)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.add_dialog(window, cx)),
+                            ),
+                    ),
+                )
+                .into_any_element();
+        }
+        let warning = cx.theme().warning;
+        let stale = (!view.stale.is_empty()).then(|| {
+            warn(vec![view.stale.clone()], warning, 0.35, 0.08).child(retry(cx).outline())
+        });
+        let clear = find.clone();
+        let top = h_flex()
+            .flex_wrap()
+            .gap_x(px(14.))
+            .gap_y(px(10.))
+            .child(
+                div()
+                    .id("store-find")
+                    .test_support()
+                    .w(px(220.))
+                    .capture_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" && !clear.read(cx).value().is_empty() {
+                            cx.stop_propagation();
+                            clear.update(cx, |find, cx| find.set_value("", window, cx));
+                            cx.refresh_windows();
+                        }
+                    })
+                    .child(
+                        Input::new(&find)
+                            .cleanable(true)
+                            .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(muted)),
+                    ),
+            )
+            .child(self.render_tags(&view, cx));
+        let width = window.viewport_size().width.as_f32();
+        let rows: Vec<AnyElement> = (view.rows.iter().enumerate())
+            .map(|(at, row)| self.store_row(at, row, width, cx))
+            .collect();
+        v_flex()
+            .gap(px(12.))
+            .children(stale)
+            .child(top)
+            .child(
+                table()
+                    .when(!view.empty.is_empty(), |table| {
+                        table.child(message(view.empty.clone(), muted))
+                    })
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    fn render_tags(&self, view: &StoreView, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let (fg, hover, accent, line, dim) = (
+            theme.foreground,
+            theme.list_hover,
+            theme.primary,
+            ui::tones(cx).line_strong,
+            ui::tones(cx).dim,
+        );
+        let mark = ui::pick_tint(cx).mark;
+        let tags = view.tags.iter().enumerate().map(|(at, one)| {
+            let on = one.id == self.tag;
+            let id = one.id.clone();
+            h_flex()
+                .id(("store-tag", at))
+                .test_support()
+                .aria_label(one.label.clone())
+                .aria_selected(on)
+                .h(px(26.))
+                .px(px(10.))
+                .gap(px(6.))
+                .rounded_full()
+                .border_1()
+                .text_xs()
+                .cursor_pointer()
+                .map(|tag| match on {
+                    true => (tag.border_color(accent))
+                        .bg(accent.opacity(0.08))
+                        .text_color(mark),
+                    false => (tag.border_color(line).text_color(fg)).hover(|s| s.bg(hover)),
+                })
+                .child(one.label.clone())
+                .child(
+                    div()
+                        .text_color(if on { mark.opacity(0.75) } else { dim })
+                        .child(one.count.to_string()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tag = id.clone();
+                    cx.notify();
+                }))
+        });
+        h_flex().flex_wrap().gap(px(6.)).children(tags)
+    }
+
+    fn store_row(
+        &self,
+        at: usize,
+        row: &StoreRow,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, danger, border, hover) = (
+            theme.muted_foreground,
+            theme.danger,
+            theme.border,
+            theme.list_hover,
+        );
+        let about = SharedString::from(row.about.clone());
+        let name = row.name.clone();
+        let kinds = match width > WIDE {
+            true => 150.,
+            false => 84.,
+        };
+        h_flex()
+            .id(("store-row", at))
+            .test_support()
+            .aria_label(row.name.clone())
+            .min_h(px(56.))
+            .gap(px(12.))
+            .px(px(14.))
+            .when(at > 0, |line| line.border_t_1().border_color(border))
+            .cursor_pointer()
+            .hover(|s| s.bg(hover))
+            .child(tile(&row.icon, 32., 16., 8., cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(1.))
+                    .child(name_line(at, &row.name, &row.version, 14., cx))
+                    .child(
+                        ui::clipped_with_tip(("store-about", at), about.clone(), about)
+                            .text_size(ui::text_px(13.))
+                            .text_color(if row.failed { danger } else { muted }),
+                    ),
+            )
+            .when(width > NARROW, |line| {
+                line.child(
+                    div().flex_none().w(px(kinds)).child(
+                        ui::clipped(("store-kinds", at), row.kinds.clone())
+                            .text_size(ui::text_px(13.))
+                            .text_color(muted),
+                    ),
+                )
+            })
+            .child(
+                h_flex()
+                    .flex_none()
+                    .w(ui::text_px(124.))
+                    .justify_end()
+                    .children(self.act_cell(at, &row.name, &row.act, false, cx)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.open_intro(&name, cx)))
+            .into_any_element()
+    }
+
+    /// 一个插件的介绍；`store` 是从插件库来的（返回到那里）。
+    pub(super) fn render_intro(
+        &mut self,
+        name: &str,
+        store: bool,
+        wide: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, border, panel, danger, warning) = (
+            theme.muted_foreground,
+            theme.border,
+            theme.sidebar,
+            theme.danger,
+            theme.warning,
+        );
+        let back = Button::new("intro-back")
+            .ghost()
+            .small()
+            .mt(px(-6.))
+            .ml(px(-8.))
+            .icon(
+                Icon::new(IconName::ArrowLeft)
+                    .size(px(14.))
+                    .text_color(muted),
+            )
+            .child(div().text_color(muted).child(match store {
+                true => tr("插件库"),
+                false => tr("已安装"),
+            }))
+            .on_click(cx.listener(|this, _, _, cx| this.close_intro(cx)));
+        let back = h_flex().child(back);
+        let live = self.app.read(cx).live_conn(&self.key).is_some();
+        let read = self.intros.get(&self.intro_key(name, cx));
+        let intro = read.and_then(|read| read.got.clone());
+        let unread = read.is_none();
+        let error = read.map(|read| read.error.clone()).unwrap_or_default();
+        let view = {
+            let (host, none) = (self.host.read(cx), Plugins::default());
+            let empty = Listing::default();
+            intro_view(
+                name,
+                self.listing.as_ref().unwrap_or(&empty),
+                host.plugins().unwrap_or(&none),
+                host.works(),
+                &self.here(cx),
+                intro.as_deref(),
+            )
+        };
+        let Some(view) = view else {
+            // 目录、装着的都还没读到
+            let waits =
+                self.listing.is_none() || self.host.read(cx).plugins().is_none() || self.reading;
+            let text = match (live, waits) {
+                (false, _) => tr("主机未连接").to_string(),
+                (_, true) => tr("正在读取…").to_string(),
+                _ => tf!("插件库中没有「{name}」", name),
+            };
+            return v_flex()
+                .gap(px(10.))
+                .child(back)
+                .child(
+                    div()
+                        .border_1()
+                        .border_color(border)
+                        .rounded(px(8.))
+                        .bg(panel)
+                        .text_sm()
+                        .child(message(text, muted)),
+                )
+                .into_any_element();
+        };
+        let doc = v_flex()
+            .flex_1()
+            .min_w_0()
+            .w_full()
+            .map(|doc| match unread {
+                true => doc.child(wait(tr("正在读取…"), muted)),
+                false => doc.child(self.readme(&view)),
+            })
+            .when(!error.is_empty(), |doc| {
+                doc.child(
+                    wait(tf!("无法读取说明：{err}", err = error), muted)
+                        .when(!view.readme.is_empty(), |text| text.mt(px(10.))),
+                )
+            })
+            .children(changes(&view, cx));
+        let aside = aside(&view, &self.app.clone(), &self.key, cx);
+        let body = match wide {
+            true => h_flex()
+                .items_start()
+                .gap(px(36.))
+                .child(doc)
+                .child(aside.flex_none().w(px(268.))),
+            false => v_flex()
+                .gap(px(22.))
+                .child(aside.w_full().pb(px(18.)).border_b_1().border_color(border))
+                .child(doc),
+        };
+        let notes = |texts: Vec<String>, color: Hsla, fill: f32| {
+            div().pt(px(14.)).child(warn(texts, color, 0.35, fill))
+        };
+        v_flex()
+            .child(back)
+            .child(div().h(px(10.)))
+            .child(self.intro_head(&view, live, cx))
+            .when(!view.trouble.is_empty(), |page| {
+                page.child(notes(vec![view.trouble.clone()], danger, 0.07))
+            })
+            .when(!view.wrong.is_empty(), |page| {
+                page.child(notes(view.wrong.clone(), warning, 0.08))
+            })
+            .child(body.pt(px(20.)))
+            .into_any_element()
+    }
+
+    fn intro_head(&self, view: &IntroView, live: bool, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let row = self.host.read(cx).row(&view.name).cloned();
+        let settings = row.as_ref().is_some_and(|row| row.settings.is_some());
+        let name = view.name.clone();
+        h_flex()
+            .gap(px(14.))
+            .pb(px(18.))
+            .border_b_1()
+            .border_color(border)
+            .child(tile(&view.icon, 48., 23., 12., cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(3.))
+                    .child(
+                        h_flex()
+                            .id("intro-name")
+                            .test_support()
+                            .aria_label(view.name.clone())
+                            .flex_wrap()
+                            .gap(px(8.))
+                            .child(name_line(usize::MAX, &view.name, &view.version, 18., cx))
+                            .when(!view.resident.is_empty(), |line| {
+                                line.child(chip(view.resident.clone(), "", cx))
+                            })
+                            .when(!view.state.is_empty(), |line| {
+                                line.child(chip(view.state.clone(), &view.tone, cx))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .whitespace_normal()
+                            .child(view.about.clone()),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(px(8.))
+                    .children(self.act_cell(usize::MAX, &view.name, &view.act, true, cx))
+                    .when(settings, |tools| {
+                        tools.child(
+                            Button::new("intro-settings")
+                                .outline()
+                                .label(tr("设置"))
+                                .disabled(!live || self.busy(cx))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.host.update(cx, |host, cx| {
+                                        host.settings_dialog(&name, None, window, cx)
+                                    })
+                                })),
+                        )
+                    })
+                    .children(row.map(|row| self.menu_button(usize::MAX, &row, true, cx))),
+            )
+    }
+
+    fn readme(&self, view: &IntroView) -> TextView {
+        let (app, host) = (self.app.clone(), self.key.clone());
+        TextView::markdown("intro-readme", view.readme.clone())
+            .selectable(true)
+            .w_full()
+            .text_size(ui::text_px(14.))
+            .line_height(relative(1.65))
+            .on_link_click(move |url, _, window, cx| {
+                fr_ui::plugin_work::open_url(&app, &host, url, window, cx)
+            })
+    }
+}
+
+/// 图标的底：`size` 见方，图标 `glyph_size`。
+fn tile(icon: &str, size: f32, glyph_size: f32, radius: f32, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .flex_none()
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(radius))
+        .bg(theme.list_hover)
+        .text_color(theme.muted_foreground)
+        .child(glyph(icon).size(px(glyph_size)))
+}
+
+fn name_line(at: usize, name: &str, version: &str, size: f32, cx: &App) -> Div {
+    h_flex()
+        .min_w_0()
+        .items_baseline()
+        .gap(px(8.))
+        .child(
+            ui::clipped(("store-name", at), name.to_string())
+                .min_w_0()
+                .text_size(ui::text_px(size))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_xs()
+                .font_family(fr_ui::fonts::mono())
+                .text_color(cx.theme().muted_foreground)
+                .child(version.to_string()),
+        )
+}
+
+fn message(text: String, muted: Hsla) -> Stateful<Div> {
+    div()
+        .id("store-message")
+        .px(px(14.))
+        .py(px(12.))
+        .text_color(muted)
+        .whitespace_normal()
+        .child(text)
+}
+
+fn wait(text: impl Into<SharedString>, muted: Hsla) -> Div {
+    div()
+        .text_sm()
+        .text_color(muted)
+        .whitespace_normal()
+        .child(text.into())
+}
+
+/// 一条提醒：几行字，前面一个三角。
+fn warn(lines: Vec<String>, color: Hsla, edge: f32, fill: f32) -> Div {
+    h_flex()
+        .gap(px(10.))
+        .py(px(7.))
+        .pl(px(12.))
+        .pr(px(8.))
+        .min_h(px(36.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(color.opacity(edge))
+        .bg(color.opacity(fill))
+        .text_size(ui::text_px(13.))
+        .child(
+            Icon::new(IconName::TriangleAlert)
+                .size(px(15.))
+                .flex_none()
+                .text_color(color),
+        )
+        .child(
+            v_flex().flex_1().min_w_0().children(
+                lines
+                    .into_iter()
+                    .map(|line| div().whitespace_normal().child(line)),
+            ),
+        )
+}
+
+fn title(text: &'static str, first: bool, muted: Hsla) -> Div {
+    div()
+        .when(!first, |title| title.mt(px(22.)))
+        .mb(px(8.))
+        .text_size(ui::text_px(12.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(muted)
+        .child(text)
+}
+
+fn bullets(lines: &[String], gap: f32) -> Div {
+    let lines = lines.iter().map(|line| {
+        h_flex()
+            .items_start()
+            .gap(px(8.))
+            .child(div().flex_none().w(px(8.)).child("•"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(line.clone()),
+            )
+    });
+    v_flex()
+        .gap(px(gap))
+        .text_size(ui::text_px(13.5))
+        .line_height(relative(1.6))
+        .children(lines)
+}
+
+fn changes(view: &IntroView, cx: &App) -> Option<Div> {
+    if view.changes.is_empty() {
+        return None;
+    }
+    let theme = cx.theme();
+    let (muted, border) = (theme.muted_foreground, theme.border);
+    let rows = view.changes.iter().enumerate().map(|(at, one)| {
+        h_flex()
+            .id(("intro-change", at))
+            .test_support()
+            .aria_label(format!("{} {}", one.version, one.items.join(" ")))
+            .items_start()
+            .gap(px(14.))
+            .py(px(9.))
+            .border_t_1()
+            .border_color(border)
+            .child(
+                v_flex()
+                    .flex_none()
+                    .w(px(92.))
+                    .gap(px(2.))
+                    .text_xs()
+                    .child(
+                        div()
+                            .font_family(fr_ui::fonts::mono())
+                            .child(one.version.clone()),
+                    )
+                    .child(div().text_color(muted).child(one.date.clone())),
+            )
+            .child(bullets(&one.items, 0.).flex_1().min_w_0())
+    });
+    Some(
+        v_flex()
+            .child(title(tr("更新记录"), false, muted))
+            .children(rows),
+    )
+}
+
+/// 右边那一栏：提供哪些、启用后能做什么、信息。
+fn aside(view: &IntroView, app: &Entity<fr_ui::app_state::AppState>, key: &str, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (muted, warning) = (theme.muted_foreground, theme.warning);
+    let mut first = true;
+    let mut head = move |text| title(text, std::mem::take(&mut first), muted);
+    let gives = (!view.gives.is_empty()).then(|| {
+        let rows = view.gives.iter().enumerate().map(|(at, one)| {
+            h_flex()
+                .min_h(px(28.))
+                .gap(px(8.))
+                .text_size(ui::text_px(13.5))
+                .child(glyph(&one.icon).size(px(14.)).text_color(muted))
+                .child(
+                    ui::clipped(("intro-kind", at), one.kind.clone())
+                        .flex_none()
+                        .max_w(relative(0.6))
+                        .text_color(muted),
+                )
+                .child(
+                    div().flex_1().min_w_0().flex().justify_end().child(
+                        ui::clipped(("intro-give", at), one.name.clone())
+                            .when(!one.known, |name| name.text_color(warning)),
+                    ),
+                )
+        });
+        v_flex().child(head(tr("提供"))).children(rows)
+    });
+    let points = (!view.points.is_empty()).then(|| {
+        v_flex()
+            .child(head(tr("启用后")))
+            .child(bullets(&view.points, 3.))
+    });
+    let facts = (!view.facts.is_empty()).then(|| {
+        let rows = view.facts.iter().enumerate().map(|(at, fact)| {
+            let value = div()
+                .id(("intro-fact", at))
+                .test_support()
+                .aria_label(fact.value.clone())
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .when(fact.mono, |value| {
+                    value.text_xs().font_family(fr_ui::fonts::mono())
+                })
+                .child(fact.value.clone())
+                .when(!fact.url.is_empty(), |value| {
+                    let (app, key, url) = (app.clone(), key.to_string(), fact.url.clone());
+                    value.cursor_pointer().hover(|s| s.underline()).on_click(
+                        move |_, window, cx| {
+                            fr_ui::plugin_work::open_url(&app, &key, &url, window, cx)
+                        },
+                    )
+                });
+            h_flex()
+                .items_start()
+                .gap(px(12.))
+                .py(px(4.))
+                .text_size(ui::text_px(13.5))
+                .child(
+                    div()
+                        .flex_none()
+                        .min_w(px(56.))
+                        .text_color(muted)
+                        .child(fact.name.clone()),
+                )
+                .child(value)
+        });
+        v_flex().child(head(tr("信息"))).children(rows)
+    });
+    v_flex().children(gives).children(points).children(facts)
+}

@@ -68,14 +68,6 @@ impl HostPlugins {
         one
     }
 
-    pub fn app(&self) -> &Entity<AppState> {
-        &self.app
-    }
-
-    pub fn key(&self) -> &str {
-        &self.key
-    }
-
     /// 读到的那一份；没读到是 None。
     pub fn view(&self) -> Option<&View> {
         self.list.as_ref().map(|(_, view)| view)
@@ -101,6 +93,15 @@ impl HostPlugins {
 
     pub fn works(&self) -> &[StoreWork] {
         &self.works
+    }
+
+    /// 取走更新没成的几个的原因。
+    pub fn take_failed(&mut self) -> Vec<String> {
+        let failed = |one: &mut StoreWork| one.update && !one.error.is_empty();
+        self.works
+            .extract_if(.., failed)
+            .map(|one| one.error)
+            .collect()
     }
 
     fn take(&mut self, list: Plugins) {
@@ -430,17 +431,6 @@ impl HostPlugins {
         };
         let at = (self.app.clone(), self.key.clone());
         crate::plugins_settings::open(at, name, settings, using, save, after, window, cx);
-    }
-
-    /// 「复制到…」：选其他主机；`show` 收到的是「前往启用」点的那台。
-    pub fn copy_dialog(
-        &self,
-        name: String,
-        show: impl Fn(String, &mut Window, &mut App) + 'static,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        crate::plugins_copy::open(&self.app.clone(), &self.key, name, show, window, cx);
     }
 
     /// 卸载前的确认：删什么；它存过数据的多一个勾选项（默认不删）。回车不算。

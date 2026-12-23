@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::task::{Context, Poll};
 
 use anyhow::Result;
+use fr_core::library::{self, Intro, Listing};
 use fr_core::plugins::{
     self as api, Options, OptionsAsk, Outcome, Progress, Secrets, SecretsAsk, Using, method as m,
 };
@@ -81,6 +82,16 @@ impl Connection {
     /// 密钥来源里有哪些。
     pub fn plugin_secrets(&self, ask: &SecretsAsk) -> BoxFuture<'static, Result<Secrets>> {
         self.read(m::SECRET_LIST, json!(ask))
+    }
+
+    /// 插件库的目录；`refresh` 是让主机再去取一遍，不然它自己定。
+    pub fn plugin_store(&self, refresh: bool) -> BoxFuture<'static, Result<Listing>> {
+        self.read(library::method::LIST, json!({ "refresh": refresh }))
+    }
+
+    /// 插件 `name` 的说明和更新记录。
+    pub fn plugin_intro(&self, name: &str) -> BoxFuture<'static, Result<Intro>> {
+        self.read(library::method::SHOW, json!({ "name": name }))
     }
 
     fn read<T: serde::de::DeserializeOwned + 'static>(

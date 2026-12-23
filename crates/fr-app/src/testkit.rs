@@ -122,6 +122,14 @@ impl Ui {
         unsafe { std::env::set_var(key, dir) };
     }
 
+    /// 插件库改读本机的仓库 `store`（在 [`Self::workspace`] 之前，常驻进程带着它启动）。
+    pub fn plugin_store(&mut self, store: &Path) {
+        let key = "KUAI_PLUGIN_INDEX";
+        self.restore.push((key, std::env::var_os(key)));
+        // SAFETY: 同 `Ui::new`
+        unsafe { std::env::set_var(key, store) };
+    }
+
     /// 用测试的 kuaid 跑一条 `kuai` 命令（连的是测试的常驻进程），返回标准输出；失败 panic。
     pub fn kuai(&self, args: &[&str]) -> String {
         let out = std::process::Command::new(&self.kuaid)

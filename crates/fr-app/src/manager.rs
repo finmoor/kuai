@@ -95,6 +95,8 @@ pub struct ManagerView {
     programs: Option<(Entity<crate::programs_page::ProgramsPage>, Subscription)>,
     /// 「插件」那一页（哪台主机的）：「AI 程序」的提供方、左栏的数也读它
     plugins: Option<(Entity<crate::plugins_page::PluginsPage>, Subscription)>,
+    /// 右边那一块滚到哪了；插件库看完介绍回来停在原处
+    scroll: ScrollHandle,
     /// 「通知」页
     notify: Option<Entity<crate::notify_page::NotifyPage>>,
     /// 「网页」那一页（哪台主机的）
@@ -227,6 +229,7 @@ impl ManagerView {
             overview: None,
             programs: None,
             plugins: None,
+            scroll: ScrollHandle::new(),
             notify: None,
             web: None,
             _subscriptions: subscriptions,
@@ -793,7 +796,8 @@ impl ManagerView {
             return kept;
         }
         let app = self.app.clone();
-        let page = cx.new(|cx| PluginsPage::new(app, key, cx));
+        let scroll = self.scroll.clone();
+        let page = cx.new(|cx| PluginsPage::new(app, key, scroll, cx));
         // 左栏的数跟着它变
         cx.observe(&page, |_, _, cx| cx.notify()).detach();
         let watch = cx.subscribe(&page, |_, _, event: &PluginsEvent, cx| match event {
@@ -975,7 +979,10 @@ impl ManagerView {
         if matches!(section, Section::Programs | Section::Plugins)
             && let Some((page, _)) = &self.plugins
         {
-            page.update(cx, |page, cx| page.load(cx));
+            page.update(cx, |page, cx| {
+                page.home(cx);
+                page.load(cx)
+            });
         }
         // 回到「通知」：再读一遍（可能刚有一条没发出去，别处可能改过）
         if section == Section::Notify
@@ -3052,6 +3059,7 @@ impl Render for ManagerView {
             .child(
                 div()
                     .id("server-main")
+                    .track_scroll(&self.scroll)
                     .flex_1()
                     .min_w_0()
                     .h_full()

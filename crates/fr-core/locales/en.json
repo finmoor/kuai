@@ -4910,7 +4910,6 @@
   "安装后为「未确认」，启用前不会运行。": "It is installed as \"Not confirmed\" and does not run until you enable it.",
   "安装插件": "Install plugin",
   "安装插件…": "Install plugin…",
-  "插件为 AI 程序提供对话功能。另装的插件需确认后才会运行。": "Plugins provide the chat view for AI programs. A plugin you install runs only after you confirm it.",
   "仅终端": "Terminal only",
   "提供方": "Provider",
   "更换提供方": "Change provider",
@@ -5821,5 +5820,8 @@
   "留空使用地址": "Leave blank to use the address",
   "或|两者之间": " or ",
   "无法编辑 {host}": "Cannot edit {host}",
-  "至少需要 2 台能打开终端的主机": "Needs at least 2 hosts that can open a terminal"
+  "至少需要 2 台能打开终端的主机": "Needs at least 2 hosts that can open a terminal",
+  "查看日志": "View log",
+  "日志 · {name}": "Log · {name}",
+  "共 {size}": "{size} in total"
 }

@@ -23,6 +23,7 @@ mod links;
 mod notify;
 mod outside;
 mod plugins;
+mod plugins_store;
 mod preview;
 mod providers;
 mod seen;
@@ -1740,13 +1741,20 @@ async fn 插件页安装一个插件_确认后启用_停用_卸载_主机上跟�
 
     cx.wait_for(handle, WAIT, closed).await;
     // 卸载：确认后这一行没了
+    in_window(cx, handle, move |window, cx| {
+        window.click(("plugin-more", ROW), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, "plugin-menu-remove")
+    })
+    .await;
     in_window(cx, handle, |window, cx| {
-        window.click(("plugin-remove", ROW), cx)
+        window.click("plugin-menu-remove", cx)
     });
     cx.wait_for(handle, WAIT, settled("ok")).await;
     in_window(cx, handle, |window, cx| window.click("ok", cx));
     cx.wait_for(handle, WAIT, |window, _| {
-        !shown(window, ("plugin-remove", ROW))
+        !shown(window, ("plugin-name", ROW))
     })
     .await;
     assert_eq!(state(&ui), None);
