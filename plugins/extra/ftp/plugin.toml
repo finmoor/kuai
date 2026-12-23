@@ -2,8 +2,8 @@
 protocol = 4
 name = "ftp"
 version = "1.0.0"
-about = "在 SSH 页连接 FTP 服务器，浏览和传输文件，支持 TLS"
-about_en = "Connects to FTP servers from the SSH page to browse and transfer files, with TLS support"
+about = "在「远程」页连接 FTP 服务器，浏览和传输文件，支持 TLS"
+about_en = "Connects to FTP servers from the Remote page to browse and transfer files, with TLS support"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上"
 needs_en = "Node.js 18 or later"

@@ -44,7 +44,7 @@
 .sgrp .gh2 .ib { width: 22px; height: 22px; margin-left: auto; }
 .shosts { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .shbar { flex: none; display: flex; align-items: center; gap: 8px; padding: 14px 20px 12px; }
-.shbar .gfilter { flex: 1; max-width: 560px; margin: 0; height: 30px; }
+.shbar .gfilter { flex: 1; min-width: 120px; max-width: 560px; margin: 0; height: 30px; }
 .shbar .gfilter:focus-within { box-shadow: 0 0 0 1px var(--acc); }
 .gfilter .gclear { flex: none; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; color: var(--mute); }
 .gfilter .gclear svg { width: 12px; height: 12px; }
@@ -70,12 +70,15 @@
 .hc:hover { background: var(--hover); }
 .hc.on { border-color: var(--acc); background: color-mix(in srgb, var(--acc) 8%, transparent); }
 .sq { display: grid; place-items: center; flex: none; }
-.sq svg { width: var(--sq-icon, 20px); height: var(--sq-icon, 20px); }
+.sq svg, .sq .pmark { width: var(--sq-icon, 20px); height: var(--sq-icon, 20px); }
 .hc .t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .hc .tl { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .hc .tl b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(14px * var(--k)); font-weight: 500; }
 .hc .ad { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12.5px * var(--k)); color: var(--mute); }
-.hc .go { flex: none; visibility: hidden; }
+/* 按钮盖在右边，不占位置：地址、「需要插件」留得宽 */
+.hc { position: relative; }
+.hc .go { position: absolute; right: 11px; top: 0; bottom: 0; display: flex; align-items: center; padding-left: 26px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--fg) 6%, var(--main)) 22px); visibility: hidden; }
+.hc.on .go { background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--acc) 8%, var(--main)) 22px); }
 .hc:hover .go { visibility: visible; }
 .hc .go .btn { height: 26px; padding: 0 10px; font-size: calc(12.5px * var(--k)); }
 /* 路径小牌（同电脑版 route::tag）：18 高、圆角 5、最宽 120，图钉或路线图标 */
@@ -102,7 +105,7 @@
 /* 详情的一行（同电脑版 `detail_row`）：名字 72 宽、间隔 12，值能折行，后面「来自 …」小牌 */
 .skv { display: flex; align-items: flex-start; gap: 12px; }
 .skv > span { width: 72px; flex: none; color: var(--mute); }
-:lang(en) .skv > span { width: 104px; }
+:lang(en) .skv > span { width: 114px; }
 .skv .v { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .skv .v span { min-width: 0; overflow-wrap: anywhere; }
 .skv em { flex: none; font-style: normal; padding: 0 6px; border-radius: 4px; background: var(--hover); color: var(--mute); font-size: calc(11.5px * var(--k)); }
@@ -225,7 +228,7 @@
 .sgraph { width: 100%; display: flex; flex-direction: column; gap: 4px; }
 .grow { width: 100%; min-height: 40px; display: flex; align-items: center; gap: 14px; }
 .grow .gl { width: 76px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(13px * var(--k)); color: var(--fg); }
-.grow .gl.dim { color: var(--dim); }
+.grow .gl-dim { color: var(--dim); }
 .grow .gline { flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; }
 .grow .nd { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 170px; height: 26px; padding: 0 9px; border-radius: 8px; font-size: calc(12.5px * var(--k)); white-space: nowrap; }
 .grow .nd > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -265,8 +268,8 @@
 .sfsrc > svg.cv { width: 12px; height: 12px; color: var(--mute); }
 .sfpath { flex: 1; min-width: 0; display: flex; align-items: center; height: 28px; padding: 0 6px; border-radius: 7px; font: calc(12.5px * var(--k)) var(--mono); white-space: nowrap; }
 .sfpath:hover { background: var(--hover); }
-.sfpath .f { flex: 0 4 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; color: var(--mute); }
-.sfpath .l { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--fg); }
+.sfpath .sfpre { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; color: var(--mute); }
+.sfpath .sfend { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--fg); }
 .sfpath2 { display: flex; padding: 0 8px 8px; }
 .sfl { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; position: relative; outline: none; }
 .sfl.sfl-wait > .sfr { opacity: .6; }
@@ -356,7 +359,7 @@
   .sfwrap { padding: 14px 14px 24px; }
   .sfrow { flex-direction: column; }
   .sform .sfm { width: 100%; }
-  .sform .row { flex-direction: column; gap: 14px; }
+  .sform .row { flex-direction: column; align-items: stretch; gap: 14px; }
   .sform .lab[style] { width: auto !important; }
   .sinfo { margin-top: 6px; min-width: 0; }
   .thead .rp, .thead .sl { display: none; }
@@ -520,7 +523,7 @@
 .scell.lit { border-color: color-mix(in srgb, var(--acc) 50%, transparent); }
 .scell-hd { display: flex; align-items: center; gap: 8px; height: 30px; flex: none; padding: 0 4px 0 10px; border-bottom: 1px solid var(--line); font-size: calc(13px * var(--k)); }
 .scell-hd .tt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.scell-hd .sq svg { width: 10px; height: 10px; }
+.scell-hd .sq svg, .scell-hd .sq .pmark { width: 10px; height: 10px; }
 .scell .termrow { min-height: 0; }
 .scell .termwrap { margin: 0; border: 0; border-radius: 0; padding: 4px; }
 .spick { display: flex; align-items: center; gap: 10px; height: 28px; font-size: calc(13.5px * var(--k)); } .spick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -623,7 +626,7 @@
 .ssht-row .btn .spin { width: 12px; height: 12px; }
 .ssht-row .ib { width: 24px; height: 24px; }
 .ssht-row .ib svg { width: 14px; height: 14px; }
-.ssht-name { gap: 10px; }
+.ssht-name { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .ssht-name > svg { width: 14px; height: 14px; flex: none; color: var(--mute); }
 .ssht-name > svg.warn { color: var(--warn); }
 .ssht-name > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
@@ -649,8 +652,8 @@
 .sshf-st .q { color: var(--mute); }
 .sshf-st .bad { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--del); }
 .sshf-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
-.sshf-nm { width: 128px; flex: none; }
-.sshf-port { width: 78px; flex: none; }
+.ssht-add .sshf-nm { width: 128px; flex: none; }
+.ssht-add .sshf-port { width: 78px; flex: none; }
 .sshf-target { flex: 1; }
 .sshf-socks { flex: 1; min-width: 0; font-size: calc(13px * var(--k)); color: var(--mute); }
 .sshf-listen { flex: none; display: inline-flex; align-items: center; gap: 8px; }
@@ -659,7 +662,7 @@
 .sshs-c1 { flex: .7 1 0; min-width: 130px; }
 .sshs-c2 { flex: 2 1 0; min-width: 160px; }
 .sshs-c3 { flex: none; width: 118px; justify-content: flex-end; gap: 4px; }
-.sshs-nm { width: 200px; flex: none; }
+.ssht-add .sshs-nm { width: 200px; flex: none; }
 /* 密钥（keys.rs） */
 .sshk-c1 { flex: 1 1 0; min-width: 140px; }
 .sshk-c2 { flex: none; width: 84px; }
@@ -682,4 +685,50 @@
   .ssht-body { padding: 0 4px 12px; }
   .ssht-row { height: auto; min-height: 40px; flex-wrap: wrap; row-gap: 4px; padding: 8px 12px; }
   .sshf-c3, .sshs-c2, .sshk-c3 { order: 5; flex-basis: 100%; }
+}
+
+/* ---------- 远程页：插件的连接方式、自动列出的主机 ---------- */
+/* 表单最上面选连接方式 */
+.rkinds { display: flex; flex-wrap: wrap; gap: 6px; }
+.rkinds button { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px 0 9px; border: 1px solid var(--line2); border-radius: 7px; font-size: calc(13px * var(--k)); color: var(--fg); white-space: nowrap; }
+.rkinds svg, .rkinds .pmark { width: 14px; height: 14px; color: var(--mute); }
+.rkinds button:not(:disabled):hover { background: var(--hover); }
+.rkinds button.on { border-color: var(--acc); color: var(--acc-t); background: color-mix(in srgb, var(--acc) 8%, transparent); }
+.rkinds button.on svg, .rkinds button.on .pmark { color: var(--acc-t); }
+.rkinds button:disabled { cursor: default; }
+.rkinds button:disabled:not(.on) { opacity: .45; }
+/* 来源：「自动列出」、什么时候更新的、没更新成 */
+.rauto { flex: none; font-size: calc(12px * var(--k)); color: var(--dim); white-space: nowrap; }
+.rwhen { flex: none; display: inline-flex; align-items: center; gap: 7px; font-size: calc(12.5px * var(--k)); color: var(--mute); white-space: nowrap; }
+.rwarn { flex: none; display: inline-flex; margin-right: 4px; color: var(--warn); }
+.rwarn svg { width: 13px; height: 13px; }
+.sgrp .tr .spin.sm { margin-right: 4px; }
+.sgrp .tr .sgf .pmark { width: 15px; height: 15px; }
+.rban { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 8px 10px 8px 12px; border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); border-radius: 9px; background: color-mix(in srgb, var(--warn) 8%, transparent); font-size: calc(13px * var(--k)); }
+.rban svg { width: 15px; height: 15px; color: var(--warn); flex: none; }
+.rban span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rban .btn { flex: none; }
+/* 来源的设置里，默认用户名、密钥接在插件的字段后面 */
+.pfm + .pfm.rlogin { margin-top: 10px; }
+/* 缺插件的、来源说没开着的 */
+.rneed { font-weight: 500; color: var(--warn); }
+.sdet .sdh .stt.rneed { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--warn); }
+.hc.roff { opacity: .6; }
+.hc.roff:hover, .hc.roff.on { opacity: 1; }
+/* 打开着的文件、网页 */
+.scover .why.plain { font-family: var(--ui); font-size: calc(13px * var(--k)); }
+.termwrap.rweb { padding: 0; }
+.termwrap.rweb .pv-web { margin: 0; border: 0; border-radius: 0; }
+.empty.sgone { align-content: center; gap: 12px; }
+/* 窗口窄：详情盖在列表右边，不挤卡片；添加主机的结果排到格子下面 */
+@media (min-width: 761px) and (max-width: 1000px) {
+  .sspage { position: relative; }
+  .shosts + .sdet { position: absolute; right: 0; top: 0; bottom: 0; z-index: 3; box-shadow: -14px 0 34px rgba(0,0,0,.35); }
+  :root[data-theme="light"] .shosts + .sdet { box-shadow: -14px 0 34px rgba(0,0,0,.1); }
+  .sfrow { flex-wrap: wrap; gap: 20px; }
+  .sform .sinfo { flex: none; width: 470px; max-width: 100%; margin-top: 0; }
+}
+@media (max-width: 760px) {
+  .sseg .ib { visibility: visible; }
+  .slhead { padding: 0 12px; }
 }

@@ -23,6 +23,7 @@ pub mod git_log;
 pub mod git_ops;
 pub mod hosting;
 pub use fr_front::links;
+use fr_front::remote;
 pub mod manage;
 pub mod pair;
 pub mod plugin_view;
@@ -199,6 +200,40 @@ pub fn form_submit(fields: &str, typed: &str, set: &str) -> Result<String, JsErr
     let typed = serde_json::from_str(typed).map_err(bad)?;
     let set: Vec<String> = serde_json::from_str(set).map_err(bad)?;
     Ok(answer(fr_core::form::submit(&fields, &typed, &set)))
+}
+
+/// 一台主机缺插件 `name`：写什么、能怎么办（[`remote::RemoteLack`]）；`list` 是 `plugin.list` 回的（JSON），`way` 是
+/// 主机的连接方式。
+#[wasm_bindgen]
+pub fn remote_lack(list: &str, name: &str, way: &str) -> Result<String, JsError> {
+    let list: fr_core::plugins::Plugins = serde_json::from_str(list).map_err(bad)?;
+    Ok(json(&remote::lack(&list, name, way)))
+}
+
+/// 主机来源（[`fr_core::plugins::HostSource`] 的 JSON）：设置的表单、什么时候更新的、上次没更新成的原因；
+/// `now` 是现在（Unix 秒）。
+#[wasm_bindgen]
+pub fn remote_source(source: &str, now: f64) -> Result<String, JsError> {
+    let source: fr_core::plugins::HostSource = serde_json::from_str(source).map_err(bad)?;
+    let now = now as u64;
+    Ok(json(&serde_json::json!({
+        "form": remote::source_form(&source),
+        "when": remote::source_when(&source, now),
+        "trouble": remote::source_trouble(&source, now),
+    })))
+}
+
+/// 来源的设置收成 `plugin.hosts.configure` 的参数：`{ok}`，没填对的是 `{error}`。
+#[wasm_bindgen]
+pub fn remote_source_set(
+    source: &str,
+    typed: &str,
+    user: &str,
+    key: &str,
+) -> Result<String, JsError> {
+    let source: fr_core::plugins::HostSource = serde_json::from_str(source).map_err(bad)?;
+    let typed = serde_json::from_str(typed).map_err(bad)?;
+    Ok(answer(remote::source_set(&source, &typed, user, key)))
 }
 
 /// 「通知」页的各行（[`fr_core::notice::Row`]）：`board` 是 `notify.list` 回的，下面几个也是。
@@ -1931,10 +1966,16 @@ impl Host {
     // ---------- SSH 页（见 ssh.rs）。`millis`、`salt` 是新 id 用的现在的毫秒数和随机数 ----------
 
     /// 左栏的 SSH 终端，按主机分（[`ssh::TermHost`]）。`ended` 是这个浏览器记下的、列表里没了的
-    /// （[`ssh::Ended`] 的数组）。
-    pub fn ssh_terms(&self, ended: &str) -> Result<String, JsError> {
+    /// （[`ssh::Ended`] 的数组），`open` 是它开着的文件、网页视图（[`ssh::OpenView`] 的数组）。
+    pub fn ssh_terms(&self, ended: &str, open: &str) -> Result<String, JsError> {
         let ended: Vec<ssh::Ended> = serde_json::from_str(ended).map_err(bad)?;
-        Ok(json(&self.board.ssh_terms(self.online, &ended)))
+        let open: Vec<ssh::OpenView> = serde_json::from_str(open).map_err(bad)?;
+        Ok(json(&self.board.ssh_terms(self.online, &ended, &open)))
+    }
+
+    /// 打开着的主机 `id` 的顶栏（[`ssh::HostHead`]）。
+    pub fn ssh_head(&self, id: &str) -> Option<String> {
+        Some(json(&self.board.ssh_head(id)?))
     }
 
     /// 主机页（[`ssh::HostsView`]）：`scope` 是 `all`、`recent`、`loose` 或分组的 id；`me` 是这台主机的名称。
@@ -1953,10 +1994,95 @@ impl Host {
         Some(json(&[target.host, target.user, target.port]))
     }
 
-    /// 主机详情（[`ssh::HostDetail`]）。`me` 是这台主机的名称，`now` 是现在（Unix 秒）。
-    pub fn ssh_detail(&self, id: &str, me: &str, now: f64) -> Option<String> {
-        let detail = self.board.ssh_detail(id, me, now as u64, self.online)?;
-        Some(json(&detail))
+    /// 主机详情（[`ssh::HostDetail`]）。`me` 是这台主机的名称，`now` 是现在（Unix 秒），`stored` 是它存着的
+    /// 密码类（[`remote::Stored`]）。
+    pub fn ssh_detail(
+        &self,
+        id: &str,
+        me: &str,
+        now: f64,
+        stored: &str,
+    ) -> Result<Option<String>, JsError> {
+        let stored = serde_json::from_str(stored).map_err(bad)?;
+        let detail = (self.board).ssh_detail(id, me, now as u64, self.online, &stored);
+        Ok(detail.map(|detail| json(&detail)))
+    }
+
+    /// 「添加主机」时能选的连接方式（[`remote::RemoteWay`] 的数组），SSH 在最前。
+    pub fn remote_ways(&self) -> String {
+        json(&remote::ways(self.board.machine()))
+    }
+
+    /// 插件的连接方式 `way` 的主机表单（[`remote::RemoteFormView`]）：`id` 是改的那台，空的是新建、放进分组
+    /// `group`；`stored` 是它存着的密码类（[`remote::Stored`]）。没有这种连接方式的是 undefined。
+    pub fn remote_form(
+        &self,
+        way: &str,
+        id: &str,
+        group: &str,
+        stored: &str,
+    ) -> Result<Option<String>, JsError> {
+        let stored = serde_json::from_str(stored).map_err(bad)?;
+        let store = self.board.store();
+        let machine = self.board.machine();
+        let view = remote::open_form(store, machine, way, store.host(id), group, &stored);
+        Ok(view.map(|view| json(&view)))
+    }
+
+    /// 上面的表单（[`remote::RemoteForm`]）写成主机（[`ssh::Saved`]）；填得不对的报原因。`base` 是打开表单时
+    /// 的样子，空串是没有。
+    pub fn remote_save(
+        &self,
+        form: &str,
+        base: &str,
+        stored: &str,
+        millis: f64,
+        salt: u16,
+    ) -> Result<String, JsError> {
+        let form: remote::RemoteForm = serde_json::from_str(form).map_err(bad)?;
+        let base: Option<remote::RemoteForm> = match base {
+            "" => None,
+            base => Some(serde_json::from_str(base).map_err(bad)?),
+        };
+        let stored = serde_json::from_str(stored).map_err(bad)?;
+        let store = self.board.store();
+        let id = match store.host(&form.id) {
+            Some(old) => old.id.clone(),
+            None => ssh::new_id(store, 'h', millis as u64, salt),
+        };
+        let machine = self.board.machine();
+        let host = remote::save_form(store, machine, &form, base.as_ref(), &stored, &id);
+        Ok(json(&ssh::Saved::of(host.map_err(bad)?)))
+    }
+
+    /// 照正填着的试一次的参数（`plugin.connect.test`）；填得不对的报原因。
+    pub fn remote_test(&self, form: &str, stored: &str) -> Result<String, JsError> {
+        let form = serde_json::from_str(form).map_err(bad)?;
+        let stored = serde_json::from_str(stored).map_err(bad)?;
+        let ask = remote::test_form(self.board.machine(), &form, &stored);
+        Ok(json(&ask.map_err(bad)?))
+    }
+
+    /// 表单旁边的连接路径（[`remote::RemoteStop`] 的数组）：`origin` 是这台主机的名称。
+    pub fn remote_stops(&self, form: &str, origin: &str) -> Result<String, JsError> {
+        let form = serde_json::from_str(form).map_err(bad)?;
+        let (store, machine) = (self.board.store(), self.board.machine());
+        Ok(json(&remote::stops(store, machine, &form, origin)))
+    }
+
+    /// 自动列出的主机 `id` 另存一份（[`ssh::Saved`]）；不是列出来的是 undefined。
+    pub fn remote_keep(
+        &self,
+        id: &str,
+        name: &str,
+        group: &str,
+        millis: f64,
+        salt: u16,
+    ) -> Option<String> {
+        let store = self.board.store();
+        let new = ssh::new_id(store, 'h', millis as u64, salt);
+        let host = remote::keep(store, id, &new, name, group)?;
+        Some(json(&ssh::Saved::of(host)))
     }
 
     /// 导入读到的各个文件夹（JSON：路径的数组）在主机表里还没有：「新分组」（JSON：布尔的数组）。

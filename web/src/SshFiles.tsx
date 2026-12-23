@@ -1,4 +1,4 @@
-// SSH 页的「文件」：两栏，下面是这台 SSH 主机的传输队列（同电脑版 fr-ssh/src/ssh/files.rs）。右栏是这台 SSH 主机；
+// 远程页的「文件」：两栏，下面是这台主机的传输队列（同电脑版 fr-ssh/src/ssh/files.rs）。右栏是这台主机；
 // 左栏默认是网页连着的主机（电脑版的「本机」），可换成名单里的另一台电脑或别的 SSH 主机，各处记着上次看的目录。
 // 同一台 kuaid 管着的两处由它传（`sftp.copy`）；另一台电脑的文件和 SSH 主机之间交给那台传，它的主机表里没有这台时
 // 由网页在中间一块块传。浏览器所在的这台电脑：右键「下载到这台电脑…」、空白处「从这台电脑上传…」、拖进来上传。
@@ -16,7 +16,7 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { STREAM_FROM, ZIP_BYTES_MAX, ZIP_ITEMS_MAX, sink, writeZip, type ZipItem } from "./save";
 import { SshEdit } from "./SshEdit";
-import { Chip } from "./SshPage";
+import { Chip } from "./RemoteParts";
 import * as S from "./sshState";
 import { ask, closePeers, peerRuns, place, siteName, wire, type Via } from "./sshWire";
 import { core, narrow, otherHosts, tick } from "./state";
@@ -31,10 +31,15 @@ interface Entry {
   mode: number;
 }
 
+/** 对一处文件能做的，读以外的几样 */
+type Can = "write" | "mkdir" | "rename" | "remove" | "chmod";
+
 interface Listing {
   path: string;
   parent?: string | null;
   entries: Entry[];
+  /** 插件连的可能少几样；没有这格的都能 */
+  can?: Can[];
 }
 
 /** 一处：哪台 kuaid 管着（`via`）、它的哪台 SSH 主机（`host`；`null` 是那台电脑自己的文件）。 */
@@ -51,6 +56,7 @@ interface Pane extends Site {
   asked: string;
   parent: string | null;
   entries: Entry[];
+  can?: Can[];
   load: "loading" | "ready" | "failed";
   error: string;
   picked: string[];
@@ -146,11 +152,12 @@ function siteOf(pane: Pane): Site {
   return { via: pane.via, host: pane.host };
 }
 
-function newPane(site: Site): Pane {
+/** 还没列的一栏；`asked` 是要去的目录，空的是主目录。 */
+function newPane(site: Site, asked = ""): Pane {
   return {
     ...site,
     path: "",
-    asked: "",
+    asked,
     parent: null,
     entries: [],
     load: "loading",
@@ -165,6 +172,16 @@ function newPane(site: Site): Pane {
 /** 目录读到了：能往里传、能在里面新建。 */
 function ready(pane: Pane): boolean {
   return pane.load === "ready" && pane.path !== "";
+}
+
+/** 这一处让不让做 `what`：插件连的说了少哪几样，别的都能。 */
+function can(pane: Pane, what: Can): boolean {
+  return pane.can?.includes(what) ?? true;
+}
+
+/** 能往里传：目录读到了，也让写。 */
+function writable(pane: Pane): boolean {
+  return ready(pane) && can(pane, "write");
 }
 
 function entryIn(pane: Pane, name: string): Entry | undefined {
@@ -307,11 +324,14 @@ async function termUpload(host: string, term: string, data: DataTransfer): Promi
 export function useTermDrop(host: string, term: string, live: boolean) {
   const [over, setOver] = useState(false);
   const files = (event: DragEvent) => event.dataTransfer?.types.includes("Files") ?? false;
+  // 没有文件的连接方式（Telnet 这类）不接
+  const able = S.headOf(host)?.way.views.some((one) => one.id === "files") ?? false;
   const handlers = {
     onDragOver: (event: DragEvent) => {
       if (!files(event)) return;
       event.preventDefault();
-      if (!over) setOver(true);
+      if (!able) event.dataTransfer!.dropEffect = "none";
+      else if (!over) setOver(true);
     },
     onDragLeave: (event: DragEvent) => {
       if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node)) setOver(false);
@@ -320,6 +340,7 @@ export function useTermDrop(host: string, term: string, live: boolean) {
       if (!files(event) || !event.dataTransfer) return;
       event.preventDefault();
       setOver(false);
+      if (!able) return;
       if (!live) {
         fail(t("终端未连接，无法上传"));
         return;
@@ -339,10 +360,11 @@ export function useTermDrop(host: string, term: string, live: boolean) {
   return { handlers, tip };
 }
 
-/** 一处的图标：网页连着的主机、别的电脑、SSH 主机（分组颜色），同电脑版 `glyph`。 */
+/** 一处的图标：网页连着的主机、别的电脑、远程页的主机（分组颜色），同电脑版 `glyph`。 */
 function Glyph(props: { site: Site }) {
   const { site } = props;
-  if (site.host) return <Chip color={S.hostColor(site.host)} size={17} />;
+  const head = site.host ? S.headOf(site.host) : null;
+  if (site.host) return <Chip color={head?.color ?? ""} size={17} way={head?.way} />;
   return <Icon name={site.via === null ? "monitor" : "server"} class="sfg" />;
 }
 
@@ -354,8 +376,11 @@ export function SshFiles(props: { host: string; term: string }) {
 function FilesView(props: { host: string; term: string }) {
   const host = props.host;
   const memo = memoOf(host);
-  const [left, setLeft] = useState<Pane>(() => newPane(memo.left));
-  const [right, setRight] = useState<Pane>(() => newPane({ via: null, host }));
+  const way = S.headOf(host)?.way;
+  /** 有终端的主机：右栏能跟着终端的目录走 */
+  const shell = way?.views.some((one) => one.id === "terminal") ?? false;
+  const [left, setLeft] = useState<Pane>(() => newPane({ via: memo.left.via, host: memo.left.host }, memo.left.path));
+  const [right, setRight] = useState<Pane>(() => newPane({ via: null, host }, memo.right));
   const [follow, setFollow] = useState(memo.follow);
   const [active, setActive] = useState<Side>("right");
   /** 正在编辑的文件 */
@@ -414,6 +439,7 @@ function FilesView(props: { host: string; term: string }) {
       path: listing.path,
       parent: listing.parent ?? null,
       entries: listing.entries,
+      can: listing.can,
       load: "ready",
       error: "",
       picked: now.picked.filter(has),
@@ -447,8 +473,8 @@ function FilesView(props: { host: string; term: string }) {
 
   // 先列出来（各自上次看的目录）
   useEffect(() => {
-    void load("left", memo.left.path);
-    void load("right", memo.right);
+    void load("left", pane("left").asked);
+    void load("right", pane("right").asked);
   }, []);
 
   // 右栏开着「跟随终端目录」的跟着终端走
@@ -585,6 +611,10 @@ function FilesView(props: { host: string; term: string }) {
   const transfer = async (side: Side, names: string[]) => {
     const [src, dst] = [pane(side), pane(other(side))];
     if (names.length === 0 || !ready(dst)) return;
+    if (!can(dst, "write")) {
+      fail(tf("{place} 不支持写入", { place: nameOf(dst) }));
+      return;
+    }
     if (sameSite(src, dst) && src.path === dst.path) {
       fail(t("两栏为同一目录，未传输"));
       return;
@@ -737,7 +767,7 @@ function FilesView(props: { host: string; term: string }) {
   /** 浏览器所在的这台电脑的文件传到这一栏列着的目录。 */
   const upload = async (side: Side, picked: Picked[]) => {
     const to = pane(side);
-    if (!ready(to)) return;
+    if (!ready(to) || !can(to, "write")) return;
     const [site, dir] = [siteOf(to), to.path];
     await sendFiles(host, site, dir, to.entries, picked);
     refreshDir(site, dir);
@@ -764,39 +794,42 @@ function FilesView(props: { host: string; term: string }) {
     if (!narrow.value) {
       items.push({
         text: side === "left" ? t("上传") : t("下载"),
-        disabled: !ready(pane(other(side))),
+        disabled: !writable(pane(other(side))),
         run: () => void transfer(side, names),
       });
     }
     // 网页才有：存到浏览器所在的这台电脑
     items.push({ text: t("下载到这台电脑…"), run: () => void download(side, names) });
-    if (!entry.dir) {
+    if (!entry.dir && can(now, "write")) {
       items.push({
         text: t("编辑"),
         disabled: !one,
         run: () => setEditing({ site: siteOf(now), path: full(side, name), side }),
       });
     }
-    items.push({ text: t("重命名…"), disabled: !one, run: () => void rename(side, name) });
+    if (can(now, "rename")) items.push({ text: t("重命名…"), disabled: !one, run: () => void rename(side, name) });
     // Windows 上的文件没有权限位
-    if (entry.mode) items.push({ text: t("权限…"), disabled: !one, run: () => void chmod(side, name) });
+    if (entry.mode && can(now, "chmod")) items.push({ text: t("权限…"), disabled: !one, run: () => void chmod(side, name) });
     items.push({ text: t("复制路径"), run: () => void navigator.clipboard?.writeText(names.map((n) => full(side, n)).join("\n")) });
-    if (side === "right") {
+    // 插件连的终端不能从指定的目录开始
+    if (side === "right" && shell && !way?.id) {
       // 目录就是它，文件是它所在的目录
       const dir = entry.dir ? full(side, name) : now.path;
       items.push({ text: t("在终端中打开"), disabled: !one, run: () => S.newTerminal(host, dir) });
     }
-    items.push({ sep: true }, { text: t("删除…"), run: () => void remove(side, names) });
+    if (can(now, "remove")) items.push({ sep: true }, { text: t("删除…"), run: () => void remove(side, names) });
     return items;
   };
 
   /** 空白处的右键菜单（同电脑版 `blank_menu`；「从这台电脑上传…」是网页才有的）。 */
-  const blankMenu = (side: Side): MenuEntry[] => [
-    { text: t("新建文件夹…"), disabled: !ready(pane(side)), run: () => void mkdir(side) },
-    { text: t("刷新"), run: () => refresh(side) },
-    { sep: true },
-    { text: t("从这台电脑上传…"), disabled: !ready(pane(side)), run: async () => upload(side, await pickFiles()) },
-  ];
+  const blankMenu = (side: Side): MenuEntry[] => {
+    const now = pane(side);
+    const items: MenuEntry[] = [];
+    if (can(now, "mkdir")) items.push({ text: t("新建文件夹…"), disabled: !ready(now), run: () => void mkdir(side) });
+    items.push({ text: t("刷新"), run: () => refresh(side) });
+    if (can(now, "write")) items.push({ sep: true }, { text: t("从这台电脑上传…"), disabled: !ready(now), run: async () => upload(side, await pickFiles()) });
+    return items;
+  };
 
   if (editing) {
     return (
@@ -827,8 +860,8 @@ function FilesView(props: { host: string; term: string }) {
             owner={host}
             pane={side === "left" ? left : right}
             active={active === side}
-            otherReady={!narrow.value && ready(side === "left" ? right : left)}
-            follow={side === "right" ? follow : undefined}
+            otherReady={!narrow.value && writable(side === "left" ? right : left)}
+            follow={side === "right" && shell ? follow : undefined}
             onFollow={toggleFollow}
             onActivate={() => setActive(side)}
             onSource={setSource}
@@ -1203,18 +1236,17 @@ export function Queue(props: { host?: string }) {
 
 // ---------- 一栏 ----------
 
-/** 左栏可选的：网页连着的主机、名单里的各台电脑，SSH 页的各台主机（右栏那台除外），同电脑版 `sources`。 */
+/** 左栏可选的：网页连着的主机、名单里的各台电脑，远程页的各台有文件的主机（右栏那台除外），同电脑版 `sources`。 */
 function sources(owner: string): { site: Site; address: string }[] {
-  const store = JSON.parse(core()?.store() ?? "{}") as { hosts?: { id: string; destination?: string }[] };
   const list = [{ site: { via: null, host: null } as Site, address: "" }];
   for (const one of otherHosts()) list.push({ site: { via: one.chain, host: null }, address: "" });
-  for (const one of store.hosts ?? []) {
-    if (one.id !== owner) list.push({ site: { via: null, host: one.id }, address: one.destination ?? "" });
+  for (const one of S.fileHosts()) {
+    if (one.id !== owner) list.push({ site: { via: null, host: one.id }, address: one.address });
   }
   return list;
 }
 
-/** 左栏换一处的弹层：电脑在上，下面是 SSH 主机（多时可搜），同电脑版 `source_list`。 */
+/** 左栏换一处的弹层：电脑在上，下面是远程页的主机（多时可搜），同电脑版 `source_list`。 */
 function SourceList(props: { current: Site; owner: string; onPick: (site: Site) => void }) {
   const [query, setQuery] = useState("");
   const listed = sources(props.owner);
@@ -1244,7 +1276,7 @@ function SourceList(props: { current: Site; owner: string; onPick: (site: Site) 
           const on = sameSite(site, props.current);
           return (
             <Fragment key={siteKey(site)}>
-              {at === first && <div class={`sfsh ${at > 0 ? "mt" : ""}`}>{t("SSH 主机")}</div>}
+              {at === first && <div class={`sfsh ${at > 0 ? "mt" : ""}`}>{t("远程|标签")}</div>}
               <button class={`sfso ${on ? "on" : ""}`} onClick={() => props.onPick(site)}>
                 <Glyph site={site} />
                 <span class="sfsn">{nameOf(site)}</span>
@@ -1351,8 +1383,8 @@ function PaneView(props: {
     const picked = pane.picked;
     if (event.key === "Enter" && picked.length > 0) props.onEnter(picked);
     else if (event.key === "Backspace" && pane.parent) props.onOpen(pane.parent);
-    else if (event.key === "Delete" && picked.length > 0) props.onRemove(picked);
-    else if (event.key === "F2" && picked.length === 1) props.onRename(picked[0]);
+    else if (event.key === "Delete" && picked.length > 0 && can(pane, "remove")) props.onRemove(picked);
+    else if (event.key === "F2" && picked.length === 1 && can(pane, "rename")) props.onRename(picked[0]);
     else if (event.key === "F5") props.onRefresh();
     else if (event.key.toLowerCase() === "a" && mod) props.onSelect({ picked: all });
     else if (event.key === "Escape" && picked.length > 0) props.onSelect({ picked: [], anchor: null, cursor: null });
@@ -1367,10 +1399,10 @@ function PaneView(props: {
   const [front, last] = splitPath(shown);
   const path = (
     <button class="sfpath" title={shown} onClick={props.onGo}>
-      <span class="f">
+      <span class="sfpre">
         <bdi>{front}</bdi>
       </span>
-      <span class="l">{last}</span>
+      <span class="sfend">{last}</span>
     </button>
   );
   const sendable = pane.picked.length > 0 && (narrow.value || props.otherReady);
@@ -1392,9 +1424,11 @@ function PaneView(props: {
           <button class="ib" title={t("下载到这台电脑…")} disabled={!sendable} onClick={() => props.onSend(pane.picked)}>
             <Icon name="download" />
           </button>
-          <button class="ib" title={t("从这台电脑上传…")} disabled={!ready(pane)} onClick={props.onUpload}>
-            <Icon name="upload" />
-          </button>
+          {can(pane, "write") && (
+            <button class="ib" title={t("从这台电脑上传…")} disabled={!ready(pane)} onClick={props.onUpload}>
+              <Icon name="upload" />
+            </button>
+          )}
         </>
       ) : (
         <button
@@ -1406,7 +1440,7 @@ function PaneView(props: {
           <Icon name={side === "left" ? "upload" : "download"} />
         </button>
       )}
-      {side === "right" && (
+      {side === "right" && can(pane, "mkdir") && (
         <button class="ib" title={t("新建文件夹")} disabled={!ready(pane)} onClick={props.onMkdir}>
           <Icon name="folderPlus" />
         </button>
@@ -1511,7 +1545,8 @@ function PaneView(props: {
         const types = event.dataTransfer?.types ?? [];
         if (!types.includes("Files") && !types.includes("text/x-kuai-sftp")) return;
         event.preventDefault();
-        setOver(true);
+        if (can(pane, "write")) setOver(true);
+        else event.dataTransfer!.dropEffect = "none";
       }}
       onDragLeave={(event) => {
         if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node)) setOver(false);
@@ -1520,7 +1555,7 @@ function PaneView(props: {
         event.preventDefault();
         setOver(false);
         const data = event.dataTransfer;
-        if (!data) return;
+        if (!data || !can(pane, "write")) return;
         const rows = data.getData("text/x-kuai-sftp");
         if (rows) {
           const { from, names } = JSON.parse(rows) as { from: Side; names: string[] };

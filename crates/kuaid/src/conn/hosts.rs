@@ -408,24 +408,27 @@ fn opened(shared: &Arc<Shared>, created: Option<Arc<crate::term::Session>>) {
     }
 }
 
+/// 连上了主机 `host`：记下时刻（「最近」、「上次连接」）。
+pub(super) fn touch(shared: &Shared, host: &str) -> Option<fr_core::store::Store> {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let touch = fr_core::store::Op::TouchHost {
+        id: host.to_string(),
+        at,
+    };
+    (shared.workspaces.apply(&[touch]))
+        .map_err(|err| crate::daemon::log(&format!("{err:#}")))
+        .ok()
+}
+
 /// SSH 会话连上了目标主机：记下时刻；主机设了连接后运行的快捷命令，等提示符出来替用户输入。
 pub(super) fn ssh_connected(shared: &Shared, session: &Arc<crate::term::Session>) {
     let Some(host) = session.ssh.as_ref().map(|link| link.host().to_string()) else {
         return;
     };
-    let at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let touch = fr_core::store::Op::TouchHost {
-        id: host.clone(),
-        at,
-    };
-    let store = match shared.workspaces.apply(&[touch]) {
-        Ok(store) => store,
-        Err(err) => {
-            crate::daemon::log(&format!("{err:#}"));
-            return;
-        }
+    let Some(store) = touch(shared, &host) else {
+        return;
     };
     let command = store
         .host(&host)
@@ -864,8 +867,21 @@ pub(super) fn ssh_pair_request(
     crate::sshx::phone::request(&dial, &request.method, ask)
 }
 
-/// SSH 页的「文件」：主机上的经 SFTP，这台电脑自己的直接读写。
+/// SSH 页的「文件」：主机上的经 SFTP（插件连的问插件），这台电脑自己的直接读写。
 pub(super) fn sftp_request(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    request: Request,
+    payload: &[u8],
+) -> Result<(Value, Vec<u8>)> {
+    let done = sftp_do(shared, conn, request, payload);
+    for host in conn.sftp.fresh() {
+        touch(shared, &host);
+    }
+    done
+}
+
+fn sftp_do(
     shared: &Arc<Shared>,
     conn: &Arc<Conn>,
     request: Request,

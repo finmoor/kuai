@@ -13,7 +13,7 @@ import { autofocus, confirm, fail, menu, Popup, reason, say, Switch, type MenuEn
 import { SyncButton } from "./SshSync";
 
 interface Store {
-  hosts?: { id: string; name: string; run?: string }[];
+  hosts?: { id: string; name: string; run?: string; connect?: object }[];
   snippets?: { id: string; name: string; command: string }[];
   forwards?: { id: string; on?: boolean; client?: boolean }[];
   keys?: ({ id: string; name: string } & Record<string, unknown>)[];
@@ -21,6 +21,11 @@ interface Store {
 
 function store(): Store {
   return JSON.parse(core()?.store() ?? "{}") as Store;
+}
+
+/** 用 SSH 连的主机：端口转发经它们、公钥装到它们上面；插件连的不算。 */
+function sshHosts() {
+  return (store().hosts ?? []).filter((one) => !one.connect);
 }
 
 function stamp(): [number, number] {
@@ -253,7 +258,7 @@ function kindName(kind: Kind): string {
 /** 添加、编辑的那一块（同电脑版 `render_forward_draft`）：两排，第二排是路径预览。 */
 function ForwardDraft(props: { draft: Draft; set: (draft: Draft | null) => void }) {
   const { draft, set } = props;
-  const hosts = store().hosts ?? [];
+  const hosts = sshHosts();
   const board = core();
   const form = { id: draft.id, name: draft.name.trim(), host: draft.host, kind: draft.kind, port: Number(draft.port.trim()) || 0, target: draft.target, client: draft.client, on: false };
   const valid = /^\d+$/.test(draft.port.trim()) && form.port <= 65535;
@@ -765,7 +770,7 @@ export function KeysPage() {
   void lang.value;
   const board = core();
   const rows = board ? (JSON.parse(board.ssh_keys()) as KeyRow[]) : [];
-  const hosts = store().hosts ?? [];
+  const hosts = sshHosts();
   /** 各台 `~/.ssh` 里的；还没读到是 null */
   const [scan, setScan] = useState<Scanned[] | null>(null);
   const [scanError, setScanError] = useState("");

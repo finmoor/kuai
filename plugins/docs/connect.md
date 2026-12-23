@@ -1,6 +1,6 @@
 # 连接方式
 
-SSH 页里不用 SSH 的主机：Telnet、FTP、VNC、容器里的 shell、各家自己的远程登录工具。插件只管连上，终端、文件、列表、分组、备注、各台主机之间的同步都是 Kuai 的，和 SSH 主机放在一起。
+「远程」页里不用 SSH 的主机：Telnet、FTP、VNC、容器里的 shell、各家自己的远程登录工具。插件只管连上，终端、文件、列表、分组、备注、各台主机之间的同步都是 Kuai 的，和 SSH 主机放在一起。
 
 命令行：`kuai plugin connects` 列出有哪些，`kuai ssh host add`、`kuai ssh host set` 用 `--connect` 指定，`kuai ssh connect` 打开终端、网页，`kuai ssh file` 传文件。自动列出一批用[主机来源](hosts.md)，那边的一条带上 `connect` 就行。
 
@@ -143,7 +143,7 @@ if (process.env.TARGET) {
 `argv` 那个程序要做到：
 
 - 连上以后再往标准输出写。第一段输出到了就算连上，在那之前用户看到的是「正在连接」。对方不先说话的，自己写一句「已连接 …」。
-- 连不上、断了：原因写标准错误，退出码不是 0。标准错误不进终端，最后三行给用户看。
+- 连不上、断了：原因写标准错误，退出码不是 0。标准错误不进终端，最后三行给用户看。只写为什么，前面的「无法连接」「连接已断开」由 Kuai 写。
 - 正常结束的退出码是 0。
 - 窗口大小变了照终端的规矩知道：Linux 是 `SIGWINCH`，Node.js 是 `process.stdout` 的 `resize`。
 
@@ -159,7 +159,7 @@ if (process.env.TARGET) {
 
 ### 文件视图
 
-`views` 里写了 `files` 的，SSH 页的「文件」、`kuai ssh file` 能打开。`connect.open` 的 `view` 是 `files`，连上、登录好再回：
+`views` 里写了 `files` 的，「远程」页的「文件」、`kuai ssh file` 能打开。`connect.open` 的 `view` 是 `files`，连上、登录好再回：
 
 ```json
 {"jsonrpc": "2.0", "id": 5, "method": "connect.open", "params": {
@@ -250,7 +250,7 @@ serve({
 {"jsonrpc": "2.0", "method": "connect.state", "params": {"key": "c-7f3d", "state": "up"}}
 ```
 
-`state` 是 `up` 或 `down`，刚打开时算 `up`；`text` 是断开的原因，可以不写。只用于网页视图。
+`state` 是 `up` 或 `down`，刚打开时算 `up`；`text` 是断开的原因，可以不写。只用于网页视图。报了 `down`，网页照样留着：写原因、重新连接都归网页。
 
 ### 插件重起以后
 

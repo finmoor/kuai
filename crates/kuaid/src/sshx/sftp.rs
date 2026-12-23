@@ -1092,11 +1092,20 @@ pub struct Pool {
     /// [`open`] 打开着的文件
     opened: Mutex<HashMap<u64, Arc<Opened>>>,
     handles: AtomicU64,
+    /// 新连上的、插件连的主机，还没记进「最近」（[`Pool::fresh`]）
+    fresh: Mutex<Vec<String>>,
     reaping: AtomicBool,
     closed: AtomicBool,
 }
 
 impl Pool {
+    /// 上次问过以后新连上的、插件连的主机。用 SSH 的由它的终端记。
+    pub fn fresh(&self) -> Vec<String> {
+        let mut fresh = std::mem::take(&mut *self.fresh.locked());
+        fresh.dedup();
+        fresh
+    }
+
     /// 记下客户端带来的密码，返回到现在为止带来过的全部。
     pub fn remember(&self, secrets: BTreeMap<String, String>) -> BTreeMap<String, String> {
         let mut kept = self.secrets.locked();
@@ -1186,7 +1195,11 @@ impl Pool {
             Some((line, _)) => (line, true),
             None => {
                 let mut spawned = |killer: Killer| job.killers.locked().push(killer);
-                (Line::connect(dial, host, &mut spawned)?, false)
+                let line = Line::connect(dial, host, &mut spawned)?;
+                if matches!(line, Line::Plugin(_)) {
+                    self.fresh.locked().push(host.to_string());
+                }
+                (line, false)
             }
         };
         if pooled && let Line::Sftp(client) = &line {

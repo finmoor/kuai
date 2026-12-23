@@ -1,6 +1,6 @@
-//! SSH 页：主机、分组、开着的 SSH 终端、主机表单。数据在主机推来的 Store 里（改走 `state.apply`），
-//! 规矩照电脑版（`fr-ssh`）：分组的默认值逐级沿用、会话名 `ssh/<主机>`、连接路径的说法。
-//! 连接、文件、端口转发的请求由界面去调。
+//! 「远程」页：主机、分组、开着的终端、主机表单。数据在主机推来的 Store 里（改走 `state.apply`），
+//! 规矩照电脑版（`fr-ssh`）：分组的默认值逐级沿用、会话名 `ssh/<主机>`、连接路径的说法。不用 SSH 的主机、
+//! 插件自动列出的主机见 [`fr_front::remote`]。连接、文件、端口转发的请求由界面去调。
 
 use std::collections::HashSet;
 
@@ -9,6 +9,7 @@ use fr_core::protocol::{Leg, SSH_KEY, SessionKind, TermInfo};
 use fr_core::ssh::Target;
 use fr_core::store::{AUTO, DIRECT, Group, GroupField, GroupTree, Host, Op, Store};
 use fr_core::tf;
+use fr_front::remote::{self, HostWay, RemoteSource, Stored};
 use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
@@ -86,7 +87,7 @@ fn shown_address(target: &Target) -> String {
 }
 
 /// SSH 终端连到哪一步了。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TermState {
     Connecting,
@@ -96,6 +97,7 @@ pub enum TermState {
     /// 登录上以后 ssh 结束了（断线、远程的 shell 退出）
     Lost,
     /// 主机没连着
+    #[default]
     Unknown,
 }
 
@@ -254,9 +256,33 @@ pub struct TermPage {
     pub lost: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record: Option<String>,
-    /// 主机表里还有它（能「编辑…」）
-    pub known: bool,
+    /// 自己加的（能「编辑…」）
+    pub own: bool,
+    pub way: HostWay,
     pub graph: Vec<GraphRow>,
+}
+
+/// 打开着的一台主机的顶栏；终端另见 [`TermPage`]。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HostHead {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    pub color: String,
+    /// 自己加的（能「编辑…」）
+    pub own: bool,
+    pub way: HostWay,
+}
+
+/// 这个浏览器开着的文件、网页视图：不是会话，列表里没有。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct OpenView {
+    pub host: String,
+    /// `files`、`web`
+    pub view: String,
+    pub state: TermState,
+    pub reason: String,
 }
 
 /// 这个浏览器看着结束的 SSH 终端：kuaid 见有人看到了结束就不再留它（列表里没了），连不上的原因、
@@ -294,14 +320,16 @@ fn ssh_infos<'a>(listed: impl Iterator<Item = &'a TermInfo>, ended: &[Ended]) ->
     infos
 }
 
-/// 左栏的一个 SSH 终端。
+/// 左栏的一个：终端，或者开着的文件、网页视图。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TermRow {
-    /// 会话的编号
+    /// 会话的编号；没有终端的是空的
     pub term: String,
     pub host: String,
     pub number: u32,
-    /// 起过名字的写名字，不然「终端 N」
+    /// `terminal`、`files`、`web`
+    pub view: String,
+    /// 起过名字的写名字，不然「终端 N」；默认不是终端的主机写连接方式
     pub label: String,
     pub named: bool,
     pub state: TermState,
@@ -317,6 +345,9 @@ pub struct TermHost {
     pub id: String,
     pub name: String,
     pub color: String,
+    pub way: HostWay,
+    /// 默认是终端：能再开几个
+    pub many: bool,
     pub terms: Vec<TermRow>,
 }
 
@@ -343,6 +374,11 @@ pub struct HostCard {
     pub color: String,
     /// 连着的终端数
     pub live: usize,
+    pub way: HostWay,
+    /// 哪个来源列出来的；自己加的是空的
+    pub source: String,
+    /// 来源说它没开着
+    pub off: bool,
     /// 路径标记：经的那台的名称，固定直连的写「直连」；自动直连的是空的
     pub route: String,
     pub pinned: bool,
@@ -351,10 +387,12 @@ pub struct HostCard {
 }
 
 /// 卡片按分组分段。
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Section {
-    /// 分组的 id；未分组的是空的
+    /// 分组的 id；未分组的、自动列出的是空的
     pub group: String,
+    /// 自动列出的一段：哪个来源
+    pub source: String,
     pub title: String,
     pub hosts: Vec<HostCard>,
 }
@@ -362,7 +400,10 @@ pub struct Section {
 /// 主机页要画的。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HostsView {
+    /// 全部主机，自动列出的也算
     pub total: usize,
+    /// 自动列出的各个来源
+    pub sources: Vec<RemoteSource>,
     pub recent: usize,
     pub loose: usize,
     pub tree: Vec<TreeRow>,
@@ -372,28 +413,36 @@ pub struct HostsView {
     pub direct: Option<String>,
 }
 
-/// 左边选中的是哪一项：`all`、`recent`、`loose` 或分组的 id。
-fn scoped(store: &Store, tree: GroupTree, scope: &str, recent: &[(String, u64)]) -> Vec<Host> {
-    let mut hosts = store.hosts.clone();
+/// 左边选中的是哪一项：`all`、`recent`、`loose`、分组的 id 或来源（`插件/编号`）。自动列出的只在前两项和
+/// 它自己的来源里。
+fn scoped<'a>(
+    store: &'a Store,
+    tree: GroupTree,
+    scope: &str,
+    recent: &[(String, u64)],
+) -> Vec<&'a Host> {
+    let own = store.hosts.iter();
     match scope {
-        "recent" => {
-            let order: Vec<&str> = recent.iter().map(|(id, _)| id.as_str()).collect();
-            hosts.retain(|host| order.contains(&host.id.as_str()));
-            hosts.sort_by_key(|host| order.iter().position(|id| *id == host.id));
-        }
-        "loose" => hosts.retain(|host| {
-            host.group
-                .as_deref()
-                .is_none_or(|id| tree.get(id).is_none())
-        }),
-        "" | "all" => {}
+        "recent" => (recent.iter())
+            .filter_map(|(id, _)| store.host(id))
+            .collect(),
+        "loose" => own.filter(|host| loose(tree, host)).collect(),
         group if tree.get(group).is_some() => {
             let ids = tree.subtree(group);
-            hosts.retain(|host| host.group.as_deref().is_some_and(|id| ids.contains(&id)));
+            own.filter(|host| host.group.as_deref().is_some_and(|id| ids.contains(&id)))
+                .collect()
         }
-        _ => {}
+        source if source.contains('/') => (store.found.iter())
+            .filter(|found| found.id == source)
+            .flat_map(|found| &found.hosts)
+            .collect(),
+        _ => store.every_host().collect(),
     }
-    hosts
+}
+
+/// 不在哪个分组里。
+fn loose(tree: GroupTree, host: &Host) -> bool {
+    (host.group.as_deref()).is_none_or(|id| tree.get(id).is_none())
 }
 
 /// 搜索框里的字是不是一个能直接连的地址（`用户名@主机地址`，可以带端口）。
@@ -407,6 +456,14 @@ pub fn direct_target(text: &str) -> Option<Target> {
         && !target.user.is_empty()
         && (target.port.is_empty() || target.port_ok());
     ok.then_some(target)
+}
+
+/// 「地址」一栏写的。
+fn address(store: &Store, host: &Host) -> String {
+    match &host.connect {
+        Some(connect) => connect.address.clone(),
+        None => shown_address(&target_of(store, host)),
+    }
 }
 
 /// 主机的用户、地址、端口：没写用户的沿用分组的。
@@ -457,12 +514,20 @@ fn route_tag(store: &Store, host: &Host, me: &str, me_name: &str) -> (String, bo
 }
 
 impl Board {
-    /// 列表里的 SSH 终端，按主机分（主机名排）。
-    pub fn ssh_terms(&self, online: bool, ended: &[Ended]) -> Vec<TermHost> {
+    /// 列表里的 SSH 终端，按主机分（主机名排）；`open` 是开着的文件、网页视图。
+    pub fn ssh_terms(&self, online: bool, ended: &[Ended], open: &[OpenView]) -> Vec<TermHost> {
         let store = self.store();
         let tree = store.group_tree();
         let mut hosts: Vec<TermHost> = Vec::new();
-        for info in &ssh_infos(self.infos(), ended) {
+        // 主机移除了的不留。自动列出的（编号带点）等它的来源列出来
+        let kept: Vec<Ended> = (ended.iter())
+            .filter(|gone| {
+                let id = parse_key(&gone.key).map_or(gone.brief.host.as_str(), |(host, _)| host);
+                id.contains('.') || store.host(id).is_some()
+            })
+            .cloned()
+            .collect();
+        for info in &ssh_infos(self.infos(), &kept) {
             let (host, number) = match parse_key(&info.key) {
                 Some((host, number)) => (host.to_string(), number),
                 None => match &info.ssh {
@@ -476,6 +541,7 @@ impl Board {
                 term: info.term.clone(),
                 host: host.clone(),
                 number,
+                view: "terminal".to_string(),
                 label: match named {
                     true => info.name.trim().to_string(),
                     false => tf!("终端 {n}", n = number.to_string()),
@@ -485,17 +551,37 @@ impl Board {
                 reason,
                 record: info.ssh.as_ref().and_then(|brief| brief.record.clone()),
             };
-            match hosts.iter_mut().find(|group| group.id == host) {
-                Some(group) => group.terms.push(row),
-                None => {
-                    let known = store.host(&host);
-                    hosts.push(TermHost {
-                        name: known.map_or_else(|| host.clone(), |known| known.name.clone()),
-                        color: known.map(|known| host_hex(tree, known)).unwrap_or_default(),
-                        id: host,
-                        terms: vec![row],
-                    });
-                }
+            self.group_of(&mut hosts, tree, &host).terms.push(row);
+        }
+        for view in open {
+            let group = self.group_of(&mut hosts, tree, &view.host);
+            // 主机上有终端的，它的文件、网页在终端的那一行里
+            if group.many && !group.terms.is_empty() {
+                continue;
+            }
+            let named = group.way.views.iter().find(|one| one.id == view.view);
+            let row = TermRow {
+                term: (group.terms.first())
+                    .map(|row| row.term.clone())
+                    .unwrap_or_default(),
+                host: view.host.clone(),
+                number: 1,
+                view: view.view.clone(),
+                label: named.map(|one| one.name.clone()).unwrap_or_default(),
+                named: false,
+                state: view.state,
+                reason: view.reason.clone(),
+                record: None,
+            };
+            group.terms = vec![row];
+        }
+        for host in hosts.iter_mut().filter(|host| !host.many) {
+            let name = match host.way.name.is_empty() {
+                true => host.way.missing.clone(),
+                false => host.way.name.clone(),
+            };
+            for row in host.terms.iter_mut().filter(|row| !row.named) {
+                row.label = name.clone();
             }
         }
         for host in &mut hosts {
@@ -503,6 +589,56 @@ impl Board {
         }
         hosts.sort_by_key(|host| host.name.to_lowercase());
         hosts
+    }
+
+    /// `hosts` 里主机 `id` 的那一组，没有就加上。
+    fn group_of<'a>(
+        &self,
+        hosts: &'a mut Vec<TermHost>,
+        tree: GroupTree,
+        id: &str,
+    ) -> &'a mut TermHost {
+        let at = hosts.iter().position(|group| group.id == id);
+        let at = at.unwrap_or_else(|| {
+            let known = self.store().host(id);
+            let way = match known {
+                Some(known) => remote::host_way(self.machine(), known),
+                None => HostWay::default(),
+            };
+            hosts.push(TermHost {
+                id: id.to_string(),
+                name: known.map_or_else(|| id.to_string(), |known| known.name.clone()),
+                color: known.map(|known| host_hex(tree, known)).unwrap_or_default(),
+                many: known.is_none() || way.views.first().is_some_and(|one| one.id == "terminal"),
+                way,
+                terms: Vec::new(),
+            });
+            hosts.len() - 1
+        });
+        &mut hosts[at]
+    }
+
+    /// 打开着的主机 `id` 的顶栏。
+    pub fn ssh_head(&self, id: &str) -> Option<HostHead> {
+        let store = self.store();
+        let host = store.host(id)?;
+        Some(HostHead {
+            id: host.id.clone(),
+            name: host.name.clone(),
+            address: address(store, host),
+            color: host_hex(store.group_tree(), host),
+            own: store.found_by(id).is_none(),
+            way: remote::host_way(self.machine(), host),
+        })
+    }
+
+    /// 连主机 `id` 依次经过的跳板机的名称。
+    fn jumps(&self, id: &str) -> Vec<String> {
+        let store = self.store();
+        let host = store.host(id).into_iter();
+        host.flat_map(|host| remote::jumps(store, self.machine(), host))
+            .map(|jump| jump.name)
+            .collect()
     }
 
     /// 终端页：会话名 `key`（列表里没有的看 `ended`）；`origin` 是发起连接的这台的名称。
@@ -523,9 +659,7 @@ impl Board {
         let name = known.map_or_else(|| host.to_string(), |known| known.name.clone());
         let graph = match state {
             TermState::Connecting | TermState::Failed => {
-                let mut chain: Vec<String> = (store.host_route(host).ok())
-                    .map(|(_, jumps)| jumps.into_iter().map(|jump| jump.name).collect())
-                    .unwrap_or_default();
+                let mut chain = self.jumps(host);
                 chain.push(name.clone());
                 graph(
                     &brief.route,
@@ -548,16 +682,17 @@ impl Board {
                 false => tf!("终端 {n}", n = number.to_string()),
             },
             named,
-            address: known
-                .map(|known| shown_address(&target_of(store, known)))
-                .unwrap_or_default(),
+            address: known.map(|known| address(store, known)).unwrap_or_default(),
             path: self.ssh_path(&info.term),
             show_reason: !reason.is_empty() && through,
             state,
             reason,
             lost: brief.lost.clone(),
             record: brief.record.clone(),
-            known: known.is_some(),
+            own: known.is_some() && store.found_by(host).is_none(),
+            way: known
+                .map(|known| remote::host_way(self.machine(), known))
+                .unwrap_or_default(),
             graph,
             name,
         })
@@ -576,6 +711,11 @@ impl Board {
     pub fn ssh_hosts(&self, scope: &str, search: &str, online: bool, me_name: &str) -> HostsView {
         let store = self.store();
         let tree = store.group_tree();
+        let sources = remote::sources(store, self.machine());
+        let source_of = |host: &Host| {
+            let source = store.found_by(&host.id);
+            source.and_then(|found| sources.iter().find(|one| one.id == found.id))
+        };
         let mut recent: Vec<(String, u64)> = (store.recent.iter())
             .filter(|(id, _)| store.host(id).is_some())
             .map(|(id, at)| (id.clone(), *at))
@@ -583,13 +723,20 @@ impl Board {
         recent.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
         recent.truncate(RECENT_MAX);
         let card = |host: &Host| {
-            let (route, pinned, tip) = route_tag(store, host, self.machine(), me_name);
+            let (route, pinned, tip) = match host.connect {
+                Some(_) => Default::default(),
+                None => route_tag(store, host, self.machine(), me_name),
+            };
+            let found = store.found_by(&host.id);
             HostCard {
                 id: host.id.clone(),
                 name: host.name.clone(),
-                address: shown_address(&target_of(store, host)),
+                address: address(store, host),
                 color: host_hex(tree, host),
                 live: self.live(&host.id, online),
+                way: remote::host_way(self.machine(), host),
+                source: found.map(|found| found.id.clone()).unwrap_or_default(),
+                off: found.is_some_and(|found| found.off.contains(&host.id)),
                 route,
                 pinned,
                 tip,
@@ -599,36 +746,43 @@ impl Board {
         let scope = match scope {
             group
                 if !["", "all", "recent", "loose"].contains(&group)
-                    && tree.get(group).is_none() =>
+                    && tree.get(group).is_none()
+                    && !sources.iter().any(|one| one.id == group) =>
             {
                 "all"
             }
             scope => scope,
         };
-        let listed: Vec<Host> = match text.is_empty() {
+        let listed: Vec<&Host> = match text.is_empty() {
             true => scoped(store, tree, scope, &recent),
-            false => (store.hosts.iter())
+            false => (store.every_host())
                 .filter(|host| {
                     let path = (host.group.as_deref())
                         .filter(|id| tree.get(id).is_some())
                         .map(|id| tree.path(id, " "))
                         .unwrap_or_default();
-                    let used = target_of(store, host).compose();
-                    [&*host.name, host.shown_target(), &used, &path]
+                    let used = match host.connect {
+                        Some(_) => remote::host_way(self.machine(), host).name,
+                        None => target_of(store, host).compose(),
+                    };
+                    let source = source_of(host).map_or("", |one| &one.name);
+                    [&*host.name, host.shown_target(), &used, &path, source]
                         .iter()
                         .any(|field| field.to_lowercase().contains(&text))
                 })
-                .cloned()
                 .collect(),
         };
-        // 分段（同电脑版）：「最近」按列出的顺序一段、没有段头（标题是空的）；搜索时在全部主机里按分组
-        // 分段；别的按选中的那一项分段
+        // 分段（同电脑版）：「最近」和一个来源的按列出的顺序一段、没有段头（标题是空的）；搜索时在全部主机
+        // 里按分组分段；别的按选中的那一项分段。自动列出的一个来源一段，排在最后
         let searching = !text.is_empty();
         let sections = match (searching, scope) {
-            (false, "recent") => vec![Section {
-                group: String::new(),
-                title: String::new(),
-                hosts: listed.iter().map(card).collect(),
+            (false, scope) if scope == "recent" || scope.contains('/') => vec![Section {
+                source: Some(scope)
+                    .filter(|scope| scope.contains('/'))
+                    .unwrap_or("")
+                    .to_string(),
+                hosts: listed.iter().copied().map(card).collect(),
+                ..Section::default()
             }],
             (_, scope) => {
                 let under =
@@ -640,7 +794,7 @@ impl Board {
                 };
                 let mut out = Vec::new();
                 for group in order {
-                    let mine: Vec<HostCard> = (listed.iter())
+                    let mine: Vec<HostCard> = (listed.iter().copied())
                         .filter(|host| host.group.as_deref() == Some(group.id.as_str()))
                         .map(card)
                         .collect();
@@ -655,23 +809,34 @@ impl Board {
                         group: group.id.clone(),
                         title,
                         hosts: mine,
+                        ..Section::default()
                     });
                 }
                 if under.is_none() {
-                    let loose: Vec<HostCard> = (listed.iter())
-                        .filter(|host| {
-                            host.group
-                                .as_deref()
-                                .is_none_or(|id| tree.get(id).is_none())
-                        })
+                    let loose: Vec<HostCard> = (listed.iter().copied())
+                        .filter(|host| loose(tree, host) && source_of(host).is_none())
                         .map(card)
                         .collect();
                     if !loose.is_empty() {
                         out.push(Section {
-                            group: String::new(),
                             title: tr("未分组").to_string(),
                             hosts: loose,
+                            ..Section::default()
                         });
+                    }
+                    for source in &sources {
+                        let mine: Vec<HostCard> = (listed.iter().copied())
+                            .filter(|host| source_of(host).is_some_and(|one| one.id == source.id))
+                            .map(card)
+                            .collect();
+                        if !mine.is_empty() {
+                            out.push(Section {
+                                source: source.id.clone(),
+                                title: source.name.clone(),
+                                hosts: mine,
+                                ..Section::default()
+                            });
+                        }
                     }
                 }
                 out
@@ -684,14 +849,10 @@ impl Board {
                 .count()
         };
         HostsView {
-            total: store.hosts.len(),
+            total: store.every_host().count(),
             recent: recent.len(),
             loose: (store.hosts.iter())
-                .filter(|host| {
-                    host.group
-                        .as_deref()
-                        .is_none_or(|id| tree.get(id).is_none())
-                })
+                .filter(|host| loose(tree, host))
                 .count(),
             tree: (tree.walk().into_iter())
                 .map(|(group, depth)| TreeRow {
@@ -704,6 +865,7 @@ impl Board {
                 })
                 .collect(),
             sections,
+            sources,
             direct: direct_target(search).map(|target| shown_address(&target)),
         }
     }
@@ -852,9 +1014,13 @@ pub struct HostDetail {
     pub name: String,
     pub color: String,
     pub live: usize,
-    /// 各行：名称、值、沿用自哪个分组（没有是空的）
+    pub way: HostWay,
+    /// 哪个来源列出来的（只读）；自己加的是空的
+    pub source: String,
+    /// 各行：名称、值、沿用自哪个分组或来源（没有是空的）
     pub rows: Vec<[String; 3]>,
     pub route: Option<String>,
+    /// 能固定的路径；不能固定的（插件连的、自动列出的）是空的
     pub routes: Vec<RouteChoice>,
     /// 要依次经过的：发起连接的这台、跳板机、它自己
     pub stops: Vec<String>,
@@ -867,16 +1033,22 @@ pub struct HostDetail {
 }
 
 impl Board {
-    /// 主机 `id` 的详情；`host_name` 是发起连接的这台的名称，`now` 是现在（Unix 秒）。
+    /// 主机 `id` 的详情；`host_name` 是发起连接的这台的名称，`now` 是现在（Unix 秒），`stored` 是它存着的
+    /// 密码类。
     pub fn ssh_detail(
         &self,
         id: &str,
         host_name: &str,
         now: u64,
         online: bool,
+        stored: &Stored,
     ) -> Option<HostDetail> {
         let store = self.store();
         let host = store.host(id)?;
+        let found = store.found_by(id);
+        let source = found
+            .map(|found| found.shown().to_string())
+            .unwrap_or_default();
         let resolved = store.resolved(id).unwrap_or_else(|| host.clone());
         let (own, used) = (
             Target::parse(host.shown_target()),
@@ -910,73 +1082,99 @@ impl Board {
             (false, Some(id), true) => tf!("密钥 {file}", file = key_name(id)),
             (false, _, _) => tr("默认密钥和 ssh-agent").to_string(),
         };
-        let mut rows = vec![
-            [tr("主机地址").to_string(), used.host.clone(), String::new()],
-            [
-                tr("端口").to_string(),
-                match used.port.is_empty() {
+        let way = remote::host_way(self.machine(), host);
+        let row = |name: &str, value: String, from: String| [name.to_string(), value, from];
+        let mut rows = Vec::new();
+        if let Some(found) = found {
+            let off = found.off.contains(&host.id);
+            rows.push(row(tr("来源"), source.clone(), String::new()));
+            let state = tr(if off { "离线" } else { "在线" });
+            rows.push(row(tr("状态"), state.to_string(), String::new()));
+        }
+        match host.connect {
+            Some(_) => rows.extend(
+                (remote::rows(self.machine(), host, stored).into_iter())
+                    .map(|one| [one.name, one.value, one.from]),
+            ),
+            None => {
+                // 列出来的：用户名、密钥是来源的设置里填的
+                let given = |given: bool| match given {
+                    true => source.clone(),
+                    false => String::new(),
+                };
+                rows.push(row(tr("主机地址"), used.host.clone(), String::new()));
+                let port = match used.port.is_empty() {
                     true => "22".to_string(),
                     false => used.port.clone(),
-                },
-                String::new(),
-            ],
-            [
-                tr("用户名").to_string(),
-                match used.user.is_empty() {
+                };
+                rows.push(row(tr("端口"), port, String::new()));
+                let user = match used.user.is_empty() {
                     true => tr("默认").to_string(),
                     false => used.user.clone(),
-                },
-                from(
-                    GroupField::User,
-                    own.user.is_empty() && !used.user.is_empty(),
-                ),
-            ],
-            [
-                tr("登录方式").to_string(),
-                auth,
-                from(GroupField::Key, !host.password_auth && host.key.is_none()),
-            ],
-            [
-                tr("跳板机").to_string(),
-                resolved
-                    .jump
-                    .as_deref()
-                    .map_or_else(|| tr("无").to_string(), name_of),
-                from(
-                    GroupField::Jump,
-                    host.jump.is_none() && resolved.jump.is_some(),
-                ),
-            ],
-            [
-                tr("分组").to_string(),
-                group.map_or_else(
-                    || tr("未分组").to_string(),
-                    |group| tree.path(&group.id, FIELD_SEP),
-                ),
-                String::new(),
-            ],
-            [
-                tr("上次连接").to_string(),
-                match store.recent.get(id) {
-                    Some(at) => fr_core::task_text::ago(*at, now),
-                    None => tr("从未连接").to_string(),
-                },
-                String::new(),
-            ],
-        ];
+                };
+                let inherits = own.user.is_empty() && !used.user.is_empty();
+                let of = match found {
+                    Some(_) => given(!used.user.is_empty()),
+                    None => from(GroupField::User, inherits),
+                };
+                rows.push(row(tr("用户名"), user, of));
+                let of = match found {
+                    Some(_) => given(host.key.is_some()),
+                    None => from(GroupField::Key, !host.password_auth && host.key.is_none()),
+                };
+                rows.push(row(tr("登录方式"), auth, of));
+                if let Some(one) = stored.refs.get("") {
+                    let name = tr(if host.password_auth {
+                        "密码"
+                    } else {
+                        "私钥口令"
+                    });
+                    let said = tf!(
+                        "取自 {from}：{name}",
+                        from = fr_front::form::source_name(self.machine(), &one.from),
+                        name = one.name.as_str()
+                    );
+                    rows.push(row(name, said, String::new()));
+                }
+            }
+        }
+        // 缺插件的不知道能不能经跳板机
+        let jumps =
+            way.missing.is_empty() && (host.connect.is_none() || !self.jumps(id).is_empty());
+        if jumps && found.is_none() {
+            let jump = resolved.jump.as_deref();
+            let of = from(GroupField::Jump, host.jump.is_none() && jump.is_some());
+            let name = jump.map_or_else(|| tr("无").to_string(), name_of);
+            rows.push(row(tr("跳板机"), name, of));
+        }
+        if found.is_none() {
+            let group = group.map_or_else(
+                || tr("未分组").to_string(),
+                |group| tree.path(&group.id, FIELD_SEP),
+            );
+            rows.push(row(tr("分组"), group, String::new()));
+        }
+        if way.missing.is_empty() {
+            let last = match store.recent.get(id) {
+                Some(at) => fr_core::task_text::ago(*at, now),
+                None => tr("从未连接").to_string(),
+            };
+            rows.push(row(tr("上次连接"), last, String::new()));
+        }
         if let Some(note) = host.note.as_ref().filter(|note| !note.trim().is_empty()) {
             rows.push([tr("备注").to_string(), note.clone(), String::new()]);
         }
         let me = self.machine();
-        let (_, via) = store.route_now(id, Some(me).filter(|me| !me.is_empty()));
+        let via = match host.connect {
+            Some(_) => None,
+            None => store.route_now(id, Some(me).filter(|me| !me.is_empty())).1,
+        };
         let mut stops = vec![host_name.to_string()];
         let through = via.is_some();
         if let Some(via) = via {
             stops.push(store.machine_name(&via).unwrap_or(via));
         }
-        if let Ok((_, jumps)) = store.host_route(id) {
-            stops.extend(jumps.into_iter().map(|jump| jump.name));
-        }
+        stops.extend(self.jumps(id));
         stops.push(host.name.clone());
         let last = match store.recent.get(id) {
             Some(at) => tf!("上次连接 {when}", when = fr_core::task_text::ago(*at, now)),
@@ -990,7 +1188,12 @@ impl Board {
             live: self.live(id, online),
             rows,
             route: host.route.clone(),
-            routes: route_choices(store, host, me, now),
+            routes: match found.is_some() || host.connect.is_some() {
+                true => Vec::new(),
+                false => route_choices(store, host, me, now),
+            },
+            source: found.map(|found| found.id.clone()).unwrap_or_default(),
+            way,
             stops,
             via: through,
             forwards: (store.forwards.iter())
@@ -1066,7 +1269,7 @@ impl Board {
         let store = self.store();
         // 套上分组以后用它登录的（密码登录的不算，同电脑版）
         let used = |id: &str| {
-            (store.hosts.iter())
+            (store.every_host())
                 .filter_map(|host| store.resolved(&host.id))
                 .filter(|host| !host.password_auth && host.key.as_deref() == Some(id))
                 .count()
@@ -1560,6 +1763,17 @@ pub struct Saved {
     pub moved: bool,
 }
 
+impl Saved {
+    /// 存一台主机 `host`，存着的密码照旧。
+    pub fn of(host: Host) -> Saved {
+        Saved {
+            id: host.id.clone(),
+            op: Op::PutHost { host },
+            moved: false,
+        }
+    }
+}
+
 /// 新的 id：`<前缀><毫秒><4 位十六进制>`（同 `fr_core::ssh_import::new_ids`）。毫秒、随机数由界面给
 /// （WebAssembly 里拿不到时钟和进程号），已有的往后数。
 pub fn new_id(store: &Store, prefix: char, millis: u64, salt: u16) -> String {
@@ -1665,11 +1879,7 @@ pub fn save_form(
             );
             merged
         }
-        // 表单还不认得插件的连接方式：照存着的留
-        (old, _) => Host {
-            connect: old.and_then(|old| old.connect.clone()),
-            ..mine
-        },
+        _ => mine,
     };
     let moved = old.is_some_and(|old| old.destination != host.destination);
     Ok(Saved {
@@ -1684,11 +1894,7 @@ pub fn duplicate(store: &Store, id: &str, millis: u64, salt: u16) -> Option<Save
     let mut host = store.host(id)?.clone();
     host.id = new_id(store, 'h', millis, salt);
     host.name = tf!("{name} 副本", name = host.name);
-    Some(Saved {
-        id: host.id.clone(),
-        op: Op::PutHost { host },
-        moved: false,
-    })
+    Some(Saved::of(host))
 }
 
 /// 搜索框里的 `用户名@主机地址`：表里有这个地址的用它，没有的新加一台。返回 id 和要加的（已有的是 None）。
@@ -1768,15 +1974,11 @@ impl Board {
         let Some((host, _)) = parse_key(&info.key) else {
             return String::new();
         };
-        let store = self.store();
         let via = (info.ssh.iter().flat_map(|brief| &brief.route))
             .find(|path| path.tcp == Leg::Ok && !path.via.is_empty())
             .map(|path| path.name.clone());
-        let jumps = (store.host_route(host).ok())
-            .map(|(_, jumps)| jumps.into_iter().map(|jump| jump.name).collect::<Vec<_>>())
-            .unwrap_or_default();
         via.into_iter()
-            .chain(jumps)
+            .chain(self.jumps(host))
             .collect::<Vec<_>>()
             .join(PATH_SEP)
     }
@@ -1934,6 +2136,7 @@ impl Board {
                 })
                 .collect(),
             jumps: (store.hosts.iter())
+                .filter(|host| host.connect.is_none())
                 .map(|host| Choice {
                     id: host.id.clone(),
                     name: host.name.clone(),
@@ -2199,7 +2402,7 @@ mod tests {
                 term("t1", "ssh/h1", true),
             ],
         );
-        let hosts = board.ssh_terms(true, &[]);
+        let hosts = board.ssh_terms(true, &[], &[]);
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].name, "web-01");
         assert_eq!(hosts[0].terms[0].term, "t1");
@@ -2213,6 +2416,187 @@ mod tests {
             board.ssh_hosts("all", "", true, "atlas").sections[0].hosts[0].live,
             2
         );
+    }
+
+    /// 装了几个插件的一台：一台 Telnet、一台 VNC，Tailscale 自动列出两台，Docker 列出的是窗口的主机。
+    fn plugged(machine: &str) -> Board {
+        use fr_core::store::{Connect, Found, Reach, Server};
+        let offers = [
+            r#"{"plugin":"telnet","id":"telnet","name":"Telnet","kind":"connect","views":["terminal"],
+                "address":"{host}:{port}","tunnel":["host","port"],"fields":[{"id":"host","label":"地址"}]}"#,
+            r#"{"plugin":"vnc","id":"vnc","name":"VNC","kind":"connect","views":["web"],"names":{"web":"画面"},
+                "address":"{host}","fields":[{"id":"host","label":"地址"},{"id":"password","label":"密码","kind":"secret"}]}"#,
+            r#"{"plugin":"tailscale-hosts","id":"tailscale","name":"Tailscale","icon":"<svg/>","kind":"hosts"}"#,
+            r#"{"plugin":"docker-reach","id":"containers","name":"Docker 容器","kind":"hosts"}"#,
+            r#"{"plugin":"docker-reach","id":"docker","name":"Docker 容器","kind":"reach"}"#,
+        ];
+        let offers = (offers.iter())
+            .map(|one| serde_json::from_str(one).unwrap())
+            .collect();
+        fr_core::program::hosted(
+            machine,
+            &fr_core::program::Hosted {
+                offers,
+                ..Default::default()
+            },
+        );
+        let connect = |id: &str, kind: &str, address: &str| Host {
+            id: id.into(),
+            name: id.into(),
+            connect: Some(Connect {
+                plugin: kind.into(),
+                id: kind.into(),
+                values: serde_json::from_value(serde_json::json!({ "host": address })).unwrap(),
+                address: address.into(),
+            }),
+            ..Host::default()
+        };
+        let listed = |id: &str, name: &str, destination: &str| Host {
+            id: format!("tailscale-hosts.tailscale.{id}"),
+            name: name.into(),
+            destination: destination.into(),
+            ..Host::default()
+        };
+        let mut store = store();
+        store.hosts.push(connect("switch", "telnet", "10.0.0.5"));
+        store.hosts.push(connect("desk", "vnc", "10.0.0.6"));
+        store.hosts.push(connect("old", "kvm", "ci-01"));
+        store.found = vec![
+            Found {
+                id: "tailscale-hosts/tailscale".into(),
+                name: "Tailscale".into(),
+                hosts: vec![
+                    listed("n1", "lab", "dev@100.64.0.18"),
+                    listed("n2", "mac-mini", "100.64.0.19"),
+                ],
+                off: vec!["tailscale-hosts.tailscale.n2".into()],
+                ..Found::default()
+            },
+            Found {
+                id: "docker-reach/containers".into(),
+                name: "Docker 容器".into(),
+                servers: vec![Server {
+                    id: "docker-reach.containers.web".into(),
+                    reach: Some(Reach::default()),
+                    ..Server::default()
+                }],
+                ..Found::default()
+            },
+        ];
+        let mut board = board(store, Vec::new());
+        board.set_machine(machine.into());
+        board
+    }
+
+    #[test]
+    fn 插件连的_自动列出的都在主机页() {
+        let board = plugged("web-remote-hosts");
+        let view = board.ssh_hosts("all", "", true, "atlas");
+        assert_eq!((view.total, view.loose), (7, 4));
+        let sources: Vec<&str> = view.sources.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(sources, ["Tailscale"], "Docker 列的在主机菜单里");
+        let titles: Vec<&str> = view.sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["生产 › 网站", "未分组", "Tailscale"]);
+        let card = |id: &str| {
+            let mut all = view.sections.iter().flat_map(|one| &one.hosts);
+            all.find(|one| one.id.ends_with(id)).unwrap()
+        };
+        let switch = card("switch");
+        assert_eq!(
+            (switch.way.name.as_str(), switch.address.as_str()),
+            ("Telnet", "10.0.0.5")
+        );
+        assert_eq!(card("old").way.missing, "kvm");
+        assert!(card("n2").off && !card("n1").off);
+        assert_eq!(view.sections[2].source, "tailscale-hosts/tailscale");
+        // 只看一个来源；停用以后没有它了，回到全部
+        let one = board.ssh_hosts("tailscale-hosts/tailscale", "", true, "atlas");
+        assert_eq!(one.sections.len(), 1);
+        assert_eq!(one.sections[0].hosts.len(), 2);
+        assert_eq!(
+            board.ssh_hosts("gone/x", "", true, "atlas").sections.len(),
+            3
+        );
+        // 连接方式、来源的名字也搜得到
+        let found = |text: &str| -> Vec<String> {
+            let view = board.ssh_hosts("all", text, true, "atlas");
+            let hosts = view.sections.into_iter().flat_map(|one| one.hosts);
+            hosts.map(|host| host.name).collect()
+        };
+        assert_eq!(found("telnet"), ["switch"]);
+        assert_eq!(found("tailscale"), ["lab", "mac-mini"]);
+        assert_eq!(found("100.64.0.18"), ["lab"]);
+    }
+
+    #[test]
+    fn 开着的网页_文件在左栏占一行() {
+        let board = plugged("web-remote-open");
+        let open = [OpenView {
+            host: "desk".into(),
+            view: "web".into(),
+            state: TermState::Connected,
+            ..OpenView::default()
+        }];
+        let hosts = board.ssh_terms(true, &[], &open);
+        assert_eq!((hosts.len(), hosts[0].many), (1, false));
+        let row = &hosts[0].terms[0];
+        assert_eq!(
+            (row.label.as_str(), row.view.as_str(), row.state),
+            ("VNC", "web", TermState::Connected)
+        );
+        // 默认是终端的，网页和文件算在终端的那一行里
+        let term = Ended {
+            key: key_of("switch", 1),
+            term: "t1".into(),
+            ..Ended::default()
+        };
+        let open = [OpenView {
+            host: "switch".into(),
+            view: "web".into(),
+            ..OpenView::default()
+        }];
+        let hosts = board.ssh_terms(true, &[term], &open);
+        assert_eq!(hosts[0].terms.len(), 1);
+        assert_eq!(hosts[0].terms[0].label, "终端 1");
+        assert!(hosts[0].many);
+    }
+
+    #[test]
+    fn 详情_插件连的写它的几样_自动列出的只读() {
+        let board = plugged("web-remote-detail");
+        let stored = Stored {
+            fields: vec!["password".into()],
+            ..Stored::default()
+        };
+        let detail = |id: &str| board.ssh_detail(id, "atlas", 0, true, &stored).unwrap();
+        let names = |detail: &HostDetail| -> Vec<String> {
+            detail.rows.iter().map(|[name, ..]| name.clone()).collect()
+        };
+        let desk = detail("desk");
+        assert_eq!(
+            names(&desk),
+            ["连接方式", "地址", "密码", "分组", "上次连接"]
+        );
+        assert_eq!(desk.rows[2][1], "已保存");
+        assert!(desk.routes.is_empty() && desk.source.is_empty());
+        assert_eq!(names(&detail("old")), ["地址", "分组"]);
+        let lab = detail("tailscale-hosts.tailscale.n1");
+        assert_eq!(
+            names(&lab),
+            [
+                "来源",
+                "状态",
+                "主机地址",
+                "端口",
+                "用户名",
+                "登录方式",
+                "上次连接"
+            ]
+        );
+        assert_eq!(lab.rows[4], ["用户名", "dev", "Tailscale"]);
+        assert_eq!(lab.source, "tailscale-hosts/tailscale");
+        assert!(lab.routes.is_empty());
+        assert!(!board.ssh_head("tailscale-hosts.tailscale.n1").unwrap().own);
     }
 
     #[test]
@@ -2234,9 +2618,15 @@ mod tests {
             },
             ..Default::default()
         }];
-        let hosts = board.ssh_terms(true, &ended);
+        let hosts = board.ssh_terms(true, &ended, &[]);
         assert_eq!(hosts[0].terms[0].state, TermState::Failed);
         assert_eq!(hosts[0].terms[0].number, 2);
+        // 主机移除了：不留
+        let gone = [Ended {
+            key: key_of("h404", 1),
+            ..ended[0].clone()
+        }];
+        assert!(board.ssh_terms(true, &gone, &[]).is_empty());
         let page = board
             .ssh_page(&key_of("h1", 2), "atlas", true, &ended)
             .unwrap();

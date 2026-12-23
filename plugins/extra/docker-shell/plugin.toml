@@ -1,9 +1,9 @@
-# 在 SSH 页打开容器的 shell。功能点：连接方式（plugins/docs/connect.md）、主机来源（plugins/docs/hosts.md）。
+# 在「远程」页打开容器的 shell。功能点：连接方式（plugins/docs/connect.md）、主机来源（plugins/docs/hosts.md）。
 protocol = 4
 name = "docker-shell"
 version = "1.0.0"
-about = "在 SSH 页打开容器的 shell，容器中不安装 Kuai"
-about_en = "Opens a shell in a container from the SSH page, without installing Kuai in it"
+about = "在「远程」页打开容器的 shell，容器中不安装 Kuai"
+about_en = "Opens a shell in a container from the Remote page, without installing Kuai in it"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上、Docker 或 Podman"
 needs_en = "Node.js 18 or later, Docker or Podman"
@@ -78,6 +78,7 @@ hint_en = "Name or path. Leave blank to find it automatically."
 id = "containers"
 name = "Docker 容器"
 name_en = "Docker containers"
+icon = "icon.svg"
 every = 1
 
 [[hosts.field]]

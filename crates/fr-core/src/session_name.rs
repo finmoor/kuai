@@ -1,7 +1,7 @@
 //! 会话在列表里叫什么：kuaid 算好放进 [`TermInfo::label`]，桌面端、命令行都照它写。
 //!
-//! 起过名字的用起的；定时任务开的叫任务的名字（同一个任务开着几次的，后面写开始时间）；别的按程序
-//! 设的标题、开它的预设，同一个仓库里重名的，序号最小的那个不加，别的后面加上「#」和自己的序号（和仓库
+//! 起过名字的用起的；定时任务开的叫任务的名字（同一个任务开着几次的，后面写开始时间）；SSH 会话叫它
+//! 连的那台主机；别的按程序设的标题、开它的预设，同一个仓库里重名的，序号最小的那个不加，别的后面加上「#」和自己的序号（和仓库
 //! 终端页侧栏里那一格的序号一样；不直接写数字：「pwsh 7」像版本号）。起了名字的照样占着默认的名字：改一个的名字、结束一个，别的都不变。
 //! 不绑仓库的会话（[`is_session_dir`]）各在各的目录里，后面写建它的时间。都没有时是空的，客户端按
 //! 自己的语言写「终端 N」（[`fallback`]）：列表推给所有客户端，不能带哪一种语言的字。
@@ -43,6 +43,8 @@ pub struct TaskOf<'a> {
 pub struct Item<'a> {
     pub info: &'a TermInfo,
     pub task: Option<TaskOf<'a>>,
+    /// SSH 会话连的那台主机叫什么（主机已经移除了的没有）
+    pub host: Option<&'a str>,
 }
 
 /// 各个会话列表里写的名字，和 `items` 一一对应；空的是交给客户端写（[`fallback`]）。`presets`：
@@ -99,6 +101,9 @@ fn base(item: &Item, path: &str, presets: &[Preset]) -> Option<String> {
     let info = item.info;
     if let Some(task) = &item.task {
         return Some(task.name.to_string());
+    }
+    if let Some(host) = item.host {
+        return Some(host.to_string());
     }
     let title = info.title.as_deref().filter(|title| !title.is_empty());
     // Codex 写在标题末尾的「 | 目录名」和仓库同名时去掉
@@ -369,8 +374,38 @@ mod tests {
     }
 
     fn named(items: &[TermInfo]) -> Vec<String> {
-        let items: Vec<Item> = items.iter().map(|info| Item { info, task: None }).collect();
+        let items: Vec<Item> = (items.iter())
+            .map(|info| Item {
+                info,
+                task: None,
+                host: None,
+            })
+            .collect();
         labels(&items, &builtins(), None)
+    }
+
+    #[test]
+    fn ssh_会话叫连的那台主机() {
+        let relay = "C:\\Users\\u\\.kuai\\bin\\kuaid.exe";
+        let mut list = [
+            term("t1", &term_key("ssh/h1", 1), "root@web-01: ~"),
+            term("t2", &term_key("ssh/h1", 2), relay),
+            term("t3", &term_key("ssh/h2", 1), relay),
+            term("t4", &term_key("ssh/h3", 1), "root@old: ~"),
+        ];
+        list[2].name = "机房".into();
+        let hosts = [Some("网站"), Some("网站"), Some("交换机"), None];
+        let items: Vec<Item> = (list.iter().zip(hosts))
+            .map(|(info, host)| Item {
+                info,
+                task: None,
+                host,
+            })
+            .collect();
+        assert_eq!(
+            labels(&items, &builtins(), None),
+            ["网站", "网站 #2", "机房", "~"].map(String::from)
+        );
     }
 
     #[test]
@@ -446,6 +481,7 @@ mod tests {
                     at,
                     started,
                 }),
+                host: None,
             })
             .collect();
         assert_eq!(

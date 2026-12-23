@@ -51,11 +51,8 @@ function arrive() {
   process.stdout.write(`${say("已连接", "Connected to")} ${name}\r\n`);
 }
 
-/** 没连上、断了。 */
-function lost([zh, english]) {
-  if (connected) leave(1, `${say("连接已断开：", "Disconnected: ")}${say(zh, english)}`);
-  else leave(1, say(`无法连接 ${name}：${zh}`, `Could not connect to ${name}: ${english}`));
-}
+/** 没连上、断了：只写为什么，「无法连接」「连接已断开」由 Kuai 写。 */
+const lost = ([zh, english]) => leave(1, say(zh, english));
 
 socket.on("data", (chunk) => {
   arrive();

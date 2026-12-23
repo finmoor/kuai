@@ -514,8 +514,15 @@ fn folders_of(offers: &[Offer], picks: &BTreeMap<String, String>) -> Vec<String>
 /// 主机 `host`（它的标识）上的插件带来的 `kind` 这一种，这一端上有的。
 pub fn of(host: &str, kind: &str) -> Vec<Offer> {
     let client = Client::here();
+    (anywhere(host, kind).into_iter())
+        .filter(|offer| offer.fits(client))
+        .collect()
+}
+
+/// 同 [`of`]，不管这一端上有没有。
+pub fn anywhere(host: &str, kind: &str) -> Vec<Offer> {
     (crate::program::offers(host).into_iter())
-        .filter(|offer| offer.what.kind() == kind && offer.fits(client))
+        .filter(|offer| offer.what.kind() == kind)
         .collect()
 }
 

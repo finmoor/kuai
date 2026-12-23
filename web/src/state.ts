@@ -100,16 +100,15 @@ async function asked(conn: Conn, ask: Ask, who?: AskWho): Promise<void> {
   };
   // 写明是替哪台问的：跳板机问的尤其要写，不然会当成是要连的那台的密码。git 问的没有 `server`
   const target = via.split(">").pop() ?? "";
-  // SSH 页的主机：开连接时记下了要连哪台，不是它的就是跳板机
-  const sshHosts = (JSON.parse(core()?.store() ?? "{}") as { hosts?: { id: string; name: string }[] }).hosts ?? [];
-  const sshHost = sshHosts.find((one) => one.id === ask.server);
+  // 远程页的主机：开连接时记下了要连哪台，不是它的就是跳板机
+  const sshHost = ask.server ? sshName(ask.server) : undefined;
   const sshTarget = askTargets.get(ask.request);
   const host = !ask.server
     ? ""
     : who
       ? tf(ask.server === who.target ? tk("主机：{name}") : tk("跳板机：{name}"), { name: who.names.get(ask.server) ?? ask.server })
       : sshHost
-      ? tf(!sshTarget || sshTarget === sshHost.id ? tk("主机：{name}") : tk("跳板机：{name}"), { name: sshHost.name })
+      ? tf(!sshTarget || sshTarget === ask.server ? tk("主机：{name}") : tk("跳板机：{name}"), { name: sshHost })
       : ask.server === target
         ? tf("主机：{name}", { name: viaName() })
         : tf("跳板机：{name}", { name: servers.value.find((server) => server.id === ask.server)?.name ?? ask.server });
@@ -304,8 +303,14 @@ export function core(): Host | null {
   return host;
 }
 
-/** SSH 页开着的连接：请求编号 → 要连的主机（问密码时分清是主机还是跳板机）。 */
+/** 远程页开着的连接：请求编号 → 要连的主机（问密码时分清是主机还是跳板机）。 */
 export const askTargets = new Map<number, string>();
+
+/** 远程页的主机 `id` 叫什么（自动列出的也认）；没有这台是 undefined。 */
+export function sshName(id: string): string | undefined {
+  const text = core()?.ssh_head(id);
+  return text ? (JSON.parse(text) as { name: string }).name : undefined;
+}
 
 /** 调一个方法；没连着是 reject。 */
 export function call<T = unknown>(method: string, params: object = {}): Promise<T> {
@@ -868,7 +873,7 @@ export type Route =
   | { page: "git"; repo?: string; view: GitView; commit?: string; file?: string; rev?: string; bare?: boolean }
   /** 文件页：`repo` 同 Git 页，`path` 是仓库里的文件（相对仓库根） */
   | { page: "files"; repo?: string; path?: string }
-  /** SSH 页：`host` 是主机的 id，`n` 是它的第几个终端 */
+  /** 远程页：`host` 是主机的 id，`n` 是它的第几个终端 */
   | { page: "ssh"; view: SshView; host?: string; n?: number; group?: string }
   /** 插件的页面：`plugin/id` 是哪一个，`item` 是左栏选着的 */
   | { page: "plugin"; plugin: string; id: string; item?: string }
@@ -882,7 +887,7 @@ export type GitView = "changes" | "log" | "compare" | "file" | "blame" | "merge"
 export type ManageSection = "overview" | "repos" | "presets" | "programs" | "plugins" | "notify" | "conn" | "daemon" | "web";
 const MANAGE_SECTIONS: ManageSection[] = ["overview", "repos", "presets", "programs", "plugins", "notify", "conn", "daemon", "web"];
 
-export type SshView = "hosts" | "new" | "edit" | "forwards" | "snippets" | "keys" | "term" | "files";
+export type SshView = "hosts" | "new" | "edit" | "forwards" | "snippets" | "keys" | "term" | "files" | "web";
 
 export function parse(address: string): Route {
   const [full, query = ""] = address.split("?");
@@ -953,7 +958,7 @@ export function parse(address: string): Route {
         ...(parts[1] === "plugins" && (parts[2] === "store" || parts[2] === "installed") ? { view: parts[2], plugin: parts[3] } : {}),
       };
     case "ssh":
-      // `/ssh/new?group=<分组>`、`/ssh/edit/<主机>`、`/ssh/t/<主机>/<n>`（`/files` 是它的文件）
+      // `/ssh/new?group=<分组>`、`/ssh/edit/<主机>`、`/ssh/t/<主机>/<n>`（`/files` 是它的文件，`/web` 是它的网页）
       switch (parts[1]) {
         case "new":
           return { page: "ssh", view: "new", group: new URLSearchParams(query).get("group") ?? undefined };
@@ -964,7 +969,7 @@ export function parse(address: string): Route {
         case "keys":
           return { page: "ssh", view: parts[1] };
         case "t":
-          return { page: "ssh", view: parts[4] === "files" ? "files" : "term", host: parts[2], n: Number(parts[3]) || 1 };
+          return { page: "ssh", view: parts[4] === "files" || parts[4] === "web" ? parts[4] : "term", host: parts[2], n: Number(parts[3]) || 1 };
         default:
           return { page: "ssh", view: "hosts" };
       }

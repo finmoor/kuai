@@ -429,20 +429,24 @@ function TermPane(props: { id: string }) {
   );
 }
 
-/** 插件自己的网页：向网关要一张票，放进沙盒的框里。换了端口（插件重新启动过）重新加载。 */
+/** 插件自己的网页：向网关要一张票，放进沙盒的框里。换了端口（插件重新启动过）重新加载；端口是 0 的是断了，画面
+ *  留着变淡。 */
 export function WebPane(props: { view: string; web: { port: number; path: string }; reload: number; onPath?: (path: string) => void }) {
-  const { view, web, reload } = props;
+  const { view, reload } = props;
   const [path, setPath] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   const [turn, setTurn] = useState(0);
   const frame = useRef<HTMLIFrameElement>(null);
-  const up = web.port > 0;
+  const up = props.web.port > 0;
+  const last = useRef(props.web);
+  if (up) last.current = props.web;
+  const web = last.current;
   useEffect(() => {
     let left = false;
     setError("");
     setLoaded(false);
-    if (!up) return;
+    if (!web.port) return;
     ticket(view).then(
       (got) => {
         if (left) return;
@@ -475,7 +479,7 @@ export function WebPane(props: { view: string; web: { port: number; path: string
   }
   return (
     <div class={`pv-web ${up ? "" : "pv-stale"}`}>
-      {!loaded && <i class="spin" />}
+      {!loaded && up && <i class="spin" />}
       {path && (
         <iframe
           key={`${path} ${web.port} ${web.path} ${reload} ${turn}`}

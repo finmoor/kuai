@@ -14,6 +14,8 @@ function initial(): Lang {
 
 /** 现在的语言。读它的组件跟着重画。 */
 export const lang = signal<Lang>(initial());
+// 网页写死的是中文：存着的、浏览器的是英文时改过来（样式里有 `:lang(en)`，读屏软件也照它念）
+document.documentElement.lang = lang.value;
 
 export function setLang(next: Lang): void {
   localStorage.setItem(KEY, next);

@@ -15,6 +15,7 @@ run = ["docker"]
 id = "docker"
 name = "Docker 容器"
 name_en = "Docker container"
+icon = "icon.svg"
 
 [[reach.field]]
 id = "container"
@@ -60,6 +61,7 @@ hint_en = "Name or path. Leave blank to find it automatically."
 id = "containers"
 name = "Docker 容器"
 name_en = "Docker containers"
+icon = "icon.svg"
 every = 1
 
 [[hosts.field]]

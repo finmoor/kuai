@@ -100,11 +100,13 @@ impl Entry {
     }
 }
 
-/// 起名字用到的、会话以外的：主机的预设、在跑的定时任务、主机现在的本地时间。
+/// 起名字用到的、会话以外的：主机的预设、在跑的定时任务、SSH 主机、主机现在的本地时间。
 #[derive(Default)]
 pub struct Context {
     pub presets: Vec<fr_core::preset::Preset>,
     pub runs: Vec<RunOf>,
+    /// SSH 主机叫什么，按编号
+    pub hosts: BTreeMap<String, String>,
     pub now: Option<Wall>,
 }
 
@@ -381,6 +383,9 @@ impl Names {
                         at: &run.at,
                         started: run.started,
                     }),
+                host: (info.ssh.as_ref())
+                    .and_then(|ssh| context.hosts.get(&ssh.host))
+                    .map(String::as_str),
             })
             .collect();
         let named = labels(&items, &context.presets, context.now.as_ref());

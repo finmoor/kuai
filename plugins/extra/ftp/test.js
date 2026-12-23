@@ -241,6 +241,9 @@ test("照协议走一遍：试连接、密码不对时问一次、列目录、�
   // 没人在场：不问，说密码不对
   const alone = await one.call("connect.test", { connect: "ftp", values, by: { lang: "zh-CN" } });
   assert.deepEqual([alone.error.code, alone.error.data.en], [codes.LOGIN, "Incorrect username or password"]);
+  // 说是什么软件：不带回答的代码、两头的装饰
+  const tested = await one.call("connect.test", { connect: "ftp", values: { ...values, password: "secret" }, by: { lang: "zh-CN" } });
+  assert.match(tested.result?.message ?? JSON.stringify(tested.error), /^Test FTP 1\.0( · |$)/);
   const by = { lang: "zh-CN", ask: "a1" };
   const { files } = (await one.call("connect.open", { key: "c1", connect: "ftp", view: "files", values, by })).result;
   assert.equal(files.root, "/");

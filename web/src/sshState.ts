@@ -1,12 +1,64 @@
-// SSH 页：主机、分组、终端的状态和动作。主机表在主机推来的 Store 里，整理由核心做（crates/fr-web/src/ssh.rs），
-// 改走 `state.apply`。连接由这台主机的 kuaid 发起；密码、口令只写不读（能存、能删，读不出来）。
-import { computed, signal } from "@preact/signals";
-import { ssh_key } from "./core/fr_web";
-import { lang, t, tf } from "./i18n";
-import { askTargets, call, connection, core, go, hostName as currentHost, route, termSize, tick } from "./state";
+// 远程页：主机、分组、打开着的终端和视图。主机表在主机推来的 Store 里，整理由核心做（crates/fr-web/src/ssh.rs、
+// 三端共用的 crates/fr-front/src/remote.rs），改走 `state.apply`。连接由这台主机的 kuaid 发起；密码、口令只写不读
+// （能存、能删，读不出来）。
+import { computed, effect, signal } from "@preact/signals";
+import { Disconnected } from "./conn";
+import { remote_lack, ssh_key } from "./core/fr_web";
+import { lang, t, tf, tk } from "./i18n";
+import { pluginDialog } from "./PluginDialogs";
+import type { FormCell, SecretRef, Typed } from "./PluginForm";
+import { loadPlugins, pluginsRaw } from "./plugins";
+import { introUrl } from "./PluginStore";
+import { askTargets, call, connection, core, go, hostName as currentHost, keyed, link, route, sshName, termSize, tick } from "./state";
 import { attempt, confirm, fail, input, reason, say } from "./ui";
 
 // ---------- 核心给的 ----------
+
+export type ViewId = "terminal" | "files" | "web";
+
+/** 一种视图：`name` 是切换上写的字。 */
+export interface WayView {
+  id: ViewId;
+  name: string;
+}
+
+/** 一台主机怎么连。SSH 的 `id`、`name` 是空的。 */
+export interface HostWay {
+  /** `插件/编号` */
+  id: string;
+  /** 写在地址后面的；缺插件的是空的 */
+  name: string;
+  icon: string;
+  /** 第一个是默认的；打不开的是空的 */
+  views: WayView[];
+  /** 缺的插件的名字 */
+  missing: string;
+  /** 插件在，但网页里打不开：为什么、去哪开 */
+  refuse: string;
+}
+
+/** 打开着的主机的顶栏。 */
+export interface HostHead {
+  id: string;
+  name: string;
+  address: string;
+  color: string;
+  /** 自己加的（能「编辑…」） */
+  own: boolean;
+  way: HostWay;
+}
+
+/** 自动列出主机的来源。 */
+export interface RemoteSource {
+  /** `插件/编号` */
+  id: string;
+  name: string;
+  icon: string;
+  count: number;
+  /** 还没列过 */
+  pending: boolean;
+  error: string;
+}
 
 export interface HostCard {
   id: string;
@@ -14,6 +66,11 @@ export interface HostCard {
   address: string;
   color: string;
   live: number;
+  way: HostWay;
+  /** 哪个来源列出来的；自己加的是空的 */
+  source: string;
+  /** 来源说它没开着 */
+  off: boolean;
   route: string;
   pinned: boolean;
   /** 路径标记的提示 */
@@ -22,6 +79,8 @@ export interface HostCard {
 
 export interface Section {
   group: string;
+  /** 自动列出的一段：哪个来源 */
+  source: string;
   title: string;
   hosts: HostCard[];
 }
@@ -36,7 +95,9 @@ export interface TreeRow {
 }
 
 export interface HostsView {
+  /** 自动列出的也算 */
   total: number;
+  sources: RemoteSource[];
   recent: number;
   loose: number;
   tree: TreeRow[];
@@ -47,9 +108,12 @@ export interface HostsView {
 export type TermState = "connecting" | "connected" | "failed" | "lost" | "unknown";
 
 export interface TermRow {
+  /** 会话的编号；没有终端的是空的 */
   term: string;
   host: string;
   number: number;
+  view: ViewId;
+  /** 起过名字的写名字，不然「终端 N」；默认不是终端的主机写连接方式 */
   label: string;
   named: boolean;
   state: TermState;
@@ -61,6 +125,9 @@ export interface TermHost {
   id: string;
   name: string;
   color: string;
+  way: HostWay;
+  /** 默认是终端：能再开几个 */
+  many: boolean;
   terms: TermRow[];
 }
 
@@ -75,8 +142,12 @@ export interface Detail {
   name: string;
   color: string;
   live: number;
+  way: HostWay;
+  /** 哪个来源列出来的（只读）；自己加的是空的 */
+  source: string;
   rows: [string, string, string][];
   route: string | null;
+  /** 不能固定的（插件连的、自动列出的）是空的 */
   routes: RouteChoice[];
   stops: string[];
   /** `stops` 的第二站是经的那台电脑 */
@@ -245,7 +316,9 @@ export interface TermPage {
   show_reason: boolean;
   lost?: string;
   record?: string;
-  known: boolean;
+  /** 自己加的（能「编辑…」） */
+  own: boolean;
+  way: HostWay;
   graph: GraphRow[];
 }
 
@@ -314,12 +387,47 @@ export const hostsView = computed<HostsView | null>(() => {
 
 export const ended = signal<Ended[]>([]);
 
-/** 左栏的终端，按主机分。 */
+/**
+ * 开着的文件、网页视图。终端在主机上，关了页面还在；这两种跟着这个页面。默认是终端的主机只有网页视图记在这里
+ * （它的文件跟着终端）。
+ */
+export interface OpenView {
+  host: string;
+  view: "files" | "web";
+  state: TermState;
+  reason: string;
+  /** 正在连接时插件报的进度 */
+  note?: string;
+  /** 网页视图：换票用的 `view`，开在主机的哪里（端口是 0 就是没了，画面留着） */
+  web?: { view: string; port: number; path: string };
+  /** 连上的时刻（Unix 秒） */
+  since?: number;
+  /** 页面重新打开过、和主机断过：看着它时再打开一次 */
+  idle?: boolean;
+}
+
+const VIEWS = keyed("kuai.ssh.views");
+function savedViews(): OpenView[] {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(VIEWS) ?? "[]") as [string, OpenView["view"]][];
+    return saved.map(([host, view]) => ({ host, view, state: "lost", reason: "", idle: true }));
+  } catch {
+    return [];
+  }
+}
+export const views = signal<OpenView[]>(savedViews());
+views.subscribe((now) => sessionStorage.setItem(VIEWS, JSON.stringify(now.map(({ host, view }) => [host, view]))));
+
+/** 左栏的终端和打开着的视图，按主机分。 */
 export const termHosts = computed<TermHost[]>(() => {
   void tick.value;
   void lang.value;
   const host = core();
-  return host ? (JSON.parse(host.ssh_terms(JSON.stringify(ended.value))) as TermHost[]) : [];
+  if (!host) return [];
+  // 和主机断着的时候不知道还连没连着
+  const live = link.value.phase === "live";
+  const open = views.value.map(({ host, view, state, reason }) => ({ host, view, state: live ? state : "unknown", reason }));
+  return JSON.parse(host.ssh_terms(JSON.stringify(ended.value), JSON.stringify(open))) as TermHost[];
 });
 
 /**
@@ -353,8 +461,16 @@ export function groupRoutes(parent: string, current: string): RouteChoice[] {
 }
 
 export function detail(id: string): Detail | null {
-  const text = core()?.ssh_detail(id, origin(), Date.now() / 1000);
+  const text = core()?.ssh_detail(id, origin(), Date.now() / 1000, JSON.stringify(storedOf(id)));
   return text ? (JSON.parse(text) as Detail) : null;
+}
+
+/** 主机 `id`（自动列出的也认）的名字、地址、颜色、怎么连；没有这台是 null。 */
+export function headOf(id: string): HostHead | null {
+  void tick.value;
+  void lang.value;
+  const text = core()?.ssh_head(id);
+  return text ? (JSON.parse(text) as HostHead) : null;
 }
 
 /** 终端页：会话名 `key`。 */
@@ -364,19 +480,19 @@ export function termPage(key: string): TermPage | null {
   return text ? (JSON.parse(text) as TermPage) : null;
 }
 
-/** Store 里的主机（只要 id 和名称的地方用）。 */
+/** 主机叫什么（只要名称的地方用）。 */
 export function hostName(id: string): string {
-  const store = JSON.parse(core()?.store() ?? "{}") as { hosts?: { id: string; name: string }[] };
-  return store.hosts?.find((host) => host.id === id)?.name ?? id;
+  return sshName(id) ?? id;
 }
 
-/** 主机 `id` 的颜色（所在分组的）。 */
-export function hostColor(id: string): string {
-  return detail(id)?.color ?? "";
+/** 主机 `host` 第 `n` 个终端的网址，或它的文件、网页。 */
+export function termPath(host: string, n: number, view: ViewId = "terminal"): string {
+  return `/ssh/t/${encodeURIComponent(host)}/${n}${view === "terminal" ? "" : `/${view}`}`;
 }
 
-export function termPath(host: string, n: number, files = false): string {
-  return `/ssh/t/${encodeURIComponent(host)}/${n}${files ? "/files" : ""}`;
+/** 左栏那一行的网址。 */
+export function rowPath(row: TermRow): string {
+  return termPath(row.host, row.number, row.view);
 }
 
 /** 新 id 用的：现在的毫秒数，和一个随机数（各台同时新建不撞号）。 */
@@ -388,13 +504,26 @@ export function apply(ops: object[]): Promise<boolean> {
   return attempt(() => call("state.apply", { ops }));
 }
 
-/** 存着密码、口令的主机（只知道有没有，读不到内容）。 */
-export const secrets = signal<string[]>([]);
+/** 主机存着的密码、口令：只知道有没有、写成引用的取自哪条，读不到内容。 */
+interface Kept {
+  /** 存着的主机 */
+  items: string[];
+  /** 插件连的主机：存着哪几格 */
+  fields?: Record<string, string[]>;
+  /** 写成引用的，按主机、按格（SSH 的格是空串） */
+  refs?: Record<string, Record<string, SecretRef>>;
+}
+const kept = signal<Kept>({ items: [] });
+export const secrets = computed(() => kept.value.items);
+
+/** 主机 `id` 存着的（核心的 `remote::Stored`）。 */
+export function storedOf(id: string): { fields: string[]; refs: Record<string, SecretRef> } {
+  return { fields: kept.value.fields?.[id] ?? [], refs: kept.value.refs?.[id] ?? {} };
+}
 
 export async function loadSecrets(): Promise<void> {
   try {
-    const got = await call<{ items: string[] }>("ssh.secret.list");
-    secrets.value = got.items;
+    kept.value = await call<Kept>("ssh.secret.list");
   } catch {
     // 读不到：表单里按没存过写提示
   }
@@ -407,11 +536,11 @@ export const opening = signal<Record<string, string | null>>({});
 /** 正在开的终端的取消（会话名 → 放下这条流、结束已经有的会话） */
 const cancels = new Map<string, () => void>();
 
-/** 「取消」还没进列表的终端：不连了，回主机页。 */
-export function cancelOpening(key: string): void {
+/** 「取消」还没进列表的终端：不连了，到 `to`（主机页，或这台主机默认的视图）。 */
+export function cancelOpening(key: string, to = "/ssh"): void {
   cancels.get(key)?.();
   setOpening(key, undefined);
-  go("/ssh", true);
+  go(to, true);
 }
 
 function setOpening(key: string, error: string | null | undefined): void {
@@ -500,16 +629,225 @@ function freeNumber(id: string): number {
   return n;
 }
 
-/** 「连接」「打开终端」（同电脑版 `connect_host`）：开着终端的显示序号最小的那个，它没连上、断开了就再连一次；
- * 没有就新开一个。 */
+const stopped = (row: TermRow) => row.state === "failed" || row.state === "lost";
+
+/** 主机默认打开哪种视图；没有这台、打不开的当终端。 */
+export function firstView(way?: HostWay): ViewId {
+  return way?.views[0]?.id ?? "terminal";
+}
+
+/** 主机 `id` 默认开成终端：能再开几个、并排、运行快捷命令。 */
+export function opensTerm(id: string): boolean {
+  const way = headOf(id)?.way;
+  return !!way && !way.missing && !way.refuse && firstView(way) === "terminal";
+}
+
+/** 还没开着的主机 `id`：照默认的视图打开。缺插件、打不开的不动，回 false。 */
+function openHost(id: string, show: boolean): boolean {
+  const way = headOf(id)?.way;
+  if (way && (way.missing || way.refuse)) return false;
+  const view = firstView(way);
+  if (view === "terminal") startSsh(id, freeNumber(id), undefined, undefined, show);
+  else openView(id, view, show);
+  return true;
+}
+
+/** 「连接」「打开」（同电脑版 `connect_host`）：开着的显示头一个（没连上、断开了的再连一次），没有就新开。缺插件的
+ * 去安装、启用。 */
 export function connectHost(id: string): void {
   const first = termHosts.value.find((one) => one.id === id)?.terms[0];
-  if (!first) {
-    startSsh(id, freeNumber(id));
+  if (first) {
+    if (stopped(first)) void reopen(first);
+    else go(rowPath(first));
     return;
   }
-  if (first.state === "failed" || first.state === "lost") void reconnect(first);
-  else go(termPath(id, first.number));
+  if (openHost(id, true)) return;
+  const way = headOf(id)?.way;
+  if (way?.missing) void mend(way);
+  else if (way?.refuse) say({ text: way.refuse, info: true });
+}
+
+/** 「重新连接」「重试」：没连上的、断开了的再来一次。 */
+export async function reopen(row: TermRow): Promise<void> {
+  if (row.view === "terminal") await reconnect(row);
+  else openView(row.host, row.view);
+}
+
+// ---------- 缺插件 ----------
+
+/** 缺插件的主机写什么、按钮做什么（核心的 `RemoteLack`）。 */
+export interface Lack {
+  /** 空的：刚启用，马上就能用了 */
+  text: string;
+  /** `install`：到插件库；`enable`：弹启用前的确认框；空的没有按钮 */
+  action: "install" | "enable" | "";
+  button: string;
+}
+
+/** 连接方式 `way` 缺插件的；插件列表还没读到时先不给按钮（没装还是停用了还不知道）。 */
+export function lackOf(way: HostWay): Lack {
+  void lang.value;
+  const name = way.missing;
+  if (!pluginsRaw.value) return { text: tf("需要插件「{name}」", { name }), action: "", button: "" };
+  return JSON.parse(remote_lack(pluginsRaw.value, name, way.id)) as Lack;
+}
+
+/** 「安装插件…」「启用插件」。 */
+export async function mend(way: HostWay): Promise<void> {
+  await loadPlugins();
+  const { action } = lackOf(way);
+  if (action === "install") go(introUrl("store", way.missing));
+  else if (action === "enable") pluginDialog("enable", way.missing);
+}
+
+// ---------- 文件、网页视图 ----------
+
+/** `plugin.connect.open` 的一块 */
+interface ViewNow {
+  view: string;
+  web: { port: number; path: string };
+  state: "up" | "down";
+  text?: string;
+  progress?: { text?: string };
+}
+
+/** 开着的视图的那条流：放下就是关 */
+const streams = new Map<string, () => void>();
+
+export function viewOf(host: string, view: ViewId): OpenView | undefined {
+  return views.value.find((one) => one.host === host && one.view === view);
+}
+
+/** 改开着的一个视图；已经关了的不动。 */
+function setView(host: string, view: OpenView["view"], patch: Partial<OpenView>): void {
+  if (!viewOf(host, view)) return;
+  views.value = views.value.map((one) => (one.host === host && one.view === view ? { ...one, ...patch } : one));
+}
+
+/** 视图的连接没了：网页的画面留着，端口记成 0。 */
+function goneView(host: string, view: OpenView["view"], patch: Partial<OpenView>): void {
+  const web = viewOf(host, view)?.web;
+  setView(host, view, { note: undefined, ...(web ? { web: { ...web, port: 0 } } : {}), ...patch });
+}
+
+/**
+ * 打开主机 `host` 的文件、网页视图，转到它（`show` 为 false 时不转）；开着的重新打开。网页视图的那条流一直留着，
+ * 期间插件要问的跟着它来。文件不用一直连着：先列一次试通不通，之后由文件栏自己列。
+ */
+export function openView(host: string, view: OpenView["view"], show = true): void {
+  if (show) go(termPath(host, 1, view));
+  const key = `${view} ${host}`;
+  streams.get(key)?.();
+  const others = views.value.filter((one) => one.host !== host || one.view !== view);
+  views.value = [...others, { host, view, state: "connecting", reason: "" }];
+  const live = connection();
+  if (!live) return setView(host, view, { state: "failed", reason: t("主机未连接") });
+  let [dropped, was] = [false, false];
+  const heard = (got: ViewNow) => {
+    if (dropped) return;
+    if (got.progress) return setView(host, view, { note: got.progress.text });
+    const up = got.state === "up" && got.web.port !== 0;
+    if (up) askTargets.delete(stream.id);
+    const since = up ? (viewOf(host, view)?.since ?? now()) : undefined;
+    was = true;
+    setView(host, view, { state: up ? "connected" : "lost", reason: got.text ?? "", note: undefined, since, web: { view: got.view, ...got.web } });
+  };
+  const stream =
+    view === "files"
+      ? live.stream("sftp.list", { host, path: "" }, () => undefined)
+      : live.stream("plugin.connect.open", { host, progress: true }, (head) => heard(head.result as ViewNow));
+  askTargets.set(stream.id, host);
+  const drop = () => {
+    dropped = true;
+    streams.delete(key);
+    askTargets.delete(stream.id);
+    stream.cancel();
+  };
+  streams.set(key, drop);
+  const end = (patch: Partial<OpenView>) => {
+    if (dropped) return;
+    streams.delete(key);
+    askTargets.delete(stream.id);
+    goneView(host, view, patch);
+  };
+  stream.done.then(
+    () => end(view === "files" ? { state: "connected", since: now() } : { state: "lost" }),
+    (err: unknown) => {
+      if (err instanceof Disconnected) end({ state: "lost", reason: "", idle: true });
+      else end({ state: was ? "lost" : "failed", reason: reason(err) });
+    },
+  );
+}
+
+/** 现在（Unix 秒）。 */
+function now(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+/** 顶栏上换视图：换到终端、还没有终端的先开一个。 */
+export function switchView(host: string, n: number, view: ViewId): void {
+  const key = keyOf(host, n);
+  if (view === "terminal" && !termPage(key) && !(key in opening.value)) startSsh(host, n, undefined, undefined, false);
+  go(termPath(host, n, view), true);
+}
+
+/** 主机 `host` 开着的文件、网页都关了。 */
+function dropViews(host: string): void {
+  const mine = views.value.filter((one) => one.host === host);
+  if (mine.length === 0) return;
+  for (const { view } of mine) streams.get(`${view} ${host}`)?.();
+  views.value = views.value.filter((one) => one.host !== host);
+}
+
+// 主机在别处移除了：它开着的视图跟着关。自动列出的（编号带点）先等它的来源列出来，不关
+effect(() => {
+  void tick.value;
+  const host = core();
+  if (link.value.phase !== "live" || !host?.has_store()) return;
+  for (const one of views.value) if (!one.host.includes(".") && !host.ssh_head(one.host)) dropViews(one.host);
+});
+
+/** 「关闭连接」（默认不是终端的主机，左栏只占一行）：连同它的终端。先离开它的页面：页面见视图没了会再打开。 */
+export async function closeRow(row: Pick<TermRow, "term" | "host" | "number">): Promise<void> {
+  leave(row);
+  dropViews(row.host);
+  forgetEnd(keyOf(row.host, row.number));
+  if (!row.term || !listedTerm(row.term)) return;
+  closing.add(row.term);
+  await attempt(() => call("session.close", { id: row.term }));
+}
+
+/** 左栏的这一行是一个终端（「结束终端」）；不然是一条连接（「关闭连接」）。 */
+export function isTerm(row: Pick<TermRow, "host" | "view">): boolean {
+  return row.view === "terminal" && manyOf(row.host);
+}
+
+/** 左栏一行上的 ×、菜单里的那一项。 */
+export function endRow(row: TermRow, name: string): Promise<void> {
+  return isTerm(row) ? endTerm(row, name) : closeRow(row);
+}
+
+/** 关掉开着的文件、网页：主机默认是终端、还有终端的回到终端，别的连同它的终端一起关。 */
+export async function closeView(host: string, n: number): Promise<void> {
+  const row = rowOf(keyOf(host, n));
+  if (!row || !isTerm(row)) return closeRow(row ?? { term: "", host, number: n });
+  go(termPath(host, n), true);
+  dropViews(host);
+}
+
+/** 终端连到一半「取消」：默认不是终端的主机回到它默认的视图，别的同结束。 */
+export async function cancelTerm(row: TermRow, name: string): Promise<void> {
+  if (manyOf(row.host)) return endTerm(row, name);
+  go(termPath(row.host, 1, firstView(headOf(row.host)?.way)), true);
+  forgetEnd(keyOf(row.host, row.number));
+  if (!row.term || !listedTerm(row.term)) return;
+  closing.add(row.term);
+  await attempt(() => call("session.close", { id: row.term }));
+}
+
+/** 主机的终端能再开几个：默认是终端的（不认得的主机也是，只剩终端还在）。 */
+export function manyOf(host: string): boolean {
+  return termHosts.value.find((one) => one.id === host)?.many ?? opensTerm(host);
 }
 
 // ---------- 并排、多选（同电脑版 fr-ssh/src/ssh/split.rs） ----------
@@ -573,14 +911,24 @@ export function endSplit(): void {
   broadcast.value = false;
 }
 
-/** 主机 `id` 的第一个终端（没有就新开一个，不转过去）；连不上、断开了的再连一次。回它的序号。 */
+/** 主机 `id` 打开着的头一个连到哪了（正在开、还没进列表的也算）；没开着是 null。 */
+export function stateOf(id: string): { state: TermState; reason: string } | null {
+  const first = termHosts.value.find((one) => one.id === id)?.terms[0];
+  const asked = opening.value[keyOf(id, 1)];
+  if (typeof asked === "string") return { state: "failed", reason: asked };
+  if (first) return { state: first.state, reason: first.reason };
+  return asked === null ? { state: "connecting", reason: "" } : null;
+}
+
+/** 主机 `id` 打开着的头一个（没有就照默认的打开，不转过去）；连不上、断开了的再连一次。回它的序号。 */
 export function wakeHost(id: string): number {
   const first = termHosts.value.find((one) => one.id === id)?.terms[0];
   if (!first) {
-    startSsh(id, 1, undefined, undefined, false);
+    openHost(id, false);
     return 1;
   }
-  if (first.state === "failed" || first.state === "lost") {
+  if (stopped(first) && first.view !== "terminal") openView(id, first.view, false);
+  else if (stopped(first)) {
     void (async () => {
       if (first.term && listedTerm(first.term)) {
         closing.add(first.term);
@@ -592,9 +940,12 @@ export function wakeHost(id: string): number {
   return first.number;
 }
 
-/** 「并排打开」：选的各台的第一个终端排在一起（没有的开一个）。 */
+/** 「并排打开」：选的各台的第一个终端排在一起（没有的开一个）。不开成终端的不算。 */
 export function openBeside(ids: string[]): void {
-  const opened = ids.slice(0, SPLIT_MAX).map((id) => [id, wakeHost(id)] as const);
+  const opened = ids
+    .filter(opensTerm)
+    .slice(0, SPLIT_MAX)
+    .map((id) => [id, wakeHost(id)] as const);
   if (opened.length === 0) return;
   split.value = opened.length >= 2 ? opened.map(([id, n]) => keyOf(id, n)) : [];
   broadcast.value = false;
@@ -602,7 +953,7 @@ export function openBeside(ids: string[]): void {
   go(termPath(opened[0][0], opened[0][1]));
 }
 
-/** 「全部连接」：选的各台都连上，留在主机页。 */
+/** 「全部连接」：选的各台都连上，留在主机页。缺插件的跳过。 */
 export function connectAll(ids: string[]): void {
   for (const id of ids) wakeHost(id);
 }
@@ -622,7 +973,7 @@ export function togglePick(id: string): void {
 export function liveTerms(ids: string[]): string[] {
   return termHosts.value
     .filter((host) => ids.includes(host.id))
-    .flatMap((host) => host.terms.find((row) => row.state === "connected")?.term ?? []);
+    .flatMap((host) => host.terms.find((row) => row.view === "terminal" && row.state === "connected")?.term ?? []);
 }
 
 /** 「新建终端」：再开一个。 */
@@ -639,8 +990,9 @@ export async function reconnect(row: Pick<TermRow, "term" | "host" | "number"> &
   startSsh(row.host, row.number, undefined, row.named ? row.label : undefined);
 }
 
-/** 添加主机页的「连接」「重新连接」：连它的第一个终端，不转过去；上次没连上的先结束。 */
-export async function probeHost(id: string): Promise<void> {
+/** 添加主机页的「连接」「重新连接」：连刚存下的 `id`，不转过去；上次没连上的终端先结束。 */
+export async function probeHost(id: string, view: ViewId = "terminal"): Promise<void> {
+  if (view !== "terminal") return openView(id, view, false);
   const row = termHosts.value.find((one) => one.id === id)?.terms.find((one) => one.number === 1);
   if (row?.term && listedTerm(row.term)) {
     closing.add(row.term);
@@ -657,9 +1009,10 @@ function listedTerm(term: string): boolean {
 /** 「结束终端」：连着的先问一句。结束后到同一台的另一个终端，没有就回主机页。 */
 export async function endTerm(row: TermRow, hostName: string): Promise<void> {
   if (row.state === "connected") {
+    const plugged = headOf(row.host)?.way.id;
     const ok = await confirm({
       title: t("结束终端？"),
-      body: tf("将断开与 {host} 的 SSH 连接，终止「{name}」中的程序。此操作无法撤销。", {
+      body: tf(plugged ? tk("将断开与 {host} 的连接，终止「{name}」中的程序。此操作无法撤销。") : tk("将断开与 {host} 的 SSH 连接，终止「{name}」中的程序。此操作无法撤销。"), {
         host: hostName,
         name: row.label,
       }),
@@ -673,28 +1026,29 @@ export async function endTerm(row: TermRow, hostName: string): Promise<void> {
     closing.add(row.term);
     if (!(await attempt(() => call("session.close", { id: row.term })))) return;
   }
+  // 最后一个终端结束了：它的网页一起关
+  const rest = termHosts.value.find((one) => one.id === row.host)?.terms.filter((one) => one.number !== row.number);
   leave(row);
+  if (!rest?.length) dropViews(row.host);
 }
 
-/** 这个终端没了：到同一台的另一个，没有就到别的，都没有回主机页。 */
-export function leave(row: Pick<TermRow, "term" | "host"> & Partial<Pick<TermRow, "number">>): void {
-  // 看着的是别的终端：不跳（同电脑版，只有结束看着的那个才重选）
+/** 这一行没了：到同一台的另一个，没有就到别的，都没有回主机页。 */
+export function leave(row: Pick<TermRow, "host" | "number">): void {
+  // 看着的是别的：不跳（同电脑版，只有结束看着的那个才重选）
   const now = route.value;
   const here =
-    now.page === "ssh" && (now.view === "term" || now.view === "files") && now.host === row.host && (row.number === undefined || (now.n ?? 1) === row.number);
+    now.page === "ssh" && (now.view === "term" || now.view === "files" || now.view === "web") && now.host === row.host && (now.n ?? 1) === row.number;
   // 并排着的：拿出来，转到旁边那个
-  if (row.number !== undefined) {
-    const beside = unsplit(keyOf(row.host, row.number));
-    const at = beside ? rowOf(beside) : null;
-    if (at) {
-      if (here) go(termPath(at.host, at.number), true);
-      return;
-    }
+  const beside = unsplit(keyOf(row.host, row.number));
+  const at = beside ? rowOf(beside) : null;
+  if (at) {
+    if (here) go(termPath(at.host, at.number), true);
+    return;
   }
   if (!here) return;
-  const all = termHosts.value.flatMap((one) => one.terms).filter((other) => other.term !== row.term);
+  const all = termHosts.value.flatMap((one) => one.terms).filter((other) => other.host !== row.host || other.number !== row.number);
   const next = all.find((other) => other.host === row.host) ?? all[0];
-  go(next ? termPath(next.host, next.number) : "/ssh", true);
+  go(next ? rowPath(next) : "/ssh", true);
 }
 
 export async function renameTerm(row: TermRow): Promise<void> {
@@ -883,60 +1237,182 @@ export async function duplicateHost(id: string): Promise<void> {
 /** 「移除主机…」：写明经它连的、开着的终端会怎样。存着的密码、开着的终端由主机一并清掉。 */
 export async function removeHost(id: string): Promise<void> {
   const host = core();
-  const store = JSON.parse(host?.store() ?? "{}") as {
-    hosts?: { id: string; name: string; destination: string }[];
-  };
-  const one = store.hosts?.find((item) => item.id === id);
+  const one = headOf(id);
   if (!host || !one) return;
-  const lines = [one.destination];
+  const lines = [one.address];
   // 直接选它当跳板机的、经分组默认值或别的跳板机间接经过它的（同电脑版 `rerouted_without`）
   const users = JSON.parse(host.ssh_rerouted(id)) as string[];
   if (users.length > 0) {
     lines.push(tf("{names} 经此主机连接，移除后改为直接连接，需重新选择跳板机。\n", { names: users.join(t("、")) }).trim());
   }
-  const count = termHosts.value.find((one) => one.id === id)?.terms.length ?? 0;
+  const rows = termHosts.value.find((one) => one.id === id)?.terms ?? [];
+  const count = rows.filter((row) => row.view === "terminal").length;
   if (count > 0) lines.push(tf("将结束 {n} 个终端。", { n: count }));
+  else if (rows.length > 0) lines.push(t("将断开现有连接。"));
   const ok = await confirm({
     title: tf("移除主机 {name}？", { name: one.name }),
     body: lines.join("\n"),
     action: t("移除主机"),
     danger: true,
   });
-  if (!ok) return;
-  if (await apply([{ op: "remove_host", id }])) {
-    if (picked.value === id) picked.value = null;
-    void loadSecrets();
-  }
+  if (ok) await dropHost(id);
 }
 
-/** 添加到一半不要了：存下的那台移除（连同它开着的终端、存着的密码，由主机一并清掉）。 */
+/** 移除主机，不再问；添加到一半不要了的也用它。它的终端、存着的密码由这台主机一并清掉。 */
 export async function dropHost(id: string): Promise<void> {
   if (await apply([{ op: "remove_host", id }])) {
     if (picked.value === id) picked.value = null;
+    dropViews(id);
     void loadSecrets();
   }
 }
 
-/** 详情里改了连接路径：马上存（`null` 是不固定）。 */
-export async function pinRoute(id: string, route: string | null): Promise<void> {
-  const store = JSON.parse(core()?.store() ?? "{}") as { hosts?: ({ id: string } & Record<string, unknown>)[] };
-  const host = store.hosts?.find((one) => one.id === id);
-  if (!host) return;
-  const next = { ...host };
-  if (route) next.route = route;
-  else delete next.route;
+/** 主机表里自己加的一台，原样；`connect` 有的是插件连的。 */
+type StoredHost = { id: string; name: string; group?: string; connect?: object } & Record<string, unknown>;
+
+export function storedHosts(): StoredHost[] {
+  return (JSON.parse(core()?.store() ?? "{}") as { hosts?: StoredHost[] }).hosts ?? [];
+}
+
+/** 只改主机的一项，别的原样（空的是去掉）。 */
+async function patchHost(id: string, field: "route" | "group" | "name", value: string | null): Promise<void> {
+  const host = storedHosts().find((one) => one.id === id);
+  if (!host || (host[field] ?? "") === (value ?? "")) return;
+  const next: StoredHost = { ...host, [field]: value };
+  if (!value) delete next[field];
   await apply([{ op: "put_host", host: next }]);
 }
 
+/** 详情里改了连接路径：马上存（`null` 是不固定）。 */
+export function pinRoute(id: string, route: string | null): Promise<void> {
+  return patchHost(id, "route", route);
+}
+
 /** 主机拖到分组上（`""` 是未分组）。 */
-export async function moveHost(id: string, group: string): Promise<void> {
-  const store = JSON.parse(core()?.store() ?? "{}") as { hosts?: ({ id: string; group?: string } & Record<string, unknown>)[] };
-  const host = store.hosts?.find((one) => one.id === id);
-  if (!host || (host.group ?? "") === group) return;
-  const next = { ...host };
-  if (group) next.group = group;
-  else delete next.group;
-  await apply([{ op: "put_host", host: next }]);
+export function moveHost(id: string, group: string): Promise<void> {
+  return patchHost(id, "group", group);
+}
+
+/** 「重命名…」：缺插件的主机打不开表单，只能改名称、分组。 */
+export async function renameHost(id: string): Promise<void> {
+  const host = storedHosts().find((one) => one.id === id);
+  if (!host) return;
+  const name = await input({ title: t("重命名主机"), label: t("名称"), value: host.name, action: t("重命名") });
+  if (name?.trim()) await patchHost(id, "name", name.trim());
+}
+
+/** 有文件视图的主机（自动列出的也算）：文件页左右两栏能选的。 */
+export function fileHosts(): HostCard[] {
+  void tick.value;
+  void lang.value;
+  const text = core()?.ssh_hosts("all", "", origin());
+  const all = text ? (JSON.parse(text) as HostsView).sections.flatMap((section) => section.hosts) : [];
+  return all.filter((host) => host.way.views.some((view) => view.id === "files"));
+}
+
+// ---------- 插件的连接方式 ----------
+
+/** 「添加主机」能选的一种连接方式（核心的 `RemoteWay`）；SSH 的编号、图标是空的，排在最前。 */
+export interface RemoteWay {
+  id: string;
+  name: string;
+  icon: string;
+  views: WayView[];
+  jump: boolean;
+}
+
+export function remoteWays(): RemoteWay[] {
+  void tick.value;
+  void lang.value;
+  return JSON.parse(core()?.remote_ways() ?? "[]") as RemoteWay[];
+}
+
+/** 插件连的主机的表单（核心的 `RemoteForm`）。 */
+export interface PlugForm {
+  id: string;
+  way: string;
+  typed: Typed;
+  name: string;
+  group: string;
+  jump: string;
+  note: string;
+}
+
+export interface PlugView {
+  form: PlugForm;
+  /** 连接方式的名字 */
+  name: string;
+  icon: string;
+  cells: FormCell[];
+  /** 名称留空时用什么 */
+  name_hint: string;
+  /** 能选跳板机 */
+  jump: boolean;
+  /** 有哪几种视图，写成一句 */
+  views: string;
+  plugin: string;
+}
+
+/** 连接方式 `way` 的表单：`id` 是改的那台，空的是新建、放进分组 `group`。插件没了的是 null。 */
+export function plugView(way: string, id: string, group: string): PlugView | null {
+  void tick.value;
+  void lang.value;
+  const text = core()?.remote_form(way, id, group, JSON.stringify(storedOf(id)));
+  return text ? (JSON.parse(text) as PlugView) : null;
+}
+
+/** 存下插件连的主机。密码类写在主机里一起交，由这台主机收走。回主机的 id，或填得不对的原因。 */
+export async function savePlug(form: PlugForm, base: PlugForm | null): Promise<{ id: string } | { error: string }> {
+  const host = core();
+  if (!host) return { error: t("主机未连接") };
+  const [millis, salt] = stamp();
+  let saved: Saved;
+  try {
+    const text = host.remote_save(JSON.stringify(form), base ? JSON.stringify(base) : "", JSON.stringify(storedOf(form.id)), millis, salt);
+    saved = JSON.parse(text) as Saved;
+  } catch (err) {
+    return { error: reason(err) };
+  }
+  try {
+    await call("state.apply", { ops: [saved.op] });
+  } catch (err) {
+    return { error: reason(err) };
+  }
+  await loadSecrets();
+  return { id: saved.id };
+}
+
+/** 「测试连接」：照填着的连一次，不存。`done` 是插件说的一句；填得不对的抛原因。 */
+export function testPlug(form: PlugForm): { done: Promise<string>; cancel: () => void } {
+  const [ask, live] = [core()?.remote_test(JSON.stringify(form), JSON.stringify(storedOf(form.id))), connection()];
+  if (!ask || !live) throw new Error(t("主机未连接"));
+  const stream = live.stream("plugin.connect.test", JSON.parse(ask) as object, () => undefined);
+  // 途中插件要问的写明是哪台：新建的还没有编号，写填着的名称、地址
+  askTargets.set(stream.id, form.id || (plugStops(form).at(-1)?.[0] ?? ""));
+  const over = () => void askTargets.delete(stream.id);
+  const done = stream.done.then(({ head }) => (head.result as { message?: string } | undefined)?.message ?? "");
+  done.then(over, over);
+  return {
+    done,
+    cancel: () => {
+      over();
+      stream.cancel();
+    },
+  };
+}
+
+/** 表单旁边的连接路径。 */
+export function plugStops(form: PlugForm): [string, string][] {
+  const stops = JSON.parse(core()?.remote_stops(JSON.stringify(form), origin()) ?? "[]") as FormStop[];
+  return stops.map((stop) => [stop.name, stop.note]);
+}
+
+/** 自动列出的主机 `id` 另存一份，回新的那台；没存上是 null。 */
+export async function keepHost(id: string, name: string, group: string): Promise<string | null> {
+  const text = core()?.remote_keep(id, name, group, ...stamp());
+  if (!text) return null;
+  const saved = JSON.parse(text) as Saved;
+  return (await apply([saved.op])) ? saved.id : null;
 }
 
 // ---------- 分组 ----------

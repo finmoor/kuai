@@ -1,7 +1,7 @@
 //! `kuai plugin`：此主机上的插件（见 `crate::native` 的 `installed.rs`）：装、确认、选哪家程序由谁做。
 
 use anyhow::Result;
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, trc};
 use fr_core::pair::computer_name;
 use fr_core::plugins::{
     self as api, GroupImpl, Named, Opener, Pick, Plugin, Plugins, Source, State, method as m,
@@ -165,7 +165,12 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 errln!("{}", tr("没有插件提供连接方式"));
                 return Ok(());
             }
-            let mut table = Table::new(&[tr("连接方式"), tr("名称"), tr("视图"), tr("要填的项")]);
+            let mut table = Table::new(&[
+                trc("字段", "连接方式"),
+                tr("名称"),
+                tr("视图"),
+                tr("要填的项"),
+            ]);
             for one in &connects {
                 let way = crate::native::connects::way(one);
                 let views: Vec<&str> = way.views.iter().map(|view| way.view_name(*view)).collect();
@@ -974,7 +979,7 @@ fn program_name(id: &str) -> String {
     Program::by_id(id).map_or(id.to_string(), |program| program.name.to_string())
 }
 
-/// `kuai plugin hosts`：每次都请插件现列一遍。
+/// `kuai plugin hosts`：每次都请插件现列一遍；改设置的改完再列。
 fn hosts(
     ctx: &Ctx,
     client: &mut Client,
@@ -987,8 +992,10 @@ fn hosts(
     let ask = api::SourceAsk {
         hosts: hosts.clone(),
     };
-    let mut listed: api::Sources = client.call_as(m::HOSTS_REFRESH, json!(ask))?;
-    if !values.is_empty() || user.is_some() || key.is_some() {
+    let set = !values.is_empty() || user.is_some() || key.is_some();
+    let method = if set { m::HOSTS_GET } else { m::HOSTS_REFRESH };
+    let mut listed: api::Sources = client.call_as(method, json!(ask))?;
+    if set {
         let one = listed.sources.first();
         let one = one.ok_or_else(|| out::not_found(tr("主机来源"), &hosts))?;
         let merged = super::notify::over(&one.fields, &one.values, values)?;

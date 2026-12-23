@@ -53,7 +53,7 @@ function containers(text) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** 写成 SSH 页的主机。 */
+/** 写成「远程」页的主机。 */
 function hosts(text, values = {}) {
   const keep = Object.fromEntries(["context", "command"].filter((id) => values[id]).map((id) => [id, values[id]]));
   return containers(text).map(({ name, image }) => ({

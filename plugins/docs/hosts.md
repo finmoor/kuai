@@ -1,6 +1,6 @@
 # 主机来源
 
-自动列出一批主机：云服务商的实例、虚拟局域网里的电脑、公司的主机清单。列出来的叠在 SSH 页上，一个来源一组，和自己加的一样连接。
+自动列出一批主机：云服务商的实例、虚拟局域网里的电脑、公司的主机清单。列出来的叠在「远程」页上，一个来源一组，和自己加的一样连接。
 
 列出来的只读：不存盘，不同步到别的主机，插件停用就不见了。要改的由用户另存为自己的主机。命令行：`kuai plugin hosts`，`kuai ssh host list`、`kuai ssh connect` 里也有。
 
@@ -22,7 +22,7 @@ example = "tag:server"
 ```
 
 - 可带 `name_en`（界面是英文时用）、`os`（哪几种系统的主机上有，如 `["linux"]`；不写是都有）。
-- 默认用户名、默认密钥不用声明：每个来源 Kuai 都给这两格。
+- 默认用户名、默认密钥不用声明：列的用 SSH 连，Kuai 就给这两格。
 
 ## 代码
 
@@ -79,7 +79,7 @@ serve({
 - `state`：`on` 开着，`off` 没开。不写当开着。没开的照样列。
 - 每次给全部：没给的就从名单上拿掉。最多 2000 台。
 - 编号、地址、用户名写得不对的那一台不列。
-- 不经 SSH 进去的（容器）不写 `address`，写 `reach`：用自己的哪一种[接入方式](reach.md)、替用户填好的值。它列在主机菜单里，不在 SSH 页上，命令行是 `kuai host list`。
+- 不经 SSH 进去的（容器）不写 `address`，写 `reach`：用自己的哪一种[接入方式](reach.md)、替用户填好的值。它列在主机菜单里，不在「远程」页上，命令行是 `kuai host list`。
 
 ```json
 {"jsonrpc": "2.0", "id": 4, "method": "hosts.list", "params": {"hosts": "containers", "values": {}, "by": {"lang": "zh-CN"}}}
@@ -88,7 +88,7 @@ serve({
 ]}}
 ```
 
-- 不用 SSH 的写 `connect`：用自己的哪一种[连接方式](connect.md)，照样列在 SSH 页。不要写密码：名单各端都看得到。
+- 不用 SSH 的写 `connect`：用自己的哪一种[连接方式](connect.md)，照样列在「远程」页。不要写密码：名单各端都看得到。
 
 ```json
 {"jsonrpc": "2.0", "id": 5, "method": "hosts.list", "params": {"hosts": "containers", "values": {}, "by": {"lang": "zh-CN"}}}

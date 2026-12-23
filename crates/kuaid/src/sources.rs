@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use fr_core::form::{self, Values};
@@ -75,9 +75,12 @@ struct State {
     poked: bool,
 }
 
+#[derive(Default)]
 struct Last {
     /// 什么时候列的；None：该重列了
     at: Option<Instant>,
+    /// 上次列成的时刻（Unix 秒）；没列成过是 0
+    done: u64,
     listed: Vec<ListedHost>,
     error: String,
 }
@@ -178,16 +181,14 @@ impl Sources {
         if !(sources.iter()).any(|(name, one)| name == plugin && one.id == def.id) {
             return current;
         }
-        let last = state.last.entry(id.clone()).or_insert_with(|| Last {
-            at: None,
-            listed: Vec::new(),
-            error: String::new(),
-        });
+        let last = state.last.entry(id.clone()).or_default();
         last.at = current.then(Instant::now);
         last.error = match done {
             Ok(mut listed) => {
                 listed.truncate(MOST);
                 last.listed = listed;
+                let now = SystemTime::now().duration_since(UNIX_EPOCH);
+                last.done = now.map_or(0, |now| now.as_secs());
                 String::new()
             }
             Err(err) => {
@@ -279,9 +280,10 @@ impl Sources {
         let picked: Vec<_> = (sources.iter())
             .filter(|(plugin, def)| wanted.is_empty() || format!("{plugin}/{}", def.id) == wanted)
             .collect();
+        let relist: &[_] = if method == m::HOSTS_GET { &[] } else { &picked };
         let (lang, caller) = (fr_core::i18n::lang(), crate::native::caller::current());
         std::thread::scope(|scope| {
-            for (plugin, def) in &picked {
+            for (plugin, def) in relist {
                 let caller = caller.clone();
                 scope.spawn(move || {
                     let _lang = fr_core::i18n::scoped(Some(lang));
@@ -296,9 +298,13 @@ impl Sources {
         let mut state = self.state.locked();
         let sources = (picked.iter())
             .map(|(plugin, def)| {
-                let config = state.config(&format!("{plugin}/{}", def.id));
+                let id = format!("{plugin}/{}", def.id);
+                let config = state.config(&id);
                 let (values, set) = form::public(&def.fields, &whole(shared, plugin, def, &config));
+                let last = state.last.get(&id);
                 HostSource {
+                    at: last.map_or(0, |last| last.done),
+                    login: signs_in(plugin, last, &config, &known),
                     found: state.found(plugin, def, &known),
                     user: config.user,
                     key: config.key,
@@ -398,18 +404,35 @@ fn whole(shared: &Shared, plugin: &str, def: &HostsDef, config: &Config) -> Valu
     (shared.native.plugins()).whole(plugin, &safe_id(def), &def.fields, &config.values)
 }
 
+/// 来源的默认用户名、默认密钥用不用得上：列出来的有用 SSH 连的。还没列出什么的，看插件自己带不带别的
+/// 连法。
+fn signs_in(plugin: &str, last: Option<&Last>, config: &Config, known: &Known) -> bool {
+    let listed = last.map_or(&[][..], |last| &last.listed);
+    let ssh = |one: &ListedHost| one.connect.is_none() && one.reach.is_none();
+    let filled = !config.user.is_empty() || !config.key.is_empty();
+    filled || listed.iter().any(ssh) || (listed.is_empty() && !known.own.contains(plugin))
+}
+
 /// 列出来的写成名单里的样子要对照的：有哪些密钥、哪些连接方式。
 #[derive(Default)]
 struct Known {
     keys: BTreeSet<String>,
     connects: Vec<Offer>,
+    /// 自己带着连接方式、接入方式的插件
+    own: BTreeSet<String>,
 }
 
 impl Known {
     fn of(shared: &Shared, store: &Store) -> Known {
+        let plugins = shared.native.plugins();
+        let connects: Vec<Offer> = plugins.of_kind("connect").collect();
+        let reaches = plugins.of_kind("reach");
         Known {
             keys: store.keys.iter().map(|key| key.id.clone()).collect(),
-            connects: shared.native.plugins().of_kind("connect").collect(),
+            own: (reaches.map(|one| one.plugin))
+                .chain(connects.iter().map(|one| one.plugin.clone()))
+                .collect(),
+            connects,
         }
     }
 }
@@ -428,12 +451,14 @@ impl State {
             true => def.id.clone(),
             false => def.name.clone(),
         };
+        let last = self.last.get(&id);
         let mut found = Found {
             name,
             name_en: def.name_en.clone(),
+            pending: last.is_none_or(|last| last.done == 0 && last.error.is_empty()),
             ..Found::default()
         };
-        if let Some(last) = self.last.get(&id) {
+        if let Some(last) = last {
             found.error = last.error.clone();
             let key = Some(config.key.clone()).filter(|key| known.keys.contains(key));
             for listed in &last.listed {
@@ -766,6 +791,7 @@ mod tests {
         let mut state = State::default();
         let last = Last {
             at: Some(Instant::now()),
+            done: 1,
             listed: vec![one("switch", "telnet"), one("other", "vnc")],
             error: String::new(),
         };
@@ -810,6 +836,7 @@ mod tests {
         let mut state = State::default();
         let last = Last {
             at: Some(Instant::now()),
+            done: 1,
             listed: vec![one, bad, listed("h", "h")],
             error: String::new(),
         };
@@ -850,6 +877,7 @@ mod tests {
         };
         let last = Last {
             at: Some(Instant::now()),
+            done: 1,
             listed: vec![listed("a", "a"), listed("a", "other"), off],
             error: "上次没成".into(),
         };

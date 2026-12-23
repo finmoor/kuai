@@ -34,7 +34,10 @@ pub mod method {
     pub const IMPORT: &str = "plugin.import";
     /// 填插件的设置（[`Configure`]）。回 [`Plugins`]
     pub const CONFIGURE: &str = "plugin.configure";
-    /// 主机来源：现在列一遍（[`SourceAsk`](super::SourceAsk)），回 [`Sources`](super::Sources)
+    /// 主机来源现在的设置、上次列的（[`SourceAsk`](super::SourceAsk)），不重新列。回
+    /// [`Sources`](super::Sources)
+    pub const HOSTS_GET: &str = "plugin.hosts.get";
+    /// 主机来源：现在列一遍（参数、回的同上）
     pub const HOSTS_REFRESH: &str = "plugin.hosts.refresh";
     /// 填主机来源的设置（[`SourceSet`](super::SourceSet)），再列一遍。回的同上
     pub const HOSTS_CONFIGURE: &str = "plugin.hosts.configure";
@@ -188,6 +191,16 @@ pub struct HostSource {
     /// 密码类里已经填了的
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set: Vec<String>,
+    /// 上次列成的时刻（Unix 秒）；kuaid 这次运行里还没列成过是 0
+    #[serde(default, skip_serializing_if = "is_never")]
+    pub at: u64,
+    /// `user`、`key` 用得上：它列的用 SSH 连
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub login: bool,
+}
+
+fn is_never(at: &u64) -> bool {
+    *at == 0
 }
 
 /// 命令对着的那个对象。各端照 `kind` 给写着「给」的几样，别的 kuaid 填。
