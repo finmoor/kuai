@@ -419,7 +419,10 @@ fun HostScreen(
         TopBar(host.name, onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
             val status = host.status
-            val (dot, word, bad) = hostState(status)
+            val (dot, said, bad) = hostState(host)
+            // 缺插件的：写缺什么，下面是去处理的按钮
+            val fix = if (lacking(host, hub) && hub != null) rememberFix(core, hub.id, host) else null
+            val word = fix?.text ?: said
             val route = detail?.let { d ->
                 when {
                     !d.hub -> stringResource(R.string.route_hub, d.via)
@@ -448,7 +451,7 @@ fun HostScreen(
                         .joinToString(" · ")
                         .takeIf { it.isNotEmpty() }
                 }
-                is HostStatus.Failed -> listOfNotNull(status.reason, lastConnected(host.connectedAt)).joinToString(" · ")
+                is HostStatus.Failed -> if (fix != null) fix.error else listOfNotNull(status.reason, lastConnected(host.connectedAt)).joinToString(" · ")
                 is HostStatus.KeyChanged -> stringResource(R.string.key_changed_body)
                 is HostStatus.Revoked -> stringResource(R.string.revoked_body)
                 is HostStatus.Unavailable -> hub?.let { h ->
@@ -464,8 +467,11 @@ fun HostScreen(
             if (status is HostStatus.Revoked) {
                 Box(Modifier.padding(start = 20.dp, top = 14.dp)) { PrimaryButton(stringResource(R.string.scan_qr), onScan) }
             }
-            if (status is HostStatus.Failed) {
-                Box(Modifier.padding(start = 20.dp, top = 14.dp)) { PrimaryButton(stringResource(R.string.reconnect)) { core.reconnect(host.id) } }
+            if (fix != null) {
+                if (fix.button.isNotEmpty()) Box(Modifier.padding(start = 20.dp, top = 14.dp)) { PrimaryButton(fix.button, fix.act) }
+            } else if (status is HostStatus.Failed || status is HostStatus.Idle) {
+                val again = if (status is HostStatus.Idle || host.off) R.string.connect else R.string.reconnect
+                Box(Modifier.padding(start = 20.dp, top = 14.dp)) { PrimaryButton(stringResource(again)) { core.reconnect(host.id) } }
             }
             if ("system" in extras) {
                 val info by load.info.collectAsState()
@@ -476,8 +482,11 @@ fun HostScreen(
             if (d != null) {
                 SectionLabel(stringResource(R.string.connection))
                 Group {
-                    Field(stringResource(R.string.host_address), d.address, mono = true)
-                    if (d.user.isNotEmpty()) Field(stringResource(R.string.user_name), d.user, mono = true)
+                    if (d.rows.isEmpty()) {
+                        Field(stringResource(R.string.host_address), d.address, mono = true)
+                        if (d.user.isNotEmpty()) Field(stringResource(R.string.user_name), d.user, mono = true)
+                    }
+                    d.rows.forEach { row -> Field(row.name, row.value, note = row.from.ifEmpty { null }?.let { stringResource(R.string.value_from, it) }) }
                     Field(stringResource(R.string.route), route ?: "")
                     if (d.hub) Field(stringResource(R.string.host_key), d.hostKey, mono = true)
                 }
@@ -514,7 +523,12 @@ fun HostScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Ico(R.drawable.ic_monitor, p.mute, size = 16.dp)
-                        Text(stringResource(R.string.managed_on_hub, d.via), color = p.mute, fontSize = 13.sp)
+                        val source = host.way.source
+                        Text(
+                            if (source.isEmpty()) stringResource(R.string.managed_on_hub, d.via) else stringResource(R.string.listed_by, source),
+                            color = p.mute,
+                            fontSize = 13.sp,
+                        )
                     }
                 }
                 ErrorLine(error)

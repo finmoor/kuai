@@ -22,6 +22,11 @@
     <string name="key_changed_body">It doesn\'t match the key recorded when the host was added, so the connection was stopped. If the host was reinstalled, generate a new QR code on your computer.</string>
     <string name="host_disabled_title">Host disabled</string>
     <string name="host_unavailable">Unavailable</string>
+    <string name="need_plugin">Requires plugin “%1$s”</string>
+    <string name="auto_listed">Listed automatically</string>
+    <string name="listed_by">Listed automatically by “%1$s”; cannot be edited.</string>
+    <string name="host_idle_title">%1$s is not connected</string>
+    <string name="host_off_title">%1$s is offline</string>
     <string name="host_revoked">Key removed</string>
     <string name="via_hub">Via %1$s</string>
     <string name="hosts_synced">The host list follows %1$s</string>

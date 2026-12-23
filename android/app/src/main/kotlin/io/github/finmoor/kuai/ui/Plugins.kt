@@ -203,10 +203,10 @@ fun ProgramsScreen(core: Core, host: String, point: String? = null, onBack: () -
 
 /**
  * 主机页 →「插件」（同电脑版「管理此主机」的那一页）：此主机上装着的插件，和能装的「插件库」。点一个看介绍。
- * `name`：从另一台复制过来的，标题写上是哪台。
+ * `name`：从另一台复制过来的，标题写上是哪台。[open]：直接打开插件库里的这一个，看完就返回。
  */
 @Composable
-fun PluginsScreen(core: Core, host: String, name: String? = null, onBack: () -> Unit) {
+fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? = null, onBack: () -> Unit) {
     val p = kuai
     val scope = rememberCoroutineScope()
     val store = remember(host) { core.pluginStore(host) }
@@ -221,10 +221,10 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, onBack: () -> 
     // 在下面几处 return 之前：从介绍、设置、「前往启用」回来还在原处
     val scroll = rememberScrollState()
     val found = rememberLazyListState()
-    var library by rememberSaveable { mutableStateOf(false) }
+    var library by rememberSaveable { mutableStateOf(open != null) }
     var query by rememberSaveable { mutableStateOf("") }
     var tag by rememberSaveable { mutableStateOf("") }
-    var intro by rememberSaveable { mutableStateOf<String?>(null) }
+    var intro by rememberSaveable { mutableStateOf(open) }
     var more by remember { mutableStateOf<PluginLine?>(null) }
     var logging by rememberSaveable { mutableStateOf<String?>(null) }
     // 「前往启用」：复制到的那台的插件页
@@ -249,7 +249,7 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, onBack: () -> 
     if (shown != null) {
         IntroScreen(store, turn, shown, live, acts, onMore = { more = it }) {
             acts.error = null
-            intro = null
+            if (open != null) onBack() else intro = null
         }
     } else {
         BackHandler(onBack = onBack)

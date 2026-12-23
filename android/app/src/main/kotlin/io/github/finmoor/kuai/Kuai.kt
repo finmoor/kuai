@@ -7,6 +7,7 @@ import android.net.Network
 import android.os.SystemClock
 import android.util.Log
 import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.HostSource
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.FormView
 import io.github.finmoor.kuai.core.JobView
@@ -28,6 +29,7 @@ import kotlinx.coroutines.flow.update
 class Board : Listener {
     /** 核心还没给过主机列表时是空的（还在启动） */
     private val _hosts = MutableStateFlow<List<HostView>?>(null)
+    private val _sources = MutableStateFlow<List<HostSource>>(emptyList())
     private val _sessions = MutableStateFlow<Map<String, List<SessionGroup>>>(emptyMap())
     private val _archives = MutableStateFlow<Map<String, List<ArchiveGroup>>>(emptyMap())
     private val _tasks = MutableStateFlow<Map<String, List<TaskView>>>(emptyMap())
@@ -38,6 +40,9 @@ class Board : Listener {
     private val _jobs = MutableStateFlow<List<JobView>>(emptyList())
     private val _form = MutableStateFlow<FormView?>(null)
     val hosts: StateFlow<List<HostView>?> = _hosts
+
+    /** 自动列出主机的各个来源，主机列表里照它分段 */
+    val sources: StateFlow<List<HostSource>> = _sources
     val sessions: StateFlow<Map<String, List<SessionGroup>>> = _sessions
 
     /** 各主机的归档，按仓库分好组（「已归档」页） */
@@ -60,7 +65,8 @@ class Board : Listener {
     /** 插件要人填的，一次一张 */
     val form: StateFlow<FormView?> = _form
 
-    override fun hostsChanged(hosts: List<HostView>) {
+    override fun hostsChanged(hosts: List<HostView>, sources: List<HostSource>) {
+        _sources.value = sources
         _hosts.value = hosts
     }
 

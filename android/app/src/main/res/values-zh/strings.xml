@@ -21,6 +21,11 @@
     <string name="key_changed_body">与添加时记录的不一致，已停止连接。如主机重装过系统，请在电脑上重新生成二维码。</string>
     <string name="host_disabled_title">主机已停用</string>
     <string name="host_unavailable">不可用</string>
+    <string name="need_plugin">需要插件「%1$s」</string>
+    <string name="auto_listed">自动列出</string>
+    <string name="listed_by">由来源「%1$s」自动列出，不可修改。</string>
+    <string name="host_idle_title">%1$s 未连接</string>
+    <string name="host_off_title">%1$s 离线</string>
     <string name="host_revoked">公钥已被移除</string>
     <string name="via_hub">经 %1$s 连接</string>
     <string name="hosts_synced">主机列表与 %1$s 同步</string>
@@ -155,7 +160,7 @@
     <string name="connection">连接</string>
     <string name="host_address">主机地址</string>
     <string name="user_name">用户名</string>
-    <string name="route">连接方式</string>
+    <string name="route">线路</string>
     <string name="route_direct">直连</string>
     <string name="route_via_jump">经跳板机</string>
     <string name="route_via">经跳板机 %1$s</string>
