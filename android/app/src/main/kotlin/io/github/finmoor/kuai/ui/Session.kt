@@ -44,6 +44,7 @@ import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.front.SessionGroup
 import io.github.finmoor.kuai.front.SessionRow
+import io.github.finmoor.kuai.front.ViewTab
 
 /** 列表里的这一行和它所在的组（顶栏写「仓库 · 主机」用）。 */
 private class Found(val group: SessionGroup, val row: SessionRow)
@@ -68,10 +69,16 @@ fun SessionScreen(
     val found = last.found
     var menu by remember { mutableStateOf(false) }
     var files by remember { mutableStateOf(false) }
+    // 打开着的插件面板
+    var panel by remember(host.id, id) { mutableStateOf<ViewTab?>(null) }
     // 会话中打开文件、网址：对话里的链接、终端里长按都经它，打开的页叠在会话上（会话照常连着）
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val show by (context.applicationContext as Kuai).sessionShow.collectAsState()
+    val app = context.applicationContext as Kuai
+    val show by app.sessionShow.collectAsState()
+    val places by app.board.places.collectAsState()
+    val panels = places[host.id]?.panels.orEmpty()
+    val desk = LocalDesk.current
     // 这次打开期间切到了哪种（null 是没切过）
     var picked by remember(host.id, id) { mutableStateOf<Boolean?>(null) }
     val nav = remember(host.id, id) { FileNav(core, host.id, host.name, id, scope, context) }
@@ -88,7 +95,6 @@ fun SessionScreen(
                 val wants = picked ?: (row?.chatFirst == true || show == SessionShow.CHAT)
                 val switches = talk || row?.talkSaved == true
                 // 插件往输入框里插的字：看着对话的接在草稿后面，别的插进终端
-                val desk = LocalDesk.current
                 DisposableEffect(desk, id, talk && wants) {
                     val now = id to (talk && wants)
                     desk?.looking = now
@@ -106,13 +112,22 @@ fun SessionScreen(
         }
     }
     if (files) FilesSheet(nav, id) { files = false }
+    // 停用了那个插件的收起来
+    panel?.takeIf { open -> panels.any { it.key == open.key } }?.let { open ->
+        if (desk != null) PluginPanelSheet(core, host.id, id, open, desk) { panel = null }
+    }
     if (menu) {
         SessionMenu(
             core,
             host.id,
             id,
             found?.row?.title ?: "",
+            panels = panels,
             onDismiss = { menu = false },
+            onPanel = {
+                menu = false
+                panel = it
+            },
             onChanges = { dir ->
                 menu = false
                 onChanges(dir, found?.group?.name ?: dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\'))
