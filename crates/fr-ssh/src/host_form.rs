@@ -77,6 +77,111 @@ pub(crate) enum Step {
     Ready(SharedString),
 }
 
+/// 添加时已经存下的那台（管理的主机）连到哪了。
+pub(crate) fn own_step(app: &AppState, id: &str) -> Step {
+    match app.status(id) {
+        // 没连上以后后台会一轮轮重连：失败的原因一直留着（不然只在两轮之间闪一下），旁边写正在重试
+        ConnStatus::Idle | ConnStatus::Connecting => match app.last_failure(id) {
+            Some(err) => Step::Failed(err, Some(app.connecting_text(id))),
+            None => Step::Connecting(app.connecting_text(id)),
+        },
+        ConnStatus::Ready(conn) => Step::Ready(
+            tf!(
+                "kuaid {version} · {git}",
+                version = conn.hello.version,
+                git = fr_ui::diagnose::git_label(&conn.hello.git)
+            )
+            .into(),
+        ),
+        ConnStatus::Failed(err) => Step::Failed(err, None),
+    }
+}
+
+/// 管理的主机各种接入方式都有的几样：改选接入方式时带过去。
+pub(crate) struct Common {
+    pub(crate) name: String,
+    pub(crate) start_dir: String,
+    pub(crate) auto_connect: bool,
+}
+
+/// 选连接方式、接入方式的一排：（编号，名字，图标），SSH 的编号是空的；`fixed` 时别的都不能选。
+pub(crate) fn way_chips(
+    ways: Vec<(String, String, String)>,
+    now: &str,
+    fixed: bool,
+    pick: impl Fn(&str, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let (primary, muted, hover) = (theme.primary, theme.muted_foreground, theme.list_hover);
+    let (line, fg) = (ui::tones(cx).line_strong, theme.foreground);
+    let pick = Rc::new(pick);
+    let list = (ways.into_iter().enumerate()).map(|(at, (id, name, icon))| {
+        let on = id == now;
+        let still = fixed && !on;
+        let color = if on { primary } else { muted };
+        let icon = ui::reach_mark((&id, &icon, false), 14., color);
+        h_flex()
+            .id(("way-chip", at))
+            .test_support()
+            .aria_label(name.clone())
+            .h(px(30.))
+            .pl(px(9.))
+            .pr(px(11.))
+            .gap(px(7.))
+            .rounded(px(7.))
+            .border_1()
+            .text_size(ui::text_px(13.))
+            .map(|chip| match on {
+                true => chip
+                    .border_color(primary)
+                    .text_color(primary)
+                    .bg(primary.opacity(0.08)),
+                false => chip.border_color(line).text_color(fg),
+            })
+            .when(still, |chip| chip.opacity(0.45))
+            .when(!still && !on, |chip| {
+                let pick = pick.clone();
+                chip.cursor_pointer()
+                    .hover(|s| s.bg(hover))
+                    .on_click(move |_, window, cx| pick(&id, window, cx))
+            })
+            .child(icon)
+            .child(name)
+    });
+    h_flex().flex_wrap().gap(px(6.)).children(list)
+}
+
+/// 「高级选项」那一行：点了展开、收起，收着时旁边写改过的几项。
+pub(crate) fn advanced_head(
+    open: bool,
+    summary: Option<String>,
+    toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    h_flex()
+        .gap_2()
+        // 按钮自己有内边距：往左挪一点，字和上面各格的标题对齐
+        .ml(px(-8.))
+        .child(
+            Button::new("advanced")
+                .ghost()
+                .small()
+                .icon(ui::icon(match open {
+                    true => IconName::ChevronDown,
+                    false => IconName::ChevronRight,
+                }))
+                .label(tr("高级选项"))
+                .on_click(toggle),
+        )
+        .children(summary.filter(|_| !open).map(|summary| {
+            ui::clipped("advanced-summary", summary)
+                .flex_1()
+                .text_xs()
+                .text_color(cx.theme().primary)
+        }))
+}
+
 /// 保存时对存着的密码、口令做什么。
 enum SecretJob {
     /// 不用动
@@ -920,6 +1025,30 @@ impl HostForm {
         self.set_ssh_group(carry.group, window, cx);
     }
 
+    pub(crate) fn common(&self, cx: &App) -> Common {
+        Common {
+            name: self.name.read(cx).value().to_string(),
+            start_dir: self.start_dir.read(cx).value().to_string(),
+            auto_connect: self.auto_connect,
+        }
+    }
+
+    pub(crate) fn set_common(
+        &mut self,
+        common: Common,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (input, text) in [
+            (&self.name, common.name),
+            (&self.start_dir, common.start_dir),
+        ] {
+            input.update(cx, |state, cx| state.set_value(text, window, cx));
+        }
+        self.auto_connect = common.auto_connect;
+        cx.notify();
+    }
+
     pub(crate) fn focus_address(&self, window: &mut Window, cx: &mut App) {
         self.address.focus_handle(cx).focus(window, cx);
     }
@@ -1192,22 +1321,7 @@ impl HostForm {
                 Probe::Ready => Step::Ready(SharedString::default()),
             };
         }
-        match app.status(id) {
-            // 没连上以后后台会一轮轮重连：失败的原因一直留着（不然只在两轮之间闪一下），旁边写正在重试
-            ConnStatus::Idle | ConnStatus::Connecting => match app.last_failure(id) {
-                Some(err) => Step::Failed(err, Some(app.connecting_text(id))),
-                None => Step::Connecting(app.connecting_text(id)),
-            },
-            ConnStatus::Ready(conn) => Step::Ready(
-                tf!(
-                    "kuaid {version} · {git}",
-                    version = conn.hello.version,
-                    git = fr_ui::diagnose::git_label(&conn.hello.git)
-                )
-                .into(),
-            ),
-            ConnStatus::Failed(err) => Step::Failed(err, None),
-        }
+        own_step(app, id)
     }
 
     /// 「连接」：第一次把这台存下来去连；连不上以后改了再点，是照新填的更新了再连。
@@ -2300,7 +2414,7 @@ impl Render for HostForm {
         });
         // 高级选项：收着时在那一行上写出改过的几项
         let choices = self.jump_choices(cx);
-        let summary: Option<SharedString> = {
+        let summary = {
             let mut parts: Vec<String> = Vec::new();
             if let Some(choice) = self
                 .jump
@@ -2328,34 +2442,13 @@ impl Render for HostForm {
             if !self.auto_connect {
                 parts.push(tr("启动时不自动连接").to_string());
             }
-            (!parts.is_empty()).then(|| parts.join(tr("，")).into())
+            (!parts.is_empty()).then(|| parts.join(tr("，")))
         };
-        let advanced_toggle = h_flex()
-            .gap_2()
-            // 按钮自己有内边距：往左挪一点，字和上面各格的标题对齐
-            .ml(px(-8.))
-            .child(
-                Button::new("advanced")
-                    .ghost()
-                    .small()
-                    .icon(ui::icon(match self.advanced {
-                        true => IconName::ChevronDown,
-                        false => IconName::ChevronRight,
-                    }))
-                    .label(tr("高级选项"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.advanced = !this.advanced;
-                        cx.notify();
-                    })),
-            )
-            .when(!self.advanced, |row| {
-                row.children(summary.map(|summary| {
-                    ui::clipped("advanced-summary", summary)
-                        .flex_1()
-                        .text_xs()
-                        .text_color(primary)
-                }))
-            });
+        let toggle = cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.advanced = !this.advanced;
+            cx.notify();
+        });
+        let advanced_toggle = advanced_head(self.advanced, summary, toggle, cx);
         let advanced = self.advanced.then(|| self.render_advanced(&choices, cx));
         let buttons = self.render_buttons(cx);
         let group = self.render_group(cx);

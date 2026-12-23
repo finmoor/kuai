@@ -5,7 +5,9 @@
 //! 样子照第五版（`docs/design/chat-view/`，照 T3 Code）：不加分隔线，选中的页垫一层浅底。
 //! Git 和文件共用当前仓库；仓库在标题栏下面那一行标签里选（`repo_tabs.rs`）。
 
+use fr_front::servers::{self, ServerItem, ServerWay};
 use fr_ui::settings::WsPick;
+use gpui_kit::component::menu::PopupMenu;
 
 use super::plugin_tabs::gauge;
 use super::*;
@@ -198,8 +200,7 @@ impl Workspace {
 
     /// 窗口看的那台主机被移除了：回到本机。
     pub(super) fn leave_removed_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let gone = self.host != LOCAL && self.app.read(cx).server(&self.host).is_none();
-        if gone {
+        if self.app.read(cx).server_gone(&self.host) {
             self.adopt_host(LOCAL.to_string(), window, cx);
             if matches!(self.page, Page::Empty | Page::Plugin) {
                 self.show_terms(window, cx);
@@ -636,23 +637,7 @@ impl Workspace {
     /// 待查看的不在这里标，看会话列表。
     fn render_host_button(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
-        let mut hosts: Vec<String> = vec![LOCAL.to_string()];
-        hosts.extend(
-            app.settings
-                .servers()
-                .iter()
-                .map(|server| server.id.clone()),
-        );
-        let rows: Vec<(String, SharedString, SharedString, Hsla)> = hosts
-            .iter()
-            .map(|host| {
-                let (status, color) = match host == LOCAL {
-                    true => (SharedString::default(), cx.theme().success),
-                    false => machine_status(app, host, cx),
-                };
-                (host.clone(), app.machine_name(host), status, color)
-            })
-            .collect();
+        let groups = host_groups(app, cx);
         let name = app.machine_name(&self.host);
         let local = self.host == LOCAL;
         let live = local || app.machine(&self.host).is_some_and(|loaded| loaded.live);
@@ -662,6 +647,7 @@ impl Workspace {
         };
         let muted = cx.theme().muted_foreground;
         let current = self.host.clone();
+        let app = self.app.clone();
         let menu_name = name.clone();
         let this = cx.entity().downgrade();
         // 提示：哪台主机；没连着的写状态
@@ -707,83 +693,55 @@ impl Workspace {
                             ),
                     )
                     .tooltip(tip)
-                    .dropdown_menu(move |mut menu, window, cx| {
-                        menu = menu.min_w(px(260.));
-                        for (host, name, status, color) in rows.iter() {
-                            let (host, name, status) = (host.clone(), name.clone(), status.clone());
-                            let color = *color;
-                            let on = host == current;
-                            let this = this.clone();
-                            let glyph = match host == LOCAL {
-                                true => IconName::Monitor,
-                                false => IconName::Server,
-                            };
-                            menu = menu.item(
-                                PopupMenuItem::element(move |_, _| {
-                                    h_flex()
-                                        .w_full()
-                                        .gap(px(8.))
-                                        .child(ui::icon(glyph).flex_none())
-                                        .child(
-                                            div().flex_1().min_w_0().truncate().child(name.clone()),
-                                        )
-                                        .when(!status.is_empty(), |row| {
-                                            row.child(
-                                                h_flex()
-                                                    .flex_none()
-                                                    .gap(px(5.))
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(
-                                                        div()
-                                                            .flex_none()
-                                                            .size(px(6.))
-                                                            .rounded_full()
-                                                            .bg(color),
-                                                    )
-                                                    .child(status.clone()),
-                                            )
+                    .dropdown_menu(move |menu, window, cx| {
+                        let mut menu = menu.min_w(px(260.)).scrollable(true);
+                        for group in groups.iter() {
+                            if !group.id.is_empty() {
+                                menu = menu.separator().item(source_head(group, &app, cx));
+                                if !group.note.is_empty() {
+                                    menu = menu.item(source_note(group.note.clone()));
+                                }
+                            }
+                            for row in group.rows.iter() {
+                                let (this, host) = (this.clone(), row.host.clone());
+                                let on = host == current;
+                                menu = menu.item(host_item(row, true).checked(on).on_click(
+                                    move |_, window, cx| {
+                                        let host = host.clone();
+                                        this.update(cx, |this, cx| {
+                                            this.pick_host(host, window, cx)
                                         })
-                                })
-                                .checked(on)
-                                .on_click(move |_, window, cx| {
-                                    let host = host.clone();
-                                    this.update(cx, |this, cx| this.pick_host(host, window, cx))
                                         .ok();
-                                }),
-                            );
+                                    },
+                                ));
+                            }
                         }
                         let manage = this.clone();
                         // 再开一个窗口（可以是同一台主机）
-                        let (fresh, hosts) = (
-                            this.clone(),
-                            rows.iter()
-                                .map(|(host, name, ..)| (host.clone(), name.clone()))
-                                .collect::<Vec<_>>(),
-                        );
+                        let (fresh, hosts) = (this.clone(), groups.clone());
                         menu = menu.separator().submenu(
                             tr("在新窗口打开"),
                             window,
                             cx,
-                            move |mut sub, _, _| {
-                                for (host, name) in hosts.iter() {
-                                    let (fresh, host) = (fresh.clone(), host.clone());
-                                    let glyph = match host == LOCAL {
-                                        true => IconName::Monitor,
-                                        false => IconName::Server,
-                                    };
-                                    sub = sub.item(
-                                        PopupMenuItem::new(name.clone())
-                                            .icon(ui::icon(glyph))
-                                            .on_click(move |_, _, cx| {
+                            move |sub, _, _| {
+                                let mut sub = sub.scrollable(true);
+                                for group in hosts.iter().filter(|group| !group.rows.is_empty()) {
+                                    if !group.id.is_empty() {
+                                        sub = sub.separator().label(group.name.clone());
+                                    }
+                                    for row in group.rows.iter() {
+                                        let (fresh, host) = (fresh.clone(), row.host.clone());
+                                        sub = sub.item(host_item(row, false).on_click(
+                                            move |_, _, cx| {
                                                 let host = host.clone();
                                                 fresh
                                                     .update(cx, |this, cx| {
                                                         this.open_window(host, None, cx)
                                                     })
                                                     .ok();
-                                            }),
-                                    );
+                                            },
+                                        ));
+                                    }
                                 }
                                 sub
                             },
@@ -1042,6 +1000,168 @@ impl Workspace {
             )
             .into_any_element()
     }
+}
+
+/// 主机菜单里的一台。
+#[derive(Clone)]
+struct HostRow {
+    host: String,
+    name: SharedString,
+    status: SharedString,
+    color: Hsla,
+    way: ServerWay,
+    /// 停用的、来源说没开着的：图标和名字淡一点
+    faint: bool,
+}
+
+/// 主机菜单里的一段：本机和自己加的（`id` 是空的），插件自动列出的一个来源一段。
+#[derive(Clone)]
+struct HostGroup {
+    id: String,
+    name: SharedString,
+    note: SharedString,
+    rows: Vec<HostRow>,
+}
+
+/// 名单在本机上的各台，本机在最前。
+fn host_groups(app: &AppState, cx: &App) -> Vec<HostGroup> {
+    let theme = cx.theme();
+    let machine = app.ssh_machine(LOCAL).unwrap_or_default();
+    let store = app.machine(LOCAL).map(|loaded| &loaded.store);
+    let listed = store.map(|store| servers::menu(store, &machine));
+    let row = |one: ServerItem| {
+        let live = app.machine(&one.id).is_some_and(|loaded| loaded.live);
+        let (status, color) = match one.off && !one.disabled && !live {
+            true => (tr("离线").into(), theme.muted_foreground),
+            false => machine_status(app, &one.id, cx),
+        };
+        HostRow {
+            name: one.name.into(),
+            status,
+            color,
+            way: one.way,
+            faint: one.disabled || one.off,
+            host: one.id,
+        }
+    };
+    let mut groups: Vec<HostGroup> = (listed.unwrap_or_default().into_iter())
+        .map(|group| HostGroup {
+            id: group.id,
+            name: group.name.into(),
+            note: group.note.into(),
+            rows: group.servers.into_iter().map(row).collect(),
+        })
+        .collect();
+    let local = HostRow {
+        host: LOCAL.to_string(),
+        name: app.machine_name(LOCAL),
+        status: SharedString::default(),
+        color: theme.success,
+        way: ServerWay::default(),
+        faint: false,
+    };
+    match groups.first_mut() {
+        Some(own) => own.rows.insert(0, local),
+        None => groups.push(HostGroup {
+            id: String::new(),
+            name: SharedString::default(),
+            note: SharedString::default(),
+            rows: vec![local],
+        }),
+    }
+    groups
+}
+
+/// 主机菜单里的一台；`status`：右边写连接状态。
+fn host_item(row: &HostRow, status: bool) -> PopupMenuItem {
+    let row = row.clone();
+    PopupMenuItem::element(move |_, cx| {
+        let muted = cx.theme().muted_foreground;
+        let mark = match row.host == LOCAL {
+            true => ui::icon(IconName::Monitor)
+                .flex_none()
+                .text_color(muted)
+                .into_any_element(),
+            false => ui::reach_mark(
+                (&row.way.id, &row.way.icon, !row.way.missing.is_empty()),
+                14.,
+                muted,
+            ),
+        };
+        h_flex()
+            .id("host-row")
+            .test_support()
+            .aria_label(row.name.clone())
+            .w_full()
+            .gap(px(8.))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .when(row.faint, |line| line.opacity(0.5))
+                    .child(mark)
+                    .child(div().flex_1().min_w_0().truncate().child(row.name.clone())),
+            )
+            .when(status && !row.status.is_empty(), |line| {
+                line.child(
+                    h_flex()
+                        .flex_none()
+                        .gap(px(5.))
+                        .text_xs()
+                        .text_color(muted)
+                        .child(div().flex_none().size(px(6.)).rounded_full().bg(row.color))
+                        .child(row.status.clone()),
+                )
+            })
+    })
+}
+
+/// 来源的名字，右边是它的设置。
+fn source_head(
+    group: &HostGroup,
+    app: &Entity<AppState>,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenuItem {
+    let (id, name) = (group.id.clone(), group.name.clone());
+    let (app, menu) = (app.clone(), cx.entity().downgrade());
+    PopupMenuItem::element(move |_, _| {
+        let (app, menu, id) = (app.clone(), menu.clone(), id.clone());
+        h_flex()
+            .w_full()
+            .gap(px(6.))
+            .text_xs()
+            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+            .child(
+                Button::new(SharedString::from(format!("source-{id}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(ui::icon(IconName::Settings))
+                    .tooltip(tr("来源设置"))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        menu.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+                        // 存好以后名单由本机的 kuaid 推来
+                        fr_ssh::source_form::open_by_id(&app, LOCAL, &id, |_, _, _| {}, window, cx);
+                    }),
+            )
+    })
+    .disabled(true)
+}
+
+/// 来源的名字下面写的一句。
+fn source_note(text: SharedString) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, _| {
+        div()
+            .id("source-note")
+            .test_support()
+            .aria_label(text.clone())
+            .max_w(px(320.))
+            .whitespace_normal()
+            .text_xs()
+            .child(text.clone())
+    })
+    .disabled(true)
 }
 
 /// 标题栏「会话、Git、文件」的一格（`docs/design/git-files/` 第 3 题 C）：图标加字，选中的那格

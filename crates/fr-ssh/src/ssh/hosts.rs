@@ -998,6 +998,7 @@ impl SshPage {
         };
         Self::tree_row(("ssh-tree-source", index), on, cx)
             .test_support()
+            .aria_label(source.name.clone())
             .pl(px(6.))
             .child(div().w(px(16.)).flex_none())
             .child(ui::plugin_mark(&source.icon, 15., muted))
@@ -1294,6 +1295,7 @@ impl SshPage {
         h_flex()
             .id(("ssh-card", index))
             .test_support()
+            .aria_label(server.name.clone())
             .group("ssh-card")
             .flex_none()
             .w(px(width))

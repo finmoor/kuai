@@ -14,10 +14,11 @@ use std::rc::Rc;
 use fr_core::i18n::{tr, trc};
 use fr_core::protocol::CAP_WORKTREE;
 use fr_core::tf;
+use fr_front::servers::{self, ServerGroup};
 use fr_git::clone::{CloneEvent, CloneView};
 use fr_git::repo_rows::{Block, Columns, Handlers, MenuFor, render_block};
 use fr_git::repo_scan::RepoScan;
-use fr_ssh::host_form::{HostForm, Mode};
+use fr_ssh::host_conn::{HostConn, HostConnEvent};
 use fr_term::term_board::TermBoard;
 use fr_ui::app_state::{AppState, ConnStatus};
 use fr_ui::browser::{BrowserEvent, RemoteBrowser};
@@ -46,7 +47,7 @@ pub enum ManagerEvent {
     Open(RepoEntry),
     /// 给这个仓库改名（对话框由主窗口开）
     Rename(RepoEntry),
-    /// 新加了一台主机：窗口换到它
+    /// 新加了一台主机、把自动列出的另存了一台：窗口换到它
     HostAdded(String),
     /// 添加主机页关了（不加了，或者加好了在别的窗口看）：回到来的那一页
     AddClosed,
@@ -80,7 +81,7 @@ pub struct ManagerView {
     /// 添加主机页开着（见 `host_add`）：盖住这一页，加完、取消了才回来
     adding: Option<Entity<fr_ssh::host_add::HostAdd>>,
     /// 「连接」里的表单：哪台主机的、表单（见 [`Self::conn_form`]）
-    conn_form: Option<(String, Entity<HostForm>)>,
+    conn_form: Option<(Entity<HostConn>, Subscription)>,
     /// 「常驻进程」里代理那一行（见 [`Self::proxy_field`]）
     proxy_field: Option<Entity<fr_ui::proxy::ProxyField>>,
     /// 「预设」下面的「kuai 技能」（见 [`Self::skill_card`]）
@@ -682,9 +683,9 @@ fn name_tag(
 impl ManagerView {
     /// 这一页管的主机：窗口看的那台（已经移除了就是本机）。
     fn host_key(&self, cx: &App) -> String {
-        match self.host == LOCAL || self.app.read(cx).server(&self.host).is_some() {
-            true => self.host.clone(),
-            false => LOCAL.to_string(),
+        match self.app.read(cx).server_gone(&self.host) {
+            true => LOCAL.to_string(),
+            false => self.host.clone(),
         }
     }
 
@@ -698,6 +699,25 @@ impl ManagerView {
             .into_iter()
             .filter(|key| fr_ui::machines::split_relay(key).is_some_and(|(via, _)| via == host))
             .collect()
+    }
+
+    /// [`Self::relay_keys`] 分成段：自己加的在前，插件自动列出的一个来源一段（各台的编号换成设备键）。
+    fn relay_groups(&self, cx: &App) -> Vec<ServerGroup> {
+        let (host, keys) = (self.host_key(cx), self.relay_keys(cx));
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let app = self.app.read(cx);
+        let machine = app.ssh_machine(&host).unwrap_or_default();
+        let mut groups = servers::menu(app.ssh_store(&host), &machine);
+        for group in &mut groups {
+            for server in &mut group.servers {
+                server.id = format!("{host}>{}", server.id);
+            }
+            group.servers.retain(|server| keys.contains(&server.id));
+        }
+        groups.retain(|group| !group.servers.is_empty());
+        groups
     }
 
     /// 右边看的是哪台：这台主机，或者左边选的经它连的那台（那台不在了就回到这台）。
@@ -1204,7 +1224,7 @@ impl ManagerView {
             tf!("移除主机 {name}？", name = server.name),
             tf!(
                 "{destination}\n{jump}{repos}主机上的内容不受影响。",
-                destination = server.destination,
+                destination = server.stored().shown_target(),
                 jump = &jump,
                 repos = repos
             ),
@@ -1478,7 +1498,7 @@ impl ManagerView {
     /// 左边的一行：图标、名字、右边的个数。
     fn nav_row(
         id: impl Into<ElementId>,
-        icon: IconName,
+        icon: impl IntoElement,
         label: SharedString,
         count: Option<usize>,
         on: bool,
@@ -1498,7 +1518,7 @@ impl ManagerView {
             .text_sm()
             .when(on, |row| row.bg(selected))
             .when(!on, |row| row.hover(|s| s.bg(hover)))
-            .child(ui::icon(icon).flex_none().text_color(muted))
+            .child(icon)
             .child(div().flex_1().min_w_0().truncate().child(label))
             .children(count.map(|n| {
                 div()
@@ -1520,6 +1540,7 @@ impl ManagerView {
     ) -> AnyElement {
         let theme = cx.theme();
         let (panel, border) = (theme.sidebar, theme.sidebar_border);
+        let muted = theme.muted_foreground;
         let host = self.host_key(cx);
         let local = host == LOCAL;
         let on_host = selected == host;
@@ -1532,7 +1553,7 @@ impl ManagerView {
         let repo_count = app.repos_on(&host).map(|repos| repos.len());
         let server = app.server(&host).cloned();
         let map_count = server.as_ref().map(|server| server.mappings.len());
-        let relays = self.relay_keys(cx);
+        let relays = self.relay_groups(cx);
         // 主机认得 `programs` 才有「AI 程序」
         let programs =
             (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_PROGRAMS));
@@ -1551,7 +1572,7 @@ impl ManagerView {
         let item = |section: Section, icon: IconName, label: &'static str, count: Option<usize>| {
             Self::nav_row(
                 label,
-                icon,
+                ui::icon(icon).flex_none().text_color(muted),
                 label.into(),
                 count,
                 on_host && shown == section,
@@ -1637,7 +1658,11 @@ impl ManagerView {
                 .into_any_element(),
             );
         }
-        if !relays.is_empty() {
+        for group in relays {
+            let title = match group.id.is_empty() {
+                true => tr("经此主机连接").into(),
+                false => SharedString::from(group.name),
+            };
             rows.push(
                 div()
                     .px(px(16.))
@@ -1645,30 +1670,37 @@ impl ManagerView {
                     .pb(px(4.))
                     .text_size(fr_ui::ui::text_px(11.))
                     .text_color(colors.muted)
-                    .child(tr("经此主机连接"))
+                    .child(title)
                     .into_any_element(),
             );
-            for (ix, key) in relays.iter().enumerate() {
-                let (to, label) = (key.clone(), app.machine_name(key));
+            for server in group.servers {
+                let (key, way) = (server.id, server.way);
+                let icon = match way.id.is_empty() {
+                    true => ui::icon(IconName::CornerDownRight)
+                        .flex_none()
+                        .text_color(muted)
+                        .into_any_element(),
+                    false => {
+                        let way = (way.id.as_str(), way.icon.as_str(), !way.missing.is_empty());
+                        ui::reach_mark(way, 14., muted)
+                    }
+                };
+                let id = SharedString::from(format!("relay-host-{key}"));
+                let on = selected == key;
                 rows.push(
-                    Self::nav_row(
-                        ("relay-host", ix),
-                        IconName::CornerDownRight,
-                        label,
-                        None,
-                        selected == key,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some(to.clone());
-                        this.want_scan(cx);
-                        cx.notify();
-                    }))
-                    .into_any_element(),
+                    Self::nav_row(id, icon, server.name.into(), None, on, cx)
+                        .when(server.off, |row| row.opacity(0.5))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selected = Some(key.clone());
+                            this.want_scan(cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
                 );
             }
         }
-        let remove = server.is_some().then(|| {
+        let own = server.is_some() && !fr_ui::settings::auto_listed(&host);
+        let remove = own.then(|| {
             div()
                 .flex_none()
                 .p(px(8.))
@@ -1763,7 +1795,7 @@ impl ManagerView {
             let app = self.app.read(cx);
             let login: Option<SharedString> = app
                 .relayed_server(key)
-                .map(|server| server.destination.clone().into());
+                .map(|server| server.shown_target().into());
             let via_name = fr_ui::machines::split_relay(key).map(|(via, _)| app.machine_name(via));
             (app.machine_name(key), login, via_name)
         };
@@ -1834,21 +1866,19 @@ impl ManagerView {
         (head, failure)
     }
 
-    /// 这台主机的连接表单（和添加主机页是同一张，见 `host_form`）：第一次看「连接」时建，换了主机
-    /// 重建。没保存的修改切到别的项再回来还在。
-    fn conn_form(
-        &mut self,
-        key: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<HostForm>> {
+    /// 这台主机的连接设置（见 `host_conn`）：第一次看「连接」时建，换了主机重建。没保存的修改切到别的
+    /// 项再回来还在。
+    fn conn_form(&mut self, key: &str, cx: &mut Context<Self>) -> Option<Entity<HostConn>> {
         self.app.read(cx).server(key)?;
-        if self.conn_form.as_ref().is_none_or(|(id, _)| id != key) {
+        if (self.conn_form.as_ref()).is_none_or(|(form, _)| form.read(cx).id() != key) {
             let app = self.app.clone();
-            let form = cx.new(|cx| HostForm::new(app, Mode::Edit(key.to_string()), window, cx));
-            self.conn_form = Some((key.to_string(), form));
+            let form = cx.new(|cx| HostConn::new(app, key, cx));
+            let heard = cx.subscribe(&form, |_, _, event: &HostConnEvent, cx| match event {
+                HostConnEvent::Kept(id) => cx.emit(ManagerEvent::HostAdded(id.clone())),
+            });
+            self.conn_form = Some((form, heard));
         }
-        self.conn_form.as_ref().map(|(_, form)| form.clone())
+        self.conn_form.as_ref().map(|(form, _)| form.clone())
     }
 
     /// 「连接」右边的卡片：连没连上（版本、用时），连不上的原因，正在转发的端口；下面「连接」或
@@ -1961,15 +1991,18 @@ impl ManagerView {
                         .into_any_element(),
                 );
             }
-            buttons.push(div().flex_1().into_any_element());
-            buttons.push(
-                Button::new("server-disable")
-                    .small()
-                    .ghost()
-                    .label(tr("停用"))
-                    .on_click(toggle("disable", key, true))
-                    .into_any_element(),
-            );
+            // 插件自动列出的只读
+            if !fr_ui::settings::auto_listed(key) {
+                buttons.push(div().flex_1().into_any_element());
+                buttons.push(
+                    Button::new("server-disable")
+                        .small()
+                        .ghost()
+                        .label(tr("停用"))
+                        .on_click(toggle("disable", key, true))
+                        .into_any_element(),
+                );
+            }
         }
         let notice = notice.map(|notice| self.render_notice(key, notice, colors, cx));
         v_flex()
@@ -2982,7 +3015,7 @@ impl Render for ManagerView {
             parts.extend(failure.map(|notice| self.render_notice(&selected, notice, colors, cx)));
         } else if section == Section::Conn {
             // 表单在左（和添加主机页是同一张），状态在右
-            let form = self.conn_form(&selected, window, cx);
+            let form = self.conn_form(&selected, cx);
             let card = self.render_conn_card(&selected, colors, cx);
             parts.push(
                 h_flex()

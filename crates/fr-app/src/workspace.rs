@@ -401,9 +401,9 @@ impl Workspace {
         let host = {
             let app = app.read(cx);
             let host = role_host.unwrap_or_else(|| app.settings.host.clone());
-            match host == LOCAL || app.server(&host).is_some() {
-                true => host,
-                false => LOCAL.to_string(),
+            match app.server_gone(&host) {
+                true => LOCAL.to_string(),
+                false => host,
             }
         };
         manager.update(cx, |page, cx| page.set_host(host.clone(), cx));
@@ -1260,6 +1260,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let first = repo.map(|(entry, files)| crate::windows::First::Repo(entry, files));
+        // 不自动连接的（插件自动列出的都是）：打开它的窗口就是要用它
+        self.app.update(cx, |app, cx| {
+            if host != LOCAL && app.knows_server(&host) && !app.server_disabled(&host) {
+                drop(app.connect(&host, cx));
+            }
+        });
         cx.defer(move |cx| crate::windows::open(host, first, None, cx));
     }
 
@@ -1613,7 +1619,7 @@ impl Workspace {
         let gone = |entry: &RepoEntry| {
             entry.server.as_deref().is_some_and(|id| {
                 let direct = fr_ui::machines::split_relay(id).map_or(id, |(via, _)| via);
-                app.server(direct).is_none()
+                app.server_gone(direct)
             })
         };
         let (kept, closing): (Vec<&RepoTab>, Vec<&RepoTab>) = self

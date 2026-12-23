@@ -1,14 +1,18 @@
 //! 添加主机页（主机菜单里的「添加主机…」；原型见 `docs/design/host-pages/design-demos/
 //! host-pages-v3.html`）。
 //!
-//! 左边是主机表单（[`HostForm`]，和「管理此主机 → 连接」是同一张），右边一张卡片：还没开始连时列
+//! 左边是主机表单（[`HostForm`]，和「管理此主机 → 连接」是同一张；本机装着接入方式的插件时最上面选怎么接入，插件的
+//! 是 [`ReachForm`]），右边一张卡片：还没开始连时列
 //! 主机要求，点了「连接」以后是连到哪一步了。连上了给两个去处（在这个窗口打开、在新窗口打开）；连
 //! 不上写明原因，可以改了再连、「仍然保存」，取消就把它移除（连得上才算添加）。
 //!
 //! 第一次连接要确认的主机密钥指纹、要输入的密码照旧由连接时的对话框问（`prompt.rs`）。
 
-use fr_core::i18n::tr;
+use std::collections::HashMap;
+
+use fr_core::i18n::{tr, trc};
 use fr_core::tf;
+use fr_front::servers;
 use fr_ui::app_state::AppState;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
@@ -16,7 +20,8 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::host_form::{HostForm, HostFormEvent, Mode, Step};
+use crate::host_form::{FORM_WIDTH, HostForm, HostFormEvent, Mode, Step, field, way_chips};
+use crate::reach_form::{ReachForm, machine};
 
 pub enum HostAddEvent {
     /// 连上了，要看这台：`fresh` 是在新窗口里看
@@ -27,7 +32,11 @@ pub enum HostAddEvent {
 
 pub struct HostAdd {
     app: Entity<AppState>,
-    form: Entity<HostForm>,
+    /// 选着的接入方式（`插件/编号`）；SSH 是空的
+    way: String,
+    ssh: Entity<HostForm>,
+    /// 选过的插件接入方式的表单：改选回来填过的还在
+    plug: HashMap<String, Entity<ReachForm>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -45,19 +54,103 @@ impl HostAdd {
         ];
         Self {
             app,
-            form,
+            way: String::new(),
+            ssh: form,
+            plug: HashMap::new(),
             _subscriptions: subscriptions,
         }
     }
 
+    /// 选着的插件的表单；SSH 是 None。
+    fn reach(&self) -> Option<&Entity<ReachForm>> {
+        self.plug.get(&self.way)
+    }
+
     pub fn focus_address(&self, window: &mut Window, cx: &mut App) {
-        self.form
-            .update(cx, |form, cx| form.focus_address(window, cx));
+        match self.reach() {
+            Some(form) => form
+                .clone()
+                .update(cx, |form, cx| form.focus_first(window, cx)),
+            None => (self.ssh).update(cx, |form, cx| form.focus_address(window, cx)),
+        }
+    }
+
+    /// 改选接入方式：填过的都留着，各种都有的几样带过去。
+    fn pick(&mut self, way: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if way == self.way {
+            return;
+        }
+        if !way.is_empty() && !self.plug.contains_key(way) {
+            let Some(form) = ReachForm::open(&self.app, Mode::Add, way, window, cx) else {
+                return;
+            };
+            self._subscriptions
+                .push(cx.observe(&form, |_, _, cx| cx.notify()));
+            self._subscriptions
+                .push(cx.subscribe(&form, |_, _, _: &HostFormEvent, cx| {
+                    cx.emit(HostAddEvent::Close)
+                }));
+            self.plug.insert(way.to_string(), form);
+        }
+        // 上一种没连上的那台不留
+        let common = match self.reach().cloned() {
+            Some(form) => form.update(cx, |form, cx| {
+                form.discard(cx);
+                form.common(cx)
+            }),
+            None => self.ssh.update(cx, |form, cx| {
+                form.discard(cx);
+                form.common(cx)
+            }),
+        };
+        self.way = way.to_string();
+        match self.reach().cloned() {
+            Some(form) => form.update(cx, |form, cx| form.set_common(common, window, cx)),
+            None => (self.ssh).update(cx, |form, cx| form.set_common(common, window, cx)),
+        }
+        self.focus_address(window, cx);
+        cx.notify();
+    }
+
+    /// 走到哪一步了，存下的是哪台。
+    fn step(&self, cx: &App) -> (Step, String) {
+        let (step, added) = match self.reach() {
+            Some(form) => {
+                let form = form.read(cx);
+                (form.step(cx), form.added())
+            }
+            None => {
+                let form = self.ssh.read(cx);
+                (form.step(cx), form.added())
+            }
+        };
+        (step, added.cloned().unwrap_or_default())
+    }
+
+    /// 「接入方式」；本机没装这种插件时只有 SSH，不摆。
+    fn render_ways(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let ways = servers::reaches(&machine(self.app.read(cx)));
+        if ways.len() < 2 {
+            return None;
+        }
+        let ways = (ways.into_iter())
+            .map(|way| (way.id, way.name, way.icon))
+            .collect();
+        let fixed = matches!(self.step(cx).0, Step::Connecting(_) | Step::Ready(_));
+        let this = cx.entity().downgrade();
+        let pick = move |id: &str, window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.pick(id, window, cx)).ok();
+        };
+        let list = way_chips(ways, &self.way, fixed, pick, cx);
+        Some(field(trc("字段", "接入方式"), None, list, cx))
     }
 
     /// 关掉这一页（标签上的 ×、Ctrl+W）：连上了的留着，没连上的同「取消」。
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.form.update(cx, |form, cx| form.close(cx));
+        match self.reach().cloned() {
+            Some(form) => form.update(cx, |form, cx| form.close(cx)),
+            None => self.ssh.update(cx, |form, cx| form.close(cx)),
+        }
     }
 
     /// 右边：还没开始连时列主机要求，开始以后是连接到哪一步了。
@@ -77,10 +170,7 @@ impl HostAdd {
             .border_1()
             .border_color(border)
             .bg(panel);
-        let (step, id) = {
-            let form = self.form.read(cx);
-            (form.step(cx), form.added().cloned().unwrap_or_default())
-        };
+        let (step, id) = self.step(cx);
         let name = self.app.read(cx).machine_name(&id);
         let body = match step {
             Step::Form => {
@@ -98,16 +188,21 @@ impl HostAdd {
                 )
                 .child(row(tr("系统"), tr("x86_64 的 Linux 或 Windows")))
                 .child(row("Git", tr("2.31 及以上")))
-                .child(row(tr("登录"), tr("SSH 密钥或密码")))
+                .children((self.reach().is_none()).then(|| row(tr("登录"), tr("SSH 密钥或密码"))))
                 .child(
                     div()
                         .pt(px(2.))
                         .text_xs()
                         .text_color(muted)
                         .whitespace_normal()
-                        .child(tr(
-                            "首次连接时核对主机密钥指纹，并在主机的 ~/.kuai/ 安装 kuaid，无需 root 权限。",
-                        )),
+                        .child(match self.reach() {
+                            None => tr(
+                                "首次连接时核对主机密钥指纹，并在主机的 ~/.kuai/ 安装 kuaid，无需 root 权限。",
+                            ),
+                            Some(_) => {
+                                tr("首次连接时在主机的 ~/.kuai/ 安装 kuaid，无需 root 权限。")
+                            }
+                        }),
                 )
             }
             Step::Connecting(text) => card
@@ -196,7 +291,17 @@ impl HostAdd {
 }
 
 impl Render for HostAdd {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 选着的插件停用、卸载了：回到 SSH
+        let machine = machine(self.app.read(cx));
+        if !(servers::reaches(&machine).iter()).any(|way| way.id == self.way) {
+            self.pick("", window, cx);
+        }
+        let ways = self.render_ways(cx);
+        let form = match self.reach() {
+            Some(form) => form.clone().into_any_element(),
+            None => self.ssh.clone().into_any_element(),
+        };
         let progress = self.render_progress(cx);
         div()
             .id("host-add")
@@ -221,7 +326,14 @@ impl Render for HostAdd {
                         h_flex()
                             .items_start()
                             .gap(px(34.))
-                            .child(self.form.clone())
+                            .child(
+                                v_flex()
+                                    .w(px(FORM_WIDTH))
+                                    .flex_none()
+                                    .gap(px(14.))
+                                    .children(ways)
+                                    .child(form),
+                            )
                             .child(progress),
                     ),
             )

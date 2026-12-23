@@ -717,10 +717,15 @@ pub(super) fn cover(inner: Div, cx: &App) -> AnyElement {
 }
 
 fn title_row(mark: impl IntoElement, text: impl Into<SharedString>) -> Div {
-    h_flex()
-        .gap(px(10.))
-        .child(mark)
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(text.into()))
+    let text = text.into();
+    h_flex().gap(px(10.)).child(mark).child(
+        div()
+            .id("ssh-cover-title")
+            .test_support()
+            .aria_label(text.clone())
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(text),
+    )
 }
 
 /// 「正在连接 X…」。

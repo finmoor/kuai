@@ -186,6 +186,7 @@ impl SshPage {
             h_flex()
                 .id("ssh-source-trouble")
                 .test_support()
+                .aria_label(text.clone())
                 .w_full()
                 .mb(px(12.))
                 .pl(px(12.))
