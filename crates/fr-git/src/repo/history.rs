@@ -2747,9 +2747,10 @@ impl RepoView {
         let details_height = self.history.details_height;
         let details_width = self.history.details_width;
         // 改动视图看得见的宽度，去掉文件标题左边的折叠按钮、两边的内边距和滚动条的位置
-        let header_width =
-            (self.history.viewport_width - px(self.history.side_width) - details_width - px(64.))
-                .max(px(160.));
+        let room = self.history.viewport_width - px(self.history.side_width);
+        let header_width = (room - details_width - px(64.)).max(px(160.));
+        // 提交列表上面那一行放不下「文件历史…」的字：只留图标，不然右边被切掉
+        let tight = room < px(720.);
         let graph_width = match &self.history.load {
             Load::Ready { data, .. } => graph_paint::column_width(data.graph.max_lanes),
             _ => px(120.),
@@ -3007,7 +3008,7 @@ impl RepoView {
                                 .small()
                                 .ghost()
                                 .icon(ui::icon(IconName::FileClock))
-                                .label(tr("文件历史…"))
+                                .when(!tight, |button| button.label(tr("文件历史…")))
                                 .tooltip(tr("查看文件历史或逐行追溯"))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.pick_file(window, cx)),
