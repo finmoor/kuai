@@ -156,9 +156,20 @@ impl Hosts {
             let Some(plan) = plan else {
                 return self.forward_over(local, front, key, (listen, to), live);
             };
-            return self.retry_plain(plan, front, |plain| {
-                self.forward_once(plan, front, plain, (listen.0, (host, port)), live)
-            });
+            let (mut listen, strict) = listen;
+            for left in (0..3).rev() {
+                let ended = self.retry_plain(plan, front, |plain| {
+                    self.forward_once(plan, front, plain, (listen, (host, port)), live)
+                });
+                // 挑好以后、ssh 听上以前被别的程序占走了：换一个
+                let taken = (ended.as_ref().err())
+                    .is_some_and(|err| ApiError::code_of(err) == Some(ErrorCode::Conflict));
+                match free(0).filter(|_| taken && !strict && left > 0) {
+                    Some(port) => listen = port,
+                    None => return ended,
+                }
+            }
+            unreachable!("最后一次总是返回");
         };
         let stream = self.forward_on(local, front, (via, server), to)?;
         // 等它那边开起来：第一块是它那边监听的端口
