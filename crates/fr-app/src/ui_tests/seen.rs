@@ -62,11 +62,13 @@ async fn 别处看过的会话这边不再提示_这边看过的主机记下(
     .await;
     assert!(!host_seen(&ui, there) && !host_seen(&ui, here));
 
-    // 在别的电脑上看了一个：这边只去掉这一个
+    // 在别的电脑上看了一个：这边只去掉这一个。电脑忙得心跳超时的那一会儿两个都是「状态未知」，不算
     let seen = serde_json::json!({"ids": [there]});
     ui.kuai(&["api", "session.seen", &seen.to_string()]);
-    wait(cx, "别处看过的去掉", |cx| !unread(cx, there)).await;
-    assert!(cx.read(|cx| unread(cx, here)));
+    wait(cx, "只去掉别处看过的", |cx| {
+        !unread(cx, there) && unread(cx, here)
+    })
+    .await;
 
     // 在这边选中另一个，再回到 Git 页：主机记下
     in_window(cx, handle, |window, cx| {
