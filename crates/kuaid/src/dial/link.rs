@@ -245,8 +245,7 @@ impl Link {
         self.fail(match broken {
             Some(err) => Down::Broken(err),
             None => {
-                // 读标准错误的线程可能还没把最后几行收齐
-                std::thread::sleep(Duration::from_millis(50));
+                self.stderr.settle();
                 let said = self.stderr.tail();
                 match self.reach && !said.is_empty() {
                     true => Down::Far(tf!("主机连接已断开：{said}", said)),

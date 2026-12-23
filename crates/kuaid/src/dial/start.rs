@@ -1,10 +1,10 @@
 //! 在接好的管子上等主机的 kuaid 起来、和它握手；连不上时看出是哪一段，翻译成人看得懂的话。
 
-use crate::sync::LockExt as _;
+use crate::sync::{CondvarExt as _, LockExt as _};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -21,6 +21,9 @@ use super::pipes::{Ctl, Pipes};
 
 /// ssh 的标准错误留最后这么多，连接失败时拿来提示
 const STDERR_TAIL: usize = 4096;
+
+/// ssh 结束以后最多等这么久收齐它的标准错误：它的子进程可能还拿着那一头，等不到读完
+const STDERR_GRACE: Duration = Duration::from_secs(1);
 
 /// 一台跳板机在报错里怎么称呼。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -243,8 +246,7 @@ impl Forwarding {
     /// 等到 ssh 结束，返回它最后说的那句（没有是空的）。
     pub fn wait(self) -> String {
         let _ = self.ended.recv();
-        // 读线程可能还没把最后的报错收齐
-        std::thread::sleep(Duration::from_millis(50));
+        self.stderr.settle();
         fr_core::ssh::failure(&self.stderr.tail()).unwrap_or_default()
     }
 }
@@ -334,9 +336,26 @@ pub struct StderrLog {
     authenticated: AtomicUsize,
     /// 经跳板机连接时：最先以失败结束的是第几台跳板机的 ssh
     failed_hop: Mutex<Option<usize>>,
+    /// 读线程还没读到头
+    reading: Mutex<bool>,
+    ended: Condvar,
 }
 
 impl StderrLog {
+    /// ssh 结束了，等读线程把最后的报错收齐（最多 [`STDERR_GRACE`]）。电脑忙的时候要一会，漏了的话
+    /// 登录被拒绝会被当成一般的断开，一直重试。
+    pub fn settle(&self) {
+        let until = Instant::now() + STDERR_GRACE;
+        let mut reading = self.reading.locked();
+        while *reading {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            reading = self.ended.wait_timeout_locked(reading, left).0;
+        }
+    }
+
     fn line(&self, line: &str) {
         let line = line.trim_end_matches('\r');
         // 经跳板机连接时各个 ssh 都开着 LogLevel=VERBOSE，登录成功会打这一行
@@ -374,7 +393,10 @@ impl StderrLog {
 
 /// 在后台读 ssh 的标准错误，一行一行地记（见 [`StderrLog`]）。
 fn collect_stderr(mut stderr: impl Read + Send + 'static) -> Arc<StderrLog> {
-    let log = Arc::new(StderrLog::default());
+    let log = Arc::new(StderrLog {
+        reading: Mutex::new(true),
+        ..Default::default()
+    });
     let sink = log.clone();
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
@@ -395,6 +417,8 @@ fn collect_stderr(mut stderr: impl Read + Send + 'static) -> Arc<StderrLog> {
                 break;
             }
         }
+        *sink.reading.locked() = false;
+        sink.ended.notify_all();
     });
     log
 }
@@ -575,8 +599,7 @@ struct GaveUp {
 
 /// 不经 ssh 的没进去：照它的原话说。`noise`：标准输出里的（有的程序把错写在这里）。
 fn reach_error(name: &str, log: &StderrLog, noise: &[String], timed_out: bool) -> GaveUp {
-    // 读线程可能还没把最后的报错收齐
-    std::thread::sleep(Duration::from_millis(50));
+    log.settle();
     let stderr = log.tail();
     let lines: Vec<&str> = match stderr.is_empty() {
         true => noise.iter().map(String::as_str).collect(),
@@ -607,8 +630,7 @@ fn connect_error(
     jumps: &[Jump],
     timed_out: bool,
 ) -> GaveUp {
-    // 读线程可能还没把最后的报错收齐
-    std::thread::sleep(Duration::from_millis(50));
+    log.settle();
     let tail = log.tail.locked().clone();
     // 密码要向密钥来源取、没取到的：ssh 只会说登录被拒绝
     let told = askpass::told(&tail).filter(|_| ssh::refuses(&tail));
@@ -740,6 +762,25 @@ mod tests {
 
     fn details(err: &anyhow::Error) -> DialFailure {
         DialFailure::of(err).expect("登录阶段的失败带着细节")
+    }
+
+    #[test]
+    fn 报错来得晚也等它收齐() {
+        /// 过一会才说话的标准错误
+        struct Late(Option<&'static [u8]>);
+        impl Read for Late {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let Some(said) = self.0.take() else {
+                    return Ok(0);
+                };
+                std::thread::sleep(Duration::from_millis(200));
+                buf[..said.len()].copy_from_slice(said);
+                Ok(said.len())
+            }
+        }
+        let log = collect_stderr(Late(Some(b"u@h: Permission denied (password).\n")));
+        let failure = connect_error("u@h", &log, &[], &[], false);
+        assert!(details(&failed(&log, failure)).denied);
     }
 
     #[test]
