@@ -1538,6 +1538,7 @@ impl SshPage {
                             matches!(self.scene, Scene::Hosts | Scene::Form),
                             cx,
                         )
+                        .test_support()
                         .on_click(cx.listener(|this, _, window, cx| this.show_hosts(window, cx))),
                     )
                     .child(
@@ -1687,6 +1688,7 @@ impl SshPage {
             };
             div()
                 .id(id)
+                .test_support()
                 .h(px(26.))
                 .px(px(12.))
                 .flex()
@@ -1778,6 +1780,7 @@ impl SshPage {
                     this.detail = !this.detail;
                     cx.notify();
                 }))
+                .test_support()
         });
         let theme = cx.theme();
         let (fg, muted) = (theme.foreground, theme.muted_foreground);

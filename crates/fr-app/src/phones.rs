@@ -95,9 +95,14 @@ struct Home {
     destination: Option<String>,
 }
 
+/// 名单里手机连得上的：手机只会用 SSH 连。
+fn by_ssh(app: &AppState) -> impl Iterator<Item = &fr_ui::settings::Server> {
+    (app.settings.servers().iter()).filter(|server| server.reach.is_none())
+}
+
 /// 本机（手机登录的那台）。名单里认出就是本机的那条用它的名字和地址。
 fn local_home(app: &AppState) -> Home {
-    let mine = (app.settings.servers().iter()).find(|server| app.is_this_machine(&server.id));
+    let mine = by_ssh(app).find(|server| app.is_this_machine(&server.id));
     Home {
         id: LOCAL.to_string(),
         label: tr("本机").to_string(),
@@ -110,7 +115,7 @@ fn local_home(app: &AppState) -> Home {
 fn homes(app: &AppState) -> Vec<Home> {
     std::iter::once(local_home(app))
         .chain(
-            (app.settings.servers().iter())
+            by_ssh(app)
                 .filter(|server| !app.is_this_machine(&server.id))
                 .map(|server| Home {
                     id: server.id.clone(),
@@ -1767,7 +1772,7 @@ impl AddPhone {
     fn new(app: Entity<AppState>, page: WeakEntity<PhonesPage>, cx: &mut Context<Self>) -> Self {
         let state = app.read(cx);
         let home = local_home(state);
-        let others = (state.settings.servers().iter())
+        let others = by_ssh(state)
             .filter(|server| !state.is_this_machine(&server.id))
             .map(|server| Other {
                 name: server.name.clone(),

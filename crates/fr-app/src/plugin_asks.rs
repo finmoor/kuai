@@ -230,7 +230,7 @@ fn target(app: &AppState, ask: &FormAsk) -> Option<String> {
         return None;
     }
     let keys = std::iter::once(LOCAL.to_string())
-        .chain(app.settings.servers().iter().map(|one| one.id.clone()));
+        .chain(app.settings.every_server().map(|one| one.id.clone()));
     let home = keys
         .filter(|key| (app.live_conn(key)).is_some_and(|conn| conn.hello.machine == ask.machine))
         .find_map(|key| app.ssh_host(&key, &ask.server));

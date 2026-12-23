@@ -857,6 +857,7 @@ impl Render for WebView {
         let (go_back, go_forward) = (history(true), history(false));
         div()
             .id("web-view")
+            .test_support()
             .track_focus(&self.focus)
             .key_context("WebView")
             .relative()

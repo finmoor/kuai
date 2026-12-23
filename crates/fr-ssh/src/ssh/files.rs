@@ -2256,6 +2256,7 @@ impl FilesView {
                 move |this, window, cx| this.new_folder(side, window, cx),
             ));
         }
+        let tools = tools.into_iter().map(|tool| tool.test_support());
         let bar = h_flex()
             .h(px(HEAD))
             .flex_none()

@@ -2,7 +2,9 @@
 //! 数据在 fr-ui 的 `ssh_state`。
 
 pub mod host_add;
+pub mod host_conn;
 pub mod host_form;
 pub mod load;
+mod reach_form;
 pub mod source_form;
 pub mod ssh;

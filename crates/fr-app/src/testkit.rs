@@ -36,6 +36,8 @@ pub struct Ui {
     kuaid: PathBuf,
     /// [`Self::isolate_shell`] 改掉的 `HOME` 原来的值，丢弃时放回
     restore: Vec<(&'static str, Option<OsString>)>,
+    /// [`Self::inside`] 里面那台的主目录
+    inside: Option<PathBuf>,
     _lock: MutexGuard<'static, ()>,
 }
 
@@ -89,6 +91,7 @@ impl Ui {
             dir,
             kuaid,
             restore: Vec::new(),
+            inside: None,
             _lock: lock,
         }
     }
@@ -128,6 +131,26 @@ impl Ui {
         self.restore.push((key, std::env::var_os(key)));
         // SAFETY: 同 `Ui::new`
         unsafe { std::env::set_var(key, store) };
+    }
+
+    /// 替身的 `docker`（见 kuaid 的 `native::fake::stand_in`）：用它 `exec` 进到的是另一个主目录，那里的
+    /// kuaid 由客户端装。在 [`Self::workspace`] 之前调（常驻进程带着环境变量启动）；回替身的路径。
+    pub fn inside(&mut self) -> PathBuf {
+        let home = self.dir.join("inside");
+        std::fs::create_dir_all(&home).unwrap();
+        for (key, path) in [("FR_TEST_INSIDE", &home), ("FR_TEST_KUAID", &self.kuaid)] {
+            self.restore.push((key, std::env::var_os(key)));
+            // SAFETY: 同 `Ui::new`
+            unsafe { std::env::set_var(key, path) };
+        }
+        self.inside = Some(home);
+        let exe = (self.dir.join("docker")).with_extension(std::env::consts::EXE_EXTENSION);
+        if std::fs::hard_link(&self.kuaid, &exe).is_err() {
+            std::fs::copy(&self.kuaid, &exe).unwrap();
+        }
+        // 换了名字的程序头一回起要等杀毒软件看完，忙的时候十几秒
+        let _ = std::process::Command::new(&exe).arg("version").output();
+        exe
     }
 
     /// 用测试的 kuaid 跑一条 `kuai` 命令（连的是测试的常驻进程），返回标准输出；失败 panic。
@@ -275,10 +298,14 @@ impl Drop for Ui {
                 }
             }
         }
-        let _ = std::process::Command::new(&self.kuaid)
-            .arg("--stop")
-            .env("FR_KUAID_HOME", self.dir.join("kuaid-home"))
-            .output();
+        for home in [Some(self.dir.join("kuaid-home")), self.inside.take()] {
+            let Some(home) = home else { continue };
+            let _ = std::process::Command::new(&self.kuaid)
+                .arg("--stop")
+                .env("FR_KUAID_HOME", &home)
+                .env("HOME", &home)
+                .output();
+        }
         // 程序文件要等进程真的退出才删得掉
         for _ in 0..50 {
             if std::fs::remove_dir_all(&self.dir).is_ok() {

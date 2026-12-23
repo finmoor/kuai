@@ -13,7 +13,9 @@ use gpui_kit::component::button::Button;
 
 use super::plug_form::{PlugEvent, PlugForm, Trial};
 use super::*;
-use crate::host_form::{Carry, FORM_WIDTH, HostForm, HostFormEvent, Mode, Outline, Step, field};
+use crate::host_form::{
+    Carry, FORM_WIDTH, HostForm, HostFormEvent, Mode, Outline, Step, field, way_chips,
+};
 
 pub(super) enum FormEvent {
     /// 不加了、改完了：回主机页
@@ -106,10 +108,15 @@ pub(super) fn chain(stops: Vec<(SharedString, SharedString, Stop)>, cx: &App) ->
 
 /// 卡片最上面一行：状态的点（或转圈）和一句话。
 pub(super) fn head(mark: AnyElement, text: impl Into<SharedString>) -> Div {
-    h_flex()
-        .gap(px(8.))
-        .child(mark)
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(text.into()))
+    let text = text.into();
+    h_flex().gap(px(8.)).child(mark).child(
+        div()
+            .id("remote-form-state")
+            .test_support()
+            .aria_label(text.clone())
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(text),
+    )
 }
 
 pub(super) fn dot(color: Hsla) -> AnyElement {
@@ -352,49 +359,14 @@ impl FormPage {
         if ways.len() < 2 {
             return None;
         }
-        let theme = cx.theme();
-        let (primary, muted, hover) = (theme.primary, theme.muted_foreground, theme.list_hover);
-        let (line, fg) = (ui::tones(cx).line_strong, theme.foreground);
-        let list = ways.into_iter().enumerate().map(|(at, way)| {
-            let on = way.id == self.way;
-            let still = fixed && !on;
-            let color = if on { primary } else { muted };
-            let icon = match way.id.is_empty() {
-                true => Icon::new(IconName::Server)
-                    .size(px(14.))
-                    .text_color(color)
-                    .into_any_element(),
-                false => ui::plugin_mark(&way.icon, 14., color),
-            };
-            h_flex()
-                .id(("remote-way", at))
-                .test_support()
-                .aria_label(way.name.clone())
-                .h(px(30.))
-                .pl(px(9.))
-                .pr(px(11.))
-                .gap(px(7.))
-                .rounded(px(7.))
-                .border_1()
-                .text_size(ui::text_px(13.))
-                .map(|chip| match on {
-                    true => chip
-                        .border_color(primary)
-                        .text_color(primary)
-                        .bg(primary.opacity(0.08)),
-                    false => chip.border_color(line).text_color(fg),
-                })
-                .when(still, |chip| chip.opacity(0.45))
-                .when(!still && !on, |chip| {
-                    let id = way.id.clone();
-                    chip.cursor_pointer().hover(|s| s.bg(hover)).on_click(
-                        cx.listener(move |this, _, window, cx| this.pick(&id, window, cx)),
-                    )
-                })
-                .child(icon)
-                .child(way.name)
-        });
-        let list = h_flex().flex_wrap().gap(px(6.)).children(list);
+        let ways = (ways.into_iter())
+            .map(|way| (way.id, way.name, way.icon))
+            .collect();
+        let this = cx.entity().downgrade();
+        let pick = move |id: &str, window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.pick(id, window, cx)).ok();
+        };
+        let list = way_chips(ways, &self.way, fixed, pick, cx);
         Some(field(trc("字段", "连接方式"), None, list, cx))
     }
 
@@ -551,7 +523,6 @@ impl Render for FormPage {
             .pt(px(25.))
             .child(
                 v_flex()
-                    .id("remote-form-card")
                     .gap(px(10.))
                     .p(px(18.))
                     .rounded(px(10.))

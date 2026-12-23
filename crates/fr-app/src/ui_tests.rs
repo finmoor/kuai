@@ -28,6 +28,8 @@ mod plugins_store;
 mod preview;
 mod preview_diff;
 mod providers;
+mod reach;
+mod remote;
 mod seen;
 mod unwritable;
 
