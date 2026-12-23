@@ -6,6 +6,7 @@ pub mod form;
 pub mod links;
 pub mod remote;
 pub mod servers;
+pub mod ssh;
 pub mod store;
 pub mod system;
 pub mod tasks;
