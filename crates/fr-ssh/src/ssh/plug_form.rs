@@ -499,9 +499,17 @@ impl PlugForm {
             (_, None) => return self.problem = Some(tr("主机未连接").into()),
         };
         self.test = Some(Trial::Running);
-        let asked = fr_channel::plugin_finished::<Connected>(conn.plugin_connect_test(&ask));
+        let work = conn.plugin_connect_test(&ask);
+        // 改已有的写它存着的名字，没存下的写填着的（没填名称的是地址）
+        let name = match &self.base {
+            Some(base) if !base.name.is_empty() => base.name.clone(),
+            _ => (self.stops(cx).pop()).map_or_else(String::new, |stop| stop.name),
+        };
+        let about = fr_ui::plugin_work::about(work.owner, name);
+        let asked = fr_channel::plugin_finished::<Connected>(work);
         self.testing = Some(cx.spawn(async move |this, cx| {
             let got = asked.await;
+            drop(about);
             this.update(cx, |this, cx| {
                 this.test = match got {
                     Ok(done) => Some(Trial::Passed(done.message.into())),
@@ -748,7 +756,12 @@ impl Render for PlugForm {
                 .ok();
             },
         );
-        let name = field(tr("名称"), None, Input::new(&self.name), cx);
+        let name = field(
+            tr("名称"),
+            None,
+            Input::new(&self.name).aria_label(tr("名称")),
+            cx,
+        );
         let group = field(tr("分组"), None, group, cx);
         v_flex()
             .w(px(FORM_WIDTH))

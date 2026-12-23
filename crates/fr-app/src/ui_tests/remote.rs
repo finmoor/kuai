@@ -6,6 +6,7 @@ use gpui_kit::App;
 
 use super::plugins::install;
 use super::*;
+use crate::testkit::until;
 
 /// 连接方式 `box`（终端）、`disk`（文件，只能上传）、`panel`（网页），来源 `lab`（列一台 SSH 的、一台 `box` 的）。
 /// 地址是 `down` 的都连不上。
@@ -79,7 +80,7 @@ id = "tag"
 label = "标签"
 "#,
     r#"
-const { fail, serve, webPage } = require("./kuai.js");
+const { askUser, fail, serve, webPage } = require("./kuai.js");
 if (process.env.TARGET) {
   const { host, password } = JSON.parse(process.env.TARGET);
   if (host === "down") {
@@ -94,7 +95,15 @@ if (process.env.TARGET) {
     if (host === "down") throw fail("对方没有应答");
   };
   serve({
-    "connect.test": ({ values }) => (check(values), { message: `测到 ${values.host}` }),
+    "connect.test": async ({ values, by }) => {
+      check(values);
+      if (values.host === "ask") {
+        const fields = [{ id: "code", label: "验证码" }];
+        const { code } = await askUser(by, { title: "验证码", fields });
+        return { message: `验证码 ${code}` };
+      }
+      return { message: `测到 ${values.host}` };
+    },
     "connect.open": async ({ key, values, view }) => {
       if (view === "files") return check(values), { files: { root: "/", can: ["write"] } };
       if (view === "web") {
@@ -230,6 +239,49 @@ async fn 添加主机_选连接方式_测试_连不上改了再连_连上了转�
     let id = ui.kuai(&["session", "list", "-q"]);
     let screen = ui.kuai(&["session", "capture", id.trim()]);
     assert!(screen.contains("到了 10.0.0.9 密码 hunter"), "{screen}");
+    ui.finish(cx);
+}
+
+/// 没存下的主机没有编号，途中要人填的写明是填着的哪一台。
+#[gpui_kit::test]
+async fn 测试连接途中要填的_写明是哪台(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let (handle, _app, _ws) = open(&ui, cx).await;
+    in_window(cx, handle, |window, cx| window.click("ssh-add-host", cx));
+    cx.wait_for(handle, WAIT, |window, _| way(window, "控制台").is_some())
+        .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(way(window, "控制台").unwrap(), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "host-test"))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        fill(window, ("plugin-field", 0), "ask", cx)
+    });
+    // 没填名称的写地址，填了的写名称
+    for (name, who) in [(None, "ask"), (Some("机柜三"), "机柜三")] {
+        in_window(cx, handle, |window, cx| {
+            if let Some(name) = name {
+                click_label(window, "名称", cx);
+                window.input(name, cx);
+            }
+        });
+        in_window(cx, handle, |window, cx| window.click("host-test", cx));
+        until(cx, handle, "问验证码，写着是哪台", |window, _| {
+            label(window, "plugin-ask-who") == format!("{who} · 插件 links")
+        })
+        .await;
+        in_window(cx, handle, |window, cx| {
+            let field = crate::testkit::find_in(window, "plugin-ask", ("plugin-field", 0usize));
+            assert!(field.is_some());
+            window.input("1234", cx);
+            window.press("enter", cx);
+        });
+        until(cx, handle, "连接成功", |window, _| {
+            !shown(window, "plugin-ask") && label(window, "remote-form-state") == "连接成功"
+        })
+        .await;
+    }
     ui.finish(cx);
 }
 
