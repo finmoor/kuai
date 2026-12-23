@@ -2812,10 +2812,7 @@ fn 找路_经名单里的主机开连接_字节来回_结果记下() {
     assert!(!tries[fr_core::store::DIRECT].ok);
 
     // 主机那边也连不上的：报原因
-    let refused = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let refused = spare_port();
     let open = json!({ "host": "127.0.0.1", "port": refused, "wait": 8000, "via": "s1" });
     let error = failed_or_said(&mut a, open);
     assert!(error.contains(fr_core::i18n::tr("连接被拒绝")), "{error}");
@@ -2829,13 +2826,9 @@ fn 插件在别的主机上开的网页_经链路转给浏览器() {
     world.host.entry.store(true, Ordering::SeqCst);
     let web = &world.local.web;
     web.set_verify(Box::new(|typed| Ok(typed == "right")));
-    let port = {
-        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        probe.local_addr().unwrap().port()
-    };
     let set = fr_core::web::Set {
         enabled: Some(true),
-        port: Some(port),
+        port: Some(spare_port()),
         origin: None,
     };
     let port = Web::set(&world.local, set).unwrap().listening.unwrap();
@@ -2899,11 +2892,7 @@ fn 插件在别的主机上开的网页_经链路转给浏览器() {
     );
     assert!(reply.contains("sandbox allow-scripts allow-forms"));
     // 端口上没人听了：说原因
-    let gone = {
-        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        probe.local_addr().unwrap().port()
-    };
-    held.web(page(gone)).unwrap();
+    held.web(page(spare_port())).unwrap();
     wait_until("换到新的端口", || {
         send(&format!("GET {path}"), "").starts_with("HTTP/1.1 502")
     });
