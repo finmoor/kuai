@@ -106,13 +106,11 @@ fn end(pid: u32) {
 #[test]
 fn 工时_worklog_工作和等待各算各的_导出() {
     let Some(mut pi) = Pi::new() else { return };
-    // 导出到测试的主目录里
-    let own = pi.home.dir.join("me");
+    // 导出到测试的主目录里：别的系统上 HOME 已经是它
+    let own = pi.home.dir.join(if cfg!(windows) { "me" } else { "" });
     std::fs::create_dir_all(own.join("Downloads")).unwrap();
     let own_text = own.to_string_lossy().into_owned();
-    for name in ["HOME", "USERPROFILE"] {
-        pi.home.env.push((name.into(), own_text.clone()));
-    }
+    pi.home.env.push(("USERPROFILE".into(), own_text));
     let home = &pi.home;
     // 装 pi 的插件时起的那个还是原来的环境变量
     home.stop();
