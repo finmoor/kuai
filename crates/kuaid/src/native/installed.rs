@@ -567,7 +567,10 @@ impl Installed {
             match newer {
                 Ok(None) => {}
                 Ok(newer) => drop(found.insert(name, newer)),
-                Err(_) => drop(found.insert(name, None)),
+                Err(err) => {
+                    crate::daemon::log(&format!("插件 {name} 检查更新没做成：{err}"));
+                    found.insert(name, None);
+                }
             }
         }
         let mut updates = self.updates.locked();
