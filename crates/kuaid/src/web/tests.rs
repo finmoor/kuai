@@ -573,8 +573,9 @@ fn 经反向代理来的认外部地址() {
 
 #[test]
 fn 端口被占用换下一个() {
-    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let port = taken.local_addr().unwrap().port();
+    // 系统随手分配的可能紧挨着它留着不给用的一段，后面几个都监听不上
+    let port = spare_port();
+    let _taken = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
     let host = host();
     let set = Set {
         port: Some(port),
