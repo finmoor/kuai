@@ -1267,7 +1267,7 @@ impl Drop for Live {
             task.abort();
         }
         self.inner.clear_conn(&self.id, &self.conn);
-        self.conn.close("手机断开".into());
+        self.conn.close(fr_core::i18n::tr("主机连接已断开").into());
     }
 }
 

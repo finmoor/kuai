@@ -489,10 +489,11 @@ fun ChatBody(
             }
             // 等确认时收起：输入框这时用来写拒绝的说明
             val now = info
-            if (live && ask == null && now != null) {
+            val menu = typing?.menu?.collectAsState()?.value
+            // 横屏打字时只剩一条缝：有候选的先让给候选
+            if (live && ask == null && now != null && !(menu != null && headerHidden())) {
                 SetRow(now, tool, onModel = { sheet = ChatSheet.MODEL }, onMode = { sheet = ChatSheet.MODE })
             }
-            val menu = typing?.menu?.collectAsState()?.value
             if (menu != null && live) {
                 BackHandler { typing.dismiss() }
                 TokenMenuView(menu, Modifier.weight(1f, fill = false).padding(start = 12.dp, end = 12.dp, top = 4.dp)) { item ->

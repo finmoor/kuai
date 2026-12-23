@@ -113,7 +113,7 @@ fun HomeTabs(tab: HomeTab, attention: Int, plugins: Boolean, onPick: (HomeTab) -
             Row(
                 Modifier
                     .weight(1f)
-                    .height(36.dp)
+                    .heightIn(min = 36.dp)
                     .then(if (on) Modifier.shadow(2.dp, shape) else Modifier)
                     .clip(shape)
                     .background(if (on) p.raised else Color.Transparent)

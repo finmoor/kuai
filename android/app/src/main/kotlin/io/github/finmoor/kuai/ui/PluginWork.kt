@@ -75,6 +75,9 @@ import kotlinx.coroutines.launch
 /** 一条提示。 */
 internal class DeskNote(val title: String, val text: String, val bad: Boolean)
 
+/** 提示的标题：菜单、按钮上表示还要填的「…」不带。 */
+private fun titled(name: String) = name.removeSuffix("…")
+
 /** 往对话的输入框里接一段字：开着的直接接上，没开着的先记着，打开时就在里面。键是「主机/会话」。 */
 internal object ChatDrafts {
     private val open = HashMap<String, (String) -> Unit>()
@@ -126,7 +129,7 @@ internal class PluginDesk(
     var toPage: (String) -> Unit = {}
 
     fun fail(name: String, reason: String) {
-        note = DeskNote(context.getString(R.string.work_failed, name), reason, bad = true)
+        note = DeskNote(context.getString(R.string.work_failed, titled(name)), reason, bad = true)
     }
 
     /** 做 `name`：做完照它回的办，没做成的写原因。`before`：办之前先做的；`onLeave` 见 [settle]。 */
@@ -142,7 +145,7 @@ internal class PluginDesk(
     /** 照插件回的办：`name` 是做了什么（提示的标题）。表单各格的原因由表单自己写。插了字的调 `onLeave`。 */
     suspend fun settle(name: String, done: WorkDone, onLeave: () -> Unit = {}) {
         if (done.copy.isNotEmpty()) clipboard.put(done.copy)
-        if (done.note.isNotEmpty()) note = DeskNote(name, done.note, bad = false)
+        if (done.note.isNotEmpty()) note = DeskNote(titled(name), done.note, bad = false)
         done.insert?.let { insert(it, stay = done.open != null) }
         when (val open = done.open) {
             is WorkOpen.Session -> openSession(open.session)

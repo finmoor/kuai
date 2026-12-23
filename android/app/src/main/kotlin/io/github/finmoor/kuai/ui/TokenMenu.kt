@@ -119,14 +119,16 @@ internal fun TokenMenuView(menu: TokenMenu, modifier: Modifier = Modifier, onPic
     val p = kuai
     val shape = RoundedCornerShape(16.dp)
     val list = rememberLazyListState()
+    // 横屏打着字只剩一行高：分组的标题让给候选
+    val tight = headerHidden()
     LaunchedEffect(menu.sections) { list.scrollToItem(0) }
     LazyColumn(
         state = list,
-        contentPadding = PaddingValues(vertical = 6.dp),
+        contentPadding = PaddingValues(vertical = if (tight) 0.dp else 6.dp),
         modifier = modifier.fillMaxWidth().heightIn(max = 280.dp).clip(shape).background(p.raised).border(1.dp, p.line, shape),
     ) {
         if (menu.sections.isEmpty()) {
-            item { SectionHead(TokenSection(stringResource(R.string.files_group), "", "", emptyList())) }
+            if (!tight) item { SectionHead(TokenSection(stringResource(R.string.files_group), "", "", emptyList())) }
             item {
                 Text(
                     stringResource(if (menu.searching) R.string.finding else R.string.no_match),
@@ -137,7 +139,7 @@ internal fun TokenMenuView(menu: TokenMenu, modifier: Modifier = Modifier, onPic
             }
         }
         menu.sections.forEach { section ->
-            item { SectionHead(section) }
+            if (!tight) item { SectionHead(section) }
             items(section.items) { one -> TokenLine(one, menu.kind) { onPick(one) } }
         }
     }

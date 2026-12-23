@@ -120,6 +120,7 @@ internal fun PluginForm(
             cell.kind == "choice" -> FieldBox(cell, error) {
                 PickBox(cell.options.firstOrNull { it.value == value }?.label ?: cell.placeholder) { picking = cell }
             }
+            cell.multiline -> FieldBox(cell, error) { Lines(value, cell.placeholder) { put(cell, it) } }
             else -> Field(cell, value, cell.hint, error, { put(cell, it) })
         }
     }
@@ -287,6 +288,26 @@ private fun Input(
                     inner()
                 }
                 trailing?.invoke()
+            }
+        },
+    )
+}
+
+/** 能写几行的：起码四行，写多了自己长高；回车是换行。 */
+@Composable
+private fun Lines(value: String, hint: String, onChange: (String) -> Unit) {
+    val p = kuai
+    BasicTextField(
+        value = value,
+        onValueChange = onChange,
+        minLines = 4,
+        textStyle = TextStyle(color = p.fg, fontSize = 15.5.sp, lineHeight = 23.sp),
+        cursorBrush = SolidColor(p.accText),
+        modifier = Modifier.fillMaxWidth(),
+        decorationBox = { inner ->
+            Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp)) {
+                if (value.isEmpty() && hint.isNotEmpty()) Text(hint, color = p.dim, fontSize = 15.sp, lineHeight = 23.sp)
+                inner()
             }
         },
     )
