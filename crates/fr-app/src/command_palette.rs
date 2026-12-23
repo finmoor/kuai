@@ -43,6 +43,8 @@ pub struct CommandRow {
     pub name: SharedString,
     /// 哪一类（「Git」「页面」「设置」……）
     pub group: SharedString,
+    /// 还能搜到它的字，不显示
+    pub also: &'static str,
     /// 快捷键，写成 `Ctrl+Shift+F`；没有是空的
     pub keys: SharedString,
     /// 现在用不了的原因
@@ -256,10 +258,13 @@ impl Palette {
 
     /// 匹配的命令。没输入字时：最近用过的在前，再是别的能用的。输入了字：能用的在前，按对得多准排。
     fn command_items(&self, tokens: &[String]) -> Vec<Item> {
-        let keys: Vec<palette::CommandKey> = (self.commands.iter())
-            .map(|command| palette::CommandKey {
+        let groups: Vec<String> = (self.commands.iter())
+            .map(|command| format!("{} {}", command.group, command.also))
+            .collect();
+        let keys: Vec<palette::CommandKey> = (self.commands.iter().zip(&groups))
+            .map(|(command, group)| palette::CommandKey {
                 name: &command.name,
-                group: &command.group,
+                group,
                 off: command.why_not.is_some(),
                 recent: self.recent.iter().position(|recent| *recent == command.id),
             })

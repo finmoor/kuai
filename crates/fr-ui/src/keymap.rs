@@ -163,7 +163,7 @@ fn rows() -> Vec<Row> {
         // 终端里的程序分不出 Ctrl+Shift+A 和 Ctrl+A，留给 Kuai；Ctrl+Shift+N 同理
         ("page.hub", Page, tr_key("会话页"), "", &["ctrl-shift-a"], Keep, Some(|| Box::new(crate::ShowTerminals))),
         // 同上：终端里的程序收到的是 Ctrl+H（退格），分不出带没带 Shift
-        ("page.ssh", Page, tr_key("SSH 页"), "", &["ctrl-shift-h"], Keep, Some(|| Box::new(crate::ShowSsh))),
+        ("page.ssh", Page, tr_key("远程页"), "", &["ctrl-shift-h"], Keep, Some(|| Box::new(crate::ShowSsh))),
         ("new.default", NewTerminal, tr_key("新建会话"), tr_key("在当前仓库中运行默认预设"), &["ctrl-shift-`"], Keep, Some(|| Box::new(crate::NewTerminal))),
         ("new.pick", NewTerminal, tr_key("选择仓库新建会话"), "", &["ctrl-shift-n"], Keep, Some(|| Box::new(crate::PickNewTerminal))),
         ("hub.prev", Hub, tr_key("上一个终端"), tr_key("焦点在终端中时也可用"), &["ctrl-shift-up"], Fixed, None),
