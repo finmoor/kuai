@@ -418,10 +418,13 @@ private fun HostLine(row: SshHostRow, color: Color?, busy: Boolean, onInfo: () -
                 )
                 if (row.route.isNotEmpty()) RouteTag(row.route, row.pinned)
             }
+            val more = listOfNotNull(row.kind.ifEmpty { null }, if (row.off) stringResource(R.string.offline) else null).joinToString(" · ")
+            // 容器这类的地址就是名字：不写两遍
+            val address = row.address.takeIf { it.isNotEmpty() && (it != row.name || more.isEmpty()) }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (row.address.isNotEmpty()) {
+                if (address != null) {
                     Text(
-                        row.address,
+                        address,
                         color = p.mute,
                         fontSize = 13.sp,
                         fontFamily = FontFamily.Monospace,
@@ -430,9 +433,8 @@ private fun HostLine(row: SshHostRow, color: Color?, busy: Boolean, onInfo: () -
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 }
-                val more = listOfNotNull(row.kind.ifEmpty { null }, if (row.off) stringResource(R.string.offline) else null).joinToString(" · ")
                 if (more.isNotEmpty()) {
-                    Text(if (row.address.isEmpty()) more else "· $more", color = p.mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (address == null) more else "· $more", color = p.mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

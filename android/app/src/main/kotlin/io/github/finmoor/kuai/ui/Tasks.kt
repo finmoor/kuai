@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -369,16 +370,16 @@ fun TaskScreen(core: Core, host: HostView, task: TaskView, onBack: () -> Unit, o
 private fun opens(run: RunView): Boolean =
     run.term != null || run.answer || run.screen || run.state == RunState.FAILED || run.canContinue || run.chat != null
 
-/** 浅底的按钮，占满一行。 */
+/** 浅底的按钮，占满一行。`tall`：和 [WideButton] 摆在一起，一样高；`fill`：弹层里底色和 `surf` 一样，另给一个。 */
 @Composable
-internal fun SecondaryButton(text: String, icon: Int? = null, busy: Boolean = false, onClick: () -> Unit) {
+internal fun SecondaryButton(text: String, icon: Int? = null, busy: Boolean = false, tall: Boolean = false, fill: Color = kuai.surf, onClick: () -> Unit) {
     val p = kuai
     Row(
         Modifier
             .fillMaxWidth()
-            .height(48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(p.surf)
+            .height(if (tall) 52.dp else 48.dp)
+            .clip(RoundedCornerShape(if (tall) 16.dp else 14.dp))
+            .background(fill)
             .clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -390,7 +391,7 @@ internal fun SecondaryButton(text: String, icon: Int? = null, busy: Boolean = fa
                 Ico(icon, p.fg, size = 17.dp)
                 Spacer(Modifier.size(8.dp))
             }
-            Text(text, color = p.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(text, color = p.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

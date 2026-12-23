@@ -9,7 +9,7 @@
 //! - 只在 Kuai 里打开（App 到后台连接会断）；界面放下 [`WebForward`] 就停。
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -76,6 +76,8 @@ impl Drop for WebForward {
 struct Target {
     hosts: Vec<&'static str>,
     port: u16,
+    /// 是插件的网页：它在主机上的端口，头照 [`crate::webpage`] 改
+    page: Option<u16>,
 }
 
 #[uniffi::export]
@@ -83,8 +85,25 @@ impl Core {
     /// 在手机上打开主机 `host` 上的本机网址 `url`（[`fr_core::term_link::loopback`] 认得出的）。要等
     /// 一会儿（别的主机要先转到电脑上）：在后台线程上调。
     pub fn forward_url(&self, host: String, url: String) -> Result<Arc<WebForward>, CoreError> {
+        self.forward(&host, &url, false)
+    }
+
+    /// 在手机上打开主机 `host` 上插件的网页（端口、路径照 [`fr_front::view::ViewWeb`]），放在沙盒的框里。要等
+    /// 一会儿：在后台线程上调。
+    pub fn forward_page(
+        &self,
+        host: String,
+        port: u16,
+        path: String,
+    ) -> Result<Arc<WebForward>, CoreError> {
+        self.forward(&host, &format!("http://127.0.0.1:{port}{path}"), true)
+    }
+}
+
+impl Core {
+    fn forward(&self, host: &str, url: &str, page: bool) -> Result<Arc<WebForward>, CoreError> {
         let (port, tail) =
-            fr_core::term_link::loopback(&url).ok_or_else(|| failed(tr("不是主机上的本机地址")))?;
+            fr_core::term_link::loopback(url).ok_or_else(|| failed(tr("不是主机上的本机地址")))?;
         let scheme = url
             .split("://")
             .next()
@@ -98,18 +117,20 @@ impl Core {
         let mut tasks = Vec::new();
         let target = match host == HUB {
             true => Target {
-                hosts: match url_host(&url).as_str() {
+                hosts: match url_host(url).as_str() {
                     "[::1]" | "::1" => vec!["::1", "127.0.0.1"],
                     _ => vec!["127.0.0.1", "::1"],
                 },
                 port,
+                page: page.then_some(port),
             },
             false => {
-                let (forwarded, keep) = forward_on_hub(self, &host, port, broken.clone())?;
+                let (forwarded, keep) = forward_on_hub(self, host, port, broken.clone())?;
                 tasks.push(keep);
                 Target {
                     hosts: vec!["127.0.0.1"],
                     port: forwarded,
+                    page: page.then_some(port),
                 }
             }
         };
@@ -122,7 +143,7 @@ impl Core {
             .port();
         tasks.push(runtime().spawn(serve(inner, listener, target)));
         // 原地址写的是 localhost 的照旧（页面里的地址对得上），别的写法换成 127.0.0.1
-        let shown_host = match url_host(&url).to_ascii_lowercase().as_str() {
+        let shown_host = match url_host(url).to_ascii_lowercase().as_str() {
             "localhost" => "localhost",
             _ => "127.0.0.1",
         };
@@ -210,7 +231,7 @@ async fn bind(port: u16) -> std::io::Result<TcpListener> {
 async fn serve(inner: Arc<Inner>, listener: TcpListener, target: Target) {
     let target = Arc::new(target);
     // 上次通的那种写法先试
-    let preferred = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let preferred = Arc::new(AtomicUsize::new(0));
     loop {
         let Ok((socket, _)) = listener.accept().await else {
             continue;
@@ -228,8 +249,22 @@ async fn pipe(
     inner: &Inner,
     mut socket: TcpStream,
     target: &Target,
-    preferred: &std::sync::atomic::AtomicUsize,
+    preferred: &AtomicUsize,
 ) -> anyhow::Result<()> {
+    if let Some(own) = target.page {
+        return crate::webpage::relay(socket, own, open(inner, target, preferred)).await;
+    }
+    let mut stream = open(inner, target, preferred).await?;
+    let _ = tokio::io::copy_bidirectional(&mut socket, &mut stream).await;
+    Ok(())
+}
+
+/// 开一条到电脑那边的通道，地址的几种写法依次试。
+async fn open(
+    inner: &Inner,
+    target: &Target,
+    preferred: &AtomicUsize,
+) -> anyhow::Result<russh::ChannelStream<russh::client::Msg>> {
     let session = inner
         .hub_session()
         .ok_or_else(|| anyhow::anyhow!(tr("主机未连接")))?;
@@ -242,9 +277,7 @@ async fn pipe(
         match session.direct(target.hosts[at], target.port).await {
             Ok(channel) => {
                 preferred.store(at, Ordering::Relaxed);
-                let mut stream = channel.into_stream();
-                let _ = tokio::io::copy_bidirectional(&mut socket, &mut stream).await;
-                return Ok(());
+                return Ok(channel.into_stream());
             }
             Err(err) => last = Some(err),
         }

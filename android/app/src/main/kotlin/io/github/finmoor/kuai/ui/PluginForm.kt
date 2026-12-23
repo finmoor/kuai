@@ -59,8 +59,9 @@ import kotlinx.coroutines.delay
 /** 打开时各格里写着的（编号 → 文字，开关是 true、false）。 */
 internal fun typedOf(cells: List<FormCell>): Map<String, String> = cells.associate { it.id to it.text }
 
-/** 表单要问主机的：`from` 是选项由插件现给的格去问谁，没有的照普通的文字填；`refs`：密码能写成引用（向密钥来源取）。 */
-internal class FormSide(val core: Core, val host: String, val from: FieldFrom? = null, val refs: Boolean = false)
+/** 表单要问主机的：`from` 是选项由插件现给的格去问谁，没有的照普通的文字填；`refs`：密码能写成引用（向密钥来源取）。
+ * `latin`：填的是地址、账号、路径这些，弹英文键盘（拼音键盘上的「.」打出来是「。」）。 */
+internal class FormSide(val core: Core, val host: String, val from: FieldFrom? = null, val refs: Boolean = false, val latin: Boolean = false)
 
 /** 从密钥来源挑一条：给哪一格、哪个来源、现在选着的。 */
 private class SecretAsk(val cell: FormCell, val source: ViewTab, val chosen: String)
@@ -113,7 +114,7 @@ internal fun PluginForm(
                     }
                 }
                 val name = names[cell.id]?.takeIf { it.value == value && it.text != value }?.text
-                Field(cell, value, listOfNotNull(name, cell.hint.ifEmpty { null }).joinToString("\n"), error, { put(cell, it) }) {
+                Field(cell, value, listOfNotNull(name, cell.hint.ifEmpty { null }).joinToString("\n"), error, side.latin, { put(cell, it) }) {
                     FieldButton(R.drawable.ic_chevron_down, stringResource(R.string.pick)) { asking = cell }
                 }
             }
@@ -121,7 +122,7 @@ internal fun PluginForm(
                 PickBox(cell.options.firstOrNull { it.value == value }?.label ?: cell.placeholder) { picking = cell }
             }
             cell.multiline -> FieldBox(cell, error) { Lines(value, cell.placeholder) { put(cell, it) } }
-            else -> Field(cell, value, cell.hint, error, { put(cell, it) })
+            else -> Field(cell, value, cell.hint, error, side?.latin == true, { put(cell, it) })
         }
     }
     val more = cells.filter { it.advanced }
@@ -246,21 +247,21 @@ private fun Field(
     value: String,
     note: String,
     error: String?,
+    latin: Boolean,
     onChange: (String) -> Unit,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    FieldBox(cell, error, note) {
-        Input(value, cell.placeholder, number = cell.kind == "number", secret = false, trailing = trailing, onChange = onChange)
-    }
+    val keyboard = if (cell.kind == "number") KeyboardType.Number else if (latin) KeyboardType.Uri else KeyboardType.Text
+    FieldBox(cell, error, note) { Input(value, cell.placeholder, keyboard, trailing, onChange = onChange) }
 }
 
 @Composable
 private fun Input(
     value: String,
     hint: String,
-    number: Boolean,
-    secret: Boolean,
+    keyboard: KeyboardType,
     trailing: (@Composable () -> Unit)?,
+    secret: Boolean = false,
     onChange: (String) -> Unit,
 ) {
     val p = kuai
@@ -271,10 +272,7 @@ private fun Input(
         textStyle = TextStyle(color = p.fg, fontSize = 15.5.sp, fontFamily = if (secret) null else FontFamily.Monospace),
         cursorBrush = SolidColor(p.accText),
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(
-            keyboardType = if (number) KeyboardType.Number else if (secret) KeyboardType.Password else KeyboardType.Text,
-            autoCorrectEnabled = false,
-        ),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = false),
         modifier = Modifier.fillMaxWidth(),
         decorationBox = { inner ->
             Row(
@@ -373,7 +371,7 @@ private fun SecretField(
             Input(
                 if (cleared) "" else value,
                 if (cleared || dropped) "" else cell.placeholder,
-                number = false,
+                if (shown) KeyboardType.Text else KeyboardType.Password,
                 secret = !shown,
                 trailing = {
                     FieldButton(
