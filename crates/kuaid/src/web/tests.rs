@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::conn::Shared;
-use crate::files::tests::TempDir;
+use crate::files::tests::{TempDir, spare_port};
 use crate::term::tests::fake_registry;
 use crate::workspaces::Workspaces;
 use fr_core::protocol::{self, Request as ApiRequest, Response as ApiResponse};
@@ -15,11 +15,6 @@ struct Host {
     shared: Arc<Shared>,
     port: u16,
     dir: TempDir,
-}
-
-fn free_port() -> u16 {
-    let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    probe.local_addr().unwrap().port()
 }
 
 fn host() -> Host {
@@ -37,7 +32,7 @@ fn host() -> Host {
         .set_verify(Box::new(|typed| Ok(typed == "right")));
     let set = Set {
         enabled: Some(true),
-        port: Some(free_port()),
+        port: Some(spare_port()),
         origin: None,
     };
     let status = Web::set(&shared, set).unwrap();

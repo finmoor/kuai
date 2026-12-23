@@ -540,7 +540,7 @@ fn 插件换了端口跟过去_退出了的说一声() {
         std::thread::sleep(Duration::from_millis(20));
     }
     // 端口上没人听
-    world.held.web(page(free_port())).unwrap();
+    world.held.web(page(spare_port())).unwrap();
     let since = std::time::Instant::now();
     while world.get(&path, "").status != 502 {
         assert!(since.elapsed() < Duration::from_secs(5));

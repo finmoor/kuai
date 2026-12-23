@@ -348,10 +348,7 @@ mod tests {
     fn 挑这台电脑上监听的端口() {
         let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let taken = held.local_addr().unwrap().port();
-        let free = {
-            let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-            probe.local_addr().unwrap().port()
-        };
+        let free = crate::files::tests::spare_port();
         // 空着的：和主机上的一样，点名要的照给
         assert_eq!(pick_port(&ask(free, None, false)).unwrap(), free);
         assert_eq!(pick_port(&ask(80, Some(free), false)).unwrap(), free);
