@@ -447,7 +447,7 @@ impl Native {
             }
             fr_core::library::method::LIST => {
                 let ask = serde_json::from_value(params).map_err(bad)?;
-                return Ok(serde_json::to_value(plugins.library.list(&ask))?);
+                return Ok(serde_json::to_value(plugins.shelf(&ask))?);
             }
             fr_core::library::method::SHOW => {
                 let ask: fr_core::library::ShowAsk = serde_json::from_value(params).map_err(bad)?;

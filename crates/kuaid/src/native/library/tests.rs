@@ -300,9 +300,14 @@ fn 装的_有没有新版比目录里的_不比仓库的提交() {
     repo.plugin("hello", "1.1.0", HELLO, "\n");
     repo.index();
     repo.commit();
+    // 目录读回来了就看得到，不用另外检查；装着的是新的了就不提
+    store.check_shelf(&latest().unwrap());
+    assert_eq!(store.one("hello").unwrap().newer.as_deref(), Some("1.1.0"));
     assert_eq!(newer().as_deref(), Some("1.1.0"));
     let staged = store.fetch_again("hello", "", &latest).unwrap();
     store.swap("hello", staged).unwrap();
+    store.check_shelf(&latest().unwrap());
+    assert_eq!(store.one("hello").unwrap().newer, None);
     assert_eq!(newer(), None);
     let main = std::fs::read_to_string(store.one("hello").unwrap().dir.join("main.js")).unwrap();
     assert!(main.starts_with("// 1.1.0"), "{main}");

@@ -253,13 +253,13 @@ kuai.serve({**board.methods}, on=board.on)
 
 写 [Lucide](https://lucide.dev/icons) 的名字，能用下面这些，别的不画：
 
-`activity` `archive` `bell` `book-open` `bookmark` `bug` `calendar` `chart-column` `check` `circle` `circle-check`
-`circle-x` `clock` `cloud` `code` `container` `cpu` `database` `download` `eye` `file` `file-code` `file-diff`
-`file-text` `files` `flag` `flask-conical` `folder` `folder-git-2` `folder-open` `git-branch` `git-commit-horizontal`
-`git-merge` `git-pull-request` `globe` `hammer` `hard-drive` `house` `image` `info` `key-round` `link` `list`
-`list-todo` `lock` `mail` `map` `message-square` `monitor` `network` `package` `pin` `play` `plug` `plus` `refresh-cw`
-`rocket` `search` `server` `settings` `shield` `square` `star` `tag` `terminal` `trash` `triangle-alert` `upload`
-`user` `users` `wrench` `x` `zap`
+`activity` `archive` `bell` `book-open` `bookmark` `bot` `bug` `calendar` `chart-column` `check` `circle`
+`circle-check` `circle-slash` `circle-x` `clock` `cloud` `code` `container` `cpu` `database` `download` `eye` `file`
+`file-archive` `file-code` `file-diff` `file-text` `files` `flag` `flask-conical` `folder` `folder-git-2`
+`folder-open` `git-branch` `git-commit-horizontal` `git-merge` `git-pull-request` `globe` `hammer` `hard-drive`
+`house` `image` `info` `key-round` `link` `list` `list-todo` `lock` `mail` `map` `message-square` `monitor` `network`
+`package` `panel-right` `pin` `play` `plug` `plus` `refresh-cw` `rocket` `search` `server` `settings` `shield`
+`square` `star` `tag` `terminal` `trash` `triangle-alert` `unplug` `upload` `user` `users` `wrench` `x` `zap`
 
 ## 时限和出错
 

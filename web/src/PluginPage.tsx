@@ -6,34 +6,16 @@ import { plugin_blocked } from "./core/fr_web";
 import { Back } from "./Head";
 import { t, tf } from "./i18n";
 import { Icon } from "./icons";
-import { EnableDialog, SettingsDialog } from "./ManagePlugins";
 import { Blocks, PluginMark, SideTree, useActions, ViewButtonOne } from "./PluginBlocks";
+import { disablePlugin, pluginDialog, pluginDialogOpen, pluginRow } from "./PluginDialogs";
 import { fitTabs, useView, viewTabs, type Drawn, type ViewTab } from "./pluginOpen";
-import { loadPlugins, plugins, pluginsRaw, runPlugin, type PluginRow } from "./plugins";
+import { loadPlugins, plugins, pluginsRaw } from "./plugins";
 import { base, can, connection, go, link, narrow, pluginUrl, quietOn, tick, via, type Route } from "./state";
 import { TermView } from "./Term";
 import { fail, menu, reason, type MenuEntry } from "./ui";
 import "./pluginView.css";
 
 type PluginRoute = Extract<Route, { page: "plugin" }>;
-
-// ---------- 启用、设置 ----------
-
-/** 弹着的：启用前的确认，插件的设置 */
-const dialog = signal<{ kind: "enable" | "settings"; row: PluginRow } | null>(null);
-
-/** 挂在外壳上：页面、标签的菜单都能打开。 */
-export function PluginDialogs() {
-  const now = dialog.value;
-  if (!now) return null;
-  const close = () => (dialog.value = null);
-  if (now.kind === "enable") return now.row.enable ? <EnableDialog name={now.row.name} ask={now.row.enable.confirm} onClose={close} /> : null;
-  return now.row.settings ? <SettingsDialog name={now.row.name} ask={now.row.settings} onClose={close} /> : null;
-}
-
-function rowOf(name: string): PluginRow | undefined {
-  return plugins.value?.view?.rows.find((row) => row.name === name);
-}
 
 const toPlugins = () => go("/manage/plugins");
 
@@ -57,7 +39,7 @@ async function tabMenu(event: MouseEvent, tab: ViewTab): Promise<void> {
   event.preventDefault();
   const { clientX, clientY } = event;
   await loadPlugins();
-  const row = rowOf(tab.plugin);
+  const row = pluginRow(tab.plugin);
   const items: MenuEntry[] = [
     {
       text: t("在新窗口打开"),
@@ -66,8 +48,8 @@ async function tabMenu(event: MouseEvent, tab: ViewTab): Promise<void> {
   ];
   if (row) {
     items.push({ sep: true });
-    if (row.settings) items.push({ text: t("插件设置…"), run: () => (dialog.value = { kind: "settings", row }) });
-    if (row.disable) items.push({ text: t("停用插件"), run: () => void runPlugin("plugin.disable", { name: tab.plugin }) });
+    if (row.settings) items.push({ text: t("插件设置…"), run: () => pluginDialog("settings", tab.plugin) });
+    if (row.disable) items.push({ text: t("停用插件"), run: () => void disablePlugin(tab.plugin) });
   }
   menu(new MouseEvent("contextmenu", { clientX, clientY }), items);
 }
@@ -227,11 +209,11 @@ function PageBlocked(props: { at: PluginRoute }) {
   }, [name]);
   if (!pluginsRaw.value) return plugins.value?.error ? <Notes icon="warn" title={tf("读取失败：{err}", { err: plugins.value.error })} /> : <div class="empty" />;
   const why = JSON.parse(plugin_blocked(pluginsRaw.value, name)) as { look: string; title: string; text: string; action: string };
-  const row = rowOf(name);
+  const row = pluginRow(name);
   return (
     <Notes icon={{ changed: "shieldAlert", broken: "warn" }[why.look] ?? "unplug"} title={why.title} text={why.text}>
       {why.action && row?.enable && (
-        <button class="btn sm pri" onClick={() => (dialog.value = { kind: "enable", row })}>
+        <button class="btn sm pri" onClick={() => pluginDialog("enable", name)}>
           {why.action}
         </button>
       )}
@@ -372,10 +354,10 @@ function OpenFailed(props: { tab: ViewTab; why: string; retry: () => void }) {
   useEffect(() => {
     void loadPlugins();
   }, []);
-  const row = rowOf(tab.plugin);
+  const row = pluginRow(tab.plugin);
   // 从这里打开的设置框关了：改没改都再试一次
   const asked = useRef(false);
-  const open = dialog.value !== null;
+  const open = pluginDialogOpen();
   useEffect(() => {
     if (open || !asked.current) return;
     asked.current = false;
@@ -391,7 +373,7 @@ function OpenFailed(props: { tab: ViewTab; why: string; retry: () => void }) {
           class="btn sm"
           onClick={() => {
             asked.current = true;
-            dialog.value = { kind: "settings", row };
+            pluginDialog("settings", tab.plugin);
           }}
         >
           {t("插件设置…")}

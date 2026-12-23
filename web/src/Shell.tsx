@@ -19,7 +19,8 @@ import { firstOf, goneTo, openRepo, pickSession, rememberSession, renaming } fro
 import { inSplit, SessionSplit, splitKey, syncSplit } from "./sessionSplit";
 import { SessionDetails } from "./SessionDetails";
 import { AwayBar, SessionList, sideOrder } from "./SideList";
-import { hasSide, pageTab, PluginDialogs, PluginPage, PluginSide, PluginTabs } from "./PluginPage";
+import { PluginDialogs } from "./PluginDialogs";
+import { hasSide, pageTab, PluginPage, PluginSide, PluginTabs } from "./PluginPage";
 import { PluginAsks } from "./PluginAsks";
 import { PluginWorks } from "./pluginWork";
 import { gitUrl, nameOf, pathOf } from "./gitState";

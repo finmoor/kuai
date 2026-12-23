@@ -1320,6 +1320,15 @@ impl Plugins {
         done
     }
 
+    /// `plugin.store.list`。读回来的目录里有新版的，记在装着的那些上：接着的 `plugin.list` 就带着。
+    pub fn shelf(&self, ask: &fr_core::library::ListAsk) -> fr_core::library::Listing {
+        let listing = self.library.list(ask);
+        if let (Some(shelf), _) = self.library.read(false) {
+            self.store.check_shelf(&shelf);
+        }
+        listing
+    }
+
     /// 看一遍各个另装的插件的来源里有没有新版（要联网，慢）。`now`：插件库的目录没旧也重新读。结果和上次
     /// 不一样返回 true。
     pub fn check_updates(&self, now: bool) -> bool {

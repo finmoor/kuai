@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::form::Field;
-use crate::i18n::tr;
+use crate::i18n::{tr, trc};
 
 /// 哪一端。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -243,13 +243,13 @@ impl Offer {
 pub fn label(kind: &str) -> &str {
     match kind {
         "agent" => tr("AI 程序"),
-        "command" => tr("命令"),
+        "command" => trc("插件", "命令"),
         "export" => tr("导出格式"),
         "preview" => tr("文件预览"),
-        "files" => tr("文件系统"),
+        "files" => trc("插件", "文件系统"),
         "notify" => tr("通知渠道"),
-        "notice" => tr("通知类型"),
-        "trigger" => tr("触发器"),
+        "notice" => trc("插件", "通知类型"),
+        "trigger" => trc("插件", "触发器"),
         "hosts" => tr("主机来源"),
         "reach" => tr("接入方式"),
         "link" => tr("链接识别"),
@@ -264,6 +264,64 @@ pub fn label(kind: &str) -> &str {
         "job" => tr("任务种类"),
         "step" => tr("任务步骤"),
         other => other,
+    }
+}
+
+/// 插件库照用途分的几类，照先后。
+pub const PLACES: [&str; 7] = [
+    "remote", "session", "git", "files", "task", "notice", "page",
+];
+
+/// 一种归哪一类；这一版不认得的种类是空的。
+pub fn place(kind: &str) -> &'static str {
+    match kind {
+        "connect" | "hosts" | "reach" | "secret" => "remote",
+        "agent" | "runner" | "shell" | "link" | "mention" | "panel" | "export" => "session",
+        "forge" | "command" => "git",
+        "preview" | "files" => "files",
+        "job" | "step" | "trigger" => "task",
+        "notify" | "notice" => "notice",
+        "page" => "page",
+        _ => "",
+    }
+}
+
+pub fn place_label(place: &str) -> &str {
+    match place {
+        "remote" => tr("远程"),
+        "session" => tr("会话"),
+        "git" => "Git",
+        "files" => tr("文件"),
+        "task" => tr("定时任务"),
+        "notice" => tr("通知"),
+        "page" => tr("页面"),
+        other => other,
+    }
+}
+
+/// 一种的图标（[`crate::view::ICONS`] 里的）。
+pub fn icon(kind: &str) -> &'static str {
+    match kind {
+        "agent" => "bot",
+        "command" => "circle-slash",
+        "export" => "download",
+        "preview" => "eye",
+        "files" => "file-archive",
+        "notify" | "notice" => "bell",
+        "trigger" => "zap",
+        "hosts" => "network",
+        "reach" | "runner" => "container",
+        "link" => "link",
+        "mention" => "message-square",
+        "shell" => "terminal",
+        "page" => "book-open",
+        "panel" => "panel-right",
+        "connect" => "unplug",
+        "secret" => "key-round",
+        "forge" => "git-pull-request",
+        "job" => "play",
+        "step" => "list",
+        _ => "package",
     }
 }
 
