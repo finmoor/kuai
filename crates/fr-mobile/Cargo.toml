@@ -24,6 +24,8 @@ futures.workspace = true
 log.workspace = true
 # 对话里的 Markdown：和电脑版（gpui-component）解析用的同一个
 markdown = "1"
+# 插件的图标是 SVG：安卓自己画不了。不要字体、内嵌的点阵图
+resvg = { version = "0.46", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 # 加密用 ring：交叉编译到安卓只要 NDK 的 clang，不像默认的 aws-lc-rs 还要 CMake

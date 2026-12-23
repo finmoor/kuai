@@ -10,6 +10,7 @@ pub mod board;
 pub mod changes;
 pub mod chat;
 pub mod export;
+pub mod fields;
 pub mod files;
 pub mod form;
 pub mod forward;
@@ -24,9 +25,12 @@ pub mod prompts;
 pub mod ssh;
 pub mod sshpage;
 pub mod start;
+pub mod svg;
 pub mod system;
 pub mod tasks;
 pub mod term;
+pub mod view;
+pub mod work;
 
 pub use ssh::{Hop, Line, Route, Timings, Via, connect, load_key, parse_public_key};
 

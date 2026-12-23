@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use fr_channel::{Connection, HostOptions};
 use fr_core::store::Server;
+use fr_front::view::ViewTab;
 use futures::StreamExt as _;
 
 use crate::board::{ArchiveGroup, Board, SessionGroup, WaitingRow, now_ms};
@@ -35,6 +36,8 @@ use crate::ssh::{self, KeyChanged, Line, Rejected, Session, Via, runtime};
 use crate::sshpage::SshPage;
 use crate::tasks::TaskView;
 use crate::term::{Shared, TermHandle, TermListener, TermPhase};
+use crate::view;
+use crate::work::{JobView, Jobs};
 
 /// 电脑在主机列表里的编号（经它连接的主机用电脑上的编号）
 pub const HUB: &str = "hub";
@@ -105,6 +108,30 @@ pub trait Listener: Send + Sync {
     fn prompt_closed(&self, id: u64);
     /// 各台待查看的会话变了（新停下的在前）
     fn waiting_changed(&self, rows: Vec<WaitingRow>);
+    /// 一台主机上插件给的页面、面板变了
+    fn places_changed(&self, host: String, places: PluginPlaces);
+    /// 插件正在做的、做得久的几件变了（[`crate::work`]）
+    fn jobs_changed(&self, jobs: Vec<JobView>);
+}
+
+/// 一台主机上的插件在界面上加了哪些地方：首页「插件」标签里的页面、会话「⋯」里的面板。
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct PluginPlaces {
+    pub pages: Vec<ViewTab>,
+    pub panels: Vec<ViewTab>,
+}
+
+impl PluginPlaces {
+    /// `machine` 是主机的标识；还没连上过的没有。
+    fn of(machine: &str) -> PluginPlaces {
+        match machine.is_empty() {
+            true => PluginPlaces::default(),
+            false => PluginPlaces {
+                pages: fr_front::view::tabs(machine, "page"),
+                panels: fr_front::view::tabs(machine, "panel"),
+            },
+        }
+    }
 }
 
 #[derive(Debug, uniffi::Error)]
@@ -147,6 +174,8 @@ struct HostRun {
     shown_tasks: Option<Vec<TaskView>>,
     /// 上次交给界面的 SSH 页
     shown_ssh: Option<SshPage>,
+    /// 上次交给界面的插件的页面、面板
+    shown_places: PluginPlaces,
     /// 线程看的信号：数变了就醒
     wake: u64,
     /// 管它的线程是第几个：旧的线程看到不是自己的就退出
@@ -159,6 +188,8 @@ struct HostRun {
     terms: Vec<Weak<Shared>>,
     /// 打开着的对话
     chats: Vec<Weak<chat::Shared>>,
+    /// 打开着的插件页面、面板
+    views: Vec<Weak<view::Shared>>,
 }
 
 impl HostRun {
@@ -173,12 +204,14 @@ impl HostRun {
             shown_archives: None,
             shown_tasks: None,
             shown_ssh: None,
+            shown_places: PluginPlaces::default(),
             wake: 0,
             generation,
             reroute: false,
             conn: None,
             terms: Vec::new(),
             chats: Vec::new(),
+            views: Vec::new(),
         }
     }
 
@@ -192,6 +225,12 @@ impl HostRun {
     fn open_chats(&mut self) -> Vec<Arc<chat::Shared>> {
         self.chats.retain(|chat| chat.strong_count() > 0);
         self.chats.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// 还开着的插件页面、面板。
+    fn open_views(&mut self) -> Vec<Arc<view::Shared>> {
+        self.views.retain(|view| view.strong_count() > 0);
+        self.views.iter().filter_map(Weak::upgrade).collect()
     }
 }
 
@@ -225,7 +264,7 @@ impl State {
 
 pub(crate) struct Inner {
     pub(crate) dir: PathBuf,
-    listener: Arc<dyn Listener>,
+    pub(crate) listener: Arc<dyn Listener>,
     state: Mutex<State>,
     changed: Condvar,
     /// 算好、交给界面在这把锁里一起做：晚算的列表不会被早算的盖掉
@@ -236,6 +275,8 @@ pub(crate) struct Inner {
     foreground_tx: tokio::sync::watch::Sender<bool>,
     /// 在后台、开着通知时定时重算待查看
     keep_ticker: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// 插件正在做的
+    pub(crate) jobs: Jobs,
 }
 
 #[derive(uniffi::Object)]
@@ -287,6 +328,7 @@ impl Core {
                 signer: Mutex::new(None),
                 foreground_tx: tokio::sync::watch::Sender::new(true),
                 keep_ticker: Mutex::new(None),
+                jobs: Jobs::default(),
             }),
         })
     }
@@ -383,13 +425,14 @@ impl Core {
         crate::term::set_foreground(on);
         let mut state = self.inner.state.lock().unwrap();
         state.foreground = on;
-        let (mut terms, mut chats) = (Vec::new(), Vec::new());
+        let (mut terms, mut chats, mut views) = (Vec::new(), Vec::new(), Vec::new());
         for run in state.runs.values_mut() {
             if on {
                 run.wake += 1;
             }
             terms.extend(run.open_terms());
             chats.extend(run.open_chats());
+            views.extend(run.open_views());
         }
         drop(state);
         self.inner.foreground_tx.send_replace(on);
@@ -404,6 +447,12 @@ impl Core {
             match on {
                 true => chat.resume(),
                 false => chat.pause(),
+            }
+        }
+        for view in views {
+            match on {
+                true => view.resume(),
+                false => view.pause(),
             }
         }
         self.inner.update_keep_ticker();
@@ -1012,7 +1061,7 @@ impl Inner {
     /// 这台的会话列表、归档、定时任务变了就交给界面（待查看的个数也可能变了）。
     fn publish(&self, id: &str) {
         let out = self.out.lock().unwrap();
-        let (groups, archives, tasks, ssh) = {
+        let (groups, archives, tasks, ssh, places) = {
             let mut state = self.state.lock().unwrap();
             let Some(run) = state.runs.get_mut(id) else {
                 return;
@@ -1026,6 +1075,11 @@ impl Inner {
                 .filter(|tasks| run.shown_tasks.as_ref() != Some(tasks));
             let ssh = Some(crate::sshpage::page(&run.board, online))
                 .filter(|page| run.shown_ssh.as_ref() != Some(page));
+            let places = Some(PluginPlaces::of(run.board.machine()))
+                .filter(|places| run.shown_places != *places);
+            if let Some(places) = &places {
+                run.shown_places = places.clone();
+            }
             if let Some(groups) = &groups {
                 run.shown = Some(groups.clone());
             }
@@ -1038,8 +1092,11 @@ impl Inner {
             if let Some(ssh) = &ssh {
                 run.shown_ssh = Some(ssh.clone());
             }
-            (groups, archives, tasks, ssh)
+            (groups, archives, tasks, ssh, places)
         };
+        if let Some(places) = places {
+            self.listener.places_changed(id.to_string(), places);
+        }
         if let Some(archives) = archives {
             self.listener.archives_changed(id.to_string(), archives);
         }
@@ -1073,11 +1130,28 @@ impl Inner {
         for chat in run.open_chats() {
             chat.attach(conn.clone());
         }
+        for view in run.open_views() {
+            view.attach(conn.clone());
+        }
+    }
+
+    /// 记下界面刚打开的插件页面、面板；连着的现在就打开。
+    pub(crate) fn keep_view(&self, id: &str, view: &Arc<view::Shared>) {
+        let mut state = self.state.lock().unwrap();
+        let Some(run) = state.runs.get_mut(id) else {
+            return;
+        };
+        run.open_views();
+        run.views.push(Arc::downgrade(view));
+        // 在锁里打开：和换连接（`set_conn`）排着先后，不会接到换下来的旧连接上
+        if let Some(conn) = run.conn.clone() {
+            view.attach(conn);
+        }
     }
 
     /// 这台的连接 `conn` 断开了：打开着的终端等重连（已经换上新连接的不动）。
     fn clear_conn(&self, id: &str, conn: &Arc<Connection>) {
-        let (terms, chats) = {
+        let (terms, chats, views) = {
             let mut state = self.state.lock().unwrap();
             let Some(run) = state.runs.get_mut(id) else {
                 return;
@@ -1086,13 +1160,16 @@ impl Inner {
                 return;
             }
             run.conn = None;
-            (run.open_terms(), run.open_chats())
+            (run.open_terms(), run.open_chats(), run.open_views())
         };
         for term in terms {
             term.detach();
         }
         for chat in chats {
             chat.detach();
+        }
+        for view in views {
+            view.detach();
         }
     }
 

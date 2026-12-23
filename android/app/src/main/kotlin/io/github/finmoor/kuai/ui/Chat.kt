@@ -337,6 +337,14 @@ fun ChatBody(
         sent = emptyList()
         feed.unsent.value = null
     }
+    // 别处往输入框里接的字（插件的）
+    if (!still) {
+        DisposableEffect(host, id) {
+            val take = { text: String -> draft = ChatDrafts.joined(draft, text) }
+            ChatDrafts.attach("$host/$id", take)
+            onDispose { ChatDrafts.detach("$host/$id", take) }
+        }
+    }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // 在最下面时，新内容来了跟着滚到底
@@ -1070,7 +1078,7 @@ private fun ChangesCard(row: ChatRow.Changes, open: MutableMap<String, Boolean>)
 }
 
 @Composable
-private fun CopyButton(text: String) {
+internal fun CopyButton(text: String) {
     val p = kuai
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()

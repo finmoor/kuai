@@ -104,18 +104,24 @@ import io.github.finmoor.kuai.core.fileLabel
 import io.github.finmoor.kuai.core.mimeOf
 import io.github.finmoor.kuai.core.relJoin
 import io.github.finmoor.kuai.core.rootLabel
+import io.github.finmoor.kuai.core.svgImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 
 /** 网页里取主机上文件用的地址：拦下来经核心读（见 [PageView]）。`.invalid` 不会真的去解析。 */
 private const val FILES_HOST = "files.kuai.invalid"
 
 /** 图片、网页里的资源最多读这么大（同 fr-mobile 的 files.rs） */
-private const val BLOB_MAX: ULong = 32uL * 1024uL * 1024uL
+/** SVG 画成它写的大小的几倍：和屏幕的密度差不多，显示出来大小正好；长的一边最多这么多像素 */
+private const val SVG_ZOOM = 3f
+private const val SVG_SIDE = 2000u
+
+internal const val BLOB_MAX: ULong = 32uL * 1024uL * 1024uL
 
 /** 不换行时一行最多显示这么多列；更长的默认换行。 */
 private const val LINE_MAX = 2000
@@ -178,11 +184,18 @@ private fun linesOf(text: String): Pair<List<String>, Int> {
 private fun wide(c: Int): Boolean =
     c in 0x1100..0x115F || c in 0x2E80..0xA4CF || c in 0xAC00..0xD7A3 || c in 0xF900..0xFAFF || c in 0xFE30..0xFE4F || c in 0xFF00..0xFF60 || c in 0xFFE0..0xFFE6
 
-/** 解出图片，边长超过 `maxSide` 的按 2 的倍数缩小（原来的大小另外给出）。认不出的是 null。 */
-private fun decodeImage(bytes: ByteArray, maxSide: Int = 3000): Triple<Bitmap, Int, Int>? {
+/** 解出图片，边长超过 `maxSide` 的按 2 的倍数缩小（原来的大小另外给出）。认不出的是 null。SVG 系统不认，自己
+ * 画（单独看的不来这里，见 [viewKind]）。 */
+internal fun decodeImage(bytes: ByteArray, maxSide: Int = 3000): Triple<Bitmap, Int, Int>? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        val drawn = svgImage(bytes, SVG_SIDE, SVG_ZOOM) ?: return null
+        val (width, height) = drawn.width.toInt() to drawn.height.toInt()
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(drawn.pixels))
+        return Triple(bitmap, width, height)
+    }
     var sample = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
     val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null

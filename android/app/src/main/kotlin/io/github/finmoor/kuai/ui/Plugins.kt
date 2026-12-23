@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.CopyHost
 import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.FieldFrom
 import io.github.finmoor.kuai.core.PluginLine
 import io.github.finmoor.kuai.core.PluginList
 import io.github.finmoor.kuai.core.PluginSettings
@@ -221,7 +222,7 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, onBack: () -> 
     LaunchedEffect(host) { call { core.plugins(host) }.fold({ list = it }, { error = it.reason() }) }
     setting?.let { line ->
         val ask = line.settings ?: return@let
-        return SettingsScreen(core, host, line.name, ask, onBack = { setting = null }) {
+        return PluginSettingsScreen(core, host, line.name, ask, onBack = { setting = null }) {
             list = it
             setting = null
         }
@@ -395,10 +396,14 @@ private fun PluginCard(line: PluginLine, busy: Boolean, onEnable: () -> Unit, on
 
 /** 插件的设置：清单里声明的几样，一栏一行；存下后插件下次用到时照新的起。 */
 @Composable
-private fun SettingsScreen(core: Core, host: String, name: String, ask: PluginSettings, onBack: () -> Unit, onSaved: (PluginList) -> Unit) {
+internal fun PluginSettingsScreen(core: Core, host: String, name: String, ask: PluginSettings, onBack: () -> Unit, onSaved: (PluginList) -> Unit) {
     BackHandler(onBack = onBack)
     val p = kuai
     val scope = rememberCoroutineScope()
+    val side = remember {
+        // 自己就是密钥来源的，它的密码不能再写成引用
+        FormSide(core, host, FieldFrom(name, "setting", ""), refs = core.secretSources(host).none { it.plugin == name })
+    }
     var typed by remember { mutableStateOf(typedOf(ask.cells)) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -411,7 +416,7 @@ private fun SettingsScreen(core: Core, host: String, name: String, ask: PluginSe
     ) {
         TopBar(ask.title, onBack, close = true)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide().padding(horizontal = 16.dp)) {
-            PluginForm(ask.cells, typed) {
+            PluginForm(ask.cells, typed, side = side) {
                 typed = it
                 error = null
             }

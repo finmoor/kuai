@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,6 +87,13 @@ fun SessionScreen(
                 val talk = row?.talk == true
                 val wants = picked ?: (row?.chatFirst == true || show == SessionShow.CHAT)
                 val switches = talk || row?.talkSaved == true
+                // 插件往输入框里插的字：看着对话的接在草稿后面，别的插进终端
+                val desk = LocalDesk.current
+                DisposableEffect(desk, id, talk && wants) {
+                    val now = id to (talk && wants)
+                    desk?.looking = now
+                    onDispose { if (desk?.looking === now) desk.looking = null }
+                }
                 Header(found, host.name, onBack, if (canFiles) ({ files = true }) else null, if (switches) wants else null, { picked = !wants }) { menu = true }
                 when {
                     // 列表还没到（刚打开、点了通知进来）：不知道该显示对话还是终端。先当终端接上去的话，电脑上的终端会被改成手机的大小

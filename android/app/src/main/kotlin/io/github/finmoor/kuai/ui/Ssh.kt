@@ -85,12 +85,13 @@ import kotlinx.coroutines.launch
 
 // SSH 页：主机表保存在当前主机上，由它发起连接；手机上只做列表、详情（只看）、添加、终端、快捷命令。
 
-/** 首页的三个标签。 */
-enum class HomeTab { SESSIONS, TASKS, SSH }
+/** 首页的几个标签。 */
+enum class HomeTab { SESSIONS, TASKS, SSH, PLUGINS }
 
-/** 首页顶上的三个标签：会话、任务、SSH（分段控件，选中的那块有底色）。「任务」上写要处理的运行有几次。 */
+/** 首页顶上的标签：会话、任务、SSH，插件带来了页面的再加「插件」（分段控件，选中的那块有底色）。「任务」上写要处理
+ * 的运行有几次。 */
 @Composable
-fun HomeTabs(tab: HomeTab, attention: Int, onPick: (HomeTab) -> Unit) {
+fun HomeTabs(tab: HomeTab, attention: Int, plugins: Boolean, onPick: (HomeTab) -> Unit) {
     val p = kuai
     Row(
         Modifier
@@ -101,10 +102,11 @@ fun HomeTabs(tab: HomeTab, attention: Int, onPick: (HomeTab) -> Unit) {
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        listOf(
+        listOfNotNull(
             HomeTab.SESSIONS to R.string.tab_sessions,
             HomeTab.TASKS to R.string.tab_tasks,
             HomeTab.SSH to R.string.tab_ssh,
+            (HomeTab.PLUGINS to R.string.plugins).takeIf { plugins },
         ).forEach { (which, label) ->
             val on = tab == which
             val shape = RoundedCornerShape(10.dp)
@@ -124,6 +126,7 @@ fun HomeTabs(tab: HomeTab, attention: Int, onPick: (HomeTab) -> Unit) {
                     color = if (on) p.fg else p.mute,
                     fontSize = 14.5.sp,
                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
                 )
                 if (which == HomeTab.TASKS && attention > 0) {
                     Spacer(Modifier.width(6.dp))
