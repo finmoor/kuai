@@ -489,6 +489,11 @@ fn opened_by_of(offers: &[Offer], picks: &BTreeMap<String, String>, name: &str) 
     }
 }
 
+/// 主机 `host` 上插件带来的全部，和指定由谁打开的：留着比变没变用。
+pub fn kept(host: &str) -> (Vec<Offer>, BTreeMap<String, String>) {
+    (crate::program::offers(host), crate::program::openers(host))
+}
+
 /// 主机 `host` 上哪些后缀的文件当目录打开：文件树照它画，不用一个个问 [`opened_by`]。
 pub fn folders(host: &str) -> Vec<String> {
     let client = Client::here();

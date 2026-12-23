@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,9 +63,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -77,7 +76,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -91,10 +89,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.FileKind
 import io.github.finmoor.kuai.core.FileRef
 import io.github.finmoor.kuai.core.MdBlock
+import io.github.finmoor.kuai.core.OpenKind
+import io.github.finmoor.kuai.core.OpenedView
 import io.github.finmoor.kuai.core.PreviewView
 import io.github.finmoor.kuai.core.SheetView
 import io.github.finmoor.kuai.core.WebForward
@@ -105,13 +107,13 @@ import io.github.finmoor.kuai.core.mimeOf
 import io.github.finmoor.kuai.core.relJoin
 import io.github.finmoor.kuai.core.rootLabel
 import io.github.finmoor.kuai.core.svgImage
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** 网页里取主机上文件用的地址：拦下来经核心读（见 [PageView]）。`.invalid` 不会真的去解析。 */
 private const val FILES_HOST = "files.kuai.invalid"
@@ -217,10 +219,16 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
     var menu by remember { mutableStateOf(false) }
     var bars by remember { mutableStateOf(true) }
     var info by remember { mutableStateOf<String?>(null) }
-    val source = page.source && (kind == FileKind.HTML || kind == FileKind.MARKDOWN)
-    LaunchedEffect(file, round, source) {
+    val app = LocalContext.current.applicationContext as Kuai
+    val places by app.board.places.collectAsState()
+    val by = remember(file.path, places[nav.host]?.turn) { nav.core.openedBy(nav.host, file.path) }
+    // 能当文字看、插件又能预览的有两面：上次看的哪面，没切过的照插件说的；Markdown 本来就先看排好的
+    val sided = by.kind == OpenKind.PREVIEW && (kind == FileKind.TEXT || kind == FileKind.MARKDOWN)
+    val preview = sided && (page.preview ?: app.side("file", by.extension) ?: (by.first || kind == FileKind.MARKDOWN))
+    val source = if (sided) !preview else page.source && (kind == FileKind.HTML || kind == FileKind.MARKDOWN)
+    LaunchedEffect(file, round, source, by.key) {
         if (content !is Content.Lines && content !is Content.Md && content !is Content.Sheets) content = Content.Busy
-        content = load(nav, file, kind, source)
+        content = load(nav, file, kind, source, by)
     }
     val now = content
     LaunchedEffect(now) {
@@ -241,7 +249,7 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
     }
     val name = baseName(file.path).ifEmpty { rootLabel(file.root) }
     val sub = nav.hostName + " · " + parentOf(file.path).ifEmpty { rootLabel(file.root) }
-    val refreshable = now !is Content.Missing && now !is Content.Other && now !is Content.Busy
+    val refreshable = now !is Content.Missing && now !is Content.Busy && (now !is Content.Other || now.why.isNotEmpty())
     val header: @Composable () -> Unit = {
         TitleBar(name, sub, { nav.pop() }) {
             if (refreshable) {
@@ -278,11 +286,17 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
     } else {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             header()
+            if (sided && now !is Content.Missing && now !is Content.Dir) {
+                Sides(listOf(stringResource(R.string.source_file), stringResource(R.string.preview)), if (preview) 1 else 0) {
+                    page.preview = it == 1
+                    app.setSide("file", by.extension, it == 1)
+                }
+            }
             when (now) {
-                is Content.Busy, is Content.Dir -> Box(Modifier.fillMaxWidth().padding(top = 64.dp), contentAlignment = Alignment.Center) { Spinner(22.dp) }
+                is Content.Busy, is Content.Dir -> Waiting(stringResource(R.string.reading))
                 is Content.Missing -> MissingBody(file.full)
                 is Content.Failed -> Empty(R.drawable.ic_triangle_alert, stringResource(R.string.file_failed), now.reason, action = stringResource(R.string.retry)) { round++ }
-                is Content.Other -> OtherBody(nav, file, now)
+                is Content.Other -> OtherBody(nav, file, now, if (now.why.isEmpty()) null else ({ round++ }))
                 is Content.Page -> FilePageView(nav, file, page.width, round) { info = it }
                 is Content.Md -> {
                     CutBand(now.cut)
@@ -302,11 +316,16 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
         }
     }
     if (menu) {
-        ViewerMenu(nav, page, kind, now, info) { menu = false }
+        ViewerMenu(nav, page, kind, now, info, by) { menu = false }
     }
 }
 
-private suspend fun load(nav: FileNav, file: FileRef, kind: FileKind, source: Boolean): Content {
+/** 两面切换：顶栏下面一条。 */
+@Composable
+internal fun Sides(labels: List<String>, at: Int, onPick: (Int) -> Unit) =
+    Segments(labels, at, Modifier.wide().padding(start = 16.dp, end = 16.dp, bottom = 8.dp), onPick)
+
+private suspend fun load(nav: FileNav, file: FileRef, kind: FileKind, source: Boolean, by: OpenedView): Content {
     val core = nav.core
     // 不能直接显示的：主机上有插件能转就转出来
     suspend fun preview(size: ULong, mtime: ULong): Content = call {
@@ -324,7 +343,12 @@ private suspend fun load(nav: FileNav, file: FileRef, kind: FileKind, source: Bo
     }.getOrElse { Content.Failed(it.reason()) }
     val stat = call { core.statFile(nav.host, file.root, file.path) }.getOrElse { return Content.Failed(it.reason()) }
     if (!stat.exists) return Content.Missing
-    if (stat.dir) return Content.Dir(file)
+    if (stat.dir || by.kind == OpenKind.FOLDER) return Content.Dir(file)
+    if (!source && by.kind == OpenKind.PREVIEW && (kind == FileKind.TEXT || kind == FileKind.MARKDOWN)) {
+        val shown = preview(stat.size, stat.mtime)
+        // 刚停用了、认不出来的照原来的看
+        if (shown !is Content.Other || shown.why.isNotEmpty()) return shown
+    }
     if (source || kind == FileKind.TEXT) {
         val shown = call {
             val text = core.readText(nav.host, file.root, file.path)
@@ -384,7 +408,7 @@ private fun MissingBody(full: String) {
 
 /** 显示不了的文件：类型、大小、修改时间，可分享、复制路径。 */
 @Composable
-private fun OtherBody(nav: FileNav, file: FileRef, other: Content.Other) {
+private fun OtherBody(nav: FileNav, file: FileRef, other: Content.Other, onRetry: (() -> Unit)?) {
     val p = kuai
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
@@ -420,18 +444,24 @@ private fun OtherBody(nav: FileNav, file: FileRef, other: Content.Other) {
                 SecondaryButton(stringResource(R.string.copy_path), R.drawable.ic_copy) { copyText(clipboard, scope, file.full) }
             }
         }
+        if (onRetry != null) {
+            Spacer(Modifier.height(10.dp))
+            SecondaryButton(stringResource(R.string.retry), R.drawable.ic_refresh_cw, onClick = onRetry)
+        }
         ErrorLine(error)
     }
 }
 
 /** 查看页的「⋯」：页面宽度、查看源码、自动换行、分享、复制路径。 */
 @Composable
-private fun ViewerMenu(nav: FileNav, page: FilePage.View, kind: FileKind, content: Content, info: String?, onDismiss: () -> Unit) {
+private fun ViewerMenu(nav: FileNav, page: FilePage.View, kind: FileKind, content: Content, info: String?, by: OpenedView, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var sharing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var opening by remember { mutableStateOf(false) }
+    if (opening) return OpenerSheet(nav, by, onDismiss)
     Sheet(onDismiss) {
         if (kind == FileKind.HTML && !page.source && content is Content.Page) {
             WidthRow(page.width, info) { page.width = it }
@@ -445,7 +475,7 @@ private fun ViewerMenu(nav: FileNav, page: FilePage.View, kind: FileKind, conten
                 onDismiss()
             }
         }
-        if (kind == FileKind.MARKDOWN) {
+        if (kind == FileKind.MARKDOWN && by.kind != OpenKind.PREVIEW) {
             MenuRow(
                 if (page.source) R.drawable.ic_file_text else R.drawable.ic_code,
                 stringResource(if (page.source) R.string.view_formatted else R.string.view_source),
@@ -454,6 +484,7 @@ private fun ViewerMenu(nav: FileNav, page: FilePage.View, kind: FileKind, conten
                 onDismiss()
             }
         }
+        if (by.choices.size > 1) OpenerRow(by) { opening = true }
         if (content is Content.Lines) {
             val wrap = page.wrap ?: (content.cols > LINE_MAX)
             MenuRow(R.drawable.ic_text_wrap, stringResource(R.string.wrap_lines), checked = wrap) {
@@ -501,30 +532,11 @@ private fun WidthRow(width: PageWidth, info: String?, onPick: (PageWidth) -> Uni
                 if (!info.isNullOrEmpty()) Text(info, color = p.dim, fontSize = 12.5.sp)
             }
         }
-        Row(
-            Modifier.padding(start = 36.dp, top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.track).padding(4.dp),
-        ) {
-            listOf(PageWidth.AUTO to R.string.width_auto, PageWidth.PHONE to R.string.width_phone, PageWidth.DESKTOP to R.string.width_desktop)
-                .forEach { (value, label) ->
-                    // 选中的那块同首页的三个标签
-                    val on = value == width
-                    val shape = RoundedCornerShape(9.dp)
-                    Text(
-                        stringResource(label),
-                        color = if (on) p.fg else p.mute,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .then(if (on) Modifier.shadow(2.dp, shape) else Modifier)
-                            .clip(shape)
-                            .background(if (on) p.raised else Color.Transparent)
-                            .selectable(selected = on, role = Role.Tab) { onPick(value) }
-                            .padding(vertical = 7.dp),
-                    )
-                }
-        }
+        Segments(
+            listOf(stringResource(R.string.width_auto), stringResource(R.string.width_phone), stringResource(R.string.width_desktop)),
+            width.ordinal,
+            Modifier.padding(start = 36.dp, top = 10.dp).fillMaxWidth(),
+        ) { onPick(PageWidth.entries[it]) }
     }
 }
 
@@ -543,7 +555,7 @@ internal fun CutBand(text: String) {
 
 /** 插件转出来的网页：不跑脚本、不联网。 */
 @Composable
-private fun HtmlView(text: String) {
+internal fun HtmlView(text: String) {
     val context = LocalContext.current
     val web = remember {
         WebView(context).apply {
@@ -567,6 +579,13 @@ private fun HtmlView(text: String) {
 }
 
 // ---------------- 文字 ----------------
+
+/** 一段文字带行号，长行折行。 */
+@Composable
+internal fun PlainLines(text: String) {
+    val (lines, cols) = remember(text) { linesOf(text) }
+    CodeLines(lines, wrap = true, band = null, state = rememberLazyListState(), cols = cols)
+}
 
 /** 等宽的文字带行号。不换行时整块横着滑（宽度照最长的一行，最多 [LINE_MAX] 列）。 */
 @Composable

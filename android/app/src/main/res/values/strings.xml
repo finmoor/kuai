@@ -498,4 +498,11 @@
     <string name="log">Log</string>
     <string name="log_none">Nothing recorded yet: the plugin has not run</string>
     <string name="copy_all">Copy all</string>
+    <string name="source_file">Source</string>
+    <string name="preview">Preview</string>
+    <string name="open_with">Open with</string>
+    <string name="open_with_for">Open %s files with</string>
+    <string name="table">Table</string>
+    <string name="converted_text">Converted text</string>
+    <string name="as_text">Text</string>
 </resources>
