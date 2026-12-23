@@ -277,6 +277,7 @@ async fn 插件的页面打不开_填了设置再试_停用了能在原处启用
         shown(window, "plugin-doc") && !shown(window, "plugin-why")
     })
     .await;
+    cx.wait_for(handle, WAIT, closed).await;
 
     // 右键停用：标签没了，页面留着，说已停用；启用以后接着看
     in_window(cx, handle, |window, cx| window.right_click(tab(1), cx));
@@ -286,6 +287,7 @@ async fn 插件的页面打不开_填了设置再试_停用了能在原处启用
     // 它的页面正开着：先问一句
     cx.wait_for(handle, WAIT, settled("ok")).await;
     in_window(cx, handle, |window, cx| window.click("ok", cx));
+    cx.wait_for(handle, WAIT, closed).await;
     cx.wait_for(handle, WAIT, |window, _| {
         !shown(window, tab(0)) && ready(window, "plugin-page-enable")
     })
@@ -293,14 +295,8 @@ async fn 插件的页面打不开_填了设置再试_停用了能在原处启用
     in_window(cx, handle, |window, cx| {
         window.click("plugin-page-enable", cx)
     });
-    cx.wait_for(handle, WAIT, |window, _| {
-        shown(window, "plugin-doc") || shown(window, "ok")
-    })
-    .await;
-    if in_window(cx, handle, |window, _| shown(window, "ok")) {
-        cx.wait_for(handle, WAIT, settled("ok")).await;
-        in_window(cx, handle, |window, cx| window.click("ok", cx));
-    }
+    cx.wait_for(handle, WAIT, settled("ok")).await;
+    in_window(cx, handle, |window, cx| window.click("ok", cx));
     cx.wait_for(handle, WAIT, |window, _| {
         shown(window, tab(1)) && shown(window, "plugin-doc")
     })
@@ -363,7 +359,7 @@ async fn 插件说插进会话的字_显示着终端的插进终端(cx: &mut Tes
     let repo = changed_repo(&ui, "insert");
     let mut settings = Ui::settings();
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
-    let (handle, _) = open_changes(&ui, settings, &repo, cx).await;
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
     let app = cx.read(|cx| cx.global::<fr_ui::hooks::Hooks>().app.clone());
     let cwd = repo.to_string_lossy().into_owned();
     let shell = if cfg!(windows) { "cmd" } else { "sh" };
@@ -374,7 +370,8 @@ async fn 插件说插进会话的字_显示着终端的插进终端(cx: &mut Tes
     }))
     .unwrap();
     // 主机刚开的会话，窗口这边要等列表推过来
-    cx.executor().timer(Duration::from_millis(500)).await;
+    cx.wait_for(handle, WAIT, |_, cx| ws.read(cx).lists(&id, cx))
+        .await;
     in_window(cx, handle, |window, cx| {
         fr_ui::plugin_work::settle(&app, LOCAL, "测试", &done, window, cx)
     });

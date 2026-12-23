@@ -12,7 +12,7 @@ use gpui_kit::test::{
 use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
 
 use crate::testkit::{
-    Ui, WAIT, click_label, dump, find_in, git, in_window, ready, settled, shown, wait,
+    Ui, WAIT, click_label, closed, dump, find_in, git, in_window, ready, settled, shown, wait,
 };
 use crate::workspace::Workspace;
 
@@ -1713,9 +1713,6 @@ async fn 插件页安装一个插件_确认后启用_停用_卸载_主机上跟�
     })
     .await;
     assert_eq!(state(&ui).as_deref(), Some("unconfirmed"));
-    // 上一个对话框收完了再开下一个（收起有动画，两个「确定」同时在就分不清点哪个）
-    let closed =
-        |window: &mut gpui_kit::Window, _: &mut gpui_kit::App| window.find_all("ok").is_empty();
     cx.wait_for(handle, WAIT, closed).await;
 
     // 启用：先出确认框，点了「启用」才启用

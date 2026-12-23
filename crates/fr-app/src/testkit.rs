@@ -305,6 +305,11 @@ pub fn settled(id: &'static str) -> impl FnMut(&mut Window, &mut App) -> bool {
     }
 }
 
+/// 对话框收完了：收起有动画，这时开下一个，两个「确定」同时在就分不清点哪个。给 `cx.wait_for` 用。
+pub fn closed(window: &mut Window, _: &mut App) -> bool {
+    window.find_all("ok").is_empty()
+}
+
 /// 元素看得见、能点（没禁用）。
 pub fn ready(window: &Window, id: impl Into<ElementId>) -> bool {
     (window.try_find(id))
