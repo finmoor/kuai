@@ -207,13 +207,15 @@ async fn 选程序和模型_存在主机上_照它写(cx: &mut TestAppContext) {
     let fakes = Fakes::new(&ui);
     let repo = changed_repo(&ui, "writer-pick");
     let (handle, _) = open_changes(&ui, Ui::settings(), &repo, cx).await;
-    until(cx, handle, "选程序的小箭头", |window, _| {
-        shown(window, "commit-writer")
+    // 点开是现在用的那家的模型。设置还没读到时小箭头点不动
+    until(cx, handle, "点开选程序的弹层", |window, cx| {
+        let open = shown(window, ("commit-writer-program", 0usize));
+        if !open && shown(window, "commit-writer") {
+            window.click("commit-writer", cx);
+        }
+        open
     })
     .await;
-
-    // 点开是现在用的那家的模型
-    in_window(cx, handle, |window, cx| window.click("commit-writer", cx));
     until(cx, handle, "Claude Code 的模型", |window, _| {
         says(window, "Small") && says(window, "默认")
     })
