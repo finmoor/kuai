@@ -9,6 +9,7 @@ use fr_front::view::{
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::Confirm;
 use gpui_kit::component::input::Enter;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
@@ -425,7 +426,7 @@ impl PluginView {
         };
         let danger = cx.theme().danger;
         let busy = self.is_busy(&ui_.id, "");
-        let (at, on_enter) = (key.to_string(), key.to_string());
+        let (at, on_enter, on_confirm) = (key.to_string(), key.to_string(), key.to_string());
         let button = ui::page_button(Button::new(id("pv-submit", key)), submit.to_string())
             .primary()
             .loading(busy)
@@ -464,6 +465,10 @@ impl PluginView {
             .on_action(
                 cx.listener(move |this, _: &Enter, window, cx| this.submit(&on_enter, window, cx)),
             )
+            // 多行框里按 Ctrl+回车
+            .on_action(cx.listener(move |this, _: &Confirm, window, cx| {
+                this.submit(&on_confirm, window, cx)
+            }))
             .map(|el| match single {
                 true => el.child(
                     h_flex()
