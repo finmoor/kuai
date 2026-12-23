@@ -2684,6 +2684,7 @@ dependencies = [
  "fr-channel",
  "fr-chat",
  "fr-core",
+ "fr-front",
  "fr-term",
  "fr-ui",
  "gpui-kit",

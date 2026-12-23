@@ -171,6 +171,51 @@ pub fn clipped_with_tip(
         })
 }
 
+/// 最多画 `lines` 行的说明，多的省略；放不下时悬停才显示全文。
+pub fn clamped(id: impl Into<ElementId>, text: String, lines: usize) -> Stateful<Div> {
+    let tip = SharedString::from(text);
+    let cut = Rc::new(Cell::new(false));
+    // 照这一块的宽度折一遍，看有几行
+    let measure = {
+        let (text, cut) = (tip.clone(), cut.clone());
+        canvas(
+            move |bounds, window, _| {
+                let style = window.text_style();
+                let size = style.font_size.to_pixels(window.rem_size());
+                let runs = [style.to_run(text.len())];
+                let shaped = (window.text_system()).shape_text(
+                    text,
+                    size,
+                    &runs,
+                    Some(bounds.size.width),
+                    None,
+                );
+                let rows = shaped.map_or(0, |all| {
+                    all.iter()
+                        .map(|line| line.wrap_boundaries().len() + 1)
+                        .sum()
+                });
+                cut.set(rows > lines);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    };
+    div()
+        .id(id)
+        .relative()
+        .min_w_0()
+        .overflow_hidden()
+        .line_clamp(lines)
+        .child(tip.clone())
+        .child(measure)
+        .tooltip(move |window, cx| match cut.get() {
+            true => full_text_tip(tip.clone(), window, cx),
+            false => no_tip(cx),
+        })
+}
+
 /// 显示全文的提示：太长就折行，不撑出窗口。
 pub fn full_text_tip(text: SharedString, window: &mut Window, cx: &mut App) -> AnyView {
     if hold_tip(window, cx) {

@@ -50,10 +50,15 @@ impl TriggerField {
     }
 
     /// 主机的常驻进程认得触发器：才有这一栏。
-    pub fn usable(&self, machine: Option<&str>, cx: &App) -> bool {
-        machine
-            .and_then(|machine| self.app.read(cx).live_conn(machine))
-            .is_some_and(|conn| conn.can(CAP_NOTIFY))
+    pub fn usable(&self, machine: &str, cx: &App) -> bool {
+        (self.app.read(cx).live_conn(machine)).is_some_and(|conn| conn.can(CAP_NOTIFY))
+    }
+
+    /// 选着的那一种叫什么；没选、还没读到的没有。
+    pub fn name(&self) -> Option<String> {
+        let draft = self.got.as_ref()?.draft(self.old.as_ref());
+        let one = (draft.choices.into_iter()).find(|one| one.key == self.key)?;
+        Some(one.name).filter(|_| self.picked())
     }
 
     /// 选着一种。
@@ -62,14 +67,14 @@ impl TriggerField {
     }
 
     /// 编辑框画的时候叫：换了主机，读那台有哪些。
-    pub fn sync(&mut self, machine: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.machine.as_deref() == machine || !self.usable(machine, cx) {
+    pub fn sync(&mut self, machine: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.machine.as_deref() == Some(machine) || !self.usable(machine, cx) {
             return;
         }
-        let Some(conn) = machine.and_then(|machine| self.app.read(cx).live_conn(machine)) else {
+        let Some(conn) = self.app.read(cx).live_conn(machine) else {
             return;
         };
-        self.machine = machine.map(str::to_string);
+        self.machine = Some(machine.to_string());
         self.got = None;
         self.failed = None;
         self.forms.clear();

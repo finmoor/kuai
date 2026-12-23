@@ -56,6 +56,27 @@ pub enum Layout {
     Page,
 }
 
+/// 左边一列的排法（[`Layout::Beside`]）能调的几样。
+#[derive(Clone, Copy)]
+pub struct Fit {
+    /// 名字那一列的宽
+    pub label: f32,
+    /// 数字的框多宽；None 是占满
+    pub number: Option<f32>,
+    /// 头一格写的是命令：等宽字
+    pub code: bool,
+}
+
+impl Default for Fit {
+    fn default() -> Self {
+        Self {
+            label: LABEL,
+            number: None,
+            code: false,
+        }
+    }
+}
+
 /// 选项由插件现给的格去问谁（`plugin.field.options`）。
 #[derive(Clone, Default)]
 pub struct Source {
@@ -149,6 +170,7 @@ pub struct PluginForm {
     fields: Vec<Field>,
     set: Vec<String>,
     layout: Layout,
+    fit: Fit,
     /// 在哪台主机上：问选项、挑密钥都问它
     host: Option<(Entity<AppState>, String)>,
     source: Option<Source>,
@@ -203,6 +225,7 @@ impl PluginForm {
             fields: Vec::new(),
             set: Vec::new(),
             layout,
+            fit: Fit::default(),
             host: None,
             source: None,
             refs: false,
@@ -237,6 +260,11 @@ impl PluginForm {
                 self.name_now(index, cx);
             }
         }
+        self
+    }
+
+    pub fn fit(mut self, fit: Fit) -> Self {
+        self.fit = fit;
         self
     }
 
@@ -1210,9 +1238,16 @@ impl PluginForm {
             true => (links, None),
             false => (None, links),
         };
+        let width = self.fit.number.filter(|_| cell.kind == "number");
+        let field = div()
+            .when_some(width, |field, width| field.w(px(width)))
+            .when(self.fit.code && index == 0, |field| {
+                field.font_family(crate::fonts::mono())
+            })
+            .child(control);
         let control = v_flex()
             .gap(px(4.))
-            .child(control)
+            .child(field)
             .children(under)
             .children(says);
         // 勾选的，名字就在它右边
@@ -1221,7 +1256,7 @@ impl PluginForm {
         }
         let label = name(&cell.label, cell.required, cx);
         match self.layout {
-            Layout::Beside => row(&cell.label, cell.required, control, cx),
+            Layout::Beside => row_in(self.fit.label, &cell.label, cell.required, control, cx),
             Layout::Above => v_flex()
                 .gap(px(4.))
                 .child(titled(label.text_xs(), right))
@@ -1279,13 +1314,18 @@ pub fn stacked(label: &str, control: impl IntoElement, cx: &App) -> Div {
 
 /// 对话框里的一行：左边名字，右边是框。「名称」这类不是插件声明的项也用它，和表单对齐。
 pub fn row(label: &str, required: bool, control: impl IntoElement, cx: &App) -> Div {
+    row_in(LABEL, label, required, control, cx)
+}
+
+/// 同 [`row`]，名字那一列宽 `width`。
+fn row_in(width: f32, label: &str, required: bool, control: impl IntoElement, cx: &App) -> Div {
     h_flex()
         .items_start()
         .gap(px(12.))
         .text_sm()
         .child(
             name(label, required, cx)
-                .w(px(LABEL))
+                .w(px(width))
                 .flex_none()
                 .min_h(px(32.)),
         )

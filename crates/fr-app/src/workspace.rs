@@ -349,6 +349,8 @@ pub struct Workspace {
     history: History<Nav>,
     /// 正在后退、前进：这次换页不记
     traveling: bool,
+    /// 从任务的编辑框里去了「管理此主机」（管理预设、安装插件）：离开的是哪一页，退回来接着填
+    editing_at: Option<Nav>,
     /// 上次离开会话页时焦点在终端里：退回去时放回去，接着打字
     terms_typing: bool,
     /// 主机移除了、因为有没保存的文件或正在做操作而暂时没关的标签页（已经说过一次，不再说）
@@ -831,6 +833,7 @@ impl Workspace {
             before_terms_repo: None,
             history: History::default(),
             traveling: false,
+            editing_at: None,
             terms_typing: false,
             kept_on_removal: Vec::new(),
             showing_settings: false,
@@ -2012,8 +2015,12 @@ impl Workspace {
             return;
         };
         self.traveling = true;
-        self.visit(nav, window, cx);
+        self.visit(nav.clone(), window, cx);
         self.traveling = false;
+        if self.editing_at.as_ref() == Some(&nav) {
+            self.editing_at = None;
+            fr_tasks::tasks::editor::resume(window, cx);
+        }
     }
 
     /// 回到记下的那一页。
@@ -2347,6 +2354,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if fr_tasks::tasks::editor::left(window, cx) {
+            self.editing_at = Some(self.here(cx));
+        }
         self.manager
             .update(cx, |manager, cx| manager.show_section(section, None, cx));
         if self.showing_settings {

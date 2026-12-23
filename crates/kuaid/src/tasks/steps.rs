@@ -599,15 +599,7 @@ impl Tasks {
     fn log(&self, run: &str, ix: usize) -> Arc<Log> {
         let path = self.outputs.join(run).join(format!("{ix}.json"));
         let _ = std::fs::remove_file(&path);
-        Arc::new(Log {
-            path,
-            kept: Mutex::new(Kept {
-                bytes: Vec::new(),
-                cut: 0,
-                saved: Instant::now(),
-                dirty: false,
-            }),
-        })
+        Log::open(path)
     }
 
     /// `task.step`：一次运行的第 `index` 步（从 0 数）的输出；没有输出的是空的。
@@ -618,6 +610,7 @@ impl Tasks {
             bail!(fr_core::protocol::ApiError::not_found(tr("没有这一步")));
         }
         let path = self.outputs.join(run).join(format!("{index}.json"));
+        Log::flush(&path);
         Ok(std::fs::read(path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -770,7 +763,34 @@ struct Kept {
     dirty: bool,
 }
 
+/// 正在写的几份。
+static WRITING: Mutex<Vec<Weak<Log>>> = Mutex::new(Vec::new());
+
 impl Log {
+    fn open(path: PathBuf) -> Arc<Log> {
+        let log = Arc::new(Log {
+            path,
+            kept: Mutex::new(Kept {
+                bytes: Vec::new(),
+                cut: 0,
+                saved: Instant::now(),
+                dirty: false,
+            }),
+        });
+        let mut all = WRITING.locked();
+        all.retain(|one| one.strong_count() > 0);
+        all.push(Arc::downgrade(&log));
+        log
+    }
+
+    /// 有人要读 `path`：写着它的那一份还没存的先存下。写了一句就半天不出声的，不等下一句也读得到。
+    fn flush(path: &Path) {
+        let all: Vec<Arc<Log>> = (WRITING.locked().iter().filter_map(Weak::upgrade)).collect();
+        for log in all.iter().filter(|log| log.path == path) {
+            log.save();
+        }
+    }
+
     fn add(&self, bytes: &[u8]) {
         let mut kept = self.kept.locked();
         kept.bytes.extend_from_slice(bytes);
@@ -855,22 +875,10 @@ impl Kept {
 mod tests {
     use super::*;
 
-    fn log(dir: &Path) -> Log {
-        Log {
-            path: dir.join("r1").join("0.json"),
-            kept: Mutex::new(Kept {
-                bytes: Vec::new(),
-                cut: 0,
-                saved: Instant::now(),
-                dirty: false,
-            }),
-        }
-    }
-
     #[test]
     fn 输出只留后面_去掉控制序列和原地重写的进度() {
         let dir = std::env::temp_dir().join(format!("kuaid-steps-{}", std::process::id()));
-        let one = log(&dir);
+        let one = Log::open(dir.join("r1").join("0.json"));
         one.add("bash: no job control in this shell\n".as_bytes());
         one.add("\u{1b}[32m下载 10%\r下载 100%\u{1b}[0m\r\n".as_bytes());
         // 一个字分两次来
@@ -889,6 +897,20 @@ mod tests {
         assert!(saved.output.len() <= steps::OUTPUT && saved.output.starts_with("0123"));
         let total = steps::OUTPUT / 40 * line.len();
         assert!(saved.cut as usize + saved.output.len() >= total);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn 写了一句就不出声的_要读时先存下() {
+        let dir = std::env::temp_dir().join(format!("kuaid-steps-quiet-{}", std::process::id()));
+        let one = Log::open(dir.join("r1").join("0.json"));
+        one.add(b"started\n");
+        assert!(!one.path.exists(), "刚开始写，还没到存的时候");
+        Log::flush(&dir.join("r1").join("1.json"));
+        assert!(!one.path.exists(), "读的是别的");
+        Log::flush(&one.path);
+        let saved: StepOutput = serde_json::from_slice(&std::fs::read(&one.path).unwrap()).unwrap();
+        assert_eq!(saved.output, "started\n");
         let _ = std::fs::remove_dir_all(dir);
     }
 
