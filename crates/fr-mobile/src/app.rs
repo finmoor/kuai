@@ -1089,7 +1089,7 @@ impl Inner {
     /// 这台的会话列表、归档、定时任务变了就交给界面（待查看的个数也可能变了）。
     fn publish(&self, id: &str) {
         let out = self.out.lock().unwrap();
-        let (groups, archives, tasks, ssh, places) = {
+        let (groups, archives, tasks, ssh, places, followers) = {
             let mut state = self.state.lock().unwrap();
             let Some(run) = state.runs.get_mut(id) else {
                 return;
@@ -1104,9 +1104,11 @@ impl Inner {
             let ssh = Some(crate::sshpage::page(&run.board, online))
                 .filter(|page| run.shown_ssh.as_ref() != Some(page));
             let offers = fr_core::offers::kept(run.board.machine());
+            let mut followers = None;
             if run.offers != offers {
                 run.offers = offers;
                 run.offers_turn += 1;
+                followers = Some((run.open_chats(), run.open_terms()));
             }
             let places = Some(PluginPlaces::of(run.board.machine(), run.offers_turn))
                 .filter(|places| run.shown_places != *places);
@@ -1125,8 +1127,12 @@ impl Inner {
             if let Some(ssh) = &ssh {
                 run.shown_ssh = Some(ssh.clone());
             }
-            (groups, archives, tasks, ssh, places)
+            (groups, archives, tasks, ssh, places, followers)
         };
+        if let Some((chats, terms)) = followers {
+            chats.iter().for_each(|chat| chat.offers_changed());
+            terms.iter().for_each(|term| term.ask_web());
+        }
         if let Some(places) = places {
             self.listener.places_changed(id.to_string(), places);
         }

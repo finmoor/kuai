@@ -20,7 +20,7 @@ import io.github.finmoor.kuai.core.FileRef
 import io.github.finmoor.kuai.core.OpenedView
 import kotlinx.coroutines.launch
 
-/** 长按一个文件（目录、当目录打开的 `pack`）：打开、换由谁打开、分享、复制路径。 */
+/** 长按一个文件（目录、当目录打开的 `pack`）：打开、换由谁打开、分享、复制路径，插件的命令。 */
 @Composable
 internal fun FileSheet(nav: FileNav, file: FileRef, dir: Boolean, pack: Boolean, onOpen: () -> Unit, onDismiss: () -> Unit) {
     val clipboard = LocalClipboard.current
@@ -56,6 +56,7 @@ internal fun FileSheet(nav: FileNav, file: FileRef, dir: Boolean, pack: Boolean,
             copyText(clipboard, scope, file.full)
             onDismiss()
         }
+        if (!dir) FileCommands(nav, file, onDismiss)
         ErrorLine(error)
     }
 }

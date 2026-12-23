@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,13 +73,13 @@ import io.github.finmoor.kuai.core.NewRequest
 import io.github.finmoor.kuai.core.Pick
 import io.github.finmoor.kuai.core.QuotaView
 import io.github.finmoor.kuai.core.effortName
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 模型列表：在读、读到了、没读到。 */
 private sealed interface Models {
@@ -184,6 +185,8 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
         }
     }
 
+    // 第一句里打 `/`、`$`、`@`：开成对话的才有
+    val tokens = rememberTyping(core, host.id, "", text, ready?.commands.orEmpty(), dir = dir, on = chat)
     val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Column(
         Modifier
@@ -196,8 +199,11 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
         KindSwitch(chat, form.presets.any { it.chat }) { setKind(it) }
         if (takesText) {
             BasicTextField(
-                value = text,
-                onValueChange = { text = it },
+                value = tokens.value(text),
+                onValueChange = {
+                    tokens.set(it)
+                    text = it.text
+                },
                 textStyle = TextStyle(color = p.fg, fontSize = 17.sp, lineHeight = 28.sp),
                 cursorBrush = SolidColor(p.accText),
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -212,6 +218,13 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
             )
         } else {
             Spacer(Modifier.weight(1f))
+        }
+        val menu = tokens.menu.collectAsState().value
+        if (menu != null && typing) {
+            BackHandler { tokens.dismiss() }
+            TokenMenuView(menu, Modifier.weight(1.4f, fill = false).padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp)) { item ->
+                tokens.take(menu, item, text)?.let { text = it }
+            }
         }
         error?.let { Strip(R.drawable.ic_triangle_alert, it) }
         Column(Modifier.fillMaxWidth()) {

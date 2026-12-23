@@ -8,6 +8,7 @@ pub mod remote;
 pub mod store;
 pub mod system;
 pub mod tasks;
+pub mod tokens;
 pub mod view;
 
 #[cfg(feature = "uniffi")]

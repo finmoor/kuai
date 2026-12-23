@@ -66,6 +66,7 @@ import io.github.finmoor.kuai.core.svgMask
 import io.github.finmoor.kuai.front.SessionRow
 import io.github.finmoor.kuai.front.ViewProgress
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -110,7 +111,7 @@ internal class PluginDesk(
     private val context: Context,
 ) {
     /** 打开主机上的文件、本机网址：叠在最上面 */
-    val nav = FileNav(core, host, hostName, "", scope, context)
+    val nav = FileNav(core, host, hostName, "", scope, context).also { it.desk = this }
     var note by mutableStateOf<DeskNote?>(null)
 
     /** 盖着主界面、自己画着 [DeskLayer] 的弹层有几个 */
@@ -128,11 +129,14 @@ internal class PluginDesk(
         note = DeskNote(context.getString(R.string.work_failed, name), reason, bad = true)
     }
 
-    /** 做 `name`：做完照它回的办，没做成的写原因。`onLeave` 见 [settle]。 */
-    fun run(name: String, onLeave: () -> Unit = {}, block: () -> WorkDone?) {
-        scope.launch {
-            call(block).fold({ if (it != null) settle(name, it, onLeave) }, { fail(name, it.reason()) })
-        }
+    /** 做 `name`：做完照它回的办，没做成的写原因。`before`：办之前先做的；`onLeave` 见 [settle]。 */
+    fun run(name: String, onLeave: () -> Unit = {}, before: () -> Unit = {}, block: () -> WorkDone?): Job = scope.launch {
+        call(block).fold({
+            if (it != null) {
+                before()
+                settle(name, it, onLeave)
+            }
+        }, { fail(name, it.reason()) })
     }
 
     /** 照插件回的办：`name` 是做了什么（提示的标题）。表单各格的原因由表单自己写。插了字的调 `onLeave`。 */

@@ -77,6 +77,7 @@ import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.SystemSide
 import io.github.finmoor.kuai.Updater
 import io.github.finmoor.kuai.core.ChangedView
+import io.github.finmoor.kuai.core.CommandPlace
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.front.GroupKind
@@ -151,6 +152,8 @@ fun App(app: Kuai) {
     // 打开着的插件页面（哪台主机上的、`插件/编号`）
     var pluginHost by rememberSaveable { mutableStateOf<String?>(null) }
     var pluginPage by rememberSaveable { mutableStateOf<String?>(null) }
+    // 从哪个会话里跳过去的：返回时回到它
+    var pageFrom by rememberSaveable { mutableStateOf<String?>(null) }
     val core = app.core
     // 当前主机的额度（顶栏的环）；弹层开着
     val quota = rememberQuota(core, host?.id, host?.status is HostStatus.Connected)
@@ -216,6 +219,7 @@ fun App(app: Kuai) {
                 openId = it
             },
             toPage = {
+                pageFrom = openId
                 openId = null
                 pluginHost = host.id
                 pluginPage = it
@@ -248,7 +252,14 @@ fun App(app: Kuai) {
                 if (file != null) {
                     DiffScreen(core, host.id, dir, file) { diffFile = null }
                 } else {
-                    ChangesScreen(core, host.id, dir, changesName, onBack = { changesDir = null }) { diffFile = it }
+                    // 看完一个文件回来：还在列表原来的地方
+                    val at = "changes/${host.id}/$dir"
+                    drafts.SaveableStateProvider(at) {
+                        ChangesScreen(core, host.id, dir, changesName, onBack = {
+                            drafts.removeState(at)
+                            changesDir = null
+                        }) { diffFile = it }
+                    }
                 }
             }
             core != null && id != null && openHost == host.id -> {
@@ -361,6 +372,11 @@ fun App(app: Kuai) {
                     PluginPageScreen(core, host, page, places[host.id], desk) {
                         drafts.removeState("plugin/${host.id}/$page")
                         pluginPage = null
+                        pageFrom?.takeIf { desk.find(it) != null }?.let {
+                            openHost = host.id
+                            openId = it
+                        }
+                        pageFrom = null
                     }
                 }
             }
@@ -401,6 +417,7 @@ fun App(app: Kuai) {
                 },
                 pages = places[host.id]?.pages.orEmpty(),
                 onPage = {
+                    pageFrom = null
                     pluginHost = host.id
                     pluginPage = it
                 },
@@ -1010,10 +1027,14 @@ private fun SessionList(
     side: Dp,
 ) {
     val p = kuai
+    val desk = LocalDesk.current
+    val commands = if (desk == null) emptyList() else rememberCommands(desk.core, desk.host, CommandPlace.REPO)
+    var more by remember { mutableStateOf<SessionGroup?>(null) }
+    more?.let { RepoCommands(it.name, it.key, commands) { more = null } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = side)) {
         item(key = "header") { header() }
         items(groups, key = { it.kind.name + it.key }) { group ->
-            GroupHeader(group)
+            GroupHeader(group, if (commands.isEmpty() || group.kind != GroupKind.REPO) null else ({ more = group }))
             Column(
                 Modifier
                     .padding(horizontal = 12.dp)
@@ -1038,7 +1059,7 @@ private fun Divider(inset: androidx.compose.ui.unit.Dp) {
 }
 
 @Composable
-private fun GroupHeader(group: SessionGroup) {
+private fun GroupHeader(group: SessionGroup, onMore: (() -> Unit)?) {
     val p = kuai
     val icon = when (group.kind) {
         GroupKind.SCRATCH -> R.drawable.ic_message_square
@@ -1049,7 +1070,11 @@ private fun GroupHeader(group: SessionGroup) {
         else -> p.mute
     }
     Row(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp),
+        when (onMore) {
+            null -> Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp)
+            // 「⋯」比字高：上下少留些，这一行还是那么高
+            else -> Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp, top = 10.dp)
+        },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1075,6 +1100,13 @@ private fun GroupHeader(group: SessionGroup) {
                     .background(p.surf)
                     .padding(horizontal = 8.dp, vertical = 1.dp),
             )
+        }
+        if (onMore != null) {
+            val more = stringResource(R.string.more)
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onMore).semantics { contentDescription = more },
+                contentAlignment = Alignment.Center,
+            ) { Ico(R.drawable.ic_ellipsis_vertical, p.mute, size = 17.dp) }
         }
     }
 }

@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{Core, CoreError};
 use crate::board::{RepoView, Tool, tool_named};
-use crate::chat::{ModelView, model_view};
+use crate::chat::{CommandView, ModelView, command_view, model_view};
 use crate::ssh::runtime;
 
 /// 记住上次选的（各主机）
@@ -89,6 +89,8 @@ pub struct ModelChoices {
     /// 能选的权限模式（开对话、程序能切的有两种以上时）；`mode`：没选时用的
     pub modes: Vec<crate::chat::ModeView>,
     pub mode: String,
+    /// 程序自己的命令、技能（对话）：第一句里打 `/`、`$` 列的
+    pub commands: Vec<CommandView>,
 }
 
 /// 程序的订阅额度（电脑版左栏底部那一份）。
@@ -361,6 +363,7 @@ impl Core {
                 efforts,
                 modes,
                 mode,
+                commands: caps.commands.iter().map(command_view).collect(),
             });
         }
         let Some(program) = program.filter(|program| program.term_model()) else {
@@ -369,6 +372,7 @@ impl Core {
                 efforts: Vec::new(),
                 modes: Vec::new(),
                 mode: String::new(),
+                commands: Vec::new(),
             });
         };
         let efforts = term_efforts(program, "");
@@ -388,6 +392,7 @@ impl Core {
                 efforts,
                 modes: Vec::new(),
                 mode: String::new(),
+                commands: Vec::new(),
             });
         }
         let ask = ModelAsk {
@@ -414,6 +419,7 @@ impl Core {
             efforts,
             modes: Vec::new(),
             mode: String::new(),
+            commands: Vec::new(),
         })
     }
 

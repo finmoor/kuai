@@ -452,7 +452,7 @@ private fun OtherBody(nav: FileNav, file: FileRef, other: Content.Other, onRetry
     }
 }
 
-/** 查看页的「⋯」：页面宽度、查看源码、自动换行、分享、复制路径。 */
+/** 查看页的「⋯」：页面宽度、查看源码、自动换行、分享、复制路径，插件的命令。 */
 @Composable
 private fun ViewerMenu(nav: FileNav, page: FilePage.View, kind: FileKind, content: Content, info: String?, by: OpenedView, onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -516,6 +516,7 @@ private fun ViewerMenu(nav: FileNav, page: FilePage.View, kind: FileKind, conten
             copyText(clipboard, scope, page.file.full)
             onDismiss()
         }
+        if (content !is Content.Missing) FileCommands(nav, page.file, onDismiss)
         ErrorLine(error)
     }
 }
@@ -667,7 +668,7 @@ private fun MarkdownDoc(nav: FileNav, file: FileRef, blocks: List<MdBlock>, scro
         }
     }
     val image: @Composable (MdBlock) -> Unit = { MdImage(nav, file, dir, it) }
-    CompositionLocalProvider(LocalUriHandler provides handler, LocalMdImage provides image) {
+    CompositionLocalProvider(LocalUriHandler provides handler, LocalLinkHold provides null, LocalMdImage provides image) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp + sideOf(maxWidth), vertical = 12.dp)) {
                 Markdown(blocks)
