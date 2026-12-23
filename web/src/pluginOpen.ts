@@ -18,9 +18,9 @@ export interface ViewTab {
   icon: string;
 }
 
-/** `secret` 是密钥来源。 */
-export function viewTabs(kind: "page" | "panel" | "secret"): ViewTab[] {
-  return JSON.parse(plugin_tabs(machine(), kind)) as ViewTab[];
+/** `secret` 是密钥来源；`on` 是哪台主机上的（机器标识），不写的是现在看着的这台。 */
+export function viewTabs(kind: "page" | "panel" | "secret", on = machine()): ViewTab[] {
+  return JSON.parse(plugin_tabs(on, kind)) as ViewTab[];
 }
 
 /** 标题栏的标签怎么放：0 图标加名字、1 只有图标、2 收进「更多页面」。 */

@@ -23,7 +23,7 @@ pub mod git_log;
 pub mod git_ops;
 pub mod hosting;
 pub use fr_front::links;
-use fr_front::remote;
+use fr_front::{remote, servers};
 pub mod manage;
 pub mod pair;
 pub mod plugin_view;
@@ -633,6 +633,99 @@ pub fn conn_view(store: &str, id: &str) -> Result<String, JsError> {
     Ok(json(&conn::conn_view(&store, id)))
 }
 
+/// 「添加主机」能选的接入方式（[`servers::ReachWay`]）：`machine` 是名单所在那台的机器标识，下面几个也是。
+#[wasm_bindgen]
+pub fn server_reaches(machine: &str) -> String {
+    json(&servers::reaches(machine))
+}
+
+/// 主机菜单里的各段（[`servers::ServerGroup`]）。
+#[wasm_bindgen]
+pub fn server_menu(store: &str, machine: &str) -> Result<String, JsError> {
+    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+    Ok(json(&servers::menu(&store, machine)))
+}
+
+/// 名单里的一台怎么接入、是不是自动列出的（[`servers::ServerWay`]）；没有它是 `null`。
+#[wasm_bindgen]
+pub fn server_way(store: &str, machine: &str, id: &str) -> Result<String, JsError> {
+    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+    Ok(json(&servers::server_way(&store, machine, id)))
+}
+
+/// 不经 SSH 的一台写成几行（[`remote::RemoteRow`]）。
+#[wasm_bindgen]
+pub fn server_rows(store: &str, machine: &str, id: &str) -> Result<String, JsError> {
+    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+    Ok(json(&servers::server_rows(&store, machine, id)))
+}
+
+/// 缺插件 `name` 的主机写什么、能怎么办，同 [`remote_lack`]；`way` 是它的接入方式。
+#[wasm_bindgen]
+pub fn server_lack(list: &str, name: &str, way: &str) -> Result<String, JsError> {
+    let list: fr_core::plugins::Plugins = serde_json::from_str(list).map_err(bad)?;
+    Ok(json(&servers::lack(&list, name, way)))
+}
+
+/// 插件接入方式的表单（[`servers::ReachFormView`]）：`id` 空的是添加；没有这种接入方式是 `null`。
+#[wasm_bindgen]
+pub fn server_form(store: &str, machine: &str, way: &str, id: &str) -> Result<String, JsError> {
+    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+    Ok(json(&servers::open_reach(&store, machine, way, id)))
+}
+
+/// 表单写成名单里的样子（JSON 的 `Server`，「测试连接」用）：`{ok}`，没填对的是 `{error}`。
+#[wasm_bindgen]
+pub fn server_collect(machine: &str, form: &str) -> Result<String, JsError> {
+    let form: servers::ReachForm = serde_json::from_str(form).map_err(bad)?;
+    let store = fr_core::store::Store::default();
+    Ok(answer(servers::save_reach(
+        &store, machine, &form, None, &form.id,
+    )))
+}
+
+/// 保存插件接入的一台（[`conn::Saved`]）：`{ok}`，没填对的是 `{error}`。`base` 是打开表单时的样子，添加时是 `null`。
+#[wasm_bindgen]
+pub fn server_save(store: &str, machine: &str, form: &str, base: &str) -> Result<String, JsError> {
+    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+    let form: servers::ReachForm = serde_json::from_str(form).map_err(bad)?;
+    let base: Option<servers::ReachForm> = serde_json::from_str(base).map_err(bad)?;
+    Ok(answer(conn::save_reach(
+        &store,
+        machine,
+        &form,
+        base.as_ref(),
+        board::now_ms(),
+    )))
+}
+
+/// 自动列出的一台另存一份（[`conn::Saved`]）；不是列出来的是 `null`。
+#[wasm_bindgen]
+pub fn server_keep(store: &str, id: &str, name: &str) -> Result<String, JsError> {
+    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+    Ok(json(&conn::keep(&store, id, name, board::now_ms())))
+}
+
+/// 一台（JSON 的 `Server`，不一定存着）的地址；不经 SSH 的是接入方式和填的几样。
+#[wasm_bindgen]
+pub fn server_target(server: &str, machine: &str) -> Result<String, JsError> {
+    let server: fr_core::store::Server = serde_json::from_str(server).map_err(bad)?;
+    Ok(match &server.reach {
+        Some(reach) => format!(
+            "{} · {}",
+            servers::reach_name(machine, reach),
+            reach.shown()
+        ),
+        None => server.destination,
+    })
+}
+
+/// 不经 SSH 的，接入方式的名字；用 SSH 的是空的。
+fn way_name(server: &fr_core::store::Server, machine: &str) -> String {
+    let reach = server.reach.as_ref();
+    reach.map_or_else(String::new, |reach| servers::reach_name(machine, reach))
+}
+
 /// 粘进主机地址的整串拆开：`{host,user,port}`；拆不出是 `null`。
 #[wasm_bindgen]
 pub fn conn_split(text: &str) -> String {
@@ -688,18 +781,20 @@ pub fn conn_disable(store: &str, id: &str, disabled: bool) -> Result<String, JsE
 }
 
 /// 「测试连接」各步（[`conn::Check`] 的数组）。`server`：[`conn_collect`] 给的；`tested`：[`conn::Tested`]；
-/// `kuaid`：名单所在那台的 kuaid 版本。
+/// `kuaid`、`machine`：名单所在那台的 kuaid 版本、机器标识。
 #[wasm_bindgen]
 pub fn conn_checks(
     store: &str,
     server: &str,
     tested: &str,
     kuaid: &str,
+    machine: &str,
 ) -> Result<String, JsError> {
     let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
     let server: fr_core::store::Server = serde_json::from_str(server).map_err(bad)?;
     let tested: conn::Tested = serde_json::from_str(tested).map_err(bad)?;
-    Ok(json(&conn::checks(&store, &server, &tested, kuaid)))
+    let way = way_name(&server, machine);
+    Ok(json(&conn::checks(&store, &server, &tested, kuaid, &way)))
 }
 
 /// 状态卡上主机 git 的提醒：`[说明, 命令]`；没问题是 `null`。`raw`：握手报的 `git`。
@@ -745,6 +840,7 @@ pub fn conn_report(
     server: &str,
     tested: &str,
     kuaid: &str,
+    machine: &str,
     head: &str,
     errors: &str,
     hide: bool,
@@ -754,8 +850,9 @@ pub fn conn_report(
     let server: fr_core::store::Server = serde_json::from_str(server).map_err(bad)?;
     let tested: conn::Tested = serde_json::from_str(tested).map_err(bad)?;
     let errors: Vec<String> = serde_json::from_str(errors).map_err(bad)?;
+    let way = way_name(&server, machine);
     Ok(conn::report(
-        &store, &server, &tested, kuaid, head, &errors, hide, home,
+        &store, &server, &tested, kuaid, &way, head, &errors, hide, home,
     ))
 }
 

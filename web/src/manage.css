@@ -128,6 +128,7 @@ button.wtag:hover { color: var(--fg); }
 .mside .nr > svg { width: 14px; height: 14px; flex: none; }
 .mside .nr .nt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
 .mside .nr .n { flex: none; margin-left: 0; }
+.mside .nr.off .nt, .mside .nr.off svg, .mside .nr.off .pmark { opacity: .5; }
 .mnav-h { padding: 12px 16px 4px; font-size: calc(11px * var(--k)); color: var(--mute); }
 .mside-foot { flex: none; padding: 8px; border-top: 1px solid var(--line); }
 .mside-foot .btn { width: 100%; justify-content: center; height: 24px; border-color: transparent; background: none; color: var(--del); border-radius: 6px; font-size: calc(14px * var(--k)); }
@@ -559,9 +560,14 @@ button.wtag:hover { color: var(--fg); }
 .cform .cseg { display: inline-flex; align-self: flex-start; padding: 2px; border-radius: 7px; background: var(--track); }
 .cform .cseg button { height: 26px; padding: 0 14px; border-radius: 5px; font-size: calc(14px * var(--k)); color: var(--mute); }
 .cform .cseg button.on { background: var(--main); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.25); }
-.csecret { position: relative; display: flex; align-items: center; }
-.csecret .field { padding-right: 32px; }
-.csecret .ib { position: absolute; right: 6px; }
+/* 插件的字段、密码格和这张表单的别的格一个样子 */
+.cform .pfm.page .pfm-l { font-size: calc(14px * var(--k)); }
+.cform .pfm.page .pfm-s .field { padding-right: 32px; }
+/* 自动列出的、缺插件的：只读几行 */
+.cro { display: flex; flex-direction: column; gap: 2px; }
+.cro div { display: flex; align-items: center; gap: 8px; min-height: 32px; font-size: calc(14px * var(--k)); }
+.cro span { flex: none; width: 96px; color: var(--mute); }
+.cro b { min-width: 0; font-weight: 400; overflow-wrap: anywhere; }
 .ckeyline { margin: 0; display: flex; align-items: center; gap: 6px; font-size: calc(12px * var(--k)); color: var(--mute); }
 .cstored { margin: -6px 0 0; font-size: calc(12px * var(--k)); color: var(--mute); }
 .btn.cgh { border-color: transparent; background: none; color: var(--fg); }

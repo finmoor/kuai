@@ -634,8 +634,10 @@ export type MenuEntry =
       sub?: boolean;
       /** 打着勾 */
       on?: boolean;
-      /** 只是一行说明，点不了 */
+      /** 只是一行说明，点不了；`tail` 画在右边 */
       head?: boolean;
+      /** 淡着，还能点（停用的、没开着的主机） */
+      dim?: boolean;
       /** 一段小字说明（转交菜单最下面那行），点不了 */
       note?: boolean;
       /** 灰着，点不了 */
@@ -678,13 +680,18 @@ export function menu(at: MouseEvent | HTMLElement, items: MenuEntry[], size?: Me
   menuAt(at.clientX, at.clientY, items);
 }
 
+/** 关掉开着的菜单（菜单里不是菜单项的按钮用）。 */
+export function closeMenu(): void {
+  context.value = null;
+}
+
 /** 在页面的这一点弹出菜单。 */
 export function menuAt(x: number, y: number, items: MenuEntry[]): void {
   if (items.length > 0) context.value = { x, y, items };
 }
 
 /** 窄屏、触屏：子菜单不往旁边弹，就地展开成缩进的几行。 */
-function inlineSubmenus(): boolean {
+export function inlineSubmenus(): boolean {
   return window.innerWidth < 640 || window.matchMedia("(pointer: coarse)").matches;
 }
 
@@ -707,7 +714,10 @@ function MenuRows(props: { items: MenuEntry[]; close: () => void; hover: (index:
         "sep" in item ? (
           <div key={index} class="psep" />
         ) : item.head ? (
-          <h4 key={index}>{item.text}</h4>
+          <h4 key={index} class={item.tail ? "tool" : ""}>
+            {item.tail ? <span>{item.text}</span> : item.text}
+            {item.tail}
+          </h4>
         ) : item.note ? (
           <div key={index} class="menunote">
             {item.text}
@@ -715,7 +725,7 @@ function MenuRows(props: { items: MenuEntry[]; close: () => void; hover: (index:
         ) : (
           <button
             key={index}
-            class={`mi ${item.danger ? "dgr" : ""} ${item.sub ? "sub" : ""} ${item.desc ? "two" : ""} ${item.children ? "hasub" : ""} ${props.open === index ? "open" : ""}`}
+            class={`mi ${item.danger ? "dgr" : ""} ${item.dim ? "faint" : ""} ${item.sub ? "sub" : ""} ${item.desc ? "two" : ""} ${item.children ? "hasub" : ""} ${props.open === index ? "open" : ""}`}
             disabled={item.disabled}
             onMouseEnter={(event) => {
               // 悬停也算选中：接着按方向键从这一项走（同电脑版）

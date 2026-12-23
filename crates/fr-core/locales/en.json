@@ -5794,7 +5794,7 @@
   "默认密钥": "Default key",
   "另存为我的主机": "Save as my host",
   "另存为我的主机…": "Save as my host…",
-  "将「{name}」另存一份，可修改名称、分组和登录方式。{source} 中的变化不再同步到这一份。": "Saves a copy of “{name}” whose name, group, and sign-in you can change. Later changes in {source} do not apply to the copy.",
+  "将「{name}」另存一份，可修改名称、分组和登录方式。「{source}」中的变化不再同步到这一份。": "Saves a copy of “{name}” whose name, group, and sign-in you can change. Later changes in “{source}” do not apply to the copy.",
   "{place} 不支持写入": "{place} does not support writing",
   "未找到主机": "No hosts found",
   "自动列出": "Listed automatically",
@@ -5825,5 +5825,9 @@
   "日志 · {name}": "Log · {name}",
   "共 {size}": "{size} in total",
   "multiline 只能用于没有写 source 的 text 字段：{id}": "multiline only applies to a text field without source: {id}",
-  "（可写多行，以单独一行 . 结束）：": " (multiple lines; end with a line containing only .): "
+  "（可写多行，以单独一行 . 结束）：": " (multiple lines; end with a line containing only .): ",
+  "接入方式|字段": "Access method",
+  "插件「{name}」中没有此接入方式": "Plugin “{name}” does not have this access method",
+  "将「{name}」另存一份，可修改名称和接入设置。「{source}」中的变化不再同步到这一份。": "Saves a copy of “{name}” whose name and connection settings you can change. Later changes in “{source}” do not apply to the copy.",
+  "由来源「{name}」自动列出，不可修改。": "Listed automatically by “{name}”; cannot be edited."
 }

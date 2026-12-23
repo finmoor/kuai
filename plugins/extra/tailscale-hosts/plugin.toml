@@ -40,3 +40,4 @@ label = "tailscale 命令的路径"
 label_en = "Path to the tailscale command"
 hint = "留空则自动查找。"
 hint_en = "Leave blank to find it automatically."
+advanced = true

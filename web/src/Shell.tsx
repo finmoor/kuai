@@ -5,6 +5,7 @@ import type { Me } from "./api";
 import { ArchivePage } from "./Archive";
 import { CommandPaletteRoot, usePaletteKey } from "./CommandPalette";
 import { ChatPane } from "./Chat";
+import type { Conn } from "./conn";
 import { FilesPage, FilesSide } from "./FilesPage";
 import { gitBare, GitPage, GitSide } from "./GitPage";
 import { SessionHead } from "./Head";
@@ -22,6 +23,7 @@ import { AwayBar, SessionList, sideOrder } from "./SideList";
 import { PluginDialogs } from "./PluginDialogs";
 import { hasSide, pageTab, PluginPage, PluginSide, PluginTabs } from "./PluginPage";
 import { PluginAsks } from "./PluginAsks";
+import type { Where } from "./PluginForm";
 import { PluginWorks } from "./pluginWork";
 import { gitUrl, nameOf, pathOf } from "./gitState";
 import { activeOf, filesUrl } from "./filesState";
@@ -29,12 +31,14 @@ import { SettingsPage, SettingsSide } from "./Settings";
 import { ManagePage, ManageSide, manageListing } from "./Manage";
 import { PresetIcon, type IconView } from "./ManagePresets";
 import { AddHostDialog } from "./ManageConn";
+import { SourceSettings } from "./RemoteSource";
+import { groupsHere, groupsHome, loadGroupsHome, WayIcon, type ServerGroup, type ServerItem } from "./ServerList";
 import { SshPage, SshSide, sshLayered } from "./SshPage";
 import {
-  allServers,
   archives,
   arrived,
   call,
+  connection,
   core,
   generation,
   counts,
@@ -42,13 +46,14 @@ import {
   go,
   groupOf,
   groups,
+  handshake,
   held,
   link,
   narrow,
+  openOn,
   parse,
   reconnect,
   sideHidden,
-  storeOf,
   toggleSide,
   closeAdmin,
   route,
@@ -66,7 +71,6 @@ import {
   via,
   viaName,
   type Route,
-  type Server,
   type Tool,
 } from "./state";
 import { TasksPage } from "./Tasks";
@@ -76,7 +80,7 @@ import { useKey, withKey } from "./keys";
 import { worktree_same_path as same_dir } from "./core/fr_web";
 import { showsTalk } from "./termPrefs";
 import { ExportChat } from "./sessionExport";
-import { besideRow, ContextMenu, menu, Modal, Notice, Sash, useDismiss, useSize } from "./ui";
+import { besideRow, closeMenu, ContextMenu, fail, inlineSubmenus, menu, Modal, Notice, reason, Sash, useDismiss, useSize, type MenuEntry } from "./ui";
 import { WorktreeAsk } from "./worktreeAsk";
 
 export function Shell(props: { me: Me }) {
@@ -325,22 +329,13 @@ function openWindow(chain: string, name: string): void {
   window.open(url, "_blank", `popup,width=${window.outerWidth},height=${window.outerHeight}`);
 }
 
-/** 登录的这台名单里的主机：看着别的主机时另问一次（主机菜单用，同电脑版只列本机和本机名单里的）。 */
-const homeServers = signal<Server[] | null>(null);
-
-function loadHomeServers(): void {
-  storeOf("").then(
-    (store) => (homeServers.value = (store as { servers?: Server[] }).servers ?? []),
-    () => undefined,
-  );
-}
-
 /** 登录的这台名单里的主机：断开时照最近一次知道的列（同电脑版：配置里的主机一直在菜单里） */
-let knownServers: Server[] = [];
+let knownGroups: ServerGroup[] = [];
 
-/** 一台主机在菜单里写的状态和圆点（同电脑版 `machine_status`）。 */
-function hostStatus(chain: string, disabled: boolean): { trail: string; dot: "ok" | "bad" | "busy" | "off" } {
+/** 一台主机在菜单里写的状态和圆点（同电脑版 `machine_status`）；`off` 是来源说它没开着。 */
+function hostStatus(chain: string, disabled: boolean, off = false): { trail: string; dot: "ok" | "bad" | "busy" | "off" } {
   if (disabled) return { trail: t("已停用"), dot: "off" };
+  if (off && hostLink(chain) !== "live") return { trail: t("离线"), dot: "off" };
   switch (hostLink(chain)) {
     case "live":
       return { trail: t("已连接"), dot: "ok" };
@@ -355,17 +350,48 @@ function hostStatus(chain: string, disabled: boolean): { trail: string; dot: "ok
   }
 }
 
+/** 主机菜单里来源的设置：名单在登录的这台上，看着别的主机时另开一条连接。 */
+function HomeSource(props: { id: string; onClose: () => void }) {
+  const [where, setWhere] = useState<Where | null>(null);
+  useEffect(() => {
+    if (!via) {
+      const [conn, hello] = [connection(), handshake()];
+      if (conn && hello) setWhere({ conn, machine: hello.machine });
+      return;
+    }
+    let opened: Conn | null = null;
+    let gone = false;
+    openOn("").then(
+      ({ conn, hello }) => {
+        if (gone) return conn.close();
+        opened = conn;
+        setWhere({ conn, machine: hello.machine });
+      },
+      (err) => {
+        fail(reason(err));
+        props.onClose();
+      },
+    );
+    return () => {
+      gone = true;
+      opened?.close();
+    };
+  }, []);
+  return where && <SourceSettings id={props.id} where={where} onClose={props.onClose} onSaved={() => via && void loadGroupsHome()} />;
+}
+
 function TitleBar(props: { me: Me; login: string }) {
   const live = link.value.phase === "live";
-  // 同电脑版：本机（登录的这台）和它名单里的主机，停用的也列
-  if (!via && live) knownServers = allServers.value;
-  const others = via ? (homeServers.value ?? []) : knownServers;
+  // 同电脑版：本机（登录的这台）和它名单里的主机，停用的也列；插件自动列出的按来源分开，排在后面
+  if (!via && live) knownGroups = groupsHere.value;
+  const hosts = via ? groupsHome.value : knownGroups;
   // 标题上的点和提示：连着是绿的；经登录的这台连的另一台照它的状态
   const own = via ? hostStatus(via, false) : live ? null : hostStatus("", false);
   useEffect(() => {
-    if (via && live) loadHomeServers();
+    if (via && live) void loadGroupsHome();
   }, [live]);
   const [adding, setAdding] = useState(false);
+  const [source, setSource] = useState<string | null>(null);
   const at = route.value;
   return (
     <div class="tb">
@@ -378,45 +404,74 @@ function TitleBar(props: { me: Me; login: string }) {
         onClick={(event) => {
           // 同电脑版：本机和本机名单里的主机（当前的打勾，写连接状态），在新窗口打开，添加主机，管理这一台。
           // 看着的是更深一层的（a>b）：也列上，免得找不到当前这台
-          if (via) loadHomeServers();
-          const hosts: { chain: string; name: string; icon: string; on: boolean; dim: boolean }[] = [
-            { chain: "", name: props.login, icon: "monitor", on: !via, dim: false },
-            ...others.map((server) => ({
-              chain: server.id,
-              name: server.name || server.destination,
-              icon: "server",
-              on: server.id === via,
-              dim: !!server.disabled,
-            })),
-          ];
-          if (via && !hosts.some((one) => one.on)) {
-            hosts.push({ chain: via, name: props.me.host, icon: "server", on: true, dim: false });
-          }
-          // 本机（登录的这台）不写状态，别的逐台写（同电脑版）
-          const state = (one: (typeof hosts)[number]) => (one.chain ? hostStatus(one.chain, one.dim) : {});
-          menu(event.currentTarget, [
-            ...hosts.map((one) => ({
-              text: one.name,
-              icon: one.icon,
-              on: one.on,
-              ...state(one),
-              run: () => {
-                // 点当前这台：回会话页（同电脑版）
-                if (one.on) return go("/");
-                if (!one.dim) return switchHost(one.chain, one.name);
-                // 停用的：到它的「连接」页启用
-                sessionStorage.setItem(`kuai.host:${one.chain}`, one.name);
-                location.assign(`/h/${encodeURIComponent(one.chain)}/manage/conn`);
-              },
-            })),
-            { sep: true },
-            {
-              text: t("在新窗口打开"),
-              children: hosts.map((one) => ({ text: one.name, icon: one.icon, run: () => openWindow(one.chain, one.name) })),
+          if (via) void loadGroupsHome();
+          const listed = hosts.flatMap((group) => group.servers);
+          const deep = via && !listed.some((one) => one.id === via);
+          const item = (one: ServerItem): MenuEntry => ({
+            text: one.name,
+            lead: <WayIcon way={one.way} />,
+            on: one.id === via,
+            dim: one.disabled || one.off,
+            ...hostStatus(one.id, one.disabled, one.off),
+            run: () => {
+              // 点当前这台：回会话页（同电脑版）
+              if (one.id === via) return go("/");
+              if (!one.disabled) return switchHost(one.id, one.name);
+              // 停用的：到它的「连接」页启用
+              sessionStorage.setItem(`kuai.host:${one.id}`, one.name);
+              location.assign(`/h/${encodeURIComponent(one.id)}/manage/conn`);
             },
-            { sep: true },
+          });
+          const open = (chain: string, name: string, icon: Partial<MenuEntry>): MenuEntry => ({ text: name, ...icon, run: () => openWindow(chain, name) });
+          // 来源的名字右边是它的设置；一台也没列出来的，下面写为什么
+          const head = (group: ServerGroup): MenuEntry => ({
+            text: group.name,
+            head: true,
+            tail: (
+              <button
+                class="ib"
+                title={t("来源设置")}
+                onClick={() => {
+                  closeMenu();
+                  setSource(group.id);
+                }}
+              >
+                <Icon name="gear" />
+              </button>
+            ),
+          });
+          const [own, ...sources] = hosts;
+          const windows: MenuEntry = {
+            text: t("在新窗口打开"),
+            children: [
+              open("", props.login, { icon: "monitor" }),
+              ...(own?.servers ?? []).map((one) => open(one.id, one.name, { lead: <WayIcon way={one.way} /> })),
+              ...(deep ? [open(via, props.me.host, { icon: "server" })] : []),
+              ...sources.flatMap((group): MenuEntry[] =>
+                group.servers.length > 0
+                  ? [{ sep: true }, { text: group.name, head: true }, ...group.servers.map((one) => open(one.id, one.name, { lead: <WayIcon way={one.way} /> }))]
+                  : [],
+              ),
+            ],
+          };
+          const manage: MenuEntry[] = [
             { text: t("添加主机…"), icon: "plus", disabled: !live, run: () => setAdding(true) },
             { text: tf("管理 {name}…", { name: props.me.host }), icon: "gear", run: () => go("/manage") },
+          ];
+          // 窄屏上子菜单就地展开，很长：放最后
+          menu(event.currentTarget, [
+            // 本机（登录的这台）不写状态，别的逐台写（同电脑版）
+            { text: props.login, icon: "monitor", on: !via, run: () => (via ? switchHost("", props.login) : go("/")) },
+            ...(own?.servers ?? []).map(item),
+            ...(deep ? [{ text: props.me.host, icon: "server", on: true, ...hostStatus(via, false), run: () => go("/") }] : []),
+            ...sources.flatMap((group): MenuEntry[] => [
+              { sep: true },
+              head(group),
+              ...(group.note ? [{ text: group.note, note: true }] : []),
+              ...group.servers.map(item),
+            ]),
+            { sep: true },
+            ...(inlineSubmenus() ? [...manage, { sep: true } as MenuEntry, windows] : [windows, { sep: true } as MenuEntry, ...manage]),
           ], { min: 260 });
         }}
       >
@@ -425,6 +480,7 @@ function TitleBar(props: { me: Me; login: string }) {
         <Icon name="down" />
       </button>
       {adding && <AddHostDialog onClose={() => setAdding(false)} />}
+      {source && <HomeSource id={source} onClose={() => setSource(null)} />}
       <Travel back />
       <Travel />
       {/* 会话、Git、文件一个底槽；远程单独一个（它不跟着前三个的仓库、工作区走）；插件的页面又一个。窄屏只有当前页带文字 */}

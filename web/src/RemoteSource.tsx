@@ -5,11 +5,11 @@ import { useEffect, useState } from "preact/hooks";
 import { remote_source, remote_source_set } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { FormRow, PluginForm, sourceOf, typedOf, type FormCell, type Typed } from "./PluginForm";
+import { FormRow, PluginForm, sourceOf, typedOf, type FormCell, type Typed, type Where } from "./PluginForm";
 import { Pick, groupItems } from "./RemoteParts";
 import * as S from "./sshState";
 import { call, generation, link } from "./state";
-import { Dialog, attempt, autofocus, menu, reason, type MenuEntry } from "./ui";
+import { Dialog, attempt, autofocus, fail, menu, reason, type MenuEntry } from "./ui";
 
 /** 一个来源的样子（核心的 `HostSource`），原样交回去算 */
 type Raw = { id: string } & Record<string, unknown>;
@@ -121,8 +121,24 @@ export function SourceDialogs() {
   return raw ? <Settings key={now.id} raw={raw} onClose={close} /> : null;
 }
 
+/** 名单在另一台上的来源的设置（主机菜单、「管理此主机 → 连接」里开的）：先读一次。 */
+export function SourceSettings(props: { id: string; where: Where; onClose: () => void; onSaved?: () => void }) {
+  const [raw, setRaw] = useState<Raw | null>(null);
+  useEffect(() => {
+    void props.where.conn.call<{ sources: Raw[] }>("plugin.hosts.get", { hosts: props.id }).then(
+      (got) => setRaw(got.sources.find((one) => one.id === props.id) ?? null),
+      (err) => {
+        fail(reason(err));
+        props.onClose();
+      },
+    );
+  }, []);
+  return raw && <Settings raw={raw} where={props.where} onClose={props.onClose} onSaved={props.onSaved} />;
+}
+
 /** 来源的设置：插件要填的在前，用 SSH 连的再填默认的用户名、密钥。存下以后马上再列一次。 */
-function Settings(props: { raw: Raw; onClose: () => void }) {
+function Settings(props: { raw: Raw; where?: Where; onClose: () => void; onSaved?: () => void }) {
+  const { where } = props;
   // 开着的时候定时又列了一次：照打开时的
   const [raw] = useState(props.raw);
   const [{ form }] = useState(() => JSON.parse(remote_source(JSON.stringify(raw), 0)) as SourceView);
@@ -138,7 +154,9 @@ function Settings(props: { raw: Raw; onClose: () => void }) {
     if (!got.ok) return setError(got.error ?? "");
     setSaving(true);
     try {
-      await busily(raw.id, () => call("plugin.hosts.configure", got.ok as Record<string, unknown>));
+      const ask = got.ok as Record<string, unknown>;
+      await (where ? where.conn.call("plugin.hosts.configure", ask) : busily(raw.id, () => call("plugin.hosts.configure", ask)));
+      props.onSaved?.();
       props.onClose();
     } catch (err) {
       setError(reason(err));
@@ -157,13 +175,14 @@ function Settings(props: { raw: Raw; onClose: () => void }) {
           cells={form.cells}
           typed={typed}
           refs
+          where={where}
           source={sourceOf("hosts", raw.id, raw.id)}
           onChange={(next) => {
             setTyped(next);
             setError("");
           }}
         />
-        {form.login && choices && (
+        {form.login && choices && !where && (
           <div class="pfm rlogin">
             <FormRow label={t("默认用户名")}>
               <input class="field" aria-label={t("默认用户名")} placeholder={hints.user} value={user} onInput={(event) => setUser(event.currentTarget.value)} />
@@ -231,7 +250,7 @@ function Keep(props: { id: string; onClose: () => void }) {
         }}
       >
         <p class="dbody">
-          {tf("将「{name}」另存一份，可修改名称、分组和登录方式。{source} 中的变化不再同步到这一份。", { name: head.name, source: source?.name ?? "" })}
+          {tf("将「{name}」另存一份，可修改名称、分组和登录方式。「{source}」中的变化不再同步到这一份。", { name: head.name, source: source?.name ?? "" })}
         </p>
         <label class="dfield">
           <span>{t("名称")}</span>
