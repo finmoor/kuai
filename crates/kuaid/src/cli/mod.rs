@@ -43,6 +43,7 @@ mod forge;
 mod form;
 mod library;
 mod notify;
+mod oneshot;
 mod out;
 mod page;
 mod path;
@@ -189,6 +190,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::System(args) => system::system(ctx, args),
         Cmd::Programs(args) => daemon::programs(ctx, args),
         Cmd::Models(args) => session::models(ctx, args),
+        Cmd::Oneshot(cmd) => oneshot::oneshot(ctx, cmd),
         Cmd::Api(args) => daemon::api(ctx, args),
         Cmd::Version => daemon::version(ctx),
         Cmd::Help { command } => help(&command),

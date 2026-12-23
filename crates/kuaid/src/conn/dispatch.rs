@@ -614,6 +614,13 @@ pub(super) fn handle(
                 conn.reply(id, done);
             });
         }
+        // 要找程序装没装、问程序
+        fr_core::oneshot::GET | fr_core::oneshot::SET | fr_core::oneshot::MESSAGE => {
+            let called = Called::new(conn, id, &request.params);
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let (method, params) = (request.method.clone(), request.params);
+            called.spawn(move || conn.reply(id, oneshot::request(&shared, &method, params)));
+        }
         method if method.starts_with("plugin.") => {
             let (conn, shared) = (conn.clone(), shared.clone());
             let (method, params) = (method.to_string(), request.params);

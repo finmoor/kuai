@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::launch::unified_mode;
 
 /// 不传给 Claude Code 的环境变量：在别的 Claude Code 里起的 kuaid 会带着这些
-const DROP_ENV: [&str; 2] = ["CLAUDECODE", "CLAUDE_CODE_"];
+pub const DROP_ENV: [&str; 2] = ["CLAUDECODE", "CLAUDE_CODE_"];
 /// 默认设的环境变量（预设命令里设了的照预设）：入口名；关掉 Artifact 工具
 const DEFAULT_ENV: [(&str, &str); 2] = [
     ("CLAUDE_CODE_ENTRYPOINT", "kuai"),
@@ -31,7 +31,7 @@ const NO_MCP: &[u8] = br#"{"mcpServers":{}}"#;
 /// 不起 MCP 服务：问完就结束，起了用不上，还会在半路被结束（有的 MCP 服务因此留下锁文件，之后起不来）。
 /// 只带 `--strict-mcp-config` 时 `get_usage` 迟迟不答（2.1.341 实测），再给一份空的 `--mcp-config`
 /// 约 4 秒就答。JSON 经 cmd 传不了，写成文件；写不了的不带。
-fn no_mcp_args() -> Vec<String> {
+pub fn no_mcp_args() -> Vec<String> {
     let path = std::env::temp_dir().join("kuai-no-mcp.json");
     let ready = std::fs::read(&path).is_ok_and(|bytes| bytes == NO_MCP)
         || std::fs::write(&path, NO_MCP).is_ok();
@@ -70,7 +70,7 @@ fn args(ctx: &Ctx) -> Vec<String> {
 }
 
 /// 设给程序的环境变量：预设命令里 `--settings` 设的（换配置目录），再补上 [`DEFAULT_ENV`] 里没设的。
-fn env(ctx: &Ctx) -> Vec<(String, String)> {
+pub fn env(ctx: &Ctx) -> Vec<(String, String)> {
     let cwd = (!ctx.cwd.is_empty()).then(|| std::path::Path::new(&ctx.cwd));
     let mut env = fr_core::task::command_settings_env(&ctx.command, cwd);
     let leading = fr_core::task::command_env(&ctx.command);

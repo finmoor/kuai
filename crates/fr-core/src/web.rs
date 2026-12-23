@@ -257,6 +257,8 @@ pub fn method_allowed(method: &str) -> bool {
         "plugin.",
         // 管理此主机 › 通知：配通知渠道
         "notify.",
+        // 写提交说明用哪家程序
+        "oneshot.",
     ];
     EXACT.contains(&method) || PREFIX.iter().any(|prefix| method.starts_with(prefix))
 }

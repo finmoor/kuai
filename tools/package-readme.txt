@@ -364,7 +364,8 @@ Ctrl+C 中断（选中文字时为复制）；Ctrl+Shift+C 复制；Ctrl+V、Shi
   kuai notify 添加通知渠道（Webhook、Telegram）：会话等待确认、定时任务未能运行时，由主机上的 curl 发出；
   kuai session search 搜索各 AI 程序保存的对话；kuai session export、kuai archive export 把对话导出为 Markdown；kuai fs preview 把 Word、Excel、PowerPoint、CSV 转为文本，--diff 比较两版；
   kuai task add --on file|git 让定时任务在文件改动、远程有新提交时运行；kuai plugin 管理插件；
-  kuai forge 查看托管平台上的合并请求和检查，创建合并请求（需要插件）。
+  kuai forge 查看托管平台上的合并请求和检查，创建合并请求（需要插件）；
+  kuai repo message 根据已暂存的改动生成提交说明，使用的程序和模型由 kuai oneshot set 指定。
 - kuaid\x86_64-pc-windows-msvc 中的 conpty.dll、OpenConsole.exe 是微软 Windows Terminal 项目发布的
   新版 ConPTY（MIT 许可），供 Windows 上的终端使用。
 - 本机和 Windows 主机上的 kuaid 位于 %USERPROFILE%\.kuai 下，命令行入口为 %USERPROFILE%\.kuai\bin\kuai.exe（已加进用户的 PATH）。

@@ -64,6 +64,8 @@ pub enum Cmd {
     Programs(ProgramsArgs),
     #[command(about = tr("程序在此主机上可用的模型和权限模式"))]
     Models(ModelsArgs),
+    #[command(subcommand, about = tr("一次性问答（生成提交说明等）使用的程序和模型"))]
+    Oneshot(OneshotCmd),
     #[command(about = tr("直接调用接口"))]
     Api(ApiArgs),
     #[command(about = tr("版本"))]
@@ -571,6 +573,21 @@ pub enum WebCmd {
 }
 
 #[derive(Subcommand)]
+pub enum OneshotCmd {
+    #[command(about = tr("支持的程序和当前使用的程序"))]
+    Status,
+    #[command(about = tr("指定程序和模型"))]
+    Set {
+        #[arg(value_name = trc("参数名", "程序"), help = tr("claude、codex、opencode 等"))]
+        program: String,
+        #[arg(long, value_name = trc("参数名", "模型"), help = tr("省略时使用程序的默认模型；可用的见 kuai models"))]
+        model: Option<String>,
+    },
+    #[command(about = tr("取消指定，使用排在最前的预设中的程序"))]
+    Clear,
+}
+
+#[derive(Subcommand)]
 pub enum ProxyCmd {
     #[command(about = tr("代理的地址和状态"))]
     Status,
@@ -954,6 +971,17 @@ pub enum RepoCmd {
         repos: Vec<String>,
         #[arg(long, help = tr("删除远程已删除的分支"))]
         prune: bool,
+    },
+    #[command(about = tr("根据已暂存的改动生成提交说明"), long_about = tr("根据已暂存的改动生成提交说明并输出，不提交。语言和格式参照仓库最近的提交。使用的程序见 kuai oneshot。"))]
+    Message {
+        #[arg(value_name = trc("参数名", "仓库"), help = tr("仓库的路径或名称；默认为当前目录"))]
+        repo: Option<String>,
+        #[arg(long, help = tr("修改上次提交：包含其中的改动"))]
+        amend: bool,
+        #[arg(long, value_name = trc("参数名", "程序"), help = tr("仅本次使用的程序"))]
+        program: Option<String>,
+        #[arg(long, value_name = trc("参数名", "模型"), help = tr("仅本次使用的模型，见 kuai models"))]
+        model: Option<String>,
     },
     #[command(about = tr("拉取，仅快进"), long_about = tr("拉取，仅快进：与上游分叉的仓库列出、不合并。多个仓库并行。Ctrl+C 仅停止等待，已开始的照常完成。"))]
     Pull {

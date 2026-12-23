@@ -713,12 +713,22 @@ test("记录：从头一条条看、只看开头和末尾", async () => {
   assert.deepEqual(peek(`${file}.none`, 20), []);
 });
 
-test("会话那篇的例子：认对话、读记录、找字，盯着的文件变了会说", async () => {
+test("会话那篇的例子：认对话、读记录、找字、问一句，盯着的文件变了会说", async () => {
   const [example] = [...fs.readFileSync(path.join(__dirname, "..", "docs", "session.md"), "utf8").matchAll(/^```js main\.js\r?\n([\s\S]*?)^```/gm)].map((found) => found[1]);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kuai-sdk-"));
   const source = example.replace('"./kuai.js"', JSON.stringify(SDK)).replace('"./jsonl.js"', JSON.stringify(JSONL));
-  const one = stand(["-e", source], { env: { HOME: home, USERPROFILE: home } });
+  // 替身：把收到的参数和提示词原样说出来
+  const bin = path.join(home, "bin");
+  fs.mkdirSync(bin);
+  const script = path.join(bin, "aide.js");
+  fs.writeFileSync(script, `const said = require("node:fs").readFileSync(0, "utf8"); if (said === "login") { console.error("Not logged in"); process.exit(1); } console.log(process.argv.slice(2).join(" ") + " | " + said);`);
+  if (process.platform === "win32") fs.writeFileSync(path.join(bin, "aide.cmd"), `@"${process.execPath}" "${script}" %*`);
+  else fs.writeFileSync(path.join(bin, "aide"), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+  const one = stand(["-e", source], { env: { HOME: home, USERPROFILE: home, PATH: [bin, process.env.PATH].join(path.delimiter) } });
   await one.hello();
+  const answer = await one.call("oneshot", { ctx: { cwd: home }, prompt: "写\n两行", model: "m1" });
+  assert.equal(answer.result.text, "--print --no-session --no-tools --model m1 | 写\n两行");
+  assert.equal((await one.call("oneshot", { ctx: { cwd: home }, prompt: "login" })).error.code, require(SDK).codes.LOGIN);
   const at = { session: "t1", run: 1, bind: 1, serve: 1 };
   assert.deepEqual((await one.call("session.open", { at, group: "session", started: Date.now() - 1000 })).result, {});
   assert.equal((await one.call("locate", { at })).result.state, "pending");

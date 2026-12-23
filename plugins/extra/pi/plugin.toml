@@ -41,6 +41,7 @@ features = [
   { id = "records.image" },
   { id = "sessions.list" },
   { id = "sessions.search" },
+  { id = "oneshot" },
   { id = "handoff.path" },
   # 能选的模型、思考深度：pi --list-models
   { id = "caps" },

@@ -17,6 +17,8 @@ features = [
   { id = "records" },
   { id = "sessions.list" },
   { id = "sessions.search" },
+  # `claude -p`，`--safe-mode` 不读说明、钩子、MCP
+  { id = "oneshot" },
   { id = "handoff.path" },
   # 记录里用户发的图（存的是 base64）
   { id = "records.image" },

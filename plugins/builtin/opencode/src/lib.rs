@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::*;
 use fr_plugin::rpc::RpcError;
-use fr_plugin::serve::{Agent, Reply};
+use fr_plugin::serve::{Agent, Reply, cancelled};
 use serde_json::{Value, json};
 
 use http::Http;
@@ -38,6 +38,8 @@ pub const PROGRAM: &str = "opencode";
 
 /// 状态、提问问到的留这么久（界面一直在重画，kuaid 每变一次问一次）
 const VIEW_KEEP: Duration = Duration::from_millis(400);
+/// 问一句最多等这么久：比 kuaid 的时限（5 分钟）早一点，好说得出原因
+const ONESHOT_WAIT: Duration = Duration::from_secs(290);
 /// 服务刚起来、模型列表还是空的：最多等这么久
 const MODELS_WAIT: Duration = Duration::from_secs(15);
 /// 屏幕不变时 kuaid 隔这么久再来问一次（状态在服务那边，不看屏幕）
@@ -105,6 +107,30 @@ fn model_ref(model: &str, effort: &str) -> Option<Value> {
         value["variant"] = json!(effort);
     }
     Some(value)
+}
+
+/// 一个能用的模型也没有
+const NO_MODEL: &str = "No model specified";
+
+/// 能用的模型。服务刚起来时还没加载完（2.4 起头一次问才去加载）：空的等一等再问，有了再等到不变——先是
+/// 全部模型，照登录、配置筛过的不到一秒后才换上。
+fn models(http: &Http) -> Reply<Vec<Value>> {
+    let since = Instant::now();
+    // 空过以后，上一次问到几个
+    let mut early: Option<usize> = None;
+    loop {
+        let mut found = (http.call("GET", "/api/model", None, CALL_WAIT)).map_err(failed)?;
+        let found = match found["data"].take() {
+            Value::Array(found) => found,
+            _ => Vec::new(),
+        };
+        let settled = !found.is_empty() && early.is_none_or(|count| count == found.len());
+        if settled || since.elapsed() >= MODELS_WAIT || cancelled() {
+            return Ok(found);
+        }
+        early = Some(found.len());
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }
 
 fn failed(err: (u16, String)) -> RpcError {
@@ -553,6 +579,51 @@ impl Agent for OpenCode {
         search::search(&ask)
     }
 
+    /// 问它的后台服务：不建会话，不带工具。
+    fn oneshot(&self, ask: OneshotAsk) -> Reply<Oneshot> {
+        let mut body = json!({ "prompt": ask.prompt });
+        if !ask.model.is_empty() {
+            body["model"] = model_ref(&ask.model, "").ok_or_else(|| {
+                RpcError::bad_params(format!("模型要写成「提供方/模型」：{}", ask.model))
+                    .en(format!("Write the model as provider/model: {}", ask.model))
+            })?;
+        }
+        // 服务刚起来时模型、登录还没加载完：先说没有模型，接着拿错的登录去问。出错的隔一会儿再问。不去等
+        // `/api/model` 有东西：它另外加载主目录的配置，MCP 服务又多起一份
+        let mut cold = self.http(&ask.ctx, false).is_err();
+        let http = self.http(&ask.ctx, true)?;
+        let path = "/api/experimental/generate/text";
+        let since = Instant::now();
+        let found = loop {
+            let found = http.call("POST", path, Some(&body), ONESHOT_WAIT);
+            cold |= matches!(&found, Err((_, text)) if text.starts_with(NO_MODEL));
+            // 到了上限、没有这个地址（不带说明）的，再问也一样
+            let over = match &found {
+                Ok(_) | Err((429, _)) => true,
+                Err((_, text)) => text == "null",
+            };
+            if over || !cold || since.elapsed() >= MODELS_WAIT || cancelled() {
+                break found;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        };
+        let found = found.map_err(|(status, text)| match status {
+            404 if text == "null" => RpcError::other("此版本的 OpenCode 不支持一次性问答，请更新")
+                .en("This version of OpenCode cannot answer a single question. Please update it"),
+            401 | 403 => RpcError::new(RpcError::LOGIN, text),
+            429 => RpcError::new(RpcError::LIMIT, text),
+            _ if text.starts_with(NO_MODEL) => RpcError::new(RpcError::LOGIN, text),
+            _ => failed((status, text)),
+        })?;
+        Ok(Oneshot {
+            text: found["data"]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .into(),
+        })
+    }
+
     fn caps(&self, ask: CapsQuery) -> Reply<fr_core::agent::Caps> {
         use fr_core::agent::{Caps, Command, Mode, Model};
         let http = self.http(&ask.ctx, true)?;
@@ -560,15 +631,7 @@ impl Agent for OpenCode {
             let found = http.call("GET", path, None, CALL_WAIT).map_err(failed)?;
             Ok(found["data"].as_array().cloned().unwrap_or_default())
         };
-        // 服务刚起来时模型还没加载完（2.4 起听上端口以后才去加载）：空的等一等再问
-        let since = Instant::now();
-        let found = loop {
-            let found = list("/api/model")?;
-            if !found.is_empty() || since.elapsed() >= MODELS_WAIT {
-                break found;
-            }
-            std::thread::sleep(Duration::from_millis(300));
-        };
+        let found = models(&http)?;
         let default =
             (http.call("GET", "/api/model/default", None, CALL_WAIT).ok()).and_then(|value| {
                 let model = &value["data"];

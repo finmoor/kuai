@@ -264,6 +264,12 @@ struct Reader {
     sent: Vec<Image>,
 }
 
+/// 它说到了用量上限。
+pub fn limited(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("usage limit") || lower.contains("rate limit")
+}
+
 /// 这一行是哪一类：开头的几个字段里找 `"type":"…"`，不为了跳过一行把它整个展开。
 fn kind(line: &[u8]) -> Option<&str> {
     const KEY: &[u8] = b"\"type\":\"";
@@ -443,8 +449,7 @@ impl Reader {
                 if text.trim().is_empty() {
                     return;
                 }
-                let lower = text.to_lowercase();
-                let fail = match lower.contains("usage limit") || lower.contains("rate limit") {
+                let fail = match limited(&text) {
                     true => Fail::Limit,
                     false => Fail::Other,
                 };

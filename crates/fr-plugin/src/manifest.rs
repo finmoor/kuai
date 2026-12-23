@@ -51,6 +51,7 @@ impl Group {
                 "sessions.search",
                 "handoff.path",
                 "caps",
+                "oneshot",
             ],
             Group::Screen => &[
                 "view",

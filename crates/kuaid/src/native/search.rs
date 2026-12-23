@@ -380,13 +380,17 @@ fn tidy(program: Program, word: &Word, one: Matched) -> Option<Talk> {
     })
 }
 
+/// 常驻进程自己的环境里设了配置目录的，默认就是它（同 [`crate::homes::default_dir`]）。
+pub(super) fn inherited(program: Program) -> BTreeMap<String, String> {
+    (program.config_env.into_iter())
+        .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?)))
+        .collect()
+}
+
 /// 这家程序的几套配置：默认的，和各个预设的。
 fn ctxs(program: Program, commands: Vec<String>) -> Vec<Ctx> {
     let home = fr_core::dir::home();
-    // 常驻进程自己的环境里设了配置目录的，默认就是它（同 [`crate::homes::default_dir`]）
-    let inherited: BTreeMap<String, String> = (program.config_env.into_iter())
-        .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?)))
-        .collect();
+    let inherited = inherited(program);
     let mut ctxs = vec![Ctx {
         env: inherited.clone(),
         ..ctx_of(program.id, &home)

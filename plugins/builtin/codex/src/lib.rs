@@ -7,12 +7,14 @@
 //! - [`search`]：在存着的全部对话里搜字
 //! - [`launch`]：启动、恢复的参数表
 //! - [`view`]：认画面
+//! - [`oneshot`]：问一句、答一句
 //!
 //! 往终端里写的动作用 kuaid 的默认做法（清单里声明）。
 
 pub mod config;
 pub mod launch;
 pub mod locate;
+pub mod oneshot;
 pub mod probe;
 pub mod records;
 pub mod search;
@@ -245,6 +247,10 @@ impl Agent for Codex {
 
     fn sessions_search(&self, ask: SearchAsk) -> Reply<Searched> {
         Ok(search::search(&self.scan, &ask))
+    }
+
+    fn oneshot(&self, ask: OneshotAsk) -> Reply<Oneshot> {
+        oneshot::ask(&ask)
     }
 
     fn handoff_path(&self, ask: HandoffAsk) -> Reply<HandoffPath> {

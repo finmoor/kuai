@@ -15,3 +15,5 @@ serde.workspace = true
 serde_json.workspace = true
 # 提问的记号（按内容算的摘要）
 sha2.workspace = true
+# 问一句时要把用户配的 MCP 服务逐个关掉（config.toml）
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
