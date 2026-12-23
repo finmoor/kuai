@@ -51,7 +51,7 @@ pub fn nothing(amend: bool) -> anyhow::Error {
     failed(Why::Nothing, text)
 }
 
-/// 起这家程序的命令：用得着的预设里排在最前面的，没有预设的就是程序的名字。
+/// 起这家程序的命令：用得着的预设里排在最前面的（默认预设在头一个），没有预设的就是程序的名字。
 fn command_of(program: Program, presets: &[Preset]) -> String {
     let of = |preset: &&Preset| preset.program() == Some(program);
     (presets.iter().filter(of))
