@@ -312,11 +312,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 Some(WorktreeBase::Remote) => tr("获取后从远程默认分支新建工作树"),
             };
             let [wait, quota, retry, answers] = rules::rows(&task.rules);
-            let presets = fr_core::preset::resolved(&client.store()?);
-            let preset = (presets.iter())
-                .find(|preset| task.job.is_none() && preset.id == task.preset.id)
-                .and_then(|preset| preset.runner.as_ref());
-            let runner = fr_core::runners::chosen(task.runner.as_ref(), preset);
+            let runner = task.runner_in(&fr_core::preset::resolved(&client.store()?));
             let runner = super::pick::runner_text(&mut client, runner.as_ref());
             out::fields(&[
                 (tr("编号"), task.id.clone()),

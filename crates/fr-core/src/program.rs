@@ -228,6 +228,10 @@ pub struct Args {
     pub confirm: [Option<&'static str>; 4],
     /// 这几种和别家做法不一样的，选项下面的说明（译文的键）
     pub confirm_notes: [Option<&'static str>; 4],
+    /// 决定确认方式的别的参数（写法同 `confirm`）：预设的命令里写着的，换一种时一起去掉
+    pub confirm_more: &'static [&'static str],
+    /// 这几种在对话里是哪种权限模式（编号同 [`crate::agent::Mode::id`]）；没有对应的是 None
+    pub confirm_modes: [Option<&'static str>; 4],
     /// root 上不能全部跳过（一启动就报错退出）
     pub no_root_skip: bool,
     pub model: ModelArg,
@@ -241,6 +245,9 @@ pub struct Args {
     /// 常用的几个模型（主机没连着时只列它们）
     pub common: &'static [&'static str],
 }
+
+/// [`Args::confirm_modes`] 平常的对法。
+const CONFIRM_MODES: [Option<&str>; 4] = [Some("plan"), Some("edits"), Some("auto"), Some("full")];
 
 /// 模型、思考深度的参数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,6 +325,8 @@ pub struct Chat {
     pub modes: &'static [&'static str],
     /// 模式的说明，照这家自己的客户端（译文的键）；没列的用通用的
     pub mode_notes: &'static [(&'static str, &'static str)],
+    /// 在运行环境（`[[runner]]`，如容器）里也能开成对话。要连主机上的服务的不行，只能在终端里用
+    pub inside: bool,
 }
 
 /// 订阅额度怎么查（kuaid 的 `quota.rs`）。
@@ -883,6 +892,8 @@ pub fn hosted(host: &str, hosted: &Hosted) {
                 .confirm()
                 .map(|text| (!text.is_empty()).then(|| keep(text))),
             confirm_notes: [None; 4],
+            confirm_more: &[],
+            confirm_modes: CONFIRM_MODES,
             no_root_skip: false,
             model: ModelArg::Flags {
                 model: keep(args.model.trim()),
@@ -1176,6 +1187,8 @@ static SPECS: [Spec; 17] = [
                     Some("--dangerously-skip-permissions"),
                 ],
                 confirm_notes: [None; 4],
+                confirm_more: &[],
+                confirm_modes: CONFIRM_MODES,
                 // 2.1.332 实测：root 用 `--dangerously-skip-permissions` 一启动就报错退出
                 no_root_skip: true,
                 model: ModelArg::Flags {
@@ -1191,6 +1204,7 @@ static SPECS: [Spec; 17] = [
             server: None,
         },
         chat: Some(Chat {
+            inside: true,
             // root 上没有「完全访问」，用「自动」
             modes: &["full", "auto"],
             mode_notes: &[
@@ -1269,6 +1283,13 @@ static SPECS: [Spec; 17] = [
                     None,
                     None,
                 ],
+                confirm_more: &[
+                    "--sandbox read-only",
+                    "--ask-for-approval never",
+                    "--yolo",
+                    "--full-auto",
+                ],
+                confirm_modes: [Some("supervised"), None, Some("auto"), Some("full")],
                 no_root_skip: false,
                 model: ModelArg::Flags {
                     model: "-m",
@@ -1285,6 +1306,7 @@ static SPECS: [Spec; 17] = [
             server: None,
         },
         chat: Some(Chat {
+            inside: true,
             modes: &["auto"],
             mode_notes: &[
                 (
@@ -1352,6 +1374,8 @@ static SPECS: [Spec; 17] = [
             args: Some(Args {
                 confirm: [None, None, Some("--auto"), None],
                 confirm_notes: [None; 4],
+                confirm_more: &[],
+                confirm_modes: [None; 4],
                 no_root_skip: false,
                 model: ModelArg::Run,
                 effort_in_name: false,
@@ -1385,6 +1409,7 @@ static SPECS: [Spec; 17] = [
             }),
         },
         chat: Some(Chat {
+            inside: false,
             modes: &[],
             mode_notes: &[
                 ("edits", tr_key("默认代理，按配置的权限执行工具。")),
@@ -1454,6 +1479,8 @@ static SPECS: [Spec; 17] = [
                     Some("--dangerously-skip-permissions"),
                 ],
                 confirm_notes: [None; 4],
+                confirm_more: &[],
+                confirm_modes: CONFIRM_MODES,
                 no_root_skip: false,
                 model: ModelArg::Flags {
                     model: "--model",
@@ -1510,6 +1537,8 @@ static SPECS: [Spec; 17] = [
                     Some("--approval-mode yolo"),
                 ],
                 confirm_notes: [None; 4],
+                confirm_more: &["-y", "--yolo"],
+                confirm_modes: CONFIRM_MODES,
                 no_root_skip: false,
                 // 没有指定思考深度的参数
                 model: ModelArg::Flags {
@@ -1567,6 +1596,8 @@ static SPECS: [Spec; 17] = [
                     Some("--dangerously-skip-permissions"),
                 ],
                 confirm_notes: [None; 4],
+                confirm_more: &["-y"],
+                confirm_modes: CONFIRM_MODES,
                 no_root_skip: false,
                 model: ModelArg::Flags {
                     model: "--model",

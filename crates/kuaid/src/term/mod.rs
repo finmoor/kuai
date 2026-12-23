@@ -29,8 +29,9 @@ use fr_core::i18n::tr;
 use fr_core::protocol::ApiError;
 use fr_core::tf;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
@@ -301,6 +302,8 @@ pub struct Session {
     /// 客户端起的名字（仓库路径）
     pub key: String,
     pub cwd: String,
+    /// 见 [`TermInfo::tree`]：头一次报的时候查
+    tree: OnceLock<String>,
     /// 什么时候开的（1970 年以来的秒数，升级换程序后还对）
     created: u64,
     backend: Box<dyn Backend>,
@@ -825,9 +828,14 @@ impl Session {
         )
     }
 
+    /// 要替用户输入的命令在等代理（见 [`Self::wait_launch`]）；没在等的是 None。
+    pub fn awaiting(&self) -> Option<fr_core::proxy::Wait> {
+        self.launch.wait.locked().clone()
+    }
+
     /// `session.cancel_launch`：在等代理的不再等，命令不输入。没在等的返回假。
     pub fn cancel_launch(&self) -> bool {
-        let waiting = self.launch.wait.locked().is_some();
+        let waiting = self.awaiting().is_some();
         if waiting {
             self.launch.cancelled.store(true, Ordering::SeqCst);
         }
@@ -843,7 +851,9 @@ impl Session {
     /// `term.send`：像用户粘贴一样送一段字进去（见 [`fr_core::keys::paste`]），`enter` 再按一下
     /// 回车。包了括号粘贴的，回车等 [`PASTE_SETTLE`] 再按；在调用的线程里等。
     pub fn send(&self, text: &str, paste: bool, enter: bool) {
-        let bracketed = paste && self.state.locked().screen.bracketed_paste();
+        // 休眠的收着，恢复好了再交：几行的不能当成按了回车
+        let bracketed =
+            paste && (self.asleep.is_some() || self.state.locked().screen.bracketed_paste());
         if !text.is_empty() {
             self.typed(fr_core::keys::paste(text, bracketed));
         }
@@ -857,7 +867,7 @@ impl Session {
 
     /// 往输入框里插一段字，不按回车（见 [`fr_core::keys::insertable`]）。
     pub fn insert(&self, text: &str) {
-        let bracketed = self.state.locked().screen.bracketed_paste();
+        let bracketed = self.asleep.is_some() || self.state.locked().screen.bracketed_paste();
         let text = fr_core::keys::insertable(text, bracketed);
         if !text.is_empty() {
             self.typed(fr_core::keys::paste(&text, bracketed));
@@ -982,6 +992,15 @@ impl Session {
         (state.screen.dump(), size)
     }
 
+    fn tree(&self) -> String {
+        let find = || {
+            let dir = Path::new(&self.cwd);
+            let root = fr_core::files::worktree_root(dir).filter(|_| self.ssh.is_none());
+            root.map(fr_core::dir::show).unwrap_or_default()
+        };
+        self.tree.get_or_init(find).clone()
+    }
+
     /// 会话列表里的一项。`seen`：最近一次有人看它的时刻；「多久以前」都从 `now` 算。
     fn info(&self, procs: &programs::Procs, now: Moment, seen: Option<Moment>) -> TermInfo {
         // 先问在跑的程序，再拿锁：问的时候要读进程表，别让输出等着。休眠的报休眠前的程序（图标照它）
@@ -989,6 +1008,7 @@ impl Session {
             Some(asleep) => vec![asleep.plan.program.clone()],
             None => self.running(procs),
         };
+        let tree = self.tree();
         let mut state = self.state.locked();
         if programs.is_empty() {
             state.left();
@@ -1010,6 +1030,7 @@ impl Session {
             },
             key: self.key.clone(),
             cwd: self.cwd.clone(),
+            tree,
             title: state.screen.title().map(str::to_string),
             cols: size.cols,
             rows: size.rows,
@@ -1028,7 +1049,7 @@ impl Session {
             },
             programs: Some(programs),
             ssh: self.ssh.as_ref().map(|link| link.brief()),
-            wait: self.launch.wait.locked().clone(),
+            wait: self.awaiting(),
             slept: self
                 .asleep
                 .as_ref()
@@ -2059,6 +2080,7 @@ impl Registry {
             id,
             key: spawn.key,
             cwd: spawn.cwd,
+            tree: OnceLock::new(),
             created: spawn.created,
             backend,
             state: Mutex::new(State {
@@ -2493,6 +2515,7 @@ impl Registry {
             id: frozen.id.clone(),
             key: frozen.key,
             cwd: frozen.cwd,
+            tree: OnceLock::new(),
             created: frozen.created,
             backend,
             state: Mutex::new(State {
@@ -3470,6 +3493,8 @@ pub(crate) mod tests {
         fake.programs.locked().clear();
         assert!(work().is_some());
         assert_eq!(session.last_work(), Some(stopped));
+        // 时刻只到毫秒：错开，免得后面两个一样
+        std::thread::sleep(Duration::from_millis(5));
         session.typed(b"claude\r".to_vec());
         session.output(b"\x1b[2J\x1b[H> ");
         session.tick();

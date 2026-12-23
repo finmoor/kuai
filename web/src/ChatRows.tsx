@@ -410,7 +410,11 @@ export function Row(props: { row: ChatRow; actions: RowActions; onZoom: (url: st
         </div>
       );
     case "queued":
-      return (
+      return row.first ? (
+        <div class="urow">
+          <div class="u">{row.text}</div>
+        </div>
+      ) : (
         <div class="urow">
           <div class="u qd">{row.text}</div>
           <div class="qtag">{t("排队中")}</div>

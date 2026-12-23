@@ -7,6 +7,7 @@ import { human_size } from "./core/fr_web";
 import { gitUrl } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { RunnerTag } from "./Runner";
 import { askEnd, rename } from "./sessionMenu";
 import { call, connection, core, generation, go, hostName, narrow, sessionInfo, tick, type AnswerView, type RunStep, type RunView, type TaskView } from "./state";
 import { StillTerm, TermView } from "./Term";
@@ -121,6 +122,7 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string }) {
         <span class="tk-rmeta" title={meta}>
           {meta}
         </span>
+        {run.runner && <RunnerTag runner={run.runner} />}
         {run.answers.length > 0 && <Answers list={run.answers} />}
         {run.can_detach && (
           <button class="btn bsm" disabled={!live} title={moves} onClick={() => void detach()}>
@@ -346,7 +348,12 @@ function Main(props: { task: TaskView; run: RunView; chat: string | null; live: 
   // 对话页里点了「切换到终端」：看它的终端
   if (chat && rawPicked(chat)) return frame(term(chat));
   if (chat) {
-    return <ChatPane key={chat} source={{ kind: "live", id: chat, cwd: sessionInfo(chat)?.cwd ?? "", root: core()?.session_root(chat) }} />;
+    return (
+      <ChatPane
+        key={chat}
+        source={{ kind: "live", id: chat, cwd: sessionInfo(chat)?.cwd ?? "", root: core()?.session_root(chat), inside: run.runner?.name }}
+      />
+    );
   }
   if (run.term) {
     if (!live || run.state === "unknown") {

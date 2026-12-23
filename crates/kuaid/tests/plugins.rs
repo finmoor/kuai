@@ -40,6 +40,8 @@ mod rules;
 mod runners;
 #[path = "plugins/sessions.rs"]
 mod sessions;
+#[path = "plugins/starts.rs"]
+mod starts;
 #[path = "plugins/talks.rs"]
 mod talks;
 #[path = "plugins/tasks.rs"]

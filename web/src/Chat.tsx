@@ -3,6 +3,7 @@
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type {
+  Activity,
   AskView,
   ChatInfo,
   ChatRow,
@@ -30,9 +31,9 @@ import { showTerminal } from "./termPrefs";
 import { call, connection, core, generation, go, handshake, machine } from "./state";
 import { attempt, confirm, fail, menu, Popup, reason, type MenuEntry } from "./ui";
 
-/** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算。 */
+/** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算；`inside`：在哪种运行环境里。 */
 export type ChatSource =
-  | { kind: "live"; id: string; cwd: string; root?: string }
+  | { kind: "live"; id: string; cwd: string; root?: string; inside?: string }
   /** 休眠的、归档的（`archive:` 加编号）终端里程序自己存的对话（`term.transcript`）：盖在存下的画面上，
    * 读到了才画。`agent` 是 `transcript_agent` 给的程序 */
   | { kind: "transcript"; id: string; agent: string; cwd: string; root?: string }
@@ -47,6 +48,7 @@ function useChat(source: ChatSource) {
     const made = new Chat(cwd);
     made.set_links(source.kind === "run" ? "" : (source.root ?? ""), handshake()?.home ?? "", machine());
     made.set_archived(source.kind !== "live");
+    if (source.kind === "live") made.set_inside(source.inside ?? "");
     return made;
   }, [key]);
   // 释放以后不能再碰（问路径的回来晚了）
@@ -70,6 +72,14 @@ function useChat(source: ChatSource) {
       setVersion((now) => now + 1);
     }, 16);
   };
+  /** 又读到一些。头一份马上画：不然先照空的画一下 */
+  const read = useRef(false);
+  const arrive = () => {
+    if (read.current) return bump();
+    read.current = true;
+    setLoaded(true);
+    setVersion((now) => now + 1);
+  };
   const round = generation.value;
   useEffect(() => {
     const conn = connection();
@@ -83,8 +93,7 @@ function useChat(source: ChatSource) {
         (items) => {
           if (gone) return;
           chat.fill(agent, JSON.stringify(items), 0);
-          setLoaded(true);
-          bump();
+          arrive();
         },
         (err) => !gone && setLost(reason(err)),
       );
@@ -104,8 +113,7 @@ function useChat(source: ChatSource) {
           (page) => {
             if (gone) return;
             chat.fill(source.agent, JSON.stringify(page.items), page.first);
-            setLoaded(true);
-            bump();
+            arrive();
           },
           (err) => !gone && setLost(reason(err)),
         );
@@ -119,8 +127,7 @@ function useChat(source: ChatSource) {
       if (gone) return;
       try {
         chat.feed(JSON.stringify(head.result));
-        setLoaded(true);
-        bump();
+        arrive();
       } catch (err) {
         console.error("chat", err);
       }
@@ -283,39 +290,7 @@ export function ChatPane(props: { source: ChatSource }) {
           {rows.map((row) => (
             <Row key={row.key} row={row} actions={actions} onZoom={setZoom} />
           ))}
-          {live && info.activity && (
-            <div class={`actv ${info.activity.kind}`}>
-              {info.activity.kind === "busy" || info.activity.kind === "proxy" ? (
-                <i class="spin sm" />
-              ) : (
-                <Icon name={ACTIVITY_ICON[info.activity.kind] ?? "info"} />
-              )}
-              <span>{info.activity.text}</span>
-              {info.activity.kind === "proxy" && (
-                <>
-                  <button class="lk" onClick={() => go("/manage/daemon")}>
-                    {t("代理设置…")}
-                  </button>
-                  <button
-                    class="lk"
-                    onClick={() =>
-                      void call<{ texts?: string[] }>("session.cancel_launch", { id }).then(
-                        (got) => got.texts?.length && setDraft({ text: got.texts.join("\n"), images: [] }),
-                        (err) => fail(tf("取消失败：{err}", { err: reason(err) })),
-                      )
-                    }
-                  >
-                    {t("取消")}
-                  </button>
-                </>
-              )}
-              {info.activity.stop && (
-                <button class="lk" onClick={() => void attempt(() => call("chat.cancel", { id }))}>
-                  {t("停止")}
-                </button>
-              )}
-            </div>
-          )}
+          {live && loaded && info.activity && <ActivityLine session={id!} activity={info.activity} />}
           {/* 读着、没有消息、断了：列里一行提示（同电脑版 render_banner） */}
           {!loaded && !lost && (
             <div class="cbn">
@@ -437,7 +412,66 @@ const ACTIVITY_ICON: Record<string, string> = {
   answer: "messageSquare",
   plan: "list",
   alert: "triangleAlert",
+  fail: "alert",
 };
+
+/** 最下面进行中的那一行（同电脑版 `render_working`）。在启动、没起来的下面还有小字和按钮。 */
+function ActivityLine(props: { session: string; activity: Activity }) {
+  const { session: id, activity } = props;
+  const mark =
+    activity.kind === "busy" || activity.kind === "proxy" ? <i class="spin sm" /> : <Icon name={ACTIVITY_ICON[activity.kind] ?? "info"} />;
+  if (activity.restart || activity.terminal) {
+    return (
+      <div class={`nrow start ${activity.kind === "fail" ? "err" : ""}`}>
+        {mark}
+        <div class="nb">
+          <div>{activity.text}</div>
+          {activity.note && <div class="nd">{activity.note}</div>}
+          <div class="nbtn">
+            {activity.restart && (
+              <button class="btn" onClick={() => void attempt(() => call("chat.restart", { id }))}>
+                {t("重新启动")}
+              </button>
+            )}
+            {activity.terminal && (
+              <button class="btn" onClick={() => showTerminal(id)}>
+                {t("切换到终端")}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div class={`actv ${activity.kind}`}>
+      {mark}
+      <div class="actw">
+        <span>{activity.text}</span>
+        {activity.kind === "proxy" && (
+          <>
+            <button class="lk" onClick={() => go("/manage/daemon")}>
+              {t("代理设置…")}
+            </button>
+            <button
+              class="lk"
+              onClick={() =>
+                void call("session.cancel_launch", { id }).catch((err) => fail(tf("取消失败：{err}", { err: reason(err) })))
+              }
+            >
+              {t("取消")}
+            </button>
+          </>
+        )}
+        {activity.stop && (
+          <button class="lk" onClick={() => void attempt(() => call("chat.cancel", { id }))}>
+            {t("停止")}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 // ---------- 要回答的事 ----------
 
@@ -922,7 +956,7 @@ function Composer(props: {
           ) : (
             <>
           <ContextChip used={info.context_used} max={info.context_max} compact={compact} onCompact={() => void call("chat.send", { id: session, text: "/compact", images: [] }).catch((err) => failed(tf("发送失败：{err}", { err: reason(err) }), err))} />
-          <ModeChip modes={settings.modes} mode={settings.mode} onPick={(id) => change({ mode: id })} />
+          <ModeChip modes={settings.modes} mode={settings.mode} unset={t("权限模式")} onPick={(id) => change({ mode: id })} />
           <ModelChip settings={settings} name={info.model} busy={live} onPick={change} />
           {stopping ? (
             <button class="send stop" title={t("停止")} onClick={stop}>

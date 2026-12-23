@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use fr_core::claude_code::valid_session;
-use fr_plugin::proto::{EnvPlan, LaunchAsk, Mount, Plan, Ref, Refused, WithPrompt};
+use fr_plugin::proto::{Ctx, EnvPlan, LaunchAsk, Mount, Plan, Ref, Refused, WithPrompt};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::Reply;
 
@@ -31,6 +31,19 @@ pub fn unified_mode(native: &str) -> Option<&'static str> {
     })
 }
 
+/// 在这套配置里接受过「完全访问」的提示。用别的模式启动时没带 `--allow-dangerously-skip-permissions` 的，
+/// 之后切不到「完全访问」；没接受过的带上它，一启动就弹出那个提示，所以不带。
+fn accepted(ctx: &Ctx) -> bool {
+    let argv = match ctx.argv.is_empty() {
+        true => fr_core::task::words(&ctx.command),
+        false => ctx.argv.clone(),
+    };
+    std::fs::read_to_string(crate::config::dir(ctx, &argv).join("settings.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|set| set["skipDangerousModePermissionPrompt"] == true)
+}
+
 pub fn plan(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
     let mut argv = match ask.ctx.argv.is_empty() {
         true => vec!["claude".to_string()],
@@ -50,7 +63,12 @@ pub fn plan(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
                 "Full access is not available to root",
             )),
             "mode" => match mode_args(text) {
-                Some(args) => argv.extend(args.iter().map(|arg| arg.to_string())),
+                Some(args) => {
+                    argv.extend(args.iter().map(|arg| arg.to_string()));
+                    if text != "full" && !ask.ctx.user.root && accepted(&ask.ctx) {
+                        argv.push("--allow-dangerously-skip-permissions".into());
+                    }
+                }
                 None => refused.push(Refused::new(
                     option,
                     format!("没有「{text}」这个模式"),
@@ -134,7 +152,7 @@ fn uuid_like(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fr_plugin::proto::{Ctx, Origin, User};
+    use fr_plugin::proto::{Origin, User};
     use serde_json::json;
 
     fn ask(options: serde_json::Value) -> LaunchAsk {
@@ -152,6 +170,7 @@ mod tests {
     fn 选项换成参数_用不上的说原因() {
         let mut one =
             ask(json!({"model": "opus", "effort": "high", "mode": "auto", "tier": "fast"}));
+        one.ctx.home = "/no/such/home".into();
         one.conversation = Some("c323b398-7bc2-40fc-9210-a4de57fa9f5e".into());
         let plan = plan(&one, None).unwrap();
         assert_eq!(
@@ -169,6 +188,35 @@ mod tests {
         let plan = super::plan(&root, None).unwrap();
         assert_eq!(plan.argv.join(" "), "claude --verbose");
         assert_eq!(plan.refused[0].option, "mode");
+    }
+
+    #[test]
+    fn 接受过完全访问的_用别的模式启动也允许之后切过去() {
+        let dir = std::env::temp_dir().join(format!("claude-accepted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = |mode: &str, root: bool| {
+            let mut one = ask(json!({ "mode": mode }));
+            one.ctx.argv.clear();
+            // 预设的命令里写着哪套配置
+            let set = json!({"env": {"CLAUDE_CONFIG_DIR": dir.to_string_lossy()}});
+            one.ctx.command = format!("claude --settings '{set}'");
+            one.ctx.user = User { root };
+            plan(&one, None).unwrap().argv.join(" ")
+        };
+        assert_eq!(line("plan", false), "claude --permission-mode plan");
+        let settings = dir.join("settings.json");
+        std::fs::write(&settings, r#"{"skipDangerousModePermissionPrompt": true}"#).unwrap();
+        assert_eq!(
+            line("plan", false),
+            "claude --permission-mode plan --allow-dangerously-skip-permissions"
+        );
+        assert_eq!(line("full", false), "claude --dangerously-skip-permissions");
+        assert_eq!(
+            line("plan", true),
+            "claude --permission-mode plan",
+            "root 不许"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

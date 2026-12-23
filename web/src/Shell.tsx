@@ -1024,7 +1024,7 @@ function Main(props: { at: Route; me: Me }) {
               <div class="chatcol">
                 <ChatPane
                   key={row.id}
-                  source={{ kind: "live", id: row.id, cwd: sessionInfo(row.id)?.cwd ?? "", root: core()?.session_root(row.id) }}
+                  source={{ kind: "live", id: row.id, cwd: sessionInfo(row.id)?.cwd ?? "", root: core()?.session_root(row.id), inside: row.runner?.name }}
                 />
               </div>
               <SessionDetails row={row} />

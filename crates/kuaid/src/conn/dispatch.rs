@@ -736,8 +736,11 @@ pub(super) fn handle(
                 if !term.cancel_launch() {
                     bail!(ApiError::new(ErrorCode::Conflict, tr("未在等待代理")));
                 }
-                // 命令不输入了：不再算从预设开的（列表里不叫预设的名字，重启也不再输入）
-                shared.terms.set(&session, None, Some(None), None)?;
+                // 命令不输入了：不再算从预设开的（列表里不叫预设的名字，重启也不再输入）。从「新建对话」开的
+                // 照没起来算，能重新启动
+                if shared.native.expected(&session).is_none() {
+                    shared.terms.set(&session, None, Some(None), None)?;
+                }
                 Ok(json!({}))
             });
             conn.reply(id, cancelled);

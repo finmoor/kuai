@@ -129,12 +129,12 @@ pub fn add_env(env: &mut Vec<(String, String)>) {
     }
 }
 
-/// 开 shell 时带的代理是 `opened`，现在是 [`current`]：不一样时（等的时候改了、清了）在要输入的命令
-/// 前面加一句改这个 shell 的环境（`shell` 的写法），没改是空的。
-pub fn env_prefix(opened: Option<&Proxy>, shell: fr_core::task::Shell) -> String {
+/// 开 shell 时带的代理是 `opened`，现在是 [`current`]：不一样时（等的时候改了、清了）这个 shell 的环境要改
+/// 哪些变量（None 是去掉）。
+pub fn env_changes(opened: Option<&Proxy>) -> Vec<(String, Option<String>)> {
     let now = current();
     if now.as_ref() == opened {
-        return String::new();
+        return Vec::new();
     }
     let vars = |proxy: Option<&Proxy>| {
         let mut env = Vec::new();
@@ -143,21 +143,24 @@ pub fn env_prefix(opened: Option<&Proxy>, shell: fr_core::task::Shell) -> String
         }
         env
     };
-    let set = vars(now.as_ref());
-    let unset: Vec<String> = (vars(opened).into_iter())
-        .map(|(key, _)| key)
-        .filter(|key| !set.iter().any(|(name, _)| name == key))
-        .collect();
-    // 没有写法的 shell 不改，照开的时候的
-    let mut parts: Vec<String> = (set.iter())
-        .filter_map(|(key, value)| shell.set_env(key, Some(value)))
-        .chain(unset.iter().filter_map(|key| shell.set_env(key, None)))
-        .collect();
-    if parts.is_empty() {
-        return String::new();
-    }
-    parts.push(String::new());
-    shell.join(&parts)
+    env_between(&vars(opened), &vars(now.as_ref()))
+}
+
+/// 环境从 `was` 改成 `now` 要改哪些变量。
+pub fn env_between(
+    was: &[(String, String)],
+    now: &[(String, String)],
+) -> Vec<(String, Option<String>)> {
+    let set = (now.iter()).filter(|one| !was.contains(one));
+    let unset = (was.iter()).filter(|(key, _)| !now.iter().any(|(name, _)| name == key));
+    (set.map(|(key, value)| (key.clone(), Some(value.clone()))))
+        .chain(unset.map(|(key, _)| (key.clone(), None)))
+        .collect()
+}
+
+/// [`env_changes`] 写成要输入的命令前面的一句（`shell` 的写法），没改是空的。
+pub fn env_prefix(opened: Option<&Proxy>, shell: fr_core::task::Shell) -> String {
+    shell.env_prefix(&env_changes(opened))
 }
 
 /// kuaid 替用户输入的命令按代理的设置改：OpenCode 以 `--standalone` 启动（[`opencode_standalone`]）。

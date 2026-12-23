@@ -27,6 +27,7 @@ use fr_core::tasks::{Run, TaskFile};
 use fr_core::tf;
 
 use crate::chat::AskView;
+use crate::runner::{RunnerMark, Runners};
 use crate::tasks::{RunTerm, TaskView};
 
 /// 一组会话：一个仓库、一个目录，或者临时会话。
@@ -85,6 +86,8 @@ pub struct SessionRow {
     pub status: String,
     /// 左栏的样子（同电脑版会话页左栏，见 [`SideLook`]）
     pub side: SideLook,
+    /// 在哪个运行环境里；在主机上的没有
+    pub runner: Option<RunnerMark>,
 }
 
 /// 会话在电脑版会话页左栏里的样子（`term_look::agent_icon`、`row_status`，`rows.rs` 的名字和提示）。
@@ -245,6 +248,8 @@ pub struct ArchivedRow {
     pub chat_first: bool,
     /// 最后一句话（归档页够宽时排一列，也参与搜索）
     pub last: String,
+    /// 在哪个运行环境里，「继续」时也开在里面；在主机上的没有
+    pub runner: Option<RunnerMark>,
 }
 
 /// 一个会话和按收到时倒推的时刻。
@@ -302,6 +307,8 @@ pub struct Board {
     windows: bool,
     /// 主机的机器标识（握手时报的）：SSH 页看它连各台走哪条
     machine: String,
+    /// 主机的主目录（握手时报的）
+    home: String,
     /// 离开前最后一次还在收列表的时刻、要不要标出来：头一次拿到列表时用掉
     back: Option<(u64, bool)>,
     /// 离开期间有更新、还没看过的会话
@@ -345,6 +352,15 @@ impl Board {
 
     pub fn set_machine(&mut self, machine: String) {
         self.machine = machine;
+    }
+
+    pub fn set_home(&mut self, home: String) {
+        self.home = home;
+    }
+
+    /// 这台主机的主目录（握手时报的）。
+    pub fn home(&self) -> &str {
+        &self.home
     }
 
     /// 这台主机的机器标识（握手时报的）。
@@ -789,7 +805,14 @@ impl Board {
             state: row_state,
             status,
             side: self.side_look(item, &look, kind, now_ms),
+            runner: self.runner_mark(info.start.as_ref().and_then(|start| start.runner.as_ref())),
         }
+    }
+
+    /// 标在会话、归档、任务上的运行环境；在主机上运行的没有。
+    pub fn runner_mark(&self, picked: Option<&fr_core::runners::Picked>) -> Option<RunnerMark> {
+        picked.filter(|picked| !picked.runner.is_empty())?;
+        Runners::of(&self.machine).mark(picked)
     }
 
     /// 电脑版会话页左栏里这一行的样子：名字、图标（`term_look::agent_icon`）、行尾（`row_status`）、提示
@@ -801,11 +824,12 @@ impl Board {
         let away = online && self.away.contains(&info.term);
         let wants_look = online && (look.state == TermState::Waiting || away);
         let agent = talk_of(info);
-        let failed = agent.is_some_and(|brief| brief.status == Status::Failed);
-        let trouble = (failed && look.state == TermState::Waiting).then(|| tr("出错"));
+        // 没起来的一直标着，看过以后不再算要人处理
+        let failed = agent.filter(|brief| online && alive && brief.status == Status::Failed);
         let asking = agent.is_some_and(|brief| brief.status == Status::Waiting)
             || info.hook == Some(fr_core::protocol::HookState::Asking);
-        let needs = online && alive && (asking || trouble.is_some());
+        let trouble = failed.is_some() && look.state == TermState::Waiting;
+        let needs = online && alive && (asking || trouble);
         let unread = wants_look && !needs;
         let slept = info.slept.clone();
         let dimmed = online && slept.as_ref().is_some_and(|slept| !slept.waking) && !wants_look;
@@ -870,7 +894,7 @@ impl Board {
             _ if !online => ("offline", tr("未连接").to_string()),
             _ if !alive => ("exited", tr("已退出").to_string()),
             _ if info.wait.is_some() => ("proxy", tr("等待代理").to_string()),
-            _ if needs && trouble.is_some() => ("trouble", trouble.unwrap_or_default().to_string()),
+            _ if failed.is_some() => ("trouble", tr("启动失败").to_string()),
             _ if needs && answer => ("question", tr("等待回答").to_string()),
             _ if needs => ("ask", tr("等待确认").to_string()),
             _ if unread => ("unread", ago.clone()),
@@ -886,7 +910,7 @@ impl Board {
         };
         // 提示：名字 · 组 · 状态，在跑的程序，状态的说明，休眠的原因，起过名字
         let (place, key) = self.place(&self.dir_of(&info.key, &info.cwd), &[]);
-        let state_words = match (needs, away) {
+        let state_words = match (needs || failed.is_some(), away) {
             (true, _) => text.clone(),
             (false, true) => tr("离开期间有更新").to_string(),
             (false, false) => session_state::words(look),
@@ -900,6 +924,11 @@ impl Board {
         if away {
             tip.push(tr("选中终端即清除标记。").to_string());
         }
+        tip.extend(
+            failed
+                .map(|brief| brief.error.clone())
+                .filter(|why| !why.is_empty()),
+        );
         let slept_line = slept
             .as_ref()
             .filter(|_| online && agent.is_none() && !away);
@@ -1039,6 +1068,8 @@ impl Board {
                     program_icon(&presets, std::slice::from_ref(&info.program)).unwrap_or_default();
                 row.icon_color = icon_color(&row.icon);
             }
+            row.runner =
+                self.runner_mark(info.start.as_ref().and_then(|start| start.runner.as_ref()));
             match (groups.iter_mut()).find(|group| group.kind == kind && group.key == key) {
                 Some(group) => group.rows.push(row),
                 None => groups.push(ArchiveGroup {
@@ -1178,7 +1209,7 @@ fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
                 (why, text, Some(ask))
             }
             (Status::Waiting, None) => say(WaitWhy::Ask, "等待确认"),
-            (Status::Failed, _) => say(WaitWhy::Failed, "出错"),
+            (Status::Failed, _) => say(WaitWhy::Failed, "启动失败"),
             _ => say(WaitWhy::Done, "有新回复"),
         },
         (None, Some(HookState::Asking)) => say(WaitWhy::Ask, "等待确认"),
@@ -1272,6 +1303,7 @@ fn archived_row(info: &Archived, presets: &[fr_core::preset::Preset]) -> Archive
         talk_saved: info.switches(),
         chat_first: info.chat_first(),
         last: info.last.clone(),
+        runner: None,
     }
 }
 
@@ -1338,6 +1370,64 @@ mod tests {
             let state = crate::tasks::run_state(&run, term.as_ref(), None, true);
             assert_eq!(state, wanted);
         }
+    }
+
+    #[test]
+    fn 新建的对话_启动时就画它的图标_没起来的一直标着_看过不再算待处理() {
+        use fr_core::agent::{Brief, Status};
+        use fr_core::protocol::SessionStart;
+        let info = |status, error: &str| TermInfo {
+            programs: Some(Vec::new()),
+            start: Some(SessionStart {
+                command: "claude-work".into(),
+                icon: "claude".into(),
+                chat: true,
+                ..Default::default()
+            }),
+            work_ms: (status == Status::Failed).then_some(1_000),
+            talk: Some(Brief {
+                agent: fr_core::program::Program::CLAUDE,
+                status,
+                error: error.into(),
+                ..Brief::default()
+            }),
+            ..session("t1", "/work/a")
+        };
+        let mut board = Board::new(false);
+        let row = |board: &Board| board.groups(true)[0].sessions[0].clone();
+        board.set_sessions(vec![info(Status::Starting, "")]);
+        let starting = row(&board);
+        assert_eq!(starting.side.badge, "running");
+        assert_eq!(
+            (starting.icon.as_str(), starting.side.icon.as_str()),
+            ("claude", "claude")
+        );
+
+        board.set_sessions(vec![info(Status::Failed, "没有这个镜像")]);
+        let failed = row(&board);
+        assert_eq!(failed.state, RowState::Failed);
+        assert_eq!(
+            (
+                failed.side.badge.as_str(),
+                failed.side.text.as_str(),
+                failed.side.bold
+            ),
+            ("trouble", tr("启动失败"), true)
+        );
+        assert!(
+            failed.side.tip.ends_with("没有这个镜像"),
+            "{}",
+            failed.side.tip
+        );
+        assert_eq!(board.counts(true), (1, 0));
+
+        board.see("t1");
+        let seen = row(&board);
+        assert_eq!(
+            (seen.side.badge.as_str(), seen.side.bold),
+            ("trouble", false)
+        );
+        assert_eq!(board.counts(true), (0, 0));
     }
 
     #[test]

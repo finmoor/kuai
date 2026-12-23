@@ -11,7 +11,9 @@ import { recognizeDir, statusOf } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf, tk } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
+import { pickRunner, RunnerIcon, RunnerPick, type Boxes, type RunnerLook, type RunnerMark } from "./Runner";
 import { call, can, core, go, hostName, keyed, listed, listedKeys, open, see, termSize, tick, type Call, type Tool } from "./state";
+import type { Filling } from "./taskParts";
 import { TokenMenuView, useTokenMenu } from "./tokenMenu";
 import { autofocus, Dialog, fail, Popup, reason } from "./ui";
 
@@ -25,6 +27,12 @@ interface PresetView {
   /** 开成对话时画的图标、写的名字 */
   chat_icon: IconView;
   chat_name: string;
+  /** 预设自己选的运行环境 */
+  runner: RunnerMark | null;
+  /** 命令拆不开、只能在主机上运行的原因 */
+  bound: string;
+  /** 在运行环境里开不成对话的原因 */
+  no_chat: string;
 }
 
 interface RepoView {
@@ -78,6 +86,8 @@ interface Saved {
   dir: string;
   chatPicks: Record<string, Pick>;
   termPicks: Record<string, Pick>;
+  /** 各种运行环境里填的 */
+  boxes: Boxes;
 }
 
 const KEY = keyed("kuai.new");
@@ -89,7 +99,7 @@ const STANDARD = "default";
 
 /** 没记过（头一次用）是 null。 */
 function load(): Saved | null {
-  const blank: Saved = { chat: true, preset: "", dir: "", chatPicks: {}, termPicks: {} };
+  const blank: Saved = { chat: true, preset: "", dir: "", chatPicks: {}, termPicks: {}, boxes: {} };
   try {
     const text = localStorage.getItem(KEY);
     return text ? { ...blank, ...(JSON.parse(text) as Partial<Saved>) } : null;
@@ -164,7 +174,7 @@ export function NewPage(props: { dir?: string }) {
   const host = core();
   const form = useMemo(() => (host ? (JSON.parse(host.new_form()) as NewForm) : null), [host, tick.value]);
   const remembered = useMemo(load, []);
-  const saved: Saved = remembered ?? { chat: true, preset: "", dir: "", chatPicks: {}, termPicks: {} };
+  const saved: Saved = remembered ?? { chat: true, preset: "", dir: "", chatPicks: {}, termPicks: {}, boxes: {} };
   const [chat, setChat] = useState(saved.chat);
   // 头一次用：先选主机的「默认运行」（`null` 是还没定）
   const [picked, setPreset] = useState<string | null>(remembered ? saved.preset : null);
@@ -178,6 +188,10 @@ export function NewPage(props: { dir?: string }) {
   useEffect(() => setSpot({ kind: "here" }), [dir]);
   const [chatPicks, setChatPicks] = useState(saved.chatPicks);
   const [termPicks, setTermPicks] = useState(saved.termPicks);
+  // 运行环境：没动过是 null，照预设的；`boxAsk` 是弹层开着，`tried` 是按过「开始」（没填对的这时才说）
+  const [box, setBox] = useState<Filling | null>(null);
+  const [boxAsk, setBoxAsk] = useState(false);
+  const [tried, setTried] = useState(false);
   const [reload, setReload] = useState(0);
   const [text, setText] = useState("");
   const [caret, setCaret] = useState(0);
@@ -201,8 +215,25 @@ export function NewPage(props: { dir?: string }) {
     if (picked === null && form.default) return setPreset(form.default);
     setPreset(chat ? (presets.find((one) => one.chat)?.id ?? "") : "");
   }, [form, picked]);
-  // 这个程序开不了对话：开成终端
-  const asChat = chat && (chosen?.chat ?? false);
+  // 换预设：两边有一个自己定了运行环境的照新的那个，都没有的留着选过的（同 `fr_front::runner::kept`）
+  const choosePreset = (id: string) => {
+    const next = presets.find((one) => one.id === id);
+    if (chosen?.runner || next?.runner) setBox(null);
+    setTried(false);
+    setPreset(id);
+  };
+  const place = spot.kind === "tree" ? spot.path : dir;
+  const env = useMemo(
+    () =>
+      host && can("runners")
+        ? (JSON.parse(host.new_runner(preset, JSON.stringify(box), place, spot.kind === "new")) as RunnerLook)
+        : null,
+    [host, tick.value, preset, box, place, spot.kind],
+  );
+  const inside = Boolean(env?.key);
+  // 这个程序开不了对话（在运行环境里开不了的也是）：开成终端
+  const noChat = !chosen?.chat ? t("此程序只能在终端中运行") : inside ? chosen.no_chat : "";
+  const asChat = chat && !noChat;
   // 能写首条消息（只开 shell 不能）
   const takesText = chosen != null;
   const pick = (asChat ? chatPicks : termPicks)[preset] ?? NO_PICK;
@@ -248,6 +279,10 @@ export function NewPage(props: { dir?: string }) {
 
   const start = async () => {
     if (busy || !host) return;
+    if (env && (env.problem || env.missing)) {
+      setTried(true);
+      return setBoxAsk(true);
+    }
     setBusy(true);
     try {
       let where = spot.kind === "tree" ? spot.path : dir;
@@ -259,14 +294,15 @@ export function NewPage(props: { dir?: string }) {
       const ready = takesText && drafts.length > 0 ? await prepare(drafts, said, asChat) : { text: said, images: [] };
       const worktree = spot.kind === "new" ? { branch: branchTyped.trim() || branchDefault, base } : undefined;
       const request = asChat
-        ? { chat: true, preset, ...now.send, text: ready.text, images: ready.images, worktree }
-        : { chat: false, preset, model: takesModel ? pick.model : "", effort: takesModel ? pick.effort : "", mode: "", tier: "", text: ready.text, images: [], worktree };
+        ? { chat: true, preset, ...now.send, text: ready.text, images: ready.images, worktree, runner: box }
+        : { chat: false, preset, model: takesModel ? pick.model : "", effort: takesModel ? pick.effort : "", mode: "", tier: "", text: ready.text, images: [], worktree, runner: box };
       const { cols, rows } = termSize();
       const what = JSON.parse(host.start(JSON.stringify(request), where, await listedKeys(), cols, rows)) as Call;
       const id = await open(what);
       // 「其他目录…」选的就是仓库：登记进列表，它的分支、改动、Git 页才看得到
       if (dir) void recognizeDir(dir);
-      const next: Saved = { chat, preset, dir, chatPicks, termPicks };
+      const boxes = box?.key && box.typed ? { ...saved.boxes, [box.key]: box.typed } : saved.boxes;
+      const next: Saved = { chat, preset, dir, chatPicks, termPicks, boxes };
       localStorage.setItem(KEY, JSON.stringify(next));
       drafts.forEach(dropDraft);
       await listed(id);
@@ -392,20 +428,23 @@ export function NewPage(props: { dir?: string }) {
             <span class="ns-seg">
               <button
                 class={asChat ? "on" : ""}
-                disabled={!chosen?.chat}
-                title={chosen?.chat ? undefined : t("此程序只能在终端中运行")}
+                disabled={Boolean(noChat)}
+                aria-label={t("对话")}
+                title={noChat || undefined}
                 onClick={() => setChat(true)}
               >
                 <Icon name="msgSquare" />
-                {t("对话")}
+                <span>{t("对话")}</span>
               </button>
-              <button class={asChat ? "" : "on"} onClick={() => setChat(false)}>
+              <button class={asChat ? "" : "on"} aria-label={t("终端")} onClick={() => setChat(false)}>
                 <Icon name="term" />
-                {t("终端")}
+                <span>{t("终端")}</span>
               </button>
             </span>
             <span class="ns-sp" />
-            {asChat && choices && <ModeChip below modes={choices.modes} mode={now.mode} onPick={(id) => setPick({ mode: id })} />}
+            {asChat && choices && (
+              <ModeChip below modes={choices.modes} mode={now.mode} unset={t("按预设")} onPick={(id) => setPick({ mode: id })} />
+            )}
             <Popup
               align="right"
               class="ns-pick3"
@@ -414,14 +453,18 @@ export function NewPage(props: { dir?: string }) {
                   {chosen && asChat ? (
                     <>
                       <PresetIcon icon={chosen.chat_icon} />
-                      <span>{now.model?.name ?? chosen.chat_name}</span>
+                      <span class="mn" title={now.model?.name ?? chosen.chat_name}>
+                        {now.model?.name ?? chosen.chat_name}
+                      </span>
                       {now.effort && <span class="mut">{effort_name(now.effort)}</span>}
                       {now.tier && now.tier !== STANDARD && <Icon name="zap" class="zap" />}
                     </>
                   ) : chosen ? (
                     <>
                       <PresetIcon icon={chosen.icon} />
-                      <span>{chosen.name}</span>
+                      <span class="mn" title={chosen.name}>
+                        {chosen.name}
+                      </span>
                       {chosen.term_model && pick.model && <span class="mut">{pick.model}</span>}
                     </>
                   ) : (
@@ -442,9 +485,10 @@ export function NewPage(props: { dir?: string }) {
                   pick={pick}
                   now={now}
                   takesModel={takesModel}
+                  inside={inside}
                   onPreset={(id) => {
                     if (id === preset) return;
-                    setPreset(id);
+                    choosePreset(id);
                     setReload(0);
                   }}
                   onPick={setPick}
@@ -486,6 +530,21 @@ export function NewPage(props: { dir?: string }) {
             )
           ) : (
             <span class="ns-tail">{dir || t("主机临时目录")}</span>
+          )}
+          {env?.shown && (
+            <RunnerPick
+              look={env}
+              now={box}
+              tried={tried}
+              open={boxAsk}
+              onOpen={setBoxAsk}
+              onPick={(key) => {
+                setTried(false);
+                setBox(pickRunner(key, env, saved.boxes));
+              }}
+              onChange={setBox}
+              onLeave={go}
+            />
           )}
         </div>
       </div>
@@ -531,6 +590,8 @@ function Pick3(props: {
   pick: Pick;
   now: ReturnType<typeof chatState>;
   takesModel: boolean;
+  /** 选了运行环境：命令放不进去的预设不能选 */
+  inside: boolean;
   onPreset: (id: string) => void;
   onPick: (change: Partial<Pick>) => void;
   onReload: () => void;
@@ -693,10 +754,12 @@ function Pick3(props: {
           <div class="plist">
             {props.presets.map((one) => {
               const on = one.id === props.preset;
+              const off = props.inside && !on ? one.bound : "";
               return (
-                <button key={one.id} class={`prow ${on ? "on" : ""}`} onClick={() => props.onPreset(one.id)}>
+                <button key={one.id} class={`prow ${on ? "on" : ""}`} disabled={Boolean(off)} title={off || undefined} onClick={() => props.onPreset(one.id)}>
                   <PresetIcon icon={props.chat && one.chat ? one.chat_icon : one.icon} />
                   <span class="pn ns-cut">{props.chat && one.chat ? one.chat_name : one.name}</span>
+                  {one.runner && <RunnerIcon runner={one.runner} />}
                   {!one.chat && <span class="ns-tag">{t("终端")}</span>}
                   {on && check}
                 </button>

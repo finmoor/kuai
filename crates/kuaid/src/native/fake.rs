@@ -7,11 +7,11 @@
 //! 文件。写成几行（或用 ` // ` 隔开）`run: <命令>`、`edit: <路径>` 的依次要批准，批了哪些、拒绝了哪些
 //! 写在配置目录的 `acts.log`（并不真的做）；`full` 一行是额度用完了。问它额度的，照配置目录的
 //! `usage.json` 回。
-//! Ctrl+U 清一行，Esc 打断，
-//! Shift+Tab 换模式，干活时交的排着。`/export` 开一个菜单，`/model`、`/effort` 开选项面板（按 s 只管
-//! 这一个会话；答过话以后换模型先再问一句）。`/blur` 换成一屏谁也认不出的界面，按回车复原。`--resume <会话号>` 接着这个目录里的那份记录写（没有的报错
-//! 退出）。配置目录照命令行的 `--settings`、`CLAUDE_CONFIG_DIR`（都没有是
-//! 主目录下的 `.claude`；测试里总要指到别处）。
+//! Ctrl+U 清一行，Esc 打断，Shift+Tab 换模式，干活时交的排着。`/export` 开一个菜单，`/model`、`/effort`
+//! 开选项面板（按 s 只管这一个会话；答过话以后换模型先再问一句）。`/blur` 换成一屏谁也认不出的界面，按
+//! 回车复原。`--session-id <会话号>` 是给它定好的号，`--resume <会话号>` 接着这个目录里的那份记录写（没有的
+//! 报错退出）。配置目录照命令行的 `--settings`、`CLAUDE_CONFIG_DIR`（都没有是主目录下的 `.claude`；测试里总
+//! 要指到别处）。
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -252,11 +252,16 @@ fn inside(script: &str) -> Option<i32> {
 
 const RULE: &str =
     "────────────────────────────────────────────────────────────────────────────────";
-const MODES: [(&str, &str); 4] = [
+/// 状态行上的权限模式，照 Shift+Tab 轮换的次序。最后一种启动时没允许的轮不到。
+const MODES: [(&str, &str); 5] = [
     ("⏵⏵ auto mode on (shift+tab to cycle)", "auto"),
     ("⏸ manual mode on · ? for shortcuts", "default"),
     ("⏵⏵ accept edits on (shift+tab to cycle)", "acceptEdits"),
     ("⏸ plan mode on (shift+tab to cycle)", "plan"),
+    (
+        "⏵⏵ bypass permissions on (shift+tab to cycle)",
+        "bypassPermissions",
+    ),
 ];
 const VERSION: &str = "2.1.353";
 /// `/model` 面板里的：名字、说明
@@ -387,6 +392,8 @@ struct Fake {
     /// 答过话：对话有了缓存，换模型要再问
     replied: bool,
     mode: usize,
+    /// 能不能轮到「完全访问」。话里写着要批准的，在哪种模式下都问
+    full: bool,
     /// 记录里上一行的编号
     last: Option<String>,
     lines: u64,
@@ -460,8 +467,15 @@ impl Fake {
         });
         let effort =
             value("--effort").and_then(|want| EFFORTS.iter().position(|(name, _)| *name == want));
-        let mode = value("--permission-mode")
-            .and_then(|want| MODES.iter().position(|(_, id)| id.to_lowercase() == want));
+        // 和真的一样：写了跳过确认的不看 `--permission-mode`
+        let has = |flag: &str| args.iter().any(|arg| arg == flag);
+        let skip = has("--dangerously-skip-permissions");
+        let mode = match skip {
+            true => Some(MODES.len() - 1),
+            false => value("--permission-mode")
+                .and_then(|want| MODES.iter().position(|(_, id)| id.to_lowercase() == want)),
+        };
+        let full = skip || has("--allow-dangerously-skip-permissions");
         let first = (args.iter().position(|arg| arg == "--"))
             .and_then(|at| args.get(at + 1))
             .filter(|text| !text.trim().is_empty())
@@ -479,10 +493,13 @@ impl Fake {
                 .filter_map(|line| serde_json::from_str::<Value>(line).ok())
                 .find_map(|line| line["uuid"].as_str().map(str::to_string))
         });
+        // 开的时候定好会话号的（在容器里运行时，外面靠它找记录）
+        let given =
+            (args.iter().position(|arg| arg == "--session-id")).and_then(|at| args.get(at + 1));
         Fake {
             dir,
             cwd,
-            session: resume.cloned().unwrap_or_else(|| uuid(0)),
+            session: resume.or(given).cloned().unwrap_or_else(|| uuid(0)),
             log: Vec::new(),
             draft: Vec::new(),
             held: Vec::new(),
@@ -497,6 +514,7 @@ impl Fake {
             effort: effort.unwrap_or(2),
             replied: last.is_some(),
             mode: mode.unwrap_or(0),
+            full,
             last: last.flatten(),
             lines: 0,
             work: Duration::from_millis(work),
@@ -772,7 +790,8 @@ impl Fake {
         let mut rest = text.as_str();
         while !rest.is_empty() {
             if let Some(after) = rest.strip_prefix("\x1b[Z") {
-                self.mode = (self.mode + 1) % MODES.len();
+                let count = MODES.len() - usize::from(!self.full);
+                self.mode = (self.mode + 1) % count;
                 rest = after;
                 continue;
             }
@@ -1075,6 +1094,10 @@ impl Fake {
                 (cols as usize).saturating_sub(left.chars().count() + right.chars().count() + 2);
             lines.push(format!("{left}{}{right}", " ".repeat(gap.max(2))));
         }
+        // 长的自己折行：让终端折的，刚好写满一行时后面那个「清到行尾」会擦掉最后一个字
+        let lines: Vec<String> = (lines.iter())
+            .flat_map(|line| folded(line, cols as usize))
+            .collect();
         // 只画得下的最后几行。和真的一样在原地改：不先清屏（清了再画的那一下，读屏的会看到半张画面），
         // 画面没变就不写
         let keep = lines.len().saturating_sub(rows.max(4) as usize - 1);
@@ -1097,6 +1120,23 @@ impl Fake {
     }
 }
 
+/// `line` 按显示宽度折成几行，每行最多 `cols - 1` 格，折下来的和真的一样缩进两格。
+fn folded(line: &str, cols: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthChar as _;
+    let mut rows = vec![String::new()];
+    let mut used = 0;
+    for ch in line.chars() {
+        let wide = ch.width().unwrap_or(0);
+        if used + wide >= cols.max(20) {
+            rows.push("  ".into());
+            used = 2;
+        }
+        used += wide;
+        rows.last_mut().unwrap().push(ch);
+    }
+    rows
+}
+
 /// 假程序能选的模型、思考深度、权限模式（真程序的要启动它问，测试里不问）。
 pub fn caps() -> fr_core::agent::Caps {
     use fr_core::agent::{Caps, Mode, Model};
@@ -1111,7 +1151,7 @@ pub fn caps() -> fr_core::agent::Caps {
                 ..Model::default()
             })
             .collect(),
-        modes: ["supervised", "edits", "auto", "plan"]
+        modes: ["supervised", "edits", "auto", "full", "plan"]
             .iter()
             .map(|id| Mode {
                 id: id.to_string(),

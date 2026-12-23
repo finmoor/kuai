@@ -6,6 +6,7 @@ import wasmUrl from "./core/fr_web_bg.wasm?url";
 import { whoami, type Guest, type Me } from "./api";
 import { Conn, Disconnected, relang, type Ask, type AskForm } from "./conn";
 import { lang, t, tf, tk } from "./i18n";
+import type { RunnerMark } from "./Runner";
 import type { KindMark } from "./taskParts";
 import { termPrefs } from "./termPrefs";
 import { confirm, input } from "./ui";
@@ -174,6 +175,8 @@ export interface SessionRow {
   status: string;
   /** 左栏的样子（同电脑版会话页左栏，核心 `SideLook`） */
   side: SideLook;
+  /** 在哪个运行环境里；在主机上的没有 */
+  runner: RunnerMark | null;
 }
 
 /** 会话在左栏里的样子（同电脑版 `term_look::agent_icon`、`row_status`）。 */
@@ -545,6 +548,8 @@ export interface ArchivedRow {
   chat_first: boolean;
   /** 最后一句话 */
   last: string;
+  /** 在哪个运行环境里，「继续对话」时也开在里面 */
+  runner: RunnerMark | null;
 }
 
 export interface ArchiveGroup {
@@ -674,6 +679,7 @@ export interface RunView {
   steps: RunStep[];
   look: number;
   steps_text: string;
+  runner: RunnerMark | null;
   link: string;
   link_url: string;
   failed: string;
@@ -733,6 +739,7 @@ export interface TaskView {
   facts: Fact[];
   rules: Fact[];
   chain: ChainStep[];
+  runner: RunnerMark | null;
 }
 
 /** 定时任务。 */
@@ -800,7 +807,7 @@ async function connect(attempt: number, redial = false): Promise<void> {
     hello = shook;
     host_programs(shook.machine, JSON.stringify(shook.programs ?? {}));
     same?.set_online(true);
-    host = same ?? new Host(shook.os, shook.machine, shook.root);
+    host = same ?? new Host(shook.os, shook.machine, shook.home, shook.root);
     arrived.value = false;
     const until = Number(localStorage.getItem(UNTIL));
     if (until > 0) host.came_back(until, termPrefs.value.away);

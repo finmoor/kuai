@@ -10,6 +10,7 @@ import type { FormCell, FormValues, Typed } from "./PluginForm";
 import { PluginMark } from "./pluginMark";
 import { loadPlugins, pluginsRaw } from "./plugins";
 import { introUrl } from "./PluginStore";
+import type { RunnerLook } from "./Runner";
 import type { Lack } from "./sshState";
 import type { Tool } from "./state";
 import { menu, type MenuEntry, type MenuSize } from "./ui";
@@ -76,7 +77,8 @@ export interface Draft {
   before: Filling[];
   after: Filling[];
   rules: RulesDraft;
-  runner: object | null;
+  /** 在哪种运行环境里；null 是照预设（没有预设的是在主机上） */
+  runner: Filling | null;
   missed: string;
   overlap: string;
   keep: number;
@@ -155,6 +157,7 @@ export interface Look {
   overlap: Choice<string>[];
   keeps: Choice<number>[];
   trust: { ask: object; text: string; after: string } | null;
+  runner: RunnerLook;
   model_usable: boolean;
   model_problem: string;
   effort_items: Choice<string>[];

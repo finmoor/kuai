@@ -190,6 +190,7 @@ impl TermOverview {
                     effort,
                     tier,
                     mode,
+                    runner: preset.chat_runner(),
                     from: from.term.clone(),
                     ..Default::default()
                 };

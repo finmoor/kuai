@@ -326,10 +326,11 @@ pub enum ChatRow {
         head: String,
         resets: Option<u64>,
     },
-    /// 排着队的话
+    /// 排着队的话。`first`：新建对话的第一句，照发出去的画（最下面写着在启动、没起来）
     Queued {
         key: String,
         text: String,
+        first: bool,
     },
     /// 刚发出去、还没到的话
     Pending {
@@ -366,6 +367,8 @@ pub enum ActivityKind {
     Proxy,
     /// 出了问题、要人处理（未响应、停止未生效）：提醒的颜色、警告的图标
     Alert,
+    /// 程序没起来：红色
+    Fail,
 }
 
 /// 最下面进行中的那一行。
@@ -374,8 +377,27 @@ pub enum ActivityKind {
 pub struct Activity {
     pub kind: ActivityKind,
     pub text: String,
+    /// 下面的小字：程序最后写的几行
+    pub note: String,
     /// 后面带「停止」
     pub stop: bool,
+    /// 带「重新启动」（`chat.restart`）
+    pub restart: bool,
+    /// 带「切换到终端」：没起来的；在运行环境里启动的（多半在下载镜像，进度在终端里）
+    pub terminal: bool,
+}
+
+impl Activity {
+    fn new(kind: ActivityKind, text: String) -> Activity {
+        Activity {
+            kind,
+            text,
+            note: String::new(),
+            stop: false,
+            restart: false,
+            terminal: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -461,7 +483,7 @@ pub fn limit_label(name: &str) -> String {
 }
 
 /// 一种权限模式。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ModeView {
     /// `supervised`、`edits`、`plan`、`auto`、`full`
@@ -688,6 +710,8 @@ pub struct ChatState {
     pub older: bool,
     /// 看的是归档
     pub archived: bool,
+    /// 在哪种运行环境里（[`crate::runner::RunnerMark::name`]）；在主机上的是空的
+    pub inside: String,
     /// 回复里的路径
     pub links: Links,
 }
@@ -701,15 +725,20 @@ impl ChatState {
             pending: None,
             older: false,
             archived: false,
+            inside: String::new(),
             links: Links::default(),
         }
     }
 
-    /// 刚发的话已经在会话里了（或者排上了队）、等太久了：不再单独显示。
+    /// 刚发的话已经在会话里了（或者排上了队）、等太久了：不再单独显示。程序还在启动的不算等：起来了才轮到它。
     pub fn settle_pending(&mut self) {
-        let Some((text, at)) = &self.pending else {
+        let starting = self.chat.info.status == Status::Starting;
+        let Some((text, at)) = &mut self.pending else {
             return;
         };
+        if starting {
+            *at = Instant::now();
+        }
         if self.chat.has_said(text) || at.elapsed() >= PENDING {
             self.pending = None;
         }
@@ -930,6 +959,7 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
         rows.push(ChatRow::Queued {
             key: queued.id.clone(),
             text,
+            first: queued.is_first(),
         });
     }
     if let Some((text, _)) = &state.pending {
@@ -1294,7 +1324,12 @@ fn info_of(state: &ChatState) -> ChatInfo {
         _ => String::new(),
     };
     let mode = match modes(chat).len() > 1 {
-        true => Some(mode_view(info.agent, &current_mode(chat))),
+        // 还不知道是哪种（手动运行的 Codex 说第一句话以前）：写这一格叫什么，照样能点开选
+        true if info.mode.is_empty() => Some(ModeView {
+            name: tr("权限模式").to_string(),
+            ..ModeView::default()
+        }),
+        true => Some(mode_view(info.agent, &info.mode)),
         false => None,
     };
     ChatInfo {
@@ -1315,7 +1350,7 @@ fn info_of(state: &ChatState) -> ChatInfo {
         tier,
         mode,
         error: info.error.clone(),
-        busy: live(state),
+        busy: live(state) && info.status != Status::Starting,
         steer: chat.caps.steer,
         activity: activity(state, &ctx),
         asks: match state.archived {
@@ -1364,17 +1399,6 @@ fn current_tier(chat: &agent::State) -> Option<String> {
     Some(view::tier_in(model, tier, fallback))
 }
 
-/// 现在的模式：选过的，没选过是程序默认的。
-fn current_mode(chat: &agent::State) -> String {
-    if !chat.info.mode.is_empty() {
-        return chat.info.mode.clone();
-    }
-    (chat.caps.modes.iter())
-        .find(|mode| mode.default)
-        .map_or("supervised", |mode| mode.id.as_str())
-        .to_string()
-}
-
 /// 程序能切的模式（认得的那几种，按固定的先后）。
 fn modes(chat: &agent::State) -> Vec<ModeView> {
     (view::MODES.iter())
@@ -1408,7 +1432,7 @@ fn settings_of(chat: &agent::State) -> ChatSettings {
             .collect(),
         tier: current_tier(chat).unwrap_or_default(),
         mode: match many {
-            true => current_mode(chat),
+            true => chat.info.mode.clone(),
             false => String::new(),
         },
         modes: match many {
@@ -1463,6 +1487,14 @@ pub fn tier_rows(models: &[agent::Model], model: Option<&agent::Model>) -> Vec<T
         .collect()
 }
 
+/// 程序 `name` 还没起来时写的。`inside`：在哪种运行环境里，空的是在主机上。
+pub fn starting_text(name: &str, inside: &str) -> String {
+    match inside.is_empty() {
+        true => tf!("正在启动 {name}…", name),
+        false => tf!("正在「{inside}」中启动 {name}…", inside, name),
+    }
+}
+
 /// 最下面进行中的那一行（电脑版对话页最下面同一句）。
 fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
     if state.archived {
@@ -1472,20 +1504,26 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
     let host_now = (now_ms() as i64 + state.skew).max(0) as u64;
     if let Some(wait) = &chat.info.wait {
         let waited = host_now.saturating_sub(wait.since) / 1000;
+        let text = tf!(
+            "等待代理就绪 · {proxy} · {time}",
+            proxy = wait.proxy,
+            time = fr_core::task_text::duration(waited)
+        );
+        return Some(Activity::new(ActivityKind::Proxy, text));
+    }
+    let info = &chat.info;
+    if info.status == Status::Failed {
+        let text = tf!("{program} 启动失败", program = info.agent.label());
         return Some(Activity {
-            kind: ActivityKind::Proxy,
-            text: tf!(
-                "等待代理就绪 · {proxy} · {time}",
-                proxy = wait.proxy,
-                time = fr_core::task_text::duration(waited)
-            ),
-            stop: false,
+            note: info.error.clone(),
+            restart: true,
+            terminal: true,
+            ..Activity::new(ActivityKind::Fail, text)
         });
     }
     if !live(state) {
         return None;
     }
-    let info = &chat.info;
     if let Some(ask) = chat.asks.first() {
         let (kind, text) = match &ask.kind {
             AskKind::Question { .. } => (ActivityKind::Answer, tr("等待回答").to_string()),
@@ -1498,11 +1536,7 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
                 },
             ),
         };
-        return Some(Activity {
-            kind,
-            text,
-            stop: false,
-        });
+        return Some(Activity::new(kind, text));
     }
     let starting = info.status == Status::Starting;
     let text = match &info.compacting {
@@ -1510,7 +1544,7 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
             "正在压缩对话 · {n} 秒",
             n = (host_now.saturating_sub(*at) / 1000).to_string()
         ),
-        _ if starting => tf!("正在启动 {name}…", name = info.agent.label()),
+        _ if starting => starting_text(info.agent.label(), &state.inside),
         _ => {
             let secs = info
                 .turn
@@ -1519,9 +1553,9 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
         }
     };
     Some(Activity {
-        kind: ActivityKind::Busy,
-        text,
         stop: !starting,
+        terminal: starting && !state.inside.is_empty(),
+        ..Activity::new(ActivityKind::Busy, text)
     })
 }
 
@@ -1702,7 +1736,7 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatRow, ChatState, DiffKind, file_view, info_of, settings_of};
+    use super::{ActivityKind, ChatRow, ChatState, DiffKind, file_view, info_of, settings_of};
     use fr_core::agent::{self, Body, EditOp, Hunk, Item, TIER_STANDARD, ToolClass, TurnEnd};
 
     fn item(id: &str, body: Body) -> Item {
@@ -1721,6 +1755,46 @@ mod tests {
 
     fn rows_of(state: &mut ChatState) -> Vec<ChatRow> {
         state.rows()
+    }
+
+    #[test]
+    fn 正在启动_没起来_最下面写什么() {
+        let mut chat = state(Vec::new());
+        chat.chat.info.agent = fr_core::program::Program::CLAUDE;
+        chat.chat.info.status = agent::Status::Starting;
+        // 第一句话照发出去的画
+        let first = agent::Queued::first("补充测试");
+        chat.chat.info.queued.push(first);
+        let rows = rows_of(&mut chat);
+        assert!(matches!(rows[..], [ChatRow::Queued { first: true, .. }]));
+        // 没什么能停的；接着发的话一直画着
+        assert!(!info_of(&chat).busy);
+        let long_ago = web_time::Instant::now().checked_sub(super::PENDING * 2);
+        chat.pending = long_ago.map(|at| ("第二句".into(), at));
+        assert!(matches!(chat.rows()[..], [_, ChatRow::Pending { .. }]));
+        chat.pending = None;
+        let line = |chat: &ChatState| info_of(chat).activity.unwrap();
+        let plain = line(&chat);
+        assert_eq!((plain.kind, plain.terminal), (ActivityKind::Busy, false));
+        // 在容器里：可能在下载镜像，能去终端看
+        chat.inside = "Docker 容器".into();
+        let inside = line(&chat);
+        assert!(inside.terminal && !inside.stop, "{inside:?}");
+        assert!(inside.text.contains("Docker 容器"), "{inside:?}");
+
+        chat.chat.info.status = agent::Status::Failed;
+        chat.chat.info.error = "没有这个镜像".into();
+        let fell = line(&chat);
+        assert_eq!(
+            (fell.kind, fell.note.as_str()),
+            (ActivityKind::Fail, "没有这个镜像")
+        );
+        assert!(fell.restart && fell.terminal && !fell.stop, "{fell:?}");
+        assert_eq!(rows_of(&mut chat).len(), 1);
+        // 没在干活：发送按钮不是停止
+        assert!(!info_of(&chat).busy);
+        chat.archived = true;
+        assert!(info_of(&chat).activity.is_none());
     }
 
     #[test]
@@ -1760,7 +1834,12 @@ mod tests {
         assert_eq!(info.model, "Sol", "没选过模型是程序默认的");
         assert_eq!(info.effort, "high");
         assert_eq!(info.tier, "快速", "会话没报速度：按程序设置里的");
-        assert_eq!(info.mode.map(|mode| mode.id), Some("auto".to_string()));
+        // 会话没报是哪种模式：不当成程序默认的
+        assert_eq!(info.mode.map(|mode| mode.id), Some(String::new()));
+        assert_eq!(settings_of(&chat.chat).mode, "");
+        chat.chat.info.mode = "auto".into();
+        let mode = info_of(&chat).mode.unwrap();
+        assert_eq!((mode.id.as_str(), mode.name.as_str()), ("auto", "自动"));
         let settings = settings_of(&chat.chat);
         assert_eq!(settings.model, "sol");
         assert_eq!(settings.efforts, ["", "low", "high"]);

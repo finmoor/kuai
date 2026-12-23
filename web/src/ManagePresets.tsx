@@ -7,8 +7,11 @@ import { DirBrowser } from "./DirBrowser";
 import { Back } from "./Head";
 import { Icon, Logo } from "./icons";
 import { lang, t, tf, tk } from "./i18n";
-import { call, can, core, generation, handshake, hostName, link, narrow, otherHosts, reconnect, storeOf, tick } from "./state";
-import { attempt, autofocus, Dialog, Popup, reason, say, Switch } from "./ui";
+import { PluginForm, sourceOf, typedOf, type FormCell } from "./PluginForm";
+import { focusWrong, pickRunner, runnerErrors, runnerItems, type Boxes, type RunnerLook, type RunnerMark } from "./Runner";
+import { call, can, core, generation, go, handshake, hostName, link, narrow, otherHosts, reconnect, storeOf, tick } from "./state";
+import { Lacking, Mark, type Filling } from "./taskParts";
+import { attempt, autofocus, Dialog, menu, Popup, reason, say, Switch } from "./ui";
 
 export interface IconView {
   name: string;
@@ -22,6 +25,7 @@ interface Row {
   icon: IconView;
   runs?: string;
   places?: string;
+  runner: RunnerMark | null;
   command: string;
   resume: string;
   resume_auto?: string;
@@ -45,6 +49,8 @@ interface Preset {
   background?: boolean;
   program?: string;
   home?: string;
+  /** 在哪种运行环境里；空的是主机 */
+  runner?: Filling | null;
 }
 interface FormView {
   program?: string;
@@ -60,6 +66,7 @@ interface FormView {
   icons: IconView[];
   programs: { id: string; name: string; icon?: IconView }[];
   places: [Place, string][];
+  runner: RunnerLook;
 }
 
 /** 预设的图标：程序的标志用它的颜色，自己挑的颜色用第几种，线条图标用次要文字的颜色。 */
@@ -262,6 +269,12 @@ export function PresetsSection() {
                   {row.runs}
                 </small>
               )}
+              {row.runner && (
+                <small class="l2 pl2" title={row.runner.tip}>
+                  <Mark mark={row.runner.mark} />
+                  <span>{row.runner.label || row.runner.name}</span>
+                </small>
+              )}
               {row.places && (
                 <small class="l2" title={row.places}>
                   {row.places}
@@ -378,6 +391,8 @@ function PresetForm(props: { draft: Preset; onClose: () => void }) {
   const [asking, setAsking] = useState(false);
   const [found, setFound] = useState<{ command: string; file: string; program?: string; home?: string } | null>(null);
   const homeVar = useRef<string | undefined>(undefined);
+  // 各种运行环境里填着的：换过去再换回来还在
+  const boxes = useRef<Boxes>({});
   const can = handshake()?.capabilities.includes("preset_program") ?? false;
   // 程序只看填的；认出程序以后带上主机上它的配置目录再算一次
   const first = JSON.parse(host.preset_form(JSON.stringify(draft), "", asking)) as FormView;
@@ -448,7 +463,17 @@ function PresetForm(props: { draft: Preset; onClose: () => void }) {
     setLifted(variable);
     return { ...now, command: rest, home };
   };
+  // 按过几次保存，运行环境里还有没填对的：写在那一格下面，光标放进去
+  const [tried, setTried] = useState(0);
+  const form = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (tried) focusWrong(form.current);
+  }, [tried]);
   const save = async () => {
+    if (view.runner.missing) {
+      setTried((times) => times + 1);
+      return;
+    }
     const next = lift({ ...draft, icon });
     setDraft(next);
     let ops: unknown;
@@ -478,8 +503,8 @@ function PresetForm(props: { draft: Preset; onClose: () => void }) {
           }
         }}
       >
-        {/* 窗口矮时表单在里面滚，按钮留在下面（同电脑版：窗口高减 190、至少 240） */}
-        <div class="pform">
+        {/* 窗口矮时表单在里面滚，按钮留在下面 */}
+        <div class="pform" ref={form}>
           <label class="pf">
             <span class="pfl">{t("名称")}</span>
             <input class="field" ref={autofocus} placeholder={t("例如 开发服务器")} value={draft.name} onInput={(event) => edit({ name: event.currentTarget.value })} />
@@ -580,6 +605,23 @@ function PresetForm(props: { draft: Preset; onClose: () => void }) {
               </div>
             )}
           </div>
+          {view.runner.shown && (
+            <PresetRunner
+              look={view.runner}
+              now={draft.runner ?? null}
+              tried={tried > 0}
+              onPick={(key) => {
+                setTried(0);
+                if (view.runner.key) boxes.current[view.runner.key] = draft.runner?.typed ?? typedOf(view.runner.cells);
+                edit({ runner: pickRunner(key, view.runner, boxes.current) });
+              }}
+              onChange={(runner) => edit({ runner })}
+              onLeave={(to) => {
+                props.onClose();
+                go(to);
+              }}
+            />
+          )}
           <label class="pf">
             <span class="pfl">{t("继续上次的对话（可选）")}</span>
             <input class="field" placeholder={view.resume_placeholder} value={draft.resume ?? ""} onInput={(event) => set({ resume: event.currentTarget.value })} />
@@ -630,18 +672,69 @@ function PresetForm(props: { draft: Preset; onClose: () => void }) {
               <PCheck label={t("右键菜单命令在后台运行并显示输出")} on={draft.background ?? false} onChange={(on) => set({ background: on })} />
             )}
           </div>
-          {problem && <p class="pbad">{problem}</p>}
         </div>
+        {problem && <p class="pbad">{problem}</p>}
         <div class="dbtns">
           <button class="btn" onClick={props.onClose}>
             {t("取消")}
           </button>
-          <button class="btn pri" onClick={() => void save()}>
+          <button class="btn pri" disabled={Boolean(view.runner.problem)} title={view.runner.problem || undefined} onClick={() => void save()}>
             {t("保存")}
           </button>
         </div>
       </div>
     </Dialog>
+  );
+}
+
+/** 「运行环境」：左边选主机或哪一种，头一格在它右边，其余的在下面各占一行。命令放不进去的写在下面。 */
+function PresetRunner(props: { look: RunnerLook; now: Filling | null; tried: boolean; onPick: (key: string) => void; onChange: (now: Filling) => void; onLeave: (to: string) => void }) {
+  const { look } = props;
+  const plain = look.cells.filter((cell) => !cell.advanced);
+  const first = plain[0];
+  const rest = look.cells.filter((cell) => cell !== first);
+  const form = (cells: FormCell[]) => (
+    <PluginForm
+      key={look.key}
+      stack
+      cells={cells}
+      all={look.cells}
+      typed={props.now?.typed ?? typedOf(look.cells)}
+      source={sourceOf("runner", look.key)}
+      errors={runnerErrors(look, props.tried)}
+      onChange={(typed) => props.onChange({ key: look.key, values: {}, typed })}
+    />
+  );
+  const why = look.problem || (look.key ? "" : look.blocked);
+  return (
+    <>
+      <div class="pf penv">
+        <div class="prow2">
+          <div class="pf pprog">
+            <span class="pfl">{t("运行环境|字段")}</span>
+            <button
+              class="btn psel"
+              disabled={!look.key && Boolean(look.blocked)}
+              title={look.name}
+              onClick={(event) => menu(event.currentTarget, runnerItems(look, props.onPick), { min: event.currentTarget.offsetWidth })}
+            >
+              <Caret>
+                <Mark mark={look.mark} />
+                <span class="tx">{look.name}</span>
+              </Caret>
+            </button>
+          </div>
+          {first && <div class="pf phome">{form([first])}</div>}
+        </div>
+        {look.gone && (
+          <div class="ns-lack">
+            <Lacking kind="runner" plugin={look.plugin} id={look.key} onLeave={props.onLeave} />
+          </div>
+        )}
+        {why && <small class={look.problem ? "bad" : ""}>{why}</small>}
+      </div>
+      {rest.length > 0 && form(rest)}
+    </>
   );
 }
 

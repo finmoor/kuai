@@ -305,8 +305,9 @@ button.wtag:hover { color: var(--fg); }
 .pchk-b.on { background: var(--acc); border-color: var(--acc); }
 .pchk-b svg { width: 12px; height: 12px; stroke-width: 2.6; }
 .pchk:disabled { color: var(--mute); cursor: default; } .pchk:disabled .pchk-b { opacity: .5; }
-/* 表单：560 宽，表单在里面滚（窗口高减 190、至少 240），按钮在外面；各栏标签 14、和输入框隔 4，栏间 12 */
-.pform { display: flex; flex-direction: column; gap: 12px; max-height: max(240px, calc(100vh - 190px)); overflow-y: auto; }
+/* 表单：560 宽，表单在里面滚（对话框正好不超出窗口，至少 240），问题、按钮在外面；各栏标签 14、和输入框隔 4，栏间 12 */
+.pform { --rest: 132px; display: flex; flex-direction: column; gap: 12px; max-height: max(240px, calc(100vh - max(16px, 10vh) - var(--rest))); overflow-y: auto; }
+.pform:has(+ .pbad) { --rest: 162px; }
 .pf { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .pf.pf2 { gap: 8px; }
 .pf .pfl { font-size: calc(14px * var(--k)); color: var(--fg); }
@@ -333,7 +334,7 @@ button.wtag:hover { color: var(--fg); }
 .phb.on { border-color: var(--acc); }
 .phb i { width: 14px; height: 14px; border-radius: 50%; background: currentColor; }
 .pplaces { display: flex; flex-wrap: wrap; gap: 16px; }
-.pbad { margin: 0; font-size: calc(14px * var(--k)); color: var(--del); }
+.pbad { margin: 10px 0 0; font-size: calc(14px * var(--k)); color: var(--del); }
 /* 从其他主机复制：600 宽；列表圆角 6、纵 4；行横 8、纵 4、隔 12；图标加名字 170，状态 40 */
 .pcopy { display: flex; flex-direction: column; gap: 12px; outline: none; }
 .pcopy .dbtns { margin-top: 8px; }

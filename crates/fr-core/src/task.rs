@@ -136,6 +136,31 @@ impl Program {
         }
     }
 
+    /// 这一种在对话里是哪种权限模式（[`Args::confirm_modes`]）；按程序设置、没有对应的是 None。
+    pub fn mode_of(self, confirm: Confirm) -> Option<&'static str> {
+        let index = (Confirm::CHOICES.iter()).position(|choice| *choice == confirm)?;
+        self.args()?.confirm_modes[index]
+    }
+
+    /// 命令里决定「需要确认时」的参数：名字、后面跟不跟值。
+    fn confirm_flags(self) -> Vec<(&'static str, bool)> {
+        let Some(args) = self.args() else {
+            return Vec::new();
+        };
+        let texts = args.confirm.iter().flatten().chain(args.confirm_more);
+        texts
+            .flat_map(|text| {
+                let words: Vec<&'static str> = text.split_whitespace().collect();
+                let valued =
+                    |at: usize| words.get(at + 1).is_some_and(|next| !next.starts_with('-'));
+                (words.iter().enumerate())
+                    .filter(|(_, word)| word.starts_with('-'))
+                    .map(|(at, word)| (*word, valued(at)))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     /// 这一种在这台主机上能不能用：这个程序有对应的写法，而且不是 root 上不许的「全部跳过」。
     pub fn confirm_usable(self, confirm: Confirm, root: bool) -> bool {
         let refused = root
@@ -769,8 +794,92 @@ enum Place<'a> {
     Last,
 }
 
+/// `words` 里决定「需要确认时」的参数（`flags` 见 [`Program::confirm_flags`]）：从第几个词起、占几个词、
+/// 名字、值。`--` 后面的不看。
+fn confirm_at<'a>(
+    words: &[&'a str],
+    flags: &[(&str, bool)],
+) -> Vec<(usize, usize, &'a str, &'a str)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(word) = words.get(at).copied().filter(|word| *word != "--") {
+        let (name, given) = match word.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (word, None),
+        };
+        let valued = (flags.iter()).find_map(|(flag, valued)| (*flag == name).then_some(*valued));
+        let one = match (valued, given) {
+            (Some(true), None) => words.get(at + 1).map(|value| (2, *value)),
+            (Some(true), Some(value)) => Some((1, value)),
+            (Some(false), None) => Some((1, "")),
+            _ => None,
+        };
+        if let Some((len, value)) = one {
+            found.push((at, len, name, value));
+        }
+        at += one.map_or(1, |(len, _)| len);
+    }
+    found
+}
+
+/// 命令的各个词（[`word_spans`]），和程序后面的第一个是第几个。
+fn after_program(command: &str) -> (Vec<(usize, usize, String)>, usize) {
+    let words = word_spans(command);
+    let from = program_span(command)
+        .and_then(|(_, end)| words.iter().position(|(_, at, _)| *at == end))
+        .map_or(0, |at| at + 1);
+    (words, from)
+}
+
+/// 命令 `command` 自己写着「需要确认时」怎么办：是哪一种，对不上的是里面的 None。没写的是 None。
+pub fn own_confirm(program: Program, command: &str) -> Option<Option<Confirm>> {
+    let flags = program.confirm_flags();
+    let set = |words: &[&str]| -> Vec<(String, String)> {
+        let mut set: Vec<_> = (confirm_at(words, &flags).into_iter())
+            .map(|(_, _, name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        set.sort_unstable();
+        set.dedup();
+        set
+    };
+    let (words, from) = after_program(command);
+    let words: Vec<&str> = (words[from..].iter())
+        .map(|(_, _, word)| word.as_str())
+        .collect();
+    let own = set(&words);
+    if own.is_empty() {
+        return None;
+    }
+    Some(Confirm::CHOICES.into_iter().find(|choice| {
+        let args = program.confirm_args(*choice);
+        args.is_some_and(|args| set(&args.split_whitespace().collect::<Vec<_>>()) == own)
+    }))
+}
+
+/// 命令 `command` 里自己写着的「需要确认时」的参数去掉。要换一种的先去掉：两条都写着，Claude Code 只认
+/// `--dangerously-skip-permissions`（2.1.357 实测），Codex 报错退出。
+pub fn without_confirm(program: Program, command: &str) -> String {
+    let (words, from) = after_program(command);
+    let list: Vec<&str> = (words[from..].iter())
+        .map(|(_, _, word)| word.as_str())
+        .collect();
+    let mut drop = vec![false; words.len()];
+    for (at, len, ..) in confirm_at(&list, &program.confirm_flags()) {
+        drop[from + at..from + at + len].fill(true);
+    }
+    drop_words(command, &words, &drop)
+}
+
+/// 命令 `command` 换成「需要确认时」选 `confirm`；按程序设置、这家没有这一种的原样。
+pub fn with_confirm(program: Program, command: &str, confirm: Confirm) -> String {
+    match program.confirm_args(confirm) {
+        None | Some("") => command.to_string(),
+        Some(args) => format!("{} {args}", without_confirm(program, command)),
+    }
+}
+
 /// 在预设的命令 `base` 后面加上模型、思考深度、「需要确认时」的参数，照程序表里这家的写法
-/// （[`Args`]）。
+/// （[`Args`]）。选了确认方式的，`base` 里自己写着的去掉。
 ///
 /// `program` 是 None（认不出、没写参数写法的程序）时什么都不加，提示词用粘贴的。`model`、`effort` 空着
 /// 是不指定。这个程序没有对应写法的 `confirm`（[`Program::confirm_args`] 是 None）当成「按程序设置」。
@@ -791,6 +900,12 @@ pub fn compose(
             exits: false,
         };
     };
+    let confirm = program.confirm_args(confirm).unwrap_or("");
+    let bare = match confirm.is_empty() {
+        true => base.to_string(),
+        false => without_confirm(program, base),
+    };
+    let base = bare.as_str();
     let mut command = base.to_string();
     let mut prompt_flag = program.prompt_flag();
     let mut exits = false;
@@ -838,7 +953,7 @@ pub fn compose(
         }
         ModelArg::Run => {}
     }
-    add(&mut command, program.confirm_args(confirm).unwrap_or(""));
+    add(&mut command, confirm);
     Launch {
         command,
         prompt: PromptVia::Arg,
@@ -1698,6 +1813,67 @@ mod tests {
         assert_eq!(custom_launch("   ").command, "");
         assert_eq!(subcommand("opencode"), None);
         assert_eq!(subcommand(r#""C:\bin\opencode.exe" run"#), Some("run"));
+    }
+
+    #[test]
+    fn 命令里自己写着的确认方式_换一种的先去掉() {
+        let (claude, codex) = (Program::CLAUDE, Program::CODEX);
+        let own = |program, command| own_confirm(program, command);
+        assert_eq!(own(claude, "claude --model opus"), None);
+        assert_eq!(
+            own(claude, "claude --dangerously-skip-permissions --verbose"),
+            Some(Some(Confirm::SkipAll))
+        );
+        assert_eq!(
+            own(
+                claude,
+                r#"CLAUDE_CONFIG_DIR="~/a b" claude --permission-mode=plan"#
+            ),
+            Some(Some(Confirm::ReadOnly))
+        );
+        // 写了、对不上哪一种；`--` 后面的是第一句话
+        assert_eq!(own(claude, "claude --permission-mode dontAsk"), Some(None));
+        assert_eq!(own(claude, "claude -- --permission-mode plan"), None);
+        assert_eq!(
+            own(codex, "codex -a never -s workspace-write"),
+            Some(Some(Confirm::AcceptEdits))
+        );
+        assert_eq!(own(codex, "codex --yolo"), Some(None));
+
+        let line =
+            |base: &str, program, confirm| compose(base, Some(program), "", "", confirm).command;
+        assert_eq!(
+            line(
+                "claude --dangerously-skip-permissions --verbose",
+                claude,
+                Confirm::ReadOnly
+            ),
+            "claude --verbose --permission-mode plan"
+        );
+        assert_eq!(
+            line("claude --permission-mode plan", claude, Confirm::SkipAll),
+            "claude --dangerously-skip-permissions"
+        );
+        assert_eq!(
+            line(
+                "codex --sandbox danger-full-access -a=never --search",
+                codex,
+                Confirm::Auto
+            ),
+            "codex --search --approve-for-me"
+        );
+        // 按程序设置的原样
+        let skip = "claude --dangerously-skip-permissions";
+        assert_eq!(line(skip, claude, Confirm::Default), skip);
+        assert_eq!(with_confirm(claude, skip, Confirm::Default), skip);
+        assert_eq!(
+            with_confirm(claude, "claude --resume x", Confirm::AcceptEdits),
+            "claude --resume x --permission-mode acceptEdits"
+        );
+        assert_eq!(
+            without_confirm(claude, "claude  --verbose"),
+            "claude  --verbose"
+        );
     }
 
     #[test]

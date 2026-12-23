@@ -2,7 +2,7 @@
 //! 显示开关、拖动排序、删除、添加示例、添加和编辑的表单、从其他主机复制。改了整份写回（`SetPresets`）；
 //! 排序、复制、表单里的纯计算在 [`fr_core::preset_edit`]，电脑版也用它。
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use fr_core::dir::tilde;
 use fr_core::i18n::tr;
 use fr_core::preset::{self, Place, Preset};
@@ -17,7 +17,9 @@ use fr_core::skill::{SkillList, SkillState};
 use fr_core::store::Op;
 use fr_core::task::PROGRAM_NONE;
 use fr_core::tf;
-use serde::Serialize;
+use fr_front::runner::{self, RunnerLook, RunnerMark, Runners, Runs, Spot};
+use fr_front::task_edit::Filling;
+use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
 
@@ -63,6 +65,8 @@ pub struct PresetRow {
     /// 没填、照程序表得出的（「自动」，悬停看它）
     pub resume_auto: Option<String>,
     pub shown: bool,
+    /// 选了的运行环境；在主机上运行的没有
+    pub runner: Option<RunnerMark>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -80,6 +84,25 @@ pub struct ProgramChoice {
     pub id: String,
     pub name: String,
     pub icon: Option<IconView>,
+}
+
+/// 表单里填着的一个预设；运行环境填着的是文字，存的时候才收。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PresetDraft {
+    #[serde(flatten)]
+    pub preset: Preset,
+    /// 选了哪种运行环境、填到哪了；没有是在主机上运行
+    #[serde(default)]
+    pub runner: Option<Filling>,
+}
+
+impl From<Preset> for PresetDraft {
+    fn from(mut preset: Preset) -> PresetDraft {
+        PresetDraft {
+            runner: preset.runner.take().as_ref().map(Filling::from),
+            preset,
+        }
+    }
 }
 
 /// 表单现在填的这些算出来的：程序、各栏的占位、显示哪些栏、配置目录的情况。
@@ -104,6 +127,7 @@ pub struct FormView {
     pub icons: Vec<IconView>,
     pub programs: Vec<ProgramChoice>,
     pub places: Vec<(Place, String)>,
+    pub runner: RunnerLook,
 }
 
 /// 「从其他主机复制」里的一行：那边的一个自己的预设和这台比。
@@ -214,6 +238,7 @@ impl Board {
     pub fn presets_page(&self) -> PresetsPage {
         let store = self.store();
         let list = preset::resolved(store);
+        let runners = Runners::of(self.machine());
         let rows = (list.iter())
             .map(|preset| {
                 let places: Vec<&str> = preset.places.iter().map(|place| place.label()).collect();
@@ -233,6 +258,7 @@ impl Board {
                     resume: preset.resume.clone(),
                     resume_auto,
                     shown: preset.shown,
+                    runner: runners.mark(preset.runner.as_ref()),
                 }
             })
             .collect();
@@ -298,9 +324,9 @@ impl Board {
     }
 
     /// 表单一开始填的：`id` 空的是新加的；`copy` 是「复制为新预设」（照它起一个没有 id 的）。
-    pub fn preset_draft(&self, id: &str, copy: bool) -> Preset {
+    pub fn preset_draft(&self, id: &str, copy: bool) -> PresetDraft {
         let found = (preset::resolved(self.store()).into_iter()).find(|preset| preset.id == id);
-        match (found, copy) {
+        let preset = match (found, copy) {
             (Some(preset), true) => duplicate(&preset),
             (Some(preset), false) => preset,
             (None, _) => Preset {
@@ -317,14 +343,36 @@ impl Board {
                 home: String::new(),
                 runner: None,
             },
-        }
+        };
+        preset.into()
     }
 
     /// 表单现在填的 `draft` 算出来的。`homes`：主机上这家程序的配置目录（还没问到是 None）；`asking`：
     /// 正在问。
-    pub fn preset_form(&self, draft: Preset, homes: Option<Vec<Home>>, asking: bool) -> FormView {
-        let draft = cleaned(draft);
+    pub fn preset_form(
+        &self,
+        draft: PresetDraft,
+        homes: Option<Vec<Home>>,
+        asking: bool,
+    ) -> FormView {
+        let PresetDraft { preset, runner } = draft;
+        let draft = cleaned(preset);
         let program = draft.program();
+        let resume = draft.run_resume().unwrap_or_default();
+        let line = draft.run();
+        let runs = match draft.background {
+            true => Runs::Background,
+            // 还没写命令：先不说写得对不对
+            false if draft.command.is_empty() => Runs::Any,
+            false => Runs::Command {
+                line: &line,
+                resume: &resume,
+            },
+        };
+        let (home, windows) = (self.home(), self.windows());
+        let reach = runner::reach(Spot::Any, program, &draft.home, home, windows);
+        let runner =
+            Runners::of(self.machine()).look(runner.as_ref(), None, &runs, &reach, windows);
         let derived = Preset {
             resume: String::new(),
             ..draft.clone()
@@ -396,12 +444,14 @@ impl Board {
             places: (Place::ALL.into_iter())
                 .map(|place| (place, place.label().to_string()))
                 .collect(),
+            runner,
         }
     }
 
     /// 保存表单：查过了交出写回主机的；`id` 空的是新加的（排到最后），不然原位换掉。
-    pub fn preset_save(&self, draft: Preset) -> Result<Vec<Op>> {
-        let draft = cleaned(draft);
+    pub fn preset_save(&self, draft: PresetDraft) -> Result<Vec<Op>> {
+        let PresetDraft { preset, runner } = draft;
+        let mut draft = cleaned(preset);
         if draft.name.is_empty() {
             bail!(tr("请填写名称").to_string());
         }
@@ -411,6 +461,9 @@ impl Board {
         if !preset::home_ok(&draft.home) {
             bail!(tr("配置目录须为绝对路径，或以 ~ 开头。").to_string());
         }
+        let picked = Runners::of(self.machine()).pick(runner.as_ref(), None);
+        draft.runner = picked.map_err(|err| anyhow!(err))?;
+        preset::check_runner(&draft, self.windows()).map_err(|err| anyhow!(err))?;
         Ok(self.presets_edit(move |list, _| {
             let mut draft = draft;
             match list
@@ -611,16 +664,11 @@ mod tests {
     fn 添加_编辑_排序_删除_默认跟着走() {
         let mut board = board();
         let mut draft = board.preset_draft("", false);
-        draft.name = " 开发服务器 ".into();
-        draft.command = "npm run dev".into();
-        assert!(
-            board
-                .preset_save(Preset {
-                    name: " ".into(),
-                    ..draft.clone()
-                })
-                .is_err()
-        );
+        draft.preset.name = " 开发服务器 ".into();
+        draft.preset.command = "npm run dev".into();
+        let mut unnamed = draft.clone();
+        unnamed.preset.name = " ".into();
+        assert!(board.preset_save(unnamed).is_err());
         let ops = board.preset_save(draft).unwrap();
         applied(&mut board, ops);
         let page = board.presets_page();
@@ -637,7 +685,7 @@ mod tests {
         assert_eq!(board.presets_page().rows[0].id, id);
         // 编辑原位换掉
         let mut edit = board.preset_draft(&id, false);
-        edit.command = "pnpm dev".into();
+        edit.preset.command = "pnpm dev".into();
         let ops = board.preset_save(edit).unwrap();
         applied(&mut board, ops);
         assert_eq!(board.presets_page().rows[0].command, "pnpm dev");
@@ -652,15 +700,66 @@ mod tests {
     fn 表单_认出的程序决定配置目录() {
         let board = board();
         let mut draft = board.preset_draft("", false);
-        draft.command = "claude --verbose".into();
+        draft.preset.command = "claude --verbose".into();
         let view = board.preset_form(draft.clone(), None, true);
         assert_eq!(view.config_var.as_deref(), Some("CLAUDE_CONFIG_DIR"));
         assert_eq!(view.home_kind, "checking");
         assert_eq!(view.auto_icon, "claude-code");
-        draft.command = "npm run dev".into();
+        draft.preset.command = "npm run dev".into();
         let view = board.preset_form(draft, None, false);
         assert_eq!(view.config_var, None);
         assert_eq!(view.auto_icon, "play");
+    }
+
+    #[test]
+    fn 运行环境_填好才能存_放不进去的不能选() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let mut board = board();
+        crate::start::tests::with_box(&mut board, "预设的主机");
+        let mut draft = board.preset_draft("", false);
+        assert!(draft.runner.is_none());
+        (draft.preset.name, draft.preset.command) = ("容器".into(), "claude --verbose".into());
+        let form = |draft: &PresetDraft| board.preset_form(draft.clone(), None, false).runner;
+        let look = form(&draft);
+        assert!(look.shown && look.blocked.is_empty());
+        assert_eq!(look.text, "主机");
+        // 选了还没填
+        draft.runner = Some(crate::start::tests::in_box(""));
+        let look = form(&draft);
+        assert_eq!(look.missing, "请填写「镜像」");
+        assert_eq!(look.note, "可访问 工作目录、~/.claude");
+        assert_eq!(
+            board.preset_save(draft.clone()).unwrap_err().to_string(),
+            "请填写「镜像」"
+        );
+        // 命令要 shell 才懂、在后台运行的放不进去
+        draft.runner = Some(crate::start::tests::in_box("node:22"));
+        let mut piped = draft.clone();
+        piped.preset.command = "claude | tee log".into();
+        let why = "命令含「|」，无法在运行环境中运行。可将命令写入脚本。";
+        assert_eq!(form(&piped).problem, why);
+        assert_eq!(board.preset_save(piped).unwrap_err().to_string(), why);
+        let mut quiet = draft.clone();
+        quiet.preset.background = true;
+        let why = "在后台运行的命令只能在主机上运行。";
+        assert_eq!(form(&quiet).problem, why);
+        assert_eq!(board.preset_save(quiet).unwrap_err().to_string(), why);
+        // 存了再打开还是它；列表上标出来
+        let ops = board.preset_save(draft).unwrap();
+        applied(&mut board, ops);
+        let row = board.presets_page().rows.last().unwrap().clone();
+        assert_eq!(row.runner.unwrap().label, "node:22");
+        let again = board.preset_draft(&row.id, false);
+        assert!(again.preset.runner.is_none(), "只在 `runner` 里有一份");
+        assert_eq!(again.runner.as_ref().unwrap().key, "box/docker");
+        let text = serde_json::to_string(&again).unwrap();
+        assert_eq!(serde_json::from_str::<PresetDraft>(&text).unwrap(), again);
+        // 改回主机
+        let mut host = again;
+        host.runner = Some(Filling::default());
+        let ops = board.preset_save(host).unwrap();
+        applied(&mut board, ops);
+        assert!(board.presets_page().rows.last().unwrap().runner.is_none());
     }
 
     #[test]
@@ -720,7 +819,7 @@ mod tests {
     fn 复制别的主机的_同名替换_新的加上() {
         let mut board = board();
         let mut draft = board.preset_draft("", false);
-        (draft.name, draft.command) = ("构建".into(), "make".into());
+        (draft.preset.name, draft.preset.command) = ("构建".into(), "make".into());
         let ops = board.preset_save(draft).unwrap();
         applied(&mut board, ops);
         let mine = board.presets_page().rows.last().unwrap().id.clone();
@@ -728,13 +827,13 @@ mod tests {
             Preset {
                 id: "custom-other".into(),
                 command: "make all".into(),
-                ..board.preset_draft(&mine, false)
+                ..board.preset_draft(&mine, false).preset
             },
             Preset {
                 id: "custom-new".into(),
                 name: "测试".into(),
                 command: "make test".into(),
-                ..board.preset_draft(&mine, false)
+                ..board.preset_draft(&mine, false).preset
             },
         ];
         let rows = board.presets_compare(theirs.clone());

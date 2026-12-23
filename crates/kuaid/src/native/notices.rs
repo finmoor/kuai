@@ -737,7 +737,7 @@ impl Notices {
                     }
                     None => {
                         let why = match (failed, &task) {
-                            (true, _) => tr("出错"),
+                            (true, _) => tr("启动失败"),
                             (false, Some(_)) => tr("已完成"),
                             (false, None) => tr("有新回复"),
                         };

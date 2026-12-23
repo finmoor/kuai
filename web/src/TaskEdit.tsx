@@ -8,13 +8,14 @@ import { t, tf, tk } from "./i18n";
 import { Icon } from "./icons";
 import { PresetIcon } from "./ManagePresets";
 import { PluginForm, sourceOf, typedOf, type Typed } from "./PluginForm";
+import { pickRunner, RunnerForm, runnerItems, type Boxes } from "./Runner";
 import { arrived, call, connection, core, generation, go, tasks, tick, type Call } from "./state";
 import "./taskEdit.css";
 import { Check, Chip, COMMAND, Drop, Label, Lacking, Line, Mark, nextUid, Note, picks, Seg, WORKTREE } from "./taskParts";
 import type { Draft, Filling, Kind, Look, Page } from "./taskParts";
 import { RulesPage, StepsPage } from "./TaskSteps";
 import { hasTriggers, loadTriggers, triggers, type TriggerDraft } from "./triggers";
-import { attempt, autofocus, Dialog, fail, reason, type MenuEntry } from "./ui";
+import { attempt, autofocus, Dialog, fail, menu, reason, type MenuEntry } from "./ui";
 
 /** 模型一块（核心的 `task_form::ModelsView`）。 */
 interface ModelsView {
@@ -49,6 +50,8 @@ interface Kept {
   draft: Draft;
   /** 换过的运行内容各自填着的，换回来还在 */
   jobs: Record<string, Filling>;
+  /** 换过的运行环境也是 */
+  boxes: Boxes;
   /** 没动过的是 null，照任务原来的 */
   trigger: Picked | null;
   page: Page;
@@ -96,7 +99,7 @@ export function TaskEdit(props: { id?: string; from?: string; repo?: string; cop
       const marked = (list: Filling[]) => list.map((one) => ({ ...one, uid: nextUid() }));
       return { ...draft, before: marked(draft.before), after: marked(draft.after) };
     };
-    const kept = (draft: Draft): Kept => ({ draft, jobs: {}, trigger: null, page: "content", open: 0 });
+    const kept = (draft: Draft): Kept => ({ draft, jobs: {}, boxes: {}, trigger: null, page: "content", open: 0 });
     try {
       if (props.copy && !props.id) {
         // 复制：照原任务填好，另起名字（同电脑版「{name} 副本」）
@@ -122,6 +125,7 @@ function Form(props: { first: Kept; host: string; onClose: (saved?: string) => v
   const { first } = props;
   const [draft, setDraft] = useState(first.draft);
   const [jobs, setJobs] = useState(first.jobs);
+  const boxes = useRef(first.boxes);
   const [trigger, setTrigger] = useState(first.trigger);
   const [page, setPage] = useState(first.page);
   const [open, setOpen] = useState(first.open);
@@ -194,7 +198,7 @@ function Form(props: { first: Kept; host: string; onClose: (saved?: string) => v
     props.onClose(saved.id);
   };
   const leave = (to: string) => {
-    parked = { at: address(), kept: { draft, jobs, trigger, page, open } };
+    parked = { at: address(), kept: { draft, jobs, boxes: boxes.current, trigger, page, open } };
     go(to);
   };
 
@@ -212,6 +216,11 @@ function Form(props: { first: Kept; host: string; onClose: (saved?: string) => v
         onJob={(key) => {
           setJobs({ ...jobs, [draft.job.key]: draft.job });
           set({ job: jobs[key] ?? { key, values: {} } });
+        }}
+        onRunner={(key) => {
+          const { cells, key: old } = look.runner;
+          if (old) boxes.current[old] = draft.runner?.typed ?? typedOf(cells);
+          set({ runner: pickRunner(key, look.runner, boxes.current) });
         }}
         onLeave={leave}
       />
@@ -297,10 +306,13 @@ function ContentPage(props: {
   host: string;
   set: (change: Partial<Draft>) => void;
   onJob: (key: string) => void;
+  onRunner: (key: string) => void;
   onLeave: (to: string) => void;
 }) {
   const { draft, look, set } = props;
   const { job } = draft;
+  const box = look.runner;
+  const why = box.problem || (box.key ? "" : box.blocked);
   const repo = look.repos.find((one) => one.path === draft.repo) ?? null;
   const kind = look.jobs.find((one) => one.key === job.key);
   const typed = job.typed ?? typedOf(look.job_cells);
@@ -358,6 +370,35 @@ function ContentPage(props: {
             </Check>
           </div>
           <div class="te-ta">{look.trust.after}</div>
+        </div>
+      )}
+      {box.shown && (
+        <div class="te-sec">
+          <div class="ted-env">
+            <div class="te-sec">
+              <Label>{t("运行环境|字段")}</Label>
+              <button
+                class="btn bsm te-drop"
+                disabled={!box.key && Boolean(box.blocked)}
+                title={box.name}
+                aria-label={`${t("运行环境|字段")} ${box.name}`}
+                onClick={(event) => menu(event.currentTarget, runnerItems(box, props.onRunner))}
+              >
+                <Mark mark={box.mark} />
+                <span class="te-dl">{box.name}</span>
+                <Icon name="down" class="pcaret" />
+              </button>
+            </div>
+            {box.gone ? (
+              <div class="ted-lack">
+                <Icon name="unplug" />
+                <Lacking kind="runner" plugin={box.plugin} id={box.key} onLeave={props.onLeave} />
+              </div>
+            ) : (
+              <RunnerForm look={box} now={draft.runner} tried={false} onChange={(runner) => set({ runner })} />
+            )}
+          </div>
+          {why && <Note tone={box.problem ? "bad" : undefined}>{why}</Note>}
         </div>
       )}
       <div class="te-sec">

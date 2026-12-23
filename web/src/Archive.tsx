@@ -7,6 +7,9 @@ import { repo_chip } from "./core/fr_web";
 import { Back, groupName } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { pluginDialog } from "./PluginDialogs";
+import { introUrl } from "./PluginStore";
+import { RunnerTag, useLack } from "./Runner";
 import { exportChat } from "./sessionExport";
 import { ProgramIcon } from "./Shell";
 import {
@@ -313,9 +316,6 @@ function ArchiveView(props: { id: string }) {
   if (!row) return <div class="empty" />;
   const group = archives.value.find((one) => one.rows.some((item) => item.id === row.id));
   const place = group ? groupName(group) : "";
-  const detail = row.reason
-    ? tf("· {when} 结束 · {reason}", { when: fullWhen(row.ended), reason: row.reason })
-    : tf("· {when} 结束", { when: fullWhen(row.ended) });
   const root = group?.kind === "repo" ? group.key : row.cwd;
   return (
     <>
@@ -333,6 +333,7 @@ function ArchiveView(props: { id: string }) {
         <span class="arcv-tt" title={row.title}>
           {row.title}
         </span>
+        {row.runner && <RunnerTag runner={row.runner} />}
         {row.talk_saved && (
           <>
             <span class="sp" />
@@ -342,28 +343,52 @@ function ArchiveView(props: { id: string }) {
           </>
         )}
       </div>
-      <div class="arcb">
-        <Icon name="archive" />
-        <span class="arcb-t">{t("已归档")}</span>
-        <span class="arcb-d" title={detail}>
-          {detail}
-        </span>
-        {exports(row) && (
-          <button class="btn bsm gh" onClick={() => exportArchive(row)}>
-            {t("导出…")}
-          </button>
-        )}
-        <button class="btn bsm gh" onClick={() => void remove(row, true)}>
-          {t("删除")}
-        </button>
-        {row.resume && (
-          <button class="btn bsm pri" title={t("在原目录新建会话并继续对话")} onClick={() => void resume(row)}>
-            {t("继续对话")}
-          </button>
-        )}
-      </div>
+      <Banner row={row} />
       <ArchiveScreen key={row.id} row={row} root={root} />
     </>
+  );
+}
+
+function Banner(props: { row: ArchivedRow }) {
+  const { row } = props;
+  const lack = useLack("runner", row.runner);
+  const when = row.reason
+    ? tf("· {when} 结束 · {reason}", { when: fullWhen(row.ended), reason: row.reason })
+    : tf("· {when} 结束", { when: fullWhen(row.ended) });
+  // 开着它的插件不在了：继续不了，先写这个
+  const detail = lack && row.resume ? `· ${lack.text} ${when}` : when;
+  const name = row.runner?.plugin ?? "";
+  return (
+    <div class="arcb">
+      <Icon name="archive" />
+      <span class="arcb-t">{t("已归档")}</span>
+      <span class="arcb-d" title={detail}>
+        {detail}
+      </span>
+      {exports(row) && (
+        <button class="btn bsm bgh" onClick={() => exportArchive(row)}>
+          {t("导出…")}
+        </button>
+      )}
+      <button class="btn bsm bgh" onClick={() => void remove(row, true)}>
+        {t("删除")}
+      </button>
+      {row.resume && lack?.action && (
+        <button class="btn bsm" onClick={() => (lack.action === "install" ? go(introUrl("store", name)) : pluginDialog("enable", name))}>
+          {lack.button}
+        </button>
+      )}
+      {row.resume && (
+        <button
+          class="btn bsm pri"
+          disabled={Boolean(lack)}
+          title={lack?.text || (row.runner ? tf("在「{place}」中新建会话并继续对话", { place: row.runner.tip }) : t("在原目录新建会话并继续对话"))}
+          onClick={() => void resume(row)}
+        >
+          {t("继续对话")}
+        </button>
+      )}
+    </div>
   );
 }
 

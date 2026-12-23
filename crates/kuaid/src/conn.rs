@@ -48,6 +48,7 @@ mod hosts;
 mod oneshot;
 mod requests;
 mod shared;
+mod start;
 mod talks;
 mod targets;
 use dispatch::handle;
@@ -58,13 +59,15 @@ use hosts::{
     ssh_pair_request, system_watch, test_host,
 };
 pub(crate) use requests::refind_git;
-pub(crate) use requests::{ChatMore, chat_open_native};
 use requests::{
     agent_request, archive_session, archived_name, daemon_log, export_chat, fs_request,
     git_version, made_of, name_back, open_scope, repo_request, simple, sleep_session, start_git,
     subscribe, term_env, term_open_slow, term_params, term_request, term_runner, term_transcript,
     wait_operation, worktree_after, worktree_busy, worktree_request,
 };
+
+use start::handoff_text;
+pub(crate) use start::{ChatMore, chat_open_native};
 
 /// 密码请求最多等用户这么久
 const ASK_TIMEOUT: Duration = Duration::from_secs(600);

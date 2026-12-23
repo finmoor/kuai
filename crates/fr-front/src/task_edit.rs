@@ -9,6 +9,7 @@ use fr_core::form::{self, Values};
 use fr_core::i18n::{tr, trc};
 use fr_core::offers::{self, Offer};
 use fr_core::rules::{self, Do, On, Quota, Retry, Rule, Rules, span};
+use fr_core::runners::Picked;
 use fr_core::steps::{self, Job, Kinds, Step, When};
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
@@ -23,7 +24,7 @@ pub struct KindMark {
     pub svg: String,
 }
 
-fn named(name: &str) -> KindMark {
+pub(crate) fn named(name: &str) -> KindMark {
     KindMark {
         name: name.to_string(),
         svg: String::new(),
@@ -89,9 +90,19 @@ impl From<&Job> for Filling {
     }
 }
 
+impl From<&Picked> for Filling {
+    fn from(picked: &Picked) -> Filling {
+        Filling {
+            key: picked.runner.clone(),
+            values: picked.values.clone(),
+            typed: None,
+        }
+    }
+}
+
 impl Filling {
     /// 现在填着的，填了一半、不对的不带。
-    fn now(&self, cells: &[FormCell]) -> Values {
+    pub(crate) fn now(&self, cells: &[FormCell]) -> Values {
         match &self.typed {
             Some(typed) => filled(cells, typed, ""),
             None => self.values.clone(),

@@ -86,13 +86,19 @@ export type ChatRow =
   | { kind: "notice"; key: string; text: string; warn: boolean }
   | { kind: "error"; key: string; text: string; title: string }
   | { kind: "limit"; key: string; head: string; resets: number | null }
-  | { kind: "queued"; key: string; text: string }
+  | { kind: "queued"; key: string; text: string; first: boolean }
   | { kind: "pending"; key: string; text: string };
 
 export interface Activity {
-  kind: "busy" | "waiting" | "answer" | "plan" | "proxy" | "alert";
+  kind: "busy" | "waiting" | "answer" | "plan" | "proxy" | "alert" | "fail";
   text: string;
+  /** 下面的小字：程序最后写的几行 */
+  note: string;
   stop: boolean;
+  /** 带「重新启动」 */
+  restart: boolean;
+  /** 带「切换到终端」 */
+  terminal: boolean;
 }
 
 export interface ModeView {

@@ -57,6 +57,8 @@ const HANDED: Duration = Duration::from_secs(10);
 /// 认不出界面这么久才告诉人（一闪而过的不算）；还没认出过的（程序在启动）多等一阵
 const UNSEEN: Duration = Duration::from_secs(5);
 const UNSEEN_START: Duration = Duration::from_secs(20);
+/// 在运行环境里的：起来以前可能在下载镜像
+const UNSEEN_INSIDE: Duration = Duration::from_secs(600);
 /// 记录里更早的还没给时，整份里「第一条是第几条」从这个数起（往前翻一页减一页，见 [`Core::pages`]）
 const FAR: usize = 1_000_000_000;
 /// 自动回答还没说答不答得了的提问，最多这么久不给会话列表看
@@ -539,6 +541,10 @@ impl Talk {
             (session.start()).map_or_else(|| program.bin().to_string(), |start| start.command);
         let running =
             crate::term::process_started(pid).map_or(0, |started| now_ms().saturating_sub(started));
+        let patience = match wrapped {
+            Some(_) => UNSEEN_INSIDE,
+            None => UNSEEN_START,
+        };
         Arc::new(Talk {
             term: session.id.clone(),
             session: Arc::downgrade(session),
@@ -590,8 +596,7 @@ impl Talk {
                 deaf: 0,
                 recognized: false,
                 up: false,
-                patience: Instant::now()
-                    + UNSEEN_START.saturating_sub(Duration::from_millis(running)),
+                patience: Instant::now() + patience.saturating_sub(Duration::from_millis(running)),
                 unseen: None,
                 busy_at: None,
                 working_since: None,
@@ -1444,6 +1449,7 @@ impl Talk {
         // 启动时画面空着的那一阵不算
         let patience = match core.recognized {
             true => UNSEEN,
+            false if self.wrapped.is_some() => UNSEEN_INSIDE,
             false => UNSEEN_START,
         };
         // 指定的那个做不了、又有别的能做：同样操作不了
@@ -1487,6 +1493,12 @@ impl Talk {
             Status::Idle
         };
         core.stage = status;
+        // 写在启动命令里的第一句话：程序起来、问的答完以后才轮到它
+        if matches!(status, Status::Starting | Status::Waiting)
+            && core.held.as_ref().is_some_and(|(_, sent)| *sent)
+        {
+            core.handed = Some(Instant::now());
+        }
         // 第一句话还没交：程序停在输入框上也还是在启动，不是做完了一轮（各端会当成有新回复来提醒）。
         // 交了、记录里还没有的算在干活
         let status = match (status, core.held.as_ref()) {
@@ -1496,6 +1508,10 @@ impl Talk {
             }
             _ => status,
         };
+        // 交了很久、程序也闲着，记录里还是没有：斜杠命令这些不进记录，不再排着
+        if status == Status::Idle {
+            core.held = None;
+        }
         if matches!(status, Status::Running | Status::Waiting) {
             core.active_at = Some(Instant::now());
         }
@@ -1842,6 +1858,18 @@ impl Talk {
         core.shown().then_some(core.stage)
     }
 
+    /// 程序起来了：停在输入框上、在干活。启动时问的（信任目录、登录）答完才算。
+    pub fn begun(&self) -> bool {
+        matches!(self.stage(), Some(Status::Idle | Status::Running))
+    }
+
+    /// 没起来就退出了：订阅不结束，交出来。
+    pub fn leave(&self) -> Vec<(u64, u64, Outbox)> {
+        (self.core().watchers.drain(..))
+            .map(|watcher| (watcher.conn, watcher.request, watcher.out))
+            .collect()
+    }
+
     /// 这个对话的引用（接续时指回它）。还没认出是哪个对话的没有。
     pub fn reference(&self) -> Option<fr_plugin::proto::Ref> {
         use fr_plugin::proto::Ref;
@@ -2096,12 +2124,8 @@ fn asked(ask: &Ask, view: &AskView, items: &[Item]) -> Wanted {
 
 /// kuaid 替人拿着的第一句话，照「排着的话」报（已经算交出去了的：撤不回）。
 pub(super) fn held_queue(text: Option<&str>) -> Vec<fr_core::agent::Queued> {
-    (text.into_iter())
-        .map(|text| fr_core::agent::Queued {
-            id: "first".into(),
-            text: text.to_string(),
-            images: 0,
-        })
+    text.map(fr_core::agent::Queued::first)
+        .into_iter()
         .collect()
 }
 

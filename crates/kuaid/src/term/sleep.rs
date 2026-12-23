@@ -14,7 +14,7 @@
 use crate::sync::LockExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -575,6 +575,7 @@ impl Registry {
             id: dormant.id.clone(),
             key: dormant.key.clone(),
             cwd: dormant.cwd.clone(),
+            tree: OnceLock::new(),
             created: dormant.created,
             backend,
             state: Mutex::new(State {
@@ -681,6 +682,7 @@ impl Registry {
             id: snapshot.id.clone(),
             key: snapshot.key.clone(),
             cwd: snapshot.cwd.clone(),
+            tree: OnceLock::new(),
             created: snapshot.created,
             backend: Box::new(Ended),
             state: Mutex::new(State {

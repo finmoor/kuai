@@ -84,6 +84,7 @@ pub fn handoff(
         effort: picks.effort,
         tier: picks.tier,
         mode: picks.mode,
+        runner: preset.chat_runner(),
         from: info.term.clone(),
         ..Default::default()
     };

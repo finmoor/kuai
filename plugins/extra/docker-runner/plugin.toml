@@ -45,6 +45,7 @@ label_en = "Extra mounts"
 example = "~/.npm, /srv/data:ro"
 hint = "用逗号分隔。容器中的路径与主机相同，不同时写成「主机路径:容器路径」；只读加 :ro。"
 hint_en = "Comma-separated. The path in the container is the same as on the host; otherwise write host:container. Add :ro for read-only."
+advanced = true
 
 [[runner.field]]
 id = "network"
@@ -54,6 +55,7 @@ example = "host"
 hint = "留空则使用 docker 的默认网络，连不到主机的 127.0.0.1；host 使用主机的网络，none 不联网。"
 hint_en = "Leave blank for docker's default network, which cannot reach 127.0.0.1 on the host. host uses the host's network, none has no network."
 source = true
+advanced = true
 
 [[runner.field]]
 id = "memory"

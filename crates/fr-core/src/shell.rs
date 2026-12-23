@@ -332,6 +332,18 @@ impl Shell {
             .then(|| (template.replace("{name}", name)).replacen("{value}", &value, 1))
     }
 
+    /// 写在命令前面、把这些变量改掉的几句（None 是去掉）：没有写法的 shell 不改。
+    pub fn env_prefix(self, changed: &[(String, Option<String>)]) -> String {
+        let mut parts: Vec<String> = (changed.iter())
+            .filter_map(|(name, value)| self.set_env(name, value.as_deref()))
+            .collect();
+        if parts.is_empty() {
+            return String::new();
+        }
+        parts.push(String::new());
+        self.join(&parts)
+    }
+
     /// 几条命令写在一行里；后面还接着别的命令时最后一条后面也要隔开。
     pub fn join(self, commands: &[String]) -> String {
         commands.join(match self.def().then.as_str() {

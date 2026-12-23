@@ -4,6 +4,7 @@ import { repo_chip } from "./core/fr_web";
 import { Icon } from "./icons";
 import { HANDOFF_SIZE, canHandOff, handoffItems } from "./handoff";
 import { t } from "./i18n";
+import { RunnerTag } from "./Runner";
 import { go, groupOf, type SessionGroup, type SessionRow } from "./state";
 import { SessionDetailsButton } from "./SessionDetails";
 import { rowMenu } from "./sessionMenu";
@@ -86,6 +87,7 @@ export function SessionHead(props: { row: SessionRow; children?: ComponentChildr
   const { row } = props;
   return (
     <Head group={groupOf(row.id)} title={row.title}>
+      {row.runner && <RunnerTag runner={row.runner} />}
       <HandoffButton row={row} />
       {props.children}
       {(row.talk || row.talk_saved) && (

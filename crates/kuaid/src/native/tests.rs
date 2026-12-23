@@ -2005,25 +2005,15 @@ fn 新建对话开的终端_认出来以前报正在启动_没起来就结束() 
     let (out, mut inbox) = mailbox();
     // 没记着的终端：没有对话
     assert!(native.watch(1, 5, "t9", &out).is_err());
-    native.expect(
-        "t9",
-        Program::CLAUDE,
-        Some("第一句".into()),
-        Picks::default(),
-    );
+    let first = Some("第一句".into());
+    native.expect("t9", Program::CLAUDE, first, true, Picks::default());
     native.watch(1, 5, "t9", &out).unwrap();
-    let (first, _) = inbox.next();
-    assert!(first.chunk);
-    let events: Vec<Event> =
-        serde_json::from_value(first.result.unwrap()["events"].clone()).unwrap();
-    let [Event::Snapshot(snapshot)] = events.as_slice() else {
-        panic!("先推整份：{events:?}");
-    };
-    assert_eq!(snapshot.info.status, Status::Starting);
-    assert_eq!(snapshot.info.agent, Program::CLAUDE);
+    let info = pushed(&mut inbox);
+    assert_eq!(info.status, Status::Starting);
+    assert_eq!(info.agent, Program::CLAUDE);
     // 替人拿着的第一句话：照排着的话报
-    assert_eq!(snapshot.info.queued.len(), 1);
-    assert_eq!(snapshot.info.queued[0].text, "第一句");
+    assert_eq!(info.queued.len(), 1);
+    assert_eq!(info.queued[0].text, "第一句");
     // 这时打断：说正在启动，不说没有对话（发话是等它起来再交）
     let err = native.interrupt("t9").unwrap_err().to_string();
     assert!(err.contains("正在启动"), "{err}");
@@ -2031,17 +2021,136 @@ fn 新建对话开的终端_认出来以前报正在启动_没起来就结束() 
     assert_eq!(native.status("t9"), None);
     // 没起来：推一条「已停止」，流结束；之后又是没有对话
     native.unexpect("t9");
-    let (stopped, _) = inbox.next();
-    let events: Vec<Event> =
-        serde_json::from_value(stopped.result.unwrap()["events"].clone()).unwrap();
-    let [Event::Info(info)] = events.as_slice() else {
-        panic!("推状态：{events:?}");
-    };
-    assert_eq!(info.status, Status::Stopped);
+    assert_eq!(pushed(&mut inbox).status, Status::Stopped);
     let (done, _) = inbox.next();
     assert!(!done.chunk && done.id == 5);
     assert!(native.watch(1, 8, "t9", &out).is_err());
     native.unexpect("t9");
+}
+
+/// 推来的下一块里会话的情况：整份的、只有状态的都行。
+fn pushed(inbox: &mut Inbox) -> fr_core::agent::Info {
+    let (chunk, _) = inbox.next();
+    assert!(chunk.chunk, "流结束了");
+    let events = chunk.result.unwrap()["events"].clone();
+    match serde_json::from_value::<Vec<Event>>(events).unwrap().pop() {
+        Some(Event::Snapshot(snapshot)) => snapshot.info,
+        Some(Event::Info(info)) => *info,
+        other => panic!("没有状态：{other:?}"),
+    }
+}
+
+#[test]
+fn 新建的对话没起来_写原因留着第一句话_能重新启动() {
+    let native = Native::default();
+    let (out, mut inbox) = mailbox();
+    let first = Some("第一句".into());
+    native.expect("t9", Program::CLAUDE, first, true, Picks::default());
+    native.watch(1, 5, "t9", &out).unwrap();
+    assert_eq!(pushed(&mut inbox).status, Status::Starting);
+    let err = native.restart("t9").unwrap_err().to_string();
+    assert!(err.contains("正在启动"), "{err}");
+
+    native.slow("t9");
+    assert!(pushed(&mut inbox).unseen);
+    native.fell("t9", "没有这个镜像".into());
+    let info = pushed(&mut inbox);
+    assert_eq!(
+        (info.status, info.error.as_str(), info.unseen),
+        (Status::Failed, "没有这个镜像", false)
+    );
+    assert_eq!(info.queued[0].text, "第一句");
+    // 会话列表里也是；后来的订阅一样看得到
+    let brief = native.0.brief("t9").unwrap();
+    assert_eq!(
+        (brief.status, brief.error.as_str()),
+        (Status::Failed, "没有这个镜像")
+    );
+    native.watch(1, 6, "t9", &out).unwrap();
+    assert_eq!(pushed(&mut inbox).status, Status::Failed);
+    let err = native.send("t9", "再说一句", &[]).unwrap_err().to_string();
+    assert!(err.contains("重新启动"), "{err}");
+    assert_eq!(native.expected("t9"), Some(true));
+
+    // 点一次只来一次
+    assert!(!native.again("t9"));
+    native.restart("t9").unwrap();
+    for _ in [5, 6] {
+        let info = pushed(&mut inbox);
+        assert_eq!((info.status, info.error.as_str()), (Status::Starting, ""));
+    }
+    assert!(native.again("t9") && !native.again("t9"));
+    // 这次写在启动的命令里了
+    native.retried("t9", false);
+    assert_eq!(native.holding("t9"), None);
+    assert!(native.restart("t10").is_err());
+}
+
+#[test]
+fn 程序起来又退出_第一句话没交的_订阅交回来接着等() {
+    let native = Native::default();
+    let (out, mut inbox) = mailbox();
+    let stage = Stage::new("left");
+    let term = stage.talk.term.clone();
+    let first = Some("第一句".to_string());
+    native.expect(&term, Program::CLAUDE, first, true, Picks::default());
+    native.watch(1, 5, &term, &out).unwrap();
+    assert_eq!(pushed(&mut inbox).status, Status::Starting);
+
+    let nothing = fake_registry().0;
+    let run = |talk: &Arc<Talk>| {
+        let entry = Entry {
+            talk: talk.clone(),
+            missed: 0,
+        };
+        (native.0.talks.lock().unwrap()).insert(term.clone(), entry);
+        native.0.settle(&HashSet::from([term.clone()]));
+    };
+    let quit = || (0..MISSES).for_each(|_| drop(scan(&native.0, &nothing)));
+
+    // 起来了：订阅交给它，第一句话没交以前还垫着
+    stage.talk.hold("第一句".into());
+    run(&stage.talk);
+    assert_eq!(pushed(&mut inbox).queued.len(), 1);
+    assert_eq!(native.expected(&term), Some(false));
+    assert_eq!(native.holding(&term).as_deref(), Some("第一句"));
+    quit();
+    assert!(!native.bound(&term));
+    assert_eq!(pushed(&mut inbox).queued[0].text, "第一句");
+    native.fell(&term, String::new());
+    assert_eq!(pushed(&mut inbox).status, Status::Failed);
+
+    // 人自己把它起来了、第一句话也交了：不再垫着，退出了流就结束
+    native.unexpect(&term);
+    let (stopped, _) = inbox.next();
+    assert!(stopped.chunk);
+    assert!(!inbox.next().0.chunk);
+    native.watch(1, 6, &term, &out).unwrap_err();
+}
+
+#[test]
+fn 第一句话交了以前_又发的话等着() {
+    let native = Native::default();
+    let stage = Stage::new("order");
+    let term = stage.talk.term.clone();
+    let first = Some("第一句".to_string());
+    native.expect(&term, Program::CLAUDE, first, true, Picks::default());
+    stage.talk.hold("第一句".into());
+    let entry = Entry {
+        talk: stage.talk.clone(),
+        missed: 0,
+    };
+    (native.0.talks.lock().unwrap()).insert(term.clone(), entry);
+    stage.draw(&["", RULE, "❯ ", RULE, "  ⏵⏵ auto mode on"]);
+    stage.step();
+    assert_eq!(native.stage(&term), Some(Status::Idle));
+
+    let (asked, at) = (native.clone(), term.clone());
+    let next = std::thread::spawn(move || asked.started(&at).map(|_| ()));
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(!next.is_finished());
+    native.held_done(&term, true);
+    next.join().unwrap().unwrap();
 }
 
 #[test]
