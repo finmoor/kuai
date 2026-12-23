@@ -2240,6 +2240,13 @@ impl RepoView {
                     (true, false) => Some(self.multi_commit_menu(cx)),
                     (false, false) => self.commit_menu(ix, cx),
                 };
+                // 合并请求、检查的小牌：引用的牌子让出它的地方
+                let forged = match is_stash {
+                    true => None,
+                    false => self.forges.book.marks().commits.get(&*commit.id),
+                };
+                let budget = badge_budget - forged.map_or(0., super::forges::commit_mark_width);
+                let forged = forged.and_then(|_| self.commit_mark(&commit.id, cx));
                 let line = h_flex()
                     .id(ix)
                     .aria_label(commit.subject.clone())
@@ -2323,11 +2330,12 @@ impl RepoView {
                                 &commit.refs,
                                 &is_remote,
                                 &hidden,
-                                badge_budget,
+                                budget,
                                 ix,
                                 colors,
                                 &mut |label, badge| self.wire_badge(label, badge, cx),
                             ))
+                            .children(forged)
                             .when(is_stash, |cell| {
                                 cell.child(
                                     h_flex()

@@ -369,7 +369,7 @@ pub(super) fn text_width(text: &str, size: f32) -> f32 {
 }
 
 /// 菜单里的名字太长就省掉中间一段：菜单不会自己省略，长名字会冲到菜单外面。
-fn menu_name(name: &str) -> String {
+pub(super) fn menu_name(name: &str) -> String {
     const KEEP: usize = 26;
     let chars: Vec<char> = name.chars().collect();
     if chars.len() <= KEEP * 2 + 1 {
@@ -565,6 +565,22 @@ impl RepoView {
         self.compare.tab = Tab::Files;
         self.load_compare(true, cx);
         cx.notify();
+    }
+
+    /// 同 [`Self::compare_ends`]，另外定下是不是从共同祖先比；`file` 是打开以后选中哪个文件。
+    pub(super) fn compare_with(
+        &mut self,
+        base: End,
+        other: End,
+        file: Option<String>,
+        from_base: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.compare.from_base = from_base;
+        self.compare_ends(base, other, window, cx);
+        // 读完时还在清单里就留着它
+        self.compare.selected = file;
     }
 
     fn set_compare_end(&mut self, side: Side, end: End, cx: &mut Context<Self>) {

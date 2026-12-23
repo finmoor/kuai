@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod command_palette;
+mod forges_page;
 mod keys_page;
 mod manager;
 mod new_project;
@@ -239,7 +240,7 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
                 .sum()
         },
         plugin_open: workspace::plugin_open,
-        plugin_intro: workspace::plugin_intro,
+        plugin_place: workspace::plugin_place,
         plugin_insert: workspace::plugin_insert,
     });
 }

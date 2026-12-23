@@ -259,7 +259,7 @@ impl RepoView {
         let not_pushed = self.history.is_unpushed(&id);
         let web_remote = self.web_remote();
         let web = self.web_of(&web_remote).map(|web| {
-            let forge = self.forge_of(&web.host, cx);
+            let forge = self.forge_of(&web.host);
             (web, forge)
         });
         // 「选中的提交」：点右键之前选中的那个（点右键会先选中这一行）
@@ -534,18 +534,11 @@ impl RepoView {
                 // 没在哪个工作树里检出的分支，可以另开一个工作树检出它
                 let spare = self.has_worktrees_item() && self.tree_holding(&branch.name).is_none();
                 let current = (!branch.current).then(|| self.current_end());
-                // 托管平台的网页：这条分支推到了哪个远程的哪个分支（没推过的两项灰着）
-                let pushed_to = branch
-                    .upstream
-                    .as_deref()
-                    .filter(|_| !branch.gone)
-                    .and_then(|upstream| self.split_remote_ref(upstream));
-                let web_on = pushed_to
-                    .as_ref()
-                    .map(|(remote, _)| remote.clone())
-                    .unwrap_or_else(|| self.default_remote());
-                let has_web = self.web_of(&web_on).is_some();
-                let request = self.request_name(cx);
+                // 托管平台：创建合并请求，这条分支推到了哪个远程的哪个分支（没推过的灰着）
+                let web = (!self.web_remotes().is_empty()).then(|| {
+                    let request = self.request_item(&branch.name, cx);
+                    (request, self.request_source(&branch.name))
+                });
                 let pinned = self.pinned_branches(cx).contains(&branch.name);
                 Some(Box::new(move |mut menu, _, cx| {
                     let name = branch.name.clone();
@@ -562,7 +555,9 @@ impl RepoView {
                             menu = menu.item(item(
                                 &view,
                                 tr("在新工作树中检出…"),
-                                move |this, w, cx| this.new_worktree_dialog(Some(d.clone()), w, cx),
+                                move |this, w, cx| {
+                                    this.new_worktree_dialog(Some(d.clone()), None, w, cx)
+                                },
                             ));
                         }
                         menu = menu
@@ -643,33 +638,18 @@ impl RepoView {
                         // 当前分支隐藏不了：HEAD 总是列出来的
                         (!branch.current).then_some(hidden),
                     );
-                    if has_web {
-                        let pushed = pushed_to.is_some();
-                        let (remote, on_remote) =
-                            pushed_to.clone().unwrap_or((web_on.clone(), name.clone()));
-                        let (a, b) = ((remote.clone(), on_remote.clone()), (remote, on_remote));
+                    if let Some((request, source)) = &web {
+                        let to = source.clone();
                         menu = menu
                             .separator()
-                            .item(
-                                item(
-                                    &view,
-                                    match pushed {
-                                        true => tf!("创建{request}…", request),
-                                        false => tf!("创建{request}（尚未推送）", request),
-                                    },
-                                    move |this, w, cx| {
-                                        let page = super::web::Page::NewRequest(a.1.clone());
-                                        this.open_web(a.0.clone(), page, w, cx)
-                                    },
-                                )
-                                .disabled(!pushed),
-                            )
+                            .item(super::web::request_menu_item(&view, request))
                             .item(
                                 item(&view, tr("在网页上查看"), move |this, w, cx| {
-                                    let page = super::web::Page::Branch(b.1.clone());
-                                    this.open_web(b.0.clone(), page, w, cx)
+                                    if let Some((remote, on)) = to.clone() {
+                                        this.open_web(remote, super::web::Page::Branch(on), w, cx)
+                                    }
                                 })
-                                .disabled(!pushed),
+                                .disabled(source.is_none()),
                             );
                     }
                     let at = super::custom::At::branch(&name);
@@ -689,8 +669,11 @@ impl RepoView {
                 // 托管平台的网页：远程分支在它那个远程上看
                 let on_web = self
                     .split_remote_ref(&name)
-                    .filter(|(remote, _)| self.web_of(remote).is_some());
-                let request = self.request_name(cx);
+                    .filter(|(remote, _)| self.web_of(remote).is_some())
+                    .map(|(remote, on)| {
+                        let request = self.remote_request_item(&name, &remote, &on);
+                        (request, remote, on)
+                    });
                 Some(Box::new(move |menu, _, cx| {
                     let (a, b, c, d) = (name.clone(), name.clone(), name.clone(), name.clone());
                     let e = name.clone();
@@ -739,22 +722,13 @@ impl RepoView {
                         Some(hidden),
                     );
                     let menu = match on_web.clone() {
-                        Some((remote, branch)) => {
-                            let (a, b) = ((remote.clone(), branch.clone()), (remote, branch));
-                            menu.separator()
-                                .item(item(
-                                    &view,
-                                    tf!("创建{request}…", request),
-                                    move |this, w, cx| {
-                                        let page = super::web::Page::NewRequest(a.1.clone());
-                                        this.open_web(a.0.clone(), page, w, cx)
-                                    },
-                                ))
-                                .item(item(&view, tr("在网页上查看"), move |this, w, cx| {
-                                    let page = super::web::Page::Branch(b.1.clone());
-                                    this.open_web(b.0.clone(), page, w, cx)
-                                }))
-                        }
+                        Some((request, remote, on)) => menu
+                            .separator()
+                            .item(super::web::request_menu_item(&view, &request))
+                            .item(item(&view, tr("在网页上查看"), move |this, w, cx| {
+                                let page = super::web::Page::Branch(on.clone());
+                                this.open_web(remote.clone(), page, w, cx)
+                            })),
                         None => menu,
                     };
                     let menu = menu

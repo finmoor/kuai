@@ -443,6 +443,7 @@ impl RepoView {
                 Mode::Worktrees => self.load_worktree_summaries(cx),
                 _ => {}
             }
+            self.pump_forges(cx);
         }
     }
 

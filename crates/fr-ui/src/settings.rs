@@ -128,6 +128,9 @@ pub struct RepoMemo {
     /// 提交图只走第一父提交：只看主线，不看合并进来的分支上的提交
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub first_parent: bool,
+    /// 合并请求看的是哪个远程的；空的照仓库定
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub forge_remote: String,
 }
 
 /// 删掉的一个分支：名字、删除时指向的提交、什么时候删的（Unix 秒）。
@@ -155,6 +158,7 @@ impl RepoMemo {
             && self.pinned_dirs.is_empty()
             && !self.graph_stashes
             && !self.first_parent
+            && self.forge_remote.is_empty()
     }
 
     /// 记下刚删掉的分支，顺便去掉过期的（`now` 是 Unix 秒）。
@@ -520,10 +524,6 @@ pub struct Settings {
     /// 命令面板里最近用过的命令（id），新的在前
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub palette_recent: Vec<String>,
-    /// 各主机用的是哪种托管平台（github.com 这几个公开的站点不用记）：打开提交、分支、合并请求的
-    /// 网页时按它拼地址。键是主机名（带端口的连端口），值是平台的编号（[`fr_core::hosting::Forge::key`]）
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub hosting: std::collections::BTreeMap<String, String>,
     /// 手机的跳板机（「设置 → 手机」）：手机连不到内网主机时经它转发。没设是 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone_jump: Option<PhoneJump>,
@@ -1127,7 +1127,6 @@ impl Default for Settings {
             stash_before_switch: false,
             pull_autostash: false,
             palette_recent: Vec::new(),
-            hosting: Default::default(),
             phone_jump: None,
             phone_address: String::new(),
             ui_font: String::new(),
@@ -1539,6 +1538,7 @@ impl Settings {
                     pinned_dirs: Vec::new(),
                     graph_stashes: false,
                     first_parent: false,
+                    forge_remote: String::new(),
                 });
                 self.repo_memos.len() - 1
             }

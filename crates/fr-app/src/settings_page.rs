@@ -14,7 +14,7 @@ use fr_ui::settings::{
     AUTO_FETCH_CHOICES, RightClick, TerminalCursor, TerminalSettings, ThemeChoice,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::group_box::GroupBoxVariant;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::setting::{
@@ -41,84 +41,6 @@ pub struct SettingsPage {
     /// 手机那一页：第一次画的时候建
     phones: Option<Entity<crate::phones::PhonesPage>>,
     _observe: [Subscription; 2],
-}
-
-/// 各主机用的是哪种托管平台（打开提交、分支、合并请求的网页时按它拼地址）：一行一个主机，
-/// 可以换一种、可以删掉。
-fn hosting_table(app: &Entity<AppState>, cx: &mut App) -> AnyElement {
-    use fr_core::hosting::{find_on, forges_on};
-    let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
-    // 能选的照本机装的插件：各台主机上指定的在那台主机上改
-    let machine = fr_channel::Channel::Local.machine();
-    let hosts: Vec<(String, String)> = app.read(cx).settings.hosting.clone().into_iter().collect();
-    let rows = hosts.into_iter().enumerate().map(|(ix, (host, key))| {
-        let (picked, machine) = (find_on(&machine, &key), machine.clone());
-        let (pick_app, pick_host) = (app.clone(), host.clone());
-        let (drop_app, drop_host) = (app.clone(), host.clone());
-        h_flex()
-            .gap_2()
-            .py_1()
-            .when(ix > 0, |row| row.border_t_1().border_color(border))
-            .child(
-                fr_ui::ui::clipped(("hosting-host", ix), host.clone())
-                    .flex_1()
-                    .text_sm(),
-            )
-            // 不加悬停提示：提示出现在按钮下面，会盖住弹出的菜单
-            .child(
-                Button::new(("hosting-flavor", ix))
-                    .small()
-                    .outline()
-                    .label(picked.label().to_string())
-                    .dropdown_caret(true)
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for choice in forges_on(&machine) {
-                            let (app, host) = (pick_app.clone(), pick_host.clone());
-                            let key = choice.key();
-                            menu = menu.item(
-                                PopupMenuItem::new(choice.label().to_string())
-                                    .checked(choice == picked)
-                                    .on_click(move |_, _, cx| {
-                                        let (host, key) = (host.clone(), key.clone());
-                                        app.update(cx, |app, cx| {
-                                            app.update_settings(cx, |s| {
-                                                s.hosting.insert(host, key);
-                                            })
-                                        });
-                                    }),
-                            );
-                        }
-                        menu
-                    }),
-            )
-            .child(
-                Button::new(("hosting-forget", ix))
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Trash)
-                    .tooltip(tr("删除：下次使用此主机时再询问"))
-                    .on_click(move |_, _, cx| {
-                        let host = drop_host.clone();
-                        drop_app.update(cx, |app, cx| {
-                            app.update_settings(cx, |s| {
-                                s.hosting.remove(&host);
-                            })
-                        });
-                    }),
-            )
-    });
-    v_flex()
-        .w_full()
-        .gap_1()
-        .child(div().text_sm().child(tr("托管平台")))
-        .child(
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(tr("用于打开提交、分支和合并请求创建页，按主机区分。")),
-        )
-        .children(rows)
-        .into_any_element()
 }
 
 impl SettingsPage {
@@ -173,7 +95,7 @@ impl SettingsPage {
             )
     }
 
-    fn general(&self, cx: &App) -> SettingPage {
+    fn general(&self) -> SettingPage {
         let app = self.app.clone();
         let language = {
             let (get, set) = (app.clone(), app.clone());
@@ -455,22 +377,14 @@ impl SettingsPage {
                     .item(code_size)
                     .item(tab_width),
             )
-            .group({
-                let group = SettingGroup::new()
+            .group(
+                SettingGroup::new()
                     .title("Git")
                     .item(auto_fetch)
                     .item(changes_view)
                     .item(confirm_discard)
-                    .item(stash);
-                // 记过是哪种托管平台的主机：可以改、可以忘掉（下次用到再问）
-                match self.app.read(cx).settings.hosting.is_empty() {
-                    true => group,
-                    false => {
-                        let app = self.app.clone();
-                        group.item(SettingItem::render(move |_, _, cx| hosting_table(&app, cx)))
-                    }
-                }
-            })
+                    .item(stash),
+            )
             .group(
                 SettingGroup::new()
                     .title(tr("外部工具"))
@@ -1655,7 +1569,7 @@ impl Render for SettingsPage {
                         group_ix: None,
                     })
                     .pages([
-                        self.general(cx),
+                        self.general(),
                         self.appearance(cx),
                         self.terminal(),
                         self.shortcuts(keys),

@@ -259,7 +259,7 @@ impl RepoView {
                     .label(tr("新建工作树…"))
                     .disabled(!idle)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.new_worktree_dialog(None, window, cx)
+                        this.new_worktree_dialog(None, None, window, cx)
                     })),
             );
         let head = |label: &'static str| {
@@ -809,10 +809,12 @@ impl RepoView {
     }
 
     /// 新建工作树：新建一个分支，或者检出一个已有的分支（已经在别的工作树里检出的选不了）。
-    /// `branch` 是预先选好的已有分支（从分支的右键菜单来）。
+    /// `branch` 是预先选好的已有分支（从分支的右键菜单来）；`far` 是照远程分支新建的（新分支的名字，
+    /// 远程分支）。
     pub(super) fn new_worktree_dialog(
         &mut self,
         branch: Option<String>,
+        far: Option<(String, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -841,8 +843,16 @@ impl RepoView {
         let name = cx
             .new(|cx| InputState::new(window, cx).placeholder(tr("分支名称，例如 feature/login")));
         let base = cx.new(|cx| InputState::new(window, cx).placeholder(tr("留空使用 HEAD")));
-        if let Some(current) = current {
-            base.update(cx, |state, cx| state.set_value(current, window, cx));
+        // 照远程分支新建的：名字、从哪里起都填好
+        let (called, from) = match far {
+            Some((called, from)) => (Some(called), Some(from)),
+            None => (None, current),
+        };
+        if let Some(called) = called {
+            name.update(cx, |state, cx| state.set_value(called, window, cx));
+        }
+        if let Some(from) = from {
+            base.update(cx, |state, cx| state.set_value(from, window, cx));
         }
         let place = cx.new(|cx| InputState::new(window, cx).placeholder(tr("工作树的目录")));
         // 位置跟着分支名变，直到用户自己改过它

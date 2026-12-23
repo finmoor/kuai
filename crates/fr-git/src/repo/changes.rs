@@ -3842,7 +3842,11 @@ fn message_preview(message: &str) -> String {
 
 /// 组件对 Ctrl+Enter 也照 Enter 办：先在光标处插一个换行，再发 `PressEnter { secondary: true }`。按它
 /// 提交、保存的先把这个换行拿掉，不然光标在一行中间时这一行被拆成两行。
-fn undo_enter_newline(m: &mut TextareaState, window: &mut Window, cx: &mut Context<TextareaState>) {
+pub(super) fn undo_enter_newline(
+    m: &mut TextareaState,
+    window: &mut Window,
+    cx: &mut Context<TextareaState>,
+) {
     let (at, text) = (m.cursor(), m.value().to_string());
     let newline =
         at > 0 && text.is_char_boundary(at) && text.as_bytes().get(at - 1) == Some(&b'\n');

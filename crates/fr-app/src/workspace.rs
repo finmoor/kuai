@@ -38,6 +38,7 @@ use fr_tasks::tasks::page::{TaskPage, TaskPageEvent};
 use fr_term::term_board::{Row as TermRow, Shown, TermBoard, TermId, Waiting};
 use fr_ui::app_state::AppState;
 use fr_ui::history::History;
+use fr_ui::hooks::PluginPlace;
 use fr_ui::machines::{LOCAL, WorkspaceKey};
 use fr_ui::settings::{Front, RepoEntry};
 use fr_ui::toast::Toasts;
@@ -60,7 +61,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-pub(crate) use self::plugin_tabs::{plugin_insert, plugin_intro, plugin_open};
+pub(crate) use self::plugin_tabs::{plugin_insert, plugin_open, plugin_place};
 use crate::manager::{ManagerEvent, ManagerView};
 use crate::prompt::{self, Prompts};
 use crate::settings_page::SettingsPage;
@@ -441,7 +442,9 @@ impl Workspace {
                 ManagerEvent::RunInTerminal(entry, start) => {
                     this.new_terminal_for(entry.clone(), start.clone(), window, cx)
                 }
-                ManagerEvent::Plugins(host) => this.host_plugins(host.clone(), window, cx),
+                ManagerEvent::Plugins(host) => {
+                    this.show_plugin_place(host.clone(), PluginPlace::Installed, window, cx)
+                }
                 ManagerEvent::RunCommand(start) => {
                     this.show_terms(window, cx);
                     let start = start.clone();
@@ -2360,33 +2363,11 @@ impl Workspace {
         });
     }
 
-    /// 到主机 `host` 的插件页：已经有它的窗口就用那个窗口，没有就把这个窗口换成它。
-    fn host_plugins(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
-        let section = crate::manager::Section::Plugins;
-        if host == self.host {
-            return self.open_host_section(section, window, cx);
-        }
-        let Some(open) = self.window_of(&host, cx) else {
-            self.set_host(host, window, cx);
-            return self.open_host_section(section, window, cx);
-        };
-        cx.defer(move |cx| {
-            open.handle
-                .update(cx, |_, window, cx| {
-                    window.activate_window();
-                    open.workspace
-                        .update(cx, |ws, cx| ws.open_host_section(section, window, cx))
-                        .ok();
-                })
-                .ok();
-        });
-    }
-
-    /// 到主机 `host` 的插件库，打开插件 `name` 的介绍：已经有它的窗口就用那个窗口。
-    fn show_plugin_intro(
+    /// 到主机 `host` 的插件页里的一处：已经有它的窗口就用那个窗口，没有就把这个窗口换成它。
+    fn show_plugin_place(
         &mut self,
         host: String,
-        name: String,
+        place: PluginPlace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2397,7 +2378,7 @@ impl Workspace {
                         .update(cx, |_, window, cx| {
                             window.activate_window();
                             open.workspace
-                                .update(cx, |ws, cx| ws.show_plugin_intro(host, name, window, cx))
+                                .update(cx, |ws, cx| ws.show_plugin_place(host, place, window, cx))
                                 .ok();
                         })
                         .ok();
@@ -2408,7 +2389,7 @@ impl Workspace {
         }
         self.open_host_section(crate::manager::Section::Plugins, window, cx);
         self.manager
-            .update(cx, |manager, cx| manager.show_plugin(&host, &name, cx));
+            .update(cx, |manager, cx| manager.show_plugin(&host, place, cx));
     }
 
     /// Ctrl+Shift+A：打开会话页；已经在上面就回到原来那一页。

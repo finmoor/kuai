@@ -88,14 +88,14 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
     let unpushed = view.map_or(0, |v| v.history.unpushed_count());
     let gone = view.map_or(0, |v| v.gone_count());
     let (stashes_on, first_parent_on) = view.map_or((false, false), |v| v.graph_options(cx));
-    let request = view.map_or_else(|| tr("合并请求").to_string(), |v| v.request_name(cx));
+    let request = view.map_or_else(|| tr("合并请求").to_string(), |v| v.request_name());
     let need = |ok: bool, why: &'static str| (!ok).then_some(why);
-    // 当前分支推送过：创建合并请求要有远程上的分支
+    // 能创建合并请求：没推送、又只能在网页上创建的不能
     let request_ready = view.is_some_and(|v| {
         v.status
             .as_ref()
             .and_then(|s| s.branch.as_deref())
-            .is_some_and(|branch| v.request_source(branch).is_some())
+            .is_some_and(|branch| v.create_way(branch, cx).is_some())
     });
     // `stash push --staged` 要 git 2.35：和贮藏菜单同一个判断
     let staged_ok = view.is_some_and(|v| {
@@ -104,7 +104,24 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
             .and_then(|channel| channel.git_version())
             .is_some_and(|version| version >= fr_core::stash::STAGED_GIT)
     });
-    let table: Vec<(&'static str, SharedString, Option<&'static str>, Run)> = vec![
+    // 平台看得了合并请求的才有这一条
+    let requests = view
+        .and_then(|v| v.forge_spot())
+        .filter(|spot| spot.page)
+        .map(
+            |spot| -> (&'static str, SharedString, Option<&'static str>, Run) {
+                (
+                    "git.requests",
+                    spot.heading.clone().into(),
+                    None,
+                    |this, w, cx| {
+                        this.show_page(Page::Git, w, cx);
+                        this.show_requests(None, w, cx)
+                    },
+                )
+            },
+        );
+    let mut table: Vec<(&'static str, SharedString, Option<&'static str>, Run)> = vec![
         (
             "git.curate",
             tr("整理待推送的提交…").into(),
@@ -266,17 +283,7 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
             tf!("创建{request}…", request).into(),
             need(has_web && on_branch, tr("远程地址不属于托管平台"))
                 .or(need(request_ready, tr("当前分支尚未推送"))),
-            |this, w, cx| {
-                let Some((remote, branch)) = this
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.branch.clone())
-                    .and_then(|branch| this.request_source(&branch))
-                else {
-                    return;
-                };
-                this.open_web(remote, super::web::Page::NewRequest(branch), w, cx)
-            },
+            |this, w, cx| this.create_request("", w, cx),
         ),
         (
             "git.output",
@@ -294,6 +301,10 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
             |this, w, cx| this.show_activity(w, cx),
         ),
     ];
+    if let Some(requests) = requests {
+        let after = table.iter().position(|(id, ..)| *id == "git.recover");
+        table.insert(after.map_or(table.len(), |at| at + 1), requests);
+    }
     table
         .into_iter()
         .map(|(id, name, why, run)| RepoCommand {
