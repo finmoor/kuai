@@ -74,6 +74,9 @@ fn remote_of(read: impl Fn(&[&str]) -> String) -> Option<String> {
 
 /// 目录 `dir` 所在仓库的网页首页；不是仓库、没有网页的是空的。
 pub fn web_at(dir: &str) -> String {
+    if dir.is_empty() {
+        return String::new();
+    }
     remote_at(dir, "")
         .and_then(|(_, url)| fr_core::hosting::web(&url))
         .map_or(String::new(), |web| web.base)

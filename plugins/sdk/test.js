@@ -438,14 +438,24 @@ test("运行程序：到时候没做完、kuaid 不等了，连它起的一起�
     }
     return false;
   };
-  const since = Date.now();
-  await assert.rejects(run(process.execPath, ["-e", forever], { timeout: 700 }), { message: `${process.execPath} 没有响应`, code: -32003 });
+  const started = () => fs.existsSync(mark) && fs.readFileSync(mark, "utf8") !== "";
+  // 电脑忙时 node 起得慢：到时候了还没写下编号的，放长再来
+  for (let limit = 700; !started() && limit < 60000; limit *= 4) {
+    await assert.rejects(run(process.execPath, ["-e", forever], { timeout: limit }), { message: `${process.execPath} 没有响应`, code: -32003 });
+  }
   assert.ok(await gone());
+  fs.rmSync(mark);
   const stop = new AbortController();
-  setTimeout(() => stop.abort(), 700);
+  let since = 0;
+  const watch = setInterval(() => {
+    if (!started()) return;
+    clearInterval(watch);
+    since = Date.now();
+    stop.abort();
+  }, 20);
   await assert.rejects(run(process.execPath, ["-e", forever], { signal: stop.signal }), { name: "AbortError" });
+  assert.ok(Date.now() - since < 5000);
   assert.ok(await gone());
-  assert.ok(Date.now() - since < 8000);
   await assert.rejects(run(process.execPath, [], { signal: stop.signal }), { name: "AbortError" });
 });
 

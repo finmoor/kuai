@@ -43,8 +43,8 @@ pub mod method {
     /// 点了一处插件加的、没写 `url` 的链接（[`LinkAsk`](super::LinkAsk)），回
     /// [`Outcome`](super::Outcome)
     pub const LINK_OPEN: &str = "plugin.link.open";
-    /// 目录 `cwd` 所在仓库的网页地址（参数 `{ "cwd" }`），回 [`RepoWeb`](super::RepoWeb)：认链接时代进
-    /// `{web}`
+    /// 会话、目录所在仓库的网页地址（[`WebAsk`](super::WebAsk)），回 [`RepoWeb`](super::RepoWeb)：认链接
+    /// 时代进 `{web}`
     pub const LINK_WEB: &str = "plugin.link.web";
     /// 密钥来源里有哪些（[`SecretsAsk`](super::SecretsAsk)），回 [`Secrets`](super::Secrets)：挑一条写成
     /// 引用（[`SecretRef`](crate::secrets::SecretRef)）。不给密码本身
@@ -192,7 +192,7 @@ pub struct HostSource {
 pub struct Target {
     /// 点的是哪一种，也就是命令放的位置（[`crate::offers::WHERES`]）
     pub kind: String,
-    /// 会话的编号：`session`、`message`、`link`、`input` 给
+    /// 会话的编号：`session`、`message`、`link`、`input` 给；`file` 是在会话里点的才给
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub session: String,
     /// 会话的名字、里面的程序
@@ -224,11 +224,10 @@ pub struct Target {
     /// `message`：`text` 太长，只有开头
     #[serde(default, skip_serializing_if = "is_false")]
     pub cut: bool,
-    /// `link` 给一样：网址，或者文件的完整路径、第几行（不知道是 0）
+    /// `link` 给：网址
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub url: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub file: String,
+    /// `file` 给：第几行，不知道是 0
     #[serde(default, skip_serializing_if = "is_zero")]
     pub line: u32,
 }
@@ -360,6 +359,17 @@ pub struct LinkAsk {
     pub cwd: String,
 }
 
+/// `plugin.link.web`：哪个会话的，或者哪个目录的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebAsk {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    /// 有会话的不用给
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cwd: String,
+}
+
 /// 仓库的网页首页，末尾不带 `/`；不是仓库、没有网页的是空的。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoWeb {
@@ -389,6 +399,22 @@ pub struct Mentions {
     /// 没给出来的几种（`插件/编号`）和原因：各端不用提示，写插件的人在命令行里看
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub failed: BTreeMap<String, String>,
+}
+
+impl Mentions {
+    /// 按哪一种给的分段，先后照插件给的：各是主机 `host` 上的哪一种、有哪几条。
+    pub fn sections(self, host: &str) -> Vec<(Offer, Vec<MentionItem>)> {
+        let kinds = crate::offers::of(host, "mention");
+        let mut all: Vec<(Offer, Vec<MentionItem>)> = Vec::new();
+        for item in self.items {
+            if let Some((_, items)) = all.iter_mut().find(|one| one.0.key() == item.mention) {
+                items.push(item);
+            } else if let Some(kind) = kinds.iter().find(|kind| kind.key() == item.mention) {
+                all.push((kind.clone(), vec![item]));
+            }
+        }
+        all
+    }
 }
 
 /// 一条候选。
@@ -1399,6 +1425,47 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 候选按哪一种给的分段_不认得的不列() {
+        let kind = |id: &str| Offer {
+            plugin: "git".into(),
+            id: id.into(),
+            what: crate::offers::What::Mention {},
+            ..Offer::default()
+        };
+        let hosted = crate::program::Hosted {
+            offers: vec![kind("commit"), kind("branch")],
+            ..Default::default()
+        };
+        crate::program::hosted("候选", &hosted);
+        let item = |mention: &str, text: &str| MentionItem {
+            text: text.into(),
+            label: text.into(),
+            mention: mention.into(),
+            ..MentionItem::default()
+        };
+        let found = Mentions {
+            items: vec![
+                item("git/branch", "main"),
+                item("git/commit", "a1"),
+                item("gone/x", "?"),
+                item("git/branch", "dev"),
+            ],
+            ..Mentions::default()
+        };
+        let sections: Vec<(String, Vec<String>)> = (found.sections("候选").into_iter())
+            .map(|(kind, items)| (kind.id, items.into_iter().map(|item| item.text).collect()))
+            .collect();
+        let texts = |all: &[&str]| all.iter().map(|one| one.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            sections,
+            [
+                ("branch".to_string(), texts(&["main", "dev"])),
+                ("commit".to_string(), texts(&["a1"])),
+            ]
+        );
+    }
 
     #[test]
     fn 网页的地址要有一段随机的字() {

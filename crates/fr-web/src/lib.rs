@@ -256,14 +256,67 @@ fn answer<T: Serialize>(done: Result<T, String>) -> String {
     })
 }
 
-/// 主机 `machine` 上插件带来的命令里对 `kind`（`session`、`file`、`repo`）这种对象的：
-/// `[{plugin, id, name}]`，名字照现在的语言。
+/// 一条插件命令：`{plugin, id, name, icon}`，名字照现在的语言，图标是 SVG（没有是空的）。
+fn plugin_command(one: &fr_core::offers::Offer) -> serde_json::Value {
+    serde_json::json!({ "plugin": one.plugin, "id": one.id, "name": one.shown(), "icon": one.icon })
+}
+
+/// 主机 `machine` 上插件带来的命令里，放在 `place`（[`fr_core::offers::WHERES`] 里的）这一处的。
 #[wasm_bindgen]
-pub fn plugin_commands(machine: &str, kind: &str) -> String {
-    let commands: Vec<serde_json::Value> = (fr_core::offers::commands(machine, kind).iter())
-        .map(|one| serde_json::json!({ "plugin": one.plugin, "id": one.id, "name": one.shown() }))
+pub fn plugin_commands(machine: &str, place: &str) -> String {
+    let commands: Vec<serde_json::Value> = (fr_core::offers::commands(machine, place).iter())
+        .map(plugin_command)
         .collect();
     json(&commands)
+}
+
+/// 输入框里打 `/` 和 `query` 时列的插件命令（[`fr_core::offers::slashes`]）：每条多一个 `slash`，打什么运行。
+/// `own` 是程序自己的命令。
+#[wasm_bindgen]
+pub fn plugin_slashes(machine: &str, query: &str, own: &str) -> Result<String, JsError> {
+    let own: Vec<fr_core::agent::Command> = serde_json::from_str(own).map_err(bad)?;
+    let found: Vec<serde_json::Value> = (fr_core::offers::slashes(machine, query, &own).iter())
+        .map(|one| {
+            let mut command = plugin_command(&one.offer);
+            command["slash"] = one.name.as_str().into();
+            command
+        })
+        .collect();
+    Ok(json(&found))
+}
+
+/// 主机 `machine` 上有没有插件给 `@` 候选：没有就不用问 `plugin.mention`。
+#[wasm_bindgen]
+pub fn plugin_mentions(machine: &str) -> bool {
+    !fr_core::offers::of(machine, "mention").is_empty()
+}
+
+/// `plugin.mention` 回的分成一段段：`[{key, plugin, name, icon, items: [{text, label, detail}]}]`。
+#[wasm_bindgen]
+pub fn mention_sections(machine: &str, found: &str) -> Result<String, JsError> {
+    let found: fr_core::plugins::Mentions = serde_json::from_str(found).map_err(bad)?;
+    let sections: Vec<serde_json::Value> = (found.sections(machine).into_iter())
+        .map(|(kind, items)| {
+            serde_json::json!({
+                "key": kind.key(), "plugin": kind.plugin, "name": kind.shown(), "icon": kind.icon,
+                "items": items,
+            })
+        })
+        .collect();
+    Ok(json(&sections))
+}
+
+/// 要发的这句 `text` 是不是一条插件命令（[`fr_core::offers::slashed`]）：是的话多一个 `text`，后面的字；
+/// 不是的是 null。
+#[wasm_bindgen]
+pub fn plugin_slashed(machine: &str, text: &str, own: &str) -> Result<String, JsError> {
+    let own: Vec<fr_core::agent::Command> = serde_json::from_str(own).map_err(bad)?;
+    let found = fr_core::offers::slashed(machine, text, &own).map(|(one, rest)| {
+        let mut command = plugin_command(&one.offer);
+        command["text"] = rest.into();
+        command
+    });
+    Ok(json(&found))
 }
 
 /// 命令做完的提示（[`fr_core::plugins::Outcome::note`]）；空的不提示。
@@ -2266,16 +2319,27 @@ impl Chat {
     }
 
     /// 回复里的路径从哪算：`root` 是会话开在的仓库、目录（[`Host::session_root`]；不知道的给空的，
-    /// 用工作目录），`home` 是主机上的主目录。
-    pub fn set_links(&mut self, root: &str, home: &str) {
+    /// 用工作目录），`home` 是主机上的主目录。`machine`：在哪台主机上，认它的插件加的链接。
+    pub fn set_links(&mut self, root: &str, home: &str, machine: &str) {
         self.state.links.root = root.to_string();
         self.state.links.home = home.to_string();
+        self.state.links.host = machine.to_string();
+    }
+
+    /// 仓库的网页首页（`plugin.link.web` 问来的）：插件加的链接里用得到，见 [`link_web`]。
+    pub fn set_web(&mut self, web: &str) {
+        self.state.links.web = web.to_string();
     }
 
     /// 排行时记下的回复里的路径，交给界面去问：`[{path, tries: [{repo, path, confine}]}]`，依次调
     /// `fs.stat`，问到的交给 [`Chat::link_found`]。
     pub fn link_asks(&mut self) -> String {
         json(&self.state.link_asks())
+    }
+
+    /// 编号是 `item` 的那条消息、回复、计划的原文；别的是 `undefined`。
+    pub fn said(&self, item: &str) -> Option<String> {
+        self.state.said(item).map(str::to_string)
     }
 
     /// 点的时候没问过（问过不在）的路径：现在问，同 [`Chat::link_asks`] 的一项；不用问的（认不出、
@@ -2612,21 +2676,33 @@ pub fn with_paths(text: &str, paths: Vec<String>) -> String {
     fr_core::agent::with_paths(text, &paths)
 }
 
-/// 终端第 `row` 行上的网址、路径（[`links::term_links`]），JSON。`rows`：它和上下几行
-/// （[`links::TermRow`]，JSON），从第 `first` 行起；`cols`：终端几列宽。
+/// 终端第 `row` 行上的网址、路径、插件加的（[`links::term_links`]），JSON。`rows`：它和上下几行
+/// （[`links::TermRow`]，JSON），从第 `first` 行起；`cols`：终端几列宽；`place`：[`links::TermPlace`]。
 #[wasm_bindgen]
 pub fn term_links(
     rows: &str,
     first: i32,
     cols: usize,
     row: i32,
-    root: &str,
-    cwd: &str,
-    home: &str,
+    place: &str,
 ) -> Result<String, JsError> {
     let rows = serde_json::from_str(rows).map_err(bad)?;
     let rows = links::TermRows::new(first, cols, rows);
-    Ok(json(&links::term_links(&rows, row, root, cwd, home)))
+    let place = serde_json::from_str(place).map_err(bad)?;
+    Ok(json(&links::term_links(&rows, row, &place)))
+}
+
+/// 主机 `machine` 上插件加的链接里，有没有哪条的网址要用仓库的网页首页（`{web}`）：没有就不用问
+/// `plugin.link.web`。
+#[wasm_bindgen]
+pub fn link_web(machine: &str) -> bool {
+    fr_core::link_rule::wants_web(machine)
+}
+
+/// 提交说明这样的纯文字里能点的网址、插件加的（[`links::text_links`]），JSON。
+#[wasm_bindgen]
+pub fn text_links(text: &str, machine: &str, web: &str) -> String {
+    json(&links::text_links(text, machine, web))
 }
 
 /// 终端里的一行字（xterm.js 读出来的）：`wraps` 是写满了接着写到下一行。

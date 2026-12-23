@@ -4,7 +4,7 @@
 
 菜单里的在最下面一组。命令行：`kuai plugin commands [位置]` 列出来，`kuai plugin run <插件名>/<命令>` 运行一条，后面写对着谁，见[位置](#位置)。
 
-外挂插件：[`permalink`](../extra/permalink)，文件、仓库、提交、分支、链接的菜单里「复制网页链接」；[`todo`](../extra/todo)，会话、文件、仓库、消息的菜单里「添加待办…」，输入框里的 `/todo 买菜`，快速打开里「打开待办」。`kuai plugin new` 生成的也是一条命令。
+外挂插件：[`permalink`](../extra/permalink)，文件、仓库、提交、分支的菜单里「复制网页链接」；[`todo`](../extra/todo)，会话、文件、仓库、消息、网址的菜单里「添加待办…」，输入框里的 `/todo 买菜`，快速打开里「打开待办」。`kuai plugin new` 生成的也是一条命令。
 
 ## 清单
 
@@ -22,12 +22,12 @@ where = ["file", "repo"]   # 放在哪几处，至少写一个，见下
 | `where` | 出现在 | `kuai plugin run` 后面写 |
 |---|---|---|
 | `session` | 会话的菜单 | `--session <会话>` |
-| `file` | 文件的菜单 | `--file <路径>` |
+| `file` | 文件的菜单，终端和对话里的文件路径也算 | `--file <路径[:行号]>`，会话里的另写 `--session <会话>` |
 | `repo` | 仓库的菜单 | `--repo <路径>` |
 | `commit` | 提交的菜单。手机没有 | `--commit <提交>`，仓库用 `--repo` 指定，不写是当前目录 |
 | `branch` | 分支的菜单。手机没有 | `--branch <分支>`，远程分支写成「远程/分支」 |
 | `message` | 对话里一条消息、回复的菜单 | `--session <会话> --message <编号>`，编号在 `kuai session capture <会话> --json` 里 |
-| `link` | 终端、对话里链接的右键菜单 | `--session <会话> --link <网址或路径[:行号]>` |
+| `link` | 终端、对话里网址的右键菜单 | `--session <会话> --link <网址>` |
 | `input` | 对话的输入框里打 `/` 的菜单，排在程序自己的后面 | `--session <会话> --input <后面的字>` |
 | `app` | 快速打开。手机没有 | `--app` |
 
@@ -95,20 +95,21 @@ serve({
 | `kind` | 别的几格 |
 |---|---|
 | `session` | `session`、`name` 会话的编号、名字；`program` 里面的 AI 程序，没有就不带；`path` 工作目录 |
-| `file` | `path` 完整路径 |
+| `file` | `path` 完整路径；`line` 第几行，不知道就不带；点的是会话里的路径另有 `session` 会话的编号 |
 | `repo` | `path` 仓库的目录 |
 | `commit` | `path` 仓库的目录；`commit` 完整的提交号 |
 | `branch` | `path` 仓库的目录；`branch` 分支的名字；远程分支另有 `remote`，是哪个远程，`branch` 里不带它 |
 | `message` | 会话的几格；`item` 这一条的编号；`role` 是 `user`（用户说的）、`assistant`（回复）；`text` 它的字，超过 10 万字的只有开头，另有 `"cut": true` |
-| `link` | 会话的几格；网址的是 `url`；文件的是 `file` 完整路径，`line` 第几行，不知道就不带 |
+| `link` | 会话的几格；`url` 网址 |
 | `input` | 会话的几格；`text` 命令后面打的字，没有就不带 |
 | `app` | 没有 |
 
 ```json Target
+{"kind": "file", "path": "/home/me/app/src/main.rs", "line": 12, "session": "t12"}
 {"kind": "commit", "path": "/home/me/app", "commit": "a36433b6073e459ba19135c5f11ffd98777d9ea0"}
 {"kind": "branch", "path": "/home/me/app", "branch": "feat/login", "remote": "origin"}
 {"kind": "message", "session": "t12", "name": "修登录", "program": "claude", "path": "/home/me/app", "item": "msg_01", "role": "assistant", "text": "已修复，测试通过。"}
-{"kind": "link", "session": "t12", "name": "修登录", "program": "claude", "path": "/home/me/app", "file": "/home/me/app/src/main.rs", "line": 12}
+{"kind": "link", "session": "t12", "name": "修登录", "program": "claude", "path": "/home/me/app", "url": "https://example.com/issues/42"}
 {"kind": "input", "session": "t12", "name": "修登录", "program": "claude", "path": "/home/me/app", "text": "买菜"}
 {"kind": "app"}
 ```

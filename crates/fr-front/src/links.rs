@@ -39,6 +39,14 @@ pub struct Links {
     pub root: String,
     /// 主机上的主目录（`~/…` 的）
     pub home: String,
+    /// 在哪台主机上（[`fr_core::offers`] 里的叫法），认它的插件加的链接
+    pub host: String,
+    /// 仓库的网页首页（`plugin.link.web` 问来的，没有、没问到是空的）
+    pub web: String,
+    /// 插件加的，排行前换成现在的（[`Links::rule`]）
+    rules: Rules,
+    /// 改写好的回复：条目 → 那时的长度、改写成的。正在写的不留；认的东西变了就全部重写
+    written: RefCell<HashMap<String, (usize, String)>>,
     /// 问过的（回复里的写法）：在哪；不在的是 None
     checked: HashMap<String, Option<Found>>,
     /// 交给界面去问了的：依次试的几处、当时的仓库根
@@ -97,6 +105,12 @@ pub enum LinkOpen {
         shown: String,
         path: String,
     },
+    /// 插件加的、没写网址的：点了交给插件（`plugin.link.open`）。`link` 是 `插件/编号`，`name` 是它的名字
+    Rule {
+        shown: String,
+        link: String,
+        name: String,
+    },
 }
 
 impl Links {
@@ -149,10 +163,21 @@ impl Links {
             self.work = work.to_string();
             self.checked.clear();
             self.asking.clear();
+            self.written.borrow_mut().clear();
         }
         if turns != self.turns {
             self.checked.retain(|_, found| found.is_some());
             self.turns = turns;
+            self.written.borrow_mut().clear();
+        }
+    }
+
+    /// 排行前：对话里是程序 `program`（编号），插件加的链接照现在的认。
+    pub fn rule(&mut self, program: &str) {
+        let rules = Rules::of(&self.host, program, &self.web);
+        if !rules.same(&self.rules) {
+            self.rules = rules;
+            self.written.borrow_mut().clear();
         }
     }
 
@@ -204,6 +229,7 @@ impl Links {
             .and_then(|at| places.into_iter().nth(at))
             .map(|place| Found { place, dir, root });
         self.checked.insert(path.to_string(), found);
+        self.written.borrow_mut().clear();
     }
 
     /// 点了链接 `url`（回复里改写出来的 `kuai:` 地址，或回复自己写的 Markdown 链接）。别的协议
@@ -214,7 +240,12 @@ impl Links {
             Target::Url(url) | Target::Rule { url: Some(url), .. } => {
                 return Some(LinkOpen::Url { shown, url });
             }
-            Target::Rule { url: None, .. } => return None,
+            Target::Rule {
+                link, url: None, ..
+            } => {
+                let name = rule_name(&self.host, &link);
+                return Some(LinkOpen::Rule { shown, link, name });
+            }
             Target::Path { path, line, col } => (path, line, col),
         };
         Some(match self.checked.get(&path) {
@@ -238,6 +269,18 @@ impl Links {
             _ => LinkOpen::Ask { shown, path },
         })
     }
+}
+
+/// 插件加的链接 `link`（`插件/编号`）叫什么：做完、出错的提示里写。
+fn rule_name(host: &str, link: &str) -> String {
+    (fr_core::offers::of(host, "link").iter())
+        .find(|offer| offer.key() == link)
+        .map_or_else(|| link.to_string(), |offer| offer.shown().to_string())
+}
+
+/// 插件加的链接 `link`（`插件/编号`）是哪个插件的。
+fn plugin_of(link: &str) -> &str {
+    link.split('/').next().unwrap_or_default()
 }
 
 /// 依次要调的 `fs.stat`：仓库里的限在仓库根 `root` 里。
@@ -333,6 +376,9 @@ pub struct TermLink {
     /// 在每一行占哪几格，从上到下
     pub pieces: Vec<TermPiece>,
     pub shown: String,
+    /// 停在上面时的提示：插件加的写是哪个插件，别的没有
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub tip: String,
     /// 依次试的几个写法：路径问过不在的看下一个
     pub targets: Vec<TermTarget>,
 }
@@ -359,18 +405,39 @@ pub enum TermTarget {
         col: Option<u32>,
         tries: Vec<Try>,
     },
+    /// 插件加的、没写网址的，同 [`LinkOpen::Rule`]
+    Rule {
+        shown: String,
+        link: String,
+        name: String,
+    },
 }
 
-/// 终端第 `row` 行上的网址、路径，折成几行的连着上下几行认（[`term_wrap::links_at`]，同电脑版）。画的时候
-/// 不问在不在：画的是 [`term_wrap::best`]，点了再依次问。`root`：会话的仓库根（不知道是空的），`cwd`：
-/// 终端的工作目录，`home`：主机上的主目录。认得出、但算不出在哪的路径不算。
-pub fn term_links(rows: &TermRows, row: i32, root: &str, cwd: &str, home: &str) -> Vec<TermLink> {
+/// 终端在哪：里面的相对路径、插件加的链接照它算。
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct TermPlace {
+    /// 会话的仓库根（不知道是空的）、工作目录、主机上的主目录
+    pub root: String,
+    pub cwd: String,
+    pub home: String,
+    /// 哪台主机、里面是哪家程序（编号，没有是空的）、仓库的网页首页，见 [`Links::host`]
+    pub host: String,
+    pub program: String,
+    pub web: String,
+}
+
+/// 终端第 `row` 行上的网址、路径、插件加的，折成几行的连着上下几行认（[`term_wrap::links_at`]，同电脑版）。
+/// 画的时候不问在不在：画的是 [`term_wrap::best`]，点了再依次问。认得出、但算不出在哪的路径不算。
+pub fn term_links(rows: &TermRows, row: i32, place: &TermPlace) -> Vec<TermLink> {
     if !rows.rows().contains(&row) {
         return Vec::new();
     }
+    let rules = Rules::of(&place.host, &place.program, &place.web);
+    let cwd = place.cwd.as_str();
     let links = Links {
-        root: root.to_string(),
-        home: home.to_string(),
+        root: place.root.clone(),
+        home: place.home.clone(),
         ..Links::default()
     };
     let shown = |link: &term_wrap::Found| -> String {
@@ -378,8 +445,14 @@ pub fn term_links(rows: &TermRows, row: i32, root: &str, cwd: &str, home: &str) 
         cells.map(|cell| cell.ch).collect()
     };
     let target = |link: &term_wrap::Found| match &link.target {
-        Target::Url(url) => Some(TermTarget::Url { url: url.clone() }),
-        Target::Rule { url, .. } => url.clone().map(|url| TermTarget::Url { url }),
+        Target::Url(url) | Target::Rule { url: Some(url), .. } => {
+            Some(TermTarget::Url { url: url.clone() })
+        }
+        Target::Rule { link, text, .. } => Some(TermTarget::Rule {
+            shown: text.clone(),
+            link: link.clone(),
+            name: rule_name(&place.host, link),
+        }),
         Target::Path { path, line, col } => {
             let tries = tries_of(&links.places(cwd, "", path), links.base(cwd));
             (!tries.is_empty()).then(|| TermTarget::Path {
@@ -398,7 +471,7 @@ pub fn term_links(rows: &TermRows, row: i32, root: &str, cwd: &str, home: &str) 
         if cell.col < taken || cell.ch.is_whitespace() {
             continue;
         }
-        let mut found = term_wrap::links_at(rows, row, cell.col, Rules::none());
+        let mut found = term_wrap::links_at(rows, row, cell.col, &rules);
         found.retain(|link| target(link).is_some());
         let Some(best) = term_wrap::best(&found) else {
             continue;
@@ -416,21 +489,85 @@ pub fn term_links(rows: &TermRows, row: i32, root: &str, cwd: &str, home: &str) 
             continue;
         };
         taken = piece.end;
-        // 网址不问，就是它；路径把几个写法都带上
-        let targets = match best.target {
-            Target::Url(_) | Target::Rule { .. } => target(best).into_iter().collect(),
-            Target::Path { .. } => (found.iter())
-                .filter(|link| matches!(link.target, Target::Path { .. }))
-                .filter_map(target)
-                .collect(),
+        // 网址、插件加的不问，就是它；路径把几个写法都带上，都不在的轮到插件加的
+        let (targets, tip) = match &best.target {
+            Target::Url(_) => (target(best).into_iter().collect(), ""),
+            Target::Rule { link, .. } => (target(best).into_iter().collect(), plugin_of(link)),
+            Target::Path { .. } => (found.iter().filter_map(target).collect(), ""),
         };
         all.push(TermLink {
             pieces,
             shown: shown(best),
+            tip: tip.to_string(),
             targets,
         });
     }
     all
+}
+
+/// 纯文字拆成的一段。
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct TextPiece {
+    pub text: String,
+    /// 点了要做什么；普通的字没有
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open: Option<LinkOpen>,
+    /// 停在上面时的提示，同 [`TermLink::tip`]
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub tip: String,
+}
+
+/// 提交说明 `text` 拆成一段段，网址、插件加的点得了；路径不认，没处问在不在。`host`、`web` 同
+/// [`Links::host`]。
+pub fn text_links(text: &str, host: &str, web: &str) -> Vec<TextPiece> {
+    let plain = |text: &str| TextPiece {
+        text: text.to_string(),
+        open: None,
+        tip: String::new(),
+    };
+    let mut out = Vec::new();
+    let mut done = 0;
+    for spot in md_link::text_links(text, &Rules::of(host, "", web)) {
+        let shown = text[spot.range.clone()].to_string();
+        let (open, tip) = match spot.target {
+            Target::Url(url) => (
+                LinkOpen::Url {
+                    shown: url.clone(),
+                    url,
+                },
+                String::new(),
+            ),
+            Target::Rule { link, url, .. } => {
+                let tip = plugin_of(&link).to_string();
+                let open = match url {
+                    Some(url) => LinkOpen::Url {
+                        shown: url.clone(),
+                        url,
+                    },
+                    None => LinkOpen::Rule {
+                        shown: shown.clone(),
+                        name: rule_name(host, &link),
+                        link,
+                    },
+                };
+                (open, tip)
+            }
+            Target::Path { .. } => continue,
+        };
+        if spot.range.start > done {
+            out.push(plain(&text[done..spot.range.start]));
+        }
+        done = spot.range.end;
+        out.push(TextPiece {
+            text: shown,
+            open: Some(open),
+            tip,
+        });
+    }
+    if done < text.len() {
+        out.push(plain(&text[done..]));
+    }
+    out
 }
 
 /// 排行时改写回复里的链接，顺手记下没问过的路径。
@@ -450,11 +587,18 @@ impl<'a> Linker<'a> {
         }
     }
 
-    /// 回复 `text`（条目 `key` 的）：问过在的路径、行内代码里的网址改写成链接。
+    /// 回复 `text`（条目 `key` 的）：问过在的路径、行内代码里的网址、插件加的改写成链接。
     pub fn md(&self, key: &str, text: &str) -> String {
-        let spots = md_link::scan(text, Rules::none());
+        let writing = self.writing == Some(key);
+        if !writing
+            && let Some((len, done)) = self.links.written.borrow().get(key)
+            && *len == text.len()
+        {
+            return done.clone();
+        }
+        let spots = md_link::scan(text, &self.links.rules);
         let checked = &self.links.checked;
-        if self.writing != Some(key) {
+        if !writing {
             let mut want = self.want.borrow_mut();
             let mut seen = HashSet::new();
             for spot in &spots {
@@ -468,10 +612,15 @@ impl<'a> Linker<'a> {
                 }
             }
         }
-        md_link::rewrite(text, &spots, |spot| match &spot.target {
+        let done = md_link::rewrite(text, &spots, |spot| match &spot.target {
             Target::Url(_) | Target::Rule { .. } => true,
             Target::Path { path, .. } => matches!(checked.get(path), Some(Some(_))),
-        })
+        });
+        if !writing {
+            let mut written = self.links.written.borrow_mut();
+            written.insert(key.to_string(), (text.len(), done.clone()));
+        }
+        done
     }
 }
 
@@ -633,15 +782,125 @@ mod tests {
         TermRows::new(0, cols, rows.iter().map(row).collect())
     }
 
+    /// 主机 `host` 上插件 `tickets` 加的两条：工单号打开网页，提交号交给插件。
+    fn hosted(host: &str) {
+        let link = |id: &str, name: &str, pattern: &str, url: &str| fr_core::offers::Offer {
+            plugin: "tickets".into(),
+            id: id.into(),
+            name: name.into(),
+            what: fr_core::offers::What::Link {
+                pattern: pattern.into(),
+                url: url.into(),
+                programs: Vec::new(),
+            },
+            ..Default::default()
+        };
+        let offers = vec![
+            link("ticket", "工单", r"\bCORE-\d+\b", "{web}/browse/{0}"),
+            link("commit", "提交", r"\b[0-9a-f]{7}\b", ""),
+        ];
+        let hosted = fr_core::program::Hosted {
+            offers,
+            ..Default::default()
+        };
+        fr_core::program::hosted(host, &hosted);
+    }
+
+    /// 插件加的：写了网址的点了打开它，没写的交给插件；仓库没有网页的那条不算。认的变了，写好的重写。
+    #[test]
+    fn 插件加的链接_对话终端提交说明里都认() {
+        hosted("链接");
+        let mut all = Links {
+            host: "链接".into(),
+            ..links("/w/kuai")
+        };
+        let text = "修 CORE-7，提交 `3f9c2ab`。";
+        let write = |all: &mut Links| {
+            all.rule("claude");
+            Linker::new(all, None).md("a", text)
+        };
+        let commit = "[`3f9c2ab`](kuai:r:tickets/commit:3f9c2ab:)";
+        assert_eq!(write(&mut all), format!("修 CORE-7，提交 {commit}。"));
+        all.web = "https://git.example/a/b".into();
+        let ticket =
+            "[CORE-7](kuai:r:tickets/ticket:CORE-7:https%3A//git.example/a/b/browse/CORE-7)";
+        assert_eq!(write(&mut all), format!("修 {ticket}，提交 {commit}。"));
+        assert_eq!(
+            all.open("kuai:r:tickets/commit:3f9c2ab:"),
+            Some(LinkOpen::Rule {
+                shown: "3f9c2ab".into(),
+                link: "tickets/commit".into(),
+                name: "提交".into(),
+            })
+        );
+
+        let place = TermPlace {
+            root: "/w/kuai".into(),
+            cwd: "/w/kuai".into(),
+            host: "链接".into(),
+            web: "https://git.example/a/b".into(),
+            ..TermPlace::default()
+        };
+        let rows = term_rows(80, &["CORE-7 3f9c2ab docs/3f9c2ab"]);
+        let found = term_links(&rows, 0, &place);
+        let url = "https://git.example/a/b/browse/CORE-7";
+        let rule = TermTarget::Rule {
+            shown: "3f9c2ab".into(),
+            link: "tickets/commit".into(),
+            name: "提交".into(),
+        };
+        assert_eq!(found[0].targets, [TermTarget::Url { url: url.into() }]);
+        assert_eq!(
+            (found[0].tip.as_str(), found[1].tip.as_str()),
+            ("tickets", "tickets")
+        );
+        assert_eq!(found[1].targets, [rule]);
+
+        let pieces = text_links("修 CORE-7\n见 docs/a.md", "链接", "https://git.example/a/b");
+        let texts: Vec<&str> = pieces.iter().map(|one| one.text.as_str()).collect();
+        assert_eq!(texts, ["修 ", "CORE-7", "\n见 docs/a.md"]);
+        assert_eq!(pieces[1].tip, "tickets");
+        assert!(pieces[0].open.is_none() && pieces[2].open.is_none());
+    }
+
+    /// 改写好的留着用：路径问到了、又结束了一轮才重写。
+    #[test]
+    fn 改写好的回复留着用() {
+        let mut all = links("/w/kuai");
+        let text = "见 docs/a.md";
+        let write = |all: &mut Links| {
+            let linker = Linker::new(all, None);
+            let done = linker.md("a", text);
+            let want = linker.want.into_inner();
+            all.want(want.clone());
+            (done, want.len())
+        };
+        assert_eq!(write(&mut all), (text.to_string(), 1));
+        assert_eq!(write(&mut all), (text.to_string(), 0));
+        assert_eq!(all.asks("/w/kuai", "").len(), 1);
+        all.found("docs/a.md", Some(0), false);
+        assert_eq!(write(&mut all).0, "见 [docs/a.md](kuai:p:0:0:docs/a.md)");
+        all.found("docs/a.md", None, false);
+        all.settle(1, "");
+        assert_eq!(write(&mut all).0, "见 [docs/a.md](kuai:p:0:0:docs/a.md)");
+    }
+
+    /// 在 `root` 里的终端。
+    fn place(root: &str, cwd: &str) -> TermPlace {
+        TermPlace {
+            root: root.into(),
+            cwd: cwd.into(),
+            ..TermPlace::default()
+        }
+    }
+
     /// 终端里的一行：网址、带行号的相对路径（从工作目录、仓库根依次试）；空白、普通字不算。
     #[test]
     fn 终端一行里的网址和路径() {
         let found = term_links(
             &term_rows(80, &["see https://example.com/a and src/main.rs:12 ok"]),
             0,
-            "/w/kuai",
-            "/w/kuai/crates",
-            "/home/u",
+            &place("/w/kuai", "/w/kuai/crates"),
         );
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].shown, "https://example.com/a");
@@ -668,7 +927,7 @@ mod tests {
         );
         // 按格子：中文占两格
         let rows = term_rows(80, &["看 http://localhost:3000/"]);
-        let found = term_links(&rows, 0, "", "", "");
+        let found = term_links(&rows, 0, &TermPlace::default());
         let piece = |row, start, end| TermPiece { row, start, end };
         assert_eq!(found[0].pieces, [piece(0, 3, 25)]);
     }
@@ -684,8 +943,9 @@ mod tests {
             ],
         );
         let piece = |row, start, end| TermPiece { row, start, end };
+        let windows = place("C:/work/kuai", "C:/work/kuai");
         for (row, count) in [(0, 2), (1, 1)] {
-            let found = term_links(&rows, row, "C:/work/kuai", "C:/work/kuai", "");
+            let found = term_links(&rows, row, &windows);
             assert_eq!(found.len(), count);
             assert_eq!(found[0].shown, "C:/work/kuai/docs/design/目录/dir-1.html");
             assert_eq!(found[0].pieces, [piece(0, 3, 24), piece(1, 2, 21)]);
@@ -693,12 +953,13 @@ mod tests {
                 .map(|target| match target {
                     TermTarget::Path { path, .. } => path.as_str(),
                     TermTarget::Url { url } => url.as_str(),
+                    TermTarget::Rule { shown, .. } => shown.as_str(),
                 })
                 .collect();
             let alone = ["C:/work/kuai/docs/des", "ign/目录/dir-1.html"][row as usize];
             assert_eq!(paths, ["C:/work/kuai/docs/design/目录/dir-1.html", alone]);
         }
-        let found = term_links(&rows, 0, "C:/work/kuai", "C:/work/kuai", "");
+        let found = term_links(&rows, 0, &windows);
         assert_eq!(found[1].pieces, [piece(0, 30, 39)]);
 
         // 正好写满、下一个词换到了下一行：画只看这一行的，点了先试接起来的
@@ -706,11 +967,12 @@ mod tests {
             60,
             &["│ see docs/design/notes │", "│ for details           │"],
         );
-        let found = term_links(&rows, 0, "/w/kuai", "/w/kuai", "");
+        let unix = place("/w/kuai", "/w/kuai");
+        let found = term_links(&rows, 0, &unix);
         assert_eq!(found[0].pieces, [piece(0, 6, 23)]);
         assert_eq!(found[0].targets.len(), 2);
-        assert!(term_links(&rows, 1, "/w/kuai", "/w/kuai", "").is_empty());
+        assert!(term_links(&rows, 1, &unix).is_empty());
         // 不在这几行里
-        assert!(term_links(&rows, 2, "/w/kuai", "/w/kuai", "").is_empty());
+        assert!(term_links(&rows, 2, &unix).is_empty());
     }
 }

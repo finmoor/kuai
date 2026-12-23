@@ -1,5 +1,5 @@
-// 命令：文件、仓库、提交、分支、链接的菜单里「复制网页链接」。文件的链接带着当前提交：以后文件改了、删了，
-// 打开的还是现在这一版。
+// 命令：文件、仓库、提交、分支的菜单里「复制网页链接」。文件的链接带着当前提交：以后文件改了、删了，打开的还是
+// 现在这一版。
 "use strict";
 
 const path = require("node:path");
@@ -74,9 +74,7 @@ function copied(link, pushed, by, what, en) {
 }
 
 async function copy({ target, by }, { signal }) {
-  // 指着网址的链接本来就是网址
-  if (target.kind === "link" && target.url) return { copy: target.url };
-  const file = target.kind === "link" ? target.file : target.kind === "file" ? target.path : "";
+  const file = target.kind === "file" ? target.path : "";
   const cwd = file ? path.dirname(file) : target.path;
   const ask = (...args) => git(cwd, args, signal);
   await check(cwd, signal);

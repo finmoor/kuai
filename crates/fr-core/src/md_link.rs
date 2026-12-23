@@ -398,6 +398,13 @@ pub fn scan_text(text: &str, rules: &Rules) -> Vec<Spot> {
     spots
 }
 
+/// 纯文字（提交说明）里不用问就点得了的各处：网址、插件加的，按先后，不叠着。
+pub fn text_links(text: &str, rules: &Rules) -> Vec<Spot> {
+    let spots = scan_text(text, rules);
+    let keep = |spot: &Spot| !matches!(spot.target, Target::Path { .. });
+    chosen(&spots, keep).into_iter().cloned().collect()
+}
+
 /// 正文里的网址，按先后。
 fn url_spots(text: &str) -> Vec<Spot> {
     let mut spots: Vec<Spot> = Vec::new();
@@ -850,6 +857,16 @@ mod tests {
         let text = "修好 CORE-7（https://t.example/CORE-8）";
         let spots = super::scan_text(text, &rules);
         let found: Vec<&str> = spots.iter().map(|spot| &text[spot.range.clone()]).collect();
+        assert_eq!(found, ["CORE-7", "https://t.example/CORE-8"]);
+    }
+
+    #[test]
+    fn 提交说明里点得了的_路径不算() {
+        let rules = crate::link_rule::tests::rules();
+        let text = "修 CORE-7：src/a.rs 见 https://t.example/CORE-8";
+        let found: Vec<&str> = (super::text_links(text, &rules).into_iter())
+            .map(|spot| &text[spot.range])
+            .collect();
         assert_eq!(found, ["CORE-7", "https://t.example/CORE-8"]);
     }
 

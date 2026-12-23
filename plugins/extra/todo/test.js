@@ -62,7 +62,7 @@ test("从消息、输入框加；快速打开里清空", async () => {
   // 消息的字先填上，写成一行
   const asked = run("add", { kind: "message", item: "a", role: "assistant", text: "第一行\n第二行", ...inside });
   const ask = await one.next((message) => message.method === "host.ask");
-  assert.equal(ask.params.fields[0].default, "第一行 第二行");
+  assert.deepEqual(ask.params.values, { text: "第一行 第二行" });
   one.send({ id: ask.id, result: { values: { text: "改过的" } } });
   assert.deepEqual((await asked).result, { message: "已添加待办" });
   const kept = () => JSON.parse(fs.readFileSync(path.join(data, "list.json"), "utf8"));

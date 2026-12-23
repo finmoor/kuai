@@ -326,6 +326,8 @@ export interface TermInfo {
   key: string;
   cwd: string;
   name: string;
+  /** 里面的 AI 程序 */
+  talk?: { agent: { id: string } };
   no_sleep?: boolean;
   /** 休眠着、正在恢复。主机断开时也照它最后说的（`SessionRow.state` 那时一律是「不确定」） */
   slept?: Slept;

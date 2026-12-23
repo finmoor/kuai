@@ -19,13 +19,16 @@ import { askLinks, linkEvent } from "./chatLinks";
 import { chatFill, removeNotes } from "./gitNotes";
 import { ContextChip, ModeChip, ModelChip } from "./chatPick";
 import { chatAttach } from "./sessionMenu";
+import { chatAppend, draftOf, joined, keepDraft } from "./chatDrafts";
+import { useLinkWeb } from "./links";
+import { commandItems, commandsAt, messageItems, runCommand, slashed } from "./pluginCommands";
 import { TokenMenuView, useTokenMenu } from "./tokenMenu";
 import { HANDOFF_SIZE, canHandOff, handoffItems } from "./handoff";
 import { resetLabel } from "./Shell";
 import { swapProvider } from "./plugins";
 import { showTerminal } from "./termPrefs";
-import { call, connection, core, generation, go, handshake } from "./state";
-import { attempt, confirm, fail, menu, Popup, reason } from "./ui";
+import { call, connection, core, generation, go, handshake, machine } from "./state";
+import { attempt, confirm, fail, menu, Popup, reason, type MenuEntry } from "./ui";
 
 /** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算。 */
 export type ChatSource =
@@ -42,7 +45,7 @@ function useChat(source: ChatSource) {
   const chat = useMemo(() => {
     const cwd = source.kind === "run" ? "" : source.cwd;
     const made = new Chat(cwd);
-    made.set_links(source.kind === "run" ? "" : (source.root ?? ""), handshake()?.home ?? "");
+    made.set_links(source.kind === "run" ? "" : (source.root ?? ""), handshake()?.home ?? "", machine());
     made.set_archived(source.kind !== "live");
     return made;
   }, [key]);
@@ -147,7 +150,25 @@ export function ChatPane(props: { source: ChatSource }) {
   useEffect(() => {
     if (connection()) askLinks(chat, alive, bump);
   }, [chat, version, round]);
-  const onLink = (event: MouseEvent) => linkEvent(chat, event, alive, bump);
+  // 插件的命令对得着的会话：只看的记录（归档、任务的运行）没有
+  const at = live || (source.kind === "transcript" && !source.id.startsWith("archive:")) ? id! : undefined;
+  const web = useLinkWeb(at ?? "", at ? "" : ((source as { root?: string }).root ?? ""));
+  useEffect(() => {
+    chat.set_web(web);
+    bump();
+  }, [chat, web]);
+  const onLink = (event: MouseEvent) => linkEvent(chat, event, at, alive, bump);
+  // 一条话、一条回复上右键：有插件的命令才出我们的菜单，选着字、没有命令时照浏览器的
+  const plugged = !!at && commandsAt("message").length > 0;
+  const messageMenu = (item: string): MenuEntry[] => {
+    const said = plugged ? chat.said(item) : undefined;
+    return said === undefined ? [] : messageItems(at!, item, said);
+  };
+  const onMenu = (event: MouseEvent) => {
+    if (onLink(event)) return;
+    const item = (event.target as Element).closest?.("[data-item]")?.getAttribute("data-item");
+    if (item && !String(getSelection() ?? "") && !(event.target as Element).closest("button,img")) menu(event, messageMenu(item));
+  };
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [zoom, setZoom] = useState<string | null>(null);
   const [draft, setDraft] = useState<{ text: string; images: Draft[] } | null>(null);
@@ -219,6 +240,7 @@ export function ChatPane(props: { source: ChatSource }) {
       setOpen(next);
     },
     zoom: setZoom,
+    more: plugged ? (item) => commandItems({ kind: "message", session: at!, item }).slice(1) : undefined,
   };
 
   const ask = live ? (info.asks[0] ?? null) : null;
@@ -245,7 +267,7 @@ export function ChatPane(props: { source: ChatSource }) {
         }}
         onClick={onLink}
         onAuxClick={(event) => event.button === 1 && onLink(event)}
-        onContextMenu={onLink}
+        onContextMenu={onMenu}
         onScroll={(event) => {
           const el = event.currentTarget;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
@@ -557,15 +579,6 @@ function typedAnswers(typed: string, n: number): string[] | null {
 /** 各会话输入框的「拿焦点」（点对话空白处、在对话里开始打字时用）。 */
 const composerFocus = new Map<string, () => void>();
 
-/** 各会话没发的草稿（切走再回来还在；页面开着时有效）。 */
-const drafts = new Map<string, { text: string; images: Draft[] }>();
-
-function keepDraft(session: string, change: Partial<{ text: string; images: Draft[] }>): void {
-  const next = { text: "", images: [] as Draft[], ...drafts.get(session), ...change };
-  if (!next.text && next.images.length === 0) drafts.delete(session);
-  else drafts.set(session, next);
-}
-
 function Composer(props: {
   session: string;
   cwd: string;
@@ -586,8 +599,8 @@ function Composer(props: {
 }) {
   const { session, info, ask } = props;
   // 草稿按会话留着（同电脑版）：切走再回来还在
-  const [text, setTextNow] = useState(() => drafts.get(session)?.text ?? "");
-  const [images, setImagesNow] = useState<Draft[]>(() => drafts.get(session)?.images ?? []);
+  const [text, setTextNow] = useState(() => draftOf(session)?.text ?? "");
+  const [images, setImagesNow] = useState<Draft[]>(() => draftOf(session)?.images ?? []);
   const setText = (next: string | ((now: string) => string)) =>
     setTextNow((now) => {
       const value = typeof next === "function" ? next(now) : next;
@@ -624,6 +637,21 @@ function Composer(props: {
   }, [text]);
 
   useEffect(() => area.current?.focus(), [session]);
+  // 插件往里接的一段字：接在最后，光标也到最后
+  useEffect(() => {
+    chatAppend.set(session, (more) => {
+      setText((now) => joined(now, more));
+      requestAnimationFrame(() => {
+        const el = area.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+        el.scrollTop = el.scrollHeight;
+        setCaret(el.value.length);
+      });
+    });
+    return () => void chatAppend.delete(session);
+  }, [session]);
   useEffect(() => {
     composerFocus.set(session, () => area.current?.focus());
     // 焦点不在输入框、也不在别的能输入的地方时开始打字：第一个字就进输入框（同电脑版）
@@ -659,7 +687,7 @@ function Composer(props: {
   })();
 
   const [caret, setCaret] = useState(0);
-  const menu = useTokenMenu(text, caret, info.commands, props.cwd);
+  const menu = useTokenMenu({ text, caret, commands: info.commands, cwd: props.cwd, session, asking: ask != null });
   const take = (index: number) => {
     const next = menu.take(index);
     if (!next) return;
@@ -727,6 +755,14 @@ function Composer(props: {
     if (denies && ask) {
       const deny = (ask.kind as { deny: ChoiceView }).deny;
       void answer(deny, said, [], said);
+      return;
+    }
+    // 插件的命令：不发给程序，做成了清掉这一条，没成的留着
+    const command = said.startsWith("/") ? slashed(said, info.commands) : null;
+    if (command) {
+      sending.current = true;
+      const clear = () => setText((now) => (now.trim() === said ? "" : now));
+      void runCommand(command, { kind: "input", session, text: command.text }, clear).finally(() => (sending.current = false));
       return;
     }
     const sent = images;

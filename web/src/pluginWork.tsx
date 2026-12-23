@@ -2,17 +2,22 @@
 // 的复制、打开网址、跳过去、提示一句。
 import { signal } from "@preact/signals";
 import { outcome_note, plugin_progress } from "./core/fr_web";
-import { ApiError, Disconnected } from "./conn";
-import { t } from "./i18n";
+import { ApiError, type Conn, Disconnected } from "./conn";
+import { appendDraft } from "./chatDrafts";
+import { away, openUrl } from "./hostUrl";
+import { t, tf } from "./i18n";
 import { openPath } from "./openPath";
-import { connection, go, pluginUrl, rowOf } from "./state";
+import { call, connection, go, pluginAsks, pluginUrl, route, rowOf } from "./state";
+import { showsTalk } from "./termPrefs";
 import { fail, reason, say } from "./ui";
 
-/** 插件回的（同核心 `plugins::Outcome`）。往会话的输入框里插字由主机做，这里不用管。 */
+/** 插件回的（同核心 `plugins::Outcome`）。 */
 export interface Outcome {
   message?: string;
   url?: string;
   copy?: string;
+  /** 往这个会话的输入框里插一段字 */
+  insert?: { session: string; text: string };
   open?: { session?: string; file?: string; page?: string };
   /** 表单不收：字段的编号 → 原因 */
   errors?: Record<string, string>;
@@ -29,6 +34,9 @@ interface Work {
   id: number;
   name: string;
   plugin: string;
+  /** 发出去的请求：插件问人时照它对上 */
+  conn: Conn;
+  request: number;
   progress: ViewProgress | null;
   stop: () => void;
 }
@@ -51,7 +59,7 @@ export async function pluginWork<T>(work: { name: string; plugin: string }, meth
   });
   const draw = () => {
     shown = true;
-    const card: Work = { id, name: work.name, plugin: work.plugin, progress, stop: stream.cancel };
+    const card: Work = { id, name: work.name, plugin: work.plugin, conn: live, request: stream.id, progress, stop: stream.cancel };
     const rest = works.value.filter((one) => one.id !== id);
     works.value = [...rest, card].sort((a, b) => a.id - b.id);
   };
@@ -87,10 +95,13 @@ export function Progress(props: { progress: ViewProgress }) {
 }
 
 export function PluginWorks() {
-  if (works.value.length === 0) return null;
+  // 正等着人填的：对话框里就能取消，不另出卡片
+  const asked = (work: Work) => pluginAsks.value.some((ask) => ask.conn === work.conn && ask.request === work.request);
+  const shown = works.value.filter((work) => !asked(work));
+  if (shown.length === 0) return null;
   return (
     <div class="pworks">
-      {works.value.map((work) => (
+      {shown.map((work) => (
         <div key={work.id} class="pwork" role="status">
           <header>
             <b title={work.name}>{work.name}</b>
@@ -106,14 +117,20 @@ export function PluginWorks() {
   );
 }
 
-function openUrl(url: string): void {
-  window.open(url, "_blank", "noopener");
-}
-
 /** 打开插件说的那个会话；已经结束的说一声，不跳过去。 */
 export function openSession(id: string): void {
   if (rowOf(id)) go(`/s/${encodeURIComponent(id)}`);
   else fail(t("会话已结束"));
+}
+
+/** 往会话的输入框里插一段字：显示着对话的接在草稿后面，别的由 kuaid 插进终端。不在眼前的先切过去（插件另说了
+ *  去哪的，`stay`，不切）。 */
+async function insertText({ session, text }: { session: string; text: string }, stay: boolean): Promise<void> {
+  const row = rowOf(session);
+  const at = route.value;
+  if (row && !stay && !(at.page === "session" && at.id === session)) openSession(session);
+  if (row?.talk && showsTalk(row)) appendDraft(session, text);
+  else await call("session.insert", { term: session, text });
 }
 
 /** 照插件回的做：`name` 是做了什么（提示的标题）。`errors` 由表单自己写，不归这里。 */
@@ -129,11 +146,16 @@ export async function settle(done: Outcome, name: string): Promise<void> {
       text = "";
     }
   }
+  if (done.insert) insertText(done.insert, !!done.open).catch((err) => fail(reason(err)));
   if (done.open?.session) openSession(done.open.session);
   else if (done.open?.file) openPath(done.open.file, { dir: false }).catch((err) => fail(reason(err)));
   else if (done.open?.page) go(pluginUrl(done.open.page));
   if (done.url) {
     const url = done.url;
+    if (away(url)) {
+      const only = tf("此地址只能在主机上打开：{url}", { url });
+      return say({ title: name, text: text ? `${text}\n${only}` : only, info: true, action: { label: t("复制"), run: () => void navigator.clipboard?.writeText(url) } });
+    }
     // 做得久了，浏览器不再当成是点出来的，会拦下新窗口：改成给按钮
     if (navigator.userActivation?.isActive === false) return say({ title: name, text: text || url, info: true, action: { label: t("打开"), run: () => openUrl(url) } });
     openUrl(url);

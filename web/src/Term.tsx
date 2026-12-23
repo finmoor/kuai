@@ -8,11 +8,12 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { upload } from "./attach";
 import { termLink, type TermLink } from "./chatLinks";
 import { bytes, type Stream } from "./conn";
+import { useLinkWeb } from "./links";
 import { t, tf } from "./i18n";
 import { human_size, paste_paths, term_input_area, term_links, term_locate, term_palette, term_reply } from "./core/fr_web";
 import { Icon } from "./icons";
 import { restart } from "./sessionMenu";
-import { call, connection, core, generation, handshake, reconnect, rowOf, sessionInfo, tick, type Slept } from "./state";
+import { call, connection, core, generation, handshake, machine, reconnect, rowOf, sessionInfo, tick, type Slept } from "./state";
 import { attempt, fail, menu, reason, say } from "./ui";
 import { SIZE, setTermPrefs, termPrefs, type TermPrefs } from "./termPrefs";
 import { isLight, theme } from "./theme";
@@ -88,15 +89,6 @@ export function mirror(id: string, data: string | Uint8Array): void {
       : data.replace(/\x1bO([ABCDHF])/g, "\x1b[$1");
   }
   connection()?.send("term.input", { term: id }, typeof out === "string" ? bytes(out) : out);
-}
-
-/** 网址指到本机（localhost、127.0.0.1、0.0.0.0、::1，同核心 `term_link::loopback`）。 */
-function loopback(url: string): boolean {
-  const found = /^https?:\/\/([^/?#@]*)(?:[/?#]|$)/i.exec(url.trim());
-  if (!found) return false;
-  const authority = found[1];
-  const host = authority.startsWith("[") ? authority.slice(1, authority.indexOf("]")) : authority.replace(/:\d*$/, "");
-  return ["localhost", "127.0.0.1", "0.0.0.0", "::1"].includes(host.toLowerCase());
 }
 
 export const BROWSER_KEYS = ["Ctrl+W", "Ctrl+T", "Ctrl+N", "Ctrl+Tab", "Ctrl+Shift+T", "Ctrl+Shift+N", "F5", "F11", "F12"];
@@ -234,8 +226,9 @@ function color256(index: number, base: string[]): string {
 /** 认第 `y` 行的链接时连着看上下这么多行：折成几行的要接起来 */
 const AROUND = 60;
 
-/** 第 `y` 行（缓冲区里的行号）上的链接（核心认的网址、路径）。有宽字的行带上每个字在第几格（`at`）。 */
-function linksOn(terminal: Terminal, y: number, id: string): TermLink[] {
+/** 第 `y` 行（缓冲区里的行号）上的链接（核心认的网址、路径、插件加的）。有宽字的行带上每个字在第几格（`at`）。
+ *  `web`：仓库的网页首页，插件加的用得到。 */
+function linksOn(terminal: Terminal, y: number, id: string, web: string): TermLink[] {
   const buffer = terminal.buffer.active;
   const first = Math.max(0, y - AROUND);
   const rows = readRows(terminal, first, Math.min(buffer.length, y + AROUND + 1)).map((row, index) => {
@@ -255,9 +248,16 @@ function linksOn(terminal: Terminal, y: number, id: string): TermLink[] {
     return { text, at, wraps: row.wraps };
   });
   try {
-    const repo = core()?.session_root(id) ?? "";
-    const cwd = sessionInfo(id)?.cwd ?? "";
-    return JSON.parse(term_links(JSON.stringify(rows), first, terminal.cols, y, repo, cwd, handshake()?.home ?? "")) as TermLink[];
+    const info = sessionInfo(id);
+    const place = {
+      root: core()?.session_root(id) ?? "",
+      cwd: info?.cwd ?? "",
+      home: handshake()?.home ?? "",
+      host: machine(),
+      program: info?.talk?.agent.id ?? "",
+      web,
+    };
+    return JSON.parse(term_links(JSON.stringify(rows), first, terminal.cols, y, JSON.stringify(place))) as TermLink[];
   } catch {
     return [];
   }
@@ -324,6 +324,8 @@ export function TermView(props: {
   const noteRef = useRef(note);
   const sshRef = useRef(!!props.ssh);
   sshRef.current = !!props.ssh;
+  const webRef = useRef("");
+  webRef.current = useLinkWeb(id, "");
   noteRef.current = note;
   const watchRef = useRef(props.watch);
   watchRef.current = props.watch;
@@ -498,7 +500,7 @@ export function TermView(props: {
     const provider = terminal.registerLinkProvider({
       provideLinks(y, callback) {
         callback(
-          linksOn(terminal, y - 1, id).flatMap((link) =>
+          linksOn(terminal, y - 1, id, webRef.current).flatMap((link) =>
             link.pieces
               .filter((piece) => piece.row === y - 1)
               .map((piece) => ({
@@ -506,22 +508,17 @@ export function TermView(props: {
                 text: link.shown,
                 decorations: { underline: false, pointerCursor: false },
                 activate: (event: MouseEvent) => {
-                  if (!pressed(event)) return;
-                  const target = link.targets[0];
-                  if (sshRef.current && target.kind === "url" && loopback(target.url)) {
-                    void navigator.clipboard?.writeText(target.url);
-                    fail(t("已复制 SSH 主机上的地址。请在「端口转发」中添加转发后打开。"));
-                    return;
-                  }
-                  void termLink(link);
+                  if (pressed(event)) void termLink(link, { session: id, ssh: sshRef.current });
                 },
                 hover: (event: MouseEvent) => {
                   under = link.pieces;
                   underline(event, pressed(event));
+                  if (link.tip) terminal.element!.title = link.tip;
                 },
                 leave: () => {
                   under = null;
                   underline();
+                  terminal.element!.removeAttribute("title");
                 },
               })),
           ),
@@ -713,7 +710,7 @@ export function TermView(props: {
           <div
             class={`termwrap ${props.bare ? "bare" : ""}`}
             ref={wrap}
-            onContextMenu={(event) => terminal && rightClick(terminal, box.current, event, id, !note || note.kind === "info")}
+            onContextMenu={(event) => terminal && rightClick(terminal, box.current, event, { id, ssh: !!props.ssh, web: webRef.current }, !note || note.kind === "info")}
             onDragOver={(event) => {
               if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
             }}
@@ -866,13 +863,13 @@ async function clipImages(): Promise<File[]> {
 
 /** 右键（同电脑版）：点在链接上出链接的菜单；程序要了鼠标的交给程序（按着 Shift 照旧）；别处照设置，
  *  默认选着字复制、没选粘贴，或者弹出复制、粘贴的菜单。 */
-function rightClick(terminal: Terminal, box: HTMLElement | null, event: MouseEvent, id: string, alive: boolean): void {
+function rightClick(terminal: Terminal, box: HTMLElement | null, event: MouseEvent, on: { id: string; ssh: boolean; web: string }, alive: boolean): void {
   event.preventDefault();
   if (terminal.modes.mouseTrackingMode !== "none" && !event.shiftKey) return;
   const at = cellAt(terminal, box?.querySelector(".xterm-screen") ?? null, event);
-  const hit = at && linksOn(terminal, at.y, id).find((link) => link.pieces.some((piece) => piece.row === at.y && at.x >= piece.start && at.x < piece.end));
+  const hit = at && linksOn(terminal, at.y, on.id, on.web).find((link) => link.pieces.some((piece) => piece.row === at.y && at.x >= piece.start && at.x < piece.end));
   if (hit) {
-    void termLink(hit, { x: event.clientX, y: event.clientY });
+    void termLink(hit, { session: on.id, ssh: on.ssh }, { x: event.clientX, y: event.clientY });
     return;
   }
   // 设置里选了「显示菜单」：复制、粘贴

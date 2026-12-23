@@ -115,8 +115,8 @@ async function notice(what) {
 
 /**
  * 做到一半问用户：弹一个框，等他填好，回各格的值。`by` 是请求里带着的那个；`what` 是
- * `{title, text, fields, errors, confirm}`，`fields` 和清单里的字段一个写法，不写就是问他确不确定。他取消了、
- * 没人在场时抛 `CANCELLED`，不接就是这个请求也取消了。
+ * `{title, text, fields, values, errors, confirm}`，`fields` 和清单里的字段一个写法，不写就是问他确不确定；
+ * `values` 是先填上的。他取消了、没人在场时抛 `CANCELLED`，不接就是这个请求也取消了。
  */
 async function askUser(by, what) {
   return (await ask("host.ask", { ...what, ask: by?.ask ?? "" }, 0)).values;

@@ -286,6 +286,7 @@ fn asked(plugin: &str, params: Value) -> std::result::Result<Value, RpcError> {
         title: ask.title,
         text: ask.text,
         errors: ask.errors,
+        values: ask.values,
         fields: ask.fields.clone(),
         confirm: ask.confirm,
     };

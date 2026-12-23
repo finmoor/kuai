@@ -39,6 +39,8 @@ export interface AskForm {
   text?: string;
   /** 清单里那样的字段；没有就是只要人确认 */
   fields?: (Record<string, unknown> & { id: string })[];
+  /** 先填上的 */
+  values?: Record<string, string | number | boolean>;
   /** 上次填的哪几格不对：字段的编号 → 原因 */
   errors?: Record<string, string>;
   /** 按钮上的字；没有的是「确定」 */

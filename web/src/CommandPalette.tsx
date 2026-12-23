@@ -25,8 +25,11 @@ import { changes, current, gitUrl, head, repoPath, repos, type Branch, type Node
 import { openInFiles, filesUrl } from "./filesState";
 import { FilePicker } from "./GitFilePicker";
 import { pinnedBranches, togglePin } from "./GitPage";
+import { commandsAt, runCommand } from "./pluginCommands";
+import { PluginMark } from "./pluginMark";
+import { viewTabs } from "./pluginOpen";
 import { askAdd } from "./RepoAdd";
-import { can, connection, go, keyed, route, toggleSide } from "./state";
+import { can, connection, go, keyed, pluginUrl, route, toggleSide } from "./state";
 import { Dialog, reason, type MenuEntry } from "./ui";
 import "./palette.css";
 
@@ -45,6 +48,10 @@ interface Cmd {
   id: string;
   name: string;
   group: string;
+  /** 不显示，输入它也能找到 */
+  also?: string;
+  /** 插件给的图标（SVG）；自己的命令没有 */
+  mark?: string;
   keys?: string;
   /** 现在用不了的原因 */
   off?: string;
@@ -119,7 +126,7 @@ function commands(): Cmd[] {
     { id: "page.sessions", name: t("会话"), group: page, run: () => go("/") },
     { id: "page.git", name: "Git", group: page, run: () => go("/git") },
     { id: "page.files", name: t("文件"), group: page, run: () => go("/files") },
-    { id: "page.ssh", name: "SSH", group: page, run: () => go("/ssh") },
+    { id: "page.ssh", name: t("远程|标签"), group: page, also: "SSH", run: () => go("/ssh") },
     { id: "page.new", name: t("新建会话"), group: page, run: () => go("/new") },
     { id: "page.tasks", name: t("定时任务"), group: page, run: () => go("/tasks") },
     { id: "app.hosts", name: t("管理此主机"), group: page, run: () => go("/manage") },
@@ -189,6 +196,15 @@ function commands(): Cmd[] {
     },
     { id: "git.output", name: t("查看输出"), group: "Git", off: offPage, run: () => (go(gitUrl(repo, "")), (outputOpen.value = { repo })) },
     { id: "git.activity", name: t("活动：git 命令"), group: "Git", off: offPage, run: () => (activityOpen.value = { repo }) },
+    // 插件的：页面，放在这里的命令
+    ...(can("plugins") ? viewTabs("page") : []).map((tab) => ({ id: `plugin.${tab.key}`, name: tab.name, group: page, mark: tab.icon, run: () => go(pluginUrl(tab.key)) })),
+    ...commandsAt("app").map((one) => ({
+      id: `plugin.${one.plugin}/${one.id}`,
+      name: one.name,
+      group: one.plugin,
+      mark: one.icon,
+      run: () => void runCommand(one, { kind: "app" }),
+    })),
   ];
   return list;
 }
@@ -301,7 +317,7 @@ function CommandPalette(props: { onClose: () => void }) {
   const palette = useMemo(() => {
     const done = recent();
     return new Palette(
-      JSON.stringify(cmds.map((cmd) => ({ name: cmd.name, group: cmd.group, off: !!cmd.off, recent: done.indexOf(cmd.id) >= 0 ? done.indexOf(cmd.id) : undefined }))),
+      JSON.stringify(cmds.map((cmd) => ({ name: cmd.name, group: `${cmd.group} ${cmd.also ?? ""}`, off: !!cmd.off, recent: done.indexOf(cmd.id) >= 0 ? done.indexOf(cmd.id) : undefined }))),
       JSON.stringify(rows.map((row) => row.name)),
       JSON.stringify(repoList.map((one) => `${one.name} ${one.path}`)),
     );
@@ -558,6 +574,7 @@ function ItemRow(props: {
 }) {
   const { line } = props;
   let icon = "file";
+  let mark: string | undefined;
   let name = "";
   let note = "";
   let trail = "";
@@ -574,6 +591,7 @@ function ItemRow(props: {
     case "commands": {
       const cmd = props.cmds[line.item];
       icon = "bolt";
+      mark = cmd.mark;
       name = cmd.name;
       note = cmd.group;
       trail = cmd.off ?? cmd.keys ?? "";
@@ -602,7 +620,7 @@ function ItemRow(props: {
   }
   return (
     <button class={`cpal-row ${props.on ? "on" : ""} ${off ? "off" : ""}`} onMouseMove={props.hover} onClick={props.pick}>
-      <Icon name={icon} />
+      {mark === undefined ? <Icon name={icon} /> : <PluginMark svg={mark} />}
       <span class="nm">{name}</span>
       {note && <span class="cpal-note">{note}</span>}
       <span class="sp" />

@@ -130,12 +130,16 @@ fn 命令的位置_对着的对象照给的补齐() {
     let on = ["--session", &term, "--link", "https://a.example/x:8"];
     let wanted = json!({ "kind": "link", "url": "https://a.example/x:8" });
     assert_eq!(target(&on), inside(wanted));
+    // 会话里的路径就是文件，另有是哪个会话的
     home.write("app/a.txt", "x");
     let file = home.dir.join("app").join("a.txt");
     let file = file.to_string_lossy().into_owned();
-    let on = ["--session", &term, "--link", &format!("{file}:12")];
-    let wanted = json!({ "kind": "link", "file": file, "line": 12 });
-    assert_eq!(target(&on), inside(wanted));
+    let lined = format!("{file}:12");
+    let wanted = json!({ "kind": "file", "path": file, "line": 12 });
+    assert_eq!(target(&["--file", &lined]), wanted);
+    let wanted = json!({ "kind": "file", "path": file, "session": term });
+    assert_eq!(target(&["--session", &term, "--file", &file]), wanted);
+    fails(&["--session", "t999", "--file", &file], "未找到终端会话");
     fails(&["--session", "t999", "--input", "x"], "未找到终端会话");
 
     // 仓库里的两种：真有这个提交、分支才给插件，编号写成完整的
@@ -204,8 +208,15 @@ fn 命令_todo_从消息_输入框_快速打开() {
     let args = ["plugin", "run", "todo/add", "--session", &term, "--message"];
     let answered = [&args[..], &[id, "--answer", "text=修一下登录"]].concat();
     assert_eq!(home.kuai(&answered), "已添加待办");
+    // 会话里的网址、文件路径：来自会话、来自那个文件的第几行
+    home.write("app/a.txt", "x");
+    let lined = format!("{}:12", home.dir.join("app").join("a.txt").display());
+    for on in [["--link", "https://a.example/x"], ["--file", &lined]] {
+        let add = [&args[..5], &on, &["--answer", "text=看这里"]].concat();
+        assert_eq!(home.kuai(&add), "已添加待办");
+    }
     let shown = home.kuai(&["plugin", "view", "todo/todo"]);
-    for text in ["买菜", "修一下登录"] {
+    for text in ["买菜", "修一下登录", "看这里", "a.txt:12"] {
         assert!(shown.contains(text), "没有 {text}：{shown}");
     }
     let open = home.json(&["plugin", "run", "todo/open", "--app"]);

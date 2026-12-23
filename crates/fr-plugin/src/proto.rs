@@ -802,6 +802,9 @@ pub struct HostAsk {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<fr_core::form::Field>,
+    /// 先填上的，人接着改；密码类的不收
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: fr_core::form::Values,
     /// 上次填的哪几格不对（字段的编号 → 原因）：写在那一格下面
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub errors: BTreeMap<String, String>,

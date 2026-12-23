@@ -19,6 +19,7 @@ import { NewTreeDialog, SubreposPane, WorktreesPane } from "./TreesPane";
 import { isHome } from "./DirBrowser";
 import { lastRepo, NoRepo, rememberRepo, renameRepo } from "./RepoTabs";
 import { customItems } from "./gitCustom";
+import { commandItems } from "./pluginCommands";
 import { entered, findSubrepos, hasTreesItem, leaveChild, newTreeAsk, openSubmodule, subrepos, treeHolding, updateSubmodules, worktrees } from "./gitTrees";
 // 待推送的提交、拆分时把改动放回工作区：在 Git 页一直看着
 import "./gitCurate";
@@ -435,6 +436,7 @@ export function branchMenu(branch: Branch): MenuEntry[] {
   items.push({ sep: true }, ...scopeItems(repoPath.value, `refs/heads/${name}`, name, !branch.current));
   items.push(...branchWebItems(name));
   items.push({ sep: true }, { text: t("复制分支名"), run: () => copy(name) }, ...customItems("branch", { branch: name }));
+  items.push(...commandItems({ kind: "branch", path: repo, branch: name }));
   return items;
 }
 
@@ -457,6 +459,7 @@ export function remoteBranchMenu(branch: Branch): MenuEntry[] {
     { sep: true },
     { text: t("复制分支名"), run: () => copy(name) },
     ...customItems("branch", { branch: name }),
+    ...commandItems({ kind: "branch", path: repoPath.value, branch: name }),
   ];
 }
 

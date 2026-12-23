@@ -6,7 +6,7 @@ import { formCells, formSubmit, PluginForm, typedOf, type Typed } from "./Plugin
 import { askTargets, core, pluginAsks, type PluginAsk } from "./state";
 import { Dialog, reason } from "./ui";
 
-/** 同一个请求上次填的：填错了再问一遍时，不是密码的留着。 */
+/** 同一个请求上次填的：填错了再问一遍时，不是密码的留着，插件另给了先填上的照它的。 */
 let last: { request: number; typed: Typed } | null = null;
 
 export function PluginAsks() {
@@ -25,12 +25,15 @@ function hostOf(request: number): string {
 function AskDialog(props: { ask: PluginAsk }) {
   const { conn, id, request, form } = props.ask;
   const fields = form.fields ?? [];
-  const [cells] = useState(() => formCells(fields));
+  const [cells] = useState(() => formCells(fields, form.values));
   const [typed, setTyped] = useState<Typed>(() => {
     const fresh = typedOf(cells);
     if (!last || !request || last.request !== request) return fresh;
     const kept = last.typed;
-    return Object.fromEntries(cells.map((cell) => [cell.id, cell.kind === "secret" ? "" : (kept[cell.id] ?? fresh[cell.id])]));
+    const given = form.values ?? {};
+    return Object.fromEntries(
+      cells.map(({ id, kind }) => [id, kind === "secret" || id in given ? fresh[id] : (kept[id] ?? fresh[id])]),
+    );
   });
   const [errors, setErrors] = useState(form.errors ?? {});
   const [bad, setBad] = useState("");
