@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -40,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -340,6 +342,9 @@ internal fun RemoteFormScreen(
                         // 经跳板机连（选了的，或分组给的）：写跳板机能访问到的地址
                         hint = stringResource(if (carry.jump.isNotEmpty() || hints.jumpId.isNotEmpty()) R.string.address_hint_jump else R.string.address_hint),
                     )
+                    // 刚好放下占位的那几个字：字号大了、换了语言也不截断
+                    val portHint = stringResource(R.string.port_hint)
+                    val portWide = rememberTextMeasurer().measure(portHint, LocalTextStyle.current.copy(fontSize = 15.sp)).size.width
                     FormField(
                         stringResource(R.string.port),
                         carry.port,
@@ -347,8 +352,8 @@ internal fun RemoteFormScreen(
                             carry = carry.copy(port = it.filter(Char::isDigit).take(5))
                             touched()
                         },
-                        Modifier.width(92.dp),
-                        hint = stringResource(R.string.port_hint),
+                        Modifier.width(with(LocalDensity.current) { portWide.toDp() + 30.dp }.coerceIn(92.dp, 160.dp)),
+                        hint = portHint,
                         number = true,
                     )
                 }

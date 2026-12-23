@@ -2583,7 +2583,7 @@ mod tests {
         );
         assert_eq!(desk.rows[2][1], "已保存");
         assert!(desk.routes.is_empty() && desk.source.is_empty());
-        assert_eq!(names(&detail("old")), ["地址", "分组"]);
+        assert_eq!(names(&detail("old")), ["主机地址", "分组"]);
         let lab = detail("tailscale-hosts.tailscale.n1");
         assert_eq!(
             names(&lab),

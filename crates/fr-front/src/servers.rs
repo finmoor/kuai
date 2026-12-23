@@ -300,7 +300,7 @@ pub fn server_rows(store: &Store, machine: &str, id: &str) -> Vec<RemoteRow> {
         from: String::new(),
     };
     let Some(offer) = offer(machine, &reach.kind()) else {
-        return vec![row(tr("地址"), reach.shown())];
+        return vec![row(tr("主机地址"), reach.shown())];
     };
     let mut rows = vec![row(trc("字段", "接入方式"), offer.shown().to_string())];
     let stored = Default::default();

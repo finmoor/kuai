@@ -622,7 +622,7 @@ pub fn rows(machine: &str, host: &Host, stored: &Stored) -> Vec<RemoteRow> {
         from: String::new(),
     };
     let Some(offer) = offer(machine, &connect.kind()) else {
-        return vec![row(tr("地址"), connect.address.clone())];
+        return vec![row(tr("主机地址"), connect.address.clone())];
     };
     let mut rows = vec![row(trc("字段", "连接方式"), offer.shown().to_string())];
     for field in &offer.fields {
