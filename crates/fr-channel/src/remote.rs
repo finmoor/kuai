@@ -640,6 +640,12 @@ impl Connection {
         self.host_secret(m::HOST_SECRET_STATUS, json!({ "host": host }))
     }
 
+    /// 同 [`Self::host_secret_status`]，带上从哪个密钥来源取（存的是引用时）。
+    pub fn host_secret_saved(&self, host: &str) -> BoxFuture<'static, Result<HostSecret>> {
+        let call = self.call(m::HOST_SECRET_STATUS, json!({ "host": host }), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     fn host_secret(&self, method: &str, params: Value) -> BoxFuture<'static, Result<SecretStatus>> {
         let call = self.call(method, params, Vec::new());
         async move { Ok(parsed::<HostSecret>(call.await?.0)?.status) }.boxed()
