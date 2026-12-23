@@ -162,6 +162,32 @@ pub fn serve_tagged_in<A: Into<Answer>>(
     ])
 }
 
+/// 起 ssh 时用的（[`serve`] 返回的 `env`）。Windows 自带的 ssh 照系统的旧编码读 `SSH_ASKPASS`，程序的路径里有
+/// 中文（用户名、装的目录）就起不来，要密码、要核对主机密钥都直接失败：改成只写文件名，它所在的目录加进 PATH。
+/// 只给直接起 ssh 的地方用：git 自带的 ssh 没有这个毛病。
+pub fn ssh_env(env: &[(String, String)]) -> Vec<(String, String)> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    match cfg!(windows) {
+        true => by_name(env, &path),
+        false => env.to_vec(),
+    }
+}
+
+fn by_name(env: &[(String, String)], path: &str) -> Vec<(String, String)> {
+    let mut env = env.to_vec();
+    let Some((_, helper)) = env.iter_mut().find(|(name, _)| name == "SSH_ASKPASS") else {
+        return env;
+    };
+    let split = helper.rsplit_once(['\\', '/']);
+    let Some((dir, name)) = split.filter(|(dir, name)| !dir.is_ascii() && name.is_ascii()) else {
+        return env;
+    };
+    let path = format!("{dir};{path}");
+    *helper = name.to_string();
+    env.push(("PATH".into(), path));
+    env
+}
+
 /// 一个还在说请求的连接；放掉就少一个（见 [`MAX_PENDING`]）。
 struct Pending(Arc<AtomicUsize>);
 
@@ -542,6 +568,25 @@ pub fn classify(prompt: &str, secret: bool) -> (&'static str, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 路径里有中文时只写文件名_所在目录进_path() {
+        let env = |helper: &str| -> Vec<(String, String)> {
+            [("GIT_ASKPASS", helper), ("SSH_ASKPASS", helper)]
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .to_vec()
+        };
+        let plain = env(r"C:\Kuai\kuaid.exe");
+        assert_eq!(by_name(&plain, r"C:\Windows"), plain);
+        let odd = by_name(&env(r"C:\用户\kuaid.exe"), r"C:\Windows");
+        let get = |name: &str| odd.iter().find(|(key, _)| key == name).unwrap().1.clone();
+        assert_eq!(get("SSH_ASKPASS"), "kuaid.exe");
+        assert_eq!(get("PATH"), r"C:\用户;C:\Windows");
+        // git 的照旧
+        assert_eq!(get("GIT_ASKPASS"), r"C:\用户\kuaid.exe");
+        // 没开成密码转发的不动
+        assert!(by_name(&[], "").is_empty());
+    }
 
     #[test]
     fn 拆不出时照原文显示_不带那一问() {

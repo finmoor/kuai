@@ -310,7 +310,7 @@ pub fn generate(dir: &Path, name: &str, kind: &str, passphrase: &str) -> Result<
         true => run_keygen(&args),
         false => {
             let tag = answers::register_keygen(passphrase);
-            let mut env = askpass.to_vec();
+            let mut env = fr_core::askpass::ssh_env(&askpass);
             env.push((fr_core::askpass::TAG_ENV.to_string(), tag.clone()));
             let made = run_keygen_with(&args, &env);
             answers::forget(&tag);

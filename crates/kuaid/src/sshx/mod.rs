@@ -125,7 +125,7 @@ pub fn plan(
         path_text(&ssh::program()),
     ];
     program.append(&mut args);
-    let mut vars: Vec<(String, String)> = askpass_env.to_vec();
+    let mut vars = fr_core::askpass::ssh_env(&askpass_env);
     vars.extend(env.iter().cloned());
     vars.push((fr_core::askpass::TAG_ENV.to_string(), tag));
     match (hops.is_empty(), &via) {
