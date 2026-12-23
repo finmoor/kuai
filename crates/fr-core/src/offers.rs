@@ -531,6 +531,44 @@ pub fn anywhere(host: &str, kind: &str) -> Vec<Offer> {
         .collect()
 }
 
+/// 装着、现在不能用的插件带来的一样东西：主机、任务还用着它的，照样写得出名字（[`name_of`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Idle {
+    /// 哪一种（[`What::kind`]）
+    pub kind: String,
+    /// 「插件/编号」
+    pub key: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name_en: String,
+}
+
+/// 存在主机、预设、任务上的几种：插件停用以后还看得到。
+const STORED: [&str; 5] = ["connect", "reach", "job", "step", "runner"];
+
+impl Idle {
+    pub fn of(offer: &Offer) -> Option<Idle> {
+        let kind = offer.what.kind();
+        (STORED.contains(&kind) && !offer.name.is_empty()).then(|| Idle {
+            kind: kind.to_string(),
+            key: offer.key(),
+            name: offer.name.clone(),
+            name_en: offer.name_en.clone(),
+        })
+    }
+}
+
+/// 主机 `host` 上的 `插件/编号` 叫什么。插件停用了的也有，没装的没有。
+pub fn name_of(host: &str, kind: &str, key: &str) -> Option<String> {
+    let known = (anywhere(host, kind).into_iter()).find(|one| one.key() == key);
+    if let Some(offer) = known {
+        return Some(offer.shown().to_string());
+    }
+    let one =
+        (crate::program::idle(host).into_iter()).find(|one| one.kind == kind && one.key == key)?;
+    Some(crate::i18n::either(&one.name, &one.name_en, key).to_string())
+}
+
 /// 命令能放的位置：会话、文件（终端、对话里认出来的路径也是）、仓库、提交、分支的菜单，对话里一条消息的菜单，
 /// 网址的右键菜单，对话的输入框（打 `/`），快速打开。
 pub const WHERES: [&str; 9] = [

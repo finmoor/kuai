@@ -204,12 +204,12 @@ pub fn form_submit(fields: &str, typed: &str, set: &str) -> Result<String, JsErr
     Ok(answer(fr_core::form::submit(&fields, &typed, &set)))
 }
 
-/// 一台主机缺插件 `name`：写什么、能怎么办（[`remote::RemoteLack`]）；`list` 是 `plugin.list` 回的（JSON），`way` 是
-/// 主机的连接方式。
+/// 缺插件 `name`：写什么、能怎么办（[`remote::RemoteLack`]）；`list` 是 `plugin.list` 回的（JSON），`kind`、`key` 是
+/// 用着它带来的哪一样（[`remote::lacking`]）。
 #[wasm_bindgen]
-pub fn remote_lack(list: &str, name: &str, way: &str) -> Result<String, JsError> {
+pub fn plugin_lack(list: &str, kind: &str, name: &str, key: &str) -> Result<String, JsError> {
     let list: fr_core::plugins::Plugins = serde_json::from_str(list).map_err(bad)?;
-    Ok(json(&remote::lack(&list, name, way)))
+    Ok(json(&remote::lacking(&list, kind, name, key)))
 }
 
 /// 主机来源（[`fr_core::plugins::HostSource`] 的 JSON）：设置的表单、什么时候更新的、上次没更新成的原因；
@@ -649,13 +649,6 @@ pub fn server_way(store: &str, machine: &str, id: &str) -> Result<String, JsErro
 pub fn server_rows(store: &str, machine: &str, id: &str) -> Result<String, JsError> {
     let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
     Ok(json(&servers::server_rows(&store, machine, id)))
-}
-
-/// 缺插件 `name` 的主机写什么、能怎么办，同 [`remote_lack`]；`way` 是它的接入方式。
-#[wasm_bindgen]
-pub fn server_lack(list: &str, name: &str, way: &str) -> Result<String, JsError> {
-    let list: fr_core::plugins::Plugins = serde_json::from_str(list).map_err(bad)?;
-    Ok(json(&servers::lack(&list, name, way)))
 }
 
 /// 插件接入方式的表单（[`servers::ReachFormView`]）：`id` 空的是添加；没有这种接入方式是 `null`。
@@ -1741,13 +1734,15 @@ impl Host {
         Ok(json(&task_form::look(&self.board, &draft, host, self.root)))
     }
 
-    /// 「保存」要调的和存的是哪个任务（[`task_form::Save`]）；填得不对的是错误（说明）。`millis`：现在；
-    /// `can_check`：主机认得「运行前检查」。
-    pub fn task_save(&self, draft: &str, millis: f64, can_check: bool) -> Result<String, JsError> {
+    /// 「保存」要调的和存的是哪个任务：`{ok}`（[`task_form::Save`]）；填得不对的是 [`task_form::Miss`]。
+    /// `millis`：现在。
+    pub fn task_save(&self, draft: &str, millis: f64) -> Result<String, JsError> {
         let draft: task_form::Draft = serde_json::from_str(draft).map_err(bad)?;
-        (task_form::save(&self.board, &draft, self.root, millis as u64, can_check)
-            .map(|save| json(&save)))
-        .map_err(bad)
+        let saved = task_form::save(&self.board, &draft, self.root, millis as u64);
+        Ok(match saved {
+            Ok(save) => json(&serde_json::json!({ "ok": save })),
+            Err(miss) => json(&miss),
+        })
     }
 
     /// 不选仓库时请主机建临时目录要调的。

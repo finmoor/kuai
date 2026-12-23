@@ -134,6 +134,16 @@ pub fn either<'a>(zh: &'a str, en: &'a str, id: &'a str) -> &'a str {
     }
 }
 
+/// 几句话接成一段：英文两句之间空一格，中文不空。空的不算。
+pub fn sentences<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    let gap = match lang() {
+        Lang::En => " ",
+        Lang::Zh => "",
+    };
+    let parts: Vec<&str> = (parts.into_iter()).filter(|one| !one.is_empty()).collect();
+    parts.join(gap)
+}
+
 /// 中文原文 → 英文。文件在编译时嵌进程序。
 fn english() -> &'static HashMap<&'static str, &'static str> {
     static TABLE: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
@@ -262,7 +272,15 @@ fn system_is_chinese() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::fill;
+    use super::{Lang, fill, scoped, sentences};
+
+    #[test]
+    fn 几句话接成一段_英文中间空一格() {
+        let _en = scoped(Some(Lang::En));
+        assert_eq!(sentences(["One.", "", "Two."]), "One. Two.");
+        let _zh = scoped(Some(Lang::Zh));
+        assert_eq!(sentences(["一。", "二。"]), "一。二。");
+    }
 
     #[test]
     fn 占位符按名字填() {

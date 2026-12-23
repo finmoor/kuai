@@ -22,7 +22,7 @@ use fr_core::protocol::CaptureArea;
 use fr_core::term_text::{Row, Shade};
 
 /// 往回翻的内容留多少行。客户端接上时全部还原，所以不能太多
-const HISTORY: usize = 2000;
+const HISTORY: usize = fr_core::protocol::TERM_HISTORY;
 /// [`Screen::last_text`] 最多给这么多个字
 const LAST_TEXT: usize = 200;
 /// 没写完的转义序列最多记这么长（剪贴板序列可以很长），再长就不管了

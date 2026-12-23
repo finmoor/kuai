@@ -1914,7 +1914,7 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         let to = format!("{remote}/{remote_branch}");
-        let mut description = match &expect {
+        let what = match &expect {
             Some(_) => tf!("用本地的 {name} 覆盖 {to}。", name = &name, to = &to),
             None => tf!(
                 "将本地 {name} 推送到 {to}，新建远程分支。",
@@ -1922,12 +1922,11 @@ impl RepoView {
                 to = &to
             ),
         };
-        match &fetch_error {
-            None => description.push_str(tr("已获取远程最新状态。")),
-            Some(err) => {
-                description.push_str(&tf!("获取远程失败：{err}。以下基于上次获取的状态。", err))
-            }
-        }
+        let fetched = match &fetch_error {
+            None => tr("已获取远程最新状态。").to_string(),
+            Some(err) => tf!("获取远程失败：{err}。以下基于上次获取的状态。", err),
+        };
+        let description = fr_core::i18n::sentences([what.as_str(), &fetched]);
         let mut rows = Vec::new();
         if expect.is_some() {
             rows.push(match lost.total {

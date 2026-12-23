@@ -39,6 +39,7 @@ hint_en = "Only accepts requests from this host"
 id = "http"
 name = "收到 HTTP 请求"
 name_en = "HTTP request"
+icon = "icon.svg"
 
 [[trigger.field]]
 id = "path"

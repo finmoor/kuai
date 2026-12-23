@@ -346,6 +346,14 @@ impl Task {
         self.set_worktree(self.worktree);
     }
 
+    /// 改过步骤以后，让 `worktree`、`check` 两格跟着它们。
+    pub fn follow_steps(&mut self) {
+        let find = |key: &str| self.before.iter().find(|one| one.step == key);
+        let check = find(steps::CHECK).map(|step| step.line().to_string());
+        self.worktree = find(steps::WORKTREE).map(Step::base);
+        self.check = check.unwrap_or_default();
+    }
+
     /// 运行前检查改成 `line`，空的去掉。原来没有的放在最前面：不通过就不用建工作树。
     pub fn set_check(&mut self, line: &str) {
         let at = (self.before.iter()).position(|one| one.step == steps::CHECK);
@@ -746,6 +754,11 @@ impl RunState {
         }
     }
 
+    /// 还没跑完，自己会接着跑：在跑，在等代理、额度重置。
+    pub fn going(self) -> bool {
+        matches!(self, RunState::Running | RunState::Proxy | RunState::Quota)
+    }
+
     /// 没成。
     pub fn failed(self) -> bool {
         matches!(
@@ -778,7 +791,7 @@ impl RunState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunLook {
     pub state: crate::session_state::TermState,
-    /// 钩子报的状态；没报过是 None
+    /// 程序自己报的状态（[`crate::session_state::reported`]）；没有是 None
     pub hook: Option<crate::protocol::HookState>,
     /// 看过它最近一次输出以后的样子
     pub seen: bool,
@@ -786,7 +799,7 @@ pub struct RunLook {
 
 /// 这次运行现在怎么样。`term`：它的终端在会话列表里的样子（不在是 None）；`chat`：它名下的对话会话
 /// （[`Run::own_chat`]）在会话列表里报的状态（没有、不在是 None）；`online`：主机连着。
-/// 钩子报着状态的（Claude Code、Codex）照钩子；别的看屏幕：静默了没看过的可能还在想，算运行中。
+/// 程序报着状态的照它；别的看屏幕：静默了没看过的可能还在想，算运行中。
 /// 终端结束以后接着聊的：对话在等确认、在回答的照它，答完了、休眠着的仍是已完成。
 pub fn run_state(
     run: &Run,
@@ -1599,13 +1612,20 @@ pub fn task_dir_name(task_name: &str, taken: &[&str]) -> String {
     if is_device_name(&base) {
         base.push_str("-task");
     }
-    (1..)
+    spare_dir_name(&base, |name| {
+        taken.iter().any(|t| t.eq_ignore_ascii_case(name))
+    })
+}
+
+/// `base` 有人占着就加 `-2`、`-3`，直到没人占着。
+pub fn spare_dir_name(base: &str, used: impl Fn(&str) -> bool) -> String {
+    (1..1000)
         .map(|n| match n {
-            1 => base.clone(),
+            1 => base.to_string(),
             n => format!("{base}-{n}"),
         })
-        .find(|name| !taken.iter().any(|t| t.eq_ignore_ascii_case(name)))
-        .unwrap_or(base)
+        .find(|name| !used(name))
+        .unwrap_or_else(|| base.to_string())
 }
 
 /// 任务目录的名字能不能用：只有一层、不以点开头、没有路径里用不了的字符、不是 Windows 的设备名。

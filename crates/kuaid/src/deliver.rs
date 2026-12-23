@@ -3,6 +3,7 @@
 //!
 //! 程序画出界面以前收到的字，Claude Code 只放进输入框，跟着的回车不算数：等它起来、闲下来再交
 //! （[`wait_ready`]）；交了按回车，字还留在输入框里（启动慢，交的时候还没画出界面）再补按（[`deliver`]）。
+//! 发没发出去看屏幕，连着对话的（`crate::native`）还看记录：答得快的，屏幕上来不及看到它在干活。
 
 use std::time::{Duration, Instant};
 
@@ -110,21 +111,23 @@ pub(crate) fn deliver(
     if !takes_input(session, program) {
         return false;
     }
+    let at = fr_core::store::now_ms();
     write(b"\r".to_vec());
-    confirm(session, program, || write(b"\r".to_vec()));
+    confirm(session, program, at, || write(b"\r".to_vec()));
     true
 }
 
-/// 按了回车以后看 [`SENT_CHECK`]：干起活来就是发出去了；字还留在输入框里、屏幕静了 [`DRAFT_QUIET`]、
-/// 程序闲着，再按回车（`press`）。有人接着打字就不管了。
-fn confirm(session: &Session, program: Option<&str>, press: impl Fn()) {
+/// `at` 按了回车以后看 [`SENT_CHECK`]：干起活来、记录里有了这句就是发出去了；字还留在输入框里、屏幕静了
+/// [`DRAFT_QUIET`]、程序闲着，再按回车（`press`）。有人接着打字就不管了。
+fn confirm(session: &Session, program: Option<&str>, at: u64, press: impl Fn()) {
     let mut keys = session.keystrokes();
     let mut pressed = Instant::now();
     let mut retries = 0;
     while pressed.elapsed() < SENT_CHECK {
         std::thread::sleep(Duration::from_millis(250));
         let glance = session.glance();
-        if !glance.alive || session.keystrokes() != keys || busy(session) {
+        let sent = busy(session) || session.said() >= at;
+        if !glance.alive || session.keystrokes() != keys || sent {
             return;
         }
         let settled = glance.quiet.is_some_and(|quiet| quiet >= DRAFT_QUIET);

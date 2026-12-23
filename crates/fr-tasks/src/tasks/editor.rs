@@ -291,8 +291,6 @@ pub(crate) struct TaskEditor {
     trust_on_save: bool,
     /// 编辑、复制的那个任务原来的：任务种类、步骤照它留着（这里还没有这几栏）
     kept: model::Task,
-    /// 新任务的目录名后面的几位随机字符：删了再建同名任务、两台电脑同时建同名任务，目录不重
-    dir_tag: String,
     /// 模型的列表开着
     models_open: bool,
     /// 模型列表里的搜索框
@@ -304,22 +302,6 @@ pub(crate) struct TaskEditor {
     /// 「触发器」一栏
     trigger: Entity<TriggerField>,
     _subscriptions: Vec<Subscription>,
-}
-
-/// 新任务目录名后面的四位随机字符（小写字母和数字）。
-fn new_dir_tag() -> String {
-    let mut seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos())
-        ^ u128::from(std::process::id()) << 64;
-    (0..4)
-        .map(|_| {
-            seed = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            char::from_digit(((seed >> 33) % 36) as u32, 36).unwrap_or('x')
-        })
-        .collect()
 }
 
 /// 模型列表在哪：主机、程序、预设的命令。
@@ -652,7 +634,6 @@ impl TaskEditor {
             kept_dir,
             trust_on_save,
             kept: base.clone(),
-            dir_tag: new_dir_tag(),
             models_open: false,
             model_query,
             model_width: Rc::new(Cell::new(px(0.))),
@@ -738,8 +719,8 @@ impl TaskEditor {
             .is_some_and(|machine| self.app.read(cx).live_conn(machine).is_some())
     }
 
-    /// 没选仓库时运行的目录名：编辑的任务原来就没选仓库的用原来的，别的按名称起、后面加随机字符
-    /// （已删的任务留下的目录、同时新建的同名任务都不会被接管），和这台主机上别的任务的不重。
+    /// 没选仓库时运行的目录名：编辑的任务原来就没选仓库的用原来的，别的按名称起，和这台主机上别的
+    /// 任务的不重。删了的任务留着文件的目录由 kuaid 避开（保存时再加序号）。
     fn dir_name(&self, cx: &App) -> String {
         if let Some(dir) = &self.kept_dir {
             return dir.clone();
@@ -757,8 +738,7 @@ impl TaskEditor {
             })
             .unwrap_or_default();
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
-        let base = model::task_dir_name(&self.name.read(cx).value(), &[]);
-        model::task_dir_name(&format!("{base}-{}", self.dir_tag), &taken)
+        model::task_dir_name(&self.name.read(cx).value(), &taken)
     }
 
     /// 实际运行的程序和它的命令：自定义的看写的命令，不然看预设。
@@ -1612,10 +1592,12 @@ impl TaskEditor {
             .repo_name(&fr_ui::machines::own_entry(machine, windows, repo))
             .to_string();
         let program = program.name;
-        let mut after = tr("信任后将启用项目设置（钩子、MCP 服务器等）。").to_string();
-        if self.worktree {
-            after.push_str(tr("新工作树也将自动信任。"));
-        }
+        let trees = match self.worktree {
+            true => tr("新工作树也将自动信任。"),
+            false => "",
+        };
+        let after =
+            fr_core::i18n::sentences([tr("信任后将启用项目设置（钩子、MCP 服务器等）。"), trees]);
         Some(
             v_flex()
                 .gap(px(6.))

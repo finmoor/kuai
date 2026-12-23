@@ -156,8 +156,7 @@ pub fn server_way(store: &Store, machine: &str, id: &str) -> Option<ServerWay> {
 
 /// 接入方式写给人看的名字；缺插件的是编号。
 pub fn reach_name(machine: &str, reach: &Reach) -> String {
-    let known = offer(machine, &reach.kind());
-    known.map_or_else(|| reach.kind(), |one| one.shown().to_string())
+    offers::name_of(machine, "reach", &reach.kind()).unwrap_or_else(|| reach.kind())
 }
 
 /// 一台主机缺插件 `name`（同 [`crate::remote::lack`]）：`way` 是它的接入方式（[`ServerWay::id`]）。

@@ -1,16 +1,23 @@
-//! 新建、编辑定时任务的表单。界面只管填（[`Draft`]），这里给选项和跟着填的内容变的说明
-//! （[`look`]：能选哪些确认方式、将运行什么命令、接下来几次在什么时候），保存时收拢成任务
+//! 新建、编辑定时任务的表单，分四页（[`Page`]）。界面只管填（[`Draft`]），这里给选项和跟着填的内容变的说明
+//! （[`look`]：能选哪些确认方式、将运行什么命令、接下来几次在什么时候、前后步骤各写什么），保存时收拢成任务
 //! （[`save`]）。规矩和电脑版的编辑器、命令行的 `kuai task add` 是同一套：命令按预设、模型、思考
-//! 深度、确认方式拼（[`fr_core::task::compose`]），能不能存由 [`fr_core::tasks::check`] 说了算。
+//! 深度、确认方式拼（[`fr_core::task::compose`]），步骤、规则照 [`fr_front::task_edit`]，能不能存由
+//! [`fr_core::tasks::check`] 说了算。
 
 use anyhow::{Result, anyhow, bail};
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, trc};
 use fr_core::preset::{self, Preset};
 use fr_core::program::Program;
+use fr_core::runners::Picked;
 use fr_core::schedule::{Date, Schedule, Time, Wall};
+use fr_core::steps::{self, Step, When};
 use fr_core::task::{self, Confirm, Launch, PromptVia};
-use fr_core::tasks::{self, Missed, Overlap, PresetRef, Task, TaskOp, WorktreeBase};
+use fr_core::tasks::{self, Missed, Overlap, PresetRef, Task, TaskOp};
 use fr_core::{task_text, tf};
+use fr_front::form::FormCell;
+use fr_front::task_edit::{
+    AskChoice, Filling, KindChoice, Kit, RulesDraft, StepRow, Unit, asks, steps_text,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -29,6 +36,9 @@ pub struct Draft {
     pub prompt: String,
     /// 仓库；空的是不选仓库，在任务目录里运行
     pub repo: String,
+    /// 运行什么：`key` 空的是 AI 程序（下面那几样），别的是命令、插件带来的任务种类
+    #[serde(default)]
+    pub job: Filling,
     /// 预设的 id
     pub preset: String,
     pub model: String,
@@ -45,10 +55,16 @@ pub struct Draft {
     /// 每周的哪几天：0 是周日……6 是周六
     pub days: Vec<u32>,
     pub cron: String,
-    /// 每次运行新建工作树
-    pub worktree: bool,
-    pub base: WorktreeBase,
-    pub check: String,
+    /// 运行前、运行后的步骤
+    #[serde(default)]
+    pub before: Vec<Filling>,
+    #[serde(default)]
+    pub after: Vec<Filling>,
+    #[serde(default)]
+    pub rules: RulesDraft,
+    /// 在哪个运行环境里；没有是照预设的
+    #[serde(default)]
+    pub runner: Option<Picked>,
     pub missed: Missed,
     pub overlap: Overlap,
     pub keep: u32,
@@ -81,9 +97,56 @@ pub enum Kind {
     Manual,
 }
 
+/// 编辑框的四页。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Page {
+    /// 运行内容
+    Content,
+    /// 运行时间
+    Time,
+    /// 前后步骤
+    Steps,
+    /// 运行规则
+    Rules,
+}
+
+/// 各页现在的设置，写成一句。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Briefs {
+    pub content: String,
+    /// 时间没填对的是空的
+    pub time: String,
+    pub steps: String,
+    pub rules: String,
+}
+
 /// 跟着填的内容变的选项和说明。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Look {
+    pub briefs: Briefs,
+    /// 运行内容能选的几种
+    pub jobs: Vec<KindChoice>,
+    /// 选的那种（不是 AI 程序）要填的几格
+    pub job_cells: Vec<FormCell>,
+    /// 「运行」一行：运行的叫什么、后面的一句（提示词、命令的第一行）、后面那句是命令
+    pub run_name: String,
+    /// AI 程序的图标；别的照 `jobs` 里的
+    pub run_icon: Option<IconView>,
+    pub run_text: String,
+    pub run_code: bool,
+    /// 命令类下面的说明
+    pub job_note: String,
+    pub before: Vec<StepRow>,
+    pub after: Vec<StepRow>,
+    /// 「添加步骤」能加的几种
+    pub add_before: Vec<KindChoice>,
+    pub add_after: Vec<KindChoice>,
+    /// 自动回答能答的几类
+    pub asks: Vec<AskChoice>,
+    /// 等待回答的时限按什么写、到了怎么办
+    pub units: Vec<Choice<Unit>>,
+    pub wait_note: String,
     pub presets: Vec<PresetChoice>,
     pub repos: Vec<RepoView>,
     /// 预设的程序认得、能在命令里加模型
@@ -103,8 +166,6 @@ pub struct Look {
     pub prompt_via: String,
     /// 不选仓库时在哪运行
     pub place_note: String,
-    /// 选了「在新工作树中运行」时的说明
-    pub worktree_note: String,
     /// 按哪台的时间、下次什么时候
     pub time_note: String,
     /// 表达式接下来几次
@@ -119,8 +180,6 @@ pub struct Look {
     pub overlap: Vec<Choice<Overlap>>,
     /// 保留几次会话（0 是全部）
     pub keeps: Vec<Choice<u32>>,
-    /// 位置前面写的主机（「名字（UTC+8）」）
-    pub host_label: String,
     /// 程序会问信任、选了仓库：「尚未信任」那一块（问主机 `trust.get`）；不用问的是 None
     pub trust: Option<TrustNote>,
     /// 模型能填：认得出程序、不是自定义命令
@@ -139,8 +198,6 @@ pub struct Look {
     pub busy_note: String,
     /// 交互的 AI 程序：没有「保留会话」，闲置结束
     pub stays: bool,
-    /// 「更多选项」收着时写的改过的几样（「· 运行前检查、完成时通知」）；没改的是空的
-    pub more_changed: String,
     /// 提示词作为参数（「将运行」后面带参数的牌子）
     pub prompt_arg: bool,
     /// 现在填的时间写成表达式（切到「高级」时带过去）；写不成的是空的
@@ -218,6 +275,16 @@ fn chosen(board: &Board, draft: &Draft) -> Option<PresetRef> {
         })
 }
 
+/// 新任务选着的预设：头一个 AI 程序的。
+fn first_preset(board: &Board) -> String {
+    let presets = listed(board);
+    (presets.iter())
+        .find(|preset| Program::with_args(&preset.run()).is_some())
+        .or(presets.first())
+        .map(|preset| preset.id.clone())
+        .unwrap_or_default()
+}
+
 /// 主机现在的本地时间；还没收到任务那一份时不知道。
 fn host_now(board: &Board) -> Option<Wall> {
     (board.task_file().clock.as_ref()).map(|clock| clock.host_now())
@@ -243,16 +310,13 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
         Date::new(now.year, now.month, now.day).to_string()
     });
     if id.is_empty() {
-        let presets = listed(board);
-        let preset = (presets.iter())
-            .find(|preset| Program::with_args(&preset.run()).is_some())
-            .or(presets.first());
         return Ok(Draft {
             id: String::new(),
             name: String::new(),
             prompt: String::new(),
             repo: String::new(),
-            preset: preset.map(|preset| preset.id.clone()).unwrap_or_default(),
+            job: Filling::default(),
+            preset: first_preset(board),
             model: String::new(),
             effort: String::new(),
             confirm: Confirm::Default,
@@ -263,9 +327,10 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
             time: "09:00".into(),
             days: vec![1],
             cron: String::new(),
-            worktree: false,
-            base: WorktreeBase::Head,
-            check: String::new(),
+            before: Vec::new(),
+            after: Vec::new(),
+            rules: RulesDraft::default(),
+            runner: None,
             missed: Missed::CatchUp,
             overlap: Overlap::Skip,
             keep: 3,
@@ -296,7 +361,12 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
         name: task.name.clone(),
         prompt: task.prompt.clone(),
         repo: task.repo.clone(),
-        preset: task.preset.id.clone(),
+        job: (task.job.as_ref()).map(Filling::from).unwrap_or_default(),
+        // 命令类的没有预设：换成 AI 程序时选着头一个
+        preset: match task.job.is_some() && task.preset.id.is_empty() {
+            true => first_preset(board),
+            false => task.preset.id.clone(),
+        },
         model: task.model.clone(),
         effort: task.effort.clone(),
         confirm: task.confirm,
@@ -310,9 +380,10 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
         time,
         days,
         cron: cron.to_string(),
-        worktree: task.worktree.is_some(),
-        base: task.worktree.unwrap_or_default(),
-        check: task.check.clone(),
+        before: task.before.iter().map(Filling::from).collect(),
+        after: task.after.iter().map(Filling::from).collect(),
+        rules: RulesDraft::from(&task.rules),
+        runner: task.runner.clone(),
         missed: task.missed,
         overlap: task.overlap,
         keep: task.keep,
@@ -405,12 +476,6 @@ fn launch_of(draft: &Draft, preset: Option<&PresetRef>, root: bool) -> Launch {
     )
 }
 
-/// 仓库路径的最后一段。
-fn leaf(path: &str) -> &str {
-    let path = path.trim_end_matches(['/', '\\']);
-    path.rsplit(['/', '\\']).next().unwrap_or(path)
-}
-
 /// 不选仓库的任务在哪个目录里运行：编辑的照旧，新建的按名称起。
 fn dir_name(board: &Board, draft: &Draft) -> String {
     let file = board.task_file();
@@ -423,6 +488,8 @@ fn dir_name(board: &Board, draft: &Draft) -> String {
 
 /// 选项和说明。`host`：这台主机的名称；`root`：它的常驻进程以 root 运行。
 pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
+    let kit = Kit::of(board.machine());
+    let ai = draft.job.key.is_empty();
     let preset = chosen(board, draft);
     let mut presets: Vec<PresetChoice> = listed(board)
         .iter()
@@ -496,13 +563,6 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
         ),
         false => String::new(),
     };
-    let worktree_note = match draft.worktree && !draft.repo.is_empty() {
-        true => tf!(
-            "每次新建工作树 {repo}.worktrees/任务名-月日-时分 及同名分支，未提交改动不受影响。会话结束时仅删除无改动的工作树。",
-            repo = leaf(&draft.repo)
-        ),
-        false => String::new(),
-    };
     let schedule = schedule_of(draft);
     let clock = board.task_file().clock.as_ref();
     let now = clock.map(|clock| clock.host_now());
@@ -561,15 +621,19 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
         }
         _ => String::new(),
     };
-    let stays = Program::with_args(&launch.command).or(program).is_some() && !launch.exits;
+    let stays = ai && Program::with_args(&launch.command).or(program).is_some() && !launch.exits;
     let trust = (program.filter(|program| program.asks_trust()))
-        .filter(|_| !draft.repo.is_empty() && !draft.custom)
+        .filter(|_| ai && !draft.repo.is_empty() && !draft.custom)
         .and_then(|program| {
             let command = task::program_prefix(&preset.as_ref()?.command)?.to_string();
-            let mut after = tr("信任后将启用项目设置（钩子、MCP 服务器等）。").to_string();
-            if draft.worktree {
-                after.push_str(tr("新工作树也将自动信任。"));
-            }
+            let trees = match draft.before.iter().any(|one| one.key == steps::WORKTREE) {
+                true => tr("新工作树也将自动信任。"),
+                false => "",
+            };
+            let after = fr_core::i18n::sentences([
+                tr("信任后将启用项目设置（钩子、MCP 服务器等）。"),
+                trees,
+            ]);
             Some(TrustNote {
                 ask: tasks::TrustAsk {
                     command,
@@ -585,24 +649,10 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
                 after,
             })
         });
-    // 收着时把改过的写在后面，免得看不见（同电脑版 `render_more`）
-    let mut changed: Vec<String> = Vec::new();
-    if !draft.check.trim().is_empty() {
-        changed.push(tr("运行前检查").to_string());
-    }
-    if draft.custom {
-        changed.push(tr("确认方式：命令指定").to_string());
-    } else if draft.confirm != Confirm::Default {
-        changed.push(task_text::confirm(draft.confirm).to_string());
-    }
-    if draft.keep != 3 && !stays {
-        changed.push(tf!("保留会话：{n}", n = task_text::keep(draft.keep)));
-    }
-    if draft.notify_done {
-        changed.push(tr("完成时通知").to_string());
-    }
     let busy_note = match (&schedule, &now) {
-        (Ok(schedule), Some(now)) if draft.kind == Kind::Cron && schedule.per_day(now) > 24. => {
+        (Ok(schedule), Some(now))
+            if ai && draft.kind == Kind::Cron && schedule.per_day(now) > 24. =>
+        {
             tf!(
                 "每天约 {n} 次，每次运行均消耗额度。",
                 n = format!("{:.0}", schedule.per_day(now))
@@ -610,11 +660,58 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
         }
         _ => String::new(),
     };
+    let run_name = match (ai, program, &preset) {
+        (false, ..) => kit.job_name(&draft.job.key),
+        // 自定义的命令和预设不一定是一回事
+        (true, Some(program), _) if draft.custom => program.name.to_string(),
+        (true, _, Some(preset)) if !draft.custom && !preset.name.is_empty() => preset.name.clone(),
+        (true, Some(program), _) => program.name.to_string(),
+        (true, None, _) => trc("种类", "AI 程序").to_string(),
+    };
+    let run_icon = match program {
+        _ if !ai => None,
+        Some(program) if draft.custom => Some(icon_view(program.logo.unwrap_or("prompt"), None)),
+        _ => (presets.iter())
+            .find(|one| one.id == draft.preset)
+            .map(|one| one.icon.clone()),
+    };
+    let first = |text: &str| text.trim().lines().next().unwrap_or_default().to_string();
+    let place = match draft.repo.is_empty() {
+        true => tr("不选仓库").to_string(),
+        false => board.name_of(crate::board::GroupKind::Repo, &draft.repo),
+    };
     Look {
-        host_label: match clock {
-            Some(clock) => tf!("{name}（{zone}）", name = host, zone = clock.offset_text()),
-            None => host.to_string(),
+        briefs: Briefs {
+            content: format!("{run_name} · {place}"),
+            time: (schedule.as_ref().ok())
+                .map(task_text::schedule)
+                .unwrap_or_default(),
+            steps: steps_text(draft.before.len(), draft.after.len()),
+            rules: draft.rules.text(ai),
         },
+        jobs: kit.jobs(&draft.job.key),
+        job_cells: kit.job_cells(&draft.job),
+        run_text: match ai {
+            true => first(&draft.prompt),
+            false => kit.job_text(&draft.job),
+        },
+        run_code: draft.job.key == steps::COMMAND,
+        run_name,
+        run_icon,
+        job_note: match draft.job.key == steps::COMMAND {
+            true => tf!(
+                "退出码为 0 时算作成功。输出保留最后 {n} 行。",
+                n = fr_core::protocol::TERM_HISTORY
+            ),
+            false => String::new(),
+        },
+        before: kit.rows(When::Before, &draft.before, &draft.repo),
+        after: kit.rows(When::After, &draft.after, &draft.repo),
+        add_before: kit.addable(When::Before, &draft.before, &draft.repo),
+        add_after: kit.addable(When::After, &draft.after, &draft.repo),
+        asks: asks(),
+        units: Unit::ALL.map(|unit| choice(unit, unit.label())).into(),
+        wait_note: draft.rules.wait_note(),
         trust,
         model_usable: usable_model,
         model_problem: match usable_model {
@@ -643,10 +740,6 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
         confirm_name: task_text::confirm(draft.confirm).to_string(),
         busy_note,
         stays,
-        more_changed: match changed.is_empty() {
-            true => String::new(),
-            false => format!("· {}", changed.join(tr("、"))),
-        },
         prompt_arg: launch.prompt == PromptVia::Arg,
         cron_text: (schedule.as_ref().ok())
             .and_then(|schedule| schedule.cron_text())
@@ -665,7 +758,6 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
         prompt_chip: task_text::prompt_chip(&launch),
         prompt_via: prompt_via.to_string(),
         place_note,
-        worktree_note,
         time_note,
         next,
         schedule_problem: match schedule {
@@ -706,6 +798,35 @@ pub struct Save {
     pub id: String,
 }
 
+/// 没填对的：说什么、在哪一页、是哪一步（`before/0`；不是步骤的是空的）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Miss {
+    pub error: String,
+    pub page: Page,
+    pub step: String,
+}
+
+impl Page {
+    fn miss(self, error: impl ToString) -> Miss {
+        Miss {
+            error: error.to_string(),
+            page: self,
+            step: String::new(),
+        }
+    }
+}
+
+/// 一段步骤收成任务上的。
+fn steps_of(kit: &Kit, when: When, list: &[Filling]) -> Result<Vec<Step>, Miss> {
+    let one = |(at, one): (usize, &Filling)| {
+        kit.step(one, when).map_err(|problem| Miss {
+            step: format!("{}/{at}", when.id()),
+            ..Page::Steps.miss(format!("{} · {problem}", kit.step_name(&one.key)))
+        })
+    };
+    list.iter().enumerate().map(one).collect()
+}
+
 /// 新任务的 id：`task` 加毫秒数，重了往后加（同命令行）。
 fn new_id(file: &tasks::TaskFile, millis: u64) -> String {
     (millis..)
@@ -714,40 +835,58 @@ fn new_id(file: &tasks::TaskFile, millis: u64) -> String {
         .unwrap_or_default()
 }
 
-/// 「保存」要调的（`task.apply`）；缺了、填错了的是 Err（说明）。`millis`：现在（1970 年以来的毫秒数，
-/// 给新任务起 id）；`can_check`：主机认得「运行前检查」（不认得的编辑时原样留着）。
-pub fn save(
-    board: &Board,
-    draft: &Draft,
-    root: bool,
-    millis: u64,
-    can_check: bool,
-) -> Result<Save> {
+/// 「保存」要调的（`task.apply`）；缺了、填错了的是 Err。`millis`：现在（1970 年以来的毫秒数，给新任务起 id）。
+pub fn save(board: &Board, draft: &Draft, root: bool, millis: u64) -> Result<Save, Miss> {
     let file = board.task_file();
     let old = match draft.id.is_empty() {
         true => None,
         false => Some(
-            file.task(&draft.id)
-                .ok_or_else(|| anyhow!(tf!("任务 {id} 不存在", id = draft.id.as_str())))?,
+            (file.task(&draft.id))
+                .ok_or_else(|| tf!("任务 {id} 不存在", id = draft.id.as_str()))
+                .map_err(|gone| Page::Content.miss(gone))?,
         ),
     };
+    let kit = Kit::of(board.machine());
+    let ai = draft.job.key.is_empty();
     let name = draft.name.trim().to_string();
-    let prompt = draft.prompt.trim().to_string();
     if name.is_empty() {
-        bail!(tr("请填写名称"));
+        return Err(Page::Content.miss(tr("请填写名称")));
     }
-    if prompt.is_empty() {
-        bail!(tr("请填写提示词"));
+    let job = kit.job(&draft.job).map_err(|err| Page::Content.miss(err))?;
+    // 提示词、预设、模型这几样只有 AI 程序有
+    let prompt = match ai {
+        true => draft.prompt.trim().to_string(),
+        false => String::new(),
+    };
+    if ai && prompt.is_empty() {
+        return Err(Page::Content.miss(tr("请填写提示词")));
     }
-    let preset = chosen(board, draft).ok_or_else(|| anyhow!(tr("请选择终端预设").to_string()))?;
-    let launch = launch_of(draft, Some(&preset), root);
-    if draft.custom && launch.command.is_empty() {
-        bail!(tr("请填写命令"));
+    let (preset, launch) = match ai {
+        true => {
+            let preset = chosen(board, draft);
+            let preset = preset.ok_or_else(|| Page::Content.miss(tr("请选择终端预设")))?;
+            let launch = launch_of(draft, Some(&preset), root);
+            (preset, launch)
+        }
+        false => (PresetRef::default(), task::custom_launch("")),
+    };
+    if ai && draft.custom && launch.command.is_empty() {
+        return Err(Page::Content.miss(tr("请填写命令")));
     }
-    let schedule = schedule_of(draft)?;
-    let program = program_of(draft, Some(&preset));
+    let schedule = schedule_of(draft).map_err(|err| Page::Time.miss(err))?;
+    let program = program_of(draft, Some(&preset)).filter(|_| ai);
     let (model, effort) = model_used(draft, program);
     let repo = draft.repo.trim().to_string();
+    let before = steps_of(&kit, When::Before, &draft.before)?;
+    let after = steps_of(&kit, When::After, &draft.after)?;
+    let tree = before.iter().position(|one| one.step == steps::WORKTREE);
+    if let Some(at) = tree.filter(|_| repo.is_empty()) {
+        return Err(Miss {
+            step: format!("{}/{at}", When::Before.id()),
+            ..Page::Steps.miss(tr("无仓库的任务不能在新工作树中运行"))
+        });
+    }
+    let rules = (draft.rules.collect(ai)).map_err(|err| Page::Rules.miss(err))?;
     let dir = match repo.is_empty() {
         true => dir_name(board, draft),
         false => String::new(),
@@ -770,7 +909,7 @@ pub fn save(
         },
         name,
         prompt,
-        worktree: (draft.worktree && !repo.is_empty()).then_some(draft.base),
+        worktree: None,
         repo,
         dir,
         trust,
@@ -779,22 +918,18 @@ pub fn save(
         effort,
         confirm: confirm_used(draft, program, root),
         launch,
-        custom: draft.custom,
+        custom: ai && draft.custom,
         // Windows 主机上用哪个 shell：编辑的照旧，新建的由主机定
         shell: old.map(|old| old.shell.clone()).unwrap_or_default(),
         // 运行过停用了的一次性任务改了时间算重新安排
         enabled: old.is_none_or(|old| old.enabled_after(&schedule)),
         schedule,
-        check: match (can_check, old) {
-            (true, _) => draft.check.trim().to_string(),
-            (false, Some(old)) => old.check.clone(),
-            (false, None) => String::new(),
-        },
-        job: old.and_then(|old| old.job.clone()),
-        before: old.map(|old| old.before.clone()).unwrap_or_default(),
-        after: old.map(|old| old.after.clone()).unwrap_or_default(),
-        rules: old.map(|old| old.rules.clone()).unwrap_or_default(),
-        runner: old.and_then(|old| old.runner.clone()),
+        check: String::new(),
+        job,
+        before,
+        after,
+        rules,
+        runner: draft.runner.clone(),
         missed: draft.missed,
         overlap: draft.overlap,
         keep: draft.keep,
@@ -802,8 +937,8 @@ pub fn save(
         rev: old.map_or(0, |old| old.rev),
         on: draft.on.clone(),
     };
-    task.follow_cells();
-    tasks::check(&task)?;
+    task.follow_steps();
+    tasks::check(&task).map_err(|err| Page::Content.miss(err))?;
     let new = old.is_none();
     let id = task.id.clone();
     let op = TaskOp::Set {
@@ -1110,6 +1245,99 @@ mod tests {
         serde_json::from_value(save.call.params["ops"][0]["task"].clone()).unwrap()
     }
 
+    fn filling(key: &str, typed: &[(&str, &str)]) -> Filling {
+        Filling {
+            key: key.into(),
+            typed: Some(
+                (typed.iter())
+                    .map(|(id, text)| (id.to_string(), text.to_string()))
+                    .collect(),
+            ),
+            ..Filling::default()
+        }
+    }
+
+    #[test]
+    fn 命令类的_不要提示词和预设_只留重试() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let mut board = board();
+        let mut draft = draft(&board, "").unwrap();
+        draft.name = "每日备份".into();
+        draft.model = "opus".into();
+        draft.job = filling(steps::COMMAND, &[("line", "")]);
+        let miss = save(&board, &draft, false, 1).unwrap_err();
+        assert_eq!(
+            (miss.page, miss.error.as_str()),
+            (Page::Content, "请填写「命令」")
+        );
+        draft.job = filling(steps::COMMAND, &[("line", "./backup.sh\n./verify.sh")]);
+        draft.rules.limited = true;
+        draft.rules.retry = true;
+        let look = look(&board, &draft, "dev", false);
+        assert_eq!(look.briefs.content, "命令 · 不选仓库");
+        assert_eq!(
+            (look.run_text.as_str(), look.run_code),
+            ("./backup.sh", true)
+        );
+        assert_eq!(look.briefs.rules, "重试 2 次");
+        assert!(look.trust.is_none() && !look.stays);
+        let mut task = saved(&save(&board, &draft, false, 1).unwrap());
+        assert_eq!(
+            task.job.as_ref().unwrap().line(),
+            "./backup.sh\n./verify.sh"
+        );
+        assert!(task.preset.id.is_empty() && task.model.is_empty() && !task.trust);
+        assert_eq!((task.rules.wait, task.rules.retry.unwrap().times), (0, 2));
+
+        // 再打开还是它；换成 AI 程序时选着头一个预设
+        task.rev = 3;
+        board.set_tasks(&TaskFile {
+            tasks: vec![task.clone()],
+            ..TaskFile::default()
+        });
+        let again = super::draft(&board, &task.id).unwrap();
+        assert_eq!(again.job.values["line"], json!("./backup.sh\n./verify.sh"));
+        assert_eq!(again.preset, "claude");
+        assert_eq!(saved(&save(&board, &again, false, 1).unwrap()), task);
+    }
+
+    #[test]
+    fn 前后步骤_运行规则_没填对的说在哪一页哪一步() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let board = board();
+        let mut draft = filled(&board);
+        draft.repo = "/src/demo".into();
+        draft.before = vec![
+            filling(steps::CHECK, &[("line", "git diff --quiet")]),
+            filling(steps::WORKTREE, &[("base", "remote")]),
+        ];
+        draft.after = vec![filling(steps::COMMAND, &[("line", ""), ("limit", "5")])];
+        let miss = save(&board, &draft, false, 1).unwrap_err();
+        assert_eq!((miss.page, miss.step.as_str()), (Page::Steps, "after/0"));
+        assert_eq!(miss.error, "运行命令 · 请填写「命令」");
+        draft.after[0] = filling(steps::COMMAND, &[("line", "npm test"), ("limit", "5")]);
+        let look = look(&board, &draft, "dev", false);
+        assert_eq!(look.briefs.steps, "运行前 2 · 运行后 1");
+        assert!(look.trust.unwrap().after.contains("新工作树"));
+        let task = saved(&save(&board, &draft, false, 1).unwrap());
+        assert_eq!(task.check, "git diff --quiet");
+        assert_eq!(task.worktree, Some(tasks::WorktreeBase::Remote));
+        assert_eq!((task.before.len(), task.after[0].limit()), (2, 5));
+
+        draft.repo.clear();
+        let miss = save(&board, &draft, false, 1).unwrap_err();
+        assert_eq!((miss.page, miss.step.as_str()), (Page::Steps, "before/1"));
+        draft.before.truncate(1);
+        draft.rules.limited = true;
+        draft.rules.wait = "0".into();
+        assert_eq!(
+            save(&board, &draft, false, 1).unwrap_err().page,
+            Page::Rules
+        );
+        draft.time = "x".into();
+        assert_eq!(save(&board, &draft, false, 1).unwrap_err().page, Page::Time);
+    }
+
     #[test]
     fn 新建_默认选头一个_ai_程序_每天九点_命令照预设拼() {
         let board = board();
@@ -1118,7 +1346,7 @@ mod tests {
         draft.model = "opus".into();
         draft.effort = "high".into();
         draft.confirm = Confirm::ReadOnly;
-        let done = save(&board, &draft, false, 1_000, true).unwrap();
+        let done = save(&board, &draft, false, 1_000).unwrap();
         assert_eq!(done.call.method, "task.apply");
         assert_eq!(done.call.params["ops"][0]["new"], true);
         assert_eq!(done.id, "task1000");
@@ -1144,13 +1372,13 @@ mod tests {
         let board = board();
         let mut draft = filled(&board);
         draft.name = " ".into();
-        assert!(save(&board, &draft, false, 1, true).is_err());
+        assert!(save(&board, &draft, false, 1).is_err());
         let mut draft = filled(&board);
         draft.prompt.clear();
-        assert!(save(&board, &draft, false, 1, true).is_err());
+        assert!(save(&board, &draft, false, 1).is_err());
         let mut draft = filled(&board);
         draft.time = "25:00".into();
-        assert!(save(&board, &draft, false, 1, true).is_err());
+        assert!(save(&board, &draft, false, 1).is_err());
         assert!(
             !look(&board, &draft, "host", false)
                 .schedule_problem
@@ -1159,11 +1387,11 @@ mod tests {
         let mut draft = filled(&board);
         draft.kind = Kind::Weekly;
         draft.days.clear();
-        assert!(save(&board, &draft, false, 1, true).is_err());
+        assert!(save(&board, &draft, false, 1).is_err());
         let mut draft = filled(&board);
         draft.kind = Kind::Cron;
         draft.cron = "* * *".into();
-        assert!(save(&board, &draft, false, 1, true).is_err());
+        assert!(save(&board, &draft, false, 1).is_err());
     }
 
     #[test]
@@ -1174,7 +1402,7 @@ mod tests {
         draft.command = "claude --model sonnet".into();
         draft.model = "opus".into();
         draft.confirm = Confirm::SkipAll;
-        let task = saved(&save(&board, &draft, false, 1, true).unwrap());
+        let task = saved(&save(&board, &draft, false, 1).unwrap());
         assert_eq!(task.launch.command, "claude --model sonnet");
         assert!(task.model.is_empty());
         assert_eq!(task.confirm, Confirm::Default);
@@ -1190,7 +1418,7 @@ mod tests {
         first.kind = Kind::Weekly;
         first.days = vec![5, 1];
         first.time = "07:30".into();
-        let mut task = saved(&save(&board, &first, false, 42, true).unwrap());
+        let mut task = saved(&save(&board, &first, false, 42).unwrap());
         task.rev = 7;
         task.enabled = false;
         board.set_tasks(&TaskFile {
@@ -1202,7 +1430,7 @@ mod tests {
         assert_eq!(again.days, vec![1, 5]);
         assert_eq!(again.time, "07:30");
         again.name = "改名".into();
-        let done = save(&board, &again, false, 99, true).unwrap();
+        let done = save(&board, &again, false, 99).unwrap();
         assert!(done.call.params["ops"][0].get("new").is_none());
         let changed = saved(&done);
         assert_eq!((changed.id.as_str(), changed.rev), (task.id.as_str(), 7));
@@ -1216,9 +1444,9 @@ mod tests {
         let board = board();
         let mut draft = filled(&board);
         draft.confirm = Confirm::SkipAll;
-        let as_user = saved(&save(&board, &draft, false, 1, true).unwrap());
+        let as_user = saved(&save(&board, &draft, false, 1).unwrap());
         assert_eq!(as_user.confirm, Confirm::SkipAll);
-        let as_root = saved(&save(&board, &draft, true, 1, true).unwrap());
+        let as_root = saved(&save(&board, &draft, true, 1).unwrap());
         assert_eq!(as_root.confirm, Confirm::Default);
     }
 
@@ -1227,12 +1455,12 @@ mod tests {
         let board = board();
         let mut draft = filled(&board);
         draft.repo = "/src/demo".into();
-        assert!(saved(&save(&board, &draft, false, 1, true).unwrap()).trust);
+        assert!(saved(&save(&board, &draft, false, 1).unwrap()).trust);
         draft.untrusted = true;
         draft.trust_on_save = false;
-        assert!(!saved(&save(&board, &draft, false, 1, true).unwrap()).trust);
+        assert!(!saved(&save(&board, &draft, false, 1).unwrap()).trust);
         draft.trust_on_save = true;
-        assert!(saved(&save(&board, &draft, false, 1, true).unwrap()).trust);
+        assert!(saved(&save(&board, &draft, false, 1).unwrap()).trust);
         // 选了仓库、程序会问信任：位置下面要问主机
         let look = look(&board, &draft, "dev", false);
         assert!(

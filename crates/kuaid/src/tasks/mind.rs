@@ -21,7 +21,7 @@ const LOOK: Duration = Duration::from_secs(3);
 const REST: Duration = Duration::from_secs(3);
 /// 回答几次都没答上的等人
 const TRIES: u32 = 3;
-/// 不知道什么时候重置的，隔这么久试一次
+/// 不知道什么时候重置的，隔这么久试一次；重置时刻已经过了、不等就接着跑的也不比这勤
 const HOURLY: u64 = 3600;
 /// 发了「继续」，这么久还没见它接着说的再发一次
 const HEARD: Duration = Duration::from_secs(120);
@@ -43,9 +43,26 @@ pub(super) struct Mind {
     /// 时限是照几秒算的；0 是还没算
     wait: u64,
     stuck: Option<Stuck>,
+    /// 最近一次没等就接着跑的时候（1970 年以来的秒数），见 [`Self::believe`]
+    rushed: Option<u64>,
     /// 另起的线程在回答、在发「继续」
     busy: bool,
     rest: Option<Instant>,
+}
+
+impl Mind {
+    /// 查到的重置时刻 `resets` 信不信。已经过了的就是已经重置了，信：马上接着跑；刚这样跑过、又说用完了的
+    /// 不信（查到的是旧的）。
+    fn believe(&mut self, resets: Option<u64>, now: u64) -> Option<u64> {
+        let at = resets?;
+        if at <= now {
+            if self.rushed.is_some_and(|last| now < last + HOURLY) {
+                return None;
+            }
+            self.rushed = Some(now);
+        }
+        Some(at)
+    }
 }
 
 /// 停在用量上限上。
@@ -291,6 +308,7 @@ impl Tasks {
                 // 上一个常驻进程就在等的，照它查到的
                 let known = run.limit.as_ref().filter(|_| first);
                 let resets = hit.resets.or(known.and_then(|limit| limit.resets));
+                let resets = mind.believe(resets, now);
                 mind.stuck = Some(Stuck {
                     item: hit.item,
                     due: resets.map(|at| self.due(at, now)),
@@ -365,9 +383,10 @@ impl Tasks {
             let tasks = &shared.tasks;
             let found = shared.native.quota_resets(&term);
             let now = now_secs();
-            let resets = found.filter(|at| *at > now);
+            let mut resets = None;
             if let Some(mind) = tasks.minds.locked().get_mut(&id) {
                 mind.busy = false;
+                resets = mind.believe(found, now);
                 if let Some(stuck) = &mut mind.stuck {
                     stuck.due = Some(resets.map_or(now + HOURLY, |at| tasks.due(at, now)));
                 }

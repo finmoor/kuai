@@ -14,6 +14,7 @@ run = ["op"]
 [[secret]]
 id = "op"
 name = "1Password"
+icon = "icon.svg"
 
 [[setting]]
 id = "token"

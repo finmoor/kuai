@@ -3,7 +3,7 @@
 // （能存、能删，读不出来）。
 import { computed, effect, signal } from "@preact/signals";
 import { Disconnected } from "./conn";
-import { remote_lack, ssh_key } from "./core/fr_web";
+import { plugin_lack, ssh_key } from "./core/fr_web";
 import { lang, t, tf, tk } from "./i18n";
 import { pluginDialog } from "./PluginDialogs";
 import type { FormCell, SecretRef, Typed } from "./PluginForm";
@@ -689,7 +689,7 @@ export function lackOf(way: HostWay): Lack {
   void lang.value;
   const name = way.missing;
   if (!pluginsRaw.value) return { text: tf("需要插件「{name}」", { name }), action: "", button: "" };
-  return JSON.parse(remote_lack(pluginsRaw.value, name, way.id)) as Lack;
+  return JSON.parse(plugin_lack(pluginsRaw.value, "connect", name, way.id)) as Lack;
 }
 
 /** 「安装插件…」「启用插件」。 */

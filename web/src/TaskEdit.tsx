@@ -1,89 +1,20 @@
-// 新建、编辑定时任务（同电脑版 fr-tasks 的 editor.rs）：920 宽的对话框，左边名称、提示词、位置，右边终端预设、
-// 模型、思考深度、时间、更多选项，下面「将运行」。能选什么、将运行什么、能不能存都问核心（`task_draft`、
-// `task_look`、`task_models`、`task_save`），和电脑版、命令行是同一套规矩。
+// 新建、编辑定时任务：920 宽的对话框，左边四页（运行内容、运行时间、前后步骤、运行规则），每页下面写着现在的设置。
+// 能选什么、将运行什么、能不能存都问核心（`task_draft`、`task_look`、`task_models`、`task_save`），和电脑版、命令行
+// 是同一套规矩。后两页在 TaskSteps.tsx。
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { Icon } from "./icons";
-import { t, tf, tk } from "./i18n";
-import { PresetIcon, type IconView } from "./ManagePresets";
-import { call, can, connection, core, generation, go, tasks, tick, type Call, type Tool } from "./state";
 import { trigger_build, trigger_draft } from "./core/fr_web";
+import { t, tf, tk } from "./i18n";
+import { Icon } from "./icons";
+import { PresetIcon } from "./ManagePresets";
 import { PluginForm, sourceOf, typedOf, type Typed } from "./PluginForm";
+import { arrived, call, connection, core, generation, go, tasks, tick, type Call } from "./state";
+import "./taskEdit.css";
+import { Check, Chip, COMMAND, Drop, Label, Lacking, Line, Mark, nextUid, Note, picks, Seg, WORKTREE } from "./taskParts";
+import type { Draft, Filling, Kind, Look, Page } from "./taskParts";
+import { RulesPage, StepsPage } from "./TaskSteps";
 import { hasTriggers, loadTriggers, triggers, type TriggerDraft } from "./triggers";
-import { attempt, autofocus, Dialog, fail, menu, reason, type MenuEntry, type MenuSize } from "./ui";
-
-type Kind = "once" | "hourly" | "daily" | "weekdays" | "weekly" | "cron" | "manual";
-
-/** 表单里填的（核心的 `task_form::Draft`）。 */
-interface Draft {
-  id: string;
-  name: string;
-  prompt: string;
-  repo: string;
-  preset: string;
-  model: string;
-  effort: string;
-  confirm: string;
-  custom: boolean;
-  command: string;
-  kind: Kind;
-  date: string;
-  time: string;
-  days: number[];
-  cron: string;
-  worktree: boolean;
-  base: "head" | "remote";
-  check: string;
-  missed: string;
-  overlap: string;
-  keep: number;
-  notify_done: boolean;
-  untrusted: boolean;
-  trust_on_save: boolean;
-  /** 挂着的触发器（核心的 `tasks::On`） */
-  on: object | null;
-}
-
-interface Choice<T> {
-  id: T;
-  name: string;
-}
-
-/** 跟着填的内容变的选项和说明（核心的 `task_form::Look`）。 */
-interface Look {
-  presets: { id: string; name: string; tool: Tool; gone: boolean; icon: IconView }[];
-  repos: { path: string; name: string }[];
-  model_note: string;
-  confirm_tip: string;
-  command: string;
-  prompt_chip: string;
-  prompt_via: string;
-  place_note: string;
-  worktree_note: string;
-  time_note: string;
-  next: string[];
-  schedule_problem: string;
-  kinds: Choice<Kind>[];
-  weekdays: Choice<number>[];
-  missed: Choice<string>[];
-  overlap: Choice<string>[];
-  keeps: Choice<number>[];
-  host_label: string;
-  trust: { ask: object; text: string; after: string } | null;
-  model_usable: boolean;
-  model_problem: string;
-  effort_items: Choice<string>[];
-  effort_usable: boolean;
-  effort_now: string;
-  effort_tip: string;
-  confirm_items: { id: string; name: string; usable: boolean }[];
-  confirm_name: string;
-  busy_note: string;
-  stays: boolean;
-  more_changed: string;
-  prompt_arg: boolean;
-  cron_text: string;
-}
+import { attempt, autofocus, Dialog, fail, reason, type MenuEntry } from "./ui";
 
 /** 模型一块（核心的 `task_form::ModelsView`）。 */
 interface ModelsView {
@@ -100,6 +31,42 @@ interface ModelsView {
 
 type ListIn = { state: "loading" } | { state: "failed"; err: string } | { state: "ready"; list: unknown };
 
+/** 没填对的（核心的 `task_form::Miss`）：在哪一页、哪一步（「before/0」，不是步骤的是空的）。 */
+interface Miss {
+  error: string;
+  page: Page;
+  step: string;
+}
+
+/** 触发器：选的哪一种（空的是不使用）、各种填着的 */
+interface Picked {
+  key: string;
+  typed: Record<string, Typed>;
+}
+
+/** 填到哪了 */
+interface Kept {
+  draft: Draft;
+  /** 换过的运行内容各自填着的，换回来还在 */
+  jobs: Record<string, Filling>;
+  /** 没动过的是 null，照任务原来的 */
+  trigger: Picked | null;
+  page: Page;
+  /** 展开着的是哪一步 */
+  open: number;
+}
+
+const PAGES: [Page, string, string][] = [
+  ["content", "bolt", tk("运行内容")],
+  ["time", "clock", tk("运行时间")],
+  ["steps", "route", tk("前后步骤")],
+  ["rules", "sliders", tk("运行规则")],
+];
+
+/** 从编辑框里去别的页（管理预设、安装插件）时留下的：退回来接着填 */
+let parked: { at: string; kept: Kept } | null = null;
+const address = () => location.pathname + location.search;
+
 /** 模型多于这么多个时列表上面有搜索框（同电脑版 `SEARCH_FROM`） */
 const SEARCH_FROM = 12;
 /** 表达式那里给的几个例子（同电脑版 `examples`） */
@@ -113,19 +80,30 @@ const EXAMPLES: [string, string][] = [
  * `host`：这台主机的名称。盖在下面的页（任务详情、任务列表）上；关上回上一页，存好进任务详情。 */
 export function TaskEdit(props: { id?: string; from?: string; repo?: string; copy?: string; host: string }) {
   const host = core();
-  // 编辑、复制的任务要等主机把任务推来才读得到
+  const [back] = useState(() => {
+    const kept = parked?.at === address() ? parked.kept : null;
+    parked = null;
+    return kept;
+  });
+  // 预设、仓库、要编辑或复制的任务都等主机推来才读得到（直接开这一页、刷新的）
   const source = props.id ?? props.copy;
-  const loaded = !source || tasks.value.some((task) => task.id === source);
-  const first = useMemo(() => {
+  const loaded = arrived.value && (!source || tasks.value.some((task) => task.id === source));
+  const first = useMemo((): Kept | null => {
+    if (back) return back;
     if (!host || !loaded) return null;
+    const fresh = (text: string): Draft => {
+      const draft = JSON.parse(text) as Draft;
+      const marked = (list: Filling[]) => list.map((one) => ({ ...one, uid: nextUid() }));
+      return { ...draft, before: marked(draft.before), after: marked(draft.after) };
+    };
+    const kept = (draft: Draft): Kept => ({ draft, jobs: {}, trigger: null, page: "content", open: 0 });
     try {
       if (props.copy && !props.id) {
         // 复制：照原任务填好，另起名字（同电脑版「{name} 副本」）
-        const draft = JSON.parse(host.task_draft(props.copy)) as Draft;
-        return { ...draft, id: "", name: tf("{name} 副本", { name: draft.name }), trust_on_save: true };
+        const draft = fresh(host.task_draft(props.copy));
+        return kept({ ...draft, id: "", name: tf("{name} 副本", { name: draft.name }), trust_on_save: true });
       }
-      const text = props.from && !props.id ? host.task_draft_from(props.from, props.repo ?? "") : host.task_draft(props.id ?? "");
-      return JSON.parse(text) as Draft;
+      return kept(fresh(props.from && !props.id ? host.task_draft_from(props.from, props.repo ?? "") : host.task_draft(props.id ?? "")));
     } catch {
       return null;
     }
@@ -139,83 +117,29 @@ export function TaskEdit(props: { id?: string; from?: string; repo?: string; cop
   return <Form key={props.id ?? ""} first={first} host={props.host} onClose={close} />;
 }
 
-/** 一排几个选一个的小按钮（同电脑版 `segmented`）：底槽内 2、隔 2、圆角 6，格 24 高、左右 10、圆角 4。 */
-function Seg<T>(props: { items: Choice<T>[]; on: T; disabled?: boolean; onPick: (id: T) => void }) {
-  return (
-    <span class={`te-seg ${props.disabled ? "off" : ""}`}>
-      {props.items.map((item) => (
-        <button
-          key={String(item.id)}
-          class={item.id === props.on ? "on" : ""}
-          disabled={props.disabled}
-          onClick={() => item.id !== props.on && props.onPick(item.id)}
-        >
-          {item.name}
-        </button>
-      ))}
-    </span>
-  );
-}
-
-/** 小牌子（同电脑版 `chip`）：22 高、左右 8、全圆角，选中的主色描边、淡底。 */
-function Chip(props: { text: string; on?: boolean; mono?: boolean; dashed?: boolean; title?: string; class?: string; onClick: () => void }) {
-  return (
-    <button
-      class={`te-chip ${props.on ? "on" : ""} ${props.mono ? "mono" : ""} ${props.dashed ? "dashed" : ""} ${props.class ?? ""}`}
-      title={props.title}
-      onClick={props.onClick}
-    >
-      {props.text}
-    </button>
-  );
-}
-
-/** 下拉的小按钮（同电脑版 `Button::small().dropdown_caret(true)`）。 */
-function Drop(props: { label: string; disabled?: boolean; items: () => MenuEntry[]; size?: MenuSize }) {
-  return (
-    <button
-      class="btn bsm te-drop"
-      disabled={props.disabled}
-      title={props.label}
-      onClick={(event) => menu(event.currentTarget, props.items(), props.size)}
-    >
-      <span class="te-dl">{props.label}</span>
-      <Icon name="down" class="pcaret" />
-    </button>
-  );
-}
-
-function Check(props: { on: boolean; disabled?: boolean; children: ComponentChildren; onChange: (on: boolean) => void }) {
-  return (
-    <button class="pchk te-check" role="checkbox" aria-checked={props.on} disabled={props.disabled} onClick={() => props.onChange(!props.on)}>
-      <span class={`pchk-b ${props.on ? "on" : ""}`}>{props.on && <Icon name="check" />}</span>
-      <span>{props.children}</span>
-    </button>
-  );
-}
-
-const Label = (props: { children: ComponentChildren }) => <div class="te-lb">{props.children}</div>;
-const Note = (props: { tone?: "bad" | "warn"; children: ComponentChildren }) => <div class={`te-note ${props.tone ?? ""}`}>{props.children}</div>;
-
-function Form(props: { first: Draft; host: string; onClose: (saved?: string) => void }) {
+function Form(props: { first: Kept; host: string; onClose: (saved?: string) => void }) {
   const host = core();
-  const [draft, setDraft] = useState(props.first);
-  const [problem, setProblem] = useState("");
+  const { first } = props;
+  const [draft, setDraft] = useState(first.draft);
+  const [jobs, setJobs] = useState(first.jobs);
+  const [trigger, setTrigger] = useState(first.trigger);
+  const [page, setPage] = useState(first.page);
+  const [open, setOpen] = useState(first.open);
+  const [miss, setMiss] = useState<Miss | null>(null);
   const [busy, setBusy] = useState(false);
-  const [more, setMore] = useState(false);
   // 「常用」里选的那种（切到「高级」再切回来还是它，同电脑版）
-  const [common, setCommon] = useState<Kind>(props.first.kind === "cron" ? "daily" : props.first.kind);
-  // 触发器：选的哪一种（空的是不使用）、各种填着的；没动过的是 null，照任务原来的
-  const [trigger, setTrigger] = useState<{ key: string; typed: Record<string, Typed> } | null>(null);
+  const [common, setCommon] = useState<Kind>(first.draft.kind === "cron" ? "daily" : first.draft.kind);
   useEffect(loadTriggers, [generation.value]);
   const beat = tick.value;
   const look = useMemo(
     () => (host ? (JSON.parse(host.task_look(JSON.stringify(draft), props.host)) as Look) : null),
     [host, draft, beat],
   );
+  const known = triggers.value?.now;
+  const hung = useMemo(() => (known ? (JSON.parse(trigger_draft(JSON.stringify(known), JSON.stringify(draft.on))) as TriggerDraft) : null), [known, draft.on]);
   const set = (change: Partial<Draft>) => {
     setDraft((now) => ({ ...now, ...change }));
-    setProblem("");
+    setMiss(null);
   };
 
   // 程序会问信任、选了仓库：问主机信没信任（同电脑版 `sync_lookups`），没信任的位置下面提示
@@ -237,24 +161,25 @@ function Form(props: { first: Draft; host: string; onClose: (saved?: string) => 
 
   const save = async (run: boolean) => {
     if (busy) return;
-    let saved: { call: Call; id: string };
-    try {
-      let on = draft.on;
-      const known = triggers.value?.now;
-      if (trigger && known) {
-        const typed = JSON.stringify(trigger.typed[trigger.key] ?? {});
-        const built = JSON.parse(trigger_build(JSON.stringify(known), trigger.key, typed, JSON.stringify(on))) as { ok?: object | null; error?: string };
-        if (built.error !== undefined) {
-          setProblem(built.error);
-          return;
-        }
-        on = built.ok ?? null;
-      }
-      saved = JSON.parse(host.task_save(JSON.stringify({ ...draft, on }), Date.now(), can("task_check")));
-    } catch (err) {
-      setProblem(reason(err));
+    let on = draft.on;
+    let wrong = "";
+    if (trigger && known) {
+      const typed = JSON.stringify(trigger.typed[trigger.key] ?? {});
+      const built = JSON.parse(trigger_build(JSON.stringify(known), trigger.key, typed, JSON.stringify(on))) as { ok?: object | null; error?: string };
+      if (built.error !== undefined) wrong = built.error;
+      else on = built.ok ?? null;
+    }
+    const out = JSON.parse(host.task_save(JSON.stringify({ ...draft, on }), Date.now())) as Miss & { ok?: { call: Call; id: string } };
+    // 照页的先后说头一处没填对的
+    const bad = !out.ok && out.page === "content" ? out : wrong ? { error: wrong, page: "time" as Page, step: "" } : out.ok ? null : out;
+    if (bad || !out.ok) {
+      setMiss(bad);
+      if (bad) setPage(bad.page);
+      const [when, at] = (bad?.step ?? "").split("/");
+      if (when === "before" || when === "after") setOpen(draft[when][Number(at)]?.uid ?? 0);
       return;
     }
+    const saved = out.ok;
     setBusy(true);
     const done = await attempt(() => call(saved.call.method, saved.call.params));
     setBusy(false);
@@ -268,83 +193,229 @@ function Form(props: { first: Draft; host: string; onClose: (saved?: string) => 
     loadTriggers();
     props.onClose(saved.id);
   };
+  const leave = (to: string) => {
+    parked = { at: address(), kept: { draft, jobs, trigger, page, open } };
+    go(to);
+  };
 
-  const repo = look.repos.find((one) => one.path === draft.repo) ?? null;
-  const advanced = draft.kind === "cron";
-  const needsTime = !advanced && draft.kind !== "hourly" && draft.kind !== "manual";
-
-  const left = (
-    <div class="te-col">
-      <div class="te-sec">
-        <Label>{t("名称")}</Label>
-        <input class="field te-in" ref={autofocus} value={draft.name} onInput={(event) => set({ name: event.currentTarget.value })} />
-      </div>
-      <div class="te-sec">
-        <Label>{t("提示词")}</Label>
-        <textarea class="field te-prompt" value={draft.prompt} onInput={(event) => set({ prompt: event.currentTarget.value })} />
-        <Note>{t("任务无人值守。请写明范围和限制，例如「只读，不提交」。")}</Note>
-      </div>
-      <div class="te-sec">
-        <Label>{t("位置")}</Label>
-        <div class="te-row">
-          <span class="te-host" title={t("任务由此主机保存和运行")}>
-            <Icon name="server" />
-            {look.host_label}
-          </span>
-          <Drop
-            label={repo ? repo.name : draft.repo || t("不选仓库")}
-            size={{ max: 360 }}
-            items={() => [
-              { text: t("不选仓库"), trail: t("在任务目录中运行"), on: !draft.repo, run: () => set({ repo: "", worktree: false }) },
-              ...(look.repos.length > 0 ? [{ sep: true } as MenuEntry] : []),
-              ...look.repos.map((one) => ({ text: one.name, on: one.path === draft.repo, run: () => set({ repo: one.path }) })),
-            ]}
+  // 时间后面写上触发器；手动的只写触发器
+  const hooked = hung?.choices.find((one) => one.key === (trigger?.key ?? hung.key))?.name ?? "";
+  const at = look.briefs.time || (look.kinds.find((one) => one.id === draft.kind)?.name ?? "");
+  const briefs = { ...look.briefs, time: !hooked ? at : draft.kind === "manual" ? hooked : `${at} · ${hooked}` };
+  const pages: Record<Page, ComponentChildren> = {
+    content: (
+      <ContentPage
+        draft={draft}
+        look={look}
+        host={props.host}
+        set={set}
+        onJob={(key) => {
+          setJobs({ ...jobs, [draft.job.key]: draft.job });
+          set({ job: jobs[key] ?? { key, values: {} } });
+        }}
+        onLeave={leave}
+      />
+    ),
+    time: (
+      <TimePage draft={draft} look={look} common={common} onCommon={setCommon} set={set}>
+        {hasTriggers() && (
+          <TriggerSection
+            draft={hung}
+            timed={draft.kind !== "manual"}
+            now={trigger}
+            onChange={(next) => {
+              setTrigger(next);
+              setMiss(null);
+            }}
           />
+        )}
+      </TimePage>
+    ),
+    steps: <StepsPage draft={draft} look={look} open={open} onOpen={setOpen} set={set} onContent={() => setPage("content")} onLeave={leave} />,
+    rules: <RulesPage draft={draft} look={look} set={set} />,
+  };
+
+  return (
+    <Dialog title={draft.id ? t("编辑定时任务") : t("新建定时任务")} width={920} class="ted-dlg" onClose={() => props.onClose()}>
+      <div class="ted-box">
+        <div class="ted-nav" role="tablist">
+          {PAGES.map(([id, icon, name]) => (
+            <button
+              key={id}
+              class={`ted-n ${id === page ? "on" : ""}`}
+              role="tab"
+              aria-selected={id === page}
+              title={briefs[id]}
+              onClick={() => {
+                setPage(id);
+                if (miss && miss.page !== id) setMiss(null);
+              }}
+            >
+              <Icon name={icon} />
+              <span>
+                <b>{t(name)}</b>
+                <small>{briefs[id]}</small>
+              </span>
+              {miss?.page === id && <i />}
+            </button>
+          ))}
         </div>
-        {!draft.repo && look.place_note && connection() && <Note>{look.place_note}</Note>}
-        {draft.repo && draft.untrusted && look.trust && (
-          <div class="te-trust">
-            <div class="te-tt">
-              <Icon name="shieldAlert" />
-              <span>{look.trust.text}</span>
-            </div>
-            <div class="te-tc">
-              <Check on={draft.trust_on_save} onChange={(on) => set({ trust_on_save: on })}>
-                {t("保存时信任此目录")}
-              </Check>
-            </div>
-            <div class="te-ta">{look.trust.after}</div>
+        {/* 都画着，只露出一页：换过去再回来，滚到哪、读到的模型都还在 */}
+        {PAGES.map(([id]) => (
+          <div key={id} class="ted-page" role="tabpanel" hidden={id !== page}>
+            {pages[id]}
+          </div>
+        ))}
+      </div>
+      <div class="dbtns">
+        {/* 写在按钮左边（同电脑版）：表单比窗口高，写在表单里会落在看不见的地方 */}
+        {miss && (
+          <div class="te-problem" role="alert">
+            {miss.error}
           </div>
         )}
-        <Check on={draft.worktree && !!draft.repo} disabled={!draft.repo} onChange={(on) => set({ worktree: on })}>
-          {draft.repo ? t("在新工作树中运行") : t("在新工作树中运行（须选仓库）")}
-        </Check>
-        {draft.worktree && draft.repo && (
-          <>
-            <div class="te-row g8">
-              <Label>{t("基于")}</Label>
-              <Drop
-                label={draft.base === "head" ? t("仓库检出的提交") : t("远程默认分支的最新提交（先获取）")}
-                items={() => [
-                  { text: t("仓库检出的提交"), on: draft.base === "head", run: () => set({ base: "head" }) },
-                  { text: t("远程默认分支的最新提交（先获取）"), on: draft.base === "remote", run: () => set({ base: "remote" }) },
-                ]}
-              />
-            </div>
-            <Note>{look.worktree_note}</Note>
-          </>
-        )}
+        <button class="btn" onClick={() => props.onClose()}>
+          {t("取消")}
+        </button>
+        <button class="btn" disabled={busy} onClick={() => void save(true)}>
+          <Icon name="play" />
+          {t("保存并试运行")}
+        </button>
+        <button class="btn pri" disabled={busy} onClick={() => void save(false)}>
+          {busy && <i class="spin sm" />}
+          {t("保存")}
+        </button>
       </div>
-    </div>
+    </Dialog>
   );
+}
 
-  const right = (
-    <div class="te-col">
+/** 运行内容：叫什么、在哪运行、运行什么。AI 程序的选预设、模型、写提示词；命令写几行；插件带来的照它声明的填。 */
+function ContentPage(props: {
+  draft: Draft;
+  look: Look;
+  host: string;
+  set: (change: Partial<Draft>) => void;
+  onJob: (key: string) => void;
+  onLeave: (to: string) => void;
+}) {
+  const { draft, look, set } = props;
+  const { job } = draft;
+  const repo = look.repos.find((one) => one.path === draft.repo) ?? null;
+  const kind = look.jobs.find((one) => one.key === job.key);
+  const typed = job.typed ?? typedOf(look.job_cells);
+  const line = look.job_cells[0];
+  return (
+    <>
+      <div class="ted-two">
+        <div class="te-sec">
+          <Label>{t("名称")}</Label>
+          <input
+            class="field te-in"
+            ref={autofocus}
+            aria-label={t("名称")}
+            placeholder={t("例如 每日提交评审")}
+            value={draft.name}
+            onInput={(event) => set({ name: event.currentTarget.value })}
+          />
+        </div>
+        <div class="te-sec">
+          <Label>{t("位置")}</Label>
+          <div class="te-row">
+            <span class="te-host" title={t("任务由此主机保存和运行")}>
+              <Icon name="server" />
+              <span>{props.host}</span>
+            </span>
+            <Drop
+              name={t("位置")}
+              label={repo ? repo.name : draft.repo || t("不选仓库")}
+              size={{ max: 360 }}
+              items={() => [
+                {
+                  text: t("不选仓库"),
+                  trail: t("在任务目录中运行"),
+                  on: !draft.repo,
+                  // 没有仓库就没有工作树可建
+                  run: () => set({ repo: "", before: draft.before.filter((one) => one.key !== WORKTREE) }),
+                },
+                ...(look.repos.length > 0 ? [{ sep: true } as MenuEntry] : []),
+                ...look.repos.map((one) => ({ text: one.name, on: one.path === draft.repo, run: () => set({ repo: one.path }) })),
+              ]}
+            />
+          </div>
+          {!draft.repo && look.place_note && connection() && <Note>{look.place_note}</Note>}
+        </div>
+      </div>
+      {draft.repo && draft.untrusted && look.trust && (
+        <div class="te-trust">
+          <div class="te-tt">
+            <Icon name="shieldAlert" />
+            <span>{look.trust.text}</span>
+          </div>
+          <div class="te-tc">
+            <Check on={draft.trust_on_save} onChange={(on) => set({ trust_on_save: on })}>
+              {t("保存时信任此目录")}
+            </Check>
+          </div>
+          <div class="te-ta">{look.trust.after}</div>
+        </div>
+      )}
+      <div class="te-sec">
+        <Label>{t("运行内容")}</Label>
+        <div class="te-wrap">
+          {look.jobs.map((one) => (
+            <button
+              key={one.key}
+              class={`te-chip te-preset ${one.key === job.key ? "on" : ""}`}
+              aria-pressed={one.key === job.key}
+              title={one.plugin ? tf("由插件「{name}」提供", { name: one.plugin }) : undefined}
+              onClick={() => one.key !== job.key && props.onJob(one.key)}
+            >
+              <Mark mark={one.mark} />
+              {one.name}
+            </button>
+          ))}
+        </div>
+      </div>
+      {!job.key ? (
+        <Program draft={draft} look={look} host={props.host} set={set} onLeave={props.onLeave} />
+      ) : kind?.gone ? (
+        <div class="ted-lack">
+          <Icon name="unplug" />
+          <Lacking kind="job" plugin={kind.plugin} id={job.key} onLeave={props.onLeave} />
+        </div>
+      ) : job.key === COMMAND && line ? (
+        <div class="te-sec">
+          <Label>{line.label}</Label>
+          <textarea
+            class="field te-prompt mono ted-cmd"
+            aria-label={line.label}
+            placeholder={line.placeholder}
+            spellcheck={false}
+            value={typed[line.id] ?? ""}
+            onInput={(event) => set({ job: { ...job, typed: { ...typed, [line.id]: event.currentTarget.value } } })}
+          />
+          <Note>{look.job_note}</Note>
+        </div>
+      ) : (
+        <div class="ted-job">
+          <PluginForm key={job.key} cells={look.job_cells} typed={typed} source={sourceOf("job", job.key)} onChange={(typed) => set({ job: { ...job, typed } })} />
+        </div>
+      )}
+    </>
+  );
+}
+
+/** 运行的是 AI 程序：预设、模型、思考深度、需要确认时、提示词、将运行的命令。 */
+function Program(props: { draft: Draft; look: Look; host: string; set: (change: Partial<Draft>) => void; onLeave: (to: string) => void }) {
+  const { draft, look, set } = props;
+  return (
+    <>
       <div class="te-sec">
         <div class="te-row">
           <Label>{t("终端预设")}</Label>
           <span class="sp" />
-          <button class="te-link" onClick={() => go("/manage/presets", true)}>
+          <button class="te-link" onClick={() => props.onLeave("/manage/presets")}>
             {t("管理预设…")}
           </button>
         </div>
@@ -353,6 +424,7 @@ function Form(props: { first: Draft; host: string; onClose: (saved?: string) => 
             <button
               key={one.id}
               class={`te-chip te-preset ${one.id === draft.preset ? "on" : ""}`}
+              aria-pressed={one.id === draft.preset}
               title={one.gone ? t("预设已删除，任务保留原命令") : undefined}
               onClick={() => {
                 if (one.id === draft.preset) return;
@@ -367,14 +439,56 @@ function Form(props: { first: Draft; host: string; onClose: (saved?: string) => 
           ))}
         </div>
       </div>
-      <ModelSection draft={draft} look={look} host={props.host} onModel={(model) => set({ model })} />
-      <div class="te-sec">
-        <Label>{t("思考深度")}</Label>
-        <div class="te-row">
-          <Seg items={look.effort_items} on={look.effort_now} disabled={!look.effort_usable} onPick={(effort) => set({ effort })} />
+      <div class="ted-two">
+        <ModelSection draft={draft} look={look} host={props.host} onModel={(model) => set({ model })} />
+        <div class="te-col">
+          <div class="te-sec">
+            <Label>{t("思考深度")}</Label>
+            <div class="te-row">
+              <Seg items={look.effort_items} on={look.effort_now} disabled={!look.effort_usable} onPick={(effort) => set({ effort })} />
+            </div>
+            {look.effort_tip && <Note>{look.effort_tip}</Note>}
+          </div>
+          <div class="te-sec">
+            <Label>{t("需要确认时")}</Label>
+            <div class="te-row">
+              <Drop
+                name={t("需要确认时")}
+                label={look.confirm_name}
+                disabled={!look.model_usable}
+                items={() =>
+                  look.confirm_items.map((one) => ({ text: one.name, on: one.id === draft.confirm, disabled: !one.usable, run: () => set({ confirm: one.id }) }))
+                }
+              />
+            </div>
+            {!draft.custom && look.confirm_tip && <Note>{look.confirm_tip}</Note>}
+          </div>
         </div>
-        {look.effort_tip && <Note>{look.effort_tip}</Note>}
       </div>
+      <div class="te-sec ted-grow">
+        <Label>{t("提示词")}</Label>
+        <textarea class="field te-prompt" aria-label={t("提示词")} value={draft.prompt} onInput={(event) => set({ prompt: event.currentTarget.value })} />
+        <Note>{t("任务无人值守。请写明范围和限制，例如「只读，不提交」。")}</Note>
+      </div>
+      <Command draft={draft} look={look} set={set} />
+    </>
+  );
+}
+
+/** 运行时间：什么时候、触发器（`children`）、错过了和上一次没跑完时怎么办。 */
+function TimePage(props: {
+  draft: Draft;
+  look: Look;
+  common: Kind;
+  onCommon: (kind: Kind) => void;
+  set: (change: Partial<Draft>) => void;
+  children: ComponentChildren;
+}) {
+  const { draft, look, set } = props;
+  const advanced = draft.kind === "cron";
+  const needsTime = !advanced && draft.kind !== "hourly" && draft.kind !== "manual";
+  return (
+    <>
       <div class="te-sec">
         <div class="te-row">
           <Label>{t("时间")}</Label>
@@ -385,7 +499,7 @@ function Form(props: { first: Draft; host: string; onClose: (saved?: string) => 
               { id: true, name: t("高级") },
             ]}
             on={advanced}
-            onPick={(on) => set(on ? { kind: "cron", cron: look.cron_text || draft.cron } : { kind: common })}
+            onPick={(on) => set(on ? { kind: "cron", cron: look.cron_text || draft.cron } : { kind: props.common })}
           />
         </div>
         <div class="te-sec g8">
@@ -394,6 +508,7 @@ function Form(props: { first: Draft; host: string; onClose: (saved?: string) => 
               <div class="te-row g10">
                 <input
                   class="field te-in mono te-cron"
+                  aria-label={t("时间")}
                   value={draft.cron}
                   spellcheck={false}
                   onInput={(event) => set({ cron: event.currentTarget.value })}
@@ -415,17 +530,19 @@ function Form(props: { first: Draft; host: string; onClose: (saved?: string) => 
                   items={look.kinds.filter((one) => one.id !== "cron")}
                   on={draft.kind}
                   onPick={(kind) => {
-                    setCommon(kind);
+                    props.onCommon(kind);
                     set({ kind });
                   }}
                 />
               </div>
-              {(draft.kind === "once" || needsTime || draft.kind === "weekly" || draft.kind === "hourly") && (
+              {draft.kind !== "manual" && (
                 <div class="te-row te-wrap g8">
                   {draft.kind === "once" && (
-                    <input class="field te-in te-date" value={draft.date} onInput={(event) => set({ date: event.currentTarget.value })} />
+                    <input class="field te-in te-date" aria-label={t("日期")} value={draft.date} onInput={(event) => set({ date: event.currentTarget.value })} />
                   )}
-                  {needsTime && <input class="field te-in te-time" value={draft.time} onInput={(event) => set({ time: event.currentTarget.value })} />}
+                  {needsTime && (
+                    <input class="field te-in te-time" aria-label={t("时间")} value={draft.time} onInput={(event) => set({ time: event.currentTarget.value })} />
+                  )}
                   {draft.kind === "weekly" &&
                     look.weekdays.map((day) => {
                       const on = draft.days.includes(day.id);
@@ -447,59 +564,31 @@ function Form(props: { first: Draft; host: string; onClose: (saved?: string) => 
           {look.time_note && <Note>{look.time_note}</Note>}
         </div>
       </div>
-      {hasTriggers() && (
-        <TriggerSection
-          on={draft.on}
-          timed={draft.kind !== "manual"}
-          now={trigger}
-          onChange={(next) => {
-            setTrigger(next);
-            setProblem("");
-          }}
-        />
-      )}
-      <More draft={draft} look={look} open={more} onToggle={() => setMore(!more)} set={set} />
-    </div>
-  );
-
-  return (
-    <Dialog title={draft.id ? t("编辑定时任务") : t("新建定时任务")} width={920} class="te-dlg" onClose={() => props.onClose()}>
-      <div class="te-body">
-        <div class="te-cols">
-          {left}
-          {right}
-        </div>
-        <Command draft={draft} look={look} set={set} />
+      {props.children}
+      <div class="te-sec g8">
+        <Line label={t("错过运行时间")}>
+          <Drop
+            name={t("错过运行时间")}
+            label={look.missed.find((one) => one.id === draft.missed)?.name ?? ""}
+            items={() => picks(look.missed, draft.missed, (missed) => set({ missed }))}
+          />
+        </Line>
+        <Line label={t("上一次仍在运行")}>
+          <Drop
+            name={t("上一次仍在运行")}
+            label={look.overlap.find((one) => one.id === draft.overlap)?.name ?? ""}
+            items={() => picks(look.overlap, draft.overlap, (overlap) => set({ overlap }))}
+          />
+        </Line>
       </div>
-      <div class="dbtns">
-        {/* 写在按钮左边（同电脑版）：表单比窗口高，写在表单里会落在看不见的地方 */}
-        {problem && <div class="te-problem">{problem}</div>}
-        <button class="btn" onClick={() => props.onClose()}>
-          {t("取消")}
-        </button>
-        <button class="btn" disabled={busy} onClick={() => void save(true)}>
-          <Icon name="play" />
-          {t("保存并试运行")}
-        </button>
-        <button class="btn pri" disabled={busy} onClick={() => void save(false)}>
-          {busy && <i class="spin sm" />}
-          {t("保存")}
-        </button>
-      </div>
-    </Dialog>
+    </>
   );
 }
 
 /** 触发器（同电脑版 `trigger.rs`）：选哪一种，下面是它要填的；和时间并存。 */
-function TriggerSection(props: {
-  on: object | null;
-  timed: boolean;
-  now: { key: string; typed: Record<string, Typed> } | null;
-  onChange: (next: { key: string; typed: Record<string, Typed> }) => void;
-}) {
+function TriggerSection(props: { draft: TriggerDraft | null; timed: boolean; now: Picked | null; onChange: (next: Picked) => void }) {
   const got = triggers.value;
-  const known = got?.now;
-  const draft = useMemo(() => (known ? (JSON.parse(trigger_draft(JSON.stringify(known), JSON.stringify(props.on))) as TriggerDraft) : null), [known, props.on]);
+  const { draft } = props;
   const now = props.now ?? { key: draft?.key ?? "", typed: {} };
   const picked = draft?.choices.find((one) => one.key === now.key);
   // 换过去时先带上框里现有的（默认值、任务原来填着的）
@@ -512,6 +601,7 @@ function TriggerSection(props: {
       <Label>{t("触发器")}</Label>
       <div class="te-row">
         <Drop
+          name={t("触发器")}
           label={got ? picked?.name ?? t("不使用") : t("正在读取…")}
           disabled={!draft}
           items={() => [
@@ -624,6 +714,8 @@ function ModelSection(props: { draft: Draft; look: Look; host: string; onModel: 
       <div class={`te-model ${draft.custom ? "faded" : ""}`} ref={box}>
         <input
           class="field te-in mono"
+          aria-label={t("模型")}
+          placeholder={draft.custom ? undefined : t("留空使用程序设置")}
           value={draft.model}
           disabled={!look.model_usable}
           spellcheck={false}
@@ -712,77 +804,6 @@ function ModelSection(props: { draft: Draft; look: Look; host: string; onModel: 
   );
 }
 
-/** 更多选项（同电脑版 `render_more`）：收着时写改过的几样；标签列 110 宽，说明从 120 起。 */
-function More(props: { draft: Draft; look: Look; open: boolean; onToggle: () => void; set: (change: Partial<Draft>) => void }) {
-  const { draft, look, set } = props;
-  const head = (
-    <button class="te-more" onClick={props.onToggle}>
-      <Icon name={props.open ? "down" : "right"} />
-      {t("更多选项")}
-      {!props.open && look.more_changed && <span class="te-mchg">{look.more_changed}</span>}
-    </button>
-  );
-  if (!props.open) return <div class="te-sec">{head}</div>;
-  const row = (label: string, control: ComponentChildren, note?: string) => (
-    <div class="te-orow">
-      <div class="te-oline">
-        <span class="te-olabel">{label}</span>
-        <div class="te-octl">{control}</div>
-      </div>
-      {note && <div class="te-note te-onote">{note}</div>}
-    </div>
-  );
-  const pickOf = <T,>(items: Choice<T>[], now: T, pick: (id: T) => void): MenuEntry[] =>
-    items.map((one) => ({ text: one.name, on: one.id === now, run: () => pick(one.id) }));
-  return (
-    <div class="te-sec g8">
-      {head}
-      {can("task_check") &&
-        row(
-          t("运行前检查"),
-          <input class="field te-in mono" value={draft.check} spellcheck={false} onInput={(event) => set({ check: event.currentTarget.value })} />,
-          t("退出码非 0 时跳过本次运行。"),
-        )}
-      {row(
-        t("需要确认时"),
-        <Drop
-          label={look.confirm_name}
-          disabled={!look.model_usable}
-          items={() =>
-            look.confirm_items.map((one) => ({ text: one.name, on: one.id === draft.confirm, disabled: !one.usable, run: () => set({ confirm: one.id }) }))
-          }
-        />,
-        draft.custom ? undefined : look.confirm_tip,
-      )}
-      {row(
-        t("错过运行时间"),
-        <Drop label={look.missed.find((one) => one.id === draft.missed)?.name ?? ""} items={() => pickOf(look.missed, draft.missed, (missed) => set({ missed }))} />,
-      )}
-      {row(
-        t("上一次仍在运行"),
-        <Drop
-          label={look.overlap.find((one) => one.id === draft.overlap)?.name ?? ""}
-          items={() => pickOf(look.overlap, draft.overlap, (overlap) => set({ overlap }))}
-        />,
-      )}
-      {!look.stays &&
-        row(
-          t("保留会话"),
-          <Drop label={look.keeps.find((one) => one.id === draft.keep)?.name ?? ""} items={() => pickOf(look.keeps, draft.keep, (keep) => set({ keep }))} />,
-          t("较早的会话将结束，仅保留最终画面。"),
-        )}
-      {row(
-        t("通知|选项"),
-        <Check on={draft.notify_done} onChange={(on) => set({ notify_done: on })}>
-          {t("完成时通知")}
-        </Check>,
-        t("等待确认、启动失败时总会通知。"),
-      )}
-      {look.stays && <Note>{t("回答完闲置 10 分钟后结束程序，仅保留最终画面，可在运行记录中继续对话。")}</Note>}
-    </div>
-  );
-}
-
 /** 「将运行」（同电脑版 `render_command`）：自动的是拼好的命令（放不下截断，悬停看全文），自定义的是输入框。 */
 function Command(props: { draft: Draft; look: Look; set: (change: Partial<Draft>) => void }) {
   const { draft, look, set } = props;
@@ -801,6 +822,8 @@ function Command(props: { draft: Draft; look: Look; set: (change: Partial<Draft>
           <input
             ref={field}
             class="field te-in mono te-cmdin"
+            aria-label={t("将运行")}
+            placeholder={t("要运行的命令")}
             value={draft.command}
             spellcheck={false}
             onInput={(event) => set({ command: event.currentTarget.value })}
@@ -810,9 +833,10 @@ function Command(props: { draft: Draft; look: Look; set: (change: Partial<Draft>
             {look.command}
           </code>
         )}
-        {look.prompt_arg && <span class="tk-chip">{look.prompt_chip}</span>}
+        <span class="tk-chip" title={look.prompt_via}>
+          {look.prompt_arg ? look.prompt_chip : t("提示词")}
+        </span>
         {!draft.custom && <span class="sp" />}
-        <span class="te-cl">{look.prompt_via}</span>
         <Seg
           items={[
             { id: false, name: t("自动") },

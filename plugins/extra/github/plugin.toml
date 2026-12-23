@@ -15,6 +15,7 @@ run = ["gh"]
 [[forge]]
 id = "github"
 name = "GitHub"
+icon = "icon.svg"
 hosts = ["github.com"]
 request = "拉取请求"
 request_en = "pull request"

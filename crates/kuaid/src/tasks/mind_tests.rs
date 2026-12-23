@@ -209,6 +209,19 @@ fn 重置以后晚一点再接着跑() {
 }
 
 #[test]
+fn 重置时刻已经过了的_马上接着跑_又说用完了的不再照它() {
+    let mut mind = Mind::default();
+    assert_eq!(mind.believe(None, 1000), None);
+    assert_eq!(mind.believe(Some(1200), 1000), Some(1200));
+    assert_eq!(mind.believe(Some(990), 1000), Some(990));
+    assert_eq!(mind.believe(Some(990), 1100), None);
+    assert_eq!(mind.believe(Some(1100), 1100), None);
+    // 还没到的照等
+    assert_eq!(mind.believe(Some(9000), 1100), Some(9000));
+    assert_eq!(mind.believe(Some(990), 1000 + HOURLY), Some(990));
+}
+
+#[test]
 fn 等着重试的_到点才启动_取消了的不启动() {
     let dir = Dir::new("retry");
     let tasks = Tasks::new(dir.path().join("tasks.json"));

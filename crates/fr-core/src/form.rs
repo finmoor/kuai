@@ -277,6 +277,7 @@ pub fn submit(
         if !field.fits(&value) {
             return Err(tf!("「{name}」的值无效", name = field.shown()));
         }
+        field.ranged(&value)?;
         values.insert(field.id.clone(), value);
     }
     Ok(values)
@@ -491,6 +492,7 @@ pub fn plain(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::scoped;
     use serde_json::json;
 
     fn fields() -> Vec<Field> {
@@ -536,6 +538,25 @@ mod tests {
         let (shown, set) = public(&fields, &merged);
         assert!(!shown.contains_key("token"));
         assert_eq!(set, ["token"]);
+    }
+
+    #[test]
+    fn 填的时候就查数的范围() {
+        let _lang = scoped(Some(Lang::Zh));
+        let fields = [Field {
+            id: "limit".into(),
+            label: "时限".into(),
+            kind: Kind::Number,
+            min: Some(1.into()),
+            max: Some(600.into()),
+            ..Field::default()
+        }];
+        let typed = |text: &str| BTreeMap::from([("limit".to_string(), text.to_string())]);
+        assert!(submit(&fields, &typed("600"), &[]).is_ok());
+        assert_eq!(
+            submit(&fields, &typed("-3"), &[]).unwrap_err(),
+            "「时限」应为 1～600"
+        );
     }
 
     #[test]

@@ -23,7 +23,7 @@ import {
 import { Detail } from "./GitLog";
 import { busy, changes, gitUrl, head, round, write, writeCall } from "./gitState";
 import { Icon } from "./icons";
-import { t, tf } from "./i18n";
+import { sentences, t, tf } from "./i18n";
 import { git_at_least } from "./core/fr_web";
 import { go, handshake, narrow } from "./state";
 import { fail, menu, reason, say, type MenuEntry } from "./ui";
@@ -85,7 +85,7 @@ export function CuratePane(props: { repo: string }) {
           // 新的在前：第一个合并提交前面的那些，就是最后一次合并之后的
           const after = commits.findIndex((one) => one.parents > 1);
           const text = tf("有 {merges} 个合并提交，无法保留合并关系。", { merges });
-          if (after === 0) fail(text + t("请从最后一次合并之后开始。"));
+          if (after === 0) fail(sentences(text, t("请从最后一次合并之后开始。")));
           else {
             const merge = commits[after].id;
             say({ text, action: { label: tf("只整理合并之后的 {n} 个", { n: after }), run: () => openCurate(merge) } });

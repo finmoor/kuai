@@ -287,8 +287,9 @@ pub fn lack(plugins: &Plugins, name: &str, way: &str) -> RemoteLack {
     lacking(plugins, "connect", name, way)
 }
 
-/// 同 [`lack`]，`kind` 是缺的那一样的种类：连接方式 `connect`、接入方式 `reach`。
-pub(crate) fn lacking(plugins: &Plugins, kind: &str, name: &str, way: &str) -> RemoteLack {
+/// 同 [`lack`]，`kind` 是缺的那一样的种类：连接方式 `connect`、接入方式 `reach`、任务步骤 `step`、任务种类 `job`、
+/// 运行环境 `runner`；`way` 是它的「插件/编号」。
+pub fn lacking(plugins: &Plugins, kind: &str, name: &str, way: &str) -> RemoteLack {
     let made = |text: String, action: &str, button: &str| RemoteLack {
         text,
         action: action.to_string(),
@@ -305,6 +306,9 @@ pub(crate) fn lacking(plugins: &Plugins, kind: &str, name: &str, way: &str) -> R
         Some(State::Enabled) => {
             let text = match kind {
                 "reach" => tf!("插件「{name}」中没有此接入方式", name),
+                "step" => tf!("插件「{name}」中没有此步骤", name),
+                "job" => tf!("插件「{name}」中没有此任务种类", name),
+                "runner" => tf!("插件「{name}」中没有此运行环境", name),
                 _ => tf!("插件「{name}」中没有此连接方式", name),
             };
             made(text, "", "")

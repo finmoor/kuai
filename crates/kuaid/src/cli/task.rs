@@ -240,9 +240,18 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 tr("上次运行"),
             ])
             .cap(1, 32);
+            let at = |seconds: u64| match &file.clock {
+                Some(clock) => out::wall(clock.wall_at(seconds)),
+                None => out::local(seconds),
+            };
+            let asking = rules::asking(&mut client)?;
             for task in &file.tasks {
                 let last = (file.runs_of(&task.id).next())
-                    .map(|run| format!("{} {}", started_at(&file, run), steps::outcome(run)))
+                    .map(|run| {
+                        let state =
+                            rules::waiting(run, &asking, at).unwrap_or_else(|| steps::outcome(run));
+                        format!("{} {state}", started_at(&file, run))
+                    })
                     .unwrap_or_default();
                 table.row(vec![
                     task.id.clone(),
@@ -428,8 +437,10 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 Some(clock) => out::wall(clock.wall_at(seconds)),
                 None => out::local(seconds),
             };
+            let asking = rules::asking(&mut client)?;
             for run in runs {
-                let mut state = rules::waiting(run, at).unwrap_or_else(|| steps::outcome(run));
+                let mut state =
+                    rules::waiting(run, &asking, at).unwrap_or_else(|| steps::outcome(run));
                 if let Some(due) = run.retry {
                     state += &format!(" · {}", tf!("{time} 重试", time = at(due)));
                 }

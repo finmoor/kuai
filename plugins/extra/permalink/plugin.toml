@@ -15,6 +15,7 @@ run = ["git", "ssh"]
 id = "copy"
 name = "复制网页链接"
 name_en = "Copy web link"
+icon = "icon.svg"
 where = ["file", "repo", "commit", "branch"]
 
 [[setting]]

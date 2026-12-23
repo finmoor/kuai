@@ -6,9 +6,8 @@ use std::sync::atomic::AtomicBool;
 use anyhow::Result;
 use fr_core::form;
 use fr_core::i18n::tr;
-use fr_core::offers::What;
 use fr_core::protocol::{ApiError, ErrorCode};
-use fr_core::steps::{Job, JobKind, Kinds, Step, StepKind, When};
+use fr_core::steps::{Job, Kinds, Step, When};
 use fr_core::tasks::Task;
 use fr_core::tf;
 use fr_plugin::proto::{JobAsk, JobPlan, StepAsk, StepAt, StepDone, TaskName, TerminalPlan};
@@ -28,25 +27,7 @@ fn missing(plugin: &str) -> String {
 impl Native {
     /// `task.kinds`：能用的步骤、任务种类，Kuai 自带的在前。
     pub fn task_kinds(&self) -> Kinds {
-        let mut kinds = Kinds::own();
-        for offer in self.0.plugins.offers() {
-            let (key, name) = (offer.key(), offer.shown().to_string());
-            match offer.what {
-                What::Step { when } => kinds.steps.push(StepKind {
-                    key,
-                    name,
-                    when,
-                    fields: offer.fields,
-                }),
-                What::Job {} => kinds.jobs.push(JobKind {
-                    key,
-                    name,
-                    fields: offer.fields,
-                }),
-                _ => {}
-            }
-        }
-        kinds
+        Kinds::with(self.0.plugins.offers())
     }
 
     /// 任务里插件带来的步骤、任务种类：在不在、要填的填了没有。`old`：存着的那一份，没动过的不查（插件停用了

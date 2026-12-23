@@ -116,17 +116,21 @@ pub(crate) fn limits(login: &Login) -> Vec<fr_core::agent::Limit> {
         .collect()
 }
 
-/// 去读一次这个登录的额度：用满的几项都重置是什么时候（见 [`latest`]）；读不到的是 None。
+/// 去读一次这个登录的额度：用满的几项都重置是什么时候（见 [`latest`]），可能已经过了；读不到的是 None。
 pub(crate) fn resets(native: &Native, login: &Login, command: &str) -> Option<u64> {
     refresh(native, login, command, true);
     let cache = lock(cache());
     let entry = cache.get(login).filter(|entry| entry.error.is_empty())?;
     let (_, read) = entry.read.as_ref()?;
-    latest(&read.windows)
+    latest(&read.windows, now())
 }
 
-/// 先看管全部模型的几项，再看只管一个模型的；没有一项满的（数还没更新）照用得最多的那一项。
-fn latest(windows: &[fr_core::quota::Window]) -> Option<u64> {
+/// 用了这么多的算满了：刚用完时数还没更新
+const NEAR: u8 = 90;
+
+/// 先看管全部模型的几项，再看只管一个模型的；没有一项满的照快满的那一项（[`NEAR`]）；都还早的是已经重置
+/// 过了，就是现在。
+fn latest(windows: &[fr_core::quota::Window], now: u64) -> Option<u64> {
     let full = |scoped: bool| {
         (windows.iter())
             .filter(|window| window.used >= 100 && window.scope.is_empty() != scoped)
@@ -135,7 +139,10 @@ fn latest(windows: &[fr_core::quota::Window]) -> Option<u64> {
     };
     full(false).or_else(|| full(true)).or_else(|| {
         let most = windows.iter().max_by_key(|window| window.used)?;
-        most.resets
+        match most.used >= NEAR {
+            true => most.resets,
+            false => Some(now),
+        }
     })
 }
 

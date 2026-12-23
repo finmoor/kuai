@@ -128,13 +128,16 @@ pub fn render(
                     .read(cx)
                     .daemon(&key)
                     .map(|daemon| (daemon.status.info.terms, daemon.status.task_terms));
-                let mut description = match counts {
+                let ends = match counts {
                     None => tr("将结束此主机的所有终端（数量未知）。").to_string(),
                     Some((0, _)) => tr("此主机无终端。").to_string(),
                     Some((n, 0)) => tf!("将结束 {n} 个终端。", n),
                     Some((n, m)) => tf!("将结束 {n} 个终端（{m} 个正在运行定时任务）。", n, m),
                 };
-                description.push_str(tr("定时任务、仓库列表和工作区不受影响。"));
+                let description = fr_core::i18n::sentences([
+                    ends.as_str(),
+                    tr("定时任务、仓库列表和工作区不受影响。"),
+                ]);
                 let title = match key == LOCAL {
                     true => tr("重启本机常驻进程？").to_string(),
                     false => tf!("重启 {host} 上的常驻进程？", host = host.to_string()),

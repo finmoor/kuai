@@ -108,6 +108,10 @@ static POSIX: LazyLock<Rule> = LazyLock::new(|| {
     })
 });
 
+/// PowerShell 的 `-Command` 把程序的退出码都变成 1，自己交出去。另起一行：命令末尾可以有注释。
+const POWERSHELL_RUN: &str =
+    "{line}\nif (!$?) { exit $(if ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }) }";
+
 /// PowerShell 传给原生程序：Windows PowerShell 5.1 和旧传参模式不转义内部的双引号，提示词会被拆开，这时按
 /// CRT 规则自己转义；7.3 起的标准传参模式（`Standard`、`Windows`）会自己转义，不能再加一遍。
 static POWERSHELL: LazyLock<Rule> = LazyLock::new(|| {
@@ -120,7 +124,7 @@ static POWERSHELL: LazyLock<Rule> = LazyLock::new(|| {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "{line}",
+            POWERSHELL_RUN,
         ]),
         call: "& {word}".into(),
         quote: Quote::PowerShell,
@@ -283,8 +287,23 @@ impl Shell {
         &self.rule().def
     }
 
+    /// 命令提示符的 `/c` 只运行第一行：写了几行的接成一行，挨个运行。
+    pub fn script(self, lines: &str) -> std::borrow::Cow<'_, str> {
+        match self.def().quote {
+            Quote::Cmd if lines.trim().contains('\n') => {
+                let lines = lines.lines().map(str::trim);
+                let lines: Vec<String> = (lines.filter(|line| !line.is_empty()))
+                    .map(str::to_string)
+                    .collect();
+                self.join(&lines).into()
+            }
+            _ => lines.into(),
+        }
+    }
+
     /// 运行一条命令 `line` 的参数。
     pub fn run_args(self, line: &str) -> Vec<String> {
+        let line = &self.script(line);
         let run = match &self.def().run {
             empty if empty.is_empty() => &words(&["-c", "{line}"]),
             run => run,
@@ -535,6 +554,15 @@ pub fn installed(find: impl Fn(&str) -> Option<PathBuf>, login: Option<&Path>) -
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn 命令提示符里写了几行的接成一行() {
+        let args = |lines: &str| Shell::Cmd.run_args(lines).pop().unwrap();
+        assert!(args("a.cmd\r\n\r\n  b.cmd x\n").ends_with("a.cmd & b.cmd x"));
+        assert!(args("a.cmd").ends_with("a.cmd"));
+        let kept = Shell::PowerShell.run_args("a\nb").pop().unwrap();
+        assert!(kept.starts_with("a\nb\n"), "{kept}");
+    }
 
     /// Nushell 的（和 `plugins/extra/nushell` 一样的写法）。
     pub(crate) fn nu() -> Def {

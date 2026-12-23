@@ -195,6 +195,19 @@ pub fn chat_state(
     }
 }
 
+/// AI 程序自己报的状态：连着对话的照对话，没连着的照钩子。都没有的是 None，要看屏幕。
+pub fn reported(talk: Option<&crate::agent::Brief>, hook: Option<HookState>) -> Option<HookState> {
+    let Some(brief) = talk else {
+        return hook;
+    };
+    Some(match brief.status {
+        Status::Starting | Status::Running => HookState::Working,
+        Status::Waiting => HookState::Asking,
+        Status::Idle if brief.blank => HookState::Ready,
+        Status::Idle | Status::Stopped | Status::Failed | Status::Other => HookState::Done,
+    })
+}
+
 /// 会话在做什么，和有没有人看过无关：交给订阅的插件（[`crate::notice::SESSION`]）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -312,9 +325,32 @@ pub fn words(look: &Look) -> String {
 mod tests {
     use std::time::Duration;
 
-    use super::{Kind, Program, TermState, chat_state, hook_state, kind_of, state_of};
+    use super::{Kind, Program, TermState, chat_state, hook_state, kind_of, reported, state_of};
     use crate::moment::Moment;
     use crate::protocol::SessionStart;
+
+    #[test]
+    fn 程序报的状态_先看对话再看钩子() {
+        use crate::agent::{Brief, Status};
+        use crate::protocol::HookState;
+        let talk = |status, blank| Brief {
+            status,
+            blank,
+            ..Brief::default()
+        };
+        let hook = Some(HookState::Working);
+        assert_eq!(reported(None, None), None);
+        assert_eq!(reported(None, hook), hook);
+        for (status, blank, wanted) in [
+            (Status::Running, false, HookState::Working),
+            (Status::Waiting, false, HookState::Asking),
+            (Status::Idle, true, HookState::Ready),
+            (Status::Idle, false, HookState::Done),
+            (Status::Failed, false, HookState::Done),
+        ] {
+            assert_eq!(reported(Some(&talk(status, blank)), hook), Some(wanted));
+        }
+    }
 
     #[test]
     fn 终端的状态_只有_ai_终端静默久了才待查看() {

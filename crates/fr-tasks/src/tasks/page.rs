@@ -169,7 +169,7 @@ pub(crate) fn run_state(run: &Run, machine: &str, live: bool, board: &TermBoard)
             })
             .map(|row| RunLook {
                 state: row.state,
-                hook: row.hook,
+                hook: fr_core::session_state::reported(row.talk.as_ref(), row.hook),
                 seen: row.seen,
             })
     });
@@ -1046,7 +1046,7 @@ impl TaskPage {
                 for run in book.file.runs_of(&task.id) {
                     let state = run_state(run, machine, book.live, board);
                     waiting += usize::from(fr_core::tasks::attention(&book.file, run, state));
-                    busy |= state == RunState::Running;
+                    busy |= state.going();
                 }
                 running += usize::from(busy);
             }
@@ -1231,8 +1231,7 @@ impl TaskPage {
         let latest = book.and_then(|book| {
             book.file.runs_of(&task.id).find_map(|run| {
                 let state = run_state(run, machine, live, board);
-                let shown =
-                    state == RunState::Running || fr_core::tasks::attention(&book.file, run, state);
+                let shown = state.going() || fr_core::tasks::attention(&book.file, run, state);
                 shown.then_some(state)
             })
         });

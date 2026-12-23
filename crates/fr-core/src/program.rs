@@ -20,7 +20,7 @@ use std::sync::{LazyLock, RwLock};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::i18n::{tr, tr_key};
-use crate::offers::Offer;
+use crate::offers::{Idle, Offer};
 use crate::tf;
 
 /// 一家程序。
@@ -725,6 +725,9 @@ pub struct Hosted {
     /// 能用的插件带来的各样（命令、文件预览、主机来源……），见 [`crate::offers`]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offers: Vec<Offer>,
+    /// 装着、现在不能用的插件带来的叫什么，见 [`crate::offers::name_of`]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub idle: Vec<Idle>,
     /// 某种后缀的文件指定由谁打开：后缀 → `插件/编号`，见 [`crate::offers::opener`]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub openers: BTreeMap<String, String>,
@@ -744,6 +747,7 @@ struct Registry {
     quotas: BTreeMap<String, BTreeSet<String>>,
     /// 各台主机上插件带来的各样
     offers: BTreeMap<String, Vec<Offer>>,
+    idle: BTreeMap<String, Vec<Idle>>,
     /// 各台主机上某种后缀的文件指定由谁打开
     openers: BTreeMap<String, BTreeMap<String, String>>,
     /// 各台主机上指定过是哪种托管平台的主机名
@@ -767,6 +771,7 @@ const fn empty_registry() -> RwLock<Registry> {
         chats: BTreeMap::new(),
         quotas: BTreeMap::new(),
         offers: BTreeMap::new(),
+        idle: BTreeMap::new(),
         openers: BTreeMap::new(),
         forges: BTreeMap::new(),
         shells: &[],
@@ -917,6 +922,7 @@ pub fn hosted(host: &str, hosted: &Hosted) {
     let quotas = hosted.quotas.iter().cloned().collect();
     registry.quotas.insert(host.to_string(), quotas);
     (registry.offers).insert(host.to_string(), hosted.offers.clone());
+    (registry.idle).insert(host.to_string(), hosted.idle.clone());
     (registry.openers).insert(host.to_string(), hosted.openers.clone());
     (registry.forges).insert(host.to_string(), hosted.forges.clone());
     registry.shells = crate::shell::rules(registry.offers.values().flatten(), registry.shells);
@@ -930,6 +936,11 @@ pub(crate) fn shells() -> &'static [&'static crate::shell::Rule] {
 /// 主机 `host` 上的插件带来的各样；各端照种类取用 [`crate::offers::of`]。
 pub(crate) fn offers(host: &str) -> Vec<Offer> {
     registry().offers.get(host).cloned().unwrap_or_default()
+}
+
+/// 主机 `host` 上装着、不能用的插件带来的。
+pub(crate) fn idle(host: &str) -> Vec<Idle> {
+    registry().idle.get(host).cloned().unwrap_or_default()
 }
 
 /// 主机 `host` 上某种后缀的文件指定由谁打开。

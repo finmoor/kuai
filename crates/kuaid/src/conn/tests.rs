@@ -145,10 +145,16 @@ fn 仓库目录没了_监听以出错结束() {
     let id = client.send("repo.watch", json!({ "repo": repo.to_string_lossy() }), &[]);
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || while tx.send(client.next().0).is_ok() {});
-    // 等监听装好
-    std::thread::sleep(Duration::from_millis(800));
-    std::fs::write(repo.join("src/a.txt"), "1").unwrap();
-    let changed = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    // 监听什么时候装好不知道：隔一会儿改一次，直到报来
+    let mut written = 0;
+    let changed = loop {
+        written += 1;
+        assert!(written < 60, "改了文件一直没报");
+        std::fs::write(repo.join("src/a.txt"), written.to_string()).unwrap();
+        if let Ok(changed) = rx.recv_timeout(Duration::from_millis(500)) {
+            break changed;
+        }
+    };
     assert_eq!((changed.id, changed.chunk), (id, true));
 
     // Windows 上刚退出的 git、杀毒可能还开着里面的文件，多试几次

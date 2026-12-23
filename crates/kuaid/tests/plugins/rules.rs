@@ -169,7 +169,7 @@ fn 额度用完_重置以后接着跑_或者结束() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let resets = now + 25;
+    let resets = now + 30;
     let at = fr_core::schedule::Wall::from_minutes((resets / 60) as i64);
     let stamp = format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",

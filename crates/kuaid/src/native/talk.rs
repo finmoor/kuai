@@ -998,6 +998,9 @@ impl Talk {
         // 用户最后说的那句比最近一次看到它干活还晚，这一轮又已经完了：没赶上看
         let said = (records.items.iter().rev())
             .find(|rec| matches!(rec.item.body, fr_core::agent::Body::User { .. }));
+        if let (Some(rec), Some(session)) = (said, self.session.upgrade()) {
+            session.heard(rec.item.at);
+        }
         if let Some(rec) = said.filter(|_| !opening && !core.open_turn && !core.told) {
             core.missed |= rec.item.at > core.busy_until;
         }

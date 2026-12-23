@@ -672,6 +672,9 @@ impl Plugins {
             chats,
             quotas,
             offers: self.offers(),
+            idle: (known.iter().filter(|one| !one.usable))
+                .flat_map(|one| one.offers.iter().filter_map(offers::Idle::of))
+                .collect(),
             openers: self.store.openers(),
             forges: self.forges.picked(),
         }

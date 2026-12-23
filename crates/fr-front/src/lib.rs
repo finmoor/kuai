@@ -11,6 +11,8 @@ pub mod servers;
 pub mod ssh;
 pub mod store;
 pub mod system;
+pub mod task_edit;
+pub mod task_run;
 pub mod tasks;
 pub mod tokens;
 pub mod view;

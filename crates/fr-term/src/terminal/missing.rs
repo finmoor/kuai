@@ -76,13 +76,8 @@ pub(super) fn missing_tool(word: &str, name: &str, remote: bool, windows: bool) 
         ),
         None => tr("请先安装。").to_string(),
     };
-    // 英文两句之间要空格，中文不要
-    let gap = match fr_core::i18n::lang() {
-        fr_core::i18n::Lang::En => " ",
-        fr_core::i18n::Lang::Zh => "",
-    };
     MissingTool {
-        text: format!("{missing}{gap}{then}").into(),
+        text: fr_core::i18n::sentences([missing.as_str(), &then]).into(),
         install: install.map(|(command, _)| command.into()),
     }
 }

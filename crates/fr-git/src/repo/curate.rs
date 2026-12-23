@@ -443,7 +443,8 @@ impl RepoView {
         let after = commits.iter().position(|c| c.parents > 1).unwrap_or(0);
         let text = tf!("有 {merges} 个合并提交，无法保留合并关系。", merges);
         if after == 0 {
-            let text = format!("{text}{}", tr("请从最后一次合并之后开始。"));
+            let rest = tr("请从最后一次合并之后开始。");
+            let text = fr_core::i18n::sentences([text.as_str(), rest]);
             window.push_notification(Notification::warning(text), cx);
             return;
         }

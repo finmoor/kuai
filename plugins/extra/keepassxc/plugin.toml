@@ -16,6 +16,7 @@ files = ["*.kdbx"]
 [[secret]]
 id = "db"
 name = "KeePassXC"
+icon = "icon.svg"
 
 [[setting]]
 id = "file"

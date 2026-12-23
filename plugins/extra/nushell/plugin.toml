@@ -10,6 +10,7 @@ needs_en = "Nushell 0.96 or later"
 [[shell]]
 id = "nu"
 name = "Nushell"
+icon = "icon.svg"
 bins = ["nu"]
 args = ["-l"]
 run = ["-l", "-c", "{line}"]

@@ -10,6 +10,8 @@ use fr_core::tasks::{self, Outcome, Run, RunLook, Task, TaskFile};
 use fr_core::tf;
 
 use crate::board::{Board, GroupKind, Tool, tool_named};
+use crate::task_edit::{KindMark, Kit};
+use crate::task_run::{self, AnswerView, ChainStep, Fact, RunStep};
 
 /// 跑完的「完成时通知」留多久（之后不再算，通知收回）
 const NOTICE_SECS: u64 = 24 * 3600;
@@ -82,6 +84,17 @@ pub struct TaskView {
     pub keep_note: String,
     /// 没有运行记录时写的
     pub empty_note: String,
+    /// 运行内容：「插件/编号」，空的是 AI 程序；不是 AI 程序的 `mark` 是它的图标，`preset` 是它的名字
+    pub job: String,
+    pub mark: KindMark,
+    /// 带来它的插件停用、卸载了：插件的名字
+    pub missing: String,
+    /// 插件带来的种类填了的几样
+    pub facts: Vec<Fact>,
+    /// 设了的收场规则
+    pub rules: Vec<Fact>,
+    /// 「步骤」一行；没设步骤的是空的
+    pub chain: Vec<ChainStep>,
 }
 
 /// 一次运行（详情页的运行记录、运行页）。
@@ -94,6 +107,8 @@ pub struct RunView {
     pub state: RunState,
     /// 状态写成的字（「已完成」）
     pub label: String,
+    /// 还没跑完，自己会接着跑（在跑，在等代理、额度重置）
+    pub going: bool,
     /// 要人处理（等待确认，最近一次启动失败）
     pub attention: bool,
     /// 用了多久（「5 分 48 秒」）；没记的是空的
@@ -140,6 +155,28 @@ pub struct RunView {
     pub ended_note: String,
     /// 结束了还留着的工作树（「打开工作树」）
     pub kept_tree: Option<String>,
+    /// 运行的是 AI 程序，不是命令
+    pub ai: bool,
+    /// 各步的结果，运行内容也算一步；没设步骤的是空的。先看第 `look` 个
+    pub steps: Vec<RunStep>,
+    pub look: u32,
+    /// 各步合起来的一句（「5 步均已完成」）
+    pub steps_text: String,
+    /// 有网页可看的那步：它的话（「已创建合并请求 !128」）、网址
+    pub link: String,
+    pub link_url: String,
+    /// 失败的是哪一步（「npm test」）
+    pub failed: String,
+    /// 顶上提醒的一句：回答的时限、额度什么时候重置、什么时候重试
+    pub notice: String,
+    /// 等着的重试（「14:30 重试」）
+    pub retry: String,
+    /// `task.cancel` 停得下什么：`run`、`after`、`retry`；没有是空的
+    pub cancel: String,
+    /// 自动回答过的
+    pub answers: Vec<AnswerView>,
+    /// 能转为普通会话
+    pub can_detach: bool,
 }
 
 /// 一次运行现在怎么样（`fr_core::tasks::RunState`，电脑版同一套）。
@@ -199,6 +236,7 @@ impl From<tasks::RunState> for RunState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunTerm {
     pub state: TermState,
+    /// 程序自己报的（[`fr_core::session_state::reported`]）
     pub hook: Option<HookState>,
     /// 在手机上看过它最近一次输出以后的样子
     pub seen: bool,
@@ -254,14 +292,36 @@ pub fn notice(notify_done: bool, run: &Run, state: tasks::RunState, now: u64) ->
 
 /// 任务页要的全部任务（`online`：主机连着）：有要人处理的排前面。
 pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
+    if file.tasks.is_empty() {
+        return Vec::new();
+    }
     let now = file.clock.as_ref().map(|clock| clock.host_now());
+    let kit = Kit::of(board.machine());
     let mut views: Vec<TaskView> = file
         .tasks
         .iter()
         .map(|task| {
+            let job = task.job.as_ref().map_or("", |job| job.job.as_str());
+            let preset = match job {
+                "" => task.preset.name.clone(),
+                _ => kit.job_name(job),
+            };
+            // 预设的名字；没有的写程序，认不出的（自定义命令）写命令本身
+            let program = match (preset.trim(), task.program()) {
+                ("", Some(program)) => program.name.to_string(),
+                ("", None) => task.program_command().trim().to_string(),
+                (name, _) => name.to_string(),
+            };
+            let place = Place {
+                board,
+                file,
+                kit: &kit,
+                now: now.as_ref(),
+                online,
+            };
             let runs: Vec<RunView> = file
                 .runs_of(&task.id)
-                .map(|run| run_view(board, file, task, run, now.as_ref(), online))
+                .map(|run| place.run_view(task, run, &program))
                 .collect();
             let next = match (task.enabled, &now) {
                 (true, Some(now)) => task
@@ -271,20 +331,12 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
                     .unwrap_or_default(),
                 _ => String::new(),
             };
-            // 预设的名字；没有的写程序，认不出的（自定义命令）写命令本身
-            let program = match (task.preset.name.trim(), task.program()) {
-                ("", Some(program)) => program.name.to_string(),
-                ("", None) => task.program_command().trim().to_string(),
-                (name, _) => name.to_string(),
-            };
             let next_at = match &now {
                 Some(now) if task.enabled => task.schedule.next_after(now),
                 _ => None,
             };
-            // 卡片右上角：最近一次运行中、要人处理的那次的状态，不然已暂停、多久以后（同电脑版）
-            let latest = runs
-                .iter()
-                .find(|run| run.state == RunState::Running || run.attention);
+            // 卡片右上角：最近一次没跑完、要人处理的那次的状态，不然已暂停、多久以后（同电脑版）
+            let latest = runs.iter().find(|run| run.going || run.attention);
             let (badge, badge_tone, badge_dot) = match latest {
                 Some(run) => (run.label.clone(), run.tone.clone(), true),
                 None if !task.enabled => (tr("已暂停").to_string(), "mute".into(), false),
@@ -303,6 +355,15 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
                 enabled: task.enabled,
                 schedule: task_text::when_runs(task),
                 place: place_of(board, task),
+                missing: match task_run::missing(&kit, task) {
+                    true => job.split('/').next().unwrap_or_default().to_string(),
+                    false => String::new(),
+                },
+                facts: task_run::facts(&kit, task),
+                rules: task_run::rules(task),
+                chain: task_run::chain(&kit, task, &program),
+                job: job.to_string(),
+                mark: kit.job_mark(job),
                 program,
                 tool: tool_of(task),
                 next,
@@ -327,7 +388,7 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
                 badge,
                 badge_tone,
                 badge_dot,
-                running: runs.iter().any(|run| run.state == RunState::Running),
+                running: runs.iter().any(|run| run.going),
                 in_task_dir: task.in_task_dir(),
                 short_place: match task.in_task_dir() {
                     true => tr("任务目录").to_string(),
@@ -338,14 +399,20 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
                     false => board.name_of(GroupKind::Repo, &task.repo),
                 },
                 worktree: task.worktree.is_some(),
-                preset: task.preset.name.clone(),
+                preset,
                 model: task.model.clone(),
                 custom: task.custom,
                 effort: task_text::effort(in_model.unwrap_or(&task.effort)),
                 confirm: task_text::confirm(task.confirm).to_string(),
                 check: task.check.clone(),
-                command: fr_core::task::shown_command(&task.launch.command),
-                command_line: task.launch.line(fr_core::task::Shell::Posix),
+                command: match task_run::command_of(task) {
+                    Some(line) => line.into_owned(),
+                    None => fr_core::task::shown_command(&task.launch.command),
+                },
+                command_line: match &task.job {
+                    Some(job) => job.line().trim().to_string(),
+                    None => task.launch.line(fr_core::task::Shell::Posix),
+                },
                 prompt_chip: match task.launch.prompt {
                     fr_core::task::PromptVia::Arg => task_text::prompt_chip(&task.launch),
                     fr_core::task::PromptVia::Paste => tr("提示词粘贴为首条消息").to_string(),
@@ -383,6 +450,7 @@ fn icon_color(icon: &str, hue: Option<usize>) -> String {
 /// 运行记录旁的说明（同电脑版 `render_runs`）。
 fn keep_note(task: &Task) -> String {
     match (task.keep, task.worktree.is_some()) {
+        _ if task.job.is_some() => String::new(),
         (_, false) if task.stays() => {
             tr("回答完闲置 10 分钟后结束程序，仅保留最终画面，可继续对话。").to_string()
         }
@@ -404,8 +472,11 @@ fn keep_note(task: &Task) -> String {
 fn tone_of(state: tasks::RunState) -> &'static str {
     match state {
         tasks::RunState::Running => "acc",
-        tasks::RunState::Asking | tasks::RunState::Proxy | tasks::RunState::Quota => "warn",
-        tasks::RunState::Done => "ok",
+        tasks::RunState::Asking
+        | tasks::RunState::Proxy
+        | tasks::RunState::Quota
+        | tasks::RunState::Timeout => "warn",
+        state if state.finished() => "ok",
         state if state.failed() => "bad",
         _ => "mute",
     }
@@ -415,14 +486,29 @@ fn now_secs() -> u64 {
     crate::board::now_ms() / 1000
 }
 
-fn run_view(
-    board: &Board,
-    file: &TaskFile,
-    task: &Task,
-    run: &Run,
-    now: Option<&fr_core::schedule::Wall>,
+/// 算一台主机上的运行记录要的。
+struct Place<'a> {
+    board: &'a Board,
+    file: &'a TaskFile,
+    kit: &'a Kit,
+    now: Option<&'a fr_core::schedule::Wall>,
     online: bool,
-) -> RunView {
+}
+
+impl Place<'_> {
+    fn run_view(&self, task: &Task, run: &Run, program: &str) -> RunView {
+        run_view(self, task, run, program)
+    }
+}
+
+fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
+    let Place {
+        board,
+        file,
+        kit,
+        now,
+        online,
+    } = *at;
     let term = run
         .term
         .as_deref()
@@ -455,11 +541,17 @@ fn run_view(
     let views = state.over() && run.ended.is_some() && run.screen && online;
     let session = (run.term.clone())
         .filter(|term| state == tasks::RunState::Detached && board.info(term).is_some());
+    let ran = (program, task_run::is_ai(task, run));
+    let steps = task_run::run_steps(kit, task, run, state, board.run_chat(run), ran.0);
+    let failed = task_run::failed_step(run);
+    let link = (run.steps.iter()).rfind(|step| !step.url.is_empty());
     let action = match state {
         _ if opens => "open",
         tasks::RunState::Proxy => "cancel",
         tasks::RunState::Detached if session.is_some() => "session",
-        _ if views => "view",
+        _ if online && run.outcome == Outcome::Waiting && !steps.is_empty() => "open",
+        // 没存画面的也看得到各步怎么样
+        _ if views || online && run.steps.iter().any(|step| step.started.is_some()) => "view",
         _ => "",
     };
     let (line, line_tone) = match state {
@@ -475,7 +567,23 @@ fn run_view(
             "mute",
         ),
         tasks::RunState::Skipped => (task_text::reason(&run.reason).to_string(), "mute"),
+        // 屏幕最后一行是程序的状态栏，不说明什么
+        tasks::RunState::Quota => (task_run::notice(run, state, file.clock.as_ref()), ""),
+        // 前面的小牌写了是哪一步
+        tasks::RunState::StepFailed if failed.is_some_and(|step| !step.message.is_empty()) => (
+            failed.map(|step| step.message.clone()).unwrap_or_default(),
+            "bad",
+        ),
+        tasks::RunState::Timeout if !run.asked.is_empty() => {
+            let what = run.asked.lines().next().unwrap_or_default();
+            (tf!("曾等待确认：{what}", what), "")
+        }
+        tasks::RunState::Asking if !run.asked.is_empty() => {
+            (run.asked.lines().next().unwrap_or_default().to_string(), "")
+        }
         state if state.failed() && !run.reason.is_empty() => (run.reason.clone(), "bad"),
+        // 命令的、检查网址这类的，原因在最后一行
+        tasks::RunState::RunFailed => (run.last.clone(), "bad"),
         // 运行了但要人处理（信任没写上、提示词没送到）：写原因
         _ if !run.reason.is_empty() => (run.reason.clone(), "warn"),
         _ => (run.last.clone(), ""),
@@ -492,6 +600,9 @@ fn run_view(
         true => tr("· 闲置 10 分钟后结束").to_string(),
         false => String::new(),
     };
+    if run.end == Some(fr_core::steps::End::Timeout) && !run.reason.is_empty() {
+        ended_note = format!("· {}", run.reason);
+    }
     if let (Err(why), true) = (&target, interactive) {
         let why = format!("· {why}");
         ended_note = match ended_note.is_empty() {
@@ -526,7 +637,10 @@ fn run_view(
         tone: tone_of(state).to_string(),
         hollow: matches!(
             state,
-            tasks::RunState::Ended | tasks::RunState::Skipped | tasks::RunState::Detached
+            tasks::RunState::Ended
+                | tasks::RunState::Skipped
+                | tasks::RunState::Detached
+                | tasks::RunState::Timeout
         ),
         line,
         line_tone: line_tone.to_string(),
@@ -536,8 +650,19 @@ fn run_view(
         action: action.to_string(),
         session,
         // 停下过就是记下的用时；还在干的写已经运行了多久
-        elapsed: match run.seconds {
-            Some(seconds) => tf!("用时 {took}", took = task_text::duration(seconds)),
+        // 运行内容结束了、后面的步骤还在做的，接着算
+        elapsed: match run.seconds.filter(|_| state != tasks::RunState::Running) {
+            Some(seconds) => {
+                let took = tf!("用时 {took}", took = task_text::duration(seconds));
+                // 没有步骤的命令，别处看不到退出码
+                match run.exit.filter(|_| state == tasks::RunState::RunFailed) {
+                    Some(code) if steps.is_empty() && task_run::command_of(task).is_some() => {
+                        format!("{} · {took}", tf!("退出码 {code}", code))
+                    }
+                    _ => took,
+                }
+            }
+            None if matches!(run.outcome, Outcome::Skipped | Outcome::Failed) => String::new(),
             None => tf!(
                 "已运行 {took}",
                 took = task_text::duration(now_secs().saturating_sub(run.started))
@@ -553,6 +678,7 @@ fn run_view(
         },
         state: state.into(),
         label: state.label().to_string(),
+        going: state.going(),
         attention: tasks::attention(file, run, state),
         took: run.seconds.map(task_text::duration).unwrap_or_default(),
         last,
@@ -564,8 +690,23 @@ fn run_view(
             (Err(why), true) => why.to_string(),
             _ => String::new(),
         },
+        can_detach: !task.in_task_dir() && ran.1 && (run.enterable(state) || chatting),
         chat: chat.clone().filter(|_| !run.chat_free),
         moved_chat: chat.filter(|_| run.chat_free),
+        ai: ran.1,
+        look: task_run::first_look(run, &steps),
+        steps_text: task_run::steps_text(&steps),
+        steps,
+        link: link.map_or_else(String::new, |step| match step.message.is_empty() {
+            true => step.name.clone(),
+            false => step.message.clone(),
+        }),
+        link_url: link.map(|step| step.url.clone()).unwrap_or_default(),
+        failed: failed.map(|step| step.name.clone()).unwrap_or_default(),
+        notice: task_run::notice(run, state, file.clock.as_ref()),
+        retry: task_run::retry(run, file.clock.as_ref()),
+        cancel: task_run::cancel(run).to_string(),
+        answers: task_run::answers(run, file.clock.as_ref()),
     }
 }
 

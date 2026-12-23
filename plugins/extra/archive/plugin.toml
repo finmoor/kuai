@@ -15,4 +15,5 @@ needs_en = "Node.js 18 or later"
 id = "archive"
 name = "压缩包"
 name_en = "Archives"
+icon = "icon.svg"
 extensions = ["zip", "tar", "tar.gz", "tgz"]

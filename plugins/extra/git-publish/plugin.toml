@@ -25,6 +25,7 @@ hint_en = "Available: {task} (task name), {reply} (first lines of the last AI re
 id = "publish"
 name = "提交并创建合并请求"
 name_en = "Commit and open a pull request"
+icon = "icon.svg"
 when = ["after"]
 
 [[step.field]]

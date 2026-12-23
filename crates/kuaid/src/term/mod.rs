@@ -316,7 +316,7 @@ pub struct Session {
     asleep: Option<Arc<sleep::Asleep>>,
 }
 
-/// 新开时要输入的命令等代理的情况。
+/// 新开时替人输入命令、第一句话的情况。
 #[derive(Default)]
 struct Launch {
     /// 在等：界面上写「等待代理就绪」
@@ -326,6 +326,8 @@ struct Launch {
     /// 客户端敲进来的键（不含终端的应答，见 [`is_keystroke`]）：等的时候有人敲了键就不再替他输入，
     /// 免得命令敲进他打了一半的那一行
     keys: std::sync::atomic::AtomicU64,
+    /// 见 [`Session::said`]
+    said: std::sync::atomic::AtomicU64,
 }
 
 /// 是人敲的：可显示的字、回车、退格、Ctrl 加字母、粘贴。终端的应答（光标位置、颜色、焦点的报告都以
@@ -1164,6 +1166,17 @@ impl Session {
         self.launch.keys.load(Ordering::SeqCst)
     }
 
+    /// 连着的对话里，用户最近一句话是什么时候说的（1970 年以来的毫秒数）；还没有是 0。替人交的话发没发
+    /// 出去照它（见 `crate::deliver`）：答得快的，屏幕上来不及看到程序在干活。
+    pub(crate) fn said(&self) -> u64 {
+        self.launch.said.load(Ordering::SeqCst)
+    }
+
+    /// 连着的对话报的：记录里最近一句是 `at` 说的。
+    pub(crate) fn heard(&self, at: u64) {
+        self.launch.said.fetch_max(at, Ordering::SeqCst);
+    }
+
     /// 钩子报的状态；程序没有钩子、没报过是 None。
     pub(crate) fn hook_state(&self) -> Option<fr_core::protocol::HookState> {
         self.state.locked().hook.map(|hook| hook.state)
@@ -1759,12 +1772,14 @@ impl Registry {
 
     /// 会话列表：填上起的名字、开它的预设，算好列表里写的名字（`label`）。
     pub fn sessions(&self) -> Vec<TermInfo> {
-        let mut list = self.list();
+        let all = self.all();
+        let mut list = self.listed(&all);
         let context = match self.0.context.locked().as_ref() {
             Some(context) => context(),
             None => crate::names::Context::default(),
         };
-        self.0.names.apply(&mut list, &context, now_secs());
+        let created: Vec<u64> = all.iter().map(|session| session.created).collect();
+        (self.0.names).apply(&mut list, &created, &context, now_secs());
         if let Some(talks) = self.0.talks.locked().as_ref() {
             for info in &mut list {
                 info.talk = talks(&info.term);
@@ -2217,9 +2232,13 @@ impl Registry {
     }
 
     /// 会话列表，还没填名字的（见 [`Self::sessions`]）。
+    #[cfg(test)]
     pub fn list(&self) -> Vec<TermInfo> {
+        self.listed(&self.all())
+    }
+
+    fn listed(&self, all: &[Arc<Session>]) -> Vec<TermInfo> {
         let procs = programs::Procs::take();
-        let all = self.all();
         let keys: Vec<(&str, u64)> = (all.iter())
             .map(|session| (session.id.as_str(), session.created))
             .collect();
