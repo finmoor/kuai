@@ -540,6 +540,23 @@ pub fn hue_mark(color: Hsla, size: f32) -> Div {
         .bg(color)
 }
 
+/// 插件自己的图标（页面、面板的标签，连接方式）：单色的 SVG，照 `color` 上色；没给的画通用的。
+pub fn plugin_mark(svg_text: &str, size: f32, color: Hsla) -> AnyElement {
+    match svg_text.is_empty() {
+        true => Icon::new(IconName::Package)
+            .size(px(size))
+            .flex_none()
+            .text_color(color)
+            .into_any_element(),
+        false => svg()
+            .data(svg_text.as_bytes())
+            .size(px(size))
+            .flex_none()
+            .text_color(color)
+            .into_any_element(),
+    }
+}
+
 /// 仓库色块的颜色（会话页左栏、顶栏）：按名字分，同一个名字颜色不变。深色用亮一档的，浅色用深一档的。
 pub(crate) fn repo_color(name: &str, cx: &App) -> Hsla {
     const DARK: [u32; REPO_HUES] = [

@@ -9,14 +9,12 @@ mod notify_page;
 mod overview_page;
 mod phones;
 mod plugin_asks;
-mod plugin_host;
 mod plugin_log;
 mod plugin_page;
 mod plugin_panels;
 mod plugin_view;
 mod plugins_copy;
 mod plugins_page;
-mod plugins_settings;
 mod programs_page;
 mod prompt;
 mod session_new;
@@ -45,8 +43,8 @@ use fr_ui::{
     OpenSettings, OpenTerminal, PickNewTerminal, PopStash, PrevProgram, PrevTab, Pull, Push,
     QuickOpen, Refresh, SaveFile, ShowChanges, ShowFiles, ShowHistory, ShowSsh, ShowTerminals,
     StashChanges, ToggleFrameOverlay, TogglePreview, ToggleSidebar, app_state, app_title,
-    appearance, autostart, desktop, fonts, hooks, instance, keymap, packaging, presets,
-    redirect_guard, secrets, settings, toast,
+    appearance, autostart, desktop, fonts, hooks, instance, keymap, packaging, plugin_host,
+    presets, redirect_guard, secrets, settings, toast,
 };
 use futures::StreamExt as _;
 use gpui_kit::component::input::{MoveToNextWord, MoveToPreviousWord};
@@ -241,6 +239,7 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
                 .sum()
         },
         plugin_open: workspace::plugin_open,
+        plugin_intro: workspace::plugin_intro,
         plugin_insert: workspace::plugin_insert,
     });
 }

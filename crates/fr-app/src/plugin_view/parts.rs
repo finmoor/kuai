@@ -11,22 +11,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-/// 插件自己的图标（页面、面板的标签）：单色的，照 `color` 上色；没给的画通用的。
-pub fn mark(svg_text: &str, size: f32, color: Hsla) -> AnyElement {
-    match svg_text.is_empty() {
-        true => Icon::new(IconName::Package)
-            .size(px(size))
-            .flex_none()
-            .text_color(color)
-            .into_any_element(),
-        false => svg()
-            .data(svg_text.as_bytes())
-            .size(px(size))
-            .flex_none()
-            .text_color(color)
-            .into_any_element(),
-    }
-}
+pub use fr_ui::ui::plugin_mark as mark;
 
 /// 内容里能用的图标（[`fr_core::view::ICONS`]）。
 pub fn glyph(name: &str) -> Icon {

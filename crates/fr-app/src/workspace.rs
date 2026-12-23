@@ -60,7 +60,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-pub(crate) use self::plugin_tabs::{plugin_insert, plugin_open};
+pub(crate) use self::plugin_tabs::{plugin_insert, plugin_intro, plugin_open};
 use crate::manager::{ManagerEvent, ManagerView};
 use crate::prompt::{self, Prompts};
 use crate::settings_page::SettingsPage;
@@ -2367,6 +2367,35 @@ impl Workspace {
                 })
                 .ok();
         });
+    }
+
+    /// 到主机 `host` 的插件库，打开插件 `name` 的介绍：已经有它的窗口就用那个窗口。
+    fn show_plugin_intro(
+        &mut self,
+        host: String,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if host != self.host {
+            if let Some(open) = self.window_of(&host, cx) {
+                cx.defer(move |cx| {
+                    open.handle
+                        .update(cx, |_, window, cx| {
+                            window.activate_window();
+                            open.workspace
+                                .update(cx, |ws, cx| ws.show_plugin_intro(host, name, window, cx))
+                                .ok();
+                        })
+                        .ok();
+                });
+                return;
+            }
+            self.set_host(host.clone(), window, cx);
+        }
+        self.open_host_section(crate::manager::Section::Plugins, window, cx);
+        self.manager
+            .update(cx, |manager, cx| manager.show_plugin(&host, &name, cx));
     }
 
     /// Ctrl+Shift+A：打开会话页；已经在上面就回到原来那一页。

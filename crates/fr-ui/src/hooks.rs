@@ -37,6 +37,8 @@ pub struct Hooks {
     pub repo_busy: fn(&RepoEntry, &App) -> usize,
     /// 当前窗口跳到主机（设备键）上插件说的那一样：会话、文件、插件的页面
     pub plugin_open: fn(&str, fr_core::plugins::Open, &mut Window, &mut App),
+    /// 当前窗口打开主机（设备键）的插件库里那个插件的介绍
+    pub plugin_intro: fn(&str, &str, &mut Window, &mut App),
     /// 往主机（设备键）上的会话里插一段字：显示着对话的接在草稿后面，别的插进终端。`bool`：不跳到那个会话
     pub plugin_insert: fn(&str, fr_core::plugins::Insert, bool, &mut Window, &mut App),
 }
@@ -105,6 +107,13 @@ pub(crate) fn plugin_open(
 ) {
     if let Some(go) = cx.try_global::<Hooks>().map(|hooks| hooks.plugin_open) {
         go(key, open, window, cx);
+    }
+}
+
+/// 当前窗口打开主机 `key` 的插件库里插件 `name` 的介绍（没登记时什么也不做）。
+pub fn plugin_intro(key: &str, name: &str, window: &mut Window, cx: &mut App) {
+    if let Some(go) = cx.try_global::<Hooks>().map(|hooks| hooks.plugin_intro) {
+        go(key, name, window, cx);
     }
 }
 

@@ -193,6 +193,12 @@ impl PluginsPage {
         self.go(to, cx);
     }
 
+    /// 从别处来的：插件库里 `name` 的介绍，「返回」是插件库。
+    pub fn show_in_store(&mut self, name: &str, cx: &mut Context<Self>) {
+        let name = name.to_string();
+        self.go(Shown::Intro { name, store: true }, cx);
+    }
+
     fn close_intro(&mut self, cx: &mut Context<Self>) {
         let store = matches!(self.shown, Shown::Intro { store: true, .. });
         self.go(

@@ -807,6 +807,13 @@ impl ManagerView {
         Some(page)
     }
 
+    /// 打开插件库里 `name` 的介绍（先到「插件」那一页）。
+    pub fn show_plugin(&mut self, key: &str, name: &str, cx: &mut Context<Self>) {
+        if let Some(page) = self.plugins_page(key, cx) {
+            page.update(cx, |page, cx| page.show_in_store(name, cx));
+        }
+    }
+
     /// 「通知」那一页：换了主机重新建。
     fn notify_page(
         &mut self,
