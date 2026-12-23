@@ -5,6 +5,7 @@ pub mod chat;
 pub mod form;
 pub mod links;
 pub mod remote;
+pub mod servers;
 pub mod store;
 pub mod system;
 pub mod tasks;

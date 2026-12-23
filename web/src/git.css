@@ -338,6 +338,7 @@ input.field.mono { font-family: var(--mono); }
 .pop.rmenu .noic { width: 14px; flex: none; }
 .pop.rmenu h4 { margin: 4px 8px 2px 30px; font-size: calc(12px * var(--k)); color: var(--mute); }
 .pop.rmenu.flat h4 { margin-left: 8px; }
+.pop.rmenu h4.tool { margin-right: 4px; }
 .pop.rmenu.flat .mi.sub { padding-left: 20px; }
 
 /* ---------- 窄屏：一次一栏（左栏 → 改动的文件 → 改动；提交列表 → 提交 → 改动） ---------- */

@@ -291,6 +291,10 @@ a.btn { color: inherit; text-decoration: none; }
 /* 弹层（同电脑版 gpui-component popover_style）：不描边，一圈 1px 的前景色 10% 加阴影，圆角 6、内边距 4 */
 .pop { position: absolute; z-index: 5; background: var(--pop); border: 0; border-radius: 6px; box-shadow: var(--pop-shadow); padding: 4px; font: calc(14px * var(--k)) var(--ui); white-space: normal; color: var(--fg); }
 .pop h4 { margin: 4px 10px 6px; font-size: calc(12px * var(--k)); font-weight: 400; color: var(--mute); }
+.pop h4.tool { display: flex; align-items: center; gap: 6px; margin: 0 4px 2px 10px; }
+.pop h4.tool > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pop h4.tool .ib { width: 24px; height: 24px; }
+.pop h4.tool .ib svg { width: 13px; height: 13px; }
 /* 菜单项（同电脑版 popup_menu）：26 高、左右 8、圆角 6、项与项隔 2；键盘选中和悬停同色 */
 .mi { display: flex; align-items: center; gap: 8px; width: 100%; height: 26px; padding: 0 8px; border-radius: 6px; white-space: nowrap; outline: none; }
 .mi + .mi, .psep + .mi, h4 + .mi { margin-top: 2px; }
@@ -434,3 +438,15 @@ body.sashing-x iframe, body.sashing-y iframe { pointer-events: none; }
 .hd .hof { height: 28px; gap: 6px; padding: 0 8px; border-radius: 6px; font-size: calc(14px * var(--k)); }
 .hd .hof svg { width: 14px; height: 14px; }
 .hd .hof .hcar { width: 12px; height: 12px; color: var(--mute); }
+
+/* 勾选框：和自己画的（`.cx`）一个样子 */
+input[type="checkbox"] {
+  appearance: none; flex: none; width: 15px; height: 15px; margin: 0;
+  border: 1px solid var(--line2); border-radius: 4px; background: transparent center / 11px no-repeat;
+}
+input[type="checkbox"]:checked {
+  border-color: var(--acc); background-color: var(--acc);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+}
+input[type="checkbox"]:disabled { opacity: .5; }
+label.chk { display: flex; align-items: center; gap: 8px; }

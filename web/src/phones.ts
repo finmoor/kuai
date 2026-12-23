@@ -117,9 +117,11 @@ interface StoreHost {
   id: string;
   name: string;
   destination: string;
+  /** 用插件的连接方式连的（Telnet、FTP…） */
+  connect?: object;
 }
 
-/** 这台主机 SSH 页的主机。 */
+/** 这台主机「远程」页的主机。 */
 function sshHosts(): StoreHost[] {
   return (JSON.parse(core()?.store() ?? "{}") as { hosts?: StoreHost[] }).hosts ?? [];
 }
@@ -136,11 +138,13 @@ export interface JumpChoice {
 export function jumpChoices(): JumpChoice[] {
   const choices: JumpChoice[] = [];
   if (can("ssh_pair")) {
-    for (const host of sshHosts()) {
+    // 用插件连的（Telnet、FTP、VNC）不是 SSH 主机，当不了
+    for (const host of sshHosts().filter((one) => !one.connect)) {
       choices.push({ jump: { server: "", ssh: host.id, address: "" }, name: host.name, destination: host.destination, kind: t("SSH 主机|类型") });
     }
   }
-  for (const server of allServers.value) {
+  // 手机只会用 SSH 连：用插件接入的不能当跳板机
+  for (const server of allServers.value.filter((one) => !one.reach)) {
     choices.push({
       jump: { server: server.id, address: "" },
       name: server.name || server.destination,

@@ -27,9 +27,22 @@ export function switchHost(chain: string, name: string): void {
   location.assign(`${chain ? `/h/${encodeURIComponent(chain)}` : ""}${page.startsWith("/") ? page : "/"}`);
 }
 
-/** 经它连的那台叫什么（换过去时记下的；直接开地址的只知道 id）。 */
+const viaCalled = signal(sessionStorage.getItem(`kuai.host:${via}`) ?? "");
+
+/** 经它连的那台叫什么：换过去时记下的，读到名单照名单里的（见 [`learnName`]）；都没有的写 id。 */
 export function viaName(): string {
-  return sessionStorage.getItem(`kuai.host:${via}`) ?? via.split(">").pop() ?? "";
+  return viaCalled.value || (via.split(">").pop() ?? "");
+}
+
+/** 从它上一台的名单 `store` 里记下经它连的那台现在的名字。 */
+export function learnName(store: unknown): void {
+  const { servers = [], found = [] } = store as { servers?: Server[]; found?: { servers?: Server[] }[] };
+  const id = via.split(">").pop();
+  const listed = [...servers, ...found.flatMap((one) => one.servers ?? [])].find((one) => one.id === id);
+  const name = listed?.name || listed?.destination;
+  if (!name) return;
+  sessionStorage.setItem(`kuai.host:${via}`, name);
+  viaCalled.value = name;
 }
 
 /** 存在浏览器里的东西各台分开记。 */
@@ -47,6 +60,8 @@ export interface Server {
   machine?: string;
   /** 跳板机：名单里另一台的 id */
   jump?: string;
+  /** 用插件接入的（不经 SSH） */
+  reach?: { plugin: string; id: string };
 }
 
 /** 提问是替哪台问的：`target` 是要连的那台的 id，`names` 是名单里各台的名字（另开的连接用，见 [`openOn`]）。 */
@@ -284,6 +299,10 @@ let conn: Conn | null = null;
 let host: Host | null = null;
 let hello: Hello | null = null;
 let retry: number | undefined;
+/** 正在连的那一条 */
+let dialing: Conn | null = null;
+/** 第几次去连：又从头连了的，先前那次不再算 */
+let tries = 0;
 
 export function connection(): Conn | null {
   return conn?.open ? conn : null;
@@ -661,6 +680,10 @@ export let connectMs = 0;
 
 async function connect(attempt: number, redial = false): Promise<void> {
   window.clearTimeout(retry);
+  // 先前那次还没连上的不要了：两条都连上时，后一条会把前一条挤断，又多连一次
+  const mine = ++tries;
+  dialing?.close();
+  dialing = null;
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   let next: Conn;
   try {
@@ -668,15 +691,20 @@ async function connect(attempt: number, redial = false): Promise<void> {
   } catch {
     // 接不上：是被退出了登录，还是网关没开、隧道断了
     const who = await whoami();
+    if (mine !== tries) return;
     if (who && "guest" in who) {
       account.value = { phase: "guest", guest: who.guest };
       return;
     }
     return lost(attempt);
   }
+  if (mine !== tries) return next.close();
+  dialing = next;
   try {
     answerable(next);
-    next.onDown = (message) => (failure.value = message);
+    next.onDown = (message) => {
+      if (mine === tries) failure.value = message;
+    };
     const began = performance.now();
     const shook = await next.call<Hello>("hello", {
       api: 1,
@@ -685,6 +713,8 @@ async function connect(attempt: number, redial = false): Promise<void> {
       // 经登录的这台连它名单里的另一台；重连时不再问密码（要问的失败，等人点「立即重试」）
       ...(via ? { host: via, quiet: attempt > 1, ...(redial ? { redial: true } : {}) } : {}),
     });
+    if (mine !== tries) return next.close();
+    dialing = null;
     connectMs = Math.round(performance.now() - began);
     if (hello && (hello.version !== shook.version || hello.build !== shook.build)) {
       updated.value = shook.version;
@@ -719,8 +749,12 @@ async function connect(attempt: number, redial = false): Promise<void> {
     held.value = false;
     link.value = { phase: "live" };
     generation.value += 1;
+    // 直接开地址进来的不知道它叫什么：问一次上一台的名单
+    if (via && !viaCalled.value) void storeOf(via.split(">").slice(0, -1).join(">")).then(learnName, () => undefined);
   } catch (err) {
     next.close();
+    if (mine !== tries) return;
+    dialing = null;
     // 另一台连不上的原因写在横幅上
     failure.value = via && err instanceof Error && !(err instanceof Disconnected) ? err.message : null;
     lost(attempt);
@@ -777,6 +811,7 @@ export async function quietOn(chain: string): Promise<{ conn: Conn; hello: Hello
       lang: lang.value,
       ...(chain ? { host: chain, quiet: true } : {}),
     });
+    host_programs(shook.machine, JSON.stringify(shook.programs ?? {}));
     return { conn: other, hello: shook };
   } catch (err) {
     other.close();

@@ -1,25 +1,32 @@
 // 管理此主机 → 连接，和「添加主机」（同电脑版 fr-ssh/src/host_form.rs 的主机名单那一种、
 // fr-app/src/manager.rs 的连接状态卡）。名单在连接它的那台主机上：经由转接看的这台，改的是上一台名单里的
-// 它，另开一条连接（openOn）发给上一台；添加是加进现在看的这台的名单。
+// 它，另开一条连接（openOn）发给上一台；添加是加进现在看的这台的名单。这里是用 SSH 连的那张表单，用插件接入的在
+// ConnReach.tsx。
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Conn } from "./conn";
+import { allOf, copy, DiagnoseDialog, Field, serverOf, type Owner, type Saved, type ServerJson } from "./ConnParts";
+import { Advanced, FormButtons, LackHost, ListedHost, ReachFormView, ReachKinds, reachesOn, type AddDrafts } from "./ConnReach";
 import {
   conn_add,
   conn_card,
-  conn_checks,
   conn_collect,
   conn_disable,
   conn_removal,
-  conn_report,
   conn_save,
   conn_split,
   conn_summary,
   conn_view,
+  form_cleared,
+  server_way,
 } from "./core/fr_web";
 import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { refOf, SecretRow, type SecretRef } from "./PluginForm";
+import { introUrl } from "./PluginStore";
+import { SourceSettings } from "./RemoteSource";
+import type { ServerWay } from "./ServerList";
 import {
   account,
   connectMs,
@@ -28,6 +35,7 @@ import {
   failure,
   handshake,
   held,
+  learnName,
   link,
   narrow,
   openOn,
@@ -35,7 +43,6 @@ import {
   switchHost,
   via,
   viaName,
-  type Hello,
 } from "./state";
 import { Check, confirm, Dialog, fail, Item, Popup, reason } from "./ui";
 
@@ -62,21 +69,6 @@ interface ConnView {
   form: ConnForm;
   jumps: JumpChoice[];
   disabled: boolean;
-  exists: boolean;
-}
-interface Saved {
-  ops: unknown[];
-  id: string;
-  secret: "keep" | "save" | "forget" | "drop";
-  unbound?: "password" | "passphrase" | null;
-  reconnect: boolean;
-}
-interface CheckRow {
-  name: string;
-  state: "wait" | "ok" | "bad" | "skip" | "note";
-  text: string;
-  note: string;
-  raw: string;
 }
 interface Card {
   mark: "ok" | "warn" | "bad" | "off" | "spin";
@@ -89,17 +81,11 @@ interface Card {
   disable: boolean;
   enable: [string, string] | null;
 }
-type SecretStatus = "usable" | "stale" | "absent" | "unknown";
-type ServerJson = Record<string, unknown> & { name: string; destination: string };
-
-/** 名单所在的那台：连接、它的握手、名字（null 是登录的这台，同电脑版的「本机」）。 */
-interface Owner {
-  conn: Conn;
-  hello: Hello;
-  name: string | null;
+/** 存着的密码、口令：能不能用；写成引用的是取自哪一条。 */
+interface HostSecret {
+  status: "usable" | "stale" | "absent" | "unknown";
+  from?: SecretRef | null;
 }
-
-const copy = (text: string) => void navigator.clipboard?.writeText(text);
 
 /** 经由转接看的这台：上一台（空的是登录的这台）和它在上一台名单里的 id。 */
 function place(): { parent: string; id: string } {
@@ -118,220 +104,7 @@ function chainName(chain: string): string {
   return sessionStorage.getItem(`kuai.host:${chain}`) ?? chain.split(">").pop() ?? chain;
 }
 
-// ---------- 诊断、测试连接（同电脑版 fr-ui/src/diagnose.rs） ----------
-
-interface Listed {
-  id: string;
-  name: string;
-  destination: string;
-  jump?: string;
-}
-
-function listed(store: unknown): Listed[] {
-  return (store as { servers?: Listed[] }).servers ?? [];
-}
-
-/** 经 `jump` 连要依次经过的几台的名字（从直接连的那台起）。 */
-function jumpNames(store: unknown, jump: string | undefined): string[] {
-  const all = listed(store);
-  const names: string[] = [];
-  for (let at = jump; at && names.length < all.length; ) {
-    const server = all.find((one) => one.id === at);
-    if (!server) break;
-    names.unshift(server.name);
-    at = server.jump;
-  }
-  return names;
-}
-
-/** 复制出去的开头：版本、系统、诊断时间（`2026-12-18 10:00:00 +08:00`）。 */
-function reportHead(at: Date): string {
-  const two = (n: number) => String(n).padStart(2, "0");
-  const off = -at.getTimezoneOffset();
-  const zone = `${off < 0 ? "-" : "+"}${two(Math.floor(Math.abs(off) / 60))}:${two(Math.abs(off) % 60)}`;
-  const time = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())} ${zone}`;
-  return `Kuai ${__VERSION__}（${navigator.platform}）\n${tf("诊断时间 {time}", { time })}\n`;
-}
-
-const STEP_ICON: Record<CheckRow["state"], string> = { wait: "loader", ok: "circleCheck", bad: "circleX", skip: "circleMinus", note: "info" };
-
-/**
- * 诊断已保存的主机（`saved`：照平常那条路真的连一次，连上了主机也就连上了），或表单里的「测试连接」
- * （`host.test`：只登录一次，不保存、不安装 kuaid）。
- */
-function DiagnoseDialog(props: {
-  owner: Owner;
-  store: unknown;
-  server: ServerJson;
-  saved: boolean;
-  secret?: string;
-  noSaved?: boolean;
-  onClose: () => void;
-}) {
-  const [tested, setTested] = useState<object>({ running: { stage: null } });
-  const [round, setRound] = useState(0);
-  const [at, setAt] = useState(() => new Date());
-  const [hide, setHide] = useState(true);
-  const [preview, setPreview] = useState(false);
-  useEffect(() => {
-    setTested({ running: { stage: null } });
-    setAt(new Date());
-    const failed = (err: unknown) => {
-      const details = (err as { details?: unknown }).details;
-      const failure = details && typeof details === "object" ? details : null;
-      // 没有登录阶段的细节：登录上以后才出的错（同电脑版 Fault::After），只对真的连有意义
-      setTested({ failed: { message: reason(err), failure, after: props.saved && !failure } });
-    };
-    if (props.saved) {
-      let alive = true;
-      let opened: Conn | null = null;
-      openOn(via).then(
-        (got) => {
-          opened = got.conn;
-          if (!alive) return;
-          const hello = got.hello as Hello & { daemon?: boolean };
-          setTested({ connected: { version: hello.version, git: hello.git, windows: hello.os === "windows", daemon: Boolean(hello.daemon) } });
-          got.conn.close();
-          // 连上了：这一页的连接也接回来
-          if (link.value.phase !== "live") reconnect();
-        },
-        (err) => alive && failed(err),
-      );
-      return () => {
-        alive = false;
-        opened?.close();
-      };
-    }
-    const stream = props.owner.conn.stream(
-      "host.test",
-      {
-        server: props.server,
-        ...(props.secret ? { secret: props.secret } : {}),
-        ...(props.noSaved ? { no_saved: true } : {}),
-      },
-      (head) => {
-        const stage = (head.result as { stage?: number } | undefined)?.stage;
-        if (typeof stage === "number") setTested({ running: { stage } });
-      },
-    );
-    stream.done.then(({ head }) => setTested({ done: head.result }), failed);
-    return () => stream.cancel();
-  }, [round]);
-  const store = JSON.stringify(props.store);
-  const server = JSON.stringify(props.server);
-  const state = JSON.stringify(tested);
-  const checks = JSON.parse(conn_checks(store, server, state, props.owner.hello.version)) as CheckRow[];
-  const jumps = jumpNames(props.store, props.server.jump as string | undefined);
-  let intro = props.server.destination;
-  if (jumps.length > 0) intro = tf("{intro} · 经跳板机 {names}", { intro, names: jumps.join(" → ") });
-  if (!props.saved) intro = tf("{intro}。按表单设置测试，不保存设置，不安装或启动 kuaid。", { intro });
-  const running = "running" in tested;
-  const report = () => {
-    const errors = props.saved && failure.value ? [`${props.server.name}  ${failure.value}`] : [];
-    return conn_report(store, server, state, props.owner.hello.version, reportHead(at), JSON.stringify(errors), hide, props.owner.hello.home);
-  };
-  return (
-    <Dialog
-      title={props.saved ? tf("诊断 {name}", { name: props.server.name }) : tf("测试连接 {name}", { name: props.server.name })}
-      onClose={props.onClose}
-      width={680}
-      class="mdlg cdiag"
-    >
-      <p class="cdg-intro">{intro}</p>
-      {preview ? (
-        <div class="cdg-report">
-          {report()
-            .split("\n")
-            .map((line, index) => (
-              <div key={index}>{line || " "}</div>
-            ))}
-        </div>
-      ) : (
-        <div class="cdg-steps">
-          {checks.map((check) => (
-            <div key={check.name} class={`cdg-row ${check.state}`}>
-              <span class="cdg-ic">
-                <Icon name={STEP_ICON[check.state]} />
-              </span>
-              <span class="cdg-name">{check.name}</span>
-              <span class="cdg-text">
-                <span class="cdg-t">{check.text}</span>
-                {check.note && <small>{check.note}</small>}
-                {check.raw && <code>{check.raw}</code>}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-      <div class="cdg-hide">
-        <Check label={t("复制时隐藏主机地址和用户名")} on={hide} onChange={setHide} />
-        <small>{t("密码、口令和令牌不会复制。")}</small>
-      </div>
-      <div>
-        <button class="btn xs cgh" onClick={() => setPreview(!preview)}>
-          <Icon name={preview ? "down" : "right"} />
-          {preview ? t("返回检查结果") : t("预览复制内容")}
-        </button>
-      </div>
-      <div class="cdg-btns">
-        <button class="btn sm" disabled={running} onClick={() => setRound((n) => n + 1)}>
-          <Icon name="refresh" />
-          {t("重新诊断")}
-        </button>
-        <span class="sp" />
-        <button class="btn sm" onClick={props.onClose}>
-          {t("关闭")}
-        </button>
-        <button
-          class="btn sm pri"
-          disabled={running}
-          onClick={() => {
-            copy(report());
-            props.onClose();
-          }}
-        >
-          <Icon name="copy" />
-          {t("复制诊断信息")}
-        </button>
-      </div>
-    </Dialog>
-  );
-}
-
 // ---------- 表单 ----------
-
-/** 一格：上面是名字（右边可以带个小按钮、一句话），下面是填的地方（同电脑版 host_form `field`）。 */
-function Field(props: { label: string; aside?: ComponentChildren; class?: string; children: ComponentChildren }) {
-  return (
-    <div class={`cfield ${props.class ?? ""}`}>
-      <div class="cflab">
-        <span>{props.label}</span>
-        {props.aside}
-      </div>
-      {props.children}
-    </div>
-  );
-}
-
-/** 密码、口令：可以点眼睛看填的是什么（同电脑版 `mask_toggle`）。 */
-function SecretInput(props: { value: string; placeholder: string; onInput: (value: string) => void }) {
-  const [shown, setShown] = useState(false);
-  return (
-    <div class="csecret">
-      <input
-        class="field"
-        type={(shown ? "text" : "password") as "text"}
-        autoComplete="new-password"
-        placeholder={props.placeholder}
-        value={props.value}
-        onInput={(event) => props.onInput(event.currentTarget.value)}
-      />
-      <button class="ib xs" tabIndex={-1} onClick={() => setShown(!shown)}>
-        <Icon name={shown ? "eyeOff" : "eye"} />
-      </button>
-    </div>
-  );
-}
 
 /** 没保存的修改：去别的分栏再回来还在（同电脑版按主机留着表单）。 */
 interface Draft {
@@ -345,11 +118,14 @@ interface Draft {
 }
 const drafts = new Map<string, Draft>();
 
-/** 连接设置的表单（添加和修改共用）。`id` 空的是添加。 */
+/** 用 SSH 连的表单（添加和修改共用）。`id` 空的是添加。 */
 function ConnFormView(props: {
   owner: Owner;
   store: unknown;
   id: string;
+  /** 添加时：最上面选接入方式的一排、改选时留着的 */
+  kinds?: (busy: boolean) => ComponentChildren;
+  drafts?: { current: AddDrafts<Draft> };
   /** 名单改了（`state.apply` 回的） */
   onStore: (store: unknown) => void;
   /** 存好了：添加时是新的 id */
@@ -369,13 +145,17 @@ function ConnFormView(props: {
       // 改一台这几项不是默认值的主机时展开着
       advanced: !adding && Boolean(view.form.jump || view.form.start_dir.trim() || view.form.forward_agent || !view.form.auto_connect),
     };
+    if (props.drafts) {
+      const { ssh, carry } = props.drafts.current;
+      return ssh ? { ...ssh, form: { ...ssh.form, ...carry } } : { ...fresh, ...flags, form: { ...view.form, ...carry } };
+    }
     if (!kept) return { ...fresh, ...flags };
     const touched = JSON.stringify(kept.form) !== JSON.stringify(kept.base) || kept.password || kept.passphrase || kept.forget;
     return touched ? kept : { ...fresh, keyOpen: kept.keyOpen, advanced: kept.advanced };
   };
   const [draft, setDraft] = useState<Draft>(initial);
   const { base, form, password, passphrase, forget, keyOpen, advanced } = draft;
-  const [status, setStatus] = useState<SecretStatus>("absent");
+  const [saved, setSaved] = useState<HostSecret>({ status: "absent" });
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -384,14 +164,15 @@ function ConnFormView(props: {
   useEffect(() => {
     if (key !== null) drafts.set(key, draft);
   }, [draft]);
+  if (props.drafts) {
+    const { name, start_dir, auto_connect } = form;
+    props.drafts.current = { ...props.drafts.current, ssh: draft, carry: { name, start_dir, auto_connect } };
+  }
   const patch = (change: Partial<Draft>) => setDraft((now) => ({ ...now, ...change }));
   // 存着的密码、口令（读不回来，只问有没有）
   const askStatus = () => {
     if (adding) return;
-    void conn.call<{ status: SecretStatus }>("host.secret.status", { host: props.id }).then(
-      (got) => setStatus(got.status),
-      () => setStatus("unknown"),
-    );
+    void conn.call<HostSecret>("host.secret.status", { host: props.id }).then(setSaved, () => setSaved({ status: "unknown" }));
   };
   useEffect(askStatus, [props.id]);
   const set = (change: Partial<ConnForm>) => {
@@ -403,8 +184,7 @@ function ConnFormView(props: {
   const dirty = JSON.stringify(form) !== JSON.stringify(base) || secret !== "" || forget;
   const windows = props.owner.hello.os === "windows";
   // 存着可用的，而且是给现在这种登录方式的：可以「清除」，留空保留原值（同电脑版 secret_field）
-  const kept = (keyAuth: boolean) => !adding && status === "usable" && base.key === keyAuth && !forget;
-  const hint = (keyAuth: boolean) => (kept(keyAuth) ? t("留空保留原值") : t("留空则在连接时输入"));
+  const kept = !adding && saved.status === "usable" && base.key === form.key;
   const load = (store: unknown) => {
     const next = (JSON.parse(conn_view(JSON.stringify(store), props.id)) as ConnView).form;
     patch({ base: next, form: next, password: "", passphrase: "", forget: false, keyOpen: Boolean(next.key_file.trim()) });
@@ -421,19 +201,19 @@ function ConnFormView(props: {
       return false;
     }
   };
-  const storeSecret = async (saved: Saved, server: { password_auth?: boolean }) => {
+  const storeSecret = async (done: Saved, server: { password_auth?: boolean }) => {
     const kind = server.password_auth ? "password" : "passphrase";
     try {
-      if (saved.secret === "save" || (adding && secret)) {
-        await conn.call("host.secret.set", { host: saved.id, secret, kind });
-      } else if (saved.secret === "forget" || saved.secret === "drop") {
-        await conn.call("host.secret.delete", { host: saved.id }).catch((err) => {
-          if (saved.secret === "forget") throw err;
+      if (done.secret === "save" || (adding && secret)) {
+        await conn.call("host.secret.set", { host: done.id, secret, kind });
+      } else if (done.secret === "forget" || done.secret === "drop") {
+        await conn.call("host.secret.delete", { host: done.id }).catch((err) => {
+          if (done.secret === "forget") throw err;
         });
       }
     } catch (err) {
       fail(
-        saved.secret === "forget"
+        done.secret === "forget"
           ? tf("清除保存的密码失败：{err}", { err: reason(err) })
           : tf("密码保存失败：{err}。连接时请重新输入。", { err: reason(err) }),
       );
@@ -446,25 +226,25 @@ function ConnFormView(props: {
     try {
       // 存之前取一次最新的名单：别处刚改的字段不被这张旧表单盖回去
       const store = await conn.call("state.get", {});
-      let saved: Saved;
+      let done: Saved;
       try {
-        saved = JSON.parse(
+        done = JSON.parse(
           adding
             ? conn_add(JSON.stringify(store), JSON.stringify(form))
-            : conn_save(JSON.stringify(store), JSON.stringify(base), JSON.stringify(form), secret, forget, status),
+            : conn_save(JSON.stringify(store), JSON.stringify(base), JSON.stringify(form), secret, forget, saved.status),
         ) as Saved;
       } catch (err) {
         setProblem(reason(err));
         return;
       }
       const server = JSON.parse(conn_collect(JSON.stringify(form))) as { password_auth?: boolean };
-      if (!(await apply(saved.ops))) return;
-      await storeSecret(saved, server);
-      if (saved.unbound) {
-        setNote(saved.unbound === "password" ? t("地址已修改，保存的密码已清除。") : t("私钥文件已修改，保存的口令已清除。"));
+      if (!(await apply(done.ops))) return;
+      await storeSecret(done, server);
+      if (done.unbound) {
+        setNote(done.unbound === "password" ? t("地址已修改，保存的密码已清除。") : t("私钥文件已修改，保存的口令已清除。"));
       }
       askStatus();
-      props.onSaved(saved, form);
+      props.onSaved(done, form);
     } catch (err) {
       fail(reason(err));
     } finally {
@@ -503,29 +283,39 @@ function ConnFormView(props: {
       : homeUser
         ? tf("留空使用本机用户名 {user}", { user: homeUser })
         : t("留空则使用 ssh 默认值");
-  const secretField = (label: string, keyAuth: boolean) => (
-    <Field
-      label={label}
-      aside={
-        kept(keyAuth) && (
-          <button class="btn xs cgh" onClick={() => patch({ forget: true })}>
-            {t("清除")}
-          </button>
-        )
-      }
-    >
-      <SecretInput
-        value={keyAuth ? passphrase : password}
-        placeholder={hint(keyAuth)}
-        onInput={(value) => {
-          patch(keyAuth ? { passphrase: value } : { password: value });
+  const asking = t("留空则在连接时输入");
+  const secretField = (
+    <div class="pfm page">
+      <SecretRow
+        key={form.key ? "passphrase" : "password"}
+        cell={{
+          id: "secret",
+          label: form.key ? t("私钥口令") : t("密码"),
+          kind: "secret",
+          required: false,
+          options: [],
+          text: "",
+          stored: kept,
+          from: kept ? saved.from : null,
+          placeholder: kept ? t("留空保留原值") : asking,
+          hint: "",
+        }}
+        value={forget && kept && !secret ? form_cleared() : secret}
+        gone={asking}
+        refs
+        where={{ conn, machine: props.owner.hello.machine }}
+        onChange={(value) => {
+          const gone = value === form_cleared();
+          const text = gone ? "" : value;
+          patch({ ...(kept ? { forget: gone } : {}), ...(form.key ? { passphrase: text } : { password: text }) });
           setProblem(null);
         }}
       />
-    </Field>
+    </div>
   );
-  // 填密码、口令的格子摆着时，下面写一句存在哪里
+  // 填密码、口令的格子摆着时，下面写一句存在哪里；写成引用的不存
   const typing = !form.key || keyOpen || form.key_file.trim() !== "";
+  const picked = secret ? refOf(secret) : !forget && kept && saved.from;
   const stored =
     owner !== null
       ? tf("密码和私钥口令保存在 {home}。", { home: owner })
@@ -538,6 +328,7 @@ function ConnFormView(props: {
   const target = form.address.trim() || t("目标主机");
   return (
     <div class="cform">
+      {props.kinds?.(busy)}
       <div class="cfrow">
         <Field label={t("主机地址")} aside={addressAside} class="cfgrow">
           <input
@@ -564,7 +355,7 @@ function ConnFormView(props: {
           </button>
         </div>
       </Field>
-      {!form.key && secretField(t("密码"), false)}
+      {!form.key && secretField}
       {form.key && !typing && (
         <p class="ckeyline">
           {t("使用默认密钥和 ssh-agent。")}
@@ -583,133 +374,103 @@ function ConnFormView(props: {
               onInput={(event) => set({ key_file: event.currentTarget.value })}
             />
           </Field>
-          {secretField(t("私钥口令"), true)}
+          {secretField}
         </>
       )}
-      {typing && <p class="cstored">{stored}</p>}
+      {typing && !picked && <p class="cstored">{stored}</p>}
       <Field label={t("名称")}>
         <input class="field" placeholder={t("留空使用主机地址")} value={form.name} onInput={(event) => set({ name: event.currentTarget.value })} />
       </Field>
-      <div class="cadv-h">
-        <button class="btn sm cgh" onClick={() => patch({ advanced: !advanced })}>
-          <Icon name={advanced ? "down" : "right"} />
-          {t("高级选项")}
-        </button>
-        {summary && (
-          <span class="cadv-sum" title={summary}>
-            {summary}
-          </span>
-        )}
-      </div>
-      {advanced && (
-        <div class="cadv">
-          <div class="cadv-jump">
-            <Field label={t("跳板机")}>
-              <Popup
-                align="left"
-                class="cjmenu"
-                button={(open, toggle) => (
-                  <button class={`cjbtn ${open ? "on" : ""}`} onClick={toggle}>
-                    {jump ? (
-                      <span class="cjnow">
-                        <span class="cjn">{jump.name}</span>
-                        <code>{jump.destination}</code>
-                      </span>
-                    ) : (
-                      <span class="cjnow">{t("直接连接")}</span>
-                    )}
-                    <Icon name="down" />
-                  </button>
-                )}
-              >
-                {(close) => (
-                  <>
-                    <Item
-                      text={t("直接连接")}
-                      on={!form.jump}
+      <Advanced open={advanced} summary={summary} onToggle={() => patch({ advanced: !advanced })}>
+        <div class="cadv-jump">
+          <Field label={t("跳板机")}>
+            <Popup
+              align="left"
+              class="cjmenu"
+              button={(open, toggle) => (
+                <button class={`cjbtn ${open ? "on" : ""}`} onClick={toggle}>
+                  {jump ? (
+                    <span class="cjnow">
+                      <span class="cjn">{jump.name}</span>
+                      <code>{jump.destination}</code>
+                    </span>
+                  ) : (
+                    <span class="cjnow">{t("直接连接")}</span>
+                  )}
+                  <Icon name="down" />
+                </button>
+              )}
+            >
+              {(close) => (
+                <>
+                  <Item
+                    text={t("直接连接")}
+                    on={!form.jump}
+                    onClick={() => {
+                      close();
+                      set({ jump: "" });
+                    }}
+                  />
+                  <div class="psep" />
+                  <h4>{view.jumps.length > 0 ? t("已配置主机") : t("暂无可选主机")}</h4>
+                  {view.jumps.map((choice) => (
+                    <button
+                      key={choice.id}
+                      class="mi cjmi"
                       onClick={() => {
                         close();
-                        set({ jump: "" });
+                        set({ jump: choice.id });
                       }}
-                    />
-                    <div class="psep" />
-                    <h4>{view.jumps.length > 0 ? t("已配置主机") : t("暂无可选主机")}</h4>
-                    {view.jumps.map((choice) => (
-                      <button
-                        key={choice.id}
-                        class="mi cjmi"
-                        onClick={() => {
-                          close();
-                          set({ jump: choice.id });
-                        }}
-                      >
-                        <span class="mt">
-                          {choice.name}
-                          <code>{choice.destination}</code>
-                        </span>
-                        {form.jump === choice.id && <Icon name="check" class="tick" />}
-                      </button>
-                    ))}
-                  </>
-                )}
-              </Popup>
-            </Field>
-            {jump && (
-              <>
-                <div class="croute">
-                  <span class="crl">{t("连接路径")}</span>
-                  {[...stops, target].map((stop, index, all) => (
-                    <>
-                      {index > 0 && <Icon name="arrowR" />}
-                      <span class={`cpill ${index === all.length - 1 ? "on" : ""}`} title={stop}>
-                        {stop}
+                    >
+                      <span class="mt">
+                        {choice.name}
+                        <code>{choice.destination}</code>
                       </span>
-                    </>
+                      {form.jump === choice.id && <Icon name="check" class="tick" />}
+                    </button>
                   ))}
-                </div>
-                <small class="cnote">{t("跳板机上不安装 kuaid。")}</small>
-              </>
-            )}
-          </div>
-          <Field label={t("初始目录")}>
-            <input class="field" placeholder={t("留空则为主目录")} value={form.start_dir} onInput={(event) => set({ start_dir: event.currentTarget.value })} />
+                </>
+              )}
+            </Popup>
           </Field>
-          <Check
-            label={owner !== null ? tf("转发 {home} 的 ssh-agent（仅限受信任的主机）", { home: owner }) : t("转发本机 ssh-agent（仅限受信任的主机）")}
-            on={form.forward_agent}
-            onChange={(on) => set({ forward_agent: on })}
-          />
-          <Check label={t("启动时自动连接")} on={form.auto_connect} onChange={(on) => set({ auto_connect: on })} />
+          {jump && (
+            <>
+              <div class="croute">
+                <span class="crl">{t("连接路径")}</span>
+                {[...stops, target].map((stop, index, all) => (
+                  <>
+                    {index > 0 && <Icon name="arrowR" />}
+                    <span class={`cpill ${index === all.length - 1 ? "on" : ""}`} title={stop}>
+                      {stop}
+                    </span>
+                  </>
+                ))}
+              </div>
+              <small class="cnote">{t("跳板机上不安装 kuaid。")}</small>
+            </>
+          )}
         </div>
-      )}
+        <Field label={t("初始目录")}>
+          <input class="field" placeholder={t("留空则为主目录")} value={form.start_dir} onInput={(event) => set({ start_dir: event.currentTarget.value })} />
+        </Field>
+        <Check
+          label={owner !== null ? tf("转发 {home} 的 ssh-agent（仅限受信任的主机）", { home: owner }) : t("转发本机 ssh-agent（仅限受信任的主机）")}
+          on={form.forward_agent}
+          onChange={(on) => set({ forward_agent: on })}
+        />
+        <Check label={t("启动时自动连接")} on={form.auto_connect} onChange={(on) => set({ auto_connect: on })} />
+      </Advanced>
       {problem && <p class="cproblem">{problem}</p>}
       {note && <p class="cnote">{note}</p>}
-      <div class="cfbtns">
-        {adding ? (
-          <>
-            <button class="btn pri" disabled={busy} onClick={() => void save()}>
-              {busy && <span class="cspin" />}
-              {t("连接")}
-            </button>
-            <button class="btn" onClick={props.onCancel}>
-              {t("取消")}
-            </button>
-          </>
-        ) : (
-          <>
-            <button class="btn pri" disabled={busy || !dirty} onClick={() => void save()}>
-              {t("保存")}
-            </button>
-            <button class="btn" disabled={busy || !dirty} onClick={() => load(props.store)}>
-              {t("放弃修改")}
-            </button>
-            <span class="sp" />
-            <button class="btn cgh" onClick={test}>
-              {t("测试连接")}
-            </button>
-          </>
-        )}
-      </div>
+      <FormButtons
+        adding={adding}
+        busy={busy}
+        dirty={dirty}
+        onSave={() => void save()}
+        onCancel={props.onCancel}
+        onRevert={() => load(props.store)}
+        onTest={test}
+      />
       {testing && (
         <DiagnoseDialog
           owner={props.owner}
@@ -727,29 +488,40 @@ function ConnFormView(props: {
 
 // ---------- 添加主机（标题栏的主机菜单） ----------
 
-/** 加进现在看的这台的名单，存好了换到新加的那台（连接时要问的照常问）。 */
+/** 加进现在看的这台的名单，存好了换到新加的那台（连接时要问的照常问）。装着接入方式的插件时，最上面选怎么接入。 */
 export function AddHostDialog(props: { onClose: () => void }) {
   const live = connection();
   const hello = handshake();
   const [store, setStore] = useState<unknown>(null);
+  const [way, setWay] = useState("");
+  const drafts = useRef<AddDrafts<Draft>>({ plug: {} });
   useEffect(() => {
     void live?.call("state.get", {}).then(setStore, (err) => fail(reason(err)));
   }, []);
   if (!live || !hello) return null;
+  const owner: Owner = { conn: live, hello, name: via ? viaName() : null };
+  const ways = reachesOn(owner);
+  // 选着的插件停用了：回到 SSH
+  const now = ways.some((one) => one.id === way) ? way : "";
+  const shared = {
+    owner,
+    store,
+    id: "",
+    drafts,
+    kinds: (busy: boolean) => ways.length > 1 && <ReachKinds ways={ways} now={now} busy={busy} onPick={setWay} />,
+    onStore: setStore,
+    onCancel: props.onClose,
+  };
+  const added = (saved: Saved, name: string) => {
+    props.onClose();
+    switchHost(via ? `${via}>${saved.id}` : saved.id, name);
+  };
   return (
     <Dialog title={t("添加主机")} onClose={props.onClose} class="mdlg cadd">
-      {store ? (
-        <ConnFormView
-          owner={{ conn: live, hello, name: via ? viaName() : null }}
-          store={store}
-          id=""
-          onStore={setStore}
-          onCancel={props.onClose}
-          onSaved={(saved, form) => {
-            props.onClose();
-            switchHost(via ? `${via}>${saved.id}` : saved.id, form.name || form.address);
-          }}
-        />
+      {store && now ? (
+        <ReachFormView key={now} {...shared} way={now} onSaved={(saved) => added(saved, saved.ops[0]?.server?.name ?? "")} />
+      ) : store ? (
+        <ConnFormView {...shared} onSaved={(saved, form) => added(saved, form.name || form.address)} />
       ) : (
         <p class="cmut">{t("正在读取…")}</p>
       )}
@@ -801,6 +573,8 @@ export function ConnSection() {
   const [error, setError] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   const [diagnose, setDiagnose] = useState(false);
+  /** 开着来源的设置 */
+  const [source, setSource] = useState(false);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -814,7 +588,8 @@ export function ConnSection() {
         if (!alive.current) return;
         const fetched = await got.conn.call("state.get", {});
         if (!alive.current) return;
-        for (const server of (fetched as { servers?: { id: string; name: string }[] }).servers ?? []) names.set(server.id, server.name);
+        for (const server of allOf(fetched)) names.set(server.id, server.name);
+        learnName(fetched);
         setOwner({ ...got, name: parent ? chainName(parent) : null });
         setStore(fetched);
       } catch (err) {
@@ -854,17 +629,24 @@ export function ConnSection() {
         <p class="cmut">{t("正在读取…")}</p>
       </div>
     );
-  const view = JSON.parse(conn_view(JSON.stringify(store), id)) as ConnView;
-  if (!view.exists)
+  const text = JSON.stringify(store);
+  const way = JSON.parse(server_way(text, owner.hello.machine, id)) as ServerWay | null;
+  const server = serverOf(store, id);
+  if (!way || !server)
     return (
       <div class="pg mpg mconn">
         {head}
         <p class="cmut">{tf("未找到主机 {id}", { id })}</p>
       </div>
     );
+  // 改了名字的，标题跟着变
+  const onStore = (store: unknown) => {
+    learnName(store);
+    setStore(store);
+  };
   const apply = async (ops: unknown) => {
     try {
-      setStore(await owner.conn.call("state.apply", { ops }));
+      onStore(await owner.conn.call("state.apply", { ops }));
       return true;
     } catch (err) {
       fail(reason(err));
@@ -896,20 +678,26 @@ export function ConnSection() {
     ),
   ) as Card;
   const mark = card.mark === "spin" ? <span class="cspin" /> : <i class={`cdot ${card.mark}`} />;
+  const at = { owner, store, id, onStore };
+  // 登录设置变了，名单所在的那台已经断开了旧的连接：马上连，不等重试
+  const onSaved = (saved: Saved) => saved.reconnect && reconnect();
+  // 名单在上一台：插件装在它上面，去它的插件页
+  const onMend = (page: "store" | "installed", plugin: string) =>
+    location.assign(`${parent ? `/h/${encodeURIComponent(parent)}` : ""}${introUrl(page, plugin)}`);
+  const kept = (made: string, name: string) => switchHost(parent ? `${parent}>${made}` : made, name);
   return (
     <div class="pg mpg mconn">
       {head}
       <div class="cgrid">
-        <ConnFormView
-          key={id}
-          owner={owner}
-          store={store}
-          id={id}
-          onStore={setStore}
-          onSaved={(saved) => {
-            if (saved.reconnect) reconnect(true);
-          }}
-        />
+        {way.source ? (
+          <ListedHost {...at} name={String(server.name || server.destination)} way={way} onSource={() => setSource(true)} onKept={kept} />
+        ) : way.missing ? (
+          <LackHost {...at} way={way} onMend={onMend} />
+        ) : way.id ? (
+          <ReachFormView key={id} {...at} way={way.id} chain={via} onSaved={onSaved} />
+        ) : (
+          <ConnFormView key={id} {...at} onSaved={onSaved} />
+        )}
         <div class="ccardw">
           <div class="ccard">
             <div class="ccard-h">
@@ -977,9 +765,17 @@ export function ConnSection() {
         <DiagnoseDialog
           owner={owner}
           store={store}
-          server={listed(store).find((one) => one.id === id) as unknown as ServerJson}
+          server={server}
           saved
           onClose={() => setDiagnose(false)}
+        />
+      )}
+      {source && (
+        <SourceSettings
+          id={way.source_id}
+          where={{ conn: owner.conn, machine: owner.hello.machine }}
+          onClose={() => setSource(false)}
+          onSaved={() => void owner.conn.call("state.get", {}).then(setStore, () => undefined)}
         />
       )}
     </div>

@@ -284,6 +284,11 @@ fn refused(name: &str, on: impl Fn(Client) -> bool) -> String {
 /// 一台主机缺插件 `name`：`plugins` 是那台主机上装着的（`plugin.list`），`way` 是它的连接方式（[`HostWay::id`]）。
 /// 刚启用、这一样还没推过来的，写的是空的。
 pub fn lack(plugins: &Plugins, name: &str, way: &str) -> RemoteLack {
+    lacking(plugins, "connect", name, way)
+}
+
+/// 同 [`lack`]，`kind` 是缺的那一样的种类：连接方式 `connect`、接入方式 `reach`。
+pub(crate) fn lacking(plugins: &Plugins, kind: &str, name: &str, way: &str) -> RemoteLack {
     let made = |text: String, action: &str, button: &str| RemoteLack {
         text,
         action: action.to_string(),
@@ -291,14 +296,19 @@ pub fn lack(plugins: &Plugins, name: &str, way: &str) -> RemoteLack {
     };
     let known = plugins.plugins.iter().find(|one| one.name == name);
     let has = known.is_some_and(|one| {
-        (one.offers.iter()).any(|offer| {
-            matches!(offer.what, What::Connect(_)) && format!("{name}/{}", offer.id) == way
-        })
+        (one.offers.iter())
+            .any(|offer| offer.what.kind() == kind && format!("{name}/{}", offer.id) == way)
     });
     match known.map(|one| one.state) {
         None => made(tf!("需要插件「{name}」", name), "install", tr("安装插件…")),
         Some(State::Enabled) if has => RemoteLack::default(),
-        Some(State::Enabled) => made(tf!("插件「{name}」中没有此连接方式", name), "", ""),
+        Some(State::Enabled) => {
+            let text = match kind {
+                "reach" => tf!("插件「{name}」中没有此接入方式", name),
+                _ => tf!("插件「{name}」中没有此连接方式", name),
+            };
+            made(text, "", "")
+        }
         Some(state) => {
             let seen = blocked(plugins, name);
             let button = match state {
@@ -530,7 +540,7 @@ fn connect_of(offer: &Offer, form: &RemoteForm, set: &[String]) -> Result<Connec
     })
 }
 
-fn text(value: &str) -> Option<String> {
+pub(crate) fn text(value: &str) -> Option<String> {
     Some(value.trim().to_string()).filter(|value| !value.is_empty())
 }
 
@@ -623,7 +633,13 @@ pub fn rows(machine: &str, host: &Host, stored: &Stored) -> Vec<RemoteRow> {
     rows
 }
 
-fn field_text(machine: &str, field: &Field, values: &Values, stored: &Stored) -> Option<String> {
+/// 一格写成一句；没填的、照默认的「高级选项」、关着的开关没有。
+pub(crate) fn field_text(
+    machine: &str,
+    field: &Field,
+    values: &Values,
+    stored: &Stored,
+) -> Option<String> {
     if field.kind == Kind::Secret {
         return match stored.refs.get(&field.id) {
             Some(one) => Some(tf!(

@@ -1459,11 +1459,11 @@ impl Settings {
         route(&self.servers, id)
     }
 
-    /// `id` 这台服务器能不能把 `jump` 当跳板机：得是另一台已配置的服务器，而且它不经 `id` 连接
+    /// `id` 这台服务器能不能把 `jump` 当跳板机：得是另一台已配置的服务器、用 SSH 连，而且它不经 `id` 连接
     /// （不然绕圈）。`id` 是还没加进来的新服务器时传空串。
     pub fn can_jump(&self, id: &str, jump: &str) -> bool {
         jump != id
-            && self.server(jump).is_some()
+            && (self.server(jump)).is_some_and(|server| server.reach.is_none())
             && !self.route(jump).iter().any(|server| server.id == id)
     }
 
@@ -2758,6 +2758,10 @@ mod tests {
         assert!(!settings.can_jump("bastion", "nope"));
         assert!(!settings.can_jump("bastion", "dev"));
         assert!(!settings.can_jump("inner", "dev"));
+        // 用插件接入的（不经 SSH）不能当跳板机
+        settings.servers[3].reach = Some(fr_core::store::Reach::default());
+        assert!(!settings.can_jump("bastion", "alone"));
+        settings.servers[3].reach = None;
         assert!(settings.can_jump("alone", "dev"));
         assert!(settings.can_jump("dev", "alone"));
         assert!(settings.can_jump("", "dev"));

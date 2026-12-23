@@ -7,6 +7,7 @@ use fr_core::protocol::SecretStatus;
 use fr_core::ssh::Target;
 use fr_core::store::{Op, Server, Store};
 use fr_core::tf;
+use fr_front::servers::{self, ReachForm};
 use serde::{Deserialize, Serialize};
 
 /// 表单里填的。`id` 空的是新加的。
@@ -105,10 +106,11 @@ fn route<'a>(store: &'a Store, id: &str) -> Vec<&'a Server> {
     store.route(id).map(|(_, via)| via).unwrap_or_default()
 }
 
-/// `id`（新加的是空的）能不能把 `jump` 当跳板机：得是名单里的另一台，而且它不经 `id` 连接（不然绕圈）。
+/// `id`（新加的是空的）能不能把 `jump` 当跳板机：得是名单里的另一台、用 SSH 连，而且它不经 `id` 连接（不然
+/// 绕圈）。
 fn can_jump(store: &Store, id: &str, jump: &str) -> bool {
     jump != id
-        && store.servers.iter().any(|server| server.id == jump)
+        && (store.servers.iter()).any(|server| server.id == jump && server.reach.is_none())
         && !route(store, jump).iter().any(|server| server.id == id)
 }
 
@@ -277,7 +279,8 @@ pub fn card(store: &Store, id: &str, link: &LinkState) -> Card {
     }
     let failure = (link.failure.as_deref()).filter(|text| !text.trim().is_empty());
     let base = Card {
-        disable: true,
+        // 插件自动列出的只读
+        disable: store.found_by(id).is_none(),
         ..Card::default()
     };
     match link.phase.as_str() {
@@ -558,18 +561,55 @@ pub fn add(store: &Store, form: &ConnForm, millis: u64) -> Result<Saved, String>
         ..form.clone()
     })?;
     jump_ok(store, &server)?;
-    let mut at = millis;
-    while store.servers.iter().any(|one| one.id == format!("s{at}")) {
-        at += 1;
-    }
-    server.id = format!("s{at}");
-    Ok(Saved {
+    server.id = new_id(store, millis);
+    Ok(added(server))
+}
+
+fn new_id(store: &Store, millis: u64) -> String {
+    (millis..)
+        .map(|at| format!("s{at}"))
+        .find(|id| !store.servers.iter().any(|one| one.id == *id))
+        .unwrap_or_default()
+}
+
+fn added(server: Server) -> Saved {
+    Saved {
         id: server.id.clone(),
         ops: vec![Op::AddServer { server }],
         secret: SecretJob::Keep,
         unbound: None,
         reconnect: false,
+    }
+}
+
+/// 保存插件接入的一台（[`servers::save_reach`]）：`form.id` 空的是添加，`base` 是打开表单时的样子。
+pub fn save_reach(
+    store: &Store,
+    machine: &str,
+    form: &ReachForm,
+    base: Option<&ReachForm>,
+    millis: u64,
+) -> Result<Saved, String> {
+    if form.id.is_empty() {
+        let id = new_id(store, millis);
+        return servers::save_reach(store, machine, form, None, &id).map(added);
+    }
+    let now = (store.servers.iter())
+        .find(|server| server.id == form.id)
+        .ok_or_else(|| tf!("未找到主机 {id}", id = form.id.as_str()))?;
+    let server = servers::save_reach(store, machine, form, base, &form.id)?;
+    Ok(Saved {
+        reconnect: now.reach != server.reach,
+        ops: vec![Op::SetServer {
+            server: server.clone(),
+        }],
+        ..added(server)
     })
+}
+
+/// 自动列出的 `id` 另存一份；不是列出来的是 None。
+pub fn keep(store: &Store, id: &str, name: &str, millis: u64) -> Option<Saved> {
+    servers::keep_server(store, id, &new_id(store, millis), name).map(added)
 }
 
 /// 停用、启用：只改这一项。
@@ -606,7 +646,7 @@ pub fn removal(store: &Store, id: &str, repos: Option<usize>) -> Option<(String,
         tf!("移除主机 {name}？", name = server.name.as_str()),
         tf!(
             "{destination}\n{jump}{repos}主机上的内容不受影响。",
-            destination = server.destination.as_str(),
+            destination = server.shown_target(),
             jump,
             repos
         ),
@@ -668,8 +708,11 @@ pub enum Tested {
     },
 }
 
-/// 登录用的是什么（给人看）。
-fn auth_text(server: &Server) -> String {
+/// 登录用的是什么（给人看）；不经 SSH 的是接入方式的名字 `way`。
+fn auth_text(server: &Server, way: &str) -> String {
+    if server.reach.is_some() {
+        return way.to_string();
+    }
     match (server.password_auth, server.identity_file.as_deref()) {
         (true, _) => tr("密码").to_string(),
         (false, Some(file)) => tf!("密钥 {file}", file),
@@ -719,8 +762,17 @@ fn without_raw(message: &str, raw: &str) -> String {
 }
 
 /// 「测试连接」各步（同电脑版的诊断：跳板机、登录、主机 kuaid、主机 git）。`server` 是表单写成的；
-/// `kuaid`：名单所在那台的 kuaid 版本（连接时装的就是它）。
-pub fn checks(store: &Store, server: &Server, tested: &Tested, kuaid: &str) -> Vec<Check> {
+/// `kuaid`：名单所在那台的 kuaid 版本（连接时装的就是它）；`way`：不经 SSH 的，接入方式的名字。
+pub fn checks(
+    store: &Store,
+    server: &Server,
+    tested: &Tested,
+    kuaid: &str,
+    way: &str,
+) -> Vec<Check> {
+    let reached = server.reach.is_some();
+    // 不经 SSH 的没有登录这一步
+    let entered = tr(if reached { "已连接" } else { "已登录" });
     // 要经过的跳板机：表单里选的那台，和它自己要经过的
     let jumps: Vec<String> = (jumps_of(store, server).iter())
         .map(|one| one.name.clone())
@@ -730,7 +782,10 @@ pub fn checks(store: &Store, server: &Server, tested: &Tested, kuaid: &str) -> V
     let mut steps: Vec<Check> = (jumps.iter())
         .map(|name| tf!("跳板机 {name}", name = name.as_str()))
         .chain([
-            tf!("登录 {name}", name = server.name.as_str()),
+            match reached {
+                true => tf!("连接 {name}", name = server.name.as_str()),
+                false => tf!("登录 {name}", name = server.name.as_str()),
+            },
             tr("主机 kuaid").to_string(),
             tr("主机 git").to_string(),
         ])
@@ -755,7 +810,7 @@ pub fn checks(store: &Store, server: &Server, tested: &Tested, kuaid: &str) -> V
             after: true,
         } => {
             ok_jumps(&mut steps, n);
-            steps[login].set("ok", tr("已登录"), auth_text(server));
+            steps[login].set("ok", entered, auth_text(server, way));
             steps[host_kuaid].set("bad", message.as_str(), "");
             steps[git].skip(tr("kuaid 未启动"));
         }
@@ -766,7 +821,7 @@ pub fn checks(store: &Store, server: &Server, tested: &Tested, kuaid: &str) -> V
             daemon,
         } => {
             ok_jumps(&mut steps, n);
-            steps[login].set("ok", tr("已登录"), auth_text(server));
+            steps[login].set("ok", entered, auth_text(server, way));
             let note = if *daemon { tr("常驻进程") } else { "" };
             steps[host_kuaid].set("ok", version.as_str(), note);
             git_check(&mut steps[git], raw, *windows);
@@ -798,11 +853,12 @@ pub fn checks(store: &Store, server: &Server, tested: &Tested, kuaid: &str) -> V
             let denied = failure.as_ref().is_some_and(|f| f.denied);
             let note = match (bad == login && denied, server.password_auth) {
                 (true, true) => {
-                    format!("{}{}", auth_text(server), tr("。请在主机设置中重填密码。"))
+                    let note = tr("。请在主机设置中重填密码。");
+                    format!("{}{note}", auth_text(server, way))
                 }
                 (true, false) => format!(
                     "{}{}",
-                    auth_text(server),
+                    auth_text(server, way),
                     tr("。请在主机设置中更换密钥或改用密码。")
                 ),
                 _ => String::new(),
@@ -810,6 +866,7 @@ pub fn checks(store: &Store, server: &Server, tested: &Tested, kuaid: &str) -> V
             steps[bad].set("bad", text, note);
             steps[bad].raw = raw;
             let why = match bad >= login {
+                true if reached => tr("连接失败"),
                 true => tr("登录失败"),
                 false => tr("跳板机连接失败"),
             };
@@ -819,7 +876,7 @@ pub fn checks(store: &Store, server: &Server, tested: &Tested, kuaid: &str) -> V
         }
         Tested::Done(probe) => {
             ok_jumps(&mut steps, n);
-            steps[login].set("ok", tr("已登录"), auth_text(server));
+            steps[login].set("ok", entered, auth_text(server, way));
             let system = format!("{} {}", probe.os, probe.arch);
             let check = &mut steps[host_kuaid];
             if !probe.supported {
@@ -927,13 +984,18 @@ pub fn report(
     server: &Server,
     tested: &Tested,
     kuaid: &str,
+    way: &str,
     head: &str,
     errors: &[String],
     hide: bool,
     home: &str,
 ) -> String {
     let jumps = jumps_of(store, server);
-    let mut place = server.destination.clone();
+    let mut place = match (way, hide) {
+        ("", _) => server.destination.clone(),
+        (way, true) => way.to_string(),
+        (way, false) => format!("{way} {}", server.shown_target()),
+    };
     if !jumps.is_empty() {
         let list: Vec<&str> = jumps.iter().map(|jump| jump.destination.as_str()).collect();
         place = tf!("{place}，经 {jumps}", place, jumps = list.join(" → "));
@@ -945,7 +1007,7 @@ pub fn report(
         place
     ));
     text.push('\n');
-    for step in checks(store, server, tested, kuaid) {
+    for step in checks(store, server, tested, kuaid, way) {
         let state = state_text(step.state);
         text.push_str(&match (step.state, step.why.is_empty()) {
             ("skip", true) => format!("  [{state}] {}\n", step.name),
@@ -956,7 +1018,8 @@ pub fn report(
             text.push_str(&format!("        {}\n", step.note));
         }
         for line in step.raw.lines().filter(|line| !line.trim().is_empty()) {
-            text.push_str(&format!("        ssh：{}\n", line.trim()));
+            let from = if way.is_empty() { "ssh：" } else { "" };
+            text.push_str(&format!("        {from}{}\n", line.trim()));
         }
     }
     text.push('\n');
@@ -1307,6 +1370,7 @@ mod tests {
             &server,
             &tested,
             "2.21.0",
+            "",
             "Kuai\n",
             &[],
             true,
@@ -1320,8 +1384,96 @@ mod tests {
             !text.contains("b.lan") && !text.contains("10.0.0.8"),
             "{text}"
         );
-        let plain = report(&store, &server, &tested, "2.21.0", "Kuai\n", &[], false, "");
+        let plain = report(
+            &store,
+            &server,
+            &tested,
+            "2.21.0",
+            "",
+            "Kuai\n",
+            &[],
+            false,
+            "",
+        );
         assert!(plain.contains("u@b.lan"));
+    }
+
+    #[test]
+    fn 不经_ssh_的_诊断写连接_不写登录() {
+        let server = Server {
+            id: "s1".into(),
+            name: "网站".into(),
+            reach: Some(fr_core::store::Reach {
+                plugin: "docker-reach".into(),
+                id: "docker".into(),
+                values: [("container".to_string(), "web".into())].into(),
+            }),
+            ..Server::default()
+        };
+        let store = Store {
+            servers: vec![server.clone()],
+            ..Store::default()
+        };
+        let failed = Tested::Failed {
+            message: "容器 web 未运行".into(),
+            failure: None,
+            after: false,
+        };
+        let steps = checks(&store, &server, &failed, "2.24.0", "Docker 容器");
+        assert_eq!(
+            (steps[0].name.as_str(), steps[0].state),
+            ("连接 网站", "bad")
+        );
+        assert_eq!(steps[1].why, "连接失败");
+        let done = Tested::Done(fr_core::protocol::HostTested {
+            os: "Linux".into(),
+            arch: "x86_64".into(),
+            supported: true,
+            arch_supported: true,
+            ..Default::default()
+        });
+        let steps = checks(&store, &server, &done, "2.24.0", "Docker 容器");
+        let first = (steps[0].text.as_str(), steps[0].note.as_str());
+        assert_eq!(first, ("已连接", "Docker 容器"));
+        // 复制出去的：平常写填的几样，隐去地址时只写接入方式
+        let copied = |hide: bool| {
+            let way = "Docker 容器";
+            report(&store, &server, &failed, "2.24.0", way, "", &[], hide, "")
+        };
+        assert!(copied(false).contains("主机 网站（Docker 容器 web）"));
+        assert!(copied(true).contains("主机 网站（Docker 容器）"));
+    }
+
+    #[test]
+    fn 自动列出的主机只读_不能当跳板机() {
+        let listed = Server {
+            id: "docker-reach.containers.web".into(),
+            name: "web".into(),
+            reach: Some(fr_core::store::Reach::default()),
+            ..Server::default()
+        };
+        let mut store = store();
+        store.servers.push(Server {
+            id: "r".into(),
+            ..listed.clone()
+        });
+        store.found = vec![fr_core::store::Found {
+            id: "docker-reach/containers".into(),
+            servers: vec![listed.clone()],
+            ..Default::default()
+        }];
+        let live = LinkState {
+            phase: "live".into(),
+            ..LinkState::default()
+        };
+        assert!(!card(&store, &listed.id, &live).disable);
+        assert!(card(&store, "r", &live).disable);
+        assert!(!can_jump(&store, "", "r") && can_jump(&store, "", "a"));
+        // 另存一份：新的编号，照旧接入
+        let saved = keep(&store, &listed.id, "网站", 7).unwrap();
+        assert_eq!((saved.id.as_str(), saved.reconnect), ("s7", false));
+        assert!(matches!(&saved.ops[..], [Op::AddServer { server }] if server.reach.is_some()));
+        assert!(keep(&store, "r", "网站", 7).is_none());
     }
 
     #[test]
@@ -1349,7 +1501,7 @@ mod tests {
             }),
             after: false,
         };
-        let checks = checks(&store, &server, &failed, "2.20.0");
+        let checks = checks(&store, &server, &failed, "2.20.0", "");
         assert_eq!(
             names(&checks),
             [
@@ -1369,7 +1521,7 @@ mod tests {
             kuaid: Some(false),
             git: Some("git version 2.25.1".into()),
         });
-        let checks = super::checks(&store, &server, &done, "2.20.0");
+        let checks = super::checks(&store, &server, &done, "2.20.0", "");
         assert_eq!((checks[3].state, checks[4].state), ("note", "bad"));
         assert!(checks[4].raw.contains("ppa:git-core"));
     }

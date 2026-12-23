@@ -1,5 +1,6 @@
 // 从密钥来源（插件的 `[[secret]]`）挑一条：只记下是哪一条，用到时由主机去取。
 import { useEffect, useRef, useState } from "preact/hooks";
+import type { Conn } from "./conn";
 import { t, tf } from "./i18n";
 import { Icon } from "./icons";
 import { call } from "./state";
@@ -11,7 +12,14 @@ interface Entry {
   detail?: string;
 }
 
-export function SecretPick(props: { source: { key: string; name: string }; chosen: string; onPick: (name: string) => void; onClose: () => void }) {
+/** `conn` 是到装着来源的那台主机的连接，不写的是现在看着的这台。 */
+export function SecretPick(props: {
+  source: { key: string; name: string };
+  conn?: Conn;
+  chosen: string;
+  onPick: (name: string) => void;
+  onClose: () => void;
+}) {
   const { source } = props;
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<{ items?: Entry[]; error?: string }>({});
@@ -20,7 +28,9 @@ export function SecretPick(props: { source: { key: string; name: string }; chose
   const load = (text: string) => {
     const now = ++turn.current;
     setFound((old) => (old.error ? {} : old));
-    call<{ items?: Entry[] }>("plugin.secret.list", { secret: source.key, query: text }).then(
+    const asked = { secret: source.key, query: text };
+    const list = props.conn ? props.conn.call<{ items?: Entry[] }>("plugin.secret.list", asked) : call<{ items?: Entry[] }>("plugin.secret.list", asked);
+    list.then(
       (got) => now === turn.current && setFound({ items: got.items ?? [] }),
       (err) => now === turn.current && setFound({ error: reason(err) }),
     );

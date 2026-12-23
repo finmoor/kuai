@@ -65,6 +65,7 @@ label = "上下文"
 label_en = "Context"
 hint = "docker context 的名称，留空则使用当前上下文。"
 hint_en = "Name of a docker context. Leave blank for the current one."
+advanced = true
 
 [[connect.field]]
 id = "command"
@@ -73,6 +74,7 @@ label_en = "docker command"
 example = "podman"
 hint = "名称或路径，留空则自动查找。"
 hint_en = "Name or path. Leave blank to find it automatically."
+advanced = true
 
 [[hosts]]
 id = "containers"
@@ -93,6 +95,7 @@ label = "上下文"
 label_en = "Context"
 hint = "docker context 的名称，留空则使用当前上下文。"
 hint_en = "Name of a docker context. Leave blank for the current one."
+advanced = true
 
 [[hosts.field]]
 id = "command"
@@ -101,3 +104,4 @@ label_en = "docker command"
 example = "podman"
 hint = "名称或路径，留空则自动查找。"
 hint_en = "Name or path. Leave blank to find it automatically."
+advanced = true

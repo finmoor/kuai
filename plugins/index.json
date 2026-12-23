@@ -104,7 +104,7 @@
         ]
       },
       "path": "plugins/extra/docker-reach",
-      "digest": "431563d53a2977c3a6965bb7f13d3ee1363e1248f070597e3d913e8443a3577c",
+      "digest": "7c94ede85a2b964c52bd9e36b00fc612ccaef6b2a0684ae97ee80e75d8815860",
       "updated": "2026-12-22"
     },
     {
@@ -160,7 +160,7 @@
         ]
       },
       "path": "plugins/extra/docker-shell",
-      "digest": "7b93ce013a1db71cf2a71a3e0362bfb25b33b76c326f3d96b2528e37a4351248",
+      "digest": "e44f4f9e6364e4066ccba77ce668a95241da16079dbda74c994226893fc1dd9f",
       "updated": "2026-12-22"
     },
     {
@@ -688,7 +688,7 @@
         ]
       },
       "path": "plugins/extra/tailscale-hosts",
-      "digest": "db552e57652b3fffd7d252f908192ebdec7468c7d6ac93de18868cc82a400e8d",
+      "digest": "1988ad2ec794cef4f0caabaff4c8c4f5af62ae7990f66350801c957b12e37cd8",
       "updated": "2026-12-22"
     },
     {

@@ -888,7 +888,9 @@ fn jump_choices(app: &AppState) -> Vec<JumpChoice> {
             true => trc("类型", "SSH 主机").to_string(),
             false => tf!("SSH 主机 · {host}", host = app.machine_name(&home)),
         };
-        for host in app.ssh_hosts(&home) {
+        // 用插件连的（Telnet、FTP、VNC）不是 SSH 主机，当不了
+        let hosts = app.ssh_hosts(&home).into_iter();
+        for host in hosts.filter(|host| host.connect.is_none()) {
             choices.push(JumpChoice {
                 jump: PhoneJump {
                     server: home.clone(),
@@ -903,7 +905,9 @@ fn jump_choices(app: &AppState) -> Vec<JumpChoice> {
             });
         }
     }
-    choices.extend(servers.iter().map(|server| JumpChoice {
+    // 手机只会用 SSH 连
+    let by_ssh = servers.iter().filter(|server| server.reach.is_none());
+    choices.extend(by_ssh.map(|server| JumpChoice {
         jump: PhoneJump {
             server: server.id.clone(),
             ..PhoneJump::default()

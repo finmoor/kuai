@@ -88,5 +88,5 @@
 .pfm-pair > small { font-size: calc(12px * var(--k)); color: var(--mute); }
 .pfm-pair > .pfm-e { color: var(--del); overflow-wrap: anywhere; }
 .pfm-chk { display: flex; flex-direction: column; gap: 4px; }
-.pfm-chk > small { padding-left: 21px; font-size: calc(12px * var(--k)); color: var(--mute); }
+.pfm-chk > small { padding-left: 23px; font-size: calc(12px * var(--k)); color: var(--mute); }
 .pfm-chk > .pfm-e { color: var(--del); overflow-wrap: anywhere; }

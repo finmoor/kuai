@@ -2,6 +2,7 @@
 // 页面、插件途中问人的共用。有哪几格、写什么由核心算（`form_cells`），存的时候交给 `form_submit` 这些收。
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import type { Conn } from "./conn";
 import "./pluginForm.css";
 import { form_cells, form_cleared, form_submit, secret_source_name, secret_text } from "./core/fr_web";
 import { t, tf } from "./i18n";
@@ -22,6 +23,12 @@ export type Typed = Record<string, string>;
 export interface SecretRef {
   from: string;
   name: string;
+}
+
+/** 插件装在哪台主机上：到那台的连接、它的机器标识。不写的是现在看着的这台。 */
+export interface Where {
+  conn: Conn;
+  machine: string;
 }
 
 /** 选项由插件现给的格去问谁：哪个插件的哪一样（`种类/编号`，插件的设置是 `setting`）；`saved` 是改的哪一份。 */
@@ -117,8 +124,19 @@ export function refOf(text: string): SecretRef | null {
 }
 
 /** 一格密码：自己填，或者写成引用（只写取自哪个来源的哪一条）。存着的不读出来，能清掉。 */
-export function SecretRow(props: { cell: FormCell; value: string; error?: string; refs: boolean; bare?: boolean; onChange: (value: string) => void }) {
+export function SecretRow(props: {
+  cell: FormCell;
+  value: string;
+  error?: string;
+  /** 清掉以后格子里写的；不写的是空的 */
+  gone?: string;
+  refs: boolean;
+  bare?: boolean;
+  where?: Where;
+  onChange: (value: string) => void;
+}) {
   const { cell, value, onChange } = props;
+  const machineId = props.where?.machine ?? machine();
   const [shown, setShown] = useState(false);
   const [picking, setPicking] = useState<{ key: string; name: string } | null>(null);
   // 清掉以后又填、又删空：还是清掉。存好了、放弃了（外面把这一格换成空的）从头算
@@ -128,12 +146,12 @@ export function SecretRow(props: { cell: FormCell; value: string; error?: string
   }, [value]);
   const cleared = value === form_cleared();
   const ref = value ? refOf(value) : (cell.from ?? null);
-  const sources = props.refs ? viewTabs("secret") : [];
+  const sources = props.refs ? viewTabs("secret", machineId) : [];
   const clear = () => {
     setDropped(Boolean(cell.stored));
     onChange(cell.stored ? form_cleared() : "");
   };
-  const source = ref ? secret_source_name(machine(), ref.from) : "";
+  const source = ref ? secret_source_name(machineId, ref.from) : "";
   const pick = (event: MouseEvent) => {
     const known = ref && sources.find((one) => one.key === ref.from);
     if (known) return setPicking(known);
@@ -174,7 +192,7 @@ export function SecretRow(props: { cell: FormCell; value: string; error?: string
             type={(shown ? "text" : "password") as "text"}
             autoComplete="new-password"
             aria-label={cell.label}
-            placeholder={cleared || dropped ? "" : cell.placeholder}
+            placeholder={cleared || dropped ? (props.gone ?? "") : cell.placeholder}
             value={cleared ? "" : value}
             onInput={(event) => onChange(event.currentTarget.value || (dropped ? form_cleared() : ""))}
           />
@@ -188,6 +206,7 @@ export function SecretRow(props: { cell: FormCell; value: string; error?: string
       {picking && (
         <SecretPick
           source={picking}
+          conn={props.where?.conn}
           chosen={ref?.from === picking.key ? ref.name : ""}
           onPick={(name) => onChange(secret_text(picking.key, name))}
           onClose={() => setPicking(null)}
@@ -426,10 +445,13 @@ function filledIn(cells: FormCell[], typed: Typed): FormValues {
 /**
  * 整张表单。名字默认在框的左边（对话框）；`above` 在上面、框小一号（任务编辑），`stack` 在上面、框照常（途中问人的），
  * `page` 是占一页的（添加主机）：数字格窄、接在前一格右边，短的选项排成一排，开关是勾选。
- * `errors`：字段的编号 → 哪里不对，写在那一格下面。`source` 是选项由插件现给的格去问谁。`refs`：密码能写成引用。
+ * `errors`：字段的编号 → 哪里不对，写在那一格下面。`source` 是选项由插件现给的格去问谁，`all` 是这张表单全部的格（分开
+ * 画的时候，问选项要带上别处填着的），`where` 是插件在哪台主机上。`refs`：密码能写成引用。
  */
 export function PluginForm(props: {
   cells: FormCell[];
+  all?: FormCell[];
+  where?: Where;
   typed: Typed;
   onChange: (typed: Typed) => void;
   above?: boolean;
@@ -456,7 +478,7 @@ export function PluginForm(props: {
       props.onChange(latest.current);
     };
     if (cell.kind === "secret") {
-      return <SecretRow key={cell.id} cell={cell} value={value} error={errors[cell.id]} refs={Boolean(props.refs)} bare={page} onChange={change} />;
+      return <SecretRow key={cell.id} cell={cell} value={value} error={errors[cell.id]} refs={Boolean(props.refs)} bare={page} where={props.where} onChange={change} />;
     }
     if (page && cell.kind === "bool") {
       return (
@@ -477,15 +499,18 @@ export function PluginForm(props: {
     const ask =
       source &&
       (async (query: string) => {
-        const values = filledIn(cells, { ...typed, [cell.id]: "" });
-        const found = await call<{ options?: Option[] }>("plugin.field.options", {
+        const values = filledIn(props.all ?? cells, { ...typed, [cell.id]: "" });
+        const asked = {
           plugin: source.plugin,
           for: source.of,
           field: cell.id,
           values,
           query,
           ...(source.saved ? { saved: source.saved } : {}),
-        });
+        };
+        const from = props.where?.conn;
+        const method = "plugin.field.options";
+        const found = await (from ? from.call<{ options?: Option[] }>(method, asked) : call<{ options?: Option[] }>(method, asked));
         return found.options ?? [];
       });
     return (

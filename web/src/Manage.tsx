@@ -1,5 +1,5 @@
 // 管理此主机：概览、仓库、预设、AI 程序、插件、通知、连接、常驻进程、手机、网页（同电脑版的「管理此主机」）。
-import { type ComponentChildren } from "preact";
+import { Fragment, type ComponentChildren } from "preact";
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 import { host_join } from "./core/fr_web";
@@ -15,6 +15,7 @@ import { loadPlugins, plugins } from "./plugins";
 import { DaemonSection } from "./ManageDaemon";
 import { ConnSection, removeHost } from "./ManageConn";
 import { WebSection } from "./ManageWeb";
+import { groupsHere, listedHost, WayIcon } from "./ServerList";
 import { termMenu } from "./termMenu";
 import { Back } from "./Head";
 import { Icon } from "./icons";
@@ -122,8 +123,8 @@ export function ManageSide(props: { at: ManageRoute }) {
   useEffect(() => {
     void loadPlugins();
   }, [phase, generation.value]);
-  // 经此主机连接的（它名单里的主机，同电脑版 relays）：点了换到那台的管理页
-  const relays = core() ? (JSON.parse(core()!.store()) as { servers?: Server[] }).servers ?? [] : [];
+  // 经此主机连接的（它名单里的主机，同电脑版 relays）：点了换到那台的管理页。插件自动列出的按来源分开
+  const relays = groupsHere.value;
   return (
     <div class="side mside">
       {/* 顶上是这台主机（同电脑版）：名字，下面是连接状态 */}
@@ -149,27 +150,25 @@ export function ManageSide(props: { at: ManageRoute }) {
             </button>
           );
         })}
-        {relays.length > 0 && <div class="mnav-h">{t("经此主机连接")}</div>}
-        {relays.map((server) => {
-          const name = server.name || server.destination;
-          return (
-            <button
-              key={server.id}
-              class="nr"
-              title={tf("{place} · 经由 {via}", { place: name, via: hostName() })}
-              onClick={() => {
-                sessionStorage.setItem(`kuai.host:${via ? `${via}>${server.id}` : server.id}`, name);
-                switchHost(via ? `${via}>${server.id}` : server.id, name);
-              }}
-            >
-              <Icon name="corner" />
-              <span class="nt">{name}</span>
-            </button>
-          );
-        })}
+        {relays.map((group) => (
+          <Fragment key={group.id}>
+            {group.servers.length > 0 && <div class="mnav-h">{group.id ? group.name : t("经此主机连接")}</div>}
+            {group.servers.map((server) => (
+              <button
+                key={server.id}
+                class={`nr ${server.off ? "off" : ""}`}
+                title={tf("{place} · 经由 {via}", { place: server.name, via: hostName() })}
+                onClick={() => switchHost(via ? `${via}>${server.id}` : server.id, server.name)}
+              >
+                {server.way.id ? <WayIcon way={server.way} /> : <Icon name="corner" />}
+                <span class="nt">{server.name}</span>
+              </button>
+            ))}
+          </Fragment>
+        ))}
       </div>
-      {/* 经别的主机看的这台：最下面「移除主机…」（同电脑版，从上一台的名单里移除） */}
-      {via && (
+      {/* 经别的主机看的这台：最下面「移除主机…」（同电脑版，从上一台的名单里移除）；插件自动列出的移除不了 */}
+      {via && !listedHost(via) && (
         <div class="mside-foot">
           <button class="btn sm ghost dgr" onClick={removeHost}>
             {t("移除主机…")}
