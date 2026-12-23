@@ -179,6 +179,8 @@ function locate(run) {
   const dir = sessionDir(run.cwd, run.env);
   // 同一个目录里别的进程的不算
   const others = othersRegistered(run.pid, run.env);
+  // 在运行环境里的登记的是里面的进程号，看着像别的进程
+  if (run.conversation) others.delete(run.conversation);
   const all = files(dir).filter((one) => !others.has(one.id));
   if (run.fresh) {
     // 在程序里新开了对话（/clear）：马上建一个新文件，屏幕上看到时它已经建好了

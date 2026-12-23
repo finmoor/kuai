@@ -20,6 +20,7 @@ pub fn examples() -> Vec<Preset> {
         background: false,
         program: String::new(),
         home: String::new(),
+        runner: None,
     };
     vec![
         example(

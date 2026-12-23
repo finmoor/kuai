@@ -2246,6 +2246,7 @@ mod tests {
             background: false,
             program: String::new(),
             home: String::new(),
+            runner: None,
         };
         let set = |presets: Option<Vec<Preset>>, default: &str| Op::SetPresets {
             presets,

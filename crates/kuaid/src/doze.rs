@@ -2,7 +2,7 @@
 //!
 //! - 闲置：「常驻进程」设置里开着休眠时每分钟看一次（[`sleep_idle`]）。终端里跑着接得上的 AI 程序
 //!   （Claude Code、Codex、OpenCode、Antigravity CLI，认出了会话号），程序闲着（没在干活、没在等人
-//!   确认、输入区没有没发的字、下面没有在跑的命令，见 [`crate::term::commands_running`]），设置的时长
+//!   确认、输入区没有没发的字、下面没有在跑的命令，见 `Session::commands_running`），设置的时长
 //!   内没干过活、没人按过回车、没人接着看，就结束程序、留下画面：程序自己起的常驻进程（dev server
 //!   这些）跟着结束。标了「不自动休眠」的、定时任务的、SSH 会话不休眠。
 //! - 电脑重启、常驻进程停了：里面跑着 AI 程序的终端照样留着，按休眠（[`on_end`]、[`on_stop`]、
@@ -150,10 +150,10 @@ pub fn sleep_now(shared: &Shared, session: &Session) -> Result<(), String> {
         return Err(unknown());
     }
     // 休眠会连它们一起结束
-    if crate::term::commands_running(&procs, shell) || hosts_service(&procs, shell) {
+    if session.commands_in(&procs) || hosts_service(&procs, shell) {
         return Err(tr("终端中有命令在运行，无法休眠。").to_string());
     }
-    let freed = crate::term::tree_memory(&procs, shell);
+    let freed = freed_of(session, &procs, shell);
     let plan = plan_for(
         shared,
         (session.id.as_str(), session.created_at()),
@@ -218,13 +218,11 @@ fn idle_plan(
     let procs = procs.get_or_insert_with(Procs::take);
     let shell = session.shell_pid()?;
     // 下面还有在跑的命令不动：休眠会连它一起结束。只看命令，程序自己起的常驻进程不算
-    if !runs(session, procs, &program)
-        || crate::term::commands_running(procs, shell)
-        || hosts_service(procs, shell)
+    if !runs(session, procs, &program) || session.commands_in(procs) || hosts_service(procs, shell)
     {
         return None;
     }
-    let freed = crate::term::tree_memory(procs, shell);
+    let freed = freed_of(session, procs, shell);
     let id = (session.id.as_str(), session.created_at());
     plan_for(
         shared,
@@ -234,6 +232,14 @@ fn idle_plan(
         SleepReason::Idle,
         freed,
     )
+}
+
+/// 休眠能腾出多少内存；在运行环境里的量不到。
+fn freed_of(session: &Session, procs: &Procs, shell: u32) -> Option<u64> {
+    match session.inside(procs) {
+        Some(_) => None,
+        None => crate::term::tree_memory(procs, shell),
+    }
 }
 
 /// 终端里认出的 AI 程序和它的会话号：接得上的才有（见 [`resumes`]）。
@@ -532,7 +538,17 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
         return;
     };
     let plan = asleep.plan.clone();
-    let mut env = Vec::new();
+    let boxed = match box_again(shared, dormant, &plan) {
+        Ok(boxed) => boxed,
+        Err(err) => {
+            let why = format!("{err:#}");
+            crate::daemon::log(&format!("无法恢复终端 {}：{why}", dormant.id));
+            shared.terms.wake_failed(dormant, None, why);
+            return;
+        }
+    };
+    let mut env: Vec<(String, String)> =
+        (boxed.iter().flat_map(|boxed| boxed.env.iter().cloned())).collect();
     // 终端里的 ssh 用连接转发过来的 ssh-agent（Linux 上常驻进程给它的固定地址，见 `term_env`）
     if !cfg!(windows) {
         let sock = crate::sshx::run_dir().join("auth.sock");
@@ -553,6 +569,8 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
             return;
         }
     };
+    // 换上去以前终端表里还没有 `woke`：不占着就当没用上、请插件收拾了
+    let _held = boxed.inspect(|boxed| woke.wrap(boxed.wrapped.clone(), &boxed.picked.label));
     match bring_up(shared, &woke, &plan) {
         Ok(ready) => {
             if ready {
@@ -583,6 +601,33 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
     }
 }
 
+/// 原来在运行环境里的，恢复的命令重新请插件包一次；不在的是 None。
+fn box_again(
+    shared: &Shared,
+    dormant: &Session,
+    plan: &Plan,
+) -> anyhow::Result<Option<crate::native::runners::Boxed>> {
+    let start = dormant.start().unwrap_or_default();
+    let Some(picked) = fr_core::runners::chosen(start.runner.as_ref(), None) else {
+        return Ok(None);
+    };
+    let cwd = (plan.cwd.as_deref())
+        .filter(|dir| std::path::Path::new(dir).is_dir())
+        .unwrap_or(&dormant.cwd);
+    let want = crate::native::runners::Want {
+        picked,
+        command: &plan.command,
+        program: Program::by_bin(&plan.program),
+        env: crate::launch_env::lift(&start.command)
+            .into_iter()
+            .collect(),
+        cwd,
+        tty: true,
+        ..Default::default()
+    };
+    shared.native.wrap(want).map(Some)
+}
+
 /// 在恢复的终端 `woke` 里输入恢复的命令，等程序就绪（[`deliver::wait_ready`]）。返回就绪了没有：等到
 /// 最后程序还在忙、在等人确认的照样换上去（让人看到），但不算就绪。没接上返回原因（程序在屏幕上写的）。
 fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<bool, String> {
@@ -603,9 +648,21 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<bool, S
         exits: false,
     };
     let dir = plan.cwd.as_deref().unwrap_or(&woke.cwd);
-    let launch = crate::hooks::adjust(&crate::proxy::adjust(&launch), dir);
     // 等的时候改了代理：shell 里还是开的时候那份，先换成现在的
-    let line = woke.typed_line(&launch.typed_line(shell));
+    let line = match woke.wrapped() {
+        // 运行环境包好的（刚重新包过）照原样
+        Some(wrapped) => (shell.argv_line(&wrapped.outer)).map_err(|word| {
+            fr_core::tf!(
+                "无法在此主机的 shell 中原样传入参数 {word}。请将命令写成一行。",
+                word
+            )
+        })?,
+        None => {
+            let launch = crate::hooks::adjust(&crate::proxy::adjust(&launch), dir);
+            launch.typed_line(shell)
+        }
+    };
+    let line = woke.typed_line(&line);
     let line = crate::proxy::env_prefix(opened.as_ref(), shell) + &line;
     let begun = Instant::now();
     loop {

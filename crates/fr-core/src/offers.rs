@@ -139,6 +139,8 @@ pub enum What {
         #[serde(default)]
         when: Vec<crate::steps::When>,
     },
+    /// 运行环境：程序放在里面运行（[`crate::runners`]）
+    Runner {},
     /// 主机来源
     Hosts {},
     /// 接入方式：不经 ssh 连主机
@@ -191,6 +193,7 @@ impl What {
             What::Trigger {} => "trigger",
             What::Job {} => "job",
             What::Step { .. } => "step",
+            What::Runner {} => "runner",
             What::Hosts {} => "hosts",
             What::Reach {} => "reach",
             What::Connect(_) => "connect",

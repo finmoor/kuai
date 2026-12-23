@@ -30,8 +30,13 @@ pub fn dir(ctx: &Ctx, argv: &[String]) -> PathBuf {
                 _ => dir,
             }
         }
-        None => Path::new(&home(ctx)).join(".claude"),
+        None => default(ctx),
     }
+}
+
+/// 没另外指定时的配置目录。
+pub fn default(ctx: &Ctx) -> PathBuf {
+    Path::new(&home(ctx)).join(".claude")
 }
 
 fn home(ctx: &Ctx) -> String {

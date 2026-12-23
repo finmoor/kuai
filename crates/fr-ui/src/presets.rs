@@ -624,6 +624,7 @@ pub(crate) fn run_dialog(
                         background: false,
                         program: String::new(),
                         home: String::new(),
+                        runner: None,
                     },
                     cx,
                 );
@@ -1419,6 +1420,7 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
         background: false,
         program: String::new(),
         home: String::new(),
+        runner: None,
     });
     let title: SharedString = match base.id.is_empty() {
         true => tr("添加预设").into(),

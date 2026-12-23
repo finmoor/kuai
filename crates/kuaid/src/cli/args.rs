@@ -700,6 +700,8 @@ pub enum SessionCmd {
     Search(SessionSearch),
     #[command(about = tr("列出新建终端时可选的 shell"))]
     Shells,
+    #[command(about = tr("列出可用的运行环境（由插件提供）"))]
+    Runners,
     #[command(about = tr("列出对话可导出的格式"))]
     Formats,
     #[command(about = tr("将对话导出为文件"))]
@@ -862,6 +864,10 @@ pub struct SessionNew {
     pub worktree: Option<String>,
     #[arg(long, requires = "worktree", help = tr("新工作树从远程默认分支的最新提交新建（先获取）"))]
     pub remote: bool,
+    #[arg(long, value_name = trc("参数名", "运行环境"), allow_hyphen_values = true, help = tr("在运行环境中运行，如 docker 或 \"docker image=node:22\"（见 kuai session runners）；- 表示不使用"))]
+    pub runner: Option<String>,
+    #[arg(long = "with", value_name = trc("参数名", "名称=值"), requires = "runner", help = tr("运行环境要填的项，可重复，如 --with image=node:22"))]
+    pub with: Vec<String>,
 }
 
 /// 对话会话的权限模式（`fr_core::agent::Mode` 的编号），各程序支持的见 `kuai models`。
@@ -1123,6 +1129,10 @@ pub struct PresetFields {
     pub program: Option<String>,
     #[arg(long, value_name = trc("参数名", "目录"), help = tr("程序的配置目录（CLAUDE_CONFIG_DIR、CODEX_HOME）；空字符串表示使用默认目录"))]
     pub home: Option<String>,
+    #[arg(long, value_name = trc("参数名", "运行环境"), allow_hyphen_values = true, help = tr("在运行环境中运行，如 docker 或 \"docker image=node:22\"（见 kuai session runners）；- 表示不使用"))]
+    pub runner: Option<String>,
+    #[arg(long = "with", value_name = trc("参数名", "名称=值"), requires = "runner", help = tr("运行环境要填的项，可重复，如 --with image=node:22"))]
+    pub with: Vec<String>,
     #[arg(long, value_name = "yes|no", help = tr("是否在「新建终端」菜单中显示"))]
     pub shown: Option<Toggle>,
     #[arg(long, value_name = trc("参数名", "文件"), help = tr("从 JSON 文件读取全部字段"))]
@@ -1137,6 +1147,7 @@ impl PresetFields {
             || self.resume.is_some()
             || self.program.is_some()
             || self.home.is_some()
+            || self.runner.is_some()
             || self.from.is_some()
     }
 }
@@ -1862,6 +1873,8 @@ pub struct TaskFields {
     pub command: Option<String>,
     #[arg(long, value_name = trc("参数名", "任务种类"), help = tr("不运行 AI 程序，直接运行命令或插件的任务，如 \"command ./sync.sh\"、\"http url=https://example.com\"（见 kuai task kinds）；- 表示不用"))]
     pub job: Option<String>,
+    #[arg(long, value_name = trc("参数名", "运行环境"), allow_hyphen_values = true, help = tr("在运行环境中运行，如 \"docker image=node:22\"（见 kuai session runners）；preset 表示按预设（默认），- 表示不使用。步骤仍在主机上运行"))]
+    pub runner: Option<String>,
     #[arg(long, value_name = trc("参数名", "步骤"), allow_hyphen_values = true, help = tr("运行前的步骤，可重复，按先后执行：\"command npm ci\"、\"check git diff --quiet\"、\"worktree remote\"，或插件的步骤（见 kuai task kinds）。替换原有步骤；以 + 开头时加在原有步骤之后；- 表示清空"))]
     pub before: Vec<String>,
     #[arg(long, value_name = trc("参数名", "步骤"), allow_hyphen_values = true, help = tr("运行后的步骤，写法同 --before，如 \"command npm test\"、\"publish target=main\"。运行失败时不执行"))]

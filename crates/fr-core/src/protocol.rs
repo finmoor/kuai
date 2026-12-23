@@ -63,6 +63,7 @@ pub const API: u32 = 1;
 /// - `shells`：列出能选的 shell（[`crate::shell::LIST`]）；插件的 `@` 候选、链接识别（`plugin.mention`、
 ///   `plugin.link.*`）
 /// - `steps`：定时任务的步骤、任务种类（`task.kinds`、`task.step`，见 [`crate::steps`]）
+/// - `runners`：运行环境（`runner.kinds`，预设、`term.open`、`chat.open`、任务的 `runner`，见 [`crate::runners`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -95,6 +96,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_SYSTEM,
     CAP_SHELLS,
     CAP_STEPS,
+    CAP_RUNNERS,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
@@ -116,6 +118,9 @@ pub const CAP_SHELLS: &str = "shells";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_STEPS: &str = "steps";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_RUNNERS: &str = "runners";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PROXY: &str = "proxy";
@@ -1351,6 +1356,9 @@ pub struct SessionStart {
     /// 从「新建对话」开的：各端先显示对话（用户切过照他切的）。别的照设置
     #[serde(default, skip_serializing_if = "is_false")]
     pub chat: bool,
+    /// 在运行环境里运行（[`CAP_RUNNERS`]）：恢复、「继续」时照它再包一次
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<crate::runners::Picked>,
 }
 
 impl SessionStart {
@@ -1361,6 +1369,7 @@ impl SessionStart {
             icon: preset.icon.clone(),
             hue: preset.hue,
             chat: false,
+            runner: crate::runners::chosen(None, preset.runner.as_ref()),
         }
     }
 
@@ -1380,6 +1389,7 @@ impl SessionStart {
             icon: "play".to_string(),
             hue: None,
             chat: false,
+            runner: None,
         }
     }
 }

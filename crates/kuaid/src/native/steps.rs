@@ -83,8 +83,15 @@ impl Native {
         Ok(())
     }
 
-    /// `job.plan`：插件带来的任务种类 `job` 在 `cwd` 里运行什么，程序照用户的 PATH 找好。
-    pub fn job_plan(&self, job: &Job, cwd: &str, task: TaskName) -> Result<TerminalPlan> {
+    /// `job.plan`：插件带来的任务种类 `job` 在 `cwd` 里运行什么。`find`：程序照用户的 PATH 找好（在运行环境里的
+    /// 不用，由那边找）。
+    pub fn job_plan(
+        &self,
+        job: &Job,
+        cwd: &str,
+        task: TaskName,
+        find: bool,
+    ) -> Result<TerminalPlan> {
         let plugins = &self.0.plugins;
         let (plugin, id) = job.plugged().unwrap_or_default();
         let kind = (plugins.offer(plugin, "job", id))
@@ -114,7 +121,9 @@ impl Native {
             let empty = tf!("插件「{name}」未给出要运行的命令", name = plugin);
             return Err(ApiError::new(ErrorCode::Failed, empty).into());
         }
-        find_program(&mut plan)?;
+        if find {
+            find_program(&mut plan)?;
+        }
         Ok(plan)
     }
 

@@ -93,6 +93,7 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             }
             table.print()
         }
+        SessionCmd::Runners => super::pick::print_runners(ctx),
         SessionCmd::Formats => {
             let mut client = Client::connect(true)?;
             let listed = client.call(fr_core::export::FORMATS, json!({}))?;
@@ -703,6 +704,9 @@ fn show(ctx: &Ctx, client: &Client, info: &TermInfo) -> Result<()> {
     }
     if let Some(start) = &info.start {
         pairs.push((tr("预设"), start.name.clone()));
+        if let Some(runner) = &start.runner {
+            pairs.push((trc("字段", "运行环境"), runner.shown().to_string()));
+        }
     }
     if let Some(programs) = &info.programs {
         pairs.push((tr("程序"), programs.join(tr("、"))));
@@ -913,11 +917,29 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
         ),
         (None, true) => (None, None),
     };
+    // 给了 `--runner` 的照它，没给的照预设
+    let vars = start.is_some();
+    let start = match (&args.runner, start) {
+        (None, start) => start,
+        (Some(_), None) if command.is_none() && !argv => {
+            return Err(out::usage(tr(
+                "使用 --runner 时须指定 --preset 或要运行的命令",
+            )));
+        }
+        (Some(text), start) => {
+            let picked = super::pick::runner(&mut client, text, &args.with)?;
+            let own = || SessionStart::command(&command_line(&args.command, client.windows()));
+            Some(SessionStart {
+                runner: fr_core::runners::chosen(Some(&picked), None),
+                ..start.unwrap_or_else(own)
+            })
+        }
+    };
     // 只输入命令，不带第一句话。预设里的仓库变量由常驻进程照目录的仓库换
     let launch = command.map(|launch| TermLaunch {
         launch,
         prompt: String::new(),
-        repo_vars: start.is_some(),
+        repo_vars: vars,
     });
     let (cols, rows) = super::tty::size().unwrap_or((120, 30));
     let worktree = new_worktree(&mut client, args.worktree.clone(), args.remote)?;
@@ -1389,6 +1411,9 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
         effort: args.effort.unwrap_or_default(),
         mode,
         tier: args.tier.clone().unwrap_or_default(),
+        runner: (args.runner.as_deref())
+            .map(|text| super::pick::runner(&mut client, text, &args.with))
+            .transpose()?,
         text: match args.wait {
             true => String::new(),
             false => text.clone(),

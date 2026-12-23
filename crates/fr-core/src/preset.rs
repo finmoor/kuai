@@ -48,6 +48,9 @@ pub struct Preset {
     /// 空着用程序默认的。同一个程序、不同的配置目录是不同的登录
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub home: String,
+    /// 在运行环境里运行（[`crate::protocol::CAP_RUNNERS`]）；命令要拆得成「变量、程序、参数」
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<crate::runners::Picked>,
 }
 
 impl Preset {
@@ -187,6 +190,7 @@ fn builtin_preset(program: Program) -> Option<Preset> {
         background: false,
         program: String::new(),
         home: String::new(),
+        runner: None,
     })
 }
 
@@ -445,6 +449,17 @@ pub fn check(preset: &Preset) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// 选了运行环境的，命令、「继续上次对话」的命令拆不拆得开（[`crate::runners::parts`]）；`windows` 是主机跑的
+/// 系统。各端存之前查一遍，返回原因。
+pub fn check_runner(preset: &Preset, windows: bool) -> Result<(), String> {
+    if crate::runners::chosen(None, preset.runner.as_ref()).is_some() {
+        for command in std::iter::once(preset.run()).chain(preset.run_resume()) {
+            crate::runners::parts(&command, "~", windows)?;
+        }
+    }
+    Ok(())
+}
+
 /// 配置目录的写法行不行：空着（用默认的）、`~`、`~/…`、`/…`、`C:\…`、`\\主机\…`。
 pub fn home_ok(home: &str) -> bool {
     let home = home.trim();
@@ -684,6 +699,7 @@ mod tests {
             background: false,
             program: String::new(),
             home: String::new(),
+            runner: None,
         }
     }
 

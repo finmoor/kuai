@@ -232,3 +232,15 @@ test("启动、恢复的参数表", () => {
   assert.deepEqual(back.argv, ["codebuddy", "--verbose", "--resume", "s9"]);
   assert.equal(back.conversation, "s9");
 });
+
+test("在运行环境里起：指定会话号，带上配置目录；命令里写着接哪个对话的不再指定", () => {
+  const dir = path.join(scratch(), "own");
+  const ask = { ctx: { cwd: "/work/demo", env: { CODEBUDDY_CONFIG_DIR: dir } }, runner: { key: "k1", cwd: "/work/demo" } };
+  const fresh = plan({ ...ask, conversation: "c1" }, false);
+  assert.deepEqual([fresh.argv, fresh.conversation], [["codebuddy", "--session-id", "c1"], "c1"]);
+  assert.deepEqual(fresh.mounts, [{ path: dir, mode: "rw", kind: "config" }]);
+  assert.ok(fs.existsSync(dir));
+  const again = plan({ ...ask, ctx: { ...ask.ctx, argv: ["codebuddy", "--continue"] } }, false);
+  assert.deepEqual([again.argv, again.conversation], [["codebuddy", "--continue"], undefined]);
+  assert.equal(plan({ ctx: ask.ctx }, false).mounts, undefined);
+});

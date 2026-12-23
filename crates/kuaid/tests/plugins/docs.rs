@@ -21,6 +21,7 @@ const PAGES: &[(&str, usize)] = &[
     ("preview", 1),
     ("quota", 1),
     ("reach", 1),
+    ("runner", 1),
     ("screen", 1),
     ("secret", 1),
     ("session", 1),
@@ -458,6 +459,45 @@ fn 定时任务的几篇() {
         said,
         json!({ "skip": true, "message": format!("已有标签 {tag}") })
     );
+    let (err, wanted) = one.refused(4, |_| {});
+    assert!(err.contains(&wanted), "{err}");
+}
+
+#[test]
+fn 运行环境那篇() {
+    let Some(mut home) = Home::new() else { return };
+    let docker = r#"
+        const [verb, ...rest] = process.argv.slice(2);
+        const refuse = (why) => { console.error(why); process.exitCode = 1; };
+        if (require("fs").existsSync("down")) refuse("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?");
+        else if (verb === "rm") refuse(`Error response from daemon: No such container: ${rest[1]}`);
+        else console.log("Version: 29.1.0");
+    "#;
+    fake_program(&mut home, "docker", docker);
+    let one = Example::new(&home, "runner", 0);
+    let (said, mut wanted) = one.asked(2, |_| {});
+    // 主目录、用户号照跑测试的这个用户
+    for (at, arg) in wanted["argv"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        let text = arg.as_str().unwrap().to_string();
+        *arg = match text.split(':').collect::<Vec<_>>()[..] {
+            ["1000", "1000"] => said["argv"][at].clone(),
+            [path, _, mode] => {
+                let path = one.real(json!(path));
+                let path = path.as_str().unwrap();
+                json!(format!("{path}:{path}:{mode}"))
+            }
+            _ => one.real(json!(text)),
+        };
+    }
+    assert_eq!(said, wanted);
+    let (said, wanted) = one.asked(3, |_| {});
+    assert_eq!(said, wanted);
+    home.write("runner-0/down", "");
     let (err, wanted) = one.refused(4, |_| {});
     assert!(err.contains(&wanted), "{err}");
 }

@@ -794,6 +794,7 @@ pub fn save(
         before: old.map(|old| old.before.clone()).unwrap_or_default(),
         after: old.map(|old| old.after.clone()).unwrap_or_default(),
         rules: old.map(|old| old.rules.clone()).unwrap_or_default(),
+        runner: old.and_then(|old| old.runner.clone()),
         missed: draft.missed,
         overlap: draft.overlap,
         keep: draft.keep,

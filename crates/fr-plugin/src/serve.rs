@@ -252,6 +252,14 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::unsupported())
     }
 
+    // 运行环境
+    fn runner_wrap(&self, ask: RunnerAsk) -> Reply<RunnerPlan> {
+        Err(RpcError::unsupported())
+    }
+    fn runner_done(&self, ask: RunnerDone) -> Reply<()> {
+        Err(RpcError::unsupported())
+    }
+
     // 文件预览
     fn preview_open(&self, ask: PreviewAsk) -> Reply<fr_core::preview::Preview> {
         Err(RpcError::unsupported())
@@ -382,6 +390,8 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "trigger.unwatch" => done(agent.trigger_unwatch(rpc::params(params)?)),
         "job.plan" => rpc::result(agent.job_plan(rpc::params(params)?)?),
         "step.run" => rpc::result(agent.step_run(rpc::params(params)?)?),
+        "runner.wrap" => rpc::result(agent.runner_wrap(rpc::params(params)?)?),
+        "runner.done" => rpc::result(agent.runner_done(rpc::params(params)?)?),
         "events.push" => done(agent.events_push(rpc::params(params)?)),
         other => agent.other(other, params),
     }

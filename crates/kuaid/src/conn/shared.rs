@@ -184,6 +184,7 @@ impl Shared {
     pub fn start_archive(self: &Arc<Self>) {
         // 编号接着上次的往下编（休眠的读回来以前设：读回来的编号也往后让）
         (self.terms).set_id_file(crate::dirs::kuai_root().join("term-next"));
+        self.native.start_runners(&crate::dirs::kuai_root());
         crate::doze::start(self);
         crate::old_chats::adopt(self, &self.workspaces.path().with_file_name("agents"));
         let adopted: Vec<(String, u64)> = self

@@ -26,6 +26,29 @@ pub fn state_file(home: &str, env: &BTreeMap<String, String>) -> PathBuf {
     base.join("opencode").join("service.json")
 }
 
+/// 它用的四个目录：配置、数据（登录和对话）、状态、缓存。
+pub fn dirs(ctx: &fr_plugin::proto::Ctx) -> Vec<PathBuf> {
+    let home = match ctx.home.is_empty() {
+        true => fr_core::dir::home(),
+        false => ctx.home.clone(),
+    };
+    [
+        ("XDG_CONFIG_HOME", ".config"),
+        ("XDG_DATA_HOME", ".local/share"),
+        ("XDG_STATE_HOME", ".local/state"),
+        ("XDG_CACHE_HOME", ".cache"),
+    ]
+    .into_iter()
+    .map(|(name, usual)| {
+        let base = (ctx.env.get(name).cloned())
+            .or_else(|| std::env::var(name).ok())
+            .filter(|dir| !dir.is_empty())
+            .map_or_else(|| Path::new(&home).join(usual), PathBuf::from);
+        base.join("opencode")
+    })
+    .collect()
+}
+
 /// 文件里写的服务。读不出、地址不是本机的是 None。
 pub fn read(file: &Path) -> Option<Http> {
     let value: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;

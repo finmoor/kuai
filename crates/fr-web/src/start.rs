@@ -785,6 +785,7 @@ mod tests {
             background,
             program: String::new(),
             home: String::new(),
+            runner: None,
         };
         let review = custom(
             "custom-review",

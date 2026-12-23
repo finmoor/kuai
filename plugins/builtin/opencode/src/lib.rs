@@ -99,6 +99,42 @@ fn session_arg(argv: &[String]) -> Option<String> {
     None
 }
 
+/// 在运行环境里起的计划：里面连不上主机的后台服务，它自己起一个的话又会改掉主机上服务的那个文件，所以不用服务
+/// （`--standalone`）。读对话、发话都要问服务，这样起的只能在终端里用。
+fn standalone(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
+    let mut argv = match ask.ctx.argv.is_empty() {
+        true => vec!["opencode".to_string()],
+        false => ask.ctx.argv.clone(),
+    };
+    if !(argv.iter()).any(|arg| arg == "--standalone" || arg == "--server") {
+        argv.push("--standalone".into());
+    }
+    if let Some(reference) = resume {
+        if !reference.conversation.starts_with("ses") {
+            return Err(RpcError::bad_params("会话号不对").en("Invalid conversation ID"));
+        }
+        argv.extend(["--session".into(), reference.conversation.clone()]);
+    }
+    let dirs = service::dirs(&ask.ctx);
+    for dir in &dirs {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    Ok(Plan {
+        argv,
+        conversation: resume.map(|reference| reference.conversation.clone()),
+        ready_ms: 20_000,
+        refused: vec![Refused::new(
+            "chat",
+            "OpenCode 在运行环境中只能在终端里使用",
+            "OpenCode can only be used in the terminal when it runs in an environment",
+        )],
+        mounts: (dirs.iter())
+            .map(|dir| Mount::rw("config", dir.to_string_lossy()))
+            .collect(),
+        ..Plan::default()
+    })
+}
+
 /// `提供方/模型` → 服务认的写法（思考深度是 `variant`）。
 fn model_ref(model: &str, effort: &str) -> Option<Value> {
     let (provider, id) = model.split_once('/')?;
@@ -250,6 +286,9 @@ impl OpenCode {
 
     /// 启动、恢复的计划。新开的先经服务建好会话（带目录、模型、权限模式）；恢复的照选的换模型、模式。
     fn plan(&self, ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
+        if ask.runner.is_some() {
+            return standalone(ask, resume);
+        }
         let mut argv = match ask.ctx.argv.is_empty() {
             true => vec!["opencode".to_string()],
             false => ask.ctx.argv.clone(),
@@ -428,11 +467,12 @@ fn ask_of(request: &Value) -> AskView {
 
 impl Agent for OpenCode {
     fn session_open(&self, open: SessionOpen) -> Reply<()> {
-        // 两个组记同一份：状态、动作也要知道是哪个会话
-        let kept = Open {
-            conversation: session_arg(&open.argv).or_else(|| open.conversation.clone()),
-            open,
+        // 两个组记同一份：状态、动作也要知道是哪个会话。在运行环境里的不经主机的服务，认了也管不着
+        let conversation = match &open.runner {
+            Some(_) => None,
+            None => session_arg(&open.argv).or_else(|| open.conversation.clone()),
         };
+        let kept = Open { conversation, open };
         let mut sessions = self.sessions();
         let newer = (sessions.get(&kept.open.at.session))
             .is_none_or(|old| old.open.at.run <= kept.open.at.run);
@@ -825,6 +865,46 @@ mod tests {
         assert_ne!(first, second);
         // 新的排在前面（前 12 位越来越小）
         assert!(second[4..16] <= first[4..16]);
+    }
+
+    #[test]
+    fn 运行环境里不用后台服务_带上四个目录() {
+        let home = std::env::temp_dir().join(format!("opencode-inside-{}", std::process::id()));
+        let mut ask = LaunchAsk {
+            runner: Some(Inside::default()),
+            ..LaunchAsk::default()
+        };
+        ask.ctx.home = home.to_string_lossy().into_owned();
+        ask.ctx.argv = vec!["opencode".into(), "--auto".into()];
+        for (name, dir) in [
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_DATA_HOME", "share"),
+            ("XDG_STATE_HOME", "state"),
+            ("XDG_CACHE_HOME", "cache"),
+        ] {
+            let dir = home.join(dir).to_string_lossy().into_owned();
+            ask.ctx.env.insert(name.into(), dir);
+        }
+        let agent = OpenCode::default();
+        let plan = agent.launch(ask.clone()).unwrap();
+        assert_eq!(plan.argv.join(" "), "opencode --auto --standalone");
+        assert_eq!(plan.refused[0].option, "chat");
+        let names: Vec<String> = (plan.mounts.iter())
+            .map(|mount| mount.path.replace('\\', "/"))
+            .collect();
+        for (name, dir) in names.iter().zip(["config", "share", "state", "cache"]) {
+            assert!(name.ends_with(&format!("{dir}/opencode")), "{names:?}");
+        }
+        ask.reference = Some(Ref {
+            conversation: "ses_abc".into(),
+            ..Ref::default()
+        });
+        let plan = agent.resume(ask).unwrap();
+        assert_eq!(
+            plan.argv.join(" "),
+            "opencode --auto --standalone --session ses_abc"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

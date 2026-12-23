@@ -32,7 +32,7 @@
       ],
       "needs": "Node.js 20 以上",
       "path": "plugins/extra/codebuddy",
-      "digest": "5eaa2ebd4b542baba890fab922597463f68d8cb08cca0193bb13aaa72d1ba6fe",
+      "digest": "6c3faebb7e9f7bb87f931c2f313840d8b8fb18c9822a6c677d88e55971ae3ef3",
       "updated": "2026-12-22"
     },
     {
@@ -84,6 +84,27 @@
       "path": "plugins/extra/docker-reach",
       "digest": "8bcc580b970c4320f8361c21a69d094dc619750028f1282a8c5fa169422d3df5",
       "updated": "2026-12-22"
+    },
+    {
+      "name": "docker-runner",
+      "version": "1.0.0",
+      "about": "在 Docker 容器中运行 AI 程序和命令",
+      "about_en": "Run AI programs and commands in a Docker container",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "runner",
+          "name": "Docker 容器",
+          "name_en": "Docker container"
+        }
+      ],
+      "os": [
+        "linux"
+      ],
+      "needs": "Node.js 18 以上、Docker 或 Podman，以及装有所需程序的镜像",
+      "path": "plugins/extra/docker-runner",
+      "digest": "47877967f6a2bff5b39e4381b96cf23dbcdf4917d80d273abcce468be7c66619",
+      "updated": "2026-12-23"
     },
     {
       "name": "docker-shell",
@@ -417,7 +438,7 @@
       ],
       "needs": "Node.js 20 以上",
       "path": "plugins/extra/pi",
-      "digest": "e539b7f3d7c4873a2884660c5a55d0eb9aeabd94a17a758c82fd03a84cf1521f",
+      "digest": "e10a1c0723de6a99565b282bcea5b9f3586a37302d88f76b5aa43e448f0d40af",
       "updated": "2026-12-22"
     },
     {

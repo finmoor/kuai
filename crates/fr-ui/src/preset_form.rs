@@ -194,6 +194,7 @@ impl PresetForm {
             background: self.background,
             program: self.program.clone(),
             home: Self::text(&self.home, cx),
+            runner: self.base.runner.clone(),
         };
         // 这家没有配置目录的变量：不存
         if preset

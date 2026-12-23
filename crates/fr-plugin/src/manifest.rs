@@ -160,6 +160,9 @@ pub struct Manifest {
     /// 定时任务运行前后的步骤（`[[step]]`，`step.run`）
     #[serde(default)]
     pub step: Vec<StepDef>,
+    /// 运行环境：程序放在里面运行（`[[runner]]`，`runner.wrap`）
+    #[serde(default)]
+    pub runner: Vec<Notify>,
     /// 对话能导出成的格式
     #[serde(default)]
     pub export: Vec<Export>,
@@ -208,10 +211,10 @@ pub struct Manifest {
 }
 
 /// 清单最上面认得的 `[[…]]`。
-const KINDS: [&str; 20] = [
-    "setting", "notify", "notice", "trigger", "job", "step", "export", "command", "preview",
-    "files", "hosts", "reach", "connect", "link", "mention", "secret", "shell", "page", "panel",
-    "forge",
+const KINDS: [&str; 21] = [
+    "setting", "notify", "notice", "trigger", "job", "step", "runner", "export", "command",
+    "preview", "files", "hosts", "reach", "connect", "link", "mention", "secret", "shell", "page",
+    "panel", "forge",
 ];
 
 /// 插件库的目录里的一种，这一版认不认得。
@@ -734,6 +737,7 @@ impl Manifest {
             .chain(each("trigger", &self.trigger, Notify::head))
             .chain(each("job", &self.job, Notify::head))
             .chain(each("step", &self.step, StepDef::head))
+            .chain(each("runner", &self.runner, Notify::head))
             .chain(each("command", &self.command, CommandDef::head))
             .chain(each("export", &self.export, Export::head))
             .chain(each("preview", &self.preview, Preview::head))
@@ -822,12 +826,13 @@ impl Manifest {
         for channel in &manifest.notify {
             fr_core::form::check_fields(&channel.fields)?;
         }
-        let in_task = (manifest.trigger.iter().map(|one| ("trigger", &one.fields)))
+        let shared = (manifest.trigger.iter().map(|one| ("trigger", &one.fields)))
             .chain(manifest.job.iter().map(|one| ("job", &one.fields)))
+            .chain(manifest.runner.iter().map(|one| ("runner", &one.fields)))
             .chain(manifest.step.iter().map(|one| ("step", &one.fields)));
-        for (kind, fields) in in_task {
+        for (kind, fields) in shared {
             fr_core::form::check_fields(fields)?;
-            // 每个任务填的随任务发给各端，藏不住
+            // 填的随任务、预设发给各端，藏不住
             let secret = |field: &&fr_core::form::Field| field.kind == fr_core::form::Kind::Secret;
             if let Some(field) = fields.iter().find(secret) {
                 return Err(tf!(
@@ -1038,6 +1043,9 @@ impl Manifest {
         for one in &self.step {
             let when = one.when.clone();
             add(one.head(), &one.fields, What::Step { when });
+        }
+        for one in &self.runner {
+            add(one.head(), &one.fields, What::Runner {});
         }
         for one in &self.notice {
             let default = one.default;
@@ -1300,6 +1308,7 @@ features = [
             ("trigger", ""),
             ("job", ""),
             ("step", "when = [\"after\"]"),
+            ("runner", ""),
             ("command", "where = [\"repo\"]"),
             ("export", "extension = \"html\""),
             ("files", "extensions = [\"zip\"]"),

@@ -1,0 +1,69 @@
+# 在 Docker 容器中运行会话。功能点：运行环境（plugins/docs/runner.md）、设置（plugins/docs/settings.md）。
+#
+#   kuai session new --chat claude --runner docker-runner/docker --with image=node:22-bookworm
+protocol = 4
+name = "docker-runner"
+version = "1.0.0"
+about = "在 Docker 容器中运行 AI 程序和命令"
+about_en = "Run AI programs and commands in a Docker container"
+run = ["node", "main.js"]
+needs = "Node.js 18 以上、Docker 或 Podman，以及装有所需程序的镜像"
+needs_en = "Node.js 18 or later, Docker or Podman, and an image with the programs you need"
+
+[[setting]]
+id = "command"
+label = "docker 命令"
+label_en = "docker command"
+example = "podman"
+hint = "名称或路径，留空则使用 docker。"
+hint_en = "Name or path. Leave blank to use docker."
+
+[[runner]]
+id = "docker"
+name = "Docker 容器"
+name_en = "Docker container"
+os = ["linux"]
+
+[[runner.field]]
+id = "image"
+label = "镜像"
+label_en = "Image"
+example = "node:22-bookworm"
+hint = "须已安装要运行的程序；本机没有时启动时下载。"
+hint_en = "Must contain the program to run. Downloaded on start if missing."
+required = true
+source = true
+
+[[runner.field]]
+id = "mounts"
+label = "额外的挂载"
+label_en = "Extra mounts"
+example = "~/.npm, /srv/data:ro"
+hint = "用逗号分隔。容器中的路径与主机相同，不同时写成「主机路径:容器路径」；只读加 :ro。"
+hint_en = "Comma-separated. The path in the container is the same as on the host; otherwise write host:container. Add :ro for read-only."
+
+[[runner.field]]
+id = "network"
+label = "网络"
+label_en = "Network"
+example = "host"
+hint = "留空则使用 docker 的默认网络，连不到主机的 127.0.0.1；host 使用主机的网络，none 不联网。"
+hint_en = "Leave blank for docker's default network, which cannot reach 127.0.0.1 on the host. host uses the host's network, none has no network."
+source = true
+
+[[runner.field]]
+id = "memory"
+label = "内存上限"
+label_en = "Memory limit"
+example = "4g"
+advanced = true
+
+[[runner.field]]
+id = "cpus"
+label = "CPU 上限"
+label_en = "CPU limit"
+hint = "核数，可带小数。"
+hint_en = "Number of cores. Decimals are allowed."
+kind = "number"
+min = 0.1
+advanced = true

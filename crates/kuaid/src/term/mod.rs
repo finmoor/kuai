@@ -43,12 +43,13 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::events::{Events, Item, Now};
+use crate::native::runners::Wrapped;
 use crate::out::Outbox;
 #[cfg(windows)]
 pub use programs::process_image;
 pub use programs::{
-    Procs, commands_running, descendants, descends, process_args, process_cwd, process_env,
-    process_name, process_started, process_var, started_as, tree_memory,
+    Procs, descendants, descends, process_args, process_cwd, process_env, process_name,
+    process_started, process_var, started_as, tree_memory,
 };
 use screen::Screen;
 pub use screen::Size;
@@ -902,6 +903,29 @@ impl Session {
         inner.names.start(&self.id, self.created)
     }
 
+    /// 放进运行环境里运行的：包好的命令（见 `crate::native::runners`）。
+    pub(crate) fn wrapped(&self) -> Option<Wrapped> {
+        let inner = self.registry.upgrade()?;
+        inner.names.wrapped(&self.id, self.created)
+    }
+
+    /// 要在里面运行的是包好的 `wrapped`，插件给的那一句是 `label`：开好终端、输入命令之前记下。
+    pub(crate) fn wrap(&self, wrapped: Wrapped, label: &str) {
+        if let Some(inner) = self.registry.upgrade() {
+            (inner.names).wrap(&self.id, self.created, wrapped, label);
+        }
+    }
+
+    /// 包好的命令正在跑：是哪个进程。里面的程序从外面看不见，照它的参数认。
+    pub(crate) fn inside(&self, procs: &programs::Procs) -> Option<(u32, Wrapped)> {
+        let wrapped = self.wrapped()?;
+        let shell = self.shell_pid()?;
+        std::iter::once(shell)
+            .chain(programs::descendants(procs, shell))
+            .find(|pid| wrapped.is(&programs::process_args(*pid)))
+            .map(|pid| (pid, wrapped))
+    }
+
     /// 定时任务用：程序还在不在、光标在第几列（备用屏是 None）、屏幕上的字多久没变了（没变过是
     /// None）、多久没干活了、客户端多久以前按过回车、多久没人看了。
     pub fn glance(&self) -> Glance {
@@ -1070,8 +1094,13 @@ impl Session {
     /// shell 里运行的程序下面有命令在跑（后台任务，见 [`programs::commands_running`]）。程序已经结束的
     /// 是 false。
     pub(crate) fn commands_running(&self) -> bool {
-        self.shell_pid()
-            .is_some_and(|shell| programs::commands_running(&programs::Procs::take(), shell))
+        self.commands_in(&programs::Procs::take())
+    }
+
+    /// 同 [`Self::commands_running`]，照拍好的进程表。运行环境里面的看不见，算没有。
+    pub(crate) fn commands_in(&self, procs: &programs::Procs) -> bool {
+        self.inside(procs).is_none()
+            && (self.shell_pid()).is_some_and(|shell| programs::commands_running(procs, shell))
     }
 
     /// 有客户端接着（只看的也算；连接断了、还没摘掉的不算）。
@@ -1151,6 +1180,9 @@ impl Session {
     pub(crate) fn running(&self, procs: &programs::Procs) -> Vec<String> {
         if !self.is_alive() || self.asleep.is_some() {
             return Vec::new();
+        }
+        if let Some((_, wrapped)) = self.inside(procs) {
+            return vec![wrapped.program];
         }
         let mut names = self.backend.programs(procs);
         if cfg!(windows) && names.is_empty() {

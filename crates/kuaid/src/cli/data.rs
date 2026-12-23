@@ -686,6 +686,15 @@ fn edit_preset(preset: &mut Preset, fields: &PresetFields) -> Result<()> {
     Ok(())
 }
 
+/// `--runner`；选了运行环境的核对命令拆不拆得开。
+fn preset_runner(client: &mut Client, preset: &mut Preset, fields: &PresetFields) -> Result<()> {
+    if let Some(text) = &fields.runner {
+        let picked = super::pick::runner(client, text, &fields.with)?;
+        preset.runner = fr_core::runners::chosen(Some(&picked), None);
+    }
+    fr_core::preset::check_runner(preset, client.windows()).map_err(out::usage)
+}
+
 pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
     let mut client = Client::connect(true)?;
     let store = client.store()?;
@@ -749,6 +758,10 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                 ),
                 (tr("配置目录"), preset.home.clone()),
                 (
+                    trc("字段", "运行环境"),
+                    super::pick::runner_text(&mut client, preset.runner.as_ref()),
+                ),
+                (
                     tr("继续上次对话"),
                     preset.resume_command().unwrap_or_default(),
                 ),
@@ -772,12 +785,14 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                     background: false,
                     program: String::new(),
                     home: String::new(),
+                    runner: None,
                 },
             };
             edit_preset(&mut preset, &fields)?;
             if preset.name.trim().is_empty() || preset.command.trim().is_empty() {
                 return Err(out::usage(tr("请指定 --name 和 --command")));
             }
+            preset_runner(&mut client, &mut preset, &fields)?;
             fr_core::preset::check(&preset).map_err(out::usage)?;
             // 没给图标的用程序的（和桌面端「添加预设」一样）
             if preset.icon.is_empty()
@@ -807,6 +822,7 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                 list[at] = read;
             }
             edit_preset(&mut list[at], &fields)?;
+            preset_runner(&mut client, &mut list[at], &fields)?;
             // 和新建、桌面端一样：名称、命令空着的不存，原来的留着
             fr_core::preset::check(&list[at]).map_err(out::usage)?;
             save(&mut client, Some(list), default)

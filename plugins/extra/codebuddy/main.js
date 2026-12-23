@@ -66,8 +66,8 @@ function plan(ask, resume) {
     conversation = ask.ref?.conversation;
     if (!conversation) throw fail("没有会话号", { code: codes.BAD_PARAMS, en: "No conversation ID" });
     argv.push("--resume", conversation);
-  } else {
-    // 会话号自己定：定了号才认得出是哪次运行
+  } else if (ask.conversation || !ask.runner) {
+    // 会话号自己定：定了号才认得出是哪次运行。在运行环境里而没给号的，命令里已经写着接哪个对话
     conversation = ask.conversation || crypto.randomUUID();
     argv.push("--session-id", conversation);
   }
@@ -83,10 +83,18 @@ function plan(ask, resume) {
     argv,
     with_prompt: { argv: [...argv, "--", "{prompt}"] },
     env: {},
-    conversation,
+    ...(conversation ? { conversation } : {}),
     ready_ms: 60000,
     refused,
+    ...(ask.runner ? { mounts: mounts(ask.ctx ?? {}) } : {}),
   };
+}
+
+/** 带进运行环境的：配置目录，登录、设置、会话都在里面。 */
+function mounts(ctx) {
+  const dir = path.resolve(sessions.configDir(ctx.env));
+  fs.mkdirSync(dir, { recursive: true });
+  return [{ path: dir, mode: "rw", kind: "config" }];
 }
 
 /** 能选的模型、思考深度、权限模式：模型在 `codebuddy --help` 里 `--model` 的说明中列着。 */

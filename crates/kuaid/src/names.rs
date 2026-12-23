@@ -5,6 +5,7 @@
 //! 这几样记在 `workspaces.json` 旁边的 `names.json`：升级换程序、常驻进程重启以后接回来的会话
 //! （编号和开出来的时刻都对得上的）照旧。会话没了就去掉。
 
+use crate::native::runners::Wrapped;
 use crate::sync::LockExt as _;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -46,6 +47,9 @@ struct Entry {
     /// 最近一次有人看它的时刻（`session.seen`），没人看过是 [`NEVER`]。没有这一项的见 [`Names::unknown`]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seen: Option<Moment>,
+    /// 放进运行环境运行的：包好的命令，照它认里面的程序（见 `crate::native::runners`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wrapped: Option<Wrapped>,
 }
 
 impl Entry {
@@ -58,6 +62,7 @@ impl Entry {
             no_sleep: false,
             shell: Vec::new(),
             seen: None,
+            wrapped: None,
         }
     }
 
@@ -73,6 +78,7 @@ impl Entry {
             && !self.no_sleep
             && self.shell.is_empty()
             && self.seen.is_none()
+            && self.wrapped.is_none()
     }
 
     /// 文件读不了的那阵子记下的，缺的几样照文件里的 `old` 补上。
@@ -90,6 +96,7 @@ impl Entry {
         self.made = self.made.take().or(old.made);
         self.no_sleep |= old.no_sleep;
         self.seen = self.seen.max(old.seen);
+        self.wrapped = self.wrapped.take().or(old.wrapped);
     }
 }
 
@@ -233,6 +240,26 @@ impl Names {
             .filter(|entry| entry.matches(created))
             .map(|entry| entry.shell.clone())
             .unwrap_or_default()
+    }
+
+    /// 会话 `id`（`created` 时开的）里包好的命令；不在运行环境里的是 None。
+    pub fn wrapped(&self, id: &str, created: u64) -> Option<Wrapped> {
+        let map = self.map.locked();
+        (map.get(id))
+            .filter(|entry| entry.matches(created))
+            .and_then(|entry| entry.wrapped.clone())
+    }
+
+    /// 会话 `id`（`created` 时开的）里要运行的是包好的 `wrapped`，插件给的那一句是 `label`：在开好终端、输入命令
+    /// 之前记下。
+    pub fn wrap(&self, id: &str, created: u64, wrapped: Wrapped, label: &str) {
+        let mut map = self.map.locked();
+        let entry = entry_of(&mut map, id, created);
+        if let Some(runner) = entry.start.as_mut().and_then(|start| start.runner.as_mut()) {
+            runner.label = label.to_string();
+        }
+        entry.wrapped = Some(wrapped);
+        self.save(&mut map);
     }
 
     /// 会话 `id`（`created` 时开的）设了不自动休眠。

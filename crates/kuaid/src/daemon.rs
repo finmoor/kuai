@@ -270,6 +270,7 @@ impl Control for Daemon {
         let cleanups = shared.tasks.stopping(shared);
         // 要用连着的对话，先于停插件
         shared.archive.stop_all(shared);
+        shared.native.stop_runners(Duration::from_secs(8));
         shared.native.stop_all();
         shared.forwards.stop_all();
         shared.hosts.stop_all();

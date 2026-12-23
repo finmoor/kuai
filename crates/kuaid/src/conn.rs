@@ -56,12 +56,12 @@ use hosts::{
     sftp_request, ssh_forward_request, ssh_import_request, ssh_key_request, ssh_load_request,
     ssh_pair_request, system_watch, test_host,
 };
-pub(crate) use requests::chat_open_native;
 pub(crate) use requests::refind_git;
+pub(crate) use requests::{ChatMore, chat_open_native};
 use requests::{
     agent_request, archive_session, archived_name, daemon_log, export_chat, fs_request,
     git_version, made_of, name_back, open_scope, repo_request, simple, sleep_session, start_git,
-    subscribe, term_env, term_open_worktree, term_params, term_request, term_transcript,
+    subscribe, term_env, term_open_slow, term_params, term_request, term_runner, term_transcript,
     wait_operation, worktree_after, worktree_busy, worktree_request,
 };
 
