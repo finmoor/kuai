@@ -50,6 +50,8 @@ impl RpcError {
     pub const DENIED: i64 = -32013;
     /// 已经有了（`files.*`）
     pub const EXISTS: i64 = -32014;
+    /// 到了用量上限（`oneshot`）
+    pub const LIMIT: i64 = -32015;
     /// 对方没了（进程退出、管子断了）。不是协议里的码，只在本地用
     pub const CLOSED: i64 = -32099;
 

@@ -21,6 +21,7 @@ use crate::events::{Events, Item, Now};
 
 mod forge;
 mod history;
+mod message;
 mod prep;
 mod read;
 mod remote;
@@ -28,6 +29,7 @@ mod versions;
 mod write;
 
 pub use forge::{commit_at, draft_request, remote_at, webs_at};
+pub use message::{clean as clean_message, draft as draft_message};
 pub use versions::{Version, save as save_version, versions};
 
 /// 主题 `repo` 里这个仓库的那一路：详情是仓库根，只要头部的前面加 `?`（路径不会以它开头）。

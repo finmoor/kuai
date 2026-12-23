@@ -154,7 +154,7 @@ fn run_diff(root: &Path, args: Vec<String>, no_index: bool) -> Result<Vec<u8>> {
 }
 
 /// diff 的参数：`head` 是 `diff` 后面的开关，两端、路径接在后面。
-fn diff_args(root: &Path, ask: &DiffAsk, head: &[&str]) -> Result<(Vec<String>, bool)> {
+pub(super) fn diff_args(root: &Path, ask: &DiffAsk, head: &[&str]) -> Result<(Vec<String>, bool)> {
     let from = match &ask.from {
         Some(from) => from.clone(),
         None => default_from(root, &ask.to)?,

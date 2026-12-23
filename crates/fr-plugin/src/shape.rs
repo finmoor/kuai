@@ -145,6 +145,7 @@ pub const FROM_KUAID: &[Method] = methods! {
     "sessions.search" SearchAsk => Searched;
     "handoff.path" HandoffAsk => HandoffPath;
     "caps" CapsQuery => Caps;
+    "oneshot" OneshotAsk => Oneshot;
     "quota" QuotaQuery => QuotaRead;
     "view" ViewAsk => View;
     "act.send" ActSend => Nothing;

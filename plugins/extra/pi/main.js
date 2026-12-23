@@ -112,6 +112,20 @@ function modelsOf(text, settings) {
     }));
 }
 
+/** 问一句时关掉的：会话、工具、MCP、扩展、技能、模板、主题、说明文件、项目里的设置 */
+const BARE = ["--no-session", "--no-tools", "--no-mcp", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve"];
+
+/** 问一句、答一句。提示词从标准输入给。 */
+async function oneshot({ ctx, prompt, model }, { signal }) {
+  const args = ["-p", ...BARE, "--thinking", "low", "--system-prompt", "You answer a single request. Reply with the answer only.", ...(model ? ["--model", model] : [])];
+  // 比 kuaid 的时限（5 分钟）早一点
+  const { code, stdout, stderr } = await run("pi", args, { signal, timeout: 290_000, cwd: ctx.cwd, env: ctx.env, input: prompt });
+  if (code === 0) return { text: stdout.trim() };
+  const said = stderr.trim();
+  const kind = /No API key|No models available/.test(said) ? codes.LOGIN : /usage limit|rate limit|quota/i.test(said) ? codes.LIMIT : codes.OTHER;
+  throw fail(said.split("\n")[0] || `pi 退出码 ${code}`, { code: kind, ...(said ? {} : { en: `pi exited with code ${code}` }) });
+}
+
 /** 能选的模型、思考深度：各套配置登录的不一样。 */
 async function caps({ ctx }, { signal }) {
   // 它自己最多等网络 15 秒
@@ -217,6 +231,7 @@ const requests = {
   },
 
   caps,
+  oneshot,
 
   // 一屏字 → 现在是哪种界面
   view(ask) {

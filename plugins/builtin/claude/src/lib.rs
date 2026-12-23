@@ -9,10 +9,12 @@
 //! - [`view`]：认画面
 //! - [`tools`]：工具调用和结果 → 条目
 //! - [`probe`]：起一次程序问能选什么、额度
+//! - [`oneshot`]：问一句、答一句
 
 pub mod config;
 pub mod launch;
 pub mod locate;
+pub mod oneshot;
 pub mod probe;
 pub mod records;
 pub mod search;
@@ -205,6 +207,10 @@ impl Agent for Claude {
 
     fn sessions_search(&self, ask: SearchAsk) -> Reply<Searched> {
         Ok(search::search(&ask))
+    }
+
+    fn oneshot(&self, ask: OneshotAsk) -> Reply<Oneshot> {
+        oneshot::ask(&ask)
     }
 
     fn handoff_path(&self, ask: HandoffAsk) -> Reply<HandoffPath> {

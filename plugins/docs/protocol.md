@@ -36,7 +36,7 @@
 - `protocol` 是协议号，两边要一样，清单里写的也是它。
 - `os`：`linux`、`macos`、`windows`。
 - 有设置的插件另带 `settings`，见 [settings.md](settings.md)。
-- `lanes`：同时最多给几个请求，不写都是 4。`act` 是做得久的几种（`caps`、`command.run`、`connect.open`、`files.get`、`forge.create`、`quota`、`reach.command`、`secret.get`、`secret.list`、`sessions.search`、`step.run`、`view.action`），`watch` 是别的，各排各的。多的 kuaid 排着，排队的时间不算进时限；排了 30 秒还轮不到的不给了，用户看到「插件正忙」。
+- `lanes`：同时最多给几个请求，不写都是 4。`act` 是做得久的几种（`caps`、`command.run`、`connect.open`、`files.get`、`forge.create`、`oneshot`、`quota`、`reach.command`、`secret.get`、`secret.list`、`sessions.search`、`step.run`、`view.action`），`watch` 是别的，各排各的。多的 kuaid 排着，排队的时间不算进时限；排了 30 秒还轮不到的不给了，用户看到「插件正忙」。
 
 ## 心跳
 
@@ -74,6 +74,7 @@ kuaid 每 10 秒发一次，照抄 `n` 回去。连着 3 次没回算卡死了�
 | `-32012` | 要的那一样不存在 | `MISSING` |
 | `-32013` | 没有权限 | `DENIED` |
 | `-32014` | 已经有了 | `EXISTS` |
+| `-32015` | 到了用量上限 | `LIMIT` |
 
 - 清单里声明了、可以不做的方法回 `-32601` 或 `-32001`，kuaid 当没有这个功能处理，不当出错。
 - 回答的形状不对（类型不对、少了必填的），用户看到的是「`方法名` 的回答格式错误」，后面是哪里不对。多写的、拼错的键忽略，用户看不到：写的时候用 `kuai plugin call` 问一句，或者在开发模式下看 `kuai plugin log` 里 `?` 开头的行，写错的都提出来。

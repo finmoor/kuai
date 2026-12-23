@@ -45,6 +45,7 @@ use crate::workspaces::Workspaces;
 
 mod dispatch;
 mod hosts;
+mod oneshot;
 mod requests;
 mod shared;
 mod talks;

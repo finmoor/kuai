@@ -564,6 +564,12 @@ impl Book {
     }
 }
 
+/// 它说到了用量上限（`You've hit your limit · resets 3pm`）。
+pub fn limited(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("limit") && (lower.contains("reset") || lower.contains("usage"))
+}
+
 /// 读文件里的那一行。
 fn read_row(file: &mut File, node: &Node) -> Option<Value> {
     file.seek(SeekFrom::Start(node.offset)).ok()?;
@@ -810,11 +816,8 @@ impl Reader {
         };
         if value["isApiErrorMessage"] == true {
             let text = text_of();
-            let lower = text.to_lowercase();
             let status = value["apiErrorStatus"].as_u64();
-            let (fail, stop) = if lower.contains("limit")
-                && (lower.contains("reset") || lower.contains("usage"))
-            {
+            let (fail, stop) = if limited(&text) {
                 (Fail::Limit, Stop::Limit)
             } else if status == Some(401) || value["error"] == "authentication_failed" {
                 (Fail::Auth, Stop::Auth)

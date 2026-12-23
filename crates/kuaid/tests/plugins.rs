@@ -24,6 +24,8 @@ mod docs;
 mod forge;
 #[path = "plugins/library.rs"]
 mod library;
+#[path = "plugins/oneshot.rs"]
+mod oneshot;
 #[path = "plugins/pages.rs"]
 mod pages;
 #[path = "plugins/rules.rs"]

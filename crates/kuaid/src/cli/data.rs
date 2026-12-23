@@ -229,6 +229,16 @@ pub fn repo(ctx: &Ctx, cmd: RepoCmd) -> Result<()> {
             let paths = picked(&mut client, &store, wanted, windows)?;
             repo_remote(ctx, &mut client, &store, paths, m::REPO_FETCH, prune)
         }
+        RepoCmd::Message {
+            repo,
+            amend,
+            program,
+            model,
+        } => {
+            let query = repo.as_deref().unwrap_or(".");
+            let repo = repo_path(&store, query, windows, |full| is_dir(&mut client, full))?;
+            super::oneshot::message(ctx, &mut client, repo, amend, program, model)
+        }
         RepoCmd::Pull { repos: wanted } => {
             let paths = picked(&mut client, &store, wanted, windows)?;
             repo_remote(ctx, &mut client, &store, paths, m::REPO_PULL, false)

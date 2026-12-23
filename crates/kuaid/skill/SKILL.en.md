@@ -143,6 +143,8 @@ These are lists in Kuai. Adding or removing entries does not move or delete dire
 kuai repo list | add <dir>… | remove <repo>… | rename <repo> [<name>]   # add registers the Git repository root
 kuai repo status [<repo>…]                       # Branch, changes, commits ahead/behind upstream
 kuai repo fetch [<repo>…] [--prune] | pull [<repo>…]   # All listed repositories when omitted
+kuai repo message [<repo>] [--amend]             # Have an AI program write a commit message for the staged changes; prints it without committing, uses its quota
+kuai oneshot status | set <program> [--model <model>] | clear   # The program that writes commit messages
 kuai workspace list | show <workspace> | add <name> | rename <workspace> <name> | delete <workspace>…
 kuai workspace add-repo <workspace> <dir>… | remove-repo <workspace> <repo>…   # --server <host>: repositories on another host
 kuai preset list | show <preset> | add | set <preset> | delete <preset>…

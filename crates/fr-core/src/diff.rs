@@ -35,6 +35,18 @@ impl Status {
             _ => Status::Modified,
         }
     }
+
+    pub fn letter(self) -> char {
+        match self {
+            Status::Added => 'A',
+            Status::Deleted => 'D',
+            Status::Renamed => 'R',
+            Status::Copied => 'C',
+            Status::TypeChanged => 'T',
+            Status::Unmerged => 'U',
+            Status::Modified => 'M',
+        }
+    }
 }
 
 /// 补丁里的一个文件。

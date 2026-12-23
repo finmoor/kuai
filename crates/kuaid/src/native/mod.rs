@@ -23,6 +23,7 @@ pub mod lint;
 mod mask;
 mod mention;
 pub mod notices;
+pub mod oneshot;
 pub mod open;
 mod pages;
 mod plugins;
@@ -195,6 +196,7 @@ struct Inner {
     compare: compare::Compare,
     slow: mention::Slow,
     searches: search::Searches,
+    oneshots: oneshot::Oneshots,
     pages: pages::Pages,
     /// 各个终端（[`Native::start`]）：插件往里插字、问有哪些会话
     terms: std::sync::OnceLock<Registry>,
@@ -338,6 +340,7 @@ impl Native {
         self.0.plugins.load(root.clone());
         self.0.archives.load(&root);
         self.0.compare.load(&root);
+        self.0.oneshots.load(&root);
         self.0.notices.start(root, self.0.plugins.clone());
     }
 

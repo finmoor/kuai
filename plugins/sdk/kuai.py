@@ -47,6 +47,7 @@ class codes:
     MISSING = -32012  # 要的那一样不存在
     DENIED = -32013  # 没有权限
     EXISTS = -32014  # 已经有了
+    LIMIT = -32015  # 到了用量上限
 
 
 # 设置里现在填的（清单的 `[[setting]]`）：握手时填好，改了设置 kuaid 会重起插件

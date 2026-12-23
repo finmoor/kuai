@@ -148,6 +148,9 @@ pub trait Agent: Send + Sync + 'static {
     fn handoff_path(&self, ask: HandoffAsk) -> Reply<HandoffPath> {
         Err(RpcError::unsupported())
     }
+    fn oneshot(&self, ask: OneshotAsk) -> Reply<Oneshot> {
+        Err(RpcError::unsupported())
+    }
     fn records_image(&self, ask: ImageAsk) -> Reply<ImageData> {
         Err(RpcError::unsupported())
     }
@@ -339,6 +342,7 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "handoff.path" => rpc::result(agent.handoff_path(rpc::params(params)?)?),
         "records.image" => rpc::result(agent.records_image(rpc::params(params)?)?),
         "caps" => rpc::result(agent.caps(rpc::params(params)?)?),
+        "oneshot" => rpc::result(agent.oneshot(rpc::params(params)?)?),
         "quota" => rpc::result(agent.quota(rpc::params(params)?)?),
         "view" => rpc::result(agent.view(rpc::params(params)?)?),
         "act.send" => done(agent.act_send(rpc::params(params)?)),

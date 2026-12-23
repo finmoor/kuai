@@ -434,6 +434,22 @@ pub struct Searched {
     pub until: Option<u64>,
 }
 
+/// `oneshot`：问一句、答一句。不留下会话，不加载 MCP、不带工具、不读说明和钩子。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OneshotAsk {
+    /// `cwd` 是一个空目录
+    pub ctx: Ctx,
+    pub prompt: String,
+    /// 空的用程序自己的默认
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Oneshot {
+    pub text: String,
+}
+
 /// 一个有命中的对话。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Matched {

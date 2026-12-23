@@ -20,6 +20,8 @@ features = [
   { id = "sessions.list" },
   # 直接读它的库：不用起服务，也不用把几个 GB 都经服务要一遍
   { id = "sessions.search" },
+  # 问它的后台服务。`opencode run` 会在库里留下会话
+  { id = "oneshot" },
   # 对话存在它的库里，没有现成的文件：导出一份给接手的那家读
   { id = "handoff.path" },
 ]

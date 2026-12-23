@@ -43,6 +43,7 @@ pub mod moment;
 pub mod notes;
 pub mod notice;
 pub mod offers;
+pub mod oneshot;
 pub mod operation;
 pub mod pair;
 pub mod palette;

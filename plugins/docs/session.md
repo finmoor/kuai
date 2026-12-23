@@ -23,6 +23,7 @@ features = [                     # 做哪几样，没列的就是不做
   { id = "records.image" },
   { id = "sessions.list" },
   { id = "sessions.search" },
+  { id = "oneshot" },
   { id = "handoff.path" },
   { id = "caps" },
 ]
@@ -44,6 +45,7 @@ bins = ["pi"]
 | `caps` | 新建对话时能选的模型、思考深度、权限模式，输入框的 `/` 菜单 | 没得选 |
 | `sessions.list` | 列出一个目录下的旧对话。各端还没有这一页，用 `kuai api conversations.list` 看 | 列不出 |
 | `sessions.search` | 在存着的全部对话里找字 | 搜索时没有这家 |
+| `oneshot` | 问一句、答一句，写提交说明用 | 写提交说明时不能选它 |
 
 先做 `locate` 和 `records`，别的一样一样加。
 
@@ -415,6 +417,28 @@ bins = ["pi"]
 - `hits` 的 `item` 是对话里那一条的编号（同 `records.read`），`role` 是 `user` 或 `assistant`，`text` 给命中处前后的一段，截短和标亮由 kuaid 做。最多给 20 条，`more` 写还有几条。
 - 不要每份都解析：记录能有几个 GB。先在原文里照字节找，有的才解析。记录是一行一条 JSON 的，用 `jsonl.js` 的 [`search`](#用-jsonljs-读)。
 
+### `oneshot`
+
+问一句、答一句，不留下对话。写提交说明用它，用户没指定时排在前面的预设里做得了的那家来答。
+
+```json
+{"jsonrpc": "2.0", "id": 19, "method": "oneshot", "params": {
+  "ctx": {
+    "os": "linux", "home": "/home/me", "cwd": "/home/me/.kuai/run/ask", "program": "pi-agent/pi",
+    "argv": ["pi"], "command": "pi", "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"}, "user": {"root": false}
+  },
+  "prompt": "Write the commit message for the changes below. …",
+  "model": "openai/gpt-6-mini"
+}}
+{"jsonrpc": "2.0", "id": 19, "result": {"text": "登录失败时重试 2 次"}}
+```
+
+- 起一次程序的非交互模式，在 `ctx.cwd` 里（一个空目录）。会话不存盘，工具、MCP、扩展、钩子、说明文件都关掉：只要一段文字，别的只会变慢、多花额度，还可能动到正在用的 MCP 服务。
+- 程序有常驻的后台服务的，问完不要把它带走：别的会话可能正用着。
+- `prompt` 有几十 KB，从标准输入给：命令行里放不下，同一台主机上的别人也看得见。
+- `model` 不写用程序自己的默认；写法同 `caps` 给的 `id`。思考深度用低的。
+- 没登录回 `-32004`，用量到上限回 `-32015`，用户看到的话由 kuaid 写；别的错写程序的原话。
+
 ### `handoff.path`
 
 把对话转交给别家程序：回一个它打得开的文件，写进新对话的第一句话里。一个文件里有好几个对话的（数据库）另写 `conversation`。自己的格式别家看不懂的，先导出成一个文件再回它。
@@ -530,7 +554,7 @@ for = "aide"
 
 [[agent.group]]
 id = "session"
-features = [{ id = "locate" }, { id = "records" }, { id = "sessions.search" }]
+features = [{ id = "locate" }, { id = "records" }, { id = "sessions.search" }, { id = "oneshot" }]
 ```
 
 ```js main.js
@@ -539,7 +563,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const { Books, search, unwatch } = require("./jsonl.js");
-const { codes, fail, serve } = require("./kuai.js");
+const { codes, fail, run, serve } = require("./kuai.js");
 
 const dir = path.join(os.homedir(), ".aide");
 const fileOf = (conversation) => path.join(dir, `${conversation}.jsonl`);
@@ -597,6 +621,13 @@ serve(
       const files = names.map((name) => ({ id: path.basename(name, ".jsonl"), file: path.join(dir, name), updated: Math.round(fs.statSync(path.join(dir, name)).mtimeMs) }));
       return search(ask, files, reader, ({ id }) => ({ ref: { program: "aide", conversation: id }, title: id }));
     },
+
+    async oneshot({ ctx, prompt, model }, { signal }) {
+      const args = ["--print", "--no-session", "--no-tools", ...(model ? ["--model", model] : [])];
+      const { code, stdout, stderr } = await run("aide", args, { signal, timeout: 290_000, cwd: ctx.cwd, input: prompt });
+      if (code !== 0) throw fail(stderr.trim(), { code: /not logged in/i.test(stderr) ? codes.LOGIN : codes.OTHER });
+      return { text: stdout.trim() };
+    },
   },
   {
     on: {
@@ -624,7 +655,7 @@ serve(
 
 ## 时限和出错
 
-- `locate`、`records.read`、`session.open` 10 秒，第一次读（`open`）60 秒，`caps` 100 秒，别的 60 秒。
+- `locate`、`records.read`、`session.open` 10 秒，第一次读（`open`）60 秒，`caps` 100 秒，`oneshot` 5 分钟，别的 60 秒。
 - `locate`、`records.read` 问得勤，问一次不要整份重读：记着读到哪了，从那里往后读。
 - 没做的方法回 `-32601`（SDK 替你回），这个版本做不了的回 `-32001`：都当没有这个功能。
 - `launch`、`resume` 报错的 `message` 直接给用户看。
@@ -643,4 +674,6 @@ kuai models pi-agent/pi                         # caps
 kuai session new --chat pi-agent/pi 跑一下测试     # launch
 kuai api conversations.list '{"program": "pi-agent/pi", "cwd": "/home/me/app"}'
 kuai session search retry --program pi-agent/pi --json
+kuai plugin call . oneshot '{"ctx": {"os": "linux", "home": "/home/me", "cwd": "/tmp"}, "prompt": "只回答 OK"}'
+kuai repo message --program pi-agent/pi         # 在有暂存改动的仓库里
 ```
