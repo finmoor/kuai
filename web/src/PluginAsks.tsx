@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { t, tf } from "./i18n";
 import { formCells, formSubmit, PluginForm, typedOf, type Typed } from "./PluginForm";
-import { askTargets, core, pluginAsks, type PluginAsk } from "./state";
+import { askTargets, pluginAsks, sshName, type PluginAsk } from "./state";
 import { Dialog, reason } from "./ui";
 
 /** 同一个请求上次填的：填错了再问一遍时，不是密码的留着，插件另给了先填上的照它的。 */
@@ -14,12 +14,10 @@ export function PluginAsks() {
   return now ? <AskDialog key={now.id} ask={now} /> : null;
 }
 
-/** 连 SSH 页的主机时问的：是哪台。 */
+/** 连远程页的主机时问的：是哪台。还没存下的（「测试连接」）记的就是名称。 */
 function hostOf(request: number): string {
   const id = askTargets.get(request);
-  if (!id) return "";
-  const hosts = (JSON.parse(core()?.store() ?? "{}") as { hosts?: { id: string; name: string }[] }).hosts ?? [];
-  return hosts.find((one) => one.id === id)?.name ?? "";
+  return id ? (sshName(id) ?? id) : "";
 }
 
 function AskDialog(props: { ask: PluginAsk }) {

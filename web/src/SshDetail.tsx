@@ -1,5 +1,5 @@
-// SSH 终端右边的详情（同电脑版 fr-ssh/src/ssh/detail.rs）：地址、发起连接、跳板机、连了多久，负载，经这台的
-// 端口转发（可直接开关），断开连接。转发一段主机页的详情也用。
+// 打开着的终端、网页右边的详情（同电脑版 fr-ssh/src/ssh/detail.rs）：地址、发起连接、跳板机、连了多久，负载，经
+// 这台的端口转发（可直接开关），断开连接。转发一段主机页的详情也用。
 import { uptime_text } from "./core/fr_web";
 import { HostLoad } from "./HostInfo";
 import { Icon } from "./icons";
@@ -60,12 +60,15 @@ export function HostForwards(props: { host: string }) {
   );
 }
 
-/** 终端右边的详情。`since`：连上的时刻（Unix 秒）。 */
-export function TermDetail(props: { page: S.TermPage; row: S.TermRow; since?: number }) {
+/** 打开着的右边的详情。`since`：连上的时刻（Unix 秒）；`lost`：断开了、网页还在的，断开的原因（可以是空的）。插件连的
+ * 没有负载、端口转发，自动列出的没有端口转发。 */
+export function OpenDetail(props: { host: string; since?: number; lost?: string; onEnd: () => void }) {
   void tick.value;
-  const { page, row } = props;
-  const detail = S.detail(row.host);
-  const stops = detail?.stops ?? [];
+  const { host } = props;
+  const head = S.headOf(host);
+  const address = head?.address ?? "";
+  const ssh = !!head && !head.way.id;
+  const stops = S.detail(host)?.stops ?? [];
   const jumps = stops.slice(1, -1);
   const lasted = props.since ? uptime_text(Date.now() / 1000 - props.since) : null;
   const info = (icon: string, label: string, value?: string | null) => (
@@ -84,27 +87,32 @@ export function TermDetail(props: { page: S.TermPage; row: S.TermRow; since?: nu
       <div class="dts">
         <div class="dti">
           <Icon name="server" />
-          <span class="dtl mono" title={page.address}>
-            {page.address}
+          <span class="dtl mono" title={address}>
+            {address}
           </span>
-          <button class="ib" title={t("复制")} onClick={() => copy(page.address)}>
+          <button class="ib" title={t("复制")} onClick={() => copy(address)}>
             <Icon name="copy" />
           </button>
         </div>
         {stops[0] && info("monitor", t("发起连接"), stops[0])}
         {jumps.length > 0 && info("corner", t("跳板机"), jumps.join(t("、")))}
         {lasted && info("clock", t("已连接"), lasted)}
+        {props.lost !== undefined && info("unplug", t("连接已断开"), props.lost)}
       </div>
+      {ssh && (
+        <div class="dts">
+          <HostLoad key={host} host={host} />
+        </div>
+      )}
+      {ssh && head.own && (
+        <div class="dts">
+          <HostForwards host={host} />
+        </div>
+      )}
       <div class="dts">
-        <HostLoad key={row.host} host={row.host} />
-      </div>
-      <div class="dts">
-        <HostForwards host={row.host} />
-      </div>
-      <div class="dts">
-        <button class="dta dgr" onClick={() => void S.endTerm(row, page.name)}>
+        <button class="dta dgr" onClick={props.onEnd}>
           <Icon name="x" />
-          {t("断开连接")}
+          {props.lost === undefined ? t("断开连接") : t("关闭连接")}
         </button>
       </div>
     </aside>

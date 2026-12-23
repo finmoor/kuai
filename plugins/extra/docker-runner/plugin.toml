@@ -25,6 +25,7 @@ hint_en = "Name or path. Leave blank to use docker."
 id = "docker"
 name = "Docker 容器"
 name_en = "Docker container"
+icon = "icon.svg"
 os = ["linux"]
 
 [[runner.field]]

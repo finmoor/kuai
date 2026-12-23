@@ -126,7 +126,7 @@ test("连上一个会问登录的：编码、登录都对，对方关了就退�
   // 没人听了：什么都不写，原因在标准错误
   const refused = await run(port);
   assert.deepEqual([refused.code, refused.out], [1, ""]);
-  assert.match(refused.err, /无法连接 127\.0\.0\.1:\d+：连接被拒绝/);
+  assert.equal(refused.err.trim(), "连接被拒绝");
 });
 
 test("测试连接回它先说的一句，马上断开的说出来；终端的命令里没有密码", async (t) => {

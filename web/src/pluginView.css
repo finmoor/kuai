@@ -1,7 +1,7 @@
 /* 插件的页面、会话详情里的面板（照原型 plugin-pages.html；同电脑版）。 */
 
 /* 插件的图标：单色，照字的颜色上色 */
-.pmark { flex: none; width: 15px; height: 15px; background: currentColor; mask: center / contain no-repeat; -webkit-mask: center / contain no-repeat; }
+.pmark { display: inline-block; flex: none; width: 15px; height: 15px; background: currentColor; mask: center / contain no-repeat; -webkit-mask: center / contain no-repeat; }
 .pop .pmark, .ptab .pmark { width: 15px; height: 15px; }
 
 /* ---------- 标题栏上的标签 ---------- */

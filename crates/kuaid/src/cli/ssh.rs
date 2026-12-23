@@ -650,7 +650,7 @@ fn edit_connect(client: &Client, host: &mut Host, fields: &HostFields) -> Result
     let wanted = connect.kind();
     let kinds = fr_core::offers::of(&client.hello.machine, "connect");
     let kind = (kinds.iter().find(|kind| kind.key() == wanted))
-        .ok_or_else(|| out::not_found(tr("连接方式"), &wanted))?;
+        .ok_or_else(|| out::not_found(trc("字段", "连接方式"), &wanted))?;
     (connect.values).extend(super::notify::parse(&kind.fields, &fields.with)?);
     Ok(())
 }
@@ -696,7 +696,7 @@ fn show_plugged(client: &mut Client, store: &Store, host: &Host, connect: &Conne
     out::fields(&[
         (tr("编号"), host.id.clone()),
         (tr("名称"), host.name.clone()),
-        (tr("连接方式"), way),
+        (trc("字段", "连接方式"), way),
         (tr("目标"), connect.address.clone()),
         (tr("设置"), filled),
         (tr("分组"), group),

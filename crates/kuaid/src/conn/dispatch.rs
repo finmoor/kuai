@@ -1310,6 +1310,7 @@ fn connect_web(
     }
     let ready = crate::sshx::plugged::ready(&dial, host)?;
     let (_open, changes) = shared.native.open_web(&ready)?;
+    super::hosts::touch(shared, &ask.host);
     let stopped = || caller::current().is_some_and(|caller| caller.stopped());
     while !stopped() {
         match changes.recv_timeout(Duration::from_millis(200)) {

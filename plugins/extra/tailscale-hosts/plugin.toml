@@ -15,6 +15,7 @@ run = ["tailscale", 'C:\Program Files\Tailscale\tailscale.exe', "/Applications/T
 [[hosts]]
 id = "tailscale"
 name = "Tailscale"
+icon = "icon.svg"
 every = 5
 
 [[hosts.field]]

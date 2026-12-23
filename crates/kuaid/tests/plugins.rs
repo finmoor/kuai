@@ -1234,8 +1234,11 @@ fn 连接方式_ftp() {
     let err = home.fails(&["ssh", "connect", "资料"]);
     assert!(err.contains("「FTP」没有此视图：终端"), "{err}");
 
-    // 列目录、看一项
+    // 列目录、看一项；连上了才进「最近」
+    let recent = |id: &str| home.api("state.get", json!({}))["recent"][id].is_u64();
+    assert!(!recent(&id), "测试连接不算");
     let listed = home.json(&["ssh", "file", "list", "资料", "/资料"]);
+    assert!(recent(&id));
     assert_eq!(listed["path"], "/资料");
     let names: Vec<_> = (listed["items"].as_array().unwrap().iter())
         .map(|item| (item["name"].as_str().unwrap(), &item["size"]))
@@ -1480,6 +1483,8 @@ fn 连接方式_vnc() {
     };
     let (port, path) = place(&now);
     assert_eq!(now["url"], format!("http://127.0.0.1:{port}{path}"));
+    let recent = &home.api("state.get", json!({}))["recent"][&id];
+    assert!(recent.is_u64(), "进了「最近」");
     // 网页、noVNC 拿得到，不带那段随机字的拿不到
     let (status, page) = fetch(port, &path);
     assert!(
@@ -1643,6 +1648,14 @@ fn 主机来源_tailscale_hosts() {
     let hosts = home.json(&["plugin", "hosts", source]);
     let one = &hosts["sources"][0];
     assert_eq!((&one["id"], &one["off"]), (&json!(source), &json!([old])));
+
+    // 只看设置的不去列；列的用 SSH 连，默认用户名、密钥用得上
+    std::fs::remove_file(out.with_extension("args")).unwrap();
+    let got = home.api("plugin.hosts.get", json!({ "hosts": source }));
+    let one = &got["sources"][0];
+    assert!(one["at"].as_u64().unwrap() > 1_700_000_000, "{got}");
+    assert_eq!(one["login"], true, "{got}");
+    assert!(!out.with_extension("args").exists());
 
     // 默认用户名、来源的设置
     home.kuai(&["plugin", "hosts", source, "--user", "root", "tag=server"]);

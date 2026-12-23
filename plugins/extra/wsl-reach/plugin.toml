@@ -15,6 +15,7 @@ run = ["wsl.exe"]
 id = "wsl"
 name = "WSL 发行版"
 name_en = "WSL distribution"
+icon = "icon.svg"
 os = ["windows"]
 
 [[reach.field]]
@@ -37,5 +38,6 @@ hint_en = "Leave blank for the distribution's default user."
 id = "distros"
 name = "WSL 发行版"
 name_en = "WSL distributions"
+icon = "icon.svg"
 os = ["windows"]
 every = 5

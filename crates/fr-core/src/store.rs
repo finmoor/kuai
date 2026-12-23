@@ -399,6 +399,9 @@ pub struct Found {
     /// 上次没列成的原因：列着的还是之前的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
+    /// 一次都还没列过
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pending: bool,
 }
 
 impl Found {

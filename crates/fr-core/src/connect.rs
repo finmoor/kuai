@@ -130,6 +130,12 @@ fn pieces(template: &str) -> Vec<(&str, Option<&str>)> {
     out
 }
 
+/// 地址的写法里依次写着哪几个字段。
+pub fn holes(template: &str) -> Vec<&str> {
+    let holes = pieces(template).into_iter().filter_map(|(_, hole)| hole);
+    holes.collect()
+}
+
 /// 填了的一项写成字：数字不带小数点后的零，开关不写。
 pub fn text(value: &Value) -> Option<String> {
     let text = match value {
@@ -141,7 +147,7 @@ pub fn text(value: &Value) -> Option<String> {
 }
 
 /// 给人看的地址：照 `template` 把填了的代进去，没填的连同它前面的标点去掉（`{host}:{port}` 没填端口时
-/// 只剩主机）。没有写法的把填了的连着写；一样都没填的用 `kind`（`插件/编号`）。
+/// 只剩主机）。没有写法的把填了的文字、数字连着写；一样都没填的用 `kind`（`插件/编号`）。
 pub fn address(template: &str, fields: &[Field], values: &Values, kind: &str) -> String {
     let filled = |id: &str| {
         let field = fields.iter().find(|field| field.id == id)?;
@@ -172,6 +178,7 @@ pub fn address(template: &str, fields: &[Field], values: &Values, kind: &str) ->
     if out.trim().is_empty() {
         let all: Vec<String> = fields
             .iter()
+            .filter(|field| matches!(field.kind, Kind::Text | Kind::Number))
             .filter_map(|field| filled(&field.id))
             .collect();
         out = all.join(" ");
@@ -199,6 +206,7 @@ mod tests {
             field("user", Kind::Text),
             field("password", Kind::Secret),
             field("tls", Kind::Bool),
+            field("mode", Kind::Choice),
         ]
     }
 
@@ -227,10 +235,12 @@ mod tests {
 
     #[test]
     fn 没有写法的连着写_一样没填的写编号_密码不写() {
-        let values = json!({"host": "a", "port": 5, "password": "x", "tls": true});
+        let values = json!({"host": "a", "port": 5, "password": "x", "tls": true, "mode": "auto"});
         assert_eq!(write("", values), "a 5");
         assert_eq!(write("", json!({"password": "x"})), "demo/one");
         assert_eq!(write("{host}:{port}", json!({"user": "ops"})), "ops");
+        assert_eq!(holes("{user}@{host}:{port}"), ["user", "host", "port"]);
+        assert!(holes("").is_empty());
     }
 
     #[test]

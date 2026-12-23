@@ -10,7 +10,7 @@ export type Via = string | null;
 
 /** 那台存的主机表里用得到的（谁传、怎么写「经 X」） */
 interface PeerStore {
-  hosts?: { id: string; route?: string; group?: string }[];
+  hosts?: { id: string; route?: string; group?: string; connect?: object }[];
   groups?: { id: string; parent?: string; route?: string }[];
   servers?: { name?: string; destination?: string; machine?: string }[];
 }
@@ -72,13 +72,13 @@ export function siteName(via: Via, host: string | null): string {
 }
 
 /**
- * 电脑 `via` 自己的文件和 SSH 主机 `host` 之间能不能交给它传（它的主机表里有这台；关了同步的没有）。能的回
- * 队列里写的（它固定经另一台连的是「经 X」，别的是直连，空的）；不能的回 null。
+ * 电脑 `via` 自己的文件和主机 `host` 之间能不能交给它传（它的主机表里有这台；关了同步的没有，插件连的要那台也
+ * 装着插件，不交给它）。能的回队列里写的（它固定经另一台连的是「经 X」，别的是直连，空的）；不能的回 null。
  */
 export async function peerRuns(via: string, host: string): Promise<string | null> {
   const { store } = await peer(via);
   const one = store.hosts?.find((item) => item.id === host);
-  if (!one) return null;
+  if (!one || one.connect) return null;
   // 主机没填的沿用分组的，再往上找
   let route = one.route;
   let group = one.group;

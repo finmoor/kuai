@@ -62,7 +62,7 @@ Kuai 在主机上安装一个常驻的小程序 `kuaid`（约 3 MB，无需 root
 
 ## 三件事，一个窗口
 
-标题栏上「会话、Git、文件」三页并排，另有「SSH」页，一个窗口看一台主机。让它跑，审它改的，自己动手改两行，都不用离开这个窗口。
+标题栏上「会话、Git、文件」三页并排，另有「远程」页，一个窗口看一台主机。让它跑，审它改的，自己动手改两行，都不用离开这个窗口。
 
 ### ① 跑：合上电脑，它还在工作
 
@@ -131,7 +131,7 @@ Git 页是一个完整的图形化 Git 客户端，界面和操作向 [Fork](htt
 - **文件 → 终端**：在文件所在的目录中新建终端
 - <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> 在当前仓库的会话和之前的页面之间切换，<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> 切换到文件页，<kbd>Ctrl</kbd>+<kbd>P</kbd> 查找仓库、命令、分支和文件
 
-「SSH」页是一个 SSH 客户端：直接登录任意主机的终端，浏览、传输文件，设端口转发、快捷命令，主机上不必安装 kuaid。SSH 主机、密码和密钥在你的各台主机之间自动同步，直连不通时自动经其他主机连接。
+「远程」页连接不装 kuaid 的机器：经 SSH 直接登录任意主机的终端，浏览、传输文件，设端口转发、快捷命令；装上插件还能用 Telnet、FTP、VNC 连接，自动列出 Tailscale 中的主机。主机、密码和密钥在你的各台主机之间自动同步，直连不通时自动经其他主机连接。
 
 此外还有：中文和英文界面、13 套配色、开机自启、同一台主机可以开多个窗口、可修改的快捷键，以及带 SHA-256 校验的一键更新。
 
@@ -163,7 +163,7 @@ ssh -N -L 5824:127.0.0.1:5824 user@host       # 在电脑上把端口转发过�
 
 浏览器打开 `http://localhost:5824`，输入主机账号的密码登录；只用密钥登录的账号，用 `kuai web login` 生成一次性登录码。也可以在 Kuai 的「管理此主机 › 网页」中开启，点「在浏览器中打开」直接进入。
 
-功能与电脑版基本一致：会话、终端、对话、归档、定时任务，Git 页、文件页、SSH 页和「管理此主机」；目录映射、外部比较和合并工具等浏览器做不到的除外。手机浏览器上同样可用。
+功能与电脑版基本一致：会话、终端、对话、归档、定时任务，Git 页、文件页、远程页和「管理此主机」；目录映射、外部比较和合并工具等浏览器做不到的除外。手机浏览器上同样可用。
 
 ## 重活交给服务器，把电脑还给你
 
@@ -319,7 +319,7 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 | Ctrl+Shift+B | 收起或展开左侧栏（三页共用此状态，收起后不显示） |
 | Ctrl+Shift+E | 切换到当前仓库的文件页 |
 | Ctrl+Shift+A | 切换到「会话」页（这台主机上的会话） |
-| Ctrl+Shift+H | 切换到「SSH」页 |
+| Ctrl+Shift+H | 切换到「远程」页 |
 | Ctrl+Shift+N | 新建会话：选仓库（或目录、不选）、程序，写第一句话 |
 | Ctrl+Shift+↑、Ctrl+Shift+↓ | 在「会话」页往终端中输入时，切换到侧栏中的上一个、下一个终端（输入时终端的边框为主色） |
 | F6、Shift+F6 | 在会话页的侧栏和终端之间切换焦点 |
@@ -372,7 +372,7 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 | `crates/fr-chat` | 对话视图：把终端里的 AI 程序显示成对话 |
 | `crates/fr-plugin`、`plugins/` | 插件：`fr-plugin` 是 kuaid 和插件之间的协议（标准输入输出上的 JSON-RPC）；`plugins/builtin/` 编进 kuaid（Claude Code、Codex、OpenCode 及文件预览、通知、触发器），`plugins/extra/` 是另装的（pi、CodeBuddy Code，和各功能点一个），写法见 `plugins/README.md` |
 | `crates/fr-tasks` | 定时任务的界面 |
-| `crates/fr-ssh` | SSH 页 |
+| `crates/fr-ssh` | 远程页 |
 | `crates/fr-app` | 客户端程序：窗口和工作区、会话页、主机页、设置、升级，把上面几个包组装起来 |
 | `crates/kuaid` | 常驻程序 `kuaid` 和命令行 `kuai`（Linux、Windows）：执行 git、托管终端会话，命令行在 `src/cli/`；装在主机上，Windows 电脑自己也用它开终端 |
 | `crates/fr-web`、`web/` | 网页端：`fr-web` 是编成 WebAssembly 的核心（新建会话、Git 页等，逻辑和客户端共用 `fr-core`；会话列表、对话排版、定时任务在 `crates/fr-front`，和安卓客户端共用），`web/` 是界面（TypeScript、Preact、xterm.js）；打包后编进 kuaid，由它的网关（`crates/kuaid/src/web/`）提供 |

@@ -104,7 +104,7 @@
         ]
       },
       "path": "plugins/extra/docker-reach",
-      "digest": "ab29a316eb3bfc907fa6b2743d7f38ddd2eba8f575b28a0a0c7d4f36c9052636",
+      "digest": "431563d53a2977c3a6965bb7f13d3ee1363e1248f070597e3d913e8443a3577c",
       "updated": "2026-12-22"
     },
     {
@@ -131,14 +131,14 @@
         ]
       },
       "path": "plugins/extra/docker-runner",
-      "digest": "06194b5053cd4872f0c784ee937f021fa1e8e0f599bc97f8fcf95fc63f5ba9e6",
+      "digest": "c178f2719230b58b90abb433c55a5f9dba355f1cc9ee484d13510868aff1f385",
       "updated": "2026-12-23"
     },
     {
       "name": "docker-shell",
       "version": "1.0.0",
-      "about": "在 SSH 页打开容器的 shell，容器中不安装 Kuai",
-      "about_en": "Opens a shell in a container from the SSH page, without installing Kuai in it",
+      "about": "在「远程」页打开容器的 shell，容器中不安装 Kuai",
+      "about_en": "Opens a shell in a container from the Remote page, without installing Kuai in it",
       "protocol": 4,
       "offers": [
         {
@@ -160,7 +160,7 @@
         ]
       },
       "path": "plugins/extra/docker-shell",
-      "digest": "013d4ca7a46539c97fc2f635c09b0819632400f3d5126d5a06c504b1f238b19b",
+      "digest": "7b93ce013a1db71cf2a71a3e0362bfb25b33b76c326f3d96b2528e37a4351248",
       "updated": "2026-12-22"
     },
     {
@@ -186,8 +186,8 @@
     {
       "name": "ftp",
       "version": "1.0.0",
-      "about": "在 SSH 页连接 FTP 服务器，浏览和传输文件，支持 TLS",
-      "about_en": "Connects to FTP servers from the SSH page to browse and transfer files, with TLS support",
+      "about": "在「远程」页连接 FTP 服务器，浏览和传输文件，支持 TLS",
+      "about_en": "Connects to FTP servers from the Remote page to browse and transfer files, with TLS support",
       "protocol": 4,
       "offers": [
         {
@@ -203,7 +203,7 @@
         ]
       },
       "path": "plugins/extra/ftp",
-      "digest": "6cefe5fb7b876c03671458cd87a8f213b5e71ea8c52943590569e160e278277e",
+      "digest": "bbf6d99f699ca15941a173b1c68089f7f8a609a5b07cf29d206722e0d97b3fa2",
       "updated": "2026-12-23"
     },
     {
@@ -653,14 +653,14 @@
         ]
       },
       "path": "plugins/extra/tailscale-hosts",
-      "digest": "c2299c03ed439131f2d904590cc09b2baaecebba996100619c9ea3a6506c6d09",
+      "digest": "db552e57652b3fffd7d252f908192ebdec7468c7d6ac93de18868cc82a400e8d",
       "updated": "2026-12-22"
     },
     {
       "name": "telnet",
       "version": "1.0.0",
-      "about": "在 SSH 页连接 Telnet 设备和服务",
-      "about_en": "Connects to Telnet devices and services from the SSH page",
+      "about": "在「远程」页连接 Telnet 设备和服务",
+      "about_en": "Connects to Telnet devices and services from the Remote page",
       "protocol": 4,
       "offers": [
         {
@@ -676,7 +676,7 @@
         ]
       },
       "path": "plugins/extra/telnet",
-      "digest": "82c30c1f9d70b2f007b289da69321e90866ec08cd2b2b208a3cae8baaa820678",
+      "digest": "528ff01c20468b7fe2443ee1e2e27e5f792c72c59c28584091034233b3c1d231",
       "updated": "2026-12-22"
     },
     {
@@ -722,8 +722,8 @@
     {
       "name": "vnc",
       "version": "1.0.0",
-      "about": "在 SSH 页连接 VNC 远程桌面：画面、键盘、鼠标、剪贴板",
-      "about_en": "Connects to VNC remote desktops from the SSH page: screen, keyboard, mouse, and clipboard",
+      "about": "在「远程」页连接 VNC 远程桌面：画面、键盘、鼠标、剪贴板",
+      "about_en": "Connects to VNC remote desktops from the Remote page: screen, keyboard, mouse, and clipboard",
       "protocol": 4,
       "offers": [
         {
@@ -739,7 +739,7 @@
         ]
       },
       "path": "plugins/extra/vnc",
-      "digest": "562006f81e692bf67f4cad67e9ed4c12c389f4336308ec2e085518fb3eba284c",
+      "digest": "ef9481c85ad10bae6d3c714dafc60f2a19778eac457462ed857ddb39417a45e6",
       "updated": "2026-12-23"
     },
     {
@@ -829,7 +829,7 @@
         ]
       },
       "path": "plugins/extra/wsl-reach",
-      "digest": "a4d19c1bf2bdb8359fd0a6ed2238c5aec9b08e478d377e1662e014ac26be16d9",
+      "digest": "324bad1f991502d4ed5db2e5dca988b04d93075e79292a422e60f8007495eb17",
       "updated": "2026-12-22"
     }
   ]

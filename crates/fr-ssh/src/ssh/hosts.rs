@@ -942,7 +942,7 @@ impl SshPage {
                     .pr(px(4.))
                     .text_size(ui::text_px(12.))
                     .text_color(muted)
-                    .child(div().flex_1().child(tr("分组")))
+                    .child(div().flex_1().child(trc("复数", "分组")))
                     .child(
                         fr_ui::side_row::row_button("ssh-tree-new", IconName::FolderPlus, cx)
                             .size(px(22.))

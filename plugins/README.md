@@ -18,7 +18,7 @@
 | 把一种文件当目录打开 | [文件系统](docs/files.md) | [`archive`](extra/archive)：zip、tar、tar.gz、tgz |
 | 自动列出一批主机 | [主机来源](docs/hosts.md) | [`tailscale-hosts`](extra/tailscale-hosts)：Tailscale 网络里的主机 |
 | 不经 SSH 连接一台主机 | [接入方式](docs/reach.md) | [`docker-reach`](extra/docker-reach)：Docker、Podman 容器；[`wsl-reach`](extra/wsl-reach)：WSL 发行版 |
-| 在 SSH 页里不用 SSH 连接 | [连接方式](docs/connect.md) | [`telnet`](extra/telnet)：Telnet 设备；[`docker-shell`](extra/docker-shell)：容器的 shell；[`ftp`](extra/ftp)：FTP 服务器上的文件；[`vnc`](extra/vnc)：VNC 远程桌面 |
+| 在「远程」页里不用 SSH 连接 | [连接方式](docs/connect.md) | [`telnet`](extra/telnet)：Telnet 设备；[`docker-shell`](extra/docker-shell)：容器的 shell；[`ftp`](extra/ftp)：FTP 服务器上的文件；[`vnc`](extra/vnc)：VNC 远程桌面 |
 | 从密码管理器取密码 | [密钥来源](docs/secret.md) | [`keepassxc`](extra/keepassxc)：KeePassXC 的数据库；[`onepassword`](extra/onepassword)：1Password |
 | 看托管平台上的合并请求和检查，创建合并请求 | [托管平台](docs/forge.md) | [`github`](extra/github)：GitHub；[`gitlab`](extra/gitlab)：GitLab |
 | 把发生的事发到外面 | [通知渠道](docs/notify.md) | [`ntfy`](extra/ntfy)：发到 ntfy |
@@ -131,7 +131,7 @@ id = "hello"
 name = "打招呼"
 name_en = "Say hello"
 where = ["session", "file", "repo"]
-# icon = "hello.svg"           # 图标：目录里的 SVG。不写用这一种的
+# icon = "hello.svg"           # 图标：目录里的 SVG。不写用通用的
 # os = ["linux", "macos"]      # 只在这些系统的主机上有。不写是都有；另有 windows
 # clients = ["desktop", "web"] # 只在这些端上有。不写是都有；另有 mobile、cli
 ```

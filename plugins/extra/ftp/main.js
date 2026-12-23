@@ -98,7 +98,8 @@ const on = (work) => ({ key, ...params }, { signal }) => {
 
 /** 登录提示里写着它是什么软件的那一行。 */
 function banner(ftp) {
-  const first = ftp.hello.split("\n").map((one) => one.replace(/^[-=*\s(]+|[-=*\s)]+$/g, "")).find((one) => /\w/.test(one));
+  const bare = (one) => one.replace(/^\d{3}[- ]/, "").replace(/^[-=*\s(]+|[-=*\s)]+$/g, "");
+  const first = ftp.hello.split("\n").map(bare).find((one) => /\w/.test(one));
   return [first?.slice(0, 80), ftp.secured && ftp.protocol].filter(Boolean).join(" · ");
 }
 

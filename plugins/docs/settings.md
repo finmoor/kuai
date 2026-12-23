@@ -70,7 +70,7 @@ source = true              # 有哪些可选由插件给，见 field.options；�
 | | |
 |---|---|
 | `[[notify.field]]` | 通知渠道的每个去处，见 [notify.md](notify.md) |
-| `[[connect.field]]` | SSH 页的主机，见 [connect.md](connect.md) |
+| `[[connect.field]]` | 「远程」页的主机，见 [connect.md](connect.md) |
 | `[[trigger.field]]` | 触发器的每个任务，见 [trigger.md](trigger.md)。不能有密码类的 |
 | `[[hosts.field]]` | 主机来源，见 [hosts.md](hosts.md) |
 | `[[reach.field]]` | 接入方式的每台主机，见 [reach.md](reach.md)。不能有密码类的 |

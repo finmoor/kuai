@@ -4,7 +4,8 @@ import { useMemo, useRef, useState } from "preact/hooks";
 import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { Chip, Cover, DOT } from "./SshPage";
+import { Chip, DOT } from "./RemoteParts";
+import { Cover } from "./SshPage";
 import * as S from "./sshState";
 import { Queue, useTermDrop } from "./SshFiles";
 import { SnippetMenu } from "./SshTools";
@@ -26,7 +27,7 @@ export function splitMenu(anchor: HTMLElement, shown: string): void {
   for (const host of S.termHosts.value) {
     for (const row of host.terms) {
       const key = S.keyOf(row.host, row.number);
-      if (!splitting && key === shown) continue;
+      if (!S.isTerm(row) || (!splitting && key === shown)) continue;
       const on = splitting && S.split.value.includes(key);
       items.push({
         text: `${host.name} / ${row.label}`,
@@ -149,7 +150,7 @@ function SplitCell(props: {
       onFocusOut={() => props.focus(false)}
     >
       <div class="scell-hd">
-        <Chip color={S.termHosts.value.find((host) => host.id === row.host)?.color ?? ""} size={16} />
+        <Chip color={S.headOf(row.host)?.color ?? ""} size={16} way={S.headOf(row.host)?.way} />
         <span class="tt" title={props.label}>
           {props.label}
         </span>
@@ -188,11 +189,10 @@ function SplitCell(props: {
 export function PicksPanel() {
   void tick.value;
   const ids = S.picks.value;
-  const hosts = ids.flatMap((id) => {
-    const name = S.hostName(id);
-    return name ? [{ id, name, color: S.hostColor(id) }] : [];
-  });
-  const over = ids.length > S.SPLIT_MAX;
+  const hosts = ids.flatMap((id) => S.headOf(id) ?? []);
+  // 只有打开就是终端的能并排
+  const able = ids.filter(S.opensTerm).length;
+  const over = able > S.SPLIT_MAX;
   const terms = S.liveTerms(ids);
   return (
     <div class="sdet">
@@ -214,13 +214,13 @@ export function PicksPanel() {
       <div class="dbody">
         {hosts.map((host) => (
           <div key={host.id} class="spick">
-            <Chip color={host.color} size={18} />
+            <Chip color={host.color} size={18} way={host.way} />
             <span title={host.name}>{host.name}</span>
           </div>
         ))}
       </div>
       <div class="bs col">
-        <button class="btn pri" disabled={over} onClick={() => S.openBeside(ids)}>
+        <button class="btn pri" disabled={over || able < 2} title={able < 2 ? t("至少需要 2 台能打开终端的主机") : undefined} onClick={() => S.openBeside(ids)}>
           <Icon name="cols" />
           {t("并排打开")}
         </button>

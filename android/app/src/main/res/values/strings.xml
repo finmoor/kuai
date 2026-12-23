@@ -260,7 +260,7 @@
     <string name="user_hint">Leave blank to use the username on %1$s</string>
     <string name="sign_in_with">Sign in with</string>
     <string name="password">Password</string>
-    <string name="password_hint">Leave empty to be asked when connecting</string>
+    <string name="password_hint">Leave blank to be asked when connecting</string>
     <string name="password_saved_on">The password is stored on %1$s.</string>
     <string name="key">Key</string>
     <string name="default_keys">Default keys and ssh-agent</string>

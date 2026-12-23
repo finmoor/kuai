@@ -154,9 +154,13 @@ impl Shared {
         shared
     }
 
-    /// 起名字用到的会话以外的：主机的预设、在跑的定时任务、主机现在的本地时间。
+    /// 起名字用到的会话以外的：主机的预设、在跑的定时任务、SSH 主机、主机现在的本地时间。
     pub(super) fn name_context(&self) -> crate::names::Context {
-        let presets = (self.workspaces.get().presets).unwrap_or_else(fr_core::preset::builtins);
+        let store = self.workspaces.get();
+        let hosts = (store.every_host())
+            .map(|host| (host.id.clone(), host.name.clone()))
+            .collect();
+        let presets = store.presets.unwrap_or_else(fr_core::preset::builtins);
         let file = self.tasks.get();
         let runs = (file.runs.iter())
             .filter(|run| run.ended.is_none())
@@ -175,6 +179,7 @@ impl Shared {
         crate::names::Context {
             presets,
             runs,
+            hosts,
             now: Some(crate::clock::now().wall),
         }
     }

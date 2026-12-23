@@ -62,7 +62,7 @@ Kuai installs a small resident program, `kuaid` (about 3 MB, no root, no open po
 
 ## Three jobs, one window
 
-Sessions, Git and Files sit side by side in the title bar, next to the SSH page, and each window shows one host. Let it run, review what it changed, fix two lines yourself, all without leaving the window.
+Sessions, Git and Files sit side by side in the title bar, next to the Remote page, and each window shows one host. Let it run, review what it changed, fix two lines yourself, all without leaving the window.
 
 ### ① Run: close the laptop, it keeps working
 
@@ -131,7 +131,7 @@ The Git page is a full graphical Git client, modelled on [Fork](https://fork.dev
 - **Files → Terminal**: open a new terminal in the file's directory
 - <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> switches between the current repository's sessions and the page you were on, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> goes to the Files page, and <kbd>Ctrl</kbd>+<kbd>P</kbd> finds repositories, commands, branches and files
 
-The SSH page is an SSH client: sign in to any host's terminal, browse and transfer files, set up port forwards and quick commands, with no `kuaid` needed on the host. SSH hosts, passwords and keys sync across your hosts, and a host that can't be reached directly is reached through another one.
+The Remote page is for machines without `kuaid`: sign in to any host's terminal over SSH, browse and transfer files, set up port forwards and quick commands. Plugins add Telnet, FTP and VNC connections and list the hosts in your Tailscale network. Hosts, passwords and keys sync across your hosts, and a host that can't be reached directly is reached through another one.
 
 Also: Chinese and English UI, 13 color themes, start at sign-in, several windows for the same host, customizable shortcuts, and one-click updates verified by SHA-256.
 
@@ -163,7 +163,7 @@ ssh -N -L 5824:127.0.0.1:5824 user@host       # on your computer: forward the po
 
 Open `http://localhost:5824` and sign in with the password of your account on the host; for accounts that sign in with keys only, `kuai web login` creates a single-use sign-in code. You can also turn it on in Kuai under "Manage this host › Web" and click "Open in browser" to go straight in.
 
-It does nearly everything the desktop app does: sessions, terminals, chats, the archive, scheduled tasks, the Git, Files and SSH pages and "Manage this host"; what a browser cannot do, such as directory mapping and external diff and merge tools, is left out. It works in phone browsers too.
+It does nearly everything the desktop app does: sessions, terminals, chats, the archive, scheduled tasks, the Git, Files and Remote pages and "Manage this host"; what a browser cannot do, such as directory mapping and external diff and merge tools, is left out. It works in phone browsers too.
 
 ## Leave the heavy lifting to the server
 
@@ -319,7 +319,7 @@ You can change shortcuts in Settings → Shortcuts, and give each new-terminal p
 | Ctrl+Shift+B | Collapse or expand the sidebar (shared by the Sessions, Git and Files pages; hidden when collapsed) |
 | Ctrl+Shift+E | Switch to the repository's Files page |
 | Ctrl+Shift+A | Open the Sessions page (sessions on this host) |
-| Ctrl+Shift+H | Open the SSH page |
+| Ctrl+Shift+H | Open the Remote page |
 | Ctrl+Shift+N | New session: pick a repository (or a folder, or none) and a program, write the first message |
 | Ctrl+Shift+↑, Ctrl+Shift+↓ | While typing into a terminal on the Sessions page, switch to the previous / next terminal in the sidebar (the terminal's border turns the accent color while it has the input) |
 | F6, Shift+F6 | Move focus between the sidebar and the terminal on the Sessions page |
@@ -382,7 +382,7 @@ The Linux client is built on Linux after installing the GPUI development package
 | `crates/fr-chat` | The chat view: shows an AI program running in a terminal as a chat |
 | `crates/fr-plugin`, `plugins/` | Plugins: `fr-plugin` is the protocol between `kuaid` and a plugin (JSON-RPC over standard input and output); `plugins/builtin/` is compiled into `kuaid` (Claude Code, Codex, OpenCode, file preview, notifications and triggers), `plugins/extra/` is installed separately (pi, CodeBuddy Code, and one for each extension point). See `plugins/README.md` |
 | `crates/fr-tasks` | Scheduled tasks |
-| `crates/fr-ssh` | The SSH page |
+| `crates/fr-ssh` | The Remote page |
 | `crates/fr-app` | The client program: windows and workspaces, the sessions page, host management, settings, updates; puts the crates above together |
 | `crates/kuaid` | The resident program `kuaid` and the command line `kuai` for Linux and Windows hosts: runs git, hosts terminal sessions; the command line is in `src/cli/` |
 | `crates/fr-web`, `web/` | The web page: `fr-web` is the core compiled to WebAssembly (shares `fr-core` with the client; the session list, chat layout and scheduled tasks live in `crates/fr-front`, shared with the Android client), `web/` is the UI (TypeScript, Preact, xterm.js); built into `kuaid` and served by its gateway (`crates/kuaid/src/web/`) |
