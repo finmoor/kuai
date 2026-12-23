@@ -2495,7 +2495,7 @@ impl Render for HostForm {
         let group = self.render_group(cx);
         v_flex()
             .w(px(FORM_WIDTH))
-            .flex_none()
+            .max_w_full()
             .gap(px(14.))
             .child(
                 h_flex()

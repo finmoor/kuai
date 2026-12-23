@@ -499,7 +499,7 @@ impl Render for ReachForm {
         let advanced = self.advanced.then(|| self.render_advanced(cx));
         v_flex()
             .w(px(FORM_WIDTH))
-            .flex_none()
+            .max_w_full()
             .gap(px(14.))
             .children(way)
             .child(self.cells.clone())
