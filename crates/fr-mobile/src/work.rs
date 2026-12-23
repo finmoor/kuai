@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use fr_channel::{Work, WorkItem};
+use fr_channel::{FormOwner, Work, WorkItem};
 use fr_core::i18n::tr;
 use fr_core::plugins::{Outcome, Progress};
 use fr_core::protocol::{ApiError, ErrorCode};
@@ -108,6 +108,7 @@ impl From<Outcome> for WorkDone {
 
 struct Running {
     id: u64,
+    owner: FormOwner,
     job: Job,
     /// 做得久了：该出卡片了
     slow: bool,
@@ -119,14 +120,17 @@ struct Running {
 struct List {
     serial: u64,
     all: Vec<Running>,
+    /// 正等着人填的（[`crate::asks`]）：弹着表单，不另出卡片
+    asking: Vec<FormOwner>,
 }
 
 impl List {
-    fn add(&mut self, job: Job) -> (u64, oneshot::Receiver<()>) {
+    fn add(&mut self, owner: FormOwner, job: Job) -> (u64, oneshot::Receiver<()>) {
         self.serial += 1;
         let (stop, stopped) = oneshot::channel();
         self.all.push(Running {
             id: self.serial,
+            owner,
             job,
             slow: false,
             progress: None,
@@ -142,7 +146,7 @@ impl List {
     /// 该出的卡片：先开始的在前。
     fn cards(&self) -> Vec<JobView> {
         (self.all.iter())
-            .filter(|one| one.slow)
+            .filter(|one| one.slow && !self.asking.contains(&one.owner))
             .map(|one| JobView {
                 id: one.id,
                 name: one.job.name.clone(),
@@ -174,7 +178,7 @@ impl Inner {
     }
 
     async fn follow_work(&self, job: Job, mut work: Work) -> anyhow::Result<Option<Outcome>> {
-        let (id, mut stopped) = self.jobs.list.lock().unwrap().add(job);
+        let (id, mut stopped) = self.jobs.list.lock().unwrap().add(work.owner, job);
         let slow = tokio::time::sleep(SLOW);
         tokio::pin!(slow);
         let mut quick = true;
@@ -212,6 +216,12 @@ impl Inner {
         (self.jobs.list.lock().unwrap().all).retain(|one| one.id != id);
         self.publish_jobs();
         got
+    }
+
+    /// 正等着人填的是哪几件。
+    pub(crate) fn asking(&self, owners: Vec<FormOwner>) {
+        self.jobs.list.lock().unwrap().asking = owners;
+        self.publish_jobs();
     }
 
     /// 卡片变了就交给界面。
@@ -258,8 +268,9 @@ mod tests {
             name: name.into(),
             plugin: "todo".into(),
         };
-        let (first, _keep) = list.add(job("同步"));
-        let (second, mut stopped) = list.add(job("删除"));
+        let owner = |request| FormOwner { conn: 1, request };
+        let (first, _keep) = list.add(owner(1), job("同步"));
+        let (second, mut stopped) = list.add(owner(2), job("删除"));
         assert!(list.cards().is_empty());
         list.at(second).unwrap().slow = true;
         list.at(first).unwrap().slow = true;
@@ -273,6 +284,9 @@ mod tests {
         assert_eq!(cards.len(), 2);
         assert_eq!(cards[0].progress.text, "正在执行…");
         assert_eq!(cards[1].progress.count, "3 / 8");
+        // 弹着表单等人填的那件不出
+        list.asking = vec![owner(1)];
+        assert_eq!(list.cards().len(), 1);
         let stop = list.at(second).unwrap().stop.take().unwrap();
         stop.send(()).unwrap();
         assert!(stopped.try_recv().is_ok());

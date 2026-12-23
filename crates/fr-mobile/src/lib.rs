@@ -6,6 +6,7 @@
 //! - [`app`]：给安卓的入口，连接各台主机、把变化交给界面。
 
 pub mod app;
+pub mod asks;
 pub mod board;
 pub mod changes;
 pub mod chat;

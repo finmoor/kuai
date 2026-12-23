@@ -27,6 +27,7 @@ use fr_core::store::Server;
 use fr_front::view::ViewTab;
 use futures::StreamExt as _;
 
+use crate::asks::FormView;
 use crate::board::{ArchiveGroup, Board, SessionGroup, WaitingRow, now_ms};
 use crate::chat::{self, ChatHandle, ChatListener};
 use crate::hosts::{self, Config, KEY_FILE};
@@ -112,6 +113,8 @@ pub trait Listener: Send + Sync {
     fn places_changed(&self, host: String, places: PluginPlaces);
     /// 插件正在做的、做得久的几件变了（[`crate::work`]）
     fn jobs_changed(&self, jobs: Vec<JobView>);
+    /// 插件要人填的（[`crate::asks`]）：弹这一张，换了的、空的是上一张不用填了。答了调 [`Core::answer_form`]
+    fn form_asked(&self, form: Option<FormView>);
 }
 
 /// 一台主机上的插件在界面上加了哪些地方：首页「插件」标签里的页面、会话「⋯」里的面板。
@@ -306,7 +309,7 @@ impl Core {
             fr_core::i18n::set_lang(lang);
         }
         crate::prompts::install(listener.clone());
-        Arc::new(Core {
+        let core = Arc::new(Core {
             inner: Arc::new(Inner {
                 dir: PathBuf::from(dir),
                 listener,
@@ -330,7 +333,9 @@ impl Core {
                 keep_ticker: Mutex::new(None),
                 jobs: Jobs::default(),
             }),
-        })
+        });
+        crate::asks::install(&core.inner);
+        core
     }
 
     /// 调试版：`dir` 里有 `hosts.json` 和私钥 `key` 就搬进来（见 [`hosts::import_debug`]）。
@@ -711,6 +716,15 @@ impl Inner {
     pub(crate) fn read_board<T>(&self, host: &str, f: impl FnOnce(&Board) -> T) -> Option<T> {
         let state = self.state.lock().unwrap();
         state.runs.get(host).map(|run| f(&run.board))
+    }
+
+    /// 主机 `machine`（它的标识）的 SSH 页上那台 `id` 叫什么。
+    pub(crate) fn ssh_name(&self, machine: &str, id: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let run = (state.runs.values()).find(|run| run.board.machine() == machine)?;
+        let store = run.board.store();
+        let host = store.hosts.iter().find(|one| one.id == id)?;
+        Some(host.name.clone())
     }
 
     /// 开着的对话会话 `session` 现在的工作目录（见 [`chat::Shared::cwd_now`]）；没开着是 None。
