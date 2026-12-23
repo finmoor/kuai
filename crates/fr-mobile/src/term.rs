@@ -510,6 +510,14 @@ impl TermLink {
     }
 }
 
+/// 长按处可能的几种认法，按先后：路径在不在要问主机，不在的看下一个（[`crate::app::Core::pick_link`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct TermSpot {
+    pub links: Vec<TermLink>,
+    /// 不问、问不到时用的那个
+    pub best: Option<TermLink>,
+}
+
 /// 终端的画面，连同往回翻的记录，给 [`term_wrap`] 认链接用。
 struct Rows<'a>(&'a alacritty_terminal::Term<Quiet>);
 
@@ -546,16 +554,24 @@ impl term_wrap::Screen for Rows<'_> {
 
 /// [`TermHandle::link_at`]：屏幕上 `row` 行（显示着的那一屏）`col` 列上的路径、网址。
 /// 插件加的照 `rules`，`machine` 是哪台主机。
-fn link_at(
+fn spot_at(
     term: &alacritty_terminal::Term<Quiet>,
     row: i32,
     col: usize,
     rules: &Rules,
     machine: &str,
-) -> Option<TermLink> {
+) -> TermSpot {
     let line = row - term.grid().display_offset() as i32;
     let found = term_wrap::links_at(&Rows(term), line, col, rules);
-    Some(TermLink::of(&term_wrap::best(&found)?.target, machine))
+    let mut links: Vec<TermLink> = Vec::new();
+    for one in &found {
+        let link = TermLink::of(&one.target, machine);
+        if !links.contains(&link) {
+            links.push(link);
+        }
+    }
+    let best = term_wrap::best(&found).map(|one| TermLink::of(&one.target, machine));
+    TermSpot { links, best }
 }
 
 /// 最近一次量的手机上放得下几列几行（高 16 位列、低 16 位行）：新开的终端照它开
@@ -617,7 +633,8 @@ struct State {
     /// 只看的一屏（[`Shared::still`]）：不接连接，大小不跟手机
     still: bool,
     wheel: Wheel,
-    /// 里面是哪家程序（编号，没有是空的）、仓库的网页首页：认插件加的链接用
+    /// 认插件加的链接用：哪台主机，里面是哪家程序（编号，没有是空的），仓库的网页首页
+    machine: String,
     program: String,
     web: String,
 }
@@ -705,6 +722,7 @@ impl Shared {
                 attached: 0,
                 still: false,
                 wheel: Wheel::default(),
+                machine: String::new(),
                 program: String::new(),
                 web: String::new(),
             }),
@@ -761,6 +779,7 @@ impl Shared {
                 pump.abort();
             }
             state.conn = Some(conn.clone());
+            state.machine = conn.hello.machine.clone();
             state.attached += 1;
             let unknown = state.mine && state.view.is_none();
             state.waiting = take && (!FOREGROUND.load(Ordering::Relaxed) || unknown);
@@ -885,14 +904,28 @@ impl Shared {
         self.schedule();
     }
 
+    /// 只看的一屏（[`Self::still`]）里也认插件加的链接：在主机 `conn` 上，里面是哪家程序，在哪个仓库。
+    pub(crate) fn link_as(self: &Arc<Self>, conn: Arc<Connection>, program: &str, repo: &str) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.machine = conn.hello.machine.clone();
+            state.program = fr_core::program::Program::by_bin(program)
+                .map_or(String::new(), |program| program.id.to_string());
+        }
+        self.find_web(conn, repo.to_string());
+    }
+
     /// 插件加的链接里用得到仓库的网页首页的，问主机。接上时、插件变了时。
     pub(crate) fn ask_web(self: &Arc<Self>) {
-        let Some(conn) = self.state.lock().unwrap().conn.clone() else {
-            return;
-        };
+        if let Some(conn) = self.state.lock().unwrap().conn.clone() {
+            self.find_web(conn, String::new());
+        }
+    }
+
+    fn find_web(self: &Arc<Self>, conn: Arc<Connection>, repo: String) {
         let (weak, session) = (Arc::downgrade(self), self.id.clone());
         runtime().spawn(async move {
-            let web = crate::offers::link_web(conn, session, String::new()).await;
+            let web = crate::offers::link_web(conn, session, repo).await;
             if let Some(shared) = weak.upgrade() {
                 shared.state.lock().unwrap().web = web;
             }
@@ -1317,11 +1350,12 @@ impl TermHandle {
 
     /// 屏幕上第 `row` 行、第 `col` 列（显示着的那一屏，从 0 起）是不是在一个路径或网址上（长按弹菜单用）：
     /// 折成几行的接起来再认，规则同电脑版终端（[`term_wrap::links_at`]）。不是是 None。
-    pub fn link_at(&self, row: u32, col: u32) -> Option<TermLink> {
+    pub fn link_at(&self, row: u32, col: u32) -> Option<TermSpot> {
         let state = self.shared.state.lock().unwrap();
-        let machine = (state.conn.as_ref()).map_or("", |conn| conn.hello.machine.as_str());
-        let rules = Rules::of(machine, &state.program, &state.web);
-        link_at(&state.emu.term, row as i32, col as usize, &rules, machine)
+        let rules = Rules::of(&state.machine, &state.program, &state.web);
+        let term = &state.emu.term;
+        let spot = spot_at(term, row as i32, col as usize, &rules, &state.machine);
+        (!spot.links.is_empty()).then_some(spot)
     }
 
     /// 往回翻 `lines` 行（正的往上，负的往下）。占整屏的程序没有可以往回翻的输出，和电脑版终端的滚轮
@@ -1367,7 +1401,7 @@ mod tests {
 
     use super::{
         Emu, Palette, Screen, Scroll, Shared, Size, TermLink, TermListener, TermMode, TermPhase,
-        WHEEL_AHEAD, Wheel, link_at, snapshot,
+        WHEEL_AHEAD, Wheel, snapshot, spot_at,
     };
 
     struct Blind;
@@ -1508,7 +1542,7 @@ mod tests {
     fn 长按处的路径和网址() {
         let mut emu = Emu::new(Size::new(20, 6));
         emu.feed("看 docs/design/android/a.html 和\r\nhttp://localhost:5173/x\r\n".as_bytes());
-        let at = |row, col| link_at(&emu.term, row, col, Rules::none(), "");
+        let at = |row, col| spot_at(&emu.term, row, col, Rules::none(), "").best;
         // 第一行：「看」占两格，路径从第 3 列起，折到第二行
         let path = TermLink {
             text: "docs/design/android/a.html".into(),
@@ -1543,7 +1577,8 @@ mod tests {
         let mut emu = Emu::new(Size::new(40, 4));
         emu.feed("#12 AB-7 a.rs:9".as_bytes());
         let rules = Rules::new(&offers, "", "https://git.example/a/b");
-        let at = |col| link_at(&emu.term, 0, col, &rules, "").unwrap();
+        let spot = |col| spot_at(&emu.term, 0, col, &rules, "");
+        let at = |col| spot(col).best.unwrap();
         // 写了网址的当网址，没写的交给插件
         assert_eq!(at(1).text, "https://git.example/a/b/issues/12");
         assert!(at(1).url);
@@ -1551,6 +1586,14 @@ mod tests {
         assert_eq!((ticket.text.as_str(), ticket.url), ("AB-7", false));
         assert_eq!(ticket.rule.unwrap().link, "tickets/ticket");
         assert_eq!((at(10).text.as_str(), at(10).line), ("a.rs", 9));
+        assert_eq!(spot(5).links.len(), 1);
+        // 叠在路径里的：两种都给，路径不在时才轮到它
+        let mut emu = Emu::new(Size::new(40, 4));
+        emu.feed("看 src/AB-7.rs".as_bytes());
+        let spot = spot_at(&emu.term, 0, 8, &rules, "");
+        let texts: Vec<&str> = spot.links.iter().map(|link| link.text.as_str()).collect();
+        assert_eq!(texts, ["src/AB-7.rs", "AB-7"]);
+        assert_eq!(spot.best.as_ref(), spot.links.first());
     }
 
     /// 表格的格子里折成几行的路径，长按哪一截都是整条；终端改窄以后表格的一行折成了几行也一样。
@@ -1566,7 +1609,8 @@ mod tests {
         ];
         emu.feed(rows.join("\r\n").as_bytes());
         let text = |emu: &Emu, row, col| {
-            link_at(&emu.term, row, col, Rules::none(), "").map(|link| link.text)
+            let spot = spot_at(&emu.term, row, col, Rules::none(), "");
+            spot.best.map(|link| link.text)
         };
         let path = "C:/work/kuai/docs/design/table-links/prototype/dir-1.html";
         for (row, col) in [(1, 3), (2, 2), (2, 23), (3, 15)] {

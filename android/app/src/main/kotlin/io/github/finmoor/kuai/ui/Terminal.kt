@@ -356,9 +356,14 @@ private fun TermView(
                     null
                 } else {
                     { row, col ->
-                        handle.linkAt(row.toUInt(), col.toUInt())?.let {
+                        handle.linkAt(row.toUInt(), col.toUInt())?.let { spot ->
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            pressed = it
+                            // 不止一种认法的，先问主机上有哪个
+                            if (spot.links.size == 1 && spot.best != null) {
+                                pressed = spot.best
+                            } else {
+                                nav.scope.launch { pressed = call { nav.core.pickLink(nav.host, nav.place, spot) }.getOrNull() ?: spot.best }
+                            }
                         }
                     }
                 },

@@ -61,7 +61,7 @@ struct Open {
     scheduled: bool,
     rows: Vec<ChatRow>,
     info: Option<ChatInfo>,
-    /// 看的是休眠的终端里那个程序存的对话（[`Shared::fill_page`]）：更早的经这条连接再取
+    /// 只看的对话问主机用的连接（[`Shared::link_as`]）：更早的也经它再取
     transcript: Option<Arc<Connection>>,
 }
 
@@ -80,8 +80,18 @@ impl Shared {
         shared
     }
 
-    /// 放上只看的一段对话（不连主机）：定时任务一次运行的对话（`task.turn` 读出来的）。读不出的推
-    /// 「连接中断」写原因。
+    /// 只看的对话里也认路径、插件加的链接：在主机 `conn` 上。
+    pub(crate) fn link_as(self: &Arc<Self>, conn: Arc<Connection>) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.core.links.home = conn.hello.home.clone();
+            state.core.links.host = conn.hello.machine.clone();
+            state.transcript = Some(conn);
+        }
+        self.ask_web();
+    }
+
+    /// 放上只看的一段对话：定时任务一次运行的对话（`task.turn` 读出来的）。读不出的推「连接中断」写原因。
     pub(crate) fn fill(self: &Arc<Self>, agent: Option<Program>, items: Result<Vec<Item>, String>) {
         let items = match items {
             Ok(items) => items,
@@ -116,14 +126,8 @@ impl Shared {
             Ok(page) => page,
             Err(reason) => return self.set_phase(TermPhase::Lost { reason }),
         };
-        let cwd = {
-            let mut state = self.state.lock().unwrap();
-            state.core.links.home = conn.hello.home.clone();
-            state.core.links.host = conn.hello.machine.clone();
-            state.transcript = Some(conn);
-            state.core.cwd.clone()
-        };
-        self.ask_web();
+        self.link_as(conn);
+        let cwd = self.state.lock().unwrap().core.cwd.clone();
         let snapshot = agent::Snapshot {
             info: agent::Info {
                 agent,
@@ -217,7 +221,7 @@ impl Shared {
 
     /// 插件加的链接里用得到仓库的网页首页的，问主机；问到了重排。
     fn ask_web(self: &Arc<Self>) {
-        let (conn, cwd) = {
+        let (conn, repo) = {
             let state = self.state.lock().unwrap();
             let Some(conn) = state.asker() else {
                 return;
@@ -226,7 +230,7 @@ impl Shared {
         };
         let (weak, session) = (Arc::downgrade(self), self.id.clone());
         runtime().spawn(async move {
-            let web = crate::offers::link_web(conn, session, cwd).await;
+            let web = crate::offers::link_web(conn, session, repo).await;
             let Some(shared) = weak.upgrade() else {
                 return;
             };

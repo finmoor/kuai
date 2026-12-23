@@ -106,7 +106,7 @@ internal fun PressSheet(nav: FileNav, link: TermLink, onDismiss: () -> Unit) {
     var file by remember(link) { mutableStateOf<FileRef?>(null) }
     LaunchedEffect(link, commands.isEmpty()) {
         if (link.url || rule != null || commands.isEmpty()) return@LaunchedEffect
-        file = (call { nav.core.resolveText(nav.host, nav.session, link.text) }.getOrNull() as? LinkTarget.File)?.file
+        file = (call { nav.core.resolveText(nav.host, nav.place, link.text) }.getOrNull() as? LinkTarget.File)?.file
     }
     Sheet(onDismiss) {
         Text(

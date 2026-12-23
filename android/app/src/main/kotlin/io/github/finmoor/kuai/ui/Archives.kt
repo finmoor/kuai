@@ -159,47 +159,49 @@ fun ArchiveScreen(core: Core, host: HostView, group: ArchiveGroup, row: Archived
     val show by (LocalContext.current.applicationContext as Kuai).sessionShow.collectAsState()
     var picked by remember(row.id) { mutableStateOf<Boolean?>(null) }
     val wants = picked ?: (row.chatFirst || show == SessionShow.CHAT)
-    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        val export: (() -> Unit)? = if (!row.transcript && !row.talkSaved) null else ({
-            if (!busy) {
-                busy = true
-                error = null
-                scope.launch {
-                    shareChat(context, core, host.id, "archive:" + row.id).onFailure { error = it.reason() }
-                    busy = false
-                }
-            }
-        })
-        Header(row, listOf(stringResource(R.string.archived), group.name, host.name).joinToString(" · "), onBack, export, if (row.talkSaved) wants else null) {
-            picked = !wants
-        }
-        // 底栏让开了导航条：里面的对话、终端不再让
-        Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.navigationBars)) {
-            ArchiveScreenBody(core, host.id, row.id, row.transcript || row.talkSaved && wants)
-        }
-        error?.let { Strip(R.drawable.ic_triangle_alert, it) }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
-        Row(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            val about = listOf(row.reason, stringResource(R.string.ended_at, whenText(row.ended))).filter { it.isNotEmpty() }
-            Text(
-                about.joinToString(" · "),
-                color = p.mute,
-                fontSize = 13.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            BarButton(stringResource(R.string.delete_ellipsis), primary = false) { deleting = true }
-            if (canContinue) {
-                BarButton(stringResource(R.string.continue_label), primary = true) {
-                    if (busy) return@BarButton
+    LinkHost(rememberFileNav(core, host, "archive:" + row.id)) {
+        Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
+            val export: (() -> Unit)? = if (!row.transcript && !row.talkSaved) null else ({
+                if (!busy) {
                     busy = true
+                    error = null
                     scope.launch {
-                        call { core.continueArchive(host.id, row.id) }.fold({ onOpen(it) }, { error = it.reason(); busy = false })
+                        shareChat(context, core, host.id, "archive:" + row.id).onFailure { error = it.reason() }
+                        busy = false
+                    }
+                }
+            })
+            Header(row, listOf(stringResource(R.string.archived), group.name, host.name).joinToString(" · "), onBack, export, if (row.talkSaved) wants else null) {
+                picked = !wants
+            }
+            // 底栏让开了导航条：里面的对话、终端不再让
+            Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.navigationBars)) {
+                ArchiveScreenBody(core, host.id, row.id, row.transcript || row.talkSaved && wants)
+            }
+            error?.let { Strip(R.drawable.ic_triangle_alert, it) }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
+            Row(
+                Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val about = listOf(row.reason, stringResource(R.string.ended_at, whenText(row.ended))).filter { it.isNotEmpty() }
+                Text(
+                    about.joinToString(" · "),
+                    color = p.mute,
+                    fontSize = 13.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                BarButton(stringResource(R.string.delete_ellipsis), primary = false) { deleting = true }
+                if (canContinue) {
+                    BarButton(stringResource(R.string.continue_label), primary = true) {
+                        if (busy) return@BarButton
+                        busy = true
+                        scope.launch {
+                            call { core.continueArchive(host.id, row.id) }.fold({ onOpen(it) }, { error = it.reason(); busy = false })
+                        }
                     }
                 }
             }

@@ -37,7 +37,9 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -60,6 +62,8 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -80,9 +84,11 @@ import io.github.finmoor.kuai.core.DirRow
 import io.github.finmoor.kuai.core.FileKind
 import io.github.finmoor.kuai.core.FileRef
 import io.github.finmoor.kuai.core.FoundRow
+import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.LinkTarget
 import io.github.finmoor.kuai.core.MentionAct
 import io.github.finmoor.kuai.core.MentionsView
+import io.github.finmoor.kuai.core.TermLink
 import io.github.finmoor.kuai.core.fileAt
 import io.github.finmoor.kuai.core.fileKind
 import io.github.finmoor.kuai.core.mimeOf
@@ -131,15 +137,19 @@ internal sealed class FilePage {
 /**
  * 会话中打开文件、网址：会话页给出（[LocalFileNav]），对话里的链接、步骤里的文件名、终端里长按的路径
  * 都经它。路径要问主机在哪，查到了叠一页上去；不是主机上本机地址的网址交给浏览器。
+ *
+ * `place` 是哪个会话，或者只看的记录：归档的（`archive:` 加编号）、定时任务的运行（`run/` 加编号）。
  */
 internal class FileNav(
     val core: Core,
     val host: String,
     val hostName: String,
-    val session: String,
-    private val scope: CoroutineScope,
+    val place: String,
+    val scope: CoroutineScope,
     private val context: Context,
 ) {
+    /** 插件的命令对着哪个会话；只看的记录没有 */
+    val session = if (place.startsWith("archive:") || place.startsWith("run/")) "" else place
     val pages = mutableStateListOf<FilePage>()
 
     /** 点了插件认的链接：交给它 */
@@ -155,10 +165,10 @@ internal class FileNav(
     }
 
     /** 回复里点的链接（改写出的 `kuai:` 地址，或回复自己写的）。 */
-    fun openLink(url: String) = resolve(url) { core.resolveLink(host, session, url) }
+    fun openLink(url: String) = resolve(url) { core.resolveLink(host, place, url) }
 
     /** 步骤、终端里写的路径或网址。 */
-    fun openText(raw: String) = resolve(raw) { core.resolveText(host, session, raw) }
+    fun openText(raw: String) = resolve(raw) { core.resolveText(host, place, raw) }
 
     private fun resolve(shown: String, block: () -> LinkTarget) {
         if (resolving) return
@@ -174,7 +184,7 @@ internal class FileNav(
             is LinkTarget.File -> push(FilePage.View(target.file))
             is LinkTarget.Dir -> push(FilePage.Browse(target.file.root, rootLabel(target.file.root), target.file.path))
             is LinkTarget.Url -> if (target.local) push(FilePage.Web(target.url)) else openUrl(context, target.url)
-            is LinkTarget.Rule -> desk?.run(target.rule.name) { core.openRule(host, session, target.rule) }
+            is LinkTarget.Rule -> desk?.run(target.rule.name) { core.openRule(host, place, target.rule) }
             is LinkTarget.Missing -> push(FilePage.Missing(target.shown, null))
         }
     }
@@ -182,7 +192,7 @@ internal class FileNav(
     /** 浏览会话所在的目录。 */
     fun browse() {
         scope.launch {
-            call { core.browseStart(host, session) }.fold(
+            call { core.browseStart(host, place) }.fold(
                 { push(FilePage.Browse(it.root, it.name, it.dir)) },
                 { push(FilePage.Missing("", it.reason())) },
             )
@@ -191,6 +201,32 @@ internal class FileNav(
 }
 
 internal val LocalFileNav = staticCompositionLocalOf<FileNav?> { null }
+
+/** `place` 见 [FileNav]。 */
+@Composable
+internal fun rememberFileNav(core: Core, host: HostView, place: String): FileNav {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val desk = LocalDesk.current
+    val nav = remember(host.id, place) { FileNav(core, host.id, host.name, place, scope, context) }
+    SideEffect { nav.desk = desk }
+    return nav
+}
+
+/** 里面的对话、终端认链接：点了经 `nav` 打开，打开的页叠在最上面（下面的照常连着）；长按弹菜单。 */
+@Composable
+internal fun LinkHost(nav: FileNav, content: @Composable () -> Unit) {
+    var held by remember(nav) { mutableStateOf<TermLink?>(null) }
+    val hold = remember(nav) { { url: String -> held = nav.core.heldLink(nav.host, url) } }
+    val links = remember(nav) { object : UriHandler { override fun openUri(uri: String) = nav.openLink(uri) } }
+    CompositionLocalProvider(LocalFileNav provides nav, LocalUriHandler provides links, LocalLinkHold provides hold) {
+        Box(Modifier.fillMaxSize()) {
+            content()
+            nav.pages.lastOrNull()?.let { FilePageHost(nav, it) }
+        }
+    }
+    held?.let { PressSheet(nav, it) { held = null } }
+}
 
 /** 路径的最后一段。 */
 internal fun baseName(path: String): String = path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
