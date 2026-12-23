@@ -1,0 +1,469 @@
+//! 定时任务：详情里的步骤，编辑框的四页，一次运行里各步的结果和输出，用着的插件停用以后。
+//!
+//! 步骤都是跑一个小脚本，不起 AI 程序。
+
+use fr_ui::mapping::Notice;
+use gpui_kit::{App, Pixels, TestAppContext, Window, px, size};
+use serde_json::Value;
+
+use super::*;
+use crate::testkit::until;
+
+/// `say 字`：写这几个字；`fail 字`：写完以 3 退出；`wait 文件`：等到有这个文件。
+const STEP: &str = r#"
+const fs = require("node:fs");
+const [what, word] = process.argv.slice(2);
+if (what === "wait") {
+  console.log("started");
+  const timer = setInterval(() => {
+    if (!fs.existsSync(word)) return;
+    console.log("released");
+    clearInterval(timer);
+  }, 50);
+} else {
+  console.log(word);
+  process.exitCode = what === "fail" ? 3 : 0;
+}
+"#;
+
+/// 脚本写成 `command node <脚本> <做什么>`：路径用正斜杠，几种 shell 都认。
+fn step(ui: &Ui, what: &str) -> String {
+    let script = ui.dir.join("step.js");
+    std::fs::write(&script, STEP).unwrap();
+    let script = script.to_string_lossy().replace('\\', "/");
+    format!("command node {script} {what}")
+}
+
+fn install(ui: &Ui, name: &str) {
+    let extra = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/extra");
+    ui.kuai(&["plugin", "add", &extra.join(name).to_string_lossy(), "-y"]);
+    ui.kuai(&["plugin", "enable", name, "-y"]);
+}
+
+fn repo(ui: &Ui) -> PathBuf {
+    let repo = ui.git_repo("shop", &[]);
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    repo
+}
+
+/// 建一个手动运行的任务，返回编号。
+fn add(ui: &Ui, args: &[&str]) -> String {
+    let args = [&["task", "add", "--name", "build", "-q"], args].concat();
+    ui.kuai(&args).trim().to_string()
+}
+
+fn task(ui: &Ui, id: &str) -> Value {
+    serde_json::from_str(&ui.kuai(&["task", "show", id, "--json"])).unwrap()
+}
+
+/// 开窗口，看任务 `id` 的详情。
+async fn open(ui: &Ui, id: &str, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
+    let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
+    // 保存失败这类只弹一下的，也打出来
+    cx.update(|cx| {
+        cx.subscribe(&app, |_, notice: &Notice, _| {
+            if let Notice::Error(text) = notice {
+                eprintln!("提示：{text}");
+            }
+        })
+        .detach()
+    });
+    ui.local_ready(&app, cx).await;
+    look(handle, &ws, id, cx).await;
+    (handle, ws)
+}
+
+async fn look(handle: AnyWindowHandle, ws: &Entity<Workspace>, id: &str, cx: &mut TestAppContext) {
+    let own = id.to_string();
+    wait(handle, cx, |_, cx| ws.read(cx).knows_task(&own, cx)).await;
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.select_task(id, window, cx))
+    });
+    wait(handle, cx, |window, _| ready(window, "task-edit")).await;
+}
+
+/// 等到 `done`；等不到时写明是哪一行，打出窗口里有什么。
+#[track_caller]
+fn wait<'a>(
+    handle: AnyWindowHandle,
+    cx: &'a mut TestAppContext,
+    done: impl FnMut(&mut Window, &mut App) -> bool + 'a,
+) -> impl Future<Output = ()> + 'a {
+    let at = std::panic::Location::caller().line();
+    async move { until(cx, handle, &format!("tasks.rs:{at}"), done).await }
+}
+
+fn label(window: &Window, id: impl Into<gpui_kit::ElementId>) -> String {
+    (window.try_find(id))
+        .and_then(|one| one.label().map(|label| label.to_string()))
+        .unwrap_or_default()
+}
+
+/// 「步骤」一行里的各块。
+fn chain(window: &Window) -> Vec<String> {
+    (0..10usize)
+        .map(|ix| label(window, ("task-chain", ix)))
+        .take_while(|one| !one.is_empty())
+        .collect()
+}
+
+/// 「添加步骤」菜单里选一种。
+async fn pick_step(
+    handle: AnyWindowHandle,
+    button: &'static str,
+    kind: &'static str,
+    cx: &mut TestAppContext,
+) {
+    in_window(cx, handle, |window, cx| window.click(button, cx));
+    wait(handle, cx, settled(kind)).await;
+    in_window(cx, handle, |window, cx| window.click(kind, cx));
+    wait(handle, cx, move |window, _| !shown(window, kind)).await;
+}
+
+#[gpui_kit::test]
+async fn 编辑框_步骤能加能排_没填的保存时标红_去过管理预设都还在(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    install(&ui, "git-publish");
+    install(&ui, "http-check");
+    let repo = repo(&ui);
+    let (ready_step, built) = (step(&ui, "say ready"), step(&ui, "say built"));
+    let id = add(
+        &ui,
+        &[
+            "--repo",
+            &repo.to_string_lossy(),
+            "--job",
+            &built,
+            "--before",
+            "check git status",
+            "--before",
+            &ready_step,
+            "--after",
+            "git-publish/publish draft=true",
+        ],
+    );
+    let (handle, _) = open(&ui, &id, cx).await;
+    let steps = in_window(cx, handle, |window, _| chain(window));
+    assert_eq!(steps.len(), 4, "{steps:?}");
+    assert_eq!(steps[0], "运行前检查：git status");
+    assert!(steps[1].ends_with("say ready"), "{steps:?}");
+    assert_eq!(steps[2], "命令");
+
+    // 加「新建工作树」：自己排到检查后面、命令前面
+    in_window(cx, handle, |window, cx| window.click("task-edit", cx));
+    wait(handle, cx, settled("task-save")).await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("task-page", 2usize), cx)
+    });
+    wait(handle, cx, settled("task-add-before")).await;
+    pick_step(handle, "task-add-before", "task-add-kuai/worktree", cx).await;
+    wait(handle, cx, |window, _| {
+        label(window, ("task-before-step", 1usize)) == "新建工作树"
+    })
+    .await;
+
+    // 刚加的不报红；保存时才标出来，停在那一页
+    pick_step(handle, "task-add-after", "task-add-kuai/command", cx).await;
+    let bad = ("task-page-bad", 2usize);
+    assert!(!in_window(cx, handle, |window, _| shown(window, bad)));
+    in_window(cx, handle, |window, cx| {
+        window.click(("task-page", 3usize), cx);
+        window.click("task-save", cx);
+    });
+    wait(handle, cx, |window, _| {
+        shown(window, bad) && shown(window, "task-problem") && shown(window, "task-add-after")
+    })
+    .await;
+
+    // 填好，挪到前面，去一趟「管理预设…」再回来，填的都还在
+    let line = ("plugin-field", 0usize);
+    wait(handle, cx, |window, _| ready(window, line)).await;
+    in_window(cx, handle, |window, cx| {
+        window.click(line, cx);
+        window.input("git log -1", cx);
+    });
+    in_window(cx, handle, |window, cx| {
+        window.click(("task-after-up", 1usize), cx);
+        window.click(("task-page", 0usize), cx);
+        window.click(("task-job", 0usize), cx);
+    });
+    let manage = "task-manage-presets";
+    wait(handle, cx, settled(manage)).await;
+    in_window(cx, handle, |window, cx| window.click(manage, cx));
+    wait(handle, cx, |window, _| !shown(window, "task-save")).await;
+    in_window(cx, handle, |window, cx| window.click("nav-back", cx));
+    wait(handle, cx, settled("task-save")).await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("task-job", 1usize), cx);
+        window.click("task-save", cx);
+    });
+    wait(handle, cx, |window, _| !shown(window, "task-save")).await;
+    wait(handle, cx, |window, _| chain(window).len() == 6).await;
+    let saved = task(&ui, &id);
+    let named = |part: &str| -> Vec<String> {
+        (saved[part].as_array().into_iter().flatten())
+            .map(|one| one["step"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    assert_eq!(
+        named("before"),
+        ["kuai/check", "kuai/worktree", "kuai/command"]
+    );
+    assert_eq!(named("after"), ["kuai/command", "git-publish/publish"]);
+    assert_eq!(saved["after"][0]["values"]["line"], "git log -1");
+    assert_eq!(saved["after"][1]["values"]["draft"], true);
+    assert_eq!(saved["job"]["job"], "kuai/command", "{saved}");
+
+    // 换成插件带来的种类，再换回来，原来的命令还在
+    in_window(cx, handle, |window, cx| window.click("task-edit", cx));
+    wait(handle, cx, settled("task-save")).await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("task-job", 2usize), cx)
+    });
+    wait(handle, cx, |window, _| ready(window, line)).await;
+    in_window(cx, handle, |window, cx| {
+        window.click(line, cx);
+        window.input("https://example.com", cx);
+    });
+    in_window(cx, handle, |window, cx| {
+        window.click(("task-job", 1usize), cx);
+        window.click(("task-job", 2usize), cx);
+        window.click("task-save", cx);
+    });
+    wait(handle, cx, |window, _| !shown(window, "task-save")).await;
+    let saved = task(&ui, &id);
+    assert_eq!(saved["job"]["job"], "http-check/http", "{saved}");
+    assert_eq!(saved["job"]["values"]["url"], "https://example.com");
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 用着的插件停用了_写出来_存着的不动_能启用(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    install(&ui, "git-publish");
+    let repo = repo(&ui);
+    let built = step(&ui, "say built");
+    let id = add(
+        &ui,
+        &[
+            "--repo",
+            &repo.to_string_lossy(),
+            "--job",
+            &built,
+            "--after",
+            "git-publish/publish draft=true",
+        ],
+    );
+    ui.kuai(&["plugin", "disable", "git-publish", "-y"]);
+    let (handle, _) = open(&ui, &id, cx).await;
+    let mend = "task-mend git-publish";
+    wait(handle, cx, |window, _| ready(window, mend)).await;
+    in_window(cx, handle, |window, _| {
+        let said = label(window, "task-lost git-publish");
+        assert!(said.contains("已停用"), "{said}");
+    });
+
+    // 编辑框里也写；改别的存下去，那一步原样留着
+    in_window(cx, handle, |window, cx| window.click("task-edit", cx));
+    wait(handle, cx, settled("task-save")).await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("task-page", 2usize), cx)
+    });
+    wait(handle, cx, |window, _| {
+        ready(window, "task-mend step git-publish/publish")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("task-page", 0usize), cx);
+        click_label(window, "名称", cx);
+        window.press("ctrl-a", cx);
+        window.input("publish", cx);
+        window.click("task-save", cx);
+    });
+    wait(handle, cx, |window, _| !shown(window, "task-save")).await;
+    let saved = task(&ui, &id);
+    assert_eq!(saved["name"], "publish");
+    assert_eq!(saved["after"][0]["step"], "git-publish/publish");
+    assert_eq!(saved["after"][0]["values"]["draft"], true);
+
+    // 从详情里启用
+    in_window(cx, handle, |window, cx| window.click(mend, cx));
+    wait(handle, cx, settled("ok")).await;
+    in_window(cx, handle, |window, cx| window.click("ok", cx));
+    wait(handle, cx, |window, _| !shown(window, mend)).await;
+    ui.finish(cx);
+}
+
+/// 一次运行里的各步。
+fn rail(window: &Window) -> Vec<String> {
+    (0..10usize)
+        .map(|ix| label(window, ("task-step", ix)))
+        .take_while(|one| !one.is_empty())
+        .collect()
+}
+
+/// 右边写着的输出（最后一行）。
+fn output(window: &Window) -> String {
+    label(window, "task-step-output")
+}
+
+/// 等右边的输出是 `want`；没等到时能看见它写过什么。
+async fn printed(handle: AnyWindowHandle, want: &str, cx: &mut TestAppContext) {
+    let mut last = None;
+    wait(handle, cx, |window, _| {
+        let now = output(window);
+        if last.as_ref() != Some(&now) {
+            let said = label(window, "task-run-said");
+            eprintln!("输出：{now} {said} {:?}", rail(window));
+            last = Some(now.clone());
+        }
+        now == want
+    })
+    .await;
+}
+
+fn step_top(window: &Window, ix: usize) -> Pixels {
+    window.find(("task-step", ix)).bounds().origin.y
+}
+
+#[gpui_kit::test]
+async fn 一次运行_先看失败的那步_点开看各步输出_窄了排在顶上_等着的重试能取消(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    let repo = repo(&ui);
+    let id = add(
+        &ui,
+        &[
+            "--repo",
+            &repo.to_string_lossy(),
+            "--job",
+            &step(&ui, "say built"),
+            "--before",
+            &step(&ui, "say ready"),
+            "--after",
+            &step(&ui, "fail broken"),
+            "--after",
+            &step(&ui, "say never"),
+        ],
+    );
+    ui.kuai(&["task", "run", &id]);
+    let (handle, ws) = open(&ui, &id, cx).await;
+    let row = ("task-run", 0usize);
+    wait(handle, cx, |window, _| {
+        ready(window, ("task-run-failed", 0usize))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click(row, cx));
+    printed(handle, "退出码 3", cx).await;
+    in_window(cx, handle, |window, _| {
+        let steps = rail(window);
+        assert_eq!(steps.len(), 4, "{steps:?}");
+        assert!(steps[0].contains("say ready · 成功"), "{steps:?}");
+        assert!(steps[1].contains("say built · 成功"), "{steps:?}");
+        assert!(steps[2].contains("fail broken · 失败"), "{steps:?}");
+        assert!(steps[3].contains("say never · 已跳过"), "{steps:?}");
+        assert!(step_top(window, 0) < step_top(window, 1), "竖着排");
+    });
+
+    // 点别的步骤；没做的点不开；点运行内容回到画面
+    in_window(cx, handle, |window, cx| {
+        window.click(("task-step", 0usize), cx)
+    });
+    printed(handle, "ready", cx).await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("task-step", 3usize), cx)
+    });
+    cx.run_until_parked();
+    in_window(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(output(window), "ready", "没做的点不开");
+        window.click(("task-step", 1usize), cx);
+    });
+    wait(handle, cx, |window, _| !shown(window, "task-step-output")).await;
+
+    // 窄了排成顶上一排
+    cx.simulate_window_resize(handle, size(px(900.), px(700.)));
+    wait(handle, cx, |window, _| {
+        step_top(window, 0) == step_top(window, 1)
+    })
+    .await;
+
+    // 运行内容失败了、等着重试的：上面写一条，能取消
+    let fail = step(&ui, "fail broken");
+    let id = add(
+        &ui,
+        &["--job", &fail, "--retry", "1", "--retry-every", "10m"],
+    );
+    ui.kuai(&["task", "run", &id]);
+    look(handle, &ws, &id, cx).await;
+    wait(handle, cx, |window, _| {
+        ready(window, ("task-run-unretry", 0usize))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click(row, cx));
+    wait(handle, cx, |window, _| ready(window, "task-run-unretry")).await;
+    in_window(cx, handle, |window, cx| {
+        let said = label(window, "task-run-notice");
+        assert!(said.ends_with("重试。"), "{said}");
+        window.click("task-run-unretry", cx);
+    });
+    wait(handle, cx, |window, _| !shown(window, "task-run-notice")).await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 运行前的步骤还在做_看得到输出_能取消运行(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let repo = repo(&ui);
+    let gate = ui.dir.join("gate").to_string_lossy().replace('\\', "/");
+    let id = add(
+        &ui,
+        &[
+            "--repo",
+            &repo.to_string_lossy(),
+            "--job",
+            &step(&ui, "say built"),
+            "--before",
+            &step(&ui, &format!("wait {gate}")),
+        ],
+    );
+    let (handle, _) = open(&ui, &id, cx).await;
+    in_window(cx, handle, |window, cx| window.click("task-run", cx));
+    let row = ("task-run", 0usize);
+    wait(handle, cx, |window, _| ready(window, row)).await;
+    in_window(cx, handle, |window, cx| window.click(row, cx));
+    printed(handle, "started", cx).await;
+    // 步骤做完了接着走到运行内容，没挑过的跟过去
+    std::fs::write(ui.dir.join("gate"), "").unwrap();
+    wait(handle, cx, |window, _| {
+        let steps = rail(window);
+        steps.len() == 2 && steps[1].contains("· 成功") && !shown(window, "task-step-output")
+    })
+    .await;
+
+    // 再来一次，取消
+    std::fs::remove_file(ui.dir.join("gate")).unwrap();
+    in_window(cx, handle, |window, cx| window.click("task-run-back", cx));
+    wait(handle, cx, |window, _| ready(window, "task-run")).await;
+    // 记下结束了才能再运行
+    until(cx, handle, "第一次运行结束", |_, _| {
+        ui.kuai(&["task", "runs", &id, "--json"])
+            .contains("\"ended\"")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("task-run", cx));
+    wait(handle, cx, |window, _| ready(window, ("task-run", 1usize))).await;
+    in_window(cx, handle, |window, cx| window.click(row, cx));
+    wait(handle, cx, |window, _| ready(window, "task-run-stop")).await;
+    in_window(cx, handle, |window, cx| window.click("task-run-stop", cx));
+    wait(handle, cx, |window, _| {
+        !shown(window, "task-run-stop") && rail(window).iter().any(|one| one.contains("已跳过"))
+    })
+    .await;
+    ui.finish(cx);
+}

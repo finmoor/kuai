@@ -61,6 +61,8 @@
 .tkr-chip.gone { border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
 .tkr-chip.gone > svg { color: var(--warn); }
 .tk-trust > .ted-w { flex: 1; font-size: inherit; color: inherit; }
+/* 放不下时先缩最后一行，再缩字多的小牌 */
+.tk-tree.on, .tk-tree.bad { flex-shrink: 1; min-width: 40px; }
 .tk-tree > span { min-width: 0; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk-tree.bad { border-color: color-mix(in srgb, var(--del) 45%, transparent); color: var(--del); }
 .tk-tree .tkr-x { display: inline-flex; margin-right: -3px; color: inherit; }

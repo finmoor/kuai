@@ -548,6 +548,18 @@ impl AppState {
         Some(conn.task_screen(run))
     }
 
+    /// 主机 `key` 上一次运行里第 `index` 步的输出；没连着是 None。
+    pub fn task_step(
+        &self,
+        key: &str,
+        run: &str,
+        index: u32,
+    ) -> Option<futures::future::BoxFuture<'static, anyhow::Result<fr_core::steps::StepOutput>>>
+    {
+        let conn = self.links.get(key).filter(|conn| conn.is_alive())?;
+        Some(conn.task_step(run, index))
+    }
+
     /// 「继续对话」：主机 `key` 上开对话会话接着这次运行，返回会话编号；没连着是 None。
     pub fn task_continue(
         &self,

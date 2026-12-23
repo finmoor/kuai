@@ -47,12 +47,12 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string }) {
   // 这一页没有切回对话的按钮：重新打开这次运行就回到对话
   useEffect(() => () => void (chat && dropPick(chat)), [chat]);
 
-  // 看着第几步。没挑过的跟着走，已经在看运行内容的不跳开
+  // 看着第几步。没挑过的跟着走，已经在看运行内容的不跳开；一打开什么都还没开始的不算
   const at = run.steps.findIndex((one) => one.part === "run");
   const [look, setLook] = useState(run.look);
   const picked = useRef(false);
   useEffect(() => {
-    if (!picked.current && look !== at) setLook(run.look);
+    if (!picked.current && (look !== at || run.steps[at]?.state === "wait")) setLook(run.look);
   }, [run.look]);
   const pick = (index: number) => {
     picked.current = true;

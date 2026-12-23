@@ -168,6 +168,10 @@ async fn 任务编辑里选触发器_目录不存在时详情写原因(cx: &mut 
     cx.wait_for(handle, WAIT, |window, _| ready(window, "task-edit"))
         .await;
     in_window(cx, handle, |window, cx| window.click("task-edit", cx));
+    cx.wait_for(handle, WAIT, settled("task-save")).await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("task-page", 1usize), cx)
+    });
     cx.wait_for(handle, WAIT, settled("task-trigger")).await;
     in_window(cx, handle, |window, cx| window.click("task-trigger", cx));
     cx.wait_for(handle, WAIT, |window, _| {

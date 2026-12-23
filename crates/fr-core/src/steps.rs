@@ -511,7 +511,14 @@ fn said(key: &str, name: String, fields: &[Field], values: &Values) -> String {
         return line.to_string();
     }
     let shown = (fields.iter())
-        .map(|field| form::value_text(field, values.get(&field.id)))
+        .map(|field| match values.get(&field.id) {
+            // 开着的只写名字
+            Some(Value::Bool(on)) => match on {
+                true => field.shown().to_string(),
+                false => String::new(),
+            },
+            value => form::value_text(field, value),
+        })
         .filter(|text| !text.is_empty());
     std::iter::once(name)
         .chain(shown)
@@ -643,6 +650,15 @@ mod tests {
             text(json!({ "push": false, "limit": 30 })),
             "推送 关 · 时限 30"
         );
+        let step = Step {
+            step: "mine/publish".into(),
+            values: Values::from([
+                ("target".into(), json!("main")),
+                ("draft".into(), json!(true)),
+                ("push".into(), json!(false)),
+            ]),
+        };
+        assert_eq!(kinds.step_text(&step), "发布 · main · 创建为草稿");
         let base = Step::worktree(WorktreeBase::Head);
         assert_eq!(
             filled_text(&kinds.step(WORKTREE).unwrap().fields, &base.values),

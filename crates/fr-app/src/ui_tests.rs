@@ -34,6 +34,7 @@ mod remote;
 mod requests;
 mod secrets;
 mod seen;
+mod tasks;
 mod unwritable;
 mod writer;
 
