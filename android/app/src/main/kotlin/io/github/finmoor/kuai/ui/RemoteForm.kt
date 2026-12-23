@@ -62,7 +62,7 @@ import kotlinx.coroutines.launch
 
 /** 中文输入法打出的全角符号（「。」「：」「＠」等）换成半角，去掉首尾空白。交的时候才换：边打边换，拼音输入法接下来的
  * 字会插错地方。 */
-private fun halfWidth(text: String): String =
+internal fun halfWidth(text: String): String =
     java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC).replace('。', '.').trim()
 
 /** 各种连接方式都有的几样：改选时带过去。 */

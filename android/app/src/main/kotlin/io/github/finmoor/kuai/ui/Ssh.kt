@@ -141,7 +141,7 @@ private fun groupColor(hex: String): Color? = runCatching {
 
 /** 搜索框里像是要直接连的：`用户@地址`、带点的地址，或者 IPv6。 */
 private fun looksLikeAddress(text: String): Boolean {
-    val t = text.trim()
+    val t = halfWidth(text)
     return t.isNotEmpty() && !t.contains(' ') && (t.contains('@') || t.contains('.') || t.contains(':'))
 }
 
@@ -223,12 +223,14 @@ private fun SshList(
 ) {
     val p = kuai
     val q = query.lowercase()
-    fun SshHostRow.hit() = q.isEmpty() || listOf(name, address, kind).any { it.lowercase().contains(q) }
+    // 拼音键盘打出来的「。」「：」也认
+    val typed = halfWidth(query)
+    fun SshHostRow.hit() = q.isEmpty() || listOf(name, address, kind).any { it.lowercase().contains(q) || it.contains(typed, ignoreCase = true) }
     val terms = page.open.filter { q.isEmpty() || it.name.lowercase().contains(q) || it.label.lowercase().contains(q) }
     // 没列到主机的来源也在：上面写着为什么、能立即更新
     val groups = page.groups.map { g -> g.copy(hosts = g.hosts.filter { it.hit() }) }.filter { it.hosts.isNotEmpty() || (q.isEmpty() && it.source != null) }
     // 输入的就是某台主机的地址：不再提示「连接 …」
-    val known = page.groups.any { g -> g.hosts.any { it.address.equals(query, true) || it.name.equals(query, true) } }
+    val known = page.groups.any { g -> g.hosts.any { it.address.equals(typed, true) || it.name.equals(query, true) } }
     // 横屏时内容限宽居中，滑动仍是整个宽度
     BoxWithConstraints(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = sideOf(maxWidth))) {
@@ -245,7 +247,7 @@ private fun SshList(
                         ) {
                             Ico(R.drawable.ic_plus, p.accText, size = 20.dp)
                             Text(
-                                stringResource(R.string.connect_to, query),
+                                stringResource(R.string.connect_to, typed),
                                 color = p.fg,
                                 fontSize = 15.sp,
                                 maxLines = 1,
