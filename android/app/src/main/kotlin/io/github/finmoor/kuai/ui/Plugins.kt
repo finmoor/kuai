@@ -1,9 +1,11 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -18,12 +20,16 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -33,19 +39,27 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -53,10 +67,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.CopyHost
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.FieldFrom
+import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.PluginLine
 import io.github.finmoor.kuai.core.PluginList
 import io.github.finmoor.kuai.core.PluginSettings
@@ -186,142 +202,267 @@ fun ProgramsScreen(core: Core, host: String, point: String? = null, onBack: () -
 }
 
 /**
- * 主机页 →「插件」（同电脑版「管理此主机」的那一页）：此主机上的插件，安装、启用（先确认）、停用、更新、卸载。
+ * 主机页 →「插件」（同电脑版「管理此主机」的那一页）：此主机上装着的插件，和能装的「插件库」。点一个看介绍。
  * `name`：从另一台复制过来的，标题写上是哪台。
  */
 @Composable
 fun PluginsScreen(core: Core, host: String, name: String? = null, onBack: () -> Unit) {
-    BackHandler(onBack = onBack)
     val p = kuai
     val scope = rememberCoroutineScope()
-    // 在下面几处 return 之前：从「设置」「前往启用」回来还在原处
+    val store = remember(host) { core.pluginStore(host) }
+    DisposableEffect(store) { onDispose { store.close() } }
+    val feed = remember(host) { StoreFeed() }
+    val turn by feed.turn.collectAsState()
+    val list = remember(turn) { store.installed() }
+    val acts = remember(store) { PluginActs(store, scope) }
+    val app = LocalContext.current.applicationContext as Kuai
+    val hosts by app.board.hosts.collectAsState()
+    val live = hosts?.firstOrNull { it.id == host }?.status is HostStatus.Connected
+    // 在下面几处 return 之前：从介绍、设置、「前往启用」回来还在原处
     val scroll = rememberScrollState()
-    var list by remember { mutableStateOf<PluginList?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var enabling by remember { mutableStateOf<PluginLine?>(null) }
-    var removing by remember { mutableStateOf<PluginLine?>(null) }
-    var adding by remember { mutableStateOf(false) }
-    var copying by remember { mutableStateOf<PluginLine?>(null) }
-    var setting by remember { mutableStateOf<PluginLine?>(null) }
+    val found = rememberLazyListState()
+    var library by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var tag by rememberSaveable { mutableStateOf("") }
+    var intro by rememberSaveable { mutableStateOf<String?>(null) }
+    var more by remember { mutableStateOf<PluginLine?>(null) }
+    var logging by rememberSaveable { mutableStateOf<String?>(null) }
     // 「前往启用」：复制到的那台的插件页
     var there by remember { mutableStateOf<CopyHost?>(null) }
-    // 让主机做一个改动（回的是改完以后的整份）；出错写原因，再读一遍
-    fun run(block: () -> PluginList) {
-        if (busy) return
-        busy = true
-        error = null
-        scope.launch {
-            call(block).fold({ list = it }) {
-                error = it.reason()
-                call { core.plugins(host) }.onSuccess { fresh -> list = fresh }
-            }
-            busy = false
-        }
+    fun read(now: Boolean) {
+        scope.launch { call { store.read(now) } }
     }
-    LaunchedEffect(host) { call { core.plugins(host) }.fold({ list = it }, { error = it.reason() }) }
-    setting?.let { line ->
+    acts.setting?.let { line ->
         val ask = line.settings ?: return@let
-        return PluginSettingsScreen(core, host, line.name, ask, onBack = { setting = null }) {
-            list = it
-            setting = null
-        }
+        return PluginSettingsScreen(core, host, line.name, ask, onBack = { acts.setting = null }) { acts.setting = null }
     }
     there?.let { to -> return PluginsScreen(core, to.host, to.name) { there = null } }
-    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        TopBar(stringResource(R.string.plugins) + name?.let { " · $it" }.orEmpty(), onBack)
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
-            Column(Modifier.wide()) {
-                Text(
-                    stringResource(R.string.plugins_sub),
-                    color = p.mute,
-                    fontSize = 13.5.sp,
-                    lineHeight = 20.sp,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp),
-                )
-                if (list == null && error == null) {
-                    Text(
-                        stringResource(R.string.reading),
-                        color = p.mute,
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                    )
-                }
-                ErrorLine(error)
-                list?.plugins?.forEach { line ->
-                    Spacer(Modifier.height(12.dp))
-                    Group { PluginCard(line, busy, onEnable = { enabling = line }, onRemove = { removing = line }) { what ->
-                        when (what) {
-                            "disable" -> run { core.pluginDisable(host, line.name) }
-                            "update" -> run { core.pluginUpdate(host, line.name) }
-                            "copy" -> copying = line
-                            "settings" -> setting = line
-                        }
-                    } }
-                }
-                if (list != null) {
-                    Spacer(Modifier.height(12.dp))
-                    Group {
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable(enabled = !busy) { adding = true }.padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(stringResource(R.string.plugin_install), color = p.accText, fontSize = 16.sp)
-                        }
-                        RowLine()
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable(enabled = !busy) { run { core.pluginOutdated(host) } }.padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(stringResource(R.string.check_updates), color = p.accText, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                            if (busy) Spinner(16.dp)
-                        }
+    logging?.let { return PluginLogScreen(core, host, it, live) { logging = null } }
+    // 进来、从那几页回来、重连上都再读一遍：可能装过、改过
+    LaunchedEffect(store, live) {
+        store.watch(feed)
+        if (live) call { store.refresh() }.onFailure { acts.error = it.reason() }
+    }
+    LaunchedEffect(store, live, library, intro) { if (live && (library || intro != null)) call { store.read(false) } }
+
+    val shown = intro
+    if (shown != null) {
+        IntroScreen(store, turn, shown, live, acts, onMore = { more = it }) {
+            acts.error = null
+            intro = null
+        }
+    } else {
+        BackHandler(onBack = onBack)
+        Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
+            TitleBar(stringResource(R.string.plugins) + name?.let { " · $it" }.orEmpty(), null, onBack) {
+                if (library) {
+                    val reading = remember(turn) { store.reading() }
+                    if (reading) {
+                        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Spinner(18.dp) }
+                    } else {
+                        BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.refresh)) { read(true) }
                     }
                 }
-                Spacer(Modifier.navigationBarsPadding().height(24.dp))
+            }
+            LibraryTabs(library) {
+                library = it
+                acts.error = null
+            }
+            Box(Modifier.weight(1f)) {
+                if (library) {
+                    StoreList(store, turn, list, live, found, query, tag, { query = it }, { tag = it }, { read(true) }, { acts.adding = true }) { intro = it }
+                } else {
+                    Installed(list, live, acts, scroll, onOpen = { intro = it }, onMore = { more = it })
+                }
             }
         }
     }
-    enabling?.let { line ->
+    more?.let { line ->
+        Sheet({ more = null }) {
+            Text(line.name, color = p.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
+            PluginMenu(line, onDone = { more = null }, acts, inside = intro != null) { logging = line.name }
+        }
+    }
+    acts.enabling?.let { line ->
         val ask = line.enable ?: return@let
         // 启用的是别人的代码：按钮不是红的，但要明确点「启用」
-        Confirm(ask.title, ask.body, stringResource(R.string.enable), danger = false, onDismiss = { enabling = null }) {
-            enabling = null
-            run { core.pluginEnable(host, line.name, ask.digest) }
+        Confirm(ask.title, ask.body, stringResource(R.string.enable), danger = false, onDismiss = { acts.enabling = null }) {
+            acts.enabling = null
+            acts.run { store.enable(line.name, ask.digest) }
         }
     }
-    removing?.let { line ->
+    acts.asking?.let { asking ->
+        Confirm(asking.ask.title, asking.ask.body, asking.ask.button, danger = false, onDismiss = { acts.asking = null }) {
+            acts.asking = null
+            asking.go()
+        }
+    }
+    acts.removing?.let { (line, closes) ->
         val ask = line.remove ?: return@let
-        RemoveDialog(ask, onDismiss = { removing = null }) { data ->
-            removing = null
-            run { core.pluginRemove(host, line.name, data) }
+        RemoveDialog(ask, closes, onDismiss = { acts.removing = null }) { data ->
+            acts.removing = null
+            acts.run { store.remove(line.name, data) }
         }
     }
-    copying?.let { line ->
-        CopyDialog(core, host, line.name, onDismiss = { copying = null }) { to ->
-            copying = null
+    acts.copying?.let { line ->
+        CopyDialog(core, host, line.name, onDismiss = { acts.copying = null }) { to ->
+            acts.copying = null
             there = to
         }
     }
-    if (adding) {
-        InstallDialog(onDismiss = { adding = false }) { source ->
-            adding = false
-            run { core.pluginAdd(host, source) }
+    if (acts.adding) {
+        InstallDialog(onDismiss = { acts.adding = false }) { source ->
+            acts.adding = false
+            // 装上的在「已安装」里等着确认
+            library = false
+            acts.run { store.add(source) }
         }
     }
 }
 
-/** 一个插件：名称和状态，版本、程序、提供的组，来源；另装的下面一排按钮。 */
+/** 「已安装｜插件库」。 */
 @Composable
-private fun PluginCard(line: PluginLine, busy: Boolean, onEnable: () -> Unit, onRemove: () -> Unit, onDo: (String) -> Unit) {
+private fun LibraryTabs(library: Boolean, onPick: (Boolean) -> Unit) {
     val p = kuai
-    val tone = when (line.tone) {
-        "ok" -> p.green
-        "warn" -> p.waitText
-        "bad" -> p.red
-        else -> p.mute
+    Row(
+        Modifier
+            .wide()
+            .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 10.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .background(p.track)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        listOf(false to R.string.plugins_installed, true to R.string.plugin_library).forEach { (which, label) ->
+            val on = library == which
+            val shape = RoundedCornerShape(10.dp)
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 36.dp)
+                    .then(if (on) Modifier.shadow(2.dp, shape) else Modifier)
+                    .clip(shape)
+                    .background(if (on) p.raised else Color.Transparent)
+                    .selectable(selected = on, role = Role.Tab) { onPick(which) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    stringResource(label),
+                    color = if (on) p.fg else p.mute,
+                    fontSize = 14.5.sp,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+        }
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+}
+
+@Composable
+private fun Installed(list: PluginList?, live: Boolean, acts: PluginActs, scroll: ScrollState, onOpen: (String) -> Unit, onMore: (PluginLine) -> Unit) {
+    val p = kuai
+    val busy = acts.busy
+    Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+        Column(Modifier.wide()) {
+            if (list == null && acts.error == null) {
+                Text(
+                    stringResource(if (live) R.string.reading else R.string.host_not_connected),
+                    color = p.mute,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                )
+            }
+            ErrorLine(acts.error)
+            list?.plugins?.forEach { line ->
+                Spacer(Modifier.height(12.dp))
+                Group { PluginCard(line, live && !busy, acts, onOpen = { onOpen(line.name) }) { onMore(line) } }
+            }
+            if (list != null) {
+                Spacer(Modifier.height(12.dp))
+                Group {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable(enabled = live && !busy) { acts.adding = true }.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(stringResource(R.string.plugin_install), color = p.accText, fontSize = 16.sp)
+                    }
+                    RowLine()
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable(enabled = live && !busy) { acts.run { acts.store.outdated() } }.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(stringResource(R.string.check_updates), color = p.accText, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        if (busy) Spinner(16.dp)
+                    }
+                }
+            }
+            Spacer(Modifier.navigationBarsPadding().height(24.dp))
+        }
+    }
+}
+
+/** 一个插件：名称和状态，版本、程序、提供的组，来源；另装的点开看介绍，下面一排是常用的，少用的收在「更多」里。 */
+@Composable
+private fun PluginCard(line: PluginLine, on: Boolean, acts: PluginActs, onOpen: () -> Unit, onMore: () -> Unit) {
+    // 内置的多半没有能点的：「更多」放在旁边，不另占一排
+    val bare = line.builtin && line.settings == null
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CardText(line, Modifier.weight(1f).then(if (line.builtin) Modifier else Modifier.clickable(onClick = onOpen)))
+        if (bare) MoreDots(on, onMore)
+    }
+    if (bare) return
+    RowLine()
+    val p = kuai
+    if (line.working.isNotEmpty()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        ) {
+            Spinner(15.dp)
+            Text(line.working, color = p.mute, fontSize = 14.sp)
+        }
+        return
+    }
+    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.End, verticalArrangement = Arrangement.Center) {
+        line.enable?.let { ask ->
+            TextButton(onClick = { acts.enabling = line }, enabled = on) {
+                Text(ask.label, color = p.accText, fontWeight = if (ask.primary) FontWeight.SemiBold else null)
+            }
+        }
+        if (line.settings != null) {
+            TextButton(onClick = { acts.setting = line }, enabled = on) { Text(stringResource(R.string.settings), color = p.fg) }
+        }
+        if (line.disable) {
+            TextButton(onClick = { acts.disable(line.name) }, enabled = on) { Text(stringResource(R.string.disable), color = p.fg) }
+        }
+        if (line.update) {
+            val fresh = line.newer.isNotEmpty()
+            TextButton(onClick = { acts.update(line.name) }, enabled = on) {
+                Text(
+                    stringResource(R.string.update_now),
+                    color = if (fresh) p.accText else p.fg,
+                    fontWeight = if (fresh) FontWeight.SemiBold else null,
+                )
+            }
+        }
+        MoreDots(on, onMore)
+    }
+}
+
+@Composable
+private fun MoreDots(on: Boolean, onClick: () -> Unit) {
+    val label = stringResource(R.string.more)
+    Box(
+        Modifier.size(48.dp).clip(CircleShape).clickable(enabled = on, onClick = onClick).semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) { Ico(R.drawable.ic_ellipsis_vertical, kuai.mute, size = 19.dp) }
+}
+
+@Composable
+private fun CardText(line: PluginLine, modifier: Modifier) {
+    val p = kuai
+    Column(modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 line.name,
@@ -340,7 +481,7 @@ private fun PluginCard(line: PluginLine, busy: Boolean, onEnable: () -> Unit, on
                     modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(p.accText.copy(alpha = 0.14f)).padding(horizontal = 7.dp, vertical = 1.dp),
                 )
             }
-            Text(line.state, color = tone, fontSize = 13.sp, textAlign = TextAlign.End)
+            Text(line.state, color = toneColor(line.tone), fontSize = 13.sp, textAlign = TextAlign.End)
         }
         val about = listOf(line.version, line.program, line.groups, line.resident).filter { it.isNotEmpty() }.joinToString(" · ")
         if (about.isNotEmpty()) {
@@ -360,37 +501,26 @@ private fun PluginCard(line: PluginLine, busy: Boolean, onEnable: () -> Unit, on
         if (line.note.isNotEmpty()) {
             Text(line.note, color = if (line.tone == "bad") p.red else p.mute, fontSize = 12.5.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp))
         }
+        if (line.failed.isNotEmpty()) {
+            Text(line.failed, color = p.red, fontSize = 12.5.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp))
+        }
     }
-    if (line.builtin && line.settings == null) return
-    RowLine()
-    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.End) {
-        line.enable?.let { ask ->
-            TextButton(onClick = onEnable, enabled = !busy) {
-                Text(ask.label, color = p.accText, fontWeight = if (ask.primary) FontWeight.SemiBold else null)
-            }
-        }
-        if (line.settings != null) {
-            TextButton(onClick = { onDo("settings") }, enabled = !busy) { Text(stringResource(R.string.settings), color = p.fg) }
-        }
-        if (line.disable) {
-            TextButton(onClick = { onDo("disable") }, enabled = !busy) { Text(stringResource(R.string.disable), color = p.fg) }
-        }
-        if (line.update) {
-            val fresh = line.newer.isNotEmpty()
-            TextButton(onClick = { onDo("update") }, enabled = !busy) {
-                Text(
-                    stringResource(R.string.update_now),
-                    color = if (fresh) p.accText else p.fg,
-                    fontWeight = if (fresh) FontWeight.SemiBold else null,
-                )
-            }
-        }
-        if (line.copy) {
-            TextButton(onClick = { onDo("copy") }, enabled = !busy) { Text(stringResource(R.string.copy_to), color = p.fg) }
-        }
-        if (line.remove != null) {
-            TextButton(onClick = onRemove, enabled = !busy) { Text(stringResource(R.string.uninstall), color = p.red) }
-        }
+}
+
+/** 一个插件的「更多」。`inside`：在介绍里，那里没有一排按钮，都放这。 */
+@Composable
+private fun PluginMenu(line: PluginLine, onDone: () -> Unit, acts: PluginActs, inside: Boolean, onLog: () -> Unit) {
+    val pick = { run: () -> Unit ->
+        onDone()
+        run()
+    }
+    if (inside && line.disable) MenuRow(R.drawable.ic_power, stringResource(R.string.disable)) { pick { acts.disable(line.name) } }
+    if (inside && line.update) MenuRow(R.drawable.ic_circle_arrow_up, stringResource(R.string.update_now)) { pick { acts.update(line.name) } }
+    MenuRow(R.drawable.ic_file_text, stringResource(R.string.view_log)) { pick(onLog) }
+    if (line.copy) MenuRow(R.drawable.ic_copy, stringResource(R.string.copy_to)) { pick { acts.copying = line } }
+    if (line.remove != null) {
+        MenuSep()
+        MenuRow(R.drawable.ic_trash, stringResource(R.string.uninstall), danger = true) { pick { acts.remove(line) } }
     }
 }
 
@@ -407,6 +537,9 @@ internal fun PluginSettingsScreen(core: Core, host: String, name: String, ask: P
     var typed by remember { mutableStateOf(typedOf(ask.cells)) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 存下以后插件照新的起，正开着的要断
+    var closes by remember { mutableStateOf("") }
+    LaunchedEffect(name) { closes = call { core.pluginSaves(host, name) }.getOrDefault("") }
     Column(
         Modifier
             .fillMaxSize()
@@ -424,6 +557,9 @@ internal fun PluginSettingsScreen(core: Core, host: String, name: String, ask: P
         }
         // 在按钮上面：键盘开着也看得见
         ErrorLine(error)
+        if (closes.isNotEmpty()) {
+            Text(closes, color = p.mute, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.wide().padding(start = 18.dp, end = 18.dp, top = 6.dp))
+        }
         Column(Modifier.padding(16.dp)) {
             WideButton(stringResource(R.string.save), enabled = true, busy = busy) {
                 if (busy) return@WideButton
@@ -545,9 +681,9 @@ internal fun ProviderLines(core: Core, host: String, id: String) {
     Spacer(Modifier.height(8.dp))
 }
 
-/** 卸载前的确认：删什么；它存过数据的多一个勾选项（默认不删）。 */
+/** 卸载前的确认：会断开、关闭哪些（`closes`），删什么；它存过数据的多一个勾选项（默认不删）。 */
 @Composable
-private fun RemoveDialog(ask: RemoveAsk, onDismiss: () -> Unit, onRemove: (Boolean) -> Unit) {
+private fun RemoveDialog(ask: RemoveAsk, closes: String, onDismiss: () -> Unit, onRemove: (Boolean) -> Unit) {
     val p = kuai
     var data by remember { mutableStateOf(false) }
     AlertDialog(
@@ -556,7 +692,7 @@ private fun RemoveDialog(ask: RemoveAsk, onDismiss: () -> Unit, onRemove: (Boole
         title = { Text(ask.title, color = p.fg, fontSize = 18.sp) },
         text = {
             Column {
-                Text(ask.body, color = p.mute, fontSize = 15.sp)
+                Text(listOf(closes, ask.body).filter { it.isNotEmpty() }.joinToString("\n"), color = p.mute, fontSize = 15.sp)
                 if (ask.data.isNotEmpty()) {
                     // 勾选框自带 48dp 的点按区：往左挪，方框和上面的字对齐
                     Row(

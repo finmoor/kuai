@@ -35,6 +35,7 @@ use crate::keys::{Identity, KeySigner, Keys};
 use crate::prompts::PromptView;
 use crate::ssh::{self, KeyChanged, Line, Rejected, Session, Via, runtime};
 use crate::sshpage::SshPage;
+use crate::store::PluginStore;
 use crate::tasks::TaskView;
 use crate::term::{Shared, TermHandle, TermListener, TermPhase};
 use crate::view;
@@ -280,6 +281,8 @@ pub(crate) struct Inner {
     keep_ticker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// 插件正在做的
     pub(crate) jobs: Jobs,
+    /// 各台主机的「插件」管理页
+    pub(crate) stores: Mutex<HashMap<String, Arc<PluginStore>>>,
 }
 
 #[derive(uniffi::Object)]
@@ -332,6 +335,7 @@ impl Core {
                 foreground_tx: tokio::sync::watch::Sender::new(true),
                 keep_ticker: Mutex::new(None),
                 jobs: Jobs::default(),
+                stores: Mutex::default(),
             }),
         });
         crate::asks::install(&core.inner);
@@ -384,6 +388,7 @@ impl Core {
                 opened.1.extend(run.open_chats());
             }
             state.runs.clear();
+            self.inner.stores.lock().unwrap().clear();
             state.servers.clear();
             state.session = None;
             state.session_gen += 1;
