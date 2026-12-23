@@ -2429,6 +2429,8 @@ impl SshPage {
                     .right_0()
                     .bottom_0()
                     .occlude()
+                    // 盖住的地方不算在页面上，双击的第二下落在这里时照样认
+                    .capture_any_mouse_down(cx.listener(Self::double_click))
                     .shadow(vec![
                         BoxShadow::new(px(-14.), px(0.), hsla(0., 0., 0., shadow))
                             .blur_radius(px(34.)),
