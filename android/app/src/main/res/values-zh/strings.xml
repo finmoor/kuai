@@ -464,7 +464,6 @@
     <string name="web_failed">无法打开此页面</string>
     <string name="reload">重新加载</string>
     <string name="work_failed">「%1$s」失败</string>
-    <string name="from_plugin">插件 %1$s</string>
     <string name="advanced_options">高级选项</string>
     <string name="secret_from">从 %1$s 获取…</string>
     <string name="secret_from_source">从密钥来源获取…</string>

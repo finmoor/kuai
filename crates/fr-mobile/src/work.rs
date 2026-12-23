@@ -149,7 +149,8 @@ impl List {
             .filter(|one| one.slow && !self.asking.contains(&one.owner))
             .map(|one| JobView {
                 id: one.id,
-                name: one.job.name.clone(),
+                // 菜单、按钮上表示还要填的「…」不带
+                name: one.job.name.trim_end_matches('…').to_string(),
                 plugin: one.job.plugin.clone(),
                 progress: match &one.progress {
                     Some(progress) => fr_front::view::progress(progress),
@@ -270,7 +271,7 @@ mod tests {
         };
         let owner = |request| FormOwner { conn: 1, request };
         let (first, _keep) = list.add(owner(1), job("同步"));
-        let (second, mut stopped) = list.add(owner(2), job("删除"));
+        let (second, mut stopped) = list.add(owner(2), job("删除…"));
         assert!(list.cards().is_empty());
         list.at(second).unwrap().slow = true;
         list.at(first).unwrap().slow = true;
@@ -284,6 +285,7 @@ mod tests {
         assert_eq!(cards.len(), 2);
         assert_eq!(cards[0].progress.text, "正在执行…");
         assert_eq!(cards[1].progress.count, "3 / 8");
+        assert_eq!(cards[1].name, "删除");
         // 弹着表单等人填的那件不出
         list.asking = vec![owner(1)];
         assert_eq!(list.cards().len(), 1);

@@ -261,7 +261,7 @@ private fun ColumnScope.PageOpen(core: Core, host: HostView, tab: ViewTab, desk:
     if (drawn != null && state.lost) Strip(null, stringResource(R.string.term_connecting), spin = true)
     Box(Modifier.weight(1f).fillMaxWidth()) {
         when {
-            state.error.isNotEmpty() -> OpenFailed(core, host.id, tab, state.error, onManage) { handle.retry() }
+            state.error.isNotEmpty() -> OpenFailed(core, host.id, tab, state.error, live = !state.lost, onManage) { handle.retry() }
             drawn == null -> Waiting(if (state.lost) stringResource(R.string.term_connecting) else stringResource(R.string.plugin_starting, tab.plugin))
             listing -> SideList(side, state.ready) {
                 handle.select(it)
@@ -340,9 +340,10 @@ internal fun Waiting(text: String) {
 
 /** 没打开：起不来，或者插件说为什么（多半是还没填设置）。 */
 @Composable
-private fun OpenFailed(core: Core, host: String, tab: ViewTab, why: String, onManage: () -> Unit, onRetry: () -> Unit) {
+private fun OpenFailed(core: Core, host: String, tab: ViewTab, why: String, live: Boolean, onManage: () -> Unit, onRetry: () -> Unit) {
     var line by remember { mutableStateOf<PluginLine?>(null) }
     var setting by remember { mutableStateOf(false) }
+    var logging by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { call { core.plugins(host) }.onSuccess { list -> line = list.plugins.firstOrNull { it.name == tab.plugin } } }
     ViewNotes(
         R.drawable.ic_triangle_alert,
@@ -351,6 +352,7 @@ private fun OpenFailed(core: Core, host: String, tab: ViewTab, why: String, onMa
         buildList {
             add(stringResource(R.string.retry) to onRetry)
             if (line?.settings != null) add(stringResource(R.string.plugin_settings) to { setting = true })
+            add(stringResource(R.string.view_log) to { logging = true })
             add(stringResource(R.string.manage_plugins) to onManage)
         },
     )
@@ -361,6 +363,10 @@ private fun OpenFailed(core: Core, host: String, tab: ViewTab, why: String, onMa
             onRetry()
         }
         FullPage(close) { PluginSettingsScreen(core, host, tab.plugin, ask, onBack = close) { close() } }
+    }
+    if (logging) {
+        val close = { logging = false }
+        FullPage(close) { PluginLogScreen(core, host, tab.plugin, live, close) }
     }
 }
 
