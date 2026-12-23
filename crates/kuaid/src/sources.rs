@@ -91,6 +91,8 @@ pub fn start(shared: &Arc<Shared>) {
         let mut state = shared.sources.state.locked();
         state.configs = Stored::open(shared.workspaces.path().with_file_name(FILE));
     }
+    // 头一份名单里就写明有哪些来源、还没列出来：各端才分得清是没列还是没有了
+    shared.sources.lay(shared);
     let weak = Arc::downgrade(shared);
     let spawned = std::thread::Builder::new()
         .name("host-sources".into())
