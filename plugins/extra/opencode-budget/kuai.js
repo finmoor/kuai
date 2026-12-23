@@ -71,7 +71,7 @@ function fail(message, { code = codes.OTHER, en, retry } = {}) {
   return Object.assign(new Failure(message), { code, ...(en ? { en } : {}), ...(retry === undefined ? {} : { retry }) });
 }
 
-/** 写一行日志：进 kuaid 的日志，开发模式下 `kuai plugin log` 也看得到。 */
+/** 写一行日志：`kuai plugin log` 看得到，也进 kuaid 的日志。 */
 function log(...parts) {
   console.error(...parts);
 }

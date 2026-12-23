@@ -26,6 +26,8 @@ mod docs;
 mod forge;
 #[path = "plugins/library.rs"]
 mod library;
+#[path = "plugins/logs.rs"]
+mod logs;
 #[path = "plugins/oneshot.rs"]
 mod oneshot;
 #[path = "plugins/pages.rs"]
@@ -2690,7 +2692,12 @@ fn 选由谁做_记样本_更新_停用_卸载() {
     home.kuai(&screen);
     seen_by("pi-view");
 
-    // 把现在这一屏记成样本，核对时一起过
+    // 把现在这一屏记成样本，核对时一起过。程序的版本晚一点才认出来
+    home.wait("认出版本", || {
+        let taken = home.api("talk.sample", json!({ "term": term }));
+        let version = taken["inspect"]["version"].as_str()?;
+        (!version.is_empty()).then_some(())
+    });
     let record = [
         "plugin",
         "record",
@@ -4429,6 +4436,6 @@ fn 写插件时_不装也能问一句_写错的说得出是哪里() {
         ]);
     }
     let log = home.kuai(&["plugin", "log", "my-tool"]);
-    let told = "? command.run 的回答：无法识别的项：mesage";
+    let told = "· command.run 的回答：无法识别的项：mesage";
     assert_eq!(log.matches(told).count(), 1, "{log}");
 }

@@ -35,6 +35,7 @@ use super::running::{
 };
 use super::safe::{Owner, Safe};
 use super::secrets::own_refs;
+use super::trace::Journal;
 use crate::private::Stored;
 use crate::sync::LockExt as _;
 
@@ -318,6 +319,8 @@ pub struct Plugins {
     down: Mutex<HashMap<(String, Group), (String, Instant)>>,
     /// 各个插件里开着的东西
     pub opens: Opens,
+    /// 各个插件的日志，重起了接着记
+    journals: Mutex<HashMap<String, Arc<Journal>>>,
     /// 心跳了几次
     beats: AtomicU64,
     /// 都停了（[`Plugins::stop_all`]），不再起新的
@@ -358,6 +361,7 @@ impl Default for Plugins {
             failures: Mutex::default(),
             down: Mutex::new(HashMap::new()),
             opens: Opens::default(),
+            journals: Mutex::default(),
             beats: AtomicU64::new(0),
             closing: AtomicBool::new(false),
         }
@@ -507,6 +511,10 @@ impl Plugins {
 
     /// 记下 `name` 没起来（`quit`：起来过，没多久自己退了）。
     fn note_failed(&self, name: &str, error: RpcError, quit: bool) {
+        // 自己退了的，停它的时候记过了
+        if !quit {
+            self.journal(name).told(&error);
+        }
         let stamp = self.store.dev_stamp(name);
         let now = Instant::now();
         let mut failures = self.failures();
@@ -971,6 +979,18 @@ impl Plugins {
         starting.entry(name.to_string()).or_default().clone()
     }
 
+    /// `name` 的日志记在哪；还没有的起一份。
+    fn journal(&self, name: &str) -> Arc<Journal> {
+        let mut journals = self.journals.lock().unwrap_or_else(|e| e.into_inner());
+        journals.entry(name.to_string()).or_default().clone()
+    }
+
+    /// `plugin.log` 看的那一份；没装的是 None。
+    pub fn journal_of(&self, name: &str) -> Option<Arc<Journal>> {
+        let there = self.is_builtin(name) || self.store.all().iter().any(|one| one.name == name);
+        there.then(|| self.journal(name))
+    }
+
     /// 同 [`Self::get`]，给隔一会就来要一次的（会话的线程）用：刚才没起来的先歇着，回那次的错。
     pub fn steady(&self, name: &str) -> Result<Arc<Running>, RpcError> {
         match self.rest(name) {
@@ -1003,6 +1023,7 @@ impl Plugins {
         match alive() {
             Some(found) if Some(found.instance) == old => {
                 crate::daemon::log(&format!("插件 {name} 的文件变了，重新起它"));
+                found.note(|| tr("文件已更改，重新启动").to_string());
                 lock().remove(name);
                 found.stop();
                 self.refresh();
@@ -1042,7 +1063,6 @@ impl Plugins {
             }
             start.path = search_path();
             start.stamp = (dev.then(|| self.store.dev_stamp(name)).flatten()).unwrap_or_default();
-            start.trace = dev;
         }
         let mut host = Host::new(
             name,
@@ -1051,6 +1071,8 @@ impl Plugins {
             self.outside.clone(),
         );
         host.opens = self.opens.clone();
+        let dev = matches!(known.origin, Origin::Installed { dev: true, .. });
+        host.log_to(self.journal(name), dev);
         let started =
             Running::start(&known.manifest, &known.origin, start, host).inspect_err(|err| {
                 crate::daemon::log(&err.message);
@@ -1383,6 +1405,10 @@ impl Plugins {
         }
         self.retry(name);
         self.refresh();
+        if done.is_ok() {
+            // 有人正跟着看的，重新装上了接着看
+            self.journal(name).clear();
+        }
         done
     }
 
@@ -1559,12 +1585,17 @@ mod tests {
         // 几个一起等的：前面那个没起来，后面的不再各起一遍
         let lock = plugins.start_lock("broken");
         let held = lock.lock().unwrap();
+        let ready = Arc::new(std::sync::Barrier::new(4));
         let waiting: Vec<_> = (0..3)
             .map(|_| {
-                let plugins = plugins.clone();
-                std::thread::spawn(move || plugins.get("broken").is_err())
+                let (plugins, ready) = (plugins.clone(), ready.clone());
+                std::thread::spawn(move || {
+                    ready.wait();
+                    plugins.get("broken").is_err()
+                })
             })
             .collect();
+        ready.wait();
         std::thread::sleep(Duration::from_millis(100));
         drop(held);
         assert!(waiting.into_iter().all(|one| one.join().unwrap()));

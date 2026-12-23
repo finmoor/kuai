@@ -1,7 +1,5 @@
 //! `kuai plugin`：此主机上的插件（见 `crate::native` 的 `installed.rs`）：装、确认、选哪家程序由谁做。
 
-use std::time::Duration;
-
 use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::pair::computer_name;
@@ -26,7 +24,6 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             | PluginCmd::Check { .. }
             | PluginCmd::Index { .. }
             | PluginCmd::Call { .. }
-            | PluginCmd::Log { .. }
             | PluginCmd::Record { .. }
     );
     if local && super::client::remote().is_some() {
@@ -53,7 +50,16 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
     let mut client = Client::connect(true)?;
     match cmd {
         PluginCmd::Dev { dir } => dev(ctx, &mut client, &dir),
-        PluginCmd::Log { name, follow } => log(&mut client, &name, follow),
+        PluginCmd::Log { name, follow, tail } => {
+            let ask = api::LogAsk {
+                name,
+                follow,
+                limit: tail.unwrap_or(0),
+                // 整条都要：拿它当测试的数据
+                cut: usize::MAX,
+            };
+            log(ctx, &mut client, ask)
+        }
         PluginCmd::Record {
             session,
             dir,
@@ -1310,49 +1316,50 @@ fn dev(ctx: &Ctx, client: &mut Client, dir: &str) -> Result<()> {
     }
 }
 
-/// `kuai plugin log <名称>`：开发模式的插件收发的消息（常驻进程记在它数据目录里的那个文件）。
-fn log(client: &mut Client, name: &str, follow: bool) -> Result<()> {
-    use std::io::{Read as _, Seek as _, SeekFrom};
-
-    let list: Plugins = client.call_as(m::LIST, json!({}))?;
-    let one = find(&list, name)?;
-    if !one.dev {
-        return Err(out::failed(tr("只记录开发模式的插件收发的消息")));
-    }
-    let path = (crate::dirs::home_dir().join(".kuai/plugin-data"))
-        .join(name)
-        .join(crate::native::TRACE_FILE);
-    let mut at = 0u64;
-    loop {
-        match std::fs::File::open(&path) {
-            Ok(mut file) => {
-                let size = file.metadata().map_or(0, |meta| meta.len());
-                // 插件重起了、文件记满了：从头再读
-                if size < at {
-                    at = 0;
+/// `kuai plugin log <名称>`：插件的日志，最近的一段。
+fn log(ctx: &Ctx, client: &mut Client, ask: api::LogAsk) -> Result<()> {
+    use std::io::Write as _;
+    let offset = i64::from(crate::clock::now().clock.offset) * 60_000;
+    let print = |log: api::Log| -> bool {
+        let mut out = out::stdout();
+        for line in log.lines {
+            let written = match ctx.json {
+                true => writeln!(out, "{}", json!(line)),
+                false => {
+                    let day = (line.at as i64 + offset).rem_euclid(86_400_000);
+                    let (secs, millis) = (day / 1000, day % 1000);
+                    let (hour, minute, second) = (secs / 3600, secs / 60 % 60, secs % 60);
+                    let more = match line.size {
+                        0 => String::new(),
+                        size => tf!("…（共 {size}）", size = out::bytes(size)),
+                    };
+                    writeln!(
+                        out,
+                        "{hour:02}:{minute:02}:{second:02}.{millis:03} {} {}{more}",
+                        line.kind.mark(),
+                        line.text
+                    )
                 }
-                if size > at && file.seek(SeekFrom::Start(at)).is_ok() {
-                    let mut bytes = Vec::new();
-                    let _ = file.take(size - at).read_to_end(&mut bytes);
-                    // 只输出整行，剩下的半行下次再读
-                    let whole = bytes
-                        .iter()
-                        .rposition(|byte| *byte == b'\n')
-                        .map_or(0, |end| end + 1);
-                    out!("{}", String::from_utf8_lossy(&bytes[..whole]));
-                    at += whole as u64;
-                }
+            };
+            if written.is_err() {
+                return false;
             }
-            Err(_) if !follow => {
-                return Err(out::failed(tr("尚无记录：插件还未运行过")));
-            }
-            Err(_) => {}
         }
-        if !follow {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(300));
+        out.flush().is_ok()
+    };
+    if ask.follow {
+        return client.stream(m::LOG, json!(ask), |chunk| {
+            Ok(print(serde_json::from_value(
+                chunk.result.unwrap_or_default(),
+            )?))
+        });
     }
+    let log: api::Log = client.call_as(m::LOG, json!(ask))?;
+    if log.lines.is_empty() && !ctx.json {
+        return Err(out::failed(tr("尚无记录：插件还未运行过")));
+    }
+    print(log);
+    Ok(())
 }
 
 /// `kuai plugin record <会话> <目录> <样本>`：把终端现在的一屏存成 `<目录>/samples/<程序版本>/<样本>.json`。

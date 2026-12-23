@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use fr_core::exec::Tree;
 use fr_core::form;
 use fr_core::i18n::tr;
+use fr_core::plugins::LogKind;
 use fr_core::tf;
 use fr_core::uses::Uses;
 use fr_plugin::manifest::{Manifest, Os};
@@ -27,7 +28,7 @@ use serde_json::{Value, json};
 use super::caller;
 use super::host::{Doing, Host, Lane, Limit};
 use super::pages::Mail;
-use super::trace::{Seen, Sent, Trace};
+use super::trace::{Seen, Sent};
 
 /// 握手最多等多久。磁盘慢的电脑头一次载入 Node.js 就要十来秒
 pub const HANDSHAKE: Duration = Duration::from_secs(30);
@@ -85,8 +86,6 @@ pub struct Start {
     pub path: Option<String>,
     /// 开发模式的：起它时目录的样子
     pub stamp: String,
-    /// 收发的消息记下来
-    pub trace: bool,
     /// 插件的设置现在填的
     pub settings: form::Values,
 }
@@ -153,7 +152,7 @@ pub fn both(words: impl Fn() -> String) -> RpcError {
 
 /// 插件自己退了。
 pub fn exited() -> RpcError {
-    both(|| tr("插件已退出，请运行 kuai log 查看日志").to_string())
+    both(|| tr("插件已退出，请查看插件日志").to_string())
 }
 
 /// 要一直盯着的请求数：丢掉就减一。
@@ -192,7 +191,7 @@ impl Running {
         manifest: &Manifest,
         origin: &Origin,
         start: Start,
-        mut host: Host,
+        host: Host,
     ) -> Result<Arc<Running>, RpcError> {
         let name = manifest.name.clone();
         let inbox: Arc<Inbox> = Arc::default();
@@ -211,9 +210,6 @@ impl Running {
                         dir.display()
                     ));
                 }
-                let masks = host.masks.clone();
-                host.trace = (start.data.as_deref().filter(|_| start.trace))
-                    .map(|dir| Trace::open(dir, masks));
                 let host = Arc::new(host);
                 let command = external(manifest, dir, &start)?;
                 let (peer, child) = spawn_process(command, &name, inbox.clone(), host.clone())?;
@@ -257,6 +253,7 @@ impl Running {
             }
         };
         crate::daemon::log(&format!("agent 实现 {} 起来了", manifest.label()));
+        (host.trace).note(|| tf!("已启动：{plugin}", plugin = manifest.label()));
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Ok(Arc::new(Running {
             label: manifest.label(),
@@ -459,6 +456,7 @@ impl Running {
         let sent = self.pings.load(Ordering::SeqCst);
         if sent.saturating_sub(self.inbox.pongs.load(Ordering::SeqCst)) >= MISSED {
             crate::daemon::log(&format!("agent 实现 {} 没有回心跳，结束它", self.label));
+            self.note(|| tr("没有响应，将结束").to_string());
             return false;
         }
         let n = self.pings.fetch_add(1, Ordering::SeqCst) + 1;
@@ -467,6 +465,11 @@ impl Running {
     }
 
     /// 关了它的标准输入：插件读到头就自己退。
+    /// kuaid 对它说的一句，进它的日志。
+    pub fn note(&self, words: impl Fn() -> String) {
+        self.host.trace.note(words);
+    }
+
     #[cfg(test)]
     pub fn close(&self) {
         self.peer.close();
@@ -474,7 +477,17 @@ impl Running {
 
     /// 结束它，连同它起的进程：先让它自己退，等不到就结束。
     pub fn stop(&self) {
-        self.dead.store(true, Ordering::SeqCst);
+        let quit = self.quit();
+        if !self.dead.swap(true, Ordering::SeqCst) {
+            let said = || {
+                if quit {
+                    tr("已退出")
+                } else {
+                    tr("已停止")
+                }
+            };
+            self.note(|| said().to_string());
+        }
         self.peer.close();
         let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(child) = child {
@@ -601,6 +614,7 @@ fn read_from(
                 if line.len() >= rpc::LINE {
                     // 不读了就算断开，跟着结束它
                     log("发来的一行超过 64 MB，结束它");
+                    (host.trace).note(|| tr("发来的一行超过 64 MB，不再读取").to_string());
                 } else if strays <= STRAYS {
                     let line = host.masks.text(&stray(line));
                     log(&format!("往标准输出写了不是消息的一行：{line}"));
@@ -825,7 +839,7 @@ fn spawn_builtin(
     spawn_process(command, name, inbox, host)
 }
 
-/// 起插件进程：标准输入输出接成管子，标准错误输出进日志。开发模式的收发的每一行另记一份。
+/// 起插件进程：标准输入输出接成管子，标准错误输出进日志。收发的每一行都记进它自己的那一份（[`Trace`]）。
 fn spawn_process(mut command: Command, name: &str, inbox: Arc<Inbox>, host: Arc<Host>) -> Spawned {
     command
         .stdin(Stdio::piped())
@@ -847,19 +861,9 @@ fn spawn_process(mut command: Command, name: &str, inbox: Arc<Inbox>, host: Arc<
     };
     let stdout = BufReader::new(stdout);
     let (trace, masks) = (host.trace.clone(), host.masks.clone());
-    let peer = match &trace {
-        Some(trace) => {
-            let peer = Peer::new(Sent::new(stdin, trace.clone()));
-            let seen = Seen::new(stdout, trace.clone());
-            read_from(peer.clone(), seen, inbox, host);
-            peer
-        }
-        None => {
-            let peer = Peer::new(stdin);
-            read_from(peer.clone(), stdout, inbox, host);
-            peer
-        }
-    };
+    let peer = Peer::new(Sent::new(stdin, trace.clone()));
+    let seen = Seen::new(stdout, trace.clone());
+    read_from(peer.clone(), seen, inbox, host);
     let label = name.to_string();
     let _ = std::thread::Builder::new()
         .name(format!("plugin-{name}-err"))
@@ -868,9 +872,7 @@ fn spawn_process(mut command: Command, name: &str, inbox: Arc<Inbox>, host: Arc<
             rpc::lines(BufReader::new(stderr), STDERR, |line, cut| {
                 let line = if cut { whole(line) } else { line };
                 let line = masks.text(&crate::launch_env::text_of(line));
-                if let Some(trace) = &trace {
-                    trace.line('!', line.as_bytes());
-                }
+                trace.line(LogKind::Stderr, line.as_bytes(), line.len());
                 let more = if cut { "…" } else { "" };
                 crate::daemon::log(&format!("[{label}] {line}{more}"));
                 true

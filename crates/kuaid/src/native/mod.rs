@@ -67,7 +67,6 @@ pub use source::{is_git, split_login};
 use talk::Talk;
 pub use talk::plain_screen;
 pub use talk::{Limited as Hit, Pending as Asked, Picks, Wanted};
-pub use trace::FILE as TRACE_FILE;
 
 use crate::out::Outbox;
 use crate::term::{Procs, Registry, Session};

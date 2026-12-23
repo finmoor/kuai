@@ -166,5 +166,5 @@ kuai plugin config http-trigger token    # 随后输入口令
 kuai task add --name 部署 --repo - --command claude --prompt '拉取最新代码并部署' --on http --with path=deploy --enabled yes
 kuai task show 部署                      # 没盯上的写着原因
 kuai task runs 部署                      # 运行了没有、触发原因
-kuai plugin log http-trigger -f          # 开发模式的才看得到收发的消息
+kuai plugin log http-trigger -f          # 报了什么、收没收
 ```
