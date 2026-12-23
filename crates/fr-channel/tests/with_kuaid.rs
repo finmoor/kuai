@@ -36,7 +36,7 @@ use fr_core::tasks::TaskFile;
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
 
-const TIMEOUT: Duration = Duration::from_secs(30);
+const TIMEOUT: Duration = Duration::from_secs(90);
 
 fn kuaid_bin() -> PathBuf {
     if let Some(bin) = std::env::var_os("KUAID_BIN") {
