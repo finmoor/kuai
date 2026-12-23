@@ -28,6 +28,7 @@ pub mod open;
 mod pages;
 mod plugins;
 mod points;
+pub mod runners;
 mod running;
 mod safe;
 mod search;
@@ -198,6 +199,8 @@ struct Inner {
     searches: search::Searches,
     oneshots: oneshot::Oneshots,
     pages: pages::Pages,
+    /// 放进运行环境里、还没收拾的
+    wraps: runners::Runs,
     /// 各个终端（[`Native::start`]）：插件往里插字、问有哪些会话
     terms: std::sync::OnceLock<Registry>,
     talks: Mutex<HashMap<String, Entry>>,
@@ -737,11 +740,6 @@ impl Native {
         options: std::collections::BTreeMap<String, serde_json::Value>,
         resume: Option<Ref>,
     ) -> Result<Plan> {
-        let plugin = self.session_plugin(program)?;
-        let method = match resume {
-            Some(_) => "resume",
-            None => "launch",
-        };
         let ask = LaunchAsk {
             ctx: Ctx {
                 user: User {
@@ -753,7 +751,17 @@ impl Native {
             reference: resume,
             ..LaunchAsk::default()
         };
-        plugin.call(method, &ask).map_err(|err| {
+        self.ask_plan(program, &ask)
+    }
+
+    /// 照 `ask` 问 `program` 的启动计划：写了接着哪个对话的问 `resume`。
+    fn ask_plan(&self, program: &str, ask: &LaunchAsk) -> Result<Plan> {
+        let plugin = self.session_plugin(program)?;
+        let method = match ask.reference {
+            Some(_) => "resume",
+            None => "launch",
+        };
+        plugin.call(method, ask).map_err(|err| {
             use fr_plugin::rpc::RpcError;
             let label = || Program::by_id(program).map_or(program, |found| found.label());
             // 没做这个方法的：用 Rust 写的回「不支持」
@@ -1555,7 +1563,8 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
                     checking.plugins.check_updates(false);
                 });
         }
-        scan(&inner, &terms);
+        let procs = scan(&inner, &terms);
+        runners::sweep(&inner, &terms, procs.as_ref());
         observe(&inner, &terms);
         inner.triggers.poll(&inner.plugins);
         inner.plugins.opens.revive(&inner.plugins);
@@ -1603,8 +1612,9 @@ fn observe(inner: &Arc<Inner>, terms: &Registry) {
     inner.notices.observe(&inner.plugins, &talks, &describe);
 }
 
-/// 看一遍各个终端：里面起了认得的 AI 程序的开一个 [`Talk`]，程序退出、换了一个进程的结束原来的。
-fn scan(inner: &Arc<Inner>, terms: &Registry) {
+/// 看一遍各个终端：里面起了认得的 AI 程序的开一个 [`Talk`]，程序退出、换了一个进程的结束原来的。回这次看的进程
+/// 表，没有终端的没看。
+fn scan(inner: &Arc<Inner>, terms: &Registry) -> Option<Procs> {
     let sessions = terms.all();
     // 没有终端时不拍进程表
     if sessions.is_empty()
@@ -1614,21 +1624,20 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) {
             .unwrap_or_else(|e| e.into_inner())
             .is_empty()
     {
-        return;
+        return None;
     }
     let procs = Procs::take();
-    let mut found: HashMap<String, (Arc<Session>, Program, u32, Vec<String>)> = HashMap::new();
+    let mut found: HashMap<String, (Arc<Session>, Found)> = HashMap::new();
     for session in sessions {
-        if let Some((program, pid, argv)) = detect(inner, &session, &procs) {
-            found.insert(session.id.clone(), (session, program, pid, argv));
+        if let Some(one) = detect(inner, &session, &procs) {
+            found.insert(session.id.clone(), (session, one));
         }
     }
     let running: HashSet<String> = found.keys().cloned().collect();
     let mut talks = inner.talks.lock().unwrap_or_else(|e| e.into_inner());
     talks.retain(|term, entry| {
-        let same = (found.get(term)).is_some_and(|(_, program, pid, _)| {
-            *program == entry.talk.program && *pid == entry.talk.pid
-        });
+        let same = (found.get(term))
+            .is_some_and(|(_, one)| one.program == entry.talk.program && one.pid == entry.talk.pid);
         match same {
             true => entry.missed = 0,
             false => entry.missed += 1,
@@ -1640,7 +1649,7 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) {
         }
         !gone
     });
-    for (term, (session, program, pid, argv)) in found {
+    for (term, (session, one)) in found {
         if talks.contains_key(&term) {
             continue;
         }
@@ -1650,7 +1659,7 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) {
             *run += 1;
             *run
         };
-        let talk = Talk::new(&session, program, pid, argv, run, inner.plugins.clone());
+        let talk = Talk::new(&session, one, run, inner.plugins.clone());
         // 「新建对话」开的：启动时选的先照着显示，替人拿着的第一句话接着报
         let (first, picks) = {
             let pending = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -1678,6 +1687,7 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) {
     }
     drop(talks);
     inner.settle(&running);
+    Some(procs)
 }
 
 /// 这家的 agent 实现给不给「能选什么」。
@@ -1733,9 +1743,19 @@ fn ask_caps(inner: &Inner, talk: Arc<Talk>) {
 
 /// 这个终端里在跑哪家认得的 AI 程序、是哪个进程（它自己的那个，不是 shell 和包装脚本）。SSH 会话、
 /// 休眠的、结束了的不看。
-fn detect(inner: &Inner, session: &Session, procs: &Procs) -> Option<(Program, u32, Vec<String>)> {
+fn detect(inner: &Inner, session: &Session, procs: &Procs) -> Option<Found> {
     if session.ssh.is_some() || session.asleep().is_some() {
         return None;
+    }
+    // 在运行环境里：看得到的只有包好的那条命令
+    if let Some((pid, wrapped)) = session.inside(procs) {
+        return Some(Found {
+            program: Program::by_bin(&wrapped.program)
+                .filter(|program| inner.plugins.knows(program.id))?,
+            pid,
+            argv: wrapped.argv.clone(),
+            wrapped: Some(wrapped),
+        });
     }
     let shell = session.shell_pid()?;
     let names = session.running(procs);
@@ -1748,9 +1768,22 @@ fn detect(inner: &Inner, session: &Session, procs: &Procs) -> Option<(Program, u
         .into_iter()
         .find_map(|pid| {
             let name = crate::term::process_name(procs, pid)?;
-            (Program::by_bin(&name) == Some(program))
-                .then(|| (program, pid, crate::term::process_args(pid)))
+            (Program::by_bin(&name) == Some(program)).then(|| Found {
+                program,
+                pid,
+                argv: crate::term::process_args(pid),
+                wrapped: None,
+            })
         })
+}
+
+/// 终端里在跑的程序（[`detect`]）。
+struct Found {
+    program: Program,
+    /// 它的进程；在运行环境里的是包好的那条命令
+    pid: u32,
+    argv: Vec<String>,
+    wrapped: Option<runners::Wrapped>,
 }
 
 #[cfg(test)]

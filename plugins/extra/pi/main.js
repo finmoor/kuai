@@ -71,8 +71,9 @@ function plan(ask, resume) {
     if (!file) throw lost();
     argv.push("--session", file);
     conversation = reference.conversation;
-  } else {
-    // 会话号自己定：说第一句话之前 pi 不写记录文件，定了号才认得出是哪次运行
+  } else if (ask.conversation || !ask.runner) {
+    // 会话号自己定：说第一句话之前 pi 不写记录文件，定了号才认得出是哪次运行。在运行环境里而没给号的，命令里已经
+    // 写着接哪个对话
     conversation = ask.conversation || crypto.randomUUID();
     argv.push("--session-id", conversation);
   }
@@ -91,7 +92,15 @@ function plan(ask, resume) {
     ...(conversation ? { conversation } : {}),
     ready_ms: 60000,
     refused,
+    ...(ask.runner ? { mounts: mounts(ask.ctx ?? {}, argv) } : {}),
   };
+}
+
+/** 带进运行环境的：配置目录（登录、设置、会话），和另放在别处的会话目录。 */
+function mounts(ctx, argv) {
+  const dirs = [sessions.agentDir(ctx.env), sessions.movedTo(ctx.cwd ?? "", argv, ctx.env)].filter(Boolean);
+  for (const dir of dirs) fs.mkdirSync(dir, { recursive: true });
+  return dirs.map((dir) => ({ path: dir, mode: "rw", kind: "config" }));
 }
 
 /** `pi --list-models` 打印的表里的各个模型。一个也没有时 pi 打印的是一段说明，不是表：回空的。 */

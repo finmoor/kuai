@@ -347,15 +347,19 @@ fn leading_env(command: &str) -> Vec<(String, String)> {
         let Some((name, value)) = text.split_once('=') else {
             return env;
         };
-        let assignment = !name.is_empty()
-            && !name.starts_with(|c: char| c.is_ascii_digit())
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !assignment {
+        if !is_env_name(name) {
             return env;
         }
         env.push((name.to_string(), unquote(value)));
         at = end;
     }
+}
+
+/// `name` 能当环境变量的名字。
+pub(crate) fn is_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Claude Code 的 `--settings` 里设的环境变量（`--settings '{"env":{"CLAUDE_CONFIG_DIR":"…"}}'`：
@@ -642,6 +646,11 @@ impl Launch {
 
     /// kuaid 替用户输入的整行：[`Launch::line`] 之外再加程序表里界面上不写的参数（[`Args::typed`]）。
     pub fn typed_line(&self, shell: Shell) -> String {
+        self.typed().line(shell)
+    }
+
+    /// 命令加上程序表里界面上不写的参数（[`Args::typed`]）。
+    pub fn typed(&self) -> Launch {
         let mut launch = self.clone();
         let typed = Program::with_args(&launch.command).and_then(|program| program.args());
         if let Some(typed) = typed
@@ -651,7 +660,25 @@ impl Launch {
             launch.command.push(' ');
             launch.command.push_str(typed);
         }
-        launch.line(shell)
+        launch
+    }
+
+    /// 换成运行环境包好的命令 `outer`：看不出里面是哪家了，提示词怎么传照原来的写。`last`：里面的参数在最后，
+    /// 提示词能接着写；不能的改成粘贴。
+    pub fn wrapped(&self, outer: String, last: bool) -> Launch {
+        Launch {
+            command: outer,
+            prompt: match last {
+                true => self.prompt,
+                false => PromptVia::Paste,
+            },
+            prompt_flag: match self.prompt_place() {
+                Place::Dashes => "--".to_string(),
+                Place::Equals(flag) | Place::Flag(flag) => flag.to_string(),
+                Place::Last => String::new(),
+            },
+            exits: self.exits,
+        }
     }
 
     /// 在 shell 里输入的整行。提示词是粘贴的（含 [`Launch::prompt_via`] 改成粘贴的）就只有命令。

@@ -5629,5 +5629,16 @@
   "claude、codex、opencode 等": "claude, codex, opencode, etc.",
   "省略时使用程序的默认模型；可用的见 kuai models": "Omit to use the program's default model; see kuai models for the available ones",
   "取消指定，优先使用默认预设中的程序": "Clear the choice and prefer the program of the default preset",
-  "一次性问答（生成提交说明等）使用的程序和模型": "Program and model for one-shot prompts, such as generating commit messages"
+  "一次性问答（生成提交说明等）使用的程序和模型": "Program and model for one-shot prompts, such as generating commit messages",
+  "未写明要运行的程序": "No program to run was given",
+  "运行环境中只能运行单条命令，不能包含管道、重定向或变量：{command}": "Only a single command can run in an environment, without pipes, redirections or variables: {command}",
+  "列出可用的运行环境（由插件提供）": "List the available environments (provided by plugins)",
+  "在运行环境中运行，如 \"docker image=node:22\"（见 kuai session runners）；preset 表示按预设（默认），- 表示不使用。步骤仍在主机上运行": "Run in an environment, e.g. \"docker image=node:22\" (see kuai session runners); preset follows the preset (default), - uses none. Steps still run on the host",
+  "在运行环境中运行，如 docker 或 \"docker image=node:22\"（见 kuai session runners）；- 表示不使用": "Run in an environment, e.g. docker or \"docker image=node:22\" (see kuai session runners); - uses none",
+  "运行环境|参数名": "environment",
+  "运行环境要填的项，可重复，如 --with image=node:22": "A value for the environment, repeatable, e.g. --with image=node:22",
+  "没有可用的运行环境，请先安装并启用提供运行环境的插件": "No environments are available. Install and enable a plugin that provides one",
+  "使用 --runner 时须指定 --preset 或要运行的命令": "--runner requires --preset or a command to run",
+  "此运行环境不支持传入提示词": "This environment cannot take a prompt",
+  "运行环境|字段": "Environment"
 }

@@ -94,6 +94,10 @@ pub struct Task {
     /// 等人回答、额度用完、没成时怎么办，自动回答
     #[serde(default)]
     pub rules: Rules,
+    /// 在运行环境里运行（[`crate::protocol::CAP_RUNNERS`]）：没说的照它的预设现在选的，编号是空的就是不用。
+    /// 运行前后的步骤、准备命令仍在主机上运行
+    #[serde(default)]
+    pub runner: Option<crate::runners::Picked>,
     #[serde(default = "yes")]
     pub enabled: bool,
     #[serde(default)]
@@ -592,6 +596,9 @@ pub struct Run {
     /// 终端里直接运行命令，运行完就结束（[`Task::direct`]）；退出码在 `exit`
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub direct: bool,
+    /// 在哪个运行环境里运行的，带着插件给的那一句
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<crate::runners::Picked>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<i32>,
     /// 怎么结束的；没有步骤、不是命令类的不记
@@ -1285,7 +1292,7 @@ pub fn keep_unknown(ops: &mut [TaskOp], file: &TaskFile, client: &str) {
 }
 
 /// 不认得就不会写出来的几项（认得的总是写，见 [`Task::job`]）
-const LATER: [&str; 4] = ["job", "before", "after", "rules"];
+const LATER: [&str; 5] = ["job", "before", "after", "rules", "runner"];
 
 /// 发来的 `task.apply`（没解析的）里整个换掉的任务少了 [`LATER`] 里的：发来的一方不认得，照存着的补上。
 pub fn fill_absent(params: &mut serde_json::Value, file: &TaskFile) {
@@ -1767,6 +1774,7 @@ mod tests {
             notify_done: false,
             rev: 0,
             on: None,
+            runner: None,
         }
     }
 

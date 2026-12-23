@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use fr_core::claude_code::valid_session;
-use fr_plugin::proto::{EnvPlan, LaunchAsk, Plan, Ref, Refused, WithPrompt};
+use fr_plugin::proto::{EnvPlan, LaunchAsk, Mount, Plan, Ref, Refused, WithPrompt};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::Reply;
 use serde_json::Value;
@@ -112,6 +112,17 @@ pub fn plan(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
     }
     let mut with_prompt = argv.clone();
     with_prompt.extend(["--".to_string(), "{prompt}".to_string()]);
+    // 带进运行环境的：登录、配置、记录都在它的目录里
+    let mounts = match &ask.runner {
+        Some(_) => {
+            let mut ctx = ask.ctx.clone();
+            ctx.env.extend(env.set.clone());
+            let dir = crate::config::dir(&ctx);
+            let _ = std::fs::create_dir_all(&dir);
+            vec![Mount::rw("config", dir.to_string_lossy())]
+        }
+        None => Vec::new(),
+    };
     Ok(Plan {
         argv,
         with_prompt: Some(WithPrompt { argv: with_prompt }),
@@ -119,6 +130,7 @@ pub fn plan(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
         conversation,
         ready_ms: 90_000,
         refused,
+        mounts,
     })
 }
 
@@ -170,6 +182,20 @@ mod tests {
             "codex -p work -c check_for_update_on_startup=false \
              --dangerously-bypass-approvals-and-sandbox"
         );
+    }
+
+    #[test]
+    fn 运行环境里带它的目录() {
+        let home = std::env::temp_dir().join(format!("codex-mounts-{}", std::process::id()));
+        let mut one = ask(json!({}));
+        one.ctx.home = home.to_string_lossy().into_owned();
+        assert_eq!(plan(&one, None).unwrap().mounts, []);
+        one.runner = Some(Default::default());
+        let own = home.join(".codex");
+        let mounts = plan(&one, None).unwrap().mounts;
+        assert_eq!(mounts, [Mount::rw("config", own.to_string_lossy())]);
+        assert!(own.is_dir());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

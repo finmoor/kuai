@@ -253,6 +253,9 @@ fn stdio() {
 fn finish(shared: &conn::Shared) {
     // 要用连着的对话，先于停插件
     shared.archive.stop_all(shared);
+    shared
+        .native
+        .stop_runners(std::time::Duration::from_secs(8));
     shared.hosts.stop_all();
     shared.native.stop_all();
     shared.forwards.stop_all();

@@ -452,8 +452,10 @@ fn 页面_怪东西收拾过再给_退出了重新打开_终端不算会话() {
 
     // 退出了：说正在重起，照原来的 key、选着的那一项再开；点的那个请求报错，重起后能用
     let mut page = Viewing::new(&home, &["odd/blocks"]);
-    let first = noted().lines().last().unwrap().to_string();
-    let key = first.rsplit(' ').next().unwrap().to_string();
+    // 上一个页面的 close 可能晚到：只看 open
+    let opened = noted();
+    let first = opened.lines().rfind(|line| line.starts_with("open "));
+    let key = first.unwrap().rsplit(' ').next().unwrap().to_string();
     let ask = json!({ "view": key, "item": "b" });
     home.api("plugin.view.select", ask);
     page.until("又变了 b");

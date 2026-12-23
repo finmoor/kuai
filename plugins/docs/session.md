@@ -81,7 +81,23 @@ bins = ["pi"]
 - 做了画面组的，那一组也来一次，`group` 是 `screen`，`ctx` 里没有 `env`。
 - `pid` 是程序自己的进程（不是 shell，不是包装脚本），`argv` 是它的命令行，`started` 是它什么时候起的，查不到是 0。
 - `ctx.cwd` 是终端开在哪；`ctx.env` 里只有说东西放在哪的几个变量（程序表里的，或 `[program.config]` 的 `env`、`also` 写的），是程序现在用的；没设的没有。`ctx.version` 是程序的版本，`locate` 报过才有。`ctx.user.root` 是不是管理员（有的程序不让管理员用某种权限模式）。
-- `title` 是终端现在的标题，刚起来是空的。启动时指定了会话号的以后会放在 `conversation`，现在还没有，照命令行认。
+- `title` 是终端现在的标题，刚起来是空的。
+- 在[运行环境](runner.md)里的多一个 `runner`，`conversation` 是启动时指定的会话号；没有 `pid`：里面的进程从外面看不见。有 `conversation` 的照它认，没有的（指定不了会话号的程序）照 `ctx.cwd` 里 `started` 以后动过的记录认。
+
+```json
+{"jsonrpc": "2.0", "id": 24, "method": "session.open", "params": {
+  "at": {"session": "t14", "run": 1, "bind": 1, "serve": 1},
+  "group": "session",
+  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi", "argv": ["pi"], "user": {"root": false}},
+  "started": 1797870100000,
+  "argv": ["pi", "--session-id", "afb561dc-d9ef-4424-a1a5-924cf671e2e7"],
+  "title": "",
+  "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
+  "runner": {"key": "k3f0c9d2a1b77", "cwd": "/home/me/app"}
+}}
+{"jsonrpc": "2.0", "id": 24, "result": {}}
+```
+
 - 回了才会来问别的，所以在这里把 `at.session`、`at.run` 和要用的几样记下来。`at.run` 比手上的大就是新的一次，上一次记的都不要。
 
 ### `session.close`
@@ -285,7 +301,22 @@ bins = ["pi"]
 - `env.set` 加进终端的环境变量。
 - `ready_ms`：从启动到连上对话最多等多久，不到 30 秒的按 30 秒。
 - `refused`：选了、但这次用不上的，`why` 告诉用户为什么（`why_en` 是英文的）；有它就不启动。
-- `conversation`：定得下来的会话号。请求里也会有（由 kuaid 起号），两样现在都还没用上。
+- `conversation`：定得下来的会话号。
+- 要在[运行环境](runner.md)里起的，请求里有 `runner`。`conversation` 是 kuaid 起的会话号，指定得了的照它启动、原样回；没有它的是命令里已经写明接哪个对话，不要再指定。连不上主机上的进程，用得到的目录写进 `mounts`：配置、登录、记录都在哪，没有的先建好。只能在终端里用的在 `refused` 里写 `chat`。
+
+```json
+{"jsonrpc": "2.0", "id": 25, "method": "launch", "params": {
+  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi", "argv": ["pi"], "user": {"root": false}},
+  "options": {},
+  "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
+  "runner": {"key": "k3f0c9d2a1b77", "cwd": "/home/me/app"}
+}}
+{"jsonrpc": "2.0", "id": 25, "result": {
+  "argv": ["pi", "--session-id", "afb561dc-d9ef-4424-a1a5-924cf671e2e7"],
+  "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
+  "mounts": [{"path": "/home/me/.pi/agent", "mode": "rw", "kind": "config"}]
+}}
+```
 
 ### `resume`
 

@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use fr_core::claude_code::valid_session;
-use fr_plugin::proto::{EnvPlan, LaunchAsk, Plan, Ref, Refused, WithPrompt};
+use fr_plugin::proto::{EnvPlan, LaunchAsk, Mount, Plan, Ref, Refused, WithPrompt};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::Reply;
 
@@ -84,6 +84,10 @@ pub fn plan(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
     };
     let mut with_prompt = argv.clone();
     with_prompt.extend(["--".to_string(), "{prompt}".to_string()]);
+    let mounts = match &ask.runner {
+        Some(_) => mounts(ask, &env),
+        None => Vec::new(),
+    };
     Ok(Plan {
         argv,
         with_prompt: Some(WithPrompt { argv: with_prompt }),
@@ -91,7 +95,30 @@ pub fn plan(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
         conversation,
         ready_ms: 90_000,
         refused,
+        mounts,
     })
+}
+
+/// 带进运行环境的：配置目录（登录、记录都在里面）。用默认目录时登录的是谁、信任过哪些目录另记在主目录的
+/// `.claude.json`。
+fn mounts(ask: &LaunchAsk, env: &EnvPlan) -> Vec<Mount> {
+    let mut ctx = ask.ctx.clone();
+    ctx.env.extend(env.set.clone());
+    let dir = crate::config::dir(&ctx, &[]);
+    let _ = std::fs::create_dir_all(&dir);
+    let mut mounts = vec![Mount::rw("config", dir.to_string_lossy())];
+    if dir == crate::config::default(&ctx) {
+        let file = dir.with_extension("json");
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file);
+        if let Ok(mut made) = made {
+            let _ = std::io::Write::write_all(&mut made, b"{}");
+        }
+        mounts.push(Mount::rw("config", file.to_string_lossy()));
+    }
+    mounts
 }
 
 /// `--session-id` 只收 UUID。
@@ -142,6 +169,31 @@ mod tests {
         let plan = super::plan(&root, None).unwrap();
         assert_eq!(plan.argv.join(" "), "claude --verbose");
         assert_eq!(plan.refused[0].option, "mode");
+    }
+
+    #[test]
+    fn 运行环境里带配置目录_默认的还带主目录里的那个文件() {
+        let home = std::env::temp_dir().join(format!("claude-mounts-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut one = ask(json!({}));
+        one.ctx.home = home.to_string_lossy().into_owned();
+        assert_eq!(plan(&one, None).unwrap().mounts, []);
+        one.runner = Some(Default::default());
+        let path = |name: &str| home.join(name).to_string_lossy().into_owned();
+        assert_eq!(
+            plan(&one, None).unwrap().mounts,
+            [
+                Mount::rw("config", path(".claude")),
+                Mount::rw("config", path(".claude.json"))
+            ]
+        );
+        assert_eq!(std::fs::read(home.join(".claude.json")).unwrap(), b"{}");
+        one.ctx.env.insert("CLAUDE_CONFIG_DIR".into(), path("work"));
+        assert_eq!(
+            plan(&one, None).unwrap().mounts,
+            [Mount::rw("config", path("work"))]
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

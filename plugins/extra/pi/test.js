@@ -295,3 +295,15 @@ test("在程序里换到别的对话（/resume）：照屏幕上重画的那几�
   fs.utimesSync(two, new Date(blind.switched + 2000), new Date(blind.switched + 2000));
   assert.equal(sessions.locate(blind).file, one);
 });
+
+test("在运行环境里起：指定会话号，带上配置目录；命令里写着接哪个对话的不再指定", () => {
+  const dir = path.join(scratch(), "own");
+  const ask = { ctx: { cwd: "/work/demo", env: { PI_CODING_AGENT_DIR: dir } }, runner: { key: "k1", cwd: "/work/demo" } };
+  const fresh = plan({ ...ask, conversation: "c1" }, false);
+  assert.deepEqual([fresh.argv, fresh.conversation], [["pi", "--session-id", "c1"], "c1"]);
+  assert.deepEqual(fresh.mounts, [{ path: dir, mode: "rw", kind: "config" }]);
+  assert.ok(fs.existsSync(dir));
+  const again = plan({ ...ask, ctx: { ...ask.ctx, argv: ["pi", "--continue"] } }, false);
+  assert.deepEqual([again.argv, again.conversation], [["pi", "--continue"], undefined]);
+  assert.equal(plan({ ctx: ask.ctx }, false).mounts, undefined);
+});

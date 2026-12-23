@@ -4,10 +4,9 @@
 //! `git-publish/publish target=main`（编号不和别的重复时可以只写 `publish`）。
 
 use anyhow::Result;
-use fr_core::form::{self, Field, Values};
+use fr_core::form::Values;
 use fr_core::i18n::tr;
 use fr_core::steps::{self, End, Job, Kinds, Step, StepOutput, StepRun, When};
-use fr_core::task;
 use fr_core::task_text;
 use fr_core::tasks::{Outcome, Run, TaskFile, WorktreeBase};
 use fr_core::tf;
@@ -15,55 +14,12 @@ use serde_json::json;
 
 use super::super::client::Client;
 use super::super::out::{self, Ctx, Table};
+use super::super::pick::{fields, head, pick, values};
 
 /// 主机上能用的步骤、任务种类。
 pub fn kinds(client: &mut Client) -> Result<Kinds> {
     client.require(fr_core::protocol::CAP_STEPS)?;
     client.call_as(steps::KINDS, json!({}))
-}
-
-/// 第一个词，和后面的原文。
-fn head(text: &str) -> (&str, &str) {
-    let text = text.trim();
-    match text.split_once(char::is_whitespace) {
-        Some((head, rest)) => (head, rest.trim()),
-        None => (text, ""),
-    }
-}
-
-/// 第一个词说的是 `keys`（「插件/编号」）里的哪一种。
-fn pick<'a>(keys: impl Iterator<Item = &'a str>, wanted: &str) -> Result<&'a str> {
-    let keys: Vec<&str> = keys.collect();
-    let found: Vec<&str> = (keys.iter().copied())
-        .filter(|key| *key == wanted || key.split_once('/').is_some_and(|(_, id)| id == wanted))
-        .collect();
-    let names = |keys: &[&str]| -> String {
-        let own = format!("{}/", steps::OWN);
-        let shown: Vec<&str> = (keys.iter())
-            .map(|key| key.strip_prefix(&own).unwrap_or(key))
-            .collect();
-        shown.join(", ")
-    };
-    match found.as_slice() {
-        [key] => Ok(key),
-        [] => Err(out::usage(tf!(
-            "没有 {kind}，可用：{kinds}",
-            kind = wanted,
-            kinds = names(&keys)
-        ))),
-        _ => Err(out::usage(tf!(
-            "多个插件提供 {id}，请写成「插件名/{id}」",
-            id = wanted
-        ))),
-    }
-}
-
-/// `名称=值 …`：值里有空格的加引号。
-fn values(fields: &[Field], rest: &str) -> Result<Values> {
-    let values = super::super::notify::parse(fields, &task::words(rest))?;
-    let values = form::given(fields, &values);
-    form::check(fields, &values).map_err(out::usage)?;
-    Ok(values)
 }
 
 /// 命令写在后面的（`command [limit=30] npm ci`、`check …`）：整条原样。
@@ -158,13 +114,6 @@ pub fn print_kinds(ctx: &Ctx, client: &mut Client) -> Result<()> {
     if ctx.quiet {
         return out::ids(keys);
     }
-    let fields = |fields: &[Field]| -> String {
-        let shown = fields.iter().map(|field| match field.required {
-            true => field.id.clone(),
-            false => format!("[{}]", field.id),
-        });
-        shown.collect::<Vec<_>>().join(" ")
-    };
     let mut table = Table::new(&[tr("步骤"), tr("名称"), tr("时机"), tr("要填的")]);
     for kind in &kinds.steps {
         let when: Vec<&str> = kind.when.iter().map(|when| when.label()).collect();
@@ -297,6 +246,7 @@ pub fn print_step(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fr_core::form::Field;
     use fr_core::steps::{JobKind, StepKind};
 
     fn kinds() -> Kinds {

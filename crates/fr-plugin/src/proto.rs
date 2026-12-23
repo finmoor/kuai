@@ -50,7 +50,7 @@ pub struct Lanes {
 
 impl Lanes {
     /// 走 `act` 那条道的方法。
-    pub const ACT: [&str; 15] = [
+    pub const ACT: [&str; 17] = [
         "caps",
         "command.run",
         "connect.open",
@@ -61,6 +61,8 @@ impl Lanes {
         "oneshot",
         "quota",
         "reach.command",
+        "runner.done",
+        "runner.wrap",
         "secret.get",
         "secret.list",
         "sessions.search",
@@ -133,8 +135,9 @@ pub struct SessionOpen {
     pub group: Group,
     #[serde(default)]
     pub ctx: Ctx,
-    /// 这家程序自己的那个进程（不是 shell，不是包装脚本）
-    pub pid: u32,
+    /// 这家程序自己的那个进程（不是 shell，不是包装脚本）。在运行环境里的看不到，没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
     /// 它什么时候起的；查不到是 0
     #[serde(default)]
     pub started: u64,
@@ -142,9 +145,12 @@ pub struct SessionOpen {
     pub argv: Vec<String>,
     #[serde(default)]
     pub title: String,
-    /// 启动时指定的会话号。现在还不带，照命令行认
+    /// 启动时指定的会话号：在运行环境里的照它认。别的不带，照进程和命令行认
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// 在运行环境里
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<Inside>,
 }
 
 /// 通知 `bind.set`：这次运行连着的对话定下来了、换了。`at` 是新的。
@@ -324,6 +330,9 @@ pub struct LaunchAsk {
     /// 恢复时：恢复哪个对话
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub reference: Option<Ref>,
+    /// 要在运行环境里起：连不上主机上的进程，用到的目录写进 [`Plan::mounts`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<Inside>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -345,6 +354,9 @@ pub struct Plan {
     /// 给的选项里哪些这次用不上、为什么
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<Refused>,
+    /// 在运行环境里起时要带进去的：配置目录、记录在哪。没有的先建好；没建的不带
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mounts: Vec<Mount>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -560,6 +572,101 @@ pub struct JobPlan {
     pub env: BTreeMap<String, String>,
     /// 换个目录；空的不换
     #[serde(default)]
+    pub cwd: String,
+}
+
+/// `runner.wrap`：把程序 `argv` 包进运行环境。回 [`RunnerPlan`]；包不成的（镜像没有、没开）报错，写明为什么。里外
+/// 同一个用户、路径一样。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunnerAsk {
+    /// 这一次的编号，收拾时（`runner.done`）带上：小写字母、数字、`-`，能当容器的名字
+    pub key: String,
+    /// 清单里的编号
+    pub runner: String,
+    #[serde(default)]
+    pub values: fr_core::form::Values,
+    /// 里面运行的程序和参数。没写目录的照里面的 PATH 找
+    pub argv: Vec<String>,
+    /// 要带进去的环境变量：配置目录、代理、命令前面写的。起包好的命令时已经设好，只要让它们进得去
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    pub cwd: String,
+    #[serde(default)]
+    pub mounts: Vec<Mount>,
+    /// 接着终端：要能交互
+    #[serde(default)]
+    pub tty: bool,
+    #[serde(default)]
+    pub by: By,
+}
+
+/// 要带进运行环境的一处：里面也在 `path`。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mount {
+    /// 目录或文件，一定在
+    pub path: String,
+    #[serde(default)]
+    pub mode: MountMode,
+    /// 是什么：`repo` 仓库，`git` 工作树的主仓库的 Git 目录，`config` 程序的配置，`drop` 发给它的附件，
+    /// `handoff` 转交的记录
+    #[serde(default)]
+    pub kind: String,
+}
+
+impl Mount {
+    /// 能改的。
+    pub fn rw(kind: &str, path: impl Into<String>) -> Mount {
+        Mount {
+            path: path.into(),
+            mode: MountMode::Rw,
+            kind: kind.into(),
+        }
+    }
+
+    /// 只读的。
+    pub fn ro(kind: &str, path: impl Into<String>) -> Mount {
+        Mount {
+            mode: MountMode::Ro,
+            ..Mount::rw(kind, path)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MountMode {
+    Rw,
+    #[default]
+    Ro,
+}
+
+/// 包好的：替着原来的在终端里运行。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunnerPlan {
+    /// 程序和参数。程序没写目录的照用户登录 shell 的 PATH 找
+    pub argv: Vec<String>,
+    /// 另加的环境变量，只给包好的这条命令
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// 给人看的一句：`node:22-bookworm`
+    #[serde(default)]
+    pub label: String,
+}
+
+/// `runner.done`：程序退出了，或者没有起来，收拾掉 `runner.wrap` 留下的。做完再回；报错、没回的过一会儿再叫，
+/// kuaid 重启后也补叫，同一个 `key` 可能叫几次。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunnerDone {
+    pub key: String,
+    /// 清单里的编号
+    #[serde(default)]
+    pub runner: String,
+}
+
+/// 在运行环境里（`session.open`、`launch` 带着）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Inside {
+    pub key: String,
     pub cwd: String,
 }
 

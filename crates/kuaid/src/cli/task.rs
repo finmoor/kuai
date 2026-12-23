@@ -303,6 +303,12 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 Some(WorktreeBase::Remote) => tr("获取后从远程默认分支新建工作树"),
             };
             let [wait, quota, retry, answers] = rules::rows(&task.rules);
+            let presets = fr_core::preset::resolved(&client.store()?);
+            let preset = (presets.iter())
+                .find(|preset| task.job.is_none() && preset.id == task.preset.id)
+                .and_then(|preset| preset.runner.as_ref());
+            let runner = fr_core::runners::chosen(task.runner.as_ref(), preset);
+            let runner = super::pick::runner_text(&mut client, runner.as_ref());
             out::fields(&[
                 (tr("编号"), task.id.clone()),
                 (tr("名称"), task.name.clone()),
@@ -321,6 +327,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                         None => fr_core::task::shown_command(&task.launch.command),
                     },
                 ),
+                (trc("字段", "运行环境"), runner),
                 (tr("运行前检查"), task.check.clone()),
                 (tr("运行前的步骤"), steps::lines(&kinds, &task.before)),
                 (tr("运行后的步骤"), steps::lines(&kinds, &task.after)),
@@ -654,6 +661,7 @@ fn blank() -> Task {
         before: Vec::new(),
         after: Vec::new(),
         rules: Default::default(),
+        runner: None,
     }
 }
 
@@ -791,6 +799,12 @@ fn edit(
         // 和桌面一样：运行过停用了的一次性任务改了时间算重新安排（`--enabled` 另说的照它）
         task.enabled = task.enabled_after(&schedule);
         task.schedule = schedule;
+    }
+    if let Some(runner) = &fields.runner {
+        task.runner = match runner.trim() {
+            "preset" => None,
+            text => Some(super::pick::runner(client, text, &[])?),
+        };
     }
     if fields.job.is_some() || !fields.before.is_empty() || !fields.after.is_empty() {
         let kinds = steps::kinds(client)?;

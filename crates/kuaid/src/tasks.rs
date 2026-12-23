@@ -131,6 +131,17 @@ impl Paste {
             program: Program::of_command(&launch.command).map(Program::bin),
         })
     }
+
+    /// 运行环境包好的命令看不出是哪家：照包的时候认的。
+    fn inside(self, wrapped: Option<&crate::native::runners::Wrapped>) -> Paste {
+        match wrapped {
+            Some(wrapped) => Paste {
+                program: Program::by_bin(&wrapped.program).map(Program::bin),
+                ..self
+            },
+            None => self,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -493,9 +504,15 @@ impl Tasks {
             model: task.model.clone(),
             effort: task.effort.clone(),
             resume: session,
+            // 那次在哪里运行的还在哪里
+            runner: Some(run.runner.clone().unwrap_or_default()),
             ..Default::default()
         };
-        let chat = crate::conn::chat_open_native(shared, conn, open, made)?;
+        let more = crate::conn::ChatMore {
+            kept: made,
+            ..Default::default()
+        };
+        let chat = crate::conn::chat_open_native(shared, conn, open, more)?;
         self.own_chat(shared, id, &task.name, chat)
     }
 
@@ -1071,17 +1088,43 @@ impl Tasks {
             run.reason = note;
         }
         run.direct = task.direct();
+        let runner = runner_of(shared, task);
         // 直接运行的：命令经 shell，插件给的程序直接起
-        let (shell, program) = match (run.direct, &task.job) {
+        let (mut shell, mut program) = match (run.direct, &task.job) {
             (false, _) => (task.shell.clone(), None),
             (true, Some(job)) if job.plugged().is_some() => {
                 let about = fr_plugin::proto::TaskName {
                     id: task.id.clone(),
                     name: task.name.clone(),
                 };
-                (Vec::new(), Some(shared.native.job_plan(job, &cwd, about)?))
+                // 在运行环境里的，程序由那边找
+                let plan = (shared.native).job_plan(job, &cwd, about, runner.is_none())?;
+                (Vec::new(), Some(plan))
             }
             (true, _) => (direct_shell(task, &cwd), None),
+        };
+        let boxed = match runner {
+            Some(picked) => {
+                let boxed = box_task(shared, task, picked, &cwd, program.take(), given)?;
+                run.runner = Some(boxed.picked.clone());
+                Some(boxed)
+            }
+            None => None,
+        };
+        let own_shell = shell_kind(&task.shell);
+        let launch = match &boxed {
+            Some(boxed) if task.job.is_some() => {
+                program = Some(shared.native.boxed_program(boxed)?);
+                None
+            }
+            Some(boxed) => {
+                let launch = boxed.launch(&task.launch.typed(), own_shell)?;
+                if run.direct {
+                    shell = in_shell(task, &launch.line(own_shell));
+                }
+                Some(launch)
+            }
+            None => None,
         };
         // 取序号和开终端放在一起：两个任务同时开，不会挑到同一个序号
         static OPEN: Mutex<()> = Mutex::new(());
@@ -1094,6 +1137,7 @@ impl Tasks {
                 (TASK_ENV.to_string(), task.id.clone()),
             ];
             env.extend(given.iter().cloned());
+            env.extend(boxed.iter().flat_map(|boxed| boxed.env.iter().cloned()));
             let size = Size::new(SIZE.0, SIZE.1);
             // 会话叫任务的名字，图标照它的预设
             let start = fr_core::protocol::SessionStart {
@@ -1102,6 +1146,7 @@ impl Tasks {
                 icon: task.preset.icon.clone(),
                 hue: task.preset.hue,
                 chat: false,
+                runner: run.runner.clone(),
             };
             match program {
                 Some(plan) => {
@@ -1117,10 +1162,16 @@ impl Tasks {
         let session = opened?;
         run.term = Some(session.id.clone());
         run.term_at = session.created_at();
-        let shell = shell_kind(&task.shell);
+        let shell = own_shell;
+        if let Some(boxed) = boxed {
+            session.wrap(boxed.wrapped, &boxed.picked.label);
+        }
         if run.direct {
             let paste = (task.job.is_none())
-                .then(|| Paste::of(&task.launch, shell, task.prompt.clone()))
+                .then(|| {
+                    let launch = launch.as_ref().unwrap_or(&task.launch);
+                    Paste::of(launch, shell, task.prompt.clone())
+                })
                 .flatten();
             run.pending = paste.is_some();
             return Ok(paste.map(|paste| Typing {
@@ -1131,8 +1182,19 @@ impl Tasks {
         }
         run.pending = true;
         // 带上状态钩子（见 `crate::hooks`）：程序做完了就知道，不用看屏幕猜
-        let launch = crate::hooks::adjust(&crate::proxy::adjust(&task.launch), &session.cwd);
-        let line = session.typed_line(&launch.typed_line(shell));
+        let (launch, line) = match launch {
+            Some(launch) => {
+                let line = launch.line(shell);
+                (launch, line)
+            }
+            None => {
+                let launch = crate::proxy::adjust(&task.launch);
+                let launch = crate::hooks::adjust(&launch, &session.cwd);
+                let line = launch.typed_line(shell);
+                (launch, line)
+            }
+        };
+        let line = session.typed_line(&line);
         let paste = Paste::of(&launch, shell, task.prompt.clone());
         Ok(Some(Typing {
             session,
@@ -1931,6 +1993,84 @@ fn answered(
 }
 
 /// 直接运行命令的（[`Task::direct`]）：开哪个 shell、带什么参数。
+/// 任务在哪个运行环境里运行：它自己说的，没说的照它的预设现在选的。
+fn runner_of(shared: &Shared, task: &Task) -> Option<fr_core::runners::Picked> {
+    let presets = fr_core::preset::resolved(&shared.workspaces.get());
+    let preset = (presets.iter())
+        .find(|preset| task.job.is_none() && preset.id == task.preset.id)
+        .and_then(|preset| preset.runner.as_ref());
+    fr_core::runners::chosen(task.runner.as_ref(), preset)
+}
+
+/// 存任务之前：选的运行环境在不在、要填的填了没有，命令拆不拆得开。没动过的不查（插件停用了的任务照样改得了
+/// 别的）。
+pub(crate) fn check_runner(shared: &Shared, task: &Task, old: Option<&Task>) -> Result<()> {
+    let same = old.is_some_and(|old| {
+        old.runner == task.runner
+            && old.preset.id == task.preset.id
+            && old.launch.command == task.launch.command
+            && old.job.is_some() == task.job.is_some()
+    });
+    match runner_of(shared, task).filter(|_| !same) {
+        Some(picked) => {
+            let command = task.job.is_none().then_some(task.launch.command.as_str());
+            shared.native.check_runner(&picked, command)
+        }
+        None => Ok(()),
+    }
+}
+
+/// 请插件把任务要运行的包起来。`plan`：插件带来的任务种类给的；自带的命令类里面用 `sh` 运行，不经用户的 shell。
+/// `given`：运行前的步骤给的变量，带进去。
+fn box_task(
+    shared: &Shared,
+    task: &Task,
+    picked: fr_core::runners::Picked,
+    cwd: &str,
+    plan: Option<fr_plugin::proto::TerminalPlan>,
+    given: &[(String, String)],
+) -> Result<crate::native::runners::Boxed> {
+    let mut env: std::collections::BTreeMap<String, String> = given.iter().cloned().collect();
+    let own = task.launch.typed();
+    let mut want = crate::native::runners::Want {
+        picked,
+        cwd,
+        tty: true,
+        ..Default::default()
+    };
+    match (&task.job, &plan) {
+        (Some(_), Some(plan)) => {
+            env.extend(plan.env.clone());
+            want.argv = plan.argv.clone();
+            want.cwd = &plan.cwd;
+        }
+        (Some(job), None) => {
+            want.argv = match cfg!(windows) {
+                true => direct_shell(task, cwd),
+                false => ["sh", "-c", job.line()].map(String::from).to_vec(),
+            }
+        }
+        (None, _) => {
+            env.extend(crate::launch_env::lift(task.program_command()));
+            want.command = &own.command;
+            want.program = Program::of_command(task.program_command());
+        }
+    }
+    want.env = env;
+    shared.native.wrap(want)
+}
+
+/// 经任务的 shell 直接运行一行（不在 shell 里输入）的参数表。
+fn in_shell(task: &Task, line: &str) -> Vec<String> {
+    let program = match task.shell.first() {
+        Some(program) => program.clone(),
+        None => crate::term::default_shell(),
+    };
+    std::iter::once(program)
+        .chain(shell_kind(&task.shell).run_args(line))
+        .collect()
+}
+
 fn direct_shell(task: &Task, cwd: &str) -> Vec<String> {
     let shell = shell_kind(&task.shell);
     let line = match &task.job {
@@ -1941,13 +2081,7 @@ fn direct_shell(task: &Task, cwd: &str) -> Vec<String> {
             crate::launch_env::typed(&launch.typed_line(shell), &lifted)
         }
     };
-    let program = match task.shell.first() {
-        Some(program) => program.clone(),
-        None => crate::term::default_shell(),
-    };
-    std::iter::once(program)
-        .chain(shell.run_args(&line))
-        .collect()
+    in_shell(task, &line)
 }
 
 fn schedule_loop(shared: Weak<Shared>, tick: Duration) {
@@ -2518,11 +2652,15 @@ pub(crate) fn type_first_now(
     if session.wait_launch(&run, None) != crate::proxy::Waited::Ready {
         return false;
     }
-    // 等完再拼：等的时候代理的设置可能改了。带上状态钩子（见 `crate::hooks`）
-    let launch = crate::hooks::adjust(&crate::proxy::adjust(&first.launch), &session.cwd);
+    // 等完再拼：等的时候代理的设置可能改了。带上状态钩子（见 `crate::hooks`）。运行环境包好的照原样
+    let wrapped = session.wrapped();
+    let launch = match wrapped {
+        Some(_) => first.launch,
+        None => crate::hooks::adjust(&crate::proxy::adjust(&first.launch), &session.cwd),
+    };
     let asked = !first.prompt.trim().is_empty();
     // 带第一句话的：Codex 不在启动时问要不要更新（见 `typed_line`）；只运行命令的照原样输入
-    let line = match asked {
+    let line = match asked && wrapped.is_none() {
         true => launch.typed_line(shell),
         false => launch.line(shell),
     };
@@ -2531,7 +2669,8 @@ pub(crate) fn type_first_now(
     let line = crate::proxy::env_prefix(opened.as_ref(), shell) + &line;
     let paste = asked
         .then(|| Paste::of(&launch, shell, first.prompt))
-        .flatten();
+        .flatten()
+        .map(|paste| paste.inside(wrapped.as_ref()));
     if !session.glance().alive {
         return false;
     }
@@ -2912,6 +3051,7 @@ mod tests {
             before: Vec::new(),
             after: Vec::new(),
             rules: Default::default(),
+            runner: None,
         }
     }
 

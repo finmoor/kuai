@@ -30,6 +30,8 @@ mod oneshot;
 mod pages;
 #[path = "plugins/rules.rs"]
 mod rules;
+#[path = "plugins/runners.rs"]
+mod runners;
 #[path = "plugins/talks.rs"]
 mod talks;
 #[path = "plugins/tasks.rs"]

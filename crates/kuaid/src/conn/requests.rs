@@ -613,11 +613,13 @@ pub(super) fn agent_request(
                                 return Err(unable());
                             }
                             // 转交：只交一句带路径的开场白
-                            if let Some(text) = handoff_text(&shared, &open)? {
+                            let mut more = ChatMore::default();
+                            if let Some((text, path)) = handoff_text(&shared, &open)? {
                                 open.text = text;
                                 open.from.clear();
+                                more.handoff = Some(path);
                             }
-                            chat_open_native(&shared, &conn, open, None)
+                            chat_open_native(&shared, &conn, open, more)
                         })
                         .and_then(|id| Ok(serde_json::to_value(agent::Opened { id })?)),
                     "chat.caps" => serde_json::from_value::<agent::CapsAsk>(params)
@@ -795,15 +797,29 @@ pub(super) fn worktree_request(shared: &Shared, method: &str, params: Value) -> 
     }
 }
 
-/// `term.open` 带 `worktree`（按仓库的设置新开工作树、拷文件，见 `crate::worktree`）或 `made`（继续
-/// 归档的会话：工作树删了照分支建回来），终端开在里面；建了的、仓库设了准备命令的先输入它，运行完再
-/// 输入要运行的命令。
-pub(super) fn term_open_worktree(
+/// `term.open` 用哪个运行环境：开它的预设选的，继续归档的照它原来的。只开 shell、不运行命令的没有。
+pub(super) fn term_runner(shared: &Shared, params: &TermOpen) -> Option<fr_core::runners::Picked> {
+    params.launch.as_ref()?;
+    let own = (params.start.as_ref()).and_then(|start| start.runner.clone());
+    let archived = || {
+        let id = params.archive.as_deref()?;
+        let found = shared.archive.list().into_iter().find(|one| one.id == id)?;
+        found.start?.runner
+    };
+    fr_core::runners::chosen(own.or_else(archived).as_ref(), None)
+}
+
+/// `term.open` 里要先做别的、可能等一会儿的：
+/// - 带 `worktree`（按仓库的设置新开工作树、拷文件，见 `crate::worktree`）或 `made`（继续归档的会话：工作树
+///   删了照分支建回来）：终端开在里面；建了的、仓库设了准备命令的先输入它，运行完再输入要运行的命令。
+/// - 选了运行环境（[`term_runner`]）：先请插件把命令包起来。
+pub(super) fn term_open_slow(
     shared: &Arc<Shared>,
     conn: &Arc<Conn>,
     id: u64,
     mut params: TermOpen,
 ) -> Result<()> {
+    let runner = term_runner(shared, &params);
     let (new, old) = (params.worktree.take(), params.made.take());
     // 同名的会话已经有了（连着点了两次）：只接上，不再建工作树
     if (shared.terms.keys()).contains(&crate::term::session_key(&params.key)) {
@@ -812,8 +828,8 @@ pub(super) fn term_open_worktree(
         return Ok(());
     }
     let store = shared.workspaces.get();
-    // 第三项：刚建的（开不成要删）；第四项：要运行准备命令（刚建的、建回来的）
-    let (made, setup, fresh, prep) = match (new, old) {
+    // 第二项：要运行的准备命令（刚建的、建回来的）；第三项：刚建的（开不成要删）
+    let (made, prep, fresh) = match (new, old) {
         (Some(new), _) => {
             let setup = store.worktree_of(&params.cwd, cfg!(windows));
             // 和 Git 页的写一样：用这个客户端的 git 环境获取，在仓库的写锁里建
@@ -821,32 +837,42 @@ pub(super) fn term_open_worktree(
                 crate::worktree::for_session(&params.cwd, &new, &setup, &conn.env())
             })?;
             log_failed(&made, &failed);
-            (made, setup, true, true)
+            (Some(made), setup.prep, true)
         }
         (None, Some(old)) => {
             let setup = store.worktree_of(&old.repo, cfg!(windows));
             let (failed, again) = crate::worktree::restore(&old, &setup)?;
             log_failed(&old, &failed);
-            (old, setup, false, again)
+            let prep = if again { setup.prep } else { String::new() };
+            (Some(old), prep, false)
         }
-        (None, None) => unreachable!("只有带 worktree、made 的才到这里"),
+        (None, None) => (None, String::new(), false),
     };
-    params.cwd = made.path.clone();
+    if let Some(made) = &made {
+        params.cwd = made.path.clone();
+    }
     let mut env = term_env(shared, conn);
     if let Some(first) = &params.launch {
         env.push((fr_core::task::PROMPT_ENV.to_string(), first.prompt.clone()));
     }
+    let mut boxed = None;
     let opened = repo_vars_launch(&mut params, &shared.workspaces.get()).and_then(|()| {
-        (shared.terms).open_made(&params, Some(made.clone()), env, conn.caller(id), &conn.out)
+        if let Some(picked) = runner {
+            boxed = Some(term_box(shared, &mut params, picked, &mut env)?);
+        }
+        (shared.terms).open_made(&params, made.clone(), env, conn.caller(id), &conn.out)
     });
     // 开不成：刚建的工作树和分支一起删掉（还没人动过）
     let created = opened.inspect_err(|_| {
-        if fresh {
+        if let Some(made) = made.as_ref().filter(|_| fresh) {
             let repo = std::path::Path::new(&made.repo);
             crate::worktree::remove(repo, &made.path, Some(&made.branch), Some(&made.base));
         }
     })?;
     if let Some(session) = created {
+        if let Some(boxed) = boxed {
+            session.wrap(boxed.wrapped, &boxed.picked.label);
+        }
         if let Some(archive) = &params.archive {
             shared.archive.continue_from(&session, archive);
             name_back(shared, &session.id, &archived_name(shared, archive));
@@ -855,15 +881,45 @@ pub(super) fn term_open_worktree(
             .start
             .as_ref()
             .map_or("", |start| start.name.as_str());
-        match (prep && !setup.prep.is_empty(), params.launch) {
-            (true, first) => {
-                crate::tasks::type_prep(session, setup.prep, first, name, &params.shell)
-            }
+        match (!prep.is_empty(), params.launch) {
+            (true, first) => crate::tasks::type_prep(session, prep, first, name, &params.shell),
             (false, Some(first)) => crate::tasks::type_first(session, first, name, &params.shell),
             (false, None) => {}
         }
     }
     Ok(())
+}
+
+/// `params` 里要运行的命令请插件包起来，换成包好的；开终端要设的环境加进 `env`。
+fn term_box(
+    shared: &Shared,
+    params: &mut TermOpen,
+    picked: fr_core::runners::Picked,
+    env: &mut Vec<(String, String)>,
+) -> Result<crate::native::runners::Boxed> {
+    let first = params.launch.as_mut().context("no launch")?;
+    // 带第一句话的加上界面上不写的参数（同 `type_first_now`）
+    let own = match first.prompt.trim().is_empty() {
+        true => first.launch.clone(),
+        false => first.launch.typed(),
+    };
+    let start = params.start.as_ref().map_or("", |start| &start.command);
+    let boxed = shared.native.wrap(crate::native::runners::Want {
+        picked,
+        command: &own.command,
+        program: fr_core::program::Program::of_command(start),
+        env: crate::launch_env::lift(start).into_iter().collect(),
+        cwd: &params.cwd,
+        tty: true,
+        ..Default::default()
+    })?;
+    first.launch = boxed.launch(&own, crate::tasks::shell_kind(&params.shell))?;
+    env.extend(boxed.env.iter().cloned());
+    params
+        .start
+        .get_or_insert_with(|| fr_core::protocol::SessionStart::command(&own.command))
+        .runner = Some(boxed.picked.clone());
+    Ok(boxed)
 }
 
 /// 程序输入以后这么久还没在 shell 里跑起来：没装、参数不对，不等了
@@ -876,7 +932,7 @@ const CHAT_FIRST_STEADY: u32 = 3;
 /// 转交（`chat.open` 带 `from`）时交给新程序的第一句话：一句开场白带着原来那份记录的路径，后面接用户写
 /// 的。不导出原对话（换一家多半是因为原来那家额度用完了，程序自己读得懂）；原会话不动。没带 `from` 是
 /// None。
-fn handoff_text(shared: &Shared, open: &fr_core::agent::Open) -> Result<Option<String>> {
+fn handoff_text(shared: &Shared, open: &fr_core::agent::Open) -> Result<Option<(String, String)>> {
     if open.from.is_empty() {
         return Ok(None);
     }
@@ -900,22 +956,51 @@ fn handoff_text(shared: &Shared, open: &fr_core::agent::Open) -> Result<Option<S
             program = program
         ),
     };
-    Ok(Some(match open.text.trim() {
+    let text = match open.text.trim() {
         "" => line,
         text => format!("{line}\n\n{text}"),
-    }))
+    };
+    Ok(Some((text, found.path)))
+}
+
+/// [`chat_open_native`] 另外要知道的。
+#[derive(Default)]
+pub(crate) struct ChatMore {
+    /// 接着用的现成的工作树（定时任务那次运行建的，已经建回原处），结束时照常处理它
+    pub kept: Option<fr_core::worktree::Made>,
+    /// 转交的记录在哪
+    pub handoff: Option<String>,
+}
+
+/// 开成对话的 `open` 用哪个运行环境：这次说的；接着归档的会话照它原来的；别的照命令对得上的预设。
+fn chat_runner(
+    shared: &Shared,
+    open: &fr_core::agent::Open,
+    preset: Option<&fr_core::preset::Preset>,
+) -> Option<fr_core::runners::Picked> {
+    let archived = (!open.resume.is_empty() && open.runner.is_none())
+        .then(|| shared.archive.list())
+        .and_then(|list| {
+            (list.into_iter()).find(|one| one.resume.as_deref() == Some(open.resume.as_str()))
+        });
+    match archived {
+        Some(archived) => fr_core::runners::chosen(archived.start?.runner.as_ref(), None),
+        None => fr_core::runners::chosen(
+            open.runner.as_ref(),
+            preset.and_then(|preset| preset.runner.as_ref()),
+        ),
+    }
 }
 
 /// `chat.open`：开一个没有客户端接着的终端，照 agent 实现
 /// 给的启动计划替用户输入命令和第一句话，回终端的编号。各端先把它显示成对话
 /// （[`fr_core::protocol::SessionStart::chat`]）；程序连上对话以前会话列表里报「正在启动」
 /// （[`crate::native::Native::expect`]），没起来就不再报，各端显示终端，看得到出了什么错。
-/// `kept`：这个会话接着用的现成的工作树（定时任务那次运行建的，已经建回原处），结束时照常处理它。
 pub(crate) fn chat_open_native(
     shared: &Arc<Shared>,
     conn: &Arc<Conn>,
     open: fr_core::agent::Open,
-    kept: Option<fr_core::worktree::Made>,
+    more: ChatMore,
 ) -> Result<String> {
     use fr_core::task::{Launch, PromptVia};
     // 第一句话附的图片：存到主机上，路径接在话后面
@@ -947,21 +1032,6 @@ pub(crate) fn chat_open_native(
                 ..Default::default()
             })
     });
-    let plan = shared.native.plan(program.id, &open.cwd, options, resume)?;
-    // 这家启动时指定不了速度：选了标准的不用管，别的报出来
-    let refused = (plan.refused.iter())
-        .find(|one| !(one.option == "tier" && open.tier == fr_core::agent::TIER_STANDARD));
-    match refused {
-        Some(one) if one.option == "tier" => {
-            bail!(tr("暂不支持在对话中更换速度，请切换到终端"))
-        }
-        Some(one) => bail!(
-            "{}",
-            fr_core::i18n::either(&one.why, &one.why_en, &one.option)
-        ),
-        None => {}
-    }
-    // 预设的命令（前面带着配置目录）后面接上计划给的参数；没用预设的整条照计划
     let shell = crate::tasks::shell_kind(&open.shell);
     let unsafe_word = |word: String| {
         ApiError::new(
@@ -978,9 +1048,76 @@ pub(crate) fn chat_open_native(
         "" => builtin,
         base => base,
     };
-    let command = match base {
-        "" => shell.argv_line(&plan.argv).map_err(unsafe_word)?,
-        base => {
+    // 会话照开它的预设起名、画图标（同从预设开的终端）：命令对得上的那个预设；对不上的照程序的名字
+    let presets = fr_core::preset::resolved(&shared.workspaces.get());
+    let preset = presets.iter().find(|preset| preset.run() == base);
+    let runner = chat_runner(shared, &open, preset);
+    // 选了运行环境的要知道开在哪个目录才问得了：先看能不能包，工作树建好了再问
+    let planned = match &runner {
+        Some(picked) => {
+            (shared.native).check_runner(picked, Some(base).filter(|base| !base.is_empty()))?;
+            None
+        }
+        None => {
+            let plan = (shared.native).plan(program.id, &open.cwd, options.clone(), resume.clone());
+            let plan = plan?;
+            if let Some(why) = crate::native::runners::unmet(&plan, &options, true) {
+                bail!("{why}");
+            }
+            Some(plan)
+        }
+    };
+    // 新开工作树：照仓库的设置建，终端开在里面，先运行准备命令
+    let (mut cwd, mut made, mut prep) = (open.cwd.clone(), more.kept, None);
+    let mut fresh = None;
+    if let Some(new) = &open.worktree {
+        let setup = shared
+            .workspaces
+            .get()
+            .worktree_of(&open.cwd, cfg!(windows));
+        let (tree, failed) = (shared.repos).with_write_lock(Path::new(&open.cwd), || {
+            crate::worktree::for_session(&open.cwd, new, &setup, &conn.env())
+        })?;
+        log_failed(&tree, &failed);
+        cwd = tree.path.clone();
+        prep = (!setup.prep.is_empty()).then(|| setup.prep.clone());
+        fresh = Some(tree.clone());
+        made = Some(tree);
+    }
+    // 开不成：刚建的工作树和分支一起删掉（还没人动过）
+    let undo = || {
+        if let Some(tree) = &fresh {
+            let repo = Path::new(&tree.repo);
+            crate::worktree::remove(repo, &tree.path, Some(&tree.branch), Some(&tree.base));
+        }
+    };
+    let own = program.bin().to_string();
+    let mut boxed = match runner {
+        Some(picked) => {
+            let wrapped = shared.native.wrap(crate::native::runners::Want {
+                picked,
+                command: if base.is_empty() { &own } else { base },
+                program: Some(program),
+                cwd: &cwd,
+                options,
+                resume,
+                handoff: more.handoff,
+                chat: true,
+                tty: true,
+                ..Default::default()
+            });
+            Some(wrapped.inspect_err(|_| undo())?)
+        }
+        None => None,
+    };
+    let plan = planned
+        .or_else(|| boxed.as_mut()?.plan.take())
+        .unwrap_or_default();
+    // 预设的命令（前面带着配置目录）后面接上计划给的参数；没用预设的整条照计划
+    let command = match (&boxed, base) {
+        (Some(boxed), _) => boxed.command.clone(),
+        (None, "") => shell.argv_line(&plan.argv).map_err(unsafe_word)?,
+        (None, base) => {
             let args = plan.argv.get(1..).unwrap_or_default();
             let args = shell.args_line(args).map_err(unsafe_word)?;
             format!("{base} {args}").trim().to_string()
@@ -1002,6 +1139,10 @@ pub(crate) fn chat_open_native(
         prompt_flag,
         exits: false,
     };
+    let launch = match &boxed {
+        Some(boxed) => boxed.launch(&launch, shell).inspect_err(|_| undo())?,
+        None => launch,
+    };
     let held = (launch.prompt_via(shell) == PromptVia::Paste && !open.text.trim().is_empty())
         .then(|| open.text.clone());
     let first = fr_core::protocol::TermLaunch {
@@ -1012,34 +1153,19 @@ pub(crate) fn chat_open_native(
         },
         repo_vars: false,
     };
-    // 会话照开它的预设起名、画图标（同从预设开的终端）：命令对得上的那个预设；对不上的照程序的名字
-    let presets = fr_core::preset::resolved(&shared.workspaces.get());
     let start = fr_core::protocol::SessionStart {
         command: command.clone(),
         chat: true,
-        ..match presets.iter().find(|preset| preset.run() == base) {
+        runner: boxed.as_ref().map(|boxed| boxed.picked.clone()),
+        ..match preset {
             Some(preset) => fr_core::protocol::SessionStart::of(preset),
             None => fr_core::protocol::SessionStart::command(&command),
         }
     };
-    // 新开工作树：照仓库的设置建，终端开在里面，先运行准备命令
-    let (mut cwd, mut made, mut prep) = (open.cwd.clone(), kept, None);
-    if let Some(new) = &open.worktree {
-        let setup = shared
-            .workspaces
-            .get()
-            .worktree_of(&open.cwd, cfg!(windows));
-        let (tree, failed) = (shared.repos).with_write_lock(Path::new(&open.cwd), || {
-            crate::worktree::for_session(&open.cwd, new, &setup, &conn.env())
-        })?;
-        log_failed(&tree, &failed);
-        cwd = tree.path.clone();
-        prep = (!setup.prep.is_empty()).then(|| setup.prep.clone());
-        made = Some(tree);
-    }
     let mut env = term_env(shared, conn);
     env.push((fr_core::task::PROMPT_ENV.to_string(), open.text.clone()));
     env.extend(plan.env.set.clone());
+    env.extend(boxed.iter().flat_map(|boxed| boxed.env.iter().cloned()));
     let size = crate::term::Size::new(120, 32);
     // 进列表以前先记下：列表里头一次出现就带着「正在启动」
     let (native, first_held) = (shared.native.clone(), held.clone());
@@ -1060,13 +1186,10 @@ pub(crate) fn chat_open_native(
             native.expect(term, program, first_held, picks)
         })),
     );
-    // 开不成：刚建的工作树和分支一起删掉（还没人动过）
-    let session = opened.inspect_err(|_| {
-        if let Some(tree) = &made {
-            let repo = Path::new(&tree.repo);
-            crate::worktree::remove(repo, &tree.path, Some(&tree.branch), Some(&tree.base));
-        }
-    })?;
+    let session = opened.inspect_err(|_| undo())?;
+    if let Some(boxed) = boxed {
+        session.wrap(boxed.wrapped, &boxed.picked.label);
+    }
     let ready = Duration::from_millis(plan.ready_ms.max(30_000));
     let (id, shared, shell) = (session.id.clone(), shared.clone(), open.shell.clone());
     let watched = std::thread::Builder::new()

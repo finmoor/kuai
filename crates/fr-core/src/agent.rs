@@ -1083,6 +1083,10 @@ pub struct Open {
     /// 新开一个工作树、开在里面（`cwd` 是仓库，见 [`crate::protocol::TermOpen::worktree`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<crate::worktree::NewWorktree>,
+    /// 在运行环境里运行（[`crate::protocol::CAP_RUNNERS`]）。没给的照命令对得上的预设，接着以前的会话照它原来的；
+    /// 编号是空的就是不用
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<crate::runners::Picked>,
 }
 
 /// `chat.open` 的回答。

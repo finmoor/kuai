@@ -245,6 +245,7 @@ pub(super) fn handle(
                         }
                         let old = shared.tasks.task(&task.id);
                         (shared.native.check_steps(task, old.as_ref())).map_err(bad)?;
+                        crate::tasks::check_runner(shared, task, old.as_ref())?;
                     }
                     shared.tasks.apply_from(params.ops, &client)
                 })
@@ -261,6 +262,10 @@ pub(super) fn handle(
         }
         fr_core::steps::KINDS => {
             let kinds = shared.native.task_kinds();
+            conn.reply(id, Ok(json!(kinds)));
+        }
+        fr_core::runners::KINDS => {
+            let kinds = shared.native.runner_kinds();
             conn.reply(id, Ok(json!(kinds)));
         }
         m::TASK_STEP => {
@@ -1006,13 +1011,15 @@ pub(super) fn handle(
             let params = serde_json::from_value::<TermOpen>(request.params)
                 .map_err(bad)
                 .and_then(argv_launch);
-            // 新开、建回工作树要一会儿（先获取远程的更久）：放到自己的线程里
+            // 新开、建回工作树（先获取远程的更久）、请插件包命令要一会儿：放到自己的线程里
             if let Ok(params) = &params
-                && (params.worktree.is_some() || params.made.is_some())
+                && (params.worktree.is_some()
+                    || params.made.is_some()
+                    || term_runner(shared, params).is_some())
             {
                 let (conn, shared, params) = (conn.clone(), shared.clone(), params.clone());
                 spawn(move || {
-                    if let Err(err) = term_open_worktree(&shared, &conn, id, params) {
+                    if let Err(err) = term_open_slow(&shared, &conn, id, params) {
                         conn.reply(id, Err(err));
                     }
                 });

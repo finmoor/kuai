@@ -91,6 +91,7 @@ kuai session send <对话> '<追问>' --wait
 其他：
 
 - 开在新工作树里（并行修改同一仓库）：`kuai session new … --cwd <仓库> --worktree <分支>`（终端、对话都可以；`--remote` 从远程默认分支最新的提交开），按仓库的工作树设置拷文件、运行准备命令。设置：`kuai worktree show|set <仓库>`（`--dir`、`--prep`、`--copy`、`--after keep|ask|clean`）；`kuai worktree list <仓库>`；`kuai worktree remove <目录>` 删除工作树、保留分支。
+- 放在容器等运行环境里运行（由插件提供）：`kuai session runners` 列出，`kuai session new … --runner docker --with image=node:22`（终端、对话都可以）。预设用 `kuai preset set <预设> --runner 'docker image=node:22'`，`-` 是不用。
 - SSH 会话：`kuai ssh connect <SSH 主机>`（`--attach` 连上后接入，供人交互）。需要密码而未保存密码的，只能由用户在终端中连接。远程桌面这类网页视图（`--view web`）写出地址后一直开着，供人在浏览器中查看，不要使用。
 - 重命名：`kuai session rename <会话> [<名称>]`，省略名称恢复默认。
 - 马上休眠（结束程序、留下会话，释放内存）：`kuai session sleep <会话>`；AI 在工作、等确认、有命令在跑时不休眠。
@@ -132,6 +133,7 @@ kuai task delete <任务>… --yes          # 连同运行记录
 - `--schedule`：`manual`、`hourly`、`daily 09:00`、`weekdays 09:00`、`weekly 1,3,5 09:00`、`once 2026-12-24 09:00`，或 cron 表达式。
 - `--before <步骤>`、`--after <步骤>`：运行前后的步骤，可重复，按先后执行。`'command npm ci'`、`'check git diff --quiet'`、`'worktree remote'`（仅运行前），或 `'插件名/编号 名称=值'`。会替换原有步骤；以 `+` 开头时加在原有步骤之后，`-` 清空。运行后的步骤只在运行成功后执行。
 - `--job 'command <命令>'`、`--job '插件名/编号 名称=值'`：不运行 AI 程序，直接运行命令或插件的任务，退出码 0 为成功。
+- `--runner '插件名/编号 名称=值'`：在运行环境中运行；`preset`（默认）按预设，`-` 不使用。步骤仍在主机上运行。
 - 无人回答时（均默认不设，未写明的一律等待用户）：`--answer-within 2h`（等待回答最多多久，超过后结束本次运行）；`--on-quota wait|stop`（额度用完时等待重置后继续，或结束本次运行）；`--retry 2 --retry-every 10m`（没成时重试）；`--answer '<类别> <匹配内容> = <回答>'`：自动回答，可重复，自上而下匹配，`*` 匹配任意文字，如 `'command npm test* = allow'`、`'edit .env* = deny'`、`'web docs.example.com = allow'`、`'question 是否提交 = 不提交'`（`first` 选择第一项）。`&&` 等连接的命令每一段都有规则允许时才允许。同样 `+` 追加、`-` 清空。只按用户明确同意的范围添加允许规则。
 - 其他选项：`--model`、`--effort`；`--confirm default|read-only|accept-edits|auto|skip-all`（程序需要确认时）；`--check <命令>`（运行前检查：退出码不为 0 时跳过这次，不开程序）；`--worktree no|head|remote`（每次运行新建工作树）；`--trust yes|no`（替程序信任运行目录）；`--keep N`（保留最近 N 次运行的会话，0 全部保留；交互的 AI 程序不用此项，回答完闲置 10 分钟后结束）；`--missed catch-up|skip`；`--overlap skip|run`；`--notify-done yes|no`（跑完时也通知；等待确认、启动失败总会通知）；`--enabled yes|no`；`--command`（自定义运行命令）；`--from <JSON 文件>`。部分选项写 `-` 表示清空或用默认，见 `kuai help task add`。
 

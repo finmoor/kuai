@@ -54,7 +54,13 @@ impl Stage {
         let settings = json!({"env": {"CLAUDE_CONFIG_DIR": dir.to_string_lossy()}}).to_string();
         let argv = vec!["claude".to_string(), "--settings".to_string(), settings];
         let plugins = Arc::new(Plugins::default());
-        let talk = Talk::new(&session, Program::CLAUDE, PID, argv, 1, plugins);
+        let found = super::Found {
+            program: Program::CLAUDE,
+            pid: PID,
+            argv,
+            wrapped: None,
+        };
+        let talk = Talk::new(&session, found, 1, plugins);
         let (out, inbox) = mailbox();
         talk.watch(2, 7, &out);
         // 假终端、它的收件箱留着不放，不然会话就结束了

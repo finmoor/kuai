@@ -31,6 +31,7 @@ use fr_plugin::version::Version;
 use serde_json::json;
 
 use super::plugins::Plugins;
+use super::runners::Wrapped;
 use super::running::{Running, both};
 use crate::out::Outbox;
 use crate::term::Session;
@@ -408,6 +409,8 @@ pub struct Talk {
     pub program: Program,
     pub pid: u32,
     argv: Vec<String>,
+    /// 在运行环境里：`pid` 是包好的那条命令
+    wrapped: Option<Wrapped>,
     run: u64,
     plugins: Arc<Plugins>,
     stop: AtomicBool,
@@ -508,14 +511,18 @@ impl Core {
 }
 
 impl Talk {
-    pub fn new(
+    pub(super) fn new(
         session: &Arc<Session>,
-        program: Program,
-        pid: u32,
-        argv: Vec<String>,
+        found: super::Found,
         run: u64,
         plugins: Arc<Plugins>,
     ) -> Arc<Talk> {
+        let super::Found {
+            program,
+            pid,
+            argv,
+            wrapped,
+        } = found;
         let info = Info {
             agent: program,
             status: Status::Starting,
@@ -531,11 +538,15 @@ impl Talk {
             session: Arc::downgrade(session),
             cwd: session.cwd.clone(),
             opened: session.created_at() * 1000,
-            login: crate::quota::Login::running(program, pid, &argv, &command),
+            login: match wrapped {
+                Some(_) => crate::quota::Login::of(program, &command),
+                None => crate::quota::Login::running(program, pid, &argv, &command),
+            },
             command,
             program,
             pid,
             argv,
+            wrapped,
             run,
             plugins,
             stop: AtomicBool::new(false),
@@ -757,11 +768,12 @@ impl Talk {
                 at: self.at(&core, group),
                 group,
                 ctx: self.ctx(session, &core, group),
-                pid: self.pid,
+                pid: self.wrapped.is_none().then_some(self.pid),
                 started: crate::term::process_started(self.pid).unwrap_or(0),
                 argv: self.argv.clone(),
                 title: core.title.clone(),
-                conversation: None,
+                conversation: (self.wrapped.as_ref()).and_then(|one| one.conversation.clone()),
+                runner: self.wrapped.as_ref().map(Wrapped::inside),
             }
         };
         // 没做的不用再告诉它
@@ -773,8 +785,10 @@ impl Talk {
     fn ctx(&self, session: &Session, core: &Core, group: Group) -> Ctx {
         // 只有会话组拿得到环境变量（配置目录）：开这个终端时设的，程序自己的环境里不一样的照它（手动运行
         // 的包装脚本换了目录）
-        let env = match group {
-            Group::Session => {
+        let env = match (group, &self.wrapped) {
+            // 运行环境里的看不到：照包的时候给的
+            (Group::Session, Some(wrapped)) => wrapped.env.clone(),
+            (Group::Session, None) => {
                 let mut env: BTreeMap<String, String> = session.lifted().into_iter().collect();
                 for var in self.program.config_vars() {
                     match crate::term::process_var(self.pid, var) {
@@ -2070,7 +2084,7 @@ fn item_dir(item: &Item, cwd: &str) -> Option<PathBuf> {
 }
 
 /// 目录在哪个工作树里：工作树的根、仓库各工作树共用的 `.git` 目录。不在仓库里、目录不在是 None。
-fn worktree_of(dir: &Path) -> Option<(String, String)> {
+pub(super) fn worktree_of(dir: &Path) -> Option<(String, String)> {
     let args = [
         "rev-parse",
         "--path-format=absolute",

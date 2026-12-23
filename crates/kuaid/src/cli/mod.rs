@@ -47,6 +47,7 @@ mod oneshot;
 mod out;
 mod page;
 mod path;
+mod pick;
 mod plugin;
 mod probe;
 mod session;

@@ -315,6 +315,7 @@ impl Board {
                 background: false,
                 program: String::new(),
                 home: String::new(),
+                runner: None,
             },
         }
     }
@@ -485,6 +486,7 @@ impl Board {
             background: false,
             program: String::new(),
             home: String::new(),
+            runner: None,
         };
         self.presets_edit(move |list, _| {
             let mut preset = preset;
