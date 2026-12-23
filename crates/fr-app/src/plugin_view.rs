@@ -821,8 +821,7 @@ impl PluginView {
                     ),
             )
             .vertical_scrollbar(&self.scroll)
-            // 看得见，点不了
-            .when(stale, |el| el.child(div().absolute().inset_0().occlude()))
+            .when(stale, |el| el.child(cover()))
             .into_any_element()
     }
 
@@ -864,9 +863,14 @@ impl PluginView {
             el.child(h_flex().flex_wrap().gap(px(8.)).children(buttons))
         })
         .when(dim, |el| el.opacity(0.5))
-        .when(stale, |el| el.child(div().absolute().inset_0().occlude()))
+        .when(stale, |el| el.child(cover()))
         .into_any_element()
     }
+}
+
+/// 盖在旧的内容上：看得见，点不了。
+fn cover() -> impl IntoElement {
+    (div().id("plugin-stale").absolute().inset_0().occlude()).test_support()
 }
 
 /// 「暂无内容」。
