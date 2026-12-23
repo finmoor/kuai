@@ -17,6 +17,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use fr_core::patch::{self, LineKind};
+use fr_core::preview_diff::Ask;
 use fr_core::repo::{DiffAsk, End as RepoEnd};
 use fr_core::status::{Entry, Kind, Status};
 use fr_core::write::{self, Write, WriteAsk};
@@ -40,6 +41,7 @@ use super::diff_tools;
 use super::file_tree::{self, Row as ListRow};
 use super::image_diff::{self, Blob, ImageDiff, Source};
 use super::layout::Split;
+use super::preview_diff::PreviewDiff;
 use super::stage_diff::{Row, StageDiff};
 use super::{Mode, RepoView};
 
@@ -99,6 +101,8 @@ pub(super) struct Changes {
     ws_note: Option<SharedString>,
     /// 选中的是图片时的图片对比
     image: Option<Entity<ImageDiff>>,
+    /// 选中的文件主机上的插件能预览时，两版预览的对比
+    preview: Option<Entity<PreviewDiff>>,
     /// 显示的改动可能已经过时（刚做完操作、正在重读），这时不能按块、按行操作
     diff_stale: bool,
     /// 做完写操作就加一：之前发出去的读改动请求回来时不算数，不能把过时标记清掉（不然拿操作前的
@@ -226,6 +230,7 @@ impl Changes {
             whole_file: false,
             ws_note: None,
             image: None,
+            preview: None,
             diff_stale: false,
             diff_gen: 0,
             diff_task: None,
@@ -402,6 +407,17 @@ fn image_sources(area: Area, entry: &Entry) -> Option<(Option<Source>, Option<So
             }
         }
     })
+}
+
+/// 这个文件的改动是哪两版比的；没跟踪的整个文件当新增。
+fn diff_ends(area: Area, entry: &Entry) -> (Option<RepoEnd>, RepoEnd) {
+    match area {
+        Area::Unstaged if entry.unstaged == Some(Kind::Untracked) => {
+            (Some(RepoEnd::Empty), RepoEnd::Worktree)
+        }
+        Area::Unstaged => (None, RepoEnd::Worktree),
+        Area::Staged => (None, RepoEnd::Index),
+    }
 }
 
 fn fold_key(area: Area, path: &str) -> String {
@@ -796,6 +812,10 @@ impl RepoView {
         if !self.changes.diff_focus.contains_focused(window, cx) {
             return;
         }
+        // 看着预览的对比：没有能按行操作的
+        if self.changes_viewed(cx).is_some() {
+            return;
+        }
         // 搜索条、正在写的批注也在这一块里：在它们的输入框里打空格、按回车、Delete 是在输入，不是暂存、
         // 丢弃选中的行
         if self.diff_search.at(Where::Changes).is_focused(window, cx)
@@ -840,7 +860,8 @@ impl RepoView {
             .diff
             .as_ref()
             .is_some_and(|diff| diff.editable());
-        if !(self.split_on(cx) && editable && self.step_diff_row(down, extend, cx)) {
+        let plain = editable && self.changes_viewed(cx).is_none();
+        if !(self.split_on(cx) && plain && self.step_diff_row(down, extend, cx)) {
             cx.propagate();
         }
     }
@@ -1120,14 +1141,9 @@ impl RepoView {
                 }
             },
         }
-        // 未跟踪的：整个文件当新增；已暂存的改名把原路径也带上，才看得到改名前后
-        let (from, to) = match area {
-            Area::Unstaged if entry.unstaged == Some(Kind::Untracked) => {
-                (Some(RepoEnd::Empty), RepoEnd::Worktree)
-            }
-            Area::Unstaged => (None, RepoEnd::Worktree),
-            Area::Staged => (None, RepoEnd::Index),
-        };
+        self.follow_changes_preview(true, cx);
+        // 已暂存的改名把原路径也带上，才看得到改名前后
+        let (from, to) = diff_ends(area, &entry);
         let mut paths = vec![path.clone()];
         if area == Area::Staged {
             paths.extend(entry.orig_path.clone());
@@ -1221,6 +1237,48 @@ impl RepoView {
         }));
     }
 
+    /// 选中的文件该不该有预览的对比：有冲突的、子模块没有。`fresh`：内容可能变了，重新比。
+    pub(super) fn follow_changes_preview(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        let entry = self.changes.selected.as_ref().and_then(|(area, path)| {
+            let mut list = self.changes.list(*area).iter();
+            Some((*area, list.find(|entry| entry.path == *path)?))
+        });
+        let ask = entry
+            .filter(|(area, entry)| {
+                let conflicted = entry.unstaged == Some(Kind::Conflicted);
+                !entry.submodule && !(conflicted && *area == Area::Unstaged)
+            })
+            .map(|(area, entry)| {
+                let (from, to) = diff_ends(area, entry);
+                let old = entry.orig_path.clone().filter(|_| area == Area::Staged);
+                Ask {
+                    repo: self.entry.path.clone(),
+                    path: entry.path.clone(),
+                    old_path: old.unwrap_or_default(),
+                    from,
+                    to,
+                    merge_base: false,
+                }
+            });
+        let was = self.changes.preview.take();
+        let had = was.is_some();
+        self.changes.preview = self.preview_for(was, Where::Changes, ask, fresh, cx);
+        if had != self.changes.preview.is_some() {
+            cx.notify();
+        }
+    }
+
+    /// 右边那个文件的预览的对比（读着下一个文件时，右边还是上一个的）。
+    fn shown_preview(&self, cx: &App) -> Option<&Entity<PreviewDiff>> {
+        let (view, diff) = (self.changes.preview.as_ref()?, self.changes.diff.as_ref()?);
+        (view.read(cx).path() == diff.entry.path).then_some(view)
+    }
+
+    /// 右边显示着的预览的对比；看着普通的改动时没有。
+    pub(super) fn changes_viewed(&self, cx: &App) -> Option<&Entity<PreviewDiff>> {
+        self.shown_preview(cx).filter(|view| view.read(cx).on(cx))
+    }
+
     /// 右边是不是显示着一个文件的改动。
     pub(super) fn changes_showing_diff(&self) -> bool {
         self.changes.diff.is_some()
@@ -1245,7 +1303,9 @@ impl RepoView {
     }
 
     pub(super) fn focus_changes_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.changes.diff_focus.focus(window, cx);
+        let viewed = self.changes_viewed(cx).map(|view| view.focus_handle(cx));
+        let focus = viewed.unwrap_or_else(|| self.changes.diff_focus.clone());
+        focus.focus(window, cx);
     }
 
     /// 改动是不是设成了并排着看（所有标签页共用的设置）。
@@ -3138,8 +3198,17 @@ impl RepoView {
         let ws = self.ignore_ws;
         let line_ops = idle && !self.changes.diff_stale && !ws;
         let split_on = self.split_on(cx);
+        // 插件能预览的：看的是预览的对比，还是普通的改动（上面多一条切换）
+        let preview = self.shown_preview(cx).cloned();
+        if let (Some(view), Some(diff)) = (&preview, &self.changes.diff) {
+            let file = diff.error.is_none().then(|| diff.file.is_binary());
+            let fits = self.split_fits(self.changes_diff_width(cx));
+            view.update(cx, |view, cx| view.place(file, fits, cx));
+        }
+        let viewing = preview.as_ref().is_some_and(|view| view.read(cx).on(cx));
         // 并排开着，改动区却不够宽：暂以上下排显示，上面说一句
         let narrow_strip = (self.split_mode(cx)
+            && !viewing
             && !split_on
             && self
                 .changes
@@ -3151,14 +3220,17 @@ impl RepoView {
             .changes
             .ws_note
             .clone()
-            .filter(|_| ws)
+            .filter(|_| ws && !viewing)
             .map(|note| diff_tools::info_strip("changes-ws-note", note, cx));
         let single = self.single_list_on(cx);
         let area_switch = self.single_area_switch(cx);
         let ws_toggle = self.ws_toggle("diff-ignore-ws", cx);
         let ws_toggle_alone = self.ws_toggle("diff-ignore-ws-alone", cx);
         let search_toggle = self.search_toggle(Where::Changes, cx);
-        let search_bar = self.render_diff_search(Where::Changes, cx);
+        let search_bar = match viewing {
+            true => None,
+            false => self.render_diff_search(Where::Changes, cx),
+        };
         let search_marks = self.search_decorations(Where::Changes, cx);
         let note_layout = self.note_layout(split_on, cx);
         self.changes.note_layout = note_layout.clone();
@@ -3166,11 +3238,9 @@ impl RepoView {
             return div().into_any_element();
         };
         let area = diff.area;
-        let count = if diff.editable() {
-            diff.selected_count()
-        } else {
-            0
-        };
+        // 预览的那一面不能按行暂存
+        let editable = diff.editable() && !viewing;
+        let count = if editable { diff.selected_count() } else { 0 };
         let title = match &diff.entry.orig_path {
             Some(orig) => format!("{orig} → {}", diff.entry.path),
             None => diff.entry.path.clone(),
@@ -3185,20 +3255,27 @@ impl RepoView {
         let scroll = diff.scroll.clone();
         let notice = diff.notice.clone();
         let error = diff.error.clone();
-        let split = split_on && diff.editable();
+        let split = split_on && editable;
         let split_state = self.changes.split.clone();
         // 图片不显示「二进制文件有差异」那一行，显示两张图
         let image = self.changes.image.clone().filter(|_| !diff.editable());
-        let notice = notice.filter(|_| image.is_none());
+        let notice = notice.filter(|_| image.is_none() && !viewing);
         // 只有空白不同的文件，忽略空白以后什么都不剩：说清楚是因为忽略了空白，并留着那个开关
-        let ws_empty = ws && !diff.editable() && image.is_none() && rows == 0 && error.is_none();
+        let ws_empty =
+            ws && !viewing && !diff.editable() && image.is_none() && rows == 0 && error.is_none();
         let notice = match notice {
             Some(text) if ws_empty && text == tr("没有内容改动") => {
                 Some(tr("忽略空白后无差异").into())
             }
             other => other,
         };
-        // 怎么看改动的两个开关，放在选行那一行的右边
+        // 怎么看改动的两个开关，放在选行那一行的右边。预览比的是文字时有它自己的，比表格时在下面的工具栏里
+        let tools = match &preview {
+            Some(view) if viewing => PreviewDiff::tools(view, cx),
+            _ => Vec::new(),
+        };
+        let viewed_toggles =
+            (!tools.is_empty()).then(|| h_flex().flex_none().gap_1().children(tools));
         let toggles = h_flex()
             .flex_none()
             .gap_1()
@@ -3269,7 +3346,7 @@ impl RepoView {
             )
             .children(area_switch);
         // 选中了行：标题栏里对整个文件的操作换成对选中行的
-        let picked = (diff.editable() && count > 0).then(|| {
+        let picked = (count > 0).then(|| {
             let said = div()
                 .flex_none()
                 .text_xs()
@@ -3384,8 +3461,12 @@ impl RepoView {
             }),
         };
 
-        let bar = match (diff.editable(), ws_empty) {
-            (true, _) => bar
+        let toggles = match viewing {
+            true => viewed_toggles,
+            false => editable.then_some(toggles),
+        };
+        let bar = match (toggles, ws_empty) {
+            (Some(toggles), _) => bar
                 .child(
                     div()
                         .flex_none()
@@ -3395,10 +3476,15 @@ impl RepoView {
                         .bg(tones.line_strong),
                 )
                 .child(toggles),
-            (false, true) => bar.child(ws_toggle_alone),
-            (false, false) => bar,
+            (None, true) => bar.child(ws_toggle_alone),
+            (None, false) => bar,
+        };
+        let (viewed, sides) = match viewing {
+            true => (preview, None),
+            false => (None, preview),
         };
         let body = match error {
+            _ if viewed.is_some() => div().size_full().children(viewed).into_any_element(),
             Some(err) => div()
                 .p_3()
                 .text_sm()
@@ -3452,6 +3538,7 @@ impl RepoView {
                     this.split_step(true, true, cx)
                 }))
                 .child(bar)
+                .children(sides)
                 .children(search_bar)
                 .children(narrow_strip)
                 .children(ws_strip)

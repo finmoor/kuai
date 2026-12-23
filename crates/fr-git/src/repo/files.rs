@@ -178,7 +178,7 @@ pub(super) struct OpaqueDoc {
     pub(crate) busy: Option<(SharedString, u64, u64)>,
     pub(crate) local: Option<LocalCopy>,
     /// 插件转出来能看的（见 [`super::preview`]）：有就画它，不画卡片
-    pub(super) shown: Option<super::preview::Shown>,
+    pub(super) shown: Option<Entity<super::preview::Shown>>,
     pub(super) task: Option<Task<()>>,
     pub(super) poll: Option<Task<()>>,
 }
@@ -298,19 +298,10 @@ impl OpenFile {
     }
 
     /// 正看着的插件转出来的那一份。
-    pub(super) fn shown(&self) -> Option<&super::preview::Shown> {
+    pub(super) fn shown(&self) -> Option<&Entity<super::preview::Shown>> {
         match &self.body {
             Body::Opaque(doc) => doc.shown.as_ref(),
             _ if self.via_plugin() => self.side.shown.as_ref(),
-            _ => None,
-        }
-    }
-
-    pub(super) fn shown_mut(&mut self) -> Option<&mut super::preview::Shown> {
-        let side = self.via_plugin();
-        match &mut self.body {
-            Body::Opaque(doc) => doc.shown.as_mut(),
-            _ if side => self.side.shown.as_mut(),
             _ => None,
         }
     }
@@ -892,9 +883,9 @@ impl RepoView {
         if let Some(web) = tab.and_then(OpenFile::shown_web) {
             return web.focus_handle(cx).focus(window, cx);
         }
-        match (tab.and_then(OpenFile::text), tab) {
-            (_, Some(tab)) if tab.shown().is_some() => self.focus_preview(tab, window, cx),
-            (Some(doc), _) => doc.editor.focus_handle(cx).focus(window, cx),
+        match (tab.and_then(OpenFile::shown), tab.and_then(OpenFile::text)) {
+            (Some(shown), _) => shown.focus_handle(cx).focus(window, cx),
+            (_, Some(doc)) => doc.editor.focus_handle(cx).focus(window, cx),
             _ => self.files.focus.focus(window, cx),
         }
     }

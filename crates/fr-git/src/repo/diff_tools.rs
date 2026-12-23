@@ -5,6 +5,9 @@
 //! 另外再取一份不带 `-w` 的，只拿来数少显示了多少行，写在改动上面。
 //! `-w` 取出来的补丁和文件对不上，所以开着时不能按块、按行暂存。
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use fr_channel::Channel;
 use fr_core::i18n::tr;
 use fr_core::repo::DiffAsk;
@@ -119,6 +122,60 @@ pub(super) fn info_strip(id: &'static str, text: SharedString, cx: &App) -> AnyE
         .into_any_element()
 }
 
+/// 并排开着、放不下时上面的那一行：`text` 是现在怎么画，点了「仍然并排」调 `force`。
+pub(super) fn narrow_strip(
+    id: &'static str,
+    text: &'static str,
+    cx: &App,
+    force: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .h(px(28.))
+        .flex_none()
+        .px_3()
+        .gap_2()
+        .bg(theme.warning.opacity(0.1))
+        .border_b_1()
+        .border_color(theme.border)
+        .text_xs()
+        .child(
+            ui::icon_small(IconName::Info)
+                .flex_none()
+                .text_color(theme.warning),
+        )
+        .child(ui::clipped(id, text).flex_1())
+        .child(
+            Button::new((id, 1usize))
+                .xsmall()
+                .label(tr("仍然并排"))
+                .on_click(force),
+        )
+        .into_any_element()
+}
+
+/// 垫在改动视图上的一层，只量宽度：和上一次画出来的（`seen`）不一样就再画一帧。
+///
+/// 组件按它上一次画出来的宽度排版（行、文件标题至少这么宽，并排时按它折行），宽度要到画的时候
+/// 才知道；它在画的过程中发的重画通知不起作用（gpui 在画的过程中不安排下一帧）。平时拖窗口、
+/// 动鼠标会接着画，看不出来；只画一帧的时候（头一次显示、收起侧栏、从上下排换回并排）不补，
+/// 这一帧按旧宽度排：短 diff 的行和标题只有最长那行宽、文件名被省略，并排的一侧被挤出画面，
+/// 要等鼠标动一下才对。
+pub(super) fn width_guard(seen: Rc<Cell<f32>>) -> AnyElement {
+    canvas(
+        move |bounds, window, _| {
+            let width = f32::from(bounds.size.width);
+            if (seen.replace(width) - width).abs() >= 1. {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+    .into_any_element()
+}
+
 /// 组件库的改动视图在哪一处（各记各上一次画出来多宽，见 [`RepoView::width_guard`]）。
 #[derive(Clone, Copy)]
 pub(super) enum DiffAt {
@@ -140,27 +197,14 @@ impl RepoView {
         f32::from(self.viewport.width) - sizes.sidebar - sizes.details_width
     }
 
-    /// 垫在改动视图上的一层，只量宽度：和上一次画出来的不一样就再画一帧。
-    ///
-    /// 组件按它上一次画出来的宽度排版（行、文件标题至少这么宽，并排时按它折行），宽度要到画的时候
-    /// 才知道；它在画的过程中发的重画通知不起作用（gpui 在画的过程中不安排下一帧）。平时拖窗口、
-    /// 动鼠标会接着画，看不出来；只画一帧的时候（头一次显示、收起侧栏、从上下排换回并排）不补，
-    /// 这一帧按旧宽度排：短 diff 的行和标题只有最长那行宽、文件名被省略，并排的一侧被挤出画面，
-    /// 要等鼠标动一下才对。
     pub(super) fn width_guard(&self, at: DiffAt) -> AnyElement {
-        let seen = self.diff_seen[at as usize].clone();
-        canvas(
-            move |bounds, window, _| {
-                let width = f32::from(bounds.size.width);
-                if (seen.replace(width) - width).abs() >= 1. {
-                    window.request_animation_frame();
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full()
-        .into_any_element()
+        width_guard(self.diff_seen[at as usize].clone())
+    }
+
+    /// 改动区不够宽也并排。
+    pub(super) fn force_split(&mut self, cx: &mut Context<Self>) {
+        self.split_forced = true;
+        cx.notify();
     }
 
     /// 并排开着、改动区却不够宽时改动上面的那一行：说明为什么是上下排，给「仍然并排」。
@@ -169,32 +213,8 @@ impl RepoView {
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        h_flex()
-            .h(px(28.))
-            .flex_none()
-            .px_3()
-            .gap_2()
-            .bg(theme.warning.opacity(0.1))
-            .border_b_1()
-            .border_color(theme.border)
-            .text_xs()
-            .child(
-                ui::icon_small(IconName::Info)
-                    .flex_none()
-                    .text_color(theme.warning),
-            )
-            .child(ui::clipped(id, tr("改动区过窄，暂用上下排列。")).flex_1())
-            .child(
-                Button::new((id, 1usize))
-                    .xsmall()
-                    .label(tr("仍然并排"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.split_forced = true;
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
+        let force = cx.listener(|this, _, _, cx| this.force_split(cx));
+        narrow_strip(id, tr("改动区过窄，暂用上下排列。"), cx, force)
     }
 
     /// 切换「忽略空白」，三处正在看的改动都重读。

@@ -77,6 +77,7 @@ impl RepoView {
         let observe = cx.observe(&board, |this, _, cx| {
             // 主机上的插件变了，是随会话列表推来的
             this.openers_changed(cx);
+            this.previews_changed(cx);
             cx.notify();
         });
         self._subscriptions.push(observe);

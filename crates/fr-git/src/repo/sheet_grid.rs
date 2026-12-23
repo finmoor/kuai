@@ -18,13 +18,103 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+/// 工作表的一个标签。
+pub(super) struct SheetTab {
+    pub(super) name: SharedString,
+    /// 停上去写的全文
+    pub(super) tip: SharedString,
+    /// 名字后面的小牌（看改动时改了几处），和它的颜色
+    pub(super) chip: Option<(SharedString, Hsla)>,
+}
+
+/// 工作表的标签（原型 `.sheets`）：放不下时横着滚。只有一张、没有名字的（CSV）不画。
+pub(super) fn sheet_tabs<V: 'static>(
+    tabs: Vec<SheetTab>,
+    at: usize,
+    scroll: &ScrollHandle,
+    pick: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + Clone + 'static,
+    cx: &mut Context<V>,
+) -> Option<AnyElement> {
+    if tabs.iter().all(|tab| tab.name.is_empty()) && tabs.len() < 2 {
+        return None;
+    }
+    let theme = cx.theme();
+    let (border, side, bg, fg, muted, accent) = (
+        theme.border,
+        theme.sidebar,
+        theme.background,
+        theme.foreground,
+        theme.muted_foreground,
+        theme.primary,
+    );
+    let tabs = tabs.into_iter().enumerate().map(|(ix, tab)| {
+        let (on, pick) = (ix == at, pick.clone());
+        h_flex()
+            .id(("sheet-tab", ix))
+            .test_support()
+            .flex_none()
+            .h_full()
+            .max_w(px(240.))
+            .px(px(14.))
+            .border_t_2()
+            .border_color(if on { accent } else { transparent_black() })
+            .text_color(if on { fg } else { muted })
+            .when(on, |tab| tab.bg(bg))
+            .when(!on, |tab| {
+                tab.cursor_pointer()
+                    .hover(|s| s.text_color(fg))
+                    .on_click(cx.listener(move |this, _, window, cx| pick(this, ix, window, cx)))
+            })
+            .child(match tab.tip == tab.name {
+                true => ui::clipped("sheet-name", tab.name).into_any_element(),
+                // 提示里不止名字：总能看
+                false => div()
+                    .id("sheet-name")
+                    .min_w_0()
+                    .truncate()
+                    .child(ui::one_line(tab.name))
+                    .tooltip(move |window, cx| ui::tip(tab.tip.clone(), window, cx))
+                    .into_any_element(),
+            })
+            .children(tab.chip.map(|(text, color)| {
+                h_flex()
+                    .flex_none()
+                    .justify_center()
+                    .min_w(px(18.))
+                    .h(px(16.))
+                    .ml(px(7.))
+                    .px(px(5.))
+                    .rounded(px(8.))
+                    .bg(color.opacity(0.17))
+                    .text_size(ui::text_px(11.))
+                    .text_color(color)
+                    .child(text)
+            }))
+    });
+    Some(
+        h_flex()
+            .id("sheet-tabs")
+            .flex_none()
+            .h(px(32.))
+            .pl(px(8.))
+            .border_t_1()
+            .border_color(border)
+            .bg(side)
+            .text_size(ui::text_px(13.))
+            .overflow_x_scroll()
+            .track_scroll(scroll)
+            .children(tabs)
+            .into_any_element(),
+    )
+}
+
 /// 一行的高度（原型 `.grid td`）
 pub(super) const ROW: f32 = 26.;
 /// 列宽的上下限；格子左右各留这么多
-const COL_MAX: f32 = 320.;
-const COL_MIN: f32 = 48.;
-const PAD: f32 = 10.;
-const FONT: f32 = 12.5;
+pub(super) const COL_MAX: f32 = 320.;
+pub(super) const COL_MIN: f32 = 48.;
+pub(super) const PAD: f32 = 10.;
+pub(super) const FONT: f32 = 12.5;
 
 pub(super) struct Grid {
     preview: Arc<Preview>,
@@ -115,28 +205,8 @@ impl Grid {
         if self.measured == now && self.widths.len() == self.columns.len() + 1 {
             return false;
         }
-        let size = ui::text_px(FONT).to_pixels(window.rem_size());
-        let width = |text: &str| {
-            // 数字有宽有窄：都照 0 量，最宽的那格换成别的日期也放得下
-            let text = text.replace(|ch: char| ch.is_ascii_digit(), "0");
-            let run = TextRun {
-                len: text.len(),
-                // 列名是粗的：都照粗的量，差不了几个像素
-                font: Font {
-                    weight: FontWeight::SEMIBOLD,
-                    ..font(family.clone())
-                },
-                color: black(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            (window.text_system())
-                .shape_line(SharedString::from(text), size, &[run], None)
-                .width
-        };
         // 右边的格线占一个像素，再留一个，免得刚好放得下的也截断
-        let fit = |text: &str| width(text) + px(PAD * 2. + 2.);
+        let fit = |text: &str| wide(text, window, cx) + px(PAD * 2. + 2.);
         let last = self.sheet().map_or(0, |sheet| sheet.rows.len()).to_string();
         let mut widths = vec![fit(&last).max(px(46.))];
         widths.extend(self.columns.iter().map(|column| {
@@ -164,6 +234,33 @@ impl Grid {
     fn tail(&self) -> Option<usize> {
         (self.sheet()?.more > 0).then(|| self.body())
     }
+}
+
+/// 格子里最宽的字放得下要多宽，量列宽用。
+pub(super) fn wide(text: &str, window: &Window, cx: &App) -> Pixels {
+    // 数字有宽有窄：都照 0 量，最宽的那格换成别的日期也放得下
+    let text = text.replace(|ch: char| ch.is_ascii_digit(), "0");
+    // 列名是粗的：都照粗的量，差不了几个像素
+    text_width(text, FontWeight::SEMIBOLD, window, cx)
+}
+
+/// 格子里的一行字有多宽。
+pub(super) fn text_width(text: String, weight: FontWeight, window: &Window, cx: &App) -> Pixels {
+    let run = TextRun {
+        len: text.len(),
+        font: Font {
+            weight,
+            ..font(cx.theme().font_family.clone())
+        },
+        color: black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let size = ui::text_px(FONT).to_pixels(window.rem_size());
+    (window.text_system())
+        .shape_line(SharedString::from(text), size, &[run], None)
+        .width
 }
 
 impl TableDelegate for Grid {

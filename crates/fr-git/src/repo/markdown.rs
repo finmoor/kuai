@@ -38,6 +38,16 @@ pub(crate) struct MdImages {
     _task: Option<Task<()>>,
 }
 
+/// 排好的文字里，点了链接做什么、图片从哪来。
+#[derive(Clone)]
+pub(super) struct DocRefs {
+    pub(super) link: Arc<LinkClicked>,
+    pub(super) image: Arc<ImageFrom>,
+}
+
+type LinkClicked = dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync;
+type ImageFrom = dyn Fn(&SharedUri) -> ImageSource + Send + Sync;
+
 /// Markdown 里的链接、图片地址指向仓库里的哪个路径（相对仓库根，`/` 分隔）。`dir` 是这个 Markdown
 /// 所在的目录。网址、页内锚点、出了仓库的（`..` 太多）不算。
 pub(super) fn resolve_link(dir: &str, link: &str) -> Option<String> {
@@ -222,6 +232,36 @@ impl RepoView {
             .on_link_click(links)
             .image_source(images)
             .into_any_element()
+    }
+
+    /// 文件页里排好的文字：链接、图片都照它所在的目录找（重新读图片）。
+    pub(super) fn doc_refs(&mut self, dir: String, cx: &mut Context<Self>) -> DocRefs {
+        self.files.md_images.clear();
+        self.start_md_images(cx);
+        DocRefs {
+            link: Arc::new(self.md_link_handler(dir.clone(), cx)),
+            image: Arc::new(self.md_image_source(dir)),
+        }
+    }
+
+    /// 看改动时排好的文字：里面的相对路径不知道是哪一版的，只有网址能点、能显示。
+    pub(super) fn web_refs(&mut self, cx: &mut Context<Self>) -> DocRefs {
+        self.start_md_images(cx);
+        let images = self.md_image_source(String::new());
+        DocRefs {
+            link: Arc::new(
+                |url: &SharedString, _: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    let lower = url.trim().to_ascii_lowercase();
+                    if lower.starts_with("http://") || lower.starts_with("https://") {
+                        fr_ui::shell::report(fr_ui::shell::open_link(url), window, cx);
+                    }
+                },
+            ),
+            image: Arc::new(move |uri: &SharedUri| match web_image(uri.as_ref()) {
+                true => images(uri),
+                false => missing(),
+            }),
+        }
     }
 
     /// 点了预览里的链接：网址交给浏览器，仓库里的（相对 `dir`）在文件页打开。

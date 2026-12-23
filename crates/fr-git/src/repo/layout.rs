@@ -80,8 +80,8 @@ pub(super) const SPLIT_MIN: f32 = 560.;
 /// 拖侧栏的分隔条：离左边不到这么远就藏起
 const COLLAPSE_AT: f32 = 100.;
 pub(super) const CHANGES_LIST_DEFAULT: f32 = 340.;
-/// 标题栏、顶栏、搜索行、列标题、状态行加起来的高度：详情区上面不归提交列表的部分
-const HISTORY_CHROME: f32 = 40. + 48. + 40. + 24. + 26.;
+/// 标题栏、仓库标签栏、顶栏、搜索行、列标题、状态行加起来的高度：详情区上面不归提交列表的部分
+const HISTORY_CHROME: f32 = 40. + 38. + 48. + 40. + 24. + 26.;
 /// 提交列表至少留这么高（三行）
 const COMMIT_LIST_MIN: f32 = 78.;
 

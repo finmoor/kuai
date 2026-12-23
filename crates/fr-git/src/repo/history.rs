@@ -23,6 +23,8 @@ use fr_channel::Channel;
 use fr_core::graph::Graph;
 use fr_core::i18n::tr;
 use fr_core::log::{self as gitlog, Commit};
+use fr_core::offers::OpenedBy;
+use fr_core::preview_diff::Ask;
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::repo::{
     CommitAsk, CommitRow, DiffAsk, End as RepoEnd, FindAsk, LogAsk, LogFind, LogRow, LogView,
@@ -50,6 +52,7 @@ use super::diff_tools::{self, PATCH_MAX};
 use super::file_tree::{self, Row as ListRow};
 use super::image_diff::{self, Blob, ImageDiff, Source};
 use super::layout::Split;
+use super::preview_diff::{self, PreviewDiff, opens_preview, previewed};
 
 const ROW_HEIGHT: f32 = 26.;
 /// 提交改的文件超过这么多个，文件清单上面才有过滤框
@@ -197,6 +200,8 @@ struct Parsed {
     size: usize,
     took: Duration,
     text: String,
+    /// 忽略空白时，不忽略的那份补丁
+    plain: Option<String>,
     files: Result<Vec<DiffFile>, SharedString>,
     /// 补丁太大没给的文件有几个
     omitted: usize,
@@ -214,11 +219,26 @@ fn parse_details(details: Details, read: diff_tools::ReadPatch) -> Parsed {
         size: read.patch.len(),
         took: started.elapsed(),
         text,
+        plain: read
+            .plain
+            .map(|plain| fr_ui::text::decode(&plain).into_owned()),
         files,
         omitted: read.omitted,
     }
 }
 
+/// 一份补丁按文件切开。
+fn file_patches(text: &str) -> Vec<&str> {
+    let heads = text.match_indices("diff --git ").map(|(at, _)| at);
+    let starts = heads.filter(|at| *at == 0 || text.as_bytes()[at - 1] == b'\n');
+    let starts: Vec<usize> = starts.collect();
+    let ends = starts.iter().copied().skip(1).chain([text.len()]);
+    (starts.iter().zip(ends))
+        .map(|(start, end)| &text[*start..end])
+        .collect()
+}
+
+#[derive(Clone)]
 struct ChangedFile {
     path: SharedString,
     /// 改名、复制前的路径
@@ -226,6 +246,18 @@ struct ChangedFile {
     letter: &'static str,
     additions: usize,
     deletions: usize,
+    binary: bool,
+}
+
+/// 单看提交里的一个文件：主机上的插件能预览的。看普通的改动那一面时，画的是全部改动里它的那一段。
+struct Single {
+    file: ChangedFile,
+    preview: Entity<PreviewDiff>,
+    diff: Entity<DiffState>,
+    text: SharedString,
+    ws_note: Option<SharedString>,
+    /// 忽略空白后没有差别了
+    gone: bool,
 }
 
 pub(super) struct History {
@@ -308,6 +340,12 @@ pub(super) struct History {
     ws_note: Option<SharedString>,
     /// 点开了改动里的一张图片：哪个文件、它的图片对比。有它时右边显示它，不显示全部改动
     image: Option<(SharedString, Entity<ImageDiff>)>,
+    /// 单看着一个插件能预览的文件，不显示全部改动
+    single: Option<Single>,
+    /// 忽略空白时，不忽略的那份补丁
+    plain: Option<String>,
+    /// 正在看哪个提交（或者正在读它）
+    reading: Option<String>,
     diff_task: Option<Task<()>>,
     /// 最近一次构建可见行花的时间和行数，用来观察滚动时的开销
     last_rows_build: (Duration, usize),
@@ -385,6 +423,9 @@ impl History {
             diff_info: tr("选择提交以查看改动").into(),
             ws_note: None,
             image: None,
+            single: None,
+            plain: None,
+            reading: None,
             diff_task: None,
             last_rows_build: (Duration::ZERO, 0),
             bench: None,
@@ -672,7 +713,8 @@ impl RepoView {
         self.history.files.clear();
         self.history.diff_task = None;
         self.history.ws_note = None;
-        self.history.image = None;
+        (self.history.image, self.history.single) = (None, None);
+        self.history.reading = None;
         self.history.diff_info = tr("选择提交以查看改动").into();
         self.history.diff_text = SharedString::default();
         self.history
@@ -681,20 +723,35 @@ impl RepoView {
         self.update_diff_search(Where::History, false, cx);
     }
 
+    /// 右边显示着的改动：全部的，或者单看的那个文件的。
     pub(super) fn history_diff_state(&self) -> Entity<DiffState> {
-        self.history.diff.clone()
+        let single = self.history.single.as_ref().map(|single| &single.diff);
+        single.unwrap_or(&self.history.diff).clone()
     }
 
     pub(super) fn history_diff_text(&self) -> SharedString {
-        self.history.diff_text.clone()
+        let single = self.history.single.as_ref().map(|single| &single.text);
+        single.unwrap_or(&self.history.diff_text).clone()
+    }
+
+    /// 单看着提交里的一个文件。
+    pub(super) fn history_single(&self) -> bool {
+        self.history.single.is_some()
+    }
+
+    /// 右边显示着的预览的对比；看着普通的改动时没有。
+    pub(super) fn history_viewed(&self, cx: &App) -> Option<&Entity<PreviewDiff>> {
+        let view = self.history.single.as_ref().map(|single| &single.preview);
+        view.filter(|view| view.read(cx).on(cx))
     }
 
     /// 键盘焦点是不是在提交的改动里（或者它上面的搜索条里）。
     pub(super) fn history_diff_focused(&self, window: &Window, cx: &App) -> bool {
-        self.history
-            .diff
-            .focus_handle(cx)
-            .contains_focused(window, cx)
+        let focus = match self.history_viewed(cx) {
+            Some(view) => view.read(cx).outer_focus(),
+            None => self.history_diff_state().focus_handle(cx),
+        };
+        focus.contains_focused(window, cx)
             || self.diff_search.at(Where::History).is_focused(window, cx)
     }
 
@@ -1692,6 +1749,12 @@ impl RepoView {
         self.history.details = None;
         self.history.ws_note = None;
         self.history.image = None;
+        // 还是这个提交（换了怎么看）：单看着的那个文件留着
+        let fresh = self.history.reading.as_deref() != Some(id.as_str());
+        if fresh || self.mode == super::Mode::Curate {
+            self.history.single = None;
+        }
+        self.history.reading = Some(id.clone());
         self.history.files.clear();
         self.history.diff_text = SharedString::default();
         self.history
@@ -1742,6 +1805,8 @@ impl RepoView {
             this.update(cx, |this, cx| {
                 match parsed {
                     Err(err) => {
+                        // 单看着的那个文件挡住了报错
+                        this.history.single = None;
                         this.history.diff_info =
                             tf!("读取改动失败：{err}", err = format!("{:#}", err)).into()
                     }
@@ -1750,7 +1815,10 @@ impl RepoView {
                         this.history.ws_note = parsed.ws_note;
                         this.commit_tree_follow(cx);
                         match parsed.files {
-                            Err(message) => this.history.diff_info = message,
+                            Err(message) => {
+                                this.history.single = None;
+                                this.history.diff_info = message
+                            }
                             Ok(files) => {
                                 let additions: usize = files.iter().map(|f| f.additions()).sum();
                                 let deletions: usize = files.iter().map(|f| f.deletions()).sum();
@@ -1771,6 +1839,7 @@ impl RepoView {
                                         },
                                         additions: f.additions(),
                                         deletions: f.deletions(),
+                                        binary: f.is_binary(),
                                     })
                                     .collect();
                                 let mut note = whole.to_string();
@@ -1799,6 +1868,11 @@ impl RepoView {
                                     .diff
                                     .update(cx, |state, cx| state.set_files(files, cx));
                                 this.history.diff_text = parsed.text.into();
+                                this.history.plain = parsed.plain;
+                                this.fill_single(cx);
+                                if fresh {
+                                    this.open_history_file(cx);
+                                }
                             }
                         }
                     }
@@ -1817,21 +1891,29 @@ impl RepoView {
         self.history.whole_file = !self.history.whole_file;
         let whole = self.history.whole_file;
         // 整个文件：补丁里带的上下文全都显示；否则只留改动附近三行
-        self.history.diff.update(cx, |state, cx| {
-            state.set_context_lines(if whole { None } else { Some(3) }, cx)
-        });
+        let single = self
+            .history
+            .single
+            .as_ref()
+            .map(|single| single.diff.clone());
+        for diff in single.iter().chain([&self.history.diff]) {
+            diff.update(cx, |state, cx| {
+                state.set_context_lines(if whole { None } else { Some(3) }, cx)
+            });
+        }
         self.reload_details(cx);
         cx.notify();
     }
 
     /// 提交里改的一个文件的右键菜单：看历史、逐行追溯（原有的），加上用外部工具比较。
-    fn commit_file_menu(
-        &self,
-        ix: usize,
-        at: Option<(String, bool)>,
-        cx: &mut Context<Self>,
-    ) -> super::menus::MenuFn {
+    fn commit_file_menu(&self, ix: usize, cx: &mut Context<Self>) -> super::menus::MenuFn {
         let file = &self.history.files[ix];
+        // 逐行追溯看这个提交里的版本；文件在这个提交里被删掉了，看删除前（第一个父提交）的
+        let details = self.history.details.as_ref();
+        let at = details.and_then(|d| match file.letter {
+            "D" => d.parents.first().map(|parent| (parent.clone(), true)),
+            _ => Some((d.id.clone(), false)),
+        });
         let base = self.tracked_file_menu(file.path.to_string(), at, cx);
         let label = self.ext_label(fr_ui::ext_tools::Kind::Diff, cx);
         let details = self.history.details.as_ref();
@@ -1874,12 +1956,150 @@ impl RepoView {
         })
     }
 
-    /// 点了提交改动里的一个文件：图片就在右边打开图片对比，别的滚到它的改动。
+    /// 主机上的插件能不能预览提交里改的这个文件。整理提交的那一栏窄，不单看。
+    fn commit_previewed(&self, file: &ChangedFile) -> Option<OpenedBy> {
+        let channel = (self.channel.as_ref()).filter(|_| self.mode != super::Mode::Curate)?;
+        previewed(&channel.machine(), &file.path, file.orig.as_deref())
+    }
+
+    /// 点了直接单看：图片，和先看预览的。
+    fn opens_alone(&self, file: &ChangedFile, cx: &App) -> bool {
+        image_diff::is_image(&file.path)
+            || (self.commit_previewed(file))
+                .is_some_and(|by| opens_preview(&by, file.binary, self.app.read(cx)))
+    }
+
+    /// 文件历史里换了一个提交：看的那个文件要单看的直接打开。
+    fn open_history_file(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.history.file.as_deref() else {
+            return;
+        };
+        let mut files = self.history.files.iter();
+        let at = files.position(|file| {
+            *file.path == *path || file.orig.as_deref().is_some_and(|orig| orig == path)
+        });
+        if let Some(at) = at.filter(|at| self.opens_alone(&self.history.files[*at], cx)) {
+            self.open_changed_file(at, cx);
+        }
+    }
+
+    /// 单看提交里的一个文件。`as_preview`：点的是「预览」，不管上次看的哪一面。
+    fn open_single(&mut self, ix: usize, as_preview: bool, cx: &mut Context<Self>) {
+        let (Some(channel), Some(file), Some(details)) = (
+            self.channel.clone(),
+            self.history.files.get(ix).cloned(),
+            &self.history.details,
+        ) else {
+            return;
+        };
+        let Some(by) = self.commit_previewed(&file) else {
+            return;
+        };
+        let ask = Ask {
+            repo: self.entry.path.clone(),
+            path: file.path.to_string(),
+            old_path: file
+                .orig
+                .as_ref()
+                .map(|orig| orig.to_string())
+                .unwrap_or_default(),
+            from: None,
+            to: RepoEnd::Commit(details.id.clone()),
+            merge_base: false,
+        };
+        let preview = self.new_preview(channel, Where::History, ask, by, as_preview, cx);
+        let whole = self.history.whole_file;
+        let diff = cx.new(|cx| {
+            let mut state = DiffState::new(Vec::new(), cx);
+            if whole {
+                state.set_context_lines(None, cx);
+            }
+            state
+        });
+        self.history.image = None;
+        self.history.single = Some(Single {
+            file,
+            preview,
+            diff,
+            text: SharedString::default(),
+            ws_note: None,
+            gone: false,
+        });
+        self.fill_single(cx);
+        self.update_diff_search(Where::History, false, cx);
+        cx.notify();
+    }
+
+    /// 从读来的全部改动里挑出单看的那个文件的。
+    fn fill_single(&mut self, cx: &mut Context<Self>) {
+        let Some(single) = &mut self.history.single else {
+            return;
+        };
+        let mut files = self.history.files.iter();
+        let at = files.position(|file| file.path == single.file.path);
+        let shown = at.and_then(|at| self.history.diff.read(cx).files().get(at).cloned());
+        let texts = file_patches(&self.history.diff_text);
+        let text = at.and_then(|at| texts.get(at).copied()).unwrap_or_default();
+        // 不忽略空白的那一份里它是第几个可能不一样，照第一行认
+        let head = text.lines().next();
+        single.ws_note = self.history.plain.as_deref().and_then(|plain| {
+            let plains = file_patches(plain);
+            let plain = plains.iter().find(|one| one.lines().next() == head)?;
+            Some(diff_tools::ws_note(plain.as_bytes(), text.as_bytes()))
+        });
+        single.text = text.to_string().into();
+        single.gone = shown.is_none();
+        if let Some(at) = at {
+            single.file = self.history.files[at].clone();
+        }
+        let diff = single.diff.clone();
+        diff.update(cx, |state, cx| {
+            state.set_files(shown.into_iter().collect::<Vec<_>>(), cx)
+        });
+    }
+
+    /// 主机上的插件变了：单看着的文件没有插件认了，回到全部改动。
+    pub(super) fn follow_single_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(single) = &self.history.single else {
+            return;
+        };
+        let (was, file) = (single.preview.clone(), single.file.clone());
+        match self.commit_previewed(&file) {
+            Some(by) => was.update(cx, |view, cx| view.turned_by(by, cx)),
+            None => self.close_single(cx),
+        }
+    }
+
+    /// 回到全部改动。
+    fn close_single(&mut self, cx: &mut Context<Self>) {
+        self.history.single = None;
+        self.update_diff_search(Where::History, false, cx);
+        cx.notify();
+    }
+
+    /// 点了提交改动里的一个文件：图片、先看预览的在右边单独打开，别的滚到它的改动。
     fn open_changed_file(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(file) = self.history.files.get(ix) else {
             return;
         };
         let path = file.path.clone();
+        if self
+            .history
+            .single
+            .as_ref()
+            .is_some_and(|single| single.file.path == path)
+        {
+            return;
+        }
+        if !image_diff::is_image(&path) && self.opens_alone(file, cx) {
+            return self.open_single(ix, false, cx);
+        }
+        if self.history.single.is_some() {
+            self.close_single(cx);
+        }
+        let Some(file) = self.history.files.get(ix) else {
+            return;
+        };
         let (Some(channel), Some(details), true) = (
             self.channel.clone(),
             self.history.details.as_ref(),
@@ -2015,6 +2235,8 @@ impl RepoView {
                 };
                 let line = h_flex()
                     .id(ix)
+                    .aria_label(commit.subject.clone())
+                    .test_support()
                     .h(px(ROW_HEIGHT))
                     .w_full()
                     .pr_2()
@@ -2258,21 +2480,10 @@ impl RepoView {
                     }
                 };
                 let file = self.history.files.get(ix)?;
-                let opened = self
-                    .history
-                    .image
-                    .as_ref()
-                    .is_some_and(|(path, _)| *path == file.path);
-                // 逐行追溯看这个提交里的版本；文件在这个提交里被删掉了，看删除前（第一个父提交）的
-                let at = self
-                    .history
-                    .details
-                    .as_ref()
-                    .and_then(|d| match file.letter {
-                        "D" => d.parents.first().map(|parent| (parent.clone(), true)),
-                        _ => Some((d.id.clone(), false)),
-                    });
-                let menu = self.commit_file_menu(ix, at, cx);
+                let image = self.history.image.as_ref().map(|(path, _)| path);
+                let single = self.history.single.as_ref().map(|single| &single.file.path);
+                let opened = image.or(single) == Some(&file.path);
+                let menu = self.commit_file_menu(ix, cx);
                 let color = match file.letter {
                     "A" => added,
                     "D" => removed,
@@ -2288,6 +2499,8 @@ impl RepoView {
                 Some(
                     h_flex()
                         .id(("changed-file", row_ix))
+                        .aria_label(file.path.clone())
+                        .test_support()
                         .h(px(22.))
                         .pl(indent(depth))
                         .pr_1()
@@ -2506,21 +2719,29 @@ impl RepoView {
         let details = self.render_commit_details(colors, cx);
         // 并排还是上下排跟着设置走：别的标签页里改了，这里重画时跟上。改动区不够宽时暂以上下排显示
         let split_wanted = self.app.read(cx).settings.diff_split;
-        let split = split_wanted && self.split_fits(self.details_diff_width(cx));
-        let narrow_strip =
-            (split_wanted && !split).then(|| self.narrow_split_strip("details-narrow-split", cx));
+        let fits = self.split_fits(self.details_diff_width(cx));
+        let split = split_wanted && fits;
+        // 单看着一个文件：看的是预览的对比，还是普通的改动（上面多一条切换）
+        let single = self.history.single.as_ref();
+        let single = single.map(|single| (single.preview.clone(), single.file.binary, single.gone));
+        if let Some((view, binary, _)) = &single {
+            view.update(cx, |view, cx| view.place(Some(*binary), fits, cx));
+        }
+        let viewed = self.history_viewed(cx).cloned();
+        let gone = single.as_ref().is_some_and(|(_, _, gone)| *gone);
+        let sides = single.map(|(view, ..)| view).filter(|_| viewed.is_none());
+        let narrow_strip = (split_wanted && !split && viewed.is_none())
+            .then(|| self.narrow_split_strip("details-narrow-split", cx));
         let mode = if split {
             DiffMode::Split
         } else {
             DiffMode::Unified
         };
-        if self.history.diff.read(cx).mode() != mode {
-            self.history
-                .diff
-                .update(cx, |state, cx| state.set_mode(mode, cx));
-        }
         let whole_file = self.history.whole_file;
-        let diff_state = self.history.diff.clone();
+        let diff_state = self.history_diff_state();
+        if diff_state.read(cx).mode() != mode {
+            diff_state.update(cx, |state, cx| state.set_mode(mode, cx));
+        }
         let (prev_state, next_state) = (diff_state.clone(), diff_state.clone());
         let collapsed = self.history.collapsed;
         let details_height = self.history.details_height;
@@ -2657,15 +2878,23 @@ impl RepoView {
                 .child(div().flex_1().min_h_0().child(view))
                 .into_any_element()
         });
+        // 单看着一个文件的，文件名写在标题栏上
+        let alone = self.history.single.is_some();
+        let header = self.commit_file_header(header_width, cx);
         let ws_toggle = self.ws_toggle("history-ignore-ws", cx);
         let search_toggle = self.search_toggle(Where::History, cx);
-        let search_bar = self.render_diff_search(Where::History, cx);
+        let search_bar = match viewed {
+            Some(_) => None,
+            None => self.render_diff_search(Where::History, cx),
+        };
         let search_marks = self.search_decorations(Where::History, cx);
-        let ws_strip = self
-            .history
-            .ws_note
+        let ws_note = match &self.history.single {
+            Some(single) => &single.ws_note,
+            None => &self.history.ws_note,
+        };
+        let ws_strip = ws_note
             .clone()
-            .filter(|_| self.ignore_ws)
+            .filter(|_| self.ignore_ws && viewed.is_none())
             .map(|note| diff_tools::info_strip("history-ws-note", note, cx));
         let pending = self.render_pending(cx);
         let marks = self.history.has_marks();
@@ -2873,6 +3102,67 @@ impl RepoView {
                 )
                 .into_any_element()
         };
+        let diff_bar = h_flex()
+            .h(px(40.))
+            .flex_none()
+            .pl(px(14.))
+            .pr(px(8.))
+            .gap_1()
+            .bg(card)
+            .border_b_1()
+            .border_color(border)
+            .text_size(ui::text_px(12.5))
+            .text_color(muted)
+            .child(match self.history.single {
+                Some(_) => self.render_single_title(cx),
+                None => ui::clipped("diff-info", self.history.diff_info.clone())
+                    .flex_1()
+                    .into_any_element(),
+            });
+        let diff_bar = match &viewed {
+            Some(view) => diff_bar.children(PreviewDiff::tools(view, cx)),
+            None => diff_bar
+                .child(
+                    Button::new("diff-prev-change")
+                        .xsmall()
+                        .ghost()
+                        .icon(ui::icon(IconName::ArrowUp))
+                        .tooltip(tr("上一处改动"))
+                        .on_click(move |_, _, cx| {
+                            prev_state.update(cx, |state, cx| state.previous_change(cx))
+                        }),
+                )
+                .child(
+                    Button::new("diff-next-change")
+                        .xsmall()
+                        .ghost()
+                        .icon(ui::icon(IconName::ArrowDown))
+                        .tooltip(tr("下一处改动"))
+                        .on_click(move |_, _, cx| {
+                            next_state.update(cx, |state, cx| state.next_change(cx))
+                        }),
+                )
+                .child(search_toggle)
+                .child(ws_toggle)
+                .child(
+                    Button::new("history-whole-file")
+                        .xsmall()
+                        .ghost()
+                        .icon(ui::icon(IconName::UnfoldVertical))
+                        .selected(whole_file)
+                        .tooltip(tr("显示整个文件"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_commit_whole_file(cx))),
+                )
+                .child(
+                    Button::new("history-split")
+                        .xsmall()
+                        .ghost()
+                        .icon(ui::icon(IconName::Columns2))
+                        .selected(split_wanted)
+                        .tooltip(tr("并排显示：旧版在左，新版在右"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
+                ),
+        };
         let multi_panel = self.render_multi_commits(cx);
         let multi = multi_panel.is_some();
         let tree_preview = self.render_tree_preview(cx);
@@ -2924,113 +3214,37 @@ impl RepoView {
                                             .border_color(border)
                                             .bg(frame_bg)
                                             .overflow_hidden()
-                                            .child(
-                                                h_flex()
-                                                    .h(px(40.))
-                                                    .flex_none()
-                                                    .pl(px(14.))
-                                                    .pr(px(8.))
-                                                    .gap_1()
-                                                    .bg(card)
-                                                    .border_b_1()
-                                                    .border_color(border)
-                                                    .text_size(ui::text_px(12.5))
-                                                    .text_color(muted)
-                                                    .child(
-                                                        ui::clipped(
-                                                            "diff-info",
-                                                            self.history.diff_info.clone(),
-                                                        )
-                                                        .flex_1(),
-                                                    )
-                                                    .child(
-                                                        Button::new("diff-prev-change")
-                                                            .xsmall()
-                                                            .ghost()
-                                                            .icon(ui::icon(IconName::ArrowUp))
-                                                            .tooltip(tr("上一处改动"))
-                                                            .on_click(move |_, _, cx| {
-                                                                prev_state.update(
-                                                                    cx,
-                                                                    |state, cx| {
-                                                                        state.previous_change(cx)
-                                                                    },
-                                                                )
-                                                            }),
-                                                    )
-                                                    .child(
-                                                        Button::new("diff-next-change")
-                                                            .xsmall()
-                                                            .ghost()
-                                                            .icon(ui::icon(IconName::ArrowDown))
-                                                            .tooltip(tr("下一处改动"))
-                                                            .on_click(move |_, _, cx| {
-                                                                next_state.update(
-                                                                    cx,
-                                                                    |state, cx| {
-                                                                        state.next_change(cx)
-                                                                    },
-                                                                )
-                                                            }),
-                                                    )
-                                                    .child(search_toggle)
-                                                    .child(ws_toggle)
-                                                    .child(
-                                                        Button::new("history-whole-file")
-                                                            .xsmall()
-                                                            .ghost()
-                                                            .icon(ui::icon(
-                                                                IconName::UnfoldVertical,
-                                                            ))
-                                                            .selected(whole_file)
-                                                            .tooltip(tr("显示整个文件"))
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.toggle_commit_whole_file(
-                                                                        cx,
-                                                                    )
-                                                                },
-                                                            )),
-                                                    )
-                                                    .child(
-                                                        Button::new("history-split")
-                                                            .xsmall()
-                                                            .ghost()
-                                                            .icon(ui::icon(IconName::Columns2))
-                                                            .selected(split_wanted)
-                                                            .tooltip(tr(
-                                                                "并排显示：旧版在左，新版在右",
-                                                            ))
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.toggle_split(cx)
-                                                                },
-                                                            )),
-                                                    ),
-                                            )
+                                            .child(diff_bar)
+                                            .children(sides)
                                             .children(search_bar)
                                             .children(narrow_strip)
                                             .children(ws_strip)
                                             .child(match image_pane {
+                                                _ if viewed.is_some() => div()
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .children(viewed)
+                                                    .into_any_element(),
                                                 Some(pane) => pane,
+                                                None if gone => div()
+                                                    .p_3()
+                                                    .text_sm()
+                                                    .text_color(muted)
+                                                    .child(tr("忽略空白后无差异"))
+                                                    .into_any_element(),
                                                 None => div()
                                                     .relative()
                                                     .flex_1()
                                                     .min_h_0()
                                                     .child(
-                                                        Diff::new(&self.history.diff)
+                                                        Diff::new(&diff_state)
                                                             .line_number(true)
                                                             .syntax_highlight(true)
                                                             // 并排时两侧各占一半、长行折行
                                                             .soft_wrap(split)
                                                             .decorations(search_marks)
-                                                            .render_header(move |file, _, _| {
-                                                                diff_file_header(
-                                                                    file,
-                                                                    header_width,
-                                                                    muted,
-                                                                )
-                                                            })
+                                                            .header_visible(!alone)
+                                                            .render_header(header)
                                                             .size_full(),
                                                     )
                                                     .child(self.width_guard(
@@ -3050,6 +3264,123 @@ impl RepoView {
                 )
             })
             .into_any_element()
+    }
+
+    /// 单看一个文件时的标题栏：字母、文件名、目录、增删几行，「返回全部改动」。
+    fn render_single_title(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(single) = &self.history.single else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let (added, removed) = (theme.success, theme.danger);
+        let (fg, dim) = (theme.foreground, ui::tones(cx).dim);
+        let file = &single.file;
+        let color = match file.letter {
+            "A" => theme.green,
+            "D" => theme.red,
+            _ => theme.yellow,
+        };
+        // 比预览时写它的；比表格的、二进制的不写
+        let counts = match single.preview.read(cx).on(cx) {
+            true => single.preview.read(cx).counts(),
+            false => (!file.binary).then_some((file.additions, file.deletions)),
+        };
+        let (dir, name) = file_tree::split_name(&file.path);
+        let (dir, name) = (dir.trim_end_matches('/').to_string(), name.to_string());
+        let full: SharedString = match &file.orig {
+            Some(orig) => format!("{orig} → {}", file.path).into(),
+            None => file.path.clone(),
+        };
+        let row = h_flex()
+            .id("commit-file-title")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .h_full()
+            .gap(px(8.))
+            .child(file_tree::kind_badge(file.letter, color))
+            .child(
+                ui::clipped("commit-file-name", name)
+                    .flex_shrink(1.)
+                    .min_w(px(40.))
+                    .text_size(ui::text_px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(fg),
+            )
+            .child(
+                ui::clipped("commit-file-dir", dir)
+                    .flex_shrink(4.)
+                    .text_size(ui::text_px(12.))
+                    .text_color(dim),
+            )
+            .children(counts.map(|(plus, minus)| {
+                h_flex()
+                    .flex_none()
+                    .gap(px(8.))
+                    .text_size(ui::text_px(12.))
+                    .child(div().text_color(added).child(format!("+{plus}")))
+                    .child(div().text_color(removed).child(format!("−{minus}")))
+            }))
+            .tooltip(move |window, cx| ui::tip(full.clone(), window, cx));
+        let mut files = self.history.files.iter();
+        let row = match files.position(|one| one.path == file.path) {
+            Some(ix) => row
+                .context_menu(self.commit_file_menu(ix, cx))
+                .into_any_element(),
+            None => row.into_any_element(),
+        };
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap_1()
+            .child(row)
+            .child(
+                Button::new("commit-file-back")
+                    .small()
+                    .label(tr("返回全部改动"))
+                    .on_click(cx.listener(|this, _, _, cx| this.close_single(cx))),
+            )
+            .into_any_element()
+    }
+
+    /// 全部改动里每个文件头上那一行；主机上的插件能预览的，右边有「预览」。
+    fn commit_file_header(
+        &self,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&DiffFile, &mut Window, &mut App) -> AnyElement + 'static + use<> {
+        let host = self.channel.as_ref().map(|channel| channel.machine());
+        let (view, muted) = (cx.entity().downgrade(), cx.theme().muted_foreground);
+        move |file, _, _| {
+            let path = file.path().clone();
+            let old = file.original_path().filter(|old| **old != path);
+            let by = (host.as_deref())
+                .and_then(|host| previewed(host, &path, old.map(|old| old.as_ref())));
+            let view = view.clone();
+            let open = by.map(|by| {
+                let id = ElementId::Name(format!("commit-preview:{path}").into());
+                Button::new(id)
+                    .xsmall()
+                    .ghost()
+                    .flex_none()
+                    .label(preview_diff::names(&by)[0])
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        view.update(cx, |this, cx| {
+                            let mut files = this.history.files.iter();
+                            if let Some(at) = files.position(|file| file.path == path) {
+                                this.open_single(at, true, cx);
+                            }
+                        })
+                        .ok();
+                    })
+            });
+            diff_file_header(file, width, muted)
+                .children(open)
+                .into_any_element()
+        }
     }
 
     /// 整理提交视图的右边：清单里选中的那个提交改了什么。说明、文件、改动和提交详情共用一份数据
@@ -3687,7 +4018,7 @@ fn badge(row: usize, at: usize, label: &str, color: Hsla, bold: bool) -> Statefu
 /// 改动视图里每个文件的标题：路径、增删行数、文件是新增还是删除。
 /// 组件库自带的标题和最长的一行代码一样宽，行一长，右边的行数就在看不见的地方；
 /// 这里把宽度限制在看得见的范围里。
-fn diff_file_header(file: &DiffFile, width: Pixels, muted: Hsla) -> AnyElement {
+fn diff_file_header(file: &DiffFile, width: Pixels, muted: Hsla) -> Div {
     let name = match (file.original_path(), file.modified_path()) {
         (Some(old), Some(new)) if old != new => format!("{old} → {new}"),
         _ => file.path().to_string(),
@@ -3719,16 +4050,23 @@ fn diff_file_header(file: &DiffFile, width: Pixels, muted: Hsla) -> AnyElement {
         .when(!status.is_empty(), |header| {
             header.child(div().flex_none().text_xs().text_color(muted).child(status))
         })
-        .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        RefKind, badge_budget, badge_width, badges_that_fit, is_new_file_patch, loaded_from_rows,
-        ref_labels,
+        RefKind, badge_budget, badge_width, badges_that_fit, file_patches, is_new_file_patch,
+        loaded_from_rows, ref_labels,
     };
     use fr_core::repo::{GraphRow, LogRow};
+
+    #[test]
+    fn 补丁按文件切开_内容里写着文件头的不算() {
+        let one = "diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+diff --git a/z b/z\n";
+        let two = "diff --git a/y b/y\nBinary files a/y and b/y differ\n";
+        assert_eq!(file_patches(&format!("{one}{two}")), [one, two]);
+        assert!(file_patches("").is_empty());
+    }
 
     #[test]
     fn 父提交换成下标_不在列表里的同一个给同一个占位_贮藏写成侧栏的说法() {
