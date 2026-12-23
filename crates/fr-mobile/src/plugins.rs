@@ -1,15 +1,16 @@
-//! 主机页的「AI 程序」「插件」（同电脑版「管理此主机」的那两页，见 [`fr_core::plugins`]）：此主机上的插件，
-//! 安装、启用（先确认）、停用、更新、卸载；各家程序的版本、登录状态和提供方。手机上只改整家的提供方，
+//! 主机页的「AI 程序」「插件」（同电脑版「管理此主机」的那两页，见 [`fr_core::plugins`]）：此主机上的插件和
+//! 它们的设置（安装、更新这些在 [`crate::store`]）；各家程序的版本、登录状态和提供方。手机上只改整家的提供方，
 //! 单个组在电脑版、网页里改。会话各组这一次由谁提供也在这里。
 
 use std::collections::HashMap;
 
 use fr_core::form;
 use fr_core::i18n::tr;
-use fr_core::plugins::{Choice, Configure, Named, Pick, Plugins, Source, View, method};
+use fr_core::plugins::{Choice, Configure, Named, Pick, Plugins, View, method};
 use fr_core::programs::{Login, ProgramsAsk};
 use fr_core::protocol::{CAP_PLUGINS, CAP_PROGRAMS, CAP_SYSTEM};
 use fr_core::tf;
+use fr_front::store;
 use serde_json::{Value, json};
 
 use crate::app::{Core, CoreError};
@@ -57,6 +58,10 @@ pub struct PluginLine {
     pub update: bool,
     /// 「卸载」前的确认；内置的没有
     pub remove: Option<RemoveAsk>,
+    /// 「正在更新…」；没在更新是空的
+    pub working: String,
+    /// 刚才更新没成的原因
+    pub failed: String,
 }
 
 /// 插件的设置。
@@ -156,7 +161,7 @@ pub struct GroupLine {
     pub missing: String,
 }
 
-fn plugin_list(view: View) -> PluginList {
+pub(crate) fn plugin_list(view: View) -> PluginList {
     PluginList {
         waiting: view.waiting as u32,
         plugins: (view.rows.into_iter())
@@ -206,6 +211,8 @@ fn plugin_list(view: View) -> PluginList {
                     body: remove.body,
                     data: remove.data,
                 }),
+                working: String::new(),
+                failed: String::new(),
             })
             .collect(),
     }
@@ -239,14 +246,6 @@ impl Core {
     }
 }
 
-fn named(name: String, digest: String) -> Value {
-    json!(Named {
-        name,
-        digest,
-        ..Named::default()
-    })
-}
-
 #[uniffi::export]
 impl Core {
     /// 主机页有没有「概览」、「AI 程序」「插件」两行：连着、主机有这几项功能。
@@ -266,15 +265,6 @@ impl Core {
         self.plugin_change(&host, method::LIST, json!({}))
     }
 
-    /// 安装：`source` 是主机上的目录或 git 地址。装上是「未确认」。
-    pub fn plugin_add(&self, host: String, source: String) -> Result<PluginList, CoreError> {
-        let ask = Source {
-            source,
-            ..Source::default()
-        };
-        self.plugin_change(&host, method::ADD, json!(ask))
-    }
-
     /// 启用：`digest` 是确认的那一份（[`EnableAsk::digest`]），对不上的不启用。
     pub fn plugin_enable(
         &self,
@@ -282,11 +272,12 @@ impl Core {
         name: String,
         digest: String,
     ) -> Result<PluginList, CoreError> {
-        self.plugin_change(&host, method::ENABLE, named(name, digest))
-    }
-
-    pub fn plugin_disable(&self, host: String, name: String) -> Result<PluginList, CoreError> {
-        self.plugin_change(&host, method::DISABLE, named(name, String::new()))
+        let ask = Named {
+            name,
+            digest,
+            ..Named::default()
+        };
+        self.plugin_change(&host, method::ENABLE, json!(ask))
     }
 
     /// 存插件的设置：`typed` 是各格里写着的（编号 → 文字）；密码类空着是不改。
@@ -306,18 +297,11 @@ impl Core {
         self.plugin_change(&host, method::CONFIGURE, json!(ask))
     }
 
-    /// 从原来的地方再取一次。
-    pub fn plugin_update(&self, host: String, name: String) -> Result<PluginList, CoreError> {
-        let ask = Source {
-            name,
-            ..Source::default()
-        };
-        self.plugin_change(&host, method::UPDATE, json!(ask))
-    }
-
-    /// 「检查更新」：马上看一次各个来源。
-    pub fn plugin_outdated(&self, host: String) -> Result<PluginList, CoreError> {
-        self.plugin_change(&host, method::OUTDATED, json!({}))
+    /// 改插件 `name` 的设置会断开、关闭几个：写在「保存」上面；没有的是空的。
+    pub fn plugin_saves(&self, host: String, name: String) -> String {
+        let using = (self.inner.conn_of(&host))
+            .and_then(|conn| runtime().block_on(conn.plugin_using(&name)).ok());
+        using.map_or(String::new(), |using| store::using_note(&using))
     }
 
     /// 插件 `name` 能复制到哪几台：`host` 以外的各台主机（一起问，等最慢的一台）。
@@ -382,21 +366,6 @@ impl Core {
             })
             .flatten()
             .unwrap_or_default()
-    }
-
-    /// `data`：它保存的数据一起删。
-    pub fn plugin_remove(
-        &self,
-        host: String,
-        name: String,
-        data: bool,
-    ) -> Result<PluginList, CoreError> {
-        let ask = Named {
-            name,
-            data,
-            ..Named::default()
-        };
-        self.plugin_change(&host, method::REMOVE, json!(ask))
     }
 
     /// 各家程序的版本、登录状态和提供方；`refresh` 时不用主机存着的。

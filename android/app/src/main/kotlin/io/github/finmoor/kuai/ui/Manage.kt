@@ -155,7 +155,8 @@ internal fun Confirm(title: String, body: String, action: String, danger: Boolea
         onDismissRequest = onDismiss,
         containerColor = p.raised,
         title = { Text(title, color = p.fg, fontSize = 18.sp) },
-        text = { Text(body, color = p.mute, fontSize = 15.sp) },
+        // 启用插件的那一问很长：放不下就滚
+        text = { Text(body, color = p.mute, fontSize = 15.sp, modifier = Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = { TextButton(onClick = onConfirm) { Text(action, color = if (danger) p.red else p.accText) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = p.fg) } },
     )
