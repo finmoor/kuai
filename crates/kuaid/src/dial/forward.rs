@@ -272,7 +272,11 @@ impl Hosts {
                 )
             })?;
         }
-        let (listener, port) = carry::Port::listen(listen)?;
+        let (listener, port) = carry::Port::listen(listen).or_else(|err| match strict {
+            true => Err(err),
+            false => carry::Port::listen(0),
+        })?;
+        let listen = listener.local_addr()?.port();
         let ctl: Arc<dyn Ctl> = port.clone();
         front.abort.watch(&ctl);
         live.running(&ctl);
