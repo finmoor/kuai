@@ -20,6 +20,13 @@ fn change(path: &Path, from: &str, to: &str) {
     std::fs::write(path, text.replacen(from, to, 1)).unwrap();
 }
 
+/// 清单里写的版本号。
+fn version(plugin: &Path) -> String {
+    let text = std::fs::read_to_string(plugin.join("plugin.toml")).unwrap();
+    let line = text.lines().find(|line| line.starts_with("version"));
+    line.unwrap().split('"').nth(1).unwrap().to_string()
+}
+
 #[test]
 fn 插件库_搜索_介绍_安装_更新_离线() {
     let Some(mut home) = Home::new() else { return };
@@ -49,7 +56,8 @@ fn 插件库_搜索_介绍_安装_更新_离线() {
     assert_eq!(names(&["没有的东西"]), "");
     let table = home.kuai(&["plugin", "search"]);
     let row = |name: &str| table.lines().find(|line| line.starts_with(name)).unwrap();
-    assert!(row("todo").contains("1.0.0") && row("todo").contains("页面"));
+    let now = version(&store.join("plugins/extra/todo"));
+    assert!(row("todo").contains(&now) && row("todo").contains("页面"));
     let only = row("wsl-reach").contains("仅支持 Windows");
     assert_eq!(only, !cfg!(windows), "{table}");
 
@@ -101,23 +109,23 @@ fn 插件库_搜索_介绍_安装_更新_离线() {
     publish(&home);
     assert_eq!(outdated(&home), "");
     // 加了一版：看得出，更新以后要重新确认
-    change(&extra.join("todo/plugin.toml"), "1.0.0", "1.1.0");
+    change(&extra.join("todo/plugin.toml"), &now, "9.1.0");
     change(
         &extra.join("todo/CHANGELOG.md"),
         "## ",
-        "## 1.1.0 · 2026-12-24\n\n- 新的\n\n## ",
+        "## 9.1.0 · 2026-12-24\n\n- 新的\n\n## ",
     );
     change(&extra.join("todo/main.js"), "暂无待办", "没有待办了");
     publish(&home);
     assert_eq!(outdated(&home), "todo");
-    assert_eq!(one(&home)["newer"], "1.1.0");
+    assert_eq!(one(&home)["newer"], "9.1.0");
     assert!(
         home.kuai(&["plugin", "search", "todo"])
             .contains("有新版本")
     );
     let updated = home.kuai(&["plugin", "update", "todo"]);
     assert!(updated.contains("重新确认"), "{updated}");
-    assert_eq!(one(&home)["version"], "1.1.0");
+    assert_eq!(one(&home)["version"], "9.1.0");
     home.kuai(&["plugin", "enable", "todo", "--yes"]);
     assert!((home.kuai(&["plugin", "view", "todo/todo"])).contains("没有待办了"));
     assert_eq!(outdated(&home), "");
