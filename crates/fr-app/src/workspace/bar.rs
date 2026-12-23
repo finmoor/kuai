@@ -511,7 +511,7 @@ impl Workspace {
         let ssh = page_segment(
             "page-ssh",
             IconName::Server,
-            "SSH",
+            trc("标签", "远程"),
             side == Some(Side::Ssh),
             narrow,
             cx,
@@ -519,7 +519,7 @@ impl Workspace {
         .test_support()
         .on_click(cx.listener(|this, _, window, cx| this.show_ssh(window, cx)))
         .tooltip(|window, cx| {
-            let text = fr_ui::keymap::with_key(tr("SSH（Ctrl+Shift+H）"), "page.ssh", cx);
+            let text = fr_ui::keymap::with_key(tr("远程（Ctrl+Shift+H）"), "page.ssh", cx);
             ui::tip(text, window, cx)
         });
         let plugins = self.render_plugin_tabs(window, cx);

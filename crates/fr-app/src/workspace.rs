@@ -1925,7 +1925,7 @@ impl Workspace {
             Nav::Servers => app.machine_name(&self.host),
             Nav::Terms => trc("页面", "会话").into(),
             Nav::Tasks => tr("定时任务").into(),
-            Nav::Ssh => "SSH".into(),
+            Nav::Ssh => trc("标签", "远程").into(),
             Nav::Plugin { host, key, .. } => {
                 let tabs = crate::plugin_page::host_tabs(app, host, "page");
                 let tab = tabs.into_iter().find(|tab| tab.key == *key);
@@ -3120,6 +3120,10 @@ impl Workspace {
                 None
             };
             rows.push(CommandRow {
+                also: match entry.id.as_str() {
+                    "page.ssh" => "SSH",
+                    _ => "",
+                },
                 id: entry.id.clone(),
                 name,
                 group: entry.group.title().into(),
@@ -3134,6 +3138,7 @@ impl Workspace {
                 id: command.id.to_string(),
                 name: command.name,
                 group: "Git".into(),
+                also: "",
                 keys: SharedString::default(),
                 why_not: command.why_not,
             });
@@ -3208,6 +3213,7 @@ impl Workspace {
                 id: id.to_string(),
                 name: name.into(),
                 group: group.into(),
+                also: "",
                 keys: SharedString::default(),
                 why_not: None,
             });
@@ -3548,7 +3554,7 @@ impl Workspace {
                             .hover(|s| s.border_color(primary))
                             .children(head(
                                 IconName::SquareTerminal,
-                                "SSH",
+                                trc("标签", "远程"),
                                 tr("登录任意主机的终端和文件，无需安装 kuaid。"),
                                 false,
                             ))
@@ -3559,7 +3565,7 @@ impl Workspace {
                                     .text_size(fr_ui::ui::text_px(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(primary)
-                                    .child(tr("打开 SSH 页"))
+                                    .child(tr("打开远程页"))
                                     .child(Icon::new(IconName::ChevronRight).size(px(14.))),
                             )
                             .on_click(cx.listener(|this, _, window, cx| this.show_ssh(window, cx))),
