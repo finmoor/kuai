@@ -1,0 +1,129 @@
+//! 插件要人填的几样（[`fr_core::form`]）给界面画的各格。填的一律是「编号 → 文字」，收成值用
+//! [`fr_core::form::submit`]。
+
+use fr_core::form::{self, Cell, Kind};
+use fr_core::offers;
+use fr_core::secrets::SecretRef;
+
+/// 表单上的一格。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct FormCell {
+    pub id: String,
+    pub label: String,
+    /// `text`、`secret`、`bool`、`choice`、`number`
+    pub kind: String,
+    pub required: bool,
+    pub options: Vec<FormOption>,
+    /// 现在的值；密码类的一律空着，开关是 `true`、`false`
+    pub text: String,
+    /// 密码类的写成了引用：向哪个来源取哪一条。改成引用时 `text` 交 [`secret_text`]
+    pub from: Option<FormSecret>,
+    /// 密码类的存着值：空着是不改，要清掉交 [`form_cleared`]
+    pub stored: bool,
+    /// 空框里的字
+    pub placeholder: String,
+    /// 框下面的一句说明
+    pub hint: String,
+    /// 不常用的，收进「高级选项」
+    pub advanced: bool,
+    /// 选项问插件要（`plugin.field.options`），也能手填
+    pub source: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct FormOption {
+    pub value: String,
+    pub label: String,
+}
+
+/// 一个引用：密钥来源（`插件/编号`）里的一条。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct FormSecret {
+    pub from: String,
+    pub name: String,
+}
+
+impl From<Cell> for FormCell {
+    fn from(cell: Cell) -> FormCell {
+        FormCell {
+            id: cell.id,
+            label: cell.label,
+            kind: match cell.kind {
+                Kind::Text => "text",
+                Kind::Secret => "secret",
+                Kind::Bool => "bool",
+                Kind::Choice => "choice",
+                Kind::Number => "number",
+            }
+            .to_string(),
+            required: cell.required,
+            options: (cell.options.into_iter())
+                .map(|one| FormOption {
+                    value: one.value,
+                    label: one.label,
+                })
+                .collect(),
+            text: cell.text,
+            from: cell.from.map(|one| FormSecret {
+                from: one.from,
+                name: one.name,
+            }),
+            stored: cell.stored,
+            placeholder: cell.placeholder,
+            hint: cell.hint,
+            advanced: cell.advanced,
+            source: cell.source,
+        }
+    }
+}
+
+/// 密码类那一格要清掉存着的时，交的文字。
+pub fn form_cleared() -> String {
+    form::CLEARED.to_string()
+}
+
+/// 把密码写成引用时，那一格交的文字。
+pub fn secret_text(from: &str, name: &str) -> String {
+    let one = SecretRef {
+        from: from.into(),
+        name: name.into(),
+    };
+    one.text()
+}
+
+/// 主机 `machine` 上的密钥来源 `from`（`插件/编号`）叫什么；插件不在了是编号。
+pub fn source_name(machine: &str, from: &str) -> String {
+    (offers::of(machine, "secret").iter())
+        .find(|one| one.key() == from)
+        .map_or(from.to_string(), |one| one.shown().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fr_core::form::{Field, Values, cells, submit};
+    use serde_json::json;
+
+    #[test]
+    fn 写成引用的密码认得出_交回去还是它() {
+        let fields = vec![Field {
+            id: "token".into(),
+            kind: Kind::Secret,
+            ..Field::default()
+        }];
+        let kept: Values = serde_json::from_value(json!({
+            "token": { "from": "keepassxc/keepassxc", "name": "Git/GitHub" }
+        }))
+        .unwrap();
+        let cell: FormCell = cells(&fields, &kept, &[]).remove(0).into();
+        let from = cell.from.unwrap();
+        assert_eq!((cell.text.as_str(), cell.kind.as_str()), ("", "secret"));
+        assert_eq!(from.name, "Git/GitHub");
+        let typed = [("token".to_string(), secret_text(&from.from, &from.name))];
+        assert_eq!(submit(&fields, &typed.into(), &[]).unwrap(), kept);
+        assert_eq!(source_name("没有这台", &from.from), "keepassxc/keepassxc");
+    }
+}

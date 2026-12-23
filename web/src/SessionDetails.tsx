@@ -9,6 +9,7 @@ import { gitUrl } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { openDir } from "./openPath";
+import { PluginPanels } from "./PluginPage";
 import { AgentIcon, RowBadge } from "./SideList";
 import { sidePrefs } from "./sessionMenu";
 import { connection, go, groupOf, groups, hostName, see, sessionInfo, tick, type SessionRow } from "./state";
@@ -188,6 +189,7 @@ function Card(props: { row: SessionRow; floating: boolean }) {
           </button>
         </div>
       )}
+      <PluginPanels session={row.id} />
       {by.length > 0 && (
         <div class="sec">
           <div class="cr head">{t("提供方")}</div>

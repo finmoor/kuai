@@ -25,6 +25,7 @@ pub mod hosting;
 pub use fr_front::links;
 pub mod manage;
 pub mod pair;
+pub mod plugin_view;
 pub mod presets;
 pub mod quota;
 pub mod recover;

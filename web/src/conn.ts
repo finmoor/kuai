@@ -31,6 +31,20 @@ export interface Head {
   bytes?: number;
 }
 
+/** 插件做到一半要人填的几样（同核心 `AskForm`）。 */
+export interface AskForm {
+  plugin: string;
+  title: string;
+  /** 说明，纯文字，可以有几行 */
+  text?: string;
+  /** 清单里那样的字段；没有就是只要人确认 */
+  fields?: (Record<string, unknown> & { id: string })[];
+  /** 上次填的哪几格不对：字段的编号 → 原因 */
+  errors?: Record<string, string>;
+  /** 按钮上的字；没有的是「确定」 */
+  confirm?: string;
+}
+
 /** kuaid 问这一端要密码、要确认主机密钥。 */
 export interface Ask {
   id: number;
@@ -42,6 +56,8 @@ export interface Ask {
   fingerprint?: string;
   server?: string;
   retry?: boolean;
+  /** `kind` 是 `form` 的 */
+  form?: AskForm;
 }
 
 type Chunk = (head: Head, payload: Uint8Array) => void;
@@ -77,6 +93,8 @@ export class Conn {
   private closed = false;
   /** kuaid 发问时叫它（没设的当作取消）。 */
   onAsk: ((ask: Ask) => void) | null = null;
+  /** 请求 `request` 有了结果，它问的不用答了；null 是断开了，全都不用。 */
+  onEnd: ((request: number | null) => void) | null = null;
   /** 经这台连的另一台主机断了：kuaid 先说原因（一条 `id` 为 0 的错误），再关连接。 */
   onDown: ((message: string) => void) | null = null;
   /** 断开时叫一次。`code` 是 WebSocket 的关闭码。 */
@@ -112,6 +130,7 @@ export class Conn {
     greeted.delete(this);
     for (const waiting of this.pending.values()) waiting.reject(new Disconnected());
     this.pending.clear();
+    this.onEnd?.(null);
     this.onClose?.(code);
   }
 
@@ -173,6 +192,7 @@ export class Conn {
       return;
     }
     this.pending.delete(head.id);
+    this.onEnd?.(head.id);
     if (head.error) {
       waiting.reject(new ApiError(head.error.code, head.error.message, head.error.details));
     } else {

@@ -75,21 +75,24 @@ export function swapProvider(program: string): void {
 
 /** 读到的；还没读过是 null。读到之前留着上次的。 */
 export const plugins = signal<{ view?: View; error?: string } | null>(null);
+/** 主机回的原样（页面打不开时，核心照它说原因） */
+export const pluginsRaw = signal("");
 /** 正在等主机做完一个改动：按钮灰着 */
 export const pluginsBusy = signal(false);
-let loading = false;
+let loading: Promise<void> | null = null;
 
 function take(got: unknown): void {
-  plugins.value = { view: JSON.parse(plugins_view(JSON.stringify(got))) as View };
+  pluginsRaw.value = JSON.stringify(got);
+  plugins.value = { view: JSON.parse(plugins_view(pluginsRaw.value)) as View };
 }
 
 /** 问主机（它顺带核对一遍各个插件的文件变没变）。 */
-export function loadPlugins(): void {
-  if (link.value.phase !== "live" || !can("plugins") || loading) return;
-  loading = true;
-  void call("plugin.list", {})
-    .then(take, (err) => (plugins.value = { error: reason(err) }))
-    .finally(() => (loading = false));
+export function loadPlugins(): Promise<void> {
+  if (link.value.phase !== "live" || !can("plugins")) return Promise.resolve();
+  loading ??= call("plugin.list", {})
+    .then(take, (err) => void (plugins.value = { error: reason(err) }))
+    .finally(() => (loading = null));
+  return loading;
 }
 
 /** 让主机做一个改动（回的是改完以后的整份）；出错说原因，再读一遍。 */
@@ -100,7 +103,7 @@ export async function runPlugin(method: string, params: object): Promise<void> {
     take(await call(method, params));
   } catch (err) {
     fail(reason(err));
-    loadPlugins();
+    void loadPlugins();
   } finally {
     pluginsBusy.value = false;
   }

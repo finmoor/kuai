@@ -1161,6 +1161,17 @@ fn tail(text: &str, max: usize) -> (String, usize) {
 }
 
 fn file_view(path: &str, op: EditOp, hunks: &[Hunk], added: u32, removed: u32) -> FileView {
+    file_diff(path, op, hunks, (added, removed), DIFF_LINES)
+}
+
+/// 一个文件的改动，最多给 `limit` 行。
+pub(crate) fn file_diff(
+    path: &str,
+    op: EditOp,
+    hunks: &[Hunk],
+    (added, removed): (u32, u32),
+    limit: usize,
+) -> FileView {
     let (icon, _) = view::edit_verb(op);
     let mut lines = Vec::new();
     // 内容行（段头、间隔不算）：一共几行、给了几行
@@ -1217,7 +1228,7 @@ fn file_view(path: &str, op: EditOp, hunks: &[Hunk], added: u32, removed: u32) -
         {
             let content = !matches!(line.kind, DiffKind::Hunk | DiffKind::Gap);
             total += usize::from(content);
-            if shown < DIFF_LINES {
+            if shown < limit {
                 shown += usize::from(content);
                 lines.push(line);
             }
