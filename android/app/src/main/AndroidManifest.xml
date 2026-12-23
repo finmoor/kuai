@@ -26,10 +26,11 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.Kuai">
-        <!-- 转屏、折叠屏展开、接上键盘不重建窗口：终端、对话的连接和画面照常留着 -->
+        <!-- 转屏、折叠屏展开、接上键盘不重建窗口：终端、对话的连接和画面照常留着；到点换深浅色、换字号也是：
+             弹着的表、填到一半的不收起 -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|fontScale|density"
             android:exported="true"
             android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
