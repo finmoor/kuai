@@ -5823,5 +5823,7 @@
   "至少需要 2 台能打开终端的主机": "Needs at least 2 hosts that can open a terminal",
   "查看日志": "View log",
   "日志 · {name}": "Log · {name}",
-  "共 {size}": "{size} in total"
+  "共 {size}": "{size} in total",
+  "multiline 只能用于没有写 source 的 text 字段：{id}": "multiline only applies to a text field without source: {id}",
+  "（可写多行，以单独一行 . 结束）：": " (multiple lines; end with a line containing only .): "
 }

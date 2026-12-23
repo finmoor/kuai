@@ -380,6 +380,9 @@ function OpenFailed(props: { tab: ViewTab; why: string; retry: () => void }) {
           {t("插件设置…")}
         </button>
       )}
+      <button class="btn sm" onClick={() => pluginDialog("log", tab.plugin)}>
+        {t("查看日志")}
+      </button>
       <button class="btn sm" onClick={toPlugins}>
         {t("管理插件…")}
       </button>

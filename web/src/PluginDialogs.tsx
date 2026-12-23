@@ -1,17 +1,18 @@
-// 插件的几个对话框：启用前的确认、设置、复制到其他主机、卸载。挂在外壳上，「插件」页、插件页面、标签的菜单
+// 插件的几个对话框：启用前的确认、设置、复制到其他主机、日志、卸载。挂在外壳上，「插件」页、插件页面、标签的菜单
 // 都从这里打开。更新、停用、卸载、改设置会断开它正开着的连接、页面：先说清楚断开哪些。
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 import { plugin_store_ask, plugin_using_note, plugin_using_text } from "./core/fr_web";
 import { t } from "./i18n";
 import { PluginCopyDialog } from "./PluginCopy";
+import { PluginLogDialog } from "./PluginLog";
 import { formCells, formSubmit, PluginForm, typedOf } from "./PluginForm";
 import { viewTabs } from "./pluginOpen";
 import { plugins, pluginsRaw, runPlugin, updatePlugin, type Confirm, type PluginRow } from "./plugins";
 import { call } from "./state";
 import { confirm, Dialog, reason } from "./ui";
 
-type Kind = "enable" | "settings" | "copy" | "remove";
+type Kind = "enable" | "settings" | "copy" | "log" | "remove";
 
 /** 弹着的那一个 */
 const now = signal<{ kind: Kind; name: string } | null>(null);
@@ -39,6 +40,7 @@ export function PluginDialogs() {
   if (kind === "settings" && row?.settings) return <SettingsDialog key={key} name={name} ask={row.settings} onClose={close} />;
   if (kind === "remove" && row?.remove) return <RemoveDialog key={key} name={name} ask={row.remove} onClose={close} />;
   if (kind === "copy") return <PluginCopyDialog key={key} name={name} onClose={close} />;
+  if (kind === "log") return <PluginLogDialog key={key} name={name} onClose={close} />;
   return null;
 }
 

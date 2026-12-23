@@ -1,0 +1,21 @@
+/* 插件的日志（同电脑版 plugin_log.rs）。没画到的行不排版：开发模式的日志能有几千行 */
+.plog { height: clamp(200px, calc(100vh - 220px), 560px); overflow: auto; padding: 6px 0; border: 1px solid var(--line); border-radius: 8px; font: calc(12px * var(--k))/1.5 var(--mono); }
+.plog-r { display: flex; align-items: flex-start; gap: 8px; padding: 1px 12px; content-visibility: auto; contain-intrinsic-size: auto calc(20px * var(--k)); }
+.plog-r:hover { background: var(--hover); }
+.plog-r time, .plog-r em, .plog-r button { flex: none; color: var(--mute); font: inherit; }
+.plog-r button { cursor: pointer; }
+.plog-r button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.plog-r i { flex: none; width: 10px; font-style: normal; cursor: default; }
+.plog-r span { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plog-r.sent i { color: var(--info); }
+.plog-r.received i { color: var(--ok); }
+.plog-r.stderr i { color: var(--del); }
+.plog-r.kuai i, .plog-r.kuai span { color: var(--mute); }
+.plog-no { padding: 6px 12px; color: var(--mute); }
+.plog-bad { flex: 1; min-width: 0; align-self: center; color: var(--del); font-size: calc(13px * var(--k)); overflow-wrap: anywhere; }
+/* 窄屏：内容另起一行、占满 */
+@media (max-width: 760px) {
+  .plog-r { flex-wrap: wrap; gap: 0 8px; padding: 3px 10px; }
+  .plog-r span { order: 1; flex: 1 0 100%; }
+  .plog-r em, .plog-r button { margin-left: auto; }
+}

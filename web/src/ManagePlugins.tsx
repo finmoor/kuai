@@ -32,16 +32,15 @@ function rowMenu(row: PluginRow): MenuEntry[] {
   if (row.disable) items.push({ text: t("停用"), run: () => void disablePlugin(row.name) });
   if (row.update) items.push({ text: t("更新"), run: () => void updateAsked(row.name) });
   if (row.copy && otherHosts().length > 0) items.push({ text: t("复制到…"), run: () => pluginDialog("copy", row.name) });
+  items.push({ text: t("查看日志"), run: () => pluginDialog("log", row.name) });
   if (row.remove) {
-    if (items.length > 0) items.push({ sep: true });
+    items.push({ sep: true });
     items.push({ text: t("卸载…"), danger: true, run: () => pluginDialog("remove", row.name) });
   }
   return items;
 }
 
 export function PluginMenuButton(props: { row: PluginRow; big?: boolean }) {
-  const items = rowMenu(props.row);
-  if (items.length === 0) return null;
   return (
     <button
       class={props.big ? "ib" : "ib sm"}
@@ -50,7 +49,7 @@ export function PluginMenuButton(props: { row: PluginRow; big?: boolean }) {
       disabled={link.value.phase !== "live" || pluginsBusy.value}
       onClick={(event) => {
         event.stopPropagation();
-        menu(event.currentTarget, items, { end: true, min: 140 });
+        menu(event.currentTarget, rowMenu(props.row), { end: true, min: 140 });
       }}
     >
       <Icon name="more" />
