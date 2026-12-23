@@ -79,10 +79,17 @@ private fun Tool.lined() = toolIcon(this).let { it == R.drawable.ic_sparkles || 
 
 /**
  * 会话前面的程序图标：形状认程序，颜色表示状态（待查看黄、运行中蓝，休眠的淡一半）。跑着 AI 程序的
- * 终端会话在角上加终端标记，和对话会话分开。
+ * 终端会话在角上加终端标记，和对话会话分开。`icon`：不画程序的图标，画这个。
  */
 @Composable
-fun ToolTile(tool: Tool, state: RowState?, terminal: Boolean, size: Dp = 40.dp, radius: Dp = 12.dp) {
+fun ToolTile(
+    tool: Tool,
+    state: RowState?,
+    terminal: Boolean,
+    size: Dp = 40.dp,
+    radius: Dp = 12.dp,
+    icon: (@Composable (Color) -> Unit)? = null,
+) {
     val p = kuai
     val (fg, bg, edge) = when (state) {
         RowState.WAITING -> Triple(p.wait, p.waitBg, p.waitLine)
@@ -96,12 +103,16 @@ fun ToolTile(tool: Tool, state: RowState?, terminal: Boolean, size: Dp = 40.dp, 
             Modifier.size(size).background(bg, shape).border(1.dp, edge, shape),
             contentAlignment = Alignment.Center,
         ) {
-            Ico(
-                toolIcon(tool),
-                fg,
-                size = if (tool.lined()) size * 0.5f else size * 0.45f,
-                modifier = Modifier.alpha(if (state == RowState.ASLEEP) 0.5f else 1f),
-            )
+            if (icon != null) {
+                icon(fg)
+            } else {
+                Ico(
+                    toolIcon(tool),
+                    fg,
+                    size = if (tool.lined()) size * 0.5f else size * 0.45f,
+                    modifier = Modifier.alpha(if (state == RowState.ASLEEP) 0.5f else 1f),
+                )
+            }
         }
         if (terminal && !tool.lined()) {
             // 小图标（一行的列表）配小一号的终端角标

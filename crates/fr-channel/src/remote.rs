@@ -747,7 +747,18 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 在等代理的那次运行不再等（记成「已跳过」）。
+    /// 一次运行里第 `index` 步的输出（`run.steps` 里从 0 数）。
+    pub fn task_step(
+        &self,
+        run: &str,
+        index: u32,
+    ) -> BoxFuture<'static, Result<fr_core::steps::StepOutput>> {
+        let params = json!({ "run": run, "index": index });
+        let call = self.call(m::TASK_STEP, params, Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 停下运行前后的步骤、等着的重试；在等代理的那次不再等（记成「已跳过」）。
     pub fn task_cancel(&self, run: &str) -> BoxFuture<'static, Result<()>> {
         let call = self.call(m::TASK_CANCEL, json!({ "run": run }), Vec::new());
         async move { call.await.map(|_| ()) }.boxed()

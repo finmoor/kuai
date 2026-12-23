@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -165,8 +167,17 @@ internal fun Toggle(on: Boolean, label: String, enabled: Boolean = true, onChang
 private fun enabledText(task: TaskView): String =
     stringResource(if (task.enabled) R.string.task_enabled else R.string.task_paused) + " · " + task.schedule
 
-/** 要人处理的（等待确认，最近一次启动失败）。 */
-private fun RunView.bad() = state == RunState.FAILED
+/** 没成的（启动失败、步骤失败、运行失败…）。 */
+private fun RunView.bad() = tone == "bad"
+
+/** 状态的颜色：在跑的蓝、等人的黄、没成的红，别的灰。 */
+@Composable
+private fun RunView.color(): Color = when (tone) {
+    "acc" -> kuai.accText
+    "warn" -> kuai.waitText
+    "bad" -> kuai.red
+    else -> kuai.mute
+}
 
 /** 「已完成 · 用时 6 分」这样的一句：状态，有用时的带上。 */
 @Composable
@@ -175,7 +186,7 @@ private fun stateText(run: RunView): String =
 
 /**
  * 首页「任务」标签：一个任务一张卡片，写最后一次运行，要处理的排在前面（核心排好的）；开关启用、暂停。
- * 任务只在电脑版上添加、修改。
+ * 任务在电脑版、网页版上添加、修改。
  */
 @Composable
 fun TasksTab(core: Core, host: HostView, tasks: List<TaskView>?, modifier: Modifier, onOpen: (String) -> Unit) {
@@ -224,13 +235,13 @@ fun TasksTab(core: Core, host: HostView, tasks: List<TaskView>?, modifier: Modif
 }
 
 /**
- * 一张任务卡片：程序、名字；什么时候运行、在哪；最后一次运行（要处理的标出来）；右边开关。有要处理的运行时写它：
- * 接着聊的对话在等确认的那一次不一定是最后一次。
+ * 一张任务卡片：运行什么、名字；什么时候运行、在哪；最后一次运行（要处理的标出来）；右边开关。有没跑完的、
+ * 要处理的运行时写它：接着聊的对话在等确认的那一次不一定是最后一次。
  */
 @Composable
 private fun TaskCard(task: TaskView, onClick: () -> Unit, onToggle: (Boolean) -> Unit) {
     val p = kuai
-    val last = task.runs.firstOrNull { it.attention } ?: task.runs.firstOrNull()
+    val last = task.runs.firstOrNull { it.going || it.attention } ?: task.runs.firstOrNull()
     val shape = RoundedCornerShape(20.dp)
     Row(
         Modifier
@@ -246,7 +257,7 @@ private fun TaskCard(task: TaskView, onClick: () -> Unit, onToggle: (Boolean) ->
         val dim = if (task.enabled) 1f else 0.62f
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Ico(toolIcon(task.tool), p.fg.copy(alpha = dim), size = 18.dp)
+                TaskIcon(task, p.fg.copy(alpha = dim), size = 18.dp)
                 Text(
                     task.name,
                     color = p.fg.copy(alpha = dim),
@@ -271,15 +282,13 @@ private fun TaskCard(task: TaskView, onClick: () -> Unit, onToggle: (Boolean) ->
             if (last == null) {
                 Text(stringResource(R.string.no_runs), color = p.mute.copy(alpha = dim), fontSize = 13.5.sp)
             } else {
-                val color = when {
-                    last.attention && last.bad() -> p.red
-                    last.attention -> p.waitText
-                    else -> p.mute.copy(alpha = dim)
-                }
+                val color = if (last.bad() || last.tone == "warn") last.color() else p.mute.copy(alpha = dim)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (last.attention) Ico(if (last.bad()) R.drawable.ic_circle_x else R.drawable.ic_shield, color, size = 14.dp)
-                    val what = when (last.state) {
-                        RunState.FAILED, RunState.SKIPPED -> listOf(last.label, last.last).filter { it.isNotEmpty() }.joinToString(" · ")
+                    val what = when {
+                        last.failed.isNotEmpty() -> last.label + " · " + last.failed
+                        last.bad() || last.state == RunState.SKIPPED ->
+                            listOf(last.label, last.line).filter { it.isNotEmpty() }.joinToString(" · ")
                         else -> stateText(last)
                     }
                     Text(
@@ -296,7 +305,7 @@ private fun TaskCard(task: TaskView, onClick: () -> Unit, onToggle: (Boolean) ->
     }
 }
 
-/** 一个任务：提示词、在哪运行、什么程序，「立即运行」，运行记录（点开看那一次）。 */
+/** 一个任务：提示词、在哪运行、运行什么、前后步骤和规则，「立即运行」，运行记录（点开看那一次）。 */
 @Composable
 fun TaskScreen(core: Core, host: HostView, task: TaskView, onBack: () -> Unit, onRun: (RunView) -> Unit) {
     BackHandler(onBack = onBack)
@@ -325,9 +334,16 @@ fun TaskScreen(core: Core, host: HostView, task: TaskView, onBack: () -> Unit, o
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp),
                 )
             }
+            TaskLacks(core, host.id, task)
             Group {
                 Field(stringResource(R.string.location), task.place + " · " + host.name)
-                Field(stringResource(R.string.program), task.program.ifEmpty { "—" })
+                Field(stringResource(if (task.job.isEmpty()) R.string.program else R.string.task_content), task.program.ifEmpty { "—" })
+                // 运行命令的写命令，别的种类写填了什么
+                if (task.job.isNotEmpty() && task.command.isNotEmpty()) Field(stringResource(R.string.will_run), task.commandLine, mono = true)
+                task.facts.forEach { Field(it.label, it.value) }
+                StepsField(stringResource(R.string.before_run), task.chain.takeWhile { !it.core })
+                StepsField(stringResource(R.string.after_run), task.chain.dropWhile { !it.core }.drop(1))
+                task.rules.forEach { Field(it.label, it.value) }
                 if (task.next.isNotEmpty()) Field(stringResource(R.string.next_run), task.next)
                 trigger?.let { Field(stringResource(R.string.trigger), it.text) }
             }
@@ -365,10 +381,11 @@ fun TaskScreen(core: Core, host: HostView, task: TaskView, onBack: () -> Unit, o
     }
 }
 
-/** 点得开的运行：开着终端的、读得到回答的、存着画面的、启动失败的（看原因）。跳过的、等代理的、转成
+/** 点得开的运行：开着终端的、读得到回答的、存着画面的、启动失败的（看原因），有步骤的、能停下的。跳过的、转成
  * 普通会话的没什么可看。 */
 private fun opens(run: RunView): Boolean =
-    run.term != null || run.answer || run.screen || run.state == RunState.FAILED || run.canContinue || run.chat != null
+    run.term != null || run.answer || run.screen || run.state == RunState.FAILED || run.canContinue || run.chat != null ||
+        run.action == "open" || run.action == "view" || run.cancel.isNotEmpty()
 
 /** 浅底的按钮，占满一行。`tall`：和 [WideButton] 摆在一起，一样高；`fill`：弹层里底色和 `surf` 一样，另给一个。 */
 @Composable
@@ -410,8 +427,27 @@ private fun RunLine(run: RunView, onClick: (() -> Unit)?) {
             Text(run.at, color = p.fg, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
             RunStatus(run)
         }
-        if (run.last.isNotEmpty()) {
-            Text(run.last, color = p.mute, fontSize = 13.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // 哪一步失败了写在原因前面；最后一行是程序的状态栏时核心给别的
+        val line = if (run.failed.isEmpty()) run.line else listOf(run.failed, run.line).filter { it.isNotEmpty() }.joinToString(" · ")
+        if (line.isNotEmpty()) {
+            Text(line, color = p.mute, fontSize = 13.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        val context = LocalContext.current
+        if (run.linkUrl.isNotEmpty()) {
+            Row(
+                Modifier.clip(RoundedCornerShape(8.dp)).clickable { openUrl(context, run.linkUrl) }.padding(vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Ico(R.drawable.ic_external_link, p.accText, size = 14.dp)
+                Text(run.link, color = p.accText, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (run.retry.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Ico(R.drawable.ic_hourglass, p.mute, size = 13.dp)
+                Text(run.retry, color = p.mute, fontSize = 13.sp)
+            }
         }
     }
 }
@@ -428,14 +464,7 @@ private fun RunStatus(run: RunView) {
             Pulse(p.accText)
             Text(stateText(run), color = p.accText, fontSize = 12.5.sp, maxLines = 1)
         }
-        else -> {
-            val color = when (run.state) {
-                RunState.FAILED -> p.red
-                RunState.ASKING, RunState.PROXY -> p.waitText
-                else -> p.mute
-            }
-            Text(stateText(run), color = color, fontSize = 12.5.sp, maxLines = 1)
-        }
+        else -> Text(stateText(run), color = run.color(), fontSize = 12.5.sp, maxLines = 1)
     }
 }
 
@@ -447,13 +476,23 @@ private fun RunTile(task: TaskView?, run: RunView) {
         RunState.ASKING -> RowState.WAITING
         else -> null
     }
-    ToolTile(task?.tool ?: io.github.finmoor.kuai.front.Tool.Shell, state, terminal = false, size = 34.dp, radius = 10.dp)
+    // 这次运行的不一定是任务现在的内容（后来改过）
+    val mark = if (run.ai || task == null) null else run.steps.firstOrNull { it.part == "run" }?.mark ?: task.mark
+    ToolTile(
+        task?.tool ?: io.github.finmoor.kuai.front.Tool.Shell,
+        state,
+        terminal = false,
+        size = 34.dp,
+        radius = 10.dp,
+        icon = mark?.let { { tint -> MarkIcon(it, "job", tint, 17.dp) } },
+    )
 }
 
 /**
  * 一次运行。还在运行、等待确认的是它的终端（照常能输入，确认可以直接答）；跑完了的先看 AI 的回答（Claude Code、
  * Codex 自己存的对话），底下「终端画面」看电脑上的最后一屏，「继续对话」开对话会话接着说；读不到回答的
- * 看终端画面；启动失败的写原因。
+ * 看终端画面；启动失败的写原因。设了步骤的，各步的结果在最上面（[RunSteps]），点了看那一步的输出；运行内容还没
+ * 开始、没有开始的，下面是先该看的那一步的输出。
  *
  * 「继续对话」开的对话会话算这次运行的：这一页原地换成它（带输入框），会话列表不列。在电脑上转成了普通
  * 会话的才在会话列表里，这里「打开对话」（[onChat]）去看它。
@@ -478,16 +517,37 @@ fun RunScreen(
     val moved = run.movedChat
     // 对话开出来了（运行记录推过来了）：按钮不用再转
     LaunchedEffect(chat) { if (chat != null) continuing = false }
+    // 看着哪一步的输出
+    var step by rememberSaveable(run.id) { mutableStateOf<Int?>(null) }
+    var stopping by remember(run.id, run.cancel) { mutableStateOf(false) }
+    val stop = {
+        stopping = true
+        error = null
+        scope.launch {
+            call { core.taskRunStop(host.id, run.id) }.onFailure {
+                error = it.reason()
+                stopping = false
+            }
+        }
+        Unit
+    }
     // 打开时定下看哪个：看着的时候程序停下了、会话结束了，不换掉正看着的。接着聊的对话结束了重新定一次
-    // （打开时它可能正等确认，那时还不算读得到回答）
-    val live = remember(run.id, chat != null) { run.term != null && !run.answer && run.state != RunState.DONE }
+    // （打开时它可能正等确认，那时还不算读得到回答）；运行前的步骤做完了、刚开起终端的也是
+    val live = remember(run.id, chat != null, run.term) { run.term != null && !run.answer && run.state != RunState.DONE }
     val answer = remember(run.id, chat != null) { run.answer }
     // 链接在哪个会话里：接着聊的、还开着的终端，别的是只看的这一次
     val place = chat ?: run.term?.takeIf { live || !answer } ?: "run/${run.id}"
     LinkHost(rememberFileNav(core, host, place)) {
         Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-            TitleBar(task?.name ?: "", run.at + " · " + stateText(run), onBack, leading = { RunTile(task, run) })
+            // 超时的带上等了多久（核心写成「· 1 小时内未回答」）
+            val why = if (run.state == RunState.TIMEOUT && run.endedNote.isNotEmpty()) " " + run.endedNote else ""
+            TitleBar(task?.name ?: "", run.at + " · " + stateText(run) + why, onBack, leading = { RunTile(task, run) })
             val term = run.term
+            RunNotice(run, stopping, stop)
+            RunSteps(run, chat != null || term != null && (live || !answer), stopping, { step = it.index?.toInt() }, stop)
+            // 运行内容没什么可看的，看拦下它的、正在做的那一步
+            val main = run.steps.firstOrNull { it.part == "run" }
+            val look = run.steps.getOrNull(run.look.toInt())?.takeIf { it.part != "run" && it.output }
             when {
                 chat != null -> Box(Modifier.weight(1f)) { ChatBody(core, host.id, chat, task?.tool) }
                 live && term != null -> Box(Modifier.weight(1f)) { TerminalBody(core, host.id, term) }
@@ -499,8 +559,19 @@ fun RunScreen(
                 }
                 term != null -> Box(Modifier.weight(1f)) { TerminalBody(core, host.id, term) }
                 run.screen -> Box(Modifier.weight(1f)) { RunScreenBody(core, host.id, run.id) }
+                look != null -> Box(Modifier.weight(1f)) { StepOutput(core, host.id, run.id, look) }
                 else -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text(run.last.ifEmpty { run.label }, color = p.mute, fontSize = 14.5.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(24.dp))
+                    val said = when {
+                        main == null -> run.last.ifEmpty { run.label }
+                        main.state == "wait" -> stringResource(R.string.run_waits)
+                        // 前面拦下了：写拦下它的那步的话
+                        main.state == "skip" -> run.steps[run.look.toInt()].text.ifEmpty { main.label }
+                        main.text.isNotEmpty() -> main.text
+                        run.ended -> stringResource(R.string.run_no_screen)
+                        else -> main.label
+                    }
+                    val color = if (main?.state == "fail") p.red else p.mute
+                    Text(said, color = color, fontSize = 14.5.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(24.dp))
                 }
             }
             val note = when {
@@ -565,6 +636,9 @@ fun RunScreen(
                 Spacer(Modifier.navigationBarsPadding())
             }
         }
+    }
+    step?.let { index ->
+        FullPage({ step = null }) { StepScreen(core, host.id, run, index.toUInt()) { step = null } }
     }
 }
 
