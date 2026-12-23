@@ -1074,6 +1074,15 @@ impl Connection {
         self.samples(fr_core::plugins::method::LOG, json!(ask))
     }
 
+    /// 插件的日志现在有哪些，不跟着看。
+    pub fn plugin_log_now(
+        &self,
+        ask: &fr_core::plugins::LogAsk,
+    ) -> BoxFuture<'static, Result<fr_core::plugins::Log>> {
+        let call = self.call(fr_core::plugins::method::LOG, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     /// 对话能导出成哪些格式（`chat.formats`）。
     pub fn chat_formats(&self) -> BoxFuture<'static, Result<Vec<fr_core::export::Format>>> {
         let call = self.call(fr_core::export::FORMATS, json!({}), Vec::new());

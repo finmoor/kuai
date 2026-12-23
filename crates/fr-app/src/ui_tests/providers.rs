@@ -103,14 +103,22 @@ async fn 来源改了_检查更新后出有新版本_更新后等着重新确认
         })
     });
     cx.wait_for(handle, WAIT, |window, _| {
-        ready(window, ("plugin-update", row))
+        ready(window, ("plugin-more", row))
     })
     .await;
-    // 只有这一台主机：没有「复制到…」
-    assert!(!in_window(cx, handle, |window, _| shown(
-        window,
-        ("plugin-copy", row)
-    )));
+    // 没有新版本的，「更新」在菜单里；只有这一台主机：没有「复制到…」
+    in_window(cx, handle, |window, cx| {
+        assert!(!shown(window, ("plugin-update", row)));
+        window.click(("plugin-more", row), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, "plugin-menu-update")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        assert!(!shown(window, "plugin-menu-copy"));
+        window.press("escape", cx)
+    });
 
     // 来源里出了新版本
     let manifest = source.join("plugin.toml");

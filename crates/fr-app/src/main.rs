@@ -10,6 +10,7 @@ mod overview_page;
 mod phones;
 mod plugin_asks;
 mod plugin_host;
+mod plugin_log;
 mod plugin_page;
 mod plugin_panels;
 mod plugin_view;

@@ -7,6 +7,7 @@ use fr_core::plugins::{Settings, Using};
 use fr_front::store::using_note;
 use fr_ui::app_state::AppState;
 use fr_ui::plugin_form::{Changed, Layout, PluginForm, Source};
+use fr_ui::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
@@ -114,7 +115,7 @@ pub fn open(
             }
         };
         let (enter, cancel) = (submit.clone(), leave.clone());
-        let muted = cx.theme().muted_foreground;
+        let warning = cx.theme().warning;
         let note = view.read(cx).note.clone();
         dialog
             .title(settings.title.clone())
@@ -138,8 +139,8 @@ pub fn open(
                                 .flex_1()
                                 .min_w_0()
                                 .self_center()
-                                .text_xs()
-                                .text_color(muted)
+                                .text_size(ui::text_px(13.))
+                                .text_color(warning)
                                 .child(note),
                         )
                     })
