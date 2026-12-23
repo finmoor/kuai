@@ -467,3 +467,48 @@ async fn 运行前的步骤还在做_看得到输出_能取消运行(cx: &mut Te
     .await;
     ui.finish(cx);
 }
+
+#[gpui_kit::test]
+async fn 运行后的步骤能停_剩下的跳过_运行内容的结果不变(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    let repo = repo(&ui);
+    let gate = ui.dir.join("gate").to_string_lossy().replace('\\', "/");
+    let id = add(
+        &ui,
+        &[
+            "--repo",
+            &repo.to_string_lossy(),
+            "--job",
+            &step(&ui, "say built"),
+            "--after",
+            &step(&ui, &format!("wait {gate}")),
+            "--after",
+            &step(&ui, "say never"),
+        ],
+    );
+    let (handle, _) = open(&ui, &id, cx).await;
+    in_window(cx, handle, |window, cx| window.click("task-run", cx));
+    let row = ("task-run", 0usize);
+    wait(handle, cx, |window, _| ready(window, row)).await;
+    in_window(cx, handle, |window, cx| window.click(row, cx));
+    // 没开始的那步点不动
+    wait(handle, cx, |window, _| {
+        label(window, "task-run-stop") == "停止步骤"
+            && (rail(window).get(1)).is_some_and(|one| one.contains("· 运行中"))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("task-step", 1usize), cx)
+    });
+    printed(handle, "started", cx).await;
+    in_window(cx, handle, |window, cx| window.click("task-run-stop", cx));
+    wait(handle, cx, |window, _| !shown(window, "task-run-stop")).await;
+    let steps = in_window(cx, handle, |window, _| rail(window));
+    eprintln!("各步：{steps:?}");
+    assert!(steps[0].contains("· 成功"), "{steps:?}");
+    assert!(!steps[1].contains("· 成功"), "{steps:?}");
+    assert!(steps[2].contains("· 已跳过"), "{steps:?}");
+    ui.finish(cx);
+}
