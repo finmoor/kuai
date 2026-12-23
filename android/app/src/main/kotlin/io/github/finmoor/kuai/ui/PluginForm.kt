@@ -22,7 +22,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
-import io.github.finmoor.kuai.core.FormCell
+import io.github.finmoor.kuai.front.FormCell
 
 /** 打开时各格里写着的（编号 → 文字，开关是 true、false）。 */
 internal fun typedOf(cells: List<FormCell>): Map<String, String> = cells.associate { it.id to it.text }

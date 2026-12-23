@@ -4,7 +4,7 @@ import { computed, effect, signal } from "@preact/signals";
 import init, { Host, ask_view, host_programs, set_lang } from "./core/fr_web";
 import wasmUrl from "./core/fr_web_bg.wasm?url";
 import { whoami, type Guest, type Me } from "./api";
-import { Conn, Disconnected, relang, type Ask } from "./conn";
+import { Conn, Disconnected, relang, type Ask, type AskForm } from "./conn";
 import { lang, t, tf, tk } from "./i18n";
 import { termPrefs } from "./termPrefs";
 import { confirm, input } from "./ui";
@@ -16,7 +16,7 @@ import { confirm, input } from "./ui";
  * 写 `sa>sb`。空的是登录的这台自己。换主机是换地址整页重开，一个标签页一台主机。
  */
 export const via: string = decodeURIComponent(/^\/h\/([^/]+)/.exec(location.pathname)?.[1] ?? "");
-const base = via ? `/h/${encodeURIComponent(via)}` : "";
+export const base = via ? `/h/${encodeURIComponent(via)}` : "";
 
 /** 换到另一台（空的是登录的这台）；`name` 记下来给标题栏写。 */
 export function switchHost(chain: string, name: string): void {
@@ -55,10 +55,33 @@ interface AskWho {
   names: Map<string, string>;
 }
 
+/** 插件做到一半要人填的，一个个来（PluginAsks.tsx 画）。 */
+export interface PluginAsk {
+  conn: Conn;
+  /** 提问的编号 */
+  id: number;
+  /** 引起它的请求；不知道的是 0 */
+  request: number;
+  form: AskForm;
+}
+export const pluginAsks = signal<PluginAsk[]>([]);
+
+/** 这条连接上的提问交给谁：弹对话框；问的那个请求结束了，对话框收掉。 */
+function answerable(conn: Conn, who?: AskWho): void {
+  conn.onAsk = (ask) => void asked(conn, ask, who);
+  conn.onEnd = (request) => {
+    const left = pluginAsks.value.filter((one) => one.conn !== conn || (request !== null && one.request !== request));
+    if (left.length < pluginAsks.value.length) pluginAsks.value = left;
+  };
+}
+
 /** 连另一台时 kuaid 问的：密码、口令、要不要信任主机密钥。 */
 async function asked(conn: Conn, ask: Ask, who?: AskWho): Promise<void> {
-  // 插件要人填的表单还没有对话框：当取消
-  if (ask.kind === "form") return conn.answer(ask.id, null);
+  if (ask.kind === "form") {
+    if (!ask.form) return conn.answer(ask.id, null);
+    pluginAsks.value = [...pluginAsks.value, { conn, id: ask.id, request: ask.request ?? 0, form: ask.form }];
+    return;
+  }
   if (ask.kind === "host_key") {
     const ok = await confirm({
       title: t("确认主机密钥"),
@@ -645,7 +668,7 @@ async function connect(attempt: number, redial = false): Promise<void> {
     return lost(attempt);
   }
   try {
-    next.onAsk = (ask) => void asked(next, ask);
+    answerable(next);
     next.onDown = (message) => (failure.value = message);
     const began = performance.now();
     const shook = await next.call<Hello>("hello", {
@@ -782,7 +805,7 @@ export const servers = computed<Server[]>(() => allServers.value.filter((server)
 export async function openOn(chain: string, who?: AskWho): Promise<{ conn: Conn; hello: Hello }> {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   const other = await Conn.open(`${scheme}://${location.host}/ws`);
-  other.onAsk = (ask) => void asked(other, ask, who);
+  answerable(other, who);
   try {
     const shook = await other.call<Hello>("hello", {
       api: 1,
@@ -845,6 +868,8 @@ export type Route =
   | { page: "files"; repo?: string; path?: string }
   /** SSH 页：`host` 是主机的 id，`n` 是它的第几个终端 */
   | { page: "ssh"; view: SshView; host?: string; n?: number; group?: string }
+  /** 插件的页面：`plugin/id` 是哪一个，`item` 是左栏选着的 */
+  | { page: "plugin"; plugin: string; id: string; item?: string }
   /** 管理此主机：`section` 是哪一节，没有是左栏（窄屏）；`repo` 是看哪个仓库的工作树设置（同 Git 页） */
   | { page: "manage"; section?: ManageSection; repo?: string };
 
@@ -909,6 +934,11 @@ export function parse(address: string): Route {
     case "files":
       // `/files/<仓库>/<文件的路径>`
       return { page: "files", repo: parts[1], path: parts.slice(2).join("/") || undefined };
+    case "x":
+      // `/x/<插件>/<页面>?item=<左栏选着的>`
+      return parts[1] && parts[2]
+        ? { page: "plugin", plugin: parts[1], id: parts[2], item: new URLSearchParams(query).get("item") ?? undefined }
+        : home(query);
     case "manage":
       // `/manage/<一节>`，`/manage/repos/<仓库>` 是它的工作树设置；手机改在设置里了
       if (parts[1] === "phones") return { page: "settings", section: "phones" };
@@ -941,6 +971,12 @@ export function parse(address: string): Route {
 function home(query: string): Route {
   const repo = new URLSearchParams(query).get("repo");
   return repo ? { page: "home", repo } : { page: "home" };
+}
+
+/** 插件的页面 `key`（`插件/编号`）的网址；`item` 是左栏先选着哪一项。 */
+export function pluginUrl(key: string, item = ""): string {
+  const [plugin, id = ""] = key.split("/");
+  return `/x/${encodeURIComponent(plugin)}/${encodeURIComponent(id)}${item ? `?item=${encodeURIComponent(item)}` : ""}`;
 }
 
 export const route = signal<Route>(parse(location.pathname + location.search));

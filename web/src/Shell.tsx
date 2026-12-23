@@ -19,6 +19,9 @@ import { firstOf, goneTo, openRepo, pickSession, rememberSession, renaming } fro
 import { inSplit, SessionSplit, splitKey, syncSplit } from "./sessionSplit";
 import { SessionDetails } from "./SessionDetails";
 import { AwayBar, SessionList, sideOrder } from "./SideList";
+import { hasSide, pageTab, PluginDialogs, PluginPage, PluginSide, PluginTabs } from "./PluginPage";
+import { PluginAsks } from "./PluginAsks";
+import { PluginWorks } from "./pluginWork";
 import { gitUrl, nameOf, pathOf } from "./gitState";
 import { activeOf, filesUrl } from "./filesState";
 import { SettingsPage, SettingsSide } from "./Settings";
@@ -145,7 +148,7 @@ export function Shell(props: { me: Me }) {
   const sideMin = ssh ? 150 : 160;
   const sideMax = Math.max(sideMin, Math.min(480, viewW - 560));
   const sideShown = Math.max(sideMin, Math.min(sideMax, ssh ? sshW : sideW));
-  const bare = gitBare(at);
+  const bare = gitBare(at) || (at.page === "plugin" && !hasSide(at));
   return (
     <>
       <TitleBar me={props.me} login={login} />
@@ -162,6 +165,8 @@ export function Shell(props: { me: Me }) {
           <ManageSide at={at} />
         ) : at.page === "settings" ? (
           <SettingsSide me={props.me} />
+        ) : at.page === "plugin" ? (
+          <PluginSide at={at} />
         ) : (
           <Side at={at} />
         )}
@@ -185,7 +190,10 @@ export function Shell(props: { me: Me }) {
         </div>
       </div>
       <CommandPaletteRoot />
+      <PluginDialogs />
       <Modal />
+      <PluginAsks />
+      <PluginWorks />
       <ExportChat />
       <WorktreeAsk />
       <ContextMenu />
@@ -256,6 +264,7 @@ function listing(at: Route): boolean {
   if (at.page === "files") return !at.path;
   if (at.page === "manage") return manageListing(at);
   if (at.page === "settings") return narrow.value && !at.section;
+  if (at.page === "plugin") return !at.item;
   return false;
 }
 
@@ -274,9 +283,11 @@ function pageName(at: Route): string {
     case "files":
       return t("文件");
     case "ssh":
-      return "SSH";
+      return t("远程|标签");
     case "manage":
       return t("管理此主机");
+    case "plugin":
+      return pageTab(at)?.name ?? at.plugin;
     default:
       return "";
   }
@@ -415,9 +426,9 @@ function TitleBar(props: { me: Me; login: string }) {
       {adding && <AddHostDialog onClose={() => setAdding(false)} />}
       <Travel back />
       <Travel />
-      {/* 会话、Git、文件一个底槽；SSH 单独一个（它不跟着前三个的仓库、工作区走）。窄屏只有当前页带文字 */}
+      {/* 会话、Git、文件一个底槽；远程单独一个（它不跟着前三个的仓库、工作区走）；插件的页面又一个。窄屏只有当前页带文字 */}
       <div class="ptabs">
-        <button class={`ptab ${["git", "files", "ssh", "manage", "settings"].includes(at.page) ? "" : "on"}`} title={t("会话")} onClick={() => go("/")}>
+        <button class={`ptab ${["git", "files", "ssh", "manage", "settings", "plugin"].includes(at.page) ? "" : "on"}`} title={t("会话")} onClick={() => go("/")}>
           <Icon name="term" />
           <span class="pl">{t("会话")}</span>
         </button>
@@ -431,11 +442,12 @@ function TitleBar(props: { me: Me; login: string }) {
         </button>
       </div>
       <div class="ptabs">
-        <button class={`ptab ${at.page === "ssh" ? "on" : ""}`} title="SSH" onClick={() => go("/ssh")}>
+        <button class={`ptab ${at.page === "ssh" ? "on" : ""}`} title={t("远程|标签")} onClick={() => go("/ssh")}>
           <Icon name="server" />
-          <span class="pl">SSH</span>
+          <span class="pl">{t("远程|标签")}</span>
         </button>
       </div>
+      <PluginTabs at={at} />
       {(at.page === "manage" || at.page === "settings") && (
         <span class="ptab on admin">
           <Icon name={at.page === "settings" ? "gear" : via ? "server" : "monitor"} />
@@ -1005,6 +1017,8 @@ function Main(props: { at: Route; me: Me }) {
       return <SshPage at={at} />;
     case "manage":
       return <ManagePage at={at} />;
+    case "plugin":
+      return <PluginPage at={at} />;
     default:
       return <Home repo={at.page === "home" ? at.repo : undefined} />;
   }

@@ -8,7 +8,7 @@ import { t, tf, tk } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
 import { call, can, connection, core, generation, go, tasks, tick, type Call, type Tool } from "./state";
 import { trigger_build, trigger_draft } from "./core/fr_web";
-import { PluginForm, typedOf, type Typed } from "./PluginForm";
+import { PluginForm, sourceOf, typedOf, type Typed } from "./PluginForm";
 import { hasTriggers, loadTriggers, triggers, type TriggerDraft } from "./triggers";
 import { attempt, autofocus, Dialog, fail, menu, reason, type MenuEntry, type MenuSize } from "./ui";
 
@@ -527,6 +527,7 @@ function TriggerSection(props: {
           above
           cells={picked.cells}
           typed={now.typed[now.key] ?? typedOf(picked.cells)}
+          source={sourceOf("trigger", now.key)}
           onChange={(typed) => props.onChange({ key: now.key, typed: { ...now.typed, [now.key]: typed } })}
         />
       )}

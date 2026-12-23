@@ -5,12 +5,13 @@ import { Icon } from "./icons";
 import { t } from "./i18n";
 import { PluginCopyDialog } from "./PluginCopy";
 import { formCells, formSubmit, PluginForm, typedOf } from "./PluginForm";
+import { viewTabs } from "./pluginOpen";
 import { loadPlugins, plugins, pluginsBusy, runPlugin, type Confirm, type PluginRow } from "./plugins";
 import { generation, link, narrow, otherHosts } from "./state";
 import { Dialog, input, reason } from "./ui";
 
 /** 启用前的确认：它能做什么、怎么运行、从哪来。回车不算，要点「启用」。 */
-function EnableDialog(props: { name: string; ask: Confirm; onClose: () => void }) {
+export function EnableDialog(props: { name: string; ask: Confirm; onClose: () => void }) {
   const { ask } = props;
   return (
     <Dialog title={ask.title} onClose={props.onClose} width={520}>
@@ -97,7 +98,7 @@ function RemoveDialog(props: { name: string; ask: NonNullable<PluginRow["remove"
 }
 
 /** 「设置」：清单里声明的几样；存下后插件下次用到时照新的起。 */
-function SettingsDialog(props: { name: string; ask: NonNullable<PluginRow["settings"]>; onClose: () => void }) {
+export function SettingsDialog(props: { name: string; ask: NonNullable<PluginRow["settings"]>; onClose: () => void }) {
   const { ask } = props;
   const [cells] = useState(() => formCells(ask.fields, ask.values, ask.set));
   const [typed, setTyped] = useState(() => typedOf(cells));
@@ -122,6 +123,8 @@ function SettingsDialog(props: { name: string; ask: NonNullable<PluginRow["setti
         <PluginForm
           cells={cells}
           typed={typed}
+          source={{ plugin: props.name, of: "setting" }}
+          refs={!viewTabs("secret").some((one) => one.plugin === props.name)}
           onChange={(next) => {
             setTyped(next);
             setError("");
@@ -145,7 +148,7 @@ export function PluginsSection() {
   const live = link.value.phase === "live";
   // 回到这一页、重连上：再读一遍（命令行可能装过、改过，文件可能变了）
   useEffect(() => {
-    loadPlugins();
+    void loadPlugins();
   }, [live, generation.value]);
   const [asking, setAsking] = useState<PluginRow | null>(null);
   const [removing, setRemoving] = useState<PluginRow | null>(null);

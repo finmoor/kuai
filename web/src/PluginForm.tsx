@@ -1,11 +1,15 @@
-// 插件要人填的几样画成表单（同电脑版 fr-ui/src/plugin_form.rs）：通知渠道、触发器的参数、插件的设置共用。
-// 有哪几格、写什么由核心算（`form_cells`），存的时候交给 `form_submit`、`notify_build` 收。
+// 插件要人填的几样画成表单（同电脑版 fr-ui/src/plugin_form.rs）：通知渠道、触发器的参数、插件的设置、插件的
+// 页面、插件途中问人的共用。有哪几格、写什么由核心算（`form_cells`），存的时候交给 `form_submit` 这些收。
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import "./pluginForm.css";
-import { form_cells, form_submit } from "./core/fr_web";
+import { form_cells, form_cleared, form_submit, secret_source_name, secret_text } from "./core/fr_web";
+import { t, tf } from "./i18n";
 import { Icon } from "./icons";
-import { menu, Switch } from "./ui";
+import { viewTabs } from "./pluginOpen";
+import { SecretPick } from "./SecretPick";
+import { call, machine } from "./state";
+import { menu, reason, Switch } from "./ui";
 
 /** 清单里声明的一个字段；内容只有核心认得，原样传。 */
 export type FormField = Record<string, unknown> & { id: string };
@@ -13,6 +17,25 @@ export type FormField = Record<string, unknown> & { id: string };
 export type FormValues = Record<string, unknown>;
 /** 字段的编号 → 格里写着的（开关是 "true"、"false"） */
 export type Typed = Record<string, string>;
+
+/** 写成引用的密码：向哪个密钥来源（`插件/编号`）取哪一条。 */
+export interface SecretRef {
+  from: string;
+  name: string;
+}
+
+/** 选项由插件现给的格去问谁：哪个插件的哪一样（`种类/编号`，插件的设置是 `setting`）；`saved` 是改的哪一份。 */
+export interface FieldSource {
+  plugin: string;
+  of: string;
+  saved?: string;
+}
+
+/** 编号是 `插件/编号` 的一样（`kind`：notify、trigger…），它的字段去问谁；`saved` 是改的哪一份。 */
+export function sourceOf(kind: string, key: string, saved?: string): FieldSource {
+  const at = key.indexOf("/");
+  return { plugin: key.slice(0, at), of: `${kind}/${key.slice(at + 1)}`, saved };
+}
 
 /** 表单上的一格（同核心 `form::Cell`）。 */
 export interface FormCell {
@@ -22,8 +45,16 @@ export interface FormCell {
   required: boolean;
   options: { value: string; label: string }[];
   text: string;
+  /** 密码类的写成了引用 */
+  from?: SecretRef | null;
+  /** 密码类的存着值：空着是不改 */
+  stored?: boolean;
   placeholder: string;
   hint: string;
+  /** 收进「高级选项」 */
+  advanced?: boolean;
+  /** 选项问插件要（[`FieldSource`]），也能手填 */
+  source?: boolean;
 }
 
 /** 字段和存着的值列成各格；`set` 是已经填了的密码类。 */
@@ -43,50 +74,269 @@ export function formSubmit(fields: FormField[], typed: Typed, set: string[] = []
   return got.ok;
 }
 
-function Name(props: { label: string; required?: boolean }) {
-  return (
-    <span class="pfm-l">
-      {props.label}
-      {props.required && <i>*</i>}
-    </span>
-  );
-}
-
-/** 一行：左边名字，右边是框。「名称」这类不是插件声明的项也用它，和表单对齐。 */
-export function FormRow(props: { label: string; required?: boolean; hint?: string; children: ComponentChildren }) {
+/** 一行：左边名字，右边是框。「名称」这类不是插件声明的项也用它，和表单对齐。`aside` 是名字右边的小按钮（名字在
+ *  上面时），名字在左边时排在框下面。 */
+export function FormRow(props: {
+  label: string;
+  required?: boolean;
+  hint?: string;
+  error?: string;
+  aside?: ComponentChildren;
+  children: ComponentChildren;
+}) {
   return (
     <div class="pfm-r">
-      <Name label={props.label} required={props.required} />
+      <span class="pfm-l">
+        {props.label}
+        {props.required && <i>*</i>}
+      </span>
       <div class="pfm-c">
         {props.children}
+        {props.aside && <span class="pfm-x">{props.aside}</span>}
+        {props.error && (
+          <small class="pfm-e" role="alert">
+            {props.error}
+          </small>
+        )}
         {props.hint && <small>{props.hint}</small>}
       </div>
     </div>
   );
 }
 
-function Secret(props: { cell: FormCell; value: string; onInput: (value: string) => void }) {
+function refOf(text: string): SecretRef | null {
+  if (!text.startsWith("{")) return null;
+  try {
+    const one = JSON.parse(text) as SecretRef;
+    return typeof one.from === "string" && typeof one.name === "string" ? one : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 一格密码：自己填，或者写成引用（只写取自哪个来源的哪一条）。存着的不读出来，能清掉。 */
+function SecretRow(props: { cell: FormCell; value: string; error?: string; refs: boolean; onChange: (value: string) => void }) {
+  const { cell, value, onChange } = props;
   const [shown, setShown] = useState(false);
+  const [picking, setPicking] = useState<{ key: string; name: string } | null>(null);
+  // 清掉以后又填、又删空：还是清掉
+  const [dropped, setDropped] = useState(false);
+  const cleared = value === form_cleared();
+  const ref = value ? refOf(value) : (cell.from ?? null);
+  const sources = props.refs ? viewTabs("secret") : [];
+  const clear = () => {
+    setDropped(Boolean(cell.stored));
+    onChange(cell.stored ? form_cleared() : "");
+  };
+  const source = ref ? secret_source_name(machine(), ref.from) : "";
+  const pick = (event: MouseEvent) => {
+    const known = ref && sources.find((one) => one.key === ref.from);
+    if (known) return setPicking(known);
+    if (sources.length === 1) return setPicking(sources[0]);
+    menu(
+      event.currentTarget as HTMLElement,
+      sources.map((one) => ({ text: one.name, run: () => setPicking(one) })),
+    );
+  };
+  const clearable = ref || (cell.stored && !cell.required && !value);
+  const pickable = !ref && sources.length > 0 && (!value || cleared);
+  const aside = (clearable || pickable) && (
+    <>
+      {clearable && (
+        <button type="button" class="lnk" onClick={clear}>
+          {t("清除")}
+        </button>
+      )}
+      {pickable && (
+        <button type="button" class="lnk" onClick={pick}>
+          {sources.length === 1 ? tf("从 {name} 获取…", { name: sources[0].name }) : t("从密钥来源获取…")}
+        </button>
+      )}
+    </>
+  );
   return (
-    <div class="pfm-s">
-      <input
-        class="field"
-        type={(shown ? "text" : "password") as "text"}
-        autoComplete="new-password"
-        aria-label={props.cell.label}
-        placeholder={props.cell.placeholder}
-        value={props.value}
-        onInput={(event) => props.onInput(event.currentTarget.value)}
-      />
-      <button type="button" class="ib" tabIndex={-1} onClick={() => setShown(!shown)}>
-        <Icon name={shown ? "eyeOff" : "eye"} />
-      </button>
-    </div>
+    <FormRow label={cell.label} required={cell.required} hint={cell.hint} error={props.error} aside={aside}>
+      {ref ? (
+        <button type="button" class="field pfm-ref" title={`${source} · ${ref.name}`} disabled={sources.length === 0} onClick={pick}>
+          <Icon name="keyRound" />
+          <span>{source}</span>
+          <b>{ref.name}</b>
+        </button>
+      ) : (
+        <div class="pfm-s">
+          <input
+            class="field"
+            type={(shown ? "text" : "password") as "text"}
+            autoComplete="new-password"
+            aria-label={cell.label}
+            placeholder={cleared || dropped ? "" : cell.placeholder}
+            value={cleared ? "" : value}
+            onInput={(event) => onChange(event.currentTarget.value || (dropped ? form_cleared() : ""))}
+          />
+          <button type="button" class="ib" tabIndex={-1} title={shown ? t("隐藏|按钮") : t("显示")} onClick={() => setShown(!shown)}>
+            <Icon name={shown ? "eyeOff" : "eye"} />
+          </button>
+        </div>
+      )}
+      {picking && (
+        <SecretPick
+          source={picking}
+          chosen={ref?.from === picking.key ? ref.name : ""}
+          onPick={(name) => onChange(secret_text(picking.key, name))}
+          onClose={() => setPicking(null)}
+        />
+      )}
+    </FormRow>
   );
 }
 
-function Control(props: { cell: FormCell; value: string; onChange: (value: string) => void }) {
+interface Option {
+  value: string;
+  text?: string;
+  detail?: string;
+}
+
+/** 选项由插件现给的一格：点开、打字时去问，选一个，也能手填。 */
+function Combo(props: { cell: FormCell; value: string; ask: (query: string) => Promise<Option[]>; onChange: (value: string) => void }) {
   const { cell, value, onChange } = props;
+  const [open, setOpen] = useState(false);
+  const [found, setFound] = useState<{ items?: Option[]; error?: string }>({});
+  const [at, setAt] = useState(-1);
+  // 从列表里选的那一项：存的是它的值，名字写在框下面。一开始就有值的问一次
+  const [picked, setPicked] = useState<Option | null>(null);
+  useEffect(() => {
+    let gone = false;
+    if (value) {
+      props.ask("").then(
+        (items) => gone || setPicked((now) => now ?? items.find((one) => one.value === value) ?? null),
+        () => undefined,
+      );
+    }
+    return () => {
+      gone = true;
+    };
+  }, []);
+  // 问的是第几次：慢的那次回来时已经换了字的不要
+  const turn = useRef(0);
+  const timer = useRef<number | undefined>(undefined);
+  const box = useRef<HTMLSpanElement>(null);
+  const load = (query: string) => {
+    const now = ++turn.current;
+    setFound((old) => (old.error ? {} : old));
+    props.ask(query).then(
+      (items) => now === turn.current && (setFound({ items }), setAt(-1)),
+      (err) => now === turn.current && setFound({ error: reason(err) }),
+    );
+  };
+  const show = () => {
+    setFound({});
+    setOpen(true);
+    load("");
+  };
+  useEffect(() => {
+    if (!open) return;
+    const down = (event: MouseEvent) => !box.current?.contains(event.target as Node) && setOpen(false);
+    window.addEventListener("mousedown", down, true);
+    return () => window.removeEventListener("mousedown", down, true);
+  }, [open]);
+  useEffect(
+    () => () => {
+      turn.current += 1;
+      window.clearTimeout(timer.current);
+    },
+    [],
+  );
+  const items = found.items ?? [];
+  const pick = (one: Option) => {
+    onChange(one.value);
+    setPicked(one);
+    setOpen(false);
+  };
+  const key = (event: KeyboardEvent) => {
+    if (event.isComposing) return;
+    if (event.key === "Escape" && open) {
+      // 这一下只收起列表，不关对话框
+      event.stopPropagation();
+      setOpen(false);
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!open) return show();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      if (items.length > 0) setAt((at + step + items.length) % items.length);
+    } else if (event.key === "Enter" && open && items[at]) {
+      event.preventDefault();
+      pick(items[at]);
+    }
+  };
+  const name = picked?.value === value && picked.text !== value ? picked.text : "";
+  return (
+    <span class="pfm-combo" ref={box}>
+      <span class="pfm-in">
+        <input
+          class="field"
+          role="combobox"
+          aria-expanded={open}
+          aria-label={cell.label}
+          autocomplete="off"
+          placeholder={cell.placeholder}
+          value={value}
+          onInput={(event) => {
+            const text = event.currentTarget.value;
+            onChange(text);
+            setOpen(true);
+            window.clearTimeout(timer.current);
+            timer.current = window.setTimeout(() => load(text), 250);
+          }}
+          onKeyDown={key}
+        />
+        <button type="button" class="ib" tabIndex={-1} title={t("选择")} onClick={() => (open ? setOpen(false) : show())}>
+          <Icon name="down" />
+        </button>
+        {open && (
+          <div class="pop left pfm-pop">
+            {found.error ? (
+              <div class="pfm-msg">
+                <Icon name="warn" />
+                <span>{tf("读取失败：{err}", { err: found.error })}</span>
+                <button type="button" class="btn xs" onClick={() => load(value)}>
+                  {t("重试")}
+                </button>
+              </div>
+            ) : !found.items ? (
+              <div class="pfm-msg">
+                <i class="spin sm" />
+                <span>{t("正在读取…")}</span>
+              </div>
+            ) : items.length === 0 ? (
+              <div class="pfm-msg">
+                <span>{t("没有匹配的选项")}</span>
+              </div>
+            ) : (
+              items.map((one, index) => (
+                <button
+                  key={one.value}
+                  type="button"
+                  class={`prow ${index === at || (at < 0 && one.value === value) ? "on" : ""}`}
+                  title={[one.text || one.value, one.detail].filter(Boolean).join(" · ")}
+                  onClick={() => pick(one)}
+                >
+                  <span class="pn">{one.text || one.value}</span>
+                  {one.detail && <span class="psub">{one.detail}</span>}
+                  {one.value === value && <Icon name="check" class="pck" />}
+                </button>
+              ))
+            )}
+          </div>
+        )}
+      </span>
+      {name && <small title={name}>{name}</small>}
+    </span>
+  );
+}
+
+function Control(props: { cell: FormCell; value: string; ask?: (query: string) => Promise<Option[]>; onChange: (value: string) => void }) {
+  const { cell, value, onChange } = props;
+  if (cell.source && props.ask) return <Combo cell={cell} value={value} ask={props.ask} onChange={onChange} />;
   switch (cell.kind) {
     case "bool":
       return <Switch on={value === "true"} label={cell.label} onChange={(on) => onChange(String(on))} />;
@@ -108,8 +358,6 @@ function Control(props: { cell: FormCell; value: string; onChange: (value: strin
           <Icon name="down" />
         </button>
       );
-    case "secret":
-      return <Secret cell={cell} value={value} onInput={onChange} />;
     default:
       return (
         <input
@@ -124,15 +372,79 @@ function Control(props: { cell: FormCell; value: string; onChange: (value: strin
   }
 }
 
-/** 整张表单。`above`：名字写在框的上面（任务编辑），默认在左边（对话框）。 */
-export function PluginForm(props: { cells: FormCell[]; typed: Typed; onChange: (typed: Typed) => void; above?: boolean }) {
+/** 别的格现在填着的，问选项时带上：空着的不带。 */
+function filledIn(cells: FormCell[], typed: Typed): FormValues {
+  const out: FormValues = {};
+  for (const cell of cells) {
+    const text = (typed[cell.id] ?? "").trim();
+    if (!text || text === form_cleared()) continue;
+    if (cell.kind === "bool") out[cell.id] = text === "true";
+    else if (cell.kind === "number") out[cell.id] = Number(text);
+    else out[cell.id] = (cell.kind === "secret" && refOf(text)) || text;
+  }
+  return out;
+}
+
+/**
+ * 整张表单。名字默认在框的左边（对话框）；`above` 在上面、框小一号（任务编辑），`stack` 在上面、框照常（途中问人的）。
+ * `errors`：字段的编号 → 哪里不对，写在那一格下面。`source` 是选项由插件现给的格去问谁。`refs`：密码能写成引用。
+ */
+export function PluginForm(props: {
+  cells: FormCell[];
+  typed: Typed;
+  onChange: (typed: Typed) => void;
+  above?: boolean;
+  stack?: boolean;
+  errors?: Record<string, string>;
+  source?: FieldSource;
+  refs?: boolean;
+}) {
+  const { cells, typed, source } = props;
+  const [open, setOpen] = useState(false);
+  const errors = props.errors ?? {};
+  const more = cells.filter((cell) => cell.advanced);
+  // 收着的那几格有不对的：展开给他看
+  const spread = open || more.some((cell) => errors[cell.id]);
+  // 密码管理器一下子填好几格：还没重画，后一格不能照旧的那份改
+  const latest = useRef(typed);
+  latest.current = typed;
+  const row = (cell: FormCell) => {
+    const value = typed[cell.id] ?? "";
+    const change = (next: string) => {
+      latest.current = { ...latest.current, [cell.id]: next };
+      props.onChange(latest.current);
+    };
+    if (cell.kind === "secret") return <SecretRow key={cell.id} cell={cell} value={value} error={errors[cell.id]} refs={Boolean(props.refs)} onChange={change} />;
+    const ask =
+      source &&
+      (async (query: string) => {
+        const values = filledIn(cells, { ...typed, [cell.id]: "" });
+        const found = await call<{ options?: Option[] }>("plugin.field.options", {
+          plugin: source.plugin,
+          for: source.of,
+          field: cell.id,
+          values,
+          query,
+          ...(source.saved ? { saved: source.saved } : {}),
+        });
+        return found.options ?? [];
+      });
+    return (
+      <FormRow key={cell.id} label={cell.label} required={cell.required} hint={cell.hint} error={errors[cell.id]}>
+        <Control cell={cell} value={value} ask={ask} onChange={change} />
+      </FormRow>
+    );
+  };
   return (
-    <div class={`pfm ${props.above ? "above" : ""}`}>
-      {props.cells.map((cell) => (
-        <FormRow key={cell.id} label={cell.label} required={cell.required} hint={cell.hint}>
-          <Control cell={cell} value={props.typed[cell.id] ?? ""} onChange={(value) => props.onChange({ ...props.typed, [cell.id]: value })} />
-        </FormRow>
-      ))}
+    <div class={`pfm ${props.above ? "above" : ""} ${props.stack ? "stack" : ""}`}>
+      {cells.filter((cell) => !cell.advanced).map(row)}
+      {more.length > 0 && (
+        <button type="button" class="pfm-more" aria-expanded={spread} onClick={() => setOpen(!spread)}>
+          <Icon name={spread ? "down" : "right"} />
+          {t("高级选项")}
+        </button>
+      )}
+      {spread && more.map(row)}
     </div>
   );
 }

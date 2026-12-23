@@ -1,9 +1,9 @@
 /* 管理此主机 → 通知（同电脑版 notify_page.rs）：名称（下面是渠道）、通知类型、状态、按钮。行的样子同插件表 */
-.ntftbl .ntc-ch { overflow: hidden; text-overflow: ellipsis; font-size: calc(12px * var(--k)); color: var(--mute); }
-.ntftbl .ntc-kinds { flex: 1; min-width: 80px; overflow: hidden; text-overflow: ellipsis; }
-.ntftbl .plc-name { min-width: 120px; }
-.ntftbl .plc-st { width: 150px; }
-.ntftbl .plc-act { width: 212px; gap: 2px; }
+.plgtbl.ntftbl .ntc-ch { overflow: hidden; text-overflow: ellipsis; font-size: calc(12px * var(--k)); color: var(--mute); }
+.plgtbl.ntftbl .ntc-kinds { flex: 2; min-width: 80px; overflow: hidden; text-overflow: ellipsis; }
+.plgtbl.ntftbl .plc-name { min-width: 120px; }
+.plgtbl.ntftbl .plc-st { width: 130px; }
+.plgtbl.ntftbl .plc-act { width: 212px; gap: 2px; }
 /* 对话框：窗口矮时表单在里面滚，按钮留在下面 */
 .ntf .ntf-body { display: flex; flex-direction: column; gap: 10px; max-height: max(200px, calc(100vh - 210px)); overflow-y: auto; font-size: calc(14px * var(--k)); }
 .ntf-types { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 6px; background: var(--m-second); }
@@ -20,8 +20,8 @@
 .mdlg .ntf-test { margin-right: auto; border-color: transparent; background: none; }
 .mdlg .ntf-test:hover:not(:disabled) { background: var(--hover); }
 @media (max-width: 760px) {
-  .ntftbl .ntc-kinds { flex-basis: 100%; }
-  .ntftbl .plc-st, .ntftbl .plc-act { width: auto; }
+  .plgtbl.ntftbl .ntc-kinds { flex-basis: 100%; }
+  .plgtbl.ntftbl .plc-st, .plgtbl.ntftbl .plc-act { width: auto; }
 }
 @media (max-width: 560px) {
   .ntf-kinds { grid-template-columns: 1fr; }

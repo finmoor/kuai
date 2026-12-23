@@ -132,7 +132,7 @@ export function ProgramsSection() {
   useEffect(() => {
     load(seen);
     seen = true;
-    loadPlugins();
+    void loadPlugins();
   }, [live, generation.value]);
   const { status, loading } = shown.value;
   const view = status?.view;

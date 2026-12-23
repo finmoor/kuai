@@ -1,6 +1,6 @@
 /* Git、文件两页的详情面板（同电脑版 details.rs、会话页第五版 .card）：宽 280，浮在内容右上角 */
 .ghd, .fhd { position: relative; }
-.rdet { position: absolute; top: calc(100% + 2px); right: 12px; z-index: 30; width: 280px; max-height: 70vh; font-weight: 400; overflow-y: auto; border: 1px solid var(--line); border-radius: 16px; background: var(--card); box-shadow: 0 10px 30px rgba(0, 0, 0, .14); font-size: calc(13.5px * var(--k)); }
+.rdet { position: absolute; top: calc(100% + 2px); right: 12px; z-index: 15; width: 280px; max-height: 70vh; font-weight: 400; overflow-y: auto; border: 1px solid var(--line); border-radius: 16px; background: var(--card); box-shadow: 0 10px 30px rgba(0, 0, 0, .14); font-size: calc(13.5px * var(--k)); }
 /* Git 页：挂在内容区（操作横幅下面），上 2、最高到内容区底（同电脑版 details.rs） */
 .rdet.inside { top: 2px; max-height: calc(100% - 4px); box-shadow: 0 10px 15px -3px rgba(0,0,0,.1), 0 4px 6px -4px rgba(0,0,0,.1); }
 .rdet .sec { padding: 6px; display: flex; flex-direction: column; }
@@ -29,8 +29,8 @@
 .rdet .hm.whue3 { background: #3fb950; } .rdet .hm.whue4 { background: #e8833a; } .rdet .hm.whue5 { background: #e05d8a; }
 .rdet .st { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: calc(12px * var(--k)); color: var(--mute); }
 /* 会话页的（同电脑版 term_overview/details.rs）：宽时排在会话右边（上 2、右 12），窄时浮在上面 */
-.rdet.sdet { position: static; flex: none; align-self: flex-start; margin: 2px 12px 0 0; max-height: calc(100% - 14px); box-shadow: none; }
-.rdet.sdet.float { position: absolute; top: 2px; right: 12px; margin: 0; box-shadow: 0 10px 30px rgba(0, 0, 0, .14); }
+.rdet.sdet { position: static; z-index: auto; flex: none; align-self: flex-start; margin: 2px 12px 0 0; max-height: calc(100% - 14px); box-shadow: none; }
+.rdet.sdet.float { position: absolute; z-index: 15; top: 2px; right: 12px; margin: 0; box-shadow: 0 10px 30px rgba(0, 0, 0, .14); }
 .rdet .cr.on { background: var(--sel); cursor: default; }
 .rdet .cr .mono { font: calc(13px * var(--k)) var(--mono); }
 .rdet .cr .nm.half { color: color-mix(in srgb, var(--fg) 50%, transparent); } .rdet .cr .nm.mute { color: var(--mute); } .rdet .cr .nm.b { font-weight: 600; }

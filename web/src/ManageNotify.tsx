@@ -6,7 +6,7 @@ import { notify_build, notify_draft, notify_toggled, notify_view } from "./core/
 import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { FormRow, PluginForm, typedOf, type FormCell, type Typed } from "./PluginForm";
+import { FormRow, PluginForm, sourceOf, typedOf, type FormCell, type Typed } from "./PluginForm";
 import { call, generation, link, narrow } from "./state";
 import { autofocus, Check, confirm, Dialog, fail, reason } from "./ui";
 import "./manageNotify.css";
@@ -172,6 +172,8 @@ function EditDialog(props: { board: Board; id: string; onClose: () => void }) {
             key={channel}
             cells={picked.cells}
             typed={typed[channel] ?? {}}
+            source={sourceOf("notify", channel, draft.id)}
+            refs
             onChange={(next) => {
               setTyped((all) => ({ ...all, [channel]: next }));
               setSaid(null);

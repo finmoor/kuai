@@ -120,7 +120,7 @@ export function ManageSide(props: { at: ManageRoute }) {
   // 左栏「插件」后面的数：连上了读一次（各页自己还会再读）
   const phase = link.value.phase;
   useEffect(() => {
-    loadPlugins();
+    void loadPlugins();
   }, [phase, generation.value]);
   // 经此主机连接的（它名单里的主机，同电脑版 relays）：点了换到那台的管理页
   const relays = core() ? (JSON.parse(core()!.store()) as { servers?: Server[] }).servers ?? [] : [];

@@ -2,9 +2,11 @@
 
 pub mod board;
 pub mod chat;
+pub mod form;
 pub mod links;
 pub mod system;
 pub mod tasks;
+pub mod view;
 
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
