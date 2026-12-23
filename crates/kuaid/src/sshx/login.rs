@@ -142,7 +142,7 @@ pub fn command_via(
     let (args, tag) = login(target, target.forward_agent);
     let mut cmd = Command::new(ssh::program());
     cmd.args(args);
-    cmd.envs(askpass_env.iter().map(|(key, value)| (key, value)));
+    cmd.envs(fr_core::askpass::ssh_env(askpass_env));
     cmd.envs(asker.env.iter().map(|(key, value)| (key, value)));
     if let Some(tag) = tag {
         cmd.env(fr_core::askpass::TAG_ENV, tag);
