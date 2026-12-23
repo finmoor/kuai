@@ -173,6 +173,9 @@ fn 终端里的_claude_code_看成对话_认会话_读屏_读记录_换对话() 
     assert_eq!(inspect["screen"]["draft"], "empty");
     assert!(stage.talk.brief().is_some());
 
+    let last = |stage: &Stage| stage.session.last_work();
+    assert_eq!(last(&stage), None);
+
     // 说了一句，在干活：记录里写一行出一条
     stage.record(
         FIRST,
@@ -265,6 +268,44 @@ fn 终端里的_claude_code_看成对话_认会话_读屏_读记录_换对话() 
     assert_eq!(state.info.status, Status::Idle);
     assert!(state.info.turn.is_none());
     assert_eq!(stage.inspect()["open_turn"], false);
+
+    // 最近一次干活照对话的：停下那一刻定住，屏幕再重画也不算
+    let stopped = last(&stage).unwrap();
+    stage.session.typed(b"\r".to_vec());
+    stage.draw(&[
+        "● 都过了",
+        "",
+        RULE,
+        "❯ 重画",
+        RULE,
+        "  ⏵⏵ auto mode on (shift+tab to cycle)",
+    ]);
+    stage.step();
+    assert_eq!(last(&stage), Some(stopped));
+    // 一下就问完答完，没赶上看它干活：也算
+    stage.record_at(
+        FIRST,
+        "2099-01-01T00:00:00.000Z",
+        json!({"type": "user", "uuid": "u2", "parentUuid": "d1",
+        "message": {"role": "user", "content": "好"}}),
+    );
+    stage.record(
+        FIRST,
+        json!({"type": "assistant", "uuid": "a3", "parentUuid": "u2",
+        "message": {"role": "assistant", "model": "claude-opus-5-5", "content": [
+            {"type": "text", "text": "嗯"}]}}),
+    );
+    stage.record(
+        FIRST,
+        json!({"type": "system", "subtype": "turn_duration", "uuid": "d2",
+        "parentUuid": "a3", "durationMs": 10}),
+    );
+    let state = stage.step();
+    assert_eq!(state.info.status, Status::Idle);
+    let quick = last(&stage).unwrap();
+    assert_ne!(quick, stopped);
+    stage.step();
+    assert_eq!(last(&stage), Some(quick));
 
     // 翻历史：手上有的那一段里的
     let page = stage.talk.history(3, 2).unwrap();
@@ -772,6 +813,8 @@ struct Mock {
     interrupted: u32,
     /// 每画一次变一下，装作用户的 mod 画的那一行
     ticks: u32,
+    /// 下一次写进来的过这么久才收（装作电脑忙）
+    late: Option<Duration>,
     /// 吞掉回车（装作程序没收下）
     deaf: bool,
     /// 贴进来的字丢掉最后一个（装作没贴全）
@@ -1266,11 +1309,17 @@ impl Stage {
     ) -> T {
         let talk = self.talk.clone();
         let doing = std::thread::spawn(move || action(&talk));
+        let (mut held, mut since) = (Vec::new(), Instant::now());
         loop {
             let done = doing.is_finished();
             let bytes = std::mem::take(&mut *self.fake.written.lock().unwrap());
-            if !bytes.is_empty() {
-                program.typed(&bytes);
+            if held.is_empty() && !bytes.is_empty() {
+                since = Instant::now();
+            }
+            held.extend(bytes);
+            if !held.is_empty() && program.late.is_none_or(|late| since.elapsed() >= late) {
+                program.late = None;
+                program.typed(&std::mem::take(&mut held));
             }
             // 没人写时也重画：mod 画的那一行、转圈的计时一直在变
             self.show(program);
@@ -1331,13 +1380,21 @@ fn 发话_打断_回答_照屏幕上的判断往终端里写() {
     program.deaf = false;
     program.draft.clear();
 
+    // 电脑忙，程序过了好一会儿才收：接着等，不把话丢在框里
+    program.late = Some(Duration::from_secs(4));
+    stage
+        .act(&mut program, |talk| talk.send("晚一点才收下"))
+        .unwrap();
+    assert_eq!(program.sent[3], "晚一点才收下");
+    program.busy = false;
+
     // 贴进去的和交的不一样：不按回车
     program.lossy = true;
     let garbled = stage.act(&mut program, |talk| talk.send("没贴全的"));
     assert!(garbled.is_err());
     assert_eq!(
         (program.sent.len(), program.draft.join("")),
-        (3, "没贴全".into())
+        (4, "没贴全".into())
     );
     program.lossy = false;
     program.draft.clear();
