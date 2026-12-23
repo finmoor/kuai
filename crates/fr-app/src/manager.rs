@@ -47,8 +47,10 @@ pub enum ManagerEvent {
     Open(RepoEntry),
     /// 给这个仓库改名（对话框由主窗口开）
     Rename(RepoEntry),
-    /// 新加了一台主机、把自动列出的另存了一台：窗口换到它
+    /// 新加了一台主机：窗口换到它
     HostAdded(String),
+    /// 把自动列出的另存了一台：换到它，留在同一栏
+    HostKept(String),
     /// 添加主机页关了（不加了，或者加好了在别的窗口看）：回到来的那一页
     AddClosed,
     /// 到会话页看这个仓库的终端（点了仓库那一行的终端个数）
@@ -1874,7 +1876,7 @@ impl ManagerView {
             let app = self.app.clone();
             let form = cx.new(|cx| HostConn::new(app, key, cx));
             let heard = cx.subscribe(&form, |_, _, event: &HostConnEvent, cx| match event {
-                HostConnEvent::Kept(id) => cx.emit(ManagerEvent::HostAdded(id.clone())),
+                HostConnEvent::Kept(id) => cx.emit(ManagerEvent::HostKept(id.clone())),
             });
             self.conn_form = Some((form, heard));
         }
