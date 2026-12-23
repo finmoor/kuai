@@ -2699,6 +2699,7 @@
   "登录": "Sign-in",
   "SSH 密钥或密码": "SSH key or password",
   "首次连接时核对主机密钥指纹，并在主机的 ~/.kuai/ 安装 kuaid，无需 root 权限。": "On the first connection you verify the host key fingerprint, and kuaid is installed in ~/.kuai/ on the host. No root access is needed.",
+  "首次连接时在主机的 ~/.kuai/ 安装 kuaid，无需 root 权限。": "On the first connection, kuaid is installed in ~/.kuai/ on the host. No root access is needed.",
   "仓库或目录": "Repository or folder",
   "所属工作区": "Workspaces",
   "在非仓库目录中新建会话": "Start a session in a folder that is not a repository",

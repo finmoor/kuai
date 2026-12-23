@@ -2,7 +2,7 @@
 
 use fr_core::offers;
 use fr_ui::app_state::AppState;
-use gpui_kit::App;
+use gpui_kit::{App, ScrollDelta, point, px};
 use serde_json::{Value, json};
 
 use super::plugins::install;
@@ -39,7 +39,7 @@ fn api(ui: &Ui, method: &str, params: Value) -> Value {
     serde_json::from_str(&ui.kuai(&["api", method, &params.to_string()])).unwrap()
 }
 
-/// 点「从 密码盒 获取…」，搜出 `name` 那一条，用它。
+/// 点「从 密码盒 获取…」，搜出 `name` 那一条，用它。写全名字：没列出来的另有一行「按名称使用」。
 async fn pick(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &'static str) {
     in_window(cx, handle, |window, cx| window.click(PICK, cx));
     cx.wait_for(handle, WAIT, settled("ok")).await;
@@ -79,8 +79,10 @@ async fn 远程页的主机_密码取自来源_存成引用_能清除(cx: &mut T
     let id = ui.kuai(&[&add[..], &["--password-auth", "yes", "-q"]].concat());
     let id = id.trim().to_string();
     in_window(cx, handle, |window, cx| window.click("page-ssh", cx));
-    cx.wait_for(handle, WAIT, |window, _| ready(window, ("ssh-card", 0usize)))
-        .await;
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, ("ssh-card", 0usize))
+    })
+    .await;
     in_window(cx, handle, |window, cx| {
         window.click(("ssh-card", 0usize), cx)
     });
@@ -97,7 +99,7 @@ async fn 远程页的主机_密码取自来源_存成引用_能清除(cx: &mut T
     cx.wait_for(handle, WAIT, |window, _| ready(window, PICK))
         .await;
 
-    pick(cx, handle, "db").await;
+    pick(cx, handle, "db/admin").await;
     in_window(cx, handle, |window, cx| window.click("host-save", cx));
     let refs = |ui: &Ui| api(ui, "ssh.secret.list", json!({}))["refs"][&id][""].clone();
     // 存好以后重新读一遍：写着引用，没改过
@@ -134,6 +136,11 @@ async fn 窗口的主机_密码取自来源_放弃修改_存成引用(cx: &mut T
     let add = ["host", "add", "网站", "ops@127.0.0.1:1", "--password-auth"];
     let id = ui.kuai(&[&add[..], &["yes", "--auto-connect", "no", "-q"]].concat());
     let id = id.trim().to_string();
+    let (state, one) = (app.clone(), id.clone());
+    wait(cx, "名单到了", move |cx| {
+        state.read(cx).settings.server(&one).is_some()
+    })
+    .await;
     in_window(cx, handle, |window, cx| window.click("host", cx));
     cx.wait_for(handle, WAIT, |window, _| {
         (window.elements().iter())
@@ -144,16 +151,23 @@ async fn 窗口的主机_密码取自来源_放弃修改_存成引用(cx: &mut T
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| ws.open_host_section(Section::Conn, window, cx))
     });
+    // 密码那一格在窗口下边外面
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "server-disable"))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        let down = ScrollDelta::Pixels(point(px(0.), px(-600.)));
+        window.scroll("server-disable", down, cx);
+    });
     cx.wait_for(handle, WAIT, |window, _| ready(window, PICK))
         .await;
-    pick(cx, handle, "web").await;
+    pick(cx, handle, "web/root").await;
     // 放弃修改：回到没存的样子
     in_window(cx, handle, |window, cx| window.click("host-revert", cx));
     cx.wait_for(handle, WAIT, |window, _| {
         !shown(window, REF) && ready(window, PICK) && !ready(window, "host-save")
     })
     .await;
-    pick(cx, handle, "web").await;
+    pick(cx, handle, "web/root").await;
     in_window(cx, handle, |window, cx| window.click("host-save", cx));
     cx.wait_for(handle, WAIT, |window, _| {
         shown(window, REF) && !ready(window, "host-save")
