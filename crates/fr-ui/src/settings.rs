@@ -2586,6 +2586,35 @@ mod tests {
     }
 
     #[test]
+    fn 自动列出的主机_来源列过才算没有了() {
+        let found = |pending: bool, ids: &[&str]| fr_core::store::Found {
+            id: "nest/list".into(),
+            pending,
+            servers: ids.iter().map(|id| listed(id)).collect(),
+            ..Default::default()
+        };
+        let mut settings = Settings::default();
+        let (a, b) = ("nest.list.a", "nest.list.b");
+        // 名单还没读到：说不准；自己加的编号里没有点，不等来源
+        assert!(!settings.surely_gone(a) && settings.surely_gone("s1"));
+        assert!(settings.set_found(&[found(true, &[])]));
+        assert!(!settings.surely_gone(a));
+        assert!(settings.set_found(&[found(false, &[a, b])]));
+        assert!(settings.server(a).is_some() && !settings.surely_gone(a));
+        assert_eq!(settings.every_server().count(), 2);
+        assert!(settings.servers().is_empty(), "自己加的名单里没有它们");
+        // kuaid 重启了、还没列：留着上次的
+        assert!(settings.set_found(&[found(true, &[])]));
+        assert!(settings.server(b).is_some());
+        assert!(!settings.set_found(&[found(true, &[])]), "没变");
+        // 列成了却没有它、来源没了
+        settings.set_found(&[found(false, &[b])]);
+        assert!(settings.surely_gone(a) && !settings.surely_gone(b));
+        settings.set_found(&[]);
+        assert!(settings.surely_gone(b));
+    }
+
+    #[test]
     fn 主机名单是本机_kuaid_的那份拼上这台电脑记的偏好() {
         let mut settings = Settings::default();
         assert!(settings.servers().is_empty());
