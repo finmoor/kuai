@@ -24,6 +24,7 @@ use fr_core::diff::Status as DiffStatus;
 use fr_core::i18n::{tr, trc};
 use fr_core::log::Commit;
 use fr_core::patch;
+use fr_core::preview_diff::Ask as PreviewAsk;
 use fr_core::repo::{
     ChangedFile, CommitAsk, CommitRow as RepoCommit, CompareAsk, CompareResult, DiffAsk,
     End as RepoEnd,
@@ -52,6 +53,7 @@ use super::diff_tools;
 use super::file_tree::{self, Row};
 use super::image_diff::{self, Blob, ImageDiff, Source};
 use super::layout::Split;
+use super::preview_diff::PreviewDiff;
 use super::sidebar::SideItem;
 use super::{Mode, RepoView};
 
@@ -228,6 +230,15 @@ fn repo_end(end: &compare::End) -> RepoEnd {
     }
 }
 
+/// 这个文件的改动是哪两版比的。没跟踪的：对比是工作区时显示成新文件，基准是工作区时显示成删掉的。
+fn item_ends(item: &Item, a: &compare::End, b: &compare::End) -> (RepoEnd, RepoEnd) {
+    match (&item.origin, *a == compare::End::Worktree) {
+        (Origin::Untracked, true) => (RepoEnd::Worktree, RepoEnd::Empty),
+        (Origin::Untracked, false) => (RepoEnd::Empty, RepoEnd::Worktree),
+        _ => (repo_end(a), repo_end(b)),
+    }
+}
+
 /// 「提交」一栏里的一行。
 #[derive(Clone)]
 enum CommitRow {
@@ -276,6 +287,8 @@ pub(super) struct Compare {
     ws_note: Option<SharedString>,
     /// 选中的是图片时的图片对比
     image: Option<Entity<ImageDiff>>,
+    /// 选中的文件主机上的插件能预览时，两版预览的对比
+    preview: Option<Entity<PreviewDiff>>,
     whole_file: bool,
     /// 只看「对比」引入的改动：两端都是提交时从共同祖先比（`基准...对比`），基准上后来的提交不算
     from_base: bool,
@@ -320,6 +333,7 @@ impl Compare {
             diff_note: None,
             ws_note: None,
             image: None,
+            preview: None,
             whole_file: false,
             loaded: None,
             dirty: false,
@@ -817,17 +831,13 @@ impl RepoView {
                 }
             }
         }
+        self.follow_compare_preview(true, cx);
         let ws = self.ignore_ws;
         let context = self.compare.whole_file.then_some(patch::WHOLE_FILE);
         let request: BoxFuture<'static, anyhow::Result<diff_tools::ReadPatch>> = match &item.origin
         {
-            // 没跟踪的：对比是工作区时显示成新文件，基准是工作区时显示成删掉的
             Origin::Untracked | Origin::Git => {
-                let (from, to) = match (&item.origin, a == compare::End::Worktree) {
-                    (Origin::Untracked, true) => (RepoEnd::Worktree, RepoEnd::Empty),
-                    (Origin::Untracked, false) => (RepoEnd::Empty, RepoEnd::Worktree),
-                    _ => (repo_end(&a), repo_end(&b)),
-                };
+                let (from, to) = item_ends(&item, &a, &b);
                 // 改名的把原路径也带上，才看得到改名前后
                 let mut paths = vec![path.clone()];
                 if matches!(item.origin, Origin::Git) {
@@ -927,6 +937,46 @@ impl RepoView {
             })
             .ok();
         }));
+    }
+
+    /// 选中的文件该不该有预览的对比。`fresh`：内容可能变了，重新比。
+    pub(super) fn follow_compare_preview(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        let item = self.compare.selected.as_deref();
+        let item = item.and_then(|path| self.compare.item(path));
+        let ask = item
+            .zip(self.compare.ends.as_ref())
+            .map(|(item, (base, other))| {
+                let (from, to) = item_ends(item, &base.rev(), &other.rev());
+                PreviewAsk {
+                    repo: self.entry.path.clone(),
+                    path: item.file.path.clone(),
+                    old_path: item.file.orig_path.clone().unwrap_or_default(),
+                    from: Some(from),
+                    to,
+                    merge_base: self.compare.from_base,
+                }
+            });
+        let was = self.compare.preview.take();
+        let had = was.is_some();
+        self.compare.preview = self.preview_for(was, Where::Compare, ask, fresh, cx);
+        if had != self.compare.preview.is_some() {
+            cx.notify();
+        }
+    }
+
+    /// 右边那个文件的预览的对比。
+    fn shown_compare_preview(&self, cx: &App) -> Option<&Entity<PreviewDiff>> {
+        let (view, path) = (
+            self.compare.preview.as_ref()?,
+            self.compare.selected.as_deref()?,
+        );
+        (view.read(cx).path() == path).then_some(view)
+    }
+
+    /// 右边显示着的预览的对比；看着普通的改动时没有。
+    pub(super) fn compare_viewed(&self, cx: &App) -> Option<&Entity<PreviewDiff>> {
+        self.shown_compare_preview(cx)
+            .filter(|view| view.read(cx).on(cx))
     }
 
     /// 切换「显示整个文件」，重读正在看的文件。
@@ -1706,6 +1756,8 @@ impl RepoView {
                         let bare = dir.is_empty() && item.file.orig_path.is_none();
                         let row = h_flex()
                             .id(("compare-file", ix))
+                            .aria_label(path.clone())
+                            .test_support()
                             .h(px(ROW_HEIGHT))
                             .w_full()
                             .pl(indent(*depth))
@@ -1970,8 +2022,24 @@ impl RepoView {
         split: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let narrow_strip =
-            (split_wanted && !split).then(|| self.narrow_split_strip("compare-narrow-split", cx));
+        // 插件能预览的：看的是预览的对比，还是普通的改动（上面多一条切换）
+        let preview = self.shown_compare_preview(cx).cloned();
+        if let Some(view) = &preview {
+            let file = self.compare.diff.read(cx).files().first();
+            // 只有空白不同、忽略了空白的也是文字
+            let file = (file.map(|file| file.is_binary())).or(self
+                .compare
+                .diff_note
+                .as_deref()
+                .and_then(|note| (note == tr("忽略空白后，两端无差异")).then_some(false)));
+            let fits = self.split_fits(self.details_diff_width(cx));
+            view.update(cx, |view, cx| view.place(file, fits, cx));
+        }
+        let viewed = self.compare_viewed(cx).cloned();
+        let sides = preview.filter(|_| viewed.is_none());
+        let viewed_counts = viewed.as_ref().map(|view| view.read(cx).counts());
+        let narrow_strip = (split_wanted && !split && viewed.is_none())
+            .then(|| self.narrow_split_strip("compare-narrow-split", cx));
         let theme = cx.theme();
         let (border, muted) = (theme.border, theme.muted_foreground);
         let (added_color, removed_color) = (theme.success, theme.danger);
@@ -1982,7 +2050,13 @@ impl RepoView {
             Some(item) => {
                 let (dir, name) = file_tree::split_name(&item.file.path);
                 let old = item.file.orig_path.clone();
-                let stats = item.file.lines.map(|(added, removed)| {
+                // 比预览时写它的；比表格的不写
+                let plain = item
+                    .file
+                    .lines
+                    .map(|(plus, minus)| (plus as usize, minus as usize));
+                let lines = viewed_counts.unwrap_or(plain);
+                let stats = lines.map(|(added, removed)| {
                     h_flex()
                         .flex_none()
                         .gap(px(4.))
@@ -2032,13 +2106,16 @@ impl RepoView {
         let whole_file = self.compare.whole_file;
         let ws_toggle = self.ws_toggle("compare-ignore-ws", cx);
         let search_toggle = self.search_toggle(Where::Compare, cx);
-        let search_bar = self.render_diff_search(Where::Compare, cx);
+        let search_bar = match viewed {
+            Some(_) => None,
+            None => self.render_diff_search(Where::Compare, cx),
+        };
         let search_marks = self.search_decorations(Where::Compare, cx);
         let ws_strip = self
             .compare
             .ws_note
             .clone()
-            .filter(|_| self.ignore_ws)
+            .filter(|_| self.ignore_ws && viewed.is_none())
             .map(|note| diff_tools::info_strip("compare-ws-note", note, cx));
         let item = self.compare.selected.as_deref();
         let item = item.and_then(|path| self.compare.item(path));
@@ -2052,49 +2129,53 @@ impl RepoView {
             .gap(px(2.))
             .border_b_1()
             .border_color(border)
-            .child(title)
-            .when(has_diff, |bar| {
-                bar.child(
-                    Button::new("compare-prev-change")
+            .child(title);
+        let bar = match &viewed {
+            Some(view) => bar.children(PreviewDiff::tools(view, cx)),
+            None => bar
+                .when(has_diff, |bar| {
+                    bar.child(
+                        Button::new("compare-prev-change")
+                            .xsmall()
+                            .ghost()
+                            .icon(ui::icon(IconName::ArrowUp))
+                            .tooltip(tr("上一处改动"))
+                            .on_click(move |_, _, cx| {
+                                prev_state.update(cx, |state, cx| state.previous_change(cx))
+                            }),
+                    )
+                    .child(
+                        Button::new("compare-next-change")
+                            .xsmall()
+                            .ghost()
+                            .icon(ui::icon(IconName::ArrowDown))
+                            .tooltip(tr("下一处改动"))
+                            .on_click(move |_, _, cx| {
+                                next_state.update(cx, |state, cx| state.next_change(cx))
+                            }),
+                    )
+                })
+                .child(search_toggle)
+                .child(ws_toggle)
+                .child(
+                    Button::new("compare-whole-file")
                         .xsmall()
                         .ghost()
-                        .icon(ui::icon(IconName::ArrowUp))
-                        .tooltip(tr("上一处改动"))
-                        .on_click(move |_, _, cx| {
-                            prev_state.update(cx, |state, cx| state.previous_change(cx))
-                        }),
+                        .icon(ui::icon(IconName::UnfoldVertical))
+                        .selected(whole_file)
+                        .tooltip(tr("显示整个文件"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_compare_whole_file(cx))),
                 )
                 .child(
-                    Button::new("compare-next-change")
+                    Button::new("compare-split")
                         .xsmall()
                         .ghost()
-                        .icon(ui::icon(IconName::ArrowDown))
-                        .tooltip(tr("下一处改动"))
-                        .on_click(move |_, _, cx| {
-                            next_state.update(cx, |state, cx| state.next_change(cx))
-                        }),
-                )
-            })
-            .child(search_toggle)
-            .child(ws_toggle)
-            .child(
-                Button::new("compare-whole-file")
-                    .xsmall()
-                    .ghost()
-                    .icon(ui::icon(IconName::UnfoldVertical))
-                    .selected(whole_file)
-                    .tooltip(tr("显示整个文件"))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_compare_whole_file(cx))),
-            )
-            .child(
-                Button::new("compare-split")
-                    .xsmall()
-                    .ghost()
-                    .icon(ui::icon(IconName::Columns2))
-                    .selected(split_wanted)
-                    .tooltip(tr("并排显示：旧版在左，新版在右"))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
-            );
+                        .icon(ui::icon(IconName::Columns2))
+                        .selected(split_wanted)
+                        .tooltip(tr("并排显示：旧版在左，新版在右"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
+                ),
+        };
         let note = match (&self.compare.diff_note, item.is_some()) {
             (Some(note), _) => Some(note.clone()),
             (None, false) if matches!(self.compare.load, Load::Ready) => {
@@ -2109,6 +2190,7 @@ impl RepoView {
         // 图片不显示「二进制文件有差异」，显示两张图（读没读到它自己会写）
         let image = self.compare.image.clone().filter(|_| item.is_some());
         let body: AnyElement = match note {
+            _ if viewed.is_some() => div().size_full().children(viewed).into_any_element(),
             _ if image.is_some() => div().size_full().children(image).into_any_element(),
             Some(note) => div()
                 .size_full()
@@ -2136,6 +2218,7 @@ impl RepoView {
             .min_w_0()
             .h_full()
             .child(bar)
+            .children(sides)
             .children(search_bar)
             .children(narrow_strip)
             .children(ws_strip)

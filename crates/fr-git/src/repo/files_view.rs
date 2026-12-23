@@ -900,11 +900,14 @@ impl RepoView {
                     bottom_right: bottom,
                     bottom_left: bottom,
                 };
+                if let Some(shown) = tab.shown() {
+                    shown.update(cx, |shown, _| shown.set_corners(corners));
+                }
                 let body = match &tab.body {
                     Body::Loading => self.render_file_note(tr("正在读取文件…").into(), false, cx),
                     Body::Failed(error) => self.render_file_note(error.clone(), true, cx),
                     Body::Text(_) if tab.via_plugin() => match (tab.shown(), &tab.side.why) {
-                        (Some(shown), _) => self.render_preview(tab, shown, corners, window, cx),
+                        (Some(shown), _) => shown.clone().into_any_element(),
                         (None, Some(why)) => self.render_file_note(why.clone(), true, cx),
                         (None, None) => {
                             self.render_file_note(tr("正在读取文件…").into(), false, cx)
@@ -920,7 +923,7 @@ impl RepoView {
                     Body::Text(doc) => self.render_editor(doc),
                     Body::Image(doc) => self.render_image(tab, doc, cx),
                     Body::Opaque(doc) => match &doc.shown {
-                        Some(shown) => self.render_preview(tab, shown, corners, window, cx),
+                        Some(shown) => shown.clone().into_any_element(),
                         None => self.render_opaque(tab, doc, cx),
                     },
                 };
@@ -2123,7 +2126,7 @@ impl RepoView {
         }
         // 预览着的：几行、几页，哪些没给全
         if let Some(shown) = tab.shown() {
-            bar = bar.child(ui::clipped("preview-note", shown.note()));
+            bar = bar.child(ui::clipped("preview-note", shown.read(cx).note()));
         }
         bar = bar.child(div().flex_1());
         match &tab.body {

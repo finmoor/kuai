@@ -17,13 +17,12 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{
     DiffDecoration, DiffLinePosition, DiffLineRange, DiffSide, DiffState,
 };
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex,
-};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::find_bar::{FindAct, FindLook, find_bar, stepped};
 use super::stage_diff::SearchLine;
 use super::{Mode, RepoView};
 
@@ -145,7 +144,7 @@ impl DiffSearches {
 }
 
 /// 在一份补丁里找（提交详情、比较、并排视图）：返回匹配和补丁里的文件数。
-fn patch_hits(text: &str, needle: &str, case: bool) -> (Vec<Hit>, usize) {
+pub(super) fn patch_hits(text: &str, needle: &str, case: bool) -> (Vec<Hit>, usize) {
     let files = patch::parse(text.as_bytes());
     let mut hits = Vec::new();
     'files: for (file, diff) in files.iter().enumerate() {
@@ -204,7 +203,16 @@ impl RepoView {
             }
             _ => return false,
         };
-        self.open_diff_search(at, window, cx);
+        // 看着预览的对比：由它自己找
+        let viewed = match at {
+            Where::Changes => self.changes_viewed(cx),
+            Where::History => self.history_viewed(cx),
+            Where::Compare => self.compare_viewed(cx),
+        };
+        match viewed.cloned() {
+            Some(view) => view.update(cx, |view, cx| view.find(window, cx)),
+            None => self.open_diff_search(at, window, cx),
+        }
         true
     }
 
@@ -326,15 +334,10 @@ impl RepoView {
     /// 下一处（`step` 为 1）或上一处（-1），到头绕回去。
     pub(super) fn step_diff_search(&mut self, at: Where, step: isize, cx: &mut Context<Self>) {
         let search = self.diff_search.at_mut(at);
-        let count = search.hits.len() as isize;
-        if count == 0 {
+        if search.hits.is_empty() {
             return;
         }
-        search.pos = Some(match search.pos {
-            Some(pos) => (pos as isize + step).rem_euclid(count) as usize,
-            None if step < 0 => (count - 1) as usize,
-            None => 0,
-        });
+        search.pos = stepped(search.pos, search.hits.len(), step);
         self.reveal_hit(at, cx);
         cx.notify();
     }
@@ -371,35 +374,7 @@ impl RepoView {
         if !search.open || search.hits.is_empty() {
             return Vec::new();
         }
-        let warning = cx.theme().warning;
-        let state = self.diff_state(at);
-        let files = state.read(cx).files();
-        let mark = |hit: &Hit, strength: f32| {
-            let path = files.get(hit.file)?.path().clone();
-            let side = match hit.old {
-                true => DiffSide::Original,
-                false => DiffSide::Modified,
-            };
-            let line = hit.line as usize;
-            Some(
-                DiffDecoration::new(DiffLineRange::new(path, side, line, line))
-                    .with_background(warning.opacity(strength)),
-            )
-        };
-        let mut out: Vec<DiffDecoration> = Vec::new();
-        let mut last: Option<(usize, bool, u32)> = None;
-        // 同一行里有几处的只加一次
-        for hit in &search.hits {
-            let key = (hit.file, hit.old, hit.line);
-            if last != Some(key) {
-                last = Some(key);
-                out.extend(mark(hit, 0.2));
-            }
-        }
-        // 现在停着的那一行放在最后（后给的盖住先给的），颜色深一些
-        let current = search.pos.and_then(|pos| search.hits.get(pos));
-        out.extend(current.and_then(|hit| mark(hit, 0.45)));
-        out
+        decorations(&search.hits, search.pos, &self.diff_state(at), cx)
     }
 
     /// 那一处的改动在组件库的改动视图里用的是哪个状态。
@@ -439,110 +414,28 @@ impl RepoView {
         if !search.open {
             return None;
         }
-        let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
-        let typed = !search.input.read(cx).value().is_empty();
-        let count: SharedString =
-            fr_core::diff_find::count_text(search.hits.len(), search.pos, typed).into();
-        let scope = match at {
-            Where::History => tr("搜索此提交的全部改动"),
-            _ => tr("仅搜索此文件"),
+        let look = FindLook {
+            id: ["changes-find", "history-find", "compare-find"][at as usize],
+            input: &search.input,
+            hits: search.hits.len(),
+            pos: search.pos,
+            case: search.case,
+            scope: match at {
+                Where::History if !self.history_single() => tr("搜索此提交的全部改动"),
+                _ => tr("仅搜索此文件"),
+            },
         };
-        let has_hits = !search.hits.is_empty();
-        Some(
-            h_flex()
-                .h(px(34.))
-                .flex_none()
-                .pl(px(10.))
-                .pr(px(8.))
-                .gap(px(4.))
-                .border_b_1()
-                .border_color(border)
-                // Esc 关掉，Shift+Enter 上一处：在输入框收到之前先拦下来
-                .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                    let key = &event.keystroke;
-                    match key.key.as_str() {
-                        "escape" => this.close_diff_search(at, window, cx),
-                        "enter" if key.modifiers.shift => this.step_diff_search(at, -1, cx),
-                        _ => return,
-                    }
-                    cx.stop_propagation();
-                }))
-                .on_action(cx.listener(move |this, _: &Escape, window, cx| {
-                    this.close_diff_search(at, window, cx)
-                }))
-                .child(
-                    div().w(px(260.)).flex_shrink(1.).min_w(px(120.)).child(
-                        Input::new(&search.input)
-                            .small()
-                            .cleanable(true)
-                            .prefix(ui::icon(IconName::Search).text_color(muted)),
-                    ),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .min_w(px(52.))
-                        .px(px(6.))
-                        .text_xs()
-                        .text_color(muted)
-                        .child(count),
-                )
-                .child(
-                    Button::new(("diff-search-prev", at as usize))
-                        .xsmall()
-                        .ghost()
-                        .icon(ui::icon(IconName::ChevronUp))
-                        .tooltip(tr("上一处（Shift+Enter）"))
-                        .disabled(!has_hits)
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.step_diff_search(at, -1, cx)),
-                        ),
-                )
-                .child(
-                    Button::new(("diff-search-next", at as usize))
-                        .xsmall()
-                        .ghost()
-                        .icon(ui::icon(IconName::ChevronDown))
-                        .tooltip(tr("下一处（Enter）"))
-                        .disabled(!has_hits)
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.step_diff_search(at, 1, cx)),
-                        ),
-                )
-                .child(
-                    Button::new(("diff-search-case", at as usize))
-                        .xsmall()
-                        .ghost()
-                        .icon(ui::icon(IconName::CaseSensitive))
-                        .selected(search.case)
-                        .tooltip(tr("区分大小写"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let search = this.diff_search.at_mut(at);
-                            search.case = !search.case;
-                            this.update_diff_search(at, true, cx);
-                        })),
-                )
-                .child(
-                    ui::clipped(("diff-search-scope", at as usize), scope)
-                        .flex_1()
-                        .px(px(6.))
-                        .text_xs()
-                        .text_color(muted)
-                        .text_right(),
-                )
-                .child(
-                    Button::new(("diff-search-close", at as usize))
-                        .xsmall()
-                        .ghost()
-                        .icon(ui::icon(IconName::X))
-                        .tooltip(tr("关闭（Esc）"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.close_diff_search(at, window, cx)
-                        })),
-                )
-                .into_any_element(),
-        )
+        let act = move |this: &mut Self, act, window: &mut Window, cx: &mut Context<Self>| match act
+        {
+            FindAct::Step(by) => this.step_diff_search(at, by, cx),
+            FindAct::Case => {
+                let search = this.diff_search.at_mut(at);
+                search.case = !search.case;
+                this.update_diff_search(at, true, cx);
+            }
+            FindAct::Close => this.close_diff_search(at, window, cx),
+        };
+        Some(find_bar(look, act, cx))
     }
 
     /// 改动上方打开搜索条的按钮。
@@ -564,8 +457,45 @@ impl RepoView {
     }
 }
 
+/// 找到的 `hits`（停在第 `pos` 处）在组件库的改动视图里给所在的行加的底色。
+pub(super) fn decorations(
+    hits: &[Hit],
+    pos: Option<usize>,
+    state: &Entity<DiffState>,
+    cx: &App,
+) -> Vec<DiffDecoration> {
+    let warning = cx.theme().warning;
+    let files = state.read(cx).files();
+    let mark = |hit: &Hit, strength: f32| {
+        let path = files.get(hit.file)?.path().clone();
+        let side = match hit.old {
+            true => DiffSide::Original,
+            false => DiffSide::Modified,
+        };
+        let line = hit.line as usize;
+        Some(
+            DiffDecoration::new(DiffLineRange::new(path, side, line, line))
+                .with_background(warning.opacity(strength)),
+        )
+    };
+    let mut out: Vec<DiffDecoration> = Vec::new();
+    let mut last: Option<(usize, bool, u32)> = None;
+    // 同一行里有几处的只加一次
+    for hit in hits {
+        let key = (hit.file, hit.old, hit.line);
+        if last != Some(key) {
+            last = Some(key);
+            out.extend(mark(hit, 0.2));
+        }
+    }
+    // 现在停着的那一行放在最后（后给的盖住先给的），颜色深一些
+    let current = pos.and_then(|pos| hits.get(pos));
+    out.extend(current.and_then(|hit| mark(hit, 0.45)));
+    out
+}
+
 /// 一处匹配在组件库的改动视图里的位置。
-fn hit_position(hit: &Hit, path: Option<&SharedString>) -> Option<DiffLinePosition> {
+pub(super) fn hit_position(hit: &Hit, path: Option<&SharedString>) -> Option<DiffLinePosition> {
     let side = match hit.old {
         true => DiffSide::Original,
         false => DiffSide::Modified,

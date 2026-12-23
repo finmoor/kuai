@@ -26,6 +26,7 @@ mod outside;
 mod plugins;
 mod plugins_store;
 mod preview;
+mod preview_diff;
 mod providers;
 mod seen;
 mod unwritable;

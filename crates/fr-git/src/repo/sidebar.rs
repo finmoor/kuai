@@ -102,6 +102,21 @@ pub(super) enum SideItem {
     Submodule(usize),
 }
 
+impl SideItem {
+    /// 单独占一页的那几行的名字。
+    fn page(self) -> Option<&'static str> {
+        Some(match self {
+            SideItem::Changes => tr("本地修改"),
+            SideItem::History => tr("所有提交"),
+            SideItem::SubRepos => tr("子仓库"),
+            SideItem::Worktrees => tr("工作树"),
+            SideItem::Compare => tr("比较"),
+            SideItem::Recover => tr("找回提交"),
+            _ => return None,
+        })
+    }
+}
+
 /// 侧栏里的一行。
 #[derive(Clone, Debug, PartialEq)]
 struct SideRow {
@@ -881,6 +896,10 @@ impl RepoView {
             .filter_map(|ix| {
                 let row = rows.get(ix)?.clone();
                 let item = row.item;
+                let said: SharedString = match item.page() {
+                    Some(name) => name.into(),
+                    None => row.label.clone().into(),
+                };
                 let picked = self
                     .side_ref(item)
                     .is_some_and(|full| multi.contains(&full));
@@ -992,25 +1011,25 @@ impl RepoView {
                 let inner = match item {
                     SideItem::Changes => inner
                         .child(nav_icon(IconName::FileDiff))
-                        .child(name(tr("本地修改").to_string()))
+                        .child(name(said.to_string()))
                         .when(row.count > 0, |r| r.child(count(row.count))),
                     SideItem::History => inner
                         .child(nav_icon(IconName::GitCommitHorizontal))
-                        .child(name(tr("所有提交").to_string())),
+                        .child(name(said.to_string())),
                     SideItem::Compare => inner
                         .child(nav_icon(IconName::GitCompare))
-                        .child(name(tr("比较").to_string())),
+                        .child(name(said.to_string())),
                     SideItem::Recover => inner
                         .child(nav_icon(IconName::ArchiveRestore))
-                        .child(name(tr("找回提交").to_string())),
+                        .child(name(said.to_string())),
                     SideItem::SubRepos => inner
                         .child(nav_icon(IconName::FolderTree))
-                        .child(name(tr("子仓库").to_string()))
+                        .child(name(said.to_string()))
                         .child(count(row.count)),
                     // 只有主工作树时不写数字
                     SideItem::Worktrees => inner
                         .child(nav_icon(IconName::Layers))
-                        .child(name(tr("工作树").to_string()))
+                        .child(name(said.to_string()))
                         .when(row.count > 0, |r| r.child(count(row.count))),
                     // 分组标题（第五版 `.gh`）：字靠下，上面空出来和上一组分开
                     SideItem::Header(section) => inner
@@ -1172,6 +1191,8 @@ impl RepoView {
                 let last_pinned = row.pin == Pin::Last;
                 let outer = h_flex()
                     .id(ix)
+                    .aria_label(said)
+                    .test_support()
                     .h(height)
                     .w_full()
                     .cursor_pointer()

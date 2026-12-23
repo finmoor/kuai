@@ -495,6 +495,13 @@ pub struct Settings {
     /// 有两面的文件（插件能预览的文字）上次看的是不是预览：扩展名 → 是；没切过的照插件说的
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub preview_sides: BTreeMap<String, bool>,
+    /// 看改动时，插件能预览的文件上次看的是不是预览的对比：扩展名 → 是；没切过的，Markdown 看源文件，别的
+    /// 看预览
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub diff_sides: BTreeMap<String, bool>,
+    /// 比表格时只看改动的行
+    #[serde(default)]
+    pub diff_only: bool,
     /// 本地修改里不列未跟踪的文件
     #[serde(default)]
     pub hide_untracked: bool,
@@ -1109,6 +1116,8 @@ impl Default for Settings {
             diff_split: false,
             file_tree: false,
             preview_sides: BTreeMap::new(),
+            diff_sides: BTreeMap::new(),
+            diff_only: false,
             image_diff: 0,
             hide_untracked: false,
             stash_before_switch: false,
