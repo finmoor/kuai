@@ -705,6 +705,11 @@ fn far_view(home: &Home, host: &str) {
     assert!(fetch(near, path).1.contains("page.js"), "{now}");
     let mut screen = Socket::new(near, path);
     assert_eq!(screen.read(12), b"RFB 003.008\n");
+    // 那台上的插件的日志
+    let log = on(&["plugin", "log", "vnc"]);
+    for part in [" · 已启动：vnc@", "connect.open"] {
+        assert!(log.contains(part), "缺「{part}」：{log}");
+    }
     drop(opened);
     home.wait("转发停了", || {
         TcpStream::connect(("127.0.0.1", near))
