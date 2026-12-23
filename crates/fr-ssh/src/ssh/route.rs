@@ -139,6 +139,38 @@ pub(super) fn rows(
         .collect()
 }
 
+/// 不知道连到哪一段的（插件连的），一行：`result` 写在右边。没连上时，经跳板机的不知道断在哪，各段都灰着。
+pub(super) fn once(
+    origin: &SharedString,
+    chain: &[SharedString],
+    result: SharedString,
+    failed: bool,
+) -> Vec<GraphRow> {
+    let stop = |name: &SharedString| Stop {
+        name: name.clone(),
+        machine: false,
+    };
+    let mut stops = vec![Stop {
+        name: origin.clone(),
+        machine: true,
+    }];
+    stops.extend(chain.iter().map(stop));
+    let first = match (failed, chain.len()) {
+        (false, _) => Leg::Run,
+        (true, 1) => Leg::Bad,
+        (true, _) => Leg::Idle,
+    };
+    let links = (0..chain.len()).map(|at| if at == 0 { first } else { Leg::Idle });
+    vec![GraphRow {
+        label: None,
+        links: links.collect(),
+        stops,
+        result,
+        tone: if failed { Tone::Bad } else { Tone::Plain },
+        dim: false,
+    }]
+}
+
 /// 画连接图：一条路径一行，各站之间的连线标出连到哪了。
 pub(super) fn graph(rows: Vec<GraphRow>, cx: &App) -> Div {
     let theme = cx.theme();

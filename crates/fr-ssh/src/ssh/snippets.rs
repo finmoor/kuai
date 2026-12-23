@@ -138,8 +138,7 @@ impl SshPage {
     /// 各台主机里能运行命令的那个终端（第一个连着的）。
     fn snippet_targets(lines: &[HostLines]) -> Vec<Target> {
         let first = |host: &HostLines| {
-            let mut live = host.lines.iter().filter(|line| line.mark == Mark::On);
-            let line = live.find(|line| line.id.is_some())?;
+            let line = host.live_term()?;
             Some(Target {
                 host: host.name.clone(),
                 slot: line.slot.clone(),
@@ -171,7 +170,8 @@ impl SshPage {
                     move |_, window, cx| {
                         this.update(cx, |this, cx| {
                             if this.send_command(&target.term, &command, cx) {
-                                this.select(target.slot.clone(), window, cx);
+                                this.show_in(target.slot.clone(), Look::Term, window, cx);
+                                this.focus_scene(window, cx);
                             }
                         })
                         .ok();

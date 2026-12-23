@@ -94,8 +94,9 @@ impl SshPage {
         let full = splitting && self.split.len() >= MAX;
         // 名字、哪个终端、在不在并排里
         let mut items: Vec<(SharedString, TermSlot, bool)> = Vec::new();
-        for host in lines {
-            for line in &host.lines {
+        // 能开几个终端的才并排
+        for host in lines.iter().filter(|host| host.many) {
+            for line in host.lines.iter().filter(|line| line.look == Look::Term) {
                 if !splitting && self.shown.as_ref() == Some(&line.slot) {
                     continue;
                 }
@@ -260,7 +261,7 @@ impl SshPage {
                 .border_b_1()
                 .border_color(border)
                 .text_size(ui::text_px(13.))
-                .child(host_chip(host.color, 16.))
+                .child(host_chip(host.color, 16., &host.way))
                 .child(div().flex_1().min_w_0().truncate().child(label(host, line)))
                 .child(Self::mark_badge(line.mark, cx))
                 .child(out);
@@ -348,8 +349,32 @@ impl SshPage {
         cx.notify();
     }
 
-    /// 主机 `id` 的第一个终端（没有就是要新开的那个）；手里有它的画面、连不上或者断开了的再连一次。
-    fn wake_host(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> TermSlot {
+    /// 主机 `id` 打开着的头一个；没有就照默认的视图打开，连不上、断开了的再连一次。不转过去；缺插件的不动。
+    fn wake_host(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<TermSlot> {
+        let way = self.way_of(id, cx);
+        let look = match self
+            .open_look(id, cx)
+            .filter(|_| !open::terminal_first(&way))
+        {
+            Some((look, mark)) => {
+                if matches!(mark, Mark::Failed | Mark::Lost) {
+                    self.open_view(id, look, window, cx);
+                }
+                return None;
+            }
+            None if !self.numbers(id, cx).is_empty() => Look::Term,
+            None if !usable(&way) => return None,
+            None => open::first_look(&way),
+        };
+        if look != Look::Term {
+            self.open_view(id, look, window, cx);
+            return None;
+        }
         let slot = TermSlot {
             entry: data::entry(&self.home, id),
             number: self.numbers(id, cx).first().copied().unwrap_or(1),
@@ -361,13 +386,13 @@ impl SshPage {
                 tab.view.update(cx, |view, cx| view.reconnect(cx));
             }
         }
-        slot
+        Some(slot)
     }
 
     /// 「并排打开」：选的各台的第一个终端排在一起（没有的开一个）。
     fn open_beside(&mut self, ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
         let slots: Vec<TermSlot> = (ids.iter().take(MAX))
-            .map(|id| self.wake_host(id, window, cx))
+            .filter_map(|id| self.wake_host(id, window, cx))
             .collect();
         let Some(first) = slots.first().cloned() else {
             return;
@@ -381,9 +406,9 @@ impl SshPage {
     /// 「全部连接」：选的各台都连上，留在主机页。
     fn connect_all(&mut self, ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
         for id in ids {
-            let slot = self.wake_host(id, window, cx);
             // 终端画不出来，等不到画出来时再开
-            if let Some(tab) = self.tab(&slot) {
+            let slot = self.wake_host(id, window, cx);
+            if let Some(tab) = slot.and_then(|slot| self.tab(&slot)) {
                 tab.view.update(cx, |view, cx| view.start_hidden(cx));
             }
         }
@@ -405,10 +430,7 @@ impl SshPage {
         // 各台里能运行命令的那个终端（第一个连着的）
         let terms: Vec<TermId> = (lines.iter())
             .filter(|host| ids.contains(&host.id))
-            .filter_map(|host| {
-                let mut live = host.lines.iter().filter(|line| line.mark == Mark::On);
-                live.find_map(|line| line.id.clone())
-            })
+            .filter_map(|host| host.live_term()?.id.clone())
             .collect();
         let head = h_flex()
             .child(
@@ -431,11 +453,19 @@ impl SshPage {
                 .h(px(28.))
                 .gap(px(10.))
                 .text_size(ui::text_px(13.5))
-                .child(host_chip(self.host_color(Some(host), cx), 18.))
+                .child(host_chip(
+                    self.host_color(Some(host), cx),
+                    18.,
+                    &self.way(host, cx),
+                ))
                 .child(div().flex_1().min_w_0().truncate().child(host.name.clone()))
         }));
-        let over = ids.len() > MAX;
-        let (beside, all) = (ids.clone(), ids);
+        // 只有打开就是终端的能并排
+        let beside: Vec<String> = (picked.iter())
+            .filter(|host| open::opens_term(&self.way(host, cx)))
+            .map(|host| host.id.clone())
+            .collect();
+        let (over, few, all) = (beside.len() > MAX, beside.len() < 2, ids);
         let foot = v_flex()
             .child(
                 Button::new("ssh-picks-split")
@@ -443,7 +473,10 @@ impl SshPage {
                     .w_full()
                     .icon(ui::icon(IconName::Columns2))
                     .label(tr("并排打开"))
-                    .disabled(over)
+                    .disabled(over || few)
+                    .when(few, |button| {
+                        button.tooltip(tr("至少需要 2 台能打开终端的主机"))
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_beside(&beside, window, cx)
                     })),

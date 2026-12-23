@@ -2669,6 +2669,7 @@ dependencies = [
  "fr-front",
  "fr-term",
  "fr-ui",
+ "fr-webview",
  "futures",
  "gpui-kit",
  "serde",

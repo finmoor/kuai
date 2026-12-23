@@ -20,7 +20,7 @@
 //!
 //! - 画它才打开，不画了马上藏、五分钟后关掉，再画时重新载入（先问一次地址）。连着东西的用
 //!   [`WebView::keep_running`]，不停也不关；丢掉这个视图，网页就关了。
-//! - 网页在别的主机上时，`ask` 里先建好转发，再给本机这头的地址。
+//! - 网页在别的主机上时用 [`HostWeb`]：它先把端口转过来，再给本机这头的地址。
 //! - 要整块键盘的（远程桌面）用 [`WebView::terminal_keys`]：只留终端里也归 Kuai 的那几个快捷键。
 //! - 正在打开、打不开、网页崩了、没装 WebView2，它自己写明、给「重试」和「在浏览器中打开」。有别的显示
 //!   办法的先看 [`available`]。
@@ -34,6 +34,7 @@
 //! 认；圆角不是主题的 `radius` 的、不挡鼠标的要登记。对话输入框的命令菜单（`fr-chat` 的 `menu.rs`）还没
 //! 登记，把网页放进对话时补上。
 
+mod host_web;
 mod layout;
 mod page;
 mod policy;
@@ -41,5 +42,6 @@ mod style;
 mod support;
 mod view;
 
+pub use host_web::HostWeb;
 pub use support::{available, data_dir, pretend};
 pub use view::{WebView, WebViewEvent};

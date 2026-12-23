@@ -59,6 +59,10 @@ impl SshPage {
         let Some(host) = data::host_of(&slot.entry).map(str::to_string) else {
             return;
         };
+        // 没有文件的连接方式（Telnet 这类）不接
+        if !self.takes_files(&host, cx) {
+            return;
+        }
         if !self.term_ready(slot, cx) {
             let text = tr("终端未连接，无法上传").to_string();
             window.push_notification(fr_ui::failure::from_text(&text), cx);
@@ -92,7 +96,7 @@ impl SshPage {
         cx: &App,
     ) -> Option<AnyElement> {
         let over = self.drop_over.as_ref() == Some(slot) && cx.has_active_drag();
-        if !over || !self.term_ready(slot, cx) {
+        if !over || !self.term_ready(slot, cx) || !self.takes_files(&host.id, cx) {
             return None;
         }
         let dir = self.term_dir(slot, cx).unwrap_or_else(|| "~".to_string());

@@ -1,7 +1,7 @@
 //! 主机页（左栏「新建连接」）：窗口的那台主机上保存的主机。
 //!
-//! 顶上搜索框（输入 `用户名@主机地址` 回车直接连，不用先添加）和「添加 SSH 主机」。分组树（全部主机、
-//! 最近、各级分组、未分组）在分组栏里：叠在缩了一半的左栏上（见 `super` 的 `render`）。下面列出选中的
+//! 顶上搜索框（输入 `用户名@主机地址` 回车直接连，不用先添加）和「添加主机」。分组树（全部主机、
+//! 最近、各级分组、未分组、自动列出主机的各个来源）在分组栏里：叠在缩了一半的左栏上（见 `super` 的 `render`）。下面列出选中的
 //! 那一项和它下面各级的主机，按分组分段，段的标题写相对选中分组的路径；搜索时列出全部主机里对上的。
 //! 单击卡片在右边看详情，双击、卡片上的按钮是连接，拖到分组树上是移过去。设计见 `docs/design/ssh/`
 //! （分组多层级选的方向 B，分组栏选的方向 E）。
@@ -11,11 +11,14 @@
 //! `fr_core::store::Store::resolved`）。
 
 use fr_core::store::{Group, GroupField, GroupTree};
+use fr_front::remote::{HostWay, RemoteSource};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{Disableable as _, Selectable as _};
 
 use super::data::GROUP_COLORS as COLORS;
+use super::open::opens_term;
+use super::ways::{group_items, host_chip, usable};
 use super::*;
 
 /// 卡片最窄这么宽，一行排几张按它算
@@ -40,6 +43,8 @@ pub(super) enum Filter {
     Group(String),
     /// 未分组的主机
     Loose,
+    /// 这个来源自动列出的（`插件/编号`）
+    Source(String),
 }
 
 /// 右边的分组面板（新建、编辑）。
@@ -67,6 +72,7 @@ pub(super) struct DraggedHost {
     id: String,
     name: SharedString,
     color: Hsla,
+    way: HostWay,
     page: WeakEntity<SshPage>,
 }
 
@@ -86,7 +92,7 @@ impl Render for DraggedHost {
             .shadow_md()
             .text_size(ui::text_px(13.))
             .text_color(theme.foreground)
-            .child(host_chip(self.color, 20.))
+            .child(host_chip(self.color, 20., &self.way))
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)
@@ -135,13 +141,23 @@ fn user_hint(tree: GroupTree, parent: Option<&str>) -> SharedString {
     }
 }
 
-/// 列出来的主机按分组分段：(分组, 标题, 主机)。`under` 是左边选中的分组：它自己那段写它的名称，
-/// 下面各级写相对它的路径；没选分组时写完整路径，未分组的在最后。
+/// 列出来的一段主机：一个分组的、未分组的、一个来源自动列出的。
+struct Part<'a> {
+    group: Option<&'a Group>,
+    source: bool,
+    title: String,
+    hosts: Vec<&'a Host>,
+}
+
+/// 列出来的主机分段。`under` 是左边选中的分组：它自己那段写它的名称，下面各级写相对它的路径；没选分组时写
+/// 完整路径，未分组的在它们后面，自动列出的一个来源一段在最后。`found`：主机是哪个来源列出来的。
 fn sections<'a>(
     tree: GroupTree<'a>,
     hosts: &'a [Host],
     under: Option<&str>,
-) -> Vec<(Option<&'a Group>, String, Vec<&'a Host>)> {
+    sources: &[RemoteSource],
+    found: impl Fn(&Host) -> Option<String>,
+) -> Vec<Part<'a>> {
     let order: Vec<&Group> = match under {
         Some(id) => tree.get(id).into_iter().chain(tree.below(id)).collect(),
         None => tree.walk().into_iter().map(|(group, _)| group).collect(),
@@ -158,16 +174,34 @@ fn sections<'a>(
             true => group.name.clone(),
             false => tree.path_under(&group.id, under, PATH_SEP),
         };
-        out.push((Some(group), title, mine));
+        out.push(Part {
+            group: Some(group),
+            source: false,
+            title,
+            hosts: mine,
+        });
     }
-    if under.is_none() {
-        let loose: Vec<&Host> = (hosts.iter())
-            .filter(|host| group_of(tree, host).is_none())
-            .collect();
-        if !loose.is_empty() {
-            out.push((None, tr("未分组").to_string(), loose));
-        }
+    if under.is_some() {
+        return out;
     }
+    let loose: Vec<&Host> = (hosts.iter())
+        .filter(|host| group_of(tree, host).is_none() && found(host).is_none())
+        .collect();
+    let listed = (sources.iter()).map(|source| {
+        let mine = (hosts.iter()).filter(|host| found(host).as_ref() == Some(&source.id));
+        (true, source.name.clone(), mine.collect())
+    });
+    let rest = [(false, tr("未分组").to_string(), loose)].into_iter();
+    out.extend(
+        (rest.chain(listed))
+            .filter(|(_, _, hosts): &(bool, String, Vec<&Host>)| !hosts.is_empty())
+            .map(|(source, title, hosts)| Part {
+                group: None,
+                source,
+                title,
+                hosts,
+            }),
+    );
     out
 }
 
@@ -191,7 +225,7 @@ fn group_menu(
     }
 }
 
-fn now_secs() -> u64 {
+pub(super) fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -219,29 +253,49 @@ impl SshPage {
         }
     }
 
-    /// 列出来的主机：搜索时是全部主机里对上的（名称、地址、用户名、分组），不然是左边选中的那一项
-    /// 下面的。
+    /// 同 [`Self::current_filter`]，来源不在了（插件停用了）也算「全部主机」。
+    fn shown_filter(&self, tree: GroupTree, sources: &[RemoteSource]) -> Filter {
+        match self.current_filter(tree) {
+            Filter::Source(id) if !sources.iter().any(|one| one.id == id) => Filter::All,
+            filter => filter,
+        }
+    }
+
+    /// 列出来的主机：搜索时是全部主机里对上的（名称、地址、用户名、连接方式、分组、来源），不然是左边选中的
+    /// 那一项下面的。
     fn listed(&self, cx: &App) -> Vec<Host> {
         let app = self.app.read(cx);
         let text = self.search.read(cx).value().trim().to_lowercase();
         let groups = app.ssh_groups(&self.home);
         let tree = GroupTree(&groups);
-        let mut hosts = app.ssh_hosts(&self.home);
+        let store = app.ssh_store(&self.home);
         if !text.is_empty() {
+            let mut hosts = app.ssh_every_host(&self.home);
             hosts.retain(|host| {
                 let path = (group_of(tree, host))
                     .map(|group| tree.path(&group.id, " "))
                     .unwrap_or_default();
-                let used = app.ssh_destination(&self.home, host);
-                [&*host.name, host.shown_target(), &used, &path]
+                let used = match host.connect {
+                    Some(_) => app.ssh_way(&self.home, host).name,
+                    None => app.ssh_destination(&self.home, host),
+                };
+                let source = store.found_by(&host.id).map_or("", |one| one.shown());
+                [&*host.name, host.shown_target(), &used, &path, source]
                     .iter()
                     .any(|field| field.to_lowercase().contains(&text))
             });
             return hosts;
         }
-        match self.current_filter(tree) {
-            Filter::All => {}
+        let sources = app.ssh_sources(&self.home);
+        let mut hosts = app.ssh_hosts(&self.home);
+        match self.shown_filter(tree, &sources) {
+            Filter::All => hosts = app.ssh_every_host(&self.home),
+            Filter::Source(id) => {
+                let found = store.found.iter().find(|one| one.id == id);
+                hosts = found.map(|one| one.hosts.clone()).unwrap_or_default();
+            }
             Filter::Recent => {
+                hosts = app.ssh_every_host(&self.home);
                 hosts.retain(|host| app.ssh_recent(&self.home, &host.id).is_some());
                 hosts.sort_by_key(|host| {
                     std::cmp::Reverse(app.ssh_recent(&self.home, &host.id).unwrap_or(0))
@@ -274,7 +328,7 @@ impl SshPage {
         };
         let destination = target.compose();
         let known = (self.app.read(cx).ssh_hosts(&self.home).into_iter())
-            .find(|host| host.destination == destination)
+            .find(|host| host.connect.is_none() && host.destination == destination)
             .map(|host| host.id);
         let id = match known {
             Some(id) => id,
@@ -302,7 +356,7 @@ impl SshPage {
             .update(cx, |state, cx| state.set_value(String::new(), window, cx));
     }
 
-    fn pick(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn pick(&mut self, id: &str, cx: &mut Context<Self>) {
         self.picked = Some(id.to_string());
         self.picks.clear();
         self.group_form = None;
@@ -323,14 +377,21 @@ impl SshPage {
             && let Some(id) = armed
         {
             cx.stop_propagation();
-            self.connect_host(&id, window, cx);
+            if usable(&self.way_of(&id, cx)) {
+                self.connect_host(&id, window, cx);
+            }
         }
     }
 
     // ---- 分组树 ----
 
     /// 点了左边树里的一项：搜索框清空，选中的分组露出来（各级上级展开）。
-    fn select_node(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_node(
+        &mut self,
+        filter: Filter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // 添加主机的表单开着时分组栏也在：点了回到列表，和「返回」一样收尾（添加到一半的不留）
         if self.scene == Scene::Form {
             match self.form.clone() {
@@ -345,6 +406,7 @@ impl SshPage {
             self.reveal(id, cx);
         }
         self.filter = filter;
+        self.follow_source(cx);
         cx.notify();
     }
 
@@ -396,7 +458,7 @@ impl SshPage {
                 Some(group.name.clone().into())
             }
             Filter::Loose => Some(tr("未分组").into()),
-            _ => None,
+            Filter::All | Filter::Recent | Filter::Source(_) => None,
         }
     }
 
@@ -455,11 +517,14 @@ impl SshPage {
             );
             detail.push_str(text.trim_end());
         }
-        // 它开着的 SSH 终端一起结束
-        let count = self.numbers(&id, cx).len();
+        // 它开着的一起结束
+        let (count, open) = self.opened(&id, cx);
         if count > 0 {
             detail.push('\n');
             detail.push_str(tf!("将结束 {n} 个终端。", n = count.to_string()).trim_end());
+        } else if open {
+            detail.push('\n');
+            detail.push_str(tr("将断开现有连接。"));
         }
         fr_ui::ui::confirm(
             tf!("移除主机 {name}？", name = host.name),
@@ -877,37 +942,86 @@ impl SshPage {
             .into_any_element()
     }
 
-    /// 分组栏出不出：主机表读到了，有主机或分组（都没有时主机页是「暂无主机」，没有树）。
+    /// 分组栏出不出：主机表读到了，有主机、分组或来源（都没有时主机页是「暂无主机」，没有树）。
     pub(super) fn has_group_tree(&self, cx: &App) -> bool {
         let app = self.app.read(cx);
         app.machine(&self.home).is_some()
-            && !(app.ssh_hosts(&self.home).is_empty()
+            && !(app.ssh_store(&self.home).every_host().next().is_none()
                 && app.ssh_groups(&self.home).is_empty()
+                && app.ssh_sources(&self.home).is_empty()
                 && self.group_form.is_none())
     }
 
     /// 分组栏里的分组树。
     pub(super) fn render_group_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
-        let (all, groups) = (app.ssh_hosts(&self.home), app.ssh_groups(&self.home));
+        let (own, groups) = (app.ssh_hosts(&self.home), app.ssh_groups(&self.home));
+        let sources = app.ssh_sources(&self.home);
         let tree = GroupTree(&groups);
-        let filter = self.current_filter(tree);
+        let filter = self.shown_filter(tree, &sources);
         let searching = !self.search.read(cx).value().trim().is_empty();
-        self.render_tree(&all, tree, &filter, searching, cx)
+        self.render_tree(&own, tree, &sources, &filter, searching, cx)
     }
 
-    /// 分组树：全部主机、最近、各级分组（有子分组的能收起）、未分组。
-    #[allow(clippy::too_many_arguments)]
+    /// 来源的一行：图标、名字、几台；正在列的转圈，上次没列成的是一个三角。
+    fn tree_source(
+        &self,
+        index: usize,
+        source: &RemoteSource,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, warning) = (theme.muted_foreground, theme.warning);
+        let node = Filter::Source(source.id.clone());
+        let tail = match (self.listing(source), source.error.is_empty()) {
+            (true, _) => div()
+                .mr(px(4.))
+                .child(Spinner::new().with_size(px(12.)))
+                .into_any_element(),
+            (false, true) => Self::tree_count(source.count as usize, cx).into_any_element(),
+            (false, false) => {
+                let tip: SharedString = tf!("更新失败：{err}", err = source.error).into();
+                div()
+                    .id(("ssh-tree-source-error", index))
+                    .test_support()
+                    .flex_none()
+                    .mr(px(4.))
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size(px(13.))
+                            .text_color(warning),
+                    )
+                    .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+                    .into_any_element()
+            }
+        };
+        Self::tree_row(("ssh-tree-source", index), on, cx)
+            .test_support()
+            .pl(px(6.))
+            .child(div().w(px(16.)).flex_none())
+            .child(ui::plugin_mark(&source.icon, 15., muted))
+            .child(ui::clipped(("ssh-tree-source-name", index), source.name.clone()).flex_1())
+            .child(tail)
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.select_node(node.clone(), window, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// 分组树：全部主机、最近、各级分组（有子分组的能收起）、未分组、自动列出主机的各个来源。
     fn render_tree(
         &self,
-        all: &[Host],
+        own: &[Host],
         tree: GroupTree,
+        sources: &[RemoteSource],
         filter: &Filter,
         searching: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let on = |node: &Filter| !searching && filter == node;
+        let total = self.app.read(cx).ssh_store(&self.home).every_host().count();
         let mut column = v_flex()
             .id("ssh-tree")
             .size_full()
@@ -919,7 +1033,7 @@ impl SshPage {
                 "ssh-tree-all",
                 IconName::Server,
                 tr("全部主机"),
-                Some(all.len()),
+                Some(total),
                 Filter::All,
                 on(&Filter::All),
                 cx,
@@ -962,7 +1076,7 @@ impl SshPage {
             let open = !self.collapsed.contains(&group.id);
             folded = (has_children && !open).then_some(depth);
             let ids = tree.subtree(&group.id);
-            let count = (all.iter())
+            let count = (own.iter())
                 .filter(|host| host.group.as_deref().is_some_and(|id| ids.contains(&id)))
                 .count();
             let node = Filter::Group(group.id.clone());
@@ -977,20 +1091,36 @@ impl SshPage {
                 cx,
             ));
         }
-        let loose = (all.iter())
+        let loose = (own.iter())
             .filter(|host| group_of(tree, host).is_none())
             .count();
-        column
-            .child(self.tree_loose(loose, on(&Filter::Loose), cx))
-            .into_any_element()
+        column = column.child(self.tree_loose(loose, on(&Filter::Loose), cx));
+        if !sources.is_empty() {
+            column = column.child(
+                h_flex()
+                    .flex_none()
+                    .h(px(28.))
+                    .mt(px(8.))
+                    .pl(px(10.))
+                    .text_size(ui::text_px(12.))
+                    .text_color(muted)
+                    .child(tr("自动列出")),
+            );
+        }
+        for (index, source) in sources.iter().enumerate() {
+            let node = Filter::Source(source.id.clone());
+            column = column.child(self.tree_source(index, source, on(&node), cx));
+        }
+        column.into_any_element()
     }
 
     /// 右边列表顶上一行：选中的是什么（分组写完整路径）、几台；选中分组时有「新建子分组」
-    /// 「编辑分组」。
+    /// 「编辑分组」，选中来源时有什么时候更新的、「立即更新」「来源设置」。
     #[allow(clippy::too_many_arguments)]
     fn render_list_head(
         &self,
         filter: &Filter,
+        source: Option<&RemoteSource>,
         searching: bool,
         count: usize,
         tree: GroupTree,
@@ -1003,6 +1133,9 @@ impl SshPage {
             (false, Filter::Recent) => tr("最近").into(),
             (false, Filter::Loose) => tr("未分组").into(),
             (false, Filter::Group(id)) => tree.path(id, PATH_SEP).into(),
+            (false, Filter::Source(_)) => (source.map(|one| one.name.clone()))
+                .unwrap_or_default()
+                .into(),
         };
         let mut row = h_flex()
             .flex_none()
@@ -1023,6 +1156,12 @@ impl SshPage {
                     .text_color(muted)
                     .child(tf!("{n} 台", n = count)),
             );
+        }
+        if let Some(source) = source {
+            row = row
+                .child(Self::auto_mark(tr("自动列出，不可修改"), cx))
+                .child(div().flex_1())
+                .child(self.source_tools(source, cx));
         }
         if let (false, Filter::Group(id)) = (searching, filter) {
             row = row.child(div().flex_1());
@@ -1050,23 +1189,39 @@ impl SshPage {
         row
     }
 
+    /// 标题后面小小的一句：自动列出。
+    fn auto_mark(text: &'static str, cx: &App) -> Div {
+        div()
+            .flex_none()
+            .text_size(ui::text_px(12.))
+            .text_color(ui::tones(cx).dim)
+            .child(text)
+    }
+
+    /// 一张卡片。`open` 是它打开着的几个。
     fn render_card(
         &self,
         index: usize,
         host: &Host,
         width: f32,
-        live: bool,
+        open: Option<&HostLines>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (fg, muted, border, primary, hover, success) = (
+        let (fg, muted, border, primary, hover, warning) = (
             theme.foreground,
             theme.muted_foreground,
             theme.border,
             theme.primary,
             theme.list_hover,
-            theme.success,
+            theme.warning,
         );
+        let way = self.way(host, cx);
+        let lack = self.lack(&way, cx);
+        let store = self.app.read(cx).ssh_store(&self.home);
+        let found = store.found_by(&host.id);
+        let off = found.is_some_and(|one| one.off.contains(&host.id));
+        let own = found.is_none();
         let server = host;
         let picked = match self.picks.is_empty() {
             true => self.picked.as_deref() == Some(server.id.as_str()),
@@ -1074,25 +1229,47 @@ impl SshPage {
         };
         let on = self.group_form.is_none() && picked;
         let color = self.host_color(Some(host), cx);
-        let address = where_text(&self.app.read(cx).ssh_destination(&self.home, host));
+        // 地址 · 连接方式（SSH 不写），缺插件的写需要插件，来源说没开着的写离线
+        let line = {
+            let mut line: Vec<(SharedString, bool)> = vec![(self.address(host, cx).into(), false)];
+            line.push(match &lack {
+                Some(lack) => (lack.text.clone().into(), true),
+                None => (way.name.clone().into(), false),
+            });
+            if off {
+                line.push((tr("离线").into(), false));
+            }
+            line.retain(|(text, _)| !text.is_empty());
+            line
+        };
+        let line_tip: SharedString = {
+            let words: Vec<&str> = line.iter().map(|(text, _)| text.as_ref()).collect();
+            words.join(" · ").into()
+        };
         let (for_pick, for_go) = (server.id.clone(), server.id.clone());
-        let go = Button::new(("ssh-card-go", index))
-            .small()
-            .label(match live {
-                true => tr("打开"),
-                false => tr("连接"),
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.connect_host(&for_go, window, cx);
-            }));
+        let go_text: Option<SharedString> = match &lack {
+            Some(lack) => (!lack.action.is_empty()).then(|| lack.button.clone().into()),
+            None if !way.refuse.is_empty() => None,
+            None if open.is_some() => Some(tr("打开").into()),
+            None => Some(tr("连接").into()),
+        };
+        let go = go_text.map(|text| {
+            Button::new(("ssh-card-go", index))
+                .small()
+                .label(text)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.connect_host(&for_go, window, cx);
+                }))
+        });
         let dragged = DraggedHost {
             id: server.id.clone(),
             name: server.name.clone().into(),
             color,
+            way: way.clone(),
             page: cx.entity().downgrade(),
         };
-        let tag = {
+        let tag = host.connect.is_none().then(|| {
             let app = self.app.read(cx);
             let now = app.ssh_route_now(&self.home, &server.id);
             let path = super::route::stops(
@@ -1102,9 +1279,21 @@ impl SshPage {
                 server.name.clone().into(),
             );
             super::route::tag(("ssh-card-route", index), app, &self.home, &now, &path, cx)
-        };
+        });
+        let menu = self.host_menu(host, &way, open.is_some(), false, cx);
+        let dot = (open.filter(|_| lack.is_none())).map(|open| {
+            let (color, tip) = open.dot(cx);
+            div()
+                .id(("ssh-card-dot", index))
+                .flex_none()
+                .size(px(7.))
+                .rounded_full()
+                .bg(color)
+                .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+        });
         h_flex()
             .id(("ssh-card", index))
+            .test_support()
             .group("ssh-card")
             .flex_none()
             .w(px(width))
@@ -1116,9 +1305,11 @@ impl SshPage {
             .cursor_pointer()
             .map(|card| match on {
                 true => card.border_color(primary).bg(primary.opacity(0.08)),
-                false => card.border_color(border).hover(|s| s.bg(hover)),
+                false => card.border_color(border).hover(|s| s.bg(hover).opacity(1.)),
             })
-            .child(host_chip(color, 34.))
+            // 来源说没开着的淡一点，指着、选中时照常
+            .when(off && !on, |card| card.opacity(0.6))
+            .child(host_chip(color, 34., &way))
             .child(
                 v_flex()
                     .flex_1()
@@ -1136,14 +1327,30 @@ impl SshPage {
                                     .text_color(fg)
                                     .child(server.name.clone()),
                             )
-                            .children(tag),
+                            .children(tag.flatten()),
                     )
                     .child(
-                        div()
-                            .truncate()
+                        h_flex()
+                            .id(("ssh-card-line", index))
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
                             .text_size(ui::text_px(12.5))
                             .text_color(muted)
-                            .child(address),
+                            .children(line.into_iter().enumerate().map(|(at, (text, need))| {
+                                h_flex()
+                                    .min_w_0()
+                                    .when(at > 0, |one| {
+                                        one.child(div().flex_none().px(px(4.)).child("·"))
+                                    })
+                                    .child(div().min_w_0().truncate().child(text).when(
+                                        need,
+                                        |one| {
+                                            one.font_weight(FontWeight::MEDIUM).text_color(warning)
+                                        },
+                                    ))
+                            }))
+                            .tooltip(move |window, cx| ui::tip(line_tip.clone(), window, cx)),
                     ),
             )
             // 按钮平时不显示也占着位置：放在标记左边，圆点才贴着卡片右边
@@ -1152,10 +1359,13 @@ impl SshPage {
                     .flex_none()
                     .invisible()
                     .group_hover("ssh-card", |s| s.visible())
-                    .child(go),
+                    .children(go),
             )
-            .children(live.then(|| div().flex_none().size(px(7.)).rounded_full().bg(success)))
-            .on_drag(dragged, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            .children(dot)
+            // 自动列出的不能移到分组里
+            .when(own, |card| {
+                card.on_drag(dragged, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 // 按住 Ctrl 点：多选
                 let modifiers = event.modifiers();
@@ -1166,19 +1376,19 @@ impl SshPage {
                 this.armed = Some(for_pick.clone());
                 this.pick(&for_pick, cx);
             }))
+            .context_menu(menu)
             .into_any_element()
     }
 
-    /// 一段的标题：色块、路径（选中分组下面的写相对它的）、几台，悬停出「编辑分组」。
+    /// 一段的标题：色块、路径（选中分组下面的写相对它的）、几台，悬停出「编辑分组」；来源的一段写「自动列出」。
     fn section_head(
         &self,
         index: usize,
-        group: Option<&Group>,
-        title: String,
-        count: usize,
+        part: &Part,
         tree: GroupTree,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (group, title, count) = (part.group, part.title.clone(), part.hosts.len());
         let theme = cx.theme();
         let (fg, muted) = (theme.foreground, theme.muted_foreground);
         let dim = ui::tones(cx).dim;
@@ -1213,12 +1423,13 @@ impl SshPage {
             )
             .child(div().flex_none().text_color(dim).child(count.to_string()))
             .children(edit)
+            .children((part.source).then(|| Self::auto_mark(tr("自动列出"), cx)))
             .into_any_element()
     }
 
     /// 详情里的一行：名字、值，值后面可以带「来自 …」（用的是这个分组的默认值）。
     fn detail_row(
-        label: &'static str,
+        label: SharedString,
         value: SharedString,
         from: Option<SharedString>,
         cx: &App,
@@ -1275,12 +1486,154 @@ impl SshPage {
             .into_any_element()
     }
 
-    fn render_details(&self, host: &Host, live: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// 主机的地址：SSH 的补上分组的用户名，插件连的照它写的。
+    pub(super) fn address(&self, host: &Host, cx: &App) -> String {
+        match host.connect {
+            Some(_) => host.shown_target().to_string(),
+            None => where_text(&self.app.read(cx).ssh_destination(&self.home, host)),
+        }
+    }
+
+    /// 主机的菜单（卡片右键）；`brief` 是详情的「更多」，只放底下按钮没有的。自动列出的只能另存一份；缺插件的
+    /// 打不开表单，只能改分组、名称。
+    fn host_menu(
+        &self,
+        host: &Host,
+        way: &HostWay,
+        open: bool,
+        brief: bool,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let page = cx.entity().downgrade();
+        let id = host.id.clone();
+        let own = self.app.read(cx).ssh_found(&self.home, &id).is_none();
+        let (lost, can, term) = (!way.missing.is_empty(), usable(way), opens_term(way));
+        let icon = open::first_look(way).icon();
+        let (groups, group) = match lost && own {
+            true => (self.app.read(cx).ssh_groups(&self.home), host.group.clone()),
+            false => Default::default(),
+        };
+        move |menu, window, cx| {
+            type Act = fn(&mut SshPage, &str, &mut Window, &mut Context<SshPage>);
+            let act = |run: Act| {
+                let (page, id) = (page.clone(), id.clone());
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    page.update(cx, |page, cx| run(page, &id, window, cx)).ok();
+                }
+            };
+            let removal = |menu: PopupMenu| {
+                menu.separator()
+                    .item(PopupMenuItem::new(tr("移除主机…")).on_click(act(SshPage::remove_host)))
+            };
+            if lost && own {
+                let (groups, now) = (groups.clone(), group.clone());
+                let (page, id) = (page.clone(), id.clone());
+                let menu = menu.submenu(tr("移动到分组"), window, cx, move |menu, _, _| {
+                    let (page, id) = (page.clone(), id.clone());
+                    group_items(
+                        menu,
+                        &groups,
+                        now.as_deref(),
+                        std::rc::Rc::new(move |to, _, cx| {
+                            page.update(cx, |page, cx| page.move_host(&id, to, cx)).ok();
+                        }),
+                    )
+                });
+                return removal(
+                    menu.item(
+                        PopupMenuItem::new(tr("重命名…")).on_click(act(SshPage::rename_host)),
+                    ),
+                );
+            }
+            let mut menu = menu;
+            if can && !brief {
+                let text = match (open, term) {
+                    (false, _) => tr("连接"),
+                    (true, true) => tr("打开终端"),
+                    (true, false) => tr("打开"),
+                };
+                menu = menu.item(
+                    PopupMenuItem::new(text)
+                        .icon(ui::icon(icon.clone()))
+                        .on_click(act(SshPage::connect_host)),
+                );
+            }
+            if can && term {
+                menu = menu.item(
+                    PopupMenuItem::new(tr("新建终端"))
+                        .icon(ui::icon(IconName::Plus))
+                        .on_click(act(SshPage::open_terminal)),
+                );
+            }
+            if !own {
+                return match brief {
+                    true => menu,
+                    false => menu.item(
+                        PopupMenuItem::new(tr("另存为我的主机…"))
+                            .icon(ui::icon(IconName::Copy))
+                            .on_click(act(SshPage::keep_as)),
+                    ),
+                };
+            }
+            if !brief {
+                menu = menu.item(
+                    PopupMenuItem::new(tr("编辑…"))
+                        .icon(ui::icon(IconName::Pencil))
+                        .on_click(act(SshPage::edit_host)),
+                );
+            }
+            removal(
+                menu.item(
+                    PopupMenuItem::new(tr("复制主机"))
+                        .icon(ui::icon(IconName::Copy))
+                        .on_click(act(SshPage::duplicate_host)),
+                ),
+            )
+        }
+    }
+
+    /// 「重命名…」：缺插件的打不开表单，只有名字能改。
+    fn rename_host(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.app.read(cx).ssh_host(&self.home, id) else {
+            return;
+        };
+        let (app, home) = (self.app.clone(), self.home.clone());
+        ui::ask_name(
+            tr("重命名主机"),
+            tr("名称"),
+            host.name.clone(),
+            tr("重命名"),
+            false,
+            None,
+            window,
+            cx,
+            move |name, _, cx| {
+                let host = Host {
+                    name,
+                    ..host.clone()
+                };
+                app.update(cx, |app, cx| app.put_host(&home, host, cx));
+            },
+        );
+    }
+
+    fn render_details(
+        &self,
+        host: &Host,
+        open: Option<&HostLines>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, success) = (theme.muted_foreground, theme.success);
+        let (muted, warning) = (theme.muted_foreground, theme.warning);
         let dim = ui::tones(cx).dim;
         let server = host;
+        let way = self.way(host, cx);
+        let lack = self.lack(&way, cx);
+        let machine = (self.app.read(cx).ssh_machine(&self.home)).unwrap_or_default();
         let app = self.app.read(cx);
+        let found = app.ssh_store(&self.home).found_by(&host.id);
+        let source: Option<SharedString> = found.map(|one| one.shown().to_string().into());
+        let off = found.is_some_and(|one| one.off.contains(&host.id));
         let resolved = (app.ssh_resolved(&self.home, &server.id)).unwrap_or_else(|| server.clone());
         let (own, used) = (
             Target::parse(server.shown_target()),
@@ -1327,24 +1680,39 @@ impl SshPage {
             true => "22".into(),
             false => used.port.clone().into(),
         };
-        let status = match live {
-            0 => h_flex()
-                .gap(px(6.))
-                .child(div().size(px(7.)).rounded_full().bg(dim))
-                .child(tr("未连接")),
-            n => h_flex()
-                .gap(px(6.))
-                .child(div().size(px(7.)).rounded_full().bg(success))
-                .child(tf!("{n} 个终端", n = n.to_string())),
+        let status = match (&lack, open) {
+            (Some(lack), _) => {
+                let text: SharedString = lack.text.clone().into();
+                h_flex()
+                    .min_w_0()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(warning)
+                    .child(ui::clipped("ssh-detail-lack", text))
+            }
+            (None, open) => {
+                let (color, text) = open.map_or((dim, tr("未连接").into()), |open| open.dot(cx));
+                h_flex()
+                    .gap(px(6.))
+                    .text_color(muted)
+                    .child(div().size(px(7.)).rounded_full().bg(color))
+                    .child(text)
+            }
         };
-        let user_from = from(
-            GroupField::User,
-            own.user.is_empty() && !used.user.is_empty(),
-        );
-        let key_from = from(
-            GroupField::Key,
-            !server.password_auth && server.key.is_none(),
-        );
+        // 自动列出的：用户名、密钥是来源的设置里填的
+        let user_from = match &source {
+            Some(source) => (!used.user.is_empty()).then(|| source.clone()),
+            None => from(
+                GroupField::User,
+                own.user.is_empty() && !used.user.is_empty(),
+            ),
+        };
+        let key_from = match &source {
+            Some(source) => server.key.is_some().then(|| source.clone()),
+            None => from(
+                GroupField::Key,
+                !server.password_auth && server.key.is_none(),
+            ),
+        };
         let jump_from = from(
             GroupField::Jump,
             server.jump.is_none() && resolved.jump.is_some(),
@@ -1354,37 +1722,11 @@ impl SshPage {
             None => tr("未分组").into(),
         };
         let color = self.host_color(Some(host), cx);
-        let menu = {
-            let (this, id) = (cx.entity().downgrade(), server.id.clone());
-            move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
-                let at = || (this.clone(), id.clone());
-                let (term, copy, remove) = (at(), at(), at());
-                menu.item(
-                    PopupMenuItem::new(tr("新建终端")).on_click(move |_, window, cx| {
-                        (term.0)
-                            .update(cx, |this, cx| this.open_terminal(&term.1, window, cx))
-                            .ok();
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new(tr("复制主机")).on_click(move |_, window, cx| {
-                        (copy.0)
-                            .update(cx, |this, cx| this.duplicate_host(&copy.1, window, cx))
-                            .ok();
-                    }),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new(tr("移除主机…")).on_click(move |_, window, cx| {
-                        (remove.0)
-                            .update(cx, |this, cx| this.remove_host(&remove.1, window, cx))
-                            .ok();
-                    }),
-                )
-            }
-        };
+        let more = self.host_menu(host, &way, open.is_some(), true, cx);
+        // 自动列出的、打不开的可能一项都没有
+        let has_more = source.is_none() || (usable(&way) && opens_term(&way));
         let head = h_flex()
-            .child(host_chip(color, 30.))
+            .child(host_chip(color, 30., &way))
             .child(
                 v_flex()
                     .flex_1()
@@ -1395,9 +1737,11 @@ impl SshPage {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(server.name.clone()),
                     )
-                    .child(status.text_size(ui::text_px(12.)).text_color(muted)),
+                    .child(status.text_size(ui::text_px(12.))),
             )
-            .child(fr_ui::ui::more_tools("ssh-host-more", menu))
+            .when(has_more, |head| {
+                head.child(fr_ui::ui::more_tools("ssh-host-more", more))
+            })
             .child(
                 ui::head_button("ssh-panel-close", IconName::X, false, cx)
                     .tooltip(|window, cx| ui::tip(tr("关闭"), window, cx))
@@ -1406,57 +1750,133 @@ impl SshPage {
                         cx.notify();
                     })),
             );
-        let body = v_flex()
-            .child(Self::detail_row(
-                tr("主机地址"),
-                used.host.clone().into(),
-                None,
-                cx,
-            ))
-            .child(Self::detail_row(tr("端口"), port, None, cx))
-            .child(Self::detail_row(tr("用户名"), user, user_from, cx))
-            .child(Self::detail_row(tr("登录方式"), auth, key_from, cx))
-            .child(Self::detail_row(tr("跳板机"), jump, jump_from, cx))
-            .child(Self::detail_row(tr("分组"), group_text, None, cx))
-            .child(Self::detail_row(tr("上次连接"), last, None, cx))
-            .children(
-                (server.note.clone())
-                    .map(|note| Self::detail_row(tr("备注"), note.into(), None, cx)),
-            );
-        let body = body.child(self.render_route_section(server, cx));
-        // 连着的才有负载
-        let body = match self.render_load(&server.id, cx) {
-            Some(load) => body.child(load.pt(px(6.))),
-            None => body,
+        let mut rows: Vec<(SharedString, SharedString, Option<SharedString>)> = Vec::new();
+        let mut row = |name: &str, value: SharedString, from: Option<SharedString>| {
+            rows.push((name.to_string().into(), value, from));
         };
-        let body = body.child(self.render_host_forwards(&server.id, cx));
-        let (go, edit) = (server.id.clone(), server.id.clone());
-        let foot = v_flex()
-            .child(
-                Button::new("ssh-detail-go")
-                    .primary()
-                    .w_full()
-                    .label(match live {
-                        0 => tr("连接"),
-                        _ => tr("打开终端"),
-                    })
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.connect_host(&go, window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("ssh-detail-edit")
-                    .w_full()
-                    .label(tr("编辑…"))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.edit_host(&edit, window, cx)),
-                    ),
+        if let Some(source) = source.clone() {
+            row(tr("来源"), source, None);
+            row(
+                tr("状态"),
+                if off { tr("离线") } else { tr("在线") }.into(),
+                None,
             );
+        }
+        let stored = self.stored(&host.id);
+        match host.connect {
+            Some(_) => {
+                for one in fr_front::remote::rows(&machine, host, &stored) {
+                    let from = Some(one.from).filter(|from| !from.is_empty());
+                    row(&one.name, one.value.into(), from.map(Into::into));
+                }
+            }
+            None => {
+                row(tr("主机地址"), used.host.clone().into(), None);
+                row(tr("端口"), port, None);
+                row(tr("用户名"), user, user_from);
+                row(tr("登录方式"), auth, key_from);
+                if let Some(one) = stored.refs.get("") {
+                    let name = match host.password_auth {
+                        true => tr("密码"),
+                        false => tr("私钥口令"),
+                    };
+                    let from = fr_front::form::source_name(&machine, &one.from);
+                    row(
+                        name,
+                        tf!("取自 {from}：{name}", from, name = one.name.as_str()).into(),
+                        None,
+                    );
+                }
+            }
+        }
+        // 缺插件的不知道能不能经跳板机
+        let jumps =
+            host.connect.is_none() || !self.app.read(cx).ssh_jumps(&self.home, &host.id).is_empty();
+        if way.missing.is_empty() && jumps && source.is_none() {
+            row(tr("跳板机"), jump, jump_from);
+        }
+        if source.is_none() {
+            row(tr("分组"), group_text, None);
+        }
+        if way.missing.is_empty() {
+            row(tr("上次连接"), last, None);
+        }
+        if let Some(note) = (host.note.clone()).filter(|note| !note.trim().is_empty()) {
+            row(tr("备注"), note.into(), None);
+        }
+        let plain = host.connect.is_none();
+        let mut body = v_flex().children(
+            (rows.into_iter()).map(|(name, value, from)| Self::detail_row(name, value, from, cx)),
+        );
+        // 自动列出的不能固定路径，插件连的由插件自己连
+        if plain {
+            body = body.child(self.render_route_section(server, source.is_none(), cx));
+        }
+        // 连着的才有负载
+        if plain && let Some(load) = self.render_load(&server.id, cx) {
+            body = body.child(load.pt(px(6.)));
+        }
+        if plain && source.is_none() {
+            body = body.child(self.render_host_forwards(&server.id, cx));
+        }
+        if !way.refuse.is_empty() {
+            body = body.child(
+                div()
+                    .text_size(ui::text_px(13.))
+                    .text_color(muted)
+                    .whitespace_normal()
+                    .child(way.refuse.clone()),
+            );
+        }
+        let id = server.id.clone();
+        let go_text: Option<SharedString> = match &lack {
+            Some(lack) => (!lack.action.is_empty()).then(|| lack.button.clone().into()),
+            None if !way.refuse.is_empty() => None,
+            None => Some(
+                match (open.is_some(), opens_term(&way)) {
+                    (false, _) => tr("连接"),
+                    (true, true) => tr("打开终端"),
+                    (true, false) => tr("打开"),
+                }
+                .into(),
+            ),
+        };
+        let wide = |button: Button| button.w_full();
+        let foot = v_flex()
+            .children(go_text.map(|text| {
+                let id = id.clone();
+                wide(Button::new("ssh-detail-go"))
+                    .primary()
+                    .label(text)
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.connect_host(&id, window, cx)),
+                    )
+            }))
+            .when(lack.is_none() && source.is_none(), |foot| {
+                let id = id.clone();
+                foot.child(
+                    wide(Button::new("ssh-detail-edit"))
+                        .label(tr("编辑…"))
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.edit_host(&id, window, cx)),
+                        ),
+                )
+            })
+            .when(source.is_some(), |foot| {
+                let id = id.clone();
+                foot.child(
+                    wide(Button::new("ssh-detail-keep"))
+                        .label(tr("另存为我的主机…"))
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.keep_as(&id, window, cx)),
+                        ),
+                )
+            });
         Self::panel(head, body, foot, cx)
     }
 
-    /// 详情里的「连接路径」：选自动、直连还是经哪台（各附上次的结果），下面是要经过的几台。
-    fn render_route_section(&self, host: &Host, cx: &mut Context<Self>) -> Div {
+    /// 详情里的「连接路径」：选自动、直连还是经哪台（各附上次的结果；`pick` 是能选），下面是要经过的几台。
+    fn render_route_section(&self, host: &Host, pick: bool, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
         let app = self.app.read(cx);
@@ -1501,7 +1921,7 @@ impl SshPage {
                     .text_size(ui::text_px(13.))
                     .text_color(muted)
                     .child(tr("连接路径"))
-                    .child(picker),
+                    .when(pick, |row| row.child(picker)),
             )
             .child(super::route::chain(&path, cx))
     }
@@ -1866,21 +2286,21 @@ impl SshPage {
         let (bg, muted) = (theme.background, theme.muted_foreground);
         let app = self.app.read(cx);
         let loaded = app.machine(&self.home).is_some();
-        let all = app.ssh_hosts(&self.home);
+        let all = app.ssh_every_host(&self.home);
         let groups = app.ssh_groups(&self.home);
+        let sources = app.ssh_sources(&self.home);
         let tree = GroupTree(&groups);
-        let filter = self.current_filter(tree);
+        let filter = self.shown_filter(tree, &sources);
         let shown = self.listed(cx);
-        // 各台连着几个终端
-        let live = |id: &str| -> usize {
-            (lines.iter())
-                .find(|host| host.id == id)
-                .map_or(0, |host| host.lines.len())
+        // 各台打开着的几个
+        let live = |id: &str| -> Option<&HostLines> {
+            (lines.iter()).find(|host| host.id == id && !host.lines.is_empty())
         };
+        let source = self.shown_source(cx);
         let add = Button::new("ssh-add-host")
             .primary()
             .icon(ui::icon(IconName::Plus))
-            .label(tr("添加 SSH 主机"))
+            .label(tr("添加主机"))
             .on_click(cx.listener(|this, _, window, cx| this.add_host(window, cx)));
         let page = v_flex().flex_1().min_w_0().h_full().bg(bg);
         // 那台主机没连着：主机表读不到
@@ -1912,10 +2332,15 @@ impl SshPage {
         let searching = !typed.is_empty();
         let unmatched = || match direct_target(&typed) {
             Some(_) => tf!("按 Enter 连接 {address}", address = typed),
-            None if typed.is_empty() => tr("暂无主机").to_string(),
+            None if typed.is_empty() => match &source {
+                Some(source) if self.listing(source) => tr("正在读取…").to_string(),
+                Some(_) => tr("未找到主机").to_string(),
+                None => tr("暂无主机").to_string(),
+            },
             None => tr("没有匹配的主机").to_string(),
         };
-        if all.is_empty() && groups.is_empty() && self.group_form.is_none() {
+        let bare = all.is_empty() && groups.is_empty() && sources.is_empty();
+        if bare && self.group_form.is_none() {
             let hint = (!self.is_local()).then(|| {
                 div()
                     .text_size(ui::text_px(13.))
@@ -1980,11 +2405,15 @@ impl SshPage {
         let mut body = v_flex().w_full().px(px(20.)).pb(px(20.));
         let mut index = 0;
         let grid = || h_flex().flex_wrap().items_start().gap(px(CARD_GAP));
-        if filter == Filter::Recent && !searching {
+        // 「最近」和一个来源的没有段头，按列出的顺序排
+        let flat = matches!(filter, Filter::Recent | Filter::Source(_)) && !searching;
+        if flat {
+            if let Some(source) = &source {
+                body = body.children(self.source_trouble(source, cx));
+            }
             let mut cards = grid().pt(px(4.));
             for host in &shown {
-                cards =
-                    cards.child(self.render_card(index, host, card_width, live(&host.id) > 0, cx));
+                cards = cards.child(self.render_card(index, host, card_width, live(&host.id), cx));
                 index += 1;
             }
             body = body.child(cards);
@@ -1993,18 +2422,17 @@ impl SshPage {
                 (Filter::Group(id), false) => Some(id.as_str()),
                 _ => None,
             };
-            for (at, (group, title, hosts)) in sections(tree, &shown, under).into_iter().enumerate()
-            {
-                body = body.child(self.section_head(at, group, title, hosts.len(), tree, cx));
+            let found = |host: &Host| {
+                let app = self.app.read(cx);
+                app.ssh_found(&self.home, &host.id).map(|(id, _)| id)
+            };
+            let parts = sections(tree, &shown, under, &sources, found);
+            for (at, part) in parts.into_iter().enumerate() {
+                body = body.child(self.section_head(at, &part, tree, cx));
                 let mut cards = grid();
-                for host in hosts {
-                    cards = cards.child(self.render_card(
-                        index,
-                        host,
-                        card_width,
-                        live(&host.id) > 0,
-                        cx,
-                    ));
+                for host in part.hosts {
+                    cards =
+                        cards.child(self.render_card(index, host, card_width, live(&host.id), cx));
                     index += 1;
                 }
                 body = body.child(cards);
@@ -2021,7 +2449,8 @@ impl SshPage {
             );
         }
         let sync = self.render_sync(cx);
-        let list_head = self.render_list_head(&filter, searching, shown.len(), tree, cx);
+        let list_head =
+            self.render_list_head(&filter, source.as_ref(), searching, shown.len(), tree, cx);
         page.capture_any_mouse_down(cx.listener(Self::double_click))
             .child(
                 h_flex()
@@ -2071,6 +2500,7 @@ impl SshPage {
 #[cfg(test)]
 mod tests {
     use fr_core::store::{Group, GroupTree, Host};
+    use fr_front::remote::RemoteSource;
 
     use super::{direct_target, sections};
 
@@ -2116,11 +2546,18 @@ mod tests {
             host("db", Some("p")),
             host("nas", None),
             host("lost", Some("gone")),
+            host("tail.peers.nas", None),
         ];
         let tree = GroupTree(&groups);
+        let sources = [RemoteSource {
+            id: "tail/peers".into(),
+            name: "Tailscale".into(),
+            ..RemoteSource::default()
+        }];
+        let found = |host: &Host| host.id.contains('.').then(|| "tail/peers".to_string());
         let titles = |under: Option<&str>| -> Vec<(String, usize)> {
-            (sections(tree, &hosts, under).into_iter())
-                .map(|(_, title, hosts)| (title, hosts.len()))
+            (sections(tree, &hosts, under, &sources, found).into_iter())
+                .map(|part| (part.title, part.hosts.len()))
                 .collect()
         };
         // 选中「客户」：它自己没有主机的段不列，下面的写相对它的路径
@@ -2128,13 +2565,14 @@ mod tests {
             titles(Some("cu")),
             [("甲公司".to_string(), 1), ("甲公司 › 生产".to_string(), 1)]
         );
-        // 全部主机：完整路径，未分组（含分组不在了的）在最后
+        // 全部主机：完整路径，未分组（含分组不在了的）在后面，自动列出的在最后
         assert_eq!(
             titles(None),
             [
                 ("客户 › 甲公司".to_string(), 1),
                 ("客户 › 甲公司 › 生产".to_string(), 1),
                 ("未分组".to_string(), 2),
+                ("Tailscale".to_string(), 1),
             ]
         );
     }

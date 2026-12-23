@@ -16,15 +16,14 @@ use fr_core::i18n::tr;
 use fr_core::plugins::{Outcome, Target, method};
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::view::{ActionAsk, OpenAsk};
-use fr_front::view::{Drawn, Open, ViewBlock, ViewButton, ViewGoes, ViewShape, ViewTab, ViewWeb};
+use fr_front::view::{Drawn, Open, ViewBlock, ViewButton, ViewGoes, ViewShape, ViewTab};
 use fr_term::terminal::{Launch, TerminalView};
 use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
 use fr_ui::plugin_form::{Changed, Layout, PluginForm};
 use fr_ui::plugin_work::{self, Job};
-use fr_ui::port_forward::Held;
 use fr_ui::ui;
-use fr_webview::WebView;
+use fr_webview::HostWeb;
 use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
@@ -71,13 +70,6 @@ enum Picture {
     Failed(String),
 }
 
-struct Web {
-    ask: ViewWeb,
-    view: Entity<WebView>,
-    /// 别的主机上的：转过来的端口
-    held: Option<Held>,
-}
-
 pub struct PluginView {
     app: Entity<AppState>,
     /// 哪台主机
@@ -109,7 +101,7 @@ pub struct PluginView {
     copied: Option<String>,
     copying: Task<()>,
     term: Option<(String, Entity<TerminalView>)>,
-    web: Option<Web>,
+    web: Option<Entity<HostWeb>>,
     scroll: ScrollHandle,
     /// 从什么时候起该变淡
     faded: Option<(Instant, Task<()>)>,
@@ -436,52 +428,15 @@ impl PluginView {
             return;
         };
         // 插件正在重新启动：留着原来的画面，换了端口再打开
-        let same = |now: &Web| now.ask.port == web.port && now.ask.path == web.path;
+        let same = |now: &Entity<HostWeb>| now.read(cx).same(web.port, &web.path);
         if web.port == 0 || self.web.as_ref().is_some_and(same) {
             return;
         }
         let space = format!("plugin-{}-{}", self.key, self.tab.plugin);
-        let (asking, opening) = (cx.weak_entity(), cx.weak_entity());
-        let ask = move |_: &mut Window, cx: &mut App| {
-            let url = asking.update(cx, |this, cx| this.web_url(true, cx));
-            url.unwrap_or_else(|err| Task::ready(Err(err.to_string())))
-        };
-        let outside = move |window: &mut Window, cx: &mut App| {
-            (opening.update(cx, |this, cx| this.open_outside(window, cx))).ok();
-        };
-        self.web = Some(Web {
-            ask: web.clone(),
-            view: cx.new(|cx| WebView::live(&space, ask, window, cx).on_open_outside(outside)),
-            held: None,
-        });
-    }
-
-    /// 网页的地址：本机的直接开，别的主机的先把端口转过来（这个页面关了就停）。`fresh`：另转一条，不用
-    /// 转着的那条（它可能断了）。
-    fn web_url(&mut self, fresh: bool, cx: &mut Context<Self>) -> Task<Result<String, String>> {
-        let Some(web) = &self.web else {
-            return Task::ready(Err(tr("主机未连接").to_string()));
-        };
-        let (port, path) = (web.ask.port, web.ask.path.clone());
-        let url = move |port: u16| format!("http://127.0.0.1:{port}{path}");
-        if self.key == LOCAL {
-            return Task::ready(Ok(url(port)));
-        }
-        if let Some(held) = web.held.as_ref().filter(|_| !fresh) {
-            return Task::ready(Ok(url(held.local)));
-        }
-        let forward = fr_ui::port_forward::hold(&self.app, &self.key, port, cx);
-        cx.spawn(async move |this, cx| {
-            let held = forward.await?;
-            let local = held.local;
-            this.update(cx, |this, _| {
-                if let Some(web) = this.web.as_mut().filter(|web| web.ask.port == port) {
-                    web.held = Some(held);
-                }
-            })
-            .ok();
-            Ok(url(local))
-        })
+        let at = (web.port, web.path.as_str());
+        self.web = Some(
+            cx.new(|cx| HostWeb::new(&self.app, &self.key, at, &space, |view| view, window, cx)),
+        );
     }
 
     pub fn has_web(&self) -> bool {
@@ -490,22 +445,15 @@ impl PluginView {
 
     pub fn reload_web(&mut self, cx: &mut Context<Self>) {
         if let Some(web) = &self.web {
-            web.view.update(cx, |view, cx| view.reload(cx));
+            web.update(cx, |web, cx| web.reload(cx));
         }
     }
 
     /// 在系统的浏览器里打开网页。
     pub fn open_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self.web_url(false, cx);
-        cx.spawn_in(window, async move |_, cx| {
-            let url = url.await;
-            cx.update(|window, cx| match url {
-                Ok(url) => fr_ui::shell::report(fr_ui::shell::open_link(&url), window, cx),
-                Err(err) => window.push_notification(fr_ui::failure::from_text(&err), cx),
-            })
-            .ok();
-        })
-        .detach();
+        if let Some(web) = &self.web {
+            web.update(cx, |web, cx| web.open_outside(window, cx));
+        }
     }
 
     /// 选左栏的一项。
@@ -763,7 +711,7 @@ impl PluginView {
     fn render_web(&self, radius: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let web = self.web.as_ref()?;
         let border = cx.theme().border;
-        (web.view).update(cx, |view, _| view.set_corners(Corners::all(px(radius))));
+        web.update(cx, |web, cx| web.set_corners(Corners::all(px(radius)), cx));
         Some(
             div()
                 .size_full()
@@ -771,7 +719,7 @@ impl PluginView {
                 .border_color(border)
                 .rounded(px(radius + 1.))
                 .overflow_hidden()
-                .child(web.view.clone())
+                .child(web.clone())
                 .into_any_element(),
         )
     }

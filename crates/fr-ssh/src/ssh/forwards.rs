@@ -164,7 +164,7 @@ impl SshPage {
                 Scene::Hosts => {
                     self.group_form.is_none() && self.picks.len() < 2 && self.picked.is_some()
                 }
-                Scene::Term => self.detail && !self.filing && !self.splitting(),
+                Scene::Term => self.detail && self.look == Look::Term && !self.splitting(),
                 _ => false,
             }
     }
