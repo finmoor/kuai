@@ -66,6 +66,13 @@ impl Desk {
             home.kuai(&["preset", "add", "--name", name, "--command", command]);
         }
         home.kuai(&["preset", "set", "opencode", "--shown", "no"]);
+        // 用户名长的、带括号的 Windows 电脑，临时目录是这样的；空的 MCP 配置写在里面，路径是参数
+        let temp = home.dir.join("LONGNA~1 (x)");
+        std::fs::create_dir_all(&temp).unwrap();
+        for name in ["TEMP", "TMP"] {
+            (home.env).push((name.into(), temp.to_string_lossy().into_owned()));
+        }
+        home.stop();
         let root = home.dir.join("app");
         std::fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-q", "-b", "main"]);

@@ -746,15 +746,16 @@ pub fn spawn(
     fr_core::exec::Tree::spawn(&mut cmd).context(tr("无法启动程序"))
 }
 
-/// cmd.exe 里的一个参数：只有字母数字和 `-_.:/=[]@,+` 的原样，带空格的加双引号；带引号、`%`、`!`、
-/// `^`、`&` 这些的拒绝（cmd 里没有可靠的写法，这里的参数都是选项、模型名、会话号，用不到）。
+/// cmd.exe 里的一个参数：只有字母数字和 `-_.:/=[]@,+~` 的原样（`~`：8.3 短路径里有），带空格、括号、
+/// 单引号的加双引号；带双引号、`%`、`!`、`^`、`&` 这些的拒绝（cmd 里没有可靠的写法，这里的参数都是
+/// 选项、模型名、会话号、路径，用不到）。
 #[cfg(windows)]
 fn cmd_quote(arg: &str) -> Result<String> {
-    let plain = |c: char| c.is_alphanumeric() || "-_.:/=[]@,+\\".contains(c);
+    let plain = |c: char| c.is_alphanumeric() || "-_.:/=[]@,+~\\".contains(c);
     if !arg.is_empty() && arg.chars().all(plain) {
         return Ok(arg.to_string());
     }
-    if arg.chars().all(|c| plain(c) || c == ' ') {
+    if arg.chars().all(|c| plain(c) || " ()'".contains(c)) {
         return Ok(format!("\"{arg}\""));
     }
     bail!("{}", tf!("参数含不支持的字符：{arg}", arg = arg))
@@ -923,6 +924,20 @@ mod tests {
         assert!(env.check().is_ok());
         env.failed = Some("超时".into());
         assert!(env.check().is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 参数怎么写进_cmd() {
+        for same in ["--model", r"C:\Users\LONGNA~1\a.json", "a=b,[c]"] {
+            assert_eq!(cmd_quote(same).unwrap(), same);
+        }
+        for quoted in ["", "a b", r"C:\Users\it's (x)\a.json"] {
+            assert_eq!(cmd_quote(quoted).unwrap(), format!("\"{quoted}\""));
+        }
+        for bad in ["a\"b", "%PATH%", "a&b", "a|b", "a^b", "!x!", "a>b", "a\nb"] {
+            assert!(cmd_quote(bad).is_err(), "{bad}");
+        }
     }
 
     #[cfg(unix)]
