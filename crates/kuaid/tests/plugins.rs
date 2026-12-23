@@ -1733,6 +1733,12 @@ fn 主机来源_启用停用时没有别的客户端连着() {
         assert_eq!(home.kuai(&["ssh", "host", "list", "-q"]), "");
         let _ = std::fs::remove_file(&asked);
     }
+    // 重启后头一份名单里就写着有这个来源，不等它列出来
+    home.kuai(&["plugin", "enable", "tailscale-hosts", "--yes"]);
+    home.stop();
+    let first = home.api("state.get", json!({}));
+    let id = &first["found"][0]["id"];
+    assert_eq!(id, "tailscale-hosts/tailscale", "{first}");
 }
 
 /// `.kuai` 里的文件（日志、收发记录、设置）都没有这几个密码。
