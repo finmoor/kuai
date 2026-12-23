@@ -190,9 +190,14 @@ impl Home {
 
     /// 等到会话 `term` 的对话是 `status`（`idle`、`running`），回这个会话。
     fn talking(&self, term: &str, status: &str) -> Value {
-        self.wait(status, || {
+        let check = || {
             let shown = self.json(&["session", "show", term]);
             (shown["talk"]["status"] == status).then_some(shown)
+        };
+        self.wait_or(status, check, || {
+            let shown = self.run(&["session", "show", term, "--json"]).1;
+            let screen = ["session", "capture", term, "--area", "screen"];
+            format!("{shown}\n{}", self.run(&screen).1)
         })
     }
 
@@ -231,13 +236,23 @@ impl Home {
     }
 
     /// 等到 `check` 回的不是 None。
-    fn wait<T>(&self, what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    fn wait<T>(&self, what: &str, check: impl FnMut() -> Option<T>) -> T {
+        self.wait_or(what, check, String::new)
+    }
+
+    /// 同 [`Self::wait`]，等不到时接着报 `seen`。
+    fn wait_or<T>(
+        &self,
+        what: &str,
+        mut check: impl FnMut() -> Option<T>,
+        seen: impl Fn() -> String,
+    ) -> T {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             if let Some(found) = check() {
                 return found;
             }
-            assert!(Instant::now() < deadline, "等不到：{what}");
+            assert!(Instant::now() < deadline, "等不到：{what}\n{}", seen());
             std::thread::sleep(Duration::from_millis(200));
         }
     }
@@ -2229,6 +2244,7 @@ else if (!kept && !value("--session-id")) {
 }
 process.stdout.write("\x1b[?1049h\x1b[?2004h");
 draw();
+process.stdout.on("resize", draw);
 process.stdin.setRawMode(true);
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (data) => {

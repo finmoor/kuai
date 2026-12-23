@@ -34,8 +34,8 @@ use super::plugins::Plugins;
 use super::runners::Wrapped;
 use super::running::{Running, both};
 use crate::out::Outbox;
-use crate::term::Session;
 use crate::term::screen::Shot;
+use crate::term::{Session, Stretch, Unstretched};
 
 /// 多久看一次屏幕（认画面最多一秒 4 次）
 pub const TICK: Duration = Duration::from_millis(250);
@@ -78,6 +78,13 @@ fn unread() -> &'static str {
 /// 程序启动好了的界面。
 fn landed(view: &View) -> bool {
     !matches!(view.screen, ScreenKind::Unknown | ScreenKind::Starting)
+}
+
+/// 不用再看别处：读全了，或者全文在程序存的文件里（计划）。
+fn enough(view: &View) -> bool {
+    let mut view = view.clone();
+    act::planned(&mut view);
+    readable(&view)
 }
 
 /// 屏幕上的提问读全了、能在对话里答。
@@ -142,6 +149,85 @@ impl Whole {
         }
         Some(out)
     }
+
+    /// 屏幕矮，只画了它的几行（顶上滚出去了，选项也收起来几个）：看得见的字按先后都在全文里。`noise` 那几行
+    /// 不是提问里的。
+    fn shows(&self, lines: &[Line], noise: &[[u16; 2]]) -> bool {
+        let bare = |line: &Line| -> String {
+            (line.text.chars())
+                .filter(|c| c.is_alphanumeric())
+                .collect()
+        };
+        let whole: String = self.0.iter().map(bare).collect();
+        let mut rest = whole.as_str();
+        let mut any = false;
+        let aside = |row: usize| {
+            (noise.iter()).any(|[from, to]| (*from as usize..=*to as usize).contains(&row))
+        };
+        for (_, line) in (lines.iter().enumerate()).filter(|(row, _)| !aside(*row)) {
+            let line = bare(line);
+            let Some(at) = rest.find(&line) else {
+                return false;
+            };
+            rest = &rest[at + line.len()..];
+            any |= !line.is_empty();
+        }
+        any
+    }
+}
+
+/// 上一次看全的提问：本来就画得全的，和临时把终端改高看到的（见 [`Session::stretch`]）。屏幕矮了、窄了，
+/// 画不全的时候照它。
+struct Full {
+    whole: Whole,
+    view: View,
+    /// 那时的画面有多高
+    rows: u16,
+    /// 那时客户端敲过几次键：又敲过的可能已经答了，再出来的是另一个，剩两三行时看着都一样
+    keys: u64,
+}
+
+impl Full {
+    fn of(session: &Session, screen: &Screen, view: &View) -> Full {
+        Full {
+            whole: Whole::of(screen, view),
+            view: view.clone(),
+            rows: screen.rows,
+            keys: session.keystrokes(),
+        }
+    }
+
+    /// 屏幕上只画了一部分（`view`）的换成看到的整个，留着没画全的记号（[`partial`]）。
+    fn lend(&self, view: &mut View) {
+        let small = std::mem::replace(view, self.view.clone());
+        (view.noise, view.above, view.folded) = (small.noise, small.above, small.folded);
+    }
+}
+
+/// 屏幕上没画全：里面的提问是从 [`Full`] 借来的，要把终端改高了才能答（见 [`Talk::unfold`]）。
+fn partial(view: &View) -> bool {
+    view.above > 0 || view.folded
+}
+
+/// 改高以后最多等程序画这么久
+const PEEK: Duration = Duration::from_secs(4);
+/// 画完了（这么久没有输出）还有滚出去的：还不够高
+const SHORT: Duration = Duration::from_millis(400);
+/// 除了滚出去的几行，再多留几行：屏幕矮的时候收起来的选项、省掉的空行
+const ROOM: u16 = 16;
+const PEEK_POLL: Duration = Duration::from_millis(40);
+/// 至少改到这么高，最高到这么高
+const TALL: u16 = 48;
+const TALLEST: u16 = OVER_ROWS + TALL;
+/// 同一屏改高看了这么多次还没看全，不再看
+const PEEKS: u32 = 3;
+/// 过这么久再看：没看全的；有人正在终端里操作的
+const PEEK_AGAIN: Duration = Duration::from_secs(10);
+const PEEK_LATER: Duration = Duration::from_millis(300);
+
+/// `now` 行高的屏幕上滚出去了 `above` 行：改到多高画得全。
+fn tall_enough(above: u16, now: u16) -> u16 {
+    (now.saturating_add(above).saturating_add(ROOM)).clamp(TALL, TALLEST)
 }
 
 /// 程序写的「上面还有几行」（`↑ 44 more lines`）：改了大小数就变，不算提问里的字。
@@ -363,7 +449,9 @@ struct Core {
     guarded: bool,
     /// 先不给看的那一个，和从什么时候起
     hushed: Option<(String, Instant)>,
-    whole: Whole,
+    full: Option<Full>,
+    /// 改高也没看全的那一屏（屏幕上的字），看了几次
+    blind: (String, u32),
     title: String,
     /// 在对话里换成的模型，和换的时候记录里写的模型：记录里的变了就照记录
     picked_model: Option<(String, Option<String>)>,
@@ -424,6 +512,8 @@ pub struct Talk {
     stop: AtomicBool,
     /// 一次只做一个往终端里写的动作
     acting: Mutex<()>,
+    /// 一次只有一处在看画面：临时改高的时候，别处看到的不是平常的样子
+    looking: Mutex<()>,
     /// 问过这家程序能选什么了
     caps_asked: AtomicBool,
     core: Mutex<Core>,
@@ -564,6 +654,7 @@ impl Talk {
             stop: AtomicBool::new(false),
             caps_asked: AtomicBool::new(false),
             acting: Mutex::new(()),
+            looking: Mutex::new(()),
             core: Mutex::new(Core {
                 serve: BTreeMap::from([(Group::Session, 1), (Group::Screen, 1)]),
                 opened: BTreeMap::new(),
@@ -607,7 +698,8 @@ impl Talk {
                 asks: 0,
                 guarded: false,
                 hushed: None,
-                whole: Whole::default(),
+                full: None,
+                blind: (String::new(), 0),
                 title: String::new(),
                 picked_model: None,
                 picked_effort: None,
@@ -1173,6 +1265,7 @@ impl Talk {
     }
 
     fn look(&self, session: &Session, plugin: &Arc<Running>) {
+        let _looking = self.looking.lock().unwrap_or_else(|e| e.into_inner());
         let Some(shot) = session.shot() else {
             return;
         };
@@ -1213,8 +1306,9 @@ impl Talk {
                 return self.failed(Group::Screen, plugin, &err);
             }
         };
-        // 提问比屏幕高：把滚出去的那几行补上再问一次
-        if (1..=OVER_ROWS).contains(&view.above) {
+        // 提问比屏幕高：把滚出去的那几行补上再问一次。选项收起来了的，补上那几行也不全
+        let above = view.above.min(OVER_ROWS);
+        if (1..=OVER_ROWS).contains(&view.above) && !view.folded {
             ask.screen.over = (session.above(view.above.into()).into_iter())
                 .map(|row| Line {
                     text: row.text,
@@ -1229,19 +1323,31 @@ impl Talk {
                 view = whole;
             }
             // 改过大小的，滚出去的几行重画乱了：用它刚出来时记下的
-            if !readable(&view)
-                && let Some(over) = self.core().whole.over(&ask.screen.lines)
-            {
-                (ask.screen.over, ask.screen.kept) = (over, true);
-                if let Ok(whole) = plugin.call("view", &ask) {
+            let known = |ask: &mut ViewAsk| -> Option<View> {
+                ask.screen.over = (self.core().full.as_ref()?.whole).over(&ask.screen.lines)?;
+                ask.screen.kept = true;
+                (plugin.call("view", &*ask).ok()).filter(readable)
+            };
+            if !readable(&view) {
+                if let Some(whole) = known(&mut ask) {
                     view = whole;
+                } else if !enough(&view) {
+                    // 哪里都补不上：改高看一眼，这回补得上了
+                    view.above = above;
+                    if self.whole_ask(session, plugin, &ask, &mut view)
+                        && let Some(whole) = known(&mut ask)
+                    {
+                        view = whole;
+                    }
                 }
             }
+        } else if view.folded && !enough(&view) {
+            self.whole_ask(session, plugin, &ask, &mut view);
         }
-        if readable(&view) {
-            self.core().whole = Whole::of(&ask.screen, &view);
+        if readable(&view) && !partial(&view) {
+            self.core().full = Some(Full::of(session, &ask.screen, &view));
         } else if view.screen == ScreenKind::Input {
-            self.core().whole = Whole::default();
+            self.core().full = None;
         }
         act::planned(&mut view);
         // 插件自己答的：它不认得这里拼的选项
@@ -1286,6 +1392,112 @@ impl Talk {
         core.view = Some(view);
         core.view_at = Some(Instant::now());
         core.view_rev = ask.screen.rev;
+    }
+
+    /// 屏幕上只画了一部分的提问：是看过的那个就借它的（`view`），不然把终端临时改高看一眼，看全了的记下来
+    /// 再借。返回这回是不是新看到的。
+    fn whole_ask(
+        &self,
+        session: &Session,
+        plugin: &Arc<Running>,
+        ask: &ViewAsk,
+        view: &mut View,
+    ) -> bool {
+        // 屏幕不再变也再来看
+        let again = |view: &mut View, wait: Duration| view.ttl_ms = wait.as_millis() as u64;
+        {
+            let mut core = self.core();
+            let known = (core.full.as_ref())
+                .filter(|full| full.keys == session.keystrokes())
+                .filter(|full| (full.whole).shows(&ask.screen.lines, &view.noise));
+            if let Some(full) = known {
+                full.lend(view);
+                return false;
+            }
+            // 主屏上的程序不为了看改高：它重画会弄乱往回翻的记录
+            if !ask.screen.alt {
+                return false;
+            }
+            // kuaid 自己在操作：操作完了再看
+            if core.driving {
+                again(view, PEEK_LATER);
+                return false;
+            }
+            let text = (ask.screen.lines.iter()).map(|line| line.text.trim());
+            let text = text.collect::<Vec<_>>().join("\n");
+            if core.blind.0 != text {
+                core.blind = (text, 0);
+            }
+            if core.blind.1 >= PEEKS {
+                return false;
+            }
+        }
+        let rows = tall_enough(view.above, ask.screen.rows);
+        match self.peek(session, plugin, &ask.at, rows, false) {
+            Err(Unstretched::Never) => false,
+            Err(Unstretched::Busy) => {
+                again(view, PEEK_LATER);
+                false
+            }
+            Ok(None) => {
+                self.core().blind.1 += 1;
+                again(view, PEEK_AGAIN);
+                false
+            }
+            Ok(Some((screen, whole, _tall))) => {
+                let full = Full::of(session, &screen, &whole);
+                full.lend(view);
+                self.core().full = Some(full);
+                true
+            }
+        }
+    }
+
+    /// 把终端临时改高到 `rows` 行，等程序把整个提问画出来（还不够高的再高一些）：那时的画面、判断，放掉就改回去的
+    /// 那一段。程序没画全、插件认不出的是 `None`。
+    fn peek<'a>(
+        &self,
+        session: &'a Session,
+        plugin: &Arc<Running>,
+        at: &At,
+        rows: u16,
+        asked: bool,
+    ) -> Result<Option<(Screen, View, Stretch<'a>)>, Unstretched> {
+        let tall = session.stretch(rows, asked)?;
+        let until = Instant::now() + PEEK;
+        let (mut last, mut judged, mut short) = (Vec::new(), false, 0);
+        while Instant::now() < until && tall.holds() {
+            std::thread::sleep(PEEK_POLL);
+            // 程序还没照新的大小画
+            let Some(quiet) = tall.quiet() else {
+                continue;
+            };
+            let Some(screen) = session.shot().and_then(plain_screen) else {
+                return Ok(None);
+            };
+            // 连着两次一样才算画完了
+            if last != screen.lines {
+                (last, judged, short) = (screen.lines, false, 0);
+                continue;
+            }
+            if !judged {
+                judged = true;
+                let ask = ViewAsk {
+                    at: at.clone(),
+                    screen,
+                };
+                let Ok(view) = self.view(plugin, &ask) else {
+                    return Ok(None);
+                };
+                if !partial(&view) && view.ask.state == Presence::Present && tall.holds() {
+                    return Ok(Some((ask.screen, view, tall)));
+                }
+                short = view.above;
+            } else if short > 0 && quiet >= SHORT {
+                tall.grow(tall_enough(short, screen.rows));
+            }
+        }
+        Ok(None)
     }
 
     /// 屏幕上的提问 → 上层的一件要回答的事。

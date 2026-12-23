@@ -422,13 +422,6 @@ pub fn size_of(fd: RawFd) -> Option<Size> {
     })
 }
 
-/// 让前台程序重画一遍（发 SIGWINCH）：常驻进程意外退出后接回来，之前的画面没了。
-pub fn redraw(fd: RawFd) {
-    if let Some(group) = foreground_group(fd) {
-        kill_group(group, libc::SIGWINCH);
-    }
-}
-
 /// 伪终端现在的前台进程组。
 fn foreground_group(fd: RawFd) -> Option<libc::pid_t> {
     let mut group: libc::pid_t = 0;

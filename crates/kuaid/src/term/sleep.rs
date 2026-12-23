@@ -593,6 +593,8 @@ impl Registry {
                 hook: None,
                 turn: None,
                 held: None,
+                tall: None,
+                touched: None,
             }),
             registry: Arc::downgrade(&self.0),
             // 换上去以前结束了不归档
@@ -699,6 +701,8 @@ impl Registry {
                 hook: None,
                 turn: None,
                 held: None,
+                tall: None,
+                touched: None,
             }),
             registry: Arc::downgrade(&self.0),
             discard: AtomicBool::new(false),
@@ -784,6 +788,7 @@ pub fn dump_claude_mode(dump: &[u8], size: Size) -> Option<&'static str> {
 
 /// 照会话现在的样子拍下来。
 fn snapshot_of(session: &Session, state: &mut State) -> Snapshot {
+    session.lower(state);
     Snapshot {
         id: session.id.clone(),
         key: session.key.clone(),

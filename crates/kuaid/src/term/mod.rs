@@ -21,6 +21,7 @@ pub mod screen;
 pub mod shared;
 mod shells;
 mod sleep;
+mod tall;
 
 pub use shells::{default_shell, installed_shells};
 
@@ -56,6 +57,7 @@ use screen::Screen;
 pub use screen::Size;
 pub(crate) use sleep::READ_ONLY_MODES;
 pub use sleep::{Plan, Sleep, Snapshot, dump_claude_mode};
+pub(crate) use tall::{Stretch, Unstretched};
 
 /// 程序结束了、一直没有客户端来看的会话，留这么久就忘掉
 const KEEP_ENDED: Duration = Duration::from_secs(24 * 3600);
@@ -342,6 +344,19 @@ fn is_keystroke(bytes: &[u8]) -> bool {
     !bytes.starts_with(b"\x1b") && !bytes.is_empty()
 }
 
+/// 终端自己的应答、焦点的报告，不是人敲的。
+fn is_report(bytes: &[u8]) -> bool {
+    let csi = bytes.strip_prefix(b"\x1b[");
+    matches!(csi, Some(b"I" | b"O"))
+        || [&b"\x1b]"[..], b"\x1bP", b"\x1b[?", b"\x1b[>"]
+            .iter()
+            .any(|head| bytes.starts_with(head))
+        || csi.is_some_and(|rest| {
+            rest.first().is_some_and(u8::is_ascii_digit)
+                && matches!(rest.last(), Some(b'R' | b'c' | b'n' | b't' | b'y'))
+        })
+}
+
 /// 客户端发来的是往输入框里添字：粘贴，或者带可见字符的按键（控制键、方向键、退格不算）。
 fn drafts(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\x1b[200~")
@@ -374,6 +389,10 @@ struct State {
     turn: Option<Turn>,
     /// 现在的大小只在某个客户端看着时有效（见 [`Session::resize`]）
     held: Option<Held>,
+    /// 临时改高了（见 [`tall`]）
+    tall: Option<tall::Tall>,
+    /// 最近一次有客户端敲键、改大小的时候（终端自己的应答不算）
+    touched: Option<Moment>,
 }
 
 /// 连着的对话（`crate::native`）报的：在干活，或者那时停下了。
@@ -403,7 +422,7 @@ impl State {
 
     /// 看着时改的大小，那一头不看了 [`HOLD_GRACE`]：改回原来的，返回要改成的大小。
     fn release(&mut self, now: Moment) -> Option<Size> {
-        let held = self.held.as_ref()?;
+        let held = self.held.as_ref().filter(|_| self.tall.is_none())?;
         if !held.left.is_some_and(|at| now.since(at) >= HOLD_GRACE) {
             return None;
         }
@@ -462,20 +481,27 @@ impl Session {
         let mut guard = self.state.locked();
         let state = &mut *guard;
         let reply = state.screen.advance(bytes);
-        if state
-            .activity
-            .output(&state.screen, Moment::now(), state.asked)
-        {
+        if let Some(tall) = state.tall.as_mut() {
+            tall.heard();
+        }
+        let changed = (state.activity).output(&state.screen, Moment::now(), state.asked);
+        // 临时高着的画面不作数，改回去重画了再对
+        if changed && state.tall.is_none() {
             state.screen_changed();
         }
         // 「记录输出」开着的 SSH 会话：写进文件；写不进去就停了，下面告诉接着的客户端
         let cols = usize::from(state.screen.size().cols);
         let unrecorded = (self.ssh.as_ref()).is_some_and(|link| link.output(bytes, cols));
-        // 没人接着（只看的不算）：程序问终端的话由我们回答，不然它会一直等
-        let answer = !reply.is_empty() && !state.attended();
+        // 没人接着（只看的不算）、接着的眼下收不到输出：程序问终端的话由我们回答，不然它会一直等
+        let answer = !reply.is_empty() && (state.tall.is_some() || !state.attended());
         // 连接已经断了的不再发（断开的连接随后会整个摘掉）
         state.clients.retain(|client| !client.out.is_closed());
+        let tall = state.tall.is_some();
         for client in state.clients.iter_mut().filter(|client| !client.lagging) {
+            if tall {
+                client.lagging = true;
+                continue;
+            }
             let header = Response {
                 id: client.request,
                 chunk: true,
@@ -520,10 +546,8 @@ impl Session {
         let mut guard = self.state.locked();
         let state = &mut *guard;
         state.screen.flush_sync();
-        if state
-            .activity
-            .check(&state.screen, Moment::now(), state.asked)
-        {
+        let changed = (state.activity).check(&state.screen, Moment::now(), state.asked);
+        if changed && state.tall.is_none() {
             state.screen_changed();
         }
         state.clients.retain(|client| !client.out.is_closed());
@@ -542,6 +566,7 @@ impl Session {
             if state.exit.is_some() {
                 return;
             }
+            self.lower(&mut state);
             state.exit = Some(code);
             state.ended = Some(Moment::now());
             // 只看的客户端看到了不算：正经接上来的人还没见过最后的画面和退出码
@@ -609,6 +634,7 @@ impl Session {
     /// 归档要的：现在的画面和样子。
     pub fn archive_view(&self) -> ArchiveView {
         let mut state = self.state.locked();
+        self.lower(&mut state);
         let size = state.screen.size();
         ArchiveView {
             title: state.screen.title().unwrap_or_default().to_string(),
@@ -646,10 +672,12 @@ impl Session {
         let Caller { conn, request, .. } = caller;
         let mut state = self.state.locked();
         // 先改大小再拍屏幕：还原的是改过大小的样子。正经接上来的按它的大小，看着时改的不再改回
+        self.lower(&mut state);
         if !watch {
             state.held = None;
         }
         if !watch && state.exit.is_none() && state.screen.size() != size {
+            state.touched = Some(Moment::now());
             state.screen.resize(size);
             self.backend.resize(size);
         }
@@ -791,6 +819,8 @@ impl Session {
     /// 客户端发来的（`term.input`）：同 [`Self::input`]，带回车的另外记下时间。定时任务靠它分辨程序
     /// 停下以后屏幕又变了，是程序自己接着在干，还是有人接着在用（见 [`Glance::entered`]）；程序问终端
     /// 的话由客户端回答、焦点和鼠标的报告，都不带回车。
+    ///
+    /// kuaid 替人按的也走这里；客户端敲的先走 [`Self::fingers`]。
     pub fn typed(&self, bytes: Vec<u8>) {
         {
             let mut state = self.state.locked();
@@ -808,6 +838,13 @@ impl Session {
             self.launch.keys.fetch_add(1, Ordering::SeqCst);
         }
         self.input(bytes);
+    }
+
+    /// 客户端发来 `bytes`：是人在操作（敲键、滚动，不是终端自己的应答）就记下时间，这一阵不临时改高。
+    pub fn fingers(&self, bytes: &[u8]) {
+        if !is_report(bytes) {
+            self.state.locked().touched = Some(Moment::now());
+        }
     }
 
     /// 新开时要替用户输入的命令先等代理就绪（见 [`crate::proxy::wait_ready`]），等的时候列表里带上
@@ -897,6 +934,7 @@ impl Session {
         if state.exit.is_some() {
             return;
         }
+        self.lower(state);
         let now = Moment::now();
         state.held = hold.map(|conn| Held {
             conn,
@@ -906,6 +944,7 @@ impl Session {
             left: (!state.clients.iter().any(|client| client.conn == conn)).then_some(now),
         });
         if state.screen.size() != size {
+            state.touched = Some(now);
             state.screen.resize(size);
             state.activity.resized(&state.screen, now);
             self.backend.resize(size);
@@ -988,6 +1027,7 @@ impl Session {
     /// 现在的画面（往回翻的记录加屏幕），在这么大的空白终端里照着输出一遍就是这个样子。
     pub fn snapshot(&self) -> (Vec<u8>, Size) {
         let mut state = self.state.locked();
+        self.lower(&mut state);
         let size = state.screen.size();
         (state.screen.dump(), size)
     }
@@ -1013,7 +1053,7 @@ impl Session {
         if programs.is_empty() {
             state.left();
         }
-        let size = state.screen.size();
+        let size = state.size();
         let ago = |at: Moment| now.since(at).as_millis() as u64;
         let work = state.work(now);
         // 客户端拿两个「多久以前」比先后：改过系统时间的，光照它们算会反过来，这里按两个时刻的先后摆正
@@ -1348,6 +1388,9 @@ pub fn session_key(key: &str) -> String {
 /// 停发了输出的客户端（见 [`Client::lagging`]），队列里积着的发得差不多了：先发一份现在的屏幕（把它的
 /// 终端重置了再画，见 [`Screen::redump`]），之后照常发输出。
 fn catch_up(state: &mut State) {
+    if state.tall.is_some() {
+        return;
+    }
     let ready: Vec<usize> = (0..state.clients.len())
         .filter(|&at| {
             let out = &state.clients[at].out;
@@ -2097,6 +2140,8 @@ impl Registry {
                 hook: None,
                 turn: None,
                 held: None,
+                tall: None,
+                touched: None,
             }),
             registry: Arc::downgrade(&self.0),
             discard: AtomicBool::new(false),
@@ -2471,6 +2516,7 @@ impl Registry {
             .filter(|session| session.asleep.is_none())
             .map(|session| {
                 let mut state = session.state.locked();
+                session.lower(&mut state);
                 let talk = talks.get(&session.id).filter(|_| state.exit.is_none());
                 Frozen {
                     id: session.id.clone(),
@@ -2533,6 +2579,8 @@ impl Registry {
                 hook: None,
                 turn: None,
                 held: None,
+                tall: None,
+                touched: None,
             }),
             registry: Arc::downgrade(&self.0),
             // SSH 会话不归档

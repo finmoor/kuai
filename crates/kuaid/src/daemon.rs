@@ -650,7 +650,7 @@ fn recover_kept(kept: &Path, terms: &Registry) -> usize {
         ));
         terms.adopt(
             Frozen {
-                id: card.id,
+                id: card.id.clone(),
                 key: card.key,
                 cwd: card.cwd,
                 created: card.created,
@@ -667,7 +667,9 @@ fn recover_kept(kept: &Path, terms: &Registry) -> usize {
             },
             Box::new(backend),
         );
-        pty::redraw(fd);
+        if let Some(session) = terms.get(&card.id) {
+            std::thread::spawn(move || session.redraw());
+        }
         adopted += 1;
     }
     terms.set_next(next);

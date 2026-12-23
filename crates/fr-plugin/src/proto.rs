@@ -1863,6 +1863,10 @@ pub struct View {
     /// 屏幕上的算
     #[serde(default, skip_serializing_if = "is_zero_u16")]
     pub above: u16,
+    /// 屏幕矮，提问的一部分收起来了（写着 `+3 more options`）：往回翻的记录里也没有，kuaid 把终端临时改高
+    /// 再问一次。`ask` 里只说有这么个东西（`dialog`），看得见的几项不能当成全部
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub folded: bool,
     /// 画面像是换了对话
     #[serde(default, skip_serializing_if = "is_false")]
     pub rebind: bool,
