@@ -61,8 +61,14 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             about,
             force,
         } => record(ctx, &mut client, &session, &dir, &sample, about, force),
-        PluginCmd::Commands => {
-            let commands = fr_core::offers::of(&client.hello.machine, "command");
+        PluginCmd::Commands { place } => {
+            use fr_core::offers::{WHERES, What, commands, of, where_label};
+            let machine = &client.hello.machine;
+            let commands = match &place {
+                None => of(machine, "command"),
+                Some(place) if WHERES.contains(&place.as_str()) => commands(machine, place),
+                Some(place) => return Err(out::usage(tf!("没有这个位置：{place}", place))),
+            };
             if ctx.json {
                 return out::json(&json!({ "commands": commands }));
             }
@@ -72,11 +78,19 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             }
             let mut table = Table::new(&[tr("命令"), tr("名称"), tr("适用于")]);
             for one in &commands {
-                let fr_core::offers::What::Command { wheres } = &one.what else {
+                let What::Command { wheres, slash } = &one.what else {
                     continue;
                 };
-                let name = one.shown().to_string();
-                table.row(vec![one.key(), name, wheres.join(tr("、"))]);
+                let label = |place: &String| match place.as_str() {
+                    "input" => format!("{} /{slash}", where_label(place)),
+                    place => where_label(place).to_string(),
+                };
+                let wheres: Vec<String> = wheres.iter().map(label).collect();
+                table.row(vec![
+                    one.key(),
+                    one.shown().to_string(),
+                    wheres.join(tr("、")),
+                ]);
             }
             table.print()
         }
@@ -163,37 +177,17 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
         }
         PluginCmd::Run {
             command,
-            session,
-            file,
-            repo,
+            on,
             answer,
         } => {
             super::form::give(&answer)?;
             let (plugin, id) = command
                 .split_once('/')
                 .ok_or_else(|| out::usage(tr("命令应写成「插件名/命令」")))?;
-            let target = match (session, file, repo) {
-                (Some(session), _, _) => api::Target {
-                    kind: "session".into(),
-                    session,
-                    ..api::Target::default()
-                },
-                (_, Some(file), _) => api::Target {
-                    kind: "file".into(),
-                    path: absolute(&file),
-                    ..api::Target::default()
-                },
-                (_, _, Some(repo)) => api::Target {
-                    kind: "repo".into(),
-                    path: absolute(&repo),
-                    ..api::Target::default()
-                },
-                _ => return Err(out::usage(tr("请用 --session、--file 或 --repo 指定对象"))),
-            };
             let ask = api::RunAsk {
                 plugin: plugin.to_string(),
                 command: id.to_string(),
-                target,
+                target: target(on)?,
             };
             let mut done = moving(&mut client, m::RUN, json!(ask))?;
             insert(&mut done, &mut |method, params| client.call(method, params))?;
@@ -625,6 +619,52 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
         | PluginCmd::Index { .. }
         | PluginCmd::Call { .. } => Ok(()),
     }
+}
+
+/// `kuai plugin run` 后面写的对象。
+fn target(on: super::args::RunOn) -> Result<api::Target> {
+    let mut target = api::Target {
+        session: on.session.unwrap_or_default(),
+        ..api::Target::default()
+    };
+    let repo = |repo: Option<String>| absolute(&repo.unwrap_or_else(|| ".".into()));
+    let kind = if on.app {
+        "app"
+    } else if let Some(item) = on.message {
+        target.item = item;
+        "message"
+    } else if let Some(link) = on.link {
+        // `src/main.rs:12`；`C:\\a` 后面不是数字
+        let (file, line) = (link.rsplit_once(':'))
+            .and_then(|(file, line)| Some((file, line.parse().ok()?)))
+            .unwrap_or((&link, 0));
+        match link.contains("://") {
+            true => target.url = link,
+            false => (target.file, target.line) = (absolute(file), line),
+        }
+        "link"
+    } else if let Some(text) = on.input {
+        target.text = text;
+        "input"
+    } else if !target.session.is_empty() {
+        "session"
+    } else if let Some(file) = on.file {
+        target.path = absolute(&file);
+        "file"
+    } else if let Some(commit) = on.commit {
+        (target.path, target.commit) = (repo(on.repo), commit);
+        "commit"
+    } else if let Some(branch) = on.branch {
+        (target.path, target.branch) = (repo(on.repo), branch);
+        "branch"
+    } else if on.repo.is_some() {
+        target.path = repo(on.repo);
+        "repo"
+    } else {
+        return Err(out::usage(tr("请指定对象，如 --session、--file、--repo")));
+    };
+    target.kind = kind.to_string();
+    Ok(target)
 }
 
 /// `名称=值` 收成值：种类由 kuaid 照清单核对，这里都当文字。

@@ -41,3 +41,175 @@ where = ["session"]
     let screen = home.kuai(&["session", "capture", &term, "--area", "screen"]);
     assert!(!screen.contains("两行"), "{screen}");
 }
+
+/// 各处都有的一条命令，把收到的对象写成一句话。
+const ECHO: (&str, &str) = (
+    r#"
+[[command]]
+id = "all"
+name = "对着谁"
+where = ["session", "file", "repo", "commit", "branch", "message", "link", "input", "app", "later"]
+slash = "who"
+
+[[command]]
+id = "none"
+name = "以后才有"
+where = ["later"]
+"#,
+    r#"require("./kuai.js").serve({ "command.run": ({ target }) => ({ message: JSON.stringify(target) }) });"#,
+);
+
+#[test]
+fn 命令的位置_对着的对象照给的补齐() {
+    let Some(pi) = Pi::new() else { return };
+    let home = &pi.home;
+    let term = pi.open("places", json!({}));
+    pi.send(&term, "你好");
+    pi.said(&term, "收到：你好");
+    dev(home, "echo", ECHO.0, ECHO.1);
+
+    // 不认得的位置：别的几处照样有，一处都不认得的整条没有，都说得出
+    let shown = home.kuai(&["plugin", "show", "echo"]);
+    for said in [
+        "command[0].where = later",
+        "command[1].where = later",
+        "此版本不支持：命令 none",
+    ] {
+        assert!(shown.contains(said), "没有 {said}：{shown}");
+    }
+    let listed = |place: &str| home.kuai(&["plugin", "commands", place, "-q"]);
+    for place in ["session", "commit", "input", "app"] {
+        assert_eq!(listed(place), "echo/all", "{place}");
+    }
+    let err = home.fails(&["plugin", "commands", "later"]);
+    assert!(err.contains("没有这个位置：later"), "{err}");
+    let table = home.kuai(&["plugin", "commands"]);
+    assert!(table.contains("输入框 /who、快速打开"), "{table}");
+
+    let run = |on: &[&str]| home.run(&[&["plugin", "run", "echo/all"][..], on].concat());
+    let target = |on: &[&str]| -> Value {
+        let (ok, out, err) = run(on);
+        assert!(ok, "{on:?}：{err}");
+        serde_json::from_str(&out).unwrap()
+    };
+    let fails = |on: &[&str], said: &str| {
+        let (ok, out, err) = run(on);
+        assert!(!ok && err.contains(said), "{on:?}：{out}\n{err}");
+    };
+    assert_eq!(target(&["--app"]), json!({ "kind": "app" }));
+    fails(&[], "请指定对象");
+
+    // 会话里的几种：名字、程序、目录照会话的
+    let inside = |more: Value| {
+        let mut all = target(&["--session", &term]);
+        assert_eq!(
+            (&all["kind"], &all["session"], &all["program"]),
+            (&json!("session"), &json!(term), &json!("pi-agent/pi"))
+        );
+        assert_eq!(all["path"], json!(pi.code));
+        for (key, value) in more.as_object().unwrap() {
+            all[key] = value.clone();
+        }
+        all
+    };
+    let items = pi.items(&term);
+    let one = |kind: &str| items.iter().rfind(|item| item["kind"] == kind).unwrap();
+    for (kind, role) in [("user", "user"), ("assistant", "assistant")] {
+        let item = one(kind);
+        let wanted = json!({
+            "kind": "message", "item": item["id"], "role": role, "text": item["text"],
+        });
+        let id = item["id"].as_str().unwrap();
+        let on = ["--session", &term, "--message", id];
+        assert_eq!(target(&on), inside(wanted));
+    }
+    fails(&["--session", &term, "--message", "none"], "未找到这条消息");
+    let on = ["--session", &term, "--input", " 买 菜 "];
+    let wanted = json!({ "kind": "input", "text": "买 菜" });
+    assert_eq!(target(&on), inside(wanted));
+    let on = ["--session", &term, "--link", "https://a.example/x:8"];
+    let wanted = json!({ "kind": "link", "url": "https://a.example/x:8" });
+    assert_eq!(target(&on), inside(wanted));
+    home.write("app/a.txt", "x");
+    let file = home.dir.join("app").join("a.txt");
+    let file = file.to_string_lossy().into_owned();
+    let on = ["--session", &term, "--link", &format!("{file}:12")];
+    let wanted = json!({ "kind": "link", "file": file, "line": 12 });
+    assert_eq!(target(&on), inside(wanted));
+    fails(&["--session", "t999", "--input", "x"], "未找到终端会话");
+
+    // 仓库里的两种：真有这个提交、分支才给插件，编号写成完整的
+    let root = home.dir.join("app");
+    let path = root.to_string_lossy().into_owned();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "x"]);
+    git(
+        &root,
+        &["remote", "add", "up/stream", "https://a.example/x/y.git"],
+    );
+    git(
+        &root,
+        &["update-ref", "refs/remotes/up/stream/feat/a", "HEAD"],
+    );
+    let commit = git(&root, &["rev-parse", "HEAD"]);
+    let at = |more: Value| {
+        let mut all = json!({ "path": path });
+        for (key, value) in more.as_object().unwrap() {
+            all[key] = value.clone();
+        }
+        all
+    };
+    assert_eq!(
+        target(&["--repo", &path, "--commit", &commit[..7]]),
+        at(json!({ "kind": "commit", "commit": commit }))
+    );
+    let gone = "0".repeat(40);
+    for wrong in ["none", "--all", &gone] {
+        let wrong = format!("--commit={wrong}");
+        fails(&["--repo", &path, &wrong], "未找到提交");
+    }
+    assert_eq!(
+        target(&["--repo", &path, "--branch", "main"]),
+        at(json!({ "kind": "branch", "branch": "main" }))
+    );
+    let remote = at(json!({ "kind": "branch", "branch": "feat/a", "remote": "up/stream" }));
+    assert_eq!(
+        target(&["--repo", &path, "--branch", "up/stream/feat/a"]),
+        remote
+    );
+    for wrong in ["feat/a", "main~0", "up/stream"] {
+        fails(&["--repo", &path, "--branch", wrong], "未找到分支");
+    }
+}
+
+#[test]
+fn 命令_todo_从消息_输入框_快速打开() {
+    let Some(pi) = Pi::new() else { return };
+    let home = &pi.home;
+    home.add("todo");
+    assert_eq!(
+        home.kuai(&["plugin", "commands", "input", "-q"]),
+        "todo/note"
+    );
+    let term = pi.open("todo", json!({}));
+    pi.send(&term, "修一下登录");
+    pi.said(&term, "收到：修一下登录");
+    let run = ["plugin", "run", "todo/note", "--session", &term, "--input"];
+    assert_eq!(home.kuai(&[&run[..], &["买菜"]].concat()), "已添加待办");
+    let items = pi.items(&term);
+    let said = items.iter().rfind(|item| item["kind"] == "user").unwrap();
+    let id = said["id"].as_str().unwrap();
+    // 填好的就是那条消息：不改就确定
+    let args = ["plugin", "run", "todo/add", "--session", &term, "--message"];
+    let answered = [&args[..], &[id, "--answer", "text=修一下登录"]].concat();
+    assert_eq!(home.kuai(&answered), "已添加待办");
+    let shown = home.kuai(&["plugin", "view", "todo/todo"]);
+    for text in ["买菜", "修一下登录"] {
+        assert!(shown.contains(text), "没有 {text}：{shown}");
+    }
+    let open = home.json(&["plugin", "run", "todo/open", "--app"]);
+    assert_eq!(open, json!({ "open": { "page": "todo/todo" } }));
+    let done = home.kuai(&["plugin", "run", "todo/clear", "--app"]);
+    assert_eq!(done, "没有已完成的待办");
+}

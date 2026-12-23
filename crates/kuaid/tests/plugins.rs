@@ -3230,6 +3230,28 @@ fn 命令_permalink() {
     let (_, out, _) = run("--repo", &root.to_string_lossy());
     assert_eq!(out, format!("https://github.com/acme/app/tree/{commit}"));
 
+    // 提交、分支的；指着文件的链接换成网页链接，带行号
+    let root_text = root.to_string_lossy().into_owned();
+    let on = |more: &[&str]| {
+        let args = ["plugin", "run", "permalink/copy", "--repo", &root_text];
+        home.kuai(&[&args[..], more].concat())
+    };
+    let app = "https://github.com/acme/app";
+    assert_eq!(on(&["--commit", "HEAD"]), format!("{app}/commit/{commit}"));
+    assert_eq!(on(&["--branch", "origin/main"]), format!("{app}/tree/main"));
+    git(&root, &["branch", "feat/a"]);
+    let out = on(&["--branch", "feat/a"]);
+    assert!(out.contains("此分支尚未推送"), "{out}");
+    assert!(out.ends_with(&format!("{app}/tree/feat/a")), "{out}");
+    let term = home.kuai(&["session", "new", "-q"]);
+    let link = |link: &str| {
+        let args = ["plugin", "run", "permalink/copy", "--session", &term];
+        home.kuai(&[&args[..], &["--link", link]].concat())
+    };
+    let line = format!("{app}/blob/{commit}/src/%E4%B8%BB%20%E9%A1%B5.rs#L3");
+    assert_eq!(link(&format!("{file}:3")), line);
+    assert_eq!(link("https://a.example/x"), "https://a.example/x");
+
     // 自己搭的服务器认不出是哪种，在设置里选
     git(
         &root,

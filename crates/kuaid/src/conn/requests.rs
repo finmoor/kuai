@@ -309,6 +309,11 @@ impl TermSource {
     }
 }
 
+/// 休眠、归档的终端里那个对话，给 agent 实现的引用。
+pub(super) fn saved_source(shared: &Shared, term: &str) -> Result<fr_plugin::proto::Ref> {
+    term_source(shared, term)?.found(shared)
+}
+
 fn term_source(shared: &Shared, term: &str) -> Result<TermSource> {
     let unreadable = || anyhow::anyhow!(tr("无法读取该程序的对话"));
     if let Some(id) = term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {

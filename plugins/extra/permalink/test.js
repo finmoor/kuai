@@ -4,7 +4,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
-const { aliased, flavorOf, page, web } = require("./web.js");
+const { aliased, branchPage, commitPage, flavorOf, lineMark, page, web } = require("./web.js");
 
 test("远程地址 → 网页：各种写法，账号、密码、ssh 的端口不带", () => {
   const base = (url) => web(url)?.base;
@@ -46,4 +46,15 @@ test("链接：文件、目录、整个仓库，路径里的字转义", () => {
   assert.equal(at("gitlab", true, "src"), "https://x/a/b/-/tree/c0ffee/src");
   assert.equal(at("gitea", false, "a.txt"), "https://x/a/b/src/commit/c0ffee/a.txt");
   assert.equal(at("bitbucket", true, ""), "https://x/a/b/src/c0ffee");
+});
+
+test("链接：提交、分支、第几行", () => {
+  assert.equal(commitPage("https://x/a/b", "gitlab", "c0ffee"), "https://x/a/b/-/commit/c0ffee");
+  assert.equal(commitPage("https://x/a/b", "bitbucket", "c0ffee"), "https://x/a/b/commits/c0ffee");
+  assert.equal(branchPage("https://x/a/b", "github", "feat/登录#2"), "https://x/a/b/tree/feat/%E7%99%BB%E5%BD%95%232");
+  assert.equal(branchPage("https://x/a/b", "gitea", "main"), "https://x/a/b/src/branch/main");
+  assert.equal(lineMark("github", "src/a.rs", 12), "#L12");
+  assert.equal(lineMark("github", "README.md", 12), "?plain=1#L12");
+  assert.equal(lineMark("bitbucket", "README.md", 12), "#lines-12");
+  assert.equal(lineMark("gitlab", "a.rs", undefined), "");
 });

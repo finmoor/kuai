@@ -28,7 +28,7 @@ mod remote;
 mod versions;
 mod write;
 
-pub use forge::{commit_at, draft_request, remote_at, webs_at};
+pub use forge::{commit_at, draft_request, known_branch, known_commit, remote_at, webs_at};
 pub use message::{clean as clean_message, draft as draft_message};
 pub use versions::{Version, save as save_version, versions};
 

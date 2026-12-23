@@ -345,7 +345,7 @@ pub struct NoticeDef {
     pub default: bool,
 }
 
-/// 菜单里的一条命令（`command.run`）。
+/// 一条命令（`command.run`）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct CommandDef {
@@ -355,9 +355,28 @@ pub struct CommandDef {
     pub os: Vec<Os>,
     pub clients: Vec<Client>,
     pub icon: String,
-    /// 对哪种对象：`session`、`file`、`repo`
+    /// 放在哪几处（[`fr_core::offers::WHERES`]）
     #[serde(rename = "where")]
     pub wheres: Vec<String>,
+    /// 放在输入框里的（`input`）打什么运行它，不带 `/`；不写用 `id`
+    pub slash: String,
+}
+
+impl CommandDef {
+    /// 这一版认得的几处。
+    pub fn known(&self) -> Vec<String> {
+        let known = |one: &&String| fr_core::offers::WHERES.contains(&one.as_str());
+        self.wheres.iter().filter(known).cloned().collect()
+    }
+
+    /// 放在输入框里的打什么；不放在那里的是空的。
+    pub fn typed(&self) -> String {
+        match (self.wheres.iter().any(|one| one == "input"), &*self.slash) {
+            (false, _) => String::new(),
+            (true, "") => self.id.clone(),
+            (true, slash) => slash.to_string(),
+        }
+    }
 }
 
 /// 一种导出的格式：把一段对话写成一个文件（`export.render`）。
@@ -849,10 +868,12 @@ impl Manifest {
             ));
         }
         for command in &manifest.command {
-            let known = |one: &String| matches!(one.as_str(), "session" | "file" | "repo");
-            if command.wheres.is_empty() || !command.wheres.iter().all(known) {
+            if command.wheres.is_empty() {
+                return Err(tf!("命令的 where 至少写一个：{id}", id = command.id));
+            }
+            if (command.slash).contains(|c: char| c.is_whitespace() || c == '/' || c == ':') {
                 return Err(tf!(
-                    "命令的 where 只能是 session、file、repo，至少写一个：{id}",
+                    "命令的 slash 不能包含空格、/ 和冒号：{id}",
                     id = command.id
                 ));
             }
@@ -917,6 +938,10 @@ impl Manifest {
             })
             .map(|(key, _)| key)
             .collect();
+        // 给新版写的位置：别的几处照样能用，一处都不认得的整条不要
+        let lost = (manifest.command.iter()).filter(|one| one.known().is_empty());
+        let lost: Vec<String> = lost.map(|one| format!("command/{}", one.id)).collect();
+        manifest.unknown.extend(lost);
         Ok(manifest)
     }
 
@@ -1057,8 +1082,10 @@ impl Manifest {
             add(one.head(), &[], What::Export { extension });
         }
         for one in &self.command {
-            let wheres = one.wheres.clone();
-            add(one.head(), &[], What::Command { wheres });
+            let (wheres, slash) = (one.known(), one.typed());
+            if !wheres.is_empty() {
+                add(one.head(), &[], What::Command { wheres, slash });
+            }
         }
         for one in &self.files {
             let extensions = suffixes(&one.extensions);
@@ -1109,8 +1136,17 @@ impl Manifest {
         let mut found = (toml::from_str::<serde_json::Value>(text).ok())
             .and_then(|value| crate::unread::unread::<Manifest>(&value).ok())
             .unwrap_or_default();
-        let manifest: Option<Manifest> = toml::from_str(text).ok();
-        let groups = (manifest.and_then(|manifest| manifest.agent)).map(|agent| agent.groups);
+        let manifest: Manifest = toml::from_str(text).unwrap_or_default();
+        for (at, command) in manifest.command.iter().enumerate() {
+            let known = command.known();
+            for one in command.wheres.iter().filter(|one| !known.contains(one)) {
+                found.push(format!("command[{at}].where = {one}"));
+            }
+            if !command.slash.is_empty() && command.typed().is_empty() {
+                found.push(format!("command[{at}].slash"));
+            }
+        }
+        let groups = manifest.agent.map(|agent| agent.groups);
         for (at, group) in groups.iter().flatten().enumerate() {
             for (index, feature) in group.features.iter().enumerate() {
                 if !group.id.features().contains(&feature.id.as_str()) {
@@ -1333,7 +1369,6 @@ features = [
         assert!(with("[[step]]\nid = \"a\"").is_err());
         assert!(with("[[step]]\nid = \"a\"\nwhen = [\"later\"]").is_err());
         assert!(with("[[command]]\nid = \"a\"\nwhere = []").is_err());
-        assert!(with("[[command]]\nid = \"a\"\nwhere = [\"page\"]").is_err());
         assert!(with("[[panel]]\nid = \"a\"").is_err());
         // 名字让用户定的：要有这个文字的设置
         let page = "[[page]]\nid = \"a\"\nname_from = \"title\"\n";
@@ -1405,6 +1440,44 @@ id = "x"
         let gone = more.replace("os = []", &format!("os = [\"{other}\"]"));
         let manifest = Manifest::parse(&format!("{TEXT}\n{gone}")).unwrap();
         assert_eq!(manifest.offers(|_| String::new()).len(), 2);
+    }
+
+    #[test]
+    fn 命令的位置_不认得的不挡着装() {
+        let with = |more: &str| {
+            format!(
+                "{TEXT}\n[[command]]\nid = \"one\"\n{more}\n[[command]]\nid = \"two\"\nwhere = [\"later\"]\n"
+            )
+        };
+        let text = with("where = [\"file\", \"input\", \"chat\"]\nslash = \"note\"");
+        let manifest = Manifest::parse(&text).unwrap();
+        // 一处都不认得的整条不要，启用时写明
+        assert_eq!(manifest.unknown, ["command/two"]);
+        let offers = manifest.offers(|_| String::new());
+        let what = |slash: &str, wheres: &[&str]| What::Command {
+            wheres: wheres.iter().map(|one| one.to_string()).collect(),
+            slash: slash.to_string(),
+        };
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].what, what("note", &["file", "input"]));
+        assert_eq!(
+            Manifest::unread(&text),
+            ["command[0].where = chat", "command[1].where = later"]
+        );
+        // 不写 slash 用编号；不放在输入框里的写了也没用
+        let first = |more: &str| {
+            Manifest::parse(&with(more)).map(|one| one.offers(|_| String::new()).remove(0).what)
+        };
+        assert_eq!(first("where = [\"input\"]"), Ok(what("one", &["input"])));
+        let text = with("where = [\"file\"]\nslash = \"note\"");
+        assert!(Manifest::unread(&text).contains(&"command[0].slash".to_string()));
+        for bad in [
+            "where = []",
+            "where = [\"input\"]\nslash = \"a b\"",
+            "where = [\"input\"]\nslash = \"/a\"",
+        ] {
+            assert!(first(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
