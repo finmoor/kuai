@@ -1,6 +1,6 @@
-//! SSH 页的「文件」（第五版）：左右两栏，下面是传输队列。
+//! 远程页的「文件」（第五版）：左右两栏，下面是传输队列。
 //!
-//! 右栏是这个终端连的主机。左栏可选本机、名单里的各台电脑，或 SSH 页的任一台主机（不必开着终端）。
+//! 右栏是这个终端连的主机。左栏可选本机、名单里的各台电脑，或远程页的任一台主机（不必开着终端）。
 //! 列目录、新建、重命名、删除请管着那一处的 kuaid 做（[`Site`]）；传输由哪台做、怎么写见
 //! [`transfer`]，队列每条标「直传」或「经 X」。
 //!
@@ -21,11 +21,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::anyhow;
 use chrono::{Datelike as _, Local, TimeZone as _};
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, trc};
 use fr_core::protocol::method as m;
-use fr_core::protocol::{Place, SftpAsk, SftpEntry, SftpListing, SftpProgress, sftp_name_ok};
+use fr_core::protocol::{Can, Place, SftpAsk, SftpEntry, SftpListing, SftpProgress, sftp_name_ok};
 use fr_core::store::DIRECT;
 use fr_core::tf;
+use fr_front::remote::HostWay;
 use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
 use fr_ui::text::human_size;
@@ -44,6 +45,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::open::{Look, has_look};
 use super::transfer::{self, Reach, Relay, Site, Spot, Step, Way, join, pick_relay};
 
 /// 一行的高度
@@ -122,6 +124,8 @@ struct Pane {
     path: String,
     parent: Option<String>,
     entries: Vec<SftpEntry>,
+    /// 能做哪几样；没说的（SSH、电脑）都能
+    can: Option<Vec<Can>>,
     load: Load,
     /// 最近一次要列的目录（空的是主目录）
     asked: String,
@@ -143,6 +147,7 @@ impl Pane {
             path: String::new(),
             parent: None,
             entries: Vec::new(),
+            can: None,
             load: Load::Loading,
             asked: String::new(),
             picked: BTreeSet::new(),
@@ -164,6 +169,16 @@ impl Pane {
     /// 目录读到了：能往里传、能在里面新建。
     fn ready(&self) -> bool {
         matches!(self.load, Load::Ready) && !self.path.is_empty()
+    }
+
+    /// 这一处让不让做 `what`：插件连的说了少哪几样。
+    fn can(&self, what: Can) -> bool {
+        (self.can.as_ref()).is_none_or(|can| can.contains(&what))
+    }
+
+    /// 能往里传：目录读到了，也让写。
+    fn writable(&self) -> bool {
+        self.ready() && self.can(Can::Write)
     }
 }
 
@@ -465,10 +480,22 @@ impl FilesView {
         &self.panes[side.ix()]
     }
 
+    /// 右栏的主机怎么连。
+    fn host_way(&self, cx: &App) -> HostWay {
+        let app = self.app.read(cx);
+        let host = app.ssh_host(&self.home, &self.host).unwrap_or_default();
+        app.ssh_way(&self.home, &host)
+    }
+
     /// 一处的图标：本机、别的电脑、SSH 主机（分组颜色）。
     fn glyph(&self, site: &Site, cx: &App) -> AnyElement {
         match (&site.host, site.via == LOCAL) {
-            (Some(_), _) => super::host_chip(self.site_color(site, cx), 17.).into_any_element(),
+            (Some(id), _) => {
+                let app = self.app.read(cx);
+                let host = app.ssh_host(&site.via, id).unwrap_or_default();
+                let way = app.ssh_way(&site.via, &host);
+                super::host_chip(self.site_color(site, cx), 17., &way).into_any_element()
+            }
             (None, true) => ui::icon(IconName::Monitor).into_any_element(),
             (None, false) => ui::icon(IconName::Server).into_any_element(),
         }
@@ -587,6 +614,7 @@ impl FilesView {
                 pane.path = listing.path;
                 pane.parent = listing.parent;
                 pane.entries = listing.entries;
+                pane.can = listing.can;
                 pane.load = Load::Ready;
                 let entries = &pane.entries;
                 pane.picked
@@ -639,15 +667,16 @@ impl FilesView {
         self.load(Side::Left, path, window, cx);
     }
 
-    /// 左栏可选的：本机、名单里的各台电脑，SSH 页的各台主机（右栏那台除外）。主机由和右栏那台之间
+    /// 左栏可选的：本机、名单里的各台电脑，远程页的各台有文件的主机（右栏那台除外）。主机由和右栏那台之间
     /// 传输的那台电脑来列（见 [`Self::way`]），传的时候连接接着用。
     fn sources(&self, cx: &App) -> Vec<Site> {
         let app = self.app.read(cx);
         let mut sites: Vec<Site> = (app.machine_keys().into_iter())
             .map(|via| Site { via, host: None })
             .collect();
-        for host in app.ssh_hosts(&self.home) {
-            if host.id == self.host {
+        for host in app.ssh_every_host(&self.home) {
+            let way = app.ssh_way(&self.home, &host);
+            if host.id == self.host || !has_look(&way, Look::Files) {
                 continue;
             }
             let way = self.relay_way(&host.id, &self.host, cx);
@@ -705,9 +734,11 @@ impl FilesView {
         }
     }
 
-    /// 电脑 `key` 的列表里有 SSH 主机 `id`（关了同步的那台可能没有）。
+    /// 电脑 `key` 够得着主机 `id` 的文件：它的列表里有（关了同步的那台可能没有），插件连的它也装着那个插件。
     fn knows(&self, key: &str, id: &str, cx: &App) -> bool {
-        self.app.read(cx).ssh_store(key).host(id).is_some()
+        let app = self.app.read(cx);
+        (app.ssh_store(key).host(id))
+            .is_some_and(|host| has_look(&app.ssh_way(key, host), Look::Files))
     }
 
     /// `a`、`b` 两处之间由哪台传。
@@ -942,8 +973,12 @@ impl FilesView {
                 None => self.transfer(side, picked, window, cx),
             },
             "backspace" => self.up(side, window, cx),
-            "delete" if !picked.is_empty() => self.remove(side, picked, window, cx),
-            "f2" if picked.len() == 1 => self.rename(side, &picked[0], window, cx),
+            "delete" if !picked.is_empty() && pane.can(Can::Remove) => {
+                self.remove(side, picked, window, cx)
+            }
+            "f2" if picked.len() == 1 && pane.can(Can::Rename) => {
+                self.rename(side, &picked[0], window, cx)
+            }
             "f5" => self.refresh(side, window, cx),
             "a" if all => {
                 let pane = &mut self.panes[side.ix()];
@@ -991,6 +1026,10 @@ impl FilesView {
         let (src, dst) = (self.pane(side), self.pane(side.other()));
         if names.is_empty() || !dst.ready() {
             return;
+        }
+        if !dst.can(Can::Write) {
+            let place = self.site_name(&dst.site, cx);
+            return Self::fail(tf!("{place} 不支持写入", place), window, cx);
         }
         if src.site == dst.site && src.path == dst.path {
             let text = tr("两栏为同一目录，未传输").to_string();
@@ -1967,6 +2006,8 @@ impl FilesView {
             let target = this.target(side, &name);
             let one = target.names.len() == 1;
             let remote = pane.site != Self::local_site();
+            // 插件连的终端不能从指定的目录开始
+            let shell = side == Side::Right && this.host_way(cx).id.is_empty();
             let item = |label: &'static str, act: Act| Self::menu_item(&view, label, &target, act);
             let send = match side {
                 Side::Left => tr("上传"),
@@ -1976,9 +2017,9 @@ impl FilesView {
                 item(send, |this, target, window, cx| {
                     this.transfer(target.side, target.names.clone(), window, cx)
                 })
-                .disabled(!this.pane(side.other()).ready()),
+                .disabled(!this.pane(side.other()).writable()),
             );
-            if remote && !entry.dir {
+            if remote && !entry.dir && pane.can(Can::Write) {
                 menu = menu.item(
                     item(tr("编辑"), |this, target, window, cx| {
                         this.edit(target.side, &target.name, window, cx)
@@ -1986,14 +2027,16 @@ impl FilesView {
                     .disabled(!one),
                 );
             }
-            menu = menu.item(
-                item(tr("重命名…"), |this, target, window, cx| {
-                    this.rename(target.side, &target.name, window, cx)
-                })
-                .disabled(!one),
-            );
+            if pane.can(Can::Rename) {
+                menu = menu.item(
+                    item(tr("重命名…"), |this, target, window, cx| {
+                        this.rename(target.side, &target.name, window, cx)
+                    })
+                    .disabled(!one),
+                );
+            }
             // Windows 上的文件没有权限位
-            if entry.mode != 0 {
+            if entry.mode != 0 && pane.can(Can::Chmod) {
                 menu = menu.item(
                     item(tr("权限…"), |this, target, window, cx| {
                         this.chmod(target.side, &target.name, window, cx)
@@ -2004,13 +2047,16 @@ impl FilesView {
             menu = menu.item(item(tr("复制路径"), |this, target, _, cx| {
                 this.copy_paths(target.side, &target.names, cx)
             }));
-            if side == Side::Right {
+            if shell {
                 menu = menu.item(
                     item(tr("在终端中打开"), |this, target, _, cx| {
                         this.open_terminal(target.side, &target.name, cx)
                     })
                     .disabled(!one),
                 );
+            }
+            if !pane.can(Can::Remove) {
+                return menu;
             }
             menu.separator()
                 .item(item(tr("删除…"), |this, target, window, cx| {
@@ -2024,15 +2070,21 @@ impl FilesView {
         view: WeakEntity<Self>,
         side: Side,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-        move |menu, _, _| {
+        move |menu, _, cx| {
             let (folder, refresh) = (view.clone(), view.clone());
-            menu.item(
-                PopupMenuItem::new(tr("新建文件夹…")).on_click(move |_, window, cx| {
-                    folder
-                        .update(cx, |this, cx| this.new_folder(side, window, cx))
-                        .ok();
-                }),
-            )
+            let make = view.upgrade().is_some_and(|view| {
+                let pane = &view.read(cx).panes[side.ix()];
+                pane.can(Can::Mkdir)
+            });
+            menu.when(make, |menu| {
+                menu.item(
+                    PopupMenuItem::new(tr("新建文件夹…")).on_click(move |_, window, cx| {
+                        folder
+                            .update(cx, |this, cx| this.new_folder(side, window, cx))
+                            .ok();
+                    }),
+                )
+            })
             .item(
                 PopupMenuItem::new(tr("刷新")).on_click(move |_, window, cx| {
                     refresh
@@ -2150,9 +2202,10 @@ impl FilesView {
             .on_click(cx.listener(move |this, _, window, cx| this.go_dialog(side, window, cx)));
         let ix = side.ix();
         let has_up = pane.parent.is_some();
-        let sendable = !pane.picked.is_empty() && self.pane(side.other()).ready();
+        let sendable = !pane.picked.is_empty() && self.pane(side.other()).writable();
         let mut tools: Vec<Stateful<Div>> = Vec::new();
-        if side == Side::Right {
+        // 有终端的主机才能跟着终端的目录走
+        if side == Side::Right && has_look(&self.host_way(cx), Look::Term) {
             tools.push(Self::tool(
                 ("files-follow", ix),
                 IconName::SquareTerminal,
@@ -2193,7 +2246,7 @@ impl FilesView {
                 this.transfer(side, names, window, cx);
             },
         ));
-        if side == Side::Right {
+        if side == Side::Right && pane.can(Can::Mkdir) {
             tools.push(Self::tool(
                 ("files-mkdir", ix),
                 IconName::FolderPlus,
@@ -2626,7 +2679,10 @@ fn source_list(
         let name = this.site_name(&site, cx);
         let address = (site.host.as_deref())
             .and_then(|id| app.ssh_host(&site.via, id))
-            .map(|host| app.ssh_destination(&site.via, &host))
+            .map(|host| match host.connect {
+                Some(_) => host.shown_target().to_string(),
+                None => app.ssh_destination(&site.via, &host),
+            })
             .unwrap_or_default();
         let hit = query.is_empty()
             || name.to_lowercase().contains(&query)
@@ -2644,7 +2700,7 @@ fn source_list(
                     .when(shown > 0, |el| el.mt(px(4.)))
                     .text_size(ui::text_px(12.))
                     .text_color(dim)
-                    .child(tr("SSH 主机")),
+                    .child(trc("标签", "远程")),
             );
         }
         shown += 1;

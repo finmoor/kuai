@@ -3,7 +3,7 @@
 
 use gpui_kit::*;
 
-use super::{Scene, SshPage};
+use super::{Look, Scene, SshPage};
 
 impl SshPage {
     /// 焦点在左栏（这一页本身）时的键。焦点在终端里时它没要的键不拿来换行。
@@ -24,14 +24,12 @@ impl SshPage {
             key @ ("up" | "down") => {
                 let order: Vec<_> = (self.lines(cx).into_iter())
                     .flat_map(|host| host.lines)
-                    .map(|line| line.slot)
                     .collect();
                 let at = (self.scene == Scene::Term)
-                    .then_some(self.shown.as_ref())
-                    .flatten()
-                    .and_then(|slot| order.iter().position(|other| other == slot));
+                    .then(|| order.iter().position(|line| self.is_shown(line)))
+                    .flatten();
                 if let Some(next) = step(order.len(), at, key == "down") {
-                    self.show(order[next].clone(), window, cx);
+                    self.show(order[next].slot.clone(), window, cx);
                 }
             }
             "enter" | "right" if self.scene == Scene::Term => self.focus_scene(window, cx),
@@ -57,8 +55,9 @@ impl SshPage {
         }
         let shown = self.shown.clone();
         let line = (self.lines(cx).into_iter())
+            .filter(|host| host.many)
             .flat_map(|host| host.lines)
-            .find(|line| Some(&line.slot) == shown.as_ref());
+            .find(|line| Some(&line.slot) == shown.as_ref() && line.look == Look::Term);
         if let Some(line) = line {
             self.rename(&line, window, cx);
         }

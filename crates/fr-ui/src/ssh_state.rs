@@ -187,12 +187,13 @@ impl AppState {
 
     /// 连主机 `id` 要依次经过的跳板机的名字。
     pub fn ssh_jumps(&self, home: &str, id: &str) -> Vec<SharedString> {
-        let route = self
-            .machine(home)
-            .and_then(|machine| machine.store.host_route(id).ok());
-        route
-            .map(|(_, jumps)| jumps.into_iter().map(|jump| jump.name.into()).collect())
-            .unwrap_or_default()
+        let store = self.ssh_store(home);
+        let Some(host) = store.host(id) else {
+            return Vec::new();
+        };
+        let machine = self.ssh_machine(home).unwrap_or_default();
+        let jumps = remote::jumps(store, &machine, host).into_iter();
+        jumps.map(|jump| jump.name.into()).collect()
     }
 
     /// 电脑 `home` 的机器标识（握手时报的、名单里记着的）；认不出的没有。

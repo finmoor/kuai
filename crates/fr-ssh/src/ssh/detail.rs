@@ -41,13 +41,14 @@ impl SshPage {
         }
         let live = |id: &str| {
             let mut mine = lines.iter().filter(|host| host.id == id);
-            mine.any(|host| host.lines.iter().any(|line| line.mark == Mark::On))
+            // 插件连的读不到负载
+            mine.any(|host| host.way.id.is_empty() && host.live_term().is_some())
         };
         let id = match self.scene {
             Scene::Hosts if self.group_form.is_none() && self.picks.len() < 2 => {
                 self.picked.clone()?
             }
-            Scene::Term if self.detail && !self.filing && !self.splitting() => {
+            Scene::Term if self.detail && self.look == Look::Term && !self.splitting() => {
                 data::host_of(&self.shown.as_ref()?.entry)?.to_string()
             }
             _ => return None,
@@ -325,13 +326,14 @@ impl SshPage {
 
     // ---- 详情面板 ----
 
-    /// 终端右边的详情面板。
+    /// 终端、网页右边的详情面板；`lost` 是网页还在、插件说断开了的原因。
     pub(super) fn render_term_detail(
         &self,
         host: &HostLines,
         line: &Line,
         server: Option<&Host>,
         since: Option<u64>,
+        lost: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -343,7 +345,7 @@ impl SshPage {
             theme.danger,
         );
         let address = match server {
-            Some(host) => where_text(&self.app.read(cx).ssh_destination(&self.home, host)),
+            Some(host) => self.address(host, cx),
             None => host.name.to_string(),
         };
         let section = || v_flex().px(px(12.)).py(px(8.));
@@ -393,9 +395,11 @@ impl SshPage {
                 route
                     .map(|route| info(IconName::CornerDownRight, tr("跳板机").into(), Some(route))),
             )
-            .children(
-                lasted.map(|lasted| info(IconName::Clock, tr("已连接").into(), Some(lasted))),
-            );
+            .children(lasted.map(|lasted| info(IconName::Clock, tr("已连接").into(), Some(lasted))))
+            .children(lost.clone().map(|text| {
+                let text = Some(text).filter(|text| !text.is_empty());
+                info(IconName::Unplug, tr("连接已断开").into(), text)
+            }));
         let action = |id: &'static str, icon: IconName, label: &'static str, color: Hsla| {
             h_flex()
                 .id(id)
@@ -411,13 +415,28 @@ impl SshPage {
                 .child(Icon::new(icon).size(px(14.)).flex_none())
                 .child(label)
         };
-        let end = line.slot.clone();
+        let (end, look) = (line.slot.clone(), self.look);
+        let text = match lost {
+            Some(_) => tr("关闭连接"),
+            None => tr("断开连接"),
+        };
         let actions = section().child(
-            action("ssh-detail-end", IconName::X, tr("断开连接"), danger)
-                .on_click(cx.listener(move |this, _, window, cx| this.end(&end, window, cx))),
+            action("ssh-detail-end", IconName::X, text, danger).on_click(cx.listener(
+                move |this, _, window, cx| match look {
+                    Look::Term => this.end(&end, window, cx),
+                    _ => this.close_view(&end, window, cx),
+                },
+            )),
         );
-        let load = self.render_load(&host.id, cx);
+        // 负载只有 SSH 的读得到；转发存在自己的主机上
+        let ssh = host.way.id.is_empty();
+        let own = self.app.read(cx).ssh_found(&self.home, &host.id).is_none();
+        let load = ssh.then(|| self.render_load(&host.id, cx)).flatten();
         let split = || div().flex_none().h(px(1.)).bg(border);
+        let forwards = (ssh && own).then(|| {
+            let forwards = self.render_host_forwards(&host.id, cx);
+            v_flex().child(split()).child(section().child(forwards))
+        });
         v_flex()
             .id("ssh-term-detail")
             .flex_none()
@@ -430,8 +449,7 @@ impl SshPage {
             .overflow_y_scroll()
             .child(facts)
             .children(load.map(|load| v_flex().child(split()).child(section().child(load))))
-            .child(split())
-            .child(section().child(self.render_host_forwards(&host.id, cx)))
+            .children(forwards)
             .child(split())
             .child(actions)
             .into_any_element()
