@@ -39,6 +39,8 @@ pub struct PromptView {
     pub fingerprint: String,
     /// 同一种已经答过一次：上次的不对
     pub retry: bool,
+    /// 连窗口的主机时替哪一台问的（名字，途中的跳板机也算）：ssh 在电脑上跑。「远程」页的是空的
+    pub of: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -53,8 +55,9 @@ pub enum PromptKind {
 
 /// 程序启动时设一次：提问交给 `listener`。
 pub(crate) fn install(listener: Arc<dyn Listener>) {
-    let result = fr_channel::init_remote_prompts(move |prompt, _host, retry| {
-        ask(listener.as_ref(), prompt, retry)
+    let result = fr_channel::init_remote_prompts(move |prompt, host, retry| {
+        let of = host.map(|host| host.name.clone()).unwrap_or_default();
+        ask(listener.as_ref(), prompt, retry, of)
     });
     if let Err(err) = result {
         log::warn!("提问的回调设不上：{err:#}");
@@ -70,6 +73,7 @@ fn view(id: u64, prompt: &str, retry: bool) -> PromptView {
         key_type: String::new(),
         fingerprint: String::new(),
         retry,
+        of: String::new(),
     };
     if let Some(key) = host_key_prompt(prompt) {
         view.kind = PromptKind::HostKey;
@@ -87,11 +91,14 @@ fn view(id: u64, prompt: &str, retry: bool) -> PromptView {
 }
 
 /// 问用户，等回答；取消、等太久是 None。
-fn ask(listener: &dyn Listener, prompt: &str, retry: bool) -> Option<String> {
+fn ask(listener: &dyn Listener, prompt: &str, retry: bool, of: String) -> Option<String> {
     let id = NEXT.fetch_add(1, Ordering::Relaxed) + 1;
     let (tx, rx) = mpsc::channel();
     WAITING.lock().unwrap().insert(id, tx);
-    listener.prompt(view(id, prompt, retry));
+    listener.prompt(PromptView {
+        of,
+        ..view(id, prompt, retry)
+    });
     let answer = rx.recv_timeout(ANSWER_WAIT).ok().flatten();
     // 等太久的：弹框还开着，关掉
     if WAITING.lock().unwrap().remove(&id).is_some() {

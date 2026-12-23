@@ -755,6 +755,7 @@ fun PromptDialog(prompt: PromptView, home: String, onAnswer: (String?) -> Unit) 
         title = { Text(stringResource(title), color = p.fg, fontSize = 18.sp) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (prompt.of.isNotEmpty()) Text(prompt.of, color = p.fg, fontSize = 15.sp)
                 if (prompt.prompt.isNotEmpty()) {
                     Text(prompt.prompt, color = p.mute, fontSize = 13.5.sp, fontFamily = FontFamily.Monospace)
                 }

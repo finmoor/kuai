@@ -190,7 +190,7 @@ fun App(app: Kuai) {
 
     // 上次看着的是自动列出的一台：开着的接着连，没开着的等人点（连它要先把它开起来）
     LaunchedEffect(core, host?.id, host?.status, host?.off) {
-        if (core != null && host != null && host.status is HostStatus.Idle && !host.off) call { core.openHost(host.id) }
+        if (core != null && host != null && host.status is HostStatus.Idle && !host.off) call { core.openHost(host.id, ask = false) }
     }
 
     /** 打开「远程」页的一台：终端 `term`，空的是它的网页视图。 */
@@ -512,7 +512,8 @@ fun App(app: Kuai) {
         // kuaid 替 ssh 问的话（主机密钥、密码）：一次一个，先来的先问
         val prompt = prompts.firstOrNull()
         if (prompt != null && core != null) {
-            PromptDialog(prompt, host?.name ?: "") { app.board.answer(core, prompt.id, it) }
+            val home = if (prompt.of.isEmpty()) host else hub
+            PromptDialog(prompt, home?.name ?: "") { app.board.answer(core, prompt.id, it) }
         }
         if (sheet && core != null) {
             HostSheet(
@@ -523,7 +524,7 @@ fun App(app: Kuai) {
                 onPick = {
                     app.select(it)
                     sheet = false
-                    scope.launch { call { core.openHost(it) } }
+                    scope.launch { call { core.openHost(it, ask = true) } }
                 },
                 onInfo = {
                     sheet = false
@@ -766,6 +767,7 @@ private fun Home(
             status is HostStatus.Idle || (status is HostStatus.Failed && host.off) -> Empty(
                 icon = R.drawable.ic_power,
                 title = stringResource(if (host.off) R.string.host_off_title else R.string.host_idle_title, host.name),
+                body = (status as? HostStatus.Failed)?.reason,
                 action = stringResource(R.string.connect),
                 onAction = { onReconnect(host.id) },
             )

@@ -160,9 +160,12 @@ private fun SourceLine(source: HostSource, on: Boolean, onSettings: () -> Unit) 
 fun hostState(host: HostView): Triple<Color, String, Boolean> {
     val p = kuai
     val status = host.status
-    // 在连的、连上了的照实写：来源的消息可能晚一步
     val still = status is HostStatus.Idle || status is HostStatus.Failed
-    if (still && host.way.missing.isNotEmpty()) return Triple(p.red, stringResource(R.string.need_plugin, host.way.missing), true)
+    // 缺插件的隔一阵自己再试一次，那一下不闪成「正在连接」
+    if ((still || status is HostStatus.Connecting) && host.way.missing.isNotEmpty()) {
+        return Triple(p.red, stringResource(R.string.need_plugin, host.way.missing), true)
+    }
+    // 在连的、连上了的照实写：来源的消息可能晚一步
     if (still && host.off) return Triple(p.dim, stringResource(R.string.offline), false)
     return when (status) {
         is HostStatus.Connected -> Triple(p.green, stringResource(R.string.host_connected), false)
