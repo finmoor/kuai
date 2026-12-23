@@ -1,20 +1,21 @@
-//! 托管平台的网页：创建合并请求（右键菜单、「打开 ⌄」），在网页上看提交、分支、仓库。推送成功
-//! 不弹通知（见 [`RepoView::pushed`]）。
+//! 托管平台的网页：在网页上看提交、分支、仓库，在网页上创建合并请求（右键菜单、「打开 ⌄」）。推送成功
+//! 不弹通知（见 [`RepoView::pushed`]）。平台能在这里创建的开 [`super::request_new`] 的框。
 //!
-//! 只做一件事：打开对的网页（本机的浏览器）。不登录、不调平台的接口、不显示合并请求的状态。
-//! 网页地址从远程地址推出来（[`fr_core::hosting`]）；github.com 这几个公开的站点、在仓库所在的主机上指定过
-//! 的直接认得是哪种平台，别的第一次用到时问一次，按主机名记在设置里（设置 → Git 里能改）。主机在内网、
-//! 本机到不了托管平台的情况不处理。
+//! 网页地址从远程地址推出来（[`fr_core::hosting`]），在本机的浏览器里打开。主机名是哪种平台照仓库所在的主机上
+//! 指定的，没指定的第一次用到时问（[`fr_ui::forge_site`]）。主机在内网、本机到不了托管平台的情况不处理。
 
 use fr_core::hosting::{self, Forge, Web};
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_front::forge::{self as front, ForgeSpot};
+use fr_ui::forge_site::Which;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::RepoView;
+use super::forges::is_open;
 
 /// 要打开的网页。
 #[derive(Clone, Debug)]
@@ -27,6 +28,34 @@ pub(super) enum Page {
     NewRequest(String),
 }
 
+/// 创建合并请求走哪条路。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Way {
+    /// 在这里的框里
+    Here,
+    /// 打开网页
+    Web,
+}
+
+/// 菜单里「创建合并请求…」点了做什么。
+#[derive(Clone, Debug)]
+pub(super) enum RequestGo {
+    /// 已经有打开着的：看它
+    View(String),
+    /// 从这个本地分支创建
+    Create(String),
+    /// 从远程上的这个分支，在网页上创建
+    Web(String, String),
+}
+
+/// 菜单里的「创建合并请求…」。
+#[derive(Clone, Debug)]
+pub(super) struct RequestItem {
+    pub(super) label: String,
+    pub(super) off: bool,
+    pub(super) go: RequestGo,
+}
+
 impl RepoView {
     /// 一个远程的网页；地址不是托管平台的（本机路径）就没有。
     pub(super) fn web_of(&self, remote: &str) -> Option<Web> {
@@ -37,14 +66,20 @@ impl RepoView {
     }
 
     /// 仓库在哪台电脑上：能选哪几种平台、指定过哪些都照它的。
-    fn machine(&self) -> String {
+    pub(super) fn machine(&self) -> String {
         (self.channel.as_ref()).map_or(String::new(), |channel| channel.machine())
     }
 
-    /// 这个主机名是哪种平台；主机上、设置里都没有的是 None。
-    pub(super) fn forge_of(&self, host: &str, cx: &App) -> Option<Forge> {
-        let mine = self.app.read(cx).settings.hosting.get(host);
-        hosting::forge_on(&self.machine(), host, mine.map(String::as_str))
+    /// 这个主机名是哪种平台；主机上没指定过、认不出的是 None。
+    pub(super) fn forge_of(&self, host: &str) -> Option<Forge> {
+        hosting::forge_on(&self.machine(), host, None)
+    }
+
+    /// 一个远程的平台、能做什么；没有网页的没有。
+    fn spot_of(&self, remote: &str) -> Option<ForgeSpot> {
+        let mut remotes = self.forges.remotes.iter();
+        let (_, info) = remotes.find(|(name, _)| name == remote)?;
+        front::spot(remote, info.url.as_deref()?, &self.machine())
     }
 
     /// 一个远程分支的名字（`origin/feature/x`）拆成（远程，分支）。远程的名字里可以有 `/`：取配置里
@@ -69,29 +104,13 @@ impl RepoView {
             .unwrap_or_else(|| self.default_remote())
     }
 
-    /// 创建合并请求的来源：本地分支 `branch` 推到了哪个远程的哪个分支（远程名，远程上的分支名）。
-    /// 先看上游，上游所在的远程没有网页就找有网页、又有同名分支的远程；没推过（没有上游或上游已
-    /// 删除、也没有同名的远程分支）是 None。各处入口都用它，分支名才一致。
+    /// 本地分支 `branch` 推到了哪个远程的哪个分支（远程名，远程上的分支名）；没推送过、那个远程没有网页是
+    /// None。各处入口都用它，分支名才一致。
     pub(super) fn request_source(&self, branch: &str) -> Option<(String, String)> {
-        let upstream = self
-            .refs
-            .branches
-            .iter()
-            .find(|b| b.name == branch)
-            .filter(|b| !b.gone)
-            .and_then(|b| b.upstream.as_deref())
-            .and_then(|upstream| self.split_remote_ref(upstream))
-            .filter(|(remote, _)| self.web_of(remote).is_some());
-        upstream.or_else(|| {
-            self.web_remotes().into_iter().find_map(|(remote, _)| {
-                let full = format!("{remote}/{branch}");
-                self.refs
-                    .remotes
-                    .iter()
-                    .any(|b| b.name == full)
-                    .then(|| (remote, branch.to_string()))
-            })
-        })
+        let branch = self.refs.branches.iter().find(|one| one.name == branch)?;
+        let to = front::pushed(branch, &self.refs, &self.forges.remotes)?;
+        let gone = to.tip.is_empty() || self.web_of(&to.remote).is_none();
+        (!gone).then_some((to.remote, to.branch))
     }
 
     /// 有网页可开的远程：（远程名，网页）。
@@ -102,13 +121,150 @@ impl RepoView {
             .collect()
     }
 
-    /// 「合并请求」在默认远程的平台上的叫法（还不知道是哪种平台时叫合并请求）。
-    pub(super) fn request_name(&self, cx: &App) -> String {
-        self.web_of(&self.web_remote())
-            .and_then(|web| self.forge_of(&web.host, cx))
-            .unwrap_or_else(Forge::other)
-            .request()
-            .to_string()
+    /// 「合并请求」在这个仓库的平台上的叫法（还不知道是哪种平台时叫合并请求）。
+    pub(super) fn request_name(&self) -> String {
+        if let Some(spot) = self.forge_spot() {
+            return spot.request.clone();
+        }
+        (self.spot_of(&self.web_remote()))
+            .map_or_else(|| Forge::other().request().to_string(), |spot| spot.request)
+    }
+
+    /// 在这里的框里创建，还是打开网页；没推送过又只能打开网页的是 None。复刻来的仓库在网页上创建。
+    pub(super) fn create_way(&self, branch: &str, cx: &App) -> Option<Way> {
+        let source = self.request_source(branch);
+        let remote = (source.as_ref()).map_or_else(|| self.default_remote(), |to| to.0.clone());
+        let at = self.spot_of(&remote)?;
+        let home = self.forge_spot().unwrap_or(&at);
+        match at.create && home.web == at.web && self.forge_conn(cx).is_some() {
+            true => Some(Way::Here),
+            false => source.map(|_| Way::Web),
+        }
+    }
+
+    /// 从本地分支 `branch`（空的是当前分支）创建合并请求。
+    pub(super) fn create_request(
+        &mut self,
+        branch: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let branch = match branch.is_empty() {
+            true => (self.status.as_ref())
+                .and_then(|s| s.branch.clone())
+                .unwrap_or_default(),
+            false => branch.to_string(),
+        };
+        let source = self.request_source(&branch);
+        let remote = (source.as_ref()).map_or_else(|| self.default_remote(), |to| to.0.clone());
+        let Some(at) = self.spot_of(&remote) else {
+            return not_web(&remote, window, cx);
+        };
+        let here = self.create_way(&branch, cx) == Some(Way::Here);
+        if at.forge.is_empty() && self.forge_conn(cx).is_some() {
+            // 先问是哪种平台，再看它能不能在这里创建
+            return self.open_site(
+                Which::Ask,
+                &at.host,
+                window,
+                cx,
+                move |this, settled, window, cx| {
+                    let kind = settled.board.kind(&settled.forge);
+                    let here =
+                        kind.is_some_and(|kind| kind.features.iter().any(|one| one == "create"));
+                    let forge = this.known_forge(&settled.forge);
+                    match (&source, forge) {
+                        (Some((remote, on)), Some(forge)) if !here => {
+                            let page = Page::NewRequest(on.clone());
+                            if let Some(web) = this.web_of(remote) {
+                                this.open_web_as(remote.clone(), web, forge, page, window, cx)
+                            }
+                        }
+                        _ => this.go_create(here, &remote, &branch, source.clone(), window, cx),
+                    }
+                },
+            );
+        }
+        self.go_create(here, &remote, &branch, source, window, cx);
+    }
+
+    fn go_create(
+        &mut self,
+        here: bool,
+        remote: &str,
+        branch: &str,
+        source: Option<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match source {
+            _ if here => self.open_create(remote.into(), branch.into(), window, cx),
+            Some((remote, on)) => self.open_web(remote, Page::NewRequest(on), window, cx),
+            None => {
+                let note = fr_ui::failure::from_text(tr("当前分支尚未推送"));
+                window.push_notification(note, cx);
+            }
+        }
+    }
+
+    /// 刚在主机上指定的平台。
+    fn known_forge(&self, key: &str) -> Option<Forge> {
+        (!key.is_empty()).then(|| hosting::find_on(&self.machine(), key))
+    }
+
+    /// 本地分支的「创建合并请求…」：已经有打开着的改成查看它，开不了的灰着。
+    pub(super) fn request_item(&self, branch: &str, cx: &App) -> RequestItem {
+        let request = self.request_name();
+        let mine = self.forges.book.marks().branches.get(branch);
+        if let Some(line) = mine.and_then(|mark| mark.request.as_ref())
+            && is_open(line)
+        {
+            return RequestItem {
+                label: tf!("查看{request} {id}", request, id = line.id.as_str()),
+                off: false,
+                go: RequestGo::View(line.id.clone()),
+            };
+        }
+        let way = self.create_way(branch, cx);
+        RequestItem {
+            label: match way {
+                Some(_) => tf!("创建{request}…", request),
+                None => tf!("创建{request}（尚未推送）", request),
+            },
+            off: way.is_none(),
+            go: RequestGo::Create(branch.to_string()),
+        }
+    }
+
+    /// 远程分支 `name`（`origin/x`，在 `remote` 上叫 `on`）的「创建合并请求…」：在网页上创建。
+    pub(super) fn remote_request_item(&self, name: &str, remote: &str, on: &str) -> RequestItem {
+        let request = self.request_name();
+        let mine = self.forges.book.marks().remotes.get(name);
+        match mine.and_then(|mark| mark.request.as_ref()) {
+            Some(line) if is_open(line) => RequestItem {
+                label: tf!("查看{request} {id}", request, id = line.id.as_str()),
+                off: false,
+                go: RequestGo::View(line.id.clone()),
+            },
+            _ => RequestItem {
+                label: tf!("创建{request}…", request),
+                off: false,
+                go: RequestGo::Web(remote.to_string(), on.to_string()),
+            },
+        }
+    }
+
+    pub(super) fn go_request(
+        &mut self,
+        go: RequestGo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match go {
+            RequestGo::View(id) => self.show_requests(Some(&id), window, cx),
+            RequestGo::Create(branch) => self.create_request(&branch, window, cx),
+            RequestGo::Web(remote, on) => self.open_web(remote, Page::NewRequest(on), window, cx),
+        }
     }
 
     /// 打开 `remote` 上的一个网页。不知道这个主机是哪种平台时先问（仓库首页不用问）。
@@ -120,52 +276,28 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         let Some(web) = self.web_of(&remote) else {
-            let text = tf!("{remote} 不是托管平台的地址，无法打开网页。", remote);
-            window.push_notification(Notification::warning(text), cx);
-            return;
+            return not_web(&remote, window, cx);
         };
         if matches!(page, Page::Repo) {
             return open(&web.base, window, cx);
         }
-        match self.forge_of(&web.host, cx) {
-            Some(forge) => self.open_web_as(remote, web, forge, page, window, cx),
-            None => self.ask_forge(remote, web, page, window, cx),
+        if let Some(forge) = self.forge_of(&web.host) {
+            return self.open_web_as(remote, web, forge, page, window, cx);
         }
-    }
-
-    /// 问这个主机是哪种托管平台，记下来，接着打开刚才要开的网页。
-    fn ask_forge(
-        &mut self,
-        remote: String,
-        web: Web,
-        page: Page,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let forges = hosting::forges_on(&self.machine());
-        let choose = super::dialogs::Choose {
-            title: tf!("{host} 使用哪种托管平台？", host = web.host.as_str()).into(),
-            description: tr(
-                "每台主机的选择可在「设置 → 常规 → Git」中更改。「其他」仅支持打开仓库首页。",
-            )
-            .into(),
-            options: (forges.iter())
-                .map(|forge| (forge.label().to_string().into(), SharedString::default()))
-                .collect(),
-            selected: 1,
-            checks: Vec::new(),
-            ok: tr("确定"),
-        };
-        self.choose(choose, window, cx, move |this, picked, _, window, cx| {
-            let forge = forges.get(picked).cloned().unwrap_or_else(Forge::other);
-            let (host, key) = (web.host.clone(), forge.key());
-            this.app.update(cx, |app, cx| {
-                app.update_settings(cx, |s| {
-                    s.hosting.insert(host, key);
-                })
-            });
-            this.open_web_as(remote.clone(), web.clone(), forge, page.clone(), window, cx);
-        });
+        // 问这个主机是哪种托管平台，接着打开刚才要开的网页
+        let host = web.host.clone();
+        self.open_site(
+            Which::Ask,
+            &host,
+            window,
+            cx,
+            move |this, settled, window, cx| {
+                if let Some(forge) = this.known_forge(&settled.forge) {
+                    let (remote, web, page) = (remote.clone(), web.clone(), page.clone());
+                    this.open_web_as(remote, web, forge, page, window, cx);
+                }
+            },
+        );
     }
 
     fn open_web_as(
@@ -192,7 +324,7 @@ impl RepoView {
         }
     }
 
-    /// 创建合并请求的页面：先问远程的默认分支是哪个（合并到它），再拼地址。
+    /// 创建合并请求的页面：合并到远程的默认分支。
     fn open_new_request(
         &mut self,
         remote: String,
@@ -202,7 +334,7 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = self.default_branch_of(&remote);
+        let target = front::default_branch(&remote, &self.refs, &self.forges.remotes);
         let target = target.filter(|target| *target != branch);
         match web.new_request(&forge, &branch, target.as_deref()) {
             Some(url) => open(&url, window, cx),
@@ -212,22 +344,6 @@ impl RepoView {
                 window.push_notification(Notification::info(text), cx);
             }
         }
-    }
-
-    /// 远程的默认分支：`refs/remotes/<远程>/HEAD` 指着的；没设时按有没有 main、master 猜。
-    fn default_branch_of(&self, remote: &str) -> Option<String> {
-        let recorded = (self.remote_heads.iter())
-            .find(|(name, _)| name == remote)
-            .map(|(_, branch)| branch.clone());
-        recorded.or_else(|| {
-            ["main", "master", "develop"]
-                .into_iter()
-                .find(|name| {
-                    let full = format!("{remote}/{name}");
-                    self.refs.remotes.iter().any(|branch| branch.name == full)
-                })
-                .map(str::to_string)
-        })
     }
 
     /// 推送成功：不提示（创建合并请求在右键菜单、「打开 ⌄」里）。已经推出去的不再提供撤销。
@@ -243,10 +359,7 @@ impl RepoView {
         }
         let view = cx.entity().downgrade();
         let branch = self.status.as_ref().and_then(|s| s.branch.clone());
-        let source = branch
-            .as_deref()
-            .and_then(|branch| self.request_source(branch));
-        let request = self.request_name(cx);
+        let item = branch.map(|branch| self.request_item(&branch, cx));
         Some(Box::new(move |mut menu, _, _| {
             menu = menu.separator().label(tr("在浏览器中打开"));
             for (name, web) in &remotes {
@@ -263,28 +376,29 @@ impl RepoView {
                     },
                 ));
             }
-            if branch.is_some() {
-                let view = view.clone();
-                let (label, disabled) = match source {
-                    Some(_) => (tf!("创建{request}…", request), false),
-                    None => (tf!("创建{request}（尚未推送）", request), true),
-                };
-                let source = source.clone();
-                menu = menu.item(PopupMenuItem::new(label).disabled(disabled).on_click(
-                    move |_, window, cx| {
-                        let Some((remote, branch)) = source.clone() else {
-                            return;
-                        };
-                        view.update(cx, |this, cx| {
-                            this.open_web(remote, Page::NewRequest(branch), window, cx)
-                        })
-                        .ok();
-                    },
-                ));
+            match &item {
+                Some(item) => menu.item(request_menu_item(&view, item)),
+                None => menu,
             }
-            menu
         }))
     }
+}
+
+fn not_web(remote: &str, window: &mut Window, cx: &mut App) {
+    let text = tf!("{remote} 不是托管平台的地址，无法打开网页。", remote);
+    window.push_notification(Notification::warning(text), cx);
+}
+
+/// 菜单里的「创建合并请求…」「查看合并请求 !7」。
+pub(super) fn request_menu_item(view: &WeakEntity<RepoView>, item: &RequestItem) -> PopupMenuItem {
+    let (view, go) = (view.clone(), item.go.clone());
+    PopupMenuItem::new(item.label.clone())
+        .disabled(item.off)
+        .on_click(move |_, window, cx| {
+            let go = go.clone();
+            view.update(cx, |this, cx| this.go_request(go, window, cx))
+                .ok();
+        })
 }
 
 /// 在本机的浏览器里打开。

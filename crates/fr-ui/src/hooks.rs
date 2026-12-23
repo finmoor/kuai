@@ -16,6 +16,19 @@ pub enum HostPage {
     Daemon,
 }
 
+/// 主机的插件页里打开哪一处。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginPlace {
+    /// 「已安装」
+    Installed,
+    Store,
+    /// 一个插件的介绍；`had` 是装着的，「返回」到「已安装」，不然到插件库
+    Intro {
+        name: String,
+        had: bool,
+    },
+}
+
 /// 要在窗口上做的一件事。
 pub type WindowJob = Box<dyn FnOnce(&mut Window, &mut App)>;
 
@@ -37,8 +50,8 @@ pub struct Hooks {
     pub repo_busy: fn(&RepoEntry, &App) -> usize,
     /// 当前窗口跳到主机（设备键）上插件说的那一样：会话、文件、插件的页面
     pub plugin_open: fn(&str, fr_core::plugins::Open, &mut Window, &mut App),
-    /// 当前窗口打开主机（设备键）的插件库里那个插件的介绍
-    pub plugin_intro: fn(&str, &str, &mut Window, &mut App),
+    /// 当前窗口打开主机（设备键）的插件页里的一处
+    pub plugin_place: fn(&str, PluginPlace, &mut Window, &mut App),
     /// 往主机（设备键）上的会话里插一段字：显示着对话的接在草稿后面，别的插进终端。`bool`：不跳到那个会话
     pub plugin_insert: fn(&str, fr_core::plugins::Insert, bool, &mut Window, &mut App),
 }
@@ -115,11 +128,17 @@ pub(crate) fn plugin_open(
     }
 }
 
-/// 当前窗口打开主机 `key` 的插件库里插件 `name` 的介绍（没登记时什么也不做）。
-pub fn plugin_intro(key: &str, name: &str, window: &mut Window, cx: &mut App) {
-    if let Some(go) = cx.try_global::<Hooks>().map(|hooks| hooks.plugin_intro) {
-        go(key, name, window, cx);
+/// 当前窗口打开主机 `key` 的插件页里的一处（没登记时什么也不做）。
+pub fn plugin_place(key: &str, place: PluginPlace, window: &mut Window, cx: &mut App) {
+    if let Some(go) = cx.try_global::<Hooks>().map(|hooks| hooks.plugin_place) {
+        go(key, place, window, cx);
     }
+}
+
+/// 当前窗口打开主机 `key` 的插件库里插件 `name` 的介绍。
+pub fn plugin_intro(key: &str, name: &str, window: &mut Window, cx: &mut App) {
+    let name = name.to_string();
+    plugin_place(key, PluginPlace::Intro { name, had: false }, window, cx);
 }
 
 /// 往主机 `key` 上的会话里插一段字（没登记时什么也不做）；`stay` 是不跳到那个会话。

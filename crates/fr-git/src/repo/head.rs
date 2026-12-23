@@ -24,6 +24,8 @@ use super::{RepoEvent, RepoView, ops};
 pub(super) const HEAD_HEIGHT: f32 = 48.;
 /// 顶栏右边的区域窄于这么多时，获取、拉取、推送、贮藏只留图标（和数字）
 const LABELS_MIN: f32 = 760.;
+/// 右边窄于这么多时，合并请求的小牌只留图标。
+const MARK_MIN: f32 = 480.;
 /// 分支下拉里最多列这么多个，再多的在左栏看
 const BRANCH_MENU_MAX: usize = 100;
 
@@ -65,7 +67,8 @@ impl RepoView {
             .status
             .as_ref()
             .is_some_and(|st| !st.entries.is_empty());
-        let labels = f32::from(self.viewport.width) - self.sizes(cx).sidebar >= LABELS_MIN;
+        let room = f32::from(self.viewport.width) - self.sizes(cx).sidebar;
+        let labels = room >= LABELS_MIN;
         let key = |id: &str| fr_ui::keymap::label(id, cx).unwrap_or_default();
         let fetching = running(tr("获取")) || self.auto_fetching();
         let fetch = self.fetch_brief(cx);
@@ -158,6 +161,7 @@ impl RepoView {
             .pr(px(12.))
             .gap(px(4.))
             .child(self.render_crumb(cx))
+            .children(self.head_mark(room < MARK_MIN, cx))
             .children(pill)
             .child(div().flex_1().min_w(px(12.)))
             .children(notes.map(|chip| div().flex_none().mr(px(6.)).child(chip)))

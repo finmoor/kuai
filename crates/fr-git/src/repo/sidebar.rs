@@ -51,6 +51,7 @@ fn nav_len(rows: &[SideRow]) -> usize {
                     | SideItem::Recover
                     | SideItem::SubRepos
                     | SideItem::Worktrees
+                    | SideItem::Requests
             )
         })
         .count()
@@ -86,6 +87,8 @@ pub(super) enum SideItem {
     SubRepos,
     /// 工作树总览
     Worktrees,
+    /// 合并请求；平台看得了的才有
+    Requests,
     /// 比较两端
     Compare,
     /// 找回提交
@@ -355,6 +358,18 @@ impl RepoView {
                 key: None,
                 open: false,
                 count: self.live_worktrees(),
+                pin: Pin::None,
+            });
+        }
+        // 名字照平台的叫法
+        if let Some(spot) = self.forge_spot().filter(|spot| spot.page) {
+            rows.push(SideRow {
+                item: SideItem::Requests,
+                depth: 0,
+                label: spot.heading.clone(),
+                key: None,
+                open: false,
+                count: 0,
                 pin: Pin::None,
             });
         }
@@ -917,6 +932,7 @@ impl RepoView {
                         | SideItem::Recover
                         | SideItem::SubRepos
                         | SideItem::Worktrees
+                        | SideItem::Requests
                 );
                 let height = px(if nav { NAV_HEIGHT } else { ROW_HEIGHT });
                 let inner = h_flex()
@@ -1031,6 +1047,31 @@ impl RepoView {
                         .child(nav_icon(IconName::Layers))
                         .child(name(said.to_string()))
                         .when(row.count > 0, |r| r.child(count(row.count))),
+                    // 去做点什么就能读到的：画成要处理的
+                    SideItem::Requests => {
+                        let opened = self.forges.book.count();
+                        let blocked = self.forges.book.blocked();
+                        inner
+                            .child(nav_icon(IconName::GitPullRequest))
+                            .child(name(said.to_string()))
+                            .when(blocked, |r| {
+                                r.child(
+                                    Icon::new(IconName::TriangleAlert)
+                                        .size(px(13.))
+                                        .flex_none()
+                                        .text_color(warning),
+                                )
+                            })
+                            .when(!blocked && !matches!(opened.as_str(), "" | "0"), |r| {
+                                r.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(fr_ui::ui::text_px(12.))
+                                        .text_color(muted)
+                                        .child(opened),
+                                )
+                            })
+                    }
                     // 分组标题（第五版 `.gh`）：字靠下，上面空出来和上一组分开
                     SideItem::Header(section) => inner
                         .items_end()
@@ -1140,6 +1181,7 @@ impl RepoView {
                                         }),
                                 )
                             })
+                            .children(self.side_mark(&branch.name, false, cx))
                             .when(!detail.is_empty(), |r| {
                                 r.child(
                                     div()
@@ -1158,10 +1200,14 @@ impl RepoView {
                             })
                             .map(mark)
                     }
-                    SideItem::Remote(_) => inner
-                        .child(glyph(IconName::GitBranch, violet))
-                        .child(name(row.label))
-                        .map(mark),
+                    SideItem::Remote(i) => {
+                        let far = self.refs.remotes.get(i)?;
+                        inner
+                            .child(glyph(IconName::GitBranch, violet))
+                            .child(name(row.label))
+                            .children(self.side_mark(&far.name, true, cx))
+                            .map(mark)
+                    }
                     SideItem::Tag(_) => inner
                         .child(glyph(IconName::Tag, amber))
                         .child(name(row.label))
@@ -1357,6 +1403,7 @@ impl RepoView {
             Mode::History | Mode::Blame | Mode::Curate => SideItem::History,
             Mode::Subs => SideItem::SubRepos,
             Mode::Worktrees => SideItem::Worktrees,
+            Mode::Requests => SideItem::Requests,
             Mode::Compare => SideItem::Compare,
             Mode::Recover => SideItem::Recover,
         });
@@ -1519,6 +1566,7 @@ impl RepoView {
             SideItem::Changes => self.show_changes(cx),
             SideItem::SubRepos => self.show_subs(window, cx),
             SideItem::Worktrees => self.show_worktrees(window, cx),
+            SideItem::Requests => self.show_requests(None, window, cx),
             SideItem::Compare => self.show_compare(window, cx),
             SideItem::Recover => self.show_recover(window, cx),
             SideItem::History => {

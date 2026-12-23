@@ -12,6 +12,7 @@ use fr_core::i18n::{tr, tr_key, trc};
 use fr_core::library::Listing;
 use fr_core::plugins::{Pick, PluginRow, Source, View, method};
 use fr_ui::app_state::AppState;
+use fr_ui::hooks::PluginPlace;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -193,10 +194,14 @@ impl PluginsPage {
         self.go(to, cx);
     }
 
-    /// 从别处来的：插件库里 `name` 的介绍，「返回」是插件库。
-    pub fn show_in_store(&mut self, name: &str, cx: &mut Context<Self>) {
-        let name = name.to_string();
-        self.go(Shown::Intro { name, store: true }, cx);
+    /// 从别处来的。
+    pub fn show_place(&mut self, place: PluginPlace, cx: &mut Context<Self>) {
+        let to = match place {
+            PluginPlace::Installed => Shown::Installed,
+            PluginPlace::Store => Shown::Store,
+            PluginPlace::Intro { name, had } => Shown::Intro { name, store: !had },
+        };
+        self.go(to, cx);
     }
 
     fn close_intro(&mut self, cx: &mut Context<Self>) {

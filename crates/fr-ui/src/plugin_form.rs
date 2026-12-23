@@ -1269,6 +1269,14 @@ fn name(label: &str, required: bool, cx: &App) -> Div {
         })
 }
 
+/// 名字在上面的一格（[`Layout::Stack`]）：「网址」这类不是插件声明的项也用它，和表单对齐。
+pub fn stacked(label: &str, control: impl IntoElement, cx: &App) -> Div {
+    v_flex()
+        .gap(px(6.))
+        .child(name(label, false, cx).text_size(ui::text_px(13.)))
+        .child(control)
+}
+
 /// 对话框里的一行：左边名字，右边是框。「名称」这类不是插件声明的项也用它，和表单对齐。
 pub fn row(label: &str, required: bool, control: impl IntoElement, cx: &App) -> Div {
     h_flex()

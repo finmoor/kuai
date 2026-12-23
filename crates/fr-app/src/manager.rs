@@ -102,6 +102,8 @@ pub struct ManagerView {
     scroll: ScrollHandle,
     /// 「通知」页
     notify: Option<Entity<crate::notify_page::NotifyPage>>,
+    /// 「托管平台」那一页（哪台主机的）
+    forges: Option<Entity<crate::forges_page::ForgesPage>>,
     /// 「网页」那一页（哪台主机的）
     web: Option<Entity<crate::web_page::WebPage>>,
     _subscriptions: Vec<Subscription>,
@@ -131,6 +133,8 @@ pub enum Section {
     Plugins,
     /// 通知渠道（见 `notify_page.rs`）
     Notify,
+    /// 各主机名是哪种托管平台（见 `forges_page.rs`）
+    Forges,
     /// 常驻进程内置的网页访问（见 `web_page.rs`）
     Web,
     Conn,
@@ -234,6 +238,7 @@ impl ManagerView {
             plugins: None,
             scroll: ScrollHandle::new(),
             notify: None,
+            forges: None,
             web: None,
             _subscriptions: subscriptions,
         }
@@ -829,11 +834,38 @@ impl ManagerView {
         Some(page)
     }
 
-    /// 打开插件库里 `name` 的介绍（先到「插件」那一页）。
-    pub fn show_plugin(&mut self, key: &str, name: &str, cx: &mut Context<Self>) {
+    /// 打开「插件」那一页里的一处（先到那一页）。
+    pub fn show_plugin(
+        &mut self,
+        key: &str,
+        place: fr_ui::hooks::PluginPlace,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(page) = self.plugins_page(key, cx) {
-            page.update(cx, |page, cx| page.show_in_store(name, cx));
+            page.update(cx, |page, cx| page.show_place(place, cx));
         }
+    }
+
+    /// 「托管平台」那一页：主机认得才有，换了主机重新建。
+    fn forges_page(
+        &mut self,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::forges_page::ForgesPage>> {
+        use crate::forges_page::ForgesPage;
+        let can = (self.app.read(cx).live_conn(key))
+            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_FORGES));
+        let kept = self.forges.as_ref().filter(|p| p.read(cx).key() == key);
+        // 断开以后页面留着（上面写着没连接），左栏那一项不显示
+        if !can || kept.is_some() {
+            return kept.cloned();
+        }
+        let app = self.app.clone();
+        let page = cx.new(|cx| ForgesPage::new(app, key, cx));
+        // 左栏的数跟着它变
+        cx.observe(&page, |_, _, cx| cx.notify()).detach();
+        self.forges = Some(page.clone());
+        Some(page)
     }
 
     /// 「通知」那一页：换了主机重新建。
@@ -1018,6 +1050,12 @@ impl ManagerView {
             && let Some(page) = &self.notify
         {
             page.update(cx, |page, cx| page.load(cx));
+        }
+        // 回到「托管平台」：再读一遍，逐个试登录
+        if section == Section::Forges
+            && let Some(page) = &self.forges
+        {
+            page.update(cx, |page, cx| page.enter(cx));
         }
         // 回到「网页」：再读一遍（浏览器可能在别处登录、移除过）
         if section == Section::Web
@@ -1257,6 +1295,13 @@ impl ManagerView {
             && let Some(page) = &self.notify
         {
             page.update(cx, |page, cx| page.load(cx));
+        }
+        if let Some(page) = &self.forges {
+            let on = self.section == Section::Forges;
+            page.update(
+                cx,
+                |page, cx| if on { page.enter(cx) } else { page.load(cx) },
+            );
         }
         cx.notify();
     }
@@ -1559,6 +1604,13 @@ impl ManagerView {
         let web = (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_WEB));
         let notify =
             (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_NOTIFY));
+        let forges = (app.live_conn(&host))
+            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_FORGES))
+            .then(|| {
+                (self.forges.as_ref())
+                    .filter(|page| page.read(cx).key() == host)
+                    .and_then(|page| page.read(cx).count())
+            });
         // 主机认得 `plugins` 才有「插件」；等着确认的有几个写在后面
         let plugins = (app.live_conn(&host))
             .is_some_and(|conn| conn.can(fr_core::protocol::CAP_PLUGINS))
@@ -1638,6 +1690,17 @@ impl ManagerView {
         }
         if notify {
             rows.push(item(Section::Notify, IconName::Bell, tr("通知"), None).into_any_element());
+        }
+        if let Some(count) = forges {
+            rows.push(
+                item(
+                    Section::Forges,
+                    IconName::GitPullRequest,
+                    tr("托管平台"),
+                    count,
+                )
+                .into_any_element(),
+            );
         }
         if !local {
             rows.push(item(Section::Conn, IconName::Plug, tr("连接"), None).into_any_element());
@@ -3010,6 +3073,8 @@ impl Render for ManagerView {
         let selected = self.selected(cx);
         let host = self.host_key(cx);
         let plugins = self.plugins_page(&host, cx);
+        // 左栏要写有几个主机名
+        self.forges_page(&host, cx);
         let side = self.render_side(&selected, width, colors, cx);
         let compact = viewport < fr_git::repo_rows::COMPACT_BELOW;
         // 经这台连的别的主机：一页看完（连接情况、常驻进程、仓库）；这台自己按左边选的那一项
@@ -3073,6 +3138,12 @@ impl Render for ManagerView {
         }
         if !relay && section == Section::Notify {
             parts.push(self.notify_page(&selected, cx).into_any_element());
+        }
+        if !relay
+            && section == Section::Forges
+            && let Some(page) = self.forges_page(&selected, cx)
+        {
+            parts.push(page.into_any_element());
         }
         if !relay && section == Section::Web {
             parts.push(self.web_page(&selected, window, cx).into_any_element());

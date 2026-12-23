@@ -75,9 +75,10 @@ impl RepoView {
             return;
         };
         let observe = cx.observe(&board, |this, _, cx| {
-            // 主机上的插件变了，是随会话列表推来的
+            // 主机上的插件、指定的托管平台变了，是随会话列表推来的
             this.openers_changed(cx);
             this.previews_changed(cx);
+            this.sync_forges(cx);
             cx.notify();
         });
         self._subscriptions.push(observe);
@@ -107,7 +108,7 @@ impl RepoView {
                     self.refresh_files(cx);
                 }
             }
-            Page::Git => {}
+            Page::Git => self.pump_forges(cx),
         }
         if from != page {
             cx.emit(super::RepoEvent::Page);

@@ -20,8 +20,8 @@ use fr_ui::machines::LOCAL;
 use fr_ui::settings::Settings;
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, MouseButton, TestAppContext,
-    Window, WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, MouseButton, Pixels, Point,
+    TestAppContext, Window, WindowBounds, WindowOptions, px, size,
 };
 
 use crate::workspace::{Role, Workspace};
@@ -418,6 +418,20 @@ pub fn click_label(window: &mut Window, label: &str, cx: &mut App) {
     window.pointer_move(at, None, cx);
     window.pointer_down(at, MouseButton::Left, cx);
     window.pointer_up(at, MouseButton::Left, cx);
+}
+
+/// 名字（`aria_label`）是 `label` 的那个的正中；有几个的是第一个，等它出现时用。
+pub fn find_label(window: &Window, label: &str) -> Option<Point<Pixels>> {
+    (window.elements().iter())
+        .find(|one| one.visible() && one.label().is_some_and(|own| *own == *label))
+        .map(|one| one.bounds().center())
+}
+
+/// 在 `at` 单击、右键。
+pub fn press(window: &mut Window, at: Point<Pixels>, button: MouseButton, cx: &mut App) {
+    window.pointer_move(at, None, cx);
+    window.pointer_down(at, button, cx);
+    window.pointer_up(at, button, cx);
 }
 
 /// 窗口里登记了的元素，一行一个（路径、名字、可见），找不到元素时打出来看。

@@ -13,6 +13,7 @@ pub mod ext_tools;
 pub mod failure;
 pub mod floating;
 pub mod fonts;
+pub mod forge_site;
 pub mod graph_paint;
 pub mod history;
 pub mod hooks;

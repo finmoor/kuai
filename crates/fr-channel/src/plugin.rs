@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::task::{Context, Poll};
 
 use anyhow::Result;
+use fr_core::forge::{self, Board, CreateAsk, Created, Draft, DraftAsk, Range, RangeAsk, SetAsk};
 use fr_core::i18n::tr;
 use fr_core::library::{self, Intro, Listing};
 use fr_core::plugins::{
@@ -169,6 +170,41 @@ impl Connection {
     /// 插件 `name` 的说明和更新记录。
     pub fn plugin_intro(&self, name: &str) -> BoxFuture<'static, Result<Intro>> {
         self.read(library::method::SHOW, json!({ "name": name }))
+    }
+
+    /// 托管平台上的（`plugin.forge.*`）问一样，回的原样交出去：合并请求、检查由界面共用的那一层收。
+    pub fn forge_ask(&self, method: &str, params: Value) -> BoxFuture<'static, Result<Value>> {
+        self.read(method, params)
+    }
+
+    /// 用到了哪些托管平台、能选哪几种；`check` 先把能登录的都试一次。
+    pub fn forges(&self, check: bool) -> BoxFuture<'static, Result<Board>> {
+        self.read(forge::method::LIST, json!({ "check": check }))
+    }
+
+    /// 指定一个主机名是哪种平台、填它要的。
+    pub fn set_forge(&self, ask: &SetAsk) -> BoxFuture<'static, Result<Board>> {
+        self.read(forge::method::SET, json!(ask))
+    }
+
+    /// 主机名 `host` 指定过的、它的令牌都不要了。
+    pub fn delete_forge(&self, host: &str) -> BoxFuture<'static, Result<Board>> {
+        self.read(forge::method::DELETE, json!({ "host": host }))
+    }
+
+    /// 创建合并请求之前先看一眼。
+    pub fn forge_draft(&self, ask: &DraftAsk) -> BoxFuture<'static, Result<Draft>> {
+        self.read(forge::method::DRAFT, json!(ask))
+    }
+
+    /// 创建一个合并请求。丢弃就是取消。
+    pub fn forge_create(&self, ask: &CreateAsk) -> BoxFuture<'static, Result<Created>> {
+        finished(self.work(forge::method::CREATE, json!(ask)))
+    }
+
+    /// 一个合并请求从哪个提交比起。提交还没获取到本地的报 `not_found`。
+    pub fn forge_range(&self, ask: &RangeAsk) -> BoxFuture<'static, Result<Range>> {
+        self.read(forge::method::RANGE, json!(ask))
     }
 
     fn read<T: serde::de::DeserializeOwned + 'static>(

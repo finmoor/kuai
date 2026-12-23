@@ -1,10 +1,10 @@
 //! 插件的命令放在各处（提交、分支、文件、终端里的路径和网址、消息、`/`、快速打开），插件加的链接，`@` 候选。
 
-use gpui_kit::{App, MouseButton, Pixels, Point, point, px};
+use gpui_kit::{App, MouseButton, Pixels, point, px};
 
 use super::plugins::install;
 use super::*;
-use crate::testkit::{click_label, until, wait_some};
+use crate::testkit::{click_label, find_label, press, until, wait_some};
 
 /// 各处都有的一条命令，把收到的对象复制出来；工单号点了复制；`@` 照打的字给一条。
 const ECHO: (&str, &str) = (
@@ -68,13 +68,6 @@ async fn run_command(cx: &mut TestAppContext, handle: AnyWindowHandle) -> serde_
     })
     .await;
     serde_json::from_str(&text).unwrap()
-}
-
-/// 在 `at` 单击、右键。
-fn press(window: &mut gpui_kit::Window, at: Point<Pixels>, button: MouseButton, cx: &mut App) {
-    window.pointer_move(at, None, cx);
-    window.pointer_down(at, button, cx);
-    window.pointer_up(at, button, cx);
 }
 
 /// 编号以 `start` 开头的元素，最后一个。
@@ -168,13 +161,6 @@ async fn 提交和分支的菜单里有插件的命令_提交说明里的工单�
     })
     .await;
     ui.finish(cx);
-}
-
-/// 名字（`aria_label`）是 `label` 的那个的正中。
-fn find_label(window: &gpui_kit::Window, label: &str) -> Option<Point<Pixels>> {
-    (window.elements().iter())
-        .find(|one| one.visible() && one.label().is_some_and(|own| *own == *label))
-        .map(|one| one.bounds().center())
 }
 
 #[gpui_kit::test]

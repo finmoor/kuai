@@ -39,6 +39,7 @@ mod files;
 mod files_ops;
 mod files_view;
 mod find_bar;
+mod forges;
 mod head;
 mod history;
 mod hooks;
@@ -58,6 +59,8 @@ mod patch_io;
 mod preview;
 mod preview_diff;
 mod recover;
+mod request_new;
+mod requests;
 mod restore;
 mod sheet_grid;
 mod sidebar;
@@ -117,6 +120,8 @@ enum Mode {
     Worktrees,
     /// 比较两端，见 [`compare`]
     Compare,
+    /// 合并请求，见 [`requests`]
+    Requests,
     /// 找回提交，见 [`recover`]；下半部分的详情和改动和提交历史共用
     Recover,
     /// 整理提交（交互式变基），见 [`curate`]；右边选中提交的改动和提交历史共用
@@ -217,8 +222,6 @@ pub struct RepoView {
     remote_urls: Vec<(String, String)>,
     /// 各远程推送用的地址（单独配了 `pushurl` 是它，不然同获取的）
     remote_push_urls: Vec<(String, String)>,
-    /// 各远程的默认分支（`refs/remotes/<名>/HEAD` 指着的，不带远程名）
-    remote_heads: Vec<(String, String)>,
     /// 子模块的路径（相对仓库根）
     submodules: Vec<String>,
     /// 还没读到过状态：第一次读到时有未提交的改动就停在「本地修改」（见 `refresh`）
@@ -286,6 +289,10 @@ pub struct RepoView {
     worktrees: worktrees::Worktrees,
     /// 比较：两端、文件清单、选中文件的改动
     compare: compare::Compare,
+    /// 合并请求和检查：读到的、各处的小牌
+    forges: forges::Forges,
+    /// 「合并请求」页
+    requests: requests::Requests,
     /// 找回提交：HEAD 和各分支移动过的记录
     recover: recover::Recover,
     /// 看改动时忽略空白（这个标签页里三处共用，不存盘），见 [`diff_tools`]
@@ -326,6 +333,8 @@ impl RepoView {
             }
             this.openers_changed(cx);
             this.previews_changed(cx);
+            // 连上了、在主机上指定了平台
+            this.sync_forges(cx);
         }));
         let (history, history_subscriptions) = history::History::new(window, cx);
         subscriptions.extend(history_subscriptions);
@@ -337,6 +346,14 @@ impl RepoView {
         subscriptions.push(subs_subscription);
         let (compare, compare_subscription) = compare::Compare::new(window, cx);
         subscriptions.push(compare_subscription);
+        let (requests, requests_subscription) = requests::Requests::new(window, cx);
+        subscriptions.push(requests_subscription);
+        let picked = app
+            .read(cx)
+            .settings
+            .memo(&entry)
+            .map(|memo| memo.forge_remote.clone());
+        let forges = forges::Forges::new(&entry.path, &picked.unwrap_or_default(), cx);
         let (recover, recover_subscription) = recover::Recover::new(window, cx);
         subscriptions.push(recover_subscription);
         let (diff_search, search_subscriptions) = diff_search::DiffSearches::new(window, cx);
@@ -365,7 +382,6 @@ impl RepoView {
             remote_names: Vec::new(),
             remote_urls: Vec::new(),
             remote_push_urls: Vec::new(),
-            remote_heads: Vec::new(),
             submodules: Vec::new(),
             first_status: true,
             blame: None,
@@ -402,6 +418,8 @@ impl RepoView {
             subs,
             worktrees: worktrees::Worktrees::default(),
             compare,
+            forges,
+            requests,
             recover,
             ignore_ws: false,
             split_forced: false,
@@ -580,6 +598,7 @@ impl RepoView {
         self.status = None;
         self.in_progress = None;
         self.refs = Refs::default();
+        self.forges.reset(&self.entry.path);
         self.history_key = None;
         self.first_status = true;
         self.files_status_changed(cx);
@@ -718,10 +737,10 @@ impl RepoView {
         self.remote_push_urls = (remotes.iter())
             .filter_map(|(name, remote)| Some((name.clone(), remote.push_url.clone()?)))
             .collect();
-        self.remote_heads = (remotes.iter())
-            .filter_map(|(name, remote)| Some((name.clone(), remote.head.clone()?)))
-            .collect();
-        self.remote_names = remotes.into_iter().map(|(name, _)| name).collect();
+        self.remote_names = remotes.iter().map(|(name, _)| name.clone()).collect();
+        self.forges.remotes = remotes;
+        self.forges.version = head.history.clone();
+        self.forges.ticks += 1;
         self.set_worktrees(worktrees, cx);
         // 刚打开的仓库有未提交的改动：停在「本地修改」，不用再去找。用户已经点到别处（侧栏
         // 选了别的、换了视图）就不动；藏起来的未跟踪文件不算
@@ -758,6 +777,7 @@ impl RepoView {
             self.recover_refs_changed(cx);
         }
         self.saw_fetch_head(head.fetched);
+        self.sync_forges(cx);
         cx.notify();
     }
 
@@ -778,6 +798,7 @@ impl RepoView {
             Mode::Subs => self.load_sub_summaries(cx),
             Mode::Worktrees => self.load_worktree_summaries(cx),
             Mode::Recover => self.load_recover(cx),
+            Mode::Requests => self.refresh_requests(cx),
             _ => {}
         }
     }
@@ -831,6 +852,7 @@ impl RepoView {
                 Mode::Merge => self.find_in_merge(window, cx),
                 Mode::Blame | Mode::Curate => {}
                 Mode::Subs => self.focus_subs_filter(window, cx),
+                Mode::Requests => self.requests.filter().focus_handle(cx).focus(window, cx),
                 _ => {
                     if !self.find_in_diff(window, cx) {
                         self.focus_search(window, cx);
@@ -1307,7 +1329,10 @@ impl RepoView {
     }
 
     /// Git 页的右边：工具栏，停在一半的操作的横幅，下面是本地修改或提交历史。
-    fn render_git_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_git_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.mode != Mode::Requests {
+            self.forget_request(window, cx);
+        }
         let main = if let Some(channel) = self.channel.clone().filter(|_| self.plain) {
             self.render_not_repo(&channel, cx)
         } else if self.channel.is_none() {
@@ -1342,6 +1367,7 @@ impl RepoView {
                 Mode::Subs => self.render_subs(cx),
                 Mode::Worktrees => self.render_worktrees(cx),
                 Mode::Compare => self.render_compare(cx),
+                Mode::Requests => self.render_requests(window, cx),
                 Mode::Recover => self.render_history(cx),
                 Mode::Curate => self.render_curate(cx),
             }
@@ -1416,8 +1442,9 @@ impl Render for RepoView {
         self.focus_blame_if_new(window, cx);
         self.sync_files(window, cx);
         self.sync_commit_placeholder(window, cx);
+        self.forges.begin_frame();
         let right = match self.page {
-            Page::Git => self.render_git_page(cx),
+            Page::Git => self.render_git_page(window, cx),
             Page::Files => self.render_files_page(window, cx),
         };
         h_flex()
@@ -1430,6 +1457,7 @@ impl Render for RepoView {
             )
             .children(self.render_sidebar(cx))
             .child(right)
+            .children(self.render_forge_card(cx))
             .into_any_element()
     }
 }

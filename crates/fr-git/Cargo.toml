@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 fr-core.workspace = true
+fr-front.workspace = true
 fr-channel.workspace = true
 fr-ui.workspace = true
 fr-term.workspace = true

@@ -2591,6 +2591,7 @@ dependencies = [
  "encoding_rs",
  "fr-channel",
  "fr-core",
+ "fr-front",
  "fr-term",
  "fr-ui",
  "fr-webview",

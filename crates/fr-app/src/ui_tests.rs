@@ -31,6 +31,7 @@ mod preview_diff;
 mod providers;
 mod reach;
 mod remote;
+mod requests;
 mod secrets;
 mod seen;
 mod unwritable;
