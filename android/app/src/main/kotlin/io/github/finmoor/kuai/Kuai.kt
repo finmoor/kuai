@@ -8,6 +8,7 @@ import android.os.SystemClock
 import android.util.Log
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostView
+import io.github.finmoor.kuai.core.FormView
 import io.github.finmoor.kuai.core.JobView
 import io.github.finmoor.kuai.core.Listener
 import io.github.finmoor.kuai.core.PluginPlaces
@@ -35,6 +36,7 @@ class Board : Listener {
     private val _waiting = MutableStateFlow<List<WaitingRow>>(emptyList())
     private val _places = MutableStateFlow<Map<String, PluginPlaces>>(emptyMap())
     private val _jobs = MutableStateFlow<List<JobView>>(emptyList())
+    private val _form = MutableStateFlow<FormView?>(null)
     val hosts: StateFlow<List<HostView>?> = _hosts
     val sessions: StateFlow<Map<String, List<SessionGroup>>> = _sessions
 
@@ -54,6 +56,9 @@ class Board : Listener {
 
     /** 插件正在做的（做得久的才有） */
     val jobs: StateFlow<List<JobView>> = _jobs
+
+    /** 插件要人填的，一次一张 */
+    val form: StateFlow<FormView?> = _form
 
     override fun hostsChanged(hosts: List<HostView>) {
         _hosts.value = hosts
@@ -93,6 +98,10 @@ class Board : Listener {
 
     override fun jobsChanged(jobs: List<JobView>) {
         _jobs.value = jobs
+    }
+
+    override fun formAsked(form: FormView?) {
+        _form.value = form
     }
 
     /** 答了（或取消了）：从列表里去掉，交回核心。 */

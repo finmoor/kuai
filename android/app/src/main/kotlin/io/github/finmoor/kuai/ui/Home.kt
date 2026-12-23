@@ -39,6 +39,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -107,6 +108,7 @@ fun App(app: Kuai) {
     val prompts by app.board.prompts.collectAsState()
     val waiting by app.board.waiting.collectAsState()
     val places by app.board.places.collectAsState()
+    val asked by app.board.form.collectAsState()
     val decided by app.notifier.decided.collectAsState()
     val openRequest by app.openRequest.collectAsState()
     val picked by app.current.collectAsState()
@@ -445,6 +447,8 @@ fun App(app: Kuai) {
             desk.nav.pages.lastOrNull()?.let { FilePageHost(desk.nav, it) }
             if (desk.covers == 0) DeskLayer(desk, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 52.dp))
         }
+        // 插件做到一半要人填的
+        asked?.let { form -> if (core != null) key(form.id) { PluginAskSheet(core, form) } }
         // kuaid 替 ssh 问的话（主机密钥、密码）：一次一个，先来的先问
         val prompt = prompts.firstOrNull()
         if (prompt != null && core != null) {
