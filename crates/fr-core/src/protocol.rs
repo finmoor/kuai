@@ -341,6 +341,8 @@ pub mod method {
     /// 马上休眠 AI 会话（`{ "id" }`，能力 `sleep_now`）：AI 在工作、等确认，输入区有没发的字，下面有命令在
     /// 跑时不休眠，回 `conflict` 和原因
     pub const SESSION_SLEEP: &str = "session.sleep";
+    /// 往终端会话的输入框里插一段字，不按回车（[`super::SessionInsert`]）
+    pub const SESSION_INSERT: &str = "session.insert";
     pub const SESSION_DIR: &str = "session.dir";
     /// 会话里写过、提到的文件和网址（[`crate::mentions::MentionsAsk`]，回 [`crate::mentions::Mentions`]）
     pub const SESSION_MENTIONS: &str = "session.mentions";
@@ -2126,6 +2128,18 @@ impl TermInfo {
     pub fn blank(&self) -> bool {
         self.talk.as_ref().is_some_and(|talk| talk.blank)
     }
+
+    /// 有对话：里面跑着、休眠前跑着 Kuai 认得的 AI 程序。
+    pub fn talks(&self) -> bool {
+        self.talk.is_some() || (self.slept.as_ref()).is_some_and(|slept| slept.talk().is_some())
+    }
+}
+
+/// `session.insert`：去掉控制字符和末尾的换行再插（见 [`crate::keys::insertable`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInsert {
+    pub term: String,
+    pub text: String,
 }
 
 /// 休眠了的终端（[`TermInfo::slept`]）：里面的 AI 程序结束了，会话和最后的画面留着（接上时照常还原），

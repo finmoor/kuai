@@ -410,6 +410,14 @@ pub(super) fn simple(shared: &Shared, request: &Request) -> Result<Value> {
         m::PING => Ok(json!({})),
         m::DAEMON_INFO => Ok(serde_json::to_value(shared.info())?),
         "state.get" => Ok(serde_json::to_value(shared.workspaces.get())?),
+        m::SESSION_INSERT => {
+            let ask: fr_core::protocol::SessionInsert =
+                serde_json::from_value(request.params.clone()).map_err(bad)?;
+            let session = shared.terms.get(&ask.term).filter(|term| term.is_alive());
+            let session = session.ok_or_else(|| gone(tr("会话已结束")))?;
+            session.insert(&ask.text);
+            Ok(json!({}))
+        }
         m::SSH_SECRET_SET | m::SSH_SECRET_DELETE => {
             let host = param("host").filter(|host| !host.is_empty());
             let host = host.ok_or_else(|| bad_param("host"))?;

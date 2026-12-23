@@ -1273,6 +1273,13 @@ impl Connection {
         async move { call.await.map(|_| ()) }.boxed()
     }
 
+    /// 往终端会话的输入框里插一段字，不按回车（插件回的 [`fr_core::plugins::Insert`]）。
+    pub fn session_insert(&self, term: &str, text: &str) -> BoxFuture<'static, Result<()>> {
+        let params = json!({ "term": term, "text": text });
+        let call = self.call(m::SESSION_INSERT, params, Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// 会话不再算从预设开的（程序没起来，只是个 shell）：不叫预设的名字。
     pub fn session_drop_start(&self, id: &str) -> BoxFuture<'static, Result<()>> {
         self.session_set(json!({ "id": id, "start": null }))
