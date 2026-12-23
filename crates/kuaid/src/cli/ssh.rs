@@ -13,6 +13,7 @@ use fr_core::protocol::{
     SshImported, SshKey, method as m,
 };
 use fr_core::secrets::SecretRef;
+use fr_core::ssh::Target;
 use fr_core::ssh_import::{Batch, Candidate, Source};
 use fr_core::store::{Connect, Forward, ForwardKind, Group, Host, Key, Op, Snippet, Store};
 use fr_core::tf;
@@ -502,7 +503,7 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                 host.name = name;
             }
             if let Some(destination) = destination {
-                host.destination = destination;
+                host.destination = Target::parse(&destination).compose();
             }
             edit_host(&store, &mut host, &fields)?;
             edit_connect(client, &mut host, &fields)?;
@@ -534,7 +535,7 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                 host.name = name;
             }
             if let Some(destination) = destination {
-                host.destination = destination;
+                host.destination = Target::parse(&destination).compose();
             }
             edit_host(&store, &mut host, &fields)?;
             edit_connect(client, &mut host, &fields)?;

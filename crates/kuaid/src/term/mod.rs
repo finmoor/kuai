@@ -1302,9 +1302,10 @@ pub fn add_kuai_env(env: &mut Vec<(String, String)>) {
 }
 
 /// 会话的名字记成什么：Windows 上同一个目录有几种写法，统一成一种（见
-/// [`fr_core::dir::windows_key`]），本机的 Kuai 和别的电脑上的 Kuai 接上的才是同一个。
+/// [`fr_core::dir::windows_key`]），本机的 Kuai 和别的电脑上的 Kuai 接上的才是同一个。SSH 会话的不是目录，
+/// 后面是主机的编号：自动列出的分大小写，照原样。
 pub fn session_key(key: &str) -> String {
-    match cfg!(windows) {
+    match cfg!(windows) && !key.starts_with(fr_core::protocol::SSH_KEY) {
         true => fr_core::dir::windows_key(key),
         false => key.to_string(),
     }
@@ -2591,6 +2592,16 @@ pub(crate) mod tests {
     use super::*;
     use fr_core::protocol;
     use std::io::{BufReader, PipeReader};
+
+    #[test]
+    fn 会话的名字_目录统一写法_主机的编号照原样() {
+        assert_eq!(session_key("ssh/net.list.nWeb"), "ssh/net.list.nWeb");
+        let dir = match cfg!(windows) {
+            true => "c:/work/app",
+            false => "C:\\Work\\App",
+        };
+        assert_eq!(session_key("C:\\Work\\App"), dir);
+    }
 
     /// 假的伪终端：记下写给它的东西，输出和结束由测试自己喂。
     #[derive(Default)]

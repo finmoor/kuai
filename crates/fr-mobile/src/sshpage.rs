@@ -117,6 +117,8 @@ pub struct SshHostDetail {
     pub way: HostWay,
     /// 连着几个
     pub live: u32,
+    /// 没连着时的状态：「未连接」，自动列出的写来源说的「在线」「离线」
+    pub state: String,
     /// 自动列出的：来源的名字；自己加的是空的
     pub source: String,
     pub rows: Vec<RemoteRow>,
@@ -258,15 +260,22 @@ impl Core {
         let made = |board: &Board, webs: &Webs| {
             let now = now_ms() / 1000;
             let detail = board.ssh_detail(&id, &me, now, conn.is_some(), &stored)?;
+            let found = board.store().found_by(&id);
             Some(SshHostDetail {
                 live: detail.live as u32 + u32::from(conn.is_some() && webs.up(&id)),
                 id: detail.id,
                 name: detail.name,
-                source: (board.store().found_by(&id))
-                    .map(|found| found.shown().to_string())
-                    .unwrap_or_default(),
+                source: found.map_or_else(String::new, |found| found.shown().to_string()),
+                state: tr(match found.map(|found| found.off.contains(&id)) {
+                    None => "未连接",
+                    Some(false) => "在线",
+                    Some(true) => "离线",
+                })
+                .to_string(),
                 way: detail.way,
+                // 状态已经写了
                 rows: (detail.rows.into_iter())
+                    .filter(|[name, ..]| name != tr("状态"))
                     .map(|[name, value, from]| RemoteRow { name, value, from })
                     .collect(),
             })

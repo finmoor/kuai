@@ -395,7 +395,12 @@ private fun TermView(
                                 )
                             }
                         }
-                        is TermPhase.Lost -> Strip(R.drawable.ic_cloud_off, stringResource(R.string.term_lost))
+                        is TermPhase.Lost -> Strip(
+                            R.drawable.ic_cloud_off,
+                            stringResource(R.string.term_lost),
+                            action = onReconnect?.let { stringResource(R.string.reconnect) },
+                            onAction = { onReconnect?.invoke() },
+                        )
                         is TermPhase.Live -> {}
                     }
                 }
