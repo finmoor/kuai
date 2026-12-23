@@ -306,7 +306,7 @@ impl Core {
 
     /// 插件 `name` 能复制到哪几台：`host` 以外的各台主机（一起问，等最慢的一台）。
     pub fn plugin_copy_hosts(&self, host: String, name: String) -> Vec<CopyHost> {
-        let asks = (self.inner.host_views().into_iter())
+        let asks = (self.inner.host_views().0.into_iter())
             .filter(|one| one.id != host)
             .map(|one| {
                 let conn = self.inner.conn_of(&one.id);
@@ -339,7 +339,7 @@ impl Core {
     /// 把插件 `name` 复制到主机 `to`；到了那边是「未确认」。
     pub fn plugin_copy(&self, host: String, name: String, to: String) -> Result<(), CoreError> {
         let (from, to) = (self.live(&host)?, self.live(&to)?);
-        let shown = (self.inner.host_views().into_iter())
+        let shown = (self.inner.host_views().0.into_iter())
             .find(|one| one.id == host)
             .map_or(host, |one| one.name);
         runtime().block_on(from.plugin_copy(&shown, &name, to))?;

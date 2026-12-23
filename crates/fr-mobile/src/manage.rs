@@ -8,6 +8,7 @@ use fr_channel::TermItem;
 use fr_core::i18n::tr;
 use fr_core::protocol::{ARCHIVE_TERM, CAP_HANDOFF, SessionStart, TermLaunch, TermOpen};
 use fr_core::task;
+use fr_front::remote::RemoteRow;
 use futures::StreamExt as _;
 
 use crate::app::{Core, CoreError, HUB};
@@ -56,6 +57,8 @@ pub struct HostDetail {
     pub kuaid: String,
     /// 连着时这次连上用了多久（「用时 1.2 秒」）；不知道是空的
     pub took: String,
+    /// 不经 SSH 的（插件的接入方式）：接入方式、填了的各格，代替地址和用户名
+    pub rows: Vec<RemoteRow>,
 }
 
 #[uniffi::export]
@@ -254,6 +257,7 @@ impl Core {
                 )
             })
             .unwrap_or_default();
+        let rows = self.inner.origin(&host).rows;
         self.inner.with_hosts(|config, servers| {
             let hub = config.hub.as_ref()?;
             if host == HUB {
@@ -270,6 +274,7 @@ impl Core {
                     via: String::new(),
                     kuaid,
                     took,
+                    rows,
                 });
             }
             let server = servers.iter().find(|server| server.id == host)?;
@@ -289,6 +294,7 @@ impl Core {
                 via: hub.name.clone(),
                 kuaid,
                 took,
+                rows,
             })
         })
     }
