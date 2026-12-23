@@ -177,8 +177,22 @@ pub(super) fn view_item(
     })
 }
 
-/// 文件交给别处看的几项：网页、SVG「在浏览器中打开」，Markdown「打开预览」，都有「用默认程序打开」。
-pub(super) fn open_items(menu: PopupMenu, view: &WeakEntity<RepoView>, path: &str) -> PopupMenu {
+/// 文件交给别处看的几项：网页、SVG「在浏览器中打开」，Markdown、有插件能预览的文字「打开预览」，不止一个插件
+/// 能打开的「打开方式」，都有「用默认程序打开」（压缩包里的没有）。
+pub(super) fn open_items(
+    menu: PopupMenu,
+    view: &WeakEntity<RepoView>,
+    path: &str,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let Some(this) = view.upgrade() else {
+        return menu;
+    };
+    let (by, inside) = {
+        let this = this.read(cx);
+        (this.opener_of(path), this.files.archive_of(path).is_some())
+    };
     let item = |label, run| view_item(view, label, run);
     let mut menu = menu;
     if fr_ui::open_with::is_web(path) {
@@ -188,18 +202,98 @@ pub(super) fn open_items(menu: PopupMenu, view: &WeakEntity<RepoView>, path: &st
             Box::new(move |this, window, cx| this.open_in_browser(path.clone(), window, cx)),
         ));
     }
-    if fr_ui::open_with::is_markdown(path) {
+    let text = super::files::classify(path) == super::files::Class::Text;
+    if fr_ui::open_with::is_markdown(path) || (by.kind == "preview" && text) {
         let path = path.to_string();
         menu = menu.item(item(
             tr("打开预览"),
-            Box::new(move |this, window, cx| this.preview_markdown(path.clone(), window, cx)),
+            Box::new(move |this, window, cx| this.preview_file(path.clone(), window, cx)),
         ));
+    }
+    if by.choices.len() > 1 {
+        let view = view.clone();
+        menu = menu.submenu(tr("打开方式"), window, cx, move |menu, _, _| {
+            by.choices.iter().fold(menu, |menu, one| {
+                let (view, extension, key) = (view.clone(), by.extension.clone(), one.key.clone());
+                menu.item(
+                    PopupMenuItem::new(one.label.clone())
+                        .checked(one.key == by.key)
+                        .on_click(move |_, window, cx| {
+                            let (extension, key) = (extension.clone(), key.clone());
+                            view.update(cx, |this, cx| {
+                                this.pick_opener(extension, key, window, cx)
+                            })
+                            .ok();
+                        }),
+                )
+            })
+        });
+    }
+    if inside {
+        return menu;
     }
     let path = path.to_string();
     menu.item(item(
         tr("用默认程序打开"),
         Box::new(move |this, window, cx| this.open_with_default(path.clone(), window, cx)),
     ))
+}
+
+/// 压缩包里的一行（`dir`：是目录）、正看着的一个文件（顶栏「⋯」，`open` 为假）的菜单：只读，也没有历史。
+pub(super) fn inside_menu(
+    menu: PopupMenu,
+    view: &WeakEntity<RepoView>,
+    path: &str,
+    (dir, open): (bool, bool),
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let item = |label, run| view_item(view, label, run);
+    let mut menu = menu;
+    if !dir {
+        if open {
+            let path = path.to_string();
+            menu = menu.item(item(
+                tr("打开"),
+                Box::new(move |this, window, cx| this.open_file(path.clone(), false, window, cx)),
+            ));
+        }
+        menu = open_items(menu, view, path, window, cx).separator();
+    }
+    let (full, relative, download) = (path.to_string(), path.to_string(), path.to_string());
+    let menu = menu
+        .item(item(
+            tr("复制路径"),
+            Box::new(move |this, _, cx| this.copy_path(&full, false, cx)),
+        ))
+        .item(item(
+            tr("复制相对路径"),
+            Box::new(move |this, _, cx| this.copy_path(&relative, true, cx)),
+        ));
+    if dir {
+        return menu;
+    }
+    menu.item(item(
+        tr("下载…"),
+        Box::new(move |this, window, cx| this.download_file(download.clone(), window, cx)),
+    ))
+}
+
+/// 菜单最下面加上插件对这个文件的命令。
+pub(super) fn file_commands(
+    menu: PopupMenu,
+    view: &Entity<RepoView>,
+    path: &str,
+    cx: &App,
+) -> PopupMenu {
+    let state = view.read(cx);
+    let target = fr_core::plugins::Target {
+        kind: "file".to_string(),
+        path: state.full_path(path),
+        ..Default::default()
+    };
+    let machine = fr_ui::machines::machine_of(&state.entry).to_string();
+    fr_ui::plugin_commands::items(menu, &state.app, &machine, target, cx)
 }
 
 /// 树里一行（或者空白处，`row` 为 None）的右键菜单。
@@ -211,6 +305,12 @@ pub(super) fn tree_menu(
         let Some(this) = view.upgrade() else {
             return menu;
         };
+        if row.as_ref().is_some_and(|row| row.note.is_some()) {
+            return menu;
+        }
+        if let Some(row) = row.as_ref().filter(|row| row.inside) {
+            return inside_menu(menu, &view, &row.path, (row.dir, true), window, cx);
+        }
         let remote = this.read(cx).entry.server.is_some();
         // 不是仓库的目录没有历史
         let plain = this.read(cx).is_plain();
@@ -230,11 +330,15 @@ pub(super) fn tree_menu(
                 row.path.clone(),
             );
             let changed = this.read(cx).files.mark(&row.path).is_some();
+            let zip = row.zip;
             menu = menu.item(item(
                 tr("打开"),
-                Box::new(move |this, window, cx| this.open_file(open.clone(), false, window, cx)),
+                Box::new(move |this, window, cx| match zip {
+                    true => this.go_to_dir(open.clone(), window, cx),
+                    false => this.open_file(open.clone(), false, window, cx),
+                }),
             ));
-            menu = open_items(menu, &view, &row.path);
+            menu = open_items(menu, &view, &row.path, window, cx);
             menu = menu.separator();
             if changed {
                 menu = menu.item(item(
@@ -372,18 +476,10 @@ pub(super) fn tree_menu(
                 tr("删除…"),
                 Box::new(move |this, window, cx| this.delete_dialog(delete.clone(), window, cx)),
             ));
-        if row.dir {
-            return menu;
+        match row.dir {
+            true => menu,
+            false => file_commands(menu, &this, &row.path, cx),
         }
-        let state = this.read(cx);
-        let target = fr_core::plugins::Target {
-            kind: "file".to_string(),
-            path: state.full_path(&row.path),
-            ..Default::default()
-        };
-        let machine = fr_ui::machines::machine_of(&state.entry).to_string();
-        let app = state.app.clone();
-        fr_ui::plugin_commands::items(menu, &app, &machine, target, cx)
     }
 }
 
@@ -412,9 +508,43 @@ impl RepoView {
         self.select_change(&path, cx);
     }
 
-    /// 新建、上传到哪：选中的是目录就是它，是文件就是它所在的目录，没选是仓库根。
+    /// 主机上谁打开 `path`。
+    pub(super) fn opener_of(&self, path: &str) -> fr_core::offers::OpenedBy {
+        let host = self.channel.as_ref().map(|channel| channel.machine());
+        fr_core::offers::opened_by(&host.unwrap_or_default(), path)
+    }
+
+    /// 换一个插件打开这种文件，记在主机上。
+    fn pick_opener(
+        &mut self,
+        extension: String,
+        offer: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((channel, _)) = self.files_channel() else {
+            return;
+        };
+        let set = channel.set_opener(fr_core::plugins::Opener { extension, offer });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Err(err) = set.await {
+                let err = fr_core::protocol::ApiError::from_anyhow(&err).message;
+                this.update_in(cx, |this, window, cx| {
+                    this.files_error(tf!("保存失败：{err}", err), window, cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// 新建、上传到哪：选中的是目录就是它，是文件就是它所在的目录，没选是仓库根。压缩包里的只读，落在
+    /// 压缩包旁边。
     pub(super) fn target_dir(&self) -> String {
         match &self.files.selected {
+            Some(path) if self.files.archive_of(path).is_some() => {
+                self.files.dir_beside(path).to_string()
+            }
             Some(path) if self.files.is_dir(path) => path.clone(),
             Some(path) => split(path).0.to_string(),
             None => String::new(),

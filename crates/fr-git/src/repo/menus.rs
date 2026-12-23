@@ -1098,13 +1098,17 @@ impl RepoView {
             let source = super::patch_io::entry_source(area, std::slice::from_ref(&entry));
             menu = super::patch_io::patch_items(menu.separator(), &view, source).separator();
             let menu = menu.item(copy_item(tr("复制路径"), entry.path.clone()));
-            super::custom::items(
+            let menu = super::custom::items(
                 menu,
                 &view,
                 fr_ui::presets::Place::File,
                 super::custom::At::file(&entry.path),
                 cx,
-            )
+            );
+            match view.upgrade().filter(|_| !entry.submodule) {
+                Some(this) => super::files_ops::file_commands(menu, &this, &entry.path, cx),
+                None => menu,
+            }
         })
     }
 
