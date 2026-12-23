@@ -489,14 +489,14 @@ const SPLIT_MIN = 560;
 
 /** 量改动卡片多宽：并排放不下时返回上下排，加一条「改动区过窄，暂用上下排列。」和「仍然并排」
  * （同电脑版 narrow_split_strip）。返回 [实际并排吗, 挂到卡片上的 ref, 那一条]。 */
-export function useFitSplit(wanted: boolean): [boolean, (el: HTMLElement | null) => void, ComponentChildren] {
+export function useFitSplit(wanted: boolean, tightText = t("改动区过窄，暂用上下排列。")): [boolean, (el: HTMLElement | null) => void, ComponentChildren] {
   const [width, ref] = useWidth();
   const [forced, setForced] = useState(false);
   const tight = wanted && !forced && !narrow.value && width > 0 && width < SPLIT_MIN;
   const strip = tight ? (
     <div class="dnarrow">
       <Icon name="info" />
-      <span class="tx">{t("改动区过窄，暂用上下排列。")}</span>
+      <span class="tx">{tightText}</span>
       <button class="btn" onClick={() => setForced(true)}>
         {t("仍然并排")}
       </button>

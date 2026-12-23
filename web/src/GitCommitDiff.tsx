@@ -1,5 +1,5 @@
 // 提交详情右边：这个提交的全部改动叠着显示（同电脑版 history.rs 的 load_details）。点左边的文件滚到它那里；
-// 图片文件点了看图片对比，「返回全部改动」回来。文件历史里只取那个路径的改动；按这个路径取不到（改名前的
+// 图片文件点了看图片对比，「返回全部改动」回来；插件能预览的，头上有「预览」。文件历史里只取那个路径的改动；按这个路径取不到（改名前的
 // 提交）或取出来是新增文件而下面还有更早的提交（改名的那个提交）时，取全部改动并说明。
 
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -10,6 +10,7 @@ import { FindBar, FindToggle, useFind } from "./GitFind";
 import { diffWhole, diffWs, toggleDiffWhole, toggleDiffWs, WHOLE_FILE, type DiffView, type FileView } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { canPreview, facesOf } from "./PreviewDiff";
 import { connection } from "./state";
 import { reason } from "./ui";
 
@@ -37,6 +38,8 @@ export function CommitDiff(props: {
   /** 文件历史里下面还有更早的提交 */
   older: boolean;
   reveal: Reveal | null;
+  /** 看一个文件预览的对比 */
+  onPreview: (path: string) => void;
   onClose?: () => void;
 }) {
   const { repo, commit } = props;
@@ -145,7 +148,16 @@ export function CommitDiff(props: {
         {now?.error && <div class="dnote bad">{now.error}</div>}
         {now?.files && files.length === 0 && <div class="dnote">{diffWs.value ? t("忽略空白后无差异") : t("没有内容改动")}</div>}
         {files.map((one, at) => (
-          <FileSection key={`${one.old_path ?? ""}>${one.path}`} file={one} at={at} base={bases[at]} split={split} find={find.marks} force={at === hitFile} />
+          <FileSection
+            key={`${one.old_path ?? ""}>${one.path}`}
+            file={one}
+            at={at}
+            base={bases[at]}
+            split={split}
+            find={find.marks}
+            force={at === hitFile}
+            onPreview={() => props.onPreview(one.path)}
+          />
         ))}
       </div>
     </div>
@@ -159,7 +171,15 @@ function fileOfRow(bases: number[], row: number): number {
 }
 
 /** 叠着显示的一个文件：滚到附近才画正文（大提交不一下子画几万行），没画时按行数占着高度。 */
-function FileSection(props: { file: FileView; at: number; base: number; split: boolean; find: ReturnType<typeof useFind>["marks"]; force: boolean }) {
+function FileSection(props: {
+  file: FileView;
+  at: number;
+  base: number;
+  split: boolean;
+  find: ReturnType<typeof useFind>["marks"];
+  force: boolean;
+  onPreview: () => void;
+}) {
   const { file } = props;
   const box = useRef<HTMLDivElement>(null);
   const [seen, setSeen] = useState(false);
@@ -182,6 +202,14 @@ function FileSection(props: { file: FileView; at: number; base: number; split: b
           <>
             <span class="pm plus">+{file.added}</span>
             <span class="pm minus">−{file.removed}</span>
+          </>
+        )}
+        {canPreview(file.path, file.old_path) && (
+          <>
+            <span class="sp" />
+            <button class="btn ghost" onClick={props.onPreview}>
+              {facesOf(file.path, file.old_path)[0]}
+            </button>
           </>
         )}
       </div>

@@ -4,7 +4,7 @@
 
 [连接方式](connect.md#文件视图)的文件视图也用这里的 `files.*`，那边能写。
 
-用在命令行 `kuai fs list`、`stat`、`read`、`preview`，路径写成 `dist.zip/里面的路径`；AI 程序也用这几条。
+用在文件页（在文件树里展开）和命令行 `kuai fs list`、`stat`、`read`、`preview`，路径写成 `dist.zip/里面的路径`；AI 程序也用这几条。
 
 外挂插件：[`archive`](../extra/archive)，zip、tar、tar.gz、tgz。
 

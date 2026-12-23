@@ -39,7 +39,7 @@ import {
   type Area,
   type FileRow,
 } from "./gitState";
-import { openInFiles } from "./filesState";
+import { fullPath, openInFiles } from "./filesState";
 import { COMMIT_HOOKS, commitFailedWithoutHook, conflictTake, hooksPresent, newBranch, opAbort, opContinue, opSkip, push, sideLabels, stashPush } from "./gitActions";
 import { activityOpen } from "./gitActivity";
 import { commitMessage, notifyWritten, undoPoint } from "./gitCurate";
@@ -47,9 +47,11 @@ import { openFixup } from "./FixupDialog";
 import { Badge, DiffBody, DiffHead, SplitToggle, useFitSplit, useSplit } from "./GitDiff";
 import { FindBar, FindToggle, useFind } from "./GitFind";
 import { FileList, fileTree, setFileTree, treeIndent } from "./GitTree";
-import { WsNote } from "./GitFileDiff";
+import { cardKeys, WsNote } from "./GitFileDiff";
 import { connection, generation, go, keyed, narrow, type Call } from "./state";
 import { encodePath } from "./gitHistory";
+import { commandItems } from "./pluginCommands";
+import { FaceBar, PreviewDiff, useFace } from "./PreviewDiff";
 import { applyFromClipboard, copyPatch, dropPatch, exportPatch, patchItems, pickPatchFile, type PatchSource } from "./gitPatch";
 import { confirm, confirmAlt, fail, form, Item, menu, MidName, Popup, Sash, say, useSize, useWidth, type MenuEntry } from "./ui";
 
@@ -236,8 +238,13 @@ function patchMenu(list: { unstaged: FileRow[]; unstaged_total: number; staged_t
 }
 
 function rowMenu(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
-  const custom = picked.length > 1 || row.kind === "deleted" ? [] : customItems("file", { file: row.path });
-  return [...rowItems(row, area, picked), ...custom];
+  // 自定义命令、插件的命令只对一个在的文件
+  const one = picked.length <= 1 && row.kind !== "deleted";
+  return [
+    ...rowItems(row, area, picked),
+    ...(one ? customItems("file", { file: row.path }) : []),
+    ...(one && !row.submodule ? commandItems({ kind: "file", path: fullPath(repoPath.value, row.path) }) : []),
+  ];
 }
 
 function rowItems(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
@@ -1440,8 +1447,15 @@ function FileDiff(props: {
   const now = diff.value;
   const pick = selected.value;
   const list = changes.value;
-  const find = useFind(now?.view?.files[0]);
-  const [split, fit, strip] = useFitSplit(props.split);
+  const row = pick && list && (pick.area === "unstaged" ? list.unstaged : list.staged).find((one) => one.path === pick.path);
+  const face = useFace(
+    pick && row && row.kind !== "conflicted" ? { repo: repoPath.value, path: pick.path, old_path: row.old_path, to: pick.area === "unstaged" ? "worktree" : "index" } : null,
+    now?.path === pick?.path && now?.area === pick?.area ? now?.view?.files[0] : null,
+    now?.nth ?? 0,
+  );
+  const viewed = face?.on ? face : null;
+  const find = useFind(viewed ? viewed.text : now?.view?.files[0]);
+  const [split, fit, strip] = useFitSplit(props.split, viewed?.grid ? t("改动区过窄，暂用合并显示。") : undefined);
   if (!pick || !now || !list) {
     // 同电脑版 render_stage_diff：没改动（还没有提交的说「暂无提交」）、在读、没选文件
     const text = !list
@@ -1455,21 +1469,22 @@ function FileDiff(props: {
           : t("选择文件以查看改动");
     return <div class="dcard empty">{text}</div>;
   }
-  const row = (pick.area === "unstaged" ? list.unstaged : list.staged).find((one) => one.path === pick.path);
   const file = now.view?.files[0];
-  const counts = lineCounts.value[pick.area][pick.path];
+  const counts = viewed ? undefined : lineCounts.value[pick.area][pick.path];
   const conflicted = row?.kind === "conflicted";
   const [ours, theirs] = sideLabels();
-  const n = props.picked.length;
+  // 按行暂存只在看文字的那一面
+  const n = viewed ? 0 : props.picked.length;
+  const lines = viewed ? viewed.text : file && !file.binary ? file : null;
   const back = () => (selected.value = null);
   return (
-    <div class="dcard" ref={fit} tabIndex={-1} onKeyDown={conflicted ? undefined : find.keys}>
+    <div class="dcard" ref={fit} tabIndex={-1} onKeyDown={conflicted ? undefined : (event) => cardKeys(event, viewed, find)}>
       <DiffHead
         letter={row?.letter ?? "M"}
         path={pick.path}
         oldPath={row?.old_path}
-        added={file && !file.binary ? file.added : counts?.[0]}
-        removed={file && !file.binary ? file.removed : counts?.[1]}
+        added={lines ? lines.added : counts?.[0]}
+        removed={lines ? lines.removed : counts?.[1]}
         onClose={back}
       >
         {n > 0 && <span class="npick">{tf("已选中 {count} 行", { count: n })}</span>}
@@ -1533,49 +1548,58 @@ function FileDiff(props: {
             {t("取消暂存文件")}
           </button>
         )}
-        {/* 同电脑版：搜索、忽略空白、显示整个文件、并排 */}
-        {!conflicted && (
+        {/* 同电脑版：搜索、忽略空白、显示整个文件、并排；比表格的在它自己的工具栏里 */}
+        {!conflicted && (!viewed || viewed.text) && (
           <>
             <FindToggle find={find} />
-            <button class={`ib ${diffWs.value ? "on" : ""}`} aria-pressed={diffWs.value} title={t("忽略空白")} onClick={toggleDiffWs}>
-              <Icon name="pilcrow" />
-            </button>
-            <button class={`ib ${diffWhole.value ? "on" : ""}`} aria-pressed={diffWhole.value} title={t("显示整个文件")} onClick={toggleDiffWhole}>
-              <Icon name="unfold" />
-            </button>
+            {!viewed && (
+              <>
+                <button class={`ib ${diffWs.value ? "on" : ""}`} aria-pressed={diffWs.value} title={t("忽略空白")} onClick={toggleDiffWs}>
+                  <Icon name="pilcrow" />
+                </button>
+                <button class={`ib ${diffWhole.value ? "on" : ""}`} aria-pressed={diffWhole.value} title={t("显示整个文件")} onClick={toggleDiffWhole}>
+                  <Icon name="unfold" />
+                </button>
+              </>
+            )}
             <SplitToggle split={props.split} toggle={props.toggleSplit} />
           </>
         )}
       </DiffHead>
-      {!conflicted && strip}
-      <div class={`dview ${split ? "split" : ""}`}>
-        {!conflicted && <FindBar find={find} />}
-        {diffWs.value && now.plain && now.view && !conflicted && <WsNote plain={now.plain} shown={now.view.files} />}
-        {now.loading && <div class="dnote">{t("正在读取…")}</div>}
-        {now.error && <div class="dnote bad">{now.error}</div>}
-        {conflicted && <ConflictText path={pick.path} />}
-        {diffWs.value && !now.loading && !now.error && now.view && !file && !conflicted && <div class="dnote">{t("忽略空白后无差异")}</div>}
-        {file && !conflicted && (
-          <DiffBody
-            file={file}
-            area={pick.area}
-            split={split}
-            // 忽略空白时显示的补丁和文件对不上：不能按块、按行操作（同电脑版）
-            actions={
-              diffWs.value
-                ? undefined
-                : {
-                    hunk: (action, hunk) => void applyLines(action, hunk, []),
-                    lines: (action, lines) => void applyLines(action, undefined, lines),
-                  }
-            }
-            onPicked={props.setPicked}
-            find={find.marks}
-            // 批注：已暂存的那份只在文件没有未暂存的改动时能写（不然行号和工作区对不上，同电脑版）
-            notes={pick.area === "unstaged" || !list.unstaged.some((one) => one.path === pick.path)}
-          />
-        )}
-      </div>
+      {!viewed && face && <FaceBar face={face} />}
+      {!conflicted && !viewed && strip}
+      {viewed ? (
+        <PreviewDiff face={viewed} path={pick.path} split={split} wanted={props.split} toggleSplit={props.toggleSplit} strip={strip} find={find} />
+      ) : (
+        <div class={`dview ${split ? "split" : ""}`}>
+          {!conflicted && <FindBar find={find} />}
+          {diffWs.value && now.plain && now.view && !conflicted && <WsNote plain={now.plain} shown={now.view.files} />}
+          {now.loading && <div class="dnote">{t("正在读取…")}</div>}
+          {now.error && <div class="dnote bad">{now.error}</div>}
+          {conflicted && <ConflictText path={pick.path} />}
+          {diffWs.value && !now.loading && !now.error && now.view && !file && !conflicted && <div class="dnote">{t("忽略空白后无差异")}</div>}
+          {file && !conflicted && (
+            <DiffBody
+              file={file}
+              area={pick.area}
+              split={split}
+              // 忽略空白时显示的补丁和文件对不上：不能按块、按行操作（同电脑版）
+              actions={
+                diffWs.value
+                  ? undefined
+                  : {
+                      hunk: (action, hunk) => void applyLines(action, hunk, []),
+                      lines: (action, lines) => void applyLines(action, undefined, lines),
+                    }
+              }
+              onPicked={props.setPicked}
+              find={find.marks}
+              // 批注：已暂存的那份只在文件没有未暂存的改动时能写（不然行号和工作区对不上，同电脑版）
+              notes={pick.area === "unstaged" || !list.unstaged.some((one) => one.path === pick.path)}
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 }

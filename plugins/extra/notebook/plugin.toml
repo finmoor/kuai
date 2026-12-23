@@ -12,3 +12,4 @@ needs_en = "Node.js 18 or later"
 id = "jupyter"
 name = "Jupyter"
 extensions = ["ipynb"]
+first = true

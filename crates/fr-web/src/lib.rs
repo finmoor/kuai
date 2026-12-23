@@ -801,10 +801,23 @@ pub fn file_opening(path: &str) -> String {
     json(&files::opening(path))
 }
 
-/// 主机（握手报的 `machine`）上有插件能预览这个文件：打开它时问 `fs.preview`。
+/// 主机（握手报的 `machine`）上谁打开这个文件（[`fr_core::offers::OpenedBy`]）：当目录打开、有插件能预览，
+/// 或照普通文件。
 #[wasm_bindgen]
-pub fn file_previewable(machine: &str, path: &str) -> bool {
-    fr_core::offers::previewable(machine, path)
+pub fn file_opener(machine: &str, path: &str) -> String {
+    json(&fr_core::offers::opened_by(machine, path))
+}
+
+/// 两版预览比出来的（`fs.preview.diff` 的结果，JSON）里由核心写的字、位置（[`files::ComparedLayout`]）。
+#[wasm_bindgen]
+pub fn compared_layout(compared: &str) -> String {
+    json(&files::compared_layout(compared))
+}
+
+/// 主机上哪些后缀的文件当目录打开（JSON 数组）：文件树照它画。
+#[wasm_bindgen]
+pub fn archive_ends(machine: &str) -> String {
+    json(&fr_core::offers::folders(machine))
 }
 
 /// `fs.preview` 的结果怎么摆：状态条上写什么，各张表的列（[`files::PreviewLayout`]）。

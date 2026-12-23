@@ -8,7 +8,9 @@ import {
   activeDoc,
   activeOf,
   anyDirty,
+  archiveOf,
   checkActive,
+  checkOpener,
   closeDoc,
   collapseAll,
   dirKnown,
@@ -20,9 +22,11 @@ import {
   expandDir,
   filesUrl,
   filter,
+  foldered,
   ftick,
   fullPath,
   ignoredUp,
+  isArchive,
   isDir,
   keepMine,
   marks,
@@ -30,7 +34,11 @@ import {
   newDir,
   newFile,
   openFile,
+  openerKey,
+  openerOf,
   pickFiles,
+  pickOpener,
+  pickSheet,
   pinned,
   readActive,
   readInside,
@@ -38,6 +46,7 @@ import {
   reload,
   remove,
   rename,
+  render,
   reveal,
   save,
   setPreview,
@@ -55,7 +64,9 @@ import {
   treeError,
   treeLoaded,
   treeRows,
+  twoSided,
   upload,
+  viaPlugin,
   type Doc,
   type Opening,
 } from "./filesState";
@@ -123,9 +134,9 @@ function findInFile(doc: Doc): void {
   withEditor((loaded) => loaded.find());
 }
 
-/** 切换 Markdown 预览；切回源文件时焦点回编辑器（同电脑版）。 */
+/** 切换源文件、预览；切回源文件时焦点回编辑器（同电脑版）。 */
 function showPreview(doc: Doc, on: boolean): void {
-  setPreview(doc, on);
+  setPreview(doc, on, true);
   if (!on) withEditor((loaded) => loaded.focus());
 }
 
@@ -188,6 +199,9 @@ function goToPinned(dir: string): void {
 function targetDir(): string {
   const sel = treeSel.value;
   if (!sel) return "";
+  // 压缩包里的只读：落在压缩包旁边
+  const zip = archiveOf(sel);
+  if (zip) return split(zip)[0];
   return isDir(sel) ? sel : split(sel)[0];
 }
 
@@ -236,23 +250,55 @@ function openInBrowser(path: string): void {
 const isWeb = (path: string) => opening(path).web;
 const isMarkdown = (path: string) => opening(path).markdown;
 
-/** 网页多「在浏览器中打开」，Markdown 多「打开预览」（电脑版 `open_items`）。 */
+/** 网页多「在浏览器中打开」，Markdown、有插件能预览的文字多「打开预览」（电脑版 `open_items`）；不止一个插件能
+ *  打开的多「打开方式」。 */
 function openItems(path: string): MenuEntry[] {
   const items: MenuEntry[] = [];
+  const by = openerOf(path);
   if (isWeb(path)) items.push({ text: t("在浏览器中打开"), run: () => openInBrowser(path) });
-  if (isMarkdown(path)) items.push({ text: t("打开预览"), run: () => openFile(path, true, true) });
+  if (isMarkdown(path) || (by.kind === "preview" && opening(path).kind === "text")) {
+    items.push({ text: t("打开预览"), run: () => openFile(path, true, true) });
+  }
+  if (by.choices.length > 1) {
+    items.push({
+      text: t("打开方式"),
+      children: by.choices.map((one) => ({ text: one.label, on: one.key === by.key, run: () => void pickOpener(by.extension, one.key) })),
+    });
+  }
   return items;
+}
+
+/** 在树里展开一个压缩包：清掉过滤，选中它。 */
+function openArchive(path: string): void {
+  if (filter.value.trim()) filter.value = "";
+  if (ignoredUp(path) && !showIgnored.value) toggleIgnored();
+  selectInTree(path);
+  expandDir(path);
+  focusTree();
+}
+
+/** 压缩包里的一行的右键菜单：只读，也没有历史。 */
+function insideMenu(repo: string, row: { path: string; dir: boolean }): MenuEntry[] {
+  const { path } = row;
+  return [
+    ...(row.dir ? [] : ([{ text: t("打开"), run: () => openFile(path, true) }, ...openItems(path), { sep: true }] as MenuEntry[])),
+    { text: t("复制路径"), run: () => copy(fullPath(repo, path)) },
+    { text: t("复制相对路径"), run: () => copy(path) },
+    row.dir ? { text: t("下载（打包为 zip）"), run: () => void downloadDir(path) } : { text: t("下载…"), run: () => void download(path) },
+  ];
 }
 
 /** 树的右键菜单（电脑版 `tree_menu`）：`row` 为空是空白处。 */
 function treeMenu(repo: string, row: { path: string; dir: boolean } | null): MenuEntry[] {
+  if (row && archiveOf(row.path)) return insideMenu(repo, row);
   const dir = !row ? "" : row.dir ? row.path : split(row.path)[0];
   // 不是仓库的目录没有历史
   const plain = isPlain(repo);
   const items: MenuEntry[] = [];
   if (row && !row.dir) {
     const { path } = row;
-    items.push({ text: t("打开"), run: () => openFile(path, true) }, ...openItems(path), { sep: true });
+    const open = () => (isArchive(path) ? openArchive(path) : openFile(path, true));
+    items.push({ text: t("打开"), run: open }, ...openItems(path), { sep: true });
     if (marks.value.files[path]) items.push({ text: t("查看改动"), run: () => showChanges(repo, path) });
     if (!plain) {
       items.push(
@@ -305,6 +351,7 @@ function moreMenu(): MenuEntry[] {
 
 /** 顶栏「⋯」（电脑版 `file_head_menu`，服务器上的那份）。 */
 function headMenu(repo: string, path: string): MenuEntry[] {
+  if (archiveOf(path)) return insideMenu(repo, { path, dir: false }).slice(1);
   return [
     ...(isPlain(repo) ? [] : [{ text: t("逐行追溯"), run: () => go(blameUrl(repo, path)) }, { sep: true } as MenuEntry]),
     { text: t("复制路径"), run: () => copy(fullPath(repo, path)) },
@@ -315,6 +362,7 @@ function headMenu(repo: string, path: string): MenuEntry[] {
     { sep: true },
     { text: t("重命名…"), run: () => void rename(path) },
     { text: t("删除…"), run: () => void remove(path, false) },
+    ...commandItems({ kind: "file", path: fullPath(repo, path) }),
   ];
 }
 
@@ -497,14 +545,29 @@ interface Line {
   link: boolean;
   repo: boolean;
   ignored: boolean;
+  /** 当目录打开的文件（压缩包） */
+  zip: boolean;
+  /** 在压缩包里 */
+  inside: boolean;
+  /** 不是文件：正在读，或读不出来的原因 */
+  note?: { text: string; bad: boolean };
   /** 过滤出来的：所在目录 */
   parent?: string;
 }
 
+const indent = (depth: number) => ({ paddingLeft: `${10 + depth * 16}px` });
+
 /** 树上的一行（电脑版 `render_tree_rows`）。 */
 function TreeLine(props: { repo: string; row: Line; active: string }) {
   const { row, repo } = props;
-  const target = row.dir ? row.path : split(row.path)[0];
+  if (row.note) {
+    return (
+      <div class={`fnote in ${row.note.bad ? "bad" : ""}`} style={indent(row.depth)}>
+        {row.note.text}
+      </div>
+    );
+  }
+  const target = row.inside ? split(archiveOf(row.path))[0] : row.dir ? row.path : split(row.path)[0];
   const sel = treeSel.value === row.path;
   const here = !sel && row.path === props.active;
   const mark = row.dir ? undefined : markOf(row.path);
@@ -515,18 +578,17 @@ function TreeLine(props: { repo: string; row: Line; active: string }) {
       data-path={row.path}
       tabIndex={-1}
       class={`tr ftr ${sel ? "on" : here ? "half" : ""} ${row.ignored ? "ign" : ""} ${row.dir && dropAt.value === row.path ? "drop" : ""}`}
-      style={{ paddingLeft: `${10 + row.depth * 16}px` }}
+      style={indent(row.depth)}
       title={row.path}
       onClick={() => {
         treeSel.value = row.path;
-        if (row.dir) toggleDir(row.path);
-        else openFile(row.path, false);
+        press(row, false);
       }}
-      onDblClick={() => !row.dir && openFile(row.path, true)}
+      onDblClick={() => !row.dir && !row.zip && openFile(row.path, true)}
       onContextMenu={(event) => rowMenu(event, repo, row)}
       {...dropProps(target)}
     >
-      {row.dir && <Icon name={row.open ? "down" : "right"} class="cv" />}
+      {(row.dir || (row.zip && !row.parent)) && <Icon name={row.open ? "down" : "right"} class="cv" />}
       {glyph && <Icon name={glyph} />}
       <span class={`nm ${mark ? `k-${mark[1]}` : ""}`}>{row.name}</span>
       {row.parent && (
@@ -541,16 +603,35 @@ function TreeLine(props: { repo: string; row: Line; active: string }) {
   );
 }
 
+/** 点了一行、在它上面按回车：目录、压缩包展开收起（过滤出来的压缩包回到树里展开），文件打开。 */
+function press(row: Line, keep: boolean): void {
+  if (row.zip && filter.value.trim()) openArchive(row.path);
+  else if (row.dir || row.zip) toggleDir(row.path);
+  else openFile(row.path, keep);
+}
+
 /** 树上（或过滤出来）现在列着的行。 */
 function shownLines(): Line[] {
   if (!filter.value.trim()) return treeRows();
-  return (matches() ?? []).map((one) => ({ path: one.path, name: one.name, depth: 0, dir: false, open: false, link: false, repo: false, ignored: !!one.ignored, parent: one.dir || undefined }));
+  return (matches() ?? []).map((one) => ({
+    path: one.path,
+    name: one.name,
+    depth: 0,
+    dir: false,
+    open: false,
+    link: false,
+    repo: false,
+    ignored: !!one.ignored,
+    zip: foldered(one.name),
+    inside: false,
+    parent: one.dir || undefined,
+  }));
 }
 
 /** 树上的键（电脑版 `tree_key`）：上下、翻页、首尾移动，左右收起、展开，回车打开，空格预览，F2 改名，Delete 删除。 */
 function treeKey(event: KeyboardEvent): void {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
-  const rows = shownLines();
+  const rows = shownLines().filter((row) => !row.note);
   if (rows.length === 0) return;
   const at = rows.findIndex((row) => row.path === treeSel.value);
   const cur = at >= 0 ? at : null;
@@ -580,12 +661,12 @@ function treeKey(event: KeyboardEvent): void {
       moveTo(rows.length - 1);
       break;
     case "ArrowRight":
-      if (!row?.dir || row.open) return;
-      toggleDir(row.path);
+      if (!(row?.dir || row?.zip) || row.open) return;
+      press(row, false);
       break;
     case "ArrowLeft": {
       if (!row) return;
-      if (row.dir && row.open) toggleDir(row.path);
+      if (row.open) toggleDir(row.path);
       else {
         // 已经收着的目录、文件：跳到上一层
         const parent = rows.findIndex((one) => one.path === split(row.path)[0]);
@@ -596,15 +677,14 @@ function treeKey(event: KeyboardEvent): void {
     case "Enter":
     case " ":
       if (!row) return;
-      if (row.dir) toggleDir(row.path);
-      else openFile(row.path, event.key === "Enter");
+      press(row, event.key === "Enter");
       break;
     case "F2":
-      if (!row) return;
+      if (!row || row.inside) return;
       void rename(row.path);
       break;
     case "Delete":
-      if (!row) return;
+      if (!row || row.inside) return;
       void remove(row.path, row.dir);
       break;
     default:
@@ -743,8 +823,8 @@ export function FilesSide(props: { at: FilesRoute }) {
               onKeyDown={(event) => {
                 if (event.key === "Escape") filter.value = "";
                 if (event.key === "Enter") {
-                  const first = matches()?.[0];
-                  if (first) openFile(first.path, true);
+                  const first = shownLines()[0];
+                  if (first && filter.value.trim()) press(first, true);
                 }
               }}
             />
@@ -829,15 +909,17 @@ function tagText(letter: string): string {
 function DocHead(props: { doc?: Doc; repo: string }) {
   void ftick.value;
   const { doc, repo } = props;
-  const dir = doc ? split(doc.path)[0] : "";
+  const zip = doc ? archiveOf(doc.path) : "";
+  const dir = doc ? split(zip || doc.path)[0] : "";
   const mark = doc ? markOf(doc.path) : undefined;
   const parts = doc ? doc.path.split("/") : [];
   const text = !!doc && doc.kind === "text" && doc.state === "ready";
   const canSave = !!doc && text && !doc.readonly && !doc.saving && (doc.dirty || doc.gone);
   const saveTip = canSave ? hint("file.save") || undefined : text && !doc.readonly && !doc.saving ? t("无未保存的修改") : undefined;
   const pills: ComponentChildren[] = [];
-  const shown = doc?.state === "ready" && !!doc.shown;
-  if (shown) pills.push(<span class="fpill"><i class="ro" />{t("预览")}</span>);
+  const by = doc?.by.plugin ? tf("由 {plugin} 预览", { plugin: doc.by.plugin }) : undefined;
+  const shown = doc?.state === "ready" && doc.kind === "card" && !!doc.shown;
+  if (shown) pills.push(<span class="fpill" title={by}><i class="ro" />{t("预览")}</span>);
   if (doc?.dirty) pills.push(<span class="fpill"><i class="un" />{t("未保存")}</span>);
   if (doc?.gone) pills.push(<span class="fpill"><i class="k-del" />{t("已删除")}</span>);
   if (doc?.readonly) pills.push(<span class="fpill"><i class="ro" />{t("只读")}</span>);
@@ -868,12 +950,12 @@ function DocHead(props: { doc?: Doc; repo: string }) {
       </span>
       {pills.length > 0 && <span class="fpills">{pills}</span>}
       <span class="sp" />
-      {text && doc.markdown && (
+      {text && twoSided(doc) && (
         <span class="fseg">
           <button class={doc.preview ? "" : "on"} title={doc.preview ? hint("file.preview") || undefined : undefined} onClick={() => doc.preview && showPreview(doc, false)}>
             {t("源文件")}
           </button>
-          <button class={doc.preview ? "on" : ""} title={doc.preview ? undefined : hint("file.preview") || undefined} onClick={() => !doc.preview && showPreview(doc, true)}>
+          <button class={doc.preview ? "on" : ""} title={doc.preview ? by : hint("file.preview") || by} onClick={() => !doc.preview && showPreview(doc, true)}>
             {t("预览")}
           </button>
         </span>
@@ -893,7 +975,7 @@ function DocHead(props: { doc?: Doc; repo: string }) {
       <button class="ib" disabled={!mark} title={mark ? t("在「本地修改」中查看改动") : t("无未提交的改动")} onClick={() => doc && showChanges(repo, doc.path)}>
         <Icon name="fileDiff" />
       </button>
-      <button class="ib" disabled={!doc || isPlain(repo)} title={t("查看改过此文件的提交")} onClick={() => doc && go(fileHistoryUrl(repo, doc.path))}>
+      <button class="ib" disabled={!doc || isPlain(repo) || !!zip} title={t("查看改过此文件的提交")} onClick={() => doc && go(fileHistoryUrl(repo, doc.path))}>
         <Icon name="fileClock" />
       </button>
       <button
@@ -1007,6 +1089,18 @@ function Banners(props: { doc: Doc }) {
       </div>
     );
   }
+  // 插件转的是主机上存着的那份
+  if (doc.dirty && viaPlugin(doc)) {
+    return (
+      <div class="fban ro">
+        <Icon name="info" />
+        <span class="why">{t("预览不含未保存的修改。")}</span>
+        <button class="btn" disabled={doc.saving} onClick={() => void save(doc)}>
+          {t("保存")}
+        </button>
+      </div>
+    );
+  }
   return null;
 }
 
@@ -1035,7 +1129,7 @@ function resolve(dir: string, href: string): string | null {
 async function openLink(path: string): Promise<void> {
   try {
     const stat = await statOf(path);
-    if (stat.dir) {
+    if (stat.dir || (stat.exists && isArchive(path))) {
       selectInTree(path);
       expandDir(path);
     } else if (stat.exists) openFile(path, true, isMarkdown(path));
@@ -1119,6 +1213,7 @@ function ImageView(props: { doc: Doc }) {
 function Card(props: { doc: Doc }) {
   void ftick.value;
   const { doc } = props;
+  const zip = doc.by.kind === "files" && isArchive(doc.path);
   return (
     <div class="fimg">
       <div class="fcard">
@@ -1136,7 +1231,12 @@ function Card(props: { doc: Doc }) {
         </div>
         {doc.note && <p>{doc.note}</p>}
         <div class="fca">
-          <button class="btn pri" onClick={() => void download(doc.path)}>
+          {zip && (
+            <button class="btn pri" onClick={() => openArchive(doc.path)}>
+              {t("在目录树中展开")}
+            </button>
+          )}
+          <button class={zip ? "btn" : "btn pri"} onClick={() => void download(doc.path)}>
             {t("下载…")}
           </button>
         </div>
@@ -1152,8 +1252,9 @@ function StatusBar(props: { doc: Doc }) {
   const { doc } = props;
   const size = doc.stat ? sizeText(doc.stat.size) : "";
   const ready = doc.state === "ready";
+  const turned = doc.kind === "card" || viaPlugin(doc);
   // 预览着的：几行、几页，哪些没给全
-  const note = ready && doc.shown ? [doc.shown.layout.sheets[doc.shown.sheet]?.note, doc.shown.layout.note].filter(Boolean).join(" · ") : "";
+  const note = ready && turned && doc.shown ? [doc.shown.layout.sheets[doc.shown.sheet]?.note, doc.shown.layout.note].filter(Boolean).join(" · ") : "";
   return (
     <div class="fstat">
       {note && (
@@ -1162,7 +1263,7 @@ function StatusBar(props: { doc: Doc }) {
         </span>
       )}
       <span class="sp" />
-      {ready && doc.kind === "text" && (
+      {ready && doc.kind === "text" && !turned && (
         <>
           <span>{tf("行 {line}，列 {column}", { line: doc.line, column: doc.col })}</span>
           <button onClick={() => toggleWrap(doc)}>{doc.wrap ? t("自动换行：开") : t("自动换行：关")}</button>
@@ -1190,7 +1291,18 @@ function DocBody(props: { doc: Doc }) {
         </button>
       </div>
     );
-  } else if (doc.shown) body = <PreviewView doc={doc} shown={doc.shown} rendered={(text, box) => <Rendered doc={doc} text={text} box={box} />} />;
+  } else if ((doc.kind === "card" || viaPlugin(doc)) && doc.shown) {
+    body = <PreviewView path={doc.path} shown={doc.shown} onSheet={(at) => pickSheet(doc, at)} rendered={(text, box) => <Rendered doc={doc} text={text} box={box} />} />;
+  } else if (viaPlugin(doc) && doc.noview) {
+    body = (
+      <div class="fnote2 bad">
+        <span>{doc.noview}</span>
+        <button class="btn sm" onClick={() => void render(doc)}>
+          {t("重试")}
+        </button>
+      </div>
+    );
+  } else if (viaPlugin(doc)) body = <div class="fnote2">{t("正在读取文件…")}</div>;
   else if (doc.kind === "card") body = <Card doc={doc} />;
   else if (doc.kind === "image") body = <ImageView doc={doc} />;
   else if (doc.markdown && doc.preview) body = <Preview doc={doc} />;
@@ -1200,7 +1312,7 @@ function DocBody(props: { doc: Doc }) {
     body = loaded ? <loaded.default doc={doc} /> : <div class="empty" />;
   }
   // 预览 Markdown 时不要状态条：行列、编码说的是源文件
-  const rendered = doc.state === "ready" && doc.kind === "text" && doc.markdown && doc.preview;
+  const rendered = doc.state === "ready" && doc.kind === "text" && doc.markdown && doc.preview && !viaPlugin(doc);
   return (
     <>
       <div class="fbody">{body}</div>
@@ -1242,6 +1354,9 @@ export function FilesPage(props: { at: FilesRoute }) {
     const want = takeWanted(path);
     if (want?.path) selectInTree(want.path);
   }, [opened, path, at.path]);
+  // 插件变了、换了一个打开它
+  const opener = openerKey.value;
+  useEffect(checkOpener, [opener]);
   // 开着的文件被别的程序改了（内容变而改动类型没变的，仓库那边不推）：隔一会儿看一眼
   useEffect(() => {
     if (!opened || !live) return;
@@ -1272,7 +1387,7 @@ export function FilesPage(props: { at: FilesRoute }) {
     const doc = activeDoc();
     if (inEditor()) return false;
     // 纯文字、网页的预览整个都在页面上：用浏览器自己的查找
-    if (doc?.state === "ready" && doc.shown) return askFind(doc.shown) ? undefined : false;
+    if (doc?.state === "ready" && doc.shown && (doc.kind === "card" || viaPlugin(doc))) return askFind(doc.shown) ? undefined : false;
     if (!doc || doc.kind !== "text" || doc.state !== "ready") {
       const box = document.querySelector<HTMLInputElement>(".ffil input");
       if (!box) return false;
@@ -1289,7 +1404,7 @@ export function FilesPage(props: { at: FilesRoute }) {
   });
   useKey("file.preview", () => {
     const doc = activeDoc();
-    if (!doc || doc.kind !== "text" || !doc.markdown) return false;
+    if (!doc || !twoSided(doc)) return false;
     showPreview(doc, !doc.preview);
   });
   useEffect(() => {

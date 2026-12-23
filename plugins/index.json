@@ -351,7 +351,7 @@
       "needs": "Node.js 18 以上",
       "needs_en": "Node.js 18 or later",
       "path": "plugins/extra/notebook",
-      "digest": "1442842551bfde26f659479e1a9b14bc9188acf4be7292a49eaf18a63f7bb58e",
+      "digest": "d8c20d254a1a4002d8ddb94e1b006467fffc0017d828feda4910bb6ae6237cfe",
       "updated": "2026-12-22"
     },
     {

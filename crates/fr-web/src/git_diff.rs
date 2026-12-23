@@ -121,6 +121,40 @@ pub struct ApplyPlan {
     pub done: String,
 }
 
+/// 两版预览的文字比出来的补丁：只看，不能按块、按行操作。
+pub fn text_view(patch: &str) -> DiffView {
+    let mut budget = MAX_INLINE_PAIRS;
+    let files = (patch::parse(patch.as_bytes()).iter())
+        .map(|file| {
+            let hunks: Vec<HunkView> = (file.hunks.iter())
+                .map(|hunk| hunk_view(hunk, &mut budget))
+                .collect();
+            let count = |kind: char| {
+                let lines = hunks.iter().flat_map(|hunk| &hunk.lines);
+                lines.filter(|line| line.k == kind).count() as u32
+            };
+            FileView {
+                path: String::new(),
+                old_path: None,
+                status: Status::Modified,
+                binary: false,
+                submodule: false,
+                combined: false,
+                added: count('+'),
+                removed: count('-'),
+                omitted: None,
+                editable: false,
+                meta: Vec::new(),
+                hunks,
+            }
+        })
+        .collect();
+    DiffView {
+        files,
+        truncated: false,
+    }
+}
+
 impl DiffState {
     /// `ask`：问的时候带的参数；`result`、`payload`：`repo.diff` 的结果和载荷。
     pub fn new(ask: DiffAsk, result: DiffResult, payload: &[u8]) -> DiffState {

@@ -2,7 +2,7 @@
 
 把 Kuai 自己显示不了的文件转成能画的东西：文字、Markdown、表格、网页。插件只管转，画是各端的事。
 
-用在文件页（不是文字、图片的文件）、看改动时的[两版对比](#改动对比)和命令行 `kuai fs preview <路径>`；AI 程序也用这条命令读文件。文字类的文件（`.ipynb`、`.csv`）文件页照原文显示，只有命令行走预览。
+用在文件页（图片除外）、看改动时的[两版对比](#改动对比)和命令行 `kuai fs preview <路径>`；AI 程序也用这条命令读文件。本来就是文字的（`.ipynb`、`.csv`），文件页在源文件和预览之间切换。
 
 外挂插件：[`notebook`](../extra/notebook)，预览 Jupyter 笔记本；[`sqlite`](../extra/sqlite)，预览 SQLite 数据库，用 Python 写的。随 Kuai 提供的 Word、Excel、PowerPoint、CSV 在 [`office`](../builtin/office)。
 
@@ -13,6 +13,7 @@
 id = "jupyter"
 extensions = ["ipynb"]   # 不带点，不分大小写
 name = "Jupyter"         # 是什么文件：写在 kuai plugin list、check 里
+first = true             # 本来就是文字的，也先给预览看；不写先给源文件。用户切换过的照用户的
 ```
 
 几个插件都认同一种扩展名时，另装的先（后装的在前），再是随 Kuai 提供的；当目录打开的（[`[[files]]`](files.md)）在预览前面。用户可以指定：`kuai plugin use .ipynb notebook`，改回自动写 `auto`。

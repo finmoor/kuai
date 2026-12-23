@@ -67,7 +67,7 @@ export const ENTRIES: KeyEntry[] = [
   row("git.branch", "git", tk("新建分支"), "", [], "pass"),
   row("git.find", "git", tk("查找"), tk("Git 页中搜索提交，文件页中查找打开的文件"), ["ctrl-f"], "pass"),
   row("file.save", "file", tk("保存文件"), "", ["ctrl-s"], "pass"),
-  row("file.preview", "file", tk("切换 Markdown 预览"), "", ["ctrl-shift-v"], "pass"),
+  row("file.preview", "file", tk("切换预览"), "", ["ctrl-shift-v"], "pass"),
   row("term.interrupt", "terminal", tk("中断"), tk("选中文字时为复制"), ["ctrl-c"], "fixed"),
   row("term.copy", "terminal", tk("复制"), "", ["ctrl-shift-c"], "fixed"),
   row("term.paste", "terminal", tk("粘贴"), tk("粘贴剪贴板中图片或文件的路径"), ["ctrl-v", "shift-insert"], "fixed"),

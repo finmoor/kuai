@@ -614,6 +614,8 @@ export interface DiffState {
   error: string | null;
   /** 忽略空白时：不忽略的那份增加、删除了几行（算少显示了多少） */
   plain?: [number, number] | null;
+  /** 选中以后重读过几次：二进制的补丁看不出内容变没变，比预览的照它重新比 */
+  nth: number;
 }
 
 export const diff = signal<DiffState | null>(null);
@@ -654,6 +656,7 @@ export async function loadDiff(): Promise<void> {
   }
   const round = ++diffRound;
   const same = diff.value?.area === pick.area && diff.value.path === pick.path;
+  const nth = same && diff.value ? diff.value.nth + 1 : 0;
   let ask: Call;
   try {
     ask = JSON.parse(mine.diff_ask(pick.area, pick.path, diffWhole.value ? WHOLE_FILE : undefined)) as Call;
@@ -664,7 +667,7 @@ export async function loadDiff(): Promise<void> {
     diffCore = null;
     return;
   }
-  if (!same) diff.value = { ...pick, loading: true, view: null, error: null };
+  if (!same) diff.value = { ...pick, loading: true, view: null, error: null, nth };
   try {
     // 忽略空白时另读一份不忽略的（同电脑版 read_patch）
     const plain = diffWs.value ? plainOf(live, ask) : Promise.resolve(null);
@@ -672,13 +675,13 @@ export async function loadDiff(): Promise<void> {
     if (round !== diffRound) return;
     diffCore = new Diff(JSON.stringify(ask.params), JSON.stringify(got.result), got.payload);
     const view = JSON.parse(diffCore.view()) as DiffView;
-    diff.value = { ...pick, loading: false, view, error: null };
+    diff.value = { ...pick, loading: false, view, error: null, nth };
     const counted = await plain;
     if (round === diffRound && counted && diff.value?.view === view) diff.value = { ...diff.value, plain: counted };
   } catch (err) {
     if (round !== diffRound) return;
     diffCore = null;
-    diff.value = { ...pick, loading: false, view: null, error: reason(err) };
+    diff.value = { ...pick, loading: false, view: null, error: reason(err), nth };
   }
 }
 

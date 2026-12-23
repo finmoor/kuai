@@ -118,6 +118,9 @@ pub enum What {
     Preview {
         /// 扩展名，小写、不带点
         extensions: Vec<String>,
+        /// 能当文字打开的（`.ipynb`）也先给预览看
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        first: bool,
     },
     /// 能当目录打开的文件：把它当 `repo` 用 `fs.*` 看里面
     Files {
@@ -214,7 +217,7 @@ impl What {
     /// 能打开哪些后缀的文件；不是打开文件的没有。
     pub fn extensions(&self) -> &[String] {
         match self {
-            What::Preview { extensions } | What::Files { extensions } => extensions,
+            What::Preview { extensions, .. } | What::Files { extensions } => extensions,
             _ => &[],
         }
     }
@@ -431,6 +434,83 @@ pub fn opener_on(host: &str, name: &str) -> Option<Offer> {
     opener(&offers, &crate::program::openers(host), name).cloned()
 }
 
+/// 一个文件在这一端由谁打开（[`opener_on`]），还能换成谁（`plugin.opener.set`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenedBy {
+    /// `files` 当目录打开，`preview` 有预览，空的照普通文件
+    pub kind: String,
+    /// `插件/编号`
+    pub key: String,
+    pub plugin: String,
+    /// 能当文字打开的也先给预览看
+    pub first: bool,
+    /// 认的是哪个后缀
+    pub extension: String,
+    /// 能打开它的几个，照先后；只有一个时没得换
+    pub choices: Vec<OpenChoice>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenChoice {
+    /// `插件/编号`
+    pub key: String,
+    pub label: String,
+}
+
+pub fn opened_by(host: &str, path: &str) -> OpenedBy {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let client = Client::here();
+    let mut offers = crate::program::offers(host);
+    offers.retain(|offer| offer.fits(client));
+    opened_by_of(&offers, &crate::program::openers(host), name)
+}
+
+fn opened_by_of(offers: &[Offer], picks: &BTreeMap<String, String>, name: &str) -> OpenedBy {
+    let (extension, able) = openers(offers, name);
+    let Some(offer) = opener(offers, picks, name) else {
+        return OpenedBy::default();
+    };
+    OpenedBy {
+        kind: offer.what.kind().to_string(),
+        key: offer.key(),
+        plugin: offer.plugin.clone(),
+        first: matches!(offer.what, What::Preview { first: true, .. }),
+        extension,
+        choices: (able.iter())
+            .map(|one| OpenChoice {
+                key: one.key(),
+                label: crate::tf!(
+                    "{name}（{plugin}）",
+                    name = one.shown(),
+                    plugin = one.plugin.as_str()
+                ),
+            })
+            .collect(),
+    }
+}
+
+/// 主机 `host` 上哪些后缀的文件当目录打开：文件树照它画，不用一个个问 [`opened_by`]。
+pub fn folders(host: &str) -> Vec<String> {
+    let client = Client::here();
+    let mut offers = crate::program::offers(host);
+    offers.retain(|offer| offer.fits(client));
+    folders_of(&offers, &crate::program::openers(host))
+}
+
+fn folders_of(offers: &[Offer], picks: &BTreeMap<String, String>) -> Vec<String> {
+    let mut ends: Vec<String> = (offers.iter())
+        .filter(|offer| matches!(offer.what, What::Files { .. }))
+        .flat_map(|offer| offer.what.extensions().iter().cloned())
+        .filter(|end| {
+            let by = opener(offers, picks, &format!("x.{end}"));
+            by.is_some_and(|by| matches!(by.what, What::Files { .. }))
+        })
+        .collect();
+    ends.sort();
+    ends.dedup();
+    ends
+}
+
 /// 主机 `host`（它的标识）上的插件带来的 `kind` 这一种，这一端上有的。
 pub fn of(host: &str, kind: &str) -> Vec<Offer> {
     let client = Client::here();
@@ -631,6 +711,7 @@ mod tests {
         };
         let preview = |list: &[&str]| What::Preview {
             extensions: ends(list),
+            first: false,
         };
         // 编进来的在前，另装的照装的先后
         let all = [
@@ -659,6 +740,35 @@ mod tests {
         // 指定的不在了的照先后；给短的后缀指定的，不抢长的
         assert_eq!(by("x.tar.gz"), Some("zip"));
         assert_eq!(by("x.txt"), None);
+
+        // 各端画的：能换的几个照先后，指定了预览的不再当目录
+        let opened = opened_by_of(&all, &picks, "x.docx");
+        assert_eq!(
+            (opened.kind.as_str(), opened.key.as_str()),
+            ("preview", "p/own")
+        );
+        let keys: Vec<_> = opened.choices.iter().map(|one| one.key.as_str()).collect();
+        assert_eq!(keys, ["p/zip", "p/doc", "p/own"]);
+        assert_eq!(folders_of(&all, &picks), ["tar.gz"]);
+        assert_eq!(folders_of(&all, &BTreeMap::new()), ["docx", "gz", "tar.gz"]);
+        assert_eq!(opened_by_of(&all, &picks, "x.txt"), OpenedBy::default());
+    }
+
+    #[test]
+    fn 先给预览看的_写在清单里() {
+        let own = |first| {
+            offer(
+                "nb",
+                What::Preview {
+                    extensions: vec!["ipynb".into()],
+                    first,
+                },
+            )
+        };
+        assert!(opened_by_of(&[own(true)], &BTreeMap::new(), "a/b.ipynb").first);
+        assert!(!opened_by_of(&[own(false)], &BTreeMap::new(), "b.ipynb").first);
+        let text = serde_json::to_value(own(false)).unwrap();
+        assert!(text.get("first").is_none());
     }
 
     #[test]
