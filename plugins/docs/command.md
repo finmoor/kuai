@@ -4,7 +4,7 @@
 
 菜单里的在最下面一组。命令行：`kuai plugin commands [位置]` 列出来，`kuai plugin run <插件名>/<命令>` 运行一条，后面写对着谁，见[位置](#位置)。
 
-外挂插件：[`permalink`](../extra/permalink)，文件、仓库、提交、分支的菜单里「复制网页链接」；[`todo`](../extra/todo)，会话、文件、仓库、消息、网址的菜单里「添加待办…」，输入框里的 `/todo 买菜`，快速打开里「打开待办」。`kuai plugin new` 生成的也是一条命令。
+外挂插件：[`permalink`](../extra/permalink)，文件、仓库、提交、分支的菜单里「复制网页链接」；[`todo`](../extra/todo)，会话、文件、仓库、消息、网址的菜单里「添加待办…」，输入框里的 `/todo 买菜`，快速打开里「打开待办」；[`prompts`](../extra/prompts)，把存着的提示词插进会话的输入框，插之前问要填的几处。`kuai plugin new` 生成的也是一条命令。
 
 ## 清单
 

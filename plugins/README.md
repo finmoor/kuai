@@ -30,7 +30,7 @@
 | 会话放到容器、沙盒里运行 | [运行环境](docs/runner.md) | [`docker-runner`](extra/docker-runner)：Docker、Podman 容器 |
 | 标题栏里加一个页面 | [页面](docs/page.md) | [`todo`](extra/todo)：待办列表；[`worklog`](extra/worklog)：工时；[`web-page`](extra/web-page)：把一个网页放进来，经主机打开 |
 | 会话的详情里加一节 | [面板](docs/panel.md) | [`session-stats`](extra/session-stats)：按目录统计改动 |
-| 菜单、输入框（打 `/`）、快速打开里加一条命令 | [命令](docs/command.md) | [`permalink`](extra/permalink)：复制网页链接；[`todo`](extra/todo)：添加待办 |
+| 菜单、输入框（打 `/`）、快速打开里加一条命令 | [命令](docs/command.md) | [`permalink`](extra/permalink)：复制网页链接；[`todo`](extra/todo)：添加待办；[`prompts`](extra/prompts)：把提示词插进输入框 |
 | 认出一段字，点了打开 | [链接识别](docs/link.md) | [`issue-links`](extra/issue-links)：工单号、`#12`、提交号 |
 | 输入框里打 `@` 时的候选 | [`@` 候选](docs/mention.md) | [`mention-git`](extra/mention-git)：提交、分支和标签 |
 | 一种 shell 的写法、提示符 | [shell](docs/shell.md) | [`nushell`](extra/nushell)：Nushell |

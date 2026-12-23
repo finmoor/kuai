@@ -69,6 +69,9 @@ pub struct Field {
     /// 选项由插件给（`plugin.field.options`），也能手填。只用在 `text` 上
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub source: bool,
+    /// 能写几行（提示词、说明）。只用在 `text` 上
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multiline: bool,
     /// 决定连到哪（服务器、网址）：改了它，存着的密码类不再作数，要重填。不然改个地址就能把存着的密码
     /// 发到别处
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -170,6 +173,8 @@ pub struct Cell {
     pub advanced: bool,
     /// 选项问插件要，也能手填
     pub source: bool,
+    /// 能写几行
+    pub multiline: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -233,6 +238,7 @@ pub fn cells(fields: &[Field], values: &Values, set: &[String]) -> Vec<Cell> {
                 hint: field.shown_hint().to_string(),
                 advanced: field.advanced,
                 source: field.source,
+                multiline: field.multiline,
             }
         })
         .collect()
@@ -297,6 +303,12 @@ pub fn check_fields(fields: &[Field]) -> Result<(), String> {
         }
         if field.source && field.kind != Kind::Text {
             return Err(tf!("source 只能用于 text 字段：{id}", id = field.id));
+        }
+        if field.multiline && (field.kind != Kind::Text || field.source) {
+            return Err(tf!(
+                "multiline 只能用于没有写 source 的 text 字段：{id}",
+                id = field.id
+            ));
         }
         if field.endpoint && field.kind == Kind::Secret {
             return Err(tf!("endpoint 不能用于 secret 字段：{id}", id = field.id));

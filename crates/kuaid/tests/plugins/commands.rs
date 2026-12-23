@@ -42,6 +42,36 @@ where = ["session"]
     assert!(!screen.contains("两行"), "{screen}");
 }
 
+/// 从消息存成提示词，在输入框里打名称插回来；要填的先问。
+#[test]
+fn 命令_prompts_存_填_插() {
+    let Some(pi) = Pi::new() else { return };
+    let home = &pi.home;
+    home.add("prompts");
+    let term = pi.open("prompts", json!({}));
+    let said = "审查 {{目录=src}}";
+    pi.send(&term, said);
+    pi.said(&term, &format!("收到：{said}"));
+    let items = pi.items(&term);
+    let item = items.iter().rfind(|item| item["kind"] == "user").unwrap();
+    let id = item["id"].as_str().unwrap();
+    let on = |command: &'static str| ["plugin", "run", command, "--session", &term];
+    let save = [&on("prompts/save")[..], &["--message", id, "--answer"]].concat();
+    // 几行的字照样存下
+    let text = "text=审查 {{目录=src}}\n只看改动";
+    let all = [&save[..], &["name=审查", "--answer", text]].concat();
+    assert_eq!(home.kuai(&all), "已存为提示词");
+    // 没有对应的会话画面：写出来，不往终端里贴
+    let insert = [
+        &on("prompts/insert")[..],
+        &["--input", "审", "--answer", "v0=web"],
+    ]
+    .concat();
+    assert_eq!(home.kuai(&insert), "审查 web\n只看改动");
+    let shown = home.kuai(&["plugin", "view", "prompts/prompts"]);
+    assert!(shown.contains("审查") && shown.contains("1"), "{shown}");
+}
+
 /// 各处都有的一条命令，把收到的对象写成一句话。
 const ECHO: (&str, &str) = (
     r#"

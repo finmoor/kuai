@@ -290,11 +290,8 @@ fn open(app: Entity<AppState>, ask: FormAsk, window: &mut Window, cx: &mut App) 
     let first_build = std::cell::Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if first_build.replace(false) {
-            let input = (view.read(cx).form.as_ref()).and_then(|form| {
-                form.read(cx)
-                    .first_input()
-                    .map(|input| input.focus_handle(cx))
-            });
+            let form = view.read(cx).form.as_ref();
+            let input = form.and_then(|form| form.read(cx).first_focus(cx));
             let focus = input.unwrap_or_else(|| view.read(cx).focus.clone());
             focus.focus(window, cx);
         }

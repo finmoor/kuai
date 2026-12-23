@@ -48,6 +48,11 @@ kind = "bool"
 advanced = true            # 不常用的：收进「高级选项」
 
 [[setting]]
+id = "footer"
+label = "结尾附上的说明"
+multiline = true           # 能写几行。只用在没写 source 的 text 上
+
+[[setting]]
 id = "project"
 label = "项目"
 source = true              # 有哪些可选由插件给，见 field.options；也能手填。只用在 text 上
