@@ -1,6 +1,10 @@
 package io.github.finmoor.kuai.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,19 +20,30 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -37,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -81,15 +97,15 @@ fun SelectableBlock(block: MdBlock, modifier: Modifier = Modifier, size: TextUni
 fun MdBlockView(block: MdBlock, color: Color = kuai.fg, size: TextUnit = 15.sp) {
     val p = kuai
     when (block.kind) {
-        MdKind.PARAGRAPH -> Text(spans(block.spans), color = color, fontSize = size, lineHeight = size * 1.6f)
+        MdKind.PARAGRAPH -> SpanText(block.spans, color = color, fontSize = size, lineHeight = size * 1.6f)
         MdKind.HEADING -> {
             val scale = when (block.level.toInt()) {
                 1 -> 1.3f
                 2 -> 1.18f
                 else -> 1.06f
             }
-            Text(
-                spans(block.spans),
+            SpanText(
+                block.spans,
                 color = color,
                 fontSize = size * scale,
                 fontWeight = FontWeight.SemiBold,
@@ -105,13 +121,13 @@ fun MdBlockView(block: MdBlock, color: Color = kuai.fg, size: TextUnit = 15.sp) 
                 lineHeight = size * 1.6f,
                 modifier = Modifier.widthIn(min = 18.dp).padding(end = 6.dp),
             )
-            Text(spans(block.spans), color = color, fontSize = size, lineHeight = size * 1.6f)
+            SpanText(block.spans, color = color, fontSize = size, lineHeight = size * 1.6f)
         }
         // 左边的竖线画在文字底下，不用固有高度量两遍
         MdKind.QUOTE -> {
             val line = p.line
-            Text(
-                spans(block.spans),
+            SpanText(
+                block.spans,
                 color = p.mute,
                 fontSize = size,
                 lineHeight = size * 1.6f,
@@ -147,8 +163,8 @@ private fun MdTable(block: MdBlock, color: Color, size: TextUnit) {
                 row.forEachIndexed { c, cell ->
                     val head = r == 0
                     val font = if (head) size * 0.87f else size * 0.97f
-                    Text(
-                        spans(cell),
+                    SpanText(
+                        cell,
                         color = if (head) p.mute else color,
                         fontSize = font,
                         fontWeight = if (head) FontWeight.Medium else null,
@@ -239,10 +255,99 @@ fun CodeBox(code: String, modifier: Modifier = Modifier) {
     }
 }
 
+/** 长按链接时做什么（会话里弹菜单）；没有的照选字。 */
+internal val LocalLinkHold = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+/** 一段 Markdown 的字，里面的链接能点、能长按。 */
 @Composable
-private fun spans(list: List<MdSpan>): AnnotatedString {
+private fun SpanText(
+    list: List<MdSpan>,
+    color: Color,
+    fontSize: TextUnit,
+    lineHeight: TextUnit,
+    modifier: Modifier = Modifier,
+    fontWeight: FontWeight? = null,
+    textAlign: TextAlign? = null,
+    style: TextStyle = LocalTextStyle.current,
+) {
     val p = kuai
-    return remember(list, p) { annotated(list, p) }
+    val text = remember(list, p) { annotated(list, p) }
+    val taps = remember(text) { if (text.hasLinkAnnotations(0, text.length)) LinkTaps(text) else null }
+    val body = @Composable { at: Modifier ->
+        Text(
+            text,
+            color = color,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = fontWeight,
+            textAlign = textAlign,
+            style = style,
+            onTextLayout = { taps?.layout = it },
+            modifier = at,
+        )
+    }
+    if (taps == null) return body(modifier)
+    val haptics = LocalHapticFeedback.current
+    taps.open = LocalUriHandler.current
+    taps.hold = LocalLinkHold.current?.let { hold ->
+        { url ->
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            hold(url)
+        }
+    }
+    CompositionLocalProvider(LocalUriHandler provides taps) { body(modifier.pointerInput(taps) { watch(taps) }) }
+}
+
+/**
+ * 点的是 `text` 里的哪个链接，自己照字的位置认。Compose 把正好到行尾的链接的点按区域算到了行首：行尾的点不动，点行首的
+ * 开了行尾那个。读屏点的没有位置，照 Compose 的。
+ */
+private class LinkTaps(val text: AnnotatedString) : UriHandler {
+    var open: UriHandler? = null
+    var hold: ((String) -> Unit)? = null
+    var layout: TextLayoutResult? = null
+
+    /** 手指上一次碰着的时候：点的由 [watch] 开，Compose 跟着来的不算 */
+    var touched = 0L
+
+    override fun openUri(uri: String) {
+        if (SystemClock.uptimeMillis() - touched > 500) open?.openUri(uri)
+    }
+
+    fun at(spot: Offset): String? {
+        val layout = layout ?: return null
+        val near = layout.getOffsetForPosition(spot)
+        // 点在字的右半边，回的是后一个字
+        val char = (near - 1..near).firstOrNull {
+            it in text.indices && layout.getBoundingBox(it).let { box -> spot.x >= box.left && spot.x < box.right }
+        } ?: return null
+        if (spot.y < 0 || spot.y > layout.size.height) return null
+        return (text.getLinkAnnotations(char, char + 1).firstOrNull()?.item as? LinkAnnotation.Url)?.url
+    }
+}
+
+private suspend fun PointerInputScope.watch(taps: LinkTaps) = awaitEachGesture {
+    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+    val link = taps.at(down.position)
+    // 按着链接时不选字；滚动照旧
+    if (link != null) down.consume()
+    var moved = false
+    val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+        waitForUpOrCancellation(PointerEventPass.Initial).also { moved = it == null }
+    }
+    taps.touched = SystemClock.uptimeMillis()
+    if (up != null) {
+        if (link == null || taps.at(up.position) != link) return@awaitEachGesture
+        up.consume()
+        taps.open?.openUri(link)
+        return@awaitEachGesture
+    }
+    if (!moved && link != null) taps.hold?.invoke(link)
+    // 长按、滑走了：等到松手
+    do {
+        val held = currentEvent.changes.any { it.pressed } && awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }
+        taps.touched = SystemClock.uptimeMillis()
+    } while (held)
 }
 
 private fun annotated(list: List<MdSpan>, p: Palette): AnnotatedString = buildAnnotatedString {
