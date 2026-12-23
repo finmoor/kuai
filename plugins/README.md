@@ -23,12 +23,12 @@
 | 看托管平台上的合并请求和检查，创建合并请求 | [托管平台](docs/forge.md) | [`github`](extra/github)：GitHub；[`gitlab`](extra/gitlab)：GitLab |
 | 把发生的事发到外面 | [通知渠道](docs/notify.md) | [`ntfy`](extra/ntfy)：发到 ntfy |
 | 自己盯着什么，出了事报 | [通知类型](docs/notice.md) | [`disk-watch`](extra/disk-watch)：磁盘将满 |
-| 发生了事告诉插件 | [订阅](docs/events.md) | 同上 |
+| 发生了事、会话的状态变了告诉插件 | [订阅](docs/events.md) | [`worklog`](extra/worklog)：各仓库每天 AI 工作和等待的时长；`disk-watch` |
 | 叫定时任务运行 | [触发器](docs/trigger.md) | [`http-trigger`](extra/http-trigger)：收到一个 HTTP 请求 |
 | 定时任务运行什么 | [任务种类](docs/job.md) | [`http-check`](extra/http-check)：检查一个网址 |
 | 定时任务运行前后做什么 | [任务步骤](docs/step.md) | [`git-publish`](extra/git-publish)：提交、推送、创建合并请求 |
 | 会话放到容器、沙盒里运行 | [运行环境](docs/runner.md) | [`docker-runner`](extra/docker-runner)：Docker、Podman 容器 |
-| 标题栏里加一个页面 | [页面](docs/page.md) | [`todo`](extra/todo)：待办列表；[`web-page`](extra/web-page)：把一个网页放进来，经主机打开 |
+| 标题栏里加一个页面 | [页面](docs/page.md) | [`todo`](extra/todo)：待办列表；[`worklog`](extra/worklog)：工时；[`web-page`](extra/web-page)：把一个网页放进来，经主机打开 |
 | 会话的详情里加一节 | [面板](docs/panel.md) | [`session-stats`](extra/session-stats)：按目录统计改动 |
 | 菜单、输入框（打 `/`）、快速打开里加一条命令 | [命令](docs/command.md) | [`permalink`](extra/permalink)：复制网页链接；[`todo`](extra/todo)：添加待办 |
 | 认出一段字，点了打开 | [链接识别](docs/link.md) | [`issue-links`](extra/issue-links)：工单号、`#12`、提交号 |

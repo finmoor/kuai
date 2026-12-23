@@ -929,10 +929,14 @@ impl Grants<'_> {
             ],
         };
         points.extend(crate::offers::points(&self.offers));
-        if !self.events.is_empty() {
-            let kinds: Vec<&str> = (self.events.iter())
-                .map(|id| crate::notice::Kind::by_id(id).map_or(id.as_str(), |kind| kind.label()))
-                .collect();
+        if (self.events.iter()).any(|id| id == crate::notice::SESSION) {
+            points.push(tr("可读取各个会话的名称、目录和状态。").to_string());
+        }
+        let kinds: Vec<&str> = (self.events.iter())
+            .filter(|id| *id != crate::notice::SESSION)
+            .map(|id| crate::notice::Kind::by_id(id).map_or(id.as_str(), |kind| kind.label()))
+            .collect();
+        if !kinds.is_empty() {
             points.push(crate::tf!(
                 "可读取这些事件，包括会话、任务的名称和目录：{kinds}。",
                 kinds = kinds.join(tr("、"))
@@ -1629,6 +1633,23 @@ mod tests {
                 "· 文件更改后需重新确认。"
             ]
         );
+    }
+
+    #[test]
+    fn 启用前写明能看到哪些事_会话的状态单独说() {
+        let lines = |events: &[&str]| {
+            let plugin = Plugin {
+                events: events.iter().map(|id| id.to_string()).collect(),
+                ..plugin("log", "", &[], State::Unconfirmed)
+            };
+            confirm_lines(&plugin, "").join("\n")
+        };
+        let state = "· 可读取各个会话的名称、目录和状态。";
+        assert!(lines(&["session"]).contains(state));
+        assert!(!lines(&["session"]).contains("可读取这些事件"));
+        let both = lines(&["ask", "session"]);
+        assert!(both.contains(state) && both.contains("名称和目录：等待确认或回答。"));
+        assert!(!lines(&[]).contains("会话"));
     }
 
     #[test]

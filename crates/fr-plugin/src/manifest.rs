@@ -895,7 +895,9 @@ impl Manifest {
                 Some((plugin, id)) => {
                     valid_name(plugin) && valid_name(id) && plugin != manifest.name
                 }
-                None => fr_core::notice::Kind::by_id(kind).is_some(),
+                None => {
+                    kind == fr_core::notice::SESSION || fr_core::notice::Kind::by_id(kind).is_some()
+                }
             };
             if !known {
                 return Err(tf!("无法订阅 {kind}：没有此类事件，或由插件自己发出", kind));
@@ -1551,7 +1553,7 @@ id = "x"
         let with = |more: &str| Manifest::parse(&format!("{TEXT}\n{more}"));
         let good = with("[[notice]]\nid = \"low\"\nname = \"磁盘将满\"\ndefault = true");
         assert!(good.unwrap().notice[0].default);
-        assert!(with("[events]\nsubscribe = [\"ask\", \"disk-watch/low\"]").is_ok());
+        assert!(with("[events]\nsubscribe = [\"ask\", \"session\", \"disk-watch/low\"]").is_ok());
         assert!(with("[events]\nsubscribe = [\"pi-screen-fix/low\"]").is_err());
         assert!(with("[events]\nsubscribe = [\"plugin\"]").is_err());
     }

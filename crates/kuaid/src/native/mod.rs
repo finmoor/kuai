@@ -1589,7 +1589,8 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
     }
 }
 
-/// 各个对话现在的样子交给 [`notices::Notices`]：等人回答了、一轮做完了的记一件事。
+/// 各个对话、会话现在的样子交给 [`notices::Notices`]：等人回答了、一轮做完了的记一件事，状态变了的交给
+/// 订阅的插件。
 fn observe(inner: &Arc<Inner>, terms: &Registry) {
     let talks: Vec<(String, String, Option<fr_core::agent::Brief>)> = {
         let talks = inner.talks.lock().unwrap_or_else(|e| e.into_inner());
@@ -1610,6 +1611,7 @@ fn observe(inner: &Arc<Inner>, terms: &Registry) {
         })
     };
     inner.notices.observe(&inner.plugins, &talks, &describe);
+    (inner.notices).sessions(&inner.plugins, || terms.sessions());
 }
 
 /// 看一遍各个终端：里面起了认得的 AI 程序的开一个 [`Talk`]，程序退出、换了一个进程的结束原来的。回这次看的进程

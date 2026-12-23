@@ -1,0 +1,28 @@
+# 记下各仓库每天 AI 工作、等待用户各多久。功能点：订阅会话的状态、常驻（plugins/docs/events.md）、页面
+# （plugins/docs/page.md）、命令（plugins/docs/command.md）。
+protocol = 4
+name = "worklog"
+version = "1.0.0"
+about = "统计各仓库每天 AI 工作和等待您的时长"
+about_en = "Tracks how long AI worked and waited for you, per repository and day"
+run = ["node", "main.js"]
+needs = "Node.js 18 以上"
+needs_en = "Node.js 18 or later"
+# 要一直记着各个会话的状态
+resident = true
+
+[events]
+subscribe = ["session"]
+
+[[page]]
+id = "worklog"
+name = "工时"
+name_en = "Work log"
+icon = "icon.svg"
+
+[[command]]
+id = "export"
+name = "导出工时…"
+name_en = "Export work log…"
+where = ["app"]
+icon = "icon.svg"
