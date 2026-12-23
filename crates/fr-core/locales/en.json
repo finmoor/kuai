@@ -5816,6 +5816,7 @@
   "更新失败：{reason}。": "Could not update: {reason}.",
   "更新失败：{reason}。以下是 {ago}的列表。": "Could not update: {reason}. This list is from {ago}.",
   "未找到此连接方式": "Connection type not found",
+  "未找到此来源": "Source not found",
   "留空使用「{label}」": "Leave blank to use “{label}”",
   "留空使用地址": "Leave blank to use the address",
   "或|两者之间": " or ",

@@ -1,22 +1,23 @@
-//! SSH 页：当前主机（发起连接的那台）上存的主机、分组、快捷命令，和它上面已打开的 SSH 终端（电脑上
-//! 开的也在）。手机只连接、添加主机；编辑、删除、文件、端口转发在电脑版中做（原型第二版定的）。
+//! 「远程」页：当前主机（发起连接的那台）上存的主机、插件自动列出的主机、快捷命令，和它上面已打开的终端
+//! （电脑上开的也在）、手机开着的网页视图。怎么排、怎么写由 [`fr_front::ssh`]、[`fr_front::remote`] 算，和网页版、
+//! 电脑版同一套；表单、来源见 [`crate::remote`]。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
-use fr_channel::TermItem;
+use fr_channel::{Connection, TermItem};
 use fr_core::i18n::tr;
-use fr_core::protocol::{Leg, SSH_KEY, SessionKind, TermInfo};
-use fr_core::ssh::Target;
-use fr_core::store::{DIRECT, GroupField, GroupTree, Host, Op, Store};
+use fr_core::plugins::Plugins;
+use fr_core::tf;
+use fr_front::remote::{self, HostWay, RemoteRow, RemoteSource};
+use fr_front::ssh::{HostCard, OpenView, TermState, group_hex};
 use futures::StreamExt as _;
 
-use crate::app::{Core, CoreError};
-use crate::board::Board;
+use crate::app::{Core, CoreError, Inner};
+use crate::board::{Board, now_ms};
+use crate::remote::{RemoteWeb, Webs};
 use crate::ssh::runtime;
 
-/// 同一台主机的第二个起的终端：会话名在主机 id 后面加它和序号（和电脑版的终端同一种写法）
-const KEY_SEPARATOR: char = '\u{1f}';
 /// 等 kuaid 开出会话最多这么久
 const OPEN_WAIT: Duration = Duration::from_secs(30);
 /// 登录完以前留着开会话的那条流（kuaid 替 ssh 问的话跟着它），最多这么久
@@ -24,52 +25,51 @@ const LOGIN_WAIT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SshPage {
-    /// 已打开的终端
+    /// 已打开的终端、网页视图
     pub open: Vec<SshTermRow>,
-    /// 按分组排的主机，没分组的在最后
+    /// 按分组排的主机，没分组的在后，自动列出的一个来源一段排最后
     pub groups: Vec<SshGroupView>,
     /// 全部分组（添加主机时选），名字是完整路径
     pub group_options: Vec<GroupOption>,
     pub snippets: Vec<SnippetView>,
+    /// 手机开着的网页视图，一台主机一个
+    pub webs: Vec<RemoteWeb>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SshTermRow {
-    /// 会话的编号
+    /// 会话的编号；网页视图的是空的
     pub id: String,
-    /// SSH 页主机的 id
+    /// `terminal`、`web`
+    pub view: String,
+    /// 主机的 id
     pub host: String,
     /// 主机的名字
     pub name: String,
-    /// 起过名字的写名字，不然「终端 2」
+    /// 起过名字的写名字，不然「终端 2」；不能再开几个的写连接方式
     pub label: String,
+    /// 能再开几个的终端；不然是一条连接
+    pub many: bool,
+    pub way: HostWay,
     /// 屏幕上最后一行
     pub preview: String,
-    pub state: SshState,
-    /// 连接失败的原因
+    pub state: TermState,
+    /// 没连上、断开的原因
     pub reason: String,
     /// 连着时经过的几台（经的电脑、跳板机，「 › 」隔开）；直连的是空的
     pub path: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum SshState {
-    Connecting,
-    Connected,
-    Failed,
-    /// ssh 结束了
-    Lost,
-    /// 当前主机没连着
-    Unknown,
-}
-
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SshGroupView {
-    /// 没分组的是空的
+    /// 分组的 id，或来源的 `插件/编号`；未分组的是空的
     pub id: String,
+    /// 只有未分组的一段时是空的
     pub name: String,
-    /// `#rrggbb`；没设的是空的
+    /// `#rrggbb`；没有颜色的是空的
     pub color: String,
+    /// 自动列出的一段：哪个来源
+    pub source: Option<RemoteSource>,
     pub hosts: Vec<SshHostRow>,
 }
 
@@ -79,20 +79,27 @@ pub struct SshHostRow {
     pub name: String,
     /// `用户@地址`，端口不是 22 的带上
     pub address: String,
-    /// 有连着的终端
+    /// `#rrggbb`；没有颜色的是空的
+    pub color: String,
+    /// 有连着的终端、网页视图
     pub connected: bool,
     /// 路径标记：经的那台的名称，固定直连的写「直连」；自动直连的是空的
     pub route: String,
     /// 路径是固定的
     pub pinned: bool,
+    pub way: HostWay,
+    /// 写在地址后面的：连接方式、缺什么插件；SSH 的是空的
+    pub kind: String,
+    /// 来源说它没开着
+    pub off: bool,
+    /// 自动列出的（只读）
+    pub found: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct GroupOption {
     pub id: String,
     pub name: String,
-    /// 分组（或上级）设的用户名，主机没写用户时沿用
-    pub user: String,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -102,208 +109,122 @@ pub struct SnippetView {
     pub command: String,
 }
 
-/// 主机详情（只看）。
+/// 主机详情。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SshHostDetail {
     pub id: String,
     pub name: String,
-    /// 地址，端口不是 22 的带上
-    pub address: String,
-    pub user: String,
-    /// 跳板机的名字；没有是空的
-    pub jump: String,
-    /// 分组的完整路径；没分组是空的
-    pub group: String,
-    pub note: String,
-    pub connected: bool,
+    pub way: HostWay,
+    /// 连着几个
+    pub live: u32,
+    /// 自动列出的：来源的名字；自己加的是空的
+    pub source: String,
+    pub rows: Vec<RemoteRow>,
 }
 
-/// 添加主机填的。
+/// 打开了哪一样。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct SshHostForm {
-    pub name: String,
-    pub address: String,
-    /// 空着是 22
-    pub port: String,
-    pub user: String,
-    /// 用密码登录；不然用当前主机上 ssh 默认的密钥
-    pub password_auth: bool,
-    pub password: String,
-    /// 分组的 id；不分组是空的
-    pub group: String,
+pub struct RemoteOpened {
+    pub host: String,
+    /// `terminal`、`web`
+    pub view: String,
+    /// 会话的编号；网页视图的是空的
+    pub term: String,
 }
 
-/// 会话是 SSH 页哪台主机的：`ssh/<主机>`，同一台的第二个起后面加分隔符和序号。返回（主机，序号）。
-fn parse_key(key: &str) -> Option<(&str, u32)> {
-    let rest = key.strip_prefix(SSH_KEY)?;
-    match rest.split_once(KEY_SEPARATOR) {
-        Some((host, n)) => Some((host, n.parse().ok()?)),
-        None => Some((rest, 1)),
+fn row_of(card: HostCard) -> SshHostRow {
+    SshHostRow {
+        kind: kind_of(&card.way),
+        id: card.id,
+        name: card.name,
+        address: card.address,
+        color: card.color,
+        connected: card.live > 0,
+        route: card.route,
+        pinned: card.pinned,
+        way: card.way,
+        off: card.off,
+        found: !card.source.is_empty(),
     }
 }
 
-/// 主机 `number` 号终端的会话名。
-fn key_of(host: &str, number: u32) -> String {
-    match number {
-        0 | 1 => format!("{SSH_KEY}{host}"),
-        n => format!("{SSH_KEY}{host}{KEY_SEPARATOR}{n}"),
+/// 写在地址后面的：连接方式的名字，缺插件的写缺哪个（还不知道是没装还是停用了，详情里再写）。
+fn kind_of(way: &HostWay) -> String {
+    match way.missing.is_empty() {
+        true => way.name.clone(),
+        false => remote::lack(&Plugins::default(), &way.missing, &way.id).text,
     }
 }
 
-fn state_of(info: &TermInfo, online: bool) -> (SshState, String) {
-    if !online {
-        return (SshState::Unknown, String::new());
-    }
-    let brief = info.ssh.as_ref();
-    match (info.alive, brief) {
-        (_, Some(brief)) if brief.reason.is_some() => {
-            (SshState::Failed, brief.reason.clone().unwrap_or_default())
-        }
-        (false, _) => (SshState::Lost, String::new()),
-        (true, Some(brief)) if brief.connected => (SshState::Connected, String::new()),
-        (true, _) => (SshState::Connecting, String::new()),
-    }
-}
-
-/// 主机的用户、地址、端口：没写用户的沿用分组的。
-fn target_of(host: &Host, tree: GroupTree) -> Target {
-    let mut target = Target::parse(host.shown_target());
-    if target.user.is_empty()
-        && host.connect.is_none()
-        && let Some((user, _)) =
-            (host.group.as_deref()).and_then(|g| tree.value(g, GroupField::User))
-    {
-        target.user = user.to_string();
-    }
-    target
-}
-
-/// 主机行上的路径标记（同电脑版的卡片）：经别的电脑的写它的名称，固定直连的写「直连」。
-fn route_tag(store: &Store, id: &str, me: &str) -> (String, bool) {
-    let me = Some(me).filter(|me| !me.is_empty());
-    let (pin, via) = store.route_now(id, me);
-    let text = match (&via, &pin) {
-        (Some(via), _) => store.machine_name(via).unwrap_or_else(|| via.clone()),
-        (None, Some(pin)) if pin == DIRECT || Some(pin.as_str()) == me => tr("直连").to_string(),
-        (None, Some(pin)) => store.machine_name(pin).unwrap_or_else(|| pin.clone()),
-        (None, None) => String::new(),
-    };
-    (text, pin.is_some())
-}
-
-/// 连着的终端经过的几台：这次经的电脑、跳板机。
-fn path_of(store: &Store, info: &TermInfo, host: &str) -> String {
-    let via = (info.ssh.iter().flat_map(|brief| &brief.route))
-        .find(|path| path.tcp == Leg::Ok && !path.via.is_empty())
-        .map(|path| path.name.clone());
-    let jumps = (store.host_route(host).ok())
-        .map(|(_, jumps)| jumps.into_iter().map(|jump| jump.name).collect::<Vec<_>>())
-        .unwrap_or_default();
-    via.into_iter().chain(jumps).collect::<Vec<_>>().join(" › ")
-}
-
-fn address_of(target: &Target) -> String {
-    match target.port.as_str() {
-        "" | "22" => target.host.clone(),
-        port => format!("{}:{port}", target.host),
-    }
-}
-
-fn shown_address(target: &Target) -> String {
-    match target.user.is_empty() {
-        true => address_of(target),
-        false => format!("{}@{}", target.user, address_of(target)),
-    }
-}
-
-/// SSH 页的样子（`online`：当前主机连着）。
-pub(crate) fn page(board: &Board, online: bool) -> SshPage {
-    let store = board.store();
-    let tree = GroupTree(&store.groups);
-    let name_of = |id: &str| {
-        store
-            .host(id)
-            .map_or_else(|| id.to_string(), |host| host.name.clone())
-    };
-    let mut open: Vec<SshTermRow> = board
-        .infos()
-        .filter(|info| info.kind == SessionKind::Ssh)
-        .filter_map(|info| {
-            let (host, number) = match parse_key(&info.key) {
-                Some((host, number)) => (host.to_string(), number),
-                None => (info.ssh.as_ref()?.host.clone(), 1),
-            };
-            let (state, reason) = state_of(info, online);
-            let path = match state {
-                SshState::Connected => path_of(store, info, &host),
-                _ => String::new(),
-            };
-            Some(SshTermRow {
-                id: info.term.clone(),
-                name: name_of(&host),
-                label: match info.name.trim() {
-                    "" => fr_core::tf!("终端 {n}", n = number.to_string()),
-                    name => name.to_string(),
-                },
-                host,
-                preview: info.last.clone(),
-                state,
-                reason,
-                path,
-            })
-        })
-        .collect();
-    open.sort_by(|a, b| (&a.name, &a.label).cmp(&(&b.name, &b.label)));
-    let connected: HashSet<&str> = open
-        .iter()
-        .filter(|row| row.state == SshState::Connected)
-        .map(|row| row.host.as_str())
-        .collect();
-    let row = |host: &Host| {
-        let target = target_of(host, tree);
-        let (route, pinned) = route_tag(store, &host.id, board.machine());
-        SshHostRow {
-            id: host.id.clone(),
-            name: host.name.clone(),
-            address: shown_address(&target),
-            connected: connected.contains(host.id.as_str()),
-            route,
-            pinned,
-        }
-    };
-    let mut groups: Vec<SshGroupView> = tree
-        .walk()
-        .into_iter()
-        .filter_map(|(group, _)| {
-            let hosts: Vec<SshHostRow> = (store.hosts.iter())
-                .filter(|host| host.group.as_deref() == Some(group.id.as_str()))
-                .map(row)
-                .collect();
-            (!hosts.is_empty()).then(|| SshGroupView {
-                id: group.id.clone(),
-                name: tree.path(&group.id, " / "),
-                color: (tree.value(&group.id, GroupField::Color))
-                    .map(|(color, _)| color.to_string())
+/// 这一页的样子。`online`：当前主机连着；`me` 是它的名字；`webs` 是手机开着的网页视图。
+pub(crate) fn page(board: &Board, online: bool, me: &str, webs: &Webs) -> SshPage {
+    let tree = board.store().group_tree();
+    let views: Vec<OpenView> = webs.views(online);
+    let mut open = Vec::new();
+    for host in board.ssh_terms(online, &[], &views) {
+        for row in host.terms {
+            open.push(SshTermRow {
+                preview: (board.info(&row.term))
+                    .map(|info| info.last.clone())
                     .unwrap_or_default(),
-                hosts,
-            })
-        })
-        .collect();
-    let loose: Vec<SshHostRow> = (store.hosts.iter())
-        .filter(|host| (host.group.as_deref()).is_none_or(|g| tree.get(g).is_none()))
-        .map(row)
-        .collect();
-    if !loose.is_empty() {
+                path: match row.state {
+                    TermState::Connected => board.ssh_path(&row.term),
+                    _ => String::new(),
+                },
+                id: match row.view.as_str() {
+                    "terminal" => row.term,
+                    _ => String::new(),
+                },
+                view: row.view,
+                host: host.id.clone(),
+                name: host.name.clone(),
+                label: row.label,
+                many: host.many,
+                way: host.way.clone(),
+                state: row.state,
+                reason: row.reason,
+            });
+        }
+    }
+    let view = board.ssh_hosts("all", "", online, me);
+    let mut sources = view.sources;
+    let mut groups: Vec<SshGroupView> = Vec::new();
+    let alone = view.sections.len() == 1 && sources.is_empty();
+    for section in view.sections {
+        let source = (sources.iter())
+            .position(|one| one.id == section.source)
+            .map(|at| sources.remove(at));
+        let loose = section.group.is_empty() && source.is_none();
         groups.push(SshGroupView {
-            id: String::new(),
-            name: match groups.is_empty() {
-                true => String::new(),
-                false => tr("未分组").to_string(),
+            color: match section.group.as_str() {
+                "" => String::new(),
+                group => group_hex(tree, group),
             },
-            color: String::new(),
-            hosts: loose,
+            name: match alone && loose {
+                true => String::new(),
+                false => section.title,
+            },
+            id: match &source {
+                Some(source) => source.id.clone(),
+                None => section.group,
+            },
+            source,
+            hosts: section.hosts.into_iter().map(row_of).collect(),
         });
     }
+    // 还没列出来的、没列成的：段头写着在更新、为什么没列成
+    groups.extend(sources.into_iter().map(|source| SshGroupView {
+        id: source.id.clone(),
+        name: source.name.clone(),
+        color: String::new(),
+        source: Some(source),
+        hosts: Vec::new(),
+    }));
+    // 网页视图开着的主机也算连着
+    for host in groups.iter_mut().flat_map(|group| &mut group.hosts) {
+        host.connected |= online && webs.up(&host.id);
+    }
+    let store = board.store();
     SshPage {
         open,
         groups,
@@ -311,9 +232,6 @@ pub(crate) fn page(board: &Board, online: bool) -> SshPage {
             .map(|(group, _)| GroupOption {
                 id: group.id.clone(),
                 name: tree.path(&group.id, " / "),
-                user: (tree.value(&group.id, GroupField::User))
-                    .map(|(user, _)| user.to_string())
-                    .unwrap_or_default(),
             })
             .collect(),
         snippets: (store.snippets.iter())
@@ -323,217 +241,152 @@ pub(crate) fn page(board: &Board, online: bool) -> SshPage {
                 command: snippet.command.clone(),
             })
             .collect(),
+        webs: webs.shown(online),
     }
-}
-
-fn detail(store: &Store, board: &Board, id: &str, online: bool) -> Option<SshHostDetail> {
-    let host = store.host(id)?;
-    let tree = GroupTree(&store.groups);
-    let target = target_of(host, tree);
-    let jump = host
-        .jump
-        .clone()
-        .or_else(|| {
-            (host.group.as_deref())
-                .and_then(|g| tree.value(g, GroupField::Jump))
-                .map(|(jump, _)| jump.to_string())
-        })
-        .map(|jump| {
-            store
-                .host(&jump)
-                .map_or(jump.clone(), |host| host.name.clone())
-        })
-        .unwrap_or_default();
-    let connected = board.infos().any(|info| {
-        info.kind == SessionKind::Ssh
-            && parse_key(&info.key).is_some_and(|(host, _)| host == id)
-            && state_of(info, online).0 == SshState::Connected
-    });
-    Some(SshHostDetail {
-        id: host.id.clone(),
-        name: host.name.clone(),
-        address: address_of(&target),
-        user: target.user,
-        jump,
-        group: (host.group.as_deref())
-            .filter(|g| tree.get(g).is_some())
-            .map(|g| tree.path(g, " / "))
-            .unwrap_or_default(),
-        note: host.note.clone().unwrap_or_default(),
-        connected,
-    })
 }
 
 #[uniffi::export]
 impl Core {
+    /// 主机 `id` 的详情；没有这台是 None。要问存着哪些密码，在后台线程上调。
     pub fn ssh_host_detail(&self, host: String, id: String) -> Option<SshHostDetail> {
-        let online = self.inner.conn_of(&host).is_some();
-        self.inner
-            .read_board(&host, |board| detail(board.store(), board, &id, online))
-            .flatten()
+        let conn = self.inner.conn_of(&host);
+        let stored = conn
+            .as_ref()
+            .map(|conn| crate::remote::stored(conn, &id))
+            .unwrap_or_default();
+        let me = self.inner.name_of(&host);
+        let made = |board: &Board, webs: &Webs| {
+            let now = now_ms() / 1000;
+            let detail = board.ssh_detail(&id, &me, now, conn.is_some(), &stored)?;
+            Some(SshHostDetail {
+                live: detail.live as u32 + u32::from(conn.is_some() && webs.up(&id)),
+                id: detail.id,
+                name: detail.name,
+                source: (board.store().found_by(&id))
+                    .map(|found| found.shown().to_string())
+                    .unwrap_or_default(),
+                way: detail.way,
+                rows: (detail.rows.into_iter())
+                    .map(|[name, value, from]| RemoteRow { name, value, from })
+                    .collect(),
+            })
+        };
+        self.inner.read_remote(&host, made).flatten()
     }
 
-    /// 连接 SSH 页的主机 `id`：有连着、正在连的终端就是它，不然由当前主机开一个新的。
-    /// 返回会话的编号，照普通终端打开（[`Core::open_term`]）。
-    pub fn open_ssh(&self, host: String, id: String) -> Result<String, CoreError> {
-        let conn = self.live(&host)?;
-        let (existing, key) = self.ssh_slot(&host, &id)?;
-        if let Some(term) = existing {
-            return Ok(term);
-        }
-        let (term, mut stream) = start_ssh(&conn, &id, &key)?;
-        // 登录完以前留着这条流：kuaid 替 ssh 问的话（主机密钥、密码）跟着它来
-        runtime().spawn(async move {
-            let _ = logged_in(&mut stream).await;
-        });
-        Ok(term)
-    }
-
-    /// 添加页的「连接」：添加主机（[`Core::add_ssh_host`]）并连上，登录上了才算加好，返回终端的编号。
-    /// 第一次连接核对主机密钥、问密码照常弹框。没登录上的删掉刚加的主机和密码，表单留着：弹框里点了
-    /// 取消是 None，别的返回原因。
-    pub fn add_ssh_host_and_connect(
+    /// 打开主机 `id`：照它默认的那种视图（`view` 是空的），或者指定的一种。有连着、正在连的就是它，不然由当前主机
+    /// 新开。终端照普通终端打开（[`Core::open_term`]），网页视图的样子在 [`SshPage::webs`] 里。
+    pub fn remote_open(
         &self,
         host: String,
-        form: SshHostForm,
-    ) -> Result<Option<String>, CoreError> {
-        let password = form.password_auth && !form.password.is_empty();
-        let id = self.add_ssh_host(host.clone(), form)?;
-        let declined = crate::prompts::declined();
-        let connected = self.live(&host).and_then(|conn| {
-            let (_, key) = self.ssh_slot(&host, &id)?;
-            let (term, mut stream) = start_ssh(&conn, &id, &key)?;
-            match runtime().block_on(logged_in(&mut stream)) {
-                Ok(()) => Ok(term),
-                Err(err) => {
-                    let _ = runtime().block_on(conn.term_close(&term));
-                    Err(err.into())
-                }
-            }
-        });
-        let err = match connected {
-            Ok(term) => return Ok(Some(term)),
-            Err(err) => err,
+        id: String,
+        view: String,
+    ) -> Result<RemoteOpened, CoreError> {
+        let view = match view.is_empty() {
+            true => self.first_view(&host, &id)?,
+            false => view,
         };
-        if let Some(conn) = self.inner.conn_of(&host) {
-            let removed = conn.state_apply(vec![Op::RemoveHost { id: id.clone() }]);
-            if let Err(err) = runtime().block_on(removed) {
-                log::warn!("添加的主机没连上，删不掉：{err:#}");
-            }
-            if password {
-                let _ = runtime().block_on(conn.ssh_secret(&id, None));
-            }
+        if view == "web" {
+            self.inner.open_web(&host, &id, false)?;
+            return Ok(RemoteOpened {
+                host: id,
+                view,
+                term: String::new(),
+            });
         }
-        match crate::prompts::declined() == declined {
-            true => Err(err),
-            false => Ok(None),
-        }
-    }
-
-    /// 添加一台主机，存在当前主机上（由它发起连接）；密码也存在它上面。返回主机的 id。
-    pub fn add_ssh_host(&self, host: String, form: SshHostForm) -> Result<String, CoreError> {
         let conn = self.live(&host)?;
-        let address = form.address.trim().to_string();
-        if address.is_empty() {
-            return Err(CoreError::Failed {
-                reason: tr("请填写主机").to_string(),
-            });
-        }
-        let target = Target {
-            host: address.clone(),
-            user: form.user.trim().to_string(),
-            port: match form.port.trim() {
-                "22" => String::new(),
-                port => port.to_string(),
-            },
-        };
-        if !target.port.is_empty() && !target.port_ok() {
-            return Err(CoreError::Failed {
-                reason: tr("端口须为 1～65535 的整数").to_string(),
-            });
-        }
-        let store = self
+        let slot = self
             .inner
-            .read_board(&host, |board| board.store().clone())
-            .unwrap_or_default();
-        let id = fr_core::ssh_import::new_ids(&store, 'h', 1, |id| {
-            store.servers.iter().any(|server| server.id == id)
-        })
-        .remove(0);
-        let entry = Host {
-            id: id.clone(),
-            name: match form.name.trim() {
-                "" => address,
-                name => name.to_string(),
-            },
-            destination: target.compose(),
-            password_auth: form.password_auth,
-            group: Some(form.group).filter(|group| !group.is_empty()),
-            ..Host::default()
+            .read_board(&host, |board| board.ssh_slot(&id))
+            .ok_or_else(offline)?;
+        let term = match slot.existing {
+            Some(term) => term,
+            None => {
+                let start = start_ssh(&conn, &id, &slot.key);
+                let (term, mut stream) = runtime().block_on(start)?;
+                // 登录完以前留着这条流：kuaid 替 ssh 问的话（主机密钥、密码）跟着它来
+                runtime().spawn(async move {
+                    let _ = logged_in(&mut stream).await;
+                });
+                term
+            }
         };
-        runtime().block_on(conn.state_apply(vec![Op::PutHost { host: entry }]))?;
-        if form.password_auth && !form.password.is_empty() {
-            runtime().block_on(conn.ssh_secret(&id, Some(&form.password)))?;
-        }
-        Ok(id)
+        Ok(RemoteOpened {
+            host: id,
+            view,
+            term,
+        })
     }
 }
 
 impl Core {
-    /// 主机 `id` 连着、正在连的终端（有的话），和新开一个用的会话名。
-    fn ssh_slot(&self, host: &str, id: &str) -> Result<(Option<String>, String), CoreError> {
-        self.inner
+    /// 主机 `id` 默认打开哪种视图；手机上打不开、缺插件的是错误。
+    pub(crate) fn first_view(&self, host: &str, id: &str) -> Result<String, CoreError> {
+        let way = self
+            .inner
             .read_board(host, |board| {
-                let mine = |info: &&TermInfo| {
-                    info.kind == SessionKind::Ssh
-                        && parse_key(&info.key).is_some_and(|(owner, _)| owner == id)
-                };
-                let alive: Vec<&TermInfo> = board
-                    .infos()
-                    .filter(mine)
-                    .filter(|info| info.alive)
-                    .collect();
-                let existing = (alive.iter())
-                    .find(|info| state_of(info, true).0 == SshState::Connected)
-                    .or_else(|| alive.first())
-                    .map(|info| info.term.clone());
-                let used: HashSet<String> = board.keys().into_iter().collect();
-                let key = (1..)
-                    .map(|n| key_of(id, n))
-                    .find(|key| !used.contains(key))
-                    .unwrap_or_default();
-                (existing, key)
+                let known = board.store().host(id);
+                known.map(|known| remote::host_way(board.machine(), known))
             })
-            .ok_or_else(|| CoreError::Failed {
-                reason: tr("主机未连接").to_string(),
-            })
+            .flatten();
+        let Some(way) = way else {
+            return Err(CoreError::Failed {
+                reason: tf!("未找到主机 {id}", id),
+            });
+        };
+        match way.views.first() {
+            Some(view) => Ok(view.id.clone()),
+            None => Err(CoreError::Failed {
+                reason: match way.refuse.is_empty() {
+                    true => kind_of(&way),
+                    false => way.refuse,
+                },
+            }),
+        }
     }
 }
 
-/// 由当前主机开一个连到 `id` 的 SSH 会话，名字是 `key`：返回会话的编号和它的流。
-fn start_ssh(
-    conn: &fr_channel::Connection,
+impl Inner {
+    /// 主机 `host` 叫什么（电脑自己的，或者名单里的）；没有这台是空的。
+    pub(crate) fn name_of(&self, host: &str) -> String {
+        self.with_hosts(|config, servers| match host == crate::app::HUB {
+            true => config.hub.as_ref().map(|hub| hub.name.clone()),
+            false => (servers.iter())
+                .find(|server| server.id == host)
+                .map(|server| server.name.clone()),
+        })
+        .unwrap_or_default()
+    }
+}
+
+pub(crate) fn offline() -> CoreError {
+    CoreError::Failed {
+        reason: tr("主机未连接").to_string(),
+    }
+}
+
+/// 由当前主机开一个连到 `id` 的终端，会话名是 `key`：返回会话的编号和它的流。
+pub(crate) async fn start_ssh(
+    conn: &Connection,
     id: &str,
     key: &str,
-) -> Result<(String, fr_channel::TermStream), CoreError> {
+) -> anyhow::Result<(String, fr_channel::TermStream)> {
     let (cols, rows) = crate::term::last_view();
     let mut stream = conn.ssh_open(id, key, BTreeMap::new(), None, cols, rows);
-    let term = runtime().block_on(async {
-        loop {
-            match tokio::time::timeout(OPEN_WAIT, stream.next()).await {
-                Ok(Some(Ok(TermItem::Opened { term, .. }))) => return Ok(term),
-                Ok(Some(Ok(_))) => continue,
-                Ok(Some(Err(err))) => return Err(err),
-                Ok(None) => return Err(anyhow::anyhow!(tr("主机连接已断开"))),
-                Err(_) => return Err(anyhow::anyhow!(tr("主机响应超时"))),
-            }
+    let term = loop {
+        match tokio::time::timeout(OPEN_WAIT, stream.next()).await {
+            Ok(Some(Ok(TermItem::Opened { term, .. }))) => break term,
+            Ok(Some(Ok(_))) => continue,
+            Ok(Some(Err(err))) => return Err(err),
+            Ok(None) => anyhow::bail!("{}", tr("主机连接已断开")),
+            Err(_) => anyhow::bail!("{}", tr("主机响应超时")),
         }
-    })?;
+    };
     Ok((term, stream))
 }
 
-/// 等 SSH 会话登录上目标主机。没登录上（出错结束、断了、等了 [`LOGIN_WAIT`]）返回原因。
-async fn logged_in(stream: &mut fr_channel::TermStream) -> anyhow::Result<()> {
+/// 等终端登录上目标主机。没登录上（出错结束、断了、等了 [`LOGIN_WAIT`]）返回原因。
+pub(crate) async fn logged_in(stream: &mut fr_channel::TermStream) -> anyhow::Result<()> {
     let waited = tokio::time::timeout(LOGIN_WAIT, async {
         while let Some(item) = stream.next().await {
             match item? {
@@ -554,99 +407,180 @@ async fn logged_in(stream: &mut fr_channel::TermStream) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fr_core::program::{Hosted, hosted};
+    use fr_core::protocol::{SessionKind, SshBrief, TermInfo};
+    use fr_core::store::{Connect, Found, Group, Host, Store};
 
-    #[test]
-    fn keys_round_trip() {
-        assert_eq!(key_of("h1", 1), "ssh/h1");
-        assert_eq!(parse_key("ssh/h1"), Some(("h1", 1)));
-        let second = key_of("h1", 2);
-        assert_eq!(parse_key(&second), Some(("h1", 2)));
-        assert_eq!(parse_key("/home/me/repo"), None);
-    }
-
-    #[test]
-    fn address_with_port_and_group_user() {
-        let store = Store {
-            groups: vec![fr_core::store::Group {
-                id: "g1".into(),
-                name: "生产".into(),
-                user: Some("deploy".into()),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let host = Host {
-            id: "h1".into(),
-            name: "web".into(),
-            destination: "ssh://203.0.113.10:2222".into(),
-            group: Some("g1".into()),
-            ..Default::default()
-        };
-        let target = target_of(&host, GroupTree(&store.groups));
-        assert_eq!(shown_address(&target), "deploy@203.0.113.10:2222");
-        let plain = Target::parse("ops@198.51.100.7");
-        assert_eq!(shown_address(&plain), "ops@198.51.100.7");
-    }
-
-    #[test]
-    fn 主机标经哪台_终端写经过的几台() {
-        use fr_core::protocol::{PathTry, SshBrief};
-        use fr_core::store::{RouteTry, Server, route_key};
-        let host = |id: &str, jump: Option<&str>, route: Option<&str>| Host {
+    fn host(id: &str, group: Option<&str>, plugged: Option<(&str, &str)>) -> Host {
+        Host {
             id: id.into(),
             name: id.into(),
-            destination: format!("ops@{id}"),
-            jump: jump.map(str::to_string),
-            route: route.map(str::to_string),
-            ..Default::default()
-        };
-        let mut store = Store {
-            hosts: vec![
-                host("web", Some("gw"), None),
-                host("gw", None, None),
-                host("db", None, Some(DIRECT)),
-                host("nas", None, Some("m-hub")),
-            ],
-            servers: vec![Server {
-                id: "s1".into(),
-                name: "laptop".into(),
-                machine: Some("m-laptop".into()),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let tried = RouteTry {
-            at: 1,
-            ok: true,
-            ..Default::default()
-        };
-        let tries = BTreeMap::from([("m-laptop".to_string(), tried)]);
-        store.routes.insert(route_key("gw", "m-hub"), tries);
-        // 上次经 laptop 连通的标它；固定直连、固定经自己的写「直连」；自动直连的不标
-        assert_eq!(route_tag(&store, "gw", "m-hub"), ("laptop".into(), false));
-        assert_eq!(route_tag(&store, "db", "m-hub"), ("直连".into(), true));
-        assert_eq!(route_tag(&store, "nas", "m-hub"), ("直连".into(), true));
-        assert_eq!(route_tag(&store, "web", "m-hub"), (String::new(), false));
-        // 终端：这次经的那台、跳板机
-        let info = TermInfo {
-            ssh: Some(SshBrief {
-                route: vec![
-                    PathTry {
-                        tcp: Leg::Bad,
-                        ..Default::default()
-                    },
-                    PathTry {
-                        via: "m-laptop".into(),
-                        name: "laptop".into(),
-                        tcp: Leg::Ok,
-                        ..Default::default()
-                    },
-                ],
-                ..Default::default()
+            destination: match plugged {
+                None => format!("ops@{id}"),
+                Some(_) => String::new(),
+            },
+            group: group.map(str::to_string),
+            connect: plugged.map(|(plugin, address)| Connect {
+                plugin: plugin.into(),
+                id: plugin.into(),
+                address: address.into(),
+                ..Connect::default()
             }),
-            ..Default::default()
+            ..Host::default()
+        }
+    }
+
+    fn board(machine: &str, store: Store) -> Board {
+        fr_core::offers::Client::Mobile.set();
+        let offers = [
+            r#"{"plugin":"vnc","id":"vnc","name":"VNC","kind":"connect","views":["web"],"address":"{host}"}"#,
+            r#"{"plugin":"ftp","id":"ftp","name":"FTP","kind":"connect","views":["files"],"address":"{host}"}"#,
+        ];
+        let offers = (offers.iter())
+            .map(|one| serde_json::from_str(one).unwrap())
+            .collect();
+        hosted(
+            machine,
+            &Hosted {
+                offers,
+                ..Hosted::default()
+            },
+        );
+        let mut board = Board::new(false);
+        board.set_machine(machine.to_string());
+        board.set_store(store);
+        board
+    }
+
+    #[test]
+    fn 远程页_连接方式写在地址后面_缺插件的和自动列出的() {
+        let mut off = host("tail.b", None, None);
+        off.name = "b".into();
+        let store = Store {
+            groups: vec![Group {
+                id: "g".into(),
+                name: "生产".into(),
+                color: Some("#112233".into()),
+                ..Group::default()
+            }],
+            hosts: vec![
+                host("web", Some("g"), None),
+                host("desk", None, Some(("vnc", "10.0.0.5"))),
+                host("nas", None, Some(("ftp", "10.0.0.6"))),
+                host("old", None, Some(("telnet", "10.0.0.7"))),
+            ],
+            found: vec![
+                Found {
+                    id: "tail/net".into(),
+                    name: "Tailscale".into(),
+                    hosts: vec![off],
+                    off: vec!["tail.b".into()],
+                    ..Found::default()
+                },
+                Found {
+                    id: "zero/net".into(),
+                    name: "ZeroTier".into(),
+                    pending: true,
+                    ..Found::default()
+                },
+            ],
+            ..Store::default()
         };
-        assert_eq!(path_of(&store, &info, "web"), "laptop › gw");
-        assert_eq!(path_of(&store, &TermInfo::default(), "db"), "");
+        let page = page(&board("page-1", store), true, "home", &Webs::default());
+        let names: Vec<(&str, usize)> = (page.groups.iter())
+            .map(|group| (group.name.as_str(), group.hosts.len()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("生产", 1),
+                ("未分组", 3),
+                ("Tailscale", 1),
+                ("ZeroTier", 0)
+            ]
+        );
+        assert_eq!(page.groups[0].color, "#112233");
+        let loose = &page.groups[1].hosts;
+        let of = |id: &str| loose.iter().find(|one| one.id == id).unwrap();
+        assert_eq!((of("desk").kind.as_str(), of("desk").off), ("VNC", false));
+        assert_eq!(of("desk").way.views[0].id, "web");
+        assert!(of("nas").way.refuse.contains("手机版不支持 FTP"));
+        assert_eq!(of("old").kind, "需要插件「telnet」");
+        let found = &page.groups[2].hosts[0];
+        assert!(found.off && found.found);
+        // 还没列出来的来源也有一段：看得见在更新
+        assert!(page.groups[3].source.as_ref().unwrap().pending);
+    }
+
+    #[test]
+    fn 只有未分组的一段不写标题() {
+        let store = Store {
+            hosts: vec![host("web", None, None)],
+            ..Store::default()
+        };
+        let page = page(&board("page-2", store), true, "home", &Webs::default());
+        assert_eq!((page.groups.len(), page.groups[0].name.as_str()), (1, ""));
+    }
+
+    #[test]
+    fn 打开着的_终端和网页视图各一行() {
+        let store = Store {
+            hosts: vec![
+                host("web", None, None),
+                host("desk", None, Some(("vnc", "10.0.0.5"))),
+            ],
+            ..Store::default()
+        };
+        let mut board = board("page-3", store);
+        let term = |key: &str, connected: bool| TermInfo {
+            term: format!("t-{key}"),
+            key: key.into(),
+            kind: SessionKind::Ssh,
+            alive: true,
+            last: "$ ".into(),
+            ssh: Some(SshBrief {
+                connected,
+                ..SshBrief::default()
+            }),
+            ..TermInfo::default()
+        };
+        board.set_sessions(vec![term("ssh/web", true)]);
+        let mut webs = Webs::default();
+        webs.begin("desk");
+        let rows = |page: &SshPage| -> Vec<(String, String, String, TermState)> {
+            (page.open.iter())
+                .map(|row| {
+                    (
+                        row.host.clone(),
+                        row.view.clone(),
+                        row.label.clone(),
+                        row.state,
+                    )
+                })
+                .collect()
+        };
+        let shown = page(&board, true, "home", &webs);
+        assert_eq!(
+            rows(&shown),
+            [
+                (
+                    "desk".into(),
+                    "web".into(),
+                    "VNC".into(),
+                    TermState::Connecting
+                ),
+                (
+                    "web".into(),
+                    "terminal".into(),
+                    "终端 1".into(),
+                    TermState::Connected
+                ),
+            ]
+        );
+        assert_eq!(shown.open[1].preview, "$ ");
+        assert!(!shown.open[0].many && shown.open[1].many);
+        // 和主机断着：不知道还连没连着
+        let shown = page(&board, false, "home", &webs);
+        assert!(shown.open.iter().all(|row| row.state == TermState::Unknown));
     }
 }
