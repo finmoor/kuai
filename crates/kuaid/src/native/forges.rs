@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use fr_core::forge::{
-    self as api, Board, Checks, ChecksAsk, Commits, CreateAsk, Created, Kind, ListAsk, Place,
-    Request, Requests, RequestsAsk, SetAsk, Site, State, Tested, Trouble, Why,
+    self as api, Board, Checks, ChecksAsk, Commits, CreateAsk, Created, Draft, DraftAsk, Kind,
+    ListAsk, Place, Range, RangeAsk, Request, Requests, RequestsAsk, SetAsk, Site, State, Tested,
+    Trouble, Why,
 };
 use fr_core::form::{self, Field, Values};
 use fr_core::hosting::{self, Forge, Web};
@@ -45,6 +46,8 @@ const KEPT: usize = 2000;
 const PAGE: usize = 20;
 /// 同时读几个仓库的远程
 const READERS: usize = 8;
+
+const CREATE: &str = "forge.create";
 
 /// 一个主机名指定的。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -437,10 +440,15 @@ impl Plugins {
             }
             Err(Failed::Trouble(trouble)) => {
                 let key = match trouble.why {
-                    Why::Failed => at.key(),
-                    _ => host.clone(),
+                    Why::Limited => Some(host.clone()),
+                    // 不让创建的，照样能读
+                    _ if method == CREATE => None,
+                    Why::Failed => Some(at.key()),
+                    _ => Some(host.clone()),
                 };
-                self.forges.note(&key, None, Some(trouble.clone()));
+                if let Some(key) = key {
+                    self.forges.note(&key, None, Some(trouble.clone()));
+                }
             }
             Err(Failed::Other(_)) => {}
         }
@@ -592,6 +600,18 @@ impl Plugins {
         })
     }
 
+    /// `plugin.forge.draft`。
+    pub fn forge_draft(&self, ask: &DraftAsk) -> Result<Draft> {
+        let at =
+            (self.forge_at(&ask.repo, &ask.remote, "create")).map_err(|(_, why)| error(&why))?;
+        let remote = at.place.remote.clone();
+        let draft = repo::preview_request(&ask.repo, &remote, &ask.source, &ask.target)?;
+        Ok(Draft {
+            place: at.place,
+            ..draft
+        })
+    }
+
     /// `plugin.forge.create`。
     pub fn forge_create(&self, ask: &CreateAsk) -> Result<Created> {
         let at =
@@ -603,7 +623,7 @@ impl Plugins {
             title => (title.to_string(), ask.body.clone()),
         };
         let (source, target) = (draft.source, draft.target);
-        let made = self.forge_ask::<Request, _>(&at, "forge.create", |values| ForgeCreate {
+        let made = self.forge_ask::<Request, _>(&at, CREATE, |values| ForgeCreate {
             forge: at.forge.id.clone(),
             values,
             repo: at.repo(),
@@ -892,7 +912,16 @@ impl Plugins {
             m::TEST => serde_json::to_value(self.forge_test(&read(params)?)?)?,
             m::REQUESTS => serde_json::to_value(self.forge_requests(&read(params)?)?)?,
             m::CHECKS => serde_json::to_value(self.forge_checks(&read(params)?)?)?,
+            m::DRAFT => serde_json::to_value(self.forge_draft(&read(params)?)?)?,
             m::CREATE => serde_json::to_value(self.forge_create(&read(params)?)?)?,
+            m::RANGE => {
+                let ask: RangeAsk = read(params)?;
+                let (remote, _) = repo::remote_at(&ask.repo, &ask.remote)
+                    .ok_or_else(|| ApiError::not_found(tr("仓库没有远程")))?;
+                let base =
+                    repo::request_base(&ask.repo, &remote, &ask.target, &ask.head, ask.state)?;
+                serde_json::to_value(Range { base })?
+            }
             other => return Err(bad(format!("没有这个方法：{other}"))),
         })
     }

@@ -1328,6 +1328,18 @@ fn 写_获取_拉取_推送_快进_克隆() {
         "git fetch --quiet --prune -- origin"
     );
 
+    // 只取一个提交（别的仓库来的合并请求）：哪个分支都没有它，远程分支、FETCH_HEAD 都不动
+    let far = commit_on(&other, "main", "c.txt", "far\n", "far");
+    git(&other, &["push", "-q", "origin", "HEAD:refs/pull/1/head"]);
+    git(&other, &["reset", "-q", "--hard", "HEAD~1"]);
+    let had = std::fs::read(repo.join(".git/FETCH_HEAD")).unwrap();
+    let one = json!({ "repo": path, "remote": "origin", "commit": far });
+    let (_, op) = write(&mut client, "repo.remote.fetch", one);
+    ok(&op);
+    assert_eq!(subject(&repo, &far), "far");
+    assert_eq!(git(&repo, &["rev-parse", "origin/main"]).trim(), o1);
+    assert_eq!(std::fs::read(repo.join(".git/FETCH_HEAD")).unwrap(), had);
+
     // 拉取：照配置合并（这里是快进），`data.head` 是做完的 HEAD
     let (_, op) = write(&mut client, "repo.branch.pull", json!({ "repo": path }));
     ok(&op);

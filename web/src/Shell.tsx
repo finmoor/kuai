@@ -20,6 +20,7 @@ import { firstOf, goneTo, openRepo, pickSession, rememberSession, renaming } fro
 import { inSplit, SessionSplit, splitKey, syncSplit } from "./sessionSplit";
 import { SessionDetails } from "./SessionDetails";
 import { AwayBar, SessionList, sideOrder } from "./SideList";
+import { ForgeDialogs } from "./ManageForges";
 import { PluginDialogs } from "./PluginDialogs";
 import { hasSide, pageTab, PluginPage, PluginSide, PluginTabs } from "./PluginPage";
 import { PluginAsks } from "./PluginAsks";
@@ -196,6 +197,7 @@ export function Shell(props: { me: Me }) {
       </div>
       <CommandPaletteRoot />
       <PluginDialogs />
+      <ForgeDialogs />
       <Modal />
       <PluginAsks />
       <PluginWorks />

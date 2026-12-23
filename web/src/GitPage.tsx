@@ -9,7 +9,9 @@ import { ActivityDialog } from "./ActivityDialog";
 import { OutputPanel } from "./GitOutput";
 import { NotesChip } from "./gitNotes";
 import { activityOpen, lastPush, outputOpen, runningIn } from "./gitActivity";
-import { branchWebItems, remoteBranchWebItems, remoteWebItems, webMenu } from "./gitWeb";
+import { branchWebItems, remoteBranchWebItems, remoteWebItems, requestUrl, webMenu } from "./gitWeb";
+import { forges, spot } from "./forge";
+import { CardPop, CreateRequest, HeadMark, RequestsPane, SideMark } from "./GitRequests";
 import { HistoryPane, hiddenRefs, historyPick, onlyRef, scopeItems } from "./GitLog";
 import { BlamePane } from "./GitBlame";
 import { compareItems, ComparePane } from "./GitCompare";
@@ -700,6 +702,7 @@ function Tree(props: {
               </span>
             )}
             {!remote && <HeldMark branch={branch.name} />}
+            <SideMark branch={branch.name} remote={remote} />
             {!remote && <Tracking ahead={branch.ahead} behind={branch.behind} current={branch.current} />}
             {props.pinned && <Icon name="pin" class="rmk" />}
             <RefMarks {...look} />
@@ -863,6 +866,8 @@ export function GitSide(props: { at: GitRoute }) {
     });
   }, [revealSection.value]);
   const navOn = (on: boolean) => `nr ${on ? "on" : ""}`;
+  // 打开着的合并请求有几个
+  const opened = forges()?.count() ?? "";
   const tagNames = () => (view?.tags ?? []).map((one) => one.name);
   return (
     <div class="side gside">
@@ -911,6 +916,13 @@ export function GitSide(props: { at: GitRoute }) {
                 <Icon name="layers" />
                 <span class="nt">{t("工作树")}</span>
                 {trees > 0 && <span class="n">{trees}</span>}
+              </button>
+            )}
+            {spot.value?.page && (
+              <button class={navOn(!!at.repo && at.view === "requests")} onClick={() => go(requestUrl(path))}>
+                <Icon name="pr" />
+                <span class="nt">{spot.value.heading}</span>
+                {forges()?.blocked() ? <Icon name="triangleAlert" class="px-off" /> : opened !== "" && opened !== "0" && <span class="n">{opened}</span>}
               </button>
             )}
             <button class={navOn(!!at.repo && at.view === "recover")} onClick={() => go(gitUrl(path, "/recover"))}>
@@ -1274,13 +1286,18 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
   // 四个按钮自己显示进度的写操作；别的写操作用胶囊
   const ownOp = !!doing && [t("获取"), t("拉取"), t("推送"), t("贮藏"), t("弹出贮藏")].includes(doing.label);
   const toggleOutput = () => (outputOpen.value = outputOpen.value ? null : { repo: props.path });
-  // 顶栏右边窄于 760 时四个按钮只留图标（同电脑版 LABELS_MIN）
+  // 顶栏右边窄于 760 时四个按钮只留图标（同电脑版 LABELS_MIN），窄于 480 时合并请求的小牌也只留图标
   const bar = useRef<HTMLDivElement>(null);
   const [bare, setBare] = useState(false);
+  const [tight, setTight] = useState(false);
   useLayoutEffect(() => {
     const el = bar.current;
     if (!el) return;
-    const watch = new ResizeObserver(() => setBare(el.getBoundingClientRect().width < 760));
+    const watch = new ResizeObserver(() => {
+      const { width } = el.getBoundingClientRect();
+      setBare(width < 760);
+      setTight(width < 480);
+    });
     watch.observe(el);
     return () => watch.disconnect();
   }, []);
@@ -1305,6 +1322,7 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
         <Icon name="left" />
       </button>
       {!plain && <BranchPicker onAll={revealBranches} onNew={newBranchHere} />}
+      <HeadMark branch={now?.branch ?? ""} bare={tight} />
       {/* 不归四个按钮的写操作（提交、切换、合并……）：转圈加「正在…」的胶囊，点了看输出，联网的那一步能取消 */}
       {doing && !ownOp && (
         <span
@@ -1574,12 +1592,14 @@ export function GitPage(props: { at: GitRoute }) {
   return (
     <>
       {/* 窄屏一次一栏：看着提交时退回提交列表，别的退回左栏 */}
-      <GitHead path={path} back={at.commit ? gitUrl(path, "/log") : "/git"} changes={at.view === "changes"} />
+      <GitHead path={path} back={at.commit ? gitUrl(path, "/log") : at.request ? requestUrl(path) : "/git"} changes={at.view === "changes"} />
       <OpBanner />
       <ActivityDialog />
       <PatchDialog />
       <FixupDialog />
       {newTreeAsk.value && <NewTreeDialog repo={path} branch={newTreeAsk.value.branch} onClose={() => (newTreeAsk.value = null)} />}
+      <CreateRequest />
+      <CardPop repo={path} />
       {/* 内容区：详情面板浮在它的右上角，在操作横幅下面（同电脑版） */}
       <div class="gbody">
       {live && isPlain(path) ? (
@@ -1606,6 +1626,8 @@ export function GitPage(props: { at: GitRoute }) {
         <WorktreesPane repo={path} />
       ) : at.view === "subrepos" ? (
         <SubreposPane repo={path} />
+      ) : at.view === "requests" ? (
+        <RequestsPane key={path} repo={path} request={at.request} />
       ) : (
         <ChangesPane />
       )}

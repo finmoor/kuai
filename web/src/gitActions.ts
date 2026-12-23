@@ -192,6 +192,12 @@ export function fetch(options: { remote?: string; prune?: boolean } = {}): void 
   void run(t("获取"), "repo.remote.fetch", options, undefined, true);
 }
 
+/** 获取一个远程；写了 `commit` 的只取那一个提交。成了是 true。 */
+export async function fetchFrom(remote: string, commit?: string): Promise<boolean> {
+  const end = await run(t("获取"), "repo.remote.fetch", { remote, ...(commit ? { commit } : {}) }, undefined, true);
+  return end?.ok ?? false;
+}
+
 /** 当前分支的上游在哪个远程（同电脑版 `upstream_remote`：远程名可能带斜杠，取最长的那个前缀）。 */
 export function upstreamRemote(): string | null {
   const upstream = head.value?.upstream;
@@ -341,6 +347,11 @@ export function pushSetUpstream(): void {
 
 export async function pushTags(): Promise<void> {
   await runPush(t("推送标签"), { to: [{ remote: defaultRemote(), tags: true }] });
+}
+
+/** 创建合并请求前推送：本地分支推成远程上的 `name`；没推送过的设为上游。 */
+export function pushForRequest(branch: string, remote: string, name: string, fresh: boolean): Promise<boolean> {
+  return runPush(t("推送"), pushTo(branch, remote, name, fresh));
 }
 
 /** 推送一个本地分支（侧栏的菜单）：有上游推到上游，没有的先选远程。 */

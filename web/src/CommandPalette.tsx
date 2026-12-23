@@ -20,7 +20,8 @@ import { compareEnds } from "./GitCompare";
 import { openCurate } from "./gitCurate";
 import { blameUrl, fileHistoryUrl } from "./gitHistory";
 import { applyFromClipboard, pickPatchFile } from "./gitPatch";
-import { openWeb, requestName, webMenu } from "./gitWeb";
+import { spot } from "./forge";
+import { createRequest, createWay, requestName, requestUrl, webMenu } from "./gitWeb";
 import { changes, current, gitUrl, head, repoPath, repos, type Branch, type Node } from "./gitState";
 import { openInFiles, filesUrl } from "./filesState";
 import { FilePicker } from "./GitFilePicker";
@@ -118,8 +119,8 @@ function commands(): Cmd[] {
   const hasRemote = (current() ? (JSON.parse(current()!.refs("")) as { remotes: unknown[] }).remotes.length : 0) > 0;
   const need = (ok: boolean, why: string) => (ok ? undefined : why);
   const web = repo ? runnable(webMenu()) : [];
-  /** 当前分支的合并请求从哪个远程的哪个分支开（没推送是 null） */
-  const request = repo && now?.branch ? (JSON.parse(current()?.request_source(now.branch) ?? "null") as [string, string] | null) : null;
+  /** 当前分支能创建合并请求；没推送、又只能在网页上创建的是空的 */
+  const request = repo && now?.branch ? createWay(now.branch) : "";
   const page = t("页面");
   const settings = t("设置");
   const list: Cmd[] = [
@@ -165,6 +166,7 @@ function commands(): Cmd[] {
     { id: "git.author", name: t("设置提交作者…"), group: "Git", off: ready, run: () => void editAuthor() },
     { id: "git.compare", name: t("比较…"), group: "Git", off: offPage, run: () => go(gitUrl(repo, "/compare")) },
     { id: "git.recover", name: t("找回提交"), group: "Git", off: offPage, run: () => go(gitUrl(repo, "/recover")) },
+    ...(repo && spot.value?.page ? [{ id: "git.requests", name: spot.value.heading, group: "Git", run: () => go(requestUrl(repo)) }] : []),
     { id: "git.file_history", name: t("文件历史…"), group: "Git", off: offPage, run: () => (picking.value = repo) },
     {
       id: "git.graph.stashes",
@@ -192,7 +194,7 @@ function commands(): Cmd[] {
       name: tf("创建{request}…", { request: requestName() }),
       group: "Git",
       off: offPage ?? need(web.length > 0 && onBranch, t("远程地址不属于托管平台")) ?? need(!!request, t("当前分支尚未推送")),
-      run: () => request && void openWeb(request[0], "new_request", request[1]),
+      run: () => void createRequest(),
     },
     { id: "git.output", name: t("查看输出"), group: "Git", off: offPage, run: () => (go(gitUrl(repo, "")), (outputOpen.value = { repo })) },
     { id: "git.activity", name: t("活动：git 命令"), group: "Git", off: offPage, run: () => (activityOpen.value = { repo }) },

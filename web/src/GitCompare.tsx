@@ -1,9 +1,9 @@
 // 比较（同电脑版 fr-git/src/repo/compare.rs）：两个提交、分支、标签，或它们和本地修改之间差在哪。顶上一条选基准、对比
 // 两端（可交换、可从共同祖先比较），左边「文件」「提交」两栏（宽同提交详情左栏，可拖），右边选中文件的改动。两端按仓库
 // 记着，点「关闭」才清掉。
-import { computed, signal } from "@preact/signals";
+import { signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { changes, current, gitUrl, head, rtick, type RefsView } from "./gitState";
+import { allRefs, changes, gitUrl, head, type RefsView } from "./gitState";
 import { filesUrl } from "./filesState";
 import { blameUrl, fileHistoryUrl } from "./gitHistory";
 import { customItems } from "./gitCustom";
@@ -36,13 +36,6 @@ const COMMITS_MAX = 300;
 const MENU_MAX = 200;
 /** 下拉最宽（最窄 96 在 git.css） */
 const END_MAX = 260;
-
-/** 分支、标签全列（左栏过滤框不影响这里）。 */
-const allRefs = computed<RefsView | null>(() => {
-  void rtick.value;
-  const repo = current();
-  return repo ? (JSON.parse(repo.refs("")) as RefsView) : null;
-});
 
 function short(id: string): string {
   return id.slice(0, 8);
@@ -80,9 +73,13 @@ function same(a: Side, b: Side): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** 从菜单进来：`base` 当基准，`other` 当对比。 */
-export function compareEnds(repo: string, base: Side, other: Side): void {
-  pairs.value = { ...pairs.value, [repo]: { base, other, fromBase: pairs.value[repo]?.fromBase ?? false } };
+/** 打开比较页时先选中哪个文件；读到改动时用掉。 */
+let wanted: string | null = null;
+
+/** 从菜单进来：`base` 当基准，`other` 当对比。`file`：先选中哪个文件；`fromBase`：从共同祖先比，不写的照上次的。 */
+export function compareEnds(repo: string, base: Side, other: Side, how: { file?: string; fromBase?: boolean } = {}): void {
+  wanted = how.file ?? null;
+  pairs.value = { ...pairs.value, [repo]: { base, other, fromBase: how.fromBase ?? pairs.value[repo]?.fromBase ?? false } };
   go(gitUrl(repo, "/compare"));
 }
 
@@ -309,7 +306,9 @@ function Compare(props: { repo: string }) {
         setError("");
         setFiles(all);
         // 选中的文件还在就留着，不在了选第一个（窄屏一次一栏，不自动打开）
-        setFile((old) => (old && all.some((one) => one.path === old) ? old : null));
+        const first = wanted;
+        wanted = null;
+        setFile((old) => [first, old].find((path) => path && all.some((one) => one.path === path)) ?? null);
       },
       (err) => {
         if (gone) return;

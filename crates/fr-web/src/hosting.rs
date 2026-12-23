@@ -1,103 +1,35 @@
 //! 托管平台的网页（同电脑版 fr-git/src/repo/web.rs）：「更多 › 在浏览器中打开」、分支和提交的「在网页上
-//! 查看」、创建拉取请求。只拼地址，由浏览器打开；平台照主机上指定的，没指定过的按主机名记在浏览器里（网页传进来）。
+//! 查看」、创建拉取请求。只拼地址，由浏览器打开；平台照主机上指定的。合并请求、检查见 [`fr_front::forge`]。
 
 use fr_core::hosting::{self, Forge, Web};
 use fr_core::repo::Snapshot;
-use serde::Serialize;
-
-/// 有网页的一个远程（「在浏览器中打开」的一行）。
-#[derive(Debug, Clone, Serialize)]
-pub struct WebRemote {
-    pub remote: String,
-    pub base: String,
-    /// 按它记是哪种平台
-    pub host: String,
-    /// 主机上指定过的、公开站点直接认得的平台（编号）；都不是的没有，由网页按主机名查记下的
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub known: Option<String>,
-}
+use fr_front::forge::{default_branch, pushed, split};
 
 fn web_of(snapshot: &Snapshot, remote: &str) -> Option<Web> {
     let (_, info) = snapshot.remotes.iter().find(|(name, _)| name == remote)?;
     hosting::web(info.url.as_deref()?)
 }
 
-/// 有网页可开的远程。`machine`：仓库在哪台主机上。
-pub fn web_remotes(snapshot: &Snapshot, machine: &str) -> Vec<WebRemote> {
-    (snapshot.remotes.iter())
-        .filter_map(|(name, info)| {
-            let web = hosting::web(info.url.as_deref()?)?;
-            Some(WebRemote {
-                remote: name.clone(),
-                known: hosting::forge_on(machine, &web.host, None).map(|forge| forge.key()),
-                base: web.base,
-                host: web.host,
-            })
-        })
-        .collect()
-}
-
-/// 远程分支的名字（`origin/feature/x`）拆成（远程，分支）：取最长的远程名前缀，都不是的按第一个 `/` 拆。
-pub fn split_remote_ref(snapshot: &Snapshot, name: &str) -> Option<(String, String)> {
-    (snapshot.remotes.iter())
-        .filter_map(|(remote, _)| {
-            let rest = name.strip_prefix(remote.as_str())?.strip_prefix('/')?;
-            Some((remote.clone(), rest.to_string()))
-        })
-        .max_by_key(|(remote, _)| remote.len())
-        .or_else(|| {
-            let (remote, branch) = name.split_once('/')?;
-            Some((remote.to_string(), branch.to_string()))
-        })
-}
-
-/// 创建合并请求的来源：本地分支 `branch` 推到了哪个远程的哪个分支。先看上游，上游所在的远程没有网页就
-/// 找有网页、又有同名分支的远程；没推过是 None。
+/// 本地分支 `branch` 在网页上是哪个远程的哪个分支；没推送过、那个远程没有网页是 None。
 pub fn request_source(snapshot: &Snapshot, branch: &str) -> Option<(String, String)> {
     let refs = &snapshot.refs;
-    let upstream = (refs.branches.iter())
-        .find(|b| b.name == branch)
-        .filter(|b| !b.gone)
-        .and_then(|b| b.upstream.as_deref())
-        .and_then(|upstream| split_remote_ref(snapshot, upstream))
-        .filter(|(remote, _)| web_of(snapshot, remote).is_some());
-    upstream.or_else(|| {
-        (snapshot.remotes.iter()).find_map(|(remote, _)| {
-            web_of(snapshot, remote)?;
-            let full = format!("{remote}/{branch}");
-            (refs.remotes.iter().any(|b| b.name == full))
-                .then(|| (remote.clone(), branch.to_string()))
-        })
-    })
+    let branch = refs.branches.iter().find(|one| one.name == branch)?;
+    let to = pushed(branch, refs, &snapshot.remotes)?;
+    let gone = to.tip.is_empty() || web_of(snapshot, &to.remote).is_none();
+    (!gone).then_some((to.remote, to.branch))
 }
 
-/// 看提交、建合并请求用哪个远程：当前分支上游所在的，没有就是默认的（origin，或第一个）。
+/// 看提交用哪个远程：当前分支上游所在的，没有就是默认的（origin，或第一个）。
 pub fn web_remote(snapshot: &Snapshot) -> Option<String> {
-    let upstream =
-        (snapshot.head.upstream.as_deref()).and_then(|up| split_remote_ref(snapshot, up));
-    upstream.map(|(remote, _)| remote).or_else(|| {
+    let upstream = snapshot.head.upstream.as_deref();
+    let upstream = upstream.and_then(|up| split(up, &snapshot.remotes));
+    upstream.map(|(remote, _)| remote.to_string()).or_else(|| {
         let names: Vec<&String> = snapshot.remotes.iter().map(|(name, _)| name).collect();
         names
             .iter()
             .find(|name| name.as_str() == "origin")
             .or(names.first())
             .map(|name| name.to_string())
-    })
-}
-
-/// 远程的默认分支：`refs/remotes/<远程>/HEAD` 指着的；没设时按有没有 main、master、develop 猜。
-fn default_branch(snapshot: &Snapshot, remote: &str) -> Option<String> {
-    let recorded = (snapshot.remotes.iter())
-        .find(|(name, _)| name == remote)
-        .and_then(|(_, info)| info.head.clone());
-    recorded.or_else(|| {
-        ["main", "master", "develop"]
-            .into_iter()
-            .find(|name| {
-                let full = format!("{remote}/{name}");
-                snapshot.refs.remotes.iter().any(|b| b.name == full)
-            })
-            .map(str::to_string)
     })
 }
 
@@ -122,7 +54,8 @@ pub fn page_url(
         Page::Commit(id) => web.commit(forge, id),
         Page::Branch(branch) => web.branch(forge, branch),
         Page::NewRequest(branch) => {
-            let target = default_branch(snapshot, remote).filter(|target| target != branch);
+            let target = default_branch(remote, &snapshot.refs, &snapshot.remotes)
+                .filter(|target| target != branch);
             web.new_request(forge, branch, target.as_deref())
         }
     };
@@ -180,33 +113,26 @@ mod tests {
     }
 
     #[test]
-    fn 远程分支按最长的远程名拆() {
-        let snapshot = snapshot();
-        assert_eq!(
-            split_remote_ref(&snapshot, "team/x/feat"),
-            Some(("team/x".into(), "feat".into()))
-        );
-        assert_eq!(
-            split_remote_ref(&snapshot, "origin/a/b"),
-            Some(("origin".into(), "a/b".into()))
-        );
-    }
-
-    #[test]
-    fn 合并请求的来源_上游或同名远程分支() {
-        let snapshot = snapshot();
-        assert_eq!(
-            request_source(&snapshot, "feat"),
-            Some(("team/x".into(), "feat".into()))
-        );
-        assert_eq!(
-            request_source(&snapshot, "solo"),
-            Some(("origin".into(), "solo".into()))
-        );
-        assert_eq!(request_source(&snapshot, "none"), None);
-        // 本机路径的远程没有网页
-        let known: Vec<_> = (web_remotes(&snapshot, "").into_iter().map(|web| web.known)).collect();
-        assert_eq!(known, [Some("github".into()), None]);
+    fn 在网页上是哪个分支() {
+        let mut snapshot = snapshot();
+        let source = |snapshot: &Snapshot, name: &str| request_source(snapshot, name);
+        let some = |remote: &str, name: &str| Some((remote.to_string(), name.to_string()));
+        assert_eq!(source(&snapshot, "feat"), some("team/x", "feat"));
+        assert_eq!(source(&snapshot, "solo"), some("origin", "solo"));
+        assert_eq!(source(&snapshot, "none"), None);
+        // 从 main 建出来、还没推送的
+        snapshot
+            .refs
+            .branches
+            .push(branch("fresh", Some("origin/main")));
+        assert_eq!(source(&snapshot, "fresh"), None);
+        // 推到本机路径的远程没有网页
+        snapshot
+            .refs
+            .branches
+            .push(branch("disk", Some("local/disk")));
+        snapshot.refs.remotes.push(branch("local/disk", None));
+        assert_eq!(source(&snapshot, "disk"), None);
     }
 
     #[test]

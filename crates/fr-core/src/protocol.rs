@@ -64,6 +64,7 @@ pub const API: u32 = 1;
 ///   `plugin.link.*`）
 /// - `steps`：定时任务的步骤、任务种类（`task.kinds`、`task.step`，见 [`crate::steps`]）
 /// - `runners`：运行环境（`runner.kinds`，预设、`term.open`、`chat.open`、任务的 `runner`，见 [`crate::runners`]）
+/// - `forges`：托管平台、合并请求和检查（`plugin.forge.*`，见 [`crate::forge`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -97,6 +98,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_SHELLS,
     CAP_STEPS,
     CAP_RUNNERS,
+    CAP_FORGES,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
@@ -121,6 +123,9 @@ pub const CAP_STEPS: &str = "steps";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_RUNNERS: &str = "runners";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_FORGES: &str = "forges";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PROXY: &str = "proxy";

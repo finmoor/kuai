@@ -26,6 +26,7 @@ import { connection, generation, go, keyed, narrow } from "./state";
 import { confirm, fail, Item, menu, menuAt, Popup, reason, Sash, useSize, useWidth, type MenuEntry } from "./ui";
 import { lang } from "./i18n";
 import { commitWebItems } from "./gitWeb";
+import { CommitMark, markWidth } from "./GitRequests";
 import { detailsWidth, saveDetailsWidth } from "./gitLayout";
 
 /** 一行多高（同电脑版 history.rs 的 ROW_HEIGHT） */
@@ -184,7 +185,7 @@ function nameSlot(name: string, slots: number): number {
 }
 
 /** 头像（同电脑版 ui::avatar）：蓝、绿、紫、青、黄、红里按名字挑一个，里面是名字的首字。 */
-function Who(props: { name: string; big?: boolean }) {
+export function Who(props: { name: string; big?: boolean }) {
   const first = Array.from(props.name.trim()).find((char) => /[\p{L}\p{N}]/u.test(char));
   return <span class={`who c${nameSlot(props.name, 6)} ${props.big ? "big" : ""}`}>{first ? first.toUpperCase() : "?"}</span>;
 }
@@ -1127,7 +1128,8 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
                       {t("贮藏")}
                     </span>
                   )}
-                  {one.refs && <Chips labels={one.refs} budget={badgeBudget} hidden={hiddenNow} />}
+                  {one.refs && <Chips labels={one.refs} budget={badgeBudget - markWidth(one.id)} hidden={hiddenNow} />}
+                  {!one.stash && <CommitMark id={one.id} />}
                   <span class={`tx ${one.stash ? "mu" : ""}`}>{one.subject}</span>
                 </span>
                 <span class="au">
