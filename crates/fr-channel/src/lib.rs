@@ -20,6 +20,7 @@ mod repo;
 mod restore;
 
 use fr_core::i18n::tr;
+use fr_core::plugins::Opener;
 use fr_core::protocol::method as m;
 use fr_core::tf;
 use std::path::PathBuf;
@@ -30,10 +31,9 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use futures::FutureExt as _;
-use futures::Stream;
 use futures::channel::mpsc;
 use futures::future::BoxFuture;
+use futures::{FutureExt as _, Stream, StreamExt as _};
 use serde_json::json;
 
 pub use fr_core::askpass::PromptKind;
@@ -499,7 +499,47 @@ pub enum Channel {
     Remote(Arc<Connection>),
 }
 
+/// `path` 穿过一个文件：在压缩包里面，磁盘上读不到，由主机上的插件列、读。`whole`：它自己是文件的也算
+/// （列它里面的）。
+fn through_file(repo: &str, path: &str, whole: bool) -> bool {
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let count = parts.len().saturating_sub(usize::from(!whole));
+    let mut full = PathBuf::from(repo);
+    parts[..count].iter().any(|part| {
+        full.push(part);
+        full.is_file()
+    })
+}
+
 impl Channel {
+    /// 本机的直接读盘；磁盘上没有（`gone`）、又在压缩包里的（见 [`through_file`]）问本机的 kuaid。
+    fn disk_or_kuaid<T: Send + 'static>(
+        &self,
+        (repo, path, whole): (&str, &str, bool),
+        disk: impl FnOnce(&str, &str) -> Result<T> + Send + 'static,
+        gone: fn(&T) -> bool,
+        ask: impl FnOnce(&Connection, &str, &str) -> BoxFuture<'static, Result<T>> + Send + 'static,
+    ) -> BoxFuture<'static, Result<T>> {
+        let (repo, path) = (repo.to_string(), path.to_string());
+        let (at, inside) = (repo.clone(), path.clone());
+        let read = local::blocking(move || {
+            let read = disk(&at, &inside);
+            let lost = read.as_ref().map_or(true, gone);
+            Ok(match lost && through_file(&at, &inside, whole) {
+                true => None,
+                false => Some(read),
+            })
+        });
+        let conn = self.kuaid();
+        async move {
+            match read.await? {
+                Some(read) => read,
+                None => ask(&*conn.await?, &repo, &path).await,
+            }
+        }
+        .boxed()
+    }
+
     /// 在仓库里执行 git，收齐输出。
     pub fn git(&self, repo: &str, args: Vec<String>) -> BoxFuture<'static, Result<GitOutput>> {
         self.git_with_input(repo, args, None)
@@ -566,12 +606,15 @@ impl Channel {
     }
 
     /// 仓库里 `dir` 这一层的文件和目录（`dir` 相对仓库根，空字符串是仓库根；不含 `.git`）。
+    /// 压缩包里面的也列得出来，前提是主机上有插件能打开它。
     pub fn fs_list(&self, repo: &str, dir: &str) -> BoxFuture<'static, Result<Vec<FsEntry>>> {
         match self {
-            Channel::Local => {
-                let (repo, dir) = (repo.to_string(), dir.to_string());
-                local::blocking(move || fr_core::files::list(&repo, &dir))
-            }
+            Channel::Local => self.disk_or_kuaid(
+                (repo, dir, true),
+                fr_core::files::list,
+                |_| false,
+                |conn, repo, dir| conn.fs_list(repo, dir, false),
+            ),
             Channel::Remote(conn) => conn.fs_list(repo, dir, false),
         }
     }
@@ -595,10 +638,12 @@ impl Channel {
     /// 同 [`Self::fs_stat`]，但只认仓库里的（见 [`Self::fs_list_confined`]）。
     pub fn fs_stat_confined(&self, repo: &str, path: &str) -> BoxFuture<'static, Result<FsStat>> {
         match self {
-            Channel::Local => {
-                let (repo, path) = (repo.to_string(), path.to_string());
-                local::blocking(move || fr_core::files::stat_confined(&repo, &path))
-            }
+            Channel::Local => self.disk_or_kuaid(
+                (repo, path, false),
+                fr_core::files::stat_confined,
+                |stat| !stat.exists,
+                |conn, repo, path| conn.fs_stat(repo, path, true),
+            ),
             Channel::Remote(conn) => conn.fs_stat(repo, path, true),
         }
     }
@@ -659,10 +704,12 @@ impl Channel {
     /// 仓库里的一个文件现在的情况；不在了不算出错，`exists` 为假。
     pub fn fs_stat(&self, repo: &str, path: &str) -> BoxFuture<'static, Result<FsStat>> {
         match self {
-            Channel::Local => {
-                let (repo, path) = (repo.to_string(), path.to_string());
-                local::blocking(move || fr_core::files::stat(&repo, &path))
-            }
+            Channel::Local => self.disk_or_kuaid(
+                (repo, path, false),
+                fr_core::files::stat,
+                |stat| !stat.exists,
+                |conn, repo, path| conn.fs_stat(repo, path, false),
+            ),
             Channel::Remote(conn) => conn.fs_stat(repo, path, false),
         }
     }
@@ -687,6 +734,12 @@ impl Channel {
     ) -> BoxFuture<'static, Result<fr_core::preview::Preview>> {
         let (conn, repo, path) = (self.kuaid(), repo.to_string(), path.to_string());
         async move { conn.await?.fs_preview(&repo, &path, confine).await }.boxed()
+    }
+
+    /// 这台电脑上某种后缀的文件换由谁打开（`plugin.opener.set`）。
+    pub fn set_opener(&self, opener: Opener) -> BoxFuture<'static, Result<()>> {
+        let conn = self.kuaid();
+        async move { conn.await?.set_opener(&opener).await }.boxed()
     }
 
     /// 读出整个文件。比 `limit` 大的不读：字节是空的，调用方看 [`FsStat::size`] 决定怎么办。
@@ -756,12 +809,16 @@ impl Channel {
     ) -> BoxFuture<'static, Result<(FsStat, Vec<u8>)>> {
         match self {
             Channel::Local => {
-                let (repo, path) = (repo.to_string(), path.to_string());
                 let read = match confine {
                     true => fr_core::files::read_confined,
                     false => fr_core::files::read,
                 };
-                local::blocking(move || read(&repo, &path, offset, len, whole))
+                self.disk_or_kuaid(
+                    (repo, path, false),
+                    move |repo, path| read(repo, path, offset, len, whole),
+                    |_| false,
+                    move |conn, repo, path| conn.fs_read(repo, path, (offset, len), whole, confine),
+                )
             }
             Channel::Remote(conn) => conn.fs_read(repo, path, (offset, len), whole, confine),
         }
@@ -1080,7 +1137,21 @@ impl Channel {
         match self {
             Channel::Local => {
                 let source = fr_core::files::resolve_inside(repo, path);
-                UploadStream::spawn(move |tx| local::copy(&source?, &dest, true, None, tx))
+                let (repo, path, conn) = (repo.to_string(), path.to_string(), self.kuaid());
+                UploadStream::spawn(move |tx| {
+                    if !through_file(&repo, &path, false) {
+                        return local::copy(&source?, &dest, true, None, tx);
+                    }
+                    let conn = futures::executor::block_on(conn)?;
+                    let mut down = conn.fs_download(&repo, &path, dest);
+                    while let Some(item) = futures::executor::block_on(down.next()) {
+                        // 没人等了（用户取消了）：不传了
+                        if tx.unbounded_send(item).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(())
+                })
             }
             Channel::Remote(conn) => conn.fs_download(repo, path, dest),
         }

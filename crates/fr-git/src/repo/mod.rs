@@ -321,6 +321,7 @@ impl RepoView {
             if this.channel.is_none() && this.error.is_none() {
                 cx.notify();
             }
+            this.openers_changed(cx);
         }));
         let (history, history_subscriptions) = history::History::new(window, cx);
         subscriptions.extend(history_subscriptions);

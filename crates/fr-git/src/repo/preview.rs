@@ -1,8 +1,12 @@
-//! 文件页里不能直接显示、但主机上有插件能转的文件（Word、Excel、PowerPoint……）：打开时问
-//! `fs.preview`，照结果画。原型 `docs/design/native-chat/design-demos/file-preview.html`。
+//! 主机上有插件能转的文件：问 `fs.preview`，照结果画。原型
+//! `docs/design/native-chat/design-demos/file-preview.html`。
 //!
-//! 它还是「不在这里显示的文件」（[`super::files::OpaqueDoc`]），只是多了一份能看的（[`Shown`]）：用默认
-//! 程序打开、下载、改完传回去和卡片上的是同一套。转不了的照旧画卡片，写明原因。
+//! 不能直接显示的（Word、Excel、PowerPoint……）打开时就问。它还是「不在这里显示的文件」
+//! （[`super::files::OpaqueDoc`]），只是多了一份能看的（[`Shown`]）：用默认程序打开、下载、改完传回去和
+//! 卡片上的是同一套。转不了的照旧画卡片，写明原因。
+//!
+//! 能当文字打开的（`.csv`、`.ipynb`）有两面，切到预览那一面才转（[`Side`]、[`RepoView::turn_side`]）。转的是
+//! 主机上存着的那份：存了、文件变了、换了插件都重转，转的时候留着旧的。
 //!
 //! - Markdown 和 Markdown 预览同一套排版；表格见 [`super::sheet_grid`]，工作表在底部切换；纯文字放进
 //!   只读的编辑器；网页用网页视图显示（不跑脚本、不联网），这台电脑显示不了网页的只排版。
@@ -23,7 +27,7 @@ use gpui_kit::base::actions::{
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Escape, Input, InputEvent, InputState};
-use gpui_kit::component::table::{DataTable, TableDelegate as _, TableEvent, TableState};
+use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::text::{RangeHighlight, RenderedText, TextView, TextViewState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, Size, h_flex, v_flex,
@@ -33,7 +37,7 @@ use gpui_kit::*;
 
 use super::RepoView;
 use super::files::{OpenFile, open_editor_search};
-use super::sheet_grid::{Grid, ROW, copy_cell};
+use super::sheet_grid::{Grid, ROW, copy_cell, pick, step};
 
 /// 问来的结果。
 pub(super) type Asked = Result<Preview, Refusal>;
@@ -44,6 +48,25 @@ pub(super) struct Shown {
     view: View,
     find: Find,
     _subscriptions: Vec<Subscription>,
+}
+
+/// 能当文字打开的文件，插件转出来的那一面。
+#[derive(Default)]
+pub(super) struct Side {
+    pub(super) shown: Option<Shown>,
+    /// 照哪一版、由谁转的：没变的不重转
+    of: Option<Version>,
+    /// 转不了的原因
+    pub(super) why: Option<SharedString>,
+    /// 正在转
+    task: Option<Task<()>>,
+}
+
+/// 文件的修改时间、大小，谁转的。
+type Version = (u64, u64, String);
+
+fn version(tab: &OpenFile) -> Version {
+    (tab.stat.mtime, tab.stat.size, tab.by.key.clone())
 }
 
 enum View {
@@ -118,13 +141,16 @@ impl Shown {
     }
 }
 
-/// 没选中格子时按方向键：选中头一格。组件库的表格要先点过一格，方向键才起作用。
-fn first_cell<A: Action>(area: Stateful<Div>, table: &Entity<TableState<Grid>>) -> Stateful<Div> {
+/// 按了往 `(行, 列)` 走的键：组件库的表格要先点过一格才认方向键，也走不到列名那一行，这些在这里做。
+fn arrows<A: Action>(
+    area: Stateful<Div>,
+    table: &Entity<TableState<Grid>>,
+    by: (isize, isize),
+) -> Stateful<Div> {
     let table = table.clone();
     area.capture_action(move |_: &A, _, cx| {
         table.update(cx, |table, cx| {
-            if table.selected_cell().is_none() && table.delegate().columns_count(cx) > 0 {
-                table.set_selected_cell(0, 1, cx);
+            if step(table, by, cx) {
                 cx.stop_propagation();
             }
         })
@@ -132,6 +158,73 @@ fn first_cell<A: Action>(area: Stateful<Div>, table: &Entity<TableState<Grid>>) 
 }
 
 impl RepoView {
+    /// 切到了插件预览那一面的：请插件转。文件没变、还是那个插件的不重转；没切过去的不转。
+    pub(super) fn turn_side(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(channel), repo) = (self.channel.clone(), self.entry.path.clone()) else {
+            return;
+        };
+        let Some(tab) = self.files.tab_mut(id).filter(|tab| tab.via_plugin()) else {
+            return;
+        };
+        let now = version(tab);
+        let same = tab.side.shown.is_some() && tab.side.of.as_ref() == Some(&now);
+        if same || tab.side.task.is_some() {
+            return;
+        }
+        let asked = channel.fs_preview(&repo, &tab.path, false);
+        tab.side.why = None;
+        tab.side.task = Some(cx.spawn_in(window, async move |this, cx| {
+            let asked = asked.await.map_err(|err| {
+                log::info!("预览没成：{err:#}");
+                Refusal::of(&err)
+            });
+            this.update_in(cx, |this, window, cx| {
+                this.side_turned(id, now, asked, window, cx)
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn side_turned(
+        &mut self,
+        id: u64,
+        of: Version,
+        asked: Asked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.files.tab_mut(id) else {
+            return;
+        };
+        tab.side.task = None;
+        let old = tab.side.shown.take();
+        tab.side.of = Some(of.clone());
+        match asked {
+            Ok(preview) => {
+                let first = old.is_none();
+                let shown = self.preview_shown(id, preview, old, window, cx);
+                if let Some(tab) = self.files.tab_mut(id) {
+                    tab.side.shown = Some(shown);
+                }
+                if first && self.may_focus(id, window, cx) {
+                    self.focus_files(window, cx);
+                }
+            }
+            Err(why) => {
+                tab.side.why = Some(match why {
+                    Refusal::None => tr("无法预览此文件").into(),
+                    Refusal::Why(why) | Refusal::Failed(why) => why.into(),
+                })
+            }
+        }
+        cx.notify();
+        // 转的时候文件又变了、换了插件
+        if self.files.tab_mut(id).is_some_and(|tab| version(tab) != of) {
+            self.turn_side(id, window, cx);
+        }
+    }
+
     /// 转好了的画成能看的。`old`：重新载入前的那份，显示着哪张工作表、查找的字照旧。
     pub(super) fn preview_shown(
         &mut self,
@@ -218,6 +311,7 @@ impl RepoView {
                 subscriptions.push(cx.subscribe(&table, |_, table, event, cx| {
                     // 行号那一列、表尾那一行不算格子：选到就挪到旁边的格子上
                     if let TableEvent::SelectCell(row, col) = *event {
+                        table.update(cx, |table, _| table.delegate_mut().leave_names());
                         let last = table.read(cx).delegate().last_row();
                         let to = (row.min(last), col.max(1));
                         if to != (row, col) {
@@ -262,8 +356,7 @@ impl RepoView {
     }
 
     fn shown_mut(&mut self, id: u64) -> Option<&mut Shown> {
-        let doc = self.files.tab_mut(id)?.opaque_mut()?;
-        doc.shown.as_mut()
+        self.files.tab_mut(id)?.shown_mut()
     }
 
     /// 焦点放到内容上：表格的方向键、Ctrl+C 要它。
@@ -412,8 +505,8 @@ impl RepoView {
                 let current = pos.and_then(|pos| cells.get(pos)).copied();
                 table.update(cx, |table, cx| {
                     table.delegate_mut().set_hits(cells, current);
-                    if let Some((row, col)) = current.filter(|_| reveal) {
-                        table.set_selected_cell(row, col + 1, cx);
+                    if let Some(at) = current.filter(|_| reveal) {
+                        pick(table, at, cx);
                     }
                     cx.notify();
                 });
@@ -486,12 +579,12 @@ impl RepoView {
                 });
                 let copied = table.clone();
                 let area = div().id("sheet-area").size_full();
-                let area = first_cell::<SelectUp>(area, table);
-                let area = first_cell::<SelectDown>(area, table);
-                let area = first_cell::<SelectPrevColumn>(area, table);
-                let area = first_cell::<SelectNextColumn>(area, table);
-                let area = first_cell::<SelectPageUp>(area, table);
-                let area = first_cell::<SelectPageDown>(area, table);
+                let area = arrows::<SelectUp>(area, table, (-1, 0));
+                let area = arrows::<SelectDown>(area, table, (1, 0));
+                let area = arrows::<SelectPrevColumn>(area, table, (0, -1));
+                let area = arrows::<SelectNextColumn>(area, table, (0, 1));
+                let area = arrows::<SelectPageUp>(area, table, (-1, 0));
+                let area = arrows::<SelectPageDown>(area, table, (1, 0));
                 area.on_key_down(move |event: &KeyDownEvent, _, cx| {
                     let key = &event.keystroke;
                     if key.key == "c" && key.modifiers.secondary(cx) && !key.modifiers.shift {
@@ -502,6 +595,7 @@ impl RepoView {
                 .child(
                     DataTable::new(table)
                         .with_size(Size::Size(px(ROW)))
+                        .header_row_height(px(ROW * table.read(cx).delegate().head_lines()))
                         .bordered(false)
                         .accessibility_label(tab.name().to_string()),
                 )
@@ -544,6 +638,12 @@ impl RepoView {
         let View::Sheets { at, scroll, .. } = &shown.view else {
             return None;
         };
+        // 单张没有名字的表（CSV）不画
+        if let [one] = shown.preview.sheets.as_slice()
+            && one.name.is_empty()
+        {
+            return None;
+        }
         let theme = cx.theme();
         let (border, side, bg, fg, muted, accent) = (
             theme.border,
@@ -557,6 +657,7 @@ impl RepoView {
             let on = ix == *at;
             h_flex()
                 .id(("sheet-tab", ix))
+                .test_support()
                 .test_support()
                 .flex_none()
                 .h_full()

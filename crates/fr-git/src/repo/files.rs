@@ -10,6 +10,8 @@
 //!   按路径列出匹配的文件。
 //! - 单击是预览（标签上的名字是斜体，再点别的文件就换掉），双击或者动手改了才留下。
 //! - 保存时带着打开时的修改时间和大小：磁盘上的已经不是那样了就不写，在编辑区上面提示。
+//! - 主机上有插件能打开的（[`fr_core::offers::opened_by`]）：压缩包在树里当目录展开，里面的只读；能当文字
+//!   打开、又有插件预览的（`.csv`）给「源文件｜预览」两面，见 [`super::preview`]。
 //! - 仓库有变化（文件监听）时重列展开着的目录，再看一遍打开的文件：没有没保存的修改就直接
 //!   重新载入，有就提示冲突。
 //! - 画法在 [`super::files_view`]，新建、改名、删除、上传、下载在 [`super::files_ops`]。
@@ -17,10 +19,13 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use fr_channel::{Channel, FsEntry, FsStat, FsWrite};
 use fr_core::i18n::tr;
+use fr_core::offers::{self, OpenedBy};
 use fr_core::preview::Refusal;
+use fr_core::protocol::ApiError;
 use fr_core::repo::FilesKind;
 use fr_core::status::{Kind, Status};
 use fr_core::tf;
@@ -228,8 +233,14 @@ pub(super) struct OpenFile {
     stat_task: Option<Task<()>>,
     /// 读回来以后光标跳到这里（终端里按住 Ctrl 单击了带行号的路径，见 [`RepoView::show_path`]）
     jump: Option<Position>,
-    /// Markdown、网页显示成预览，不是源文件（见 [`RepoView::toggle_preview`]）
+    /// 有两面的（[`OpenFile::has_preview`]）看的是预览，不是源文件（见 [`RepoView::toggle_preview`]）
     pub(crate) rendered: bool,
+    /// 看哪一面已经定了（切换过、要跳到某一行）；没定的读进来时照这种后缀上次的
+    picked: bool,
+    /// 主机上谁打开它（见 [`RepoView::follow_openers`]）
+    pub(crate) by: OpenedBy,
+    /// 能当文字打开的：插件转出来的那一面（见 [`RepoView::turn_side`]）
+    pub(super) side: super::preview::Side,
     /// 网页的预览，头一次看时才有（见 [`super::html`]）
     pub(super) web: Option<HtmlPreview>,
 }
@@ -262,13 +273,44 @@ impl OpenFile {
 
     /// 能在预览和源文件之间切的。
     pub(super) fn has_preview(&self) -> bool {
-        self.text().is_some() && (is_markdown(&self.path) || is_html(&self.path))
+        self.text().is_some()
+            && (is_markdown(&self.path) || is_html(&self.path) || self.previewer())
     }
 
-    /// 正预览着的（插件转出来的）。
+    /// 主机上有插件能预览它。
+    fn previewer(&self) -> bool {
+        self.by.kind == "preview"
+    }
+
+    /// 有两面的，看的是预览。
+    pub(super) fn previewing(&self) -> bool {
+        self.rendered && self.has_preview()
+    }
+
+    /// 能当文字打开的，看的是插件转出来的那一面。
+    pub(super) fn via_plugin(&self) -> bool {
+        self.previewing() && self.previewer()
+    }
+
+    /// 不能当文字打开、插件转出来看的：改不了。
+    pub(super) fn converted(&self) -> bool {
+        matches!(&self.body, Body::Opaque(doc) if doc.shown.is_some())
+    }
+
+    /// 正看着的插件转出来的那一份。
     pub(super) fn shown(&self) -> Option<&super::preview::Shown> {
         match &self.body {
             Body::Opaque(doc) => doc.shown.as_ref(),
+            _ if self.via_plugin() => self.side.shown.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn shown_mut(&mut self) -> Option<&mut super::preview::Shown> {
+        let side = self.via_plugin();
+        match &mut self.body {
+            Body::Opaque(doc) => doc.shown.as_mut(),
+            _ if side => self.side.shown.as_mut(),
             _ => None,
         }
     }
@@ -294,7 +336,7 @@ impl OpenFile {
 }
 
 /// 树里的一行。过滤时是匹配到的一个文件。
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct TreeRow {
     pub(crate) path: String,
     pub(crate) name: SharedString,
@@ -309,6 +351,12 @@ pub(super) struct TreeRow {
     pub(crate) repo: bool,
     /// 过滤时：所在的目录，写在名字后面
     pub(crate) parent: Option<SharedString>,
+    /// 当目录打开的文件（压缩包）
+    pub(crate) zip: bool,
+    /// 在压缩包里：只读
+    pub(crate) inside: bool,
+    /// 不是文件：上面那个目录正在读，或读不出来的原因（为真）
+    pub(crate) note: Option<(SharedString, bool)>,
 }
 
 /// 正在进行的一批上传或者一次下载（侧栏最下面的一条）。
@@ -325,6 +373,17 @@ pub(super) struct Files {
     /// 列过的目录：路径（仓库根是空字符串）→ 里面的东西，排好了序
     dirs: HashMap<String, Vec<FsEntry>>,
     listing: HashMap<String, Task<()>>,
+    /// 列不出来的目录和原因
+    broken: HashMap<String, SharedString>,
+    /// 头一次列、过了 [`SLOW`] 还没列完的
+    slow: HashSet<String>,
+    /// 展开过的压缩包，和列它时的样子（大小、修改时间）：没变的不重列
+    stamps: HashMap<String, Option<(u64, u64)>>,
+    /// 哪台电脑（查它上面的插件），那里哪些后缀的文件当目录打开
+    host: String,
+    folders: Vec<String>,
+    /// 插件变了：显示着的文件由谁打开重新看一遍
+    openers_stale: bool,
     expanded: HashSet<String>,
     pub(crate) selected: Option<String>,
     rows: Arc<Vec<TreeRow>>,
@@ -383,6 +442,9 @@ struct Shown {
     dir: bool,
 }
 
+/// 头一次列一层，这么久还没列完的写「正在读取…」
+const SLOW: Duration = Duration::from_millis(300);
+
 impl Files {
     pub(super) fn new(window: &mut Window, cx: &mut Context<RepoView>) -> (Self, Subscription) {
         let filter =
@@ -395,6 +457,12 @@ impl Files {
         let files = Self {
             dirs: HashMap::new(),
             listing: HashMap::new(),
+            broken: HashMap::new(),
+            slow: HashSet::new(),
+            stamps: HashMap::new(),
+            host: String::new(),
+            folders: Vec::new(),
+            openers_stale: true,
             expanded: HashSet::new(),
             selected: None,
             rows: Arc::default(),
@@ -444,6 +512,54 @@ impl Files {
             Some(entries) => entries.iter().any(|entry| entry.dir && entry.name == name),
             None => true,
         }
+    }
+
+    /// 这个名字的文件当目录打开。
+    fn foldered(&self, name: &str) -> bool {
+        let low = name.to_lowercase();
+        let ends = |end: &String| {
+            low.strip_suffix(end.as_str())
+                .is_some_and(|rest| rest.len() > 1 && rest.ends_with('.'))
+        };
+        self.folders.iter().any(ends) && offers::opened_by(&self.host, name).kind == "files"
+    }
+
+    /// `path` 在哪个压缩包里；不在的是 None，压缩包自己不算。里面的只读。名字像压缩包的目录不算。
+    pub(super) fn archive_of<'a>(&self, path: &'a str) -> Option<&'a str> {
+        path.match_indices('/')
+            .map(|(at, _)| &path[..at])
+            .find(|one| self.foldered(split(one).1) && !self.is_dir(one))
+    }
+
+    /// 是一个当目录打开的压缩包。
+    pub(super) fn is_archive(&self, path: &str) -> bool {
+        self.foldered(split(path).1) && !self.is_dir(path) && self.archive_of(path).is_none()
+    }
+
+    /// 在它旁边做事（新建会话、上传）时的目录：压缩包里的是压缩包所在的目录。
+    pub(super) fn dir_beside<'a>(&self, path: &'a str) -> &'a str {
+        split(self.archive_of(path).unwrap_or(path)).0
+    }
+
+    fn stamp_of(&self, zip: &str) -> Option<(u64, u64)> {
+        let (dir, name) = split(zip);
+        let entry = self.dirs.get(dir)?.iter().find(|one| one.name == name)?;
+        Some((entry.size, entry.mtime))
+    }
+
+    /// 刚列完 `dir`：里面换了内容的压缩包，展开着的那几层要重列。
+    fn changed_inside(&self, dir: &str) -> Vec<String> {
+        let changed = |zip: &&String| {
+            zip.as_str() != dir && split(zip).0 == dir && self.stamp_of(zip) != self.stamps[*zip]
+        };
+        let zips: Vec<&String> = self.stamps.keys().filter(changed).collect();
+        let inside = |one: &&String| {
+            (zips.iter()).any(|zip| {
+                one.strip_prefix(zip.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+        };
+        self.expanded.iter().filter(inside).cloned().collect()
     }
 
     pub(super) fn active_tab(&self) -> Option<&OpenFile> {
@@ -531,10 +647,14 @@ impl Files {
             let files = self.all_files.clone().unwrap_or_default();
             // 树里列着的也搜（展开过的被忽略的目录里的）：树上看得到的都搜得到
             let mut shown = Vec::new();
-            self.walk("", 0, false, &mut shown);
+            self.walk("", 0, (false, false), &mut shown);
             rows = filter_rows(&files, shown, &self.needle);
+            for row in &mut rows {
+                row.inside = self.archive_of(&row.path).is_some();
+                row.zip = !row.inside && self.foldered(&row.name);
+            }
         } else {
-            self.walk("", 0, false, &mut rows);
+            self.walk("", 0, (false, false), &mut rows);
         }
         self.rows = Arc::new(rows);
         if let Some(path) = &self.reveal
@@ -554,11 +674,15 @@ impl Files {
         }
     }
 
-    fn walk(&self, dir: &str, depth: usize, inherited: bool, rows: &mut Vec<TreeRow>) {
-        let Some(entries) = self.dirs.get(dir) else {
-            return;
-        };
-        for entry in entries {
+    /// `inherited`：上面的目录被忽略了；`inside`：在压缩包里。
+    fn walk(
+        &self,
+        dir: &str,
+        depth: usize,
+        (inherited, inside): (bool, bool),
+        rows: &mut Vec<TreeRow>,
+    ) {
+        for entry in self.dirs.get(dir).into_iter().flatten() {
             let path = join(dir, &entry.name);
             let (repo, ignored) = tree_flags(
                 entry.dir && self.repos.contains(&path),
@@ -568,7 +692,8 @@ impl Files {
             if ignored && !self.show_ignored {
                 continue;
             }
-            let open = entry.dir && self.expanded.contains(&path);
+            let zip = !entry.dir && !inside && self.foldered(&entry.name);
+            let open = (entry.dir || zip) && self.expanded.contains(&path);
             rows.push(TreeRow {
                 path: path.clone(),
                 name: entry.name.clone().into(),
@@ -578,11 +703,25 @@ impl Files {
                 open,
                 ignored,
                 repo,
-                parent: None,
+                zip,
+                inside,
+                ..TreeRow::default()
             });
-            if open {
-                self.walk(&path, depth + 1, ignored, rows);
+            if !open {
+                continue;
             }
+            self.walk(&path, depth + 1, (ignored, inside || zip), rows);
+            let note = match self.broken.get(&path) {
+                Some(why) => Some((why.clone(), true)),
+                None if self.slow.contains(&path) => Some((tr("正在读取…").into(), false)),
+                None => None,
+            };
+            rows.extend(note.map(|note| TreeRow {
+                path: format!("{path}/"),
+                depth: depth + 1,
+                note: Some(note),
+                ..TreeRow::default()
+            }));
         }
     }
 }
@@ -600,7 +739,7 @@ fn filter_rows(files: &[String], shown: Vec<TreeRow>, needle: &str) -> Vec<TreeR
         .collect();
     let extra: Vec<(String, bool)> = shown
         .into_iter()
-        .filter(|row| !row.dir && files.binary_search(&row.path).is_err())
+        .filter(|row| !row.dir && row.note.is_none() && files.binary_search(&row.path).is_err())
         .map(|row| (row.path, row.ignored))
         .collect();
     let candidates = files.iter().map(|path| (path.as_str(), false)).chain(
@@ -617,13 +756,9 @@ fn filter_rows(files: &[String], shown: Vec<TreeRow>, needle: &str) -> Vec<TreeR
         let row = TreeRow {
             path: path.to_string(),
             name: name.to_string().into(),
-            depth: 0,
-            dir: false,
-            link: false,
-            open: false,
             ignored,
-            repo: false,
             parent: (!parent.is_empty()).then(|| parent.to_string().into()),
+            ..TreeRow::default()
         };
         ranked[rank as usize].push(row);
         if ranked[0].len() >= MATCH_MAX {
@@ -679,6 +814,7 @@ impl RepoView {
         {
             self.show_path(path, at, dir, window, cx);
         }
+        self.follow_openers(window, cx);
         if !self.files.loaded
             && self.files.error.is_none()
             && !self.files.listing.contains_key("")
@@ -698,6 +834,58 @@ impl RepoView {
         }
     }
 
+    /// 主机上的插件变了、换了一个打开这种文件的：树里哪些当目录、显示着的文件由谁打开，照新的来。
+    fn follow_openers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(channel) = self.channel.as_ref().filter(|_| self.files.openers_stale) else {
+            return;
+        };
+        let files = &mut self.files;
+        files.openers_stale = false;
+        files.host = channel.machine();
+        let folders = offers::folders(&files.host);
+        if folders != files.folders {
+            files.folders = folders;
+            files.rebuild();
+        }
+        let (host, active) = (files.host.clone(), files.active);
+        let Some(tab) = files.tabs.get_mut(active) else {
+            return;
+        };
+        let now = offers::opened_by(&host, &tab.path);
+        if now == tab.by {
+            return;
+        }
+        tab.by = now;
+        let (id, card) = (tab.id, matches!(tab.body, Body::Opaque(_)));
+        match card {
+            true => self.load_file(id, window, cx),
+            false => self.turn_side(id, window, cx),
+        }
+        cx.notify();
+    }
+
+    /// 应用的状态变了（主机上的插件可能装了、停了、换了）：显示着的不一样了才重画。
+    pub(super) fn openers_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(channel) = self.channel.as_ref().filter(|_| self.page == Page::Files) else {
+            self.files.openers_stale = true;
+            return;
+        };
+        let host = channel.machine();
+        let tab = self.files.active_tab();
+        let same = host == self.files.host
+            && offers::folders(&host) == self.files.folders
+            && tab.is_none_or(|tab| offers::opened_by(&host, &tab.path) == tab.by);
+        if !same {
+            self.files.openers_stale = true;
+            cx.notify();
+        }
+    }
+
+    /// 仓库里的 `path` 在这台主机上当目录打开（压缩包）。
+    fn opens_as_folder(&self, path: &str) -> bool {
+        self.opener_of(path).kind == "files"
+    }
+
     /// 切到文件页时：焦点放到打开的文件上，没有就放到树上。
     pub(super) fn focus_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.files.active_tab();
@@ -705,8 +893,8 @@ impl RepoView {
             return web.focus_handle(cx).focus(window, cx);
         }
         match (tab.and_then(OpenFile::text), tab) {
+            (_, Some(tab)) if tab.shown().is_some() => self.focus_preview(tab, window, cx),
             (Some(doc), _) => doc.editor.focus_handle(cx).focus(window, cx),
-            (None, Some(tab)) if tab.shown().is_some() => self.focus_preview(tab, window, cx),
             _ => self.files.focus.focus(window, cx),
         }
     }
@@ -729,10 +917,35 @@ impl RepoView {
         };
         let request = channel.fs_list(&self.entry.path, &dir);
         let key = dir.clone();
+        let zip = match self.files.is_archive(&dir) {
+            true => Some(dir.as_str()),
+            false => self.files.archive_of(&dir),
+        };
+        if let Some(zip) = zip.map(str::to_string) {
+            let stamp = self.files.stamp_of(&zip);
+            self.files.stamps.insert(zip, stamp);
+        }
+        let first = !dir.is_empty() && !self.files.dirs.contains_key(&dir);
+        let late = first.then(|| {
+            let dir = dir.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SLOW).await;
+                this.update(cx, |this, cx| {
+                    this.files.slow.insert(dir);
+                    this.files.rebuild();
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
         let task = cx.spawn(async move |this, cx| {
             let result = request.await;
+            drop(late);
             this.update(cx, |this, cx| {
                 this.files.listing.remove(&dir);
+                this.files.slow.remove(&dir);
+                this.files.broken.remove(&dir);
+                let mut again = Vec::new();
                 match result {
                     Ok(mut entries) => {
                         sort_entries(&mut entries);
@@ -740,17 +953,24 @@ impl RepoView {
                             this.files.loaded = true;
                             this.files.error = None;
                         }
-                        this.files.dirs.insert(dir, entries);
+                        this.files.dirs.insert(dir.clone(), entries);
+                        again = this.files.changed_inside(&dir);
                     }
                     Err(err) if dir.is_empty() => {
                         this.files.error =
                             Some(tf!("读取目录失败：{err}", err = format!("{:#}", err)).into());
                     }
                     // 目录没了（被删、被改名）：收起来
-                    Err(_) => {
-                        this.files.dirs.remove(&dir);
+                    Err(_) if this.files.dirs.remove(&dir).is_some() => {
                         this.files.expanded.remove(&dir);
                     }
+                    Err(err) => {
+                        let why = ApiError::from_anyhow(&err).message;
+                        this.files.broken.insert(dir, why.into());
+                    }
+                }
+                for dir in again {
+                    this.list_dir(dir, cx);
                 }
                 this.files.rebuild();
                 cx.notify();
@@ -873,7 +1093,13 @@ impl RepoView {
             self.files
                 .dirs
                 .retain(|dir, _| dir.is_empty() || expanded.contains(dir));
-            let dirs: Vec<String> = self.files.dirs.keys().cloned().collect();
+            // 压缩包里的等它自己变了再列（见 `list_dir`）
+            let files = &self.files;
+            let dirs: Vec<String> = (files.dirs.keys())
+                .chain(files.broken.keys().filter(|dir| expanded.contains(*dir)))
+                .filter(|dir| !files.is_archive(dir) && files.archive_of(dir).is_none())
+                .cloned()
+                .collect();
             for dir in dirs {
                 self.list_dir(dir, cx);
             }
@@ -967,9 +1193,15 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if row.note.is_some() {
+            return;
+        }
         self.files.selected = Some(row.path.clone());
         self.files.focus.focus(window, cx);
-        if row.dir {
+        if row.zip && self.files.filtering() {
+            // 过滤出来的压缩包：回到树里展开
+            self.go_to_dir(row.path.clone(), window, cx);
+        } else if row.dir || row.zip {
             self.toggle_dir(row.path.clone(), cx);
         } else {
             self.open_file(row.path.clone(), clicks < 2, window, cx);
@@ -1029,13 +1261,8 @@ impl RepoView {
         cx.notify();
     }
 
-    /// 点了「已固定」里的目录：在目录树里显示出来、展开，焦点给目录树。在过滤着的先清掉过滤。
-    pub(super) fn go_to_pinned_dir(
-        &mut self,
-        dir: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// 一个目录（或压缩包）在目录树里显示出来、展开，焦点给目录树。在过滤着的先清掉过滤。
+    pub(super) fn go_to_dir(&mut self, dir: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.files.filtering() {
             self.files
                 .filter
@@ -1099,7 +1326,19 @@ impl RepoView {
             .as_ref()
             .and_then(|path| rows.iter().position(|row| row.path == *path));
         let key = event.keystroke.key.as_str();
+        // 停不到「正在读取…」这种行上：往下走的停到它下面，下面没有了的停在它上面
+        let stop = |at: usize| {
+            let down = !matches!(key, "up" | "pageup" | "end");
+            let file = |at: &usize| rows[*at].note.is_none();
+            let (below, above) = ((at..rows.len()).find(file), (0..=at).rev().find(file));
+            match down {
+                true => below.or(above),
+                false => above.or(below),
+            }
+            .unwrap_or(0)
+        };
         let move_to = |this: &mut Self, at: usize, cx: &mut Context<Self>| {
+            let at = stop(at);
             this.files.selected = Some(rows[at].path.clone());
             this.files
                 .scroll
@@ -1120,10 +1359,10 @@ impl RepoView {
             ("pageup", _) => move_to(self, current.map_or(0, |at| at.saturating_sub(PAGE)), cx),
             ("home", _) => move_to(self, 0, cx),
             ("end", _) => move_to(self, rows.len() - 1, cx),
-            ("right", Some(at)) if rows[at].dir && !rows[at].open => {
-                self.expand_dir(rows[at].path.clone(), cx);
+            ("right", Some(at)) if (rows[at].dir || rows[at].zip) && !rows[at].open => {
+                self.click_tree_row(&rows[at].clone(), 1, window, cx);
             }
-            ("left", Some(at)) if rows[at].dir && rows[at].open => {
+            ("left", Some(at)) if rows[at].open => {
                 self.toggle_dir(rows[at].path.clone(), cx);
             }
             // 已经收着的目录、文件：跳到上一层
@@ -1138,8 +1377,12 @@ impl RepoView {
                 let clicks = if key == "enter" { 2 } else { 1 };
                 self.click_tree_row(&row, clicks, window, cx);
             }
-            ("f2", Some(at)) => self.rename_dialog(rows[at].path.clone(), window, cx),
-            ("delete", Some(at)) => self.delete_dialog(rows[at].path.clone(), window, cx),
+            ("f2", Some(at)) if !rows[at].inside => {
+                self.rename_dialog(rows[at].path.clone(), window, cx)
+            }
+            ("delete", Some(at)) if !rows[at].inside => {
+                self.delete_dialog(rows[at].path.clone(), window, cx)
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -1177,6 +1420,9 @@ impl RepoView {
             stat_task: None,
             jump: None,
             rendered: false,
+            picked: false,
+            by: OpenedBy::default(),
+            side: Default::default(),
             web: None,
         };
         // 预览的那个标签（没改过的）换成这个文件，位置不变
@@ -1200,8 +1446,8 @@ impl RepoView {
         cx.notify();
     }
 
-    /// 打开 Markdown 的预览（树里右键「打开预览」）：切到文件页，打开它，显示成排好的样子。
-    pub(super) fn preview_markdown(
+    /// 看预览（树里右键「打开预览」）：切到文件页，打开它，显示成转好、排好的样子。
+    pub(super) fn preview_file(
         &mut self,
         path: String,
         window: &mut Window,
@@ -1210,7 +1456,9 @@ impl RepoView {
         self.show_page(Page::Files, window, cx);
         self.open_file(path.clone(), false, window, cx);
         if let Some(tab) = self.files.tabs.iter_mut().find(|tab| tab.path == path) {
-            tab.rendered = true;
+            (tab.rendered, tab.picked) = (true, true);
+            let id = tab.id;
+            self.turn_side(id, window, cx);
         }
         self.reveal_in_tree(&path, cx);
         self.files.md_images.clear();
@@ -1218,15 +1466,15 @@ impl RepoView {
         cx.notify();
     }
 
-    /// 现在能不能在预览和源文件之间切：在文件页上，当前打开的是读出了文字的 Markdown、网页（命令面板
+    /// 现在能不能在预览和源文件之间切：在文件页上，当前打开的有两面（[`OpenFile::has_preview`]，命令面板
     /// 按它灰）。
     pub fn can_toggle_preview(&self) -> bool {
         self.page == Page::Files
             && (self.files.tabs.get(self.files.active)).is_some_and(OpenFile::has_preview)
     }
 
-    /// 当前的 Markdown、网页在预览和源文件之间切换（工具栏的「预览」、Ctrl+Shift+V）。别的文件、不在
-    /// 文件页上时不做什么。
+    /// 当前的文件在预览和源文件之间切换（工具栏的「预览」、Ctrl+Shift+V）。只有一面的、不在文件页上时
+    /// 不做什么。插件预览的按后缀记着看的哪一面，下次先看它。
     pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_toggle_preview() {
             return;
@@ -1235,8 +1483,26 @@ impl RepoView {
             return;
         };
         tab.rendered = !tab.rendered;
+        tab.picked = true;
         log::info!("换成{}", if tab.rendered { "预览" } else { "源文件" });
         let id = tab.id;
+        if tab.previewer() {
+            let (extension, rendered) = (tab.by.extension.clone(), tab.rendered);
+            self.app.update(cx, |app, cx| {
+                app.update_settings(cx, |settings| {
+                    settings.preview_sides.insert(extension, rendered);
+                })
+            });
+            if rendered {
+                self.turn_side(id, window, cx);
+                self.focus_files(window, cx);
+                cx.notify();
+                return;
+            }
+        }
+        let Some(tab) = self.files.tab_mut(id) else {
+            return;
+        };
         match (tab.rendered, tab.text()) {
             // 回到源文件：焦点放回编辑器，接着就能打字
             (false, Some(doc)) => doc.editor.focus_handle(cx).focus(window, cx),
@@ -1255,7 +1521,11 @@ impl RepoView {
     }
 
     /// 从 Git 页过来：切到文件页，打开这个文件并在树里显示出来。
+    /// 压缩包在树里展开。
     pub(super) fn show_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.opens_as_folder(&path) {
+            return self.show_path(path, None, true, window, cx);
+        }
         self.show_page(Page::Files, window, cx);
         self.open_file(path.clone(), false, window, cx);
         self.reveal_in_tree(&path, cx);
@@ -1279,8 +1549,9 @@ impl RepoView {
             self.show_page(Page::Files, window, cx);
             return;
         }
-        if dir || path.is_empty() {
+        if dir || path.is_empty() || self.opens_as_folder(&path) {
             self.show_page(Page::Files, window, cx);
+            self.follow_openers(window, cx);
             if self.sidebar_hidden(cx) {
                 self.toggle_sidebar(window, cx);
             }
@@ -1298,6 +1569,8 @@ impl RepoView {
         let Some(tab) = self.files.tabs.iter_mut().find(|tab| tab.path == path) else {
             return;
         };
+        // 要跳到行的看源文件
+        (tab.rendered, tab.picked) = (false, true);
         match tab.text().map(|doc| doc.editor.clone()) {
             Some(editor) => jump_to(editor, position, window),
             None => tab.jump = Some(position),
@@ -1320,9 +1593,11 @@ impl RepoView {
             Class::Image(_) => channel.fs_open(&repo, &path, IMAGE_LIMIT),
             Class::Text => channel.fs_open(&repo, &path, TEXT_LIMIT),
         };
+        let by = offers::opened_by(&channel.machine(), &path);
         let Some(tab) = self.files.tab_mut(id) else {
             return;
         };
+        tab.by = by;
         tab.epoch += 1;
         tab.load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
@@ -1501,6 +1776,7 @@ impl RepoView {
                 jump_to(editor, position, window);
             }
             self.reload_html(id, cx);
+            self.turn_side(id, window, cx);
             return;
         }
         let (lang, label) = language(&path);
@@ -1523,9 +1799,15 @@ impl RepoView {
         if self.may_focus(id, window, cx) {
             editor.focus_handle(cx).focus(window, cx);
         }
-        let Some(tab) = self.files.tab_mut(id) else {
+        let sides = &self.app.read(cx).settings.preview_sides;
+        let last = |by: &OpenedBy| sides.get(&by.extension).copied();
+        let Some(tab) = self.files.tabs.iter_mut().find(|tab| tab.id == id) else {
             return;
         };
+        if !tab.picked && tab.by.kind == "preview" {
+            tab.rendered = last(&tab.by).unwrap_or(tab.by.first);
+        }
+        tab.picked = true;
         if let Some(position) = tab.jump.take() {
             jump_to(editor.clone(), position, window);
         }
@@ -1544,10 +1826,11 @@ impl RepoView {
             save_task: None,
             _subscription: subscription,
         });
+        self.turn_side(id, window, cx);
     }
 
     /// 刚读回来的这个文件正显示着，人也没在过滤框、目录树里：焦点可以放进去。
-    fn may_focus(&self, id: u64, window: &Window, cx: &App) -> bool {
+    pub(super) fn may_focus(&self, id: u64, window: &Window, cx: &App) -> bool {
         self.page == Page::Files
             && self.files.active_tab().is_some_and(|tab| tab.id == id)
             && !self.files.filter.focus_handle(cx).is_focused(window)
@@ -1767,6 +2050,7 @@ impl RepoView {
                     doc.dirty = doc.editor.read(cx).value() != text;
                     doc.saved = text;
                     this.reload_html(id, cx);
+                    this.turn_side(id, window, cx);
                     // 本地修改里多了（或者少了）这个文件
                     this.refresh(cx);
                 }
@@ -1846,6 +2130,7 @@ impl RepoView {
                         tab.epoch += 1;
                         // 原来的地址没了，画的时候照新的路径再开
                         tab.web = None;
+                        tab.by = offers::opened_by(&self.files.host, &tab.path);
                         tab.rendered &= tab.has_preview();
                     }
                 }
@@ -1923,13 +2208,9 @@ mod tests {
         let tree_row = |path: &str, dir: bool, ignored: bool| TreeRow {
             path: path.into(),
             name: path.rsplit('/').next().unwrap().to_string().into(),
-            depth: 0,
             dir,
-            link: false,
-            open: false,
             ignored,
-            repo: false,
-            parent: None,
+            ..TreeRow::default()
         };
         // ls-files 给的（连同子仓库 docs 里的），排好序
         let files: Vec<String> = [

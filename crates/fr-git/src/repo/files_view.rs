@@ -21,7 +21,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::files::{Body, Files, ImageDoc, Opaque, OpaqueDoc, OpenFile, TextDoc, TreeRow};
-use super::files_ops::{open_items, tree_menu, view_item};
+use super::files_ops::{file_commands, inside_menu, open_items, tree_menu, view_item};
 use super::{HEAD_HEIGHT, Page, RepoView, file_tree};
 
 /// 左栏一行的高度（第五版 `.tr`，同 Git 页左栏的分组）
@@ -310,13 +310,8 @@ impl RepoView {
                 let menu_row = TreeRow {
                     path: dir.clone(),
                     name: name.clone().into(),
-                    depth: 0,
                     dir: true,
-                    link: false,
-                    open: false,
-                    ignored: false,
-                    repo: false,
-                    parent: None,
+                    ..TreeRow::default()
                 };
                 let close = div()
                     .id(("pinned-dir-unpin", ix))
@@ -375,7 +370,7 @@ impl RepoView {
                     .child(close)
                     .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.go_to_pinned_dir(go.clone(), window, cx)
+                        this.go_to_dir(go.clone(), window, cx)
                     }))
                     .context_menu(tree_menu(view.clone(), Some(menu_row)))
                     .into_any_element()
@@ -628,6 +623,23 @@ impl RepoView {
         range
             .filter_map(|ix| {
                 let row = rows.get(ix)?.clone();
+                // 上面那个目录正在读、读不出来
+                if let Some((text, bad)) = row.note {
+                    let color = if bad { cx.theme().danger } else { muted };
+                    return Some(
+                        h_flex()
+                            .id(("tree-note", ix))
+                            .test_support()
+                            .h(px(ROW_HEIGHT))
+                            .mx(px(8.))
+                            .pl(px(10. + INDENT * row.depth as f32))
+                            .pr(px(10.))
+                            .text_size(ui::text_px(12.))
+                            .text_color(color)
+                            .child(ui::clipped(("tree-note-text", ix), text).flex_1())
+                            .into_any_element(),
+                    );
+                }
                 let selected = self.files.selected.as_deref() == Some(row.path.as_str());
                 let open_here = self
                     .files
@@ -644,7 +656,8 @@ impl RepoView {
                     None => fg,
                 };
                 // 目录：箭头和名字（原型 `.tr`），链接、子仓库多一个图标；文件：图标和名字
-                let chevron = match (row.dir, row.open) {
+                let folder = row.dir || (row.zip && row.parent.is_none());
+                let chevron = match (folder, row.open) {
                     (true, true) => Some(IconName::ChevronDown),
                     (true, false) => Some(IconName::ChevronRight),
                     (false, _) => None,
@@ -725,15 +738,16 @@ impl RepoView {
                             )
                         });
                 let (click, target) = (row.clone(), row.clone());
-                let drop_dir = match row.dir {
+                let drop_dir = match row.dir && !row.inside {
                     true => row.path.clone(),
-                    false => super::files::split(&row.path).0.to_string(),
+                    false => self.files.dir_beside(&row.path).to_string(),
                 };
                 let (hover_dir, hover_is_dir) = (drop_dir.clone(), row.dir);
                 Some(
                     h_flex()
                         .id(("tree-row", ix))
                         .test_support()
+                        .aria_label(row.name.clone())
                         .h(px(ROW_HEIGHT))
                         .w_full()
                         .cursor_pointer()
@@ -866,7 +880,7 @@ impl RepoView {
         let (border, frame_bg) = (theme.border, theme.background);
         let details = self.details_open.then(|| self.render_details(cx));
         let active = self.files.active;
-        let rendered = (self.files.tabs.get(active)).filter(|tab| tab.rendered);
+        let rendered = (self.files.tabs.get(active)).filter(|tab| tab.previewing());
         let web = rendered
             .map(|tab| tab.id)
             .and_then(|id| self.html_preview(id, window, cx));
@@ -874,8 +888,9 @@ impl RepoView {
             None => self.render_files_empty(cx),
             Some(tab) => {
                 let banner = self.render_file_banner(tab, cx);
-                // 预览时不要状态条：行列、编码说的是源文件
-                let status = (!tab.rendered).then(|| self.render_file_status(tab, cx));
+                // 预览时不要状态条：行列、编码说的是源文件；插件转的写几行、几页
+                let status = (!tab.previewing() || tab.via_plugin())
+                    .then(|| self.render_file_status(tab, cx));
                 // 网页自己有底色，贴着框的角要跟着圆
                 let round = |edge: bool| if edge { px(FRAME_RADIUS - 1.) } else { px(0.) };
                 let (top, bottom) = (round(banner.is_none()), round(status.is_none()));
@@ -888,7 +903,14 @@ impl RepoView {
                 let body = match &tab.body {
                     Body::Loading => self.render_file_note(tr("正在读取文件…").into(), false, cx),
                     Body::Failed(error) => self.render_file_note(error.clone(), true, cx),
-                    Body::Text(doc) if tab.rendered => match web {
+                    Body::Text(_) if tab.via_plugin() => match (tab.shown(), &tab.side.why) {
+                        (Some(shown), _) => self.render_preview(tab, shown, corners, window, cx),
+                        (None, Some(why)) => self.render_file_note(why.clone(), true, cx),
+                        (None, None) => {
+                            self.render_file_note(tr("正在读取文件…").into(), false, cx)
+                        }
+                    },
+                    Body::Text(doc) if tab.previewing() => match web {
                         Some(web) => {
                             web.update(cx, |web, _| web.set_corners(corners));
                             web.into_any_element()
@@ -961,8 +983,13 @@ impl RepoView {
         let deleted = tab.is_some_and(|tab| tab.deleted);
         let mark = path.as_deref().and_then(|path| self.files.mark(path));
         let can_save = text.is_some() && !readonly && !saving && (dirty || deleted);
-        let rendered = tab.is_some_and(|tab| tab.rendered);
-        let shown = (tab.filter(|tab| tab.shown().is_some())).map(|tab| tab.id);
+        let rendered = tab.is_some_and(|tab| tab.previewing());
+        let shown = (tab.filter(|tab| tab.converted())).map(|tab| tab.id);
+        let inside = path.as_deref().and_then(|path| self.files.archive_of(path));
+        let inside = inside.is_some();
+        let by: Option<SharedString> = tab
+            .filter(|tab| tab.by.kind == "preview")
+            .map(|tab| tf!("由 {plugin} 预览", plugin = tab.by.plugin.as_str()).into());
         let slash = || div().flex_none().text_color(tones.dim).child("/");
         // 面包屑：一段一段的路径（点一段在目录树里显示出来），文件名不弱化；仓库名在窗口的标签行上
         let mut crumb = super::head::crumb_row();
@@ -1030,7 +1057,16 @@ impl RepoView {
             .flex_none()
             .ml(px(2.))
             .gap(px(6.))
-            .when(shown.is_some(), |d| d.child(pill(tr("预览"), muted)))
+            .when(shown.is_some(), |d| {
+                let by = by.clone();
+                d.child(
+                    pill(tr("预览"), muted)
+                        .id("file-preview-by")
+                        .when_some(by, |pill, by| {
+                            pill.tooltip(move |window, cx| ui::tip(by.clone(), window, cx))
+                        }),
+                )
+            })
             .when(dirty, |d| d.child(pill(tr("未保存"), fg)))
             .when(deleted, |d| d.child(pill(tr("已删除"), danger)))
             .when(readonly, |d| d.child(pill(tr("只读"), muted)))
@@ -1045,10 +1081,10 @@ impl RepoView {
             });
         let on_file = path.is_some();
         // 不是仓库的目录没有历史
-        let has_history = on_file && !self.is_plain();
+        let has_history = on_file && !self.is_plain() && !inside;
         let changed = mark.is_some();
         let (changes_path, history_path) = (path.clone(), path.clone());
-        // Markdown、网页：「源文件｜预览」（原型 `.segs`）
+        // 有两面的：「源文件｜预览」（原型 `.segs`）；插件预览的停上去写是哪个插件
         let segments = tab.is_some_and(OpenFile::has_preview).then(|| {
             let key = fr_ui::keymap::label("file.preview", cx);
             h_flex()
@@ -1061,7 +1097,12 @@ impl RepoView {
                 .children([(false, tr("源文件")), (true, tr("预览"))].into_iter().map(
                     |(preview, label)| {
                         let on = preview == rendered;
-                        let key = key.clone();
+                        let tip = match (preview, on) {
+                            (true, true) => by.clone(),
+                            (true, false) => key.clone().map(Into::into).or_else(|| by.clone()),
+                            (false, true) => None,
+                            (false, false) => key.clone().map(SharedString::from),
+                        };
                         div()
                             .id(match preview {
                                 true => "file-view-preview",
@@ -1083,8 +1124,8 @@ impl RepoView {
                                     }),
                                 )
                             })
-                            .when_some(key.filter(|_| !on), |seg, key| {
-                                seg.tooltip(move |window, cx| ui::tip(key.clone(), window, cx))
+                            .when_some(tip, |seg, tip| {
+                                seg.tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
                             })
                             .child(label)
                     },
@@ -1138,7 +1179,8 @@ impl RepoView {
                     .child(Icon::new(icon).size(px(15.)).text_color(muted))
                     .child(label)
             };
-            let download = (path.clone().filter(|_| self.entry.server.is_some())).map(|path| {
+            let far = self.entry.server.is_some() || inside;
+            let download = (path.clone().filter(|_| far)).map(|path| {
                 act("preview-download", IconName::Download, tr("下载…")).on_click(cx.listener(
                     move |this, _, window, cx| this.download_file(path.clone(), window, cx),
                 ))
@@ -1150,7 +1192,7 @@ impl RepoView {
                 .flex_none()
                 .gap(px(4.))
                 .children(download)
-                .child(open)
+                .children((!inside).then_some(open))
         });
         let changes = icon_button("file-changes", IconName::FileDiff, changed, cx)
             .tooltip(move |window, cx| {
@@ -1180,7 +1222,7 @@ impl RepoView {
         // 新建会话：开在文件所在的目录（没打开文件时在仓库根）
         let dir = path
             .as_deref()
-            .map(|path| super::files::split(path).0.to_string())
+            .map(|path| self.files.dir_beside(path).to_string())
             .unwrap_or_default();
         let session_tip = match on_file {
             true => tr("在文件所在目录新建会话"),
@@ -1277,7 +1319,13 @@ impl RepoView {
             self.entry.server.clone(),
             self.entry.path.clone(),
         );
-        move |menu, _, cx| {
+        move |menu, window, cx| {
+            let Some(this) = view.upgrade() else {
+                return menu;
+            };
+            if this.read(cx).files.archive_of(&path).is_some() {
+                return inside_menu(menu, &view, &path, (false, false), window, cx);
+            }
             let full_remote = format!("{}/{path}", root.trim_end_matches('/'));
             let item = |label, run| view_item(&view, label, run);
             let (blame, full, relative, download, reveal, vscode, rename, delete) = (
@@ -1313,7 +1361,7 @@ impl RepoView {
                     Box::new(move |this, _, cx| this.copy_path(&relative, true, cx)),
                 ))
                 .separator();
-            menu = open_items(menu, &view, &path);
+            menu = open_items(menu, &view, &path, window, cx);
             menu = match remote {
                 true => {
                     let menu = match &server_id {
@@ -1346,30 +1394,36 @@ impl RepoView {
             };
             // 经别的服务器连的（A>B）：本机连不到它，VS Code 打不开
             let relayed = remote && server.is_none();
-            menu.when(!relayed, |menu| {
-                menu.item(item(
-                    tr("在 VS Code 中打开"),
+            let menu = menu
+                .when(!relayed, |menu| {
+                    menu.item(item(
+                        tr("在 VS Code 中打开"),
+                        Box::new(move |this, window, cx| {
+                            let path = this.full_path(&vscode);
+                            let result = match &server {
+                                Some(destination) => {
+                                    fr_ui::shell::open_vscode_remote(destination, &path)
+                                }
+                                None => fr_ui::shell::open_vscode(&path),
+                            };
+                            fr_ui::shell::report(result, window, cx);
+                        }),
+                    ))
+                })
+                .separator()
+                .item(item(
+                    tr("重命名…"),
                     Box::new(move |this, window, cx| {
-                        let path = this.full_path(&vscode);
-                        let result = match &server {
-                            Some(destination) => {
-                                fr_ui::shell::open_vscode_remote(destination, &path)
-                            }
-                            None => fr_ui::shell::open_vscode(&path),
-                        };
-                        fr_ui::shell::report(result, window, cx);
+                        this.rename_dialog(rename.clone(), window, cx)
                     }),
                 ))
-            })
-            .separator()
-            .item(item(
-                tr("重命名…"),
-                Box::new(move |this, window, cx| this.rename_dialog(rename.clone(), window, cx)),
-            ))
-            .item(item(
-                tr("删除…"),
-                Box::new(move |this, window, cx| this.delete_dialog(delete.clone(), window, cx)),
-            ))
+                .item(item(
+                    tr("删除…"),
+                    Box::new(move |this, window, cx| {
+                        this.delete_dialog(delete.clone(), window, cx)
+                    }),
+                ));
+            file_commands(menu, &this, &path, cx)
         }
     }
 
@@ -1487,6 +1541,24 @@ impl RepoView {
                 );
             }
         }
+        // 插件转的是主机上存着的那份
+        if tab.via_plugin() && doc.is_some_and(|doc| doc.dirty) {
+            let bar = bar(muted, IconName::Info, tr("预览不含未保存的修改。").into());
+            return Some(
+                bar.id("file-preview-old")
+                    .test_support()
+                    .child(
+                        Button::new("file-preview-save")
+                            .small()
+                            .label(tr("保存"))
+                            .disabled(doc.is_some_and(|doc| doc.saving))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.save_file(id, false, window, cx)
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
         if tab.shown_web().is_some() && doc.is_some_and(|doc| doc.dirty) {
             let bar = bar(muted, IconName::Info, tr("预览显示已保存版本。").into());
             return Some(bar.id("file-saved-only").test_support().into_any_element());
@@ -1578,12 +1650,37 @@ impl RepoView {
             .local
             .as_ref()
             .map(|copy| copy.path.to_string_lossy().into_owned());
-        let actions =
-            h_flex()
+        let zip = tab.by.kind == "files" && self.files.is_archive(&tab.path);
+        let inside = self.files.archive_of(&tab.path).is_some();
+        // 开着时插件才装上的压缩包：去树里展开。压缩包里的只能下载
+        let expand =
+            zip.then(|| {
+                let path = tab.path.clone();
+                Button::new("opaque-expand")
+                    .primary()
+                    .small()
+                    .label(tr("在目录树中展开"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.go_to_dir(path.clone(), window, cx)
+                    }))
+            });
+        let actions = match inside {
+            true => h_flex().child({
+                let path = path.clone();
+                Button::new("opaque-download")
+                    .primary()
+                    .small()
+                    .label(tr("下载…"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.download_file(path.clone(), window, cx)
+                    }))
+            }),
+            false => h_flex()
                 .gap(px(8.))
+                .children(expand)
                 .child(
                     Button::new("opaque-open")
-                        .primary()
+                        .when(!zip, |button| button.primary())
                         .small()
                         .label(tr("用默认程序打开"))
                         .disabled(busy.is_some())
@@ -1610,7 +1707,8 @@ impl RepoView {
                                 fr_ui::shell::report(result, window, cx);
                             })),
                     ),
-                });
+                }),
+        };
         let progress = busy.map(|(label, sent, total)| {
             let ratio = match total {
                 0 => 0.,
@@ -1747,7 +1845,7 @@ impl RepoView {
                             ),
                     )
                     .children(
-                        match remote {
+                        match remote && !inside {
                             true => Some(format!(
                                 "{}{}",
                                 why.unwrap_or_default(),
@@ -1925,8 +2023,13 @@ impl RepoView {
                         .small()
                         .label(tr("重试"))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            if let Some(id) = id {
-                                this.load_file(id, window, cx);
+                            let Some(id) = id else {
+                                return;
+                            };
+                            // 转不了的重转就行，不用重读
+                            match this.files.tab_mut(id).is_some_and(|tab| tab.via_plugin()) {
+                                true => this.turn_side(id, window, cx),
+                                false => this.load_file(id, window, cx),
                             }
                         })),
                 )
@@ -2024,6 +2127,9 @@ impl RepoView {
         }
         bar = bar.child(div().flex_1());
         match &tab.body {
+            Body::Text(_) if tab.via_plugin() => {
+                bar = bar.child(cell(human_size(tab.stat.size)));
+            }
             Body::Text(doc) => {
                 let position = doc.editor.read(cx).cursor_position();
                 let wrap = doc.wrap;
@@ -2036,6 +2142,7 @@ impl RepoView {
                     .child(
                         div()
                             .id("file-wrap")
+                            .test_support()
                             .flex_none()
                             .px(px(6.))
                             .mx(px(-6.))

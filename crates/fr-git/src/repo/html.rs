@@ -32,7 +32,7 @@ pub(super) struct HtmlPreview {
 impl OpenFile {
     /// 正预览着的网页。
     pub(super) fn shown_web(&self) -> Option<&Entity<WebView>> {
-        let web = self.web.as_ref().filter(|_| self.rendered)?;
+        let web = (self.web.as_ref()).filter(|_| self.rendered && !self.via_plugin())?;
         Some(&web.view)
     }
 }
@@ -46,7 +46,8 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) -> Option<Entity<WebView>> {
         let space = space_of(&self.entry);
-        let tab = self.files.tab_mut(id).filter(|tab| is_html(&tab.path))?;
+        let html = |tab: &&mut OpenFile| is_html(&tab.path) && !tab.via_plugin();
+        let tab = self.files.tab_mut(id).filter(html)?;
         if let Some(web) = &tab.web {
             return Some(web.view.clone());
         }

@@ -8,7 +8,8 @@ use std::task::{Context, Poll};
 use anyhow::Result;
 use fr_core::library::{self, Intro, Listing};
 use fr_core::plugins::{
-    self as api, Options, OptionsAsk, Outcome, Progress, Secrets, SecretsAsk, Using, method as m,
+    self as api, Opener, Options, OptionsAsk, Outcome, Progress, Secrets, SecretsAsk, Using,
+    method as m,
 };
 use fr_core::protocol::AskForm;
 use fr_core::view::{ActionAsk, Chunk, OpenAsk, SelectAsk};
@@ -67,6 +68,12 @@ impl Connection {
     /// 按钮、表单（`plugin.view.action`），最后回 [`Outcome`]。
     pub fn plugin_view_action(&self, ask: &ActionAsk) -> Work {
         self.plugin_work(m::VIEW_ACTION, json!(ask))
+    }
+
+    /// 某种后缀的文件换由谁打开。
+    pub fn set_opener(&self, opener: &Opener) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::OPENER, json!(opener), Vec::new());
+        async move { call.await.map(drop) }.boxed()
     }
 
     /// 插件 `plugin` 现在开着哪些。

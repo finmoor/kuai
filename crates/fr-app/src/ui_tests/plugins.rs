@@ -83,7 +83,7 @@ const board = pages({
         { id: "table", kind: "table", columns: [{ name: "名称" }, { name: "状态" }], rows: [
           { id: "r1", cells: ["web-1", "运行中"], buttons: [{ id: "stop", text: "停止", confirm: { title: "停止 web-1？", text: "", button: "停止" } }] },
         ] },
-        { id: "list", kind: "list", items: [{ id: "file", text: "说明", path: require("node:path").join(__dirname, "main.js") }] },
+        { id: "list", kind: "list", items: [{ id: `run-${count}`, text: "重新启动以后又是 0" }, { id: "file", text: "说明", path: require("node:path").join(__dirname, "main.js") }] },
         { id: "more", kind: "group", title: "更多", open: false, blocks: [{ id: "inside", kind: "list", items: [{ id: "deep", text: "里面的" }] }] },
       ],
     }),
@@ -110,7 +110,7 @@ serve(board.methods, { on: board.on });
 );
 
 /// 装上、启用插件 `files`（清单、`main.js`），返回它的目录。
-fn install(ui: &Ui, name: &str, files: (&str, &str)) -> PathBuf {
+pub fn install(ui: &Ui, name: &str, files: (&str, &str)) -> PathBuf {
     let dir = ui.dir.join("plugin-src").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("plugin.toml"), files.0).unwrap();
@@ -215,17 +215,17 @@ async fn 插件的页面_选左栏_填表单_做事_退出了自己回来(cx: &m
     })
     .await;
 
-    // 停在「数据库」时插件退出：自己重新启动，还在这一项
+    // 停在「数据库」时插件退出：自己重新启动（停了几次又从 0 数），还在这一项
     in_window(cx, handle, |window, cx| {
         window.click(("plugin-side", 1usize), cx)
     });
-    cx.wait_for(handle, WAIT, |window, _| title(window) == "db")
-        .await;
-    in_window(cx, handle, |window, cx| window.click("pv-head-crash-", cx));
-    cx.wait_for(handle, WAIT, |window, _| !ready(window, "pv-head-crash-"))
-        .await;
     cx.wait_for(handle, WAIT, |window, _| {
-        ready(window, "pv-head-crash-") && title(window) == "db"
+        title(window) == "db" && shown(window, "pv-item-run-1")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("pv-head-crash-", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, "pv-item-run-0") && title(window) == "db"
     })
     .await;
 

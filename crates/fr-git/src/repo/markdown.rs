@@ -290,7 +290,7 @@ impl RepoView {
             this.update_in(cx, |this, window, cx| match stat {
                 Ok(stat) if stat.dir => this.show_path(path, None, true, window, cx),
                 Ok(stat) if stat.exists && fr_ui::open_with::is_markdown(&path) => {
-                    this.preview_markdown(path, window, cx)
+                    this.preview_file(path, window, cx)
                 }
                 Ok(stat) if stat.exists => this.show_file(path, window, cx),
                 _ => {
