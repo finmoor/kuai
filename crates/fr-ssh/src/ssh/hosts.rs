@@ -20,6 +20,7 @@ use super::data::GROUP_COLORS as COLORS;
 use super::open::opens_term;
 use super::ways::{group_items, host_chip, usable};
 use super::*;
+use crate::host_form::tight;
 
 /// 卡片最窄这么宽，一行排几张按它算
 const CARD_MIN: f32 = 250.;
@@ -2281,7 +2282,7 @@ impl SshPage {
         &self,
         room: f32,
         lines: &[HostLines],
-        _: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -2398,8 +2399,32 @@ impl SshPage {
             (None, None) => None,
         };
         let import = self.render_port_buttons(cx);
+        // 窗口窄：详情盖在列表右边，不挤卡片
+        let over = tight(window);
+        let panel = panel.map(|panel| match over {
+            true => {
+                let shadow = match cx.theme().is_dark() {
+                    true => 0.35,
+                    false => 0.1,
+                };
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .occlude()
+                    .shadow(vec![
+                        BoxShadow::new(px(-14.), px(0.), hsla(0., 0., 0., shadow))
+                            .blur_radius(px(34.)),
+                    ])
+                    .child(panel)
+                    .into_any_element()
+            }
+            false => panel,
+        });
         // 一行排几张卡片
-        let avail = room - 40. - if panel.is_some() { PANEL_WIDTH } else { 0. };
+        let beside = panel.is_some() && !over;
+        let avail = room - 40. - if beside { PANEL_WIDTH } else { 0. };
         let columns = (((avail + CARD_GAP) / (CARD_MIN + CARD_GAP)).floor()).max(1.);
         let card_width = ((avail - (columns - 1.) * CARD_GAP) / columns)
             .floor()
@@ -2480,6 +2505,7 @@ impl SshPage {
             )
             .child(
                 h_flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .items_start()

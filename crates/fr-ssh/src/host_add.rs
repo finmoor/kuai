@@ -20,7 +20,9 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::host_form::{FORM_WIDTH, HostForm, HostFormEvent, Mode, Step, field, way_chips};
+use crate::host_form::{
+    FORM_WIDTH, HostForm, HostFormEvent, Mode, Step, beside, columns, field, way_chips,
+};
 use crate::reach_form::{ReachForm, machine};
 
 pub enum HostAddEvent {
@@ -154,7 +156,7 @@ impl HostAdd {
     }
 
     /// 右边：还没开始连时列主机要求，开始以后是连接到哪一步了。
-    fn render_progress(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_progress(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, border, panel, success, danger) = (
             theme.muted_foreground,
@@ -280,13 +282,7 @@ impl HostAdd {
                 )
             }
         };
-        v_flex()
-            .flex_1()
-            .min_w(px(280.))
-            // 卡片和左边第一格的输入框顶上对齐（上面是那一格的标题）
-            .pt(px(25.))
-            .child(body)
-            .into_any_element()
+        beside(window).child(body).into_any_element()
     }
 }
 
@@ -302,7 +298,7 @@ impl Render for HostAdd {
             Some(form) => form.clone().into_any_element(),
             None => self.ssh.clone().into_any_element(),
         };
-        let progress = self.render_progress(cx);
+        let progress = self.render_progress(window, cx);
         div()
             .id("host-add")
             .size_full()
@@ -323,9 +319,7 @@ impl Render for HostAdd {
                             .child(tr("添加主机")),
                     )
                     .child(
-                        h_flex()
-                            .items_start()
-                            .gap(px(34.))
+                        columns(window)
                             .child(
                                 v_flex()
                                     .w(px(FORM_WIDTH))

@@ -317,6 +317,10 @@ impl SshPage {
             cx.observe_in(&board, window, |this, _, window, cx| {
                 this.forget_ended(cx);
                 this.prune_files(window, cx);
+                // 插件装上、停用了也是从这里知道的
+                if this.visible {
+                    this.watch_lacks(cx);
+                }
                 cx.notify()
             }),
             // 发起连接的那台电脑连回来了：停着的终端自己接上

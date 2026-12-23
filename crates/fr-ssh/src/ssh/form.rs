@@ -14,7 +14,8 @@ use gpui_kit::component::button::Button;
 use super::plug_form::{PlugEvent, PlugForm, Trial};
 use super::*;
 use crate::host_form::{
-    Carry, FORM_WIDTH, HostForm, HostFormEvent, Mode, Outline, Step, field, way_chips,
+    Carry, FORM_WIDTH, HostForm, HostFormEvent, Mode, Outline, Step, beside, columns, field,
+    way_chips,
 };
 
 pub(super) enum FormEvent {
@@ -490,7 +491,7 @@ impl FormPage {
 }
 
 impl Render for FormPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (mut heading, mut card, mut left) = (SharedString::default(), Vec::new(), None);
         let mut fixed = false;
         match (self.way.is_empty(), self.ssh.clone(), self.plug().cloned()) {
@@ -516,21 +517,16 @@ impl Render for FormPage {
         }
         let theme = cx.theme();
         let (border, panel, background) = (theme.border, theme.sidebar, theme.background);
-        let card = v_flex()
-            .flex_1()
-            .min_w(px(280.))
-            // 卡片和左边第一格的输入框顶上对齐（上面是那一格的标题）
-            .pt(px(25.))
-            .child(
-                v_flex()
-                    .gap(px(10.))
-                    .p(px(18.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(panel)
-                    .children(card),
-            );
+        let card = beside(window).child(
+            v_flex()
+                .gap(px(10.))
+                .p(px(18.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(border)
+                .bg(panel)
+                .children(card),
+        );
         let left = v_flex()
             .w(px(FORM_WIDTH))
             .flex_none()
@@ -572,7 +568,7 @@ impl Render for FormPage {
                                     .child(heading),
                             ),
                     )
-                    .child(h_flex().items_start().gap(px(34.)).child(left).child(card)),
+                    .child(columns(window).child(left).child(card)),
             )
     }
 }
