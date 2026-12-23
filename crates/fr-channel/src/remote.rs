@@ -1589,7 +1589,14 @@ impl Connection {
 
     /// 这台电脑上哪些主机存着密码。
     pub fn ssh_secrets(&self) -> BoxFuture<'static, Result<Vec<String>>> {
-        saved_hosts(self.call(m::SSH_SECRET_LIST, json!({}), Vec::new()))
+        let kept = self.ssh_kept();
+        async move { Ok(kept.await?.items) }.boxed()
+    }
+
+    /// 同 [`Self::ssh_secrets`]，连同插件连的主机存着哪几格、写成引用的取自哪里。
+    pub fn ssh_kept(&self) -> BoxFuture<'static, Result<Kept>> {
+        let call = self.call(m::SSH_SECRET_LIST, json!({}), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
     }
 
     /// SSH 页的数据和名单里各台同步得怎么样；`now`：马上同步一次。
@@ -2367,6 +2374,18 @@ fn git_output(
 }
 
 /// `ssh.secret.*` 的结果：`{items: [id]}`。
+/// 「远程」页的主机存着哪些密码类（[`Connection::ssh_kept`]），读不回来。
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub struct Kept {
+    /// 用 SSH 连、存着密码或口令的主机
+    pub items: Vec<String>,
+    /// 插件连的主机 → 存着的那几格
+    pub fields: HashMap<String, Vec<String>>,
+    /// 主机 → 写成引用的：字段（SSH 的是空的）→ 引用
+    pub refs: HashMap<String, std::collections::BTreeMap<String, fr_core::secrets::SecretRef>>,
+}
+
 fn saved_hosts(
     call: BoxFuture<'static, Result<(Value, Vec<u8>)>>,
 ) -> BoxFuture<'static, Result<Vec<String>>> {
