@@ -2,14 +2,15 @@ package io.github.finmoor.kuai.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.net.Uri
 import android.view.ContextThemeWrapper
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.activity.compose.BackHandler
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -28,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.WebForward
@@ -36,7 +38,8 @@ import kotlinx.coroutines.delay
 
 /**
  * 插件自己的网页：主机上的端口经链路转到手机上，在沙盒的框里打开：不能弹窗，读不到手机上的文件。深浅色照 Kuai 的
- * 外观。没有 Cookie、`localStorage`：框外面那页不是网站，框里的算第三方的，第三方的 Cookie 不收；网页存储默认关着。
+ * 外观。没有 Cookie、`localStorage`：框里的页面不算哪个网站的（没给 `allow-same-origin`：127.0.0.1 的 Cookie 不分端口，
+ * 给了会碰到别的本机网页）。
  * `turn` 变了重新加载，`onUrl` 是转到手机上的地址（没有是空的）。
  */
 @Composable
@@ -88,7 +91,7 @@ private fun shell(url: String, dark: Boolean, back: Int): String {
     val src = url.replace("&", "&amp;").replace("\"", "&quot;")
     return """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>html,body{margin:0;height:100%;background:$color}iframe{display:block;border:0;width:100%;height:100%;color-scheme:$scheme}</style></head>
-<body><iframe sandbox="allow-scripts allow-forms allow-same-origin" allow="clipboard-read; clipboard-write" src="$src"></iframe></body></html>"""
+<body><iframe sandbox="allow-scripts allow-forms" allow="clipboard-read; clipboard-write" src="$src"></iframe></body></html>"""
 }
 
 /** 网页看到的深浅色（`prefers-color-scheme`）跟着窗口的主题：Kuai 的外观可以和系统的不同，另给一个。 */
@@ -101,9 +104,10 @@ private fun SandboxPage(url: String, onLoaded: () -> Unit, onError: (String) -> 
     val context = LocalContext.current
     val p = kuai
     val back = p.bg.toArgb()
-    var canBack by remember(url) { mutableStateOf(false) }
     val web = remember(url, p.dark) {
         WebView(themed(context, p.dark)).apply {
+            // 不写明的按随内容的高度算，框的 100% 成了 0
+            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             settings.javaScriptEnabled = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
@@ -113,24 +117,14 @@ private fun SandboxPage(url: String, onLoaded: () -> Unit, onError: (String) -> 
             settings.displayZoomControls = false
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
             setBackgroundColor(back)
-            val own = Uri.parse(url)
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                    val target = request.url
-                    if (target.host == own.host && target.port == own.port) return false
-                    // 别的网站交给浏览器；不是他点的不跳
-                    if (request.hasGesture() && target.scheme in listOf("http", "https", "mailto")) openUrl(context, target.toString())
+                    // 框里的网址不来问，就在框里开，和浏览器里一样；来问的只有别的写法，只认他点的写信
+                    if (request.hasGesture() && request.url.scheme == "mailto") openUrl(context, request.url.toString())
                     return true
                 }
 
-                override fun doUpdateVisitedHistory(view: WebView, at: String?, isReload: Boolean) {
-                    canBack = view.canGoBack()
-                }
-
-                override fun onPageFinished(view: WebView, at: String?) {
-                    canBack = view.canGoBack()
-                    onLoaded()
-                }
+                override fun onPageFinished(view: WebView, at: String?) = onLoaded()
 
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, err: WebResourceError) {
                     // 只管那一页自己；它里面的一张图没读到不算
@@ -146,6 +140,20 @@ private fun SandboxPage(url: String, onLoaded: () -> Unit, onError: (String) -> 
             web.destroy()
         }
     }
-    BackHandler(enabled = canBack) { web.goBack() }
+    // 框里翻页不通知：按返回时再问有没有上一页，没有的交给外面
+    val owner = LocalLifecycleOwner.current
+    val presses = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    DisposableEffect(web, owner, presses) {
+        val back = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (web.canGoBack()) return web.goBack()
+                isEnabled = false
+                presses?.onBackPressed()
+                isEnabled = true
+            }
+        }
+        presses?.addCallback(owner, back)
+        onDispose { back.remove() }
+    }
     AndroidView({ web }, Modifier.fillMaxSize().clipToBounds())
 }
