@@ -21,6 +21,7 @@ pub mod manage;
 pub mod md;
 pub mod notify;
 pub mod pair;
+pub mod pdiff;
 pub mod plog;
 pub mod plugins;
 pub mod prompts;

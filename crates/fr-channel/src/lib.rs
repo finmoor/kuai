@@ -742,6 +742,15 @@ impl Channel {
         async move { conn.await?.set_opener(&opener).await }.boxed()
     }
 
+    /// 一个文件的两版各转一次预览再比（`fs.preview.diff`）。
+    pub fn fs_preview_diff(
+        &self,
+        ask: &fr_core::preview_diff::Ask,
+    ) -> BoxFuture<'static, Result<fr_core::preview_diff::Compared>> {
+        let (conn, ask) = (self.kuaid(), ask.clone());
+        async move { conn.await?.fs_preview_diff(&ask).await }.boxed()
+    }
+
     /// 读出整个文件。比 `limit` 大的不读：字节是空的，调用方看 [`FsStat::size`] 决定怎么办。
     pub fn fs_open(
         &self,

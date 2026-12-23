@@ -85,7 +85,7 @@ fn kind_of(entry: &Entry) -> ChangeKind {
 }
 
 /// 补丁的原文拆成行：各段前面一行 `@@` 段头，每行带行号。
-fn lines_of(patch: &[u8]) -> FileDiff {
+pub(crate) fn lines_of(patch: &[u8]) -> FileDiff {
     let files = fr_core::patch::parse(patch);
     let binary = files.iter().any(|file| file.is_binary());
     let mut lines = Vec::new();

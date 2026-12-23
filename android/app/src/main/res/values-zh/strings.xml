@@ -504,4 +504,8 @@
     <string name="table">表格</string>
     <string name="converted_text">转换后的文字</string>
     <string name="as_text">文字</string>
+    <string name="no_change_in_sheet">此工作表无改动</string>
+    <string name="copy_new">复制新值</string>
+    <string name="copy_old">复制旧值</string>
+    <string name="empty_cell">空</string>
 </resources>
