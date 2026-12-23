@@ -29,6 +29,8 @@ pub struct HostPlugins {
     /// 上一次没读成的原因
     error: Option<String>,
     loading: bool,
+    /// 读的时候又要读：正在路上的那份可能是变之前的，读完再读一遍
+    again: bool,
     /// 正在等主机做完一个改动：按钮灰着
     busy: bool,
     /// 这一端正在装、正在更新的，和没成的：写在那一行
@@ -57,6 +59,7 @@ impl HostPlugins {
                 list: None,
                 error: None,
                 loading: false,
+                again: false,
                 busy: false,
                 works: Vec::new(),
             };
@@ -113,6 +116,7 @@ impl HostPlugins {
     /// 问主机（它顺带核对一遍各个插件的文件变没变）；读到之前留着上次的。
     pub fn load(&mut self, cx: &mut Context<Self>) {
         if self.loading {
+            self.again = true;
             return;
         }
         let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
@@ -133,6 +137,9 @@ impl HostPlugins {
                         this.list = None;
                         this.error = Some(format!("{err:#}"));
                     }
+                }
+                if std::mem::take(&mut this.again) {
+                    this.load(cx);
                 }
                 cx.notify();
             })

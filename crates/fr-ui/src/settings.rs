@@ -404,6 +404,9 @@ pub struct Settings {
     /// `AppState::refresh_servers` 换（见 [`Self::set_servers`]）
     #[serde(skip)]
     servers: Vec<Server>,
+    /// 插件自动列出的主机，一个来源（`插件/编号`）一份；只读，不在 [`Self::servers`] 里。没读到过是 None
+    #[serde(skip)]
+    found: Option<Vec<FoundServers>>,
     /// 名单读到了没有：读到之前不按它清理标签页这些（见 [`Self::normalize`]）
     #[serde(skip)]
     servers_loaded: bool,
@@ -1085,6 +1088,7 @@ impl Default for Settings {
     fn default() -> Self {
         let mut settings = Self {
             servers: Vec::new(),
+            found: None,
             servers_loaded: false,
             unconfirmed: Default::default(),
             old_servers: Vec::new(),
@@ -1236,6 +1240,8 @@ impl Settings {
             !loaded
                 || servers.iter().chain(old).any(|server| server.id == id)
                 || unconfirmed.contains(id)
+                // 自动列出的：来源可能只是一时没列出它
+                || auto_listed(id)
         };
         let known =
             |key: &str| listed(crate::machines::split_relay(key).map_or(key, |(via, _)| via));
@@ -1277,13 +1283,49 @@ impl Settings {
                     || !loaded
                     || servers.iter().chain(old).any(|server| server.id == machine)
                     || unconfirmed.contains(machine)
+                    || auto_listed(machine)
             });
         }
     }
 
-    /// 主机名单（见 `servers` 字段）。
+    /// 主机名单里用户自己加的（见 `servers` 字段）。插件自动列出的也要的用 [`Self::every_server`]。
     pub fn servers(&self) -> &[Server] {
         &self.servers
+    }
+
+    /// 自己加的，后面是插件自动列出的。
+    pub fn every_server(&self) -> impl Iterator<Item = &Server> {
+        let found = self.found.iter().flatten().flat_map(|one| &one.servers);
+        self.servers.iter().chain(found)
+    }
+
+    /// 名单里没有 `id` 是真的没有了；自动列出的，它的来源还没列过（读到名单以前也算）时说不准。
+    pub(crate) fn surely_gone(&self, id: &str) -> bool {
+        if self.server(id).is_some() {
+            return false;
+        }
+        let maybe = |found: &FoundServers| found.pending && found.lists(id);
+        !auto_listed(id) || (self.found.as_ref()).is_some_and(|all| !all.iter().any(maybe))
+    }
+
+    /// 换上本机 kuaid 推来的自动列出的主机。还没列过的来源（kuaid 刚重启）留着上次的。变了回 true。
+    pub(crate) fn set_found(&mut self, found: &[fr_core::store::Found]) -> bool {
+        let last = |id: &str| (self.found.iter().flatten()).find(|one| one.id == id);
+        let next: Vec<FoundServers> = (found.iter())
+            .map(|one| FoundServers {
+                id: one.id.clone(),
+                pending: one.pending,
+                servers: match one.pending && one.servers.is_empty() {
+                    true => last(&one.id).map_or_else(Vec::new, |last| last.servers.clone()),
+                    false => (one.servers.iter())
+                        .map(|server| Server::of(server, self.host_pref(&server.id)))
+                        .collect(),
+                },
+            })
+            .collect();
+        let changed = self.found.as_ref() != Some(&next);
+        self.found = Some(next);
+        changed
     }
 
     /// 换上新读到的名单：`servers` 是本机 kuaid 存着的那几项，各台拼上这台电脑记的偏好。换完按它把
@@ -1351,7 +1393,9 @@ impl Settings {
         };
         edit(&mut self.host_prefs[at]);
         let prefs = self.host_prefs[at].clone();
-        if let Some(server) = self.servers.iter_mut().find(|server| server.id == id) {
+        let found = self.found.iter_mut().flatten();
+        let mut every = (self.servers.iter_mut()).chain(found.flat_map(|one| &mut one.servers));
+        if let Some(server) = every.find(|server| server.id == id) {
             server.last_dir = prefs.last_dir.clone();
             server.mappings = prefs.mappings.clone();
         }
@@ -1408,8 +1452,9 @@ impl Settings {
         &mut self.views[at]
     }
 
+    /// 主机 `id`；自动列出的也算。
     pub fn server(&self, id: &str) -> Option<&Server> {
-        self.servers.iter().find(|server| server.id == id)
+        self.every_server().find(|server| server.id == id)
     }
 
     /// 盘符映射的共享名（网络路径 `\\kuai\<共享名>`，资源管理器里也显示它）：服务器名加目录名。
@@ -1423,8 +1468,7 @@ impl Settings {
         let mine = name(server, mapping);
         let unc = fr_mount::unc_share(&mine);
         let all = || {
-            self.servers
-                .iter()
+            self.every_server()
                 .flat_map(|s| s.mappings.iter().map(move |m| (s, m)))
         };
         let clash =
@@ -1626,6 +1670,29 @@ pub struct Server {
     pub reach: Option<fr_core::store::Reach>,
 }
 
+/// 一个来源自动列出的主机。
+#[derive(Debug, Clone, PartialEq)]
+struct FoundServers {
+    /// `插件/编号`
+    id: String,
+    /// 一次都还没列过
+    pending: bool,
+    servers: Vec<Server>,
+}
+
+impl FoundServers {
+    /// 主机 `id`（`插件.编号.它自己的`）是不是这个来源的。
+    fn lists(&self, id: &str) -> bool {
+        let own = id.strip_prefix(&self.id.replacen('/', ".", 1));
+        own.is_some_and(|rest| rest.starts_with('.'))
+    }
+}
+
+/// 主机 `id` 是插件自动列出的：编号里有点，自己加的没有。经它连的（`id>…`）只看它。
+pub fn auto_listed(id: &str) -> bool {
+    id.split('>').next().is_some_and(|id| id.contains('.'))
+}
+
 /// 把服务器上的一个目录映射成本机的盘符或文件夹。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mapping {
@@ -1750,6 +1817,12 @@ impl HostPrefs {
     }
 }
 
+impl From<fr_core::store::Server> for Server {
+    fn from(server: fr_core::store::Server) -> Self {
+        Server::of(&server, None)
+    }
+}
+
 impl Server {
     /// 本机 kuaid 名单里的一台，拼上这台电脑为它记的偏好。
     pub(crate) fn of(server: &fr_core::store::Server, prefs: Option<&HostPrefs>) -> Server {
@@ -1783,7 +1856,7 @@ impl Server {
 
     /// 存进本机 kuaid 名单的那几项（这台电脑记的偏好不在里面）。用密码登录时填过的私钥文件也留着
     /// （换回密钥登录时还在），连接时不带。
-    pub(crate) fn stored(&self) -> fr_core::store::Server {
+    pub fn stored(&self) -> fr_core::store::Server {
         fr_core::store::Server {
             id: self.id.clone(),
             name: self.name.clone(),

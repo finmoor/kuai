@@ -158,6 +158,8 @@ pub struct PluginForm {
     errors: BTreeMap<String, String>,
     /// 「高级选项」展开着
     spread: bool,
+    /// 高级选项不在这里画（[`Self::more`]）
+    apart: bool,
     /// 改过的：内容更新了也不冲掉
     touched: BTreeSet<String>,
     open: Option<Open>,
@@ -204,6 +206,7 @@ impl PluginForm {
             refs: false,
             errors: BTreeMap::new(),
             spread: false,
+            apart: false,
             touched: BTreeSet::new(),
             open: None,
             named: BTreeMap::new(),
@@ -232,6 +235,20 @@ impl PluginForm {
             }
         }
         self
+    }
+
+    /// 高级选项那几格由用它的那边放进自己的「高级选项」里。
+    pub fn apart(mut self) -> Self {
+        self.apart = true;
+        self
+    }
+
+    /// 高级选项那几格（见 [`Self::apart`]）。
+    pub fn more(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let list: Vec<usize> = (0..self.cells.len())
+            .filter(|index| self.cells[*index].0.advanced)
+            .collect();
+        self.render_page(&list, cx)
     }
 
     fn build(&mut self, cells: Vec<FormCell>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1267,8 +1284,11 @@ pub fn row(label: &str, required: bool, control: impl IntoElement, cx: &App) -> 
 
 impl Render for PluginForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (more, plain): (Vec<usize>, Vec<usize>) =
+        let (mut more, plain): (Vec<usize>, Vec<usize>) =
             (0..self.cells.len()).partition(|index| self.cells[*index].0.advanced);
+        if self.apart {
+            more.clear();
+        }
         // 收着的那几格有不对的：展开给他看
         let spread = self.spread
             || (more.iter()).any(|index| self.errors.contains_key(&self.cells[*index].0.id));

@@ -29,7 +29,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app_state::{AppState, ConnStatus, Fault};
-use crate::machines::split_relay;
+use crate::machines::{LOCAL, split_relay};
 use crate::settings::{Auth, Server};
 use crate::ui;
 
@@ -160,6 +160,16 @@ struct Target {
     identity_file: Option<String>,
     /// 复制时另外要藏的地址：转接时沿路各台的（转接的那台、它经过的跳板机、目标在它名单里的地址）
     relay: Vec<String>,
+    /// 不经 SSH 的：接入方式的名字、填的几样
+    reach: Option<(String, String)>,
+}
+
+/// 不经 SSH 的主机：接入方式的名字、填的几样（[`Target::reach`]）。
+fn reach_of(app: &AppState, server: &Server) -> Option<(String, String)> {
+    let reach = server.reach.as_ref()?;
+    let machine = app.ssh_machine(LOCAL).unwrap_or_default();
+    let name = fr_front::servers::reach_name(&machine, reach);
+    Some((name, reach.shown()))
 }
 
 impl Target {
@@ -193,6 +203,7 @@ impl Target {
                 auth: Auth::Key,
                 identity_file: None,
                 relay,
+                reach: None,
             });
         }
         let server: &Server = app.server(id)?;
@@ -211,11 +222,23 @@ impl Target {
             auth: server.auth,
             identity_file: server.identity_file.clone(),
             relay: Vec::new(),
+            reach: reach_of(app, server),
         })
     }
 
-    /// 登录用的是什么（给人看）。
+    /// 登录上了的说法；不经 SSH 的没有登录这一步。
+    fn entered(&self) -> &'static str {
+        match self.reach {
+            Some(_) => tr("已连接"),
+            None => tr("已登录"),
+        }
+    }
+
+    /// 登录用的是什么（给人看）；不经 SSH 的是接入方式的名字。
     fn auth_text(&self) -> String {
+        if let Some((way, _)) = &self.reach {
+            return way.clone();
+        }
         match (self.auth, &self.identity_file) {
             (Auth::Password, _) => tr("密码").into(),
             (Auth::Key, Some(file)) => tf!("密钥 {file}", file),
@@ -257,6 +280,7 @@ fn initial_steps(target: &Target) -> Vec<Step> {
     }
     steps.push(Step::new(match &target.via {
         Some(via) => tf!("{via} → {name}", via, name = &target.name),
+        None if target.reach.is_some() => tf!("连接 {name}", name = &target.name),
         None => tf!("登录 {name}", name = &target.name),
     }));
     steps.push(Step::new(tr("主机 kuaid")));
@@ -354,7 +378,7 @@ fn fill_failure(
         Fault::After => {
             ok_jump(steps, layout.jumps);
             if target.via.is_none() {
-                steps[layout.login()].set(State::Ok, tr("已登录"), target.auth_text());
+                steps[layout.login()].set(State::Ok, target.entered(), target.auth_text());
             }
             match target.via {
                 Some(_) => layout.login(),
@@ -363,7 +387,7 @@ fn fill_failure(
         }
     };
     // 换密钥、改密码只对登录被拒绝有用；连不上、超时时还没走到认证，不提
-    let denied = failure.is_some_and(LoginFailure::denied);
+    let denied = target.reach.is_none() && failure.is_some_and(LoginFailure::denied);
     let note = match (bad_at == layout.login(), denied, target.auth) {
         (true, true, Auth::Password) => {
             format!("{}{}", target.auth_text(), tr("。请在主机设置中重填密码。"))
@@ -381,6 +405,7 @@ fn fill_failure(
         (Fault::Local, _) => tr("本机 kuaid 无法使用"),
         (Fault::Refused, _) => tr("未连接"),
         (_, at) if at == layout.kuaid() => tr("kuaid 未启动"),
+        (_, at) if at >= layout.login() && target.reach.is_some() => tr("连接失败"),
         (_, at) if at >= layout.login() => tr("登录失败"),
         _ => tr("跳板机连接失败"),
     };
@@ -426,7 +451,7 @@ fn fill_connected(
         Some(_) => String::new(),
         None => target.auth_text(),
     };
-    steps[layout.login()].set(State::Ok, tr("已登录"), login_note);
+    steps[layout.login()].set(State::Ok, target.entered(), login_note);
     let hello = &conn.hello;
     let mut note = Vec::new();
     if hello.daemon {
@@ -479,7 +504,7 @@ fn fill_probe(steps: &mut [Step], layout: &Layout, target: &Target, probe: &Host
     for index in 0..layout.jumps {
         steps[layout.jump(index)].set(State::Ok, tr("已连接"), "");
     }
-    steps[layout.login()].set(State::Ok, tr("已登录"), target.auth_text());
+    steps[layout.login()].set(State::Ok, target.entered(), target.auth_text());
     let system = format!("{} {}", probe.os, probe.arch);
     let kuaid = &mut steps[layout.kuaid()];
     if !probe.supported {
@@ -784,9 +809,13 @@ fn state_text(state: State) -> &'static str {
     }
 }
 
-/// 一台主机的诊断结果写成文字。
-fn steps_text(target: &Target, steps: &[Step]) -> String {
-    let mut place = target.destination.clone();
+/// 一台主机的诊断结果写成文字；`hide`：不经 SSH 的只写接入方式。
+fn steps_text(target: &Target, steps: &[Step], hide: bool) -> String {
+    let mut place = match &target.reach {
+        None => target.destination.clone(),
+        Some((way, _)) if hide => way.clone(),
+        Some((way, shown)) => format!("{way} {shown}"),
+    };
     if let Some(via) = &target.via {
         place = tf!("经 {via}", via);
     }
@@ -808,7 +837,8 @@ fn steps_text(target: &Target, steps: &[Step]) -> String {
             out.push_str(&format!("        {}\n", step.note));
         }
         for line in step.raw.lines().filter(|line| !line.trim().is_empty()) {
-            out.push_str(&format!("        ssh：{}\n", line.trim()));
+            let from = if target.reach.is_none() { "ssh：" } else { "" };
+            out.push_str(&format!("        {from}{}\n", line.trim()));
         }
     }
     out
@@ -932,6 +962,7 @@ impl Diagnose {
             auth: server.auth,
             identity_file: server.identity_file.clone(),
             relay: Vec::new(),
+            reach: reach_of(app.read(cx), server),
         };
         let test = FormTest {
             // 测试用不着转发 ssh-agent
@@ -981,11 +1012,12 @@ impl Diagnose {
         });
     }
 
-    /// 列出来的几步（[`Self::show_mapping`] 为假时去掉映射那一步）。
+    /// 列出来的几步（[`Self::show_mapping`] 为假时去掉映射那一步；不经 SSH 的用不着本机的 ssh）。
     fn shown_steps(&self) -> Vec<Step> {
         let mapping = self.layout().winfsp();
         (self.steps.iter().enumerate())
             .filter(|(ix, _)| self.show_mapping || *ix != mapping)
+            .filter(|(ix, _)| self.target.reach.is_none() || *ix != Layout::SSH)
             .map(|(_, step)| step.clone())
             .collect()
     }
@@ -1001,7 +1033,7 @@ impl Diagnose {
         let winfsp = self.layout().winfsp();
         fill_winfsp(&mut self.steps[winfsp]);
         self.show_mapping = fr_mount::installed()
-            || (self.app.read(cx).settings.servers().iter())
+            || (self.app.read(cx).settings.every_server())
                 .any(|server| !server.mappings.is_empty());
         self.running = true;
         self.at = Local::now();
@@ -1017,7 +1049,8 @@ impl Diagnose {
                 fill_local(&mut this.steps, &ssh, &local);
                 cx.notify();
                 // 本机的 ssh、kuaid 有一样不行：不用再连（经别的电脑转接的也要先连那台）
-                match (ssh.is_ok(), &local, &this.source) {
+                let ssh_ok = ssh.is_ok() || this.target.reach.is_some();
+                match (ssh_ok, &local, &this.source) {
                     (false, ..) => Next::Blocked(tr("本机无可用的 ssh")),
                     (true, Err(_), _) => Next::Blocked(tr("本机 kuaid 无法使用")),
                     (true, Ok(_), Source::Saved) => {
@@ -1097,7 +1130,7 @@ impl Diagnose {
         let text = format!(
             "{}\n{}\n{}",
             header(self.at),
-            steps_text(&self.target, &self.shown_steps()),
+            steps_text(&self.target, &self.shown_steps(), self.hide),
             errors_section(self.hide.then_some(&related as &dyn Fn(&str) -> bool))
         );
         match self.hide {
@@ -1129,7 +1162,10 @@ impl Render for Diagnose {
         let muted = cx.theme().muted_foreground;
         let mut intro = match &self.target.via {
             Some(via) => tf!("经 {via}", via),
-            None => self.target.destination.clone(),
+            None => match &self.target.reach {
+                Some((way, shown)) => format!("{way} · {shown}"),
+                None => self.target.destination.clone(),
+            },
         };
         if !self.target.jumps.is_empty() {
             let names: Vec<&str> = self.target.jumps.iter().map(|(n, _)| n.as_str()).collect();
@@ -1385,7 +1421,7 @@ impl Summary {
         let app = self.app.read(cx);
         let mut redact = Redact::new();
         let mut hosts = String::new();
-        for (ix, server) in app.settings.servers().iter().enumerate() {
+        for (ix, server) in app.settings.every_server().enumerate() {
             let state = match app.status(&server.id) {
                 ConnStatus::Idle => tr("未连接").to_string(),
                 ConnStatus::Connecting => tr("正在连接").to_string(),
@@ -1398,7 +1434,9 @@ impl Summary {
             };
             hosts.push_str(&format!(
                 "  {}（{}）：{}\n",
-                server.name, server.destination, state
+                server.name,
+                server.stored().shown_target(),
+                state
             ));
             redact.host(
                 &server.destination,
@@ -1479,7 +1517,7 @@ impl Render for Summary {
 mod tests {
     use super::{
         Fault, Layout, Redact, State, Target, fill_failure, fill_probe, git_label, hide_ipv4,
-        initial_steps, without_raw,
+        initial_steps, steps_text, without_raw,
     };
     use crate::settings::Auth;
     use fr_channel::HostTested;
@@ -1496,6 +1534,7 @@ mod tests {
             auth: Auth::Key,
             identity_file: None,
             relay: Vec::new(),
+            reach: None,
         }
     }
 
@@ -1563,6 +1602,28 @@ mod tests {
         let steps = states(&Fault::After, "kuaid 启动失败");
         assert_eq!(state_of(&steps), [Wait, State::Ok, State::Ok, Bad, Skip]);
         assert_eq!(steps[layout.git()].why, "kuaid 未启动");
+    }
+
+    /// 不经 SSH 的：没有「登录」这一步，原话前面不写 ssh，藏地址时只写接入方式。
+    #[test]
+    fn 插件接入的写接入方式() {
+        let target = Target {
+            destination: String::new(),
+            reach: Some(("容器".into(), "web".into())),
+            ..target(0)
+        };
+        let layout = Layout { jumps: 0 };
+        let mut steps = initial_steps(&target);
+        assert_eq!(steps[layout.login()].name, "连接 dev");
+        fill_probe(&mut steps, &layout, &target, &probe("Linux", None, None));
+        assert_eq!(steps[layout.login()].text, "已连接");
+        assert_eq!(steps[layout.login()].note, "容器");
+        assert!(steps_text(&target, &steps, true).starts_with("主机 dev（容器）\n"));
+
+        steps[layout.login()].raw = "exit 1".into();
+        let text = steps_text(&target, &steps, false);
+        assert!(text.starts_with("主机 dev（容器 web）\n"), "{text}");
+        assert!(text.contains("        exit 1\n"), "{text}");
     }
 
     /// 测试连接登录上了：kuaid 没装不算失败（保存后连接时装），git 照版本判断。
