@@ -130,7 +130,7 @@
           "key": "2",
           "kind": "always",
           "label": "Yes, and always allow access to C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000- 000000000000\\scratchpad\\native-test\\proj from this project",
-          "scope": "Yes, and always allow access to C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000- 000000000000\\scratchpad\\native-test\\proj from this project"
+          "scope": "allow access to C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000- 000000000000\\scratchpad\\native-test\\proj from this project"
         },
         {
           "id": "deny",
@@ -142,7 +142,7 @@
       "complete": true,
       "detail": "Write \"second-run\" to b.txt",
       "kind": "approve",
-      "mark": "b3c159564bbfe916",
+      "mark": "aa2a5eb620aee600",
       "state": "present",
       "title": "PowerShell command"
     },
@@ -157,6 +157,7 @@
         13
       ]
     ],
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

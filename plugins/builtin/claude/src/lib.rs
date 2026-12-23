@@ -10,11 +10,13 @@
 //! - [`tools`]：工具调用和结果 → 条目
 //! - [`probe`]：起一次程序问能选什么、额度
 //! - [`oneshot`]：问一句、答一句
+//! - [`plans`]：确认计划时，计划存在哪个文件
 
 pub mod config;
 pub mod launch;
 pub mod locate;
 pub mod oneshot;
+pub mod plans;
 pub mod probe;
 pub mod records;
 pub mod search;
@@ -48,9 +50,17 @@ struct Open {
     records: Option<PathBuf>,
 }
 
+/// 认画面用到的：配置目录、会话的目录（计划存在哪）。
+struct Seen {
+    run: u64,
+    dir: PathBuf,
+    cwd: PathBuf,
+}
+
 #[derive(Default)]
 pub struct Claude {
     sessions: Mutex<HashMap<String, Open>>,
+    screens: Mutex<HashMap<String, Seen>>,
     books: records::Books,
     watches: fr_plugin::watch::Watches,
 }
@@ -79,11 +89,20 @@ impl Agent for Claude {
     }
 
     fn session_open(&self, open: SessionOpen) -> Reply<()> {
-        // 画面组不用记：认画面是纯函数
+        let dir = config::dir(&open.ctx, &open.argv);
+        if open.group == Group::Screen {
+            let mut screens = self.screens.lock().unwrap_or_else(|e| e.into_inner());
+            let seen = Seen {
+                run: open.at.run,
+                dir,
+                cwd: PathBuf::from(&open.ctx.cwd),
+            };
+            screens.insert(open.at.session.clone(), seen);
+            return Ok(());
+        }
         if open.group != Group::Session {
             return Ok(());
         }
-        let dir = config::dir(&open.ctx, &open.argv);
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         sessions.insert(
             open.at.session.clone(),
@@ -98,6 +117,13 @@ impl Agent for Claude {
     }
 
     fn session_close(&self, close: SessionClose) {
+        if close.group == Group::Screen {
+            let mut screens = self.screens.lock().unwrap_or_else(|e| e.into_inner());
+            if (screens.get(&close.at.session)).is_some_and(|seen| seen.run == close.at.run) {
+                screens.remove(&close.at.session);
+            }
+            return;
+        }
         if close.group != Group::Session {
             return;
         }
@@ -233,7 +259,14 @@ impl Agent for Claude {
     }
 
     fn view(&self, ask: ViewAsk) -> Reply<View> {
-        Ok(view::view(&ask.screen))
+        let mut view = view::view(&ask.screen);
+        if !view.ask.file.is_empty() {
+            let screens = self.screens.lock().unwrap_or_else(|e| e.into_inner());
+            let found = (screens.get(&ask.at.session))
+                .and_then(|seen| plans::find(&view.ask.file, &seen.dir, &seen.cwd));
+            view.ask.file = found.map_or_else(String::new, |file| file.to_string_lossy().into());
+        }
+        Ok(view)
     }
 }
 

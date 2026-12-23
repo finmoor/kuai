@@ -17,7 +17,7 @@ use fr_plugin::version::Version;
 
 use super::{Core, Talk};
 use crate::native::running::Running;
-use crate::term::Session;
+use crate::term::{Session, Stretch};
 
 /// 等一个成立的判断最多这么久
 const JUDGE: Duration = Duration::from_millis(1500);
@@ -345,6 +345,35 @@ impl Talk {
         }
     }
 
+    /// 屏幕上没画全的提问（`view` 是照 [`super::Full`] 补全的）：把终端临时改高，等程序画全了再答，换成那时的
+    /// 判断。答完放掉，改回去。
+    fn unfold<'a>(
+        &self,
+        session: &'a Session,
+        plugin: &Arc<Running>,
+        view: &mut View,
+    ) -> Result<Option<Stretch<'a>>> {
+        if !super::partial(view) {
+            return Ok(None);
+        }
+        let unable = || unsure(tr("未能选中该选项，请切换到终端"));
+        let (at, seen, now) = {
+            let core = self.core();
+            let seen = core.full.as_ref().map_or(0, |full| full.rows);
+            let now = core.tracker.lines.len() as u16;
+            (self.at(&core, Group::Screen), seen, now)
+        };
+        let rows = super::tall_enough(view.above, now).max(seen);
+        let found = self.peek(session, plugin, &at, rows, true);
+        let (_, _, tall) = found.ok().flatten().ok_or_else(unable)?;
+        let mark = view.ask.mark.clone();
+        *view = (self.judge(session, plugin, JUDGE, |view| {
+            !super::partial(view) && view.ask.mark == mark
+        }))
+        .ok_or_else(unable)?;
+        Ok(Some(tall))
+    }
+
     /// 按 `keys`，等屏幕上是 `want`（见 [`Self::after`]）。
     fn press(
         &self,
@@ -546,14 +575,19 @@ impl Talk {
         self.default_act("act.answer")?;
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
-        let view = (self.judge(&session, &plugin, JUDGE, |_| true))
+        let mut view = (self.judge(&session, &plugin, JUDGE, |_| true))
             .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
-        let asked = &view.ask;
-        let current = {
+        let current = |view: &View| {
             let core = self.core();
-            core.ask_id == ask && core.ask_mark == asked.mark
+            let same = core.ask_id == ask && core.ask_mark == view.ask.mark;
+            same && view.ask.state == Presence::Present && view.ask.complete
         };
-        if !current || asked.state != Presence::Present || !asked.complete {
+        if !current(&view) {
+            bail!(tr("该提问已结束"));
+        }
+        let _tall = self.unfold(&session, &plugin, &mut view)?;
+        let asked = &view.ask;
+        if !current(&view) {
             bail!(tr("该提问已结束"));
         }
         // 提问、说计划要改什么：要挪、要勾、要打字，好几步

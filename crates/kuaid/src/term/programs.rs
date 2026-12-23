@@ -54,12 +54,22 @@ fn group_name(_group: i32) -> Option<String> {
 #[cfg(target_os = "linux")]
 fn comm(pid: i32) -> Option<String> {
     let bytes = std::fs::read(format!("/proc/{pid}/comm")).ok()?;
-    Some(
-        String::from_utf8_lossy(&bytes)
-            .trim_end_matches('\n')
-            .to_string(),
-    )
+    let name = String::from_utf8_lossy(&bytes)
+        .trim_end_matches('\n')
+        .to_string();
+    if !MAIN_THREADS.contains(&name.as_str()) {
+        return Some(name);
+    }
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    let exe = exe.and_then(|exe| Some(exe.file_name()?.to_string_lossy().into_owned()));
+    // 运行着的时候文件被换掉了（升级），名字后面多这几个字
+    let exe = exe.map(|exe| exe.trim_end_matches(" (deleted)").to_string());
+    Some(exe.unwrap_or_else(|| "node".into()))
 }
+
+/// 新版 Node 给主线程起了名字，Linux 上进程名就是它：改照程序文件的名字。
+#[cfg(target_os = "linux")]
+const MAIN_THREADS: [&str; 2] = ["MainThread", "node-MainThread"];
 
 /// 进程名是 node 这类（[`SCRIPT_HOSTS`]），运行的又是 npm 装的命令时换成命令名；别的照旧。
 #[cfg(target_os = "linux")]

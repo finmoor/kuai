@@ -374,7 +374,7 @@ fn is_rule(text: &str) -> bool {
     let mut count = 0;
     for c in text.chars() {
         match c {
-            '─' | '━' | '═' | '╌' | '┄' => count += 1,
+            '─' | '━' | '═' | '╌' | '┄' | '▔' => count += 1,
             '╭' | '╮' | '╰' | '╯' | '┌' | '┐' | '└' | '┘' | '├' | '┤' => {}
             _ => return false,
         }
@@ -718,8 +718,11 @@ fn prompt_box(above: &[Row]) -> (Vec<String>, Vec<String>) {
     };
     let head = head
         .iter()
-        .map(|row| row.text.trim().to_string())
+        .map(|row| row.text.trim())
+        // 命令有几行的，说明也以 `│` 开头（2.1.357）
+        .map(|text| text.strip_prefix('│').unwrap_or(text).trim())
         .filter(|text| !text.is_empty() && !text.starts_with("Tip:"))
+        .map(str::to_string)
         .collect();
     (head, box_lines(body))
 }
@@ -761,7 +764,7 @@ fn box_lines(rows: &[Row]) -> Vec<String> {
 /// 一整行实线（确认框的顶边），至少 8 个字。
 fn is_solid_rule(text: &str) -> bool {
     let text = text.trim();
-    text.chars().count() >= 8 && text.chars().all(|c| matches!(c, '─' | '━'))
+    text.chars().count() >= 8 && text.chars().all(|c| matches!(c, '─' | '━' | '▔'))
 }
 
 /// 一整行虚线（确认框里框住要做的事的上下两条），至少 8 个字。

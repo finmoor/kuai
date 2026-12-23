@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
-use alacritty_terminal::grid::{Dimensions, Grid};
+use alacritty_terminal::grid::{Dimensions, Grid, Row as Cells};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
@@ -274,19 +274,17 @@ impl Screen {
                     .find(|&col| shown(&row[Column(col)]))
                     .map_or(0, |col| col + 1),
             };
-            for col in 0..end {
-                let cell = &row[Column(col)];
-                // 宽字后面的占位格
-                if cell
-                    .flags
-                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-                {
-                    continue;
+            let mut col = 0;
+            while col < end {
+                // 行尾放不下宽字符空着的那一格不是字
+                let flags = row[Column(col)].flags;
+                if wrapped && flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+                    break;
                 }
-                match ansi {
-                    true => write_cell(&mut text, &mut pen, cell),
-                    false => write_char(&mut text, cell),
-                }
+                col += match ansi {
+                    true => write_cell(&mut text, &mut pen, row, col),
+                    false => write_text(&mut text, row, col),
+                };
             }
             if join && wrapped && line != bottom {
                 continue;
@@ -689,26 +687,27 @@ impl Screen {
         self.take_events();
         let mut out = Vec::with_capacity(64 * 1024);
         let alt = self.term.mode().contains(TermMode::ALT_SCREEN);
-        // 全屏程序用的备用屏先拍下来：下面换到主屏再换回来，仿真器会把它清掉
-        let alt_part = alt.then(|| {
+        // 全屏程序用的备用屏先拍下来、留一份：下面换到主屏再换回来，仿真器会把它清掉
+        let kept = alt.then(|| {
             let mut part = b"\x1b[?1049h\x1b[m\x1b[2J\x1b[H".to_vec();
             write_grid(&mut part, self.term.grid(), false);
             write_cursor(&mut part, self.term.grid());
-            part
-        });
-        if alt {
+            let kept = (part, self.term.grid().clone(), kitty(&self.term));
             self.term.swap_alt();
-        }
+            kept
+        });
         let lines = self.term.grid().history_size();
         write_grid(&mut out, self.term.grid(), history);
         write_cursor(&mut out, self.term.grid());
-        if let Some(part) = alt_part {
+        if let Some((part, grid, keys)) = kept {
             out.extend_from_slice(&part);
-            // 自己也照这一段把备用屏重画一遍，和客户端那边一模一样。另起一个解析器：
-            // 原来那个可能正停在一条没写完的转义序列中间
-            let mut parser: Processor = Processor::new();
-            parser.advance(&mut self.term, &part);
-            self.take_events();
+            self.term.swap_alt();
+            *self.term.grid_mut() = grid;
+            // 换屏时键盘的模式回到了压栈的那个。另起一个解析器：原来那个可能正停在一条没写完的转义序列中间
+            if kitty(&self.term) != keys {
+                let mut parser: Processor = Processor::new();
+                parser.advance(&mut self.term, format!("\x1b[={keys};1u").as_bytes());
+            }
         }
         if let Some(title) = &self.title {
             let clean: String = title.chars().filter(|c| !c.is_control()).collect();
@@ -726,7 +725,7 @@ impl Screen {
 /// - `CSI ? 2026 l`：结束「同步刷新」，攒着的照常处理（不然后面的都攒着，等超时才画）；
 /// - RIS（`ESC c`）：内容、往回翻的、模式、光标的样子都回到初始；
 /// - OSC 104、110、111、112：改过的调色板和前景、背景、光标的颜色还原（RIS 不管颜色）。
-const RESET: &[u8] =
+pub(super) const RESET: &[u8] =
     b"\x18\x1b[?2026l\x1bc\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\";
 
 /// 一格的样式。
@@ -878,9 +877,37 @@ fn is_blank(cell: &Cell) -> bool {
         && cell.bg == Color::Named(NamedColor::Background)
 }
 
-fn write_cell(out: &mut Vec<u8>, pen: &mut Pen, cell: &Cell) {
-    pen.set(out, Style::of(cell));
-    write_char(out, cell);
+/// 宽字符的两格、行尾放不下它时留的那一格。
+const WIDE: Flags = Flags::WIDE_CHAR
+    .union(Flags::WIDE_CHAR_SPACER)
+    .union(Flags::LEADING_WIDE_CHAR_SPACER);
+
+/// 这一格是个完整的宽字符，占着后面那一格。后一格被擦掉了的也算：画出来还是整个字。
+fn wide(row: &Cells<Cell>, col: usize) -> bool {
+    row[Column(col)].flags.contains(Flags::WIDE_CHAR)
+        && col + 1 < row.len()
+        && (row[Column(col + 1)].flags.contains(Flags::WIDE_CHAR_SPACER)
+            || is_blank(&row[Column(col + 1)]))
+}
+
+fn write_cell(out: &mut Vec<u8>, pen: &mut Pen, row: &Cells<Cell>, col: usize) -> usize {
+    pen.set(out, Style::of(&row[Column(col)]));
+    write_text(out, row, col)
+}
+
+/// 写一格里的字，返回写了几格宽。宽字符只剩半个的（另一半擦掉、盖掉、截掉了）写成空的，格数不变：漏一格、
+/// 多一格后面的字都会错开。
+fn write_text(out: &mut Vec<u8>, row: &Cells<Cell>, col: usize) -> usize {
+    let cell = &row[Column(col)];
+    if wide(row, col) {
+        write_char(out, cell);
+        return 2;
+    }
+    match cell.flags.intersects(WIDE) {
+        true => out.push(b' '),
+        false => write_char(out, cell),
+    }
+    1
 }
 
 /// 一格里的字（连同叠在上面的组合字符）。
@@ -909,32 +936,33 @@ fn write_grid(out: &mut Vec<u8>, grid: &Grid<Cell>, history: bool) {
     let mut after_wrap = false;
     for line in top..=bottom {
         let row = &grid[Line(line)];
-        // 这一行是写满以后自动折到下一行的：照样写满，让对方也自动折行，不发换行
-        let wrapped = line != bottom && row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+        // 这一行是写满以后自动折到下一行的：照样写满，让对方也自动折行，不发换行。行尾因为放不下宽字符空着
+        // 的，下一行开头得还是那个宽字符，对方才会折
+        let last = &row[Column(cols - 1)];
+        let short = last.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
+        let wrapped = line != bottom
+            && last.flags.contains(Flags::WRAPLINE)
+            && (!short || wide(&grid[Line(line + 1)], 0));
         let end = if wrapped {
-            cols
+            // 放不下宽字符空着的那一格不写，写宽字符本身时对方会自己留
+            cols - usize::from(short)
         } else {
-            (0..cols)
+            let end = (0..cols)
                 .rev()
                 .find(|&col| !is_blank(&row[Column(col)]))
-                .map_or(0, |col| col + 1)
+                .map_or(0, |col| col + 1);
+            // 折到的这一行是空的：也得写一格，对方写满上一行后停在行尾，再来一个字才折下来
+            end.max(usize::from(after_wrap))
         };
-        for col in 0..end {
-            let cell = &row[Column(col)];
-            // 宽字符后面（或者行尾放不下它时留的）占位格不写，写宽字符本身时对方会自己留
-            if cell
-                .flags
-                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-            {
-                continue;
-            }
-            write_cell(out, &mut pen, cell);
+        let mut col = 0;
+        while col < end {
+            col += write_cell(out, &mut pen, row, col);
         }
         if !wrapped {
             // 先回到默认样式：换行滚屏时新的一行会带上当时的底色
             pen.reset(out);
             // 接在折行后面的这一行是带着上一行的样式滚出来的，没写到的格子清一下
-            if after_wrap && end < cols {
+            if after_wrap && col < cols {
                 out.extend_from_slice(b"\x1b[K");
             }
             if line != bottom {
@@ -956,11 +984,11 @@ fn write_cursor(out: &mut Vec<u8>, grid: &Grid<Cell>) {
     if grid.cursor.input_needs_wrap {
         // 光标停在最后一列、下一个字要折行：把最后那个字重写一遍，对方的光标才会进到同一个状态
         let row = &grid[Line(line)];
-        if row[Column(col)].flags.contains(Flags::WIDE_CHAR_SPACER) && col > 0 {
+        if col > 0 && wide(row, col - 1) {
             col -= 1;
         }
         out.extend_from_slice(format!("\x1b[{};{}H", line + 1, col + 1).as_bytes());
-        write_cell(out, &mut pen, &row[Column(col)]);
+        write_cell(out, &mut pen, row, col);
     } else {
         out.extend_from_slice(format!("\x1b[{};{}H", line + 1, col + 1).as_bytes());
     }
@@ -1032,10 +1060,15 @@ fn write_modes<T>(out: &mut Vec<u8>, term: &Term<T>) {
             out.extend_from_slice(on.as_bytes());
         }
     }
-    let kitty = (mode & TermMode::KITTY_KEYBOARD_PROTOCOL).bits() >> 18;
+    let kitty = kitty(term);
     if kitty != 0 {
         out.extend_from_slice(format!("\x1b[={kitty};1u").as_bytes());
     }
+}
+
+/// 程序开的键盘协议（`CSI = … u` 里的那个数）。
+fn kitty<T>(term: &Term<T>) -> u32 {
+    (*term.mode() & TermMode::KITTY_KEYBOARD_PROTOCOL).bits() >> 18
 }
 
 /// 跟着输出走的一个很小的状态机，只管一件事：现在是不是停在一条没写完的转义序列（或者
@@ -1541,6 +1574,124 @@ mod tests {
         // 折行的行滚进了历史
         let many = format!("{line}\r\n{line}\r\n{line}\r\nend");
         roundtrip(16, 4, many.as_bytes(), b"!");
+    }
+
+    #[test]
+    fn 写满一行折到空的一行() {
+        // 全屏的程序拿空白盖掉旧字，常一口气写好几行：折到的那一行是空的，也得数着
+        for alt in ["", "\x1b[?1049h"] {
+            let text = format!("{alt}\x1b[2;1Habcdefghij          xy\x1b[5;1Hend");
+            roundtrip(10, 6, text.as_bytes(), b"\r\nnext");
+            let text = format!("{alt}abcdefghij \x1b[6;1Hend");
+            roundtrip(10, 6, text.as_bytes(), b"\r\nnext");
+        }
+        // 最后一行也是空的
+        roundtrip(10, 3, b"\x1b[2;1Habcdefghij ", b"x");
+    }
+
+    /// 每一格看得见的字，一行一个；宽字符后一格是空字符，只剩半个的是空格。
+    fn seen(screen: &Screen) -> Vec<String> {
+        let grid = screen.term.grid();
+        let row = |line: i32| {
+            let row = &grid[Line(line)];
+            let mut text = String::new();
+            let mut col = 0;
+            while col < grid.columns() {
+                let cell = &row[Column(col)];
+                let whole = wide(row, col);
+                match !whole && cell.flags.intersects(WIDE) {
+                    true => text.push(' '),
+                    false => text.push(cell.c),
+                }
+                if whole {
+                    text.push('\0');
+                }
+                col += 1 + usize::from(whole);
+            }
+            text
+        };
+        let top = -(grid.history_size() as i32);
+        (top..grid.screen_lines() as i32).map(row).collect()
+    }
+
+    /// 还原出来的看着一样：只剩半个的宽字符、行尾空着的那一格记号会不同，看不出来，不比。
+    fn assert_seen(a: &Screen, b: &Screen, what: &str) {
+        assert_eq!(seen(a), seen(b), "{what}：看得见的字");
+        let at = |screen: &Screen| {
+            let cursor = &screen.term.grid().cursor;
+            (cursor.point, cursor.input_needs_wrap)
+        };
+        assert_eq!(at(a), at(b), "{what}：光标");
+    }
+
+    #[test]
+    fn 宽字符只剩半个的_后面的字不错开() {
+        for text in [
+            // 折下去的那个被盖掉了
+            "abcd中文\x1b[2;1Hx\x1b[4;1Hend",
+            // 前一半、后一半擦掉了，后一半盖着别的字
+            "a中文b\x1b[1;2H\x1b[X",
+            "a中文b\x1b[1;3H\x1b[X",
+            "a中文b\x1b[1;3H\x1b[X\x1b[1;3Hz",
+        ] {
+            let size = Size::new(9, 4);
+            let mut screen = Screen::new(size);
+            screen.advance(text.as_bytes());
+            let mut other = Screen::new(size);
+            other.advance(&screen.dump());
+            assert_seen(&screen, &other, &format!("{text:?}"));
+        }
+        // 变窄时把最后一个宽字符截掉了一半
+        let mut screen = Screen::new(Size::new(9, 3));
+        screen.advance("\x1b[?1049habc中文字\r\nnext".as_bytes());
+        screen.resize(Size::new(8, 3));
+        let mut other = Screen::new(Size::new(8, 3));
+        other.advance(&screen.dump());
+        assert_seen(&screen, &other, "变窄");
+    }
+
+    #[test]
+    fn 随便写的画面_拍下来都一样_拍了自己也不变() {
+        // 固定的几串随机数：一格一格比，出了错照种子重现
+        for seed in 1..=100u64 {
+            let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let mut roll = |below: u64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state % below
+            };
+            let (cols, rows) = (6 + roll(8) as u16, 3 + roll(5) as u16);
+            let size = Size::new(cols, rows);
+            let (mut shot, mut plain) = (Screen::new(size), Screen::new(size));
+            let mut all = String::new();
+            for step in 0..60 {
+                let (at, to) = (1 + roll(u64::from(rows)), 1 + roll(u64::from(cols)));
+                let one = match roll(20) {
+                    0..=4 => "abcdefghijklmnop"[..1 + roll(16) as usize].to_string(),
+                    5..=6 => " ".repeat(1 + roll(40) as usize),
+                    7..=8 => "中文宽字"[..3 * (1 + roll(4) as usize)].to_string(),
+                    9..=10 => format!("\x1b[{at};{to}H"),
+                    11 => format!("\x1b[{}K", roll(3)),
+                    12 => format!("\x1b[{}J", roll(3)),
+                    13 => format!("\x1b[{}m", [0, 1, 2, 7, 31, 44][roll(6) as usize]),
+                    14..=15 => "\r\n".to_string(),
+                    16 => format!("\x1b[{}C", 1 + roll(4)),
+                    17 => format!("\x1b[{}X", 1 + roll(9)),
+                    18 => ["\x1b[?1049h", "\x1b[?1049l"][roll(2) as usize].to_string(),
+                    _ => ["\x1b[L", "\x1b[M", "\x1b[P", "\x1b[@"][roll(4) as usize].to_string(),
+                };
+                all.push_str(&one);
+                shot.advance(one.as_bytes());
+                plain.advance(one.as_bytes());
+                let dump = shot.dump();
+                let what = format!("种子 {seed} 第 {step} 步 {cols}x{rows} {all:?}");
+                assert_same(&plain, &shot, &format!("拍了以后，{what}"));
+                let mut other = Screen::new(size);
+                other.advance(&dump);
+                assert_seen(&shot, &other, &format!("还原的，{what}"));
+            }
+        }
     }
 
     #[test]

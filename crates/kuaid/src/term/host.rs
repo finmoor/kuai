@@ -241,10 +241,12 @@ impl Host {
                     let _ = self.input.send(payload);
                 }
                 wire::RESIZE => {
+                    // 照常驻进程给的：客户端报的它收过边了，临时改高的可以更高
                     if let [a, b, c, d, ..] = payload[..] {
-                        let size =
-                            Size::new(u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]));
-                        self.console.resize(size);
+                        self.console.resize(Size {
+                            cols: u16::from_le_bytes([a, b]),
+                            rows: u16::from_le_bytes([c, d]),
+                        });
                     }
                 }
                 wire::KILL => self.kill(),

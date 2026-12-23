@@ -1077,6 +1077,7 @@ pub(super) fn handle(
         "term.input" => {
             let term = param("term").and_then(Value::as_str).unwrap_or_default();
             if let Some(session) = shared.terms.find(term) {
+                session.fingers(&payload);
                 session.typed(payload);
             }
         }

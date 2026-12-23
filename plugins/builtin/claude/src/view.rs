@@ -17,16 +17,47 @@ const COMPACTING: &str = "Compacting conversation";
 /// 干活时底下写的（能打断）
 const INTERRUPT: &str = "esc to interrupt";
 
-/// 提问比屏幕高的，程序在提示行上面写着顶上滚出去了几行：`↑ 44 more lines`。在第几行、几行。
-fn clipped(rows: &[Row]) -> Option<(usize, u16)> {
+/// 提问没画全的，程序在提示行上面写着的那一行。
+struct Clipped {
+    /// 在第几行
+    at: usize,
+    /// 顶上滚出去了几行：`↑ 44 more lines`
+    lines: u16,
+    /// 屏幕矮，收起来了几个选项：`+3 more options`、`↑ 2 more lines · +3 more options`；批准工具调用的不写几个，
+    /// 露出来的最后一项前面是 `↓`
+    folded: bool,
+}
+
+fn clipped(rows: &[Row]) -> Option<Clipped> {
     let end = rows.iter().rposition(|row| !row.text.trim().is_empty())? + 1;
-    (end.saturating_sub(4)..end).find_map(|at| {
-        let rest = rows[at].text.trim().strip_prefix("↑ ")?;
-        let count =
-            (rest.strip_suffix(" more lines")).or_else(|| rest.strip_suffix(" more line"))?;
-        Some((at, count.parse().ok()?))
+    let more = |text: &str, what: &str| -> Option<u16> {
+        let text = text.strip_suffix('s').unwrap_or(text);
+        text.strip_suffix(what)?.parse().ok()
+    };
+    let (at, lines, folded) = (end.saturating_sub(4)..end).find_map(|at| {
+        let (mut lines, mut folded) = (0, false);
+        for part in rows[at].text.trim().split(" · ") {
+            match part.strip_prefix("↑ ") {
+                Some(rest) => lines = more(rest, " more line")?,
+                None => folded = more(part.strip_prefix('+')?, " more option")? > 0,
+            }
+        }
+        Some((at, lines, folded))
+    })?;
+    let last = rows[..at].iter().rev().take(PICK_ROWS).any(|row| {
+        let rest = row.text.trim_start().strip_prefix("↓ ");
+        rest.and_then(|rest| rest.split_once(". "))
+            .is_some_and(|(number, _)| number.parse::<u8>().is_ok())
+    });
+    Some(Clipped {
+        at,
+        lines,
+        folded: folded || last,
     })
 }
+
+/// 露出来的最后一项连同它的说明最多占几行
+const PICK_ROWS: usize = 6;
 
 pub fn view(screen: &Screen) -> View {
     let to_rows = |lines: &[Line]| -> Vec<Row> {
@@ -39,14 +70,14 @@ pub fn view(screen: &Screen) -> View {
             .collect()
     };
     let mut rows = to_rows(&screen.lines);
-    let Some((at, count)) = clipped(&rows) else {
+    let Some(cut) = clipped(&rows) else {
         return look(rows, screen.cols);
     };
     // 这一行不是提问里的字
-    rows[at].text.clear();
+    rows[cut.at].text.clear();
     let mut over = to_rows(&screen.over);
-    // 补上来的头一行正好是框顶上的线才对得上（别的是重画过、改过大小）
-    let fits = screen.kept || over.len() == usize::from(count);
+    // 补上来的头一行正好是框顶上的线才对得上（别的是重画过、改过大小）。选项收起来了的补不全
+    let fits = !cut.folded && (screen.kept || over.len() == usize::from(cut.lines));
     if fits && over.first().is_some_and(|row| rule(&row.text)) {
         over.append(&mut rows);
         let mut view = look(over, screen.cols);
@@ -60,12 +91,18 @@ pub fn view(screen: &Screen) -> View {
     }
     let mut view = look(rows, screen.cols);
     if screen.over.is_empty() {
-        view.above = count;
+        view.above = cut.lines;
     }
+    view.folded = cut.folded;
+    view.noise.push([cut.at as u16; 2]);
     // 补不上：认得是在问什么，只是没读全，请人到终端答
-    if view.screen == ScreenKind::Ask && view.ask.state == Presence::Unknown {
+    let part = cut.folded && view.ask.kind != "dialog";
+    if view.screen == ScreenKind::Ask && (part || view.ask.state == Presence::Unknown) {
         view.screen = ScreenKind::Terminal;
-        let title = view.ask.detail.clone();
+        let title = match view.ask.kind == "question" {
+            true => view.ask.title.clone(),
+            false => view.ask.detail.clone(),
+        };
         view.ask = dialog(title, true);
     }
     view
@@ -125,7 +162,7 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
     if let Some(prompt) = prompt {
         view.screen = ScreenKind::Ask;
         view.busy = Tri::No;
-        view.ask = ask(&prompt);
+        view.ask = ask(&prompt, cols);
         // 框顶的实线以上：对话、别人画的行
         let question = rows
             .iter()
@@ -889,10 +926,11 @@ fn slider(rows: &[Row]) -> Option<Vec<PanelOption>> {
     )
 }
 
-/// 一整行的横线：输入框上下、确认框顶上的边。
+/// 一整行的横线：输入框上下、确认框顶上的边。全屏模式里面板、计划、菜单顶上的是 `▔`。
 fn rule(text: &str) -> bool {
     let text = text.trim();
-    text.chars().count() >= 20 && text.chars().all(|c| c == '─')
+    let all = |line: char| text.chars().all(|c| c == line);
+    text.chars().count() >= 20 && (all('─') || all('▔'))
 }
 
 /// 第 `top` 行以上都不依据。
@@ -973,7 +1011,38 @@ fn draft(text: String) -> Draft {
     }
 }
 
-fn ask(prompt: &Prompt) -> AskView {
+/// 批准工具调用的一项是什么意思、放开的是什么。写着 `Yes, and …` 的都不只是批准这一次。
+fn meaning(label: &str) -> (&'static str, String) {
+    let plain = label.replace('’', "'");
+    let lower = plain.to_lowercase();
+    if lower.starts_with("no") {
+        return ("deny", String::new());
+    }
+    if !lower.starts_with("yes") {
+        return ("other", String::new());
+    }
+    let session = ["this session", "during this", "allow all", "and switch to "];
+    let always = ["always", "don't ask again", "yes, and "];
+    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    let kind = match (has(&session), has(&always)) {
+        (true, _) => "session",
+        (_, true) => "always",
+        _ => return ("allow", String::new()),
+    };
+    // 「Yes, and don't ask again for: docker compose up *」只写后面放开的
+    let heads = [
+        "yes, and don't ask again for",
+        "yes, and always ",
+        "yes, and ",
+        "yes, ",
+    ];
+    let cut = (heads.iter()).find(|head| lower.starts_with(*head));
+    let scope = cut.and_then(|head| plain.get(head.len()..));
+    let scope = scope.unwrap_or(&plain).trim_start_matches([':', ' ']);
+    (kind, scope.to_string())
+}
+
+fn ask(prompt: &Prompt, cols: usize) -> AskView {
     let question = prompt.question.to_lowercase();
     let kind = match question.contains("trust") {
         true => "trust",
@@ -981,22 +1050,7 @@ fn ask(prompt: &Prompt) -> AskView {
     };
     let mut choices: Vec<AskChoice> = Vec::new();
     for option in &prompt.options {
-        let lower = option.label.to_lowercase();
-        let (kind, scoped) = if lower.starts_with("yes") {
-            if lower.contains("this session") || lower.contains("during this") {
-                ("session", true)
-            } else if lower.contains("always") || lower.contains("don't ask again") {
-                ("always", true)
-            } else if lower.contains("allow all") {
-                ("session", true)
-            } else {
-                ("allow", false)
-            }
-        } else if lower.starts_with("no") {
-            ("deny", false)
-        } else {
-            ("other", false)
-        };
+        let (kind, scope) = meaning(&option.label);
         // 编号按意思起；同一种有几项的在后面加序号
         let same = choices.iter().filter(|choice| choice.kind == kind).count();
         choices.push(AskChoice {
@@ -1008,10 +1062,7 @@ fn ask(prompt: &Prompt) -> AskView {
             label: option.label.clone(),
             key: option.key.to_string(),
             selected: option.selected,
-            scope: match scoped {
-                true => option.label.clone(),
-                false => String::new(),
-            },
+            scope,
             ..AskChoice::default()
         });
     }
@@ -1039,7 +1090,7 @@ fn ask(prompt: &Prompt) -> AskView {
         title: title.to_string(),
         detail: match prompt.head.len() {
             0 | 1 => prompt.question.clone(),
-            _ => prompt.head[1..].join("\n"),
+            _ => unfold(prompt.head[1..].iter().map(String::as_str), cols).join("\n"),
         },
         body: prompt.body.clone(),
         complete,
@@ -1048,26 +1099,22 @@ fn ask(prompt: &Prompt) -> AskView {
     }
 }
 
-/// 提问的记号：按问话、要做的事、每个选项的字算。选中项移到哪、排版不算进去。
+/// 提问的记号：按问话、要做的事、每个选项的字算。选中项移到哪不算；窗口宽窄不同折行也不同，空白和断在哪都
+/// 不算。
 fn mark(prompt: &Prompt) -> String {
-    let mut hash = Sha256::new();
-    let mut add = |text: &str| {
-        hash.update(text.as_bytes());
-        hash.update([0]);
-    };
-    add(&prompt.question);
-    for line in prompt.head.iter().chain(&prompt.body) {
-        add(line);
-    }
-    add("\u{1}");
-    for option in &prompt.options {
-        add(&option.label);
-    }
-    let digest = hash.finalize();
-    digest[..8]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    let bare = |text: &str| -> String { text.split_whitespace().collect() };
+    let parts = [
+        &prompt.question,
+        &prompt.head.concat(),
+        &prompt.body.concat(),
+    ];
+    let labels = prompt.options.iter().map(|option| &option.label);
+    let parts: Vec<String> = parts
+        .into_iter()
+        .chain(labels)
+        .map(|text| bare(text))
+        .collect();
+    digest(parts.iter().map(String::as_str))
 }
 
 /// 几段字的记号。
@@ -1294,6 +1341,10 @@ mod tests {
         moved[9] = "   1. Yes";
         moved[10] = " ❯ 2. Yes, and don't ask again for cargo test commands in C:\\work\\repo";
         assert_eq!(view(&screen(&moved)).ask.mark, first.ask.mark);
+        // 窗口窄了，命令折成两行：还是这个提问
+        let mut narrow = lines.to_vec();
+        narrow.splice(5..6, ["   cargo te", "   st"]);
+        assert_eq!(view(&screen(&narrow)).ask.mark, first.ask.mark);
         // 命令不一样：是另一个提问
         let mut other = lines;
         other[5] = "   cargo build";
