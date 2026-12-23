@@ -14,6 +14,7 @@
 
 mod binaries;
 mod local;
+mod plugin;
 mod remote;
 mod repo;
 mod restore;
@@ -40,6 +41,9 @@ pub use fr_core::protocol::{
     ArchiveReason, Archived, DaemonStatus, DirEntry, DirListing, FsEntry, FsExpect, FsSpace,
     FsStat, FsWrite, FsWritten, Hello, HostTested, SecretKind, SecretStatus, SubRepos, TermInfo,
     TermMark,
+};
+pub use plugin::{
+    FormAsk, FormEvent, FormOwner, Work, WorkItem, init_forms, outcome as plugin_outcome,
 };
 #[cfg(unix)]
 pub use remote::local_run_dir;

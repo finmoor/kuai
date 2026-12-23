@@ -1,25 +1,39 @@
-//! 插件要人填的几样（[`fr_core::form`]）画成表单：通知渠道、触发器的参数、插件的设置共用。字段由清单
-//! 声明，这里只照 [`fr_core::form::Cell`] 画。
+//! 插件要人填的几样（[`fr_core::form`]）画成表单：通知渠道、触发器的参数、插件的设置、插件的页面、插件途中问人的
+//! 共用。字段由清单（或插件当场）声明，这里只照 [`FormCell`] 画。
 //!
 //! 用的人放一个 [`PluginForm`] 在对话框里，存的时候叫 [`PluginForm::typed`]（交给
 //! [`fr_core::notice::Board::build`]）或 [`PluginForm::submit`]（直接收成值）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
-use fr_core::form::{self, Cell, Field, Kind, Values};
-use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use fr_core::form::{self, Field, Values};
+use fr_core::i18n::tr;
+use fr_core::plugins::{OptionItem, OptionsAsk};
+use fr_core::secrets::SecretRef;
+use fr_core::tf;
+use fr_front::form::{FormCell, source_name};
+use fr_front::view::ViewTab;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+
+use crate::app_state::AppState;
+use crate::ui;
 
 /// 填的变了。
 pub struct Changed;
 
 /// 名字那一列的宽（[`Layout::Beside`]）
 pub const LABEL: f32 = 146.;
+/// 打字停了这么久才去问选项
+const TYPING: Duration = Duration::from_millis(250);
 
 /// 名字放哪。
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -27,22 +41,80 @@ pub enum Layout {
     /// 左边一列（对话框）
     #[default]
     Beside,
-    /// 框的上面，小字（任务编辑）
+    /// 框的上面，小字、小号的框（任务编辑）
     Above,
+    /// 框的上面，框照常大小（插件途中问人的、会话详情里的面板）
+    Stack,
+}
+
+/// 选项由插件现给的格去问谁（`plugin.field.options`）。
+#[derive(Clone, Default)]
+pub struct Source {
+    pub plugin: String,
+    /// `种类/编号`；插件的设置是 `setting`
+    pub of: String,
+    /// 改的是存着的哪一份
+    pub saved: String,
+}
+
+impl Source {
+    /// 编号是 `插件/编号` 的一样（`kind`：notify、trigger…）。
+    pub fn of(kind: &str, key: &str, saved: &str) -> Source {
+        let (plugin, id) = key.split_once('/').unwrap_or((key, ""));
+        Source {
+            plugin: plugin.to_string(),
+            of: format!("{kind}/{id}"),
+            saved: saved.to_string(),
+        }
+    }
 }
 
 enum Control {
-    /// 文字、密码、数字
+    /// 文字、数字，选项由插件给的
     Typed(Entity<InputState>),
     /// 开关、选项：现在的值
     Picked(String),
+    Secret(Entity<InputState>, Own),
+}
+
+/// 一格密码除了填着的字还改成了什么。
+#[derive(Clone, PartialEq)]
+enum Own {
+    /// 照存着的
+    Kept,
+    /// 清掉存着的
+    Cleared,
+    /// 写成引用
+    Ref(SecretRef),
+}
+
+/// 点开的那一格：插件给的选项。
+struct Open {
+    index: usize,
+    found: Option<Result<Vec<OptionItem>, String>>,
+    at: Option<usize>,
+    _asking: Task<()>,
 }
 
 pub struct PluginForm {
+    cells: Vec<(FormCell, Control)>,
     fields: Vec<Field>,
     set: Vec<String>,
-    cells: Vec<(Cell, Control)>,
     layout: Layout,
+    /// 在哪台主机上：问选项、挑密钥都问它
+    host: Option<(Entity<AppState>, String)>,
+    source: Option<Source>,
+    /// 密码能写成引用
+    refs: bool,
+    /// 字段的编号 → 哪里不对
+    errors: BTreeMap<String, String>,
+    /// 「高级选项」展开着
+    spread: bool,
+    /// 改过的：内容更新了也不冲掉
+    touched: BTreeSet<String>,
+    open: Option<Open>,
+    /// 从选项里选的那一项叫什么（格的编号 → 值、名字）：存的是值，名字写在框下面
+    named: BTreeMap<String, (String, String)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -58,52 +130,187 @@ impl PluginForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut subscriptions = Vec::new();
-        let cells = (form::cells(fields, values, set).into_iter())
-            .map(|cell| {
-                let control = match cell.kind {
-                    Kind::Bool | Kind::Choice => Control::Picked(cell.text.clone()),
-                    Kind::Text | Kind::Secret | Kind::Number => {
+        let cells = form::cells(fields, values, set);
+        let cells = cells.into_iter().map(FormCell::from).collect();
+        let mut this = Self::of_cells(cells, layout, window, cx);
+        this.fields = fields.to_vec();
+        this.set = set.to_vec();
+        this
+    }
+
+    /// 各格已经算好的（插件页面里的表单）：收成值由算的那边做。
+    pub fn of_cells(
+        cells: Vec<FormCell>,
+        layout: Layout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self {
+            cells: Vec::new(),
+            fields: Vec::new(),
+            set: Vec::new(),
+            layout,
+            host: None,
+            source: None,
+            refs: false,
+            errors: BTreeMap::new(),
+            spread: false,
+            touched: BTreeSet::new(),
+            open: None,
+            named: BTreeMap::new(),
+            _subscriptions: Vec::new(),
+        };
+        this.build(cells, window, cx);
+        this
+    }
+
+    /// 在主机 `key` 上：选项向 `source` 要；`refs` 是密码能写成引用。
+    pub fn on_host(
+        mut self,
+        app: &Entity<AppState>,
+        key: &str,
+        source: Option<Source>,
+        refs: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        self.host = Some((app.clone(), key.to_string()));
+        self.source = source;
+        self.refs = refs;
+        // 一开始就有值的问一次，写出它叫什么
+        for index in 0..self.cells.len() {
+            if self.asks(index) && !self.text(index, cx).is_empty() {
+                self.name_now(index, cx);
+            }
+        }
+        self
+    }
+
+    fn build(&mut self, cells: Vec<FormCell>, window: &mut Window, cx: &mut Context<Self>) {
+        self._subscriptions.clear();
+        self.touched.clear();
+        self.open = None;
+        self.cells = (cells.into_iter().enumerate())
+            .map(|(index, cell)| {
+                let control = match cell.kind.as_str() {
+                    "bool" | "choice" => Control::Picked(cell.text.clone()),
+                    kind => {
+                        let secret = kind == "secret";
                         let input = cx.new(|cx| {
                             InputState::new(window, cx)
                                 .placeholder(cell.placeholder.clone())
-                                .masked(cell.kind == Kind::Secret)
+                                .masked(secret)
                         });
                         if !cell.text.is_empty() {
                             let text = cell.text.clone();
                             input.update(cx, |state, cx| state.set_value(text, window, cx));
                         }
-                        subscriptions.push(cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
-                            if matches!(event, InputEvent::Change) {
-                                cx.emit(Changed);
-                            }
-                        }));
-                        Control::Typed(input)
+                        let heard =
+                            cx.subscribe_in(&input, window, move |this, _, event, _, cx| {
+                                if matches!(event, InputEvent::Change) {
+                                    this.changed(index, cx);
+                                    if this.asks(index) {
+                                        this.ask(index, true, cx);
+                                    }
+                                }
+                            });
+                        self._subscriptions.push(heard);
+                        match secret {
+                            true => Control::Secret(input, Own::Kept),
+                            false => Control::Typed(input),
+                        }
                     }
                 };
                 (cell, control)
             })
             .collect();
-        Self {
-            fields: fields.to_vec(),
-            set: set.to_vec(),
-            cells,
-            layout,
-            _subscriptions: subscriptions,
+    }
+
+    /// 插件更新了内容：没改过的几格换成新的，改过的留着。换了哪几格的重建。
+    pub fn refill(&mut self, cells: Vec<FormCell>, window: &mut Window, cx: &mut Context<Self>) {
+        let same = cells.len() == self.cells.len()
+            && (cells.iter().zip(&self.cells))
+                .all(|(new, (old, _))| new.id == old.id && new.kind == old.kind);
+        if !same {
+            return self.build(cells, window, cx);
+        }
+        for (index, new) in cells.into_iter().enumerate() {
+            let (old, control) = &mut self.cells[index];
+            if *old == new {
+                continue;
+            }
+            if !self.touched.contains(&new.id) && old.text != new.text {
+                match control {
+                    Control::Picked(value) => *value = new.text.clone(),
+                    Control::Typed(input) | Control::Secret(input, _) => {
+                        let text = new.text.clone();
+                        input.update(cx, |state, cx| state.set_value(text, window, cx));
+                    }
+                }
+            }
+            if let Control::Typed(input) | Control::Secret(input, _) = control {
+                let hint = new.placeholder.clone();
+                input.update(cx, |state, cx| state.set_placeholder(hint, window, cx));
+            }
+            *old = new;
+        }
+        cx.notify();
+    }
+
+    /// 交成了：改过的都清掉，回到插件给的。
+    pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cells = std::mem::take(&mut self.cells);
+        self.errors.clear();
+        self.build(
+            cells.into_iter().map(|(cell, _)| cell).collect(),
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn text(&self, index: usize, cx: &App) -> String {
+        match &self.cells[index].1 {
+            Control::Typed(input) => input.read(cx).value().to_string(),
+            Control::Picked(value) => value.clone(),
+            Control::Secret(input, own) => {
+                let typed = input.read(cx).value().to_string();
+                match own {
+                    Own::Ref(one) => one.text(),
+                    // 清掉以后又填、又删空：还是清掉
+                    Own::Cleared if typed.is_empty() => form::CLEARED.to_string(),
+                    _ => typed,
+                }
+            }
         }
     }
 
     /// 各格里写着的（编号 → 文字）。
     pub fn typed(&self, cx: &App) -> BTreeMap<String, String> {
-        (self.cells.iter())
-            .map(|(cell, control)| {
-                let text = match control {
-                    Control::Typed(input) => input.read(cx).value().to_string(),
-                    Control::Picked(value) => value.clone(),
-                };
-                (cell.id.clone(), text)
-            })
+        (0..self.cells.len())
+            .map(|index| (self.cells[index].0.id.clone(), self.text(index, cx)))
             .collect()
+    }
+
+    /// 写进去（同一件事里又问一遍时，上次填的留着）；密码类的不写。
+    pub fn fill(
+        &mut self,
+        typed: &BTreeMap<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (cell, control) in &mut self.cells {
+            let Some(text) = typed.get(&cell.id) else {
+                continue;
+            };
+            match control {
+                Control::Picked(value) => *value = text.clone(),
+                Control::Typed(input) => {
+                    let text = text.clone();
+                    input.update(cx, |state, cx| state.set_value(text, window, cx));
+                }
+                Control::Secret(..) => {}
+            }
+        }
     }
 
     /// 收成值；没填对的说是哪一项。
@@ -114,38 +321,636 @@ impl PluginForm {
     /// 第 `index` 格的输入框；开关、选项没有。
     pub fn input(&self, index: usize) -> Option<&Entity<InputState>> {
         match &self.cells.get(index)?.1 {
-            Control::Typed(input) => Some(input),
+            Control::Typed(input) | Control::Secret(input, _) => Some(input),
             Control::Picked(_) => None,
         }
+    }
+
+    /// 头一个输入框：对话框打开时焦点给它。
+    pub fn first_input(&self) -> Option<&Entity<InputState>> {
+        (0..self.cells.len()).find_map(|index| self.input(index))
+    }
+
+    /// 有这一格。
+    pub fn has(&self, id: &str) -> bool {
+        self.cells.iter().any(|(cell, _)| cell.id == id)
+    }
+
+    /// 哪几格不对：写在那一格下面，改了那一格就收掉。
+    pub fn set_errors(&mut self, errors: BTreeMap<String, String>, cx: &mut Context<Self>) {
+        self.errors = errors;
+        cx.notify();
+    }
+
+    fn changed(&mut self, index: usize, cx: &mut Context<Self>) {
+        let id = self.cells[index].0.id.clone();
+        self.errors.remove(&id);
+        self.touched.insert(id);
+        cx.emit(Changed);
+        cx.notify();
     }
 
     fn pick(&mut self, index: usize, value: String, cx: &mut Context<Self>) {
         if let Some((_, control)) = self.cells.get_mut(index) {
             *control = Control::Picked(value);
-            cx.emit(Changed);
+            self.changed(index, cx);
+        }
+    }
+
+    // ---- 选项由插件现给的 ----
+
+    /// 这一格的选项问插件要。
+    fn asks(&self, index: usize) -> bool {
+        self.source.is_some() && self.host.is_some() && self.cells[index].0.source
+    }
+
+    /// 问第 `index` 格有哪些选项；`query` 是已经打的字。
+    fn options(
+        &self,
+        index: usize,
+        query: String,
+        cx: &App,
+    ) -> impl Future<Output = Result<Vec<OptionItem>, String>> + use<> {
+        let source = self.source.clone().unwrap_or_default();
+        let ask = OptionsAsk {
+            plugin: source.plugin,
+            of: source.of,
+            field: self.cells[index].0.id.clone(),
+            values: self.filled_in(index, cx),
+            query,
+            saved: source.saved,
+        };
+        let conn = (self.host.as_ref()).and_then(|(app, key)| app.read(cx).live_conn(key));
+        let asking = conn.map(|conn| conn.plugin_field_options(&ask));
+        async move {
+            match asking {
+                None => Err(tr("主机未连接").to_string()),
+                Some(asking) => (asking.await)
+                    .map(|found| found.options)
+                    .map_err(|err| format!("{err:#}")),
+            }
+        }
+    }
+
+    /// 别的格现在填着的，问选项时带上：空着的不带。
+    fn filled_in(&self, but: usize, cx: &App) -> Values {
+        (self.cells.iter().enumerate())
+            .filter(|(index, _)| *index != but)
+            .filter_map(|(index, (cell, _))| {
+                let text = self.text(index, cx);
+                let text = text.trim();
+                if text.is_empty() || text == form::CLEARED {
+                    return None;
+                }
+                let value = match cell.kind.as_str() {
+                    "bool" => (text == "true").into(),
+                    "number" => match text.parse::<i64>() {
+                        Ok(whole) => whole.into(),
+                        Err(_) => text.parse::<f64>().ok()?.into(),
+                    },
+                    "secret" => SecretRef::read(text).map_or(text.into(), |one| one.value()),
+                    _ => text.into(),
+                };
+                Some((cell.id.clone(), value))
+            })
+            .collect()
+    }
+
+    /// 展开第 `index` 格的选项，去问一遍；`typing` 是打着字：等停一下，照打的字筛。
+    fn ask(&mut self, index: usize, typing: bool, cx: &mut Context<Self>) {
+        let query = match typing {
+            true => self.text(index, cx),
+            false => String::new(),
+        };
+        let asking = cx.spawn(async move |this, cx| {
+            if typing {
+                cx.background_executor().timer(TYPING).await;
+            }
+            let Ok(asking) = this.update(cx, |this, cx| this.options(index, query, cx)) else {
+                return;
+            };
+            let found = asking.await;
+            this.update(cx, |this, cx| {
+                if let Some(open) = this.open.as_mut().filter(|open| open.index == index) {
+                    open.found = Some(found);
+                    open.at = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        // 换字的时候留着上次的，新的来了再换；上次出错的不留
+        let kept = (self.open.take())
+            .filter(|open| typing && open.index == index)
+            .and_then(|open| open.found)
+            .filter(|found| found.is_ok());
+        self.open = Some(Open {
+            index,
+            found: kept,
+            at: None,
+            _asking: asking,
+        });
+        cx.notify();
+    }
+
+    /// 存着的值在选项里叫什么。
+    fn name_now(&mut self, index: usize, cx: &mut Context<Self>) {
+        let value = self.text(index, cx);
+        let asking = self.options(index, String::new(), cx);
+        let id = self.cells[index].0.id.clone();
+        cx.spawn(async move |this, cx| {
+            let found = asking.await.unwrap_or_default();
+            let Some(one) = found.into_iter().find(|one| one.value == value) else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.named.entry(id).or_insert((one.value, one.text));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn choose(
+        &mut self,
+        index: usize,
+        one: &OptionItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.cells[index].0.id.clone();
+        if let Control::Typed(input) = &self.cells[index].1 {
+            let value = one.value.clone();
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        (self.named).insert(id, (one.value.clone(), one.text.clone()));
+        self.open = None;
+        self.changed(index, cx);
+    }
+
+    /// 上下键在选项里移动；没展开的先展开。
+    fn step(&mut self, index: usize, by: isize, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_mut().filter(|open| open.index == index) else {
+            return self.ask(index, false, cx);
+        };
+        if let Some(Ok(items)) = &open.found
+            && !items.is_empty()
+        {
+            let count = items.len() as isize;
+            let at = open.at.map_or(-1, |at| at as isize);
+            open.at = Some(((at + by + count) % count) as usize);
             cx.notify();
         }
     }
 
-    fn render_control(
+    fn render_combo(
         &self,
         index: usize,
-        cell: &Cell,
-        control: &Control,
+        input: &Entity<InputState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let small = self.layout == Layout::Above;
-        match control {
-            Control::Typed(input) => div()
+        let muted = cx.theme().muted_foreground;
+        let open = self.open.as_ref().filter(|open| open.index == index);
+        let value = input.read(cx).value().to_string();
+        let name = (self.named.get(&self.cells[index].0.id))
+            .filter(|(of, name)| *of == value && !name.is_empty() && *name != value)
+            .map(|(_, name)| name.clone());
+        let shown = open.is_some();
+        let field = div()
+            .id(("plugin-field", index))
+            .test_support()
+            .relative()
+            .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
+                this.step(index, -1, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
+                this.step(index, 1, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(move |this, _: &Enter, window, cx| {
+                let picked = this.open.as_ref().and_then(|open| match &open.found {
+                    Some(Ok(items)) => items.get(open.at?).cloned(),
+                    _ => None,
+                });
+                if let Some(one) = picked {
+                    this.choose(index, &one, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            // 这一下只收起列表，不关对话框
+            .capture_action(cx.listener(move |this, _: &Escape, _, cx| {
+                if this.open.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(
+                Input::new(input).when(small, |input| input.small()).suffix(
+                    Button::new(("plugin-field-open", index))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::ChevronDown)
+                        .tab_stop(false)
+                        .tooltip(tr("选择"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            match this.open.take_if(|open| open.index == index) {
+                                Some(_) => cx.notify(),
+                                None => this.ask(index, false, cx),
+                            }
+                        })),
+                ),
+            )
+            .when(shown, |field| field.child(self.render_options(index, cx)));
+        v_flex()
+            .gap(px(4.))
+            .child(field)
+            .children(name.map(|name| {
+                ui::clipped(("plugin-field-name", index), name)
+                    .text_xs()
+                    .text_color(muted)
+            }))
+            .into_any_element()
+    }
+
+    fn render_options(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, hover, warning) = (theme.muted_foreground, theme.list_hover, theme.warning);
+        let (popover, on_bg, tones) = (theme.popover, theme.list_active, ui::tones(cx));
+        let value = self.text(index, cx);
+        let message = || {
+            h_flex()
+                .gap(px(8.))
+                .min_h(px(40.))
+                .px(px(9.))
+                .py(px(4.))
+                .text_size(ui::text_px(13.))
+                .text_color(muted)
+        };
+        let open = self.open.as_ref();
+        let body: Vec<AnyElement> = match open.and_then(|open| open.found.as_ref()) {
+            None => vec![
+                message()
+                    .child(Spinner::new().small())
+                    .child(tr("正在读取…"))
+                    .into_any_element(),
+            ],
+            Some(Err(err)) => vec![
+                message()
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size(px(14.))
+                            .flex_none()
+                            .text_color(warning),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(tf!("读取失败：{err}", err = err.as_str())),
+                    )
+                    .child(
+                        Button::new("plugin-options-again")
+                            .xsmall()
+                            .label(tr("重试"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open = None;
+                                this.ask(index, false, cx)
+                            })),
+                    )
+                    .into_any_element(),
+            ],
+            Some(Ok(items)) if items.is_empty() => {
+                vec![message().child(tr("没有匹配的选项")).into_any_element()]
+            }
+            Some(Ok(items)) => {
+                let at = open.and_then(|open| open.at);
+                (items.iter().enumerate())
+                    .map(|(ix, one)| {
+                        let name = match one.text.is_empty() {
+                            true => one.value.clone(),
+                            false => one.text.clone(),
+                        };
+                        let tip = match one.detail.is_empty() {
+                            true => name.clone(),
+                            false => format!("{name} · {}", one.detail),
+                        };
+                        let chosen = one.value == value;
+                        let on = at.map_or(chosen, |at| at == ix);
+                        let picked = one.clone();
+                        h_flex()
+                            .id(("plugin-option", ix))
+                            .test_support()
+                            .w_full()
+                            .min_h(px(32.))
+                            .px(px(9.))
+                            .gap(px(8.))
+                            .rounded(px(7.))
+                            .cursor_pointer()
+                            .text_size(ui::text_px(13.5))
+                            .when(on, |row| row.bg(on_bg))
+                            .hover(|s| s.bg(hover))
+                            .child(
+                                ui::clipped_with_tip(("plugin-option-name", ix), name, tip.clone())
+                                    .flex_shrink(1.),
+                            )
+                            .when(!one.detail.is_empty(), |row| {
+                                row.child(
+                                    ui::clipped_with_tip(
+                                        ("plugin-option-detail", ix),
+                                        one.detail.clone(),
+                                        tip,
+                                    )
+                                    .flex_1()
+                                    .text_size(ui::text_px(12.))
+                                    .text_color(muted),
+                                )
+                            })
+                            .when(chosen, |row| {
+                                row.child(
+                                    div()
+                                        .ml_auto()
+                                        .flex_none()
+                                        .child(Icon::new(IconName::Check).size(px(13.))),
+                                )
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.choose(index, &picked, window, cx)
+                            }))
+                            .into_any_element()
+                    })
+                    .collect()
+            }
+        };
+        deferred(
+            v_flex()
+                .id("plugin-options")
+                .test_support()
+                .absolute()
+                .left(px(0.))
+                .right(px(0.))
+                .top(relative(1.))
+                .mt(px(4.))
+                .max_h(px(212.))
+                .overflow_y_scroll()
+                .occlude()
+                .p(px(4.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(tones.line_strong)
+                .bg(popover)
+                .shadow_lg()
+                .children(body)
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    if this.open.take().is_some() {
+                        cx.notify();
+                    }
+                })),
+        )
+        .with_priority(1)
+        .into_any_element()
+    }
+
+    // ---- 密码 ----
+
+    /// 这一格写成了哪条引用。
+    fn reference(&self, index: usize, cx: &App) -> Option<SecretRef> {
+        let (cell, Control::Secret(input, own)) = &self.cells[index] else {
+            return None;
+        };
+        match own {
+            Own::Ref(one) => Some(one.clone()),
+            Own::Kept if input.read(cx).value().is_empty() => {
+                cell.from.as_ref().map(|from| SecretRef {
+                    from: from.from.clone(),
+                    name: from.name.clone(),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn set_own(&mut self, index: usize, own: Own, window: &mut Window, cx: &mut Context<Self>) {
+        let (cell, Control::Secret(input, now)) = &mut self.cells[index] else {
+            return;
+        };
+        let hint = match own {
+            Own::Kept => cell.placeholder.clone(),
+            _ => String::new(),
+        };
+        *now = own;
+        input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.set_placeholder(hint, window, cx);
+        });
+        self.changed(index, cx);
+    }
+
+    /// 这台主机上的密钥来源。
+    fn sources(&self, cx: &App) -> (String, Vec<ViewTab>) {
+        let Some((app, key)) = self.host.as_ref().filter(|_| self.refs) else {
+            return Default::default();
+        };
+        let Some(conn) = app.read(cx).live_conn(key) else {
+            return Default::default();
+        };
+        let machine = conn.hello.machine.clone();
+        let tabs = fr_front::view::tabs(&machine, "secret");
+        (machine, tabs)
+    }
+
+    fn pick_secret(
+        &mut self,
+        index: usize,
+        source: ViewTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((app, key)) = self.host.clone() else {
+            return;
+        };
+        let chosen = (self.reference(index, cx))
+            .filter(|one| one.from == source.key)
+            .map(|one| one.name)
+            .unwrap_or_default();
+        let this = cx.entity().downgrade();
+        let from = source.key.clone();
+        crate::secret_pick::open(
+            &app,
+            &key,
+            source,
+            chosen,
+            window,
+            cx,
+            move |name, window, cx| {
+                let one = SecretRef {
+                    from: from.clone(),
+                    name,
+                };
+                this.update(cx, |this, cx| {
+                    this.set_own(index, Own::Ref(one), window, cx)
+                })
+                .ok();
+            },
+        );
+    }
+
+    fn render_secret(&self, index: usize, cx: &mut Context<Self>) -> (AnyElement, Vec<AnyElement>) {
+        let (cell, Control::Secret(input, own)) = &self.cells[index] else {
+            return (Empty.into_any_element(), Vec::new());
+        };
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let small = self.layout == Layout::Above;
+        let (machine, sources) = self.sources(cx);
+        let reference = self.reference(index, cx);
+        let empty = input.read(cx).value().is_empty();
+        let only = match (&reference, sources.len()) {
+            (Some(one), _) => sources.iter().find(|tab| tab.key == one.from).cloned(),
+            (None, 1) => sources.first().cloned(),
+            _ => None,
+        }
+        .or_else(|| (sources.len() == 1).then(|| sources[0].clone()));
+        let mut links: Vec<AnyElement> = Vec::new();
+        let clearable =
+            reference.is_some() || (cell.stored && !cell.required && empty && *own == Own::Kept);
+        if clearable {
+            let stored = cell.stored;
+            links.push(
+                link(("plugin-secret-clear", index), tr("清除"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let own = match stored {
+                            true => Own::Cleared,
+                            false => Own::Kept,
+                        };
+                        this.set_own(index, own, window, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if reference.is_none() && !sources.is_empty() && empty {
+            let text = match &only {
+                Some(one) => tf!("从 {name} 获取…", name = one.name.as_str()),
+                None => tr("从密钥来源获取…").to_string(),
+            };
+            links.push(self.source_picker(
+                index,
+                link(("plugin-secret-pick", index), text),
+                only.clone(),
+                sources.clone(),
+                cx,
+            ));
+        }
+        let field = match reference {
+            None => div()
                 .id(("plugin-field", index))
                 .test_support()
                 .child(
                     Input::new(input)
-                        .when(cell.kind == Kind::Secret, |input| input.mask_toggle())
+                        .mask_toggle()
                         .when(small, |input| input.small()),
                 )
                 .into_any_element(),
-            Control::Picked(value) if cell.kind == Kind::Bool => h_flex()
+            Some(one) => {
+                let source = source_name(&machine, &one.from);
+                let row = Button::new(("plugin-secret-ref", index))
+                    .outline()
+                    .w_full()
+                    .justify_start()
+                    .when(small, |button| button.small())
+                    .disabled(sources.is_empty())
+                    .child(
+                        h_flex()
+                            .size_full()
+                            .min_w_0()
+                            .gap(px(8.))
+                            .child(
+                                Icon::new(IconName::KeyRound)
+                                    .size(px(14.))
+                                    .flex_none()
+                                    .text_color(muted),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(relative(0.45))
+                                    .truncate()
+                                    .text_color(muted)
+                                    .child(source),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(one.name),
+                            ),
+                    );
+                self.source_picker(index, row, only, sources, cx)
+            }
+        };
+        (field, links)
+    }
+
+    /// 点了去挑一条：知道是哪个来源的直接挑，有几个的先选。
+    fn source_picker(
+        &self,
+        index: usize,
+        button: Button,
+        only: Option<ViewTab>,
+        sources: Vec<ViewTab>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some(only) = only {
+            return button
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_secret(index, only.clone(), window, cx)
+                }))
+                .into_any_element();
+        }
+        let this = cx.entity().downgrade();
+        button
+            .dropdown_menu(move |mut menu, _, _| {
+                for one in &sources {
+                    let (this, one) = (this.clone(), one.clone());
+                    menu = menu.item(PopupMenuItem::new(one.name.clone()).on_click(
+                        move |_, window, cx| {
+                            this.update(cx, |this, cx| {
+                                this.pick_secret(index, one.clone(), window, cx)
+                            })
+                            .ok();
+                        },
+                    ));
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
+    // ---- 画 ----
+
+    fn render_control(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Vec<AnyElement>) {
+        let small = self.layout == Layout::Above;
+        let (cell, control) = &self.cells[index];
+        let element = match control {
+            Control::Secret(..) => return self.render_secret(index, cx),
+            Control::Typed(input) if self.asks(index) => self.render_combo(index, input, cx),
+            Control::Typed(input) => div()
+                .id(("plugin-field", index))
+                .test_support()
+                .child(Input::new(input).when(small, |input| input.small()))
+                .into_any_element(),
+            Control::Picked(value) if cell.kind == "bool" => h_flex()
                 .child(
                     Switch::new(("plugin-field", index))
                         .checked(value == "true")
@@ -186,8 +991,68 @@ impl PluginForm {
                     )
                     .into_any_element()
             }
+        };
+        (element, Vec::new())
+    }
+
+    fn render_cell(&self, index: usize, cx: &mut Context<Self>) -> Div {
+        let (control, links) = self.render_control(index, cx);
+        let cell = &self.cells[index].0;
+        let theme = cx.theme();
+        let small = |text: String, color: Hsla| {
+            div()
+                .text_xs()
+                .text_color(color)
+                .whitespace_normal()
+                .child(text)
+        };
+        let error = (self.errors.get(&cell.id)).map(|text| {
+            small(text.clone(), theme.danger)
+                .id(("plugin-field-error", index))
+                .test_support()
+                .aria_label(text.clone())
+        });
+        let hint =
+            (!cell.hint.is_empty()).then(|| small(cell.hint.clone(), theme.muted_foreground));
+        let links = (!links.is_empty()).then(|| h_flex().flex_wrap().gap(px(14.)).children(links));
+        let beside = self.layout == Layout::Beside;
+        let (under, right) = match beside {
+            true => (links, None),
+            false => (None, links),
+        };
+        let control = v_flex()
+            .gap(px(4.))
+            .child(control)
+            .children(under)
+            .children(error)
+            .children(hint);
+        let label = name(&cell.label, cell.required, cx);
+        match self.layout {
+            Layout::Beside => row(&cell.label, cell.required, control, cx),
+            Layout::Above => v_flex()
+                .gap(px(4.))
+                .child(titled(label.text_xs(), right))
+                .child(control),
+            Layout::Stack => v_flex()
+                .gap(px(6.))
+                .child(titled(label.text_size(ui::text_px(13.)), right))
+                .child(control),
         }
     }
+}
+
+/// 名字在上面时的那一行：右边是小按钮。
+fn titled(label: Div, right: Option<Div>) -> Div {
+    h_flex()
+        .justify_between()
+        .gap(px(12.))
+        .child(label.min_w_0())
+        .children(right.map(|right| right.flex_none()))
+}
+
+/// 框旁边的小按钮：字是主色的。
+fn link(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Button {
+    Button::new(id).link().xsmall().p_0().h_auto().label(text)
 }
 
 /// 一项的名字：必填的后面一个红色的星号。
@@ -225,28 +1090,52 @@ pub fn row(label: &str, required: bool, control: impl IntoElement, cx: &App) -> 
 
 impl Render for PluginForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut rows: Vec<Div> = Vec::new();
-        for (index, (cell, control)) in self.cells.iter().enumerate() {
-            let control = self.render_control(index, cell, control, cx);
-            let hint = (!cell.hint.is_empty()).then(|| {
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .whitespace_normal()
-                    .child(cell.hint.clone())
-            });
-            let control = v_flex().gap(px(4.)).child(control).children(hint);
-            rows.push(match self.layout {
-                Layout::Beside => row(&cell.label, cell.required, control, cx),
-                Layout::Above => v_flex()
-                    .gap(px(4.))
-                    .child(name(&cell.label, cell.required, cx).text_xs())
-                    .child(control),
-            });
+        let (more, plain): (Vec<usize>, Vec<usize>) =
+            (0..self.cells.len()).partition(|index| self.cells[*index].0.advanced);
+        // 收着的那几格有不对的：展开给他看
+        let spread = self.spread
+            || (more.iter()).any(|index| self.errors.contains_key(&self.cells[*index].0.id));
+        let mut rows: Vec<AnyElement> = (plain.into_iter())
+            .map(|index| self.render_cell(index, cx).into_any_element())
+            .collect();
+        if !more.is_empty() {
+            let theme = cx.theme();
+            let (muted, fg) = (theme.muted_foreground, theme.foreground);
+            rows.push(
+                h_flex()
+                    .id("plugin-form-more")
+                    .test_support()
+                    .self_start()
+                    .h(px(24.))
+                    .gap(px(6.))
+                    .cursor_pointer()
+                    .text_size(ui::text_px(13.))
+                    .text_color(muted)
+                    .hover(|s| s.text_color(fg))
+                    .child(
+                        Icon::new(match spread {
+                            true => IconName::ChevronDown,
+                            false => IconName::ChevronRight,
+                        })
+                        .size(px(13.)),
+                    )
+                    .child(tr("高级选项"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.spread = !spread;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if spread {
+            rows.extend(
+                (more.into_iter()).map(|index| self.render_cell(index, cx).into_any_element()),
+            );
         }
         let gap = match self.layout {
             Layout::Beside => px(10.),
             Layout::Above => px(8.),
+            Layout::Stack => px(12.),
         };
         v_flex().w_full().gap(gap).children(rows)
     }

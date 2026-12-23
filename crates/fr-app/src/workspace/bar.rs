@@ -7,6 +7,7 @@
 
 use fr_ui::settings::WsPick;
 
+use super::plugin_tabs::gauge;
 use super::*;
 
 /// 标题栏上三个并排的页面。
@@ -40,7 +41,7 @@ impl Workspace {
                 true => Side::Files,
                 false => Side::Git,
             }),
-            Page::Servers => None,
+            Page::Servers | Page::Plugin => None,
         }
     }
 
@@ -156,6 +157,8 @@ impl Workspace {
             }
             Nav::Tasks => self.show_page(Page::Tasks, window, cx),
             Nav::Ssh => self.show_page(Page::Ssh, window, cx),
+            // 还没连上时标签也没有：照样到这一页，连上了自己开
+            Nav::Plugin { key, item, .. } => self.show_plugin(&key, Some(item), window, cx),
             Nav::Terms | Nav::Servers => self.show_terms(window, cx),
         }
     }
@@ -165,6 +168,7 @@ impl Workspace {
         log::info!("窗口换到主机 {host:?}");
         self.leave_host(cx);
         self.host = host.clone();
+        self.plugin_page = None;
         self.group = self.app.read(cx).host_view(&host).group;
         let primary = self.primary;
         if !primary {
@@ -197,7 +201,7 @@ impl Workspace {
         let gone = self.host != LOCAL && self.app.read(cx).server(&self.host).is_none();
         if gone {
             self.adopt_host(LOCAL.to_string(), window, cx);
-            if matches!(self.page, Page::Empty) {
+            if matches!(self.page, Page::Empty | Page::Plugin) {
                 self.show_terms(window, cx);
             }
         }
@@ -512,12 +516,23 @@ impl Workspace {
             narrow,
             cx,
         )
+        .test_support()
         .on_click(cx.listener(|this, _, window, cx| this.show_ssh(window, cx)))
         .tooltip(|window, cx| {
             let text = fr_ui::keymap::with_key(tr("SSH（Ctrl+Shift+H）"), "page.ssh", cx);
             ui::tip(text, window, cx)
         });
-        let admin = self.render_admin_tab(cx);
+        let plugins = self.render_plugin_tabs(window, cx);
+        let (bar_gauge, tail_gauge, admin_gauge) = {
+            let this = cx.entity().downgrade();
+            let fit = &self.bar_fit;
+            (
+                gauge(&fit.bar, this.clone()),
+                gauge(&fit.tail, this.clone()),
+                gauge(&fit.admin, this),
+            )
+        };
+        let admin = (self.render_admin_tab(cx)).map(|tab| tab.relative().child(admin_gauge));
         // Linux 上标题栏是自己画的，关闭按钮默认直接关窗口，不经 `on_window_should_close`：
         // 退出前问一下要走一遍
         let this = cx.entity().downgrade();
@@ -534,10 +549,12 @@ impl Workspace {
             .on_close_window(close)
             .child(
                 h_flex()
+                    .relative()
                     .h_full()
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
+                    .child(bar_gauge)
                     // 欢迎页：只有「开始使用」
                     .when(welcome, |bar| {
                         bar.child(
@@ -578,30 +595,38 @@ impl Workspace {
                                     .bg(track)
                                     .child(ssh),
                             )
+                            .children(plugins)
                             .children(admin)
                     })
                     // 这一段是空的：按住可以拖窗口
                     .child(div().flex_1().min_w(px(24.)).h_full())
-                    // 有新版本、正在下、下好了：齿轮左边一个小牌，点开看说明、升级
-                    .children(
-                        crate::update_view::title_pill(&self.updater, cx)
-                            .map(|pill| div().occlude().flex_none().child(pill)),
-                    )
                     .child(
-                        div().occlude().mr(px(4.)).text_color(muted).child(
-                            Button::new("open-settings")
-                                .ghost()
-                                .small()
-                                .icon(ui::icon(IconName::Settings))
-                                .tooltip(fr_ui::keymap::with_key(
-                                    tr("设置（Ctrl+,）"),
-                                    "settings",
-                                    cx,
-                                ))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_settings(window, cx)
-                                })),
-                        ),
+                        h_flex()
+                            .relative()
+                            .flex_none()
+                            .gap(px(2.))
+                            .child(tail_gauge)
+                            // 有新版本、正在下、下好了：齿轮左边一个小牌，点开看说明、升级
+                            .children(
+                                crate::update_view::title_pill(&self.updater, cx)
+                                    .map(|pill| div().occlude().flex_none().child(pill)),
+                            )
+                            .child(
+                                div().occlude().mr(px(4.)).text_color(muted).child(
+                                    Button::new("open-settings")
+                                        .ghost()
+                                        .small()
+                                        .icon(ui::icon(IconName::Settings))
+                                        .tooltip(fr_ui::keymap::with_key(
+                                            tr("设置（Ctrl+,）"),
+                                            "settings",
+                                            cx,
+                                        ))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_settings(window, cx)
+                                        })),
+                                ),
+                            ),
                     ),
             )
     }
@@ -969,7 +994,7 @@ impl Workspace {
 
     /// 窗口的主机没连上（Git、文件没有仓库可看时）：说一声，给「连接」，连过没连上的写出原因
     /// （同会话页）。
-    fn render_offline(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_offline(&self, cx: &mut Context<Self>) -> AnyElement {
         let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
         let app = self.app.read(cx);
         let id = self.host.clone();
@@ -1029,6 +1054,17 @@ fn page_segment(
     narrow: bool,
     cx: &App,
 ) -> Stateful<Div> {
+    segment(id, selected, cx)
+        .map(|seg| match narrow {
+            true => seg.w(px(32.)).justify_center(),
+            false => seg.pl(px(9.)).pr(px(11.)),
+        })
+        .child(ui::icon(icon).size(px(15.)).flex_none())
+        .when(!narrow, |seg| seg.child(label))
+}
+
+/// 底槽里的一格，里面放什么、两边留多少由用它的定。
+pub(super) fn segment(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let (fg, muted, ring) = (theme.foreground, theme.muted_foreground, theme.border);
     let lift = ui::tones(cx).lift;
@@ -1040,19 +1076,16 @@ fn page_segment(
         .rounded(px(7.))
         .text_size(ui::text_px(13.))
         .cursor_pointer()
-        .map(|seg| match narrow {
-            true => seg.w(px(32.)).justify_center(),
-            false => seg.pl(px(9.)).pr(px(11.)),
+        .map(|seg| match selected {
+            true => seg.bg(lift).text_color(fg).shadow(lifted(ring)),
+            false => seg.text_color(muted).hover(|s| s.text_color(fg)),
         })
-        .child(ui::icon(icon).size(px(15.)).flex_none())
-        .when(!narrow, |seg| seg.child(label))
-        .when(selected, |seg| {
-            seg.bg(lift).text_color(fg).shadow(vec![
-                BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.28)).blur_radius(px(2.)),
-                BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(1.)),
-            ])
-        })
-        .when(!selected, |seg| {
-            seg.text_color(muted).hover(|s| s.text_color(fg))
-        })
+}
+
+/// 选中的那一格浮起来的影子。
+pub(super) fn lifted(ring: Hsla) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.28)).blur_radius(px(2.)),
+        BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(1.)),
+    ]
 }

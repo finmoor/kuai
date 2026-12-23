@@ -8,6 +8,8 @@ repository.workspace = true
 
 [dependencies]
 fr-core.workspace = true
+# 表单的各格、插件的页面（plugin_*.rs）怎么画由它算，和网页、手机同一份
+fr-front.workspace = true
 fr-channel.workspace = true
 fr-mount.workspace = true
 anyhow.workspace = true

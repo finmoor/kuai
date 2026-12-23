@@ -1,0 +1,377 @@
+//! 叫插件做一件事（菜单里的命令、页面里的按钮和表单）：做得久的在右下角出一张卡片，写做到哪了、能取消；做完
+//! 照它回的复制、打开网址、跳过去、提示一句（[`settle`]）。
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use fr_channel::{FormOwner, WorkItem};
+use fr_core::i18n::tr;
+use fr_core::plugins::{Open, Outcome, Progress};
+use fr_core::protocol::{ApiError, ErrorCode};
+use fr_front::view::ViewProgress;
+use futures::channel::oneshot;
+use futures::{FutureExt as _, StreamExt as _};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use serde_json::Value;
+
+use crate::app_state::AppState;
+use crate::ui;
+
+/// 做了这么久还没完的才出卡片
+const SLOW: Duration = Duration::from_millis(800);
+
+/// 卡片离窗口边、卡片之间隔多少。边和提示的一样
+const EDGE: Pixels = px(16.);
+const GAP: Pixels = px(8.);
+
+/// 做的是什么：卡片上写的。
+#[derive(Clone)]
+pub struct Job {
+    pub name: String,
+    pub plugin: String,
+}
+
+/// 右下角的一张卡片。
+struct Card {
+    id: u64,
+    window: WindowId,
+    owner: FormOwner,
+    job: Job,
+    progress: Option<ViewProgress>,
+    stop: Option<oneshot::Sender<()>>,
+}
+
+#[derive(Default)]
+struct Works {
+    serial: u64,
+    list: Vec<Card>,
+    /// 正等着人填的（见 [`asking`]）
+    asking: Vec<FormOwner>,
+    /// 各窗口的卡片一共多高（见 [`make_room`]）
+    heights: HashMap<WindowId, Pixels>,
+}
+
+impl Global for Works {}
+
+/// 叫主机 `key` 上的插件做 `job`。`done` 收它的结果；取消了的是 None，出错的是原因。
+pub fn run(
+    app: &Entity<AppState>,
+    key: &str,
+    job: Job,
+    (method, params): (&str, Value),
+    window: &mut Window,
+    cx: &mut App,
+    done: impl FnOnce(Result<Option<Outcome>, String>, &mut Window, &mut App) + 'static,
+) {
+    let Some(conn) = app.read(cx).live_conn(key) else {
+        // 叫的人多半正在更新自己：等更新完了再说
+        window.defer(cx, move |window, cx| {
+            done(Err(tr("主机未连接").to_string()), window, cx)
+        });
+        return;
+    };
+    let mut work = conn.plugin_work(method, params);
+    let owner = work.owner;
+    let works = cx.default_global::<Works>();
+    works.serial += 1;
+    let id = works.serial;
+    let at = window.window_handle().window_id();
+    let (stop, stopped) = oneshot::channel();
+    window
+        .spawn(cx, async move |cx| {
+            let mut slow = cx.background_executor().timer(SLOW).fuse();
+            let mut stopped = stopped.fuse();
+            let mut card = Some((job, stop));
+            let mut progress: Option<ViewProgress> = None;
+            let got = loop {
+                futures::select_biased! {
+                    _ = stopped => break Ok(None),
+                    item = work.next().fuse() => match item {
+                        Some(Ok(WorkItem::Progress(now))) => {
+                            progress = Some(shown(&now));
+                            if card.is_none() {
+                                let progress = progress.clone();
+                                cx.update(|window, cx| {
+                                    let works = cx.default_global::<Works>();
+                                    if let Some(card) = works.list.iter_mut().find(|one| one.id == id) {
+                                        card.progress = progress;
+                                    }
+                                    window.refresh();
+                                })
+                                .ok();
+                            }
+                        }
+                        Some(Ok(WorkItem::Done(value))) => {
+                            break fr_channel::plugin_outcome(value)
+                                .map(Some)
+                                .map_err(|err| format!("{err:#}"));
+                        }
+                        Some(Err(err)) if ApiError::code_of(&err) == Some(ErrorCode::Cancelled) => {
+                            break Ok(None);
+                        }
+                        Some(Err(err)) => break Err(format!("{err:#}")),
+                        None => break Err(tr("主机连接已断开").to_string()),
+                    },
+                    _ = slow => {
+                        if let Some((job, stop)) = card.take() {
+                            let card = Card {
+                                id,
+                                window: at,
+                                owner,
+                                job,
+                                progress: progress.clone(),
+                                stop: Some(stop),
+                            };
+                            cx.update(|window, cx| {
+                                cx.default_global::<Works>().list.push(card);
+                                window.refresh();
+                            })
+                            .ok();
+                        }
+                    }
+                }
+            };
+            // 取消了的：请求跟着丢弃，主机那边停下
+            drop(work);
+            cx.update(|window, cx| {
+                let works = cx.default_global::<Works>();
+                works.list.retain(|one| one.id != id);
+                window.refresh();
+                done(got, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+}
+
+/// 这几件正等着人填：填的对话框里就能取消，不另出卡片。
+pub fn asking(owners: Vec<FormOwner>, cx: &mut App) {
+    cx.default_global::<Works>().asking = owners;
+    cx.refresh_windows();
+}
+
+fn shown(progress: &Progress) -> ViewProgress {
+    fr_front::view::progress(progress)
+}
+
+/// 照插件回的做：复制、插进会话、跳过去、打开网址、提示一句。`name` 是做了什么（提示的标题）；`errors` 由
+/// 表单自己写，不归这里。
+pub fn settle(
+    app: &Entity<AppState>,
+    key: &str,
+    name: &str,
+    done: &Outcome,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !done.copy.is_empty() {
+        cx.write_to_clipboard(ClipboardItem::new_string(done.copy.clone()));
+    }
+    if let Some(insert) = &done.insert {
+        // 插件另说了去哪的，不跳到插字的会话
+        let stay = done.open.is_some();
+        crate::hooks::plugin_insert(key, insert.clone(), stay, window, cx);
+    }
+    if let Some(open) = &done.open {
+        go(key, open.clone(), window, cx);
+    }
+    if !done.url.is_empty() {
+        open_url(app, key, &done.url, window, cx);
+    }
+    let text = done.note();
+    if !text.is_empty() {
+        let note = Notification::info(text).title(name.to_string());
+        window.push_notification(note, cx);
+    }
+}
+
+/// 跳到主机 `key` 上的会话、文件、插件的页面。
+pub fn go(key: &str, open: Open, window: &mut Window, cx: &mut App) {
+    crate::hooks::plugin_open(key, open, window, cx);
+}
+
+/// 打开插件给的网址：主机上的本地地址（`http://localhost:3000`）先把端口转过来。
+pub fn open_url(app: &Entity<AppState>, key: &str, url: &str, window: &mut Window, cx: &mut App) {
+    let away = key != crate::machines::LOCAL && fr_core::term_link::loopback(url).is_some();
+    match away {
+        true => crate::port_forward::open(app.clone(), key.to_string(), url.into(), window, cx),
+        false => crate::shell::report(crate::shell::open_link(url), window, cx),
+    }
+}
+
+/// 一条进度：左边写在做什么，右边写几分之几，下面是条；不知道一共多少的只转。
+pub fn progress_bar(
+    id: impl Into<SharedString>,
+    progress: &ViewProgress,
+    size: f32,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let id: SharedString = id.into();
+    let (muted, track, accent) = (theme.muted_foreground, theme.list_hover, theme.primary);
+    v_flex()
+        .text_size(ui::text_px(size))
+        .child(
+            h_flex()
+                .min_h(px(20.))
+                .gap(px(8.))
+                .when(progress.percent.is_none(), |row| {
+                    row.child(Spinner::new().small())
+                })
+                .child(ui::clipped(id, progress.text.clone()).flex_1())
+                .when(!progress.count.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .text_size(ui::text_px(size - 1.))
+                            .text_color(muted)
+                            .child(progress.count.clone()),
+                    )
+                }),
+        )
+        .children(progress.percent.map(|percent| {
+            div()
+                .w_full()
+                .h(px(5.))
+                .mt(px(5.))
+                .rounded(px(3.))
+                .bg(track)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative((percent as f32 / 100.).clamp(0., 1.)))
+                        .rounded(px(3.))
+                        .bg(accent),
+                )
+        }))
+}
+
+/// 提示让到卡片上面：两样都在右下角。边距是各窗口共用的，按卡片最高的那个窗口让。
+fn make_room(at: WindowId, height: Option<Pixels>, window: &mut Window, cx: &mut App) {
+    let works = cx.default_global::<Works>();
+    if works.heights.get(&at).copied() == height {
+        return;
+    }
+    match height {
+        Some(height) => works.heights.insert(at, height),
+        None => works.heights.remove(&at),
+    };
+    let open: Vec<WindowId> = cx.windows().iter().map(|one| one.window_id()).collect();
+    let works = cx.default_global::<Works>();
+    works
+        .heights
+        .retain(|one, _| *one == at || open.contains(one));
+    let most = (works.heights.values()).fold(px(0.), |most, one| most.max(*one));
+    // 正画着，等这一帧画完
+    window.defer(cx, move |window, cx| {
+        let room = if most > px(0.) { most + GAP } else { px(0.) };
+        Theme::global_mut(cx).notification.margins.bottom = EDGE + room;
+        window.refresh();
+    });
+}
+
+/// 这个窗口右下角的卡片，叠在内容上面；没有的是 None。
+pub fn cards(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let at = window.window_handle().window_id();
+    let works = cx.try_global::<Works>()?;
+    let had = works.heights.contains_key(&at);
+    let mine: Vec<(u64, Job, Option<ViewProgress>)> = (works.list.iter())
+        .filter(|card| card.window == at && !works.asking.contains(&card.owner))
+        .map(|card| (card.id, card.job.clone(), card.progress.clone()))
+        .collect();
+    if mine.is_empty() {
+        if had {
+            make_room(at, None, window, cx);
+        }
+        return None;
+    }
+    let theme = cx.theme();
+    let (muted, popover, line) = (
+        theme.muted_foreground,
+        theme.popover,
+        ui::tones(cx).line_strong,
+    );
+    let cards: Vec<AnyElement> = (mine.into_iter())
+        .map(|(id, job, progress)| {
+            let progress = progress.unwrap_or_else(|| ViewProgress {
+                text: tr("正在执行…").to_string(),
+                ..ViewProgress::default()
+            });
+            v_flex()
+                .id(("plugin-work", id))
+                .test_support()
+                .occlude()
+                .w_full()
+                .px(px(14.))
+                .py(px(12.))
+                .gap(px(6.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(line)
+                .bg(popover)
+                .shadow_lg()
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(
+                            ui::clipped(("plugin-work-name", id), job.name)
+                                .text_size(ui::text_px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(job.plugin),
+                        )
+                        .child(
+                            Button::new(("plugin-work-stop", id))
+                                .small()
+                                .label(tr("取消"))
+                                .on_click(move |_, window, cx| {
+                                    let works = cx.default_global::<Works>();
+                                    let card = works.list.iter_mut().find(|one| one.id == id);
+                                    if let Some(stop) = card.and_then(|card| card.stop.take()) {
+                                        let _ = stop.send(());
+                                    }
+                                    window.refresh();
+                                }),
+                        ),
+                )
+                .child(progress_bar(
+                    format!("plugin-work-text-{id}"),
+                    &progress,
+                    13.,
+                    cx,
+                ))
+                .into_any_element()
+        })
+        .collect();
+    Some(
+        v_flex()
+            .absolute()
+            .right(EDGE)
+            .bottom(EDGE)
+            .w(px(312.))
+            .gap(GAP)
+            .children(cards)
+            .child(
+                canvas(
+                    move |bounds, window, cx| make_room(at, Some(bounds.size.height), window, cx),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element(),
+    )
+}

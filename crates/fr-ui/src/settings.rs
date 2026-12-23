@@ -277,6 +277,8 @@ pub enum Front {
     Files(RepoEntry),
     /// SSH 页
     Ssh,
+    /// 插件的一个页面（`插件/编号`）
+    Plugin(String),
 }
 
 /// 读显示着的那一页：读不懂的（1.17 的终端标签页 `term`，2026-11-20 去掉了）当作工作区页，
@@ -784,6 +786,9 @@ pub struct TermHub {
     /// 会话页左栏收起了「临时会话」的主机（本机是空串）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collapsed_temp: Vec<String>,
+    /// 详情面板里收起的插件面板（`插件/编号`）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shut_panels: Vec<String>,
 }
 
 impl TermHub {
@@ -793,6 +798,7 @@ impl TermHub {
             && self.pinned_repos.is_empty()
             && self.collapsed_repos.is_empty()
             && self.collapsed_temp.is_empty()
+            && self.shut_panels.is_empty()
     }
 }
 

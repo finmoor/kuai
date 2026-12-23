@@ -138,7 +138,7 @@ impl ProgramsPage {
 
     /// 这家程序由谁提供：「插件」页读到了才有；没有插件在做的是 None（只能在终端里用）。
     fn provider(&self, program: &str, cx: &App) -> Option<Provider> {
-        let view = self.plugins.as_ref()?.read(cx).view()?;
+        let view = self.plugins.as_ref()?.read(cx).view(cx)?;
         (view.providers.iter())
             .find(|one| one.program == program)
             .cloned()
@@ -156,7 +156,7 @@ impl ProgramsPage {
         let Some(plugins) = self.plugins.clone() else {
             return div().into_any_element();
         };
-        let busy = plugins.read(cx).busy();
+        let busy = plugins.read(cx).busy(cx);
         let (program, group, choice) = (program.to_string(), group.to_string(), choice.clone());
         // 行本身点了是展开：按下的事件到这里为止
         div()

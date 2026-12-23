@@ -22,6 +22,7 @@
 
 mod bar;
 mod open_path;
+mod plugin_tabs;
 mod repo_tabs;
 pub(crate) mod scope;
 
@@ -59,6 +60,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+pub(crate) use self::plugin_tabs::{plugin_insert, plugin_open};
 use crate::manager::{ManagerEvent, ManagerView};
 use crate::prompt::{self, Prompts};
 use crate::settings_page::SettingsPage;
@@ -102,6 +104,8 @@ enum Page {
     Tasks,
     /// SSH（见 `ssh`）
     Ssh,
+    /// 插件的页面（见 `plugin_page.rs`）；是哪一个在 [`Workspace::plugin_key`]
+    Plugin,
     /// `tabs` 里的第几个
     Repo(usize),
     /// Git、文件，但是没有仓库可看
@@ -117,6 +121,12 @@ enum Nav {
     Terms,
     Tasks,
     Ssh,
+    /// 插件的页面：哪台主机的哪一个、左栏停在哪一项
+    Plugin {
+        host: String,
+        key: String,
+        item: String,
+    },
     Repo(RepoEntry),
     Empty,
 }
@@ -137,6 +147,10 @@ fn reachable(tabs: &[RepoTab], app: &AppState, nav: &Nav) -> bool {
                 app.server(direct).is_some()
             });
             known || tabs.iter().any(|tab| tab.entry.same_repo(entry))
+        }
+        // 停用了、卸掉了的不回去
+        Nav::Plugin { host, key, .. } => {
+            (crate::plugin_page::host_tabs(app, host, "page").iter()).any(|tab| tab.key == *key)
         }
         _ => true,
     }
@@ -307,6 +321,14 @@ pub struct Workspace {
     tasks_page: Entity<TaskPage>,
     /// SSH 页（标题栏第四格）
     ssh_page: Entity<fr_ssh::ssh::SshPage>,
+    /// 插件的页面：显示着才开着
+    plugin_page: Option<(Entity<crate::plugin_page::PluginPage>, Subscription)>,
+    /// 看的是哪个（`插件/编号`）
+    plugin_key: String,
+    /// 标题栏上插件的页面：哪台主机的、有哪些
+    plugin_tabs: (String, Vec<fr_front::view::ViewTab>),
+    /// 标题栏上量到的（插件的页面放不放得下）
+    bar_fit: plugin_tabs::BarFit,
     settings_page: Entity<SettingsPage>,
     /// 看过的仓库（和子仓库）页，留着再看时不用重读；不画成标签
     tabs: Vec<RepoTab>,
@@ -792,6 +814,10 @@ impl Workspace {
             manager,
             tasks_page,
             ssh_page,
+            plugin_page: None,
+            plugin_key: String::new(),
+            plugin_tabs: Default::default(),
+            bar_fit: Default::default(),
             settings_page,
             tabs: Vec::new(),
             clock: 0,
@@ -839,6 +865,10 @@ impl Workspace {
         this.page = match front {
             Front::Tasks => Page::Tasks,
             Front::Ssh => Page::Ssh,
+            Front::Plugin(key) => {
+                this.plugin_key = key;
+                Page::Plugin
+            }
             Front::Repo(entry) | Front::Files(entry) => {
                 let tab = this.build_tab(entry, window, cx);
                 if files {
@@ -1229,7 +1259,8 @@ impl Workspace {
         repo: Option<(RepoEntry, bool)>,
         cx: &mut Context<Self>,
     ) {
-        cx.defer(move |cx| crate::windows::open(host, repo, None, cx));
+        let first = repo.map(|(entry, files)| crate::windows::First::Repo(entry, files));
+        cx.defer(move |cx| crate::windows::open(host, first, None, cx));
     }
 
     /// 新窗口一开始显示仓库 `entry`（`files` 为真是文件页，不然是 Git 页）。
@@ -1868,12 +1899,17 @@ impl Workspace {
     // ---- 后退、前进 ----
 
     /// 现在在哪一页（设置页盖着时是下面那一页）。
-    fn here(&self, _: &App) -> Nav {
+    fn here(&self, cx: &App) -> Nav {
         match self.page {
             Page::Servers => Nav::Servers,
             Page::Terms => Nav::Terms,
             Page::Tasks => Nav::Tasks,
             Page::Ssh => Nav::Ssh,
+            Page::Plugin => {
+                let item = (self.plugin_page.as_ref())
+                    .map_or(String::new(), |(page, _)| page.read(cx).item(cx));
+                self.plugin_nav(item)
+            }
             Page::Repo(ix) => match self.tabs.get(ix) {
                 Some(tab) => Nav::Repo(tab.entry.clone()),
                 None => Nav::Terms,
@@ -1890,6 +1926,11 @@ impl Workspace {
             Nav::Terms => trc("页面", "会话").into(),
             Nav::Tasks => tr("定时任务").into(),
             Nav::Ssh => "SSH".into(),
+            Nav::Plugin { host, key, .. } => {
+                let tabs = crate::plugin_page::host_tabs(app, host, "page");
+                let tab = tabs.into_iter().find(|tab| tab.key == *key);
+                tab.map_or(SharedString::default(), |tab| tab.name.into())
+            }
             Nav::Empty => "Git".into(),
             Nav::Repo(entry) => app.repo_name(entry),
         }
@@ -1971,6 +2012,12 @@ impl Workspace {
             Nav::Servers => self.show_page(Page::Servers, window, cx),
             Nav::Tasks => self.show_page(Page::Tasks, window, cx),
             Nav::Ssh => self.show_page(Page::Ssh, window, cx),
+            Nav::Plugin { host, key, item } => {
+                if host != self.host {
+                    self.adopt_host(host, window, cx);
+                }
+                self.show_plugin(&key, Some(item), window, cx);
+            }
             Nav::Terms => {
                 self.show_terms(window, cx);
                 if self.terms_typing {
@@ -2027,6 +2074,12 @@ impl Workspace {
         }
         if now == Some(Page::Ssh) {
             self.ssh_page.update(cx, |page, cx| page.shown(window, cx));
+        }
+        // 插件的页面不看就关（主机那边跟着关），回来再开
+        if now != Some(Page::Plugin) {
+            self.plugin_page = None;
+        } else if self.plugin_page.is_none() {
+            self.open_plugin(String::new(), window, cx);
         }
         // 定时任务算在会话页里：左边一栏照旧，右边换成任务卡片
         if was == Some(Page::Tasks) && now != Some(Page::Tasks) {
@@ -2204,6 +2257,7 @@ impl Workspace {
             (Some(bar::Side::Git), _) => "git",
             (Some(bar::Side::Files), _) => "files",
             (Some(bar::Side::Ssh), _) => "ssh",
+            (None, Page::Plugin) if !self.showing_settings => "plugin",
             (None, _) => "other",
         }
     }
@@ -3243,6 +3297,7 @@ impl Workspace {
         let front = match self.page {
             Page::Servers => Front::Servers,
             Page::Ssh => Front::Ssh,
+            Page::Plugin => Front::Plugin(self.plugin_key.clone()),
             Page::Terms | Page::Empty => Front::Terms,
             Page::Tasks => Front::Tasks,
             Page::Repo(_) => match (repos.first().cloned(), self.side(cx)) {
@@ -3263,7 +3318,7 @@ impl Workspace {
         let app = self.app.read(cx);
         !self.showing_settings
             // 点「添加主机…」会切到主机页，点「SSH」、按 Ctrl+Shift+H 会切到 SSH 页，都不能再被欢迎页盖住
-            && !matches!(self.page, Page::Servers | Page::Ssh)
+            && !matches!(self.page, Page::Servers | Page::Ssh | Page::Plugin)
             && !app.settings.welcome_skipped
             && app.settings.servers().is_empty()
             && self.tabs.is_empty()
@@ -3663,6 +3718,12 @@ impl Render for Workspace {
                 // 定时任务画在会话页里（右边那一块），见 `page_changed`
                 Page::Terms | Page::Tasks => self.overview.clone().into_any_element(),
                 Page::Ssh => self.ssh_page.clone().into_any_element(),
+                Page::Plugin => match &self.plugin_page {
+                    Some((page, _)) if page.read(cx).has_view(cx) => {
+                        page.clone().into_any_element()
+                    }
+                    _ => self.render_offline(cx),
+                },
                 Page::Repo(ix) => match self.tabs.get(ix) {
                     Some(tab) => tab.view.clone().into_any_element(),
                     None => self.render_no_repo(cx),
@@ -3677,6 +3738,7 @@ impl Render for Workspace {
             && matches!(self.page, Page::Repo(_) | Page::Empty))
         .then(|| self.render_repo_tabs(cx));
         v_flex()
+            .relative()
             .size_full()
             .bg(bg)
             .text_color(fg)
@@ -3711,6 +3773,8 @@ impl Render for Workspace {
             .child(title_bar)
             .children(repo_tabs)
             .child(div().flex_1().min_h_0().child(content))
+            // 插件正做着的事：右下角的卡片
+            .children(fr_ui::plugin_work::cards(window, cx))
     }
 }
 

@@ -377,6 +377,8 @@ pub struct TerminalView {
     ssh: bool,
     /// SSH 会话连到哪一步了（kuaid 推来的最新一份）
     ssh_brief: Option<SshBrief>,
+    /// 插件页面里的（[`Self::embed`]）
+    embedded: bool,
     /// 用户敲的字另外交给它一份（SSH 页的「同时输入」）
     typed_hook: Option<TypedHook>,
     /// 从外面拖进来的文件交给它，不贴路径（SSH 页：传到终端所在的目录）
@@ -683,6 +685,7 @@ impl TerminalView {
             run_give_up: None,
             ssh: false,
             ssh_brief: None,
+            embedded: false,
             typed_hook: None,
             drop_hook: None,
             _blink: blink,
@@ -835,6 +838,16 @@ impl TerminalView {
     /// 接不上（显示已断开），列表跟上以后那一行自己去掉。之后断开重连、重启还是按名字。
     pub fn attach_to(&mut self, term: String) {
         self.attach = Some(term);
+    }
+
+    /// 放在插件的页面里：结束了不能在这里重新开，「已结束」由那一页写。
+    pub fn embed(&mut self) {
+        self.embedded = true;
+    }
+
+    /// 里面的程序结束了。
+    pub fn has_ended(&self) -> bool {
+        self.exited.is_some()
     }
 
     /// 里面的程序开在 Kuai 进程里：关掉标签页要另外保管，退出 Kuai 它就结束。
@@ -1068,6 +1081,9 @@ impl TerminalView {
                 Some(sending) => Some(sending.notice()),
                 None => self.flash.clone(),
             };
+        }
+        if self.embedded && (self.lost || self.exited.is_some()) {
+            return self.flash.clone();
         }
         // 只看的不能在这里重新开、重新接，只说一声
         if self.watch.is_some() && (self.lost || self.exited.is_some()) {

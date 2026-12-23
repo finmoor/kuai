@@ -8,6 +8,9 @@ mod new_project;
 mod notify_page;
 mod overview_page;
 mod phones;
+mod plugin_host;
+mod plugin_page;
+mod plugin_view;
 mod plugins_copy;
 mod plugins_page;
 mod plugins_settings;
@@ -232,6 +235,8 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
                 .map(|ws| ws.read(cx).tabs_of(entry, cx).1)
                 .sum()
         },
+        plugin_open: workspace::plugin_open,
+        plugin_insert: workspace::plugin_insert,
     });
 }
 

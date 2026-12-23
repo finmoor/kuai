@@ -7,7 +7,7 @@ use fr_core::i18n::tr;
 use fr_core::protocol::CAP_NOTIFY;
 use fr_core::tasks::{On, Triggers};
 use fr_ui::app_state::AppState;
-use fr_ui::plugin_form::{Changed, Layout, PluginForm};
+use fr_ui::plugin_form::{Changed, Layout, PluginForm, Source};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, v_flex};
@@ -106,7 +106,17 @@ impl TriggerField {
         if self.forms.contains_key(&self.key) {
             return;
         }
-        let form = cx.new(|cx| PluginForm::new(&fields, &values, &set, Layout::Above, window, cx));
+        let (app, host) = (self.app.clone(), self.machine.clone().unwrap_or_default());
+        let source = Source::of("trigger", &self.key, "");
+        let form = cx.new(|cx| {
+            PluginForm::new(&fields, &values, &set, Layout::Above, window, cx).on_host(
+                &app,
+                &host,
+                Some(source),
+                false,
+                cx,
+            )
+        });
         self._subscriptions
             .push(cx.subscribe(&form, |_, _, _: &Changed, cx| cx.emit(Edited)));
         self.forms.insert(self.key.clone(), form);

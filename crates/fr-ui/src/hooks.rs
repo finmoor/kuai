@@ -35,6 +35,10 @@ pub struct Hooks {
     pub go_to_workspace: fn(WorkspaceKey, Option<RepoEntry>, &mut Window, &mut App),
     /// 各窗口里开着仓库 `entry` 的标签页中，有没保存的文件、正在做操作的有几个
     pub repo_busy: fn(&RepoEntry, &App) -> usize,
+    /// 当前窗口跳到主机（设备键）上插件说的那一样：会话、文件、插件的页面
+    pub plugin_open: fn(&str, fr_core::plugins::Open, &mut Window, &mut App),
+    /// 往主机（设备键）上的会话里插一段字：显示着对话的接在草稿后面，别的插进终端。`bool`：不跳到那个会话
+    pub plugin_insert: fn(&str, fr_core::plugins::Insert, bool, &mut Window, &mut App),
 }
 
 impl Global for Hooks {}
@@ -89,5 +93,30 @@ pub(crate) fn go_to_workspace(
 ) {
     if let Some(go) = cx.try_global::<Hooks>().map(|hooks| hooks.go_to_workspace) {
         go(key, entry, window, cx);
+    }
+}
+
+/// 当前窗口跳到主机 `key` 上插件说的那一样（没登记时什么也不做）。
+pub(crate) fn plugin_open(
+    key: &str,
+    open: fr_core::plugins::Open,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(go) = cx.try_global::<Hooks>().map(|hooks| hooks.plugin_open) {
+        go(key, open, window, cx);
+    }
+}
+
+/// 往主机 `key` 上的会话里插一段字（没登记时什么也不做）；`stay` 是不跳到那个会话。
+pub(crate) fn plugin_insert(
+    key: &str,
+    insert: fr_core::plugins::Insert,
+    stay: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(go) = cx.try_global::<Hooks>().map(|hooks| hooks.plugin_insert) {
+        go(key, insert, stay, window, cx);
     }
 }

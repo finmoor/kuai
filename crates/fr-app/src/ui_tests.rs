@@ -22,6 +22,7 @@ mod html;
 mod links;
 mod notify;
 mod outside;
+mod plugins;
 mod preview;
 mod providers;
 mod seen;

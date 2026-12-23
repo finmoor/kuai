@@ -1,0 +1,391 @@
+//! 插件的页面：标题栏的标签、各种块、做事、出错和停用。
+
+use fr_core::plugins::Outcome;
+
+use super::*;
+
+/// 一个有几个页面的插件：`demo` 有左栏、按钮、表单、表格；`setup` 没填地址打不开；另几个只有一句话，名字长。
+const PAGES: (&str, &str) = (
+    r#"protocol = 4
+name = "demo"
+version = "1.0.0"
+run = ["node", "main.js"]
+
+[[page]]
+id = "main"
+name = "服务一览"
+
+[[page]]
+id = "setup"
+name = "要填设置"
+
+[[panel]]
+id = "mix"
+name = "面板"
+where = "session"
+
+[[panel]]
+id = "lost"
+name = "读不到的"
+where = "session"
+
+[[setting]]
+id = "place"
+label = "地址"
+"#,
+    r##"
+const { askUser, fail, pages, progress, serve, settings } = require("./kuai.js");
+let count = 0;
+const side = [
+  { id: "web", text: "网页服务", status: "ok", children: [{ id: "web-1", text: "副本" }] },
+  { id: "db", text: "数据库" },
+];
+const actions = {
+  add: ({ values }) => values.name === "x"
+    ? { errors: { name: "名称已存在" } }
+    : { message: `已添加 ${values.name}`, copy: values.name },
+  stop: ({ item }) => { count += 1; return { message: `已停止 ${item}` }; },
+  crash: () => process.exit(3),
+  // 问一次；验证码不对再问一次
+  login: async ({ by }) => {
+    let errors = {};
+    // 先填好的只在第一次给：再问一遍时留着上次填的
+    let values = { note: "常用" };
+    for (;;) {
+      const got = await askUser(by, { title: "登录到仓库", text: "此仓库需要登录。\n第二行", fields: [{ id: "user", label: "用户名", required: true }, { id: "code", label: "验证码", kind: "secret", required: true }, { id: "note", label: "备注" }], errors, values, confirm: "登录" });
+      if (got.code === "123456") return { copy: `已登录：${got.user} ${got.note}` };
+      errors = { code: "验证码不正确" };
+      values = undefined;
+    }
+  },
+  // 问着的时候这件事做不下去了：问的那个框自己收起来
+  leave: async ({ by }) => {
+    askUser(by, { title: "没人等的", fields: [] }).catch(() => undefined);
+    await new Promise((done) => setTimeout(done, 1500));
+    return { copy: "走了" };
+  },
+  long: async ({ by }) => {
+    for (let step = 1; step <= 600; step++) {
+      progress(by, { text: `第 ${step} 步`, done: step, total: 600 });
+      await new Promise((done) => setTimeout(done, 100));
+    }
+    return { copy: "做完了" };
+  },
+};
+const board = pages({
+  main: {
+    show: (view) => ({
+      title: view.item || "web", item: view.item || "web", side,
+      buttons: [{ id: "crash", text: "退出" }, { id: "login", text: "登录" }, { id: "leave", text: "走开" }, { id: "long", text: "做很久" }],
+      blocks: [
+        { kind: "pairs", pairs: [["停了几次", String(count)]] },
+        { id: "form", kind: "form", fields: [{ id: "name", label: "名称", required: true }], submit: "添加" },
+        { id: "table", kind: "table", columns: [{ name: "名称" }, { name: "状态" }], rows: [
+          { id: "r1", cells: ["web-1", "运行中"], buttons: [{ id: "stop", text: "停止", confirm: { title: "停止 web-1？", text: "", button: "停止" } }] },
+        ] },
+        { id: "list", kind: "list", items: [{ id: "file", text: "说明", path: require("node:path").join(__dirname, "main.js") }] },
+        { id: "more", kind: "group", title: "更多", open: false, blocks: [{ id: "inside", kind: "list", items: [{ id: "deep", text: "里面的" }] }] },
+      ],
+    }),
+    actions: { ...actions, form: actions.add },
+  },
+  mix: {
+    show: ({ target }) => ({
+      blocks: [
+        { id: "about", kind: "list", items: [{ id: target.session, text: target.name }] },
+        { id: "form", kind: "form", fields: [{ id: "name", label: "标题", required: true }], submit: "创建" },
+      ],
+      buttons: [{ id: "crash", text: "退出" }],
+    }),
+    actions: { ...actions, form: actions.add },
+  },
+  lost: { show: () => { throw fail("未登录"); } },
+  setup: { show: () => {
+    if (!settings.place) throw fail("未填写地址");
+    return { blocks: [{ kind: "text", text: "好了" }] };
+  } },
+});
+serve(board.methods, { on: board.on });
+"##,
+);
+
+/// 装上、启用插件 `files`（清单、`main.js`），返回它的目录。
+fn install(ui: &Ui, name: &str, files: (&str, &str)) -> PathBuf {
+    let dir = ui.dir.join("plugin-src").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("plugin.toml"), files.0).unwrap();
+    std::fs::write(dir.join("main.js"), files.1).unwrap();
+    let kit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/sdk/kuai.js");
+    std::fs::copy(kit, dir.join("kuai.js")).unwrap();
+    ui.kuai(&["plugin", "add", &dir.to_string_lossy(), "-y"]);
+    ui.kuai(&["plugin", "enable", name, "-y"]);
+    dir
+}
+
+/// 页头写的（「插件的页面 / 标题」里的标题，没有标题是页面的名字）。
+fn title(window: &gpui_kit::Window) -> String {
+    (window.try_find("plugin-title"))
+        .and_then(|title| title.label().map(|label| label.to_string()))
+        .unwrap_or_default()
+}
+
+fn tab(at: usize) -> (&'static str, usize) {
+    ("page-plugin", at)
+}
+
+#[gpui_kit::test]
+async fn 插件的页面_选左栏_填表单_做事_退出了自己回来(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let (handle, _ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    // 没有页面时整组不出现；启用以后窗口开着就出来
+    assert!(!in_window(cx, handle, |window, _| shown(window, tab(0))));
+    install(&ui, "demo", PAGES);
+    cx.wait_for(handle, WAIT, |window, _| shown(window, tab(1)))
+        .await;
+    in_window(cx, handle, |window, cx| window.click(tab(0), cx));
+    cx.wait_for(handle, WAIT, |window, _| title(window) == "web")
+        .await;
+    assert!(in_window(cx, handle, |window, _| {
+        shown(window, "pv-form-form") && !shown(window, "pv-item-deep")
+    }));
+
+    // 展开一组
+    in_window(cx, handle, |window, cx| window.click("pv-group-more", cx));
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "pv-item-deep"))
+        .await;
+
+    // 左栏：选第三行（数据库），后退回到第一项
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-side", 2usize), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| title(window) == "db")
+        .await;
+    in_window(cx, handle, |window, cx| window.click("nav-back", cx));
+    cx.wait_for(handle, WAIT, |window, _| title(window) == "web")
+        .await;
+    // 收起「网页服务」：副本没了，数据库成了第二行
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-side-fold", 0usize), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        !shown(window, ("plugin-side", 2usize))
+    })
+    .await;
+
+    // 表单：没填的不交；插件说哪格错就写在那一格下面；成了复制、清空
+    in_window(cx, handle, |window, cx| window.click("pv-submit-form", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, ("plugin-field-error", 0usize)) || shown(window, "pv-bad-form")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-field", 0usize), cx);
+        window.input("x", cx);
+        window.press("enter", cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        dump(window).contains("名称已存在")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-field", 0usize), cx);
+        window.press("end", cx);
+        window.input("yz", cx);
+        window.press("enter", cx);
+    });
+    wait(cx, "照插件说的复制", |cx| {
+        let copied = cx.read_from_clipboard();
+        copied.and_then(|item| item.text()).as_deref() == Some("xyz")
+    })
+    .await;
+
+    // 表格里的按钮：先确认
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, "pv-table-0-stop-r1")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click("pv-table-0-stop-r1", cx)
+    });
+    cx.wait_for(handle, WAIT, settled("ok")).await;
+    in_window(cx, handle, |window, cx| window.click("ok", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        !shown(window, "ok") && ready(window, "pv-table-0-stop-r1")
+    })
+    .await;
+
+    // 停在「数据库」时插件退出：自己重新启动，还在这一项
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-side", 1usize), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| title(window) == "db")
+        .await;
+    in_window(cx, handle, |window, cx| window.click("pv-head-crash-", cx));
+    cx.wait_for(handle, WAIT, |window, _| !ready(window, "pv-head-crash-"))
+        .await;
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, "pv-head-crash-") && title(window) == "db"
+    })
+    .await;
+
+    // 换到别的页再回来：接着看这一项
+    in_window(cx, handle, |window, cx| window.click("page-ssh", cx));
+    cx.wait_for(handle, WAIT, |window, _| !shown(window, "plugin-page"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click(tab(0), cx));
+    cx.wait_for(handle, WAIT, |window, _| title(window) == "db")
+        .await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 插件的页面打不开_填了设置再试_停用了能在原处启用(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    let (handle, _ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    install(&ui, "demo", PAGES);
+    cx.wait_for(handle, WAIT, |window, _| shown(window, tab(1)))
+        .await;
+    in_window(cx, handle, |window, cx| window.click(tab(1), cx));
+
+    // 插件说没填地址：写原因，给「插件设置…」；填了存好自己再开一次
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, "plugin-page-settings") && ready(window, "plugin-retry")
+    })
+    .await;
+    assert!(in_window(cx, handle, |window, _| shown(
+        window,
+        "plugin-why"
+    )));
+    in_window(cx, handle, |window, cx| {
+        window.click("plugin-page-settings", cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, ("plugin-field", 0usize))
+    })
+    .await;
+    cx.wait_for(handle, WAIT, settled("ok")).await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-field", 0usize), cx);
+        window.input("here", cx);
+        window.click("ok", cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, "plugin-doc") && !shown(window, "plugin-why")
+    })
+    .await;
+
+    // 右键停用：标签没了，页面留着，说已停用；启用以后接着看
+    in_window(cx, handle, |window, cx| window.right_click(tab(1), cx));
+    cx.wait_for(handle, WAIT, |window, _| dump(window).contains("停用插件"))
+        .await;
+    in_window(cx, handle, |window, cx| click_label(window, "停用插件", cx));
+    // 它的页面正开着：先问一句
+    cx.wait_for(handle, WAIT, settled("ok")).await;
+    in_window(cx, handle, |window, cx| window.click("ok", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        !shown(window, tab(0)) && ready(window, "plugin-page-enable")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click("plugin-page-enable", cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, "plugin-doc") || shown(window, "ok")
+    })
+    .await;
+    if in_window(cx, handle, |window, _| shown(window, "ok")) {
+        cx.wait_for(handle, WAIT, settled("ok")).await;
+        in_window(cx, handle, |window, cx| window.click("ok", cx));
+    }
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, tab(1)) && shown(window, "plugin-doc")
+    })
+    .await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 页面多得放不下时收进更多页面(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let (handle, _ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    let mut toml = PAGES.0.split("[[page]]").next().unwrap().to_string();
+    toml = toml.replace("\"demo\"", "\"many\"");
+    for at in 0..40 {
+        toml.push_str(&format!(
+            "[[page]]\nid = \"p{at}\"\nname = \"第 {at} 个页面\"\n"
+        ));
+    }
+    let js = r#"
+const { pages, serve } = require("./kuai.js");
+const all = Object.fromEntries(Array.from({ length: 40 }, (_, at) => [`p${at}`, { show: () => ({ title: `p${at}`, blocks: [] }) }]));
+const board = pages(all);
+serve(board.methods, { on: board.on });
+"#;
+    install(&ui, "many", (&toml, js));
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, tab(0)) && shown(window, "page-plugin-more")
+    })
+    .await;
+    let before = in_window(cx, handle, |window, _| {
+        (0..40).filter(|at| shown(window, tab(*at))).count()
+    });
+    assert!(before < 40, "{before}");
+
+    // 从「更多页面」里打开最后一个：放得下的照旧，按钮替它亮着
+    in_window(cx, handle, |window, cx| {
+        window.click("page-plugin-more", cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, ("page-more", 39usize))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("page-more", 39usize), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| title(window) == "p39")
+        .await;
+    assert!(in_window(cx, handle, |window, _| shown(
+        window,
+        "page-plugin-more"
+    )));
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 插件说插进会话的字_显示着终端的插进终端(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "insert");
+    let mut settings = Ui::settings();
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    let (handle, _) = open_changes(&ui, settings, &repo, cx).await;
+    let app = cx.read(|cx| cx.global::<fr_ui::hooks::Hooks>().app.clone());
+    let cwd = repo.to_string_lossy().into_owned();
+    let shell = if cfg!(windows) { "cmd" } else { "sh" };
+    ui.kuai(&["session", "new", "--cwd", &cwd, "-q", "--", shell]);
+    let (id, _) = first_terminal(&ui, handle, cx).await;
+    let done: Outcome = serde_json::from_value(serde_json::json!({
+        "insert": { "session": id, "text": "echo from-plugin" }
+    }))
+    .unwrap();
+    // 主机刚开的会话，窗口这边要等列表推过来
+    cx.executor().timer(Duration::from_millis(500)).await;
+    in_window(cx, handle, |window, cx| {
+        fr_ui::plugin_work::settle(&app, LOCAL, "测试", &done, window, cx)
+    });
+    let mut screen = String::new();
+    for _ in 0..100 {
+        screen = ui.kuai(&["session", "capture", &id]);
+        if screen.contains("echo from-plugin") {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(100)).await;
+    }
+    assert!(screen.contains("echo from-plugin"), "{screen}");
+    ui.finish(cx);
+}
