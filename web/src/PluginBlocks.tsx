@@ -12,8 +12,8 @@ import { paint, type Token } from "./paint";
 import { PluginForm, typedOf, type Typed } from "./PluginForm";
 import { PLUGIN_ICONS } from "./pluginIcons";
 import type { OpenView, ViewBlock, ViewButton, ViewGoes, ViewItem, ViewShape } from "./pluginOpen";
-import { openSession, Progress, settle } from "./pluginWork";
-import { confirm, fail, reason, say } from "./ui";
+import { failedWork, openSession, Progress, settle } from "./pluginWork";
+import { confirm, fail, reason } from "./ui";
 import "./pluginView.css";
 
 /** 插件的内容里能用的图标（清单见 `fr_core::view::ICONS`）。 */
@@ -49,7 +49,7 @@ export function useActions(view: OpenView) {
         const done = await view.act(button.text, button.id, item ? { item } : {});
         if (done) await settle(done, button.text);
       } catch (err) {
-        say({ title: tf("「{name}」失败", { name: button.text }), text: reason(err) });
+        failedWork(button.text, err);
       }
     });
   };

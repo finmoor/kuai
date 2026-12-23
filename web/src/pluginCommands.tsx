@@ -2,11 +2,11 @@
 // 里打 `/`；快速打开。点了交给主机上的插件做，做完照它回的办（pluginWork.tsx）。
 import type { CommandView } from "./chat-types";
 import { plugin_commands, plugin_slashed, plugin_slashes } from "./core/fr_web";
-import { t, tf } from "./i18n";
+import { t } from "./i18n";
 import { PluginMark } from "./pluginMark";
-import { pluginWork, settle, type Outcome } from "./pluginWork";
+import { failedWork, pluginWork, settle, type Outcome } from "./pluginWork";
 import { machine } from "./state";
-import { reason, say, type MenuEntry } from "./ui";
+import type { MenuEntry } from "./ui";
 
 /** 放在哪一处，也是对着的那种对象（同核心 `offers::WHERES`）。认得出是哪一个就够了，别的由 kuaid 补齐。 */
 export type Target =
@@ -57,7 +57,7 @@ export async function runCommand(command: PluginCommand, target: Target, before?
     await settle(done, command.name);
     return true;
   } catch (err) {
-    say({ title: tf("「{name}」失败", { name: command.name }), text: reason(err) });
+    failedWork(command.name, err);
     return false;
   }
 }

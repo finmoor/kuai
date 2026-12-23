@@ -58,11 +58,16 @@ struct Works {
 
 impl Global for Works {}
 
+/// 卡片、提示的标题：菜单、按钮上表示还要填的「…」不带。
+pub fn titled(name: &str) -> &str {
+    name.trim_end_matches('…')
+}
+
 /// 叫主机 `key` 上的插件做 `job`。`done` 收它的结果；取消了的是 None，出错的是原因。
 pub fn run(
     app: &Entity<AppState>,
     key: &str,
-    job: Job,
+    mut job: Job,
     (method, params): (&str, Value),
     window: &mut Window,
     cx: &mut App,
@@ -75,6 +80,7 @@ pub fn run(
         });
         return;
     };
+    job.name = titled(&job.name).to_string();
     let mut work = conn.plugin_work(method, params);
     let owner = work.owner;
     let works = cx.default_global::<Works>();
@@ -185,7 +191,7 @@ pub fn settle(
     }
     let text = done.note();
     if !text.is_empty() {
-        let note = Notification::info(text).title(name.to_string());
+        let note = Notification::info(text).title(titled(name).to_string());
         window.push_notification(note, cx);
     }
 }

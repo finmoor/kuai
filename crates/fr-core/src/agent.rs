@@ -939,6 +939,17 @@ pub struct State {
 }
 
 impl State {
+    /// 刚发出去的 `text` 是不是已经在会话里、排上了队。空白不算：程序收下时会改行尾的空格、制表符。
+    pub fn has_said(&self, text: &str) -> bool {
+        let same = |said: &str| {
+            let (said, text) = (said.split_whitespace(), text.split_whitespace());
+            said.flat_map(str::chars).eq(text.flat_map(str::chars))
+        };
+        (self.items.iter().rev().take(8))
+            .any(|item| matches!(&item.body, Body::User { text, .. } if same(text)))
+            || (self.info.queued.iter()).any(|queued| same(&queued.text))
+    }
+
     /// 照着一件事改。改了的是哪一条（换了、接了字），整份、信息这些是 `None`。
     pub fn apply(&mut self, event: Event) -> Changed {
         match event {
@@ -1407,6 +1418,25 @@ mod tests {
             status: ItemStatus::Running,
             body,
         }
+    }
+
+    #[test]
+    fn 刚发出的话在不在会话里_空白不算() {
+        let mut state = State::default();
+        let said = "先看 main：\n1. 改动 \n2. 文案";
+        assert!(!state.has_said(said));
+        let body = Body::User {
+            text: "先看 main： 1. 改动\n2. 文案".into(),
+            images: Vec::new(),
+        };
+        state.items.push(item("u1", body));
+        assert!(state.has_said(said));
+        assert!(!state.has_said("先看 main"));
+        state.info.queued.push(Queued {
+            text: "接着做\n".into(),
+            ..Queued::default()
+        });
+        assert!(state.has_said("接着做"));
     }
 
     #[test]
