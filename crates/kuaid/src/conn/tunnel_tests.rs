@@ -313,6 +313,10 @@ impl FakeHost {
                     .0;
             }
         }
+        // 刚被结束就放行：进程已经没了，不再往下
+        if process.exit().is_some() {
+            return 255;
+        }
         if let Some(password) = self.password.locked().clone() {
             let local = self.local.get().and_then(Weak::upgrade);
             let prompt = self.prompt.locked().clone();
@@ -1112,7 +1116,12 @@ fn 拨号途中前端走了_停下_不留链路() {
     wait_until("拨号停下", || !world.local.hosts.busy());
     assert_eq!(world.host.last().exit(), Some(None));
     world.host.hold(false);
-    assert_eq!(world.host.conns(), 0);
+    // 放行了也不会再连进去（连进去也只是一瞬间，要盯着看）
+    let until = std::time::Instant::now() + Duration::from_millis(100);
+    while std::time::Instant::now() < until {
+        assert_eq!(world.host.conns(), 0);
+        std::thread::yield_now();
+    }
 }
 
 #[test]
