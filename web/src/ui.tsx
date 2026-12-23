@@ -253,16 +253,17 @@ export function useWidth(): [number, (el: HTMLElement | null) => void] {
   return [width, ref];
 }
 
-/** 一行里放不下时给它加上类名 `tight`，还放不下再加 `tighter`，样式照着收起文字。每次重画、变宽变窄都重新量。 */
+/** 一行里放不下时给它加上类名 `tight`，还放不下再加 `tighter`、`tightest`，样式照着收起文字。每次重画、变宽变窄都重新量。 */
 export function useTight(): (el: HTMLElement | null) => void {
   const row = useRef<HTMLElement | null>(null);
   const watch = useRef<ResizeObserver | null>(null);
   const fit = useCallback(() => {
     const el = row.current;
     const over = () => !!el?.lastElementChild && el.lastElementChild.getBoundingClientRect().right > el.getBoundingClientRect().right + 1;
-    el?.classList.remove("tight", "tighter");
+    el?.classList.remove("tight", "tighter", "tightest");
     if (over()) el?.classList.add("tight");
     if (over()) el?.classList.add("tighter");
+    if (over()) el?.classList.add("tightest");
   }, []);
   const ref = useCallback((el: HTMLElement | null) => {
     watch.current?.disconnect();

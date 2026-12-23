@@ -976,7 +976,8 @@ function CommitCard() {
             <span class={`cbtn ${can ? "" : "off"}`}>
               <button disabled={!can || committing} onClick={() => void commit()}>
                 {committing && <span class="spin" />}
-                {label}
+                <span class="cb-l">{label}</span>
+                <span class="cb-s">{short}</span>
               </button>
               {!merging && (
                 <Popup

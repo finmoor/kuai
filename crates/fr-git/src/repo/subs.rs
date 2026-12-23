@@ -444,6 +444,7 @@ impl RepoView {
                 _ => {}
             }
             self.pump_forges(cx);
+            self.writer.stale();
         }
     }
 

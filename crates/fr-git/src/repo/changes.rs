@@ -145,13 +145,29 @@ pub(super) struct Changes {
     note_target: Option<fr_term::term_board::TermId>,
 }
 
+/// 提交框底下那一行挤到什么程度。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowFit {
+    /// 都放得下
+    Words,
+    /// 「修改上次提交」只留图标
+    Icons,
+    /// 间距也收紧
+    Tight,
+    /// 提交按钮上写短的，作者头像也收起
+    Short,
+}
+
 impl Changes {
     pub(super) fn new(
         window: &mut Window,
         cx: &mut Context<RepoView>,
     ) -> (Self, Vec<Subscription>) {
-        let message =
-            cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("提交说明（首行为标题）")));
+        let message = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(3, 10)
+                .placeholder(tr("提交说明（首行为标题）"))
+        });
         let subscription = cx.subscribe_in(
             &message,
             window,
@@ -273,6 +289,11 @@ impl Changes {
         if self.diff.is_some() {
             self.diff_stale = true;
         }
+    }
+
+    /// 勾着「修改上次提交」。
+    pub(super) fn amending(&self) -> bool {
+        self.amend
     }
 
     /// 提交说明框里现在的内容（去掉首尾空白）。
@@ -1847,7 +1868,7 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.op.is_some() {
+        if self.op.is_some() || self.writer.busy() {
             return;
         }
         // 提交期间用户可能接着打字：记下交出去的原文，成功后内容没变才清空
@@ -1991,6 +2012,7 @@ impl RepoView {
                 this.app.update(cx, |app, cx| {
                     app.edit_memo(&entry, cx, |memo| memo.remember_message(&used))
                 });
+                this.writer.clear();
                 let unchanged = this.changes.message.read(cx).value().as_ref() == sent.as_str();
                 if unchanged {
                     this.changes.clear_message(window, cx);
@@ -2755,9 +2777,9 @@ impl RepoView {
             .collect()
     }
 
-    /// 提交框底下那一行放得下「修改上次提交」几个字（放不下只留图标）。估的：有没有作者头像、按钮
-    /// 上的字多长、语言和界面字号都不一样。
-    fn amend_words_fit(&self, label: &str, author: bool, cx: &App) -> bool {
+    /// 提交框底下那一行放不放得下：放不下先收起「修改上次提交」的字，再收紧间距。估的：有没有作者头像、
+    /// 按钮上的字多长、语言和界面字号都不一样。
+    fn commit_row_fit(&self, label: &str, author: bool, writer: bool, cx: &App) -> RowFit {
         let sizes = self.sizes(cx);
         let width = match self.stacked_changes() {
             true => f32::from(self.content_viewport().width) - sizes.sidebar,
@@ -2767,16 +2789,22 @@ impl RepoView {
         let text_width = |text: &str, size: f32| super::compare::text_width(text, size * scale);
         // 提交框两边的留白、卡片的内边距和边框
         let room = width - 48.;
-        // 开关（两边留白、图标、字）、「最近使用」、作者头像、提交按钮（两边留白、字、右边的小箭头）、
-        // 几样之间的空隙
-        let need = 36.
-            + text_width(tr("修改上次提交"), 13.)
-            + 24. * scale
+        // 「最近使用」、写说明的两个、作者头像、提交按钮（两边留白、字、右边的小箭头）、几样之间的空隙
+        let rest = 24. * scale
+            + if writer { 46. } else { 0. }
             + if author { 24. } else { 0. }
             + 40. * scale
             + text_width(label, 14.)
             + 14.;
-        need <= room
+        // 开关：两边留白、图标、字
+        let words = 36. + text_width(tr("修改上次提交"), 13.);
+        // 收紧以后：开关和写说明的各窄 8，提交按钮窄 6，空隙窄 10（留 12 当估得不准的余地）
+        match rest + 28. - room {
+            _ if rest + words <= room => RowFit::Words,
+            over if over <= 0. => RowFit::Icons,
+            over if over <= 20. => RowFit::Tight,
+            _ => RowFit::Short,
+        }
     }
 
     fn render_commit_box(&mut self, c: Colors, cx: &mut Context<Self>) -> AnyElement {
@@ -2803,10 +2831,19 @@ impl RepoView {
         } else {
             tr("提交").into()
         };
+        // 收成一行、挤得放不下时写的
+        let short = match (amend, staged) {
+            (true, _) => SharedString::from(tr("修改提交")),
+            (false, 0) => tr("提交").into(),
+            (false, n) => tf!("提交（{n}）", n).into(),
+        };
         let recent = self.recent_messages(cx);
         let recent_view = view.clone();
         let push_view = view.clone();
-        let can_commit = !busy && (amend || staged > 0);
+        self.sync_writer(cx);
+        let look = self.writing_look(amend || staged > 0, cx);
+        let writing = look.busy;
+        let can_commit = !busy && !writing && (amend || staged > 0);
         let detached_note = detached.then(|| {
             let head = self
                 .status
@@ -2874,19 +2911,21 @@ impl RepoView {
             51..=72 => c.warning,
             _ => c.danger,
         };
-        let status_line = (hint.is_some() || title_len > 0).then(|| {
+        let line = look.line.clone();
+        let status_line = (line.is_some() || hint.is_some() || title_len > 0).then(|| {
             h_flex()
                 .h(px(16.))
                 .px(px(4.))
                 .gap_2()
                 .text_xs()
-                .child(
-                    div()
+                .child(match &line {
+                    Some(line) => self.render_writing(line, cx),
+                    None => div()
                         .flex_1()
                         .min_w_0()
                         .text_color(c.muted)
                         .children(hint.map(|hint| ui::clipped("commit-hint", hint))),
-                )
+                })
                 .when(title_len > 0, |line| {
                     line.child(
                         div()
@@ -2920,6 +2959,7 @@ impl RepoView {
                             div().flex_1().min_w_0().child(
                                 Textarea::new(&self.changes.message)
                                     .aria_label(tr("提交说明"))
+                                    .readonly(writing)
                                     .h(px(32.)),
                             ),
                         )
@@ -2927,11 +2967,7 @@ impl RepoView {
                             Button::new("commit-compact")
                                 .primary()
                                 .small()
-                                .label(match (amend, staged) {
-                                    (true, _) => SharedString::from(tr("修改提交")),
-                                    (false, 0) => tr("提交").into(),
-                                    (false, n) => tf!("提交（{n}）", n).into(),
-                                })
+                                .label(short)
                                 .loading(committing)
                                 .disabled(!can_commit)
                                 .on_click(
@@ -3000,20 +3036,32 @@ impl RepoView {
                 .on_click(cx.listener(|this, _, window, cx| this.author_dialog(None, window, cx)))
         });
         // 「修改上次提交」（第五版 `.tgl`）：开着时打勾、垫底色；这一行放不下时只留图标
-        let amend_words = self.amend_words_fit(&label, author.is_some(), cx);
+        let fit = self.commit_row_fit(&label, author.is_some(), look.shown, cx);
+        let amend_words = fit == RowFit::Words;
+        let tight = matches!(fit, RowFit::Tight | RowFit::Short);
+        let (label, author) = match fit {
+            RowFit::Short => (short, None),
+            _ => (label, author),
+        };
+        let writer = self.render_writer(&look, tight, cx);
+        let held = busy || writing;
         let amend_toggle = h_flex()
             .id("amend")
             .flex_none()
             .h(px(28.))
-            .pl(px(7.))
-            .pr(px(if amend_words { 9. } else { 7. }))
+            .pl(px(if tight { 5. } else { 7. }))
+            .pr(px(match fit {
+                RowFit::Words => 9.,
+                RowFit::Icons => 7.,
+                RowFit::Tight | RowFit::Short => 5.,
+            }))
             .gap(px(6.))
             .rounded(px(8.))
             .text_size(ui::text_px(13.))
             .text_color(if amend { fg } else { c.muted })
             .when(amend, |el| el.bg(c.selected))
-            .when(busy, |el| el.opacity(0.45))
-            .when(!busy, |el| {
+            .when(held, |el| el.opacity(0.45))
+            .when(!held, |el| {
                 el.cursor_pointer()
                     .hover(|s| s.bg(hover).text_color(fg))
                     .on_click(
@@ -3040,6 +3088,7 @@ impl RepoView {
                 Button::new("recent-messages")
                     .ghost()
                     .small()
+                    .disabled(writing)
                     .icon(fr_ui::ui::icon(IconName::Clock))
                     .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
                         if recent.is_empty() {
@@ -3070,6 +3119,7 @@ impl RepoView {
             .disabled(!can_commit)
             .button(
                 Button::new("commit")
+                    .when(tight, |button| button.px(px(9.)))
                     .label(label)
                     .tooltip("Ctrl+Enter")
                     .loading(committing)
@@ -3140,20 +3190,21 @@ impl RepoView {
                                     .aria_label(tr("提交说明"))
                                     .appearance(false)
                                     .bordered(false)
+                                    .readonly(writing)
                                     .p_0()
-                                    .h(px(68.))
                                     .text_size(ui::text_px(14.)),
                             )
                             .children(collapse),
                     )
                     .child(
                         h_flex()
-                            .gap(px(2.))
+                            .gap(px(if tight { 0. } else { 2. }))
                             .child(amend_toggle)
                             .child(recent_button)
+                            .children(writer)
                             .child(div().flex_1())
                             .children(author)
-                            .child(div().w(px(6.)))
+                            .child(div().w(px(if tight { 2. } else { 6. })))
                             .child(commit_button),
                     ),
             )

@@ -168,7 +168,9 @@
 .cbtn .pop { color: var(--fg); }
 /* 提交框（同电脑版 render_commit_box）：卡片外是状态行和提醒；窗口窄、矮时收成一行 */
 .cbox { flex: none; display: flex; flex-direction: column; gap: 6px; }
-/* 放不下时先收起「修改上次提交」的字，再收紧间距 */
+/* 放不下时先收起「修改上次提交」的字，再收紧间距，最后按钮上写短的、收起作者头像 */
+.ccard .cbtn .cb-s, .ccard .row.tightest .cbtn .cb-l, .ccard .row.tightest .who { display: none; }
+.ccard .row.tightest .cbtn .cb-s { display: inline; }
 .ccard .row.tight .amend span { display: none; }
 .ccard .row.tighter { gap: 2px; } .ccard .row.tighter .amend { padding: 0 5px; margin-left: -5px; }
 .ccard .row.tighter .ib { width: 24px; } .ccard .row.tighter .cgcv { width: 14px; } .ccard .row.tighter .cbtn { margin-left: 2px; } .ccard .row.tighter .cbtn > button { padding: 0 9px; }

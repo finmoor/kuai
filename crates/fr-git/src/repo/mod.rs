@@ -21,6 +21,7 @@ mod auto_fetch;
 mod blame;
 mod changes;
 mod commit_tree;
+mod commit_writer;
 mod compare;
 mod curate;
 mod custom;
@@ -289,6 +290,8 @@ pub struct RepoView {
     worktrees: worktrees::Worktrees,
     /// 比较：两端、文件清单、选中文件的改动
     compare: compare::Compare,
+    /// 自动写提交说明
+    writer: commit_writer::Writer,
     /// 合并请求和检查：读到的、各处的小牌
     forges: forges::Forges,
     /// 「合并请求」页
@@ -346,6 +349,7 @@ impl RepoView {
         subscriptions.push(subs_subscription);
         let (compare, compare_subscription) = compare::Compare::new(window, cx);
         subscriptions.push(compare_subscription);
+        let writer = commit_writer::Writer::new(window, cx);
         let (requests, requests_subscription) = requests::Requests::new(window, cx);
         subscriptions.push(requests_subscription);
         let picked = app
@@ -418,6 +422,7 @@ impl RepoView {
             subs,
             worktrees: worktrees::Worktrees::default(),
             compare,
+            writer,
             forges,
             requests,
             recover,
@@ -813,6 +818,7 @@ impl RepoView {
         self.retranslate_compare(window, cx);
         self.retranslate_files(window, cx);
         self.retranslate_recover(window, cx);
+        self.writer.retranslate(window, cx);
         self.diff_search.retranslate(window, cx);
         cx.notify();
     }
