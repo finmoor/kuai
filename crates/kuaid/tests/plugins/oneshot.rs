@@ -72,6 +72,14 @@ impl Desk {
         Some(Desk { home, root })
     }
 
+    /// 起替身 `name` 的预设的编号。
+    fn preset(&self, name: &str) -> String {
+        let list = self.home.json(&["preset", "list"]);
+        let mut items = list["items"].as_array().unwrap().iter();
+        let own = items.find(|one| one["name"] == name).unwrap();
+        own["id"].as_str().unwrap().to_string()
+    }
+
     /// 替身 `program` 照 `mode` 答。
     fn mode(&self, program: &str, mode: &str) {
         (self.home).write(&format!("bin/node_modules/fake-{program}/mode"), mode);
@@ -247,6 +255,11 @@ fn 一次性问答_各家() {
         json!([able("claude"), able("codex"), able("opencode")])
     );
     assert!(home.kuai(&["oneshot", "status"]).contains("使用中（自动）"));
+    // 设了默认预设的先用它
+    home.kuai(&["preset", "default", &desk.preset("codex")]);
+    let using = &home.json(&["oneshot", "status"])["using"];
+    assert_eq!(using, &json!({ "program": "codex" }));
+    home.kuai(&["preset", "default", "--none"]);
 
     desk.mode("codex", "codex 写的");
     home.kuai(&["oneshot", "set", "codex", "--model", "gpt-5"]);
@@ -373,11 +386,7 @@ fn 一次性问答_没装_取消() {
     desk.home.env.push(("FR_TEST_PATH".into(), empty));
     desk.home.stop();
     for name in ["claude", "codex"] {
-        let list = desk.home.json(&["preset", "list"]);
-        let own = (list["items"].as_array().unwrap().iter())
-            .find(|one| one["name"] == name)
-            .unwrap();
-        (desk.home).kuai(&["preset", "delete", own["id"].as_str().unwrap(), "--yes"]);
+        (desk.home).kuai(&["preset", "delete", &desk.preset(name), "--yes"]);
     }
     let (said, why) = desk.refused(&[]);
     let text = "没有可用的程序。请安装以下任一程序：Claude Code、Codex、OpenCode";

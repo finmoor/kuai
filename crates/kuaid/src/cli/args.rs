@@ -583,7 +583,7 @@ pub enum OneshotCmd {
         #[arg(long, value_name = trc("参数名", "模型"), help = tr("省略时使用程序的默认模型；可用的见 kuai models"))]
         model: Option<String>,
     },
-    #[command(about = tr("取消指定，使用排在最前的预设中的程序"))]
+    #[command(about = tr("取消指定，优先使用默认预设中的程序"))]
     Clear,
 }
 

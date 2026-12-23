@@ -5628,6 +5628,6 @@
   "指定程序和模型": "Choose the program and model",
   "claude、codex、opencode 等": "claude, codex, opencode, etc.",
   "省略时使用程序的默认模型；可用的见 kuai models": "Omit to use the program's default model; see kuai models for the available ones",
-  "取消指定，使用排在最前的预设中的程序": "Clear the choice and use the program of the first preset",
+  "取消指定，优先使用默认预设中的程序": "Clear the choice and prefer the program of the default preset",
   "一次性问答（生成提交说明等）使用的程序和模型": "Program and model for one-shot prompts, such as generating commit messages"
 }

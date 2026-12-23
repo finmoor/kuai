@@ -27,7 +27,7 @@ pub struct Setting {
     /// 用户指定的
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen: Option<Choice>,
-    /// 现在用的：指定的；没指定的是排在最前面的预设里做得了的那家。None：没有能用的
+    /// 现在用的：指定的；没指定的是默认预设那家，做不了的往后找。None：没有能用的
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub using: Option<Choice>,
     /// 做得了的几家。有哪些模型另问（`chat.caps`）
