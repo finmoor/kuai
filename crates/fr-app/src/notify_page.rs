@@ -168,7 +168,9 @@ impl NotifyPage {
             false => tr("保存"),
         };
         let id = id.to_string();
-        let form = cx.new(|cx| NotifyForm::new(page, board, &id, window, cx));
+        // 表单建的时候读不了这一页（正在改着）
+        let host = (self.app.clone(), self.key.clone());
+        let form = cx.new(|cx| NotifyForm::new(page, host, board, &id, window, cx));
         let room = window.viewport_size().height;
         window.open_dialog(cx, move |dialog, _, cx| {
             let (test, save) = (form.clone(), form.clone());
@@ -476,6 +478,9 @@ impl Render for NotifyPage {
 /// 添加、编辑的对话框里的表单。
 struct NotifyForm {
     page: Entity<NotifyPage>,
+    app: Entity<AppState>,
+    /// 哪台主机
+    key: String,
     board: Board,
     draft: Draft,
     name: Entity<InputState>,
@@ -491,6 +496,7 @@ struct NotifyForm {
 impl NotifyForm {
     fn new(
         page: Entity<NotifyPage>,
+        (app, key): (Entity<AppState>, String),
         board: Board,
         id: &str,
         window: &mut Window,
@@ -510,6 +516,8 @@ impl NotifyForm {
         let picked = draft.channel.clone();
         let mut form = Self {
             page,
+            app,
+            key,
             board,
             draft,
             name,
@@ -554,8 +562,7 @@ impl NotifyForm {
                 None => Default::default(),
             };
             let fields = channel.fields.clone();
-            let page = self.page.read(cx);
-            let (app, host) = (page.app.clone(), page.key.clone());
+            let (app, host) = (self.app.clone(), self.key.clone());
             let source = Source::of("notify", key, &self.draft.id);
             let form = cx.new(|cx| {
                 PluginForm::new(&fields, &values, &set, Layout::Beside, window, cx).on_host(
@@ -605,8 +612,7 @@ impl NotifyForm {
                 return None;
             }
         };
-        let page = self.page.read(cx);
-        let Some(conn) = page.app.read(cx).live_conn(&page.key) else {
+        let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
             self.said = Some((false, tr("主机未连接").into()));
             return None;
         };

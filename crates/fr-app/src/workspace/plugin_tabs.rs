@@ -375,6 +375,16 @@ pub(crate) fn plugin_insert(
 }
 
 impl Workspace {
+    /// 这台电脑的会话 `term` 已经列着了。
+    #[cfg(test)]
+    pub(crate) fn lists(&self, term: &str, cx: &App) -> bool {
+        let id = TermId {
+            machine: LOCAL.to_string(),
+            term: term.to_string(),
+        };
+        self.board.read(cx).row(&id).is_some()
+    }
+
     /// 显示成对话的接在草稿后面，别的由 kuaid 插进终端。
     fn insert_text(
         &mut self,
