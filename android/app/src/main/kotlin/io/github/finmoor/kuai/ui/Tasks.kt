@@ -562,7 +562,7 @@ fun RunScreen(
                 look != null -> Box(Modifier.weight(1f)) { StepOutput(core, host.id, run.id, look) }
                 else -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     val said = when {
-                        main == null -> run.last.ifEmpty { run.label }
+                        main == null -> run.line.ifEmpty { run.label }
                         main.state == "wait" -> stringResource(R.string.run_waits)
                         // 前面拦下了：写拦下它的那步的话
                         main.state == "skip" -> run.steps[run.look.toInt()].text.ifEmpty { main.label }
