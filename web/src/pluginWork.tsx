@@ -46,6 +46,13 @@ let seq = 0;
 /** 做了这么久（毫秒）还没完的才出卡片 */
 const SLOW = 800;
 
+/** 卡片、提示的标题：菜单、按钮上表示还要填的「…」不带。 */
+const titled = (name: string) => name.replace(/…$/, "");
+
+/** 「name」没做成。 */
+export const failedWork = (name: string, err: unknown) =>
+  say({ title: tf("「{name}」失败", { name: titled(name) }), text: reason(err) });
+
 /** 叫插件 `plugin` 做 `name`：回它的结果；取消了的是 null，出错的抛出。 */
 export async function pluginWork<T>(work: { name: string; plugin: string }, method: string, params: object): Promise<T | null> {
   const live = connection();
@@ -59,7 +66,7 @@ export async function pluginWork<T>(work: { name: string; plugin: string }, meth
   });
   const draw = () => {
     shown = true;
-    const card: Work = { id, name: work.name, plugin: work.plugin, conn: live, request: stream.id, progress, stop: stream.cancel };
+    const card: Work = { id, name: titled(work.name), plugin: work.plugin, conn: live, request: stream.id, progress, stop: stream.cancel };
     const rest = works.value.filter((one) => one.id !== id);
     works.value = [...rest, card].sort((a, b) => a.id - b.id);
   };
@@ -135,6 +142,7 @@ async function insertText({ session, text }: { session: string; text: string }, 
 
 /** 照插件回的做：`name` 是做了什么（提示的标题）。`errors` 由表单自己写，不归这里。 */
 export async function settle(done: Outcome, name: string): Promise<void> {
+  const title = titled(name);
   let text = outcome_note(JSON.stringify(done));
   if (done.copy) {
     try {
@@ -142,7 +150,7 @@ export async function settle(done: Outcome, name: string): Promise<void> {
     } catch {
       // 不在前台、不是安全连接：给个按钮，点了再复制
       const copy = done.copy;
-      say({ title: name, text: done.message ?? "", info: true, action: { label: t("复制"), run: () => void navigator.clipboard?.writeText(copy) } });
+      say({ title, text: done.message ?? "", info: true, action: { label: t("复制"), run: () => void navigator.clipboard?.writeText(copy) } });
       text = "";
     }
   }
@@ -154,11 +162,11 @@ export async function settle(done: Outcome, name: string): Promise<void> {
     const url = done.url;
     if (away(url)) {
       const only = tf("此地址只能在主机上打开：{url}", { url });
-      return say({ title: name, text: text ? `${text}\n${only}` : only, info: true, action: { label: t("复制"), run: () => void navigator.clipboard?.writeText(url) } });
+      return say({ title, text: text ? `${text}\n${only}` : only, info: true, action: { label: t("复制"), run: () => void navigator.clipboard?.writeText(url) } });
     }
     // 做得久了，浏览器不再当成是点出来的，会拦下新窗口：改成给按钮
-    if (navigator.userActivation?.isActive === false) return say({ title: name, text: text || url, info: true, action: { label: t("打开"), run: () => openUrl(url) } });
+    if (navigator.userActivation?.isActive === false) return say({ title, text: text || url, info: true, action: { label: t("打开"), run: () => openUrl(url) } });
     openUrl(url);
   }
-  if (text) say({ title: name, text, info: true });
+  if (text) say({ title, text, info: true });
 }

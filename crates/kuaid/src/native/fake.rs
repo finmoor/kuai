@@ -369,6 +369,8 @@ struct Fake {
     /// 屏幕上的对话（一行一项）
     log: Vec<String>,
     draft: Vec<String>,
+    /// 粘贴的分几次读到：收全以前先攒着
+    held: Vec<u8>,
     queued: Vec<String>,
     /// 在干的那一句、什么时候做完
     working: Option<(String, Instant, Instant)>,
@@ -483,6 +485,7 @@ impl Fake {
             session: resume.cloned().unwrap_or_else(|| uuid(0)),
             log: Vec::new(),
             draft: Vec::new(),
+            held: Vec::new(),
             queued: Vec::new(),
             working: None,
             asking: None,
@@ -760,7 +763,12 @@ impl Fake {
     }
 
     fn typed(&mut self, bytes: &[u8]) -> bool {
-        let text = String::from_utf8_lossy(bytes).into_owned();
+        self.held.extend_from_slice(bytes);
+        let last = |mark: &[u8]| (self.held.windows(mark.len())).rposition(|at| at == mark);
+        if last(b"\x1b[200~") > last(b"\x1b[201~") {
+            return true;
+        }
+        let text = String::from_utf8_lossy(&std::mem::take(&mut self.held)).into_owned();
         let mut rest = text.as_str();
         while !rest.is_empty() {
             if let Some(after) = rest.strip_prefix("\x1b[Z") {

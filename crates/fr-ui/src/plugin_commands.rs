@@ -109,7 +109,7 @@ pub fn finish(
         Ok(None) => {}
         Ok(Some(done)) => plugin_work::settle(app, key, name, &done, window, cx),
         Err(err) => {
-            let title = tf!("「{name}」失败", name = name);
+            let title = tf!("「{name}」失败", name = plugin_work::titled(name));
             window.push_notification(crate::failure::failed(title, &err), cx);
         }
     }

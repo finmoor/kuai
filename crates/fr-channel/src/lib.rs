@@ -1198,7 +1198,6 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures::StreamExt as _;
 
     #[test]
     fn 终端流积着的输出超过上限就不收了_积着的也不再取() {

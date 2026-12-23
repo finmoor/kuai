@@ -701,11 +701,7 @@ impl ChatState {
         let Some((text, at)) = &self.pending else {
             return;
         };
-        let text = text.trim();
-        let arrived = (self.chat.items.iter().rev().take(8))
-            .any(|item| matches!(&item.body, Body::User { text: said, .. } if said.trim() == text))
-            || (self.chat.info.queued.iter()).any(|queued| queued.text.trim() == text);
-        if arrived || at.elapsed() >= PENDING {
+        if self.chat.has_said(text) || at.elapsed() >= PENDING {
             self.pending = None;
         }
     }

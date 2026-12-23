@@ -589,11 +589,7 @@ impl ChatView {
         }
         // 刚发出去的已经出现在会话里（或者排上了队）：不再淡显
         if let Some(pending) = &self.pending {
-            let text = pending.text.trim();
-            let arrived = self.state.items.iter().rev().take(8).any(
-                |item| matches!(&item.body, Body::User { text: said, .. } if said.trim() == text),
-            ) || self.state.info.queued.iter().any(|q| q.text.trim() == text);
-            match (arrived, pending.until.is_some()) {
+            match (self.state.has_said(&pending.text), pending.until.is_some()) {
                 (true, true) => self.pending = None,
                 (true, false) => {
                     if let Some(pending) = &mut self.pending {
