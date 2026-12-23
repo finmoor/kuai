@@ -1,7 +1,7 @@
 // 到处用的小件：对话框（确认、输入）、出错时的一条提示、点外面就收起的菜单。
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
-import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ApiError, Disconnected } from "./conn";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -251,6 +251,28 @@ export function useWidth(): [number, (el: HTMLElement | null) => void] {
   }, []);
   useEffect(() => () => watch.current?.disconnect(), []);
   return [width, ref];
+}
+
+/** 一行里放不下时给它加上类名 `tight`，还放不下再加 `tighter`，样式照着收起文字。每次重画、变宽变窄都重新量。 */
+export function useTight(): (el: HTMLElement | null) => void {
+  const row = useRef<HTMLElement | null>(null);
+  const watch = useRef<ResizeObserver | null>(null);
+  const fit = useCallback(() => {
+    const el = row.current;
+    const over = () => !!el?.lastElementChild && el.lastElementChild.getBoundingClientRect().right > el.getBoundingClientRect().right + 1;
+    el?.classList.remove("tight", "tighter");
+    if (over()) el?.classList.add("tight");
+    if (over()) el?.classList.add("tighter");
+  }, []);
+  const ref = useCallback((el: HTMLElement | null) => {
+    watch.current?.disconnect();
+    row.current = el;
+    watch.current = el && new ResizeObserver(fit);
+    if (el) watch.current?.observe(el);
+  }, []);
+  useLayoutEffect(fit);
+  useEffect(() => () => watch.current?.disconnect(), []);
+  return ref;
 }
 
 /** 记在这个浏览器里的一个尺寸（像素）；没调过是 `def`。 */
@@ -571,6 +593,23 @@ export function Popup(props: {
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLSpanElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const side = props.align ?? "right";
+  // 伸出窗口左右边的往里挪
+  useLayoutEffect(() => {
+    const el = panel.current;
+    if (!el) return;
+    const fit = () => {
+      el.style[side] = "";
+      const { left, right } = el.getBoundingClientRect();
+      const move = Math.max(Math.min(0, window.innerWidth - 8 - right), 8 - left);
+      if (move < 0 || left < 8) el.style[side] = `${side === "left" ? move : -move}px`;
+    };
+    fit();
+    const watch = new ResizeObserver(fit);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [open, side]);
   useEffect(() => {
     if (!open) return;
     const down = (event: MouseEvent) => {
@@ -593,7 +632,7 @@ export function Popup(props: {
     <span class="popbox" ref={box}>
       {props.button(open, () => setOpen(!open))}
       {open && (
-        <div class={`pop ${props.align ?? "right"} ${props.up ? "up" : ""} ${props.class ?? ""}`}>
+        <div class={`pop ${side} ${props.up ? "up" : ""} ${props.class ?? ""}`} ref={panel}>
           {props.children(() => setOpen(false))}
         </div>
       )}

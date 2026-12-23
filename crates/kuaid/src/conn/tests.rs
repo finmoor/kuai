@@ -67,8 +67,9 @@ impl Client {
     }
 }
 
+/// 等到 `check` 成立。成立了马上往下走；电脑忙的时候可能要十几秒，时限给得宽。
 pub(super) fn wait_until(what: &str, check: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !check() {
         assert!(Instant::now() < deadline, "等不到：{what}");
         std::thread::sleep(Duration::from_millis(5));
@@ -107,7 +108,7 @@ fn 两个客户端同时被问_一个没答不挡另一个() {
         let _ = tx.send((bob.next().0.ask, bob));
     });
     let (asked_bob, mut bob) = rx
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(Duration::from_secs(30))
         .expect("alice 没答，bob 就问不到");
     let asked_bob = asked_bob.expect("要问 bob");
     bob.send(

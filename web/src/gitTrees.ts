@@ -92,8 +92,8 @@ export function treeHolding(branch: string): TreeRow | undefined {
   return worktrees().find((tree) => !tree.here && tree.branch === branch);
 }
 
-/** 「新建工作树」对话框：`branch` 是预先选好的已有分支（从分支的右键菜单来）。 */
-export const newTreeAsk = signal<{ branch?: string } | null>(null);
+/** 「新建工作树」对话框：`branch` 是预先选好的分支；本地还没有它的，带上从哪个远程分支新建（`from`）。 */
+export const newTreeAsk = signal<{ branch?: string; from?: string } | null>(null);
 
 /** 侧栏上有没有「工作树」这一项：从工作树总览进来的页面没有（都从那张表进）。 */
 export function hasTreesItem(path: string): boolean {

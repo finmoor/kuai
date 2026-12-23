@@ -435,9 +435,13 @@ function requestMenu(repo: string, line: RequestLine): MenuEntry[] {
   const items: MenuEntry[] = [{ text: t("查看改动"), run: () => void compareRequest(repo, line) }];
   if (switchable(line)) {
     items.push({ text: tf("切换到 {name}", { name: line.source }), run: () => switchTo(line) });
-    const local = everyBranch(allRefs.value?.branches ?? []).some((one) => one.name === line.source);
-    if (local && hasTreesItem(repo) && !treeHolding(line.source)) {
-      items.push({ text: t("在新工作树中检出…"), run: () => (newTreeAsk.value = { branch: line.source }) });
+    const all = allRefs.value;
+    const local = everyBranch(all?.branches ?? []).some((one) => one.name === line.source);
+    // 本地没有的，照远程上的新建一个
+    const far = `${spot.value?.remote}/${line.source}`;
+    const known = local || (all?.remotes ?? []).some((one) => everyBranch(one.children).some((branch) => branch.name === far));
+    if (known && hasTreesItem(repo) && !treeHolding(line.source)) {
+      items.push({ text: t("在新工作树中检出…"), run: () => (newTreeAsk.value = { branch: line.source, from: local ? undefined : far }) });
     }
   }
   items.push(

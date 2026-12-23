@@ -1597,7 +1597,7 @@ export function GitPage(props: { at: GitRoute }) {
       <ActivityDialog />
       <PatchDialog />
       <FixupDialog />
-      {newTreeAsk.value && <NewTreeDialog repo={path} branch={newTreeAsk.value.branch} onClose={() => (newTreeAsk.value = null)} />}
+      {newTreeAsk.value && <NewTreeDialog repo={path} {...newTreeAsk.value} onClose={() => (newTreeAsk.value = null)} />}
       <CreateRequest />
       <CardPop repo={path} />
       {/* 内容区：详情面板浮在它的右上角，在操作横幅下面（同电脑版） */}

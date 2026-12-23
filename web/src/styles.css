@@ -57,7 +57,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 input { font: inherit; color: inherit; }
 
 /* 窗口 */
-#app { height: 100vh; height: 100dvh; display: flex; flex-direction: column; background: var(--main); color: var(--fg); font-size: calc(14px * var(--k)); position: relative; overflow: hidden; }
+#app { height: 100vh; height: 100dvh; display: flex; flex-direction: column; background: var(--main); color: var(--fg); font-size: calc(14px * var(--k)); position: relative; overflow: hidden; overflow: clip; }
 /* 滚动条（同组件库）：滑块是次要文字色 66／aa 透明，常态细、悬停粗一点 */
 * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--mute) 40%, transparent) transparent; }
 ::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }

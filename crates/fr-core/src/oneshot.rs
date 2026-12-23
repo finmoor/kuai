@@ -42,6 +42,9 @@ pub struct Able {
     /// 这台主机上装着
     #[serde(default)]
     pub installed: bool,
+    /// 起它的命令：有哪些模型照它问（`chat.caps`）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

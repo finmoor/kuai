@@ -256,7 +256,14 @@ fn 一次性问答_各家() {
     let setting = home.json(&["oneshot", "status"]);
     assert_eq!(setting["using"], json!({ "program": "claude" }));
     assert_eq!(setting["chosen"], Value::Null);
-    let able = |id: &str| json!({ "program": id, "installed": true });
+    // 起它的命令照各自的预设
+    let presets = home.json(&["preset", "list"]);
+    let able = |id: &str| {
+        let own = |one: &&Value| one["name"] == id;
+        let preset = presets["items"].as_array().unwrap().iter().find(own);
+        let command = preset.map_or(json!("opencode"), |one| one["command"].clone());
+        json!({ "program": id, "installed": true, "command": command })
+    };
     assert_eq!(
         setting["programs"],
         json!([able("claude"), able("codex"), able("opencode")])
