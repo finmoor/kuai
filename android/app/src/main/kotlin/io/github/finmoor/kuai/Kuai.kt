@@ -276,6 +276,17 @@ class Kuai : Application() {
         getSharedPreferences("ui", MODE_PRIVATE).edit().putString("session_show", value.key).apply()
     }
 
+    /** 后缀 `extension` 的文件上次看的是不是预览那一面，没切过是空的。`what`：`file` 看文件，`diff` 看改动。 */
+    fun side(what: String, extension: String): Boolean? {
+        val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        val key = "side_${what}_$extension"
+        return if (ui.contains(key)) ui.getBoolean(key, true) else null
+    }
+
+    fun setSide(what: String, extension: String, preview: Boolean) {
+        getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("side_${what}_$extension", preview).apply()
+    }
+
     fun setKeepOn(on: Boolean) {
         keepOn.value = on
         getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("keep_on", on).apply()

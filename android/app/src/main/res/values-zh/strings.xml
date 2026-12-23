@@ -497,4 +497,11 @@
     <string name="log">日志</string>
     <string name="log_none">尚无记录：插件还未运行过</string>
     <string name="copy_all">复制全部</string>
+    <string name="source_file">源文件</string>
+    <string name="preview">预览</string>
+    <string name="open_with">打开方式</string>
+    <string name="open_with_for">打开 %s 文件的方式</string>
+    <string name="table">表格</string>
+    <string name="converted_text">转换后的文字</string>
+    <string name="as_text">文字</string>
 </resources>

@@ -398,6 +398,8 @@ pub enum PreviewView {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SheetView {
     pub name: String,
+    /// 头一行是列名：滚动时留在列号下面
+    pub head: bool,
     pub rows: Vec<Vec<String>>,
     pub columns: Vec<SheetColumn>,
     /// 没给全的说明（几行、几列），给全了是空的
@@ -413,7 +415,26 @@ pub struct SheetColumn {
     pub widest: String,
 }
 
-fn preview_view(preview: fr_core::preview::Preview) -> PreviewView {
+pub(crate) fn sheet_view(sheet: fr_core::preview::Sheet) -> SheetView {
+    SheetView {
+        columns: (sheet.columns().into_iter())
+            .map(|column| SheetColumn {
+                name: column.name,
+                widest: column.widest,
+            })
+            .collect(),
+        cut: match sheet.more > 0 || sheet.more_cols > 0 {
+            true => sheet.note(),
+            false => String::new(),
+        },
+        tail: sheet.tail(),
+        head: sheet.head,
+        name: sheet.name,
+        rows: sheet.rows,
+    }
+}
+
+pub(crate) fn preview_view(preview: fr_core::preview::Preview) -> PreviewView {
     use fr_core::preview::Format;
     let cut = match preview.cut {
         true => preview.note(),
@@ -430,26 +451,72 @@ fn preview_view(preview: fr_core::preview::Preview) -> PreviewView {
         },
         Format::Html => PreviewView::Html { text: preview.text },
         Format::Sheets => PreviewView::Sheets {
-            sheets: (preview.sheets.into_iter())
-                .map(|sheet| SheetView {
-                    columns: (sheet.columns().into_iter())
-                        .map(|column| SheetColumn {
-                            name: column.name,
-                            widest: column.widest,
-                        })
-                        .collect(),
-                    cut: match sheet.more > 0 || sheet.more_cols > 0 {
-                        true => sheet.note(),
-                        false => String::new(),
-                    },
-                    tail: sheet.tail(),
-                    name: sheet.name,
-                    rows: sheet.rows,
-                })
-                .collect(),
+            sheets: preview.sheets.into_iter().map(sheet_view).collect(),
             cut,
         },
     }
+}
+
+/// 主机上的插件怎么打开一个文件。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum OpenKind {
+    /// 没有插件认
+    #[default]
+    Plain,
+    /// 当目录打开（压缩包）
+    Folder,
+    /// 转出来看
+    Preview,
+}
+
+/// 一个文件由谁打开（同 [`fr_core::offers::OpenedBy`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct OpenedView {
+    pub kind: OpenKind,
+    /// `插件/编号`
+    pub key: String,
+    pub plugin: String,
+    /// 能当文字打开的也先看预览
+    pub first: bool,
+    /// 认的是哪个后缀
+    pub extension: String,
+    /// 能打开它的几个，不止一个的能换
+    pub choices: Vec<OpenerChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OpenerChoice {
+    pub key: String,
+    pub label: String,
+}
+
+fn opened_view(by: fr_core::offers::OpenedBy) -> OpenedView {
+    OpenedView {
+        kind: match by.kind.as_str() {
+            "files" => OpenKind::Folder,
+            "preview" => OpenKind::Preview,
+            _ => OpenKind::Plain,
+        },
+        key: by.key,
+        plugin: by.plugin,
+        first: by.first,
+        extension: by.extension,
+        choices: (by.choices.into_iter())
+            .map(|one| OpenerChoice {
+                key: one.key,
+                label: one.label,
+            })
+            .collect(),
+    }
+}
+
+/// 名字的后缀在 `ends` 里（主机上当目录打开的那些）。
+fn foldered(ends: &[String], name: &str) -> bool {
+    let name = name.to_lowercase();
+    (ends.iter()).any(|end| {
+        name.strip_suffix(end.as_str())
+            .is_some_and(|rest| rest.len() > 1 && rest.ends_with('.'))
+    })
 }
 
 /// 格子里是一个数（靠右画）。
@@ -518,6 +585,8 @@ pub struct BrowseStart {
 pub struct DirRow {
     pub name: String,
     pub dir: bool,
+    /// 文件，点了当目录打开（压缩包）
+    pub pack: bool,
     pub size: u64,
     pub mtime: u64,
     /// 被 `.gitignore` 忽略
@@ -535,6 +604,8 @@ pub struct FoundRow {
     /// 所在的目录（相对范围；空的是范围自己）
     pub dir: String,
     pub is_dir: bool,
+    /// 文件，点了当目录打开（压缩包）
+    pub pack: bool,
 }
 
 /// 点了链接、长按的路径指到哪。
@@ -697,6 +768,7 @@ impl Core {
             let ignored = ignored_of(&conn, &host, &root).await;
             (entries, ignored)
         });
+        let ends = fr_core::offers::folders(&conn.hello.machine);
         let mut rows: Vec<DirRow> = entries?
             .into_iter()
             .map(|entry| {
@@ -706,6 +778,7 @@ impl Core {
                 };
                 DirRow {
                     ignored: is_ignored(&ignored, &path, entry.dir),
+                    pack: !entry.dir && foldered(&ends, &entry.name),
                     name: entry.name,
                     dir: entry.dir,
                     size: entry.size,
@@ -742,6 +815,7 @@ impl Core {
             }
             anyhow::Ok(files)
         })?;
+        let ends = fr_core::offers::folders(&conn.hello.machine);
         let found = textfile::filter_paths(files.iter().map(String::as_str), &query);
         Ok(found
             .into_iter()
@@ -757,6 +831,7 @@ impl Core {
                     path: path.to_string(),
                     name: name.to_string(),
                     dir: dir.to_string(),
+                    pack: !is_dir && foldered(&ends, name),
                     is_dir,
                 }
             })
@@ -827,6 +902,31 @@ impl Core {
             blocks: md::parse(&text.text),
             text,
         })
+    }
+
+    /// 主机上的插件怎么打开 `path`（照名字，不看在不在）；断着的照上次连着时的。
+    pub fn opened_by(&self, host: String, path: String) -> OpenedView {
+        (self.inner)
+            .read_board(&host, |board| {
+                fr_core::offers::opened_by(board.machine(), &path)
+            })
+            .map(opened_view)
+            .unwrap_or_default()
+    }
+
+    /// 后缀是 `extension` 的文件以后由 `choice`（`插件/编号`）打开，记在主机上。
+    pub fn set_opener(
+        &self,
+        host: String,
+        extension: String,
+        choice: String,
+    ) -> Result<(), CoreError> {
+        let conn = self.live(&host)?;
+        let opener = fr_core::plugins::Opener {
+            extension,
+            offer: choice,
+        };
+        Ok(runtime().block_on(conn.set_opener(&opener))?)
     }
 
     /// 不能直接显示的文件：主机上有插件能转就转出来。要等一会儿：在后台线程上调。
@@ -1046,6 +1146,17 @@ mod tests {
         assert_eq!(place_of("/w/kuai", "/tmp", "", "/tmp/a.log"), "/tmp");
         assert_eq!(place_of("/w/kuai", "/", "", "/a.log"), "/");
         assert_eq!(place_of("", "C:\\", "", "C:\\a.log"), "C:\\");
+    }
+
+    #[test]
+    fn 当目录打开的照后缀认() {
+        let ends = ["zip".to_string(), "tar.gz".to_string()];
+        for name in ["a.zip", "发布包.ZIP", "x.tar.gz"] {
+            assert!(foldered(&ends, name), "{name}");
+        }
+        for name in ["zip", ".zip", "a.gz", "a.zipx", "azip"] {
+            assert!(!foldered(&ends, name), "{name}");
+        }
     }
 
     #[test]

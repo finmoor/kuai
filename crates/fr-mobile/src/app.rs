@@ -17,12 +17,13 @@
 //! 重连；会话列表变了终端跟着改大小。各台待查看的会话合成一份（[`Listener::waiting_changed`]）：首页的
 //! 「待查看」、通知。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use fr_channel::{Connection, HostOptions};
+use fr_core::offers::Offer;
 use fr_core::store::Server;
 use fr_front::view::ViewTab;
 use futures::StreamExt as _;
@@ -123,16 +124,19 @@ pub trait Listener: Send + Sync {
 pub struct PluginPlaces {
     pub pages: Vec<ViewTab>,
     pub panels: Vec<ViewTab>,
+    /// 插件带来的东西、文件由谁打开，变一次加一：别处问来的（命令、[`Core::opened_by`]……）照它重新问
+    pub turn: u32,
 }
 
 impl PluginPlaces {
     /// `machine` 是主机的标识；还没连上过的没有。
-    fn of(machine: &str) -> PluginPlaces {
+    fn of(machine: &str, turn: u32) -> PluginPlaces {
         match machine.is_empty() {
             true => PluginPlaces::default(),
             false => PluginPlaces {
                 pages: fr_front::view::tabs(machine, "page"),
                 panels: fr_front::view::tabs(machine, "panel"),
+                turn,
             },
         }
     }
@@ -180,6 +184,9 @@ struct HostRun {
     shown_ssh: Option<SshPage>,
     /// 上次交给界面的插件的页面、面板
     shown_places: PluginPlaces,
+    /// 插件带来的全部，和变过几次
+    offers: (Vec<Offer>, BTreeMap<String, String>),
+    offers_turn: u32,
     /// 线程看的信号：数变了就醒
     wake: u64,
     /// 管它的线程是第几个：旧的线程看到不是自己的就退出
@@ -209,6 +216,8 @@ impl HostRun {
             shown_tasks: None,
             shown_ssh: None,
             shown_places: PluginPlaces::default(),
+            offers: Default::default(),
+            offers_turn: 0,
             wake: 0,
             generation,
             reroute: false,
@@ -1094,7 +1103,12 @@ impl Inner {
                 .filter(|tasks| run.shown_tasks.as_ref() != Some(tasks));
             let ssh = Some(crate::sshpage::page(&run.board, online))
                 .filter(|page| run.shown_ssh.as_ref() != Some(page));
-            let places = Some(PluginPlaces::of(run.board.machine()))
+            let offers = fr_core::offers::kept(run.board.machine());
+            if run.offers != offers {
+                run.offers = offers;
+                run.offers_turn += 1;
+            }
+            let places = Some(PluginPlaces::of(run.board.machine(), run.offers_turn))
                 .filter(|places| run.shown_places != *places);
             if let Some(places) = &places {
                 run.shown_places = places.clone();

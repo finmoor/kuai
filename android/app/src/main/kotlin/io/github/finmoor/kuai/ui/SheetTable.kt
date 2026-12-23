@@ -29,6 +29,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -40,7 +41,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,7 +79,7 @@ internal fun SheetsView(sheets: List<SheetView>, cut: String) {
     var at by rememberSaveable { mutableIntStateOf(0) }
     val now = at.coerceIn(0, (sheets.size - 1).coerceAtLeast(0))
     Column(Modifier.fillMaxSize()) {
-        if (sheets.size > 1) SheetChips(sheets, now) { at = it }
+        if (sheets.size > 1) SheetChips(sheets.map { it.name to "" }, now) { at = it }
         val sheet = sheets.getOrNull(now)
         CutBand(listOf(sheet?.cut.orEmpty(), cut).filter { it.isNotEmpty() }.joinToString(" · "))
         if (sheet == null || (sheet.rows.isEmpty() && sheet.tail.isEmpty())) {
@@ -91,40 +91,41 @@ internal fun SheetsView(sheets: List<SheetView>, cut: String) {
     }
 }
 
+/** 几张工作表里选一张：名称，后面可以跟几个字（改了几处）。 */
 @Composable
-private fun SheetChips(sheets: List<SheetView>, at: Int, onPick: (Int) -> Unit) {
+internal fun SheetChips(sheets: List<Pair<String, String>>, at: Int, onPick: (Int) -> Unit) {
     val p = kuai
     val shape = RoundedCornerShape(15.dp)
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        sheets.forEachIndexed { i, sheet ->
+        sheets.forEachIndexed { i, (name, mark) ->
             val on = i == at
-            Text(
-                sheet.name,
-                color = if (on) p.fg else p.mute,
-                fontSize = 13.5.sp,
-                maxLines = 1,
-                modifier = Modifier
+            Row(
+                Modifier
                     .clip(shape)
                     .background(if (on) p.sel else Color.Transparent)
                     .border(1.dp, if (on) p.sel else p.line, shape)
                     .selectable(selected = on, role = Role.Tab) { onPick(i) }
                     .padding(horizontal = 14.dp, vertical = 6.dp),
-            )
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(name, color = if (on) p.fg else p.mute, fontSize = 13.5.sp, maxLines = 1)
+                if (mark.isNotEmpty()) Text(mark, color = if (on) p.accText else p.dim, fontSize = 13.5.sp, maxLines = 1)
+            }
         }
     }
 }
 
-private fun oneLine(text: String) = text.take(CELL_MAX).replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+internal fun oneLine(text: String) = text.take(CELL_MAX).replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
 
 /**
- * 一张表：行号、列名固定，上下滚的是列表，左右滚各行一起动；只画看得见的列。点一格选中，底部写出它的全文，
- * 可以复制，再点一次收起。
+ * 一张表：行号、列名固定，上下滚的是列表，左右滚各行一起动；只画看得见的列。头一行是列名的（`head`）留在列号下面。
+ * 点一格选中，底部写出它的全文，可以复制，再点一次收起。
  */
 @Composable
-private fun SheetTable(sheet: SheetView) {
+internal fun SheetTable(sheet: SheetView) {
     val p = kuai
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
@@ -195,39 +196,43 @@ private fun SheetTable(sheet: SheetView) {
                         Box(size.then(lines), contentAlignment = Alignment.Center) { Text(sheet.columns[col].name, color = p.mute, style = style, maxLines = 1) }
                     }
                 }
-                LazyColumn(Modifier.fillMaxSize(), state = list) {
-                    items(sheet.rows.size) { row ->
-                        val line = sheet.rows[row]
-                        Row(Modifier.fillMaxWidth()) {
-                            Box(Modifier.width(gutter).height(rowHeight).background(p.surf).then(lines).padding(horizontal = pad), contentAlignment = Alignment.CenterEnd) {
-                                Text((row + 1).toString(), color = p.mute, style = mono, maxLines = 1)
-                            }
-                            cells { col, size ->
-                                val value = line.getOrElse(col) { "" }
-                                val number = remember(value) { cellIsNumber(value) }
-                                val on = picked == row to col
-                                Box(
-                                    size
-                                        .then(lines)
-                                        .then(if (on) Modifier.background(p.sel).border(2.dp, p.acc) else Modifier)
-                                        .clickable(remember { MutableInteractionSource() }, indication = null) { picked = if (on) null else row to col }
-                                        .padding(horizontal = pad),
-                                    contentAlignment = if (number) Alignment.CenterEnd else Alignment.CenterStart,
-                                ) {
-                                    if (value.isNotEmpty()) {
-                                        Text(
-                                            oneLine(value),
-                                            color = p.fg,
-                                            style = if (row == 0) bold else style,
-                                            textAlign = if (number) TextAlign.End else TextAlign.Start,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
+                val rowOf: @Composable (Int) -> Unit = { row ->
+                    val line = sheet.rows[row]
+                    val named = sheet.head && row == 0
+                    Row(Modifier.fillMaxWidth().then(if (named) Modifier.background(p.surf) else Modifier)) {
+                        Box(Modifier.width(gutter).height(rowHeight).background(p.surf).then(lines).padding(horizontal = pad), contentAlignment = Alignment.CenterEnd) {
+                            Text((row + 1).toString(), color = p.mute, style = mono, maxLines = 1)
+                        }
+                        cells { col, size ->
+                            val value = line.getOrElse(col) { "" }
+                            val number = remember(value) { cellIsNumber(value) }
+                            val on = picked == row to col
+                            Box(
+                                size
+                                    .then(lines)
+                                    .then(if (on) Modifier.background(p.sel).border(2.dp, p.acc) else Modifier)
+                                    .clickable(remember { MutableInteractionSource() }, indication = null) { picked = if (on) null else row to col }
+                                    .padding(horizontal = pad),
+                                contentAlignment = if (number) Alignment.CenterEnd else Alignment.CenterStart,
+                            ) {
+                                if (value.isNotEmpty()) {
+                                    Text(
+                                        oneLine(value),
+                                        color = p.fg,
+                                        style = if (named) bold else style,
+                                        textAlign = if (number) TextAlign.End else TextAlign.Start,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }
                     }
+                }
+                val above = if (sheet.head && sheet.rows.isNotEmpty()) 1 else 0
+                if (above > 0) rowOf(0)
+                LazyColumn(Modifier.fillMaxSize(), state = list) {
+                    items(sheet.rows.size - above) { rowOf(it + above) }
                     if (sheet.tail.isNotEmpty()) {
                         item { Text(sheet.tail, color = p.mute, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) }
                     }

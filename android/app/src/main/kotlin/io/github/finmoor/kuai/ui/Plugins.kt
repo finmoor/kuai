@@ -323,18 +323,23 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, onBack: () -> 
 /** 「已安装｜插件库」。 */
 @Composable
 private fun LibraryTabs(library: Boolean, onPick: (Boolean) -> Unit) {
+    Segments(
+        listOf(stringResource(R.string.plugins_installed), stringResource(R.string.plugin_library)),
+        if (library) 1 else 0,
+        Modifier.wide().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
+    ) { onPick(it == 1) }
+}
+
+/** 几段里选一段；选中的那块同首页的几个标签。 */
+@Composable
+internal fun Segments(labels: List<String>, at: Int, modifier: Modifier = Modifier, onPick: (Int) -> Unit) {
     val p = kuai
     Row(
-        Modifier
-            .wide()
-            .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 10.dp)
-            .clip(RoundedCornerShape(13.dp))
-            .background(p.track)
-            .padding(3.dp),
+        modifier.clip(RoundedCornerShape(13.dp)).background(p.track).padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        listOf(false to R.string.plugins_installed, true to R.string.plugin_library).forEach { (which, label) ->
-            val on = library == which
+        labels.forEachIndexed { i, label ->
+            val on = i == at
             val shape = RoundedCornerShape(10.dp)
             Box(
                 Modifier
@@ -343,11 +348,11 @@ private fun LibraryTabs(library: Boolean, onPick: (Boolean) -> Unit) {
                     .then(if (on) Modifier.shadow(2.dp, shape) else Modifier)
                     .clip(shape)
                     .background(if (on) p.raised else Color.Transparent)
-                    .selectable(selected = on, role = Role.Tab) { onPick(which) },
+                    .selectable(selected = on, role = Role.Tab) { onPick(i) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    stringResource(label),
+                    label,
                     color = if (on) p.fg else p.mute,
                     fontSize = 14.5.sp,
                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
