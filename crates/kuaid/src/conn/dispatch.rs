@@ -1017,7 +1017,7 @@ pub(super) fn handle(
         "term.open" => {
             let params = serde_json::from_value::<TermOpen>(request.params)
                 .map_err(bad)
-                .and_then(argv_launch);
+                .and_then(|params| argv_launch(params, || shared.presets()));
             // 新开、建回工作树（先获取远程的更久）、请插件包命令要一会儿：放到自己的线程里
             if let Ok(params) = &params
                 && (params.worktree.is_some()

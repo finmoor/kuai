@@ -121,7 +121,7 @@ impl Program {
         Program::of_command(command).filter(|program| program.term.args.is_some())
     }
 
-    fn args(self) -> Option<&'static Args> {
+    pub fn args(self) -> Option<&'static Args> {
         self.spec().term.args.as_ref()
     }
 
@@ -436,6 +436,22 @@ pub fn word_spans(command: &str) -> Vec<(usize, usize, String)> {
     }
 }
 
+/// 命令 `command` 去掉几个词，连同前面的空白，别的写法原样留着。`words` 是 [`word_spans`] 拆的，
+/// `drop` 和它一样长。
+pub fn drop_words(command: &str, words: &[(usize, usize, String)], drop: &[bool]) -> String {
+    let mut out = String::new();
+    let mut from = 0;
+    for (index, (start, end, _)) in words.iter().enumerate() {
+        if drop[index] {
+            let before = index.checked_sub(1).map_or(*start, |prev| words[prev].1);
+            out.push_str(&command[from..before]);
+            from = *end;
+        }
+    }
+    out.push_str(&command[from..]);
+    out
+}
+
 /// 命令运行时的参数表：去掉前面那一段 `名字=值`，第一个是程序。
 pub fn argv(command: &str) -> Vec<String> {
     let names = leading_env(command);
@@ -592,6 +608,34 @@ impl Shell {
         self.words_line(args, false)
     }
 
+    /// 命令里的程序那个词加了引号（路径里有空格）时换成这种 shell 运行它的写法：PowerShell 里引号里的只是一个
+    /// 字符串，前面要有 `&`。只动认得的程序和写着 `.exe` 这类后缀的，`"文字" | clip` 不动。
+    fn callable(self, command: &str) -> String {
+        let def = self.def();
+        let quoted = program_span(command).filter(|(start, _)| {
+            !def.call.is_empty() && command[*start..].starts_with(['"', '\''])
+        });
+        let Some((start, end)) = quoted else {
+            return command.to_string();
+        };
+        let word = &command[start..end];
+        let inner = unquote(word);
+        let runs = Program::of_command(command).is_some()
+            || [".exe", ".cmd", ".bat", ".ps1", ".com"]
+                .iter()
+                .any(|ext| inner.to_ascii_lowercase().ends_with(ext));
+        if !runs {
+            return command.to_string();
+        }
+        // 引用着变量的照原样；别的照这种 shell 的规矩重新加引号（Nushell 的双引号里反斜杠要转义）
+        let word = match inner.contains(['$', '`']) {
+            true => word.to_string(),
+            false => def.quote.word(&inner).unwrap_or_else(|| word.to_string()),
+        };
+        let called = def.call.replacen("{word}", &word, 1);
+        format!("{}{called}{}", &command[..start], &command[end..])
+    }
+
     fn words_line(self, words: &[String], program_first: bool) -> Result<String, String> {
         let def = self.def();
         let mut out = Vec::new();
@@ -686,10 +730,11 @@ impl Launch {
     /// 提示词以 `-` 开头（Markdown 列表）时不能被程序当成选项：照程序表的 [`PromptArg`]，`--` 后面跟、
     /// 用等号连着，别的在前面补一个空格。
     pub fn line(&self, shell: Shell) -> String {
+        let command = shell.callable(&self.command);
         if self.prompt_via(shell) == PromptVia::Paste {
-            return self.command.clone();
+            return command;
         }
-        let (command, reference) = (&self.command, shell.prompt_ref());
+        let reference = shell.prompt_ref();
         let spaced = shell.def().spaced.replace("{name}", PROMPT_ENV);
         match self.prompt_place() {
             Place::Dashes => format!("{command} -- {reference}"),
@@ -1048,6 +1093,41 @@ mod tests {
             Shell::PowerShell.args_line(&argv(&["a b", "c"])).unwrap(),
             "'a b' c"
         );
+    }
+
+    #[test]
+    fn 命令里程序的路径加了引号_照各家_shell_的写法运行() {
+        let typed = |shell: Shell, command: &str| {
+            Launch {
+                command: command.into(),
+                prompt: PromptVia::Paste,
+                prompt_flag: String::new(),
+                exits: false,
+            }
+            .line(shell)
+        };
+        let nu = crate::shell::tests::install(crate::shell::tests::nu());
+        let command = r#""C:/my bin/claude.exe" --model opus"#;
+        assert_eq!(
+            typed(Shell::PowerShell, command),
+            "& 'C:/my bin/claude.exe' --model opus"
+        );
+        assert_eq!(typed(nu, command), "^'C:/my bin/claude.exe' --model opus");
+        assert_eq!(typed(Shell::Posix, command), command);
+        assert_eq!(typed(Shell::Cmd, command), command);
+        // 前面设着变量的（输入前会提出来）、写着 .exe 的别的程序
+        assert_eq!(
+            typed(Shell::PowerShell, "CODEX_HOME=~/b 'D:/a b/codex'"),
+            "CODEX_HOME=~/b & 'D:/a b/codex'"
+        );
+        assert_eq!(
+            typed(Shell::PowerShell, r"'D:\a b\tool.exe' x"),
+            r"& 'D:\a b\tool.exe' x"
+        );
+        // 一句文字、已经写着调用运算符的、不加引号的原样
+        for kept in ["\"看改动\" | clip", "& 'D:/a b/claude.exe'", "claude 'a b'"] {
+            assert_eq!(typed(Shell::PowerShell, kept), kept);
+        }
     }
 
     fn line(base: &str, model: &str, effort: &str, confirm: Confirm) -> String {

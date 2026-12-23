@@ -48,7 +48,7 @@ use crate::out::Outbox;
 #[cfg(windows)]
 pub use programs::process_image;
 pub use programs::{
-    Procs, descendants, descends, process_args, process_cwd, process_env, process_name,
+    Procs, descendants, descends, find_program, is_program, process_args, process_cwd, process_env,
     process_started, process_var, started_as, tree_memory,
 };
 use screen::Screen;

@@ -6,13 +6,17 @@
 //!   哪个配置目录，界面上问要不要填进去。只认写法简单的，认不出就不提示。
 //! - 登录状态、账号（[`account`]）：像在终端里那样带着配置目录运行各家查登录的命令。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use fr_core::preset::Preset;
 use fr_core::program::{Program, Status as Check};
 use fr_core::programs::{Home, Homes, HomesAsk, Inspected, Login, plan_label};
+use fr_core::protocol::SessionStart;
+use fr_core::task;
+use serde::{Deserialize, Serialize};
 
 use crate::sync::LockExt as _;
 
@@ -102,6 +106,173 @@ pub(crate) fn dir_of(program: Program, command: &str) -> Option<PathBuf> {
         Some((_, home)) => resolve(&home),
         None => default_dir(program),
     }
+}
+
+/// 会话里的程序是用哪个账号、要不要确认跑着的。同一家程序几个账号各用一个配置目录：休眠恢复、归档「继续」照它
+/// （[`start_of`]），不然会接到默认的那个账号上。开会话的预设说不准：普通终端里手动运行的没有预设，从预设开的
+/// 也可能退出来换一个账号。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Used {
+    /// 用着哪几个目录（程序表的 [`Program::config_vars`]）：变量名 → 目录，没设的、就是默认的是空串
+    dirs: BTreeMap<String, String>,
+    /// 参数里没有「全部跳过」确认的那个（[`skip_all`]），恢复时也不带。读不到参数的算有
+    #[serde(default)]
+    asks: bool,
+}
+
+impl Used {
+    /// 进程 `pid`（参数是 `argv`）的。读不到它的环境（进程没了、macOS）是 None。
+    pub(crate) fn of(program: Program, pid: u32, argv: &[String]) -> Option<Used> {
+        let settings = match program.settings {
+            true => task::settings_env(argv, crate::term::process_cwd(pid).as_deref()),
+            false => Vec::new(),
+        };
+        let dirs = (program.config_vars()).map(|var| {
+            let value = match last(&settings, var) {
+                Some(set) => set.to_string(),
+                None => crate::term::process_var(pid, var)?.unwrap_or_default(),
+            };
+            Some((var.to_string(), tidy(program, var, &value)))
+        });
+        Some(Used {
+            dirs: dirs.collect::<Option<_>>()?,
+            asks: !argv.is_empty() && skip_all(program, argv).is_none(),
+        })
+    }
+
+    /// 配置目录，见 [`plain`]。
+    pub(crate) fn home(&self, program: Program) -> String {
+        (program.config_env)
+            .and_then(|var| self.dirs.get(var).cloned())
+            .unwrap_or_default()
+    }
+
+    /// 命令 `command` 换成这样跑：目录写得不一样的换掉，要确认的去掉「全部跳过」的参数，别的原样。换不了的是
+    /// None：`--settings` 里写着别的目录（它比前面的变量优先）；写着别的目录的包装脚本（多半是照脚本里设的填的，
+    /// 换了前面的不管用）。
+    fn set_in(&self, program: Program, command: &str) -> Option<String> {
+        let settings = match program.settings {
+            true => task::command_settings_env(command, None),
+            false => Vec::new(),
+        };
+        let wraps = Program::of_command(&task::shown_command(command)) != Some(program);
+        let mut command = command.to_string();
+        for (var, used) in &self.dirs {
+            let same = |set: &str| tidy(program, var, set) == *used;
+            if let Some(set) = last(&settings, var) {
+                match same(set) {
+                    true => continue,
+                    false => return None,
+                }
+            }
+            let env = task::command_env(&command);
+            let written = last(&env, var).unwrap_or_default();
+            // 不是绝对路径的，写进命令也说不准是哪儿
+            if same(written) || (!used.is_empty() && resolve(used).is_none()) {
+                continue;
+            }
+            if wraps && !written.is_empty() {
+                return None;
+            }
+            command = task::without_env(&command, &[var]);
+            if !used.is_empty() {
+                command = format!("{} {command}", task::env_word(var, used));
+            }
+        }
+        if self.asks {
+            let words = task::word_spans(&command);
+            let texts: Vec<String> = words.iter().map(|(_, _, word)| word.clone()).collect();
+            if let Some(skip) = skip_all(program, &texts) {
+                let drop: Vec<bool> = (0..words.len()).map(|at| skip.contains(&at)).collect();
+                command = task::drop_words(&command, &words, &drop);
+            }
+        }
+        Some(command)
+    }
+
+    /// 都是默认的目录。
+    fn plain(&self) -> bool {
+        self.dirs.values().all(String::is_empty)
+    }
+}
+
+/// 参数 `words` 里这家程序「全部跳过」确认的（[`fr_core::program::Args::confirm`]）是第几个到第几个。
+fn skip_all(program: Program, words: &[String]) -> Option<std::ops::Range<usize>> {
+    let skip: Vec<&str> = program.args()?.confirm[3]?.split_whitespace().collect();
+    let at = (words.windows(skip.len())).position(|some| some == skip.as_slice())?;
+    Some(at..at + skip.len())
+}
+
+/// `env` 里变量 `var` 的值，后写的算。
+fn last<'a>(env: &'a [(String, String)], var: &str) -> Option<&'a str> {
+    (env.iter().rev())
+        .find(|(name, _)| name == var)
+        .map(|(_, value)| value.as_str())
+}
+
+/// 目录统一成一种写法：配置目录见 [`plain`]，别的（[`fr_core::program::Spec::config_also`]）没有默认的。
+fn tidy(program: Program, var: &str, value: &str) -> String {
+    match program.config_env == Some(var) {
+        true => plain(program, value),
+        false => resolve(value).map_or_else(
+            || value.to_string(),
+            |dir| shown(&dir).trim_end_matches(['/', '\\']).to_string(),
+        ),
+    }
+}
+
+/// 接着会话里的程序 `program`（`claude` 这样）时照哪条命令开，再换成它跑着的样子（`used`，见 [`Used::set_in`]）：
+///
+/// - 开会话的 `own`，运行的是这个程序的。在运行环境里的原样：里面的目录和外面的对不上。
+/// - 手动运行的：用着默认目录的照这个程序内置的预设；用着别的目录的照用同一个目录的预设（同一个账号，可能是
+///   包装脚本，还设了别的），没有的同默认的。都不放进运行环境。
+/// - 不知道跑着的样子（`used` 是 None）照这个程序的预设，`presets` 里的优先。
+pub(crate) fn start_of(
+    own: Option<SessionStart>,
+    program: &str,
+    used: Option<&Used>,
+    presets: &[Preset],
+) -> Option<SessionStart> {
+    let runs = |command: &str| fr_core::preset::program_of(command) == program;
+    let own = own.filter(|start| runs(&start.command));
+    if own.as_ref().is_some_and(|start| start.runner.is_some()) {
+        return own;
+    }
+    let outside = |preset: &Preset| SessionStart {
+        runner: None,
+        ..SessionStart::of(preset)
+    };
+    let any = || fr_core::session_name::program_start(&[program.to_string()], presets);
+    let (Some(known), Some(used)) = (Program::by_bin(program), used) else {
+        return own.or_else(any);
+    };
+    let with = |start: SessionStart| {
+        let command = used.set_in(known, &start.command)?;
+        Some(SessionStart { command, ..start })
+    };
+    // 别的预设里写着「全部跳过」的不拿来用：手动运行的不一定要这样
+    let same = |preset: &&Preset| {
+        let run = preset.run();
+        let words: Vec<String> = (task::word_spans(&run).into_iter())
+            .map(|(_, _, word)| word)
+            .collect();
+        runs(&run)
+            && skip_all(known, &words).is_none()
+            && used.set_in(known, &run).as_ref() == Some(&run)
+    };
+    own.and_then(with)
+        .or_else(|| {
+            (presets.iter().filter(|_| !used.plain()))
+                .find(same)
+                .map(outside)
+        })
+        .or_else(|| {
+            let builtins = fr_core::preset::builtins();
+            let builtin = builtins.iter().find(|preset| runs(&preset.run()));
+            with(outside(builtin?))
+        })
+        .or_else(|| with(SessionStart::command(program)))
+        .or_else(any)
 }
 
 /// 目录里有没有这家程序的配置（主目录下名字相近的目录不一定是它的）。
@@ -539,6 +710,135 @@ fn script_home(text: &str, var: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DIR: &str = "CLAUDE_CONFIG_DIR";
+
+    fn used(dir: &str, asks: bool) -> Used {
+        Used {
+            dirs: [(DIR.to_string(), tidy(Program::CLAUDE, DIR, dir))].into(),
+            asks,
+        }
+    }
+
+    fn command(own: &str, used: &Used, presets: &[Preset]) -> String {
+        let own = (!own.is_empty()).then(|| SessionStart::command(own));
+        start_of(own, "claude", Some(used), presets)
+            .unwrap()
+            .command
+    }
+
+    fn preset(id: &str, command: &str, home: &str) -> Preset {
+        Preset {
+            id: format!("custom-{id}"),
+            name: id.to_string(),
+            command: command.to_string(),
+            home: home.to_string(),
+            ..fr_core::preset::builtin_of("claude").unwrap()
+        }
+    }
+
+    #[test]
+    fn 接着会话里的程序_照它用着的账号开() {
+        let (b, plain) = (used("~/.claude-b", false), used("", false));
+        let own = "CLAUDE_CONFIG_DIR=~/.claude-b claude --model opus";
+        assert_eq!(command(own, &b, &[]), own, "没换的原样");
+        assert_eq!(command(own, &plain, &[]), "claude --model opus");
+        assert_eq!(command("claude --model opus", &b, &[]), own);
+        // 引用着主目录的也是同一个
+        let home = "CLAUDE_CONFIG_DIR=$HOME/.claude-b/ claude";
+        assert_eq!(command(home, &b, &[]), home);
+        // 路径里有空格的加引号
+        let spaced = used("~/my claude", false);
+        assert_eq!(
+            command("claude", &spaced, &[]),
+            r#"CLAUDE_CONFIG_DIR="$HOME/my claude" claude"#
+        );
+        // `--settings` 里写死了别的、包装脚本写着别的：命令前面换了也不管用，不照它
+        let bare = "CLAUDE_CONFIG_DIR=~/.claude-b claude";
+        let fixed = r#"claude --settings '{"env":{"CLAUDE_CONFIG_DIR":"~/.claude-c"}}'"#;
+        assert_eq!(command(fixed, &b, &[]), bare);
+        assert_eq!(command(fixed, &used("~/.claude-c", false), &[]), fixed);
+        let script = "KUAI_PROGRAM=claude CLAUDE_CONFIG_DIR=~/.claude-c claude-c";
+        assert_eq!(command(script, &b, &[]), bare);
+        assert_eq!(command(script, &used("~/.claude-c", false), &[]), script);
+        // 不是绝对路径的说不准是哪儿，不写进去
+        assert_eq!(command("claude", &used("conf", false), &[]), "claude");
+    }
+
+    #[test]
+    fn 手动运行的_照用同一个目录的预设() {
+        let (b, plain) = (used("~/.claude-b", false), used("", false));
+        let skip = "claude --dangerously-skip-permissions";
+        let presets = [
+            preset("跳过", skip, "~/.claude-b"),
+            preset("乙", "claude --model opus", "~/.claude-b"),
+            preset("默认", "claude --model haiku", ""),
+        ];
+        let start = start_of(None, "claude", Some(&b), &presets).unwrap();
+        assert_eq!(start.name, "乙", "写着「全部跳过」的不拿来用");
+        assert_eq!(
+            start.command,
+            "CLAUDE_CONFIG_DIR=~/.claude-b claude --model opus"
+        );
+        // 默认目录的照内置的预设，不照自己加的
+        let start = start_of(None, "claude", Some(&plain), &presets).unwrap();
+        assert_eq!(start.command, "claude");
+        // 没有用这个目录的预设
+        let other = used("~/.claude-z", false);
+        assert_eq!(
+            command("", &other, &presets),
+            "CLAUDE_CONFIG_DIR=~/.claude-z claude"
+        );
+        // 开会话的是别的程序：当作手动运行的
+        assert_eq!(command("codex", &plain, &presets), "claude");
+        // 不知道用着哪个：照开它的，没有的照这个程序的预设
+        let own = SessionStart::command("claude --model opus");
+        let kept = start_of(Some(own.clone()), "claude", None, &presets);
+        assert_eq!(kept, Some(own));
+        assert!(start_of(None, "claude", None, &presets).is_some());
+    }
+
+    #[test]
+    fn 重新运行时要确认的_恢复也不带全部跳过() {
+        let own = "claude --dangerously-skip-permissions --model opus";
+        assert_eq!(command(own, &used("", false), &[]), own);
+        assert_eq!(command(own, &used("", true), &[]), "claude --model opus");
+        let b = used("~/.claude-b", true);
+        assert_eq!(
+            command(own, &b, &[]),
+            "CLAUDE_CONFIG_DIR=~/.claude-b claude --model opus"
+        );
+        // 在运行环境里的原样：里面的目录和外面的对不上
+        let boxed = SessionStart {
+            runner: Some(fr_core::runners::Picked {
+                runner: "docker-runner/image".into(),
+                ..Default::default()
+            }),
+            ..SessionStart::command(own)
+        };
+        let kept = start_of(Some(boxed.clone()), "claude", Some(&b), &[]);
+        assert_eq!(kept, Some(boxed));
+    }
+
+    #[test]
+    #[cfg(any(windows, target_os = "linux"))]
+    fn 读得到在跑的进程用着哪个目录() {
+        let argv = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        let of = |args: &[&str]| Used::of(Program::CLAUDE, std::process::id(), &argv(args));
+        let asks = of(&["claude"]).unwrap();
+        assert!(asks.asks);
+        assert!(asks.dirs.contains_key(DIR));
+        assert!(
+            !of(&["claude", "--dangerously-skip-permissions"])
+                .unwrap()
+                .asks
+        );
+        // `--settings` 里的优先
+        let set = r#"{"env":{"CLAUDE_CONFIG_DIR":"~/.claude-b"}}"#;
+        let set = of(&["claude", "--settings", set]).unwrap();
+        assert_eq!(set.home(Program::CLAUDE), "~/.claude-b");
+        assert!(!of(&[]).unwrap().asks, "读不到参数的不说它要确认");
+    }
 
     #[test]
     fn 认登录状态和账号() {

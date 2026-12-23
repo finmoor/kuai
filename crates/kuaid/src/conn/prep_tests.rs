@@ -455,3 +455,37 @@ fn 新开终端的预设命令_仓库变量照目录的仓库换() {
     // 没要求换的（Git 页换好了的、命令行给的命令）原样
     assert_eq!(run("echo $branch", false), "echo $branch");
 }
+
+#[test]
+fn 直接给命令开的会话_记下恢复时照哪条命令开() {
+    let start = |argv: &[&str]| {
+        let params = super::TermOpen {
+            argv: argv.iter().map(|arg| arg.to_string()).collect(),
+            shell: vec!["bash".into()],
+            ..Default::default()
+        };
+        super::argv_launch(params, fr_core::preset::builtins)
+            .unwrap()
+            .start
+    };
+    let claude = start(&["/opt/my bin/claude", "--model", "opus", "看看 改动"]).unwrap();
+    assert_eq!(
+        (claude.command.as_str(), claude.name.as_str()),
+        ("'/opt/my bin/claude' --model opus", "Claude Code"),
+        "第一句话说过了"
+    );
+    // 别的程序、不是开一个会话的
+    assert_eq!(start(&["npm", "test"]), None);
+    assert_eq!(start(&["claude", "mcp", "list"]), None);
+
+    // 说了从哪个预设开的照它
+    let own = super::SessionStart::command("CLAUDE_CONFIG_DIR=~/b claude");
+    let params = super::TermOpen {
+        argv: vec!["claude".into()],
+        shell: vec!["bash".into()],
+        start: Some(own.clone()),
+        ..Default::default()
+    };
+    let opened = super::argv_launch(params, || panic!("用不着预设")).unwrap();
+    assert_eq!(opened.start, Some(own));
+}
