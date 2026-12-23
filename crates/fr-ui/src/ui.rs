@@ -557,6 +557,20 @@ pub fn plugin_mark(svg_text: &str, size: f32, color: Hsla) -> AnyElement {
     }
 }
 
+/// 管理的主机怎么接入（[`fr_front::servers::ServerWay`]）的图标：SSH 是主机图标，插件接入的画它自己的，缺插件的画
+/// 断开的插头。`way` 是（`插件/编号`，SVG，缺插件）。
+pub fn reach_mark(way: (&str, &str, bool), size: f32, color: Hsla) -> AnyElement {
+    let glyph = |name: IconName| {
+        let icon = Icon::new(name).size(px(size)).flex_none();
+        icon.text_color(color).into_any_element()
+    };
+    match way {
+        (_, _, true) => glyph(IconName::Unplug),
+        ("", ..) => glyph(IconName::Server),
+        (_, icon, false) => plugin_mark(icon, size, color),
+    }
+}
+
 /// 仓库色块的颜色（会话页左栏、顶栏）：按名字分，同一个名字颜色不变。深色用亮一档的，浅色用深一档的。
 pub(crate) fn repo_color(name: &str, cx: &App) -> Hsla {
     const DARK: [u32; REPO_HUES] = [

@@ -225,6 +225,11 @@ impl AppState {
         self.settings.server(id)
     }
 
+    /// 窗口看的主机 `id` 不在了：移除了，或者来源不再列出它。
+    pub fn server_gone(&self, id: &str) -> bool {
+        id != LOCAL && self.settings.surely_gone(id)
+    }
+
     /// 主机 `id` 依次经过的跳板机的 id 和名字：本机的 kuaid 连它、转发它的端口时替哪台跳板机问的话，
     /// 照这个写明。
     pub(crate) fn host_jumps(&self, id: &str) -> Vec<(String, String)> {
@@ -776,8 +781,10 @@ impl AppState {
         let Some(local) = self.machines.get(LOCAL) else {
             return;
         };
-        let old = self.settings.servers().to_vec();
-        if !self.settings.set_servers(&local.store.servers, confirmed) {
+        let old: Vec<Server> = self.settings.every_server().cloned().collect();
+        // 不是 kuaid 推来的（直接读的状态文件）里没有自动列出的：照原来的
+        let found = local.heard && self.settings.set_found(&local.store.found);
+        if !self.settings.set_servers(&local.store.servers, confirmed) && !found {
             return;
         }
         self.servers_changed(&old, cx);
@@ -795,7 +802,7 @@ impl AppState {
     ///
     /// 这几种情况下开着的端口转发由本机的 kuaid 停掉（它照名单起的，名单一变就知道）。
     fn servers_changed(&mut self, old: &[Server], cx: &mut Context<Self>) {
-        let now = self.settings.servers().to_vec();
+        let now: Vec<Server> = self.settings.every_server().cloned().collect();
         let stored = |list: &[Server]| -> Vec<fr_core::store::Server> {
             list.iter().map(Server::stored).collect()
         };

@@ -273,7 +273,7 @@ impl AppState {
 
     /// 找一条映射：它在哪台服务器上。
     pub(crate) fn mapping(&self, id: &str) -> Option<(&Server, &Mapping)> {
-        self.settings.servers().iter().find_map(|server| {
+        self.settings.every_server().find_map(|server| {
             let mapping = server.mappings.iter().find(|m| m.id == id)?;
             Some((server, mapping))
         })
@@ -566,8 +566,7 @@ impl AppState {
     fn mount_all_ready(&mut self, cx: &mut Context<Self>) {
         let ready: Vec<String> = self
             .settings
-            .servers()
-            .iter()
+            .every_server()
             .filter(|server| {
                 matches!(
                     self.status(&server.id),

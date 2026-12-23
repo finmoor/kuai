@@ -119,6 +119,8 @@ pub struct Machine {
     pub live: bool,
     /// 那台电脑是 Windows（它自己的仓库路径在文件里是反斜杠）
     pub windows: bool,
+    /// 是它的 kuaid 给的，不是从状态文件读的（没有插件自动列出的主机）
+    pub(crate) heard: bool,
 }
 
 impl Machine {
@@ -127,6 +129,7 @@ impl Machine {
             store,
             live: true,
             windows,
+            heard: false,
         }
     }
 }
@@ -278,8 +281,8 @@ pub struct Identities<'a> {
     pub(crate) local: Option<&'a str>,
     /// 这次运行里连上的各台握手时报的
     pub(crate) live: &'a HashMap<String, String>,
-    /// 本机配置的服务器（记着上次连上时报的）
-    pub(crate) servers: &'a [crate::settings::Server],
+    /// 本机配置的服务器（记着上次连上时报的），插件自动列出的在后面
+    pub(crate) servers: Vec<&'a crate::settings::Server>,
     /// 各台电脑保存的东西：它们配置的服务器也记着各是哪台
     pub(crate) machines: &'a HashMap<String, Machine>,
 }
@@ -413,12 +416,12 @@ impl Identities<'_> {
     /// 跟在它下面，认出来是本机、是它自己或者本机直接配置了的那台的不列。
     pub(crate) fn machine_keys(&self) -> Vec<String> {
         let mut keys = vec![LOCAL.to_string()];
-        for server in self.servers {
+        for server in &self.servers {
             keys.push(server.id.clone());
             let Some(loaded) = self.machines.get(&server.id) else {
                 continue;
             };
-            for relayed in &loaded.store.servers {
+            for relayed in loaded.store.every_server() {
                 let key = relay_key(&server.id, &relayed.id);
                 if !self.duplicate(&key) {
                     keys.push(key);
@@ -709,7 +712,7 @@ impl AppState {
         .detach();
     }
 
-    /// 启动时连上设了「启动时自动连接」的主机（默认都设着），它们的仓库、工作区、终端不用等人去点
+    /// 启动时连上设了「启动时自动连接」的主机（默认都设着；插件自动列出的不连），它们的仓库、工作区、终端不用等人去点
     /// 「连接」才有。不弹窗：存着密码、用得了密钥的连得上；要问密码的这一次算连不上，卡片上有「重试」。
     /// 用密码登录又没存密码的肯定要问，不去连（存没存要问本机的 kuaid，等它连上）。
     fn auto_connect(&mut self, cx: &mut Context<Self>) {
@@ -763,7 +766,7 @@ impl AppState {
         Identities {
             local: self.local_machine.as_deref(),
             live: &self.machine_ids,
-            servers: self.settings.servers(),
+            servers: self.settings.every_server().collect(),
             machines: &self.machines,
         }
     }
@@ -1207,7 +1210,8 @@ impl AppState {
             && split_relay(key).is_none()
             && let Some(old) = self.machines.get(key)
         {
-            for server in changed_routes(&old.store.servers, &store.servers) {
+            let every = |store: &Store| -> Vec<_> { store.every_server().cloned().collect() };
+            for server in changed_routes(&every(&old.store), &every(&store)) {
                 let relayed = relay_key(key, &server);
                 self.forget_target(&relayed, false, cx);
                 if self.settings.current.machine == relayed {
@@ -1215,12 +1219,14 @@ impl AppState {
                 }
             }
         }
+        let heard = self.links.get(key).is_some_and(|conn| conn.is_alive());
         let machine = self
             .machines
             .entry(key.to_string())
             .or_insert_with(|| Machine::new(Store::default(), windows));
         machine.store = store;
         machine.live = true;
+        machine.heard = heard;
         if key == LOCAL {
             fr_core::git::set_proxy(machine.store.proxy().as_ref());
         }
@@ -1408,9 +1414,13 @@ impl AppState {
                 .get(via)
                 .and_then(|machine| machine.store.server(server))
                 .map_or_else(|| "?".into(), |server| server.name.clone().into()),
-            None => self
-                .server(key)
-                .map_or_else(|| "?".into(), |server| server.name.clone().into()),
+            None => match self.server(key) {
+                Some(server) => server.name.clone().into(),
+                // 自动列出的还没列到：编号的最后一段
+                None => {
+                    (key.splitn(3, '.').nth(2)).map_or("?".into(), |own| own.to_string().into())
+                }
+            },
         }
     }
 
@@ -2090,7 +2100,7 @@ mod tests {
             Identities {
                 local: Some(L),
                 live: &self.live,
-                servers: &self.servers,
+                servers: self.servers.iter().collect(),
                 machines: &self.machines,
             }
         }
