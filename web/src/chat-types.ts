@@ -81,7 +81,7 @@ export type ChatRow =
   | { kind: "run"; key: string; line: LineView; steps: StepView[] }
   | { kind: "answer"; key: string; md: string }
   | { kind: "plan"; key: string; md: string }
-  | { kind: "copy"; key: string; text: string }
+  | { kind: "copy"; key: string; text: string; item: string }
   | { kind: "changes"; key: string; files: FileView[] }
   | { kind: "notice"; key: string; text: string; warn: boolean }
   | { kind: "error"; key: string; text: string; title: string }

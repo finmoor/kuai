@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { Zoom } from "./attach";
 import { Diff, Markdown } from "./ChatRows";
 import { readAll } from "./filesState";
+import { openUrl } from "./hostUrl";
 import { t, tf } from "./i18n";
 import { Icon } from "./icons";
 import { openPath } from "./openPath";
@@ -18,13 +19,6 @@ import "./pluginView.css";
 /** 插件的内容里能用的图标（清单见 `fr_core::view::ICONS`）。 */
 export function ViewIcon(props: { name: string; class?: string }) {
   return <svg viewBox="0 0 24 24" class={props.class} aria-hidden="true" dangerouslySetInnerHTML={{ __html: PLUGIN_ICONS[props.name] ?? "" }} />;
-}
-
-/** 插件自己的图标（页面、面板的标签）：单色的，照字的颜色上色；没给的画通用的。 */
-export function PluginMark(props: { svg: string }) {
-  if (!props.svg) return <Icon name="pkg" />;
-  const image = `url("data:image/svg+xml,${encodeURIComponent(props.svg)}")`;
-  return <i class="pmark" aria-hidden="true" style={{ maskImage: image, WebkitMaskImage: image }} />;
 }
 
 export function StatusDot(props: { status: ViewItem["status"]; title?: string }) {
@@ -89,7 +83,7 @@ export function ViewButtonOne(props: { button: ViewButton; item?: string; on: Ac
 }
 
 export function goTo(goes: ViewGoes): void {
-  if (goes.to === "url") window.open(goes.url, "_blank", "noopener");
+  if (goes.to === "url") openUrl(goes.url);
   else if (goes.to === "session") openSession(goes.session);
   else openPath(goes.path, { dir: false }).catch((err) => fail(reason(err)));
 }
@@ -108,7 +102,14 @@ function ListRow(props: { item: ViewItem }) {
   );
   if (goes?.to === "url") {
     return (
-      <a class="pv-li" href={goes.url} target="_blank" rel="noopener noreferrer" title={item.tip}>
+      <a
+        class="pv-li"
+        href={goes.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={item.tip}
+        onClick={(event) => (event.preventDefault(), openUrl(goes.url))}
+      >
         {body}
       </a>
     );

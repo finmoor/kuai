@@ -1,4 +1,4 @@
-// 待办：标题栏里的一个页面，会话、文件、仓库、消息菜单里的「添加待办…」，对话输入框里的 `/todo 买菜`，快速打开里
+// 待办：标题栏里的一个页面，会话、文件、仓库、消息、网址菜单里的「添加待办…」，对话输入框里的 `/todo 买菜`，快速打开里
 // 的「打开待办」「清空已完成的待办…」。
 "use strict";
 
@@ -150,7 +150,8 @@ const board = pages({
         const en = english(by);
         const { text } = await askUser(by, {
           title: en ? "Edit to-do" : "修改待办",
-          fields: [field(en, { default: known(item).text })],
+          fields: [field(en)],
+          values: { text: known(item).text },
           confirm: en ? "Save" : "保存",
         });
         // 等他填的时候可能被别处删了
@@ -165,7 +166,7 @@ const board = pages({
   },
 });
 
-/** 问一句，记下是从哪加的。从消息加的先填上那条消息；`/todo` 后面写了字的不用问。 */
+/** 问一句，记下是从哪加的。从消息、网址加的先填上它；`/todo` 后面写了字的不用问。 */
 async function add({ target, by }) {
   const en = english(by);
   const given = target.kind === "input" ? target.text : "";
@@ -173,15 +174,17 @@ async function add({ target, by }) {
     ? { text: given }
     : await askUser(by, {
         title: en ? "Add to-do" : "添加待办",
-        fields: [field(en, target.kind === "message" ? { default: tidy(target.text ?? "") } : {})],
+        fields: [field(en)],
+        values: { text: { message: tidy(target.text ?? ""), link: target.url }[target.kind] ?? "" },
         confirm: en ? "Add" : "添加",
       });
   const file = target.kind === "file";
   const repo = repoOf(file ? path.dirname(target.path) : target.path);
-  const from = target.session
-    ? { kind: "session", name: target.name }
-    : file
-      ? { kind: "file", name: path.relative(repo || path.dirname(target.path), target.path) }
+  const line = target.line ? `:${target.line}` : "";
+  const from = file
+    ? { kind: "file", name: path.relative(repo || path.dirname(target.path), target.path) + line }
+    : target.session
+      ? { kind: "session", name: target.name }
       : null;
   if (!list.add({ text, repo, from }, Date.now())) return {};
   store();

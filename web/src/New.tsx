@@ -229,7 +229,7 @@ export function NewPage(props: { dir?: string }) {
   }, [text, takesText]);
 
   const repo = form?.repos.find((one) => one.listed && one.path === dir) ?? null;
-  const menu = useTokenMenu(text, caret, asChat ? (choices?.commands ?? []) : [], dir, asChat);
+  const menu = useTokenMenu({ text, caret, commands: asChat ? (choices?.commands ?? []) : [], cwd: dir, off: !asChat });
   const take = (index: number) => {
     const next = menu.take(index);
     if (!next) return;

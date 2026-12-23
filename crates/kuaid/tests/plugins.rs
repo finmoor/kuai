@@ -3234,7 +3234,7 @@ fn 命令_permalink() {
     let (_, out, _) = run("--repo", &root.to_string_lossy());
     assert_eq!(out, format!("https://github.com/acme/app/tree/{commit}"));
 
-    // 提交、分支的；指着文件的链接换成网页链接，带行号
+    // 提交、分支的；终端、对话里认出来的路径带行号
     let root_text = root.to_string_lossy().into_owned();
     let on = |more: &[&str]| {
         let args = ["plugin", "run", "permalink/copy", "--repo", &root_text];
@@ -3248,13 +3248,15 @@ fn 命令_permalink() {
     assert!(out.contains("此分支尚未推送"), "{out}");
     assert!(out.ends_with(&format!("{app}/tree/feat/a")), "{out}");
     let term = home.kuai(&["session", "new", "-q"]);
-    let link = |link: &str| {
+    let on = |more: [&str; 2]| {
         let args = ["plugin", "run", "permalink/copy", "--session", &term];
-        home.kuai(&[&args[..], &["--link", link]].concat())
+        home.run(&[&args[..], &more].concat())
     };
     let line = format!("{app}/blob/{commit}/src/%E4%B8%BB%20%E9%A1%B5.rs#L3");
-    assert_eq!(link(&format!("{file}:3")), line);
-    assert_eq!(link("https://a.example/x"), "https://a.example/x");
+    let (ok, out, err) = on(["--file", &format!("{file}:3")]);
+    assert!(ok && out == line, "{out}{err}");
+    let (ok, _, err) = on(["--link", "https://a.example/x"]);
+    assert!(!ok && err.contains("此命令不适用于所选对象"), "{err}");
 
     // 自己搭的服务器认不出是哪种，在设置里选
     git(
@@ -3352,6 +3354,13 @@ fn 链接识别_issue_links() {
     };
     let (ok, out, err) = open("issue-links/commit", short);
     assert!(ok && out.contains(&commit), "{out}{err}");
+    // `{web}` 也照会话的目录；没说是哪的没有
+    let web = |ask: Value| home.json(&["api", "plugin.link.web", &ask.to_string()])["web"].clone();
+    let page = "https://git.example.com/acme/app";
+    assert_eq!(web(json!({ "session": term })), page);
+    assert_eq!(web(json!({ "session": term, "cwd": "" })), page);
+    assert_eq!(web(json!({ "cwd": dir })), page);
+    assert_eq!(web(json!({ "session": "", "cwd": "" })), "");
     // 各端报的字对不上正则的不交给插件；写了网址的不用问
     assert!(!open("issue-links/commit", &format!("{short} --output=x")).0);
     assert!(!open("issue-links/ticket", "CORE-7").0);

@@ -1,6 +1,8 @@
 // 所有提交：上面是提交图和列表（只画看得见的那几行），下面是选中提交的说明、文件和改动。
 import { signal } from "@preact/signals";
 import { customItems } from "./gitCustom";
+import { LinkedText } from "./links";
+import { commandItems } from "./pluginCommands";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useKey } from "./keys";
 import { Icon } from "./icons";
@@ -407,6 +409,7 @@ export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "paren
     ...patchItems({ kind: "commits", ids: [row.id] }),
     ...(web.length > 0 ? [{ sep: true } as MenuEntry, ...web] : []),
     ...customItems("commit", { sha: row.id }),
+    ...commandItems({ kind: "commit", path: repo, commit: row.id }),
   );
   return items;
 }
@@ -1288,7 +1291,9 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string; ol
             </span>
           </div>
         </div>
-        <div class="msg">{message}</div>
+        <div class="msg">
+          <LinkedText text={message} cwd={path} />
+        </div>
         <div class="hln" />
         <div class="kvs" style={`--kw: ${labelW}px`}>
           {/* 提交者和作者不同（改写过历史、别人代提交）时写出来（同电脑版） */}

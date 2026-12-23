@@ -633,24 +633,21 @@ fn target(on: super::args::RunOn) -> Result<api::Target> {
     } else if let Some(item) = on.message {
         target.item = item;
         "message"
-    } else if let Some(link) = on.link {
-        // `src/main.rs:12`；`C:\\a` 后面不是数字
-        let (file, line) = (link.rsplit_once(':'))
-            .and_then(|(file, line)| Some((file, line.parse().ok()?)))
-            .unwrap_or((&link, 0));
-        match link.contains("://") {
-            true => target.url = link,
-            false => (target.file, target.line) = (absolute(file), line),
-        }
+    } else if let Some(url) = on.link {
+        target.url = url;
         "link"
     } else if let Some(text) = on.input {
         target.text = text;
         "input"
+    } else if let Some(file) = on.file {
+        // `src/main.rs:12`；`C:\\a` 后面不是数字
+        let (path, line) = (file.rsplit_once(':'))
+            .and_then(|(path, line)| Some((path, line.parse().ok()?)))
+            .unwrap_or((&file, 0));
+        (target.path, target.line) = (absolute(path), line);
+        "file"
     } else if !target.session.is_empty() {
         "session"
-    } else if let Some(file) = on.file {
-        target.path = absolute(&file);
-        "file"
     } else if let Some(commit) = on.commit {
         (target.path, target.commit) = (repo(on.repo), commit);
         "commit"

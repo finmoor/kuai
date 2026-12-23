@@ -1,11 +1,14 @@
-// 对话回复里的链接：核心把问过确实在的路径改写成 `kuai:` 地址（`fr-web/src/links.rs`），这里去问主机、
-// 点了打开。单击：仓库里的文件到文件页打开（带行号的跳到那一行），目录在文件页里展开，网址在新标签页
-// 打开；右键出菜单。在哪个仓库里、不在仓库里怎么打开见 openPath.ts。终端里 Ctrl+单击的网址、路径
-// （`termLink`）同样打开。
+// 对话回复里的链接：核心把问过确实在的路径、插件加的改写成 `kuai:` 地址（`fr-front/src/links.rs`），这里去问
+// 主机、点了打开。单击：仓库里的文件到文件页打开（带行号的跳到那一行），目录在文件页里展开，网址在新标签页
+// 打开，插件加的没写网址的交给插件（links.tsx）；右键出菜单，最下面是插件的命令。在哪个仓库里、不在仓库里怎么
+// 打开见 openPath.ts。终端里 Ctrl+单击的（`termLink`）同样打开。
 import type { Chat } from "./core/fr_web";
 import { download, type FsStat } from "./filesState";
+import { openUrl } from "./hostUrl";
 import { t, tf } from "./i18n";
+import { openRule, ruleItems, urlItems, type RuleLink } from "./links";
 import { locate, openPath } from "./openPath";
+import { commandItems, commandsAt } from "./pluginCommands";
 import { call } from "./state";
 import { fail, menuAt, type MenuEntry } from "./ui";
 
@@ -18,7 +21,15 @@ type LinkOpen =
   | { kind: "url"; shown: string; url: string }
   | { kind: "repo"; shown: string; root: string; path: string; line: number | null; col: number | null; dir: boolean }
   | { kind: "outside"; shown: string; path: string; line: number | null; col: number | null; dir: boolean }
+  | ({ kind: "rule" } & RuleLink)
   | { kind: "ask"; shown: string; path: string };
+
+/** 链接在哪个会话里：插件的命令、插件打开的都对着它。只看的记录（归档、任务的运行）没有会话。 */
+export interface LinkAt {
+  session?: string;
+  /** SSH 会话里的：不给插件的命令，本机网址是那台 SSH 主机的 */
+  ssh?: boolean;
+}
 
 /** 同时问几个路径 */
 const WORKERS = 6;
@@ -81,17 +92,14 @@ function full(open: Place): string {
 
 const copy = (text: string) => void navigator.clipboard?.writeText(text);
 
-function entries(open: Exclude<LinkOpen, { kind: "ask" }>): MenuEntry[] {
-  const head: MenuEntry[] = [{ text: open.shown, head: true }];
+function entries(open: Exclude<LinkOpen, { kind: "ask" }>, at: LinkAt): MenuEntry[] {
+  const session = at.ssh ? undefined : at.session;
   if (open.kind === "url") {
-    return [
-      ...head,
-      { text: t("在新标签页中打开"), icon: "ext", run: () => void window.open(open.url, "_blank", "noopener,noreferrer") },
-      { text: t("复制链接"), icon: "copy", run: () => copy(open.url) },
-    ];
+    return urlItems(open.url, session, at.ssh);
   }
+  if (open.kind === "rule") return ruleItems(open, { session: at.session });
   const items: MenuEntry[] = [
-    ...head,
+    { text: open.shown, head: true },
     open.dir
       ? { text: t("在文件页中显示"), icon: "files", run: () => void reveal(open) }
       : { text: t("在文件页中打开"), icon: "files", run: () => void reveal(open) },
@@ -99,6 +107,7 @@ function entries(open: Exclude<LinkOpen, { kind: "ask" }>): MenuEntry[] {
   if (!open.dir) items.push({ text: t("下载"), icon: "dl", run: () => void save(open) });
   items.push({ sep: true }, { text: t("复制路径"), icon: "copy", run: () => copy(full(open)) });
   if (open.kind === "repo" && open.path) items.push({ text: t("复制相对路径"), run: () => copy(open.path) });
+  if (session && !open.dir) items.push(...commandItems({ kind: "file", path: full(open), line: open.line ?? undefined, session }));
   return items;
 }
 
@@ -112,22 +121,29 @@ function opening(chat: Chat, href: string): LinkOpen | null {
   return open;
 }
 
-/** 回复里的链接上单击、中键、右键。`alive`：对话还开着；`done`：问到了新的路径，重画。 */
-export function linkEvent(chat: Chat, event: MouseEvent, alive: () => boolean, done: () => void): void {
+/** 回复里的链接上单击、中键、右键；返回是不是点在链接上。`alive`：对话还开着；`done`：问到了新的路径，重画。 */
+export function linkEvent(chat: Chat, event: MouseEvent, session: string | undefined, alive: () => boolean, done: () => void): boolean {
   const anchor = (event.target as Element | null)?.closest?.(".md a[href]");
-  if (!anchor) return;
+  if (!anchor) return false;
   const href = anchor.getAttribute("href") ?? "";
   const open = opening(chat, href);
-  if (!open) return;
-  event.preventDefault();
   const at = event.type === "contextmenu" ? { x: event.clientX, y: event.clientY } : null;
-  void follow(chat, href, open, at, alive, done);
+  if (open) {
+    event.preventDefault();
+    void follow(chat, href, open, session, at, alive, done);
+  } else if (at && session && /^https?:/i.test(href) && commandsAt("link").length > 0) {
+    // 回复里自己写的网址，有插件的命令可用
+    event.preventDefault();
+    menuAt(at.x, at.y, urlItems((anchor as HTMLAnchorElement).href, session));
+  }
+  return true;
 }
 
 async function follow(
   chat: Chat,
   href: string,
   open: LinkOpen,
+  session: string | undefined,
   at: { x: number; y: number } | null,
   alive: () => boolean,
   done: () => void,
@@ -147,11 +163,14 @@ async function follow(
     }
     open = again;
   }
-  if (at) {
-    menuAt(at.x, at.y, entries(open));
-    return;
-  }
-  if (open.kind === "url") window.open(open.url, "_blank", "noopener,noreferrer");
+  if (at) menuAt(at.x, at.y, entries(open, { session }));
+  else await go(open, { session });
+}
+
+/** 单击做的那件事。 */
+async function go(open: Exclude<LinkOpen, { kind: "ask" }>, at: LinkAt): Promise<void> {
+  if (open.kind === "url") openUrl(open.url, at.ssh);
+  else if (open.kind === "rule") await openRule(open, { session: at.session });
   else await reveal(open);
 }
 
@@ -160,16 +179,20 @@ async function follow(
 export interface TermLink {
   pieces: { row: number; start: number; end: number }[];
   shown: string;
+  /** 停在上面时的提示：插件加的写是哪个插件 */
+  tip?: string;
   targets: (
     | { kind: "url"; url: string }
+    | ({ kind: "rule" } & RuleLink)
     | { kind: "path"; shown: string; path: string; line: number | null; col: number | null; tries: LinkAsk["tries"] }
   )[];
 }
 
-/** 依次试几个写法：网址就是它；路径问主机在不在，不在的看下一个（接错了的退回只看那一行的）。 */
+/** 依次试几个写法：网址、插件加的就是它；路径问主机在不在，不在的看下一个（接错了的退回只看那一行的）。 */
 async function usable(link: TermLink): Promise<Exclude<LinkOpen, { kind: "ask" }> | null> {
   for (const target of link.targets) {
     if (target.kind === "url") return { kind: "url", shown: target.url, url: target.url };
+    if (target.kind === "rule") return target;
     const found = await probe(target);
     const one = target.tries[found.at];
     if (!one) continue;
@@ -183,13 +206,12 @@ async function usable(link: TermLink): Promise<Exclude<LinkOpen, { kind: "ask" }
 
 /** 终端里 Ctrl+单击（`at` 空着）、右键（`at` 是鼠标的位置，出菜单）链接：网址在新标签页打开，路径先问
  *  主机在不在，在的到文件页打开（同电脑版终端）。 */
-export async function termLink(link: TermLink, at?: { x: number; y: number }): Promise<void> {
+export async function termLink(link: TermLink, where: LinkAt, at?: { x: number; y: number }): Promise<void> {
   const open = await usable(link);
   if (!open) {
     fail(tf("无法打开：{path}", { path: link.shown }));
     return;
   }
-  if (at) menuAt(at.x, at.y, entries(open));
-  else if (open.kind === "url") window.open(open.url, "_blank", "noopener,noreferrer");
-  else await reveal(open);
+  if (at) menuAt(at.x, at.y, entries(open, where));
+  else await go(open, where);
 }

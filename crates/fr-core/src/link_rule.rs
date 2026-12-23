@@ -20,6 +20,8 @@ const LONGEST: usize = 32 << 10;
 const MOST: usize = 500;
 /// 记着最近这么多段字认出来的：画一行时每一格都要问一遍
 const KEPT: usize = 8;
+/// 建好的规则留着最近这么多份：几个会话各在各的仓库里
+const BUILT_MAX: usize = 32;
 
 /// 正则编译得过。
 pub fn compile(pattern: &str) -> Result<Regex, String> {
@@ -181,9 +183,34 @@ impl Rules {
         }))
     }
 
-    /// 主机 `host` 上的插件带来的，这一端上有的。
+    /// 主机 `host` 上的插件带来的，这一端上有的。没变过的给上次建好的那份，画一行问一次也不用重新编译。
     pub fn of(host: &str, program: &str, web: &str) -> Rules {
-        Rules::new(&crate::offers::of(host, "link"), program, web)
+        /// 建好的：哪台主机、哪家程序、仓库的网页，和那时的清单
+        type Built = ([String; 3], Vec<Offer>, Rules);
+        static BUILT: Mutex<VecDeque<Built>> = Mutex::new(VecDeque::new());
+        let offers = crate::offers::of(host, "link");
+        if offers.is_empty() {
+            return Rules::default();
+        }
+        let place = [host, program, web].map(str::to_string);
+        let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, rules)) = (built.iter()).find(|one| one.0 == place && one.1 == offers) {
+            return rules.clone();
+        }
+        let rules = Rules::new(&offers, program, web);
+        built.retain(|one| one.0 != place);
+        built.truncate(BUILT_MAX - 1);
+        built.push_front((place, offers, rules.clone()));
+        rules
+    }
+
+    /// 是不是同一份：建好以后没变过。
+    pub fn same(&self, other: &Rules) -> bool {
+        match (&self.0, &other.0) {
+            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+            (None, None) => true,
+            _ => false,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -228,6 +255,12 @@ impl Inner {
         hits.sort_by_key(|hit| hit.0.start);
         hits
     }
+}
+
+/// 主机 `host` 上插件加的链接里，有没有哪条的网址要用仓库的网页首页（`{web}`）。
+pub fn wants_web(host: &str) -> bool {
+    (crate::offers::of(host, "link").iter())
+        .any(|offer| matches!(&offer.what, What::Link { url, .. } if holes(url).contains(&"web")))
 }
 
 /// `text` 整段照 `pattern` 认得出时，各个括号里的字（第 1 个起；没用上的括号是空的）。点开的链接由各端报
@@ -293,6 +326,28 @@ pub(crate) mod tests {
         // 仓库没有网页：用到它的不算链接，别的照样
         let no_web = [link("issue", r"#(\d+)", "{web}/issues/{1}")];
         assert!(Rules::new(&no_web, "", "").scan("#12").is_empty());
+    }
+
+    #[test]
+    fn 清单没变的给同一份_变了重新建() {
+        let set = |offers: Vec<Offer>| {
+            let hosted = crate::program::Hosted {
+                offers,
+                ..Default::default()
+            };
+            crate::program::hosted("规则", &hosted);
+        };
+        assert!(Rules::of("规则", "", "").is_empty());
+        set(vec![link("a", "a+", "https://a.example/{0}")]);
+        let one = Rules::of("规则", "claude", "https://git.example");
+        assert!(one.same(&Rules::of("规则", "claude", "https://git.example")));
+        assert!(!one.same(&Rules::of("规则", "codex", "https://git.example")));
+        set(vec![link("a", "b+", "https://a.example/{0}")]);
+        let two = Rules::of("规则", "claude", "https://git.example");
+        assert!(!two.same(&one) && one.same(&one));
+        assert_eq!(urls(&two, "aabb"), ["bb https://a.example/bb"]);
+        set(Vec::new());
+        assert!(Rules::of("规则", "claude", "https://git.example").is_empty());
     }
 
     #[test]

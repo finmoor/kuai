@@ -48,7 +48,7 @@ export const ENTRIES: KeyEntry[] = [
   row("page.files", "page", tk("文件页"), "", ["ctrl-shift-e"], "keep"),
   row("page.terminal", "page", tk("当前仓库的会话"), tk("在会话页和之前的页面之间切换"), ["ctrl-`"], "keep"),
   row("page.hub", "page", tk("会话页"), "", ["ctrl-shift-a"], "keep"),
-  row("page.ssh", "page", tk("SSH 页"), "", ["ctrl-shift-h"], "keep"),
+  row("page.ssh", "page", tk("远程页"), "", ["ctrl-shift-h"], "keep"),
   row("new.default", "new", tk("新建会话"), tk("在当前仓库中运行默认预设"), ["ctrl-shift-`"], "keep"),
   row("new.pick", "new", tk("选择仓库新建会话"), "", ["ctrl-shift-n"], "keep"),
   row("hub.prev", "hub", tk("上一个终端"), tk("焦点在终端中时也可用"), ["ctrl-shift-up"], "fixed"),

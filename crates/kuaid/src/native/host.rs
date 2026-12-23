@@ -422,9 +422,17 @@ impl Host {
                 field.id
             )));
         }
+        // 先填上的：密码类的不给各端看，也就不收
+        let mut shown = ask.fields.clone();
+        shown
+            .retain(|field| field.kind != form::Kind::Secret && ask.values.contains_key(&field.id));
+        let values = form::given(&shown, &ask.values);
+        shown.retain(|field| values.contains_key(&field.id));
+        form::check(&shown, &values).map_err(invalid)?;
         let doing = (self.table().get(&ask.ask).cloned()).ok_or_else(RpcError::cancelled)?;
         let caller = doing.caller.as_ref().ok_or_else(RpcError::cancelled)?;
         let form = AskForm {
+            values,
             plugin: self.plugin.clone(),
             title,
             text: plain(&ask.text, TEXT, true),
@@ -604,6 +612,20 @@ mod tests {
             ("jump", "登录 跳板机", "第一行\n第二行")
         );
         assert_eq!(asked.errors.len(), 1);
+        // 先填上的：密码、没有的那几格不带，种类对不上的不问
+        let mut filled = ask(&token.text);
+        filled["fields"] = json!([
+            { "id": "code", "required": true }, { "id": "key", "kind": "secret" },
+            { "id": "note" }, { "id": "size", "kind": "number" },
+        ]);
+        filled["values"] = json!({ "code": "", "key": "旧的", "note": "改过的", "x": 1 });
+        answers.send(Some(r#"{"code":"1"}"#.into())).unwrap();
+        host.result("host.ask", filled.clone()).unwrap();
+        let asked = told.asked.lock().unwrap().remove(0);
+        assert_eq!(json!(asked.values), json!({ "note": "改过的" }));
+        filled["values"]["size"] = json!("大");
+        let err = host.result("host.ask", filled).unwrap_err();
+        assert!(err.is(RpcError::INVALID_PARAMS), "{}", err.message);
         // 取消
         answers.send(None).unwrap();
         let cancelled = |params| {

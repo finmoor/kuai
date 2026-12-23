@@ -9,6 +9,9 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
     // 链接都在新标签页开，不把这一页交给对方
     node.target = "_blank";
     node.rel = "noopener noreferrer";
+    // 插件加的（`kuai:r:插件/编号:…`）：停在上面写是哪个插件
+    const rule = /^kuai:r:([^/:]+)/.exec(node.getAttribute("href") ?? "");
+    if (rule) node.title = decodeURIComponent(rule[1]);
   }
   if (node instanceof HTMLImageElement) {
     // 回答里的外链图不自动加载（会把访问记录漏给外面）

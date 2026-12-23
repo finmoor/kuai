@@ -21,7 +21,7 @@ icon = "icon.svg"
 id = "add"
 name = "添加待办…"
 name_en = "Add to-do…"
-where = ["session", "file", "repo", "message"]
+where = ["session", "file", "repo", "message", "link"]
 icon = "icon.svg"
 
 [[command]]

@@ -439,12 +439,15 @@ pub(super) fn handle(
         }
         // 要跑 git
         fr_core::plugins::method::LINK_WEB => {
-            let (conn, params) = (conn.clone(), request.params);
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
             spawn(move || {
-                let done = required(&params, "cwd").and_then(|cwd| {
-                    let web = crate::repo::web_at(&cwd);
-                    Ok(serde_json::to_value(fr_core::plugins::RepoWeb { web })?)
-                });
+                let done = serde_json::from_value::<fr_core::plugins::WebAsk>(params)
+                    .map_err(bad)
+                    .and_then(|mut ask| {
+                        place(&shared, &ask.session, &mut ask.cwd);
+                        let web = crate::repo::web_at(&ask.cwd);
+                        Ok(serde_json::to_value(fr_core::plugins::RepoWeb { web })?)
+                    });
                 conn.reply(id, done);
             });
         }

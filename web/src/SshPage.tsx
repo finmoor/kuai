@@ -239,7 +239,7 @@ export function SshPage(props: { at: SshRoute }) {
     if (link.value.phase === "live") void S.loadSecrets();
   }, [round]);
   useEffect(() => {
-    document.title = `SSH · ${S.origin()}`;
+    document.title = `${t("远程|标签")} · ${S.origin()}`;
   });
   switch (at.view) {
     case "new":

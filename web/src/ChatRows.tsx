@@ -6,7 +6,7 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { markdown } from "./md";
 import { connection } from "./state";
-import { clock } from "./ui";
+import { clock, menu, type MenuEntry } from "./ui";
 
 const STEP_ICON: Record<StepIcon, string> = {
   file_text: "file",
@@ -36,10 +36,13 @@ export interface RowActions {
   toggle(key: string): void;
   /** 看大图；没给的不显示结果里的图 */
   zoom?: (url: string) => void;
+  /** 对着一条回复的插件命令，一条都没有的不给 */
+  more?: (item: string) => MenuEntry[];
 }
 
-export function Markdown(props: { text: string; class?: string }) {
-  return <div class={`md ${props.class ?? ""}`} dangerouslySetInnerHTML={{ __html: markdown(props.text) }} />;
+/** `item`：是对话里的哪一条（右键认它）。 */
+export function Markdown(props: { text: string; class?: string; item?: string }) {
+  return <div class={`md ${props.class ?? ""}`} data-item={props.item} dangerouslySetInnerHTML={{ __html: markdown(props.text) }} />;
 }
 
 function Counts(props: { added: number; removed: number }) {
@@ -204,7 +207,7 @@ function Step(props: { step: StepView; actions: RowActions }) {
   const { step, actions } = props;
   switch (step.kind) {
     case "say":
-      return <Markdown text={step.md} class="say" />;
+      return <Markdown text={step.md} class="say" item={step.key} />;
     case "note":
       return <div class={`note ${step.error ? "err" : step.warn ? "warn" : ""}`}>{step.text}</div>;
     case "line": {
@@ -269,7 +272,11 @@ export function Row(props: { row: ChatRow; actions: RowActions; onZoom: (url: st
             </div>
           )}
           {row.images.length > 0 && !actions.session && <div class="unt">{tf("{n} 张图片", { n: row.images.length })}</div>}
-          {row.text && <div class="u">{row.text}</div>}
+          {row.text && (
+            <div class="u" data-item={row.key}>
+              {row.text}
+            </div>
+          )}
           {row.undelivered && <div class="undel">{t("未送达")}</div>}
         </div>
       );
@@ -319,11 +326,11 @@ export function Row(props: { row: ChatRow; actions: RowActions; onZoom: (url: st
       );
     }
     case "answer":
-      return <Markdown text={row.md} class="a" />;
+      return <Markdown text={row.md} class="a" item={row.key} />;
     case "plan": {
       const shut = actions.open.has(`${row.key}:shut`);
       return (
-        <div class="plan">
+        <div class="plan" data-item={row.key}>
           <div class="phd">
             <Line
               line={{ icon: "list_todo", busy: false, waiting: false, verb: t("计划"), target: "", mono: false, path: false, added: 0, removed: 0, note: "", chip: null }}
@@ -336,7 +343,7 @@ export function Row(props: { row: ChatRow; actions: RowActions; onZoom: (url: st
       );
     }
     case "copy":
-      return <CopyButton text={row.text} />;
+      return <CopyButton text={row.text} more={actions.more && (() => actions.more!(row.item))} />;
     case "changes": {
       const added = row.files.reduce((sum, file) => sum + file.added, 0);
       const removed = row.files.reduce((sum, file) => sum + file.removed, 0);
@@ -418,22 +425,29 @@ export function Row(props: { row: ChatRow; actions: RowActions; onZoom: (url: st
   }
 }
 
-function CopyButton(props: { text: string }) {
+/** 回答下面：复制，有插件的命令时再加一个「⋯」。 */
+function CopyButton(props: { text: string; more?: () => MenuEntry[] }) {
   const [done, setDone] = useState(false);
+  const { more } = props;
   return (
     <div class="cpr">
-    <button
-      class="cpb"
-      title={done ? t("已复制") : t("复制")}
-      onClick={() => {
-        void navigator.clipboard?.writeText(props.text).then(() => {
-          setDone(true);
-          window.setTimeout(() => setDone(false), 1500);
-        });
-      }}
-    >
-      <Icon name={done ? "check" : "copy"} />
-    </button>
+      <button
+        class="cpb"
+        title={done ? t("已复制") : t("复制")}
+        onClick={() => {
+          void navigator.clipboard?.writeText(props.text).then(() => {
+            setDone(true);
+            window.setTimeout(() => setDone(false), 1500);
+          });
+        }}
+      >
+        <Icon name={done ? "check" : "copy"} />
+      </button>
+      {more && (
+        <button class="cpb" title={t("更多操作")} aria-haspopup="menu" onClick={(event) => menu(event.currentTarget, more(), { end: true })}>
+          <Icon name="more" />
+        </button>
+      )}
     </div>
   );
 }

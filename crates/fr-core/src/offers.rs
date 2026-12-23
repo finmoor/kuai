@@ -519,8 +519,8 @@ pub fn of(host: &str, kind: &str) -> Vec<Offer> {
         .collect()
 }
 
-/// 命令能放的位置：会话、文件、仓库、提交、分支的菜单，对话里一条消息的菜单，链接的右键菜单，对话的输入框
-/// （打 `/`），快速打开。
+/// 命令能放的位置：会话、文件（终端、对话里认出来的路径也是）、仓库、提交、分支的菜单，对话里一条消息的菜单，
+/// 网址的右键菜单，对话的输入框（打 `/`），快速打开。
 pub const WHERES: [&str; 9] = [
     "session", "file", "repo", "commit", "branch", "message", "link", "input", "app",
 ];
@@ -534,7 +534,7 @@ pub fn where_label(place: &str) -> &str {
         "commit" => tr("提交"),
         "branch" => tr("分支"),
         "message" => tr("消息"),
-        "link" => tr("链接"),
+        "link" => tr("网址"),
         "input" => tr("输入框"),
         "app" => tr("快速打开"),
         other => other,

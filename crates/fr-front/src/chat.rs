@@ -300,6 +300,8 @@ pub enum ChatRow {
     Copy {
         key: String,
         text: String,
+        /// 最后那条回复的编号：旁边的插件命令对着它
+        item: String,
     },
     /// 这一轮改了的文件
     Changes {
@@ -716,6 +718,7 @@ impl ChatState {
             .filter(|item| matches!(item.body, Body::Turn { .. }))
             .count();
         self.links.settle(turns, &work);
+        self.links.rule(self.chat.info.agent.id);
         // 正在写的那一条：路径可能才写了一半，先不问
         let writing = busy
             .then(|| self.chat.items.last().map(|item| item.id.as_str()))
@@ -737,6 +740,15 @@ impl ChatState {
     pub fn link_ask_now(&mut self, path: &str) -> Option<LinkAsk> {
         let (cwd, work) = (cwd_of(self).to_string(), self.chat.info.work.clone());
         self.links.ask_now(path, &cwd, &work)
+    }
+
+    /// 编号是 `item` 的那条消息、回复、计划的原文；别的（工具、思考）是 None。
+    pub fn said(&self, item: &str) -> Option<&str> {
+        let item = self.chat.items.iter().rev().find(|one| one.id == item)?;
+        match &item.body {
+            Body::User { text, .. } | Body::Assistant { text } | Body::Plan { text } => Some(text),
+            _ => None,
+        }
     }
 
     pub fn info(&self) -> ChatInfo {
@@ -858,11 +870,12 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
                 });
             }
         }
-        let mut answers = Vec::new();
+        let (mut answers, mut last) = (Vec::new(), None);
         for &at in turn.answer.iter() {
             match &items[at].body {
                 Body::Assistant { text } => {
                     answers.push(text.trim().to_string());
+                    last = Some(items[at].id.clone());
                     rows.push(ChatRow::Answer {
                         key: items[at].id.clone(),
                         md: linker.md(&items[at].id, text),
@@ -871,10 +884,11 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
                 _ => rows.extend(plain_row(state, at, linker)),
             }
         }
-        if !answers.is_empty() {
+        if let Some(last) = last {
             rows.push(ChatRow::Copy {
                 key: format!("{key}~copy"),
                 text: answers.join("\n\n"),
+                item: last,
             });
         }
         if view::has_changes(items, &turn.steps) {

@@ -28,7 +28,16 @@ pub(super) fn fill(shared: &Shared, asked: Target) -> Result<Target> {
         })
     };
     Ok(match kind.as_str() {
-        "file" | "repo" => Target {
+        "file" => Target {
+            path: path.clone(),
+            line: asked.line,
+            session: match asked.session.is_empty() {
+                true => String::new(),
+                false => shared.native.target(&asked.session)?.session,
+            },
+            ..plain
+        },
+        "repo" => Target {
             path: path.clone(),
             ..plain
         },
@@ -63,13 +72,11 @@ pub(super) fn fill(shared: &Shared, asked: Target) -> Result<Target> {
             })?
         }
         "link" => {
-            if asked.url.is_empty() == asked.file.is_empty() {
-                return Err(bad(tr("请指定网址或文件").to_string()));
+            if asked.url.is_empty() {
+                return Err(bad(tr("请指定网址").to_string()));
             }
             inside(Target {
                 url: asked.url.clone(),
-                file: asked.file.clone(),
-                line: asked.line,
                 ..plain
             })?
         }

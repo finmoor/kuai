@@ -258,7 +258,7 @@ pub enum NotifyCmd {
 pub struct RunOn {
     #[arg(long, value_name = trc("参数名", "会话"), help = tr("对这个会话：编号"))]
     pub session: Option<String>,
-    #[arg(long, value_name = trc("参数名", "路径"), conflicts_with = "session", help = tr("对这个文件"))]
+    #[arg(long, value_name = trc("参数名", "路径"), help = tr("对这个文件，可加「:行号」；同时指定 --session 则如同点击会话中的这个路径"))]
     pub file: Option<String>,
     #[arg(long, value_name = trc("参数名", "路径"), conflicts_with_all = ["session", "file"], help = tr("对这个仓库"))]
     pub repo: Option<String>,
@@ -266,11 +266,11 @@ pub struct RunOn {
     pub commit: Option<String>,
     #[arg(long, value_name = trc("参数名", "分支"), conflicts_with_all = ["session", "file", "commit"], help = tr("对这个分支，远程分支写成「远程/分支」；仓库用 --repo 指定，默认为当前目录"))]
     pub branch: Option<String>,
-    #[arg(long, value_name = trc("参数名", "编号"), requires = "session", help = tr("对会话中的这条消息（编号见 kuai session capture --json）"))]
+    #[arg(long, value_name = trc("参数名", "编号"), requires = "session", conflicts_with = "file", help = tr("对会话中的这条消息（编号见 kuai session capture --json）"))]
     pub message: Option<String>,
-    #[arg(long, value_name = trc("参数名", "链接"), requires = "session", conflicts_with = "message", help = tr("对会话中的这个链接：网址，或文件路径，可加「:行号」"))]
+    #[arg(long, value_name = trc("参数名", "网址"), requires = "session", conflicts_with_all = ["file", "message"], help = tr("对会话中的这个网址"))]
     pub link: Option<String>,
-    #[arg(long, value_name = trc("参数名", "文字"), requires = "session", conflicts_with_all = ["message", "link"], help = tr("如同在会话的输入框中输入此命令，后接这段文字"))]
+    #[arg(long, value_name = trc("参数名", "文字"), requires = "session", conflicts_with_all = ["file", "message", "link"], help = tr("如同在会话的输入框中输入此命令，后接这段文字"))]
     pub input: Option<String>,
     #[arg(long, conflicts_with_all = ["session", "file", "repo", "commit", "branch"], help = tr("不对任何对象，如同在快速打开中运行"))]
     pub app: bool,

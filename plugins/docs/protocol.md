@@ -157,7 +157,8 @@ SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直
 
 - `ask` 是正在做的那个请求的 `by.ask`。
 - `fields` 和清单里的字段一个写法，见 [settings.md](settings.md)，最多 20 格，不能写 `source`；不写就是确认，点了确定回 `{"values": {}}`。
-- `errors`：上次填的哪几格不对，写在那一格下面。再问一次就行，不用报错。
+- `values`：先填上的（字段的编号 → 值），用户接着改；密码类的不收。字段的 `default` 只当灰字提示，空着时才用它。
+- `errors`：上次填的哪几格不对，写在那一格下面。再问一次就行，不用报错；没带 `values` 的，除了密码都留着上次填的。
 - `confirm`：按钮上的字，不写是「确定」。`title`、`text` 只当文字显示。
 - 标题、每格的 `errors` 最多 200 个字，`text` 4000 个，`confirm` 30 个，多的截掉；换行只有 `text` 里留着。
 - 用户取消了、没人在场、发起的那一端断开了都回 `-32007`：别接，让这个请求也这样结束。
@@ -249,7 +250,7 @@ serve({
 | `log(…)` | 写日志。`console.log` 也改到了日志里 |
 | `sessions()` | 现在有哪些会话 |
 | `notice({kind, title, text, title_en, text_en})` | 报一件事，回有没有人收 |
-| `askUser(by, {title, text, fields, errors, confirm})` | 问用户，回各格的值 |
+| `askUser(by, {title, text, fields, values, errors, confirm})` | 问用户，回各格的值 |
 | `progress(by, {text, done, total})` | 做到哪了 |
 | `keep.get(id)`、`keep.set(id, value)`、`keep.delete(id)` | 插件自己的密码、令牌 |
 | `run(command, args, {signal, timeout, cwd, env, input, encoding})` | 运行别的程序，见[下面](#运行别的程序) |

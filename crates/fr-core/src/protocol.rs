@@ -655,6 +655,9 @@ pub struct AskForm {
     /// 要填的；没有就是只要人确认
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<crate::form::Field>,
+    /// 先填上的。同一个请求里问第二遍、没带的，留着上次填的
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: crate::form::Values,
     /// 上次填的哪几格不对（字段的编号 → 原因）：写在那一格下面
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub errors: BTreeMap<String, String>,
