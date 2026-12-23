@@ -482,84 +482,88 @@ fun RunScreen(
     // （打开时它可能正等确认，那时还不算读得到回答）
     val live = remember(run.id, chat != null) { run.term != null && !run.answer && run.state != RunState.DONE }
     val answer = remember(run.id, chat != null) { run.answer }
-    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        TitleBar(task?.name ?: "", run.at + " · " + stateText(run), onBack, leading = { RunTile(task, run) })
-        val term = run.term
-        when {
-            chat != null -> Box(Modifier.weight(1f)) { ChatBody(core, host.id, chat, task?.tool) }
-            live && term != null -> Box(Modifier.weight(1f)) { TerminalBody(core, host.id, term) }
-            run.state == RunState.FAILED -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
-                FailBlock(run.last)
-            }
-            answer -> Box(Modifier.weight(1f)) {
-                ChatBody(core, host.id, "run/${run.id}", task?.tool, run = run.id)
-            }
-            term != null -> Box(Modifier.weight(1f)) { TerminalBody(core, host.id, term) }
-            run.screen -> Box(Modifier.weight(1f)) { RunScreenBody(core, host.id, run.id) }
-            else -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(run.last.ifEmpty { run.label }, color = p.mute, fontSize = 14.5.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(24.dp))
-            }
-        }
-        val note = when {
-            chat != null -> null
-            moved != null -> stringResource(R.string.run_continued)
-            run.noContinue.isNotEmpty() && !live -> run.noContinue
-            else -> null
-        }
-        if (note != null) {
-            Text(
-                note,
-                color = p.mute,
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
-            )
-        }
-        ErrorLine(error)
-        // 看着回答时可以另看终端画面；看着终端、接着聊的不用（对话页自己有输入框）
-        val screen = chat == null && answer && run.state != RunState.FAILED
-        val next = chat == null && (moved != null || run.canContinue)
-        if (chat != null) {
-            // 对话页的输入框自己让开导航栏
-        } else if (screen || next) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(p.bg)
-                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp)
-                    .navigationBarsPadding()
-                    .wide(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (screen) {
-                    Box(Modifier.weight(1f)) {
-                        SecondaryButton(stringResource(R.string.run_screen), icon = R.drawable.ic_terminal, onClick = onScreen)
-                    }
+    // 链接在哪个会话里：接着聊的、还开着的终端，别的是只看的这一次
+    val place = chat ?: run.term?.takeIf { live || !answer } ?: "run/${run.id}"
+    LinkHost(rememberFileNav(core, host, place)) {
+        Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
+            TitleBar(task?.name ?: "", run.at + " · " + stateText(run), onBack, leading = { RunTile(task, run) })
+            val term = run.term
+            when {
+                chat != null -> Box(Modifier.weight(1f)) { ChatBody(core, host.id, chat, task?.tool) }
+                live && term != null -> Box(Modifier.weight(1f)) { TerminalBody(core, host.id, term) }
+                run.state == RunState.FAILED -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
+                    FailBlock(run.last)
                 }
-                if (next) {
-                    Box(Modifier.weight(1f)) {
-                        AccentButton(
-                            stringResource(if (moved != null) R.string.open_chat else R.string.continue_chat),
-                            icon = R.drawable.ic_message_square,
-                            busy = continuing,
-                        ) {
-                            if (moved != null) return@AccentButton onChat(moved)
-                            if (continuing) return@AccentButton
-                            continuing = true
-                            error = null
-                            scope.launch {
-                                // 开好了不换页：运行记录推过来，这一页原地换成对话
-                                call { core.taskContinue(host.id, run.id) }.onFailure {
-                                    error = it.reason()
-                                    continuing = false
+                answer -> Box(Modifier.weight(1f)) {
+                    ChatBody(core, host.id, "run/${run.id}", task?.tool, run = run.id)
+                }
+                term != null -> Box(Modifier.weight(1f)) { TerminalBody(core, host.id, term) }
+                run.screen -> Box(Modifier.weight(1f)) { RunScreenBody(core, host.id, run.id) }
+                else -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text(run.last.ifEmpty { run.label }, color = p.mute, fontSize = 14.5.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(24.dp))
+                }
+            }
+            val note = when {
+                chat != null -> null
+                moved != null -> stringResource(R.string.run_continued)
+                run.noContinue.isNotEmpty() && !live -> run.noContinue
+                else -> null
+            }
+            if (note != null) {
+                Text(
+                    note,
+                    color = p.mute,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
+                )
+            }
+            ErrorLine(error)
+            // 看着回答时可以另看终端画面；看着终端、接着聊的不用（对话页自己有输入框）
+            val screen = chat == null && answer && run.state != RunState.FAILED
+            val next = chat == null && (moved != null || run.canContinue)
+            if (chat != null) {
+                // 对话页的输入框自己让开导航栏
+            } else if (screen || next) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(p.bg)
+                        .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp)
+                        .navigationBarsPadding()
+                        .wide(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (screen) {
+                        Box(Modifier.weight(1f)) {
+                            SecondaryButton(stringResource(R.string.run_screen), icon = R.drawable.ic_terminal, onClick = onScreen)
+                        }
+                    }
+                    if (next) {
+                        Box(Modifier.weight(1f)) {
+                            AccentButton(
+                                stringResource(if (moved != null) R.string.open_chat else R.string.continue_chat),
+                                icon = R.drawable.ic_message_square,
+                                busy = continuing,
+                            ) {
+                                if (moved != null) return@AccentButton onChat(moved)
+                                if (continuing) return@AccentButton
+                                continuing = true
+                                error = null
+                                scope.launch {
+                                    // 开好了不换页：运行记录推过来，这一页原地换成对话
+                                    call { core.taskContinue(host.id, run.id) }.onFailure {
+                                        error = it.reason()
+                                        continuing = false
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            } else {
+                Spacer(Modifier.navigationBarsPadding())
             }
-        } else {
-            Spacer(Modifier.navigationBarsPadding())
         }
     }
 }
@@ -619,11 +623,13 @@ internal fun AccentButton(text: String, icon: Int? = null, busy: Boolean = false
 fun RunTermScreen(core: Core, host: HostView, task: TaskView?, run: RunView, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val p = kuai
-    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        TitleBar(stringResource(R.string.run_screen), listOfNotNull(task?.name, run.at).joinToString(" · "), onBack)
-        val term = remember(run.id) { run.term }
-        Box(Modifier.weight(1f)) {
-            if (term != null) TerminalBody(core, host.id, term) else RunScreenBody(core, host.id, run.id)
+    val term = remember(run.id) { run.term }
+    LinkHost(rememberFileNav(core, host, term ?: "run/${run.id}")) {
+        Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
+            TitleBar(stringResource(R.string.run_screen), listOfNotNull(task?.name, run.at).joinToString(" · "), onBack)
+            Box(Modifier.weight(1f)) {
+                if (term != null) TerminalBody(core, host.id, term) else RunScreenBody(core, host.id, run.id)
+            }
         }
     }
 }

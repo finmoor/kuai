@@ -3,13 +3,28 @@
 
 use std::sync::Arc;
 
-use fr_core::tasks::TaskOp;
+use fr_core::tasks::{Run, TaskOp};
+use fr_front::board::Board;
 pub use fr_front::tasks::*;
 
 use crate::app::{Core, CoreError};
 use crate::chat::{ChatHandle, ChatListener};
 use crate::ssh::runtime;
 use crate::term::{Shared, TermHandle, TermListener};
+
+/// 一次运行的画面、对话在各处的编号：它加运行的编号
+pub(crate) const RUN: &str = "run/";
+
+/// 一次运行在哪个仓库、哪个目录：在工作树里的是工作树。
+pub(crate) fn run_dirs(board: &Board, run: &Run) -> (String, String) {
+    let task = || board.task_def(&run.task).map(|task| task.repo.clone());
+    let root = match run.repo.is_empty() {
+        true => task().unwrap_or_default(),
+        false => run.repo.clone(),
+    };
+    let cwd = run.worktree.clone().unwrap_or_else(|| root.clone());
+    (root, cwd)
+}
 
 #[uniffi::export]
 impl Core {
@@ -41,15 +56,21 @@ impl Core {
         let conn = self.live(&host)?;
         let found = self
             .inner
-            .read_board(&host, |board| board.task_run(&run).cloned())
+            .read_board(&host, |board| {
+                let run = board.task_run(&run)?;
+                Some((run.clone(), run_dirs(board, run)))
+            })
             .flatten();
         let bytes = runtime().block_on(conn.task_screen(&run))?;
         // 0 是旧版本没记大小：那时任务的终端开出来是 120×36
-        let (cols, rows) = match found.as_ref().filter(|run| run.cols > 0 && run.rows > 0) {
-            Some(run) => (run.cols, run.rows),
-            None => (120, 36),
+        let (cols, rows) = match &found {
+            Some((run, _)) if run.cols > 0 && run.rows > 0 => (run.cols, run.rows),
+            _ => (120, 36),
         };
-        let shared = Shared::still(&run, cols, rows, &bytes, listener);
+        let shared = Shared::still(&format!("{RUN}{run}"), cols, rows, &bytes, listener);
+        if let Some((run, (repo, _))) = &found {
+            shared.link_as(conn, &run.program, repo);
+        }
         Ok(Arc::new(TermHandle { shared }))
     }
 
@@ -63,31 +84,17 @@ impl Core {
     ) -> Arc<ChatHandle> {
         let found = (self.inner)
             .read_board(&host, |board| {
-                let run = board.task_run(&run)?.clone();
-                let task = board.task_def(&run.task).cloned();
-                Some((run, task))
+                let run = board.task_run(&run)?;
+                let agent = fr_core::tasks::continue_target(run).ok();
+                Some((run_dirs(board, run), agent.map(|(agent, _)| agent)))
             })
             .flatten();
-        let (cwd, agent) = match &found {
-            Some((run, task)) => (
-                run.worktree
-                    .clone()
-                    .unwrap_or_else(|| match run.repo.is_empty() {
-                        false => run.repo.clone(),
-                        true => task
-                            .as_ref()
-                            .map(|task| task.repo.clone())
-                            .unwrap_or_default(),
-                    }),
-                fr_core::tasks::continue_target(run)
-                    .ok()
-                    .map(|(agent, _)| agent),
-            ),
-            None => (String::new(), None),
-        };
-        let shared = crate::chat::Shared::archived(&run, &cwd, listener);
+        let ((root, cwd), agent) = found.unwrap_or_default();
+        let shared = crate::chat::Shared::archived(&format!("{RUN}{run}"), &cwd, listener);
+        shared.set_root(&root);
         match self.live(&host) {
             Ok(conn) => {
+                shared.link_as(conn.clone());
                 let weak = Arc::downgrade(&shared);
                 runtime().spawn(async move {
                     let items = (conn.task_turn(&run).await).map_err(|err| format!("{err:#}"));

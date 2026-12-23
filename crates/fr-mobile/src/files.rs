@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use fr_channel::{Channel, Connection};
 use fr_core::i18n::tr;
 use fr_core::mentions::Act;
-use fr_core::protocol::{CAP_SESSION_MENTIONS, FsStat};
+use fr_core::protocol::{ARCHIVE_TERM, CAP_SESSION_MENTIONS, FsStat};
 use fr_core::repo::FilesKind;
 use fr_core::term_link::{self, Place, Target, network_path, split_absolute};
 use fr_core::textfile::{self, Class};
@@ -21,6 +21,7 @@ use crate::app::{Core, CoreError, Inner};
 use crate::md::{self, MdBlock};
 use crate::offers::RuleLink;
 use crate::ssh::runtime;
+use crate::tasks::{RUN, run_dirs};
 
 /// 文本最多读这么多（超过的只显示开头）
 const TEXT_MAX: u64 = fr_core::files::READ_MAX;
@@ -1072,14 +1073,18 @@ fn inside_pack(packs: &[String], root: &str, path: &str) -> bool {
 
 impl Inner {
     /// 会话的仓库根（或临时会话的目录）和工作目录：开着的对话用程序报的（切了工作树的用那个），
-    /// 别的用会话列表里的。
+    /// 别的用会话列表里的。只看的记录（[`crate::offers::recorded`]）照归档、运行记着的。
     pub(crate) fn session_dirs(&self, host: &str, session: &str) -> (String, String) {
         let listed = self
             .read_board(host, |board| {
-                board.info(session).map(|info| {
-                    let root = fr_core::session_name::split_key(&info.key).0.to_string();
-                    (root, info.cwd.clone())
-                })
+                if let Some(id) = session.strip_prefix(ARCHIVE_TERM) {
+                    return (board.archive(id))
+                        .map(|info| (crate::app::root_of(&info.key), info.cwd.clone()));
+                }
+                if let Some(id) = session.strip_prefix(RUN) {
+                    return board.task_run(id).map(|run| run_dirs(board, run));
+                }
+                (board.info(session)).map(|info| (crate::app::root_of(&info.key), info.cwd.clone()))
             })
             .flatten();
         let (root, cwd) = listed.unwrap_or_default();

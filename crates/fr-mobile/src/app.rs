@@ -1517,7 +1517,7 @@ fn retry_after(inner: &Inner, failures: usize) -> Option<Duration> {
 }
 
 /// 会话名字里的目录（仓库根，或临时会话自己的目录）：回复里的相对路径从这里算。
-fn root_of(key: &str) -> String {
+pub(crate) fn root_of(key: &str) -> String {
     fr_core::session_name::split_key(key).0.to_string()
 }
 

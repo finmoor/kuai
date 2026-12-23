@@ -174,6 +174,7 @@ impl Core {
         };
         let id = format!("{ARCHIVE_TERM}{archive}");
         let shared = Shared::still(&id, cols, rows, &bytes, listener);
+        shared.link_as(conn, &info.program, &crate::app::root_of(&info.key));
         Ok(Arc::new(TermHandle { shared }))
     }
 

@@ -16,9 +16,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,8 +27,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -42,7 +38,6 @@ import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.SessionShow
 import io.github.finmoor.kuai.core.Core
-import io.github.finmoor.kuai.core.TermLink
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.front.SessionGroup
 import io.github.finmoor.kuai.front.SessionRow
@@ -73,7 +68,6 @@ fun SessionScreen(
     var files by remember { mutableStateOf(false) }
     // 打开着的插件面板
     var panel by remember(host.id, id) { mutableStateOf<ViewTab?>(null) }
-    // 会话中打开文件、网址：对话里的链接、终端里长按都经它，打开的页叠在会话上（会话照常连着）
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val app = context.applicationContext as Kuai
@@ -83,41 +77,33 @@ fun SessionScreen(
     val desk = LocalDesk.current
     // 这次打开期间切到了哪种（null 是没切过）
     var picked by remember(host.id, id) { mutableStateOf<Boolean?>(null) }
-    val nav = remember(host.id, id) { FileNav(core, host.id, host.name, id, scope, context) }
-    SideEffect { nav.desk = desk }
-    var held by remember(host.id, id) { mutableStateOf<TermLink?>(null) }
-    val hold = remember(nav) { { url: String -> held = core.heldLink(host.id, url) } }
-    val links = remember(nav) { object : UriHandler { override fun openUri(uri: String) = nav.openLink(uri) } }
+    val nav = rememberFileNav(core, host, id)
     // 主机的 kuaid 列得出会话中的文件时才有顶栏「文件」；列表刷新时再看一次（连上以后）
     val canFiles = remember(groups) { core.canViewFiles(host.id) }
-    CompositionLocalProvider(LocalFileNav provides nav, LocalUriHandler provides links, LocalLinkHold provides hold) {
-        Box(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().background(kuai.bg).statusBarsPadding()) {
-                // 终端中的 AI 程序关联了对话：终端、对话能切换；没切过的，从「新建对话」开的是对话，别的照设置。
-                // 休眠不改变展示：存下的画面和程序存的对话照样能切换
-                val row = found?.row
-                val talk = row?.talk == true
-                val wants = picked ?: (row?.chatFirst == true || show == SessionShow.CHAT)
-                val switches = talk || row?.talkSaved == true
-                // 插件往输入框里插的字：看着对话的接在草稿后面，别的插进终端
-                DisposableEffect(desk, id, talk && wants) {
-                    val now = id to (talk && wants)
-                    desk?.looking = now
-                    onDispose { if (desk?.looking === now) desk.looking = null }
-                }
-                Header(found, host.name, onBack, if (canFiles) ({ files = true }) else null, if (switches) wants else null, { picked = !wants }) { menu = true }
-                when {
-                    // 列表还没到（刚打开、点了通知进来）：不知道该显示对话还是终端。先当终端接上去的话，电脑上的终端会被改成手机的大小
-                    found == null && !host.listed -> Strip(null, stringResource(R.string.term_connecting), spin = true)
-                    talk && wants -> ChatBody(core, host.id, id, row?.tool, onTerminal = { picked = false })
-                    else -> TerminalBody(core, host.id, id, chat = wants)
-                }
+    LinkHost(nav) {
+        Column(Modifier.fillMaxSize().background(kuai.bg).statusBarsPadding()) {
+            // 终端中的 AI 程序关联了对话：终端、对话能切换；没切过的，从「新建对话」开的是对话，别的照设置。
+            // 休眠不改变展示：存下的画面和程序存的对话照样能切换
+            val row = found?.row
+            val talk = row?.talk == true
+            val wants = picked ?: (row?.chatFirst == true || show == SessionShow.CHAT)
+            val switches = talk || row?.talkSaved == true
+            // 插件往输入框里插的字：看着对话的接在草稿后面，别的插进终端
+            DisposableEffect(desk, id, talk && wants) {
+                val now = id to (talk && wants)
+                desk?.looking = now
+                onDispose { if (desk?.looking === now) desk.looking = null }
             }
-            nav.pages.lastOrNull()?.let { FilePageHost(nav, it) }
+            Header(found, host.name, onBack, if (canFiles) ({ files = true }) else null, if (switches) wants else null, { picked = !wants }) { menu = true }
+            when {
+                // 列表还没到（刚打开、点了通知进来）：不知道该显示对话还是终端。先当终端接上去的话，电脑上的终端会被改成手机的大小
+                found == null && !host.listed -> Strip(null, stringResource(R.string.term_connecting), spin = true)
+                talk && wants -> ChatBody(core, host.id, id, row?.tool, onTerminal = { picked = false })
+                else -> TerminalBody(core, host.id, id, chat = wants)
+            }
         }
     }
     if (files) FilesSheet(nav, id) { files = false }
-    held?.let { PressSheet(nav, it) { held = null } }
     // 停用了那个插件的收起来
     panel?.takeIf { open -> panels.any { it.key == open.key } }?.let { open ->
         if (desk != null) PluginPanelSheet(core, host.id, id, open, desk) { panel = null }

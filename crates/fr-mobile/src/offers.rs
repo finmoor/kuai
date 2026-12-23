@@ -1,15 +1,22 @@
 //! 插件加在各处菜单里的命令、对话和终端里认的链接：列出来，点了交给主机上的插件做，做完回 [`WorkDone`]。
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use fr_channel::Connection;
 use fr_core::link_rule;
 use fr_core::plugins::{LinkAsk, RunAsk, Target, WebAsk, method};
+use fr_core::protocol::ARCHIVE_TERM;
 use serde_json::json;
 
 use crate::app::{Core, CoreError};
-use crate::term::TermLink;
+use crate::ssh::runtime;
+use crate::tasks::RUN;
+use crate::term::{TermLink, TermSpot};
 use crate::work::{Job, WorkDone};
+
+/// 长按以后问主机路径在不在，最多等这么久
+const PICK_WAIT: Duration = Duration::from_millis(800);
 
 /// 插件带来的一条命令。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -228,7 +235,23 @@ impl Core {
         TermLink::of(&target, &machine.unwrap_or_default())
     }
 
-    /// 点了插件认的链接：交给插件，等它做完。`session` 是在哪个会话里点的。
+    /// 终端里长按处的几种认法用哪个：路径要主机上真有，都不在、问不到的照不问时的。不止一种时才用问，
+    /// 在后台线程上调。
+    pub fn pick_link(&self, host: String, session: String, spot: TermSpot) -> Option<TermLink> {
+        let Some(conn) = self.inner.conn_of(&host) else {
+            return spot.best;
+        };
+        let (root, cwd) = self.inner.session_dirs(&host, &session);
+        let there = async |path: String| {
+            let found = crate::files::locate(&conn, &root, &cwd, &path).await;
+            found.is_some()
+        };
+        let picked =
+            async { tokio::time::timeout(PICK_WAIT, first_there(&spot.links, there)).await };
+        runtime().block_on(picked).ok().flatten().or(spot.best)
+    }
+
+    /// 点了插件认的链接：交给插件，等它做完。`session` 是在哪个会话里点的，只看的记录（[`recorded`]）给仓库。
     pub fn open_rule(
         &self,
         host: String,
@@ -236,11 +259,15 @@ impl Core {
         rule: RuleLink,
     ) -> Result<Option<WorkDone>, CoreError> {
         let conn = self.live(&host)?;
+        let (session, cwd) = match recorded(&session) {
+            true => (String::new(), self.inner.session_dirs(&host, &session).0),
+            false => (session, String::new()),
+        };
         let ask = LinkAsk {
             link: rule.link,
             text: rule.shown,
             session,
-            ..LinkAsk::default()
+            cwd,
         };
         let job = Job {
             name: rule.name,
@@ -251,14 +278,29 @@ impl Core {
     }
 }
 
-/// 仓库的网页首页：主机上插件加的链接用得到（`{web}`）才问。`session` 是会话（归档的不是会话，照 `cwd`）。
-pub(crate) async fn link_web(conn: Arc<Connection>, session: String, cwd: String) -> String {
+/// `session` 不是开着的会话，是只看的记录：归档的（`archive:` 加编号）、定时任务的运行（[`RUN`] 加编号）。
+pub(crate) fn recorded(session: &str) -> bool {
+    session.starts_with(ARCHIVE_TERM) || session.starts_with(RUN)
+}
+
+/// `links` 里第一个能用的：路径由 `there` 看在不在，网址、插件认的不用看。
+async fn first_there(links: &[TermLink], there: impl AsyncFn(String) -> bool) -> Option<TermLink> {
+    for link in links {
+        if link.url || link.rule.is_some() || there(link.text.clone()).await {
+            return Some(link.clone());
+        }
+    }
+    None
+}
+
+/// 仓库的网页首页：主机上插件加的链接用得到（`{web}`）才问。`session` 是会话；只看的记录照仓库 `repo`。
+pub(crate) async fn link_web(conn: Arc<Connection>, session: String, repo: String) -> String {
     if !link_rule::wants_web(&conn.hello.machine) {
         return String::new();
     }
-    let ask = match session.starts_with(fr_core::protocol::ARCHIVE_TERM) {
+    let ask = match recorded(&session) {
         true => WebAsk {
-            cwd,
+            cwd: repo,
             ..WebAsk::default()
         },
         false => WebAsk {
@@ -303,6 +345,27 @@ mod tests {
             CommandPlace::Link,
         ];
         assert!((places.iter()).all(|place| fr_core::offers::WHERES.contains(&place.id())));
+    }
+
+    #[test]
+    fn 长按处用第一个能用的() {
+        let path = |text: &str| TermLink {
+            text: text.into(),
+            ..TermLink::default()
+        };
+        let rule = TermLink {
+            rule: Some(RuleLink::new("", "AB-7".into(), "tickets/ticket".into())),
+            ..path("AB-7")
+        };
+        let pick = |links: &[TermLink], have: &[&str]| {
+            let there = async |path: String| have.contains(&path.as_str());
+            let found = futures::executor::block_on(first_there(links, there));
+            found.map(|link| link.text)
+        };
+        let links = [path("docs/a（新版）.md"), path("docs/a"), rule];
+        assert_eq!(pick(&links, &["docs/a"]).as_deref(), Some("docs/a"));
+        assert_eq!(pick(&links, &[]).as_deref(), Some("AB-7"));
+        assert_eq!(pick(&links[..2], &[]), None);
     }
 
     #[test]
