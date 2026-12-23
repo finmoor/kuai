@@ -754,7 +754,7 @@ pub(crate) type Submit = Rc<dyn Fn(&mut Window, &mut App)>;
 /// 问一个名字的小对话框：一个输入框，回车或点确定时关掉并调用 `on_ok`。
 /// `allow_empty` 为假时名字是空的就不关。`path` 是给仓库改名时它的路径：写在输入框下面，可以复制。
 #[allow(clippy::too_many_arguments)]
-pub fn ask_name<T: 'static>(
+pub fn ask_name(
     title: &'static str,
     placeholder: &'static str,
     value: String,
@@ -762,7 +762,7 @@ pub fn ask_name<T: 'static>(
     allow_empty: bool,
     path: Option<SharedString>,
     window: &mut Window,
-    cx: &mut Context<T>,
+    cx: &mut App,
     on_ok: impl Fn(String, &mut Window, &mut App) + 'static,
 ) {
     let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));

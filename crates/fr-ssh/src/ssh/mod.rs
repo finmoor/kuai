@@ -32,7 +32,7 @@ use fr_ui::ui;
 use futures::FutureExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
@@ -51,6 +51,7 @@ mod import;
 mod keys;
 mod nav;
 mod open;
+mod plug_form;
 mod route;
 mod snippets;
 mod source;
@@ -62,12 +63,15 @@ mod upload;
 pub(crate) mod ways;
 
 use files::{FilesEvent, FilesView};
+use form::{FormEvent, FormPage};
 use fr_core::store::Host;
-use fr_front::remote::{HostWay, Stored};
+use fr_front::remote::{self, HostWay, Stored};
 pub(crate) use keys::{fallback as key_fallback, key_name, key_picker};
 use open::{Look, OpenView, busy_title, cover, dot_title, lost_bar, why};
 pub(crate) use route::{choices as route_choices, picker as route_picker};
 use ways::{host_chip, usable};
+
+use crate::host_form::Mode;
 
 /// 顶栏的高度（和会话页一样）
 const HEAD_HEIGHT: f32 = 48.;
@@ -220,7 +224,7 @@ pub struct SshPage {
     group_form: Option<hosts::GroupForm>,
     /// 顶上「已同步」的情况（见 [`sync`]）
     sync: sync::Sync,
-    form: Option<Entity<form::FormPage>>,
+    form: Option<Entity<FormPage>>,
     /// 快捷命令页里新建、编辑的那一行
     snippet_draft: Option<snippets::Draft>,
     keys: keys::Keys,
@@ -316,14 +320,18 @@ impl SshPage {
                 cx.notify()
             }),
             // 发起连接的那台电脑连回来了：停着的终端自己接上
-            cx.subscribe(&app, |this, _, event: &HostConnected, cx| {
-                if event.0 == this.home {
-                    for tab in &this.tabs {
-                        tab.view.update(cx, |view, cx| view.host_back(cx));
+            cx.subscribe_in(
+                &app,
+                window,
+                |this, _, event: &HostConnected, window, cx| {
+                    if event.0 == this.home {
+                        for tab in &this.tabs {
+                            tab.view.update(cx, |view, cx| view.host_back(cx));
+                        }
+                        this.read_saved(window, cx);
                     }
-                    this.read_saved(cx);
-                }
-            }),
+                },
+            ),
             cx.subscribe_in(
                 &search,
                 window,
@@ -436,7 +444,7 @@ impl SshPage {
         self.watch_lacks(cx);
         self.wake_shown(window, cx);
         self.follow_source(cx);
-        self.read_saved(cx);
+        self.read_saved(window, cx);
         cx.notify();
     }
 
@@ -447,19 +455,26 @@ impl SshPage {
         cx.notify();
     }
 
-    /// 各台主机存着哪些密码：详情里写「已保存」。这一页显示出来、表单关了、连回来时读。
-    fn read_saved(&mut self, cx: &mut Context<Self>) {
+    /// 各台主机存着哪些密码：详情里写「已保存」，表单里写着。这一页显示出来、表单存了、关了、连回来时读。
+    fn read_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(conn) = self.app.read(cx).ssh_conn(&self.home) else {
             return;
         };
         let (ask, home) = (conn.ssh_kept(), self.home.clone());
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Ok(saved) = ask.await else { return };
-            this.update(cx, |this, cx| {
-                if this.home == home {
-                    this.saved = saved;
-                    cx.notify();
+            this.update_in(cx, |this, window, cx| {
+                if this.home != home {
+                    return;
                 }
+                this.saved = saved;
+                if let Some(form) = this.form.clone()
+                    && let Some(id) = form.read(cx).editing().map(str::to_string)
+                {
+                    let stored = this.stored(&id);
+                    form.update(cx, |form, cx| form.restock(stored, window, cx));
+                }
+                cx.notify();
             })
             .ok();
         })
@@ -1163,37 +1178,47 @@ impl SshPage {
             hosts::Filter::Group(id) => Some(id),
             _ => None,
         };
-        self.open_form(crate::host_form::Mode::Add, window, cx);
+        self.open_form(Mode::Add, window, cx);
         if let (Some(group), Some(page)) = (group, &self.form) {
             page.update(cx, |page, cx| page.set_group(group, window, cx));
         }
     }
 
-    /// 「编辑…」。
+    /// 「编辑…」。自动列出的改不了。
     fn edit_host(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.app.read(cx).ssh_host(&self.home, id).is_some() {
-            self.open_form(crate::host_form::Mode::Edit(id.to_string()), window, cx);
+        let app = self.app.read(cx);
+        if app.ssh_host(&self.home, id).is_some() && app.ssh_found(&self.home, id).is_none() {
+            self.open_form(Mode::Edit(id.to_string()), window, cx);
         }
     }
 
-    fn open_form(
-        &mut self,
-        mode: crate::host_form::Mode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_form(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         let (app, home) = (self.app.clone(), self.home.clone());
-        let page = cx.new(|cx| form::FormPage::new(app, home, mode, window, cx));
+        let stored = match &mode {
+            Mode::Edit(id) => self.stored(id),
+            Mode::Add => Stored::default(),
+        };
+        let page = cx.new(|cx| FormPage::new(app, home, mode, stored, window, cx));
         cx.subscribe_in(
             &page,
             window,
-            |this, _, event: &form::FormEvent, window, cx| match event {
-                form::FormEvent::Close => this.show_hosts(window, cx),
-                form::FormEvent::Terminal(id) => this.connect_host(id, window, cx),
+            |this, _, event: &FormEvent, window, cx| match event {
+                FormEvent::Close => {
+                    this.show_hosts(window, cx);
+                    this.read_saved(window, cx);
+                }
+                FormEvent::Kept(id) => {
+                    this.show_hosts(window, cx);
+                    this.picked = Some(id.clone());
+                    this.read_saved(window, cx);
+                }
+                FormEvent::Open(id) => this.connect_host(id, window, cx),
+                FormEvent::Try(id, look) => this.open_view(id, *look, window, cx),
+                FormEvent::Saved => this.read_saved(window, cx),
             },
         )
         .detach();
-        page.update(cx, |page, cx| page.focus_address(window, cx));
+        page.update(cx, |page, cx| page.focus_first(window, cx));
         self.form = Some(page);
         self.group_form = None;
         self.scene = Scene::Form;
@@ -1907,7 +1932,7 @@ impl SshPage {
                 Some(cover(inner, cx))
             }
             SshState::Failed(_) if !usable(&host.way) => {
-                Some(self.render_lack(&host.name, &host.way, cx))
+                Some(self.render_lack(open::lack_title(&host.name), &host.way, cx))
             }
             SshState::Failed(reason) => {
                 let (retry, edit) = (slot.clone(), host.id.clone());
@@ -2139,12 +2164,18 @@ impl Render for SshPage {
         let groups = (layered || leaving).then(|| self.render_group_tree(cx));
         let left = self.render_left(sidebar, groups, layered, (full, half), cx);
         let main = match (self.scene, &self.form) {
-            (Scene::Form, Some(form)) => div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(form.clone())
-                .into_any_element(),
+            (Scene::Form, Some(form)) => {
+                let body = match form.read(cx).lacking(cx) {
+                    Some(id) => {
+                        let host =
+                            (self.app.read(cx).ssh_host(&self.home, &id)).unwrap_or_default();
+                        let title = tf!("无法编辑 {host}", host = host.name.as_str());
+                        self.render_lack(title, &self.way_of(&id, cx), cx)
+                    }
+                    None => form.clone().into_any_element(),
+                };
+                (div().relative().flex_1().min_w_0().h_full().child(body)).into_any_element()
+            }
             (Scene::Term, _) => self.render_term(&lines, window, cx),
             (Scene::Forwards, _) => self.render_forwards(cx),
             (Scene::Snippets, _) => self.render_snippets(&lines, cx),

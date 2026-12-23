@@ -11,6 +11,7 @@ use fr_webview::HostWeb;
 use futures::StreamExt as _;
 use gpui_kit::component::button::Button;
 
+use super::plug_form::Trial;
 use super::ways::usable;
 use super::*;
 
@@ -280,6 +281,7 @@ impl SshPage {
         if up {
             self.view_up(id, look, window, cx);
         }
+        self.tell_form(id, look, cx);
         cx.notify();
     }
 
@@ -312,7 +314,28 @@ impl SshPage {
                 view.reason = format!("{err:#}").into();
             }
         }
+        self.tell_form(id, look, cx);
         cx.notify();
+    }
+
+    /// 添加主机的表单正试着打开它的：告诉表单怎么样了。
+    fn tell_form(&mut self, id: &str, look: Look, cx: &mut Context<Self>) {
+        let Some(form) = self.form.clone() else {
+            return;
+        };
+        if form.read(cx).trying(cx).as_deref() != Some(id) {
+            return;
+        }
+        let Some(view) = self.view(id, look) else {
+            return;
+        };
+        let trial = match view.mark {
+            Mark::On => Trial::Passed(SharedString::default()),
+            Mark::Connecting => Trial::Running,
+            _ if view.reason.is_empty() => Trial::Failed(tr("连接已关闭").into()),
+            _ => Trial::Failed(view.reason.clone()),
+        };
+        form.update(cx, |form, cx| form.heard(trial, cx));
     }
 
     /// 连上了：打开它时等着进去的，焦点进去。
@@ -539,7 +562,7 @@ impl SshPage {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !usable(&host.way) {
-            return Some(self.render_lack(&host.name, &host.way, cx));
+            return Some(self.render_lack(lack_title(&host.name), &host.way, cx));
         }
         let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
         if !able {
@@ -648,7 +671,7 @@ impl SshPage {
     /// 缺插件的、这里打不开的：盖住右边，写缺什么、怎么办。
     pub(super) fn render_lack(
         &self,
-        name: &str,
+        title: String,
         way: &HostWay,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -666,11 +689,16 @@ impl SshPage {
                 .on_click(cx.listener(move |this, _, window, cx| this.mend(&way, window, cx)))
         });
         let inner = v_flex()
-            .child(dot_title(dim, tf!("无法连接 {host}", host = name)))
+            .child(dot_title(dim, title))
             .child(why(text.into(), false, cx))
             .children(button);
         cover(inner, cx)
     }
+}
+
+/// 打不开的主机写的一句。
+pub(super) fn lack_title(name: &str) -> String {
+    tf!("无法连接 {host}", host = name)
 }
 
 /// 盖住右边、居中的一块。

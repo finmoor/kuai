@@ -40,7 +40,7 @@ impl HostAdd {
             cx.observe(&app, |_, _, cx| cx.notify()),
             cx.observe(&form, |_, _, cx| cx.notify()),
             cx.subscribe(&form, |_, _, event: &HostFormEvent, cx| match event {
-                HostFormEvent::Close => cx.emit(HostAddEvent::Close),
+                HostFormEvent::Close | HostFormEvent::Kept(_) => cx.emit(HostAddEvent::Close),
             }),
         ];
         Self {

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use fr_core::form::{self, Field, Values};
-use fr_core::i18n::tr;
+use fr_core::i18n::{Lang, lang, tr};
 use fr_core::plugins::{OptionItem, OptionsAsk};
 use fr_core::secrets::SecretRef;
 use fr_core::tf;
@@ -16,6 +16,7 @@ use fr_front::form::{FormCell, source_name};
 use fr_front::view::ViewTab;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::Confirm;
 use gpui_kit::component::input::{
     Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState,
@@ -33,6 +34,9 @@ use crate::ui;
 /// 填的变了。
 pub struct Changed;
 
+/// 在一格里按了回车（从选项里选的不算）。
+pub struct Entered;
+
 /// 名字那一列的宽（[`Layout::Beside`]）
 pub const LABEL: f32 = 146.;
 /// 打字停了这么久才去问选项
@@ -48,6 +52,8 @@ pub enum Layout {
     Above,
     /// 框的上面，框照常大小（插件途中问人的、会话详情里的面板）
     Stack,
+    /// 占一页的（添加主机）：名字在框的上面；数字格窄、接在前一格右边，短的选项排成一排，开关是勾选
+    Page,
 }
 
 /// 选项由插件现给的格去问谁（`plugin.field.options`）。
@@ -161,6 +167,7 @@ pub struct PluginForm {
 }
 
 impl EventEmitter<Changed> for PluginForm {}
+impl EventEmitter<Entered> for PluginForm {}
 
 impl PluginForm {
     /// `values`、`set` 是存着的值和已经填了的密码类（见 [`form::public`]）；新填的给空的。
@@ -248,15 +255,20 @@ impl PluginForm {
                     kind => {
                         let secret = kind == "secret";
                         let input = cx.new(|cx| InputState::new(window, cx).masked(secret));
-                        let heard =
-                            cx.subscribe_in(&input, window, move |this, _, event, _, cx| {
-                                if matches!(event, InputEvent::Change) {
+                        let heard = cx.subscribe_in(
+                            &input,
+                            window,
+                            move |this, _, event, _, cx| match event {
+                                InputEvent::Change => {
                                     this.changed(index, cx);
                                     if this.asks(index) {
                                         this.ask(index, true, cx);
                                     }
                                 }
-                            });
+                                InputEvent::PressEnter { .. } => cx.emit(Entered),
+                                _ => {}
+                            },
+                        );
                         self._subscriptions.push(heard);
                         match secret {
                             true => Control::Secret(input, Own::Kept),
@@ -968,6 +980,7 @@ impl PluginForm {
         cx: &mut Context<Self>,
     ) -> (AnyElement, Vec<AnyElement>) {
         let small = self.layout == Layout::Above;
+        let page = self.layout == Layout::Page;
         let (cell, control) = &self.cells[index];
         let element = match control {
             Control::Secret(..) => return self.render_secret(index, cx),
@@ -981,14 +994,29 @@ impl PluginForm {
                 .id(("plugin-field", index))
                 .test_support()
                 // 回车是换行；Ctrl+回车同「保存」
-                .capture_action(|action: &Enter, window, cx| {
+                .capture_action(cx.listener(|this, action: &Enter, window, cx| {
                     if action.secondary {
                         cx.stop_propagation();
-                        window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
+                        match this.layout {
+                            Layout::Page => cx.emit(Entered),
+                            _ => window.dispatch_action(Box::new(Confirm { secondary: false }), cx),
+                        }
                     }
-                })
+                }))
                 .child(Textarea::new(input).when(small, |input| input.small()))
                 .into_any_element(),
+            Control::Picked(value) if page && cell.kind == "bool" => {
+                Checkbox::new(("plugin-field", index))
+                    .label(cell.label.clone())
+                    .checked(value == "true")
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        this.pick(index, on.to_string(), cx)
+                    }))
+                    .into_any_element()
+            }
+            Control::Picked(value) if page && inline(cell) => {
+                self.render_segments(index, cell, value, cx)
+            }
             Control::Picked(value) if cell.kind == "bool" => h_flex()
                 .child(
                     Switch::new(("plugin-field", index))
@@ -1009,7 +1037,14 @@ impl PluginForm {
                         Button::new(("plugin-field", index))
                             .outline()
                             .when(small, |button| button.small())
-                            .label(label.clone())
+                            .map(|button| match page {
+                                true => (button.w_full()).child(
+                                    h_flex()
+                                        .min_w_0()
+                                        .child(div().truncate().child(label.clone())),
+                                ),
+                                false => button.label(label.clone()),
+                            })
                             .dropdown_caret(true)
                             .dropdown_menu(move |mut menu, _, _| {
                                 for option in &options {
@@ -1034,10 +1069,14 @@ impl PluginForm {
         (element, Vec::new())
     }
 
-    fn render_cell(&self, index: usize, cx: &mut Context<Self>) -> Div {
-        let (control, links) = self.render_control(index, cx);
+    /// 一格下面的话：哪里不对、说明。`named`：前面写上这一格的名字。
+    fn render_says(&self, index: usize, named: bool, cx: &App) -> Vec<AnyElement> {
         let cell = &self.cells[index].0;
         let theme = cx.theme();
+        let says = |what: &str| match named {
+            true => tf!("{name}：{what}", name = cell.label.as_str(), what),
+            false => what.to_string(),
+        };
         let small = |text: String, color: Hsla| {
             div()
                 .text_xs()
@@ -1046,13 +1085,99 @@ impl PluginForm {
                 .child(text)
         };
         let error = (self.errors.get(&cell.id)).map(|text| {
-            small(text.clone(), theme.danger)
+            small(says(text), theme.danger)
                 .id(("plugin-field-error", index))
                 .test_support()
                 .aria_label(text.clone())
+                .into_any_element()
         });
-        let hint =
-            (!cell.hint.is_empty()).then(|| small(cell.hint.clone(), theme.muted_foreground));
+        let hint = (!cell.hint.is_empty())
+            .then(|| small(says(&cell.hint), theme.muted_foreground).into_any_element());
+        error.into_iter().chain(hint).collect()
+    }
+
+    /// 选项少、字短的排成一排。
+    fn render_segments(
+        &self,
+        index: usize,
+        cell: &FormCell,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (track, on_bg, muted) = (theme.secondary, theme.background, theme.muted_foreground);
+        let options = cell.options.iter().enumerate().map(|(at, one)| {
+            let (on, picked) = (one.value == value, one.value.clone());
+            div()
+                .id(("plugin-segment", index * 100 + at))
+                .test_support()
+                .aria_label(one.label.clone())
+                .px(px(14.))
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .rounded(px(5.))
+                .text_sm()
+                .cursor_pointer()
+                .when(on, |seg| seg.bg(on_bg).shadow_sm())
+                .when(!on, |seg| seg.text_color(muted))
+                .child(one.label.clone())
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(index, picked.clone(), cx)))
+        });
+        h_flex()
+            .child(
+                h_flex()
+                    .p(px(2.))
+                    .rounded(px(7.))
+                    .bg(track)
+                    .children(options),
+            )
+            .into_any_element()
+    }
+
+    /// 占一页的：数字的那格窄，接在前一格右边，它的话写在两格下面。
+    fn render_page(&self, list: &[usize], cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let kind = |at: usize| list.get(at).map(|index| self.cells[*index].0.kind.as_str());
+        let wide = |at: usize| kind(at).is_some_and(|kind| kind != "number" && kind != "bool");
+        let narrow = match lang() == Lang::En {
+            true => px(112.),
+            false => px(96.),
+        };
+        let mut rows = Vec::new();
+        for (at, &index) in list.iter().enumerate() {
+            if kind(at) == Some("number") && at > 0 && wide(at - 1) {
+                continue;
+            }
+            if !wide(at) || kind(at + 1) != Some("number") {
+                rows.push(self.render_cell(index, true, cx).into_any_element());
+                continue;
+            }
+            let side = list[at + 1];
+            rows.push(
+                v_flex()
+                    .gap(px(5.))
+                    .child(
+                        h_flex()
+                            .items_start()
+                            .gap(px(12.))
+                            .child(self.render_cell(index, true, cx).flex_1().min_w_0())
+                            .child(self.render_cell(side, false, cx).flex_none().w(narrow)),
+                    )
+                    .children(self.render_says(side, true, cx))
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    /// `says`：下面的话也写。
+    fn render_cell(&self, index: usize, says: bool, cx: &mut Context<Self>) -> Div {
+        let (control, links) = self.render_control(index, cx);
+        let cell = &self.cells[index].0;
+        let says = match says {
+            true => self.render_says(index, false, cx),
+            false => Vec::new(),
+        };
         let links = (!links.is_empty()).then(|| h_flex().flex_wrap().gap(px(14.)).children(links));
         let beside = self.layout == Layout::Beside;
         let (under, right) = match beside {
@@ -1063,8 +1188,11 @@ impl PluginForm {
             .gap(px(4.))
             .child(control)
             .children(under)
-            .children(error)
-            .children(hint);
+            .children(says);
+        // 勾选的，名字就在它右边
+        if self.layout == Layout::Page && cell.kind == "bool" {
+            return control;
+        }
         let label = name(&cell.label, cell.required, cx);
         match self.layout {
             Layout::Beside => row(&cell.label, cell.required, control, cx),
@@ -1076,8 +1204,18 @@ impl PluginForm {
                 .gap(px(6.))
                 .child(titled(label.text_size(ui::text_px(13.)), right))
                 .child(control),
+            Layout::Page => v_flex()
+                .gap(px(5.))
+                .child(titled(label.text_sm(), right).h(px(20.)))
+                .child(control),
         }
     }
+}
+
+/// 选项少、字短的排成一排（占一页的表单上）。
+fn inline(cell: &FormCell) -> bool {
+    let chars = cell.options.iter().map(|one| one.label.chars().count());
+    cell.kind == "choice" && cell.options.len() <= 4 && chars.sum::<usize>() <= 28
 }
 
 /// 名字在上面时的那一行：右边是小按钮。
@@ -1134,9 +1272,16 @@ impl Render for PluginForm {
         // 收着的那几格有不对的：展开给他看
         let spread = self.spread
             || (more.iter()).any(|index| self.errors.contains_key(&self.cells[*index].0.id));
-        let mut rows: Vec<AnyElement> = (plain.into_iter())
-            .map(|index| self.render_cell(index, cx).into_any_element())
-            .collect();
+        let page = self.layout == Layout::Page;
+        let some = |list: Vec<usize>, cx: &mut Context<Self>| -> Vec<AnyElement> {
+            match page {
+                true => self.render_page(&list, cx),
+                false => (list.into_iter())
+                    .map(|index| self.render_cell(index, true, cx).into_any_element())
+                    .collect(),
+            }
+        };
+        let mut rows = some(plain, cx);
         if !more.is_empty() {
             let theme = cx.theme();
             let (muted, fg) = (theme.muted_foreground, theme.foreground);
@@ -1166,15 +1311,27 @@ impl Render for PluginForm {
                     .into_any_element(),
             );
         }
-        if spread {
-            rows.extend(
-                (more.into_iter()).map(|index| self.render_cell(index, cx).into_any_element()),
-            );
+        if spread && !more.is_empty() {
+            let more = some(more, cx);
+            match page {
+                false => rows.extend(more),
+                true => rows.push(
+                    v_flex()
+                        .gap(px(12.))
+                        .p(px(14.))
+                        .rounded(px(9.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .children(more)
+                        .into_any_element(),
+                ),
+            }
         }
         let gap = match self.layout {
             Layout::Beside => px(10.),
             Layout::Above => px(8.),
             Layout::Stack => px(12.),
+            Layout::Page => px(14.),
         };
         v_flex().w_full().gap(gap).children(rows)
     }
