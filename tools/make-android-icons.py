@@ -17,10 +17,10 @@ from pathlib import Path
 ICONS = [
     "archive", "arrow-down-to-line", "arrow-left", "arrow-right-left", "arrow-up", "arrow-up-from-line", "bell",
     "bot", "brain", "camera", "check",
-    "chevron-down", "chevron-right", "chevron-up", "circle", "circle-arrow-up", "circle-check", "circle-x", "clock",
+    "chevron-down", "chevron-right", "chevron-up", "circle", "circle-arrow-up", "circle-check", "circle-minus", "circle-x", "clock",
     "cloud-off", "code", "copy", "corner-down-left", "download", "ellipsis-vertical", "external-link", "eye", "eye-off", "file",
     "file-diff", "file-minus", "file-plus", "file-text", "file-x", "files", "fingerprint-pattern", "folder",
-    "folder-search", "globe", "image", "info", "keyboard",
+    "folder-search", "git-merge", "git-pull-request", "git-pull-request-closed", "globe", "hourglass", "image", "info", "keyboard",
     "list", "list-todo", "lock", "menu", "message-square", "monitor", "moon", "paperclip", "pen", "pencil", "play",
     "pin", "plug", "plus", "power", "refresh-cw", "route", "scan-line", "search", "server", "settings",
     "shield", "shield-alert", "shield-check", "share-2", "smartphone", "sparkles", "square", "terminal", "text-wrap",

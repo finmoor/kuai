@@ -32,6 +32,7 @@ use futures::StreamExt as _;
 use crate::asks::FormView;
 use crate::board::{ArchiveGroup, Board, SessionGroup, WaitingRow, now_ms};
 use crate::chat::{self, ChatHandle, ChatListener};
+use crate::forge::RepoForge;
 use crate::hosts::{self, Config, KEY_FILE};
 use crate::keys::{Identity, KeySigner, Keys};
 use crate::prompts::PromptView;
@@ -319,6 +320,8 @@ pub(crate) struct Inner {
     pub(crate) jobs: Jobs,
     /// 各台主机的「插件」管理页
     pub(crate) stores: Mutex<HashMap<String, Arc<PluginStore>>>,
+    /// 看过的仓库的合并请求和检查，最近的在后
+    pub(crate) forges: Mutex<Vec<Arc<RepoForge>>>,
 }
 
 #[derive(uniffi::Object)]
@@ -373,6 +376,7 @@ impl Core {
                 webs_linger: Mutex::new(None),
                 jobs: Jobs::default(),
                 stores: Mutex::default(),
+                forges: Mutex::default(),
             }),
         });
         crate::asks::install(&core.inner);
@@ -426,6 +430,7 @@ impl Core {
             }
             state.runs.clear();
             self.inner.stores.lock().unwrap().clear();
+            self.inner.forges.lock().unwrap().clear();
             state.servers.clear();
             state.session = None;
             state.session_gen += 1;
