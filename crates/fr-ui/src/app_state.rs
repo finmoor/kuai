@@ -337,12 +337,12 @@ impl AppState {
         &mut self,
         id: &str,
         cx: &mut Context<Self>,
-    ) -> Task<Result<fr_channel::SecretStatus, String>> {
+    ) -> Task<Result<fr_core::protocol::HostSecret, String>> {
         let (local, synced, id) = (self.connect_local(cx), self.local_synced(), id.to_string());
         cx.background_executor().spawn(async move {
             let local = local.await.map_err(|err| err.to_string())?;
             synced.await;
-            let status = local.host_secret_status(&id).await;
+            let status = local.host_secret_saved(&id).await;
             status.map_err(|err| format!("{err:#}"))
         })
     }

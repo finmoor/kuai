@@ -154,6 +154,8 @@ pub struct PluginForm {
     source: Option<Source>,
     /// 密码能写成引用
     refs: bool,
+    /// 密码清掉以后框里的字
+    gone: SharedString,
     /// 字段的编号 → 哪里不对
     errors: BTreeMap<String, String>,
     /// 「高级选项」展开着
@@ -204,6 +206,7 @@ impl PluginForm {
             host: None,
             source: None,
             refs: false,
+            gone: SharedString::default(),
             errors: BTreeMap::new(),
             spread: false,
             apart: false,
@@ -234,6 +237,12 @@ impl PluginForm {
                 self.name_now(index, cx);
             }
         }
+        self
+    }
+
+    /// 密码清掉以后框里写 `text`。
+    pub fn gone(mut self, text: impl Into<SharedString>) -> Self {
+        self.gone = text.into();
         self
     }
 
@@ -798,7 +807,7 @@ impl PluginForm {
         };
         let hint = match own {
             Own::Kept => cell.placeholder.clone(),
-            _ => String::new(),
+            _ => self.gone.to_string(),
         };
         *now = own;
         input.update(cx, |state, cx| {

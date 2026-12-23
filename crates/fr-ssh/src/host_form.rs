@@ -20,10 +20,13 @@
 
 use fr_channel::{Connection, SecretKind, SecretStatus, TermItem, TestSecret};
 use fr_core::i18n::tr;
+use fr_core::secrets::SecretRef;
 use fr_core::store::{AUTO, DIRECT, GroupField, GroupTree, Host, Key};
 use fr_core::tf;
+use fr_front::form::{FormCell, FormSecret};
 use fr_ui::app_state::{AppState, ConnStatus};
 use fr_ui::machines::LOCAL;
+use fr_ui::plugin_form::{Changed, Entered, Layout, PluginForm};
 use fr_ui::secrets::Saved;
 use fr_ui::settings::{Auth, Server, Target};
 use fr_ui::ui;
@@ -401,6 +404,29 @@ pub(crate) struct Outline {
     pub(crate) stage: Option<u32>,
 }
 
+/// 密码、口令那一格在它的表单里的编号
+const SECRET: &str = "secret";
+
+/// 填密码、口令的那一格。`saved` 是存着的（引用的写从哪取），没存是 None。
+fn secret_cell(label: &str, saved: Option<&Option<SecretRef>>) -> FormCell {
+    FormCell {
+        id: SECRET.to_string(),
+        label: label.to_string(),
+        kind: "secret".to_string(),
+        stored: saved.is_some(),
+        from: saved.and_then(|from| from.as_ref()).map(|one| FormSecret {
+            from: one.from.clone(),
+            name: one.name.clone(),
+        }),
+        placeholder: match saved {
+            Some(_) => tr("留空保留原值"),
+            None => tr("留空则在连接时输入"),
+        }
+        .to_string(),
+        ..FormCell::default()
+    }
+}
+
 /// 存着的密码、口令还能不能给改过的设置用：密码只对原来的地址（用户、主机、端口）作数，私钥口令
 /// 只对原来的私钥文件作数。
 fn same_secret_binding(old: &Server, new: &Server) -> bool {
@@ -608,8 +634,9 @@ pub struct HostForm {
     user: Entity<InputState>,
     name: Entity<InputState>,
     key_file: Entity<InputState>,
-    passphrase: Entity<InputState>,
-    password: Entity<InputState>,
+    /// 密码、口令各是只有一格的插件表单：能写成密钥来源里的一条（见 [`secret_cell`]）
+    passphrase: Entity<PluginForm>,
+    password: Entity<PluginForm>,
     start_dir: Entity<InputState>,
     auth: Auth,
     /// 密钥登录时私钥文件、口令两格摆出来了（没指定私钥文件时只有一句「使用默认密钥」）
@@ -627,8 +654,8 @@ pub struct HostForm {
     ssh_hosts: Vec<String>,
     /// 改已有的：它存着的密码或口令是什么情况
     saved: Saved,
-    /// 点了「清除」：存着的密码、口令不要了
-    forget: bool,
+    /// 存的是引用：从哪个来源取哪一条
+    from: Option<SecretRef>,
     /// 没填对时的提示
     problem: Option<SharedString>,
     /// 添加时：已经存下、正在连或者连过的那台
@@ -673,7 +700,16 @@ impl HostForm {
         let mut input = |masked: bool| cx.new(|cx| InputState::new(window, cx).masked(masked));
         let (address, port, user, name) = (input(false), input(false), input(false), input(false));
         let (key_file, start_dir, note) = (input(false), input(false), input(false));
-        let (passphrase, password) = (input(true), input(true));
+        let from = home.clone().unwrap_or_else(|| LOCAL.to_string());
+        let mut secret = |label: &str| {
+            let cells = vec![secret_cell(label, None)];
+            cx.new(|cx| {
+                PluginForm::of_cells(cells, Layout::Page, window, cx)
+                    .gone(tr("留空则在连接时输入"))
+                    .on_host(&app, &from, None, true, cx)
+            })
+        };
+        let (passphrase, password) = (secret(tr("私钥口令")), secret(tr("密码")));
         let mut subscriptions = vec![cx.observe_in(&app, window, |this, _, window, cx| {
             this.refresh(window, cx);
             cx.notify();
@@ -684,17 +720,7 @@ impl HostForm {
                 this.discard(cx);
             }
         }));
-        for field in [
-            &address,
-            &port,
-            &user,
-            &name,
-            &key_file,
-            &start_dir,
-            &note,
-            &passphrase,
-            &password,
-        ] {
+        for field in [&address, &port, &user, &name, &key_file, &start_dir, &note] {
             subscriptions.push(cx.subscribe_in(
                 field,
                 window,
@@ -709,6 +735,17 @@ impl HostForm {
                     }
                     _ => {}
                 },
+            ));
+        }
+        for form in [&passphrase, &password] {
+            subscriptions.push(cx.subscribe(form, |this, _, _: &Changed, cx| {
+                this.problem = None;
+                cx.notify();
+            }));
+            subscriptions.push(cx.subscribe_in(
+                form,
+                window,
+                |this, _, _: &Entered, window, cx| this.submit(window, cx),
             ));
         }
         // 新加的默认用密码登录（VPS 控制台给的多半是密码），启动时自动连接
@@ -751,7 +788,7 @@ impl HostForm {
             load_gen: 0,
             ssh_hosts: Vec::new(),
             saved: Saved::Absent,
-            forget: false,
+            from: None,
             problem: None,
             added: None,
             address_len: 0,
@@ -887,32 +924,39 @@ impl HostForm {
                     let asking =
                         (self.app).update(cx, |app, cx| app.host_secret_status(&server.id, cx));
                     cx.background_executor().spawn(async move {
-                        match asking.await {
-                            Ok(SecretStatus::Usable) => Saved::Usable,
-                            Ok(SecretStatus::Stale) => Saved::Stale,
-                            Ok(SecretStatus::Absent) => Saved::Absent,
-                            Ok(SecretStatus::Unknown) | Err(_) => Saved::Unknown,
-                        }
+                        let Ok(one) = asking.await else {
+                            return (Saved::Unknown, None);
+                        };
+                        let saved = match one.status {
+                            SecretStatus::Usable => Saved::Usable,
+                            SecretStatus::Stale => Saved::Stale,
+                            SecretStatus::Absent => Saved::Absent,
+                            SecretStatus::Unknown => Saved::Unknown,
+                        };
+                        (saved, one.from)
                     })
                 }
-                (true, None) => Task::ready(Saved::Unknown),
+                (true, None) => Task::ready((Saved::Unknown, None)),
                 (true, Some(conn)) => {
-                    let listing = conn.ssh_secrets();
+                    let listing = conn.ssh_kept();
                     cx.background_executor().spawn(async move {
                         match listing.await {
-                            Ok(ids) if ids.contains(&server.id) => Saved::Usable,
-                            Ok(_) => Saved::Absent,
-                            Err(_) => Saved::Unknown,
+                            Ok(mut list) if list.items.contains(&server.id) => {
+                                let refs = list.refs.remove(&server.id);
+                                (Saved::Usable, refs.and_then(|mut refs| refs.remove("")))
+                            }
+                            Ok(_) => (Saved::Absent, None),
+                            Err(_) => (Saved::Unknown, None),
                         }
                     })
                 }
             };
             cx.spawn_in(window, async move |this, cx| {
-                let saved = reading.await;
+                let (saved, from) = reading.await;
                 this.update_in(cx, |this, window, cx| {
                     if this.load_gen == generation {
-                        this.saved = saved;
-                        this.set_secret_hints(&shown, window, cx);
+                        (this.saved, this.from) = (saved, from);
+                        this.show_saved(&shown, window, cx);
                         cx.notify();
                     }
                 })
@@ -942,7 +986,6 @@ impl HostForm {
                 || extras.run.is_some()
                 || extras.note.is_some()
                 || extras.route.is_some());
-        self.forget = false;
         self.problem = None;
         self.address_len = target.host.chars().count();
         let user_hint = self.user_hint(cx);
@@ -961,30 +1004,47 @@ impl HostForm {
         set(&self.key_file, &key, key_hint);
         set(&self.start_dir, &start_dir, tr("留空则为主目录").into());
         drop(set);
-        self.set_secret_hints(old, window, cx);
-        for field in [&self.passphrase, &self.password] {
-            field.update(cx, |state, cx| state.set_value(String::new(), window, cx));
+        // 存没存还没问回来：先照上次问到的写着
+        for form in [&self.passphrase, &self.password] {
+            form.update(cx, |form, cx| form.reset(window, cx));
         }
         cx.notify();
     }
 
-    /// 密码、口令两格的提示：存着可用的写「留空保留原值」。
-    fn set_secret_hints(&self, old: &Server, window: &mut Window, cx: &mut Context<Self>) {
-        let had_secret = self.saved == Saved::Usable;
-        let hint = |auth: Auth| -> SharedString {
-            match had_secret && auth == old.auth {
-                true => tr("留空保留原值"),
-                false => tr("留空则在连接时输入"),
-            }
-            .into()
-        };
-        for (field, auth) in [
-            (&self.passphrase, Auth::Key),
-            (&self.password, Auth::Password),
+    /// 密码、口令两格写上存着的：可用的写「留空保留原值」，是引用的写从哪取的哪一条。
+    fn show_saved(&self, old: &Server, window: &mut Window, cx: &mut Context<Self>) {
+        for (form, auth, label) in [
+            (&self.passphrase, Auth::Key, tr("私钥口令")),
+            (&self.password, Auth::Password, tr("密码")),
         ] {
-            field.update(cx, |state, cx| {
-                state.set_placeholder(hint(auth), window, cx)
-            });
+            let stored = self.saved == Saved::Usable && auth == old.auth;
+            let cell = secret_cell(label, stored.then_some(&self.from));
+            form.update(cx, |form, cx| form.refill(vec![cell], window, cx));
+        }
+    }
+
+    /// 现在这种登录方式的那一格填的密码（写成引用的是引用的文字），和点没点「清除」：存着的不要了。
+    fn secret(&self, cx: &App) -> (String, bool) {
+        let form = match self.auth {
+            Auth::Key => &self.passphrase,
+            Auth::Password => &self.password,
+        };
+        let text = form.read(cx).typed(cx).remove(SECRET).unwrap_or_default();
+        match text == fr_front::form::form_cleared() {
+            true => (String::new(), true),
+            false => (text, false),
+        }
+    }
+
+    /// 现在这一格是从密钥来源取的：存的只是条目名称。
+    fn picked(&self, cx: &App) -> bool {
+        let old = self.stored(cx).map(|old| old.auth);
+        match self.secret(cx) {
+            (_, true) => false,
+            (text, _) if text.is_empty() => {
+                self.saved == Saved::Usable && old == Some(self.auth) && self.from.is_some()
+            }
+            (text, _) => SecretRef::read(&text).is_some(),
         }
     }
 
@@ -1142,10 +1202,7 @@ impl HostForm {
             }
         }
         // 密码原样用，不去掉两头的空格
-        let secret = match self.auth {
-            Auth::Key => read(&self.passphrase),
-            Auth::Password => read(&self.password),
-        };
+        let (secret, _) = self.secret(cx);
         let name = match read(&self.name).trim() {
             "" => target.default_name(),
             name => name.to_string(),
@@ -1227,7 +1284,7 @@ impl HostForm {
 
     /// 表单和 `old`、`extras`（SSH 页多出来的几样）不一样（密码、口令填了或点了清除也算）。
     fn differs(&self, old: &Server, extras: &Extras, cx: &App) -> bool {
-        if self.forget || self.extras(cx) != *extras {
+        if self.secret(cx).1 || self.extras(cx) != *extras {
             return true;
         }
         match self.collect(false, cx) {
@@ -1593,6 +1650,7 @@ impl HostForm {
             None => server,
         };
         let auth = server.auth;
+        let (_, forget) = self.secret(cx);
         // 存着的密码、口令：填了新的就换；没填、登录方式没变、也没点清除，就留着（钥匙圈锁着读不出来
         // 的也留着）。密码只对原来的地址作数，口令只对原来的私钥文件作数：改了就不留，不然旧密码会
         // 自动交给新地址；存着的对不上现在这种登录的（见 secrets::binding）也删掉
@@ -1605,20 +1663,19 @@ impl HostForm {
         let keep = matches!(self.saved, Saved::Usable | Saved::Unknown)
             && auth == old.auth
             && bound
-            && !self.forget;
+            && !forget;
         // 填了新的密码、口令：没连上的拿它试一次
         let retry = !secret.is_empty() && self.ssh.is_none();
         let unbound = had_secret && secret.is_empty() && auth == old.auth && !bound;
         let job = if !secret.is_empty() {
             SecretJob::Save(secret)
-        } else if self.forget {
+        } else if forget {
             SecretJob::Forget
         } else if self.saved != Saved::Absent && !keep {
             SecretJob::Drop
         } else {
             SecretJob::Keep
         };
-        let forgot = self.forget;
         let (id, stored) = (server.id.clone(), server.clone());
         let Ok(reconnect) = self.store_edit(server, cx) else {
             return;
@@ -1632,7 +1689,7 @@ impl HostForm {
             this.update_in(cx, |this, window, cx| {
                 match done {
                     Err(text) => window.push_notification(fr_ui::failure::from_text(&text), cx),
-                    Ok(()) if unbound && !forgot => {
+                    Ok(()) if unbound && !forget => {
                         let text = match auth {
                             Auth::Password => tr("地址已修改，保存的密码已清除。"),
                             Auth::Key => tr("私钥文件已修改，保存的口令已清除。"),
@@ -1700,7 +1757,7 @@ impl HostForm {
         let Some((server, secret)) = self.collect_or_show(cx) else {
             return;
         };
-        let secret = match (secret.is_empty(), self.forget) {
+        let secret = match (secret.is_empty(), self.secret(cx).1) {
             (false, _) => TestSecret::Given(secret),
             (true, true) => TestSecret::Ask,
             (true, false) => TestSecret::Known,
@@ -1759,19 +1816,6 @@ impl HostForm {
         }
     }
 
-    /// 点「清除」：存着的密码、口令不要了（保存时删）。
-    fn forget_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.forget = true;
-        let input = match self.auth {
-            Auth::Key => self.passphrase.clone(),
-            Auth::Password => self.password.clone(),
-        };
-        input.update(cx, |state, cx| {
-            state.set_placeholder(tr("留空则在连接时输入"), window, cx)
-        });
-        cx.notify();
-    }
-
     fn segment(&self, label: &'static str, auth: Auth, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         let on = self.auth == auth;
@@ -1791,26 +1835,6 @@ impl HostForm {
                 this.auth = auth;
                 cx.notify();
             }))
-    }
-
-    /// 密码、口令那一格；存着的可以点「清除」。
-    fn secret_field(
-        &self,
-        label: &'static str,
-        input: &Entity<InputState>,
-        old_auth: Option<Auth>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let shown = self.saved == Saved::Usable && old_auth == Some(self.auth) && !self.forget;
-        let clear = shown.then(|| {
-            Button::new("forget-secret")
-                .ghost()
-                .xsmall()
-                .label(tr("清除"))
-                .on_click(cx.listener(|this, _, window, cx| this.forget_secret(window, cx)))
-                .into_any_element()
-        });
-        field(label, clear, Input::new(input).mask_toggle(), cx)
     }
 
     /// 能选作跳板机的：别的已配置的主机，而且不经这台连接（不然绕圈）。
@@ -2312,7 +2336,6 @@ impl Render for HostForm {
             theme.danger,
         );
         // 改已有的：它原来的登录方式（存着的密码、口令是给它的）
-        let old_auth = self.stored(cx).map(|server| server.auth);
         // 别的主机的窗口：主机、密钥、密码都在那台上
         let remote = (self.remote_home()).map(|home| self.app.read(cx).machine_name(home));
         // ~/.ssh/config 里有配好的主机：可以直接选一个；没有就写一句 VPS 控制台里哪一项填在这里
@@ -2361,9 +2384,7 @@ impl Render for HostForm {
             .and_then(|keys| self.key_used(keys, cx))
             .is_some_and(|key| key.encrypted);
         let secret: AnyElement = match (self.auth, &ssh_keys) {
-            (Auth::Password, _) => self
-                .secret_field(tr("密码"), &self.password, old_auth, cx)
-                .into_any_element(),
+            (Auth::Password, _) => self.password.clone().into_any_element(),
             (Auth::Key, Some(keys)) => {
                 let this = cx.entity().downgrade();
                 let now = self.ssh.as_ref().and_then(|ssh| ssh.key.as_deref());
@@ -2376,8 +2397,7 @@ impl Render for HostForm {
                         this.update(cx, |this, cx| this.pick_ssh_key(to, cx)).ok();
                     },
                 );
-                let passphrase = locked
-                    .then(|| self.secret_field(tr("私钥口令"), &self.passphrase, old_auth, cx));
+                let passphrase = locked.then(|| self.passphrase.clone());
                 v_flex()
                     .gap(px(14.))
                     .child(field(tr("密钥"), None, picker, cx))
@@ -2415,16 +2435,16 @@ impl Render for HostForm {
                         )),
                     cx,
                 ))
-                .child(self.secret_field(tr("私钥口令"), &self.passphrase, old_auth, cx))
+                .child(self.passphrase.clone())
                 .into_any_element(),
         };
-        // 填密码、口令的格子摆着时，下面写一句存在哪里
+        // 填密码、口令的格子摆着时，下面写一句存在哪里；从密钥来源取的不存
         let typing = match (self.auth, ssh_keys.is_some()) {
             (Auth::Password, _) => true,
             (Auth::Key, true) => locked,
             (Auth::Key, false) => self.key_open || !key_empty,
         };
-        let stored = typing.then(|| {
+        let stored = (typing && !self.picked(cx)).then(|| {
             let text: SharedString = match (&remote, cfg!(windows)) {
                 (Some(home), _) => {
                     tf!("密码和私钥口令保存在 {home}。", home = home.as_ref()).into()
