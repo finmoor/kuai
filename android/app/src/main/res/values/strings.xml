@@ -223,7 +223,7 @@
     <string name="runs">Runs</string>
     <string name="no_runs">No runs yet</string>
     <string name="tab_tasks">Tasks</string>
-    <string name="tasks_footer">Add and edit tasks under Scheduled tasks in the desktop app.</string>
+    <string name="tasks_footer">Add and edit tasks under Scheduled tasks in the desktop or web app.</string>
     <string name="task_when_next">%1$s · next %2$s</string>
     <string name="run_screen">Terminal screen</string>
     <string name="continue_chat">Continue chat</string>
@@ -232,6 +232,17 @@
     <string name="run_failed">Failed to start</string>
     <string name="run_failed_sub">No terminal was opened. Fix the problem, then tap Run now to try again.</string>
     <string name="took">Took %1$s</string>
+    <string name="task_content">What to run</string>
+    <string name="will_run">Runs</string>
+    <string name="before_run">Before the run</string>
+    <string name="after_run">After the run</string>
+    <string name="cancel_run">Cancel run</string>
+    <string name="stop_steps">Stop steps</string>
+    <string name="cancel_retry">Cancel retry</string>
+    <string name="run_waits">Starts after the steps before the run.</string>
+    <string name="run_no_screen">No saved screen.</string>
+    <string name="auto_answer">Automatic answers</string>
+    <plurals name="auto_answers"><item quantity="one">%d automatic answer</item><item quantity="other">%d automatic answers</item></plurals>
     <string name="changes">Changes</string>
     <plurals name="unpushed"><item quantity="one">%d commit not pushed</item><item quantity="other">%d commits not pushed</item></plurals>
     <plurals name="files_count"><item quantity="one">%d file</item><item quantity="other">%d files</item></plurals>

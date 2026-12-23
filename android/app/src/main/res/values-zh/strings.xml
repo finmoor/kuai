@@ -222,7 +222,7 @@
     <string name="runs">运行记录</string>
     <string name="no_runs">暂无运行记录</string>
     <string name="tab_tasks">任务</string>
-    <string name="tasks_footer">任务在电脑版「定时任务」中添加、修改。</string>
+    <string name="tasks_footer">任务在电脑版或网页版的「定时任务」中添加、修改。</string>
     <string name="task_when_next">%1$s · 下次 %2$s</string>
     <string name="run_screen">终端画面</string>
     <string name="continue_chat">继续对话</string>
@@ -231,6 +231,17 @@
     <string name="run_failed">启动失败</string>
     <string name="run_failed_sub">未打开终端。问题解决后可点击「立即运行」重试。</string>
     <string name="took">用时 %1$s</string>
+    <string name="task_content">运行内容</string>
+    <string name="will_run">将运行</string>
+    <string name="before_run">运行前</string>
+    <string name="after_run">运行后</string>
+    <string name="cancel_run">取消运行</string>
+    <string name="stop_steps">停止步骤</string>
+    <string name="cancel_retry">取消重试</string>
+    <string name="run_waits">运行前的步骤完成后开始。</string>
+    <string name="run_no_screen">未保存画面。</string>
+    <string name="auto_answer">自动回答</string>
+    <plurals name="auto_answers"><item quantity="other">自动回答 %d 次</item></plurals>
     <string name="changes">改动</string>
     <plurals name="unpushed"><item quantity="other">%d 个提交未推送</item></plurals>
     <plurals name="files_count"><item quantity="other">%d 个文件</item></plurals>
