@@ -1026,6 +1026,9 @@ pub fn is_session_dir(path: &str) -> bool {
 /// 一个终端会话最多记这么多条发出去的消息，多了丢掉最早的。
 pub const TERM_MARKS: usize = 200;
 
+/// 终端往回能翻多少行。
+pub const TERM_HISTORY: usize = 2000;
+
 /// 一条消息后面跟多少字节的原始数据。
 pub trait Frame {
     fn payload_len(&self) -> u64;

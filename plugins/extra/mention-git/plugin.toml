@@ -15,8 +15,10 @@ run = ["git"]
 id = "commit"
 name = "提交"
 name_en = "Commits"
+icon = "commit.svg"
 
 [[mention]]
 id = "ref"
 name = "分支和标签"
 name_en = "Branches and tags"
+icon = "branch.svg"

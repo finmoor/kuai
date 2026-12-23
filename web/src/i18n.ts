@@ -47,6 +47,11 @@ export function tk(text: string): string {
   return text;
 }
 
+/** 几句话接成一段：英文两句之间空一格，中文不空。空的不算（同 `fr_core::i18n::sentences`）。 */
+export function sentences(...parts: string[]): string {
+  return parts.filter(Boolean).join(lang.value === "en" ? " " : "");
+}
+
 /** 带 `{名字}` 的一句。英文里 `{n|file|files}` 照 `n` 是不是 1 选一个。 */
 export function tf(text: string, args: Record<string, string | number>): string {
   return t(text).replace(/\{(\w+)(?:\|([^|}]*)\|([^}]*))?\}/g, (whole, name: string, one?: string, many?: string) => {

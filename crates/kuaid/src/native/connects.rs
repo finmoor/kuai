@@ -233,6 +233,7 @@ impl Native {
                 ApiError::new(ErrorCode::Failed, empty)
             })?;
         find_program(&mut plan)?;
+        open.held.apart();
         Ok((open, plan))
     }
 }

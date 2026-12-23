@@ -14,4 +14,5 @@ needs_en = "Python 3.9 or later"
 [[preview]]
 id = "sqlite"
 name = "SQLite"
+icon = "icon.svg"
 extensions = ["sqlite", "sqlite3", "db", "db3"]

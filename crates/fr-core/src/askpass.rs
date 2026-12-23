@@ -541,18 +541,15 @@ pub fn classify(prompt: &str, secret: bool) -> (&'static str, Option<String>) {
             true => crate::i18n::trc("句中", "用户名"),
             false => tr("密码或访问令牌"),
         };
-        let mut explain = crate::tf!("{url}：请输入代码托管平台的{what}。", url, what);
+        let asked = crate::tf!("{url}：请输入代码托管平台的{what}。", url, what);
         // GitHub 不收账号密码：不说的话，新手照常填密码，然后认证失败
-        if github(&url) {
-            let gap = match crate::i18n::lang() {
-                crate::i18n::Lang::En => " ",
-                crate::i18n::Lang::Zh => "",
-            };
-            explain.push_str(gap);
-            explain.push_str(tr(
+        let token = match github(&url) {
+            true => tr(
                 "密码处请填写 GitHub 的个人访问令牌（在 Settings → Developer settings 中创建）。",
-            ));
-        }
+            ),
+            false => "",
+        };
+        let explain = crate::i18n::sentences([asked.as_str(), token]);
         return (tr("远程仓库要求登录"), Some(explain));
     }
     // ssh 的登录密码：`user@host's password:`，或 `(user@host) Password:`

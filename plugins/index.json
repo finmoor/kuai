@@ -17,7 +17,7 @@
       "needs_en": "Node.js 18 or later",
       "uses": {},
       "path": "plugins/extra/archive",
-      "digest": "756e9401dba6435bc129d577bf9ec3a229bb0994ee5b5a394842d6046d894f2c",
+      "digest": "85ea8a74f535ad50fb793022055217fc93a5133f14c2478a658d5ea5e5ba99ec",
       "updated": "2026-12-22"
     },
     {
@@ -180,7 +180,7 @@
       "needs_en": "Node.js 18 or later",
       "uses": {},
       "path": "plugins/extra/export-html",
-      "digest": "a13dd54dd73c1e6e8d9c3b5d36e4d050497394215cc7c0c57836f4f788cbf2c7",
+      "digest": "56b0458bd6c73e5c1c78068aaaeabcbd2e539578174542938aa502d1e56d0c6b",
       "updated": "2026-12-22"
     },
     {
@@ -227,7 +227,7 @@
         ]
       },
       "path": "plugins/extra/git-publish",
-      "digest": "12ad99d3ef7537cb4f965fd2be2fd2ad1229df6eda1e396815b344709ff106ec",
+      "digest": "cfeb08dfe4349f7d8a6cb4b07c319766062ff038febb7d2bb7f3215e97af481a",
       "updated": "2026-12-23"
     },
     {
@@ -254,7 +254,7 @@
         ]
       },
       "path": "plugins/extra/github",
-      "digest": "e53fa2510254f834632f3ed10001951ff4000ff44001523df58281660b735ad5",
+      "digest": "9d72e1f9b6f2383f1861c4c2c9997d3741d17513d5ca88e1bc3a881b569db211",
       "updated": "2026-12-23"
     },
     {
@@ -281,7 +281,7 @@
         ]
       },
       "path": "plugins/extra/gitlab",
-      "digest": "21fb5a50085be93026072367416d28340a2fff6f8cd44f4a272777efeeeced0a",
+      "digest": "edc1a7e7ca581c91c878f5d28dbddf149f69dd57bc7f825e07b1d10fc441b03c",
       "updated": "2026-12-23"
     },
     {
@@ -305,7 +305,7 @@
         ]
       },
       "path": "plugins/extra/http-check",
-      "digest": "8cf167e9ef51d3bb23491a58b06e2a8b2751bfe359d90c2754c8ce0fd162d034",
+      "digest": "5041f3f71750bfb9443e5892ce056d322a226396971e841762b126e2999eea3c",
       "updated": "2026-12-23"
     },
     {
@@ -325,7 +325,7 @@
       "needs_en": "Node.js 18 or later",
       "uses": {},
       "path": "plugins/extra/http-trigger",
-      "digest": "86a297cc5a585bb9bfc85d6b9be489d9c784c83b2a0ff17871e3b56bd2125415",
+      "digest": "4f109546d6fff5a752a84777c1ba53bf09b8c7e246685a82d1169030cc6691b3",
       "updated": "2026-12-22"
     },
     {
@@ -359,7 +359,7 @@
         ]
       },
       "path": "plugins/extra/issue-links",
-      "digest": "53f3d04997c50ce7c84c8f044bf586edbcebbe328117ffb45e52d1cb1ea97f72",
+      "digest": "377ea96ede237649195d074dc84176887f6e8afe11b4ceb649112cd079416e59",
       "updated": "2026-12-22"
     },
     {
@@ -387,7 +387,7 @@
         ]
       },
       "path": "plugins/extra/keepassxc",
-      "digest": "f3f88388fb8d3d714e3204d4bc6af56f42e22ccd63bb43cf4e48c5ed7a91f89f",
+      "digest": "876bedfc47e12687b2c10db8ad91d2e7345ef01a491ed471edcc857fae71d939",
       "updated": "2026-12-23"
     },
     {
@@ -416,7 +416,7 @@
         ]
       },
       "path": "plugins/extra/mention-git",
-      "digest": "f4a7356be64e5ab33ffb073290d797aee1887821fb9f12f7e00cbfb3d4950e75",
+      "digest": "1e10cc44fee5155b1295fb06aaaa739686fde85f0207601f263f833cc50a4e8b",
       "updated": "2026-12-22"
     },
     {
@@ -435,7 +435,7 @@
       "needs_en": "Node.js 18 or later",
       "uses": {},
       "path": "plugins/extra/notebook",
-      "digest": "53e393e156dc4f6b3b69e18dc7202d8c1a2d7d4b941b6a5e9d4044eba991dda0",
+      "digest": "4489429572f4e3f0d1d9a279093cb96733272b99c9b651c3fde7a09c9c317ae8",
       "updated": "2026-12-22"
     },
     {
@@ -459,7 +459,7 @@
         ]
       },
       "path": "plugins/extra/ntfy",
-      "digest": "40e040dec7365db1355f4f40a36a9fc13bff31d291b65c968a4504b036afb83d",
+      "digest": "d18c5f2fd4ff858024251076fdcada034fe3e5ecbd39051c2d69eee6a4c9cce9",
       "updated": "2026-12-22"
     },
     {
@@ -478,7 +478,7 @@
       "needs_en": "Nushell 0.96 or later",
       "declared": true,
       "path": "plugins/extra/nushell",
-      "digest": "9fa2f2c347eaba14e1622a1d7644b952a2aaffb738e030c2197dc5ba99959cb1",
+      "digest": "7baf0c35f090c1ed66276ea41b8ad54e43ac658cb142e0037a7b1921d1b1d652",
       "updated": "2026-12-22"
     },
     {
@@ -501,7 +501,7 @@
         ]
       },
       "path": "plugins/extra/onepassword",
-      "digest": "a8fe9a06c579d78d60675b1eb45714eb0ae8fec002a5e678a11a192a3d4d91dc",
+      "digest": "8735fd4f63f4442faca0e23fbf4e10e9be3c3a706d9af61da92b7411f9534e86",
       "updated": "2026-12-23"
     },
     {
@@ -555,7 +555,7 @@
         ]
       },
       "path": "plugins/extra/permalink",
-      "digest": "3dc9ac2cc07740e74a4e3f49c870399553db9b45e380a1cfbe5beb702b611af5",
+      "digest": "c55bbdf1febf0c5d53af54c111ca19821cdce8bc8b48c7a7ef5892819dba18d5",
       "updated": "2026-12-23"
     },
     {
@@ -663,7 +663,7 @@
       "needs_en": "Python 3.9 or later",
       "uses": {},
       "path": "plugins/extra/sqlite",
-      "digest": "056307303509d7b07a7c0dd95adcf422d6461f6a8910ace8595329a54266b6d0",
+      "digest": "34d27836826e1f8f0efaeff27674c6acd5408d3655774b0298d28653026a38ac",
       "updated": "2026-12-22"
     },
     {

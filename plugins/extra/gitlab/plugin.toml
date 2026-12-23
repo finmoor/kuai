@@ -15,6 +15,7 @@ run = ["glab"]
 [[forge]]
 id = "gitlab"
 name = "GitLab"
+icon = "icon.svg"
 hosts = ["gitlab.com"]
 request = "合并请求"
 request_en = "merge request"

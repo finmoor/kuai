@@ -719,10 +719,11 @@ impl RepoView {
         let force = Rc::new(Cell::new(false));
         window.open_dialog(cx, move |dialog, _, cx| {
             let danger = cx.theme().danger;
-            let mut text = tf!("目录 {dir} 将被删除。", dir = &dir);
-            if let Some(branch) = &branch {
-                text.push_str(&tf!("分支 {branch} 保留。", branch));
-            }
+            let gone = tf!("目录 {dir} 将被删除。", dir = &dir);
+            let kept = (branch.as_ref())
+                .map(|branch| tf!("分支 {branch} 保留。", branch))
+                .unwrap_or_default();
+            let text = fr_core::i18n::sentences([gone.as_str(), &kept]);
             let mut body = v_flex()
                 .gap_3()
                 .child(div().text_sm().whitespace_normal().child(text));

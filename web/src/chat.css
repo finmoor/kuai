@@ -688,7 +688,7 @@ textarea.field::placeholder { color: var(--dim); }
 .tk-card:hover { background: var(--hover); border-color: color-mix(in srgb, var(--acc) 50%, transparent); }
 .tk-card.off { opacity: .75; }
 .tk-crow { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.tk-crow > .picon svg { width: 16px; height: 16px; }
+.tk-crow > .picon svg, .tk-crow > .picon .pmark { width: 16px; height: 16px; }
 .tk-crow b { flex: 1; min-width: 0; font-size: calc(14px * var(--k)); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk-badge { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: calc(12px * var(--k)); }
 .tk-badge i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
@@ -712,7 +712,7 @@ textarea.field::placeholder { color: var(--dim); }
 .tk-dcol { width: 100%; max-width: 1000px; margin: 0 auto; padding: 22px 28px; display: flex; flex-direction: column; gap: 16px; }
 .tk-dhead { display: flex; align-items: flex-start; gap: 12px; }
 .tk-dicon { flex: none; width: 40px; height: 40px; border-radius: 9px; background: var(--m-second); display: grid; place-items: center; }
-.tk-dicon .picon svg { width: 20px; height: 20px; }
+.tk-dicon .picon svg, .tk-dicon .picon .pmark { width: 20px; height: 20px; }
 .tk-dtitles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .tk-dtitles > b { font-size: calc(18px * var(--k)); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk-dwhen { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: calc(12px * var(--k)); color: var(--mute); }
@@ -729,13 +729,11 @@ textarea.field::placeholder { color: var(--dim); }
 .tk-cells { display: flex; flex-wrap: wrap; }
 .tk-cell { flex: 1 1 auto; min-width: 120px; display: flex; flex-direction: column; gap: 3px; padding: 10px 14px; font-size: calc(14px * var(--k)); }
 .tk-cell > small { font-size: calc(12px * var(--k)); color: var(--mute); }
-.tk-cell > span, .tk-cell .tk-loc > span:first-child, .tk-preset span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-cell > span, .tk-preset > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk-cell .mono { font-family: var(--mono); }
 .tk-cell .mut { color: var(--mute); }
-.tk-loc, .tk-preset { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.tk-preset .picon svg { width: 14px; height: 14px; }
-.tk-tag { flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; font-size: calc(12px * var(--k)); color: var(--mute); }
-.tk-tag svg { width: 11px; height: 11px; }
+.tk-preset { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tk-preset .picon svg, .tk-preset .picon .pmark { width: 14px; height: 14px; }
 .tk-cmd { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 9px 14px; border-top: 1px solid var(--line); font-size: calc(12px * var(--k)); }
 .tk-cmd .mut { flex: none; color: var(--mute); }
 .tk-cmd code { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: calc(12px * var(--k)) var(--mono); }
@@ -774,7 +772,7 @@ textarea.field::placeholder { color: var(--dim); }
 .tk-tr .c4 code { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: calc(12px * var(--k)) var(--mono); }
 .tk-tree { flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; font-size: calc(12px * var(--k)); color: var(--mute); }
 .tk-tree.on { border-color: color-mix(in srgb, var(--acc) 50%, transparent); color: var(--acc-t); cursor: pointer; }
-.tk-tree svg { width: 11px; height: 11px; }
+.tk-tree svg, .tk-tree .pmark { flex: none; width: 11px; height: 11px; }
 .tk-link { font-size: calc(12px * var(--k)); color: var(--acc-t); }
 .tk-link:hover { text-decoration: underline; }
 /* 一次运行：顶上 52 高、左右 12、隔 10；下面一行说明，再下面全是终端 */
@@ -791,17 +789,12 @@ textarea.field::placeholder { color: var(--dim); }
 .tk-rnote { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 14px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--m-second) 50%, transparent); font-size: calc(12px * var(--k)); color: var(--mute); }
 .tk-rnote svg { flex: none; width: 13px; height: 13px; }
 .tk-rbody { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.tk-rbody > .sbn:first-child { margin-top: 8px; }
 .tk-center { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 0 24px; font-size: calc(13px * var(--k)); color: var(--mute); }
 .tk-center > svg { width: 28px; height: 28px; }
 .tk-center.bad { color: var(--del); }
 .termwrap.bare { margin: 0; padding: 0; border: 0; border-radius: 0; }
 .termwrap.bare:focus-within::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--acc); z-index: 3; }
-/* 定时任务编辑框（同电脑版 editor.rs）：920 宽，左右两栏隔 24、栏内各块隔 14、块内隔 6；标签 12 号次要色；
-   窗口矮时中间滚，按钮留在下面 */
-.dlg.te-dlg { max-width: calc(100vw - 32px); max-height: calc(100vh - max(16px, 10vh) - 16px); display: flex; flex-direction: column; }
-.te-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; margin: 0 -24px; padding: 0 24px 2px; }
-.te-cols { display: flex; align-items: flex-start; gap: 24px; }
+/* 定时任务编辑框里的小控件（taskParts.tsx；框和四页在 taskEdit.css）：各块隔 14、块内隔 6，标签 12 号次要色 */
 .te-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .te-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .te-sec.g8 { gap: 8px; }
@@ -814,10 +807,11 @@ textarea.field::placeholder { color: var(--dim); }
 .te-note.mono, .te-in.mono, .te-chip.mono { font-family: var(--mono); }
 .te-in { min-width: 0; width: 100%; height: 28px; font-size: calc(13px * var(--k)); }
 .te-in:disabled { opacity: .5; }
-.te-prompt { min-width: 0; width: 100%; height: 132px; padding: 6px 10px; resize: none; align-items: flex-start; font: calc(13px * var(--k))/1.5 var(--ui); color: var(--fg); }
+textarea.te-prompt { min-width: 0; width: 100%; height: 132px; padding: 6px 10px; resize: none; align-items: flex-start; font: calc(13px * var(--k))/1.5 var(--ui); color: var(--fg); }
 .te-in.te-date { width: 120px; } .te-in.te-time { width: 80px; } .te-in.te-cron { width: 220px; flex: none; }
-.te-host { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: calc(14px * var(--k)); color: var(--mute); }
-.te-host svg { width: 14px; height: 14px; }
+.te-host { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 5px; font-size: calc(14px * var(--k)); color: var(--mute); }
+.te-host svg { flex: none; width: 14px; height: 14px; }
+.te-host > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .te-drop { min-width: 0; max-width: 100%; flex: 0 1 auto; }
 .te-drop .te-dl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .te-drop .pcaret { flex: none; }
@@ -867,9 +861,6 @@ textarea.field::placeholder { color: var(--dim); }
 .te-msrc { min-width: 0; white-space: normal; }
 .te-mbusy, .te-mstat { flex: none; display: inline-flex; align-items: center; gap: 5px; }
 /* 更多选项：标签 110 宽，说明从 120 起 */
-.te-more { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; font-size: calc(12px * var(--k)); color: var(--fg); }
-.te-more svg { width: 12px; height: 12px; }
-.te-mchg { color: var(--mute); }
 .te-orow { display: flex; flex-direction: column; gap: 4px; }
 .te-oline { display: flex; align-items: center; gap: 10px; }
 .te-olabel { flex: none; width: 110px; font-size: calc(12px * var(--k)); color: var(--mute); }
@@ -878,6 +869,7 @@ textarea.field::placeholder { color: var(--dim); }
 /* 将运行：一行，次要底色 */
 .te-cmd { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--line); background: color-mix(in srgb, var(--hover) 60%, transparent); font-size: calc(12px * var(--k)); min-width: 0; }
 .te-cl { flex: none; color: var(--mute); }
+.te-cmd > .te-seg { flex: none; }
 .te-shown { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: calc(12px * var(--k)) var(--mono); }
 .te-cmdin { flex: 1; }
 .te-cnote { padding: 0 2px; }

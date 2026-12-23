@@ -14,6 +14,7 @@ net = ["ntfy.sh", "*"]
 [[notify]]
 id = "ntfy"
 name = "ntfy"
+icon = "icon.svg"
 
 [[notify.field]]
 id = "topic"

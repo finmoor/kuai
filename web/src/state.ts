@@ -6,6 +6,7 @@ import wasmUrl from "./core/fr_web_bg.wasm?url";
 import { whoami, type Guest, type Me } from "./api";
 import { Conn, Disconnected, relang, type Ask, type AskForm } from "./conn";
 import { lang, t, tf, tk } from "./i18n";
+import type { KindMark } from "./taskParts";
 import { termPrefs } from "./termPrefs";
 import { confirm, input } from "./ui";
 
@@ -577,13 +578,68 @@ export type RunState =
   | "detached"
   | "skipped"
   | "failed"
-  | "proxy";
+  | "proxy"
+  | "step_failed"
+  | "run_failed"
+  | "timeout"
+  | "interrupted"
+  | "quota";
+
+// 以下几个见 fr-front `task_run`
+
+/** 详情的一格 */
+export interface Fact {
+  label: string;
+  value: string;
+}
+
+/** 「步骤」一行里的一块 */
+export interface ChainStep {
+  key: string;
+  name: string;
+  code: boolean;
+  mark: KindMark;
+  /** 是运行内容；`key` 是空的就是 AI 程序，画预设的图标 */
+  core: boolean;
+  tip: string;
+  gone: boolean;
+}
+
+/** 一次运行里的一步，运行内容也算一步 */
+export interface RunStep {
+  index: number | null;
+  part: "before" | "run" | "after";
+  part_name: string;
+  name: string;
+  code: boolean;
+  mark: KindMark;
+  ai: boolean;
+  state: "wait" | "busy" | "ask" | "ok" | "fail" | "skip";
+  label: string;
+  tone: string;
+  text: string;
+  /** 看输出时接在末尾的：失败的原因，命令的是退出码 */
+  end: string;
+  url: string;
+  output: boolean;
+  took: string;
+}
+
+export interface AnswerView {
+  at: string;
+  on: string;
+  asked: string;
+  said: string;
+  denied: boolean;
+  rules: string;
+}
 
 export interface RunView {
   id: string;
   at: string;
   state: RunState;
   label: string;
+  going: boolean;
   attention: boolean;
   took: string;
   last: string;
@@ -613,6 +669,19 @@ export interface RunView {
   ended: boolean;
   ended_note: string;
   kept_tree: string | null;
+  ai: boolean;
+  /** 没设步骤的是空的；先看第 `look` 个 */
+  steps: RunStep[];
+  look: number;
+  steps_text: string;
+  link: string;
+  link_url: string;
+  failed: string;
+  notice: string;
+  retry: string;
+  cancel: "" | "run" | "after" | "retry";
+  answers: AnswerView[];
+  can_detach: boolean;
 }
 
 export interface TaskView {
@@ -657,6 +726,13 @@ export interface TaskView {
   stays: boolean;
   keep_note: string;
   empty_note: string;
+  /** 「插件/编号」；空的是 AI 程序 */
+  job: string;
+  mark: KindMark;
+  missing: string;
+  facts: Fact[];
+  rules: Fact[];
+  chain: ChainStep[];
 }
 
 /** 定时任务。 */

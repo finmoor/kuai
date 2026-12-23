@@ -17,6 +17,7 @@ net = ["*"]
 id = "http"
 name = "检查网址"
 name_en = "Check a URL"
+icon = "icon.svg"
 
 [[job.field]]
 id = "url"

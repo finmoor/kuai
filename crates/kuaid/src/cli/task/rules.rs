@@ -1,14 +1,20 @@
 //! `kuai task` 里收场规则的写法、看法。
 
+use std::collections::HashSet;
+
 use anyhow::Result;
 use fr_core::i18n::{tr, trc};
+use fr_core::protocol::HookState;
 use fr_core::rules::{self, Do, On, Quota, Retry, Rule, Rules};
+use fr_core::session_state::reported;
 use fr_core::tasks::{Run, TaskFile};
 use fr_core::tf;
 use serde_json::{Value, json};
 
 use super::super::args::{QuotaArg, TaskFields};
+use super::super::client::Client;
 use super::super::out::{self, Ctx, Table};
+use super::super::session::list_sessions;
 
 /// 没写间隔的，隔这么久重试
 const EVERY: u64 = 600;
@@ -134,16 +140,28 @@ pub fn rows(rules: &Rules) -> [(&'static str, String); 4] {
     ]
 }
 
-/// 在等着什么：额度重置、回答的时限。`at`：把 1970 年以来的秒数写成时刻。
-pub fn waiting(run: &Run, at: impl Fn(u64) -> String) -> Option<String> {
+/// 在等人确认、回答的会话。
+pub fn asking(client: &mut Client) -> Result<HashSet<String>> {
+    Ok((list_sessions(client)?.into_iter())
+        .filter(|info| reported(info.talk.as_ref(), info.hook) == Some(HookState::Asking))
+        .map(|info| info.term)
+        .collect())
+}
+
+/// 在等着什么：额度重置、回答（`asking` 是在等人回答的会话）。`at`：把 1970 年以来的秒数写成时刻。
+pub fn waiting(run: &Run, asking: &HashSet<String>, at: impl Fn(u64) -> String) -> Option<String> {
     if let Some(limit) = &run.limit {
         return Some(match limit.resets {
             Some(resets) => tf!("等待额度重置 · {time}", time = at(resets)),
             None => tr("等待额度重置").to_string(),
         });
     }
-    let deadline = run.deadline?;
-    Some(tf!("等待回答 · {time} 前", time = at(deadline)))
+    if let Some(deadline) = run.deadline {
+        return Some(tf!("等待回答 · {time} 前", time = at(deadline)));
+    }
+    let open = run.ended.is_none() && !run.detached;
+    let term = run.term.as_ref().filter(|_| open)?;
+    (asking.contains(term)).then(|| tr("等待确认").to_string())
 }
 
 /// `kuai task answers <运行>`。

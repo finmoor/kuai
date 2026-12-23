@@ -3,7 +3,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { Conn } from "./conn";
-import { conn_summary, server_collect, server_form, server_keep, server_lack, server_reaches, server_rows, server_save } from "./core/fr_web";
+import { conn_summary, server_collect, server_form, server_keep, plugin_lack, server_reaches, server_rows, server_save } from "./core/fr_web";
 import { DiagnoseDialog, Field, type Owner, type Saved, type ServerJson } from "./ConnParts";
 import { t, tf } from "./i18n";
 import { Icon } from "./icons";
@@ -306,7 +306,7 @@ export function LackHost(props: { owner: Owner; store: unknown; id: string; way:
     );
     return () => void (gone = true);
   }, [owner.conn]);
-  const lack: Lack = list ? (JSON.parse(server_lack(list, way.missing, way.id)) as Lack) : { text: tf("需要插件「{name}」", { name: way.missing }), action: "", button: "" };
+  const lack: Lack = list ? (JSON.parse(plugin_lack(list, "reach", way.missing, way.id)) as Lack) : { text: tf("需要插件「{name}」", { name: way.missing }), action: "", button: "" };
   return (
     <div class="cform">
       <Rows owner={owner} store={props.store} id={props.id} />

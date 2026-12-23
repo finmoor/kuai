@@ -11,6 +11,7 @@ use serde_json::{Number, Value, json};
 
 use crate::form::{self, Field, Kind, Values};
 use crate::i18n::tr;
+use crate::offers::{self, Offer, What};
 use crate::tasks::WorktreeBase;
 use crate::tf;
 
@@ -243,6 +244,9 @@ pub struct StepRun {
     pub started: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
+    /// 失败的命令的退出码
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
 }
 
 /// `task.step` 的回答：一步的输出。
@@ -326,7 +330,10 @@ fn own_fields(key: &str) -> Vec<Field> {
     };
     match key {
         COMMAND => vec![
-            line("npm test"),
+            Field {
+                hint: tr("退出码非 0 时算作失败。").into(),
+                ..line("npm test")
+            },
             Field {
                 kind: Kind::Number,
                 default: Some(json!(LIMIT)),
@@ -335,7 +342,10 @@ fn own_fields(key: &str) -> Vec<Field> {
                 ..named("limit", tr("时限（分钟）"))
             },
         ],
-        CHECK => vec![line("git diff --quiet")],
+        CHECK => vec![Field {
+            hint: tr("退出码非 0 时跳过本次运行。").into(),
+            ..line("git diff --quiet")
+        }],
         WORKTREE => vec![Field {
             kind: Kind::Choice,
             options: vec!["head".into(), "remote".into()],
@@ -351,6 +361,32 @@ fn own_fields(key: &str) -> Vec<Field> {
 }
 
 impl Kinds {
+    /// 主机 `host` 上能用的：Kuai 自带的，和插件带来的（推过来的清单，[`offers::anywhere`]）。
+    pub fn of(host: &str) -> Kinds {
+        let steps = offers::anywhere(host, "step");
+        Kinds::with(steps.into_iter().chain(offers::anywhere(host, "job")))
+    }
+
+    /// Kuai 自带的，加上 `offers` 里的步骤、任务种类。
+    pub fn with(offers: impl IntoIterator<Item = Offer>) -> Kinds {
+        let mut kinds = Kinds::own();
+        for offer in offers {
+            let (key, name) = (offer.key(), offer.shown().to_string());
+            let fields = offer.fields;
+            match offer.what {
+                What::Step { when } => kinds.steps.push(StepKind {
+                    key,
+                    name,
+                    when,
+                    fields,
+                }),
+                What::Job {} => kinds.jobs.push(JobKind { key, name, fields }),
+                _ => {}
+            }
+        }
+        kinds
+    }
+
     /// Kuai 自带的几种。
     pub fn own() -> Kinds {
         let step = |key: &str, when: &[When]| StepKind {
@@ -369,7 +405,12 @@ impl Kinds {
                 key: COMMAND.into(),
                 name: own_name(COMMAND),
                 // 任务没有时限：不想等了结束它的会话
-                fields: own_fields(COMMAND).into_iter().take(1).collect(),
+                fields: vec![Field {
+                    hint: String::new(),
+                    multiline: true,
+                    example: "./scripts/backup.sh".into(),
+                    ..own_fields(COMMAND).remove(0)
+                }],
             }],
         }
     }
@@ -414,6 +455,54 @@ impl Kinds {
             values: form::submit(&kind.fields, typed, &[])?,
         })
     }
+
+    /// 同 [`Self::cells`]，任务种类的。
+    pub fn job_cells(&self, job: &Job) -> Vec<form::Cell> {
+        (self.job(&job.job))
+            .map(|kind| form::cells(&kind.fields, &job.values, &[]))
+            .unwrap_or_default()
+    }
+
+    /// 同 [`Self::build`]，任务种类的。
+    pub fn build_job(&self, key: &str, typed: &BTreeMap<String, String>) -> Result<Job, String> {
+        let kind = (self.job(key)).ok_or_else(|| tf!("没有这种任务：{job}", job = key))?;
+        Ok(Job {
+            job: key.to_string(),
+            values: form::submit(&kind.fields, typed, &[])?,
+        })
+    }
+}
+
+/// 填了的几样，各写成一行。没填的、和默认一样的不写；开关写「开」「关」。
+pub fn filled_cells<'a>(fields: &'a [Field], values: &Values) -> Vec<(&'a Field, String)> {
+    (fields.iter())
+        .filter(|field| {
+            let value = values.get(&field.id);
+            // 照默认的不写；选择类只有一样可看，照写
+            value.is_some() && (field.kind == Kind::Choice || value != field.default.as_ref())
+        })
+        .filter_map(|field| {
+            let text = match (field.kind, values.get(&field.id)) {
+                (Kind::Bool, Some(Value::Bool(true))) => tr("开").to_string(),
+                (Kind::Bool, _) => tr("关").to_string(),
+                (_, value) => form::value_text(field, value),
+            };
+            let line = text.trim().lines().next().unwrap_or_default();
+            (!line.is_empty()).then(|| (field, line.to_string()))
+        })
+        .collect()
+}
+
+/// 填了的几样写成一句：「目标分支 main · 创建为草稿」。
+pub fn filled_text(fields: &[Field], values: &Values) -> String {
+    (filled_cells(fields, values).into_iter())
+        .map(|(field, text)| match values.get(&field.id) {
+            // 开着的只写名字
+            Some(Value::Bool(true)) => field.shown().to_string(),
+            _ => format!("{} {text}", field.shown()),
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn said(key: &str, name: String, fields: &[Field], values: &Values) -> String {
@@ -502,5 +591,62 @@ mod tests {
         for kind in &kinds.steps {
             form::check_fields(&kind.fields).unwrap();
         }
+        let job = Job::command("./backup.sh");
+        let typed = (kinds.job_cells(&job).into_iter())
+            .map(|cell| (cell.id, cell.text))
+            .collect();
+        assert_eq!(kinds.build_job(&job.job, &typed).unwrap(), job);
+        assert!(kinds.build_job("mine/check", &typed).is_err());
+    }
+
+    #[test]
+    fn 插件带来的跟在自带的后面_填了的写成一句() {
+        let _zh = crate::i18n::scoped(Some(crate::i18n::Lang::Zh));
+        let field = |id: &str, label: &str, kind: Kind, default: Option<Value>| Field {
+            id: id.into(),
+            label: label.into(),
+            kind,
+            default,
+            ..Field::default()
+        };
+        let fields = vec![
+            field("target", "目标分支", Kind::Text, None),
+            field("draft", "创建为草稿", Kind::Bool, Some(json!(false))),
+            field("push", "推送", Kind::Bool, Some(json!(true))),
+            field("limit", "时限", Kind::Number, Some(json!(10))),
+        ];
+        let offer = |id: &str, what: What| Offer {
+            plugin: "mine".into(),
+            id: id.into(),
+            name: "发布".into(),
+            fields: fields.clone(),
+            what,
+            ..Offer::default()
+        };
+        let when = vec![When::After];
+        let kinds = Kinds::with([
+            offer("publish", What::Step { when: when.clone() }),
+            offer("http", What::Job {}),
+            offer("other", What::Trigger {}),
+        ]);
+        let last = kinds.steps.last().unwrap();
+        assert_eq!((last.key.as_str(), &last.when), ("mine/publish", &when));
+        assert_eq!(kinds.jobs.last().unwrap().key, "mine/http");
+        assert_eq!((kinds.steps.len(), kinds.jobs.len()), (4, 2));
+        let text = |values: Value| filled_text(&fields, &serde_json::from_value(values).unwrap());
+        assert_eq!(text(json!({})), "");
+        assert_eq!(
+            text(json!({ "target": "main", "draft": true, "push": true, "limit": 10 })),
+            "目标分支 main · 创建为草稿"
+        );
+        assert_eq!(
+            text(json!({ "push": false, "limit": 30 })),
+            "推送 关 · 时限 30"
+        );
+        let base = Step::worktree(WorktreeBase::Head);
+        assert_eq!(
+            filled_text(&kinds.step(WORKTREE).unwrap().fields, &base.values),
+            "基于 仓库检出的提交"
+        );
     }
 }

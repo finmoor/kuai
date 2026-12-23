@@ -21,7 +21,7 @@ use fr_core::session_name::{Item, TaskOf, labels};
 use fr_core::worktree::Made;
 use serde::{Deserialize, Serialize};
 
-/// 记下的开出来的时刻和列表里倒推的差这么多秒以内算同一个会话（列表里只有「开了多久」）
+/// 记下的开出来的时刻差这么多秒以内算同一个会话（有的是从「开了多久」倒推的）
 const SLACK: u64 = 3;
 /// 列表里没有的会话，记下的名字开出来这么久以后才去掉：刚开的会话还没放进列表
 const KEEP_NEW: u64 = 60;
@@ -344,8 +344,9 @@ impl Names {
     }
 
     /// 列表里的会话填上记下的名字、预设，去掉列表里已经没有的会话的，再算好列表里写的名字。
-    /// `now`：这一刻（1970 年以来的秒数），按「开了多久」倒推开出来的时刻。
-    pub fn apply(&self, list: &mut [TermInfo], context: &Context, now: u64) {
+    /// `created`：和 `list` 一一对应，各在什么时刻开出来的。不从「开了多久」倒推：电脑忙的时候，从算它到
+    /// 这里可能过了好几秒，对不上就成了没起过名字的。`now`：这一刻。都是 1970 年以来的秒数。
+    pub fn apply(&self, list: &mut [TermInfo], created: &[u64], context: &Context, now: u64) {
         {
             let mut map = self.map.locked();
             let before = map.len();
@@ -354,8 +355,7 @@ impl Names {
                     list.iter().any(|info| info.term == *id) || now < entry.created + KEEP_NEW
                 });
             }
-            for info in list.iter_mut() {
-                let created = now.saturating_sub(info.age);
+            for (info, &created) in list.iter_mut().zip(created) {
                 if let Some(entry) = map.get(&info.term).filter(|entry| entry.matches(created)) {
                     info.name = entry.name.clone();
                     info.start = entry.start.clone();
@@ -477,26 +477,42 @@ mod tests {
         }
     }
 
+    /// 在 `now` 这一刻填名字，「开了多久」也是这一刻的。
+    fn apply(names: &Names, list: &mut [TermInfo], now: u64) {
+        let created: Vec<u64> = list.iter().map(|info| now - info.age).collect();
+        names.apply(list, &created, &Context::default(), now);
+    }
+
+    #[test]
+    fn 列表算好以后过了好几秒才填名字_照样对得上() {
+        let names = Names::default();
+        names.set("t1", 990, Some("后端"), None, None).unwrap();
+        // 1000 的时候算的「开了 10 秒」，忙到 1030 才轮到这里
+        let mut list = [info("t1", "c:/a", 10)];
+        names.apply(&mut list, &[990], &Context::default(), 1030);
+        assert_eq!(list[0].label, "后端");
+    }
+
     #[test]
     fn 起名_重名加序号_改回默认() {
         let names = Names::default();
         let key2 = fr_core::task::term_key("c:/a", 2);
         let mut list = [info("t1", "c:/a", 10), info("t2", &key2, 5)];
-        names.apply(&mut list, &Context::default(), 1000);
+        apply(&names, &mut list, 1000);
         assert_eq!([&list[0].label, &list[1].label], ["pwsh", "pwsh #2"]);
         assert!(names.set("t2", 995, Some("  后端  "), None, None).unwrap());
         assert!(
             !names.set("t2", 996, Some("后端"), None, None).unwrap(),
             "没变"
         );
-        names.apply(&mut list, &Context::default(), 1001);
+        apply(&names, &mut list, 1001);
         assert_eq!(
             (list[1].name.as_str(), list[1].label.as_str()),
             ("后端", "后端")
         );
         assert!(names.set("t2", 995, Some(""), None, None).unwrap());
         let mut list = [info("t1", "c:/a", 11), info("t2", &key2, 6)];
-        names.apply(&mut list, &Context::default(), 1001);
+        apply(&names, &mut list, 1001);
         assert_eq!(
             (list[1].name.as_str(), list[1].label.as_str()),
             ("", "pwsh #2")
@@ -509,25 +525,25 @@ mod tests {
         let start = SessionStart::command("codex");
         names.opened("t1", 1000, "", Some(start.clone()), None, &[]);
         let mut list = [info("t1", "c:/a", 5)];
-        names.apply(&mut list, &Context::default(), 1005);
+        apply(&names, &mut list, 1005);
         assert_eq!(list[0].start.as_ref(), Some(&start));
         assert_eq!(list[0].label, "codex");
         // 常驻进程重启以后又开了一个 t1（开出来的时刻对不上）：不是它
         let mut list = [info("t1", "c:/a", 5)];
-        names.apply(&mut list, &Context::default(), 9000);
+        apply(&names, &mut list, 9000);
         assert_eq!(list[0].start, None);
         assert_eq!(list[0].label, "pwsh");
         // 程序没起来：不再算预设的，起的名字留着
         names.opened("t2", 9000, "前端", Some(start.clone()), None, &[]);
         assert!(names.set("t2", 9000, None, Some(None), None).unwrap());
         let mut list = [info("t2", "c:/a", 1)];
-        names.apply(&mut list, &Context::default(), 9001);
+        apply(&names, &mut list, 9001);
         assert_eq!(
             (list[0].start.as_ref(), list[0].label.as_str()),
             (None, "前端")
         );
         // 列表里没有、开了一会儿的去掉
-        names.apply(&mut [], &Context::default(), 9100);
+        apply(&names, &mut [], 9100);
         assert!(names.map.locked().is_empty());
     }
 
@@ -538,11 +554,11 @@ mod tests {
         names.opened("t1", 1000, "后端", Some(start), None, &[]);
         names.opened("t2", 1000, "前端", None, None, &[]);
         // 平时：列表里没了的（开出来超过一分钟）去掉
-        names.apply(&mut [info("t1", "c:/a", 500)], &Context::default(), 1500);
+        apply(&names, &mut [info("t1", "c:/a", 500)], 1500);
         assert_eq!(names.name("t2", 1000), "");
         // 在停：会话都关了、列表空了，记下的留给下次启动
         names.freeze();
-        names.apply(&mut [], &Context::default(), 1600);
+        apply(&names, &mut [], 1600);
         assert_eq!(names.name("t1", 1000), "后端");
         assert!(names.start("t1", 1000).is_some());
     }
@@ -555,7 +571,7 @@ mod tests {
         assert!(names.no_sleep("t5", 3001), "开出来的时刻差一两秒也认");
         assert!(!names.no_sleep("t5", 9000), "编号重用的不认");
         let mut list = [info("t5", "c:/a", 5)];
-        names.apply(&mut list, &Context::default(), 3005);
+        apply(&names, &mut list, 3005);
         assert!(list[0].no_sleep);
         assert!(names.set("t5", 3000, None, None, Some(false)).unwrap());
         assert!(names.map.locked().is_empty(), "什么都没记的不留");
@@ -622,7 +638,7 @@ mod tests {
         names.load(blocked.clone());
         assert!(names.set("t2", 100, Some("后端"), None, None).is_err());
         let mut list = [info("t2", "c:/a", 1)];
-        names.apply(&mut list, &Context::default(), 101);
+        apply(&names, &mut list, 101);
         assert_eq!(list[0].name, "", "没写成的不算改了");
         // 后来读得到了（这里是删掉了）：照常写
         std::fs::remove_dir_all(&blocked).unwrap();
@@ -666,7 +682,7 @@ mod tests {
         let again = Names::default();
         again.load(path);
         let mut list = [info("t3", "c:/a", 1)];
-        again.apply(&mut list, &Context::default(), 2001);
+        apply(&again, &mut list, 2001);
         assert_eq!(list[0].label, "构建");
         let _ = std::fs::remove_dir_all(&dir);
     }

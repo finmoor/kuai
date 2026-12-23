@@ -522,7 +522,7 @@ impl Board {
         };
         Some(RunTerm {
             state,
-            hook: item.info.hook,
+            hook: session_state::reported(talk_of(&item.info), item.info.hook),
             seen,
             last: item.info.last.clone(),
         })
@@ -1308,6 +1308,35 @@ mod tests {
         Store {
             repos: list.iter().map(|repo| repo.to_string()).collect(),
             ..Store::default()
+        }
+    }
+
+    /// 没有钩子的程序（插件接进来的），对话在等确认：任务也标「等待确认」。
+    #[test]
+    fn 任务的终端_照连着的对话报状态() {
+        use fr_core::agent::{Brief, Status};
+        use fr_core::tasks::{Outcome, RunState};
+        let mut board = Board::new(false);
+        let run = Run {
+            outcome: Outcome::Started,
+            term: Some("t1".into()),
+            ..Run::default()
+        };
+        for (status, wanted) in [
+            (Status::Running, RunState::Running),
+            (Status::Waiting, RunState::Asking),
+            (Status::Idle, RunState::Done),
+        ] {
+            board.set_sessions(vec![TermInfo {
+                talk: Some(Brief {
+                    status,
+                    ..Brief::default()
+                }),
+                ..session("t1", "/w/app")
+            }]);
+            let term = board.run_term("t1", true);
+            let state = crate::tasks::run_state(&run, term.as_ref(), None, true);
+            assert_eq!(state, wanted);
         }
     }
 

@@ -259,6 +259,11 @@ fn 步骤_失败_没过检查_命令没成() {
             .contains("退出码 3")
     );
 
+    // 自己退出的终端不留在会话列表里，画面在运行记录里
+    assert_eq!(home.kuai(&["session", "list", "-q"]), "");
+    let screen = home.kuai(&["task", "screen", run["id"].as_str().unwrap()]);
+    assert!(screen.contains("bad 做完"), "{screen}");
+
     // 运行后的失败：后面的不做
     work.add("四", &["--job", &job, "--after", &failing, "--after", &job]);
     let run = work.done(&work.start("四"));

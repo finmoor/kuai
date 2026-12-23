@@ -1150,15 +1150,12 @@ impl ManagerView {
             window.push_notification(Notification::warning(text), cx);
             return;
         }
-        let mut description = String::new();
         // 服务器上的工作区：别的电脑上也跟着没了
-        if !key.is_local() {
-            description.push_str(&tf!(
-                "工作区保存在 {machine}，所有电脑将同步删除。",
-                machine
-            ));
-        }
-        description.push_str(tr("仓库仍在列表中。"));
+        let shared = match key.is_local() {
+            true => String::new(),
+            false => tf!("工作区保存在 {machine}，所有电脑将同步删除。", machine),
+        };
+        let description = fr_core::i18n::sentences([shared.as_str(), tr("仓库仍在列表中。")]);
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, key) = (this.clone(), key.clone());

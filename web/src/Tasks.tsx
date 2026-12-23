@@ -1,18 +1,16 @@
-// 定时任务（同电脑版 fr-tasks 的 page.rs）：卡片、一个任务的详情和运行记录、一次运行（开着的终端、
-// 接着聊的对话、结束后存下的画面）。
+// 定时任务（同电脑版 fr-tasks 的 page.rs）：卡片、一个任务的详情和运行记录。一次运行在 TaskRun.tsx。
 import { useEffect, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
 import { useTrigger } from "./triggers";
-import { ChatPane } from "./Chat";
 import { wall_when } from "./core/fr_web";
 import { gitUrl } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { PresetIcon } from "./ManagePresets";
-import { askEnd, rename } from "./sessionMenu";
-import { call, connection, core, generation, go, hostName, sessionInfo, tasks, tick, type RunView, type TaskView } from "./state";
+import { call, connection, core, generation, go, hostName, tasks, type RunView, type TaskView } from "./state";
 import { TaskEdit } from "./TaskEdit";
-import { StillTerm, TermView } from "./Term";
-import { dropPick, rawPicked } from "./termPrefs";
+import { Lacking, Mark } from "./taskParts";
+import { RunPage, stopRun } from "./TaskRun";
 import { attempt, confirm, fail, menu, reason, Switch } from "./ui";
 
 export function TasksPage(props: { task?: string; run?: string; edit?: boolean; from?: string; repo?: string; copy?: string; host: string }) {
@@ -34,7 +32,7 @@ function TaskBody(props: { task?: string; run?: string }) {
   if (task && props.run) {
     const run = task.runs.find((one) => one.id === props.run);
     if (!run) return <div class="empty">{t("运行记录不存在")}</div>;
-    return <RunPage key={run.id} task={task} run={run} />;
+    return <RunPage key={run.id} task={task} run={run} back={taskUrl(task)} />;
   }
   if (task) return <TaskPage task={task} />;
   return <TaskList />;
@@ -65,8 +63,15 @@ async function remove(task: TaskView): Promise<void> {
   if (await attempt(() => call("task.apply", { ops: [{ op: "remove", id: task.id }] }))) go("/tasks", true);
 }
 
-function TaskIcon(props: { task: TaskView; class?: string }) {
-  return <PresetIcon icon={{ name: props.task.icon, logo: false, color: props.task.icon_color }} class={props.class} />;
+/** 运行内容的图标：AI 程序的是预设的，别的是种类的 */
+function TaskIcon(props: { task: TaskView }) {
+  const { task } = props;
+  if (!task.job) return <PresetIcon icon={{ name: task.icon, logo: false, color: task.icon_color }} />;
+  return (
+    <span class="picon pmut">
+      <Mark mark={task.mark} />
+    </span>
+  );
 }
 
 // ---------- 卡片 ----------
@@ -289,6 +294,7 @@ function TaskPage(props: { task: TaskView }) {
               </button>
             </div>
           )}
+          {live && <Lost task={task} />}
           {live && task.enabled && trigger?.error && (
             <div class="tk-note warn">
               <Icon name="triangleAlert" />
@@ -315,64 +321,83 @@ function TaskPage(props: { task: TaskView }) {
   );
 }
 
-/** 详情的信息卡（同电脑版）：位置、终端预设、模型、思考深度、需要确认时、运行前检查，下面「将运行」。 */
+/** 用着的插件停用、卸载了：写缺什么，后面是「启用插件」「安装插件…」。 */
+function Lost(props: { task: TaskView }) {
+  const { task } = props;
+  const gone = task.chain.filter((one) => one.gone && !one.core).map((one) => ({ kind: "step", id: one.key, plugin: one.key.split("/")[0] }));
+  const all = task.missing ? [{ kind: "job", id: task.job, plugin: task.missing }, ...gone] : gone;
+  return (
+    <>
+      {all
+        .filter((one, index) => all.findIndex((other) => other.plugin === one.plugin) === index)
+        .map((one) => (
+          <div class="tk-trust" key={one.plugin}>
+            <Icon name="unplug" />
+            <Lacking kind={one.kind} plugin={one.plugin} id={one.id} onLeave={go} />
+          </div>
+        ))}
+    </>
+  );
+}
+
+/** 详情的信息卡（同电脑版）：在哪、运行什么、怎么运行、设了的规则，下面「步骤」「将运行」。 */
 function Info(props: { task: TaskView; trigger?: string }) {
   const { task } = props;
-  const byCommand = <span class="mut">{t("由命令指定")}</span>;
+  const cell = (name: string, body: ComponentChildren) => (
+    <div class="tk-cell" key={name}>
+      <small>{name}</small>
+      {body}
+    </div>
+  );
+  const text = (value: string) => <span title={value}>{value}</span>;
+  // 自定义命令的由命令指定
+  const own = (body: ComponentChildren) => (task.custom ? <span class="mut">{t("由命令指定")}</span> : body);
   return (
     <div class="tk-info">
       <div class="tk-cells">
-        <div class="tk-cell">
-          <small>{t("位置")}</small>
-          <div class="tk-loc">
-            <span title={`${hostName()} / ${task.location}`}>{`${hostName()} / ${task.location}`}</span>
-            {task.worktree && (
-              <span class="tk-tag">
-                <Icon name="gitBranch" />
-                {t("新工作树")}
-              </span>
-            )}
-          </div>
-        </div>
-        <div class="tk-cell">
-          <small>{t("终端预设")}</small>
+        {cell(t("位置"), text(`${hostName()} / ${task.location}`))}
+        {cell(
+          task.job ? t("运行内容") : t("终端预设"),
           <div class="tk-preset">
             <TaskIcon task={task} />
-            <span title={task.preset}>{task.preset}</span>
-          </div>
-        </div>
-        <div class="tk-cell">
-          <small>{t("模型")}</small>
-          {task.custom ? byCommand : task.model ? <span class="mono" title={task.model}>{task.model}</span> : <span>{t("按程序设置")}</span>}
-        </div>
-        <div class="tk-cell">
-          <small>{t("思考深度")}</small>
-          {task.custom ? byCommand : <span>{task.effort}</span>}
-        </div>
-        <div class="tk-cell">
-          <small>{t("需要确认时")}</small>
-          {task.custom ? byCommand : <span>{task.confirm}</span>}
-        </div>
-        {task.check && (
-          <div class="tk-cell">
-            <small>{t("运行前检查")}</small>
-            <span class="mono" title={task.check}>{task.check}</span>
-          </div>
+            {text(task.preset)}
+          </div>,
         )}
-        {props.trigger && (
-          <div class="tk-cell">
-            <small>{t("触发器")}</small>
-            <span title={props.trigger}>{props.trigger}</span>
-          </div>
+        {!task.job && (
+          <>
+            {cell(t("模型"), own(task.model ? <span class="mono" title={task.model}>{task.model}</span> : text(t("按程序设置"))))}
+            {cell(t("思考深度"), own(text(task.effort)))}
+            {cell(t("需要确认时"), own(text(task.confirm)))}
+          </>
         )}
+        {[...task.facts, ...task.rules].map((one) => cell(one.label, text(one.value)))}
+        {props.trigger && cell(t("触发器"), text(props.trigger))}
       </div>
-      <div class="tk-cmd">
-        <span class="mut">{t("将运行")}</span>
-        <code title={task.command_line}>{task.command}</code>
-        <span class="tk-chip">{task.prompt_chip}</span>
-        {task.exits && <span class="mut">{t("运行结束即退出")}</span>}
-        {task.custom && <span class="tk-own">{t("自定义")}</span>}
-      </div>
+      {task.chain.length > 0 && (
+        <div class="tk-cmd tkr-chain">
+          <span class="mut">{t("步骤")}</span>
+          <span class="tkr-chips">
+            {task.chain.map((one, index) => (
+              <>
+                {index > 0 && <Icon name="right" />}
+                <span class={`tkr-chip ${one.core ? "core" : ""} ${one.gone ? "gone" : ""}`} title={one.tip || one.name}>
+                  {one.core ? <TaskIcon task={task} /> : <Mark mark={one.mark} />}
+                  <span>{one.code ? <code>{one.name}</code> : one.name}</span>
+                </span>
+              </>
+            ))}
+          </span>
+        </div>
+      )}
+      {task.command && (
+        <div class="tk-cmd">
+          <span class="mut">{t("将运行")}</span>
+          <code title={task.command_line}>{task.command}</code>
+          {!task.job && <span class="tk-chip">{task.prompt_chip}</span>}
+          {task.exits && <span class="mut">{t("运行结束即退出")}</span>}
+          {task.custom && <span class="tk-own">{t("自定义")}</span>}
+        </div>
+      )}
     </div>
   );
 }
@@ -384,7 +409,7 @@ function Runs(props: { task: TaskView; live: boolean }) {
     <div class="tk-runs">
       <div class="tk-rhd">
         <b>{t("运行记录")}</b>
-        <span>{task.keep_note}</span>
+        {task.keep_note && <span>{task.keep_note}</span>}
       </div>
       {task.runs.length === 0 ? (
         <div class="tk-none">{task.empty_note}</div>
@@ -463,13 +488,15 @@ function RunRow(props: { task: TaskView; run: RunView }) {
       case "view":
         return link(t("查看"), open);
       case "cancel":
-        return link(t("取消"), () => void attempt(() => call("task.cancel", { run: run.id })));
+        return link(t("取消"), () => stopRun(run));
       case "session":
         return link(t("打开会话"), () => go(`/s/${encodeURIComponent(run.session!)}`));
       default:
         return null;
     }
   })();
+  // 有网页可看的那步（合并请求）、失败的那步、等着的重试
+  const linked = run.steps.filter((one) => one.url).at(-1);
   return (
     <div class={`tk-tr ${opens ? "click" : ""}`} onClick={() => opens && open()}>
       <span class="c1">
@@ -482,7 +509,42 @@ function RunRow(props: { task: TaskView; run: RunView }) {
       </span>
       <span class="c3">{run.took_cell}</span>
       <span class="c4">
+        {linked && (
+          <button
+            class="tk-tree on"
+            title={t("在浏览器中打开")}
+            onClick={(event) => {
+              event.stopPropagation();
+              window.open(run.link_url, "_blank", "noopener");
+            }}
+          >
+            <Mark mark={linked.mark} />
+            <span>{run.link}</span>
+          </button>
+        )}
+        {run.failed && (
+          <span class="tk-tree bad" title={run.failed}>
+            <Icon name="circleX" />
+            <span>{tf("{name} 失败", { name: run.failed })}</span>
+          </span>
+        )}
         {tree}
+        {run.retry && (
+          <span class="tk-tree">
+            <Icon name="hourglass" />
+            {run.retry}
+            <button
+              class="tkr-x"
+              title={t("取消重试")}
+              onClick={(event) => {
+                event.stopPropagation();
+                stopRun(run);
+              }}
+            >
+              <Icon name="x" />
+            </button>
+          </span>
+        )}
         <code class={run.line_tone ? tone(run.line_tone) : ""} title={run.line}>
           {run.line}
         </code>
@@ -490,216 +552,4 @@ function RunRow(props: { task: TaskView; run: RunView }) {
       <span class="c5">{action}</span>
     </div>
   );
-}
-
-// ---------- 一次运行 ----------
-
-function RunPage(props: { task: TaskView; run: RunView }) {
-  const { task, run } = props;
-  void tick.value;
-  const live = connection() != null;
-  const back = taskUrl(task);
-  // 结束了、接着聊的对话还在：和开着的终端一样，下面是它，顶上有转为普通会话、结束
-  const chat = run.ended ? run.chat : null;
-  const ended = run.ended && !chat;
-  const repo = task.in_task_dir ? "" : task.short_place;
-  // 结束了、没存画面、也没有接着聊的：没什么可看，回到记录（同电脑版）
-  const nothing = ended && !run.screen;
-  useEffect(() => {
-    if (nothing) go(back, true);
-  }, [nothing]);
-  // 这一页没有切回对话的按钮：重新打开这次运行就回到对话
-  useEffect(() => () => void (chat && dropPick(chat)), [chat]);
-  const detach = async () => {
-    const label = core()?.task_detach_label(run.id) ?? "";
-    const body = chat
-      ? tf("对话将移至会话页的「{repo}」，不再属于这次运行。此操作无法撤销。", { repo })
-      : task.stays
-        ? tf("终端将移至会话页的「{repo}」，程序继续运行，不再自动结束。此操作无法撤销。", { repo })
-        : tf("终端将移至会话页的「{repo}」，程序继续运行，不再计入「保留会话」。此操作无法撤销。", { repo });
-    const sure = await confirm({ title: tf("将「{name}」转为普通会话？", { name: label }), body, action: t("转为普通会话") });
-    if (!sure) return;
-    const id = chat ?? run.term;
-    if (!(await attempt(() => call("task.apply", { ops: [{ op: "detach", run: run.id }] })))) return;
-    // 会话页里按任务的名字认得出是哪一个
-    if (id && label) void rename(id, label);
-    go(back, true);
-  };
-  const end = async () => {
-    if (chat) {
-      const sure = await confirm({ title: t("结束此对话？"), body: t("结束后仍可从这次运行继续对话。"), action: t("结束"), danger: true });
-      if (!sure) return;
-      try {
-        await call("session.close", { id: chat });
-      } catch (err) {
-        fail(tf("结束对话失败：{err}", { err: reason(err) }));
-      }
-      return;
-    }
-    if (!run.term) return;
-    const name = sessionInfo(run.term)?.name || task.name;
-    if (!(await askEnd(run.term, repo, name, run.state === "running"))) return;
-    try {
-      await call("session.close", { id: run.term });
-    } catch (err) {
-      fail(tf("结束终端失败：{err}", { err: reason(err) }));
-    }
-  };
-  // 顶上一条（同电脑版 `render_run`）：回到任务、什么时候的运行、状态、用时和位置、转为普通会话、结束
-  const head = (
-    <div class="tk-rhead">
-      <button class="tk-rback" title={t("回到任务")} onClick={() => go(back)}>
-        <Icon name="arrowL" />
-        <span>{task.name}</span>
-      </button>
-      <i class="tk-rsep" />
-      <b class="tk-rtitle">{run.at}</b>
-      <span class={`tk-rstate ${tone(run.tone)}`}>
-        <i class={`tk-dot ${run.state === "ended" ? "hollow" : ""}`} />
-        {run.label}
-      </span>
-      <span class="tk-rmeta" title={`${run.elapsed} · ${hostName()} / ${task.location}`}>
-        {`${run.elapsed} · ${hostName()} / ${task.location}`}
-      </span>
-      {!ended && !task.in_task_dir && (
-        <button class="btn bsm" disabled={!live} onClick={() => void detach()}>
-          <Icon name="ext" />
-          {t("转为普通会话")}
-        </button>
-      )}
-      {!ended && (
-        <button class="btn bsm" disabled={!live} onClick={() => void end()}>
-          <Icon name="stop" />
-          {t("结束")}
-        </button>
-      )}
-    </div>
-  );
-  if (ended) {
-    return (
-      <div class="tk-run">
-        {head}
-        <div class="tk-rbody">
-          <EndedBanner task={task} run={run} />
-          <RunScreen run={run.id} />
-        </div>
-      </div>
-    );
-  }
-  // 开着的：一行说明，下面全是它的终端（或接着聊的对话）
-  const note = (() => {
-    if (chat) {
-      return task.in_task_dir
-        ? t("可继续对话。未关联仓库的任务仅在定时任务中查看运行。")
-        : tf("可继续对话。转为普通会话后，对话将移至会话页的「{repo}」。", { repo });
-    }
-    if (task.in_task_dir) return t("可继续输入。未关联仓库的任务仅在定时任务中查看运行。");
-    return task.stays
-      ? tf("可继续输入。转为普通会话后，终端将移至会话页的「{repo}」，不再自动结束。", { repo })
-      : tf("可继续输入。转为普通会话后，终端将移至会话页的「{repo}」，不再计入「保留会话」。", { repo });
-  })();
-  // 对话页里点了「切换到终端」：看它的终端
-  const raw = chat != null && rawPicked(chat);
-  const body = chat && raw ? (
-    <TermView key={chat} id={chat} watch bare head={() => null} />
-  ) : chat ? (
-    <ChatPane key={chat} source={{ kind: "live", id: chat, cwd: sessionInfo(chat)?.cwd ?? "", root: core()?.session_root(chat) }} />
-  ) : run.term && live ? (
-    <TermView key={run.term} id={run.term} watch bare head={() => null} />
-  ) : (
-    <div class="tk-center">
-      {!live || run.state === "unknown" ? (
-        <>
-          <Icon name="cloudOff" />
-          {tf("{host} 未连接，终端状态未知。", { host: hostName() })}
-        </>
-      ) : (
-        t("正在连接终端…")
-      )}
-    </div>
-  );
-  return (
-    <div class="tk-run">
-      {head}
-      <div class="tk-rnote">
-        <Icon name="info" />
-        <span>{note}</span>
-      </div>
-      <div class="tk-rbody">{body}</div>
-    </div>
-  );
-}
-
-/** 结束了的运行上面的横幅（同电脑版 `render_ended_banner`）：为什么结束、打开工作树、继续对话。 */
-function EndedBanner(props: { task: TaskView; run: RunView }) {
-  const { run } = props;
-  const [busy, setBusy] = useState(false);
-  const resume = async () => {
-    setBusy(true);
-    try {
-      // 开出来的对话算这次运行的：主机把运行记录推过来以后，这一页原地换成对话
-      await call("task.continue", { run: run.id });
-    } catch (err) {
-      fail(tf("无法继续对话：{err}", { err: reason(err) }));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div class="sbn">
-      <Icon name="term" />
-      <span class="sbt">{t("已结束")}</span>
-      <span class="sbd" title={run.ended_note}>
-        {run.ended_note}
-      </span>
-      {run.kept_tree && (
-        <button class="btn bgh bsm" onClick={() => go(gitUrl(run.kept_tree!))}>
-          {t("打开工作树")}
-        </button>
-      )}
-      {run.moved_chat ? (
-        <button class="btn pri bsm" onClick={() => go(`/s/${encodeURIComponent(run.moved_chat!)}`)}>
-          {t("打开对话")}
-        </button>
-      ) : (
-        run.can_continue && (
-          <button class="btn pri bsm" title={t("在此接续本次运行的对话")} disabled={busy} onClick={() => void resume()}>
-            {busy && <i class="spin sm" />}
-            {t("继续对话")}
-          </button>
-        )
-      )}
-    </div>
-  );
-}
-
-/** 结束了的运行存下的画面（同电脑版 `render_screen`）：在读、读不到、主机没连着时写一句。 */
-function RunScreen(props: { run: string }) {
-  const [bytes, setBytes] = useState<Uint8Array | null>(null);
-  const [why, setWhy] = useState<string | null>(null);
-  const round = generation.value;
-  const conn = connection();
-  useEffect(() => {
-    let gone = false;
-    setWhy(null);
-    void conn?.fetch("task.screen", { run: props.run }).then(
-      ({ payload }) => !gone && setBytes(payload),
-      (err) => !gone && setWhy(reason(err)),
-    );
-    return () => {
-      gone = true;
-    };
-  }, [props.run, round]);
-  const [cols, rows] = Array.from(core()?.run_size(props.run) ?? [120, 36]);
-  if (!conn) {
-    return (
-      <div class="tk-center">
-        <Icon name="cloudOff" />
-        {tf("{host} 未连接。", { host: hostName() })}
-      </div>
-    );
-  }
-  if (why) return <div class="tk-center bad">{why}</div>;
-  if (!bytes) return <div class="tk-center">{t("正在读取…")}</div>;
-  return <StillTerm bytes={bytes} cols={cols} rows={rows} />;
 }

@@ -26,6 +26,8 @@ struct Entry {
     name: String,
     /// 哪一端开的
     client: Option<Client>,
+    /// 见 [`Held::apart`]
+    apart: bool,
     /// 开在插件的哪一个进程里；还没开成是 0
     instance: u64,
     reopen: Option<Reopen>,
@@ -98,6 +100,7 @@ impl Opens {
             kind,
             name: name.to_string(),
             client: caller::current().and_then(|caller| caller.client),
+            apart: false,
             instance: 0,
             reopen: None,
             busy: false,
@@ -120,10 +123,10 @@ impl Opens {
             .collect()
     }
 
-    /// 插件 `plugin` 现在开着的。
+    /// 插件 `plugin` 现在开着的，停用、更新它就关了的那些。
     pub fn using(&self, plugin: &str) -> Vec<UsingItem> {
         (self.table().values())
-            .filter(|one| one.plugin == plugin)
+            .filter(|one| one.plugin == plugin && !one.apart)
             .map(|one| UsingItem {
                 kind: one.kind.to_string(),
                 name: one.name.clone(),
@@ -220,6 +223,13 @@ impl Held {
     pub fn opened(&self, running: &Running) {
         if let Some(one) = self.opens.table().get_mut(&self.key) {
             one.instance = running.instance;
+        }
+    }
+
+    /// 在单独的进程里（终端）：停用、更新插件不影响它。
+    pub fn apart(&self) {
+        if let Some(one) = self.opens.table().get_mut(&self.key) {
+            one.apart = true;
         }
     }
 

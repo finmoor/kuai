@@ -1,0 +1,96 @@
+/* 新建、编辑定时任务（TaskEdit.tsx、TaskSteps.tsx）：左边四页，右边的内容自己滚。小控件（.te-*）在 chat.css。 */
+.dlg.ted-dlg { height: min(712px, calc(100vh - max(16px, 10vh) - 16px)); display: flex; flex-direction: column; }
+.ted-box { flex: 1; min-height: 0; display: flex; margin: 4px -16px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.ted-nav { flex: none; width: 214px; display: flex; flex-direction: column; gap: 2px; padding: 12px 10px; border-right: 1px solid var(--line); background: color-mix(in srgb, var(--side) 60%, transparent); }
+.ted-n { position: relative; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 10px; border-radius: 8px; text-align: left; }
+.ted-n > svg { flex: none; width: 16px; height: 16px; color: var(--mute); }
+.ted-n > span { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ted-n b { font-size: calc(14px * var(--k)); font-weight: 500; color: var(--fg); }
+.ted-n small { font-size: calc(12px * var(--k)); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ted-n:hover { background: var(--hover); }
+.ted-n.on { background: var(--sel); }
+.ted-n.on > svg { color: var(--fg); }
+.ted-n > i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--del); }
+.ted-page { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 16px 24px 16px 22px; }
+.ted-page[hidden] { display: none; }
+.ted-page > * { flex: none; }
+.ted-dlg .dbtns { flex: none; margin-top: 14px; align-items: center; }
+
+.ted-two .te-drop { min-width: 96px; justify-content: space-between; }
+.ted-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px 24px; align-items: start; }
+/* 提示词占满剩下的高度 */
+.ted-page > .ted-grow { flex: 1 0 auto; }
+.ted-grow > textarea.te-prompt { flex: 1 0 72px; height: auto; min-height: 72px; }
+textarea.te-prompt.ted-cmd { height: 96px; resize: vertical; font-family: var(--mono); }
+.ted-job { max-width: 560px; }
+.ted-job .pfm-l, .ted-set .pfm-l { width: 96px; }
+:lang(en) .ted-job .pfm-l, :lang(en) .ted-set .pfm-l { width: 128px; }
+.ted-lack { display: flex; align-items: center; gap: 9px; min-height: 42px; padding: 0 10px 0 12px; border: 1px solid var(--line); border-radius: 8px; background: color-mix(in srgb, var(--m-second) 45%, transparent); }
+.ted-lack > svg { flex: none; width: 15px; height: 15px; color: var(--warn); }
+.ted-lack .ted-w { flex: 1; font-size: calc(13px * var(--k)); }
+.ted-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12.5px * var(--k)); color: var(--warn); }
+
+.ted-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.ted-list { border: 1px solid var(--line); border-radius: 8px; background: color-mix(in srgb, var(--m-second) 45%, transparent); }
+.ted-s + .ted-s, .ted-r + .ted-r { border-top: 1px solid var(--line); }
+.ted-s.moving { opacity: .45; }
+.ted-s.up { box-shadow: inset 0 2px 0 var(--acc); }
+.ted-s.dn { box-shadow: inset 0 -2px 0 var(--acc); }
+.ted-h { position: relative; display: flex; align-items: center; gap: 4px; min-height: 42px; padding: 0 8px 0 4px; }
+.ted-g { flex: none; width: 16px; display: grid; place-items: center; color: var(--dim); cursor: grab; visibility: hidden; }
+.ted-g svg { width: 13px; height: 13px; }
+.ted-h:hover .ted-g { visibility: visible; }
+.ted-b { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 9px; text-align: left; }
+.ted-b > svg, .ted-b > .pmark { flex: none; width: 15px; height: 15px; color: var(--mute); }
+.ted-b b, .ted-core b { flex: none; font-size: calc(14px * var(--k)); font-weight: 500; }
+.ted-b small, .ted-core small { flex: 1; min-width: 0; font-size: calc(12.5px * var(--k)); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ted-b small.mono, .ted-core small.mono { font: calc(12px * var(--k)) var(--mono); }
+.ted-b small.bad { color: var(--del); }
+.ted-s.gone .ted-b { flex: 0 1 auto; }
+.ted-s.gone .ted-b > svg { color: var(--warn); }
+.ted-s.gone .ted-w { flex: 1; padding-left: 5px; }
+.ted-t { flex: none; display: none; gap: 2px; }
+.ted-t .ib { width: 24px; height: 24px; }
+.ted-t .ib svg { width: 13px; height: 13px; }
+.ted-t .ib.off { visibility: hidden; }
+.ted-h:hover .ted-t, .ted-h:focus-within .ted-t, .ted-s.open .ted-t { display: inline-flex; }
+@media (hover: none) { .ted-t { display: inline-flex; } }
+.ted-set { padding: 4px 14px 14px 45px; }
+.ted-set .pfm { max-width: 560px; }
+.ted-set input[inputmode="decimal"] { width: 96px; }
+.ted-set.code .pfm-r:first-child .field { font-family: var(--mono); }
+.ted-set > .te-note { margin-top: 6px; padding-left: 108px; }
+:lang(en) .ted-set > .te-note { padding-left: 140px; }
+.ted-core { width: 100%; display: flex; align-items: center; gap: 9px; min-height: 42px; padding: 0 12px 0 24px; text-align: left; background: color-mix(in srgb, var(--acc) 7%, transparent); border-color: color-mix(in srgb, var(--acc) 28%, var(--line)); }
+.ted-core:hover { background: color-mix(in srgb, var(--acc) 12%, transparent); }
+.ted-core > svg, .ted-core .picon svg, .ted-core > .pmark { flex: none; width: 15px; height: 15px; }
+
+.ted-in { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.te-in.ted-num { width: 52px; padding: 0 6px; text-align: center; }
+.ted-said { padding: 3px 0; }
+.ted-r { display: flex; align-items: center; gap: 8px; padding: 7px 8px; }
+.ted-r .te-drop { flex: none; min-width: 96px; justify-content: space-between; }
+.ted-r .field { flex: 1; }
+.ted-r .ib { flex: none; width: 24px; height: 24px; }
+.ted-r .ib svg { width: 13px; height: 13px; }
+
+@media (max-width: 760px) {
+  .ted-box { flex-direction: column; margin: 4px -18px 0; }
+  .ted-nav { width: auto; flex-direction: row; padding: 6px 8px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .ted-n { flex: 1; min-width: 0; min-height: 34px; padding: 4px; justify-content: center; }
+  .ted-n > svg, .ted-n small { display: none; }
+  .ted-n > span { flex: 0 1 auto; }
+  .ted-n b { font-size: calc(13px * var(--k)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ted-n > i { position: absolute; top: 5px; right: 5px; }
+  .ted-page { padding: 14px 18px; }
+  .ted-two { grid-template-columns: minmax(0, 1fr); }
+  .ted-set { padding: 4px 12px 12px; }
+  .ted-set > .te-note { padding-left: 0; }
+  .ted-r { flex-wrap: wrap; }
+  .ted-r .field { flex: 1 1 60%; }
+  .ted-r > * { order: 2; }
+  .ted-r > :first-child { order: 0; }
+  .ted-r > .ib { order: 1; margin-left: auto; }
+  .ted-dlg .dbtns { flex-wrap: wrap; }
+  .ted-dlg .te-problem { flex: 1 0 100%; }
+}

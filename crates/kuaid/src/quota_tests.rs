@@ -263,16 +263,22 @@ fn 额度用完时等到哪一刻() {
     };
     let (all, one) = (window("", 100, Some(10)), window("opus", 100, Some(30)));
     assert_eq!(
-        latest(&[all.clone(), window("", 40, Some(20)), one.clone()]),
+        latest(&[all.clone(), window("", 40, Some(20)), one.clone()], 5),
         Some(10)
     );
-    assert_eq!(latest(&[all.clone(), window("", 100, Some(20))]), Some(20));
-    assert_eq!(latest(&[window("", 40, Some(20)), one]), Some(30));
+    let both = [all.clone(), window("", 100, Some(20))];
+    assert_eq!(latest(&both, 5), Some(20));
+    assert_eq!(latest(&[window("", 40, Some(20)), one], 5), Some(30));
     // 数还没更新
     assert_eq!(
-        latest(&[window("", 97, Some(10)), window("", 40, Some(20))]),
+        latest(&[window("", 97, Some(10)), window("", 40, Some(20))], 5),
         Some(10)
     );
-    assert_eq!(latest(&[window("", 100, None)]), None);
-    assert_eq!(latest(&[]), None);
+    // 已经重置过了：不去等用得最多的那一项
+    assert_eq!(
+        latest(&[window("", 0, None), window("", 40, Some(20))], 5),
+        Some(5)
+    );
+    assert_eq!(latest(&[window("", 100, None)], 5), None);
+    assert_eq!(latest(&[], 5), None);
 }

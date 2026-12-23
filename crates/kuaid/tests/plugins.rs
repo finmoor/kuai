@@ -973,8 +973,13 @@ fn 连接方式_telnet() {
     );
     home.kuai(&["session", "send", &term, "show 版本", "--enter"]);
     sees("ran show 版本");
+    // 终端是单独的进程，停用插件不影响：不算在「正在使用」里
     let using = home.api("plugin.using", json!({ "plugin": "telnet" }));
-    assert!(using.to_string().contains(&address), "{using}");
+    assert!(!using.to_string().contains(&address), "{using}");
+    home.kuai(&["plugin", "disable", "telnet"]);
+    home.kuai(&["session", "send", &term, "show 接口", "--enter"]);
+    sees("ran show 接口");
+    home.kuai(&["plugin", "enable", "telnet", "--yes"]);
     // 那头关了：会话结束，插件那边也关了
     home.kuai(&["session", "send", &term, "quit", "--enter"]);
     let shown = home.wait("断开", || {

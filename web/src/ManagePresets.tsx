@@ -115,7 +115,7 @@ function Caret(props: { children: ComponentChildren }) {
 }
 
 /** 拖动排序时跟着鼠标的那一块：预设的名字。 */
-function dragImage(event: DragEvent, name: string): void {
+export function dragImage(event: DragEvent, name: string): void {
   if (!event.dataTransfer) return;
   const ghost = document.createElement("div");
   ghost.className = "pdragimg";

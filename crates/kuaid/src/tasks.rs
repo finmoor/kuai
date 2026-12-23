@@ -364,9 +364,11 @@ impl Tasks {
     }
 
     /// 客户端 `client`（握手报的版本）发来的一串改动：它不认得的任务字段照旧值留下
-    /// （[`tasks::keep_unknown`]），再照 [`Self::apply`] 执行。
+    /// （[`tasks::keep_unknown`]），任务目录换成没人占着的（[`settle_dirs`]），再照 [`Self::apply`] 执行。
     pub fn apply_from(&self, mut ops: Vec<TaskOp>, client: &str) -> Result<TaskFile> {
-        tasks::keep_unknown(&mut ops, &self.file.locked(), client);
+        let file = self.file.locked().clone();
+        tasks::keep_unknown(&mut ops, &file, client);
+        settle_dirs(&mut ops, &file, &crate::dirs::kuai_root().join("tasks"));
         self.apply(&ops)
     }
 
@@ -1238,9 +1240,10 @@ impl Tasks {
         }
         let dir = run_dir("", &task.dir)?;
         // 真在这个目录里开过终端才算运行过：因目录被占而失败、跳过的不算
-        let ran = (self.file.locked().runs_of(&task.id))
+        let file = self.file.locked().clone();
+        let ran = (file.runs_of(&task.id))
             .any(|run| run.outcome == Outcome::Started && run.term.is_some());
-        claim_dir(&dir, &task.id, ran)?;
+        claim_dir(&dir, &task.id, ran, &file)?;
         Ok(dir)
     }
 
@@ -1464,7 +1467,7 @@ impl Tasks {
         cleanups
     }
 
-    /// 一次运行的会话结束了（`close` 时由这里结束它）：存下最后的画面、认出的 AI 程序和它的会话号，
+    /// 一次运行的会话结束了（`close`：还开着的由这里结束）：存下最后的画面、认出的 AI 程序和它的会话号，
     /// 工作树里没有改动的删掉（在后台删，返回那个线程）。清理只按启动时记在运行记录里的仓库、命令、信任文件，任务之后改了
     /// 也不跟着变；对不上、读不出有没有改动、有改动的都留着。
     fn close_run(
@@ -1514,7 +1517,8 @@ impl Tasks {
                     _ => End::Failed,
                 });
             }
-            if close {
+            // 自己退出了的也不留在会话列表里：画面存下了
+            if close || run.screen && !session.is_alive() {
                 shared.terms.close(&session.id);
             }
         }
@@ -1992,7 +1996,6 @@ fn answered(
     (!session.commands_running()).then_some(end)
 }
 
-/// 直接运行命令的（[`Task::direct`]）：开哪个 shell、带什么参数。
 /// 任务在哪个运行环境里运行：它自己说的，没说的照它的预设现在选的。
 fn runner_of(shared: &Shared, task: &Task) -> Option<fr_core::runners::Picked> {
     let presets = fr_core::preset::resolved(&shared.workspaces.get());
@@ -2071,6 +2074,7 @@ fn in_shell(task: &Task, line: &str) -> Vec<String> {
         .collect()
 }
 
+/// 直接运行命令的（[`Task::direct`]）：开哪个 shell、带什么参数。
 fn direct_shell(task: &Task, cwd: &str) -> Vec<String> {
     let shell = shell_kind(&task.shell);
     let line = match &task.job {
@@ -2259,47 +2263,79 @@ fn run_dir(repo: &str, dir: &str) -> Result<PathBuf> {
     }
 }
 
-/// 没选仓库的任务目录归这个任务独占：没有就新建、写上 [`DIR_MARK`]；已有的只认标记是这个任务的。
-/// 没有标记的（旧版本建的）只在这个任务运行过或目录是空的时接着用、补上标记。别的任务的、删了的任务
-/// 留下的、链接不用，免得用上里面的文件和信任。`ran`：这个任务有没有运行记录。
-fn claim_dir(dir: &Path, id: &str, ran: bool) -> Result<()> {
-    let taken = || {
-        anyhow::anyhow!(
+/// 一个任务目录现在归谁。
+#[derive(Debug, PartialEq, Eq)]
+enum Holder {
+    /// 没人占着：还没有，或里面什么也没有（删了的任务只留下标记的也算）
+    Nobody,
+    Mine,
+    /// 有文件、没有标记（旧版本建的）
+    Unmarked,
+    /// 别的任务的、删了的任务留着文件的，或者不是目录、是链接
+    Other,
+}
+
+fn holder(dir: &Path, id: &str, file: &TaskFile) -> Holder {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+        Ok(_) => return Holder::Other,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Holder::Nobody,
+        Err(_) => return Holder::Other,
+    }
+    let bare = std::fs::read_dir(dir).is_ok_and(|items| {
+        (items.map(|item| item.is_ok_and(|item| item.file_name() == DIR_MARK))).all(|mark| mark)
+    });
+    match std::fs::read_to_string(dir.join(DIR_MARK)) {
+        Ok(owner) if owner.trim() == id => Holder::Mine,
+        Ok(owner) if bare && file.task(owner.trim()).is_none() => Holder::Nobody,
+        Ok(_) => Holder::Other,
+        Err(_) if bare => Holder::Nobody,
+        Err(_) => Holder::Unmarked,
+    }
+}
+
+/// 没选仓库的任务，目录换成没人占着的：别的任务在用的、删了的任务留着文件的，名字后面加序号。
+/// 原来就是这个目录的不动。`root`：任务目录都在哪里面。
+fn settle_dirs(ops: &mut [TaskOp], file: &TaskFile, root: &Path) {
+    for op in ops {
+        let TaskOp::Set { task, .. } = op else {
+            continue;
+        };
+        let kept = (file.task(&task.id)).is_some_and(|old| old.dir == task.dir);
+        if kept || !task.in_task_dir() || !tasks::dir_name_ok(&task.dir) {
+            continue;
+        }
+        let others: Vec<&str> = (file.tasks.iter())
+            .filter(|other| other.id != task.id)
+            .map(|other| other.dir.as_str())
+            .collect();
+        task.dir = tasks::spare_dir_name(&task.dir, |name| {
+            others.iter().any(|dir| dir.eq_ignore_ascii_case(name))
+                || matches!(
+                    holder(&root.join(name), &task.id, file),
+                    Holder::Unmarked | Holder::Other
+                )
+        });
+    }
+}
+
+/// 没选仓库的任务目录归这个任务独占：没有就新建、写上 [`DIR_MARK`]；已有的只认标记是这个任务的、
+/// 里面什么也没有的。没有标记的（旧版本建的）只在这个任务运行过时接着用、补上标记。别的不用，免得
+/// 用上里面的文件和信任。`ran`：这个任务有没有运行记录。
+fn claim_dir(dir: &Path, id: &str, ran: bool, file: &TaskFile) -> Result<()> {
+    match holder(dir, id, file) {
+        Holder::Mine => return Ok(()),
+        Holder::Nobody => {}
+        Holder::Unmarked if ran => {}
+        Holder::Unmarked | Holder::Other => bail!(
             "{}",
             tf!(
                 "任务目录 {path} 已被占用。请重命名任务。",
                 path = dir.display()
             )
-        )
-    };
-    if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| tf!("无法创建 {path}", path = parent.display()))?;
+        ),
     }
-    match std::fs::create_dir(dir) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            let meta = std::fs::symlink_metadata(dir)
-                .with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
-            if !meta.is_dir() || meta.file_type().is_symlink() {
-                return Err(taken());
-            }
-            match std::fs::read_to_string(dir.join(DIR_MARK)) {
-                Ok(owner) if owner.trim() == id => return Ok(()),
-                Ok(_) => return Err(taken()),
-                Err(_) => {
-                    let empty =
-                        std::fs::read_dir(dir).is_ok_and(|mut items| items.next().is_none());
-                    if !ran && !empty {
-                        return Err(taken());
-                    }
-                }
-            }
-        }
-        Err(err) => {
-            return Err(err).with_context(|| tf!("无法创建 {path}", path = dir.display()));
-        }
-    }
+    std::fs::create_dir_all(dir).with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
     std::fs::write(dir.join(DIR_MARK), id)
         .with_context(|| tf!("无法创建 {path}", path = dir.join(DIR_MARK).display()))
 }
@@ -2762,23 +2798,61 @@ mod tests {
         let root = std::env::temp_dir().join(format!("kuaid-claim-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("tasks").join("夜间");
-        claim_dir(&dir, "t1", false).unwrap();
+        let task = |id: &str, dir: &str| -> Task {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": dir, "repo": "", "dir": dir, "prompt": "做事",
+                "schedule": { "kind": "manual" },
+                "preset": { "name": "p", "command": "codex" },
+                "launch": { "command": "codex", "prompt": "paste" },
+            }))
+            .unwrap()
+        };
+        let mut book = TaskFile {
+            tasks: vec![task("t1", "夜间")],
+            ..TaskFile::default()
+        };
+        claim_dir(&dir, "t1", false, &book).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join(DIR_MARK)).unwrap(), "t1");
         // 自己的接着用，别的任务不行
-        claim_dir(&dir, "t1", false).unwrap();
-        assert!(claim_dir(&dir, "t2", true).is_err());
+        claim_dir(&dir, "t1", false, &book).unwrap();
+        assert!(claim_dir(&dir, "t2", true, &book).is_err());
         // 没标记的：空目录、运行过的任务接着用；有文件又没运行过的（删了的任务留下的）不用
         let old = root.join("tasks").join("旧的");
         std::fs::create_dir_all(&old).unwrap();
-        claim_dir(&old, "t3", false).unwrap();
+        claim_dir(&old, "t3", false, &book).unwrap();
         std::fs::remove_file(old.join(DIR_MARK)).unwrap();
         std::fs::write(old.join("产物.txt"), "x").unwrap();
-        assert!(claim_dir(&old, "t4", false).is_err());
-        claim_dir(&old, "t3", true).unwrap();
+        assert!(claim_dir(&old, "t4", false, &book).is_err());
+        claim_dir(&old, "t3", true, &book).unwrap();
         // 同名的文件不是目录
         let file = root.join("tasks").join("文件");
         std::fs::write(&file, "x").unwrap();
-        assert!(claim_dir(&file, "t5", false).is_err());
+        assert!(claim_dir(&file, "t5", false, &book).is_err());
+
+        // 新建时换成没人占着的：t1 还在，用「夜间」的加序号；大小写不同也算同一个
+        let settle = |id: &str, dir: &str, book: &TaskFile| {
+            let mut ops = [TaskOp::Set {
+                task: Box::new(task(id, dir)),
+                new: true,
+            }];
+            settle_dirs(&mut ops, book, &root.join("tasks"));
+            match &ops[0] {
+                TaskOp::Set { task, .. } => task.dir.clone(),
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(settle("t6", "夜间", &book), "夜间-2");
+        assert_eq!(settle("t1", "夜间", &book), "夜间");
+        assert_eq!(settle("t6", "文件", &book), "文件-2");
+        assert_eq!(settle("t6", "没有过", &book), "没有过");
+        // t1 删了：目录里只有它的标记，能接着用；有文件的留给用户，换一个
+        book.tasks.clear();
+        assert_eq!(settle("t6", "夜间", &book), "夜间");
+        claim_dir(&dir, "t6", false, &book).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(DIR_MARK)).unwrap(), "t6");
+        std::fs::write(dir.join("报告.md"), "x").unwrap();
+        assert_eq!(settle("t7", "夜间", &book), "夜间-2");
+        assert!(claim_dir(&dir, "t7", false, &book).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 

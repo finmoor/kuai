@@ -428,7 +428,8 @@ fn command_in(
         let mut cmd = Command::new(&program);
         match crate::tasks::shell_kind(shell) {
             // 整条写在一对引号里，里面的引号原样给 cmd
-            fr_core::task::Shell::Cmd => {
+            cmd_shell @ fr_core::task::Shell::Cmd => {
+                let script = cmd_shell.script(script);
                 cmd.raw_arg(format!("/d /s /c \"{script}\""));
             }
             shell => {
@@ -829,6 +830,26 @@ mod tests {
         let echoed = run("cmd", "/d /c echo 中文", wait).unwrap();
         assert_eq!(echoed.code, Some(0));
         assert!(!echoed.stdout.is_empty());
+    }
+
+    /// PowerShell 自己把程序的退出码都变成 1。
+    #[cfg(windows)]
+    #[test]
+    fn 经_powershell_运行的退出码() {
+        let shell = ["powershell.exe".to_string()];
+        let code = |script: &str| {
+            let wait = Duration::from_secs(60);
+            let dir = std::env::temp_dir();
+            let left = follow(script, &shell, &dir, &[], wait, || false, |_| {}).unwrap();
+            match left {
+                Left::Exit(code) => code,
+                left => panic!("{script}：{left:?}"),
+            }
+        };
+        assert_eq!(code("cmd /c exit 3 # 注释"), Some(3));
+        assert_eq!(code("cmd /c exit 3\nWrite-Output ok"), Some(0));
+        assert_eq!(code("Get-Item C:/kuai-no-such"), Some(1));
+        assert_eq!(code("exit 5"), Some(5));
     }
 
     #[test]

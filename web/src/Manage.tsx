@@ -21,7 +21,7 @@ import { groupsHere, listedHost, WayIcon } from "./ServerList";
 import { termMenu } from "./termMenu";
 import { Back } from "./Head";
 import { Icon } from "./icons";
-import { lang, t, tf } from "./i18n";
+import { lang, sentences, t, tf } from "./i18n";
 import {
   call,
   can,
@@ -449,7 +449,10 @@ function ReposSection() {
     }
     const ok = await confirm({
       title: tf("删除工作区「{name}」？", { name }),
-      body: tf("工作区保存在 {machine}，所有电脑将同步删除。", { machine: hostName() }) + t("仓库仍在列表中。"),
+      body: sentences(
+        tf("工作区保存在 {machine}，所有电脑将同步删除。", { machine: hostName() }),
+        t("仓库仍在列表中。"),
+      ),
       action: t("删除工作区"),
       danger: true,
     });

@@ -108,6 +108,8 @@ enum Did {
     /// 不用做（运行前的：这次不运行），原因
     Skipped(String),
     Failed(String),
+    /// 命令失败：退出码，原因
+    Exited(i32, String),
     /// 停手了：取消了，或者常驻进程要退出
     Halted,
 }
@@ -273,7 +275,7 @@ impl Tasks {
                         false => blame(&name, &why),
                     };
                 }
-                Did::Failed(why) => {
+                Did::Failed(why) | Did::Exited(_, why) => {
                     crate::daemon::log(&format!("定时任务「{}」的步骤失败：{why}", task.name));
                     run.outcome = Outcome::Failed;
                     // 工作树建不了和终端开不了一样，算启动失败
@@ -355,11 +357,16 @@ impl Tasks {
                         message: log.last(),
                         ..Done::default()
                     }),
-                    Ok(Left::Exit(code)) => Did::Failed(match (log.last(), code) {
-                        (last, _) if !last.is_empty() => last,
-                        (_, Some(code)) => tf!("退出码 {code}", code),
-                        (_, None) => tr("命令被终止").to_string(),
-                    }),
+                    Ok(Left::Exit(code)) => match (code, log.last()) {
+                        (Some(code), last) if last.is_empty() => {
+                            Did::Exited(code, tf!("退出码 {code}", code))
+                        }
+                        (Some(code), last) => Did::Exited(code, last),
+                        (None, last) if last.is_empty() => {
+                            Did::Failed(tr("命令被终止").to_string())
+                        }
+                        (None, last) => Did::Failed(last),
+                    },
                     Ok(Left::Late) => {
                         Did::Failed(tf!("超过 {n} 分钟，已结束", n = step.limit().to_string()))
                     }
@@ -504,7 +511,7 @@ impl Tasks {
                 finish(&mut run.steps[ix], &did, output);
                 match did {
                     Did::Done(_) => run.clean = head.or(run.clean.take()),
-                    Did::Failed(why) => {
+                    Did::Failed(why) | Did::Exited(_, why) => {
                         run.end = Some(End::Step);
                         run.reason = blame(&run.steps[ix].name, &why);
                         run.skip_rest();
@@ -634,15 +641,17 @@ fn finish(at: &mut StepRun, did: &Did, output: bool) {
     let (state, message) = match did {
         Did::Done(done) => (StepState::Ok, done.message.as_str()),
         Did::Skipped(why) => (StepState::Skipped, why.as_str()),
-        Did::Failed(why) => (StepState::Failed, why.as_str()),
+        Did::Failed(why) | Did::Exited(_, why) => (StepState::Failed, why.as_str()),
         Did::Halted => (StepState::Skipped, tr("已取消")),
     };
     at.state = state;
     at.message = first_line(message);
     at.output = output;
     at.seconds = at.started.map(|since| now_secs().saturating_sub(since));
-    if let Did::Done(done) = did {
-        at.url = done.url.clone();
+    match did {
+        Did::Done(done) => at.url = done.url.clone(),
+        Did::Exited(code, _) => at.exit = Some(*code),
+        _ => {}
     }
 }
 
