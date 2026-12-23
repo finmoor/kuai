@@ -149,8 +149,8 @@ struct FakeHost {
     runs: Mutex<Vec<String>>,
     /// 起过的各个只做转发的 ssh 的规则（`127.0.0.1:本机端口:localhost:主机上的端口`）
     forwards: Mutex<Vec<String>>,
-    /// 转发开不起来：本机的端口当作被占着
-    no_forward: AtomicBool,
+    /// 接下来几次转发开不起来：本机的端口当作被占着
+    no_forward: AtomicUsize,
     /// 起过的各个 ssh 连的地址
     targets: Mutex<Vec<String>>,
     /// 起过的各个 ssh 的参数
@@ -446,9 +446,12 @@ impl FakeHost {
             .filter_map(|part| part.parse().ok())
             .collect();
         let (listen, target) = (ports[0], ports[1]);
-        let bound = match self.no_forward.load(Ordering::SeqCst) {
-            true => None,
-            false => TcpListener::bind(("127.0.0.1", listen)).ok(),
+        let busy = (self.no_forward).try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            left.checked_sub(1)
+        });
+        let bound = match busy {
+            Ok(_) => None,
+            Err(_) => TcpListener::bind(("127.0.0.1", listen)).ok(),
         };
         let Some(listener) = bound else {
             let said = format!(
@@ -545,7 +548,7 @@ fn fake_host(remote: Arc<Shared>) -> Arc<FakeHost> {
         local: OnceLock::new(),
         runs: Mutex::default(),
         forwards: Mutex::default(),
-        no_forward: AtomicBool::new(false),
+        no_forward: AtomicUsize::new(0),
         targets: Mutex::default(),
         options: Mutex::default(),
         sessions: Mutex::default(),
@@ -2035,8 +2038,16 @@ fn 端口转发_开起来回本机端口_接得通_取消就停() {
     let (_, other) = forwarded(&mut a, strict);
     assert_ne!(other, wanted);
 
-    // 登录上了、ssh 却没听上（查的时候空着，转眼被占了）：说端口被占，不算登录失败
-    world.host.no_forward.store(true, Ordering::SeqCst);
+    // 登录上了、ssh 却没听上（查的时候空着，转眼被占了）：换一个再开，总不行的说端口被占，不算登录失败
+    let before = world.host.forwards().len();
+    world.host.no_forward.store(1, Ordering::SeqCst);
+    let (id, port) = forwarded(&mut a, ask.clone());
+    assert!(echoed(port));
+    assert_eq!(world.host.forwards().len(), before + 2);
+    a.send("cancel", json!({ "id": id }), &[]);
+    let (ended, _) = a.next();
+    assert_eq!((ended.id, ended.error), (id, None));
+    world.host.no_forward.store(3, Ordering::SeqCst);
     let late = failed(&mut a, "host.forward", ask);
     assert_eq!(late.code, ErrorCode::Conflict);
     assert!(late.details.is_null(), "{}", late.details);

@@ -1422,7 +1422,7 @@ pub struct HostForm {
     pub forward_agent: bool,
 }
 
-//// 下拉里的一项。
+/// 下拉里的一项。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Choice {
     pub id: String,
@@ -2003,7 +2003,7 @@ pub struct GroupForm {
     pub route: String,
 }
 
-//// 分组表单要的：值、上级能选的（不能是它自己和它下面的）、默认值留空时沿用的。
+/// 分组表单要的：值、上级能选的（不能是它自己和它下面的）、默认值留空时沿用的。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GroupView {
     /// `color` 是显示的颜色：没设自己的颜色时是沿用的那个
