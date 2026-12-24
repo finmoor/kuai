@@ -16,7 +16,7 @@ use fr_core::tf;
 
 use super::{
     CheckKind, CheckList, ForgeNotice, ForgeSpot, Pushed, RequestLine, checks, home, line, marks,
-    notice, pushed, source_key, sources, spots, tips,
+    notice, pushed, source_key, sources, split, spots, tips,
 };
 
 /// 有检查在运行、刚推送过、没读成的，隔这么久再问（主机一分钟以内也不重复问平台）。
@@ -128,7 +128,7 @@ struct List {
     next: String,
     /// 读了几页
     pages: usize,
-    /// 第一页什么时候读到的；没读到过是 0
+    /// 第一页什么时候读到的，本机的钟；没读到过是 0
     read: u64,
     place: Place,
     trouble: Option<Trouble>,
@@ -139,10 +139,55 @@ struct List {
     asking: bool,
     /// 要下一页
     more: bool,
-    /// 重读到一半：读过几页就重读几页，都读到了才换上
-    pass: Option<(Vec<Request>, usize)>,
+    /// 重读到一半的：都读到了才换上
+    pass: Option<Pass>,
+    /// 正在路上的是推送、刷新以前问的：回来了马上再问
+    late: bool,
+    /// 刚推送、创建过：主机答的可能还是一分钟以内读的，读到以后过一分钟再问一次
+    again: bool,
     /// 这一栏打开过
     used: bool,
+}
+
+/// 重读到哪了：读过几页就重读几页。
+#[derive(Debug, Default)]
+struct Pass {
+    requests: Vec<Request>,
+    next: String,
+    pages: usize,
+    read: u64,
+}
+
+impl List {
+    /// 到 `at` 就再问。
+    fn wake(&mut self, at: u64) {
+        self.due = self.due.min(at);
+        self.late |= self.asking || self.pass.is_some();
+    }
+
+    /// 一轮读完了，平时隔 `wait` 再问。
+    fn settle(&mut self, now: u64, wait: u64) {
+        self.due = match (std::mem::take(&mut self.late), self.again) {
+            (true, _) => now,
+            (false, true) => {
+                self.again = false;
+                now + SOON
+            }
+            (false, false) => now + wait,
+        };
+    }
+
+    fn stop(&mut self) {
+        (self.asking, self.more, self.late, self.pass) = (false, false, false, None);
+    }
+}
+
+/// 从「打开」里没了的：在另外两栏里找到、两栏都重读过以前先留着，小牌和正看着的详情不跟着消失。
+#[derive(Debug)]
+struct Gone {
+    request: Request,
+    /// 「打开」是什么时候读到没有它的
+    at: u64,
 }
 
 /// 读到的一个提交的检查。
@@ -168,6 +213,9 @@ pub struct ForgeBook {
     refs: Refs,
     remotes: Vec<(String, Remote)>,
     lists: [List; 3],
+    gone: Vec<Gone>,
+    /// 远程分支（`origin/x`）推送、获取以前在哪些提交
+    left: BTreeMap<String, BTreeSet<String>>,
     checks: BTreeMap<String, Read>,
     /// 各分支最新的提交，合并请求没带着检查的
     tips: Vec<String>,
@@ -181,6 +229,22 @@ pub struct ForgeBook {
     flights: BTreeMap<u64, Flight>,
     last: u64,
     marks: ForgeMarks,
+}
+
+/// 主机的时刻 `at` 换成本机的钟：那时主机上是 `host`，本机是 `now`。主机没说现在几点（0）的照原样。
+fn here(at: u64, host: u64, now: u64) -> u64 {
+    match (at, host) {
+        (0, _) | (_, 0) => at,
+        _ => (at + now).saturating_sub(host),
+    }
+}
+
+/// 限流到什么时候，换成本机的钟。
+fn retry_here(trouble: Trouble, host: u64, now: u64) -> Trouble {
+    Trouble {
+        retry: here(trouble.retry, host, now),
+        ..trouble
+    }
 }
 
 fn slot(state: State) -> usize {
@@ -211,6 +275,9 @@ impl ForgeBook {
         now: u64,
     ) {
         let moved = refs.remotes != self.refs.remotes;
+        if moved {
+            self.leave(refs);
+        }
         self.refs = refs.clone();
         self.remotes = remotes.to_vec();
         self.spots = spots(remotes, machine);
@@ -233,18 +300,63 @@ impl ForgeBook {
                 self.clear();
             }
         } else if moved {
-            // 刚获取、推送过：主机上可能还是一分钟以内读的，过一分钟再问一次
-            for list in &mut self.lists {
-                list.due = list.due.min(now);
-            }
+            // 刚获取、推送过
+            self.lists.iter_mut().for_each(|list| list.wake(now));
+            self.lists[0].again = true;
         }
         self.mark(now);
     }
 
+    /// 记下远程分支原来在哪，见 [`ForgeBook::catch_up`]。
+    fn leave(&mut self, refs: &Refs) {
+        for new in &refs.remotes {
+            let old = self.refs.remotes.iter().find(|old| old.name == new.name);
+            if let Some(old) = old.filter(|old| old.target != new.target) {
+                let left = self.left.entry(new.name.clone()).or_default();
+                left.insert(old.target.clone());
+                left.remove(&new.target);
+            }
+        }
+    }
+
+    /// 合并请求还停在推送以前的提交上：算到新的提交上，旧提交的检查不要了。
+    fn catch_up(&mut self) {
+        let Some(home) = self.spot.as_ref().map(|spot| spot.remote.clone()) else {
+            return;
+        };
+        for one in &self.refs.remotes {
+            let Some(left) = self.left.get(&one.name).filter(|left| !left.is_empty()) else {
+                continue;
+            };
+            let Some((remote, branch)) = split(&one.name, &self.remotes) else {
+                continue;
+            };
+            let to = Pushed {
+                remote: remote.into(),
+                branch: branch.into(),
+                tip: one.target.clone(),
+            };
+            let from = sources(&to, &home, &self.remotes);
+            for request in &mut self.lists[0].requests {
+                if left.contains(&request.head) && from.contains(&source_key(&request.source)) {
+                    request.head = to.tip.clone();
+                    request.checks = Outcome::None;
+                }
+            }
+        }
+    }
+
     fn clear(&mut self) {
+        // 正看着的那一栏接着读
+        let used = self.lists.each_ref().map(|list| list.used);
         self.lists = Default::default();
+        for (list, used) in self.lists.iter_mut().zip(used) {
+            list.used = used;
+        }
         self.lists[0].used = true;
         self.lists[1].used = true;
+        self.gone.clear();
+        self.left.clear();
         self.checks.clear();
         self.checks_due = 0;
         self.checks_forced.clear();
@@ -252,9 +364,9 @@ impl ForgeBook {
         self.flights.clear();
     }
 
-    /// 有托管平台的几个远程，能选看哪个的。
-    pub fn spots(&self) -> &[ForgeSpot] {
-        &self.spots
+    /// 能选看哪个远程的：平台看得了合并请求的几个。
+    pub fn spots(&self) -> Vec<&ForgeSpot> {
+        self.spots.iter().filter(|spot| spot.page).collect()
     }
 
     /// 看的是哪个远程的；没有托管平台是 None。
@@ -289,7 +401,7 @@ impl ForgeBook {
     /// 用户点了刷新、重试：现在就去问平台。
     pub fn refresh(&mut self) {
         for list in self.lists.iter_mut().filter(|list| list.used) {
-            list.due = 0;
+            list.wake(0);
             list.forced = true;
         }
         self.checks_due = 0;
@@ -304,10 +416,18 @@ impl ForgeBook {
 
     /// 刚创建了一个：先放进来，平台上的一分钟后再读。
     pub fn created(&mut self, request: Request, now: u64) {
+        // 创建以前问的不要了：里面多半没有它
+        self.flights
+            .retain(|_, flight| !matches!(flight, Flight::List(State::Open)));
         let list = &mut self.lists[0];
+        list.stop();
         list.requests.retain(|one| one.id != request.id);
         list.requests.insert(0, request);
-        list.due = now + SOON;
+        list.due = match list.read {
+            0 => now,
+            _ => now + SOON,
+        };
+        list.again |= list.read == 0;
         self.mark(now);
     }
 
@@ -317,18 +437,19 @@ impl ForgeBook {
             return Vec::new();
         };
         let mut asks = Vec::new();
+        let tracing = !self.gone.is_empty();
         if spot.page {
             for state in State::ALL {
                 let list = &mut self.lists[slot(state)];
-                if list.asking || !list.used {
+                if list.asking || !(list.used || tracing) {
                     continue;
                 }
-                let page = match (&list.pass, list.more) {
-                    (Some(_), _) => list.next.clone(),
-                    (None, true) => list.next.clone(),
+                let (page, refresh) = match (&list.pass, list.more) {
+                    (Some(pass), _) => (pass.next.clone(), false),
+                    (None, true) => (list.next.clone(), false),
                     (None, false) if now >= list.due => {
-                        list.pass = Some((Vec::new(), 0));
-                        String::new()
+                        list.pass = Some(Pass::default());
+                        (String::new(), std::mem::take(&mut list.forced))
                     }
                     _ => continue,
                 };
@@ -342,7 +463,7 @@ impl ForgeBook {
                         _ => PAGE,
                     },
                     page,
-                    refresh: std::mem::take(&mut list.forced),
+                    refresh,
                     ..RequestsAsk::default()
                 };
                 let params = serde_json::to_string(&ask).unwrap_or_default();
@@ -444,7 +565,7 @@ impl ForgeBook {
         if message.is_empty() {
             if let Flight::List(state) = flight {
                 let list = &mut self.lists[slot(state)];
-                (list.asking, list.more, list.pass) = (false, false, None);
+                list.stop();
                 list.due = 0;
             }
             return;
@@ -462,13 +583,14 @@ impl ForgeBook {
     fn got_list(&mut self, state: State, got: Requests, now: u64) {
         let list = &mut self.lists[slot(state)];
         list.place = got.place;
+        let read = here(got.read, got.now, now);
         if let Some(trouble) = got.trouble {
             // 主机上有上次读到的，这一端还没有
-            if list.read == 0 && got.read > 0 {
+            if list.read == 0 && read > 0 {
                 (list.requests, list.next) = (got.requests, got.next);
-                (list.read, list.pages) = (got.read, 1);
+                (list.read, list.pages) = (read, 1);
             }
-            return self.list_failed(state, trouble, now);
+            return self.list_failed(state, retry_here(trouble, got.now, now), now);
         }
         list.asking = false;
         list.trouble = None;
@@ -476,20 +598,22 @@ impl ForgeBook {
             let known: BTreeSet<String> = all.iter().map(|one| one.id.clone()).collect();
             all.extend(new.into_iter().filter(|one| !known.contains(&one.id)));
         };
+        let mut lost = Vec::new();
+        let again = list.pass.is_some();
         match list.pass.take() {
-            Some((mut fresh, read)) => {
-                if read == 0 {
-                    list.read = got.read.max(1);
+            Some(mut pass) => {
+                if pass.pages == 0 {
+                    pass.read = read.max(1);
                 }
-                add(&mut fresh, got.requests);
-                list.next = got.next;
-                let read = read + 1;
-                if read < list.pages && !list.next.is_empty() {
-                    list.pass = Some((fresh, read));
+                add(&mut pass.requests, got.requests);
+                pass.next = got.next;
+                pass.pages += 1;
+                if pass.pages < list.pages && !pass.next.is_empty() {
+                    list.pass = Some(pass);
                     return;
                 }
-                list.requests = fresh;
-                list.pages = read;
+                lost = std::mem::replace(&mut list.requests, pass.requests);
+                (list.next, list.pages, list.read) = (pass.next, pass.pages, pass.read);
             }
             None => {
                 add(&mut list.requests, got.requests);
@@ -500,14 +624,65 @@ impl ForgeBook {
         }
         let running = (list.requests.iter())
             .any(|one| one.state == State::Open && one.checks == Outcome::Running);
-        list.due = now + if running { SOON } else { LATER };
+        let wait = if running { SOON } else { LATER };
+        match again {
+            true => list.settle(now, wait),
+            // 只是翻了一页：该重读的照旧
+            false => list.wake(now + wait),
+        }
+        if state == State::Open {
+            self.lose(lost, now);
+        }
+        self.trace(now);
+    }
+
+    /// 「打开」重读以后：原来有、现在没有的（`old` 里的）多半是合并、关闭了，另外两栏马上去问。
+    fn lose(&mut self, old: Vec<Request>, now: u64) {
+        let at = self.lists[0].read;
+        let had = self.gone.len();
+        for request in old {
+            let here = self.lists.iter().flat_map(|list| &list.requests);
+            let known = (here.chain(self.gone.iter().map(|gone| &gone.request)))
+                .any(|one| one.id == request.id);
+            if !known {
+                self.gone.push(Gone { request, at });
+            }
+        }
+        if self.gone.len() > had {
+            for list in self.lists[1..].iter_mut().filter(|list| !list.asking) {
+                list.due = list.due.min(now);
+            }
+        }
+    }
+
+    /// 没了的找到了、两栏都在那以后读过了就放手；读到的还是那以前的，过一分钟再问。
+    fn trace(&mut self, now: u64) {
+        let read = self.lists[1].read.min(self.lists[2].read);
+        let lists = &self.lists;
+        self.gone.retain(|gone| {
+            let found =
+                (lists.iter().flat_map(|list| &list.requests)).any(|one| one.id == gone.request.id);
+            !found && read < gone.at && now < gone.at + FRESH
+        });
+        let Some(at) = self.gone.iter().map(|gone| gone.at).max() else {
+            return;
+        };
+        for list in &mut self.lists[1..] {
+            if !list.asking && list.read < at {
+                list.due = list.due.min(now + SOON);
+            }
+        }
     }
 
     fn list_failed(&mut self, state: State, trouble: Trouble, now: u64) {
         let list = &mut self.lists[slot(state)];
-        (list.asking, list.more, list.pass) = (false, false, None);
-        list.due = trouble.retry.max(now + SOON);
+        list.stop();
+        list.due = match list.forced {
+            true => now,
+            false => trouble.retry.max(now + SOON),
+        };
         list.trouble = Some(trouble);
+        self.trace(now);
     }
 
     fn got_checks(&mut self, asked: &[String], got: Commits, now: u64) {
@@ -524,7 +699,7 @@ impl ForgeBook {
         self.checks_due = 0;
         self.checks_trouble = None;
         if let Some(trouble) = got.trouble {
-            self.checks_failed(trouble, now);
+            self.checks_failed(retry_here(trouble, got.now, now), now);
         }
     }
 
@@ -541,9 +716,8 @@ impl ForgeBook {
             return;
         };
         let home = spot.remote.clone();
-        let all: Vec<Request> = (self.lists.iter())
-            .flat_map(|list| list.requests.iter().cloned())
-            .collect();
+        self.catch_up();
+        let all: Vec<Request> = self.all().cloned().collect();
         self.tips = tips(&all, &home, &self.refs, &self.remotes);
         for id in &self.tips {
             self.born.entry(id.clone()).or_insert(now);
@@ -599,6 +773,14 @@ impl ForgeBook {
         };
     }
 
+    /// 读到的，打开着的在前；刚从「打开」里没了的也在。
+    fn all(&self) -> impl Iterator<Item = &Request> {
+        let gone = self.gone.iter().map(|gone| &gone.request);
+        (self.lists.iter())
+            .flat_map(|list| &list.requests)
+            .chain(gone)
+    }
+
     fn current(&self) -> Option<&Branch> {
         self.refs.branches.iter().find(|branch| branch.current)
     }
@@ -649,7 +831,7 @@ impl ForgeBook {
         ForgeList {
             rows,
             count: count(list),
-            more: !list.next.is_empty() && list.pass.is_none(),
+            more: !list.next.is_empty(),
             paging: list.more,
             loading: list.read == 0 && list.trouble.is_none() && plain.is_none(),
             busy: list.asking && list.read > 0 && !list.more,
@@ -663,6 +845,11 @@ impl ForgeBook {
                 ))
             }),
             empty: match (filter.is_empty(), state) {
+                (false, _) if !list.next.is_empty() => tf!(
+                    "已读取的 {n} 个中没有匹配的{request}",
+                    n = list.requests.len(),
+                    request
+                ),
                 (false, _) => tf!("没有匹配的{request}", request),
                 (_, State::Open) => tf!("暂无打开的{request}", request),
                 (_, State::Merged) => tf!("暂无已合并的{request}", request),
@@ -673,9 +860,7 @@ impl ForgeBook {
 
     /// 编号是 `id` 的合并请求；没读到是 None。
     pub fn request(&self, id: &str) -> Option<RequestLine> {
-        let one = (self.lists.iter())
-            .flat_map(|list| &list.requests)
-            .find(|one| one.id == id)?;
+        let one = self.all().find(|one| one.id == id)?;
         self.lines(std::slice::from_ref(one)).pop()
     }
 
@@ -734,6 +919,7 @@ pub fn tab_name(state: State) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::RequestKind;
     use super::*;
     use fr_core::hosting::{Def, FEATURES};
     use fr_core::offers::{Offer, What};
@@ -816,10 +1002,27 @@ mod tests {
     }
 
     fn page(requests: &[Value], next: &str) -> String {
+        page_at(requests, next, NOW, 0)
+    }
+
+    /// `read`：主机什么时候读的；`host`：答的时候主机上几点，0 是没说。
+    fn page_at(requests: &[Value], next: &str, read: u64, host: u64) -> String {
         json!({ "place": { "remote": "origin", "host": "git.example.com", "web": "",
                 "forge": "x", "name": "GitLab", "request": "合并请求" },
-            "requests": requests, "next": next, "read": NOW })
+            "requests": requests, "next": next, "read": read, "now": host })
         .to_string()
+    }
+
+    /// 检查的回答：一个提交，一项。
+    fn checked(commit: &str, state: &str) -> String {
+        json!({ "place": Place::default(),
+            "checks": { commit: { "state": state, "items": [{ "name": "a", "state": state }] } } })
+        .to_string()
+    }
+
+    fn ids(book: &ForgeBook, state: State) -> Vec<String> {
+        let list = book.list(state, "", CLOCK);
+        list.rows.into_iter().map(|row| row.id).collect()
     }
 
     /// 发出去的请求写成短的：`打开 页`、`检查 提交…`，后面的 `!` 是用户点的刷新。
@@ -914,6 +1117,154 @@ mod tests {
     }
 
     #[test]
+    fn 推送以后_不写旧提交的检查_过一分钟再问() {
+        let mut book = book();
+        let old = [request("!2", "topic", "t", "open", "pass")];
+        answer(&mut book, NOW, &old, &[]);
+        let tip = |book: &ForgeBook| book.marks().head.as_ref().unwrap().tip.clone();
+        assert_eq!(tip(&book), "!2 标题!2 · 打开 · 检查通过");
+        for ask in book.asks(NOW) {
+            book.got(ask.id, &checked("m", "pass"), NOW);
+        }
+
+        // 推送了：旧提交通过了不算新提交的
+        let later = NOW + MINUTE / 2;
+        sync(&mut book, &refs("t2"), later);
+        assert_eq!(tip(&book), "!2 标题!2 · 打开");
+        let asks = book.asks(later);
+        assert_eq!(said(&asks), ["open", "merged", "checks t2"]);
+        // 主机答的还是推送以前读的
+        book.got(asks[0].id, &page(&old, ""), later);
+        book.got(asks[1].id, &page(&[], ""), later);
+        assert_eq!(tip(&book), "!2 标题!2 · 打开");
+        book.got(asks[2].id, &checked("t2", "running"), later);
+        assert_eq!(tip(&book), "!2 标题!2 · 打开 · 检查进行中");
+        assert_eq!(book.request("!2").unwrap().head, "t2");
+        assert!(book.marks().commits.get("t").is_none());
+        // 一分钟以后再问，不等五分钟
+        let again = book.asks(later + MINUTE);
+        assert_eq!(said(&again), ["open", "checks t2"]);
+        let new = [request("!2", "topic", "t2", "open", "pass")];
+        let at = later + MINUTE;
+        book.got(again[0].id, &page_at(&new, "", at, 0), at);
+        assert_eq!(tip(&book), "!2 标题!2 · 打开 · 检查通过");
+        // 读到新的了：照平常的来
+        assert!(!said(&book.asks(at + 4 * MINUTE)).contains(&"open".to_string()));
+
+        // 退回原来的提交：它的检查照旧算
+        sync(&mut book, &refs("t"), at);
+        let id = book.asks(at)[0].id;
+        book.got(id, &page_at(&old, "", at, 0), at);
+        assert_eq!(tip(&book), "!2 标题!2 · 打开 · 检查通过");
+    }
+
+    #[test]
+    fn 正在问时推送了_刷新了_回来接着问() {
+        let mut book = book();
+        answer(&mut book, NOW, &[], &[]);
+        let asks = book.asks(NOW + 6 * MINUTE);
+        assert_eq!(said(&asks[..1]), ["open"]);
+        let at = NOW + 6 * MINUTE;
+        sync(&mut book, &refs("t2"), at);
+        book.got(asks[0].id, &page_at(&[], "", at, 0), at);
+        let again = book.asks(at);
+        assert_eq!(said(&again), ["open"]);
+        // 路上的那份不顶用户点的刷新
+        book.refresh();
+        book.got(again[0].id, &page_at(&[], "", at, 0), at);
+        let forced = book.asks(at);
+        assert_eq!(said(&forced[..1]), ["open!"]);
+        // 推送以后的头一份读到了，一分钟后还有一次
+        book.got(forced[0].id, &page_at(&[], "", at, 0), at);
+        assert!(said(&book.asks(at)).iter().all(|one| one != "open"));
+        assert!(said(&book.asks(at + MINUTE)).contains(&"open".to_string()));
+    }
+
+    #[test]
+    fn 刚创建的_创建以前问的不盖掉它() {
+        let mut book = book();
+        answer(&mut book, NOW, &[], &[]);
+        for ask in book.asks(NOW) {
+            book.failed(ask.id, "x", NOW);
+        }
+        let later = NOW + 6 * MINUTE;
+        let asks = book.asks(later);
+        assert_eq!(said(&asks[..1]), ["open"]);
+        let made = Request {
+            id: "!9".into(),
+            source: "topic".into(),
+            target: "main".into(),
+            head: "t".into(),
+            ..Request::default()
+        };
+        book.created(made.clone(), later);
+        book.got(asks[0].id, &page_at(&[], "", later, 0), later);
+        assert_eq!(ids(&book, State::Open), ["!9"]);
+        assert!(book.marks().head.is_some());
+        // 一分钟后再读
+        assert!(said(&book.asks(later)).iter().all(|one| one != "open"));
+        assert!(said(&book.asks(later + MINUTE)).contains(&"open".to_string()));
+
+        // 头一次还没读到就创建了：接着读，不等一分钟
+        let mut book = super::tests::book();
+        book.asks(NOW);
+        book.created(made, NOW);
+        assert_eq!(said(&book.asks(NOW)), ["open"]);
+    }
+
+    #[test]
+    fn 从打开里没了的_找到以前先留着() {
+        let mut book = book();
+        let one = [request("!2", "topic", "t", "open", "running")];
+        answer(&mut book, NOW, &one, &[]);
+        for ask in book.asks(NOW) {
+            book.got(ask.id, &checked("m", "pass"), NOW);
+        }
+        // 平台上合并了：「打开」里没有它了
+        let at = NOW + MINUTE;
+        let asks = book.asks(at);
+        assert_eq!(said(&asks[..1]), ["open"]);
+        book.got(asks[0].id, &page_at(&[], "", at, 0), at);
+        assert!(ids(&book, State::Open).is_empty() && book.count() == "0");
+        assert_eq!(book.request("!2").unwrap().id, "!2");
+        assert!(book.marks().head.is_some());
+        // 另外两栏马上问
+        let asks = book.asks(at);
+        assert_eq!(said(&asks), ["merged", "closed"]);
+        // 主机答的是那以前读的：接着留，过一分钟再问
+        book.got(asks[0].id, &page_at(&[], "", NOW, 0), at);
+        book.got(asks[1].id, &page_at(&[], "", at, 0), at);
+        assert!(book.request("!2").is_some());
+        let again = book.asks(at + MINUTE);
+        assert_eq!(said(&again), ["merged"]);
+        let merged = [request("!2", "topic", "t", "merged", "pass")];
+        book.got(
+            again[0].id,
+            &page_at(&merged, "", at + MINUTE, 0),
+            at + MINUTE,
+        );
+        assert_eq!(book.request("!2").unwrap().kind, RequestKind::Merged);
+        let head = book.marks().head.clone().unwrap().request.unwrap();
+        assert_eq!(head.kind, RequestKind::Merged);
+        assert!(book.gone.is_empty());
+
+        // 两栏都没有（删了）：读过了就放手
+        let mut book = super::tests::book();
+        answer(&mut book, NOW, &one, &[]);
+        let at = NOW + MINUTE;
+        for ask in book.asks(at) {
+            book.got(ask.id, &page_at(&[], "", at, 0), at);
+        }
+        assert!(book.request("!2").is_some());
+        for ask in book.asks(at) {
+            book.got(ask.id, &page_at(&[], "", at, 0), at);
+        }
+        assert!(book.request("!2").is_none());
+        // 「已关闭」没打开过，以后不跟着问
+        assert!(!said(&book.asks(at + 6 * MINUTE)).contains(&"closed".to_string()));
+    }
+
+    #[test]
     fn 翻页_重读时读过几页就读几页() {
         let mut book = book();
         let asks = book.asks(NOW);
@@ -927,15 +1278,31 @@ mod tests {
         assert!(book.list(State::Open, "", CLOCK).paging);
         // 翻页中间来了新的，重复的不留两份
         book.got(more[0].id, &page(&[one(8), one(7)], "P3"), NOW);
-        let ids = |book: &ForgeBook| -> Vec<String> {
-            let list = book.list(State::Open, "", CLOCK);
-            list.rows.into_iter().map(|row| row.id).collect()
-        };
+        let ids = |book: &ForgeBook| ids(book, State::Open);
         assert_eq!(ids(&book), ["!9", "!8", "!7"]);
         // 重读：两页都读到才换上
         let later = NOW + 5 * MINUTE;
         let asks = book.asks(later);
         assert_eq!(said(&asks[..1]), ["open"]);
+        book.got(
+            asks[0].id,
+            &page_at(&[one(10), one(9)], "Q2", later, 0),
+            later,
+        );
+        let list = book.list(State::Open, "", CLOCK);
+        assert_eq!((&*list.count, list.more), ("3+", true));
+        // 第二页没读成：手上的、接着翻的地方、什么时候读的都还是原来的
+        let asks = book.asks(later);
+        assert_eq!(said(&asks[..1]), ["open Q2"]);
+        book.failed(asks[0].id, "x", later);
+        assert_eq!(ids(&book), ["!9", "!8", "!7"]);
+        assert_eq!(book.lists[0].read, NOW);
+        book.more(State::Open);
+        let asks = book.asks(later);
+        assert_eq!(said(&asks[..1]), ["open P3"]);
+        book.failed(asks[0].id, "x", later);
+        let later = later + MINUTE;
+        let asks = book.asks(later);
         book.got(asks[0].id, &page(&[one(10), one(9)], "Q2"), later);
         assert_eq!(ids(&book), ["!9", "!8", "!7"]);
         let asks = book.asks(later);
@@ -950,6 +1317,61 @@ mod tests {
             book.list(State::Open, "没有", CLOCK).empty,
             "没有匹配的合并请求"
         );
+    }
+
+    #[test]
+    fn 没读完的过滤_写明只找了读到的() {
+        let mut book = book();
+        let asks = book.asks(NOW);
+        let one = |n: u32| request(&format!("!{n}"), "x", "h", "merged", "none");
+        book.got(asks[1].id, &page(&[one(200), one(199)], "P2"), NOW);
+        let list = book.list(State::Merged, "!120", CLOCK);
+        assert!(list.rows.is_empty() && list.more);
+        assert_eq!(list.empty, "已读取的 2 个中没有匹配的合并请求");
+        book.more(State::Merged);
+        let more = book.asks(NOW);
+        book.got(more[0].id, &page(&[one(120)], ""), NOW);
+        let list = book.list(State::Merged, "!120", CLOCK);
+        assert_eq!((list.rows.len(), list.more), (1, false));
+    }
+
+    #[test]
+    fn 主机的钟快几分钟_慢几分钟() {
+        for host in [NOW + 7 * MINUTE, NOW - 7 * MINUTE] {
+            let mut book = book();
+            let one = [request("!2", "topic", "t", "open", "pass")];
+            for ask in book.asks(NOW) {
+                book.got(ask.id, &page_at(&one, "", host, host), NOW);
+            }
+            assert_eq!(book.lists[0].read, NOW);
+            // 后来单独读到的用它
+            book.focus("t");
+            book.refresh_checks("t");
+            for ask in book.asks(NOW + 1) {
+                book.got(ask.id, &checked("t", "fail"), NOW + 1);
+            }
+            assert_eq!(book.request("!2").unwrap().checks, CheckKind::Fail);
+            // 列表里更新的盖掉它
+            let later = NOW + 6 * MINUTE;
+            let id = book.asks(later)[0].id;
+            let there = host + 6 * MINUTE;
+            book.got(id, &page_at(&one, "", there, there), later);
+            assert_eq!(book.request("!2").unwrap().checks, CheckKind::Pass);
+            // 限流的「几分钟后」照主机的钟换过来
+            book.refresh();
+            let id = book.asks(later)[0].id;
+            let limited = json!({ "place": { "remote": "origin", "host": "git.example.com",
+                    "web": "", "forge": "x", "name": "GitLab", "request": "合并请求" },
+                "requests": [], "read": there, "now": there,
+                "trouble": { "why": "limited", "message": "x", "retry": there + 12 * MINUTE } });
+            book.got(id, &limited.to_string(), later);
+            let clock = Clock {
+                now: later,
+                ..CLOCK
+            };
+            let notice = book.list(State::Open, "", clock).notice.unwrap();
+            assert_eq!(notice.text, "12 分钟后重试 · 以下为 14:06 读取的内容");
+        }
     }
 
     #[test]
@@ -1075,6 +1497,10 @@ mod tests {
         book.got(ask.id, "{}", NOW);
         assert!(book.list(State::Open, "", CLOCK).loading);
         assert_eq!(said(&book.asks(NOW)), ["open", "merged"]);
+        // 停在「已关闭」时换：这一栏接着读
+        book.show(State::Closed, NOW);
+        book.sync(&refs("t"), &remotes("app"), None, HOST, NOW);
+        assert_eq!(said(&book.asks(NOW)), ["open", "merged", "closed"]);
         // 没有托管平台：什么都不问
         book.sync(&refs("t"), &[], None, HOST, NOW);
         assert!(book.spot().is_none() && book.asks(NOW).is_empty());
@@ -1095,5 +1521,10 @@ mod tests {
         book.pick("origin");
         book.sync(&refs("t"), &remotes, None, HOST, NOW);
         assert_eq!(book.spot().unwrap().remote, "mine");
+        // 看不了的那个不给选
+        let names: Vec<&str> = (book.spots().iter())
+            .map(|spot| spot.remote.as_str())
+            .collect();
+        assert_eq!(names, ["mine"]);
     }
 }

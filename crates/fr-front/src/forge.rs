@@ -755,6 +755,8 @@ pub fn sites(board: &Board, now: u64) -> Vec<SiteLine> {
 
 fn site_line(site: &Site, now: u64) -> SiteLine {
     let (state, tone, tip) = match &site.trouble {
+        // 刚存过令牌、还没试过
+        None if site.checked == 0 => (tr("未检查"), "mute", String::new()),
         None => {
             let tip = match site.message.as_str() {
                 "" => String::new(),
@@ -1072,6 +1074,36 @@ mod tests {
         one.problem = Some("不行".into());
         let look = draft(&one);
         assert!(!look.ready && look.text == "不行" && look.added.is_empty());
+    }
+
+    #[test]
+    fn 平台页_试过的才写正常() {
+        let site = |checked: u64, trouble: Option<Trouble>| Site {
+            host: "git.example.com".into(),
+            message: "finn".into(),
+            checked,
+            trouble,
+            ..Site::default()
+        };
+        let said = |site: Site| {
+            let board = Board {
+                sites: vec![site],
+                ..Board::default()
+            };
+            let line = sites(&board, 0).remove(0);
+            (line.state, line.tone, line.tip)
+        };
+        let row = |state: &str, tone: &str, tip: &str| (state.into(), tone.into(), tip.into());
+        assert_eq!(said(site(5, None)), row("正常", "", "已登录：finn"));
+        // 刚存过令牌
+        assert_eq!(said(site(0, None)), row("未检查", "mute", ""));
+        let expired = Trouble {
+            why: Why::Expired,
+            message: "令牌过期".into(),
+            ..Trouble::default()
+        };
+        let bad = row("令牌不可用", "bad", "令牌过期");
+        assert_eq!(said(site(0, Some(expired))), bad);
     }
 
     #[test]

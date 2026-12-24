@@ -213,7 +213,7 @@ async fn 小牌_卡片_合并请求页_看改动_获取别处来的(cx: &mut Tes
     let yard = yard(&ui);
     let (handle, _) = open_repo(&ui, &yard.repo, cx).await;
     until(cx, handle, "提交列表", |window, _| {
-        find_label(window, "登录改用手机号").is_some()
+        listed(window, "topic.txt")
     })
     .await;
     // 没指定是哪种平台：左栏有这一项，没有小牌。在主机上指定了，窗口开着就出来
@@ -438,16 +438,16 @@ async fn 创建合并请求_没推送的先推送_已有的写出是哪个(
         press(window, at, MouseButton::Left, cx);
     });
     until(cx, handle, "没读成", |window, _| {
-        shown(window, "request-bad")
+        shown(window, "request-retry") && !ready(window, "request-on-web")
     })
     .await;
-    assert!(!in_window(cx, handle, |window, _| ready(
-        window,
-        "request-on-web"
-    )));
+    // 重新连上：自己接着读，它已经有一个了
+    until(cx, handle, "读成了", |window, _| {
+        shown(window, "request-had") && !shown(window, "request-retry")
+    })
+    .await;
+    // 不用再建了，填的也不用留：直接关
     in_window(cx, handle, |window, cx| window.click("cancel", cx));
-    until(cx, handle, "又问一次", oks(2)).await;
-    in_window(cx, handle, |window, cx| click_top(window, "ok", cx));
     until(cx, handle, "对话框收起", crate::testkit::closed).await;
     ui.local_ready(&app, cx).await;
     ui.finish(cx);
@@ -509,6 +509,18 @@ async fn 过滤着时看详情清掉过滤_看改动时去了别的页不拉回�
         "列表里有它，看着的是它",
         |window, _| listed(window, "!5") && listed(window, "!3") && shown(window, "request-detail"),
     )
+    .await;
+
+    // 看着它的时候在平台上合并了：这一栏里没有它了，详情还是它
+    let mut state: Value = serde_json::from_str(&read(&yard.state)).unwrap();
+    state["requests"][0]["state"] = json!("merged");
+    std::fs::write(&yard.state, state.to_string()).unwrap();
+    in_window(cx, handle, |window, cx| {
+        window.click("requests-refresh", cx)
+    });
+    until(cx, handle, "合并了，还看着它", |window, _| {
+        !listed(window, "!5") && listed(window, "!3") && listed(window, "topic.txt")
+    })
     .await;
     ui.finish(cx);
 }

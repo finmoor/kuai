@@ -214,7 +214,7 @@ export const spot = computed<ForgeSpot | null>(() => {
 /** 有合并请求的几个远程。 */
 export function spots(): ForgeSpot[] {
   const book = forges();
-  return book ? (JSON.parse(book.spots()) as ForgeSpot[]).filter((one) => one.page) : [];
+  return book ? (JSON.parse(book.spots()) as ForgeSpot[]) : [];
 }
 
 function pickedKey(path: string): string {
