@@ -2631,7 +2631,7 @@ impl Workspace {
             }
             false => row.label.clone(),
         };
-        // 在等什么：等待确认、等待回答、出错这些（同会话页行尾），别的是有新回复
+        // 在等什么：等待确认、等待回答、启动失败（同会话页行尾），别的是有新回复
         let what = match row.needs() {
             true => fr_term::term_board::need_words(row).to_string(),
             false => tr("有新回复").to_string(),

@@ -58,7 +58,7 @@ impl ChatView {
                 tr("每行写一个答案，按问题顺序").into()
             }
             Some(AskKind::Question { .. }) => tr("补充说明或输入答案").into(),
-            _ if self.live() => match self.state.caps.steer {
+            _ if self.running() => match self.state.caps.steer {
                 true => tr("输入消息，加入这一轮").into(),
                 false => tr("输入消息，排队发送").into(),
             },
@@ -120,21 +120,9 @@ impl ChatView {
         Some(picker::tier_in(model, tier, fallback))
     }
 
-    /// 现在的权限模式：选过的，没选过是程序默认的。
+    /// 现在的权限模式；空的是还不知道是哪种（手动运行的 Codex 说第一句话以前）。
     fn current_mode(&self) -> String {
-        if !self.state.info.mode.is_empty() {
-            return self.state.info.mode.clone();
-        }
-        self.default_mode().unwrap_or("supervised").to_string()
-    }
-
-    fn default_mode(&self) -> Option<&str> {
-        self.state
-            .caps
-            .modes
-            .iter()
-            .find(|mode| mode.default)
-            .map(|mode| mode.id.as_str())
+        self.state.info.mode.clone()
     }
 
     /// 这个程序能切的模式（认得的那几种，按固定的先后）。
@@ -162,7 +150,7 @@ impl ChatView {
         let ended = self.ended.is_some();
         let has = self.has_draft(cx);
         let ask = self.current_ask().cloned();
-        let busy = self.live() && ask.is_none() && !ended;
+        let busy = self.running() && ask.is_none() && !ended;
         let focused = self.input.focus_handle(cx).is_focused(window);
         let view = cx.entity().downgrade();
         let drafts = {
@@ -567,20 +555,18 @@ impl ChatView {
         )
     }
 
-    /// 模式不是默认的时候，模型按钮左边的模式按钮（第六版 `.ctlb.mode`），点开换模式。
+    /// 模型按钮左边的模式按钮（第六版 `.ctlb.mode`），点开换模式。
     fn mode_chip(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mode = self.current_mode();
         if self.modes().len() < 2 {
             return None;
         }
-        let info = picker::mode_info(&mode)?;
-        let content = picker::mode_label(info);
         let view = cx.entity().downgrade();
         Some(
             Popover::new("chat-mode-pick")
                 .anchor(Anchor::BottomLeft)
                 .p_0()
-                .trigger(Trigger::new("chat-mode", content.into_any_element()).muted())
+                .trigger(picker::mode_trigger("chat-mode", &mode, tr("权限模式")))
                 .content(move |_, _, cx| {
                     let Some(this) = view.upgrade() else {
                         return div().into_any_element();
@@ -1332,7 +1318,7 @@ fn model_picker(
         .unwrap_or_else(|| this.state.info.model.clone());
     let effort = this.current_effort();
     let tier = this.current_tier().unwrap_or_default();
-    let busy = this.live();
+    let busy = this.running();
     let agent = this.state.info.agent;
     let query_state = this.model_query.clone();
     let search = models.len() > picker::SEARCH_FROM;

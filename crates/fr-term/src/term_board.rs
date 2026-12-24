@@ -171,6 +171,8 @@ pub struct Row {
     pub made: Option<fr_core::worktree::Made>,
     /// 开在哪个目录（kuaid 报的启动目录，不跟着 `cd` 变）：重启时照样开在这里
     pub cwd: String,
+    /// 开在仓库的另一个工作树里：那个工作树的目录；不是的空着
+    pub tree: String,
     /// 休眠了（对话会话只有「休眠了」，别的是空的）：整行淡一档，终端底下一条说明
     pub slept: Option<fr_core::protocol::TermSlept>,
     /// 标了不自动休眠
@@ -241,9 +243,9 @@ impl Row {
         self.online && (self.state == TermState::Waiting || self.away)
     }
 
-    /// 要人处理：等待确认、等待回答，出错、未响应、停止未生效（[`Self::trouble`]）。
+    /// 要人处理：等待确认、等待回答，新建的对话没起来（[`Self::trouble`]）。
     pub fn needs(&self) -> bool {
-        self.online && self.alive && (self.asking || self.trouble().is_some())
+        self.online && self.alive && (self.asking || self.trouble())
     }
 
     /// 有新回复：要人看一眼、又不用人处理（做完一轮还没看、离开期间有更新）。
@@ -251,11 +253,16 @@ impl Row {
         self.wants_look() && !self.needs()
     }
 
-    /// 对话出了要人处理的事：出错停下了还没看（「出错」）。
-    pub fn trouble(&self) -> Option<&'static str> {
-        let failed = (self.talk.as_ref())
-            .is_some_and(|brief| brief.status == fr_core::agent::Status::Failed);
-        (failed && self.state == TermState::Waiting).then(|| fr_core::i18n::tr("出错"))
+    /// 从「新建对话」开的程序没起来：一直标着「启动失败」。
+    pub fn failed(&self) -> Option<&fr_core::agent::Brief> {
+        (self.talk.as_ref()).filter(|brief| {
+            self.online && self.alive && brief.status == fr_core::agent::Status::Failed
+        })
+    }
+
+    /// 没起来、还没看过：看过以后不再算要人处理。
+    pub fn trouble(&self) -> bool {
+        self.failed().is_some() && self.state == TermState::Waiting
     }
 
     /// 整行淡一档：休眠了、没在恢复。待查看的照常显示，看过再淡
@@ -275,9 +282,9 @@ impl Row {
     }
 }
 
-/// 状态写成一个词（行尾、标签、提示里）：要人处理的写在等什么，静默的、有新回复的带上多久。
+/// 状态写成一个词（行尾、标签、提示里）：要人处理的、没起来的写是什么，静默的、有新回复的带上多久。
 pub(crate) fn state_words(row: &Row) -> String {
-    if row.needs() {
+    if row.needs() || row.failed().is_some() {
         return need_words(row).to_string();
     }
     fr_core::session_state::words(&fr_core::session_state::Look {
@@ -296,11 +303,11 @@ pub(crate) fn state_words(row: &Row) -> String {
     })
 }
 
-/// 要人处理的在等什么（[`Row::needs`]）：出错，等待回答（提问），等待确认。
+/// 要人处理的在等什么（[`Row::needs`]）：启动失败，等待回答（提问），等待确认。
 pub fn need_words(row: &Row) -> &'static str {
     use fr_core::agent::AskKind;
-    if let Some(trouble) = row.trouble() {
-        return trouble;
+    if row.failed().is_some() {
+        return fr_core::i18n::tr("启动失败");
     }
     let answer = (row.talk.as_ref())
         .and_then(|talk| talk.ask.as_ref())
@@ -1350,6 +1357,7 @@ impl TermBoard {
             wait: listed.info.wait.clone(),
             made: listed.info.made.clone(),
             cwd: listed.info.cwd.clone(),
+            tree: listed.info.tree.clone(),
             slept: listed.info.slept.clone(),
             no_sleep: listed.info.no_sleep,
         }
@@ -1394,6 +1402,13 @@ impl TermBoard {
             .info
             .slept
             .as_ref()
+    }
+
+    /// 终端 `id` 是怎么开的（[`Row::start`]）。每画一次问一次，不另算整行。
+    pub fn start_of(&self, id: &TermId) -> Option<&presets::Start> {
+        (self.lists.get(&id.machine))
+            .and_then(|list| list.iter().find(|listed| listed.info.term == id.term))
+            .and_then(|listed| listed.info.start.as_ref())
     }
 
     /// 终端 `id` 是从「新建对话」开的（[`Row::chat_first`]）。
@@ -1735,6 +1750,7 @@ pub mod testing {
             wait: None,
             made: None,
             cwd: String::new(),
+            tree: String::new(),
             slept: None,
             no_sleep: false,
         }

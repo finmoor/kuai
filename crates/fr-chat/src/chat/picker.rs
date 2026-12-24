@@ -132,6 +132,8 @@ pub struct Trigger {
     open: bool,
     /// 平时是次要文字的颜色（模式、上下文）
     muted: bool,
+    /// 上面的字（读屏、界面测试按它找）
+    name: SharedString,
 }
 
 impl Trigger {
@@ -141,7 +143,13 @@ impl Trigger {
             content,
             open: false,
             muted: false,
+            name: SharedString::default(),
         }
+    }
+
+    fn named(mut self, name: SharedString) -> Self {
+        self.name = name;
+        self
     }
 
     pub fn muted(mut self) -> Self {
@@ -167,6 +175,8 @@ impl RenderOnce for Trigger {
         let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
         h_flex()
             .id(self.id)
+            .test_support()
+            .when(!self.name.is_empty(), |el| el.aria_label(self.name))
             .h(px(32.))
             .px(px(10.))
             .gap(px(7.))
@@ -224,13 +234,22 @@ pub fn modes_of(have: &[fr_core::agent::Mode]) -> Vec<&'static ModeInfo> {
 /// 模式的说明（和手机版共用）。
 pub use fr_core::agent_view::mode_about;
 
-/// 模式按钮上的字：图标、名字（对话输入框旁、新建会话页）。
-pub fn mode_label(info: &ModeInfo) -> Div {
-    h_flex()
+/// 模式按钮（对话输入框旁、新建会话页）：图标、名字。`unset`：不知道是哪种时写的。
+pub fn mode_trigger(id: impl Into<ElementId>, mode: &str, unset: &'static str) -> Trigger {
+    let info = mode_info(mode);
+    let name: SharedString = match (info, mode.is_empty()) {
+        (Some(info), _) => tr(info.name).into(),
+        (None, true) => unset.into(),
+        (None, false) => mode.to_string().into(),
+    };
+    let content = h_flex()
         .gap(px(7.))
         .text_size(fonts::chat_px(13.5))
-        .child(Icon::new(info.icon).size(px(16.)))
-        .child(tr(info.name))
+        .child(Icon::new(info.map_or(IconName::Shield, |info| info.icon)).size(px(16.)))
+        .child(name.clone());
+    Trigger::new(id, content.into_any_element())
+        .muted()
+        .named(name)
 }
 
 /// 点了一种模式（编号）。
@@ -264,6 +283,7 @@ pub fn modes_section(
             let (on_pick, id, name) = (on_pick.clone(), info.id, tr(info.name));
             h_flex()
                 .id(SharedString::from(format!("{key}-mode-{id}")))
+                .test_support()
                 .flex_1()
                 .h(px(28.))
                 .justify_center()

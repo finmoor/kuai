@@ -138,8 +138,7 @@ impl ChatView {
         }
         let spots = scan(text, &self.links.rules);
         // 正在写的那一条：路径可能才写了一半，先不问
-        let writing = self.state.info.status.busy()
-            && self.state.items.last().is_some_and(|last| last.id == key);
+        let writing = self.running() && self.state.items.last().is_some_and(|last| last.id == key);
         if !writing {
             self.ask_spots(&spots, cx);
         }

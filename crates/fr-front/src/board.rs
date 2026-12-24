@@ -150,7 +150,7 @@ pub enum RowState {
     Running,
     /// 等待确认、等待回答
     Waiting,
-    /// 出错、未响应、停止未生效
+    /// 新建的对话没起来，还没看过
     Failed,
     /// 做完一轮（终端静默久了）还没看：有新回复
     Unread,

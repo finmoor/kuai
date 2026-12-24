@@ -1,0 +1,213 @@
+//! 从「新建会话」开的对话，程序没起来：写原因、留着第一句话，能重新启动、切换到终端；等代理时能取消。
+//! 权限模式说不出是哪种时写什么。
+
+use std::net::TcpListener;
+
+use fr_term::term_board::{BoardHandle, Row, TermId};
+use fr_term::term_look::state_text;
+
+use super::*;
+use crate::testkit::until;
+
+fn label(window: &gpui_kit::Window, id: &'static str) -> String {
+    (window.try_find(id))
+        .and_then(|one| one.label().map(|label| label.to_string()))
+        .unwrap_or_default()
+}
+
+/// 本机上的会话 `id` 在左栏里的那一行。
+fn row(cx: &gpui_kit::App, id: &str) -> Option<Row> {
+    let id = TermId {
+        machine: LOCAL.to_string(),
+        term: id.to_string(),
+    };
+    cx.global::<BoardHandle>().0.read(cx).row(&id)
+}
+
+/// 在 `repo` 里用 `command` 开一个对话，在会话页打开它。
+async fn open(
+    ui: &Ui,
+    handle: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    repo: &Path,
+    command: &str,
+    cx: &mut TestAppContext,
+) -> String {
+    let cwd = repo.to_string_lossy().into_owned();
+    let open = serde_json::json!({
+        "agent": "claude",
+        "command": command,
+        "key": fr_core::task::term_key(&cwd, 1),
+        "cwd": cwd,
+        "text": "kuai-start-test",
+    });
+    let opened = ui.kuai(&["api", "chat.open", &open.to_string()]);
+    let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.open_sessions(window, cx))
+    });
+    cx.wait_for(handle, WAIT, |_, cx| ws.read(cx).chat_shown(cx))
+        .await;
+    opened["id"].as_str().unwrap().to_string()
+}
+
+fn settings() -> Settings {
+    let mut settings = Ui::settings();
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    settings
+}
+
+#[gpui_kit::test]
+async fn 没起来的对话写明原因_切到终端再回来_装好以后重新启动交第一句话(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "starts");
+    let (command, config) = fake_claude(&ui);
+    // 命令里写的是还没装的那一个
+    let here = ui.dir.join("fake-claude");
+    let later = ui.dir.join("later");
+    let command = command.replacen(&here.display().to_string(), &later.display().to_string(), 1);
+    let (handle, ws) = open_changes(&ui, settings(), &repo, cx).await;
+    let id = open(&ui, handle, &ws, &repo, &command, cx).await;
+
+    until(cx, handle, "写着没起来和原因", |window, _| {
+        // 第二行是 shell 说的原因
+        let said = label(window, "chat-live-start");
+        (said.split_once('\n')).is_some_and(|(title, why)| {
+            title == "Claude 启动失败" && !why.is_empty()
+        })
+    })
+    .await;
+    // 左栏：正看着，不算要人处理，一直标着「启动失败」
+    wait(cx, "左栏标着启动失败", |cx| {
+        row(cx, &id).is_some_and(|row| {
+            row.failed().is_some_and(|brief| !brief.error.is_empty())
+                && state_text(&row) == "启动失败"
+        })
+    })
+    .await;
+    // 没有一轮可停
+    in_window(cx, handle, |window, _| {
+        assert!(!shown(window, "chat-live-stop"));
+        assert!(!shown(window, "chat-stop"));
+    });
+
+    cx.wait_for(handle, WAIT, settled("chat-live-terminal"))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        window.click("chat-live-terminal", cx)
+    });
+    cx.wait_for(handle, WAIT, |_, cx| !ws.read(cx).chat_shown(cx))
+        .await;
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "hub-talk"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("hub-talk", cx));
+    cx.wait_for(handle, WAIT, settled("chat-restart")).await;
+
+    std::fs::create_dir_all(&later).unwrap();
+    let exe = Path::new("claude").with_extension(std::env::consts::EXE_EXTENSION);
+    std::fs::copy(here.join(&exe), later.join(&exe)).unwrap();
+    in_window(cx, handle, |window, cx| window.click("chat-restart", cx));
+    wait(cx, "假 Claude Code 收到第一句话", |_| {
+        fake_recorded(&config, "收到：kuai-start-test")
+    })
+    .await;
+    cx.wait_for(handle, WAIT, |window, _| !shown(window, "chat-live-start"))
+        .await;
+    wait(cx, "左栏不再标启动失败", |cx| {
+        row(cx, &id).is_some_and(|row| row.failed().is_none())
+    })
+    .await;
+    ui.kuai(&["session", "close", &id, "-y"]);
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 等代理时在对话里取消_算没起来_能重新启动接着等(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "waits");
+    let (command, config) = fake_claude(&ui);
+    // 没人听着的端口
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = closed.local_addr().unwrap().to_string();
+    drop(closed);
+    ui.kuai(&["proxy", "set", &format!("http://{proxy}")]);
+    let (handle, ws) = open_changes(&ui, settings(), &repo, cx).await;
+    let id = open(&ui, handle, &ws, &repo, &command, cx).await;
+
+    let waits = |window: &mut gpui_kit::Window, _: &mut gpui_kit::App| {
+        label(window, "chat-live").starts_with("等待代理就绪")
+    };
+    until(cx, handle, "写着在等代理", waits).await;
+    in_window(cx, handle, |window, cx| {
+        window.click("chat-proxy-cancel", cx)
+    });
+    until(cx, handle, "写着没起来", |window, _| {
+        label(window, "chat-live-start").contains("代理")
+    })
+    .await;
+
+    cx.wait_for(handle, WAIT, settled("chat-restart")).await;
+    in_window(cx, handle, |window, cx| window.click("chat-restart", cx));
+    until(cx, handle, "又在等代理", waits).await;
+    let ready = TcpListener::bind(&proxy).unwrap();
+    wait(cx, "假 Claude Code 收到第一句话", |_| {
+        fake_recorded(&config, "收到：kuai-start-test")
+    })
+    .await;
+    drop(ready);
+    ui.kuai(&["session", "close", &id, "-y"]);
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 预设命令里的权限模式对不上时写按预设_点开能换(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "modes");
+    let (command, config) = fake_claude(&ui);
+    let command = format!("{command} --permission-mode dontAsk");
+    let (add, config) = (["preset", "add"], config.to_string_lossy());
+    let added = ui.kuai(
+        &[
+            &add[..],
+            &["--name", "替身", "--program", "claude"],
+            &["--home", &*config, "--command", &command, "--json"],
+        ]
+        .concat(),
+    );
+    let added: serde_json::Value = serde_json::from_str(&added).unwrap();
+    let mut settings = settings();
+    let mut view = HostView::default();
+    view.form.preset = Some(added["id"].as_str().unwrap().to_string());
+    settings.host_views.insert(LOCAL.to_string(), view);
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.terminal_in_active(window, cx))
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "overview-new-repo"))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        window.click("overview-new-repo", cx)
+    });
+    until(cx, handle, "模式按钮写着按预设", |window, _| {
+        label(window, "new-mode") == "按预设"
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("new-mode", cx));
+    cx.wait_for(handle, WAIT, settled("new-mode-plan")).await;
+    in_window(cx, handle, |window, cx| window.click("new-mode-plan", cx));
+    until(cx, handle, "换成了选的", |window, _| {
+        label(window, "new-mode") == "规划"
+    })
+    .await;
+    ui.finish(cx);
+}

@@ -820,9 +820,11 @@ pub fn cwd_of(state: &ChatState) -> &str {
 
 /// 程序在干活、在等人回答。
 fn live(state: &ChatState) -> bool {
-    let chat = &state.chat;
-    !state.archived
-        && (chat.info.status.busy() || chat.info.status == Status::Waiting || !chat.asks.is_empty())
+    !state.archived && working(&state.chat)
+}
+
+fn working(chat: &agent::State) -> bool {
+    chat.info.status.busy() || !chat.asks.is_empty()
 }
 
 fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
@@ -1515,8 +1517,18 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
     if state.archived {
         return None;
     }
-    let chat = &state.chat;
-    let host_now = (now_ms() as i64 + state.skew).max(0) as u64;
+    let now = (now_ms() as i64 + state.skew).max(0) as u64;
+    activity_of(&state.chat, now, &state.inside, ctx)
+}
+
+/// 同 [`activity`]，给自己排行的电脑版用（归档的它不画）。`host_now`：主机现在的时刻（Unix 毫秒）；
+/// `inside`：在哪种运行环境里，空的是在主机上。
+pub fn activity_of(
+    chat: &agent::State,
+    host_now: u64,
+    inside: &str,
+    ctx: &Ctx,
+) -> Option<Activity> {
     if let Some(wait) = &chat.info.wait {
         let waited = host_now.saturating_sub(wait.since) / 1000;
         let text = tf!(
@@ -1536,7 +1548,7 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
             ..Activity::new(ActivityKind::Fail, text)
         });
     }
-    if !live(state) {
+    if !working(chat) {
         return None;
     }
     if let Some(ask) = chat.asks.first() {
@@ -1559,7 +1571,7 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
             "正在压缩对话 · {n} 秒",
             n = (host_now.saturating_sub(*at) / 1000).to_string()
         ),
-        _ if starting => starting_text(info.agent.label(), &state.inside),
+        _ if starting => starting_text(info.agent.label(), inside),
         _ => {
             let secs = info
                 .turn
@@ -1569,7 +1581,7 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
     };
     Some(Activity {
         stop: !starting,
-        terminal: starting && !state.inside.is_empty(),
+        terminal: starting && !inside.is_empty(),
         ..Activity::new(ActivityKind::Busy, text)
     })
 }

@@ -76,12 +76,17 @@ impl TermOverview {
             repo,
             state = fr_term::term_look::state_text(row)
         )];
+        // 没起来的写原因
+        lines.extend(
+            row.failed()
+                .map(|brief| brief.error.clone())
+                .filter(|why| !why.is_empty()),
+        );
         // 休眠的终端（恢复中、没接上的也算）程序没在跑：不写在跑的程序、静默的说明，写休眠的那句
         let slept = (row.slept.as_ref()).filter(|_| row.online);
-        let programs = row
-            .programs
-            .as_ref()
-            .filter(|names| slept.is_none() && row.alive && row.online && !names.is_empty());
+        let programs = row.programs.as_ref().filter(|names| {
+            slept.is_none() && row.talk.is_none() && row.alive && row.online && !names.is_empty()
+        });
         if let Some(names) = programs {
             // 不知道名字的是空串（PowerShell 自己执行的命令、看不到别的用户的进程）
             let names: Vec<&str> = names

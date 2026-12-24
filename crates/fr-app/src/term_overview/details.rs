@@ -78,11 +78,13 @@ impl TermOverview {
         shown.or_else(|| self.repo.clone())
     }
 
-    /// 显示着的会话连着的对话实际在改的工作树（[`fr_core::agent::Info::work`]）：面板上的目录、分支、
-    /// 改动看它。就在会话的目录里、没连着对话时是 None。
+    /// 显示着的会话实际在改的工作树：对话报的（[`fr_core::agent::Info::work`]），没有的看会话开在哪个
+    /// 工作树里。面板上的目录、分支、改动看它。就在仓库的主目录里时是 None。
     pub(super) fn details_work(&self, hub: &[RepoGroup]) -> Option<RepoEntry> {
         let row = (self.shown.as_ref()).and_then(|slot| row_in(hub, slot))?;
-        let work = &row.talk.as_ref()?.work;
+        let work = (row.talk.as_ref().map(|talk| &talk.work))
+            .filter(|work| !work.is_empty())
+            .unwrap_or(&row.tree);
         (!work.is_empty()).then(|| RepoEntry {
             server: row.entry.server.clone(),
             path: work.clone(),
@@ -403,15 +405,17 @@ impl TermOverview {
                 .border_t_1()
                 .border_color(border)
                 .child(
-                    go("details-branch", IconName::GitBranch, cx).child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(fr_ui::fonts::mono())
-                            .text_size(ui::text_px(13.))
-                            .child(branch),
-                    ),
+                    (go("details-branch", IconName::GitBranch, cx).test_support())
+                        .aria_label(branch.clone())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(fr_ui::fonts::mono())
+                                .text_size(ui::text_px(13.))
+                                .child(branch),
+                        ),
                 )
                 .child(go("details-commit", IconName::GitCommitHorizontal, cx).child(tr("提交")))
                 .child(

@@ -360,6 +360,7 @@ impl TermOverview {
                     effort: begin.effort.clone(),
                     tier: begin.tier.clone(),
                     mode: begin.mode.clone(),
+                    runner: begin.runner.clone(),
                     text: fr_chat::chat::attach::with_paths(&begin.text, &paths),
                     images: prepared.images,
                     ..Default::default()
