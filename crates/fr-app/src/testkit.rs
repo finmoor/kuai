@@ -3,7 +3,7 @@
 //!
 //! [`Ui::new`] 起一套隔开的环境：设置文件、本机 kuaid 的主目录在 `target/tmp/ui-<进程号>-<序号>/` 下，
 //! kuaid 用 `cargo test --workspace` 编出来的那个（经 `FR_KUAID_DIR` 交给客户端，和装好的一样先装进
-//! 主目录再启动）。环境变量是整个进程的，同一时间只跑一个界面测试（[`Ui`] 拿着锁）。测完不还原成没设：
+//! 主目录再启动）。环境变量是整个进程的，同一时间只跑一个界面测试（锁拿到 `cx` 丢弃为止）。测完不还原成没设：
 //! 测试函数返回后 GPUI 还会跑一轮排着的任务、退出，那时读写设置、连本机 kuaid 的落到空目录里。
 //!
 //! 界面上的元素要登记了才找得到：组件库的按钮、输入框、列表项自己登记；自己画的 `div` 加
@@ -11,8 +11,8 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use fr_ui::app_state::{AppState, ConnStatus};
@@ -38,7 +38,6 @@ pub struct Ui {
     restore: Vec<(&'static str, Option<OsString>)>,
     /// [`Self::inside`] 里面那台的主目录
     inside: Option<PathBuf>,
-    _lock: MutexGuard<'static, ()>,
 }
 
 impl Ui {
@@ -84,6 +83,9 @@ impl Ui {
             let _ = log::set_logger(&crate::LOGGER)
                 .map(|()| log::set_max_level(log::LevelFilter::Info));
         }
+        // 锁跟着 `cx` 走，不跟着 `Ui`：测试函数返回后 GPUI 还要跑一轮，那时断开的客户端会重连，下一个测试
+        // 已经把环境变量换成它的，就连到它的常驻进程上、还叫它换程序
+        cx.on_quit(move || drop(lock));
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -94,7 +96,6 @@ impl Ui {
             kuaid,
             restore: Vec::new(),
             inside: None,
-            _lock: lock,
         }
     }
 
