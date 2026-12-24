@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use fr_channel::{Channel, Connection};
 use fr_core::agent::{self, Answer, Event, HistoryAsk, NewImage, Set, Status};
+use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::talk_search::{FindAsk, ReadAsk, Word};
 use fr_core::tf;
@@ -39,8 +40,11 @@ pub trait ChatListener: Send + Sync {
     fn phase_changed(&self, phase: TermPhase);
     /// 发送、回答没成功：一句话。`swap`：换个提供方可能就行，给「更换提供方」
     fn failed(&self, message: String, swap: bool);
-    /// 刚发的话没发出去（原因另由 [`Self::failed`] 说）：文字、图片退回输入框
-    fn unsent(&self, text: String);
+    /// 第 `turn` 次交出去的话（[`ChatHandle::send`]）主机收下了
+    fn taken(&self, turn: u32);
+    /// 第 `turn` 次交出去的没成：文字、图片退回输入框。`message`、`swap` 同 [`Self::failed`]。会话页已经关掉
+    /// 的也会来
+    fn unsent(&self, turn: u32, text: String, message: String, swap: bool);
     /// 「在此对话中搜索」变了：查找栏上画的，有命中的各条（在它们里面标）。行先推到，再推这个
     fn find_changed(&self, look: FindLook, items: Vec<String>);
 }
@@ -667,22 +671,56 @@ impl Shared {
         self.call_as(call, |err| err)
     }
 
-    /// 同 [`Self::call`]，`say` 把错误写成给人看的那句。
+    /// 同 [`Self::call`]，`say` 把错误写成给人看的那句。会话页关掉以后才有结果的也告诉界面。
     fn call_as<F>(self: &Arc<Self>, call: F, say: fn(String) -> String)
     where
         F: std::future::Future<Output = anyhow::Result<()>> + std::marker::Send + 'static,
     {
-        let weak = Arc::downgrade(self);
+        let listener = self.listener.clone();
         runtime().spawn(async move {
             if let Err(err) = call.await {
                 log::warn!("对话：{err:#}");
-                if let Some(shared) = weak.upgrade() {
-                    let swap = agent::swappable(&err);
-                    shared.listener.failed(say(format!("{err:#}")), swap);
-                }
+                listener.failed(say(format!("{err:#}")), agent::swappable(&err));
             }
         });
     }
+}
+
+/// 等第 `turn` 次交出去的 `text` 的结果，告诉界面。会话页关掉了（`shared` 没了）照样告诉：不然这句话就没了。
+async fn deliver<T>(
+    shared: Weak<Shared>,
+    listener: Arc<dyn ChatListener>,
+    turn: u32,
+    text: String,
+    call: impl std::future::Future<Output = anyhow::Result<T>>,
+) {
+    let sent = call.await;
+    if let Some(shared) = shared.upgrade() {
+        {
+            let pending = &mut shared.state.lock().unwrap().core.pending;
+            match &sent {
+                Ok(_) => {
+                    if let Some(one) = pending.as_mut().filter(|one| one.text == text) {
+                        one.taken = Some(Instant::now());
+                    }
+                }
+                // 不再显示成正在发
+                Err(_) => drop(pending.take_if(|one| one.text == text)),
+            }
+        }
+        shared.schedule();
+    }
+    match sent {
+        Ok(_) => listener.taken(turn),
+        Err(err) => {
+            log::warn!("对话：没发出去：{err:#}");
+            listener.unsent(turn, text, unsent(&err), agent::swappable(&err));
+        }
+    }
+}
+
+fn unsent(err: &anyhow::Error) -> String {
+    tf!("发送失败：{err}", err = format!("{err:#}"))
 }
 
 /// 最下面那一行里的时间在走：在干活、在启动（等代理写着等了多久）。没起来的不走。
@@ -756,10 +794,13 @@ pub struct ChatHandle {
 
 #[uniffi::export]
 impl ChatHandle {
-    /// 说一句话（干活时说的排队或插进这一轮；休眠了的先恢复）。
-    pub fn send(&self, text: String, images: Vec<ImageInput>) {
+    /// 说一句话（干活时说的排队或插进这一轮；休眠了的先恢复）。`turn`：界面数的第几次，结果带着它
+    /// （[`ChatListener::taken`]、[`ChatListener::unsent`]）。
+    pub fn send(&self, turn: u32, text: String, images: Vec<ImageInput>) {
+        let listener = self.shared.listener.clone();
         let Some(conn) = self.shared.conn() else {
-            return;
+            let err = anyhow::anyhow!(tr("主机未连接"));
+            return listener.unsent(turn, text, unsent(&err), false);
         };
         let images = images
             .into_iter()
@@ -780,30 +821,7 @@ impl ChatHandle {
         self.shared.schedule();
         let call = conn.agent_send(&send);
         let weak = Arc::downgrade(&self.shared);
-        let send = async move {
-            let sent = call.await;
-            let Some(shared) = weak.upgrade() else {
-                return sent;
-            };
-            {
-                let pending = &mut shared.state.lock().unwrap().core.pending;
-                match &sent {
-                    Ok(_) => {
-                        if let Some(one) = pending.as_mut().filter(|one| one.text == text) {
-                            one.taken = Some(Instant::now());
-                        }
-                    }
-                    // 不再显示成正在发
-                    Err(_) => drop(pending.take_if(|one| one.text == text)),
-                }
-            }
-            shared.schedule();
-            if sent.is_err() {
-                shared.listener.unsent(text);
-            }
-            sent
-        };
-        (self.shared).call_as(send, |err| tf!("发送失败：{err}", err));
+        runtime().spawn(deliver(weak, listener, turn, text, call));
     }
 
     /// 回答确认：选了 `choice`；`message` 是拒绝时附的话。
@@ -987,8 +1005,66 @@ mod tests {
         fn info_changed(&self, _info: ChatInfo) {}
         fn phase_changed(&self, _phase: TermPhase) {}
         fn failed(&self, _message: String, _swap: bool) {}
-        fn unsent(&self, _text: String) {}
+        fn taken(&self, _turn: u32) {}
+        fn unsent(&self, _turn: u32, _text: String, _message: String, _swap: bool) {}
         fn find_changed(&self, _look: FindLook, _items: Vec<String>) {}
+    }
+
+    /// 记下交出去的有什么结果
+    #[derive(Default)]
+    struct Sends(Mutex<Vec<String>>);
+
+    impl ChatListener for Sends {
+        fn rows_changed(&self, _from: u32, _rows: Vec<ChatRow>) {}
+        fn info_changed(&self, _info: ChatInfo) {}
+        fn phase_changed(&self, _phase: TermPhase) {}
+        fn failed(&self, message: String, _swap: bool) {
+            self.0.lock().unwrap().push(message);
+        }
+        fn taken(&self, turn: u32) {
+            self.0.lock().unwrap().push(format!("{turn} 收下了"));
+        }
+        fn unsent(&self, turn: u32, text: String, message: String, _swap: bool) {
+            let line = format!("{turn} 退回「{text}」：{message}");
+            self.0.lock().unwrap().push(line);
+        }
+        fn find_changed(&self, _look: FindLook, _items: Vec<String>) {}
+    }
+
+    #[test]
+    fn 会话页关掉以后才没发成的_字照样退回() {
+        let heard = Arc::new(Sends::default());
+        let shared = Shared::new("c1", "/w", heard.clone());
+        let send = |turn: u32, sent: anyhow::Result<()>| {
+            let call = std::future::ready(sent);
+            deliver(
+                Arc::downgrade(&shared),
+                heard.clone(),
+                turn,
+                "改一下".into(),
+                call,
+            )
+        };
+        let (taken, broken) = (send(1, Ok(())), send(2, Err(anyhow::anyhow!("已断开"))));
+        drop(shared);
+        runtime().block_on(taken);
+        runtime().block_on(broken);
+        assert_eq!(
+            *heard.0.lock().unwrap(),
+            ["1 收下了", "2 退回「改一下」：发送失败：已断开"]
+        );
+    }
+
+    #[test]
+    fn 没连着时发的退回_不悄悄丢() {
+        let heard = Arc::new(Sends::default());
+        let shared = Shared::new("c1", "/w", heard.clone());
+        let handle = ChatHandle { shared };
+        handle.send(7, "改一下".into(), Vec::new());
+        assert_eq!(
+            *heard.0.lock().unwrap(),
+            ["7 退回「改一下」：发送失败：主机未连接"]
+        );
     }
 
     /// 记下查找栏推了什么
@@ -1000,7 +1076,8 @@ mod tests {
         fn info_changed(&self, _info: ChatInfo) {}
         fn phase_changed(&self, _phase: TermPhase) {}
         fn failed(&self, _message: String, _swap: bool) {}
-        fn unsent(&self, _text: String) {}
+        fn taken(&self, _turn: u32) {}
+        fn unsent(&self, _turn: u32, _text: String, _message: String, _swap: bool) {}
         fn find_changed(&self, look: FindLook, items: Vec<String>) {
             self.0.lock().unwrap().push((look, items));
         }

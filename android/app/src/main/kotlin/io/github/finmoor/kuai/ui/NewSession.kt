@@ -40,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.ModelChoices
 import io.github.finmoor.kuai.core.NewForm
@@ -78,6 +80,7 @@ import io.github.finmoor.kuai.core.Pick
 import io.github.finmoor.kuai.core.QuotaView
 import io.github.finmoor.kuai.core.RunnerNow
 import io.github.finmoor.kuai.core.effortName
+import io.github.finmoor.kuai.core.settlePick
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -169,7 +172,15 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
     }
 
     var models by remember { mutableStateOf<Models?>(null) }
-    LaunchedEffect(preset, asChat, takesModel) {
+    // 读的是哪个预设的（开成对话没有）；点了几次重试
+    var modelsOf by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var again by remember { mutableIntStateOf(0) }
+    val live = host.status is HostStatus.Connected
+    LaunchedEffect(preset, asChat, takesModel, live, again) {
+        val of = preset to asChat
+        // 断开又连上：读到了的不重读
+        if (modelsOf == of && models is Models.Ready) return@LaunchedEffect
+        modelsOf = of
         models = null
         if (!takesModel) return@LaunchedEffect
         models = Models.Loading
@@ -186,14 +197,10 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
     }
 
     val ready = (models as? Models.Ready)?.list
-    val model = ready?.models?.firstOrNull { it.id == pick.model }
-    val efforts = when {
-        model != null -> model.efforts
-        else -> ready?.efforts ?: emptyList()
-    }
-    // 模式只对对话会话（终端里的程序自己切换）：选过、程序也有的，不然是没选时用的
-    val modes = if (asChat) ready?.modes.orEmpty() else emptyList()
-    val mode = modes.firstOrNull { it.id == pick.mode } ?: modes.firstOrNull { it.id == ready?.mode }
+    // 没读到的照记着的写、照记着的发
+    val look = remember(pick, ready, asChat) { settlePick(pick, ready, asChat) }
+    // 读取失败的：点了重读，不打开弹层
+    val open = { to: Sheet -> if (models is Models.Failed) again++ else sheet = to }
 
     fun start() {
         if (starting) return
@@ -208,9 +215,9 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
         val request = NewRequest(
             chat = asChat,
             preset = preset,
-            model = if (takesModel) pick.model else "",
-            effort = if (takesModel && pick.effort in efforts) pick.effort else "",
-            mode = if (modes.any { it.id == pick.mode }) pick.mode else "",
+            model = if (takesModel) look.send.model else "",
+            effort = if (takesModel) look.send.effort else "",
+            mode = if (takesModel) look.send.mode else "",
             dir = dir,
             text = if (takesText) text.trim() else "",
             runner = box,
@@ -292,27 +299,21 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
                 quota?.let { QuotaLine(it, labelWidth) }
                 if (takesModel) {
                     Line(p.line)
-                    FormRow(labels[1], labelWidth, onClick = { sheet = Sheet.MODEL }) {
-                        Value(
-                            when {
-                                pick.model.isNotEmpty() -> model?.name ?: pick.model
-                                else -> ready?.models?.firstOrNull { it.default }?.name ?: stringResource(R.string.by_default)
-                            },
-                        )
+                    FormRow(labels[1], labelWidth, onClick = { open(Sheet.MODEL) }) {
+                        Value(look.model.ifEmpty { stringResource(R.string.by_default) })
                         if (models is Models.Loading) Spinner(14.dp)
                     }
-                    if (efforts.isNotEmpty()) {
+                    (models as? Models.Failed)?.let { ModelsFailed(it.reason, Modifier.padding(start = 18.dp + labelWidth, end = 12.dp)) { again++ } }
+                    if (look.efforts.isNotEmpty() || look.send.effort.isNotEmpty()) {
                         Line(p.line)
-                        FormRow(labels[2], labelWidth, onClick = { sheet = Sheet.EFFORT }) {
-                            Value(effortName(if (pick.effort in efforts) pick.effort else ""))
-                        }
+                        FormRow(labels[2], labelWidth, onClick = { open(Sheet.EFFORT) }) { Value(effortName(look.send.effort)) }
                     }
-                    if (modes.size > 1) {
+                    look.mode?.let { mode ->
                         Line(p.line)
-                        FormRow(labels[4], labelWidth, onClick = { sheet = Sheet.MODE }) {
-                            Ico(modeIcon(mode?.id ?: ""), p.mute, size = 18.dp)
-                            // 预设的命令里自己写着、对不上哪种的
-                            Value(mode?.name ?: stringResource(R.string.by_preset))
+                        FormRow(labels[4], labelWidth, onClick = { open(Sheet.MODE) }) {
+                            Ico(modeIcon(mode.id), p.mute, size = 18.dp)
+                            // 没读到、也没选过的，预设的命令里自己写着、对不上哪种的
+                            Value(mode.name.ifEmpty { stringResource(R.string.by_preset) })
                         }
                     }
                 }
@@ -369,21 +370,23 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
                 }
             }
         }
-        Sheet.MODEL -> ModelSheet(models, pick.model, onDismiss = { sheet = null }) { id ->
+        Sheet.MODEL -> ModelSheet(models, pick.model, onRetry = { again++ }, onDismiss = { sheet = null }) { id ->
             picks[pickKey] = pick.copy(model = id)
             sheet = null
         }
         Sheet.EFFORT -> PickSheet(stringResource(R.string.effort), onDismiss = { sheet = null }) {
-            efforts.forEach { level ->
-                PickLine(effortName(level), on = (if (pick.effort in efforts) pick.effort else "") == level) {
+            Unread(models) { again++ }
+            look.efforts.forEach { level ->
+                PickLine(effortName(level), on = look.send.effort == level) {
                     picks[pickKey] = pick.copy(effort = level)
                     sheet = null
                 }
             }
         }
         Sheet.MODE -> PickSheet(stringResource(R.string.mode), onDismiss = { sheet = null }) {
-            modes.forEach { m ->
-                PickLine(m.name, on = mode?.id == m.id, sub = m.about, subLines = 2, icon = { Ico(modeIcon(m.id), p.mute, size = 22.dp) }) {
+            Unread(models) { again++ }
+            ready?.modes.orEmpty().forEach { m ->
+                PickLine(m.name, on = look.mode?.id == m.id, sub = m.about, subLines = 2, icon = { Ico(modeIcon(m.id), p.mute, size = 22.dp) }) {
                     picks[pickKey] = pick.copy(mode = m.id)
                     sheet = null
                 }
@@ -679,23 +682,42 @@ internal fun SearchField(value: String, hint: String, icon: Int = R.drawable.ic_
     )
 }
 
+/** 模型列表没读到：原因，能重试。 */
+@Composable
+private fun ModelsFailed(reason: String, modifier: Modifier, onRetry: () -> Unit) {
+    Column(modifier.padding(bottom = 4.dp)) {
+        // 「重试」自己有 10 的左边距
+        Text(
+            stringResource(R.string.models_failed, reason),
+            color = kuai.red,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            modifier = Modifier.padding(start = 10.dp),
+        )
+        TextLink(stringResource(R.string.retry), onRetry)
+    }
+}
+
+/** 弹层里模型列表还没读到的：在读，或者原因。 */
+@Composable
+private fun Unread(models: Models?, onRetry: () -> Unit) {
+    when (models) {
+        is Models.Loading, null -> Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Spinner(16.dp)
+            Text(stringResource(R.string.loading_models), color = kuai.mute, fontSize = 14.sp)
+        }
+        is Models.Failed -> ModelsFailed(models.reason, Modifier.padding(start = 6.dp, end = 16.dp, top = 8.dp), onRetry)
+        is Models.Ready -> {}
+    }
+}
+
 /** 模型：默认在最前；多了可以搜。 */
 @Composable
-private fun ModelSheet(models: Models?, current: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
-    val p = kuai
+private fun ModelSheet(models: Models?, current: String, onRetry: () -> Unit, onDismiss: () -> Unit, onPick: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     PickSheet(stringResource(R.string.model), onDismiss) {
         when (models) {
-            is Models.Loading, null -> Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Spinner(16.dp)
-                Text(stringResource(R.string.loading_models), color = p.mute, fontSize = 14.sp)
-            }
-            is Models.Failed -> Text(
-                stringResource(R.string.models_failed, models.reason),
-                color = p.red,
-                fontSize = 14.sp,
-                modifier = Modifier.padding(16.dp),
-            )
+            is Models.Loading, is Models.Failed, null -> Unread(models, onRetry)
             is Models.Ready -> {
                 val list = models.list.models
                 if (list.size > 8) SearchField(query, stringResource(R.string.search_models)) { query = it }

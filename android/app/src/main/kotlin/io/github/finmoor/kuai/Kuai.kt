@@ -23,6 +23,8 @@ import java.util.Locale
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import io.github.finmoor.kuai.ui.DeskNote
+import io.github.finmoor.kuai.ui.Follow
 import io.github.finmoor.kuai.ui.TalkBook
 import kotlinx.coroutines.flow.update
 
@@ -87,6 +89,10 @@ class Board : Listener {
         _ssh.update { it + (host to page) }
     }
 
+    /** 列表里主机 `host` 上会话 `id` 的标题；没有这个会话是空的。 */
+    fun titleOf(host: String, id: String): String? =
+        _sessions.value[host].orEmpty().firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.id == id } }?.title
+
     override fun prompt(prompt: PromptView) {
         _prompts.update { it + prompt }
     }
@@ -145,6 +151,12 @@ class Kuai : Application() {
 
     /** 点了通知要打开的会话或定时任务的一次运行：界面打开后清掉。 */
     val openRequest = MutableStateFlow<OpenRequest?>(null)
+
+    /** 顶上的提示（插件的、没发成的话），一次一条 */
+    internal val note = MutableStateFlow<DeskNote?>(null)
+
+    /** 提示上点了「打开」：界面切到那台主机以后接着办，办了清掉 */
+    internal val follow = MutableStateFlow<Follow?>(null)
 
     /** 终端字号（sp）：在终端上双指缩放调，或在设置里加减，记在设置里。 */
     var termFont = TERM_FONT

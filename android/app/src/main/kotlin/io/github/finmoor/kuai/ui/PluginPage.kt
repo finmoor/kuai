@@ -230,7 +230,7 @@ private fun ColumnScope.PageOpen(core: Core, host: HostView, tab: ViewTab, desk:
     val state by feed.now.collectAsState()
     val failed by feed.failed.collectAsState()
     LaunchedEffect(failed) {
-        desk.note = DeskNote(failed ?: return@LaunchedEffect, "", bad = true)
+        desk.say(failed ?: return@LaunchedEffect, bad = true)
         feed.failed.value = null
     }
     val drawn = state.drawn

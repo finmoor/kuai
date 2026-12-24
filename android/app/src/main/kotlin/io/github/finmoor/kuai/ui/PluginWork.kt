@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -29,7 +30,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -53,6 +53,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.SessionShow
@@ -72,33 +75,53 @@ import kotlinx.coroutines.launch
 
 // 叫插件做一件事：做得久的在上面出一张卡片（写做到哪了、能取消），做完照它回的提示、复制、打开网址、跳过去。
 
-/** 一条提示。 */
-internal class DeskNote(val title: String, val text: String, val bad: Boolean)
+/**
+ * 一条提示，挂在应用上（[Kuai.note]）：离开了原来那一页、换了主机照样看得到。[host] 是哪台主机上的，不是正看着的那台
+ * 时写出来。[rest] 是还没办的（打开会话、页面……），有就带「打开」；[copy] 是能复制走的字。
+ */
+internal class DeskNote(
+    val host: String,
+    val title: String,
+    val text: String = "",
+    val bad: Boolean = false,
+    val rest: WorkDone? = null,
+    val copy: String = "",
+)
+
+/** 提示上点了「打开」：在主机 [host] 上接着办 [rest]。 */
+internal class Follow(val host: String, val name: String, val rest: WorkDone)
+
+/** 只打开一样东西的。 */
+internal fun opening(open: WorkOpen) = WorkDone("", "", false, "", null, open, emptyMap())
 
 /** 提示的标题：菜单、按钮上表示还要填的「…」不带。 */
 private fun titled(name: String) = name.removeSuffix("…")
 
-/** 往对话的输入框里接一段字：开着的直接接上，没开着的先记着，打开时就在里面。键是「主机/会话」。 */
+/** 改对话输入框里的草稿：开着的直接改，没开着的先记着，打开时再改。键是「主机/会话」。只在主线程上用。 */
 internal object ChatDrafts {
-    private val open = HashMap<String, (String) -> Unit>()
-    private val waiting = HashMap<String, String>()
+    private val open = HashMap<String, ((String) -> String) -> Unit>()
+    private val waiting = HashMap<String, (String) -> String>()
 
-    fun append(key: String, text: String) {
-        open[key]?.let { return it(text) }
-        waiting[key] = joined(waiting[key].orEmpty(), text)
+    /** 在后面接一段，中间空一行（同电脑版）。 */
+    fun append(key: String, text: String) = change(key) { if (it.isBlank()) text else it.trimEnd() + "\n\n" + text }
+
+    /** 没发出去的退回来：之后又写了的排在它后面。 */
+    fun restore(key: String, text: String) = change(key) { now -> listOf(text, now).filter { it.isNotBlank() }.joinToString("\n") }
+
+    fun attach(key: String, edit: ((String) -> String) -> Unit) {
+        open[key] = edit
+        waiting.remove(key)?.let(edit)
     }
 
-    fun attach(key: String, take: (String) -> Unit) {
-        open[key] = take
-        waiting.remove(key)?.let(take)
+    fun detach(key: String, edit: ((String) -> String) -> Unit) {
+        if (open[key] === edit) open.remove(key)
     }
 
-    fun detach(key: String, take: (String) -> Unit) {
-        if (open[key] === take) open.remove(key)
+    private fun change(key: String, change: (String) -> String) {
+        open[key]?.let { return it(change) }
+        val before = waiting[key]
+        waiting[key] = if (before == null) change else ({ change(before(it)) })
     }
-
-    /** 已有的字后面接一段，中间空一行（同电脑版）。 */
-    fun joined(now: String, text: String): String = if (now.isBlank()) text else now.trimEnd() + "\n\n" + text
 }
 
 /**
@@ -115,7 +138,7 @@ internal class PluginDesk(
 ) {
     /** 打开主机上的文件、本机网址：叠在最上面 */
     val nav = FileNav(core, host, hostName, "", scope, context).also { it.desk = this }
-    var note by mutableStateOf<DeskNote?>(null)
+    private val app = context.applicationContext as Kuai
 
     /** 盖着主界面、自己画着 [DeskLayer] 的弹层有几个 */
     var covers by mutableIntStateOf(0)
@@ -128,9 +151,11 @@ internal class PluginDesk(
     var toSession: (String) -> Unit = {}
     var toPage: (String) -> Unit = {}
 
-    fun fail(name: String, reason: String) {
-        note = DeskNote(context.getString(R.string.work_failed, titled(name)), reason, bad = true)
+    fun say(title: String, text: String = "", bad: Boolean = false) {
+        app.note.value = DeskNote(host, title, text, bad)
     }
+
+    fun fail(name: String, reason: String) = say(context.getString(R.string.work_failed, titled(name)), reason, bad = true)
 
     /** 做 `name`：做完照它回的办，没做成的写原因。`before`：办之前先做的；`onLeave` 见 [settle]。 */
     fun run(name: String, onLeave: () -> Unit = {}, before: () -> Unit = {}, block: () -> WorkDone?): Job = scope.launch {
@@ -145,7 +170,7 @@ internal class PluginDesk(
     /** 照插件回的办：`name` 是做了什么（提示的标题）。表单各格的原因由表单自己写。插了字的调 `onLeave`。 */
     suspend fun settle(name: String, done: WorkDone, onLeave: () -> Unit = {}) {
         if (done.copy.isNotEmpty()) clipboard.put(done.copy)
-        if (done.note.isNotEmpty()) note = DeskNote(titled(name), done.note, bad = false)
+        if (done.note.isNotEmpty()) say(titled(name), done.note)
         done.insert?.let { insert(it, stay = done.open != null) }
         when (val open = done.open) {
             is WorkOpen.Session -> openSession(open.session)
@@ -160,20 +185,20 @@ internal class PluginDesk(
     }
 
     fun openSession(id: String) {
-        if (find(id) == null) note = DeskNote(context.getString(R.string.chat_ended), "", bad = false) else toSession(id)
+        if (find(id) == null) say(context.getString(R.string.chat_ended)) else toSession(id)
     }
 
     /** 插进会话的输入框：看的是对话的接在草稿后面，别的由主机插进终端。不在眼前的先切过去（插件另说了去哪的不切）。 */
     private suspend fun insert(into: WorkInsert, stay: Boolean) {
         val row = find(into.session)
         val here = looking?.takeIf { it.first == into.session }
-        val show = (context.applicationContext as Kuai).sessionShow.value
+        val show = app.sessionShow.value
         val talk = here?.second ?: (row?.talk == true && (row.chatFirst || show == SessionShow.CHAT))
         if (row != null && here == null && !stay) toSession(into.session)
         if (talk) {
             ChatDrafts.append("$host/${into.session}", into.text)
         } else {
-            call { core.insertText(host, into.session, into.text) }.onFailure { note = DeskNote(it.reason(), "", bad = true) }
+            call { core.insertText(host, into.session, into.text) }.onFailure { say(it.reason(), bad = true) }
         }
     }
 }
@@ -207,11 +232,19 @@ internal fun rememberDesk(
 internal fun DeskLayer(desk: PluginDesk, modifier: Modifier = Modifier) {
     val app = LocalContext.current.applicationContext as Kuai
     val jobs by app.board.jobs.collectAsState()
-    val note = desk.note
-    LaunchedEffect(note) {
-        if (note != null) {
-            delay(if (note.bad) 12_000 else 6000)
-            if (desk.note === note) desk.note = null
+    val shown by app.note.collectAsState()
+    val locked by app.locked.collectAsState()
+    val hosts by app.board.hosts.collectAsState()
+    val open by app.shown.collectAsState()
+    val note = shown
+    val owner = LocalLifecycleOwner.current
+    // 在后台、锁着时看不到，不算时间
+    LaunchedEffect(note, locked, owner) {
+        if (note != null && !locked) {
+            owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                delay(if (note.bad) 12_000 else 6000)
+                app.note.compareAndSet(note, null)
+            }
         }
     }
     if (jobs.isEmpty() && note == null) return
@@ -220,7 +253,13 @@ internal fun DeskLayer(desk: PluginDesk, modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         jobs.forEach { JobCard(it) { desk.core.cancelJob(it.id) } }
-        if (note != null) NoteCard(note) { desk.note = null }
+        if (note != null) {
+            val where = if (note.host == desk.host) "" else hosts.orEmpty().firstOrNull { it.id == note.host }?.name.orEmpty()
+            // 正看着那个会话的不用「打开」
+            val there = (note.rest?.open as? WorkOpen.Session)?.let { open == note.host to it.session } == true
+            val follow = note.rest?.takeIf { !there }?.let { rest -> { app.follow.value = Follow(note.host, note.title, rest) } }
+            NoteCard(note, where, follow) { app.note.value = null }
+        }
     }
 }
 
@@ -259,9 +298,11 @@ private fun JobCard(job: JobView, onCancel: () -> Unit) {
 }
 
 @Composable
-private fun NoteCard(note: DeskNote, onClose: () -> Unit) {
+private fun NoteCard(note: DeskNote, where: String, onOpen: (() -> Unit)?, onClose: () -> Unit) {
     val p = kuai
     val close = stringResource(R.string.close)
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
     DeskCard {
         Row(Modifier.padding(start = 14.dp, end = 2.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Ico(
@@ -276,6 +317,24 @@ private fun NoteCard(note: DeskNote, onClose: () -> Unit) {
                 Text(note.title, color = p.fg, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
                 if (note.text.isNotEmpty()) {
                     Text(note.text, color = p.mute, fontSize = 13.5.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 2.dp))
+                }
+                if (where.isNotEmpty()) Text(where, color = p.dim, fontSize = 12.5.sp, modifier = Modifier.padding(top = 2.dp))
+                if (onOpen != null || note.copy.isNotEmpty()) {
+                    // 文字自己有 10 的左边距：和上面对齐
+                    Row(Modifier.offset(x = (-10).dp)) {
+                        if (onOpen != null) {
+                            TextLink(stringResource(R.string.open)) {
+                                onOpen()
+                                onClose()
+                            }
+                        }
+                        if (note.copy.isNotEmpty()) {
+                            TextLink(stringResource(R.string.copy)) {
+                                scope.launch { clipboard.put(note.copy) }
+                                onClose()
+                            }
+                        }
+                    }
                 }
             }
             Box(
