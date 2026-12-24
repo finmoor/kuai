@@ -271,6 +271,9 @@ pub struct Requests {
     /// 什么时候读到的，毫秒；从来没读到过是 0
     #[serde(default)]
     pub read: u64,
+    /// 答的时候主机上几点，毫秒：两边的钟可能差几分钟
+    #[serde(default)]
+    pub now: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<Trouble>,
 }
@@ -291,6 +294,9 @@ pub struct Commits {
     pub place: Place,
     /// 提交 → 它的检查。没读成的没有，读到过的是上次的
     pub checks: BTreeMap<String, Checks>,
+    /// 答的时候主机上几点，毫秒
+    #[serde(default)]
+    pub now: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<Trouble>,
 }

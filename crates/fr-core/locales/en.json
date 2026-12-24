@@ -5782,6 +5782,7 @@
   "请选择目标分支": "Select a target branch",
   "远程 {remote} 没有可作为目标的分支": "Remote {remote} has no branches to target",
   "没有匹配的{request}": "No matching {request}s",
+  "已读取的 {n} 个中没有匹配的{request}": "No matching {request}s among the {n} loaded",
   "暂无打开的{request}": "No open {request}s",
   "暂无已合并的{request}": "No merged {request}s",
   "暂无已关闭的{request}": "No closed {request}s",

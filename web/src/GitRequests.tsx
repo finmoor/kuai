@@ -42,7 +42,7 @@ import { createRequest, creating, openWeb, requestUrl } from "./gitWeb";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { connection, generation, go, link, narrow } from "./state";
-import { autofocus, Check, copyText, Dialog, menu, type MenuEntry, reason, say, useDismiss } from "./ui";
+import { autofocus, Cancel, Check, copyText, Dialog, menu, type MenuEntry, reason, say, useDismiss } from "./ui";
 import "./forge.css";
 
 const TAB_NAMES: Record<Tab, () => string> = {
@@ -662,19 +662,22 @@ export function RequestsPane(props: { repo: string; request?: string }) {
     if (known) showTab(tab);
   }, [repo, tab, known]);
   const picked = props.request ? requestOf(props.request) : null;
-  // 从别处点进来的：到它在的那一栏
+  // 从别处点进来的：到它在的那一栏；过滤掉了的清掉过滤，不然看到的是另一个
   const landed = useRef("");
   useEffect(() => {
     if (!picked || landed.current === picked.id) return;
     landed.current = picked.id;
     const its: Tab = picked.kind === "draft" ? "open" : picked.kind;
-    if (its !== tab) set({ tab: its, filter: "" });
+    const there = its === tab && (!filter.trim() || listOf(its, filter)?.rows.some((one) => one.id === picked.id));
+    if (!there) set({ tab: its, filter: "" });
   }, [picked?.id, picked?.kind]);
   const pick = (id: string, replace = false) => {
     landed.current = id;
     go(requestUrl(repo, id), replace);
   };
   const list = listOf(tab, filter);
+  /** 哪一栏里看着哪一个 */
+  const shown = useRef({ at: "", id: "" });
   const box = useRef<HTMLDivElement>(null);
   // 选着的不在画面里：滚过去
   useLayoutEffect(() => {
@@ -682,8 +685,17 @@ export function RequestsPane(props: { repo: string; request?: string }) {
   }, [props.request, tab, list === null]);
   if (!at || !list) return <div class="empty">{at || !known ? t("正在读取…") : t("远程地址不属于托管平台")}</div>;
   const { rows, notice } = list;
+  // 正看着的刚合并、关闭，这一栏里没有它了：详情留着，选了别的才换
+  const spotted = `${repo}:${tab}`;
+  const seen = shown.current;
+  const left =
+    seen.id && seen.at === spotted && !filter.trim() && (!props.request || props.request === seen.id) && !rows.some((one) => one.id === seen.id)
+      ? requestOf(seen.id)
+      : null;
   // 没选的先看当前分支的那一个
-  const line = rows.find((one) => one.id === props.request) ?? (narrow.value ? undefined : (rows.find((one) => one.current) ?? rows[0]));
+  const line =
+    rows.find((one) => one.id === props.request) ?? left ?? (narrow.value ? undefined : (rows.find((one) => one.current) ?? rows[0]));
+  shown.current = { at: spotted, id: line?.id ?? "" };
   // 窄屏一次一栏：选了一个就只看它
   if (narrow.value && line) return <Detail repo={repo} line={line} />;
   const keys = (event: KeyboardEvent) => {
@@ -695,7 +707,7 @@ export function RequestsPane(props: { repo: string; request?: string }) {
   const others = spots();
   const create = () => void createRequest();
   const blank = notice && !notice.banner;
-  const none = !blank && tab === "open" && !filter.trim() && rows.length === 0 && !list.loading;
+  const none = !blank && tab === "open" && !filter.trim() && rows.length === 0 && !list.loading && !line;
   return (
     <div class="tp px-tp">
       <div class="tp-bar">
@@ -824,7 +836,7 @@ export function RequestsPane(props: { repo: string; request?: string }) {
                   </div>
                 );
               })}
-              {list.more && !filter.trim() && (
+              {list.more && (
                 <div class="px-more">
                   {list.paging ? (
                     <>

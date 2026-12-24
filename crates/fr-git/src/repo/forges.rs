@@ -32,8 +32,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::RepoView;
 use super::compare::End;
-use super::{Mode, RepoView};
 
 /// Git 页看得见时隔多久看一眼有没有该问的。
 const BEAT: Duration = Duration::from_secs(10);
@@ -239,10 +239,6 @@ impl RepoView {
                 &machine,
                 clock().now,
             );
-            // 换了平台的从头读：看着的那一栏也要读
-            if self.mode == Mode::Requests {
-                self.forges.book.show(self.requests.tab, clock().now);
-            }
             cx.notify();
         }
         self.pump_forges(cx);

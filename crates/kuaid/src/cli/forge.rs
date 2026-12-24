@@ -227,6 +227,15 @@ fn site_state(site: &Site) -> String {
     }
 }
 
+/// 主机回答时的时刻（`now`）是界面对钟用的，不输出。
+fn plain(got: &impl serde::Serialize) -> serde_json::Value {
+    let mut all = json!(got);
+    if let Some(all) = all.as_object_mut() {
+        all.remove("now");
+    }
+    all
+}
+
 /// 时刻写成 RFC 3339。
 fn board_json(board: &Board) -> serde_json::Value {
     let mut all = json!(board);
@@ -299,7 +308,7 @@ fn types(ctx: &Ctx, board: &Board) -> Result<()> {
 
 fn requests(ctx: &Ctx, got: &Requests) -> Result<()> {
     if ctx.json {
-        let mut all = json!(got);
+        let mut all = plain(got);
         out::times(
             &mut all,
             &[],
@@ -354,7 +363,7 @@ fn requests(ctx: &Ctx, got: &Requests) -> Result<()> {
 
 fn checks(ctx: &Ctx, got: &Commits) -> Result<()> {
     if ctx.json {
-        let mut all = json!(got);
+        let mut all = plain(got);
         out::times(&mut all, &[], &["trouble.retry"]);
         return out::json(&all);
     }

@@ -74,6 +74,8 @@ pub(super) struct Requests {
     picked: String,
     /// 从别处点进来的，还没翻到它在的那一栏
     landing: bool,
+    /// 哪一栏里看着哪一个
+    shown: (State, String),
     part: Part,
     files: Files,
     focus: FocusHandle,
@@ -98,6 +100,7 @@ impl Requests {
             called: String::new(),
             picked: String::new(),
             landing: false,
+            shown: Default::default(),
             part: Part::Checks,
             files: Files::default(),
             focus: cx.focus_handle(),
@@ -514,18 +517,25 @@ impl RepoView {
         let filtered = !filter.trim().is_empty();
         let list = self.forges.book.list(tab, &filter, clock());
         // 没选的先看当前分支的那一个
-        let line = (list.rows.iter())
-            .find(|one| one.id == self.requests.picked)
-            .or_else(|| list.rows.iter().find(|one| one.current))
-            .or_else(|| list.rows.first())
-            .cloned();
+        let picked = (list.rows.iter()).find(|one| one.id == self.requests.picked);
+        let line = (picked.cloned())
+            .or_else(|| self.left_request(&list.rows).filter(|_| !filtered))
+            .or_else(|| {
+                let current = list.rows.iter().find(|one| one.current);
+                current.or(list.rows.first()).cloned()
+            });
+        self.requests.shown = (tab, line.as_ref().map_or_default(|line| line.id.clone()));
         let narrow = window.viewport_size().width.as_f32() <= NARROW_BELOW;
         let page = v_flex()
             .size_full()
             .bg(cx.theme().background)
             .child(self.requests_bar(&spot, tab, list.busy, narrow, cx));
         let blank = list.notice.as_ref().is_some_and(|notice| !notice.banner);
-        let none = tab == State::Open && !filtered && list.rows.is_empty() && !list.loading;
+        let none = tab == State::Open
+            && !filtered
+            && list.rows.is_empty()
+            && !list.loading
+            && line.is_none();
         if blank || none {
             self.forget_request(window, cx);
         }
@@ -548,8 +558,7 @@ impl RepoView {
                 .child(hero(icon, list.empty, String::new(), vec![create], cx))
                 .into_any_element();
         }
-        let more = list.more && !filtered;
-        let table = self.requests_table(&spot, line.as_ref(), list, more, narrow, cx);
+        let table = self.requests_table(&spot, line.as_ref(), list, narrow, cx);
         let detail = line.map(|line| {
             let view = cx.entity().downgrade();
             let seen = line.clone();
@@ -568,6 +577,17 @@ impl RepoView {
             self.forget_request(window, cx);
         }
         page.child(table).children(detail).into_any_element()
+    }
+
+    /// 正看着的刚合并、关闭，这一栏（`rows`）里没有它了：详情留着，选了别的才换。
+    fn left_request(&self, rows: &[RequestLine]) -> Option<RequestLine> {
+        let (tab, id) = &self.requests.shown;
+        let picked = &self.requests.picked;
+        let left = *tab == self.requests.tab
+            && !id.is_empty()
+            && (picked.is_empty() || picked == id)
+            && rows.iter().all(|one| one.id != *id);
+        left.then(|| self.forges.book.request(id)).flatten()
     }
 
     /// 没有详情可看了：不再先问它的检查。
@@ -764,7 +784,6 @@ impl RepoView {
         spot: &ForgeSpot,
         line: Option<&RequestLine>,
         list: fr_front::forge::ForgeList,
-        more: bool,
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -805,18 +824,22 @@ impl RepoView {
             .min_h_0()
             .child(header)
             .track_focus(&self.requests.focus);
-        if list.loading || (list.rows.is_empty() && !more) {
+        let more = list.more;
+        if list.loading || list.rows.is_empty() {
             let text = match list.loading {
                 true => tr("正在读取…").to_string(),
                 false => list.empty,
             };
+            let next = more.then(|| self.more_row(list.paging, cx));
             return table.child(
-                h_flex()
+                v_flex()
                     .flex_1()
+                    .items_center()
                     .justify_center()
                     .text_size(ui::text_px(14.))
                     .text_color(muted)
-                    .child(text),
+                    .child(text)
+                    .children(next),
             );
         }
         let picked = line.map_or(String::new(), |line| line.id.clone());

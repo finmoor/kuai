@@ -17,7 +17,7 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -57,6 +57,8 @@ pub(super) struct CreateForm {
     filled: (SharedString, SharedString),
     as_draft: bool,
     reading: Option<Task<()>>,
+    /// 上次看时主机连着没有
+    live: bool,
     making: Making,
     bad: Option<SharedString>,
     /// 平台说已经有了的那一个的编号
@@ -148,9 +150,15 @@ impl CreateForm {
                 },
             ),
             // 推送没成的、取消了的：不接着创建
-            cx.observe(&repo, |this: &mut Self, repo, cx| {
+            cx.observe_in(&repo, window, |this: &mut Self, repo, window, cx| {
                 if matches!(this.making, Making::Pushing) && repo.read(cx).busy().is_none() {
                     this.making = Making::No;
+                }
+                // 重新连上了，还没读成的接着读
+                let live = repo.read(cx).forge_conn(cx).is_some();
+                let back = live && !std::mem::replace(&mut this.live, live);
+                if back && this.unread() {
+                    this.read_draft(window, cx);
                 }
                 cx.notify();
             }),
@@ -169,6 +177,7 @@ impl CreateForm {
             filled: Default::default(),
             as_draft: false,
             reading: None,
+            live: true,
             making: Making::No,
             bad: None,
             had: String::new(),
@@ -195,6 +204,11 @@ impl CreateForm {
         !matches!(self.making, Making::No)
     }
 
+    /// 两个分支差多少没读成。
+    fn unread(&self) -> bool {
+        self.look.is_none() && self.reading.is_none()
+    }
+
     /// 填到哪了，见 [`Leave`]。
     fn filling(&self, cx: &App) -> Filling {
         Filling {
@@ -218,6 +232,7 @@ impl CreateForm {
             let repo = repo.read(cx);
             repo.forge_conn(cx)
         });
+        self.live = conn.is_some();
         let Some(conn) = conn else {
             self.reading = None;
             self.look = None;
@@ -740,14 +755,23 @@ impl Render for CreateForm {
                 )
             }
         };
+        let retry = self.unread().then(|| {
+            Button::new("request-retry")
+                .small()
+                .outline()
+                .flex_none()
+                .label(tr("重试"))
+                .on_click(cx.listener(|this, _, window, cx| this.read_draft(window, cx)))
+        });
         body.children(self.bad.clone().map(|text| {
-            div()
+            h_flex()
                 .id("request-bad")
                 .test_support()
                 .mt(px(8.))
+                .gap(px(8.))
                 .text_color(danger)
-                .whitespace_normal()
-                .child(text)
+                .child(div().flex_1().min_w_0().whitespace_normal().child(text))
+                .children(retry)
         }))
     }
 }

@@ -26,6 +26,8 @@ pub struct ForgesPage {
     loading: bool,
     /// 正在逐个试登录
     checking: bool,
+    /// 试着的时候又存了一个：试完再来一遍
+    again: bool,
     /// 只能打开网页的平台，插件库里有没有认得它的
     listing: Listing,
     plugins: Entity<HostPlugins>,
@@ -45,6 +47,7 @@ impl ForgesPage {
             error: None,
             loading: false,
             checking: false,
+            again: false,
             listing: Listing::default(),
             plugins,
         };
@@ -75,6 +78,7 @@ impl ForgesPage {
     fn read(&mut self, check: bool, cx: &mut Context<Self>) {
         let busy = if check { self.checking } else { self.loading };
         if busy {
+            self.again |= check;
             return;
         }
         let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
@@ -99,6 +103,9 @@ impl ForgesPage {
                         this.error = None;
                     }
                     Err(err) => this.error = Some(format!("{err:#}")),
+                }
+                if check && std::mem::take(&mut this.again) {
+                    this.read(true, cx);
                 }
                 cx.notify();
             })
@@ -127,7 +134,7 @@ impl ForgesPage {
                 this.update(cx, |this, cx| {
                     this.board = Some(settled.board);
                     this.error = None;
-                    cx.notify();
+                    this.read(true, cx);
                 })
                 .ok();
             },

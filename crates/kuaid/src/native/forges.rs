@@ -560,6 +560,7 @@ impl Plugins {
             requests: page.requests.clone(),
             next: page.next.clone(),
             read: page.read,
+            now: now_ms(),
             trouble,
         })
     }
@@ -636,6 +637,7 @@ impl Plugins {
         Ok(Commits {
             place: at.place,
             checks,
+            now: now_ms(),
             trouble,
         })
     }
