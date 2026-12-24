@@ -5,6 +5,7 @@ import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t } from "./i18n";
 import { disablePlugin, pluginDialog, updateAsked } from "./PluginDialogs";
+import { PluginSources } from "./PluginSources";
 import { introUrl, PluginIntro, StoreList, StoreTools } from "./PluginStore";
 import { loadPlugins, plugins, pluginsBusy, runPlugin, works, type PluginRow } from "./plugins";
 import { generation, go, link, narrow, otherHosts } from "./state";
@@ -156,7 +157,7 @@ function Installed() {
   );
 }
 
-export function PluginsSection(props: { view?: "store" | "installed"; plugin?: string }) {
+export function PluginsSection(props: { view?: "store" | "installed"; plugin?: string; source?: string }) {
   const live = link.value.phase === "live";
   // 回到这一页、重连上：再读一遍（命令行可能装过、改过，文件可能变了）
   useEffect(() => {
@@ -173,7 +174,7 @@ export function PluginsSection(props: { view?: "store" | "installed"; plugin?: s
   if (props.plugin) {
     return (
       <div key="intro" class="pg mpg mprog">
-        <PluginIntro key={props.plugin} name={props.plugin} from={props.view ?? "installed"} />
+        <PluginIntro key={`${props.plugin} ${props.source ?? ""}`} name={props.plugin} source={props.source ?? ""} from={props.view ?? "installed"} />
       </div>
     );
   }
@@ -221,6 +222,7 @@ export function PluginsSection(props: { view?: "store" | "installed"; plugin?: s
         )}
       </h2>
       {store ? <StoreList /> : <Installed />}
+      {store && <PluginSources />}
     </div>
   );
 }

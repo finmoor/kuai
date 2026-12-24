@@ -228,11 +228,11 @@ impl HostPlugins {
         cx.notify();
     }
 
-    /// 装、更新一个：别的按钮不用等它；没成的原因写在它那一行。
+    /// 装、更新一个：别的按钮不用等它；没成的原因写在它那一行。`source` 见 [`StoreWork::source`]。
     fn work(
         &mut self,
         name: &str,
-        update: bool,
+        source: &str,
         method: &'static str,
         params: Value,
         cx: &mut Context<Self>,
@@ -248,7 +248,8 @@ impl HostPlugins {
         self.works.retain(|one| one.name != name);
         self.works.push(StoreWork {
             name: name.clone(),
-            update,
+            source: source.to_string(),
+            update: method == method::UPDATE,
             error: String::new(),
         });
         let ask = conn.plugins(method, params);
@@ -276,13 +277,14 @@ impl HostPlugins {
         cx.notify();
     }
 
-    /// 装插件库里的 `name`。
-    pub fn install(&mut self, name: &str, cx: &mut Context<Self>) {
+    /// 装插件源 `source`（[`fr_core::library::Origin::url`]）里的 `name`。
+    pub fn install(&mut self, name: &str, source: &str, cx: &mut Context<Self>) {
         let ask = json!(Source {
             store: name.to_string(),
+            source: source.to_string(),
             ..Source::default()
         });
-        self.work(name, false, method::ADD, ask, cx);
+        self.work(name, source, method::ADD, ask, cx);
     }
 
     /// 插件 `name` 现在开着的；问不到当作没有。
@@ -349,7 +351,7 @@ impl HostPlugins {
                 name: name.to_string(),
                 ..Source::default()
             });
-            this.work(name, true, method::UPDATE, ask, cx)
+            this.work(name, "", method::UPDATE, ask, cx)
         });
     }
 

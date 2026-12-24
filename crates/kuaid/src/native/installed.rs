@@ -12,17 +12,18 @@
 //!
 //! 设计见 `docs/design/native-chat/插件框架.md` 2.2、2.7。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use fr_core::i18n::tr;
+use fr_core::library;
 use fr_core::plugins::{Pack, PackFile, State};
 use fr_core::tf;
 use fr_plugin::manifest::{Manifest, valid_name};
 use serde::{Deserialize, Serialize};
 
-use super::library::{Shelf, blocked};
+use super::library::{Shelf, absent, blocked, lost};
 use super::safe::Owner;
 use super::source::{self, STAGED, Staged};
 use super::tree;
@@ -49,10 +50,10 @@ struct Entry {
     /// git 装的：取下来的是哪个提交
     #[serde(default, skip_serializing_if = "String::is_empty")]
     commit: String,
-    /// 从插件库装的（[`super::library`]）：在仓库里的哪个目录
+    /// 从插件源装的（[`super::library`]）：`source` 是那个源，这是在仓库里的哪个目录
     #[serde(default, skip_serializing_if = "String::is_empty")]
     path: String,
-    /// 从插件库装的：那一份的摘要。和目录现在写的不一样就是有新版
+    /// 从插件源装的：那个目录在 git 里的编号。和仓库里现在的不一样就是有新版
     #[serde(default, skip_serializing_if = "String::is_empty")]
     taken: String,
     /// 什么时候装的（1970 年以来的毫秒数）：自动选择时先装的在前
@@ -132,7 +133,7 @@ pub struct Found {
     /// [`State::Broken`] 的原因
     pub note: String,
     pub source: String,
-    /// 从插件库装的
+    /// 从插件源装的
     pub store: bool,
     /// 从哪台主机复制来的
     pub from: String,
@@ -152,8 +153,8 @@ pub struct Found {
 pub type Taken<'a> = &'a dyn Fn(&str) -> bool;
 /// 插件的名字 → 它来源的登录（没有是空的）。
 pub type Logins<'a> = &'a dyn Fn(&str) -> String;
-/// 插件库现在的一份；读不到的是原因。
-pub type Shelved<'a> = &'a dyn Fn() -> Result<Arc<Shelf>, String>;
+/// 插件源（地址）现在的一份：读不到的是原因，没有这个源的是 None。
+pub type Shelved<'a> = &'a dyn Fn(&str) -> Option<Result<Arc<Shelf>, String>>;
 
 #[derive(Default)]
 pub struct Installed {
@@ -170,8 +171,15 @@ pub struct Installed {
 struct Updates {
     /// 有新版的：名字 → 新的版本、新提交的短号（目录装的是空的）；来源访问不了的是 None
     found: BTreeMap<String, Option<String>>,
-    /// 插件库装的几个，照的是什么时候取的目录（[`Shelf::fetched`]）。更早的不再算数
-    shelf: u64,
+    /// 插件源装的，照的是那个源什么时候取的一份（[`Shelf::fetched`]）。更早的不再算数
+    shelves: BTreeMap<String, u64>,
+}
+
+impl Updates {
+    /// `source` 的这一份比看过的旧。
+    fn past(&self, source: &str, fetched: u64) -> bool {
+        (self.shelves.get(source)).is_some_and(|seen| fetched < *seen)
+    }
 }
 
 fn text(err: anyhow::Error) -> String {
@@ -245,7 +253,16 @@ impl Installed {
         self.entry(name).unwrap_or_default().owner(name)
     }
 
-    /// 从 `source` 装来的那个。
+    /// 装着的从哪几个插件源来（[`library::key`]）。
+    pub fn shelves(&self) -> BTreeSet<String> {
+        let mut file = self.file.locked();
+        let entries = file.get().plugins.values();
+        (entries.filter(|entry| entry.dev.is_empty() && !entry.path.is_empty()))
+            .map(|entry| library::key(&entry.source))
+            .collect()
+    }
+
+    /// 单独从 `source` 装来的那个。
     pub fn from_source(&self, source: &str) -> Option<String> {
         let mut file = self.file.locked();
         let ours =
@@ -402,9 +419,9 @@ impl Installed {
         self.place(&plugins, staged, entry, taken)
     }
 
-    /// 装插件库里的 `name`，从 `shelf` 这一份里取。装上是未确认的。
+    /// 装插件源的 `shelf` 这一份里的 `name`。装上是未确认的。
     pub fn add_shelved(&self, name: &str, shelf: &Shelf, taken: Taken) -> Result<(), String> {
-        let item = (shelf.find(name)).ok_or_else(|| tf!("插件库中没有「{name}」", name = name))?;
+        let item = shelf.find(name).ok_or_else(|| lost(name))?;
         let plugins = self.made_dir()?;
         // 装着了的不用先取下来
         self.vacant(&mut self.file.locked(), &plugins, name)?;
@@ -413,7 +430,7 @@ impl Installed {
             source: shelf.url().to_string(),
             commit: staged.commit.clone(),
             path: item.path.clone(),
-            taken: item.digest.clone(),
+            taken: item.tree.clone(),
             ..Entry::default()
         };
         self.place(&plugins, staged, entry, taken).map(drop)
@@ -501,7 +518,8 @@ impl Installed {
             from: String::new(),
             source: git.then_some(entry.source).unwrap_or_default(),
             commit: git.then_some(entry.commit).unwrap_or_default(),
-            path: entry.path,
+            path: git.then_some(entry.path).unwrap_or_default(),
+            tree: git.then_some(entry.taken).unwrap_or_default(),
             files,
         };
         Ok((pack, bytes))
@@ -536,28 +554,24 @@ impl Installed {
         }
         // 来源是对方说的：地址里不该有登录，有的话不要
         let (source, _) = source::split_login(&pack.source);
+        let git = source::is_git(&source);
         let entry = Entry {
-            source: source::is_git(&source)
-                .then_some(source)
-                .unwrap_or_default(),
+            source: git.then_some(source).unwrap_or_default(),
             from: match pack.from.trim() {
                 "" => tr("其他主机").to_string(),
                 from => from.chars().take(100).collect(),
             },
             commit: pack.commit.clone(),
-            taken: match pack.path.is_empty() {
-                true => String::new(),
-                false => tree::digest(staged.dir(), true)?,
-            },
-            path: pack.path.clone(),
+            path: git.then(|| pack.path.clone()).unwrap_or_default(),
+            taken: git.then(|| pack.tree.clone()).unwrap_or_default(),
             ..Entry::default()
         };
         self.place(&plugins, staged, entry, taken)
     }
 
-    /// 看各个另装的插件的来源里有没有新版，记下来（[`Found::newer`]）：插件库装的比目录现在写的，git 装的
-    /// 问远端现在的提交，目录装的比目录现在的内容。来源访问不了的记成没看成（[`Found::unchecked`]）。结果和上次不一样
-    /// 返回 true。
+    /// 看各个另装的插件的来源里有没有新版，记下来（[`Found::newer`]）：插件源装的比仓库里现在的，git 装的
+    /// 问远端现在的提交，目录装的比目录现在的内容。来源访问不了的记成没看成（[`Found::unchecked`]），插件源
+    /// 移除了的不看。结果和上次不一样返回 true。
     pub fn check_updates(&self, logins: Logins, shelved: Shelved) -> bool {
         let Ok(plugins) = self.plugins_dir() else {
             return false;
@@ -567,13 +581,16 @@ impl Installed {
             .map(|(name, entry)| (name.clone(), entry.clone()))
             .collect();
         let mut found = BTreeMap::new();
-        let mut fetched = None;
+        let mut fetched = BTreeMap::new();
         for (name, entry) in &entries {
             let newer = match source::is_git(&entry.source) {
-                _ if !entry.path.is_empty() => shelved().map(|shelf| {
-                    fetched = Some(shelf.fetched());
-                    self.newer_on(&shelf, name, entry)
-                }),
+                _ if !entry.path.is_empty() => match shelved(&entry.source) {
+                    None => continue,
+                    Some(shelf) => shelf.map(|shelf| {
+                        fetched.insert(library::key(&entry.source), shelf.fetched());
+                        self.newer_on(&shelf, name, entry)
+                    }),
+                },
                 true => self.remote_head(&entry.source, &logins(name)).map(|head| {
                     (!entry.commit.is_empty() && head != entry.commit)
                         .then(|| head.chars().take(7).collect::<String>())
@@ -594,28 +611,33 @@ impl Installed {
         }
         let now = self.file.locked().get().plugins.clone();
         let mut updates = self.updates.locked();
-        let old = fetched.is_some_and(|at| at < updates.shelf);
-        // 看的时候更新过、重装过的，别人照更新的目录看过的：留着现在的
+        // 看的时候更新过、重装过的，别人照更新的一份看过的：留着现在的
         let kept = |name: &String| {
-            let then = entries.iter().find(|(one, _)| one == name);
-            let same =
-                then.is_some_and(|(_, then)| (now.get(name)).is_some_and(|now| now.same(then)));
-            !same || old && then.is_some_and(|(_, entry)| !entry.path.is_empty())
+            let Some((_, then)) = entries.iter().find(|(one, _)| one == name) else {
+                return true;
+            };
+            let source = library::key(&then.source);
+            let old = (fetched.get(&source)).is_some_and(|at| updates.past(&source, *at));
+            !(now.get(name)).is_some_and(|now| now.same(then)) || old && !then.path.is_empty()
         };
         found.retain(|name, _| !kept(name));
         let left = updates.found.iter().filter(|(name, _)| kept(name));
         found.extend(left.map(|(name, newer)| (name.clone(), newer.clone())));
         let changed = updates.found != found;
         updates.found = found;
-        updates.shelf = updates.shelf.max(fetched.unwrap_or_default());
+        for (source, at) in fetched {
+            if !updates.past(&source, at) {
+                updates.shelves.insert(source, at);
+            }
+        }
         changed
     }
 
-    /// 插件库里 `name` 的新版：[`Found::newer`]。
+    /// 插件源里 `name` 的新版：[`Found::newer`]。
     fn newer_on(&self, shelf: &Shelf, name: &str, entry: &Entry) -> Option<String> {
-        // 目录里没有了的、这台主机装不了的不提
+        // 源里没有了的、这台主机装不了的不提
         let item = (shelf.find(name))
-            .filter(|item| item.digest != entry.taken && blocked(item).is_none())?;
+            .filter(|item| item.tree != entry.taken && blocked(item).is_none())?;
         let ours = self.one(name).and_then(|found| found.manifest.ok());
         // 版本没变、内容变了的，写版本反而看不懂
         let same = ours.is_some_and(|ours| ours.version == item.version);
@@ -625,10 +647,12 @@ impl Installed {
         })
     }
 
-    /// 插件库的目录读回来了：从插件库装的照它看一遍，不等下次检查更新。
+    /// 一个插件源读回来了：从它装的照着看一遍，不等下次检查更新。
     pub fn check_shelf(&self, shelf: &Shelf) {
+        let source = library::key(shelf.url());
         let entries: Vec<(String, Entry)> = (self.file.locked().get().plugins.iter())
             .filter(|(_, entry)| entry.dev.is_empty() && !entry.path.is_empty())
+            .filter(|(_, entry)| library::key(&entry.source) == source)
             .map(|(name, entry)| (name.clone(), entry.clone()))
             .collect();
         let seen: Vec<(String, Option<String>)> = entries
@@ -639,10 +663,10 @@ impl Installed {
             })
             .collect();
         let mut updates = self.updates.locked();
-        if shelf.fetched() < updates.shelf {
+        if updates.past(&source, shelf.fetched()) {
             return;
         }
-        updates.shelf = shelf.fetched();
+        updates.shelves.insert(source, shelf.fetched());
         for (name, newer) in seen {
             match newer {
                 Some(newer) => drop(updates.found.insert(name, Some(newer))),
@@ -696,11 +720,8 @@ impl Installed {
         let plugins = self.plugins_dir()?;
         let staged = match found.store {
             true => {
-                let shelf = shelved()?;
-                let item = shelf
-                    .find(name)
-                    .ok_or_else(|| tf!("插件库中没有「{name}」", name = name))?;
-                shelf.take(item, &plugins)?
+                let shelf = shelved(&found.source).unwrap_or_else(|| Err(absent(&found.source)))?;
+                shelf.take(shelf.find(name).ok_or_else(|| lost(name))?, &plugins)?
             }
             false => source::fetch(&found.source, login, &plugins)?,
         };
@@ -721,10 +742,10 @@ impl Installed {
         let plugins = self.plugins_dir()?;
         let old = plugins.join(format!(".{name}.old"));
         tree::remove(&old);
-        std::fs::rename(&found.dir, &old).map_err(busy)?;
+        tree::rename(&found.dir, &old).map_err(busy)?;
         let (commit, library) = (staged.commit.clone(), staged.library.clone());
         if let Err(err) = staged.settle(&found.dir) {
-            let _ = std::fs::rename(&old, &found.dir);
+            let _ = tree::rename(&old, &found.dir);
             return Err(err);
         }
         self.digests.locked().remove(name);
@@ -733,7 +754,7 @@ impl Installed {
                 entry.commit = commit;
                 if let Some(library) = library {
                     entry.path = library.path;
-                    entry.taken = library.digest;
+                    entry.taken = library.tree;
                 }
                 entry.stamp.clear();
                 entry.digest.clear();
@@ -741,7 +762,7 @@ impl Installed {
         });
         // 改了名再删：下次更新又要用这个名字
         let gone = aside(&plugins, name);
-        discard(vec![match std::fs::rename(&old, &gone) {
+        discard(vec![match tree::rename(&old, &gone) {
             Ok(()) => gone,
             Err(_) => old,
         }]);
@@ -764,7 +785,7 @@ impl Installed {
             true => None,
             false => {
                 let gone = aside(&plugins, name);
-                std::fs::rename(&found.dir, &gone).map_err(busy)?;
+                tree::rename(&found.dir, &gone).map_err(busy)?;
                 Some(gone)
             }
         };
@@ -778,7 +799,7 @@ impl Installed {
         });
         if let Err(err) = done {
             if let Some(moved) = moved {
-                let _ = std::fs::rename(&moved, &found.dir);
+                let _ = tree::rename(&moved, &found.dir);
             }
             return Err(err);
         }
@@ -958,10 +979,24 @@ fn unpick(file: &mut File, name: &str) {
 
 pub fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     let text = tree::read(dir, MANIFEST, MANIFEST_MAX).map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound if !several(dir).is_empty() => {
+            tr("此仓库是插件源，包含多个插件：请先添加插件源，再从插件库中安装").to_string()
+        }
         std::io::ErrorKind::NotFound => tf!("目录中没有 {file}", file = MANIFEST),
         _ => tf!("无法读取 {file}：{err}", file = MANIFEST, err = err),
     })?;
     Manifest::parse(&text)
+}
+
+/// 目录是一个插件源（[`library`]）的：里面各个插件的目录。
+pub fn several(dir: &Path) -> Vec<PathBuf> {
+    let found = std::fs::read_dir(dir.join(library::PLUGINS));
+    let mut found: Vec<PathBuf> = (found.into_iter().flatten().flatten())
+        .map(|entry| entry.path())
+        .filter(|dir| dir.join(MANIFEST).is_file())
+        .collect();
+    found.sort();
+    found
 }
 
 /// 目录里的清单，写明了怎么运行的才行。
@@ -991,9 +1026,9 @@ id = "screen"
 features = [{ id = "view" }]
 "#;
 
-    /// 没有插件库
-    fn none() -> Result<Arc<Shelf>, String> {
-        Err("没有插件库".to_string())
+    /// 没有插件源
+    fn none(_: &str) -> Option<Result<Arc<Shelf>, String>> {
+        None
     }
 
     fn scratch(name: &str) -> PathBuf {

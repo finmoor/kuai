@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use fr_core::form;
 use fr_core::i18n::tr;
+use fr_core::library::{self as shelves, Intro, ShowAsk, key};
 use fr_core::offers::{self, Offer, What};
 use fr_core::plugins as api;
 use fr_core::tf;
@@ -95,6 +96,11 @@ pub const ICON: u64 = 32 * 1024;
 const SETTINGS: &str = "plugin-settings.json";
 /// 来源（git 地址）的登录在 [`Safe`] 里的编号
 const LOGIN: &str = "source/login";
+
+/// 插件源 `url` 的登录归谁：`@` 开头的不是插件的名字。
+fn source_owner(url: &str) -> Owner {
+    Owner::new("@source", &key(url))
+}
 /// 没起来的插件过多久再试：头两次快些（电脑刚开机、正忙），之后每次一样。照它来的是自己要起的（有会话
 /// 用着、要一直跑着、挂着触发器），用户用到时照样马上试
 const RETRY: [Duration; 3] = [
@@ -373,7 +379,8 @@ impl Plugins {
     pub fn load(&self, root: PathBuf) {
         *self.settings.locked() = Stored::open(root.join(SETTINGS));
         self.safe.load(&root);
-        self.library.load(&root);
+        let login = |url: &str| self.safe.get(&source_owner(url), LOGIN);
+        (self.library).load(&root, &|url| login(url).ok().flatten().unwrap_or_default());
         self.forges.load(&root);
         self.store.load(root);
         for (owner, login) in self.store.take_logins() {
@@ -1177,6 +1184,7 @@ impl Plugins {
                 data: self.store.data_size(&found.name),
                 source: found.source.clone(),
                 store: found.store,
+                official: found.store && self.library.official(&found.source),
                 from: found.from.clone(),
                 dir: crate::dirs::shown(&found.dir.to_string_lossy()),
                 digest: found.digest.clone(),
@@ -1320,23 +1328,50 @@ impl Plugins {
         Ok(name)
     }
 
-    /// `plugin.add` 带 `store`：装插件库里的 `name`。装上是未确认的。
-    pub fn add_shelved(&self, name: &str) -> Result<(), String> {
-        let shelf = self.library.holding(name)?;
+    /// `plugin.add` 带 `store`：装插件源 `source`（空的照 [`fr_core::library::choose`] 选）里的 `name`。
+    /// 装上是未确认的。
+    pub fn add_shelved(&self, name: &str, source: &str) -> Result<(), String> {
+        let shelf = self.library.holding(source, name)?;
         (self.store).add_shelved(name, &shelf, &|name| self.is_builtin(name))?;
         self.retry(name);
         self.refresh();
         Ok(())
     }
 
-    /// `plugin.store.show`：插件库里的；不在里面、装着的，读装着的那一份。
-    pub fn intro(&self, name: &str) -> Result<fr_core::library::Intro, String> {
-        if let Some(intro) = self.library.intro(name) {
-            return intro;
+    /// `plugin.store.show`。没说哪个源的，装着的看它自己来的那个源里的；别处装的、源里读不到的，读装着的
+    /// 那一份。
+    pub fn intro(&self, ask: &ShowAsk) -> Result<Intro, String> {
+        let name = ask.name.as_str();
+        let found = (ask.source.is_empty())
+            .then(|| self.store.one(name))
+            .flatten();
+        let Some(found) = found else {
+            let intro = self.library.intro(&ask.source, name)?;
+            return intro.ok_or_else(|| super::library::lost(name));
+        };
+        let shelved = (found.store).then(|| self.library.intro(&found.source, name));
+        Ok(match shelved {
+            Some(Ok(Some(intro))) => intro,
+            _ => super::library::intro_in(&found.dir),
+        })
+    }
+
+    /// `plugin.source.add`：地址里可以带登录。
+    pub fn add_source(&self, url: &str) -> Result<shelves::Origin, String> {
+        let (url, login) = super::source::split_login(url.trim());
+        let origin = self.library.add(&url, &login)?;
+        // 存不下来的照样加上：重启以后再给
+        if let Err(err) = (self.safe).set(&source_owner(&origin.url), LOGIN, &login) {
+            crate::daemon::log(&format!("插件源 {} 的登录存不下来：{err:#}", origin.url));
         }
-        let found = self.store.one(name);
-        (found.map(|found| super::library::intro_in(&found.dir)))
-            .ok_or_else(|| tf!("插件库中没有「{name}」", name = name))
+        Ok(origin)
+    }
+
+    /// `plugin.source.remove`：从它装的插件留着，不再有新版。
+    pub fn remove_source(&self, url: &str) -> Result<(), String> {
+        let (url, _) = super::source::split_login(url.trim());
+        self.library.remove(&url)?;
+        (self.safe.set(&source_owner(&url), LOGIN, "")).map_err(|err| format!("{err:#}"))
     }
 
     /// 插件 `name` 来源的登录；没有、读不了是空的。
@@ -1347,35 +1382,32 @@ impl Plugins {
 
     pub fn update(&self, name: &str) -> Result<(), String> {
         // 取的时候照常能用，只在换的那一下停着
-        let shelved = || match self.library.read(true) {
-            // 没读成的不拿上次的充数：看着像更新过了
-            (_, err) if !err.is_empty() => Err(err),
-            (shelf, _) => shelf.ok_or_else(String::new),
-        };
-        let staged = (self.store).fetch_again(name, &self.login(name), &shelved)?;
+        let latest = |url: &str| self.library.latest(url);
+        let staged = (self.store).fetch_again(name, &self.login(name), &latest)?;
         let done = self.halted(name, || self.store.swap(name, staged));
         self.retry(name);
         self.refresh();
         done
     }
 
-    /// `plugin.store.list`。读回来的目录里有新版的，记在装着的那些上：接着的 `plugin.list` 就带着。
-    pub fn shelf(&self, ask: &fr_core::library::ListAsk) -> fr_core::library::Listing {
-        let listing = self.library.list(ask);
-        if let (Some(shelf), _) = self.library.read(false) {
-            self.store.check_shelf(&shelf);
+    /// `plugin.store.list`。读回来的有新版的，记在装着的那些上：接着的 `plugin.list` 就带着。
+    pub fn shelf(&self, ask: &shelves::ListAsk) -> shelves::Listing {
+        let (listing, shelves) = self.library.list(ask);
+        for shelf in &shelves {
+            self.store.check_shelf(shelf);
         }
         listing
     }
 
-    /// 看一遍各个另装的插件的来源里有没有新版（要联网，慢）。`now`：插件库的目录没旧也重新读。结果和上次
-    /// 不一样返回 true。
+    /// 看一遍各个另装的插件的来源里有没有新版（要联网，慢）。`now`：插件源没旧也重新读。结果和上次不一样
+    /// 返回 true。
     pub fn check_updates(&self, now: bool) -> bool {
-        // 装着几个插件库里的都只读一遍
-        let read = std::cell::OnceCell::new();
-        let shelved = || match read.get_or_init(|| self.library.read(now)) {
-            (_, err) if !err.is_empty() => Err(err.clone()),
-            (shelf, _) => shelf.clone().ok_or_else(String::new),
+        // 用得着的源各读一遍
+        let wanted = self.store.shelves();
+        let read = (self.library).read(now, |one| wanted.contains(&key(one.url())));
+        let shelved = |url: &str| {
+            let one = read.iter().find(|(one, _)| key(one.url()) == key(url));
+            one.map(|(_, now)| super::library::whole(now.clone()))
         };
         (self.store).check_updates(&|name| self.login(name), &shelved)
     }

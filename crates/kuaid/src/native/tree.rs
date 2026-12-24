@@ -3,7 +3,7 @@
 
 use std::io::{Error, ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use fr_core::i18n::tr;
 use fr_core::tf;
@@ -16,6 +16,8 @@ const COPY_MAX: u64 = match cfg!(test) {
 };
 /// 版本库的目录：装的时候不拷
 const GIT: &str = ".git";
+/// 目录里有文件被占着，改名时最多等这么久
+const BUSY: Duration = Duration::from_secs(3);
 
 /// 目录里的一项。
 pub struct Item {
@@ -261,6 +263,23 @@ pub fn watched(dir: &Path) -> String {
     let mut sum = (0, 0, 0);
     inner(dir, &mut sum);
     format!("{}:{}:{}", sum.0, sum.1, sum.2)
+}
+
+/// 改一个目录的名字。Windows 上里面有文件被占着的改不了：占着的多半是刚结束的程序、扫描新文件的杀毒
+/// 软件，马上就放手，隔一会儿再试。
+pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let until = Instant::now() + BUSY;
+    loop {
+        // ERROR_ACCESS_DENIED、ERROR_SHARING_VIOLATION
+        let busy =
+            |err: &std::io::Error| cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32));
+        match std::fs::rename(from, to) {
+            Err(err) if busy(&err) && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
 }
 
 /// 删一个目录。git 的对象文件在 Windows 上是只读的，先去掉只读再删。

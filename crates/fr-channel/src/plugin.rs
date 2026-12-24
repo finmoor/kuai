@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use anyhow::Result;
 use fr_core::forge::{self, Board, CreateAsk, Created, Draft, DraftAsk, Range, RangeAsk, SetAsk};
 use fr_core::i18n::tr;
-use fr_core::library::{self, Intro, Listing};
+use fr_core::library::{self, Intro, ListAsk, Listing, Origin, OriginAsk, ShowAsk};
 use fr_core::plugins::{
     self as api, ConnectAsk, Connected, HostSource, MentionAsk, Mentions, Opener, Options,
     OptionsAsk, Outcome, Progress, RepoWeb, Secrets, SecretsAsk, SourceAsk, SourceSet, Sources,
@@ -162,14 +162,30 @@ impl Connection {
         one_source(self.plugin_hosts_set(set), &set.hosts)
     }
 
-    /// 插件库的目录；`refresh` 是让主机再去取一遍，不然它自己定。
-    pub fn plugin_store(&self, refresh: bool) -> BoxFuture<'static, Result<Listing>> {
-        self.read(library::method::LIST, json!({ "refresh": refresh }))
+    /// 插件库：各个插件源里的插件。
+    pub fn plugin_store(&self, ask: &ListAsk) -> BoxFuture<'static, Result<Listing>> {
+        self.read(library::method::LIST, json!(ask))
     }
 
-    /// 插件 `name` 的说明和更新记录。
-    pub fn plugin_intro(&self, name: &str) -> BoxFuture<'static, Result<Intro>> {
-        self.read(library::method::SHOW, json!({ "name": name }))
+    /// 一个插件的说明和更新记录。
+    pub fn plugin_intro(&self, ask: &ShowAsk) -> BoxFuture<'static, Result<Intro>> {
+        self.read(library::method::SHOW, json!(ask))
+    }
+
+    /// 添加一个插件源：主机读得到插件才加。
+    pub fn add_plugin_source(&self, url: &str) -> BoxFuture<'static, Result<Origin>> {
+        let ask = OriginAsk {
+            url: url.to_string(),
+        };
+        self.read(library::method::ADD, json!(ask))
+    }
+
+    /// 移除一个插件源：从它装的插件留着。
+    pub fn remove_plugin_source(&self, url: &str) -> BoxFuture<'static, Result<()>> {
+        let ask = OriginAsk {
+            url: url.to_string(),
+        };
+        self.read(library::method::REMOVE, json!(ask))
     }
 
     /// 托管平台上的（`plugin.forge.*`）问一样，回的原样交出去：合并请求、检查由界面共用的那一层收。

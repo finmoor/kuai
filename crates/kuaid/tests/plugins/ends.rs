@@ -215,9 +215,7 @@ fn 等人回答时换了新程序_时限接着算_改了规则重新判() {
     }
     // 停在那里等人的，加上允许它的规则就接着做
     home.kuai(&["task", "set", "发布", "--answer", "command make * = allow"]);
-    let run = home.wait("答完", || {
-        Some(work.run(&id)).filter(|run| run["end"] == "ok")
-    });
+    let run = work.answered(&id);
     assert_eq!(run["answered"][0]["do"], "allow", "{run}");
     assert!(run["deadline"].is_null());
 }

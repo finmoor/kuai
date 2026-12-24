@@ -1,5 +1,5 @@
-// 「插件」页的插件库和介绍（照原型 plugin-store.html）。一行一行、按钮、介绍画成什么由核心算（`fr_front::store`），
-// 目录由主机去取（`plugin.store.list`）。
+// 「插件」页的插件库和介绍（照原型 plugin-store.html、plugin-sources.html）。一行一行、按钮、介绍画成什么由核心算
+// （`fr_front::store`），有哪些由主机去各个插件源取（pluginListing.ts）。
 import { signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { Markdown } from "./ChatRows";
@@ -9,13 +9,15 @@ import { Icon } from "./icons";
 import { installAsked, PluginMenuButton } from "./ManagePlugins";
 import { ViewIcon } from "./PluginBlocks";
 import { pluginDialog, pluginRow, updateAsked } from "./PluginDialogs";
-import { installPlugin, loadPlugins, plugins, pluginsBusy, pluginsRaw, works } from "./plugins";
-import { call, can, generation, go, handshake, link } from "./state";
-import { reason } from "./ui";
+import { here, listing, loadListing, NONE, reading } from "./pluginListing";
+import { openSources } from "./PluginSources";
+import { installPlugin, plugins, pluginsBusy, pluginsRaw, works } from "./plugins";
+import { call, can, generation, go, link, narrow } from "./state";
+import { menu, reason } from "./ui";
 
-/** 右边那一格（同公用层 `StoreAct`）。 */
+/** 右边那一格（同公用层 `StoreAct`）；没更新成那一行的按钮也是它：重试、去看各个插件源。 */
 interface StoreAct {
-  act: "" | "install" | "update" | "enable";
+  act: "" | "install" | "update" | "enable" | "refresh" | "sources";
   label: string;
   primary: boolean;
   tone: "" | "busy" | "ok" | "bad";
@@ -23,6 +25,10 @@ interface StoreAct {
 }
 interface StoreRow {
   name: string;
+  /** 哪个插件源里的：装的时候交回去 */
+  source: string;
+  /** 第三方插件源的名字；官方的是空的 */
+  from: string;
   version: string;
   icon: string;
   about: string;
@@ -32,14 +38,23 @@ interface StoreRow {
 }
 interface StoreView {
   tags: { id: string; label: string; count: number }[];
+  /** 按插件源筛选；只有一个源时是空的 */
+  sources: { id: string; label: string; count: number }[];
+  source: string;
   rows: StoreRow[];
   fetched: string;
   stale: string;
+  stale_act: StoreAct;
   failed: string;
+  /** 主机还没取回来过 */
+  waiting: boolean;
   empty: string;
 }
 interface IntroView {
   name: string;
+  source: string;
+  from: string;
+  from_tip: string;
   icon: string;
   version: string;
   resident: string;
@@ -57,66 +72,28 @@ interface IntroView {
   facts: { name: string; value: string; url: string; mono: boolean }[];
 }
 
-/** 主机回的目录原样；还没读到过是空的 */
-const listing = signal("");
-const reading = signal(false);
-/** 搜索的字、选着的用途：看完介绍回来还在 */
+/** 搜索的字、选着的用途和插件源：看完介绍回来还在 */
 const query = signal("");
 const tag = signal("");
+const from = signal("");
 /** 列表滚到哪了 */
 let scrolled = 0;
-
-/** 读目录；`refresh` 是让主机再去取一遍。连不上主机的也写成没读成。 */
-async function load(refresh: boolean): Promise<void> {
-  if (link.value.phase !== "live" || !can("plugins") || reading.value) return;
-  reading.value = true;
-  const fetched = () => (listing.value ? (JSON.parse(listing.value) as { fetched?: number }).fetched : undefined);
-  const last = fetched();
-  try {
-    listing.value = JSON.stringify(await call("plugin.store.list", { refresh }));
-    // 目录换了一份：装着的有没有新版，主机照它又看了一遍
-    if (fetched() !== last) void loadPlugins();
-  } catch (err) {
-    listing.value = JSON.stringify({ ...(listing.value ? (JSON.parse(listing.value) as object) : {}), error: reason(err) });
-  } finally {
-    reading.value = false;
-  }
-}
-
-const NONE = '{"plugins":[]}';
-
-function here(): string {
-  return JSON.stringify({ os: handshake()?.os ?? "", now: Date.now(), zone: -new Date().getTimezoneOffset() });
-}
-
-/** 别的页也要看目录：读一遍。 */
-export function loadStore(): void {
-  void load(false);
-}
-
-/** 目录里认得托管平台 `forge`（平台的名字）的插件；没有、还没读到目录是空的。 */
-export function forgePlugin(forge: string): string {
-  type Item = { name: string; blocked?: string; offers?: { kind: string; name: string }[] };
-  const { plugins = [] } = JSON.parse(listing.value || NONE) as { plugins?: Item[] };
-  const knows = (one: Item) => one.offers?.some((offer) => offer.kind === "forge" && offer.name === forge);
-  return plugins.find((one) => !one.blocked && knows(one))?.name ?? "";
-}
 
 /** 进来时、重连上：读一遍（主机自己定要不要真的去取）。 */
 function useListing(): void {
   const live = link.value.phase === "live";
   useEffect(() => {
-    void load(false);
+    void loadListing(false);
   }, [live, generation.value]);
 }
 
-function run(name: string, act: StoreAct["act"]): void {
-  if (act === "install") void installPlugin(name);
+function run(name: string, source: string, act: StoreAct["act"]): void {
+  if (act === "install") void installPlugin(name, source);
   if (act === "update") void updateAsked(name);
   if (act === "enable") pluginDialog("enable", name);
 }
 
-function ActCell(props: { name: string; act: StoreAct; big?: boolean }) {
+function ActCell(props: { name: string; source: string; act: StoreAct; big?: boolean }) {
   const { act, big } = props;
   if (!act.label) return null;
   if (act.act) {
@@ -126,7 +103,7 @@ function ActCell(props: { name: string; act: StoreAct; big?: boolean }) {
         disabled={link.value.phase !== "live" || pluginsBusy.value}
         onClick={(event) => {
           event.stopPropagation();
-          run(props.name, act.act);
+          run(props.name, props.source, act.act);
         }}
       >
         {act.label}
@@ -142,22 +119,49 @@ function ActCell(props: { name: string; act: StoreAct; big?: boolean }) {
   );
 }
 
-/** 插件库的页头右边：什么时候的，刷新。 */
+/** 插件库的页头右边：什么时候的，刷新，插件源。 */
 export function StoreTools() {
   const live = link.value.phase === "live";
   const view = listing.value ? draw() : null;
   return (
     <>
       {view?.fetched && <small class="pls-when">{view.fetched}</small>}
-      <button class="ib sm" title={view?.fetched ? `${t("刷新")}\n${view.fetched}` : t("刷新")} aria-label={t("刷新")} disabled={!live || reading.value} onClick={() => void load(true)}>
+      <button class="ib sm" title={view?.fetched ? `${t("刷新")}\n${view.fetched}` : t("刷新")} aria-label={t("刷新")} disabled={!live || reading.value} onClick={() => void loadListing(true)}>
         {reading.value && listing.value ? <i class="spin sm" /> : <Icon name="rotate" />}
       </button>
+      {narrow.value ? (
+        <button class="ib sm" title={t("插件源…")} aria-label={t("插件源…")} disabled={!live} onClick={openSources}>
+          <Icon name="folderGit" />
+        </button>
+      ) : (
+        <button class="btn sm" disabled={!live} onClick={openSources}>
+          {t("插件源…")}
+        </button>
+      )}
     </>
   );
 }
 
 function draw(): StoreView {
-  return JSON.parse(plugin_store(listing.value || NONE, pluginsRaw.value || NONE, JSON.stringify(works.value), here(), query.value, tag.value)) as StoreView;
+  return JSON.parse(plugin_store(listing.value || NONE, pluginsRaw.value || NONE, JSON.stringify(works.value), here(), query.value, tag.value, from.value)) as StoreView;
+}
+
+/** 只看一个插件源里的。 */
+function SourcePick(props: { view: StoreView }) {
+  const { sources, source } = props.view;
+  if (sources.length === 0) return null;
+  const items = sources.map((one) => ({
+    text: one.label,
+    on: one.id === source,
+    trail: one.id ? String(one.count) : "",
+    run: () => (from.value = one.id),
+  }));
+  return (
+    <button class="btn sm pickb pls-pick" title={t("插件源")} onClick={(event) => menu(event.currentTarget, items, { end: true, min: 200 })}>
+      <span class="tx">{sources.find((one) => one.id === source)?.label}</span>
+      <Icon name="down" />
+    </button>
+  );
 }
 
 export function StoreList() {
@@ -191,7 +195,7 @@ export function StoreList() {
         <b>{t("无法加载插件库")}</b>
         <p>{view.failed}</p>
         <div class="sbtns">
-          <button class="btn sm pri" disabled={!live || reading.value} onClick={() => void load(true)}>
+          <button class="btn sm pri" disabled={!live || reading.value} onClick={() => void loadListing(true)}>
             {reading.value ? t("正在读取…") : t("重试")}
           </button>
           <button class="btn sm" disabled={!live} onClick={() => void installAsked()}>
@@ -207,8 +211,12 @@ export function StoreList() {
         <div class="pls-warn">
           <Icon name="triangleAlert" />
           <span>{view.stale}</span>
-          <button class="btn sm" disabled={!live || reading.value} onClick={() => void load(true)}>
-            {t("重试")}
+          <button
+            class="btn sm"
+            disabled={!live || (reading.value && view.stale_act.act !== "sources")}
+            onClick={() => (view.stale_act.act === "sources" ? openSources() : void loadListing(true))}
+          >
+            {view.stale_act.label}
           </button>
         </div>
       )}
@@ -239,14 +247,15 @@ export function StoreList() {
             </button>
           ))}
         </div>
+        <SourcePick view={view} />
       </div>
       <div class="tbl2 aitbl pls-tbl">
-        {view.empty && <div class="ai-msg">{view.empty}</div>}
+        {view.waiting ? <div class="ai-msg">{t("正在读取…")}</div> : view.empty && <div class="ai-msg">{view.empty}</div>}
         {view.rows.map((row) => {
-          const open = () => go(introUrl("store", row.name));
+          const open = () => go(introUrl("store", row.name, row.from));
           return (
             <div
-              key={row.name}
+              key={`${row.source} ${row.name}`}
               class="trw pls-r"
               role="button"
               tabIndex={0}
@@ -264,6 +273,11 @@ export function StoreList() {
                 <span class="pls-n">
                   <b>{row.name}</b>
                   <code>{row.version}</code>
+                  {row.from && (
+                    <span class="plg-chip pls-from" title={row.source}>
+                      {row.from}
+                    </span>
+                  )}
                 </span>
                 <small class={row.failed ? "bad" : ""} title={row.about}>
                   {row.about}
@@ -273,7 +287,7 @@ export function StoreList() {
                 {row.kinds}
               </span>
               <span class="pls-a">
-                <ActCell name={row.name} act={row.act} />
+                <ActCell name={row.name} source={row.source} act={row.act} />
               </span>
             </div>
           );
@@ -283,25 +297,34 @@ export function StoreList() {
   );
 }
 
-/** 介绍的网址；`from` 是从哪一页来的（返回到那一页）。 */
-export function introUrl(from: "store" | "installed", name: string): string {
-  return `/manage/plugins/${from}/${encodeURIComponent(name)}`;
+/** 介绍的网址；`from` 是从哪一页来的（返回到那一页），`source` 是第三方插件源里的写它的名字或地址。 */
+export function introUrl(from: "store" | "installed", name: string, source = ""): string {
+  const ask = source ? `?${new URLSearchParams({ source })}` : "";
+  return `/manage/plugins/${from}/${encodeURIComponent(name)}${ask}`;
 }
 
-/** 说明和更新记录：主机回的原样，照名字、装着的版本记着（更新以后再读一次） */
+/** 说明和更新记录：主机回的原样，照名字、插件源、装着的版本记着（更新以后再读一次） */
 const intros = signal<Record<string, { raw: string; error: string }>>({});
 
-export function PluginIntro(props: { name: string; from: "store" | "installed" }) {
+export function PluginIntro(props: { name: string; source: string; from: "store" | "installed" }) {
   const { name } = props;
   useListing();
   const live = link.value.phase === "live";
-  const row = pluginRow(name);
-  const key = `${name} ${row?.version ?? ""}`;
+  const drawn = (intro: string) =>
+    JSON.parse(
+      plugin_intro(name, props.source, listing.value || NONE, pluginsRaw.value || NONE, JSON.stringify(works.value), here(), intro),
+    ) as IntroView | null;
+  const bare = drawn("");
+  // 装着的可能是同名的另一个
+  const row = bare?.installed ? pluginRow(name) : undefined;
+  const key = bare ? `${name} ${bare.source} ${row?.version ?? ""}` : "";
+  // 装着的读它自己的：它的源可能已经移除了
+  const source = row ? "" : (bare?.source ?? "");
   useEffect(() => {
-    if (!live || !can("plugins")) return;
+    if (!live || !can("plugins") || !key) return;
     let gone = false;
     const put = (raw: string, error: string) => !gone && (intros.value = { ...intros.value, [key]: { raw, error } });
-    call("plugin.store.show", { name }).then(
+    call("plugin.store.show", { name, source }).then(
       (got) => put(JSON.stringify(got), ""),
       (err) => put(intros.value[key]?.raw ?? "", reason(err)),
     );
@@ -310,9 +333,7 @@ export function PluginIntro(props: { name: string; from: "store" | "installed" }
     };
   }, [key, live, generation.value]);
   const got = intros.value[key];
-  const view = JSON.parse(
-    plugin_intro(name, listing.value || NONE, pluginsRaw.value || NONE, JSON.stringify(works.value), here(), got?.raw ?? ""),
-  ) as IntroView | null;
+  const view = got?.raw ? drawn(got.raw) : bare;
   const back = props.from === "store" ? "/manage/plugins/store" : "/manage/plugins";
   const top = (
     <button class="btn sm ghost pls-back" onClick={() => go(back)}>
@@ -344,12 +365,17 @@ export function PluginIntro(props: { name: string; from: "store" | "installed" }
             <b>{view.name}</b>
             <code>{view.version}</code>
             {view.resident && <span class="plg-chip">{view.resident}</span>}
+            {view.from && (
+              <span class="plg-chip pls-from" title={view.from_tip}>
+                {view.from}
+              </span>
+            )}
             {view.state && <span class={`plg-chip ${view.tone}`}>{view.state}</span>}
           </div>
           <p>{view.about}</p>
         </div>
         <div class="pls-ia">
-          <ActCell name={name} act={view.act} big />
+          <ActCell name={name} source={view.source} act={view.act} big />
           {row?.settings && (
             <button class="btn" disabled={!live || pluginsBusy.value} onClick={() => pluginDialog("settings", name)}>
               {t("设置")}

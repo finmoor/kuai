@@ -29,13 +29,151 @@ use super::path::absolute;
 /// `kuai plugin call` 问一句最多等这么久
 const LIMIT: Duration = Duration::from_secs(120);
 
+/// 查一个插件的结果。
+struct Report {
+    manifest: Manifest,
+    digest: String,
+    /// 给人看的几行
+    lines: Vec<String>,
+    /// 写错了的
+    mistakes: Vec<String>,
+    /// 缺的外部程序
+    missing: Vec<String>,
+    /// 用了、没有声明的
+    undeclared: Vec<String>,
+    samples: usize,
+    /// 认得和记的不一样的样本：名字、哪里不一样
+    wrong: Vec<(String, String)>,
+}
+
+impl Report {
+    fn ok(&self) -> bool {
+        self.wrong.is_empty() && self.mistakes.is_empty()
+    }
+
+    fn json(&self) -> Value {
+        let wrong: Vec<Value> = (self.wrong.iter())
+            .map(|(name, why)| json!({ "sample": name, "why": why }))
+            .collect();
+        json!({
+            "name": self.manifest.name,
+            "version": self.manifest.version,
+            "digest": self.digest,
+            "mistakes": self.mistakes,
+            "missing": self.missing,
+            "undeclared": self.undeclared,
+            "samples": self.samples,
+            "wrong": wrong,
+            "ok": self.ok(),
+        })
+    }
+
+    fn print(&self) {
+        for line in &self.lines {
+            outln!("{line}");
+        }
+        for (name, why) in &self.wrong {
+            outln!("  {name}{}{why}", tr("："));
+        }
+    }
+}
+
 /// `kuai plugin check <目录>`：读清单（写错名字的键、用不了的图标也找出来）、算摘要、起一次握手，再拿样本
-/// 核对认画面的结果。
+/// 核对认画面的结果。目录是插件源的仓库的，里面的一个个查。
 pub fn check(ctx: &Ctx, dir: &str) -> Result<()> {
     let dir = PathBuf::from(absolute(dir));
-    let manifest = crate::native::read_manifest(&dir).map_err(out::failed)?;
-    let digest = crate::native::digest(&dir).map_err(out::failed)?;
-    let mut mistakes = crate::native::lint::wrong(&dir, &manifest);
+    let several = crate::native::several(&dir);
+    if !dir.join(crate::native::MANIFEST).is_file() && !several.is_empty() {
+        return check_all(ctx, &several);
+    }
+    let report = look(&dir).map_err(out::failed)?;
+    if ctx.json {
+        out::json(&report.json())?;
+    } else if !ctx.quiet {
+        report.print();
+    }
+    if !report.wrong.is_empty() {
+        return Err(out::failed(tr("样本的识别结果与记录的不一致")));
+    }
+    match report.mistakes.is_empty() {
+        true => Ok(()),
+        false => Err(out::failed(report.mistakes.join("\n"))),
+    }
+}
+
+/// 插件源里的各个插件：除了一个个查，还看插件库里要列的几样写对没有。
+fn check_all(ctx: &Ctx, dirs: &[PathBuf]) -> Result<()> {
+    let (mut all, mut bad) = (Vec::new(), 0);
+    for dir in dirs {
+        let name = (dir.file_name().unwrap_or_default()).to_string_lossy();
+        let (value, wrong) = match look(dir) {
+            Ok(mut report) => {
+                report.mistakes.extend(shelved(dir, &report.manifest));
+                let samples =
+                    (report.wrong.iter()).map(|(sample, why)| format!("{sample}{}{why}", tr("：")));
+                let wrong: Vec<String> = samples.chain(report.mistakes.iter().cloned()).collect();
+                (report.json(), wrong)
+            }
+            Err(err) => (
+                json!({ "name": name, "mistakes": [err], "ok": false }),
+                vec![err],
+            ),
+        };
+        bad += usize::from(!wrong.is_empty());
+        if !ctx.json && !ctx.quiet {
+            match wrong.is_empty() {
+                true => outln!("{name}{}{}", tr("："), tr("通过")),
+                false => outln!("{name}{}", tr("：")),
+            }
+            for line in wrong.iter().flat_map(|one| one.lines()) {
+                outln!("  {line}");
+            }
+        }
+        all.push(value);
+    }
+    if ctx.json {
+        out::json(&json!({ "plugins": all, "ok": bad == 0 }))?;
+    }
+    match bad {
+        0 => Ok(()),
+        bad => Err(out::failed(tf!(
+            "{total} 个插件中有 {bad} 个未通过检查",
+            total = dirs.len(),
+            bad
+        ))),
+    }
+}
+
+/// 插件源里 `dir` 这个插件写错了的：目录名、介绍、更新记录，插件库里照它们列。
+fn shelved(dir: &Path, manifest: &Manifest) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let name = (dir.file_name().unwrap_or_default()).to_string_lossy();
+    if name != manifest.name {
+        wrong.push(tf!(
+            "插件的名称（{manifest}）与目录名（{dir}）不一致",
+            manifest = manifest.name.as_str(),
+            dir = name
+        ));
+    }
+    if manifest.about.is_empty() {
+        wrong.push(tr("清单未写介绍（about）").to_string());
+    }
+    let changes = std::fs::read_to_string(dir.join(crate::native::CHANGES)).unwrap_or_default();
+    match fr_core::library::changes(&changes).first() {
+        Some(release) if release.version != manifest.version => wrong.push(tf!(
+            "更新记录中最新的版本（{release}）与清单中的版本（{version}）不一致",
+            release = release.version.as_str(),
+            version = manifest.version.as_str()
+        )),
+        _ => {}
+    }
+    wrong
+}
+
+fn look(dir: &Path) -> std::result::Result<Report, String> {
+    let manifest = crate::native::read_manifest(dir)?;
+    let digest = crate::native::digest(dir)?;
+    let mut mistakes = crate::native::lint::wrong(dir, &manifest);
     let mut lines = vec![tf!(
         "清单：{name} {version}",
         name = manifest.name.as_str(),
@@ -49,24 +187,24 @@ pub fn check(ctx: &Ctx, dir: &str) -> Result<()> {
     let path = crate::native::search_path();
     let missing = crate::native::missing(manifest.uses.as_ref(), path.as_deref());
     lines.extend(fr_core::uses::absent(&missing));
-    let undeclared = crate::native::lint::undeclared(&dir, &manifest);
+    let undeclared = crate::native::lint::undeclared(dir, &manifest);
     lines.extend(undeclared.iter().cloned());
     if !manifest.runnable() {
         // `run` 写错了地方、写错了名字的，上面已经找出来了
         mistakes.insert(0, tr("清单未写明如何运行（run）").to_string());
-        return Err(out::failed(mistakes.join("\n")));
+        return Err(mistakes.join("\n"));
     }
-    let samples = samples(&dir);
+    let samples = samples(dir);
     let wrong = match manifest.run.is_empty() {
         true => {
             lines.push(tr("仅含声明，无需运行").to_string());
             Vec::new()
         }
         false => {
-            let probe = Probe::start(&manifest, &dir, |_, _| {}).map_err(out::failed)?;
+            let probe = Probe::start(&manifest, dir, |_, _| {})?;
             // 照没填过设置的样子起：清单里的默认值
             let settings = form::filled(&manifest.settings, &form::Values::new());
-            let answer = probe.handshake(settings).map_err(out::failed)?;
+            let answer = probe.handshake(settings)?;
             lines.push(tr("握手：通过").to_string());
             let unmet = crate::native::lint::unmet(&manifest, answer.methods.as_deref());
             mistakes.extend(unmet.iter().map(|one| one.say()));
@@ -80,33 +218,16 @@ pub fn check(ctx: &Ctx, dir: &str) -> Result<()> {
             wrong = wrong.len()
         ));
     }
-    if ctx.json {
-        out::json(&json!({
-            "name": manifest.name,
-            "version": manifest.version,
-            "digest": digest,
-            "mistakes": mistakes,
-            "missing": missing,
-            "undeclared": undeclared,
-            "samples": samples.len(),
-            "wrong": wrong.iter().map(|(name, why)| json!({ "sample": name, "why": why })).collect::<Vec<_>>(),
-            "ok": wrong.is_empty() && mistakes.is_empty(),
-        }))?;
-    } else if !ctx.quiet {
-        for line in lines {
-            outln!("{line}");
-        }
-        for (name, why) in &wrong {
-            outln!("  {name}{}{why}", tr("："));
-        }
-    }
-    if !wrong.is_empty() {
-        return Err(out::failed(tr("样本的识别结果与记录的不一致")));
-    }
-    match mistakes.is_empty() {
-        true => Ok(()),
-        false => Err(out::failed(mistakes.join("\n"))),
-    }
+    Ok(Report {
+        manifest,
+        digest,
+        lines,
+        mistakes,
+        missing,
+        undeclared,
+        samples: samples.len(),
+        wrong,
+    })
 }
 
 /// `kuai plugin call <目录> <方法> [<参数>] …`：起目录里的插件，照先后问几句，写出回答。它问 kuaid 的在这里答：

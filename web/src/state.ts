@@ -1006,8 +1006,8 @@ export type Route =
   /** 插件的页面：`plugin/id` 是哪一个，`item` 是左栏选着的 */
   | { page: "plugin"; plugin: string; id: string; item?: string }
   /** 管理此主机：`section` 是哪一节，没有是左栏（窄屏）；`repo` 是看哪个仓库的工作树设置（同 Git 页）；`view`
-   *  是「插件」页的哪一半，`plugin` 是看哪个插件的介绍 */
-  | { page: "manage"; section?: ManageSection; repo?: string; view?: "store" | "installed"; plugin?: string };
+   *  是「插件」页的哪一半，`plugin` 是看哪个插件的介绍，`source` 是第三方插件源里的（源的名字或地址） */
+  | { page: "manage"; section?: ManageSection; repo?: string; view?: "store" | "installed"; plugin?: string; source?: string };
 
 /** Git 页的几种主区：本地修改、所有提交、比较、文件历史、逐行追溯、合并冲突、找回提交、整理、子仓库、工作树、合并请求 */
 export type GitView = "changes" | "log" | "compare" | "file" | "blame" | "merge" | "recover" | "curate" | "subrepos" | "worktrees" | "requests";
@@ -1092,13 +1092,14 @@ export function parse(address: string): Route {
         : home(query);
     case "manage":
       // `/manage/<一节>`，`/manage/repos/<仓库>` 是它的工作树设置，`/manage/plugins/store` 是插件库、后面跟名字的
-      // 是介绍；手机改在设置里了
+      // 是介绍（`?source=<插件源>`）；手机改在设置里了
       if (parts[1] === "phones") return { page: "settings", section: "phones" };
       return {
         page: "manage",
         section: MANAGE_SECTIONS.find((one) => one === parts[1]),
         repo: parts[1] === "repos" ? parts[2] : undefined,
-        ...(parts[1] === "plugins" && (parts[2] === "store" || parts[2] === "installed") ? { view: parts[2], plugin: parts[3] } : {}),
+        ...(parts[1] === "plugins" && (parts[2] === "store" || parts[2] === "installed") ? { view: parts[2], plugin: parts[3], source: new URLSearchParams(query).get("source") ?? undefined }
+          : {}),
       };
     case "ssh":
       // `/ssh/new?group=<分组>`、`/ssh/edit/<主机>`、`/ssh/t/<主机>/<n>`（`/files` 是它的文件，`/web` 是它的网页）

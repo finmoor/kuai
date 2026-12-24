@@ -292,6 +292,25 @@ pub fn reason(stderr: &str) -> &str {
         .unwrap_or(first)
 }
 
+/// [`reason`] 写成一句，末尾没有句号：认得出的说是怎么回事，别的是 git 的原话。
+pub fn explain(stderr: &str) -> String {
+    let said = reason(stderr);
+    let lower = said.to_lowercase();
+    let has = |words: &[&str]| words.iter().all(|word| lower.contains(word));
+    // GitHub 对没有的仓库先问用户名：说「认证失败」会让人去查密码，其实多半是地址写错了
+    let missing = has(&["repository", "not found"])
+        || has(&["does not appear to be a git repository"])
+        || has(&["could not read username"]);
+    let known = match missing {
+        true => Some(tr("未找到仓库。请检查地址和访问权限。")),
+        false => crate::git_hint::explain(said),
+    };
+    let heads = ["fatal: ", "error: ", "remote: "];
+    let plain = heads.iter().find_map(|head| said.strip_prefix(head));
+    let text = known.or(plain).unwrap_or(said);
+    text.trim_end_matches(['。', '.']).to_string()
+}
+
 /// 在指定仓库里执行一条 git 命令，返回标准输出的原始字节；退出码不为 0 时报错。
 pub fn run(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = command(repo, args)
@@ -309,6 +328,30 @@ pub fn run(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
         );
     }
     Ok(out.stdout)
+}
+
+#[cfg(test)]
+mod explain_tests {
+    use super::explain;
+
+    #[test]
+    fn 仓库访问不了的写成一句_认不出的是原话() {
+        let missing = "未找到仓库。请检查地址和访问权限";
+        for said in [
+            "remote: Repository not found.\nfatal: repository 'https://github.com/a/b/' not found",
+            "fatal: repository 'https://git.acme.dev/a/b/' not found",
+            "Cloning into 'b'...\nfatal: '/srv/b' does not appear to be a git repository",
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+        ] {
+            assert_eq!(explain(said), missing, "{said}");
+        }
+        let away = "fatal: unable to access 'https://h/': Could not resolve host: h";
+        assert_eq!(
+            explain(away),
+            "无法连接远程仓库。请检查网络、代理和远程地址"
+        );
+        assert_eq!(explain("warning: x\nfatal: 奇怪的错误.\n"), "奇怪的错误");
+    }
 }
 
 #[cfg(test)]

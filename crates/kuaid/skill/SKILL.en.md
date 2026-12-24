@@ -241,7 +241,8 @@ Plugins add features to Kuai: more AI programs, file previews, connection types,
 ```sh
 kuai plugin list | show <plugin>                    # Installed plugins and what each provides
 kuai plugin search [<text>] [--refresh]             # Plugins in the library; show also works for those not installed
-kuai plugin add <name, directory, or git URL> | enable <plugin> | disable <plugin>   # A plugin runs only after it is enabled
+kuai plugin add <name, directory, or git URL> | enable <plugin> | disable <plugin>   # A plugin runs only after it is enabled; add --source <source> if several sources have the name
+kuai plugin source list | add <git URL> | remove <source>   # Where library plugins come from: the official source is built in; Kuai does not review others, so add one only at the user's request
 kuai plugin outdated | update <plugin> | remove <plugin> [--data]
 kuai plugin config <plugin> [<name>=<value>…]       # View or fill in settings
 kuai plugin commands [<place>]                      # Menu commands; to run one:

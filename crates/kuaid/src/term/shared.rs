@@ -80,6 +80,18 @@ pub fn end(job: HANDLE) {
     }
 }
 
+/// 等作业里的退干净，最多两秒：结束了、还没退完的占着自己的目录。放过的那些不会退，由它们去。
+pub fn settle(job: HANDLE) {
+    let mut left = members(job).len();
+    for _ in 0..100 {
+        if left == 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        left = members(job).len();
+    }
+}
+
 /// 结束作业里的一个程序。号可能刚被别的程序用了：在这个作业里的才结束。
 fn end_one(job: HANDLE, pid: u32) {
     // SAFETY: 句柄用完关掉

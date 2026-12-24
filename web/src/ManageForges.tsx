@@ -22,7 +22,8 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { pluginRow } from "./PluginDialogs";
 import { formCells, FormRow, formSubmit, PluginForm, sourceOf, typedOf, type Typed } from "./PluginForm";
-import { forgePlugin, introUrl, loadStore } from "./PluginStore";
+import { forgePlugin, loadListing } from "./pluginListing";
+import { introUrl } from "./PluginStore";
 import { loadPlugins } from "./plugins";
 import { generation, go, link, narrow } from "./state";
 import { autofocus, confirm, Dialog, menu, reason } from "./ui";
@@ -67,10 +68,10 @@ function useSite(open: SiteDialog, host: string) {
 /** 只能打开网页的平台，插件库里有认得它的插件：没装的去装，装着没启用的去管理。 */
 function pluginFor(kind?: ForgeKind): { name: string; had: boolean; url: string } | null {
   if (!kind || (kind.features?.length ?? 0) > 0) return null;
-  const name = forgePlugin(kind.name);
-  if (!name) return null;
-  const had = !!pluginRow(name);
-  return { name, had, url: introUrl(had ? "installed" : "store", name) };
+  const one = forgePlugin(kind.name);
+  if (!one) return null;
+  const had = !!pluginRow(one.name);
+  return { name: one.name, had, url: had ? introUrl("installed", one.name) : introUrl("store", one.name, one.source) };
 }
 
 /** 只能打开网页的平台说一声。 */
@@ -101,7 +102,7 @@ function OnlyWeb(props: { kind?: ForgeKind; onLeave: () => void }) {
 function SiteForm(props: { open: SiteDialog; close: (forge: string | null) => void }) {
   const { open, close } = props;
   const fresh = open.kind === "add";
-  useEffect(loadStore, []);
+  useEffect(() => void loadListing(false), []);
   const [host, setHost] = useState(open.host);
   const form = useSite(open, host);
   const [waiting, setWaiting] = useState(false);
@@ -306,7 +307,7 @@ export function ForgesSection() {
     if (!live) return;
     void loadForges().then((now) => now && loadForges(true));
     void loadPlugins();
-    loadStore();
+    void loadListing(false);
   }, [live, generation.value]);
   const now = board.value;
   const off = !live;

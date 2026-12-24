@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex, Weak};
 
 use fr_channel::Connection;
 use fr_core::i18n::tr;
-use fr_core::library::{Intro, Listing};
+use fr_core::library::{Intro, ListAsk, Listing, ShowAsk};
 use fr_core::plugins::{Named, Plugins, Source, Using, method};
 use fr_core::tf;
-use fr_front::store::{self, IntroView, StoreAsk, StoreHere, StoreView, StoreWork};
+use fr_front::store::{self, IntroView, SourceRow, StoreAsk, StoreHere, StoreView, StoreWork};
 use serde_json::{Value, json};
 
 use crate::app::{Core, CoreError, Inner};
@@ -40,7 +40,7 @@ struct State {
     /// 正在读目录
     reading: bool,
     works: Vec<StoreWork>,
-    /// 说明和更新记录，照「名字 版本」记着；读不到的是原因
+    /// 说明和更新记录，照「名字 插件源 版本」记着；读不到的是原因
     intros: HashMap<String, Result<Intro, String>>,
 }
 
@@ -57,18 +57,14 @@ pub struct StoreIntro {
 }
 
 impl State {
-    /// 开始装、开始更新 `name`；已经在做的回 false。
-    fn begin(&mut self, name: &str, update: bool) -> bool {
-        let busy = |work: &StoreWork| work.name == name && work.error.is_empty();
+    /// 开始装、开始更新一个；已经在做的回 false。
+    fn begin(&mut self, work: StoreWork) -> bool {
+        let busy = |one: &StoreWork| one.name == work.name && one.error.is_empty();
         if self.works.iter().any(busy) {
             return false;
         }
-        self.settle(name, None);
-        self.works.push(StoreWork {
-            name: name.to_string(),
-            update,
-            error: String::new(),
-        });
+        self.settle(&work.name, None);
+        self.works.push(work);
         true
     }
 
@@ -78,18 +74,17 @@ impl State {
         self.works.extend(failed);
     }
 
-    /// 目录换了一份的回 true。没读成的留着上次的内容，写上原因。
+    /// 内容换了一份的回 true。没读成的留着上次的，写上原因。
     fn take(&mut self, got: Result<Listing, String>) -> bool {
         self.reading = false;
-        let last = self.listing.as_ref().map(|listing| listing.fetched);
         match got {
             Ok(listing) => {
-                let fresh = last != Some(listing.fetched);
+                let fresh = listing.moved(self.listing.as_ref());
                 self.listing = Some(listing);
                 fresh
             }
             Err(error) => {
-                self.listing.get_or_insert_default().error = error;
+                self.listing.get_or_insert_default().fail(&error);
                 false
             }
         }
@@ -120,10 +115,11 @@ impl State {
         Some(list)
     }
 
-    fn intro_key(&self, name: &str) -> String {
+    fn intro_key(&self, name: &str, source: &str) -> String {
         let plugins = self.plugins.iter().flat_map(|all| &all.plugins);
         let version = plugins.into_iter().find(|one| one.name == name);
-        format!("{name} {}", version.map_or("", |one| one.version.as_str()))
+        let version = version.map_or("", |one| one.version.as_str());
+        format!("{name} {source} {version}")
     }
 }
 
@@ -166,18 +162,28 @@ impl PluginStore {
         }
     }
 
-    /// 装、更新一个：别的按钮不用等它。没成的原因写在那一行。
-    fn work(&self, name: String, update: bool, method: &str, params: Value) {
-        if !self.change(|state| state.begin(&name, update)) {
+    /// 装、更新一个：别的按钮不用等它。没成的原因写在那一行。`source` 见 [`StoreWork::source`]。
+    fn work(&self, name: String, source: String, method: &str, params: Value) {
+        let work = StoreWork {
+            name,
+            source,
+            update: method == method::UPDATE,
+            error: String::new(),
+        };
+        if !self.change(|state| state.begin(work.clone())) {
             return;
         }
         let got = self.run(method, params);
         let failed = got.err().map(|err| StoreWork {
-            name: name.clone(),
-            update,
             error: err.to_string(),
+            ..work.clone()
         });
-        self.change(|state| state.settle(&name, failed));
+        self.change(|state| state.settle(&work.name, failed));
+    }
+
+    /// 读一遍插件库。
+    fn shelf(&self, ask: ListAsk) -> anyhow::Result<Listing> {
+        runtime().block_on(self.conn()?.plugin_store(&ask))
     }
 
     fn here(&self, zone: i32) -> StoreHere {
@@ -226,21 +232,57 @@ impl PluginStore {
         self.state.lock().unwrap().reading
     }
 
-    /// 读插件库的目录；`now` 是让主机马上再去取一遍，不然由它定。没读成的写在内容里。
+    /// 读插件库；`now` 是让主机马上再去取一遍，不然由它定。没读成的写在内容里。头一次先画主机手上的，再照常
+    /// 读：有的插件源很慢。
     pub fn read(&self, now: bool) {
         let begun = self.change(|state| !std::mem::replace(&mut state.reading, true));
         if !begun {
             return;
         }
-        let got = (self.conn()).and_then(|conn| runtime().block_on(conn.plugin_store(now)));
-        // 目录换了一份：装着的有没有新版，主机照它又看了一遍
+        let first = self.state.lock().unwrap().listing.is_none();
+        let kept = ListAsk {
+            kept: true,
+            ..ListAsk::default()
+        };
+        if first && let Ok(listing) = self.shelf(kept) {
+            self.change(|state| state.listing.get_or_insert(listing).sources.len());
+        }
+        let got = self.shelf(ListAsk {
+            refresh: now,
+            ..ListAsk::default()
+        });
+        // 内容换了一份：装着的有没有新版，主机照它又看了一遍
         if self.change(|state| state.take(got.map_err(|err| format!("{err:#}")))) {
             let _ = self.refresh();
         }
     }
 
-    /// 插件库画成什么；目录还没读到过是空的。`zone` 是比世界时早几分钟。
-    pub fn view(&self, query: String, tag: String, zone: i32) -> Option<StoreView> {
+    /// 插件源各是什么样；还没读到过是空的。
+    pub fn sources(&self, zone: i32) -> Vec<SourceRow> {
+        let here = self.here(zone);
+        let state = self.state.lock().unwrap();
+        let (listing, none) = (state.listing.as_ref(), Plugins::default());
+        let plugins = state.plugins.as_ref().unwrap_or(&none);
+        listing.map_or_else(Vec::new, |all| store::source_rows(all, plugins, &here))
+    }
+
+    /// 添加插件源 `url`：主机读得到插件才加，读不到的报原因。
+    pub fn add_source(&self, url: String) -> Result<(), CoreError> {
+        runtime().block_on(self.conn()?.add_plugin_source(&url))?;
+        self.read(false);
+        Ok(())
+    }
+
+    /// 移除插件源 `url`：从它装的插件留着。
+    pub fn remove_source(&self, url: String) -> Result<(), CoreError> {
+        runtime().block_on(self.conn()?.remove_plugin_source(&url))?;
+        self.read(false);
+        Ok(())
+    }
+
+    /// 插件库画成什么；目录还没读到过是空的。`source` 是选着的插件源（地址，空的是全部），`zone` 是比世界时
+    /// 早几分钟。
+    pub fn view(&self, query: String, tag: String, source: String, zone: i32) -> Option<StoreView> {
         let here = self.here(zone);
         let state = self.state.lock().unwrap();
         let none = Plugins::default();
@@ -251,58 +293,62 @@ impl PluginStore {
             &here,
             &query,
             &tag,
+            &source,
         ))
     }
 
-    /// 读插件 `name` 的说明和更新记录；读过这一版的不再读。
-    pub fn read_intro(&self, name: String) {
+    /// 读插件源 `source`（空的先看装着的）里插件 `name` 的说明和更新记录；读过这一版的不再读。
+    pub fn read_intro(&self, name: String, source: String) {
         let key = {
             let state = self.state.lock().unwrap();
-            let key = state.intro_key(&name);
+            let key = state.intro_key(&name, &source);
             if matches!(state.intros.get(&key), Some(Ok(_))) {
                 return;
             }
             key
         };
         let got = (self.conn())
-            .and_then(|conn| runtime().block_on(conn.plugin_intro(&name)))
+            .and_then(|conn| runtime().block_on(conn.plugin_intro(&ShowAsk { name, source })))
             .map_err(|err| format!("{err:#}"));
         self.change(|state| state.intros.insert(key, got));
     }
 
-    /// 插件 `name` 的介绍；插件库里没有、也没装着是空的。
-    pub fn intro(&self, name: String, zone: i32) -> Option<StoreIntro> {
+    /// 插件源 `source`（空的先看装着的）里插件 `name` 的介绍；插件库里没有、也没装着是空的。
+    pub fn intro(&self, name: String, source: String, zone: i32) -> Option<StoreIntro> {
         let here = self.here(zone);
         let state = self.state.lock().unwrap();
         let (none, empty) = (Plugins::default(), Listing::default());
         let plugins = state.plugins.as_ref().unwrap_or(&none);
-        let got = state.intros.get(&state.intro_key(&name));
+        let got = state.intros.get(&state.intro_key(&name, &source));
         let view = store::intro_view(
             &name,
+            &source,
             state.listing.as_ref().unwrap_or(&empty),
             plugins,
             &state.works,
             &here,
             got.and_then(|got| got.as_ref().ok()),
         )?;
+        let installed = view.installed;
         Some(StoreIntro {
             view,
             waiting: got.is_none(),
             error: (got.and_then(|got| got.as_ref().err()))
                 .cloned()
                 .unwrap_or_default(),
-            line: (state.installed())
+            line: (state.installed().filter(|_| installed))
                 .and_then(|all| all.plugins.into_iter().find(|line| line.name == name)),
         })
     }
 
-    /// 装插件库里的 `name`。
-    pub fn install(&self, name: String) {
+    /// 装插件源 `source` 里的 `name`。
+    pub fn install(&self, name: String, source: String) {
         let ask = Source {
             store: name.clone(),
+            source: source.clone(),
             ..Source::default()
         };
-        self.work(name, false, method::ADD, json!(ask));
+        self.work(name, source, method::ADD, json!(ask));
     }
 
     pub fn update(&self, name: String) {
@@ -310,7 +356,7 @@ impl PluginStore {
             name: name.clone(),
             ..Source::default()
         };
-        self.work(name, true, method::UPDATE, json!(ask));
+        self.work(name, String::new(), method::UPDATE, json!(ask));
     }
 
     /// 安装：`source` 是主机上的目录或 git 地址。装上是「未确认」。
@@ -387,11 +433,25 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fr_core::library::{OFFICIAL, Origin};
 
     fn listing(fetched: u64) -> Listing {
         Listing {
-            fetched,
+            sources: vec![Origin {
+                url: OFFICIAL.into(),
+                official: true,
+                fetched,
+                ..Origin::default()
+            }],
             ..Listing::default()
+        }
+    }
+
+    fn work(name: &str, update: bool) -> StoreWork {
+        StoreWork {
+            name: name.into(),
+            update,
+            ..StoreWork::default()
         }
     }
 
@@ -401,13 +461,13 @@ mod tests {
         assert!(state.take(Ok(listing(1))));
         assert!(!state.take(Ok(listing(1))));
         assert!(!state.take(Err("连不上".into())));
-        let kept = state.listing.as_ref().unwrap();
+        let kept = &state.listing.as_ref().unwrap().sources[0];
         assert_eq!((kept.fetched, kept.error.as_str()), (1, "连不上"));
         assert!(state.take(Ok(listing(2))));
         // 一次也没读成过
         let mut state = State::default();
         assert!(!state.take(Err("连不上".into())));
-        assert_eq!(state.listing.unwrap().error, "连不上");
+        assert_eq!(state.listing.unwrap().sources[0].error, "连不上");
     }
 
     #[test]
@@ -423,19 +483,18 @@ mod tests {
     #[test]
     fn 正在装的不重复装_没成的能再来一次() {
         let mut state = State::default();
-        assert!(state.begin("todo", false));
-        assert!(!state.begin("todo", false));
-        assert!(state.begin("telnet", true));
+        assert!(state.begin(work("todo", false)));
+        assert!(!state.begin(work("todo", false)));
+        assert!(state.begin(work("telnet", true)));
         state.settle(
             "todo",
             Some(StoreWork {
-                name: "todo".into(),
-                update: false,
                 error: "没成".into(),
+                ..work("todo", false)
             }),
         );
         assert_eq!(state.works.len(), 2);
-        assert!(state.begin("todo", false));
+        assert!(state.begin(work("todo", false)));
         state.settle("todo", None);
         assert_eq!(state.works.len(), 1);
     }

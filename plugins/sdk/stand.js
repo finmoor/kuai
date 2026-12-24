@@ -1,4 +1,5 @@
 // 测试插件用：起一个插件，站在 kuaid 那一头和它说话。不用拷进插件。
+// Copyright (c) 2026 Finn，MIT 许可（SPDX-License-Identifier: MIT），全文在 Kuai 仓库的 plugins/sdk/LICENSE。
 "use strict";
 
 const childProcess = require("node:child_process");

@@ -6,7 +6,7 @@ use super::*;
 
 /// 一个有页面的插件 `name`。
 fn plugin(store: &Path, name: &str, version: &str, about: &str) {
-    let dir = store.join("plugins/extra").join(name);
+    let dir = store.join("plugins").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     let manifest = format!(
         r#"protocol = 4
@@ -42,9 +42,8 @@ serve(board.methods, { on: board.on });
     std::fs::copy(kit, dir.join("kuai.js")).unwrap();
 }
 
-/// 生成目录、提交。
-fn publish(ui: &Ui, store: &Path) {
-    ui.kuai(&["plugin", "index", &store.to_string_lossy()]);
+/// 里面现在的样子提交上去。
+fn publish(store: &Path) {
     git(store, &["add", "--all"]);
     git(store, &["commit", "--quiet", "-m", "x"]);
 }
@@ -69,7 +68,7 @@ async fn 插件库_搜索_看介绍_装上_启用_更新和停用前说关掉哪
     plugin(&store, "alpha", "1.0.0", "第一个");
     plugin(&store, "beta", "1.0.0", "第二个");
     ui.plugin_store(&store);
-    publish(&ui, &store);
+    publish(&store);
 
     let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
     ui.local_ready(&app, cx).await;
@@ -133,7 +132,7 @@ async fn 插件库_搜索_看介绍_装上_启用_更新和停用前说关掉哪
 
     // 出了新版：「已安装」里检查更新，更新前写明关掉哪些；更新以后要重新确认
     plugin(&store, "alpha", "1.1.0", "第一个");
-    publish(&ui, &store);
+    publish(&store);
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| {
             ws.open_host_section(crate::manager::Section::Plugins, window, cx)

@@ -241,7 +241,8 @@ kuai drop delete <名称>… --yes
 ```sh
 kuai plugin list | show <插件>                       # 装着的，各提供什么
 kuai plugin search [<文字>] [--refresh]              # 插件库中有哪些；show 也能看没装的
-kuai plugin add <名称、目录或 git 地址> | enable <插件> | disable <插件>   # 装好后须启用才运行
+kuai plugin add <名称、目录或 git 地址> | enable <插件> | disable <插件>   # 装好后须启用才运行；几个插件源中有同名的加 --source <插件源>
+kuai plugin source list | add <git 地址> | remove <插件源>   # 插件库中的插件从哪来：官方的内置，第三方的 Kuai 不审查，用户要求才添加
 kuai plugin outdated | update <插件> | remove <插件> [--data]
 kuai plugin config <插件> [<名称>=<值>…]             # 查看或填写设置
 kuai plugin commands [<位置>]                        # 菜单命令；运行：
