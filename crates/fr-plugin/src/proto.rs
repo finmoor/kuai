@@ -931,8 +931,8 @@ pub struct MentionEntry {
 pub struct SecretList {
     /// 清单里的编号
     pub secret: String,
-    /// 他打的字；空的列全部
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// 他打的字；空的列全部，照样带着（文档里的样例直接拿它筛）
+    #[serde(default)]
     pub query: String,
     #[serde(default)]
     pub by: By,
