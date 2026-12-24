@@ -238,6 +238,28 @@ impl Ui {
         })
     }
 
+    /// 再开一个窗口，看本机（[`Self::workspace`] 开过以后用；那个窗口关没关都行）。
+    pub fn window(&self, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
+        cx.update(|cx| {
+            let had: Vec<_> = (crate::windows::all(cx).iter())
+                .map(|open| open.handle)
+                .collect();
+            crate::windows::open(LOCAL.to_string(), None, None, cx);
+            let all = crate::windows::all(cx);
+            let new = (all.iter()).find(|open| !had.contains(&open.handle));
+            let new = new.expect("打开窗口失败");
+            (new.handle, new.workspace.upgrade().unwrap())
+        })
+    }
+
+    /// 另一台主机，停用着：换过去不会去连。返回它的编号。
+    pub fn idle_host(&self) -> String {
+        let add = ["host", "add", "other", "nobody@127.0.0.1", "-q"];
+        let id = self.kuai(&[&add[..], &["--enabled", "no"]].concat());
+        assert!(!id.trim().is_empty(), "没加上主机");
+        id.trim().to_string()
+    }
+
     /// 等本机的 kuaid 连上。
     pub async fn local_ready(&self, app: &Entity<AppState>, cx: &mut TestAppContext) {
         let app = app.clone();

@@ -26,7 +26,7 @@ fn row(cx: &gpui_kit::App, id: &str) -> Option<Row> {
 }
 
 /// 在 `repo` 里用 `command` 开一个对话，在会话页打开它。
-async fn open(
+pub(super) async fn open(
     ui: &Ui,
     handle: AnyWindowHandle,
     ws: &Entity<Workspace>,

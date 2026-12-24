@@ -3,6 +3,7 @@
 use fr_core::plugins::Outcome;
 
 use super::*;
+use crate::testkit::until;
 
 /// 一个有几个页面的插件：`demo` 有左栏、按钮、表单、表格；`setup` 没填地址打不开；另几个只有一句话，名字长。
 const PAGES: (&str, &str) = (
@@ -59,6 +60,10 @@ const actions = {
     }
   },
   // 问着的时候这件事做不下去了：问的那个框自己收起来
+  later: async () => {
+    await new Promise((done) => setTimeout(done, 1500));
+    return { open: { page: "demo/setup" } };
+  },
   leave: async ({ by }) => {
     askUser(by, { title: "没人等的", fields: [] }).catch(() => undefined);
     await new Promise((done) => setTimeout(done, 1500));
@@ -76,7 +81,7 @@ const board = pages({
   main: {
     show: (view) => ({
       title: view.item || "web", item: view.item || "web", side,
-      buttons: [{ id: "crash", text: "退出" }, { id: "login", text: "登录" }, { id: "leave", text: "走开" }, { id: "long", text: "做很久" }],
+      buttons: [{ id: "crash", text: "退出" }, { id: "login", text: "登录" }, { id: "leave", text: "走开" }, { id: "later", text: "过会儿打开" }, { id: "long", text: "做很久" }],
       blocks: [
         { kind: "pairs", pairs: [["停了几次", String(count)]] },
         { id: "form", kind: "form", fields: [{ id: "name", label: "名称", required: true }], submit: "添加" },
@@ -567,6 +572,64 @@ async fn 插件中途问人_填错了再问_那件事没了就收起来_做得�
     });
     cx.wait_for(handle, WAIT, |window, _| {
         stop(window).is_none() && ready(window, "pv-head-long-")
+    })
+    .await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 改插件时关了窗口_别的窗口照样能改_没成的在那里说(
+    cx: &mut TestAppContext,
+) {
+    use fr_core::plugins::method;
+    use fr_ui::plugin_host::{HostPlugins, named};
+    let ui = Ui::new(cx);
+    let (handle, _ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    install(&ui, "demo", PAGES);
+    let host = cx.update(|cx| HostPlugins::of(&app, LOCAL, cx));
+    wait(cx, "列出来了", |cx| host.read(cx).row("demo").is_some()).await;
+    // 头一个做得成，第二个没有这个插件
+    for (method, name) in [(method::DISABLE, "demo"), (method::ENABLE, "nothere")] {
+        let (other, _) = ui.window(cx);
+        in_window(cx, other, |window, cx| {
+            host.update(cx, |host, cx| host.run(method, named(name, ""), window, cx));
+            assert!(host.read(cx).busy());
+            window.remove_window();
+        });
+        wait(cx, "做完了", |cx| !host.read(cx).busy()).await;
+    }
+    cx.wait_for(handle, WAIT, |window, _| {
+        window.try_find("notification").is_some()
+    })
+    .await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 做完时窗口换了主机_不带回去_点前往才去(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    let other = ui.idle_host();
+    cx.wait_for(handle, WAIT, |_, cx| ws.read(cx).knows_host(&other, cx))
+        .await;
+    install(&ui, "demo", PAGES);
+    cx.wait_for(handle, WAIT, |window, _| shown(window, tab(0)))
+        .await;
+    in_window(cx, handle, |window, cx| window.click(tab(0), cx));
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "pv-head-later-"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("pv-head-later-", cx));
+    in_window(cx, handle, |window, cx| {
+        let to = other.clone();
+        ws.update(cx, |ws, cx| ws.set_host(to, window, cx))
+    });
+    until(cx, handle, "提示带前往", settled("plugin-work-go")).await;
+    assert_eq!(cx.read(|cx| ws.read(cx).host_id().to_string()), other);
+    in_window(cx, handle, |window, cx| window.click("plugin-work-go", cx));
+    until(cx, handle, "回去打开了那一页", |window, cx| {
+        ws.read(cx).host_id() == LOCAL && title(window).contains("要填设置")
     })
     .await;
     ui.finish(cx);

@@ -9,11 +9,12 @@ use fr_channel::{FormOwner, WorkItem};
 use fr_core::i18n::tr;
 use fr_core::plugins::{Open, Outcome, Progress};
 use fr_core::protocol::{ApiError, ErrorCode};
+use fr_core::tf;
 use fr_front::view::ViewProgress;
 use futures::channel::oneshot;
 use futures::{FutureExt as _, StreamExt as _};
-use gpui_kit::component::button::Button;
-use gpui_kit::component::notification::Notification;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -55,9 +56,19 @@ struct Works {
     asking: Vec<FormOwner>,
     /// 各窗口的卡片一共多高（见 [`make_room`]）
     heights: HashMap<WindowId, Pixels>,
+    /// 各窗口看着哪台主机（[`now_on`]）
+    hosts: HashMap<WindowId, String>,
+    /// 正在收尾的这件，点了以后窗口换了主机：不把窗口带回去，见 [`go`]
+    moved: bool,
 }
 
 impl Global for Works {}
+
+/// 这个窗口看着主机 `host` 了。
+pub fn now_on(window: &Window, host: &str, cx: &mut App) {
+    let at = window.window_handle().window_id();
+    (cx.default_global::<Works>().hosts).insert(at, host.to_string());
+}
 
 /// 卡片、提示的标题：菜单、按钮上表示还要填的「…」不带。
 pub fn titled(name: &str) -> &str {
@@ -88,6 +99,7 @@ pub fn run(
     works.serial += 1;
     let id = works.serial;
     let at = window.window_handle().window_id();
+    let from = works.hosts.get(&at).cloned();
     let (stop, stopped) = oneshot::channel();
     window
         .spawn(cx, async move |cx| {
@@ -148,8 +160,10 @@ pub fn run(
             cx.update(|window, cx| {
                 let works = cx.default_global::<Works>();
                 works.list.retain(|one| one.id != id);
+                works.moved = works.hosts.get(&at) != from.as_ref();
                 window.refresh();
-                done(got, window, cx)
+                done(got, window, cx);
+                cx.default_global::<Works>().moved = false;
             })
             .ok();
         })
@@ -207,22 +221,59 @@ pub fn settle(
     if !done.copy.is_empty() {
         cx.write_to_clipboard(ClipboardItem::new_string(done.copy.clone()));
     }
+    let moved = cx.default_global::<Works>().moved;
     if let Some(insert) = &done.insert {
         // 插件另说了去哪的，不跳到插字的会话
-        let stay = done.open.is_some();
+        let stay = done.open.is_some() || moved;
         crate::hooks::plugin_insert(key, insert.clone(), stay, window, cx);
     }
-    if let Some(open) = &done.open {
-        go(key, open.clone(), window, cx);
+    let inserted = done.insert.as_ref().map(|insert| Open {
+        session: insert.session.clone(),
+        ..Open::default()
+    });
+    match (&done.open, inserted) {
+        (None, None) => {}
+        (open, inserted) if moved => {
+            let open = open.clone().or(inserted).unwrap_or_default();
+            offer_go(key, name, done.note(), open, window, cx);
+            return open_link(app, key, done, window, cx);
+        }
+        (Some(open), _) => go(key, open.clone(), window, cx),
+        (None, Some(_)) => {}
     }
-    if !done.url.is_empty() {
-        open_url(app, key, &done.url, window, cx);
-    }
+    open_link(app, key, done, window, cx);
     let text = done.note();
     if !text.is_empty() {
         let note = Notification::info(text).title(titled(name).to_string());
         window.push_notification(note, cx);
     }
+}
+
+fn open_link(app: &Entity<AppState>, key: &str, done: &Outcome, window: &mut Window, cx: &mut App) {
+    if !done.url.is_empty() {
+        open_url(app, key, &done.url, window, cx);
+    }
+}
+
+/// 做完时窗口已经换了主机：不跳回去，提示一条带「前往」的。
+fn offer_go(key: &str, name: &str, said: String, open: Open, window: &mut Window, cx: &mut App) {
+    let text = match said.is_empty() {
+        true => tf!("「{name}」已完成", name = titled(name)),
+        false => said,
+    };
+    let key = key.to_string();
+    let note = ui::action_note(NotificationType::Info, text, move |_, _, cx| {
+        let (key, open, note) = (key.clone(), open.clone(), cx.entity().downgrade());
+        Button::new("plugin-work-go")
+            .small()
+            .primary()
+            .label(tr("前往"))
+            .on_click(move |_, window, cx| {
+                go(&key, open.clone(), window, cx);
+                note.update(cx, |note, cx| note.dismiss(window, cx)).ok();
+            })
+    });
+    window.push_notification(note, cx);
 }
 
 /// 跳到主机 `key` 上的会话、文件、插件的页面。

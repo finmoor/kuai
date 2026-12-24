@@ -210,6 +210,7 @@ pub fn strip(
         let open = open.clone();
         let close = div()
             .id((id, at))
+            .test_support()
             .absolute()
             .top(px(-6.))
             .right(px(-6.))

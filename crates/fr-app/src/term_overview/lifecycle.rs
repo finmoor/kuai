@@ -3,7 +3,8 @@
 use super::*;
 
 impl TermOverview {
-    /// 开（或者重新开）这个位置上的终端，显示它，焦点进去。
+    /// 开（或者重新开）这个位置上的终端，显示它，焦点进去。都是点了以后过一会儿才到这里：这时右边正写着
+    /// 新建会话页的不换走，照样开，左栏里多一行。
     pub(super) fn open(&mut self, slot: TermSlot, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_split(cx);
         // 它那一层收着的话展开：新开的会话要在左栏里看得见
@@ -12,17 +13,21 @@ impl TermOverview {
         self.cursor = Cursor::Term;
         self.shown = Some(slot.clone());
         self.opening = Some(slot.clone());
+        let writing = self.writing(cx);
         if self.visible {
-            self.open_view(slot, window, cx);
+            self.open_view(slot, !writing, window, cx);
         }
-        self.leave_aside(cx);
+        if !writing {
+            self.leave_aside(cx);
+        }
         cx.notify();
     }
 
-    /// 建一个正经接着的画面：kuaid 里没有这个名字的终端就开一个。
+    /// 建一个正经接着的画面：kuaid 里没有这个名字的终端就开一个。`focus`：右边就显示它，焦点进去。
     pub(super) fn open_view(
         &mut self,
         slot: TermSlot,
+        focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -87,7 +92,11 @@ impl TermOverview {
             }
             view
         });
-        view.focus_handle(cx).focus(window, cx);
+        match focus {
+            true => view.focus_handle(cx).focus(window, cx),
+            // 右边画着别的，等不到它画出来
+            false => view.update(cx, |view, cx| view.start_hidden(cx)),
+        }
         let events = self.link_view(&view, &slot.entry, cx);
         let peek = Peek {
             slot,
@@ -320,6 +329,7 @@ impl TermOverview {
         if Self::changed(row.as_ref(), id, window, cx) {
             return;
         }
+        self.leave_aside(cx);
         // 从预设开的：重启以后新开的再输入一遍；起的名字跟到新开的上
         let fresh = row.as_ref().map(|row| {
             let name = match row.named {
@@ -360,8 +370,9 @@ impl TermOverview {
                 // 等的这一会儿换到了别的会话上：重启照样做完（原来的已经结束了），开出来以后切回它
                 let waiting = this.opening.as_ref() == Some(&slot);
                 match closed {
-                    Ok(()) if this.host != machine_of(&slot.entry) => {
-                        this.host_moved(machine_of(&slot.entry), None, Vec::new(), window, cx);
+                    Ok(()) if !on_machine(&this.host, &slot.entry) => {
+                        let host = crate::workspace::scope::host_of(&slot.entry);
+                        this.host_moved(&host, None, Vec::new(), window, cx);
                     }
                     Ok(()) => this.reopen(slot, fresh, place, window, cx),
                     // 没结束掉：它还在，不开新的（按名字开接上的还是它），说一声

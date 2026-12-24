@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 use fr_chat::chat::attach::{self, Draft, Drafts};
 use fr_chat::chat::caps::{self as chat_caps, CapsState};
+use fr_chat::chat::kept;
 use fr_chat::chat::menu::{self, MenuHost, TokenMenu};
 use fr_chat::chat::picker::{self, Trigger};
 use fr_core::agent::{Caps, Model};
@@ -165,6 +166,7 @@ pub enum NewSessionEvent {
 }
 
 pub struct NewSession {
+    me: EntityId,
     app: Entity<AppState>,
     host: String,
     input: Entity<TextareaState>,
@@ -235,6 +237,16 @@ impl NewSession {
                 .submit_on_enter(true)
                 .auto_grow(3, 12)
         });
+        // 上次写了一半的（退出、关了窗口）接着写
+        let (typed, files) = kept::saved_new(&host, cx).unwrap_or_default();
+        if !typed.is_empty() {
+            input.update(cx, |input, cx| {
+                let end = typed.len();
+                input.set_value(typed, window, cx);
+                input.set_selected_range(end..end, cx);
+            });
+        }
+        let drafts = cx.new(|_| Drafts(files));
         let form = app.read(cx).host_view(&host).form;
         let known = scope::candidates(app.read(cx), &host);
         // 上次选的：记了完整条目的照它还原；旧版只记路径的，只在唯一对得上时认
@@ -294,6 +306,11 @@ impl NewSession {
             vec![
                 cx.subscribe_in(&runner, window, Self::runner_event),
                 cx.observe(&runner, |_, _, cx| cx.notify()),
+                cx.observe(&input, |this, _, cx| this.keep(cx)),
+                cx.observe(&drafts, |this, _, cx| this.keep(cx)),
+                cx.on_release(|this, cx| {
+                    kept::leave_new(&this.host, this.me, cx);
+                }),
                 cx.subscribe(&model_query, |_, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
                         cx.notify();
@@ -320,11 +337,12 @@ impl NewSession {
                     this.focus_input(window, cx)
                 }),
             ];
-        Self {
+        let mut this = Self {
+            me: cx.entity_id(),
             app,
             host,
             input,
-            drafts: cx.new(|_| Drafts::default()),
+            drafts,
             zoom: None,
             repo,
             preset,
@@ -351,7 +369,26 @@ impl NewSession {
             trees: None,
             focus,
             _subscriptions: subscriptions,
-        }
+        };
+        this.keep(cx);
+        this
+    }
+
+    /// 写着的存盘（[`kept`]）。
+    fn keep(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().to_string();
+        let drafts = self.drafts.read(cx).0.clone();
+        kept::note_new(&self.host, self.me, &text, &drafts, cx);
+    }
+
+    /// 写着的交出去开会话了：盘上的去掉。
+    pub fn handed_over(&self, cx: &mut App) {
+        kept::note_new(&self.host, self.me, "", &[], cx);
+    }
+
+    /// 给哪台主机开的（窗口的主机）。
+    pub fn host(&self) -> &str {
+        &self.host
     }
 
     /// 写了的话（界面测试核对用）。
@@ -406,7 +443,10 @@ impl NewSession {
                 .update(cx, |input, cx| input.set_value(merged, window, cx));
         }
         if !drafts.is_empty() {
-            self.drafts.update(cx, |list, _| list.0.extend(drafts));
+            self.drafts.update(cx, |list, cx| {
+                list.0.extend(drafts);
+                cx.notify();
+            });
         }
         cx.notify();
     }
@@ -873,7 +913,10 @@ impl NewSession {
             return;
         }
         let added: Vec<Draft> = items.into_iter().map(Draft::new).collect();
-        self.drafts.update(cx, |drafts, _| drafts.0.extend(added));
+        self.drafts.update(cx, |drafts, cx| {
+            drafts.0.extend(added);
+            cx.notify();
+        });
         cx.notify();
     }
 
@@ -914,9 +957,10 @@ impl NewSession {
     }
 
     fn remove_draft(&mut self, at: usize, cx: &mut Context<Self>) {
-        self.drafts.update(cx, |drafts, _| {
+        self.drafts.update(cx, |drafts, cx| {
             if at < drafts.0.len() {
                 drafts.0.remove(at);
+                cx.notify();
             }
         });
         cx.notify();

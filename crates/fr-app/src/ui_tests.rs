@@ -17,6 +17,7 @@ use crate::testkit::{
 use crate::workspace::Workspace;
 
 mod branches;
+mod drafts;
 mod export;
 mod file_plugins;
 mod host_info;
@@ -1024,13 +1025,9 @@ fn seed_claude_transcript(config: &Path, session: &str) {
     std::fs::write(projects.join(format!("{session}.jsonl")), text.join("\n")).unwrap();
 }
 
-#[gpui_kit::test]
-async fn 休眠的全屏_claude_code_会话页和并排的每一格都盖上它存的对话(
-    cx: &mut TestAppContext,
-) {
-    let mut ui = Ui::new(cx);
-    ui.isolate_shell();
-    let repo = changed_repo(&ui, "slept");
+/// 主机上几个休眠的终端（编号 `t<序号>`），都是全屏的 Claude Code（备用屏上只剩最后一屏），对话在它的
+/// 配置目录里。
+fn seed_asleep(ui: &Ui, repo: &Path, numbers: &[u32]) {
     let config = ui.dir.join("claude-b");
     let cwd = repo.to_string_lossy().into_owned();
     let key = match cfg!(windows) {
@@ -1041,10 +1038,9 @@ async fn 休眠的全屏_claude_code_会话页和并排的每一格都盖上它�
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    // 主机上两个休眠的终端，都是全屏的 Claude Code（备用屏上只剩最后一屏）
     let dir = ui.dir.join("kuaid-home/.kuai/asleep");
     std::fs::create_dir_all(&dir).unwrap();
-    for number in [1u32, 2] {
+    for &number in numbers {
         let session = format!("49fe8e84-b38b-4794-9ba4-5e4da514d63{number}");
         seed_claude_transcript(&config, &session);
         let command = format!(
@@ -1070,6 +1066,16 @@ async fn 休眠的全屏_claude_code_会话页和并排的每一格都盖上它�
         let dump = b"history\r\n\x1b[?1049h\x1b[H\xe2\x9d\xaf last screen";
         std::fs::write(dir.join(format!("t{number}.bin")), dump).unwrap();
     }
+}
+
+#[gpui_kit::test]
+async fn 休眠的全屏_claude_code_会话页和并排的每一格都盖上它存的对话(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "slept");
+    seed_asleep(&ui, &repo, &[1, 2]);
     let mut settings = Ui::settings();
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
@@ -1506,17 +1512,7 @@ async fn 换到别的主机再换回来_回到原来的会话和页面(cx: &mut 
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
 
     // 另一台主机：停用着，换过去不会去连
-    let other_host = ui.kuai(&[
-        "host",
-        "add",
-        "other",
-        "nobody@127.0.0.1",
-        "--enabled",
-        "no",
-        "-q",
-    ]);
-    let other_host = other_host.trim().to_string();
-    assert!(!other_host.is_empty(), "没加上主机");
+    let other_host = ui.idle_host();
     cx.wait_for(handle, WAIT, |_, cx| {
         ws.read(cx).knows_host(&other_host, cx)
     })

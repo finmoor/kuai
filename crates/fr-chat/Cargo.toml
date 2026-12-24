@@ -17,6 +17,7 @@ fr-front.workspace = true
 fr-ui.workspace = true
 fr-term.workspace = true
 futures.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 gpui-kit.workspace = true
 chrono.workspace = true

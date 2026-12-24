@@ -68,7 +68,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::notification::Notification;
+use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -112,6 +112,7 @@ const ROW_SLIM: f32 = 200.;
 const UNPIN_AFTER: Duration = Duration::from_secs(3);
 
 /// 要离开会话页去的地方。
+#[derive(Clone)]
 pub enum Go {
     /// 打开这个仓库的标签页，显示 Git 页
     Repo(RepoEntry),
@@ -137,6 +138,10 @@ pub enum Go {
         term: TermId,
         find: (String, String),
     },
+    /// 前往一个会话，窗口已经换到别的主机的先换回去
+    Session(TermId),
+    /// 前往这台主机的新建会话页
+    Compose(String),
     /// 到「管理此主机 → AI 程序」改程序 `program` 的「画面和操作」由谁提供
     Provider { program: String },
     /// 左栏底部的弹窗里点了这台主机：窗口所在的看它的「概览」，别的同主机菜单
@@ -280,6 +285,8 @@ pub struct TermOverview {
     /// 右边显示着新建会话页（左边的「新建」）
     composer: Option<Entity<crate::session_new::NewSession>>,
     _composer: Option<Subscription>,
+    /// 写了一半去看别的，留着的新建会话页，按主机：再点「新建」接着写
+    written: std::collections::HashMap<String, Entity<crate::session_new::NewSession>>,
     /// 左栏里选中的仓库：新会话开在它里面
     repo: Option<RepoEntry>,
     /// 右边显示的终端
@@ -493,6 +500,7 @@ impl TermOverview {
     ) -> Self {
         let observe = cx.observe_in(&board, window, |this, _, window, cx| {
             this.sync(window, cx);
+            this.tidy_drafts(cx);
             this.follow_outside(window, cx);
             this.search_turned(cx);
             cx.notify();
@@ -519,6 +527,7 @@ impl TermOverview {
             fresh: Vec::new(),
             composer: None,
             _composer: None,
+            written: Default::default(),
             repo: None,
             shown: None,
             cursor: Cursor::Term,
@@ -619,10 +628,20 @@ impl TermOverview {
         self.split = None;
         self.close_archive(cx);
         self.search = None;
-        // 新建会话页是按旧主机建的：换了主机就关掉，不然提交仍开到上一台
+        // 新建会话页是按旧主机建的：换了主机就收起，不然提交仍开到上一台
         self.close_composer(cx);
         self.sync(window, cx);
         cx.notify();
+    }
+
+    /// 会话已经没了的，没发的草稿不再存着。
+    fn tidy_drafts(&self, cx: &mut Context<Self>) {
+        let board = self.board.read(cx);
+        let Some(infos) = board.infos(&self.host) else {
+            return;
+        };
+        let terms: Vec<String> = infos.map(|info| info.term.clone()).collect();
+        fr_chat::chat::kept::tidy(&self.host, terms.iter().map(String::as_str), cx);
     }
 
     /// 右边换成别的页面（定时任务），None 是换回会话。左边一栏不变。
@@ -973,7 +992,8 @@ impl TermOverview {
             // 正在开、列表里还没有：自己开的那个画面留着（没有就建），它负责去开
             let mine = |peek: &Peek| peek.owned && peek.slot == slot;
             if !self.peek.as_ref().is_some_and(mine) {
-                self.open_view(slot, window, cx);
+                let focus = !self.writing(cx);
+                self.open_view(slot, focus, window, cx);
             }
             return;
         };
