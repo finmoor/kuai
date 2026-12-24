@@ -212,6 +212,9 @@ pub struct Located {
     /// 程序自己登记的状态（有的话）：`idle`、`busy`、`waiting`
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub status: String,
+    /// 这次运行能换到「完全访问」，程序因此在「规划」里也不拦（Claude Code）：模式的说明里写明
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub loose: bool,
 }
 
 // ---------- 对话引用 ----------

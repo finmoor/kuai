@@ -127,7 +127,7 @@ impl ChatView {
 
     /// 这个程序能切的模式（认得的那几种，按固定的先后）。
     fn modes(&self) -> Vec<&'static picker::ModeInfo> {
-        picker::modes_of(&self.state.caps.modes)
+        picker::modes_in(&self.state.caps)
     }
 
     // ---------- 输入框 ----------

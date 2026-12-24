@@ -276,6 +276,10 @@ pub struct Feature {
     /// 选项用：按这个键换到下一个值，按到状态行上是要的那个为止
     #[serde(default)]
     pub cycle: Option<String>,
+    /// 选项用：`cycle` 照什么先后轮（`caps` 里的编号），不是每个会话都有的也写上。换权限模式时靠它看途中经不经过
+    /// 「完全访问」
+    #[serde(default)]
+    pub order: Vec<String>,
     /// 选项用：输入这句、回车打开选项面板，挪到要的那个再按面板写的生效的键
     #[serde(default)]
     pub open: Option<String>,

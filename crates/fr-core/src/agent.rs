@@ -366,6 +366,10 @@ pub struct Caps {
     /// 程序设置里的速度档（[`Tier::id`]）：没选速度时用它；空着是标准
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tier: String,
+    /// 这个会话能换到「完全访问」，程序因此在「规划」里也不拦：「规划」的说明写明
+    /// （[`crate::agent_view::LOOSE_PLAN`]）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub loose: bool,
 }
 
 impl Caps {

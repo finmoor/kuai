@@ -7,6 +7,20 @@ use fr_plugin::proto::{Ctx, EnvPlan, LaunchAsk, Mount, Plan, Ref, Refused, WithP
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::Reply;
 
+const SKIP: &str = "--dangerously-skip-permissions";
+/// 用别的模式启动、之后能换到「完全访问」。带着它的会话在「规划」里也不拦，改文件、运行命令都不问（官方文档的
+/// permission-modes 写明的），所以用「规划」启动的不带
+const ALLOW: &str = "--allow-dangerously-skip-permissions";
+
+/// 照命令行上的参数看，这次运行能换到「完全访问」。写在程序设置里的看不出来。
+pub fn skips(argv: &[String]) -> bool {
+    let value = |at: usize| argv.get(at + 1).map(String::as_str);
+    argv.iter().enumerate().any(|(at, arg)| {
+        [SKIP, ALLOW, "--permission-mode=bypassPermissions"].contains(&arg.as_str())
+            || arg == "--permission-mode" && value(at) == Some("bypassPermissions")
+    })
+}
+
 /// 统一的五个模式 → Claude Code 的参数。
 fn mode_args(mode: &str) -> Option<&'static [&'static str]> {
     Some(match mode {
@@ -14,7 +28,7 @@ fn mode_args(mode: &str) -> Option<&'static [&'static str]> {
         "edits" => &["--permission-mode", "acceptEdits"],
         "auto" => &["--permission-mode", "auto"],
         "plan" => &["--permission-mode", "plan"],
-        "full" => &["--dangerously-skip-permissions"],
+        "full" => &[SKIP],
         _ => return None,
     })
 }
@@ -31,8 +45,8 @@ pub fn unified_mode(native: &str) -> Option<&'static str> {
     })
 }
 
-/// 在这套配置里接受过「完全访问」的提示。用别的模式启动时没带 `--allow-dangerously-skip-permissions` 的，
-/// 之后切不到「完全访问」；没接受过的带上它，一启动就弹出那个提示，所以不带。
+/// 在这套配置里接受过「完全访问」的提示。用别的模式启动时没带 [`ALLOW`] 的，之后切不到「完全访问」；没接受过
+/// 的带上它，一启动就弹出那个提示，所以不带。
 fn accepted(ctx: &Ctx) -> bool {
     let argv = match ctx.argv.is_empty() {
         true => fr_core::task::words(&ctx.command),
@@ -65,8 +79,9 @@ pub fn plan(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
             "mode" => match mode_args(text) {
                 Some(args) => {
                     argv.extend(args.iter().map(|arg| arg.to_string()));
-                    if text != "full" && !ask.ctx.user.root && accepted(&ask.ctx) {
-                        argv.push("--allow-dangerously-skip-permissions".into());
+                    let later = !["full", "plan"].contains(&text) && !ask.ctx.user.root;
+                    if later && accepted(&ask.ctx) {
+                        argv.push(ALLOW.into());
                     }
                 }
                 None => refused.push(Refused::new(
@@ -191,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn 接受过完全访问的_用别的模式启动也允许之后切过去() {
+    fn 接受过完全访问的_用别的模式启动也允许之后切过去_规划除外() {
         let dir = std::env::temp_dir().join(format!("claude-accepted-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let line = |mode: &str, root: bool| {
@@ -203,20 +218,31 @@ mod tests {
             one.ctx.user = User { root };
             plan(&one, None).unwrap().argv.join(" ")
         };
-        assert_eq!(line("plan", false), "claude --permission-mode plan");
+        let edits = "claude --permission-mode acceptEdits";
+        assert_eq!(line("edits", false), edits);
         let settings = dir.join("settings.json");
         std::fs::write(&settings, r#"{"skipDangerousModePermissionPrompt": true}"#).unwrap();
         assert_eq!(
-            line("plan", false),
-            "claude --permission-mode plan --allow-dangerously-skip-permissions"
+            line("edits", false),
+            format!("{edits} --allow-dangerously-skip-permissions")
         );
+        // 带着它的，规划时改文件、运行命令都不问
+        assert_eq!(line("plan", false), "claude --permission-mode plan");
         assert_eq!(line("full", false), "claude --dangerously-skip-permissions");
-        assert_eq!(
-            line("plan", true),
-            "claude --permission-mode plan",
-            "root 不许"
-        );
+        assert_eq!(line("edits", true), edits, "root 不许");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 照参数认得出能不能换到完全访问() {
+        let skips = |line: &str| skips(&fr_core::task::words(line));
+        assert!(!skips("claude"));
+        assert!(!skips("claude --permission-mode plan"));
+        assert!(!skips("claude --permission-mode"));
+        assert!(skips("claude --dangerously-skip-permissions"));
+        assert!(skips(&format!("claude --permission-mode plan {ALLOW}")));
+        assert!(skips("claude --permission-mode bypassPermissions"));
+        assert!(skips("claude --permission-mode=bypassPermissions"));
     }
 
     #[test]

@@ -1374,6 +1374,17 @@ pub fn mode_about(program: Program, id: &str) -> &'static str {
         .unwrap_or("")
 }
 
+/// 「规划」拦不住的会话（[`crate::agent::Caps::loose`]）里它的说明。
+pub const LOOSE_PLAN: &str = tr_key("先制定计划。规划时仍可能不经询问修改文件、运行命令。");
+
+/// 会话里能选的模式（能力 `caps`）的说明。
+pub fn mode_note(caps: &crate::agent::Caps, program: Program, id: &str) -> &'static str {
+    match caps.loose && id == "plan" {
+        true => LOOSE_PLAN,
+        false => mode_about(program, id),
+    }
+}
+
 /// 速度档写成字：标准、快速（Codex 的 `priority`、Claude 的 `fast`）、极速（`ultrafast`）；别的照
 /// 程序给的名字。
 pub fn tier_label(id: &str, name: &str) -> String {

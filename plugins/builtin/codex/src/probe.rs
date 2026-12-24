@@ -96,6 +96,7 @@ pub fn caps(ctx: &Ctx) -> Reply<Caps> {
         commands: skills.as_ref().map(skills_of).unwrap_or_default(),
         steer: true,
         tier,
+        ..Caps::default()
     })
 }
 

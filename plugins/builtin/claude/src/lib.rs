@@ -55,6 +55,8 @@ struct Seen {
     run: u64,
     dir: PathBuf,
     cwd: PathBuf,
+    /// 状态行上写过「完全访问」：设置里开的，启动参数上看不出
+    full: bool,
 }
 
 #[derive(Default)]
@@ -97,6 +99,7 @@ impl Agent for Claude {
                 run: open.at.run,
                 dir,
                 cwd: PathBuf::from(&open.ctx.cwd),
+                full: false,
             };
             screens.insert(open.at.session.clone(), seen);
             return Ok(());
@@ -154,7 +157,11 @@ impl Agent for Claude {
 
     fn locate(&self, ask: LocateAsk) -> Reply<Located> {
         let open = self.session(&ask.at)?;
-        let found = locate::locate(&open.dir, &open.open);
+        let mut found = locate::locate(&open.dir, &open.open);
+        found.loose = launch::skips(&open.open.argv) || {
+            let screens = self.screens.lock().unwrap_or_else(|e| e.into_inner());
+            (screens.get(&ask.at.session)).is_some_and(|seen| seen.run == ask.at.run && seen.full)
+        };
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(kept) = sessions.get_mut(&ask.at.session) {
             kept.conversation = found.conversation.clone();
@@ -261,8 +268,13 @@ impl Agent for Claude {
 
     fn view(&self, ask: ViewAsk) -> Reply<View> {
         let mut view = view::view(&ask.screen);
+        let mut screens = self.screens.lock().unwrap_or_else(|e| e.into_inner());
+        if view.status.mode.as_deref() == Some("full")
+            && let Some(seen) = screens.get_mut(&ask.at.session)
+        {
+            seen.full = true;
+        }
         if !view.ask.file.is_empty() {
-            let screens = self.screens.lock().unwrap_or_else(|e| e.into_inner());
             let found = (screens.get(&ask.at.session))
                 .and_then(|seen| plans::find(&view.ask.file, &seen.dir, &seen.cwd));
             if let Some(file) = found {

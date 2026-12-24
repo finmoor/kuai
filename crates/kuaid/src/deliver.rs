@@ -34,6 +34,11 @@ const DRAFT_QUIET: Duration = Duration::from_secs(1);
 const RETRIES: usize = 2;
 /// 程序最后写的留几行
 const WORDS: usize = 4;
+/// 对话框底下的提示：Codex 问信任目录的写着 `enter continue · esc back · ctrl+c quit`。没有插件认画面的靠它；这几句
+/// 平时也可能写在输入框底下，不算进程序表的「干活时写的」
+const BOX_HINTS: &[&str] = &["enter continue", "esc back"];
+/// 在最底下这么多行里找（窄屏幕上折成两行）
+const HINT_ROWS: usize = 2;
 /// 程序退出了，最多等 shell 这么久画出新的提示符
 const PROMPT_WAIT: Duration = Duration::from_secs(2);
 
@@ -258,12 +263,12 @@ fn said_after<'a>(screen: &'a str, typed: &Typed) -> Vec<&'a str> {
     said.split_off(skip)
 }
 
-/// 程序在干活、在等人确认（钩子报的、屏幕上的提示）。
-fn busy(session: &Session) -> bool {
-    matches!(
-        session.hook_state(),
-        Some(HookState::Working | HookState::Asking)
-    ) || session.shows_busy()
+/// 程序在干活、在等人确认（钩子报的、连着的对话认出来的、屏幕上的提示）。
+pub(crate) fn busy(session: &Session) -> bool {
+    let hook = session.hook_state();
+    matches!(hook, Some(HookState::Working | HookState::Asking))
+        || session.shows_busy()
+        || (session.posing()).unwrap_or_else(|| session.shows(HINT_ROWS, BOX_HINTS))
 }
 
 /// 程序 `program` 在 `session` 里跑着、等着输入。

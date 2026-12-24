@@ -1651,7 +1651,8 @@ pub struct ConversationsAsk {
     pub after: Option<String>,
 }
 
-/// 这个错是「现在做不了、还什么都没往终端里写」（屏幕上不是输入框）：过一会儿可以原样再试。
+/// 这个错是「现在做不了」（屏幕上不是输入框、正要按键时屏幕换了）：要做的还没生效，过一会儿可以原样再试；话写进了
+/// 输入框、没按回车的也是，再发时先清掉。
 pub fn not_ready(err: &anyhow::Error) -> bool {
     err.downcast_ref::<talk::NotReady>().is_some()
 }

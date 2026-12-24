@@ -466,6 +466,8 @@ struct Core {
     version: Option<String>,
     /// 程序自己登记的状态（`idle`、`busy`、`waiting`）
     registered: String,
+    /// 能换到「完全访问」、在「规划」里不拦（[`Located::loose`]）
+    loose: bool,
     /// 这个版本没人做、分不清是哪个对话：对话页写的原因
     trouble: String,
     /// 现在没有插件读这个对话的原因（起不来、这个版本没人做）
@@ -592,12 +594,18 @@ pub struct Talk {
     stop: AtomicBool,
     /// 一次只做一个往终端里写的动作
     acting: Mutex<()>,
+    /// 测试用：再过这么多次写键，正要写的时候做这件事（[`Talk::disturb`]）
+    #[cfg(test)]
+    disturbing: Mutex<Option<(usize, Disturbance)>>,
     /// 一次只有一处在看画面：临时改高的时候，别处看到的不是平常的样子
     looking: Mutex<()>,
     /// 问过这家程序能选什么了
     caps_asked: AtomicBool,
     core: Mutex<Core>,
 }
+
+#[cfg(test)]
+type Disturbance = Box<dyn FnOnce() + Send>;
 
 /// 记录里写的模型（`claude-fable-5-2`）是清单里的哪一个（`claude-fable-5-2[1m]`、`sonnet`）：对话页照
 /// 清单里的编号认现在的模型、列它的思考深度。对不上的照原样。
@@ -696,6 +704,15 @@ impl Core {
         true
     }
 
+    /// 程序停在提问、菜单、登录这类上，替人写的字会落进去（[`Session::posing`]）；认不出是 None。
+    fn posing(&self) -> Option<bool> {
+        match self.view.as_ref()?.screen {
+            ScreenKind::Ask | ScreenKind::Terminal => Some(true),
+            ScreenKind::Input => Some(false),
+            ScreenKind::Unknown | ScreenKind::Starting => None,
+        }
+    }
+
     /// 照 `view`，手上的提问要换掉、没了、冒出来一个：换成哪个（没了是空的）。
     fn turned<'a>(&self, view: &'a View) -> Option<&'a str> {
         // 这时不动提问，见 [`Talk::asking`]
@@ -721,6 +738,16 @@ impl Core {
                 .out
                 .push(&events_chunk(watcher.request, &events), &[]);
         }
+    }
+
+    /// 能不能换到「完全访问」。能选什么先来了的，再发一次。
+    fn loosen(&mut self, loose: bool) {
+        if std::mem::replace(&mut self.loose, loose) == loose || self.state.caps.modes.is_empty() {
+            return;
+        }
+        let mut caps = self.state.caps.clone();
+        caps.loose = loose;
+        self.emit(vec![Event::Caps(Box::new(caps))]);
     }
 
     /// 丢掉手上的记录（换了对话、换了代、插件重启）：下一次重新 `open`。
@@ -784,6 +811,8 @@ impl Talk {
             stop: AtomicBool::new(false),
             caps_asked: AtomicBool::new(false),
             acting: Mutex::new(()),
+            #[cfg(test)]
+            disturbing: Mutex::new(None),
             looking: Mutex::new(()),
             core: Mutex::new(Core {
                 serve: BTreeMap::from([(Group::Session, 1), (Group::Screen, 1)]),
@@ -796,6 +825,7 @@ impl Talk {
                 sure: false,
                 version: None,
                 registered: String::new(),
+                loose: false,
                 trouble: String::new(),
                 down: String::new(),
                 r#gen: None,
@@ -974,6 +1004,8 @@ impl Talk {
             if core.hook.map(|(state, _)| state) != hook {
                 core.hook = hook.map(|state| (state, Instant::now()));
             }
+            // 换了插件、插件没了的，手上的判断也没了
+            session.poses(core.posing());
         }
         self.sync();
     }
@@ -1106,6 +1138,7 @@ impl Talk {
         }
         core.registered = found.status.clone();
         core.sure = found.sure;
+        core.loosen(found.loose);
         match (found.state, found.conversation) {
             (LocateState::Bound, Some(conversation)) => {
                 core.trouble.clear();
@@ -1566,6 +1599,7 @@ impl Talk {
         core.view = Some(view);
         core.view_at = Some(Instant::now());
         core.view_rev = ask.screen.rev;
+        session.poses(core.posing());
         None
     }
 
@@ -2030,7 +2064,11 @@ impl Talk {
         for model in &mut caps.models {
             model.tiers.clear();
         }
-        self.core().emit(vec![Event::Caps(Box::new(caps))]);
+        {
+            let mut core = self.core();
+            caps.loose = core.loose;
+            core.emit(vec![Event::Caps(Box::new(caps))]);
+        }
         // 记录里写的模型照新来的清单再对一遍
         self.sync();
     }
@@ -2309,6 +2347,36 @@ impl Talk {
         self.core().deaf = times;
     }
 
+    /// 接下来第 `after` 次（从 0 数）正要写键的时候做 `what`：装作看清了到写下去的那一会儿里屏幕换了。
+    #[cfg(test)]
+    pub(super) fn disturb_after(&self, after: usize, what: impl FnOnce() + Send + 'static) {
+        *self.disturbing.lock().unwrap() = Some((after, Box::new(what)));
+    }
+
+    /// 还没做的那件事不做了；做过了的是假。
+    #[cfg(test)]
+    pub(super) fn undisturbed(&self) -> bool {
+        self.disturbing.lock().unwrap().take().is_some()
+    }
+
+    #[cfg(test)]
+    fn disturb(&self) {
+        let due = {
+            let mut disturbing = self.disturbing.lock().unwrap();
+            match &mut *disturbing {
+                Some((0, _)) => disturbing.take(),
+                Some((after, _)) => {
+                    *after -= 1;
+                    None
+                }
+                None => None,
+            }
+        };
+        if let Some((_, what)) = due {
+            what();
+        }
+    }
+
     /// 测试用：没问出来画面的不用再歇了，返回本来还要歇多久。
     #[cfg(test)]
     pub(super) fn rested(&self) -> Option<Duration> {
@@ -2340,6 +2408,9 @@ impl Talk {
 
     /// 这次运行结束了：告诉插件，订阅的收到最后的状态、流结束。
     pub(super) fn finish(&self) {
+        if let Some(session) = self.session() {
+            session.poses(None);
+        }
         let mut core = self.core();
         for group in [Group::Session, Group::Screen] {
             if !core.opened.get(&group).copied().unwrap_or(false) {

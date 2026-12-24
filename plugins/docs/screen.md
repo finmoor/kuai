@@ -22,7 +22,7 @@ features = [
   { id = "act.answer", by = "default" },
   { id = "option:model", by = "default", open = "/model", via = ["model-scope"] },
   { id = "option:effort", by = "default", open = "/model", via = ["model-scope"] },
-  { id = "option:mode", by = "default", cycle = "shift+tab" },
+  { id = "option:mode", by = "default", cycle = "shift+tab", order = ["supervised", "edits", "plan", "full", "auto"] },
 ]
 ```
 
@@ -46,6 +46,7 @@ features = [
 | `clear` | `act.send` | 清掉输入框里没发的字，按一次清一行；清一行要按几个键的用空格隔开。光标可能停在哪一行的中间，上下左右都要清得到。不写的话框里有字就不发 |
 | `keys` | `act.interrupt` | 按哪个键打断，取第一个。不写是 `esc` |
 | `cycle` | `option:*` | 按这个键轮着换，按到 `status` 里是要的那个为止 |
+| `order` | `option:*` | `cycle` 照什么先后轮，写 `caps` 里的编号，不是每个会话都轮得到的也写上。权限模式里有「完全访问」的要写：干活时 kuaid 不替人途经它 |
 | `open` | `option:*` | 输入这句、回车打开面板，在面板里挪。和 `cycle` 写一个 |
 | `via` | `option:*` | `open` 先开出来的是别的面板时，是哪几个：照指着的那一项确认，走过去 |
 
@@ -268,7 +269,7 @@ kuaid 每写一步都等屏幕上出现结果：屏幕动过以后又 3 秒没�
 - **发话**：`screen` 是 `input`、`can_send`、`ask` 是 `none`。框里有字先照 `clear` 清掉，把话贴进去，等 `draft` 就是这句（空白不比；折成摘要的比行数），按回车，等 `draft` 变空。附的图片是把路径接在话后面贴进去：程序换成附件的，`images` 要对得上。
 - **打断**：`busy` 是 `yes` 时按 `keys`，等它不是。
 - **回答**：选项有 `key` 的按它；没有的照 `nav` 挪到 `selected` 是它，再按 `confirm`。多选的把 `checked` 对上再按 `submit` 那一项；自己写的挪到 `text` 那一项打进去。最后等 `mark` 变了。
-- **换选项**：`cycle` 的一下一下按，看 `status`，转了一圈没有就报没有这一项。`open` 的先清空输入框，输入那句、回车，等 `panel`（或 `panels` 里）出现要换的那个，挪到要的值，按 `apply`，等面板关掉。干活时不换。
+- **换选项**：`cycle` 的一下一下按，看 `status`，转了一圈没有就报没有这一项。途中会经过「完全访问」的（照 `order`），程序在干活时不换。`open` 的先清空输入框，输入那句、回车，等 `panel`（或 `panels` 里）出现要换的那个，挪到要的值，按 `apply`，等面板关掉；干活时不换。
 
 ### `act.send`
 

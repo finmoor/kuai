@@ -343,6 +343,8 @@ struct Launch {
     keys: std::sync::atomic::AtomicU64,
     /// 见 [`Session::said`]
     said: std::sync::atomic::AtomicU64,
+    /// 见 [`Session::posing`]
+    posing: Mutex<Option<bool>>,
 }
 
 /// 是人敲的：可显示的字、回车、退格、Ctrl 加字母、粘贴。终端的应答（光标位置、颜色、焦点的报告都以
@@ -1262,6 +1264,17 @@ impl Session {
         self.launch.said.fetch_max(at, Ordering::SeqCst);
     }
 
+    /// 连着的对话照画面认的：程序停在提问、菜单、登录这类上（信任目录也是），这时写进去的字、回车是在替人选。
+    /// 认不出、没连着对话是 None。
+    pub(crate) fn posing(&self) -> Option<bool> {
+        *self.launch.posing.locked()
+    }
+
+    /// 连着的对话报的（见 [`Session::posing`]）。
+    pub(crate) fn poses(&self, posing: Option<bool>) {
+        *self.launch.posing.locked() = posing;
+    }
+
     /// 钩子报的状态；程序没有钩子、没报过是 None。
     pub(crate) fn hook_state(&self) -> Option<fr_core::protocol::HookState> {
         self.state.locked().hook.map(|hook| hook.state)
@@ -1271,6 +1284,11 @@ impl Session {
     pub(crate) fn shows_busy(&self) -> bool {
         let state = self.state.locked();
         state.screen.shows_near_end(SPINNER_ROWS, interrupt_hints())
+    }
+
+    /// 最底下 `rows` 行里写着 `texts` 里的哪一句。
+    pub(crate) fn shows(&self, rows: usize, texts: &[&str]) -> bool {
+        self.state.locked().screen.shows_near_end(rows, texts)
     }
 
     /// 输入区里有字（打了没发出去的，见 [`State::draft`]）。
