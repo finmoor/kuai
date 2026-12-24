@@ -38,6 +38,8 @@ const EVERY: u64 = 10;
 const MOST: usize = 2000;
 /// 名字、备注最长这么多个字
 const TEXT: usize = 200;
+/// 一个来源最多记这么多台的上次连接
+const RECENT: usize = 100;
 
 /// 一个来源的设置。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -48,6 +50,9 @@ struct Config {
     key: String,
     #[serde(default, skip_serializing_if = "Values::is_empty")]
     values: Values,
+    /// 列出来的主机上次连接的时刻（见 [`Found::recent`]）
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    recent: BTreeMap<String, u64>,
 }
 
 #[derive(Default)]
@@ -157,6 +162,21 @@ impl Sources {
         if old.as_deref() != Some(machine) {
             self.lay(shared);
         }
+    }
+
+    /// 连上了来源 `source`（`插件/编号`）列出来的 SSH 页的主机 `id`：记下时刻。
+    pub fn touched(&self, shared: &Shared, source: &str, id: &str, at: u64) {
+        self.state.locked().configs.apply(|all| {
+            let recent = &mut all.entry(source.to_string()).or_default().recent;
+            recent.insert(id.to_string(), at);
+            while recent.len() > RECENT
+                && let Some((oldest, _)) = recent.iter().min_by_key(|(_, at)| **at)
+            {
+                let oldest = oldest.clone();
+                recent.remove(&oldest);
+            }
+        });
+        self.lay(shared);
     }
 
     /// 插件变了（启用、停用、卸载、改设置）：名单当场跟上，要列的叫醒后台的线程去列。
@@ -497,6 +517,9 @@ impl State {
                 found.hosts.push(host);
             }
         }
+        found.recent = (config.recent.into_iter())
+            .filter(|(id, _)| found.hosts.iter().any(|host| host.id == *id))
+            .collect();
         found.id = id;
         found
     }
@@ -736,6 +759,36 @@ mod tests {
             );
             assert!(laid(&shared).is_empty());
         }
+    }
+
+    #[test]
+    fn 列出来的主机记着上次连接的时刻() {
+        let (_dir, shared) = with_plugin();
+        enable(&shared);
+        let last = Last {
+            at: Some(Instant::now()),
+            done: 1,
+            listed: vec![listed("n1", "10.0.0.1"), listed("n2", "10.0.0.2")],
+            ..Last::default()
+        };
+        (shared.sources.state.locked().last).insert("ts/main".into(), last);
+        shared.sources.lay(&shared);
+        let recent = |id: &str| shared.workspaces.get().recent_of(id);
+        assert!(shared.workspaces.get().host("ts.main.n1").is_some());
+        assert_eq!(recent("ts.main.n1"), None);
+        // 走连上以后的那一步；自己加的主机不受影响
+        crate::conn::touch(&shared, "ts.main.n1").unwrap();
+        assert!(recent("ts.main.n1").is_some_and(|at| at > 1_700_000_000));
+        assert_eq!(recent("ts.main.n2"), None);
+        // 存着：设置照旧，太久以前的去掉
+        for at in 0..RECENT as u64 {
+            (shared.sources).touched(&shared, "ts/main", &format!("ts.main.old{at}"), at + 1);
+        }
+        let kept = shared.sources.state.locked().config("ts/main").recent;
+        assert_eq!(kept.len(), RECENT);
+        assert!(kept.contains_key("ts.main.n1") && !kept.contains_key("ts.main.old0"));
+        let shown = shared.workspaces.get().found[0].recent.len();
+        assert_eq!(shown, 1, "不列了的不推给各端");
     }
 
     #[test]

@@ -396,6 +396,9 @@ pub struct Found {
     /// 现在不在线的是哪几台（编号）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off: Vec<String>,
+    /// SSH 页的各台上次连接的时刻（Unix 秒），按编号
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recent: BTreeMap<String, u64>,
     /// 上次没列成的原因：列着的还是之前的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
@@ -1384,21 +1387,57 @@ impl Store {
         })
     }
 
-    /// 这个动作改的是插件列出来的主机：是哪一台（名字）。
-    pub fn found_in(&self, op: &Op) -> Option<&str> {
-        let id = match op {
-            Op::PutHost { host } => &host.id,
-            Op::RemoveHost { id } => id,
-            Op::PutForward { forward } => &forward.host,
-            Op::SetServer { server } => &server.id,
-            Op::RemoveServer { id } => id,
-            _ => return None,
+    /// SSH 页的主机 `id` 上次连接的时刻（Unix 秒）；插件列出来的也算。
+    pub fn recent_of(&self, id: &str) -> Option<u64> {
+        let listed = || self.found.iter().find_map(|one| one.recent.get(id));
+        self.recent.get(id).or_else(listed).copied()
+    }
+
+    /// 插件列出来的主机不在存着的名单里：改它、删它、拿它当跳板机、经它转发端口、把它上面的仓库加进
+    /// 工作区都存不下来。这个动作是其中一样的，回说明。
+    pub fn refuses(&self, op: &Op) -> Option<String> {
+        let named = |id: &str| {
+            let one = self.found_by(id)?;
+            let host = (one.hosts.iter()).find(|host| host.id == id);
+            let server = (one.servers.iter()).find(|server| server.id == id);
+            host.map(|host| host.name.as_str())
+                .or_else(|| server.map(|server| server.name.as_str()))
         };
-        let one = self.found_by(id)?;
-        let host = (one.hosts.iter()).find(|host| host.id == *id);
-        let server = (one.servers.iter()).find(|server| server.id == *id);
-        host.map(|host| host.name.as_str())
-            .or_else(|| server.map(|server| server.name.as_str()))
+        let fixed = |id: &str| {
+            let name = named(id)?;
+            Some(tf!(
+                "「{name}」由插件列出，不能修改。请另存为自己的主机。",
+                name
+            ))
+        };
+        let jump = |id: &Option<String>| {
+            let name = named(id.as_deref()?)?;
+            Some(tf!(
+                "「{name}」由插件列出，不能用作跳板机。请先另存为自己的主机。",
+                name
+            ))
+        };
+        match op {
+            Op::PutHost { host } => fixed(&host.id).or_else(|| jump(&host.jump)),
+            Op::RemoveHost { id } | Op::RemoveServer { id } => fixed(id),
+            Op::PutGroup { group } => jump(&group.jump),
+            Op::SetServer { server } => fixed(&server.id),
+            Op::PutForward { forward } => {
+                let name = named(&forward.host)?;
+                Some(tf!(
+                    "「{name}」由插件列出，不能经它转发端口。请先另存为自己的主机。",
+                    name
+                ))
+            }
+            Op::AddToWorkspace { repo, .. } => {
+                let name = named(repo.server.as_deref()?)?;
+                Some(tf!(
+                    "「{name}」由插件列出，不能将其仓库添加到工作区。请先另存为自己的主机。",
+                    name
+                ))
+            }
+            _ => None,
+        }
     }
 
     pub fn group(&self, id: &str) -> Option<&Group> {
@@ -2096,9 +2135,71 @@ mod tests {
             "docker-reach/containers"
         );
         let gone = Op::RemoveServer { id: listed.into() };
-        assert_eq!(store.found_in(&gone), Some("a"));
+        assert!(store.refuses(&gone).unwrap().contains("「a」"));
         let own = Op::RemoveServer { id: "a".into() };
-        assert_eq!(store.found_in(&own), None);
+        assert_eq!(store.refuses(&own), None);
+        // 上面的仓库加不进工作区
+        let put = |server: Option<&str>| Op::AddToWorkspace {
+            id: "w".into(),
+            repo: RepoRef {
+                server: server.map(str::to_string),
+                path: "/srv/a".into(),
+            },
+        };
+        assert!(store.refuses(&put(Some(listed))).is_some());
+        assert!(store.refuses(&put(Some("a"))).is_none() && store.refuses(&put(None)).is_none());
+    }
+
+    #[test]
+    fn 插件列出来的主机_不能当跳板机和转发端口_上次连接照记() {
+        let host = |id: &str, jump: Option<&str>| Host {
+            id: id.into(),
+            name: id.to_uppercase(),
+            destination: format!("root@{id}"),
+            jump: jump.map(str::to_string),
+            ..Host::default()
+        };
+        let mut store = Store {
+            hosts: vec![host("own", None)],
+            recent: [("own".to_string(), 5)].into(),
+            ..Store::default()
+        };
+        store.found = vec![Found {
+            id: "ts/main".into(),
+            hosts: vec![host("ts.main.a", None)],
+            recent: [("ts.main.a".to_string(), 7)].into(),
+            ..Found::default()
+        }];
+        let put = |jump: &str| Op::PutHost {
+            host: host("new", Some(jump)),
+        };
+        let said = store.refuses(&put("ts.main.a")).unwrap();
+        assert!(
+            said.contains("TS.MAIN.A") && said.contains("跳板机"),
+            "{said}"
+        );
+        assert_eq!(store.refuses(&put("own")), None);
+        let group = |jump: &str| Op::PutGroup {
+            group: Group {
+                id: "g".into(),
+                name: "g".into(),
+                jump: Some(jump.into()),
+                ..Group::default()
+            },
+        };
+        assert!(store.refuses(&group("ts.main.a")).is_some());
+        assert_eq!(store.refuses(&group("own")), None);
+        let forward = |host: &str| Op::PutForward {
+            forward: Forward {
+                host: host.into(),
+                ..Forward::default()
+            },
+        };
+        assert!(store.refuses(&forward("ts.main.a")).is_some());
+        assert_eq!(store.refuses(&forward("own")), None);
+        assert_eq!(store.recent_of("own"), Some(5));
+        assert_eq!(store.recent_of("ts.main.a"), Some(7));
+        assert_eq!(store.recent_of("ts.main.b"), None);
     }
 
     #[test]

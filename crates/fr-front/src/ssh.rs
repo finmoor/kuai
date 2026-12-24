@@ -717,9 +717,8 @@ impl Board {
             let source = store.found_by(&host.id);
             source.and_then(|found| sources.iter().find(|one| one.id == found.id))
         };
-        let mut recent: Vec<(String, u64)> = (store.recent.iter())
-            .filter(|(id, _)| store.host(id).is_some())
-            .map(|(id, at)| (id.clone(), *at))
+        let mut recent: Vec<(String, u64)> = (store.every_host())
+            .filter_map(|host| Some((host.id.clone(), store.recent_of(&host.id)?)))
             .collect();
         recent.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
         recent.truncate(RECENT_MAX);
@@ -1156,8 +1155,8 @@ impl Board {
             rows.push(row(tr("分组"), group, String::new()));
         }
         if way.missing.is_empty() {
-            let last = match store.recent.get(id) {
-                Some(at) => fr_core::task_text::ago(*at, now),
+            let last = match store.recent_of(id) {
+                Some(at) => fr_core::task_text::ago(at, now),
                 None => tr("从未连接").to_string(),
             };
             rows.push(row(tr("上次连接"), last, String::new()));
@@ -1177,8 +1176,8 @@ impl Board {
         }
         stops.extend(self.jumps(id));
         stops.push(host.name.clone());
-        let last = match store.recent.get(id) {
-            Some(at) => tf!("上次连接 {when}", when = fr_core::task_text::ago(*at, now)),
+        let last = match store.recent_of(id) {
+            Some(at) => tf!("上次连接 {when}", when = fr_core::task_text::ago(at, now)),
             None => tr("从未连接").to_string(),
         };
         Some(HostDetail {
@@ -2474,6 +2473,7 @@ mod tests {
                     listed("n2", "mac-mini", "100.64.0.19"),
                 ],
                 off: vec!["tailscale-hosts.tailscale.n2".into()],
+                recent: [("tailscale-hosts.tailscale.n1".into(), 1)].into(),
                 ..Found::default()
             },
             Found {
@@ -2499,6 +2499,16 @@ mod tests {
         assert_eq!((view.total, view.loose), (7, 4));
         let sources: Vec<&str> = view.sources.iter().map(|one| one.name.as_str()).collect();
         assert_eq!(sources, ["Tailscale"], "Docker 列的在主机菜单里");
+        // 「最近」里也有自动列出的
+        let recent = board.ssh_hosts("recent", "", true, "atlas");
+        let shown: Vec<&str> = (recent.sections.iter())
+            .flat_map(|one| &one.hosts)
+            .map(|host| host.name.as_str())
+            .collect();
+        assert!(
+            shown.contains(&"lab") && !shown.contains(&"mac-mini"),
+            "{shown:?}"
+        );
         let titles: Vec<&str> = view.sections.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, ["生产 › 网站", "未分组", "Tailscale"]);
         let card = |id: &str| {
@@ -2598,6 +2608,13 @@ mod tests {
             ]
         );
         assert_eq!(lab.rows[4], ["用户名", "dev", "Tailscale"]);
+        let mac = detail("tailscale-hosts.tailscale.n2");
+        assert_eq!(
+            (mac.rows[6][1].as_str(), mac.last.as_str()),
+            ("从未连接", "从未连接")
+        );
+        assert_ne!(lab.rows[6][1], "从未连接");
+        assert!(lab.last.starts_with("上次连接"), "{}", lab.last);
         assert_eq!(lab.source, "tailscale-hosts/tailscale");
         assert!(lab.routes.is_empty());
         assert!(!board.ssh_head("tailscale-hosts.tailscale.n1").unwrap().own);
