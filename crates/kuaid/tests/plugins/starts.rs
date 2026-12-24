@@ -1,6 +1,8 @@
 //! 从「新建对话」开的对话，程序没起来：写明原因、留着第一句话，重新启动、人自己在终端里起来以后再交给它。程序是假的
 //! Claude Code（kuaid 的 `native::fake`，不联网）。
 
+use std::sync::atomic::AtomicBool;
+
 use super::*;
 
 /// 装着假的 Claude Code。
@@ -68,6 +70,25 @@ fn 没装的程序_写明原因_自己在终端里起来的也交第一句话() 
     watch.info("status", "starting");
     watch.info("status", "failed");
 
+    // 终端里正跑着别的：不输入，命令会变成给它的一句话
+    let busy = if cfg!(windows) {
+        "ping -n 60 127.0.0.1"
+    } else {
+        "sleep 60"
+    };
+    home.kuai(&["session", "send", &term, busy, "--enter"]);
+    let running = |on: bool| {
+        home.wait("程序在跑", || {
+            let shown = home.json(&["session", "show", &term]);
+            (shown["programs"].as_array().unwrap().is_empty() != on).then_some(())
+        })
+    };
+    running(true);
+    let refused = home.fails(&["session", "restart", &term]);
+    assert!(refused.contains("正在运行"), "{refused}");
+    home.kuai(&["session", "keys", &term, "Ctrl+C"]);
+    running(false);
+
     // 自己在这个终端里换一条命令：对话还是这个，第一句话交给它，之后能接着说
     home.kuai(&["session", "send", &term, &starts.command, "--enter"]);
     starts.heard(&term, "第一句");
@@ -119,6 +140,95 @@ fn shell_启动得慢_第一句话只交一遍_重新启动不再输入一遍() 
     starts.heard(&term, "第二句");
     let said = home.kuai(&["session", "capture", &term, "-n", "20"]);
     assert_eq!(said.matches("收到：").count(), 2, "{said}");
+}
+
+/// npm 给 Git Bash 的包装脚本用 `exec` 起程序，中间那个进程随即退出，从 shell 往下找不到它。
+#[cfg(windows)]
+#[test]
+fn git_bash_里经_npm_的包装脚本起来的_照样认得出() {
+    let bash = r"C:\Program Files\Git\bin\bash.exe";
+    if !Path::new(bash).exists() {
+        return eprintln!("没有 Git Bash，跳过");
+    }
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    let command = starts.command.replace('\\', "/");
+    let npm = home.write("npm/claude", &format!("#!/bin/sh\nexec {command} \"$@\"\n"));
+    let open = json!({
+        "agent": "claude", "command": format!("'{}'", npm.replace('\\', "/")), "cwd": starts.code,
+        "key": "npm", "shell": [bash, "--login", "-i"], "text": "第一句",
+    });
+    let term = home.api("chat.open", open)["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    starts.heard(&term, "第一句");
+    home.talking(&term, "idle");
+    assert_eq!(
+        home.json(&["session", "show", &term])["programs"],
+        json!(["claude"])
+    );
+    home.kuai(&["session", "send", &term, "第二句"]);
+    starts.heard(&term, "第二句");
+}
+
+/// OpenCode 答启动计划时就在它的服务里建好会话：要建在新开的工作树里，不是仓库里。
+#[test]
+fn 新开工作树的对话_启动计划照工作树的目录问_问不成的删掉工作树() {
+    let Some(mut home) = Home::new() else { return };
+    let refuse = Arc::new(AtomicBool::new(false));
+    let refused = refuse.clone();
+    let server = Server::new(move |asked| match asked.line.as_str() {
+        "POST /api/session" if refused.load(Ordering::SeqCst) => {
+            (500, json!({ "message": "坏了" }))
+        }
+        _ => (200, json!({ "version": "2.4.0", "data": {} })),
+    });
+    let state = home.dir.join("xdg-state");
+    let service = json!({ "url": server.url, "password": "x" });
+    home.write("xdg-state/opencode/service.json", &service.to_string());
+    let state = state.to_string_lossy().into_owned();
+    home.env.push(("XDG_STATE_HOME".into(), state));
+
+    let code = home.dir.join("code");
+    std::fs::create_dir_all(&code).unwrap();
+    git(&code, &["init", "-q", "-b", "main"]);
+    git(&code, &["commit", "-q", "--allow-empty", "-m", "头一个"]);
+    let trees = || {
+        let list = git(&code, &["worktree", "list", "--porcelain"]);
+        let paths = list
+            .lines()
+            .filter_map(|line| line.strip_prefix("worktree "));
+        paths
+            .map(|path| path.replace('\\', "/"))
+            .collect::<Vec<_>>()
+    };
+    let open = |branch: &str| {
+        json!({
+            "agent": "opencode", "command": "no-such-opencode", "cwd": code, "key": branch,
+            "text": "第一句", "worktree": { "branch": branch },
+        })
+    };
+    let asked_in = || loop {
+        let asked = server.next("建会话");
+        if asked.line == "POST /api/session" {
+            let directory = asked.body["location"]["directory"].as_str().unwrap();
+            break directory.replace('\\', "/");
+        }
+    };
+    home.api("chat.open", open("one"));
+    let made = trees();
+    assert_eq!(made.len(), 2, "{made:?}");
+    assert!(asked_in().eq_ignore_ascii_case(&made[1]), "{made:?}");
+
+    // 问不成的：刚建的工作树、分支都删掉
+    refuse.store(true, Ordering::SeqCst);
+    let ask = open("two").to_string();
+    let said = home.fails(&["api", "chat.open", &ask]);
+    assert!(said.contains("坏了"), "{said}");
+    assert!(asked_in().contains("two"));
+    assert_eq!(trees(), made);
+    assert_eq!(git(&code, &["branch", "--list", "two"]), "");
 }
 
 #[test]

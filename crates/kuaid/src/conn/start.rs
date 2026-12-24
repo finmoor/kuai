@@ -294,13 +294,15 @@ pub(crate) fn chat_open_native(
         shell: crate::tasks::shell_kind(&open.shell),
         text: open.text.clone(),
     };
-    // 建工作树以前先看起不起得了。选了运行环境的要知道开在哪个目录才问得了计划：先看能不能包
-    let planned = match &begin.runner {
-        Some(picked) => {
+    // 建工作树以前先看起不起得了。选了运行环境的要知道开在哪个目录才问得了计划：先看能不能包。没选的也要等
+    // 工作树建好再问：OpenCode 答计划时就照问的那个目录建好了会话
+    let planned = match (&begin.runner, &open.worktree) {
+        (Some(picked), _) => {
             (shared.native).check_runner(picked, Some(base).filter(|base| !base.is_empty()))?;
             None
         }
-        None => Some(begin.plan(&shared.native)?),
+        (None, Some(_)) => None,
+        (None, None) => Some(begin.plan(&shared.native)?),
     };
     // 新开工作树：照仓库的设置建，终端开在里面，先运行准备命令
     let (mut made, mut prep, mut fresh) = (more.kept, None, None);
