@@ -6,7 +6,7 @@
 //!   - 本机改了：等 2 秒，合成一次；
 //!   - 常驻进程启动 10 秒后；
 //!   - 已经连着的链路，每 30 秒比一次摘要；
-//!   - 失败的，隔 1、5、30 分钟再试。
+//!   - 失败的，隔 1、5、30 分钟再试；要人处理的（登录被拒绝）隔 6 小时，本机改了别的不去试。
 //! - **不许问人**：要密码、要确认主机密钥而没存着的连不上，记下原因，等前端连过、记住了再说。
 //! - **交换**（`ssh.sync`）：先发摘要，对方的不一样就回整份；合并以后还和对方不一样，再把整份发过去。
 
@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use fr_core::i18n::tr;
-use fr_core::protocol::{SyncAsk, SyncPeer, SyncReply, SyncStatus, method as m};
+use fr_core::protocol::{DialFailure, SyncAsk, SyncPeer, SyncReply, SyncStatus, method as m};
 use fr_core::replica::{self, Member, Shared as Part};
 use fr_core::store::{Server, Store, now_ms};
 
@@ -36,6 +36,8 @@ const RETRY: [Duration; 3] = [
     Duration::from_secs(5 * 60),
     Duration::from_secs(30 * 60),
 ];
+/// 登录被拒绝、主机密钥要确认的：没人来答，再试也一样，次数多了还会被它当成在猜密码封掉
+const STUCK: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// 同步的状态，放在 [`Shared`] 里；干活的线程见 [`start`]。
 #[derive(Default)]
@@ -61,8 +63,62 @@ struct Peer {
     failures: usize,
     /// 失败以后下一次试的时刻
     retry: Option<Instant>,
+    /// 上次的失败要人来处理，那时这台主机是这样设的：到了时刻、连上了、改了设置才再试，不因为本机
+    /// 别的改了就去试
+    stuck: Option<Server>,
     /// 上次比摘要的时刻
     checked: Option<Instant>,
+}
+
+impl State {
+    /// 这一轮要交换的：本机改过（等够了）的全部、到了重试时刻的、连着而该比摘要的。
+    fn due(&mut self, peers: &[Server], live: &[String], now: Instant) -> Vec<Server> {
+        let all = self.dirty.is_some_and(|at| now >= at + SETTLE);
+        if all {
+            self.dirty = None;
+        }
+        self.peers
+            .retain(|id, _| peers.iter().any(|server| server.id == *id));
+        (peers.iter())
+            .filter(|server| {
+                let peer = self.peers.entry(server.id.clone()).or_default();
+                let up = live.contains(&server.id);
+                let retry = peer.retry.is_some_and(|at| now >= at);
+                let check = up && peer.checked.is_none_or(|at| now >= at + LIVE_CHECK);
+                let all = all && (up || peer.stuck.is_none());
+                let edited = peer.stuck.as_ref().is_some_and(|then| then != *server);
+                // 设了「不自动连接」的：连着才交换，不为同步去拨
+                (all || retry || check || edited) && (up || !server.manual_connect)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// 和 `server` 交换过一次。
+    fn tried(&mut self, server: &Server, result: Result<()>, now: Instant) {
+        let peer = self.peers.entry(server.id.clone()).or_default();
+        peer.checked = Some(now);
+        match result {
+            Ok(()) => {
+                peer.ok_at = Some(now_ms());
+                peer.error = None;
+                peer.failures = 0;
+                (peer.retry, peer.stuck) = (None, None);
+            }
+            Err(err) => {
+                peer.stuck = DialFailure::of(&err)
+                    .is_some_and(|failure| failure.needs_user())
+                    .then(|| server.clone());
+                let wait = match peer.stuck {
+                    Some(_) => STUCK,
+                    None => RETRY[peer.failures.min(RETRY.len() - 1)],
+                };
+                peer.failures += 1;
+                peer.retry = Some(now + wait);
+                peer.error = Some(format!("{err:#}"));
+            }
+        }
+    }
 }
 
 impl Replicator {
@@ -85,9 +141,20 @@ impl Replicator {
         let mut state = self.state.locked();
         state.dirty = Some(Instant::now() - SETTLE);
         for peer in state.peers.values_mut() {
-            peer.retry = None;
+            (peer.retry, peer.stuck) = (None, None);
         }
         self.wake.notify_all();
+    }
+
+    /// 存了主机 `id` 登录用的密码、口令：上次因为它没连上的，现在就试。
+    pub fn unlocked(&self, id: &str) {
+        let mut state = self.state.locked();
+        if let Some(peer) = state.peers.get_mut(id)
+            && peer.stuck.take().is_some()
+        {
+            peer.retry = Some(Instant::now());
+            self.wake.notify_all();
+        }
     }
 
     /// 各台同步得怎么样。
@@ -199,48 +266,10 @@ fn run(weak: Weak<Shared>) {
         let me = shared.workspaces.machine().to_string();
         let peers: Vec<Server> = peers_of(&store, &me).into_iter().cloned().collect();
         let live = shared.hosts.live();
-        let now = Instant::now();
-        // 这一轮要交换的：本机改过（等够了）的全部、到了重试时刻的、连着而该比摘要的
-        let due: Vec<Server> = {
-            let mut state = shared.replica.state.locked();
-            let all = state.dirty.is_some_and(|at| now >= at + SETTLE);
-            if all {
-                state.dirty = None;
-            }
-            state
-                .peers
-                .retain(|id, _| peers.iter().any(|server| server.id == *id));
-            (peers.iter())
-                .filter(|server| {
-                    let peer = state.peers.entry(server.id.clone()).or_default();
-                    let up = live.contains(&server.id);
-                    let retry = peer.retry.is_some_and(|at| now >= at);
-                    let check = up && peer.checked.is_none_or(|at| now >= at + LIVE_CHECK);
-                    // 设了「不自动连接」的：连着才交换，不为同步去拨
-                    (all || retry || check) && (up || !server.manual_connect)
-                })
-                .cloned()
-                .collect()
-        };
+        let due = (shared.replica.state.locked()).due(&peers, &live, Instant::now());
         for server in &due {
             let result = exchange(&shared, server);
-            let mut state = shared.replica.state.locked();
-            let peer = state.peers.entry(server.id.clone()).or_default();
-            peer.checked = Some(Instant::now());
-            match result {
-                Ok(()) => {
-                    peer.ok_at = Some(now_ms());
-                    peer.error = None;
-                    peer.failures = 0;
-                    peer.retry = None;
-                }
-                Err(err) => {
-                    let wait = RETRY[peer.failures.min(RETRY.len() - 1)];
-                    peer.failures += 1;
-                    peer.retry = Some(Instant::now() + wait);
-                    peer.error = Some(format!("{err:#}"));
-                }
-            }
+            (shared.replica.state.locked()).tried(server, result, Instant::now());
         }
         if let Err(err) = touch_me(&shared) {
             crate::daemon::log(&format!("同步：更新本机状态失败：{err:#}"));

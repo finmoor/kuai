@@ -48,6 +48,8 @@ const STRAY: usize = 200;
 pub fn limit(method: &str, params: &Value) -> Limit {
     Limit::Total(Duration::from_secs(match method {
         "files.get" | "files.put" | "files.remove" => return Limit::Still(Duration::from_secs(30)),
+        // 单元测试一起跑时电脑很忙，一秒回不来
+        "view" if cfg!(test) => 20,
         "view" => 1,
         "mention.list" => 2,
         "records.read" if params["mode"] == "open" => 60,

@@ -42,6 +42,8 @@ mod runners;
 mod screens;
 #[path = "plugins/sessions.rs"]
 mod sessions;
+#[path = "plugins/ssh.rs"]
+mod ssh;
 #[path = "plugins/starts.rs"]
 mod starts;
 #[path = "plugins/talks.rs"]

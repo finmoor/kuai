@@ -95,7 +95,7 @@ pub fn command_via(
     let mut tags: Vec<String> = Vec::new();
     // 一台机器的登录选项和 askpass 的标记。能问的都另起标记：存着密码、口令的自动回答一次，没存的
     // 问发起的客户端。不能问的用客户端的标记
-    let mut login = |node: &Node, forward_agent: bool| {
+    let mut login = |node: &Node, forward_agent: bool, first: bool| {
         let secret = secret_of(&node.id);
         let saved = secret.is_some();
         let asking = available && (saved || !asker.quiet);
@@ -115,6 +115,9 @@ pub fn command_via(
                     node.password_auth,
                     !asker.quiet,
                 );
+                if first && proxy.is_none() {
+                    answers::direct(&tag, &node.destination, node.identity_file.as_deref());
+                }
                 tags.push(tag.clone());
                 Some(tag)
             }
@@ -127,7 +130,7 @@ pub fn command_via(
         .iter()
         .enumerate()
         .map(|(index, jump)| {
-            let (mut args, tag) = login(jump, false);
+            let (mut args, tag) = login(jump, false, index == 0);
             if let (0, Some(via)) = (index, &via) {
                 args.extend(["-o".to_string(), via.clone()]);
             }
@@ -139,7 +142,7 @@ pub fn command_via(
             }
         })
         .collect();
-    let (args, tag) = login(target, target.forward_agent);
+    let (args, tag) = login(target, target.forward_agent, hops.is_empty());
     let mut cmd = Command::new(ssh::program());
     cmd.args(args);
     cmd.envs(fr_core::askpass::ssh_env(askpass_env));

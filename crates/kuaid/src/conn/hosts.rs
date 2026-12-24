@@ -590,6 +590,7 @@ pub(super) fn host_secret(shared: &Shared, request: &Request) -> Result<Value> {
             }
             // 存了新的：这次运行里输入过的那个不再排在它前面
             shared.hosts.forget(&id);
+            shared.replica.unlocked(&id);
         }
         m::HOST_SECRET_DELETE => {
             shared.secrets.delete(&id)?;
@@ -634,7 +635,8 @@ pub(super) fn ssh_forward_request(
         "ssh.forward.open" => {
             let dial = shared.ssh_dial(Some(conn), ask.secrets)?;
             // 取消（`cancel`、客户端断开）时结束它
-            let spawned = |killer| drop(conn.running.locked().insert(id, Stop::Kill(killer)));
+            let abort = Arc::new(Abort::default());
+            (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
             let mut up = |port: u16| {
                 let opened = Response {
                     id,
@@ -644,7 +646,7 @@ pub(super) fn ssh_forward_request(
                 };
                 conn.send(&opened, &[]);
             };
-            let ended = crate::sshx::forward::open(&dial, &forward, &spawned, &mut up);
+            let ended = crate::sshx::forward::open(&dial, &forward, &abort, &mut up);
             conn.running.locked().remove(&id);
             ended.map(|()| json!({}))
         }
@@ -696,7 +698,8 @@ pub(super) fn ssh_load_request(
     let ask: fr_core::protocol::SshLoadAsk = serde_json::from_value(request.params).map_err(bad)?;
     let dial = shared.ssh_dial(Some(conn), ask.secrets)?;
     // 取消（`cancel`、客户端断开）时结束它
-    let spawned = |killer| drop(conn.running.locked().insert(id, Stop::Kill(killer)));
+    let abort = Arc::new(Abort::default());
+    (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
     let mut each = |load: SystemInfo| {
         let round = Response {
             id,
@@ -706,7 +709,7 @@ pub(super) fn ssh_load_request(
         };
         conn.out.push_latest(id, &round, &[]);
     };
-    let ended = crate::sshx::load::watch(&dial, (&ask.host, ask.top), &spawned, &mut each);
+    let ended = crate::sshx::load::watch(&dial, (&ask.host, ask.top), &abort, &mut each);
     conn.running.locked().remove(&id);
     ended.map(|supported| json!({ "supported": supported }))
 }

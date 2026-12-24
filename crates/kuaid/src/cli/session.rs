@@ -198,7 +198,7 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
         } => {
             let mut client = Client::connect(true)?;
             let info = find(&mut client, &target)?;
-            let detach = detach_bytes(detach_key.as_deref().unwrap_or("Ctrl+]"))?;
+            let detach = detach_keys(detach_key.as_deref().unwrap_or("Ctrl+]"))?;
             let params = match read_only {
                 true => json!({ "term": info.term, "watch": true }),
                 false => json!({ "term": info.term }),
@@ -887,8 +887,25 @@ fn capture(
     }
 }
 
-fn detach_bytes(name: &str) -> Result<Vec<u8>> {
-    fr_core::keys::bytes(name, false).map_err(|err| out::usage(err.to_string()))
+/// 断开键：终端报它的几种写法。
+fn detach_keys(name: &str) -> Result<Vec<Vec<u8>>> {
+    fr_core::keys::reports(name).map_err(|err| out::usage(err.to_string()))
+}
+
+fn place_of(bytes: &[u8], part: &[u8]) -> Option<usize> {
+    bytes.windows(part.len()).position(|at| at == part)
+}
+
+/// 去掉 Windows 的伪终端一开头要终端换的按键格式：换了以后断开键认不出，断开了这个终端也改不回来。
+fn plain_keys(mut bytes: &[u8]) -> Vec<u8> {
+    const WIN32_INPUT: &[u8] = b"\x1b[?9001h";
+    let mut out = Vec::with_capacity(bytes.len());
+    while let Some(at) = place_of(bytes, WIN32_INPUT) {
+        out.extend_from_slice(&bytes[..at]);
+        bytes = &bytes[at + WIN32_INPUT.len()..];
+    }
+    out.extend_from_slice(bytes);
+    out
 }
 
 /// 命令行参数拼成在 shell 里输入的一行：只有一个的照原样（本来就是一整行），几个的按需加引号。
@@ -1035,7 +1052,7 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
             m::TERM_ATTACH,
             json!({ "term": opened.term }),
             false,
-            &detach_bytes("Ctrl+]")?,
+            &detach_keys("Ctrl+]")?,
         );
     }
     report_opened(ctx, &opened.term)
@@ -1165,7 +1182,7 @@ pub fn ssh_connect(
         "host": host_id, "key": ssh_key(host_id, &keys), "cols": cols, "rows": rows,
     });
     if attach_after {
-        return attach(client, m::SSH_OPEN, params, false, &detach_bytes("Ctrl+]")?);
+        return attach(client, m::SSH_OPEN, params, false, &detach_keys("Ctrl+]")?);
     }
     let mut term = String::new();
     let mut failed = None;
@@ -1213,13 +1230,14 @@ fn ssh_key(host_id: &str, keys: &[String]) -> String {
 }
 
 /// 接入终端：按键原样送过去，输出原样写到这个终端；按断开键或者程序结束时回来。
-/// 用备用屏，断开后还原原来的画面。
+/// 用备用屏，断开后还原原来的画面。新开的 SSH 会话登录上了才换过去：之前在原来的画面上问密码，
+/// 按 Ctrl+C 停下。
 fn attach(
     client: &mut Client,
     method: &str,
     mut params: Value,
     read_only: bool,
-    detach: &[u8],
+    detach: &[Vec<u8>],
 ) -> Result<()> {
     if !out::stdin_tty() || !out::stdout_tty() {
         return Err(out::usage(tr("接入需要交互式终端")));
@@ -1230,10 +1248,11 @@ fn attach(
         params["rows"] = json!(rows);
     }
     let id = client.send(method, params, &[])?;
-    let raw = super::tty::raw()?;
+    let login = method == m::SSH_OPEN;
+    let mut raw = None;
+    // 换过去以前的输出
+    let mut early = Vec::new();
     let mut stdout = std::io::stdout();
-    let _ = stdout.write_all(b"\x1b[?1049h\x1b[H\x1b[2J");
-    let _ = stdout.flush();
     let detached = Arc::new(AtomicBool::new(false));
     let mut term = String::new();
     // 还原屏幕的几段只要第一段（屏幕上的），往回翻的记录不重放
@@ -1246,10 +1265,10 @@ fn attach(
                 ended = serde_json::from_value(result).ok();
                 return Ok(false);
             }
-            if result.get("marks").is_some() || result.get("ssh").is_some() {
-                return Ok(true);
-            }
-            if term.is_empty()
+            let ssh = result.get("ssh");
+            let up = ssh.map_or(!login, |ssh| ssh["connected"] == true);
+            if ssh.is_none()
+                && term.is_empty()
                 && let Ok(opened) = serde_json::from_value::<TermOpened>(result)
             {
                 term = opened.term.clone();
@@ -1257,7 +1276,14 @@ fn attach(
                     keep = *first;
                     skip = rest.iter().sum();
                 }
-                start_input(&writer, id, &term, read_only, detach, &detached);
+            }
+            if up && raw.is_none() && !term.is_empty() {
+                raw = Some(super::tty::raw()?);
+                stdout.write_all(b"\x1b[?1049h\x1b[H\x1b[2J")?;
+                stdout.write_all(&std::mem::take(&mut early))?;
+                stdout.flush()?;
+                let input = (read_only, (cols, rows));
+                start_input(&writer, id, &term, input, detach, &detached);
             }
             return Ok(true);
         }
@@ -1273,22 +1299,37 @@ fn attach(
             skip -= n as u64;
             bytes = &bytes[n..];
         }
-        stdout.write_all(bytes)?;
+        let bytes = plain_keys(bytes);
+        if raw.is_none() {
+            early.extend(bytes);
+            return Ok(true);
+        }
+        stdout.write_all(&bytes)?;
         stdout.flush()?;
         Ok(!detached.load(Ordering::Relaxed))
     });
-    // 还原这个终端：样式、光标、鼠标、括号粘贴、方向键模式，回到原来的画面
-    let _ = stdout.write_all(
-        b"\x1b[0m\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\x1b[?1049l",
-    );
-    let _ = stdout.flush();
+    let up = raw.is_some();
+    if up {
+        // 还原这个终端：按键的报法、样式、光标、鼠标、括号粘贴、方向键模式，回到原来的画面
+        let _ = stdout.write_all(
+            b"\x1b[>4m\x1b[0m\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\x1b[?1049l",
+        );
+        let _ = stdout.flush();
+    }
     drop(raw);
     // 按断开键时连接是这边关的，读消息报的错不算
     if !detached.load(Ordering::Relaxed) {
         result?;
     }
     match ended {
+        Some(exit) if !up => {
+            let reason = (exit.reason).unwrap_or_else(|| tr("连接已断开").into());
+            anyhow::bail!("{}", tf!("连接失败：{reason}", reason = reason));
+        }
         Some(exit) => {
+            if let Some(reason) = &exit.reason {
+                errln!("{reason}");
+            }
             let code = exit
                 .exit
                 .map(|code| code.to_string())
@@ -1311,7 +1352,7 @@ pub fn attach_view(client: &mut Client, term: &str) -> Result<()> {
         m::TERM_ATTACH,
         params,
         false,
-        &detach_bytes("Ctrl+]")?,
+        &detach_keys("Ctrl+]")?,
     )
 }
 
@@ -1320,8 +1361,8 @@ fn start_input(
     writer: &super::client::Writer,
     stream: u64,
     term: &str,
-    read_only: bool,
-    detach: &[u8],
+    (read_only, size): (bool, (u16, u16)),
+    detach: &[Vec<u8>],
     detached: &Arc<AtomicBool>,
 ) {
     let (writer, term, detach, detached) = (
@@ -1339,9 +1380,7 @@ fn start_input(
                 Ok(n) => n,
             };
             let keys = &buf[..n];
-            let at = keys
-                .windows(detach.len())
-                .position(|part| part == detach.as_slice());
+            let at = detach.iter().filter_map(|key| place_of(keys, key)).min();
             let send = &keys[..at.unwrap_or(n)];
             if !read_only && !send.is_empty() {
                 let _ = writer.send(0, m::TERM_INPUT, json!({ "term": term }), send);
@@ -1360,7 +1399,7 @@ fn start_input(
     }
     std::thread::spawn(move || {
         let (writer, term, detached) = resize;
-        let mut last = super::tty::size();
+        let mut last = Some(size);
         while !detached.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(250));
             let now = super::tty::size();

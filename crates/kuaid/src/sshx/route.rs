@@ -68,7 +68,7 @@ pub fn routable(destination: &str) -> bool {
 }
 
 /// `ssh -G` 的输出里配了 ProxyJump、ProxyCommand。
-fn proxied(config: &str) -> bool {
+pub(super) fn proxied(config: &str) -> bool {
     config.lines().any(|line| {
         let (key, value) = line.split_once(' ').unwrap_or((line, ""));
         matches!(key, "proxycommand" | "proxyjump") && value.trim() != "none"

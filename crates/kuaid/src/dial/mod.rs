@@ -41,6 +41,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use fr_core::exec::Killer;
 use fr_core::i18n::tr;
 use fr_core::protocol::{
     ApiError, Ask, Bundle, CAP_HOSTS, CAP_LOGON, DialFailure, ErrorCode, HelloAsk, HostEvent,
@@ -219,6 +220,11 @@ impl Abort {
     /// 停下了没有的标记：替它等的（问插件的）照着看。
     pub fn flag(&self) -> Arc<AtomicBool> {
         self.fired.clone()
+    }
+
+    /// 同 [`Self::watch`]，在跑的是一个进程树（不经 [`Pipes`] 起的 ssh）。
+    pub fn hold(&self, killer: Killer) {
+        self.watch(&(Arc::new(killer) as Arc<dyn Ctl>));
     }
 
     /// 现在在跑的是 `ctl`；已经要停了就马上结束它。

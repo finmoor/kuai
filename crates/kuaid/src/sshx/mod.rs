@@ -75,14 +75,22 @@ pub fn plan(
     let askpass = !askpass_env.is_empty();
     let log = log_path(run)?;
     let mut tags: Vec<String> = Vec::new();
+    // 第一台由 kuaid 找路（见 [`route`]）
+    let first = route.first().unwrap_or(&target);
+    let via =
+        (route::routable(&first.destination)).then(|| route::proxy_command(helper, &target.id));
     // 这台主机的登录选项和 askpass 的标记：存着口令的那一次只用公钥（见 `ssh::login_args`）
     let mut login = |server: &Host, forward_agent: bool| {
         let secret = answers::known(conn, &server.id, secrets.get(&server.id).cloned());
         let key_only = secret.is_some() && !server.password_auth;
+        let key = vault::key_file(server);
         let tag = answers::register(conn, &server.id, secret, server.password_auth);
+        if via.is_none() && server.id == first.id {
+            answers::direct(&tag, &server.destination, key.as_deref());
+        }
         tags.push(tag.clone());
         let mut args = ssh::login_args(
-            vault::key_file(server).as_deref(),
+            key.as_deref(),
             server.password_auth,
             key_only,
             forward_agent,
@@ -97,10 +105,6 @@ pub fn plan(
         }
         (args, tag)
     };
-    // 第一台由 kuaid 找路（见 [`route`]）
-    let first = route.first().unwrap_or(&target);
-    let via =
-        (route::routable(&first.destination)).then(|| route::proxy_command(helper, &target.id));
     let hops: Vec<Hop> = route
         .iter()
         .enumerate()

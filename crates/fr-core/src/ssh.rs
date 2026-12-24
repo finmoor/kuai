@@ -306,11 +306,10 @@ pub fn refused(log: &str) -> Option<&str> {
 /// 只看最先断的那一台断开之前的（[`crate::hop::FAILED`]）：后面几层是跟着断的。密码没取到的
 /// （[`crate::askpass::told`]），是那个原因：ssh 只会说登录被拒绝。
 pub fn failure(log: &str) -> Option<String> {
-    let first = &log[..log.find(crate::hop::FAILED).unwrap_or(log.len())];
-    let mut lines = said(first).rev();
+    let mut lines = reasons(log);
     let last = lines.next();
     if last.is_none_or(refuses)
-        && let Some(why) = crate::askpass::told(first)
+        && let Some(why) = crate::askpass::told(first_down(log))
     {
         return Some(why.to_string());
     }
@@ -321,6 +320,36 @@ pub fn failure(log: &str) -> Option<String> {
         false => last,
     };
     Some(reason.to_string())
+}
+
+/// 最先断的那一台断开之前的日志：后面几层是跟着断的。
+fn first_down(log: &str) -> &str {
+    &log[..log.find(crate::hop::FAILED).unwrap_or(log.len())]
+}
+
+/// 最先断的那一台说的，从后往前。跳板机写在 `~/.ssh/config` 里的由 ssh 自己起，没有
+/// [`crate::hop::FAILED`] 那一行：它断了，外面这层跟着说的不算，除非只有这些。
+fn reasons(log: &str) -> impl Iterator<Item = &str> {
+    let lines: Vec<&str> = said(first_down(log)).collect();
+    let mut end = lines.len();
+    if (lines.last()).is_some_and(|line| line.contains("UNKNOWN port 65535")) {
+        end -= 1;
+        while end > 0 && lines[end - 1].starts_with("kex_exchange_identification: ") {
+            end -= 1;
+        }
+    }
+    let count = if end == 0 { lines.len() } else { end };
+    lines.into_iter().take(count).rev()
+}
+
+/// 同 [`failure`]，但是 ssh 自己最后说的那句原话：看再试有没有用的照它。没说什么是空的。
+pub fn last_said(log: &str) -> &str {
+    reasons(log).next().unwrap_or_default()
+}
+
+/// 本机的端口被别的程序占着，转发监听不了。
+pub fn port_taken(log: &str) -> bool {
+    first_down(log).to_lowercase().contains("already in use")
 }
 
 /// ssh 说主机不让登录：密钥、密码不对（Permission denied），试的密钥太多、超过了主机的上限
@@ -628,6 +657,17 @@ mod tests {
             failure(jumped).as_deref(),
             Some("dba@203.0.113.20: Permission denied (publickey).")
         );
+        // `~/.ssh/config` 里配的跳板机由 ssh 自己起，没有那一行标记
+        let own = "ops@198.51.100.7: Permission denied (publickey,password).\r\n\
+                   kex_exchange_identification: Connection closed by remote host\r\n\
+                   Connection closed by UNKNOWN port 65535\r\n";
+        assert_eq!(
+            failure(own).as_deref(),
+            Some("ops@198.51.100.7: Permission denied (publickey,password).")
+        );
+        assert!(refuses(last_said(own)));
+        let only = "Connection closed by UNKNOWN port 65535\n";
+        assert_eq!(failure(only).as_deref(), Some(only.trim()));
     }
 
     #[test]

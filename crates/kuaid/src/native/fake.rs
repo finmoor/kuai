@@ -139,7 +139,8 @@ fn onepassword(exe: &std::path::Path, args: &[String]) -> i32 {
     0
 }
 
-/// 替身的 `ssh`，只做 `-L` 转发：目标照 `ssh.hosts`（一行一个 `名字:端口=地址:端口`）改写，没有的连
+/// 替身的 `ssh`：做 `-L`、`-R`（只登录）转发，都没有的是一个假的 shell。`ssh.fails` 里一段一段（空行隔开）是接下来几次登录上以后
+/// 就断开时说的话，每次用掉一段。目标照 `ssh.hosts`（一行一个 `名字:端口=地址:端口`）改写，没有的连
 /// 不过去。参数记进 `ssh.args`；有 `ssh.password` 的要密码；有 `ssh.deny` 的登录不上；出现 `ssh.drop` 就断开。
 fn jump(exe: &std::path::Path, args: &[String]) -> i32 {
     use std::net::{TcpListener, TcpStream};
@@ -161,10 +162,35 @@ fn jump(exe: &std::path::Path, args: &[String]) -> i32 {
             return 255;
         }
     }
-    let rule = args.iter().skip_while(|arg| *arg != "-L").nth(1);
-    let Some((port, target)) = rule
-        .and_then(|rule| rule.strip_prefix("127.0.0.1:"))
-        .and_then(|rule| rule.split_once(':'))
+    let login = "Authenticated to jump ([127.0.0.1]:22) using \"publickey\".";
+    let drop = exe.with_extension("drop");
+    let until_dropped = || {
+        while std::fs::remove_file(&drop).is_err() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        eprintln!("Connection to jump closed by remote host.");
+        255
+    };
+    let fails = exe.with_extension("fails");
+    if let Ok(text) = std::fs::read_to_string(&fails) {
+        let (first, rest) = text.split_once("\n\n").unwrap_or((&text, ""));
+        let _ = match rest.is_empty() {
+            true => std::fs::remove_file(&fails),
+            false => std::fs::write(&fails, rest),
+        };
+        eprintln!("{login}\n{first}");
+        return 255;
+    }
+    if args.iter().any(|arg| arg == "-R") {
+        eprintln!("{login}");
+        return until_dropped();
+    }
+    let Some(rule) = args.iter().skip_while(|arg| *arg != "-L").nth(1) else {
+        eprintln!("{login}");
+        shell();
+    };
+    let Some((port, target)) =
+        (rule.strip_prefix("127.0.0.1:")).and_then(|rule| rule.split_once(':'))
     else {
         return 1;
     };
@@ -172,7 +198,7 @@ fn jump(exe: &std::path::Path, args: &[String]) -> i32 {
         eprintln!("bind [127.0.0.1]:{port}: Address already in use");
         return 255;
     };
-    eprintln!("Authenticated to jump ([127.0.0.1]:22) using \"publickey\".");
+    eprintln!("{login}");
     let (hosts, target) = (exe.with_extension("hosts"), target.to_string());
     std::thread::spawn(move || {
         for near in listener.incoming().flatten() {
@@ -195,12 +221,7 @@ fn jump(exe: &std::path::Path, args: &[String]) -> i32 {
             }
         }
     });
-    let drop = exe.with_extension("drop");
-    while std::fs::remove_file(&drop).is_err() {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    eprintln!("Connection to jump closed by remote host.");
-    255
+    until_dropped()
 }
 
 /// 假的 shell：敲一行答一行，`exit <码>` 退出。
