@@ -2432,6 +2432,7 @@ mod tests {
         ChatEvent::Ask(Box::new(agent::Ask {
             id: "q1".into(),
             item: String::new(),
+            what: None,
             kind,
         }))
     }

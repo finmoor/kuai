@@ -1,0 +1,84 @@
+{
+  "about": "45 列、10 行：批准命令，后面的选项收起来了，写着 ↓",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 9,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Do you want to proceed?"
+      },
+      {
+        "text": " ❯ 1. Yes"
+      },
+      {
+        "text": " ↓ 2. Yes, and don’t ask again for: curl -s"
+      },
+      {
+        "text": "      \"https://example.com/api/v1/items?limi"
+      },
+      {
+        "text": "      t=100&offset=20&sort=created_at\" -H"
+      },
+      {
+        "text": "      \"Accept: application/json\""
+      },
+      {
+        "text": " ↑ 9 more lines"
+      },
+      {
+        "text": " tab to amend · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 30,
+    "rows": 10,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "above": 9,
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "bad750d47e77c1e8",
+      "state": "present"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        8,
+        8
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

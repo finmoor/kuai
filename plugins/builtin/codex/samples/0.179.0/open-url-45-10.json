@@ -1,0 +1,87 @@
+{
+  "about": "45 列、10 行：要打开网址的框占满了屏幕",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 9,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "  Action required"
+      },
+      {
+        "faint": 14,
+        "text": "  Server: fake"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Sign in to continue"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› 1. Open link                               ",
+        "wraps": true
+      },
+      {
+        "text": "  2. Back"
+      },
+      {
+        "faint": 6,
+        "text": "  tab / ↑ ↓ move · enter select · esc close"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 59,
+    "rows": 10,
+    "title": "[ ! ] Action Required | go | realcwd"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "61fcdbf557571a99",
+      "state": "present",
+      "title": "Action required"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        0
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

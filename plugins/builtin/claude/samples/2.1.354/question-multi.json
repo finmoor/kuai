@@ -151,7 +151,7 @@
       "complete": true,
       "detail": "Toppings",
       "kind": "question",
-      "mark": "8850f598ca5e0856",
+      "mark": "dc4a78d24732a5e1",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -172,6 +172,7 @@
         10
       ]
     ],
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

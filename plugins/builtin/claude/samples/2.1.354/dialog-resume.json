@@ -121,7 +121,7 @@
       ],
       "complete": true,
       "kind": "dialog",
-      "mark": "026a7eca6eebcf64",
+      "mark": "e2a9c7aa19dbdedb",
       "state": "present",
       "title": "Resume session"
     },
@@ -137,6 +137,7 @@
         11
       ]
     ],
-    "screen": "terminal"
+    "screen": "terminal",
+    "status": {}
   }
 }

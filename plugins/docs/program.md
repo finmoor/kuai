@@ -36,7 +36,7 @@ features = [
 id = "screen"
 features = [
   { id = "view" },
-  { id = "act.send", by = "default", clear = "ctrl+u backspace" },
+  { id = "act.send", by = "default", clear = "ctrl+k backspace ctrl+u backspace delete" },
   { id = "act.interrupt", by = "none" },
 ]
 ```

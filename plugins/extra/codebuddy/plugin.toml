@@ -42,8 +42,9 @@ id = "screen"
 ranges = [{ since = "2.191.0" }]
 features = [
   { id = "view" },
-  # 这几样用默认做法：kuaid 照 view 的判断写键。Ctrl+U 清一行，退格接回上一行
-  { id = "act.send", by = "default", clear = "ctrl+u backspace" },
+  # 这几样用默认做法：kuaid 照 view 的判断写键。清输入框：Ctrl+K、Ctrl+U 清掉光标右边、左边，退格接回上一行，
+  # Delete 接上下一行。它一次读到挨着的几个控制键会当成文字写进去，中间隔一个退格
+  { id = "act.send", by = "default", clear = "ctrl+k backspace ctrl+u backspace delete" },
   { id = "act.interrupt", by = "default", keys = ["esc"] },
   { id = "act.answer", by = "default" },
   # 权限模式：Shift+Tab 轮着换，看状态行

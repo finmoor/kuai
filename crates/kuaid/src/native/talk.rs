@@ -13,13 +13,12 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use fr_core::agent::{
-    Ask, AskKind, Brief, Choice, ChoiceKind, Context, Event, History, Info, Item, Question,
-    QuestionOption, SNAPSHOT_ITEMS, State, Status, ToolClass,
+    Ask, AskKind, Body, Brief, Choice, ChoiceKind, Context, Event, FileEdit, History, Info, Item,
+    Question, QuestionOption, SNAPSHOT_ITEMS, State, Status, ToolClass,
 };
 use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::protocol::{HookState, Response};
-use fr_core::tf;
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::{
     AskChoice, AskView, At, BindSet, Ctx, Cursor, Line, LocateAsk, LocateState, Located, Modes,
@@ -28,7 +27,7 @@ use fr_plugin::proto::{
 };
 use fr_plugin::rpc::RpcError;
 use fr_plugin::version::Version;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::plugins::Plugins;
 use super::runners::Wrapped;
@@ -64,7 +63,7 @@ const FAR: usize = 1_000_000_000;
 /// 自动回答还没说答不答得了的提问，最多这么久不给会话列表看
 const HUSH: Duration = Duration::from_secs(10);
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
@@ -147,6 +146,18 @@ impl Whole {
             left -= own;
             out.push(line.clone());
         }
+        // 屏幕上正好从隔开的线画起的：那条线不重复给
+        let last = out.iter().rposition(|line| count(&line.text) > 0);
+        let tail = last.map_or(0, |at| at + 1);
+        let top = (lines.iter()).take_while(|line| count(&line.text) == 0);
+        if let Some(mark) = top
+            .filter_map(|line| line.text.trim().chars().next())
+            .next()
+            && let Some(at) =
+                (out[tail..].iter()).position(|line| line.text.trim().starts_with(mark))
+        {
+            out.truncate(tail + at);
+        }
         Some(out)
     }
 
@@ -199,6 +210,12 @@ impl Full {
 
     /// 屏幕上只画了一部分（`view`）的换成看到的整个，留着没画全的记号（[`partial`]）。
     fn lend(&self, view: &mut View) {
+        // 选项都在屏幕上，只差计划的正文：照样能答
+        if !partial(view) && self.view.ask.kind == view.ask.kind {
+            view.ask.body = self.view.ask.body.clone();
+            view.ask.complete = true;
+            return;
+        }
         let small = std::mem::replace(view, self.view.clone());
         (view.noise, view.above, view.folded) = (small.noise, small.above, small.folded);
     }
@@ -207,6 +224,22 @@ impl Full {
 /// 屏幕上没画全：里面的提问是从 [`Full`] 借来的，要把终端改高了才能答（见 [`Talk::unfold`]）。
 fn partial(view: &View) -> bool {
     view.above > 0 || view.folded
+}
+
+/// 计划比框高，在框里面自己滚：屏幕上只有几行。
+fn scrolls(view: &View) -> bool {
+    view.ask.kind == "plan" && !view.ask.complete
+}
+
+/// 去看整个提问（[`Talk::whole_ask`]）看成了没有。
+#[derive(PartialEq)]
+enum Peeked {
+    /// 新看到的
+    New,
+    /// 照看过的，或看不成
+    No,
+    /// 眼下不能看，过一会儿再看
+    Later,
 }
 
 /// 改高以后最多等程序画这么久
@@ -230,6 +263,9 @@ fn tall_enough(above: u16, now: u16) -> u16 {
     (now.saturating_add(above).saturating_add(ROOM)).clamp(TALL, TALLEST)
 }
 
+/// 刚在终端里敲过键、在对话里说过话，这么久以内冒出来的菜单、对话框是人自己打开的
+const OWN: Duration = Duration::from_secs(3);
+
 /// 程序写的「上面还有几行」（`↑ 44 more lines`）：改了大小数就变，不算提问里的字。
 fn counts(text: &str) -> bool {
     let text = text.trim();
@@ -251,6 +287,8 @@ struct Tracker {
     rev: u64,
     lines: Vec<Line>,
     shot: Option<Shot>,
+    /// 窗口的大小最后一次变是在第几版
+    sized: u64,
 }
 
 impl Tracker {
@@ -286,11 +324,23 @@ impl Tracker {
             )
         };
         changed |= self.shot.as_ref().map(state) != Some(state(&shot));
+        if self.shot.as_ref().is_some_and(|was| was.size != shot.size) {
+            self.sized = rev;
+        }
         self.shot = Some(shot);
         if changed {
             self.rev = rev;
         }
         changed
+    }
+
+    /// 从第 `rev` 版到现在变过没有，`noise` 那几行（[`View::noise`]）不算。大小变过的，那几行说的是别的了。
+    fn moved(&self, rev: u64, noise: &[[u16; 2]]) -> bool {
+        let aside = |row: usize| {
+            (noise.iter()).any(|[from, to]| (*from as usize..=*to as usize).contains(&row))
+        };
+        self.sized > rev
+            || (self.lines.iter().enumerate()).any(|(row, line)| line.at > rev && !aside(row))
     }
 
     fn screen(&self) -> Option<Screen> {
@@ -330,7 +380,7 @@ pub fn plain_screen(shot: Shot) -> Option<Screen> {
 pub struct Turned {
     /// 最后一条回复
     pub reply: String,
-    /// 停在出错上：[`fr_core::agent::Body::Error`]
+    /// 停在出错上：[`Body::Error`]
     pub error: Option<fr_core::agent::Body>,
 }
 
@@ -362,7 +412,7 @@ pub enum Wanted {
         /// 在哪个目录里运行；空的是会话的目录
         cwd: String,
     },
-    Edit(Vec<fr_core::agent::FileEdit>),
+    Edit(Vec<FileEdit>),
     Web(String),
     Question,
     /// 别的，或者读不准
@@ -444,11 +494,18 @@ struct Core {
     /// 提问的记号 → 发给它的编号
     ask_mark: String,
     ask_id: String,
+    /// 屏幕上的提问没画全，马上去看全：先不给人看半截（[`Peeked::Later`]）
+    half: bool,
     asks: u64,
     /// 新来的提问先不给会话列表看：定时任务的自动回答要先看答不答得了（[`Talk::guard`]）
     guarded: bool,
     /// 先不给看的那一个，和从什么时候起
     hushed: Option<(String, Instant)>,
+    /// 人自己打开的菜单、对话框（[`OWN`]），和它是什么时候冒出来的（毫秒）：对话里照样能选，会话列表不当成
+    /// 等人
+    own: Option<(String, u64)>,
+    /// 人最近一次在对话里说话
+    spoke: Option<Instant>,
     full: Option<Full>,
     /// 改高也没看全的那一屏（屏幕上的字），看了几次
     blind: (String, u32),
@@ -581,6 +638,41 @@ impl Core {
         }
     }
 
+    /// 屏幕上还是那个提问：原来说不准要批准的是什么，记录里有了、插件找到原文了，就换掉它。
+    fn reask(&mut self, view: &View) {
+        if self.ask_id.is_empty() || self.ask_mark != view.ask.mark {
+            return;
+        }
+        let Some(old) = self.state.asks.iter().find(|ask| ask.id == self.ask_id) else {
+            return;
+        };
+        if !matches!(old.kind, AskKind::Approve { custom: false, .. }) || !old.item.is_empty() {
+            return;
+        }
+        let new = card(&self.ask_id, view, &self.state.items);
+        if (!new.item.is_empty() || new.what.is_some()) && new != *old {
+            self.emit(vec![Event::Ask(Box::new(new))]);
+        }
+    }
+
+    /// 屏幕上问的还是那一次调用，只是写法变了（窗口窄了、矮了，程序把标题、选项写得短一些）：提问还是原来的
+    /// 那个，照现在的写。
+    fn reworded(&mut self, view: &View) -> bool {
+        let Some(old) = self.state.asks.iter().find(|ask| ask.id == self.ask_id) else {
+            return false;
+        };
+        let new = card(&self.ask_id, view, &self.state.items);
+        let approve = |ask: &Ask| matches!(ask.kind, AskKind::Approve { custom: false, .. });
+        if new.item.is_empty() || new.item != old.item || !approve(&new) || !approve(old) {
+            return false;
+        }
+        self.ask_mark = view.ask.mark.clone();
+        if new != *old {
+            self.emit(vec![Event::Ask(Box::new(new))]);
+        }
+        true
+    }
+
     /// 整份重发（换了对话、记录换了代）。
     fn resend(&mut self) {
         let snapshot = self.state.snapshot();
@@ -695,9 +787,12 @@ impl Talk {
                 work: String::new(),
                 ask_mark: String::new(),
                 ask_id: String::new(),
+                half: false,
                 asks: 0,
                 guarded: false,
                 hushed: None,
+                own: None,
+                spoke: None,
                 full: None,
                 blind: (String::new(), 0),
                 title: String::new(),
@@ -1093,8 +1188,8 @@ impl Talk {
         core.tail = records.tail;
         core.open_turn = records.open_turn;
         // 用户最后说的那句比最近一次看到它干活还晚，这一轮又已经完了：没赶上看
-        let said = (records.items.iter().rev())
-            .find(|rec| matches!(rec.item.body, fr_core::agent::Body::User { .. }));
+        let said =
+            (records.items.iter().rev()).find(|rec| matches!(rec.item.body, Body::User { .. }));
         if let (Some(rec), Some(session)) = (said, self.session.upgrade()) {
             session.heard(rec.item.at);
         }
@@ -1149,6 +1244,10 @@ impl Talk {
             core.resend();
         } else {
             core.emit(events);
+        }
+        // 屏幕上问的那一条刚写进记录
+        if let Some(view) = core.view.clone() {
+            core.reask(&view);
         }
         drop(core);
         if let Some(dir) = moved {
@@ -1266,7 +1365,7 @@ impl Talk {
 
     fn look(&self, session: &Session, plugin: &Arc<Running>) {
         let _looking = self.looking.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(shot) = session.shot() else {
+        let Some((shot, drawn)) = session.seen() else {
             return;
         };
         let mut ask = {
@@ -1277,6 +1376,10 @@ impl Talk {
                 core.locate_now = true;
             }
             core.tracker.update(shot);
+            // 刚变过大小：画到一半的不问，免得一个提问认成两个
+            if !drawn {
+                return;
+            }
             // 判断不是从屏幕上来的（问程序的服务）：屏幕没变也隔一阵再问
             let expired = (core.view.as_ref()).is_some_and(|view| view.ttl_ms > 0)
                 && core.view_at.is_none_or(|at| {
@@ -1306,6 +1409,7 @@ impl Talk {
                 return self.failed(Group::Screen, plugin, &err);
             }
         };
+        let (mut own, mut peeked) = (true, Peeked::No);
         // 提问比屏幕高：把滚出去的那几行补上再问一次。选项收起来了的，补上那几行也不全
         let above = view.above.min(OVER_ROWS);
         if (1..=OVER_ROWS).contains(&view.above) && !view.folded {
@@ -1334,17 +1438,20 @@ impl Talk {
                 } else if !enough(&view) {
                     // 哪里都补不上：改高看一眼，这回补得上了
                     view.above = above;
-                    if self.whole_ask(session, plugin, &ask, &mut view)
+                    peeked = self.whole_ask(session, plugin, &ask, &mut view);
+                    if peeked == Peeked::New
                         && let Some(whole) = known(&mut ask)
                     {
                         view = whole;
                     }
                 }
             }
-        } else if view.folded && !enough(&view) {
-            self.whole_ask(session, plugin, &ask, &mut view);
+        } else if (view.folded || scrolls(&view)) && !enough(&view) {
+            // 补全的不是这一屏上的，不记
+            own = false;
+            peeked = self.whole_ask(session, plugin, &ask, &mut view);
         }
-        if readable(&view) && !partial(&view) {
+        if own && readable(&view) && !partial(&view) {
             self.core().full = Some(Full::of(session, &ask.screen, &view));
         } else if view.screen == ScreenKind::Input {
             self.core().full = None;
@@ -1354,18 +1461,14 @@ impl Talk {
         if !self.by_plugin("act.answer") {
             act::offer(&mut view);
         }
+        let hands = session.handled(OWN);
         let mut core = self.core();
         (core.misses, core.ask_again) = (0, None);
         if ask.at != self.at(&core, Group::Screen) {
             return;
         }
         // 回来时屏幕又变了（在可以随便变的那几行之外）：这个判断已经作废，等下一轮拿新的一屏问
-        let stale = core.tracker.lines.iter().enumerate().any(|(row, line)| {
-            line.at > ask.screen.rev
-                && !(view.noise.iter())
-                    .any(|[from, to]| (*from as usize..=*to as usize).contains(&row))
-        });
-        if stale {
+        if core.tracker.moved(ask.screen.rev, &view.noise) {
             return;
         }
         if view.rebind {
@@ -1388,40 +1491,47 @@ impl Talk {
         if view.busy == Tri::Yes {
             core.busy_at = Some(Instant::now());
         }
-        self.asking(&mut core, &view);
+        core.half = peeked == Peeked::Later;
+        self.asking(&mut core, &view, hands);
         core.view = Some(view);
         core.view_at = Some(Instant::now());
         core.view_rev = ask.screen.rev;
     }
 
     /// 屏幕上只画了一部分的提问：是看过的那个就借它的（`view`），不然把终端临时改高看一眼，看全了的记下来
-    /// 再借。返回这回是不是新看到的。
+    /// 再借。
     fn whole_ask(
         &self,
         session: &Session,
         plugin: &Arc<Running>,
         ask: &ViewAsk,
         view: &mut View,
-    ) -> bool {
+    ) -> Peeked {
         // 屏幕不再变也再来看
         let again = |view: &mut View, wait: Duration| view.ttl_ms = wait.as_millis() as u64;
         {
             let mut core = self.core();
-            let known = (core.full.as_ref())
-                .filter(|full| full.keys == session.keystrokes())
-                .filter(|full| (full.whole).shows(&ask.screen.lines, &view.noise));
+            let keys = session.keystrokes();
+            let known = core.full.as_ref().filter(|full| {
+                // 看过了，只能到终端操作的：人在里面按来按去也不用再看
+                let shut = full.view.ask.kind == "dialog" && full.view.panel.is_none();
+                (shut && full.view.ask.title == view.ask.title)
+                    // 选项面板挪了指针还是它
+                    || (full.keys == keys || view.panel.is_some())
+                        && (full.whole).shows(&ask.screen.lines, &view.noise)
+            });
             if let Some(full) = known {
                 full.lend(view);
-                return false;
+                return Peeked::No;
             }
             // 主屏上的程序不为了看改高：它重画会弄乱往回翻的记录
             if !ask.screen.alt {
-                return false;
+                return Peeked::No;
             }
             // kuaid 自己在操作：操作完了再看
             if core.driving {
                 again(view, PEEK_LATER);
-                return false;
+                return Peeked::Later;
             }
             let text = (ask.screen.lines.iter()).map(|line| line.text.trim());
             let text = text.collect::<Vec<_>>().join("\n");
@@ -1429,26 +1539,26 @@ impl Talk {
                 core.blind = (text, 0);
             }
             if core.blind.1 >= PEEKS {
-                return false;
+                return Peeked::No;
             }
         }
         let rows = tall_enough(view.above, ask.screen.rows);
         match self.peek(session, plugin, &ask.at, rows, false) {
-            Err(Unstretched::Never) => false,
+            Err(Unstretched::Never) => Peeked::No,
             Err(Unstretched::Busy) => {
                 again(view, PEEK_LATER);
-                false
+                Peeked::Later
             }
             Ok(None) => {
                 self.core().blind.1 += 1;
                 again(view, PEEK_AGAIN);
-                false
+                Peeked::No
             }
             Ok(Some((screen, whole, _tall))) => {
                 let full = Full::of(session, &screen, &whole);
                 full.lend(view);
                 self.core().full = Some(full);
-                true
+                Peeked::New
             }
         }
     }
@@ -1465,7 +1575,8 @@ impl Talk {
     ) -> Result<Option<(Screen, View, Stretch<'a>)>, Unstretched> {
         let tall = session.stretch(rows, asked)?;
         let until = Instant::now() + PEEK;
-        let (mut last, mut judged, mut short) = (Vec::new(), false, 0);
+        // 看过了还不够高的：要改到多高
+        let (mut last, mut judged, mut taller) = (Vec::new(), false, 0);
         while Instant::now() < until && tall.holds() {
             std::thread::sleep(PEEK_POLL);
             // 程序还没照新的大小画
@@ -1476,8 +1587,9 @@ impl Talk {
                 return Ok(None);
             };
             // 连着两次一样才算画完了
+            let now = screen.rows;
             if last != screen.lines {
-                (last, judged, short) = (screen.lines, false, 0);
+                (last, judged, taller) = (screen.lines, false, 0);
                 continue;
             }
             if !judged {
@@ -1489,142 +1601,57 @@ impl Talk {
                 let Ok(view) = self.view(plugin, &ask) else {
                     return Ok(None);
                 };
-                if !partial(&view) && view.ask.state == Presence::Present && tall.holds() {
+                let whole = !partial(&view) && (!scrolls(&view) || enough(&view));
+                if whole && view.ask.state == Presence::Present && tall.holds() {
                     return Ok(Some((ask.screen, view, tall)));
                 }
-                short = view.above;
-            } else if short > 0 && quiet >= SHORT {
-                tall.grow(tall_enough(short, screen.rows));
+                taller = match view.above {
+                    0 if whole => 0,
+                    // 在框里面滚的，不知道还差几行
+                    0 => now.saturating_mul(4).min(TALLEST),
+                    above => tall_enough(above, now),
+                };
+            } else if taller > now && quiet >= SHORT {
+                tall.grow(taller);
             }
         }
         Ok(None)
     }
 
-    /// 屏幕上的提问 → 上层的一件要回答的事。
-    fn asking(&self, core: &mut Core, view: &View) {
+    /// 屏幕上的提问 → 上层的一件要回答的事。`hands`：人刚在终端里敲过键。
+    fn asking(&self, core: &mut Core, view: &View, hands: bool) {
         // kuaid 自己在换选项：它开的面板、挪的指针不是给人看的
-        if core.driving {
+        if core.driving || core.half {
             return;
         }
-        // 要到终端操作的菜单、对话框：对话里说有这么个东西，请人到终端。这里不写话（这一条发给各端，
-        // 各端的语言不一样），标上 `terminal` 由各端写
-        let terminal = view.ask.kind == "dialog";
-        let dialog = AskView {
-            detail: String::new(),
-            ..view.ask.clone()
-        };
-        let ask = match terminal {
-            true => &dialog,
-            false => &view.ask,
-        };
+        let ask = &view.ask;
         match ask.state {
             Presence::Present if !ask.mark.is_empty() => {
-                if core.ask_mark != ask.mark {
-                    core.pending = None;
-                    let mut events = Vec::new();
-                    if !core.ask_id.is_empty() {
-                        events.push(Event::Answered {
-                            id: core.ask_id.clone(),
-                        });
-                    }
-                    core.asks += 1;
-                    core.ask_id = format!("q{}", core.asks);
-                    core.hushed = (core.guarded).then(|| (core.ask_id.clone(), Instant::now()));
-                    core.ask_mark = ask.mark.clone();
-                    // 程序的菜单：让人选一样，按钮写选项自己的说法
-                    let menu = matches!(ask.kind.as_str(), "menu" | "dialog");
-                    // 自己写的、多选的「交」不是给人点的选项（`text`、`submit`）
-                    let listed = |choice: &&AskChoice| {
-                        choice.kind != "text" && (menu || choice.kind != "submit")
-                    };
-                    let choices: Vec<Choice> = (ask.choices.iter())
-                        .filter(listed)
-                        .map(|choice| Choice {
-                            id: choice.id.clone(),
-                            kind: match choice.kind.as_str() {
-                                "allow" => ChoiceKind::Allow,
-                                "session" => ChoiceKind::Session,
-                                "always" => ChoiceKind::Always,
-                                "deny" => ChoiceKind::Deny,
-                                "cancel" => ChoiceKind::Cancel,
-                                "abort" => ChoiceKind::Abort,
-                                _ => ChoiceKind::Other,
-                            },
-                            // 「不再询问」的，各端把它当放开的范围写
-                            label: match choice.scope.is_empty() {
-                                true => choice.label.clone(),
-                                false => choice.scope.clone(),
-                            },
-                            detail: choice.hint.clone(),
-                            current: choice.current,
-                        })
-                        .collect();
-                    let mut detail = match ask.body.is_empty() {
-                        true => ask.detail.clone(),
-                        false => ask.body.join("\n"),
-                    };
-                    // 批准工具调用的是按钮，没有地方写选项的说明：接在下面，一项一行
-                    for choice in (ask.choices.iter()).filter(|one| !menu && !one.hint.is_empty()) {
-                        if !detail.is_empty() {
-                            detail.push('\n');
-                        }
-                        detail.push_str(&format!("{}：{}", choice.label, choice.hint));
-                    }
-                    // 几档思考深度排成一行；写着说明的、还有下一层的是列表
-                    let row = view.panel.as_ref().is_some_and(|panel| {
-                        menu && panel.id == "effort"
-                            && !(panel.options.iter()).any(|one| one.more || !one.hint.is_empty())
-                    });
-                    let has = |kind: &str| ask.choices.iter().any(|one| one.kind == kind);
-                    let kind = match ask.kind.as_str() {
-                        "question" => AskKind::Question {
-                            questions: vec![Question {
-                                id: "q".into(),
-                                header: ask.detail.clone(),
-                                text: ask.title.clone(),
-                                options: (ask.choices.iter())
-                                    .filter(|one| one.kind == "other")
-                                    .map(|one| QuestionOption {
-                                        label: one.label.clone(),
-                                        detail: one.hint.clone(),
-                                    })
-                                    .collect(),
-                                multi: has("submit"),
-                                other: has("text"),
-                            }],
-                        },
-                        "plan" => AskKind::Plan {
-                            text: ask.body.join("\n"),
-                            choices,
-                        },
-                        _ => AskKind::Approve {
-                            // 有全文的说明里只放全文：文件名、做什么的那几行接在标题后面
-                            title: match ask.body.is_empty() || ask.detail.is_empty() {
-                                true => ask.title.clone(),
-                                false => {
-                                    let more = ask.detail.lines().collect::<Vec<_>>();
-                                    format!("{} · {}", ask.title, more.join(" · "))
-                                }
-                            },
-                            detail,
-                            // 读全了的才给选项
-                            choices: match ask.complete {
-                                true => choices,
-                                false => Vec::new(),
-                            },
-                            custom: menu,
-                            terminal,
-                            code: !ask.body.is_empty(),
-                            row,
-                        },
-                    };
-                    events.push(Event::Ask(Box::new(Ask {
-                        id: core.ask_id.clone(),
-                        item: ask.item.clone(),
-                        kind,
-                    })));
-                    core.emit(events);
+                if core.ask_mark == ask.mark {
+                    return core.reask(view);
                 }
+                if core.reworded(view) {
+                    return;
+                }
+                core.pending = None;
+                let mut events = Vec::new();
+                if !core.ask_id.is_empty() {
+                    events.push(Event::Answered {
+                        id: core.ask_id.clone(),
+                    });
+                }
+                core.asks += 1;
+                core.ask_id = format!("q{}", core.asks);
+                core.hushed = (core.guarded).then(|| (core.ask_id.clone(), Instant::now()));
+                core.ask_mark = ask.mark.clone();
+                let menu = matches!(ask.kind.as_str(), "menu" | "dialog");
+                let spoke = core.spoke.is_some_and(|at| at.elapsed() < OWN);
+                // 盖着的一屏底下有框在等（[`View::leave`]）：那个框是程序弹的
+                core.own = (menu && view.leave.is_empty() && (hands || spoke))
+                    .then(|| (core.ask_id.clone(), now_ms()));
+                let ask = card(&core.ask_id, view, &core.state.items);
+                events.push(Event::Ask(Box::new(ask)));
+                core.emit(events);
             }
             // 看不清：留着
             Presence::Unknown | Presence::Present => {}
@@ -1648,10 +1675,7 @@ impl Talk {
             (self.plugins).standby(self.program.id, Group::Screen, version.as_ref());
         let mut core = self.core();
         // 拿着的第一句话交出去了、记录里有了用户的话：不用再垫着。画面还没转起来的那一下照算在干活
-        let said = || {
-            (core.state.items.iter())
-                .any(|item| matches!(item.body, fr_core::agent::Body::User { .. }))
-        };
+        let said = || (core.state.items.iter()).any(|item| matches!(item.body, Body::User { .. }));
         if core.held.as_ref().is_some_and(|(_, sent)| *sent) && said() {
             core.held = None;
             if core.open_turn {
@@ -1670,9 +1694,10 @@ impl Talk {
         let view = core.view.clone();
         let hook = core.hook;
         let hooked = |want: HookState| hook.is_some_and(|(state, _)| state == want);
-        // 没人认画面的：等确认照钩子报的
+        // 没人认画面的：等确认照钩子报的。程序自己登记的改得慢，画面上已经是输入框的不算
+        let typing = (view.as_ref()).is_some_and(|view| view.screen == ScreenKind::Input);
         let asking = !core.ask_id.is_empty()
-            || core.registered == "waiting"
+            || (core.registered == "waiting" && !typing)
             || (view.is_none() && hooked(HookState::Asking));
         // 钩子报了开始：画面上还没转起来的那一下、画面看不清时就算在干活；画面明说没在干的照画面
         // （打断、答了「不」，钩子要过一阵才改回来）
@@ -1680,7 +1705,11 @@ impl Talk {
             state == HookState::Working
                 && (view.as_ref().is_none_or(|view| view.busy != Tri::No) || at.elapsed() < QUIET)
         });
+        // 盖着只给人看的一屏、看不出在不在干活：照记录里这一轮写完没有
+        let hidden =
+            (view.as_ref()).is_some_and(|view| view.busy == Tri::Unknown && !view.leave.is_empty());
         let busy_now = view.as_ref().is_some_and(|view| view.busy == Tri::Yes)
+            || ((core.half || hidden) && core.open_turn)
             || (view.is_none() && core.registered == "busy")
             || started;
         // 画面上刚不转圈的那一下不算停（两次工具调用之间有空档）；记录里这一轮已经写完整了的不用等，
@@ -1915,7 +1944,7 @@ impl Talk {
     pub fn last_said(&self) -> String {
         let core = self.core();
         (core.state.items.iter().rev())
-            .find(|item| matches!(item.body, fr_core::agent::Body::User { .. }))
+            .find(|item| matches!(item.body, Body::User { .. }))
             .map(|item| item.id.clone())
             .unwrap_or_default()
     }
@@ -1944,25 +1973,17 @@ impl Talk {
             cwd: &core.state.info.cwd,
             asked: &ask.item,
         };
-        let what = match &core.view {
-            Some(view) if view.ask.mark == core.ask_mark => asked(&ask, &view.ask, items),
-            _ => Wanted::Unclear,
+        let what = match &ask.kind {
+            AskKind::Question { .. } => Wanted::Question,
+            _ => ctx.wanted(&ask).map_or(Wanted::Unclear, wanted),
         };
-        let short = |path: &str| fr_core::agent_view::short_path(path, ctx.cwd);
-        let title = match &what {
-            Wanted::Command { line, .. } => {
-                let command = line.lines().next().unwrap_or_default();
-                tf!("运行 {command}", command)
-            }
-            Wanted::Edit(files) => tf!("修改 {path}", path = short(&files[0].path)),
-            _ => ctx.ask_doing(&ask).unwrap_or_else(|| ctx.ask_title(&ask)),
-        };
+        let title = (ctx.ask_doing(&ask)).unwrap_or_else(|| ctx.ask_title(&ask));
         Some(Pending { ask, what, title })
     }
 
     /// 是不是停在用量上限上（接着说过话的不算）；还没读到记录的是 None。
     pub fn limited(&self) -> Option<Option<Limited>> {
-        use fr_core::agent::{Body, Fail};
+        use fr_core::agent::Fail;
         let core = self.core();
         if core.bound != LocateState::Bound || core.r#gen.is_none() {
             return None;
@@ -1986,7 +2007,6 @@ impl Talk {
 
     /// 最后问的那一句答完了：它最后说的、出的错。还没问过、还在干、在等人回答、被打断的是 None。
     pub fn turned(&self) -> Option<Turned> {
-        use fr_core::agent::Body;
         let core = self.core();
         let resting = core.bound == LocateState::Bound
             && core.r#gen.is_some()
@@ -2045,11 +2065,28 @@ impl Talk {
             .map(|(id, _)| id.as_str());
         match core.state.asks.first() {
             Some(ask) if Some(ask.id.as_str()) == hushed => brief.status = Status::Running,
+            Some(ask) if self.opened_by_hand(&core, &ask.id) => {
+                brief.status = match core.open_turn {
+                    true => Status::Running,
+                    false => Status::Idle,
+                }
+            }
             ask => {
                 brief.ask = ask.map(|ask| fr_core::agent::AskBrief::of(ask, &core.state.items));
             }
         }
         Some(brief)
+    }
+
+    /// 提问 `ask` 是人自己打开的菜单。刚交过一句话的不算：是程序接着问的（用量上限、退出规划模式）。
+    fn opened_by_hand(&self, core: &Core, ask: &str) -> bool {
+        let Some((_, at)) = core.own.as_ref().filter(|(id, _)| id == ask) else {
+            return false;
+        };
+        // 记录里写的时刻和敲键的差一点
+        let near = OWN.as_millis() as u64 + 1000;
+        let said = self.session.upgrade().map_or(0, |session| session.said());
+        said + near < *at || said > *at
     }
 
     /// 在这个终端里问过它：记录的最后一条比终端还早的是接着以前的对话开的，没问过。没写时间的当问过。
@@ -2237,20 +2274,282 @@ impl Talk {
     }
 }
 
-/// 屏幕上的提问 `view`（出成了 `ask`）要批准的是什么：照记录里的那一条，内容和屏幕上的对得上才算。记录里
-/// 还没有的（一条回复里调用几次的，问第一次时还没写进去），命令照屏幕上的全文，改文件、访问网址的说不准。
-fn asked(ask: &Ask, view: &AskView, items: &[Item]) -> Wanted {
-    use fr_core::agent::Body;
-    match &ask.kind {
-        AskKind::Question { .. } => return Wanted::Question,
-        AskKind::Approve {
-            custom: false,
-            terminal: false,
-            ..
-        } if view.complete => {}
-        _ => return Wanted::Unclear,
+/// 提问的一项。
+fn choice_of<'a>(ask: &'a Ask, id: &str) -> Option<&'a Choice> {
+    let (AskKind::Approve { choices, .. } | AskKind::Plan { choices, .. }) = &ask.kind else {
+        return None;
+    };
+    choices.iter().find(|choice| choice.id == id)
+}
+
+/// 屏幕上的提问 → 给客户端的一件要回答的事。
+fn card(id: &str, view: &View, items: &[Item]) -> Ask {
+    let ask = &view.ask;
+    // 要到终端操作的菜单、对话框：对话里说有这么个东西，请人到终端。这里不写话（这一条发给各端，各端的语言
+    // 不一样），标上 `terminal` 由各端写
+    let terminal = ask.kind == "dialog";
+    // 程序的菜单：让人选一样，按钮写选项自己的说法
+    let menu = terminal || ask.kind == "menu";
+    // 自己写的、多选的「交」不是给人点的选项（`text`、`submit`）
+    let listed = |choice: &&AskChoice| choice.kind != "text" && (menu || choice.kind != "submit");
+    let choices: Vec<Choice> = (ask.choices.iter())
+        .filter(listed)
+        .map(|choice| Choice {
+            id: choice.id.clone(),
+            kind: match choice.kind.as_str() {
+                "allow" => ChoiceKind::Allow,
+                "session" => ChoiceKind::Session,
+                "always" => ChoiceKind::Always,
+                "deny" => ChoiceKind::Deny,
+                "cancel" => ChoiceKind::Cancel,
+                "abort" => ChoiceKind::Abort,
+                _ => ChoiceKind::Other,
+            },
+            // 「不再询问」的，各端把它当放开的范围写
+            label: match choice.scope.is_empty() {
+                true => choice.label.clone(),
+                false => choice.scope.clone(),
+            },
+            detail: choice.hint.clone(),
+            current: choice.current,
+        })
+        .collect();
+    let (item, what) = subject(ask, items);
+    // 说不准是哪一条的：说明里放屏幕上的全文，文件名、做什么的那几行接在标题后面
+    let whole = item.is_empty() && what.is_none() && !ask.body.is_empty();
+    let said = match terminal {
+        true => "",
+        false => ask.detail.as_str(),
+    };
+    let title = match whole && !said.is_empty() {
+        true => {
+            let more: Vec<&str> = said.lines().collect();
+            format!("{} · {}", ask.title, more.join(" · "))
+        }
+        false => ask.title.clone(),
+    };
+    let mut detail = match whole {
+        true => ask.body.join("\n"),
+        false => said.to_string(),
+    };
+    // 批准工具调用的是按钮，没有地方写选项的说明：接在下面，一项一行
+    for choice in (ask.choices.iter()).filter(|one| !menu && !one.hint.is_empty()) {
+        if !detail.is_empty() {
+            detail.push('\n');
+        }
+        detail.push_str(&format!("{}：{}", choice.label, choice.hint));
     }
-    let of = |body: &Body| match body {
+    // 几档思考深度排成一行；写着说明的、还有下一层的是列表
+    let row = view.panel.as_ref().is_some_and(|panel| {
+        menu && panel.id == "effort"
+            && !(panel.options.iter()).any(|one| one.more || !one.hint.is_empty())
+    });
+    let has = |kind: &str| ask.choices.iter().any(|one| one.kind == kind);
+    let kind = match ask.kind.as_str() {
+        "question" => AskKind::Question {
+            questions: vec![Question {
+                id: "q".into(),
+                header: ask.detail.clone(),
+                text: ask.title.clone(),
+                options: (ask.choices.iter())
+                    .filter(|one| one.kind == "other")
+                    .map(|one| QuestionOption {
+                        label: one.label.clone(),
+                        detail: one.hint.clone(),
+                    })
+                    .collect(),
+                multi: has("submit"),
+                other: has("text"),
+            }],
+        },
+        "plan" => AskKind::Plan {
+            text: ask.body.join("\n"),
+            choices,
+        },
+        _ => AskKind::Approve {
+            title,
+            detail,
+            // 读全了的才给选项
+            choices: match ask.complete {
+                true => choices,
+                false => Vec::new(),
+            },
+            custom: menu,
+            terminal,
+            code: whole,
+            row,
+        },
+    };
+    Ask {
+        id: id.to_string(),
+        item,
+        what: what.map(Box::new),
+        kind,
+    }
+}
+
+/// 屏幕上的提问 `view` 要批准的是什么：记录里的哪一条（它的编号），内容和屏幕上的对得上才算；记录里还没有的
+/// （一条回复里调用几次的，问第一次时还没写进去；有的程序做完才写），照屏幕上的全文、插件找来的改动写一条。
+/// 都说不准的两个都空着。
+pub(super) fn subject(view: &AskView, items: &[Item]) -> (String, Option<Body>) {
+    let unclear = (String::new(), None);
+    if view.kind != "approve" || !view.complete {
+        return unclear;
+    }
+    if !view.item.is_empty() {
+        return (view.item.clone(), None);
+    }
+    // 折行、缩进不算
+    let flat = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
+    let body = view.body.join("\n");
+    let shown = match body.is_empty() {
+        true => flat(&view.detail),
+        false => flat(&body),
+    };
+    // 这一轮里还没做完的，照先后：程序一个个问，先问前面的
+    let from = (items.iter()).rposition(|item| matches!(item.body, Body::User { .. }));
+    let calls = || (items[from.map_or(0, |at| at + 1)..].iter()).filter(|item| item.running());
+    let found = |item: Option<&Item>| item.map(|item| (item.id.clone(), None));
+    // 屏幕上省略了的不算全文
+    let full = !body.is_empty() && !body.contains('…');
+    match view.about.as_str() {
+        "command" => {
+            let same = |item: &&Item| match &item.body {
+                Body::Command {
+                    command, detail, ..
+                } => {
+                    let line = flat(command);
+                    line == shown || format!("{line}{}", flat(detail)) == shown
+                }
+                _ => false,
+            };
+            let own = || Body::Command {
+                command: body.clone(),
+                cwd: String::new(),
+                detail: String::new(),
+                output: String::new(),
+                exit: None,
+                background: false,
+            };
+            found(calls().find(same))
+                .or_else(|| full.then(|| (String::new(), Some(own()))))
+                .unwrap_or(unclear)
+        }
+        // 屏幕上只写着文件，写法是从会话的目录算起的
+        "edit" if view.files.is_empty() => {
+            let named = view.detail.lines().next().unwrap_or_default().trim();
+            let named = flat(named).replace('\\', "/");
+            let named = named.strip_prefix("./").unwrap_or(&named);
+            let here = |file: &FileEdit| {
+                let path = flat(&file.path).replace('\\', "/");
+                !named.is_empty() && (path == named || path.ends_with(&format!("/{named}")))
+            };
+            let edits: Vec<(&Item, &[FileEdit])> = calls()
+                .filter_map(|item| match &item.body {
+                    Body::Edit { files, .. } if files.iter().any(here) => {
+                        Some((item, files.as_slice()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            // 同一个文件连着改几次的：改的那几行都画在屏幕上的才是
+            let drawn = |files: &[FileEdit]| {
+                (files.iter().flat_map(|file| &file.hunks))
+                    .flat_map(|hunk| &hunk.lines)
+                    .filter(|line| line.starts_with(['+', '-']))
+                    .all(|line| shown.contains(&flat(&line[1..])))
+            };
+            match edits.as_slice() {
+                [(item, _)] => found(Some(item)).unwrap_or(unclear),
+                all => found(
+                    (all.iter())
+                        .find(|(_, files)| drawn(files))
+                        .map(|one| one.0),
+                )
+                .unwrap_or(unclear),
+            }
+        }
+        "edit" => {
+            let edit = Body::Edit {
+                files: view.files.clone(),
+                output: String::new(),
+            };
+            (String::new(), Some(edit))
+        }
+        "web" => found(calls().find(|item| {
+            matches!(&item.body, Body::Tool { class: ToolClass::Fetch, target, .. }
+                if !target.is_empty() && shown.contains(&flat(target)))
+        }))
+        .unwrap_or(unclear),
+        // 屏幕上的参数一行一个，记录里的是 JSON：只比字，不管先后
+        "tool" => {
+            let bare = |text: &str| -> Vec<char> {
+                let mut all: Vec<char> = text.chars().filter(|c| c.is_alphanumeric()).collect();
+                all.sort_unstable();
+                all
+            };
+            let args = bare(&body);
+            let given = |input: &str| {
+                let mut text = String::new();
+                match serde_json::from_str(input) {
+                    Ok(value) => plain_json(&value, &mut text),
+                    Err(_) => text.push_str(input),
+                }
+                bare(&text)
+            };
+            let same = |item: &&Item| match &item.body {
+                Body::Tool {
+                    class: ToolClass::Mcp,
+                    name,
+                    input,
+                    ..
+                } => {
+                    let server = name.trim_start_matches("mcp__").split("__").next();
+                    let server = server.unwrap_or_default().replace(['_', '-'], " ");
+                    let title = view.title.replace(['_', '-'], " ").to_lowercase();
+                    title.contains(&server.to_lowercase()) && given(input) == args
+                }
+                // 程序自己的工具：屏幕上只写一句说明，照名字认
+                Body::Tool { name, .. } => *name == view.title,
+                _ => false,
+            };
+            let own = || Body::Tool {
+                class: match view.title.starts_with("mcp__") {
+                    true => ToolClass::Mcp,
+                    false => ToolClass::Other,
+                },
+                name: view.title.clone(),
+                target: String::new(),
+                detail: String::new(),
+                input: body.clone(),
+                output: String::new(),
+                images: Vec::new(),
+                sub: None,
+            };
+            found(calls().find(same)).unwrap_or_else(|| (String::new(), Some(own())))
+        }
+        _ => unclear,
+    }
+}
+
+/// 一段 JSON 里的名字和值，不带引号、转义。
+fn plain_json(value: &Value, out: &mut String) {
+    match value {
+        Value::String(text) => out.push_str(text),
+        Value::Array(all) => all.iter().for_each(|one| plain_json(one, out)),
+        Value::Object(all) => {
+            for (name, one) in all {
+                out.push_str(name);
+                plain_json(one, out);
+            }
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+/// 自动回答照着认的：要批准的是命令、改文件、访问网址里的哪一种。
+fn wanted(body: &Body) -> Wanted {
+    match body {
         Body::Command { command, cwd, .. } => Wanted::Command {
             line: command.clone(),
             cwd: cwd.clone(),
@@ -2261,75 +2560,6 @@ fn asked(ask: &Ask, view: &AskView, items: &[Item]) -> Wanted {
             target,
             ..
         } => Wanted::Web(target.clone()),
-        _ => Wanted::Unclear,
-    };
-    if !ask.item.is_empty() {
-        let item = items.iter().rev().find(|item| item.id == ask.item);
-        return item.map_or(Wanted::Unclear, |item| of(&item.body));
-    }
-    // 折行、缩进不算
-    let flat = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
-    let body = view.body.join("\n");
-    let shown = match body.is_empty() {
-        true => flat(&view.detail),
-        false => flat(&body),
-    };
-    let calls = || {
-        (items.iter().rev())
-            .take_while(|item| !matches!(item.body, Body::User { .. }))
-            .filter(|item| item.running())
-            .map(|item| &item.body)
-    };
-    match view.about.as_str() {
-        "command" => {
-            let found = calls().find(|call| match call {
-                Body::Command {
-                    command, detail, ..
-                } => {
-                    let line = flat(command);
-                    line == shown || format!("{line}{}", flat(detail)) == shown
-                }
-                _ => false,
-            });
-            match found {
-                Some(call) => of(call),
-                // 屏幕上省略了的不算全文
-                None if !body.is_empty() && !body.contains('…') => Wanted::Command {
-                    line: body,
-                    cwd: String::new(),
-                },
-                None => Wanted::Unclear,
-            }
-        }
-        // 屏幕上只写着文件，写法是从会话的目录算起的
-        "edit" => {
-            let named = view.detail.lines().next().unwrap_or_default().trim();
-            let named = flat(named).replace('\\', "/");
-            let named = named.strip_prefix("./").unwrap_or(&named);
-            let mut files = Vec::new();
-            for call in calls() {
-                if let Body::Edit { files: all, .. } = call
-                    && !named.is_empty()
-                    && (all.iter()).any(|file| {
-                        let path = flat(&file.path).replace('\\', "/");
-                        path == named || path.ends_with(&format!("/{named}"))
-                    })
-                {
-                    files.extend(all.iter().cloned());
-                }
-            }
-            match files.is_empty() {
-                true => Wanted::Unclear,
-                false => Wanted::Edit(files),
-            }
-        }
-        "web" => {
-            let found = calls().find(|call| {
-                matches!(call, Body::Tool { class: ToolClass::Fetch, target, .. }
-                    if !target.is_empty() && shown.contains(&flat(target)))
-            });
-            found.map_or(Wanted::Unclear, of)
-        }
         _ => Wanted::Unclear,
     }
 }
@@ -2343,7 +2573,6 @@ pub(super) fn held_queue(text: Option<&str>) -> Vec<fr_core::agent::Queued> {
 
 /// 这一条是在哪个目录里干的：改的文件所在的目录、命令的工作目录。
 fn item_dir(item: &Item, cwd: &str) -> Option<PathBuf> {
-    use fr_core::agent::Body;
     match &item.body {
         Body::Edit { files, .. } => {
             let path = PathBuf::from(&files.last()?.path);

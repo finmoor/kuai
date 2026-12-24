@@ -1,0 +1,127 @@
+{
+  "about": "60 列：代理列表盖住整个屏幕",
+  "screen": {
+    "alt": true,
+    "cols": 60,
+    "cursor": {
+      "col": 59,
+      "row": 19,
+      "shown": false
+    },
+    "lines": [
+      {
+        "faint": 38,
+        "text": "  Agent command center  Group: Project  ctrl+g              ",
+        "wraps": true
+      },
+      {
+        "faint": 52,
+        "text": "   All 6   Needs you 0   Working 0   Ready 1   Inactive 5   ",
+        "wraps": true
+      },
+      {
+        "faint": 60,
+        "text": "  ────────────────────────────────────────────────────────  ",
+        "wraps": true
+      },
+      {
+        "faint": 60,
+        "text": "      Tasks                                                 ",
+        "wraps": true
+      },
+      {
+        "faint": 60,
+        "text": "  ~\\AppData\\Local\\Temp\\sample\\s\\…\\workfolder\\realcwd  4     ",
+        "wraps": true
+      },
+      {
+        "text": "    ○ go                                                    ",
+        "wraps": true
+      },
+      {
+        "faint": 60,
+        "text": "      Inactive                                              ",
+        "wraps": true
+      },
+      {
+        "text": "    ○ drop them                                             ",
+        "wraps": true
+      },
+      {
+        "faint": 60,
+        "text": "      Inactive                                              ",
+        "wraps": true
+      },
+      {
+        "text": "    ○ go                                                    ",
+        "wraps": true
+      },
+      {
+        "faint": 60,
+        "text": "      Inactive                                              ",
+        "wraps": true
+      },
+      {
+        "text": "    ○ hello there                                           ",
+        "wraps": true
+      },
+      {
+        "faint": 60,
+        "text": "      Inactive                                              ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 60,
+        "text": "  ~\\AppData\\Local\\Temp\\sample\\s\\…\\workfolder\\realrepo  2    ",
+        "wraps": true
+      },
+      {
+        "text": "  › ○ go2                                                   ",
+        "wraps": true
+      },
+      {
+        "text": "      Ready · main                                          ",
+        "wraps": true
+      },
+      {
+        "text": "    ○ go                                                    ",
+        "wraps": true
+      },
+      {
+        "faint": 60,
+        "text": "  ↓                                                         ",
+        "wraps": true
+      },
+      {
+        "text": "  ? help · esc back · ↑/↓ move · enter open · n new"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 103,
+    "rows": 20,
+    "title": "go2 | realrepo"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着代理列表：? help · esc back · ↑/↓ move · enter open · n new",
+    "leave": "esc",
+    "noise": [],
+    "screen": "terminal",
+    "status": {}
+  }
+}

@@ -1,0 +1,120 @@
+{
+  "about": "30 列、20 行：选项画不下，顶格写着 ↓",
+  "screen": {
+    "alt": true,
+    "cols": 30,
+    "cursor": {
+      "col": 29,
+      "row": 19,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "  Would you like to run the   ",
+        "wraps": true
+      },
+      {
+        "text": "  following command?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Environment: local"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Reason: Push the branch?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  $ git push origin main"
+      },
+      {
+        "text": "  --force-with-lease"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› 1. Yes, proceed (y)         ",
+        "wraps": true
+      },
+      {
+        "text": "  2. Yes, and don't ask again ",
+        "wraps": true
+      },
+      {
+        "text": "     for commands that start"
+      },
+      {
+        "text": "     with `git push` (p)"
+      },
+      {
+        "text": "  3. No, and tell Codex what"
+      },
+      {
+        "text": "↓"
+      },
+      {
+        "faint": 17,
+        "text": "  Press enter to confirm or   ",
+        "wraps": true
+      },
+      {
+        "faint": 10,
+        "text": "  esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 80,
+    "rows": 20,
+    "title": "[ ! ] Action Required | drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "9732b5ffb86ece43",
+      "state": "present",
+      "title": "Would you like to run the following command?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        0
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

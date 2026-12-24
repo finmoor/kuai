@@ -1,0 +1,150 @@
+{
+  "about": "在跑一条命令：对话末尾写着 ▸ Running",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 2,
+      "row": 26,
+      "shown": true
+    },
+    "lines": [
+      {
+        "text": "› patch it                                                                                                              ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "■ Conversation interrupted - use /feedback if something went wrong"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› push                                                                                                                  ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 87,
+        "text": "✗ You canceled the request to run git push origin main --force-with-lease                                               ",
+        "wraps": true
+      },
+      {
+        "faint": 58,
+        "text": "    ▸ Ran git push origin main --force-with-lease (exit 1)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "■ Conversation interrupted - use /feedback if something went wrong                                                      ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• Unrecognized command '/drsleep'. Type \"/\" for a list of supported commands."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› /drsleep/drsleep                                                                                                      ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✔ You approved codex to run Start-Sleep 6; Get-Location this time                                                       ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 41,
+        "text": "    ▸ Running Start-Sleep 6; Get-Location"
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 14,
+        "text": "• Working (4s • esc to interrupt)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "faint": 25,
+        "text": "› Ask Codex to do anything"
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  GPT-6.2-Sol medium · ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd · drop them"
+      },
+      {
+        "text": "  ← for agents · ? for shortcuts"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 121,
+    "rows": 30,
+    "title": "⠇ drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "yes",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "noise": [
+      [
+        0,
+        24
+      ]
+    ],
+    "progress": {
+      "secs": 4,
+      "why": "work"
+    },
+    "screen": "input",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-6.2-sol"
+    }
+  }
+}

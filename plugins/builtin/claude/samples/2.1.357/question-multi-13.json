@@ -1,0 +1,98 @@
+{
+  "about": "13 行高：多选的提问，交的那一行也收起来了",
+  "screen": {
+    "alt": true,
+    "cols": 100,
+    "cursor": {
+      "col": 99,
+      "row": 12,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "  Ask · Checks"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Which checks should run?"
+      },
+      {
+        "text": "  ❯ 1. [ ] Lint"
+      },
+      {
+        "text": "           Style only"
+      },
+      {
+        "text": "  ↓ 2. [ ] Types"
+      },
+      {
+        "text": "           Slow but thorough"
+      },
+      {
+        "text": "       Submit"
+      },
+      {
+        "text": "  +2 more options"
+      },
+      {
+        "text": "  ↑/↓ to navigate · space to toggle · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 70,
+    "rows": 13,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "f0e9bbd95cface18",
+      "state": "present",
+      "title": "Ask · Checks"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        1
+      ],
+      [
+        11,
+        11
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

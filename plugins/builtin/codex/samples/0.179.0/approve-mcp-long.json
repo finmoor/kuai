@@ -1,0 +1,186 @@
+{
+  "about": "批准调 MCP 工具：长的参数截掉了",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 109,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "■ Conversation interrupted - use /feedback if something went wrong                                            ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› 网址                                                                                                        ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 110,
+        "text": "▸ Worked for 20s • 07:57                                                                                      ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• 好                                                                                                          ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› 删行                                                                                                        ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 110,
+        "text": "    ▸ Calling fake.delete_rows                                                                                ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 110,
+        "text": "  Field 1/1                                                                                                   ",
+        "wraps": true
+      },
+      {
+        "text": "  Allow the fake MCP server to run tool \"delete_rows\"?                                                        ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  rows: [{\"id\": 0, \"name\": \"row number 0 with a fairly long name\"...                                          ",
+        "wraps": true
+      },
+      {
+        "text": "  table: users"
+      },
+      {
+        "text": "  where: id in (select id from old_users where created_at < now() ...                                         ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  › 1. Allow                   Run the tool and continue"
+      },
+      {
+        "faint": 81,
+        "text": "    2. Allow for this session  Run the tool and remember this choice for this session                         ",
+        "wraps": true
+      },
+      {
+        "faint": 71,
+        "text": "    3. Always allow            Run the tool and remember this choice for future tool calls"
+      },
+      {
+        "faint": 39,
+        "text": "    4. Cancel                  Cancel this tool call"
+      },
+      {
+        "text": "  enter to submit | esc to cancel"
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 75,
+    "rows": 30,
+    "title": "[ ! ] Action Required | hello | realrepo"
+  },
+  "view": {
+    "ask": {
+      "about": "tool",
+      "body": [
+        "rows: [{\"id\": 0, \"name\": \"row number 0 with a fairly long name\"...",
+        "table: users",
+        "where: id in (select id from old_users where created_at < now() ..."
+      ],
+      "choices": [
+        {
+          "id": "allow",
+          "kind": "allow",
+          "label": "Allow",
+          "selected": true
+        },
+        {
+          "id": "session",
+          "kind": "session",
+          "label": "Allow for this session"
+        },
+        {
+          "id": "always",
+          "kind": "always",
+          "label": "Always allow"
+        },
+        {
+          "id": "deny",
+          "key": "esc",
+          "kind": "deny",
+          "label": "Cancel"
+        }
+      ],
+      "complete": true,
+      "kind": "approve",
+      "mark": "e0a3e8ece8ed4f25",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "state": "present",
+      "title": "mcp__fake__delete_rows"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        16
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

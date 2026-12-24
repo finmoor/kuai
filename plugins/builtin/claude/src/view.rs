@@ -3,7 +3,8 @@
 //! 画面的规则在 `fr_core::term_text` 的 `claude_*`（确认框、转圈的那一行、输入框、状态行），这里把
 //! 它们的结果拼成协议里的回答。
 
-use fr_core::term_text::{self, Prompt, Row};
+use fr_core::task::EFFORTS;
+use fr_core::term_text::{self, Prompt, Row, cells, rejoin, wide};
 use fr_plugin::proto::{
     AskChoice, AskView, Draft, DraftState, Line, Nav, Panel, PanelOption, Presence, Progress,
     Screen, ScreenKind, Status, Tri, View,
@@ -56,8 +57,8 @@ fn clipped(rows: &[Row]) -> Option<Clipped> {
     })
 }
 
-/// 露出来的最后一项连同它的说明最多占几行
-const PICK_ROWS: usize = 6;
+/// 露出来的最后一项连同它的说明最多占几行：「不再询问」的那项写着整条命令，窄窗口里有十几行
+const PICK_ROWS: usize = 24;
 
 pub fn view(screen: &Screen) -> View {
     let to_rows = |lines: &[Line]| -> Vec<Row> {
@@ -93,7 +94,7 @@ pub fn view(screen: &Screen) -> View {
     if screen.over.is_empty() {
         view.above = cut.lines;
     }
-    view.folded = cut.folded;
+    view.folded |= cut.folded;
     view.noise.push([cut.at as u16; 2]);
     // 补不上：认得是在问什么，只是没读全，请人到终端答
     let part = cut.folded && view.ask.kind != "dialog";
@@ -142,6 +143,9 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
         let tip = (rows.get(at + 1)).is_some_and(|row| row.text.trim_start().starts_with('⎿'));
         view.noise.push([at as u16, (at + usize::from(tip)) as u16]);
     }
+    if let Some(shown) = transcript(&rows, end) {
+        return shown;
+    }
     let spinner = spinner_row.and_then(|at| term_text::claude_spinner(&rows[at..=at]));
     let interruptible = (rows[end.saturating_sub(12)..end].iter())
         .any(|row| row.text.to_lowercase().contains(INTERRUPT));
@@ -155,6 +159,20 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
         view.ask = ask;
         return view;
     }
+    let framed = framed(&rows, end);
+    if let Some(top) = framed
+        && let Some(title) = short(&rows, top, end, cols)
+    {
+        above(&mut view, top);
+        let more = (top + 1..end).filter(|&at| more(&rows[at].text));
+        view.noise.extend(more.map(|at| [at as u16; 2]));
+        view.folded = true;
+        view.screen = ScreenKind::Terminal;
+        view.hint = OPEN.into();
+        view.ask = dialog(title, true);
+        view.panel = panel(&rows, end).map(|(_, panel)| panel);
+        return view;
+    }
     // 样子没见过的提问（带预览的）不当成批准工具调用，照对话框请人到终端
     let prompt = term_text::claude_prompt(&rows).filter(|prompt| {
         !(prompt.head.first()).is_some_and(|head| head.starts_with("Ask ") && head.len() > 4)
@@ -164,9 +182,11 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
         view.busy = Tri::No;
         view.ask = ask(&prompt, cols);
         // 框顶的实线以上：对话、别人画的行
-        let question = rows
-            .iter()
-            .rposition(|row| row.text.trim() == prompt.question);
+        // 问话可能折了行，照最后一行找
+        let question = rows.iter().rposition(|row| {
+            let text = row.text.trim();
+            text.ends_with(['?', '？']) && prompt.question.ends_with(text)
+        });
         if let Some(top) =
             question.and_then(|at| rows[..at].iter().rposition(|row| rule(&row.text)))
         {
@@ -184,7 +204,7 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
             // 判断只依据输入框和它底下的状态行
             let top = (0..end.saturating_sub(1))
                 .rev()
-                .find(|&at| rule(&rows[at].text) && rows[at + 1].text.starts_with('❯'));
+                .find(|&at| rule(&rows[at].text) && rows[at + 1].text.starts_with(['❯', '!']));
             if let Some(top) = top {
                 above(&mut view, top);
             }
@@ -214,7 +234,8 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
         }
         None => {
             // 程序的菜单（一列选项选一个）：和确认框一样出成提问
-            if let Some(menu) = menu(&rows, end) {
+            let found = menu(&rows, end, cols).or_else(|| trust(&rows, end, cols));
+            if let Some(menu) = found {
                 view.screen = ScreenKind::Ask;
                 view.busy = Tri::No;
                 above(&mut view, menu.top);
@@ -250,7 +271,7 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
                 .any(|text| menu.iter().any(|hint| text.contains(hint)))
             {
                 view.screen = ScreenKind::Terminal;
-                view.hint = "终端里开着菜单或对话框".into();
+                view.hint = OPEN.into();
                 // 别的样子的菜单、对话框（带预览、要打字、分页）：对话里只说有这么个东西、能不能按
                 // Esc 关掉，要操作请人到终端
                 let top = (end.saturating_sub(BOX_ROWS)..end)
@@ -267,6 +288,12 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
                 }
                 let esc = lower.iter().any(|text| text.contains("esc to "));
                 view.ask = dialog(title, esc);
+            } else if let Some(top) = framed {
+                // 屏幕太矮，提示行没画出来
+                above(&mut view, top);
+                view.screen = ScreenKind::Terminal;
+                view.hint = OPEN.into();
+                view.ask = dialog(head(&rows[top + 1..end]).to_string(), true);
             } else if banner_model(&rows).is_some() {
                 // 开头那几行在、输入框还没画出来
                 view.screen = ScreenKind::Starting;
@@ -274,6 +301,107 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
         }
     }
     view
+}
+
+/// 完整的对话记录（`Ctrl+O`）盖着整屏：最后一行开头干活时写着 `working`，底下有框等人答时写着
+/// `dialog waiting`。上面是记录里的字，都不依据。
+fn transcript(rows: &[Row], end: usize) -> Option<View> {
+    let foot = end.checked_sub(1)?;
+    // 窗口窄的折成几行
+    let top = (end.saturating_sub(5)..foot)
+        .rev()
+        .find(|&at| rule(&rows[at].text))?;
+    let text = (rows[top + 1..end].iter()).map(|row| row.text.trim());
+    let text = text.collect::<Vec<_>>().join(" ");
+    let shown = "Showing detailed transcript";
+    if !text.contains(shown) {
+        return None;
+    }
+    let mut view = View {
+        screen: ScreenKind::Terminal,
+        busy: match text.starts_with("working") {
+            true => Tri::Yes,
+            false => Tri::No,
+        },
+        hint: "终端里开着完整的对话记录".into(),
+        leave: "esc".into(),
+        ..View::default()
+    };
+    view.ask.state = Presence::None;
+    // 在问什么要关掉这一屏才看得到
+    if text.starts_with("dialog waiting") {
+        view.ask = dialog(shown.to_string(), true);
+    }
+    above(&mut view, top);
+    Some(view)
+}
+
+/// 不是输入框、又不能在对话里操作时的说明
+const OPEN: &str = "终端里开着菜单或对话框";
+
+/// 全屏模式的框：顶上一条 `▔`，占着屏幕底下那一截，没有输入框。返回顶上的线在第几行。
+fn framed(rows: &[Row], end: usize) -> Option<usize> {
+    let top = (0..end)
+        .rev()
+        .find(|&at| rule(&rows[at].text) && rows[at].text.contains('▔'))?;
+    (top + 1 < end && term_text::claude_input_typed(rows).is_none()).then_some(top)
+}
+
+/// 框里头一行写着字的：标题。
+fn head(inside: &[Row]) -> &str {
+    (inside.iter().map(|row| edge(&row.text).trim()))
+        .find(|text| !text.is_empty())
+        .unwrap_or_default()
+}
+
+/// 全屏模式的框最高顶到屏幕的第几行。占满了的屏幕又矮：放不下的几项直接裁掉，没有记号
+const FRAME_TOP: usize = 2;
+const CRAMPED: usize = 24;
+
+/// 框里是要人选的、屏幕矮没画全（全屏模式里框自己滚，写着 `↑`、`↓`，或把底下几行裁掉）：给它的标题。
+fn short(rows: &[Row], top: usize, end: usize, cols: usize) -> Option<String> {
+    let inside = &rows[top + 1..end];
+    // 看得见批准的办法的已经照计划认了
+    let plan = |row: &Row| {
+        let text = row.text.trim();
+        text.starts_with(PLAN_HEAD) || text == PLAN_ASK
+    };
+    if inside.iter().any(plan) {
+        return Some(PLAN_ASK.to_string());
+    }
+    let title = head(inside);
+    let option = |row: &Row| {
+        entry(edge(&row.text).trim_end()).is_some_and(|one| one.numbered || one.pointed)
+    };
+    let picks = matches!(title, PANEL_MODEL | PANEL_EFFORT) || inside.iter().any(option);
+    let hint = footer(inside, inside.len())
+        .is_some_and(|(_, hint)| hint.contains("esc to") || hint.contains("enter to"));
+    let scrolls = (inside.iter()).any(|row| {
+        let text = row.text.trim_end();
+        more(text) || edge(text).len() < text.len() && cells(text) + 4 >= cols
+    });
+    let full = rows.len() < CRAMPED && top <= FRAME_TOP;
+    let cut = match hint {
+        true => picks && (scrolls || full),
+        false => picks || scrolls,
+    };
+    cut.then(|| title.to_string())
+}
+
+/// 去掉行尾那个还能往上、往下滚的箭头。
+fn edge(text: &str) -> &str {
+    let end = text.trim_end();
+    match end.strip_suffix(['↑', '↓']) {
+        Some(rest) if rest.is_empty() || rest.ends_with(' ') => rest,
+        _ => text,
+    }
+}
+
+/// 列表滚出去了几项的那一行：`↑ 3 more`。
+fn more(text: &str) -> bool {
+    let rest = text.trim().strip_prefix(['↑', '↓']).map(str::trim_start);
+    rest.and_then(|rest| rest.strip_suffix(" more"))
+        .is_some_and(|count| count.parse::<u32>().is_ok())
 }
 
 /// 菜单、面板里的一行选项：`  ❯ 1. Yes, switch` `    Save to file   Save the conversation…`。
@@ -321,6 +449,55 @@ fn entry(text: &str) -> Option<Entry> {
     })
 }
 
+/// 一列编号的选项。窗口窄的时候名字、说明各在自己那一栏里往下折，接回来；空了一行就不再接。`None`：有一行
+/// 都不是的。
+fn listed(rows: &[Row]) -> Option<Vec<Entry>> {
+    let mut out: Vec<Entry> = Vec::new();
+    // 名字、说明各从第几格开始
+    let mut columns: Option<(usize, usize)> = None;
+    for row in rows {
+        let text = edge(&row.text).trim_end();
+        if text.trim().is_empty() {
+            columns = None;
+            continue;
+        }
+        if let Some(option) = entry(text).filter(|option| option.numbered) {
+            let label = text.find(&option.label).map_or(0, |at| cells(&text[..at]));
+            let hint = match option.hint.as_str() {
+                "" => usize::MAX,
+                hint => text.rfind(hint).map_or(usize::MAX, |at| cells(&text[..at])),
+            };
+            columns = Some((label, hint));
+            out.push(option);
+            continue;
+        }
+        let (label, hint) = columns?;
+        let (mut name, mut rest, mut at) = (String::new(), String::new(), 0);
+        for c in text.chars() {
+            match at < hint {
+                true => name.push(c),
+                false => rest.push(c),
+            }
+            at += cells(c.encode_utf8(&mut [0; 4]));
+        }
+        let inset = cells(&name[..name.len() - name.trim_start().len()]);
+        if !name.trim().is_empty() && inset < label {
+            return None;
+        }
+        let last = out.last_mut()?;
+        for (to, more) in [
+            (&mut last.label, name.trim()),
+            (&mut last.hint, rest.trim()),
+        ] {
+            if !more.is_empty() {
+                to.push(' ');
+                to.push_str(more);
+            }
+        }
+    }
+    Some(out)
+}
+
 /// 选项的名字和是不是现在用着的：用着的后面打着勾。
 fn ticked(label: &str) -> (String, bool) {
     match label.trim_end().strip_suffix('✔') {
@@ -345,35 +522,32 @@ fn footer(rows: &[Row], end: usize) -> Option<(usize, String)> {
     Some((from, text.join(" ").to_lowercase()))
 }
 
-/// 占几格（中日韩的字占两格）。
-fn cells(text: &str) -> usize {
-    (text.chars())
-        .map(|c| match c as u32 {
-            0x1100..=0x115f | 0x2e80..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff => 2,
-            0xfe30..=0xfe6f | 0xff00..=0xff60 | 0xffe0..=0xffe6 | 0x1f300..=0x1faff => 2,
-            _ => 1,
-        })
-        .sum()
-}
-
-/// 程序自己折的几行接成一段：上一行放不下下一行的头一个词的是折行，别的是另起一行。
+/// 程序自己折的几行接成一段：上一行放不下下一行的头一个词的是折行，别的是另起一行，空行隔开的是两段。
 fn unfold<'a>(lines: impl Iterator<Item = &'a str>, cols: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let mut before = 0;
+    // 上一行写到第几格，空行后面是另一段
+    let mut before = None;
     for line in lines {
         let text = line.trim();
+        if text.is_empty() {
+            before = None;
+            continue;
+        }
         let word = cells(text.split(' ').next().unwrap_or_default());
-        match out.last_mut() {
-            // 左右各留着一点边
-            Some(last) if before + 1 + word + 3 > cols => {
-                last.push(' ');
-                last.push_str(text);
-            }
+        // 左右各留着一点边
+        let folded = before.filter(|at| at + 1 + word + 3 > cols);
+        match (out.last_mut(), folded) {
+            (Some(last), Some(at)) => rejoin(last, text, at + 2 >= cols, cols.saturating_sub(4)),
             _ => out.push(text.to_string()),
         }
-        before = cells(line.trim_end());
+        before = Some(cells(line.trim_end()));
     }
     out
+}
+
+/// 说明里的几行：折下来的每行前面画着 `│`，换成空格。
+fn ungutter(row: &Row) -> String {
+    row.text.trim_end().replacen('│', " ", 1)
 }
 
 /// 提问、计划里的一项。
@@ -454,8 +628,7 @@ impl Pick {
                 hint.push(line);
                 break;
             }
-            label.push(' ');
-            label.push_str(text);
+            rejoin(&mut label, text, before + 2 >= cols, cols.saturating_sub(4));
             before = cells(line);
         }
         hint.extend(rest.map(String::as_str));
@@ -522,10 +695,8 @@ fn question(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
         text.trim_start().starts_with("1. ")
     })?;
     let list = picks(&rows[first..=last])?;
-    let said: Vec<&str> = (rows[top + 2..first].iter())
-        .map(|row| row.text.trim_end())
-        .filter(|text| !text.trim().is_empty())
-        .collect();
+    let said: Vec<String> = rows[top + 2..first].iter().map(ungutter).collect();
+    let said: Vec<&str> = said.iter().map(String::as_str).collect();
 
     // 几题的最后一页：列着各题的回答，选「交」
     if let Some(tabs) = tabs
@@ -547,7 +718,9 @@ fn question(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
                 ..AskChoice::default()
             })
             .collect();
-        let detail: Vec<&str> = said.iter().map(|text| text.trim()).collect();
+        let detail: Vec<&str> = (said.iter().map(|text| text.trim()))
+            .filter(|text| !text.is_empty())
+            .collect();
         let ask = AskView {
             state: Presence::Present,
             mark: digest(["submit"].into_iter().chain(detail.iter().copied())),
@@ -620,6 +793,11 @@ fn question(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
     Some((top, ask))
 }
 
+/// 确认计划的框：头一行、问的话、写在选项底下的
+const PLAN_HEAD: &str = "Ready to code?";
+const PLAN_ASK: &str = "Would you like to proceed?";
+const PLAN_KEYS: &str = "to approve with this feedback";
+
 /// 确认计划（`ExitPlanMode`）：计划在上面两条虚线之间，下面另一条线、问话、几个选项。最后一项是说要改
 /// 什么，指着它打字。
 fn plan(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
@@ -631,9 +809,11 @@ fn plan(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
         .rev()
         .find(|&at| rule(&rows[at].text))?;
     let inside: Vec<&Row> = rows[line + 1..foot].iter().collect();
-    // 写着「带着这句话批准」的才是计划
-    let extra =
-        (inside.iter()).rposition(|row| row.text.contains("to approve with this feedback"))?;
+    // 写着「带着这句话批准」的才是计划。窗口窄时折成两行
+    let extra = (0..inside.len()).rev().find(|&at| {
+        let next = inside.get(at + 1).map_or("", |row| row.text.trim());
+        format!("{} {next}", inside[at].text.trim()).contains(PLAN_KEYS)
+    })?;
     let title = inside.first()?.text.trim();
     let first = inside.iter().position(|row| {
         let text = row.text.trim_start().trim_start_matches('❯');
@@ -675,35 +855,13 @@ fn plan(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
         key: "esc".into(),
         ..AskChoice::default()
     });
-    // 计划：上面两条虚线之间的；滚出屏幕了的没有，由 kuaid 从记录里取
-    let dashed: Vec<usize> = (0..line)
-        .rev()
-        .filter(|&at| {
-            let text = rows[at].text.trim();
-            text.chars().count() >= 20 && text.chars().all(|c| c == '╌')
-        })
-        .take(2)
-        .collect();
-    let (top, body) = match dashed.as_slice() {
-        [below, over] => (
-            (over.saturating_sub(4)..*over)
-                .rev()
-                .find(|&at| rule(&rows[at].text))
-                .unwrap_or(*over),
-            (rows[over + 1..*below].iter())
-                .map(|row| row.text.trim_end())
-                .map(|text| text.strip_prefix(' ').unwrap_or(text).to_string())
-                .collect(),
-        ),
-        _ => (line, Vec::new()),
-    };
+    let (top, body, complete) = plan_body(rows, line);
     let ask = AskView {
         state: Presence::Present,
         mark,
         kind: "plan".into(),
         title: title.to_string(),
-        // 顶上那条虚线滚出去了的没读全
-        complete: dashed.len() == 2,
+        complete,
         file: plan_file(&rows[line + 1..end], cols).unwrap_or_default(),
         body,
         choices,
@@ -711,6 +869,46 @@ fn plan(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
         ..AskView::default()
     };
     Some((top, ask))
+}
+
+/// 计划的正文：两条虚线之间的，`line` 是它们底下那条实线。放不下的只有看得见的几行（没读全，由 kuaid 照文件
+/// 补）：全屏模式的框在里面自己滚，行尾写着 `↑`、`↓`；经典模式的顶上滚出屏幕了。返回框顶在第几行、正文、
+/// 全不全。
+fn plan_body(rows: &[Row], line: usize) -> (usize, Vec<String>, bool) {
+    let framed = (0..line)
+        .rev()
+        .find(|&at| rule(&rows[at].text) && rows[at].text.contains('▔'));
+    let from = framed.map_or(0, |top| top + 1);
+    let dashed: Vec<usize> = (from..line)
+        .rev()
+        .filter(|&at| {
+            let text = edge(&rows[at].text).trim();
+            text.chars().count() >= 20 && text.chars().all(|c| c == '╌')
+        })
+        .take(2)
+        .collect();
+    let headed = |at: usize| {
+        (at.saturating_sub(4).max(from)..at).any(|row| rows[row].text.trim().starts_with(PLAN_HEAD))
+    };
+    let (over, below) = match dashed.as_slice() {
+        [below, over] => (Some(*over), Some(*below)),
+        [one] if headed(*one) => (Some(*one), None),
+        [one] => (None, Some(*one)),
+        _ => (None, None),
+    };
+    let top = framed.unwrap_or_else(|| {
+        let over = over.unwrap_or(line);
+        (over.saturating_sub(4)..over)
+            .rev()
+            .find(|&at| rule(&rows[at].text))
+            .unwrap_or(over)
+    });
+    let seen = over.map_or(from, |at| at + 1)..below.unwrap_or(line);
+    let body = (rows[seen].iter())
+        .map(|row| edge(&row.text).trim_end())
+        .map(|text| text.strip_prefix(' ').unwrap_or(text).to_string())
+        .collect();
+    (top, body, over.is_some() && below.is_some())
 }
 
 /// 提示行上写的计划存在哪：`ctrl+g to edit in Notepad · ~/.claude/plans/x.md · esc to cancel`。折在空格处的接
@@ -750,9 +948,13 @@ struct Menu {
     cancel: bool,
 }
 
+/// 要不要信任这个目录，两项：不信任（退出）、信任。下面是路径和这一句
+const TRUST: &str = "Trust this folder?";
+const TRUST_WHY: &str = "Files here can run code";
+
 /// 程序的菜单：一条线，标题、说明，空一行，连着的一列选项（指着一个），空一行，底下一行提示写着回车
 /// 选。别的样子（带预览、带搜索框、分页、选项里还有别的控件）都不认，宁可请人到终端看。
-fn menu(rows: &[Row], end: usize) -> Option<Menu> {
+fn menu(rows: &[Row], end: usize, cols: usize) -> Option<Menu> {
     let (foot, hint) = footer(rows, end)?;
     if !(hint.contains("enter to select") || hint.contains("enter to confirm")) {
         return None;
@@ -765,9 +967,13 @@ fn menu(rows: &[Row], end: usize) -> Option<Menu> {
         .rev()
         .find(|&at| rows[at].text.trim().is_empty())?
         + 1;
-    let options: Vec<Entry> = (rows[first..=last].iter())
-        .map(|row| entry(row.text.trim_end()))
-        .collect::<Option<_>>()?;
+    let inside = &rows[first..=last];
+    let options: Vec<Entry> = match entry(inside[0].text.trim_end())?.numbered {
+        true => listed(inside)?,
+        false => (inside.iter())
+            .map(|row| entry(row.text.trim_end()))
+            .collect::<Option<_>>()?,
+    };
     let aligned = (options.iter()).all(|option| option.column == options[0].column);
     let pointed = options.iter().filter(|option| option.pointed).count();
     if !(2..=MENU_OPTIONS).contains(&options.len()) || !aligned || pointed != 1 {
@@ -778,12 +984,9 @@ fn menu(rows: &[Row], end: usize) -> Option<Menu> {
     let top = (below.saturating_sub(BOX_ROWS)..below)
         .rev()
         .find(|&at| rule(&rows[at].text))?;
-    let mut head = (rows[top + 1..below].iter())
-        // 信任目录的那个把路径画在竖线后面
-        .map(|row| row.text.trim().trim_start_matches('│').trim_start())
-        .filter(|text| !text.is_empty());
-    let title = head.next()?.to_string();
-    let detail: Vec<String> = head.map(str::to_string).collect();
+    let mut head = said(&rows[top + 1..below], cols).into_iter();
+    let title = head.next()?;
+    let detail: Vec<String> = head.collect();
     if rows[top + 1].text.trim().is_empty()
         || (detail.iter().chain([&title])).any(|text| text.starts_with(['❯', '⌕']))
     {
@@ -797,6 +1000,51 @@ fn menu(rows: &[Row], end: usize) -> Option<Menu> {
         cancel: ["esc to cancel", "esc to close", "esc to exit"]
             .iter()
             .any(|key| hint.contains(key)),
+    })
+}
+
+/// 菜单的标题和说明，一段一条。
+fn said(rows: &[Row], cols: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for row in rows {
+        let text = ungutter(row);
+        // 窗口矮时路径和这一句之间不空行
+        if text.trim_start().starts_with(TRUST_WHY) {
+            lines.push(String::new());
+        }
+        lines.push(text);
+    }
+    unfold(lines.iter().map(String::as_str), cols)
+}
+
+/// 窗口矮的时候要不要信任这个目录的框：空行都省掉了，选项比说明缩进得深。别的菜单少画了几项也看不出，不这样认。
+fn trust(rows: &[Row], end: usize, cols: usize) -> Option<Menu> {
+    let confirm = |row: &Row| {
+        let text = row.text.trim().to_lowercase();
+        text.starts_with("enter to confirm")
+    };
+    let foot = (end.saturating_sub(3)..end).find(|&at| confirm(&rows[at]))?;
+    let first = foot.checked_sub(2)?;
+    let options: Vec<Entry> = (rows[first..foot].iter())
+        .map(|row| entry(row.text.trim_end()))
+        .collect::<Option<_>>()?;
+    let [one, two] = options.as_slice() else {
+        return None;
+    };
+    if one.column != two.column || one.pointed == two.pointed {
+        return None;
+    }
+    let top = (0..first).rev().find(|&at| rule(&rows[at].text))?;
+    let mut head = said(&rows[top + 1..first], cols).into_iter();
+    if head.next()? != TRUST {
+        return None;
+    }
+    Some(Menu {
+        top,
+        title: TRUST.to_string(),
+        detail: head.collect(),
+        options,
+        cancel: true,
     })
 }
 
@@ -820,9 +1068,12 @@ fn menu_ask(menu: &Menu) -> AskView {
             ..AskChoice::default()
         });
     }
-    let parts = ([menu.title.as_str()].into_iter())
-        .chain(menu.detail.iter().map(String::as_str))
-        .chain(["\u{1}"])
+    // 信任目录的说明，窗口矮时写得短一些
+    let said = match menu.title == TRUST {
+        true => String::new(),
+        false => menu.detail.concat(),
+    };
+    let parts = ([menu.title.as_str(), &said].into_iter())
         .chain(menu.options.iter().map(|option| option.label.as_str()));
     AskView {
         state: Presence::Present,
@@ -837,6 +1088,10 @@ fn menu_ask(menu: &Menu) -> AskView {
     }
 }
 
+/// 两个面板的标题
+const PANEL_MODEL: &str = "Select model";
+const PANEL_EFFORT: &str = "Effort";
+
 /// 换模型、思考深度的面板（`/model`、`/effort`）：底下的提示行写着按哪个键只管这一个会话
 /// （`s to use this session only`；思考深度指着 max 时是 `enter to use this session only`）。
 fn panel(rows: &[Row], end: usize) -> Option<(usize, Panel)> {
@@ -850,10 +1105,14 @@ fn panel(rows: &[Row], end: usize) -> Option<(usize, Panel)> {
         .find(|&at| rule(&rows[at].text))?;
     let inside = &rows[top + 1..foot];
     let panel = match inside.first()?.text.trim() {
-        "Select model" => {
-            let options: Vec<PanelOption> = (inside.iter())
-                .filter_map(|row| entry(row.text.trim_end()))
-                .filter(|option| option.numbered)
+        PANEL_MODEL => {
+            // 从头一个编号的到空行为止；列表长的上下各有一行写着还有几项
+            let numbered = |row: &Row| entry(&row.text).is_some_and(|one| one.numbered);
+            let first = inside.iter().position(numbered)?;
+            let count = (inside[first..].iter())
+                .take_while(|row| !row.text.trim().is_empty() && !more(&row.text))
+                .count();
+            let options: Vec<PanelOption> = (listed(&inside[first..first + count])?.into_iter())
                 .map(|option| {
                     let (label, current) = ticked(&option.label);
                     PanelOption {
@@ -874,9 +1133,9 @@ fn panel(rows: &[Row], end: usize) -> Option<(usize, Panel)> {
                 apply,
             }
         }
-        "Effort" => Panel {
+        PANEL_EFFORT => Panel {
             id: "effort".into(),
-            options: slider(inside)?,
+            options: slider(inside).or_else(|| stepper(inside))?,
             prev: "left".into(),
             next: "right".into(),
             apply,
@@ -924,6 +1183,24 @@ fn slider(rows: &[Row]) -> Option<Vec<PanelOption>> {
             })
             .collect(),
     )
+}
+
+/// 窄屏上的滑条只写现在这一档，左右还能调的写着箭头：`low ›`、`‹ medium ›`、`‹ max`。没写出来的几档照
+/// 程序的顺序补上；模型没有的那一档，调的时候会跳过去。
+fn stepper(rows: &[Row]) -> Option<Vec<PanelOption>> {
+    let now = rows.iter().find_map(|row| {
+        let text = row.text.trim();
+        let left = text.strip_prefix("‹ ").unwrap_or(text);
+        let word = left.strip_suffix(" ›").unwrap_or(left);
+        (word.len() < text.len()).then(|| EFFORTS.iter().position(|level| *level == word))?
+    })?;
+    let option = |(at, level): (usize, &&str)| PanelOption {
+        id: level.to_string(),
+        label: level.to_string(),
+        pointed: at == now,
+        ..PanelOption::default()
+    };
+    Some(EFFORTS.iter().enumerate().map(option).collect())
 }
 
 /// 一整行的横线：输入框上下、确认框顶上的边。全屏模式里面板、计划、菜单顶上的是 `▔`。
@@ -1060,7 +1337,10 @@ fn ask(prompt: &Prompt, cols: usize) -> AskView {
             },
             kind: kind.to_string(),
             label: option.label.clone(),
-            key: option.key.to_string(),
+            key: match option.key {
+                0 => String::new(),
+                key => key.to_string(),
+            },
             selected: option.selected,
             scope,
             ..AskChoice::default()
@@ -1069,58 +1349,165 @@ fn ask(prompt: &Prompt, cols: usize) -> AskView {
     // 框顶上的实线在屏幕上才读得到要做的事；它滚出去了就是没读全，不出记号
     let complete = !prompt.head.is_empty();
     let title = prompt.head.first().map_or("", |title| title.trim());
+    fn lines(lines: &[String]) -> impl Iterator<Item = &str> {
+        lines.iter().map(String::as_str)
+    }
+    let mut detail = match prompt.head.len() {
+        0 | 1 => prompt.question.clone(),
+        _ => unfold(lines(&prompt.head[1..]), cols.saturating_sub(1)).join("\n"),
+    };
+    // 调工具：标题写哪个服务的哪个工具，正文是参数
+    let mut body = prompt.body.clone();
+    let mut tool = None;
+    if title == "Tool use" {
+        if let Some(name) = mcp_tool(&detail, &prompt.foot) {
+            detail.clear();
+            tool = Some(name);
+        } else if let Some((name, args)) = called(&prompt.body) {
+            body = args;
+            tool = Some(name);
+        }
+    }
+    let about = match title {
+        _ if kind != "approve" => "",
+        _ if tool.is_some() => "tool",
+        "Bash command" | "PowerShell command" => "command",
+        "Edit file" | "Create file" | "Overwrite file" | "Edit notebook" => "edit",
+        "Fetch" => "web",
+        _ => "",
+    };
+    if about == "command" {
+        body = command(&body, cols);
+    }
+    // 为什么要问、要当心什么（这个命令会删东西、换了目录再跑 git），MCP 工具是做什么的
+    for text in unfold(lines(&told(&prompt.foot)), cols.saturating_sub(FOOT_INSET)) {
+        if !detail.is_empty() {
+            detail.push('\n');
+        }
+        detail.push_str(&text);
+    }
     AskView {
         state: match complete {
             true => Presence::Present,
             false => Presence::Unknown,
         },
         mark: match complete {
-            true => mark(prompt),
+            true => mark(prompt, tool.as_deref()),
             false => String::new(),
         },
         kind: kind.to_string(),
-        about: match title {
-            _ if kind != "approve" => "",
-            "Bash command" | "PowerShell command" => "command",
-            "Edit file" | "Create file" | "Overwrite file" | "Edit notebook" => "edit",
-            "Fetch" => "web",
-            _ => "",
-        }
-        .into(),
-        title: title.to_string(),
-        detail: match prompt.head.len() {
-            0 | 1 => prompt.question.clone(),
-            _ => unfold(prompt.head[1..].iter().map(String::as_str), cols).join("\n"),
-        },
-        body: prompt.body.clone(),
+        about: about.into(),
+        detail,
+        title: tool.unwrap_or_else(|| title.to_string()),
+        body,
         complete,
+        // 没编号的要挪过去
+        nav: (prompt.options.iter().any(|option| option.key == 0)).then(|| arrows("")),
         choices,
         ..AskView::default()
     }
 }
 
-/// 提问的记号：按问话、要做的事、每个选项的字算。选中项移到哪不算；窗口宽窄不同折行也不同，空白和断在哪都
-/// 不算。
-fn mark(prompt: &Prompt) -> String {
-    let bare = |text: &str| -> String { text.split_whitespace().collect() };
+/// 说明左边空的、`│` 占的几格
+const FOOT_INSET: usize = 3;
+
+/// 框里的命令，照窗口宽度折开的接回一行，要跑的到底是几行看得清楚。折在空格上的，空格留在下一行开头；一个词
+/// 一行放不下的从中间断开：都直接接上。左边 ` │ `、右边一格不写字。
+fn command(rows: &[String], cols: usize) -> Vec<String> {
+    let room = cols.saturating_sub(4);
+    let mut out: Vec<String> = Vec::new();
+    // 上一行写到第几格、它最后一个词有多长
+    let (mut at, mut last) = (0, 0);
+    for row in rows {
+        let word = |text: &str| cells(text.split(' ').next().unwrap_or_default());
+        let folded = match row.strip_prefix(' ') {
+            // 缩进不会只空一格
+            Some(rest) => !rest.starts_with(' ') && at + 1 + word(rest) > room,
+            None => {
+                let first = row.chars().next().map_or(0, |c| 1 + usize::from(wide(c)));
+                at + first > room && last + word(row) > room
+            }
+        };
+        match out.last_mut() {
+            Some(line) if folded => line.push_str(row),
+            _ => out.push(row.clone()),
+        }
+        at = cells(row);
+        last = cells(row.rsplit(' ').next().unwrap_or_default());
+    }
+    out
+}
+
+/// 说明里去掉 MCP 工具的小标题（`About the fake — Delete Rows Tool:`）和全名（见 [`mcp_tool`]）。
+fn told(foot: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut lines = foot.iter();
+    while let Some(line) = lines.next() {
+        // 窗口窄时折成几行
+        if line.starts_with("About the ") {
+            let mut last = line;
+            while !last.ends_with("Tool:") {
+                let Some(next) = lines.next() else { break };
+                last = next;
+            }
+            out.push(String::new());
+        } else if line.starts_with(THIS_TOOL) {
+            (lines.by_ref()).find(|line| line.is_empty());
+            out.push(String::new());
+        } else {
+            out.push(line.clone());
+        }
+    }
+    out
+}
+
+/// 程序自己的工具：`Agent(Look at the parser)`，名字和参数。
+fn called(body: &[String]) -> Option<(String, Vec<String>)> {
+    let text = body.join("\n");
+    let (name, args) = text.trim().strip_suffix(')')?.split_once('(')?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-');
+    if name.is_empty() || name.len() > 40 || name.ends_with(' ') || !name.chars().all(plain) {
+        return None;
+    }
+    Some((name.to_string(), args.lines().map(str::to_string).collect()))
+}
+
+/// MCP 工具的全名写在这后面
+const THIS_TOOL: &str = "This tool: ";
+
+/// `fake — Delete Rows Tool: (MCP)` 写成 `mcp__fake__Delete Rows`。窄屏幕上名字截短了，底下的说明（`foot`）
+/// 最后一段 `This tool: fake — Delete Rows` 是全的。
+fn mcp_tool(text: &str, foot: &[String]) -> Option<String> {
+    let line = |text: String| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = line(text.to_string());
+    let short = text.strip_suffix("(MCP)")?.trim();
+    let whole = (foot.iter().rposition(|text| text.starts_with(THIS_TOOL)))
+        .map(|at| line(foot[at..].join(" ")));
+    let named = whole
+        .as_deref()
+        .and_then(|text| text.strip_prefix(THIS_TOOL));
+    let (server, tool) = named.unwrap_or(short).split_once(" — ")?;
+    let tool = tool.strip_suffix("Tool:").unwrap_or(tool).trim();
+    Some(format!("mcp__{server}__{tool}"))
+}
+
+/// 提问的记号：按问话、要做的事（`tool` 是调的 MCP 工具）、每个选项的字算。选中项移到哪不算。
+fn mark(prompt: &Prompt, tool: Option<&str>) -> String {
     let parts = [
         &prompt.question,
-        &prompt.head.concat(),
+        &tool.map_or_else(|| prompt.head.concat(), str::to_string),
         &prompt.body.concat(),
     ];
     let labels = prompt.options.iter().map(|option| &option.label);
-    let parts: Vec<String> = parts
-        .into_iter()
-        .chain(labels)
-        .map(|text| bare(text))
-        .collect();
-    digest(parts.iter().map(String::as_str))
+    digest(parts.into_iter().chain(labels).map(String::as_str))
 }
 
-/// 几段字的记号。
+/// 几段字的记号。窗口宽窄不同折行也不同：空白、折下来的行前面的 `│` 都不算。
 fn digest<'a>(parts: impl Iterator<Item = &'a str>) -> String {
     let mut hash = Sha256::new();
     for part in parts {
+        let bare = |c: &char| !c.is_whitespace() && *c != '│';
+        let part: String = part.chars().filter(bare).collect();
         hash.update(part.as_bytes());
         hash.update([0]);
     }
@@ -1355,6 +1742,123 @@ mod tests {
         assert_eq!(cut.screen, ScreenKind::Ask);
         assert_eq!(cut.ask.state, Presence::Unknown);
         assert!(!cut.ask.complete && cut.ask.mark.is_empty());
+    }
+
+    #[test]
+    fn 命令折开的几行接回一行_真的几行还是几行() {
+        // 真程序 2.1.357 在三种宽度的窗口里画的
+        let one = r#"echo "first part of a long line" && echo "second part of the same long line" && echo https://example.com/api/v1/items/with/a/long/path?limit=100 && curl -s --max-time 5 https://example.com/x | jq length"#;
+        let two = [
+            r#"echo "first part of a long line" && echo "second part of the same long line" && echo https://example.com/api/v1/items/with"#,
+            "echo done && curl -s https://example.com/x",
+        ];
+        let read = |cols: usize, rows: &[&str]| {
+            let rows: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
+            assert!(rows.iter().all(|row| cells(row) <= cols - 4));
+            command(&rows, cols)
+        };
+        assert_eq!(
+            read(
+                110,
+                &[
+                    r#"echo "first part of a long line" && echo "second part of the same long line" && echo"#,
+                    " https://example.com/api/v1/items/with/a/long/path?limit=100 && curl -s --max-time 5 https://example.com/x",
+                    " | jq length",
+                ]
+            ),
+            [one]
+        );
+        assert_eq!(
+            read(
+                60,
+                &[
+                    r#"echo "first part of a long line" && echo "second part of"#,
+                    r#" the same long line" && echo https://example.com/api/v1/"#,
+                    "items/with/a/long/path?limit=100 && curl -s --max-time 5",
+                    " https://example.com/x | jq length",
+                ]
+            ),
+            [one]
+        );
+        assert_eq!(
+            read(
+                45,
+                &[
+                    r#"echo "first part of a long line" && echo"#,
+                    r#" "second part of the same long line" &&"#,
+                    " echo https://example.com/api/v1/items/wi",
+                    "th/a/long/path?limit=100 && curl -s",
+                    " --max-time 5 https://example.com/x | jq",
+                    " length",
+                ]
+            ),
+            [one]
+        );
+        assert_eq!(
+            read(
+                110,
+                &[
+                    r#"echo "first part of a long line" && echo "second part of the same long line" && echo"#,
+                    " https://example.com/api/v1/items/with",
+                    "echo done && curl -s https://example.com/x",
+                ]
+            ),
+            two
+        );
+        assert_eq!(
+            read(
+                45,
+                &[
+                    r#"echo "first part of a long line" && echo"#,
+                    r#" "second part of the same long line" &&"#,
+                    " echo",
+                    " https://example.com/api/v1/items/with",
+                    "echo done && curl -s",
+                    " https://example.com/x",
+                ]
+            ),
+            two
+        );
+        // 缩进的几行、正好写满一行的
+        let block = ["for f in *.log; do", "  gzip $f", " done"];
+        assert_eq!(read(30, &block), block);
+        let full = ["cargo build --release && ls", "cargo test"];
+        assert_eq!(read(31, &full), full);
+    }
+
+    #[test]
+    fn 调工具的确认_写哪个服务的哪个工具_说明里只留讲的话() {
+        let foot = |lines: &[&str]| {
+            lines
+                .iter()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+        };
+        // 标题窄窗口里省略了，全名在说明的最后一段
+        let text = foot(&[
+            "About the fake — Delete",
+            "Rows Tool:",
+            "Delete rows of a table",
+            "",
+            "This tool: fake — Delete",
+            "Rows",
+        ]);
+        let cut = "fake — Delete Rows To… (MCP)";
+        assert_eq!(
+            mcp_tool(cut, &text).as_deref(),
+            Some("mcp__fake__Delete Rows")
+        );
+        let left: Vec<String> = told(&text)
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect();
+        assert_eq!(left, ["Delete rows of a table"]);
+        // 程序自己的工具
+        let own = called(&foot(&["Agent(Look at the parser", "(twice))"])).unwrap();
+        assert_eq!(own.0, "Agent");
+        assert_eq!(own.1, ["Look at the parser", "(twice)"]);
+        assert!(called(&foot(&["cargo test (all)"])).is_none());
+        assert!(called(&foot(&["echo $(date)"])).is_none());
     }
 
     #[test]

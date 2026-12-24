@@ -1,0 +1,145 @@
+{
+  "about": "45 列的 /model：说明在自己那一栏里折行",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 19,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "  ⎿  · Which checks should run? (Lint / Types",
+        "wraps": true
+      },
+      {
+        "text": "     / Tests)"
+      },
+      {
+        "text": "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+        "wraps": true
+      },
+      {
+        "text": "  Select model"
+      },
+      {
+        "text": "  Your pick is the default for new"
+      },
+      {
+        "text": "  sessions. For other models, use --model."
+      },
+      {
+        "text": "    ↑ 2 more"
+      },
+      {
+        "text": "    3. Fable                Fable 5.2"
+      },
+      {
+        "text": "    4. Sonnet               Sonnet 5.6"
+      },
+      {
+        "text": "  ❯ 5. Haiku ✔              Haiku 5.5"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Fastest for quick answers · $0.10/$0.50"
+      },
+      {
+        "text": "  per Mtok ($0.50/$2.50 for prompts over"
+      },
+      {
+        "text": "  100k)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ◐ Medium effort (default) ←/→ to adjust"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  s to use this session only · enter to"
+      },
+      {
+        "text": "  save · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 78,
+    "rows": 20,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "9ebe962ac839eafb",
+      "state": "present",
+      "title": "Select model"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        1
+      ],
+      [
+        6,
+        6
+      ]
+    ],
+    "panel": {
+      "apply": "s",
+      "id": "model",
+      "next": "down",
+      "options": [
+        {
+          "hint": "Fable 5.2",
+          "id": "fable",
+          "label": "Fable"
+        },
+        {
+          "hint": "Sonnet 5.6",
+          "id": "sonnet",
+          "label": "Sonnet"
+        },
+        {
+          "current": true,
+          "hint": "Haiku 5.5",
+          "id": "haiku",
+          "label": "Haiku",
+          "pointed": true
+        }
+      ],
+      "prev": "up"
+    },
+    "screen": "terminal",
+    "status": {}
+  }
+}

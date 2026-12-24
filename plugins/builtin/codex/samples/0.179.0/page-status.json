@@ -129,7 +129,7 @@
       ],
       "complete": true,
       "kind": "dialog",
-      "mark": "979282477ab87ef5",
+      "mark": "4bbe370f066dd5af",
       "state": "present",
       "title": "Session status"
     },
@@ -145,6 +145,7 @@
         15
       ]
     ],
-    "screen": "terminal"
+    "screen": "terminal",
+    "status": {}
   }
 }

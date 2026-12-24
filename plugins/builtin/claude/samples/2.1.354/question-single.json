@@ -146,7 +146,7 @@
       "complete": true,
       "detail": "Color",
       "kind": "question",
-      "mark": "f41f19a22b978fdd",
+      "mark": "73197896fc9ceb2e",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -167,6 +167,7 @@
         10
       ]
     ],
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

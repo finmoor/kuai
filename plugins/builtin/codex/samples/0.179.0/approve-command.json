@@ -166,7 +166,8 @@
           "id": "always",
           "key": "p",
           "kind": "always",
-          "label": "Yes, and don't ask again for commands that start with `Set-Content -LiteralPath \".\\\\b.txt\" -Value hi -NoNewline`"
+          "label": "Yes, and don't ask again for commands that start with `Set-Content -LiteralPath \".\\\\b.txt\" -Value hi -NoNewline`",
+          "scope": "Set-Content -LiteralPath \".\\\\b.txt\" -Value hi -NoNewline *"
         },
         {
           "id": "deny",
@@ -176,9 +177,9 @@
         }
       ],
       "complete": true,
-      "detail": "Environment: local\nReason: May I create b.txt containing hi in the workspace?",
+      "detail": "May I create b.txt containing hi in the workspace?",
       "kind": "approve",
-      "mark": "a0fee7aaacfd5e96",
+      "mark": "02d3c6eff5a7594e",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -198,6 +199,7 @@
         14
       ]
     ],
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

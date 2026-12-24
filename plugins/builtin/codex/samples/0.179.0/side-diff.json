@@ -1,0 +1,138 @@
+{
+  "about": "开着 /diff 侧栏，焦点在侧栏",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 109,
+      "row": 23,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "› url                                                                    │ Diff       ×                 +  ›"
+      },
+      {
+        "text": "                                                                         │ `/diff` — _not inside a git"
+      },
+      {
+        "text": "• Model changed to gpt-5.6-luna medium for this session only             │ repository_"
+      },
+      {
+        "faint": 74,
+        "text": "                                                                         │"
+      },
+      {
+        "faint": 16,
+        "text": "• Model changed to gpt-5.6-luna high for this session only               │"
+      },
+      {
+        "faint": 74,
+        "text": "                                                                         │"
+      },
+      {
+        "faint": 14,
+        "text": "• Model changed to gpt-5.6-luna medium for this session only             │"
+      },
+      {
+        "faint": 74,
+        "text": "                                                                         │"
+      },
+      {
+        "faint": 74,
+        "text": "                                                                         │"
+      },
+      {
+        "faint": 62,
+        "text": "› 翻看时发的                                                             │"
+      },
+      {
+        "faint": 74,
+        "text": "                                                                         │"
+      },
+      {
+        "faint": 74,
+        "text": "                                                                         │"
+      },
+      {
+        "faint": 66,
+        "text": "• 收到了                                                                 │"
+      },
+      {
+        "faint": 74,
+        "text": "                                                                         │"
+      },
+      {
+        "faint": 74,
+        "text": "  Worked for <1s • 07:24                                                 │"
+      },
+      {
+        "faint": 74,
+        "text": "                                                                         │"
+      },
+      {
+        "faint": 16,
+        "text": "• Model changed to gpt-5.6-luna high for this session only               │"
+      },
+      {
+        "faint": 74,
+        "text": "                                                                         │"
+      },
+      {
+        "faint": 74,
+        "text": "─────────────────────────────────────────────────────────────────────────│"
+      },
+      {
+        "faint": 74,
+        "text": "›                                                                        │"
+      },
+      {
+        "faint": 74,
+        "text": "─────────────────────────────────────────────────────────────────────────│"
+      },
+      {
+        "faint": 74,
+        "text": "  GPT-5.6-Luna high ·                                                    │"
+      },
+      {
+        "faint": 74,
+        "text": "  ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd · go     │"
+      },
+      {
+        "text": "                                                                         │ esc close · ↑/↓ read · f3 find …"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 341,
+    "rows": 24,
+    "title": "go | realcwd"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着侧栏：esc close · ↑/↓ read · f3 find …",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        17
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "effort": "high",
+      "model": "gpt-5.6-luna"
+    }
+  }
+}

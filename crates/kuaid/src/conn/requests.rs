@@ -606,6 +606,7 @@ pub(super) fn agent_request(
             let (params, method) = (request.params, method.to_string());
             spawn(move || {
                 let native = &shared.native;
+                native.spoken(&target);
                 let result = match method.as_str() {
                     "chat.send" => serde_json::from_value::<agent::Send>(params)
                         .map_err(bad)

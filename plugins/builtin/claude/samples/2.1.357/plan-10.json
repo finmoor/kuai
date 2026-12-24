@@ -1,0 +1,85 @@
+{
+  "about": "10 行高：确认计划，选项没画全",
+  "screen": {
+    "alt": true,
+    "cols": 100,
+    "cursor": {
+      "col": 99,
+      "row": 4,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "  ⎿  /plan to preview"
+      },
+      {
+        "text": "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+        "wraps": true
+      },
+      {
+        "text": "   Ready to code?"
+      },
+      {
+        "text": "  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ ↓"
+      },
+      {
+        "text": "  ────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "   Would you like to proceed?"
+      },
+      {
+        "text": "   ❯ 1. Yes, and use auto mode"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "   ctrl+g to edit in Notepad · ~\\AppData\\Local\\Temp\\s…\\plan-partitioned-clover.md · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 15,
+    "rows": 10,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "bf5db56ce2d7a5bd",
+      "state": "present",
+      "title": "Would you like to proceed?"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        1
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

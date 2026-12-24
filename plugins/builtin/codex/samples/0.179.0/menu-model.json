@@ -171,12 +171,12 @@
           "label": "GPT-6.2-Astra"
         },
         {
+          "current": true,
           "hint": "Fast, go-to model for coding and everyday work.",
           "id": "o3",
           "kind": "other",
           "label": "GPT-6.2-Sol",
-          "selected": true,
-          "current": true
+          "selected": true
         },
         {
           "hint": "Efficient model that excels at visual understanding and computer use.",
@@ -217,7 +217,7 @@
       ],
       "complete": true,
       "kind": "menu",
-      "mark": "30baf98766d072fc",
+      "mark": "05f2b68ea67b3d6f",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -243,50 +243,51 @@
       "next": "down",
       "options": [
         {
+          "hint": "Our most capable and intuitive model.",
           "id": "gpt-6.3-astra",
-          "label": "GPT-6.3-Astra",
-          "hint": "Our most capable and intuitive model."
+          "label": "GPT-6.3-Astra"
         },
         {
+          "hint": "Previous generation model for complex coding and professional work.",
           "id": "gpt-6.2-astra",
-          "label": "GPT-6.2-Astra",
-          "hint": "Previous generation model for complex coding and professional work."
+          "label": "GPT-6.2-Astra"
         },
         {
+          "current": true,
+          "hint": "Fast, go-to model for coding and everyday work.",
           "id": "gpt-6.2-sol",
           "label": "GPT-6.2-Sol",
-          "pointed": true,
-          "current": true,
-          "hint": "Fast, go-to model for coding and everyday work."
+          "pointed": true
         },
         {
+          "hint": "Efficient model that excels at visual understanding and computer use.",
           "id": "gpt-6.1-terra",
-          "label": "GPT-6.1 Terra",
-          "hint": "Efficient model that excels at visual understanding and computer use."
+          "label": "GPT-6.1 Terra"
         },
         {
+          "hint": "Previous generation model for coding and everyday work.",
           "id": "gpt-6.1-sol",
-          "label": "GPT-6.1-Sol",
-          "hint": "Previous generation model for coding and everyday work."
+          "label": "GPT-6.1-Sol"
         },
         {
+          "hint": "Previous generation model for complex coding and professional work.",
           "id": "gpt-6-astra",
-          "label": "GPT-6-Astra",
-          "hint": "Previous generation model for complex coding and professional work."
+          "label": "GPT-6-Astra"
         },
         {
+          "hint": "Legacy model for coding and everyday work.",
           "id": "gpt-6-sol",
-          "label": "GPT-6-Sol",
-          "hint": "Legacy model for coding and everyday work."
+          "label": "GPT-6-Sol"
         },
         {
+          "hint": "Fast and affordable model for easier tasks.",
           "id": "gpt-6-luna",
-          "label": "GPT-6-Luna",
-          "hint": "Fast and affordable model for easier tasks."
+          "label": "GPT-6-Luna"
         }
       ],
       "prev": "up"
     },
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

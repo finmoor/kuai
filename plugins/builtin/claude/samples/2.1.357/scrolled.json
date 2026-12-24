@@ -1,0 +1,142 @@
+{
+  "about": "往上翻着：输入框上面写着回到最底下",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 31,
+      "row": 24,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "     ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶   claude-haiku-5-5"
+      },
+      {
+        "text": "     ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶   2.3k/400k tokens (0.6%)"
+      },
+      {
+        "text": "     ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶"
+      },
+      {
+        "text": "     ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶   Estimated tokens by category                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "     ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶   ⛁ System prompt: 110 (<0.1%)"
+      },
+      {
+        "text": "     ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶   ⛁ System tools: 10 (<0.1%)                                                                   ",
+        "wraps": true
+      },
+      {
+        "text": "     ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶   ⛁ Skills: 2.1k (0.5%)"
+      },
+      {
+        "text": "     ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶   ⛁ Messages: 20 (<0.1%)"
+      },
+      {
+        "text": "     ⛶ ⛶ ⛝ ⛝ ⛝ ⛝ ⛝ ⛝ ⛝ ⛝   ⛶ Free space: 364.7k (91%)                                                                   ",
+        "wraps": true
+      },
+      {
+        "text": "                           ⛝ Autocompact buffer: 33k (8%)                                                               ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "     Auto-compact window:  auto (400k tokens)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "     13 skills                                                                                                          ",
+        "wraps": true
+      },
+      {
+        "text": "     /context all to expand                                                                                             ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ think slowly"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● First I read the file, then I change it. This is a longer reply that takes a while to finish so that the busy state"
+      },
+      {
+        "text": "  can be seen on the screen."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Sautéed for 9s · done 4:33 AM                                                                                         ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ edit it                                                                                                               ",
+        "wraps": true
+      },
+      {
+        "text": "                                               Jump to bottom (ctrl+end) ↓"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "❯"
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  ⏸ manual mode on · ? for shortcuts"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 152,
+    "rows": 30,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "noise": [
+      [
+        0,
+        25
+      ]
+    ],
+    "screen": "input",
+    "status": {
+      "mode": "supervised"
+    }
+  }
+}

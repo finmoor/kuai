@@ -1,0 +1,179 @@
+{
+  "about": "全屏模式的 /model",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 78,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "  Called fake"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Baked for 0s · done 8:24 AM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ ask me                                                                                                      ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Declined to answer Claude's questions:"
+      },
+      {
+        "text": "  ⎿  · Which database should the new service use? (SQLite / Postgres / MySQL)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ ask me more"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Declined to answer Claude's questions:"
+      },
+      {
+        "text": "  ⎿  · Which checks should run? (Lint / Types / Tests)"
+      },
+      {
+        "text": "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔"
+      },
+      {
+        "text": "  Select model"
+      },
+      {
+        "text": "  Your pick is the default for new sessions. For other models, use --model."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "    1. Default (recommended)  Use the default model (currently Opus 5.6) · $4/$20 per Mtok"
+      },
+      {
+        "text": "    2. Opus                   Opus 5.6 · For complex work and everyday tasks · $4/$20 per Mtok"
+      },
+      {
+        "text": "    3. Fable                  Fable 5.2 · For your toughest challenges · $8/$40 per Mtok"
+      },
+      {
+        "text": "    4. Sonnet                 Sonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok"
+      },
+      {
+        "text": "  ❯ 5. Haiku ✔                Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for"
+      },
+      {
+        "text": "                              prompts over 100k)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ◐ Medium effort (default) ←/→ to adjust"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 74,
+    "rows": 30,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "9ebe962ac839eafb",
+      "state": "present",
+      "title": "Select model"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        15
+      ]
+    ],
+    "panel": {
+      "apply": "s",
+      "id": "model",
+      "next": "down",
+      "options": [
+        {
+          "hint": "Use the default model (currently Opus 5.6) · $4/$20 per Mtok",
+          "id": "default",
+          "label": "Default (recommended)"
+        },
+        {
+          "hint": "Opus 5.6 · For complex work and everyday tasks · $4/$20 per Mtok",
+          "id": "opus",
+          "label": "Opus"
+        },
+        {
+          "hint": "Fable 5.2 · For your toughest challenges · $8/$40 per Mtok",
+          "id": "fable",
+          "label": "Fable"
+        },
+        {
+          "hint": "Sonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok",
+          "id": "sonnet",
+          "label": "Sonnet"
+        },
+        {
+          "current": true,
+          "hint": "Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)",
+          "id": "haiku",
+          "label": "Haiku",
+          "pointed": true
+        }
+      ],
+      "prev": "up"
+    },
+    "screen": "terminal",
+    "status": {}
+  }
+}

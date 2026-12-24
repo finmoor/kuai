@@ -1,0 +1,224 @@
+{
+  "about": "窗口矮过再改高：不再询问的那一项换了写法",
+  "screen": {
+    "alt": true,
+    "cols": 100,
+    "cursor": {
+      "col": 1,
+      "row": 8,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": " ▐▛███▛█   Claude Code v2.1.357"
+      },
+      {
+        "text": "▝▜██████▀  Haiku 5.5 · API Usage Billing"
+      },
+      {
+        "text": " ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ delete"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Calling fake…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": " Tool use"
+      },
+      {
+        "text": " fake — Delete Rows Tool: (MCP)"
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        "wraps": true
+      },
+      {
+        "text": " table: \"users\""
+      },
+      {
+        "text": " where: \"id > 3\""
+      },
+      {
+        "text": " nested: { a: [1, 2, { b: \"x y\" }], c: null }"
+      },
+      {
+        "text": " text:"
+      },
+      {
+        "text": "   │ line one"
+      },
+      {
+        "text": "   │ line two"
+      },
+      {
+        "text": "   │ line three"
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        "wraps": true
+      },
+      {
+        "text": " About the fake — Delete Rows Tool:"
+      },
+      {
+        "text": " │ Delete rows of a table"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Do you want to proceed?"
+      },
+      {
+        "text": " ❯ 1. Yes"
+      },
+      {
+        "text": "   2. Yes, and don't ask again for fake — Delete Rows commands in ~\\AppData\\Local\\Temp\\samp…"
+      },
+      {
+        "text": "   3. No"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " tab to amend · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 63,
+    "rows": 48,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "about": "tool",
+      "body": [
+        "table: \"users\"",
+        "where: \"id > 3\"",
+        "nested: { a: [1, 2, { b: \"x y\" }], c: null }",
+        "text:",
+        "  │ line one",
+        "  │ line two",
+        "  │ line three"
+      ],
+      "choices": [
+        {
+          "id": "allow",
+          "key": "1",
+          "kind": "allow",
+          "label": "Yes",
+          "selected": true
+        },
+        {
+          "id": "always",
+          "key": "2",
+          "kind": "always",
+          "label": "Yes, and don't ask again for fake — Delete Rows commands in ~\\AppData\\Local\\Temp\\samp…",
+          "scope": "fake — Delete Rows commands in ~\\AppData\\Local\\Temp\\samp…"
+        },
+        {
+          "id": "deny",
+          "key": "3",
+          "kind": "deny",
+          "label": "No"
+        }
+      ],
+      "complete": true,
+      "detail": "Delete rows of a table",
+      "kind": "approve",
+      "mark": "b8b0b30b11a3a6df",
+      "state": "present",
+      "title": "mcp__fake__Delete Rows"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        26
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

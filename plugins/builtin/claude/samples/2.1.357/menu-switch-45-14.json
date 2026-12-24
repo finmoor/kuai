@@ -1,0 +1,98 @@
+{
+  "about": "45 列、14 行：再问的那一句只剩第一项",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 13,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "  ⎿  · Which checks should run? (Lint / Types",
+        "wraps": true
+      },
+      {
+        "text": "     / Tests)"
+      },
+      {
+        "text": "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+        "wraps": true
+      },
+      {
+        "text": "  Switch model?"
+      },
+      {
+        "text": "  Your next response will be slower and use"
+      },
+      {
+        "text": "  more tokens"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  This conversation is cached for the"
+      },
+      {
+        "text": "  current model. Switching to Opus 5.6"
+      },
+      {
+        "text": "  (default) means the full history gets"
+      },
+      {
+        "text": "  re-read."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ❯ 1. Yes, switch to Opus 5.6 (default)"
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 83,
+    "rows": 14,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "435236f816b13956",
+      "state": "present",
+      "title": "Switch model?"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        1
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

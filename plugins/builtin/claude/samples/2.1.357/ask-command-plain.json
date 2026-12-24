@@ -1,0 +1,232 @@
+{
+  "about": "规划模式里没法自动判断的命令：选项没有编号，指着 No",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 1,
+      "row": 32,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Sautéed for 0s · done 8:30 AM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go agent                                                                                                    ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Agent(Look)                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "  ⎿  Interrupted · What should Claude do instead?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "∷ Auto mode can't check actions in this session. Its safety check runs on the server, and your"
+      },
+      {
+        "text": "  requests go through 127.0.0.1:5899, which doesn't pass it through. Actions that need the check now          ",
+        "wraps": true
+      },
+      {
+        "text": "  ask for your approval. To work without these prompts, use another permission mode (shift+tab to             ",
+        "wraps": true
+      },
+      {
+        "text": "  switch). To use auto mode, use a Claude model and ask whoever runs 127.0.0.1:5899 to pass Claude            ",
+        "wraps": true
+      },
+      {
+        "text": "  Code's server-side safety check through:"
+      },
+      {
+        "text": "  https://code.claude.com/docs/en/llm-gateway-protocol#feature-pass-through                                   ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go worktree"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Cooked for 0s · done 8:30 AM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go skill"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Skill(init)"
+      },
+      {
+        "text": "  ⎿  Loaded skill"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 好                                                                                                          ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Worked for 0s · done 8:30 AM                                                                                ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go subst                                                                                                    ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Writing who                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "  ⎿  $ echo $(whoami) `date` > out.txt"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": " Bash command                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": " Write who"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": " echo $(whoami) `date` > out.txt                                                                              ",
+        "wraps": true
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Auto mode can't check actions in this session, so this one needs your approval                               ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Do you want to proceed?"
+      },
+      {
+        "text": " ❯ No                                                                                                         ",
+        "wraps": true
+      },
+      {
+        "text": "   Yes"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " tab to amend · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 52,
+    "rows": 50,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "about": "command",
+      "body": [
+        "echo $(whoami) `date` > out.txt"
+      ],
+      "choices": [
+        {
+          "id": "deny",
+          "kind": "deny",
+          "label": "No",
+          "selected": true
+        },
+        {
+          "id": "allow",
+          "kind": "allow",
+          "label": "Yes"
+        }
+      ],
+      "complete": true,
+      "detail": "Write who\nAuto mode can't check actions in this session, so this one needs your approval",
+      "kind": "approve",
+      "mark": "02e0cc9e24926044",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "state": "present",
+      "title": "Bash command"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        34
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

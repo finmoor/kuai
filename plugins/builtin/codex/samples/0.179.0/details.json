@@ -1,0 +1,126 @@
+{
+  "about": "按了 Ctrl+T：就地展开细节，还是输入框",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 2,
+      "row": 20,
+      "shown": true
+    },
+    "lines": [
+      {
+        "text": "› url                                                                                                         ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• Model changed to gpt-5.6-luna high for this session only                                                    ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• Model changed to gpt-5.6-luna medium for this session only                                                  ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• Model changed to gpt-5.6-luna high for this session only                                                    ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• Model changed to gpt-5.6-luna medium for this session only                                                  ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› 翻看时发的                                                                                                  ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• 收到了                                                                                                      ",
+        "wraps": true
+      },
+      {
+        "text": "  └ Tip: When voice is available, use /voice to start or stop a voice conversation."
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 24,
+        "text": "  Worked for <1s • 07:24"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "──────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "faint": 25,
+        "text": "› Ask Codex to do anything"
+      },
+      {
+        "text": "──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  GPT-5.6-Luna medium · ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd · go"
+      },
+      {
+        "text": "  ← for agents · ? for shortcuts"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 332,
+    "rows": 24,
+    "title": "go | realcwd"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "noise": [
+      [
+        0,
+        18
+      ]
+    ],
+    "screen": "input",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-5.6-luna"
+    }
+  }
+}

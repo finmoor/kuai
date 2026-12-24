@@ -1,0 +1,222 @@
+{
+  "about": "规划模式里开子代理：选项没有编号",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 109,
+      "row": 49,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "● Write(notes\\a:b.txt)"
+      },
+      {
+        "text": "  ⎿  Rejected write to notes\\a:b.txt"
+      },
+      {
+        "text": "      1 one"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go rm                                                                                                       ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Did not run 1 call"
+      },
+      {
+        "text": "  ⎿  $ rm -rf ./nothing-here-*"
+      },
+      {
+        "text": "  ⎿  Interrupted · What should Claude do instead?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go rmhome                                                                                                   ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Did not run 1 call"
+      },
+      {
+        "text": "  ⎿  $ rm -rf ~/nothing-here-kuai/*"
+      },
+      {
+        "text": "  ⎿  Interrupted · What should Claude do instead?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go planmode                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Entered plan mode"
+      },
+      {
+        "text": "  Claude is exploring and planning an approach."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Sautéed for 0s · done 8:30 AM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go agent"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Agent(Look)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "∷ Auto mode can't check actions in this session. Its safety check runs on the server, and your"
+      },
+      {
+        "text": "  requests go through 127.0.0.1:5899, which doesn't pass it through. Actions that need the check now"
+      },
+      {
+        "text": "  ask for your approval. To work without these prompts, use another permission mode (shift+tab to"
+      },
+      {
+        "text": "  switch). To use auto mode, use a Claude model and ask whoever runs 127.0.0.1:5899 to pass Claude"
+      },
+      {
+        "text": "  Code's server-side safety check through:"
+      },
+      {
+        "text": "  https://code.claude.com/docs/en/llm-gateway-protocol#feature-pass-through"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": " Tool use"
+      },
+      {
+        "text": " │ Launch a new agent"
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": " Agent(Look)                                                                                                  ",
+        "wraps": true
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": " Auto mode can't check actions in this session, so this one needs your approval"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Do you want to proceed?"
+      },
+      {
+        "text": " ❯ No                                                                                                         ",
+        "wraps": true
+      },
+      {
+        "text": "   Yes"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " tab to amend · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 37,
+    "rows": 50,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "about": "tool",
+      "body": [
+        "Look"
+      ],
+      "choices": [
+        {
+          "id": "deny",
+          "kind": "deny",
+          "label": "No",
+          "selected": true
+        },
+        {
+          "id": "allow",
+          "kind": "allow",
+          "label": "Yes"
+        }
+      ],
+      "complete": true,
+      "detail": "Launch a new agent\nAuto mode can't check actions in this session, so this one needs your approval",
+      "kind": "approve",
+      "mark": "3a5cbd7ea36dfd45",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "state": "present",
+      "title": "Agent"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        36
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

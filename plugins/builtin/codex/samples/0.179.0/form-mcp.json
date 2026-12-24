@@ -1,0 +1,152 @@
+{
+  "about": "MCP 工具要填表单：一格一屏，到终端里填",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "faint": 120,
+        "text": "▸ Worked for 9m 8s • 06:40                                                                                              ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• 好                                                                                                                    ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› drop them                                                                                                             ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 120,
+        "text": "▸ Worked for 10s • 06:40                                                                                                ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› form                                                                                                                  ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 27,
+        "text": "    ▸ Calling fake.ask_form"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 35,
+        "text": "  Field 1/3 (1 required unanswered)"
+      },
+      {
+        "text": "  Server: fake"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Which environment should be used?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Dry run"
+      },
+      {
+        "text": "  › 1. True"
+      },
+      {
+        "text": "    2. False"
+      },
+      {
+        "text": "  enter to submit answer | ←/→ to navigate fields | f6 to decline | esc to cancel"
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 36,
+    "rows": 30,
+    "title": "[ . ] Action Required | drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "8686c44a432d4e72",
+      "state": "present",
+      "title": "Which environment should be used?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        19
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

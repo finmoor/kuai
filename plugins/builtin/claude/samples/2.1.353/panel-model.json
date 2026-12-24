@@ -124,7 +124,7 @@
       ],
       "complete": true,
       "kind": "dialog",
-      "mark": "c3524342e74ad447",
+      "mark": "9ebe962ac839eafb",
       "state": "present",
       "title": "Select model"
     },
@@ -146,35 +146,36 @@
       "next": "down",
       "options": [
         {
+          "hint": "Opus 5.5 · For complex work and everyday tasks",
           "id": "default",
-          "label": "Default (recommended)",
-          "hint": "Opus 5.5 · For complex work and everyday tasks"
+          "label": "Default (recommended)"
         },
         {
+          "hint": "Opus 5.5 · For complex work and everyday tasks",
           "id": "opus",
-          "label": "Opus",
-          "hint": "Opus 5.5 · For complex work and everyday tasks"
+          "label": "Opus"
         },
         {
+          "current": true,
+          "hint": "Fable 5.2 · For your toughest challenges",
           "id": "fable",
           "label": "Fable",
-          "pointed": true,
-          "hint": "Fable 5.2 · For your toughest challenges",
-          "current": true
+          "pointed": true
         },
         {
+          "hint": "Sonnet 5.5 · Most efficient for simpler tasks",
           "id": "sonnet",
-          "label": "Sonnet",
-          "hint": "Sonnet 5.5 · Most efficient for simpler tasks"
+          "label": "Sonnet"
         },
         {
+          "hint": "Haiku 5.5 · Fastest for quick answers",
           "id": "haiku",
-          "label": "Haiku",
-          "hint": "Haiku 5.5 · Fastest for quick answers"
+          "label": "Haiku"
         }
       ],
       "prev": "up"
     },
-    "screen": "terminal"
+    "screen": "terminal",
+    "status": {}
   }
 }

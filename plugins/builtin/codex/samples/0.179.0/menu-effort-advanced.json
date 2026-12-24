@@ -178,7 +178,7 @@
       "complete": true,
       "detail": "⚠ Consumes usage limits faster",
       "kind": "menu",
-      "mark": "d94b33bd5afa3014",
+      "mark": "2dd9a4a40e2f8751",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -204,19 +204,20 @@
       "next": "down",
       "options": [
         {
+          "hint": "For difficult problems when quality matters more than speed · higher usage",
           "id": "max",
           "label": "Max",
-          "pointed": true,
-          "hint": "For difficult problems when quality matters more than speed · higher usage"
+          "pointed": true
         },
         {
+          "hint": "For demanding work using multiple agents · highest usage",
           "id": "ultra",
-          "label": "Ultra",
-          "hint": "For demanding work using multiple agents · highest usage"
+          "label": "Ultra"
         }
       ],
       "prev": "up"
     },
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

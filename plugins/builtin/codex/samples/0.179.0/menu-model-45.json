@@ -1,0 +1,223 @@
+{
+  "about": "45 列的 /model：说明折到下一行",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 23,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "› push                                       ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 12,
+        "text": "✗ You canceled the request to run git push   ",
+        "wraps": true
+      },
+      {
+        "faint": 45,
+        "text": "  origin main --force-with-lease             ",
+        "wraps": true
+      },
+      {
+        "faint": 45,
+        "text": "    ▸ Ran git push origin main --force-with-l",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "■ Conversation interrupted - use /feedback if",
+        "wraps": true
+      },
+      {
+        "text": "something went wrong"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Select Model and Effort"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  1. GPT-6.3-Astra"
+      },
+      {
+        "text": "› 2. GPT-6.2-Sol (current)                   ",
+        "wraps": true
+      },
+      {
+        "text": "  3. GPT-6.2-Astra"
+      },
+      {
+        "text": "  4. GPT-6.1 Terra"
+      },
+      {
+        "text": "  5. GPT-6.1-Sol"
+      },
+      {
+        "text": "  6. GPT-6-Astra"
+      },
+      {
+        "text": "  7. GPT-6-Sol"
+      },
+      {
+        "text": "  8. GPT-6-Luna"
+      },
+      {
+        "text": "↓"
+      },
+      {
+        "faint": 5,
+        "text": "  enter select · esc back"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 86,
+    "rows": 24,
+    "title": "drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "o1",
+          "kind": "other",
+          "label": "GPT-6.3-Astra"
+        },
+        {
+          "current": true,
+          "id": "o2",
+          "kind": "other",
+          "label": "GPT-6.2-Sol",
+          "selected": true
+        },
+        {
+          "id": "o3",
+          "kind": "other",
+          "label": "GPT-6.2-Astra"
+        },
+        {
+          "id": "o4",
+          "kind": "other",
+          "label": "GPT-6.1 Terra"
+        },
+        {
+          "id": "o5",
+          "kind": "other",
+          "label": "GPT-6.1-Sol"
+        },
+        {
+          "id": "o6",
+          "kind": "other",
+          "label": "GPT-6-Astra"
+        },
+        {
+          "id": "o7",
+          "kind": "other",
+          "label": "GPT-6-Sol"
+        },
+        {
+          "id": "o8",
+          "kind": "other",
+          "label": "GPT-6-Luna"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "menu",
+      "mark": "8229c826acba0bc3",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "state": "present",
+      "title": "Select Model and Effort"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        10
+      ]
+    ],
+    "panel": {
+      "apply": "enter",
+      "id": "model",
+      "next": "down",
+      "options": [
+        {
+          "id": "gpt-6.3-astra",
+          "label": "GPT-6.3-Astra"
+        },
+        {
+          "current": true,
+          "id": "gpt-6.2-sol",
+          "label": "GPT-6.2-Sol",
+          "pointed": true
+        },
+        {
+          "id": "gpt-6.2-astra",
+          "label": "GPT-6.2-Astra"
+        },
+        {
+          "id": "gpt-6.1-terra",
+          "label": "GPT-6.1 Terra"
+        },
+        {
+          "id": "gpt-6.1-sol",
+          "label": "GPT-6.1-Sol"
+        },
+        {
+          "id": "gpt-6-astra",
+          "label": "GPT-6-Astra"
+        },
+        {
+          "id": "gpt-6-sol",
+          "label": "GPT-6-Sol"
+        },
+        {
+          "id": "gpt-6-luna",
+          "label": "GPT-6-Luna"
+        }
+      ],
+      "prev": "up"
+    },
+    "screen": "ask",
+    "status": {}
+  }
+}

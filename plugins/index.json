@@ -46,7 +46,7 @@
         ]
       },
       "path": "plugins/extra/codebuddy",
-      "digest": "717af361b9dcacc5dea48cc8cbc5c561e55d88ce2a5b9e051b8fa76802036888",
+      "digest": "fc89644b49a96b055f15dcbd534ce8d1a79e517a8b2e47a8f7490b7cc300517a",
       "updated": "2026-12-22"
     },
     {
@@ -585,7 +585,7 @@
         ]
       },
       "path": "plugins/extra/pi",
-      "digest": "a7cc4a85a536df83dbd489144d222e5263ebdd42c71d92baaa964bdfb3c011a8",
+      "digest": "5c4e0e19a7f07177ca65f4a19ae66983393be32ab72d69b6d41cc38fca5f2ad2",
       "updated": "2026-12-22"
     },
     {

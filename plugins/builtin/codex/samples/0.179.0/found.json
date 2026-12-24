@@ -1,0 +1,130 @@
+{
+  "about": "查找回车以后停在找到的一处：字能打进输入框，回车发不出去",
+  "screen": {
+    "alt": true,
+    "cols": 150,
+    "cursor": {
+      "col": 6,
+      "row": 20,
+      "shown": true
+    },
+    "lines": [
+      {
+        "text": "› go2                                                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "• 标题                                                                                                                                                ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 150,
+        "text": "  Worked for <1s • 07:27                                                                                                                              ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› go3                                                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• 我先看一下仓库里改了什么，再推送。这一段说得慢一些，好让人有时间打开侧栏看看。"
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 117,
+        "text": "✗ You canceled the request to run git push origin main                                                                                                ",
+        "wraps": true
+      },
+      {
+        "faint": 39,
+        "text": "    ▸ Ran git push origin main (exit 1)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "■ Conversation interrupted - use /feedback if something went wrong"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› hey/diff                                                                                                                                            ",
+        "wraps": true
+      },
+      {
+        "text": "                                                                ↓ Back to bottom · esc                                                                ",
+        "wraps": true
+      },
+      {
+        "text": "──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "› 跑一下"
+      },
+      {
+        "text": "──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  GPT-6.2-Sol medium · ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realrepo · go2"
+      },
+      {
+        "faint": 7,
+        "text": "  Find · ctrl+p older · ctrl+n newer · esc latest"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 117,
+    "rows": 24,
+    "title": "go2 | realrepo"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里的对话滚上去了",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        18
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-6.2-sol"
+    }
+  }
+}

@@ -1,0 +1,101 @@
+{
+  "about": "14 行高：单选的提问，后面的选项收起来了，写着 +1 more option",
+  "screen": {
+    "alt": true,
+    "cols": 100,
+    "cursor": {
+      "col": 99,
+      "row": 13,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "  Ask · Database"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Which database should the new service use?"
+      },
+      {
+        "text": "  ❯ 1. SQLite"
+      },
+      {
+        "text": "       One file, nothing to run"
+      },
+      {
+        "text": "    2. Postgres"
+      },
+      {
+        "text": "       Runs as its own service"
+      },
+      {
+        "text": "  ↓ 3. MySQL"
+      },
+      {
+        "text": "       What the old service used"
+      },
+      {
+        "text": "  +1 more option"
+      },
+      {
+        "text": "  ↑/↓ to navigate · enter to select · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 58,
+    "rows": 14,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "62e92a6665d7e834",
+      "state": "present",
+      "title": "Ask · Database"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        1
+      ],
+      [
+        12,
+        12
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

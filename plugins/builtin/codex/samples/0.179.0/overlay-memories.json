@@ -146,7 +146,7 @@
       "complete": true,
       "detail": "Memories are disabled in this TUI session.\nLearn more: https://developers.openai.com/codex/memories",
       "kind": "menu",
-      "mark": "817f42a968092aae",
+      "mark": "34a01ddd4a004635",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -166,6 +166,7 @@
         9
       ]
     ],
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

@@ -144,7 +144,7 @@
       "complete": true,
       "file": "~\\.claude\\plans\\plan-create-hello-txt-containing-polished-bear.md",
       "kind": "plan",
-      "mark": "d7bc536da963ae2a",
+      "mark": "f4cd97df78ab81db",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -164,6 +164,7 @@
         9
       ]
     ],
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

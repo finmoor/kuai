@@ -1026,6 +1026,13 @@ impl Native {
         (self.0.talk(term)).is_some_and(|talk| talk.begun())
     }
 
+    /// 有人在对话里操作（见 [`Talk::spoken`]）。
+    pub fn spoken(&self, term: &str) {
+        if let Some(talk) = self.0.talk(term) {
+            talk.spoken();
+        }
+    }
+
     /// `chat.send`（编号是终端的）：把这句话交给终端里的程序。
     pub fn send(
         &self,

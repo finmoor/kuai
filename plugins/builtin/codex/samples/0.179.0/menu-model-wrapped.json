@@ -1,0 +1,264 @@
+{
+  "about": "/model 从最后一项再往下：转回第一项",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "› patch it                                                                                                              ",
+        "wraps": true
+      },
+      {
+        "text": "    2 +                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "    3 +first line                                                                                                       ",
+        "wraps": true
+      },
+      {
+        "faint": 120,
+        "text": "    + Show details                                                                                                      ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "■ Conversation interrupted - use /feedback if something went wrong"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› push                                                                                                                  ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 40,
+        "text": "✗ You canceled the request to run git push origin main --force-with-lease"
+      },
+      {
+        "faint": 58,
+        "text": "    ▸ Ran git push origin main --force-with-lease (exit 1)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "■ Conversation interrupted - use /feedback if something went wrong"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Select Model and Effort"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› 1. GPT-6.3-Astra          Our most capable and intuitive model.                                                       ",
+        "wraps": true
+      },
+      {
+        "faint": 49,
+        "text": "  2. GPT-6.2-Sol (current)  Fast, go-to model for coding and everyday work."
+      },
+      {
+        "faint": 77,
+        "text": "  3. GPT-6.2-Astra          Previous generation model for complex coding and professional work."
+      },
+      {
+        "faint": 79,
+        "text": "  4. GPT-6.1 Terra          Efficient model that excels at visual understanding and computer use."
+      },
+      {
+        "faint": 67,
+        "text": "  5. GPT-6.1-Sol            Previous generation model for coding and everyday work."
+      },
+      {
+        "faint": 79,
+        "text": "  6. GPT-6-Astra            Previous generation model for complex coding and professional work."
+      },
+      {
+        "faint": 56,
+        "text": "  7. GPT-6-Sol              Legacy model for coding and everyday work."
+      },
+      {
+        "faint": 56,
+        "text": "  8. GPT-6-Luna             Fast and affordable model for easier tasks."
+      },
+      {
+        "text": "↓"
+      },
+      {
+        "faint": 5,
+        "text": "  enter select · esc back"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 89,
+    "rows": 30,
+    "title": "drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "hint": "Our most capable and intuitive model.",
+          "id": "o1",
+          "kind": "other",
+          "label": "GPT-6.3-Astra",
+          "selected": true
+        },
+        {
+          "current": true,
+          "hint": "Fast, go-to model for coding and everyday work.",
+          "id": "o2",
+          "kind": "other",
+          "label": "GPT-6.2-Sol"
+        },
+        {
+          "hint": "Previous generation model for complex coding and professional work.",
+          "id": "o3",
+          "kind": "other",
+          "label": "GPT-6.2-Astra"
+        },
+        {
+          "hint": "Efficient model that excels at visual understanding and computer use.",
+          "id": "o4",
+          "kind": "other",
+          "label": "GPT-6.1 Terra"
+        },
+        {
+          "hint": "Previous generation model for coding and everyday work.",
+          "id": "o5",
+          "kind": "other",
+          "label": "GPT-6.1-Sol"
+        },
+        {
+          "hint": "Previous generation model for complex coding and professional work.",
+          "id": "o6",
+          "kind": "other",
+          "label": "GPT-6-Astra"
+        },
+        {
+          "hint": "Legacy model for coding and everyday work.",
+          "id": "o7",
+          "kind": "other",
+          "label": "GPT-6-Sol"
+        },
+        {
+          "hint": "Fast and affordable model for easier tasks.",
+          "id": "o8",
+          "kind": "other",
+          "label": "GPT-6-Luna"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "menu",
+      "mark": "8229c826acba0bc3",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "state": "present",
+      "title": "Select Model and Effort"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        16
+      ]
+    ],
+    "panel": {
+      "apply": "enter",
+      "id": "model",
+      "next": "down",
+      "options": [
+        {
+          "hint": "Our most capable and intuitive model.",
+          "id": "gpt-6.3-astra",
+          "label": "GPT-6.3-Astra",
+          "pointed": true
+        },
+        {
+          "current": true,
+          "hint": "Fast, go-to model for coding and everyday work.",
+          "id": "gpt-6.2-sol",
+          "label": "GPT-6.2-Sol"
+        },
+        {
+          "hint": "Previous generation model for complex coding and professional work.",
+          "id": "gpt-6.2-astra",
+          "label": "GPT-6.2-Astra"
+        },
+        {
+          "hint": "Efficient model that excels at visual understanding and computer use.",
+          "id": "gpt-6.1-terra",
+          "label": "GPT-6.1 Terra"
+        },
+        {
+          "hint": "Previous generation model for coding and everyday work.",
+          "id": "gpt-6.1-sol",
+          "label": "GPT-6.1-Sol"
+        },
+        {
+          "hint": "Previous generation model for complex coding and professional work.",
+          "id": "gpt-6-astra",
+          "label": "GPT-6-Astra"
+        },
+        {
+          "hint": "Legacy model for coding and everyday work.",
+          "id": "gpt-6-sol",
+          "label": "GPT-6-Sol"
+        },
+        {
+          "hint": "Fast and affordable model for easier tasks.",
+          "id": "gpt-6-luna",
+          "label": "GPT-6-Luna"
+        }
+      ],
+      "prev": "up"
+    },
+    "screen": "ask",
+    "status": {}
+  }
+}

@@ -1,0 +1,131 @@
+{
+  "about": "60 列：翻看对话",
+  "screen": {
+    "alt": true,
+    "cols": 60,
+    "cursor": {
+      "col": 41,
+      "row": 23,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› 侧栏查找32708                                             ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• 收到：侧栏查找32708                                       ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 60,
+        "text": "  Worked for <1s • 07:43                                    ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 58,
+        "text": "› 代理22269                                                 ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• 收到：代理22269                                           ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 24,
+        "text": "  Worked for <1s • 07:43"
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 60,
+        "text": "────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "faint": 60,
+        "text": "› Ask Codex to do anything                                  ",
+        "wraps": true
+      },
+      {
+        "faint": 60,
+        "text": "────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  GPT-6.2-Sol medium ·"
+      },
+      {
+        "text": "  ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\real"
+      },
+      {
+        "text": "  repo · hello"
+      },
+      {
+        "text": "  Browsing · ↑↓/jk ←→/hl · ↵ rewind · esc"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 171,
+    "rows": 24,
+    "title": "hello | realrepo"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里正在翻看对话",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        16
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-6.2-sol"
+    }
+  }
+}

@@ -1863,8 +1863,9 @@ pub struct View {
     /// 屏幕上的算
     #[serde(default, skip_serializing_if = "is_zero_u16")]
     pub above: u16,
-    /// 屏幕矮，提问的一部分收起来了（写着 `+3 more options`）：往回翻的记录里也没有，kuaid 把终端临时改高
-    /// 再问一次。`ask` 里只说有这么个东西（`dialog`），看得见的几项不能当成全部
+    /// 屏幕矮，要人答的没画全：收起了几项（写着 `+3 more options`）、框在里面自己滚、底下几行没画出来。往回
+    /// 翻的记录里也没有，kuaid 把终端临时改高再问一次。`ask` 里只说有这么个东西（`dialog`），看得见的几项不能
+    /// 当成全部
     #[serde(default, skip_serializing_if = "is_false")]
     pub folded: bool,
     /// 画面像是换了对话
@@ -1879,6 +1880,9 @@ pub struct View {
     /// `terminal` 时写原因
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hint: String,
+    /// 只给人看的一屏（完整的对话记录）盖着输入框：按这个键关掉。要发话、打断、换选项时 kuaid 先按它
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub leave: String,
     /// 屏幕没变也过这么久（毫秒）再来问一次：判断不是从屏幕上来的（问程序的服务）。0 是屏幕变了才问
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub ttl_ms: u64,
@@ -1996,18 +2000,23 @@ pub struct AskView {
     /// 要做的事的全文（命令、对比、新文件的内容）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub body: Vec<String>,
-    /// 要做的事的全文另存在这台主机的哪个文件（计划），照屏幕上写的（`~/…`，窗口窄时开头省略成 `…`）
+    /// 要做的事的全文另存在这台主机的哪个文件（计划）：完整路径或 `~/` 开头的。屏幕上省略了一截的由插件找到，
+    /// 找不到的照屏幕上写的给，kuaid 不去读
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file: String,
     /// 要做的事和每个选项会放开的范围都读全了
     #[serde(default)]
     pub complete: bool,
-    /// 问的是记录里的哪一条（它的 `id`）：各端照那一条写命令、画改动
+    /// 问的是记录里的哪一条（它的 `id`）：各端照那一条写命令、画改动。不写的由 kuaid 照 `about` 和内容去认
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub item: String,
-    /// 要批准的是什么：`command`（`body` 是命令）、`edit`、`web`。定时任务的自动回答照它认，没写的等人
+    /// 要批准的是什么：`command`（`body` 是命令）、`edit`（`detail` 第一行是文件，或者给 `files`）、`web`、`tool`
+    /// （MCP 工具：`title` 写着服务和工具的名字，`body` 是参数，一行一个）。定时任务的自动回答照它认，没写的等人
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub about: String,
+    /// 要改的文件和改动，各端画成对比。记录里做完才写、屏幕上又画不全的才给
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<fr_core::agent::FileEdit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<AskChoice>,
     /// 没有 `key` 的选项怎么选

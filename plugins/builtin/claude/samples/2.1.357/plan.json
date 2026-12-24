@@ -1,0 +1,182 @@
+{
+  "about": "全屏模式里确认计划：放不下的在框里滚，行尾写着 ↓",
+  "screen": {
+    "alt": true,
+    "cols": 100,
+    "cursor": {
+      "col": 99,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "  ⎿  /plan to preview"
+      },
+      {
+        "text": "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+        "wraps": true
+      },
+      {
+        "text": "   Ready to code?"
+      },
+      {
+        "text": "   Here is Claude's plan:"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": "   Move the billing tables"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "   1. Step 1: move part 1 of the data and check the totals before going on"
+      },
+      {
+        "text": "   2. Step 2: move part 2 of the data and check the totals before going on"
+      },
+      {
+        "text": "   3. Step 3: move part 3 of the data and check the totals before going on"
+      },
+      {
+        "text": "   4. Step 4: move part 4 of the data and check the totals before going on"
+      },
+      {
+        "text": "   5. Step 5: move part 5 of the data and check the totals before going on"
+      },
+      {
+        "text": "   6. Step 6: move part 6 of the data and check the totals before going on"
+      },
+      {
+        "text": "   7. Step 7: move part 7 of the data and check the totals before going on"
+      },
+      {
+        "text": "   8. Step 8: move part 8 of the data and check the totals before going on"
+      },
+      {
+        "text": "   9. Step 9: move part 9 of the data and check the totals before going on"
+      },
+      {
+        "text": "   10. Step 10: move part 10 of the data and check the totals before going on"
+      },
+      {
+        "text": "   11. Step 11: move part 11 of the data and check the totals before going on"
+      },
+      {
+        "text": "   12. Step 12: move part 12 of the data and check the totals before going on                      ↓",
+        "wraps": true
+      },
+      {
+        "text": "  ────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "   Would you like to proceed?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "   ❯ 1. Yes, and use auto mode"
+      },
+      {
+        "text": "     2. Yes, manually approve edits"
+      },
+      {
+        "text": "     3. Tell Claude what to change"
+      },
+      {
+        "text": "        shift+tab to approve with this feedback"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "   ctrl+g to edit in Notepad · ~\\AppData\\Local\\Temp\\s…\\plan-partitioned-clover.md · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 13,
+    "rows": 30,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "body": [
+        "  Move the billing tables",
+        "",
+        "  1. Step 1: move part 1 of the data and check the totals before going on",
+        "  2. Step 2: move part 2 of the data and check the totals before going on",
+        "  3. Step 3: move part 3 of the data and check the totals before going on",
+        "  4. Step 4: move part 4 of the data and check the totals before going on",
+        "  5. Step 5: move part 5 of the data and check the totals before going on",
+        "  6. Step 6: move part 6 of the data and check the totals before going on",
+        "  7. Step 7: move part 7 of the data and check the totals before going on",
+        "  8. Step 8: move part 8 of the data and check the totals before going on",
+        "  9. Step 9: move part 9 of the data and check the totals before going on",
+        "  10. Step 10: move part 10 of the data and check the totals before going on",
+        "  11. Step 11: move part 11 of the data and check the totals before going on",
+        "  12. Step 12: move part 12 of the data and check the totals before going on"
+      ],
+      "choices": [
+        {
+          "id": "o1",
+          "kind": "other",
+          "label": "Yes, and use auto mode",
+          "selected": true
+        },
+        {
+          "id": "allow",
+          "kind": "allow",
+          "label": "Yes, manually approve edits"
+        },
+        {
+          "id": "text",
+          "kind": "text",
+          "label": ""
+        },
+        {
+          "id": "deny",
+          "key": "esc",
+          "kind": "deny",
+          "label": ""
+        }
+      ],
+      "complete": false,
+      "file": "~\\AppData\\Local\\Temp\\s…\\plan-partitioned-clover.md",
+      "kind": "plan",
+      "mark": "3bef670bcd671055",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "state": "present",
+      "title": "Would you like to proceed?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        1
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

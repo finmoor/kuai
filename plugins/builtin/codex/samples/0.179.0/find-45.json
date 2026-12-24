@@ -1,0 +1,119 @@
+{
+  "about": "45 列：在对话里查找",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 10,
+      "row": 18,
+      "shown": true
+    },
+    "lines": [
+      {
+        "text": "› push                                       ",
+        "wraps": true
+      },
+      {
+        "text": "• Unrecognized command '/drsleep'. Type \"/\""
+      },
+      {
+        "text": "for a list of supported commands."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› /drsleep/drsleep                           ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 18,
+        "text": "✔ You approved codex to run Start-Sleep 6;   ",
+        "wraps": true
+      },
+      {
+        "text": "  Get-Location this time                     ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 45,
+        "text": "─────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "faint": 45,
+        "text": "› Ask Codex to do anything                   ",
+        "wraps": true
+      },
+      {
+        "faint": 45,
+        "text": "─────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "  GPT-6.2-Sol medium · ~\\AppData\\Local\\Temp\\…",
+        "wraps": true
+      },
+      {
+        "text": "  Find: dr"
+      },
+      {
+        "faint": 7,
+        "text": "  enter accept · esc cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 134,
+    "rows": 20,
+    "title": "drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里正在对话中查找",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        13
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-6.2-sol"
+    }
+  }
+}

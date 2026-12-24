@@ -1,0 +1,152 @@
+{
+  "about": "批准命令时按了 Ctrl+A 看全文：整屏，按 q 退",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "faint": 120,
+        "text": "/ E X E C / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / ",
+        "wraps": true
+      },
+      {
+        "text": "$ErrorActionPreference = 'Stop'"
+      },
+      {
+        "text": "foreach ($name in @('alpha','beta')) {"
+      },
+      {
+        "text": "    Write-Output \"name: $name\""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "    if ($name -eq 'alpha') {                                                                                            ",
+        "wraps": true
+      },
+      {
+        "text": "        Get-ChildItem -Recurse -Filter '*.txt' | Select-Object -First 20 FullName, Length | Format-Table -AutoSize"
+      },
+      {
+        "text": "-Property FullName"
+      },
+      {
+        "text": "    }                                                                                                                   ",
+        "wraps": true
+      },
+      {
+        "text": "}"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~                                                                                                                       ",
+        "wraps": true
+      },
+      {
+        "text": "~                                                                                                                       ",
+        "wraps": true
+      },
+      {
+        "text": "~                                                                                                                       ",
+        "wraps": true
+      },
+      {
+        "text": "~                                                                                                                       ",
+        "wraps": true
+      },
+      {
+        "text": "~                                                                                                                       ",
+        "wraps": true
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "faint": 120,
+        "text": "───────────────────────────────────────────────────────────────────────────────────────────────────────────────── 100% ─",
+        "wraps": true
+      },
+      {
+        "faint": 8,
+        "text": " ↑/↓ to scroll · pgup/pgdn to page · home/end to jump"
+      },
+      {
+        "faint": 6,
+        "text": " q close"
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 55,
+    "rows": 30,
+    "title": "[ ! ] Action Required | drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "q",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "9732b5ffb86ece43",
+      "state": "present",
+      "title": "Would you like to run the following command?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着全文",
+    "leave": "q",
+    "noise": [],
+    "screen": "terminal",
+    "status": {}
+  }
+}

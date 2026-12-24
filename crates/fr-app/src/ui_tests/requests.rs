@@ -438,7 +438,11 @@ async fn 令牌过期了从合并请求页改_托管平台页添加_修改_删�
     });
     until(cx, handle, "保存", |window, _| ready(window, "ok")).await;
     in_window(cx, handle, |window, cx| window.click("ok", cx));
-    until(cx, handle, "读到了", |window, _| listed(window, "!5")).await;
+    // 列表可能比框关得早：没关完的框里也有「删除」
+    until(cx, handle, "读到了，框关了", |window, cx| {
+        crate::testkit::closed(window, cx) && listed(window, "!5")
+    })
+    .await;
 
     // 「管理此主机 › 托管平台」
     in_window(cx, handle, |window, cx| {

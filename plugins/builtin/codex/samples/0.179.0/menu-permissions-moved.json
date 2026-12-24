@@ -1,5 +1,5 @@
 {
-  "about": "C:/Program Files/Git/permissions：换过一次以后再开，指着完全访问",
+  "about": "/permissions：换过一次以后再开，指着完全访问",
   "screen": {
     "alt": false,
     "cols": 120,
@@ -182,11 +182,11 @@
           "selected": true
         },
         {
+          "current": true,
           "hint": "Read workspace files, with approval required for edits or internet access",
           "id": "o4",
           "kind": "other",
-          "label": "Read Only",
-          "current": true
+          "label": "Read Only"
         },
         {
           "id": "cancel",
@@ -197,7 +197,7 @@
       ],
       "complete": true,
       "kind": "menu",
-      "mark": "8ba14a159681c9ca",
+      "mark": "c7e66d3bb79bd30c",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -223,30 +223,31 @@
       "next": "down",
       "options": [
         {
+          "hint": "Read and edit workspace files and run commands, with approval required for internet access or edits outside the workspace",
           "id": "edits",
-          "label": "Ask for approval",
-          "hint": "Read and edit workspace files and run commands, with approval required for internet access or edits outside the workspace"
+          "label": "Ask for approval"
         },
         {
+          "hint": "Only ask for actions detected as potentially unsafe",
           "id": "auto",
-          "label": "Approve for me",
-          "hint": "Only ask for actions detected as potentially unsafe"
+          "label": "Approve for me"
         },
         {
+          "hint": "Use with caution: Codex can edit files outside this workspace and access the internet without approval",
           "id": "full",
           "label": "Full Access",
-          "pointed": true,
-          "hint": "Use with caution: Codex can edit files outside this workspace and access the internet without approval"
+          "pointed": true
         },
         {
-          "id": "supervised",
-          "label": "Read Only",
           "current": true,
-          "hint": "Read workspace files, with approval required for edits or internet access"
+          "hint": "Read workspace files, with approval required for edits or internet access",
+          "id": "supervised",
+          "label": "Read Only"
         }
       ],
       "prev": "up"
     },
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

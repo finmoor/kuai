@@ -588,9 +588,15 @@ mod tests {
             }
         });
         let dir = std::env::temp_dir();
+        // 凭据管理器把问过的主机记进全局配置：另给一份，不写进这台电脑的（同时在跑的测试也会正好读不了）
+        let config = dir.join(format!("fr-exec-test-{}.gitconfig", std::process::id()));
+        let env = [(
+            "GIT_CONFIG_GLOBAL".to_string(),
+            config.to_string_lossy().into_owned(),
+        )];
         // CI 上头一次起 git 的凭据程序很慢，15 秒不够
         let limit = Duration::from_secs(60);
-        let done = unattended(&dir, &["ls-remote", "--", &url], limit, &[]);
+        let done = unattended(&dir, &["ls-remote", "--", &url], limit, &env);
         let (_, finished) = done.unwrap().expect("没有在时限内失败");
         assert_ne!(finished.code, Some(0));
         assert!(rx.recv().unwrap().starts_with("GET /a.git/info/refs"));
@@ -598,9 +604,10 @@ mod tests {
         let slow = format!("{url}/slow");
         let since = Instant::now();
         let limit = Duration::from_millis(500);
-        let done = unattended(&dir, &["ls-remote", "--", &slow], limit, &[]);
+        let done = unattended(&dir, &["ls-remote", "--", &slow], limit, &env);
         assert!(done.unwrap().is_none());
         assert!(since.elapsed() < Duration::from_secs(10));
+        let _ = std::fs::remove_file(&config);
     }
 
     #[test]

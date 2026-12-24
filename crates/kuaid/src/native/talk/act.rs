@@ -3,10 +3,12 @@
 //!
 //! 对话框和终端的输入框不同步。发话时终端输入框里有没发的字：清掉再发。
 
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
+use fr_core::agent::{Choice, ChoiceKind};
 use fr_core::i18n::tr;
 use fr_plugin::manifest::{By, Feature, Group, Os};
 use fr_plugin::proto::{
@@ -41,6 +43,8 @@ const CYCLE: usize = 8;
 const WALK: usize = 64;
 /// 面板最多几层（出错时一层按一次 Esc）
 const LAYERS: usize = 6;
+/// 比这矮的屏幕上，选项的面板画不全
+const CRAMPED: u16 = 24;
 
 impl Core {
     /// 手上的判断还成立的话给它：从它依据的那一屏到现在，它依据的行没变过。
@@ -50,12 +54,8 @@ impl Core {
 
     /// 从第 `rev` 屏到现在，判断依据的行变过没有（转圈、计时的那几行不算）。
     fn moved(&self, rev: u64) -> bool {
-        let noise = self.view.iter().flat_map(|view| &view.noise);
-        let noise: Vec<_> = noise
-            .map(|[from, to]| *from as usize..=*to as usize)
-            .collect();
-        (self.tracker.lines.iter().enumerate())
-            .any(|(row, line)| line.at > rev && !noise.iter().any(|rows| rows.contains(&row)))
+        let noise = self.view.as_ref().map(|view| view.noise.as_slice());
+        self.tracker.moved(rev, noise.unwrap_or_default())
     }
 }
 
@@ -114,7 +114,9 @@ pub(super) fn planned(view: &mut View) {
         let seen: Vec<String> = (view.ask.body.iter().map(|line| bare(line)))
             .filter(|line| !line.is_empty())
             .collect();
-        !seen.is_empty() && seen.iter().all(|line| whole.contains(line.as_str()))
+        // 链接、宽的表格画出来和原文不一样：大半对得上就是它
+        let found = (seen.iter().filter(|line| whole.contains(line.as_str()))).count();
+        found > 0 && found * 2 >= seen.len()
     });
     match file {
         Some(text) => {
@@ -128,33 +130,22 @@ pub(super) fn planned(view: &mut View) {
             for choice in &mut view.ask.choices {
                 choice.kind = "cancel".into();
             }
+            return;
         }
         None => {}
     }
+    // 在终端里用编辑器改过计划的是另一个提问：看到的和批准的要是同一份
+    let mut hash = std::hash::DefaultHasher::new();
+    bare(&view.ask.body.concat()).hash(&mut hash);
+    view.ask.mark.push_str(&format!(":{:x}", hash.finish()));
 }
 
-/// 读计划的文件。`path` 照屏幕上写的：`~/.claude/plans/x.md`；窗口窄时是 `…se-sifakis.md`，到默认的目录里
-/// 找名字这样结尾的，不止一个的不算。
+/// 读计划的文件：完整路径，或 `~/` 开头的。
 fn plan_text(path: &str) -> Option<String> {
     const MOST: u64 = 1 << 20;
-    let home = std::path::PathBuf::from(fr_core::dir::home());
-    let file = match path.strip_prefix('…') {
-        Some(tail) => {
-            let tail = tail.rsplit(['/', '\\']).next()?;
-            let mut found = (std::fs::read_dir(home.join(".claude/plans"))
-                .ok()?
-                .flatten())
-            .filter(|entry| entry.file_name().to_string_lossy().ends_with(tail));
-            let one = found.next()?.path();
-            if found.next().is_some() {
-                return None;
-            }
-            one
-        }
-        None => match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
-            Some(rest) => home.join(rest),
-            None => std::path::PathBuf::from(path),
-        },
+    let file = match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        Some(rest) => std::path::Path::new(&fr_core::dir::home()).join(rest),
+        None => std::path::PathBuf::from(path),
     };
     let meta = std::fs::metadata(&file).ok()?;
     (file.is_absolute() && meta.is_file() && meta.len() <= MOST)
@@ -322,6 +313,30 @@ impl Talk {
         Ok((session, plugin))
     }
 
+    /// 人在对话里发话、回答、换选项：接着冒出来的菜单是他自己开的（见 [`super::OWN`]）。
+    pub fn spoken(&self) {
+        self.core().spoke = Some(Instant::now());
+    }
+
+    /// 停在输入框上才能操作（[`on_input`]）；盖着只给人看的一屏（[`View::leave`]）的先关掉。
+    fn at_input(&self, session: &Session, plugin: &Arc<Running>, mut view: View) -> Result<View> {
+        // 可能有几层（翻看对话时又在找字），一层按一次
+        for _ in 0..LAYERS {
+            if view.leave.is_empty() {
+                break;
+            }
+            let keys = [view.leave.clone()];
+            // 刚关掉、还没重新画好的一屏认不出，或者认成别的，等它画好
+            view = (self.press(session, plugin, &keys, |next| match next.leave.is_empty() {
+                true => matches!(next.screen, ScreenKind::Input | ScreenKind::Ask),
+                false => next.hint != view.hint,
+            })?)
+            .ok_or_else(|| unsure(tr("终端中有菜单或对话框，请切换到终端操作")))?;
+        }
+        on_input(&view)?;
+        Ok(view)
+    }
+
     /// 重新看屏幕，等到有成立的、满足 `want` 的判断（最多等 `wait`）。
     fn judge(
         &self,
@@ -366,11 +381,8 @@ impl Talk {
         let rows = super::tall_enough(view.above, now).max(seen);
         let found = self.peek(session, plugin, &at, rows, true);
         let (_, _, tall) = found.ok().flatten().ok_or_else(unable)?;
-        let mark = view.ask.mark.clone();
-        *view = (self.judge(session, plugin, JUDGE, |view| {
-            !super::partial(view) && view.ask.mark == mark
-        }))
-        .ok_or_else(unable)?;
+        *view = (self.judge(session, plugin, JUDGE, |view| !super::partial(view)))
+            .ok_or_else(unable)?;
         Ok(Some(tall))
     }
 
@@ -436,7 +448,7 @@ impl Talk {
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
         let view = (self.judge(&session, &plugin, JUDGE, |_| true)).ok_or_else(not_seen)?;
-        on_input(&view)?;
+        let view = self.at_input(&session, &plugin, view)?;
         self.clear(&session, &plugin, view.draft, feature.clear)?;
 
         // 贴进去，等框里就是这一句，再回车
@@ -510,8 +522,10 @@ impl Talk {
             });
             taken || (draft.images == 0 && same(draft, text))
         };
+        // 认不出的可能是画到一半，接着等
+        let other = |view: &View| matches!(view.screen, ScreenKind::Ask | ScreenKind::Terminal);
         let typed = self.after(session, plugin, from, |view| {
-            view.screen != ScreenKind::Input || fits(&view.draft)
+            other(view) || view.screen == ScreenKind::Input && fits(&view.draft)
         });
         if !typed.is_some_and(|view| on_input(&view).is_ok()) {
             return Err(unsure(tr("未能确认内容已输入，请到终端查看")));
@@ -536,7 +550,7 @@ impl Talk {
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
         let view = (self.judge(&session, &plugin, JUDGE, |_| true))
             .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
-        on_input(&view)?;
+        let view = self.at_input(&session, &plugin, view)?;
         if view.busy != Tri::Yes {
             bail!(tr("程序未在工作"));
         }
@@ -575,6 +589,12 @@ impl Talk {
         self.default_act("act.answer")?;
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
+        // 人点的时候，那一项写的是什么
+        let clicked = {
+            let core = self.core();
+            let card = core.state.asks.iter().find(|one| one.id == ask);
+            card.and_then(|card| super::choice_of(card, choice).cloned())
+        };
         let mut view = (self.judge(&session, &plugin, JUDGE, |_| true))
             .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
         let current = |view: &View| {
@@ -585,10 +605,31 @@ impl Talk {
         if !current(&view) {
             bail!(tr("该提问已结束"));
         }
-        let _tall = self.unfold(&session, &plugin, &mut view)?;
+        // 只能到终端操作的：能选的只有关掉，不用看全
+        let _tall = match view.ask.kind == "dialog" {
+            true => None,
+            false => self.unfold(&session, &plugin, &mut view)?,
+        };
         let asked = &view.ask;
         if !current(&view) {
-            bail!(tr("该提问已结束"));
+            bail!(match asked.state {
+                Presence::Present => tr("选项已变化，请重新选择"),
+                _ => tr("该提问已结束"),
+            });
+        }
+        // 窗口矮了，程序可能换了写法、少了几项：批准这一次、拒绝的都一样，放开一类的要写得一样才算
+        let same = |a: &Choice, b: &Choice| {
+            let once = matches!(
+                a.kind,
+                ChoiceKind::Allow | ChoiceKind::Deny | ChoiceKind::Cancel
+            );
+            a.kind == b.kind && (once || a.label == b.label)
+        };
+        if let Some(clicked) = &clicked {
+            let card = super::card(ask, &view, &self.core().state.items);
+            if !super::choice_of(&card, choice).is_some_and(|now| same(clicked, now)) {
+                bail!(tr("选项已变化，请重新选择"));
+            }
         }
         // 提问、说计划要改什么：要挪、要勾、要打字，好几步
         let message = message.trim();
@@ -856,7 +897,7 @@ impl Talk {
         let mut core = self.core();
         core.driving = false;
         if let Some(view) = core.view.clone() {
-            self.asking(&mut core, &view);
+            self.asking(&mut core, &view, false);
         }
         !core.ask_id.is_empty()
     }
@@ -963,9 +1004,16 @@ impl Talk {
         let clear = (self.default_act("act.send").ok()).and_then(|feature| feature.clear);
         let view = (self.judge(session, plugin, JUDGE, |_| true))
             .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
-        on_input(&view)?;
+        let view = self.at_input(session, plugin, view)?;
         if view.busy == Tri::Yes {
             bail!(tr("程序正在工作，请在本轮结束后更换"));
+        }
+        // 屏幕矮的时候面板画不全：这一段临时改高
+        let cramped = (self.core().tracker.shot.as_ref())
+            .is_some_and(|shot| shot.alt && shot.size.rows < CRAMPED);
+        let tall = cramped.then(|| session.stretch(super::TALL, true).ok());
+        if let Some(Some(tall)) = &tall {
+            tall.drawn();
         }
         self.clear(session, plugin, view.draft, clear)?;
         self.enter(session, plugin, &open, false, None)?;
@@ -976,13 +1024,17 @@ impl Talk {
                 .cloned()
         };
         let pointed = |panel: &Panel| panel.options.iter().find(|one| one.pointed).cloned();
-        // 面板开着就出错的：关掉再报（面板可能有几层，一层按一次，按到没有面板为止）
+        // 面板开着就出错的（开了、没认出来的也算）：关掉再报。面板可能有几层，一层按一次，按到停在输入框上为止
         let close = |err: anyhow::Error| {
-            let mut last =
-                (self.judge(session, plugin, JUDGE, |_| true)).and_then(|view| view.panel);
+            let input = |view: &View| view.screen == ScreenKind::Input;
+            let now = self.judge(session, plugin, JUDGE, |_| true);
+            if now.as_ref().is_some_and(input) {
+                return err;
+            }
+            let mut last = now.and_then(|view| view.panel);
             for _ in 0..LAYERS {
                 let after = self.press(session, plugin, &["esc".to_string()], |view| {
-                    view.panel != last
+                    input(view) || view.panel != last
                 });
                 match after.ok().flatten().map(|view| view.panel) {
                     // 回到了上一层
@@ -998,7 +1050,7 @@ impl Talk {
         let mut panel = loop {
             let from = self.core().tracker.rev;
             let view = (self.after(session, plugin, from, |view| view.panel.is_some()))
-                .ok_or_else(unable)?;
+                .ok_or_else(|| close(unable()))?;
             if let Some(found) = shown(&view) {
                 break found;
             }
@@ -1021,7 +1073,7 @@ impl Talk {
                 // 这个面板没了就算按成了：接着问的别的（换了模型再选思考深度）由人回答
                 let apply = std::slice::from_ref(&panel.apply);
                 (self.press(session, plugin, apply, |view| shown(view).is_none())?)
-                    .ok_or_else(unable)?;
+                    .ok_or_else(|| close(unable()))?;
                 self.nudge();
                 return Ok(());
             }
@@ -1098,6 +1150,7 @@ impl Talk {
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
         let mut view = (self.judge(&session, &plugin, JUDGE, |_| true))
             .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
+        view = self.at_input(&session, &plugin, view)?;
         let mut seen: Vec<Option<String>> = Vec::new();
         loop {
             on_input(&view)?;

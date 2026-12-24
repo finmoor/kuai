@@ -1,0 +1,144 @@
+{
+  "about": "45 列：单选的提问，折行的问话前面画着 │",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 19,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Baked for 0s · done 8:24 AM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ ask me"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "─────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "  Ask · Database"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  │ Which database should the new service"
+      },
+      {
+        "text": "  │ use?"
+      },
+      {
+        "text": "  ❯ 1. SQLite"
+      },
+      {
+        "text": "       One file, nothing to run"
+      },
+      {
+        "text": "    2. Postgres"
+      },
+      {
+        "text": "       Runs as its own service"
+      },
+      {
+        "text": "    3. MySQL"
+      },
+      {
+        "text": "       What the old service used"
+      },
+      {
+        "text": "    4. Type something else"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  enter to select · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 62,
+    "rows": 20,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "hint": "One file, nothing to run",
+          "id": "o1",
+          "kind": "other",
+          "label": "SQLite",
+          "selected": true
+        },
+        {
+          "hint": "Runs as its own service",
+          "id": "o2",
+          "kind": "other",
+          "label": "Postgres"
+        },
+        {
+          "hint": "What the old service used",
+          "id": "o3",
+          "kind": "other",
+          "label": "MySQL"
+        },
+        {
+          "id": "text",
+          "kind": "text",
+          "label": ""
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "detail": "Database",
+      "kind": "question",
+      "mark": "aca20083bffe52f2",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up",
+        "toggle": "space"
+      },
+      "state": "present",
+      "title": "Which database should the new service use?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        5
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

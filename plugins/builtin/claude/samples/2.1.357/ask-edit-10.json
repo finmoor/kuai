@@ -1,0 +1,85 @@
+{
+  "about": "10 行高：批准改文件，顶上滚掉了，后面的选项收起来了",
+  "screen": {
+    "alt": true,
+    "cols": 100,
+    "cursor": {
+      "col": 99,
+      "row": 9,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": " 3 +and one more line that is long enough to wrap when the window is narrow                         ",
+        "wraps": true
+      },
+      {
+        "text": " 4  gamma"
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Do you want to make this edit to sample.txt?"
+      },
+      {
+        "text": " ❯ 1. Yes"
+      },
+      {
+        "text": " ↓ 2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this"
+      },
+      {
+        "text": "      session (shift+tab)"
+      },
+      {
+        "text": " ↑ 8 more lines"
+      },
+      {
+        "text": " tab to amend · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 40,
+    "rows": 10,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "above": 8,
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "bad750d47e77c1e8",
+      "state": "present"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        8,
+        8
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

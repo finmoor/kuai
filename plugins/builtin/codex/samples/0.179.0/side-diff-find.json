@@ -1,0 +1,137 @@
+{
+  "about": "在侧栏里查找",
+  "screen": {
+    "alt": true,
+    "cols": 150,
+    "cursor": {
+      "col": 109,
+      "row": 22,
+      "shown": true
+    },
+    "lines": [
+      {
+        "text": "› go3                                                                                              │ Diff       ×                               +  ›"
+      },
+      {
+        "text": "■ Conversation interrupted - use /feedback if something went wrong                                 │ Failed to compute diff: command/exec failed:"
+      },
+      {
+        "text": "                                                                                                   │ custom outputBytesCap is not supported with"
+      },
+      {
+        "text": "                                                                                                   │ windows sandbox (code -32600)"
+      },
+      {
+        "faint": 90,
+        "text": "› hey/diff                                                                                         │"
+      },
+      {
+        "faint": 100,
+        "text": "                                                                                                   │"
+      },
+      {
+        "faint": 100,
+        "text": "                                                                                                   │"
+      },
+      {
+        "faint": 96,
+        "text": "• 好                                                                                               │"
+      },
+      {
+        "faint": 100,
+        "text": "                                                                                                   │"
+      },
+      {
+        "faint": 100,
+        "text": "  Worked for <1s • 07:31                                                                           │"
+      },
+      {
+        "faint": 100,
+        "text": "                                                                                                   │"
+      },
+      {
+        "faint": 100,
+        "text": "                                                                                                   │"
+      },
+      {
+        "faint": 84,
+        "text": "› 滚上去以后发的                                                                                   │"
+      },
+      {
+        "faint": 100,
+        "text": "                                                                                                   │"
+      },
+      {
+        "faint": 100,
+        "text": "                                                                                                   │"
+      },
+      {
+        "faint": 84,
+        "text": "• 滚上去也收到了                                                                                   │"
+      },
+      {
+        "faint": 100,
+        "text": "                                                                                                   │"
+      },
+      {
+        "faint": 100,
+        "text": "  Worked for <1s • 07:32                                                                           │"
+      },
+      {
+        "faint": 100,
+        "text": "                                                                                                   │"
+      },
+      {
+        "faint": 100,
+        "text": "───────────────────────────────────────────────────────────────────────────────────────────────────│"
+      },
+      {
+        "faint": 100,
+        "text": "›                                                                                                  │"
+      },
+      {
+        "faint": 100,
+        "text": "───────────────────────────────────────────────────────────────────────────────────────────────────│"
+      },
+      {
+        "text": "  GPT-6.2-Sol medium · ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realrepo · go2        │ Find: ab"
+      },
+      {
+        "faint": 7,
+        "text": "                                                                                                   │ No matches · full transcript · esc cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 88,
+    "rows": 24,
+    "title": "go2 | realrepo"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着侧栏：No matches · full transcript · esc cancel",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        18
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-6.2-sol"
+    }
+  }
+}

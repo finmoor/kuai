@@ -1646,15 +1646,8 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
                 .filter(|choice| listed && !view::dismisses(choice))
                 .map(|choice| pick_view(choice, false))
                 .collect();
-            let detail = match ctx.repeats(ask, detail) {
-                true => String::new(),
-                false => detail.clone(),
-            };
-            let detail = view::terminal_note(detail, *terminal);
-            let (what, files, shell) = match ctx.item(&ask.item).map(|item| &item.body) {
-                Some(body) if let Some(command) = view::command_of(body) => {
-                    (command.to_string(), Vec::new(), true)
-                }
+            let detail = view::terminal_note(ctx.told(ask, detail), *terminal);
+            let (what, files, shell) = match ctx.wanted(ask) {
                 Some(Body::Edit { files, .. }) => (
                     String::new(),
                     files
@@ -1671,8 +1664,10 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
                         .collect(),
                     false,
                 ),
-                Some(Body::Tool { target, .. }) => (target.clone(), Vec::new(), false),
-                _ => (String::new(), Vec::new(), false),
+                wanted => match wanted.and_then(view::wanted_text) {
+                    Some((text, shell)) => (text.to_string(), Vec::new(), shell),
+                    None => (String::new(), Vec::new(), false),
+                },
             };
             // 从屏幕上读到的全文：放进等宽、能滚的框
             let (what, detail) = match *code && what.is_empty() && files.is_empty() {
@@ -1895,6 +1890,7 @@ mod tests {
             agent::Ask {
                 id: "q1".into(),
                 item: String::new(),
+                what: None,
                 kind: AskKind::Approve {
                     title: "Select model".into(),
                     detail: String::new(),
@@ -1944,6 +1940,85 @@ mod tests {
         assert_eq!(
             (options[1].detail.as_str(), options[1].current),
             ("说明", true)
+        );
+    }
+
+    #[test]
+    fn 要批准的事_提问里带着的命令_改动_参数照样画() {
+        use super::AskViewKind;
+        use fr_core::agent::{AskKind, FileEdit, Hunk, ToolClass};
+        use fr_core::agent_view::Ctx;
+
+        let ctx = Ctx {
+            items: &[],
+            cwd: "/w",
+            asked: "",
+        };
+        let shown = |what: Body, detail: &str| {
+            let ask = agent::Ask {
+                id: "q1".into(),
+                item: String::new(),
+                what: Some(Box::new(what)),
+                kind: AskKind::Approve {
+                    title: String::new(),
+                    detail: detail.into(),
+                    choices: Vec::new(),
+                    custom: false,
+                    terminal: false,
+                    code: false,
+                    row: false,
+                },
+            };
+            match super::ask_view(&ctx, "Codex", &ask).kind {
+                AskViewKind::Approve {
+                    what,
+                    files,
+                    detail,
+                    shell,
+                    ..
+                } => (what, files, detail, shell),
+                other => panic!("{other:?}"),
+            }
+        };
+        let command = Body::Command {
+            command: "npm publish\n  --tag next".into(),
+            cwd: String::new(),
+            detail: String::new(),
+            output: String::new(),
+            exit: None,
+            background: false,
+        };
+        let (what, files, detail, shell) = shown(command, "要发布吗");
+        assert_eq!(what, "npm publish\n  --tag next");
+        assert_eq!((files.len(), detail.as_str(), shell), (0, "要发布吗", true));
+
+        let hunk = Hunk {
+            old_start: 0,
+            new_start: 0,
+            lines: vec!["-1".into(), "+2".into()],
+        };
+        let edit = Body::Edit {
+            files: vec![FileEdit::new("/w/src/a.rs", EditOp::Update, vec![hunk])],
+            output: String::new(),
+        };
+        let (what, files, ..) = shown(edit, "");
+        assert_eq!((what.as_str(), files.len()), ("", 1));
+        assert_eq!((files[0].added, files[0].removed), (1, 1));
+
+        let tool = Body::Tool {
+            class: ToolClass::Mcp,
+            name: "mcp__db__drop".into(),
+            target: "db · drop".into(),
+            detail: String::new(),
+            input: "table: users".into(),
+            output: String::new(),
+            images: Vec::new(),
+            sub: None,
+        };
+        let (what, files, _, shell) = shown(tool, "");
+        assert_eq!(
+            (what.as_str(), files.len(), shell),
+            ("table: users", 0, false)
         );
     }
 
@@ -2045,6 +2120,7 @@ mod tests {
         chat.chat.asks.push(Ask {
             id: "k1".into(),
             item: String::new(),
+            what: None,
             kind: AskKind::Question {
                 questions: Vec::new(),
             },

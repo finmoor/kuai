@@ -156,7 +156,14 @@ fn git(
     limit: Duration,
     args: &[&str],
 ) -> Result<(Vec<u8>, fr_core::exec::Finished), String> {
-    fr_core::exec::unattended(plugins, args, limit, &login_env(url, login))
+    let mut env = login_env(url, login);
+    // 凭据管理器把问过的主机记进全局配置：测试另给一份，不写进这台电脑的
+    if cfg!(test) {
+        let config = plugins.with_extension("gitconfig");
+        let config = config.to_string_lossy().into_owned();
+        env.push(("GIT_CONFIG_GLOBAL".to_string(), config));
+    }
+    fr_core::exec::unattended(plugins, args, limit, &env)
         .map_err(|err| format!("{err:#}"))?
         .ok_or_else(|| tr("git 未在时限内完成").to_string())
 }
@@ -272,5 +279,6 @@ mod tests {
         assert!(since.elapsed() < Duration::from_secs(15));
         // 没取成的不留下东西
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+        let _ = std::fs::remove_file(dir.0.with_extension("gitconfig"));
     }
 }

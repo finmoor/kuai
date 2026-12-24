@@ -10,7 +10,8 @@
 //! Ctrl+U 清一行，Esc 打断，Shift+Tab 换模式，干活时交的排着。`/export` 开一个菜单，`/model`、`/effort`
 //! 开选项面板（按 s 只管这一个会话；答过话以后换模型先再问一句）。`/blur` 换成一屏谁也认不出的界面，按
 //! 回车复原。`--session-id <会话号>` 是给它定好的号，`--resume <会话号>` 接着这个目录里的那份记录写（没有的
-//! 报错退出）。配置目录照命令行的 `--settings`、`CLAUDE_CONFIG_DIR`（都没有是主目录下的 `.claude`；测试里总
+//! 报错退出）。配置目录里 `settings.json` 写着 `"tui": "fullscreen"` 的是新版的全屏画法：备用屏，框顶是
+//! `▔`，画不下的在框里收（见 [`clipped`]）。配置目录照命令行的 `--settings`、`CLAUDE_CONFIG_DIR`（都没有是主目录下的 `.claude`；测试里总
 //! 要指到别处）。
 
 use std::io::Write as _;
@@ -394,6 +395,8 @@ struct Fake {
     mode: usize,
     /// 能不能轮到「完全访问」。话里写着要批准的，在哪种模式下都问
     full: bool,
+    /// 全屏的画法
+    alt: bool,
     /// 记录里上一行的编号
     last: Option<String>,
     lines: u64,
@@ -496,6 +499,8 @@ impl Fake {
         // 开的时候定好会话号的（在容器里运行时，外面靠它找记录）
         let given =
             (args.iter().position(|arg| arg == "--session-id")).and_then(|at| args.get(at + 1));
+        let settings = std::fs::read_to_string(dir.join("settings.json")).ok();
+        let settings = settings.and_then(|text| serde_json::from_str::<Value>(&text).ok());
         Fake {
             dir,
             cwd,
@@ -515,6 +520,7 @@ impl Fake {
             replied: last.is_some(),
             mode: mode.unwrap_or(0),
             full,
+            alt: settings.is_some_and(|set| set["tui"] == "fullscreen"),
             last: last.flatten(),
             lines: 0,
             work: Duration::from_millis(work),
@@ -928,6 +934,7 @@ impl Fake {
                 .iter()
                 .flat_map(|line| line.split('\n').map(str::to_string)),
         );
+        let frame = lines.len();
         if self.blurred {
             lines.push("A brand new interface".into());
             lines.push("[ ] nobody has seen this before".into());
@@ -1039,7 +1046,10 @@ impl Fake {
                 String::new(),
                 dashed.clone(),
             ]);
-            lines.extend(act.body.lines().map(|line| format!(" {line}")));
+            lines.extend(match act.tool {
+                "Bash" => guttered(&act.body, cols as usize),
+                _ => act.body.lines().map(|line| format!(" {line}")).collect(),
+            });
             lines.extend([dashed, String::new()]);
             lines.extend(
                 [
@@ -1095,9 +1105,24 @@ impl Fake {
             lines.push(format!("{left}{}{right}", " ".repeat(gap.max(2))));
         }
         // 长的自己折行：让终端折的，刚好写满一行时后面那个「清到行尾」会擦掉最后一个字
-        let lines: Vec<String> = (lines.iter())
-            .flat_map(|line| folded(line, cols as usize))
-            .collect();
+        let fold = |lines: &[String]| -> Vec<String> {
+            (lines.iter())
+                .flat_map(|line| folded(line, cols as usize))
+                .collect()
+        };
+        let boxed = self.overlay.is_some() || self.asking.is_some();
+        let lines = match self.alt && boxed && !self.blurred {
+            true => {
+                let mut out = fold(&lines[..frame]);
+                out.push("▔".repeat(cols.max(20) as usize - 1));
+                let room = (rows as usize).saturating_sub(4);
+                let inside = fold(&lines[frame + 1..]);
+                let panel = self.overlay.is_some();
+                out.extend(clipped(inside, panel, room, cols as usize));
+                out
+            }
+            false => fold(&lines),
+        };
         // 只画得下的最后几行。和真的一样在原地改：不先清屏（清了再画的那一下，读屏的会看到半张画面），
         // 画面没变就不写
         let keep = lines.len().saturating_sub(rows.max(4) as usize - 1);
@@ -1120,6 +1145,66 @@ impl Fake {
     }
 }
 
+/// 全屏的画法里框最多占 `room` 行，占不下的和真的一样收：确认框从顶上滚掉，写上面还有几行，再矮连后面的选项
+/// 也收起来；面板（`panel`）先收选项，写还有几项，再从底下裁掉。
+fn clipped(lines: Vec<String>, panel: bool, room: usize, cols: usize) -> Vec<String> {
+    let Some(over) = lines.len().checked_sub(room).filter(|over| *over > 0) else {
+        return lines;
+    };
+    let option = |line: &String| {
+        let text = line.trim_start().trim_start_matches("❯ ");
+        (text.split_once(". "))
+            .is_some_and(|(number, _)| number.chars().all(|c| c.is_ascii_digit()))
+    };
+    // 选项是最后连着的那几行
+    let end = lines.iter().rposition(option).map_or(0, |at| at + 1);
+    let count = lines[..end]
+        .iter()
+        .rev()
+        .take_while(|line| option(line))
+        .count();
+    let (head, rest) = lines.split_at(end - count);
+    let (options, tail) = rest.split_at(count);
+    let mut out;
+    if !panel {
+        let keep = room.saturating_sub(5).clamp(1, count);
+        let left = head.len().min(room.saturating_sub(keep + 2));
+        let gone = head.len() - left;
+        out = head[gone..].to_vec();
+        out.extend_from_slice(&options[..keep]);
+        if keep > 1 && keep < count {
+            *out.last_mut().unwrap() = format!("   ↓ {keep}. …");
+        }
+        let plural = if gone == 1 { "" } else { "s" };
+        out.push(format!(" ↑ {gone} more line{plural}"));
+        out.extend(tail.last().cloned());
+        return out;
+    }
+    out = head.to_vec();
+    if count > 0 {
+        let marked = count > 2;
+        let keep = count - (over + usize::from(marked)).min(count - 1);
+        let at = options.iter().position(|line| line.contains('❯'));
+        let from = at.unwrap_or(0).saturating_sub(keep - 1);
+        if marked && from > 0 {
+            out.push(format!("    ↑ {from} more"));
+        }
+        out.extend_from_slice(&options[from..from + keep]);
+        if marked && from + keep < count {
+            out.push(format!("    ↓ {} more", count - from - keep));
+        }
+    }
+    out.extend_from_slice(tail);
+    if out.len() > room {
+        out.truncate(room);
+        if let Some(last) = out.last_mut() {
+            let pad = (cols.saturating_sub(3)).saturating_sub(last.chars().count());
+            last.push_str(&format!("{}↓", " ".repeat(pad)));
+        }
+    }
+    out
+}
+
 /// `line` 按显示宽度折成几行，每行最多 `cols - 1` 格，折下来的和真的一样缩进两格。
 fn folded(line: &str, cols: usize) -> Vec<String> {
     use unicode_width::UnicodeWidthChar as _;
@@ -1135,6 +1220,42 @@ fn folded(line: &str, cols: usize) -> Vec<String> {
         rows.last_mut().unwrap().push(ch);
     }
     rows
+}
+
+/// 框里的命令照 2.1.357 的样子折：折在空格上，空格留在下一行开头；一个词一行放不下的从中间断开。写了几行的
+/// 每行前面画 `│`。
+fn guttered(body: &str, cols: usize) -> Vec<String> {
+    use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+    let room = cols.max(20) - 4;
+    let mut rows: Vec<String> = Vec::new();
+    for line in body.lines() {
+        rows.push(String::new());
+        let mut rest = line;
+        while !rest.is_empty() {
+            // 一个词连同它前面的空格
+            let word = rest.len() - rest.trim_start_matches(' ').len();
+            let end = rest[word..].find(' ').map_or(rest.len(), |at| word + at);
+            let (next, more) = rest.split_at(end);
+            rest = more;
+            let row = rows.last_mut().unwrap();
+            if row.width() + next.width() <= room {
+                row.push_str(next);
+            } else if next.width() <= room {
+                rows.push(next.to_string());
+            } else {
+                for ch in next.chars() {
+                    if rows.last().unwrap().width() + ch.width().unwrap_or(0) > room {
+                        rows.push(String::new());
+                    }
+                    rows.last_mut().unwrap().push(ch);
+                }
+            }
+        }
+    }
+    match rows.as_slice() {
+        [one] => vec![format!(" {one}")],
+        _ => rows.iter().map(|row| format!(" │ {row}")).collect(),
+    }
 }
 
 /// 假程序能选的模型、思考深度、权限模式（真程序的要启动它问，测试里不问）。
@@ -1183,6 +1304,9 @@ pub fn run() {
         }
     });
     let mut fake = Fake::new();
+    if fake.alt {
+        print!("\x1b[?1049h");
+    }
     print!("\x1b[?2004h");
     fake.register();
     fake.draw();
@@ -1208,5 +1332,8 @@ pub fn run() {
     let _ = std::fs::remove_file(
         (fake.dir.join("sessions")).join(format!("{}.json", std::process::id())),
     );
+    if fake.alt {
+        print!("\x1b[?1049l");
+    }
     print!("\x1b[?2004l\x1b[?25h\r\n");
 }

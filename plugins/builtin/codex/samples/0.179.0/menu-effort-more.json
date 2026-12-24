@@ -161,11 +161,11 @@
     "ask": {
       "choices": [
         {
+          "current": true,
           "hint": "Fast responses with lighter reasoning",
           "id": "o1",
           "kind": "other",
-          "label": "Low (default)",
-          "current": true
+          "label": "Low (default)"
         },
         {
           "hint": "Balances speed and reasoning depth for everyday tasks",
@@ -201,7 +201,7 @@
       ],
       "complete": true,
       "kind": "menu",
-      "mark": "e529c035a24fc65e",
+      "mark": "717250dc0784093d",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -227,36 +227,37 @@
       "next": "down",
       "options": [
         {
-          "id": "low",
-          "label": "Low",
           "current": true,
-          "hint": "Fast responses with lighter reasoning"
+          "hint": "Fast responses with lighter reasoning",
+          "id": "low",
+          "label": "Low"
         },
         {
+          "hint": "Balances speed and reasoning depth for everyday tasks",
           "id": "medium",
-          "label": "Medium",
-          "hint": "Balances speed and reasoning depth for everyday tasks"
+          "label": "Medium"
         },
         {
+          "hint": "Greater reasoning depth for complex problems",
           "id": "high",
-          "label": "High",
-          "hint": "Greater reasoning depth for complex problems"
+          "label": "High"
         },
         {
+          "hint": "Extra high reasoning depth for complex problems",
           "id": "xhigh",
-          "label": "Extra high",
-          "hint": "Extra high reasoning depth for complex problems"
+          "label": "Extra high"
         },
         {
+          "hint": "Max and Ultra consume usage limits faster",
           "id": "more-reasoning…",
           "label": "More reasoning…",
           "more": true,
-          "pointed": true,
-          "hint": "Max and Ultra consume usage limits faster"
+          "pointed": true
         }
       ],
       "prev": "up"
     },
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

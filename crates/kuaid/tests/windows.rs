@@ -79,6 +79,7 @@ impl Home {
         let mut cmd = Command::new(exe);
         cmd.env("KUAI_LANG", "zh-CN");
         cmd.env("FR_KUAID_HOME", &self.dir)
+            .env("GIT_CONFIG_GLOBAL", self.dir.join("gitconfig"))
             .env_remove("SSH_AUTH_SOCK")
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(&self.dir);

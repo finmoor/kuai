@@ -1,0 +1,62 @@
+{
+  "about": "3 行高：批准命令只剩最后几行",
+  "screen": {
+    "alt": true,
+    "cols": 100,
+    "cursor": {
+      "col": 99,
+      "row": 2,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": " ❯ 1. Yes"
+      },
+      {
+        "text": " ↑ 11 more lines"
+      },
+      {
+        "text": " tab to amend · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 31,
+    "rows": 3,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "above": 11,
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "bad750d47e77c1e8",
+      "state": "present"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        1,
+        1
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

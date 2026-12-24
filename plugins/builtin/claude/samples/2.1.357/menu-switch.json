@@ -1,0 +1,161 @@
+{
+  "about": "换模型以前再问一句",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 109,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ delete"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Called fake"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Baked for 0s · done 8:24 AM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ ask me"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Declined to answer Claude's questions:                                                                      ",
+        "wraps": true
+      },
+      {
+        "text": "  ⎿  · Which database should the new service use? (SQLite / Postgres / MySQL)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ ask me more                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Declined to answer Claude's questions:"
+      },
+      {
+        "text": "  ⎿  · Which checks should run? (Lint / Types / Tests)"
+      },
+      {
+        "text": "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔"
+      },
+      {
+        "text": "  Switch model?"
+      },
+      {
+        "text": "  Your next response will be slower and use more tokens"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  This conversation is cached for the current model. Switching to Opus 5.6 (default) means the full history"
+      },
+      {
+        "text": "  gets re-read."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ❯ 1. Yes, switch to Opus 5.6 (default)"
+      },
+      {
+        "text": "    2. No, go back"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  enter to confirm · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 81,
+    "rows": 30,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "o1",
+          "kind": "other",
+          "label": "Yes, switch to Opus 5.6 (default)",
+          "selected": true
+        },
+        {
+          "id": "o2",
+          "kind": "other",
+          "label": "No, go back"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "detail": "Your next response will be slower and use more tokens\nThis conversation is cached for the current model. Switching to Opus 5.6 (default) means the full history gets re-read.",
+      "kind": "menu",
+      "mark": "27017966b962027b",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "state": "present",
+      "title": "Switch model?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        18
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

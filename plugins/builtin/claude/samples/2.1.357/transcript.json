@@ -1,0 +1,137 @@
+{
+  "about": "完整的对话记录（Ctrl+O）",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 109,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ delete                                                                                                      ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● fake - delete_rows (MCP)(table: \"users\", where: \"id > 3\", nested: {\"a\":[1,2,{\"b\":\"x y\"}],\"c\":null}, text:"
+      },
+      {
+        "text": "                          \"line one\\nline two\\nline three\")"
+      },
+      {
+        "text": "  ⎿  deleted 3 rows"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "                                                                                    08:24 AM claude-haiku-5-5"
+      },
+      {
+        "text": "● 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Baked for 0s · done 8:24 AM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ ask me"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Declined to answer Claude's questions:                                                                      ",
+        "wraps": true
+      },
+      {
+        "text": "  ⎿  · Which database should the new service use? (SQLite / Postgres / MySQL)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ ask me more"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Declined to answer Claude's questions:"
+      },
+      {
+        "text": "  ⎿  · Which checks should run? (Lint / Types / Tests)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /model"
+      },
+      {
+        "text": "  ⎿  Kept model as Haiku 5.5"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /effort                                                                                                     ",
+        "wraps": true
+      },
+      {
+        "text": "  ⎿  Cancelled"
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 110,
+        "text": "──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  Showing detailed transcript · ctrl+o to toggle · ? for shortcuts                                    verbose"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 93,
+    "rows": 30,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着完整的对话记录",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        27
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

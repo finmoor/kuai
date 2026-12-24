@@ -1,0 +1,148 @@
+{
+  "about": "在干活，排着一句话",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 1,
+      "row": 24,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Sautéed for 9s · done 4:33 AM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ edit it                                                                                                               ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Read 1 file                                                                                                           ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Update(notes-a.txt)                                                                                                   ",
+        "wraps": true
+      },
+      {
+        "text": "  ⎿  Added 1 line, removed 1 line"
+      },
+      {
+        "text": "      1  alpha                                                                                                          ",
+        "wraps": true
+      },
+      {
+        "text": "      2 -beta                                                                                                           ",
+        "wraps": true
+      },
+      {
+        "text": "      2 +BETA                                                                                                           ",
+        "wraps": true
+      },
+      {
+        "text": "      3  gamma"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Sautéed for 0s · done 4:33 AM                                                                                         ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ think slowly again                                                                                                    ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ a queued message                                                                                                      ",
+        "wraps": true
+      },
+      {
+        "text": "  ⎿  Queued · ctrl+x ctrl+s to send now"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✽ Nesting… (4s · ↓ 13 tokens)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "faint": 33,
+        "text": "❯ Press up to edit queued messages"
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  ⏸ manual mode on · esc to interrupt"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 137,
+    "rows": 30,
+    "title": "◑ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "yes",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "noise": [
+      [
+        0,
+        25
+      ]
+    ],
+    "progress": {
+      "secs": 4,
+      "why": "work"
+    },
+    "screen": "input",
+    "status": {
+      "mode": "supervised"
+    }
+  }
+}

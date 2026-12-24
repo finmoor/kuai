@@ -133,7 +133,7 @@
       ],
       "complete": true,
       "kind": "dialog",
-      "mark": "d80e973b8d82608d",
+      "mark": "4797257495afef9f",
       "state": "present",
       "title": "Hooks"
     },
@@ -149,6 +149,7 @@
         13
       ]
     ],
-    "screen": "terminal"
+    "screen": "terminal",
+    "status": {}
   }
 }

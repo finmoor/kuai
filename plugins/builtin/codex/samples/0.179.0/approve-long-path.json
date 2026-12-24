@@ -158,7 +158,8 @@
       "about": "command",
       "body": [
         "Set-Content -LiteralPath",
-        "'C:\\Users\\user\\AppData\\Local\\Temp\\sample\\aaaaaaaaaaaaaaaa\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\workfolder\\cx\\proj\\c.txt' -Value 'hi' -NoNewline"
+        "'C:\\Users\\user\\AppData\\Local\\Temp\\sample\\aaaaaaaaaaaaaaaa\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\workfolder\\cx\\proj\\c.",
+        "txt' -Value 'hi' -NoNewline"
       ],
       "choices": [
         {
@@ -172,7 +173,8 @@
           "id": "always",
           "key": "p",
           "kind": "always",
-          "label": "Yes, and don't ask again for commands that start with `Set-Content -LiteralPath \"C:\\\\Users\\\\user\\\\AppData\\\\Local\\\\Temp\\\\sample\\\\aaaaaaaaaaaaaaaa\\\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\\\workfolder\\\\cx\\\\proj\\\\c.txt\" -Value hi -NoNewline`"
+          "label": "Yes, and don't ask again for commands that start with `Set-Content -LiteralPath \"C:\\\\Users\\\\user\\\\AppData\\\\Local\\\\Temp\\\\sample\\\\aaaaaaaaaaaaaaaa\\\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\\\workfolder\\\\cx\\\\proj\\\\c.txt\" -Value hi -NoNewline`",
+          "scope": "Set-Content -LiteralPath \"C:\\\\Users\\\\user\\\\AppData\\\\Local\\\\Temp\\\\sample\\\\aaaaaaaaaaaaaaaa\\\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\\\workfolder\\\\cx\\\\proj\\\\c.txt\" -Value hi -NoNewline *"
         },
         {
           "id": "deny",
@@ -182,9 +184,9 @@
         }
       ],
       "complete": true,
-      "detail": "Environment: local\nReason: May I create c.txt in the workspace as requested?",
+      "detail": "May I create c.txt in the workspace as requested?",
       "kind": "approve",
-      "mark": "4fce9510615fc3e0",
+      "mark": "d323662a271a8220",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -204,6 +206,7 @@
         13
       ]
     ],
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }
