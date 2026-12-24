@@ -90,8 +90,9 @@ pub fn agent_icon(row: &Row, cx: &App) -> Div {
 
 /// 会话的状态（行尾）：未连接、已退出、等待代理，没起来的（标红），要人处理的（等待确认、等待回答），
 /// 有新回复的（主色的点加多久以前），运行中、正在恢复（休眠的终端）、已转交，别的写多久以前有过输出
-/// （休眠的也是：整行淡一半，见 [`Row::dimmed`]）。会话页、仓库页的详情面板都用它。
-pub fn row_status(row: &Row, cx: &App) -> Div {
+/// （休眠的也是：整行淡一半，见 [`Row::dimmed`]）。会话页、仓库页的详情面板都用它。`slim`：地方窄，
+/// 只画图标、点，字让给名字（悬停提示里有）。
+pub fn row_status(row: &Row, slim: bool, cx: &App) -> Div {
     let theme = cx.theme();
     let base = h_flex()
         .flex_none()
@@ -99,25 +100,28 @@ pub fn row_status(row: &Row, cx: &App) -> Div {
         .text_size(ui::text_px(12.))
         .text_color(theme.muted_foreground);
     let icon = |name: IconName| Icon::new(name).size(px(13.)).flex_none();
+    let say = |text: &str| (!slim).then(|| SharedString::from(text.to_string()));
     if !row.online {
-        return base.text_color(ui::tones(cx).dim).child(tr("未连接"));
+        return base
+            .text_color(ui::tones(cx).dim)
+            .children(say(tr("未连接")));
     }
     if !row.alive {
-        return base.child(tr("已退出"));
+        return base.children(say(tr("已退出")));
     }
     // 要运行的命令、对话会话的程序在等主机的代理就绪
     if row.wait.is_some() {
         return base
             .text_color(theme.warning)
             .child(icon(IconName::LoaderCircle))
-            .child(tr("等待代理"));
+            .children(say(tr("等待代理")));
     }
     // 新建的对话没起来
     if row.failed().is_some() {
         return base
             .text_color(theme.danger)
             .child(icon(IconName::TriangleAlert))
-            .child(need_words(row));
+            .children(say(need_words(row)));
     }
     if row.needs() {
         let text = need_words(row);
@@ -128,7 +132,7 @@ pub fn row_status(row: &Row, cx: &App) -> Div {
         return base
             .text_color(theme.warning)
             .child(icon(glyph))
-            .child(text);
+            .children(say(text));
     }
     // 有新回复：主色的点加多久以前（名字加粗，见各处的名字）
     if row.unread() {
@@ -142,18 +146,20 @@ pub fn row_status(row: &Row, cx: &App) -> Div {
                     .rounded_full()
                     .bg(theme.primary),
             )
-            .child(ago(row));
+            .children(say(&ago(row)));
     }
     if row.state == TermState::Running {
         // 原型里是转圈的虚线圈：动画要整个窗口每帧重画，这里画静止的
-        return base.child(icon(IconName::LoaderCircle)).child(tr("运行中"));
+        return base
+            .child(icon(IconName::LoaderCircle))
+            .children(say(tr("运行中")));
     }
     if row.slept.as_ref().is_some_and(|slept| slept.waking) {
         return base
             .child(icon(IconName::LoaderCircle))
-            .child(tr("正在恢复"));
+            .children(say(tr("正在恢复")));
     }
-    base.child(ago(row))
+    base.children(say(&ago(row)))
 }
 
 /// 多久以前：最近一次输出（AI 终端是最近一次干活）离现在多久，没输出过的从开出来算。

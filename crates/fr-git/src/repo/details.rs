@@ -277,7 +277,7 @@ impl RepoView {
                             .truncate()
                             .child(fr_term::term_look::term_name(row, cx)),
                     )
-                    .child(fr_term::term_look::row_status(row, cx))
+                    .child(fr_term::term_look::row_status(row, false, cx))
                     .on_click(
                         cx.listener(move |_, _, _, cx| cx.emit(RepoEvent::Terminal(id.clone()))),
                     )

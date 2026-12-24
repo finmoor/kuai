@@ -128,6 +128,9 @@ impl TermOverview {
                 (None, ..) => tr("已休眠").to_string(),
             });
         }
+        if let Some(mark) = (self.runner_mark(row, cx)).filter(|_| self.slim) {
+            lines.push(mark.tip);
+        }
         if row.named {
             lines.push(tr("自定义名称").to_string());
         }
@@ -151,14 +154,20 @@ impl TermOverview {
     // ---------- 左栏（第五版：仓库一层、会话在下） ----------
 
     /// 行尾鼠标移上去才出现的按钮：盖在状态上（状态这时藏起来）。悬停的样式只在画的时候起作用、
-    /// 不改排版，所以按钮一直占着位置，只是平时不画。
-    pub(super) fn row_actions() -> Div {
+    /// 不改排版，所以按钮一直占着位置，只是平时不画。左栏窄时下面是名字：垫上这一行的底色。
+    fn row_actions(&self, on: bool, cx: &App) -> Div {
+        let theme = cx.theme();
+        let under = theme.sidebar.blend(match on {
+            true => theme.sidebar_accent,
+            false => theme.list_hover,
+        });
         h_flex()
             .absolute()
             .top_0()
             .h(px(ROW_HEIGHT))
             .right(px(6.))
             .gap(px(1.))
+            .when(self.slim, |el| el.bg(under))
             .invisible()
             .group_hover("hub-row", |s| s.visible())
     }
@@ -223,7 +232,7 @@ impl TermOverview {
     /// 出错（红）、有新回复（主色的点加多久以前，离开期间有更新的也算）、运行中，别的写多久以前；主机没
     /// 连着写「未连接」，程序结束了写「已退出」。
     pub(super) fn status_badge(&self, row: &Row, cx: &App) -> Div {
-        fr_term::term_look::row_status(row, cx)
+        fr_term::term_look::row_status(row, self.slim, cx)
     }
 
     /// 在这个仓库里新建定时任务（仓库行的右键菜单）。
@@ -414,15 +423,17 @@ impl TermOverview {
         let tail = h_flex()
             .flex_none()
             .gap(px(9.))
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(px(96.))
-                    .truncate()
-                    .text_size(ui::text_px(12.))
-                    .text_color(dim)
-                    .child(repo.clone()),
-            )
+            .when(!self.slim, |tail| {
+                tail.child(
+                    div()
+                        .flex_none()
+                        .max_w(px(96.))
+                        .truncate()
+                        .text_size(ui::text_px(12.))
+                        .text_color(dim)
+                        .child(repo.clone()),
+                )
+            })
             .children(self.runner_icon(("hub-pinned-in", index), row, cx))
             .child(self.status_badge(row, cx));
         let tall = self.last_line(row, cx).is_some();
@@ -435,7 +446,7 @@ impl TermOverview {
             }))
             .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
             .child(line)
-            .child(Self::row_actions().child(unpin))
+            .child(self.row_actions(on, cx).child(unpin))
             .children(self.aim_line(Spot::Pinned, &slot, cx))
             .context_menu(term_menu(cx.entity().downgrade(), slot, true))
             .into_any_element()
@@ -447,7 +458,11 @@ impl TermOverview {
         runner::mark_on(self.app.read(cx), &row.id.machine, picked)
     }
 
+    /// 左栏里那一行的图标；左栏窄的时候不画，写在提示里。
     fn runner_icon(&self, id: (&'static str, usize), row: &Row, cx: &App) -> Option<AnyElement> {
+        if self.slim {
+            return None;
+        }
         Some(runner::icon(id, &self.runner_mark(row, cx)?, cx))
     }
 
@@ -489,7 +504,7 @@ impl TermOverview {
         let tail = h_flex()
             .flex_none()
             .gap(px(6.))
-            .children(pinned.then(|| {
+            .children((pinned && !self.slim).then(|| {
                 Icon::new(IconName::Pin)
                     .size(px(12.))
                     .flex_none()
@@ -517,7 +532,7 @@ impl TermOverview {
                     .child(self.pick_box(index, &slot, cx)),
             )
             .child(line)
-            .child(Self::row_actions().child(pin).child(end))
+            .child(self.row_actions(on, cx).child(pin).child(end))
             .children(self.aim_line(Spot::Row, &slot, cx))
             .context_menu(term_menu(cx.entity().downgrade(), slot, pinned))
             .into_any_element()

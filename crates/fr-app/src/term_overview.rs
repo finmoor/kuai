@@ -106,6 +106,8 @@ const HEAD_HEIGHT: f32 = 48.;
 const TALL_ROW: f32 = 50.;
 /// 左栏不拖时的宽度
 const SIDE_DEFAULT: f32 = 272.;
+/// 左栏窄于它：会话那一行的图钉、运行环境不画，状态只画图标，让给名字。
+const ROW_SLIM: f32 = 200.;
 /// 固定的终端不在列表里了，等这么久还不在才取消固定：重启时列表里会空一下
 const UNPIN_AFTER: Duration = Duration::from_secs(3);
 
@@ -307,6 +309,8 @@ pub struct TermOverview {
     details_inline: bool,
     /// 右边够宽、归档页的一行里排得下「最后一句话」那一列（每次画的时候按宽度定）
     archive_wide: bool,
+    /// 左栏窄于 [`ROW_SLIM`]（每次画的时候按宽度定）
+    slim: bool,
     /// 详情面板里的改动行数（[`details`]）
     diffstat: details::DiffStats,
     /// 详情面板里插件的面板
@@ -530,6 +534,7 @@ impl TermOverview {
             details_float: false,
             details_inline: true,
             archive_wide: true,
+            slim: false,
             diffstat: details::DiffStats::default(),
             panels,
             lacks,
