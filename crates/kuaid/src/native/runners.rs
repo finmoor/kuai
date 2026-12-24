@@ -34,8 +34,8 @@ use super::{Inner, MISSES, Native, ctx_of, talk};
 use crate::sync::LockExt as _;
 use crate::term::{Procs, Registry};
 
-/// 包好以后最多过这么久终端要开出来
-const HOLD: Duration = Duration::from_secs(180);
+/// 包好以后最多过这么久终端要开出来。新工作树先运行准备命令，最长等半小时；开不成的马上就放手（[`Held`]）
+const HOLD: Duration = Duration::from_secs(3600);
 /// 常驻进程起来以后过一会儿才收拾上次留下的：接回来的终端先登记好
 const SETTLE: Duration = Duration::from_secs(5);
 /// 开着的终端里一直没见它起来的，过这么久当作起来过又退出了：一起来就报错的看不到

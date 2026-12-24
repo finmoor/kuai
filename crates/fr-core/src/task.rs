@@ -17,6 +17,16 @@ use crate::shell::Quote;
 /// 提示词放在哪个环境变量里。
 pub const PROMPT_ENV: &str = "KUAI_TASK_PROMPT";
 
+/// 提示词超过这么多字节的不当参数传：Windows 上整条命令最多三万多字。
+const ARG_MAX: usize = 20_000;
+/// 放进环境变量的最多这么多字节：Linux 上一个变量最多 128 KB，超过的连 shell 都起不来。
+const ENV_MAX: usize = if cfg!(windows) { 30_000 } else { 120_000 };
+
+/// 开终端时带着的提示词（[`PROMPT_ENV`]），太长的不带。
+pub fn prompt_env(prompt: &str) -> Option<(String, String)> {
+    (prompt.len() <= ENV_MAX).then(|| (PROMPT_ENV.to_string(), prompt.to_string()))
+}
+
 /// 终端里的程序看这个环境变量知道自己是哪个定时任务运行的。
 pub const TASK_ENV: &str = "KUAI_TASK";
 
@@ -731,6 +741,14 @@ impl Launch {
             }
             (via, _) => via,
         }
+    }
+
+    /// 带着提示词 `prompt` 时用的：太长的不当参数传，等程序起来以后粘贴。运行完就退出的没法粘贴，照旧。
+    pub fn carrying(mut self, prompt: &str) -> Launch {
+        if prompt.len() > ARG_MAX && !self.exits {
+            self.prompt = PromptVia::Paste;
+        }
+        self
     }
 
     /// 在这种 shell 里送不到提示词：运行结束即退出的程序（`opencode run`）只能在命令行里带上提示词，
@@ -1967,6 +1985,25 @@ mod tests {
             assert_eq!(launch.line(shell), "claude --model fable");
         }
         assert_eq!(launch.prompt_via(Shell::Posix), PromptVia::Arg);
+        // 太长的一律粘贴；答完就退出的只能写在命令里
+        let long = "字".repeat(ARG_MAX / 3 + 1);
+        assert_eq!(
+            launch.clone().carrying("短的").line(Shell::Posix),
+            launch.line(Shell::Posix)
+        );
+        assert_eq!(
+            launch.carrying(&long).line(Shell::Posix),
+            "claude --model fable"
+        );
+        let once = compose(
+            "opencode",
+            Some(Program::OPENCODE),
+            "a/b",
+            "",
+            Confirm::Default,
+        );
+        assert!(once.exits && once.clone().carrying(&long) == once);
+        assert!(prompt_env(&long).is_some() && prompt_env(&"a".repeat(ENV_MAX + 1)).is_none());
         let launch = compose("agy", Some(Program::AGY), "", "", Confirm::Default);
         assert_eq!(launch.line(Shell::PowerShell), "agy");
         assert_eq!(launch.line(Shell::Cmd), "agy");

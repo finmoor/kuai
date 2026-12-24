@@ -34,7 +34,7 @@ use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::schedule::{Schedule, Wall};
 use fr_core::steps::End;
-use fr_core::task::{self, PROMPT_ENV, PromptVia, Shell, TASK_ENV, TERM_KEY_SEPARATOR};
+use fr_core::task::{self, PromptVia, Shell, TASK_ENV, TERM_KEY_SEPARATOR};
 use fr_core::tasks::{
     self, Missed, Outcome, Overlap, Run, Task, TaskFile, TaskOp, Trigger, TrustAsk, TrustState,
 };
@@ -1236,6 +1236,7 @@ impl Tasks {
             }
             Some(boxed) => {
                 let launch = boxed.launch(&task.launch.typed(), own_shell)?;
+                let launch = launch.carrying(&task.prompt);
                 if run.direct {
                     shell = in_shell(task, &launch.line(own_shell));
                 }
@@ -1252,10 +1253,8 @@ impl Tasks {
             let _open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
             // 从 2 起：1.5 里第 1 个是仓库页自己开的
             let key = free_key(&shared.terms.keys(), &key_base, 2);
-            let mut env = vec![
-                (PROMPT_ENV.to_string(), task.prompt.clone()),
-                (TASK_ENV.to_string(), task.id.clone()),
-            ];
+            let mut env = vec![(TASK_ENV.to_string(), task.id.clone())];
+            env.extend(task::prompt_env(&task.prompt));
             env.extend(given.iter().cloned());
             env.extend(boxed.iter().flat_map(|boxed| boxed.env.iter().cloned()));
             let size = Size::new(SIZE.0, SIZE.1);
@@ -1289,8 +1288,9 @@ impl Tasks {
         if run.direct {
             let paste = (task.job.is_none())
                 .then(|| {
-                    let launch = launch.as_ref().unwrap_or(&task.launch);
-                    Paste::of(launch, shell, task.prompt.clone())
+                    let launch = launch.unwrap_or_else(|| task.launch.clone());
+                    let launch = launch.carrying(&task.prompt);
+                    Paste::of(&launch, shell, task.prompt.clone())
                 })
                 .flatten();
             run.pending = paste.is_some();
@@ -1310,6 +1310,7 @@ impl Tasks {
             None => {
                 let launch = crate::proxy::adjust(&task.launch);
                 let launch = crate::hooks::adjust(&launch, &session.cwd);
+                let launch = launch.carrying(&task.prompt);
                 let line = launch.typed_line(shell);
                 (launch, line)
             }
@@ -2255,6 +2256,7 @@ fn direct_shell(task: &Task, cwd: &str) -> Vec<String> {
         Some(job) => job.line().to_string(),
         None => {
             let launch = crate::hooks::adjust(&crate::proxy::adjust(&task.launch), cwd);
+            let launch = launch.carrying(&task.prompt);
             let lifted = crate::launch_env::lift(&launch.command);
             crate::launch_env::typed(&launch.typed_line(shell), &lifted)
         }
@@ -2911,6 +2913,7 @@ pub(crate) fn type_first_now(
         Some(_) => first.launch,
         None => crate::hooks::adjust(&crate::proxy::adjust(&first.launch), &session.cwd),
     };
+    let launch = launch.carrying(&first.prompt);
     let asked = !first.prompt.trim().is_empty();
     // 带第一句话的：Codex 不在启动时问要不要更新（见 `typed_line`）；只运行命令的照原样输入
     let line = match asked && wrapped.is_none() {

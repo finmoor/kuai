@@ -890,7 +890,7 @@ pub(super) fn term_open_slow(
     }
     let mut env = term_env(shared, conn);
     if let Some(first) = &params.launch {
-        env.push((fr_core::task::PROMPT_ENV.to_string(), first.prompt.clone()));
+        env.extend(fr_core::task::prompt_env(&first.prompt));
     }
     let mut boxed = None;
     let opened = repo_vars_launch(&mut params, &shared.workspaces.get()).and_then(|()| {

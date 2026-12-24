@@ -238,6 +238,8 @@ pub struct Args {
     /// 思考深度写在模型名末尾（`gemini-4-hydrogen-high`），这样的模型不再单加深度
     pub effort_in_name: bool,
     pub prompt: PromptArg,
+    /// 后面能跟几个值的参数（`--add-dir 甲 乙`）
+    pub many: &'static [&'static str],
     /// kuaid 替人输入时多加的（界面上「将运行」不写）
     pub typed: &'static str,
     /// 模型列表
@@ -991,6 +993,7 @@ fn note(registry: &mut Registry, host: &str, hosted: &Hosted) {
                     None => PromptArg::Flag(keep(flag)),
                 },
             },
+            many: &[],
             typed: "",
             models: Models::Plugin,
             common: &[],
@@ -1298,6 +1301,17 @@ static SPECS: [Spec; 17] = [
                 },
                 effort_in_name: false,
                 prompt: PromptArg::Dashes,
+                many: &[
+                    "--add-dir",
+                    "--allowedTools",
+                    "--allowed-tools",
+                    "--betas",
+                    "--disallowedTools",
+                    "--disallowed-tools",
+                    "--file",
+                    "--mcp-config",
+                    "--tools",
+                ],
                 typed: "",
                 models: Models::ClaudeAliases,
                 common: &["fable", "opus", "sonnet", "haiku"],
@@ -1398,6 +1412,7 @@ static SPECS: [Spec; 17] = [
                 },
                 effort_in_name: false,
                 prompt: PromptArg::Dashes,
+                many: &["-i", "--image"],
                 // 不在启动时问要不要更新：Windows 上粘贴提示词后的回车会选中「更新」，Linux 上没人回答
                 // 就一直停在那里
                 typed: "-c check_for_update_on_startup=false",
@@ -1481,6 +1496,7 @@ static SPECS: [Spec; 17] = [
                 model: ModelArg::Run,
                 effort_in_name: false,
                 prompt: PromptArg::Equals("--prompt"),
+                many: &[],
                 typed: "",
                 models: Models::OpenCode,
                 common: &["openai/gpt-6.2-sol"],
@@ -1591,6 +1607,7 @@ static SPECS: [Spec; 17] = [
                 effort_in_name: true,
                 // 交互运行第一条消息、之后留在会话里
                 prompt: PromptArg::Flag("-i"),
+                many: &[],
                 typed: "",
                 models: Models::Agy,
                 common: &[],
@@ -1649,6 +1666,7 @@ static SPECS: [Spec; 17] = [
                 effort_in_name: false,
                 // 交互运行第一条消息、之后留在会话里
                 prompt: PromptArg::Flag("-i"),
+                many: &[],
                 typed: "",
                 models: Models::QwenSettings,
                 common: &[],
@@ -1706,6 +1724,7 @@ static SPECS: [Spec; 17] = [
                 },
                 effort_in_name: false,
                 prompt: PromptArg::Dashes,
+                many: &[],
                 typed: "",
                 models: Models::Plugin,
                 common: &[],
