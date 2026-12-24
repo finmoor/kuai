@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -18,6 +19,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -84,6 +87,8 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.ClipEntry
@@ -114,7 +119,6 @@ import io.github.finmoor.kuai.core.CommandPlace
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.MdBlock
 import io.github.finmoor.kuai.core.TermPhase
-import io.github.finmoor.kuai.core.WorkOpen
 import io.github.finmoor.kuai.core.effortName
 import io.github.finmoor.kuai.front.Activity
 import io.github.finmoor.kuai.front.ActivityKind
@@ -162,12 +166,17 @@ private class ChatFeed(private val app: Kuai, private val host: String, private 
     /** 交出去、还不知道成没成的：第几次 → 带的图片 */
     private val sending = HashMap<UInt, List<Picked>>()
 
-    /** 发 [text] 和图片；没发成的退回草稿里（这一页关掉了也退）。 */
+    // 发消息、回答：没成的，写的字和图片退回草稿里（这一页关掉了也退）
     fun send(handle: ChatHandle, text: String, images: List<Picked>) {
         val turn = ++turns
         sending[turn] = images
         handle.send(turn, text, images.map { it.input })
     }
+
+    fun answer(handle: ChatHandle, ask: String, choice: String, text: String) = handle.answer(++turns, ask, choice, text)
+
+    /** [typed]：里面在输入框写的。 */
+    fun answer(handle: ChatHandle, ask: String, answers: List<List<String>>, typed: String) = handle.answerQuestions(++turns, ask, answers, typed)
 
     override fun rowsChanged(from: UInt, rows: List<ChatRow>) {
         this.rows.update { it.take(from.toInt()) + rows }
@@ -191,7 +200,7 @@ private class ChatFeed(private val app: Kuai, private val host: String, private 
 
     override fun unsent(turn: UInt, text: String, message: String, swap: Boolean) {
         main.post {
-            ChatDrafts.restore("$host/$id", text)
+            if (text.isNotEmpty()) ChatDrafts.restore("$host/$id", text)
             sending.remove(turn)?.let { imagesOf("$host/$id").addAll(0, it) }
             say(message, swap, text)
         }
@@ -206,7 +215,7 @@ private class ChatFeed(private val app: Kuai, private val host: String, private 
         val title = app.board.titleOf(host, id)
         app.note.value = when (title) {
             null -> DeskNote(host, message, bad = true, copy = lost)
-            else -> DeskNote(host, title, message, bad = true, rest = opening(WorkOpen.Session(id)))
+            else -> DeskNote(host, title, message, bad = true, follow = Follow.Session(host, id))
         }
     }
 
@@ -238,6 +247,39 @@ private val StepView.key: String
         is StepView.Say -> key
         is StepView.Note -> key
     }
+
+/**
+ * 确认刚来、刚收起、刚换了一件的半秒里，发送、停止和卡片上的按钮不收点击：手指是冲着原来在那儿的去的（同网页）。
+ * 按下的时候还没换的，松手也不收。
+ */
+private class Calm {
+    private var ask: String? = null
+    private var since = 0L
+    private var down = 0L
+
+    /** 现在等的是哪一件确认，没有是空的。 */
+    fun see(now: String?) {
+        if (now == ask) return
+        ask = now
+        since = SystemClock.uptimeMillis()
+    }
+
+    /** 记下手指是什么时候按下的。 */
+    val watch = Modifier.pointerInput(Unit) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            down = SystemClock.uptimeMillis()
+            while (awaitPointerEvent(PointerEventPass.Final).changes.any { it.pressed }) Unit
+            down = 0
+        }
+    }
+
+    /** 点了：收的才做。不是手指点的（读屏）看现在。 */
+    fun take(act: () -> Unit) {
+        val at = if (down > 0) down else SystemClock.uptimeMillis()
+        if (at - since >= 500) act()
+    }
+}
 
 /** 各会话输入框旁没发出去的图片（主机/会话 → 图片）。 */
 private val pendingImages = HashMap<String, SnapshotStateList<Picked>>()
@@ -495,6 +537,8 @@ fun ChatBody(
     }
     val live = phase is TermPhase.Live
     val ask = info?.asks?.firstOrNull()
+    val calm = remember(host, id) { Calm() }
+    calm.see(ask?.id)
     var sheet by remember(host, id) { mutableStateOf<ChatSheet?>(null) }
     // 一条消息、回复的菜单；归档的、定时任务的运行不是会话，没有插件的命令
     val session = if (run || outside != null || id.startsWith("archive:")) "" else id
@@ -630,10 +674,10 @@ fun ChatBody(
         // 光标在查找栏里、输入法弹着：输入框收起，留给对话
         if (still || find?.typing == true && WindowInsets.isImeVisible) return@Column
         // 横屏时和对话一样限宽居中
-        Column(Modifier.wide()) {
+        Column(Modifier.wide().then(calm.watch)) {
             if (ask != null && info != null) {
                 // 换了一件：确认框、点开的都不留给它
-                key(ask.id) { AskDock(ask, info!!.agent, live, draft, handle, onTerminal) { draft = "" } }
+                key(ask.id) { AskDock(ask, info!!.agent, live, draft, feed, handle, calm, onTerminal) { draft = "" } }
             }
             // 等确认时收起：输入框这时用来写拒绝的说明
             val now = info
@@ -659,7 +703,7 @@ fun ChatBody(
                 },
                 images = images,
                 busy = working,
-                onSend = send@{
+                onSend = { calm.take(send@{
                     val said = draft.trim()
                     // 插件的命令：不发给程序，做成了清掉这一条，没成的留着
                     val typed = if (ask == null && desk != null && said.startsWith("/")) {
@@ -678,7 +722,7 @@ fun ChatBody(
                     // 让人选一样的卡片（登录、打开链接）：输入框照常发消息，不当拒绝的原因
                     val deny = (ask?.kind as? AskViewKind.Approve)?.takeUnless { it.custom }?.deny
                     if (ask != null && deny != null && draft.isNotBlank()) {
-                        handle.answer(ask.id, deny.id, draft.trim())
+                        feed.answer(handle, ask.id, deny.id, draft.trim())
                     } else {
                         feed.send(handle, draft.trim(), images.toList())
                         images.clear()
@@ -688,8 +732,8 @@ fun ChatBody(
                     scope.launch {
                         if (list.layoutInfo.totalItemsCount > 0) list.scrollToItem(list.layoutInfo.totalItemsCount - 1)
                     }
-                },
-                onStop = { handle.stop() },
+                }) },
+                onStop = { calm.take { handle.stop() } },
             )
         }
     }
@@ -1488,7 +1532,9 @@ private fun AskDock(
     agent: String,
     enabled: Boolean,
     draft: String,
+    feed: ChatFeed,
     handle: ChatHandle,
+    calm: Calm,
     onTerminal: (() -> Unit)?,
     onAnswered: () -> Unit,
 ) {
@@ -1496,7 +1542,7 @@ private fun AskDock(
     // 提问选了的：第几题 → 选项（null 是「其他」，用输入框里的字）
     val picks = remember(ask.id) { mutableStateMapOf<Int, List<String?>>() }
     val fileOpen = remember(ask.id) { mutableStateMapOf<String, Boolean>() }
-    val answer = { choice: ChoiceView -> handle.answer(ask.id, choice.id, "") }
+    val answer = { choice: ChoiceView -> calm.take { feed.answer(handle, ask.id, choice.id, "") } }
     // 浮在对话上的一张卡片：等待色的边，外面一圈淡淡的光
     val card = RoundedCornerShape(22.dp)
     Column(
@@ -1563,20 +1609,24 @@ private fun AskDock(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(stringResource(R.string.skip), primary = false, enabled = enabled, modifier = Modifier.weight(1f)) {
-                        handle.answerQuestions(ask.id, kind.questions.map { emptyList() })
+                        calm.take { feed.answer(handle, ask.id, kind.questions.map { emptyList() }, "") }
                     }
                     Button(stringResource(R.string.submit), primary = true, enabled = enabled, modifier = Modifier.weight(1f)) {
-                        val answers = kind.questions.indices.map { q ->
-                            val picked = picks[q].orEmpty()
-                            when {
-                                picked.isNotEmpty() -> picked.map { it ?: draft.trim() }
-                                // 没有选项、只能自己写的题：输入框里的字
-                                kind.questions[q].options.isEmpty() && draft.isNotBlank() -> listOf(draft.trim())
-                                else -> emptyList()
+                        calm.take {
+                            val said = draft.trim()
+                            val answers = kind.questions.indices.map { q ->
+                                val picked = picks[q].orEmpty()
+                                when {
+                                    picked.isNotEmpty() -> picked.map { it ?: said }
+                                    // 没有选项、只能自己写的题：输入框里的字
+                                    kind.questions[q].options.isEmpty() && said.isNotEmpty() -> listOf(said)
+                                    else -> emptyList()
+                                }
                             }
+                            val used = answers.any { list -> said in list }
+                            feed.answer(handle, ask.id, answers, if (used) said else "")
+                            if (used) onAnswered()
                         }
-                        handle.answerQuestions(ask.id, answers)
-                        if (answers.any { list -> list.any { it == draft.trim() } }) onAnswered()
                     }
                 }
             }

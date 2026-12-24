@@ -48,6 +48,8 @@
     <string name="pair_try_failed">Test connection failed</string>
     <string name="legacy_hosts_body">Hosts added one by one in an older version are no longer used. Remove this phone in Kuai on your computer (Settings → Phone), then add it again.</string>
     <string name="new_session">New session</string>
+    <string name="session_started">Session started</string>
+    <string name="session_not_started">Could not start the session</string>
     <string name="yesterday_at">Yesterday %1$s</string>
     <string name="back">Back</string>
     <string name="term_wide">%1$d columns (desktop)</string>

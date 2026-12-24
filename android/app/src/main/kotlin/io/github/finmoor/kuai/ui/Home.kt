@@ -94,6 +94,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 @Composable
@@ -294,9 +295,38 @@ fun App(app: Kuai) {
             leaveAll(to.host)
             if (desk?.host != to.host) return@LaunchedEffect
             desk.nav.pages.clear()
-            desk.scope.launch { desk.settle(to.name, to.rest) }
+            when (to) {
+                is Follow.Session -> openAt(to.host, to.id)
+                is Follow.New -> newOn = to.host
+                is Follow.Work -> desk.scope.launch { desk.settle(to.name, to.rest) }
+            }
         }
         app.follow.value = null
+    }
+    // 新会话开成了、没开成：新建页在眼前的打开它、写原因，离开了的在提示里说。开成了那一页写着的才清掉
+    val starts by app.starts.collectAsState()
+    var onNew by remember { mutableStateOf<String?>(null) }
+    val started = stringResource(R.string.session_started)
+    val notStarted = stringResource(R.string.session_not_started)
+    LaunchedEffect(starts, onNew) {
+        starts.forEach { (at, start) ->
+            val session = start.id
+            if (session != null) {
+                app.starts.update { it - at }
+                drafts.removeState("new/$at")
+                if (newOn == at) newOn = null
+                if (onNew == at) {
+                    openHost = at
+                    openId = session
+                } else {
+                    val said = start.text.lineSequence().first().take(80)
+                    app.note.value = DeskNote(at, started, said, follow = Follow.Session(at, session))
+                }
+            } else if (start.error != null && !start.told) {
+                start.told = true
+                if (onNew != at) app.note.value = DeskNote(at, notStarted, start.error, bad = true, follow = Follow.New(at))
+            }
+        }
     }
     CompositionLocalProvider(LocalDesk provides desk) { Box(Modifier.fillMaxSize().background(kuai.bg)) {
         val id = openId
@@ -359,16 +389,19 @@ fun App(app: Kuai) {
                     }
                 }
             }
-            core != null && newOn == host.id -> NewSessionScreen(
-                core,
-                host,
-                onClose = { newOn = null },
-                onStarted = {
-                    newOn = null
-                    openHost = host.id
-                    openId = it
-                },
-            )
+            core != null && newOn == host.id -> {
+                DisposableEffect(host.id) {
+                    onNew = host.id
+                    onDispose { onNew = null }
+                }
+                // 关掉、点了通知离开的，写着的都留着
+                drafts.SaveableStateProvider("new/${host.id}") {
+                    NewSessionScreen(core, host, starts[host.id]) {
+                        newOn = null
+                        app.starts.update { now -> now.filterNot { it.key == host.id && !it.value.busy } }
+                    }
+                }
+            }
             core != null && taskOpen != null && taskHost == host.id && tasks[host.id]?.any { it.id == taskOpen } == true -> {
                 val task = tasks[host.id]!!.first { it.id == taskOpen }
                 val run = task.runs.firstOrNull { it.id == runOpen }
@@ -416,16 +449,32 @@ fun App(app: Kuai) {
                     else -> ArchivesScreen(list, onBack = { archivesOn = null }) { archiveGroup = it.id() }
                 }
             }
-            core != null && sshAddOn == host.id -> RemoteFormScreen(
-                core,
-                host,
-                sshPages[host.id],
-                sshEdit,
-                sshPrefill,
-                onClose = { sshAddOn = null },
-            ) {
-                sshAddOn = null
-                openRemote(host.id, it.host, it.term)
+            core != null && sshAddOn == host.id -> {
+                val form = @Composable { done: () -> Unit ->
+                    RemoteFormScreen(
+                        core,
+                        host,
+                        sshPages[host.id],
+                        sshEdit,
+                        sshPrefill,
+                        onClose = { sshAddOn = null },
+                        onSaved = {
+                            done()
+                            sshAddOn = null
+                        },
+                    ) {
+                        done()
+                        sshAddOn = null
+                        openRemote(host.id, it.host, it.term)
+                    }
+                }
+                // 添加的写到一半离开了留着，存下了才清；编辑的每次照主机上的
+                if (sshEdit.isEmpty()) {
+                    val at = "sshadd/${host.id}/$sshPrefill"
+                    drafts.SaveableStateProvider(at) { form { drafts.removeState(at) } }
+                } else {
+                    form {}
+                }
             }
             core != null && sshWeb != null && sshTermHost == host.id -> {
                 val one = sshWeb!!

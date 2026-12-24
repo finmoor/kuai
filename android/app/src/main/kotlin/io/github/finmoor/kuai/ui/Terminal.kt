@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.Screen
 import io.github.finmoor.kuai.core.SendFile
 import io.github.finmoor.kuai.core.SendListener
@@ -201,7 +202,12 @@ private fun StillBody(host: String, key: String, cover: (@Composable () -> Unit)
     val feed = remember(host, key) { TermFeed() }
     var handle by remember(host, key) { mutableStateOf<TermHandle?>(null) }
     var error by remember(host, key) { mutableStateOf<String?>(null) }
-    LaunchedEffect(host, key) {
+    // 没取到的，重新连上以后再取
+    val hosts by (LocalContext.current.applicationContext as Kuai).board.hosts.collectAsState()
+    val live = hosts.orEmpty().any { it.id == host && it.status is HostStatus.Connected }
+    LaunchedEffect(host, key, live) {
+        if (handle != null || error != null && !live) return@LaunchedEffect
+        error = null
         withContext(Dispatchers.IO) { runCatching { open(feed) } }
             .fold({ handle = it }, { error = it.reason() })
     }

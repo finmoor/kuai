@@ -12,6 +12,7 @@ import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.FormView
 import io.github.finmoor.kuai.core.JobView
 import io.github.finmoor.kuai.core.Listener
+import io.github.finmoor.kuai.core.NewRequest
 import io.github.finmoor.kuai.core.PluginPlaces
 import io.github.finmoor.kuai.core.PromptView
 import io.github.finmoor.kuai.core.SshPage
@@ -26,7 +27,11 @@ import kotlinx.coroutines.flow.StateFlow
 import io.github.finmoor.kuai.ui.DeskNote
 import io.github.finmoor.kuai.ui.Follow
 import io.github.finmoor.kuai.ui.TalkBook
+import io.github.finmoor.kuai.ui.call
+import io.github.finmoor.kuai.ui.reason
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 /** Rust 核心推来的主机和会话列表（在 Rust 的线程上写，界面收集）。 */
 class Board : Listener {
@@ -124,6 +129,14 @@ class Board : Listener {
     }
 }
 
+/** 按了「开始」的新建会话：都是空的是正在开。开成了是会话的编号，没开成写原因。 */
+class Start(val id: String? = null, val error: String? = null, val text: String = "") {
+    val busy get() = id == null && error == null
+
+    /** 没开成的写过原因了（新建页上、提示里） */
+    var told = false
+}
+
 /** 点了通知要打开的：主机上的会话，或者定时任务的一次运行（[task]、[run] 不为空时）。 */
 data class OpenRequest(val host: String, val session: String, val task: String = "", val run: String = "")
 
@@ -157,6 +170,21 @@ class Kuai : Application() {
 
     /** 提示上点了「打开」：界面切到那台主机以后接着办，办了清掉 */
     internal val follow = MutableStateFlow<Follow?>(null)
+
+    private val scope = MainScope()
+
+    /** 各主机上正在开的新会话（主机 → 那一次）：离开了新建页照样开完，界面收下结果后清掉 */
+    val starts = MutableStateFlow<Map<String, Start>>(emptyMap())
+
+    /** 在主机 `host` 上照 `request` 开一个会话；上一个还没开完的不再开。 */
+    fun startSession(core: Core, host: String, request: NewRequest) {
+        if (starts.value[host]?.busy == true) return
+        starts.update { it + (host to Start()) }
+        scope.launch {
+            val done = call { core.startSession(host, request) }.fold({ Start(id = it, text = request.text) }, { Start(error = it.reason()) })
+            starts.update { it + (host to done) }
+        }
+    }
 
     /** 终端字号（sp）：在终端上双指缩放调，或在设置里加减，记在设置里。 */
     var termFont = TERM_FONT
