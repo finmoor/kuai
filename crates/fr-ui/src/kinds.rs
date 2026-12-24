@@ -1,8 +1,9 @@
 //! 插件带来的步骤、任务种类、运行环境在各处共用的两样：图标，插件不在时写什么、能怎么办。
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use fr_core::tf;
+use fr_core::{offers, tf};
 use fr_front::remote::{RemoteLack, lacking};
 use fr_front::task_edit::KindMark;
 use gpui_kit::assets::IconName;
@@ -36,11 +37,17 @@ pub fn mark(mark: &KindMark, size: f32, color: Hsla) -> AnyElement {
 pub struct Lacks {
     app: Entity<AppState>,
     list: Option<(String, Entity<HostPlugins>, Subscription)>,
+    /// 读到的列表和主机推来的对不上（别处装了、停用了插件）、已经重读过的：哪一样，那时在不在
+    stale: HashMap<String, bool>,
 }
 
 impl Lacks {
     pub fn new(app: Entity<AppState>) -> Self {
-        Self { app, list: None }
+        Self {
+            app,
+            list: None,
+            stale: HashMap::new(),
+        }
     }
 
     /// 主机 `host` 上缺插件 `plugin` 的那一样（`kind` 是 `step`、`job`、`runner`，`id` 是「插件/编号」）写什么、
@@ -69,9 +76,17 @@ impl Lacks {
         id: &str,
         cx: &mut Context<Self>,
     ) -> Option<RemoteLack> {
-        (self.list(host, cx).read(cx).plugins())
-            .map(|plugins| lacking(plugins, kind, plugin, id))
-            .filter(|lack| !lack.text.is_empty())
+        let list = self.list(host, cx);
+        let lack = lacking(list.read(cx).plugins()?, kind, plugin, id);
+        // 在不在照主机推来的，列表只说为什么不在
+        let machine = self.app.read(cx).ssh_machine(host).unwrap_or_default();
+        let has = (offers::anywhere(&machine, kind).iter()).any(|offer| offer.key() == id);
+        if has == lack.text.is_empty() {
+            self.stale.remove(id);
+        } else if self.stale.insert(id.to_string(), has) != Some(has) {
+            cx.defer(move |cx| list.update(cx, |list, cx| list.load(cx)));
+        }
+        (!has).then_some(lack).filter(|lack| !lack.text.is_empty())
     }
 
     /// 主机 `host` 上插件 `plugin` 的版本；没装、列表还没读到的是空的。

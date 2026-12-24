@@ -308,15 +308,18 @@ pub fn modes_section(
                 .child(tr("模式")),
         )
         .child(segs)
-        .child(div().mt(px(9.)).text_size(fonts::chat_px(14.)).child(name))
-        .child(
-            div()
-                .min_h(px(38.))
-                .text_size(fonts::chat_px(12.5))
-                .line_height(relative(1.5))
-                .text_color(muted)
-                .child(about),
-        )
+        // 不知道是哪种的（按预设的、还没读到）没有可写的
+        .when(!current.is_empty(), |el| {
+            el.child(div().mt(px(9.)).text_size(fonts::chat_px(14.)).child(name))
+                .child(
+                    div()
+                        .min_h(px(38.))
+                        .text_size(fonts::chat_px(12.5))
+                        .line_height(relative(1.5))
+                        .text_color(muted)
+                        .child(about),
+                )
+        })
 }
 
 /// 各家的图标（程序表的 `logo`，和预设里的一样）；没有的画机器人。

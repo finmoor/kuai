@@ -70,14 +70,17 @@ impl ChatView {
         if self.find.is_none() {
             self.start_find("", "", window, cx);
         }
-        if let Some(bar) = &self.find {
-            let input = bar.input.clone();
-            input.update(cx, |input, cx| {
-                input.focus(window, cx);
-                input.select_all(window, cx);
-            });
-        }
+        self.focus_find(window, cx);
         true
+    }
+
+    /// 光标进查找框，选中里面的字：接着打就换掉。
+    fn focus_find(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bar) = &self.find else { return };
+        bar.input.clone().update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
     }
 
     /// 从搜索结果来的：找 `query`，停在 `item` 那一条。还没读到的读到了再找。
@@ -89,11 +92,13 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.start_find(query, item, window, cx);
-        if let Some(bar) = &self.find {
-            let input = bar.input.clone();
-            input.update(cx, |input, cx| input.focus(window, cx));
-        }
+        self.focus_find(window, cx);
         self.recount(cx);
+    }
+
+    /// 光标在查找框里。
+    pub(super) fn in_find(&self, window: &Window, cx: &App) -> bool {
+        (self.find.as_ref()).is_some_and(|bar| bar.input.focus_handle(cx).is_focused(window))
     }
 
     /// 能不能查找：有读到的对话。
@@ -238,7 +243,10 @@ impl ChatView {
                     let Some(bar) = &mut this.find else { return };
                     match found {
                         Ok(found) => bar.find.came(next.turn, found),
-                        Err(err) => bar.find.broke(next.turn, &format!("{err:#}")),
+                        Err(err) => {
+                            bar.find.broke(next.turn, &format!("{err:#}"));
+                            this.reread(cx);
+                        }
                     }
                     this.recount(cx);
                 })

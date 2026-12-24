@@ -260,10 +260,8 @@ async fn 在对话里查找_从快速打开去搜索对话(cx: &mut TestAppConte
     // 点「另有」以外的头一处进去，Ctrl+F 换别的字
     press_key(cx, handle, "enter");
     stopped(cx, handle, &ws, "1 / 5", format!("q{}", MARKS[0])).await;
-    in_window(cx, handle, |window, cx| {
-        window.press("ctrl-a", cx);
-        window.input("第 39 轮", cx);
-    });
+    // 字选着
+    in_window(cx, handle, |window, cx| window.input("第 39 轮", cx));
     stopped(cx, handle, &ws, "1 / 1", "q39".to_string()).await;
     press_key(cx, handle, "escape");
     until(cx, handle, "收了", |window, _| {
@@ -278,17 +276,20 @@ async fn 在对话里查找_从快速打开去搜索对话(cx: &mut TestAppConte
     })
     .await;
 
-    // 看着它时常驻进程重启了：重新连上以后，更早的几条经新的连接读
+    // 看着末尾那一段时常驻进程重启了：重新连上以后，更早的经新的连接读
     press_key(cx, handle, "escape");
     press_key(cx, handle, "escape");
-    until(cx, handle, "回到搜索页", |window, _| {
-        ready(window, ("search-hit", 1usize))
+    until(cx, handle, "回到搜索页", settled("search-cards")).await;
+    in_window(cx, handle, |window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("第 150 轮", cx)
+    });
+    until(cx, handle, "只搜到一处", |window, _| {
+        ready(window, ("search-hit", 0usize)) && !shown(window, ("search-hit", 1usize))
     })
     .await;
-    in_window(cx, handle, |window, cx| {
-        window.click(("search-hit", 1usize), cx)
-    });
-    stopped(cx, handle, &ws, "2 / 5", format!("q{}", MARKS[1])).await;
+    press_key(cx, handle, "enter");
+    stopped(cx, handle, &ws, "1 / 1", "q150".to_string()).await;
     let app = cx.update(|cx| fr_ui::presets::app(cx).unwrap());
     let conn = move |cx: &App| app.read(cx).live_conn(LOCAL);
     let old = cx.update(|cx| conn(cx).unwrap());
@@ -297,7 +298,10 @@ async fn 在对话里查找_从快速打开去搜索对话(cx: &mut TestAppConte
         conn(cx).is_some_and(|new| !std::sync::Arc::ptr_eq(&new, &old))
     })
     .await;
-    press_key(cx, handle, "shift-enter");
+    // 后面没有了：停在最近的前一处；再往后绕到头一处，它在没读来的里面
+    in_window(cx, handle, |window, cx| window.input(WORD, cx));
+    stopped(cx, handle, &ws, "5 / 5", format!("q{}", MARKS[4])).await;
+    press_key(cx, handle, "enter");
     stopped(cx, handle, &ws, "1 / 5", format!("q{}", MARKS[0])).await;
     ui.finish(cx);
 }

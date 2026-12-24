@@ -1863,7 +1863,9 @@ impl TaskPage {
                     )
                 })
         });
-        let place = runner::mark_on(app, machine, task.runner.as_ref()).map(|mark| {
+        // 没单独选的照预设
+        let place = task.runner_in(&fr_ui::presets::all(machine, cx));
+        let place = runner::mark_on(app, machine, place.as_ref()).map(|mark| {
             let tip = mark.tip.clone();
             let said = match mark.label.is_empty() {
                 true => mark.name,

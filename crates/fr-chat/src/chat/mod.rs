@@ -258,6 +258,8 @@ pub struct ChatView {
     transcript: Option<Program>,
     /// 看的是不在 Kuai 里开着、也没归档的对话（[`Self::outside`]）：指哪个对话
     talk: Option<Value>,
+    /// 换过连接：主机重启过的不认「更早的」读到哪了，读不成时重读（[`Self::reread`]）
+    renewed: bool,
     state: State,
     /// 整份到了
     loaded: bool,
@@ -546,6 +548,7 @@ impl ChatView {
             archived,
             transcript,
             talk,
+            renewed: false,
             state: State::default(),
             loaded: false,
             ended: None,
@@ -593,18 +596,26 @@ impl ChatView {
             return;
         }
         self.conn = conn;
-        let Some(agent) = self
-            .transcript
-            .filter(|_| !self.loaded || self.ended.is_some())
-        else {
+        self.renewed = true;
+        if self.loaded && self.ended.is_none() {
             return self.find_again(cx);
-        };
+        }
         self.loaded = false;
         self.ended = None;
+        self.reread(cx);
+        cx.notify();
+    }
+
+    /// 换过连接的重读最后一页，返回读不读；手上的留到读来。
+    fn reread(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(agent) = self.transcript.filter(|_| self.renewed) else {
+            return false;
+        };
+        self.renewed = false;
         let talk = self.talk.as_ref();
         let page = read_page(&self.conn, &self.id.term, talk, true, 0, HISTORY_PAGE);
         self._watch = Self::load_transcript(page, agent, &self.entry.path, cx);
-        cx.notify();
+        true
     }
 
     /// 输入框里的字（界面测试核对用）。
@@ -690,7 +701,7 @@ impl ChatView {
                     }
                 }
                 this.sync_list();
-                this.recount(cx);
+                this.find_again(cx);
                 cx.notify();
             })
             .ok();
@@ -1139,6 +1150,7 @@ impl ChatView {
                         this.state.first = history.first;
                     }
                     Ok(_) => this.older_anchor = None,
+                    Err(_) if this.reread(cx) => return,
                     Err(err) => {
                         this.older_anchor = None;
                         this.notice =
@@ -1680,6 +1692,10 @@ impl ChatView {
             return;
         };
         if self.input.focus_handle(cx).is_focused(window) || self.zoom.is_some() {
+            return;
+        }
+        // 在查找框里打的
+        if self.in_find(window, cx) {
             return;
         }
         cx.stop_propagation();
