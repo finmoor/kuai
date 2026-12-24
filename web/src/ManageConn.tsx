@@ -131,7 +131,6 @@ function ConnFormView(props: {
   /** 存好了：添加时是新的 id */
   onSaved: (saved: Saved, form: ConnForm) => void;
   /** 添加时的「取消」 */
-  onCancel?: () => void;
 }) {
   const adding = !props.id;
   const view = JSON.parse(conn_view(JSON.stringify(props.store), props.id)) as ConnView;
@@ -467,7 +466,6 @@ function ConnFormView(props: {
         busy={busy}
         dirty={dirty}
         onSave={() => void save()}
-        onCancel={props.onCancel}
         onRevert={() => load(props.store)}
         onTest={test}
       />
@@ -494,6 +492,7 @@ export function AddHostDialog(props: { onClose: () => void }) {
   const hello = handshake();
   const [store, setStore] = useState<unknown>(null);
   const [way, setWay] = useState("");
+  const [typed, setTyped] = useState(false);
   const drafts = useRef<AddDrafts<Draft>>({ plug: {} });
   useEffect(() => {
     void live?.call("state.get", {}).then(setStore, (err) => fail(reason(err)));
@@ -510,21 +509,22 @@ export function AddHostDialog(props: { onClose: () => void }) {
     drafts,
     kinds: (busy: boolean) => ways.length > 1 && <ReachKinds ways={ways} now={now} busy={busy} onPick={setWay} />,
     onStore: setStore,
-    onCancel: props.onClose,
   };
   const added = (saved: Saved, name: string) => {
     props.onClose();
     switchHost(via ? `${via}>${saved.id}` : saved.id, name);
   };
   return (
-    <Dialog title={t("添加主机")} onClose={props.onClose} class="mdlg cadd">
-      {store && now ? (
-        <ReachFormView key={now} {...shared} way={now} onSaved={(saved) => added(saved, saved.ops[0]?.server?.name ?? "")} />
-      ) : store ? (
-        <ConnFormView {...shared} onSaved={(saved, form) => added(saved, form.name || form.address)} />
-      ) : (
-        <p class="cmut">{t("正在读取…")}</p>
-      )}
+    <Dialog title={t("添加主机")} onClose={props.onClose} changed={typed} class="mdlg cadd">
+      <div onInput={() => setTyped(true)}>
+        {store && now ? (
+          <ReachFormView key={now} {...shared} way={now} onSaved={(saved) => added(saved, saved.ops[0]?.server?.name ?? "")} />
+        ) : store ? (
+          <ConnFormView {...shared} onSaved={(saved, form) => added(saved, form.name || form.address)} />
+        ) : (
+          <p class="cmut">{t("正在读取…")}</p>
+        )}
+      </div>
     </Dialog>
   );
 }

@@ -18,6 +18,7 @@ use fr_front::runner::{self, RunnerLook, Runners, Runs, Spot};
 use fr_front::task_edit::{
     AskChoice, Filling, KindChoice, Kit, RulesDraft, StepRow, Unit, asks, steps_text,
 };
+use fr_front::task_merge;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -32,6 +33,9 @@ pub struct Draft {
     /// 改的是哪个任务；空的是新建
     #[serde(default)]
     pub id: String,
+    /// 打开时它是什么样：存的时候只把改过的套到最新的那份上
+    #[serde(default)]
+    pub base: Option<Box<Task>>,
     /// 复制的是哪个任务
     #[serde(default)]
     pub copy: String,
@@ -320,6 +324,7 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
     if id.is_empty() {
         return Ok(Draft {
             id: String::new(),
+            base: None,
             copy: String::new(),
             name: String::new(),
             prompt: String::new(),
@@ -367,6 +372,7 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
     };
     Ok(Draft {
         id: task.id.clone(),
+        base: Some(Box::new(task.clone())),
         copy: String::new(),
         name: task.name.clone(),
         prompt: task.prompt.clone(),
@@ -890,14 +896,12 @@ fn new_id(file: &tasks::TaskFile, millis: u64) -> String {
 /// 「保存」要调的（`task.apply`）；缺了、填错了的是 Err。`millis`：现在（1970 年以来的毫秒数，给新任务起 id）。
 pub fn save(board: &Board, draft: &Draft, root: bool, millis: u64) -> Result<Save, Miss> {
     let file = board.task_file();
-    let old = match draft.id.is_empty() {
+    let gone = || Page::Content.miss(tr("任务已在别处删除，请关闭后重新打开"));
+    let now = match draft.id.is_empty() {
         true => None,
-        false => Some(
-            (file.task(&draft.id))
-                .ok_or_else(|| tf!("任务 {id} 不存在", id = draft.id.as_str()))
-                .map_err(|gone| Page::Content.miss(gone))?,
-        ),
+        false => Some(file.task(&draft.id).ok_or_else(gone)?),
     };
+    let old = now.map(|now| draft.base.as_deref().unwrap_or(now));
     let kit = Kit::of(board.machine());
     let ai = draft.job.key.is_empty();
     let name = draft.name.trim().to_string();
@@ -943,23 +947,27 @@ pub fn save(board: &Board, draft: &Draft, root: bool, millis: u64) -> Result<Sav
         true => dir_name(board, draft),
         false => String::new(),
     };
-    let runner = {
-        let look = runner_look(board, draft, &launch, program);
-        if !look.problem.is_empty() {
-            return Err(Page::Content.miss(look.problem));
-        }
-        let presets = board.presets();
-        let own = (presets.iter())
-            .find(|one| ai && one.id == preset.id)
-            .and_then(|one| one.runner.as_ref());
-        match runner::untouched(
-            draft.runner.as_ref(),
-            old.and_then(|old| old.runner.as_ref()),
-        ) {
-            Some(old) => Some(old.clone()),
-            None => Runners::of(board.machine())
-                .pick(draft.runner.as_ref(), own)
-                .map_err(|err| Page::Content.miss(err))?,
+    let runner = match ai || draft.job.key == steps::COMMAND {
+        // 插件的种类没有这一栏：不带
+        false => None,
+        true => {
+            let look = runner_look(board, draft, &launch, program);
+            if !look.problem.is_empty() {
+                return Err(Page::Content.miss(look.problem));
+            }
+            let presets = board.presets();
+            let own = (presets.iter())
+                .find(|one| ai && one.id == preset.id)
+                .and_then(|one| one.runner.as_ref());
+            match runner::untouched(
+                draft.runner.as_ref(),
+                old.and_then(|old| old.runner.as_ref()),
+            ) {
+                Some(old) => Some(old.clone()),
+                None => Runners::of(board.machine())
+                    .pick(draft.runner.as_ref(), own)
+                    .map_err(|err| Page::Content.miss(err))?,
+            }
         }
     };
     // 替程序信任运行的目录：新建的，程序会问信任就替它记着（没人在场时才不会停在确认上）；编辑的
@@ -1009,6 +1017,10 @@ pub fn save(board: &Board, draft: &Draft, root: bool, millis: u64) -> Result<Sav
         on: draft.on.clone(),
     };
     task.follow_steps();
+    // 编辑的这会儿它在别处变了（到点跑过、别处暂停）：只把这次改过的套上去
+    if let (Some(base), Some(now)) = (old, now) {
+        task = task_merge::merge(base, &task, now).map_err(|err| Page::Content.miss(err))?;
+    }
     tasks::check(&task).map_err(|err| Page::Content.miss(err))?;
     let new = old.is_none();
     let id = task.id.clone();
@@ -1428,6 +1440,69 @@ mod tests {
         again.name = "改了名".into();
         let task = saved(&save(&board, &again, false, 1).unwrap());
         assert_eq!(task.runner, host.runner);
+    }
+
+    #[test]
+    fn 换成插件的种类_不带运行环境() {
+        use crate::start::tests::{in_box, with_box};
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let mut board = board();
+        with_box(&mut board, "定时任务换种类的主机");
+        let mut draft = filled(&board);
+        draft.runner = Some(in_box("node:22"));
+        assert!(
+            saved(&save(&board, &draft, false, 1).unwrap())
+                .runner
+                .is_some()
+        );
+        // 这一栏不画了，选过的不算
+        let hosted = json!({ "offers": [
+            { "plugin": "box", "id": "docker", "name": "Docker 容器", "kind": "runner",
+              "fields": [{ "id": "image", "label": "镜像", "kind": "text", "required": true }] },
+            { "plugin": "web", "id": "http", "name": "请求网址", "kind": "job" },
+        ] });
+        let hosted = serde_json::from_value(hosted).unwrap();
+        fr_core::program::hosted("定时任务换种类的主机", &hosted);
+        draft.job = filling("web/http", &[]);
+        assert!(!look(&board, &draft, "dev", false).runner.shown);
+        assert_eq!(saved(&save(&board, &draft, false, 1).unwrap()).runner, None);
+    }
+
+    #[test]
+    fn 编辑的时候别处也改了_各改各的都留着_同一样的写明是哪样() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let mut board = board();
+        let mut task = saved(&save(&board, &filled(&board), false, 42).unwrap());
+        task.rev = 7;
+        let put = |board: &mut Board, task: &Task| {
+            board.set_tasks(&TaskFile {
+                tasks: vec![task.clone()],
+                ..TaskFile::default()
+            })
+        };
+        put(&mut board, &task);
+        // 打开、改了提示词；这会儿别处暂停了它、改了名
+        let mut mine = draft(&board, &task.id).unwrap();
+        let text = serde_json::to_string(&mine).unwrap();
+        mine = serde_json::from_str(&text).unwrap();
+        mine.prompt = "仔细看".into();
+        let mut there = task.clone();
+        (there.rev, there.enabled, there.name) = (9, false, "别处改的名".into());
+        put(&mut board, &there);
+        let done = saved(&save(&board, &mine, false, 99).unwrap());
+        assert_eq!((done.rev, done.enabled), (9, false));
+        assert_eq!(
+            (done.name.as_str(), done.prompt.as_str()),
+            ("别处改的名", "仔细看")
+        );
+        // 两边改了同一样
+        mine.name = "这边改的名".into();
+        let miss = save(&board, &mine, false, 99).unwrap_err();
+        assert_eq!(miss.error, "「名称」已在别处修改，请关闭后重新打开");
+        // 别处删掉了
+        board.set_tasks(&TaskFile::default());
+        let miss = save(&board, &mine, false, 99).unwrap_err();
+        assert_eq!(miss.error, "任务已在别处删除，请关闭后重新打开");
     }
 
     #[test]

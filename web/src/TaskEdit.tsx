@@ -15,7 +15,7 @@ import { Check, Chip, COMMAND, Drop, Label, Lacking, Line, Mark, nextUid, Note, 
 import type { Draft, Filling, Kind, Look, Page } from "./taskParts";
 import { RulesPage, StepsPage } from "./TaskSteps";
 import { hasTriggers, loadTriggers, triggers, type TriggerDraft } from "./triggers";
-import { attempt, autofocus, Dialog, fail, menu, reason, type MenuEntry } from "./ui";
+import { attempt, autofocus, Cancel, Dialog, fail, menu, reason, type MenuEntry, useChanged } from "./ui";
 
 /** 模型一块（核心的 `task_form::ModelsView`）。 */
 interface ModelsView {
@@ -57,6 +57,8 @@ interface Kept {
   page: Page;
   /** 展开着的是哪一步 */
   open: number;
+  /** 去别的页之前就改过 */
+  changed: boolean;
 }
 
 const PAGES: [Page, string, string][] = [
@@ -99,12 +101,12 @@ export function TaskEdit(props: { id?: string; from?: string; repo?: string; cop
       const marked = (list: Filling[]) => list.map((one) => ({ ...one, uid: nextUid() }));
       return { ...draft, before: marked(draft.before), after: marked(draft.after) };
     };
-    const kept = (draft: Draft): Kept => ({ draft, jobs: {}, boxes: {}, trigger: null, page: "content", open: 0 });
+    const kept = (draft: Draft): Kept => ({ draft, jobs: {}, boxes: {}, trigger: null, page: "content", open: 0, changed: false });
     try {
       if (props.copy && !props.id) {
         // 复制：照原任务填好，另起名字（同电脑版「{name} 副本」）
         const draft = fresh(host.task_draft(props.copy));
-        return kept({ ...draft, id: "", copy: props.copy, name: tf("{name} 副本", { name: draft.name }), trust_on_save: true });
+        return kept({ ...draft, id: "", base: null, copy: props.copy, name: tf("{name} 副本", { name: draft.name }), trust_on_save: true });
       }
       return kept(fresh(props.from && !props.id ? host.task_draft_from(props.from, props.repo ?? "") : host.task_draft(props.id ?? "")));
     } catch {
@@ -133,6 +135,8 @@ function Form(props: { first: Kept; host: string; onClose: (saved?: string) => v
   const [busy, setBusy] = useState(false);
   // 「常用」里选的那种（切到「高级」再切回来还是它，同电脑版）
   const [common, setCommon] = useState<Kind>(first.draft.kind === "cron" ? "daily" : first.draft.kind);
+  // 信没信任是问主机问来的，不算改过
+  const changed = useChanged([{ ...draft, untrusted: false }, trigger]) || first.changed;
   useEffect(loadTriggers, [generation.value]);
   const beat = tick.value;
   const look = useMemo(
@@ -198,7 +202,7 @@ function Form(props: { first: Kept; host: string; onClose: (saved?: string) => v
     props.onClose(saved.id);
   };
   const leave = (to: string) => {
-    parked = { at: address(), kept: { draft, jobs, boxes: boxes.current, trigger, page, open } };
+    parked = { at: address(), kept: { draft, jobs, boxes: boxes.current, trigger, page, open, changed } };
     go(to);
   };
 
@@ -245,7 +249,7 @@ function Form(props: { first: Kept; host: string; onClose: (saved?: string) => v
   };
 
   return (
-    <Dialog title={draft.id ? t("编辑定时任务") : t("新建定时任务")} width={920} class="ted-dlg" onClose={() => props.onClose()}>
+    <Dialog title={draft.id ? t("编辑定时任务") : t("新建定时任务")} width={920} class="ted-dlg" changed={changed} closable={!busy} onClose={() => props.onClose()}>
       <div class="ted-box">
         <div class="ted-nav" role="tablist">
           {PAGES.map(([id, icon, name]) => (
@@ -283,9 +287,7 @@ function Form(props: { first: Kept; host: string; onClose: (saved?: string) => v
             {miss.error}
           </div>
         )}
-        <button class="btn" onClick={() => props.onClose()}>
-          {t("取消")}
-        </button>
+        <Cancel disabled={busy} />
         <button class="btn" disabled={busy} onClick={() => void save(true)}>
           <Icon name="play" />
           {t("保存并试运行")}

@@ -381,8 +381,12 @@ impl Task {
         }
     }
 
-    /// 在哪个运行环境里运行：自己说的，没说的照它的预设（`presets` 里的）现在选的；不是 AI 程序的不看预设。
+    /// 在哪个运行环境里运行：自己说的，没说的照它的预设（`presets` 里的）现在选的；不是 AI 程序的不看预设，
+    /// 插件的种类一律在主机上运行。
     pub fn runner_in(&self, presets: &[crate::preset::Preset]) -> Option<crate::runners::Picked> {
+        if self.job.as_ref().is_some_and(|job| job.plugged().is_some()) {
+            return None;
+        }
         let preset = (presets.iter())
             .find(|preset| self.job.is_none() && preset.id == self.preset.id)
             .and_then(|preset| preset.runner.as_ref());
@@ -1753,6 +1757,24 @@ mod tests {
     use super::*;
     use crate::schedule::Time;
     use crate::task::{PromptVia, compose};
+
+    #[test]
+    fn 运行环境_插件的种类在主机上运行() {
+        let mut task = task("t1");
+        task.runner = Some(crate::runners::Picked {
+            runner: "box/docker".into(),
+            ..Default::default()
+        });
+        assert!(task.runner_in(&[]).is_some());
+        task.job = Some(Job::command("make"));
+        assert!(task.runner_in(&[]).is_some());
+        // 编辑框里没有这一栏，以前存着的也不算
+        task.job = Some(Job {
+            job: "web/http".into(),
+            ..Job::default()
+        });
+        assert_eq!(task.runner_in(&[]), None);
+    }
 
     #[test]
     fn 触发器一栏_选了填了收成任务挂着的_插件不在的原样留着() {

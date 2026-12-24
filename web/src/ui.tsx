@@ -1,10 +1,11 @@
 // 到处用的小件：对话框（确认、输入）、出错时的一条提示、点外面就收起的菜单。
 import { signal } from "@preact/signals";
-import type { ComponentChildren } from "preact";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { type ComponentChildren, createContext } from "preact";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ApiError, Disconnected } from "./conn";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { losable } from "./leave";
 
 // ---------- 提示 ----------
 
@@ -435,6 +436,25 @@ export function useTrap(box: { current: HTMLElement | null }): void {
   }, []);
 }
 
+/** 填着的几样 `now` 和打开时不一样了。 */
+export function useChanged(now: unknown): boolean {
+  const text = JSON.stringify(now);
+  const [first] = useState(text);
+  return text !== first;
+}
+
+/** 关掉所在的对话框：改过的先问。 */
+const Quit = createContext<() => void>(() => undefined);
+
+/** 对话框里的「取消」。 */
+export function Cancel(props: { disabled?: boolean }) {
+  return (
+    <button type="button" class="btn" disabled={props.disabled} onClick={useContext(Quit)}>
+      {t("取消")}
+    </button>
+  );
+}
+
 export function Dialog(props: {
   title: string;
   onClose: () => void;
@@ -444,11 +464,21 @@ export function Dialog(props: {
   width?: number;
   /** false：不显示右上角的关闭、Esc 和点外面都不关（进行中的克隆这类） */
   closable?: boolean;
+  /** 填过东西（[`useChanged`]）：点外面不关，Esc、×、「取消」先问要不要放弃（同电脑版 leave.rs） */
+  changed?: boolean;
   class?: string;
 }) {
   // Esc、点外面用最新的关闭条件（不是打开时的）
   const latest = useRef(props);
   latest.current = props;
+  const quit = useCallback(() => {
+    const now = latest.current;
+    if (now.closable === false) return;
+    if (!now.changed) return now.onClose();
+    const ask = { title: t("放弃修改？"), body: t("关闭将丢失未保存的修改。"), action: t("放弃修改"), danger: true };
+    void confirm(ask).then((ok) => ok && latest.current.onClose());
+  }, []);
+  useEffect(() => losable("forms", () => (latest.current.changed ? 1 : 0)), []);
   const box = useRef<HTMLDivElement>(null);
   useTrap(box);
   useEffect(() => {
@@ -457,7 +487,7 @@ export function Dialog(props: {
     const key = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || dialogs[dialogs.length - 1] !== me || latest.current.closable === false) return;
       event.stopPropagation();
-      latest.current.onClose();
+      quit();
     };
     window.addEventListener("keydown", key);
     return () => {
@@ -467,7 +497,7 @@ export function Dialog(props: {
   }, []);
   const closable = props.closable !== false;
   return (
-    <div class="dim" onMouseDown={(event) => closable && event.target === event.currentTarget && props.onClose()}>
+    <div class="dim" onMouseDown={(event) => closable && !props.changed && event.target === event.currentTarget && props.onClose()}>
       <div
         class={`dlg ${props.wide ? "wide" : ""} ${props.class ?? ""}`}
         style={props.width ? { width: `${props.width}px` } : undefined}
@@ -480,12 +510,12 @@ export function Dialog(props: {
         <h3>
           {props.title}
           {closable && (
-            <button class="ib" title={t("关闭")} onClick={props.onClose}>
+            <button class="ib" title={t("关闭")} onClick={quit}>
               <Icon name="x" />
             </button>
           )}
         </h3>
-        {props.children}
+        <Quit.Provider value={quit}>{props.children}</Quit.Provider>
       </div>
     </div>
   );

@@ -8,7 +8,7 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { FormRow, PluginForm, sourceOf, typedOf, type FormCell, type Typed } from "./PluginForm";
 import { call, generation, link, narrow } from "./state";
-import { autofocus, Check, confirm, Dialog, fail, reason } from "./ui";
+import { autofocus, Cancel, Check, confirm, Dialog, fail, reason, useChanged } from "./ui";
 import "./manageNotify.css";
 
 /** `notify.list` 回的；内容只有核心认得，原样传。 */
@@ -102,6 +102,7 @@ function EditDialog(props: { board: Board; id: string; onClose: () => void }) {
   const [waiting, setWaiting] = useState(false);
   const [said, setSaid] = useState<{ good: boolean; text: string } | null>(null);
   const picked = draft.channels.find((one) => one.key === channel);
+  const changed = useChanged([name, channel, typed, kinds]);
 
   /** 填好的收成一个去处，问主机；没填对、没做成的写原因。 */
   const ask = async (method: "notify.set" | "notify.test"): Promise<Board | null> => {
@@ -131,7 +132,7 @@ function EditDialog(props: { board: Board; id: string; onClose: () => void }) {
     props.onClose();
   };
   return (
-    <Dialog title={draft.id ? t("编辑通知渠道") : t("添加通知渠道")} onClose={props.onClose} width={560} class="mdlg ntf">
+    <Dialog title={draft.id ? t("编辑通知渠道") : t("添加通知渠道")} onClose={props.onClose} width={560} closable={!waiting} changed={changed} class="mdlg ntf">
       <div class="ntf-body">
         <div class="pfm">
           <FormRow label={t("种类")}>
@@ -210,9 +211,7 @@ function EditDialog(props: { board: Board; id: string; onClose: () => void }) {
         >
           {t("发送测试通知")}
         </button>
-        <button class="btn" onClick={props.onClose}>
-          {t("取消")}
-        </button>
+        <Cancel disabled={waiting} />
         <button class="btn pri" disabled={waiting} onClick={() => void save()}>
           {draft.id ? t("保存") : t("添加")}
         </button>

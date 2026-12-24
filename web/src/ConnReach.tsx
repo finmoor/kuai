@@ -11,7 +11,7 @@ import { PluginForm, sourceOf, type FormCell, type Typed } from "./PluginForm";
 import { WayIcon, type ReachWay, type ServerWay } from "./ServerList";
 import type { Lack } from "./sshState";
 import { tick } from "./state";
-import { autofocus, Check, Dialog, fail, reason } from "./ui";
+import { autofocus, Cancel, Check, Dialog, fail, reason } from "./ui";
 
 interface ReachForm {
   id: string;
@@ -112,7 +112,6 @@ export function ReachFormView(props: {
   drafts?: { current: AddDrafts<unknown> };
   onStore: (store: unknown) => void;
   onSaved: (saved: Saved) => void;
-  onCancel?: () => void;
 }) {
   const { owner, way, id } = props;
   const { conn, hello } = owner;
@@ -232,7 +231,7 @@ export function ReachFormView(props: {
         <Check label={t("启动时自动连接")} on={form.auto_connect} onChange={(on) => set({ auto_connect: on })} />
       </Advanced>
       {problem && <p class="cproblem">{problem}</p>}
-      <FormButtons adding={adding} busy={busy} dirty={dirty} onSave={() => void save()} onCancel={props.onCancel} onRevert={() => load(props.store)} onTest={test} />
+      <FormButtons adding={adding} busy={busy} dirty={dirty} onSave={() => void save()} onRevert={() => load(props.store)} onTest={test} />
       {testing && <DiagnoseDialog owner={owner} store={props.store} server={testing} saved={false} onClose={() => setTesting(null)} />}
     </div>
   );
@@ -244,7 +243,6 @@ export function FormButtons(props: {
   busy: boolean;
   dirty: boolean;
   onSave: () => void;
-  onCancel?: () => void;
   onRevert: () => void;
   onTest: () => void;
 }) {
@@ -257,9 +255,7 @@ export function FormButtons(props: {
             {busy && <span class="cspin" />}
             {t("连接")}
           </button>
-          <button class="btn" onClick={props.onCancel}>
-            {t("取消")}
-          </button>
+          <Cancel />
         </>
       ) : (
         <>

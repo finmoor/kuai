@@ -1214,15 +1214,14 @@ impl Tasks {
                     id: task.id.clone(),
                     name: task.name.clone(),
                 };
-                // 在运行环境里的，程序由那边找
-                let plan = (shared.native).job_plan(job, &cwd, about, runner.is_none())?;
+                let plan = (shared.native).job_plan(job, &cwd, about)?;
                 (Vec::new(), Some(plan))
             }
             (true, _) => (direct_shell(task, &cwd), None),
         };
         let boxed = match runner {
             Some(picked) => {
-                let boxed = box_task(shared, task, picked, &cwd, program.take(), given)?;
+                let boxed = box_task(shared, task, picked, &cwd, given)?;
                 run.runner = Some(boxed.picked.clone());
                 Some(boxed)
             }
@@ -2198,14 +2197,13 @@ pub(crate) fn check_runner(shared: &Shared, task: &Task, old: Option<&Task>) -> 
     }
 }
 
-/// 请插件把任务要运行的包起来。`plan`：插件带来的任务种类给的；自带的命令类里面用 `sh` 运行，不经用户的 shell。
+/// 请插件把任务要运行的包起来：命令类的里面用 `sh` 运行，不经用户的 shell。
 /// `given`：运行前的步骤给的变量，带进去。
 fn box_task(
     shared: &Shared,
     task: &Task,
     picked: fr_core::runners::Picked,
     cwd: &str,
-    plan: Option<fr_plugin::proto::TerminalPlan>,
     given: &[(String, String)],
 ) -> Result<crate::native::runners::Boxed> {
     let mut env: std::collections::BTreeMap<String, String> = given.iter().cloned().collect();
@@ -2216,19 +2214,14 @@ fn box_task(
         tty: true,
         ..Default::default()
     };
-    match (&task.job, &plan) {
-        (Some(_), Some(plan)) => {
-            env.extend(plan.env.clone());
-            want.argv = plan.argv.clone();
-            want.cwd = &plan.cwd;
-        }
-        (Some(job), None) => {
+    match &task.job {
+        Some(job) => {
             want.argv = match cfg!(windows) {
                 true => direct_shell(task, cwd),
                 false => ["sh", "-c", job.line()].map(String::from).to_vec(),
             }
         }
-        (None, _) => {
+        None => {
             env.extend(crate::launch_env::lift(task.program_command()));
             want.command = &own.command;
             want.program = Program::of_command(task.program_command());
