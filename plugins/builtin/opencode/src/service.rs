@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use fr_plugin::rpc::RpcError;
+use fr_plugin::serve::Reply;
 use serde_json::Value;
 
 use crate::http::Http;
@@ -68,19 +70,23 @@ pub fn version(http: &Http) -> Option<String> {
 }
 
 /// 连上服务。没在运行的：`start` 时起一个（`opencode service start`），不然报错。
-pub fn connect(home: &str, env: &BTreeMap<String, String>, start: bool) -> Result<Http, String> {
+pub fn connect(home: &str, env: &BTreeMap<String, String>, start: bool) -> Reply<Http> {
     let file = state_file(home, env);
     let live = || read(&file).filter(|http| version(http).is_some());
     if let Some(http) = live() {
         return Ok(http);
     }
     if !start {
-        return Err("OpenCode 的后台服务没在运行".into());
+        return Err(
+            RpcError::other("OpenCode 的后台服务未运行").en("The OpenCode service is not running")
+        );
     }
     let mut command = shell("opencode");
     command.args(["service", "start"]).envs(env.iter());
-    let mut child =
-        (command.spawn()).map_err(|err| format!("起不了 OpenCode 的后台服务：{err}"))?;
+    let mut child = command.spawn().map_err(|err| {
+        RpcError::other(format!("无法启动 OpenCode 的后台服务：{err}"))
+            .en(format!("Failed to start the OpenCode service: {err}"))
+    })?;
     let since = Instant::now();
     loop {
         if let Some(http) = live() {
@@ -88,7 +94,8 @@ pub fn connect(home: &str, env: &BTreeMap<String, String>, start: bool) -> Resul
         }
         if since.elapsed() >= START_WAIT {
             let _ = child.kill();
-            return Err("OpenCode 的后台服务没起来".into());
+            return Err(RpcError::other("OpenCode 的后台服务未能启动")
+                .en("The OpenCode service did not start"));
         }
         std::thread::sleep(Duration::from_millis(300));
     }

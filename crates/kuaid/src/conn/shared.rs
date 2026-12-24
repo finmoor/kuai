@@ -266,8 +266,8 @@ impl Shared {
         }
     }
 
-    /// 升级换程序前：在做的 Git 写、正往程序里交的第一句话先做完（各最多等 30 秒，联网的到时取消），不再接新的
-    /// （见 `Operations::drain`、`Starts::halt`）。还没完就报错、照常接，这次不换。
+    /// 升级换程序前：在做的 Git 写、正替人往终端里写的先做完（各最多等 30 秒，联网的到时取消），结果也送到，不再接
+    /// 新的（见 `Operations::drain`、`Starts::halt`）。还没完就报错、照常接，这次不换。
     pub fn drain_writes(&self) -> Result<()> {
         let limit = Duration::from_secs(30);
         if !self.operations.drain(limit) {
@@ -277,7 +277,14 @@ impl Shared {
         if !self.terms.starts().halt(limit) {
             self.terms.starts().go();
             self.operations.reopen();
-            bail!(tr("无法更新：对话的第一句话仍在发送"));
+            bail!(tr("无法更新：仍在向终端输入"));
+        }
+        // 没送到的，那头当没做成，会再发一遍
+        let conns: Vec<_> = self.conns.locked().values().cloned().collect();
+        let until = Instant::now() + Duration::from_secs(2);
+        for conn in conns {
+            conn.out
+                .drain(until.saturating_duration_since(Instant::now()));
         }
         Ok(())
     }

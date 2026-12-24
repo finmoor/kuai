@@ -1044,6 +1044,7 @@ impl Native {
     /// 额度重置了：关掉程序自己开的菜单，发一句「继续」。
     pub fn go_on(&self, term: &str) -> Result<()> {
         let talk = self.talk(term)?;
+        let _writing = talk.writing();
         if let Some(pending) = talk.pending()
             && let fr_core::agent::AskKind::Approve { choices, .. } = &pending.ask.kind
             && let Some(cancel) =
@@ -1086,7 +1087,7 @@ impl Native {
         text: &str,
         images: &[fr_core::agent::NewImage],
     ) -> Result<fr_core::agent::Sent> {
-        let talk = self.started(term)?;
+        let talk = self.ready(term)?;
         let after = talk.last_said();
         talk.send(&self.attach(text, images)?)?;
         Ok(fr_core::agent::Sent { after })
@@ -1134,7 +1135,7 @@ impl Native {
 
     /// 要往里发话的对话。「新建对话」刚开的、程序还在起（没认出来，界面还没出来，第一句话还没交）：等它，
     /// 最多 [`START_WAIT`]。
-    fn started(&self, term: &str) -> Result<Arc<Talk>> {
+    pub fn ready(&self, term: &str) -> Result<Arc<Talk>> {
         let since = Instant::now();
         let starting = || match self.status(term) {
             Some(status) => status == Status::Starting,
@@ -1162,6 +1163,7 @@ impl Native {
     pub fn answer(&self, answer: &fr_core::agent::Answer) -> Result<()> {
         let message = &answer.message;
         let talk = self.talk(&answer.id)?;
+        let _writing = talk.writing();
         let told = talk.answer(&answer.ask, &answer.choice, message, &answer.answers)?;
         if told || message.trim().is_empty() {
             return Ok(());

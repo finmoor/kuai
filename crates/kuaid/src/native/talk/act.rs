@@ -4,7 +4,7 @@
 //! 对话框和终端的输入框不同步。发话时终端输入框里有没发的字：清掉再发。
 
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -19,7 +19,7 @@ use fr_plugin::version::Version;
 
 use super::{Core, Talk};
 use crate::native::running::Running;
-use crate::term::{Session, Stretch};
+use crate::term::{Session, Stretch, Writing};
 
 /// 等一个成立的判断最多这么久
 const JUDGE: Duration = Duration::from_millis(1500);
@@ -352,8 +352,8 @@ impl Talk {
         method: &str,
         ask: impl FnOnce(At) -> P,
     ) -> Result<()> {
-        let (_, plugin) = self.hands()?;
-        let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
+        let (session, plugin) = self.hands()?;
+        let _acting = self.acting(&session);
         let params = ask(self.at(&self.core(), Group::Screen));
         let _: serde_json::Value =
             (plugin.call(method, &params)).map_err(|err| unsure(&err.said()))?;
@@ -369,6 +369,17 @@ impl Talk {
             None => unsure(tr("该程序暂不支持在对话中操作，请切换到终端")),
         })?;
         Ok((session, plugin))
+    }
+
+    /// 一次只做一个往终端里写的动作；正要换程序的等着（见 [`Session::writing`]）。
+    fn acting(&self, session: &Session) -> (Option<Writing>, MutexGuard<'_, ()>) {
+        let turn = self.acting.lock().unwrap_or_else(|e| e.into_inner());
+        (session.writing(), turn)
+    }
+
+    /// 要接连做几个动作：中间不换程序。
+    pub fn writing(&self) -> Option<Writing> {
+        self.session()?.writing()
     }
 
     /// 人在对话里发话、回答、换选项：接着冒出来的菜单是他自己开的（见 [`super::OWN`]）。
@@ -572,7 +583,7 @@ impl Talk {
         let (plain, images) = super::super::images::split(text);
         let feature = self.default_act("act.send")?;
         let (session, plugin) = self.hands()?;
-        let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
+        let _acting = self.acting(&session);
         let view = self.now(&session, &plugin).ok_or_else(not_seen)?;
         let view = self.at_input(&session, &plugin, view)?;
         let view = self.clear(&session, &plugin, view, feature.clear)?;
@@ -674,7 +685,7 @@ impl Talk {
         let feature = self.default_act("act.interrupt")?;
         let key = (feature.keys.first().cloned()).unwrap_or_else(|| "esc".to_string());
         let (session, plugin) = self.hands()?;
-        let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
+        let _acting = self.acting(&session);
         let view = (self.now(&session, &plugin))
             .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
         let view = self.at_input(&session, &plugin, view)?;
@@ -716,7 +727,7 @@ impl Talk {
         }
         self.default_act("act.answer")?;
         let (session, plugin) = self.hands()?;
-        let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
+        let _acting = self.acting(&session);
         // 人点的时候，那一项写的是什么
         let clicked = {
             let core = self.core();
@@ -1129,7 +1140,7 @@ impl Talk {
             return Ok(());
         }
         let (session, plugin) = self.hands()?;
-        let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
+        let _acting = self.acting(&session);
         self.core().driving = true;
         let mut tall = None;
         let done = self.drive(&session, &plugin, &feature, (id, value), &mut tall);
@@ -1322,7 +1333,7 @@ impl Talk {
         };
         let full = |mode: &Option<String>| id == "mode" && mode.as_deref() == Some(FULL);
         let (session, plugin) = self.hands()?;
-        let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
+        let _acting = self.acting(&session);
         let mut view = (self.now(&session, &plugin))
             .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
         view = self.at_input(&session, &plugin, view)?;

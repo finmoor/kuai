@@ -1,9 +1,11 @@
-//! 替人起的 AI 程序（`crate::conn` 的 `start`）各起到哪一步了：常驻进程升级时交给新程序，接着做。
+//! 替人往终端里写：换程序前先停手（[`Starts::halt`]），写到一半的写完，后面的等着。
 //!
-//! 往终端里写、记下写到哪了是一件事：换程序前先停手（[`Starts::halt`]），写到一半的写完、记好，后面的等着。
+//! 替人起的 AI 程序（`crate::conn` 的 `start`）各起到哪一步了也在这里：常驻进程升级时交给新程序，接着做。
 
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::{Condvar, Mutex};
+use std::marker::PhantomData;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -13,17 +15,38 @@ use crate::sync::{CondvarExt as _, LockExt as _};
 
 #[derive(Default)]
 pub struct Starts {
+    /// 各终端到哪一步了
+    kept: Mutex<HashMap<String, Value>>,
+    gate: Arc<Gate>,
+}
+
+#[derive(Default)]
+struct Gate {
     state: Mutex<State>,
     changed: Condvar,
 }
 
 #[derive(Default)]
 struct State {
-    /// 各终端到哪一步了
-    kept: HashMap<String, Value>,
     halted: bool,
     /// 正在写的有几处
-    acting: usize,
+    writing: usize,
+}
+
+thread_local! {
+    /// 这个线程拿着几个 [`Writing`]：拿着的再拿不用等，不然停手等它写完，它等停手结束
+    static HELD: Cell<usize> = const { Cell::new(0) };
+}
+
+/// 正在替人往终端里写，放掉是写完了。只能在拿到它的线程里放。
+pub struct Writing(Arc<Gate>, PhantomData<*const ()>);
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        HELD.set(HELD.get() - 1);
+        self.0.state.locked().writing -= 1;
+        self.0.changed.notify_all();
+    }
 }
 
 /// 交给新程序的一份（[`super::Frozen::start`]）。
@@ -38,56 +61,59 @@ pub struct Started {
 
 impl Starts {
     pub fn keep(&self, term: &str, step: Value) {
-        self.state.locked().kept.insert(term.to_string(), step);
+        self.kept.locked().insert(term.to_string(), step);
     }
 
     pub fn get(&self, term: &str) -> Option<Value> {
-        self.state.locked().kept.get(term).cloned()
+        self.kept.locked().get(term).cloned()
     }
 
     pub fn all(&self) -> Vec<(String, Value)> {
-        let state = self.state.locked();
-        (state.kept.iter())
+        (self.kept.locked().iter())
             .map(|(term, step)| (term.clone(), step.clone()))
             .collect()
     }
 
     /// 起好了、不起了。
     pub fn done(&self, term: &str) {
-        self.state.locked().kept.remove(term);
+        self.kept.locked().remove(term);
     }
 
-    /// 往终端 `term` 里写：`act` 做完回到了哪一步，都做完了的是 None。正要换程序的等着，换成了就不写了。
-    pub fn act<R>(&self, term: &str, act: impl FnOnce() -> (R, Option<Value>)) -> R {
-        let mut state = self.state.locked();
-        while state.halted {
-            state = self.changed.wait_locked(state);
+    /// 要往终端里写了。正要换程序的等着，换成了就不写了。
+    pub fn writing(&self) -> Writing {
+        let held = HELD.get();
+        let mut state = self.gate.state.locked();
+        while state.halted && held == 0 {
+            state = self.gate.changed.wait_locked(state);
         }
-        state.acting += 1;
-        drop(state);
+        state.writing += 1;
+        HELD.set(held + 1);
+        Writing(self.gate.clone(), PhantomData)
+    }
+
+    /// 替人起程序时往终端 `term` 里写：`act` 做完回到了哪一步，都做完了的是 None。写和记是一件事。
+    pub fn act<R>(&self, term: &str, act: impl FnOnce() -> (R, Option<Value>)) -> R {
+        let _writing = self.writing();
         let (done, step) = act();
-        let mut state = self.state.locked();
-        state.acting -= 1;
+        let mut kept = self.kept.locked();
         match step {
-            Some(step) => state.kept.insert(term.to_string(), step),
-            None => state.kept.remove(term),
+            Some(step) => kept.insert(term.to_string(), step),
+            None => kept.remove(term),
         };
-        drop(state);
-        self.changed.notify_all();
         done
     }
 
     /// 停手，最多等 `limit` 让在写的写完。没等到的是 false。
     pub fn halt(&self, limit: Duration) -> bool {
         let since = Instant::now();
-        let mut state = self.state.locked();
+        let mut state = self.gate.state.locked();
         state.halted = true;
-        while state.acting > 0 {
+        while state.writing > 0 {
             let left = limit.saturating_sub(since.elapsed());
             if left.is_zero() {
                 return false;
             }
-            (state, _) = (self.changed.wait_timeout(state, left))
+            (state, _) = (self.gate.changed.wait_timeout(state, left))
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         true
@@ -95,8 +121,8 @@ impl Starts {
 
     /// 没换成：接着写。
     pub fn go(&self) {
-        self.state.locked().halted = false;
-        self.changed.notify_all();
+        self.gate.state.locked().halted = false;
+        self.gate.changed.notify_all();
     }
 }
 
@@ -120,6 +146,8 @@ mod tests {
                 starts.act("t1", || {
                     begun.store(true, Ordering::SeqCst);
                     std::thread::sleep(Duration::from_millis(300));
+                    // 已经停手了：写着的人自己再拿不等
+                    drop(starts.writing());
                     ((), Some(json!(2)))
                 })
             }

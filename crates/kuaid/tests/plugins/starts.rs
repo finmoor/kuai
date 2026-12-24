@@ -45,7 +45,7 @@ impl Starts {
     }
 
     /// 等到 `term` 里的程序收到了 `text`。
-    fn heard(&self, term: &str, text: &str) {
+    pub(super) fn heard(&self, term: &str, text: &str) {
         let run = |args: &[&str]| self.home.run(args).1;
         self.home.wait_or(
             text,
@@ -576,6 +576,50 @@ fn 正在启动时换成新程序_接着起_第一句话只交一遍() {
     let (term, _) = terms.last().unwrap();
     home.kuai(&["session", "send", term, "第二句"]);
     starts.heard(term, "第二句");
+}
+
+/// 换程序前、换的时候、换好以后都有正在发的。
+#[test]
+fn 发话碰上换程序_报发成了的收到一遍_没报的没有() {
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    let terms: Vec<String> = (0..8)
+        .map(|n| {
+            let open = json!({
+                "agent": "claude", "command": starts.command, "cwd": starts.code,
+                "key": format!("k{n}"), "text": "第一句",
+            });
+            let opened = home.api("chat.open", open);
+            opened["id"].as_str().unwrap().to_string()
+        })
+        .collect();
+    for term in &terms {
+        starts.heard(term, "第一句");
+        home.talking(term, "idle");
+    }
+    let sent: Vec<bool> = std::thread::scope(|scope| {
+        let sends: Vec<_> = (terms.iter().enumerate())
+            .map(|(n, term)| {
+                scope.spawn(move || {
+                    std::thread::sleep(Duration::from_millis(120 * n as u64));
+                    home.run(&["session", "send", term, "第二句"]).0
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(100));
+        home.kuai(&["daemon", "restart", "--yes"]);
+        sends.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    assert!(sent.contains(&true));
+    // 再发一句：前面多交了的，这一句答完以前也答完了
+    for (term, sent) in terms.iter().zip(&sent) {
+        home.talking(term, "idle");
+        home.kuai(&["session", "send", term, "第三句"]);
+        starts.heard(term, "第三句");
+        let said = home.kuai(&["session", "capture", term, "-n", "50"]);
+        let heard = said.matches("收到：第二句").count();
+        assert_eq!(heard, usize::from(*sent), "{term} {sent}：{said}");
+    }
 }
 
 #[test]

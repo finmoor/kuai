@@ -604,6 +604,12 @@ pub(super) fn agent_request(
             spawn(move || {
                 let native = &shared.native;
                 native.spoken(&target);
+                // 程序还在起的先等着：换程序不用等它
+                if method == "chat.send" {
+                    let _ = native.ready(&target);
+                }
+                // 做到一半不换程序，结果也送到了再换（见 `Shared::drain_writes`）
+                let _writing = shared.terms.starts().writing();
                 let result = match method.as_str() {
                     "chat.send" => serde_json::from_value::<agent::Send>(params)
                         .map_err(bad)
