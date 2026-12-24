@@ -205,6 +205,15 @@ impl ImageDiff {
         self.sources.0 == *old && self.sources.1 == *new
     }
 
+    /// 主机重新连上，换了连接：没取到的、正取着的重取。
+    pub(super) fn set_channel(&mut self, channel: Channel, cx: &mut Context<Self>) {
+        self.channel = channel;
+        let lost = |side: &Side| matches!(side, Side::Failed(_) | Side::Loading);
+        if lost(&self.old) || lost(&self.new) {
+            self.reload(cx);
+        }
+    }
+
     /// 重新取两边的图。取回来之前旧的先留着，不闪。
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         let (channel, repo) = (self.channel.clone(), self.repo.clone());

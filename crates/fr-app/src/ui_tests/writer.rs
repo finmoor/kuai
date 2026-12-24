@@ -180,6 +180,36 @@ async fn 写好换进说明框_撤销换回_取消和没登录不动说明(
         "写好的说明"
     )));
 
+    // 正在提交：不能写，写了也是已经提交的
+    let hooks = repo.join(".git").join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\nsleep 2\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(hooks.join("pre-commit"), mode).unwrap();
+    }
+    in_window(cx, handle, |window, cx| window.click("commit", cx));
+    until(cx, handle, "提交着时不能写", |window, _| {
+        !ready(window, "commit-write") && message(window, "写好的说明")
+    })
+    .await;
+    until(cx, handle, "提交好了", |window, _| message(window, "")).await;
+    std::fs::remove_file(hooks.join("pre-commit")).unwrap();
+    std::fs::write(repo.join("a.txt"), "four\n").unwrap();
+    until(cx, handle, "又有改动", |window, _| {
+        find_in(window, "unstaged", FIRST_FILE).is_some()
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.within("unstaged").double_click(FIRST_FILE, cx)
+    });
+    until(cx, handle, "暂存以后又能点", |window, _| {
+        ready(window, "commit-write")
+    })
+    .await;
+
     // 没登录：写着原因，点开「AI 程序」
     fakes.mode(json!({ "login": true }));
     in_window(cx, handle, |window, cx| window.click("commit-write", cx));
@@ -187,10 +217,7 @@ async fn 写好换进说明框_撤销换回_取消和没登录不动说明(
         says(window, "生成失败：Claude Code 未登录") && shown(window, "commit-writing-act")
     })
     .await;
-    assert!(in_window(cx, handle, |window, _| message(
-        window,
-        "写好的说明"
-    )));
+    assert!(in_window(cx, handle, |window, _| message(window, "")));
     in_window(cx, handle, |window, cx| {
         window.click("commit-writing-act", cx)
     });

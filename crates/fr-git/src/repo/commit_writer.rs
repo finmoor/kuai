@@ -81,6 +81,12 @@ impl Writer {
     }
 
     /// 提交了：下面那一行不留。
+    /// 提交成了：正在写的说的是提交过的改动，也不要了。
+    pub(super) fn stop(&mut self) {
+        self.task = None;
+        self.writing = Writing::Idle;
+    }
+
     pub(super) fn clear(&mut self) {
         if !self.busy() {
             self.writing = Writing::Idle;
@@ -132,6 +138,7 @@ impl RepoView {
             None => look(None, writing, &text, ready),
         };
         now.shown &= self.in_progress != Some(InProgress::Merge);
+        now.usable &= self.op.is_none();
         now
     }
 
@@ -165,7 +172,8 @@ impl RepoView {
 
     /// 照要提交的改动写说明，写好了换掉说明框里的。
     fn write_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(conn) = self.writer_conn(cx).filter(|_| !self.writer.busy()) else {
+        let idle = !self.writer.busy() && self.op.is_none();
+        let Some(conn) = self.writer_conn(cx).filter(|_| idle) else {
             return;
         };
         let was = self.draft(cx);

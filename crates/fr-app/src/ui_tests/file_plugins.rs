@@ -175,7 +175,15 @@ async fn 压缩包在树里展开_里面只读_读不了的写原因_开着时�
     cx.wait_for(handle, WAIT, |window, _| shown(window, "file-wrap"))
         .await;
 
-    // 里面的只读：右键没有重命名、删除，F2 不弹框；新建落在压缩包旁边
+    // 里面的只读，写着原因：右键没有重命名、删除，F2 不弹框；新建落在压缩包旁边
+    let why = |window: &Window| {
+        let bar = window.try_find("file-readonly");
+        bar.and_then(|bar| bar.label().map(|label| label.to_string()))
+    };
+    assert_eq!(
+        in_window(cx, handle, |window, _| why(window)).as_deref(),
+        Some("压缩包中的文件只读。")
+    );
     in_window(cx, handle, |window, cx| {
         let at = row(window, "note.txt").unwrap();
         window.right_click(("tree-row", at), cx)

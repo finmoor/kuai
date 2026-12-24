@@ -8,6 +8,7 @@ use fr_core::tf;
 use fr_core::write::{Write, WriteAsk};
 use fr_front::forge::{DraftLook, RequestLine, draft};
 use fr_ui::forge_site::clock;
+use fr_ui::leave::{self, Filling, Leave};
 use fr_ui::{plugin_form, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -60,7 +61,10 @@ pub(super) struct CreateForm {
     bad: Option<SharedString>,
     /// 平台说已经有了的那一个的编号
     had: String,
-    focused: bool,
+    /// 标题不画的时候（已经有打开着的）光标在这：回车才到得了对话框
+    focus: FocusHandle,
+    /// 给过光标了：那时是不是已经有打开着的
+    focused: Option<bool>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -85,18 +89,20 @@ impl RepoView {
 }
 
 fn show(title: String, form: Entity<CreateForm>, window: &mut Window, cx: &mut App) {
+    let view = form.clone();
+    let leave = Leave::new(move |cx| view.read(cx).filling(cx));
     window.open_dialog(cx, move |dialog, window, cx| {
         let room = window.viewport_size().height;
         form.update(cx, |form, cx| form.focus_once(window, cx));
         let busy = form.read(cx).busy();
         let enter = form.clone();
         let footer = form.update(cx, |form, cx| form.footer(cx));
-        dialog
+        leave
+            .on(dialog, cx)
             .title(title.clone())
             .w(px(560.))
             // 正在创建时按 Esc、点外面不关：停不停看「取消」
             .keyboard(!busy)
-            .overlay_closable(!busy)
             .close_button(!busy)
             .on_ok(move |_, window, cx| {
                 enter.update(cx, |form, cx| form.create(window, cx));
@@ -105,6 +111,7 @@ fn show(title: String, form: Entity<CreateForm>, window: &mut Window, cx: &mut A
             .child(
                 div()
                     .id("request-form")
+                    .track_focus(&form.read(cx).focus)
                     .max_h((room - px(210.)).max(px(200.)))
                     .overflow_y_scroll()
                     .child(form.clone()),
@@ -165,22 +172,37 @@ impl CreateForm {
             making: Making::No,
             bad: None,
             had: String::new(),
-            focused: false,
+            focus: cx.focus_handle(),
+            focused: None,
             _subscriptions: subscriptions,
         };
         form.read_draft(window, cx);
         form
     }
 
-    /// 打开时光标在标题里。
+    /// 打开时光标在标题里；已经有打开着的时没有标题，在框上。
     fn focus_once(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !std::mem::replace(&mut self.focused, true) {
-            self.title.focus_handle(cx).focus(window, cx);
+        let had = self.exists(cx).is_some();
+        if self.focused.replace(had) != Some(had) {
+            match had {
+                true => self.focus.focus(window, cx),
+                false => self.title.focus_handle(cx).focus(window, cx),
+            }
         }
     }
 
     fn busy(&self) -> bool {
         !matches!(self.making, Making::No)
+    }
+
+    /// 填到哪了，见 [`Leave`]。
+    fn filling(&self, cx: &App) -> Filling {
+        Filling {
+            changed: self.exists(cx).is_none()
+                && (self.title.read(cx).value() != self.filled.0
+                    || self.body.read(cx).value() != self.filled.1),
+            saving: self.busy(),
+        }
     }
 
     fn take(&mut self, now: Draft) {
@@ -266,7 +288,10 @@ impl CreateForm {
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.exists(cx).is_some() || !self.can_create(cx) {
+        if let Some(line) = self.exists(cx).filter(|_| !self.busy()) {
+            return self.look_at(&line.id, window, cx);
+        }
+        if !self.can_create(cx) {
             return;
         }
         let (Some(now), Some(repo)) = (self.draft.clone(), self.repo.upgrade()) else {
@@ -404,7 +429,11 @@ impl CreateForm {
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         match self.making {
-            Making::No => window.close_dialog(cx),
+            Making::No => {
+                leave::go(self.filling(cx), window, cx, |window, cx| {
+                    window.close_dialog(cx)
+                });
+            }
             Making::Pushing => {
                 self.repo.update(cx, |repo, cx| repo.cancel_op(cx)).ok();
             }
@@ -554,7 +583,7 @@ impl CreateForm {
             Button::new("request-on-web")
                 .ghost()
                 .label(tr("在网页上创建"))
-                .disabled(busy || self.reading.is_some() || self.draft.is_none() || fresh)
+                .disabled(busy || self.reading.is_some() || self.look.is_none() || fresh)
                 .when(fresh, |button| button.tooltip(tr("分支尚未推送")))
                 .on_click(cx.listener(|this, _, window, cx| {
                     let name = this.draft.as_ref().map(|now| now.pushed_as.clone());

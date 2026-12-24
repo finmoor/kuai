@@ -100,9 +100,9 @@ pub(super) struct Changes {
     /// 忽略空白时改动上面写的那句话（少显示了多少行）
     ws_note: Option<SharedString>,
     /// 选中的是图片时的图片对比
-    image: Option<Entity<ImageDiff>>,
+    pub(super) image: Option<Entity<ImageDiff>>,
     /// 选中的文件主机上的插件能预览时，两版预览的对比
-    preview: Option<Entity<PreviewDiff>>,
+    pub(super) preview: Option<Entity<PreviewDiff>>,
     /// 显示的改动可能已经过时（刚做完操作、正在重读），这时不能按块、按行操作
     diff_stale: bool,
     /// 做完写操作就加一：之前发出去的读改动请求回来时不算数，不能把过时标记清掉（不然拿操作前的
@@ -2012,7 +2012,7 @@ impl RepoView {
                 this.app.update(cx, |app, cx| {
                     app.edit_memo(&entry, cx, |memo| memo.remember_message(&used))
                 });
-                this.writer.clear();
+                this.writer.stop();
                 let unchanged = this.changes.message.read(cx).value().as_ref() == sent.as_str();
                 if unchanged {
                     this.changes.clear_message(window, cx);

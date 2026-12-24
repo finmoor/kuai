@@ -343,7 +343,7 @@ pub(super) struct History {
     /// 忽略空白时改动上面写的那句话（少显示了多少行）
     ws_note: Option<SharedString>,
     /// 点开了改动里的一张图片：哪个文件、它的图片对比。有它时右边显示它，不显示全部改动
-    image: Option<(SharedString, Entity<ImageDiff>)>,
+    pub(super) image: Option<(SharedString, Entity<ImageDiff>)>,
     /// 单看着一个插件能预览的文件，不显示全部改动
     single: Option<Single>,
     /// 忽略空白时，不忽略的那份补丁
@@ -359,6 +359,11 @@ pub(super) struct History {
 }
 
 impl History {
+    /// 单看着的那个文件的预览对比。
+    pub(super) fn single_preview(&self) -> Option<Entity<PreviewDiff>> {
+        self.single.as_ref().map(|single| single.preview.clone())
+    }
+
     pub(super) fn new(
         window: &mut Window,
         cx: &mut Context<RepoView>,

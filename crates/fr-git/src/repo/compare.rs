@@ -286,9 +286,9 @@ pub(super) struct Compare {
     /// 忽略空白时改动上面写的那句话（少显示了多少行）
     ws_note: Option<SharedString>,
     /// 选中的是图片时的图片对比
-    image: Option<Entity<ImageDiff>>,
+    pub(super) image: Option<Entity<ImageDiff>>,
     /// 选中的文件主机上的插件能预览时，两版预览的对比
-    preview: Option<Entity<PreviewDiff>>,
+    pub(super) preview: Option<Entity<PreviewDiff>>,
     whole_file: bool,
     /// 只看「对比」引入的改动：两端都是提交时从共同祖先比（`基准...对比`），基准上后来的提交不算
     from_base: bool,

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::plugins::install;
 use super::*;
-use crate::testkit::{find_label, press, until};
+use crate::testkit::{click_top, cut, find_label, press, until};
 
 /// 假的托管平台：读合并请求、检查，创建；令牌填 `old` 的说过期了。
 const YARD: (&str, &str) = (
@@ -358,7 +358,8 @@ async fn 创建合并请求_没推送的先推送_已有的写出是哪个(
         shown(window, "request-had") && ready(window, "ok")
     })
     .await;
-    in_window(cx, handle, |window, cx| window.click("ok", cx));
+    // 回车也是「查看」
+    in_window(cx, handle, |window, cx| window.press("enter", cx));
     until(cx, handle, "对话框收起", |window, cx| {
         crate::testkit::closed(window, cx) && shown(window, "request-detail")
     })
@@ -394,6 +395,120 @@ async fn 创建合并请求_没推送的先推送_已有的写出是哪个(
     until(cx, handle, "顶栏的小牌", |window, _| {
         shown(window, "forge-head")
     })
+    .await;
+
+    // 换来源分支时没读成：不给「在网页上创建」，那是原来那个分支的
+    git(&yard.repo, &["checkout", "-q", "-b", "solo", "main"]);
+    commit(&yard.repo, "solo.txt", "1\n", "推送过的");
+    git(&yard.repo, &["push", "-q", "-u", "origin", "solo"]);
+    let app = cx.update(|cx| cx.global::<crate::windows::Shared>().app.clone());
+    until(cx, handle, "换到 solo", |window, _| {
+        listed(window, "solo") && !shown(window, "forge-head")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("requests-create", cx));
+    until(cx, handle, "能在网页上创建", |window, _| {
+        ready(window, "request-on-web")
+    })
+    .await;
+    // 改过标题：Esc 先问
+    let oks = |count: usize| {
+        move |window: &mut Window, _: &mut gpui_kit::App| window.find_all("ok").len() == count
+    };
+    in_window(cx, handle, |window, cx| window.input("改", cx));
+    in_window(cx, handle, |window, cx| window.press("escape", cx));
+    until(cx, handle, "问要不要放弃", oks(2)).await;
+    in_window(cx, handle, |window, cx| click_top(window, "cancel", cx));
+    until(cx, handle, "接着填", oks(1)).await;
+    in_window(cx, handle, |window, cx| window.click("request-from", cx));
+    // 左栏、详情里也有它，要菜单里的
+    let fresh = |window: &Window| {
+        let menu = gpui_kit::ElementId::from("popup-menu");
+        (window.elements().iter())
+            .find(|one| one.path().contains(&menu) && one.label() == Some("fresh"))
+            .map(|one| one.bounds().center())
+    };
+    until(cx, handle, "来源分支的菜单", |window, _| {
+        fresh(window).is_some()
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        cut(&app, cx);
+        let at = fresh(window).unwrap();
+        press(window, at, MouseButton::Left, cx);
+    });
+    until(cx, handle, "没读成", |window, _| {
+        shown(window, "request-bad")
+    })
+    .await;
+    assert!(!in_window(cx, handle, |window, _| ready(
+        window,
+        "request-on-web"
+    )));
+    in_window(cx, handle, |window, cx| window.click("cancel", cx));
+    until(cx, handle, "又问一次", oks(2)).await;
+    in_window(cx, handle, |window, cx| click_top(window, "ok", cx));
+    until(cx, handle, "对话框收起", crate::testkit::closed).await;
+    ui.local_ready(&app, cx).await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 过滤着时看详情清掉过滤_看改动时去了别的页不拉回来(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    let yard = yard(&ui);
+    ui.kuai(&["forge", "set", &yard.host, "--forge", "yard/lab"]);
+    let (handle, ws) = open_repo(&ui, &yard.repo, cx).await;
+    until(cx, handle, "顶栏的小牌", |window, _| {
+        ready(window, "forge-head") && listed(window, "合并请求")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| click_label(window, "合并请求", cx));
+    until(cx, handle, "合并请求页", |window, _| {
+        listed(window, "!5") && shown(window, "request-detail")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click("request-files", cx);
+        ws.update(cx, |ws, cx| ws.find_commit(window, cx));
+    });
+    in_window(cx, handle, |window, cx| {
+        window.input("另一件事", cx);
+    });
+    until(cx, handle, "过滤过的", |window, _| {
+        listed(window, "!3") && !listed(window, "!5") && listed(window, "other.txt")
+    })
+    .await;
+
+    // 点了改动里的文件，马上去看提交：留在那里
+    in_window(cx, handle, |window, cx| {
+        window.click(("request-file", 0usize), cx);
+        click_label(window, "所有提交", cx);
+    });
+    until(cx, handle, "提交列表", |window, _| {
+        find_label(window, "登录改用手机号").is_some() && !shown(window, "request-detail")
+    })
+    .await;
+    cx.executor().timer(Duration::from_secs(2)).await;
+    assert!(in_window(cx, handle, |window, _| {
+        find_label(window, "登录改用手机号").is_some()
+    }));
+
+    // 小牌上看详情：它不在过滤出来的里面，清掉过滤
+    in_window(cx, handle, |window, cx| window.click("forge-head", cx));
+    until(cx, handle, "卡片的按钮", |window, _| {
+        ready(window, "forge-card-open")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("forge-card-open", cx));
+    until(
+        cx,
+        handle,
+        "列表里有它，看着的是它",
+        |window, _| listed(window, "!5") && listed(window, "!3") && shown(window, "request-detail"),
+    )
     .await;
     ui.finish(cx);
 }

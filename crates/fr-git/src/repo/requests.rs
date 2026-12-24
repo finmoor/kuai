@@ -255,8 +255,17 @@ impl RepoView {
             filter.update(cx, |state, cx| state.set_value("", window, cx));
         }
         let filter = self.requests.filter.read(cx).value();
-        let rows = self.forges.book.list(tab, &filter, clock()).rows;
-        if let Some(at) = rows.iter().position(|one| one.id == line.id) {
+        let find = |filter: &str| {
+            let rows = self.forges.book.list(tab, filter, clock()).rows;
+            rows.iter().position(|one| one.id == line.id)
+        };
+        // 过滤掉了的：清掉过滤框，不然看到的是另一个
+        let at = find(&filter).or_else(|| {
+            let filter = self.requests.filter.clone();
+            filter.update(cx, |state, cx| state.set_value("", window, cx));
+            find("")
+        });
+        if let Some(at) = at {
             let near = ScrollStrategy::Nearest;
             self.requests.scroll.scroll_to_item(at, near);
         }

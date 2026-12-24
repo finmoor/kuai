@@ -1615,6 +1615,8 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let opened = self.files.tabs.iter().find(|tab| tab.id == id);
+        let inside = opened.is_some_and(|tab| self.files.archive_of(&tab.path).is_some());
         let Some(tab) = self.files.tab_mut(id) else {
             return;
         };
@@ -1745,6 +1747,7 @@ impl RepoView {
             },
         };
         let path = tab.path.clone();
+        let readonly = (decoded.readonly).or(inside.then(|| tr("压缩包中的文件只读。")));
         let text: SharedString = decoded.text.into();
         // 已经开着（没有修改，有修改的上面已经提示冲突了）：换内容，光标和滚动的位置尽量留在原处
         if let Some(doc) = tab.text_mut() {
@@ -1755,7 +1758,7 @@ impl RepoView {
             doc.encoding = decoded.encoding;
             doc.bom = decoded.bom;
             doc.crlf = decoded.crlf;
-            doc.readonly = decoded.readonly;
+            doc.readonly = readonly;
             editor.update(cx, |state, cx| {
                 let (cursor, scroll): (Position, _) =
                     (state.cursor_position(), state.scroll_offset());
@@ -1809,7 +1812,7 @@ impl RepoView {
             encoding: decoded.encoding,
             bom: decoded.bom,
             crlf: decoded.crlf,
-            readonly: decoded.readonly,
+            readonly,
             wrap,
             language: label,
             saving: false,
