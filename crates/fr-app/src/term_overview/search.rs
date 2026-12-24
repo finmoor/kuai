@@ -462,9 +462,10 @@ impl TermOverview {
                 if let Some(mark) = &row.task {
                     self.from_search = true;
                     return cx.emit(Go::Run {
-                        machine: term.machine,
                         task: mark.task.clone(),
                         run: mark.run.clone(),
+                        term,
+                        find: (query.to_string(), item.to_string()),
                     });
                 }
                 self.talk_show.insert(term.clone(), true);

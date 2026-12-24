@@ -479,6 +479,11 @@ impl Workspace {
                         this.swap_provider(program, window, cx)
                     }
                     TaskPageEvent::OpenRepo(entry) => this.open_repo_git(entry, window, cx),
+                    TaskPageEvent::Export { talk, title } => {
+                        this.overview.update(cx, |overview, cx| {
+                            overview.export_chat(&talk.machine, &talk.term, title, window, cx)
+                        })
+                    }
                     TaskPageEvent::OpenChat(id) => {
                         this.pending_chat = Some(id.clone());
                         this.open_pending_chat(window, cx);
@@ -567,10 +572,17 @@ impl Workspace {
                         this.show_page(Page::Tasks, window, cx);
                     }
                     Go::Sessions => this.show_terms(window, cx),
-                    Go::Run { machine, task, run } => {
+                    Go::Run {
+                        task,
+                        run,
+                        term,
+                        find,
+                    } => {
                         this.show_page(Page::Tasks, window, cx);
-                        this.tasks_page
-                            .update(cx, |page, cx| page.open_run(machine, task, run, window, cx));
+                        this.tasks_page.update(cx, |page, cx| {
+                            let run = (&*term.machine, &**task, &**run);
+                            page.open_found(run, term.clone(), find.clone(), window, cx)
+                        });
                     }
                     Go::Provider { program } => this.swap_provider(program, window, cx),
                     Go::Host(host) => this.glance_host(host.clone(), window, cx),
@@ -3075,11 +3087,13 @@ impl Workspace {
         }
     }
 
-    /// Ctrl+F：在当前仓库页正看着的东西里找（文件、改动、提交……见 `RepoView::find`），会话页上是在显示着的
-    /// 对话里找。
+    /// Ctrl+F：在当前仓库页正看着的东西里找（文件、改动、提交……见 `RepoView::find`），会话页、定时任务页
+    /// 上是在显示着的对话里找。
     pub fn find_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Terms && !self.showing_settings {
             (self.overview).update(cx, |overview, cx| overview.find_in_talk(window, cx));
+        } else if self.page == Page::Tasks && !self.showing_settings {
+            (self.tasks_page).update(cx, |page, cx| page.find_in_talk(window, cx));
         } else if let Some(tab) = self.active_repo() {
             tab.shown(cx).update(cx, |view, cx| view.find(window, cx));
         }

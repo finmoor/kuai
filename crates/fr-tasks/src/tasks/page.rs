@@ -18,12 +18,14 @@
 //! 挪进会话页（横幅上「打开对话」到那边看它）。
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use fr_channel::Channel;
 use fr_chat::chat::{ChatEvent, ChatView};
 use fr_core::i18n::{tr, trc};
+use fr_core::program::Program;
 use fr_core::schedule::{Schedule, Wall};
 use fr_core::task::PromptVia;
 use fr_core::tasks::{Outcome, Run, RunLook, RunState, Task as TaskDef, TaskOp};
@@ -75,6 +77,8 @@ pub enum TaskPageEvent {
     SwapProvider { program: String },
     /// 在标签页中打开（工作树里有改动的那一次）
     OpenRepo(RepoEntry),
+    /// 「导出…」：导出对话 `talk`（`run:` 加运行的编号），`title` 是默认的文件名
+    Export { talk: TermId, title: String },
     /// 运行的终端里按住 Ctrl 单击了文件、目录：到文件页打开。`path` 相对仓库根，仓库外的是绝对路径；
     /// `at` 是行号、列号（从 1 起）
     OpenFile {
@@ -100,6 +104,16 @@ struct RunChat {
     view: Entity<ChatView>,
     /// 点了回复里仓库中的文件、选了转交
     _events: Subscription,
+}
+
+/// 打开着的那次运行已经结束：AI 程序自己存的对话，只能看（[`ChatView::transcript`]）。和归档一样，读到了
+/// 才盖住存下的画面。
+struct RunTalk {
+    /// `run:` 加运行的编号
+    id: TermId,
+    view: Entity<ChatView>,
+    /// 点了回复里仓库中的文件；读到了
+    _events: [Subscription; 2],
 }
 
 /// 打开着的那次运行已经结束：存下的画面，和归档一样只读显示（[`TerminalView::replay`]）。
@@ -133,6 +147,14 @@ pub struct TaskPage {
     chat: Option<RunChat>,
     /// 在接着聊的对话页里点了「切换到终端」：右边改看它的终端
     chat_raw: Option<TermId>,
+    /// 从「搜索对话」来的：开着的终端显示成对话
+    chat_live: Option<TermId>,
+    /// 那次运行存下的对话；不换成对话、主机没连着时没有
+    talk: Option<RunTalk>,
+    /// 结束了的运行切过看画面还是对话的，编号同 [`RunTalk::id`]；没切过的照设置
+    talk_show: HashMap<TermId, bool>,
+    /// 从「搜索对话」来的，对话还没读到：在里面找什么、停在哪一条
+    find_next: Option<(String, String)>,
     /// 刚点了「继续对话」：对话页建好以后光标进它的输入框
     chat_focus: bool,
     /// 那次运行设了步骤：看着第几步
@@ -209,6 +231,14 @@ fn own_chat(run: &Run, machine: &str) -> Option<TermId> {
     })
 }
 
+/// 结束了的运行存下的对话的编号，向主机读对话、记切换都用它。
+fn talk_id(machine: &str, run: &Run) -> TermId {
+    TermId {
+        machine: machine.to_string(),
+        term: format!("{}{}", fr_core::protocol::RUN_TERM, run.id),
+    }
+}
+
 /// 那次运行的仓库：照运行时记下的（[`Run::repo`]），旧版本的记录没记的用任务现在的。
 pub(crate) fn run_repo<'a>(task: &'a TaskDef, run: &'a Run) -> &'a str {
     match run.repo.is_empty() {
@@ -263,6 +293,10 @@ impl TaskPage {
             screen: None,
             chat: None,
             chat_raw: None,
+            chat_live: None,
+            talk: None,
+            talk_show: HashMap::new(),
+            find_next: None,
             chat_focus: false,
             look: None,
             step: None,
@@ -315,6 +349,7 @@ impl TaskPage {
         self.wait_tick = None;
         self.peek = None;
         self.step = None;
+        self.talk = None;
         cx.notify();
     }
 
@@ -378,11 +413,66 @@ impl TaskPage {
     ) {
         self.selected = Some((machine.to_string(), task.to_string()));
         self.open_run = Some((machine.to_string(), run.to_string()));
-        self.chat_raw = None;
+        (self.chat_raw, self.chat_live) = (None, None);
+        self.find_next = None;
         self.look = None;
         self.sync_run(window, cx);
         self.focus_run(window, cx);
         cx.notify();
+    }
+
+    /// 从「搜索对话」来的：打开那次运行，会话 `term` 显示成对话，在里面找 `query`、停在 `item` 那一条。
+    pub fn open_found(
+        &mut self,
+        (machine, task, run): (&str, &str, &str),
+        term: TermId,
+        (query, item): (String, String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = Some((machine.to_string(), task.to_string()));
+        self.open_run = Some((machine.to_string(), run.to_string()));
+        (self.chat_raw, self.chat_live) = (None, Some(term));
+        self.find_next = Some((query, item));
+        self.look = None;
+        self.sync_run(window, cx);
+        // 停在那一处的，光标已经在查找框里
+        if self.find_next.is_some() {
+            self.focus_run(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 显示着的对话：接着聊的、结束时存下的。
+    fn talk_view(&self) -> Option<Entity<ChatView>> {
+        let on = |_: &()| self.visible && self.open_run.is_some() && self.on_core();
+        Some(()).filter(on)?;
+        let chat = self.chat.as_ref().map(|chat| &chat.view);
+        chat.or(self.talk.as_ref().map(|talk| &talk.view)).cloned()
+    }
+
+    /// Ctrl+F：在显示着的对话里找。
+    pub fn find_in_talk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.talk_view() {
+            view.update(cx, |view, cx| view.open_find(window, cx));
+        }
+    }
+
+    /// 查找条里写的「第几处 / 共几处」、停在哪一条（界面测试核对用）。
+    #[cfg(feature = "test-support")]
+    pub fn found(&self, cx: &App) -> Option<(String, String)> {
+        let look = self.talk_view()?.read(cx).found()?;
+        Some((look.count, look.item))
+    }
+
+    /// 从「搜索对话」来的，对话有了：在里面接着找。
+    fn find_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.talk_view().filter(|_| self.find_next.is_some()) else {
+            return;
+        };
+        if let Some((query, item)) = self.find_next.take() {
+            view.update(cx, |view, cx| view.find_at(&query, &item, window, cx));
+        }
     }
 
     /// 回到任务的详情（「←」、选了别的任务、那次运行结束了）。焦点在终端里的放回这一页。
@@ -391,10 +481,11 @@ impl TaskPage {
             && self.peek.is_none()
             && self.screen.is_none()
             && self.chat.is_none()
+            && self.talk.is_none()
         {
             return;
         }
-        if self.typing(window, cx) {
+        if self.typing(window, cx) || self.in_talk(window, cx) {
             self.focus.focus(window, cx);
         }
         self.drop_run();
@@ -407,6 +498,8 @@ impl TaskPage {
         self.peek = None;
         self.screen = None;
         self.chat = None;
+        self.talk = None;
+        self.find_next = None;
         self.look = None;
         self.step = None;
     }
@@ -435,6 +528,11 @@ impl TaskPage {
         let chat =
             (self.chat.as_ref()).is_some_and(|chat| chat.view.read(cx).contains_focus(window, cx));
         term || chat
+    }
+
+    /// 焦点在存下的对话里（查找条）。
+    fn in_talk(&self, window: &Window, cx: &App) -> bool {
+        (self.talk.as_ref()).is_some_and(|talk| talk.view.read(cx).contains_focus(window, cx))
     }
 
     /// 告诉 [`TermBoard`] 正显示着哪个会话：打开着的那次运行的终端、接着聊的对话（这一页显示着时）。
@@ -480,9 +578,13 @@ impl TaskPage {
         let Some((machine, task, run)) = self.opened(cx) else {
             return self.close_run(window, cx);
         };
+        if self.find_next.is_some() {
+            self.talk_show.insert(talk_id(&machine, &run), true);
+        }
         if !self.visible {
             self.peek = None;
             self.step = None;
+            self.talk = None;
             return;
         }
         let steps = self.steps_of(&machine, &task, &run, cx);
@@ -495,15 +597,21 @@ impl TaskPage {
         }
         let live = run.term.clone().filter(|_| run.ended.is_none());
         let live = live.or_else(|| self.raw_chat(&run, &machine, cx).map(|id| id.term));
+        // 接着聊的对话还在、从「搜索对话」来的开着的终端：右边是它的对话页
+        let chat = match &live {
+            Some(term) => self.live_chat(&machine, term, cx),
+            None => own_chat(&run, &machine),
+        };
+        if self.sync_chat(chat, window, cx) {
+            self.peek = None;
+            self.screen = None;
+            self.talk = None;
+            return self.find_opened(window, cx);
+        }
         let Some(term) = live else {
-            // 接着聊的对话还在：右边是它的对话页
-            if self.sync_chat(&machine, &run, window, cx) {
-                self.peek = None;
-                self.screen = None;
-                return;
-            }
+            let talk = run.transcript(self.wants_talk(&machine, &run, cx));
             let bare = run.detached || !run.screen;
-            if bare && steps.is_empty() {
+            if bare && talk.is_none() && steps.is_empty() {
                 return self.close_run(window, cx);
             }
             if self.typing(window, cx) {
@@ -511,14 +619,14 @@ impl TaskPage {
             }
             self.peek = None;
             // 没有画面的写那一步怎么样
-            if bare {
-                self.screen = None;
-                return;
+            match bare {
+                true => self.screen = None,
+                false => self.load_screen(&machine, &task, &run, window, cx),
             }
-            return self.load_screen(&machine, &task, &run, window, cx);
+            return self.sync_talk(&machine, &task, &run, talk, window, cx);
         };
         self.screen = None;
-        self.chat = None;
+        self.talk = None;
         let id = TermId {
             machine: machine.clone(),
             term,
@@ -584,19 +692,99 @@ impl TaskPage {
         (own && self.board.read(cx).row(&id).is_some()).then_some(id)
     }
 
-    /// 打开着的那次运行有接着聊的对话会话（[`Run::own_chat`]）、它在会话列表里：让对话页接着它，返回
-    /// true。没有、已经结束了（kuaid 过一会儿清掉记录）、主机没连着的返回 false，对话页收起。
-    fn sync_chat(
+    /// 从「搜索对话」来的、那次运行的终端 `term` 连着对话：显示成对话的那个会话。
+    fn live_chat(&self, machine: &str, term: &str, cx: &App) -> Option<TermId> {
+        let id = self.chat_live.as_ref()?;
+        let same = id.machine == machine && id.term == term;
+        let talks = same && (self.board.read(cx).row(id)).is_some_and(|row| row.talk.is_some());
+        talks.then(|| id.clone())
+    }
+
+    /// 结束了的那次运行选的是看对话：切过的照切的，别的照设置（同归档的）。
+    fn wants_talk(&self, machine: &str, run: &Run, cx: &App) -> bool {
+        let default = self.app.read(cx).settings.session_show;
+        (self.talk_show.get(&talk_id(machine, run)).copied())
+            .unwrap_or(default == fr_ui::settings::SessionShow::Chat)
+    }
+
+    /// 顶上的切换：结束了的那次运行在存下的画面和对话之间换。
+    fn toggle_talk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((machine, _, run)) = self.opened(cx) else {
+            return;
+        };
+        let chat = !self.wants_talk(&machine, &run, cx);
+        self.talk_show.insert(talk_id(&machine, &run), chat);
+        self.sync_run(window, cx);
+        cx.notify();
+    }
+
+    /// 打开着的那次运行结束了、要显示 `agent` 自己存的对话：读它（读着、读过的不再读）。`agent` 是空的
+    /// 收起来。
+    fn sync_talk(
         &mut self,
         machine: &str,
+        task: &TaskDef,
         run: &Run,
+        agent: Option<Program>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = talk_id(machine, run);
+        let got = agent.zip(self.board.read(cx).conn(machine));
+        let same = self.talk.as_ref().is_some_and(|talk| talk.id == id);
+        // 断开时读过的留着
+        if same && agent.is_some() {
+            return;
+        }
+        if self.in_talk(window, cx) {
+            self.focus.focus(window, cx);
+        }
+        self.talk = None;
+        let Some((agent, conn)) = got else {
+            return;
+        };
+        let entry = self.run_entry(machine, task, run, cx);
+        let view =
+            cx.new(|cx| ChatView::transcript(conn, id.clone(), entry.clone(), agent, window, cx));
+        // 没选仓库的：对话里的路径不认（文件页是按仓库打开的）
+        let place = !task.in_task_dir();
+        let opens = cx.subscribe(&view, move |_, _, event: &ChatEvent, cx| {
+            if let (true, ChatEvent::OpenFile { path, at, dir }) = (place, event) {
+                cx.emit(TaskPageEvent::OpenFile {
+                    entry: entry.clone(),
+                    path: path.clone(),
+                    at: *at,
+                    dir: *dir,
+                });
+            }
+        });
+        // 读到了就盖上去；之后对话页自己滚、自己画
+        let mut shown = false;
+        let read = cx.observe(&view, move |_, view, cx| {
+            if !std::mem::replace(&mut shown, view.read(cx).transcript_ready()) && shown {
+                cx.notify();
+            }
+        });
+        self.talk = Some(RunTalk {
+            id,
+            view,
+            _events: [opens, read],
+        });
+    }
+
+    /// 让对话页接着会话 `id`（那次运行接着聊的，见 [`Run::own_chat`]），它在会话列表里时返回 true。没有、
+    /// 已经结束了（kuaid 过一会儿清掉记录）、主机没连着的返回 false，对话页收起。
+    fn sync_chat(
+        &mut self,
+        id: Option<TermId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let found = own_chat(run, machine).and_then(|id| {
+        let found = id.and_then(|id| {
             let board = self.board.read(cx);
             let row = board.row(&id)?;
-            Some((id, row.entry, board.conn(machine)?))
+            let conn = board.conn(&id.machine)?;
+            Some((id, row.entry, conn))
         });
         let Some((id, entry, conn)) = found else {
             if self.typing(window, cx) {
@@ -619,6 +807,7 @@ impl TaskPage {
             window,
             move |this, _, event: &ChatEvent, window, cx| match event {
                 ChatEvent::ShowTerminal => {
+                    this.chat_live = None;
                     this.chat_raw = Some(chat_id.clone());
                     this.sync_run(window, cx);
                     this.focus_run(window, cx);
