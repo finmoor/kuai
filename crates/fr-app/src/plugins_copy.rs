@@ -161,9 +161,11 @@ impl CopyDialog {
             self.started = true;
             target.state = State::Copying;
             let ask = self.from.plugin_copy(&self.host, &self.plugin, conn);
+            let (name, host) = (self.plugin.clone(), target.name.clone());
             cx.spawn(async move |this, cx| {
                 let got = ask.await;
-                this.update(cx, |this, cx| {
+                let failed = got.as_ref().err().map(|err| format!("{err:#}"));
+                let told = this.update(cx, |this, cx| {
                     this.targets[at].state = match got {
                         Ok(_) => State::Done,
                         Err(err) => {
@@ -172,12 +174,24 @@ impl CopyDialog {
                         }
                     };
                     cx.notify();
-                })
-                .ok();
+                });
+                // 框已经关了：没成的弹提示
+                if let (Err(_), Some(err)) = (told, failed) {
+                    let text = tf!("复制插件「{name}」到「{host}」失败：{err}", name, host, err);
+                    cx.update(|cx| {
+                        fr_ui::hooks::front_window(cx, move |window, cx| {
+                            window.push_notification(fr_ui::failure::from_text(&text), cx);
+                        })
+                    });
+                }
             })
             .detach();
         }
         cx.notify();
+    }
+
+    fn copying(&self) -> bool {
+        (self.targets.iter()).any(|one| one.state == State::Copying)
     }
 
     fn render_target(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -257,7 +271,11 @@ impl Render for CopyDialog {
             true => h_flex().child(
                 Button::new("ok")
                     .primary()
-                    .label(tr("完成"))
+                    .label(match self.copying() {
+                        true => tr("正在复制…"),
+                        false => tr("完成"),
+                    })
+                    .disabled(self.copying())
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             ),
             false => h_flex()

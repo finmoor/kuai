@@ -264,7 +264,7 @@ impl TermOverview {
     }
 
     /// 新建会话页开终端时附了图片、文件：换成路径（本机的直接给，剪贴板里的图片存成临时文件；服务器上
-    /// 的先传上去），接在第一句话后面，再开终端。
+    /// 的、运行环境里看不到的先传上去），接在第一句话后面，再开终端。
     pub(super) fn new_terminal_files(
         &mut self,
         begin: crate::session_new::Begin,
@@ -276,13 +276,25 @@ impl TermOverview {
             None => self.host.clone(),
         };
         let local = host == fr_ui::machines::LOCAL;
+        let sees = {
+            use crate::session_new::Place;
+            let dir = match (&begin.place, &begin.repo) {
+                (Place::Tree(path), _) => path.as_str(),
+                (Place::Here, Some(entry)) => entry.path.as_str(),
+                _ => "",
+            };
+            let runner = begin.start.as_ref().and_then(|start| start.runner.as_ref());
+            fr_chat::chat::attach::Sees::of(local, runner, dir)
+        };
+        let direct = matches!(sees, fr_chat::chat::attach::Sees::All);
         let connecting = match local {
-            true => None,
+            true if direct => None,
+            true => Some(self.app.update(cx, |app, cx| app.connect_local(cx))),
             false => self.app.update(cx, |app, cx| {
                 app.knows_server(&host).then(|| app.connect(&host, cx))
             }),
         };
-        if !local && connecting.is_none() {
+        if !direct && connecting.is_none() {
             let text = tf!("终端启动失败：{err}", err = tr("未找到主机设置"));
             window.push_notification(fr_ui::failure::from_text(&text), cx);
             let prompt = begin.first.map(|first| first.prompt).unwrap_or_default();
@@ -301,13 +313,15 @@ impl TermOverview {
                         .await;
                 };
                 let conn = connecting.await.map_err(|err| err.to_string())?;
+                let (mut paths, items) = sees.split(items);
                 let (uploads, folder) = cx
                     .background_spawn(async move { fr_term::terminal::uploads(items) })
                     .await?;
                 if let Some(name) = folder {
                     return Err(tf!("无法发送文件夹：{name}", name));
                 }
-                fr_chat::chat::attach::upload(conn, uploads).await
+                paths.extend(fr_chat::chat::attach::upload(conn, uploads).await?);
+                Ok(paths)
             }
             .await;
             this.update_in(cx, |this, window, cx| match paths {

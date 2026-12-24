@@ -33,6 +33,8 @@ struct Open {
     sections: Vec<TokenSection>,
     /// 各段连起来数的第几条
     selected: usize,
+    /// 列着的还是上一个词的：这个词的没找回来，先不让选
+    stale: bool,
 }
 
 impl Open {
@@ -137,6 +139,7 @@ pub fn refresh<T: MenuHost>(this: &mut T, cx: &mut Context<T>) {
     let conn = this.menu_conn(cx);
     let host = conn.as_ref().map(|conn| conn.hello.machine.clone());
     let host = host.as_deref().unwrap_or_default();
+    let mut stale = false;
     let sections = match token.kind {
         TokenKind::File => {
             find_files(this, &token.query, cx);
@@ -150,7 +153,10 @@ pub fn refresh<T: MenuHost>(this: &mut T, cx: &mut Context<T>) {
                 Some((asked, paths)) if *asked == token.query => tokens::files(paths, mentioned),
                 // 文件还在找：先留着上一次的，免得插件的先到、文件再插到前面
                 _ => match &menu.open {
-                    Some(open) if open.kind == TokenKind::File => open.sections.clone(),
+                    Some(open) if open.kind == TokenKind::File => {
+                        stale = true;
+                        open.sections.clone()
+                    }
                     _ => Vec::new(),
                 },
             }
@@ -172,6 +178,7 @@ pub fn refresh<T: MenuHost>(this: &mut T, cx: &mut Context<T>) {
         query: token.query,
         sections,
         selected: 0,
+        stale,
     };
     let count = open.count();
     let kept = menu
@@ -302,7 +309,7 @@ pub(crate) fn step<T: MenuHost>(this: &mut T, delta: i32, cx: &mut Context<T>) -
     true
 }
 
-/// 回车、Tab：把菜单里选着的换进输入框；没弹菜单返回 false。
+/// 回车、Tab：把菜单里选着的换进输入框；没弹菜单返回 false。列着的还是上一个词的，这一下不算。
 pub(crate) fn pick<T: MenuHost>(this: &mut T, window: &mut Window, cx: &mut Context<T>) -> bool {
     let Some(open) = &this.token_menu().open else {
         return false;
@@ -310,6 +317,9 @@ pub(crate) fn pick<T: MenuHost>(this: &mut T, window: &mut Window, cx: &mut Cont
     let Some(item) = open.items().nth(open.selected).cloned() else {
         return false;
     };
+    if open.stale {
+        return true;
+    }
     let start = open.start;
     insert(this, start, &item, window, cx);
     true

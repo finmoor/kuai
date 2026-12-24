@@ -308,6 +308,7 @@ fn place_menu(
             let new = picked == Spot::New;
             view.update(cx, |this, cx| {
                 this.spot = picked.clone();
+                this.menu.reset_files();
                 if new {
                     this.branch.update(cx, |input, cx| input.focus(window, cx));
                 }

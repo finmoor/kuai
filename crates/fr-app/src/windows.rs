@@ -10,6 +10,7 @@
 use fr_term::term_board::TermBoard;
 use fr_ui::app_state::AppState;
 use fr_ui::settings::{RepoEntry, WindowState};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 
 use crate::update::Updater;
@@ -161,6 +162,18 @@ pub(crate) fn with_front(
             return;
         };
         on(&open, cx, f);
+    });
+}
+
+/// 同 [`with_front`]，开着对话框时不做：框挡着，看不到后面做了什么。
+pub(crate) fn with_clear(
+    cx: &mut App,
+    f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) {
+    with_front(cx, move |ws, window, cx| {
+        if !window.has_active_dialog(cx) {
+            f(ws, window, cx);
+        }
     });
 }
 

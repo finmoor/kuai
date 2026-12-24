@@ -162,6 +162,8 @@ struct Target {
     relay: Vec<String>,
     /// 不经 SSH 的：接入方式的名字、填的几样
     reach: Option<(String, String)>,
+    /// 复制时另外要藏的字：不经 SSH 的填的每一样
+    filled: Vec<String>,
 }
 
 /// 不经 SSH 的主机：接入方式的名字、填的几样（[`Target::reach`]）。
@@ -172,6 +174,11 @@ fn reach_of(app: &AppState, server: &Server) -> Option<(String, String)> {
     Some((name, reach.shown()))
 }
 
+/// 不经 SSH 的主机填的每一样；经 SSH 的没有。
+fn filled(reach: Option<&fr_core::store::Reach>) -> Vec<String> {
+    reach.map(|reach| reach.filled()).unwrap_or_default()
+}
+
 impl Target {
     fn of(app: &AppState, id: &str) -> Option<Target> {
         if let Some((via, server)) = split_relay(id) {
@@ -179,6 +186,7 @@ impl Target {
                 .server(via)
                 .map_or_else(|| via.to_string(), |s| s.name.clone());
             // 沿路的地址：这边名单里转接的那台和它的跳板机，那台名单里的目标和目标的跳板机
+            let mut inner = filled(app.server(via).and_then(|s| s.reach.as_ref()));
             let mut relay: Vec<String> = (app.settings.route(via).into_iter())
                 .map(|jump| jump.destination.clone())
                 .collect();
@@ -186,6 +194,7 @@ impl Target {
             if let Some(Ok((far, jumps))) = (app.machine(via)).map(|m| m.store.route(server)) {
                 relay.extend(jumps.iter().map(|jump| jump.destination.clone()));
                 relay.push(far.destination.clone());
+                inner.extend(filled(far.reach.as_ref()));
             }
             return Some(Target {
                 id: id.to_string(),
@@ -204,6 +213,7 @@ impl Target {
                 identity_file: None,
                 relay,
                 reach: None,
+                filled: inner,
             });
         }
         let server: &Server = app.server(id)?;
@@ -223,6 +233,7 @@ impl Target {
             identity_file: server.identity_file.clone(),
             relay: Vec::new(),
             reach: reach_of(app, server),
+            filled: filled(server.reach.as_ref()),
         })
     }
 
@@ -563,7 +574,14 @@ fn fill_winfsp(step: &mut Step) {
 /// `<地址>`。
 struct Redact {
     /// 要换的字和换成什么，长的在前
-    pairs: Vec<(String, String)>,
+    pairs: Vec<Pair>,
+}
+
+struct Pair {
+    from: String,
+    to: String,
+    /// 前后挨着字母、数字的不换：短的字（`web`）不能把别的词拆了
+    word: bool,
 }
 
 impl Redact {
@@ -587,12 +605,30 @@ impl Redact {
     }
 
     fn add(&mut self, from: &str, to: &str) {
-        if from.trim().is_empty() || self.pairs.iter().any(|(f, _)| f == from) {
+        self.push(from, to, false);
+    }
+
+    fn push(&mut self, from: &str, to: &str, word: bool) {
+        if from.trim().is_empty() || self.pairs.iter().any(|pair| pair.from == from) {
             return;
         }
-        self.pairs.push((from.to_string(), to.to_string()));
+        self.pairs.push(Pair {
+            from: from.to_string(),
+            to: to.to_string(),
+            word,
+        });
         self.pairs
-            .sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
+            .sort_by_key(|pair| std::cmp::Reverse(pair.from.len()));
+    }
+
+    /// 插件接入的主机填的几样：写成地址的照地址拆开藏，别的整个词藏。
+    fn filled(&mut self, values: &[String], label: &str) {
+        for value in values {
+            if value.contains('@') {
+                self.host(value, label);
+            }
+            self.push(value, label, true);
+        }
     }
 
     /// 一台主机的地址：整个地址、`用户@`、主机名都换成 `label`（用户名换成 `<用户>`）。
@@ -628,11 +664,33 @@ impl Redact {
 
     fn apply(&self, text: &str) -> String {
         let mut out = text.to_string();
-        for (from, to) in &self.pairs {
-            out = out.replace(from, to);
+        for pair in &self.pairs {
+            out = match pair.word {
+                true => replace_words(&out, &pair.from, &pair.to),
+                false => out.replace(&pair.from, &pair.to),
+            };
         }
         hide_accounts(&hide_ipv6(&hide_ipv4(&out)))
     }
+}
+
+/// 把 `text` 里的 `from` 换成 `to`：前后挨着英文字母、数字、下划线的不换。
+fn replace_words(text: &str, from: &str, to: &str) -> String {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let (starts, ends) = (from.starts_with(word), from.ends_with(word));
+    let mut out = String::new();
+    let mut last = 0;
+    for (at, _) in text.match_indices(from) {
+        let end = at + from.len();
+        let joined = starts && text[..at].ends_with(word) || ends && text[end..].starts_with(word);
+        if !joined {
+            out.push_str(&text[last..at]);
+            out.push_str(to);
+            last = end;
+        }
+    }
+    out.push_str(&text[last..]);
+    out
 }
 
 /// 文字里的 IPv6 地址换成 `<地址>`：前后不挨着字母、数字，只有十六进制数和冒号（可以夹 IPv4 的点），
@@ -963,6 +1021,7 @@ impl Diagnose {
             identity_file: server.identity_file.clone(),
             relay: Vec::new(),
             reach: reach_of(app.read(cx), server),
+            filled: filled(server.reach.as_ref()),
         };
         let test = FormTest {
             // 测试用不着转发 ssh-agent
@@ -1153,6 +1212,8 @@ impl Diagnose {
             let label = format!("<{}>", tf!("转接主机 {n}", n = ix + 1));
             redact.host(destination, &label);
         }
+        let label = format!("<{}>", tf!("主机 {n}", n = 1));
+        redact.filled(&self.target.filled, &label);
         redact
     }
 }
@@ -1432,16 +1493,14 @@ impl Summary {
                 ),
                 ConnStatus::Failed(err) => tf!("连接失败：{err}", err = err.to_string()),
             };
-            hosts.push_str(&format!(
-                "  {}（{}）：{}\n",
-                server.name,
-                server.stored().shown_target(),
-                state
-            ));
-            redact.host(
-                &server.destination,
-                &format!("<{}>", tf!("主机 {n}", n = ix + 1)),
-            );
+            let place = match reach_of(app, server) {
+                Some((way, _)) if self.hide => way,
+                _ => server.stored().shown_target(),
+            };
+            hosts.push_str(&format!("  {}（{place}）：{state}\n", server.name));
+            let label = format!("<{}>", tf!("主机 {n}", n = ix + 1));
+            redact.host(&server.destination, &label);
+            redact.filled(&filled(server.reach.as_ref()), &label);
         }
         if hosts.is_empty() {
             hosts = format!("  {}\n", tr("无"));
@@ -1535,6 +1594,7 @@ mod tests {
             identity_file: None,
             relay: Vec::new(),
             reach: None,
+            filled: Vec::new(),
         }
     }
 
@@ -1747,6 +1807,23 @@ mod tests {
         assert_eq!(hide_ipv4("at 10.0.0.1."), "at <地址>.");
         assert_eq!(hide_ipv4("v300.1.1.1"), "v300.1.1.1");
         assert_eq!(hide_ipv4("999.1.1.1"), "999.1.1.1");
+    }
+
+    /// 插件接入的主机填的每一样都藏：短的只换整个的词。
+    #[test]
+    fn 插件接入的填的几样都藏() {
+        let mut redact = Redact { pairs: Vec::new() };
+        let values = ["web", "deploy@box.internal:2200", "i-0abc", "2222"].map(String::from);
+        redact.filled(&values, "<主机 1>");
+        let out = redact.apply(
+            "连接失败：容器 web 未运行（website、web_1 照旧）· deploy@box.internal:2200 · box.internal \
+             拒绝 · 实例i-0abc，端口 2222，编号 12222",
+        );
+        assert_eq!(
+            out,
+            "连接失败：容器 <主机 1> 未运行（website、web_1 照旧）· <主机 1> · <主机 1> \
+             拒绝 · 实例<主机 1>，端口 <主机 1>，编号 12222"
+        );
     }
 
     /// 表里没有的（转接时目标的地址只在那台的名单里）：IPv6 和账号照样藏，时刻、路径不误伤。

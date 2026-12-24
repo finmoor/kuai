@@ -59,6 +59,12 @@ const actions = {
       values = undefined;
     }
   },
+  // 只等人确认：没确认的算一次「停了」
+  sure: async ({ by }) => {
+    const got = await askUser(by, { title: "信任这个证书？", fields: [] }).catch(() => undefined);
+    count += 1;
+    return { copy: got ? "信了" : "没信" };
+  },
   // 问着的时候这件事做不下去了：问的那个框自己收起来
   later: async () => {
     await new Promise((done) => setTimeout(done, 1500));
@@ -81,7 +87,7 @@ const board = pages({
   main: {
     show: (view) => ({
       title: view.item || "web", item: view.item || "web", side,
-      buttons: [{ id: "crash", text: "退出" }, { id: "login", text: "登录" }, { id: "leave", text: "走开" }, { id: "later", text: "过会儿打开" }, { id: "long", text: "做很久" }],
+      buttons: [{ id: "crash", text: "退出" }, { id: "login", text: "登录" }, { id: "leave", text: "走开" }, { id: "sure", text: "确认" }, { id: "later", text: "过会儿打开" }, { id: "long", text: "做很久" }],
       blocks: [
         { kind: "pairs", pairs: [["停了几次", String(count)]] },
         { id: "form", kind: "form", fields: [{ id: "name", label: "名称", required: true }], submit: "添加" },
@@ -237,13 +243,39 @@ async fn 插件的页面_选左栏_填表单_做事_退出了自己回来(cx: &m
     })
     .await;
 
-    // 换到别的页再回来：接着看这一项
+    // 交着的时候接着打的字留着；写到一半换到别的页再回来：接着看这一项，字也在
+    let field = ("plugin-field", 0usize);
+    let typed = |window: &gpui_kit::Window| {
+        let mut all = window.elements().into_iter();
+        all.any(|one| one.value() == Some("头一条二"))
+    };
+    in_window(cx, handle, |window, cx| {
+        window.click(field, cx);
+        window.input("头一条", cx);
+    });
+    in_window(cx, handle, |window, cx| {
+        window.press("enter", cx);
+        window.press("end", cx);
+        window.input("二", cx);
+    });
+    wait(cx, "交的是头一条", |cx| {
+        let copied = cx.read_from_clipboard();
+        copied.and_then(|item| item.text()).as_deref() == Some("头一条")
+    })
+    .await;
+    cx.wait_for(handle, WAIT, |window, _| {
+        !shown(window, "plugin-stale") && ready(window, "pv-submit-form")
+    })
+    .await;
+    assert!(in_window(cx, handle, |window, _| typed(window)));
     in_window(cx, handle, |window, cx| window.click("page-ssh", cx));
     cx.wait_for(handle, WAIT, |window, _| !shown(window, "plugin-page"))
         .await;
     in_window(cx, handle, |window, cx| window.click(tab(0), cx));
-    cx.wait_for(handle, WAIT, |window, _| title(window) == "db")
-        .await;
+    cx.wait_for(handle, WAIT, |window, _| {
+        title(window) == "db" && typed(window)
+    })
+    .await;
     ui.finish(cx);
 }
 
@@ -572,6 +604,67 @@ async fn 插件中途问人_填错了再问_那件事没了就收起来_做得�
     });
     cx.wait_for(handle, WAIT, |window, _| {
         stop(window).is_none() && ready(window, "pv-head-long-")
+    })
+    .await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 只等人确认的_回车不算_关了窗口当取消_开着时快捷键不做事(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    let (handle, _ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    install(&ui, "demo", PAGES);
+    let (other, _) = ui.window(cx);
+    let sure = "pv-head-sure-";
+    cx.wait_for(other, WAIT, |window, _| shown(window, tab(0)))
+        .await;
+    in_window(cx, other, |window, cx| {
+        window.activate_window();
+        window.click(tab(0), cx)
+    });
+    until(cx, other, "页面", |window, _| ready(window, sure)).await;
+    in_window(cx, other, |window, cx| window.click(sure, cx));
+    until(cx, other, "等着确认", settled("ok")).await;
+    in_window(cx, other, |window, cx| window.press("enter", cx));
+    cx.executor().timer(Duration::from_millis(500)).await;
+    assert!(in_window(cx, other, |window, _| shown(
+        window,
+        "plugin-ask"
+    )));
+    // 快捷键、菜单里的那些：框挡着，不做
+    in_window(cx, other, |window, _| window.activate_window());
+    cx.update(|cx| {
+        assert_eq!(crate::windows::front(cx).unwrap().handle, other);
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(String::new()));
+        crate::windows::with_clear(cx, |_, _, cx| {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("做了".into()));
+        })
+    });
+    cx.executor().timer(Duration::from_millis(200)).await;
+    let copied = cx.read(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_ne!(copied.as_deref(), Some("做了"));
+
+    // 没答就关了窗口：那件事接着往下走，别的窗口里再问得出来
+    in_window(cx, other, |window, _| window.remove_window());
+    in_window(cx, handle, |window, cx| window.click(tab(0), cx));
+    until(cx, handle, "插件收到了取消", |window, cx| {
+        if shown(window, "pv-item-run-0") {
+            window.click("page-ssh", cx);
+        } else if !shown(window, "plugin-page") {
+            window.click(tab(0), cx);
+        }
+        shown(window, "pv-item-run-1")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click(sure, cx));
+    until(cx, handle, "又问得出来", settled("ok")).await;
+    in_window(cx, handle, |window, cx| window.click("ok", cx));
+    wait(cx, "确认了", |cx| {
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        copied.as_deref() == Some("信了")
     })
     .await;
     ui.finish(cx);

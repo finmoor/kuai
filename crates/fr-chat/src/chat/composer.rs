@@ -303,9 +303,11 @@ impl ChatView {
             .pb(px(14.))
             .child(
                 v_flex()
+                    .relative()
                     .w_full()
                     .min_h_0()
                     .max_w(px(COLUMN))
+                    .child(fr_ui::plugin_work::floor())
                     .children(usage)
                     .children(notice)
                     .child(

@@ -106,9 +106,19 @@ fn release_keys_to_terminal(cx: &mut App) {
     cx.bind_keys(masks);
 }
 
-/// 登记一个全局快捷键动作：在激活的那个窗口的工作区上执行 `f`。
+/// 登记一个全局快捷键动作：在激活的那个窗口的工作区上执行 `f`，开着对话框时不做。
 /// 动作是在窗口处理按键的过程中触发的，这时窗口正被占用，所以推迟到这一轮处理完再执行。
 fn workspace_action<A: Action>(
+    cx: &mut App,
+    f: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + Copy + 'static,
+) {
+    cx.on_action(move |_: &A, cx: &mut App| {
+        windows::with_clear(cx, move |ws, window, cx| f(ws, window, cx));
+    });
+}
+
+/// 同上，只是看、什么都不改的：开着对话框时也做。
+fn viewing_action<A: Action>(
     cx: &mut App,
     f: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + Copy + 'static,
 ) {
@@ -120,7 +130,7 @@ fn workspace_action<A: Action>(
 /// 一个 Git 操作的快捷键：交给当前仓库，和点工具栏上的按钮一样。
 fn git_action<A: Action>(cx: &mut App, op: repo::GitShortcut) {
     cx.on_action(move |_: &A, cx: &mut App| {
-        windows::with_front(cx, move |ws, window, cx| ws.git_in_active(op, window, cx));
+        windows::with_clear(cx, move |ws, window, cx| ws.git_in_active(op, window, cx));
     });
 }
 
@@ -571,13 +581,13 @@ fn main() {
             ]);
             release_keys_to_terminal(cx);
             workspace_action::<OpenSettings>(cx, |ws, window, cx| ws.toggle_settings(window, cx));
-            workspace_action::<ShowTerminals>(cx, |ws, window, cx| ws.toggle_terms(window, cx));
-            workspace_action::<ShowSsh>(cx, |ws, window, cx| ws.show_ssh(window, cx));
+            viewing_action::<ShowTerminals>(cx, |ws, window, cx| ws.toggle_terms(window, cx));
+            viewing_action::<ShowSsh>(cx, |ws, window, cx| ws.show_ssh(window, cx));
             workspace_action::<AddSshHost>(cx, |ws, window, cx| ws.add_ssh_host(window, cx));
             workspace_action::<PickNewTerminal>(cx, |ws, window, cx| {
                 ws.pick_new_terminal(window, cx)
             });
-            workspace_action::<Refresh>(cx, |ws, _, cx| ws.refresh_active(cx));
+            viewing_action::<Refresh>(cx, |ws, _, cx| ws.refresh_active(cx));
             // 工具栏上的几个 Git 操作（设置 → 快捷键 → Git）
             for (op, register) in [
                 (
@@ -593,15 +603,13 @@ fn main() {
                 register(cx, op);
             }
             workspace_action::<CloseTab>(cx, |ws, window, cx| ws.close_active(window, cx));
-            workspace_action::<ShowChanges>(cx, |ws, window, cx| {
-                ws.show_in_active(true, window, cx)
-            });
-            workspace_action::<ShowHistory>(cx, |ws, window, cx| {
+            viewing_action::<ShowChanges>(cx, |ws, window, cx| ws.show_in_active(true, window, cx));
+            viewing_action::<ShowHistory>(cx, |ws, window, cx| {
                 ws.show_in_active(false, window, cx)
             });
-            workspace_action::<GoToHead>(cx, |ws, window, cx| ws.go_to_head(window, cx));
-            workspace_action::<NextTab>(cx, |ws, window, cx| ws.cycle_tab(1, window, cx));
-            workspace_action::<PrevTab>(cx, |ws, window, cx| ws.cycle_tab(-1, window, cx));
+            viewing_action::<GoToHead>(cx, |ws, window, cx| ws.go_to_head(window, cx));
+            viewing_action::<NextTab>(cx, |ws, window, cx| ws.cycle_tab(1, window, cx));
+            viewing_action::<PrevTab>(cx, |ws, window, cx| ws.cycle_tab(-1, window, cx));
             workspace_action::<FindCommit>(cx, |ws, window, cx| ws.find_commit(window, cx));
             workspace_action::<QuickOpen>(cx, |ws, window, cx| ws.quick_open(window, cx));
             workspace_action::<OpenTerminal>(cx, |ws, window, cx| {
@@ -610,20 +618,16 @@ fn main() {
             workspace_action::<NewTerminal>(cx, |ws, window, cx| {
                 ws.new_terminal_in_active(window, cx)
             });
-            workspace_action::<ToggleSidebar>(cx, |ws, window, cx| {
-                ws.toggle_side_panel(window, cx)
-            });
-            workspace_action::<ShowFiles>(cx, |ws, window, cx| ws.files_in_active(window, cx));
+            viewing_action::<ToggleSidebar>(cx, |ws, window, cx| ws.toggle_side_panel(window, cx));
+            viewing_action::<ShowFiles>(cx, |ws, window, cx| ws.files_in_active(window, cx));
             workspace_action::<SaveFile>(cx, |ws, window, cx| ws.save_in_active(window, cx));
-            workspace_action::<TogglePreview>(cx, |ws, window, cx| {
-                ws.preview_in_active(window, cx)
-            });
-            workspace_action::<GoBack>(cx, |ws, window, cx| ws.go_back(window, cx));
-            workspace_action::<GoForward>(cx, |ws, window, cx| ws.go_forward(window, cx));
+            viewing_action::<TogglePreview>(cx, |ws, window, cx| ws.preview_in_active(window, cx));
+            viewing_action::<GoBack>(cx, |ws, window, cx| ws.go_back(window, cx));
+            viewing_action::<GoForward>(cx, |ws, window, cx| ws.go_forward(window, cx));
             // 新建终端并运行某个预设（设置 → 快捷键里给预设设的键）。和上面一样推迟到这一轮处理完
             cx.on_action(|action: &keymap::RunPreset, cx: &mut App| {
                 let preset = action.preset.clone();
-                windows::with_front(cx, move |ws, window, cx| {
+                windows::with_clear(cx, move |ws, window, cx| {
                     ws.run_preset_in_active(&preset, window, cx)
                 });
             });

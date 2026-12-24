@@ -227,7 +227,7 @@ impl PluginView {
     fn picture(&self, path: &str, alt: &str, cx: &mut Context<Self>) -> AnyElement {
         let (border, muted) = (cx.theme().border, cx.theme().muted_foreground);
         let shown = match self.pictures.get(path) {
-            None | Some(Picture::Reading { .. }) => None,
+            None => None,
             Some(Picture::Failed(err)) => Some(
                 div()
                     .px(px(14.))
@@ -240,7 +240,7 @@ impl PluginView {
                     .child(tf!("读取失败：{err}", err))
                     .into_any_element(),
             ),
-            Some(Picture::Done(image)) => {
+            Some(Picture::Done(image, _)) => {
                 let big = image.clone();
                 Some(
                     div()

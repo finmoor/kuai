@@ -21,12 +21,21 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::plugin_host::HostPlugins;
-use crate::plugin_view::{At, Moved, PluginView, parts};
+use crate::plugin_view::{At, Drafts, Moved, PluginView, parts};
 
-/// 各台主机的各个页面（主机、`插件/编号`）上次停在左栏哪一项、有没有左栏：从别的页回来接着看，左栏先留着
-/// 位置，内容到了不跳。
+/// 各台主机的各个页面（主机、`插件/编号`）上次的样子：从别的页回来接着看。
 #[derive(Default)]
-struct Remembered(HashMap<(String, String), (String, bool)>);
+struct Remembered(HashMap<(String, String), Kept>);
+
+#[derive(Default)]
+struct Kept {
+    /// 停在左栏哪一项
+    item: String,
+    /// 有没有左栏：先留着位置，内容到了不跳
+    side: bool,
+    /// 写了一半的表单
+    drafts: Drafts,
+}
 
 impl Global for Remembered {}
 
@@ -76,6 +85,13 @@ impl PluginPage {
                 cx.notify()
             }),
         ];
+        cx.on_release(|this: &mut Self, cx| {
+            if let Some((_, view, _)) = &this.view {
+                let drafts = view.update(cx, |view, cx| view.take_drafts(cx));
+                this.remember(|kept| kept.drafts = drafts, cx);
+            }
+        })
+        .detach();
         let mut this = Self {
             app: app.clone(),
             host: host.to_string(),
@@ -87,7 +103,7 @@ impl PluginPage {
             _subscriptions: subscriptions,
         };
         if !item.is_empty() {
-            this.remember(|kept| kept.0 = item, cx);
+            this.remember(|kept| kept.item = item, cx);
         }
         this.sync(window, cx);
         this
@@ -111,7 +127,7 @@ impl PluginPage {
         }
     }
 
-    fn remember(&self, edit: impl FnOnce(&mut (String, bool)), cx: &mut App) {
+    fn remember(&self, edit: impl FnOnce(&mut Kept), cx: &mut App) {
         let at = (self.host.clone(), self.key.clone());
         edit(cx.default_global::<Remembered>().0.entry(at).or_default());
     }
@@ -119,7 +135,8 @@ impl PluginPage {
     fn remembered(&self, cx: &App) -> (String, bool) {
         let at = (self.host.clone(), self.key.clone());
         (cx.try_global::<Remembered>())
-            .and_then(|kept| kept.0.get(&at).cloned())
+            .and_then(|kept| kept.0.get(&at))
+            .map(|kept| (kept.item.clone(), kept.side))
             .unwrap_or_default()
     }
 
@@ -144,16 +161,20 @@ impl PluginPage {
                 }
                 let (app, host) = (self.app.clone(), self.host.clone());
                 let opened = tab.clone();
-                let view =
-                    cx.new(|cx| PluginView::new(&app, &host, opened, At::Page, item, window, cx));
+                let mut drafts = Drafts::new();
+                self.remember(|kept| drafts = std::mem::take(&mut kept.drafts), cx);
+                let view = cx.new(|cx| {
+                    PluginView::new(&app, &host, opened, At::Page, item, window, cx)
+                        .with_drafts(drafts)
+                });
                 let moved = cx.subscribe(&view, |this, view, _: &Moved, cx| {
                     let drawn = (view.read(cx).drawn())
                         .map(|drawn| (drawn.item.clone(), !drawn.side.is_empty()));
                     if let Some((item, side)) = drawn {
-                        let write = |kept: &mut (String, bool)| {
-                            kept.1 = side;
+                        let write = |kept: &mut Kept| {
+                            kept.side = side;
                             if !item.is_empty() {
-                                kept.0 = item;
+                                kept.item = item;
                             }
                         };
                         this.remember(write, cx);
