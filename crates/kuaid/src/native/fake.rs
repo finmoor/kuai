@@ -1106,7 +1106,23 @@ impl Fake {
                 lines.push(String::new());
             }
             lines.push(rule.clone());
-            match self.draft.split_first() {
+            // 贴进来的太长：折成一行摘要，和真的一样
+            let long = self
+                .draft
+                .iter()
+                .map(|line| line.chars().count())
+                .sum::<usize>()
+                > 800;
+            let summary = match self.draft.len() {
+                0 | 1 => "[Pasted text #1]".to_string(),
+                count => format!("[Pasted text #1 +{} lines]", count - 1),
+            };
+            let draft = if long {
+                vec![summary]
+            } else {
+                self.draft.clone()
+            };
+            match draft.split_first() {
                 None if !self.queued.is_empty() => lines.push("❯ ".into()),
                 None => lines.push("❯ ".into()),
                 Some((first, more)) => {

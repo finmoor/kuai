@@ -438,7 +438,8 @@ pub fn without_first(program: Program, command: &str) -> String {
     // 自己就是一个参数、后面不跟值的
     let bare = |word: &str| args.confirm.iter().flatten().any(|flag| *flag == word);
     let mut drop = vec![false; words.len()];
-    let mut value = false;
+    // 前一个参数还要几个值
+    let mut values = 0;
     let mut i = first;
     while let Some((_, _, word)) = words.get(i) {
         let word = word.as_str();
@@ -449,7 +450,7 @@ pub fn without_first(program: Program, command: &str) -> String {
             }
             PromptArg::Dashes => {
                 let placed = i == first || i + 1 == words.len();
-                drop[i] = placed && !value && !word.starts_with('-') && sentence(word);
+                drop[i] = placed && values == 0 && !word.starts_with('-') && sentence(word);
             }
             PromptArg::Equals(flag) | PromptArg::Flag(flag) if word == flag => {
                 drop[i] = true;
@@ -462,7 +463,12 @@ pub fn without_first(program: Program, command: &str) -> String {
                 drop[i] = word.split_once('=').is_some_and(|(name, _)| name == flag);
             }
         }
-        value = word.starts_with('-') && !word.contains('=') && !bare(word);
+        values = match word.starts_with('-') {
+            true if word.contains('=') || bare(word) => 0,
+            true if args.many.contains(&word) => usize::MAX,
+            true => 1,
+            false => values.saturating_sub(1),
+        };
         i += 1;
     }
     crate::task::drop_words(command, &words, &drop)
@@ -820,10 +826,30 @@ mod tests {
         for kept in [
             r#" --append-system-prompt "说 中文""#,
             r#" --allowedTools "Bash(git log *)" "Bash(git diff *)""#,
+            r#" --add-dir "D:\my docs" "D:\资料" "D:\文档""#,
             " fake-claude --settings x.json",
         ] {
             assert_eq!(claude(kept), format!("claude{kept} --resume {id}"));
         }
+        // 值是写在等号后面的、换了别的参数以后，又是一句话了
+        for (said, left) in [
+            (r#" --add-dir=docs "修 登录""#, " --add-dir=docs"),
+            (
+                r#" --add-dir a b --model opus "修 登录""#,
+                " --add-dir a b --model opus",
+            ),
+        ] {
+            assert_eq!(
+                claude(said),
+                format!("claude{left} --resume {id}"),
+                "{said}"
+            );
+        }
+        let images = r#"codex -i "1 a.png" "2 b.png""#;
+        assert_eq!(
+            resume_command("", "codex", images, id).unwrap(),
+            images.replacen("codex", &format!("codex resume {id}"), 1)
+        );
         assert_eq!(
             resume_command("", "codex", r#"codex --no-alt-screen "fix it""#, id).unwrap(),
             format!(r#"codex resume {id} --no-alt-screen "fix it""#),

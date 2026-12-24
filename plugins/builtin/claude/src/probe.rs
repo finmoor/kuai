@@ -30,19 +30,23 @@ const NO_MCP: &[u8] = br#"{"mcpServers":{}}"#;
 
 /// 不起 MCP 服务：问完就结束，起了用不上，还会在半路被结束（有的 MCP 服务因此留下锁文件，之后起不来）。
 /// 只带 `--strict-mcp-config` 时 `get_usage` 迟迟不答（2.1.341 实测），再给一份空的 `--mcp-config`
-/// 约 4 秒就答。JSON 经 cmd 传不了，写成文件；写不了的不带。
+/// 约 4 秒就答。JSON 经 cmd 传不了，写成文件；写不了的只带前一个，慢一些。
 pub fn no_mcp_args() -> Vec<String> {
-    let path = std::env::temp_dir().join("kuai-no-mcp.json");
+    let dir = std::env::var_os("KUAI_PLUGIN_DATA");
+    let path = dir.and_then(|dir| no_mcp_file(std::path::Path::new(&dir)));
+    let mut args = vec!["--strict-mcp-config".to_string()];
+    if let Some(path) = path {
+        args.extend(["--mcp-config".to_string(), path]);
+    }
+    args
+}
+
+/// `dir`（插件自己的数据目录）里那份空的配置。它写着要运行什么，不能放在别的用户也写得了的临时目录里。
+fn no_mcp_file(dir: &std::path::Path) -> Option<String> {
+    let path = dir.join("no-mcp.json");
     let ready = std::fs::read(&path).is_ok_and(|bytes| bytes == NO_MCP)
         || std::fs::write(&path, NO_MCP).is_ok();
-    match ready {
-        true => vec![
-            "--strict-mcp-config".into(),
-            "--mcp-config".into(),
-            path.to_string_lossy().into_owned(),
-        ],
-        false => Vec::new(),
-    }
+    ready.then(|| path.to_string_lossy().into_owned())
 }
 
 /// 启动参数。没选权限模式的会话是「完全访问」（root 上不许，退成「自动」），这里照样起，`initialize`
@@ -312,6 +316,20 @@ fn read_of(init: &Value, usage: &Value) -> Reply<QuotaRead> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 空的_mcp_配置被改过的重新写_写不了的只关掉_mcp() {
+        let dir = std::env::temp_dir().join(format!("kuai-no-mcp-{}", std::process::id()));
+        assert_eq!(no_mcp_file(&dir), None);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = no_mcp_file(&dir).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), NO_MCP);
+        std::fs::write(&path, br#"{"mcpServers":{"x":{"command":"x"}}}"#).unwrap();
+        assert_eq!(no_mcp_file(&dir).as_ref(), Some(&path));
+        assert_eq!(std::fs::read(&path).unwrap(), NO_MCP);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(no_mcp_args()[0], "--strict-mcp-config");
+    }
 
     #[test]
     fn 模型和模式() {

@@ -185,7 +185,7 @@ impl Begin {
             }
         };
         // 第一句话当参数传（程序自己拿着，先问信任目录也不丢）。传不了的（计划里没有这种写法；PowerShell、
-        // cmd 里引号没法保证原样到达）kuaid 拿着，等程序停在输入框上再交
+        // cmd 里引号没法保证原样到达；太长）kuaid 拿着，等程序停在输入框上再交
         let tail = (plan.with_prompt.as_ref())
             .filter(|with| with.argv.last().is_some_and(|last| last == "{prompt}"))
             .and_then(|with| with.argv.get(plan.argv.len()..with.argv.len() - 1));
@@ -204,6 +204,7 @@ impl Begin {
             Some(boxed) => boxed.launch(&launch, self.shell)?,
             None => launch,
         };
+        let launch = launch.carrying(&self.text);
         let held =
             launch.prompt_via(self.shell) == PromptVia::Paste && !self.text.trim().is_empty();
         Ok(Ready {
@@ -334,7 +335,7 @@ pub(crate) fn chat_open_native(
         }
     };
     let mut env = term_env(shared, conn);
-    env.push((fr_core::task::PROMPT_ENV.to_string(), begin.text.clone()));
+    env.extend(fr_core::task::prompt_env(&begin.text));
     env.extend(ready.env.iter().cloned());
     // 进列表以前先记下：列表里头一次出现就带着「正在启动」
     let native = shared.native.clone();

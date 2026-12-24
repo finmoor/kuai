@@ -198,6 +198,30 @@ fn 权限模式_没选的用完全访问_预设写着的照预设_选了别的�
     assert_eq!(args, "--permission-mode acceptEdits");
 }
 
+/// 第一句话比一条命令、一个环境变量放得下的还长：不放进去，程序起来以后再交给它。
+#[test]
+fn 第一句话很长_开得了_整句都交给程序() {
+    let bash = match cfg!(windows) {
+        true => r"C:\Program Files\Git\bin\bash.exe",
+        false => "/bin/bash",
+    };
+    if !Path::new(bash).exists() {
+        return eprintln!("没有 bash，跳过");
+    }
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    let text = format!("第一句{}", "长".repeat(45_000));
+    let open = json!({
+        "agent": "claude", "command": starts.command.replace('\\', "/"), "cwd": starts.code,
+        "key": "长", "shell": [bash, "-i"], "text": text,
+    });
+    let (ok, out, err) = home.typed(&["api", "chat.open", "-"], &open.to_string());
+    assert!(ok, "{err}");
+    let made: Value = serde_json::from_str(&out).unwrap();
+    let term = made["id"].as_str().unwrap();
+    starts.heard(term, &text);
+}
+
 #[test]
 fn 休眠的对话_照样发话等回复_读记录_权限模式不变() {
     let Some(starts) = Starts::new() else { return };
