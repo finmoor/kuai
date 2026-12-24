@@ -8,7 +8,7 @@
 //! - 手机上尽量用同一个端口号（页面里写死的地址照常可用），被占了换一个。
 //! - 只在 Kuai 里打开（App 到后台连接会断）；界面放下 [`WebForward`] 就停。
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -230,15 +230,17 @@ fn forward_on_hub(
     Ok((forwarded, keep))
 }
 
-/// 手机上监听 127.0.0.1：尽量用 `port`（1024 以下的不用），被占了换一个。
+/// 手机上监听 127.0.0.1：尽量用 `port`（1024 以下的、浏览器不肯连的不用），被占了换一个。
 async fn bind(port: u16) -> std::io::Result<TcpListener> {
-    let at = |port: u16| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
     if port >= 1024
-        && let Ok(listener) = TcpListener::bind(at(port)).await
+        && fr_core::web::browsable(port)
+        && let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await
     {
         return Ok(listener);
     }
-    TcpListener::bind(at(0)).await
+    let listener = fr_core::web::listen()?;
+    listener.set_nonblocking(true)?;
+    TcpListener::from_std(listener)
 }
 
 /// 收手机上来的连接，各开一条通道转到电脑那边。
@@ -301,7 +303,21 @@ async fn open(
 
 #[cfg(test)]
 mod tests {
-    use super::{Running, runtime, url_host};
+    use super::{Running, bind, runtime, url_host};
+
+    #[test]
+    fn 手机上的端口_浏览器不肯连的换一个() {
+        let got = |port| {
+            runtime()
+                .block_on(async { bind(port).await?.local_addr() })
+                .unwrap()
+                .port()
+        };
+        let free = fr_core::web::listen().unwrap().local_addr().unwrap().port();
+        assert_eq!(got(free), free);
+        assert!(got(6000) != 6000 && fr_core::web::browsable(got(6000)));
+        assert!(got(80) >= 1024);
+    }
 
     #[test]
     fn 开到一半没成的_开了的那段也停() {

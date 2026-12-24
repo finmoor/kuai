@@ -232,7 +232,7 @@ SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直
 [`kuai.js`](../sdk/kuai.js)，Node.js 18 以上。
 
 ```js
-const { codes, fail, serve, settings } = require("./kuai.js");
+const { codes, fail, fetch, serve, settings } = require("./kuai.js");
 
 serve({
   // 方法名 → 处理函数，可以是 async。没东西可回就不回
@@ -260,6 +260,7 @@ serve({
 | `progress(by, {text, done, total})` | 做到哪了 |
 | `keep.get(id)`、`keep.set(id, value)`、`keep.delete(id)` | 插件自己的密码、令牌 |
 | `run(command, args, {signal, timeout, cwd, env, input, encoding})` | 运行别的程序，见[下面](#运行别的程序) |
+| `fetch(url, init)` | 同全局的 `fetch`，另外 10080、6666 这些端口也连。[浏览器不肯连的端口](https://fetch.spec.whatwg.org/#port-blocking)，全局的也不连，报 `bad port` |
 | `pages({编号: {show, actions, every, close}})` | 页面、面板，见 [page.md](page.md#消息) |
 | `webPage(handler, {height, socket})` | 开一个网页，见[下面](#给一个网页) |
 | `webSocket(req, socket, head)` | 接下网页来的 WebSocket，见[下面](#给一个网页) |
@@ -354,7 +355,7 @@ serve({
 
 | | |
 |---|---|
-| `port` | 端口。只听 127.0.0.1 |
+| `port` | 端口。只听 127.0.0.1，避开[浏览器不肯连的](https://fetch.spec.whatwg.org/#port-blocking) |
 | `path` | `/` 开头、`/` 结尾，头一段是每次新起的随机字，至少 16 个字母、数字：端口谁都连得到，靠它挡别的程序和别的网站，请求里没有它的一律拒绝 |
 | `height` | 放在面板里的占多高（像素），不写由各端定 |
 

@@ -23,7 +23,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -186,7 +186,7 @@ impl Drop for Slot {
 
 /// 新开一个端口（给一个仓库用），返回端口号。
 fn listen(server: &Server) -> std::io::Result<u16> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let listener = fr_core::web::listen()?;
     let port = listener.local_addr()?.port();
     let serving = server.state.clone();
     let active = server.active.clone();

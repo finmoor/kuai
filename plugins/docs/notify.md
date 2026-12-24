@@ -36,7 +36,7 @@ kind = "secret"
 ## 代码
 
 ```js main.js
-const { fail, serve } = require("./kuai.js");
+const { fail, fetch, serve } = require("./kuai.js");
 
 serve({
   async "notify.send"({ values: { server, topic, token }, notice }) {

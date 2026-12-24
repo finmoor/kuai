@@ -16,7 +16,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Result, bail};
 use fr_core::i18n::tr;
 use fr_core::protocol::{ApiError, DialFailure, ErrorCode, HostEvent, HostForward, method as m};
 use fr_core::store::Store;
@@ -82,7 +82,7 @@ impl Live {
     }
 }
 
-/// 这台电脑的 `port` 空着就是它（0 是随便一个空着的）。
+/// 这台电脑的 `port` 空着就是它。
 fn free(port: u16) -> Option<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
     Some(listener.local_addr().ok()?.port())
@@ -100,11 +100,12 @@ fn pick_port(ask: &HostForward) -> Result<u16> {
         };
         return Ok(free(wanted).ok_or_else(taken)?);
     }
-    // 没点名要哪个的，1024 以下的不用
-    let usable = wanted != 0 && (ask.listen.is_some() || wanted >= 1024);
-    (usable.then(|| free(wanted)).flatten())
-        .or_else(|| free(0))
-        .context(tr("无法分配端口"))
+    // 没点名要哪个的，1024 以下的不用；转过来多半是用浏览器看，它不肯连的也不用
+    let usable = ask.listen.is_some() || (wanted >= 1024 && fr_core::web::browsable(wanted));
+    if let Some(port) = (usable && wanted != 0).then(|| free(wanted)).flatten() {
+        return Ok(port);
+    }
+    crate::sshx::forward::free_port()
 }
 
 impl Hosts {
@@ -377,7 +378,12 @@ mod tests {
         assert_eq!(ApiError::code_of(&err), Some(ErrorCode::Conflict));
         let err = pick_port(&ask(taken, None, true)).unwrap_err();
         assert_eq!(ApiError::code_of(&err), Some(ErrorCode::Conflict));
-        // 没点名的，1024 以下的不用
+        // 没点名的，1024 以下的不用，浏览器不肯连的不用；点名要的照给
         assert!(pick_port(&ask(80, None, false)).unwrap() >= 1024);
+        let blocked = (6665..6670)
+            .find(|port| super::free(*port).is_some())
+            .unwrap();
+        assert_ne!(pick_port(&ask(blocked, None, false)).unwrap(), blocked);
+        assert_eq!(pick_port(&ask(80, Some(blocked), true)).unwrap(), blocked);
     }
 }

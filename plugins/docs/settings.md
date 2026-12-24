@@ -97,7 +97,7 @@ source = true              # 有哪些可选由插件给，见 field.options；�
 填的在 `settings` 里，直接用。`source = true` 的字段才要写 `field.options`：
 
 ```js main.js
-const { fail, serve } = require("./kuai.js");
+const { fail, fetch, serve } = require("./kuai.js");
 
 serve({
   // 「项目」这一格有哪些可选：向填的那台 GitLab 要

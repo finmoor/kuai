@@ -173,6 +173,10 @@ class keep:
         return ask("host.keep.delete", {"id": id})
 
 
+# 浏览器不肯连的端口（WHATWG Fetch 标准的 port blocking）里 1024 以上的：网页落在上面就打不开
+BLOCKED = {1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, *range(6665, 6670), 6679, 6697, 10080}
+
+
 def web_page(handler, height=0):
     """在本机开一个网页，给能放网页的功能点用。回 `(web, close)`：`web` 原样放进回答的 `web`，不用了调 `close()`。
 
@@ -198,6 +202,9 @@ def web_page(handler, height=0):
             """随机的那段不写进日志。"""
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Ours)
+    while server.server_address[1] in BLOCKED:
+        server.server_close()
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Ours)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
 

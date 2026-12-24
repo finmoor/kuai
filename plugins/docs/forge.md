@@ -43,7 +43,7 @@ advanced = true
 合并请求的列表里没有带检查：Gitea 要一个提交一个提交地问。能一次问齐的平台写上 `checks`、`review`，见 `github`。
 
 ```js main.js
-const { codes, fail, serve } = require("./kuai.js");
+const { codes, fail, fetch, serve } = require("./kuai.js");
 
 const CODES = { 401: codes.LOGIN, 403: codes.DENIED, 404: codes.MISSING, 409: codes.EXISTS, 429: codes.BUSY };
 

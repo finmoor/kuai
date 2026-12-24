@@ -162,6 +162,12 @@ impl Web {
                 ApiError::new(ErrorCode::BadRequest, tr("端口须为 1～65535 的整数")).into(),
             );
         }
+        if let Some(port) = set.port
+            && !fr_core::web::browsable(port)
+        {
+            let said = tf!("浏览器禁止访问端口 {port}，请换一个", port);
+            return Err(ApiError::new(ErrorCode::BadRequest, said).into());
+        }
         shared.web.auth.set(&set)?;
         if set.enabled == Some(true)
             && !cfg!(test)
@@ -246,6 +252,7 @@ impl Web {
         };
         let bound = (0..PORT_TRIES)
             .filter_map(|step| port.checked_add(step))
+            .filter(|port| fr_core::web::browsable(*port))
             .map(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)))
             .find(
                 |bound| !matches!(bound, Err(err) if err.kind() == std::io::ErrorKind::AddrInUse),

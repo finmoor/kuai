@@ -466,9 +466,9 @@ pub fn tunnel(dial: Dial, forward: Forward) -> Result<Tunnel> {
     }
 }
 
-/// 本机一个空着的端口。
+/// 本机一个空着的端口，浏览器肯连的。
 pub fn free_port() -> Result<u16> {
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+    let port = fr_core::web::listen()
         .and_then(|listener| listener.local_addr())
         .context(tr("无法分配端口"))?;
     Ok(port.port())
