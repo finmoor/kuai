@@ -77,6 +77,8 @@ impl<T> Asks<T> {
 static ASKS: Mutex<Asks<FormAsk>> = Mutex::new(Asks::new());
 /// 交给哪个界面：处理函数一个进程只能登记一次
 static UI: Mutex<Weak<Inner>> = Mutex::new(Weak::new());
+/// 该弹哪张，算和交在同一把锁里：读连接的线程和答的线程同时来时，旧的不会排到新的后面
+static OUT: Mutex<()> = Mutex::new(());
 
 /// 程序启动时设一次：插件要人填的交给 `inner` 的界面。
 pub(crate) fn install(inner: &Arc<Inner>) {
@@ -137,6 +139,7 @@ fn view(id: u64, form: &AskForm, host: Option<String>, kept: Option<&Typed>) -> 
 impl Inner {
     /// 该弹的那张交给界面（没有的收起来）；正等着人填的那几件不出卡片。
     fn publish_asks(&self) {
+        let _out = OUT.lock().unwrap();
         let front = {
             let asks = ASKS.lock().unwrap();
             self.asking(asks.queue.iter().map(|(_, owner, _)| *owner).collect());
@@ -158,7 +161,8 @@ impl Inner {
 
 #[uniffi::export]
 impl Core {
-    /// 答 `id`：`typed` 是各格里写着的，空的是取消。没填对的回原因，那张还开着。
+    /// 答 `id`：`typed` 是各格里写着的，空的是取消。没填对的回原因，那张还开着；已经不等着的再交一遍该弹的，
+    /// 界面照着收起来。
     pub fn answer_form(
         &self,
         id: u64,
@@ -166,6 +170,8 @@ impl Core {
     ) -> Result<(), CoreError> {
         let mut asks = ASKS.lock().unwrap();
         let Some((_, _, ask)) = asks.queue.iter().find(|(one, _, _)| *one == id) else {
+            drop(asks);
+            self.inner.publish_asks();
             return Ok(());
         };
         let typed = typed.map(|typed| typed.into_iter().collect::<Typed>());
@@ -189,7 +195,10 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     use super::*;
+    use crate::app::tests::Seen;
 
     fn asked() -> AskForm {
         serde_json::from_value(serde_json::json!({
@@ -232,6 +241,21 @@ mod tests {
             ..owner
         };
         assert!(asks.kept(other).is_none());
+    }
+
+    #[test]
+    fn 答的那张已经不等着了_界面收到收起来() {
+        static SHUT: AtomicU32 = AtomicU32::new(0);
+        let seen = Seen::asking(|form| {
+            // 交着的时候锁着：另一个线程算好的插不到前面
+            assert!(OUT.try_lock().is_err());
+            SHUT.fetch_add(form.is_none().into(), Ordering::Relaxed);
+        });
+        let core = Core::new(String::new(), "zh".into(), Arc::new(seen));
+        let before = SHUT.load(Ordering::Relaxed);
+        core.answer_form(9999, None).unwrap();
+        core.answer_form(9999, Some(HashMap::new())).unwrap();
+        assert_eq!(SHUT.load(Ordering::Relaxed), before + 2);
     }
 
     #[test]

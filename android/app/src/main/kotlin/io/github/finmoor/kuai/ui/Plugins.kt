@@ -94,6 +94,8 @@ fun ProgramsScreen(core: Core, host: String, point: String? = null, onBack: () -
     val scope = rememberCoroutineScope()
     var lines by remember { mutableStateOf<List<ProgramLine>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 改提供方没成的原因：重新读一遍不清掉它
+    var failed by remember { mutableStateOf<String?>(null) }
     var picking by remember { mutableStateOf<ProgramLine?>(null) }
     suspend fun load(refresh: Boolean) {
         call { core.programs(host, refresh) }.fold({ lines = it; error = null }, { error = it.reason() })
@@ -112,6 +114,7 @@ fun ProgramsScreen(core: Core, host: String, point: String? = null, onBack: () -
                     )
                 }
                 ErrorLine(error)
+                ErrorLine(failed)
                 lines?.forEach { line ->
                     Spacer(Modifier.height(12.dp))
                     Group {
@@ -191,8 +194,9 @@ fun ProgramsScreen(core: Core, host: String, point: String? = null, onBack: () -
             choice.options.forEach { option ->
                 PickLine(option.label, on = option.value == choice.picked) {
                     picking = null
+                    failed = null
                     scope.launch {
-                        call { core.pickProvider(host, line.id, option.value) }.onFailure { error = it.reason() }
+                        call { core.pickProvider(host, line.id, option.value) }.onFailure { failed = it.reason() }
                         load(false)
                     }
                 }

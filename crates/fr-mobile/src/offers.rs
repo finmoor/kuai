@@ -282,8 +282,9 @@ impl Core {
 pub(crate) const DIR: &str = "dir:";
 
 /// `session` 不是开着的会话，是只看的记录：归档的（`archive:` 加编号）、定时任务的运行（[`RUN`] 加编号）、
-/// 外部对话（[`DIR`] 加目录）。
-pub(crate) fn recorded(session: &str) -> bool {
+/// 外部对话（[`DIR`] 加目录）。插件的命令不能对着它们。
+#[uniffi::export]
+pub fn recorded(session: &str) -> bool {
     [ARCHIVE_TERM, RUN, DIR]
         .iter()
         .any(|kind| session.starts_with(kind))
@@ -323,6 +324,15 @@ pub(crate) async fn link_web(conn: Arc<Connection>, session: String, repo: Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 只看的记录_没有能对着的会话() {
+        for place in ["archive:a1", "run:r1", "dir:/work/a"] {
+            assert!(recorded(place), "{place}");
+        }
+        assert!(!recorded("t12"));
+        assert!(!recorded(""));
+    }
 
     #[test]
     fn 命令对着的各写各的() {

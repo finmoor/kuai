@@ -130,14 +130,21 @@ internal class ViewUi(private val handle: ViewHandle, val desk: PluginDesk, priv
         bad.remove(key)
     }
 
-    /** 交一张表单：收下了清空，不收的写各格的原因。 */
+    /** 交一张表单：收下了清空，不收的写各格的原因。交着的时候又改过的格子留着，不写原因。 */
     fun submit(key: String, form: ViewShape.Form) = during(form.id, "") {
         errors.remove(key)
         bad.remove(key)
-        call { handle.submit(form.submit, form.id, typedIn(key, form)) }.fold(
+        val sent = typedIn(key, form)
+        call { handle.submit(form.submit, form.id, sent) }.fold(
             { done: WorkDone? ->
                 if (done != null) {
-                    if (done.errors.isEmpty()) typed.remove(key) else errors[key] = done.errors
+                    val now = typed[key].orEmpty()
+                    val since = now.filter { (id, text) -> sent[id] != text }
+                    when {
+                        done.errors.isNotEmpty() -> errors[key] = done.errors - since.keys
+                        since.isEmpty() -> typed.remove(key)
+                        else -> typed[key] = since
+                    }
                     desk.settle(form.submit, done, onLeave)
                 }
             },

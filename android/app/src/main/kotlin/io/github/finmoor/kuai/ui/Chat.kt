@@ -120,6 +120,7 @@ import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.MdBlock
 import io.github.finmoor.kuai.core.TermPhase
 import io.github.finmoor.kuai.core.effortName
+import io.github.finmoor.kuai.core.recorded
 import io.github.finmoor.kuai.front.Activity
 import io.github.finmoor.kuai.front.ActivityKind
 import io.github.finmoor.kuai.front.AskView
@@ -540,8 +541,8 @@ fun ChatBody(
     val calm = remember(host, id) { Calm() }
     calm.see(ask?.id)
     var sheet by remember(host, id) { mutableStateOf<ChatSheet?>(null) }
-    // 一条消息、回复的菜单；归档的、定时任务的运行不是会话，没有插件的命令
-    val session = if (run || outside != null || id.startsWith("archive:")) "" else id
+    // 一条消息、回复的菜单；只看的记录没有插件的命令
+    val session = if (outside != null || recorded(id)) "" else id
     var said by remember(host, id) { mutableStateOf<Said?>(null) }
     val says = Says(rememberCommands(core, host, CommandPlace.MESSAGE).isNotEmpty() && session.isNotEmpty()) { said = it }
     // 「更换提供方」：叠着打开「AI 程序」页（对话照常连着）
