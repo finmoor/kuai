@@ -531,6 +531,17 @@ impl Board {
         self.task_file.runs.iter().find(|run| run.id == id)
     }
 
+    /// 一次运行在哪个仓库、哪个目录：在工作树里的是工作树。
+    pub fn run_dirs(&self, run: &Run) -> (String, String) {
+        let task = || self.task_def(&run.task).map(|task| task.repo.clone());
+        let root = match run.repo.is_empty() {
+            true => task().unwrap_or_default(),
+            false => run.repo.clone(),
+        };
+        let cwd = run.worktree.clone().unwrap_or_else(|| root.clone());
+        (root, cwd)
+    }
+
     /// 定时任务一次运行开的终端现在怎么样；不在列表里是 None。
     pub fn run_term(&self, term: &str, online: bool) -> Option<RunTerm> {
         let item = self.listed.iter().find(|item| item.info.term == term)?;

@@ -47,6 +47,7 @@ mod dispatch;
 mod hosts;
 mod oneshot;
 mod requests;
+pub use requests::TermSource;
 mod shared;
 mod start;
 mod talks;

@@ -650,7 +650,10 @@ export interface RunView {
   last: string;
   term: string | null;
   screen: boolean;
+  /** 读得出它的对话 */
   answer: boolean;
+  /** 存下的画面和对话能切换着看 */
+  talk_saved: boolean;
   can_continue: boolean;
   no_continue: string;
   /** 「继续对话」开的对话，还算这次运行的：运行页原地是它 */

@@ -61,12 +61,20 @@
 .tkr-chip.gone { border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
 .tkr-chip.gone > svg { color: var(--warn); }
 .tk-trust > .ted-w { flex: 1; font-size: inherit; color: inherit; }
-/* 放不下时先缩最后一行，再缩字多的小牌 */
-.tk-tree.on, .tk-tree.bad { flex-shrink: 1; min-width: 40px; }
+/* 放不下时先缩最后一行，再缩小牌 */
 .tk-tree > span { min-width: 0; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk-tree.bad { border-color: color-mix(in srgb, var(--del) 45%, transparent); color: var(--del); }
 .tk-tree .tkr-x { display: inline-flex; margin-right: -3px; color: inherit; }
 .tk-tree .tkr-x:hover { color: var(--fg); }
+/* 运行记录窄得放不下几列的：一次运行折成两行，最后一行在下面 */
+.tk-table { container-type: inline-size; }
+@container (max-width: 540px) {
+  .tk-th { display: none; }
+  .tk-tr { flex-wrap: wrap; gap: 3px 10px; padding-block: 7px; }
+  .tk-tr .c1, .tk-tr .c2, .tk-tr .c3, .tk-tr .c5 { width: auto; }
+  .tk-tr .c4 { order: 1; flex: 1 0 100%; }
+  .tk-tr .c5 { margin-left: auto; }
+}
 
 @media (max-width: 760px) {
   .tkr-strip { flex-wrap: wrap; }

@@ -828,12 +828,6 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 一次运行的对话：程序自己存的（Claude Code、Codex）。
-    pub fn task_turn(&self, run: &str) -> BoxFuture<'static, Result<Vec<fr_core::agent::Item>>> {
-        let call = self.call(m::TASK_TURN, json!({ "run": run }), Vec::new());
-        async move { parsed(call.await?.0["items"].take()) }.boxed()
-    }
-
     /// 「继续对话」：开对话会话接着这次运行的程序会话，返回会话编号。
     pub fn task_continue(&self, run: &str) -> BoxFuture<'static, Result<String>> {
         let call = self.call(m::TASK_CONTINUE, json!({ "run": run }), Vec::new());

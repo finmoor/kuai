@@ -30,7 +30,7 @@ import { HANDOFF_SIZE, canHandOff, handoffItems } from "./handoff";
 import { resetLabel } from "./Shell";
 import { swapProvider } from "./plugins";
 import { showTerminal } from "./termPrefs";
-import { call, connection, core, generation, go, handshake, machine } from "./state";
+import { call, connection, generation, go, handshake, machine } from "./state";
 import { attempt, confirm, fail, menu, Popup, reason, type MenuEntry } from "./ui";
 
 /** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算；`inside`：在哪种运行环境里。 */
@@ -40,8 +40,7 @@ export type ChatSource =
    * 读到了才画。`agent` 是 `transcript_agent` 给的程序 */
   | { kind: "transcript"; id: string; agent: string; cwd: string; root?: string }
   /** 没在 Kuai 里开着、也没归档的（「搜索对话」搜到的）：`talk` 是「程序/会话号」，`ref` 指它（`chat.read`） */
-  | { kind: "outside"; talk: string; ref: unknown; agent: string; cwd: string }
-  | { kind: "run"; run: string };
+  | { kind: "outside"; talk: string; ref: unknown; agent: string; cwd: string };
 
 /** 从「搜索对话」来的：查找栏里先搜什么、停在哪一条。 */
 export interface Found {
@@ -49,8 +48,8 @@ export interface Found {
   item: string;
 }
 
-/** 更早的对话怎么读：哪个方法、指哪个对话（`chat.find`、取附图也带它）。整份一次读完的没有。 */
-function pages(source: ChatSource): { method: string; of: object } | null {
+/** 更早的对话怎么读：哪个方法、指哪个对话（`chat.find`、取附图也带它）。 */
+function pages(source: ChatSource): { method: string; of: object } {
   switch (source.kind) {
     case "live":
       return { method: "chat.history", of: { id: source.id } };
@@ -58,21 +57,18 @@ function pages(source: ChatSource): { method: string; of: object } | null {
       return { method: "term.transcript", of: { id: source.id } };
     case "outside":
       return { method: "chat.read", of: { ref: source.ref } };
-    case "run":
-      return null;
   }
 }
 
 const keyOf = (source: ChatSource): string =>
-  `${source.kind}:${source.kind === "run" ? source.run : source.kind === "outside" ? source.talk : source.id}`;
+  `${source.kind}:${source.kind === "outside" ? source.talk : source.id}`;
 
 /** 核心里的一个对话，加上「变了」的通知。 */
 function useChat(source: ChatSource) {
   const key = keyOf(source);
   const frame = useRef(0);
   const chat = useMemo(() => {
-    const cwd = source.kind === "run" ? "" : source.cwd;
-    const made = new Chat(cwd);
+    const made = new Chat(source.cwd);
     made.set_links("root" in source ? (source.root ?? "") : "", handshake()?.home ?? "", machine());
     made.set_archived(source.kind !== "live");
     if (source.kind === "live") made.set_inside(source.inside ?? "");
@@ -112,24 +108,8 @@ function useChat(source: ChatSource) {
     const conn = connection();
     if (!conn) return;
     setLost(null);
-    if (source.kind === "run") {
-      const found = core()?.run_chat(source.run);
-      const agent = found ? JSON.stringify((JSON.parse(found) as { agent: unknown }).agent ?? null) : "null";
-      let gone = false;
-      conn.call<unknown[]>("task.turn", { run: source.run }).then(
-        (items) => {
-          if (gone) return;
-          chat.fill(agent, JSON.stringify(items), 0);
-          arrive();
-        },
-        (err) => !gone && setLost(reason(err)),
-      );
-      return () => {
-        gone = true;
-      };
-    }
     if (source.kind !== "live") {
-      const { method, of } = pages(source)!;
+      const { method, of } = pages(source);
       let gone = false;
       conn
         .call<{ items: unknown[]; first: number }>(method, { ...of, before: 0, limit: Chat.history_page() })
@@ -157,8 +137,7 @@ function useChat(source: ChatSource) {
       }
     });
     stream.done.then(
-      // 归档的对话给完整份就结束，不算断了
-      () => source.kind === "live" && setLost(t("会话已结束")),
+      () => setLost(t("会话已结束")),
       (err) => err.code && setLost(reason(err)),
     );
     return () => {
@@ -184,7 +163,7 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
     if (connection()) askLinks(chat, alive, bump);
   }, [chat, version, round]);
   // 插件的命令对得着的会话：只看的记录（归档、任务的运行）没有
-  const at = live || (source.kind === "transcript" && !source.id.startsWith("archive:")) ? id! : undefined;
+  const at = live || (source.kind === "transcript" && !/^(archive|run):/.test(source.id)) ? id! : undefined;
   const web = useLinkWeb(at ?? "", at ? "" : ((source as { root?: string }).root ?? ""));
   useEffect(() => {
     chat.set_web(web);
@@ -241,7 +220,7 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
   }, [version, open, loaded]);
 
   const readOlder = async (limit: number): Promise<boolean> => {
-    if (!paged || !alive()) return false;
+    if (!alive()) return false;
     const first = chat.first();
     chat.set_older(true);
     bump();
@@ -291,7 +270,7 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
   };
 
   const actions: RowActions = {
-    of: paged?.of ?? null,
+    of: paged.of,
     open,
     toggle: (key) => {
       const next = new Set(open);
@@ -317,7 +296,7 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
           alive={alive}
           rows={rows}
           box={scroller}
-          of={paged?.of ?? null}
+          of={paged.of}
           word={finding.word}
           item={finding.item}
           turn={finding.turn}
@@ -359,7 +338,7 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
             </button>
           )}
           {rows.map((row) => (
-            <Row key={row.key} row={row} actions={actions} onZoom={setZoom} />
+            <Row key={row.key} row={row} actions={actions} />
           ))}
           {live && loaded && info.activity && <ActivityLine session={id!} activity={info.activity} />}
           {/* 读着、没有消息、断了：列里一行提示（同电脑版 render_banner） */}

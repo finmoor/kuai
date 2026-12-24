@@ -393,10 +393,11 @@ pub mod method {
     pub const TERM_HOOK: &str = "term.hook";
     /// 恢复休眠的终端，不带输入（能力 `term_wake`）
     pub const TERM_WAKE: &str = "term.wake";
-    /// 休眠的、归档的终端里那个 AI 程序的对话（程序自己存的，见 kuaid 的 `agent::transcript`）：参数是
-    /// [`crate::agent::HistoryAsk`]（`id` 是终端的编号，归档的是 [`ARCHIVE_TERM`] 加归档的编号；`before`
-    /// 为 0 取最后的 `limit` 条，否则取第 `before` 条之前的），回 [`crate::agent::History`]。读得出的看
-    /// [`TermSlept::talk`]、[`Archived::talk`]
+    /// 休眠的、归档的终端，定时任务的一次运行里那个 AI 程序的对话（程序自己存的）：参数是
+    /// [`crate::agent::HistoryAsk`]（`id` 是终端的编号，归档的是 [`ARCHIVE_TERM`] 加归档的编号，运行的是
+    /// [`RUN_TERM`] 加运行的编号；`before` 为 0 取最后的 `limit` 条，否则取第 `before` 条之前的），回
+    /// [`crate::agent::History`]。读得出的看 [`TermSlept::talk`]、[`Archived::talk`]、
+    /// [`crate::tasks::Run::talk`]
     pub const TERM_TRANSCRIPT: &str = "term.transcript";
 
     pub const ARCHIVE_LIST: &str = "archive.list";
@@ -536,8 +537,6 @@ pub mod method {
     pub const TASK_SCREEN: &str = "task.screen";
     /// 一次运行里一步的输出：`{run, index}`（从 0 数）→ [`crate::steps::StepOutput`]
     pub const TASK_STEP: &str = "task.step";
-    /// 一次运行的对话（程序自己存的，见 kuaid 的 `agent::transcript`）：`{run}` → `{items}`
-    pub const TASK_TURN: &str = "task.turn";
     /// 「继续对话」：开对话会话接着这次运行的程序会话：`{run}` → `{id}`
     pub const TASK_CONTINUE: &str = "task.continue";
     pub const MODELS_LIST: &str = "models.list";
@@ -1018,6 +1017,9 @@ pub const SSH_KEY: &str = "ssh/";
 
 /// 归档的会话在终端流（`archive.view`）里的编号：这个前缀加归档的编号。
 pub const ARCHIVE_TERM: &str = "archive:";
+
+/// 定时任务结束了的一次运行，读它的对话时的编号：这个前缀加运行的编号。
+pub const RUN_TERM: &str = "run:";
 
 /// 每个目录最多留这么多条归档。
 pub const ARCHIVE_KEEP: usize = 50;
@@ -2222,12 +2224,12 @@ fn talk_program(program: &str) -> Option<crate::program::Program> {
 
 /// 休眠的、归档的终端显示对话还是存下的画面：休眠、归档不改变会话的展示，选的是看对话（`chat`）就显示
 /// 对话；画面在备用屏上的（`full_screen`，全屏程序的历史在它自己手里，只存下最后一屏）没得选，也显示对话。
-fn shows_talk(chat: bool, full_screen: bool) -> bool {
+pub(crate) fn shows_talk(chat: bool, full_screen: bool) -> bool {
     chat || full_screen
 }
 
 /// 存下的画面和对话能切换着看：对话读得出（`talk`），画面往回翻得了（不是只剩最后一屏的全屏程序）。
-fn switches(talk: bool, full_screen: bool) -> bool {
+pub(crate) fn switches(talk: bool, full_screen: bool) -> bool {
     talk && !full_screen
 }
 

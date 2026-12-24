@@ -29,13 +29,13 @@ const STEP_ICON: Record<StepIcon, string> = {
 
 /** 对一行能做的事。 */
 export interface RowActions {
-  /** 取附图时带上：哪个对话（`{ id }`、外部的是 `{ ref }`）；取不了的没有 */
-  of: object | null;
+  /** 取附图时带上：哪个对话（`{ id }`、外部的是 `{ ref }`） */
+  of: object;
   /** 记着哪些行点开了（重画时不丢） */
   open: Set<string>;
   toggle(key: string): void;
   /** 看大图；没给的不显示结果里的图 */
-  zoom?: (url: string) => void;
+  zoom: (url: string) => void;
   /** 对着一条回复的插件命令，一条都没有的不给 */
   more?: (item: string) => MenuEntry[];
 }
@@ -143,15 +143,12 @@ function Detail(props: { detail: StepDetail; id: string; actions: RowActions }) 
             </pre>
           )}
           {!detail.output && detail.note && <div class="nt">{detail.note}</div>}
-          {detail.images.length > 0 && props.actions.of && props.actions.zoom && (
+          {detail.images.length > 0 && (
             <div class="pics">
               {detail.images.map((image) => (
-                <Picture key={image.id} of={props.actions.of!} image={image} onZoom={props.actions.zoom!} />
+                <Picture key={image.id} of={props.actions.of} image={image} onZoom={props.actions.zoom} />
               ))}
             </div>
-          )}
-          {detail.images.length > 0 && !(props.actions.of && props.actions.zoom) && (
-            <div class="nt">{tf("{n} 张图片", { n: detail.images.length })}</div>
           )}
         </div>
       );
@@ -258,20 +255,19 @@ function Picture(props: { of: object; image: ImageRef; onZoom: (url: string) => 
   );
 }
 
-export function Row(props: { row: ChatRow; actions: RowActions; onZoom: (url: string) => void }) {
+export function Row(props: { row: ChatRow; actions: RowActions }) {
   const { row, actions } = props;
   switch (row.kind) {
     case "user":
       return (
         <div class="urow">
-          {row.images.length > 0 && actions.of && (
+          {row.images.length > 0 && (
             <div class="pics">
               {row.images.map((image) => (
-                <Picture key={image.id} of={actions.of!} image={image} onZoom={props.onZoom} />
+                <Picture key={image.id} of={actions.of} image={image} onZoom={actions.zoom} />
               ))}
             </div>
           )}
-          {row.images.length > 0 && !actions.of && <div class="unt">{tf("{n} 张图片", { n: row.images.length })}</div>}
           {row.text && (
             <div class="u" data-item={row.key}>
               {row.text}

@@ -2058,9 +2058,11 @@ impl Host {
         json(&quota::pending(&self.board))
     }
 
-    /// 定时任务的一次运行的对话：工作目录和程序；没有这次运行是 `undefined`。
-    pub fn run_chat(&self, run: &str) -> Option<String> {
-        start::run_chat(&self.board, run).map(|chat| json(&chat))
+    /// 定时任务的一次运行在哪：`[仓库, 工作目录]`；没有这次运行是空的。
+    pub fn run_dirs(&self, run: &str) -> Vec<String> {
+        (self.board.task_run(run))
+            .map(|run| self.board.run_dirs(run).into())
+            .map_or_else(Vec::new, |dirs: [String; 2]| dirs.to_vec())
     }
 
     /// 一次运行存下的画面多大（没记的是 120×36）：`[列, 行]`。
@@ -2071,13 +2073,17 @@ impl Host {
         }
     }
 
-    /// 休眠的、归档的（`archive:` 加归档的编号）终端存下的画面换成显示程序自己存的对话（`term.transcript`，
-    /// 见 [`fr_core::protocol::TermSlept::transcript`]）时：那个程序（JSON）；不换是 `undefined`。`chat`：
-    /// 这个会话选的是看对话。
+    /// 休眠的、归档的（`archive:` 加归档的编号）终端、任务结束了的运行（`run:` 加运行的编号）存下的画面换成
+    /// 显示程序自己存的对话（`term.transcript`，见 [`fr_core::protocol::TermSlept::transcript`]）时：那个
+    /// 程序（JSON）；不换是 `undefined`。`chat`：这个会话选的是看对话。
     pub fn transcript_agent(&self, term: &str, chat: bool) -> Option<String> {
-        let agent = match term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {
-            Some(id) => self.board.archive(id)?.transcript(chat)?,
-            None => self.board.info(term)?.slept.as_ref()?.transcript(chat)?,
+        use fr_core::protocol::{ARCHIVE_TERM, RUN_TERM};
+        let agent = if let Some(id) = term.strip_prefix(ARCHIVE_TERM) {
+            self.board.archive(id)?.transcript(chat)?
+        } else if let Some(id) = term.strip_prefix(RUN_TERM) {
+            self.board.task_run(id)?.transcript(chat)?
+        } else {
+            self.board.info(term)?.slept.as_ref()?.transcript(chat)?
         };
         Some(json(&agent))
     }
@@ -2522,9 +2528,8 @@ impl Chat {
         Ok(())
     }
 
-    /// 只看的一段对话（定时任务的一次运行 `task.turn`、终端里的 `term.transcript` 读来的各条）：当成
-    /// 一份闲着的会话。`agent`：[`Host::run_chat`]、[`Host::transcript_agent`] 给的程序（JSON，没有是
-    /// `null`）；`first`：第一条是整个会话的第几条（前面还有的能往回翻）。
+    /// 只看的一段对话（`term.transcript`、`chat.read` 读来的各条）：当成一份闲着的会话。`agent`：
+    /// [`Host::transcript_agent`] 给的程序（JSON，没有是 `null`）；`first`：第一条是整个会话的第几条（前面还有的能往回翻）。
     pub fn fill(&mut self, agent: &str, items: &str, first: usize) -> Result<(), JsError> {
         let agent: Option<fr_core::program::Program> = serde_json::from_str(agent).map_err(bad)?;
         let items: Vec<fr_core::agent::Item> = serde_json::from_str(items).map_err(bad)?;

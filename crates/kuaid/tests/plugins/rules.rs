@@ -264,3 +264,33 @@ fn 任务选了只读_预设写着跳过确认的换掉_接着聊的对话也是
     home.talking(term, "idle");
     only_plan(&home.json(&["session", "show", term])["start"]["command"]);
 }
+
+#[test]
+fn 全屏的_ai_跑完了_运行记录里有整段对话() {
+    let Some(work) = Work::new() else { return };
+    let home = &work.home;
+    let command = claude(home);
+    home.write("fake/config/settings.json", r#"{"tui": "fullscreen"}"#);
+    let config = home.dir.join("fake/config");
+    let config = config.to_string_lossy();
+    let add = ["preset", "add", "--name", "替身", "--program", "claude"];
+    home.kuai(&[&add[..], &["--home", &*config, "--command", &command]].concat());
+    work.add("评审", &["--preset", "替身", "--prompt", "看一下"]);
+    let id = work.start("评审");
+    let run = home.wait("答完", || {
+        Some(work.run(&id)).filter(|run| run["end"] == "ok")
+    });
+    home.kuai(&["session", "close", run["term"].as_str().unwrap(), "--yes"]);
+    let run = home.wait("结束", || {
+        Some(work.run(&id)).filter(|run| run["ended"].is_string())
+    });
+    // 存下的只有最后一屏：各端照这个只显示对话
+    let kept = (&run["screen"], &run["full_screen"]);
+    assert_eq!(kept, (&json!(true), &json!(true)), "{run}");
+    let ask = json!({ "id": format!("run:{id}"), "before": 0, "limit": 100 });
+    let said = home.api("term.transcript", ask).to_string();
+    assert!(
+        said.contains("看一下") && said.contains("收到：看一下"),
+        "{said}"
+    );
+}

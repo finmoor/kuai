@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use fr_channel::{Channel, Connection};
-use fr_core::agent::{self, Answer, Event, HistoryAsk, Item, NewImage, Set, Status};
+use fr_core::agent::{self, Answer, Event, HistoryAsk, NewImage, Set, Status};
 use fr_core::program::Program;
 use fr_core::tf;
 pub use fr_front::chat::*;
@@ -91,30 +91,7 @@ impl Shared {
         self.ask_web();
     }
 
-    /// 放上只看的一段对话：定时任务一次运行的对话（`task.turn` 读出来的）。读不出的推「连接中断」写原因。
-    pub(crate) fn fill(self: &Arc<Self>, agent: Option<Program>, items: Result<Vec<Item>, String>) {
-        let items = match items {
-            Ok(items) => items,
-            Err(reason) => return self.set_phase(TermPhase::Lost { reason }),
-        };
-        let cwd = self.state.lock().unwrap().core.cwd.clone();
-        let mut info = agent::Info {
-            status: Status::Idle,
-            cwd,
-            ..Default::default()
-        };
-        if let Some(agent) = agent {
-            info.agent = agent;
-        }
-        let snapshot = agent::Snapshot {
-            info,
-            items,
-            ..Default::default()
-        };
-        self.apply(vec![Event::Snapshot(Box::new(snapshot))]);
-    }
-
-    /// 放上休眠的终端里那个程序存的对话的最后一页（`term.transcript`）；更早的往回翻时经 `conn` 再取
+    /// 放上终端里那个程序存的对话的最后一页（`term.transcript`）；更早的往回翻时经 `conn` 再取
     /// （[`ChatHandle::load_older`]）。读不出的推「连接中断」写原因。
     pub(crate) fn fill_page(
         self: &Arc<Self>,

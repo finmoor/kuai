@@ -2180,62 +2180,57 @@ impl TaskPage {
                     true => step.name.clone(),
                     false => step.message.clone(),
                 };
-                run_chip(("task-run-link", ix), accent.opacity(0.5), accent)
-                    .flex_shrink(1.)
-                    .min_w(px(40.))
-                    .test_support()
-                    .aria_label(said.clone())
-                    .cursor_pointer()
-                    .child(kinds::mark(&kit.step_mark(&step.step), 11., accent))
-                    .child(chip_text(said))
-                    .tooltip(|window, cx| ui::tip(tr("在浏览器中打开"), window, cx))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        cx.open_url(&url);
-                    })
+                let mark = kinds::mark(&kit.step_mark(&step.step), 11., accent);
+                let color = (accent.opacity(0.5), accent);
+                run_chip(
+                    ("task-run-link", ix),
+                    color,
+                    mark,
+                    &said,
+                    tr("在浏览器中打开"),
+                )
+                .test_support()
+                .aria_label(said.clone())
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    cx.open_url(&url);
+                })
             });
             let failed = task_run::failed_step(run).map(|step| {
-                let tip = SharedString::from(step.name.clone());
-                run_chip(("task-run-failed", ix), danger.opacity(0.45), danger)
+                let said = tf!("{name} 失败", name = step.name.as_str());
+                let color = (danger.opacity(0.45), danger);
+                run_chip(("task-run-failed", ix), color, IconName::CircleX, &said, "")
                     .test_support()
-                    .aria_label(tip.clone())
-                    .flex_shrink(1.)
-                    .min_w(px(40.))
-                    .child(Icon::new(IconName::CircleX).size(px(11.)).flex_none())
-                    .child(chip_text(tf!("{name} 失败", name = step.name.as_str())))
-                    .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+                    .aria_label(step.name.clone())
             });
             let retry = task_run::retry(run, clock.as_ref());
             let retry = (!retry.is_empty()).then(|| {
                 let close = Icon::new(IconName::Close).size(px(11.));
-                run_chip(("task-run-retry", ix), border, muted)
-                    .child(Icon::new(IconName::Hourglass).size(px(11.)))
-                    .child(retry)
-                    .child(
-                        div()
-                            .id(("task-run-unretry", ix))
-                            .test_support()
-                            .aria_label(tr("取消重试"))
-                            .flex_none()
-                            .mr(px(-3.))
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(fg))
-                            .child(close)
-                            .tooltip(|window, cx| ui::tip(tr("取消重试"), window, cx))
-                            .on_click(self.stop(machine, run, cx)),
-                    )
+                let id = ("task-run-retry", ix);
+                run_chip(id, (border, muted), IconName::Hourglass, &retry, "").child(
+                    div()
+                        .id(("task-run-unretry", ix))
+                        .test_support()
+                        .aria_label(tr("取消重试"))
+                        .flex_none()
+                        .mr(px(-3.))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(fg))
+                        .child(close)
+                        .tooltip(|window, cx| ui::tip(tr("取消重试"), window, cx))
+                        .on_click(self.stop(machine, run, cx)),
+                )
             });
             // 工作树：会话还在写「工作树」，结束了有改动写改了几个文件（点了打开），没改动写已删除
             let tree: Option<AnyElement> = run.worktree.as_ref().map(|path| {
-                let id = ("task-run-tree", ix);
-                let icon = Icon::new(IconName::GitBranch).size(px(11.));
-                let kept = |said: String, cx: &Context<Self>| {
+                let chip = |color, said: &str, tip: &str| {
+                    run_chip(("task-run-tree", ix), color, IconName::GitBranch, said, tip)
+                };
+                let kept = |said: &str, cx: &Context<Self>| {
                     let entry = own_entry(machine, windows, path);
-                    run_chip(id, accent.opacity(0.5), accent)
+                    chip((accent.opacity(0.5), accent), said, tr("打开工作树"))
                         .cursor_pointer()
-                        .child(Icon::new(IconName::GitBranch).size(px(11.)))
-                        .child(said)
-                        .tooltip(|window, cx| ui::tip(tr("打开工作树"), window, cx))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.stop_propagation();
                             cx.emit(TaskPageEvent::OpenRepo(entry.clone()))
@@ -2243,22 +2238,13 @@ impl TaskPage {
                         .into_any_element()
                 };
                 match run.changes {
-                    Some(n) if n > 0 => kept(tf!("{n} 个文件有改动", n), cx),
-                    Some(_) => run_chip(id, border, muted)
-                        .child(icon)
-                        .child(tr("工作树已删除"))
-                        .into_any_element(),
+                    Some(n) if n > 0 => kept(&tf!("{n} 个文件有改动", n), cx),
+                    Some(_) => chip((border, muted), tr("工作树已删除"), "").into_any_element(),
                     // 结束了却没记成删了：读不出有没有改动、没删掉，留着（原因在说明里）
-                    None if run.ended.is_some() && !run.detached => {
-                        kept(tr("工作树已保留").to_string(), cx)
-                    }
+                    None if run.ended.is_some() && !run.detached => kept(tr("工作树已保留"), cx),
                     None => {
-                        let at = SharedString::from(path.clone());
-                        run_chip(id, border, muted)
-                            .child(icon)
-                            .child(trc("运行记录", "工作树"))
-                            .tooltip(move |window, cx| ui::tip(at.clone(), window, cx))
-                            .into_any_element()
+                        let said = trc("运行记录", "工作树");
+                        chip((border, muted), said, path).into_any_element()
                     }
                 }
             });
@@ -2512,11 +2498,23 @@ fn warn_bar(warning: Hsla) -> Div {
         .text_sm()
 }
 
-/// 运行记录里的小牌：工作树、合并请求、失败的步骤、等着的重试。带 [`chip_text`] 的放不下时缩窄。
-fn run_chip(id: impl Into<ElementId>, line: Hsla, color: Hsla) -> Stateful<Div> {
+/// 运行记录里的小牌：工作树、合并请求、失败的步骤、等着的重试。放不下时缩窄，悬停写全文，下一行是 `tip`。
+fn run_chip(
+    id: impl Into<ElementId>,
+    (line, color): (Hsla, Hsla),
+    mark: impl IntoElement,
+    text: &str,
+    tip: &str,
+) -> Stateful<Div> {
+    let full = SharedString::from(match tip.is_empty() {
+        true => text.to_string(),
+        false => format!("{text}\n{tip}"),
+    });
+    let text = text.to_string();
     h_flex()
         .id(id)
-        .flex_none()
+        .flex_shrink(1.)
+        .min_w(px(40.))
         .gap(px(3.))
         .px(px(6.))
         .rounded_full()
@@ -2524,11 +2522,9 @@ fn run_chip(id: impl Into<ElementId>, line: Hsla, color: Hsla) -> Stateful<Div> 
         .border_color(line)
         .text_xs()
         .text_color(color)
-}
-
-/// 小牌里的字：太长的截断。
-fn chip_text(text: String) -> Div {
-    div().min_w_0().max_w(px(200.)).truncate().child(text)
+        .child(div().flex_none().text_size(px(11.)).child(mark))
+        .child(div().min_w_0().max_w(px(200.)).truncate().child(text))
+        .tooltip(move |window, cx| ui::tip(full.clone(), window, cx))
 }
 
 /// 一行提醒：灰色（没连着）或黄色（主机重启后不运行），后面可以跟一个链接。

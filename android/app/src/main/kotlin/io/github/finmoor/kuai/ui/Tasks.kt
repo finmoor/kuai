@@ -536,7 +536,7 @@ fun RunScreen(
     val live = remember(run.id, chat != null, run.term) { run.term != null && !run.answer && run.state != RunState.DONE }
     val answer = remember(run.id, chat != null) { run.answer }
     // 链接在哪个会话里：接着聊的、还开着的终端，别的是只看的这一次
-    val place = chat ?: run.term?.takeIf { live || !answer } ?: "run/${run.id}"
+    val place = chat ?: run.term?.takeIf { live || !answer } ?: "run:${run.id}"
     LinkHost(rememberFileNav(core, host, place)) {
         Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
             // 超时的带上等了多久（核心写成「· 1 小时内未回答」）
@@ -555,7 +555,7 @@ fun RunScreen(
                     FailBlock(run.last)
                 }
                 answer -> Box(Modifier.weight(1f)) {
-                    ChatBody(core, host.id, "run/${run.id}", task?.tool, run = run.id)
+                    ChatBody(core, host.id, "run:${run.id}", task?.tool, run = true)
                 }
                 term != null -> Box(Modifier.weight(1f)) { TerminalBody(core, host.id, term) }
                 run.screen -> Box(Modifier.weight(1f)) { RunScreenBody(core, host.id, run.id) }
@@ -698,7 +698,7 @@ fun RunTermScreen(core: Core, host: HostView, task: TaskView?, run: RunView, onB
     BackHandler(onBack = onBack)
     val p = kuai
     val term = remember(run.id) { run.term }
-    LinkHost(rememberFileNav(core, host, term ?: "run/${run.id}")) {
+    LinkHost(rememberFileNav(core, host, term ?: "run:${run.id}")) {
         Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
             TitleBar(stringResource(R.string.run_screen), listOfNotNull(task?.name, run.at).joinToString(" · "), onBack)
             Box(Modifier.weight(1f)) {
