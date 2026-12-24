@@ -3,7 +3,7 @@
 //! 替身的运行环境把命令原样交回去，名字写成填的镜像。
 
 use fr_term::term_board::{BoardHandle, TermId};
-use gpui_kit::{App, ElementId, TestAppContext, Window};
+use gpui_kit::{App, ElementId, TestAppContext, Window, px, size};
 use serde_json::Value;
 
 use super::*;
@@ -186,6 +186,13 @@ async fn 新会话开在运行环境里_没填的先说_各处标出来_插件�
         .all(|said| said.contains("盒子") && said.contains("one"))
     })
     .await;
+    // 左栏窄时那一行不画图标，让给名字
+    cx.simulate_window_resize(handle, size(px(720.), px(700.)));
+    until(cx, handle, "窄左栏里没有图标", |window, _| {
+        first_row(window).is_some_and(|at| !shown(window, ("hub-term-in", at)))
+    })
+    .await;
+    cx.simulate_window_resize(handle, size(px(1400.), px(900.)));
 
     // 休眠着、插件停用：横幅写明，不能继续，从这里启用以后接得回去
     wait(cx, "答完了", |_| {
