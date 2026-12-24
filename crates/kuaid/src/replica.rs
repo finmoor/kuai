@@ -1,35 +1,49 @@
-//! SSH 页的数据自动同步：和名单里的主机交换（怎么合并见 [`fr_core::replica`]）。
+//! 几台主机之间的同步：和名单里的主机交换。分几类，各自开关（[`Class`]）。
 //!
-//! - **谁连谁**：这台对名单里的主机（[`Store::servers`]，启用的、没关同步的）发起。名单为空的主机只等
-//!   别人来。收到的有新东西，再转给自己名单里的，所以改动经在线的主机转达，不必两台同时在线。
+//! 「远程」页的数据怎么合并见 [`fr_core::replica`]；别的几类见 [`fr_core::ledger`]，这台怎么做见 [`config`]。
+//!
+//! - **谁连谁**：这台对名单里的主机（[`Store::servers`]，启用的）发起。名单为空的主机只等别人来。收到的有
+//!   新东西，再转给自己名单里的，所以改动经在线的主机转达，不必两台同时在线。没有一类两台都开着的不去连，
+//!   连着的时候才交换（哪台开着哪几类也要传）。
 //! - **什么时候**：
 //!   - 本机改了：等 2 秒，合成一次；
 //!   - 常驻进程启动 10 秒后；
 //!   - 已经连着的链路，每 30 秒比一次摘要；
 //!   - 失败的，隔 1、5、30 分钟再试；要人处理的（登录被拒绝）隔 6 小时，本机改了别的不去试。
 //! - **不许问人**：要密码、要确认主机密钥而没存着的连不上，记下原因，等前端连过、记住了再说。
-//! - **交换**（`ssh.sync`）：先发摘要，对方的不一样就回整份；合并以后还和对方不一样，再把整份发过去。
+//! - **交换**（`sync.exchange`，见 [`Exchange`]）：先发各类的摘要，对方的不一样就回整份；合并以后还和对方不
+//!   一样，再把整份发过去。
 
 use crate::sync::{CondvarExt as _, LockExt as _};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use fr_core::i18n::tr;
-use fr_core::protocol::{DialFailure, SyncAsk, SyncPeer, SyncReply, SyncStatus, method as m};
+use fr_core::ledger::{self, Class};
+use fr_core::protocol::{DialFailure, method as m};
 use fr_core::replica::{self, Member, Shared as Part};
-use fr_core::store::{Server, Store, now_ms};
+use fr_core::store::{Op, Server, Store, now_ms};
+use fr_core::sync::{self, Digests, Exchange, Pick, Status, Trust, Vouch};
 
 use crate::conn::Shared;
 use crate::dial::Local;
+
+mod config;
+pub mod homes;
+mod keys;
 
 /// 本机改了以后等这么久再交换：一串改动合成一次
 const SETTLE: Duration = Duration::from_secs(2);
 /// 常驻进程启动后等这么久先交换一次
 const START: Duration = Duration::from_secs(10);
 /// 连着的链路隔这么久比一次摘要
-const LIVE_CHECK: Duration = Duration::from_secs(30);
+fn live_check() -> Duration {
+    // 集成测试（经替身的 ssh 连的）不等那么久
+    let test = cfg!(debug_assertions) && std::env::var_os("FR_TEST_KUAID").is_some();
+    Duration::from_secs(if test { 3 } else { 30 })
+}
 /// 失败以后隔多久再试（次数越多隔得越久）
 const RETRY: [Duration; 3] = [
     Duration::from_secs(60),
@@ -38,12 +52,15 @@ const RETRY: [Duration; 3] = [
 ];
 /// 登录被拒绝、主机密钥要确认的：没人来答，再试也一样，次数多了还会被它当成在猜密码封掉
 const STUCK: Duration = Duration::from_secs(6 * 60 * 60);
+/// 没人说改了什么，隔这么久也记一次账：有的（插件的开发目录、换了的登录）变了没人来说
+const LOOK: Duration = Duration::from_secs(60);
 
 /// 同步的状态，放在 [`Shared`] 里；干活的线程见 [`start`]。
 #[derive(Default)]
 pub struct Replicator {
     state: Mutex<State>,
     wake: Condvar,
+    config: config::Config,
 }
 
 #[derive(Default)]
@@ -53,13 +70,24 @@ struct State {
     /// 名单里各台，按 id
     peers: HashMap<String, Peer>,
     /// 上次算的摘要：改动不是同步的那几项（仓库、工作区）不用交换
-    digest: String,
+    digests: Digests,
+    /// 有什么改过，还没记账
+    stale: bool,
+    /// 上次记账的时刻
+    looked: Option<Instant>,
+    /// 上次告诉各台的「这台没在用的」（[`ledger::Part::doubt`]）：不在摘要里，变了要另说。键是机器标识
+    told: HashMap<String, BTreeSet<String>>,
+    /// 上次给各端看的是什么、是第几次
+    shown: String,
+    turn: u64,
 }
 
 #[derive(Default, Clone)]
 struct Peer {
     ok_at: Option<u64>,
     error: Option<String>,
+    /// 失败是因为两台的 Kuai 版本不一样
+    old: bool,
     failures: usize,
     /// 失败以后下一次试的时刻
     retry: Option<Instant>,
@@ -84,7 +112,7 @@ impl State {
                 let peer = self.peers.entry(server.id.clone()).or_default();
                 let up = live.contains(&server.id);
                 let retry = peer.retry.is_some_and(|at| now >= at);
-                let check = up && peer.checked.is_none_or(|at| now >= at + LIVE_CHECK);
+                let check = up && peer.checked.is_none_or(|at| now >= at + live_check());
                 let all = all && (up || peer.stuck.is_none());
                 let edited = peer.stuck.as_ref().is_some_and(|then| then != *server);
                 // 设了「不自动连接」的：连着才交换，不为同步去拨
@@ -101,7 +129,7 @@ impl State {
         match result {
             Ok(()) => {
                 peer.ok_at = Some(now_ms());
-                peer.error = None;
+                (peer.error, peer.old) = (None, false);
                 peer.failures = 0;
                 (peer.retry, peer.stuck) = (None, None);
             }
@@ -114,6 +142,7 @@ impl State {
                     None => RETRY[peer.failures.min(RETRY.len() - 1)],
                 };
                 peer.failures += 1;
+                peer.old = err.is::<Outdated>();
                 peer.retry = Some(now + wait);
                 peer.error = Some(format!("{err:#}"));
             }
@@ -121,24 +150,29 @@ impl State {
     }
 }
 
+/// 对方的常驻进程不认得这台的说法：两台的 Kuai 版本不一样。
+#[derive(Debug)]
+struct Outdated;
+
+impl std::fmt::Display for Outdated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(tr("两台主机的 Kuai 版本不一致"))
+    }
+}
+
+impl std::error::Error for Outdated {}
+
 impl Replicator {
-    /// 本机改过（存了盘）：同步的那几项变了才排一次交换。
-    pub fn changed(&self, shared: &Shared) {
-        let store = shared.workspaces.get();
-        // 列表里没有了的密钥（这台删的、别的主机删的），文件也删掉
-        crate::sshx::vault::prune(&shared.ssh_keys(), &store);
-        let digest = digest_of(shared, &store);
-        let mut state = self.state.locked();
-        if state.digest != digest {
-            state.digest = digest;
-            state.dirty = Some(Instant::now());
-            self.wake.notify_all();
-        }
+    /// 可能同步的东西改过（存了盘）：干活的线程记账，变了的排一次交换。
+    pub fn changed(&self) {
+        self.state.locked().stale = true;
+        self.wake.notify_all();
     }
 
-    /// 马上和各台交换一次（存、删了密码，前端点了「立即同步」）。
+    /// 马上和各台交换一次（前端点了「立即同步」）。
     pub fn poke(&self) {
         let mut state = self.state.locked();
+        state.stale = true;
         state.dirty = Some(Instant::now() - SETTLE);
         for peer in state.peers.values_mut() {
             (peer.retry, peer.stuck) = (None, None);
@@ -157,40 +191,94 @@ impl Replicator {
         }
     }
 
-    /// 各台同步得怎么样。
-    pub fn status(&self, shared: &Shared) -> SyncStatus {
+    /// 各台同步得怎么样。有还没记的先记。
+    pub fn status(&self, shared: &Shared) -> Status {
+        let stale = {
+            let state = self.state.locked();
+            state.stale || state.looked.is_none()
+        };
+        if stale {
+            refresh(shared);
+        }
+        self.look(shared)
+    }
+
+    fn look(&self, shared: &Shared) -> Status {
         let store = shared.workspaces.get();
-        let state = self.state.locked();
-        let peers = (peers_of(&store, shared.workspaces.machine()).into_iter())
-            .map(|server| {
-                let peer = state.peers.get(&server.id).cloned().unwrap_or_default();
-                SyncPeer {
-                    server: server.id.clone(),
-                    machine: server.machine.clone().unwrap_or_default(),
-                    ok_at: peer.ok_at,
-                    error: peer.error,
-                }
-            })
-            .collect();
+        let me = shared.workspaces.machine();
         let secrets = crate::sshx::secrets::export(&shared.ssh_secrets(), &store);
         // 密码、口令（私钥的内容另算在密钥里）
         let secrets = (secrets.iter())
             .filter(|(key, secret)| key.starts_with("h:") && secret.value.is_some())
             .count();
-        SyncStatus {
-            me: shared.workspaces.machine().to_string(),
-            digest: digest_of(shared, &store),
-            secrets,
-            peers,
+        let mut status = Status {
+            me: me.to_string(),
+            secrets: BTreeMap::from([(Class::Ssh.id().to_string(), secrets)]),
+            ..Status::default()
+        };
+        if store.replica.on(Class::Ssh, me) {
+            let digest = ssh_digest(shared, &store);
+            (status.digests).insert(Class::Ssh.id().to_string(), digest);
         }
+        self.config.lock(shared).fill(shared, &mut status);
+        let state = self.state.locked();
+        status.peers = (peers_of(&store, me).into_iter())
+            .map(|server| {
+                let peer = state.peers.get(&server.id).cloned().unwrap_or_default();
+                sync::Peer {
+                    server: server.id.clone(),
+                    machine: server.machine.clone().unwrap_or_default(),
+                    ok_at: peer.ok_at,
+                    error: peer.error,
+                    old: peer.old,
+                }
+            })
+            .collect();
+        status
+    }
+
+    /// 给各端看的变了，叫它们重读。
+    fn tell(&self, shared: &Shared) {
+        let mut status = self.look(shared);
+        // 时刻每次都在变，跟着别的一起读
+        (status.peers.iter_mut()).for_each(|peer| peer.ok_at = peer.ok_at.map(|_| 0));
+        let shown = serde_json::to_string(&status).unwrap_or_default();
+        let turn = {
+            let mut state = self.state.locked();
+            if state.shown == shown {
+                return;
+            }
+            state.shown = shown;
+            state.turn += 1;
+            state.turn
+        };
+        shared.workspaces.lay_sync(turn);
     }
 }
 
-/// 摘要：同步的那几项加密码。
-fn digest_of(shared: &Shared, store: &Store) -> String {
+/// 「远程」页的摘要：同步的那几项加密码。
+fn ssh_digest(shared: &Shared, store: &Store) -> String {
     let mut part = parts_of(store);
     part.secrets = crate::sshx::secrets::export(&shared.ssh_secrets(), store);
     replica::digest(&part)
+}
+
+/// 这台开着的各类的摘要。
+fn digests_of(shared: &Shared) -> Digests {
+    let store = shared.workspaces.get();
+    let classes = on(&store, shared.workspaces.machine());
+    let mut digests = shared.replica.config.lock(shared).digests(&classes);
+    if classes.contains(&Class::Ssh) {
+        digests.insert(Class::Ssh.id().to_string(), ssh_digest(shared, &store));
+    }
+    digests
+}
+
+/// 这台开着的几类。
+fn on(store: &Store, me: &str) -> BTreeSet<Class> {
+    (Class::ALL.into_iter())
+        .filter(|class| store.replica.on(*class, me))
+        .collect()
 }
 
 /// 不补时间戳、只读出来的一份（算摘要用；交换前要补，见 [`mine`]）。
@@ -206,31 +294,49 @@ fn parts_of(store: &Store) -> Part {
         meta: store.replica.meta.clone(),
         gone: store.replica.gone.clone(),
         merged: store.replica.merged.clone(),
-        members: store.replica.members.clone(),
         secrets: BTreeMap::new(),
     }
 }
 
-/// 和这台交换的名单里的主机：启用的、不是这台自己、它和这台都没关同步。容器这类不经 ssh 的不算：
-/// 多半是临时的环境，不把密钥、密码放进去。
+/// 名单里能和这台同步的主机：启用的、不是这台自己。容器这类不经 ssh 的不算：多半是临时的环境，不把密钥、
+/// 密码放进去。
 fn peers_of<'a>(store: &'a Store, me: &str) -> Vec<&'a Server> {
-    if store
-        .replica
-        .members
-        .get(me)
-        .is_some_and(|member| member.off)
-    {
-        return Vec::new();
-    }
-    let off = |server: &Server| {
-        (server.machine.as_deref())
-            .and_then(|machine| store.replica.members.get(machine))
-            .is_some_and(|member| member.off)
-    };
     (store.servers.iter())
         .filter(|server| !server.disabled && server.reach.is_none())
-        .filter(|server| server.machine.as_deref() != Some(me) && !off(server))
+        .filter(|server| server.machine.as_deref() != Some(me))
         .collect()
+}
+
+/// 和 `server` 有两台都开着的类；没有的只在连着时交换。
+fn shares(store: &Store, me: &str, server: &Server) -> bool {
+    let machine = server.machine.as_deref().unwrap_or_default();
+    !sync::both(&store.replica, me, machine).is_empty()
+}
+
+/// 记账，换好该换的；摘要变了就排一次交换。
+fn refresh(shared: &Shared) {
+    {
+        let mut state = shared.replica.state.locked();
+        state.stale = false;
+        state.looked = Some(Instant::now());
+    }
+    settle(shared, None);
+    let digests = digests_of(shared);
+    {
+        let mut state = shared.replica.state.locked();
+        if state.digests != digests {
+            state.digests = digests;
+            state.dirty = Some(Instant::now());
+            shared.replica.wake.notify_all();
+        }
+    }
+    shared.replica.tell(shared);
+}
+
+fn settle(shared: &Shared, got: Option<&config::Got>) {
+    if let Err(err) = (shared.replica.config.lock(shared)).settle(shared, got) {
+        crate::daemon::log(&format!("同步：{err:#}"));
+    }
 }
 
 /// 起干活的线程（常驻进程启动时）。
@@ -246,15 +352,22 @@ pub fn start(shared: &Arc<Shared>) {
     let hook = weak.clone();
     shared.workspaces.on_change(Arc::new(move || {
         if let Some(shared) = hook.upgrade() {
-            shared.replica.changed(&shared);
+            shared.replica.changed();
         }
     }));
-    {
-        let mut state = shared.replica.state.locked();
-        state.digest = digest_of(shared, &shared.workspaces.get());
-        state.dirty = Some(Instant::now() + START - SETTLE);
-    }
+    refresh(shared);
+    shared.replica.state.locked().dirty = Some(Instant::now() + START - SETTLE);
+    let fetching = weak.clone();
     std::thread::spawn(move || run(weak));
+    // 取插件要很久，另外做，不挡着别的
+    std::thread::spawn(move || {
+        while let Some(shared) = fetching.upgrade() {
+            match homes::work(&shared) {
+                true => shared.replica.changed(),
+                false => (shared.native.plugins().fetches).wait(Duration::from_secs(15)),
+            }
+        }
+    });
 }
 
 fn run(weak: Weak<Shared>) {
@@ -262,10 +375,22 @@ fn run(weak: Weak<Shared>) {
         let Some(shared) = weak.upgrade() else {
             return;
         };
+        let look = {
+            let state = shared.replica.state.locked();
+            state.stale || state.looked.is_none_or(|at| at.elapsed() >= LOOK)
+        };
+        if look {
+            // 列表里没有了的密钥（这台删的、别的主机删的），文件也删掉
+            crate::sshx::vault::prune(&shared.ssh_keys(), &shared.workspaces.get());
+            refresh(&shared);
+        }
         let store = shared.workspaces.get();
         let me = shared.workspaces.machine().to_string();
-        let peers: Vec<Server> = peers_of(&store, &me).into_iter().cloned().collect();
         let live = shared.hosts.live();
+        let peers: Vec<Server> = (peers_of(&store, &me).into_iter())
+            .filter(|server| live.contains(&server.id) || shares(&store, &me, server))
+            .cloned()
+            .collect();
         let due = (shared.replica.state.locked()).due(&peers, &live, Instant::now());
         for server in &due {
             let result = exchange(&shared, server);
@@ -274,9 +399,15 @@ fn run(weak: Weak<Shared>) {
         if let Err(err) = touch_me(&shared) {
             crate::daemon::log(&format!("同步：更新本机状态失败：{err:#}"));
         }
+        if !due.is_empty() {
+            shared.replica.tell(&shared);
+        }
         // 等到下一件事：改动等够了、最早的重试、下一次比摘要；最多等 15 秒再看名单
         let state = shared.replica.state.locked();
         let mut wait = Duration::from_secs(15);
+        if state.stale {
+            continue;
+        }
         if let Some(at) = state.dirty {
             wait = wait.min((at + SETTLE).saturating_duration_since(Instant::now()));
         }
@@ -301,13 +432,19 @@ fn mine(shared: &Shared) -> Result<Part> {
     Ok(part)
 }
 
-/// 更新本机在「参与的主机」里的那项（名称、摘要）：别的主机据此看出和它同步了没有。
+/// 更新本机在「参与的主机」里的那项（名称、公钥、摘要）：别的主机据此看出和它同步了没有。
 fn touch_me(shared: &Shared) -> Result<()> {
     let me = shared.workspaces.machine().to_string();
-    let name = fr_core::pair::computer_name();
-    let digest = digest_of(shared, &shared.workspaces.get());
+    let key = shared.replica.config.lock(shared).public(shared);
+    let digests = digests_of(shared);
+    let now = Member {
+        name: fr_core::pair::computer_name(),
+        key,
+        digests,
+        ..Member::default()
+    };
     shared.workspaces.change(|store| {
-        let changed = replica::touch_member(store, &me, &name, &digest, now_ms());
+        let changed = replica::touch_member(store, &me, now, now_ms());
         Ok((changed, ()))
     })?;
     Ok(())
@@ -321,70 +458,127 @@ pub(crate) fn exchange(shared: &Arc<Shared>, server: &Server) -> Result<()> {
         exe: crate::exe()?,
     };
     let (link, _hold) = shared.hosts.quiet_link(&server.id, &local)?;
-    exchange_with(shared, |ask| call(&link, ask))
-}
-
-/// 交换一次；`call` 把一次 `ssh.sync` 发给对方、等回答。
-fn exchange_with(shared: &Shared, call: impl Fn(&SyncAsk) -> Result<SyncReply>) -> Result<()> {
-    let me = shared.workspaces.machine().to_string();
-    let part = mine(shared)?;
-    let digest = replica::digest(&part);
-    let ask = SyncAsk {
-        from: me.clone(),
-        digest: digest.clone(),
-        members: part.members.clone(),
-        state: None,
-    };
-    let reply = call(&ask)?;
-    if reply.digest == digest {
-        absorb(shared, members_only(reply.members))?;
-        return Ok(());
-    }
-    if let Some(theirs) = reply.state {
-        absorb(shared, theirs)?;
-    } else {
-        absorb(shared, members_only(reply.members))?;
-    }
-    let part = mine(shared)?;
-    let digest = replica::digest(&part);
-    if digest != reply.digest {
-        let ask = SyncAsk {
-            from: me,
-            digest,
-            members: part.members.clone(),
-            state: Some(part),
-        };
-        let reply = call(&ask)?;
-        absorb(
-            shared,
-            reply.state.unwrap_or_else(|| members_only(reply.members)),
-        )?;
+    let machine = exchange_with(shared, |ask| call(&link, ask))?;
+    // 没打开过、只在后台连过的也记下它是哪台，各处才认得出、叫得出名字
+    if server.machine.as_deref() != Some(&machine) {
+        let id = server.id.clone();
+        shared.workspaces.apply(&[Op::SeenServer { id, machine }])?;
     }
     Ok(())
 }
 
-fn call(link: &crate::dial::link::Link, ask: &SyncAsk) -> Result<SyncReply> {
+/// 交换一次，回对方的机器标识；`call` 把一次 `sync.exchange` 发给对方、等回答。
+fn exchange_with(shared: &Shared, call: impl Fn(&Exchange) -> Result<Exchange>) -> Result<String> {
+    let me = shared.workspaces.machine().to_string();
+    refresh(shared);
+    let reply = call(&say(shared, &BTreeSet::new(), "", &BTreeSet::new())?)?;
+    absorb(shared, &reply, false)?;
+    let classes = sync::both(&shared.workspaces.get().replica, &me, &reply.from);
+    let doubt = shared.replica.config.lock(shared).doubt(&classes);
+    let mut whole = differ(shared, &reply.digests);
+    if shared.replica.state.locked().told.get(&reply.from) != Some(&doubt) {
+        whole.extend(classes.iter().filter(|class| **class != Class::Ssh));
+    }
+    let mut last = reply;
+    if !whole.is_empty() || !last.need.is_empty() {
+        let ask = say(shared, &whole, &last.from, &last.need)?;
+        last = call(&ask)?;
+        absorb(shared, &last, false)?;
+        (shared.replica.state.locked().told).insert(last.from.clone(), doubt);
+    }
+    agreed(shared, &last)?;
+    Ok(last.from)
+}
+
+/// `sync.exchange`：别的主机来交换。
+pub fn answer(shared: &Shared, ask: Exchange) -> Result<Exchange> {
+    absorb(shared, &ask, true)?;
+    agreed(shared, &ask)?;
+    // 不一样就回整份（它推过来合并了还不一样：它缺本机的）
+    say(shared, &differ(shared, &ask.digests), &ask.from, &ask.need)
+}
+
+/// 和 `theirs` 不一样的几类；对方没开、没读出来的不算。
+fn differ(shared: &Shared, theirs: &Digests) -> BTreeSet<Class> {
+    (digests_of(shared).into_iter())
+        .filter(|(class, digest)| theirs.get(class).is_some_and(|their| their != digest))
+        .filter_map(|(class, _)| Class::find(&class))
+        .collect()
+}
+
+/// 和 `got` 里一样的几类：都对过了。
+fn agreed(shared: &Shared, got: &Exchange) -> Result<()> {
+    let same: BTreeSet<Class> = (digests_of(shared).into_iter())
+        .filter(|(class, digest)| got.digests.get(class) == Some(digest))
+        .filter_map(|(class, _)| Class::find(&class))
+        .collect();
+    shared.replica.config.lock(shared).met(&same)
+}
+
+/// 要对 `to`（机器标识，还不知道的空着）说的：摘要，`whole` 几类的整份，它缺的密码 `need`。
+fn say(
+    shared: &Shared,
+    whole: &BTreeSet<Class>,
+    to: &str,
+    need: &BTreeSet<String>,
+) -> Result<Exchange> {
+    let me = shared.workspaces.machine().to_string();
+    let part = mine(shared)?;
+    let store = shared.workspaces.get();
+    let classes = on(&store, &me);
+    let mut config = shared.replica.config.lock(shared);
+    let mut digests = config.digests(&classes);
+    if classes.contains(&Class::Ssh) {
+        digests.insert(Class::Ssh.id().to_string(), replica::digest(&part));
+    }
+    let both = sync::both(&store.replica, &me, to);
+    Ok(Exchange {
+        key: config.public(shared),
+        roll: store.replica.roll(),
+        digests,
+        ssh: whole.contains(&Class::Ssh).then_some(part),
+        config: config.part(whole, &both, need),
+        need: config.need(&both),
+        from: me,
+    })
+}
+
+fn call(link: &crate::dial::link::Link, ask: &Exchange) -> Result<Exchange> {
     let value = link
-        .call(m::SSH_SYNC, serde_json::to_value(ask)?)
-        .map_err(|err| {
-            // 对方的常驻进程还没有这个方法
-            match err.to_string().contains(m::SSH_SYNC) {
-                true => anyhow!("{}", tr("对方的常驻进程版本过旧")),
-                false => err,
-            }
+        .call(m::SYNC_EXCHANGE, serde_json::to_value(ask)?)
+        .map_err(|err| match err.to_string().contains(m::SYNC_EXCHANGE) {
+            true => Outdated.into(),
+            false => err,
         })?;
     Ok(serde_json::from_value(value)?)
 }
 
-fn members_only(members: BTreeMap<String, Member>) -> Part {
-    Part {
-        members,
-        ..Default::default()
+/// 收下别的主机给的。`login`：它登录这台来的。
+fn absorb(shared: &Shared, got: &Exchange, login: bool) -> Result<()> {
+    let me = shared.workspaces.machine().to_string();
+    let (store, _) = shared.workspaces.change(|store| {
+        let changed = store.replica.merge_roll(&got.roll, &me);
+        Ok((changed, ()))
+    })?;
+    if let Some(theirs) = &got.ssh
+        && sync::both(&store.replica, &me, &got.from).contains(&Class::Ssh)
+    {
+        absorb_ssh(shared, theirs.clone())?;
     }
+    let got = config::Got {
+        from: &got.from,
+        key: &got.key,
+        login,
+        part: got.config.as_ref(),
+    };
+    settle(shared, Some(&got));
+    // 有新东西再转给自己名单里的
+    shared.replica.changed();
+    Ok(())
 }
 
-/// 把别的主机给的一份合并进来（记录、密码），做合并带来的后续（同 `state.apply`）。返回本机变没变。
-fn absorb(shared: &Shared, mut theirs: Part) -> Result<bool> {
+/// 把「远程」页的一份合并进来（记录、密码），做合并带来的后续（同 `state.apply`）。
+fn absorb_ssh(shared: &Shared, mut theirs: Part) -> Result<()> {
     let me = shared.workspaces.machine().to_string();
     let before = shared.workspaces.get();
     let (store, outcome) = shared.workspaces.change(|store| {
@@ -413,7 +607,7 @@ fn absorb(shared: &Shared, mut theirs: Part) -> Result<bool> {
     {
         crate::sshx::vault::remove(&keys, &key.id);
     }
-    let secrets = crate::sshx::secrets::import(
+    crate::sshx::secrets::import(
         &shared.ssh_secrets(),
         &store,
         &theirs.secrets,
@@ -421,25 +615,87 @@ fn absorb(shared: &Shared, mut theirs: Part) -> Result<bool> {
         &store.replica.merged,
     )?;
     shared.ssh_store_changed(&before, &store);
-    if secrets {
-        shared.replica.changed(shared);
-    }
-    Ok(outcome.changed || secrets)
+    Ok(())
 }
 
-/// `ssh.sync`：别的主机来交换。
-pub fn answer(shared: &Shared, ask: SyncAsk) -> Result<SyncReply> {
-    let theirs = ask.state.unwrap_or_else(|| members_only(ask.members));
-    absorb(shared, theirs)?;
-    let part = mine(shared)?;
-    let digest = replica::digest(&part);
-    // 不一样就回整份（它推过来合并了还不一样：它缺本机的）
-    let state = (digest != ask.digest).then(|| part.clone());
-    Ok(SyncReply {
-        digest,
-        members: part.members,
-        state,
+// ---------- 人来定的 ----------
+
+/// `sync.adopt` 回的。
+#[derive(Debug, Default, serde::Serialize)]
+pub struct Adopted {
+    /// 插件拿来了，等人确认启用（启用以后连设置一起采用）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
+}
+
+/// 采用等着的一条。插件的代码先拿来放好，照常确认启用；拿的时候要联网。
+pub fn adopt(shared: &Shared, pick: &Pick) -> Result<Adopted> {
+    let doubt = (shared.replica.config.lock(shared)).doubt_of(shared, &pick.key, &pick.seen)?;
+    if doubt.groups.contains(&ledger::CODE)
+        && let Some(offered) = &doubt.offered
+    {
+        let secrets = (shared.replica.config.lock(shared)).secrets_of(offered);
+        let name = homes::fetch(shared, &pick.key, offered, &secrets)?;
+        (shared.replica.config.lock(shared)).adopting(&pick.key, &pick.seen);
+        return Ok(Adopted {
+            confirm: Some(name),
+        });
+    }
+    decide(shared, |ledger, hand, trusts| {
+        ledger.adopt(&pick.key, &pick.seen, hand, trusts)
+    })?;
+    Ok(Adopted::default())
+}
+
+/// 不采用，各台改回这台在用的。
+pub fn restore(shared: &Shared, pick: &Pick) -> Result<()> {
+    decide(shared, |ledger, hand, trusts| {
+        ledger.restore(&pick.key, &pick.seen, hand, trusts)
     })
+}
+
+/// 这台不参与这一条。
+pub fn leave(shared: &Shared, pick: &Pick) -> Result<()> {
+    decide(shared, |ledger, _, _| ledger.leave(&pick.key))
+}
+
+/// 这台重新参与这一条（[`Pick::mine`]：各台换成这台的）。
+pub fn join(shared: &Shared, pick: &Pick) -> Result<()> {
+    decide(shared, |ledger, hand, _| {
+        ledger.join(&pick.key, pick.mine, hand)
+    })
+}
+
+/// 没换上的马上再换一次。
+pub fn retry(shared: &Shared, pick: &Pick) {
+    shared.replica.config.lock(shared).retry(&pick.key);
+    homes::retry(shared, &pick.key);
+    refresh(shared);
+}
+
+/// 以后直接采用一台主机的更改，或者不再直接采用。
+pub fn trust(shared: &Shared, ask: &Trust) -> Result<()> {
+    let store = shared.workspaces.get();
+    let member = store.replica.members.get(&ask.machine);
+    let known = member.map(|member| member.key.as_str()).unwrap_or_default();
+    (shared.replica.config.lock(shared)).trust(&ask.machine, ask.on, known, &ask.code)?;
+    refresh(shared);
+    Ok(())
+}
+
+/// 用户在别的主机的窗口里亲手改了一条：传来以后直接采用。
+pub fn vouch(shared: &Shared, one: Vouch) {
+    shared.replica.config.lock(shared).vouch(one);
+    refresh(shared);
+}
+
+fn decide(
+    shared: &Shared,
+    run: impl FnOnce(&mut ledger::Ledger, &ledger::Hand, ledger::Trusts) -> bool,
+) -> Result<()> {
+    (shared.replica.config.lock(shared)).decide(shared, run)?;
+    refresh(shared);
+    Ok(())
 }
 
 #[cfg(test)]

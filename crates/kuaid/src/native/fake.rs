@@ -142,6 +142,7 @@ fn onepassword(exe: &std::path::Path, args: &[String]) -> i32 {
 /// 替身的 `ssh`：做 `-L`、`-R`（只登录）转发，都没有的是一个假的 shell。`ssh.fails` 里一段一段（空行隔开）是接下来几次登录上以后
 /// 就断开时说的话，每次用掉一段。目标照 `ssh.hosts`（一行一个 `名字:端口=地址:端口`）改写，没有的连
 /// 不过去。参数记进 `ssh.args`；有 `ssh.password` 的要密码；有 `ssh.deny` 的登录不上；出现 `ssh.drop` 就断开。
+/// `ssh.daemons`（一行一个 `用户@名字=主目录`）里的是另一台主机，接到那个主目录的常驻进程。
 fn jump(exe: &std::path::Path, args: &[String]) -> i32 {
     use std::net::{TcpListener, TcpStream};
     let _ = std::fs::write(exe.with_extension("args"), args.join("\n"));
@@ -180,6 +181,21 @@ fn jump(exe: &std::path::Path, args: &[String]) -> i32 {
         };
         eprintln!("{login}\n{first}");
         return 255;
+    }
+    let daemons = std::fs::read_to_string(exe.with_extension("daemons")).unwrap_or_default();
+    let other = (daemons.lines())
+        .filter_map(|line| line.split_once('='))
+        .find(|(name, _)| args.iter().any(|arg| arg == name));
+    let mode = ["--connect", "--attach"].into_iter().find(|mode| {
+        let script = args.last();
+        script.is_some_and(|script| script.contains(mode))
+    });
+    if let (Some((_, home)), Some(mode)) = (other, mode) {
+        eprintln!("{login}");
+        println!("KUAID-START");
+        let mut kuaid = std::process::Command::new(std::env::var_os("FR_TEST_KUAID").unwrap());
+        let done = kuaid.arg(mode).env("FR_KUAID_HOME", home).status();
+        return done.ok().and_then(|done| done.code()).unwrap_or(1);
     }
     if args.iter().any(|arg| arg == "-R") {
         eprintln!("{login}");

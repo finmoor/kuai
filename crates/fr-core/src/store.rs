@@ -71,6 +71,9 @@ pub struct Store {
     /// 插件列出来的主机：kuaid 叠上去的，文件里没有
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub found: Vec<Found>,
+    /// 同步的情况（[`crate::sync::Status`]）变过几次：kuaid 叠上去的，文件里没有
+    #[serde(default, skip_serializing_if = "is_none_yet")]
+    pub sync: u64,
     /// 主机的分组
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<Group>,
@@ -171,6 +174,10 @@ pub const SLEEP_AFTER: u32 = 6 * 60;
 pub const SLEEP_AFTER_MAX: u32 = 24 * 60;
 
 fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_none_yet(n: &u64) -> bool {
     *n == 0
 }
 
@@ -793,10 +800,12 @@ pub enum Op {
     RemoveKey {
         id: String,
     },
-    /// 开、关一台主机的同步（机器标识，见 [`crate::replica::Member::off`]）
-    SetSyncOff {
+    /// 开、关 `class` 类的同步：一台主机的（机器标识），空着是各台的总开关
+    SetSync {
+        class: crate::ledger::Class,
+        #[serde(default)]
         machine: String,
-        off: bool,
+        on: bool,
     },
     /// 记下主机上次连接的时刻（Unix 秒）。kuaid 连上时自己记；没有这台主机就不记
     TouchHost {
@@ -1202,11 +1211,24 @@ impl Store {
                     }
                 }
             }
-            Op::SetSyncOff { machine, off } => {
-                if machine.trim().is_empty() {
-                    bail!("machine");
+            Op::SetSync { class, machine, on } => {
+                let replica = &mut self.replica;
+                let switches = match machine.trim() {
+                    "" => &mut replica.classes,
+                    machine => &mut replica.members.entry(machine.into()).or_default().switches,
+                };
+                match switches.get_mut(class.id()) {
+                    Some(switch) => switch.off = !*on,
+                    // 本来就开着
+                    None if *on => {}
+                    None => {
+                        let off = crate::replica::Switch {
+                            off: true,
+                            ..Default::default()
+                        };
+                        switches.insert(class.id().into(), off);
+                    }
                 }
-                (self.replica.members.entry(machine.clone()).or_default()).off = *off;
             }
             Op::TouchHost { id, at } => {
                 if self.host(id).is_some() {
@@ -1779,6 +1801,14 @@ pub fn load(path: &Path) -> Store {
     }
     let backup = path.with_file_name(BACKUP);
     read(&backup).ok().flatten().unwrap_or_default()
+}
+
+/// 同 [`load`]，读不了、坏了的报错，不拿上一份顶：少了的会被当成删了的时候用。
+pub fn load_strict(path: &Path) -> Result<Store> {
+    match read(path) {
+        Ok(found) => Ok(found.unwrap_or_default()),
+        Err(Unreadable::Io(err) | Unreadable::Broken(err)) => Err(err),
+    }
 }
 
 /// 改之前读，持着跨进程的锁调。读不了（不是没有，也不是内容坏了）报错、这次不改：拿上一份改了

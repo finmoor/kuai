@@ -6,6 +6,7 @@
 
 use crate::sync::LockExt as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Result;
@@ -22,6 +23,8 @@ pub struct Workspaces {
     store: Mutex<Option<Store>>,
     /// 插件列出来的主机（见 [`crate::sources`]）：叠在交出去、推出去的上面，不存盘
     found: Mutex<Vec<Found>>,
+    /// 同步的情况变过几次（见 [`crate::replica`]）：同上，各端凭它知道该重读
+    sync: AtomicU64,
     machine: OnceLock<String>,
     /// 改动推给哪（见 [`Self::attach`]）
     events: OnceLock<Arc<Events>>,
@@ -35,6 +38,7 @@ impl Workspaces {
             path,
             store: Mutex::new(None),
             found: Mutex::default(),
+            sync: AtomicU64::new(0),
             machine: OnceLock::new(),
             events: OnceLock::new(),
             changed: OnceLock::new(),
@@ -65,7 +69,7 @@ impl Workspaces {
             && let Some(events) = self.events.get()
         {
             let now = Now::State {
-                store: value(&self.with_found(updated.after.clone())),
+                store: value(&self.laid(updated.after.clone())),
                 via: None,
             };
             events.publish(Topic::State, now);
@@ -77,21 +81,33 @@ impl Workspaces {
             hook();
         }
         let out = out.ok_or_else(|| anyhow::anyhow!("change"))?;
-        Ok((self.with_found(updated.after), out))
+        Ok((self.laid(updated.after), out))
     }
 
-    fn with_found(&self, mut store: Store) -> Store {
+    /// 叠上不存盘的几样。
+    fn laid(&self, mut store: Store) -> Store {
         store.found = self.found.locked().clone();
+        store.sync = self.sync.load(Ordering::SeqCst);
         store
     }
 
     /// 换掉插件列出来的主机，推给订阅的。回换之前、换之后的名单。
     pub fn lay_found(&self, found: Vec<Found>) -> (Store, Store) {
+        self.lay(|| *self.found.locked() = found)
+    }
+
+    /// 同步的情况又变了：`turn` 是第几次，推给订阅的。
+    pub fn lay_sync(&self, turn: u64) {
+        self.lay(|| self.sync.store(turn, Ordering::SeqCst));
+    }
+
+    /// 换叠着的，推快照。回换之前、换之后的。
+    fn lay(&self, change: impl FnOnce()) -> (Store, Store) {
         let mut guard = self.store.locked();
         let store = guard.insert(store::load(&self.path)).clone();
-        let before = self.with_found(store.clone());
-        *self.found.locked() = found;
-        let after = self.with_found(store);
+        let before = self.laid(store.clone());
+        change();
+        let after = self.laid(store);
         if let Some(events) = self.events.get() {
             let now = Now::State {
                 store: value(&after),
@@ -134,7 +150,7 @@ impl Workspaces {
         let mut guard = self.store.locked();
         let store = store::load(&self.path);
         *guard = Some(store.clone());
-        self.with_found(store)
+        self.laid(store)
     }
 
     /// 执行一串改动：在跨进程的锁里读最新的文件、改、存。有改动（或者文件被别处改过）就推给所有
@@ -152,7 +168,7 @@ impl Workspaces {
     /// 同 [`Self::apply_at`]，连改之前的那份一起给（前一项）。
     pub fn apply_seen(&self, ops: &[Op], rev: Option<u64>) -> Result<(Store, Store)> {
         let mut guard = self.store.locked();
-        let laid = self.with_found(Store::default());
+        let laid = self.laid(Store::default());
         if let Some(message) = ops.iter().find_map(|op| laid.refuses(op)) {
             anyhow::bail!(fr_core::protocol::ApiError::new(
                 fr_core::protocol::ErrorCode::Unsupported,
@@ -184,12 +200,12 @@ impl Workspaces {
         {
             let via = updated.changed.then(|| {
                 (
-                    value(&self.with_found(updated.before.clone())),
+                    value(&self.laid(updated.before.clone())),
                     serde_json::to_value(ops).unwrap_or_default(),
                 )
             });
             let now = Now::State {
-                store: value(&self.with_found(updated.after.clone())),
+                store: value(&self.laid(updated.after.clone())),
                 via,
             };
             events.publish(Topic::State, now);
@@ -200,10 +216,7 @@ impl Workspaces {
         {
             hook();
         }
-        Ok((
-            self.with_found(updated.before),
-            self.with_found(updated.after),
-        ))
+        Ok((self.laid(updated.before), self.laid(updated.after)))
     }
 
     /// 订阅 `state`：持着锁登记、推快照（从文件读，见 `get`），和改动的推送不会交错。
@@ -211,7 +224,7 @@ impl Workspaces {
         let mut guard = self.store.locked();
         let store = guard.insert(store::load(&self.path));
         let now = Now::State {
-            store: value(&self.with_found(store.clone())),
+            store: value(&self.laid(store.clone())),
             via: None,
         };
         events.join(conn, id, out, Topic::State, now, since);

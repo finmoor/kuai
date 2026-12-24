@@ -549,28 +549,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             };
             done(ctx, &list, gone)
         }
-        PluginCmd::Enable { name } => {
-            let list: Plugins = client.call_as(m::LIST, json!({}))?;
-            let one = find(&list, &name)?;
-            if one.state == State::Enabled {
-                return done(ctx, &list, tf!("「{name}」已启用", name = name.as_str()));
-            }
-            if one.state == State::Broken {
-                return Err(out::failed(one.note.clone()));
-            }
-            let program = match one.program.is_empty() {
-                true => String::new(),
-                false => one.shown().0,
-            };
-            out::confirm(ctx, &api::confirm_lines(one, &program), tr("确认启用？"))?;
-            let ask = Named {
-                name: name.clone(),
-                digest: one.digest.clone(),
-                ..Named::default()
-            };
-            let list: Plugins = client.call_as(m::ENABLE, json!(ask))?;
-            done(ctx, &list, tf!("已启用「{name}」", name = name.as_str()))
-        }
+        PluginCmd::Enable { name } => enable(ctx, &mut client, &name),
         PluginCmd::Disable { name } => {
             let ask = Named {
                 name: name.clone(),
@@ -656,8 +635,9 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 let list: Plugins = client.call_as(m::OPENER, json!(ask))?;
                 return print_openers(ctx, &list);
             }
+            let list: Plugins = client.call_as(m::LIST, json!({}))?;
             let ask = Pick {
-                program,
+                program: program_id(&list, &program)?,
                 group: group.unwrap_or_default(),
                 plugin,
             };
@@ -1185,6 +1165,56 @@ fn print_plugins(ctx: &Ctx, list: &Plugins) -> Result<()> {
         ]);
     }
     table.print()
+}
+
+/// 启用：写明它是什么、会做什么，确认了才启用。
+pub(super) fn enable(ctx: &Ctx, client: &mut Client, name: &str) -> Result<()> {
+    let list: Plugins = client.call_as(m::LIST, json!({}))?;
+    let one = find(&list, name)?;
+    if one.state == State::Enabled {
+        return done(ctx, &list, tf!("「{name}」已启用", name));
+    }
+    if one.state == State::Broken {
+        return Err(out::failed(one.note.clone()));
+    }
+    let program = match one.program.is_empty() {
+        true => String::new(),
+        false => one.shown().0,
+    };
+    out::confirm(ctx, &api::confirm_lines(one, &program), tr("确认启用？"))?;
+    let ask = Named {
+        name: name.to_string(),
+        digest: one.digest.clone(),
+        ..Named::default()
+    };
+    let list: Plugins = client.call_as(m::ENABLE, json!(ask))?;
+    done(ctx, &list, tf!("已启用「{name}」", name))
+}
+
+/// `plugin use` 写的程序：编号，或 `plugin programs` 里显示的名字（`pi-agent/pi` 显示成 pi）。
+fn program_id(list: &Plugins, query: &str) -> Result<String> {
+    let ids = || list.programs.iter().map(|one| one.program.as_str());
+    if ids().any(|id| id == query) {
+        return Ok(query.to_string());
+    }
+    let named = |id: &&str| {
+        let last = id.rsplit('/').next().unwrap_or(id);
+        last.eq_ignore_ascii_case(query) || program_name(id).eq_ignore_ascii_case(query)
+    };
+    let found: Vec<&str> = ids().filter(named).collect();
+    if let [one] = found[..] {
+        return Ok(one.to_string());
+    }
+    let known: Vec<&str> = match found.is_empty() {
+        true => ids().collect(),
+        false => found,
+    };
+    let known = known.join(tr("、"));
+    Err(out::usage(tf!(
+        "未找到程序：{query}。可选：{known}",
+        query,
+        known
+    )))
 }
 
 fn print_programs(ctx: &Ctx, list: &Plugins) -> Result<()> {

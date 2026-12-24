@@ -1,10 +1,12 @@
 //! 主机页顶上的「已同步」和它的弹层：各台主机同步得怎么样、最近的更改，可逐台关闭。
 //!
 //! 一台主机一个点：和本机这份一样的实心，不一样（没连上、还没传到）的空心。不在工具栏上写「某台未连接」。
-//! 状态问窗口那台的 kuaid（`ssh.sync.status`），主机表每变一次问一次，打开弹层时请它马上同步一次。
+//! 状态问窗口那台的 kuaid（`sync.status`），主机表、同步的情况每变一次问一次，打开弹层时请它马上同步一次。
 
 use chrono::{Local, TimeZone as _};
-use fr_core::protocol::{CAP_SSH_SYNC, SyncStatus};
+use fr_core::ledger::Class;
+use fr_core::protocol::CAP_SYNC;
+use fr_core::sync::Status;
 use fr_core::sync_view;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::switch::Switch;
@@ -15,9 +17,9 @@ use super::*;
 /// 同步的情况（[`SshPage::sync`]）。
 #[derive(Default)]
 pub(super) struct Sync {
-    status: Option<SyncStatus>,
-    /// 按哪一版主机表问的
-    asked: Option<u64>,
+    status: Option<Status>,
+    /// 按哪一版主机表、第几次变过的情况问的
+    asked: Option<(u64, u64)>,
     _task: Option<Task<()>>,
 }
 
@@ -25,20 +27,19 @@ impl SshPage {
     /// 主机表变了（或 `now`：打开了弹层）就重问同步的情况；`now` 还请 kuaid 马上同步一次。
     pub(super) fn sync_refresh(&mut self, now: bool, cx: &mut Context<Self>) {
         let app = self.app.read(cx);
-        let Some(version) = app.machine(&self.home).map(|machine| machine.store.version) else {
-            return;
-        };
-        if !now && self.sync.asked == Some(version) {
-            return;
-        }
-        let Some(conn) = app
-            .ssh_conn(&self.home)
-            .filter(|conn| conn.can(CAP_SSH_SYNC))
+        let Some(seen) =
+            (app.machine(&self.home)).map(|machine| (machine.store.version, machine.store.sync))
         else {
             return;
         };
-        self.sync.asked = Some(version);
-        let call = conn.ssh_sync_status(now);
+        if !now && self.sync.asked == Some(seen) {
+            return;
+        }
+        let Some(conn) = (app.ssh_conn(&self.home)).filter(|conn| conn.can(CAP_SYNC)) else {
+            return;
+        };
+        self.sync.asked = Some(seen);
+        let call = conn.sync_status(now);
         self.sync._task = Some(cx.spawn(async move |this, cx| {
             let status = call.await.ok();
             (this.update(cx, |this, cx| {
@@ -53,7 +54,7 @@ impl SshPage {
     pub(super) fn render_sync(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let status = self.sync.status.clone()?;
         let store = self.app.read(cx).machine(&self.home)?.store.clone();
-        let rows = sync_view::rows(&store, &status);
+        let rows = sync_view::rows(&store, &status, Class::Ssh);
         let theme = cx.theme();
         let (fg, muted, hover, ok) = (
             theme.foreground,
@@ -136,8 +137,8 @@ fn sync_popover(view: &WeakEntity<SshPage>, cx: &mut App) -> AnyElement {
     };
     let theme = cx.theme();
     let (muted, ok, border) = (theme.muted_foreground, theme.success, theme.border);
-    let rows = sync_view::rows(&store, &status);
-    let counts = sync_view::counts(&store, &status);
+    let rows = sync_view::rows(&store, &status, Class::Ssh);
+    let counts = sync_view::counts(&store, &status, Class::Ssh);
     let name_of = |machine: &str| {
         (rows.iter().find(|row| row.machine == machine))
             .map_or(String::new(), |row| row.name.clone())
@@ -151,9 +152,11 @@ fn sync_popover(view: &WeakEntity<SshPage>, cx: &mut App) -> AnyElement {
             .checked(!row.off)
             .disabled(machine.is_empty())
             .on_click(move |on: &bool, _, cx| {
-                let off = !*on;
+                let on = *on;
                 (view.update(cx, |this, cx| {
-                    (this.app).update(cx, |app, cx| app.set_sync_off(&home, &machine, off, cx))
+                    (this.app).update(cx, |app, cx| {
+                        app.set_sync(&home, Class::Ssh, &machine, on, cx)
+                    })
                 }))
                 .ok();
             });
@@ -183,7 +186,7 @@ fn sync_popover(view: &WeakEntity<SshPage>, cx: &mut App) -> AnyElement {
                 .child(switch),
         );
     }
-    let changes = sync_view::changes(&store);
+    let changes = sync_view::changes(&store, &status, Class::Ssh, 4);
     let log = (!changes.is_empty()).then(|| {
         let mut log = v_flex()
             .px(px(14.))

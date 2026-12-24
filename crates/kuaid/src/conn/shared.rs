@@ -111,7 +111,8 @@ impl Shared {
         // 盯着终端里的 AI 程序（单元测试里要用的自己开）
         if !cfg!(test) {
             crate::native::set_machine(shared.workspaces.machine());
-            shared.native.load_plugins(crate::dirs::kuai_root());
+            let machine = shared.workspaces.machine();
+            (shared.native).load_plugins(crate::dirs::kuai_root(), machine);
             start::resume(&shared);
             shared.native.start(&shared.terms);
             let weak = Arc::downgrade(&shared);
@@ -356,6 +357,14 @@ impl Shared {
             if let Err(err) = dropped {
                 crate::daemon::log(&format!("删不掉主机 {} 存着的密码、口令：{err:#}", old.id));
             }
+        }
+    }
+
+    /// 预设变了（从 `before` 到 `after`），用着它们的任务跟着（见 [`Tasks::follow_presets`]）。
+    pub fn follow_presets(&self, before: &Store, after: &Store, folded: Option<(&str, &str)>) {
+        if before.presets != after.presets {
+            let list = |store: &Store| fr_core::preset::resolved("", store);
+            (self.tasks).follow_presets(&list(before), &list(after), folded);
         }
     }
 

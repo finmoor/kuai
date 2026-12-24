@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::tr;
+use fr_core::printable;
 use fr_core::program::Program;
 use fr_core::protocol::{
     DaemonPath, DaemonStatus, LogAsk, LogLines, Logon, LogonReply, LogonState, method as m,
@@ -468,7 +469,8 @@ pub fn log(ctx: &Ctx, args: LogArgs) -> Result<()> {
             let written = match ctx.json {
                 true => serde_json::to_string(&log_json(&line))
                     .is_ok_and(|text| writeln!(out, "{}", out::json_text(text)).is_ok()),
-                false => writeln!(out, "{}", log_text(&line)).is_ok(),
+                // 插件、程序报的原样记在里面
+                false => writeln!(out, "{}", printable::text(&log_text(&line))).is_ok(),
             };
             if !written {
                 return false;

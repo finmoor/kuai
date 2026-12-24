@@ -543,8 +543,8 @@ fn incoming(peer: &Arc<Peer>, inbox: &Inbox, host: &Arc<Host>, incoming: Incomin
                 }
             }
             "host.log" => {
-                let text = host.masks.text(params["text"].as_str().unwrap_or_default());
-                crate::daemon::log(&format!("[{}] {text}", host.plugin));
+                let text = params["text"].as_str().unwrap_or_default();
+                host.jot(&host.masks.text(text));
             }
             "host.progress" => {
                 if let Ok(progress) = rpc::read(params) {
@@ -867,21 +867,19 @@ fn spawn_process(mut command: Command, name: &str, inbox: Arc<Inbox>, host: Arc<
         return Err(both(|| tr("无法运行插件").to_string()));
     };
     let stdout = BufReader::new(stdout);
-    let (trace, masks) = (host.trace.clone(), host.masks.clone());
+    let (trace, wrote) = (host.trace.clone(), host.clone());
     let peer = Peer::new(Sent::new(stdin, trace.clone()));
     let seen = Seen::new(stdout, trace.clone());
     read_from(peer.clone(), seen, inbox, host);
-    let label = name.to_string();
     let _ = std::thread::Builder::new()
         .name(format!("plugin-{name}-err"))
         .spawn(move || {
             // 不是 UTF-8 的（Windows 上它起的程序报的错）也要读完：没人读了它再写就出错
             rpc::lines(BufReader::new(stderr), STDERR, |line, cut| {
                 let line = if cut { whole(line) } else { line };
-                let line = masks.text(&crate::launch_env::text_of(line));
+                let line = wrote.masks.text(&crate::launch_env::text_of(line));
                 trace.line(LogKind::Stderr, line.as_bytes(), line.len());
-                let more = if cut { "…" } else { "" };
-                crate::daemon::log(&format!("[{label}] {line}{more}"));
+                wrote.jot(&line);
                 true
             });
         });

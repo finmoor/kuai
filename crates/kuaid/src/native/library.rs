@@ -19,6 +19,7 @@ use fr_core::tf;
 use fr_plugin::manifest::{Manifest, Os, knows_kind, valid_name};
 use serde::{Deserialize, Serialize};
 
+use super::installed::Code;
 use super::running::{known_path, missing};
 use super::source::{self, Staged, Taken};
 use super::{installed, tree};
@@ -53,11 +54,14 @@ const BRANCH: &str = "refs/heads/main";
 pub struct Shelf {
     dir: PathBuf,
     note: Note,
-    /// 看文件、装插件时还要去取，要带上登录
-    login: String,
+    /// 看文件、装插件时还要去取，要带上登录（[`Source::login`]）
+    login: Login,
     /// 换下来了：没人用了就删
     old: AtomicBool,
 }
+
+/// 地址里拆出来的登录；换了的，取来过的几份跟着换。
+type Login = Arc<Mutex<String>>;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Note {
@@ -122,27 +126,47 @@ impl Repo<'_> {
         std::fs::write(self.dir.join("info/attributes"), ATTRIBUTES).map_err(io)
     }
 
-    /// 取默认分支现在的提交，只要目录结构；不认 `--filter` 的整个取来。空的仓库是 None。
+    /// 取远端的 `what`，只要目录结构；不认 `--filter` 的整个取来。
+    fn pull(&self, what: &str) -> Result<(), String> {
+        let args = [
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--depth=1",
+            "--filter=blob:none",
+        ];
+        self.git(READ, &[&args[..], &["origin", what]].concat())
+            .map(drop)
+    }
+
+    /// 取默认分支现在的提交。空的仓库是 None。
     fn fetch(&self) -> Result<Option<String>, String> {
         self.git(READ, &["remote", "add", "origin", self.url])?;
-        let from = format!("+HEAD:{BRANCH}");
-        let done = self.git(
-            READ,
-            &[
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                "--depth=1",
-                "--filter=blob:none",
-                "origin",
-                &from,
-            ],
-        );
-        match done {
+        match self.pull(&format!("+HEAD:{BRANCH}")) {
             Err(err) if err.contains("find remote ref HEAD") => return Ok(None),
             done => done?,
         };
         Ok(Some(line(self.git(READ, &["rev-parse", BRANCH])?)))
+    }
+
+    /// 找到 `code` 那一份，回它在 git 里的编号。那次提交取不到了的（仓库改写过历史），默认分支上现在的还是
+    /// 那一份也行。
+    fn find(&self, code: &Code) -> Result<String, String> {
+        self.git(READ, &["remote", "add", "origin", self.url])?;
+        let tree = |commit: &str| match code.path.as_str() {
+            "" => self.git(READ, &["rev-parse", &format!("{commit}^{{tree}}")]),
+            path => self.git(READ, &["rev-parse", &format!("{commit}:{path}")]),
+        };
+        let gone = || tr("插件的来源中已没有该版本").to_string();
+        let matches = |found: &String| code.tree.is_empty() || *found == code.tree;
+        let failed = match self.pull(&code.commit).and_then(|()| tree(&code.commit)) {
+            Ok(found) => return Some(line(found)).filter(matches).ok_or_else(gone),
+            Err(err) => err,
+        };
+        // 连不上的写连不上，不写成没有该版本
+        self.pull(&format!("+HEAD:{BRANCH}")).map_err(|_| failed)?;
+        let now = tree(BRANCH).map(line).ok();
+        now.filter(|found| *found == code.tree).ok_or_else(gone)
     }
 
     /// 把 `tree` 写进 `into`。差的内容一次取齐。
@@ -265,14 +289,15 @@ fn version() -> String {
 
 impl Shelf {
     /// 取 `url` 现在的一份，放在 `dir` 里。
-    fn fetch(dir: &Path, url: &str, login: &str) -> Result<Shelf, String> {
+    fn fetch(dir: &Path, url: &str, login: &Login) -> Result<Shelf, String> {
         std::fs::create_dir_all(dir).map_err(io)?;
         let staged = Staged::new(dir);
         let repo = staged.dir().join("git");
+        let kept = login.locked().clone();
         let repo = Repo {
             dir: &repo,
             url,
-            login,
+            login: &kept,
         };
         repo.init()?;
         let commit = repo.fetch()?.unwrap_or_default();
@@ -297,28 +322,29 @@ impl Shelf {
         Ok(Shelf {
             dir,
             note,
-            login: login.to_string(),
+            login: login.clone(),
             old: AtomicBool::new(false),
         })
     }
 
     /// 上次取的；没取完整的、不是从 `url` 取的是 None。
-    fn open(dir: PathBuf, url: &str, login: &str) -> Option<Shelf> {
+    fn open(dir: PathBuf, url: &str, login: &Login) -> Option<Shelf> {
         let text = std::fs::read(dir.join(NOTE)).ok()?;
         let note: Note = serde_json::from_slice(&text).ok()?;
         (note.url == url).then(|| Shelf {
             dir,
             note,
-            login: login.to_string(),
+            login: login.clone(),
             old: AtomicBool::new(false),
         })
     }
 
     fn with<T>(&self, then: impl FnOnce(&Repo) -> T) -> T {
+        let login = self.login.locked().clone();
         then(&Repo {
             dir: &self.dir.join("git"),
             url: &self.note.url,
-            login: &self.login,
+            login: &login,
         })
     }
 
@@ -371,6 +397,34 @@ impl Shelf {
     }
 }
 
+/// 照别的主机装着的那一份 `code` 取来，放在 `plugins` 里的一边。
+pub fn take_code(code: &Code, login: &str, plugins: &Path) -> Result<Staged, String> {
+    // 这几样是别的主机说的
+    let id = |text: &str| text.len() >= 40 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let path = code.path.is_empty()
+        || (code.path.strip_prefix(PLUGINS))
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(valid_name);
+    let tree = id(&code.tree) || (code.path.is_empty() && code.tree.is_empty());
+    let known = source::is_git(&code.source) || Path::new(&code.source).is_dir();
+    if !(id(&code.commit) && path && tree && known) {
+        return Err(tr("插件的来源无效").to_string());
+    }
+    let work = Staged::new(plugins);
+    let repo = Repo {
+        dir: &work.dir().join("git"),
+        url: &code.source,
+        login,
+    };
+    let mut staged = Staged::new(plugins);
+    (repo.init())
+        .and_then(|()| repo.find(code))
+        .and_then(|tree| repo.write_out(TAKE, &tree, staged.dir()))
+        .map_err(|err| tf!("下载失败：{err}", err))?;
+    staged.commit = code.commit.clone();
+    Ok(staged)
+}
+
 /// 这台主机装不了 `item` 的原因；能装是 None。
 pub fn blocked(item: &Item) -> Option<String> {
     if item.protocol < fr_plugin::PROTOCOL {
@@ -394,8 +448,7 @@ pub struct Source {
     official: bool,
     /// 它的各份放在哪
     dir: PathBuf,
-    /// 地址里拆出来的登录
-    login: Mutex<String>,
+    login: Login,
     now: Mutex<Option<Arc<Shelf>>>,
     /// 上次读：什么时候开始的，没读成的原因
     last: Mutex<Option<(Instant, String)>>,
@@ -407,6 +460,7 @@ impl Source {
     /// 接着用上次取的，别的（换下来没删完的、取到一半的）删掉。
     fn open(root: &Path, url: &str, official: bool, login: String) -> Source {
         let dir = root.join(place(url));
+        let login = Arc::new(Mutex::new(login));
         let mut newest: Option<Shelf> = None;
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let one = entry.path();
@@ -427,7 +481,7 @@ impl Source {
             url: url.to_string(),
             official,
             dir,
-            login: Mutex::new(login),
+            login,
             now: Mutex::new(newest.map(Arc::new)),
             last: Mutex::default(),
             reading: Mutex::default(),
@@ -471,8 +525,7 @@ impl Source {
             return now;
         }
         let started = Instant::now();
-        let login = self.login.locked().clone();
-        let err = match Shelf::fetch(&self.dir, &self.url, &login) {
+        let err = match Shelf::fetch(&self.dir, &self.url, &self.login) {
             Ok(shelf) => {
                 self.put(shelf);
                 String::new()
@@ -493,7 +546,9 @@ impl Source {
     fn relogin(&self, login: &str) -> Result<(), String> {
         let _reading = self.reading.locked();
         let started = Instant::now();
-        self.put(Shelf::fetch(&self.dir, &self.url, login)?);
+        let mut shelf = Shelf::fetch(&self.dir, &self.url, &Login::new(login.to_string().into()))?;
+        shelf.login = self.login.clone();
+        self.put(shelf);
         *self.login.locked() = login.to_string();
         *self.last.locked() = Some((started, String::new()));
         Ok(())
@@ -562,7 +617,7 @@ impl Library {
         self.load_from(kuai, &official, login);
     }
 
-    pub(super) fn load_from(&self, kuai: &Path, official: &str, login: &dyn Fn(&str) -> String) {
+    pub fn load_from(&self, kuai: &Path, official: &str, login: &dyn Fn(&str) -> String) {
         let root = kuai.join("plugin-library");
         let mut file = Stored::<File>::open(kuai.join(FILE));
         let ours = library::key(official);
@@ -600,6 +655,71 @@ impl Library {
     /// `url` 是官方的那个源。
     pub fn official(&self, url: &str) -> bool {
         self.at(url).is_some_and(|one| one.official)
+    }
+
+    /// 官方的那个源在这台主机上的地址（测试时顶替的是别处）。
+    pub fn official_url(&self) -> String {
+        let all = self.all();
+        let one = all.iter().find(|one| one.official);
+        one.map_or(library::OFFICIAL.to_string(), |one| one.url.clone())
+    }
+
+    /// 用户加的几个，和什么时候加的（Unix 毫秒）。
+    pub fn added(&self) -> Result<Vec<(String, u64)>, String> {
+        let mut file = self.file.locked();
+        file.ready().map_err(|err| format!("{err:#}"))?;
+        let sources = file.get().sources.clone();
+        drop(file);
+        Ok((sources.into_iter())
+            .filter(|one| !self.official(&one.url))
+            .map(|one| (one.url, one.added))
+            .collect())
+    }
+
+    /// 照别的主机加的加上，不去读；加过的换成这个写法、用 `login` 登录。
+    pub fn hold(&self, url: &str, login: &str) -> Result<(), String> {
+        let _adding = self.adding.locked();
+        let root =
+            (self.root.locked().clone()).ok_or_else(|| tr("此主机无法安装插件").to_string())?;
+        if let Some(one) = self.at(url) {
+            if one.official {
+                return Err(tr("已添加过该插件源").to_string());
+            }
+            if one.url == url {
+                *one.login.locked() = login.to_string();
+                return Ok(());
+            }
+        }
+        let key = library::key(url);
+        let noted = self.file.locked().change(|file| {
+            match (file.sources.iter_mut()).find(|one| library::key(&one.url) == key) {
+                Some(one) => one.url = url.to_string(),
+                None => file.sources.push(Added {
+                    url: url.to_string(),
+                    added: fr_core::store::now_ms(),
+                }),
+            }
+        });
+        noted.map_err(|err| format!("{err:#}"))?;
+        let source = Arc::new(Source::open(&root, url, false, login.to_string()));
+        let mut sources = self.sources.locked();
+        match sources.iter().position(|one| library::key(&one.url) == key) {
+            Some(at) => sources[at] = source,
+            None => sources.push(source),
+        }
+        Ok(())
+    }
+
+    /// 取 `code` 那一份插件，放在 `plugins` 里的一边：手上读过的那一份里有的从那里取。
+    pub fn take(&self, code: &Code, login: &str, plugins: &Path) -> Result<Staged, String> {
+        let read = (self.at(&code.source)).and_then(|one| one.now.locked().clone());
+        if let Some(shelf) = read.filter(|_| !code.path.is_empty()) {
+            let same = |item: &&Item| item.path == code.path && item.tree == code.tree;
+            if let Some(item) = shelf.note.plugins.iter().find(same) {
+                return shelf.take(item, plugins);
+            }
+        }
+        take_code(code, login, plugins)
     }
 
     /// 几个源里 `wanted` 的都读一遍（[`Source::read`]），一起读。

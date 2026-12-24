@@ -796,6 +796,16 @@ impl Plugin {
         !self.builtin && self.run.is_empty() && !self.offers.is_empty()
     }
 
+    /// 它写的几种 shell：开终端、运行命令时照它写的运行。
+    fn shells(&self) -> Vec<&crate::shell::Def> {
+        (self.offers.iter())
+            .filter_map(|offer| match &offer.what {
+                crate::offers::What::Shell(def) => Some(def),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// 是从插件库里的 `one` 装的，不是别处同名的。
     pub fn is_from(&self, one: &crate::library::Listed) -> bool {
         use crate::library::key;
@@ -1032,6 +1042,8 @@ pub(crate) struct Grants<'a> {
     pub missing: &'a [String],
     /// 这一版不支持哪些
     pub unsupported: Option<String>,
+    /// 它写的几种 shell
+    pub shells: Vec<&'a crate::shell::Def>,
 }
 
 impl<'a> From<&'a crate::library::Listed> for Grants<'a> {
@@ -1053,6 +1065,7 @@ impl<'a> From<&'a crate::library::Listed> for Grants<'a> {
             uses: item.uses.as_ref(),
             missing: &listed.missing,
             unsupported: None,
+            shells: item.shells.iter().collect(),
         }
     }
 }
@@ -1065,9 +1078,11 @@ impl Grants<'_> {
             .then(|| crate::tf!("来自第三方插件源 {source}，Kuai 未审查。", source))
             .into_iter()
             .collect();
+        let shells = self.shells.iter().flat_map(|shell| shell.grants());
         // 只声明的（shell、带网址的链接）没有代码要运行
         if self.declared {
             points.extend(crate::offers::points(&self.offers));
+            points.extend(shells);
             points.extend(self.unsupported);
             points.push(tr("文件更改后需重新确认。").to_string());
             return points;
@@ -1090,6 +1105,7 @@ impl Grants<'_> {
         });
         points.extend(crate::uses::lines(self.uses, self.missing));
         points.extend(crate::offers::points(&self.offers));
+        points.extend(shells);
         if (self.events.iter()).any(|id| id == crate::notice::SESSION) {
             points.push(tr("可读取各个会话的名称、目录和状态。").to_string());
         }
@@ -1129,6 +1145,7 @@ fn confirm_points(plugin: &Plugin, program: &str) -> Vec<String> {
         uses: plugin.uses.as_ref(),
         missing: &plugin.missing,
         unsupported: plugin.unsupported(),
+        shells: plugin.shells(),
     };
     grants.points()
 }
@@ -1136,26 +1153,32 @@ fn confirm_points(plugin: &Plugin, program: &str) -> Vec<String> {
 /// 启用前给人看的（命令行）：这个插件启用以后能做什么。
 pub fn confirm_lines(plugin: &Plugin, program: &str) -> Vec<String> {
     let name = plugin.name.as_str();
-    let mut lines = vec![match plugin.declares() {
-        false => crate::tf!(
+    let mut lines = vec![match (plugin.declares(), plugin.shells().is_empty()) {
+        (false, _) => crate::tf!(
             "启用后，插件「{name}」的代码以您的身份在此主机上运行：",
             name
         ),
-        true => crate::tf!("插件「{name}」不运行自己的程序。启用后：", name),
+        (true, false) => crate::tf!(
+            "启用后，插件「{name}」写明的命令以您的身份在此主机上运行：",
+            name
+        ),
+        (true, true) => crate::tf!("插件「{name}」不运行自己的程序。启用后：", name),
     }];
     let points = confirm_points(plugin, program);
     lines.extend(points.into_iter().map(|point| format!("· {point}")));
     if !plugin.run.is_empty() {
-        lines.push(crate::tf!(
-            "运行：{run}",
-            run = plugin.run.join(" ").as_str()
-        ));
+        lines.push(crate::tf!("运行：{run}", run = run_line(plugin)));
     }
     let source = plugin.source_shown();
     if !source.is_empty() {
         lines.push(crate::tf!("来源：{source}", source));
     }
     lines
+}
+
+/// 清单里写的怎么运行，写成一行。
+fn run_line(plugin: &Plugin) -> String {
+    crate::printable::line(&plugin.run.join(" "))
 }
 
 // ---------- 界面上的样子：「管理此主机」的「插件」页、「AI 程序」页的提供方，各端照着画 ----------
@@ -1461,13 +1484,16 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
         confirm: Confirm {
             title: crate::tf!("启用插件「{name}」？", name = plugin.name.as_str()),
             lead: match plugin.dev {
+                _ if plugin.declares() && !plugin.shells().is_empty() => {
+                    tr("启用后，它写明的命令以您的身份在此主机上运行：").to_string()
+                }
                 _ if plugin.declares() => tr("它不运行自己的程序。启用后：").to_string(),
                 true => tr("开发模式：直接运行此目录中的代码，文件更改后不再确认。它的代码以您的身份在此主机上运行：")
                     .to_string(),
                 false => tr("启用后，它的代码以您的身份在此主机上运行：").to_string(),
             },
             points: confirm_points(plugin, &subject),
-            run: plugin.run.join(" "),
+            run: run_line(plugin),
             source: plugin.source_shown(),
             digest: plugin.digest.clone(),
         },
@@ -1818,26 +1844,52 @@ mod tests {
 
     #[test]
     fn 只声明的确认_不说运行它的代码() {
-        let offer = crate::offers::Offer {
-            plugin: "nushell".into(),
-            id: "nu".into(),
-            name: "Nushell".into(),
-            what: crate::offers::What::Shell(Default::default()),
-            ..Default::default()
-        };
-        let plugin = Plugin {
+        use crate::offers::What;
+        use crate::shell::Def;
+        let plugin = |what| Plugin {
             name: "nushell".into(),
-            offers: vec![offer],
+            offers: vec![crate::offers::Offer {
+                plugin: "nushell".into(),
+                id: "nu".into(),
+                name: "Nushell".into(),
+                what,
+                ..Default::default()
+            }],
+            state: State::Unconfirmed,
             ..Plugin::default()
         };
+        // 只是认链接的
+        let link = plugin(What::Link {
+            pattern: "JIRA-1".into(),
+            url: "https://example.com".into(),
+            programs: Vec::new(),
+        });
+        let lines = confirm_lines(&link, "");
+        assert_eq!(lines[0], "插件「nushell」不运行自己的程序。启用后：");
+        // shell 的参数里能写任何命令：原样列出来，不说它什么都不运行
+        let words = |all: &[&str]| all.iter().map(|one| one.to_string()).collect();
+        let shell = plugin(What::Shell(Def {
+            bins: words(&["nu", "Bash"]),
+            args: words(&["-l", "-e", "a\n\u{1b}[2Kb"]),
+            call: "^{word}".into(),
+            set: "$env.{name} = {value}".into(),
+            ..Def::default()
+        }));
+        let lead = "启用后，插件「nushell」写明的命令以您的身份在此主机上运行：";
         assert_eq!(
-            confirm_lines(&plugin, ""),
+            confirm_lines(&shell, ""),
             [
-                "插件「nushell」不运行自己的程序。启用后：",
+                lead,
                 "· Shell（Nushell）：决定在此 shell 中运行命令的方式。",
+                "· 打开终端时运行：nu -l -e a [2Kb",
+                "· 运行命令时运行：nu -c {line}",
+                "· 写入命令中的内容：^{word}、$env.{name} = {value}",
+                "· 取代 Kuai 对 Bash 的内置支持",
                 "· 文件更改后需重新确认。"
             ]
         );
+        let row = plugin_row(&shell);
+        assert!(row.enable.unwrap().confirm.lead.contains("写明的命令"));
     }
 
     #[test]

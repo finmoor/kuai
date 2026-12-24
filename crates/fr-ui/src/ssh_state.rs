@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use fr_channel::Connection;
 use fr_core::i18n::tr;
+use fr_core::ledger::Class;
 use fr_core::store::{AUTO, DIRECT, Forward, Group, Host, Key, Op, RouteTry, Snippet, Store};
 use fr_core::tf;
 use fr_front::remote::{self, HostWay, RemoteSource};
@@ -366,11 +367,19 @@ impl AppState {
         self.apply(home, vec![Op::PutHost { host }], cx)
     }
 
-    /// 开、关一台主机（机器标识）的同步：各台都照这个。
-    pub fn set_sync_off(&mut self, home: &str, machine: &str, off: bool, cx: &mut Context<Self>) {
-        let op = Op::SetSyncOff {
+    /// 开、关一台主机（机器标识，空的是总开关）上 `class` 这一类的同步：各台都照这个。
+    pub fn set_sync(
+        &mut self,
+        home: &str,
+        class: Class,
+        machine: &str,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let op = Op::SetSync {
+            class,
             machine: machine.to_string(),
-            off,
+            on,
         };
         self.apply(home, vec![op], cx);
     }

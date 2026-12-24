@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use fr_core::form::{self, Kind};
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_plugin::manifest::Manifest;
@@ -124,6 +125,31 @@ pub fn hidden(manifest: &Manifest) -> Vec<String> {
         }
     }
     found
+}
+
+/// 看着只对一台主机作数（路径、会运行的命令）、却没写 `local` 的设置：会同步到其他主机。照编号、示例、默认值猜。
+pub fn travels(manifest: &Manifest) -> Vec<String> {
+    const WORDS: [&str; 11] = [
+        "command", "cmd", "bin", "exe", "path", "paths", "dir", "dirs", "folder", "file", "files",
+    ];
+    let word = |id: &str| (id.split(['-', '_'])).any(|word| WORDS.contains(&word));
+    let path = |text: &str| {
+        let drive = text.as_bytes().get(1) == Some(&b':') && !text.contains("//");
+        text.starts_with(['/', '~']) || text.starts_with("./") || drive
+    };
+    (manifest.settings.iter())
+        .filter(|one| one.kind == Kind::Text && !one.local && !one.endpoint)
+        .filter(|one| {
+            let default = one.default.as_ref().map(form::plain).unwrap_or_default();
+            word(&one.id.to_ascii_lowercase()) || path(&one.example) || path(&default)
+        })
+        .map(|one| {
+            tf!(
+                "设置 {id} 看起来是此主机上的路径或命令。加上 local = true，则不同步到其他主机",
+                id = one.id.as_str()
+            )
+        })
+        .collect()
 }
 
 /// 插件自己的代码：`.js`、`.py` 这些，去掉整行的注释。SDK、测试、装进来的依赖、录下的画面不看。
@@ -288,6 +314,32 @@ mod tests {
     }
 
     #[test]
+    fn 像路径和命令的设置_没写只归一台的说得出() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let setting = |id: &str, more: &str| format!("[[setting]]\nid = \"{id}\"\n{more}\n");
+        let text = [
+            format!(
+                "protocol = {}\nname = \"a\"\nversion = \"1\"\nrun = [\"a\"]",
+                fr_plugin::PROTOCOL
+            ),
+            setting("op-command", ""),
+            setting("where", "example = \"~/a.kdbx\""),
+            setting("log", "default = \"C:\\\\log\""),
+            // 写了的、是网址的、不是一段字的、看不出来的
+            setting("file", "local = true"),
+            setting("path", "endpoint = true"),
+            setting("files", "kind = \"number\""),
+            setting("url", "example = \"https://a.b/c\""),
+        ];
+        let manifest = Manifest::parse(&text.join("\n")).unwrap();
+        let found = travels(&manifest);
+        let ids: Vec<_> = (found.iter())
+            .filter_map(|line| line.split(' ').nth(1))
+            .collect();
+        assert_eq!(ids, ["op-command", "where", "log"]);
+    }
+
+    #[test]
     fn 代码里用了没声明的说得出() {
         let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
         let dir = std::env::temp_dir().join(format!("kuaid-uses-{}", std::process::id()));
@@ -344,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn 自己的插件都声明了会用到什么() {
+    fn 自己的插件都声明了会用到什么_哪些设置只归一台() {
         let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
         let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
         let mut seen = 0;
@@ -357,6 +409,7 @@ mod tests {
                 let manifest = Manifest::parse(&text).unwrap();
                 let name = &manifest.name;
                 assert_eq!(undeclared(&dir, &manifest), Vec::<String>::new(), "{name}");
+                assert_eq!(travels(&manifest), Vec::<String>::new(), "{name}");
                 assert!(
                     manifest.uses.is_some() || (of != "builtin" && manifest.run.is_empty()),
                     "{name}"

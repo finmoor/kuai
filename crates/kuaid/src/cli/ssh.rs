@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use super::args::{
     ExportFormatArg, ForwardFields, ForwardKindArg, GroupFields, HostFields, ImportGroupsArg,
     ImportSourceArg, KeyKindArg, ServerFields, SshCmd, SshExportArgs, SshForwardCmd, SshGroupCmd,
-    SshHostCmd, SshImportArgs, SshKeyCmd, SshSecretCmd, SshSnippetCmd, SshSyncCmd, ViewArg,
+    SshHostCmd, SshImportArgs, SshKeyCmd, SshSecretCmd, SshSnippetCmd, ViewArg,
 };
 use super::client::Client;
 use super::data::{find_server, optional, read_json, read_secret, secret_arg, toggle};
@@ -55,7 +55,6 @@ pub fn ssh(ctx: &Ctx, cmd: SshCmd) -> Result<()> {
         SshCmd::Key(cmd) => key(ctx, &mut client, cmd),
         SshCmd::Import(args) => import(ctx, &mut client, args),
         SshCmd::Export(args) => export(ctx, &mut client, args),
-        SshCmd::Sync(cmd) => sync(ctx, &mut client, cmd),
     }
 }
 
@@ -72,98 +71,6 @@ fn first_view(client: &Client, host: &Host) -> ViewArg {
         Some(View::Web) => ViewArg::Web,
         _ => ViewArg::Terminal,
     }
-}
-
-/// 参与同步的一台：机器标识、名称（名单里起的名字，没有用它报的电脑名）、成员信息。
-fn sync_members(store: &Store) -> Vec<(String, String, fr_core::replica::Member)> {
-    (store.replica.members.iter())
-        .map(|(machine, member)| {
-            let named = (store.servers.iter())
-                .find(|server| server.machine.as_deref() == Some(machine.as_str()))
-                .map(|server| server.name.clone());
-            let name = named.unwrap_or_else(|| member.name.clone());
-            (machine.clone(), name, member.clone())
-        })
-        .collect()
-}
-
-fn sync(ctx: &Ctx, client: &mut Client, cmd: SshSyncCmd) -> Result<()> {
-    match cmd {
-        SshSyncCmd::Status | SshSyncCmd::Now => {
-            let now = matches!(cmd, SshSyncCmd::Now);
-            let status: fr_core::protocol::SyncStatus =
-                serde_json::from_value(client.call(m::SSH_SYNC_STATUS, json!({ "now": now }))?)?;
-            let store = client.store()?;
-            let members = sync_members(&store);
-            if ctx.json {
-                let list: Vec<Value> = (members.iter())
-                    .map(|(machine, name, member)| {
-                        json!({
-                            "machine": machine,
-                            "name": name,
-                            "me": *machine == status.me,
-                            "synced": member.digest == status.digest,
-                            "at": (member.at > 0).then(|| out::rfc3339(member.at / 1000)),
-                            "off": member.off,
-                        })
-                    })
-                    .collect();
-                let mut all = json!({ "members": list, "peers": status.peers });
-                out::times(&mut all, &[], &["peers[].ok_at"]);
-                return out::json(&all);
-            }
-            if now {
-                errln!("{}", tr("已开始同步"));
-            }
-            let mut table = Table::new(&[tr("名称"), tr("状态"), tr("上次同步")]);
-            for (machine, name, member) in &members {
-                let state = match (
-                    *machine == status.me,
-                    member.off,
-                    member.digest == status.digest,
-                ) {
-                    (true, ..) => tr("本机"),
-                    (_, true, _) => tr("已关闭"),
-                    (_, _, true) => tr("已同步"),
-                    _ => tr("未同步"),
-                };
-                let secs = member.at / 1000;
-                let now_secs = fr_core::store::now_ms() / 1000;
-                let last = match member.at {
-                    0 => String::new(),
-                    _ => out::ago(now_secs.saturating_sub(secs)),
-                };
-                table.row(vec![name.clone(), state.to_string(), last]);
-            }
-            // 名单里还没同步过的、上次没连上的写原因
-            for peer in status.peers.iter().filter(|peer| peer.error.is_some()) {
-                let name = store
-                    .server(&peer.server)
-                    .map_or(peer.server.clone(), |s| s.name.clone());
-                errln!("{name}：{}", peer.error.clone().unwrap_or_default());
-            }
-            table.print()
-        }
-        SshSyncCmd::On { machine } => set_sync(client, &machine, false),
-        SshSyncCmd::Off { machine } => set_sync(client, &machine, true),
-    }
-}
-
-/// 开、关一台主机的同步：按名称或机器标识（开头几位也行）找。
-fn set_sync(client: &mut Client, query: &str, off: bool) -> Result<()> {
-    let store = client.store()?;
-    let members = sync_members(&store);
-    let query = query.trim();
-    let found: Vec<&(String, String, fr_core::replica::Member)> = (members.iter())
-        .filter(|(machine, name, _)| name == query || machine.starts_with(query))
-        .collect();
-    let machine = match found.as_slice() {
-        [one] => one.0.clone(),
-        [] => return Err(out::usage(tf!("未找到主机 {name}", name = query))),
-        _ => return Err(out::usage(tf!("有多台主机匹配 {name}", name = query))),
-    };
-    client.apply(vec![Op::SetSyncOff { machine, off }])?;
-    Ok(())
 }
 
 /// 自己加的，和插件列出来的（自己加的在前）。

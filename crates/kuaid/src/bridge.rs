@@ -303,12 +303,13 @@ fn start_daemon(paths: &Paths, _previous: Option<&Child>) -> Result<Child> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let log_path = paths.log();
-    let too_big = std::fs::metadata(&log_path).is_ok_and(|meta| meta.len() > LOG_LIMIT);
+    if std::fs::metadata(&log_path).is_ok_and(|meta| meta.len() > LOG_LIMIT) {
+        crate::logfile::turn(&log_path);
+    }
+    // 总写在末尾：中途换一份（清空）以后接着从头写
     let log = OpenOptions::new()
         .create(true)
-        .append(!too_big)
-        .write(true)
-        .truncate(too_big)
+        .append(true)
         .open(&log_path)
         .with_context(|| tf!("无法写入 {path}", path = log_path.display()))?;
     let mut cmd = Command::new(crate::exe()?);

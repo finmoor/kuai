@@ -30,6 +30,9 @@ use super::tree;
 use crate::private::Stored;
 use crate::sync::LockExt as _;
 
+mod sync;
+pub use sync::{Agreed, Code, Noted};
+
 /// 清单文件
 pub const MANIFEST: &str = "plugin.toml";
 /// 清单最大多少
@@ -62,6 +65,9 @@ struct Entry {
     /// 确认时整个目录的摘要；没确认过是空的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     confirmed: String,
+    /// 确认过的是哪一份：装上新版、还没确认时，还是原来那一份
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agreed: Option<Agreed>,
     /// 上次算摘要时目录的样子（[`tree::stamp`]）和算出来的：样子没变的，重启以后也不用重算
     #[serde(default, skip_serializing_if = "String::is_empty")]
     stamp: String,
@@ -218,6 +224,7 @@ impl Installed {
         taken
     }
 
+    /// `~/.kuai`。
     fn root(&self) -> Result<PathBuf, String> {
         (self.root.locked().clone()).ok_or_else(|| tr("此主机无法安装插件").to_string())
     }
@@ -228,7 +235,7 @@ impl Installed {
     }
 
     /// 同 [`Self::plugins_dir`]，没有就建。
-    fn made_dir(&self) -> Result<PathBuf, String> {
+    pub fn made_dir(&self) -> Result<PathBuf, String> {
         let dir = self.plugins_dir()?;
         std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
         Ok(dir)
@@ -329,13 +336,16 @@ impl Installed {
             )),
         });
         let digest = self.digest(name, &dir);
+        let kept = |digest: &str| {
+            *digest == entry.confirmed || self.confirmed_before(name, &dir, &entry, digest)
+        };
         let (state, note) = match (&manifest, &digest) {
             (Err(err), _) | (_, Err(err)) => (State::Broken, err.clone()),
             (Ok(manifest), _) if !manifest.runnable() => {
                 (State::Broken, tr("清单未写明如何运行（run）").to_string())
             }
             (Ok(_), Ok(_)) if entry.confirmed.is_empty() => (State::Unconfirmed, String::new()),
-            (Ok(_), Ok(digest)) if *digest != entry.confirmed => (State::Changed, String::new()),
+            (Ok(_), Ok(digest)) if !kept(digest) => (State::Changed, String::new()),
             (Ok(_), Ok(_)) if !entry.enabled => (State::Disabled, String::new()),
             (Ok(_), Ok(_)) => (State::Enabled, String::new()),
         };
@@ -356,6 +366,21 @@ impl Installed {
             unchecked: update == Some(None),
             newer: update.flatten(),
         }
+    }
+
+    /// 2.24 确认过、之后没变的：那时的摘要算法不一样，改记成现在的 `digest`。
+    fn confirmed_before(&self, name: &str, dir: &Path, entry: &Entry, digest: &str) -> bool {
+        // 那时不记摘要
+        let old = entry.digest.is_empty()
+            && tree::digest_before(dir).is_ok_and(|before| before == entry.confirmed);
+        if old {
+            self.file.locked().apply(|file| {
+                if let Some(entry) = file.plugins.get_mut(name) {
+                    entry.confirmed = digest.to_string();
+                }
+            });
+        }
+        old
     }
 
     /// 目录现在的摘要。目录的样子没变的用上次算的（重启以前算的也行）。
@@ -728,16 +753,13 @@ impl Installed {
         let manifest = runnable(staged.dir())?;
         match manifest.name == name {
             true => Ok(staged),
-            false => Err(tf!(
-                "来源中的插件已改名为「{manifest}」",
-                manifest = manifest.name.as_str()
-            )),
+            false => Err(renamed(&manifest.name)),
         }
     }
 
     /// 换成取来的那一份，内容变了的要重新确认。运行着的先停下（Windows 上它占着的目录改不了名），换完之前
-    /// 不能再起。
-    pub fn swap(&self, name: &str, staged: Staged) -> Result<(), String> {
+    /// 不能再起。`code`：换了来源的，记成从哪来。
+    pub fn swap(&self, name: &str, staged: Staged, code: Option<&Code>) -> Result<(), String> {
         let found = (self.one(name).filter(|found| !found.dev)).ok_or_else(|| gone(name))?;
         let plugins = self.plugins_dir()?;
         let old = plugins.join(format!(".{name}.old"));
@@ -750,11 +772,26 @@ impl Installed {
         }
         self.digests.locked().remove(name);
         self.file.locked().apply(|file| {
+            // 记录丢了的，知道从哪来就补上
+            if code.is_some() && !file.plugins.contains_key(name) {
+                let added = fr_core::store::now_ms();
+                let entry = Entry {
+                    added,
+                    ..Entry::default()
+                };
+                file.plugins.insert(name.to_string(), entry);
+            }
             if let Some(entry) = file.plugins.get_mut(name) {
                 entry.commit = commit;
                 if let Some(library) = library {
                     entry.path = library.path;
                     entry.taken = library.tree;
+                }
+                if let Some(code) = code {
+                    entry.source = code.source.clone();
+                    entry.path = code.path.clone();
+                    entry.taken = code.tree.clone();
+                    entry.from.clear();
                 }
                 entry.stamp.clear();
                 entry.digest.clear();
@@ -789,13 +826,16 @@ impl Installed {
                 Some(gone)
             }
         };
-        let done = rest().and_then(|()| {
-            let mut file = self.file.locked();
-            file.change(|file| {
-                file.plugins.remove(name);
-                unpick(file, name);
+        // 先不记着它，再删别处存着的：反过来，这里没写成时密码已经没了
+        let before = self.file.locked().get().clone();
+        let forgot = self.file.locked().change(|file| {
+            file.plugins.remove(name);
+            unpick(file, name);
+        });
+        let done = forgot.map_err(text).and_then(|()| {
+            rest().inspect_err(|_| {
+                let _ = self.file.locked().change(|file| *file = before);
             })
-            .map_err(text)
         });
         if let Err(err) = done {
             if let Some(moved) = moved {
@@ -825,11 +865,15 @@ impl Installed {
         if !found.dev && digest != found.digest {
             return Err(tr("插件的文件在确认期间已更改，请重新查看后确认").to_string());
         }
+        let version = found.manifest.map_or(String::new(), |one| one.version);
         let mut file = self.file.locked();
         file.change(|file| {
             let entry = file.plugins.entry(name.to_string()).or_default();
             entry.confirmed = found.digest;
             entry.enabled = true;
+            if !found.dev {
+                entry.agree(entry.code(&version));
+            }
         })
         .map_err(text)
     }
@@ -926,6 +970,10 @@ fn busy(err: std::io::Error) -> String {
 
 fn gone(name: &str) -> String {
     tf!("未安装插件「{name}」", name = name)
+}
+
+fn renamed(to: &str) -> String {
+    tf!("来源中的插件已改名为「{manifest}」", manifest = to)
 }
 
 /// 开发模式的一个：不算摘要、不用确认，清单读得了、没停用就能用。
@@ -1054,7 +1102,7 @@ features = [{ id = "view" }]
     }
 
     fn update(store: &Installed) -> Result<(), String> {
-        store.swap("pi-fix", store.fetch_again("pi-fix", "", &none)?)
+        store.swap("pi-fix", store.fetch_again("pi-fix", "", &none)?, None)
     }
 
     fn reopened(dir: &Path) -> Installed {
@@ -1155,7 +1203,11 @@ features = [{ id = "view" }]
         let failed = store.remove("pi-fix", true, || Err("删不掉".into()));
         assert_eq!(failed.unwrap_err(), "删不掉");
         assert_eq!(store.one("pi-fix").unwrap().state, State::Enabled);
-        store.remove("pi-fix", true, || Ok(())).unwrap();
+        assert_eq!(reopened(&dir).one("pi-fix").unwrap().state, State::Enabled);
+        // 先不记着它，再删别处的（密码）：没写成时密码还在
+        let kept = || std::fs::read_to_string(dir.join("home/plugins.json")).unwrap();
+        let forgot = || Ok(assert!(!kept().contains("pi-fix")));
+        store.remove("pi-fix", true, forgot).unwrap();
         settled(&dir.join("home/plugins"), &[]);
         assert!(reopened(&dir).all().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1179,6 +1231,52 @@ features = [{ id = "view" }]
         assert_ne!(store.one("pi-fix").unwrap().digest, "0123");
         std::fs::remove_file(&extra).unwrap();
         assert_eq!(store.one("pi-fix").unwrap().digest, digest);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 2.24 的摘要算法不一样，也没记确认的是哪一份。
+    #[test]
+    fn 以前确认过的不用再确认_是哪一份补上() {
+        let dir = scratch("before");
+        let at = dir.join("home/plugins/pi-fix");
+        std::fs::create_dir_all(at.join("lib")).unwrap();
+        for (name, text) in [(MANIFEST, TEXT), ("main.js", "// 1"), ("lib/a.js", "// a")] {
+            std::fs::write(at.join(name), text).unwrap();
+        }
+        let open = |enabled: bool| {
+            let old = serde_json::json!({ "plugins": { "pi-fix": {
+                "source": "https://example.com/pi-fix.git", "commit": "c1", "added": 5,
+                // 照那时的算法另算的
+                "confirmed": "96a1a5780d6c8bd67f4e7b5a91e3396e7f4e1e5ebd741e6ec18506a9788e411f",
+                "stamp": "x", "enabled": enabled,
+            }}});
+            std::fs::write(dir.join("home/plugins.json"), old.to_string()).unwrap();
+            reopened(&dir)
+        };
+        let agreed = |store: &Installed| {
+            let mut noted = store.noted().unwrap();
+            assert_eq!(noted.len(), 1);
+            noted.remove(0).agreed
+        };
+        for (enabled, state) in [(true, State::Enabled), (false, State::Disabled)] {
+            let store = open(enabled);
+            assert_eq!(store.one("pi-fix").unwrap().state, state);
+            let one = agreed(&store).unwrap();
+            assert_eq!(
+                (one.code.commit.as_str(), one.code.version.as_str()),
+                ("c1", "0.1.0")
+            );
+            assert!(one.at.abs_diff(fr_core::store::now_ms()) < 60_000);
+            // 重启以后照记下的，不用再认
+            let store = reopened(&dir);
+            assert_eq!(store.one("pi-fix").unwrap().state, state);
+            assert_eq!(agreed(&store).unwrap(), one);
+        }
+        // 确认以后变过的照旧要确认，不算在用
+        std::fs::write(at.join("main.js"), "// 2").unwrap();
+        let store = open(true);
+        assert_eq!(store.one("pi-fix").unwrap().state, State::Changed);
+        assert_eq!(agreed(&store), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

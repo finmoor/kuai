@@ -69,8 +69,8 @@ mod cred {
         Ok(())
     }
 
-    pub fn list(_: &str) -> Vec<String> {
-        Vec::new()
+    pub fn list(_: &str) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
     }
 }
 
@@ -135,15 +135,24 @@ impl Keyring {
         }
     }
 
-    /// 凭据管理器里以 `start` 开头的那些名字。
-    pub fn names(&self, start: &str) -> Vec<String> {
+    /// 凭据管理器里以 `start` 开头的那些名字；读不了是 Err（原因）。
+    pub fn names(&self, start: &str) -> Result<Vec<String>, String> {
         if !credman() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        (cred::list(&format!("{}*", self.target(start))).iter())
+        let targets = cred::list(&format!("{}*", self.target(start)))?;
+        Ok((targets.iter())
             .filter_map(|target| target.strip_prefix(self.prefix))
             .map(fr_core::term_link::percent_decode)
-            .collect()
+            .collect())
+    }
+
+    /// 同 [`Self::names`]，读不了的记进日志，当作没有。
+    pub fn readable(&self, start: &str) -> Vec<String> {
+        self.names(start).unwrap_or_else(|err| {
+            crate::daemon::log(&format!("读不了凭据管理器：{err}"));
+            Vec::new()
+        })
     }
 }
 

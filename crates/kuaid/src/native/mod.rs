@@ -33,7 +33,7 @@ mod running;
 mod safe;
 mod search;
 mod secrets;
-mod source;
+pub mod source;
 mod steps;
 mod talk;
 mod trace;
@@ -87,6 +87,8 @@ const START_WAIT: Duration = Duration::from_secs(120);
 const CAPS_KEPT: Duration = Duration::from_secs(600);
 /// 整段读一个对话时最多读这么多条
 const WHOLE_ITEMS: usize = 5000;
+/// 整段对话最多往回读多少页（一页 500 条）：插件写错了不会一直读下去
+const PAGES: usize = 2000;
 /// 拒绝以后附的话：最多等程序回到输入框这么久
 const AFTER_ANSWER: Duration = Duration::from_secs(8);
 /// 程序连着这么多次没找到才算退出了（进程表偶尔读不全）
@@ -408,13 +410,13 @@ impl Native {
         self.0.plugins.hosted()
     }
 
-    /// 读另装的插件和各家程序的选择（`root` 是 `~/.kuai`）。
-    pub fn load_plugins(&self, root: std::path::PathBuf) {
+    /// 读另装的插件和各家程序的选择（`root` 是 `~/.kuai`）。`machine` 是这台的机器标识。
+    pub fn load_plugins(&self, root: std::path::PathBuf, machine: &str) {
         self.0.plugins.load(root.clone());
         self.0.archives.load(&root);
         self.0.compare.load(&root);
         self.0.oneshots.load(&root);
-        self.0.notices.start(root, self.0.plugins.clone());
+        (self.0.notices).start(root, machine, self.0.plugins.clone());
     }
 
     /// 定时任务挂着的触发器。
@@ -575,11 +577,15 @@ impl Native {
         };
         done.map_err(failed)?;
         if method != "plugin.list" {
-            // 换了人做、改了设置：问过的「能选什么」、额度不算数了
-            (self.0.caps_kept.lock().unwrap_or_else(|e| e.into_inner())).clear();
-            crate::quota::recheck();
+            self.plugins_changed();
         }
         Ok(serde_json::to_value(plugins.list())?)
+    }
+
+    /// 换了人做、改了设置：问过的「能选什么」、额度不算数了。
+    pub fn plugins_changed(&self) {
+        (self.0.caps_kept.lock().unwrap_or_else(|e| e.into_inner())).clear();
+        crate::quota::recheck();
     }
 
     /// 能用的插件带来的主机来源：插件、清单里写的。
@@ -671,6 +677,7 @@ impl Native {
         };
         let plugin = plugins.get(name).map_err(failed)?;
         let mut preview: Preview = plugin.call("preview.open", ask).map_err(failed)?;
+        preview.fit();
         if preview.is_blank() {
             let message = tr("文件中没有可显示的文字");
             return Err(ApiError::new(ErrorCode::Failed, message).into());
@@ -1219,6 +1226,10 @@ impl Native {
         let mut before = 0;
         loop {
             let page = (talk.history(before, 500)).map_err(|err| anyhow::anyhow!(err.said()))?;
+            // 插件写错了，没再往前走：当到头，这一页是重复的
+            if before != 0 && page.first >= before {
+                break;
+            }
             let done = page.items.is_empty() || page.first == 0;
             before = page.first;
             let mut older = page.items;
@@ -1457,27 +1468,7 @@ impl Native {
 
     /// 从后往前读一份存下的记录，到 `most` 条上下为止。
     fn saved(&self, reference: Ref, most: usize) -> Result<(Vec<fr_core::agent::Item>, String)> {
-        let gone = || ApiError::not_found(tr("未找到会话记录"));
-        let mut from = None;
-        let mut all: Vec<fr_core::agent::Item> = Vec::new();
-        let mut model = None;
-        loop {
-            let records = self.records(&reference, 500, from)?;
-            match records.state {
-                RecordsState::Ok => {}
-                RecordsState::Gone => return Err(gone()),
-                _ => anyhow::bail!(tr("对话已更新，请重新打开")),
-            }
-            // 第一次读的是最后一页：模型是最后用的那个
-            model = model.or_else(|| records.info.and_then(|info| info.model));
-            let mut page: Vec<_> = records.items.into_iter().map(|rec| rec.item).collect();
-            page.append(&mut all);
-            all = page;
-            if !records.more_before || all.len() >= most {
-                return Ok((all, model.unwrap_or_default()));
-            }
-            from = Some((records.r#gen, records.head));
-        }
+        read_back(most, |from| self.records(&reference, 500, from))
     }
 
     /// 终端 `term` 里在跑的那个对话的引用。没连着对话的是 None。
@@ -1998,6 +1989,38 @@ struct Found {
     pid: u32,
     argv: Vec<String>,
     wrapped: Option<runners::Wrapped>,
+}
+
+/// 从后往前一页页读一份记录，到 `most` 条上下为止，和模型（最后用的那个）。`page`：读某处以前的一页。
+fn read_back(
+    most: usize,
+    page: impl Fn(Option<(String, String)>) -> Result<Records>,
+) -> Result<(Vec<fr_core::agent::Item>, String)> {
+    let mut from = None;
+    let mut all: Vec<fr_core::agent::Item> = Vec::new();
+    let mut model = None;
+    let mut seen = HashSet::new();
+    loop {
+        let records = page(from)?;
+        match records.state {
+            RecordsState::Ok => {}
+            RecordsState::Gone => return Err(ApiError::not_found(tr("未找到会话记录"))),
+            _ => anyhow::bail!(tr("对话已更新，请重新打开")),
+        }
+        // 第一次读的是最后一页：模型是最后用的那个
+        model = model.or_else(|| records.info.and_then(|info| info.model));
+        // 插件写错了，一直说前面还有：读过的那一页又来了，当到头
+        if !seen.insert(records.head.clone()) {
+            return Ok((all, model.unwrap_or_default()));
+        }
+        let mut older: Vec<_> = records.items.into_iter().map(|rec| rec.item).collect();
+        older.append(&mut all);
+        all = older;
+        if !records.more_before || all.len() >= most || seen.len() >= PAGES {
+            return Ok((all, model.unwrap_or_default()));
+        }
+        from = Some((records.r#gen, records.head));
+    }
 }
 
 #[cfg(test)]

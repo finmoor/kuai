@@ -544,7 +544,7 @@ pub struct Idle {
 }
 
 /// 存在主机、预设、任务上的几种：插件停用以后还看得到。
-const STORED: [&str; 5] = ["connect", "reach", "job", "step", "runner"];
+const STORED: [&str; 6] = ["connect", "reach", "job", "step", "runner", "notify"];
 
 impl Idle {
     pub fn of(offer: &Offer) -> Option<Idle> {

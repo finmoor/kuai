@@ -319,6 +319,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     }
     let paths = Paths::new()?;
     paths.create()?;
+    crate::logfile::keep(paths.log());
     if let Some(home) = std::env::var_os("HOME") {
         // 不占着拉起我们时所在的目录
         let _ = std::env::set_current_dir(home);
@@ -683,12 +684,7 @@ fn recover_kept(kept: &Path, terms: &Registry) -> usize {
 }
 
 /// 往日志里写一行（常驻进程的标准错误接在日志文件上）。
-pub fn log(text: &str) {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    eprintln!("[{secs}] {text}");
-}
+pub use crate::logfile::log;
 
 #[cfg(test)]
 mod tests {

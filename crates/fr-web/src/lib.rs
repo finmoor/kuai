@@ -2285,16 +2285,24 @@ impl Host {
         )))
     }
 
-    /// 顶上的「已同步」和弹层（[`sync::SyncView`]）；`status` 是 `ssh.sync.status` 的结果，`now` 是现在
+    /// `class` 这一类的「已同步」和弹层（[`sync::SyncView`]）；`status` 是 `sync.status` 的结果，`now` 是现在
     /// （Unix 毫秒），`offset` 是浏览器所在时区比 UTC 快几分钟。没有别的主机参与时是 null。
-    pub fn ssh_sync(&self, status: &str, now: f64, offset: i32) -> Result<String, JsError> {
-        let status: fr_core::protocol::SyncStatus = serde_json::from_str(status).map_err(bad)?;
-        Ok(json(&sync::view(
-            self.board.store(),
-            &status,
-            now as u64,
-            offset,
-        )))
+    pub fn synced(
+        &self,
+        class: &str,
+        status: &str,
+        now: f64,
+        offset: i32,
+    ) -> Result<String, JsError> {
+        let status: fr_core::sync::Status = serde_json::from_str(status).map_err(bad)?;
+        let class = fr_core::ledger::Class::find(class).ok_or_else(|| bad(class))?;
+        let store = self.board.store();
+        Ok(json(&sync::view(store, &status, class, now as u64, offset)))
+    }
+
+    /// 同步的情况变过几次：变了就再问一次 `sync.status`。
+    pub fn sync_turn(&self) -> f64 {
+        self.board.store().sync as f64
     }
 
     /// 主机表单（[`ssh::FormView`]）：`id` 为空是新建，放进分组 `group`；`home` 是这台主机的名称。

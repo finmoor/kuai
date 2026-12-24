@@ -191,7 +191,7 @@ kuai host forward <host> <port> [--listen <port>]             # Forward a port o
 
 ## SSH
 
-Data on the Remote page in Kuai. Connections originate from this host; the data syncs with the hosts in its list.
+Data on the Remote page in Kuai. Connections originate from this host; the data syncs with the hosts in its list (see Sync).
 
 ```sh
 kuai ssh host list [--group <group>] | show <host> | add <name> <target> | set <host> | test <host> | delete <host>…
@@ -201,7 +201,6 @@ kuai ssh forward list | add <name> | set | start <forward>… | stop <forward>�
 kuai ssh snippet list | add <name> <command> | set | delete
 kuai ssh key list | show <key> | new <name> [--type ed25519|rsa] | import <file> | rename <key> <name> | install <key> --to <host> | delete <key>…
 kuai ssh key scan | adopt <file-name> [--from <host>]        # private keys in each host's ~/.ssh not yet imported
-kuai ssh sync status | now | on <host> | off <host>
 kuai ssh import                                    # list programs on this host to import from
 kuai ssh import <source> [<file-or-folder>] [--dry-run] [--update] [--groups source|none] [--into <group>]
 kuai ssh export <file> [--format kuai|openssh|csv] [--group <group>] [--hosts <host>…] [--passwords] [--keys] [--stdin]
@@ -220,6 +219,21 @@ kuai ssh export <file> [--format kuai|openssh|csv] [--group <group>] [--hosts <h
   ```
 
 - `ssh key new --passphrase` requires interactive input. Do not use it. `ssh key install` may prompt for a password.
+
+## Sync
+
+Data on the Remote page, plugins, presets, notification channels and hosting platforms sync automatically between this host and the hosts in its list, including passwords and tokens.
+
+```sh
+kuai sync status --json                       # Sync status of each host and category
+kuai sync now                                 # Sync immediately
+kuai sync on|off <category> [<host>]          # Categories: ssh, plugins, presets, notify, forges; all hosts if omitted. Change only when the user asks
+kuai sync pending --json                      # Items that differ from other hosts: waiting to be adopted, failed to sync, not synced
+kuai sync adopt|restore|leave|join|retry <item>…
+kuai sync trust|untrust <host>                # Adopt changes from a host directly, without confirming each one
+```
+
+- Changes made on a server to anything that runs code (plugins, preset commands) take effect on the user's computer only after they are adopted there. `adopt` and `trust` are the user's decision: do not run them on the user's behalf, just tell the user what is waiting.
 
 ## Files
 

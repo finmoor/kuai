@@ -63,8 +63,33 @@ impl Host {
         })
     }
 
+    fn items(&self) -> Vec<Item> {
+        let item = |(key, fields): &(String, Fields)| Item {
+            key: key.clone(),
+            fields: fields.clone(),
+            since: None,
+        };
+        self.here.iter().map(item).collect()
+    }
+
+    /// 常驻进程重启，头一次读；`old`：存预设的文件换回了旧的一份。
+    fn restart(&mut self, old: bool) {
+        let here = self.items();
+        self.act(|ledger, _, _| {
+            for class in Class::ALL {
+                match (class, old) {
+                    (Class::Presets, false) => {}
+                    (Class::Presets, true) => ledger.recover(class, &here, true),
+                    _ => ledger.recover(class, &here, false),
+                }
+            }
+        });
+        self.record();
+        self.follow();
+    }
+
     fn record(&mut self) {
-        let here = self.here.clone();
+        let here = self.items();
         self.act(|ledger, hand, _| {
             for class in Class::ALL {
                 ledger.record(class, &here, hand);
@@ -390,9 +415,13 @@ fn 在那台的窗口里亲手改的_电脑上不用再点() {
     srv.put("pre:a", "command", json!("two"));
     settle(&mut pc, &mut srv);
     assert_eq!(pc.doubts(), ["pre:a 改 run srv"]);
-    // 说是别的主机改的不算
-    assert!(!pc.act(|ledger, _, _| ledger.vouch("pre:a", "lap")));
-    assert!(pc.act(|ledger, _, _| ledger.vouch("pre:a", "srv")));
+    // 说是别的主机改的、改成的不是这样的，不算
+    let two = fields(preset("a", "two"));
+    let three = fields(preset("a", "three"));
+    assert!(!pc.act(|ledger, _, _| ledger.vouch("pre:a", "lap", Some(&two))));
+    assert!(!pc.act(|ledger, _, _| ledger.vouch("pre:a", "srv", Some(&three))));
+    assert!(!pc.act(|ledger, _, _| ledger.vouch("pre:a", "srv", None)));
+    assert!(pc.act(|ledger, _, _| ledger.vouch("pre:a", "srv", Some(&two))));
     pc.follow();
     assert_eq!(pc.field("pre:a", "command"), r#""two""#);
     // 只管这一次
@@ -402,7 +431,7 @@ fn 在那台的窗口里亲手改的_电脑上不用再点() {
     // 删除也一样
     srv.set("pre:a", None);
     settle(&mut pc, &mut srv);
-    assert!(pc.act(|ledger, _, _| ledger.vouch("pre:a", "srv")));
+    assert!(pc.act(|ledger, _, _| ledger.vouch("pre:a", "srv", None)));
     pc.follow();
     assert_eq!(pc.field("pre:a", "command"), "没有");
 }
@@ -507,6 +536,78 @@ fn 原来各有一份的_不互相盖掉() {
 }
 
 #[test]
+fn 原来各装了同一个插件_并起来() {
+    let plugin = |commit: &str, more: Value| {
+        let mut all = fields(json!({ "source": "u", "path": "plugins/todo", "commit": commit }));
+        all.extend(fields(more));
+        json!(all)
+    };
+    // 电脑上装得早、填了设置；服务器上是后来的版本，没填
+    let mut pc = Host::with(
+        "pc",
+        1_000,
+        &[
+            (
+                "plg:todo",
+                plugin("c1", json!({ "set.n": 3, "hid.token": "t" })),
+            ),
+            ("plg:other", plugin("o1", json!({ "set.n": 1 }))),
+            ("src:x", json!({ "url": "https://x/y", "hid.login": "l" })),
+            ("def:default", json!({ "preset": "claude" })),
+        ],
+    );
+    let mut srv = Host::with(
+        "srv",
+        9_000,
+        &[
+            ("plg:todo", plugin("c2", json!({}))),
+            ("plg:other", plugin("o1", json!({ "set.n": 2 }))),
+            ("src:x", json!({ "url": "https://x/y.git" })),
+            ("def:default", json!({ "preset": "codex" })),
+        ],
+    );
+    pc.trusts.insert("srv");
+    settle(&mut pc, &mut srv);
+    for host in [&pc, &srv] {
+        assert_eq!(host.field("plg:todo", "commit"), r#""c2""#);
+        assert_eq!(host.field("plg:todo", "hid.token"), r#""t""#);
+        assert_eq!(host.field("src:x", "url"), r#""https://x/y.git""#);
+        assert_eq!(host.field("src:x", "hid.login"), r#""l""#);
+    }
+    // 各填了各的设置、各选了各的默认：不盖掉
+    let alone: Vec<&str> = srv.ledger.alone.iter().map(String::as_str).collect();
+    assert_eq!(alone, ["def:default", "plg:other"]);
+    assert_eq!(srv.field("plg:other", "set.n"), "2");
+    assert_eq!(srv.field("def:default", "preset"), r#""codex""#);
+    // 清空了设置是改动，各台一起清
+    let mut bare = pc.get("plg:todo").unwrap().clone();
+    bare.retain(|name, _| !name.contains('.'));
+    pc.set("plg:todo", Some(json!(bare)));
+    settle(&mut pc, &mut srv);
+    assert_eq!(srv.field("plg:todo", "hid.token"), "");
+}
+
+#[test]
+fn 现在参与不了的_不发不收_能参与了再收() {
+    let (mut pc, mut srv) = pair();
+    pc.set("plg:x", Some(json!({ "source": "u", "commit": "c1" })));
+    settle(&mut pc, &mut srv);
+    // 服务器上换成了正在开发的那份：读出来没有它
+    srv.ledger.apart.insert("plg:x".into());
+    srv.set("plg:x", None);
+    settle(&mut pc, &mut srv);
+    assert_eq!(pc.field("plg:x", "commit"), r#""c1""#);
+    pc.put("plg:x", "commit", json!("c2"));
+    settle(&mut pc, &mut srv);
+    assert_eq!(srv.field("plg:x", "commit"), "没有");
+    // 不开发了：换成各台的
+    srv.ledger.apart.clear();
+    srv.record();
+    srv.follow();
+    assert_eq!(srv.field("plg:x", "commit"), r#""c2""#);
+}
+
+#[test]
 fn 原来就有的_别处删了也留着() {
     let mut pc = Host::with("pc", 1_000, &[("pre:c", preset("Claude", "claude"))]);
     let mut srv = Host::with("srv", 1_000, &[("pre:c", preset("Claude", "claude"))]);
@@ -558,8 +659,8 @@ fn 各自加的一样的并成一条_同一台加的不并() {
                 .count(),
             1
         );
-        // 名字是后改的那个
-        assert_eq!(host.field("not:p1", "name"), r#""我的手机""#);
+        // 名字照留下的
+        assert_eq!(host.field("not:p1", "name"), r#""手机""#);
         assert_eq!(
             host.here
                 .iter()
@@ -575,6 +676,44 @@ fn 各自加的一样的并成一条_同一台加的不并() {
     assert_eq!(lap.field("not:l1", "name"), "没有");
     // 预设是服务器加的，等着
     assert_eq!(lap.doubts(), ["pre:x 加 run srv", "pre:y 加 run srv"]);
+}
+
+#[test]
+fn 并掉的那条后来改过的_带到留下的() {
+    let bot = |name: &str| json!({ "plugin": "notify", "channel": "telegram", "name": name, "hid.token": "t" });
+    let mut pc = Host::with("pc", 1_000, &[("not:p1", bot("手机"))]);
+    let mut srv = Host::with("srv", 9_000, &[("not:s1", bot("我的手机"))]);
+    let mut tab = Host::with("tab", 10_000, &[]);
+    tab.trusts.insert("srv");
+    settle(&mut tab, &mut srv);
+    assert_eq!(tab.field("not:s1", "name"), r#""我的手机""#);
+    settle(&mut pc, &mut srv);
+    assert_eq!(srv.field("not:p1", "name"), r#""手机""#);
+    // 还不知道并掉了的那台改了名
+    tab.set("not:s1", Some(bot("值班")));
+    settle(&mut tab, &mut srv);
+    settle(&mut pc, &mut srv);
+    for host in [&pc, &srv, &tab] {
+        assert_eq!(host.field("not:p1", "name"), r#""值班""#);
+        assert_eq!(host.field("not:s1", "name"), "没有");
+    }
+}
+
+#[test]
+fn 换到一半断了_不算这台改的() {
+    let bot = |url: &str| json!({ "plugin": "notify", "channel": "webhook", "set.url": url });
+    let mut pc = Host::with("pc", 1_000, &[("not:p1", bot("a")), ("not:p2", bot("x"))]);
+    let mut srv = Host::with("srv", 9_000, &[]);
+    settle(&mut pc, &mut srv);
+    let at = srv.here.iter().position(|(key, _)| key == "not:p1");
+    srv.here[at.unwrap()].1 = fields(bot("half"));
+    let items = srv.items();
+    srv.ledger.retake(&["not:p1".to_string()].into(), &items);
+    srv.record();
+    settle(&mut pc, &mut srv);
+    for host in [&pc, &srv] {
+        assert_eq!(host.field("not:p1", "set.url"), r#""a""#);
+    }
 }
 
 #[test]
@@ -608,7 +747,7 @@ fn 借着并掉换不走信不过的() {
 }
 
 #[test]
-fn 关了的类不收_存它的文件没了从头来() {
+fn 关了的类不收() {
     let (mut pc, mut srv) = pair();
     pc.set("pre:a", Some(preset("a", "one")));
     pc.set(
@@ -627,12 +766,85 @@ fn 关了的类不收_存它的文件没了从头来() {
 
     settle(&mut pc, &mut srv);
     assert_eq!(srv.here.len(), 2);
-    // 预设存的文件坏了，读出来是空的：不是都删了
-    srv.here.retain(|(key, _)| !key.starts_with("pre:"));
-    srv.ledger.forget(Class::Presets);
+}
+
+#[test]
+fn 换好了还没存账就断了电_不当成这台改的() {
+    let (mut pc, mut srv) = pair();
+    pc.set("pre:a", Some(preset("a", "one")));
+    pc.set("pre:b", Some(preset("b", "two")));
     settle(&mut pc, &mut srv);
-    assert_eq!(srv.field("pre:a", "command"), r#""one""#);
-    assert_eq!(pc.field("pre:a", "command"), r#""one""#);
+    pc.set("pre:a", Some(preset("a", "three")));
+    pc.set("pre:b", None);
+    pc.set("pre:c", Some(preset("c", "four")));
+    let part = pc.ledger.part(&all());
+    srv.act(|ledger, hand, _| ledger.merge(&all(), &part, true, hand));
+    let merged = srv.ledger.clone();
+    srv.follow();
+    let done = srv.ledger.clone();
+    assert_ne!(merged, done);
+    srv.ledger = merged;
+    srv.record();
+    assert_eq!(srv.ledger, done);
+}
+
+#[test]
+fn 存它的文件丢了的_照账上的补回来() {
+    let (mut pc, mut srv) = pair();
+    let plugin = |commit: &str| json!({ "source": "https://x/a", "commit": commit, "set.url": "u", "hid.token": "t" });
+    pc.set("plg:one", Some(plugin("1")));
+    pc.set(
+        "plg:two",
+        Some(json!({ "source": "https://x/b", "commit": "1" })),
+    );
+    pc.set("pre:a", Some(preset("a", "one")));
+    pc.set("pre:b", Some(preset("b", "two")));
+    settle(&mut pc, &mut srv);
+    let before = srv.ledger.clone();
+    let mut whole = srv.here.clone();
+    whole.sort_by(|a, b| a.0.cmp(&b.0));
+    let sorted = |host: &Host| {
+        let mut here = host.here.clone();
+        here.sort_by(|a, b| a.0.cmp(&b.0));
+        here
+    };
+
+    // 插件一个都没有了：文件丢了，不是用户删的
+    srv.here.retain(|(key, _)| !key.starts_with("plg:"));
+    srv.restart(false);
+    assert_eq!((sorted(&srv), &srv.ledger), (whole.clone(), &before));
+    // 令牌没了、填的值都没了
+    for lost in [&["hid.token"][..], &["hid.token", "set.url"]] {
+        let one = (srv.here.iter_mut()).find(|(key, _)| key == "plg:one");
+        one.unwrap()
+            .1
+            .retain(|name, _| !lost.contains(&name.as_str()));
+        srv.restart(false);
+        assert_eq!((sorted(&srv), &srv.ledger), (whole.clone(), &before));
+    }
+    // 只少了一个、预设都没了的，是用户删的；重启后改了的是用户改的
+    srv.here.retain(|(key, _)| key == "plg:one");
+    srv.here[0].1.insert("set.url".into(), json!("v"));
+    srv.restart(false);
+    assert_eq!(srv.here.len(), 1);
+    assert_eq!(
+        srv.ledger.gone.keys().collect::<Vec<_>>(),
+        ["plg:two", "pre:a", "pre:b"]
+    );
+    assert_eq!(srv.field("plg:one", "set.url"), r#""v""#);
+
+    // 换回了以前的一份：改过的、删过的都不倒回去
+    let mut srv = Host::new("srv", &["pc"]);
+    settle(&mut pc, &mut srv);
+    let old = srv.here.clone();
+    pc.set("pre:a", Some(preset("a", "three")));
+    pc.set("pre:b", None);
+    pc.set("pre:c", Some(preset("c", "four")));
+    settle(&mut pc, &mut srv);
+    let (before, whole) = (srv.ledger.clone(), sorted(&srv));
+    srv.here = old;
+    srv.restart(true);
+    assert_eq!((sorted(&srv), srv.ledger), (whole, before));
 }
 
 #[test]

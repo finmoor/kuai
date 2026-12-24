@@ -166,6 +166,57 @@ fn builtin(def: Def) -> Rule {
 }
 
 impl Def {
+    /// 启用前给人看的：开终端、运行命令时照它写的运行什么。参数里能写任何命令，原样列出来。
+    pub fn grants(&self) -> Vec<String> {
+        let bin = self.bins.first().map_or("", String::as_str);
+        let line = |args: &[String]| {
+            let all = std::iter::once(bin).chain(args.iter().map(String::as_str));
+            crate::printable::line(&all.collect::<Vec<_>>().join(" "))
+        };
+        let run = self.run_with("{line}");
+        let mut all = vec![
+            tf!("打开终端时运行：{command}", command = line(&self.args)),
+            tf!("运行命令时运行：{command}", command = line(&run)),
+        ];
+        let parts = [
+            &self.call,
+            &self.var,
+            &self.spaced,
+            &self.set,
+            &self.unset,
+            &self.then,
+        ];
+        let parts: Vec<&str> = (parts.into_iter().map(|part| part.trim()))
+            .filter(|part| !part.is_empty())
+            .collect();
+        if !parts.is_empty() {
+            all.push(tf!(
+                "写入命令中的内容：{parts}",
+                parts = parts.join(tr("、"))
+            ));
+        }
+        // Nushell 本来就是等插件来做的
+        let ours: Vec<&str> = (self.bins.iter().map(String::as_str))
+            .filter(|bin| !bin.eq_ignore_ascii_case("nu") && own(&bin.to_lowercase()).is_some())
+            .collect();
+        if !ours.is_empty() {
+            all.push(tf!(
+                "取代 Kuai 对 {shells} 的内置支持",
+                shells = ours.join(tr("、"))
+            ));
+        }
+        all
+    }
+
+    /// 运行一条命令 `line` 的参数；没写怎么运行的照 `-c`。
+    fn run_with(&self, line: &str) -> Vec<String> {
+        let run = match &self.run {
+            empty if empty.is_empty() => &words(&["-c", "{line}"]),
+            run => run,
+        };
+        run.iter().map(|arg| arg.replace("{line}", line)).collect()
+    }
+
     /// 写得对不对（清单里的）。
     pub fn check(&self) -> Result<(), String> {
         if self.bins.is_empty() {
@@ -306,12 +357,7 @@ impl Shell {
 
     /// 运行一条命令 `line` 的参数。
     pub fn run_args(self, line: &str) -> Vec<String> {
-        let line = &self.script(line);
-        let run = match &self.def().run {
-            empty if empty.is_empty() => &words(&["-c", "{line}"]),
-            run => run,
-        };
-        run.iter().map(|arg| arg.replace("{line}", line)).collect()
+        self.def().run_with(&self.script(line))
     }
 
     /// 把 sh 的脚本写成在这种 shell 里运行的一行：不是 sh 一类的交给 `sh`。写不了的是 None。

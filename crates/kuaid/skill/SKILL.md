@@ -191,7 +191,7 @@ kuai host forward <主机> <端口> [--listen <端口>]           # 将主机上
 
 ## SSH
 
-Kuai「远程」页的数据，由此主机发起连接；和名单中的主机自动同步。
+Kuai「远程」页的数据，由此主机发起连接；和名单中的主机自动同步（见「同步」）。
 
 ```sh
 kuai ssh host list [--group <分组>] | show <主机> | add <名称> <目标> | set <主机> | test <主机> | delete <主机>…
@@ -201,7 +201,6 @@ kuai ssh forward list | add <名称> | set | start <转发>… | stop <转发>�
 kuai ssh snippet list | add <名称> <命令> | set | delete
 kuai ssh key list | show <密钥> | new <名称> [--type ed25519|rsa] | import <文件> | rename <密钥> <名称> | install <密钥> --to <主机> | delete <密钥>…
 kuai ssh key scan | adopt <文件名> [--from <主机>]           # 各台 ~/.ssh 中未导入的私钥
-kuai ssh sync status | now | on <主机> | off <主机>
 kuai ssh import                                    # 列出此主机上可导入的程序
 kuai ssh import <来源> [<文件或文件夹>] [--dry-run] [--update] [--groups source|none] [--into <分组>]
 kuai ssh export <文件> [--format kuai|openssh|csv] [--group <分组>] [--hosts <主机>…] [--passwords] [--keys] [--stdin]
@@ -220,6 +219,21 @@ kuai ssh export <文件> [--format kuai|openssh|csv] [--group <分组>] [--hosts
   ```
 
 - `ssh key new --passphrase` 需要交互输入，不要使用；`ssh key install` 可能要求输入密码。
+
+## 同步
+
+「远程」页的数据、插件、预设、通知渠道、托管平台在此主机和名单中的主机之间自动同步，包括密码、令牌。
+
+```sh
+kuai sync status --json                       # 各台主机、各类内容的同步状态
+kuai sync now                                 # 立即同步
+kuai sync on|off <类别> [<主机>]              # 类别：ssh、plugins、presets、notify、forges；省略主机为全部。用户要求才改
+kuai sync pending --json                      # 与其他主机不同的内容：等待采用、未能同步、不参与同步
+kuai sync adopt|restore|leave|join|retry <编号>…
+kuai sync trust|untrust <主机>                # 直接采用某台主机的更改，不再逐项确认
+```
+
+- 在服务器上改了会运行代码的内容（插件、预设的命令），用户的电脑上要采用后才生效。`adopt`、`trust` 由用户决定，不代为执行；告诉用户有哪些在等待即可。
 
 ## 文件
 

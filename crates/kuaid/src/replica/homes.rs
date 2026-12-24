@@ -1,0 +1,329 @@
+//! 要同步的几类各存在哪：读现在在用的，照账上的换一条。
+//!
+//! 换之前在各家自己的锁里核对现在的和要换掉的一样，不盖掉用户刚改的；换好了回读出来是什么样，免得读写对不上
+//! 时当成是这台改的。
+//!
+//! 密码在账上只记摘要（[`Secret::digest`]），存在各家自己那里。
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use fr_core::form::Values;
+use fr_core::i18n::tr;
+use fr_core::ledger::{self, Class, Fields, HIDDEN, Item, Kind, Ledger, Secret, Step, VALUE};
+use fr_core::preset::{self, Preset};
+use fr_core::protocol::{ApiError, ErrorCode};
+use fr_core::store::{self, Op, Store};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::conn::Shared;
+
+/// 归这里的几类。
+pub const CLASSES: [Class; 4] = [Class::Plugins, Class::Presets, Class::Notify, Class::Forges];
+
+/// 一类现在在用的。
+#[derive(Default)]
+pub struct Home {
+    pub items: Vec<Item>,
+    /// 用到的密码，按 [`Secret::digest`]
+    pub secrets: BTreeMap<String, Secret>,
+    /// 现在不能给别处用的几条（[`Ledger::apart`]）
+    pub apart: BTreeSet<String>,
+    /// 和别的东西存在一个文件里、坏了会拿以前的一份顶上的
+    pub mark: Option<Mark>,
+}
+
+impl Home {
+    /// 用到的密码记下来。
+    pub fn keep(&mut self, secrets: impl Iterator<Item = Secret>) {
+        (self.secrets).extend(secrets.map(|secret| (secret.digest(), secret)));
+    }
+}
+
+/// 填的值写进字段。
+pub fn give(fields: &mut Fields, values: &Values) {
+    let named = |(name, value): (&String, &Value)| (format!("{VALUE}{name}"), value.clone());
+    fields.extend(values.iter().map(named));
+}
+
+/// 密码写进字段。
+pub fn hide(fields: &mut Fields, hidden: &BTreeMap<String, Secret>) {
+    let named = |(name, secret): (&String, &Secret)| {
+        (format!("{HIDDEN}{name}"), Value::from(secret.digest()))
+    };
+    fields.extend(hidden.iter().map(named));
+}
+
+/// 密码没读全（凭据管理器打不开、插件没装着）：`used` 里有、`fields` 里没有的照它的，不当成删了。
+pub fn unseen(fields: &mut Fields, used: Option<&Fields>) {
+    for (name, digest) in used.into_iter().flat_map(ledger::hidden) {
+        let name = format!("{HIDDEN}{name}");
+        fields.entry(name).or_insert_with(|| digest.into());
+    }
+}
+
+/// 字段里填的值，密码不在里面。
+pub fn values(fields: &Fields) -> Values {
+    (fields.iter())
+        .filter_map(|(name, value)| Some((name.strip_prefix(VALUE)?.to_string(), value.clone())))
+        .collect()
+}
+
+/// 字段里的密码，值从 `secrets`（摘要 → 值）里取。
+pub fn secrets(fields: &Fields, secrets: &BTreeMap<String, Secret>) -> BTreeMap<String, Secret> {
+    (ledger::hidden(fields))
+        .filter_map(|(name, digest)| Some((name.to_string(), secrets.get(digest)?.clone())))
+        .collect()
+}
+
+/// 文件改到第几次、里面这一类的摘要：换回了以前的一份时看得出来。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    pub version: u64,
+    pub digest: String,
+}
+
+impl Mark {
+    /// 比 `now` 新：`now` 是换回去的。
+    pub fn is_after(&self, now: &Mark) -> bool {
+        let changed = self.version == now.version && self.digest != now.digest;
+        !self.digest.is_empty() && (self.version > now.version || changed)
+    }
+}
+
+/// 要换的一条。
+pub struct Swap<'a> {
+    pub step: &'a Step,
+    /// 换上的里用到的密码，按 [`Secret::digest`]，不会缺
+    pub secrets: &'a BTreeMap<String, Secret>,
+    /// 这一类原来就有的还没和别的主机对过
+    pub fresh: bool,
+    /// 键 → 它并进了哪一条（编号）
+    pub folded: &'a dyn Fn(&str) -> Option<String>,
+}
+
+/// 没换成。
+pub enum Held {
+    /// 在用的又变了，或者顺带改了别的：重新记账
+    Moved,
+    /// 换了一半，现在是这样，接着换
+    Part(Option<Fields>),
+    /// 还在做，做完再叫 [`super::Replicator::changed`]
+    Busy,
+    Failed(String),
+}
+
+impl From<anyhow::Error> for Held {
+    fn from(err: anyhow::Error) -> Held {
+        Held::Failed(format!("{err:#}"))
+    }
+}
+
+/// `class` 类现在在用的。读不出来的报错，不能当成没有。`ledger` 是上次记的账：现在读不全的照它报。
+pub fn read(shared: &Shared, class: Class, ledger: &Ledger) -> Result<Home, String> {
+    let native = &shared.native;
+    match class {
+        Class::Presets => presets(shared),
+        Class::Notify => {
+            let machine = shared.workspaces.machine();
+            (native.notices()).read(native.plugins(), machine, ledger)
+        }
+        Class::Forges => native.plugins().read_forges(ledger),
+        Class::Plugins => native.plugins().read_plugins(ledger),
+        Class::Ssh => Err(String::new()),
+    }
+}
+
+/// 换一条，回换好以后读出来的样子。
+pub fn apply(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
+    match Kind::of(&swap.step.key).map(|kind| kind.id) {
+        Some(ledger::SOURCE) => shared.native.plugins().put_source(swap),
+        Some(ledger::PLUGIN) => {
+            let done = shared.native.plugins().put_plugin(swap);
+            if let Ok(now) | Err(Held::Part(now)) = &done {
+                let name = ledger::id_of(&swap.step.key);
+                swapped(shared, name, now.is_none());
+            }
+            done
+        }
+        Some(ledger::PRESET) => put_preset(shared, swap),
+        Some(ledger::DEFAULT) => put_default(shared, swap),
+        Some(ledger::CHANNEL) => (shared.native.notices()).put(shared.native.plugins(), swap),
+        Some(ledger::FORGE) => shared.native.plugins().put_forge(swap),
+        _ => Err(Held::Failed(String::new())),
+    }
+}
+
+/// 要换的就是这几条：别的正在取的不用取了。
+pub fn wanted(shared: &Shared, steps: &[Step]) {
+    let plugins = (steps.iter())
+        .filter(|step| step.to.is_some())
+        .filter(|step| Kind::of(&step.key).is_some_and(|kind| kind.id == ledger::PLUGIN))
+        .map(|step| ledger::id_of(&step.key));
+    (shared.native.plugins().fetches).keep(&plugins.collect());
+}
+
+/// 取一个等着取的插件；没有是 false。取好了要叫 [`super::Replicator::changed`]。
+pub fn work(shared: &Shared) -> bool {
+    shared.native.plugins().fetch_next()
+}
+
+/// 采用插件的代码 `offered`：取来换上，等人确认启用。回插件名。
+pub fn fetch(
+    shared: &Shared,
+    key: &str,
+    offered: &Fields,
+    secrets: &BTreeMap<String, Secret>,
+) -> anyhow::Result<String> {
+    let name = ledger::id_of(key);
+    (shared.native.plugins().stage(name, offered, secrets))
+        .map_err(|why| ApiError::new(ErrorCode::Failed, why))?;
+    swapped(shared, name, false);
+    Ok(name.to_string())
+}
+
+/// `key` 没换上的马上再换。
+pub fn retry(shared: &Shared, key: &str) {
+    if Kind::of(key).is_some_and(|kind| kind.id == ledger::PLUGIN) {
+        (shared.native.plugins().fetches).retry(ledger::id_of(key));
+    }
+}
+
+/// 插件换过了、卸了（`gone`）：和从界面上改的一样收尾。
+fn swapped(shared: &Shared, name: &str, gone: bool) {
+    shared.native.plugins_changed();
+    if gone {
+        shared.sources.removed(shared, name, false);
+    }
+    shared.sources.changed(shared);
+}
+
+// ---------- 预设 ----------
+
+const HERE_WINDOWS: bool = cfg!(windows);
+
+fn fields_of(preset: &Preset) -> Fields {
+    preset.fields(&fr_core::dir::home(), HERE_WINDOWS)
+}
+
+fn default_of(store: &Store) -> Option<Fields> {
+    let id = store.preset_default.as_str();
+    (!id.is_empty()).then(|| Fields::from([("preset".to_string(), id.into())]))
+}
+
+/// 自己加的预设和默认预设。内置的、插件带来的各台自己有。
+fn presets(shared: &Shared) -> Result<Home, String> {
+    let store = store::load_strict(shared.workspaces.path()).map_err(|err| format!("{err:#}"))?;
+    let item = |key: String, fields: Fields| Item {
+        key,
+        fields,
+        since: None,
+    };
+    let mut items: Vec<Item> = (preset::resolved("", &store).iter())
+        .filter(|preset| preset.id.starts_with(preset::CUSTOM))
+        .map(|preset| item(ledger::key(ledger::PRESET, &preset.id), fields_of(preset)))
+        .collect();
+    let default = default_of(&store);
+    items.extend(default.map(|fields| item(ledger::key(ledger::DEFAULT, "default"), fields)));
+    let whole: Vec<_> = items.iter().map(|item| (&item.key, &item.fields)).collect();
+    let whole = serde_json::to_vec(&whole).unwrap_or_default();
+    let digest = fr_core::repo::digest([whole.as_slice()]);
+    Ok(Home {
+        items,
+        mark: Some(Mark {
+            version: store.version,
+            digest,
+        }),
+        ..Home::default()
+    })
+}
+
+/// 在状态文件的锁里改：`change` 回换上的样子，没换成的整次不存。`folded` 是并掉的预设和留下的那个。
+fn change_store(
+    shared: &Shared,
+    folded: Option<(&str, &str)>,
+    change: impl FnOnce(&mut Store) -> Result<Option<Fields>, Held>,
+) -> Result<Option<Fields>, Held> {
+    let before = shared.workspaces.get();
+    let (after, done) = shared.workspaces.change(|store| {
+        let before = store.clone();
+        let done = change(store);
+        if matches!(done, Err(Held::Failed(_))) {
+            *store = before.clone();
+        }
+        Ok((*store != before, done))
+    })?;
+    shared.follow_presets(&before, &after, folded);
+    done
+}
+
+fn put_preset(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
+    let step = swap.step;
+    let id = ledger::id_of(&step.key);
+    let folded = step.into.as_deref().map(|into| (id, into));
+    change_store(shared, folded, |store| {
+        let mut list = preset::resolved("", store);
+        let at = list.iter().position(|preset| preset.id == id);
+        if at.map(|at| fields_of(&list[at])) != step.from {
+            return Err(Held::Moved);
+        }
+        let mut default = store.preset_default.clone();
+        match (&step.to, at) {
+            (Some(to), at) => {
+                let home = fr_core::dir::home();
+                let now = at.map(|at| &list[at]);
+                let made =
+                    Preset::of_fields(id, to, now, &home, HERE_WINDOWS).map_err(Held::Failed)?;
+                match at {
+                    Some(at) => list[at] = made,
+                    None => list.push(made),
+                }
+            }
+            (None, Some(at)) => {
+                let gone = list.remove(at);
+                let into = step.into.as_deref();
+                let kept = into.and_then(|into| list.iter().position(|one| one.id == into));
+                // 并进了刚加上的那条：它顶替原来的位置
+                if let Some(kept) = kept {
+                    let mut kept = list.remove(kept);
+                    kept.shown = gone.shown;
+                    list.insert(at.min(list.len()), kept);
+                }
+                if default == id {
+                    default = kept.and(into).unwrap_or_default().to_string();
+                }
+            }
+            (None, None) => return Ok(None),
+        }
+        let op = Op::SetPresets {
+            presets: Some(list),
+            default,
+        };
+        store.apply(&[op], HERE_WINDOWS)?;
+        let now = preset::resolved("", store);
+        Ok(now.iter().find(|preset| preset.id == id).map(fields_of))
+    })
+}
+
+fn put_default(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
+    let step = swap.step;
+    change_store(shared, None, |store| {
+        if default_of(store) != step.from {
+            return Err(Held::Moved);
+        }
+        let to = step.to.as_ref().and_then(|to| to.get("preset")?.as_str());
+        let to = to.unwrap_or_default();
+        let kept = (swap.folded)(&ledger::key(ledger::PRESET, to));
+        let to = kept.as_deref().unwrap_or(to);
+        let list = preset::resolved("", store);
+        if !to.is_empty() && !list.iter().any(|preset| preset.id == to) {
+            return Err(Held::Failed(tr("此主机上没有该预设").to_string()));
+        }
+        store.preset_default = to.to_string();
+        // 改指留下的那个，算这台改的：各台跟着改
+        match kept {
+            Some(_) => Err(Held::Moved),
+            None => Ok(default_of(store)),
+        }
+    })
+}

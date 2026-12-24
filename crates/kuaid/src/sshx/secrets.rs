@@ -167,7 +167,7 @@ pub fn set(path: &Path, store: &Store, host: &str, secret: Option<&str>) -> Resu
 /// 插件卸载了：它列出来的主机（编号以 `prefix` 开头）存着的都删掉，早不在名单上的也删。
 pub fn forget_found(path: &Path, prefix: &str) -> Result<()> {
     let _lock = LOCK.locked();
-    for id in RING.names(prefix) {
+    for id in RING.readable(prefix) {
         RING.forget(&id)?;
     }
     let mut all: Kepts = private::read(path)?;

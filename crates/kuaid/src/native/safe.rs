@@ -4,11 +4,14 @@
 //! 归哪个插件按名字加来源（git 地址或目录）认：换一个来源、同名的插件读不到原来那个存的。表单里密码类的
 //! 只对存的时候连的那里作数（[`form::endpoint`]），地址改了就不再交出去。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::Result;
 use fr_core::form::{self, Field, Kind, Values};
+use fr_core::i18n::tr;
+use fr_core::ledger::Secret;
 use fr_core::secrets::{self, SecretRef};
 use serde_json::Value;
 
@@ -40,6 +43,25 @@ impl Owner {
 #[derive(Default)]
 pub struct Safe(Mutex<Inner>);
 
+/// 存着的全部（[`Safe::all`]）。
+#[derive(Default)]
+pub struct Chest {
+    all: BTreeMap<String, Secret>,
+    /// 都读到了。经 ssh 用密钥登录进来的会话用不了凭据管理器，存在那里的读不到
+    pub whole: bool,
+}
+
+impl Chest {
+    /// `owner` 的 `what` 那一份：格子 → 值。
+    pub fn of(&self, owner: &Owner, what: &str) -> BTreeMap<String, Secret> {
+        let start = owner.key(&format!("{what}/"));
+        (self.all.range(start.clone()..))
+            .take_while(|(name, _)| name.starts_with(&start))
+            .map(|(name, secret)| (name[start.len()..].to_string(), secret.clone()))
+            .collect()
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     path: Option<PathBuf>,
@@ -65,6 +87,14 @@ impl Inner {
     }
 }
 
+fn kept(one: Kept) -> Secret {
+    let (value, binding) = match one {
+        Kept::Bound { secret, binding } => (secret, binding),
+        Kept::Legacy(secret) => (secret, String::new()),
+    };
+    Secret { value, binding }
+}
+
 /// 存着的文字还原成值：引用是对象。
 fn back(secret: String) -> Value {
     SecretRef::read(&secret).map_or(Value::from(secret), |one| one.value())
@@ -72,6 +102,13 @@ fn back(secret: String) -> Value {
 
 fn hidden(fields: &[Field]) -> impl Iterator<Item = &Field> {
     fields.iter().filter(|field| field.kind == Kind::Secret)
+}
+
+fn of_entry(entry: secrets::Entry) -> Secret {
+    Secret {
+        value: entry.secret,
+        binding: entry.binding.unwrap_or_default(),
+    }
 }
 
 /// 照 `values` 连的是哪里，写成一小段（凭据管理器里看得到，不写地址本身）；不分的是空的。
@@ -102,21 +139,90 @@ impl Safe {
     }
 
     pub fn get(&self, owner: &Owner, id: &str) -> Result<Option<String>> {
-        Ok(self.bound(owner, id)?.map(|(secret, _)| secret))
+        Ok(self.bound(owner, id)?.map(|secret| secret.value))
     }
 
     /// 存着的和它对哪里作数（不分的是空的）。
-    fn bound(&self, owner: &Owner, id: &str) -> Result<Option<(String, String)>> {
+    fn bound(&self, owner: &Owner, id: &str) -> Result<Option<Secret>> {
         let name = owner.key(id);
-        let stored = RING.stored(&name).unwrap_or_default().into_iter().next();
-        if let Some(entry) = stored {
-            return Ok(Some((entry.secret, entry.binding.unwrap_or_default())));
+        // 文件里有就是后存的：凭据管理器收下的不留在文件里
+        let filed = (self.inner().all()).map(|mut all| all.remove(&name).map(kept));
+        if let Ok(Some(secret)) = filed {
+            return Ok(Some(secret));
         }
-        let kept = self.inner().all()?.remove(&name);
-        Ok(kept.map(|kept| match kept {
-            Kept::Bound { secret, binding } => (secret, binding),
-            Kept::Legacy(secret) => (secret, String::new()),
-        }))
+        match RING.stored(&name).unwrap_or_default().into_iter().next() {
+            Some(entry) => Ok(Some(of_entry(entry))),
+            None => filed,
+        }
+    }
+
+    /// 存着的全部，连同各自对哪里作数。
+    pub fn all(&self) -> Chest {
+        let mut chest = Chest {
+            all: BTreeMap::new(),
+            whole: true,
+        };
+        let names = RING.names("").unwrap_or_else(|_| {
+            chest.whole = false;
+            Vec::new()
+        });
+        for name in names {
+            match RING.stored(&name) {
+                Ok(found) => {
+                    let first = found.into_iter().next();
+                    chest.all.extend(first.map(|entry| (name, of_entry(entry))));
+                }
+                Err(_) => chest.whole = false,
+            }
+        }
+        match self.inner().all() {
+            Ok(all) => (chest.all).extend(all.into_iter().map(|(name, one)| (name, kept(one)))),
+            Err(_) => chest.whole = false,
+        }
+        chest
+    }
+
+    /// `what` 那一份：`gone` 几格删掉，`wanted` 照给的放进去（对哪里作数也照给的）。
+    pub fn place(
+        &self,
+        owner: &Owner,
+        what: &str,
+        gone: &[&str],
+        wanted: &BTreeMap<String, Secret>,
+    ) -> Result<()> {
+        for field in gone {
+            self.bind(owner, &format!("{what}/{field}"), "", "")?;
+        }
+        for (field, secret) in wanted {
+            let id = format!("{what}/{field}");
+            self.bind(owner, &id, &secret.value, &secret.binding)?;
+        }
+        Ok(())
+    }
+
+    /// 叫 `plugin` 的插件（不管从哪来）存着的，编号以 `from` 开头的改成以 `to` 开头。
+    pub fn rename(&self, plugin: &str, from: &str, to: &str) -> Result<()> {
+        let chest = self.all();
+        anyhow::ensure!(chest.whole, tr("无法访问 Windows 凭据管理器"));
+        for (name, secret) in &chest.all {
+            let mut parts = name.splitn(3, ':');
+            let (Some(one), Some(source), Some(id)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let Some(rest) = id.strip_prefix(from).filter(|_| one == plugin) else {
+                continue;
+            };
+            let owner = Owner(format!("{one}:{source}:"));
+            self.bind(
+                &owner,
+                &format!("{to}{rest}"),
+                &secret.value,
+                &secret.binding,
+            )?;
+            self.bind(&owner, id, "", "")?;
+        }
+        Ok(())
     }
 
     /// 空的是删掉。
@@ -152,7 +258,7 @@ impl Safe {
                 .is_some_and(|(_, id)| id.starts_with(start))
         };
         let mut found = false;
-        for name in RING.names(&head).iter().filter(|name| hit(name)) {
+        for name in RING.readable(&head).iter().filter(|name| hit(name)) {
             RING.forget(name)?;
             found = true;
         }
@@ -173,8 +279,8 @@ impl Safe {
         let here = binding(fields, kept);
         for field in hidden(fields).filter(|field| !kept.contains_key(&field.id)) {
             match self.bound(owner, &format!("{what}/{}", field.id)) {
-                Ok(Some((secret, bound))) if bound.is_empty() || bound == here => {
-                    values.insert(field.id.clone(), back(secret));
+                Ok(Some(one)) if one.binding.is_empty() || one.binding == here => {
+                    values.insert(field.id.clone(), back(one.value));
                 }
                 Ok(_) => {}
                 Err(err) => crate::daemon::log(&format!("读不了插件存着的密码：{err:#}")),
@@ -269,6 +375,39 @@ mod tests {
         assert_eq!(safe.whole(&one, "setting", &fields, &kept), values);
         safe.forget("ntfy", "").unwrap();
         assert_eq!(safe.whole(&one, "setting", &fields, &kept), kept);
+    }
+
+    #[test]
+    fn 整份读出来_照原样放进别处_换编号() {
+        let (safe, fields) = (Safe::default(), fields());
+        let owner = Owner::new("ntfy", "https://example.com/a/ntfy");
+        let values: Values = [
+            ("url".to_string(), json!("http://a")),
+            ("token".to_string(), json!("s3")),
+        ]
+        .into();
+        let kept = safe
+            .put(&owner, "notify/n1", &fields, values.clone())
+            .unwrap();
+        let chest = safe.all();
+        assert!(chest.whole);
+        let taken = chest.of(&owner, "notify/n1");
+        assert_eq!(taken.keys().collect::<Vec<_>>(), ["token"]);
+        // `n10` 不是 `n1` 的
+        safe.put(&owner, "notify/n10", &fields, values.clone())
+            .unwrap();
+        assert_eq!(safe.all().of(&owner, "notify/n1"), taken);
+
+        let there = Safe::default();
+        there.place(&owner, "notify/n1", &[], &taken).unwrap();
+        assert_eq!(there.whole(&owner, "notify/n1", &fields, &kept), values);
+        there.rename("ntfy", "notify/n1/", "notify/x/").unwrap();
+        assert_eq!(there.whole(&owner, "notify/n1", &fields, &kept), kept);
+        assert_eq!(there.whole(&owner, "notify/x", &fields, &kept), values);
+        there
+            .place(&owner, "notify/x", &["token"], &BTreeMap::new())
+            .unwrap();
+        assert_eq!(there.whole(&owner, "notify/x", &fields, &kept), kept);
     }
 
     #[test]

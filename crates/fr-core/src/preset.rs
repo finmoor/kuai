@@ -5,8 +5,10 @@
 //! `presets.rs`）；主机上没改过时不存列表，各客户端用自己内置的。
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::i18n::{tr, trc};
+use crate::ledger::Fields;
 use crate::program::{Place as ResumePlace, Program, PromptArg};
 use crate::runners::{self, Knot};
 use crate::shell::Quote;
@@ -564,6 +566,63 @@ pub fn check_runner(preset: &Preset, host: &str, windows: bool) -> Result<(), St
     match knot(&preset.run(), preset.run_resume(host).as_deref(), windows) {
         Some((whose, knot)) => Err(knot.refused(&whose)),
         None => Ok(()),
+    }
+}
+
+impl Preset {
+    /// 同步到别的主机的几个字段（[`crate::ledger`]）：编号在键里，「显示」只归本机，空着的不写。在主目录
+    /// `home` 下的配置目录写成 `~/…`，各台用自己的主目录。`windows`：这台是不是 Windows。
+    pub fn fields(&self, home: &str, windows: bool) -> Fields {
+        let mut whole = match serde_json::to_value(self) {
+            Ok(Value::Object(map)) => map,
+            _ => return Fields::new(),
+        };
+        whole.remove("id");
+        whole.remove("shown");
+        whole.insert("home".into(), shared_home(&self.home, home, windows).into());
+        (whole.into_iter())
+            .filter(|(_, value)| match value {
+                Value::Null | Value::Bool(false) => false,
+                Value::String(text) => !text.is_empty(),
+                Value::Array(list) => !list.is_empty(),
+                _ => true,
+            })
+            .collect()
+    }
+
+    /// [`Self::fields`] 反过来。`now` 是本机现在的那个：「显示」照它的，配置目录指的是同一处就留着它的写法。
+    pub fn of_fields(
+        id: &str,
+        fields: &Fields,
+        now: Option<&Preset>,
+        home: &str,
+        windows: bool,
+    ) -> Result<Preset, String> {
+        let mut whole: serde_json::Map<String, Value> = (fields.iter())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        whole.insert("id".into(), id.into());
+        for name in ["name", "command"] {
+            whole.entry(name).or_insert_with(|| "".into());
+        }
+        let mut made: Preset =
+            serde_json::from_value(Value::Object(whole)).map_err(|err| err.to_string())?;
+        if let Some(now) = now {
+            made.shown = now.shown;
+            if shared_home(&now.home, home, windows) == made.home {
+                made.home = now.home.clone();
+            }
+        }
+        check(&made)?;
+        Ok(made)
+    }
+}
+
+fn shared_home(path: &str, home: &str, windows: bool) -> String {
+    let path = crate::dir::tilde(path.trim(), home, windows);
+    match path.starts_with('~') && windows {
+        true => path.replace('\\', "/"),
+        false => path,
     }
 }
 
@@ -1362,6 +1421,65 @@ mod tests {
             assert_eq!(preset.chat_program(""), None, "{id}");
             assert!(preset.program().is_some(), "{id}");
         }
+    }
+
+    /// 同步的字段变了（这里编不过、或者对不上），`sync.exchange` 的名字跟着换：见 `ledger::KINDS`。
+    #[test]
+    fn 同步的字段_主目录下的配置目录各台用自己的() {
+        let whole = Preset {
+            id: "custom-abc123".into(),
+            name: "副号".into(),
+            command: "claude-f".into(),
+            resume: "claude-f -c".into(),
+            icon: "claude".into(),
+            hue: Some(2),
+            shown: false,
+            places: vec![Place::Commit],
+            background: true,
+            program: "claude".into(),
+            home: r"C:\Users\me\.claude-f".into(),
+            runner: Some(runners::Picked {
+                runner: "docker/container".into(),
+                values: Default::default(),
+                label: "node".into(),
+            }),
+        };
+        let fields = whole.fields(r"C:\Users\me", true);
+        let names = [
+            "background",
+            "command",
+            "home",
+            "hue",
+            "icon",
+            "name",
+            "places",
+            "program",
+            "resume",
+            "runner",
+        ];
+        assert_eq!(fields.keys().collect::<Vec<_>>(), names);
+        assert_eq!(fields["home"], "~/.claude-f");
+
+        let back = |now: Option<&Preset>, home: &str, windows| {
+            Preset::of_fields(&whole.id, &fields, now, home, windows).unwrap()
+        };
+        // 别的主机上：新来的显示出来，配置目录在它自己的主目录下
+        let there = back(None, "/home/me", false);
+        assert_eq!((there.shown, there.home.as_str()), (true, "~/.claude-f"));
+        assert_eq!(there.fields("/home/me", false), fields);
+        // 本机的「显示」、配置目录的写法不动
+        assert_eq!(back(Some(&whole), r"c:\users\ME", true), whole);
+
+        let plain = Preset {
+            icon: String::new(),
+            ..preset("custom-1", "a", "npm run dev")
+        };
+        let fields = plain.fields("/home/me", false);
+        assert_eq!(fields.keys().collect::<Vec<_>>(), ["command", "name"]);
+        let of = |fields: &Fields| Preset::of_fields("custom-1", fields, None, "/", false);
+        assert_eq!(of(&fields), Ok(plain));
+        let nameless = Fields::from([("command".to_string(), "x".into())]);
+        assert!(of(&nameless).is_err() && of(&Fields::new()).is_err());
     }
 
     #[test]

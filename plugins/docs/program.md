@@ -135,7 +135,7 @@ skip_all = "--yes"
 
 ```sh
 kuai plugin programs                     # 各家程序的各组现在由谁做
-kuai plugin use pi-agent/pi pi-agent     # 指定由谁做；--group screen 只指定一组
+kuai plugin use pi pi-agent              # 指定由谁做；--group screen 只指定一组
 kuai programs                            # 装没装、版本、登录
 kuai api talk.inspect '{}'               # 各个终端认成了什么
 ```

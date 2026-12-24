@@ -219,17 +219,14 @@ pub fn ask_kuai(run: &Path, exe: &Path, resume: Option<&str>) -> bool {
     rx.recv_timeout(ASK_WAIT).unwrap_or(false)
 }
 
-/// 把这个进程的标准输出、标准错误接到日志文件上（往后追加；太大了就从头写）。
+/// 把这个进程的标准输出、标准错误接到日志文件上（往后追加；太大了就换一份）。
 /// 用 [`spawn_detached`] 起来的进程一开始调用：它们没有继承到标准输出。
 pub fn log_to(log: &Path) {
-    let too_big = std::fs::metadata(log).is_ok_and(|meta| meta.len() > LOG_LIMIT);
-    let opened = OpenOptions::new()
-        .create(true)
-        .append(!too_big)
-        .write(true)
-        .truncate(too_big)
-        .open(log);
-    let Ok(file) = opened else {
+    if std::fs::metadata(log).is_ok_and(|meta| meta.len() > LOG_LIMIT) {
+        crate::logfile::turn(log);
+    }
+    // 总写在末尾：中途换一份（清空）以后接着从头写
+    let Ok(file) = OpenOptions::new().create(true).append(true).open(log) else {
         return;
     };
     // 句柄留到进程结束

@@ -740,6 +740,23 @@ pub fn valid_name(text: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
+/// `value`（清单里的 `at`）里头一处会改屏幕的字（[`fr_core::printable::is_bad`]）在哪一项。
+fn unprintable(at: &str, value: &toml::Value) -> Option<String> {
+    let under = |key: &str| match at {
+        "" => key.to_string(),
+        at => format!("{at}.{key}"),
+    };
+    match value {
+        toml::Value::String(text) => text
+            .contains(fr_core::printable::is_bad)
+            .then(|| at.to_string()),
+        toml::Value::Array(all) => all.iter().find_map(|one| unprintable(at, one)),
+        toml::Value::Table(all) => (all.iter())
+            .find_map(|(key, one)| unprintable(&under(&fr_core::printable::line(key)), one)),
+        _ => None,
+    }
+}
+
 /// 一种里各条的编号照 [`valid_name`] 写，不重复；图标是插件目录里的一个 SVG 文件。
 fn check_heads(heads: &[Head]) -> Result<(), String> {
     let mut seen: Vec<(&str, &str)> = Vec::new();
@@ -810,6 +827,11 @@ impl Manifest {
     /// 做法的功能点上。
     pub fn parse(text: &str) -> Result<Manifest, String> {
         let mut manifest: Manifest = toml::from_str(text).map_err(|err| err.to_string())?;
+        // 启用前在终端里给人看的几行，不许它改掉
+        let all = text.parse::<toml::Table>().unwrap_or_default();
+        if let Some(at) = unprintable("", &toml::Value::Table(all)) {
+            return Err(tf!("{at} 中有控制字符", at));
+        }
         if manifest.protocol != crate::PROTOCOL {
             return Err(tf!(
                 "协议版本不一致：插件为 {theirs}，此版本的 Kuai 为 {ours}",
@@ -1114,6 +1136,7 @@ impl Manifest {
             events: self.events.subscribe.clone(),
             resident: self.resident,
             declared: self.run.is_empty(),
+            shells: self.shell.iter().map(|one| one.rule.clone()).collect(),
             ..Item::default()
         }
     }
@@ -1442,6 +1465,14 @@ features = [
             "ranges = [{ since = \"2.0\", until = \"1.0\" }]"
         ));
         assert!(bad("{ id = \"option:model\" }", "{ id = \"view\" }"));
+        // 会改屏幕的：写明是哪一项。换行、制表符可以有
+        let said = |from: &str, to: &str| Manifest::parse(&TEXT.replace(from, to)).err();
+        let sly = said("\"node\"", r#""node\u001b[1A\u001b[2K""#).unwrap();
+        assert!(sly.starts_with("run "), "{sly}");
+        let command = format!("{TEXT}\n[[command]]\nid = \"a\"\nname = \"好\\r坏\"\n");
+        let sly = Manifest::parse(&command).unwrap_err();
+        assert!(sly.starts_with("command.name "), "{sly}");
+        assert_eq!(said("20 以上", r"20\n\t以上"), None);
         // 自带的程序：几张小表各自查
         let program = |more: &str| {
             let text = format!("{TEXT}\n[program]\nid = \"pi\"\nname = \"pi\"\n{more}");

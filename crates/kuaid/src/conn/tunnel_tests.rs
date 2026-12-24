@@ -2714,7 +2714,7 @@ fn 同步_经链路和名单里的主机交换_不许问人() {
         world.local.replica.status(&world.local),
         world.host.remote.replica.status(&world.host.remote),
     );
-    assert_eq!(a.digest, b.digest);
+    assert_eq!(a.digests, b.digests);
 
     // 要密码的主机：不许问人，直接失败，不卡住
     let mut server = world.server();

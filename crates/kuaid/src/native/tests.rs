@@ -912,6 +912,39 @@ fn 休眠归档的_codex_对话_照起它的命令找到记录() {
 }
 
 #[test]
+fn 往回读记录_插件一直说前面还有_读过的那一页又来了就停() {
+    use fr_plugin::proto::{RecItem, Records};
+    let asked = std::cell::Cell::new(0);
+    let page = |head: String, more_before: bool| {
+        asked.set(asked.get() + 1);
+        Ok(Records {
+            items: vec![RecItem::default(); 2],
+            head,
+            more_before,
+            ..Records::default()
+        })
+    };
+    let read = |most, at: &dyn Fn(usize) -> (String, bool)| {
+        asked.set(0);
+        let next = |_| {
+            let (head, more) = at(asked.get());
+            page(head, more)
+        };
+        let (items, _) = super::read_back(most, next).unwrap();
+        (items.len(), asked.get())
+    };
+    // 平常的：三页到头；要得少的够了就停
+    let good = |at: usize| ((9 - at).to_string(), at < 2);
+    assert_eq!(read(usize::MAX, &good), (6, 3));
+    assert_eq!(read(3, &good), (4, 2));
+    // 游标不动的：重复的那一页不要
+    assert_eq!(read(usize::MAX, &|_| ("7".into(), true)), (2, 2));
+    // 游标一直变的：也有个头
+    let (_, pages) = read(usize::MAX, &|at| (at.to_string(), true));
+    assert_eq!(pages, super::PAGES);
+}
+
+#[test]
 fn 休眠归档的对话_一页一页往回翻_到头为零_认不得的游标报错() {
     let dir = std::env::temp_dir().join(format!("kuaid-native-page-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -48,6 +48,7 @@ mod hooks;
 mod inspect;
 mod keyring;
 mod launch_env;
+mod logfile;
 #[cfg(windows)]
 mod logon;
 mod mentions;

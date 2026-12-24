@@ -89,7 +89,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_PAIR,
     CAP_SSH_PAIR,
     CAP_GLANCE,
-    CAP_SSH_SYNC,
+    CAP_SYNC,
     CAP_WEB,
     CAP_PRESET_PROGRAM,
     CAP_SESSION_MENTIONS,
@@ -198,8 +198,9 @@ pub const CAP_SSH_PAIR: &str = "ssh_pair";
 /// 见 [`CAPABILITIES`]。
 pub const CAP_GLANCE: &str = "glance";
 
-/// SSH 页的数据在各台主机之间自动同步（`ssh.sync`，见 [`crate::replica`]）。
-pub const CAP_SSH_SYNC: &str = "ssh_sync";
+/// 各台主机的配置自动同步（`sync.*`，见 [`crate::sync`]）。两边不一样的不互相同步：改了
+/// [`crate::ledger`] 里记什么、怎么分组，换一个名字。
+pub const CAP_SYNC: &str = "sync";
 
 /// 网页访问：内置的网关（`web.*`，见 [`crate::web`]）。
 pub const CAP_WEB: &str = "web";
@@ -486,10 +487,21 @@ pub mod method {
 
     pub const SSH_OPEN: &str = "ssh.open";
     pub const SSH_LOAD: &str = "ssh.load";
-    /// 两台主机的 kuaid 交换 SSH 页的数据（[`super::SyncAsk`]、[`super::SyncReply`]）
-    pub const SSH_SYNC: &str = "ssh.sync";
-    /// 这台和名单里各台同步得怎么样（[`super::SyncStatus`]）；`now` 为真时马上同步一次
-    pub const SSH_SYNC_STATUS: &str = "ssh.sync.status";
+    /// 两台主机的 kuaid 互相交换（[`crate::sync::Exchange`]）
+    pub const SYNC_EXCHANGE: &str = "sync.exchange";
+    /// 这台和各台同步得怎么样（[`crate::sync::Status`]）；`now` 为真时马上同步一次
+    pub const SYNC_STATUS: &str = "sync.status";
+    /// 采用别处改的（[`crate::sync::Pick`]）
+    pub const SYNC_ADOPT: &str = "sync.adopt";
+    /// 不采用，各台改回这台在用的（[`crate::sync::Pick`]）
+    pub const SYNC_RESTORE: &str = "sync.restore";
+    /// 这台不参与、重新参与一条（[`crate::sync::Pick`]）
+    pub const SYNC_LEAVE: &str = "sync.leave";
+    pub const SYNC_JOIN: &str = "sync.join";
+    /// 没装成的插件马上再试（[`crate::sync::Pick`]）
+    pub const SYNC_RETRY: &str = "sync.retry";
+    pub const SYNC_TRUST: &str = "sync.trust";
+    pub const SYNC_VOUCH: &str = "sync.vouch";
     pub const SSH_SECRET_LIST: &str = "ssh.secret.list";
     pub const SSH_SECRET_SET: &str = "ssh.secret.set";
     pub const SSH_SECRET_DELETE: &str = "ssh.secret.delete";
@@ -3105,56 +3117,6 @@ mod tests {
         .unwrap();
         assert_eq!(line, r#"{"id":1}"#);
     }
-}
-
-/// `ssh.sync` 的参数：发起的一方手上那份的摘要和参与的主机；`state` 是它的整份（对方说不一样以后再发）。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SyncAsk {
-    /// 发起的那台（机器标识）
-    pub from: String,
-    pub digest: String,
-    #[serde(default)]
-    pub members: std::collections::BTreeMap<String, crate::replica::Member>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state: Option<crate::replica::Shared>,
-}
-
-/// `ssh.sync` 的结果：对方（合并以后）那份的摘要和参与的主机；摘要和发来的不一样时带上整份。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SyncReply {
-    pub digest: String,
-    #[serde(default)]
-    pub members: std::collections::BTreeMap<String, crate::replica::Member>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state: Option<crate::replica::Shared>,
-}
-
-/// `ssh.sync.status` 的结果：本机的标识、摘要，和名单里各台最近一次同步的情况。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SyncStatus {
-    pub me: String,
-    pub digest: String,
-    /// 存着的密码、口令有几个
-    #[serde(default)]
-    pub secrets: usize,
-    #[serde(default)]
-    pub peers: Vec<SyncPeer>,
-}
-
-/// 名单里的一台同步得怎么样。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SyncPeer {
-    /// 名单里的 id
-    pub server: String,
-    /// 它的机器标识（连上过才知道）
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub machine: String,
-    /// 最近一次交换成功的时刻（Unix 毫秒）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ok_at: Option<u64>,
-    /// 最近一次失败的原因（成功以后清掉）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }
 
 /// `ssh.key.scan` 的结果：各台 `~/.ssh` 里的私钥。

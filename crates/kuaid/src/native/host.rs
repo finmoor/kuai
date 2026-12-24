@@ -36,8 +36,8 @@ const GAP: Duration = Duration::from_millis(100);
 /// 一个插件同时问着的最多这么多件
 const MOST: u32 = 32;
 /// 提问框里标题、正文、按钮最多几个字，最多几格
-const TITLE: usize = 200;
-const TEXT: usize = 4000;
+pub(super) const TITLE: usize = 200;
+pub(super) const TEXT: usize = 4000;
 const BUTTON: usize = 30;
 const FIELDS: usize = 20;
 /// 插件自己存的一个密钥最长几个字节
@@ -273,6 +273,8 @@ pub struct Host {
     pub trace: Trace,
     /// 提醒过的写错的（[`Self::review`]）
     told: Mutex<HashSet<String>>,
+    /// 写进 `kuaid.log` 的有多勤（[`Self::jot`]）
+    jots: Mutex<Jots>,
     /// 它开着的东西（`connect.state` 说的是哪一样）
     pub opens: super::open::Opens,
     /// 正在做的：记号 → 请求
@@ -292,7 +294,42 @@ impl Drop for Token<'_> {
     }
 }
 
-fn plain(text: &str, most: usize, lines: bool) -> String {
+/// `kuaid.log` 里一个插件一分钟最多几行、一行最多多少字节：全的在它自己的日志（[`Trace`]）里。
+const JOTS: usize = 20;
+const JOT: usize = 2 << 10;
+
+/// 这一分钟写了几行、略过了几行。
+#[derive(Default)]
+struct Jots {
+    since: Option<Instant>,
+    lines: usize,
+    skipped: usize,
+}
+
+impl Jots {
+    /// 现在能不能再写一行；能写的回前面略过了几行。
+    fn pass(&mut self, now: Instant) -> Option<usize> {
+        let minute = Duration::from_secs(60);
+        if (self.since).is_none_or(|since| now.duration_since(since) >= minute) {
+            let skipped = self.skipped;
+            *self = Jots {
+                since: Some(now),
+                lines: 1,
+                skipped: 0,
+            };
+            return Some(skipped);
+        }
+        if self.lines < JOTS {
+            self.lines += 1;
+            return Some(0);
+        }
+        self.skipped += 1;
+        None
+    }
+}
+
+/// 去掉控制字符，最多 `most` 个字。`lines`：换行留着。
+pub(super) fn plain(text: &str, most: usize, lines: bool) -> String {
     let text = text.replace("\r\n", "\n");
     (text.trim().chars())
         .filter(|c| !c.is_control() || (lines && *c == '\n'))
@@ -332,10 +369,27 @@ impl Host {
             trace: Trace::new(Arc::default(), masks.clone(), false),
             masks,
             told: Mutex::default(),
+            jots: Mutex::default(),
             opens: Default::default(),
             doing: Mutex::default(),
             answering: AtomicU32::new(0),
         }
+    }
+
+    /// 它写的一行（标准错误、`host.log`）记进 `kuaid.log`。一直写的只记开头几行，免得把盘写满。
+    pub fn jot(&self, text: &str) {
+        let passed = (self.jots.lock().unwrap_or_else(|e| e.into_inner())).pass(Instant::now());
+        let Some(skipped) = passed else {
+            return;
+        };
+        let name = &self.plugin;
+        if skipped > 0 {
+            crate::daemon::log(&format!("[{name}] （另有 {skipped} 行，见插件的日志）"));
+        }
+        let text = fr_core::printable::line(&crate::models::strip_ansi(text));
+        let kept = &text[..text.floor_char_boundary(JOT)];
+        let more = if kept.len() < text.len() { "…" } else { "" };
+        crate::daemon::log(&format!("[{name}] {kept}{more}"));
     }
 
     fn table(&self) -> MutexGuard<'_, HashMap<String, Arc<Doing>>> {
@@ -576,6 +630,19 @@ mod tests {
             stopped: Arc::new(AtomicBool::new(false)),
         };
         (told, caller, tx)
+    }
+
+    #[test]
+    fn 一直写的_一分钟只记开头几行_略过的下次补一句() {
+        let mut jots = Jots::default();
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let passed = (0..100).filter(|one| jots.pass(at(one / 10)).is_some());
+        assert_eq!(passed.count(), JOTS);
+        assert_eq!(jots.pass(at(61)), Some(100 - JOTS));
+        assert_eq!(jots.pass(at(62)), Some(0));
+        // 停了很久再写的，前面没有略过的
+        assert_eq!(jots.pass(at(500)), Some(0));
     }
 
     fn host(plugin: &str) -> Host {

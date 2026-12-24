@@ -1,7 +1,7 @@
 //! 托管平台（`plugin.forge.*`）：仓库的远程是哪种平台、读它的合并请求和检查、创建合并请求。哪种平台怎么认、
 //! 网页怎么拼见 [`fr_core::hosting`]，读和做由插件来（清单 `[[forge]]` 的 `features`）。
 //!
-//! 哪个主机名是哪种平台、填的接口地址存在 [`FILE`]，令牌另存（[`super::safe`]）：都不随名单同步到别的主机。
+//! 哪个主机名是哪种平台、填的接口地址存在 [`FILE`]，令牌另存（[`super::safe`]）。
 //!
 //! 读到的留 [`FRESH`]，几端同时问、来回切换不多问一次平台；没读成的也歇这么久（限流的歇到平台说的时候），
 //! 这期间给上次读到的，连同原因。
@@ -37,6 +37,8 @@ use crate::private::Stored;
 use crate::repo;
 use crate::sync::LockExt as _;
 
+mod sync;
+
 pub const FILE: &str = "forges.json";
 /// 读到的留多久
 const FRESH: Duration = Duration::from_secs(60);
@@ -61,6 +63,8 @@ struct Config {
 
 #[derive(Default)]
 pub struct Forges {
+    /// 改的时候拿着：令牌和 `configs` 是分开存的，一次只有一个人改，免得配错对。先拿它再拿 `configs`
+    editing: Mutex<()>,
     configs: Mutex<Stored<BTreeMap<String, Config>>>,
     state: Mutex<Kept>,
 }
@@ -246,6 +250,11 @@ fn page_key(at: &Located, ask: &RequestsAsk, limit: usize) -> String {
     )
 }
 
+/// 平台 `插件/编号` 是哪个插件的；自带的是空的。
+fn plugin_of(forge: &str) -> &str {
+    forge.split_once('/').map_or("", |(name, _)| name)
+}
+
 /// 令牌存在插件的哪一份里。
 fn safe_id(host: &str) -> String {
     format!("forge/{host}")
@@ -273,10 +282,10 @@ impl Forges {
 
     /// 插件 `name` 连数据一起删了：指定给它的不要了。
     pub fn dropped(&self, name: &str) {
-        let start = format!("{name}/");
+        let _editing = self.editing.locked();
         let mut configs = self.configs.locked();
-        if (configs.get().values()).any(|one| one.forge.starts_with(&start)) {
-            configs.apply(|all| all.retain(|_, one| !one.forge.starts_with(&start)));
+        if (configs.get().values()).any(|one| plugin_of(&one.forge) == name) {
+            configs.apply(|all| all.retain(|_, one| plugin_of(&one.forge) != name));
         }
     }
 
@@ -353,9 +362,9 @@ impl Plugins {
         if forge.does(feature) {
             return None;
         }
-        let picked = self.forges.config(host).map(|config| config.forge);
-        let wanted = (picked.as_deref()).and_then(|key| Some(key.split_once('/')?.0));
-        if let Some(name) = wanted.filter(|name| *name != forge.plugin) {
+        let picked = self.forges.config(host).unwrap_or_default().forge;
+        let name = plugin_of(&picked);
+        if !name.is_empty() && name != forge.plugin {
             let said = tf!("插件「{name}」未安装或未启用", name);
             return Some(trouble(Why::Plugin, said));
         }
@@ -798,26 +807,36 @@ impl Plugins {
     /// `plugin.forge.set`。
     pub fn forge_set(&self, ask: &SetAsk) -> Result<()> {
         let host = host_of(&ask.host);
+        let editing = self.forges.editing.locked();
         let (forge, fields, values) = self.forge_filled(&host, ask)?;
         let failed = |err: String| ApiError::new(ErrorCode::Failed, err);
-        let old = self.forges.config(&host);
-        let gone = (old.as_ref())
-            .and_then(|old| Some(old.forge.split_once('/')?.0))
-            .filter(|name| *name != forge.plugin);
-        let values = match forge.plugin.as_str() {
+        let (what, plugin) = (safe_id(&host), forge.plugin.as_str());
+        let before = self.forges.config(&host).unwrap_or_default();
+        let old = plugin_of(&before.forge);
+        let kept = self.whole(old, &what, &fields, &before.values);
+        let values = match plugin {
             "" => values,
-            plugin => (self.put_away(plugin, &safe_id(&host), &fields, values)).map_err(failed)?,
+            _ => (self.put_away(plugin, &what, &fields, values)).map_err(failed)?,
         };
         let config = Config {
             forge: forge.key(),
             values,
         };
-        (self.forges.configs.locked())
-            .change(|all| drop(all.insert(host.clone(), config)))
-            .map_err(|err| failed(format!("{err:#}")))?;
-        if let Some(name) = gone {
-            self.forget(name, &safe_id(&host));
+        let saved =
+            (self.forges.configs.locked()).change(|all| drop(all.insert(host.clone(), config)));
+        if let Err(err) = saved {
+            // 没存成：令牌也换回原来的
+            match plugin {
+                "" => {}
+                _ if plugin == old => drop(self.put_away(plugin, &what, &fields, kept)),
+                _ => self.forget(plugin, &what),
+            }
+            return Err(failed(format!("{err:#}")).into());
         }
+        if !old.is_empty() && old != plugin {
+            self.forget(old, &what);
+        }
+        drop(editing);
         self.forges.forget(&host);
         self.announce();
         Ok(())
@@ -826,6 +845,7 @@ impl Plugins {
     /// `plugin.forge.delete`。
     pub fn forge_delete(&self, host: &str) -> Result<()> {
         let host = host_of(host);
+        let editing = self.forges.editing.locked();
         let old = self.forges.config(&host).ok_or_else(|| {
             let missing = tf!("未设置 {host}", host = host.as_str());
             ApiError::new(ErrorCode::NotFound, missing)
@@ -833,9 +853,11 @@ impl Plugins {
         (self.forges.configs.locked())
             .change(|all| drop(all.remove(&host)))
             .map_err(|err| ApiError::new(ErrorCode::Failed, format!("{err:#}")))?;
-        if let Some((name, _)) = old.forge.split_once('/') {
+        let name = plugin_of(&old.forge);
+        if !name.is_empty() {
             self.forget(name, &safe_id(&host));
         }
+        drop(editing);
         self.forges.forget(&host);
         self.announce();
         Ok(())

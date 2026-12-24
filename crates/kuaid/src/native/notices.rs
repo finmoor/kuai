@@ -31,8 +31,11 @@ use fr_plugin::rpc::RpcError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::host::{TEXT, TITLE, plain};
 use super::plugins::Plugins;
 use crate::private::Stored;
+
+mod sync;
 
 const FILE: &str = "notify.json";
 /// 一轮至少做了这么久，做完才算一件事（一问一答的不报）
@@ -220,6 +223,25 @@ impl Sessions {
     }
 }
 
+/// 2.24 里「插件的消息」是一类，现在各插件的各类分开勾：换成现在有的各类。
+fn every_plugin(state: &mut State, plugins: &Plugins) {
+    const OLD: &str = "plugin";
+    let old = |one: &Destination| one.kinds.iter().any(|kind| kind == OLD);
+    if !state.file.get().destinations.iter().any(old) {
+        return;
+    }
+    let now: Vec<String> = (plugins.notice_kinds().into_iter())
+        .filter(|kind| !kind.plugin.is_empty())
+        .map(|kind| kind.id)
+        .collect();
+    state.file.apply(|kept| {
+        for one in kept.destinations.iter_mut().filter(|one| old(one)) {
+            one.kinds.retain(|kind| kind != OLD && !now.contains(kind));
+            one.kinds.extend(now.iter().cloned());
+        }
+    });
+}
+
 #[derive(Default)]
 struct State {
     file: Stored<Kept>,
@@ -350,9 +372,16 @@ impl Notices {
         self.0.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 读存着的（`root` 是 `~/.kuai`），起发的线程。
-    pub fn start(&self, root: PathBuf, plugins: Arc<Plugins>) {
-        self.state().file = Stored::open(root.join(FILE));
+    /// 读存着的（`root` 是 `~/.kuai`），起发的线程。`machine` 是这台的机器标识。
+    pub fn start(&self, root: PathBuf, machine: &str, plugins: Arc<Plugins>) {
+        {
+            let mut state = self.state();
+            state.file = Stored::open(root.join(FILE));
+            if let Err(err) = sync::renumber(&mut state, &plugins, machine) {
+                crate::daemon::log(&format!("通知渠道的编号换不了：{err}"));
+            }
+            every_plugin(&mut state, &plugins);
+        }
         let notices = self.clone();
         let spawned = std::thread::Builder::new()
             .name("notices".into())
@@ -380,7 +409,7 @@ impl Notices {
 
     /// 有哪些渠道、配了哪些。值里不带密码类的。
     pub fn board(&self, plugins: &Plugins) -> Board {
-        self.move_secrets(plugins);
+        move_secrets(&mut self.state(), plugins);
         let channels = plugins.channels();
         // 先拷出来放开：两把锁一起拿着，和别处次序反了就都放不开
         let errors = (self.0.errors.lock().unwrap_or_else(|e| e.into_inner())).clone();
@@ -461,10 +490,7 @@ impl Notices {
             (_, None) => lang_id(lang).to_string(),
         };
         if at.is_none() {
-            let last = (kept.destinations.iter())
-                .filter_map(|one| one.id.strip_prefix('n')?.parse::<u64>().ok())
-                .max();
-            wanted.id = format!("n{}", last.unwrap_or(0) + 1);
+            wanted.id = sync::new_id(&kept.destinations);
         }
         let what = safe_id(&wanted.id);
         let plugin = wanted.plugin.clone();
@@ -487,25 +513,6 @@ impl Notices {
                 Ok(())
             }
             (Ok(()), _) => Ok(()),
-        }
-    }
-
-    /// 以前写在文件里的密码类搬走（停用着的插件没有清单可看，启用了再搬）。
-    fn move_secrets(&self, plugins: &Plugins) {
-        let channels = plugins.channels();
-        let mut state = self.state();
-        let mut destinations = state.file.get().destinations.clone();
-        let mut changed = false;
-        for one in &mut destinations {
-            let channel = (channels.iter())
-                .find(|channel| channel.plugin == one.plugin && channel.id == one.channel);
-            if let Some(channel) = channel {
-                let what = safe_id(&one.id);
-                changed |= plugins.take_in(&one.plugin, &what, &channel.fields, &mut one.values);
-            }
-        }
-        if changed {
-            state.file.apply(|kept| kept.destinations = destinations);
         }
     }
 
@@ -822,14 +829,14 @@ impl Notices {
         let heard = self.wants(plugins, &id);
         if heard {
             let words = || {
-                let said = |text: &str, english: &str| {
+                let said = |text: &str, english: &str, most, lines| {
                     let english = Some(english.trim()).filter(|text| !text.is_empty());
                     let english = english.filter(|_| fr_core::i18n::lang() == Lang::En);
-                    english.unwrap_or(text.trim()).to_string()
+                    plain(english.unwrap_or(text.trim()), most, lines)
                 };
                 (
-                    said(&notice.title, &notice.title_en),
-                    said(&notice.text, &notice.text_en),
+                    said(&notice.title, &notice.title_en, TITLE, false),
+                    said(&notice.text, &notice.text_en, TEXT, true),
                 )
             };
             self.emit(plugins, &id, None, None, &words);
@@ -889,8 +896,8 @@ impl Notices {
     // ---------- 发 ----------
 
     fn work(&self, plugins: &Arc<Plugins>) {
-        self.move_secrets(plugins);
         let mut state = self.state();
+        move_secrets(&mut state, plugins);
         while !self.0.stop.load(Ordering::SeqCst) {
             let wait = match plugins.closing() {
                 // 要换成新程序了，插件都停了：没发的留给它发
@@ -1048,6 +1055,21 @@ fn job(
     Job {
         notice,
         en: said(Lang::En),
+    }
+}
+
+/// 以前写在文件里的密码类搬走（插件没装着的没有清单可看，装上了再搬）。
+fn move_secrets(state: &mut State, plugins: &Plugins) {
+    let mut destinations = state.file.get().destinations.clone();
+    let mut changed = false;
+    for one in &mut destinations {
+        if let Some(fields) = plugins.channel_fields(&one.plugin, &one.channel) {
+            let what = safe_id(&one.id);
+            changed |= plugins.take_in(&one.plugin, &what, &fields, &mut one.values);
+        }
+    }
+    if changed {
+        state.file.apply(|kept| kept.destinations = destinations);
     }
 }
 
@@ -1225,7 +1247,7 @@ mod tests {
         let notices = Notices::default();
         let dir = std::env::temp_dir().join(format!("kuai-notices-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        notices.start(dir.clone(), plugins.clone());
+        notices.start(dir.clone(), "m1", plugins.clone());
         let (url, got) = hook();
         let wanted = Destination {
             plugin: "notify-official".into(),
@@ -1250,7 +1272,8 @@ mod tests {
         let [one] = board.destinations.as_slice() else {
             panic!("{board:?}");
         };
-        assert_eq!((one.id.as_str(), one.lang.as_str()), ("n1", "en"));
+        let id = one.id.clone();
+        assert!(id.starts_with("to-") && one.lang == "en", "{one:?}");
         assert_eq!(one.kinds, ["ask"]);
         assert!(!one.values.contains_key("auth") && one.set == ["auth"]);
         assert!(board.channel("notify-official", "telegram").is_some());
@@ -1267,7 +1290,7 @@ mod tests {
         let fields = &board.channel("notify-official", "webhook").unwrap().fields;
         assert_eq!(whole(&plugins, fields, &moved)["auth"], json!("Bearer old"));
 
-        notices.test(&plugins, "n1").unwrap();
+        notices.test(&plugins, &id).unwrap();
         assert_eq!(
             got.recv_timeout(Duration::from_secs(10)).unwrap()["title"],
             "Kuai test notification"
@@ -1318,9 +1341,9 @@ mod tests {
         assert!(got.recv_timeout(Duration::from_millis(300)).is_err());
 
         let gone = first();
-        notices.remove(&plugins, "n1").unwrap();
+        notices.remove(&plugins, &id).unwrap();
         assert!(!whole(&plugins, fields, &gone).contains_key("auth"));
-        assert!(notices.remove(&plugins, "n1").is_err());
+        assert!(notices.remove(&plugins, &id).is_err());
         assert!(notices.board(&plugins).destinations.is_empty());
         notices.stop();
         let _ = std::fs::remove_dir_all(&dir);
@@ -1348,7 +1371,7 @@ mod tests {
         let (url, got) = hook();
         let plugins = Arc::new(Plugins::default());
         let notices = Notices::default();
-        notices.start(dir.clone(), plugins.clone());
+        notices.start(dir.clone(), "m1", plugins.clone());
         notices.set(&plugins, destination(slow), Lang::En).unwrap();
         notices.set(&plugins, destination(url), Lang::En).unwrap();
         notices.task_failed(&plugins, task("a"), "why");
@@ -1363,7 +1386,8 @@ mod tests {
             assert!(since.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(kept().unsent.iter().all(|one| one.to == "n1"));
+        let slow = kept().destinations[0].id.clone();
+        assert!(kept().unsent.iter().all(|one| one.to == slow));
         notices.stop();
 
         // 重启：第一件放太久了，第二件接着发
@@ -1374,7 +1398,7 @@ mod tests {
         });
         let plugins = Arc::new(Plugins::default());
         let notices = Notices::default();
-        notices.start(dir.clone(), plugins.clone());
+        notices.start(dir.clone(), "m1", plugins.clone());
         let sent = got.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(sent["task"]["name"], "b");
         let since = Instant::now();
@@ -1394,7 +1418,7 @@ mod tests {
         let notices = Notices::default();
         let dir = std::env::temp_dir().join(format!("kuai-done-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        notices.start(dir.clone(), plugins.clone());
+        notices.start(dir.clone(), "m1", plugins.clone());
         let (url, got) = hook();
         let wanted = Destination {
             plugin: "notify-official".into(),
@@ -1454,7 +1478,7 @@ name = "每日用量"
         plugins.load(root.join("home"));
         plugins.add(&source.to_string_lossy(), false).unwrap();
         let notices = Notices::default();
-        notices.start(root.join("kept"), plugins.clone());
+        notices.start(root.join("kept"), "m1", plugins.clone());
         // 没启用的不列，也报不了
         assert_eq!(notices.board(&plugins).kinds.len(), 4);
         let report = |kind: &str| {

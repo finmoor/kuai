@@ -80,13 +80,13 @@ impl Writer {
         self.from = 0;
     }
 
-    /// 提交了：下面那一行不留。
-    /// 提交成了：正在写的说的是提交过的改动，也不要了。
+    /// 提交成了：下面那一行不留；正在写的说的是提交过的改动，也不要了。
     pub(super) fn stop(&mut self) {
         self.task = None;
         self.writing = Writing::Idle;
     }
 
+    /// 下面那一行不留；正在写的不管。
     pub(super) fn clear(&mut self) {
         if !self.busy() {
             self.writing = Writing::Idle;

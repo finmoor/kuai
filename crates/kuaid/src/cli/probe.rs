@@ -41,6 +41,8 @@ struct Report {
     missing: Vec<String>,
     /// 用了、没有声明的
     undeclared: Vec<String>,
+    /// 多半不该同步到其他主机的设置
+    travels: Vec<String>,
     samples: usize,
     /// 认得和记的不一样的样本：名字、哪里不一样
     wrong: Vec<(String, String)>,
@@ -62,6 +64,7 @@ impl Report {
             "mistakes": self.mistakes,
             "missing": self.missing,
             "undeclared": self.undeclared,
+            "local": self.travels,
             "samples": self.samples,
             "wrong": wrong,
             "ok": self.ok(),
@@ -189,6 +192,8 @@ fn look(dir: &Path) -> std::result::Result<Report, String> {
     lines.extend(fr_core::uses::absent(&missing));
     let undeclared = crate::native::lint::undeclared(dir, &manifest);
     lines.extend(undeclared.iter().cloned());
+    let travels = crate::native::lint::travels(&manifest);
+    lines.extend(travels.iter().cloned());
     if !manifest.runnable() {
         // `run` 写错了地方、写错了名字的，上面已经找出来了
         mistakes.insert(0, tr("清单未写明如何运行（run）").to_string());
@@ -225,6 +230,7 @@ fn look(dir: &Path) -> std::result::Result<Report, String> {
         mistakes,
         missing,
         undeclared,
+        travels,
         samples: samples.len(),
         wrong,
     })
