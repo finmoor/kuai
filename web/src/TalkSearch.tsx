@@ -5,7 +5,7 @@
 
 import { effect, signal } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { Chip, fullWhen, resumeBy, shortWhen } from "./Archive";
+import { Chip, fullWhen, resumeBy, resuming, shortWhen } from "./Archive";
 import { ChatPane } from "./Chat";
 import { Disconnected, type Stream } from "./conn";
 import { TalkSearch } from "./core/fr_web";
@@ -448,10 +448,11 @@ export function OutsidePage(props: { talk: string; find?: string; item?: string 
         </span>
         <button
           class="btn bsm pri"
-          disabled={!start}
+          disabled={!start || resuming.value}
           title={start ? t("在原目录新建会话并继续对话") : t("此对话无法继续")}
           onClick={() => void resumeBy((keys, cols, rows) => core()!.continue_outside(JSON.stringify(now.talk), keys, cols, rows))}
         >
+          {resuming.value && <i class="spin sm" />}
           {t("继续对话")}
         </button>
       </div>
