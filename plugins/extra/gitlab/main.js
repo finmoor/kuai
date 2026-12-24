@@ -13,21 +13,22 @@ const TOGETHER = 4;
 /** 记着多少个合并请求的最新提交 */
 const HEADS = 2000;
 
-/** 接口在哪：没填的照网页的主机名。`base` 是装在子目录里时的那一段。 */
+/** 接口在哪：没填的照网页的主机名。`base` 是装在子目录里时的那一段。gitlab.com 一律 https，令牌不明文发出去。 */
 function apis(api, web) {
   let root = new URL(web).origin;
   if (api?.trim()) root = address(api).replace(/\/api(\/(v4|graphql))?$/, "");
+  root = root.replace(/^http:(?=\/\/gitlab\.com(\/|$))/, "https:");
   return { rest: `${root}/api/v4`, graphql: `${root}/api/graphql`, base: new URL(root).pathname.replace(/^\/|\/$/g, "") };
 }
 
-/** 主机名 → GitLab CLI 的登录：`{token, at}`，没登录的 `token` 是空的 */
+/** 主机名 → GitLab CLI 的登录：`{token, at}` */
 const logins = new Map();
 /** `项目 提交` → 合并请求的编号。合并结果流水线跑在临时的提交上，照提交找不到，要从合并请求找 */
 const heads = new Map();
 
 const unset = () => fail("未设置令牌，此主机上的 GitLab CLI 也未登录", { code: codes.LOGIN, en: "No token set, and GitLab CLI on this host is not signed in" });
 const expired = () => fail("令牌无效或已过期", { code: codes.LOGIN, en: "The token is invalid or has expired" });
-const refused = (why) => fail(`令牌的权限不足：${why}`, { code: codes.LOGIN, en: `The token lacks permission: ${why}` });
+const refused = (why) => fail(`令牌的权限不足：${why}`, { code: codes.DENIED, en: `The token lacks permission: ${why}` });
 
 /** GitLab CLI 在 `host` 上的登录；没装、没登录是空的。 */
 async function signedIn(host, signal) {
@@ -40,7 +41,8 @@ async function signedIn(host, signal) {
   } catch (err) {
     if (err.code !== codes.MISSING) throw err;
   }
-  logins.set(host, { token, at: Date.now() });
+  // 没登录的不记：人这就去登录
+  if (token) logins.set(host, { token, at: Date.now() });
   return token;
 }
 
@@ -132,9 +134,9 @@ function request(one, path) {
   };
 }
 
-/** 看不到项目：没登录的请他填令牌。 */
+/** 看不到项目：没登录的请他填令牌。只是这个项目的事，公开的照样能读。 */
 function unseen(gitlab, path) {
-  if (!gitlab.token) return fail(`项目 ${path} 不存在，或需要登录：未设置令牌，此主机上的 GitLab CLI 也未登录`, { code: codes.LOGIN, en: `Project ${path} does not exist or requires sign-in: no token set, and GitLab CLI on this host is not signed in` });
+  if (!gitlab.token) return fail(`项目 ${path} 不存在，或需要登录：未设置令牌，此主机上的 GitLab CLI 也未登录`, { code: codes.DENIED, en: `Project ${path} does not exist or requires sign-in: no token set, and GitLab CLI on this host is not signed in` });
   return fail(`项目 ${path} 不存在，或令牌没有访问权限`, { code: codes.MISSING, en: `Project ${path} does not exist, or the token has no access to it` });
 }
 

@@ -47,6 +47,8 @@ const PAGE: usize = 20;
 /// 同时读几个仓库的远程
 const READERS: usize = 8;
 
+const REQUESTS: &str = "forge.requests";
+const CHECKS: &str = "forge.checks";
 const CREATE: &str = "forge.create";
 
 /// 一个主机名指定的。
@@ -66,7 +68,7 @@ pub struct Forges {
 /// 留着的，都在内存里。
 #[derive(Default)]
 struct Kept {
-    /// 主机名（一个仓库自己的错是 `主机名/组/仓库`）→ 上次用它怎样
+    /// 主机名 → 上次用它怎样。只是一个仓库的（[`Located::key`]）、一个仓库的一件事的（[`Located::does`]）另记
     seen: HashMap<String, Seen>,
     /// 主机名 → 它的首页（`https://git.example.com`）
     roots: HashMap<String, String>,
@@ -76,6 +78,21 @@ struct Kept {
     made: HashMap<String, Instant>,
     /// （`主机名/组/仓库`，提交）→ 什么时候读的、它的检查
     checks: HashMap<(String, String), (Instant, Checks)>,
+}
+
+impl Kept {
+    /// 记下主机名的首页，猜的不盖掉写明的。远程写成 `http://` 的公开站点（`public`）照 https 问，令牌不明文发出去。
+    fn rooted(&mut self, mut web: Web, public: bool) -> Web {
+        if let Some(rest) = web.base.strip_prefix("http://").filter(|_| public) {
+            web.base = format!("https://{rest}");
+        }
+        let (host, root) = (web.host.clone(), root_of(&web));
+        match web.guessed {
+            true => drop(self.roots.entry(host).or_insert(root)),
+            false => drop(self.roots.insert(host, root)),
+        }
+        web
+    }
 }
 
 struct Seen {
@@ -137,13 +154,27 @@ impl Located {
     fn key(&self) -> String {
         format!("{}/{}", self.web.host, self.web.path())
     }
+
+    /// 在这个仓库上做 `method`。
+    fn does(&self, method: &str) -> String {
+        format!("{}\n{method}", self.key())
+    }
 }
 
 /// 没读成、没做成的一种。取消了的不是。
 enum Failed {
-    Trouble(Trouble),
+    Trouble(Trouble, Whose),
     /// 照原来的错回：取消了、已经有了
     Other(RpcError),
+}
+
+/// 没成怪什么：先不再问的也是它。
+enum Whose {
+    /// 整个主机名：没登录、限流了
+    Host,
+    Repo,
+    /// 只是这件事没有权限
+    Ask,
 }
 
 fn trouble(why: Why, message: impl Into<String>) -> Trouble {
@@ -284,10 +315,10 @@ impl Forges {
         state.seen.insert(key.to_string(), seen);
     }
 
-    /// 这个平台、这个仓库还歇着的原因。
-    fn resting(&self, at: &Located) -> Option<Trouble> {
+    /// 在这个仓库上做 `method`，还歇着的原因。
+    fn resting(&self, at: &Located, method: &str) -> Option<Trouble> {
         let state = self.state.locked();
-        [at.web.host.clone(), at.key()]
+        [at.web.host.clone(), at.key(), at.does(method)]
             .iter()
             .find_map(|key| state.seen.get(key)?.resting())
     }
@@ -362,8 +393,10 @@ impl Plugins {
             let said = tf!("{remote} 不是托管平台的地址", remote = remote.as_str());
             return Err(nowhere(&remote, said));
         };
-        (self.forges.state.locked().roots).insert(web.host.clone(), root_of(&web));
-        let forge = hosting::forge_of(&self.offers(), &self.forges.picked(), &web.host);
+        let offers = self.offers();
+        let public = hosting::public(&offers, &web.host);
+        let web = self.forges.state.locked().rooted(web, public);
+        let forge = hosting::forge_of(&offers, &self.forges.picked(), &web.host);
         let shown = forge.clone().unwrap_or_else(Forge::other);
         let place = Place {
             remote,
@@ -407,23 +440,30 @@ impl Plugins {
             crate::daemon::log(&format!("{host} 的 {method} 没做成：{}", err.message));
             let filled = (fields.iter())
                 .any(|field| field.kind == form::Kind::Secret && values.contains_key(&field.id));
-            let (why, retry) = match (err.code, err.retry()) {
+            let login = if filled { Why::Expired } else { Why::Token };
+            let (why, retry, whose) = match (err.code, err.retry()) {
                 // 没说等多久的写 0
-                (_, Some(Duration::ZERO)) => (Why::Limited, 0),
-                (_, Some(wait)) => (Why::Limited, now_ms() + wait.as_millis() as u64),
-                (RpcError::LOGIN, _) if filled => (Why::Expired, 0),
-                (RpcError::LOGIN, _) => (Why::Token, 0),
-                _ => (Why::Failed, 0),
+                (_, Some(Duration::ZERO)) => (Why::Limited, 0, Whose::Host),
+                (_, Some(wait)) => {
+                    let until = now_ms() + wait.as_millis() as u64;
+                    (Why::Limited, until, Whose::Host)
+                }
+                (RpcError::LOGIN, _) => (login, 0, Whose::Host),
+                (RpcError::DENIED, _) => (login, 0, Whose::Ask),
+                _ => (Why::Failed, 0, Whose::Repo),
             };
-            Failed::Trouble(Trouble {
+            let message = err.said();
+            let trouble = Trouble {
                 why,
-                message: err.said(),
+                message,
                 retry,
-            })
+            };
+            Failed::Trouble(trouble, whose)
         })
     }
 
-    /// 同 [`Self::forge_call`]，照存着的值问一个仓库的，记下成没成：仓库自己的错（不存在）只算它的。
+    /// 同 [`Self::forge_call`]，照存着的值问一个仓库的，记下成没成：仓库自己的错（不存在）只算它的，没有权限的只算
+    /// 这一件事。
     fn forge_ask<T: DeserializeOwned, A: Serialize>(
         &self,
         at: &Located,
@@ -436,15 +476,17 @@ impl Plugins {
         match &done {
             Ok(_) => {
                 self.forges.note(host, None, None);
-                self.forges.state.locked().seen.remove(&at.key());
+                let mut state = self.forges.state.locked();
+                state.seen.remove(&at.key());
+                state.seen.remove(&at.does(method));
             }
-            Err(Failed::Trouble(trouble)) => {
-                let key = match trouble.why {
-                    Why::Limited => Some(host.clone()),
-                    // 不让创建的，照样能读
-                    _ if method == CREATE => None,
-                    Why::Failed => Some(at.key()),
-                    _ => Some(host.clone()),
+            Err(Failed::Trouble(trouble, whose)) => {
+                let key = match whose {
+                    // 创建不成的，照样能读
+                    _ if method == CREATE && trouble.why != Why::Limited => None,
+                    Whose::Host => Some(host.clone()),
+                    Whose::Repo => Some(at.key()),
+                    Whose::Ask => Some(at.does(method)),
                 };
                 if let Some(key) = key {
                     self.forges.note(&key, None, Some(trouble.clone()));
@@ -485,11 +527,11 @@ impl Plugins {
         let _quiet = quiet(ask.refresh);
         let mut trouble = None;
         if ask.refresh || !page.fresh(made) {
-            trouble = self.forges.resting(&at).filter(|_| !ask.refresh);
+            trouble = (self.forges.resting(&at, REQUESTS)).filter(|_| !ask.refresh);
             if trouble.is_none() {
                 let asked = Instant::now();
-                let listed = self.forge_ask::<RequestsListed, _>(&at, "forge.requests", |values| {
-                    ForgeRequests {
+                let listed =
+                    self.forge_ask::<RequestsListed, _>(&at, REQUESTS, |values| ForgeRequests {
                         forge: at.forge.id.clone(),
                         values,
                         repo: at.repo(),
@@ -498,8 +540,7 @@ impl Plugins {
                         limit,
                         page: ask.page.clone(),
                         by: Default::default(),
-                    }
-                });
+                    });
                 match listed {
                     Ok(listed) => {
                         *page = Page {
@@ -509,7 +550,7 @@ impl Plugins {
                             next: listed.next,
                         }
                     }
-                    Err(Failed::Trouble(why)) => trouble = Some(why),
+                    Err(Failed::Trouble(why, _)) => trouble = Some(why),
                     Err(Failed::Other(err)) => return Err(cancelled(err)),
                 }
             }
@@ -565,16 +606,15 @@ impl Plugins {
         let _quiet = quiet(ask.refresh);
         let mut trouble = None;
         if !wanted.is_empty() {
-            trouble = self.forges.resting(&at).filter(|_| !ask.refresh);
+            trouble = (self.forges.resting(&at, CHECKS)).filter(|_| !ask.refresh);
             if trouble.is_none() {
-                let listed =
-                    self.forge_ask::<ChecksListed, _>(&at, "forge.checks", |values| ForgeChecks {
-                        forge: at.forge.id.clone(),
-                        values,
-                        repo: at.repo(),
-                        commits: wanted.clone(),
-                        by: Default::default(),
-                    });
+                let listed = self.forge_ask::<ChecksListed, _>(&at, CHECKS, |values| ForgeChecks {
+                    forge: at.forge.id.clone(),
+                    values,
+                    repo: at.repo(),
+                    commits: wanted.clone(),
+                    by: Default::default(),
+                });
                 match listed {
                     Ok(mut listed) => {
                         let mut state = self.forges.state.locked();
@@ -588,7 +628,7 @@ impl Plugins {
                             (state.checks).insert((key.clone(), commit), (Instant::now(), one));
                         }
                     }
-                    Err(Failed::Trouble(why)) => trouble = Some(why),
+                    Err(Failed::Trouble(why, _)) => trouble = Some(why),
                     Err(Failed::Other(err)) => return Err(cancelled(err)),
                 }
             }
@@ -636,7 +676,7 @@ impl Plugins {
         });
         let request = match made {
             Ok(request) => request,
-            Err(Failed::Trouble(why)) => return Err(error(&why).into()),
+            Err(Failed::Trouble(why, _)) => return Err(error(&why).into()),
             Err(Failed::Other(err)) if err.is(RpcError::EXISTS) => {
                 return Err(self.forge_exists(ask, &source, &err));
             }
@@ -710,7 +750,7 @@ impl Plugins {
             self.forge_call(&host, &forge, (&fields, &values), "forge.test", test);
         let (message, why) = match done {
             Ok(done) => (done.message, None),
-            Err(Failed::Trouble(why)) => (String::new(), Some(why)),
+            Err(Failed::Trouble(why, _)) => (String::new(), Some(why)),
             Err(Failed::Other(err)) => return Err(cancelled(err)),
         };
         if !draft {
@@ -815,7 +855,8 @@ impl Plugins {
         let mut used: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (repo, webs) in remotes_of(repos) {
             for web in webs {
-                (self.forges.state.locked().roots).insert(web.host.clone(), root_of(&web));
+                let public = hosting::public(&offers, &web.host);
+                let web = self.forges.state.locked().rooted(web, public);
                 let repos = used.entry(web.host).or_default();
                 if !repos.contains(&repo) {
                     repos.push(repo.clone());
@@ -1001,6 +1042,35 @@ mod tests {
         ] {
             assert_eq!(without_login(url), clean);
         }
+    }
+
+    #[test]
+    fn 首页照远程写的_公开的站点一律_https() {
+        let mut kept = Kept::default();
+        let mut at = |url: &str, public| {
+            let web = kept.rooted(hosting::web(url).unwrap(), public);
+            (web.base, kept.roots[&web.host].clone())
+        };
+        let https = |host: &str| {
+            (
+                format!("https://{host}/team/app"),
+                format!("https://{host}"),
+            )
+        };
+        for url in ["http://github.com/team/app.git", "git@github.com:team/app"] {
+            assert_eq!(at(url, true), https("github.com"), "{url}");
+        }
+        // 自己搭的：写明的算数，ssh 的看不出来
+        let own = "git.example.com";
+        let plain = "http://git.example.com/team/app".to_string();
+        assert_eq!(at("git@git.example.com:team/app", false), https(own));
+        assert_eq!(at(&plain, false).1, "http://git.example.com");
+        assert_eq!(
+            at("git@git.example.com:team/app", false).1,
+            "http://git.example.com"
+        );
+        assert_eq!(at("https://git.example.com/team/app", false), https(own));
+        assert_eq!(at(&plain, false).0, plain);
     }
 
     #[test]

@@ -72,7 +72,7 @@ async function kuai(args, { signal, lang, input }) {
 async function request({ run: at, values, lang, signal, key }, { branch, remote, target }) {
   const say = (zh, en) => (lang === "en" ? en : zh);
   const where = ["--repo", at.cwd, "--remote", remote];
-  const made = await kuai(["forge", "create", ...where, "--source", branch, ...(values.target ? ["--target", target] : []), "--title", titled(values.title, at.task.name), "--body", "-", ...(values.draft ? ["--draft"] : [])], { signal, lang, input: at.reply });
+  const made = await kuai(["forge", "create", ...where, "--source", branch, ...(values.target ? ["--target", target] : []), `--title=${titled(values.title, at.task.name)}`, "--body", "-", ...(values.draft ? ["--draft"] : [])], { signal, lang, input: at.reply });
   const name = made.answer?.place?.request || say("合并请求", "pull request");
   if (made.ok) {
     const { id, url } = made.answer.request;

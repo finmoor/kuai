@@ -99,7 +99,7 @@ test("不登录也能读公开的；看不到的请他登录；填了的说没�
   assert.equal(got[0].token, undefined);
   answer = [200, { data: { project: null } }];
   const none = (await ask("requests", { values: {} })).error;
-  assert.deepEqual([none.code, none.message.includes("未设置令牌")], [-32004, true]);
+  assert.deepEqual([none.code, none.message.includes("未设置令牌")], [-32013, true]);
   assert.equal((await ask("requests")).error.code, -32012);
   answer = [401, { errors: [{ message: "Invalid token" }] }];
   assert.equal((await ask("checks", { commits: [SHA] })).error.message, "令牌无效或已过期");
@@ -114,7 +114,8 @@ test("登录的是谁", async (t) => {
   assert.deepEqual((await ask("test")).result, { message: "dev-a" });
   assert.deepEqual([got[0].method, got[0].url, got[0].token], ["GET", "/api/v4/user", "Bearer glpat-abc"]);
   answer = [403, { error: "insufficient_scope", error_description: "The request requires higher privileges than provided by the access token." }];
-  assert.match((await ask("test")).error.message, /^令牌的权限不足：The request requires/);
+  const { error } = await ask("test");
+  assert.deepEqual([error.code, error.message], [-32013, "令牌的权限不足：The request requires higher privileges than provided by the access token."]);
 });
 
 test("创建：草稿写在标题里、已经有了、填得不对、没登录", async (t) => {
@@ -136,7 +137,12 @@ test("创建：草稿写在标题里、已经有了、填得不对、没登录",
 
 test("接口在哪；装在子目录里的", () => {
   const at = (web, api) => Object.values(apis(api, web));
-  assert.deepEqual(at("https://gitlab.com/team/app"), ["https://gitlab.com/api/v4", "https://gitlab.com/api/graphql", ""]);
+  const own = ["https://gitlab.com/api/v4", "https://gitlab.com/api/graphql", ""];
+  assert.deepEqual(at("https://gitlab.com/team/app"), own);
+  // 远程、接口地址写成 http 的，令牌也不明文发出去
+  assert.deepEqual(at("http://gitlab.com/team/app"), own);
+  assert.deepEqual(at("http://gitlab.com/team/app", "http://gitlab.com/api/v4"), own);
+  assert.equal(at("http://gitlab.com.example.com/a/b")[0], "http://gitlab.com.example.com/api/v4");
   const under = ["https://git.example.com/gitlab/api/v4", "https://git.example.com/gitlab/api/graphql", "gitlab"];
   for (const api of ["https://git.example.com/gitlab", "https://git.example.com/gitlab/api/v4/", "https://git.example.com/gitlab/api/graphql"]) {
     assert.deepEqual(at("https://git.example.com/gitlab/team/app", api), under, api);

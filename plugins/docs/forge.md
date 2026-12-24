@@ -45,7 +45,7 @@ advanced = true
 ```js main.js
 const { codes, fail, serve } = require("./kuai.js");
 
-const CODES = { 401: codes.LOGIN, 403: codes.LOGIN, 404: codes.MISSING, 409: codes.EXISTS, 429: codes.BUSY };
+const CODES = { 401: codes.LOGIN, 403: codes.DENIED, 404: codes.MISSING, 409: codes.EXISTS, 429: codes.BUSY };
 
 /** 问接口一次。`web` 是主机的或仓库的首页。 */
 async function api(path, { values, web, body }, signal) {
@@ -237,11 +237,12 @@ serve({
 ## 时限和出错
 
 - 60 秒。自己的网络请求定短一些（`github` 是 25 秒），超时才说得出原因。
-- 没有令牌、令牌过期、权限不够回 `-32004`：界面上写「未设置令牌」或「令牌已过期」，给出填令牌的按钮。仓库不存在回 `-32012`。
+- 没有令牌、令牌过期回 `-32004`，权限不够回 `-32013`：界面上写明原因，给出填令牌的按钮。前一种这个主机名都先不再问，后一种只是这个仓库的这个方法，别的照样来。仓库不存在回 `-32012`。
 - 已经有打开着的合并请求回 `-32014`，kuaid 会再问一次 `forge.requests`，告诉用户是哪一个。
 - 限流了回 `-32006`，`data.retry_ms` 写多久以后再来（SDK 是 `fail("…", { code: codes.BUSY, retry: 30000 })`），不知道就写 0。到时候之前 kuaid 不再来问。
 - 读到的 kuaid 留 60 秒，几端同时看、来回切换不会多问；没读成的也歇 60 秒，这期间显示上次读到的和原因。用户点了刷新的马上问。
 - 主机设了代理时，环境变量里有 `HTTPS_PROXY` 这些，见 [protocol.md](protocol.md#起进程)。令牌只发给填的那个地址，跟着跳转时不要带到别处去。
+- `web` 照仓库的远程写的来，清单 `hosts` 里的站点总是 https。自己搭的可能是 http，服务器再跳到 https：带着令牌问之前先不带令牌问一次，跳的话改问 https，见 `github` 的 `http.js`。
 
 ```json
 {"jsonrpc": "2.0", "id": 6, "method": "forge.test", "params": {

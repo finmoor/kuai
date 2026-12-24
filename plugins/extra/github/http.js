@@ -36,32 +36,57 @@ function authorization(token = "") {
   return text ? { Authorization: `Bearer ${text}` } : {};
 }
 
-/** 限流了是还要等多少毫秒，没限流是 undefined。GitHub、GitLab 的请求头只差开头的 `x-`。 */
-function resting(status, headers, now = Date.now()) {
+/** 请求头里写着要等多少毫秒，没写是 undefined。GitHub、GitLab 的只差开头的 `x-`。 */
+function told(headers, now) {
   const read = (name) => {
     const text = headers.get(name) ?? headers.get(`x-${name}`);
     return text === null || !Number.isFinite(Number(text)) ? undefined : Number(text);
   };
   const after = read("retry-after");
-  const spent = read("ratelimit-remaining") === 0;
-  if (status !== 429 && !(status === 403 && (after !== undefined || spent))) return undefined;
   if (after !== undefined) return after * 1000;
+  if (read("ratelimit-remaining") !== 0) return undefined;
   const reset = read("ratelimit-reset");
-  return spent && reset ? Math.max(reset * 1000 - now, 1000) : REST;
+  return reset ? Math.max(reset * 1000 - now, 1000) : REST;
+}
+
+/** 限流了是还要等多少毫秒，没限流是 undefined。`said`：内容里写明了限流，GitHub 的 GraphQL 这时回的是 200。 */
+function resting(status, headers, { said = false, now = Date.now() } = {}) {
+  const wait = told(headers, now);
+  if (said || status === 429) return wait ?? REST;
+  return status === 403 ? wait : undefined;
+}
+
+/** 不用防人偷听的：这台机器自己。 */
+const LOCAL = /^(127(\.\d+){3}|localhost|\[::1\])$/;
+/** 明文的站点 → 实际问哪个 */
+const moved = new Map();
+
+/** 服务器把 http 跳到 https 的，一开始就问 https：带着令牌去问就明文发出去了，先不带令牌问一次。 */
+async function secured(url, signal) {
+  if (url.protocol !== "http:" || LOCAL.test(url.hostname)) return url;
+  if (!moved.has(url.origin)) {
+    const reply = await fetch(url, { headers: { "User-Agent": "kuai-plugin" }, redirect: "manual", signal });
+    await reply.body?.cancel();
+    const to = new URL(reply.headers.get("location") ?? url, url);
+    moved.set(url.origin, to.protocol === "https:" && to.hostname === url.hostname ? to.origin : url.origin);
+  }
+  return new URL(url.pathname + url.search, moved.get(url.origin));
 }
 
 const limited = (host, retry) => fail(`${host} 限制了请求频率，请稍后重试`, { code: codes.BUSY, en: `${host} is limiting requests. Try again later`, retry });
 
 /**
- * 问一次，回 `{status, body}`：`body` 是解析好的 JSON，不是 JSON 的是 undefined。连不上、没回答、限流了抛错，别的
- * 状态码自己看。
+ * 问一次，回 `{status, headers, body}`：`body` 是解析好的 JSON，不是 JSON 的是 undefined。连不上、没回答、限流了抛错，
+ * 别的状态码自己看。
  */
 async function call(url, { method = "GET", headers = {}, body, signal, wait = WAIT } = {}) {
   const timeout = AbortSignal.timeout(wait);
+  const ended = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let at = new URL(url);
   let reply;
   let text;
   try {
+    if (headers.Authorization) at = await secured(at, ended);
     for (let hop = 0; ; hop += 1) {
       reply = await fetch(at, {
         method,
@@ -69,7 +94,7 @@ async function call(url, { method = "GET", headers = {}, body, signal, wait = WA
         body: body && JSON.stringify(body),
         // 自己跟：POST 跟着跳转会变成 GET，令牌也不能带到别的地址去
         redirect: "manual",
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        signal: ended,
       });
       const to = reply.status >= 300 && reply.status < 400 && reply.headers.get("location");
       if (!to) break;
@@ -94,7 +119,7 @@ async function call(url, { method = "GET", headers = {}, body, signal, wait = WA
   try {
     answer = JSON.parse(text);
   } catch {}
-  return { status: reply.status, body: answer };
+  return { status: reply.status, headers: reply.headers, body: answer };
 }
 
-module.exports = { address, authorization, call, limited, resting, REST, wrong };
+module.exports = { address, authorization, call, limited, resting, wrong };
