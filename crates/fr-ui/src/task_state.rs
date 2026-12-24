@@ -14,7 +14,7 @@ use fr_core::tf;
 use futures::StreamExt as _;
 use gpui_kit::*;
 
-use crate::app_state::AppState;
+use crate::app_state::{AppState, ConnStatus};
 use crate::mapping::Notice;
 
 /// 一台主机上的任务，这次运行里读到的。
@@ -274,9 +274,14 @@ impl AppState {
             .collect()
     }
 
-    /// 主机 `key` 现在连着的连接；没连着是 None。
+    /// 主机 `key` 现在连着的连接；没连着是 None。和 [`AppState::status`] 说的一致：刚连上、还没登记进 `links`
+    /// 的那一下也给，不然界面写着连上了、点了却说「主机未连接」。
     pub fn live_conn(&self, key: &str) -> Option<Arc<Connection>> {
-        self.links.get(key).filter(|conn| conn.is_alive()).cloned()
+        let linked = self.links.get(key).filter(|conn| conn.is_alive()).cloned();
+        linked.or_else(|| match self.status(key) {
+            ConnStatus::Ready(conn) => Some(conn),
+            _ => None,
+        })
     }
 
     /// 终端 `term`（主机 `key` 上的）是哪个任务的哪一次运行。已经结束、转成了普通会话的不算。
@@ -289,7 +294,7 @@ impl AppState {
     }
 
     fn task_conn(&self, key: &str, cx: &mut Context<Self>) -> Option<Arc<Connection>> {
-        let conn = self.links.get(key).filter(|conn| conn.is_alive()).cloned();
+        let conn = self.live_conn(key);
         if conn.is_none() {
             let text = tf!("{name} 未连接，无法修改。", name = self.machine_name(key));
             cx.emit(Notice::Warning(text.into()));
@@ -327,7 +332,7 @@ impl AppState {
         ops: Vec<TaskOp>,
         cx: &mut Context<Self>,
     ) -> Task<Result<TaskFile, String>> {
-        let Some(conn) = self.links.get(key).filter(|conn| conn.is_alive()).cloned() else {
+        let Some(conn) = self.live_conn(key) else {
             return Task::ready(Err(tr("主机未连接").to_string()));
         };
         let key = key.to_string();
@@ -428,10 +433,10 @@ impl AppState {
             Some(_) => !refresh,
             None => false,
         };
-        if skip || !program.lists_models() || self.live_conn(machine).is_none() {
+        if skip || !program.lists_models() {
             return;
         }
-        let Some(conn) = self.links.get(machine).filter(|c| c.is_alive()).cloned() else {
+        let Some(conn) = self.live_conn(machine) else {
             return;
         };
         let read = conn.task_models(&ModelAsk { command, refresh });
@@ -479,15 +484,10 @@ impl AppState {
         let fresh = self.tasks.trust.get(key).is_some_and(|look| {
             look.asking || look.at.is_some_and(|at| at.elapsed() < TRUST_STALE)
         });
-        if fresh || self.live_conn(&key.machine).is_none() {
+        if fresh {
             return;
         }
-        let Some(conn) = self
-            .links
-            .get(&key.machine)
-            .filter(|c| c.is_alive())
-            .cloned()
-        else {
+        let Some(conn) = self.live_conn(&key.machine) else {
             return;
         };
         let ask = conn.task_trust(&key.ask(false));
@@ -525,12 +525,7 @@ impl AppState {
         key: &TrustKey,
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<Option<bool>>> {
-        let Some(conn) = self
-            .links
-            .get(&key.machine)
-            .filter(|c| c.is_alive())
-            .cloned()
-        else {
+        let Some(conn) = self.live_conn(&key.machine) else {
             return Task::ready(Err(anyhow::anyhow!(tr("主机未连接"))));
         };
         let grant = conn.task_trust(&key.ask(true));
@@ -559,7 +554,7 @@ impl AppState {
         key: &str,
         run: &str,
     ) -> Option<futures::future::BoxFuture<'static, anyhow::Result<Vec<u8>>>> {
-        let conn = self.links.get(key).filter(|conn| conn.is_alive())?;
+        let conn = self.live_conn(key)?;
         Some(conn.task_screen(run))
     }
 
@@ -571,7 +566,7 @@ impl AppState {
         index: u32,
     ) -> Option<futures::future::BoxFuture<'static, anyhow::Result<fr_core::steps::StepOutput>>>
     {
-        let conn = self.links.get(key).filter(|conn| conn.is_alive())?;
+        let conn = self.live_conn(key)?;
         Some(conn.task_step(run, index))
     }
 
@@ -581,7 +576,7 @@ impl AppState {
         key: &str,
         run: &str,
     ) -> Option<futures::future::BoxFuture<'static, anyhow::Result<String>>> {
-        let conn = self.links.get(key).filter(|conn| conn.is_alive())?;
+        let conn = self.live_conn(key)?;
         Some(conn.task_continue(run))
     }
 
@@ -599,7 +594,7 @@ impl AppState {
 
     /// 再问一遍常驻进程的情况（主机页显示着、改了开机时启动、任务个数变了时）。
     pub fn refresh_daemon(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some(conn) = self.links.get(key).filter(|conn| conn.is_alive()).cloned() else {
+        let Some(conn) = self.live_conn(key) else {
             return;
         };
         if !self.tasks.asking.insert(key.to_string()) {
