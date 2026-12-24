@@ -127,11 +127,13 @@ pub enum Go {
     Tasks,
     /// 右边显示着定时任务时，在左边一栏选了会话、新建了会话：右边换回会话
     Sessions,
-    /// 到任务页看任务 `task` 的一次运行（从搜索结果打开的）
+    /// 到任务页看任务 `task` 的一次运行，会话 `term` 显示成对话，在里面找什么、停在哪一条（从搜索结果
+    /// 打开的）
     Run {
-        machine: String,
         task: String,
         run: String,
+        term: TermId,
+        find: (String, String),
     },
     /// 到「管理此主机 → AI 程序」改程序 `program` 的「画面和操作」由谁提供
     Provider { program: String },

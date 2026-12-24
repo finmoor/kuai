@@ -6,6 +6,10 @@ publish.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# 界面测试核对用的取数
+test-support = ["fr-chat/test-support"]
+
 [dependencies]
 fr-core.workspace = true
 fr-front.workspace = true

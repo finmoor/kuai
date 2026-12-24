@@ -50,3 +50,4 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 fr-term = { workspace = true, features = ["test-support"] }
 # 读对话输入框里的字
 fr-chat = { workspace = true, features = ["test-support"] }
+fr-tasks = { workspace = true, features = ["test-support"] }

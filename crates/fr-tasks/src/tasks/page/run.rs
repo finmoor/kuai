@@ -28,7 +28,7 @@ use gpui_kit::*;
 use super::super::{host_now, text};
 use super::{
     HEAD_HEIGHT, TaskPage, TaskPageEvent, kept_worktree, link_text, own_chat, place_name,
-    run_state, tone_color,
+    run_state, talk_id, tone_color,
 };
 
 /// 窄于这么多，左边一栏改成顶上一排
@@ -127,6 +127,8 @@ impl TaskPage {
         let begun = steps[core].state != "wait";
         let (at, picked) = match old {
             Some(look) if look.picked || look.at == core && begun => (look.at, look.picked),
+            // 从「搜索对话」来的看对话
+            _ if self.find_next.is_some() => (core, true),
             _ => (first, false),
         };
         let at = at.min(steps.len() - 1);
@@ -293,6 +295,9 @@ impl TaskPage {
         let ended = run.ended.is_some();
         let chatting = ended && own_chat(run, machine).is_some_and(|id| board.row(&id).is_some());
         let open = chatting || run.enterable(state);
+        // 结束了的：存下的画面和对话能切换着看
+        let switch = (ended && !open && self.on_core() && run.switches())
+            .then(|| self.wants_talk(machine, run, cx));
         // 没选仓库的：会话页按仓库分组，放不进去，运行只在这里看
         let can_detach = open && !task.in_task_dir() && task_run::is_ai(task, run);
         let moves: SharedString = match (chatting, task.stays()) {
@@ -347,6 +352,17 @@ impl TaskPage {
             .when(!answers.is_empty(), |head| {
                 head.child(render_answers(answers))
             })
+            .children(switch.map(|chat| {
+                let (icon, tip) = match chat {
+                    true => (IconName::SquareTerminal, tr("切换到终端")),
+                    false => (IconName::MessageSquare, tr("切换到对话")),
+                };
+                ui::head_button("task-run-talk", icon, false, cx)
+                    .test_support()
+                    .aria_label(tip)
+                    .tooltip(move |window, cx| ui::tip(tip, window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_talk(window, cx)))
+            }))
             .when(can_detach, |head| {
                 head.child(
                     Button::new("task-run-detach")
@@ -396,7 +412,7 @@ impl TaskPage {
             None => self.render_core(machine, task, run, &steps, state, window, cx),
         };
         // 运行内容有终端、对话、画面可看
-        let seen = open || run.screen && ended;
+        let seen = open || ended && (run.screen || run.talk().is_some());
         let body = match (steps.is_empty(), slim(self.width.get())) {
             (true, _) => v_flex(),
             (_, true) => v_flex().child(self.render_strip(&steps, look, seen, cx)),
@@ -756,8 +772,10 @@ impl TaskPage {
         let host = self.app.read(cx).machine_name(machine).to_string();
         let live = (self.app.read(cx).task_book(machine)).is_some_and(|book| book.live);
         let ended = run.ended.is_some();
-        let chat = (self.chat.as_ref())
-            .filter(|chat| ended && own_chat(run, machine).as_ref() == Some(&chat.id));
+        let chat = (self.chat.as_ref()).filter(|chat| match ended {
+            true => own_chat(run, machine).as_ref() == Some(&chat.id),
+            false => self.chat_live.as_ref() == Some(&chat.id),
+        });
         if let Some(chat) = chat {
             return div()
                 .flex_1()
@@ -787,7 +805,13 @@ impl TaskPage {
         // 命令的没有可继续的，只在工作树留着时有横幅
         let banner = (ended && (task_run::is_ai(task, run) || kept_worktree(run).is_some()))
             .then(|| self.render_ended_banner(machine, task, run, cx));
+        let talk = (self.talk.as_ref())
+            .filter(|talk| talk.id == talk_id(machine, run))
+            .filter(|talk| talk.view.read(cx).transcript_ready());
         let body = match self.screen.as_ref().map(|shown| shown.view.as_ref()) {
+            _ if talk.is_some() => screen_frame(border, bg)
+                .children(talk.map(|talk| talk.view.clone()))
+                .into_any_element(),
             _ if !run.screen || !ended => {
                 let mine = steps.iter().find(|one| one.part == "run");
                 let said = match mine {
@@ -842,7 +866,20 @@ impl TaskPage {
             })
             .filter(|id| self.board.read(cx).row(id).is_some());
         let note = front::ended_note(task, run);
+        let talk = (run.talk().is_some()).then(|| (talk_id(machine, run), task.name.clone()));
         ui::banner("task-run-ended", icon, tr("已结束"), note, cx)
+            .children(talk.map(|(talk, title)| {
+                Button::new("task-run-export")
+                    .small()
+                    .ghost()
+                    .label(tr("导出…"))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(TaskPageEvent::Export {
+                            talk: talk.clone(),
+                            title: title.clone(),
+                        })
+                    }))
+            }))
             .children(tree.map(|entry| {
                 Button::new("task-run-tree")
                     .small()

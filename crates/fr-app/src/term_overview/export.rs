@@ -1,4 +1,4 @@
-//! 「导出对话」对话框：选格式、文件名，在这台电脑上选存到哪。会话的右键菜单、归档页都从这里开；
+//! 「导出对话」对话框：选格式、文件名，在这台电脑上选存到哪。会话的右键菜单、归档页、结束了的运行都从这里开；
 //! 内容由主机的 kuaid 写好（`chat.export`）。
 
 use fr_channel::Connection;
@@ -10,7 +10,7 @@ use super::*;
 
 struct ExportChat {
     conn: Arc<Connection>,
-    /// 会话的编号；归档的带 [`fr_core::protocol::ARCHIVE_TERM`]
+    /// 会话的编号；归档的带 [`fr_core::protocol::ARCHIVE_TERM`]，运行的带 [`fr_core::protocol::RUN_TERM`]
     term: String,
     formats: Vec<Format>,
     picked: usize,
@@ -22,7 +22,7 @@ struct ExportChat {
 
 impl TermOverview {
     /// 「导出对话…」：`title` 是会话的名字，当默认的文件名。
-    pub(super) fn export_chat(
+    pub(crate) fn export_chat(
         &mut self,
         machine: &str,
         term: &str,
