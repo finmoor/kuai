@@ -227,7 +227,7 @@
         ]
       },
       "path": "plugins/extra/git-publish",
-      "digest": "5f49fa8e7272a3c71370a2e0a1815c5d9e389137ed0a60798422af232f1b61b7",
+      "digest": "36358f1eb66ac878084fd1da9ae2a8cc51b92279774a75e096e68ecf9047ec42",
       "updated": "2026-12-23"
     },
     {
@@ -254,7 +254,7 @@
         ]
       },
       "path": "plugins/extra/github",
-      "digest": "af7c29ebd29dc367cab26bb135cfe1424453e33d8c8bfa448d353a0cd6993f06",
+      "digest": "7506b989ccec03187fb052e843113fc7b443acd7b107d2b6e2708d3c36f650b8",
       "updated": "2026-12-23"
     },
     {
@@ -281,7 +281,7 @@
         ]
       },
       "path": "plugins/extra/gitlab",
-      "digest": "73f025da8f93855e001f1d0993308447636fc48358786daf56b236deb2864311",
+      "digest": "c9d6a2e39cd4280c60c1755c4483d835da7bbcc7af98405217aa1a231b021542",
       "updated": "2026-12-23"
     },
     {

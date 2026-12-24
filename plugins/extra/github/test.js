@@ -10,7 +10,7 @@ const test = require("node:test");
 
 const { stand } = require("../../sdk/stand.js");
 const { apis } = require("./main.js");
-const { resting } = require("./http.js");
+const { call, resting } = require("./http.js");
 
 const SHA = "a".repeat(40);
 const PLAIN = { number: 1, title: "x", url: "u", state: "OPEN", isDraft: false, updatedAt: "2026-12-20T00:00:00Z", headRefName: "x", headRefOid: SHA, baseRefName: "main", isCrossRepository: false, reviewDecision: null, author: null, headRepositoryOwner: { login: "team" }, reviewRequests: { totalCount: 0 }, latestOpinionatedReviews: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: null } }] } };
@@ -114,11 +114,16 @@ test("登录的是谁；没令牌、过期、权限不够、限流、不是 GitH
   answer = [200, { data: { repository: null }, errors: [{ type: "NOT_FOUND", message: "Could not resolve" }] }];
   assert.equal((await fails("requests")).code, -32012);
   answer = [200, { data: { repository: null }, errors: [{ type: "FORBIDDEN", message: "Resource protected by organization SAML enforcement" }] }];
-  assert.match((await fails("requests")).message, /权限不足：Resource protected/);
+  const saml = await fails("requests");
+  assert.deepEqual([saml.code, saml.message], [-32013, "令牌的权限不足：Resource protected by organization SAML enforcement"]);
   answer = [200, { data: { repository: { c0: { statusCheckRollup: null } } }, errors: [{ type: "FORBIDDEN", message: "Resource not accessible by personal access token" }] }];
-  assert.equal((await fails("checks", { commits: [SHA] })).code, -32004);
-  answer = [200, { errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] }];
-  assert.deepEqual((await fails("requests")).data.retry_ms, 60_000);
+  assert.equal((await fails("checks", { commits: [SHA] })).code, -32013);
+  const spent = [200, { errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] }];
+  answer = spent;
+  assert.equal((await fails("requests")).data.retry_ms, 60_000);
+  answer = [...spent, { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": String(Math.round(Date.now() / 1000) + 1800) }];
+  const wait = (await fails("requests")).data.retry_ms;
+  assert.ok(wait > 1_790_000 && wait <= 1_801_000, String(wait));
   answer = [429, { message: "slow down" }, { "Retry-After": "30" }];
   const slow = await fails("requests");
   assert.deepEqual([slow.code, slow.data.retry_ms], [-32006, 30_000]);
@@ -144,7 +149,7 @@ test("创建：草稿、已经有了、没有新提交、权限不够", async (t
   answer = [422, { message: "Validation Failed", errors: [{ message: "No commits between main and feat/login" }] }];
   assert.equal((await ask("create", wanted)).error.message, "创建失败：No commits between main and feat/login");
   answer = [403, { message: "Resource not accessible by personal access token" }];
-  assert.equal((await ask("create", wanted)).error.code, -32004);
+  assert.equal((await ask("create", wanted)).error.code, -32013);
 });
 
 test("改过名的仓库跟着跳转：还是 POST，内容和令牌都带着", async (t) => {
@@ -168,6 +173,11 @@ test("接口在哪", () => {
   assert.deepEqual(at("https://github.com/team/app"), ["https://api.github.com", "https://api.github.com/graphql"]);
   assert.deepEqual(at("https://github.com/team/app", "https://api.github.com/"), ["https://api.github.com", "https://api.github.com/graphql"]);
   assert.deepEqual(at("https://corp.ghe.com/team/app"), ["https://api.corp.ghe.com", "https://api.corp.ghe.com/graphql"]);
+  // 远程、接口地址写成 http 的，令牌也不明文发出去
+  assert.deepEqual(at("http://github.com/team/app"), ["https://api.github.com", "https://api.github.com/graphql"]);
+  assert.deepEqual(at("http://github.com/team/app", "http://api.github.com"), ["https://api.github.com", "https://api.github.com/graphql"]);
+  assert.deepEqual(at("http://corp.ghe.com/team/app"), ["https://api.corp.ghe.com", "https://api.corp.ghe.com/graphql"]);
+  assert.deepEqual(at("http://github.com.example.com/a/b")[0], "http://github.com.example.com/api/v3");
   const own = ["https://git.example.com/api/v3", "https://git.example.com/api/graphql"];
   for (const api of [undefined, "https://git.example.com", "https://git.example.com/api/v3/", "https://git.example.com/api/graphql"]) {
     assert.deepEqual(at("https://git.example.com/team/app", api), own, api);
@@ -176,12 +186,32 @@ test("接口在哪", () => {
   assert.throws(() => apis("https://me:pw@git.example.com", "https://git.example.com/a/b"), /不能带账号和密码/);
 });
 
+test("服务器把 http 跳到 https 的：令牌只发给 https；不跳的照 http 问", async (t) => {
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async (url, { method = "GET", headers }) => {
+    const { href, protocol, hostname } = new URL(url);
+    seen.push([method, href, headers.Authorization]);
+    if (protocol === "http:" && hostname === "git.example.com") return new Response(null, { status: 301, headers: { location: href.replace("http:", "https:") } });
+    return Response.json({ ok: true });
+  });
+  const ask = (host) => call(`http://${host}/api/graphql`, { method: "POST", headers: { Authorization: "Bearer x" }, body: {} });
+  for (const host of ["git.example.com", "plain.example.com"]) {
+    for (const _ of [1, 2]) assert.deepEqual((await ask(host)).body, { ok: true });
+    const [first, ...then] = seen.splice(0);
+    assert.deepEqual(first, ["GET", `http://${host}/api/graphql`, undefined]);
+    const to = `${host.startsWith("git") ? "https" : "http"}://${host}/api/graphql`;
+    assert.deepEqual(then, Array(2).fill(["POST", to, "Bearer x"]));
+  }
+});
+
 test("限流要等多久", () => {
-  const wait = (status, headers) => resting(status, new Headers(headers), 1_000_000);
+  const wait = (status, headers, said) => resting(status, new Headers(headers), { said, now: 1_000_000 });
   assert.equal(wait(429, {}), 60_000);
   assert.equal(wait(429, { "Retry-After": "5" }), 5_000);
   assert.equal(wait(403, { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1030" }), 30_000);
   assert.equal(wait(403, { "RateLimit-Remaining": "0", "RateLimit-Reset": "999" }), 1_000);
   assert.equal(wait(403, { "X-RateLimit-Remaining": "10" }), undefined);
   assert.equal(wait(200, { "X-RateLimit-Remaining": "0" }), undefined);
+  assert.equal(wait(200, { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "2800" }, true), 1_800_000);
+  assert.equal(wait(200, {}, true), 60_000);
 });

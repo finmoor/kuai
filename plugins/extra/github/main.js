@@ -3,22 +3,23 @@
 "use strict";
 
 const { codes, fail, run, serve } = require("./kuai.js");
-const { address, authorization, call, limited, REST } = require("./http.js");
+const { address, authorization, call, limited, resting } = require("./http.js");
 
 /** 从 GitHub CLI 取来的登录留多久，毫秒。 */
 const KEPT = 5 * 60_000;
 
-/** 接口在哪：没填的照网页的主机名。 */
+/** 接口在哪：没填的照网页的主机名。GitHub 自己的站点一律 https，令牌不明文发出去。 */
 function apis(api, web) {
-  const { origin, protocol, hostname } = new URL(web);
+  const { origin, hostname } = new URL(web);
   let rest = `${origin}/api/v3`;
   if (api?.trim()) {
     rest = address(api);
     // 只填了站点的
     if (rest === origin && hostname !== "github.com") rest = `${origin}/api/v3`;
   } else if (hostname === "github.com" || hostname.endsWith(".ghe.com")) {
-    rest = `${protocol}//api.${hostname}`;
+    rest = `https://api.${hostname}`;
   }
+  rest = rest.replace(/^http:(?=\/\/([^/]+\.)?(github|ghe)\.com(\/|$))/, "https:");
   rest = rest.replace(/\/graphql$/, "/v3").replace(/^(https?:\/\/api\.[^/]+)\/v3$/, "$1");
   return { rest, graphql: rest.endsWith("/v3") ? rest.replace(/v3$/, "graphql") : `${rest}/graphql` };
 }
@@ -28,7 +29,7 @@ const logins = new Map();
 
 const unset = () => fail("未设置令牌，此主机上的 GitHub CLI 也未登录", { code: codes.LOGIN, en: "No token set, and GitHub CLI on this host is not signed in" });
 const expired = () => fail("令牌无效或已过期", { code: codes.LOGIN, en: "The token is invalid or has expired" });
-const refused = (why) => fail(`令牌的权限不足：${why}`, { code: codes.LOGIN, en: `The token lacks permission: ${why}` });
+const refused = (why) => fail(`令牌的权限不足：${why}`, { code: codes.DENIED, en: `The token lacks permission: ${why}` });
 
 /** GitHub CLI 在 `host` 上的登录；没装、没登录抛 `LOGIN`。 */
 async function signedIn(host, signal) {
@@ -66,11 +67,11 @@ async function client(values, web, signal) {
   };
   return {
     async ask(query, variables) {
-      const { status, body } = await checked(graphql, { query, variables });
+      const { status, headers, body } = await checked(graphql, { query, variables });
       const errors = body.errors ?? [];
       const said = errors[0]?.message ?? body.message;
       if (errors.some((err) => err.type === "RATE_LIMITED") || (status === 403 && /rate limit/i.test(said))) {
-        throw limited(new URL(graphql).host, REST);
+        throw limited(new URL(graphql).host, resting(status, headers, { said: true }));
       }
       if (body.data) return { data: body.data, errors };
       if (status === 403) throw refused(said);

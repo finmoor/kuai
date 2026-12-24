@@ -127,6 +127,16 @@ else process.exit(1);"#;
         (&json!("unset"), &json!(host))
     );
     assert!(err.contains("未指定"), "{err}");
+    // 远程写成 http 的公开站点照 https 问：令牌不明文发出去
+    git(&home.dir, &["init", "-q", "plain"]);
+    let plain = home.dir.join("plain");
+    git(
+        &plain,
+        &["remote", "add", "origin", "http://github.com/team/app.git"],
+    );
+    let there = plain.to_string_lossy();
+    let (got, _) = troubled(&home, &["forge", "requests", "--repo", &there]);
+    assert_eq!(got["place"]["web"], "https://github.com/team/app");
     home.kuai(&["forge", "set", &host, "--forge", "github"]);
     assert_eq!(troubled(&home, &requests).0["trouble"]["why"], "plain");
     // 装上就由它接着做，不用重新指定
@@ -275,6 +285,55 @@ else process.exit(1);"#;
 }
 
 #[test]
+fn 没有权限的_只歇那个仓库的那件事() {
+    let Some(home) = Home::new() else { return };
+    let no =
+        |said: &str| json!({ "data": {}, "errors": [{ "type": "FORBIDDEN", "message": said }] });
+    let server = Server::new(move |asked| {
+        let query = asked.body["query"].as_str().unwrap_or_default();
+        let answer = match asked.body["variables"]["owner"].as_str() {
+            Some("closed") => no("Resource protected by organization SAML enforcement"),
+            _ if !query.contains("pullRequests") => no("Resource not accessible"),
+            _ => json!({ "data": { "repository": { "pullRequests": {
+                "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": [pull(12, "新的")],
+            } } } }),
+        };
+        (200, answer)
+    });
+    let host = server.url.strip_prefix("http://").unwrap().to_string();
+    let repo = app(&home, &server.url);
+    git(&home.dir, &["init", "-q", "other"]);
+    let other = home.dir.join("other");
+    let url = format!("{}/closed/app.git", server.url);
+    git(&other, &["remote", "add", "origin", &url]);
+    let other = other.to_string_lossy();
+    home.add("github");
+    home.kuai(&["forge", "set", &host, "--forge", "github", "token=ghp_x"]);
+
+    let refused = |args: &[&str], why: &str| {
+        let (got, err) = troubled(&home, args);
+        assert_eq!(got["trouble"]["why"], "expired", "{got}");
+        assert!(err.contains(&format!("权限不足：{why}")), "{err}");
+    };
+    let checks = ["forge", "checks", "--repo", &repo];
+    refused(&checks, "Resource not accessible");
+    refused(
+        &["forge", "requests", "--repo", &other],
+        "Resource protected",
+    );
+    count(&server);
+    // 一分钟内不再问的只有它们自己
+    refused(&checks, "Resource not accessible");
+    assert_eq!(count(&server), 0);
+    for state in ["open", "closed"] {
+        let got = home.json(&["forge", "requests", "--repo", &repo, "--state", state]);
+        assert_eq!(got["requests"][0]["id"], "#12", "{got}");
+    }
+    let board = home.json(&["forge", "list"]);
+    assert!(board["sites"][0]["trouble"].is_null(), "{board}");
+}
+
+#[test]
 fn 托管平台_gitlab() {
     let Some(mut home) = Home::new() else { return };
     // 主机上装着 GitLab CLI，没登录
@@ -283,7 +342,7 @@ fn 托管平台_gitlab() {
         let token = (asked.headers.lines())
             .find_map(|line| line.strip_prefix("authorization: bearer "))
             .unwrap_or_default();
-        if token == "glpat-old" {
+        if token == "glpat-old" || token == "glpat-cli" {
             return (401, json!({ "message": "401 Unauthorized" }));
         }
         if asked.line == "GET /api/v4/user" {
@@ -318,6 +377,11 @@ fn 托管平台_gitlab() {
     assert!(set(&["--forge", "gitlab", "nope=1"]).2.contains("nope"));
     assert!(set(&["--forge", "gitlab"]).0);
     assert_eq!(troubled(&home, &requests).0["trouble"]["why"], "token");
+    // 照提示去登录了 GitLab CLI：马上就用得上
+    let script = "bin/node_modules/fake-glab/cli.js";
+    home.write(script, "console.log('glpat-cli');");
+    let (_, err) = troubled(&home, &[&requests[..], &["--refresh"]].concat());
+    assert!(err.contains("令牌无效或已过期"), "{err}");
     assert!(set(&["token=glpat-old"]).0);
     let (got, err) = troubled(&home, &requests);
     assert_eq!(got["trouble"]["why"], "expired");

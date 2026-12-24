@@ -544,7 +544,8 @@ fn 步骤_git_publish() {
         (&run["branch"], &json!("main"), &json!(true))
     );
     // 已经有了的：不算失败，指到那一个
-    home.kuai(&["task", "set", "更新依赖", "--after", "publish target=main"]);
+    let publish = "publish target=main title=\"- 依赖\"";
+    home.kuai(&["task", "set", "更新依赖", "--after", publish]);
     let run = work.done(&work.start("更新依赖"));
     let step = &run["steps"][1];
     assert_eq!(
@@ -555,6 +556,11 @@ fn 步骤_git_publish() {
         ),
         "{run}"
     );
+    let title = home.wait("再创建一次", || {
+        let asked = server.next("再创建一次");
+        (asked.line.ends_with("/pulls")).then(|| asked.body["title"].to_string())
+    });
+    assert!(title.starts_with("\"- 依赖"), "{title}");
 
     // 没有改动的跳过，这次运行照样算成
     let idle = [

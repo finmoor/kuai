@@ -309,6 +309,12 @@ pub fn forge_of(offers: &[Offer], picked: &BTreeMap<String, String>, host: &str)
         })
 }
 
+/// 主机 `host` 是不是公开的站点（自带的几家和插件清单 `hosts` 写着的）。
+pub fn public(offers: &[Offer], host: &str) -> bool {
+    let is = |forge: &Forge| (forge.def.hosts.iter()).any(|one| one.eq_ignore_ascii_case(host));
+    Forge::all(offers).iter().any(is)
+}
+
 /// 主机 `machine`（它的标识）上能选的几种平台，照列的先后。
 pub fn forges_on(machine: &str) -> Vec<Forge> {
     Forge::all(&crate::program::offers(machine))
@@ -344,19 +350,25 @@ pub struct Web {
     pub name: String,
     /// 仓库首页，末尾不带 `/`
     pub base: String,
+    /// `base` 是 http 还是 https 是猜的：ssh 的地址看不出来
+    pub guessed: bool,
 }
 
 /// 从远程地址推出网页。认三种写法：`git@主机:组/仓库.git`、`ssh://git@主机:端口/组/仓库.git`、
 /// `https://主机/组/仓库.git`。ssh 的端口不是网页的端口，丢掉；本机路径、`file://` 没有网页。
 pub fn web(url: &str) -> Option<Web> {
     let url = url.trim();
+    let mut guessed = true;
     let (scheme, host, path) = if let Some((scheme, rest)) = url.split_once("://") {
         let scheme = scheme.to_ascii_lowercase();
         let (authority, path) = rest.split_once('/')?;
         // 去掉地址里的账号、密码
         let host = authority.rsplit('@').next()?;
         match scheme.as_str() {
-            "http" | "https" => (scheme, host.to_string(), path),
+            "http" | "https" => {
+                guessed = false;
+                (scheme, host.to_string(), path)
+            }
             "ssh" | "git" | "git+ssh" | "ssh+git" => {
                 ("https".to_string(), without_port(host).to_string(), path)
             }
@@ -391,6 +403,7 @@ pub fn web(url: &str) -> Option<Web> {
         owner: owner.to_string(),
         name: name.to_string(),
         base: format!("{scheme}://{host}/{}", encode_path(path)),
+        guessed,
     })
 }
 

@@ -174,9 +174,9 @@ pub enum ForgeCmd {
     Create {
         #[command(flatten)]
         at: ForgeRepo,
-        #[arg(long, value_name = trc("参数名", "文字"), help = tr("默认为提交说明的首行；有多个提交时为分支名"))]
+        #[arg(long, value_name = trc("参数名", "文字"), allow_hyphen_values = true, help = tr("默认为提交说明的首行；有多个提交时为分支名"))]
         title: Option<String>,
-        #[arg(long, value_name = trc("参数名", "文字"), help = tr("描述；- 表示从标准输入读取"))]
+        #[arg(long, value_name = trc("参数名", "文字"), allow_hyphen_values = true, help = tr("描述；- 表示从标准输入读取"))]
         body: Option<String>,
         #[arg(long, value_name = trc("参数名", "分支"), help = tr("来源分支，默认为当前分支"))]
         source: Option<String>,
