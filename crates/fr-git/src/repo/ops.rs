@@ -206,6 +206,7 @@ impl RepoView {
         self.op_progress = None;
         self.op_live = None;
         self.op_cancel = None;
+        self.op_queued = false;
         // 先收进「最近的操作」：下面的通知要带「查看输出」时认的是它
         self.output.finish();
         self.changes.mark_stale();
@@ -403,15 +404,32 @@ impl RepoView {
         self.op_writing = Some(writing);
         self.op_progress = None;
         self.op_cancel = Some(cancel_tx);
+        self.op_queued = stopping.is_some();
         self.op_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut cancel_rx = cancel_rx.fuse();
             if let Some(stopping) = stopping {
                 // 最多等 10 秒：连接卡住、kuaid 不回话时照样往下做
                 let limit = cx
                     .background_executor()
                     .timer(std::time::Duration::from_secs(10));
-                futures::future::select(stopping, Box::pin(limit)).await;
+                let turn = futures::future::select(stopping, Box::pin(limit));
+                let dropped = futures::select_biased! {
+                    stop = cancel_rx => stop.is_ok(),
+                    _ = turn.fuse() => false,
+                };
+                // 还没轮到就取消了：什么都没做
+                if dropped {
+                    let end = write_end(None, None, true, false, was_in_progress, resuming);
+                    this.update_in(cx, |this, window, cx| {
+                        this.op_finished(end, on_done, window, cx)
+                    })
+                    .ok();
+                    return;
+                }
+                if this.update(cx, |this, _| this.op_queued = false).is_err() {
+                    return;
+                }
             }
-            let mut cancel_rx = cancel_rx.fuse();
             let mut stream = channel.repo_write(&ask).fuse();
             // 各步在活动记录里的编号，记完了没有
             let mut logged: Vec<(u64, bool)> = Vec::new();
@@ -537,7 +555,7 @@ impl RepoView {
 
     /// 取消正在进行的联网操作。只是发个信号：等那一步真的停下、状态重新读过，按钮才恢复。
     pub(crate) fn cancel_op(&mut self, cx: &mut Context<Self>) {
-        if self.op_progress.is_none() {
+        if self.op_progress.is_none() && !self.op_queued {
             return;
         }
         if let Some(cancel) = self.op_cancel.take() {
@@ -1120,8 +1138,12 @@ impl RepoView {
         let (remote_name, local) = (remote_name.as_str(), local.as_str());
         match self.refs.branches.iter().find(|b| b.name == local) {
             None => self.track_remote(local.to_string(), remote.to_string(), window, cx),
+            // 分离 HEAD 上的提交怎么办已经问过了
             Some(branch) if branch.upstream.as_deref() == Some(remote) => {
-                self.checkout_branch(local, window, cx);
+                let on = self.status.as_ref().and_then(|s| s.branch.as_deref());
+                if on != Some(local) && !self.offer_tree_holding(local, window, cx) {
+                    self.checkout_branch_now(local.to_string(), window, cx);
+                }
             }
             Some(branch) => {
                 let tracking = match &branch.upstream {

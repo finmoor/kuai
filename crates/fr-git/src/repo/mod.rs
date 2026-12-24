@@ -259,6 +259,8 @@ pub struct RepoView {
     op_live: Option<SharedString>,
     /// 往这里发一下，正在做的联网操作就停下
     op_cancel: Option<futures::channel::oneshot::Sender<()>>,
+    /// 还没开始做：等自动获取让路
+    op_queued: bool,
     /// 执行过的 git 命令和它们的结果
     activity: activity::Log,
     auto_fetch: auto_fetch::AutoFetch,
@@ -406,6 +408,7 @@ impl RepoView {
             op_progress: None,
             op_live: None,
             op_cancel: None,
+            op_queued: false,
             activity: activity::Log::default(),
             auto_fetch: auto_fetch::AutoFetch::new(cx),
             fetch: fetch_state::FetchState::default(),
@@ -474,7 +477,8 @@ impl RepoView {
                 this.connecting = false;
                 match result {
                     Ok(channel) => {
-                        this.channel = Some(channel);
+                        this.channel = Some(channel.clone());
+                        this.renew_views(channel, cx);
                         this.refresh(cx);
                         this.scan_subs(cx);
                     }
@@ -485,6 +489,20 @@ impl RepoView {
             .ok();
         }));
         cx.notify();
+    }
+
+    /// 换了连接：正看着的图片、预览对比建的时候存着旧的，给它们换上。
+    fn renew_views(&mut self, channel: Channel, cx: &mut Context<Self>) {
+        let single = self.history.single_preview();
+        let previews = [&self.changes.preview, &self.compare.preview, &single];
+        for view in previews.into_iter().flatten() {
+            view.update(cx, |view, cx| view.set_channel(channel.clone(), cx));
+        }
+        let shown = self.history.image.as_ref().map(|(_, view)| view.clone());
+        let images = [&self.changes.image, &self.compare.image, &shown];
+        for view in images.into_iter().flatten() {
+            view.update(cx, |view, cx| view.set_channel(channel.clone(), cx));
+        }
     }
 
     /// 所在的电脑（重新）连上了（断网、睡眠以后在后台连回来，见 `AppState::schedule_reconnect`）：

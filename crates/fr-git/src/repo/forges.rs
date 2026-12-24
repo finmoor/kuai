@@ -891,9 +891,12 @@ impl RepoView {
             return window.push_notification(note, cx);
         };
         let read = conn.forge_range(&self.range_ask(&line));
+        let from = (self.page, self.mode);
         self.forges.range_task = Some(cx.spawn_in(window, async move |this, cx| {
             let got = read.await;
             this.update_in(cx, |this, window, cx| match got {
+                // 等的时候去了别的页：不拉回来
+                _ if (this.page, this.mode) != from => {}
                 Ok(range) => this.compare_range(range.base, &line, file, window, cx),
                 Err(err) => this.compare_failed(err, line, file, window, cx),
             })
@@ -924,8 +927,11 @@ impl RepoView {
                     note.dismiss(window, cx);
                     let (again, file) = (line.clone(), file.clone());
                     view.update(cx, |this, cx| {
+                        let from = (this.page, this.mode);
                         this.fetch_request(&line, window, cx, move |this, window, cx| {
-                            this.compare_request(again, file, window, cx)
+                            if (this.page, this.mode) == from {
+                                this.compare_request(again, file, window, cx)
+                            }
                         })
                     })
                     .ok();

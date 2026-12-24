@@ -297,6 +297,18 @@ impl PreviewDiff {
         self.compare(cx);
     }
 
+    /// 主机重新连上，换了连接：没读到的、正读着的重读，插件画的照新的再画。
+    pub(super) fn set_channel(&mut self, channel: Channel, cx: &mut Context<Self>) {
+        self.channel = channel;
+        if let Some(Body::Only(shown)) = &mut self.body {
+            *shown = None;
+        }
+        if self.task.is_some() || matches!(self.body, Some(Body::Trouble(_))) {
+            self.reload(cx);
+        }
+        cx.notify();
+    }
+
     /// 比的是文字：增加、删除了几行。
     pub(super) fn counts(&self) -> Option<(usize, usize)> {
         match &self.body {

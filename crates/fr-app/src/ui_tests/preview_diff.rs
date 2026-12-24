@@ -276,6 +276,24 @@ async fn 本地修改里比表格_仅改动_跳到下一处_并排_查找_复制
     ui.finish(cx);
 }
 
+#[gpui_kit::test]
+async fn 读着时断线_连回来自己接着读(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let repo = changed(&ui, "again");
+    std::fs::write(repo.join("zz.png"), b"not a picture").unwrap();
+    let (handle, _) = open_changes(&ui, Ui::settings(), &repo, cx).await;
+    let app = cx.update(|cx| cx.global::<crate::windows::Shared>().app.clone());
+    in_window(cx, handle, |window, cx| {
+        crate::testkit::cut(&app, cx);
+        window.within("unstaged").click(FIRST_FILE, cx)
+    });
+    crate::testkit::until(cx, handle, "连回来以后的表格", |window, _| {
+        ready(window, SOURCE) && cell(window, 0, "table-cell-14:4").is_some()
+    })
+    .await;
+    ui.finish(cx);
+}
+
 /// 点未暂存里的第 `at` 个文件。
 async fn click_file(at: usize, handle: AnyWindowHandle, cx: &mut TestAppContext) {
     cx.wait_for(handle, WAIT, move |window, _| {

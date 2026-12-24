@@ -1567,7 +1567,8 @@ impl RepoView {
             return Some(bar.id("file-saved-only").test_support().into_any_element());
         }
         let reason = doc.and_then(|doc| doc.readonly)?;
-        Some(bar(muted, IconName::Lock, reason.into()).into_any_element())
+        let bar = bar(muted, IconName::Lock, reason.into()).id("file-readonly");
+        Some(bar.test_support().aria_label(reason).into_any_element())
     }
 
     fn render_editor(&self, doc: &TextDoc) -> AnyElement {

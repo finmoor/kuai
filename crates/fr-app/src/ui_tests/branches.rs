@@ -107,6 +107,41 @@ async fn 离开分离的_head_先列出提交_取消_新建分支留住_直接�
 }
 
 #[gpui_kit::test]
+async fn 分离时检出远程分支_只问一次(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let far = ui.dir.join("far.git");
+    let far = far.to_string_lossy().into_owned();
+    let repo = ui.git_repo("once", &[]);
+    commit(&repo, "头一个");
+    git(&repo, &["init", "-q", "--bare", &far]);
+    git(&repo, &["remote", "add", "origin", &far]);
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+    git(&repo, &["checkout", "-q", "--detach"]);
+    let line = commit(&repo, "分离时的提交");
+    let (handle, _ws) = open(&ui, &repo, cx).await;
+    // 左栏里本地的在前，远程的在后
+    let last = |window: &gpui_kit::Window| {
+        let all: Vec<_> = (window.elements().iter())
+            .filter(|one| one.visible() && one.label() == Some("main"))
+            .map(|one| one.bounds().center())
+            .collect();
+        (all.len() > 1).then(|| *all.last().unwrap())
+    };
+    until(cx, handle, "左栏里远程的 main", |window, _| {
+        last(window).is_some()
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        let at = last(window).unwrap();
+        press(window, at, MouseButton::Left, cx);
+        window.press("enter", cx);
+    });
+    choose(cx, handle, &line, ("choice", 0usize)).await;
+    wait(cx, "切到 main", |_| head(&repo) == "main").await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
 async fn 强制删除分支_列出只在它上面的提交(cx: &mut TestAppContext) {
     let ui = Ui::new(cx);
     let repo = ui.git_repo("solo", &[]);
