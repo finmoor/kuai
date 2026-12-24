@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use fr_channel::TermItem;
 use fr_core::i18n::tr;
-use fr_core::protocol::{ARCHIVE_TERM, CAP_HANDOFF, SessionStart, TermLaunch, TermOpen};
-use fr_core::task;
+use fr_core::protocol::{ARCHIVE_TERM, CAP_HANDOFF};
 use fr_front::remote::RemoteRow;
+use fr_front::resume;
 use futures::StreamExt as _;
 
 use crate::app::{Core, CoreError, HUB};
@@ -202,45 +202,13 @@ impl Core {
             })
             .ok_or_else(|| failed(tr("主机未连接")))?;
         let info = info.ok_or_else(|| failed(tr("归档已不存在")))?;
-        let dir = match fr_core::session_name::split_key(&info.key).0 {
-            "" => info.cwd.clone(),
-            dir => dir.to_string(),
-        };
         let mut taken = runtime()
             .block_on(conn.term_list())
             .map(|list| list.into_iter().map(|info| info.key).collect::<Vec<_>>())
             .unwrap_or_default();
         taken.extend(keys);
-        let number = crate::start::next_number(&taken, &dir);
-        let key = task::term_key(&dir, number);
-        let id = info
-            .resume
-            .as_deref()
-            .filter(|id| fr_core::claude_code::valid_session(id))
+        let open = resume::archived(&info, &presets, &taken, crate::term::last_view())
             .ok_or_else(|| failed(tr("此归档无法继续")))?;
-        let start = (info.resume_start(&presets)).ok_or_else(|| failed(tr("此归档无法继续")))?;
-        let command = fr_core::preset::resume_command(&info.program, &start.command, id)
-            .ok_or_else(|| failed(tr("此归档无法继续")))?;
-        let (cols, rows) = crate::term::last_view();
-        let open = TermOpen {
-            key,
-            cwd: info.cwd.clone(),
-            cols,
-            rows,
-            launch: Some(TermLaunch {
-                launch: task::Launch {
-                    command: command.clone(),
-                    prompt: task::PromptVia::Paste,
-                    prompt_flag: String::new(),
-                    exits: false,
-                },
-                prompt: String::new(),
-                repo_vars: false,
-            }),
-            start: Some(SessionStart { command, ..start }),
-            archive: Some(info.id.clone()),
-            ..Default::default()
-        };
         Ok(runtime().block_on(crate::start::open_term(&conn, &open))?)
     }
 

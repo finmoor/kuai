@@ -376,17 +376,22 @@ pub(super) fn handle(
                 conn.reply(id, found.and_then(|found| Ok(serde_json::to_value(found)?)));
             });
         }
-        // 原生会话：这个目录下有过的对话；只读地看一个没在跑的对话。要起插件、读文件，各在各的线程里
-        "conversations.list" | "chat.read" => {
+        // 原生会话：这个目录下有过的对话；只读地看一个没在跑的对话；在一个对话里找字。要起插件、读文件，
+        // 各在各的线程里
+        "conversations.list" | m::CHAT_READ | m::CHAT_FIND => {
             let called = Called::new(conn, id, &request.params);
             let (conn, shared) = (conn.clone(), shared.clone());
             let (method, params) = (request.method.clone(), request.params);
             called.spawn(move || {
                 let result = match method.as_str() {
-                    "chat.read" => serde_json::from_value(params)
+                    m::CHAT_READ => serde_json::from_value(params)
                         .map_err(bad)
                         .and_then(|ask| shared.native.read(&ask))
-                        .and_then(|records| Ok(serde_json::to_value(records)?)),
+                        .and_then(|page| Ok(serde_json::to_value(page)?)),
+                    m::CHAT_FIND => serde_json::from_value(params)
+                        .map_err(bad)
+                        .and_then(|ask| super::talks::find(&shared, &ask))
+                        .and_then(|found| Ok(serde_json::to_value(found)?)),
                     _ => serde_json::from_value(params)
                         .map_err(bad)
                         .and_then(|ask| shared.native.conversations(&ask))

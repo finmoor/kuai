@@ -2,7 +2,7 @@
 // 对话或终端画面，能继续的在原目录接着开。
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { ChatPane } from "./Chat";
+import { ChatPane, type Found } from "./Chat";
 import { repo_chip } from "./core/fr_web";
 import { Back, groupName } from "./Head";
 import { Icon } from "./icons";
@@ -43,20 +43,26 @@ const groupKey = (group: Pick<ArchiveGroup, "kind" | "key">) => `${group.kind}:$
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
-/** 结束的时刻：今天的写时分，昨天的写「昨天 时分」，别的写月日（同电脑版 `short_when`）。 */
-function shortWhen(secs: number): string {
+/** 哪一天：不是今年的带上年。 */
+function dayOf(at: Date): string {
+  const day = `${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+  return at.getFullYear() === new Date().getFullYear() ? day : `${at.getFullYear()}-${day}`;
+}
+
+/** 一个时刻：今天的写时分，昨天的写「昨天 时分」，别的写日期（同电脑版 `short_when`）。 */
+export function shortWhen(secs: number): string {
   const at = new Date(secs * 1000);
   const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
   const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((day(new Date()) - day(at)) / 86_400_000);
   if (days === 0) return time;
   if (days === 1) return tf("昨天 {time}", { time });
-  return `${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+  return dayOf(at);
 }
 
-function fullWhen(secs: number): string {
+export function fullWhen(secs: number): string {
   const at = new Date(secs * 1000);
-  return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  return `${dayOf(at)} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
 
 /** 搜索：按空白分词，每个词都要在某一段里出现（不分大小写）。 */
@@ -68,12 +74,14 @@ function matches(words: string, texts: string[]): boolean {
     .every((word) => lower.some((text) => text.includes(word.toLowerCase())));
 }
 
-async function resume(row: ArchivedRow): Promise<void> {
-  const host = core();
-  if (!host) return;
+const resume = (row: ArchivedRow) => resumeBy((keys, cols, rows) => core()!.continue_archive(row.id, keys, cols, rows));
+
+/** 「继续对话」：开一个会话接着原来的，过去看它。`make` 由核心拼出怎么开（`keys` 是已有会话的名字）。 */
+export async function resumeBy(make: (keys: string, cols: number, rows: number) => string): Promise<void> {
+  if (!core()) return;
   try {
     const { cols, rows } = termSize();
-    const what = JSON.parse(host.continue_archive(row.id, await listedKeys(), cols, rows)) as Call;
+    const what = JSON.parse(make(await listedKeys(), cols, rows)) as Call;
     const id = await open(what);
     await listed(id);
     see(id);
@@ -105,13 +113,14 @@ const exports = (row: ArchivedRow) => row.talk_saved || row.transcript;
 
 const exportArchive = (row: ArchivedRow) => exportChat(`archive:${row.id}`, row.title);
 
-export function ArchivePage(props: { id?: string }) {
-  if (props.id) return <ArchiveView id={props.id} />;
+/** `found`：从「搜索对话」来的，在这条归档的对话里接着搜什么。 */
+export function ArchivePage(props: { id?: string; found?: Found }) {
+  if (props.id) return <ArchiveView id={props.id} found={props.found} />;
   return <ArchiveList />;
 }
 
 /** 仓库的色块（同电脑版 `repo_chip`）；临时会话是虚线框。 */
-function Chip(props: { group: Pick<ArchiveGroup, "kind" | "name"> }) {
+export function Chip(props: { group: Pick<ArchiveGroup, "kind" | "name"> }) {
   if (props.group.kind === "scratch") return <span class="arc-tchip" />;
   const chip = JSON.parse(repo_chip(groupName(props.group))) as { initials: string; color: number };
   return <span class={`rc rc${chip.color}`}>{chip.initials}</span>;
@@ -306,7 +315,7 @@ function useScreen(method: string, params: object, deps: unknown[]): { bytes: Ui
 }
 
 /** 一条归档：顶栏「已归档 / 仓库 / 名字」，下面一条横幅（什么时候、为什么归档，「删除」「继续对话」）。 */
-function ArchiveView(props: { id: string }) {
+function ArchiveView(props: { id: string; found?: Found }) {
   const row = archiveOf(props.id);
   // 删了、超出条数被删了：回到归档页（同电脑版 `sync_archive`）。列表还没推来时先等着
   const gone = !row && !!connection() && archives.value.length > 0;
@@ -344,7 +353,7 @@ function ArchiveView(props: { id: string }) {
         )}
       </div>
       <Banner row={row} />
-      <ArchiveScreen key={row.id} row={row} root={root} />
+      <ArchiveScreen key={row.id} row={row} root={root} found={props.found} />
     </>
   );
 }
@@ -397,7 +406,7 @@ function picks(row: ArchivedRow): { id: string; chat_first: boolean } {
   return { id: `archive:${row.id}`, chat_first: row.chat_first };
 }
 
-function ArchiveScreen(props: { row: ArchivedRow; root: string }) {
+function ArchiveScreen(props: { row: ArchivedRow; root: string; found?: Found }) {
   const { row } = props;
   const { bytes, why } = useScreen("archive.view", { id: row.id }, [row.id]);
   const [cols, rows] = Array.from(core()?.archive_size(row.id) ?? [120, 36]);
@@ -409,7 +418,11 @@ function ArchiveScreen(props: { row: ArchivedRow; root: string }) {
     <StillTerm bytes={bytes} cols={cols} rows={rows}>
       {agent && bytes && (
         <div class="tcover">
-          <ChatPane source={{ kind: "transcript", id: term, agent, cwd: row.cwd, root: props.root }} />
+          <ChatPane
+            source={{ kind: "transcript", id: term, agent, cwd: row.cwd, root: props.root }}
+            found={props.found}
+            onFound={() => go(`/archive/${encodeURIComponent(row.id)}`, true)}
+          />
         </div>
       )}
     </StillTerm>

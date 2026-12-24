@@ -6,6 +6,7 @@ import { upload as uploadFiles } from "./attach";
 import { gitUrl } from "./gitState";
 import { HANDOFF_SIZE, canHandOff, handoffItems } from "./handoff";
 import { t } from "./i18n";
+import { hint } from "./keys";
 import { dirOf, openDir } from "./openPath";
 import { commandItems } from "./pluginCommands";
 import { exportChat } from "./sessionExport";
@@ -202,6 +203,9 @@ export function sendFiles(row: SessionRow): void {
 /** 对话的输入框登记的「附上文件」（会话 id → 附上）。 */
 export const chatAttach = new Map<string, (files: File[]) => void>();
 
+/** 显示着的对话登记的「打开查找栏」（会话 id → 打开）。 */
+export const chatFinds = new Map<string, () => void>();
+
 async function upload(row: SessionRow, files: File[]): Promise<void> {
   if (files.length === 0) return;
   // 显示成对话的：附到对话的输入框
@@ -248,6 +252,8 @@ export function sessionMenu(row: SessionRow, hooks: MenuHooks): MenuEntry[] {
   const beside = splitEntry(row, at.page === "session" ? at.id : null);
   if (beside) items.push(beside);
   items.push({ text: pinned ? t("取消固定") : t("固定"), run: () => togglePinTerm(row.id) });
+  const find = chatFinds.get(row.id);
+  if (find) items.push({ text: t("在此对话中搜索…"), trail: hint("git.find"), run: find });
   items.push({ sep: true }, { text: t("重命名…"), trail: "F2", run: hooks.rename }, { text: t("发送图片或文件…"), run: () => sendFiles(row) });
   const query = new URLSearchParams({ from: row.id, repo: group?.kind === "repo" ? group.key : "" });
   items.push({ text: t("设为定时任务…"), run: () => go(`/tasks?new&${query}`) });

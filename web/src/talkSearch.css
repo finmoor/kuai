@@ -1,0 +1,38 @@
+/* 搜索对话 */
+.tks .arcp-head { padding-bottom: 12px; }
+.tks-bar { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 0 22px 12px; }
+.tks-bar .cpal-in { height: 36px; border-radius: 8px; background: var(--main); }
+.tks-bar .cpal-in .arcp-clr svg { width: 12px; height: 12px; }
+.tks-bar .cpal-scopes button { height: 26px; }
+.tks-bar .cpal-scopes .agi svg { width: 13px; height: 13px; }
+.tks-bad { flex: none; align-items: center; margin: 0 22px 12px; }
+.tks-bad > svg { margin-top: 0; }
+.tks-bad .nt2 { flex: 0 1 auto; }
+.tks-bad .btn { flex: none; }
+.tks .arc-gh { gap: 9px; }
+.tks .arc-gh .agi svg { width: 15px; height: 15px; }
+.tks .ptag { white-space: nowrap; }
+.tks-place { flex: 0 1 auto; min-width: 0; max-width: 200px; display: inline-flex; align-items: center; gap: 6px; font-size: calc(12px * var(--k)); color: var(--mute); }
+.tks-place > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tks-place .rc, .tks-place .arc-tchip { width: 15px; height: 15px; border-radius: 4.5px; font-size: calc(7.5px * var(--k)); line-height: 15px; }
+.tks .arc-gc { min-width: 74px; text-align: right; white-space: nowrap; }
+.tks-hit { width: 100%; display: flex; padding: 7px 14px 7px 38px; border-top: 1px solid var(--line); text-align: left; font-size: calc(13px * var(--k)); line-height: 1.55; color: var(--mute); scroll-margin: 8px; }
+.tks-hit > span { min-width: 0; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.tks-hit:hover { background: var(--hover); }
+.tks-hit.on { background: var(--sel); color: var(--fg); }
+.tks-hit mark { background: rgba(240,180,40,.38); color: inherit; border-radius: 2px; }
+.tks-more { width: 100%; padding: 6px 14px 7px 38px; border-top: 1px solid var(--line); text-align: left; font-size: calc(12px * var(--k)); color: var(--acc-t); }
+.tks-more:hover { background: var(--hover); }
+.tks-end { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 0 4px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+@media (max-width: 760px) {
+  .tks-bar { padding: 0 12px 12px; }
+  .tks-bad { margin: 0 12px 12px; }
+  .tks-hit, .tks-more { padding-left: 14px; }
+  .tks .arc-gc { min-width: 0; }
+}
+/* 在此对话中搜索 */
+.dfind.cfind { flex: none; position: static; height: 35px; }
+.termwrap:has(.cfind :focus) { border-color: var(--line); }
+.cf-bad { flex: 0 1 auto; min-width: 0; padding-left: 6px; color: var(--del); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cf-lk { flex: none; padding: 0 6px; color: var(--acc-t); font-size: calc(12px * var(--k)); }
+.cf-lk:hover { text-decoration: underline; }

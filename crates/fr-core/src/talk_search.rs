@@ -3,12 +3,16 @@
 //!
 //! 不建索引，一次搜一小段时间：搜到哪了写在 [`Found::cursor`] 里，客户端带着它接着要，直到没有。所以一页
 //! 可能一条也没有、后面还有。
+//!
+//! 打开一个对话以后「在此对话中搜索」：客户端手上的自己数，更早的、还没读到的问 `chat.find`
+//! （[`FindAsk`]），一段一段往前。
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::agent::{Body, History, Item};
 use crate::protocol::SessionStart;
 
 /// 参数是 [`Ask`]，回 [`Found`]。
@@ -67,7 +71,7 @@ pub struct Talk {
     /// 没开着、归档了的：归档的编号。两样都没有的不是在 Kuai 里开的（或归档已经删了）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<String>,
-    /// 没开着、没归档的：「继续」照哪个预设起
+    /// 「继续」照哪个预设起；不知道怎么起的没有
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<SessionStart>,
     /// 命中的几条，照对话里的先后；最多 [`HITS`] 条，`more` 是后面还有几条
@@ -79,6 +83,75 @@ pub struct Talk {
 
 fn is_zero(count: &usize) -> bool {
     *count == 0
+}
+
+/// `chat.read` 的参数：只读地看一个不在 Kuai 里开着、也没归档的对话。回 [`History`]，翻法同
+/// `term.transcript`。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReadAsk {
+    /// 指哪个对话：[`Talk::reference`]、`conversations.list` 给的，原样带回
+    #[serde(rename = "ref")]
+    pub reference: Value,
+    /// 看第几条以前的：上一页回的 `first`；0 是最后一页
+    #[serde(default)]
+    pub before: usize,
+    #[serde(default)]
+    pub limit: usize,
+}
+
+/// `chat.find` 的参数：一个对话里第 `before` 条以前的有几处。回 [`Finds`]。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FindAsk {
+    /// 会话、归档的编号，同 `chat.history`、`term.transcript`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// 不在 Kuai 里开着、也没归档的：同 [`ReadAsk::reference`]
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub reference: Option<Value>,
+    /// 同 [`Ask::query`]
+    pub query: String,
+    /// 手上的从第几条起
+    pub before: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finds {
+    /// 有命中的各条，照先后
+    pub hits: Vec<FindHit>,
+    /// 看到了第几条：接着往前看的 `before`；0 是看完了
+    pub first: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindHit {
+    pub item: String,
+    /// 这一条里有几处
+    pub count: usize,
+}
+
+impl Finds {
+    pub fn of(word: &Word, page: &History) -> Finds {
+        let hits = page.items.iter().filter_map(|item| {
+            let count = word.marks(said(item)?.1).count();
+            (count > 0).then(|| FindHit {
+                item: item.id.clone(),
+                count,
+            })
+        });
+        Finds {
+            hits: hits.collect(),
+            first: page.first,
+        }
+    }
+}
+
+/// 一条里能搜的字：用户说的、程序回答的。别的（工具的输出、想的过程）不搜。
+pub fn said(item: &Item) -> Option<(Role, &str)> {
+    match &item.body {
+        Body::User { text, .. } => Some((Role::User, text)),
+        Body::Assistant { text } => Some((Role::Assistant, text)),
+        _ => None,
+    }
 }
 
 /// 命中的一条：一句话、一段回答。
@@ -185,6 +258,36 @@ impl Word {
         let mark = |on: bool| if on { "…" } else { "" };
         format!("{}{line}{}", mark(cut), mark(more))
     }
+
+    /// 一段回答去掉 Markdown 的记号（粗体、代码、标题、表格的框），再给 [`Word::around`]：连成一行以后记号
+    /// 只剩碍眼。要找的字里就有记号、去掉便对不上的照原样。
+    pub fn plain(&self, text: &str) -> String {
+        let lines = text.lines().map(str::trim).filter(|line| {
+            let ruled = line.contains("--") && line.chars().all(|one| "|:- ".contains(one));
+            !ruled && !line.starts_with("```")
+        });
+        let lines = lines.map(|line| {
+            let title = line.trim_start_matches('#');
+            let line = match title.starts_with(' ') {
+                true => title.trim_start(),
+                false => line,
+            };
+            let line = match line.strip_prefix('|') {
+                Some(row) => {
+                    let cells = row.split('|').map(str::trim);
+                    let cells: Vec<&str> = cells.filter(|cell| !cell.is_empty()).collect();
+                    cells.join(" | ")
+                }
+                None => line.to_string(),
+            };
+            line.replace("**", "").replace('`', "")
+        });
+        let plain = lines.collect::<Vec<_>>().join("\n");
+        match self.is_in(&plain) {
+            true => plain,
+            false => text.to_string(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -216,5 +319,23 @@ mod tests {
         let cut = word.around(&format!("{}重试", "甲".repeat(40)));
         assert_eq!(cut, format!("…{}重试", "甲".repeat(24)));
         assert_eq!(word.around("没有"), "没有");
+    }
+
+    #[test]
+    fn 片段_去掉记号() {
+        let plain = |word: &str, text: &str| {
+            let word = Word::new(word).unwrap();
+            word.around(&word.plain(text))
+        };
+        let text = "## 结论\n- **重试**两次，见 `retry.rs`\n```rust\nfn retry() {}\n```";
+        assert_eq!(
+            plain("重试", text),
+            "结论 - 重试两次，见 retry.rs fn retry() {}"
+        );
+        let table = "| 步骤 | 说明 |\n|---|:--:|\n| | 重试 | 10 秒 |";
+        assert_eq!(plain("重试", table), "步骤 | 说明 重试 | 10 秒");
+        // `#` 后面没有空格的不是标题；找的就是记号的照原样
+        assert_eq!(plain("12", "#12 已合并"), "#12 已合并");
+        assert_eq!(plain("`retry", text), text.replace('\n', " "));
     }
 }

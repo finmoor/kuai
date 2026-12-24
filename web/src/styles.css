@@ -211,6 +211,8 @@ input { font: inherit; color: inherit; }
 .qrow .qic svg, .qpop .qic svg { width: 13px; height: 13px; }
 .qrow .qname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qbars { flex: none; width: 52px; display: flex; flex-direction: column; gap: 3px; }
+/* 左栏很窄时不画条，不然百分比和箭头挤出栏外 */
+@media (min-width: 761px) { .body.slim .qbars { display: none; } }
 .qbar { display: block; height: 3px; border-radius: 2px; background: var(--line2); overflow: hidden; }
 .qbar.none { visibility: hidden; }
 .qbar.skel { animation: qskel 1.2s ease-in-out infinite alternate; }

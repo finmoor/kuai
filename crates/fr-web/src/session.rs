@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::board::Board;
 use crate::presets::{IconView, icon_view};
-use crate::start::{Call, next_number};
+use crate::start::Call;
 
 /// 能接手的一个预设（转交菜单的一行）。
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -78,7 +78,7 @@ pub fn handoff(
     let open = agent::Open {
         agent,
         command: preset.chat_command(),
-        key: task::term_key(&dir, next_number(&keys, &dir)),
+        key: task::term_key(&dir, task::next_number(&keys, &dir)),
         cwd: dir,
         model: picks.model,
         effort: picks.effort,

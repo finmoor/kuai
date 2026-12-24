@@ -6,6 +6,11 @@ use super::*;
 const CLAUDE: &str = "aaaaaaaa-0000-4000-8000-000000000001";
 const OTHER: &str = "aaaaaaaa-0000-4000-8000-000000000002";
 const CODEX: &str = "bbbbbbbb-0000-7000-8000-000000000001";
+/// 一个很长的对话：一共这么多轮，每轮一问一答
+const LONG: &str = "aaaaaaaa-0000-4000-8000-000000000003";
+const ROUNDS: usize = 620;
+/// 头一句附的图
+const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\nnot really";
 
 /// OpenCode 的库，只留用得上的列。
 const STORE: &str = r#"
@@ -52,6 +57,66 @@ fn claude(cwd: &str, said: &str) -> [Value; 2] {
             json!([{"type": "text", "text": "好"}]),
         ),
     ]
+}
+
+/// 第 `round` 轮的问、答里各有几处「限流」。
+fn hits_in(round: usize) -> (usize, usize) {
+    (
+        usize::from(round % 50 == 0) * 2,
+        usize::from(round % 90 == 1),
+    )
+}
+
+fn long_talk() -> Vec<Value> {
+    let mut rows = Vec::new();
+    let mut parent = json!(null);
+    for round in 0..ROUNDS {
+        let (asked, answered) = hits_in(round);
+        let mut content = vec![json!({"type": "text",
+            "text": format!("第 {round} 轮{}", "，限流怎么做".repeat(asked))})];
+        if round == 0 {
+            content.push(json!({"type": "image", "source": {"type": "base64",
+                "media_type": "image/png", "data": fr_core::b64::encode(PICTURE)}}));
+        }
+        let (ask, answer) = (format!("q{round}"), format!("r{round}"));
+        let row = |id: &str, parent: &Value, kind: &str, content: Value| {
+            json!({"type": kind, "uuid": id, "parentUuid": parent, "cwd": "/work/long",
+                "version": "2.1.350", "message": {"role": kind, "content": content}})
+        };
+        rows.push(row(&ask, &parent, "user", json!(content)));
+        let text = format!("好{}", "，加上限流".repeat(answered));
+        rows.push(row(
+            &answer,
+            &json!(ask),
+            "assistant",
+            json!([{"type": "text", "text": text}]),
+        ));
+        parent = json!(answer);
+    }
+    rows
+}
+
+/// `chat.find`：从 `before` 往前一段一段找到头，照先后给出哪一条、几处。
+fn find_all(home: &Home, talk: &Value, query: &str, before: &Value) -> Vec<(String, u64)> {
+    let mut all: Vec<(String, u64)> = Vec::new();
+    let mut before = before.clone();
+    while before != json!(0) {
+        let mut ask = talk.clone();
+        ask["query"] = json!(query);
+        ask["before"] = before.clone();
+        let found = home.api("chat.find", ask);
+        assert!(
+            found["first"].as_u64() < before.as_u64(),
+            "没有往前走：{found}"
+        );
+        let hits = found["hits"].as_array().unwrap().iter().map(|hit| {
+            let item = hit["item"].as_str().unwrap().to_string();
+            (item, hit["count"].as_u64().unwrap())
+        });
+        all.splice(0..0, hits);
+        before = found["first"].clone();
+    }
+    all
 }
 
 #[test]
@@ -115,6 +180,12 @@ fn 搜对话() {
         &rollout(CODEX),
         &[&[head("cli")], &talk[..]].concat(),
         0,
+    );
+    old(
+        home,
+        &format!(".claude/projects/-work-long/{LONG}.jsonl"),
+        &long_talk(),
+        9,
     );
     // `codex exec` 开的不列
     let exec = CODEX.replace("0001", "0002");
@@ -224,6 +295,79 @@ fn 搜对话() {
     // 引用原样带给 `chat.read` 就看得到
     let read = home.api("chat.read", json!({ "ref": talks[2]["ref"] }));
     assert_eq!(read["items"][1]["text"], "日志里一直在重试");
+    assert_eq!(read["first"], 0, "一页装得下");
+
+    // 在一个对话里找字：手上的自己数，更早的一段一段往前
+    let found = home.json(&["session", "search", "限流", "--program", "claude"]);
+    assert_eq!(found["talks"][0]["conversation"], LONG);
+    let long = json!({ "ref": found["talks"][0]["ref"] });
+    let read = |before: &Value, limit: usize| {
+        let mut ask = long.clone();
+        ask["before"] = before.clone();
+        ask["limit"] = json!(limit);
+        let page = home.api("chat.read", ask);
+        let ids: Vec<String> = (page["items"].as_array().unwrap().iter())
+            .map(|item| item["id"].as_str().unwrap().to_string())
+            .collect();
+        (ids, page["first"].clone())
+    };
+    let last = |ids: &[String]| ids.last().cloned().unwrap();
+    let (phone, before) = read(&json!(0), 40);
+    // 另一端要的条数不一样：各翻各的
+    let (desktop, further) = read(&json!(0), 300);
+    assert_eq!((phone.len(), desktop.len()), (40, 300));
+    assert_eq!(phone[..], desktop[260..]);
+    assert_eq!(last(&read(&before, 40).0), desktop[259]);
+    // 一轮三条：开头、问、答
+    let edge = (&*desktop[0], &*last(&read(&further, 40).0));
+    assert_eq!(edge, ("t520", "r519:0"));
+    let mut expected: Vec<(String, u64)> = Vec::new();
+    for round in 0..ROUNDS {
+        let (asked, answered) = hits_in(round);
+        for (id, count) in [
+            (format!("q{round}"), asked),
+            (format!("r{round}:0"), answered),
+        ] {
+            if count > 0 {
+                expected.push((id, count as u64));
+            }
+        }
+    }
+    expected.retain(|(id, _)| !phone.contains(id));
+    assert_eq!(find_all(home, &long, "限流", &before), expected);
+    assert!(find_all(home, &long, "没有这几个字", &before).is_empty());
+    // 正开着的、归档了的
+    let by_id = |id: &str| json!({ "id": id });
+    let both = find_all(home, &by_id(&open), "重试", &json!(500));
+    assert_eq!(
+        both.iter().map(|(_, count)| *count).collect::<Vec<_>>(),
+        [1, 1]
+    );
+    let kept = format!("archive:{archive}");
+    let page = home.api(
+        "term.transcript",
+        json!({ "id": kept, "before": 0, "limit": 1 }),
+    );
+    let here = page["items"].as_array().unwrap();
+    assert_eq!(here.len(), 1);
+    let here = usize::from(here[0]["text"].as_str().unwrap_or("").contains("重试"));
+    let older = find_all(home, &by_id(&kept), "重试", &page["first"]);
+    assert_eq!(here + older.len(), 2, "{page} {older:?}");
+    // 里面的图：没有会话，带着引用去取
+    let mut ask = long.clone();
+    ask["limit"] = json!(500);
+    let mut page = home.api("chat.read", ask.clone());
+    while page["first"] != json!(0) {
+        ask["before"] = page["first"].clone();
+        page = home.api("chat.read", ask.clone());
+    }
+    let first = (page["items"].as_array().unwrap().iter()).find(|item| item["id"] == "q0");
+    let image = first.unwrap()["images"][0]["id"].clone();
+    let (mut ask, to) = (long.clone(), home.dir.join("picture.png"));
+    ask["image"] = image;
+    let args = ["api", "chat.image", &ask.to_string(), "--output"];
+    home.kuai(&[&args[..], &[&*to.to_string_lossy()]].concat());
+    assert_eq!(std::fs::read(&to).unwrap(), PICTURE);
 
     // 只搜一家；英文不分大小写
     let ids = |args: &[&str]| home.kuai(&[&["session", "search", "-q"], args].concat());

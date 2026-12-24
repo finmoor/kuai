@@ -65,6 +65,7 @@ pub const API: u32 = 1;
 /// - `steps`：定时任务的步骤、任务种类（`task.kinds`、`task.step`，见 [`crate::steps`]）
 /// - `runners`：运行环境（`runner.kinds`，预设、`term.open`、`chat.open`、任务的 `runner`，见 [`crate::runners`]）
 /// - `forges`：托管平台、合并请求和检查（`plugin.forge.*`，见 [`crate::forge`]）
+/// - `search`：搜对话（`session.search`、`chat.find`、`chat.read`，见 [`crate::talk_search`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -99,6 +100,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_STEPS,
     CAP_RUNNERS,
     CAP_FORGES,
+    CAP_SEARCH,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
@@ -126,6 +128,9 @@ pub const CAP_RUNNERS: &str = "runners";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_FORGES: &str = "forges";
+
+/// 搜对话。见 [`CAPABILITIES`]。
+pub const CAP_SEARCH: &str = "search";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PROXY: &str = "proxy";
@@ -409,6 +414,10 @@ pub mod method {
     pub const CHAT_RESTART: &str = "chat.restart";
     pub const CHAT_IMAGE: &str = "chat.image";
     pub const CHAT_HISTORY: &str = "chat.history";
+    /// 见 [`crate::talk_search::FindAsk`]
+    pub const CHAT_FIND: &str = "chat.find";
+    /// 见 [`crate::talk_search::ReadAsk`]
+    pub const CHAT_READ: &str = "chat.read";
     pub const CHAT_CAPS: &str = "chat.caps";
     pub const CHAT_FILES: &str = "chat.files";
     pub const QUOTA_GET: &str = "quota.get";

@@ -5,6 +5,7 @@
 //! - [`Host`]：一台主机的会话列表、归档、定时任务。把 `events.subscribe` 推来的每一条原样交进来
 //!   （[`Host::event`]），要画的时候取分好组、算好状态的那一份。
 //! - [`Chat`]：一个打开着的对话会话。把 `chat.watch` 推来的每一条交进来，取排好的行。
+//! - [`talks::TalkSearch`]：「搜索对话」页；[`talks::Finder`]：一个对话的查找栏。
 //! - [`Repo`]：Git 页打开着的一个仓库。把订阅 `repo` 推来的每一条交进来，取头部、改动的文件、分支树；
 //!   写操作由它拼请求。[`Diff`]：读来的一份改动，拆成行、按块按行暂存。
 //!
@@ -38,6 +39,7 @@ pub mod ssh_port;
 pub mod start;
 pub mod sync;
 pub mod tab_row;
+pub mod talks;
 pub mod task_form;
 pub use fr_front::tasks;
 pub mod web_access;
@@ -1986,8 +1988,35 @@ impl Host {
         rows: u16,
     ) -> Result<String, JsError> {
         let listed: Vec<String> = serde_json::from_str(listed).map_err(bad)?;
-        (start::continue_archive(&self.board, archive, listed, cols, rows).map(|call| json(&call)))
-            .map_err(bad)
+        call_json(start::continue_archive(
+            &self.board,
+            archive,
+            listed,
+            (cols, rows),
+        ))
+    }
+
+    /// 程序 `program` 的对话 `conversation` 现在在哪（[`fr_front::talks::TalkOpen`]）。
+    pub fn talk_open(&self, program: &str, conversation: &str) -> String {
+        json(&fr_front::talks::opened(&self.board, program, conversation))
+    }
+
+    /// 「继续」一个外部对话要调的：`talk` 是 [`talks::TalkSearch::outside`] 给的。
+    pub fn continue_outside(
+        &self,
+        talk: &str,
+        listed: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<String, JsError> {
+        let talk = serde_json::from_str(talk).map_err(bad)?;
+        let listed: Vec<String> = serde_json::from_str(listed).map_err(bad)?;
+        call_json(start::continue_outside(
+            &self.board,
+            &talk,
+            listed,
+            (cols, rows),
+        ))
     }
 
     /// 问额度要带的参数（`quota.get`）；这台主机上没有能查额度的预设是 `undefined`。

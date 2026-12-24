@@ -567,11 +567,13 @@ pub(super) fn agent_request(
         }
         "chat.image" => {
             let (conn, shared, image) = (conn.clone(), shared.clone(), text("image"));
+            let given = request.params.get("ref").cloned();
             spawn(move || {
-                // 休眠、归档的终端：照它存的那个对话去取
-                let reference = || {
-                    (term_source(&shared, &target).ok())
-                        .and_then(|source| source.reference(&shared))
+                // 休眠、归档的终端：照它存的那个对话去取；没有终端的（`chat.read` 看着的）带着引用
+                let reference = || match given {
+                    Some(given) => serde_json::from_value(given).ok(),
+                    None => (term_source(&shared, &target).ok())
+                        .and_then(|source| source.reference(&shared)),
                 };
                 match shared.native.image(&target, &image, reference) {
                     Ok((mime, bytes)) => {

@@ -65,7 +65,7 @@ export const ENTRIES: KeyEntry[] = [
   row("git.push", "git", tk("推送"), tk("将当前分支的新提交上传到远程"), ["ctrl-shift-p"], "pass"),
   row("git.stash", "git", tk("贮藏"), tk("将未提交的改动暂时收起"), ["ctrl-shift-s"], "pass"),
   row("git.branch", "git", tk("新建分支"), "", [], "pass"),
-  row("git.find", "git", tk("查找"), tk("Git 页中搜索提交，文件页中查找打开的文件"), ["ctrl-f"], "pass"),
+  row("git.find", "git", tk("查找"), tk("Git 页中搜索提交，文件页中查找打开的文件，对话中搜索内容"), ["ctrl-f"], "pass"),
   row("file.save", "file", tk("保存文件"), "", ["ctrl-s"], "pass"),
   row("file.preview", "file", tk("切换预览"), "", ["ctrl-shift-v"], "pass"),
   row("term.interrupt", "terminal", tk("中断"), tk("选中文字时为复制"), ["ctrl-c"], "fixed"),
@@ -347,9 +347,10 @@ export function useKey(id: string, run: Run): void {
   useEffect(() => onKey(id, (event) => latest.current(event)), [id]);
 }
 
-/** 焦点在终端（或对话的输入框）里。 */
+/** 焦点在终端（或对话的输入框）里。上面盖着对话的（休眠的、归档的）看着的不是终端，不算。 */
 function inTerminal(): boolean {
-  return !!document.activeElement?.closest(".termwrap, .xterm");
+  const at = document.activeElement?.closest(".termwrap, .xterm");
+  return !!at && !at.closest(".termwrap")?.querySelector(":scope > .tcover:not(:empty)");
 }
 
 /** 焦点在能打字的地方：Alt+←→ 归它（按词移动） */

@@ -39,6 +39,26 @@ pub fn term_key(repo: &str, number: u32) -> String {
     }
 }
 
+/// `dir` 里下一个空着的序号。`keys` 是已有会话的名字；Windows 路径不分大小写、两种斜杠一样。
+pub fn next_number(keys: &[String], dir: &str) -> u32 {
+    let windows = dir.as_bytes().get(1) == Some(&b':');
+    let norm = |path: &str| {
+        let path = path.replace('\\', "/");
+        let path = path.trim_end_matches('/').to_string();
+        match windows {
+            true => path.to_lowercase(),
+            false => path,
+        }
+    };
+    let used: Vec<u32> = keys
+        .iter()
+        .map(|key| crate::session_name::split_key(key))
+        .filter(|(path, _)| norm(path) == norm(dir))
+        .map(|(_, number)| number)
+        .collect();
+    (1..).find(|n| !used.contains(n)).unwrap_or(1)
+}
+
 /// 程序停下来等人确认（改文件、运行命令）时怎么办。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1099,6 +1119,20 @@ pub fn standalone(command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 序号_取没用过的最小的() {
+        let keys = vec![
+            term_key("/srv/app", 1),
+            term_key("/srv/app", 3),
+            term_key("/srv/other", 2),
+        ];
+        assert_eq!(next_number(&keys, "/srv/app"), 2);
+        assert_eq!(next_number(&keys, "/srv/app/"), 2);
+        assert_eq!(next_number(&keys, "/srv/new"), 1);
+        let keys = vec![term_key("C:/Work/App", 1)];
+        assert_eq!(next_number(&keys, "c:\\work\\app"), 2, "Windows 不分大小写");
+    }
 
     #[test]
     fn 按主机实际的_shell_引用() {

@@ -39,6 +39,7 @@ import {
   archives,
   arrived,
   call,
+  can,
   connection,
   core,
   generation,
@@ -74,6 +75,7 @@ import {
   type Route,
   type Tool,
 } from "./state";
+import { lastSearch, OutsidePage, SearchPage } from "./TalkSearch";
 import { TasksPage } from "./Tasks";
 import { focusTerm, TermView } from "./Term";
 import { startDefault } from "./termMenu";
@@ -160,7 +162,7 @@ export function Shell(props: { me: Me }) {
       <TitleBar me={props.me} login={login} />
       {(at.page === "git" || at.page === "files") && <RepoTabs at={at} />}
       {/* 窄屏上一次只显示一栏：在首页是列表，别的页是主区 */}
-      <div class={`body ${listing(at) && !bare ? "at-list" : "at-main"} ${sideHidden.value || bare ? "noside" : ""}`} style={{ "--side-w": `${sideShown}px` }}>
+      <div class={`body ${listing(at) && !bare ? "at-list" : "at-main"} ${sideHidden.value || bare ? "noside" : ""} ${sideShown < 230 ? "slim" : ""}`} style={{ "--side-w": `${sideShown}px` }}>
         {at.page === "git" ? (
           <GitSide at={at} />
         ) : at.page === "files" ? (
@@ -283,6 +285,8 @@ function pageName(at: Route): string {
       return t("定时任务");
     case "archive":
       return t("已归档");
+    case "search":
+      return t("搜索对话");
     case "settings":
       return t("设置");
     case "git":
@@ -624,6 +628,12 @@ function Side(props: { at: Route }) {
           <Icon name="squarePen" />
           {t("新建会话")}
         </button>
+        {can("search") && (
+          <button class={`nr ${at.page === "search" ? "on" : ""}`} onClick={() => go(lastSearch())}>
+            <Icon name="search" />
+            {t("搜索对话")}
+          </button>
+        )}
         <button class={`nr ${at.page === "tasks" ? "on" : ""}`} onClick={() => go("/tasks")}>
           <Icon name="clock" />
           {t("定时任务")}
@@ -1008,6 +1018,9 @@ function Main(props: { at: Route; me: Me }) {
   switch (at.page) {
     case "session": {
       const row = rowOf(at.id);
+      // 从「搜索对话」来的
+      const found = at.find ? { word: at.find, item: at.item ?? "" } : undefined;
+      const onFound = () => go(`/s/${encodeURIComponent(at.id)}`, true);
       if (!row) {
         // 列表还没到，或者这个会话已经结束了：刚才看着的去旁边那一个（同电脑版）
         const live = link.value.phase === "live" && arrived.value;
@@ -1025,6 +1038,8 @@ function Main(props: { at: Route; me: Me }) {
                 <ChatPane
                   key={row.id}
                   source={{ kind: "live", id: row.id, cwd: sessionInfo(row.id)?.cwd ?? "", root: core()?.session_root(row.id), inside: row.runner?.name }}
+                  found={found}
+                  onFound={onFound}
                 />
               </div>
               <SessionDetails row={row} />
@@ -1054,6 +1069,8 @@ function Main(props: { at: Route; me: Me }) {
                   cwd: sessionInfo(row.id)?.cwd ?? "",
                   root: core()?.session_root(row.id),
                 }}
+                found={found}
+                onFound={onFound}
               />
             </div>
           )}
@@ -1065,7 +1082,9 @@ function Main(props: { at: Route; me: Me }) {
     case "tasks":
       return <TasksPage task={at.task} run={at.run} edit={at.edit} from={at.from} repo={at.repo} copy={at.copy} host={props.me.host} />;
     case "archive":
-      return <ArchivePage id={at.id} />;
+      return <ArchivePage id={at.id} found={at.find ? { word: at.find, item: at.item ?? "" } : undefined} />;
+    case "search":
+      return at.talk ? <OutsidePage key={at.talk} talk={at.talk} find={at.find} item={at.item} /> : <SearchPage q={at.q} p={at.p} />;
     case "settings":
       return <SettingsPage me={props.me} />;
     case "git":
