@@ -2206,8 +2206,8 @@ impl Printer {
     }
 }
 
-/// 导出一个会话（`term` 是会话的编号，归档的带前缀）的对话：写进文件，没给的写到标准输出。
-fn export(
+/// 导出一个会话（`term` 是会话的编号，归档、任务的一次运行带前缀）的对话：写进文件，没给的写到标准输出。
+pub(super) fn export(
     ctx: &Ctx,
     client: &mut Client,
     term: &str,

@@ -1865,6 +1865,15 @@ pub enum TaskCmd {
         #[arg(value_name = trc("参数名", "运行"))]
         run: String,
     },
+    #[command(about = tr("将一次运行中的对话导出为文件"))]
+    Export {
+        #[arg(value_name = trc("参数名", "运行"))]
+        run: String,
+        #[arg(long, value_name = trc("参数名", "格式"), help = tr("格式的编号（见 kuai session formats），默认 markdown"))]
+        format: Option<String>,
+        #[arg(short, long, value_name = trc("参数名", "文件"), help = tr("写入此文件；是目录时使用建议的文件名；不写则输出到标准输出"))]
+        output: Option<PathBuf>,
+    },
     #[command(about = tr("查看一次运行的各步，或输出其中一步的输出"))]
     Step {
         #[arg(value_name = trc("参数名", "运行"))]

@@ -293,4 +293,9 @@ fn 全屏的_ai_跑完了_运行记录里有整段对话() {
         said.contains("看一下") && said.contains("收到：看一下"),
         "{said}"
     );
+    let file = home.kuai(&["task", "export", &id]);
+    assert!(
+        file.starts_with("# 评审\n") && file.contains("收到：看一下"),
+        "{file}"
+    );
 }
