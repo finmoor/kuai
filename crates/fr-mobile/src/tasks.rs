@@ -6,11 +6,10 @@ use std::sync::Arc;
 use fr_core::files::human_size;
 use fr_core::plugins::method;
 use fr_core::steps::StepOutput;
-use fr_core::tasks::{Task, TaskOp};
+use fr_core::tasks::TaskOp;
 use fr_core::tf;
 use fr_front::remote::{RemoteLack, lacking};
-use fr_front::task_edit::Kit;
-pub use fr_front::task_run::RunStep;
+pub use fr_front::task_run::{Lost, RunStep};
 pub use fr_front::tasks::*;
 use serde_json::json;
 
@@ -61,39 +60,18 @@ pub struct TaskLack {
     pub lack: RemoteLack,
 }
 
-/// 任务用着的种类、步骤里没有了的：（种类，「插件/编号」）。
-fn gone(kit: &Kit, task: &Task) -> Vec<(&'static str, String)> {
-    let job = (task.job.iter())
-        .filter(|job| job.plugged().is_some() && kit.kinds.job(&job.job).is_none())
-        .map(|job| ("job", job.job.clone()));
-    let steps = (task.before.iter().chain(&task.after))
-        .filter(|step| step.plugged().is_some() && kit.kinds.step(&step.step).is_none())
-        .map(|step| ("step", step.step.clone()));
-    job.chain(steps).collect()
-}
-
-/// 「插件/编号」里的插件。
-fn plugin_of(key: &str) -> String {
-    key.split('/').next().unwrap_or_default().to_string()
-}
-
 impl Core {
-    /// `gone`（种类，「插件/编号」）里用不了的各自写什么、能怎么办。
-    fn lacks(
-        &self,
-        host: &str,
-        gone: Vec<(&'static str, String)>,
-    ) -> Result<Vec<TaskLack>, CoreError> {
-        if gone.is_empty() {
+    /// `lost` 里用不了的各自写什么、能怎么办。
+    fn lacks(&self, host: &str, lost: Vec<Lost>) -> Result<Vec<TaskLack>, CoreError> {
+        if lost.is_empty() {
             return Ok(Vec::new());
         }
         let conn = self.live(host)?;
         let plugins = runtime().block_on(conn.plugins(method::LIST, json!({})))?;
-        Ok((gone.into_iter())
-            .map(|(kind, key)| {
-                let plugin = plugin_of(&key);
-                let lack = lacking(&plugins, kind, &plugin, &key);
-                TaskLack { plugin, lack }
+        Ok((lost.into_iter())
+            .map(|one| TaskLack {
+                lack: lacking(&plugins, &one.kind, &one.plugin, &one.key),
+                plugin: one.plugin,
             })
             .filter(|one| !one.lack.text.is_empty())
             .collect())
@@ -140,30 +118,19 @@ impl Core {
         Ok(step_text(&step, got))
     }
 
-    /// 任务用着的插件停用、卸载了的：写什么、能怎么办，一个插件一条。
-    pub fn task_lacks(&self, host: String, task: String) -> Result<Vec<TaskLack>, CoreError> {
-        let mut gone = (self.inner)
-            .read_board(&host, |board| {
-                let task = board.task_def(&task)?;
-                let mut gone = gone(&Kit::of(board.machine()), task);
-                // 选着的运行环境还在不在，问来插件的列表时一起看
-                let presets = board.presets();
-                let runner = task
-                    .runner_in(&presets)
-                    .filter(|one| !one.runner.is_empty());
-                gone.extend(runner.map(|one| ("runner", one.runner)));
-                Some(gone)
-            })
-            .flatten()
-            .unwrap_or_default();
-        let mut seen = std::collections::BTreeSet::new();
-        gone.retain(|(_, key)| seen.insert(plugin_of(key)));
-        self.lacks(&host, gone)
+    /// 任务用着的插件停用、卸载了的（[`TaskView::lost`]）：写什么、能怎么办。
+    pub fn task_lacks(&self, host: String, lost: Vec<Lost>) -> Result<Vec<TaskLack>, CoreError> {
+        self.lacks(&host, lost)
     }
 
     /// 运行环境 `key`（「插件/编号」）用不了的：写什么、能怎么办；用得了的是 None。
     pub fn runner_lack(&self, host: String, key: String) -> Result<Option<TaskLack>, CoreError> {
-        Ok(self.lacks(&host, vec![("runner", key)])?.pop())
+        let lost = Lost {
+            kind: "runner".into(),
+            plugin: key.split('/').next().unwrap_or_default().to_string(),
+            key,
+        };
+        Ok(self.lacks(&host, vec![lost])?.pop())
     }
 
     /// 打开一次结束了的运行存下的最后画面（只看）。
@@ -245,27 +212,5 @@ mod tests {
         // 插件的步骤，原因已经在输出里
         let said = step_text(&step(false, "没有改动"), got("检查改动…\n没有改动\n", 0));
         assert_eq!((said.command.as_str(), said.end.as_str()), ("", ""));
-    }
-
-    #[test]
-    fn 任务用着的插件没有了_写是哪几样() {
-        let task: Task = serde_json::from_value(json!({
-            "id": "t1",
-            "name": "检查官网",
-            "prompt": "",
-            "repo": "",
-            "job": { "job": "http-check/get" },
-            "after": [
-                { "step": "kuai/command", "values": { "command": "git status" } },
-                { "step": "git-publish/publish" },
-            ],
-            "preset": { "id": "", "name": "", "icon": "", "command": "" },
-            "launch": { "command": "", "prompt": "arg" },
-            "schedule": { "kind": "manual" },
-        }))
-        .unwrap();
-        let found = gone(&Kit::with(Vec::new()), &task);
-        let wanted = [("job", "http-check/get"), ("step", "git-publish/publish")];
-        assert_eq!(found, wanted.map(|(kind, key)| (kind, key.to_string())));
     }
 }

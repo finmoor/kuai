@@ -1501,7 +1501,12 @@ impl SshPage {
                         .overflow_y_scroll(),
                 ),
             )
-            .child(foot.flex_none().p(px(16.)).gap(px(8.)))
+            .child(
+                foot.flex_none()
+                    .p(px(16.))
+                    .gap(px(8.))
+                    .child(fr_ui::plugin_work::floor()),
+            )
             .into_any_element()
     }
 

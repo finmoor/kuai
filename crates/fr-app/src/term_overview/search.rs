@@ -334,6 +334,9 @@ impl TermOverview {
         }
         let archives = (terms.archive_list()).filter(|(machine, ..)| *machine == self.host);
         board.set_archives(archives.map(|(_, _, info)| info.clone()).collect());
+        if let Some(book) = app.task_book(&self.host) {
+            board.set_tasks(&book.file);
+        }
         board
     }
 
@@ -435,7 +438,7 @@ impl TermOverview {
         }
     }
 
-    /// 打开开着的会话、归档里的对话，显示成对话，在里面接着找 `query`、停在 `item` 那一条。
+    /// 打开开着的会话、归档、任务的运行里的对话，显示成对话，在里面接着找 `query`、停在 `item` 那一条。
     fn open_spot(
         &mut self,
         open: TalkOpen,
@@ -447,6 +450,7 @@ impl TermOverview {
         let term = match &open {
             TalkOpen::Session { id } => id.clone(),
             TalkOpen::Archive { id } => format!("{}{id}", fr_core::protocol::ARCHIVE_TERM),
+            TalkOpen::Run { id, .. } => format!("{}{id}", fr_core::protocol::RUN_TERM),
             TalkOpen::Outside => return,
         };
         let term = TermId {
@@ -460,6 +464,7 @@ impl TermOverview {
                 };
                 // 任务的会话不列在这一页，在任务页的那次运行里看
                 if let Some(mark) = &row.task {
+                    self.outside = None;
                     self.from_search = true;
                     return cx.emit(Go::Run {
                         task: mark.task.clone(),
@@ -472,6 +477,16 @@ impl TermOverview {
                 self.leave_split(cx);
                 self.unfold(&row.entry, cx);
                 self.click_term(row.slot(), false, window, cx);
+            }
+            TalkOpen::Run { task, id } => {
+                self.outside = None;
+                self.from_search = true;
+                return cx.emit(Go::Run {
+                    task,
+                    run: id,
+                    term,
+                    find: (query.to_string(), item.to_string()),
+                });
             }
             TalkOpen::Archive { id } => {
                 let list = self.side_archives(cx);

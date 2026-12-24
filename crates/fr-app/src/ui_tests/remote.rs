@@ -458,6 +458,16 @@ async fn 打开文件和网页_做不了的不给_顶栏上换视图(cx: &mut Te
     in_window(cx, handle, open("资料库"));
     cx.wait_for(handle, WAIT, |window, _| ready(window, "ssh-detail-go"))
         .await;
+    // 右下角的提示排在「连接」上面
+    until(cx, handle, "提示让开底下的按钮", |window, cx| {
+        let top = window.find("ssh-detail-go").bounds().top();
+        let tips = gpui_kit::component::Theme::global(cx)
+            .notification
+            .margins
+            .bottom;
+        tips > window.viewport_size().height - top
+    })
+    .await;
     in_window(cx, handle, go);
     cx.wait_for(handle, WAIT, |window, _| {
         shown(window, ("files-up", 1usize)) && !shown(window, ("files-mkdir", 1usize))
@@ -509,12 +519,12 @@ async fn 打开文件和网页_做不了的不给_顶栏上换视图(cx: &mut Te
         rows(window) == before && ready(window, "ssh-new")
     })
     .await;
-    // 提示盖着「连接」
+    // 收起的提示往下滑过「连接」，全透明了还占着位置：等它真的没了
     in_window(cx, handle, |window, cx| {
         gpui_kit::component::WindowExt::clear_notifications(window, cx)
     });
     until(cx, handle, "提示收起", |window, _| {
-        !shown(window, "notification")
+        window.try_find("notification").is_none()
     })
     .await;
 

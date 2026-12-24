@@ -233,6 +233,18 @@ async fn 插件库_搜索_看介绍_装上_启用_更新和停用前说关掉哪
     .await;
     assert!(in_window(cx, handle, |window, cx| closed(window, cx)));
 
+    // 别处（命令行、另一端）启用、停用的，这一页跟着变；刚在这里停用、别处马上又启用的也跟得上
+    ui.kuai(&["plugin", "enable", "alpha", "-y"]);
+    cx.wait_for(handle, WAIT, move |window, _| {
+        !shown(window, ("plugin-enable", row)) && shown(window, ("plugin-more", row))
+    })
+    .await;
+    ui.kuai(&["plugin", "disable", "alpha", "-y"]);
+    cx.wait_for(handle, WAIT, move |window, _| {
+        ready(window, ("plugin-enable", row))
+    })
+    .await;
+
     // 名字能点进介绍，返回的是「已安装」；菜单里卸载
     in_window(cx, handle, move |window, cx| {
         window.click(("plugin-name", row), cx)

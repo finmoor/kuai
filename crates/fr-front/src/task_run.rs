@@ -1,16 +1,19 @@
 //! 任务详情、一次运行里和步骤、规则有关的：「步骤」一行、收场规则、各步的结果、先看哪一步、时限和重试的提示。
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use fr_core::agent::Status;
 use fr_core::i18n::tr;
 use fr_core::rules::{Do, Quota};
-use fr_core::steps::{self, End, Step, StepRun, StepState, When, filled_cells};
+use fr_core::runners::Picked;
+use fr_core::steps::{self, End, Job, Step, StepRun, StepState, When, filled_cells};
 use fr_core::task_text;
 use fr_core::tasks::{Clock, Outcome, Run, RunState, Task};
 use fr_core::tf;
 use serde::Serialize;
 
+use crate::runner::Runners;
 use crate::task_edit::{KindMark, Kit};
 
 /// 信息卡上的一格：「等待回答 最多 2 小时」。
@@ -185,7 +188,7 @@ pub fn chain(kit: &Kit, task: &Task, program: &str) -> Vec<ChainStep> {
         mark: kit.job_mark(job),
         core: true,
         tip: String::new(),
-        gone: missing(kit, task),
+        gone: (task.job.as_ref()).is_some_and(|job| job_gone(kit, job)),
     };
     (task.before.iter().map(one))
         .chain([core])
@@ -194,9 +197,43 @@ pub fn chain(kit: &Kit, task: &Task, program: &str) -> Vec<ChainStep> {
 }
 
 /// 任务种类的插件停用、卸载了。
-pub fn missing(kit: &Kit, task: &Task) -> bool {
-    (task.job.as_ref())
-        .is_some_and(|job| job.plugged().is_some() && kit.kinds.job(&job.job).is_none())
+fn job_gone(kit: &Kit, job: &Job) -> bool {
+    job.plugged().is_some() && kit.kinds.job(&job.job).is_none()
+}
+
+/// 任务用着、现在没有的一样。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct Lost {
+    /// `job`、`runner`、`step`
+    pub kind: String,
+    /// 「插件/编号」
+    pub key: String,
+    /// 带来它的插件
+    pub plugin: String,
+}
+
+/// 用着的插件停用、卸载了的：任务种类、运行环境（`runner`，[`Task::runner_in`] 说的）、步骤，一个插件一条。
+pub fn lost(kit: &Kit, runners: &Runners, task: &Task, runner: Option<&Picked>) -> Vec<Lost> {
+    let job = (task.job.iter())
+        .filter(|job| job_gone(kit, job))
+        .map(|job| ("job", job.job.as_str()));
+    let runner = (runner.iter())
+        .map(|runner| runner.runner.as_str())
+        .filter(|key| !key.is_empty() && !runners.has(key))
+        .map(|key| ("runner", key));
+    let steps = (task.before.iter().chain(&task.after))
+        .filter(|step| step.plugged().is_some() && kit.kinds.step(&step.step).is_none())
+        .map(|step| ("step", step.step.as_str()));
+    let mut told = BTreeSet::new();
+    (job.chain(runner).chain(steps))
+        .map(|(kind, key)| Lost {
+            kind: kind.to_string(),
+            key: key.to_string(),
+            plugin: key.split('/').next().unwrap_or_default().to_string(),
+        })
+        .filter(|one| told.insert(one.plugin.clone()))
+        .collect()
 }
 
 /// 一次运行的各步；没设步骤的是空的。`talk`：结束以后接着聊的对话报的状态。
@@ -581,6 +618,55 @@ mod tests {
         task.before.clear();
         task.after.clear();
         assert!(chain(&kit(), &task, "").is_empty(), "没设步骤的不画");
+    }
+
+    #[test]
+    fn 插件不在了的_任务种类_运行环境_步骤各写一条_同一个插件只一条() {
+        let runners = Runners::with(Vec::new());
+        let step = |key: &str| Step {
+            step: key.into(),
+            ..Step::default()
+        };
+        let mut task = Task {
+            before: vec![step("box/pull"), Step::command("npm ci")],
+            after: vec![step("git-publish/publish")],
+            ..task()
+        };
+        let own = Picked {
+            runner: "box/docker".into(),
+            ..Picked::default()
+        };
+        let keys = |task: &Task, runner: Option<&Picked>| -> Vec<(String, String)> {
+            (lost(&kit(), &runners, task, runner).into_iter())
+                .map(|one| (one.kind, one.key))
+                .collect()
+        };
+        let said = |all: &[(&str, &str)]| -> Vec<(String, String)> {
+            (all.iter())
+                .map(|(kind, key)| (kind.to_string(), key.to_string()))
+                .collect()
+        };
+        let publish = ("step", "git-publish/publish");
+        let wanted = said(&[("runner", "box/docker"), publish]);
+        assert_eq!(keys(&task, Some(&own)), wanted);
+        assert_eq!(keys(&task, None), said(&[("step", "box/pull"), publish]));
+        // 选的是主机
+        assert_eq!(keys(&task, Some(&Picked::default())).len(), 2);
+        task.job = Some(Job {
+            job: "http-check/get".into(),
+            ..Job::default()
+        });
+        assert_eq!(keys(&task, None)[0], said(&[("job", "http-check/get")])[0]);
+        let docker: fr_core::offers::Offer = serde_json::from_value(serde_json::json!({
+            "plugin": "box", "id": "docker", "kind": "runner",
+        }))
+        .unwrap();
+        let here = Runners::with(vec![docker]);
+        assert!(
+            lost(&kit(), &here, &task, Some(&own))
+                .iter()
+                .all(|one| one.kind != "runner")
+        );
     }
 
     #[test]

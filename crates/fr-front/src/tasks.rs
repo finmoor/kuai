@@ -10,9 +10,9 @@ use fr_core::tasks::{self, Outcome, Run, RunLook, Task, TaskFile};
 use fr_core::tf;
 
 use crate::board::{Board, GroupKind, Tool, tool_named};
-use crate::runner::RunnerMark;
+use crate::runner::{RunnerMark, Runners};
 use crate::task_edit::{KindMark, Kit};
-use crate::task_run::{self, AnswerView, ChainStep, Fact, RunStep};
+use crate::task_run::{self, AnswerView, ChainStep, Fact, Lost, RunStep};
 
 /// 跑完的「完成时通知」留多久（之后不再算，通知收回）
 const NOTICE_SECS: u64 = 24 * 3600;
@@ -88,8 +88,8 @@ pub struct TaskView {
     /// 运行内容：「插件/编号」，空的是 AI 程序；不是 AI 程序的 `mark` 是它的图标，`preset` 是它的名字
     pub job: String,
     pub mark: KindMark,
-    /// 带来它的插件停用、卸载了：插件的名字
-    pub missing: String,
+    /// 用着的插件停用、卸载了的，见 [`task_run::lost`]
+    pub lost: Vec<Lost>,
     /// 插件带来的种类填了的几样
     pub facts: Vec<Fact>,
     /// 设了的收场规则
@@ -305,11 +305,13 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
     let now = file.clock.as_ref().map(|clock| clock.host_now());
     let kit = Kit::of(board.machine());
     let presets = board.presets();
+    let runners = Runners::of(board.machine());
     let mut views: Vec<TaskView> = file
         .tasks
         .iter()
         .map(|task| {
             let job = task.job.as_ref().map_or("", |job| job.job.as_str());
+            let runner = task.runner_in(&presets);
             let preset = preset_name(&kit, task);
             let program = program_name(&kit, task);
             let place = Place {
@@ -355,14 +357,11 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
                 enabled: task.enabled,
                 schedule: task_text::when_runs(task),
                 place: place_of(board, task),
-                missing: match task_run::missing(&kit, task) {
-                    true => job.split('/').next().unwrap_or_default().to_string(),
-                    false => String::new(),
-                },
+                lost: task_run::lost(&kit, &runners, task, runner.as_ref()),
                 facts: task_run::facts(&kit, task),
                 rules: task_run::rules(task),
                 chain: task_run::chain(&kit, task, &program),
-                runner: board.runner_mark(task.runner_in(&presets).as_ref()),
+                runner: board.runner_mark(runner.as_ref()),
                 job: job.to_string(),
                 mark: kit.job_mark(job),
                 program,

@@ -1082,7 +1082,7 @@ function Main(props: { at: Route; me: Me }) {
     case "new":
       return <NewPage dir={at.dir} />;
     case "tasks":
-      return <TasksPage task={at.task} run={at.run} edit={at.edit} from={at.from} repo={at.repo} copy={at.copy} host={props.me.host} />;
+      return <TasksPage task={at.task} run={at.run} edit={at.edit} from={at.from} repo={at.repo} copy={at.copy} found={at.find ? { word: at.find, item: at.item ?? "" } : undefined} host={props.me.host} />;
     case "archive":
       return <ArchivePage id={at.id} found={at.find ? { word: at.find, item: at.item ?? "" } : undefined} />;
     case "search":

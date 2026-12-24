@@ -98,9 +98,8 @@ internal fun TaskIcon(task: TaskView, tint: Color, size: Dp) {
 /** 任务用着的插件停用、卸载了：写缺什么，右边去启用、去安装。 */
 @Composable
 internal fun TaskLacks(core: Core, host: String, task: TaskView) {
-    val used = task.chain.filter { it.gone }.map { it.key } + listOfNotNull(task.missing, task.runner?.key)
-    LackLines(core, host, listOf(task.id) + used, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
-        if (used.all { it.isEmpty() }) emptyList() else core.taskLacks(host, task.id)
+    LackLines(core, host, listOf(task.id) + task.lost.map { it.key }, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
+        core.taskLacks(host, task.lost)
     }
 }
 

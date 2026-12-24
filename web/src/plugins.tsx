@@ -1,10 +1,10 @@
 // 此主机上的插件（同电脑版 plugins_page.rs）：「插件」页、「AI 程序」页的提供方、左栏的数读的是同一份。
 // 主机换了整页重开，不用按主机分。
-import { signal } from "@preact/signals";
+import { effect, signal, untracked } from "@preact/signals";
 import { plugins_view } from "./core/fr_web";
 import { Icon } from "./icons";
 import type { FormField, FormValues } from "./PluginForm";
-import { call, can, go, link } from "./state";
+import { call, can, go, link, pluginsTurn } from "./state";
 import { fail, menu, reason } from "./ui";
 
 /** 启用前的确认框（同核心 `plugins::Confirm`）。 */
@@ -82,6 +82,13 @@ export const pluginsBusy = signal(false);
 let loading: Promise<void> | null = null;
 /** 正在路上的那一份可能是改之前的，读完再读一遍 */
 let again = false;
+
+// 读到过以后，别处（电脑版、手机、命令行）装了、停用了插件：再读一遍
+effect(() => {
+  if (!pluginsTurn.value || !pluginsRaw.peek()) return;
+  again ||= loading !== null;
+  untracked(() => void loadPlugins());
+});
 
 /** 一个改动做完了，回的是整份。 */
 function changed(got: unknown): void {

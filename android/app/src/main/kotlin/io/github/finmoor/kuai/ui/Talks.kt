@@ -159,12 +159,13 @@ fun TalksScreen(host: HostView, book: TalkBook, onBack: () -> Unit, onOpen: (Fou
         call { book.find(word, program) }
         list.scrollToItem(0)
     }
-    // 会话、归档、插件变了，它现在在哪、标着什么也跟着变
+    // 会话、归档、任务的运行、插件变了，它现在在哪、标着什么也跟着变
     val turned by book.turned.collectAsState()
     val sessions by app.board.sessions.collectAsState()
     val archives by app.board.archives.collectAsState()
+    val tasks by app.board.tasks.collectAsState()
     val places by app.board.places.collectAsState()
-    LaunchedEffect(book, turned, connected, sessions[host.id], archives[host.id], places[host.id]) {
+    LaunchedEffect(book, turned, connected, sessions[host.id], archives[host.id], tasks[host.id], places[host.id]) {
         call { book.search.page() }.onSuccess { book.page = it }
     }
     val page = book.page
@@ -178,6 +179,7 @@ fun TalksScreen(host: HostView, book: TalkBook, onBack: () -> Unit, onOpen: (Fou
         when (val now = card.open) {
             is TalkOpen.Session -> onOpen(found(now.id), now, null)
             is TalkOpen.Archive -> onOpen(found(now.id), now, null)
+            is TalkOpen.Run -> onOpen(found("run:" + now.id), now, null)
             TalkOpen.Outside -> {
                 scope.launch {
                     call { book.search.outside(card.key) }.getOrNull()?.let { onOpen(found(it.talk), now, it) }
