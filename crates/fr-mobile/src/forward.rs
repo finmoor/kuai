@@ -31,12 +31,34 @@ fn failed(reason: impl Into<String>) -> CoreError {
     }
 }
 
+/// 一个转发开着的任务，放下就停：开到一半没成的，已经开了的那段也停。
+#[derive(Default)]
+struct Running(Mutex<Vec<tokio::task::JoinHandle<()>>>);
+
+impl Running {
+    fn add(&self, task: tokio::task::JoinHandle<()>) {
+        self.0.lock().unwrap().push(task);
+    }
+
+    fn stop(&self) {
+        for task in self.0.lock().unwrap().drain(..) {
+            task.abort();
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// 开着的一个转发：界面显示网页时拿着，离开时 `stop()`（或放下）。
 #[derive(uniffi::Object)]
 pub struct WebForward {
     url: String,
     port: u16,
-    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    running: Running,
     /// 到电脑的那段断了（电脑的 kuaid 停了转发）
     broken: Arc<AtomicBool>,
 }
@@ -60,15 +82,7 @@ impl WebForward {
 
     /// 停止转发（Kotlin 的 `close()` 是放下对象，名字让给它）。
     pub fn stop(&self) {
-        for task in self.tasks.lock().unwrap().drain(..) {
-            task.abort();
-        }
-    }
-}
-
-impl Drop for WebForward {
-    fn drop(&mut self) {
-        self.stop();
+        self.running.stop();
     }
 }
 
@@ -114,7 +128,7 @@ impl Core {
             return Err(failed(tr("主机未连接")));
         }
         let broken = Arc::new(AtomicBool::new(false));
-        let mut tasks = Vec::new();
+        let running = Running::default();
         let target = match host == HUB {
             true => Target {
                 hosts: match url_host(url).as_str() {
@@ -126,7 +140,7 @@ impl Core {
             },
             false => {
                 let (forwarded, keep) = forward_on_hub(self, host, port, broken.clone())?;
-                tasks.push(keep);
+                running.add(keep);
                 Target {
                     hosts: vec!["127.0.0.1"],
                     port: forwarded,
@@ -141,7 +155,7 @@ impl Core {
             .local_addr()
             .map_err(|err| failed(err.to_string()))?
             .port();
-        tasks.push(runtime().spawn(serve(inner, listener, target)));
+        running.add(runtime().spawn(serve(inner, listener, target)));
         // 原地址写的是 localhost 的照旧（页面里的地址对得上），别的写法换成 127.0.0.1
         let shown_host = match url_host(url).to_ascii_lowercase().as_str() {
             "localhost" => "localhost",
@@ -150,7 +164,7 @@ impl Core {
         Ok(Arc::new(WebForward {
             url: format!("{scheme}://{shown_host}:{local}{tail}"),
             port: local,
-            tasks: Mutex::new(tasks),
+            running,
             broken,
         }))
     }
@@ -287,7 +301,24 @@ async fn open(
 
 #[cfg(test)]
 mod tests {
-    use super::url_host;
+    use super::{Running, runtime, url_host};
+
+    #[test]
+    fn 开到一半没成的_开了的那段也停() {
+        let (alive, gone) = tokio::sync::oneshot::channel::<()>();
+        let open = || -> Result<Running, ()> {
+            let running = Running::default();
+            running.add(runtime().spawn(async move {
+                let _alive = alive;
+                std::future::pending::<()>().await
+            }));
+            Err(())
+        };
+        assert!(open().is_err());
+        let wait = async { tokio::time::timeout(std::time::Duration::from_secs(5), gone).await };
+        // 任务停了，它拿着的跟着放下
+        assert!(runtime().block_on(wait).unwrap().is_err());
+    }
 
     #[test]
     fn 网址里的主机() {

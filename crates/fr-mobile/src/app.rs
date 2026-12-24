@@ -1812,7 +1812,17 @@ pub(crate) mod tests {
     use fr_core::store::{Found, Store};
 
     #[derive(Default)]
-    pub(crate) struct Seen(Mutex<Vec<(Vec<HostView>, Vec<HostSource>)>>);
+    pub(crate) struct Seen(
+        Mutex<Vec<(Vec<HostView>, Vec<HostSource>)>>,
+        Option<fn(Option<FormView>)>,
+    );
+
+    impl Seen {
+        /// 要人填的交给 `asked`。
+        pub(crate) fn asking(asked: fn(Option<FormView>)) -> Seen {
+            Seen(Mutex::default(), Some(asked))
+        }
+    }
 
     impl Listener for Seen {
         fn hosts_changed(&self, hosts: Vec<HostView>, sources: Vec<HostSource>) {
@@ -1827,7 +1837,11 @@ pub(crate) mod tests {
         fn waiting_changed(&self, _: Vec<WaitingRow>) {}
         fn places_changed(&self, _: String, _: PluginPlaces) {}
         fn jobs_changed(&self, _: Vec<JobView>) {}
-        fn form_asked(&self, _: Option<FormView>) {}
+        fn form_asked(&self, form: Option<FormView>) {
+            if let Some(asked) = self.1 {
+                asked(form);
+            }
+        }
     }
 
     fn server(id: &str) -> Server {

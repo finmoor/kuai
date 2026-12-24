@@ -69,10 +69,18 @@ internal fun PluginWeb(
     var loaded by remember { mutableStateOf(false) }
     // 换了端口（插件重新启动过）、重连以后重开的：重新转一次
     LaunchedEffect(view, web.port, web.path, turn) {
+        // 旧的先停：它的页面连不上了还会报一次没加载出来
+        forward = null
         error = null
         loaded = false
         if (!up) return@LaunchedEffect
-        call { core.forwardPage(host, web.port, web.path) }.fold({ forward = it }, { error = it.reason() })
+        call { core.forwardPage(host, web.port, web.path) }.fold(
+            {
+                error = null
+                forward = it
+            },
+            { error = it.reason() },
+        )
     }
     val now = forward
     DisposableEffect(now) {

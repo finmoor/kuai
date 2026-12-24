@@ -92,6 +92,7 @@ import io.github.finmoor.kuai.core.TermLink
 import io.github.finmoor.kuai.core.fileAt
 import io.github.finmoor.kuai.core.fileKind
 import io.github.finmoor.kuai.core.mimeOf
+import io.github.finmoor.kuai.core.recorded
 import io.github.finmoor.kuai.core.rootLabel
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -138,7 +139,8 @@ internal sealed class FilePage {
  * 会话中打开文件、网址：会话页给出（[LocalFileNav]），对话里的链接、步骤里的文件名、终端里长按的路径
  * 都经它。路径要问主机在哪，查到了叠一页上去；不是主机上本机地址的网址交给浏览器。
  *
- * `place` 是哪个会话，或者只看的记录：归档的（`archive:` 加编号）、定时任务的运行（`run/` 加编号）。
+ * `place` 是哪个会话，或者只看的记录：归档的（`archive:` 加编号）、定时任务的运行（`run:` 加编号）、外部对话（`dir:`
+ * 加目录）。
  */
 internal class FileNav(
     val core: Core,
@@ -149,7 +151,7 @@ internal class FileNav(
     private val context: Context,
 ) {
     /** 插件的命令对着哪个会话；只看的记录没有 */
-    val session = if (place.startsWith("archive:") || place.startsWith("run:")) "" else place
+    val session = if (recorded(place)) "" else place
     val pages = mutableStateListOf<FilePage>()
 
     /** 点了插件认的链接：交给它 */

@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -149,6 +150,9 @@ internal class PluginDesk(
     /** 盖着主界面、自己画着 [DeskLayer] 的弹层有几个 */
     var covers by mutableIntStateOf(0)
 
+    /** 正看着这台主机。换到别的主机去了的，做完只提示 */
+    var here = false
+
     /** 正看着哪个会话，显示的是不是对话 */
     var looking: Pair<String, Boolean>? = null
 
@@ -173,9 +177,17 @@ internal class PluginDesk(
         }, { fail(name, it.reason()) })
     }
 
-    /** 照插件回的办：`name` 是做了什么（提示的标题）。表单各格的原因由表单自己写。插了字的调 `onLeave`。 */
+    /**
+     * 照插件回的办：`name` 是做了什么（提示的标题）。表单各格的原因由表单自己写。插了字的调 `onLeave`。已经在看别的
+     * 主机的，要跳过去的、插字的先不办，提示上点「打开」再办。
+     */
     suspend fun settle(name: String, done: WorkDone, onLeave: () -> Unit = {}) {
         if (done.copy.isNotEmpty()) clipboard.put(done.copy)
+        if (!here && (done.insert != null || done.open != null || done.url.isNotEmpty())) {
+            val rest = done.copy(note = "", copy = "")
+            app.note.value = DeskNote(host, titled(name), done.note, follow = Follow.Work(host, name, rest))
+            return
+        }
         if (done.note.isNotEmpty()) say(titled(name), done.note)
         done.insert?.let { insert(it, stay = done.open != null) }
         when (val open = done.open) {
@@ -229,6 +241,10 @@ internal fun rememberDesk(
         desk.find = find
         desk.toSession = toSession
         desk.toPage = toPage
+    }
+    DisposableEffect(desk) {
+        desk.here = true
+        onDispose { desk.here = false }
     }
     return desk
 }

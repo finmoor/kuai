@@ -1,6 +1,5 @@
 package io.github.finmoor.kuai.ui
 
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -216,12 +215,14 @@ fun UpdateSheet(updater: Updater, onDismiss: () -> Unit) {
     }
 }
 
-/** 用浏览器打开网页。 */
+/** 用浏览器打开网页（邮箱地址用邮件 App）。别的地址不开：说明、文档、插件里写什么都有可能。 */
 internal fun openUrl(context: Context, url: String) {
+    val uri = Uri.parse(url).normalizeScheme()
+    if (uri.scheme !in setOf("http", "https", "mailto")) return
     try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-    } catch (_: ActivityNotFoundException) {
-        // 没有浏览器：不处理
+        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+    } catch (_: RuntimeException) {
+        // 没有浏览器、系统不让开：不处理
     }
 }
 
