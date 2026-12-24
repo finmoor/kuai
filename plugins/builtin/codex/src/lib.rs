@@ -74,6 +74,7 @@ impl Codex {
         self.sessions.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// 要读很多份记录，可能拿着好几秒。拿着 `sessions` 的时候不要拿它：认画面要 `sessions`，等久了批准不了。
     fn scan(&self) -> std::sync::MutexGuard<'_, locate::Scan> {
         self.scan.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -138,30 +139,35 @@ impl Agent for Codex {
     }
 
     fn locate(&self, ask: LocateAsk) -> Reply<Located> {
-        let mut sessions = self.sessions();
-        let open = match sessions.get(&ask.at.session) {
-            Some(open) if open.open.at.run == ask.at.run => open.clone(),
-            _ => return Err(RpcError::stale("没有这个会话").en("No such session")),
-        };
-        // 用同一个目录的别的终端：认了的不抢，同一个工作目录里还没认出来的要分清
-        let place = locate::place_key(&open.open.ctx.cwd);
+        // 从头到尾拿着 `scan`：一个一个认，两个终端不会认成同一个。读记录的时候不拿 `sessions`（见 `scan`）
+        let mut scan = self.scan();
         let (mut taken, mut rivals) = (HashSet::new(), Vec::new());
-        for (id, other) in sessions.iter() {
-            if *id == ask.at.session || other.dir != open.dir {
-                continue;
-            }
-            match &other.claim {
-                Some(claim) => {
-                    taken.insert(claim.conversation.clone());
+        let open = {
+            let sessions = self.sessions();
+            let open = match sessions.get(&ask.at.session) {
+                Some(open) if open.open.at.run == ask.at.run => open.clone(),
+                _ => return Err(RpcError::stale("没有这个会话").en("No such session")),
+            };
+            // 用同一个目录的别的终端：认了的不抢，同一个工作目录里还没认出来的要分清
+            let place = locate::place_key(&open.open.ctx.cwd);
+            for (id, other) in sessions.iter() {
+                if *id == ask.at.session || other.dir != open.dir {
+                    continue;
                 }
-                None if locate::place_key(&other.open.ctx.cwd) == place => {
-                    rivals.push(other.since);
+                match &other.claim {
+                    Some(claim) => {
+                        taken.insert(claim.conversation.clone());
+                    }
+                    None if locate::place_key(&other.open.ctx.cwd) == place => {
+                        rivals.push(other.since);
+                    }
+                    None => {}
                 }
-                None => {}
             }
-        }
+            open
+        };
         let (found, claim) = locate::locate(
-            &mut self.scan(),
+            &mut scan,
             &locate::Ask {
                 home: &open.dir,
                 cwd: &open.open.ctx.cwd,
@@ -174,7 +180,10 @@ impl Agent for Codex {
             },
         );
         // 认领过的不会回到「还认不出」
-        if let (Some(claim), Some(kept)) = (claim, sessions.get_mut(&ask.at.session)) {
+        if let Some(claim) = claim
+            && let Some(kept) = self.sessions().get_mut(&ask.at.session)
+            && kept.open.at.run == ask.at.run
+        {
             kept.claim = Some(claim);
         }
         Ok(found)
@@ -183,20 +192,25 @@ impl Agent for Codex {
     fn records_read(&self, ask: RecordsAsk) -> Reply<Records> {
         let path = match (&ask.at, &ask.reference) {
             (Some(at), _) => {
-                let mut sessions = self.sessions();
-                let open = match sessions.get_mut(&at.session) {
-                    Some(open) if open.open.at.run == at.run => open,
+                let (dir, claim) = match self.sessions().get(&at.session) {
+                    Some(open) if open.open.at.run == at.run => {
+                        (open.dir.clone(), open.claim.clone())
+                    }
                     _ => return Err(RpcError::stale("没有这个会话").en("No such session")),
                 };
-                let dir = open.dir.clone();
-                match open.claim.as_mut() {
+                match claim {
                     // 认出了会话号、记录还没找到：再找一次
                     Some(claim) if claim.path.is_none() => {
-                        claim.path = self.scan().find(&dir, &claim.conversation);
-                        claim.path.clone()
+                        let path = self.scan().find(&dir, &claim.conversation);
+                        if let Some(kept) = self.sessions().get_mut(&at.session)
+                            && let Some(kept) = kept.claim.as_mut()
+                            && kept.conversation == claim.conversation
+                        {
+                            kept.path = path.clone();
+                        }
+                        path
                     }
-                    Some(claim) => claim.path.clone(),
-                    None => None,
+                    claim => claim.and_then(|claim| claim.path),
                 }
             }
             // 没在跑的对话：记录找不到就是没了
@@ -247,7 +261,7 @@ impl Agent for Codex {
     }
 
     fn sessions_list(&self, ask: SessionsAsk) -> Reply<Sessions> {
-        Ok(sessions::list(&mut self.scan(), &ask))
+        Ok(sessions::list(&self.scan, &ask))
     }
 
     fn sessions_search(&self, ask: SearchAsk) -> Reply<Searched> {
@@ -282,8 +296,129 @@ impl Agent for Codex {
         let session = &ask.at.session;
         let path =
             (self.sessions().get(session)).and_then(|open| open.claim.as_ref()?.path.clone());
-        (self.originals).fill(session, path.as_deref(), ask.screen.cols, &mut view);
+        let cols = view::columns(&ask.screen);
+        (self.originals).fill(session, path.as_deref(), cols, &mut view);
         Ok(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// 开着代理列表时命令照对话那一栏的宽度折行：对得上记录里的原文，批准的是整条、写得出在哪个目录里运行。
+    #[test]
+    fn 开着侧栏时_折了行的命令也找得到原文() {
+        let sample = include_str!("../samples/0.179.0/agents-approve.json");
+        let sample: serde_json::Value = serde_json::from_str(sample).unwrap();
+        let mut screen: Screen = serde_json::from_value(sample["screen"].clone()).unwrap();
+        let command = "cargo test --workspace --all-features -- --skip needs_network --skip \
+                       takes_a_very_long_time --test-threads 4 --nocapture";
+        let at = (screen.lines.iter())
+            .position(|line| line.text.contains("$ git push"))
+            .unwrap();
+        // 列表连着竖线、一个空格是 38 格；右边那一栏一行最多写到倒数第三格
+        let list = |row: usize| screen.lines[row].text.chars().take(38).collect::<String>();
+        let cut = (command.match_indices(' '))
+            .map(|(at, _)| at)
+            .take_while(|at| 4 + at <= usize::from(screen.cols) - 38 - 2)
+            .last()
+            .unwrap();
+        let rows = [
+            format!("{}  $ {}", list(at), &command[..cut]),
+            format!("{}  {}", list(at + 1), &command[cut + 1..]),
+        ];
+        // 多折出一行：上面的往上挤，挤掉一行空的
+        let blank = Line {
+            text: list(at + 1),
+            ..screen.lines[at + 1].clone()
+        };
+        assert!(screen.lines.remove(4).text.trim_end().ends_with('│'));
+        for (row, text) in rows.into_iter().enumerate() {
+            screen.lines[at - 1 + row].text = text;
+        }
+        screen.lines.insert(at + 1, blank);
+
+        let dir = std::env::temp_dir().join(format!("agent-codex-side-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rollout.jsonl");
+        let js = format!("await tools.exec_command({{cmd: {command:?}, workdir: \"/work/app\"}})");
+        let call = serde_json::json!({"type": "response_item", "payload": {
+            "type": "custom_tool_call", "name": "exec", "call_id": "c1", "input": js}});
+        std::fs::write(&path, format!("{call}\n")).unwrap();
+
+        let codex = Codex::new();
+        let at = At {
+            session: "t1".into(),
+            run: 1,
+            ..At::default()
+        };
+        let open = serde_json::json!({ "at": at, "group": Group::Session, "started": 1 });
+        codex
+            .session_open(serde_json::from_value(open).unwrap())
+            .unwrap();
+        codex.sessions().get_mut("t1").unwrap().claim = Some(locate::Claim {
+            conversation: "01900000-aaaa-7000-8000-000000000001".into(),
+            path: Some(path),
+            created: 0,
+        });
+        let ask = codex.view(ViewAsk { at, screen }).unwrap().ask;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((ask.body, ask.guess), (vec![command.to_string()], false));
+        assert_eq!(ask.cwd, "/work/app");
+    }
+
+    /// 存着几千份记录时读一遍要好几秒：这期间照样认画面，不然所有 Codex 终端都批准不了。
+    #[test]
+    fn 在读记录时_认会话等着_认画面不等() {
+        let codex = Codex::new();
+        let at = |session: &str| At {
+            session: session.into(),
+            run: 1,
+            ..At::default()
+        };
+        for session in ["t1", "t2"] {
+            let open = serde_json::json!({ "at": at(session), "group": Group::Session,
+                "ctx": { "env": { "CODEX_HOME": "/nowhere/codex" } }, "started": 1 });
+            codex
+                .session_open(serde_json::from_value(open).unwrap())
+                .unwrap();
+        }
+        // 认出了会话号、还没找到记录的：读记录时要去找
+        codex.sessions().get_mut("t2").unwrap().claim = Some(locate::Claim {
+            conversation: "01900000-aaaa-7000-8000-000000000001".into(),
+            path: None,
+            created: 0,
+        });
+        let scan = codex.scan();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                codex.locate(LocateAsk {
+                    at: at("t1"),
+                    title: String::new(),
+                })
+            });
+            scope.spawn(|| {
+                codex.records_read(RecordsAsk {
+                    at: Some(at("t2")),
+                    ..RecordsAsk::default()
+                })
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            let (done, seen) = std::sync::mpsc::channel();
+            scope.spawn(|| {
+                let screen = Screen::default();
+                let _ = codex.view(ViewAsk {
+                    at: at("t1"),
+                    screen,
+                });
+                let _ = { done }.send(());
+            });
+            let seen = seen.recv_timeout(Duration::from_secs(10));
+            drop(scan);
+            seen.expect("认画面要等读完记录");
+        });
     }
 }
 
