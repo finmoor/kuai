@@ -4,7 +4,7 @@ import { effect, signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AttachStrip, dropDraft, prepare, toDrafts, Zoom, type Draft } from "./attach";
 import type { CommandView, ModelView, ModeView } from "./chat-types";
-import { ModeChip, modelHit, SEARCH_FROM, Trigger } from "./chatPick";
+import { ModeChip, modelHit, ModeKept, SEARCH_FROM, Trigger } from "./chatPick";
 import { effort_name } from "./core/fr_web";
 import { DirBrowser } from "./DirBrowser";
 import { Avatar } from "./Head";
@@ -153,9 +153,14 @@ export function useModels(preset: string, chat: boolean, wanted: boolean, reload
   return models;
 }
 
-/** 对话现在选的（同电脑版 `chat_model_in`、`chat_effort_in`、`chat_tier_in`、`chat_mode_in`）和要发的。 */
+/**
+ * 对话现在选的（同电脑版 `chat_model_in`、`chat_effort_in`、`chat_tier_in`、`chat_mode_in`）和要发的。还没读到
+ * 程序有哪些时照记着的发：空着的主机当成没选，权限模式会变成「完全访问」。
+ */
 function chatState(choices: ModelChoices | null, pick: Pick) {
-  if (!choices) return { model: null, effort: "", tier: "", mode: "", send: { model: pick.model, effort: pick.effort, tier: "", mode: "" } };
+  if (!choices) {
+    return { model: null, effort: "", tier: "", mode: pick.mode, send: { model: pick.model, effort: pick.effort, tier: pick.tier ?? "", mode: pick.mode } };
+  }
   const model =
     choices.models.find((one) => one.id === pick.model) ?? choices.models.find((one) => one.default) ?? choices.models[0] ?? null;
   const effort = model && model.efforts.includes(pick.effort) ? pick.effort : "";
@@ -464,6 +469,7 @@ export function NewPage(props: { dir?: string }) {
             {asChat && choices && (
               <ModeChip below modes={choices.modes} mode={now.mode} unset={t("按预设")} onPick={(id) => setPick({ mode: id })} />
             )}
+            {asChat && !choices && now.mode && <ModeKept mode={now.mode} />}
             <Popup
               align="right"
               class="ns-pick3"

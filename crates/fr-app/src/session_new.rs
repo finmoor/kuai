@@ -71,6 +71,15 @@ fn chat_choice(caps: &Caps, model: &str, effort: &str) -> (String, String) {
     (model.unwrap_or_default(), effort)
 }
 
+/// 对话会话交给程序的模式：记着的 `mode` 程序有才发，别的发空的，用程序没选时的那种。`caps` 还没读到的照
+/// 记着的发：空着的主机当成没选，会变成「完全访问」。
+fn mode_choice(caps: Option<&Caps>, mode: &str) -> String {
+    match caps.is_none_or(|caps| caps.modes.iter().any(|one| one.id == mode)) {
+        true => mode.to_string(),
+        false => String::new(),
+    }
+}
+
 /// 启动失败放回来的首条消息 `back` 和输入框里现在的 `now` 合在一起：空的那边不算，两边都有的原来写的
 /// 接在后面。
 fn merge_prompt(now: &str, back: &str) -> String {
@@ -599,14 +608,11 @@ impl NewSession {
         }
     }
 
-    /// 交给程序的模式：选过、程序也有的；别的空着，用程序没选时的那种。
+    /// 交给程序的模式，见 [`mode_choice`]。
     fn chat_mode_used(&self, cx: &App) -> String {
-        let Some(CapsState::Ready(caps)) = self.caps(cx) else {
-            return String::new();
-        };
-        match caps.modes.iter().any(|mode| mode.id == self.chat_mode) {
-            true => self.chat_mode.clone(),
-            false => String::new(),
+        match self.caps(cx) {
+            Some(CapsState::Ready(caps)) => mode_choice(Some(&caps), &self.chat_mode),
+            _ => mode_choice(None, &self.chat_mode),
         }
     }
 
@@ -627,7 +633,7 @@ impl NewSession {
     /// 交给程序的速度档：选过、这个模型也有的；别的空着，用程序设置里的。
     fn chat_tier_used(&self, cx: &App) -> String {
         let Some(CapsState::Ready(caps)) = self.caps(cx) else {
-            return String::new();
+            return self.chat_tier.clone();
         };
         let has = self.chat_model_in(&caps).is_some_and(|model| {
             picker::tier_choices(model)
@@ -1079,7 +1085,11 @@ impl NewSession {
         }
         let agent = self.agent(cx)?;
         let Some(CapsState::Ready(caps)) = self.caps(cx) else {
-            return None;
+            // 没读到有哪些：写记着的那种，点了没有可选的
+            return (!self.chat_mode.is_empty()).then(|| {
+                let shown = picker::mode_trigger("new-mode", &self.chat_mode, "");
+                shown.off().into_any_element()
+            });
         };
         if picker::modes_of(&caps.modes).len() < 2 {
             return None;
@@ -1885,7 +1895,7 @@ fn terminal_columns(
 mod tests {
     use fr_ui::settings::{RepoEntry, SessionForm};
 
-    use super::{chat_choice, merge_prompt, restore_entry, restore_path};
+    use super::{chat_choice, merge_prompt, mode_choice, restore_entry, restore_path};
 
     #[test]
     fn 对话会话发的模型和思考深度跟显示的一致() {
@@ -1909,6 +1919,21 @@ mod tests {
         assert_eq!(pair("gone", "high"), (String::new(), "high".into()));
         // 这个模型没有这一档：不发
         assert_eq!(pair("b", "high"), ("b".into(), String::new()));
+    }
+
+    #[test]
+    fn 没读到程序有哪些模式时照记着的发() {
+        use fr_core::agent::{Caps, Mode};
+        let caps = Caps {
+            modes: vec![Mode {
+                id: "plan".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(mode_choice(Some(&caps), "plan"), "plan");
+        assert_eq!(mode_choice(Some(&caps), "gone"), "");
+        assert_eq!(mode_choice(None, "plan"), "plan");
     }
 
     #[test]

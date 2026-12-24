@@ -3,7 +3,7 @@
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import type { ChatSettings, ModeView } from "./chat-types";
-import { effort_name } from "./core/fr_web";
+import { effort_name, mode_name } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t } from "./i18n";
 import { ProgramIcon } from "./Shell";
@@ -135,6 +135,18 @@ export function ModeChip(props: { modes: ModeView[]; mode: string; unset: string
     >
       {() => <ModesSection modes={props.modes} mode={props.mode} onPick={props.onPick} />}
     </Popup>
+  );
+}
+
+/** 还没读到程序有哪些模式：写记着的那种，不能点。 */
+export function ModeKept(props: { mode: string }) {
+  return (
+    <span class="ctlb mut off">
+      <span class="mdl2">
+        <Icon name={MODE_ICON[props.mode] ?? "shield"} />
+        <span>{mode_name(props.mode)}</span>
+      </span>
+    </span>
   );
 }
 
