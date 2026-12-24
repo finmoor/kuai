@@ -21,12 +21,15 @@ use fr_core::preset::{self, Preset};
 use fr_core::program::Program;
 use fr_core::protocol::{SessionStart, TermLaunch, TermOpen};
 use fr_core::quota;
+use fr_core::runners::Picked;
 use fr_core::session_name::split_key;
 use fr_core::store::Op;
 use fr_core::task::{self, Confirm, next_number, term_efforts};
 use fr_core::tasks::{ModelAsk, SessionDirAsk};
 use fr_core::term_link::within;
 use fr_core::tf;
+use fr_front::runner::{self, RunnerLook, RunnerMark, Runners, Runs};
+use fr_front::task_edit::Filling;
 use futures::StreamExt as _;
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +57,8 @@ pub struct NewForm {
     pub preset: String,
     /// 上次选的仓库或目录；空着是不选仓库
     pub dir: String,
+    /// 上次在各种运行环境里填的（「插件/编号」→ 各格）：换过去先填上
+    pub boxes: HashMap<String, HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -68,6 +73,31 @@ pub struct PresetView {
     /// 上次开对话、终端时选的（空的是默认）
     pub chat_pick: Pick,
     pub term_pick: Pick,
+    /// 预设选的运行环境；在主机上运行的没有
+    pub runner: Option<RunnerMark>,
+    /// 只能在主机上运行的原因；空的放得进运行环境
+    pub bound: String,
+    /// 在运行环境里开不成对话的原因；空的能
+    pub no_chat: String,
+}
+
+/// 新建页「运行环境」选到哪了。没动过的（照预设）没有这一份。
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct RunnerNow {
+    /// 「插件/编号」；空的是主机
+    pub key: String,
+    /// 各格里写着的；没动过的没有
+    pub typed: Option<HashMap<String, String>>,
+}
+
+impl From<RunnerNow> for Filling {
+    fn from(now: RunnerNow) -> Filling {
+        Filling {
+            key: now.key,
+            typed: now.typed.map(|typed| typed.into_iter().collect()),
+            ..Filling::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -176,6 +206,9 @@ pub struct NewRequest {
     pub dir: String,
     /// 第一句话（可以空）
     pub text: String,
+    /// 运行环境：没动过的照预设
+    #[uniffi(default = None)]
+    pub runner: Option<RunnerNow>,
 }
 
 /// 一台主机上记着的。
@@ -191,6 +224,19 @@ struct HostForm {
     chat_picks: BTreeMap<String, Pick>,
     #[serde(default)]
     term_picks: BTreeMap<String, Pick>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    boxes: HashMap<String, HashMap<String, String>>,
+}
+
+impl HostForm {
+    /// 记住这次在运行环境里填的。
+    fn keep_box(&mut self, now: Option<&RunnerNow>) {
+        if let Some(now) = now.filter(|now| !now.key.is_empty())
+            && let Some(typed) = &now.typed
+        {
+            self.boxes.insert(now.key.clone(), typed.clone());
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -210,6 +256,12 @@ fn save_forms(dir: &Path, forms: &HashMap<String, HostForm>) {
     {
         log::warn!("新建会话：存不下上次选的：{err}");
     }
+}
+
+/// 程序 `agent` 在 `runner` 里开不开得成对话；开不成的开成终端。
+fn can_chat(agent: Option<Program>, runner: Option<&Picked>) -> bool {
+    let inside = runner.is_some_and(|runner| !runner.runner.is_empty());
+    agent.is_some() && !(inside && !runner::no_chat(agent).is_empty())
 }
 
 /// 新建页列哪些预设：显示着的，右键菜单里在后台跑的不算。
@@ -259,9 +311,13 @@ impl Core {
         self.inner.read_board(&host, |board| {
             let store = board.store();
             let presets = listed(preset::resolved(store));
+            let runners = Runners::of(board.machine());
             let views: Vec<PresetView> = presets
                 .iter()
                 .map(|preset| PresetView {
+                    runner: runners.mark(preset.runner.as_ref()),
+                    bound: runner::only_host(&Runs::Preset(preset), board.windows()),
+                    no_chat: runner::no_chat(preset.chat_program()),
                     id: preset.id.clone(),
                     name: preset.name.clone(),
                     tool: tool_named(&preset::program_of(&preset.run())).unwrap_or(Tool::Command),
@@ -294,8 +350,26 @@ impl Core {
                 chat: form.chat,
                 preset,
                 dir,
+                boxes: form.boxes,
             }
         })
+    }
+
+    /// 新建页「运行环境」一项画什么（[`RunnerLook::shown`] 是假的不画）。`now`：填到哪了；`dir`：仓库、目录，
+    /// 空着是临时目录。
+    pub fn new_runner(
+        &self,
+        host: String,
+        preset: String,
+        now: Option<RunnerNow>,
+        dir: String,
+    ) -> RunnerLook {
+        let now = now.map(Filling::from);
+        let look = |board: &fr_front::board::Board| {
+            let preset = (preset::resolved(board.store()).into_iter()).find(|one| one.id == preset);
+            runner::look_new(board, preset.as_ref(), now.as_ref(), &dir, false)
+        };
+        self.inner.read_board(&host, look).unwrap_or_default()
     }
 
     /// 预设能选的模型：开对话列程序报的，开终端列主机上读到的（Claude Code 是内置的别名）。
@@ -468,8 +542,15 @@ impl Core {
         if !request.dir.is_empty() {
             request.dir = fr_core::clone::host_dir(&request.dir, &conn.hello);
         }
+        let now = request.runner.clone().map(Filling::from);
+        let runner = (self.inner)
+            .read_board(&host, |board| {
+                runner::pick_new(board, preset.as_ref(), now.as_ref())
+            })
+            .unwrap_or(Ok(None))
+            .map_err(|reason| failed(&reason))?;
         let agent = preset.as_ref().and_then(Preset::chat_program);
-        let chat = request.chat && agent.is_some();
+        let chat = request.chat && can_chat(agent, runner.as_ref());
         let command = preset
             .as_ref()
             .map(|preset| preset.run())
@@ -511,7 +592,8 @@ impl Core {
                     model: request.model.clone(),
                     effort: request.effort.clone(),
                     mode: request.mode.clone(),
-                    runner: preset.as_ref().and_then(Preset::chat_runner),
+                    // 总是写明：主机按命令找预设，两个预设的命令一样时会认错
+                    runner: Some(runner.unwrap_or_else(Picked::none)),
                     text: text.clone(),
                     ..agent::Open::default()
                 };
@@ -542,6 +624,7 @@ impl Core {
                 .zip(launch.as_ref())
                 .map(|(preset, launch)| SessionStart {
                     command: launch.launch.command.clone(),
+                    runner,
                     ..SessionStart::of(preset)
                 });
             let (cols, rows) = crate::term::last_view();
@@ -737,6 +820,7 @@ impl Core {
         form.chat = request.chat;
         form.preset = request.preset.clone();
         form.dir = request.dir.clone();
+        form.keep_box(request.runner.as_ref());
         if !request.preset.is_empty() {
             let pick = Pick {
                 model: request.model.clone(),
@@ -800,6 +884,46 @@ fn quota_board(got: &quota::Quota) -> QuotaBoard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 在运行环境里开不成对话的开成终端() {
+        let inside = Picked {
+            runner: "box/docker".into(),
+            ..Picked::default()
+        };
+        let cant = Program::all()
+            .find(|one| one.chat.as_ref().is_some_and(|chat| !chat.inside))
+            .expect("有在里面开不成对话的程序");
+        assert!(can_chat(Some(cant), None));
+        assert!(can_chat(Some(cant), Some(&Picked::none())));
+        assert!(!can_chat(Some(cant), Some(&inside)));
+        assert!(can_chat(Some(Program::CLAUDE), Some(&inside)));
+        assert!(!can_chat(None, None));
+    }
+
+    #[test]
+    fn 上次在运行环境里填的_按主机记着() {
+        let dir = std::env::temp_dir().join(format!("kuai-forms-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let typed: HashMap<String, String> = [("image".into(), "node:22".into())].into();
+        let mut form = HostForm::default();
+        let now = |key: &str, typed: Option<HashMap<String, String>>| {
+            Some(RunnerNow {
+                key: key.into(),
+                typed,
+            })
+        };
+        form.keep_box(now("box/docker", Some(typed.clone())).as_ref());
+        // 照预设的、选回主机的、没填过的不动记着的
+        form.keep_box(None);
+        form.keep_box(now("", Some(HashMap::new())).as_ref());
+        form.keep_box(now("box/docker", None).as_ref());
+        save_forms(&dir, &[("h".to_string(), form)].into());
+        let kept = load_forms(&dir).remove("h").unwrap();
+        assert_eq!(kept.boxes, [("box/docker".to_string(), typed)].into());
+        std::fs::remove_file(dir.join(FORMS_FILE)).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn 转交列能开成对话的预设_带本周额度() {

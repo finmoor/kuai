@@ -72,6 +72,34 @@ fn gone(kit: &Kit, task: &Task) -> Vec<(&'static str, String)> {
     job.chain(steps).collect()
 }
 
+/// 「插件/编号」里的插件。
+fn plugin_of(key: &str) -> String {
+    key.split('/').next().unwrap_or_default().to_string()
+}
+
+impl Core {
+    /// `gone`（种类，「插件/编号」）里用不了的各自写什么、能怎么办。
+    fn lacks(
+        &self,
+        host: &str,
+        gone: Vec<(&'static str, String)>,
+    ) -> Result<Vec<TaskLack>, CoreError> {
+        if gone.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.live(host)?;
+        let plugins = runtime().block_on(conn.plugins(method::LIST, json!({})))?;
+        Ok((gone.into_iter())
+            .map(|(kind, key)| {
+                let plugin = plugin_of(&key);
+                let lack = lacking(&plugins, kind, &plugin, &key);
+                TaskLack { plugin, lack }
+            })
+            .filter(|one| !one.lack.text.is_empty())
+            .collect())
+    }
+}
+
 #[uniffi::export]
 impl Core {
     /// 启用（`on`）、暂停一个任务。
@@ -117,26 +145,25 @@ impl Core {
         let mut gone = (self.inner)
             .read_board(&host, |board| {
                 let task = board.task_def(&task)?;
-                Some(gone(&Kit::of(board.machine()), task))
+                let mut gone = gone(&Kit::of(board.machine()), task);
+                // 选着的运行环境还在不在，问来插件的列表时一起看
+                let presets = fr_core::preset::resolved(board.store());
+                let runner = task
+                    .runner_in(&presets)
+                    .filter(|one| !one.runner.is_empty());
+                gone.extend(runner.map(|one| ("runner", one.runner)));
+                Some(gone)
             })
             .flatten()
             .unwrap_or_default();
-        if gone.is_empty() {
-            return Ok(Vec::new());
-        }
-        let plugin = |key: &str| key.split('/').next().unwrap_or_default().to_string();
         let mut seen = std::collections::BTreeSet::new();
-        gone.retain(|(_, key)| seen.insert(plugin(key)));
-        let conn = self.live(&host)?;
-        let plugins = runtime().block_on(conn.plugins(method::LIST, json!({})))?;
-        Ok((gone.into_iter())
-            .map(|(kind, key)| {
-                let plugin = plugin(&key);
-                let lack = lacking(&plugins, kind, &plugin, &key);
-                TaskLack { plugin, lack }
-            })
-            .filter(|one| !one.lack.text.is_empty())
-            .collect())
+        gone.retain(|(_, key)| seen.insert(plugin_of(key)));
+        self.lacks(&host, gone)
+    }
+
+    /// 运行环境 `key`（「插件/编号」）用不了的：写什么、能怎么办；用得了的是 None。
+    pub fn runner_lack(&self, host: String, key: String) -> Result<Option<TaskLack>, CoreError> {
+        Ok(self.lacks(&host, vec![("runner", key)])?.pop())
     }
 
     /// 打开一次结束了的运行存下的最后画面（只看）。

@@ -114,6 +114,7 @@ fun SessionScreen(
             host.id,
             id,
             found?.row?.title ?: "",
+            runner = found?.row?.runner,
             panels = panels,
             onDismiss = { menu = false },
             onPanel = {
@@ -182,6 +183,7 @@ private fun Header(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.alignByBaseline().weight(1f, fill = false),
                     )
+                    row.runner?.let { Box(Modifier.align(Alignment.CenterVertically)) { RunnerIcon(it, kuai.mute, 15.dp) } }
                     Text(
                         place,
                         color = p.mute,
@@ -193,14 +195,7 @@ private fun Header(
                 }
             } else {
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        row.title,
-                        color = p.fg,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    TitleMark(row.title, 16.sp, row.runner)
                     Text(place, color = p.mute, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }

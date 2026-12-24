@@ -1187,7 +1187,13 @@ private fun SessionLine(row: SessionRow, onClick: () -> Unit) {
         Box(Modifier.weight(1f)) {
             val strong = row.state == RowState.UNREAD || row.state == RowState.WAITING || row.state == RowState.FAILED
             TitleLine(row.title, if (strong) FontWeight.SemiBold else FontWeight.Medium) {
-                StateText(row)
+                val runner = row.runner
+                if (runner == null) StateText(row) else {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RunnerIcon(runner)
+                        StateText(row)
+                    }
+                }
             }
         }
     }

@@ -353,6 +353,7 @@
     <string name="answer_failed">回答失败：%1$s</string>
     <string name="busy_hint">下一次请求起生效</string>
     <string name="mode">模式</string>
+    <string name="runner">运行环境</string>
     <string name="by_preset">按预设</string>
     <string name="speed">速度</string>
     <string name="show_older">显示更早的对话</string>

@@ -149,6 +149,8 @@ fun ArchiveScreen(core: Core, host: HostView, group: ArchiveGroup, row: Archived
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var canContinue by remember(row.id) { mutableStateOf(false) }
+    // 它的运行环境用不了（插件停用、没装）
+    var lacking by remember(row.id) { mutableStateOf(false) }
     var busy by remember(row.id) { mutableStateOf(false) }
     var error by remember(row.id) { mutableStateOf<String?>(null) }
     var deleting by remember(row.id) { mutableStateOf(false) }
@@ -179,6 +181,12 @@ fun ArchiveScreen(core: Core, host: HostView, group: ArchiveGroup, row: Archived
                 ArchiveScreenBody(core, host.id, row.id, row.transcript || row.talkSaved && wants)
             }
             error?.let { Strip(R.drawable.ic_triangle_alert, it) }
+            // 开着它的插件不在了：继续不了，先写这个
+            row.runner?.takeIf { canContinue }?.let { runner ->
+                LackLines(core, host.id, listOf(runner.key), Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) {
+                    listOfNotNull(core.runnerLack(host.id, runner.key)).also { lacking = it.isNotEmpty() }
+                }
+            }
             Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
             Row(
                 Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 12.dp),
@@ -195,7 +203,7 @@ fun ArchiveScreen(core: Core, host: HostView, group: ArchiveGroup, row: Archived
                     modifier = Modifier.weight(1f),
                 )
                 BarButton(stringResource(R.string.delete_ellipsis), primary = false) { deleting = true }
-                if (canContinue) {
+                if (canContinue && !lacking) {
                     BarButton(stringResource(R.string.continue_label), primary = true) {
                         if (busy) return@BarButton
                         busy = true
@@ -249,7 +257,7 @@ private fun Header(
         }
         ToolTile(row.tool, null, terminal = row.tool != Tool.Shell, size = 32.dp, radius = 10.dp)
         Column(Modifier.weight(1f)) {
-            Text(row.title, color = p.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            TitleMark(row.title, 16.sp, row.runner)
             Text(sub, color = p.mute, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         when (talk) {
@@ -351,15 +359,7 @@ private fun ArchivedLine(row: ArchivedRow, onClick: () -> Unit) {
         ToolTile(row.tool, null, terminal = row.tool != Tool.Shell)
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    row.title,
-                    color = p.fg,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                Box(Modifier.weight(1f)) { TitleMark(row.title, 15.5.sp, row.runner, FontWeight.Medium) }
                 Spacer(Modifier.size(8.dp))
                 Text(whenText(row.ended), color = p.mute, fontSize = 12.5.sp, maxLines = 1)
             }

@@ -14,12 +14,12 @@ use fr_core::i18n::tr;
 use fr_core::preset::{self, Preset};
 use fr_core::program::Program;
 use fr_core::protocol::{SessionStart, TermLaunch, TermOpen, method as m};
-use fr_core::runners::{self, Picked};
+use fr_core::runners::Picked;
 use fr_core::session_name::split_key;
 use fr_core::task::{self, Confirm, next_number, term_efforts};
 use fr_core::tasks::{ModelAsk, ModelList, SessionDirAsk};
 use fr_front::resume;
-use fr_front::runner::{self, RunnerLook, RunnerMark, Runners, Runs, Spot};
+use fr_front::runner::{self, RunnerLook, RunnerMark, Runners, Runs};
 use fr_front::talks::Outside;
 use fr_front::task_edit::Filling;
 use serde::{Deserialize, Serialize};
@@ -184,36 +184,8 @@ pub fn new_runner(
     dir: &str,
     tree: bool,
 ) -> Result<RunnerLook> {
-    let (home, windows) = (board.home(), board.windows());
     let preset = preset_of(board, preset)?;
-    let spot = match dir {
-        _ if tree => Spot::Tree,
-        "" => Spot::Temp,
-        _ => Spot::Dir(dir),
-    };
-    let (runs, own, reach) = match &preset {
-        None => (Runs::Shell, None, String::new()),
-        Some(preset) => (
-            Runs::Preset(preset),
-            preset.runner.as_ref(),
-            runner::reach(spot, preset.program(), &preset.home, home, windows),
-        ),
-    };
-    Ok(Runners::of(board.machine()).look(now, own, &runs, &reach, windows))
-}
-
-/// 开在哪个运行环境里：这次选的，没动过的照预设；只开 shell 的在主机上。没填对的是 Err。
-fn runner_of(
-    board: &Board,
-    preset: Option<&Preset>,
-    now: Option<&Filling>,
-) -> Result<Option<Picked>> {
-    let Some(preset) = preset else {
-        return Ok(None);
-    };
-    let own = Runners::of(board.machine()).pick(now, preset.runner.as_ref());
-    let own = own.map_err(|err| anyhow!(err))?;
-    Ok(runners::chosen(own.as_ref(), preset.runner.as_ref()))
+    Ok(runner::look_new(board, preset.as_ref(), now, dir, tree))
 }
 
 /// 预设能选的模型：开对话列程序报的，开终端列主机上读到的（Claude Code 是内置的别名）。
@@ -374,7 +346,8 @@ pub fn start(
         .as_ref()
         .map(|preset| preset.run())
         .unwrap_or_default();
-    let runner = runner_of(board, preset.as_ref(), request.runner.as_ref())?;
+    let runner = runner::pick_new(board, preset.as_ref(), request.runner.as_ref())
+        .map_err(|err| anyhow!(err))?;
     let text = request.text.trim().to_string();
     let dir = dir.replace('\\', "/");
     let mut keys = listed;

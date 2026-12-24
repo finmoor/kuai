@@ -15,6 +15,7 @@ use fr_core::runners::{self, Knot, Picked};
 use fr_core::tf;
 use serde::Serialize;
 
+use crate::board::Board;
 use crate::form::FormCell;
 use crate::task_edit::{Filling, KindMark, named};
 
@@ -187,6 +188,45 @@ pub fn reach(
     };
     let seen: Vec<String> = std::iter::once(spot).chain(config).collect();
     tf!("可访问 {places}", places = seen.join(tr("、")))
+}
+
+/// 新建会话页的「运行环境」：`preset` 是选着的预设（没有的只开 shell），`now` 是填到哪了，`dir` 是仓库、目录
+/// （空的是临时目录），`tree`：开在新工作树里。
+pub fn look_new(
+    board: &Board,
+    preset: Option<&Preset>,
+    now: Option<&Filling>,
+    dir: &str,
+    tree: bool,
+) -> RunnerLook {
+    let (home, windows) = (board.home(), board.windows());
+    let spot = match dir {
+        _ if tree => Spot::Tree,
+        "" => Spot::Temp,
+        _ => Spot::Dir(dir),
+    };
+    let (runs, own, reach) = match preset {
+        None => (Runs::Shell, None, String::new()),
+        Some(preset) => (
+            Runs::Preset(preset),
+            preset.runner.as_ref(),
+            reach(spot, preset.program(), &preset.home, home, windows),
+        ),
+    };
+    Runners::of(board.machine()).look(now, own, &runs, &reach, windows)
+}
+
+/// 新建的会话开在哪个运行环境里：这次选的，没动过的照预设；只开 shell 的在主机上。没填对的说是哪一项。
+pub fn pick_new(
+    board: &Board,
+    preset: Option<&Preset>,
+    now: Option<&Filling>,
+) -> Result<Option<Picked>, String> {
+    let Some(preset) = preset else {
+        return Ok(None);
+    };
+    let own = Runners::of(board.machine()).pick(now, preset.runner.as_ref())?;
+    Ok(runners::chosen(own.as_ref(), preset.runner.as_ref()))
 }
 
 /// 换了预设，选过的还留不留：两边有一个自己定了运行环境，就照新的那个；都没有的留着。
