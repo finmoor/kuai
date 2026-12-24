@@ -610,16 +610,19 @@ impl ChatView {
             .is_some_and(|model| !model.efforts.is_empty());
         let tier = self.current_tier().unwrap_or_default();
         let content = h_flex()
+            .min_w_0()
             .gap(px(7.))
             .child(picker::agent_icon(self.state.info.agent, 13., cx))
-            .child(self.model_name())
+            .child(div().min_w_0().truncate().child(self.model_name()))
             .when(efforts && !effort.is_empty(), |el| {
-                el.child(div().text_color(muted).child(picker::effort_label(&effort)))
+                let effort = picker::effort_label(&effort);
+                el.child(div().flex_none().text_color(muted).child(effort))
             })
             .children(picker::tier_mark(&tier, cx));
         if self.state.caps.models.is_empty() && self.state.caps.modes.is_empty() {
             return h_flex()
                 .id("chat-model-off")
+                .min_w_0()
                 .h(px(32.))
                 .px(px(10.))
                 .text_size(fonts::chat_px(14.))
@@ -641,6 +644,8 @@ impl ChatView {
                     query.update(cx, |state, cx| state.set_value("", window, cx));
                 }
             })
+            // 名字太长时省略，发送按钮不被挤出去
+            .trigger_style(StyleRefinement::default().min_w_0())
             .trigger(Trigger::new("chat-model", content.into_any_element()))
             .content(move |_, window, cx| {
                 let popover = cx.entity();

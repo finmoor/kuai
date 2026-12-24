@@ -654,6 +654,8 @@ impl Render for TermOverview {
             true => 0.,
             false => self.side_width(viewport, cx),
         };
+        self.quota
+            .update(cx, |quota, cx| quota.set_width(width, cx));
         let hub = self.hub(cx);
         self.sync_archive(window, cx);
         self.sync_covers(window, cx);

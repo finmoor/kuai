@@ -5,6 +5,7 @@ use std::net::TcpListener;
 
 use fr_term::term_board::{BoardHandle, Row, TermId};
 use fr_term::term_look::state_text;
+use gpui_kit::{px, size};
 
 use super::*;
 use crate::testkit::until;
@@ -170,6 +171,7 @@ async fn 预设命令里的权限模式对不上时写按预设_点开能换(
 ) {
     let mut ui = Ui::new(cx);
     ui.isolate_shell();
+    const NAME: &str = "替身：名字很长，写得下模型、思考深度和在哪个目录中运行，窄窗口里放不下";
     let repo = changed_repo(&ui, "modes");
     let (command, config) = fake_claude(&ui);
     let command = format!("{command} --permission-mode dontAsk");
@@ -177,7 +179,7 @@ async fn 预设命令里的权限模式对不上时写按预设_点开能换(
     let added = ui.kuai(
         &[
             &add[..],
-            &["--name", "替身", "--program", "claude"],
+            &["--name", NAME, "--program", "claude"],
             &["--home", &*config, "--command", &command, "--json"],
         ]
         .concat(),
@@ -206,6 +208,21 @@ async fn 预设命令里的权限模式对不上时写按预设_点开能换(
     in_window(cx, handle, |window, cx| window.click("new-mode-plan", cx));
     until(cx, handle, "换成了选的", |window, _| {
         label(window, "new-mode") == "规划"
+    })
+    .await;
+
+    // 窗口最窄、程序的名字长：名字省略，发送按钮还在卡片里
+    in_window(cx, handle, |window, cx| window.click("new-mode-term", cx));
+    cx.simulate_window_resize(handle, size(px(720.), px(700.)));
+    until(cx, handle, "发送按钮还在卡片里", |window, _| {
+        let (Some(pick), Some(send)) = (
+            window.try_find("new-pick-button"),
+            window.try_find("new-begin"),
+        ) else {
+            return false;
+        };
+        let (pick, send) = (pick.bounds(), send.bounds());
+        pick.right() < send.left() && send.right() < px(690.) && pick.size.width > px(100.)
     })
     .await;
     ui.finish(cx);

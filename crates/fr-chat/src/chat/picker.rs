@@ -177,6 +177,7 @@ impl RenderOnce for Trigger {
             .id(self.id)
             .test_support()
             .when(!self.name.is_empty(), |el| el.aria_label(self.name))
+            .min_w_0()
             .h(px(32.))
             .px(px(10.))
             .gap(px(7.))

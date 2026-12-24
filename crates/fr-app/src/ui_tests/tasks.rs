@@ -4,7 +4,7 @@
 
 use fr_ui::mapping::Notice;
 use gpui_kit::{App, Pixels, TestAppContext, Window, px, size};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::*;
 use crate::testkit::until;
@@ -510,5 +510,76 @@ async fn 运行后的步骤能停_剩下的跳过_运行内容的结果不变(
     assert!(steps[0].contains("· 成功"), "{steps:?}");
     assert!(!steps[1].contains("· 成功"), "{steps:?}");
     assert!(steps[2].contains("· 已跳过"), "{steps:?}");
+    ui.finish(cx);
+}
+
+/// 在窗口里的上边、下边。
+fn span(window: &Window, id: impl Into<gpui_kit::ElementId>) -> (Pixels, Pixels) {
+    let bounds = window.find(id).bounds();
+    (bounds.top(), bounds.bottom())
+}
+
+#[gpui_kit::test]
+async fn 窗口窄了_按钮折到名字下面_一次运行折成两行_额度不画条(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    // 只留一个账号，额度有两档；内置的藏起来，不去问这台机器上装着的
+    for name in ["claude", "codex", "opencode", "agy"] {
+        ui.kuai(&["preset", "set", name, "--shown", "no"]);
+    }
+    let (command, config) = fake_claude(&ui);
+    let usage = json!({"rate_limits": {"limits": [
+        {"group": "session", "percent": 40, "resets_at": "2099-01-01T05:00:00Z"},
+        {"group": "weekly", "percent": 60, "resets_at": "2099-01-01T05:00:00Z"}]}});
+    std::fs::write(config.join("usage.json"), usage.to_string()).unwrap();
+    let home = config.to_string_lossy().into_owned();
+    let args = ["preset", "add", "--name", "替身", "--program", "claude"];
+    let more = ["--home", &*home, "--command", &*command];
+    ui.kuai(&[&args[..], &more].concat());
+    let id = add(&ui, &["--job", &step(&ui, "say built")]);
+    ui.kuai(&["task", "run", &id]);
+
+    let mut settings = Ui::settings();
+    settings.layout.sidebar = Some(300.);
+    let (handle, ws, app) = ui.workspace(settings, cx);
+    ui.local_ready(&app, cx).await;
+    cx.simulate_window_resize(handle, size(px(1200.), px(800.)));
+    look(handle, &ws, &id, cx).await;
+    let last = ("task-run-last", 0usize);
+    let see = ("task-run-screen", 0usize);
+    // 都在一行
+    wait(handle, cx, |window, _| {
+        shown(window, last)
+            && shown(window, see)
+            && label(window, last).contains("built")
+            && shown(window, "task-runs-head")
+            && (0..9usize).any(|at| shown(window, ("quota-bars", at)))
+            && span(window, last).0 < span(window, see).1
+            && span(window, "task-edit").0 < span(window, "task-title").1
+    })
+    .await;
+
+    // 窄了：按钮在名字下面，名字不让；最后一行在下面占一整行。中文的按钮短，比窗口能收到的
+    // 720 再窄些才折，英文的 720 就折
+    cx.simulate_window_resize(handle, size(px(660.), px(700.)));
+    wait(handle, cx, |window, _| {
+        !shown(window, "task-runs-head")
+            && !(0..9usize).any(|at| shown(window, ("quota-bars", at)))
+            && span(window, last).0 > span(window, see).0
+            && span(window, "task-edit").0 >= span(window, "task-title").1
+    })
+    .await;
+    in_window(cx, handle, |window, _| {
+        assert!(window.find("task-title").bounds().size.width >= px(180.));
+        assert!(window.find(see).bounds().right() < px(660.));
+        assert!(window.find("task-edit").bounds().right() < px(660.));
+    });
+
+    cx.simulate_window_resize(handle, size(px(1200.), px(800.)));
+    wait(handle, cx, |window, _| {
+        shown(window, "task-runs-head") && span(window, last).0 < span(window, see).1
+    })
+    .await;
     ui.finish(cx);
 }
