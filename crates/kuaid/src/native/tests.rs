@@ -1,8 +1,8 @@
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use fr_core::agent::{AskKind, Body, ChoiceKind, Event, State, Status};
+use fr_core::agent::{Ask, AskKind, Body, ChoiceKind, Event, State, Status};
 use fr_core::protocol::TermOpen;
 use serde_json::json;
 
@@ -31,7 +31,11 @@ struct Stage {
 
 impl Stage {
     fn new(name: &str) -> Stage {
-        let dir = std::env::temp_dir().join(format!("kuaid-native-{name}-{}", std::process::id()));
+        // 同时跑的测试名字写重了也各用各的
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let own = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("kuaid-native-{name}-{}-{own}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sessions")).unwrap();
         let (registry, fakes) = fake_registry();
@@ -1023,6 +1027,8 @@ struct Mock {
     ticks: u32,
     /// 下一次写进来的过这么久才收（装作电脑忙）
     late: Option<Duration>,
+    /// 开着这个面板、对话框时，敲的键都过这么久才收
+    lag: Option<(&'static str, Duration)>,
     /// 吞掉回车（装作程序没收下）
     deaf: bool,
     /// 贴进来的字丢掉最后一个（装作没贴全）
@@ -1042,6 +1048,8 @@ struct Mock {
     cut: bool,
     /// 换成别的模型前再问一句（`switch`），要换成第几个
     confirm: bool,
+    /// 「Switch model?」接下来这么多次只画得出开头两行
+    half: u32,
     target: usize,
     /// 正在问的提问
     quiz: Option<Quiz>,
@@ -1428,6 +1436,12 @@ impl Mock {
                         "  Switch model?".to_string(),
                         "  The full history gets re-read.".to_string(),
                         String::new(),
+                    ]);
+                    if self.half > 0 {
+                        self.half -= 1;
+                        return lines;
+                    }
+                    lines.extend([
                         format!("  {}1. Yes, switch to {}", pointer(0), MODELS[self.target]),
                         format!("  {}2. No, go back", pointer(1)),
                         String::new(),
@@ -1549,7 +1563,10 @@ impl Stage {
                 since = Instant::now();
             }
             held.extend(bytes);
-            if !held.is_empty() && program.late.is_none_or(|late| since.elapsed() >= late) {
+            let lag =
+                (program.lag).filter(|(kind, _)| program.overlay.is_some_and(|on| on.0 == *kind));
+            let late = program.late.or(lag.map(|(_, lag)| lag));
+            if !held.is_empty() && late.is_none_or(|late| since.elapsed() >= late) {
                 program.late = None;
                 program.typed(&std::mem::take(&mut held));
             }
@@ -2058,6 +2075,125 @@ fn 屏幕上只有半截的确认框_有人正在敲键时先不出_停手了再
     assert_eq!(program.seen(), [30, 9, 48, 9]);
 }
 
+#[test]
+fn 改高看全文_程序分几截画_不当成只能到终端答的() {
+    let stage = Stage::new("torn-tall");
+    stage.register(FIRST);
+    let session = stage.session.clone();
+    let program = Redrawn::new(&stage, move |rows| {
+        let mut lines = vec!["─".repeat(100), " Bash command".into(), String::new()];
+        let foot = " esc to cancel · tab to amend";
+        if rows < 20 {
+            lines.extend([" ↑ 8 more lines", foot].map(String::from));
+            return lines;
+        }
+        // 上半截、提示行先到，选项还没画出来：几截都认不出是什么
+        for blank in ["", "\r\n", "\r\n\r\n"] {
+            let half = [lines[1].as_str(), blank, foot].join("\r\n");
+            session.output(format!("\x1b[?1049h\x1b[2J\x1b[H{half}").as_bytes());
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        lines.extend([dashed(), " cargo test".into(), dashed()]);
+        let ask = [
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+            "",
+            foot,
+        ];
+        lines.extend(ask.map(String::from));
+        lines
+    });
+    let small = crate::term::Size { cols: 100, rows: 9 };
+    stage.session.resize(small, None);
+    std::thread::sleep(Duration::from_millis(1600));
+    let asks = stage.step().asks;
+    let AskKind::Approve {
+        terminal, choices, ..
+    } = &asks[0].kind
+    else {
+        panic!("{asks:?}");
+    };
+    assert_eq!((*terminal, choices.len()), (false, 2), "{asks:?}");
+
+    // 答的时候又改高一次，还是分几截画
+    std::thread::sleep(Duration::from_millis(100));
+    stage.fake.written.lock().unwrap().clear();
+    let (talk, id) = (stage.talk.clone(), asks[0].id.clone());
+    let answering = std::thread::spawn(move || talk.answer(&id, "allow", "", &[]));
+    let since = Instant::now();
+    while stage.fake.written.lock().unwrap().is_empty() && !answering.is_finished() {
+        assert!(since.elapsed().as_secs() < 5);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let written = stage.fake.written.lock().unwrap().clone();
+    drop(program);
+    stage.draw(&["● 好", "", RULE, "❯ ", RULE, "  ⏵⏵ auto mode on"]);
+    answering.join().unwrap().unwrap();
+    assert_eq!(written, b"1");
+}
+
+#[test]
+fn 看全了马上要答_程序没顾上看变矮过_也照新的高度重画() {
+    let stage = Stage::new("busy-tall");
+    stage.register(FIRST);
+    let picture = |rows: u16| {
+        let mut lines = vec!["▔".repeat(99)];
+        let text = ["Bash command", "", "  cargo test", "  Run the tests", ""];
+        lines.extend(text.iter().map(|line| format!(" {line}")));
+        let foot = " esc to cancel · tab to amend";
+        let ask = [
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+            "",
+            foot,
+        ];
+        lines.extend(ask.map(String::from));
+        if rows < 20 {
+            lines = [ask[1], " ↑ 7 more lines", foot].map(String::from).into();
+        }
+        format!("\x1b[?1049h\x1b[2J\x1b[H{}", lines.join("\r\n"))
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let (session, fake, stopped) = (stage.session.clone(), stage.fake.clone(), stop.clone());
+    let program = std::thread::spawn(move || {
+        let rows = || fake.size.lock().unwrap().map_or(30, |size| size.rows);
+        let until = |done: &dyn Fn() -> bool| {
+            while !stopped.load(Ordering::SeqCst) && !done() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let mut last = 0;
+        while !stopped.load(Ordering::SeqCst) {
+            until(&|| rows() != last);
+            last = rows();
+            session.output(picture(last).as_bytes());
+            // 画完高的忙一阵：改回去过，它看的时候又改高了
+            if last > 30 {
+                until(&|| rows() < 30);
+                until(&|| rows() > 30);
+            }
+        }
+    });
+    let small = crate::term::Size { cols: 100, rows: 9 };
+    stage.session.resize(small, None);
+    std::thread::sleep(Duration::from_millis(1600));
+    let asks = stage.step().asks;
+    stage.fake.written.lock().unwrap().clear();
+    let (talk, id) = (stage.talk.clone(), asks[0].id.clone());
+    let answering = std::thread::spawn(move || talk.answer(&id, "allow", "", &[]));
+    let since = Instant::now();
+    while stage.fake.written.lock().unwrap().is_empty() && !answering.is_finished() {
+        assert!(since.elapsed().as_secs() < 8);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    stop.store(true, Ordering::SeqCst);
+    program.join().unwrap();
+    stage.draw(&["● 好", "", RULE, "❯ ", RULE, "  ⏵⏵ auto mode on"]);
+    answering.join().unwrap().unwrap();
+}
+
 /// 全屏的 Claude Code 弹着的确认框：`lines` 是框里的字，框比屏幕高时顶上的滚掉，提示行上面的空行写成滚掉
 /// 几行。
 fn clipped(lines: Vec<String>, rows: u16) -> Vec<String> {
@@ -2114,6 +2250,204 @@ fn 看全过的确认框_屏幕矮了还照看全的写_隔开的线不混进命
         assert_eq!(command(&stage.step()), first, "{rows}");
     }
     assert_eq!(program.seen(), [30, 9, 8, 7, 6], "看全过的不用再改高");
+}
+
+#[test]
+fn 换模型程序接着问的_画全了才给人看() {
+    let stage = Stage::new("torn-switch");
+    let mut program = Mock {
+        confirm: true,
+        half: 12,
+        ..Mock::default()
+    };
+    stage.register(FIRST);
+    stage.show(&mut program);
+    assert_eq!(stage.step().info.status, Status::Idle);
+    stage
+        .act(&mut program, |talk| talk.set_option("model", "sonnet"))
+        .unwrap();
+    assert_eq!((program.half, program.overlay), (0, Some(("switch", 0))));
+    let asks = stage.talk.state().asks;
+    let AskKind::Approve { title, choices, .. } = &asks[0].kind else {
+        panic!("{asks:?}");
+    };
+    assert_eq!((title.as_str(), choices.len()), ("Switch model?", 3));
+    assert_eq!(asks[0].id, "q1", "没有先给一张别的");
+    // 选了「换」才算换成
+    let id = asks[0].id.clone();
+    stage
+        .act(&mut program, move |talk| talk.answer(&id, "o1", "", &[]))
+        .unwrap();
+    assert_eq!(MODELS[program.model], "Sonnet");
+    assert_eq!(stage.step().info.model, "sonnet");
+}
+
+#[test]
+fn 程序忙着_面板里挪得慢_对话框关得慢_都接着等() {
+    let stage = Stage::new("lag");
+    let mut program = Mock {
+        lag: Some(("model", SLOW_KEYS)),
+        ..Mock::default()
+    };
+    stage.register(FIRST);
+    stage.show(&mut program);
+    assert_eq!(stage.step().info.status, Status::Idle);
+    stage
+        .act(&mut program, |talk| talk.set_option("model", "sonnet"))
+        .unwrap();
+    assert_eq!(program.chosen, ["model:Sonnet:s"]);
+
+    // 按了没动的不急着再按：对话框关了以后，多按的那下会把它正在干的打断
+    program.lag = Some(("config", Duration::from_secs(2)));
+    program.overlay = Some(("config", 1));
+    program.busy = true;
+    stage.show(&mut program);
+    let id = stage.step().asks[0].id.clone();
+    stage
+        .act(&mut program, move |talk| {
+            talk.answer(&id, "cancel", "", &[])
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    program.typed(&std::mem::take(&mut *stage.fake.written.lock().unwrap()));
+    assert_eq!((program.cancelled, program.interrupted), (1, 0));
+}
+
+/// 比「动过没有」等的时间（`act::SHOWN`）长
+const SLOW_KEYS: Duration = Duration::from_millis(3400);
+
+/// 一屏分几截到：每截隔 `gap` 毫秒。
+fn torn(session: &Arc<Session>, parts: &[Vec<String>], gap: u64) -> std::thread::JoinHandle<()> {
+    let (session, parts) = (session.clone(), parts.to_vec());
+    std::thread::spawn(move || {
+        for part in parts {
+            std::thread::sleep(Duration::from_millis(gap));
+            session.output(format!("\x1b[2J\x1b[H{}", part.join("\r\n")).as_bytes());
+        }
+    })
+}
+
+#[test]
+fn 画到一半的屏幕_不当成换了提问() {
+    let mut stage = Stage::new("torn");
+    stage.register(FIRST);
+    stage.record(
+        FIRST,
+        json!({"type": "user", "uuid": "u1", "parentUuid": null,
+        "message": {"role": "user", "content": "看看"}}),
+    );
+    let ask = |command: &str| {
+        let mut lines = vec!["─".repeat(100), " Bash command".into(), " Say hi".into()];
+        lines.extend([dashed(), format!(" {command}"), dashed()]);
+        let rest = [
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+            "",
+            " esc to cancel · tab to amend",
+        ];
+        lines.extend(rest.map(String::from));
+        lines
+    };
+    // 上面几行还没画出来：命令成了标题
+    let half = |lines: &[String]| [&lines[..1], &lines[4..]].concat();
+    let draw = |lines: &[String]| {
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        stage.draw(&lines);
+    };
+    // 冒出来的时候
+    let first = ask("echo hi");
+    draw(&half(&first));
+    let rest = torn(&stage.session, &[first.clone()], 100);
+    let asks = stage.step().asks;
+    rest.join().unwrap();
+    let title = |ask: &Ask| match &ask.kind {
+        AskKind::Approve { title, .. } => title.clone(),
+        _ => String::new(),
+    };
+    assert_eq!((asks.len(), title(&asks[0])), (1, "Bash command".into()));
+    assert_eq!(asks[0].id, "q1", "画到一半的没有算过一个");
+    // 原样重画一遍、换成下一个
+    draw(&half(&first));
+    let rest = torn(&stage.session, &[first.clone()], 100);
+    assert_eq!(stage.step().asks[0].id, "q1");
+    rest.join().unwrap();
+    let second = ask("echo again");
+    draw(&half(&first));
+    let rest = torn(&stage.session, &[half(&second), second.clone()], 100);
+    let asks = stage.step().asks;
+    rest.join().unwrap();
+    assert_eq!(
+        (asks[0].id.as_str(), title(&asks[0])),
+        ("q2", "Bash command".into())
+    );
+    // 清掉重画时闪了一下输入框：提问还在
+    let input = ["● 好", "", RULE, "❯ ", RULE, "  ⏵⏵ auto mode on"];
+    stage.draw(&input);
+    let rest = torn(&stage.session, &[second], 100);
+    assert_eq!(stage.step().asks[0].id, "q2");
+    rest.join().unwrap();
+    // 真的答完了、转起圈来一直在画：不等它停
+    let busy = |n: usize| {
+        let spin = format!("✻ Working… ({n}s · ↓ 10 tokens)");
+        let lines = ["● 好", "", &spin, "", RULE, "❯ ", RULE, "  ⏵⏵ auto mode on"];
+        lines.map(String::from).to_vec()
+    };
+    draw(&busy(0));
+    let spins: Vec<_> = (1..30).map(busy).collect();
+    let rest = torn(&stage.session, &spins, 30);
+    let since = Instant::now();
+    assert!(stage.step().asks.is_empty());
+    assert!(
+        since.elapsed() < Duration::from_millis(600),
+        "{:?}",
+        since.elapsed()
+    );
+    rest.join().unwrap();
+}
+
+#[test]
+fn 刚改过大小_程序过一阵才重画_等它画好了再答() {
+    let mut stage = Stage::new("late");
+    stage.register(FIRST);
+    stage.record(
+        FIRST,
+        json!({"type": "user", "uuid": "u1", "parentUuid": null,
+        "message": {"role": "user", "content": "看看"}}),
+    );
+    let _program = Redrawn::new(&stage, |rows| {
+        // 电脑忙着：改矮以后，屏幕上先是原来那一屏裁剩下的
+        if rows < 30 {
+            std::thread::sleep(Duration::from_millis(800));
+        }
+        let mut lines = vec!["─".repeat(100), " Bash command".into(), " Say hi".into()];
+        lines.extend([dashed(), " echo hi > out.txt".into(), dashed()]);
+        let rest = [
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+            "",
+            " esc to cancel · tab to amend",
+        ];
+        lines.extend(rest.map(String::from));
+        clipped(lines, rows)
+    });
+    let id = stage.step().asks[0].id.clone();
+    let small = crate::term::Size { cols: 100, rows: 8 };
+    stage.session.resize(small, None);
+    stage.fake.written.lock().unwrap().clear();
+    let talk = stage.talk.clone();
+    let answering = std::thread::spawn(move || talk.answer(&id, "allow", "", &[]));
+    let since = Instant::now();
+    while !answering.is_finished() && since.elapsed().as_secs() < 5 {
+        if !stage.fake.written.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(*stage.fake.written.lock().unwrap(), b"1");
+    stage.draw(&["● 好", "", RULE, "❯ ", RULE, "  ⏵⏵ auto mode on"]);
+    answering.join().unwrap().unwrap();
 }
 
 #[test]

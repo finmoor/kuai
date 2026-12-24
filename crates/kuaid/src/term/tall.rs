@@ -3,10 +3,15 @@
 //!
 //! 高着的时候对外的大小还是原来的，客户端收不到输出；改回去、程序重画好了，给它们补一份画面（见
 //! [`catch_up`]）。有客户端接上来、改大小，会话要归档、kuaid 要换程序，都马上改回去。
+//!
+//! 程序可能正忙着，过好一阵才重画，来回改了两次它也可能只看到最后那个大小。所以改回去时先放回原来的那一屏，
+//! 相邻两次改的高度也不一样。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use alacritty_terminal::grid::Grid;
+use alacritty_terminal::term::cell::Cell;
 use fr_core::moment::Moment;
 
 use super::{Session, Size, State, catch_up};
@@ -18,6 +23,8 @@ const HANDS: Duration = Duration::from_millis(1500);
 const DRAWN: Duration = Duration::from_millis(60);
 const DRAWING: Duration = Duration::from_millis(600);
 const SILENT: Duration = Duration::from_millis(200);
+/// 全屏的程序总会重画，没有输出是它忙着、电脑忙着：等这么久
+const BUSY: Duration = Duration::from_secs(2);
 /// 让程序重画时最多等这么久
 const REDRAW: Duration = Duration::from_secs(1);
 
@@ -25,8 +32,24 @@ const REDRAW: Duration = Duration::from_secs(1);
 pub(super) struct Tall {
     /// 原来的大小
     base: Size,
+    /// 原来的那一屏（备用屏的才有）：改回去时放回，不然是高的那一屏裁剩下的。高着的时候往程序里写过的不留：
+    /// 画面该变了
+    kept: Option<Grid<Cell>>,
     /// 哪一次改的
     turn: u64,
+}
+
+impl Tall {
+    /// 往程序里写了字。
+    pub(super) fn typed(&mut self) {
+        self.kept = None;
+    }
+}
+
+/// 改高到至少 `rows` 行，照 `odd` 取单数、双数。相邻两次一单一双：改回去又改高、程序还没顾上看的，两次一样高它
+/// 就当没变过，不重画。
+fn height(rows: u16, odd: bool) -> u16 {
+    rows + u16::from(rows % 2 != u16::from(odd))
 }
 
 /// 大小最近一次是什么时候变的，那以后程序最近一次输出。
@@ -67,9 +90,12 @@ impl State {
         self.tall.as_ref().filter(|tall| tall.turn == turn)
     }
 
-    /// 屏幕改成 `size`；程序那头由调用的改。
-    pub(super) fn set_size(&mut self, size: Size, now: Moment) {
+    /// 屏幕改成 `size`，放回 `kept`；程序那头由调用的改。
+    pub(super) fn set_size(&mut self, size: Size, kept: Option<Grid<Cell>>, now: Moment) {
         self.screen.resize(size);
+        if let Some(kept) = kept {
+            self.screen.put_back(kept);
+        }
         self.activity.resized(&self.screen, now);
         self.sized = Some(Sized {
             at: now,
@@ -85,6 +111,7 @@ impl State {
         };
         sized.drawn |= match sized.heard {
             Some(at) => at.elapsed() >= DRAWN || sized.at.elapsed() >= DRAWING,
+            None if self.screen.full_screen() => sized.at.elapsed() >= BUSY,
             None => sized.at.elapsed() >= SILENT,
         };
         sized.drawn
@@ -107,8 +134,11 @@ impl Session {
             return Err(Unstretched::Never);
         }
         let turn = TURNS.fetch_add(1, Ordering::Relaxed);
-        state.tall = Some(Tall { base, turn });
-        self.set_size(&mut state, Size { rows, ..base });
+        let kept = state.screen.keep();
+        state.tall = Some(Tall { base, kept, turn });
+        let rows = height(rows, state.odd);
+        state.odd = !state.odd;
+        self.set_size(&mut state, Size { rows, ..base }, None);
         Ok(Stretch {
             session: self,
             turn,
@@ -135,13 +165,13 @@ impl Session {
         if let Some(tall) = state.tall.take()
             && state.exit.is_none()
         {
-            self.set_size(state, tall.base);
+            self.set_size(state, tall.base, tall.kept);
         }
     }
 
-    fn set_size(&self, state: &mut State, size: Size) {
+    fn set_size(&self, state: &mut State, size: Size, kept: Option<Grid<Cell>>) {
         if state.screen.size() != size {
-            state.set_size(size, Moment::now());
+            state.set_size(size, kept, Moment::now());
             self.backend.resize(size);
         }
     }
@@ -156,9 +186,10 @@ impl Stretch<'_> {
     /// 再高一些。
     pub(crate) fn grow(&self, rows: u16) {
         let mut state = self.session.state.locked();
-        let cols = state.screen.size().cols;
+        let Size { cols, rows: now } = state.screen.size();
+        let rows = height(rows, now % 2 == 1);
         if state.turn(self.turn).is_some() {
-            self.session.set_size(&mut state, Size { cols, rows });
+            self.session.set_size(&mut state, Size { cols, rows }, None);
         }
     }
 
@@ -186,10 +217,11 @@ impl Drop for Stretch<'_> {
     fn drop(&mut self) {
         {
             let mut state = self.session.state.locked();
-            let Some(base) = state.turn(self.turn).map(|tall| tall.base) else {
+            let Some(tall) = (state.tall.as_mut()).filter(|tall| tall.turn == self.turn) else {
                 return;
             };
-            self.session.set_size(&mut state, base);
+            let (base, kept) = (tall.base, tall.kept.take());
+            self.session.set_size(&mut state, base, kept);
         }
         // 等程序照原来的大小画好：客户端看不到中间的样子
         loop {
@@ -289,6 +321,8 @@ mod tests {
         }
         assert_eq!(one.told(), Some(SMALL));
         assert_eq!((one.said(), one.rows()), ((40, 10), 10));
+        let top = || one.session.shot().unwrap().rows[0].text.clone();
+        assert_eq!(top(), "bottom", "程序还没重画，先放回原来那一屏");
         one.session.output(b"\x1b[2J\x1b[Hback");
         // 高着的时候的输出没发；先是整份画面，再是之后的输出
         let dump = one.inbox.next().1;
@@ -296,6 +330,13 @@ mod tests {
         let text = String::from_utf8_lossy(&dump);
         assert!(!text.contains("[6n"), "{text}");
         assert_eq!(one.inbox.next().1, b"\x1b[2J\x1b[Hback");
+
+        // 高着的时候往里敲过键：画面该变了，不放回
+        let tall = one.session.stretch(30, true).unwrap();
+        one.session.input(b"1".to_vec());
+        one.session.output(b"\x1b[2J\x1b[Hdone");
+        drop(tall);
+        assert_eq!(top(), "done");
     }
 
     #[test]
@@ -304,12 +345,13 @@ mod tests {
         let session = one.session.clone();
         let done = std::thread::spawn(move || session.redraw());
         let since = Instant::now();
-        while one.told() != Some(Size::new(40, 11)) {
+        let tall = Some(Size::new(40, height(11, false)));
+        while one.told() != tall {
             assert!(since.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(2));
         }
         std::thread::sleep(DRAWN * 2);
-        assert_eq!(one.told(), Some(Size::new(40, 11)), "还没画");
+        assert_eq!(one.told(), tall, "还没画");
         one.session.output(b"\x1b[2J\x1b[Hdrawn");
         done.join().unwrap();
         assert_eq!((one.told(), one.rows()), (Some(SMALL), 10));
@@ -334,7 +376,11 @@ mod tests {
         assert_eq!((one.told(), one.rows()), (Some(SMALL), 10));
         drop(tall);
 
+        // 和上一次不一样高：程序忙着没看到改回去过，也知道又变了
         let tall = one.session.stretch(30, false).unwrap();
+        assert_eq!(one.told(), Some(Size::new(40, 31)));
+        tall.grow(40);
+        assert_eq!(one.told(), Some(Size::new(40, 41)));
         one.session.resize(asked, None);
         assert!(!tall.holds());
         drop(tall);

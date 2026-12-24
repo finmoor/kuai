@@ -647,6 +647,20 @@ impl Screen {
         }
     }
 
+    /// 备用屏上现在这一屏，原样存一份（主屏的不存）。
+    pub fn keep(&self) -> Option<Grid<Cell>> {
+        self.full_screen().then(|| self.term.grid().clone())
+    }
+
+    /// 大小变过、又变回来了：放回那时存的一屏。
+    pub fn put_back(&mut self, kept: Grid<Cell>) {
+        let now = self.term.grid();
+        let same = (kept.columns(), kept.screen_lines()) == (now.columns(), now.screen_lines());
+        if same && self.full_screen() {
+            *self.term.grid_mut() = kept;
+        }
+    }
+
     /// 把现在的屏幕写成一串终端输出，给已经画着别的东西的客户端（它收得太慢，中间的输出没发给它，
     /// 见 `Session::output`）：先把它的终端整个重置成空白的（[`RESET`]），再是 [`Self::dump`]。
     pub fn redump(&mut self) -> Vec<u8> {

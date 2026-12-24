@@ -135,6 +135,29 @@ pub(super) enum Before {
     Left,
 }
 
+/// 运行后的步骤接下来做哪个。
+enum Next {
+    Step(Box<Run>, Box<tasks::Snap>, usize),
+    /// 都做完了，该收尾了
+    Over,
+    /// 运行记录、启动时的任务没了，不知道该做什么
+    Lost,
+}
+
+fn next(file: &tasks::TaskFile, id: &str) -> Next {
+    let Some(run) = file.runs.iter().find(|run| run.id == id) else {
+        return Next::Lost;
+    };
+    // 做完了的，启动时的任务随时会清掉（[`tasks::TaskFile::trim_snaps`]）：先看还有没有要做的
+    let Some(ix) = run.steps.iter().position(|step| step.state.left()) else {
+        return Next::Over;
+    };
+    match file.snap(id) {
+        Some(snap) => Next::Step(Box::new(run.clone()), Box::new(snap.clone()), ix),
+        None => Next::Lost,
+    }
+}
+
 /// 运行前有「运行前检查」「新建工作树」以外的步骤。
 pub(super) fn slow(task: &Task) -> bool {
     (task.before.iter()).any(|one| one.step != steps::CHECK && one.step != steps::WORKTREE)
@@ -466,16 +489,10 @@ impl Tasks {
     fn after(&self, shared: &Arc<Shared>, turn: &Turn) {
         let id = turn.run.clone();
         loop {
-            let (run, snap) = {
-                let file = self.file.locked();
-                let run = file.runs.iter().find(|run| run.id == id).cloned();
-                match (run, file.snap(&id).cloned()) {
-                    (Some(run), Some(snap)) => (run, snap),
-                    _ => return,
-                }
-            };
-            let Some(ix) = run.steps.iter().position(|step| step.state.left()) else {
-                break;
+            let (run, snap, ix) = match next(&self.file.locked(), &id) {
+                Next::Step(run, snap, ix) => (*run, *snap, ix),
+                Next::Over => break,
+                Next::Lost => return,
             };
             let Some(step) = ix
                 .checked_sub(snap.task.before.len())
@@ -912,6 +929,40 @@ mod tests {
         let saved: StepOutput = serde_json::from_slice(&std::fs::read(&one.path).unwrap()).unwrap();
         assert_eq!(saved.output, "started\n");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn 最后一步做完_启动时的任务先清掉了也照样收尾() {
+        let mut file = tasks::TaskFile::default();
+        let step = |state| StepRun {
+            state,
+            ..Default::default()
+        };
+        file.runs.push(Run {
+            id: "r1".into(),
+            steps: vec![step(StepState::Ok), step(StepState::Waiting)],
+            ..Default::default()
+        });
+        let task = serde_json::json!({
+            "id": "t", "name": "t", "prompt": "", "repo": "", "schedule": {"kind": "hourly"},
+            "preset": {"id": "", "name": "", "icon": "", "command": ""},
+            "launch": {"command": "", "prompt": "arg"},
+        });
+        file.snaps.push(tasks::Snap {
+            run: "r1".into(),
+            task: serde_json::from_value(task).unwrap(),
+            env: Vec::new(),
+            reply: String::new(),
+        });
+        assert!(matches!(next(&file, "r1"), Next::Step(_, _, 1)));
+        file.runs[0].steps[1].state = StepState::Ok;
+        file.trim_snaps();
+        assert!(file.snap("r1").is_none());
+        assert!(matches!(next(&file, "r1"), Next::Over));
+        // 还有要做的、不知道是什么
+        file.runs[0].steps[1].state = StepState::Waiting;
+        assert!(matches!(next(&file, "r1"), Next::Lost));
+        assert!(matches!(next(&file, "r2"), Next::Lost));
     }
 
     #[test]

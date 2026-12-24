@@ -17,6 +17,7 @@ use fr_core::agent::{
     Question, QuestionOption, SNAPSHOT_ITEMS, State, Status, ToolClass,
 };
 use fr_core::i18n::tr;
+use fr_core::moment::Moment;
 use fr_core::program::Program;
 use fr_core::protocol::{HookState, Response};
 use fr_plugin::manifest::Group;
@@ -34,10 +35,16 @@ use super::runners::Wrapped;
 use super::running::{Running, both};
 use crate::out::Outbox;
 use crate::term::screen::Shot;
-use crate::term::{Session, Stretch, Unstretched};
+use crate::term::{Seen, Session, Stretch, Unstretched};
 
 /// 多久看一次屏幕（认画面最多一秒 4 次）
 pub const TICK: Duration = Duration::from_millis(250);
+/// 提问冒出来、换了、没了，输出停了这么久才信：程序重画一遍会分几截到，画到一半时新的旧的拼在一起，像另一个
+/// 提问。一直在输出的（转圈、计时）隔 [`GLANCE`] 再看，又画过还认成一样的也信；最多等 [`UNSTEADY`]。认不出的框
+/// （[`vague`]）要停这么久才信：画到一半的也是这样，几截认成的还都一样
+const STEADY: Duration = Duration::from_millis(200);
+const GLANCE: Duration = Duration::from_millis(80);
+const UNSTEADY: Duration = Duration::from_secs(1);
 /// 多久认一次会话；还没认出来的（刚起来、还没说第一句话）隔 [`LOCATE_UNBOUND`]
 const LOCATE_EVERY: Duration = Duration::from_secs(3);
 const LOCATE_UNBOUND: Duration = Duration::from_secs(1);
@@ -226,9 +233,25 @@ fn partial(view: &View) -> bool {
     view.above > 0 || view.folded
 }
 
+/// 有个框，认不出是什么（只能到终端操作的）。
+fn vague(view: &View) -> bool {
+    view.ask.state == Presence::Present && view.ask.kind == "dialog"
+}
+
+/// 要停多久没有输出，照屏幕认出来的提问才信。
+fn rest(view: &View) -> Duration {
+    if vague(view) { UNSTEADY } else { STEADY }
+}
+
 /// 计划比框高，在框里面自己滚：屏幕上只有几行。
 fn scrolls(view: &View) -> bool {
     view.ask.kind == "plan" && !view.ask.complete
+}
+
+/// 信不过的一眼（见 [`STEADY`]）：认成了哪个提问（没有提问是空的），程序那以前最近一次输出。
+struct Doubt {
+    mark: String,
+    heard: Option<Moment>,
 }
 
 /// 去看整个提问（[`Talk::whole_ask`]）看成了没有。
@@ -671,6 +694,21 @@ impl Core {
             self.emit(vec![Event::Ask(Box::new(new))]);
         }
         true
+    }
+
+    /// 照 `view`，手上的提问要换掉、没了、冒出来一个：换成哪个（没了是空的）。
+    fn turned<'a>(&self, view: &'a View) -> Option<&'a str> {
+        // 这时不动提问，见 [`Talk::asking`]
+        if self.driving || self.half {
+            return None;
+        }
+        let ask = &view.ask;
+        match ask.state {
+            Presence::Present if ask.mark.is_empty() => None,
+            Presence::Present => (self.ask_mark != ask.mark).then_some(ask.mark.as_str()),
+            Presence::None | Presence::Unsupported => (!self.ask_id.is_empty()).then_some(""),
+            Presence::Unknown => None,
+        }
     }
 
     /// 整份重发（换了对话、记录换了代）。
@@ -1365,9 +1403,32 @@ impl Talk {
 
     fn look(&self, session: &Session, plugin: &Arc<Running>) {
         let _looking = self.looking.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((shot, drawn)) = session.seen() else {
-            return;
-        };
+        let (start, mut last) = (Instant::now(), None);
+        loop {
+            let late = start.elapsed() >= UNSTEADY;
+            match self.glance(session, plugin, last.as_ref(), late) {
+                Some(doubt) => last = Some(doubt),
+                None => return,
+            }
+            std::thread::sleep(GLANCE);
+        }
+    }
+
+    /// 看一眼屏幕，变了就问插件认成什么，记下来。提问要换了、又信不过的（见 [`STEADY`]）不记，返回这一眼认成的，
+    /// 隔一会儿带着它（`last`）再看；`late`：等得够久了，信不过也记。
+    fn glance(
+        &self,
+        session: &Session,
+        plugin: &Arc<Running>,
+        last: Option<&Doubt>,
+        late: bool,
+    ) -> Option<Doubt> {
+        let Seen {
+            shot,
+            drawn,
+            at,
+            heard,
+        } = session.seen()?;
         let mut ask = {
             let mut core = self.core();
             if core.title != shot.title {
@@ -1378,7 +1439,7 @@ impl Talk {
             core.tracker.update(shot);
             // 刚变过大小：画到一半的不问，免得一个提问认成两个
             if !drawn {
-                return;
+                return None;
             }
             // 判断不是从屏幕上来的（问程序的服务）：屏幕没变也隔一阵再问
             let expired = (core.view.as_ref()).is_some_and(|view| view.ttl_ms > 0)
@@ -1389,24 +1450,22 @@ impl Talk {
             // 手上的就是对着这一屏的。上次没问出来、问来的作废了的不是
             let fresh = core.view.is_some() && core.view_rev == core.tracker.rev && !expired;
             if fresh || core.ask_again.is_some_and(|at| Instant::now() < at) {
-                return;
+                return None;
             }
             if !core.opened.get(&Group::Screen).copied().unwrap_or(false) {
-                return;
+                return None;
             }
-            let Some(screen) = core.tracker.screen() else {
-                return;
-            };
             ViewAsk {
                 at: self.at(&core, Group::Screen),
-                screen,
+                screen: core.tracker.screen()?,
             }
         };
         let mut view: View = match self.view(plugin, &ask) {
             Ok(view) => view,
             Err(err) => {
                 self.core().missed();
-                return self.failed(Group::Screen, plugin, &err);
+                self.failed(Group::Screen, plugin, &err);
+                return None;
             }
         };
         let (mut own, mut peeked) = (true, Peeked::No);
@@ -1451,11 +1510,8 @@ impl Talk {
             own = false;
             peeked = self.whole_ask(session, plugin, &ask, &mut view);
         }
-        if own && readable(&view) && !partial(&view) {
-            self.core().full = Some(Full::of(session, &ask.screen, &view));
-        } else if view.screen == ScreenKind::Input {
-            self.core().full = None;
-        }
+        let whole = own && readable(&view) && !partial(&view);
+        let full = whole.then(|| Full::of(session, &ask.screen, &view));
         act::planned(&mut view);
         // 插件自己答的：它不认得这里拼的选项
         if !self.by_plugin("act.answer") {
@@ -1465,11 +1521,26 @@ impl Talk {
         let mut core = self.core();
         (core.misses, core.ask_again) = (0, None);
         if ask.at != self.at(&core, Group::Screen) {
-            return;
+            return None;
         }
         // 回来时屏幕又变了（在可以随便变的那几行之外）：这个判断已经作废，等下一轮拿新的一屏问
         if core.tracker.moved(ask.screen.rev, &view.noise) {
-            return;
+            return None;
+        }
+        core.half = peeked == Peeked::Later;
+        let steady = late || heard.is_none_or(|heard| at.since(heard) >= rest(&view));
+        if !steady && let Some(mark) = core.turned(&view) {
+            // 上回看过以后又画过，还是它
+            let again = |last: &Doubt| last.mark == mark && last.heard != heard && !vague(&view);
+            if !last.is_some_and(again) {
+                let mark = mark.to_string();
+                return Some(Doubt { mark, heard });
+            }
+        }
+        // 自己在操作时提问换了也不管，走到这里的不一定信得过
+        let sure = steady || !core.driving;
+        if sure && (full.is_some() || view.screen == ScreenKind::Input) {
+            core.full = full;
         }
         if view.rebind {
             core.locate_now = true;
@@ -1491,11 +1562,11 @@ impl Talk {
         if view.busy == Tri::Yes {
             core.busy_at = Some(Instant::now());
         }
-        core.half = peeked == Peeked::Later;
         self.asking(&mut core, &view, hands);
         core.view = Some(view);
         core.view_at = Some(Instant::now());
         core.view_rev = ask.screen.rev;
+        None
     }
 
     /// 屏幕上只画了一部分的提问：是看过的那个就借它的（`view`），不然把终端临时改高看一眼，看全了的记下来
@@ -1543,7 +1614,7 @@ impl Talk {
             }
         }
         let rows = tall_enough(view.above, ask.screen.rows);
-        match self.peek(session, plugin, &ask.at, rows, false) {
+        match self.peek(session, plugin, &ask.at, rows, None) {
             Err(Unstretched::Never) => Peeked::No,
             Err(Unstretched::Busy) => {
                 again(view, PEEK_LATER);
@@ -1564,19 +1635,21 @@ impl Talk {
     }
 
     /// 把终端临时改高到 `rows` 行，等程序把整个提问画出来（还不够高的再高一些）：那时的画面、判断，放掉就改回去的
-    /// 那一段。程序没画全、插件认不出的是 `None`。
+    /// 那一段。程序没画全、插件认不出的是 `None`。`wanted`：有人要答，答的是哪个。
     fn peek<'a>(
         &self,
         session: &'a Session,
         plugin: &Arc<Running>,
         at: &At,
         rows: u16,
-        asked: bool,
+        wanted: Option<&str>,
     ) -> Result<Option<(Screen, View, Stretch<'a>)>, Unstretched> {
-        let tall = session.stretch(rows, asked)?;
+        let tall = session.stretch(rows, wanted.is_some())?;
         let until = Instant::now() + PEEK;
-        // 看过了还不够高的：要改到多高
-        let (mut last, mut judged, mut taller) = (Vec::new(), false, 0);
+        // 认成的整个提问；画面又变过以前认成的是哪个；看过了还不够高的：要改到多高
+        let (mut found, mut before, mut taller) = (None::<(Screen, View)>, String::new(), 0);
+        let (mut last, mut judged) = (Vec::new(), false);
+        let mut why = "程序没有重画";
         while Instant::now() < until && tall.holds() {
             std::thread::sleep(PEEK_POLL);
             // 程序还没照新的大小画
@@ -1586,10 +1659,14 @@ impl Talk {
             let Some(screen) = session.shot().and_then(plain_screen) else {
                 return Ok(None);
             };
-            // 连着两次一样才算画完了
+            // 连着两次一样才问
             let now = screen.rows;
             if last != screen.lines {
+                if let Some((_, view)) = found.take() {
+                    before = view.ask.mark;
+                }
                 (last, judged, taller) = (screen.lines, false, 0);
+                why = "画面一直在变";
                 continue;
             }
             if !judged {
@@ -1601,20 +1678,38 @@ impl Talk {
                 let Ok(view) = self.view(plugin, &ask) else {
                     return Ok(None);
                 };
+                why = "认不出整个提问";
                 let whole = !partial(&view) && (!scrolls(&view) || enough(&view));
-                if whole && view.ask.state == Presence::Present && tall.holds() {
-                    return Ok(Some((ask.screen, view, tall)));
-                }
                 taller = match view.above {
                     0 if whole => 0,
                     // 在框里面滚的，不知道还差几行
                     0 => now.saturating_mul(4).min(TALLEST),
                     above => tall_enough(above, now),
                 };
-            } else if taller > now && quiet >= SHORT {
+                if whole && view.ask.state == Presence::Present {
+                    found = Some((ask.screen, view));
+                }
+            }
+            // 画到一半也会停一下：见 [`STEADY`]
+            let sure = |view: &View| {
+                let mark = view.ask.mark.as_str();
+                quiet >= rest(view) || wanted == Some(mark) || mark == before && !vague(view)
+            };
+            if let Some((screen, view)) = found.take_if(|(_, view)| sure(view))
+                && tall.holds()
+            {
+                return Ok(Some((screen, view, tall)));
+            }
+            if taller > now && quiet >= SHORT {
                 tall.grow(taller);
             }
         }
+        let why = if tall.holds() {
+            why
+        } else {
+            "终端大小又变了"
+        };
+        crate::daemon::log(&format!("{}：提问比屏幕高，没有看全：{why}", self.term));
         Ok(None)
     }
 
