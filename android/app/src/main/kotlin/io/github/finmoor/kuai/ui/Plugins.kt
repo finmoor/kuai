@@ -229,6 +229,9 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
     var query by rememberSaveable { mutableStateOf("") }
     var tag by rememberSaveable { mutableStateOf("") }
     var intro by rememberSaveable { mutableStateOf(open) }
+
+    /** 看的是哪个插件源里的；空的先看装着的 */
+    var introFrom by rememberSaveable { mutableStateOf("") }
     var more by remember { mutableStateOf<PluginLine?>(null) }
     var logging by rememberSaveable { mutableStateOf<String?>(null) }
     // 「前往启用」：复制到的那台的插件页
@@ -251,7 +254,7 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
 
     val shown = intro
     if (shown != null) {
-        IntroScreen(store, turn, shown, live, acts, onMore = { more = it }) {
+        IntroScreen(store, turn, shown, introFrom, live, acts, onMore = { more = it }) {
             acts.error = null
             if (open != null) onBack() else intro = null
         }
@@ -274,9 +277,16 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
             }
             Box(Modifier.weight(1f)) {
                 if (library) {
-                    StoreList(store, turn, list, live, found, query, tag, { query = it }, { tag = it }, { read(true) }, { acts.adding = true }) { intro = it }
+                    StoreList(store, turn, list, live, found, query, tag, { query = it }, { tag = it }, { read(true) }, { acts.adding = true }) {
+                        introFrom = it.source
+                        intro = it.name
+                    }
                 } else {
-                    Installed(list, live, acts, scroll, onOpen = { intro = it }, onMore = { more = it })
+                    val show = { name: String ->
+                        introFrom = ""
+                        intro = name
+                    }
+                    Installed(list, live, acts, scroll, onOpen = show, onMore = { more = it })
                 }
             }
         }

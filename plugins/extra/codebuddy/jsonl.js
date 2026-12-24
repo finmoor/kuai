@@ -1,5 +1,6 @@
 // 读一行一条 JSON 的记录文件（AI 程序多是这样存对话的）：从上次读到的地方接着读，攒成条目，答 `records.read`；
 // 在许多份里找字，答 `sessions.search`。
+// Copyright (c) 2026 Finn，MIT 许可（SPDX-License-Identifier: MIT），全文在 Kuai 仓库的 plugins/sdk/LICENSE。
 //
 // 和 kuai.js 一起用，也是每个插件目录里各放一份，不要改（源文件是 Kuai 仓库的 plugins/sdk/jsonl.js）。
 // 写法见 plugins/docs/session.md 的「用 jsonl.js 读」。

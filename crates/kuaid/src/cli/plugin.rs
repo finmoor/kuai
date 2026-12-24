@@ -22,7 +22,6 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
         cmd,
         PluginCmd::New { .. }
             | PluginCmd::Check { .. }
-            | PluginCmd::Index { .. }
             | PluginCmd::Call { .. }
             | PluginCmd::Record { .. }
     );
@@ -44,7 +43,6 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             super::form::give(&answer)?;
             return super::probe::call(ctx, &dir, calls, &set, wait.as_deref());
         }
-        PluginCmd::Index { dir } => return library::index(ctx, &dir),
         _ => {}
     }
     let mut client = Client::connect(true)?;
@@ -100,7 +98,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             }
             table.print()
         }
-        PluginCmd::Show { name } => show(ctx, &mut client, &name),
+        PluginCmd::Show { name, source } => show(ctx, &mut client, &name, source),
         PluginCmd::Options {
             name,
             of,
@@ -413,9 +411,15 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             }
             Ok(())
         }
-        PluginCmd::Add { source } => {
+        PluginCmd::Add { what, source } => {
             let before: Plugins = client.call_as(m::LIST, json!({}))?;
-            let ask = library::source_of(&source);
+            let mut ask = library::source_of(&what);
+            if let Some(source) = source {
+                if ask.store.is_empty() {
+                    return Err(out::usage(tr("--source 只能与插件库中的名称同时使用")));
+                }
+                ask.source = library::origin(&mut client, &source)?.url;
+            }
             let list: Plugins =
                 (client.call_as(m::ADD, json!(ask))).inspect_err(|_| library::hint(&ask.store))?;
             let had = |name: &str| before.plugins.iter().any(|old| old.name == name);
@@ -660,13 +664,13 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             let list: Plugins = client.call_as(m::PICK, json!(ask))?;
             print_programs(ctx, &list)
         }
-        PluginCmd::Search { query, refresh } => {
-            library::search(ctx, &mut client, &query.join(" "), refresh)
-        }
-        PluginCmd::New { .. }
-        | PluginCmd::Check { .. }
-        | PluginCmd::Index { .. }
-        | PluginCmd::Call { .. } => Ok(()),
+        PluginCmd::Search {
+            query,
+            source,
+            refresh,
+        } => library::search(ctx, &mut client, &query.join(" "), source, refresh),
+        PluginCmd::Source(cmd) => library::sources(ctx, &mut client, cmd),
+        PluginCmd::New { .. } | PluginCmd::Check { .. } | PluginCmd::Call { .. } => Ok(()),
     }
 }
 
@@ -948,10 +952,12 @@ fn closing(ctx: &Ctx, client: &mut Client, name: &str) -> Result<()> {
 }
 
 /// `kuai plugin show`
-fn show(ctx: &Ctx, client: &mut Client, name: &str) -> Result<()> {
+fn show(ctx: &Ctx, client: &mut Client, name: &str, source: Option<String>) -> Result<()> {
     let list: Plugins = client.call_as(m::LIST, json!({}))?;
-    let Some(one) = list.plugins.iter().find(|one| one.name == name) else {
-        return library::show(ctx, client, name)?.ok_or_else(|| out::not_found(tr("插件"), name));
+    let found = list.plugins.iter().find(|one| one.name == name);
+    let Some(one) = found.filter(|_| source.is_none()) else {
+        return library::show(ctx, client, name, source, &list)?
+            .ok_or_else(|| out::not_found(tr("插件"), name));
     };
     let using: api::Using = client.call_as(m::USING, json!({ "plugin": name }))?;
     if ctx.json {

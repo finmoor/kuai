@@ -54,9 +54,7 @@ fn 自动回答_写明的照规则_没写明的等人_逐条记下() {
     assert!(shown.contains("2. 运行命令 rm * → 拒绝"), "{shown}");
     let id = work.start("更新");
     // 拒绝以后附的那句话交给它，它接着答完
-    let run = home.wait("答完", || {
-        Some(work.run(&id)).filter(|run| run["end"] == "ok")
-    });
+    let run = work.answered(&id);
     assert_eq!(
         work.acts(),
         [
@@ -110,9 +108,7 @@ fn 自动回答_写明的照规则_没写明的等人_逐条记下() {
         "chat.answer",
         json!({"id": term, "ask": ask["id"], "choice": choice}),
     );
-    let run = home.wait("答完", || {
-        Some(work.run(&id)).filter(|run| run["end"] == "ok")
-    });
+    let run = work.answered(&id);
     assert!(run["answered"].is_null());
     assert_eq!(work.acts().last().unwrap(), "+ npm test; make deploy");
 }
@@ -262,9 +258,7 @@ fn 任务选了只读_预设写着跳过确认的换掉_接着聊的对话也是
     only_plan(&shown["launch"]["command"]);
 
     let id = work.start("看一眼");
-    home.wait("答完", || {
-        Some(work.run(&id)).filter(|run| run["end"] == "ok")
-    });
+    work.answered(&id);
     let next = home.api("task.continue", json!({ "run": id }));
     let term = next["id"].as_str().unwrap();
     home.talking(term, "idle");
@@ -283,9 +277,7 @@ fn 全屏的_ai_跑完了_运行记录里有整段对话() {
     home.kuai(&[&add[..], &["--home", &*config, "--command", &command]].concat());
     work.add("评审", &["--preset", "替身", "--prompt", "看一下"]);
     let id = work.start("评审");
-    let run = home.wait("答完", || {
-        Some(work.run(&id)).filter(|run| run["end"] == "ok")
-    });
+    let run = work.answered(&id);
     home.kuai(&["session", "close", run["term"].as_str().unwrap(), "--yes"]);
     let run = home.wait("结束", || {
         Some(work.run(&id)).filter(|run| run["ended"].is_string())

@@ -284,6 +284,8 @@ pub enum PluginCmd {
     Show {
         #[arg(value_name = trc("参数名", "名称"))]
         name: String,
+        #[arg(long, value_name = trc("参数名", "插件源"), help = tr("查看此插件源中的"))]
+        source: Option<String>,
     },
     #[command(about = tr("列出各 AI 程序的各组由哪个插件提供"))]
     Programs,
@@ -291,13 +293,19 @@ pub enum PluginCmd {
     Search {
         #[arg(value_name = trc("参数名", "文字"))]
         query: Vec<String>,
+        #[arg(long, value_name = trc("参数名", "插件源"), help = tr("只列出此插件源中的"))]
+        source: Option<String>,
         #[arg(long, help = tr("立即更新插件库；默认每天更新一次"))]
         refresh: bool,
     },
+    #[command(subcommand, about = tr("插件源：插件库中的插件来自哪些 git 仓库"))]
+    Source(OriginCmd),
     #[command(about = tr("安装插件；安装后需启用"))]
     Add {
         #[arg(value_name = trc("参数名", "来源"), help = tr("插件库中的名称、此主机上的目录（当前目录中的写成 ./名称）或 git 地址"))]
-        source: String,
+        what: String,
+        #[arg(long, value_name = trc("参数名", "插件源"), help = tr("安装此插件源中的；默认优先使用 Kuai 官方的"))]
+        source: Option<String>,
     },
     #[command(about = tr("按安装时的来源更新；文件有更改时需重新启用"))]
     Update {
@@ -447,12 +455,7 @@ pub enum PluginCmd {
     },
     #[command(about = tr("检查目录中的插件：清单、能否启动和握手，用 samples 中的样本核对识别结果"))]
     Check {
-        #[arg(value_name = trc("参数名", "目录"))]
-        dir: String,
-    },
-    #[command(about = tr("生成插件库的目录 plugins/index.json"))]
-    Index {
-        #[arg(value_name = trc("参数名", "目录"), help = tr("插件库所在的仓库"))]
+        #[arg(value_name = trc("参数名", "目录"), help = tr("插件的目录，或插件源的仓库：逐个检查其中的插件"))]
         dir: String,
     },
     #[command(about = tr("启动目录中的插件，向其发送请求并输出回答"))]
@@ -494,6 +497,22 @@ pub enum PluginCmd {
         about: Option<String>,
         #[arg(long, help = tr("覆盖同名的样本"))]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum OriginCmd {
+    #[command(about = tr("列出插件源"))]
+    List,
+    #[command(about = tr("添加插件源；Kuai 不审查第三方插件"))]
+    Add {
+        #[arg(value_name = trc("参数名", "地址"), help = tr("git 地址，GitHub 上的可写成 用户/仓库；或此主机上的目录"))]
+        url: String,
+    },
+    #[command(about = tr("移除插件源；从中安装的插件继续可用，不再更新"))]
+    Remove {
+        #[arg(value_name = trc("参数名", "插件源"), help = tr("名称或地址"))]
+        source: String,
     },
 }
 

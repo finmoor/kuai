@@ -44,9 +44,9 @@
 ## 装、启用、选
 
 ```sh
-kuai plugin search [文字]         # 插件库里有哪些：名字、说明、种类都找。--refresh 现在就更新
+kuai plugin search [文字]         # 插件库里有哪些：名字、说明、种类都找。--source 只看一个插件源，--refresh 现在就更新
 kuai plugin show <名字>           # 没装的：介绍、启用后能做什么、更新记录；装着的：提供哪些功能、谁在用
-kuai plugin add <名字|目录|git 地址> # 装到 ~/.kuai/plugins/<名字>/。装上是「未确认」，不运行
+kuai plugin add <名字|目录|git 地址> # 装到 ~/.kuai/plugins/<名字>/。装上是「未确认」，不运行。--source 指定插件源
 kuai plugin enable <名字>         # 确认并启用
 kuai plugin config <名字>         # 看设置；后面写 名称=值… 是填
 kuai plugin list                 # 装着哪些
@@ -59,10 +59,14 @@ kuai plugin copy <名字> --to <主机>  # 装到另一台主机，在那边再 
 kuai plugin programs             # 各家 AI 程序的各组现在由谁做
 kuai plugin use <程序> <插件|auto> # 指定由谁做，--group 只指定一组
 kuai plugin use .docx <插件|auto>  # 指定这种文件由谁打开
+kuai plugin source list          # 有哪些插件源
+kuai plugin source add <git 地址>  # 添加一个。GitHub 上的可以写成 用户/仓库
+kuai plugin source remove <插件源> # 移除：从它装的照常能用，不再有新版
 ```
 
 - 光写一个名字是插件库里的。目录要带路径，当前目录里的写成 `./<名字>`；目录、仓库的根上要有 `plugin.toml`。
-- 插件库就是 [`extra/`](extra) 里的这些，从本仓库的 `main` 取，一天看一次有没有更新。取不到时用上次的，写明原因；写着「需要新版 Kuai」「仅支持 Windows」的装不了。
+- 插件库里是各个[插件源](#插件源)的插件：Kuai 官方的内置，别人的添加以后才有，Kuai 不审查。一天看一次有没有更新。取不到时用上次的，写明原因；写着「需要新版 Kuai」「仅支持 Windows」的装不了。
+- 几个插件源里有同名的，一台主机只能装一个。不写 `--source` 时装官方的那个；官方没有、别的几个都有时要写明。
 - 私有仓库：地址里带上登录 `https://<用户>:<令牌>@…`（令牌另存，各处不显示），或者先在那台主机上用 git 登录过。安装时不会问密码，登录不了就报错。令牌换了，用新的地址再 `add` 一次。
 - 启用以后，插件的代码以你的身份在主机上运行，能做你能做的任何事。只装信得过的。
 - 确认的是整个目录当时的内容：之后任何文件变了都要重新 `enable`。目录里有指到外面的链接、管道和设备的不给确认。
@@ -151,26 +155,43 @@ where = ["session", "file", "repo"]
 
 ### 发布
 
-放进一个 git 仓库，根上就是 `plugin.toml`，别人 `kuai plugin add <git 地址>` 就能装；一个仓库一个插件。
+放进一个 git 仓库，推上去就能装：
+
+- 只有一个插件：仓库的根上就是 `plugin.toml`，别人 `kuai plugin add <git 地址>`。
+- 几个插件：做成[插件源](#插件源)，别人添加一次，以后在插件库里搜索、安装、更新。
+
+两种都一样的：
 
 - 装的、更新的都是默认分支最新的提交，不看标签、发行版：没写完的放在别的分支。
-- `kuai plugin outdated` 比的是提交，`version` 只给人看。
+- 有没有新版看内容变没变（插件源里的只看它自己的目录），`version` 只给人看。
 - 用的人每次更新都要重新确认，零碎的改动攒着一起推。
 - 协议号要和 Kuai 的一样，不能同时支持几个：Kuai 换了协议号，插件要跟着出一版。清单里的新写法，旧版的 Kuai 忽略。
 
-## 收进插件库
+## 插件源
 
-`extra/` 里一个插件一个目录，比自己写的多三个文件：
+一个 git 仓库，`plugins/` 里一个目录一个插件：
 
-- `README.md`：介绍，写给用的人看。不写大标题。
-- `CHANGELOG.md`：每版一节 `## 1.0.0 · 2026-12-22`，新的在上，下面一条一行 `- `。最上面的版本要和清单的 `version` 一样。
-- `test.js`（或 `test.py`）：起插件用 [`sdk/stand.js`](sdk/stand.js)，`node --test plugins/extra/<名字>/test.js`。
-
-改了里面任何一个文件（拷来的 SDK 也算），重新生成 [`index.json`](index.json) 一起提交，不然测试过不了：
-
-```sh
-kuai plugin index .               # 在仓库里运行。没装 Kuai：cargo run -p kuaid -- plugin index .
+```
+plugins/
+  hello/               和清单里的 name 一样
+    plugin.toml
+    main.js  kuai.js
+    README.md          介绍，写给用的人看。不写大标题
+    CHANGELOG.md       更新记录，新的在上
+  another/
+README.md  LICENSE     别的随意
 ```
 
-- 装着的和 `index.json` 里的摘要不一样就提示有新版，更新以后用户要重新确认：零碎的改动攒着一起合。用的人看得出的改动要加版本、写更新记录。
-- 摘要照 git 里存的内容算，在哪种系统上生成都一样。
+推上去就行，没有别的要登记、要生成：Kuai 读各个目录里的 `plugin.toml`、`README.md`、`CHANGELOG.md`，列在插件库里。
+
+- 更新记录每版一节 `## 1.0.0 · 2026-12-22`，下面一条一行 `- `。最上面的版本要和清单的 `version` 一样。
+- 推之前核对整个仓库：`kuai plugin check .`，逐个核对 `plugins/` 里的。
+- 写错的不列出来：没有 `plugin.toml`、清单读不了、名字和目录不一样。协议号和 Kuai 的不一样的列着，写明「需要新版 Kuai」或「不支持此版本的 Kuai」，装不了。
+- 界面上照地址叫它 `用户/仓库`，仓库自己起不了名字。
+- 私有仓库照[上面](#装启用选)说的写登录。
+
+## 收进官方的插件源
+
+`extra/` 里一个插件一个目录，比上面说的多一个 `test.js`（或 `test.py`）：起插件用 [`sdk/stand.js`](sdk/stand.js)，`node --test plugins/extra/<名字>/test.js`。
+
+用的人看得出的改动要加版本、写更新记录；用的人更新以后都要重新确认，零碎的攒着一起合。

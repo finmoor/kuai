@@ -8,7 +8,7 @@ use fr_channel::Connection;
 use fr_core::forge::{Board, Kind, SetAsk};
 use fr_core::hosting;
 use fr_core::i18n::tr;
-use fr_core::library::Listing;
+use fr_core::library::{ListAsk, Listed, Listing};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -161,24 +161,41 @@ fn show(
 /// 只能打开网页的平台，插件库里有认得它的插件：没装的去装，装着没启用的去管理。
 pub struct PluginFor {
     pub name: String,
+    /// 哪个插件源里的
+    pub source: String,
     pub had: bool,
+}
+
+impl PluginFor {
+    /// 它的介绍。
+    pub fn place(&self) -> PluginPlace {
+        PluginPlace::Intro {
+            name: self.name.clone(),
+            source: match self.had {
+                true => String::new(),
+                false => self.source.clone(),
+            },
+            had: self.had,
+        }
+    }
 }
 
 pub fn plugin_for(kind: &Kind, listing: &Listing, plugins: &HostPlugins) -> Option<PluginFor> {
     if !kind.features.is_empty() {
         return None;
     }
-    let name = plugin_of(&kind.name, listing)?;
-    let had = plugins.row(&name).is_some();
-    Some(PluginFor { name, had })
+    let one = plugin_of(&kind.name, listing)?;
+    Some(PluginFor {
+        had: plugins.row(&one.item.name).is_some(),
+        name: one.item.name.clone(),
+        source: one.source.clone(),
+    })
 }
 
 /// 目录里认得托管平台 `forge`（平台的名字）的插件。
-fn plugin_of(forge: &str, listing: &Listing) -> Option<String> {
+fn plugin_of<'a>(forge: &str, listing: &'a Listing) -> Option<&'a Listed> {
     let knows = |given: &fr_core::library::Given| given.kind == "forge" && given.name == forge;
-    (listing.plugins.iter())
-        .find(|one| one.blocked.is_empty() && one.item.offers.iter().any(knows))
-        .map(|one| one.item.name.clone())
+    (listing.plugins.iter()).find(|one| one.blocked.is_empty() && one.item.offers.iter().any(knows))
 }
 
 struct SiteForm {
@@ -431,10 +448,10 @@ impl SiteForm {
             false => tr("仅支持打开网页。"),
         };
         let plugin = plugin_for(kind, &self.listing, self.plugins.read(cx));
-        let link = plugin.map(|PluginFor { name, had }| {
-            let label = match had {
+        let link = plugin.map(|plugin| {
+            let label = match plugin.had {
                 true => tr("管理插件").to_string(),
-                false => tf!("安装插件「{name}」", name = name.as_str()),
+                false => tf!("安装插件「{name}」", name = plugin.name.as_str()),
             };
             Button::new("forge-plugin")
                 .link()
@@ -444,11 +461,7 @@ impl SiteForm {
                 .label(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     window.close_dialog(cx);
-                    let place = PluginPlace::Intro {
-                        name: name.clone(),
-                        had,
-                    };
-                    hooks::plugin_place(&this.key, place, window, cx);
+                    hooks::plugin_place(&this.key, plugin.place(), window, cx);
                 }))
         });
         Some(
@@ -468,7 +481,7 @@ pub fn read_store<T: 'static>(
     cx: &mut Context<T>,
     take: impl FnOnce(&mut T, Listing) + 'static,
 ) {
-    let read = conn.plugin_store(false);
+    let read = conn.plugin_store(&ListAsk::default());
     cx.spawn(async move |this, cx| {
         if let Ok(listing) = read.await {
             this.update(cx, |this, cx| {
@@ -619,7 +632,8 @@ mod tests {
             ],
             ..Listing::default()
         };
-        assert_eq!(plugin_of("GitLab", &listing).as_deref(), Some("gitlab"));
-        assert_eq!(plugin_of("Gitea", &listing), None);
+        let name = |forge: &str| plugin_of(forge, &listing).map(|one| one.item.name.as_str());
+        assert_eq!(name("GitLab"), Some("gitlab"));
+        assert_eq!(name("Gitea"), None);
     }
 }

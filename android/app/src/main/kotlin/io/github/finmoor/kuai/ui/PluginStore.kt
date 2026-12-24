@@ -102,8 +102,8 @@ internal class PluginActs(val store: PluginStore, private val scope: CoroutineSc
     }
 
     /** 装、更新的进度和没成的原因写在它那一行，别的照样能点。 */
-    fun install(name: String) {
-        scope.launch { call { store.install(name) } }
+    fun install(name: String, source: String) {
+        scope.launch { call { store.install(name, source) } }
     }
 
     fun update(name: String) = ask(name, "update") { scope.launch { call { store.update(name) } } }
@@ -151,10 +151,10 @@ internal fun StoreList(
     onTag: (String) -> Unit,
     onRead: () -> Unit,
     onInstall: () -> Unit,
-    onOpen: (String) -> Unit,
+    onOpen: (StoreRow) -> Unit,
 ) {
     val p = kuai
-    val view = remember(turn, query, tag) { store.view(query, tag, zoneMinutes()) }
+    val view = remember(turn, query, tag) { store.view(query, tag, "", zoneMinutes()) }
     if (view == null) {
         Waiting(stringResource(if (live) R.string.reading else R.string.host_not_connected))
         return
@@ -195,10 +195,11 @@ internal fun StoreList(
                     )
                 }
             }
-            itemsIndexed(view.rows, key = { _, row -> "row ${row.name}" }) { index, row ->
+            // 几个插件源里可能有同名的
+            itemsIndexed(view.rows, key = { _, row -> "row ${row.source} ${row.name}" }) { index, row ->
                 Box(Modifier.padding(horizontal = 16.dp)) {
                     CardPart(index == 0, index == view.rows.lastIndex, inset = 68.dp) {
-                        StoreLine(row, list?.plugins?.firstOrNull { it.name == row.name }) { onOpen(row.name) }
+                        StoreLine(row, list?.plugins?.firstOrNull { it.name == row.name }) { onOpen(row) }
                     }
                 }
             }
@@ -280,15 +281,15 @@ private fun StoreLine(row: StoreRow, line: PluginLine?, onClick: () -> Unit) {
     }
 }
 
-/** 一个插件的介绍：说明、更新记录、提供、启用后能做什么、信息；主按钮固定在底部。 */
+/** 一个插件的介绍：说明、更新记录、提供、启用后能做什么、信息；主按钮固定在底部。`source`：哪个插件源里的，空的先看装着的。 */
 @Composable
-internal fun IntroScreen(store: PluginStore, turn: Int, name: String, live: Boolean, acts: PluginActs, onMore: (PluginLine) -> Unit, onBack: () -> Unit) {
+internal fun IntroScreen(store: PluginStore, turn: Int, name: String, source: String, live: Boolean, acts: PluginActs, onMore: (PluginLine) -> Unit, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val p = kuai
     val context = LocalContext.current
-    val intro = remember(turn, name) { store.intro(name, zoneMinutes()) }
+    val intro = remember(turn, name, source) { store.intro(name, source, zoneMinutes()) }
     // 更新以后换成新一版的说明
-    LaunchedEffect(name, live, intro?.line?.version) { if (live) call { store.readIntro(name) } }
+    LaunchedEffect(name, source, live, intro?.line?.version) { if (live) call { store.readIntro(name, source) } }
     val links = remember(context) {
         object : UriHandler {
             // 说明里的相对地址是它仓库里的文件，这里打不开
@@ -464,14 +465,14 @@ private fun IntroFoot(view: IntroView, line: PluginLine?, live: Boolean, acts: P
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (settings) Box(Modifier.weight(1f)) { PlainButton(stringResource(R.string.settings), on) { acts.setting = line } }
-        if (act.label.isNotEmpty()) Box(Modifier.weight(1f)) { ActButton(act, on) { acts.act(view.name, act.act, line) } }
+        if (act.label.isNotEmpty()) Box(Modifier.weight(1f)) { ActButton(act, on) { acts.act(view, line) } }
         if (stops) Box(Modifier.weight(1f)) { PlainButton(stringResource(R.string.disable), on, busy = acts.busy) { acts.disable(view.name) } }
     }
 }
 
-private fun PluginActs.act(name: String, what: String, line: PluginLine?) = when (what) {
-    "install" -> install(name)
-    "update" -> update(name)
+private fun PluginActs.act(view: IntroView, line: PluginLine?) = when (view.act.act) {
+    "install" -> install(view.name, view.source)
+    "update" -> update(view.name)
     "enable" -> enabling = line
     else -> {}
 }

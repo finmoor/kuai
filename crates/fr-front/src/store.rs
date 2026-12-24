@@ -1,8 +1,9 @@
-//! 「插件」页的插件库和介绍：目录（`plugin.store.list`）、装着的（`plugin.list`）、这一端正在装的合起来，
-//! 一行一行写成字。先问一句的几个对话框（更新、停用、卸载）也在这里，各端只管画。
+//! 「插件」页的插件库、插件源和介绍：各个源里的（`plugin.store.list`）、装着的（`plugin.list`）、这一端正在
+//! 装的合起来，一行一行写成字。先问一句的几个对话框（更新、停用、卸载、移除插件源）也在这里，各端只管画。
 
-use fr_core::i18n::tr;
-use fr_core::library::{BRANCH, Intro, Listed, Listing, os_name};
+use fr_core::hosting;
+use fr_core::i18n::{sentences, tr};
+use fr_core::library::{self, Intro, Listed, Listing, Origin, key, label, os_name};
 use fr_core::offers::{self, Offer};
 use fr_core::plugins::{Plugin, Plugins, State, Using, program_name};
 use fr_core::schedule::Wall;
@@ -14,10 +15,23 @@ use fr_core::tf;
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct StoreWork {
     pub name: String,
+    /// 在装的是哪个插件源里的（[`Origin::url`]）；更新的是空的
+    pub source: String,
     /// 更新装着的；不是的是在装
     pub update: bool,
     /// 没成的原因；空的是正在做
     pub error: String,
+}
+
+impl StoreWork {
+    /// 说的是不是插件库里的 `one`；`own`：装着的就是它。
+    fn on(&self, one: &Listed, own: bool) -> bool {
+        self.name == one.item.name
+            && match self.update {
+                true => own,
+                false => self.source.is_empty() || key(&self.source) == key(&one.source),
+            }
+    }
 }
 
 /// 看的是哪台主机、现在几点。
@@ -47,7 +61,8 @@ impl StoreHere {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct StoreAct {
-    /// 点了做什么：`install`、`update`、`enable`（先确认）；空的不是按钮
+    /// 点了做什么：`install`、`update`、`enable`（先确认），列表上面那一条的是 `refresh`、`sources`（打开
+    /// 「插件源」）；空的不是按钮
     pub act: String,
     /// 写的字；空的这一格空着
     pub label: String,
@@ -84,6 +99,10 @@ impl StoreAct {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct StoreRow {
     pub name: String,
+    /// 哪个插件源里的（[`Origin::url`]）：和名字一起才认得出是哪一个
+    pub source: String,
+    /// 第三方源的名字；官方的是空的
+    pub from: String,
     pub version: String,
     /// 图标的名字（[`fr_core::view::ICONS`]）
     pub icon: String,
@@ -95,11 +114,11 @@ pub struct StoreRow {
     pub act: StoreAct,
 }
 
-/// 筛选的一项：「全部」和各个用途。
+/// 筛选的一项：「全部」和各个用途，「全部来源」和各个插件源。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct StoreTag {
-    /// 「全部」是空的
+    /// 「全部」「全部来源」是空的
     pub id: String,
     pub label: String,
     /// 目录里有几个，不看搜索的字
@@ -110,19 +129,28 @@ pub struct StoreTag {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct StoreView {
+    /// 各个用途；个数是选着的插件源里的
     pub tags: Vec<StoreTag>,
+    /// 各个插件源；只有一个时没什么可选，是空的
+    pub sources: Vec<StoreTag>,
+    /// 选着的插件源（[`StoreTag::id`]）
+    pub source: String,
     pub rows: Vec<StoreRow>,
-    /// 「今天 09:12 更新」；没读成过是空的
+    /// 「今天 09:12 更新」；没读成的是空的
     pub fetched: String,
-    /// 这次没读成、有上次的内容：列表上面的一条
+    /// 有没读成的、手上还有内容：列表上面的一条
     pub stale: String,
+    /// 那一条右边的按钮
+    pub stale_act: StoreAct,
     /// 一次也没读成过的原因：不画列表
     pub failed: String,
+    /// 主机还没读过：不画列表
+    pub waiting: bool,
     /// 一行也没有时写的
     pub empty: String,
 }
 
-/// 目录画成什么。`query` 是搜索的字，`tag` 是选着的用途（[`StoreTag::id`]）。
+/// 插件库画成什么。`query` 是搜索的字，`tag`、`source` 是选着的用途、插件源（[`StoreTag::id`]）。
 pub fn store_view(
     listing: &Listing,
     plugins: &Plugins,
@@ -130,14 +158,26 @@ pub fn store_view(
     here: &StoreHere,
     query: &str,
     tag: &str,
+    source: &str,
 ) -> StoreView {
-    let all = &listing.plugins;
-    if all.is_empty() && !listing.error.is_empty() {
+    let origins = &listing.sources;
+    if origins.iter().all(|one| one.fetched == 0) {
+        let failed = origins.iter().find(|one| !one.error.is_empty());
         return StoreView {
-            failed: listing.error.clone(),
+            waiting: failed.is_none(),
+            failed: failed.map_or(String::new(), |one| one.error.clone()),
             ..StoreView::default()
         };
     }
+    // 选着的在别处移除了的当全部
+    let picked = origins.iter().find(|one| one.url == source);
+    let from: Vec<&Origin> = match picked {
+        Some(one) => vec![one],
+        None => origins.iter().collect(),
+    };
+    let all: Vec<&Listed> = (listing.plugins.iter())
+        .filter(|one| picked.is_none_or(|from| from.url == one.source))
+        .collect();
     let within = |one: &Listed, tag: &str| {
         (one.item.offers.iter()).any(|given| offers::place(&given.kind) == tag)
     };
@@ -155,28 +195,32 @@ pub fn store_view(
         .filter(|one| (tag.is_empty() || within(one, tag)) && one.item.matches(query))
         .map(|one| row(one, plugins, works, here))
         .collect();
-    let when = match listing.fetched {
-        0 => String::new(),
-        at => here.when(at),
+    let (stale, stale_act) = stale(&from, here).unwrap_or_default();
+    let every = StoreTag {
+        id: String::new(),
+        label: tr("全部来源").to_string(),
+        count: listing.plugins.len() as u32,
     };
+    let each = origins.iter().map(|one| StoreTag {
+        id: one.url.clone(),
+        label: one.label(),
+        count: one.count,
+    });
     StoreView {
         tags: [whole].into_iter().chain(places).collect(),
-        fetched: match when.is_empty() || !listing.error.is_empty() {
-            true => String::new(),
-            false => tf!("{time} 更新", time = when.as_str()),
+        sources: match origins.len() {
+            0 | 1 => Vec::new(),
+            _ => [every].into_iter().chain(each).collect(),
         },
-        stale: match listing.error.is_empty() {
-            true => String::new(),
-            false => task_text::fit_host(
-                tf!(
-                    "更新失败：{err}。以下为 {time} 的内容。",
-                    err = listing.error.as_str(),
-                    time = when.as_str()
-                ),
-                &when,
-            ),
+        source: picked.map_or(String::new(), |one| one.url.clone()),
+        fetched: match (oldest(&from), stale.is_empty()) {
+            (0, _) | (_, false) => String::new(),
+            (at, true) => tf!("{time} 更新", time = here.when(at).as_str()),
         },
+        stale,
+        stale_act,
         failed: String::new(),
+        waiting: false,
         empty: match (rows.is_empty(), all.is_empty()) {
             (true, true) => tr("暂无插件").to_string(),
             (true, false) => tr("未找到匹配的插件").to_string(),
@@ -186,12 +230,65 @@ pub fn store_view(
     }
 }
 
+/// 手上的内容里最早的是什么时候读的；都没读过是 0。
+fn oldest(from: &[&Origin]) -> u64 {
+    let read = from.iter().map(|one| one.fetched).filter(|at| *at > 0);
+    read.min().unwrap_or_default()
+}
+
+/// 没读成的写成一条，和它的按钮：都是同一个原因的（只有一个源、连不上主机）写明原因、再读一次；不然
+/// 说是哪几个，去「插件源」看。
+fn stale(from: &[&Origin], here: &StoreHere) -> Option<(String, StoreAct)> {
+    let bad: Vec<&Origin> = (from.iter().copied())
+        .filter(|one| !one.error.is_empty())
+        .collect();
+    let first = *bad.first()?;
+    if bad.len() == from.len() && bad.iter().all(|one| one.error == first.error) {
+        let at = oldest(from);
+        let whole = Origin {
+            fetched: at,
+            ..first.clone()
+        };
+        let act = StoreAct::button("refresh", tr("重试"), false);
+        return Some((whole.trouble(&here.when(at)), act));
+    }
+    let each: Vec<String> = (bad.iter())
+        .map(|one| {
+            let (label, when) = (one.label(), here.when(one.fetched));
+            match one.fetched {
+                0 => tf!("「{label}」读取失败。", label = label.as_str()),
+                _ => task_text::fit_host(
+                    tf!(
+                        "「{label}」更新失败，以下为 {time} 的内容。",
+                        label = label.as_str(),
+                        time = when.as_str()
+                    ),
+                    &when,
+                ),
+            }
+        })
+        .collect();
+    let act = StoreAct::button("sources", tr("查看"), false);
+    Some((sentences(each.iter().map(String::as_str)), act))
+}
+
+/// 第三方插件源的名字；官方的是空的。
+fn third(one: &Listed) -> String {
+    match one.official {
+        true => String::new(),
+        false => label(&one.source, false),
+    }
+}
+
 fn row(one: &Listed, plugins: &Plugins, works: &[StoreWork], here: &StoreHere) -> StoreRow {
     let item = &one.item;
-    let work = works.iter().find(|work| work.name == item.name);
+    let had = Had::of(one, plugins);
+    let work = (works.iter()).find(|work| work.on(one, had.own.is_some()));
     let failed = work.filter(|work| !work.error.is_empty());
     StoreRow {
         name: item.name.clone(),
+        source: one.source.clone(),
+        from: third(one),
         version: item.version.clone(),
         icon: icon(item.kinds().first().copied().unwrap_or_default()),
         about: match failed {
@@ -203,7 +300,7 @@ fn row(one: &Listed, plugins: &Plugins, works: &[StoreWork], here: &StoreHere) -
             .map(|kind| offers::label(kind))
             .collect::<Vec<_>>()
             .join(tr("、")),
-        act: match act(Some(one), named(plugins, &item.name), work, here) {
+        act: match act(Some(one), had, work, here) {
             // 装着、没什么要做的
             None => StoreAct::says(tr("已启用"), "ok", String::new()),
             Some(act) => act,
@@ -228,10 +325,44 @@ fn named<'a>(plugins: &'a Plugins, name: &str) -> Option<&'a Plugin> {
     plugins.plugins.iter().find(|plugin| plugin.name == name)
 }
 
+/// 装着的里和插件库的一个同名的：一台主机上一个名字只能装一个。
+#[derive(Clone, Copy)]
+struct Had<'a> {
+    /// 就是它
+    own: Option<&'a Plugin>,
+    /// 别处来的
+    twin: Option<&'a Plugin>,
+}
+
+impl<'a> Had<'a> {
+    fn of(one: &Listed, plugins: &'a Plugins) -> Had<'a> {
+        let named = named(plugins, &one.item.name);
+        let own = named.filter(|plugin| plugin.is_from(one));
+        Had {
+            own,
+            twin: named.filter(|_| own.is_none()),
+        }
+    }
+}
+
+/// 装着别处来的同名的 `plugin`：装不了，写明它是哪来的。
+fn taken(plugin: &Plugin) -> StoreAct {
+    if plugin.builtin {
+        return StoreAct::says(tr("无法安装"), "", tr("与内置插件同名").to_string());
+    }
+    let from = match (plugin.store, plugin.source.as_str()) {
+        (true, source) => label(source, plugin.official),
+        (false, "") => plugin.from.clone(),
+        (false, source) => source.to_string(),
+    };
+    let tip = tf!("已安装「{from}」的同名插件，需先卸载", from = from.as_str());
+    StoreAct::says(tr("已安装同名插件"), "", tip)
+}
+
 /// 右边给什么：没装的能装，装着的照它的状态。启用着、没有新版的没什么要做，是 None。
 fn act(
     listed: Option<&Listed>,
-    plugin: Option<&Plugin>,
+    had: Had,
     work: Option<&StoreWork>,
     here: &StoreHere,
 ) -> Option<StoreAct> {
@@ -242,7 +373,10 @@ fn act(
         };
         return Some(StoreAct::says(label, "busy", String::new()));
     }
-    let Some(plugin) = plugin else {
+    if let Some(twin) = had.twin {
+        return Some(taken(twin));
+    }
+    let Some(plugin) = had.own else {
         let blocked = listed.map_or("", |one| one.blocked.as_str());
         if !blocked.is_empty() {
             let os = os_name(&here.os);
@@ -308,6 +442,11 @@ pub struct IntroFact {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct IntroView {
     pub name: String,
+    /// 哪个插件源里的（[`Origin::url`]）：装、读说明时一起交；不在插件源里的是空的
+    pub source: String,
+    /// 第三方源的名字，和它的地址；别的是空的
+    pub from: String,
+    pub from_tip: String,
     pub icon: String,
     /// 有新版的写「1.0.0 → 1.1.0」
     pub version: String,
@@ -334,23 +473,47 @@ pub struct IntroView {
     pub facts: Vec<IntroFact>,
 }
 
-/// 插件 `name` 的介绍画成什么；插件库里没有、也没装着的是 None。`intro` 是 `plugin.store.show` 回的，
-/// 还没回来时先画别的。
+/// 插件 `name` 的介绍画成什么；插件库里没有、也没装着的是 None。`source` 是哪个插件源里的（地址，或它的
+/// 名字），空的先看装着的。`intro` 是 `plugin.store.show` 回的，还没回来时先画别的。
 pub fn intro_view(
     name: &str,
+    source: &str,
     listing: &Listing,
     plugins: &Plugins,
     works: &[StoreWork],
     here: &StoreHere,
     intro: Option<&Intro>,
 ) -> Option<IntroView> {
-    let listed = listing.plugins.iter().find(|one| one.item.name == name);
-    let plugin = named(plugins, name);
+    let mut same = listing.plugins.iter().filter(|one| one.item.name == name);
+    let had = named(plugins, name);
+    let listed = match (source.is_empty(), had) {
+        (false, _) => {
+            (listing.origin(source)).and_then(|from| same.find(|one| one.source == from.url))
+        }
+        // 没说哪个源的，装着的看它自己来的那个源里的
+        (true, Some(plugin)) => same.find(|one| plugin.is_from(one)),
+        // 几个源里都有的给在前的
+        (true, None) => same.next(),
+    };
+    let had = match (listed, source.is_empty()) {
+        (Some(one), _) => Had::of(one, plugins),
+        // 源没了、还没读到的，装着的照样有
+        (None, whole) => Had {
+            own: had.filter(|plugin| {
+                whole || plugin.store && key(&plugin.source) == key(&library::address(source))
+            }),
+            twin: None,
+        },
+    };
+    let plugin = had.own;
     if listed.is_none() && plugin.is_none() {
         return None;
     }
-    let work = works.iter().find(|work| work.name == name);
-    let shown = plugins.view().rows.into_iter().find(|row| row.name == name);
+    let work = works.iter().find(|work| match listed {
+        Some(one) => work.on(one, plugin.is_some()),
+        None => work.name == name && work.update,
+    });
+    let shown = (plugins.view().rows.into_iter()).find(|row| plugin.is_some() && row.name == name);
     let about = (plugin.map(Plugin::about).filter(|about| !about.is_empty()))
         .or(listed.map(|one| one.item.about()))
         .unwrap_or_default();
@@ -379,14 +542,28 @@ pub fn intro_view(
     let trouble = failed
         .or(plugin.map(|plugin| plugin.note.clone()))
         .unwrap_or_default();
-    let mut act = act(listed, plugin, work, here).unwrap_or_default();
+    let mut act = act(listed, had, work, here).unwrap_or_default();
     // 「无法使用」已经写在名称后面了；没装的这里是主按钮
     if act.tone == "bad" {
         act = StoreAct::default();
     }
     act.primary |= act.act == "install";
+    let from = (plugin.map(Plugin::third)).or(listed.map(third));
+    let source = (plugin
+        .filter(|plugin| plugin.store)
+        .map(|plugin| &plugin.source))
+    .or(listed.map(|one| &one.source))
+    .cloned()
+    .unwrap_or_default();
+    let from = from.unwrap_or_default();
     Some(IntroView {
         name: name.to_string(),
+        from_tip: match from.is_empty() {
+            true => String::new(),
+            false => source.clone(),
+        },
+        from,
+        source,
         icon: gives.first().map_or(icon(""), |give| give.icon.clone()),
         version,
         resident: match resident {
@@ -418,7 +595,7 @@ pub fn intro_view(
             (None, None) => Vec::new(),
         },
         gives,
-        facts: facts(listed, plugin, &listing.source),
+        facts: facts(listed, plugin),
         about: about.to_string(),
     })
 }
@@ -452,7 +629,28 @@ fn gives_of(plugin: &Plugin) -> Vec<IntroGive> {
         .collect()
 }
 
-fn facts(listed: Option<&Listed>, plugin: Option<&Plugin>, library: &str) -> Vec<IntroFact> {
+/// 插件源 `source` 的仓库里的 `path`：给人看的写法，和能点开的网址（没有的是空的）。
+fn place(source: &str, path: &str) -> (String, String) {
+    let within = |base: String| match path.is_empty() {
+        true => base,
+        false => format!("{base}/{path}"),
+    };
+    match hosting::web(source) {
+        Some(web) => {
+            let tree = web.host == "github.com" && !path.is_empty();
+            (
+                within(format!("{}/{}/{}", web.host, web.owner, web.name)),
+                match tree {
+                    true => format!("{}/tree/HEAD/{path}", web.base),
+                    false => web.base,
+                },
+            )
+        }
+        None => (within(source.to_string()), String::new()),
+    }
+}
+
+fn facts(listed: Option<&Listed>, plugin: Option<&Plugin>) -> Vec<IntroFact> {
     let mut all = Vec::new();
     let mut add = |name: &str, value: String, url: String, mono: bool| {
         if !value.is_empty() {
@@ -484,30 +682,86 @@ fn facts(listed: Option<&Listed>, plugin: Option<&Plugin>, library: &str) -> Vec
     if let Some(one) = listed {
         add(tr("更新于"), one.item.updated.clone(), String::new(), false);
     }
-    // 从别处装的写它自己的来源，不写插件库的
-    let elsewhere = plugin.filter(|plugin| !plugin.store && !plugin.source_shown().is_empty());
-    match (elsewhere, listed) {
-        (Some(plugin), _) => {
+    // 不是从插件源装的写它自己的来源
+    match (listed, plugin) {
+        (_, Some(plugin)) if !plugin.store => {
             let url = Some(plugin.source.as_str()).filter(|url| url.starts_with("https://"));
             let url = url.unwrap_or_default().to_string();
             add(tr("来源"), plugin.source_shown(), url, true);
         }
-        (None, Some(one)) if !library.is_empty() => {
-            let web = library.starts_with("https://github.com/");
-            let at = match web {
-                true => format!("{library}/tree/{BRANCH}/{}", one.item.path),
-                false => format!("{library}/{}", one.item.path),
-            };
-            let value = at.trim_start_matches("https://").to_string();
-            let url = web.then_some(at).unwrap_or_default();
+        (Some(one), _) => {
+            let (value, url) = place(&one.source, &one.item.path);
             add(tr("来源"), value, url, true);
         }
-        _ => {}
+        (None, Some(plugin)) => {
+            let (value, url) = place(&plugin.source, "");
+            add(tr("来源"), value, url, true);
+        }
+        (None, None) => {}
     }
     if let Some(plugin) = plugin {
         add(tr("目录"), plugin.dir.clone(), String::new(), true);
     }
     all
+}
+
+/// 「插件源」里的一行。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SourceRow {
+    /// 地址（[`Origin::url`]）：移除时交回去
+    pub url: String,
+    pub label: String,
+    /// 名字后面的小牌「内置」；添加的是空的
+    pub chip: String,
+    /// 名字底下的地址；和名字一样的不重复，是空的
+    pub address: String,
+    /// 「33 个插件 · 今天 09:12 更新」；没读成的是原因
+    pub note: String,
+    pub bad: bool,
+    /// 能移除：内置的不能
+    pub removable: bool,
+    /// 移除前先问的一句；没有从它装的不用问
+    pub ask: Option<StoreAsk>,
+}
+
+/// 各个插件源，官方的在前。`plugins` 是装着的。
+pub fn source_rows(listing: &Listing, plugins: &Plugins, here: &StoreHere) -> Vec<SourceRow> {
+    let row = |one: &Origin| {
+        let (label, when) = (one.label(), here.when(one.fetched));
+        let trouble = one.trouble(&when);
+        let address = one.url.strip_prefix("https://").unwrap_or(&one.url);
+        let ask = (!one.official).then(|| one.removal(plugins)).flatten();
+        SourceRow {
+            url: one.url.clone(),
+            chip: match one.official {
+                true => tr("内置").to_string(),
+                false => String::new(),
+            },
+            address: match address == label {
+                true => String::new(),
+                false => address.to_string(),
+            },
+            note: match (trouble.is_empty(), one.fetched) {
+                (false, _) => trouble,
+                (true, 0) => tr("正在读取…").to_string(),
+                (true, _) => tf!(
+                    "{count} 个插件 · {time} 更新",
+                    count = one.count,
+                    time = when.as_str()
+                ),
+            },
+            bad: !one.error.is_empty(),
+            removable: !one.official,
+            ask: ask.map(|body| StoreAsk {
+                title: tf!("移除插件源「{label}」？", label = label.as_str()),
+                body,
+                button: tr("移除").to_string(),
+            }),
+            label,
+        }
+    };
+    listing.sources.iter().map(row).collect()
 }
 
 /// 更新、停用、卸载前先问的一句。
@@ -589,8 +843,10 @@ fn only_links(using: &Using) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fr_core::library::{Given, Item, Release};
+    use fr_core::library::{Given, Item, OFFICIAL, Release};
     use fr_core::plugins::UsingItem;
+
+    const ACME: &str = "https://github.com/acme/kuai-plugins";
 
     /// 2026-12-23 09:30（东八区）
     const NOW: u64 = 1_797_989_400_000;
@@ -617,10 +873,21 @@ mod tests {
                     })
                     .collect(),
                 updated: "2026-12-22".into(),
-                path: format!("plugins/extra/{name}"),
+                path: format!("plugins/{name}"),
                 ..Item::default()
             },
+            source: OFFICIAL.into(),
+            official: true,
             ..Listed::default()
+        }
+    }
+
+    /// 第三方源 [`ACME`] 里的一个。
+    fn other(name: &str, kinds: &[&str]) -> Listed {
+        Listed {
+            source: ACME.into(),
+            official: false,
+            ..listed(name, kinds)
         }
     }
 
@@ -630,18 +897,36 @@ mod tests {
             version: "1.0.0".into(),
             state,
             store: true,
-            source: "https://github.com/finmoor/kuai".into(),
+            official: true,
+            source: OFFICIAL.into(),
             run: vec!["node".into()],
             ..Plugin::default()
         }
     }
 
-    fn listing(plugins: Vec<Listed>) -> Listing {
-        Listing {
-            plugins,
-            source: "https://github.com/finmoor/kuai".into(),
+    fn origin(url: &str, plugins: &[Listed]) -> Origin {
+        Origin {
+            url: url.into(),
+            official: url == OFFICIAL,
+            count: plugins.iter().filter(|one| one.source == url).count() as u32,
             fetched: NOW - 18 * 60_000,
             error: String::new(),
+        }
+    }
+
+    /// 只有官方的那个源。
+    fn listing(plugins: Vec<Listed>) -> Listing {
+        Listing {
+            sources: vec![origin(OFFICIAL, &plugins)],
+            plugins,
+        }
+    }
+
+    /// 官方的，加上 [`ACME`]。
+    fn both(plugins: Vec<Listed>) -> Listing {
+        Listing {
+            sources: vec![origin(OFFICIAL, &plugins), origin(ACME, &plugins)],
+            plugins,
         }
     }
 
@@ -690,11 +975,12 @@ mod tests {
         ]);
         let work = |name: &str, error: &str| StoreWork {
             name: name.into(),
+            source: OFFICIAL.into(),
             update: false,
             error: error.into(),
         };
         let works = [work("going", ""), work("failed", "连接超时")];
-        let view = store_view(&listing(all), &plugins, &works, &here(), "", "");
+        let view = store_view(&listing(all), &plugins, &works, &here(), "", "", "");
         let says =
             |label: &str, what: &str, primary| (label.to_string(), what.to_string(), primary);
         assert_eq!(
@@ -731,7 +1017,7 @@ mod tests {
         let mut listing = listing(all);
         let none = Plugins::default();
         let view = |listing: &Listing, query: &str, tag: &str| {
-            store_view(listing, &none, &[], &here(), query, tag)
+            store_view(listing, &none, &[], &here(), query, tag, "")
         };
         let names = |view: &StoreView| -> Vec<String> {
             view.rows.iter().map(|row| row.name.clone()).collect()
@@ -759,16 +1045,157 @@ mod tests {
         let nothing = view(&listing, "没有这个", "");
         assert_eq!(nothing.empty, "未找到匹配的插件");
         assert_eq!(nothing.tags, whole.tags);
+        // 只有一个源：没什么可选的
+        assert!(whole.sources.is_empty() && whole.rows[0].from.is_empty());
         // 读不成：有上次的接着用，写明是什么时候的
-        listing.error = "连接超时".into();
-        listing.fetched = NOW - 86_400_000;
+        listing.fail("连接超时");
+        listing.sources[0].fetched = NOW - 86_400_000;
         let stale = view(&listing, "", "");
         assert_eq!(stale.stale, "更新失败：连接超时。以下为昨天 09:30 的内容。");
+        assert_eq!(stale.stale_act.act, "refresh");
         assert_eq!((stale.rows.len(), stale.fetched.as_str()), (4, ""));
-        listing.plugins.clear();
+        // 一次也没读成过
+        listing.sources[0].fetched = 0;
         assert_eq!(view(&listing, "", "").failed, "连接超时");
-        listing.error.clear();
-        assert_eq!(view(&listing, "", "").empty, "暂无插件");
+        listing.sources[0].error.clear();
+        assert!(view(&listing, "", "").waiting);
+        let mut none = Listing::default();
+        assert!(view(&none, "", "").waiting);
+        none.fail("连接超时");
+        assert_eq!(view(&none, "", "").failed, "连接超时");
+        assert_eq!(
+            view(&super::tests::listing(Vec::new()), "", "").empty,
+            "暂无插件"
+        );
+    }
+
+    #[test]
+    fn 几个插件源_标明来自哪个_能只看一个_同名的只能装一个() {
+        let mut listing = both(vec![
+            listed("ntfy", &["notify"]),
+            listed("todo", &["page"]),
+            other("ntfy", &["notify"]),
+            other("k8s", &["connect"]),
+        ]);
+        let plugins = having(vec![plugin("ntfy", State::Enabled)]);
+        let view = |listing: &Listing, source: &str| {
+            store_view(listing, &plugins, &[], &here(), "", "", source)
+        };
+        let whole = view(&listing, "");
+        let sources: Vec<(&str, &str, u32)> = (whole.sources.iter())
+            .map(|tag| (tag.id.as_str(), tag.label.as_str(), tag.count))
+            .collect();
+        assert_eq!(
+            sources,
+            [
+                ("", "全部来源", 4),
+                (OFFICIAL, "Kuai 官方", 2),
+                (ACME, "acme/kuai-plugins", 2)
+            ]
+        );
+        let from: Vec<(&str, &str)> = (whole.rows.iter())
+            .map(|row| (row.name.as_str(), row.from.as_str()))
+            .collect();
+        let acme = "acme/kuai-plugins";
+        assert_eq!(
+            from,
+            [("ntfy", ""), ("todo", ""), ("ntfy", acme), ("k8s", acme)]
+        );
+        // 装着官方的那个：第三方同名的装不了
+        assert_eq!(whole.rows[0].act.label, "已启用");
+        assert_eq!(whole.rows[2].act.label, "已安装同名插件");
+        assert_eq!(
+            whole.rows[2].act.tip,
+            "已安装「Kuai 官方」的同名插件，需先卸载"
+        );
+        // 正在装的、没装成的，只说那一个源里的
+        let works = [StoreWork {
+            name: "todo".into(),
+            source: ACME.into(),
+            ..StoreWork::default()
+        }];
+        let drawn = store_view(&listing, &plugins, &works, &here(), "", "", "");
+        assert_eq!(drawn.rows[1].act.label, "安装");
+
+        // 只看一个源：各用途的个数跟着变；那个源没了的当全部
+        let one = view(&listing, ACME);
+        assert_eq!((one.source.as_str(), one.rows.len()), (ACME, 2));
+        assert_eq!((one.tags[0].count, one.tags[1].count), (2, 1));
+        let gone = view(&listing, "https://example.com/a/gone");
+        assert_eq!((gone.source.as_str(), gone.rows.len()), ("", 4));
+
+        // 一个源没读成：写明是哪一个，去「插件源」看原因
+        listing.sources[1].error = "连接超时".into();
+        listing.sources[1].fetched = NOW - 86_400_000;
+        let stale = view(&listing, "");
+        assert_eq!(
+            stale.stale,
+            "「acme/kuai-plugins」更新失败，以下为昨天 09:30 的内容。"
+        );
+        assert_eq!(
+            (stale.stale_act.act.as_str(), stale.rows.len()),
+            ("sources", 4)
+        );
+        // 只看它的时候写明原因
+        let one = view(&listing, ACME);
+        assert_eq!(one.stale, "更新失败：连接超时。以下为昨天 09:30 的内容。");
+        assert!(view(&listing, OFFICIAL).stale.is_empty());
+        listing.sources[1].fetched = 0;
+        assert_eq!(view(&listing, "").stale, "「acme/kuai-plugins」读取失败。");
+        // 都是同一个原因：连不上主机
+        listing.fail("主机没有回应");
+        assert_eq!(
+            view(&listing, "").stale,
+            "更新失败：主机没有回应。以下为今天 09:12 的内容。"
+        );
+    }
+
+    #[test]
+    fn 插件源_一行一个_移除前说清楚从它装的怎样() {
+        let mut listing = both(vec![listed("todo", &["page"]), other("k8s", &["connect"])]);
+        listing.sources.push(Origin {
+            url: "https://git.example.com/tools/plugins".into(),
+            error: "连接超时".into(),
+            ..Origin::default()
+        });
+        let third = Plugin {
+            official: false,
+            source: ACME.into(),
+            ..plugin("k8s", State::Enabled)
+        };
+        let rows = source_rows(&listing, &having(vec![third]), &here());
+        let shown: Vec<[&str; 4]> = (rows.iter())
+            .map(|row| [&*row.label, &*row.chip, &*row.address, &*row.note])
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                [
+                    "Kuai 官方",
+                    "内置",
+                    "github.com/finmoor/kuai-plugins-official",
+                    "1 个插件 · 今天 09:12 更新"
+                ],
+                [
+                    "acme/kuai-plugins",
+                    "",
+                    "github.com/acme/kuai-plugins",
+                    "1 个插件 · 今天 09:12 更新"
+                ],
+                [
+                    "git.example.com/tools/plugins",
+                    "",
+                    "",
+                    "读取失败：连接超时"
+                ],
+            ]
+        );
+        let removable: Vec<bool> = rows.iter().map(|row| row.removable).collect();
+        assert_eq!(removable, [false, true, true]);
+        let ask = rows[1].ask.as_ref().unwrap();
+        assert_eq!(ask.title, "移除插件源「acme/kuai-plugins」？");
+        assert_eq!(ask.body, "从该源安装的 1 个插件继续可用，不再更新：k8s。");
+        assert!(rows[0].ask.is_none() && rows[2].ask.is_none() && rows[2].bad);
     }
 
     #[test]
@@ -785,7 +1212,12 @@ mod tests {
             }],
         };
         let none = Plugins::default();
-        let view = intro_view("docker", &listing, &none, &[], &here(), Some(&intro)).unwrap();
+        let view = |source: &str, plugins: &Plugins, intro: Option<&Intro>| {
+            intro_view("docker", source, &listing, plugins, &[], &here(), intro)
+        };
+        assert!(view(ACME, &none, None).is_none());
+        let view = view("", &none, Some(&intro)).unwrap();
+        assert_eq!((view.source.as_str(), view.from.as_str()), (OFFICIAL, ""));
         assert_eq!((view.version.as_str(), view.state.as_str()), ("1.1.0", ""));
         assert_eq!((view.act.act.as_str(), view.act.primary), ("install", true));
         let gives: Vec<(&str, &str, bool)> = (view.gives.iter())
@@ -811,11 +1243,14 @@ mod tests {
                 ("更新于", "2026-12-22"),
                 (
                     "来源",
-                    "github.com/finmoor/kuai/tree/main/plugins/extra/docker"
+                    "github.com/finmoor/kuai-plugins-official/plugins/docker"
                 )
             ]
         );
-        assert!(view.facts[4].url.starts_with("https://github.com/"));
+        assert_eq!(
+            view.facts[4].url,
+            "https://github.com/finmoor/kuai-plugins-official/tree/HEAD/plugins/docker"
+        );
 
         // 装着旧的一版，还没回来说明
         let mut old = plugin("docker", State::Enabled);
@@ -823,7 +1258,7 @@ mod tests {
         old.resident = true;
         old.dir = "~/.kuai/plugins/docker".into();
         let plugins = having(vec![old]);
-        let view = intro_view("docker", &listing, &plugins, &[], &here(), None).unwrap();
+        let view = intro_view("docker", "", &listing, &plugins, &[], &here(), None).unwrap();
         assert_eq!(view.version, "1.0.0 → 1.1.0");
         assert_eq!((view.state.as_str(), view.tone.as_str()), ("已启用", "ok"));
         assert_eq!((view.act.label.as_str(), view.installed), ("更新", true));
@@ -833,11 +1268,73 @@ mod tests {
 
         // 从别处装的、插件库里没有的
         let mut own = plugin("mine", State::Enabled);
-        (own.store, own.source) = (false, "https://git.example.com/a/mine".into());
-        let view = intro_view("mine", &listing, &having(vec![own]), &[], &here(), None).unwrap();
+        (own.store, own.official) = (false, false);
+        own.source = "https://git.example.com/a/mine".into();
+        let having_own = having(vec![own]);
+        let view = intro_view("mine", "", &listing, &having_own, &[], &here(), None).unwrap();
         assert_eq!(view.facts[0].url, "https://git.example.com/a/mine");
-        assert_eq!(view.act, StoreAct::default());
-        assert!(intro_view("none", &listing, &none, &[], &here(), None).is_none());
+        assert_eq!(
+            (view.act, view.source),
+            (StoreAct::default(), String::new())
+        );
+        assert!(intro_view("none", "", &listing, &none, &[], &here(), None).is_none());
+    }
+
+    #[test]
+    fn 介绍_第三方源的_标明来源_同名的各看各的() {
+        let mut official = listed("ntfy", &["notify"]);
+        official.item.version = "2.0.0".into();
+        let listing = both(vec![official, other("ntfy", &["notify"])]);
+        let mine = |plugins: &Plugins, source: &str, listing: &Listing| {
+            intro_view("ntfy", source, listing, plugins, &[], &here(), None)
+        };
+        let none = Plugins::default();
+        assert_eq!(mine(&none, "", &listing).unwrap().version, "2.0.0");
+        // 源的地址、名字都认
+        for source in [ACME, "acme/kuai-plugins"] {
+            let view = mine(&none, source, &listing).unwrap();
+            assert_eq!(
+                (view.version.as_str(), view.source.as_str()),
+                ("1.1.0", ACME)
+            );
+            assert_eq!(view.from, "acme/kuai-plugins");
+            assert_eq!(view.from_tip, ACME);
+            assert_eq!(
+                view.points[0],
+                "来自第三方插件源 acme/kuai-plugins，Kuai 未审查。"
+            );
+            assert_eq!(view.act.act, "install");
+        }
+        // 装着第三方的那个
+        let third = Plugin {
+            official: false,
+            source: ACME.into(),
+            ..plugin("ntfy", State::Enabled)
+        };
+        let plugins = having(vec![third]);
+        let own = mine(&plugins, "", &listing).unwrap();
+        assert_eq!(
+            (own.installed, own.from.as_str()),
+            (true, "acme/kuai-plugins")
+        );
+        assert_eq!(own.source, ACME);
+        let twin = mine(&plugins, OFFICIAL, &listing).unwrap();
+        assert_eq!((twin.installed, twin.version.as_str()), (false, "2.0.0"));
+        assert_eq!(
+            (twin.state.as_str(), twin.act.label.as_str()),
+            ("", "已安装同名插件")
+        );
+        assert_eq!(
+            twin.act.tip,
+            "已安装「acme/kuai-plugins」的同名插件，需先卸载"
+        );
+        // 源移除了，装着的照样看得到它从哪来
+        let bare = super::tests::listing(Vec::new());
+        let left = mine(&plugins, "", &bare).unwrap();
+        assert_eq!(left.from, "acme/kuai-plugins");
+        assert_eq!(left.facts[0].value, "github.com/acme/kuai-plugins");
+        assert_eq!(left.facts[0].url, ACME);
+        assert!(mine(&plugins, OFFICIAL, &bare).is_none());
     }
 
     #[test]

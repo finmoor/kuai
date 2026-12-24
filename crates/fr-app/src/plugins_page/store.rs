@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use fr_core::i18n::tr;
-use fr_core::library::{Intro, Listing};
+use fr_core::library::{Intro, ListAsk, Listing, ShowAsk};
 use fr_core::plugins::Plugins;
 use fr_core::tf;
 use fr_front::store::{
@@ -34,7 +34,8 @@ pub(super) struct Read {
 }
 
 impl PluginsPage {
-    /// 读目录；`refresh` 是让主机再去取一遍。连不上主机的也写成没读成。
+    /// 读目录；`refresh` 是让主机再去取一遍。连不上主机的也写成没读成。头一次先画主机手上的，再照常读：
+    /// 有的插件源很慢。
     pub(super) fn load_store(&mut self, refresh: bool, cx: &mut Context<Self>) {
         let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
             return;
@@ -43,22 +44,39 @@ impl PluginsPage {
             return;
         }
         self.reading = true;
-        let last = self.listing.as_ref().map(|listing| listing.fetched);
-        let ask = conn.plugin_store(refresh);
+        let kept = (self.listing.is_none()).then(|| {
+            conn.plugin_store(&ListAsk {
+                kept: true,
+                ..ListAsk::default()
+            })
+        });
+        let ask = conn.plugin_store(&ListAsk {
+            refresh,
+            ..ListAsk::default()
+        });
         cx.spawn(async move |this, cx| {
+            if let Some(kept) = kept
+                && let Ok(listing) = kept.await
+            {
+                this.update(cx, |this, cx| {
+                    this.listing.get_or_insert(listing);
+                    cx.notify();
+                })
+                .ok();
+            }
             let got = ask.await;
             this.update(cx, |this, cx| {
                 this.reading = false;
                 match got {
                     Ok(listing) => {
-                        // 目录换了一份：装着的有没有新版，主机照它又看了一遍
-                        if last != Some(listing.fetched) {
+                        // 内容换了一份：装着的有没有新版，主机照它又看了一遍
+                        if listing.moved(this.listing.as_ref()) {
                             this.host.update(cx, |host, cx| host.load(cx));
                         }
                         this.listing = Some(listing);
                     }
                     Err(err) => {
-                        this.listing.get_or_insert_default().error = format!("{err:#}");
+                        (this.listing.get_or_insert_default()).fail(&format!("{err:#}"));
                     }
                 }
                 cx.notify();
@@ -69,13 +87,16 @@ impl PluginsPage {
         cx.notify();
     }
 
-    /// 读插件 `name` 的说明；装着的版本变了再读一次。
-    pub(super) fn load_intro(&mut self, name: &str, cx: &mut Context<Self>) {
+    /// 读插件源 `source` 里插件 `name` 的说明；装着的版本变了再读一次。
+    pub(super) fn load_intro(&mut self, name: &str, source: &str, cx: &mut Context<Self>) {
         let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
             return;
         };
-        let key = self.intro_key(name, cx);
-        let ask = conn.plugin_intro(name);
+        let key = self.intro_key(name, source, cx);
+        let ask = conn.plugin_intro(&ShowAsk {
+            name: name.to_string(),
+            source: source.to_string(),
+        });
         self.asked = Some(key.clone());
         cx.spawn(async move |this, cx| {
             let got = ask.await;
@@ -97,19 +118,19 @@ impl PluginsPage {
         .detach();
     }
 
-    fn intro_key(&self, name: &str, cx: &App) -> String {
+    fn intro_key(&self, name: &str, source: &str, cx: &App) -> String {
         let version = self.host.read(cx).row(name).map(|row| row.version.clone());
-        format!("{name} {}", version.unwrap_or_default())
+        format!("{name} {source} {}", version.unwrap_or_default())
     }
 
     /// 装着的版本变了、重新连上：说明再读一次。
     pub(super) fn follow_intro(&mut self, cx: &mut Context<Self>) {
-        let Shown::Intro { name, .. } = &self.shown else {
+        let Shown::Intro { name, source, .. } = &self.shown else {
             return;
         };
-        let name = name.clone();
-        if self.asked.as_ref() != Some(&self.intro_key(&name, cx)) {
-            self.load_intro(&name, cx);
+        let (name, source) = (name.clone(), source.clone());
+        if self.asked.as_ref() != Some(&self.intro_key(&name, &source, cx)) {
+            self.load_intro(&name, &source, cx);
         }
     }
 
@@ -134,6 +155,7 @@ impl PluginsPage {
             &self.here(cx),
             &query,
             &self.tag,
+            &self.from,
         ))
     }
 
@@ -159,11 +181,11 @@ impl PluginsPage {
             )
     }
 
-    /// 右边那一格：能点的是按钮，不能点的只写字。`big` 是介绍里的。
+    /// 右边那一格：能点的是按钮，不能点的只写字。`source` 是哪个插件源里的，`big` 是介绍里的。
     fn act_cell(
         &self,
         at: usize,
-        name: &str,
+        (name, source): (&str, &str),
         act: &StoreAct,
         big: bool,
         cx: &mut Context<Self>,
@@ -175,7 +197,8 @@ impl PluginsPage {
         let (muted, danger, success) = (theme.muted_foreground, theme.danger, theme.success);
         if !act.act.is_empty() {
             let live = self.app.read(cx).live_conn(&self.key).is_some();
-            let (name, what) = (name.to_string(), act.act.clone());
+            let (name, source) = (name.to_string(), source.to_string());
+            let what = act.act.clone();
             let button = Button::new(("store-act", at))
                 .label(act.label.clone())
                 .map(|button| match act.primary {
@@ -187,7 +210,7 @@ impl PluginsPage {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.host.update(cx, |host, cx| match what.as_str() {
-                        "install" => host.install(&name, cx),
+                        "install" => host.install(&name, &source, cx),
                         "update" => host.update(name.clone(), window, cx),
                         _ => host.enable_dialog(&name, window, cx),
                     })
@@ -244,7 +267,7 @@ impl PluginsPage {
                 .overflow_hidden()
                 .text_sm()
         };
-        let Some(view) = self.drawn(cx) else {
+        let Some(view) = self.drawn(cx).filter(|view| !view.waiting) else {
             let text = match live {
                 true => tr("正在读取…"),
                 false => tr("主机未连接"),
@@ -409,7 +432,7 @@ impl PluginsPage {
             theme.list_hover,
         );
         let about = SharedString::from(row.about.clone());
-        let name = row.name.clone();
+        let (name, source) = (row.name.clone(), row.source.clone());
         let kinds = match width > WIDE {
             true => 150.,
             false => 84.,
@@ -451,16 +474,17 @@ impl PluginsPage {
                     .flex_none()
                     .w(ui::text_px(124.))
                     .justify_end()
-                    .children(self.act_cell(at, &row.name, &row.act, false, cx)),
+                    .children(self.act_cell(at, (&row.name, &row.source), &row.act, false, cx)),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.open_intro(&name, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_intro(&name, &source, cx)))
             .into_any_element()
     }
 
-    /// 一个插件的介绍；`store` 是从插件库来的（返回到那里）。
+    /// 插件源 `source` 里一个插件的介绍；`store` 是从插件库来的（返回到那里）。
     pub(super) fn render_intro(
         &mut self,
         name: &str,
+        source: &str,
         store: bool,
         wide: bool,
         cx: &mut Context<Self>,
@@ -490,7 +514,7 @@ impl PluginsPage {
             .on_click(cx.listener(|this, _, _, cx| this.close_intro(cx)));
         let back = h_flex().child(back);
         let live = self.app.read(cx).live_conn(&self.key).is_some();
-        let read = self.intros.get(&self.intro_key(name, cx));
+        let read = self.intros.get(&self.intro_key(name, source, cx));
         let intro = read.and_then(|read| read.got.clone());
         let unread = read.is_none();
         let error = read.map(|read| read.error.clone()).unwrap_or_default();
@@ -499,6 +523,7 @@ impl PluginsPage {
             let empty = Listing::default();
             intro_view(
                 name,
+                source,
                 self.listing.as_ref().unwrap_or(&empty),
                 host.plugins().unwrap_or(&none),
                 host.works(),
@@ -617,7 +642,13 @@ impl PluginsPage {
                 h_flex()
                     .flex_none()
                     .gap(px(8.))
-                    .children(self.act_cell(usize::MAX, &view.name, &view.act, true, cx))
+                    .children(self.act_cell(
+                        usize::MAX,
+                        (&view.name, &view.source),
+                        &view.act,
+                        true,
+                        cx,
+                    ))
                     .when(settings, |tools| {
                         tools.child(
                             Button::new("intro-settings")

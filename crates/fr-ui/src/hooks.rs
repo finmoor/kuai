@@ -24,9 +24,11 @@ pub enum PluginPlace {
     /// 「已安装」
     Installed,
     Store,
-    /// 一个插件的介绍；`had` 是装着的，「返回」到「已安装」，不然到插件库
+    /// 一个插件的介绍；`source` 是哪个插件源里的，空的先看装着的；`had` 是装着的，「返回」到「已安装」，
+    /// 不然到插件库
     Intro {
         name: String,
+        source: String,
         had: bool,
     },
 }
@@ -139,8 +141,12 @@ pub fn plugin_place(key: &str, place: PluginPlace, window: &mut Window, cx: &mut
 
 /// 当前窗口打开主机 `key` 的插件库里插件 `name` 的介绍。
 pub fn plugin_intro(key: &str, name: &str, window: &mut Window, cx: &mut App) {
-    let name = name.to_string();
-    plugin_place(key, PluginPlace::Intro { name, had: false }, window, cx);
+    let place = PluginPlace::Intro {
+        name: name.to_string(),
+        source: String::new(),
+        had: false,
+    };
+    plugin_place(key, place, window, cx);
 }
 
 /// 往主机 `key` 上的会话里插一段字（没登记时什么也不做）；`stay` 是不跳到那个会话。

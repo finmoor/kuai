@@ -175,18 +175,14 @@ impl ForgesPage {
                     _ => this.edit(&host, window, cx),
                 },
             ))),
-            (true, Some(PluginFor { name, had })) => {
-                let label = match had {
+            (true, Some(plugin)) => {
+                let label = match plugin.had {
                     true => tr("管理插件"),
                     false => tr("安装插件…"),
                 };
                 Some(
                     button(label.to_string()).on_click(cx.listener(move |this, _, window, cx| {
-                        let place = PluginPlace::Intro {
-                            name: name.clone(),
-                            had,
-                        };
-                        hooks::plugin_place(&this.key, place, window, cx)
+                        hooks::plugin_place(&this.key, plugin.place(), window, cx)
                     })),
                 )
             }

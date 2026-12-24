@@ -195,7 +195,7 @@ export function ManagePage(props: { at: ManageRoute }) {
     case "programs":
       return <ProgramsSection />;
     case "plugins":
-      return <PluginsSection view={props.at.view} plugin={props.at.plugin} />;
+      return <PluginsSection view={props.at.view} plugin={props.at.plugin} source={props.at.source} />;
     case "notify":
       return <NotifySection />;
     case "forges":

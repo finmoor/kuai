@@ -573,9 +573,11 @@ pub struct Pack {
     pub source: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub commit: String,
-    /// 从插件库装的：在仓库里的哪个目录
+    /// 从插件源装的：在仓库里的哪个目录、那个目录在 git 里的编号
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tree: String,
     #[serde(default)]
     pub files: Vec<PackFile>,
 }
@@ -708,9 +710,12 @@ pub struct Plugin {
     /// 从哪装的：目录或 git 地址
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
-    /// 从插件库装的
+    /// 从插件源装的：`source` 是那个源的地址
     #[serde(default, skip_serializing_if = "is_false")]
     pub store: bool,
+    /// 那个源是官方的
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub official: bool,
     /// 从哪台主机复制来的：`source` 是那台说的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub from: String,
@@ -791,10 +796,24 @@ impl Plugin {
         !self.builtin && self.run.is_empty() && !self.offers.is_empty()
     }
 
+    /// 是从插件库里的 `one` 装的，不是别处同名的。
+    pub fn is_from(&self, one: &crate::library::Listed) -> bool {
+        use crate::library::key;
+        self.store && self.name == one.item.name && key(&self.source) == key(&one.source)
+    }
+
+    /// 从第三方插件源装的：那个源给人看的名字；别的是空的。
+    pub fn third(&self) -> String {
+        match self.store && !self.official {
+            true => crate::library::label(&self.source, false),
+            false => String::new(),
+        }
+    }
+
     /// 来源给人看的写法：复制来的写明从哪台主机来，地址是那台说的。
     pub fn source_shown(&self) -> String {
         match (self.source.as_str(), self.from.as_str()) {
-            (source, "") if self.store => crate::tf!("插件库（{source}）", source),
+            (source, "") if self.official => crate::library::label(source, true),
             (source, "") => source.to_string(),
             ("", from) => crate::tf!("从主机「{from}」复制", from),
             (source, from) => crate::tf!("{source}（从主机「{from}」复制）", source, from),
@@ -945,7 +964,8 @@ pub struct Source {
     /// 更新哪一个（`plugin.update`）
     #[serde(default)]
     pub name: String,
-    /// 装插件库里的这一个（`plugin.add`）：不看 `source`
+    /// 装插件库里的这一个（`plugin.add`）：`source` 是哪个插件源，空的照
+    /// [`choose`](crate::library::choose) 选
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub store: String,
     /// 开发模式（`plugin.add`）：不拷进来，直接运行 `source` 这个目录里的代码
@@ -997,6 +1017,8 @@ pub struct Pick {
 
 /// 启用以后能做什么，照这几样说：装着的（[`Plugin`]）和插件库里的（[`crate::library::Item`]）一个说法。
 pub(crate) struct Grants<'a> {
+    /// 从哪个第三方插件源来；别的是空的
+    pub third: String,
     /// 只声明了几样，没有代码要运行
     pub declared: bool,
     /// 它做的那家程序的名字；不做哪家程序的是空的
@@ -1017,6 +1039,10 @@ impl<'a> From<&'a crate::library::Listed> for Grants<'a> {
         let item = &listed.item;
         let program = item.offers.iter().find(|one| one.kind == "agent");
         Grants {
+            third: match listed.official {
+                true => String::new(),
+                false => crate::library::label(&listed.source, false),
+            },
             declared: item.declared,
             program: program.map_or("", |one| one.shown()),
             offers: (item.offers.iter())
@@ -1032,16 +1058,21 @@ impl<'a> From<&'a crate::library::Listed> for Grants<'a> {
 }
 
 impl Grants<'_> {
-    /// 一条一行：先是共通的，再照它带来的一样样说。
+    /// 一条一行：先是从哪来的、共通的，再照它带来的一样样说。
     pub fn points(self) -> Vec<String> {
+        let source = self.third.as_str();
+        let mut points: Vec<String> = (!source.is_empty())
+            .then(|| crate::tf!("来自第三方插件源 {source}，Kuai 未审查。", source))
+            .into_iter()
+            .collect();
         // 只声明的（shell、带网址的链接）没有代码要运行
         if self.declared {
-            let mut points = crate::offers::points(&self.offers);
+            points.extend(crate::offers::points(&self.offers));
             points.extend(self.unsupported);
             points.push(tr("文件更改后需重新确认。").to_string());
             return points;
         }
-        let mut points = match self.program {
+        points.extend(match self.program {
             // 不做哪家程序的（文件预览、通知渠道）：不碰 AI 程序
             "" => vec![tr("可读取您的文件，可访问网络。").to_string()],
             program => vec![
@@ -1056,7 +1087,7 @@ impl Grants<'_> {
                     program = program
                 ),
             ],
-        };
+        });
         points.extend(crate::uses::lines(self.uses, self.missing));
         points.extend(crate::offers::points(&self.offers));
         if (self.events.iter()).any(|id| id == crate::notice::SESSION) {
@@ -1087,6 +1118,7 @@ impl Grants<'_> {
 /// 启用以后这个插件能做什么。`program` 是它做的那家程序的名字，不做哪家程序的是空的。
 fn confirm_points(plugin: &Plugin, program: &str) -> Vec<String> {
     let grants = Grants {
+        third: plugin.third(),
         declared: plugin.declares(),
         program,
         offers: (plugin.offers.iter())

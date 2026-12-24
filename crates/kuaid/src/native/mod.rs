@@ -57,7 +57,8 @@ use fr_plugin::proto::{
     Ctx, LaunchAsk, Plan, ReadMode, Records, RecordsAsk, RecordsState, Ref, Sessions, SessionsAsk,
 };
 
-pub use installed::read_manifest;
+pub use installed::{MANIFEST, read_manifest, several};
+pub use library::CHANGES;
 use plugins::{BEAT, Plugins};
 pub use plugins::{hosted_item, hosted_programs, provides, serve, set_machine};
 use running::Running;
@@ -489,11 +490,13 @@ impl Native {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value> {
+        use fr_core::library::OriginAsk;
         use fr_core::plugins::{Named, Opener, Pick, Source};
         let plugins = &self.0.plugins;
         let bad = |err: serde_json::Error| {
             anyhow::Error::from(ApiError::new(ErrorCode::BadRequest, err.to_string()))
         };
+        let failed = |err: String| anyhow::Error::from(ApiError::new(ErrorCode::Failed, err));
         let done: std::result::Result<(), String> = match method {
             "plugin.list" => Ok(()),
             "plugin.outdated" => {
@@ -505,16 +508,24 @@ impl Native {
                 return Ok(serde_json::to_value(plugins.shelf(&ask))?);
             }
             fr_core::library::method::SHOW => {
-                let ask: fr_core::library::ShowAsk = serde_json::from_value(params).map_err(bad)?;
-                let intro = plugins.intro(&ask.name);
-                let failed = |err| ApiError::new(ErrorCode::Failed, err);
-                return Ok(serde_json::to_value(intro.map_err(failed)?)?);
+                let ask = serde_json::from_value(params).map_err(bad)?;
+                return Ok(serde_json::to_value(plugins.intro(&ask).map_err(failed)?)?);
+            }
+            fr_core::library::method::ADD => {
+                let ask: OriginAsk = serde_json::from_value(params).map_err(bad)?;
+                let origin = plugins.add_source(&ask.url).map_err(failed)?;
+                return Ok(serde_json::to_value(origin)?);
+            }
+            fr_core::library::method::REMOVE => {
+                let ask: OriginAsk = serde_json::from_value(params).map_err(bad)?;
+                plugins.remove_source(&ask.url).map_err(failed)?;
+                return Ok(serde_json::Value::Null);
             }
             "plugin.add" => {
                 let ask: Source = serde_json::from_value(params).map_err(bad)?;
                 match ask.store.is_empty() {
                     true => plugins.add(&ask.source, ask.dev).map(drop),
-                    false => plugins.add_shelved(&ask.store),
+                    false => plugins.add_shelved(&ask.store, &ask.source),
                 }
             }
             "plugin.update" => {
@@ -548,7 +559,7 @@ impl Native {
             }
             other => Err(format!("没有这个方法：{other}")),
         };
-        done.map_err(|err| anyhow::Error::from(ApiError::new(ErrorCode::Failed, err)))?;
+        done.map_err(failed)?;
         if method != "plugin.list" {
             // 换了人做、改了设置：问过的「能选什么」、额度不算数了
             (self.0.caps_kept.lock().unwrap_or_else(|e| e.into_inner())).clear();

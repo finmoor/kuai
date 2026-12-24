@@ -36,6 +36,9 @@
 .pls-n code, .pls-log code { flex: none; font: calc(12px * var(--k)) var(--mono); color: var(--mute); }
 .pls-k { width: 150px; flex: none; overflow: hidden; text-overflow: ellipsis; font-size: calc(13px * var(--k)); color: var(--mute); }
 .pls-a { width: calc(124px * var(--k)); flex: none; display: flex; justify-content: flex-end; }
+/* 放不下时先截来源，再截名字 */
+.plg-chip.pls-from { flex: 0 9999 auto; min-width: 44px; max-width: 240px; white-space: nowrap; }
+.pls-top .btn.pls-pick { height: 28px; margin-left: auto; max-width: 240px; }
 .pls-no { display: inline-flex; align-items: center; gap: 6px; font-size: calc(13px * var(--k)); color: var(--mute); text-align: right; white-space: normal; }
 .pls-no.ok svg { width: 13px; height: 13px; color: var(--ok); }
 .pls-no.bad { color: var(--del); }
@@ -77,7 +80,7 @@
 .pls-gives span { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mute); }
 .pls-gives b { flex: 1; min-width: 0; font-weight: 400; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pls-gives .odd b { color: var(--warn); }
-.pls-cans { margin: 0; padding-left: 16px; font-size: calc(13.5px * var(--k)); line-height: 1.6; user-select: text; }
+.pls-cans { margin: 0; padding-left: 16px; font-size: calc(13.5px * var(--k)); line-height: 1.6; overflow-wrap: anywhere; user-select: text; }
 .pls-cans li + li { margin-top: 3px; }
 .pls-kv { display: flex; gap: 12px; padding: 4px 0; font-size: calc(13.5px * var(--k)); }
 .pls-kv > :first-child { flex: none; min-width: 56px; color: var(--mute); }
@@ -85,6 +88,20 @@
 .pls-kv .m { font: calc(12px * var(--k))/1.7 var(--mono); }
 .pls-kv a { color: inherit; text-decoration: none; }
 .pls-kv a:hover { text-decoration: underline; text-underline-offset: 3px; }
+/* 插件源 */
+.pls-srcs { border: 1px solid var(--line); border-radius: 8px; background: var(--card); max-height: 330px; overflow-y: auto; }
+.pls-src { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 9px 12px 9px 14px; box-sizing: border-box; border-top: 1px solid var(--line); }
+.pls-src:first-child { border-top: 0; }
+.pls-src .pls-n b { font-size: calc(14px * var(--k)); white-space: nowrap; }
+.pls-src .pls-m small { font-size: calc(12.5px * var(--k)); white-space: nowrap; }
+.pls-src .pls-m small.pls-url { font: calc(12px * var(--k)) var(--mono); }
+.pls-src .pls-m small.bad { white-space: normal; overflow-wrap: anywhere; user-select: text; }
+.pls-sa { flex: none; display: flex; gap: 8px; }
+.pls-add { display: flex; gap: 8px; margin-top: 16px; }
+.pls-add .field { flex: 1; min-width: 0; margin: 0; }
+.pls-add .btn { flex: none; min-width: 64px; justify-content: center; }
+.pls-tip { margin: 7px 0 0; font-size: calc(12.5px * var(--k)); line-height: 1.55; color: var(--mute); overflow-wrap: anywhere; user-select: text; }
+.pls-tip.bad { color: var(--del); }
 .dbtns .pls-note { flex: 1; align-self: center; font-size: calc(13px * var(--k)); color: var(--warn); }
 
 @media (max-width: 1100px) {
@@ -100,6 +117,9 @@
   .pls-k { display: none; }
   .pls-a { width: auto; max-width: 40%; }
   .pls-m small { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .pls-src { flex-wrap: wrap; justify-content: flex-end; }
+  .pls-src .pls-m { flex-basis: 180px; }
+  .pls-src .pls-m small { display: block; }
   .pls-find { width: 100%; height: 36px; }
   .pls-ih { flex-wrap: wrap; }
   .pls-ia { flex-basis: 100%; }

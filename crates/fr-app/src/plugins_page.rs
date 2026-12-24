@@ -44,9 +44,10 @@ impl EventEmitter<PluginsEvent> for PluginsPage {}
 enum Shown {
     Installed,
     Store,
-    /// 一个插件的介绍；`store` 是从插件库来的，返回到那里
+    /// 一个插件的介绍；`source` 是哪个插件源里的，空的先看装着的；`store` 是从插件库来的，返回到那里
     Intro {
         name: String,
+        source: String,
         store: bool,
     },
 }
@@ -66,6 +67,8 @@ pub struct PluginsPage {
     /// 搜索框；画过插件库才有。搜索的字、选着的用途、滚到哪了，看完介绍回来还在
     find: Option<Entity<InputState>>,
     tag: String,
+    /// 选着的插件源（地址）；空的是「全部来源」
+    from: String,
     scrolled: Point<Pixels>,
     /// 外面那一块的滚动（归「管理此主机」页）
     scroll: ScrollHandle,
@@ -104,6 +107,7 @@ impl PluginsPage {
             reading: false,
             find: None,
             tag: String::new(),
+            from: String::new(),
             scrolled: Point::default(),
             scroll,
             intros: HashMap::new(),
@@ -186,9 +190,10 @@ impl PluginsPage {
         cx.notify();
     }
 
-    fn open_intro(&mut self, name: &str, cx: &mut Context<Self>) {
+    fn open_intro(&mut self, name: &str, source: &str, cx: &mut Context<Self>) {
         let to = Shown::Intro {
             name: name.to_string(),
+            source: source.to_string(),
             store: self.shown == Shown::Store,
         };
         self.go(to, cx);
@@ -199,7 +204,11 @@ impl PluginsPage {
         let to = match place {
             PluginPlace::Installed => Shown::Installed,
             PluginPlace::Store => Shown::Store,
-            PluginPlace::Intro { name, had } => Shown::Intro { name, store: !had },
+            PluginPlace::Intro { name, source, had } => Shown::Intro {
+                name,
+                source,
+                store: !had,
+            },
         };
         self.go(to, cx);
     }
@@ -438,7 +447,9 @@ impl PluginsPage {
                             .font_weight(FontWeight::SEMIBOLD)
                             .when(!row.builtin, |name| {
                                 name.cursor_pointer().hover(|s| s.underline()).on_click(
-                                    cx.listener(move |this, _, _, cx| this.open_intro(&open, cx)),
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.open_intro(&open, "", cx)
+                                    }),
                                 )
                             }),
                     )
@@ -741,8 +752,13 @@ impl Render for PluginsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wide = window.viewport_size().width.as_f32() > WIDE;
         let shown = self.shown.clone();
-        if let Shown::Intro { name, store } = &shown {
-            return self.render_intro(name, *store, wide, cx);
+        if let Shown::Intro {
+            name,
+            source,
+            store,
+        } = &shown
+        {
+            return self.render_intro(name, source, *store, wide, cx);
         }
         let store = shown == Shown::Store;
         if !store {

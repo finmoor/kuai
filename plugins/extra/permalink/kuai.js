@@ -1,4 +1,5 @@
 // 写 Kuai 插件用的 SDK：一个文件，Node.js 18 以上，不依赖别的包。
+// Copyright (c) 2026 Finn，MIT 许可（SPDX-License-Identifier: MIT），全文在 Kuai 仓库的 plugins/sdk/LICENSE。
 //
 // 插件装上去是整个目录拷走，所以每个插件目录里各放一份，不要改（源文件是 Kuai 仓库的 plugins/sdk/kuai.js）。
 // 写法见 plugins/README.md，各条消息带什么见 plugins/docs/。

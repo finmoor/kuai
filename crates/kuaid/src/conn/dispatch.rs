@@ -638,7 +638,10 @@ pub(super) fn handle(
             spawn(move || {
                 let removed = (method == "plugin.remove").then(|| params.clone());
                 let done = shared.native.plugin_request(&method, params);
-                let reads = method == "plugin.list" || method.starts_with("plugin.store.");
+                // 插件源加了、移除了，装着的还是那些
+                let reads = method == "plugin.list"
+                    || method.starts_with("plugin.store.")
+                    || method.starts_with("plugin.source.");
                 if done.is_ok() && !reads {
                     if let Some(removed) = removed {
                         let name = removed["name"].as_str().unwrap_or_default();

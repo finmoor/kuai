@@ -24,17 +24,17 @@ pub struct Staged {
     dir: PathBuf,
     /// git 取的是哪个提交
     pub commit: String,
-    /// 从插件库取的
+    /// 从插件源取的
     pub library: Option<Taken>,
 }
 
-/// 从插件库取的是哪一份。
+/// 从插件源取的是哪一份。
 #[derive(Debug, Clone, Default)]
 pub struct Taken {
     /// 在仓库里的哪个目录
     pub path: String,
-    /// 目录里写的摘要
-    pub digest: String,
+    /// 那个目录在 git 里的编号
+    pub tree: String,
 }
 
 impl Staged {
@@ -59,7 +59,7 @@ impl Staged {
 
     /// 挪到 `target`。
     pub fn settle(mut self, target: &Path) -> Result<(), String> {
-        std::fs::rename(&self.dir, target).map_err(|err| err.to_string())?;
+        tree::rename(&self.dir, target).map_err(|err| err.to_string())?;
         self.dir = PathBuf::new();
         Ok(())
     }
@@ -96,7 +96,18 @@ pub fn split_login(source: &str) -> (String, String) {
     }
 }
 
-/// 给 git 带上登录的环境变量。只写了用户名的，密码由凭据助手给。
+/// 给 git 带上登录的环境变量。只写了用户名的，密码由凭据助手给。`beside`：测试的全局配置放在它旁边。
+pub fn git_env(url: &str, login: &str, beside: &Path) -> Vec<(String, String)> {
+    let mut env = login_env(url, login);
+    // 凭据管理器把问过的主机记进全局配置：测试另给一份，不写进这台电脑的
+    if cfg!(test) {
+        let config = beside.with_extension("gitconfig");
+        let config = config.to_string_lossy().into_owned();
+        env.push(("GIT_CONFIG_GLOBAL".to_string(), config));
+    }
+    env
+}
+
 fn login_env(url: &str, login: &str) -> Vec<(String, String)> {
     use fr_core::term_link::percent_decode;
     let (key, value) = match login.split_once(':') {
@@ -156,14 +167,7 @@ fn git(
     limit: Duration,
     args: &[&str],
 ) -> Result<(Vec<u8>, fr_core::exec::Finished), String> {
-    let mut env = login_env(url, login);
-    // 凭据管理器把问过的主机记进全局配置：测试另给一份，不写进这台电脑的
-    if cfg!(test) {
-        let config = plugins.with_extension("gitconfig");
-        let config = config.to_string_lossy().into_owned();
-        env.push(("GIT_CONFIG_GLOBAL".to_string(), config));
-    }
-    fr_core::exec::unattended(plugins, args, limit, &env)
+    fr_core::exec::unattended(plugins, args, limit, &git_env(url, login, plugins))
         .map_err(|err| format!("{err:#}"))?
         .ok_or_else(|| tr("git 未在时限内完成").to_string())
 }
@@ -174,7 +178,7 @@ fn clone(url: &str, login: &str, plugins: &Path, into: &Path) -> Result<String, 
     let target = into.to_string_lossy();
     let (_, done) = git(&["clone", "--quiet", "--depth", "1", "--", url, &target])?;
     if done.code != Some(0) {
-        let err = fr_core::git::reason(&done.stderr);
+        let err = fr_core::git::explain(&done.stderr);
         return Err(tf!("git clone 失败：{err}", err));
     }
     let (head, _) = git(&["-C", &target, "rev-parse", "HEAD"])?;
@@ -190,14 +194,14 @@ pub fn remote_head(url: &str, login: &str, plugins: &Path) -> Result<String, Str
     match done.code == Some(0) && head.len() >= 7 && head.bytes().all(|b| b.is_ascii_hexdigit()) {
         true => Ok(head.to_string()),
         false => {
-            let err = fr_core::git::reason(&done.stderr);
+            let err = fr_core::git::explain(&done.stderr);
             Err(tf!("无法访问来源：{err}", err))
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -231,7 +235,7 @@ mod tests {
     }
 
     /// 要登录的假服务：不带登录是 401，带了是 404（看得出 git 带没带、带的什么）。
-    fn server() -> (String, std::sync::mpsc::Receiver<String>) {
+    pub fn server() -> (String, std::sync::mpsc::Receiver<String>) {
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let url = format!("http://{}/a/b.git", listener.local_addr().unwrap());
@@ -267,7 +271,7 @@ mod tests {
         let Err(err) = fetch(&url, "me:to%40ken", &dir.0) else {
             panic!("取到了");
         };
-        assert!(err.contains("not found") && !err.contains("ken"), "{err}");
+        assert!(err.contains("未找到仓库") && !err.contains("ken"), "{err}");
         // 头一次就带着
         let header = asked.recv().unwrap();
         let sent = header.strip_prefix("Basic ").unwrap();

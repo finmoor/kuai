@@ -1,33 +1,165 @@
-//! 插件库：官方插件的目录（`plugin.store.*`）。目录是仓库里的 `plugins/index.json`，由 `kuai plugin index`
-//! 照各插件的清单和更新记录生成；主机一天读一次（kuaid 的 `native/library.rs`）。
+//! 插件库：各个插件源里的插件（`plugin.store.*`、`plugin.source.*`）。一个插件源是一个 git 仓库，它的
+//! `plugins` 目录里一个目录一个插件。官方的内置，别的由用户添加；主机一天读一次（kuaid 的 `native/library.rs`）。
 
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
+use crate::tf;
 
-/// 目录在仓库里的位置
-pub const INDEX: &str = "plugins/index.json";
-/// 收的插件在仓库的哪个目录里，一个一个目录
-pub const PLUGINS: &str = "plugins/extra";
-/// 从哪个分支读
-pub const BRANCH: &str = "main";
-/// 在哪个仓库里
-pub const REPO: &str = "https://github.com/finmoor/kuai";
+/// 插件在仓库的哪个目录里
+pub const PLUGINS: &str = "plugins";
+/// 官方的插件源
+pub const OFFICIAL: &str = "https://github.com/finmoor/kuai-plugins-official";
 
 pub mod method {
-    /// 目录（[`ListAsk`](super::ListAsk)），回 [`Listing`](super::Listing)
+    /// 各个源里的插件（[`ListAsk`](super::ListAsk)），回 [`Listing`](super::Listing)
     pub const LIST: &str = "plugin.store.list";
     /// 一个插件的介绍（[`ShowAsk`](super::ShowAsk)），回 [`Intro`](super::Intro)
     pub const SHOW: &str = "plugin.store.show";
+    /// 添加一个插件源（[`OriginAsk`](super::OriginAsk)），读得到插件才加，回 [`Origin`](super::Origin)
+    pub const ADD: &str = "plugin.source.add";
+    /// 移除一个（[`OriginAsk`](super::OriginAsk)）
+    pub const REMOVE: &str = "plugin.source.remove";
 }
 
-/// `plugins/index.json`
+/// 一个插件源。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Index {
-    pub plugins: Vec<Item>,
+#[serde(default)]
+pub struct Origin {
+    /// git 地址，或主机上的目录
+    pub url: String,
+    /// 内置的那一个
+    pub official: bool,
+    /// 有几个插件
+    pub count: u32,
+    /// 内容是什么时候读的（1970 年以来的毫秒数）；0 是还没读成过
+    pub fetched: u64,
+    /// 刚才没读成的原因：内容是上次的
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error: String,
 }
 
-/// 目录里的一项：没装的时候也要给人看的，都从清单里来。
+impl Origin {
+    pub fn label(&self) -> String {
+        label(&self.url, self.official)
+    }
+
+    /// 没读成的写成一句，`when` 是手上的内容是什么时候读的。读成了是空的。
+    pub fn trouble(&self, when: &str) -> String {
+        let err = self.error.as_str();
+        match (err.is_empty(), self.fetched) {
+            (true, _) => String::new(),
+            (_, 0) => tf!("读取失败：{err}", err),
+            _ => crate::task_text::fit_host(
+                tf!("更新失败：{err}。以下为 {time} 的内容。", err, time = when),
+                when,
+            ),
+        }
+    }
+
+    /// 移除它之前先说的：从它装的那些以后怎样。没有装着的是 None，不用先问。
+    pub fn removal(&self, installed: &crate::plugins::Plugins) -> Option<String> {
+        let ours = key(&self.url);
+        let left: Vec<&str> = (installed.plugins.iter())
+            .filter(|plugin| plugin.store && key(&plugin.source) == ours)
+            .map(|plugin| plugin.name.as_str())
+            .collect();
+        (!left.is_empty()).then(|| {
+            tf!(
+                "从该源安装的 {count} 个插件继续可用，不再更新：{names}。",
+                count = left.len(),
+                names = left.join(tr("、")).as_str()
+            )
+        })
+    }
+}
+
+/// 插件源给人看的名字，照地址算：仓库自己起的不作数，免得冒充。
+pub fn label(url: &str, official: bool) -> String {
+    if official {
+        return tr("Kuai 官方").to_string();
+    }
+    match crate::hosting::web(url) {
+        Some(web) if web.host == GITHUB => format!("{}/{}", web.owner, web.name),
+        Some(web) => format!("{}/{}/{}", web.host, web.owner, web.name),
+        None => tail(url),
+    }
+}
+
+/// 本机目录：长的只留最后两段。
+fn tail(path: &str) -> String {
+    let parts: Vec<&str> = path
+        .split(['/', '\\'])
+        .filter(|one| !one.is_empty())
+        .collect();
+    match parts.as_slice() {
+        [_, _, .., parent, name] => format!("…/{parent}/{name}"),
+        _ => path.to_string(),
+    }
+}
+
+/// 指名一个插件源时写的：和名字一样，本机目录的写全。
+pub fn spelled(url: &str) -> String {
+    match crate::hosting::web(url) {
+        Some(_) => label(url, false),
+        None => url.to_string(),
+    }
+}
+
+const GITHUB: &str = "github.com";
+
+/// 一个仓库一个键：`https`、`ssh` 的，带不带 `.git` 的都一样。
+pub fn key(url: &str) -> String {
+    match crate::hosting::web(url) {
+        // GitHub 的不分大小写
+        Some(web) if web.host == GITHUB => label(url, false).to_lowercase(),
+        Some(_) => label(url, false),
+        None => {
+            let url = url.trim().replace('\\', "/");
+            let url = url.trim_end_matches('/');
+            url.strip_suffix(".git").unwrap_or(url).to_string()
+        }
+    }
+}
+
+/// 用户写的地址：`owner/repo` 是 GitHub 上的，别的原样。
+pub fn address(text: &str) -> String {
+    let text = text.trim();
+    let plain = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && (part.bytes()).all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    };
+    match text.split_once('/') {
+        Some((owner, name)) if plain(owner) && plain(name) => format!("https://{GITHUB}/{text}"),
+        _ => text.to_string(),
+    }
+}
+
+/// 没说是哪个源的 `name` 用 `found`（有它的几个源）里的哪一个：官方的优先，只有一个的就是它，几个都有的
+/// 要说清楚。一个也没有是 None。
+pub fn choose<'a>(name: &str, found: &[&'a Origin]) -> Result<Option<&'a Origin>, String> {
+    if let Some(one) = (found.iter().find(|one| one.official)).or(match found {
+        [only] => Some(only),
+        _ => None,
+    }) {
+        return Ok(Some(one));
+    }
+    match found.is_empty() {
+        true => Ok(None),
+        false => {
+            let sources: Vec<String> = found.iter().map(|one| spelled(&one.url)).collect();
+            let sources = sources.join(tr("、"));
+            Err(tf!(
+                "多个插件源中有「{name}」，请指定插件源：{sources}",
+                name,
+                sources
+            ))
+        }
+    }
+}
+
+/// 插件库里的一个插件：没装的时候也要给人看的，都从清单里来。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Item {
@@ -64,9 +196,9 @@ pub struct Item {
     pub declared: bool,
     /// 在仓库里的哪个目录
     pub path: String,
-    /// 目录内容的摘要，照 git 里存的算：装下来的要对得上
-    pub digest: String,
-    /// 这一版哪天出的（`2026-12-22`）
+    /// 这个目录在 git 里的编号：内容变了它就变
+    pub tree: String,
+    /// 这一版哪天出的（`2026-12-22`）；没写更新记录的是空的
     pub updated: String,
 }
 
@@ -165,20 +297,64 @@ pub struct ListAsk {
     pub query: String,
     /// 现在就去读一遍；不然一天读一次
     pub refresh: bool,
+    /// 只要主机上存着的，旧了也不去读：马上就回
+    pub kept: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Listing {
+    /// 官方的在前，别的照添加的先后；几个源里同名的都列
     pub plugins: Vec<Listed>,
-    /// 从哪个仓库读的
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub source: String,
-    /// 内容是什么时候读的（1970 年以来的毫秒数）；0 是还没读成过
-    pub fetched: u64,
-    /// 刚才没读成的原因：`plugins` 是上次的
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub error: String,
+    /// 各个插件源，先后同上
+    pub sources: Vec<Origin>,
+}
+
+impl Listing {
+    /// 哪个源里的 `name`；`source` 空着的照 [`choose`] 选。没有是 None。
+    pub fn pick(&self, source: &str, name: &str) -> Result<Option<&Listed>, String> {
+        let named: Vec<&Listed> = (self.plugins.iter())
+            .filter(|one| one.item.name == name)
+            .collect();
+        let at = |url: &str| (named.iter().find(|one| one.source == url)).copied();
+        if !source.is_empty() {
+            return Ok(self.origin(source).and_then(|one| at(&one.url)));
+        }
+        let found: Vec<&Origin> = (self.sources.iter())
+            .filter(|one| at(&one.url).is_some())
+            .collect();
+        Ok(choose(name, &found)?.and_then(|one| at(&one.url)))
+    }
+
+    /// 和上次的 `last` 比，有没有哪个源换了内容、多了少了：装着的有没有新版，主机照新的又看过了。
+    pub fn moved(&self, last: Option<&Listing>) -> bool {
+        let read = |one: &Listing| -> Vec<(String, u64)> {
+            (one.sources.iter())
+                .map(|one| (one.url.clone(), one.fetched))
+                .collect()
+        };
+        last.is_none_or(|last| read(last) != read(self))
+    }
+
+    /// 这一次没问成主机：手上的都不是新的。
+    pub fn fail(&mut self, err: &str) {
+        if self.sources.is_empty() {
+            self.sources.push(Origin {
+                url: OFFICIAL.to_string(),
+                official: true,
+                ..Origin::default()
+            });
+        }
+        for one in &mut self.sources {
+            one.error = err.to_string();
+        }
+    }
+
+    /// 用户说的是哪个源：地址，或给人看的名字。
+    pub fn origin(&self, text: &str) -> Option<&Origin> {
+        let ours = key(&address(text));
+        (self.sources.iter()).find(|one| key(&one.url) == ours || one.label() == text.trim())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +362,10 @@ pub struct Listing {
 pub struct Listed {
     #[serde(flatten)]
     pub item: Item,
+    /// 哪个插件源里的（[`Origin::url`]）
+    pub source: String,
+    /// 是官方的那个源
+    pub official: bool,
     /// 这台主机装不了的原因；能装的是空的
     #[serde(skip_serializing_if = "String::is_empty")]
     pub blocked: String,
@@ -203,8 +383,17 @@ impl Listed {
 
 /// `plugin.store.show`
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ShowAsk {
     pub name: String,
+    /// 哪个源里的（[`Origin::url`]）；空的照 [`choose`] 选
+    pub source: String,
+}
+
+/// `plugin.source.add`、`plugin.source.remove`
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OriginAsk {
+    pub url: String,
 }
 
 /// 一个插件的介绍。不在插件库里、装着的，读装着的那一份。
@@ -294,10 +483,109 @@ mod tests {
     }
 
     #[test]
-    fn 目录里多写的字段不认_照样读() {
-        let text = r#"{"plugins":[{"name":"a","later":{"x":1},"offers":[{"kind":"widget","name":"小组件","size":2}]}]}"#;
-        let index: Index = serde_json::from_str(text).unwrap();
-        assert_eq!(index.plugins[0].kinds(), ["widget"]);
-        assert_eq!(index.plugins[0].protocol, 0);
+    fn 插件源的名字照地址算_几种写法是一个() {
+        for (url, name) in [
+            ("https://github.com/acme/kuai-plugins", "acme/kuai-plugins"),
+            ("git@github.com:acme/kuai-plugins.git", "acme/kuai-plugins"),
+            (
+                "https://git.acme.dev:8443/ops/x.git",
+                "git.acme.dev:8443/ops/x",
+            ),
+            // 像 GitHub 的不当 GitHub
+            (
+                "https://github.com.acme.dev/finmoor/kuai-plugins-official",
+                "github.com.acme.dev/finmoor/kuai-plugins-official",
+            ),
+            ("https://github.com@acme.dev/a/b", "acme.dev/a/b"),
+            ("/srv/plugins", "/srv/plugins"),
+            ("C:/work/plugins", "C:/work/plugins"),
+            ("C:/Users/me/work/plugins", "…/work/plugins"),
+        ] {
+            assert_eq!(label(url, false), name);
+            let spelled = spelled(url);
+            assert_eq!(spelled, if name.starts_with('…') { url } else { name });
+        }
+        assert_eq!(label(OFFICIAL, true), "Kuai 官方");
+        assert_ne!(label(OFFICIAL, false), "Kuai 官方");
+
+        let same = |a: &str, b: &str| key(a) == key(b);
+        let https = "https://github.com/acme/kuai-plugins";
+        for other in [
+            "https://github.com/Acme/Kuai-Plugins.git",
+            "https://github.com/acme/kuai-plugins/",
+            "ssh://git@github.com/acme/kuai-plugins.git",
+            "git@github.com:acme/kuai-plugins",
+        ] {
+            assert!(same(https, other), "{other}");
+        }
+        assert!(!same(
+            https,
+            "https://github.com/acme/kuai-plugins-official"
+        ));
+        assert!(!same(
+            "https://git.acme.dev/A/x",
+            "https://git.acme.dev/a/x"
+        ));
+        assert!(same("C:\\work\\plugins\\", "C:/work/plugins"));
+
+        assert_eq!(address(" acme/kuai-plugins "), https);
+        for text in [
+            https,
+            "git@github.com:acme/kuai-plugins",
+            "./acme/x",
+            "../x",
+            "/srv/x",
+            "C:/x",
+            "a/b/c",
+            "acme",
+        ] {
+            assert_eq!(address(text), text);
+        }
+    }
+
+    #[test]
+    fn 没说哪个源_官方的优先_几个第三方都有的要说清楚() {
+        let origin = |url: &str| Origin {
+            url: url.to_string(),
+            official: url == OFFICIAL,
+            ..Origin::default()
+        };
+        let listed = |name: &str, url: &str| Listed {
+            item: Item {
+                name: name.to_string(),
+                ..Item::default()
+            },
+            source: url.to_string(),
+            ..Listed::default()
+        };
+        let (one, two) = ("https://github.com/acme/one", "https://git.acme.dev/x/two");
+        let listing = Listing {
+            sources: [OFFICIAL, one, two].map(origin).to_vec(),
+            plugins: vec![
+                listed("ntfy", OFFICIAL),
+                listed("ntfy", one),
+                listed("pods", one),
+                listed("pods", two),
+                listed("only", two),
+            ],
+        };
+        let at = |source: &str, name: &str| {
+            let found = listing.pick(source, name);
+            found.map(|one| one.map(|one| one.source.clone()))
+        };
+        assert_eq!(at("", "ntfy"), Ok(Some(OFFICIAL.to_string())));
+        assert_eq!(at("", "only"), Ok(Some(two.to_string())));
+        assert_eq!(at("", "nothing"), Ok(None));
+        assert_eq!(
+            at("", "pods"),
+            Err("多个插件源中有「pods」，请指定插件源：acme/one、git.acme.dev/x/two".to_string())
+        );
+        // 源写地址、写显示的名字都行
+        for source in [two, "git.acme.dev/x/two", "https://git.acme.dev/x/two.git"] {
+            assert_eq!(at(source, "pods"), Ok(Some(two.to_string())));
+        }
+        assert_eq!(at("acme/one", "ntfy"), Ok(Some(one.to_string())));
+        assert_eq!(at("acme/one", "only"), Ok(None));
+        assert_eq!(at("acme/none", "ntfy"), Ok(None));
     }
 }

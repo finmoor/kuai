@@ -63,14 +63,38 @@ impl Work {
 
     /// 等到运行 `id` 做完，回它的记录。
     pub fn done(&self, id: &str) -> Value {
-        self.home.wait("运行做完", || {
+        let over = || {
             let run = self.run(id);
             let steps = run["steps"].as_array().cloned().unwrap_or_default();
             let left = |step: &Value| matches!(step["state"].as_str(), Some("waiting" | "running"));
             let over = run["outcome"] != "waiting" && !steps.iter().any(left);
             let over = over && (!run["ended"].is_null() || run["term"].is_null());
             over.then_some(run)
-        })
+        };
+        self.home.wait_or("运行做完", over, || self.seen(id))
+    }
+
+    /// 等到运行 `id` 里的 AI 答完，回它的记录。
+    pub fn answered(&self, id: &str) -> Value {
+        let over = || Some(self.run(id)).filter(|run| run["end"] == "ok");
+        self.home.wait_or("答完", over, || self.seen(id))
+    }
+
+    /// 运行 `id` 停在哪了：记录、Kuai 认成什么、终端里的字。
+    fn seen(&self, id: &str) -> String {
+        let run = self.run(id);
+        let mut all = format!("{run:#}");
+        if let Some(term) = run["term"].as_str() {
+            let ask = json!({ "id": term }).to_string();
+            for args in [
+                &["api", "talk.inspect", ask.as_str()][..],
+                &["session", "capture", term, "--area", "screen"],
+            ] {
+                let (_, out, err) = self.home.run(args);
+                all += &format!("\n--- {}\n{out}{err}", args[..2].join(" "));
+            }
+        }
+        all
     }
 
     /// 脚本 `name` 每次运行所在的目录。

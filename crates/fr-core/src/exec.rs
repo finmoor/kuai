@@ -495,12 +495,23 @@ pub fn unattended(
     limit: Duration,
     env: &[(String, String)],
 ) -> Result<Option<(Vec<u8>, Finished)>> {
+    unattended_with(dir, args, None, limit, env)
+}
+
+/// 同 [`unattended`]，`stdin` 从标准输入给它。
+pub fn unattended_with(
+    dir: &Path,
+    args: &[&str],
+    stdin: Option<Vec<u8>>,
+    limit: Duration,
+    env: &[(String, String)],
+) -> Result<Option<(Vec<u8>, Finished)>> {
     let mut all = UNATTENDED
         .map(|(key, value)| (key.into(), value.into()))
         .to_vec();
     all.extend_from_slice(env);
     let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-    let (running, killer) = spawn_env(dir, &args, None, None, &all)?;
+    let (running, killer) = spawn_env(dir, &args, stdin, None, &all)?;
     let (done, waiting) = mpsc::channel::<()>();
     let timer = std::thread::spawn(move || {
         let late = waiting.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);

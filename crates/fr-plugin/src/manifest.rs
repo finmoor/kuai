@@ -214,6 +214,17 @@ pub struct Manifest {
     pub unknown: Vec<String>,
 }
 
+/// 清单的头几样：别的版本的协议写的也读得出来。
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Shelved {
+    protocol: u32,
+    name: String,
+    version: String,
+    about: String,
+    about_en: String,
+}
+
 /// 清单最上面认得的 `[[…]]`。
 const KINDS: [&str; 21] = [
     "setting", "notify", "notice", "trigger", "job", "step", "runner", "export", "command",
@@ -1012,7 +1023,34 @@ impl Manifest {
             .collect()
     }
 
-    /// 插件库的目录里写的那几样：在哪种系统上生成都一样，不照这台的筛。
+    /// 插件库里 `name` 目录的清单写成的那一项。照别的版本的协议写的，只读得出名称、版本、介绍。
+    pub fn shelved(name: &str, text: &str) -> Result<Item, String> {
+        let head: Shelved = toml::from_str(text).map_err(|err| err.to_string())?;
+        if head.name != name {
+            return Err(tf!(
+                "插件的名称（{manifest}）与目录名（{dir}）不一致",
+                manifest = head.name.as_str(),
+                dir = name
+            ));
+        }
+        if head.protocol != crate::PROTOCOL {
+            return Ok(Item {
+                name: head.name,
+                version: head.version,
+                about: head.about,
+                about_en: head.about_en,
+                protocol: head.protocol,
+                ..Item::default()
+            });
+        }
+        let manifest = Manifest::parse(text)?;
+        match manifest.runnable() {
+            true => Ok(manifest.listed()),
+            false => Err(tr("清单未写明如何运行（run）").to_string()),
+        }
+    }
+
+    /// 插件库里写的那几样：不照这台主机的系统筛，不认得的种类也列。
     pub fn listed(&self) -> Item {
         let every = self.every(|_| String::new());
         let program = self.agent.as_ref().map(|agent| {
@@ -1032,6 +1070,12 @@ impl Manifest {
             name: offer.name.clone(),
             name_en: offer.name_en.clone(),
         });
+        let unknown = (self.unknown.iter())
+            .filter(|kind| !kind.contains('/'))
+            .map(|kind| Given {
+                kind: kind.clone(),
+                ..Given::default()
+            });
         // 有一样不挑的，整个插件就不挑
         let mut os: Vec<String> = Vec::new();
         let mut clients: Vec<String> = Vec::new();
@@ -1057,7 +1101,7 @@ impl Manifest {
             about: self.about.clone(),
             about_en: self.about_en.clone(),
             protocol: self.protocol,
-            offers: program.into_iter().chain(offers).collect(),
+            offers: program.into_iter().chain(offers).chain(unknown).collect(),
             os,
             clients,
             needs: self.needs.clone(),

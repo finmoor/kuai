@@ -516,6 +516,8 @@ fn end(child: &Tree) {
     child.end_with(LEAVE, |job| {
         use std::os::windows::io::AsRawHandle as _;
         crate::term::shared::end(job.as_raw_handle());
+        // 紧接着多半要更新、卸载：有还没退完的，它的目录挪不动
+        crate::term::shared::settle(job.as_raw_handle());
     });
     #[cfg(not(windows))]
     child.end(LEAVE);
