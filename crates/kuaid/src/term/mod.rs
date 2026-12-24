@@ -501,7 +501,7 @@ impl Session {
         let now = Moment::now();
         state.heard = Some(now);
         if let Some(sized) = state.sized.as_mut() {
-            sized.heard = Some(now);
+            sized.output(&state.screen, state.activity.digest, !reply.is_empty(), now);
         }
         let changed = (state.activity).output(&state.screen, now, state.asked);
         // 临时高着的画面不作数，改回去重画了再对
@@ -696,8 +696,10 @@ impl Session {
             state.held = None;
         }
         if !watch && state.exit.is_none() && state.screen.size() != size {
-            state.touched = Some(Moment::now());
-            state.screen.resize(size);
+            let now = Moment::now();
+            state.touched = Some(now);
+            // 程序还没照新的大小画：裁剩下的那一屏不拿去认提问
+            state.set_size(size, None, now);
             self.backend.resize(size);
         }
         // 看着时改了大小的那一头接回来了（重接）：接着算它看着

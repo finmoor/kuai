@@ -19,6 +19,7 @@ use std::sync::Mutex;
 use fr_core::agent::{
     Body, EditOp, Fail, FileEdit, Item, ItemStatus, Sub, Todo, TodoState, ToolClass,
 };
+use fr_core::i18n::tr;
 use fr_plugin::proto::{
     ContextUse, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop,
 };
@@ -501,7 +502,7 @@ impl Maker {
                 }
                 let text = match message["description"].as_str() {
                     Some(text) if !text.trim().is_empty() => text.to_string(),
-                    _ => "后台任务有了结果".to_string(),
+                    _ => tr("后台任务有了结果").to_string(),
                 };
                 let state = message["metadata"]["state"].as_str();
                 let warn = matches!(state, Some("error" | "failed"));
@@ -509,13 +510,13 @@ impl Maker {
                 self.push(id, at, Some(at), ItemStatus::Done, body);
             }
             "compaction" => {
-                let note = match message["status"].as_str() {
-                    Some("completed") => "对话已压缩",
-                    Some("failed") => "压缩对话失败",
+                let text = match message["status"].as_str() {
+                    Some("completed") => fr_core::agent_view::compacted_note(None, None),
+                    Some("failed") => tr("压缩对话失败").to_string(),
                     _ => return,
                 };
                 let body = Body::Notice {
-                    text: note.to_string(),
+                    text,
                     warn: message["status"] == "failed",
                 };
                 self.push(id, at, Some(at), ItemStatus::Done, body);
@@ -796,6 +797,32 @@ mod tests {
     use super::*;
     use fr_core::agent::TurnEnd;
     use serde_json::json;
+
+    #[test]
+    fn 自己写的提示照界面语言() {
+        use fr_core::i18n::{Lang, scoped};
+        let _en = scoped(Some(Lang::En));
+        let mut maker = Maker::default();
+        let at = json!({"created": 1_000_000});
+        maker.message(&json!({"id": "m1", "type": "synthetic", "time": at,
+            "metadata": {"source": "subagent", "childID": "ses_child"}}));
+        for (id, status) in [("m2", "completed"), ("m3", "failed")] {
+            let note = json!({"id": id, "type": "compaction", "status": status, "time": at});
+            maker.message(&note);
+        }
+        let notes: Vec<_> = (maker.items.iter())
+            .filter_map(|rec| match &rec.item.body {
+                Body::Notice { text, warn } => Some((text.as_str(), *warn)),
+                _ => None,
+            })
+            .collect();
+        let wanted = [
+            ("A background task has a result", false),
+            ("Conversation compacted", false),
+            ("Failed to compact the conversation", true),
+        ];
+        assert_eq!(notes, wanted);
+    }
 
     #[test]
     fn 消息变成条目_一轮从用户的话到_idle() {

@@ -14,7 +14,7 @@ use alacritty_terminal::grid::Grid;
 use alacritty_terminal::term::cell::Cell;
 use fr_core::moment::Moment;
 
-use super::{Session, Size, State, catch_up};
+use super::{Screen, Session, Size, State, catch_up};
 use crate::sync::LockExt as _;
 
 /// 客户端敲了键、改了大小以后，这么久以内不改：他正在操作
@@ -39,6 +39,18 @@ pub(super) struct Tall {
     turn: u64,
 }
 
+impl Sized {
+    /// 程序来了一块输出，`digest` 是改大小时那一屏的摘要，`asks`：里面有问终端的话。只问了话、屏幕没动的不算画：
+    /// Windows 的 ConPTY 改了大小先问光标在哪，客户端答了（网络慢的要几百毫秒）程序才画。
+    pub(super) fn output(&mut self, screen: &Screen, digest: u64, asks: bool, now: Moment) {
+        if self.heard.is_none() && asks && screen.digest() == digest {
+            self.asked = true;
+        } else {
+            self.heard = Some(now);
+        }
+    }
+}
+
 impl Tall {
     /// 往程序里写了字。
     pub(super) fn typed(&mut self) {
@@ -55,7 +67,9 @@ fn height(rows: u16, odd: bool) -> u16 {
 /// 大小最近一次是什么时候变的，那以后程序最近一次输出。
 pub(super) struct Sized {
     at: Moment,
-    pub(super) heard: Option<Moment>,
+    heard: Option<Moment>,
+    /// 那以后问过终端光标在哪，还没画
+    asked: bool,
     /// 照新的大小画好了：之后的输出是别的
     drawn: bool,
 }
@@ -100,6 +114,7 @@ impl State {
         self.sized = Some(Sized {
             at: now,
             heard: None,
+            asked: false,
             drawn: false,
         });
     }
@@ -111,7 +126,7 @@ impl State {
         };
         sized.drawn |= match sized.heard {
             Some(at) => at.elapsed() >= DRAWN || sized.at.elapsed() >= DRAWING,
-            None if self.screen.full_screen() => sized.at.elapsed() >= BUSY,
+            None if sized.asked || self.screen.full_screen() => sized.at.elapsed() >= BUSY,
             None => sized.at.elapsed() >= SILENT,
         };
         sized.drawn
@@ -337,6 +352,43 @@ mod tests {
         one.session.output(b"\x1b[2J\x1b[Hdone");
         drop(tall);
         assert_eq!(top(), "done");
+    }
+
+    #[test]
+    fn 改了大小_只问了光标位置的不算画好_接上来改的也等它画() {
+        let one = opened();
+        let drawn = || one.session.seen().unwrap().drawn;
+        one.session.output(b"\x1b[Hsome words");
+        for full in [false, true] {
+            if full {
+                one.session.output(b"\x1b[?1049h\x1b[Hsome words");
+            }
+            one.session.resize(Size::new(30, 10), None);
+            one.session.output(b"\x1b[6n");
+            std::thread::sleep(SILENT + DRAWN);
+            assert!(!drawn(), "问了还没画，{full}");
+            // 画得和原来一样也算画了
+            one.session.output(b"\x1b[H\x1b[2Jsome words");
+            std::thread::sleep(DRAWN * 2);
+            assert!(drawn(), "{full}");
+            // 之后再问的不算又没画
+            one.session.output(b"\x1b[6n");
+            assert!(drawn(), "{full}");
+
+            let (out, _inbox) = mailbox();
+            let caller = Caller {
+                conn: 2,
+                request: 20,
+            };
+            (one.registry)
+                .attach(&one.session.id, SMALL, false, caller, &out)
+                .unwrap();
+            one.session.output(b"\x1b[6n");
+            assert!(!drawn(), "接上来的时候改了大小，{full}");
+            one.session.output(b"\x1b[H\x1b[2Jsome words");
+            std::thread::sleep(DRAWN * 2);
+            assert!(drawn(), "{full}");
+        }
     }
 
     #[test]
