@@ -83,6 +83,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -460,7 +461,7 @@ fun ChatBody(
                     }
                 }
                 if (activity != null) {
-                    item(key = "~activity") { ActivityLine(activity, onStop = { handle.stop() }) }
+                    item(key = "~activity") { ActivityLine(activity, handle, onTerminal) }
                 }
             }
             if (live && rows.isEmpty() && activity == null) {
@@ -706,15 +707,20 @@ private fun OlderButton(loading: Boolean, onClick: () -> Unit) {
 private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, says: Says) {
     val p = kuai
     when (row) {
-        is ChatRow.User -> Bubble(row.text, row.images.size, Modifier.padding(top = 18.dp, bottom = 10.dp)) { says.show(Said(row.key, row.text)) }
-        is ChatRow.Pending -> Bubble(row.text, 0, Modifier.padding(top = 18.dp, bottom = 10.dp).alpha(0.55f))
-        is ChatRow.Queued -> Bubble(
+        is ChatRow.User -> Bubble(
             row.text,
-            0,
-            Modifier.padding(top = 10.dp),
-            dashed = true,
-            note = stringResource(R.string.queued),
-        )
+            row.images.size,
+            Modifier.padding(top = 18.dp, bottom = 10.dp),
+            note = if (row.undelivered) stringResource(R.string.not_delivered) else null,
+            bad = true,
+        ) { says.show(Said(row.key, row.text)) }
+        is ChatRow.Pending -> Bubble(row.text, 0, Modifier.padding(top = 18.dp, bottom = 10.dp).alpha(0.55f))
+        // 新建对话的第一句：照发出去的画，最下面一行写着在启动、没起来
+        is ChatRow.Queued -> if (row.first) {
+            Bubble(row.text, 0, Modifier.padding(top = 18.dp, bottom = 10.dp))
+        } else {
+            Bubble(row.text, 0, Modifier.padding(top = 10.dp), dashed = true, note = stringResource(R.string.queued))
+        }
         is ChatRow.Fold -> {
             val expanded = open[row.key] == true
             Row(
@@ -781,7 +787,7 @@ private fun SaidButton(onClick: () -> Unit) {
     ) { Ico(R.drawable.ic_ellipsis_vertical, kuai.mute, size = 16.dp) }
 }
 
-/** 用户的话：靠右的气泡，长按出菜单。排着队的是虚线框，下面写「排队中」。 */
+/** 用户的话：靠右的气泡，长按出菜单。排着队的是虚线框。`note`：写在下面的（「排队中」「未送达」），`bad` 用红字。 */
 @Composable
 private fun Bubble(
     text: String,
@@ -789,6 +795,7 @@ private fun Bubble(
     modifier: Modifier,
     dashed: Boolean = false,
     note: String? = null,
+    bad: Boolean = false,
     onLong: (() -> Unit)? = null,
 ) {
     val p = kuai
@@ -828,7 +835,7 @@ private fun Bubble(
                 }
             }
             if (note != null) {
-                Text(note, color = p.mute, fontSize = 12.sp, modifier = Modifier.padding(end = 2.dp, top = 4.dp, bottom = 4.dp))
+                Text(note, color = if (bad) p.red else p.mute, fontSize = 12.sp, modifier = Modifier.padding(end = 2.dp, top = 4.dp, bottom = 4.dp))
             }
         }
     }
@@ -1231,10 +1238,13 @@ private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit)
     Column(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.surf).padding(14.dp)) { content() }
 }
 
-/** 最下面进行中的那一行：「正在处理 · 12 秒」后面「停止」；在等人、出了问题时用提醒的颜色。 */
+/** 最下面进行中的那一行：「正在处理 · 12 秒」后面「停止」；在等人、出了问题时用提醒的颜色。没起来的、在运行环境
+ * 里启动的另有按钮（[StartLine]）。 */
 @Composable
-private fun ActivityLine(activity: Activity, onStop: () -> Unit) {
+private fun ActivityLine(activity: Activity, handle: ChatHandle, onTerminal: (() -> Unit)?) {
+    if (activity.restart || activity.terminal) return StartLine(activity, handle, onTerminal)
     val p = kuai
+    val proxy = activity.kind == ActivityKind.PROXY
     val waiting = activity.kind in setOf(ActivityKind.WAITING, ActivityKind.ANSWER, ActivityKind.PLAN, ActivityKind.ALERT)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 34.dp).padding(top = 6.dp),
@@ -1252,19 +1262,64 @@ private fun ActivityLine(activity: Activity, onStop: () -> Unit) {
             activity.text,
             color = if (waiting) p.waitText else p.mute,
             fontSize = 13.5.sp,
-            maxLines = 1,
+            // 代理的地址不截断：等不到时要看写得对不对
+            maxLines = if (proxy) 3 else 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
-        if (activity.stop) {
+        if (activity.stop || proxy) {
             Text(
-                stringResource(R.string.stop),
+                stringResource(if (proxy) R.string.cancel else R.string.stop),
                 color = p.fg,
                 fontSize = 13.5.sp,
-                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onStop).padding(horizontal = 6.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { if (proxy) handle.cancelLaunch() else handle.stop() }
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
             )
         }
     }
+}
+
+/** 没起来的：原因、程序最后写的几行，「重新启动」「切换到终端」。在运行环境里启动的（多半在下载镜像）也能去
+ * 终端看。 */
+@Composable
+private fun StartLine(activity: Activity, handle: ChatHandle, onTerminal: (() -> Unit)?) {
+    val p = kuai
+    val failed = activity.kind == ActivityKind.FAIL
+    Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 对着第一行字
+        Box(Modifier.height(with(LocalDensity.current) { 20.sp.toDp() }), contentAlignment = Alignment.Center) {
+            if (failed) Ico(R.drawable.ic_circle_x, p.red, size = 16.dp) else Spinner(14.dp)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(activity.text, color = if (failed) p.red else p.mute, fontSize = 13.5.sp, lineHeight = 20.sp)
+            if (activity.note.isNotEmpty()) Text(activity.note, color = p.mute, fontSize = 12.5.sp, lineHeight = 18.sp)
+            FlowRow(
+                Modifier.padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (activity.restart) LineButton(stringResource(R.string.restart)) { handle.restart() }
+                if (activity.terminal && onTerminal != null) LineButton(stringResource(R.string.switch_to_terminal), onTerminal)
+            }
+        }
+    }
+}
+
+/** 对话里一行下面的按钮。 */
+@Composable
+private fun LineButton(text: String, onClick: () -> Unit) {
+    val p = kuai
+    Box(
+        Modifier
+            .heightIn(min = 40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.high)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, color = p.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium) }
 }
 
 // ---------- 要回答的 ----------

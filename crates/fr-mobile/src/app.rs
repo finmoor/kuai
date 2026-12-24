@@ -648,13 +648,19 @@ impl Core {
             let mut state = self.inner.state.lock().unwrap();
             match state.runs.get_mut(&host) {
                 Some(run) => {
-                    let (cwd, root) = run
+                    let (cwd, root, inside) = run
                         .board
                         .info(&session)
-                        .map(|info| (info.cwd.clone(), root_of(&info.key)))
+                        .map(|info| {
+                            let start = info.start.as_ref();
+                            let inside = (run.board)
+                                .runner_mark(start.and_then(|start| start.runner.as_ref()));
+                            (info.cwd.clone(), root_of(&info.key), inside)
+                        })
                         .unwrap_or_default();
                     let shared = chat::Shared::new(&session, &cwd, listener);
                     shared.set_root(&root);
+                    shared.set_inside(&inside.map(|mark| mark.name).unwrap_or_default());
                     run.open_chats();
                     run.chats.push(Arc::downgrade(&shared));
                     if let Some(conn) = run.conn.clone() {
