@@ -732,7 +732,7 @@ impl Agent for OpenCode {
             commands,
             // 干活时说的话插进这一轮
             steer: true,
-            tier: String::new(),
+            ..Caps::default()
         })
     }
 

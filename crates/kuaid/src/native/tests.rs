@@ -1072,6 +1072,19 @@ struct Mock {
     quiz: Option<Quiz>,
     /// 完整的对话记录（Ctrl+O）盖着整个屏幕，按 Esc 关
     record: bool,
+    /// 按 Shift+Tab 轮到的几种权限模式；空的是 [`MODES`]
+    modes: &'static [&'static str],
+    /// 置上就弹出确认框，盖掉别的
+    pop: Arc<AtomicBool>,
+    /// 轮到这个模式时也弹出确认框（装作正好碰上）
+    pop_at: Option<&'static str>,
+    /// 轮到这个模式以后按键没反应
+    sticks_at: Option<&'static str>,
+    /// 轮到过的权限模式
+    passed: Vec<&'static str>,
+    /// 弹出的确认框过这么久由人答掉
+    closes: Option<Duration>,
+    asked: Option<Instant>,
 }
 
 /// 假程序的提问：一题一页，几题的最后一页问交不交。
@@ -1235,14 +1248,39 @@ const EFFORTS: [(&str, usize); 3] = [("low", 1), ("medium", 10), ("high", 19)];
 /// 假程序的权限模式，照 Shift+Tab 轮换的次序。
 const MODES: [&str; 3] = ["auto mode on", "accept edits on", "plan mode on"];
 
+/// 这次运行有「完全访问」时的次序。
+const MODES_FULL: [&str; 5] = [
+    "default",
+    "accept edits on",
+    "plan mode on",
+    "bypass permissions on",
+    "auto mode on",
+];
+
 impl Mock {
+    fn modes(&self) -> &'static [&'static str] {
+        match self.modes.is_empty() {
+            true => &MODES,
+            false => self.modes,
+        }
+    }
+
+    fn mode(&self) -> &'static str {
+        self.modes()[self.mode]
+    }
+
     fn typed(&mut self, bytes: &[u8]) {
         let text = String::from_utf8_lossy(bytes).into_owned();
         let mut rest = text.as_str();
         while !rest.is_empty() {
             if let Some(after) = rest.strip_prefix("\x1b[Z") {
-                self.mode = (self.mode + 1) % MODES.len();
                 rest = after;
+                if self.asking || self.stuck || self.sticks_at == Some(self.mode()) {
+                    continue;
+                }
+                self.mode = (self.mode + 1) % self.modes().len();
+                self.passed.push(self.mode());
+                self.asking |= self.pop_at == Some(self.mode());
                 continue;
             }
             if let Some(after) = rest.strip_prefix("\x1b[200~") {
@@ -1379,6 +1417,10 @@ impl Mock {
                     }
                     self.draft.clear();
                 }
+                '\x1b' if self.asking => {
+                    self.answered.push(key);
+                    self.asking = false;
+                }
                 '\x1b' if self.busy => {
                     self.interrupted += 1;
                     self.busy = false;
@@ -1398,6 +1440,16 @@ impl Mock {
 
     fn lines(&mut self) -> Vec<String> {
         self.ticks += 1;
+        if self.pop.swap(false, Ordering::SeqCst) {
+            (self.asking, self.record) = (true, false);
+            (self.quiz, self.overlay) = (None, None);
+        }
+        if self.asking
+            && let Some(closes) = self.closes
+            && self.asked.get_or_insert_with(Instant::now).elapsed() >= closes
+        {
+            (self.asking, self.asked) = (false, None);
+        }
         let mut lines = vec!["● 好".to_string(), String::new()];
         if self.record {
             let hint = "ctrl+o to toggle · ↑/↓ to scroll · ? for shortcuts";
@@ -1549,9 +1601,11 @@ impl Mock {
             }
         }
         lines.push(RULE.to_string());
-        lines.push(match self.busy {
-            true => format!("  ⏵⏵ {} · esc to interrupt", MODES[self.mode]),
-            false => format!("  ⏵⏵ {} (shift+tab to cycle)", MODES[self.mode]),
+        lines.push(match (self.busy, self.mode()) {
+            (true, "default") => "  esc to interrupt".to_string(),
+            (false, "default") => "  ? for shortcuts".to_string(),
+            (true, mode) => format!("  ⏵⏵ {mode} · esc to interrupt"),
+            (false, mode) => format!("  ⏵⏵ {mode} (shift+tab to cycle)"),
         });
         lines
     }
@@ -1669,18 +1723,18 @@ fn 发话_打断_回答_照屏幕上的判断往终端里写() {
     stage
         .act(&mut program, |talk| talk.set_mode("plan"))
         .unwrap();
-    assert_eq!(MODES[program.mode], "plan mode on");
+    assert_eq!(program.mode(), "plan mode on");
     assert_eq!(stage.step().info.mode, "plan");
     assert!(
         stage
             .act(&mut program, |talk| talk.set_mode("full"))
             .is_err()
     );
-    assert_eq!(MODES[program.mode], "plan mode on");
+    assert_eq!(program.mode(), "plan mode on");
     stage
         .act(&mut program, |talk| talk.set_mode("auto"))
         .unwrap();
-    assert_eq!(MODES[program.mode], "auto mode on");
+    assert_eq!(program.mode(), "auto mode on");
 
     // 确认框：发话、打断都不写；回答照选项的键写，过期的编号、没有的选项不写
     program.asking = true;
@@ -1721,6 +1775,262 @@ fn 发话_打断_回答_照屏幕上的判断往终端里写() {
         (&['2'][..], false)
     );
     assert!(stage.step().asks.is_empty());
+}
+
+impl Stage {
+    /// 做一个动作，第 `after` 次正要写键的时候弹出确认框。回做成没有、那时有没有写到第 `after` 次。
+    fn upset(
+        &self,
+        program: &mut Mock,
+        after: usize,
+        action: impl FnOnce(&Talk) -> anyhow::Result<()> + Send + 'static,
+    ) -> (anyhow::Result<()>, bool) {
+        let (pop, session) = (program.pop.clone(), self.session.clone());
+        self.talk.disturb_after(after, move || {
+            pop.store(true, Ordering::SeqCst);
+            // 画出来了才接着写
+            let since = Instant::now();
+            while !session.tail_text(usize::MAX).contains("Do you want") {
+                assert!(since.elapsed() < Duration::from_secs(10), "没画出来");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        let done = self.act(program, action);
+        (done, !self.talk.undisturbed())
+    }
+}
+
+/// 看清了到写下去的那一会儿里弹出确认框：一个键也不往里写。
+#[test]
+fn 正要写键时弹出确认框_不写() {
+    let stage = Stage::new("upset");
+    stage.register(FIRST);
+    type Act = Box<dyn FnOnce(&Talk) -> anyhow::Result<()> + Send>;
+    let send = || -> Act { Box::new(|talk| talk.send("跑一下测试")) };
+    // 各个动作、做它以前程序是什么样、一共写几次键
+    let cases: Vec<(&str, fn(&mut Mock), Box<dyn Fn() -> Act>, usize)> = vec![
+        ("发话", |_| {}, Box::new(send), 2),
+        (
+            "清掉框里的字再发",
+            |program| program.draft = vec!["敲了一半".into()],
+            Box::new(send),
+            3,
+        ),
+        (
+            "先关掉盖着的一屏",
+            |program| program.record = true,
+            Box::new(send),
+            3,
+        ),
+        (
+            "打断",
+            |program| program.busy = true,
+            Box::new(|| Box::new(|talk| talk.interrupt())),
+            1,
+        ),
+        (
+            "换权限模式",
+            |_| {},
+            Box::new(|| Box::new(|talk| talk.set_mode("plan"))),
+            2,
+        ),
+        // 输入 /model、回车、挪两下、生效
+        (
+            "换模型",
+            |_| {},
+            Box::new(|| Box::new(|talk| talk.set_option("model", "sonnet"))),
+            5,
+        ),
+        // 挪一下、确认
+        (
+            "答单选",
+            |program| program.quiz = Quiz::new(&[("color", false, &["Red", "Blue"])]),
+            Box::new(|| answering(&["Blue"])),
+            2,
+        ),
+        // 挪、勾，挪到自己写的、写，挪到交、交
+        (
+            "答多选",
+            |program| program.quiz = Quiz::new(&[("extra", true, &["Bag", "Card"])]),
+            Box::new(|| answering(&["Card", "a pen"])),
+            6,
+        ),
+    ];
+    fn answering(names: &'static [&'static str]) -> Act {
+        Box::new(move |talk| {
+            let ask = talk.state().asks[0].id.clone();
+            let names = vec![names.iter().map(|name| name.to_string()).collect()];
+            talk.answer(&ask, "", "", &names).map(drop)
+        })
+    }
+    for (what, set, action, writes) in cases {
+        for after in 0..=writes {
+            let mut program = Mock::default();
+            set(&mut program);
+            stage.show(&mut program);
+            stage.step();
+            stage.fake.written.lock().unwrap().clear();
+            let (done, upset) = stage.upset(&mut program, after, action());
+            let at = format!("{what}，第 {after} 次");
+            assert_eq!(upset, after < writes, "{at}");
+            if !upset {
+                done.unwrap_or_else(|err| panic!("{at}：{err}"));
+                continue;
+            }
+            let err = done.unwrap_err();
+            assert!(program.asking && program.answered.is_empty(), "{at}：{err}");
+            assert!(program.sent.is_empty() && program.interrupted == 0, "{at}");
+            assert!(program.chosen.is_empty(), "{at}：{:?}", program.chosen);
+            assert!(not_ready(&err), "{at}：{err}");
+            assert!(!talk::blamed(&err), "{at}：{err}");
+        }
+    }
+}
+
+/// 字写进去了、还没回车就弹出确认框：不算发成，答完再发是整句、只一遍。
+#[test]
+fn 回车以前弹出确认框_没发成_再发只有一遍() {
+    let stage = Stage::new("upset-send");
+    stage.register(FIRST);
+    let mut program = Mock::default();
+    stage.show(&mut program);
+    stage.step();
+    let (sent, upset) = stage.upset(&mut program, 1, |talk| talk.send("跑一下测试"));
+    assert!(upset);
+    assert_eq!(sent.unwrap_err().to_string(), "程序正在等待回答");
+    assert_eq!(program.draft, ["跑一下测试"]);
+    let ask = stage.step().asks[0].id.clone();
+    stage
+        .act(&mut program, move |talk| {
+            talk.answer(&ask, "allow", "", &[])
+        })
+        .unwrap();
+    stage
+        .act(&mut program, |talk| talk.send("跑一下测试"))
+        .unwrap();
+    assert_eq!(program.sent, ["跑一下测试"]);
+}
+
+/// 程序停在提问、菜单上时替人写的字会落进去：没有钩子报状态的，照对话认出来的、底下的提示拦。
+#[test]
+fn 停在提问和菜单上算在忙_认不出的看底下的提示() {
+    let stage = Stage::new("posing");
+    stage.register(FIRST);
+    let busy = || (stage.session.posing(), crate::deliver::busy(&stage.session));
+    let mut program = Mock::default();
+    stage.show(&mut program);
+    stage.step();
+    assert_eq!(busy(), (Some(false), false));
+    program.asking = true;
+    stage.show(&mut program);
+    stage.step();
+    assert_eq!(busy(), (Some(true), true));
+    program.asking = false;
+    program.record = true;
+    stage.show(&mut program);
+    stage.step();
+    assert_eq!(busy(), (Some(true), true));
+    // 结束了：不照旧的判断拦
+    stage.talk.finish();
+    assert_eq!(busy(), (None, false));
+
+    let draw = |rows: &[&str]| {
+        stage.draw(rows);
+        busy()
+    };
+    let foot = "  enter continue · esc back · ctrl+c quit";
+    assert_eq!(draw(&["  Folder access", "› 1. Trust", foot]), (None, true));
+    let narrow = [
+        "› 1. Trust",
+        "  enter continue · esc",
+        "  back · ctrl+c quit",
+    ];
+    assert_eq!(draw(&narrow), (None, true));
+    // 别处写着的不算
+    assert_eq!(
+        draw(&[foot, "", "› ", "", "  ? for shortcuts"]),
+        (None, false)
+    );
+}
+
+/// 官方的轮换次序里「规划」和「自动」之间隔着「完全访问」：干活时不途经它，停着时换不下去的不停在它上面。
+#[test]
+fn 换权限模式_不在完全访问上停留() {
+    let stage = Stage::new("full");
+    stage.register(FIRST);
+    let at = |mode: &str| MODES_FULL.iter().position(|one| *one == mode).unwrap();
+    let start = |mode: &str| {
+        let mut program = Mock {
+            modes: &MODES_FULL,
+            mode: at(mode),
+            ..Mock::default()
+        };
+        stage.show(&mut program);
+        stage.step();
+        program
+    };
+    let set = |program: &mut Mock, mode: &'static str| {
+        stage.act(program, move |talk| talk.set_mode(mode))
+    };
+    const FULL: &str = "bypass permissions on";
+
+    // 停着：照样途经它换过去
+    stage.talk.set_caps(fake::caps());
+    let mut program = start("plan mode on");
+    assert!(!stage.step().caps.loose);
+    set(&mut program, "supervised").unwrap();
+    assert_eq!(program.passed, [FULL, "auto mode on", "default"]);
+    // 看见过它的，「规划」的说明要写明仍可能不经询问就动手
+    assert!(stage.step().caps.loose);
+
+    // 在干活：要途经它的不换，一个键也不按；不途经的、就是要它的、已经在它上面的照换
+    let mut program = start("plan mode on");
+    program.busy = true;
+    stage.show(&mut program);
+    let busy = set(&mut program, "supervised").unwrap_err();
+    assert_eq!(busy.to_string(), "程序正在工作，请在本轮结束后更换");
+    assert!(program.passed.is_empty());
+    set(&mut program, "full").unwrap();
+    set(&mut program, "plan").unwrap();
+    assert_eq!(program.mode(), "plan mode on");
+    let mut program = start("default");
+    program.busy = true;
+    set(&mut program, "plan").unwrap();
+    assert_eq!(program.passed, ["accept edits on", "plan mode on"]);
+
+    // 这个会话没有「完全访问」：看不出来，干活时照样不换
+    let mut program = Mock {
+        busy: true,
+        mode: 2,
+        ..Mock::default()
+    };
+    stage.show(&mut program);
+    stage.step();
+    assert!(set(&mut program, "supervised").is_err());
+    assert!(program.passed.is_empty());
+
+    // 换到它、从它换走时弹出了别的框：等人答完，还停在它上面的接着往前按到不是它为止
+    for pop_at in [FULL, "auto mode on"] {
+        let mut program = start("plan mode on");
+        program.pop_at = Some(pop_at);
+        program.closes = Some(Duration::from_secs(1));
+        let err = set(&mut program, "supervised").unwrap_err();
+        assert_eq!(err.to_string(), "程序正在等待回答");
+        assert_eq!(program.mode(), "auto mode on");
+
+        // 一直没答：读不到现在是哪个，写明可能停在它上面
+        let mut program = start("plan mode on");
+        program.pop_at = Some(pop_at);
+        let err = set(&mut program, "supervised").unwrap_err().to_string();
+        assert!(err.contains("当前可能为「完全访问」"), "{err}");
+        assert!(program.asking && program.answered.is_empty());
+    }
+
+    // 停在它上面、按键没反应：写明
+    let mut program = start("plan mode on");
+    program.sticks_at = Some(FULL);
+    let err = set(&mut program, "supervised").unwrap_err().to_string();
+    assert!(err.contains("当前为「完全访问」"), "{err}");
 }
 
 #[test]

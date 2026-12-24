@@ -1346,7 +1346,7 @@ fn info_of(state: &ChatState) -> ChatInfo {
             name: tr("权限模式").to_string(),
             ..ModeView::default()
         }),
-        true => Some(mode_view(info.agent, &info.mode)),
+        true => Some(mode_of(chat, &info.mode)),
         false => None,
     };
     ChatInfo {
@@ -1420,8 +1420,16 @@ fn current_tier(chat: &agent::State) -> Option<String> {
 fn modes(chat: &agent::State) -> Vec<ModeView> {
     (view::MODES.iter())
         .filter(|mode| chat.caps.modes.iter().any(|m| m.id == mode.id))
-        .map(|mode| mode_view(chat.info.agent, mode.id))
+        .map(|mode| mode_of(chat, mode.id))
         .collect()
+}
+
+/// 会话里的一种模式，说明照这个会话的。
+fn mode_of(chat: &agent::State, id: &str) -> ModeView {
+    ModeView {
+        about: tr(view::mode_note(&chat.caps, chat.info.agent, id)).to_string(),
+        ..mode_view(chat.info.agent, id)
+    }
 }
 
 pub fn mode_view(agent: Program, id: &str) -> ModeView {
@@ -1760,6 +1768,8 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
 mod tests {
     use super::{ActivityKind, ChatRow, ChatState, DiffKind, file_view, info_of, settings_of};
     use fr_core::agent::{self, Body, EditOp, Hunk, Item, TIER_STANDARD, ToolClass, TurnEnd};
+    use fr_core::agent_view as view;
+    use fr_core::i18n::tr;
 
     fn item(id: &str, body: Body) -> Item {
         Item {
@@ -1882,6 +1892,20 @@ mod tests {
         let tiers: Vec<_> = settings.tiers.iter().map(|tier| tier.id.as_str()).collect();
         assert_eq!(tiers, [TIER_STANDARD, "priority"]);
         assert_eq!((settings.modes.len(), settings.mode.as_str()), (4, "auto"));
+
+        // 能换到「完全访问」、规划时不拦的会话：「规划」的说明写明
+        let about = |chat: &ChatState| {
+            let modes = settings_of(&chat.chat).modes;
+            let plan = modes.into_iter().find(|mode| mode.id == "plan").unwrap();
+            plan.about
+        };
+        chat.chat.caps.modes[0].id = "plan".into();
+        chat.chat.info.mode = "plan".into();
+        let usual = tr(view::mode_about(chat.chat.info.agent, "plan"));
+        assert_eq!(about(&chat), usual);
+        chat.chat.caps.loose = true;
+        assert_eq!(about(&chat), tr(view::LOOSE_PLAN));
+        assert_eq!(info_of(&chat).mode.unwrap().about, tr(view::LOOSE_PLAN));
 
         // 换成不能选思考深度、没有速度的模型
         chat.chat.info.model = "astra".into();

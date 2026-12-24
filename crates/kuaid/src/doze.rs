@@ -504,7 +504,7 @@ fn plan_for(
 /// Claude Code 恢复的命令 `command` 带上休眠前的权限模式 `mode`：只认输入框下面状态行上写的（见
 /// [`fr_core::term_text::claude_mode`]，回答、工具输出里的字不算）。读不出（`None`，确认框、菜单开着）
 /// 照命令原样；命令里写了别的换成读出的。写了 `--dangerously-skip-permissions`、休眠前换成了别的模式的，恢复
-/// 后仍能换回去。
+/// 后仍能换回去；换成「规划」的不带：能换到「完全访问」的，规划时也不拦。
 fn with_mode(command: &str, mode: Option<&str>) -> String {
     const SKIP: &str = "--dangerously-skip-permissions";
     let Some(mode) = mode else {
@@ -514,6 +514,7 @@ fn with_mode(command: &str, mode: Option<&str>) -> String {
     let bare = fr_core::task::without_confirm(Program::CLAUDE, command);
     match (skips, mode) {
         (true, "bypassPermissions") => format!("{bare} {SKIP}"),
+        (true, "plan") => format!("{bare} --permission-mode plan"),
         (true, _) => {
             format!("{bare} --allow-dangerously-skip-permissions --permission-mode {mode}")
         }
@@ -810,8 +811,13 @@ mod tests {
         // 启动时跳过确认、休眠前换成了别的：照休眠前的，仍能换回去
         let skip = format!("claude --dangerously-skip-permissions --resume {id}");
         assert_eq!(
+            with_mode(&skip, Some("acceptEdits")),
+            format!("{base} --allow-dangerously-skip-permissions --permission-mode acceptEdits")
+        );
+        // 带着它的，规划时改文件、运行命令都不问
+        assert_eq!(
             with_mode(&skip, Some("plan")),
-            format!("{base} --allow-dangerously-skip-permissions --permission-mode plan")
+            format!("{base} --permission-mode plan")
         );
         assert_eq!(
             with_mode(&skip, Some("bypassPermissions")),

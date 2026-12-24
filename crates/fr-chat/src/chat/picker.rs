@@ -209,6 +209,8 @@ pub struct ModeInfo {
     pub id: &'static str,
     pub icon: IconName,
     pub name: &'static str,
+    /// 说明和 [`mode_about`] 的不一样的
+    pub about: Option<&'static str>,
 }
 
 /// 认得的权限模式（[`fr_core::agent::Mode`] 的编号），按这个先后排；名字、说明和手机版共用
@@ -227,8 +229,15 @@ const fn mode(at: usize, icon: IconName) -> ModeInfo {
         id: text.id,
         icon,
         name: text.name,
+        about: None,
     }
 }
+
+/// 「规划」拦不住的会话里的它（[`fr_core::agent::Caps::loose`]）。
+static LOOSE_PLAN: ModeInfo = ModeInfo {
+    about: Some(fr_core::agent_view::LOOSE_PLAN),
+    ..MODES[2]
+};
 
 pub fn mode_info(id: &str) -> Option<&'static ModeInfo> {
     MODES.iter().find(|mode| mode.id == id)
@@ -238,6 +247,16 @@ pub fn mode_info(id: &str) -> Option<&'static ModeInfo> {
 pub fn modes_of(have: &[fr_core::agent::Mode]) -> Vec<&'static ModeInfo> {
     (MODES.iter())
         .filter(|mode| have.iter().any(|m| m.id == mode.id))
+        .collect()
+}
+
+/// 会话里能切的模式。
+pub fn modes_in(caps: &fr_core::agent::Caps) -> Vec<&'static ModeInfo> {
+    (modes_of(&caps.modes).into_iter())
+        .map(|mode| match caps.loose && mode.id == LOOSE_PLAN.id {
+            true => &LOOSE_PLAN,
+            false => mode,
+        })
         .collect()
 }
 
@@ -279,7 +298,8 @@ pub fn modes_section(
     let (fg, muted) = (theme.foreground, theme.muted_foreground);
     // 叠在弹层底色上的深浅：弹层和侧栏底色不一样，不用实色
     let (track, on) = (fg.opacity(0.06), fg.opacity(0.1));
-    let about = tr(mode_about(agent, current)).to_string();
+    let own = (modes.iter().find(|info| info.id == current)).and_then(|info| info.about);
+    let about = tr(own.unwrap_or_else(|| mode_about(agent, current))).to_string();
     let name = match mode_info(current) {
         Some(info) => tr(info.name).to_string(),
         None => current.to_string(),
@@ -468,5 +488,24 @@ mod tests {
             fr_core::agent_view::mode_text("auto").unwrap().about
         );
         assert_eq!(mode_about(Program::CLAUDE, "nope"), "");
+    }
+
+    #[test]
+    fn 规划拦不住的会话_说明写明() {
+        let mut caps = fr_core::agent::Caps {
+            modes: ["plan", "auto"]
+                .map(|id| fr_core::agent::Mode {
+                    id: id.into(),
+                    ..Default::default()
+                })
+                .to_vec(),
+            ..Default::default()
+        };
+        let abouts = |caps: &_| super::modes_in(caps).iter().map(|one| one.about).collect();
+        let usual: Vec<_> = abouts(&caps);
+        assert_eq!(usual, [None, None]);
+        caps.loose = true;
+        let loose: Vec<_> = abouts(&caps);
+        assert_eq!(loose, [Some(fr_core::agent_view::LOOSE_PLAN), None]);
     }
 }

@@ -142,6 +142,94 @@ fn shell_启动得慢_第一句话只交一遍_重新启动不再输入一遍() 
     assert_eq!(said.matches("收到：").count(), 2, "{said}");
 }
 
+/// 假的 Codex：先照样本画「信任这个目录吗」，按了回车换成输入框。收到的每一块记进 `heard.log`，一行一块。
+const TRUSTS: &str = r#"
+const fs = require("node:fs"), path = require("node:path");
+const at = (name) => path.join(__dirname, name);
+const screen = (name) => JSON.parse(fs.readFileSync(at(name), "utf8")).screen.lines.map((line) => line.text);
+let [asking, said] = [true, ""];
+const draw = () => {
+  const rows = screen(asking ? "trust.json" : "idle.json");
+  const input = asking ? -1 : rows.findIndex((row) => row.startsWith("›"));
+  if (input >= 0) rows[input] = `› ${said}`;
+  while (rows.length && !rows[rows.length - 1].trim()) rows.pop();
+  const cursor = input < 0 ? "\x1b[?25l" : `\x1b[${input + 1};${3 + 2 * said.length}H\x1b[?25h`;
+  process.stdout.write(`\x1b[?2004h\x1b[2J\x1b[H${rows.map((row) => row.trimEnd()).join("\r\n")}${cursor}`);
+};
+process.stdin.setRawMode(true);
+process.stdin.on("data", (data) => {
+  const text = data.toString("utf8");
+  fs.appendFileSync(at("heard.log"), JSON.stringify(text) + "\n");
+  if (asking) asking = !text.includes("\r");
+  else if (text === "\r") said = "";
+  else said += text.replace(/\x1b\[20[01]~/g, "");
+  draw();
+});
+draw();
+"#;
+
+/// Codex 起来先问信不信任目录：第一句话不能粘进去，跟着的回车会替人选「信任」。人答完了再交。
+#[test]
+fn 停在信任目录的询问上_第一句话等人答完再交() {
+    let Some(home) = Home::new() else { return };
+    let node = (Command::new("node").args(["-p", "process.execPath"]))
+        .output()
+        .unwrap();
+    let node = PathBuf::from(String::from_utf8(node.stdout).unwrap().trim());
+    // 照进程的名字认：node 改名叫 codex
+    let script = home.write("fake/trusts.js", TRUSTS);
+    let exe = (home.dir.join("fake")).join(format!("codex{}", std::env::consts::EXE_SUFFIX));
+    link(&node, &exe);
+    for (sample, name) in [("trust", "trust"), ("idle-status", "idle")] {
+        let from = repo("plugins/builtin/codex/samples/0.179.0").join(format!("{sample}.json"));
+        std::fs::copy(from, home.dir.join(format!("fake/{name}.json"))).unwrap();
+    }
+    let heard = || std::fs::read_to_string(home.dir.join("fake/heard.log")).unwrap_or_default();
+
+    let command = format!("{} {script}", exe.display());
+    let open = json!({
+        "key": "信任", "cwd": home.dir, "cols": 120, "rows": 30,
+        "launch": {
+            "launch": { "command": command, "prompt": "paste" },
+            "prompt": "改掉错别字",
+        },
+    });
+    let mut opened = (home.command().args(["api", "term.open", &open.to_string()]))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let screen = |term: &str| {
+        let (_, text, _) = home.run(&["session", "capture", term, "--area", "screen"]);
+        text
+    };
+    let term = home.wait("画出询问", || {
+        let listed = home.json(&["session", "list"]);
+        let term = listed["items"][0]["term"].as_str()?.to_string();
+        screen(&term).contains("Trust this folder").then_some(term)
+    });
+    // 起来满 5 秒、屏幕静了 3 秒就会交：多等一阵
+    std::thread::sleep(Duration::from_secs(14));
+    assert_eq!(heard(), "");
+
+    home.kuai(&["session", "keys", &term, "Enter"]);
+    home.wait_or(
+        "交第一句话",
+        || (heard().lines().count() >= 3).then_some(()),
+        || format!("{}\n{}", heard(), screen(&term)),
+    );
+    std::thread::sleep(Duration::from_secs(4));
+    let paste = r#""\u001b[200~改掉错别字\u001b[201~""#;
+    let got = heard();
+    assert_eq!(
+        got.lines().collect::<Vec<_>>(),
+        [r#""\r""#, paste, r#""\r""#]
+    );
+    let _ = opened.kill();
+    let _ = opened.wait();
+}
+
 /// npm 给 Git Bash 的包装脚本用 `exec` 起程序，中间那个进程随即退出，从 shell 往下找不到它。
 #[cfg(windows)]
 #[test]
