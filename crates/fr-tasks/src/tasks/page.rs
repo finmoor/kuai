@@ -30,6 +30,7 @@ use fr_core::schedule::{Schedule, Wall};
 use fr_core::task::PromptVia;
 use fr_core::tasks::{Outcome, Run, RunLook, RunState, Task as TaskDef, TaskOp};
 use fr_core::tf;
+use fr_front::runner::Runners;
 use fr_front::task_edit::Kit;
 use fr_front::{task_run, tasks as front};
 use fr_term::term_board::{Shown, TermBoard, TermId};
@@ -632,7 +633,8 @@ impl TaskPage {
                 true => self.screen = None,
                 false => self.load_screen(&machine, &task, &run, window, cx),
             }
-            return self.sync_talk(&machine, &task, &run, talk, window, cx);
+            self.sync_talk(&machine, &task, &run, talk, window, cx);
+            return self.find_opened(window, cx);
         };
         self.screen = None;
         self.talk = None;
@@ -2074,8 +2076,8 @@ impl TaskPage {
                 })
         });
         // 没单独选的照预设
-        let place = task.runner_in(&fr_ui::presets::all(machine, cx));
-        let place = runner::mark_on(app, machine, place.as_ref()).map(|mark| {
+        let runner = task.runner_in(&fr_ui::presets::all(machine, cx));
+        let place = runner::mark_on(app, machine, runner.as_ref()).map(|mark| {
             let tip = mark.tip.clone();
             let said = match mark.label.is_empty() {
                 true => mark.name,
@@ -2095,7 +2097,8 @@ impl TaskPage {
         });
         let program = front::program_name(&kit, task);
         let chain = task_run::chain(&kit, task, &program);
-        let missing = task_run::missing(&kit, task);
+        let runners = Runners::of(&app.ssh_machine(machine).unwrap_or_default());
+        let lost = task_run::lost(&kit, &runners, task, runner.as_ref());
         let facts = [task_run::facts(&kit, task), task_run::rules(task)].concat();
         let trigger = (self.triggers.as_ref())
             .filter(|(at, _)| at == machine)
@@ -2212,7 +2215,7 @@ impl TaskPage {
         let runs = self.render_runs(machine, task, live, window, cx);
         let trust = self.render_trust_bar(machine, task, live, cx);
         let lost = match live {
-            true => self.render_lost(machine, task, missing, &chain, cx),
+            true => self.render_lost(machine, lost, cx),
             false => Vec::new(),
         };
         v_flex()
@@ -2237,29 +2240,17 @@ impl TaskPage {
     fn render_lost(
         &self,
         machine: &str,
-        task: &TaskDef,
-        missing: bool,
-        chain: &[task_run::ChainStep],
+        lost: Vec<task_run::Lost>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let job = task.job.as_ref().filter(|_| missing);
-        let job = job.map(|job| ("job", job.job.as_str()));
-        let steps = (chain.iter())
-            .filter(|one| one.gone && !one.core)
-            .map(|one| ("step", one.key.as_str()));
-        let mut told: Vec<&str> = Vec::new();
         let mut out = Vec::new();
-        for (kind, id) in job.into_iter().chain(steps) {
-            let plugin = id.split('/').next().unwrap_or_default();
-            if told.contains(&plugin) {
-                continue;
-            }
-            told.push(plugin);
-            let lack =
-                (self.lacks).update(cx, |lacks, cx| lacks.look(machine, kind, plugin, id, cx));
+        for task_run::Lost { kind, key, plugin } in lost {
+            let lack = (self.lacks).update(cx, |lacks, cx| {
+                lacks.look(machine, &kind, &plugin, &key, cx)
+            });
             let warning = cx.theme().warning;
             let install = lack.action == "install";
-            let (host, name) = (machine.to_string(), plugin.to_string());
+            let (host, name) = (machine.to_string(), plugin.clone());
             out.push(
                 warn_bar(warning)
                     .child(ui::icon(IconName::Unplug).flex_none().text_color(warning))

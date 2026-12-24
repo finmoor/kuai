@@ -3922,7 +3922,7 @@ impl Render for Workspace {
             .children(repo_tabs)
             .child(div().flex_1().min_h_0().child(content))
             // 插件正做着的事：右下角的卡片
-            .children(fr_ui::plugin_work::cards(window, cx))
+            .child(fr_ui::plugin_work::cards(window, cx))
     }
 }
 

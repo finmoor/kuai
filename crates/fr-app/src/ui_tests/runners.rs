@@ -450,8 +450,12 @@ async fn 任务里选运行环境_没填的不让存_存下以后信息卡上标
     assert_eq!(saved["runner"]["runner"], "box/box", "{saved}");
     assert_eq!(saved["runner"]["values"]["image"], "three", "{saved}");
 
-    // 插件停用了：编辑框里写明，存着的原样留着
+    // 插件停用了：详情里写明、能启用；编辑框里也写，存着的原样留着
     ui.kuai(&["plugin", "disable", "box", "-y"]);
+    until(cx, handle, "详情里写着插件停用了", |window, _| {
+        ready(window, "task-mend box") && label(window, "task-lost box").contains("已停用")
+    })
+    .await;
     in_window(cx, handle, |window, cx| window.click("task-edit", cx));
     until(cx, handle, "写着插件停用了", |window, _| {
         shown(window, "task-runner-gone") && label(window, "lack runner box/box").contains("已停用")

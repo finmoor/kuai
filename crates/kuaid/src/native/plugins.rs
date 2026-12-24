@@ -28,7 +28,7 @@ use fr_plugin::version::Version;
 
 use super::forges::Forges;
 use super::host::{Host, Outside};
-use super::installed::{Installed, Picked};
+use super::installed::{Found, Installed, Picked};
 use super::library::Library;
 use super::open::Opens;
 use super::running::{
@@ -300,6 +300,12 @@ impl Failed {
     }
 }
 
+/// 装着的各个的名字、状态、文件的摘要、来源里的新版，和各家程序指定了谁。
+type Seen = (
+    Vec<(String, api::State, String, Option<String>)>,
+    BTreeMap<String, Picked>,
+);
+
 pub struct Plugins {
     builtin: Vec<Arc<Known>>,
     store: Installed,
@@ -327,6 +333,8 @@ pub struct Plugins {
     pub opens: Opens,
     /// 各个插件的日志，重起了接着记
     journals: Mutex<HashMap<String, Arc<Journal>>>,
+    /// 装着的变过几次，和上次看到的（[`Plugins::count`]）
+    turn: Mutex<(u64, Seen)>,
     /// 心跳了几次
     beats: AtomicU64,
     /// 都停了（[`Plugins::stop_all`]），不再起新的
@@ -368,6 +376,7 @@ impl Default for Plugins {
             down: Mutex::new(HashMap::new()),
             opens: Opens::default(),
             journals: Mutex::default(),
+            turn: Mutex::default(),
             beats: AtomicU64::new(0),
             closing: AtomicBool::new(false),
         }
@@ -595,7 +604,9 @@ impl Plugins {
     /// 照盘上现在的重列一遍；不能用了的（停用、卸了、文件变了）结束它的进程。
     fn refresh(&self) {
         let mut known = self.builtin.clone();
-        for found in self.store.all() {
+        let (all, picks) = (self.store.all(), self.store.picks());
+        self.count(&all, &picks);
+        for found in all {
             let Ok(manifest) = found.manifest else {
                 continue;
             };
@@ -620,7 +631,7 @@ impl Plugins {
             .map(|one| one.manifest.name.clone())
             .collect();
         *self.known.write().unwrap_or_else(|e| e.into_inner()) = known;
-        *self.picks.write().unwrap_or_else(|e| e.into_inner()) = self.store.picks();
+        *self.picks.write().unwrap_or_else(|e| e.into_inner()) = picks;
         self.move_secrets();
         self.forges.changed();
         // 插件带来的程序、哪些程序能开成对话：这个进程自己先认得，握手时报给各端。单元测试里不记：
@@ -634,6 +645,19 @@ impl Plugins {
         };
         for plugin in gone {
             plugin.stop();
+        }
+    }
+
+    /// 装着的、指定的和上次看到的不一样：记一次，各端照它重读列表。
+    fn count(&self, all: &[Found], picks: &BTreeMap<String, Picked>) {
+        let all = (all.iter()).map(|one| {
+            let (name, digest) = (one.name.clone(), one.digest.clone());
+            (name, one.state, digest, one.newer.clone())
+        });
+        let now: Seen = (all.collect(), picks.clone());
+        let mut turn = self.turn.locked();
+        if turn.1 != now {
+            *turn = (turn.0 + 1, now);
         }
     }
 
@@ -692,6 +716,7 @@ impl Plugins {
                 .collect(),
             openers: self.store.openers(),
             forges: self.forges.picked(),
+            turn: self.turn.locked().0,
         }
     }
 
@@ -2118,8 +2143,9 @@ features = [{ id = "launch" }, { id = "records" }]
         let plugins = Plugins::default();
         plugins.load(root.join("home"));
         plugins.add(&source.to_string_lossy(), false).unwrap();
-        // 没启用：不报
+        // 没启用：不报，各端照次数知道多了一个
         let before = plugins.hosted();
+        assert_eq!(before.turn, 1);
         assert!(before.extra.is_empty());
         assert_eq!(before.chats, ["claude", "codex", "opencode"]);
         let listed = plugins.list();
@@ -2134,6 +2160,7 @@ features = [{ id = "launch" }, { id = "records" }]
         );
         plugins.enable("pi-agent", &one.digest).unwrap();
         let hosted = plugins.hosted();
+        assert_eq!(hosted.turn, 2, "读列表不算");
         assert_eq!(hosted.extra.len(), 1);
         let pi = &hosted.extra[0];
         assert_eq!((pi.id.as_str(), pi.name.as_str()), ("pi-agent/pi", "Pi"));

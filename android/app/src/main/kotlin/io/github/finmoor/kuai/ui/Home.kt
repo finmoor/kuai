@@ -198,7 +198,7 @@ fun App(app: Kuai) {
         openId = null
     }
 
-    /** 打开搜到的一处 `at`：会话、归档，外部对话 `talk`。它们返回时回到「搜索对话」页。 */
+    /** 打开搜到的一处 `at`：会话、归档、任务的一次运行，外部对话 `talk`。它们返回时回到「搜索对话」页。 */
     fun openTalk(hostId: String, at: Found, to: TalkOpen, talk: OutsideTalk?) {
         when (to) {
             is TalkOpen.Session -> {
@@ -211,9 +211,24 @@ fun App(app: Kuai) {
                 archiveGroup = group.id()
                 archiveOpen = to.id
             }
+            is TalkOpen.Run -> {
+                taskHost = hostId
+                taskOpen = to.task
+                runOpen = to.id
+                runTerm = false
+            }
             TalkOpen.Outside -> outside = talk
         }
         found = at
+    }
+
+    /** 从搜索结果打开的那次运行关掉了：回到「搜索对话」页，不停在它的任务上。 */
+    fun leaveRun() {
+        runOpen = null
+        if (found != null) {
+            taskOpen = null
+            found = null
+        }
     }
 
     /** 从搜索结果打开的归档关掉了：回到「搜索对话」页，不停在「已归档」。 */
@@ -414,7 +429,8 @@ fun App(app: Kuai) {
                             host,
                             task,
                             run,
-                            onBack = { runOpen = null },
+                            found?.takeIf { it.talk == "run:" + run.id },
+                            onBack = { leaveRun() },
                             onScreen = { runTerm = true },
                         ) { chat ->
                             // 转成了普通会话的对话：盖在这次运行上面打开，返回时回到运行页、仍在「任务」标签下
@@ -521,12 +537,16 @@ fun App(app: Kuai) {
             core != null && talksOn == host.id -> {
                 val one = outside
                 if (one != null) {
-                    // 已经接着它开了会话（归档了）的：看那个
-                    LaunchedEffect(one, sessions[host.id], archives[host.id]) {
+                    // 已经接着它开了会话、归档了、是任务的运行的：看那个
+                    LaunchedEffect(one, sessions[host.id], archives[host.id], tasks[host.id]) {
                         val now = call { core.talkOpen(host.id, one.talk) }.getOrNull()
-                        if (now == null || now == TalkOpen.Outside) return@LaunchedEffect
+                        val id = when (now) {
+                            is TalkOpen.Session -> now.id
+                            is TalkOpen.Archive -> now.id
+                            is TalkOpen.Run -> "run:" + now.id
+                            TalkOpen.Outside, null -> return@LaunchedEffect
+                        }
                         outside = null
-                        val id = if (now is TalkOpen.Session) now.id else (now as TalkOpen.Archive).id
                         openTalk(host.id, found?.copy(talk = id) ?: Found(id, "", ""), now, null)
                     }
                     OutsideScreen(

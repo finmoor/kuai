@@ -781,6 +781,10 @@ pub struct Hosted {
     /// 指定过是哪种托管平台的主机名 → 平台的编号，见 [`crate::hosting::forge_of`]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub forges: BTreeMap<String, String>,
+    /// 装着的插件、各组指定的提供方变过几次：装上、卸载没启用的，停用后马上又启用，上面几样前后一样，
+    /// 有它各端也知道要再读一遍
+    #[serde(default)]
+    pub turn: u64,
 }
 
 struct Registry {

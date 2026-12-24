@@ -268,6 +268,11 @@ impl Runners {
         }
     }
 
+    /// 主机上现在有没有 `key`（「插件/编号」）。
+    pub fn has(&self, key: &str) -> bool {
+        self.kinds.get(key).is_some()
+    }
+
     fn icon(&self, key: &str) -> KindMark {
         match (key, self.icons.get(key)) {
             ("", _) => named("monitor"),

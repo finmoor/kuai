@@ -36,6 +36,9 @@ pub struct HostPlugins {
     busy: bool,
     /// 这一端正在装、正在更新的，和没成的：写在那一行
     works: Vec<StoreWork>,
+    /// 照主机报的第几份读的（[`fr_core::program::turn`]）
+    turn: u64,
+    _watch: Subscription,
 }
 
 /// 各台主机的，按设备键。
@@ -63,6 +66,8 @@ impl HostPlugins {
                 again: false,
                 busy: false,
                 works: Vec::new(),
+                turn: fr_core::program::turn(),
+                _watch: cx.observe(app, |this: &mut HostPlugins, _, cx| this.follow(cx)),
             };
             this.load(cx);
             this
@@ -70,6 +75,14 @@ impl HostPlugins {
         let all = cx.default_global::<All>();
         all.0.insert(key.to_string(), one.clone());
         one
+    }
+
+    /// 主机上的插件在别处改了（另一端、命令行）：再读一遍。
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let turn = fr_core::program::turn();
+        if std::mem::replace(&mut self.turn, turn) != turn && self.list.is_some() {
+            self.load(cx);
+        }
     }
 
     /// 读到的那一份；没读到是 None。

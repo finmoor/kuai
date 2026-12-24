@@ -31,6 +31,8 @@ const SLOW: Duration = Duration::from_millis(800);
 const EDGE: Pixels = px(16.);
 const GAP: Pixels = px(8.);
 const WIDTH: Pixels = px(312.);
+/// 一条提示至少这么高：提示有多高这里不知道，照它让
+const TIP: Pixels = px(56.);
 
 /// 做的是什么：卡片上写的。
 #[derive(Clone)]
@@ -55,9 +57,9 @@ struct Works {
     list: Vec<Card>,
     /// 正等着人填的（见 [`asking`]）
     asking: Vec<FormOwner>,
-    /// 各窗口的卡片一共多高（见 [`make_room`]）
-    heights: HashMap<WindowId, Pixels>,
-    /// 各窗口的输入框这一帧画在哪（[`floor`]；并排时不止一个）
+    /// 各窗口的提示要往上让多少（见 [`make_room`]）
+    rooms: HashMap<WindowId, Pixels>,
+    /// 各窗口靠底边的按钮这一帧画在哪（[`floor`]；不止一处）
     floors: HashMap<WindowId, Vec<Bounds<Pixels>>>,
     /// 各窗口的卡片往上让了多少
     lifts: HashMap<WindowId, Pixels>,
@@ -343,33 +345,27 @@ pub fn progress_bar(
         }))
 }
 
-/// 提示让到卡片上面：两样都在右下角。边距是各窗口共用的，按卡片最高的那个窗口让。
-fn make_room(at: WindowId, height: Option<Pixels>, window: &mut Window, cx: &mut App) {
+/// 右下角的提示往上让 `room`：让到卡片、靠底边的按钮上面。边距是各窗口共用的，按让得最多的那个窗口让。
+fn make_room(at: WindowId, room: Pixels, window: &mut Window, cx: &mut App) {
     let works = cx.default_global::<Works>();
-    if works.heights.get(&at).copied() == height {
+    if works.rooms.insert(at, room).unwrap_or_default() == room {
         return;
     }
-    match height {
-        Some(height) => works.heights.insert(at, height),
-        None => works.heights.remove(&at),
-    };
     let open: Vec<WindowId> = cx.windows().iter().map(|one| one.window_id()).collect();
     let works = cx.default_global::<Works>();
-    works
-        .heights
-        .retain(|one, _| *one == at || open.contains(one));
+    (works.rooms).retain(|one, _| *one == at || open.contains(one));
     works.floors.retain(|one, _| open.contains(one));
     works.lifts.retain(|one, _| open.contains(one));
-    let most = (works.heights.values()).fold(px(0.), |most, one| most.max(*one));
+    let most = (works.rooms.values()).fold(px(0.), |most, one| most.max(*one));
     // 正画着，等这一帧画完
     window.defer(cx, move |window, cx| {
-        let room = if most > px(0.) { most + GAP } else { px(0.) };
-        Theme::global_mut(cx).notification.margins.bottom = EDGE + room;
+        Theme::global_mut(cx).notification.margins.bottom = EDGE + most;
         window.refresh();
     });
 }
 
-/// 放进输入框里：记下它画在哪，右下角的卡片让到它上面，不盖住发送、批准那几个按钮。
+/// 放进输入框、靠底边的一排按钮里：记下它画在哪，右下角的提示和卡片让到它上面，不盖住按钮。对话框画在提示上面，
+/// 不用放。
 pub fn floor() -> impl IntoElement {
     canvas(
         |bounds, window, cx| {
@@ -383,7 +379,7 @@ pub fn floor() -> impl IntoElement {
     .inset_0()
 }
 
-/// 高 `height` 的卡片要往上让多少：在角上会碰到输入框的才让。
+/// 高 `height` 的卡片、提示要往上让多少：在角上会碰到靠底边的按钮的才让。
 fn lift(room: Size<Pixels>, height: Pixels, floors: &[Bounds<Pixels>]) -> Pixels {
     let hit = floors.iter().filter(|floor| {
         floor.right() > room.width - EDGE - WIDTH && floor.bottom() > room.height - EDGE - height
@@ -392,24 +388,17 @@ fn lift(room: Size<Pixels>, height: Pixels, floors: &[Bounds<Pixels>]) -> Pixels
         .fold(px(0.), |most, up| most.max(up))
 }
 
-/// 这个窗口右下角的卡片，叠在内容上面；没有的是 None。
-pub fn cards(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+/// 这个窗口右下角的卡片，叠在内容上面。一张没有也要画：提示往上让多少在这里量。
+pub fn cards(window: &mut Window, cx: &mut App) -> AnyElement {
     let at = window.window_handle().window_id();
-    // 上一帧记的不算
-    cx.default_global::<Works>().floors.remove(&at);
+    // 剩着的是上一帧画在它后面的：对话框的底栏
+    let above = cx.default_global::<Works>().floors.remove(&at);
     let works = cx.global::<Works>();
-    let had = works.heights.contains_key(&at);
     let mine: Vec<(u64, Job, Option<ViewProgress>)> = (works.list.iter())
         .filter(|card| card.window == at && !works.asking.contains(&card.owner))
         .map(|card| (card.id, card.job.clone(), card.progress.clone()))
         .collect();
     let up = works.lifts.get(&at).copied().unwrap_or_default();
-    if mine.is_empty() {
-        if had {
-            make_room(at, None, window, cx);
-        }
-        return None;
-    }
     let theme = cx.theme();
     let (muted, popover, line) = (
         theme.muted_foreground,
@@ -475,43 +464,46 @@ pub fn cards(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                 .into_any_element()
         })
         .collect();
-    Some(
-        v_flex()
-            .absolute()
-            .right(EDGE)
-            .bottom(EDGE + up)
-            .w(WIDTH)
-            .gap(GAP)
-            .children(cards)
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let height = bounds.size.height;
-                        let works = cx.default_global::<Works>();
-                        // 内容先画：输入框在的话这一帧已经记下了
-                        let floors = works.floors.remove(&at).unwrap_or_default();
-                        let up = lift(window.viewport_size(), height, &floors);
-                        if works.lifts.insert(at, up).unwrap_or_default() != up {
-                            window.defer(cx, |window, _| window.refresh());
-                        }
-                        make_room(at, Some(height + up), window, cx)
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
+    v_flex()
+        .absolute()
+        .right(EDGE)
+        .bottom(EDGE + up)
+        .w(WIDTH)
+        .gap(GAP)
+        .children(cards)
+        .child(
+            canvas(
+                move |bounds, window, cx| {
+                    let height = bounds.size.height;
+                    let works = cx.default_global::<Works>();
+                    // 内容先画：输入框、底下的按钮在的话这一帧已经记下了
+                    let mut floors = works.floors.remove(&at).unwrap_or_default();
+                    floors.extend(above.into_iter().flatten());
+                    let up = lift(window.viewport_size(), height.max(TIP), &floors);
+                    if works.lifts.insert(at, up).unwrap_or_default() != up {
+                        window.defer(cx, |window, _| window.refresh());
+                    }
+                    let room = match height > px(0.) {
+                        true => height + GAP + up,
+                        false => up,
+                    };
+                    make_room(at, room, window, cx)
+                },
+                |_, _, _, _| {},
             )
-            .into_any_element(),
-    )
+            .absolute()
+            .inset_0(),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     // `super::*` 带进来的 `test` 是 gpui 的
-    use super::{Bounds, lift, point, px, size};
+    use super::{Bounds, TIP, lift, point, px, size};
 
     #[test]
-    fn 卡片只在碰到输入框时往上让() {
+    fn 卡片和提示只在碰到靠底边的按钮时往上让() {
         let room = size(px(1200.), px(800.));
         let at = |left: f32, top: f32, width: f32, height: f32| {
             Bounds::new(point(px(left), px(top)), size(px(width), px(height)))
@@ -528,5 +520,11 @@ mod tests {
         let tall = at(730., 600., 440., 186.);
         assert_eq!(lift(room, px(80.), &[chat, tall]), px(192.));
         assert_eq!(lift(room, px(80.), &[]), px(0.));
+        // 主机详情底下的「连接」「编辑…」，一条提示的高也要让
+        let foot = at(880., 688., 320., 112.);
+        assert_eq!(lift(room, TIP, &[foot]), px(800. - 688. + 8. - 16.));
+        // 对话框在正中、离底边远
+        let dialog = at(360., 500., 480., 48.);
+        assert_eq!(lift(room, TIP, &[dialog]), px(0.));
     }
 }

@@ -55,7 +55,7 @@ interface Hit {
   parts: { text: string; hit: boolean }[];
 }
 
-type Spot = { kind: "session" | "archive"; id: string } | { kind: "outside" };
+type Spot = { kind: "session" | "archive"; id: string } | { kind: "run"; task: string; id: string } | { kind: "outside" };
 
 const NONE: Page = { programs: [], cards: [], failed: [], end: "", busy: false, more: false };
 
@@ -149,6 +149,7 @@ function talkUrl(key: string, spot: Spot, find?: string, item?: string): string 
   const ask = find ? `?${new URLSearchParams({ find, ...(item ? { item } : {}) })}` : "";
   if (spot.kind === "session") return `/s/${encodeURIComponent(spot.id)}${ask}`;
   if (spot.kind === "archive") return `/archive/${encodeURIComponent(spot.id)}${ask}`;
+  if (spot.kind === "run") return `/tasks/${encodeURIComponent(spot.task)}/${encodeURIComponent(spot.id)}${ask}`;
   const at = key.indexOf("/");
   return `/search/${encodeURIComponent(key.slice(0, at))}/${encodeURIComponent(key.slice(at + 1))}${ask}`;
 }
@@ -159,6 +160,7 @@ effect(() => {
   if (!("find" in at) || !at.find) return;
   if (at.page === "session") showTalk(at.id);
   if (at.page === "archive" && at.id) showTalk(`archive:${at.id}`);
+  if (at.page === "tasks" && at.run) showTalk(`run:${at.run}`);
 });
 
 // ---------- 搜索页 ----------

@@ -7,11 +7,12 @@
 
 use std::collections::BTreeMap;
 
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, trc};
 use fr_core::preset::Preset;
 use fr_core::program::Program;
 use fr_core::protocol::{Archived, SessionStart, TermInfo};
 use fr_core::talk_search::{Ask, Found, Talk, Word};
+use fr_core::tasks::Run;
 use fr_core::{session_name, tf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -110,7 +111,7 @@ pub struct TalkCard {
     pub title: String,
     /// 在哪个运行环境里；在主机上的没有
     pub runner: Option<RunnerMark>,
-    /// 「已归档」「外部对话」；正开着的是空的
+    /// 「已归档」「定时任务」「外部对话」；正开着的是空的
     pub tag: String,
     pub tag_tip: String,
     /// 哪个仓库、目录
@@ -137,7 +138,12 @@ pub enum TalkOpen {
     Archive {
         id: String,
     },
-    /// 不是在 Kuai 中新建的（或者归档删了）：[`TalkFinder::outside`] 那一页
+    /// 任务 `task` 结束了的一次运行 `id`，读得出它的对话
+    Run {
+        task: String,
+        id: String,
+    },
+    /// 会话、归档、任务的运行里都没有（在别处开的、`/clear` 以前的、归档删了的）：[`TalkFinder::outside`] 那一页
     Outside,
 }
 
@@ -175,7 +181,8 @@ pub struct Outside {
     pub start: Option<SessionStart>,
 }
 
-/// `program` 的对话 `conversation` 现在在哪：正开着它的会话、它的归档（几条的取最近的），都没有是外部对话。
+/// `program` 的对话 `conversation` 现在在哪：正开着它的会话、它的归档、任务的运行（几条的取最近的），都没有是
+/// 外部对话。
 pub fn opened(board: &Board, program: &str, conversation: &str) -> TalkOpen {
     let shows = |info: &&TermInfo| {
         (info.talk.as_ref())
@@ -193,9 +200,22 @@ pub fn opened(board: &Board, program: &str, conversation: &str) -> TalkOpen {
             id: info.term.clone(),
         };
     }
-    match board.archives().filter(kept).max_by_key(|info| info.ended) {
-        Some(info) => TalkOpen::Archive {
+    if let Some(info) = board.archives().filter(kept).max_by_key(|info| info.ended) {
+        return TalkOpen::Archive {
             id: info.id.clone(),
+        };
+    }
+    let ran = |run: &&Run| {
+        run.ended.is_some()
+            && run.resume.as_deref() == Some(conversation)
+            && run.talk().is_some_and(|one| one.id == program)
+            && board.task_def(&run.task).is_some()
+    };
+    let runs = board.task_file().runs.iter();
+    match runs.filter(ran).max_by_key(|run| run.started) {
+        Some(run) => TalkOpen::Run {
+            task: run.task.clone(),
+            id: run.id.clone(),
         },
         None => TalkOpen::Outside,
     }
@@ -360,10 +380,8 @@ impl TalkFinder {
         let end = match (&self.phase, cards.is_empty()) {
             (Phase::Fresh | Phase::Asking, true) => tr("正在搜索…"),
             (Phase::Fresh | Phase::Asking, false) if self.begun => tr("正在继续搜索…"),
-            // 只搜的那一家没搜成：上面写了
-            (Phase::Done, true) if self.failed.is_empty() || self.program.is_empty() => {
-                tr("没有匹配的对话")
-            }
+            // 搜的几家都没搜成：上面写了
+            (Phase::Done, true) if !self.all_failed() => tr("没有匹配的对话"),
             _ => "",
         };
         TalkPage {
@@ -373,6 +391,16 @@ impl TalkFinder {
             end: end.to_string(),
             busy: busy && !end.is_empty(),
             more: matches!(self.phase, Phase::More),
+        }
+    }
+
+    /// 这次搜的几家一家也没搜成。
+    fn all_failed(&self) -> bool {
+        let failed = |id: &str| self.failed.contains_key(id);
+        match (self.program.as_str(), &self.programs) {
+            ("", Some(all)) => !all.is_empty() && all.iter().all(|id| failed(id)),
+            ("", None) => false,
+            (one, _) => failed(one),
         }
     }
 
@@ -423,8 +451,14 @@ impl TalkFinder {
         let (tag, tip) = match &open {
             TalkOpen::Session { .. } => ("", ""),
             TalkOpen::Archive { .. } => (tr("已归档"), ""),
-            TalkOpen::Outside => (tr("外部对话"), tr("不是在 Kuai 中新建的对话")),
+            TalkOpen::Run { .. } => (trc("标签", "定时任务"), ""),
+            TalkOpen::Outside => (tr("外部对话"), tr("不在会话、归档和定时任务中")),
         };
+        let ran = match &open {
+            TalkOpen::Run { task, id } => board.task_def(task).zip(board.task_run(id)),
+            _ => None,
+        };
+        let home = ran.map(|(_, run)| board.run_dirs(run).0);
         let info = match &open {
             TalkOpen::Session { id } => board.info(id),
             _ => None,
@@ -441,10 +475,14 @@ impl TalkFinder {
                 &info.key,
                 &info.start,
             ),
-            _ => (title_of(&talk.title), &talk.cwd, &None),
+            _ => match (ran, &home) {
+                (Some((task, _)), Some(home)) => (task.name.clone(), home, &None),
+                _ => (title_of(&talk.title), &talk.cwd, &None),
+            },
         };
         let (kind, place) = board.spot_of(key, &talk.cwd);
         let runner = start.as_ref().and_then(|start| start.runner.as_ref());
+        let runner = runner.or(ran.and_then(|(_, run)| run.runner.as_ref()));
         TalkCard {
             key: key_of(talk),
             icon_color: icon_color(&icon),
@@ -659,6 +697,16 @@ mod tests {
         let ask = finder.next(PAGE).unwrap();
         finder.came(ask.turn, page);
         assert_eq!(finder.page(&board).end, "");
+        // 没选哪一家的，几家都没搜成也一样
+        let mut all = found(vec![], None);
+        for program in ["claude", "codex"] {
+            all.failed.insert(program.into(), "权限不足".into());
+        }
+        finder.set("重试", "");
+        let ask = finder.next(PAGE).unwrap();
+        finder.came(ask.turn, all);
+        let shown = finder.page(&board);
+        assert_eq!((shown.failed.len(), shown.end.as_str()), (2, ""));
         // 整个没问成
         finder.again();
         let ask = finder.next(PAGE).unwrap();
@@ -667,6 +715,58 @@ mod tests {
         assert_eq!(shown.failed, ["搜索失败：连接已断开"]);
         assert_eq!((shown.end.as_str(), shown.busy), ("", false));
         assert_eq!(finder.next(PAGE), None, "点「重试」才再搜");
+    }
+
+    #[test]
+    fn 任务结束了的那次运行_归到它_接着开了会话的看会话() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let mut board = board();
+        let id = "11111111-2222-3333-4444-555555555555";
+        let ran = |run: &str, task: &str| Run {
+            id: run.into(),
+            task: task.into(),
+            started: 10,
+            ended: Some(20),
+            outcome: fr_core::tasks::Outcome::Started,
+            program: "claude".into(),
+            resume: Some(id.into()),
+            ..Run::default()
+        };
+        let task = serde_json::json!({
+            "id": "k1", "name": "每日检查", "prompt": "看看", "repo": "/home/me/webapp",
+            "preset": { "id": "claude", "name": "Claude Code", "command": "claude" },
+            "schedule": { "kind": "manual" }, "launch": { "command": "claude", "prompt": "arg" },
+        });
+        let mut file = fr_core::tasks::TaskFile {
+            tasks: vec![serde_json::from_value(task).unwrap()],
+            // 任务删了的不算
+            runs: vec![ran("r1", "k1"), ran("r2", "没了的")],
+            ..Default::default()
+        };
+        board.set_tasks(&file);
+        let mut finder = TalkFinder::default();
+        finder.set("重试", "");
+        let ask = finder.next(PAGE).unwrap();
+        let one = Talk {
+            cwd: "/home/me/.kuai/trees/webapp-1".into(),
+            ..talk("claude", id, 3_000)
+        };
+        finder.came(ask.turn, found(vec![one], None));
+        let card = finder.page(&board).cards.remove(0);
+        let run = TalkOpen::Run {
+            task: "k1".into(),
+            id: "r1".into(),
+        };
+        assert_eq!(card.open, run);
+        assert_eq!(
+            (&*card.title, &*card.tag, &*card.place),
+            ("每日检查", "定时任务", "webapp")
+        );
+        assert_eq!(opened(&board, "codex", id), TalkOpen::Outside);
+        // 还没结束的由它的会话说
+        file.runs[0].ended = None;
+        board.set_tasks(&file);
+        assert_eq!(opened(&board, "claude", id), TalkOpen::Outside);
     }
 
     #[test]

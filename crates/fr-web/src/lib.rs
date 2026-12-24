@@ -160,6 +160,12 @@ pub fn host_join(parent: &str, name: &str, os: &str) -> String {
     }
 }
 
+/// 主机报的插件带来的东西变过几次（[`fr_core::program::turn`]）：变了，插件列表要再读一遍。
+#[wasm_bindgen]
+pub fn plugins_turn() -> f64 {
+    fr_core::program::turn() as f64
+}
+
 /// AI 程序页：主机 `machine` 上 `programs.status` 问来的（JSON）算成表格（[`ai::ProgramsView`]）。`windows`：
 /// 它是 Windows。
 #[wasm_bindgen]

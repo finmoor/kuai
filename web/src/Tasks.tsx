@@ -2,6 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { useTrigger } from "./triggers";
+import type { Found } from "./Chat";
 import { wall_when } from "./core/fr_web";
 import { gitUrl } from "./gitState";
 import { Icon } from "./icons";
@@ -13,26 +14,26 @@ import { Lacking, Mark } from "./taskParts";
 import { RunPage, stopRun } from "./TaskRun";
 import { attempt, confirm, fail, menu, reason, Switch } from "./ui";
 
-export function TasksPage(props: { task?: string; run?: string; edit?: boolean; from?: string; repo?: string; copy?: string; host: string }) {
+export function TasksPage(props: { task?: string; run?: string; edit?: boolean; from?: string; repo?: string; copy?: string; found?: Found; host: string }) {
   // 新建、编辑是对话框，盖在任务详情（编辑的）或列表上（同电脑版）
   const editing = props.edit && !props.run && (
     <TaskEdit key={props.task ?? props.from ?? props.copy ?? ""} id={props.task} from={props.from} repo={props.repo} copy={props.copy} host={props.host} />
   );
   return (
     <>
-      <TaskBody task={props.task} run={props.run} />
+      <TaskBody task={props.task} run={props.run} found={props.found} />
       {editing}
     </>
   );
 }
 
-function TaskBody(props: { task?: string; run?: string }) {
+function TaskBody(props: { task?: string; run?: string; found?: Found }) {
   const task = props.task ? tasks.value.find((one) => one.id === props.task) : undefined;
   if (props.task && !task) return <div class="empty">{connection() ? t("暂无定时任务") : ""}</div>;
   if (task && props.run) {
     const run = task.runs.find((one) => one.id === props.run);
     if (!run) return <div class="empty">{t("运行记录不存在")}</div>;
-    return <RunPage key={run.id} task={task} run={run} back={taskUrl(task)} />;
+    return <RunPage key={run.id} task={task} run={run} back={taskUrl(task)} found={props.found} onFound={() => go(runUrl(task, run), true)} />;
   }
   if (task) return <TaskPage task={task} />;
   return <TaskList />;
@@ -323,19 +324,14 @@ function TaskPage(props: { task: TaskView }) {
 
 /** 用着的插件停用、卸载了：写缺什么，后面是「启用插件」「安装插件…」。 */
 function Lost(props: { task: TaskView }) {
-  const { task } = props;
-  const gone = task.chain.filter((one) => one.gone && !one.core).map((one) => ({ kind: "step", id: one.key, plugin: one.key.split("/")[0] }));
-  const all = task.missing ? [{ kind: "job", id: task.job, plugin: task.missing }, ...gone] : gone;
   return (
     <>
-      {all
-        .filter((one, index) => all.findIndex((other) => other.plugin === one.plugin) === index)
-        .map((one) => (
-          <div class="tk-trust" key={one.plugin}>
-            <Icon name="unplug" />
-            <Lacking kind={one.kind} plugin={one.plugin} id={one.id} onLeave={go} />
-          </div>
-        ))}
+      {props.task.lost.map((one) => (
+        <div class="tk-trust" key={one.plugin}>
+          <Icon name="unplug" />
+          <Lacking kind={one.kind} plugin={one.plugin} id={one.key} onLeave={go} />
+        </div>
+      ))}
     </>
   );
 }

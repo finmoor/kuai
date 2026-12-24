@@ -1,7 +1,7 @@
 // 整个网页的状态：登录着没有、连着没有、这台主机的会话列表、现在看哪一页。
 // 列表的分组和状态由核心算（WebAssembly，见 crates/fr-web），这里只管把推来的事件交给它、通知界面重画。
 import { computed, effect, signal } from "@preact/signals";
-import init, { Host, ask_view, host_programs, set_lang } from "./core/fr_web";
+import init, { Host, ask_view, host_programs, plugins_turn, set_lang } from "./core/fr_web";
 import wasmUrl from "./core/fr_web_bg.wasm?url";
 import { whoami, type Guest, type Me } from "./api";
 import { Conn, Disconnected, relang, type Ask, type AskForm } from "./conn";
@@ -248,6 +248,8 @@ export type Link =
 export const link = signal<Link>({ phase: "connecting" });
 /** 主机数据每变一次加一：读它的地方跟着重算。 */
 export const tick = signal(0);
+/** 主机上的插件变过几次（在哪一端改的都算） */
+export const pluginsTurn = signal(0);
 /** 每连上一次加一：终端、对话据此重新接上。 */
 export const generation = signal(0);
 /** 另一台主机连不上的原因（经登录的这台连它时）。 */
@@ -741,7 +743,8 @@ export interface TaskView {
   /** 「插件/编号」；空的是 AI 程序 */
   job: string;
   mark: KindMark;
-  missing: string;
+  /** 用着的插件停用、卸载了的：`job`、`runner`、`step`，一个插件一条 */
+  lost: { kind: string; key: string; plugin: string }[];
   facts: Fact[];
   rules: Fact[];
   chain: ChainStep[];
@@ -812,6 +815,7 @@ async function connect(attempt: number, redial = false): Promise<void> {
     const same = hello?.machine === shook.machine && hello.os === shook.os && hello.root === shook.root ? host : null;
     hello = shook;
     host_programs(shook.machine, JSON.stringify(shook.programs ?? {}), !via);
+    pluginsTurn.value = plugins_turn();
     same?.set_online(true);
     host = same ?? new Host(shook.os, shook.machine, shook.home, shook.root, !via);
     arrived.value = false;
@@ -821,7 +825,10 @@ async function connect(attempt: number, redial = false): Promise<void> {
     const topics = ["state", "sessions", "archives", "tasks"];
     const feed = next.stream("events.subscribe", { topics }, (head) => {
       try {
-        if (host?.event(JSON.stringify(head.result)) === "sessions") arrived.value = true;
+        if (host?.event(JSON.stringify(head.result)) === "sessions") {
+          arrived.value = true;
+          pluginsTurn.value = plugins_turn();
+        }
         bump();
         stillHere();
       } catch (err) {
@@ -990,7 +997,7 @@ export type Route =
   /** `find`、`item`：从「搜索对话」来的，在这个对话里接着搜什么、先停在哪一条 */
   | { page: "session"; id: string; find?: string; item?: string }
   | { page: "new"; dir?: string }
-  | { page: "tasks"; task?: string; run?: string; edit?: boolean; from?: string; repo?: string; copy?: string }
+  | { page: "tasks"; task?: string; run?: string; edit?: boolean; from?: string; repo?: string; copy?: string; find?: string; item?: string }
   | { page: "archive"; id?: string; find?: string; item?: string }
   /** 搜索对话：搜 `q`，只搜程序 `p`（空的是全部）；`talk` 是看着的外部对话（`程序/会话号`） */
   | { page: "search"; q: string; p: string; talk?: string; find?: string; item?: string }
@@ -1046,6 +1053,7 @@ export function parse(address: string): Route {
         from: params.get("from") ?? undefined,
         repo: params.get("repo") ?? undefined,
         copy: params.get("copy") ?? undefined,
+        ...found(query),
       };
     }
     case "archive":

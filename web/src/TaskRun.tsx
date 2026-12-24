@@ -2,7 +2,7 @@
 // 对话、结束后存下的画面，别的步骤是输出。没设步骤的没有左边一栏。
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
-import { ChatPane } from "./Chat";
+import { ChatPane, type Found } from "./Chat";
 import { human_size } from "./core/fr_web";
 import { gitUrl } from "./gitState";
 import { Icon } from "./icons";
@@ -36,7 +36,8 @@ const picks = (run: RunView) => ({ id: `run:${run.id}`, chat_first: false });
 /** 停下运行前后的步骤、等着的重试。 */
 export const stopRun = (run: RunView) => void attempt(() => call("task.cancel", { run: run.id }));
 
-export function RunPage(props: { task: TaskView; run: RunView; back: string }) {
+/** `found`：从「搜索对话」来的，看它的对话、接着找；`onFound`：查找栏关了。 */
+export function RunPage(props: { task: TaskView; run: RunView; back: string; found?: Found; onFound: () => void }) {
   const { task, run, back } = props;
   void tick.value;
   const live = connection() != null;
@@ -55,8 +56,8 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string }) {
 
   // 看着第几步。没挑过的跟着走，已经在看运行内容的不跳开；一打开什么都还没开始的不算
   const at = run.steps.findIndex((one) => one.part === "run");
-  const [look, setLook] = useState(run.look);
-  const picked = useRef(false);
+  const [look, setLook] = useState(props.found ? Math.max(at, 0) : run.look);
+  const picked = useRef(!!props.found);
   useEffect(() => {
     if (!picked.current && (look !== at || run.steps[at]?.state === "wait")) setLook(run.look);
   }, [run.look]);
@@ -166,7 +167,7 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string }) {
       )}
       <div class={`tk-rbody ${run.steps.length > 0 ? "tkr-body" : ""} ${slim ? "slim" : ""}`}>
         {run.steps.length > 0 && <Steps run={run} seen={seen} look={look} slim={slim} pick={pick} />}
-        {side ? <Output key={side.index} run={run.id} step={side} /> : <Main task={task} run={run} chat={chat} live={live} />}
+        {side ? <Output key={side.index} run={run.id} step={side} /> : <Main task={task} run={run} chat={chat} live={live} found={props.found} onFound={props.onFound} />}
       </div>
     </div>
   );
@@ -351,7 +352,7 @@ function Output(props: { run: string; step: RunStep }) {
 }
 
 /** 运行内容：开着的是它的终端（或接着聊的对话），结束了的是存下的画面，还没轮到、没开起来的写一句。 */
-function Main(props: { task: TaskView; run: RunView; chat: string | null; live: boolean }) {
+function Main(props: { task: TaskView; run: RunView; chat: string | null; live: boolean; found?: Found; onFound: () => void }) {
   const { task, run, chat, live } = props;
   const frame = (body: ComponentChildren) => <div class="tkr-view">{body}</div>;
   const term = (id: string) => <TermView key={id} id={id} watch head={() => null} />;
@@ -377,7 +378,7 @@ function Main(props: { task: TaskView; run: RunView; chat: string | null; live: 
     return frame(
       <>
         {banner}
-        <RunScreen key={run.id} run={run} />
+        <RunScreen key={run.id} run={run} found={props.found} onFound={props.onFound} />
       </>,
     );
   }
@@ -442,7 +443,7 @@ function EndedBanner(props: { task: TaskView; run: RunView }) {
 
 /** 结束了的运行存下的画面（同电脑版 `render_screen`）：在读、读不到、主机没连着时写一句。全屏的程序只存得下
  *  最后一屏，盖上它自己存的对话；别的选了看对话才盖（同归档的）。 */
-function RunScreen(props: { run: RunView }) {
+function RunScreen(props: { run: RunView; found?: Found; onFound: () => void }) {
   const { run } = props;
   const { id } = picks(run);
   const agent = core()?.transcript_agent(id, showsTalk(picks(run)));
@@ -450,7 +451,7 @@ function RunScreen(props: { run: RunView }) {
   // 读到了才有东西，盖住底下的
   const talk = agent && (
     <div class="tcover">
-      <ChatPane source={{ kind: "transcript", id, agent, cwd: cwd ?? "", root }} />
+      <ChatPane source={{ kind: "transcript", id, agent, cwd: cwd ?? "", root }} found={props.found} onFound={props.onFound} />
     </div>
   );
   const [bytes, setBytes] = useState<Uint8Array | null>(null);

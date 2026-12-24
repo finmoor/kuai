@@ -501,7 +501,7 @@ private fun RunTile(task: TaskView?, run: RunView) {
  * 开始、没有开始的，下面是先该看的那一步的输出。
  *
  * 「继续对话」开的对话会话算这次运行的：这一页原地换成它（带输入框），会话列表不列。在电脑上转成了普通
- * 会话的才在会话列表里，这里「打开对话」（[onChat]）去看它。
+ * 会话的才在会话列表里，这里「打开对话」（[onChat]）去看它。[found]：从「搜索对话」来的，停在搜到的那一处。
  */
 @Composable
 fun RunScreen(
@@ -509,6 +509,7 @@ fun RunScreen(
     host: HostView,
     task: TaskView?,
     run: RunView,
+    found: Found?,
     onBack: () -> Unit,
     onScreen: () -> Unit,
     onChat: (String) -> Unit,
@@ -543,7 +544,7 @@ fun RunScreen(
     val answer = remember(run.id, chat != null) { run.answer }
     // 链接在哪个会话里：接着聊的、还开着的终端，别的是只看的这一次
     val place = chat ?: run.term?.takeIf { live || !answer } ?: "run:${run.id}"
-    val find = remember(place) { ChatFind(null) }
+    val find = remember(place, found) { ChatFind(found) }
     var menu by remember(run.id) { mutableStateOf(false) }
     val exports = chat != null || run.answer
     LinkHost(rememberFileNav(core, host, place)) {

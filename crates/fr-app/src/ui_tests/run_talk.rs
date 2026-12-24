@@ -156,6 +156,23 @@ async fn 运行开着时从搜索结果看它的对话_结束以后换成对话_
         !dump(window).contains(said) && !shown(window, "chat-find-count")
     })
     .await;
+
+    // 结束了的也搜得到、标成定时任务的：点了回到这次运行，换成对话、停在那一处
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.open_sessions(window, cx));
+    });
+    until(cx, handle, "搜索结果", |window, _| {
+        shown(window, ("search-hit", 1usize)) && dump(window).contains("每周检查")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("search-hit", 1usize), cx)
+    });
+    until(cx, handle, "那次运行的对话", move |window, _| {
+        shown(window, "task-run-back") && dump(window).contains(said)
+    })
+    .await;
+    counted(cx, handle, "2 / 2").await;
     ui.finish(cx);
 }
 
