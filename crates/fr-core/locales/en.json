@@ -5949,5 +5949,6 @@
   "在对话中搜索「{word}」": "Search chats for “{word}”",
   "{host} 上的全部对话，包括已归档的": "All chats on {host}, including archived ones",
   "Git 页中搜索提交，文件页中查找打开的文件，对话中搜索内容": "Searches commits on the Git page, the open file on the Files page, or the content of a chat",
-  "在此对话中搜索…": "Search this chat…"
+  "在此对话中搜索…": "Search this chat…",
+  "将一次运行中的对话导出为文件": "Export a run's chat to a file"
 }

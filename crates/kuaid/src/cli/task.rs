@@ -592,6 +592,14 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             apply(&mut client, ops)?;
             Ok(())
         }
+        TaskCmd::Export {
+            run,
+            format,
+            output,
+        } => {
+            let term = format!("{}{run}", fr_core::protocol::RUN_TERM);
+            super::session::export(ctx, &mut client, &term, format, output)
+        }
         TaskCmd::Screen { run } => {
             out::raw_only(ctx)?;
             let found = (file.runs.iter())

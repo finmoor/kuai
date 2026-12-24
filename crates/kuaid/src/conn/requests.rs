@@ -245,23 +245,26 @@ pub(super) fn export_chat(
 ) -> Result<fr_core::export::Exported> {
     use fr_core::session_name;
     let info = (shared.terms.sessions().into_iter()).find(|info| info.term == term);
-    let archived = match term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {
-        Some(id) => Some(shared.archive.info(id)?),
-        None => None,
+    // 归档的、任务的一次运行：叫什么、在哪个目录
+    let ended = if let Some(id) = term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {
+        let archived = shared.archive.info(id)?;
+        let presets = fr_core::preset::resolved(&shared.workspaces.get());
+        Some((session_name::archived(&archived, &presets), archived.cwd))
+    } else if let Some(run) = term.strip_prefix(fr_core::protocol::RUN_TERM) {
+        Some(shared.tasks.called(run)?)
+    } else {
+        None
     };
-    let (title, cwd) = match (&info, &archived) {
+    let asleep = info.as_ref().is_some_and(|info| info.slept.is_some());
+    let saved = asleep || ended.is_some();
+    let (title, cwd) = match (&info, ended) {
+        (_, Some(ended)) => ended,
         (Some(info), _) => (session_name::shown(info), info.cwd.clone()),
-        (_, Some(archived)) => {
-            let presets = fr_core::preset::resolved(&shared.workspaces.get());
-            let title = session_name::archived(archived, &presets);
-            (title, archived.cwd.clone())
-        }
         _ => {
             return Err(ApiError::not_found(tr("未找到终端会话（可能已结束）")));
         }
     };
-    let asleep = info.as_ref().is_some_and(|info| info.slept.is_some());
-    let (agent, (items, model)) = if asleep || archived.is_some() {
+    let (agent, (items, model)) = if saved {
         let source = term_source(shared, term)?;
         let reference = source.found(shared)?;
         (Some(source.agent), shared.native.whole_saved(reference)?)

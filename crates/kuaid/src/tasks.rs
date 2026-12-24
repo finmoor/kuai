@@ -453,6 +453,13 @@ impl Tasks {
         })
     }
 
+    /// 这次运行的任务叫什么、在哪个目录运行：导出它的对话时写。
+    pub fn called(&self, id: &str) -> Result<(String, String)> {
+        let (task, run) = self.task_run(id)?;
+        let cwd = run_cwd(&task, &run).unwrap_or_default();
+        Ok((task.name, cwd))
+    }
+
     /// `task.continue`：接着这次运行的程序会话聊；返回会话编号。开终端照会话号恢复原生的程序（对话由
     /// 它读程序自己的记录）；这家程序没有 agent 实现能起会话的接不了。
     /// 会话还开着的先像闲置结束那样结束（存下画面，记成结束）。新建的工作树交给新的会话管，删了的

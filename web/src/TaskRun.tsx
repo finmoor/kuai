@@ -8,6 +8,7 @@ import { gitUrl } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { RunnerTag } from "./Runner";
+import { exportChat } from "./sessionExport";
 import { askEnd, rename } from "./sessionMenu";
 import { call, connection, core, generation, go, hostName, narrow, sessionInfo, tick, type AnswerView, type RunStep, type RunView, type TaskView } from "./state";
 import { StillTerm, TermView } from "./Term";
@@ -391,9 +392,9 @@ function Main(props: { task: TaskView; run: RunView; chat: string | null; live: 
   );
 }
 
-/** 结束了的运行上面的横幅（同电脑版 `render_ended_banner`）：为什么结束、打开工作树、继续对话。 */
+/** 结束了的运行上面的横幅（同电脑版 `render_ended_banner`）：为什么结束、导出对话、打开工作树、继续对话。 */
 function EndedBanner(props: { task: TaskView; run: RunView }) {
-  const { run } = props;
+  const { task, run } = props;
   const [busy, setBusy] = useState(false);
   const resume = async () => {
     setBusy(true);
@@ -413,6 +414,11 @@ function EndedBanner(props: { task: TaskView; run: RunView }) {
       <span class="sbd" title={run.ended_note}>
         {run.ended_note}
       </span>
+      {(run.answer || run.talk_saved) && (
+        <button class="btn bgh bsm" onClick={() => exportChat(picks(run).id, task.name)}>
+          {t("导出…")}
+        </button>
+      )}
       {run.kept_tree && (
         <button class="btn bgh bsm" onClick={() => go(gitUrl(run.kept_tree!))}>
           {t("打开工作树")}
