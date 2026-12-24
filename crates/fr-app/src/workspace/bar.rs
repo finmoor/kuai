@@ -170,6 +170,7 @@ impl Workspace {
         log::info!("窗口换到主机 {host:?}");
         self.leave_host(cx);
         self.host = host.clone();
+        fr_ui::plugin_work::now_on(window, &host, cx);
         self.plugin_page = None;
         self.group = self.app.read(cx).host_view(&host).group;
         let primary = self.primary;

@@ -184,21 +184,45 @@ impl HostPlugins {
         let ask = conn.plugins(method, params);
         cx.spawn_in(window, async move |this, cx| {
             let got = ask.await;
-            this.update_in(cx, |this, window, cx| {
+            // 各窗口共用这一份：点的那个窗口关了，结果照收
+            let app: &mut AsyncApp = cx;
+            let failed = this.update(app, |this, cx| {
                 this.busy = false;
+                cx.notify();
                 match got {
-                    Ok(list) => this.changed(list),
+                    Ok(list) => {
+                        this.changed(list);
+                        None
+                    }
                     Err(err) => {
                         log::warn!("插件：{method}：{err:#}");
-                        let note = crate::failure::from_text(&format!("{err:#}"));
-                        window.push_notification(note, cx);
                         this.load(cx);
+                        Some(format!("{err:#}"))
                     }
                 }
-                cx.notify();
-                window.defer(cx, after);
-            })
-            .ok();
+            });
+            let Ok(failed) = failed else { return };
+            let after = move |window: &mut Window, cx: &mut App| {
+                if let Some(err) = failed {
+                    window.push_notification(crate::failure::from_text(&err), cx);
+                }
+                after(window, cx);
+            };
+            // 提示、接着问的，窗口没了用最前面的
+            let mut after = Some(after);
+            let here = cx.update(|window, cx| {
+                if let Some(after) = after.take() {
+                    after(window, cx);
+                }
+            });
+            if here.is_err() {
+                let app: &mut AsyncApp = cx;
+                app.update(|cx| {
+                    if let Some(after) = after {
+                        crate::hooks::front_window(cx, after);
+                    }
+                });
+            }
         })
         .detach();
         cx.notify();

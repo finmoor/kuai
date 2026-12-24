@@ -2550,6 +2550,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "log",
+ "serde",
  "serde_json",
 ]
 

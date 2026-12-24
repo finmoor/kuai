@@ -26,6 +26,7 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_composer(cx);
         self.new_terminal_first(entry, dir, start, None, None, None, window, cx);
     }
 
@@ -36,11 +37,12 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_composer(cx);
         self.new_bare_first(self.host.clone(), Some(start), None, window, cx);
     }
 
     /// 提交新建会话以后窗口换到了别的主机（终端在这一页打开时才启动）：不开在这一页，写好的话和附件
-    /// 放回新建会话页。窗口还是 `host` 的回 false。
+    /// 放回那台主机的新建会话页，提示一条带「前往」的。窗口还是 `host` 的回 false。
     pub(super) fn host_moved(
         &mut self,
         host: &str,
@@ -52,13 +54,83 @@ impl TermOverview {
         if self.host == host {
             return false;
         }
-        let text = tr("已切换主机，会话未启动");
-        window.push_notification(Notification::warning(text).autohide(false), cx);
-        let prompt = prompt.unwrap_or_default();
-        if !prompt.is_empty() || !drafts.is_empty() {
-            self.restore_composer(None, prompt, drafts, window, cx);
-        }
+        let text = tr("已切换主机，会话未启动").to_string();
+        self.left_behind(host, text, prompt.unwrap_or_default(), drafts, window, cx);
         true
+    }
+
+    /// 会话没开成（`text` 是提示）、窗口已经换了主机：不动正看着的。写好的话和附件放回主机 `host` 的新建
+    /// 会话页，「前往」到那里；什么都没写的只提示。
+    pub(super) fn left_behind(
+        &mut self,
+        host: &str,
+        text: String,
+        prompt: String,
+        drafts: Vec<fr_chat::chat::attach::Draft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if prompt.is_empty() && drafts.is_empty() {
+            let note = Notification::warning(text).autohide(false);
+            return window.push_notification(note, cx);
+        }
+        let page = self.written_page(host, window, cx);
+        page.update(cx, |page, cx| page.put_back(prompt, drafts, window, cx));
+        let kind = NotificationType::Warning;
+        self.note_go(
+            "new-session-go",
+            kind,
+            text,
+            Go::Compose(host.into()),
+            window,
+            cx,
+        );
+    }
+
+    /// 弹一条带「前往」的。
+    pub(super) fn note_go(
+        &self,
+        id: &'static str,
+        kind: NotificationType,
+        text: String,
+        go: Go,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.entity().downgrade();
+        let note = ui::action_note(kind, text, move |_, _, cx| {
+            let (this, go, note) = (this.clone(), go.clone(), cx.entity().downgrade());
+            Button::new(id)
+                .small()
+                .primary()
+                .label(tr("前往"))
+                .on_click(move |_, window, cx| {
+                    let go = go.clone();
+                    this.update(cx, |_, cx| cx.emit(go)).ok();
+                    note.update(cx, |note, cx| note.dismiss(window, cx)).ok();
+                })
+        });
+        window.push_notification(note, cx);
+    }
+
+    /// 主机 `host` 的新建会话页：留着的（[`Self::written`]），没有就建一个留着。
+    fn written_page(
+        &mut self,
+        host: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::session_new::NewSession> {
+        if let Some(page) = self.written.get(host) {
+            return page.clone();
+        }
+        let page = self.new_page(host.to_string(), None, window, cx);
+        self.written.insert(host.to_string(), page.clone());
+        page
+    }
+
+    /// 右边正写着新建会话页（空着的不算）。
+    pub(super) fn writing(&self, cx: &App) -> bool {
+        (self.composer.as_ref()).is_some_and(|page| !page.read(cx).is_blank(cx))
     }
 
     /// 新建会话页开的终端：开在仓库的目录、新工作树或已有的工作树里。
@@ -119,9 +191,10 @@ impl TermOverview {
                 Err(err) => Err(err.to_string()),
             };
             this.update_in(cx, |this, window, cx| match listed {
-                Ok(_) if this.host != machine_of(&entry) => {
+                Ok(_) if !on_machine(&this.host, &entry) => {
                     let prompt = first.map(|first| first.prompt);
-                    this.host_moved(machine_of(&entry), prompt, Vec::new(), window, cx);
+                    let host = crate::workspace::scope::host_of(&entry);
+                    this.host_moved(&host, prompt, Vec::new(), window, cx);
                 }
                 Ok((terms, raw)) => {
                     if raw {
@@ -183,7 +256,7 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let writing = (self.composer.as_ref()).is_some_and(|page| !page.read(cx).is_blank(cx));
+        let writing = self.writing(cx) || self.written.contains_key(&self.host);
         self.compose(repo.filter(|_| !writing), window, cx);
         if let Some(composer) = &self.composer {
             composer.update(cx, |page, cx| page.put_back(prompt, drafts, window, cx));
@@ -339,18 +412,20 @@ impl TermOverview {
 
     /// 「新建」（侧栏顶上的、Ctrl+Shift+N）：右边换成新建会话页，仓库先填选中的那个。
     pub fn pick_new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let repo = self.current_repo(cx);
+        // 写了一半留着的接着写，仓库照它选的
+        let kept = self.composer.is_none() && self.written.contains_key(&self.host);
+        let repo = self.current_repo(cx).filter(|_| !kept);
         self.compose(repo, window, cx);
     }
 
-    /// 右边换成新建会话页；`repo` 是先填上的仓库（没有就是上次选的）。已经开着就只换仓库。
+    /// 右边换成新建会话页；`repo` 是先填上的仓库（没有就是上次选的）。已经开着、写了一半留着的就只换仓库。
     pub fn compose(
         &mut self,
         repo: Option<RepoEntry>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::session_new::{NewSession, NewSessionEvent};
+        use crate::session_new::NewSessionEvent;
         // 右边显示着定时任务、归档：换回会话这一边。已经开着的新建会话页留着，写了的不清掉
         self.close_archive(cx);
         if self.aside.is_some() {
@@ -363,22 +438,24 @@ impl TermOverview {
             composer.focus_handle(cx).focus(window, cx);
             return;
         }
-        let (app, host) = (self.app.clone(), self.host.clone());
-        let overview = cx.entity().downgrade();
-        let composer = cx.new(|cx| {
-            let mut page = NewSession::new(app, host, repo, window, cx);
-            // 下面写仓库现在的分支：会话页读过的（详情面板）
-            page.set_branch_of(std::rc::Rc::new(move |entry: &RepoEntry, cx: &App| {
-                overview.upgrade()?.read(cx).branch_name(entry)
-            }));
-            page
-        });
+        let composer = match self.written.remove(&self.host) {
+            Some(page) => {
+                if let Some(entry) = repo.filter(|entry| page.read(cx).repo() != Some(entry)) {
+                    page.update(cx, |page, cx| page.set_repo(entry, cx));
+                }
+                page
+            }
+            None => self.new_page(self.host.clone(), repo, window, cx),
+        };
         self._composer = Some(cx.subscribe_in(
             &composer,
             window,
             |this, _, event: &NewSessionEvent, window, cx| match event {
                 NewSessionEvent::Begin(begin) => {
-                    this.close_composer(cx);
+                    if let Some(page) = this.composer.take() {
+                        page.update(cx, |page, cx| page.handed_over(cx));
+                    }
+                    this._composer = None;
                     let begin = crate::session_new::Begin::clone(begin);
                     if let Some(entry) = &begin.repo {
                         this.recognize_dir(entry, cx);
@@ -417,6 +494,24 @@ impl TermOverview {
         cx.notify();
     }
 
+    fn new_page(
+        &self,
+        host: String,
+        repo: Option<RepoEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::session_new::NewSession> {
+        let (app, overview) = (self.app.clone(), cx.entity().downgrade());
+        cx.new(|cx| {
+            let mut page = crate::session_new::NewSession::new(app, host, repo, window, cx);
+            // 下面写仓库现在的分支：会话页读过的（详情面板）
+            page.set_branch_of(std::rc::Rc::new(move |entry: &RepoEntry, cx: &App| {
+                overview.upgrade()?.read(cx).branch_name(entry)
+            }));
+            page
+        })
+    }
+
     /// 会话开在「其他目录…」里、按普通目录打开的成了仓库：那个目录自己就是仓库的话登记进列表（没加入
     /// 工作区的那一组），它的分支、改动、Git 页才看得到。别的仓库的工作树、列表里的仓库里面的不登记。
     pub(crate) fn recognize_dir(&self, entry: &RepoEntry, cx: &mut Context<Self>) {
@@ -445,9 +540,14 @@ impl TermOverview {
         .detach();
     }
 
+    /// 收起新建会话页。写了一半的留着，再点「新建」接着写。
     pub(super) fn close_composer(&mut self, cx: &mut Context<Self>) {
-        if self.composer.take().is_some() {
+        if let Some(page) = self.composer.take() {
             self._composer = None;
+            if !page.read(cx).is_blank(cx) {
+                let host = page.read(cx).host().to_string();
+                self.written.insert(host, page);
+            }
             cx.notify();
         }
     }

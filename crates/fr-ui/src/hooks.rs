@@ -68,7 +68,7 @@ pub(crate) fn settings_changed(settings: &Settings, cx: &mut App) {
 }
 
 /// 在最前面的窗口上做一件事。
-pub(crate) fn front_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
+pub fn front_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
     if let Some(go) = cx.try_global::<Hooks>().map(|hooks| hooks.front_window) {
         go(cx, Box::new(f));
     }

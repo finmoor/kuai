@@ -177,7 +177,8 @@ impl TermOverview {
         let tier = form.chat_tiers.get(&preset.id).cloned().unwrap_or_default();
         let mode = form.chat_modes.get(&preset.id).cloned().unwrap_or_default();
         log::info!("会话页：转交 {} 给预设 {}", from.term, preset.id);
-        let machine = from.machine.clone();
+        self.close_composer(cx);
+        let (machine, host) = (from.machine.clone(), self.host.clone());
         cx.spawn_in(window, async move |this, cx| {
             let opened: Result<(u32, String), String> = async {
                 let number = archive::free_slot(&this, &conn, &entry, cx).await?;
@@ -205,6 +206,11 @@ impl TermOverview {
                 Ok((number, term)) => {
                     let slot = TermSlot { entry, number };
                     let id = TermId { machine, term };
+                    if this.host != host {
+                        let (kind, text) = (NotificationType::Info, tr("转交已完成"));
+                        let go = Go::Session(id);
+                        return this.note_go("handoff-go", kind, text.into(), go, window, cx);
+                    }
                     this.show_agent(slot, id, conn, window, cx);
                 }
                 Err(err) => {
@@ -260,7 +266,8 @@ impl TermOverview {
         )
     }
 
-    /// 新开的对话会话（`chat.open` 回来了）：显示它，光标进输入框。
+    /// 新开的对话会话（`chat.open` 回来了）：显示它，光标进输入框。右边正写着新建会话页的不换走，左栏里多
+    /// 一行。
     pub(super) fn show_agent(
         &mut self,
         slot: TermSlot,
@@ -269,8 +276,11 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.leave_split(cx);
         self.unfold(&slot.entry, cx);
+        if self.writing(cx) {
+            return cx.notify();
+        }
+        self.leave_split(cx);
         self.repo = Some(slot.entry.clone());
         self.cursor = Cursor::Term;
         self.shown = Some(slot.clone());
@@ -306,6 +316,7 @@ impl TermOverview {
             let err = tr("未找到主机设置").to_string();
             return self.agent_failed(repo, begin.text, drafts, err, window, cx);
         };
+        let window_host = self.host.clone();
         // 开在本机的：终端用设置里选的 shell（和手动开的终端一样）
         let shell = fr_ui::shell::local_shell_command(&self.app, cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -378,12 +389,17 @@ impl TermOverview {
             .await;
             this.update_in(cx, |this, window, cx| match opened {
                 // 窗口已换到别的主机：会话开在原主机上，留在那台的会话列表里，不在这一页显示
-                Ok((_, id, _)) if this.host != id.machine => {
+                Ok((_, id, _)) if this.host != window_host => {
                     log::info!("会话页：开了对话会话 {}，窗口已换主机", id.term);
                 }
                 Ok((slot, id, conn)) => {
                     log::info!("会话页：开了对话会话 {}", id.term);
                     this.show_agent(slot, id, conn, window, cx);
+                }
+                Err(err) if this.host != window_host => {
+                    log::info!("会话页：对话会话没开成：{err}");
+                    let text = tf!("会话启动失败：{err}", err);
+                    this.left_behind(&window_host, text, begin.text, drafts, window, cx);
                 }
                 Err(err) => this.agent_failed(repo, begin.text, drafts, err, window, cx),
             })

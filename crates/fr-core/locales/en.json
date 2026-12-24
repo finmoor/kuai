@@ -5991,5 +5991,7 @@
   "清单中的 {name} 写在 {table} 之后，成了它的一项。请移到文件最前面（所有方括号行之前）": "{name} comes after {table} in the manifest, so it became part of it. Move it to the top of the file, before any line in brackets",
   "清单写了 {place}，代码中没有方法 {method}": "The manifest declares {place}, but the code has no method {method}",
   "插件「{name}」未安装，也没有留下设置和数据": "Plugin “{name}” is not installed and left no settings or data",
-  "插件「{name}」的文件已更改，请重新确认并启用": "The files of plugin “{name}” have changed. Review and enable it again"
+  "插件「{name}」的文件已更改，请重新确认并启用": "The files of plugin “{name}” have changed. Review and enable it again",
+  "转交已完成": "Handoff completed",
+  "请等待上一条消息发送完成": "Wait for the previous message to finish sending"
 }

@@ -410,6 +410,7 @@ impl Workspace {
             }
         };
         manager.update(cx, |page, cx| page.set_host(host.clone(), cx));
+        fr_ui::plugin_work::now_on(window, &host, cx);
         let overview =
             cx.new(|cx| TermOverview::new(app.clone(), board.clone(), host.clone(), window, cx));
         let tasks_page =
@@ -584,6 +585,21 @@ impl Workspace {
                             page.open_found(run, term.clone(), find.clone(), window, cx)
                         });
                     }
+                    Go::Session(id) => {
+                        let Some(row) = this.board.read(cx).row(id) else {
+                            let note = fr_ui::failure::from_text(tr("会话已结束"));
+                            return window.push_notification(note, cx);
+                        };
+                        this.go_to_terminal_anywhere(&row, None, window, cx);
+                    }
+                    Go::Compose(host) => {
+                        if this.host != *host {
+                            this.adopt_host(host.clone(), window, cx);
+                        }
+                        this.show_terms(window, cx);
+                        this.overview
+                            .update(cx, |overview, cx| overview.compose(None, window, cx));
+                    }
                     Go::Provider { program } => this.swap_provider(program, window, cx),
                     Go::Host(host) => this.glance_host(host.clone(), window, cx),
                 },
@@ -623,6 +639,7 @@ impl Workspace {
                     fr_ui::port_forward::stop_all(cx);
                     // 终端看过的时刻、各台主机最后一次连着的时刻存盘：下次启动认得出离开期间的新输出
                     this.board.update(cx, |board, _| board.save_memory());
+                    fr_chat::chat::kept::flush(cx);
                     // 主窗口藏着：下次启动时别把它也开出来，让再开的窗口里的第一个当主窗口
                     if this.parked.get()
                         && let Some((host, place)) = crate::windows::take_first_place(cx)
