@@ -31,7 +31,7 @@ const SLOW: Duration = match cfg!(test) {
     false => Duration::from_secs(15),
 };
 const POLL: Duration = Duration::from_millis(40);
-/// 关对话框最多按几次，按一次等多久
+/// 关对话框最多按几次；屏幕动过、又这么久没再动还开着的，再按一次
 const CLOSES: usize = 3;
 const CLOSED: Duration = Duration::from_millis(1200);
 /// 清输入框：最多几轮、一轮最多按几次
@@ -45,6 +45,15 @@ const WALK: usize = 64;
 const LAYERS: usize = 6;
 /// 比这矮的屏幕上，选项的面板画不全
 const CRAMPED: u16 = 24;
+
+/// 看清了程序停在哪。
+fn known(view: &View) -> bool {
+    match view.screen {
+        ScreenKind::Unknown | ScreenKind::Starting => false,
+        ScreenKind::Ask => view.ask.state != Presence::Unknown,
+        ScreenKind::Input | ScreenKind::Terminal => true,
+    }
+}
 
 impl Core {
     /// 手上的判断还成立的话给它：从它依据的那一屏到现在，它依据的行没变过。
@@ -360,6 +369,25 @@ impl Talk {
         }
     }
 
+    /// 动手之前看一眼：现在的判断。没看清的先等一等，还是没看清就给手上的：刚改过大小、电脑又忙的时候，屏幕上是
+    /// 原来那一屏裁剩下的；没画全的提问正等着改高看一眼。
+    fn now(&self, session: &Session, plugin: &Arc<Running>) -> Option<View> {
+        let start = Instant::now();
+        self.core().ask_again = None;
+        loop {
+            self.look(session, plugin);
+            let (view, half) = {
+                let core = self.core();
+                (core.standing().cloned(), core.half)
+            };
+            let wait = if half { SHOWN } else { JUDGE };
+            if !half && view.as_ref().is_some_and(known) || start.elapsed() >= wait {
+                return view;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
     /// 屏幕上没画全的提问（`view` 是照 [`super::Full`] 补全的）：把终端临时改高，等程序画全了再答，换成那时的
     /// 判断。答完放掉，改回去。
     fn unfold<'a>(
@@ -379,10 +407,11 @@ impl Talk {
             (self.at(&core, Group::Screen), seen, now)
         };
         let rows = super::tall_enough(view.above, now).max(seen);
-        let found = self.peek(session, plugin, &at, rows, true);
+        let found = self.peek(session, plugin, &at, rows, Some(&view.ask.mark));
         let (_, _, tall) = found.ok().flatten().ok_or_else(unable)?;
-        *view = (self.judge(session, plugin, JUDGE, |view| !super::partial(view)))
-            .ok_or_else(unable)?;
+        // 要答的不是认不出的框：还是的就没画完
+        let whole = |view: &View| !super::partial(view) && !super::vague(view);
+        *view = (self.judge(session, plugin, JUDGE, whole)).ok_or_else(unable)?;
         Ok(Some(tall))
     }
 
@@ -408,6 +437,18 @@ impl Talk {
         from: u64,
         want: impl Fn(&View) -> bool,
     ) -> Option<View> {
+        self.wait(session, plugin, from, (SLOW, SHOWN), want)
+    }
+
+    /// 同 [`Self::after`]：没动过的最多等 `slow`，动过的又 `still` 没再动就不等了。
+    fn wait(
+        &self,
+        session: &Session,
+        plugin: &Arc<Running>,
+        from: u64,
+        (slow, still): (Duration, Duration),
+        want: impl Fn(&View) -> bool,
+    ) -> Option<View> {
         let start = Instant::now();
         let (mut seen, mut moved) = (from, None);
         // 正歇着的（上次没问出来）马上再问一次：有人等着
@@ -423,8 +464,8 @@ impl Talk {
                     (seen, moved) = (core.tracker.rev, Some(Instant::now()));
                 }
             }
-            let settled = moved.is_some_and(|at: Instant| at.elapsed() >= SHOWN);
-            if settled || start.elapsed() >= SLOW {
+            let settled = moved.is_some_and(|at: Instant| at.elapsed() >= still);
+            if settled || start.elapsed() >= slow {
                 return None;
             }
             std::thread::sleep(POLL);
@@ -447,7 +488,7 @@ impl Talk {
         let feature = self.default_act("act.send")?;
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
-        let view = (self.judge(&session, &plugin, JUDGE, |_| true)).ok_or_else(not_seen)?;
+        let view = self.now(&session, &plugin).ok_or_else(not_seen)?;
         let view = self.at_input(&session, &plugin, view)?;
         self.clear(&session, &plugin, view.draft, feature.clear)?;
 
@@ -548,7 +589,7 @@ impl Talk {
         let key = (feature.keys.first().cloned()).unwrap_or_else(|| "esc".to_string());
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
-        let view = (self.judge(&session, &plugin, JUDGE, |_| true))
+        let view = (self.now(&session, &plugin))
             .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
         let view = self.at_input(&session, &plugin, view)?;
         if view.busy != Tri::Yes {
@@ -595,7 +636,8 @@ impl Talk {
             let card = core.state.asks.iter().find(|one| one.id == ask);
             card.and_then(|card| super::choice_of(card, choice).cloned())
         };
-        let mut view = (self.judge(&session, &plugin, JUDGE, |_| true))
+        let mut view = (self.now(&session, &plugin))
+            .filter(|view| view.ask.state != Presence::Unknown)
             .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
         let current = |view: &View| {
             let core = self.core();
@@ -645,7 +687,7 @@ impl Talk {
                     .map(|_| true),
                 false => (self.reply(&session, &plugin, &view, answers)).map(|()| false),
             };
-            self.shown();
+            self.shown(&session, &plugin);
             self.nudge();
             return done;
         }
@@ -670,7 +712,7 @@ impl Talk {
         };
         let done = (self.choose(&session, &plugin, &view, choice))
             .and_then(|after| self.settle(&session, &plugin, mine, declined, &after));
-        let asked = self.shown();
+        let asked = self.shown(&session, &plugin);
         done?;
         if let Some((id, value)) = option {
             // 程序再问一句的，答了才知道换没换成
@@ -847,8 +889,10 @@ impl Talk {
         // 关掉对话框：有的先退回上一层（Claude Code 的 `/config` 第一次是离开搜索），还开着就再按
         if asked.kind == "dialog" && found.kind == "cancel" && !found.key.is_empty() {
             for _ in 0..CLOSES {
+                let from = self.core().tracker.rev;
                 session.keys(std::slice::from_ref(&found.key))?;
-                let closed = self.judge(session, plugin, CLOSED, |view| {
+                // 屏幕没动的是程序忙着，不急着再按：多按的会落进输入框
+                let closed = self.wait(session, plugin, from, (SHOWN, CLOSED), |view| {
                     view.ask.state != Presence::Present || view.ask.mark != asked.mark
                 });
                 if let Some(view) = closed {
@@ -893,13 +937,23 @@ impl Talk {
     }
 
     /// kuaid 自己写完了：屏幕上现在的样子给人看。返回程序是不是在问。
-    fn shown(&self) -> bool {
-        let mut core = self.core();
-        core.driving = false;
-        if let Some(view) = core.view.clone() {
-            self.asking(&mut core, &view, false);
+    fn shown(&self, session: &Session, plugin: &Arc<Running>) -> bool {
+        let settled = {
+            let mut core = self.core();
+            core.driving = false;
+            // 操作时认的，可能只画了一半（见 [`super::STEADY`]）：没看清的、提问变了的再看一遍
+            let view = core.view.clone().filter(|view| !core.half && known(view));
+            let view = view.filter(|view| core.turned(view).is_none());
+            match &view {
+                Some(view) => self.asking(&mut core, view, false),
+                None => core.view_rev = 0,
+            }
+            view.is_some()
+        };
+        if !settled {
+            self.now(session, plugin);
         }
-        !core.ask_id.is_empty()
+        !self.core().ask_id.is_empty()
     }
 
     /// 把提问里指着的那一项挪到 `choice`：按一下看一眼，挪到了才回来，给那一屏。
@@ -979,9 +1033,11 @@ impl Talk {
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
         self.core().driving = true;
-        let done = self.drive(&session, &plugin, &feature, id, value);
+        let mut tall = None;
+        let done = self.drive(&session, &plugin, &feature, (id, value), &mut tall);
         // 换完程序再问一句的（换模型要重读对话）：这时才给人看，答了才知道换没换成
-        let asked = self.shown();
+        let asked = self.shown(&session, &plugin);
+        drop(tall);
         if done.is_ok() {
             match asked {
                 true => self.core().pending = Some((id.to_string(), value.to_string())),
@@ -991,18 +1047,19 @@ impl Talk {
         done
     }
 
-    fn drive(
+    /// `tall`：临时改高了的话，由调用的改回去。
+    fn drive<'a>(
         &self,
-        session: &Arc<Session>,
+        session: &'a Arc<Session>,
         plugin: &Arc<Running>,
         feature: &Feature,
-        id: &str,
-        value: &str,
+        (id, value): (&str, &str),
+        tall: &mut Option<Stretch<'a>>,
     ) -> Result<()> {
         let unable = || unsure(tr("未能更换，请切换到终端"));
         let open = feature.open.clone().ok_or_else(unable)?;
         let clear = (self.default_act("act.send").ok()).and_then(|feature| feature.clear);
-        let view = (self.judge(session, plugin, JUDGE, |_| true))
+        let view = (self.now(session, plugin))
             .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
         let view = self.at_input(session, plugin, view)?;
         if view.busy == Tri::Yes {
@@ -1011,9 +1068,8 @@ impl Talk {
         // 屏幕矮的时候面板画不全：这一段临时改高
         let cramped = (self.core().tracker.shot.as_ref())
             .is_some_and(|shot| shot.alt && shot.size.rows < CRAMPED);
-        let tall = cramped.then(|| session.stretch(super::TALL, true).ok());
-        if let Some(Some(tall)) = &tall {
-            tall.drawn();
+        if cramped && let Ok(higher) = session.stretch(super::TALL, true) {
+            tall.insert(higher).drawn();
         }
         self.clear(session, plugin, view.draft, clear)?;
         self.enter(session, plugin, &open, false, None)?;
@@ -1095,22 +1151,25 @@ impl Talk {
             }
             seen.push(at.id.clone());
             let place = |pick: &dyn Fn(&PanelOption) -> bool| panel.options.iter().position(pick);
-            let back = match (place(&|one| fits(one, value)), place(&|one| one.pointed)) {
-                (Some(want), Some(now)) => want < now,
-                _ => false,
-            };
+            let want = place(&|one| fits(one, value));
+            let back = (want.zip(place(&|one| one.pointed))).is_some_and(|(want, now)| want < now);
             let key = match back {
                 true => &panel.prev,
                 false => &panel.next,
             };
+            // 按了不动：看得见要的那项，是程序忙着，多等一会儿；看不见的是到头了
+            let slow = if want.is_some() { SLOW } else { SHOWN };
+            let from = self.core().tracker.rev;
             session.keys(std::slice::from_ref(key))?;
-            let moved = self.judge(session, plugin, SHOWN, |view| {
+            let moved = self.wait(session, plugin, from, (slow, SHOWN), |view| {
                 shown(view)
                     .is_none_or(|panel| pointed(&panel).map(|one| one.id) != Some(at.id.clone()))
             });
-            // 按了不动：到头了
             let Some(next) = moved else {
-                break;
+                match want {
+                    Some(_) => return Err(close(unable())),
+                    None => break,
+                }
             };
             panel = shown(&next).ok_or_else(|| close(unable()))?;
         }
@@ -1148,7 +1207,7 @@ impl Talk {
         };
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
-        let mut view = (self.judge(&session, &plugin, JUDGE, |_| true))
+        let mut view = (self.now(&session, &plugin))
             .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
         view = self.at_input(&session, &plugin, view)?;
         let mut seen: Vec<Option<String>> = Vec::new();

@@ -227,6 +227,16 @@ impl Activity {
     }
 }
 
+/// 认画面用的一屏（[`Session::seen`]）。
+pub(crate) struct Seen {
+    pub shot: screen::Shot,
+    /// 程序照现在的大小画好了（见 [`State::drawn`]）
+    pub drawn: bool,
+    /// 什么时候的，程序在那以前最近一次输出（没输出过的是 None）
+    pub at: Moment,
+    pub heard: Option<Moment>,
+}
+
 /// 伪终端那一层。
 pub trait Backend: Send + Sync {
     /// 会话建好、第一个客户端接上以后调用一次：开始把程序的输出交给 [`Session::output`]，
@@ -391,8 +401,12 @@ struct State {
     held: Option<Held>,
     /// 临时改高了（见 [`tall`]）
     tall: Option<tall::Tall>,
+    /// 下一次临时改高取单数行还是双数行
+    odd: bool,
     /// 最近一次变大小（见 [`State::drawn`]）
     sized: Option<tall::Sized>,
+    /// 程序最近一次输出
+    heard: Option<Moment>,
     /// 最近一次有客户端敲键、改大小的时候（终端自己的应答不算）
     touched: Option<Moment>,
 }
@@ -430,7 +444,7 @@ impl State {
         }
         let base = self.held.take()?.base;
         (self.exit.is_none() && self.screen.size() != base).then(|| {
-            self.set_size(base, now);
+            self.set_size(base, None, now);
             base
         })
     }
@@ -483,6 +497,7 @@ impl Session {
         let state = &mut *guard;
         let reply = state.screen.advance(bytes);
         let now = Moment::now();
+        state.heard = Some(now);
         if let Some(sized) = state.sized.as_mut() {
             sized.heard = Some(now);
         }
@@ -799,6 +814,9 @@ impl Session {
         if bytes.contains(&b'\r') {
             state.asked = Some(Moment::now());
         }
+        if let Some(tall) = &mut state.tall {
+            tall.typed();
+        }
         state.hook = crate::hooks::typed(state.hook, &bytes, Moment::now());
         if bytes == b"\r"
             && let Some((text, continued)) = state.screen.entered()
@@ -947,7 +965,7 @@ impl Session {
         });
         if state.screen.size() != size {
             state.touched = Some(now);
-            state.set_size(size, now);
+            state.set_size(size, None, now);
             self.backend.resize(size);
         }
     }
@@ -1273,11 +1291,11 @@ impl Session {
 
     /// 认画面用的一屏（见 `crate::native`）。程序结束了、休眠的没有。
     pub(crate) fn shot(&self) -> Option<screen::Shot> {
-        self.seen().map(|(shot, _)| shot)
+        self.seen().map(|seen| seen.shot)
     }
 
-    /// [`Self::shot`]，和程序照现在的大小画好了没有（见 [`State::drawn`]）。
-    pub(crate) fn seen(&self) -> Option<(screen::Shot, bool)> {
+    /// [`Self::shot`]，和它信不信得过。
+    pub(crate) fn seen(&self) -> Option<Seen> {
         if self.asleep.is_some() {
             return None;
         }
@@ -1286,7 +1304,12 @@ impl Session {
             return None;
         }
         state.screen.flush_sync();
-        Some((state.screen.shot()?, state.drawn()))
+        Some(Seen {
+            at: Moment::now(),
+            heard: state.heard,
+            shot: state.screen.shot()?,
+            drawn: state.drawn(),
+        })
     }
 
     /// 屏幕上面滚出去的最后 `count` 行（见 [`screen::Screen::above`]）。
@@ -2147,7 +2170,9 @@ impl Registry {
                 turn: None,
                 held: None,
                 tall: None,
+                odd: false,
                 sized: None,
+                heard: None,
                 touched: None,
             }),
             registry: Arc::downgrade(&self.0),
@@ -2587,7 +2612,9 @@ impl Registry {
                 turn: None,
                 held: None,
                 tall: None,
+                odd: false,
                 sized: None,
+                heard: None,
                 touched: None,
             }),
             registry: Arc::downgrade(&self.0),

@@ -272,11 +272,14 @@ mod tests {
         let header = asked.recv().unwrap();
         let sent = header.strip_prefix("Basic ").unwrap();
         assert_eq!(fr_core::b64::decode(sent).unwrap(), b"me:to@ken");
-        // 没给登录的马上失败，不等人
-        let since = std::time::Instant::now();
-        assert!(fetch(&url, "", &dir.0).is_err());
-        assert!(remote_head(&url, "", &dir.0).is_err());
-        assert!(since.elapsed() < Duration::from_secs(15));
+        // 没给登录的自己失败，不等人
+        let late = tr("git 未在时限内完成");
+        let Err(err) = fetch(&url, "", &dir.0) else {
+            panic!("取到了");
+        };
+        assert!(!err.contains(late), "{err}");
+        let err = remote_head(&url, "", &dir.0).unwrap_err();
+        assert!(!err.contains(late), "{err}");
         // 没取成的不留下东西
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
         let _ = std::fs::remove_file(dir.0.with_extension("gitconfig"));
