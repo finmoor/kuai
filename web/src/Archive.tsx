@@ -259,6 +259,7 @@ function ArchiveList() {
                       {row.resume && (
                         <button
                           class="btn bsm pri"
+                          disabled={resuming.value}
                           onClick={(event) => {
                             event.stopPropagation();
                             void resume(row);
@@ -399,10 +400,11 @@ function Banner(props: { row: ArchivedRow }) {
       {row.resume && (
         <button
           class="btn bsm pri"
-          disabled={Boolean(lack)}
+          disabled={Boolean(lack) || resuming.value}
           title={lack?.text || (row.runner ? tf("在「{place}」中新建会话并继续对话", { place: row.runner.tip }) : t("在原目录新建会话并继续对话"))}
           onClick={() => void resume(row)}
         >
+          {resuming.value && <i class="spin sm" />}
           {t("继续对话")}
         </button>
       )}

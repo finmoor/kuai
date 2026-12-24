@@ -117,26 +117,27 @@ fn 连上再接入_先在原来的画面上问密码() {
     std::fs::write(ssh.with_extension("password"), "jump-pw").unwrap();
     let exe = home.exe.to_string_lossy().into_owned();
     let connect = [&exe[..], "ssh", "connect", "跳板", "--attach"];
-    let term = home.kuai(&[&["session", "new", "-q", "--"][..], &connect].concat());
-    let screen = || home.kuai(&["session", "capture", &term, "--area", "screen"]);
-    let shows = |text: &str| {
-        let seen = || screen().contains(text).then_some(());
-        home.wait_or(text, seen, screen);
+    let connect = || home.kuai(&[&["session", "new", "-q", "--"][..], &connect].concat());
+    let screen = |term: &str| home.kuai(&["session", "capture", term, "--area", "screen"]);
+    let term = connect();
+    let shows = |term: &str, text: &str| {
+        let seen = || screen(term).contains(text).then_some(());
+        home.wait_or(text, seen, || screen(term));
     };
     let send = |text: &str| {
         home.kuai(&["session", "send", &term, text, "--enter", "--no-paste"]);
     };
-    shows("password:");
+    shows(&term, "password:");
     send("jump-pw");
-    shows("inside$");
+    shows(&term, "inside$");
     send("hi");
-    shows("ran hi");
-    assert!(!screen().contains("jump-pw"));
+    shows(&term, "ran hi");
+    assert!(!screen(&term).contains("jump-pw"));
     home.kuai(&["session", "keys", &term, "Ctrl+]"]);
-    shows("已断开与");
+    shows(&term, "已断开与");
 
     // 登录不上的说原因，不停在空的画面上
     std::fs::write(ssh.with_extension("deny"), "").unwrap();
-    home.kuai(&["session", "keys", &term, "Up", "Enter"]);
-    shows("连接失败：ops@jump: Permission denied (publickey).");
+    let why = "连接失败：ops@jump: Permission denied (publickey).";
+    shows(&connect(), why);
 }

@@ -91,9 +91,14 @@ fn shell_启动得慢_第一句话只交一遍_重新启动不再输入一遍() 
     }
     let Some(starts) = Starts::new() else { return };
     let home = &starts.home;
-    // 先跑一个外部命令，再由 shell 自己忙一阵：比「没起来」等得久
+    // 先跑一个外部命令，再由 shell 自己忙一阵：比「没起来」等得久。Linux 上开的是登录 shell，不读
+    // `--rcfile`
     let slow = "printf '> '\nsleep 1\nend=$((SECONDS+13))\nwhile [ $SECONDS -lt $end ]; do :; done\nPS1='$ '\n";
-    let rc = home.write("slow.rc", slow);
+    let rc = match cfg!(windows) {
+        true => "slow.rc",
+        false => ".bash_profile",
+    };
+    let rc = home.write(rc, slow);
     let command = starts.command.replace('\\', "/");
     let open = json!({
         "agent": "claude", "command": command, "cwd": starts.code, "key": "慢",
