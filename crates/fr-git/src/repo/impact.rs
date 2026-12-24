@@ -219,7 +219,11 @@ pub(super) fn rows_box(rows: &[Row], cx: &App) -> Div {
     let warning = theme.warning;
     let rows = rows.iter().map(|row| {
         let commits = row.commits.iter().take(MAX_LISTED).map(|commit| {
+            let short: String = commit.id.chars().take(8).collect();
             h_flex()
+                .id(SharedString::from(format!("impact-{}", commit.id)))
+                .aria_label(format!("{short} {}", commit.subject))
+                .test_support()
                 .gap(px(6.))
                 .min_w_0()
                 .text_xs()
@@ -228,7 +232,7 @@ pub(super) fn rows_box(rows: &[Row], cx: &App) -> Div {
                         .flex_none()
                         .font_family(fr_ui::fonts::mono())
                         .text_color(muted)
-                        .child(commit.id.chars().take(8).collect::<String>()),
+                        .child(short),
                 )
                 .child(
                     div()
