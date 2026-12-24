@@ -425,6 +425,23 @@ fn 在等人批准什么_照记录里的那一条_对不上的说不准() {
     assert_eq!(one.what, Wanted::Unclear);
     let one = ask(&stage, "Bash command", &["Build"], &["cargo build", "…"]);
     assert_eq!(one.what, Wanted::Unclear);
+    // 一个词折成两截的，也可能是它自己在那里换了行：说不准。记录里写了就照原文
+    let cut = [
+        format!("curl -sO https://example.com/{}", "a".repeat(67)),
+        "b".repeat(12),
+    ];
+    let lines: Vec<&str> = cut.iter().map(String::as_str).collect();
+    let one = ask(&stage, "Bash command", &["Download"], &lines);
+    assert_eq!(one.what, Wanted::Unclear);
+    stage.record(
+        FIRST,
+        json!({"type": "assistant", "uuid": "a2", "parentUuid": "a1",
+        "message": {"role": "assistant", "model": "claude-opus-5-5", "content": [
+            {"type": "tool_use", "id": "t3", "name": "Bash",
+                "input": {"command": cut.concat(), "description": "Download"}}]}}),
+    );
+    let one = ask(&stage, "Bash command", &["Download"], &lines);
+    assert_eq!(one.what, line(&cut.concat()));
 
     // 改文件只认记录里的
     let one = ask(&stage, "Edit file", &["src/main.rs"], &["1 -a", "1 +b"]);

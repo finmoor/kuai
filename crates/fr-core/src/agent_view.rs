@@ -830,6 +830,20 @@ pub fn wanted_text(body: &Body) -> Option<(&str, bool)> {
     }
 }
 
+/// 问的不是做不做那一条，是另一件事（程序只给了个名字，范围写在说明里）：这句话怎么问。
+pub fn aside(ask: &Ask) -> Option<&'static str> {
+    let AskKind::Approve { title, .. } = &ask.kind else {
+        return None;
+    };
+    match title.as_str() {
+        "permissions" => Some(tr("允许授予额外权限？")),
+        "external_directory" => Some(tr("允许访问项目外的目录？")),
+        // 同一个调用接连做了几次
+        "doom_loop" => Some(tr("允许继续重复相同的操作？")),
+        _ => None,
+    }
+}
+
 /// 一步的几行写法要的：所有条目、工作目录（路径写成相对的）、在等确认的那一条的编号（没有是空的）。
 #[derive(Clone, Copy)]
 pub struct Ctx<'a> {
@@ -1178,6 +1192,9 @@ impl Ctx<'_> {
 
     /// 在等确认的事，写在「等待确认 · 」后面：运行什么、改哪个文件。
     pub fn ask_doing(&self, ask: &Ask) -> Option<String> {
+        if aside(ask).is_some() {
+            return None;
+        }
         match self.wanted(ask)? {
             body if let Some(command) = command_of(body) => Some(tf!(
                 "运行 {command}",
@@ -1212,6 +1229,9 @@ impl Ctx<'_> {
             }
             _ => {}
         }
+        if let Some(said) = aside(ask) {
+            return said.to_string();
+        }
         match self.wanted(ask) {
             Some(body) if command_of(body).is_some() => tr("允许运行命令？").to_string(),
             Some(Body::Edit { files, .. }) => match files.as_slice() {
@@ -1232,10 +1252,6 @@ impl Ctx<'_> {
             }) => tr("允许访问网页？").to_string(),
             Some(Body::Tool { name, .. }) => tf!("允许调用 {name}？", name = tool_name(name)),
             _ => match &ask.kind {
-                // Codex 要额外的权限（范围写在说明里）
-                AskKind::Approve { title, .. } if title == "permissions" => {
-                    tr("允许授予额外权限？").to_string()
-                }
                 // 程序问的是整句话
                 AskKind::Approve { title, .. } if title.ends_with(['?', '？']) => title.clone(),
                 AskKind::Approve { title, .. } if !title.is_empty() => {
@@ -1246,15 +1262,31 @@ impl Ctx<'_> {
         }
     }
 
-    /// 程序给的说明，去掉只是重复要确认的路径、命令的（不用再写一遍）。
+    /// 程序给的说明，去掉只是重复要确认的路径、命令的（不用再写一遍）；命令不在会话的目录里运行的，先写在哪。
     pub fn told(&self, ask: &Ask, detail: &str) -> String {
-        if self.repeats(ask, detail) {
-            return String::new();
+        let mut kept: Vec<&str> = Vec::new();
+        if !self.repeats(ask, detail) {
+            let lines = detail.trim().lines();
+            kept.extend(lines.filter(|line| line.trim().is_empty() || !self.repeats(ask, line)));
         }
-        let kept: Vec<&str> = (detail.trim().lines())
-            .filter(|line| line.trim().is_empty() || !self.repeats(ask, line))
-            .collect();
-        kept.join("\n").trim().to_string()
+        let (place, kept) = (self.elsewhere(ask).unwrap_or_default(), kept.join("\n"));
+        [place.as_str(), kept.trim()].join("\n").trim().to_string()
+    }
+
+    /// 命令不在会话的目录里运行的，一句话写明在哪。
+    fn elsewhere(&self, ask: &Ask) -> Option<String> {
+        let Some(Body::Command { cwd, .. }) = self.wanted(ask) else {
+            return None;
+        };
+        let plain = |path: &str| {
+            let path = crate::dir::forward_slashes(path);
+            match crate::dir::is_windows_path(&path) {
+                true => path.trim_end_matches('/').to_lowercase(),
+                false => path.trim_end_matches('/').to_string(),
+            }
+        };
+        let here = matches!(cwd.as_str(), "" | "." | "./") || plain(cwd) == plain(self.cwd);
+        (!here).then(|| tf!("在 {dir} 中运行", dir = short_path(cwd, self.cwd)))
     }
 
     fn repeats(&self, ask: &Ask, detail: &str) -> bool {
@@ -1670,6 +1702,27 @@ mod tests {
         );
         assert_eq!(ctx.waiting_line(0).target, "cat README.md");
         assert_eq!(command_of(&items[0].body), Some("cat README.md"));
+        // 不在会话的目录里运行的写明在哪
+        let there = |cwd: &str, detail: &str| {
+            let command = Body::Command {
+                command: "cat README.md".into(),
+                cwd: cwd.into(),
+                detail: String::new(),
+                output: String::new(),
+                exit: None,
+                background: false,
+            };
+            let ask = Ask {
+                item: String::new(),
+                what: Some(Box::new(command)),
+                ..ask.clone()
+            };
+            ctx.told(&ask, detail)
+        };
+        assert_eq!(there("/w/", "cat README.md"), "");
+        assert_eq!(there(".", "cat README.md"), "");
+        assert_eq!(there("/w/web", "cat README.md"), "在 web 中运行");
+        assert_eq!(there("/other", "看一下"), "在 /other 中运行\n看一下");
         // 让人选一样的（登录、打开链接）：标题照原样写，不套「允许…？」
         let login = Ask {
             id: "login-1".into(),

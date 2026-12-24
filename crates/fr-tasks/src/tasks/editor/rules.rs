@@ -1,7 +1,8 @@
 //! 「运行规则」一页：等不等、重试几次、哪些自动回答。只有 AI 程序会问人、有额度。
 
-use fr_core::i18n::{tr, trc};
+use fr_core::i18n::{sentences, tr, trc};
 use fr_core::rules::{Do, On, Rule};
+use fr_core::tf;
 use fr_front::task_edit::{AskChoice, RulesDraft, Unit, asks};
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
@@ -233,7 +234,13 @@ impl TaskEditor {
             false => tr("保留输出"),
         };
         if ai && self.stays(cx) {
-            let said = tr("回答完闲置 10 分钟后结束程序，仅保留最终画面，可在运行记录中继续对话。");
+            let mut said =
+                tr("回答完闲置 10 分钟后结束程序，仅保留最终画面，可在运行记录中继续对话。")
+                    .to_string();
+            if self.keep > 0 {
+                let kept = tf!("等待回答的最多保留 {n} 个，较早的将结束。", n = self.keep);
+                said = sentences([said.as_str(), kept.as_str()]);
+            }
             let said = Self::note(said, cx).flex_1().min_w_0().py(px(3.));
             let said = said.into_any_element();
             return Self::line(label, said, None, cx);
@@ -291,7 +298,7 @@ impl TaskEditor {
                     .gap(px(6.))
                     .child(Self::label(tr("自动回答"), cx).flex_none())
                     .when(!rows.is_empty(), |row| {
-                        let note = tr("自上而下匹配；均未匹配时等待回答");
+                        let note = tr("「拒绝」优先，其余自上而下匹配；均未匹配时等待回答");
                         row.child(
                             ui::clipped("task-answers-note", note)
                                 .flex_shrink(1.)

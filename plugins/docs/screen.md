@@ -196,11 +196,13 @@ serve({
 
 | `about` | |
 |---|---|
-| `command` | 运行命令：`body` 是命令，程序照窗口宽度折开的接回一行 |
+| `command` | 运行命令：`body` 是命令，程序照窗口宽度折开的接回一行。不在会话的目录里运行的，目录写进 `cwd` |
 | `edit` | 改文件：`detail` 第一行是文件。记录里要做完才写的，改动放进 `files`，写法同记录条目 `edit` 的 `files` |
 | `web` | 访问网址 |
 | `tool` | 调工具：`title` 是工具，MCP 的写 `mcp__<服务>__<工具>`；`body` 是参数，一行一个 |
 
+- `title` 写成 `permissions`（要额外的权限）、`external_directory`（去项目外的目录）、`doom_loop`（反复做同一件事）的，问的不是做不做 `item` 那一条：各端照自己的语言问，范围写在 `detail`，定时任务不照规则替人答。
+- `guess`：`body` 是照屏幕拼的，和原文可能有出入（折行的地方分不清是不是它自己换的行），或者不知道命令在哪个目录里运行。记录里也没有这一条的，定时任务不照规则替人答。
 - `choices` 照屏幕上的先后。`id` 自己定；`key` 是按哪个键选它；`selected` 是指着的那一项；`checked` 勾上了；`hint` 是写在后面的说明；`current` 是现在用着的（`label` 里去掉打的勾、`(current)`）；`scope` 是「以后不再询问」放开到什么范围。
 - 选项的 `kind`：`allow` 允许、`session` 本会话不再询问、`always` 一直不再询问、`deny` 拒绝、`abort` 拒绝并停下、`cancel` 关掉、`other` 别的。`question`、`plan` 里另有 `text`（指着它能自己写，`label` 是已经写的字）和 `submit`（多选的「交」）。
 - 有的选项没有自己的键，写 `nav`：挪动的 `prev`、`next`，确认的 `confirm`，勾选的 `toggle`。

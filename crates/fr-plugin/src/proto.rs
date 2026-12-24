@@ -530,6 +530,10 @@ pub struct TriggerFired {
     /// 一句原因，写进运行记录（「src/main.rs 有改动」）
     #[serde(default)]
     pub summary: String,
+    /// 最近一次改动是什么时候（1970 年以来的毫秒）：落在这个任务上一次运行期间的，算它自己改的，不再
+    /// 运行。不知道的不写
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
 }
 
 /// 通知 `trigger.state`（插件发给 kuaid）：盯着的这一个出了问题（远程连不上、目录没了），任务里写着
@@ -2017,6 +2021,13 @@ pub struct AskView {
     /// 要改的文件和改动，各端画成对比。记录里做完才写、屏幕上又画不全的才给
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<fr_core::agent::FileEdit>,
+    /// 命令在哪个目录里运行：就在会话的目录里的不写
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cwd: String,
+    /// `body` 是照屏幕拼的，和原文可能有出入，或者不知道命令在哪个目录里运行。记录里也没有这一条的，定时任务
+    /// 不替人答
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guess: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<AskChoice>,
     /// 没有 `key` 的选项怎么选

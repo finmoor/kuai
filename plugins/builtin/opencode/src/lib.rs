@@ -926,5 +926,14 @@ mod tests {
         assert_eq!(ids, ["allow", "always", "deny"]);
         assert_eq!(ask.choices[1].scope, "rm *");
         assert_eq!(ask.item, "call_9");
+        // 去项目外的目录、反复做同一件事也问，带着同一个调用的编号：照名字分得开
+        let ask = ask_of(
+            &json!({"id": "per_2", "sessionID": "ses_1", "action": "external_directory",
+            "resources": ["/srv/other/*"], "save": ["/srv/other/*"], "source": {"id": "call_9"}}),
+        );
+        assert_eq!(
+            (ask.title.as_str(), ask.detail.as_str(), ask.item.as_str()),
+            ("external_directory", "/srv/other/*", "call_9")
+        );
     }
 }

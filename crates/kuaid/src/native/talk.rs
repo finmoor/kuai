@@ -2072,6 +2072,14 @@ impl Talk {
             AskKind::Question { .. } => Wanted::Question,
             _ => ctx.wanted(&ask).map_or(Wanted::Unclear, wanted),
         };
+        // 照屏幕拼的，和原文可能有出入；问的不是做不做那一条（项目外的目录让不让去）
+        let guess = ask.item.is_empty()
+            && ask.id == core.ask_id
+            && core.view.as_ref().is_some_and(|view| view.ask.guess);
+        let what = match guess || fr_core::agent_view::aside(&ask).is_some() {
+            true => Wanted::Unclear,
+            false => what,
+        };
         let title = (ctx.ask_doing(&ask)).unwrap_or_else(|| ctx.ask_title(&ask));
         Some(Pending { ask, what, title })
     }
@@ -2520,7 +2528,7 @@ pub(super) fn subject(view: &AskView, items: &[Item]) -> (String, Option<Body>) 
             };
             let own = || Body::Command {
                 command: body.clone(),
-                cwd: String::new(),
+                cwd: view.cwd.clone(),
                 detail: String::new(),
                 output: String::new(),
                 exit: None,
