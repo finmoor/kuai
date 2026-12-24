@@ -59,6 +59,8 @@ export interface RulesDraft {
 /** 表单里填的（核心的 `task_form::Draft`）。 */
 export interface Draft {
   id: string;
+  /** 复制的是哪个任务（它的预设删了时还认得） */
+  copy: string;
   name: string;
   prompt: string;
   repo: string;

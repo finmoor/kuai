@@ -239,6 +239,7 @@ serve({
 }, {
   start: async () => {},                   // 握手前先做的：起本机的服务。抛错就是起不来
   on: { "session.close": ({ at }) => {} },  // kuaid 发的通知
+  closing: () => {},                       // 要停了：还攒着没说、没存的，半秒内做完
   lanes: { watch: 1, act: 1 },             // 各道一次只做一件；不写同时 4 件
 });
 ```
@@ -257,7 +258,7 @@ serve({
 | `pages({编号: {show, actions, every, close}})` | 页面、面板，见 [page.md](page.md#消息) |
 | `webPage(handler, {height, socket})` | 开一个网页，见[下面](#给一个网页) |
 | `webSocket(req, socket, head)` | 接下网页来的 WebSocket，见[下面](#给一个网页) |
-| `fired(key, summary)`、`trouble(key, err)` | 触发器该运行了；盯不了了（好了再叫一次，不带 `err`） |
+| `fired(key, summary, at)`、`trouble(key, err)` | 触发器该运行了；盯不了了（好了再叫一次，不带 `err`） |
 | `output(key, text)` | 任务步骤的输出，接在后面 |
 | `dirty(at)` | 记录变了 |
 | `ask(method, params, ms)`、`notify(method, params)` | 别的请求、通知 |
@@ -287,6 +288,7 @@ serve(
     {"command.run": run},             # 方法名 → 函数。没东西可回就不回
     start=lambda init: log("启动"),    # 握手前先做的：起本机的服务。抛错就是起不来
     on={"session.close": lambda params: None},  # kuaid 发的通知，照先后一条条做
+    closing=lambda: None,             # 要停了：还攒着没说、没存的，半秒内做完
     lanes={"watch": 1, "act": 1},     # 各道一次只做一件；不写同时 4 件，各在各的线程里
 )
 ```
@@ -295,7 +297,7 @@ serve(
 
 | | |
 |---|---|
-| `settings`、`PROTOCOL`、`sessions()`、`notice({…})`、`fired(key, summary)`、`trouble(key, err)`、`output(key, text)`、`dirty(at)`、`notify(method, params)` | 一样 |
+| `settings`、`PROTOCOL`、`sessions()`、`notice({…})`、`fired(key, summary, at)`、`trouble(key, err)`、`output(key, text)`、`dirty(at)`、`notify(method, params)` | 一样 |
 | `fail(message, code, en, retry)`、`codes` | 拿去 `raise`。要接住的接 `Failure`，有 `code`、`en` |
 | `log(…)` | 写日志。`print`、起的子程序打印的也到日志里 |
 | `ask_user(by, {…})`、`progress(by, {…})` | 问用户，回各格的值；做到哪了 |

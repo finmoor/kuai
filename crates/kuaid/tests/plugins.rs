@@ -24,6 +24,8 @@ mod commands;
 mod compare;
 #[path = "plugins/docs.rs"]
 mod docs;
+#[path = "plugins/ends.rs"]
+mod ends;
 #[path = "plugins/forge.rs"]
 mod forge;
 #[path = "plugins/library.rs"]

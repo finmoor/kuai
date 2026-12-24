@@ -28,9 +28,19 @@ const HALT_WAIT: Duration = Duration::from_secs(4);
 /// 一句结果最多几个字
 const MESSAGE: usize = 200;
 
-/// 在做步骤的运行：运行记录编号 → 叫它停手。
+/// 在启动、在做步骤的运行：运行记录编号 → 怎么叫它停手。
 #[derive(Clone, Default)]
-pub(super) struct Going(Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>);
+pub(super) struct Going(Arc<Mutex<HashMap<String, Doing>>>);
+
+#[derive(Default)]
+struct Doing {
+    /// 停手：取消了，或者常驻进程要退出、换成新程序
+    stop: Arc<AtomicBool>,
+    /// 取消了
+    off: bool,
+    /// 主体已经开了，取消不了了
+    late: bool,
+}
 
 /// 占着的一个，丢掉就是做完了。
 pub(super) struct Turn {
@@ -44,6 +54,21 @@ impl Turn {
         self.stop.load(Ordering::SeqCst)
     }
 
+    /// 取消了。停手了不一定是：常驻进程要退出、换成新程序时也停手。
+    pub(super) fn cancelled(&self) -> bool {
+        (self.going.0.locked().get(&self.run)).is_some_and(|doing| doing.off)
+    }
+
+    /// 主体开好了，从这时起取消不了；已经取消了的是 false。
+    pub(super) fn seal(&self) -> bool {
+        let mut all = self.going.0.locked();
+        let Some(doing) = all.get_mut(&self.run) else {
+            return true;
+        };
+        doing.late = !doing.off;
+        doing.late
+    }
+
     /// 让开，等到 `held` 不成立了再占回来。
     fn rest(&self, held: impl Fn() -> bool) {
         self.going.0.locked().remove(&self.run);
@@ -51,7 +76,11 @@ impl Turn {
             std::thread::sleep(Duration::from_millis(100));
         }
         self.stop.store(false, Ordering::SeqCst);
-        (self.going.0.locked()).insert(self.run.clone(), self.stop.clone());
+        let doing = Doing {
+            stop: self.stop.clone(),
+            ..Default::default()
+        };
+        self.going.0.locked().insert(self.run.clone(), doing);
     }
 }
 
@@ -68,8 +97,9 @@ impl Going {
         if all.contains_key(run) {
             return None;
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        all.insert(run.to_string(), stop.clone());
+        let doing = Doing::default();
+        let stop = doing.stop.clone();
+        all.insert(run.to_string(), doing);
         Some(Turn {
             going: self.clone(),
             run: run.to_string(),
@@ -77,19 +107,26 @@ impl Going {
         })
     }
 
-    /// `runs` 里的不再做。返回有没有在做的。
-    pub(super) fn stop(&self, runs: impl Fn(&str) -> bool) -> bool {
-        let all = self.0.locked();
+    /// `runs` 里的不做了。返回有没有取消得了的。
+    pub(super) fn cancel(&self, runs: impl Fn(&str) -> bool) -> bool {
         let mut any = false;
-        for (_, stop) in all.iter().filter(|(run, _)| runs(run)) {
-            any = true;
-            stop.store(true, Ordering::SeqCst);
+        for (run, doing) in self.0.locked().iter_mut() {
+            if runs(run) && !doing.late {
+                any = true;
+                doing.off = true;
+                doing.stop.store(true, Ordering::SeqCst);
+            }
         }
         any
     }
 
-    fn busy(&self) -> bool {
-        !self.0.locked().is_empty()
+    /// 都先停手。返回有没有在做的。
+    fn halt(&self) -> bool {
+        let all = self.0.locked();
+        for doing in all.values() {
+            doing.stop.store(true, Ordering::SeqCst);
+        }
+        !all.is_empty()
     }
 }
 
@@ -271,9 +308,10 @@ impl Tasks {
                     false => self.step(&site, &task.before[ix], &log),
                 };
                 match did {
+                    Did::Halted if turn.cancelled() => break did,
                     Did::Halted if self.halted() && shown => return Before::Left,
                     // 没记下的：退出了由下一个常驻进程重新排，没换成的重做这一步
-                    Did::Halted if self.halted() => turn.rest(|| self.halted()),
+                    Did::Halted => turn.rest(|| self.halted()),
                     did => break did,
                 }
             };
@@ -322,7 +360,7 @@ impl Tasks {
                 self.show(run, &env);
             }
         }
-        if turn.stopped() && !self.halted() {
+        if turn.cancelled() {
             run.outcome = Outcome::Skipped;
             run.reason = tr("已取消").to_string();
             return Before::Over;
@@ -330,11 +368,13 @@ impl Tasks {
         Before::Go(env)
     }
 
-    /// 步骤以外的按现在的任务来（[`Self::recheck`]）。不该运行了的记进 `run`，返回 false。
+    /// 步骤以外的按现在的任务来（[`Self::recheck`]），在哪个仓库运行照开始时的：前面的步骤是在那里做的。不该
+    /// 运行了的记进 `run`，返回 false。
     fn catch_up(&self, task: &mut Task, run: &mut Run) -> bool {
         match self.recheck(task, run.trigger) {
             Ok(now) => {
                 *task = Task {
+                    repo: std::mem::take(&mut task.repo),
                     before: std::mem::take(&mut task.before),
                     after: std::mem::take(&mut task.after),
                     worktree: task.worktree,
@@ -461,7 +501,8 @@ impl Tasks {
         };
         let mut task = snap.task;
         let waited = self.wait_proxy(&task, &run, || turn.stopped());
-        if waited.is_some() && self.halted() {
+        // 停手了、没取消的留着，以后接着来
+        if waited.is_some() && turn.stopped() && !turn.cancelled() {
             return;
         }
         if let Some((outcome, reason)) = waited {
@@ -516,7 +557,8 @@ impl Tasks {
                 stop: &turn.stop,
             };
             let did = self.step(&site, step, &log);
-            if matches!(did, Did::Halted) && self.halted() {
+            // 没取消的留着，以后从头重做这一步
+            if matches!(did, Did::Halted) && !turn.cancelled() {
                 return;
             }
             let output = log.save();
@@ -538,7 +580,7 @@ impl Tasks {
                 }
             });
         }
-        self.wind_up(shared, &id, !turn.stopped());
+        self.wind_up(shared, &id, !turn.cancelled());
     }
 
     /// 运行后的步骤都做完了：会话已经结束的收拾工作树；`report`：报结果（取消的不报）。
@@ -597,11 +639,16 @@ impl Tasks {
         self.halted.store(true, Ordering::SeqCst);
         let since = Instant::now();
         // 刚要开始的一步也叫得停
-        while self.going.stop(|_| true) || self.going.busy() {
+        while self.going.halt() {
             if since.elapsed() >= HALT_WAIT {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
+        }
+        // 触发器连着叫、合成一次的，盘上写的还是头一次的原因
+        let file = self.file.locked();
+        if !file.owed.is_empty() {
+            self.commit(&file);
         }
     }
 
@@ -970,8 +1017,17 @@ mod tests {
         let going = Going::default();
         let turn = going.enter("r1").unwrap();
         assert!(going.enter("r1").is_none());
-        assert!(!going.stop(|run| run == "r2"));
-        assert!(going.stop(|run| run == "r1") && turn.stop.load(Ordering::SeqCst));
+        // 停手不是取消
+        assert!(going.halt() && turn.stopped() && !turn.cancelled());
+        turn.rest(|| false);
+        assert!(!turn.stopped());
+        assert!(!going.cancel(|run| run == "r2"));
+        assert!(going.cancel(|run| run == "r1") && turn.stopped() && turn.cancelled());
+        assert!(!turn.seal());
+        // 主体开好了：来不及了
+        let late = going.enter("r3").unwrap();
+        assert!(late.seal() && !going.cancel(|run| run == "r3") && !late.stopped());
+        drop(late);
         drop(turn);
         assert!(going.enter("r1").is_some());
     }

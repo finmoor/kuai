@@ -104,7 +104,7 @@ export function TaskEdit(props: { id?: string; from?: string; repo?: string; cop
       if (props.copy && !props.id) {
         // 复制：照原任务填好，另起名字（同电脑版「{name} 副本」）
         const draft = fresh(host.task_draft(props.copy));
-        return kept({ ...draft, id: "", name: tf("{name} 副本", { name: draft.name }), trust_on_save: true });
+        return kept({ ...draft, id: "", copy: props.copy, name: tf("{name} 副本", { name: draft.name }), trust_on_save: true });
       }
       return kept(fresh(props.from && !props.id ? host.task_draft_from(props.from, props.repo ?? "") : host.task_draft(props.id ?? "")));
     } catch {

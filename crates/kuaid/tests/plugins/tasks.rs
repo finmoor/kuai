@@ -40,7 +40,7 @@ impl Work {
     }
 
     /// 步骤里写的命令。
-    fn step(&self, rest: &str) -> String {
+    pub fn step(&self, rest: &str) -> String {
         format!("node {} {rest}", self.home.dir.join("step.js").display())
     }
 
@@ -62,7 +62,7 @@ impl Work {
     }
 
     /// 等到运行 `id` 做完，回它的记录。
-    fn done(&self, id: &str) -> Value {
+    pub fn done(&self, id: &str) -> Value {
         self.home.wait("运行做完", || {
             let run = self.run(id);
             let steps = run["steps"].as_array().cloned().unwrap_or_default();
@@ -74,7 +74,7 @@ impl Work {
     }
 
     /// 脚本 `name` 每次运行所在的目录。
-    fn ran(&self, name: &str) -> Vec<String> {
+    pub fn ran(&self, name: &str) -> Vec<String> {
         let log = self.home.dir.join(format!("{name}.log"));
         let log = std::fs::read_to_string(log).unwrap_or_default();
         log.lines()
@@ -82,13 +82,13 @@ impl Work {
             .collect()
     }
 
-    fn go(&self, name: &str) {
+    pub fn go(&self, name: &str) {
         self.home.write(&format!("{name}.go"), "");
     }
 }
 
 /// 各步的状态。
-fn states(run: &Value) -> Vec<&str> {
+pub(super) fn states(run: &Value) -> Vec<&str> {
     let steps = run["steps"].as_array().unwrap();
     (steps.iter())
         .map(|step| step["state"].as_str().unwrap())

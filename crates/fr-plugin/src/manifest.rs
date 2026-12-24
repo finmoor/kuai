@@ -329,10 +329,16 @@ pub struct StepDef {
     pub clients: Vec<Client>,
     pub icon: String,
     /// 能放在哪：运行前 `before`，运行后 `after`
+    #[serde(default = "both")]
     pub when: Vec<fr_core::steps::When>,
     /// 每个任务里要填的
     #[serde(rename = "field")]
     pub fields: Vec<fr_core::form::Field>,
+}
+
+fn both() -> Vec<fr_core::steps::When> {
+    use fr_core::steps::When;
+    vec![When::Before, When::After]
 }
 
 /// 一种通知类型：插件自己报的一类事。
@@ -1427,8 +1433,10 @@ features = [
             assert!(with(&one("a/b")).is_err(), "{kind}");
             assert!(with(&(one("a") + &one("a"))).is_err(), "{kind}");
         }
-        assert!(with("[[step]]\nid = \"a\"").is_err());
-        assert!(with("[[step]]\nid = \"a\"\nwhen = [\"later\"]").is_err());
+        // 没写放在哪的两边都能放
+        let step = |more: &str| with(&format!("[[step]]\nid = \"a\"\n{more}"));
+        assert_eq!(step("").unwrap().step[0].when, both());
+        assert!(step("when = []").is_err() && step("when = [\"later\"]").is_err());
         assert!(with("[[command]]\nid = \"a\"\nwhere = []").is_err());
         assert!(with("[[panel]]\nid = \"a\"").is_err());
         // 名字让用户定的：要有这个文字的设置

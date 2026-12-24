@@ -17,6 +17,11 @@ use crate::native::{Asked, Hit, Wanted};
 pub(super) const MIND: Duration = Duration::from_secs(1);
 /// 看不清问的是什么（记录可能慢一点）的，再看这么久
 const LOOK: Duration = Duration::from_secs(3);
+/// 上一个常驻进程就在等人的：对话接上（最多等 `BIND`）以后再看这么久，才当作答过了
+const SETTLE: Duration = Duration::from_secs(5);
+const BIND: Duration = Duration::from_secs(60);
+/// 读不了对话、只知道在等人的提问
+const HOOK: &str = "hook";
 /// 刚替人答过，这么久以后再看答没答上、这一轮完没完
 const REST: Duration = Duration::from_secs(3);
 /// 回答几次都没答上的等人
@@ -37,11 +42,18 @@ pub(super) struct Mind {
     since: Option<Instant>,
     /// 规则答不了，等人
     human: bool,
+    /// 照这些规则判的
+    rules: Vec<Rule>,
     tries: u32,
     /// 答上了、记过了的那个提问
     noted: String,
     /// 时限是照几秒算的；0 是还没算
     wait: u64,
+    /// 运行记录里的时限就是这个提问的（上一个常驻进程定的）：接着算
+    carried: bool,
+    born: Option<Instant>,
+    /// 对话接上了、没在等人，从什么时候起
+    calm: Option<Instant>,
     stuck: Option<Stuck>,
     /// 最近一次没等就接着跑的时候（1970 年以来的秒数），见 [`Self::believe`]
     rushed: Option<u64>,
@@ -115,8 +127,8 @@ impl Tasks {
             kept
         });
         for (task, run, session) in open {
-            let fresh = !minds.contains_key(&run.id);
             let mind = minds.entry(run.id.clone()).or_default();
+            mind.born.get_or_insert_with(Instant::now);
             mind.term = session.id.clone();
             (shared.native).guard(&session.id, !task.rules.answers.is_empty());
             if mind.busy {
@@ -137,7 +149,7 @@ impl Tasks {
                 None if run.limit.is_some() => continue,
                 None => {}
             }
-            self.asked(shared, &task, &run, &session, mind, fresh);
+            self.asked(shared, &task, &run, &session, mind);
         }
     }
 
@@ -150,18 +162,24 @@ impl Tasks {
         run: &Run,
         session: &Session,
         mind: &mut Mind,
-        fresh: bool,
     ) {
         use fr_core::protocol::HookState;
         let pending = shared.native.pending(&session.id);
-        let hooked =
-            || !shared.native.bound(&session.id) && session.hook_state() == Some(HookState::Asking);
+        let bound = shared.native.bound(&session.id);
         let (id, title) = match &pending {
             Some(pending) => (pending.ask.id.clone(), pending.title.clone()),
             // 读不了对话的只知道在等人
-            None if hooked() => ("hook".to_string(), String::new()),
+            None if !bound && session.hook_state() == Some(HookState::Asking) => {
+                (HOOK.to_string(), String::new())
+            }
             None => {
-                if !mind.ask.is_empty() || run.deadline.is_some() {
+                // 刚换成新程序，还没看清它在不在等人
+                let settling = match bound {
+                    true => mind.calm.get_or_insert_with(Instant::now).elapsed() < SETTLE,
+                    false => mind.born.is_some_and(|at| at.elapsed() < BIND),
+                };
+                let left = mind.ask.is_empty() && run.deadline.is_some() && settling;
+                if !left && (!mind.ask.is_empty() || run.deadline.is_some()) {
                     mind.ask.clear();
                     self.edit(&run.id, Run::heard);
                 }
@@ -169,10 +187,22 @@ impl Tasks {
             }
         };
         if mind.ask != id {
+            // 上一个常驻进程就在等的、先只知道在等人后来才看清的，还是那一件
+            let first = mind.ask.is_empty() || mind.ask == HOOK;
+            let same = title.is_empty() || run.asked.is_empty() || run.asked == title;
+            mind.carried = first && same && run.deadline.is_some();
             mind.ask = id;
             mind.since = Some(Instant::now());
             mind.human = false;
             (mind.tries, mind.wait) = (0, 0);
+        }
+        // 规则改了的重新判
+        if mind.rules != task.rules.answers {
+            mind.rules = task.rules.answers.clone();
+            if std::mem::take(&mut mind.human) {
+                mind.since = Some(Instant::now());
+                mind.tries = 0;
+            }
         }
         if mind.rest.is_some_and(|until| Instant::now() < until) {
             return;
@@ -197,19 +227,11 @@ impl Tasks {
                 }
             }
         }
-        self.time(shared, task, run, mind, &title, fresh);
+        self.time(shared, task, run, mind, &title);
     }
 
     /// 等人回答的时限。
-    fn time(
-        &self,
-        shared: &Shared,
-        task: &Task,
-        run: &Run,
-        mind: &mut Mind,
-        title: &str,
-        fresh: bool,
-    ) {
+    fn time(&self, shared: &Shared, task: &Task, run: &Run, mind: &mut Mind, title: &str) {
         let (wait, now) = (task.rules.wait, now_secs());
         let left = match (run.deadline, mind.wait) {
             _ if wait == 0 => {
@@ -219,8 +241,7 @@ impl Tasks {
                 mind.wait = 0;
                 return;
             }
-            // 上一个常驻进程就在等的：接着算
-            (Some(at), 0) if fresh => Some(at),
+            (Some(at), 0) if mind.carried => Some(at),
             (Some(at), old) if old == wait => Some(at),
             // 改了时限
             (Some(at), old) if old > 0 => Some((at + wait).saturating_sub(old)),
@@ -234,9 +255,12 @@ impl Tasks {
             return;
         }
         let remind = left.is_some() && !run.reminded && now + task.rules.lead() >= deadline;
-        if left.is_none() || run.deadline != left || remind {
+        let named = !title.is_empty() && run.asked != title;
+        if left.is_none() || run.deadline != left || remind || named {
             self.edit(&run.id, |run| {
-                run.asked = title.to_string();
+                if named || left.is_none() {
+                    run.asked = title.to_string();
+                }
                 run.deadline = Some(deadline);
                 run.reminded = remind || left.is_some() && run.reminded;
             });

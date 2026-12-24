@@ -32,6 +32,9 @@ pub struct Draft {
     /// 改的是哪个任务；空的是新建
     #[serde(default)]
     pub id: String,
+    /// 复制的是哪个任务
+    #[serde(default)]
+    pub copy: String,
     pub name: String,
     pub prompt: String,
     /// 仓库；空的是不选仓库，在任务目录里运行
@@ -272,7 +275,10 @@ fn chosen(board: &Board, draft: &Draft) -> Option<PresetRef> {
         .find(|preset| preset.id == draft.preset)
         .map(preset_ref)
         .or_else(|| {
-            let old = &board.task_def(&draft.id)?.preset;
+            let source = [&draft.id, &draft.copy]
+                .into_iter()
+                .find(|id| !id.is_empty())?;
+            let old = &board.task_def(source)?.preset;
             (old.id == draft.preset).then(|| old.clone())
         })
 }
@@ -314,6 +320,7 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
     if id.is_empty() {
         return Ok(Draft {
             id: String::new(),
+            copy: String::new(),
             name: String::new(),
             prompt: String::new(),
             repo: String::new(),
@@ -360,6 +367,7 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
     };
     Ok(Draft {
         id: task.id.clone(),
+        copy: String::new(),
         name: task.name.clone(),
         prompt: task.prompt.clone(),
         repo: task.repo.clone(),

@@ -120,9 +120,9 @@ impl Shared {
                     .unwrap_or_default()
             }));
             let weak = Arc::downgrade(&shared);
-            (shared.native.triggers()).set_fire(Box::new(move |task, summary| {
+            (shared.native.triggers()).set_fire(Box::new(move |fired| {
                 if let Some(shared) = weak.upgrade() {
-                    shared.tasks.fire(&shared, task, summary);
+                    shared.tasks.fire(&shared, fired);
                 }
             }));
         }

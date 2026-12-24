@@ -99,6 +99,20 @@ test("开着端口、定时器、请求做到一半：关了标准输入也退�
   assert.equal(refused, "ECONNREFUSED");
 });
 
+test("要停了：还攒着的说完再退；出了错记日志，照样退出", async () => {
+  const one = plugin(`kuai.serve({}, { closing: async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    kuai.fired("k1", "x".repeat(200_000), 1798114800000);
+    throw new Error("坏了");
+  } });
+  setInterval(() => {}, 1000);`);
+  await one.call("initialize", HELLO);
+  assert.equal(await one.end(), 0);
+  const { params } = await one.next((message) => message.method === "trigger.fired");
+  assert.deepEqual([params.key, params.summary.length, params.at], ["k1", 200_000, 1798114800000]);
+  assert.match(one.errors(), /closing: Error: 坏了/);
+});
+
 test("取消：那个请求的 signal 触发，回已取消；别的请求照做，也不记日志", async () => {
   const one = plugin(`
     const timers = require("node:timers/promises");

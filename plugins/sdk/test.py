@@ -140,6 +140,21 @@ class Sdk(unittest.TestCase):
         self.assertRegex(one.log(), r"system: Traceback[\s\S]*No such file")
         self.assertNotIn("文件已损坏", one.log())
 
+    def test_要停了_还攒着的说完再退_出了错记日志(self):
+        one = Plugin(
+            "def closing():\n"
+            "    kuai.fired('k1', 'x' * 200_000, 1798114800000.4)\n"
+            "    raise ValueError('坏了')\n"
+            "kuai.serve({}, closing=closing)"
+        )
+        one.call("initialize", HELLO)
+        one.child.stdin.close()
+        fired = one.next(lambda message: message.get("method") == "trigger.fired")["params"]
+        self.assertEqual((fired["key"], len(fired["summary"]), fired["at"]), ("k1", 200_000, 1798114800000))
+        self.assertEqual(one.child.wait(20), 0)
+        self.assertIn("closing: ", one.log())
+        self.assertIn("ValueError: 坏了", one.log())
+
     def test_取消_设上那个请求的_stop_别的照做_也不记日志(self):
         one = Plugin(
             "import time\n"
