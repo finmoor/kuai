@@ -147,7 +147,7 @@ impl Core {
                 let task = board.task_def(&task)?;
                 let mut gone = gone(&Kit::of(board.machine()), task);
                 // 选着的运行环境还在不在，问来插件的列表时一起看
-                let presets = fr_core::preset::resolved(board.store());
+                let presets = board.presets();
                 let runner = task
                     .runner_in(&presets)
                     .filter(|one| !one.runner.is_empty());

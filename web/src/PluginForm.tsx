@@ -322,6 +322,9 @@ function Combo(props: { cell: FormCell; value: string; ask: (query: string) => P
     },
     [],
   );
+  useEffect(() => {
+    if (at >= 0) list.current?.querySelector(".prow.on")?.scrollIntoView({ block: "nearest" });
+  }, [at]);
   const items = found.items ?? [];
   const pick = (one: Option) => {
     onChange(one.value);

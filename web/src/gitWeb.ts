@@ -6,7 +6,7 @@ import { defaultRemote } from "./gitActions";
 import { current, gitUrl, head, repoPath } from "./gitState";
 import { t, tf } from "./i18n";
 import { connection, go, machine } from "./state";
-import { fail, say, type MenuEntry } from "./ui";
+import { copyText, fail, type MenuEntry, say } from "./ui";
 
 /** 有网页的几个远程。 */
 function webRemotes(): ForgeSpot[] {
@@ -174,7 +174,7 @@ export async function commitWebItems(id: string): Promise<MenuEntry[]> {
   ];
   const link = web.forge ? (JSON.parse(mine.web_page(machine(), remote, web.forge, "commit", id)) as { url: string; fallback: boolean } | null) : null;
   if (link && !link.fallback) {
-    items.push({ text: t("复制提交链接"), disabled: unpushed, run: () => void navigator.clipboard?.writeText(link.url) });
+    items.push({ text: t("复制提交链接"), disabled: unpushed, run: () => void copyText(link.url) });
   }
   return items;
 }

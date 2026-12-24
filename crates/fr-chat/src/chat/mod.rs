@@ -58,6 +58,8 @@ const PICTURE_MAX_PIXELS: u64 = 100_000_000;
 const COPIED_FOR: Duration = Duration::from_millis(1500);
 /// 发出去以后，最多等这么久等它出现在会话里（之后不再淡显）
 const PENDING_MAX: Duration = Duration::from_secs(5);
+/// 确认出现、收起以后这么久不收点击
+const ASK_SETTLE: Duration = Duration::from_millis(500);
 
 /// 对话页要外面（会话页）做的事。
 pub enum ChatEvent {
@@ -275,6 +277,8 @@ pub struct ChatView {
     pending: Option<Pending>,
     /// 正在回答的那件事：回来以前不再接受点击
     answering: Option<String>,
+    /// 现在在等的是哪件事（没有的是空的）、什么时候换成它的（见 [`Self::early`]）
+    asked: (String, Option<Instant>),
     /// 提问里自己写的答案用掉的输入框里的字：回答失败放回去（见 [`Self::answer`]）
     typed_answer: Option<String>,
     /// 提问里选了的（按问题）：选项的字；`Some(None)` 是选了「其他」，用输入框里的字
@@ -468,6 +472,7 @@ impl ChatView {
             commanding: false,
             pending: None,
             answering: None,
+            asked: Default::default(),
             typed_answer: None,
             picks: HashMap::new(),
             notice: None,
@@ -623,6 +628,10 @@ impl ChatView {
         // 回答过的事不在了：选了的一起忘掉
         let asks: HashSet<&str> = self.state.asks.iter().map(|ask| ask.id.as_str()).collect();
         self.picks.retain(|id, _| asks.contains(id.as_str()));
+        let now = self.current_ask().map_or("", |ask| ask.id.as_str());
+        if self.asked.0 != now {
+            self.asked = (now.to_string(), Some(Instant::now()));
+        }
         self.status_changed(cx);
         self.sync_list();
         cx.notify();
@@ -1061,6 +1070,15 @@ impl ChatView {
         self.state.asks.first()
     }
 
+    /// 确认刚出现、刚收起：这时的点击、回车本来是给原来在那里的「发送」「停止」「批准」的，不算。
+    fn early(&self) -> bool {
+        let wait = match cfg!(feature = "test-support") {
+            true => Duration::ZERO,
+            false => ASK_SETTLE,
+        };
+        self.asked.1.is_some_and(|at| at.elapsed() < wait)
+    }
+
     /// 写过程里各步、确认框用的（[`model::Ctx`]）。
     pub(super) fn ctx(&self) -> model::Ctx<'_> {
         model::Ctx {
@@ -1087,7 +1105,7 @@ impl ChatView {
     ) {
         // 输入框里用掉的字：附的话，或提问里自己写的答案（[`Self::submit_answers`] 记下的）
         let typed = (self.typed_answer.take()).unwrap_or_else(|| message.clone());
-        if self.answering.as_deref() == Some(ask) {
+        if self.answering.as_deref() == Some(ask) || self.early() {
             return;
         }
         log::info!("对话页：回答 {ask}（{choice}）");
@@ -1132,6 +1150,9 @@ impl ChatView {
 
     /// 停下这一轮。
     fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.early() {
+            return;
+        }
         log::info!("对话页：停止");
         let call = self.conn.agent_stop(&self.id.term);
         cx.spawn(async move |this, cx| {
@@ -1232,6 +1253,9 @@ impl ChatView {
             return;
         }
         if let Some(ask) = self.current_ask().cloned() {
+            if self.early() {
+                return;
+            }
             match &ask.kind {
                 AskKind::Question { .. } => return self.submit_answers(&ask, window, cx),
                 // 让人选一样的（登录、打开链接）：输入框照常发消息

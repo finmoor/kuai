@@ -697,6 +697,20 @@ pub fn model_view(model: &agent::Model) -> ModelView {
     }
 }
 
+/// 刚发出去、还没出现在会话里的一句。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pending {
+    pub text: String,
+    /// 主机收下的时刻；附件还在传、还没收下的是空的
+    pub taken: Option<Instant>,
+}
+
+impl Pending {
+    pub fn new(text: String) -> Pending {
+        Pending { text, taken: None }
+    }
+}
+
 /// 一个打开着的对话会话的状态。
 pub struct ChatState {
     pub chat: agent::State,
@@ -705,7 +719,7 @@ pub struct ChatState {
     /// 主机的钟比这边快多少毫秒
     pub skew: i64,
     /// 刚发出去、还没出现在会话里的话
-    pub pending: Option<(String, Instant)>,
+    pub pending: Option<Pending>,
     /// 正在读更早的对话
     pub older: bool,
     /// 看的是归档
@@ -730,16 +744,17 @@ impl ChatState {
         }
     }
 
-    /// 刚发的话已经在会话里了（或者排上了队）、等太久了：不再单独显示。程序还在启动的不算等：起来了才轮到它。
+    /// 刚发的话已经在会话里了（或者排上了队）、主机收下以后等太久了：不再单独显示。程序还在启动的不算等：
+    /// 起来了才轮到它。
     pub fn settle_pending(&mut self) {
         let starting = self.chat.info.status == Status::Starting;
-        let Some((text, at)) = &mut self.pending else {
+        let Some(Pending { text, taken }) = &mut self.pending else {
             return;
         };
-        if starting {
-            *at = Instant::now();
+        if starting && taken.is_some() {
+            *taken = Some(Instant::now());
         }
-        if self.chat.has_said(text) || at.elapsed() >= PENDING {
+        if self.chat.has_said(text) || taken.is_some_and(|at| at.elapsed() >= PENDING) {
             self.pending = None;
         }
     }
@@ -962,7 +977,7 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
             first: queued.is_first(),
         });
     }
-    if let Some((text, _)) = &state.pending {
+    if let Some(Pending { text, .. }) = &state.pending {
         rows.push(ChatRow::Pending {
             key: "~pending".into(),
             text: text.clone(),
@@ -1765,9 +1780,23 @@ mod tests {
         // 没什么能停的；接着发的话一直画着
         assert!(!info_of(&chat).busy);
         let long_ago = web_time::Instant::now().checked_sub(super::PENDING * 2);
-        chat.pending = long_ago.map(|at| ("第二句".into(), at));
+        let second = |taken| {
+            Some(super::Pending {
+                text: "第二句".into(),
+                taken,
+            })
+        };
+        chat.pending = second(long_ago);
+        chat.settle_pending();
         assert!(matches!(chat.rows()[..], [_, ChatRow::Pending { .. }]));
-        chat.pending = None;
+        // 起来了：收下很久还没出现的不画了，附件还在传的照画
+        chat.chat.info.status = agent::Status::Idle;
+        for (taken, left) in [(None, true), (long_ago, false)] {
+            chat.pending = second(taken);
+            chat.settle_pending();
+            assert_eq!(chat.pending.is_some(), left);
+        }
+        chat.chat.info.status = agent::Status::Starting;
         let line = |chat: &ChatState| info_of(chat).activity.unwrap();
         let plain = line(&chat);
         assert_eq!((plain.kind, plain.terminal), (ActivityKind::Busy, false));

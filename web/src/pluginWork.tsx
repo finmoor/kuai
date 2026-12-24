@@ -9,7 +9,7 @@ import { t, tf } from "./i18n";
 import { openPath } from "./openPath";
 import { call, connection, go, pluginAsks, pluginUrl, route, rowOf } from "./state";
 import { showsTalk } from "./termPrefs";
-import { fail, reason, say } from "./ui";
+import { copyText, fail, reason, say } from "./ui";
 
 /** 插件回的（同核心 `plugins::Outcome`）。 */
 export interface Outcome {
@@ -150,7 +150,7 @@ export async function settle(done: Outcome, name: string): Promise<void> {
     } catch {
       // 不在前台、不是安全连接：给个按钮，点了再复制
       const copy = done.copy;
-      say({ title, text: done.message ?? "", info: true, action: { label: t("复制"), run: () => void navigator.clipboard?.writeText(copy) } });
+      say({ title, text: done.message ?? "", info: true, action: { label: t("复制"), run: () => void copyText(copy) } });
       text = "";
     }
   }
@@ -162,7 +162,7 @@ export async function settle(done: Outcome, name: string): Promise<void> {
     const url = done.url;
     if (away(url)) {
       const only = tf("此地址只能在主机上打开：{url}", { url });
-      return say({ title, text: text ? `${text}\n${only}` : only, info: true, action: { label: t("复制"), run: () => void navigator.clipboard?.writeText(url) } });
+      return say({ title, text: text ? `${text}\n${only}` : only, info: true, action: { label: t("复制"), run: () => void copyText(url) } });
     }
     // 做得久了，浏览器不再当成是点出来的，会拦下新窗口：改成给按钮
     if (navigator.userActivation?.isActive === false) return say({ title, text: text || url, info: true, action: { label: t("打开"), run: () => openUrl(url) } });

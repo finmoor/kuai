@@ -6,7 +6,7 @@ import { human_size } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { call, connection, generation, link } from "./state";
-import { Dialog, menuAt, reason } from "./ui";
+import { copyText, Dialog, menuAt, reason } from "./ui";
 import "./pluginLog.css";
 
 /** 同 fr-core 的 `LogLine` */
@@ -105,7 +105,7 @@ export function PluginLogDialog(props: { name: string; onClose: () => void }) {
   };
   const copy = async (line: LogLine) => {
     const text = line.size ? await ask(line.seq, ALL) : null;
-    await navigator.clipboard?.writeText(text ?? line.text);
+    await copyText(text ?? line.text);
   };
 
   return (
@@ -150,12 +150,12 @@ export function PluginLogDialog(props: { name: string; onClose: () => void }) {
             })}
           </div>
         ) : (
-          !error && <div class="plog-no">{lines ? t("尚无记录：插件还未运行过") : t("正在读取…")}</div>
+          !error && <div class="plog-no">{lines ? t("暂无记录：插件尚未运行") : t("正在读取…")}</div>
         )}
       </div>
       <div class="dbtns">
         {error && <span class="plog-bad">{error}</span>}
-        <button class="btn" disabled={!some} onClick={() => void navigator.clipboard?.writeText((lines ?? []).map(written).join("\n"))}>
+        <button class="btn" disabled={!some} onClick={() => void copyText((lines ?? []).map(written).join("\n"))}>
           <Icon name="copy" />
           {t("复制全部")}
         </button>

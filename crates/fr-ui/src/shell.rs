@@ -117,19 +117,20 @@ fn wt_arg(arg: &str) -> String {
     arg.replace(';', "\\;")
 }
 
-/// 这台电脑上找得到的 shell，按自动挑选的先后排（见 [`fr_core::shell::installed`]）。
-pub fn local_shells() -> Vec<Installed> {
+/// 这台电脑（机器标识 `host`）上找得到的 shell，按自动挑选的先后排（见 [`fr_core::shell::installed`]）。
+pub fn local_shells(host: &str) -> Vec<Installed> {
     let login = std::env::var_os("SHELL")
         .map(PathBuf::from)
         .filter(|path| cfg!(unix) && is_program(path));
-    fr_core::shell::installed(find_in_path, login.as_deref())
+    fr_core::shell::installed(host, find_in_path, login.as_deref())
 }
 
 /// 本机终端用的 shell：设置里选的，没选、找不到了用第一个找得到的；程序和参数。一个都没有是空的。
 /// 本机的定时任务开终端时带上它，和手动开的终端一样。
 pub fn local_shell_command(app: &Entity<AppState>, cx: &App) -> Vec<String> {
-    let preferred = app.read(cx).settings.terminal_shell.clone();
-    let mut shells = local_shells();
+    let app = app.read(cx);
+    let preferred = app.settings.terminal_shell.clone();
+    let mut shells = local_shells(app.machine_id(crate::machines::LOCAL));
     if shells.is_empty() {
         return Vec::new();
     }
@@ -701,7 +702,7 @@ mod tests {
 
     #[test]
     fn 登录_shell_排第一() {
-        let shells = local_shells();
+        let shells = local_shells("");
         let Some(login) = std::env::var_os("SHELL").filter(|path| is_program(Path::new(path)))
         else {
             return;

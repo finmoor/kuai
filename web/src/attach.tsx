@@ -2,9 +2,11 @@
 // 别的文件先传到主机，消息后面接上它们在主机上的路径；终端的首条消息，图片也这样传。
 import { useEffect } from "preact/hooks";
 import type { Attached } from "./chat-types";
-import { with_paths } from "./core/fr_web";
+import type { Conn } from "./conn";
+import { human_size, with_paths } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { losable } from "./leave";
 import { call, connection } from "./state";
 
 /** 附着的一个：选的、贴的、拖来的文件（`file`），或撤回时放回来的已读好的图（`image`）。`url` 是缩略图。 */
@@ -50,6 +52,20 @@ export type Progress = (index: number, file: File, sent: number) => void;
 export async function upload(files: File[], progress?: Progress, stop?: AbortSignal): Promise<string[]> {
   const live = connection();
   if (!live) throw new Error(t("主机未连接"));
+  uploading += files.length;
+  let left = files.length;
+  try {
+    return await uploadAll(live, files, () => (left--, uploading--), progress, stop);
+  } finally {
+    uploading -= left;
+  }
+}
+
+/** 正在传的有几个 */
+let uploading = 0;
+losable("transfers", () => uploading);
+
+async function uploadAll(live: Conn, files: File[], one: () => void, progress?: Progress, stop?: AbortSignal): Promise<string[]> {
   const paths: string[] = [];
   for (const [index, file] of files.entries()) {
     let id = "";
@@ -65,6 +81,7 @@ export async function upload(files: File[], progress?: Progress, stop?: AbortSig
         id = done ? "" : reply.upload;
         if (done && reply.path) paths.push(reply.path);
       } while (at < file.size);
+      one();
     } catch (err) {
       if (id) void call("fs.upload", { upload: id, abort: true }).catch(() => undefined);
       throw err;
@@ -73,8 +90,20 @@ export async function upload(files: File[], progress?: Progress, stop?: AbortSig
   return paths;
 }
 
+/** 正在传哪个文件、传到哪了。 */
+function uploadNote(index: number, count: number, file: File, sent: number): string {
+  const what = count > 1 ? tf("正在上传 {name}（{n}/{count}）", { name: file.name, n: index + 1, count }) : tf("正在上传 {name}", { name: file.name });
+  return what + (file.size > 0 ? tf("：{sent} / {total}", { sent: human_size(sent), total: human_size(file.size) }) : "");
+}
+
 /** 发出去之前：对话里图片读成要发的，别的传上去；终端（`chat` 为假）全传上去。返回要发的图和接好路径的话。 */
-export async function prepare(drafts: Draft[], text: string, chat: boolean): Promise<{ images: { mime: string; data: string; name: string }[]; text: string }> {
+export async function prepare(
+  drafts: Draft[],
+  text: string,
+  chat: boolean,
+  note?: (text: string) => void,
+  stop?: AbortSignal,
+): Promise<{ images: { mime: string; data: string; name: string }[]; text: string }> {
   const images: { mime: string; data: string; name: string }[] = [];
   const files: File[] = [];
   for (const draft of drafts) {
@@ -91,7 +120,7 @@ export async function prepare(drafts: Draft[], text: string, chat: boolean): Pro
       files.push(new File([bytes], draft.image.name, { type: draft.image.mime }));
     }
   }
-  const paths = files.length > 0 ? await upload(files) : [];
+  const paths = files.length > 0 ? await upload(files, (index, file, sent) => note?.(uploadNote(index, files.length, file, sent)), stop) : [];
   return { images, text: with_paths(text, paths) };
 }
 

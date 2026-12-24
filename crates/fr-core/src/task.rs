@@ -141,6 +141,12 @@ impl Program {
         Program::of_command(command).filter(|program| program.term.args.is_some())
     }
 
+    /// 同 [`Self::with_args`]，参数的写法照主机 `host` 上的（[`Program::on`]）：命令要到那台上运行。
+    pub fn with_args_on(host: &str, command: &str) -> Option<Program> {
+        let program = Program::of_command(command)?.on(host)?;
+        program.term.args.is_some().then_some(program)
+    }
+
     pub fn args(self) -> Option<&'static Args> {
         self.spec().term.args.as_ref()
     }
@@ -618,19 +624,19 @@ pub enum Shell {
 impl Shell {
     /// Windows 上的 shell 程序 `program` 按哪种规则引用参数。空（不知道）按 PowerShell：kuaid 找不到
     /// sshd 配的就先找它。
-    pub fn of_windows_program(program: &str) -> Shell {
+    pub fn of_windows_program(host: &str, program: &str) -> Shell {
         match program {
             "" => Shell::PowerShell,
-            program => Shell::of_program(program).unwrap_or(Shell::Posix),
+            program => Shell::of_program(host, program).unwrap_or(Shell::Posix),
         }
     }
 
-    /// 主机上新开的终端用哪种 shell：看握手里 kuaid 说的默认 shell（[`crate::protocol::Hello`] 的 `os`、
-    /// `shell`）。旧版 kuaid 不说：Windows 按 PowerShell，别的按 sh 一类。
-    pub fn of_host(os: &str, shell: &str) -> Shell {
+    /// 主机 `host` 上新开的终端用哪种 shell：看握手里 kuaid 说的默认 shell（[`crate::protocol::Hello`] 的
+    /// `machine`、`os`、`shell`）。旧版 kuaid 不说：Windows 按 PowerShell，别的按 sh 一类。
+    pub fn of_host(host: &str, os: &str, shell: &str) -> Shell {
         match os {
-            "windows" => Shell::of_windows_program(shell),
-            _ => Shell::of_program(shell).unwrap_or(Shell::Posix),
+            "windows" => Shell::of_windows_program(host, shell),
+            _ => Shell::of_program(host, shell).unwrap_or(Shell::Posix),
         }
     }
 
@@ -1137,28 +1143,31 @@ mod tests {
     #[test]
     fn 按主机实际的_shell_引用() {
         assert_eq!(
-            Shell::of_windows_program(r"C:\Windows\System32\cmd.exe"),
+            Shell::of_windows_program("", r"C:\Windows\System32\cmd.exe"),
             Shell::Cmd
         );
         assert_eq!(
-            Shell::of_windows_program(r"C:\Program Files\Git\bin\bash.exe"),
+            Shell::of_windows_program("", r"C:\Program Files\Git\bin\bash.exe"),
             Shell::Posix
         );
         assert_eq!(
-            Shell::of_windows_program(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+            Shell::of_windows_program("", r"C:\Program Files\PowerShell\7\pwsh.exe"),
             Shell::PowerShell
         );
         // 旧版 kuaid 不说：照它默认的 PowerShell
-        assert_eq!(Shell::of_host("windows", ""), Shell::PowerShell);
-        assert_eq!(Shell::of_host("linux", ""), Shell::Posix);
-        assert_eq!(Shell::of_host("linux", "/usr/bin/pwsh"), Shell::PowerShell);
-        assert_eq!(Shell::of_host("linux", "/opt/xonsh"), Shell::Posix);
+        assert_eq!(Shell::of_host("", "windows", ""), Shell::PowerShell);
+        assert_eq!(Shell::of_host("", "linux", ""), Shell::Posix);
+        assert_eq!(
+            Shell::of_host("", "linux", "/usr/bin/pwsh"),
+            Shell::PowerShell
+        );
+        assert_eq!(Shell::of_host("", "linux", "/opt/xonsh"), Shell::Posix);
     }
 
     #[test]
     fn 插件带来的_shell_照它的写法() {
         let nu = crate::shell::tests::install(crate::shell::tests::nu());
-        assert_eq!(Shell::of_host("linux", "/usr/bin/nu"), nu);
+        assert_eq!(Shell::of_host("", "linux", "/usr/bin/nu"), nu);
         let argv = |list: &[&str]| -> Vec<String> { list.iter().map(|w| w.to_string()).collect() };
         let words = argv(&["/opt/my tool/x", "a b", "it's \"q\"", "-n=1", "a/b:1", ""]);
         assert_eq!(

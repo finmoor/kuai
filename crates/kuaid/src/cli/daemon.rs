@@ -522,7 +522,7 @@ pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
     let mut client = Client::connect(true)?;
     let store = client.store()?;
     let machine = client.hello.machine.as_str();
-    let mut sources = fr_core::quota::sources(machine, &fr_core::preset::resolved(&store));
+    let mut sources = fr_core::quota::sources(machine, &fr_core::preset::resolved(machine, &store));
     let named = args.provider.is_some();
     if let Some(wanted) = args.provider {
         // 主机上装的插件也能查：连上了才知道有哪几家

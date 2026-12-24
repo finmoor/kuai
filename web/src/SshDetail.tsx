@@ -7,9 +7,9 @@ import { t } from "./i18n";
 import * as S from "./sshState";
 import { forwardFor, forwardLight, forwardsOf, hopsText, toggleForward, useForwardStates } from "./SshTools";
 import { go, tick } from "./state";
-import { Switch } from "./ui";
+import { copyText, Switch } from "./ui";
 
-const copy = (text: string) => void navigator.clipboard?.writeText(text);
+const copy = (text: string) => void copyText(text);
 
 /** 转发的规则：端口 → 目标，动态的写 SOCKS5（同电脑版 `rule`）。 */
 function rule(row: { kind: string; port: number; target: string }): string {

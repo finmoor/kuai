@@ -339,7 +339,7 @@ impl TalkFinder {
     }
 
     pub fn page(&self, board: &Board) -> TalkPage {
-        let presets = fr_core::preset::resolved(board.store());
+        let presets = board.presets();
         let cards: Vec<TalkCard> = (self.talks.iter())
             .map(|talk| self.card(board, &presets, talk))
             .collect();
@@ -381,9 +381,9 @@ impl TalkFinder {
         // 还没问过的照能不能开成对话
         let can = |program: Program| match &self.programs {
             Some(all) => all.iter().any(|id| id == program.id),
-            None => program.talks(),
+            None => program.talks_on(board.machine()),
         };
-        let mut all: Vec<TalkProgram> = Program::all()
+        let mut all: Vec<TalkProgram> = Program::all_on(board.machine())
             .filter(|program| *program != Program::OTHER && (can(*program) || board.uses(*program)))
             .map(|program| {
                 let icon = program_icon(presets, &[program.bin().to_string()]).unwrap_or_default();

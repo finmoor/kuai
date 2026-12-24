@@ -33,7 +33,7 @@ import { PluginMark } from "./pluginMark";
 import { viewTabs } from "./pluginOpen";
 import { askAdd } from "./RepoAdd";
 import { can, connection, go, keyed, pluginUrl, route, toggleSide } from "./state";
-import { Dialog, reason, type MenuEntry } from "./ui";
+import { copyText, Dialog, type MenuEntry, reason } from "./ui";
 import "./palette.css";
 
 export const paletteOpen = signal(false);
@@ -278,7 +278,7 @@ function refActions(row: RefRow, repo: string): MenuEntry[] {
       list.push({ text: t("删除…"), run: () => void deleteBranch(branch) });
     }
   }
-  list.push({ text: t("复制名称"), run: () => void navigator.clipboard?.writeText(name) });
+  list.push({ text: t("复制名称"), run: () => void copyText(name) });
   return list;
 }
 
@@ -288,7 +288,7 @@ function fileActions(path: string, repo: string): MenuEntry[] {
     { text: t("文件历史"), icon: "clock", run: () => go(fileHistoryUrl(repo, path)) },
     { text: t("逐行追溯"), run: () => go(blameUrl(repo, path)) },
     { text: t("在文件页中打开"), icon: "files", run: () => openInFiles(repo, path) },
-    { text: t("复制路径"), icon: "copy", run: () => void navigator.clipboard?.writeText(path) },
+    { text: t("复制路径"), icon: "copy", run: () => void copyText(path) },
   ];
 }
 
@@ -300,6 +300,7 @@ function runnable(items: MenuEntry[]): Extract<MenuEntry, { text: string }>[] {
 /** Ctrl+P 打开、再按关上（挂在外壳上；键见快捷键设置）。 */
 export function usePaletteKey(): void {
   useKey("quick", () => {
+    if (!paletteOpen.value && document.querySelector(".dim")) return;
     paletteOpen.value = !paletteOpen.value;
   });
 }

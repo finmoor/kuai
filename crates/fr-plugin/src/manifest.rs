@@ -803,6 +803,10 @@ impl Manifest {
             if !valid_name(&def.id) {
                 return Err(tr("程序的编号（id）只能包含小写字母、数字、-、_").to_string());
             }
+            // 会写进命令行：只收平常的字
+            if let Some(bin) = def.bins.iter().find(|bin| !fr_core::program::bin_ok(bin)) {
+                return Err(tf!("命令名（bins）无效，不能带路径：{bin}", bin));
+            }
             def.resume
                 .as_ref()
                 .map_or(Ok(()), |resume| resume.check())?;
@@ -1316,6 +1320,8 @@ features = [
             r#"config = { env = "PI_DIR" }"#,
             r#"resume = { last = "-c" }"#,
             r#"args = { model = "" }"#,
+            r#"bins = ["pi", "bin/pi"]"#,
+            r#"bins = ["pi;x"]"#,
         ] {
             assert!(program(more).is_err(), "{more}");
         }

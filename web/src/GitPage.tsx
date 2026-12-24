@@ -108,7 +108,7 @@ import {
   togglePullAutostash,
 } from "./gitActions";
 import { generation, go, hostName, keyed, link, narrow, sideHidden, toggleSide, type Route } from "./state";
-import { menu, type MenuEntry } from "./ui";
+import { copyText, menu, type MenuEntry } from "./ui";
 
 type GitRoute = Extract<Route, { page: "git" }>;
 
@@ -123,7 +123,7 @@ export function gitBare(at: Route): boolean {
   return !!path && isPlain(path);
 }
 
-const copy = (text: string) => void navigator.clipboard?.writeText(text);
+const copy = (text: string) => void copyText(text);
 
 // ---------- 各种菜单 ----------
 
@@ -226,7 +226,7 @@ function multiMenu(kind: "branch" | "tag", name: string): MenuEntry[] | null {
           { text: tf("删除 {count} 个分支…", { count }), run: () => void deleteBranches(names).then(done) },
         ]),
     { sep: true },
-    { text: t("复制名称"), run: () => void navigator.clipboard?.writeText(names.join("\n")) },
+    { text: t("复制名称"), run: () => void copyText(names.join("\n")) },
   ];
 }
 

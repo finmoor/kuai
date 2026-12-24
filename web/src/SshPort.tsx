@@ -9,7 +9,7 @@ import { lang, t, tf } from "./i18n";
 import { sink } from "./save";
 import * as S from "./sshState";
 import { call, core, hostName, tick } from "./state";
-import { Dialog, fail, Popup, reason } from "./ui";
+import { Dialog, fail, Popup, reason, useTrap } from "./ui";
 
 type Source = string;
 
@@ -420,6 +420,8 @@ export function ImportDialog(props: { onClose: () => void }) {
 
 /** 导入的对话框（同电脑版：940 宽、没有通用内边距，自己画 52 高的页头、62 高的页脚，高随窗口）。 */
 function ImportShell(props: { onClose: () => void; children: ComponentChildren }) {
+  const box = useRef<HTMLDivElement>(null);
+  useTrap(box);
   useEffect(() => {
     const key = (event: KeyboardEvent) => event.key === "Escape" && props.onClose();
     window.addEventListener("keydown", key);
@@ -427,7 +429,7 @@ function ImportShell(props: { onClose: () => void; children: ComponentChildren }
   }, []);
   return (
     <div class="dim" onMouseDown={(event) => event.target === event.currentTarget && props.onClose()}>
-      <div class="dlg sshp-imp" role="dialog" aria-label={t("导入")}>
+      <div class="dlg sshp-imp" ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t("导入")}>
         <div class="sshp-ihead">
           <b>{t("导入")}</b>
           <button class="ib" title={t("关闭")} onClick={props.onClose}>

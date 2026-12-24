@@ -25,6 +25,41 @@ fn samples() -> Vec<PathBuf> {
     files
 }
 
+/// 开了「批准计划时可清空上下文」的多一项：和自动接受修改的那一项分得开，照程序的原话显示。
+#[test]
+fn 批准计划_先清空上下文的一项不混进自动接受修改() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples/2.1.354/plan.json");
+    let text = std::fs::read_to_string(path).unwrap();
+    let clear = "Yes, clear context (34% used) and auto-accept edits";
+    let text = text.replace(
+        "❯ 1. Yes, and switch to BYPASS PERMISSIONS (no further prompts) for this session",
+        &format!("❯ 1. {clear}"),
+    );
+    let sample: Value = serde_json::from_str(&text).unwrap();
+    let mut screen: Screen = serde_json::from_value(sample["screen"].clone()).unwrap();
+    let at = (screen.lines.iter())
+        .position(|line| line.text.contains("2. Yes, manually"))
+        .unwrap();
+    let mut more = screen.lines[at].clone();
+    more.text = "   2. Yes, auto-accept edits".into();
+    for (step, line) in screen.lines[at..at + 2].iter_mut().enumerate() {
+        let (from, to) = (format!("{}. ", step + 2), format!("{}. ", step + 3));
+        line.text = line.text.replacen(&from, &to, 1);
+    }
+    screen.lines.insert(at, more);
+    screen.lines.remove(0);
+    let ask = agent_claude::view::view(&screen).ask;
+    let read: Vec<(&str, &str, &str)> = (ask.choices.iter())
+        .map(|one| (one.id.as_str(), one.kind.as_str(), one.label.as_str()))
+        .collect();
+    let wanted = [
+        ("o1", "other", clear),
+        ("session", "session", "Yes, auto-accept edits"),
+        ("allow", "allow", "Yes, manually approve edits"),
+    ];
+    assert_eq!(read[..3], wanted);
+}
+
 #[test]
 fn 录下来的每一屏都认成原来的结果() {
     let bless = std::env::var_os("SAMPLES_BLESS").is_some();

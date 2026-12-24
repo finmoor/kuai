@@ -1399,9 +1399,9 @@ impl SessionStart {
         }
     }
 
-    /// 继续上次的对话；这个预设没有这条命令是 None。
-    pub fn resume_of(preset: &crate::preset::Preset) -> Option<SessionStart> {
-        preset.run_resume().map(|command| SessionStart {
+    /// 在主机 `host` 上继续上次的对话；这个预设没有这条命令是 None。
+    pub fn resume_of(preset: &crate::preset::Preset, host: &str) -> Option<SessionStart> {
+        preset.run_resume(host).map(|command| SessionStart {
             command,
             ..SessionStart::of(preset)
         })
@@ -2360,12 +2360,17 @@ impl Archived {
         self.start.as_ref().is_some_and(|start| start.chat)
     }
 
-    /// 「继续」照的预设：开它的那个（程序对得上的），没记下的照这个程序的预设（`presets` 里的优先）。
-    pub fn resume_start(&self, presets: &[crate::preset::Preset]) -> Option<SessionStart> {
+    /// 在主机 `host` 上「继续」照的预设：开它的那个（程序对得上的），没记下的照这个程序的预设（`presets` 里的优先）。
+    pub fn resume_start(
+        &self,
+        host: &str,
+        presets: &[crate::preset::Preset],
+    ) -> Option<SessionStart> {
         let own = (self.start.clone())
             .filter(|start| crate::preset::program_of(&start.command) == self.program);
         own.or_else(|| {
-            crate::session_name::program_start(std::slice::from_ref(&self.program), presets)
+            let program = std::slice::from_ref(&self.program);
+            crate::session_name::program_start(host, program, presets)
         })
     }
 
@@ -2888,7 +2893,7 @@ mod tests {
             ..Archived::default()
         };
         assert_eq!(
-            info.resume_start(&[]).map(|start| start.command),
+            info.resume_start("", &[]).map(|start| start.command),
             Some("KUAI_PROGRAM=claude claude-b".into())
         );
         // 开的是 shell，后来在里面运行了 Claude Code
@@ -2897,7 +2902,7 @@ mod tests {
             ..info.clone()
         };
         assert_eq!(
-            shell.resume_start(&[]).map(|start| start.command),
+            shell.resume_start("", &[]).map(|start| start.command),
             Some("claude".into())
         );
         let old = Archived {
@@ -2905,7 +2910,7 @@ mod tests {
             ..info
         };
         assert_eq!(
-            old.resume_start(&[]).map(|start| start.command),
+            old.resume_start("", &[]).map(|start| start.command),
             Some("claude".into())
         );
     }

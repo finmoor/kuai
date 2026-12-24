@@ -7,6 +7,7 @@ import { logout, rename, type Me } from "./api";
 import { auto_fetch_choices, auto_fetch_label, core_version } from "./core/fr_web";
 import { Icon } from "./icons";
 import { lang, langChoice, setLangChoice, t, tf, tk } from "./i18n";
+import { leaving } from "./leave";
 import { autoFetchMinutes, setAutoFetch } from "./gitFetch";
 import { canNotify, notifying, setNotifying } from "./notify";
 import { KeysPage } from "./KeysPage";
@@ -308,7 +309,7 @@ function pages(me: Me): Page[] {
               label: `${me.user}@${me.host}`,
               note: tf("登录有效期至 {time}", { time: clock(me.browser.expires) }),
               control: () => (
-                <button class="btn" onClick={() => void logout().then(() => location.reload())}>
+                <button class="btn" onClick={async () => (await leaving(t("退出登录？"), t("退出登录"))) && void logout().then(() => location.reload())}>
                   <Icon name="logout" />
                   {t("退出登录")}
                 </button>

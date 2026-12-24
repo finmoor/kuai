@@ -310,19 +310,22 @@ impl Core {
             });
         self.inner.read_board(&host, |board| {
             let store = board.store();
-            let presets = listed(preset::resolved(store));
+            let presets = listed(board.presets());
             let runners = Runners::of(board.machine());
             let views: Vec<PresetView> = presets
                 .iter()
                 .map(|preset| PresetView {
                     runner: runners.mark(preset.runner.as_ref()),
                     bound: runner::only_host(&Runs::Preset(preset), board.windows()),
-                    no_chat: runner::no_chat(preset.chat_program()),
+                    no_chat: runner::no_chat(preset.chat_program(board.machine())),
                     id: preset.id.clone(),
                     name: preset.name.clone(),
                     tool: tool_named(&preset::program_of(&preset.run())).unwrap_or(Tool::Command),
-                    chat: preset.chat_program().is_some(),
-                    term_model: term_takes_model(Program::with_args(&preset.run())),
+                    chat: preset.chat_program(board.machine()).is_some(),
+                    term_model: term_takes_model(Program::with_args_on(
+                        board.machine(),
+                        &preset.run(),
+                    )),
                     chat_pick: form.chat_picks.get(&preset.id).cloned().unwrap_or_default(),
                     term_pick: form.term_picks.get(&preset.id).cloned().unwrap_or_default(),
                 })
@@ -366,7 +369,7 @@ impl Core {
     ) -> RunnerLook {
         let now = now.map(Filling::from);
         let look = |board: &fr_front::board::Board| {
-            let preset = (preset::resolved(board.store()).into_iter()).find(|one| one.id == preset);
+            let preset = board.presets().into_iter().find(|one| one.id == preset);
             runner::look_new(board, preset.as_ref(), now.as_ref(), &dir, false)
         };
         self.inner.read_board(&host, look).unwrap_or_default()
@@ -381,10 +384,11 @@ impl Core {
     ) -> Result<ModelChoices, CoreError> {
         let (conn, preset) = self.target(&host, &preset)?;
         let preset = preset.ok_or_else(|| failed(tr("未选择程序")))?;
-        let program = Program::with_args(&preset.run());
+        let machine = &conn.hello.machine;
+        let program = Program::with_args_on(machine, &preset.run());
         if chat {
-            let agent =
-                (preset.chat_program()).ok_or_else(|| failed(tr("此程序只能在终端中运行")))?;
+            let agent = (preset.chat_program(machine))
+                .ok_or_else(|| failed(tr("此程序只能在终端中运行")))?;
             let ask = agent::CapsAsk {
                 agent,
                 command: preset.chat_command(),
@@ -483,7 +487,7 @@ impl Core {
         }
         let presets = self
             .inner
-            .read_board(&host, |board| preset::resolved(board.store()))
+            .read_board(&host, |board| board.presets())
             .unwrap_or_default();
         let ask = quota::QuotaAsk {
             sources: quota::sources(machine, &presets),
@@ -521,7 +525,7 @@ impl Core {
         let (conn, _) = self.target(&host, "")?;
         let presets = self
             .inner
-            .read_board(&host, |board| preset::resolved(board.store()))
+            .read_board(&host, |board| board.presets())
             .unwrap_or_default();
         let sources = quota::sources(&conn.hello.machine, &presets);
         if sources.is_empty() {
@@ -549,7 +553,7 @@ impl Core {
             })
             .unwrap_or(Ok(None))
             .map_err(|reason| failed(&reason))?;
-        let agent = preset.as_ref().and_then(Preset::chat_program);
+        let agent = (preset.as_ref()).and_then(|preset| preset.chat_program(&conn.hello.machine));
         let chat = request.chat && can_chat(agent, runner.as_ref());
         let command = preset
             .as_ref()
@@ -599,7 +603,7 @@ impl Core {
                 };
                 return Ok(conn.agent_open(&open).await?.id);
             }
-            let program = Program::with_args(&command);
+            let program = Program::with_args_on(&conn.hello.machine, &command);
             let (model, effort) = match term_takes_model(program) {
                 true => {
                     let in_model = program.and_then(|p| p.effort_in_model(&request.model));
@@ -660,7 +664,7 @@ impl Core {
     ) -> Result<Vec<HandoffChoice>, CoreError> {
         let (conn, _) = self.target(&host, "")?;
         let presets = (self.inner)
-            .read_board(&host, |board| preset::resolved(board.store()))
+            .read_board(&host, |board| board.presets())
             .unwrap_or_default();
         let sources = quota::sources(&conn.hello.machine, &presets);
         let got = match quota && !sources.is_empty() {
@@ -673,7 +677,7 @@ impl Core {
             }
             false => quota::Quota::default(),
         };
-        Ok(handoff_choices(presets, &got))
+        Ok(handoff_choices(&conn.hello.machine, presets, &got))
     }
 
     /// 转交：在会话 `session` 所在的仓库（目录）用预设 `preset` 开新的对话会话，带上它的对话，原会话保留。
@@ -686,7 +690,8 @@ impl Core {
     ) -> Result<String, CoreError> {
         let (conn, preset) = self.target(&host, &preset)?;
         let preset = preset.ok_or_else(|| failed(tr("未选择程序")))?;
-        let agent = (preset.chat_program()).ok_or_else(|| failed(tr("此程序只能在终端中运行")))?;
+        let agent = (preset.chat_program(&conn.hello.machine))
+            .ok_or_else(|| failed(tr("此程序只能在终端中运行")))?;
         let (dir, listed) = (self.inner)
             .read_board(&host, |board| {
                 let info = board.info(&session)?;
@@ -727,8 +732,8 @@ impl Core {
     }
 }
 
-/// 转交菜单的各项：能开成对话的预设，`got` 是问到的额度。
-fn handoff_choices(presets: Vec<Preset>, got: &quota::Quota) -> Vec<HandoffChoice> {
+/// 主机 `host` 上转交菜单的各项：能开成对话的预设，`got` 是问到的额度。
+fn handoff_choices(host: &str, presets: Vec<Preset>, got: &quota::Quota) -> Vec<HandoffChoice> {
     let used = |name: &String| {
         (got.accounts.iter())
             .find(|account| account.name == *name || account.also.contains(name))
@@ -736,7 +741,7 @@ fn handoff_choices(presets: Vec<Preset>, got: &quota::Quota) -> Vec<HandoffChoic
             .map(|used| tf!("{window}额度已用 {n}%", window = tr("本周"), n = used))
     };
     (presets.into_iter())
-        .filter(|preset| preset.shown && preset.chat_program().is_some())
+        .filter(|preset| preset.shown && preset.chat_program(host).is_some())
         .map(|preset| HandoffChoice {
             used: used(&preset.name).unwrap_or_default(),
             name: preset.shown_name(true),
@@ -801,9 +806,7 @@ impl Core {
         let found = self
             .inner
             .read_board(host, |board| {
-                preset::resolved(board.store())
-                    .into_iter()
-                    .find(|p| p.id == preset)
+                board.presets().into_iter().find(|p| p.id == preset)
             })
             .flatten()
             .ok_or_else(|| failed(tr("未找到预设")))?;
@@ -932,7 +935,7 @@ mod tests {
             name: name.into(),
             command: command.into(),
             shown,
-            ..preset::resolved(&Default::default()).remove(0)
+            ..preset::resolved("", &Default::default()).remove(0)
         };
         let presets = vec![
             preset("a", "审查", "claude", true),
@@ -956,7 +959,7 @@ mod tests {
                 ..Default::default()
             }],
         };
-        let shown: Vec<(String, String)> = handoff_choices(presets, &got)
+        let shown: Vec<(String, String)> = handoff_choices("", presets, &got)
             .into_iter()
             .map(|choice| (choice.id, choice.used))
             .collect();

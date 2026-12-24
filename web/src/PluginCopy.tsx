@@ -6,7 +6,7 @@ import { plugin_copy_target } from "./core/fr_web";
 import { t, tf } from "./i18n";
 import { PCheck } from "./ManagePresets";
 import { connection, hostName, otherHosts, quietOn } from "./state";
-import { Dialog, reason } from "./ui";
+import { Dialog, fail, reason } from "./ui";
 
 type State = "checking" | "cannot" | "can" | "copying" | "done" | "failed";
 interface Target {
@@ -23,8 +23,10 @@ export function PluginCopyDialog(props: { name: string; onClose: () => void }) {
     otherHosts().map((one) => ({ ...one, state: "checking", note: "", on: false })),
   );
   const [started, setStarted] = useState(false);
-  /** 各台另开的连接：问一次、复制用同一条，关对话框时关掉 */
+  /** 各台另开的连接：问一次、复制用同一条，关对话框时关掉；正在复制的等复制完 */
   const conns = useRef(new Map<string, Conn>());
+  const copying = useRef(new Set<string>());
+  const left = useRef(false);
   const put = (chain: string, change: Partial<Target>) =>
     setTargets((now) => now.map((one) => (one.chain === chain ? { ...one, ...change } : one)));
   useEffect(() => {
@@ -50,8 +52,8 @@ export function PluginCopyDialog(props: { name: string; onClose: () => void }) {
     };
     for (const one of targets) void check(one.chain);
     return () => {
-      gone = true;
-      for (const conn of conns.current.values()) conn.close();
+      gone = left.current = true;
+      for (const [chain, conn] of conns.current) if (!copying.current.has(chain)) conn.close();
     };
   }, []);
   const picks = targets.filter((one) => one.on && one.state === "can");
@@ -59,19 +61,27 @@ export function PluginCopyDialog(props: { name: string; onClose: () => void }) {
     const from = connection();
     if (!from || picks.length === 0) return;
     setStarted(true);
-    for (const one of picks) put(one.chain, { state: "copying" });
+    for (const one of picks) {
+      copying.current.add(one.chain);
+      put(one.chain, { state: "copying" });
+    }
+    /** 一台复制完了；对话框已经关了的：没成的提示，连接关掉 */
+    const over = (one: Target, change: Partial<Target>) => {
+      copying.current.delete(one.chain);
+      put(one.chain, change);
+      if (!left.current) return;
+      conns.current.get(one.chain)?.close();
+      if (change.state === "failed") fail(tf("复制插件「{name}」到「{host}」失败：{err}", { name: props.name, host: one.name, err: change.note ?? "" }));
+    };
     try {
       const { result, payload } = await from.fetch<object>("plugin.export", { name: props.name });
-      await Promise.all(
-        picks.map((one) =>
-          (conns.current.get(one.chain)?.call("plugin.import", { ...result, from: hostName() }, payload) ?? Promise.reject(new Error(t("未连接")))).then(
-            () => put(one.chain, { state: "done" }),
-            (err) => put(one.chain, { state: "failed", note: reason(err) }),
-          ),
-        ),
-      );
+      for (const one of picks)
+        (conns.current.get(one.chain)?.call("plugin.import", { ...result, from: hostName() }, payload) ?? Promise.reject(new Error(t("未连接")))).then(
+          () => over(one, { state: "done" }),
+          (err) => over(one, { state: "failed", note: reason(err) }),
+        );
     } catch (err) {
-      for (const one of picks) put(one.chain, { state: "failed", note: reason(err) });
+      for (const one of picks) over(one, { state: "failed", note: reason(err) });
     }
   };
   return (
@@ -104,7 +114,7 @@ export function PluginCopyDialog(props: { name: string; onClose: () => void }) {
       <div class="dbtns">
         {started ? (
           <button class="btn pri" onClick={props.onClose}>
-            {t("完成")}
+            {targets.some((one) => one.state === "copying") ? t("后台继续") : t("完成")}
           </button>
         ) : (
           <>

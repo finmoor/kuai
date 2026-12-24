@@ -205,7 +205,7 @@ impl Client {
             "lang": lang().code(),
         });
         client.hello = client.call_as(m::HELLO, ask)?;
-        fr_core::program::hosted(&client.hello.machine, &client.hello.programs);
+        fr_core::program::hosted_here(&client.hello.machine, &client.hello.programs);
         // 1.x 的常驻进程也认 hello，回的没有 api（是 0）：报错，调用的人接着请它原地换成这一版
         let theirs = client.hello.api;
         if theirs > protocol::API {

@@ -65,6 +65,8 @@ const PREP_WAIT: Duration = Duration::from_secs(30 * 60);
 const SIZE: (u16, u16) = (120, 36);
 /// 等提示符最多等多久，到了照样输入（tty 会把先打的字留给 shell）
 const PROMPT_WAIT: Duration = Duration::from_secs(8);
+/// 屏幕上还一个字都没有的（启动脚本跑得慢）多等到这么久
+const BLANK_WAIT: Duration = Duration::from_secs(60);
 /// 屏幕上的字这么久没变、光标不在行首，算提示符出来了
 const PROMPT_QUIET: Duration = Duration::from_millis(300);
 /// 刚开的会话这么久之内算「仍在运行」（命令还没敲完、程序还没起来）
@@ -249,6 +251,10 @@ impl Tasks {
     pub fn new(path: PathBuf) -> Tasks {
         let mut file = tasks::load(&path);
         kept_leftovers(&mut file);
+        // 2.24 以前记的回复带着开头的符号
+        for run in file.runs.iter_mut().filter(|run| is_reply(&run.last)) {
+            (run.last, run.replied) = (said(&run.last), true);
+        }
         // 命令没输完就退出了的，那次已经有了记录（见 [`Self::undelivered`]）：另算一次。还在做运行前的步骤
         // 的接着做（[`Self::carry_on`]），不再启动一次
         let mut owing = HashSet::new();
@@ -2013,7 +2019,7 @@ fn answered(
 
 /// 任务在哪个运行环境里运行：它自己说的，没说的照它的预设现在选的。
 fn runner_of(shared: &Shared, task: &Task) -> Option<fr_core::runners::Picked> {
-    task.runner_in(&fr_core::preset::resolved(&shared.workspaces.get()))
+    task.runner_in(&fr_core::preset::resolved("", &shared.workspaces.get()))
 }
 
 /// 存任务之前：选的运行环境在不在、要填的填了没有，命令拆不拆得开。没动过的不查（插件停用了的任务照样改得了
@@ -2461,16 +2467,28 @@ fn idle_out(glance: &Glance, age: Duration, idle: Duration) -> bool {
         && glance.entered.is_none_or(|entered| entered >= idle)
 }
 
-/// 运行记录的「最后一行」换成 `last`，改了返回 true。空的不换；AI 助手的运行已经记下了它的回复
-/// （[`is_reply`]）时只换成新的回复：它退出了（Linux 上的 Claude Code 用的是备用屏，退出时整屏的
-/// 内容跟着没了）、清了屏、一条回复长得把开头顶出了屏幕，都还留着它最后说的。
+/// 运行记录的「最后一行」换成 `last`，改了返回 true。空的不换；AI 助手的回复（[`is_reply`]）去掉开头的符号，
+/// 记下了就只换成新的回复：它退出了（Linux 上的 Claude Code 用的是备用屏，退出时整屏的内容跟着没了）、清了屏、
+/// 一条回复长得把开头顶出了屏幕，都还留着它最后说的。
 fn note_last(run: &mut Run, last: String, replies: bool) -> bool {
-    let kept = replies && is_reply(&run.last) && !is_reply(&last);
-    if last.is_empty() || last == run.last || kept {
+    let replied = replies && is_reply(&last);
+    if last.is_empty() || (replies && run.replied && !replied) {
         return false;
     }
-    run.last = last;
-    true
+    let last = match replied {
+        true => said(&last),
+        false => last,
+    };
+    let changed = (&run.last, run.replied) != (&last, replied);
+    (run.last, run.replied) = (last, replied);
+    changed
+}
+
+/// 回复去掉开头的符号。
+fn said(reply: &str) -> String {
+    let mut rest = reply.chars();
+    rest.next();
+    rest.as_str().trim().to_string()
 }
 
 /// 运行的会话屏幕停了够久（[`SETTLED`]，`quiet` 是多久没变了）时记下用了多久：从开始到最后一次
@@ -2660,7 +2678,7 @@ pub(crate) fn shell_kind(shell: &[String]) -> Shell {
         Some(program) => program.clone(),
         None => crate::term::default_shell(),
     };
-    Shell::of_program(&program).unwrap_or(Shell::Posix)
+    Shell::of_program("", &program).unwrap_or(Shell::Posix)
 }
 
 /// 新开的会话里要运行的命令（`term.open` 的 `launch`：新建会话页、预设、归档的「继续」）：和任务
@@ -2794,14 +2812,19 @@ pub(crate) fn type_prep_now(session: &Arc<Session>, prep: String) -> bool {
     }
 }
 
-/// 等提示符出来（屏幕安静了、光标不在行首），最多等 [`PROMPT_WAIT`]。会话结束了是 false。
+/// 等提示符出来（屏幕安静了、光标不在行首），最多等 [`PROMPT_WAIT`]、[`BLANK_WAIT`]。会话结束了是 false。
 fn wait_prompt(session: &Session) -> bool {
     let start = Instant::now();
     loop {
         let glance = session.glance();
         let ready = glance.quiet.is_some_and(|quiet| quiet >= PROMPT_QUIET)
             && glance.column.is_some_and(|column| column > 0);
-        if !glance.alive || ready || start.elapsed() >= PROMPT_WAIT {
+        let blank = || session.tail_text(usize::MAX).trim().is_empty();
+        let over = match start.elapsed() {
+            waited if waited < PROMPT_WAIT => false,
+            waited => waited >= BLANK_WAIT || !blank(),
+        };
+        if !glance.alive || ready || over {
             return glance.alive;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -3108,13 +3131,16 @@ mod tests {
             true
         ));
         assert!(note_last(&mut run, "\u{25cf} kuai-42".into(), true));
+        assert!(!note_last(&mut run, "\u{25cf} kuai-42".into(), true));
         // 退出以后屏幕上只剩 shell 的输出：留着回复
         assert!(!note_last(&mut run, "claude --resume 1234".into(), true));
-        assert_eq!(run.last, "\u{25cf} kuai-42");
+        assert_eq!(run.last, "kuai-42", "开头的符号不要");
         assert!(note_last(&mut run, "\u{2022} done".into(), true));
+        assert_eq!(run.last, "done");
         // 不是 AI 助手的：照换
         let mut script = Run {
-            last: "\u{2022} step 1".into(),
+            last: "step 1".into(),
+            replied: true,
             ..Default::default()
         };
         assert!(note_last(&mut script, "all done".into(), false));
@@ -3252,6 +3278,22 @@ mod tests {
         assert!(tasks.place(&task).is_err());
         task.repo = dir.0.to_string_lossy().into_owned();
         assert_eq!(tasks.place(&task).unwrap(), dir.0);
+    }
+
+    #[test]
+    fn 以前记的回复带着符号_读回来就去掉() {
+        use serde_json::json;
+        let dir = crate::files::tests::TempDir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let run =
+            |id: &str, last: &str| json!({ "id": id, "task": "a", "at": at(9, 0), "last": last });
+        let kept = json!({ "runs": [run("r1", "\u{25cf} 已完成"), run("r2", "all done")] });
+        std::fs::write(dir.0.join("tasks.json"), kept.to_string()).unwrap();
+        let runs = Tasks::new(dir.0.join("tasks.json")).get().runs;
+        let read: Vec<_> = (runs.iter())
+            .map(|run| (run.last.as_str(), run.replied))
+            .collect();
+        assert_eq!(read, [("已完成", true), ("all done", false)]);
     }
 
     #[test]

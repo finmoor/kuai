@@ -20,7 +20,7 @@ use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::*;
 
 use super::RepoView;
-use super::impact::{Impact, Row, Tone, list_commits};
+use super::impact::{Impact, Row, Tone, list_alone};
 
 /// 怎么拉取：照配置（合并或变基）、用变基、只快进。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1268,15 +1268,8 @@ impl RepoView {
             })
             .map(|remote| remote.name.clone())
             .collect();
-        let range = vec![
-            format!("refs/heads/{name}"),
-            "--not".into(),
-            format!("--exclude={name}"),
-            "--branches".into(),
-            "--remotes".into(),
-            "--tags".into(),
-        ];
-        let only = list_commits(channel, self.entry.path.clone(), range, false, false);
+        let branch = format!("refs/heads/{name}");
+        let only = list_alone(channel, self.entry.path.clone(), branch);
         cx.spawn_in(window, async move |this, cx| {
             let only = only.await;
             this.update_in(cx, |this, window, cx| {
@@ -1288,28 +1281,7 @@ impl RepoView {
                     ),
                     _ => tr("此分支有未合并到其他分支的提交。").to_string(),
                 };
-                let mut rows = vec![match only.total {
-                    // 数不出来：不能写成「无」
-                    _ if only.error.is_some() => Row::new(
-                        Tone::Warn,
-                        IconName::GitCommitHorizontal,
-                        "只在此分支",
-                        tr("无法确认是否有未合并的提交。"),
-                    ),
-                    0 => Row::new(
-                        Tone::Plain,
-                        IconName::GitCommitHorizontal,
-                        "只在此分支",
-                        tr("无"),
-                    ),
-                    _ => Row::new(
-                        Tone::Warn,
-                        IconName::GitCommitHorizontal,
-                        "只在此分支",
-                        only.count_text(),
-                    )
-                    .listed(&only),
-                }];
+                let mut rows = vec![only.alone_row("只在此分支")];
                 rows.push(Row::new(
                     Tone::Plain,
                     IconName::Cloud,

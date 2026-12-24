@@ -304,7 +304,7 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
     }
     let now = file.clock.as_ref().map(|clock| clock.host_now());
     let kit = Kit::of(board.machine());
-    let presets = fr_core::preset::resolved(board.store());
+    let presets = board.presets();
     let mut views: Vec<TaskView> = file
         .tasks
         .iter()
@@ -678,9 +678,9 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
         state if state.failed() && !run.reason.is_empty() => {
             task_text::reason(&run.reason).to_string()
         }
-        // 会话还开着：屏幕上现在的最后一行
+        // 会话还开着：屏幕上现在的最后一行；AI 助手的那一行是状态栏，写它的回复
         _ => match term.as_ref().filter(|term| !term.last.is_empty()) {
-            Some(term) if run.enterable(state) => term.last.clone(),
+            Some(term) if run.enterable(state) && !run.replied => term.last.clone(),
             _ => run.last.clone(),
         },
     };

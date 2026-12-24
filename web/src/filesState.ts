@@ -6,6 +6,7 @@ import { ApiError } from "./conn";
 import { current, nameOf as nameOfRepo, repoPath, rtick, slugOf } from "./gitState";
 import { subrepos } from "./gitTrees";
 import { t, tf } from "./i18n";
+import { losable } from "./leave";
 import { connection, go, machine, sideHidden, tick, toggleSide } from "./state";
 import { MEMORY_MAX, STREAM_FROM, ZIP_BYTES_MAX, ZIP_ITEMS_MAX, sink, writeZip, type ZipItem } from "./save";
 import { confirm, confirmAlt, fail, form, reason } from "./ui";
@@ -348,8 +349,10 @@ export function refresh(soon = false): void {
       const here = space(repo);
       void list("", repo);
       for (const dir of here.open) {
-        // 压缩包里的等它自己变了再列（见 `list`）
-        if ((here.dirs.has(dir) || dirShown(here, dir)) && !isArchive(dir, here) && !archiveOf(dir, here)) void list(dir, repo);
+        // 压缩包里的列过就等它自己变了再列（见 `list`）；没列过的照列（刚打开页面，展开着的是上次记下的）
+        const packed = isArchive(dir, here) || archiveOf(dir, here) !== "";
+        const done = packed && (here.dirs.has(dir) || (here.broken.has(dir) && !soon));
+        if (!done && (here.dirs.has(dir) || dirShown(here, dir))) void list(dir, repo);
       }
       void loadIgnored(repo);
       for (const doc of here.docs) void check(doc);
@@ -1149,11 +1152,8 @@ export function setPreview(doc: Doc, on: boolean, chosen = false): void {
   bump();
 }
 
-/** 有没保存的修改（关页面前要问）。 */
-export function anyDirty(): boolean {
-  for (const here of spaces.values()) if (here.docs.some((doc) => doc.dirty)) return true;
-  return false;
-}
+losable("edits", () => [...spaces.values()].reduce((all, here) => all + here.docs.filter((doc) => doc.dirty).length, 0));
+losable("transfers", () => transfers.value.length);
 
 /** 仓库 `repo`（文件页按它开的）有几个文件没保存。 */
 export function dirtyIn(repo: string): number {

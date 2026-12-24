@@ -28,8 +28,8 @@ pub struct HandoffChoice {
 
 /// 能接手的预设：能开成对话的、没隐藏的，按排的先后。
 pub fn handoff_choices(board: &Board) -> Vec<HandoffChoice> {
-    (preset::resolved(board.store()).into_iter())
-        .filter(|preset| preset.shown && preset.chat_program().is_some())
+    (board.presets().into_iter())
+        .filter(|preset| preset.shown && preset.chat_program(board.machine()).is_some())
         .map(|preset| HandoffChoice {
             name: preset.shown_name(true),
             icon: icon_view(&preset.icon, preset.hue),
@@ -67,11 +67,11 @@ pub fn handoff(
     listed: Vec<String>,
 ) -> Result<Call> {
     let info = (board.info(from)).ok_or_else(|| anyhow!(tr("会话已结束").to_string()))?;
-    let preset = (preset::resolved(board.store()).into_iter())
+    let preset = (board.presets().into_iter())
         .find(|one| one.id == preset)
         .ok_or_else(|| anyhow!(tr("未找到预设").to_string()))?;
-    let agent =
-        (preset.chat_program()).ok_or_else(|| anyhow!(tr("此程序只能在终端中运行").to_string()))?;
+    let agent = (preset.chat_program(board.machine()))
+        .ok_or_else(|| anyhow!(tr("此程序只能在终端中运行").to_string()))?;
     let dir = home_of(&info.key, &info.cwd).replace('\\', "/");
     let mut keys = listed;
     keys.extend(board.keys());

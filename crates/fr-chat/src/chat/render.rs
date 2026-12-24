@@ -1095,7 +1095,7 @@ impl ChatView {
                 .ghost()
                 .xsmall()
                 .icon(ui::icon_small(IconName::Ellipsis))
-                .tooltip(tr("更多操作"))
+                .tooltip(tr("更多"))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| commands(menu, cx))
         });
         let copied = self.copied.as_deref() == Some(key.as_str());

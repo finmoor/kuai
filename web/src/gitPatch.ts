@@ -6,7 +6,7 @@ import { banner, busy, repoPath } from "./gitState";
 import { t, tf } from "./i18n";
 import { sink } from "./save";
 import { connection } from "./state";
-import { fail, reason, say, type MenuEntry } from "./ui";
+import { copyText, fail, type MenuEntry, reason, say } from "./ui";
 
 /** 补丁从哪来（fr_core::repo::PatchSource）。 */
 export type PatchSource =
@@ -73,11 +73,7 @@ export async function copyPatch(source: PatchSource): Promise<void> {
   } catch {
     return say({ text: t("补丁含二进制内容，无法复制。请改用「导出为补丁…」。") });
   }
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch (err) {
-    fail(reason(err));
-  }
+  await copyText(text);
 }
 
 /** 导出、复制为补丁的两项（提交、贮藏、比较、选中的文件的右键菜单里）。 */

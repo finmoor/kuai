@@ -3054,7 +3054,7 @@ fn 新建的对话没起来_写原因留着第一句话_能重新启动() {
 
     native.slow("t9");
     assert!(pushed(&mut inbox).unseen);
-    native.fell("t9", "没有这个镜像".into());
+    native.fell("t9", "没有这个镜像".into(), 0);
     let info = pushed(&mut inbox);
     assert_eq!(
         (info.status, info.error.as_str(), info.unseen),
@@ -3118,7 +3118,7 @@ fn 程序起来又退出_第一句话没交的_订阅交回来接着等() {
     quit();
     assert!(!native.bound(&term));
     assert_eq!(pushed(&mut inbox).queued[0].text, "第一句");
-    native.fell(&term, String::new());
+    native.fell(&term, String::new(), 0);
     assert_eq!(pushed(&mut inbox).status, Status::Failed);
 
     // 人自己把它起来了、第一句话也交了：不再垫着，退出了流就结束

@@ -360,7 +360,7 @@ fn env_block(env: &[(String, String)]) -> Vec<u16> {
 /// 命令写在一对引号里，里面的原样给它。
 pub fn command_line(program: &[String]) -> String {
     use fr_core::task::Shell;
-    let cmd = (program.first()).is_some_and(|one| Shell::of_program(one) == Some(Shell::Cmd));
+    let cmd = (program.first()).is_some_and(|one| Shell::of_program("", one) == Some(Shell::Cmd));
     let line = |at: usize| {
         cmd && at > 0 && at + 1 == program.len() && program[at - 1].eq_ignore_ascii_case("/c")
     };

@@ -12,6 +12,7 @@ import { SessionHead } from "./Head";
 import { HostFoot } from "./HostInfo";
 import { Icon, Logo } from "./icons";
 import { t, tf } from "./i18n";
+import { leaving } from "./leave";
 import { NewPage } from "./New";
 import { announce, badge, type WaitingRow } from "./notify";
 import { RepoTabs } from "./RepoTabs";
@@ -419,10 +420,11 @@ function TitleBar(props: { me: Me; login: string }) {
             on: one.id === via,
             dim: one.disabled || one.off,
             ...hostStatus(one.id, one.disabled, one.off),
-            run: () => {
+            run: async () => {
               // 点当前这台：回会话页（同电脑版）
               if (one.id === via) return go("/");
               if (!one.disabled) return switchHost(one.id, one.name);
+              if (!(await leaving(tf("切换到 {name}？", { name: one.name }), t("切换")))) return;
               // 停用的：到它的「连接」页启用
               sessionStorage.setItem(`kuai.host:${one.id}`, one.name);
               location.assign(`/h/${encodeURIComponent(one.id)}/manage/conn`);
@@ -596,7 +598,7 @@ function Banner() {
 function UpdatePill() {
   if (!updated.value) return null;
   return (
-    <button class="upill" title={tf("Kuai 已更新至 {version}", { version: updated.value })} onClick={() => location.reload()}>
+    <button class="upill" title={tf("Kuai 已更新至 {version}", { version: updated.value })} onClick={async () => (await leaving(t("刷新页面？"), t("刷新"))) && location.reload()}>
       <Icon name="rotate" />
       {t("刷新以完成更新")}
     </button>

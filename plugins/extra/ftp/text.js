@@ -23,7 +23,8 @@ function encoder(name) {
     );
 }
 
-/** 一台服务器的文件名怎么编。`auto`：先当 UTF-8，碰到不是的改用 GBK，从此都用它（`learned` 记下）。 */
+/** 一台服务器的文件名怎么编。`auto`：先当 UTF-8，碰到不是的改用 GBK，从此都用它（`learned` 记下）。
+ * 只照文件名、路径认：说自己「UTF-8」的服务器，盘上的老文件名也可能是 GBK。 */
 class Names {
   constructor(name, learned = () => {}) {
     this.learned = learned;
@@ -36,6 +37,16 @@ class Names {
     this.sure = true;
     this.encode = encoder(name);
     this.decoder = name === "latin1" ? { decode: (bytes) => Buffer.from(bytes).toString("latin1") } : new TextDecoder(name);
+  }
+
+  /** 服务器自己的话（欢迎词、出错的原因）：和文件名不一定一个编码，不拿来认。 */
+  read(bytes) {
+    if (this.sure) return this.decoder.decode(bytes);
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      return new TextDecoder("gbk").decode(bytes);
+    }
   }
 
   decode(bytes) {

@@ -257,9 +257,11 @@ impl Core {
     /// 继续一个外部对话：在它的目录里新开一个会话，返回会话的编号。
     pub fn continue_outside(&self, host: String, talk: String) -> Result<String, CoreError> {
         let conn = self.live(&host)?;
+        let machine = &conn.hello.machine;
         let open = outside_of(&talk)
             .and_then(|talk| {
-                resume::outside(&talk, &self.taken(&host, &conn), crate::term::last_view())
+                let taken = self.taken(&host, &conn);
+                resume::outside(machine, &talk, &taken, crate::term::last_view())
             })
             .ok_or_else(|| failed(tr("此对话无法继续")))?;
         Ok(runtime().block_on(crate::start::open_term(&conn, &open))?)

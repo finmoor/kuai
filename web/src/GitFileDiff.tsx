@@ -10,7 +10,7 @@ import { diffWhole, diffWs, toggleDiffWhole, toggleDiffWs, WHOLE_FILE, type Diff
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { FaceBar, PreviewDiff, useFace, type Face } from "./PreviewDiff";
-import { connection } from "./state";
+import { connection, generation } from "./state";
 import { reason } from "./ui";
 
 /** 改了的一个文件（`repo.diff.files` 的一项）。 */
@@ -94,7 +94,7 @@ export function FileDiffCard(props: {
     return () => {
       gone = true;
     };
-  }, [key, image]);
+  }, [key, image, generation.value]);
   const current = shown?.key === key ? shown : null;
   const { from, to, merge_base } = ends;
   const face = useFace(image ? null : { repo, path: file.path, old_path: file.old_path, from, to, merge_base }, current?.view, 0, props.asPreview);
@@ -356,7 +356,7 @@ function ImageDiff(props: { repo: string; path: string; oldPath: string; sides: 
             <img src={old!.url} alt="" onLoad={measure("old")} />
           </div>
           <div class="imgcut" style={{ left: `${cut}%` }} />
-          <input type="range" min={0} max={100} value={cut} class="imgrange" onInput={(event) => setCut(Number(event.currentTarget.value))} />
+          <input type="range" min={0} max={100} value={cut} class="imgrange" aria-label={t("分界线")} onInput={(event) => setCut(Number(event.currentTarget.value))} />
         </div>
       ) : (
         <div class="imgstack" title={t("拖动滑块调整透明度")}>
@@ -366,7 +366,7 @@ function ImageDiff(props: { repo: string; path: string; oldPath: string; sides: 
           <div class="imglayer" style={{ opacity: fade / 100 }}>
             <img src={fresh!.url} alt="" onLoad={measure("new")} />
           </div>
-          <input type="range" min={0} max={100} value={fade} class="imgrange" onInput={(event) => setFade(Number(event.currentTarget.value))} />
+          <input type="range" min={0} max={100} value={fade} class="imgrange" aria-label={t("透明度")} onInput={(event) => setFade(Number(event.currentTarget.value))} />
         </div>
       )}
     </div>

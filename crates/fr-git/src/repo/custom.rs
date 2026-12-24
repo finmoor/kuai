@@ -217,11 +217,12 @@ impl RepoView {
             None => {
                 let command = fr_ui::shell::local_shell_command(&self.app, cx);
                 let program = command.first().map_or("", String::as_str);
-                Shell::of_host(std::env::consts::OS, program)
+                let host = self.app.read(cx).machine_id(fr_ui::machines::LOCAL);
+                Shell::of_host(host, std::env::consts::OS, program)
             }
             Some(id) => match self.app.read(cx).status(id) {
                 fr_ui::app_state::ConnStatus::Ready(conn) => {
-                    Shell::of_host(&conn.hello.os, &conn.hello.shell)
+                    Shell::of_host(&conn.hello.machine, &conn.hello.os, &conn.hello.shell)
                 }
                 _ => Shell::Posix,
             },

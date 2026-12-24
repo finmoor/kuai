@@ -193,6 +193,11 @@ impl Shelf {
         &self.note.url
     }
 
+    /// 什么时候取的（1970 年以来的毫秒数）。
+    pub fn fetched(&self) -> u64 {
+        self.note.fetched
+    }
+
     pub fn find(&self, name: &str) -> Option<&Item> {
         self.note.plugins.iter().find(|item| item.name == name)
     }
@@ -256,7 +261,7 @@ pub struct Library {
     /// `~/.kuai/plugin-library` 和从哪取；没设的没有插件库（测试）
     at: Mutex<Option<(PathBuf, String)>>,
     now: Mutex<Option<Arc<Shelf>>>,
-    /// 上次读：什么时候读完的，没读成的原因
+    /// 上次读：什么时候开始的，没读成的原因
     last: Mutex<Option<(Instant, String)>>,
     /// 一次只读一份
     reading: Mutex<()>,
@@ -310,7 +315,7 @@ impl Library {
         }
         let since = Instant::now();
         let _reading = self.reading.locked();
-        // 等的时候别人读过一遍了
+        // 等的时候别人读过一遍了。早就开始读的不算：它读到的可能是变之前的
         let last = self.last.locked().clone();
         if let Some((_, err)) = last.filter(|(at, _)| *at >= since) {
             return (self.now.locked().clone(), err);
@@ -321,6 +326,7 @@ impl Library {
         let Some((root, url)) = self.at.locked().clone() else {
             return (None, tr("此主机无法安装插件").to_string());
         };
+        let started = Instant::now();
         let err = match Shelf::fetch(&root, &url) {
             Ok(shelf) => {
                 if let Some(old) = self.now.locked().replace(Arc::new(shelf)) {
@@ -330,7 +336,7 @@ impl Library {
             }
             Err(err) => err,
         };
-        *self.last.locked() = Some((Instant::now(), err.clone()));
+        *self.last.locked() = Some((started, err.clone()));
         (self.now.locked().clone(), err)
     }
 

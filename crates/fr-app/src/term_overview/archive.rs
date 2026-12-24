@@ -155,8 +155,9 @@ fn resume_start(machine: &str, info: &Archived, cx: &App) -> Option<presets::Sta
         .resume
         .as_deref()
         .filter(|id| fr_core::claude_code::valid_session(id))?;
-    let mut start = info.resume_start(&presets::all(machine, cx))?;
-    start.command = resume_command(&info.program, &start.command, id)?;
+    let host = presets::machine_id(machine, cx);
+    let mut start = info.resume_start(&host, &presets::all(machine, cx))?;
+    start.command = resume_command(&host, &info.program, &start.command, id)?;
     Some(start)
 }
 
@@ -232,7 +233,7 @@ impl TermOverview {
         // 同在线的会话行：从预设开的叫预设名，不然叫里面那个 AI 程序的预设名
         let start = info.start.clone().or_else(|| {
             (!info.program.is_empty())
-                .then(|| presets::program_start(machine, std::slice::from_ref(&info.program), cx))
+                .then(|| presets::start_named(machine, std::slice::from_ref(&info.program), cx))
                 .flatten()
         });
         // 和在线的会话行一样：Codex 写在标题末尾的「 | 目录名」和仓库同名时去掉
@@ -1417,19 +1418,20 @@ mod tests {
     fn 继续的命令_带上会话号和预设里的参数() {
         let id = "0f9c2a1e-1b2c-4d5e-8f90-123456789abc";
         assert_eq!(
-            resume_command("claude", "claude --settings x.json", id).unwrap(),
+            resume_command("", "claude", "claude --settings x.json", id).unwrap(),
             format!("claude --settings x.json --resume {id}")
         );
         assert_eq!(
-            resume_command("codex", "codex --no-alt-screen", id).unwrap(),
+            resume_command("", "codex", "codex --no-alt-screen", id).unwrap(),
             format!("codex resume {id} --no-alt-screen")
         );
         assert_eq!(
-            resume_command("codex", "codex", id).unwrap(),
+            resume_command("", "codex", "codex", id).unwrap(),
             format!("codex resume {id}")
         );
         assert_eq!(
             resume_command(
+                "",
                 "opencode",
                 "opencode --standalone",
                 "ses_e03a37fc7ffecvErZYYv2J"
@@ -1438,10 +1440,10 @@ mod tests {
             "opencode --standalone --session ses_e03a37fc7ffecvErZYYv2J"
         );
         assert_eq!(
-            resume_command("agy", "agy", id).unwrap(),
+            resume_command("", "agy", "agy", id).unwrap(),
             format!("agy --conversation {id}")
         );
-        assert_eq!(resume_command("gemini", "gemini", id), None);
+        assert_eq!(resume_command("", "gemini", "gemini", id), None);
     }
 
     #[test]

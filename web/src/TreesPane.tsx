@@ -28,7 +28,7 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { generation, groups } from "./state";
 import { termMenu } from "./termMenu";
-import { Dialog, fail, menu, type MenuEntry } from "./ui";
+import { copyText, Dialog, fail, menu, type MenuEntry } from "./ui";
 
 const leaf = (path: string) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? path;
 
@@ -232,7 +232,7 @@ export function WorktreesPane(props: { repo: string }) {
       enterChild(repo, tree.dir, "worktree");
     };
     const items = (): MenuEntry[] => {
-      const copy: MenuEntry = { text: t("复制路径"), run: () => void navigator.clipboard?.writeText(tree.dir) };
+      const copy: MenuEntry = { text: t("复制路径"), run: () => void copyText(tree.dir) };
       if (gone) return [{ text: t("移除记录…"), run: () => void pruneTrees() }, { sep: true }, copy];
       const out: MenuEntry[] = [];
       if (!tree.here) out.push({ text: t("进入此工作树"), run: enter });
@@ -538,7 +538,7 @@ export function SubreposPane(props: { repo: string }) {
         ...termMenu(full, leaf(relative)).map((item) => ("sep" in item || item.head ? item : { ...item, sub: true })),
         { text: t("在文件页中打开"), run: () => openInFiles(full, "", { dir: true }) },
         { sep: true },
-        { text: t("复制路径"), run: () => void navigator.clipboard?.writeText(full) },
+        { text: t("复制路径"), run: () => void copyText(full) },
       ],
     };
   });

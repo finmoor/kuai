@@ -16,7 +16,8 @@ function target(values) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw fail("端口须为 1～65535 的整数", { code: codes.BAD_PARAMS, en: "The port must be a whole number from 1 to 65535" });
   }
-  const dir = (values.dir ?? "").trim().replace(/\/+$/, "");
+  // 去掉末尾的斜杠；填的就是根目录的留着
+  const dir = (values.dir ?? "").trim().replace(/(?!^)\/+$/, "");
   return { ...values, host, port, user: (values.user ?? "").trim(), dir: dir && !dir.startsWith("/") ? `/${dir}` : dir };
 }
 

@@ -3,7 +3,7 @@ import { useState } from "preact/hooks";
 import { activity, activityOpen, elapsedText } from "./gitActivity";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { Dialog } from "./ui";
+import { copyText, Dialog } from "./ui";
 
 function clockOf(at: number): string {
   return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
@@ -72,7 +72,7 @@ export function ActivityDialog() {
                     <div class="act-full">{entry.command}</div>
                     <pre>{entry.output || t("（无输出）")}</pre>
                     <div>
-                      <button class="btn" onClick={() => void navigator.clipboard?.writeText(`${entry.command}\n${entry.output}`)}>
+                      <button class="btn" onClick={() => void copyText(`${entry.command}\n${entry.output}`)}>
                         {t("复制命令和输出")}
                       </button>
                     </div>

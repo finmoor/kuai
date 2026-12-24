@@ -7,7 +7,6 @@ import { file_opening } from "./core/fr_web";
 import {
   activeDoc,
   activeOf,
-  anyDirty,
   archiveOf,
   checkActive,
   checkOpener,
@@ -83,7 +82,7 @@ import { hint, useKey, withKey } from "./keys";
 import { generation, go, link, narrow, type Route } from "./state";
 import { termMenu } from "./termMenu";
 import { commandItems } from "./pluginCommands";
-import { fail, menu, type MenuEntry } from "./ui";
+import { copyText, fail, menu, type MenuEntry } from "./ui";
 
 type FilesRoute = Extract<Route, { page: "files" }>;
 
@@ -92,7 +91,7 @@ function repoOf(at: FilesRoute): string | null {
   return at.repo ? pathOf(at.repo) : lastRepo();
 }
 
-const copy = (text: string) => void navigator.clipboard?.writeText(text);
+const copy = (text: string) => void copyText(text);
 
 function opening(path: string): Opening {
   return JSON.parse(file_opening(path)) as Opening;
@@ -1365,16 +1364,6 @@ export function FilesPage(props: { at: FilesRoute }) {
     }, 3000);
     return () => window.clearInterval(timer);
   }, [opened, live]);
-  // 有没保存的修改：关页面前问
-  useEffect(() => {
-    const ask = (event: BeforeUnloadEvent) => {
-      if (!anyDirty()) return;
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", ask);
-    return () => window.removeEventListener("beforeunload", ask);
-  }, []);
   // 保存、在文件里查找（编辑器里它自己认，交给它；没有文字时到左栏的过滤框）；关闭当前文件；切换 Markdown 预览
   const inEditor = () => !!document.activeElement?.closest(".cm-editor");
   useKey("file.save", () => {

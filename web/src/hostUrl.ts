@@ -2,7 +2,7 @@
 // 说一声。
 import { t } from "./i18n";
 import { via } from "./state";
-import { fail } from "./ui";
+import { copyText, fail } from "./ui";
 
 /** 网址指到本机（localhost、127.0.0.1、0.0.0.0、::1，同核心 `term_link::loopback`）。 */
 export function loopback(url: string): boolean {
@@ -19,13 +19,11 @@ export const away = (url: string) => loopback(url) && (!!via || !loopback(locati
 /** 在新标签页打开窗口看着的那台主机给的网址。`ssh`：是它上面的一个 SSH 会话里的，指到本机的是那台 SSH 主机。 */
 export function openUrl(url: string, ssh = false): void {
   if (ssh && loopback(url)) {
-    void navigator.clipboard?.writeText(url);
-    fail(t("已复制 SSH 主机上的地址。请在「端口转发」中添加转发后打开。"));
+    void copyText(url).then((ok) => ok && fail(t("已复制 SSH 主机上的地址。请在「端口转发」中添加转发后打开。")));
     return;
   }
   if (away(url)) {
-    void navigator.clipboard?.writeText(url);
-    fail(t("此地址只能在主机上打开，已复制。"));
+    void copyText(url).then((ok) => ok && fail(t("此地址只能在主机上打开，已复制。")));
     return;
   }
   window.open(url, "_blank", "noopener,noreferrer");

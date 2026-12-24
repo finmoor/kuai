@@ -16,7 +16,7 @@ import { FileList, fileTree, TreeToggle } from "./GitTree";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { connection, go, narrow } from "./state";
-import { fail, input, menu, reason, Sash, type MenuEntry } from "./ui";
+import { copyText, fail, input, menu, type MenuEntry, reason, Sash } from "./ui";
 
 /** 比较的一端：本地修改，或一个能解析成提交的名字（分支、远程分支、标签、HEAD、哈希）。 */
 export type Side = { worktree: true } | { rev: string; kind: "head" | "branch" | "remote" | "tag" | "commit" };
@@ -366,7 +366,7 @@ function Compare(props: { repo: string }) {
     } else {
       items.push({ text: t("逐行追溯"), run: () => go(blameUrl(repo, one.path)) });
     }
-    items.push({ sep: true }, { text: t("复制路径"), run: () => void navigator.clipboard?.writeText(one.path) });
+    items.push({ sep: true }, { text: t("复制路径"), run: () => void copyText(one.path) });
     return [...items, ...customItems("file", { ...(at ? { sha: at[0] } : {}), file: one.path })];
   };
   /** 清单上的按键：上下键换文件（跳过目录）。 */
@@ -461,7 +461,7 @@ function Compare(props: { repo: string }) {
             menu(event, [
               { text: t("在所有提交中显示"), run: () => go(gitUrl(repo, `/commit/${row.id}`)) },
               { sep: true },
-              { text: t("复制哈希"), run: () => void navigator.clipboard?.writeText(row.id) },
+              { text: t("复制哈希"), run: () => void copyText(row.id) },
             ])
           }
         >

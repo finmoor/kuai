@@ -11,11 +11,13 @@ pub fn listed() -> impl Iterator<Item = Program> {
     Program::all().filter(|program| program.setup.status.is_some())
 }
 
-/// 终端里的程序名 `bin` 的安装命令，和装的时候要不要 Node.js、npm（程序表的
+/// 主机 `host` 上程序名 `bin` 的安装命令，和装的时候要不要 Node.js、npm（程序表的
 /// [`crate::program::Setup::install`]）。终端里找不到程序的提示、对话会话开不起来的提示、「AI 程序」
-/// 的安装按钮都用它。`windows`：装在 Windows 主机上。认不出、没写的是 None。
-pub fn install_for(bin: &str, windows: bool) -> Option<(&'static str, bool)> {
-    let install = Program::by_bin(bin)?.spec().setup.install.as_ref()?;
+/// 的安装按钮都用它。`windows`：装在 Windows 主机上。认不出、没写的、只有别的主机上的插件写了的是 None。
+pub fn install_for(host: &str, bin: &str, windows: bool) -> Option<(&'static str, bool)> {
+    let name = crate::task::program_name(bin.trim());
+    let program = Program::all_on(host).find(|program| program.bins.contains(&name.as_str()))?;
+    let install = program.spec().setup.install.as_ref()?;
     Some((
         match windows {
             true => install.windows,
@@ -220,6 +222,7 @@ mod tests {
 
     #[test]
     fn 安装命令按系统给_npm_装的和查新版用同一个包() {
+        let install_for = |bin: &str, windows: bool| install_for("", bin, windows);
         let (claude, npm) = install_for("claude", false).unwrap();
         assert!(claude.contains("install.sh") && !npm, "不要 Node.js");
         let (claude, npm) = install_for("Claude.exe", true).unwrap();

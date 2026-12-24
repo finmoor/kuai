@@ -103,9 +103,9 @@ pub fn compare(mine: &[Preset], theirs: &Preset) -> Compared {
     }
 }
 
-/// 「复制为新预设」：照 `preset` 起一个新的（还没有 id）。继续上次的对话和照程序表得出的一样就留空，
+/// 「复制为新预设」：照主机 `host` 上的 `preset` 起一个新的（还没有 id）。继续上次的对话和照程序表得出的一样就留空，
 /// 以后改了命令它跟着变。
-pub fn duplicate(preset: &Preset) -> Preset {
+pub fn duplicate(preset: &Preset, host: &str) -> Preset {
     let mut copy = Preset {
         id: String::new(),
         shown: true,
@@ -115,7 +115,7 @@ pub fn duplicate(preset: &Preset) -> Preset {
         resume: String::new(),
         ..copy.clone()
     }
-    .resume_command();
+    .resume_command(host);
     if derived.as_deref() == Some(copy.resume.as_str()) {
         copy.resume.clear();
     }

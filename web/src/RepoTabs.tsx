@@ -16,7 +16,7 @@ import { account, call, core, failure, generation, go, hostName, keyed, link, re
 import { openWorkspace } from "./Manage";
 import { useKey } from "./keys";
 import { commandItems } from "./pluginCommands";
-import { attempt, choose, confirm, input, menu, say, type MenuEntry } from "./ui";
+import { attempt, choose, confirm, copyText, input, menu, type MenuEntry, say } from "./ui";
 import "./tabs.css";
 
 interface Choice {
@@ -304,7 +304,7 @@ function tabMenu(page: Page, row: Row, tab: Tab, inner: string | null): MenuEntr
     run: () => window.open(page === "git" ? gitUrl(tab.path) : filesUrl(tab.path), "_blank", `popup,width=${window.outerWidth},height=${window.outerHeight}`),
   });
   if (!plain) items.push({ text: t("重命名…"), run: () => void renameRepo(tab.path, tab.name === (tab.path.split(/[\\/]/).pop() ?? "") ? "" : tab.name) });
-  items.push({ text: plain ? t("复制路径") : t("复制仓库路径"), run: () => void navigator.clipboard?.writeText(tab.path) });
+  items.push({ text: plain ? t("复制路径") : t("复制仓库路径"), run: () => void copyText(tab.path) });
   if (!plain) items.push(...commandItems({ kind: "repo", path: tab.path }));
   return items;
 }

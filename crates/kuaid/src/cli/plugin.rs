@@ -1363,7 +1363,7 @@ fn log(ctx: &Ctx, client: &mut Client, ask: api::LogAsk) -> Result<()> {
     }
     let log: api::Log = client.call_as(m::LOG, json!(ask))?;
     if log.lines.is_empty() && !ctx.json {
-        return Err(out::failed(tr("尚无记录：插件还未运行过")));
+        return Err(out::failed(tr("暂无记录：插件尚未运行")));
     }
     print(log);
     Ok(())

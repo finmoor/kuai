@@ -629,6 +629,9 @@ pub struct ImpactAsk {
     /// 只算没推送过的（不在任何远程分支上）：`total` 是它们的个数
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unpushed: bool,
+    /// 只算不在别的分支、远程分支、标签里的：`range` 里写了全名的分支（`refs/heads/…`）不算「别的」
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alone: bool,
     /// 列前几个，默认 5，最多 100
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,

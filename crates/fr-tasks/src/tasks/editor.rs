@@ -328,6 +328,8 @@ pub(crate) struct TaskEditor {
     editing: Option<model::Task>,
     /// 放在哪台主机（本机是 [`LOCAL`]）
     machine: String,
+    /// 它的机器标识：命令在它上面运行，程序照它报的
+    on: String,
     page: Page,
     /// 各页滚到哪了
     scrolls: [ScrollHandle; 4],
@@ -437,7 +439,7 @@ fn preset_of(task: &model::Task, machine: &str, cx: &App) -> PresetRef {
     if task.preset.command.trim().is_empty() {
         return default_preset(machine, cx);
     }
-    let builtin = |id: &str| presets::builtins().iter().any(|one| one.id == id);
+    let builtin = |id: &str| fr_core::preset::builtin_of(id).is_some();
     (choices(machine, cx).iter())
         .find(|one| {
             let same = one.name == task.preset.name && one.run() == task.preset.command;
@@ -647,6 +649,7 @@ impl TaskEditor {
             key,
             on_saved,
             editing: existing.filter(|_| !copy),
+            on: presets::machine_id(&machine, cx),
             machine,
             page: Page::Content,
             scrolls: Default::default(),
@@ -790,7 +793,7 @@ impl TaskEditor {
     }
 
     fn program(&self) -> Option<Program> {
-        Program::with_args(&self.preset.command)
+        Program::with_args_on(&self.on, &self.preset.command)
     }
 
     /// 模型列表从哪来（[`Program::model_list`]）。
@@ -859,7 +862,7 @@ impl TaskEditor {
         match self.custom {
             true => {
                 let command = self.command.read(cx).value().to_string();
-                (Program::with_args(&command), command)
+                (Program::with_args_on(&self.on, &command), command)
             }
             false => (self.program(), self.preset.command.clone()),
         }
@@ -934,7 +937,7 @@ impl TaskEditor {
     fn stays(&self, cx: &App) -> bool {
         let launch = self.launch(cx);
         let program = match self.custom {
-            true => Program::with_args(&launch.command),
+            true => Program::with_args_on(&self.on, &launch.command),
             false => self.program(),
         };
         program.is_some() && !launch.exits

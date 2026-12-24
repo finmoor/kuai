@@ -11,7 +11,7 @@ import { findLoose, loadSteps, type Step } from "./gitRecover";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { connection, narrow } from "./state";
-import { menuAt, reason, Sash, type MenuEntry } from "./ui";
+import { copyText, menuAt, type MenuEntry, reason, Sash } from "./ui";
 import { repoPath } from "./gitState";
 
 /** 时间一栏：今天、昨天写几点，今年写月日，更早的写年月日。 */
@@ -300,7 +300,7 @@ function objectMenu(id: string, subject: string): MenuEntry[] {
       ],
     },
     { sep: true },
-    { text: t("复制哈希"), run: () => void navigator.clipboard?.writeText(id) },
-    { text: t("复制说明"), run: () => void navigator.clipboard?.writeText(subject) },
+    { text: t("复制哈希"), run: () => void copyText(id) },
+    { text: t("复制说明"), run: () => void copyText(subject) },
   ];
 }

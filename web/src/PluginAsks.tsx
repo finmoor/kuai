@@ -7,11 +7,19 @@ import { askTargets, pluginAsks, sshName, type PluginAsk } from "./state";
 import { Dialog, reason } from "./ui";
 
 /** 同一个请求上次填的：填错了再问一遍时，不是密码的留着，插件另给了先填上的照它的。 */
-let last: { request: number; typed: Typed } | null = null;
+let last: { conn: object; request: number; typed: Typed } | null = null;
+
+/** 各条连接的序号：提问的编号每条连接都从头数，只看编号会把两条的当成同一个。 */
+const nths = new WeakMap<object, number>();
+let conns = 0;
+function nth(conn: object): number {
+  if (!nths.has(conn)) nths.set(conn, ++conns);
+  return nths.get(conn)!;
+}
 
 export function PluginAsks() {
   const now = pluginAsks.value[0];
-  return now ? <AskDialog key={now.id} ask={now} /> : null;
+  return now ? <AskDialog key={`${nth(now.conn)}:${now.id}`} ask={now} /> : null;
 }
 
 /** 连远程页的主机时问的：是哪台。还没存下的（「测试连接」）记的就是名称。 */
@@ -26,7 +34,7 @@ function AskDialog(props: { ask: PluginAsk }) {
   const [cells] = useState(() => formCells(fields, form.values));
   const [typed, setTyped] = useState<Typed>(() => {
     const fresh = typedOf(cells);
-    if (!last || !request || last.request !== request) return fresh;
+    if (!last || !request || last.conn !== conn || last.request !== request) return fresh;
     const kept = last.typed;
     const given = form.values ?? {};
     return Object.fromEntries(
@@ -44,7 +52,7 @@ function AskDialog(props: { ask: PluginAsk }) {
   const submit = () => {
     try {
       const values = formSubmit(fields, typed);
-      last = { request, typed };
+      last = { conn, request, typed };
       answer(JSON.stringify(values));
     } catch (err) {
       setBad(reason(err));

@@ -182,11 +182,9 @@ impl Core {
     pub fn can_continue(&self, host: String, archive: String) -> bool {
         self.inner
             .read_board(&host, |board| {
-                board.archive(&archive).is_some_and(|info| {
-                    info.resume.as_deref().is_some_and(|id| {
-                        fr_core::preset::resume_command(&info.program, &info.program, id).is_some()
-                    })
-                })
+                board
+                    .archive(&archive)
+                    .is_some_and(|info| fr_front::board::can_continue(board.machine(), info))
             })
             .unwrap_or(false)
     }
@@ -197,13 +195,14 @@ impl Core {
         let (info, presets) = self
             .inner
             .read_board(&host, |board| {
-                let presets = fr_core::preset::resolved(board.store());
+                let presets = board.presets();
                 (board.archive(&archive).cloned(), presets)
             })
             .ok_or_else(|| failed(tr("主机未连接")))?;
         let info = info.ok_or_else(|| failed(tr("归档已不存在")))?;
         let taken = self.taken(&host, &conn);
-        let open = resume::archived(&info, &presets, &taken, crate::term::last_view())
+        let machine = &conn.hello.machine;
+        let open = resume::archived(machine, &info, &presets, &taken, crate::term::last_view())
             .ok_or_else(|| failed(tr("此归档无法继续")))?;
         Ok(runtime().block_on(crate::start::open_term(&conn, &open))?)
     }

@@ -103,7 +103,9 @@ function confirm(rows, end) {
     const label = option.label.replace(/\s*\((shift \+ tab|escape|esc)\)$/i, "");
     const lower = label.toLowerCase();
     let kind = "other";
-    if (lower.startsWith("yes")) kind = /session|don't ask again/.test(lower) ? "session" : "allow";
+    if (/^yes\b.*(session|don't ask again)/.test(lower)) kind = "session";
+    // 只有头一个「Yes」是批准这一次，再来的照它的原话显示
+    else if (lower.startsWith("yes")) kind = choices.some((choice) => choice.kind === "allow") ? "other" : "allow";
     else if (lower.startsWith("no")) kind = "deny";
     const same = choices.filter((choice) => choice.kind === kind).length;
     choices.push({

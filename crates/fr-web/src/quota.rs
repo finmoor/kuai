@@ -2,7 +2,7 @@
 //! [`fr_core::quota`]），这里说问什么、把问到的排成行。行里的数、条、详情和电脑版
 //! （`fr-app/src/term_overview/quota.rs`）同一套。
 
-use fr_core::preset::{self, Preset};
+use fr_core::preset::Preset;
 use fr_core::program::Program;
 use fr_core::quota::{self, Quota, QuotaAsk};
 use serde::Serialize;
@@ -70,13 +70,13 @@ pub enum QuotaLine {
 
 /// `quota.get` 的参数；这台主机上没有能查额度的预设是 None。
 pub fn ask(board: &Board, refresh: bool) -> Option<QuotaAsk> {
-    let sources = quota::sources(board.machine(), &preset::resolved(board.store()));
+    let sources = quota::sources(board.machine(), &board.presets());
     (!sources.is_empty()).then_some(QuotaAsk { sources, refresh })
 }
 
 /// 头一次读的时候：照能查额度的预设一个名字一行（同一个名字只一行）。
 pub fn pending(board: &Board) -> Vec<QuotaPending> {
-    let presets = preset::resolved(board.store());
+    let presets = board.presets();
     let mut rows: Vec<QuotaPending> = Vec::new();
     for source in quota::sources(board.machine(), &presets) {
         if rows.iter().any(|row| row.name == source.name) {
@@ -93,7 +93,7 @@ pub fn pending(board: &Board) -> Vec<QuotaPending> {
 }
 
 pub fn rows(board: &Board, got: &Quota) -> Vec<QuotaRow> {
-    let presets = preset::resolved(board.store());
+    let presets = board.presets();
     (got.accounts.iter())
         .map(|account| QuotaRow {
             program: account.program.id.to_string(),
@@ -133,7 +133,7 @@ pub fn current(board: &Board, got: Option<&Quota>, using: Option<&quota::Using>)
             quota::Line::Read(at) => QuotaLine::Row(at),
             quota::Line::Missed(one) => QuotaLine::Missed(QuotaPending {
                 program: one.program.id.to_string(),
-                icon: mark(&preset::resolved(board.store()), one.program, &one.name),
+                icon: mark(&board.presets(), one.program, &one.name),
                 name: one.name,
                 error: one.error,
             }),

@@ -569,11 +569,12 @@ fn page(request: &Request) -> Response {
     if name == "index.html" {
         let host = request.header("host").unwrap_or_default();
         response = response
+            // `img-src https:`：文件预览里 README 的外链图片（对话里的不自动加载，网页那边换成了链接）
             .header(
                 "Content-Security-Policy",
                 format!(
                     "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
-                     style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+                     style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; \
                      font-src 'self' data:; connect-src 'self' ws://{host} wss://{host}; \
                      frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
                 ),

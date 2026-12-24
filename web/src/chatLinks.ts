@@ -10,7 +10,7 @@ import { openRule, ruleItems, urlItems, type RuleLink } from "./links";
 import { locate, openPath } from "./openPath";
 import { commandItems, commandsAt } from "./pluginCommands";
 import { call } from "./state";
-import { fail, menuAt, type MenuEntry } from "./ui";
+import { copyText, fail, menuAt, type MenuEntry } from "./ui";
 
 interface LinkAsk {
   path: string;
@@ -90,7 +90,7 @@ function full(open: Place): string {
   return /^[A-Za-z]:[\\/]|^\\\\/.test(path) ? path.replace(/\//g, "\\") : path;
 }
 
-const copy = (text: string) => void navigator.clipboard?.writeText(text);
+const copy = (text: string) => void copyText(text);
 
 function entries(open: Exclude<LinkOpen, { kind: "ask" }>, at: LinkAt): MenuEntry[] {
   const session = at.ssh ? undefined : at.session;

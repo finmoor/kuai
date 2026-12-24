@@ -694,7 +694,7 @@ pub(super) fn handle(
                 .unwrap_or_default();
             let (conn, shared) = (conn.clone(), shared.clone());
             spawn(move || {
-                let presets = fr_core::preset::resolved(&shared.workspaces.get());
+                let presets = fr_core::preset::resolved("", &shared.workspaces.get());
                 let status = crate::programs::status(ask.refresh, &presets);
                 conn.reply(id, Ok(serde_json::to_value(status).unwrap_or_default()));
             });

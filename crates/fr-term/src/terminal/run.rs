@@ -354,7 +354,9 @@ impl TerminalView {
             self.run_check = None;
             let (remote, windows) = (session.is_remote(), session.on_windows());
             log::info!("预设「{name}」的程序在主机上找不到");
-            self.missing = Some(missing_tool(&word, &name, remote, windows));
+            let host = self.conn().map(|conn| conn.hello.machine.clone());
+            let host = host.unwrap_or_default();
+            self.missing = Some(missing_tool(&host, &word, &name, remote, windows));
             // 程序没起来，这个终端只是个 shell：不再算这个预设的，不叫它的名字（原来标签页、会话页
             // 一直写着「Claude Code」），重启时也不再输入那条命令
             if let (Some(conn), Some(term)) = (self.conn(), self.term_id()) {

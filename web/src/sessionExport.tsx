@@ -1,6 +1,6 @@
 // 「导出对话」（同电脑版 term_overview/export.rs）：选格式、文件名；内容由主机写好，浏览器下载。
 import { signal } from "@preact/signals";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { export_formats, export_name, with_extension } from "./core/fr_web";
 import { t } from "./i18n";
 import { sink } from "./save";
@@ -41,6 +41,8 @@ function ExportDialog(props: { term: string; title: string; onClose: () => void 
       () => undefined,
     );
   }, []);
+  const left = useRef(false);
+  useEffect(() => () => void (left.current = true), []);
   const format = formats[picked];
   const ready = !busy && name.trim() !== "";
   const pick = (index: number) => {
@@ -54,6 +56,7 @@ function ExportDialog(props: { term: string; title: string; onClose: () => void 
     setError("");
     try {
       const done = await call<{ text: string }>("chat.export", { id: props.term, format: format.id });
+      if (left.current) return;
       // 取消了留在对话框里
       const out = await sink(name.trim(), true);
       if (!out) return;

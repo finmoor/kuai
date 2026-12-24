@@ -83,6 +83,7 @@ function OnlyWeb(props: { kind?: ForgeKind; onLeave: () => void }) {
       {kind.key === "other" ? t("仅支持打开仓库首页。") : t("仅支持打开网页。")}
       {plugin && (
         <button
+          type="button"
           class="lk"
           onClick={() => {
             props.onLeave();
@@ -133,7 +134,7 @@ function SiteForm(props: { open: SiteDialog; close: (forge: string | null) => vo
     if (ok) void act(() => deleteForge(open.host), null);
   };
   return (
-    <Dialog title={fresh ? t("添加托管平台") : tf("修改 {host}", { host: open.host })} onClose={() => close(null)} width={480} class="mdlg">
+    <Dialog title={fresh ? t("添加托管平台") : tf("编辑 {host}", { host: open.host })} onClose={() => close(null)} width={480} class="mdlg">
       <form
         class="px-form"
         onSubmit={(event) => {
@@ -290,7 +291,7 @@ function Row(props: { site: SiteLine; off: boolean; plugin: ReturnType<typeof pl
             </button>
           )
         )}
-        <button class="ib sm" title={t("修改")} disabled={off} onClick={edit}>
+        <button class="ib sm" title={t("编辑")} disabled={off} onClick={edit}>
           <Icon name="pen" />
         </button>
       </span>

@@ -321,6 +321,73 @@ fn 装的_有没有新版比目录里的_不比仓库的提交() {
     assert!(gone.contains("hello"), "{gone}");
 }
 
+/// 检查更新要一会儿：中途目录又读过一遍、插件更新好了，拿着旧的看出来的不算。
+#[test]
+fn 检查更新时目录读过更新的_插件更新好了_旧的结果不算() {
+    let dir = scratch("late");
+    let repo = Repo::new(dir.0.join("repo"), false, true);
+    let library = open(&dir.0.join("home"), &repo.url());
+    let shelf = |version: &str| {
+        repo.plugin("hello", version, HELLO, "\n");
+        repo.index();
+        repo.commit();
+        library.read(true).0.unwrap()
+    };
+    let store = Installed::default();
+    store.load(dir.0.join("installed"));
+    let old = shelf("1.0.0");
+    store.add_shelved("hello", &old, &|_| false).unwrap();
+    let new = shelf("1.1.0");
+    assert!(old.fetched() < new.fetched());
+
+    let newer = || store.one("hello").unwrap().newer;
+    let meanwhile = || {
+        store.check_shelf(&new);
+        Ok(old.clone())
+    };
+    store.check_updates(&|_| String::new(), &meanwhile);
+    assert_eq!(newer().as_deref(), Some("1.1.0"));
+    store.check_shelf(&old);
+    assert_eq!(newer().as_deref(), Some("1.1.0"));
+
+    let updated = || {
+        let staged = store.fetch_again("hello", "", &|| Ok(new.clone())).unwrap();
+        store.swap("hello", staged).unwrap();
+        Ok(new.clone())
+    };
+    store.check_updates(&|_| String::new(), &updated);
+    assert_eq!(newer(), None);
+}
+
+/// 要求重读时别人正读着、是早就开始的：它读到的可能是变之前的，等它完了自己再读。
+#[test]
+fn 要求重读_等到的是早就开始的_再读一遍() {
+    let dir = scratch("again");
+    let repo = Repo::new(dir.0.join("repo"), false, true);
+    let commit = |version: &str| {
+        repo.plugin("hello", version, HELLO, "\n");
+        repo.index();
+        repo.commit();
+    };
+    commit("1.0.0");
+    let library = open(&dir.0.join("home"), &repo.url());
+    let before = Instant::now();
+    library.read(true);
+    // 记的是什么时候开始读的
+    let (started, _) = library.last.locked().clone().unwrap();
+    assert!(started - before < before.elapsed() / 2);
+
+    let reading = library.reading.locked();
+    commit("1.1.0");
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| library.read(true).0.unwrap());
+        std::thread::sleep(Duration::from_millis(100));
+        drop(reading);
+        let shelf = asked.join().unwrap();
+        assert_eq!(shelf.find("hello").unwrap().version, "1.1.0");
+    });
+}
+
 #[test]
 fn 写得不对的生成不了目录() {
     let dir = scratch("bad");

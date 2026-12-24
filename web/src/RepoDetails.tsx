@@ -8,7 +8,7 @@ import { worktree_same_path as same_dir } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { AgentIcon, RowBadge } from "./SideList";
-import { attempt, input, menu, type MenuEntry } from "./ui";
+import { attempt, copyText, input, menu, type MenuEntry } from "./ui";
 import { call, core, go, groups, hostName, revealGroup, see, tick } from "./state";
 import { openWorkspace } from "./Manage";
 import "./details.css";
@@ -125,7 +125,7 @@ export function DetailsCard(props: { repo: string; sub?: boolean; inside?: boole
           <span class="path" title={repo}>
             {repo}
           </span>
-          <button class="cp" title={t("复制仓库路径")} onClick={() => void navigator.clipboard?.writeText(repo)}>
+          <button class="cp" title={t("复制仓库路径")} onClick={() => void copyText(repo)}>
             <Icon name="copy" />
           </button>
         </div>

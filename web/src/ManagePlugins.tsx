@@ -44,8 +44,8 @@ export function PluginMenuButton(props: { row: PluginRow; big?: boolean }) {
   return (
     <button
       class={props.big ? "ib" : "ib sm"}
-      title={t("更多操作")}
-      aria-label={t("更多操作")}
+      title={t("更多")}
+      aria-label={t("更多")}
       disabled={link.value.phase !== "live" || pluginsBusy.value}
       onClick={(event) => {
         event.stopPropagation();

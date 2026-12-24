@@ -11,7 +11,7 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
     node.rel = "noopener noreferrer";
     // 插件加的（`kuai:r:插件/编号:…`）：停在上面写是哪个插件
     const rule = /^kuai:r:([^/:]+)/.exec(node.getAttribute("href") ?? "");
-    if (rule) node.title = decodeURIComponent(rule[1]);
+    if (rule) node.title = named(rule[1]);
   }
   if (node instanceof HTMLImageElement) {
     // 回答里的外链图不自动加载（会把访问记录漏给外面）
@@ -34,6 +34,15 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
+/** 地址里的插件名；写坏的转义原样给。 */
+function named(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
 // 同 DOMPurify 默认的，多认 `kuai:`（核心把回复里在的路径改写成的链接，点了由对话页处理）
 const ALLOWED_URI = /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|kuai):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i;
 
@@ -44,7 +53,9 @@ let local = false;
 function clean(text: string): string {
   return DOMPurify.sanitize(marked.parse(text, { async: false }), {
     USE_PROFILES: { html: true },
-    FORBID_TAGS: ["style", "form", "input", "button", "textarea", "select", "iframe"],
+    FORBID_TAGS: ["style", "form", "input", "button", "textarea", "select", "iframe", "dialog", "audio", "video", "picture", "source"],
+    // 不让内容带样式、用界面的类名：能盖住整个页面。`srcset` 会绕过上面对图片的处理
+    FORBID_ATTR: ["style", "class", "id", "srcset", "background"],
     ALLOWED_URI_REGEXP: ALLOWED_URI,
   });
 }

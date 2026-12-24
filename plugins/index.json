@@ -46,7 +46,7 @@
         ]
       },
       "path": "plugins/extra/codebuddy",
-      "digest": "fc89644b49a96b055f15dcbd534ce8d1a79e517a8b2e47a8f7490b7cc300517a",
+      "digest": "e6af1b97c4b9cbc11ad07709afcd47f9d3000adcf912a6700c82191489c3f65d",
       "updated": "2026-12-22"
     },
     {
@@ -203,7 +203,7 @@
         ]
       },
       "path": "plugins/extra/ftp",
-      "digest": "bbf6d99f699ca15941a173b1c68089f7f8a609a5b07cf29d206722e0d97b3fa2",
+      "digest": "f926efda028b2be414dd1e494257986090957f74e7228e096565a45cbf1e3191",
       "updated": "2026-12-23"
     },
     {

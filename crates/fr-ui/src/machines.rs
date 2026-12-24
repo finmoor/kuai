@@ -761,6 +761,15 @@ impl AppState {
         ids.local.is_some() && ids.of(key) == ids.local
     }
 
+    /// 电脑 `key` 的机器标识：程序表、shell 规则照它分（[`fr_core::program::hosted`]）。没连上过的是空的。
+    pub fn machine_id(&self, key: &str) -> &str {
+        match key == LOCAL {
+            true => self.local_machine.as_deref(),
+            false => self.machine_ids.get(key).map(String::as_str),
+        }
+        .unwrap_or_default()
+    }
+
     /// 认电脑用的（见 [`Identities`]）。
     pub fn ids(&self) -> Identities<'_> {
         Identities {
@@ -783,6 +792,7 @@ impl AppState {
             ),
         }
         self.drop_duplicates(cx);
+        self.sync_presets(cx);
     }
 
     /// 经别的电脑连着的那几台里认出是重复的（就是本机或者别的某一台）：不再订阅它的仓库列表和
@@ -1071,8 +1081,19 @@ impl AppState {
 
     /// 各台电脑的预设有变化：界面读的那一份副本跟着换，给预设设的快捷键再绑一遍。
     fn sync_presets(&mut self, cx: &mut Context<Self>) {
-        if crate::presets::sync(&self.machines, cx) {
+        self.programs_turn = fr_core::program::turn();
+        let machines = (self.machines.iter())
+            .map(|(key, machine)| (key, self.machine_id(key), &machine.store));
+        if crate::presets::sync(machines, cx) {
             crate::keymap::sync(&self.settings, cx);
+        }
+    }
+
+    /// 哪台电脑上插件带来的程序变了（会话列表带着，见 [`fr_core::program::hosted`]）：内置预设跟着变。
+    pub fn programs_changed(&mut self, cx: &mut Context<Self>) {
+        if self.programs_turn != fr_core::program::turn() {
+            self.sync_presets(cx);
+            cx.notify();
         }
     }
 

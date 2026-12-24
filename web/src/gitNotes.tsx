@@ -10,7 +10,7 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { call, go, groups, type SessionRow } from "./state";
 import { showsTalk } from "./termPrefs";
-import { fail, Popup, reason } from "./ui";
+import { copyText, fail, Popup, reason } from "./ui";
 
 export interface Note {
   id: number;
@@ -337,7 +337,7 @@ export function NotesChip(props: { path: string }) {
             <button
               class="btn ghost"
               onClick={() => {
-                void navigator.clipboard?.writeText(message);
+                void copyText(message);
                 close();
               }}
             >

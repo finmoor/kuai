@@ -6,7 +6,7 @@ import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { call, generation, handshake, link, narrow, via } from "./state";
-import { confirm, Dialog, fail, reason, Switch } from "./ui";
+import { confirm, copyText, Dialog, fail, reason, Switch } from "./ui";
 
 interface BrowserRow {
   id: string;
@@ -37,7 +37,7 @@ interface Code {
   url: string;
 }
 
-const copy = (text: string) => void navigator.clipboard?.writeText(text);
+const copy = (text: string) => void copyText(text);
 
 /** 各浏览器到期那一刻这里的时区（比 UTC 快几分钟）：夏令时前后不同，同电脑版按那一刻算日期。 */
 function offsets(status: Status): [number, number][] {

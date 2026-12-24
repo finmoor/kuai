@@ -242,7 +242,7 @@ pub(crate) fn start_of(
         runner: None,
         ..SessionStart::of(preset)
     };
-    let any = || fr_core::session_name::program_start(&[program.to_string()], presets);
+    let any = || fr_core::session_name::program_start("", &[program.to_string()], presets);
     let (Some(known), Some(used)) = (Program::by_bin(program), used) else {
         return own.or_else(any);
     };
@@ -267,7 +267,7 @@ pub(crate) fn start_of(
                 .map(outside)
         })
         .or_else(|| {
-            let builtins = fr_core::preset::builtins();
+            let builtins = fr_core::preset::builtins("");
             let builtin = builtins.iter().find(|preset| runs(&preset.run()));
             with(outside(builtin?))
         })

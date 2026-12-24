@@ -277,7 +277,7 @@ impl Render for PluginLog {
         let note = match (&self.error, &self.lines) {
             (Some(_), _) => None,
             (None, None) => Some(tr_key("正在读取…")),
-            (None, Some(_)) => empty.then(|| tr_key("尚无记录：插件还未运行过")),
+            (None, Some(_)) => empty.then(|| tr_key("暂无记录：插件尚未运行")),
         };
         let body = match note {
             Some(note) => div()

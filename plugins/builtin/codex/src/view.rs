@@ -1067,6 +1067,10 @@ fn ask(block: &Block) -> AskView {
         if kind == "deny" && same("deny") > 0 && choice.key == "esc" {
             kind = "abort";
         }
+        // 只有头一个「Yes」是批准这一次，再来的没见过的照程序的原话显示
+        if kind == "allow" && same("allow") > 0 {
+            kind = "other";
+        }
         choices.push(AskChoice {
             id: match (menu, same(kind)) {
                 (true, _) if kind != "cancel" => format!("o{}", at + 1),
@@ -1361,6 +1365,29 @@ mod tests {
         assert_eq!(ids, vec![("allow", "y"), ("always", "p"), ("deny", "esc")]);
         assert!(ask.choices[0].selected);
         assert_eq!(found.noise, vec![[0, 3]]);
+    }
+
+    #[test]
+    fn 没见过的第二个_yes_照原话显示() {
+        let shown = screen(&[
+            ("", 0),
+            ("  Would you like to run the following command?", 0),
+            ("", 0),
+            ("  $ echo hi", 0),
+            ("", 0),
+            ("› 1. Yes, proceed (y)", 0),
+            ("  2. Yes, open the gates (g)", 0),
+            ("  3. No, and tell Codex what to do differently (esc)", 0),
+            ("", 0),
+            ("  Press enter to confirm or esc to cancel", 0),
+        ]);
+        let ask = view(&shown).ask;
+        let read: Vec<(&str, &str)> = (ask.choices.iter())
+            .map(|choice| (choice.kind.as_str(), choice.label.as_str()))
+            .collect();
+        assert_eq!(read[0].0, "allow");
+        assert_eq!(read[1], ("other", "Yes, open the gates"));
+        assert_eq!(read[2].0, "deny");
     }
 
     #[test]

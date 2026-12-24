@@ -249,7 +249,8 @@ pub struct PresetChoice {
 
 /// 能给任务选的预设：显示着的、有命令的。
 fn listed(board: &Board) -> Vec<Preset> {
-    preset::resolved(board.store())
+    board
+        .presets()
         .into_iter()
         .filter(|preset| preset.shown && !preset.background && !preset.command.trim().is_empty())
         .collect()
@@ -280,7 +281,7 @@ fn chosen(board: &Board, draft: &Draft) -> Option<PresetRef> {
 fn first_preset(board: &Board) -> String {
     let presets = listed(board);
     (presets.iter())
-        .find(|preset| Program::with_args(&preset.run()).is_some())
+        .find(|preset| Program::with_args_on(board.machine(), &preset.run()).is_some())
         .or(presets.first())
         .map(|preset| preset.id.clone())
         .unwrap_or_default()
@@ -430,11 +431,12 @@ fn schedule_of(draft: &Draft) -> Result<Schedule> {
 }
 
 /// 命令按哪个程序的写法拼：自定义的看写的命令，不然看预设。
-fn program_of(draft: &Draft, preset: Option<&PresetRef>) -> Option<Program> {
-    match draft.custom {
-        true => Program::with_args(&draft.command),
-        false => preset.and_then(|preset| Program::with_args(&preset.command)),
-    }
+fn program_of(board: &Board, draft: &Draft, preset: Option<&PresetRef>) -> Option<Program> {
+    let command = match draft.custom {
+        true => &draft.command,
+        false => &preset?.command,
+    };
+    Program::with_args_on(board.machine(), command)
 }
 
 /// 这个程序、这台主机上用得了的确认方式；选的用不了的当「按程序设置」。
@@ -462,11 +464,11 @@ fn model_used(draft: &Draft, program: Option<Program>) -> (String, String) {
     (model, effort)
 }
 
-fn launch_of(draft: &Draft, preset: Option<&PresetRef>, root: bool) -> Launch {
+fn launch_of(board: &Board, draft: &Draft, preset: Option<&PresetRef>, root: bool) -> Launch {
     if draft.custom {
         return task::custom_launch(&draft.command);
     }
-    let program = program_of(draft, preset);
+    let program = program_of(board, draft, preset);
     let (model, effort) = model_used(draft, program);
     task::compose(
         preset.map_or("", |preset| preset.command.as_str()),
@@ -494,7 +496,7 @@ fn runner_look(
     launch: &Launch,
     program: Option<Program>,
 ) -> RunnerLook {
-    let presets = preset::resolved(board.store());
+    let presets = board.presets();
     let preset = (presets.iter()).find(|preset| preset.id == draft.preset);
     let spot = match (draft.before.iter()).any(|one| one.key == steps::WORKTREE) {
         _ if draft.repo.is_empty() => Spot::Task,
@@ -555,7 +557,7 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
             ),
         });
     }
-    let program = program_of(draft, preset.as_ref());
+    let program = program_of(board, draft, preset.as_ref());
     let takes_model = !draft.custom && term_takes_model(program);
     let efforts = match program.filter(|_| takes_model) {
         Some(program) if !(program.effort_needs_model() && draft.model.trim().is_empty()) => {
@@ -583,7 +585,7 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
         true => draft.confirm,
         false => Confirm::Default,
     };
-    let launch = launch_of(draft, preset.as_ref(), root);
+    let launch = launch_of(board, draft, preset.as_ref(), root);
     let prompt_via = match (launch.prompt, launch.exits) {
         (PromptVia::Paste, _) => tr("提示词粘贴为首条消息"),
         (PromptVia::Arg, true) => tr("提示词作为参数，运行结束即退出"),
@@ -658,7 +660,11 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
         }
         _ => String::new(),
     };
-    let stays = ai && Program::with_args(&launch.command).or(program).is_some() && !launch.exits;
+    let stays = ai
+        && Program::with_args_on(board.machine(), &launch.command)
+            .or(program)
+            .is_some()
+        && !launch.exits;
     let trust = (program.filter(|program| program.asks_trust()))
         .filter(|_| ai && !draft.repo.is_empty() && !draft.custom)
         .and_then(|program| {
@@ -903,7 +909,7 @@ pub fn save(board: &Board, draft: &Draft, root: bool, millis: u64) -> Result<Sav
         true => {
             let preset = chosen(board, draft);
             let preset = preset.ok_or_else(|| Page::Content.miss(tr("请选择终端预设")))?;
-            let launch = launch_of(draft, Some(&preset), root);
+            let launch = launch_of(board, draft, Some(&preset), root);
             (preset, launch)
         }
         false => (PresetRef::default(), task::custom_launch("")),
@@ -912,7 +918,7 @@ pub fn save(board: &Board, draft: &Draft, root: bool, millis: u64) -> Result<Sav
         return Err(Page::Content.miss(tr("请填写命令")));
     }
     let schedule = schedule_of(draft).map_err(|err| Page::Time.miss(err))?;
-    let program = program_of(draft, Some(&preset)).filter(|_| ai);
+    let program = program_of(board, draft, Some(&preset)).filter(|_| ai);
     let (model, effort) = model_used(draft, program);
     let repo = draft.repo.trim().to_string();
     let before = steps_of(&kit, When::Before, &draft.before)?;
@@ -934,7 +940,7 @@ pub fn save(board: &Board, draft: &Draft, root: bool, millis: u64) -> Result<Sav
         if !look.problem.is_empty() {
             return Err(Page::Content.miss(look.problem));
         }
-        let presets = preset::resolved(board.store());
+        let presets = board.presets();
         let own = (presets.iter())
             .find(|one| ai && one.id == preset.id)
             .and_then(|one| one.runner.as_ref());
@@ -950,7 +956,7 @@ pub fn save(board: &Board, draft: &Draft, root: bool, millis: u64) -> Result<Sav
     };
     // 替程序信任运行的目录：新建的，程序会问信任就替它记着（没人在场时才不会停在确认上）；编辑的
     // 换了程序、换了地方按新建的来，不然照原来的
-    let asks = Program::with_args(&launch.command)
+    let asks = Program::with_args_on(board.machine(), &launch.command)
         .or(program)
         .is_some_and(Program::asks_trust);
     // 提示了「尚未信任」又把「保存时信任此目录」取消了的不信任；任务目录一律信任（同电脑版 `save`）
@@ -1123,7 +1129,7 @@ pub fn models_view(
     let preset = chosen(board, draft);
     let program = preset
         .as_ref()
-        .and_then(|preset| Program::with_args(&preset.command));
+        .and_then(|preset| Program::with_args_on(board.machine(), &preset.command));
     let command = preset
         .as_ref()
         .map_or_else(String::new, |preset| preset.command.clone());

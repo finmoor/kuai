@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use super::RepoView;
 use super::dialogs::{Ask, ref_name_error};
-use super::impact::{Action, Choice, Impact, Row, Tone, list_commits};
+use super::impact::{Action, Choice, Impact, Row, Tone, list_alone};
 
 pub(super) use fr_core::refs::branch_name_from;
 
@@ -34,15 +34,12 @@ impl RepoView {
         let Some(channel) = self.channel.clone().filter(|_| detached) else {
             return then(self, window, cx);
         };
-        let range = ["HEAD", "--not", "--branches", "--remotes", "--tags"]
-            .map(String::from)
-            .to_vec();
-        let orphans = list_commits(channel, self.entry.path.clone(), range, false, false);
+        let orphans = list_alone(channel, self.entry.path.clone(), "HEAD".to_string());
         let then: Action = Rc::new(then);
         cx.spawn_in(window, async move |this, cx| {
             let orphans = orphans.await;
             this.update_in(cx, |this, window, cx| {
-                if orphans.total == 0 {
+                if orphans.total == 0 && orphans.error.is_none() {
                     return then(this, window, cx);
                 }
                 let name = orphans
@@ -53,13 +50,7 @@ impl RepoView {
                 let impact = Impact {
                     description: tr("切换后，分离的 HEAD 上的新提交将不属于任何分支。").into(),
                     rows: vec![
-                        Row::new(
-                            Tone::Warn,
-                            IconName::GitCommitHorizontal,
-                            "不在分支上",
-                            orphans.count_text(),
-                        )
-                        .listed(&orphans),
+                        orphans.alone_row("不在分支上"),
                         Row::new(
                             Tone::Good,
                             IconName::ArchiveRestore,

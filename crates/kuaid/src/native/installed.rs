@@ -74,6 +74,15 @@ struct Entry {
 }
 
 impl Entry {
+    /// 和 `other` 是同一次装的、同一次更新的。
+    fn same(&self, other: &Entry) -> bool {
+        let key = |one: &Entry| {
+            let from = (one.source.clone(), one.path.clone(), one.added);
+            (from, one.commit.clone(), one.taken.clone())
+        };
+        key(self) == key(other)
+    }
+
     /// 它存的保密项归谁。复制来的，来源是对方说的，连同从哪台主机来的一起认。
     fn owner(&self, name: &str) -> Owner {
         match self.from.is_empty() {
@@ -153,8 +162,16 @@ pub struct Installed {
     file: Mutex<Stored<File>>,
     /// 算过的摘要：名字 → 当时目录的样子、摘要
     digests: Mutex<BTreeMap<String, (String, String)>>,
-    /// 来源里有新版的：名字 → 新的版本、新提交的短号（目录装的是空的）；来源访问不了的是 None
-    updates: Mutex<BTreeMap<String, Option<String>>>,
+    updates: Mutex<Updates>,
+}
+
+/// 看各个来源的结果。
+#[derive(Default)]
+struct Updates {
+    /// 有新版的：名字 → 新的版本、新提交的短号（目录装的是空的）；来源访问不了的是 None
+    found: BTreeMap<String, Option<String>>,
+    /// 插件库装的几个，照的是什么时候取的目录（[`Shelf::fetched`]）。更早的不再算数
+    shelf: u64,
 }
 
 fn text(err: anyhow::Error) -> String {
@@ -305,7 +322,7 @@ impl Installed {
             (Ok(_), Ok(_)) if !entry.enabled => (State::Disabled, String::new()),
             (Ok(_), Ok(_)) => (State::Enabled, String::new()),
         };
-        let update = self.updates.locked().get(name).cloned();
+        let update = self.updates.locked().found.get(name).cloned();
         Found {
             name: name.to_string(),
             dir,
@@ -550,32 +567,47 @@ impl Installed {
             .map(|(name, entry)| (name.clone(), entry.clone()))
             .collect();
         let mut found = BTreeMap::new();
-        for (name, entry) in entries {
+        let mut fetched = None;
+        for (name, entry) in &entries {
             let newer = match source::is_git(&entry.source) {
-                _ if !entry.path.is_empty() => {
-                    shelved().map(|shelf| self.newer_on(&shelf, &name, &entry))
-                }
-                true => self.remote_head(&entry.source, &logins(&name)).map(|head| {
+                _ if !entry.path.is_empty() => shelved().map(|shelf| {
+                    fetched = Some(shelf.fetched());
+                    self.newer_on(&shelf, name, entry)
+                }),
+                true => self.remote_head(&entry.source, &logins(name)).map(|head| {
                     (!entry.commit.is_empty() && head != entry.commit)
                         .then(|| head.chars().take(7).collect::<String>())
                 }),
                 false => tree::digest(Path::new(&entry.source), false).and_then(|theirs| {
-                    let ours = self.digest(&name, &plugins.join(&name))?;
+                    let ours = self.digest(name, &plugins.join(name))?;
                     Ok((theirs != ours).then(String::new))
                 }),
             };
             match newer {
                 Ok(None) => {}
-                Ok(newer) => drop(found.insert(name, newer)),
+                Ok(newer) => drop(found.insert(name.clone(), newer)),
                 Err(err) => {
                     crate::daemon::log(&format!("插件 {name} 检查更新没做成：{err}"));
-                    found.insert(name, None);
+                    found.insert(name.clone(), None);
                 }
             }
         }
+        let now = self.file.locked().get().plugins.clone();
         let mut updates = self.updates.locked();
-        let changed = *updates != found;
-        *updates = found;
+        let old = fetched.is_some_and(|at| at < updates.shelf);
+        // 看的时候更新过、重装过的，别人照更新的目录看过的：留着现在的
+        let kept = |name: &String| {
+            let then = entries.iter().find(|(one, _)| one == name);
+            let same =
+                then.is_some_and(|(_, then)| (now.get(name)).is_some_and(|now| now.same(then)));
+            !same || old && then.is_some_and(|(_, entry)| !entry.path.is_empty())
+        };
+        found.retain(|name, _| !kept(name));
+        let left = updates.found.iter().filter(|(name, _)| kept(name));
+        found.extend(left.map(|(name, newer)| (name.clone(), newer.clone())));
+        let changed = updates.found != found;
+        updates.found = found;
+        updates.shelf = updates.shelf.max(fetched.unwrap_or_default());
         changed
     }
 
@@ -607,10 +639,14 @@ impl Installed {
             })
             .collect();
         let mut updates = self.updates.locked();
+        if shelf.fetched() < updates.shelf {
+            return;
+        }
+        updates.shelf = shelf.fetched();
         for (name, newer) in seen {
             match newer {
-                Some(newer) => drop(updates.insert(name, Some(newer))),
-                None => drop(updates.remove(&name)),
+                Some(newer) => drop(updates.found.insert(name, Some(newer))),
+                None => drop(updates.found.remove(&name)),
             }
         }
     }
@@ -709,7 +745,7 @@ impl Installed {
             Ok(()) => gone,
             Err(_) => old,
         }]);
-        self.updates.locked().remove(name);
+        self.updates.locked().found.remove(name);
         Ok(())
     }
 
@@ -754,7 +790,7 @@ impl Installed {
             }
         }
         self.digests.locked().remove(name);
-        self.updates.locked().remove(name);
+        self.updates.locked().found.remove(name);
         discard(moved.into_iter().collect());
         Ok(())
     }

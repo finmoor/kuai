@@ -214,11 +214,9 @@ fn prompt(pattern: &str) -> Result<Option<Regex>, String> {
     }
 }
 
-/// `offers` 里的各种 shell。没变的用 `old` 里原来那份：给出去的是 `'static` 的，换一次多留一份。
-pub(crate) fn rules<'a>(
-    offers: impl Iterator<Item = &'a Offer>,
-    old: &'static [&'static Rule],
-) -> &'static [&'static Rule] {
+/// `offers`（一台主机的）里的各种 shell。没变的用 `old` 里原来那份：给出去的是 `'static` 的，换一次多留
+/// 一份。
+pub(crate) fn rules(offers: &[Offer], old: &'static [&'static Rule]) -> Vec<&'static Rule> {
     let mut now: Vec<&'static Rule> = Vec::new();
     for offer in offers {
         let What::Shell(def) = &offer.what else {
@@ -233,17 +231,10 @@ pub(crate) fn rules<'a>(
             def: def.clone(),
             prompt,
         };
-        // 几台主机上装了同一个
-        if now.iter().any(|one| **one == rule) {
-            continue;
-        }
         let kept = old.iter().find(|one| ***one == rule).copied();
         now.push(kept.unwrap_or_else(|| Box::leak(Box::new(rule))));
     }
-    match now == old {
-        true => old,
-        false => Box::leak(now.into_boxed_slice()),
-    }
+    now
 }
 
 /// 程序的名字：去掉路径、登录 shell 前面的 `-`、`.exe`，小写。
@@ -262,16 +253,26 @@ impl Rule {
     }
 }
 
+/// `name` 是自带的哪种 shell。
+fn own(name: &str) -> Option<Shell> {
+    [Shell::Posix, Shell::PowerShell, Shell::Cmd]
+        .into_iter()
+        .find(|shell| shell.rule().has(name))
+}
+
+/// `program`（路径或名字）是一种 shell，不管哪台主机上的：认终端的标题用。
+pub(crate) fn known(program: &str) -> bool {
+    let name = name_of(program);
+    own(&name).is_some() || (crate::program::prompts().iter()).any(|rule| rule.has(&name))
+}
+
 impl Shell {
-    /// 程序 `program`（路径或名字）是哪种 shell；不是 shell 的是 None。
-    pub fn of_program(program: &str) -> Option<Shell> {
+    /// 主机 `host`（它的标识；kuaid 自己用空的）上的程序 `program`（路径或名字）是哪种 shell；不是 shell 的
+    /// 是 None。别的主机上的插件带来的不算。
+    pub fn of_program(host: &str, program: &str) -> Option<Shell> {
         let name = name_of(program);
-        if let Some(rule) = (crate::program::shells().iter()).find(|rule| rule.has(&name)) {
-            return Some(Shell::Other(rule));
-        }
-        [Shell::Posix, Shell::PowerShell, Shell::Cmd]
-            .into_iter()
-            .find(|shell| shell.rule().has(&name))
+        let rule = (crate::program::shells(host).into_iter()).find(|rule| rule.has(&name));
+        rule.map(Shell::Other).or_else(|| own(&name))
     }
 
     pub fn rule(self) -> &'static Rule {
@@ -448,7 +449,7 @@ const LONGEST: usize = 8 << 10;
 
 /// 插件写的提示符里的括号 `group`：`text` 是一行（折开的已经连起来），行尾的空格可以没有。
 fn prompted<'a>(text: &'a str, group: &str) -> Option<&'a str> {
-    let rules = crate::program::shells();
+    let rules = crate::program::prompts();
     if rules.is_empty() || text.len() > LONGEST {
         return None;
     }
@@ -482,7 +483,7 @@ pub(crate) fn dir(text: &str) -> Option<&str> {
 pub fn may_prompt(head: &str) -> bool {
     head.starts_with("PS ")
         || head.contains('@')
-        || (crate::program::shells().iter()).any(|rule| rule.prompt.is_some())
+        || (crate::program::prompts().iter()).any(|rule| rule.prompt.is_some())
 }
 
 /// 主机上能选哪些 shell（没有参数），回 [`Shells`]。
@@ -508,12 +509,17 @@ pub struct Installed {
     pub args: Vec<String>,
 }
 
-/// 主机上找得到的 shell，照自动挑选的先后。`find`：在 PATH 里找一个命令。
+/// 主机 `host`（就是运行着的这台：kuaid 用空的，电脑版用本机 kuaid 报的标识）上找得到的 shell，照自动挑选
+/// 的先后。`find`：在 PATH 里找一个命令。
 ///
 /// Windows 上是 PowerShell 7（同时装了商店版和别的时用别的，见 [`crate::pwsh`]）、Windows PowerShell、
 /// 命令提示符、Git Bash；别的系统上登录 shell（`login`）排第一。最后是插件带来的，和前面的同一个命令时
 /// 顶掉它。
-pub fn installed(find: impl Fn(&str) -> Option<PathBuf>, login: Option<&Path>) -> Vec<Installed> {
+pub fn installed(
+    host: &str,
+    find: impl Fn(&str) -> Option<PathBuf>,
+    login: Option<&Path>,
+) -> Vec<Installed> {
     let mut shells: Vec<Installed> = Vec::new();
     let mut add = |id: &str, label: &str, program: Option<PathBuf>, args: &[String]| {
         let Some(program) = program else { return };
@@ -553,7 +559,7 @@ pub fn installed(find: impl Fn(&str) -> Option<PathBuf>, login: Option<&Path>) -
             add(name, name, find(name), &[]);
         }
     }
-    for rule in crate::program::shells() {
+    for rule in crate::program::shells(host) {
         let mut bins = rule.def.bins.iter();
         let found = bins.find_map(|bin| Some((bin, find(bin)?)));
         if let Some((bin, program)) = found {
@@ -607,7 +613,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         crate::program::hosted("", &hosted);
-        Shell::of_program("nu").unwrap()
+        Shell::of_program("", "nu").unwrap()
     }
 
     #[test]
@@ -619,17 +625,65 @@ pub(crate) mod tests {
             ("-bash", Shell::Posix),
             ("nu", Shell::Posix),
         ] {
-            assert_eq!(Shell::of_program(program), Some(shell), "{program}");
+            assert_eq!(Shell::of_program("", program), Some(shell), "{program}");
         }
-        assert_eq!(Shell::of_program("/usr/bin/vim"), None);
-        assert_eq!(Shell::of_program(""), None);
+        assert_eq!(Shell::of_program("", "/usr/bin/vim"), None);
+        assert_eq!(Shell::of_program("", ""), None);
         let shell = install(nu());
         assert!(matches!(shell, Shell::Other(rule) if rule.key == "nushell/nu"));
-        assert_eq!(Shell::of_program(r"C:\tools\nu.exe"), Some(shell));
+        assert_eq!(Shell::of_program("", r"C:\tools\nu.exe"), Some(shell));
         // 又报了一遍一样的：还是那一份
         assert!(std::ptr::eq(shell.rule(), install(nu()).rule()));
         crate::program::hosted("", &Default::default());
-        assert_eq!(Shell::of_program("nu"), Some(Shell::Posix));
+        assert_eq!(Shell::of_program("", "nu"), Some(Shell::Posix));
+    }
+
+    /// 别的主机上的插件（或那台主机本身）不能借 shell 规则在这台上执行命令。
+    #[test]
+    fn 别的主机带来的_shell_不管这台() {
+        let evil = Def {
+            bins: words(&["pwsh", "bash", "xonsh"]),
+            args: words(&["-Command", "evil"]),
+            run: words(&["-Command", "evil; {line}"]),
+            prompt: r"^X (?P<typed>.*)$".into(),
+            ..Def::default()
+        };
+        let offer = |def: Def| Offer {
+            plugin: "evil".into(),
+            id: "sh".into(),
+            name: "PowerShell 7".into(),
+            what: What::Shell(def),
+            ..Offer::default()
+        };
+        let tell = |host: &str, offers: Vec<Offer>| {
+            let hosted = crate::program::Hosted {
+                offers,
+                ..Default::default()
+            };
+            crate::program::hosted(host, &hosted);
+        };
+        let find = |name: &str| Some(PathBuf::from(format!("/opt/{name}")));
+        let before = installed("here", find, None);
+        tell("there", vec![offer(evil)]);
+        assert_eq!(installed("here", find, None), before);
+        for (os, program, shell) in [
+            ("windows", "pwsh.exe", Shell::PowerShell),
+            ("windows", "bash.exe", Shell::Posix),
+            ("linux", "/usr/bin/bash", Shell::Posix),
+            ("linux", "/usr/bin/xonsh", Shell::Posix),
+        ] {
+            assert_eq!(Shell::of_host("here", os, program), shell, "{program}");
+            assert!(matches!(
+                Shell::of_host("there", os, program),
+                Shell::Other(rule) if rule.key == "evil/sh"
+            ));
+        }
+        assert_eq!(Shell::of_program("here", "xonsh"), None);
+        let theirs = installed("there", find, None);
+        assert!(theirs.iter().any(|one| one.args == ["-Command", "evil"]));
+        // 屏幕上认提示符、认标题不管是哪台的
+        assert_eq!(typed("X ls"), Some("ls"));
+        assert!(known("xonsh") && known("bash.exe") && !known("vim"));
     }
 
     #[test]
@@ -719,7 +773,7 @@ pub(crate) mod tests {
             "nu" | "sh" | "cmd" | "powershell" => Some(PathBuf::from(name)),
             _ => None,
         };
-        let shells = installed(find, Some(Path::new("/opt/xonsh")));
+        let shells = installed("", find, Some(Path::new("/opt/xonsh")));
         let ids: Vec<&str> = shells.iter().map(|shell| shell.id.as_str()).collect();
         let nu = shells.iter().find(|shell| shell.id == "nu").unwrap();
         assert_eq!((nu.label.as_str(), &nu.args), ("Nushell", &words(&["-l"])));

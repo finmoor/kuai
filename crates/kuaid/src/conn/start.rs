@@ -13,7 +13,7 @@ use fr_plugin::proto::{Plan, Ref};
 
 use super::requests::{log_failed, term_env, term_source};
 use super::*;
-use crate::deliver::{Typed, finished, last_words};
+use crate::deliver::{Typed, finished, last_words, taken};
 use crate::native::Native;
 use crate::native::runners::{Boxed, Want};
 use crate::tasks::{Within, type_first_now, type_prep_now};
@@ -258,7 +258,7 @@ pub(crate) fn chat_open_native(
         base => base,
     };
     // 会话照开它的预设起名、画图标（同从预设开的终端）：命令对得上的那个预设；对不上的照程序的名字
-    let presets = fr_core::preset::resolved(&shared.workspaces.get());
+    let presets = fr_core::preset::resolved("", &shared.workspaces.get());
     let preset = presets.iter().find(|preset| preset.run() == base);
     let runner = chat_runner(shared, &open, preset);
     // 没选权限模式的新对话照 Kuai 定的，接着旧对话的照程序自己的设置
@@ -411,6 +411,8 @@ impl Typist<'_> {
         }
         let mut patience = ready.patience;
         let mut typed = self.type_in(ready);
+        // 输入了、shell 还没收下的那一行；为它等过一次了
+        let (mut unread, mut waited): (Option<Typed>, bool) = (None, false);
         loop {
             let line = match typed {
                 Ok(typed) => typed,
@@ -421,12 +423,18 @@ impl Typist<'_> {
                     self.keys = self.session.keystrokes();
                     // 待查看从这时算
                     self.session.turn(false);
-                    self.native.fell(&self.session.id, why);
+                    self.native.fell(&self.session.id, why, self.keys);
                     match self.next() {
                         Next::Over => return,
                         Next::Begun => Typed::default(),
                         Next::Again => {
-                            typed = self.again(&mut patience);
+                            // 再输入一次的话，先那一行起来的程序会把后一行当成人说的话：先接着等它一次
+                            let unread = unread.take().filter(|_| !waited);
+                            waited = unread.is_some();
+                            typed = match unread {
+                                Some(line) if !self.touched() => Ok(line),
+                                _ => self.again(&mut patience),
+                            };
                             continue;
                         }
                     }
@@ -436,7 +444,13 @@ impl Typist<'_> {
                 return;
             }
             typed = Err(last_words(&self.session, &line));
+            unread = Some(line).filter(|line| !taken(&self.session, line));
         }
+    }
+
+    /// 没起来以后，人在终端里敲过键。
+    fn touched(&self) -> bool {
+        self.session.keystrokes() != self.keys
     }
 
     /// 「重新启动」：照原来的再输入一次。起不了的是原因。
@@ -444,7 +458,7 @@ impl Typist<'_> {
         let ready = (self.begin.ready(self.native, None)).map_err(|err| err.to_string())?;
         self.native.retried(&self.session.id, ready.held);
         // 在终端里敲了一半的不要接在命令前面
-        if self.session.keystrokes() != self.keys {
+        if self.touched() {
             self.session.input(vec![3]);
         }
         self.within.want(ready.env.clone());
@@ -467,20 +481,21 @@ impl Typist<'_> {
         let term = &self.session.id;
         let since = Instant::now();
         let mut lost = Instant::now();
-        let (mut ran, mut gone, mut steady) = (false, 0, 0);
+        let (mut ran, mut busy, mut gone, mut steady) = (false, false, 0, 0);
         loop {
             std::thread::sleep(TICK);
             if !self.session.glance().alive {
                 return false;
             }
             let stage = self.native.stage(term);
+            ran |= stage.is_some();
             match stage.is_some() || self.session.busy() {
-                true => (ran, gone) = (true, 0),
+                true => (busy, gone) = (true, 0),
                 false => gone += 1,
             }
-            // 没跑起来（没装、参数不对），跑起来又退出了
-            let over = || ran || since.elapsed() >= START_WAIT || finished(&self.session, typed);
-            if gone >= GONE && over() {
+            // 没跑起来（没装、参数不对），跑起来又退出了。shell 收下命令以前跑的是它的启动脚本
+            let quit = || busy && taken(&self.session, typed) || finished(&self.session, typed);
+            if gone >= GONE && (ran || since.elapsed() >= START_WAIT || quit()) {
                 return true;
             }
             if stage.is_none() && patience.is_some_and(|patience| since.elapsed() >= patience) {

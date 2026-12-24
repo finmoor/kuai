@@ -14,7 +14,7 @@ import { human_size, paste_paths, term_input_area, term_links, term_locate, term
 import { Icon } from "./icons";
 import { restart } from "./sessionMenu";
 import { call, connection, core, generation, handshake, machine, reconnect, rowOf, sessionInfo, tick, type Slept } from "./state";
-import { attempt, fail, menu, reason, say } from "./ui";
+import { attempt, copyText, fail, menu, reason, say } from "./ui";
 import { SIZE, setTermPrefs, termPrefs, type TermPrefs } from "./termPrefs";
 import { isLight, theme } from "./theme";
 
@@ -444,6 +444,11 @@ export function TermView(props: {
     const selecting = terminal.onSelectionChange(() => {
       if (termPrefs.value.copyOnSelect && terminal.hasSelection()) void navigator.clipboard?.writeText(terminal.getSelection());
     });
+    // 没有剪贴板接口的（http 地址）松开时才复制：那个办法要挪焦点
+    const lifted = () => {
+      if (!navigator.clipboard && termPrefs.value.copyOnSelect && terminal.hasSelection()) void copyText(terminal.getSelection());
+    };
+    box.current!.addEventListener("mouseup", lifted);
     // 键（同电脑版 input.rs）：Ctrl+加减号、Ctrl+0 调字号；传文件时 Esc 取消；选着字时 Ctrl+C、任何时候
     // Ctrl+Shift+C 复制；Ctrl+V、Ctrl+Shift+V、Shift+Insert 交给浏览器粘贴；Alt+V 发剪贴板里的图片；
     // 程序没在跑时 Enter 重试、重新连接、重启，别的键不送
@@ -463,7 +468,7 @@ export function TermView(props: {
       }
       if (ctrl && key === "c" && (event.shiftKey || terminal.hasSelection())) {
         event.preventDefault();
-        void navigator.clipboard?.writeText(terminal.getSelection());
+        void copyText(terminal.getSelection());
         terminal.clearSelection();
         return false;
       }
@@ -546,6 +551,7 @@ export function TermView(props: {
     keepSide.on = false;
     return () => {
       box.current?.removeEventListener("paste", pasted, true);
+      box.current?.removeEventListener("mouseup", lifted);
       window.removeEventListener("keydown", held, true);
       window.removeEventListener("keyup", held, true);
       window.removeEventListener("blur", away);
@@ -889,7 +895,7 @@ function rightClick(terminal: Terminal, box: HTMLElement | null, event: MouseEve
 
 /** 复制选着的字（复制完取消选中，焦点回终端）。 */
 async function copyOut(terminal: Terminal): Promise<void> {
-  await navigator.clipboard?.writeText(terminal.getSelection());
+  await copyText(terminal.getSelection());
   terminal.clearSelection();
   terminal.focus();
 }

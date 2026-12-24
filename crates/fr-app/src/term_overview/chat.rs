@@ -164,7 +164,7 @@ impl TermOverview {
         else {
             return;
         };
-        let Some(agent) = preset.chat_program() else {
+        let Some(agent) = preset.chat_program(&presets::machine_id(&from.machine, cx)) else {
             return;
         };
         // 模型、思考深度、速度档照新建会话页给这个预设记下的

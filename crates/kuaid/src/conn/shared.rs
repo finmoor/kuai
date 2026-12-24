@@ -160,7 +160,7 @@ impl Shared {
         let hosts = (store.every_host())
             .map(|host| (host.id.clone(), host.name.clone()))
             .collect();
-        let presets = store.presets.unwrap_or_else(fr_core::preset::builtins);
+        let presets = fr_core::preset::resolved("", &store);
         let file = self.tasks.get();
         let runs = (file.runs.iter())
             .filter(|run| run.ended.is_none())
@@ -215,7 +215,7 @@ impl Shared {
 
     /// 主机上现在的预设，内置的也在里面。
     pub fn presets(&self) -> Vec<fr_core::preset::Preset> {
-        fr_core::preset::resolved(&self.workspaces.get())
+        fr_core::preset::resolved("", &self.workspaces.get())
     }
 
     /// 会话现在连着哪个对话记到归档那边：归档线程隔 10 秒才看一次，刚连上的归档、休眠以后也要接得上。

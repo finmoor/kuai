@@ -14,13 +14,14 @@ import { human_size } from "./core/fr_web";
 import { dropped, pickFiles, type Picked } from "./filesState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { losable } from "./leave";
 import { STREAM_FROM, ZIP_BYTES_MAX, ZIP_ITEMS_MAX, sink, writeZip, type ZipItem } from "./save";
 import { SshEdit } from "./SshEdit";
 import { Chip } from "./RemoteParts";
 import * as S from "./sshState";
 import { ask, closePeers, peerRuns, place, siteName, wire, type Via } from "./sshWire";
 import { core, narrow, otherHosts, tick } from "./state";
-import { autofocus, confirm, confirmAlt, fail, input, menu, Popup, reason, type MenuEntry } from "./ui";
+import { autofocus, confirm, confirmAlt, copyText, fail, input, menu, type MenuEntry, Popup, reason } from "./ui";
 
 interface Entry {
   name: string;
@@ -109,6 +110,7 @@ const PAGE = 15;
 /** 各项（改了就整个换掉，画的时候读快照） */
 const all: Job[] = [];
 const jobs = signal<Job[]>([]);
+losable("transfers", () => all.filter((job) => job.state === "wait" || job.state === "run").length);
 let nextJob = 1;
 
 function publish(): void {
@@ -810,7 +812,7 @@ function FilesView(props: { host: string; term: string }) {
     if (can(now, "rename")) items.push({ text: t("重命名…"), disabled: !one, run: () => void rename(side, name) });
     // Windows 上的文件没有权限位
     if (entry.mode && can(now, "chmod")) items.push({ text: t("权限…"), disabled: !one, run: () => void chmod(side, name) });
-    items.push({ text: t("复制路径"), run: () => void navigator.clipboard?.writeText(names.map((n) => full(side, n)).join("\n")) });
+    items.push({ text: t("复制路径"), run: () => void copyText(names.map((n) => full(side, n)).join("\n")) });
     // 插件连的终端不能从指定的目录开始
     if (side === "right" && shell && !way?.id) {
       // 目录就是它，文件是它所在的目录

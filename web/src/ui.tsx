@@ -40,6 +40,42 @@ export function fail(text: string): void {
   say({ text });
 }
 
+/**
+ * 复制，成了是真。浏览器只在 https、本机地址下给剪贴板接口，别的地址用老办法；都不行的提示原因。
+ */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // 页面不在前台、不允许：试老办法
+  }
+  if (copyByHand(text)) return true;
+  fail(window.isSecureContext ? t("浏览器不允许访问剪贴板") : t("此地址不支持复制，请改用 https 地址"));
+  return false;
+}
+
+/** 选中一个看不见的输入框再复制。放在对话框里面：焦点出不了对话框。 */
+function copyByHand(text: string): boolean {
+  const had = document.activeElement as HTMLElement | null;
+  const box = document.createElement("textarea");
+  box.value = text;
+  box.style.cssText = "position:fixed;top:0;opacity:0;pointer-events:none";
+  (had?.closest('[role="dialog"]') ?? document.body).append(box);
+  box.select();
+  let done = false;
+  try {
+    done = document.execCommand("copy");
+  } catch {
+    // 没有这个办法
+  }
+  box.remove();
+  had?.focus({ preventScroll: true });
+  return done;
+}
+
 /** 接口报的错写成一句。 */
 export function reason(err: unknown): string {
   if (err instanceof Disconnected) return t("主机未连接");
@@ -85,7 +121,7 @@ export function Notice() {
         </button>
       ))}
       {note.detail && (
-        <button class="btn" onClick={() => void navigator.clipboard?.writeText(note.detail ?? "")}>
+        <button class="btn" onClick={() => void copyText(note.detail ?? "")}>
           {t("复制全部")}
         </button>
       )}
@@ -189,13 +225,21 @@ interface Form {
   done: (values: Values | null) => void;
 }
 
-const modal = signal<Confirm | Input | Choose | Form | null>(null);
+type Asked = Confirm | Input | Choose | Form;
+
+const modal = signal<Asked | null>(null);
+/** 已经开着一个时又来的（几台主机同时要密码）：关了一个再开下一个 */
+const queued: Asked[] = [];
+/** 开过几个：各个的格子从头填，不留上一个的 */
+let nth = 0;
 
 /** 打开一个对话框。上一件事的出错提示收掉：带原话的那种高，会盖住对话框的按钮；能撤销的留着。 */
-function open(next: Confirm | Input | Choose | Form): void {
+function open(next: Asked): void {
+  if (modal.value) return void queued.push(next);
   if (notice.value && !notice.value.action) notice.value = null;
   // 右键菜单（拖放、快捷键打开对话框时可能还开着）一起收掉
   context.value = null;
+  nth++;
   modal.value = next;
 }
 
@@ -364,6 +408,33 @@ export function ImpactBox(props: { rows: ImpactRow[] }) {
 /** 开着的对话框，后开的在后面：Esc 只关最上面那个。 */
 const dialogs: object[] = [];
 
+const FOCUSABLE = 'a[href], button, input, select, textarea, [contenteditable="true"], [tabindex="0"]';
+
+/** 对话框的焦点：打开时放进来（里面自己放了的照它的），Tab 不出去，关掉还给原来的地方。`box` 要有 `tabIndex={-1}`。 */
+export function useTrap(box: { current: HTMLElement | null }): void {
+  useEffect(() => {
+    const el = box.current!;
+    const had = document.activeElement as HTMLElement | null;
+    if (!el.contains(had)) el.focus({ preventScroll: true });
+    const key = (event: KeyboardEvent) => {
+      const at = document.activeElement;
+      if (event.key !== "Tab" || event.defaultPrevented || !el.contains(at)) return;
+      const all = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((one) => one.tabIndex >= 0 && !one.matches(":disabled") && one.getClientRects().length > 0);
+      const [first, last] = [all[0], all[all.length - 1]];
+      const edge = event.shiftKey ? at === first || at === el : at === last || !first;
+      if (!edge) return;
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    };
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("keydown", key);
+      const at = document.activeElement;
+      if (had?.isConnected && had !== document.body && (!at || at === document.body || el.contains(at))) had.focus({ preventScroll: true });
+    };
+  }, []);
+}
+
 export function Dialog(props: {
   title: string;
   onClose: () => void;
@@ -378,6 +449,8 @@ export function Dialog(props: {
   // Esc、点外面用最新的关闭条件（不是打开时的）
   const latest = useRef(props);
   latest.current = props;
+  const box = useRef<HTMLDivElement>(null);
+  useTrap(box);
   useEffect(() => {
     const me = {};
     dialogs.push(me);
@@ -398,7 +471,10 @@ export function Dialog(props: {
       <div
         class={`dlg ${props.wide ? "wide" : ""} ${props.class ?? ""}`}
         style={props.width ? { width: `${props.width}px` } : undefined}
+        ref={box}
+        tabIndex={-1}
         role="dialog"
+        aria-modal="true"
         aria-label={props.title}
       >
         <h3>
@@ -417,21 +493,23 @@ export function Dialog(props: {
 
 export function Modal() {
   const now = modal.value;
-  const [text, setText] = useState("");
-  const [picked, setPicked] = useState(0);
-  const [checks, setChecks] = useState<boolean[]>([]);
-  const [values, setValues] = useState<Values>({});
-  useEffect(() => {
-    if (now?.kind === "input") setText(now.value);
-    if (now?.kind === "choose") {
-      setPicked(now.selected);
-      setChecks((now.checks ?? []).map((check) => check.on));
-    }
-    if (now?.kind === "form") setValues(Object.fromEntries(now.fields.map((field) => [field.name, field.value])));
-  }, [now]);
-  if (!now) return null;
-  const close = () => {
+  return now && <ModalBox key={nth} now={now} />;
+}
+
+function ModalBox(props: { now: Asked }) {
+  const { now } = props;
+  const [text, setText] = useState(now.kind === "input" ? now.value : "");
+  const [picked, setPicked] = useState(now.kind === "choose" ? now.selected : 0);
+  const [checks, setChecks] = useState(now.kind === "choose" ? (now.checks ?? []).map((check) => check.on) : []);
+  const [values, setValues] = useState<Values>(now.kind === "form" ? Object.fromEntries(now.fields.map((field) => [field.name, field.value])) : {});
+  /** 关掉这一个，再开排着的 */
+  const shut = () => {
     modal.value = null;
+    const next = queued.shift();
+    if (next) open(next);
+  };
+  const close = () => {
+    shut();
     if (now.kind === "confirm") now.done(false);
     else now.done(null);
   };
@@ -441,7 +519,7 @@ export function Modal() {
   const ok = () => {
     if (problem) return;
     if (now.kind === "input" && now.required && !text.trim()) return;
-    modal.value = null;
+    shut();
     if (now.kind === "confirm") now.done(true);
     else if (now.kind === "input") now.done(now.secret ? text : text.trim());
     else if (now.kind === "choose") now.done({ index: picked, checks });
@@ -478,7 +556,7 @@ export function Modal() {
           <span class="dpath-p" title={now.path}>
             <bdi>{now.path}</bdi>
           </span>
-          <button class="ib" title={t("复制路径")} onClick={() => void navigator.clipboard?.writeText(now.path ?? "")}>
+          <button class="ib" title={t("复制路径")} onClick={() => void copyText(now.path ?? "")}>
             <Icon name="copy" />
           </button>
         </div>
@@ -552,14 +630,20 @@ export function Modal() {
           <button
             class={`btn ${now.altDanger ? "dgr" : ""}`}
             onClick={() => {
-              modal.value = null;
+              shut();
               now.done("alt");
             }}
           >
             {now.alt}
           </button>
         )}
-        <button class={`btn ${danger ? "dgr" : "pri"}`} disabled={problem !== null} onClick={ok}>
+        <button
+          class={`btn ${danger ? "dgr" : "pri"}`}
+          disabled={problem !== null}
+          // 没有输入框的：回车就是主按钮
+          ref={!danger && (now.kind === "confirm" || now.kind === "choose") ? focusOnce : undefined}
+          onClick={ok}
+        >
           {now.action}
         </button>
       </div>
@@ -580,6 +664,11 @@ export function Check(props: { label: string; on: boolean; onChange: (on: boolea
 /** 一出现就把光标放进去（搜索框、对话框里的输入框）。 */
 export function autofocus(el: HTMLElement | null): void {
   if (el) requestAnimationFrame(() => el.focus());
+}
+
+/** 同上，马上放：刚打开就按回车也算数。 */
+function focusOnce(el: HTMLElement | null): void {
+  if (el) queueMicrotask(() => el.focus({ preventScroll: true }));
 }
 
 // ---------- 菜单 ----------
@@ -618,19 +707,25 @@ export function Popup(props: {
   useEffect(() => {
     if (!open) return;
     const down = (event: MouseEvent) => {
-      if (!box.current?.contains(event.target as Node)) setOpen(false);
+      const at = event.target as Element;
+      // 弹层里打开的菜单挂在页面根上，也算里面
+      if (!box.current?.contains(at) && !at.closest?.(".rmenu")) setOpen(false);
     };
     const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      // 这一下只关弹层：页面自己的 Esc（新建会话页是回上一页）排在后面时，弹层已经撤了，它认不出来
+      if (event.key !== "Escape" || context.value) return;
+      // 里面还开着一层（选单、列表）：先关它
+      const inner = (event.target as Element).closest?.('[aria-expanded="true"]');
+      if (inner && panel.current?.contains(inner)) return;
+      // 这一下只关弹层：不关它所在的对话框，不回上一页
       event.preventDefault();
+      event.stopPropagation();
       setOpen(false);
     };
     window.addEventListener("mousedown", down, true);
-    window.addEventListener("keydown", key);
+    window.addEventListener("keydown", key, true);
     return () => {
       window.removeEventListener("mousedown", down, true);
-      window.removeEventListener("keydown", key);
+      window.removeEventListener("keydown", key, true);
     };
   }, [open]);
   return (
@@ -1010,7 +1105,12 @@ export function useDismiss(open: boolean, inside: string, close: () => void): vo
     const down = (event: MouseEvent) => {
       if (!(event.target as HTMLElement).closest(inside)) close();
     };
-    const key = (event: KeyboardEvent) => event.key === "Escape" && close();
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      // 这一下只收起它：不关对话框，不回上一页
+      event.stopPropagation();
+      close();
+    };
     document.addEventListener("mousedown", down, true);
     document.addEventListener("keydown", key, true);
     return () => {
