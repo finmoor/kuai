@@ -2,6 +2,7 @@
 //! 设置、复制、卸载；「插件库」和介绍在 [`store`]。「AI 程序」页的提供方读的也是同一份
 //! （[`PluginsPage::view`]），经这里改（[`PluginsPage::pick`]）。
 
+mod sources;
 mod store;
 
 use std::collections::HashMap;
@@ -64,11 +65,15 @@ pub struct PluginsPage {
     listing: Option<Listing>,
     /// 正在读目录
     reading: bool,
+    /// 读的路上插件源加了、移除了：那一份里没有，读完再要一遍
+    again: bool,
     /// 搜索框；画过插件库才有。搜索的字、选着的用途、滚到哪了，看完介绍回来还在
     find: Option<Entity<InputState>>,
     tag: String,
     /// 选着的插件源（地址）；空的是「全部来源」
     from: String,
+    /// 「插件源」对话框；打开过才有
+    sources: Option<Entity<sources::Sources>>,
     scrolled: Point<Pixels>,
     /// 外面那一块的滚动（归「管理此主机」页）
     scroll: ScrollHandle,
@@ -105,9 +110,11 @@ impl PluginsPage {
             shown: Shown::Installed,
             listing: None,
             reading: false,
+            again: false,
             find: None,
             tag: String::new(),
             from: String::new(),
+            sources: None,
             scrolled: Point::default(),
             scroll,
             intros: HashMap::new(),
@@ -133,13 +140,17 @@ impl PluginsPage {
         self.host.read(cx).busy()
     }
 
+    fn live(&self, cx: &App) -> Option<Arc<Connection>> {
+        self.app.read(cx).live_conn(&self.key)
+    }
+
     pub fn load(&mut self, cx: &mut Context<Self>) {
         self.host.update(cx, |host, cx| host.load(cx));
     }
 
     /// 断开、重新连上：再读一遍。
     fn follow_conn(&mut self, cx: &mut Context<Self>) {
-        let now = self.app.read(cx).live_conn(&self.key);
+        let now = self.live(cx);
         let same = match (&now, self.conn.upgrade()) {
             (Some(now), Some(last)) => Arc::ptr_eq(now, &last),
             (None, None) => true,
@@ -333,7 +344,7 @@ impl PluginsPage {
         // 只有这一台主机时没有别处可复制
         let elsewhere = !self.key.is_empty() || !self.app.read(cx).settings.servers().is_empty();
         let copy = row.copy && elsewhere;
-        let live = self.app.read(cx).live_conn(&self.key).is_some();
+        let live = self.live(cx).is_some();
         let (this, row) = (cx.entity().downgrade(), row.clone());
         Button::new(("plugin-more", at))
             .ghost()
@@ -426,7 +437,7 @@ impl PluginsPage {
     fn render_row(&self, index: usize, row: &PluginRow, wide: bool, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let (muted, border, accent) = (theme.muted_foreground, theme.border, theme.primary);
-        let live = self.app.read(cx).live_conn(&self.key).is_some();
+        let live = self.live(cx).is_some();
         let working = (self.host.read(cx).works().iter())
             .any(|one| one.name == row.name && one.error.is_empty());
         let busy = self.busy(cx) || working || !live;
@@ -765,7 +776,7 @@ impl Render for PluginsPage {
             self.say_failed(window, cx);
         }
         let find = store.then(|| self.query(window, cx));
-        let live = self.app.read(cx).live_conn(&self.key).is_some();
+        let live = self.live(cx).is_some();
         let busy = self.busy(cx);
         // 和「仓库」「常驻进程」一样：标题一行，按钮靠右
         let head = h_flex()
@@ -779,7 +790,7 @@ impl Render for PluginsPage {
             )
             .child(self.render_switch(cx))
             .child(div().flex_1())
-            .when(store, |head| head.child(self.store_tools(cx)))
+            .when(store, |head| head.child(self.store_tools(window, cx)))
             .when(!store, |head| {
                 head.child(
                     Button::new("plugins-check")
