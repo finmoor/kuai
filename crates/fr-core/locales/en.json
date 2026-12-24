@@ -3482,6 +3482,7 @@
   "此终端由定时任务运行。请在「定时任务」页结束。": "This terminal is run by a scheduled task. End it on the Scheduled tasks page.",
   "无法更新：终端托管进程未确认暂停": "Cannot update: the terminal host process did not confirm the pause",
   "无法更新：Git 操作仍在进行": "Cannot update: a Git operation is still running",
+  "无法更新：对话的第一句话仍在发送": "Cannot update: the first message of a conversation is still being sent",
   "未找到上传会话（连接已断开或上传已完成）": "Upload session not found (disconnected or already completed)",
   "无法通过客户端设置远程转发": "Cannot set up remote forwarding through the client",
   "未为 --ssh-run 指定程序": "No program specified for --ssh-run",

@@ -19,7 +19,7 @@ pub const LOCAL: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 const NAMES: [&str; 3] = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"];
 
 /// 一个代理。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Proxy {
     /// 规整后的写法：`http://[用户名:密码@]主机:端口`
     pub url: String,

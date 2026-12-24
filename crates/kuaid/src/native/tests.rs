@@ -3471,8 +3471,16 @@ fn 程序起来又退出_第一句话没交的_订阅交回来接着等() {
     quit();
     assert!(!native.bound(&term));
     assert_eq!(pushed(&mut inbox).queued[0].text, "第一句");
+    let before = Instant::now();
     native.fell(&term, String::new(), 0);
     assert_eq!(pushed(&mut inbox).status, Status::Failed);
+    // 判的时候它正好起来了：不算没起来，第一句话接着等
+    native.0.rose(&term, before);
+    assert_eq!(native.expected(&term), Some(true), "判之前看到的不算");
+    native.0.rose(&term, Instant::now());
+    assert_eq!(pushed(&mut inbox).status, Status::Starting);
+    assert_eq!(native.expected(&term), Some(false));
+    assert_eq!(native.holding(&term).as_deref(), Some("第一句"));
 
     // 人自己把它起来了、第一句话也交了：不再垫着，退出了流就结束
     native.unexpect(&term);

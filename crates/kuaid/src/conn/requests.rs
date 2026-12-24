@@ -850,6 +850,7 @@ pub(super) fn term_runner(shared: &Shared, params: &TermOpen) -> Option<fr_core:
 /// - 带 `worktree`（按仓库的设置新开工作树、拷文件，见 `crate::worktree`）或 `made`（继续归档的会话：工作树
 ///   删了照分支建回来）：终端开在里面；建了的、仓库设了准备命令的先输入它，运行完再输入要运行的命令。
 /// - 选了运行环境（[`term_runner`]）：先请插件把命令包起来。
+/// - 「继续」的对话（[`start::continued`]）：和「新建对话」一样盯着它起来。
 pub(super) fn term_open_slow(
     shared: &Arc<Shared>,
     conn: &Arc<Conn>,
@@ -861,7 +862,7 @@ pub(super) fn term_open_slow(
     // 同名的会话已经有了（连着点了两次）：只接上，不再建工作树
     if (shared.terms.keys()).contains(&crate::term::session_key(&params.key)) {
         let env = term_env(shared, conn);
-        (shared.terms).open_made(&params, None, env, conn.caller(id), &conn.out)?;
+        (shared.terms).open_made(&params, None, None, env, conn.caller(id), &conn.out)?;
         return Ok(());
     }
     let store = shared.workspaces.get();
@@ -892,12 +893,19 @@ pub(super) fn term_open_slow(
     if let Some(first) = &params.launch {
         env.extend(fr_core::task::prompt_env(&first.prompt));
     }
-    let mut boxed = None;
+    let (mut boxed, mut poised) = (None, None);
+    let chat = start::continued(shared, &params);
     let opened = repo_vars_launch(&mut params, &shared.workspaces.get()).and_then(|()| {
-        if let Some(picked) = runner {
+        if let Some(program) = chat {
+            let prep = Some(prep.clone()).filter(|prep| !prep.is_empty());
+            let ready = start::poise(shared, &mut params, program, runner, prep, &mut env)?;
+            poised = Some(ready);
+        } else if let Some(picked) = runner {
             boxed = Some(term_box(shared, &mut params, picked, &mut env)?);
         }
-        (shared.terms).open_made(&params, made.clone(), env, conn.caller(id), &conn.out)
+        let before = (poised.as_ref()).and_then(|poised| poised.expected(shared));
+        let made = made.clone();
+        (shared.terms).open_made(&params, made, before, env, conn.caller(id), &conn.out)
     });
     // 开不成：刚建的工作树和分支一起删掉（还没人动过）
     let created = opened.inspect_err(|_| {
@@ -913,6 +921,10 @@ pub(super) fn term_open_slow(
         if let Some(archive) = &params.archive {
             shared.archive.continue_from(&session, archive);
             name_back(shared, &session.id, &archived_name(shared, archive));
+        }
+        if let Some(poised) = poised {
+            poised.go(shared, session);
+            return Ok(());
         }
         let name = params
             .start

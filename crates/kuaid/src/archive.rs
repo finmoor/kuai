@@ -519,8 +519,8 @@ impl Archive {
         });
     }
 
-    /// 看「继续」的归档接上了没有：接上了的删掉。
-    fn settle(&self) {
+    /// 看「继续」的归档接上了没有：接上了的删掉。`starting`：还在起、没起来等人重新启动的终端，接着等。
+    fn settle(&self, starting: impl Fn(&str) -> bool) {
         let now = Instant::now();
         let mut done = Vec::new();
         {
@@ -542,7 +542,7 @@ impl Archive {
                     (live.get(&pending.term)).filter(|live| live.created == pending.created)
                 else {
                     // 终端结束了；还没看过它（刚开）的再等等
-                    return pending.at.elapsed() < CONTINUE_WAIT;
+                    return pending.at.elapsed() < CONTINUE_WAIT || starting(&pending.term);
                 };
                 // 认出了会话号：对得上才算接上；对不上（接到了别的会话）留着归档，不再等
                 if let Some(found) = &live.resume {
@@ -569,7 +569,7 @@ impl Archive {
                     true => pending.running.or(Some(now)),
                     false => None,
                 };
-                running || pending.at.elapsed() < CONTINUE_WAIT
+                running || pending.at.elapsed() < CONTINUE_WAIT || starting(&pending.term)
             });
         }
         for id in done {
@@ -1003,8 +1003,6 @@ impl Archive {
         for term in gone {
             state.drop_live(&term);
         }
-        drop(state);
-        self.settle();
     }
 
     /// 上一轮认出的 AI 程序（`claude` 这样）和它的会话号；没认出程序是 None。要现在的用 `Shared::resume_of`。
@@ -1106,6 +1104,8 @@ impl Archive {
                         |term| shared.native.term_resume(term),
                         round.is_multiple_of(SAVE_EVERY),
                     );
+                    let starts = shared.terms.starts();
+                    (shared.archive).settle(|term| starts.get(term).is_some());
                 }
             });
     }
@@ -1601,6 +1601,7 @@ mod tests {
             "unverified",
             "gone",
             "exited",
+            "failed",
             "wrong",
             "elsewhere",
         ] {
@@ -1627,12 +1628,13 @@ mod tests {
                 })
             };
             // 认出的会话号对得上；程序跑稳了、会话号还没认出来；刚跑起来；终端结束了；程序起来又
-            // 退出了；认出的是另一个会话；跑着的是别的程序
+            // 退出了；没起来、等人重新启动；认出的是另一个会话；跑着的是别的程序
             pending("matched", "t1", Instant::now(), None);
             pending("steady", "t2", long_ago(20), Some(long_ago(11)));
             pending("unverified", "t7", long_ago(5), None);
             pending("gone", "t3", long_ago(61), None);
             pending("exited", "t4", long_ago(61), None);
+            pending("failed", "t8", long_ago(61), None);
             pending("wrong", "t5", long_ago(20), None);
             pending("elsewhere", "t6", long_ago(20), None);
             let live = |program: &str, resume: Option<&str>, running| Live {
@@ -1648,19 +1650,30 @@ mod tests {
             state.live.insert("t2".into(), live("claude", None, true));
             state.live.insert("t7".into(), live("claude", None, true));
             state.live.insert("t4".into(), live("claude", None, false));
+            state.live.insert("t8".into(), live("", None, false));
             state
                 .live
                 .insert("t5".into(), live("claude", Some(other), true));
             state.live.insert("t6".into(), live("codex", None, true));
         }
-        archive.settle();
+        archive.settle(|term| term == "t8");
         let left: Vec<String> = archive.list().into_iter().map(|info| info.id).collect();
-        assert_eq!(left, ["unverified", "gone", "exited", "wrong", "elsewhere"]);
-        // 刚跑起来的接着等；跑着别的程序的等到超时
+        assert_eq!(
+            left,
+            [
+                "unverified",
+                "gone",
+                "exited",
+                "failed",
+                "wrong",
+                "elsewhere"
+            ]
+        );
+        // 刚跑起来的、等人重新启动的接着等；跑着别的程序的等到超时
         let pending: Vec<String> = (archive.state.locked().pending.iter())
             .map(|pending| pending.archive.clone())
             .collect();
-        assert_eq!(pending, ["unverified", "elsewhere"]);
+        assert_eq!(pending, ["unverified", "failed", "elsewhere"]);
         assert!(!dir.join("matched.json").exists());
         assert!(!dir.join("steady.json").exists());
     }

@@ -21,6 +21,7 @@ pub mod screen;
 pub mod shared;
 mod shells;
 mod sleep;
+mod starts;
 mod tall;
 
 pub use shells::{default_shell, installed_shells};
@@ -57,6 +58,7 @@ use screen::Screen;
 pub use screen::Size;
 pub(crate) use sleep::READ_ONLY_MODES;
 pub use sleep::{Plan, Sleep, Snapshot, dump_claude_mode};
+pub use starts::{Started, Starts};
 pub(crate) use tall::{Stretch, Unstretched};
 
 /// 程序结束了、一直没有客户端来看的会话，留这么久就忘掉
@@ -1548,6 +1550,8 @@ pub struct Frozen {
     /// 连着的对话那时的样子（[`fr_core::agent::Brief`]）：新程序要过几秒才认回来，这期间照它报（见
     /// `Native::recall`）。读不出来就当没有，不连累别的
     pub talk: Option<serde_json::Value>,
+    /// 正替人起程序：起到哪一步了，第一句话还没交给它的也在里面
+    pub start: Option<Started>,
     /// 是一条 SSH 连接：连到哪一步了
     pub ssh: Option<crate::sshx::Kept>,
 }
@@ -1609,6 +1613,8 @@ struct Inner {
     talks: Mutex<Option<TalksFn>>,
     /// 上一个程序交过来的终端那时连着的对话（[`Frozen::talk`]）
     recalled: Mutex<Vec<(String, serde_json::Value)>>,
+    /// 正替人起的程序
+    starts: Starts,
     /// 会话起的名字、开它的预设（见 `crate::names`）
     names: crate::names::Names,
     /// 起名字用到的会话以外的（预设、定时任务、主机时间）；没有是空的
@@ -1843,6 +1849,7 @@ impl Registry {
             on_end: Mutex::default(),
             talks: Mutex::default(),
             recalled: Mutex::default(),
+            starts: Starts::default(),
             names: crate::names::Names::default(),
             context: Mutex::default(),
             sleep_dir: Mutex::default(),
@@ -1916,6 +1923,11 @@ impl Registry {
         std::mem::take(&mut *self.0.recalled.locked())
     }
 
+    /// 正替人起的程序各起到哪一步了；停手、接着写也在这里。
+    pub fn starts(&self) -> &Starts {
+        &self.0.starts
+    }
+
     /// `session.set`：改会话起的名字（空的是改回默认的）、开它的预设（None 是去掉）、不自动休眠，
     /// 没给的不变。
     pub fn set(
@@ -1959,15 +1971,16 @@ impl Registry {
         caller: Caller,
         out: &Outbox,
     ) -> Result<Option<Arc<Session>>> {
-        self.open_made(params, None, env, caller, out)
+        self.open_made(params, None, None, env, caller, out)
     }
 
     /// 同 [`Self::open`]；`made`：为它新建的工作树（`term.open` 带 `worktree`，见 `crate::worktree`），
-    /// 记下来报在列表里（[`TermInfo::made`]）。
+    /// 记下来报在列表里（[`TermInfo::made`]）；`before`：会话的编号定了、还没进列表时调用。
     pub fn open_made(
         &self,
         params: &TermOpen,
         made: Option<fr_core::worktree::Made>,
+        before: Option<Before>,
         env: Vec<(String, String)>,
         caller: Caller,
         out: &Outbox,
@@ -2011,6 +2024,7 @@ impl Registry {
             name: params.name.clone(),
             start: params.start.clone(),
             made,
+            before,
             ..New::base(key, params.cwd.clone(), size)
         })?;
         // 先接上再开始读输出：第一个字也不会漏
@@ -2532,8 +2546,9 @@ impl Registry {
         }
     }
 
-    /// 升级没成：又可以开终端了。
+    /// 升级没成：又可以开终端、替人写了。
     pub fn release_opens(&self) {
+        self.0.starts.go();
         self.0.opening.locked().held = false;
         self.0.opened.notify_all();
     }
@@ -2596,6 +2611,12 @@ impl Registry {
                         false => Some(now),
                     },
                     talk: talk.and_then(|talk| serde_json::to_value(talk).ok()),
+                    start: (self.0.starts.get(&session.id))
+                        .filter(|_| state.exit.is_none())
+                        .map(|step| Started {
+                            keys: session.keystrokes(),
+                            step,
+                        }),
                     ssh: session.ssh.as_ref().map(|link| link.kept()),
                 }
             })
@@ -2646,12 +2667,17 @@ impl Registry {
             // SSH 会话不归档
             discard: AtomicBool::new(frozen.ssh.is_some()),
             ssh: (frozen.ssh).map(|kept| crate::sshx::Link::adopt(kept, cols, line)),
-            // 升级前在等代理的命令跟着旧程序走了，不再输入
-            launch: Launch::default(),
+            launch: Launch {
+                keys: AtomicU64::new(frozen.start.as_ref().map_or(0, |start| start.keys)),
+                ..Launch::default()
+            },
             asleep: None,
         });
-        if let Some(talk) = frozen.talk {
-            (self.0.recalled.locked()).push((frozen.id.clone(), talk));
+        match (frozen.start, frozen.talk) {
+            // 还没起好的由接着起的那边报
+            (Some(start), _) => self.0.starts.keep(&frozen.id, start.step),
+            (None, Some(talk)) => (self.0.recalled.locked()).push((frozen.id.clone(), talk)),
+            (None, None) => {}
         }
         self.0.sessions.locked().insert(frozen.id, session.clone());
         if alive {
@@ -3326,6 +3352,10 @@ pub(crate) mod tests {
         let term = inbox.opened().term;
         let session = fakes.locked()[0].session.locked().clone().unwrap();
         session.output(b"\x1b[32mbefore upgrade\x1b[m");
+        // 正替人起程序，人敲过一下
+        registry.starts().keep(&term, serde_json::json!("第一步"));
+        session.typed(b"x".to_vec());
+        let keys = session.keystrokes();
         let (next, mut frozen) = registry.freeze();
         assert_eq!(frozen.len(), 1);
         assert_eq!(frozen[0].handle, Some((7, 4242)));
@@ -3339,6 +3369,8 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::default());
         fresh.adopt(frozen.remove(0), Box::new(fake.clone()));
         assert!(fake.session.locked().is_some(), "没有接着读输出");
+        assert_eq!(fresh.starts().get(&term), Some("第一步".into()));
+        assert_eq!((keys, fresh.get(&term).unwrap().keystrokes()), (1, 1));
         // 屏幕多久没变接着算（定时任务的用时靠它）
         let quiet = fresh.get(&term).unwrap().glance().quiet.unwrap();
         assert!((35..45).contains(&quiet.as_secs()), "{quiet:?}");

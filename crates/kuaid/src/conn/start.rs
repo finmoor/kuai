@@ -1,23 +1,28 @@
-//! 从「新建对话」开的会话（`chat.open`）：开一个没有客户端接着的终端，照 agent 实现给的启动计划替用户输入命令
-//! 和第一句话。各端先把它显示成对话（[`SessionStart::chat`]）。
+//! 开成对话的会话：各端先把它显示成对话（[`SessionStart::chat`]）。
+//!
+//! - 「新建对话」（`chat.open`）：开一个没有客户端接着的终端，照 agent 实现给的启动计划替用户输入命令和第一句话
+//! - 归档、外部对话的「继续」（带 `chat` 的 `term.open`）：命令是各端给的
 //!
 //! 程序起来、第一句话交给它以前由 [`Typist::tend`] 盯着：会话列表里报「正在启动」；没起来的写明原因，第一句话留着，等人
-//! 点「重新启动」（`chat.restart`），或者自己在终端里把程序起来。
+//! 点「重新启动」（`chat.restart`），或者自己在终端里把程序起来。每走一步记一次（[`Kept`]）：常驻进程这时升级，新程序
+//! 接着做（[`resume`]），第一句话不丢也不发两遍。
+
+use serde::{Deserialize, Serialize};
 
 use fr_core::agent::{Open, Status};
 use fr_core::program::Program;
 use fr_core::protocol::TermLaunch;
 use fr_core::runners::Picked;
-use fr_core::task::{Launch, PromptVia, Shell};
+use fr_core::task::{Launch, PromptVia};
 use fr_plugin::proto::{Plan, Ref};
 
 use super::requests::{log_failed, term_env, term_source};
 use super::*;
 use crate::deliver::{Typed, finished, last_words, taken};
-use crate::native::Native;
 use crate::native::runners::{Boxed, Want};
-use crate::tasks::{Within, type_first_now, type_prep_now};
-use crate::term::Session;
+use crate::native::{Native, Picks};
+use crate::tasks::{Within, first_line, prep_over, shell_kind, type_first, type_prep, wait_prompt};
+use crate::term::{Before, Session, Starts};
 
 /// 多久看一次程序起来没有
 const TICK: Duration = Duration::from_millis(500);
@@ -27,6 +32,8 @@ const START_WAIT: Duration = Duration::from_secs(10);
 const GONE: u32 = 2;
 /// 连着这么多次都停在输入框上才交第一句话：刚起来时输入框会闪一下，接着换成别的（问信任目录）
 const STEADY: u32 = 3;
+/// 起了这么久还没认出来就请人到终端里看；程序家说要更久的照它
+const START_PATIENCE: Duration = Duration::from_secs(30);
 /// 一直认不出程序停没停在输入框上，第一句话最多拿着这么久
 const HOLD: Duration = Duration::from_secs(600);
 
@@ -99,18 +106,31 @@ fn chat_runner(
 }
 
 /// 起程序要的：没起来的照它再来一次。
+#[derive(Clone, Serialize, Deserialize)]
 struct Begin {
     program: Program,
-    /// 没包的命令：预设的；没用预设的照程序表，那里也没有的是空的
-    base: String,
+    how: How,
     runner: Option<Picked>,
-    options: BTreeMap<String, Value>,
-    resume: Option<Ref>,
-    handoff: Option<String>,
     cwd: String,
-    shell: Shell,
+    /// 开的哪个 shell（空着是默认的）
+    shell: Vec<String>,
     /// 第一句话
     text: String,
+}
+
+/// 命令从哪来。
+#[derive(Clone, Serialize, Deserialize)]
+enum How {
+    /// 程序家的启动计划给参数
+    Plan {
+        /// 没包的命令：预设的；没用预设的照程序表，那里也没有的是空的
+        base: String,
+        options: BTreeMap<String, Value>,
+        resume: Option<Ref>,
+        handoff: Option<String>,
+    },
+    /// 各端给的整条。`start` 是开它的预设的命令：前面写着配置目录
+    Line { launch: Launch, start: String },
 }
 
 /// 照 [`Begin`] 起一次。
@@ -128,43 +148,95 @@ struct Ready {
 }
 
 impl Begin {
-    /// 程序家的启动计划。
-    fn plan(&self, native: &Native) -> Result<Plan> {
-        let (options, resume) = (self.options.clone(), self.resume.clone());
-        let plan = native.plan(self.program.id, &self.base, &self.cwd, options, resume)?;
-        match crate::native::runners::unmet(&plan, &self.options, true) {
+    /// 程序家的启动计划；命令是各端给的不用问。
+    fn plan(&self, native: &Native) -> Result<Option<Plan>> {
+        let How::Plan {
+            base,
+            options,
+            resume,
+            ..
+        } = &self.how
+        else {
+            return Ok(None);
+        };
+        let (own, resume) = (options.clone(), resume.clone());
+        let plan = native.plan(self.program.id, base, &self.cwd, own, resume)?;
+        match crate::native::runners::unmet(&plan, options, true) {
             Some(why) => bail!("{why}"),
-            None => Ok(plan),
+            None => Ok(Some(plan)),
         }
     }
 
     /// `planned`：已经问过的启动计划。放进运行环境的，包的时候一起问。
     fn ready(&self, native: &Native, planned: Option<Plan>) -> Result<Ready> {
-        let own = self.program.bin();
-        let mut boxed = match &self.runner {
-            Some(picked) => Some(native.wrap(Want {
-                picked: picked.clone(),
-                command: if self.base.is_empty() {
-                    own
-                } else {
-                    &self.base
-                },
-                program: Some(self.program),
-                cwd: &self.cwd,
-                options: self.options.clone(),
-                resume: self.resume.clone(),
-                handoff: self.handoff.clone(),
-                chat: true,
-                tty: true,
-                ..Default::default()
-            })?),
-            None => None,
+        match &self.how {
+            How::Plan {
+                base,
+                options,
+                resume,
+                handoff,
+            } => {
+                let want = Want {
+                    command: match base.is_empty() {
+                        true => self.program.bin(),
+                        false => base,
+                    },
+                    options: options.clone(),
+                    resume: resume.clone(),
+                    handoff: handoff.clone(),
+                    ..Default::default()
+                };
+                let boxed = self.boxed(native, want, true)?;
+                self.planned(native, base, planned, boxed)
+            }
+            How::Line { launch, start } => {
+                let own = match self.text.trim().is_empty() {
+                    true => launch.clone(),
+                    false => launch.typed(),
+                };
+                let want = Want {
+                    command: &own.command,
+                    env: crate::launch_env::lift(start).into_iter().collect(),
+                    ..Default::default()
+                };
+                let boxed = self.boxed(native, want, false)?;
+                let patience = START_PATIENCE;
+                self.carried(own, launch.command.clone(), Vec::new(), boxed, patience)
+            }
+        }
+    }
+
+    /// 选了运行环境的，把 `want` 的命令包起来。`chat`：开不成对话的不包。
+    fn boxed(&self, native: &Native, want: Want, chat: bool) -> Result<Option<Boxed>> {
+        let Some(picked) = &self.runner else {
+            return Ok(None);
         };
+        let want = Want {
+            picked: picked.clone(),
+            program: Some(self.program),
+            cwd: &self.cwd,
+            chat,
+            tty: true,
+            ..want
+        };
+        native.wrap(want).map(Some)
+    }
+
+    /// 照启动计划。
+    fn planned(
+        &self,
+        native: &Native,
+        base: &str,
+        planned: Option<Plan>,
+        mut boxed: Option<Boxed>,
+    ) -> Result<Ready> {
         let plan = match (&mut boxed, planned) {
-            (Some(boxed), _) => boxed.plan.take().unwrap_or_default(),
-            (None, Some(plan)) => plan,
+            (Some(boxed), _) => boxed.plan.take(),
+            (None, Some(plan)) => Some(plan),
             (None, None) => self.plan(native)?,
-        };
+        }
+        .unwrap_or_default();
+        let shell = shell_kind(&self.shell);
         let unsafe_word = |word: String| {
             ApiError::new(
                 ErrorCode::BadRequest,
@@ -175,12 +247,12 @@ impl Begin {
             )
         };
         // 预设的命令（前面带着配置目录）后面接上计划给的参数；没用预设的整条照计划
-        let command = match (&boxed, self.base.as_str()) {
+        let command = match (&boxed, base) {
             (Some(boxed), _) => boxed.command.clone(),
-            (None, "") => self.shell.argv_line(&plan.argv).map_err(unsafe_word)?,
+            (None, "") => shell.argv_line(&plan.argv).map_err(unsafe_word)?,
             (None, base) => {
                 let args = plan.argv.get(1..).unwrap_or_default();
-                let args = self.shell.args_line(args).map_err(unsafe_word)?;
+                let args = shell.args_line(args).map_err(unsafe_word)?;
                 format!("{base} {args}").trim().to_string()
             }
         };
@@ -200,13 +272,27 @@ impl Begin {
             prompt_flag,
             exits: false,
         };
+        let env = plan.env.set.into_iter().collect();
+        let patience = Duration::from_millis(plan.ready_ms).max(START_PATIENCE);
+        self.carried(launch, command, env, boxed, patience)
+    }
+
+    /// 要输入的是 `launch`（包好的换成包好的），第一句话写得进命令的写进去。
+    fn carried(
+        &self,
+        launch: Launch,
+        command: String,
+        env: Vec<(String, String)>,
+        boxed: Option<Boxed>,
+        patience: Duration,
+    ) -> Result<Ready> {
+        let shell = shell_kind(&self.shell);
         let launch = match &boxed {
-            Some(boxed) => boxed.launch(&launch, self.shell)?,
+            Some(boxed) => boxed.launch(&launch, shell)?,
             None => launch,
         };
         let launch = launch.carrying(&self.text);
-        let held =
-            launch.prompt_via(self.shell) == PromptVia::Paste && !self.text.trim().is_empty();
+        let held = launch.prompt_via(shell) == PromptVia::Paste && !self.text.trim().is_empty();
         Ok(Ready {
             first: TermLaunch {
                 launch,
@@ -220,10 +306,9 @@ impl Begin {
             command,
             env: match &boxed {
                 Some(boxed) => boxed.env.clone(),
-                None => plan.env.set.into_iter().collect(),
+                None => env,
             },
-            patience: (boxed.is_none())
-                .then(|| Duration::from_millis(plan.ready_ms).max(Duration::from_secs(30))),
+            patience: boxed.is_none().then_some(patience),
             boxed,
         })
     }
@@ -282,16 +367,18 @@ pub(crate) fn chat_open_native(
     ];
     let mut begin = Begin {
         program,
-        base: base.to_string(),
+        how: How::Plan {
+            base: base.to_string(),
+            options: (picks.into_iter())
+                .filter(|(_, value)| !value.is_empty())
+                .map(|(name, value)| (name.to_string(), json!(value)))
+                .collect(),
+            resume,
+            handoff: more.handoff,
+        },
         runner,
-        options: (picks.into_iter())
-            .filter(|(_, value)| !value.is_empty())
-            .map(|(name, value)| (name.to_string(), json!(value)))
-            .collect(),
-        resume,
-        handoff: more.handoff,
         cwd: open.cwd.clone(),
-        shell: crate::tasks::shell_kind(&open.shell),
+        shell: open.shell.clone(),
         text: open.text.clone(),
     };
     // 建工作树以前先看起不起得了。选了运行环境的要知道开在哪个目录才问得了计划：先看能不能包。没选的也要等
@@ -302,7 +389,7 @@ pub(crate) fn chat_open_native(
             None
         }
         (None, Some(_)) => None,
-        (None, None) => Some(begin.plan(&shared.native)?),
+        (None, None) => begin.plan(&shared.native)?,
     };
     // 新开工作树：照仓库的设置建，终端开在里面，先运行准备命令
     let (mut made, mut prep, mut fresh) = (more.kept, None, None);
@@ -339,49 +426,231 @@ pub(crate) fn chat_open_native(
     let mut env = term_env(shared, conn);
     env.extend(fr_core::task::prompt_env(&begin.text));
     env.extend(ready.env.iter().cloned());
-    // 进列表以前先记下：列表里头一次出现就带着「正在启动」
-    let native = shared.native.clone();
-    let first = Some(begin.text.clone()).filter(|text| !text.trim().is_empty());
-    let held = ready.held;
-    let picks = crate::native::Picks {
+    let cwd = begin.cwd.clone();
+    let picks = Picks {
         model: open.model.clone(),
         effort: open.effort.clone(),
         mode: shown,
     };
-    let within = Within::opened(ready.env.clone());
+    let poised = Poised::new(begin, picks, ready, prep);
     let opened = (shared.terms).open_detached_made(
         &open.key,
-        &begin.cwd,
+        &cwd,
         Size::new(120, 32),
         env,
         open.shell.clone(),
         Some(start),
         made.clone(),
-        Some(Box::new(move |term| {
-            native.expect(term, program, first, held, picks)
-        })),
+        poised.expected(shared),
     );
     let session = opened.inspect_err(|_| undo())?;
     let id = session.id.clone();
-    let (shared, term) = (shared.clone(), id.clone());
-    let watched = std::thread::Builder::new()
-        .name(format!("chat-open-{id}"))
-        .spawn(move || {
-            let mut typist = Typist {
-                native: &shared.native,
-                session,
-                begin,
-                shell: open.shell,
-                within,
-                keys: 0,
-            };
-            typist.tend(ready, prep);
-            shared.native.unexpect(&term);
-        });
-    if let Err(err) = watched {
-        crate::daemon::log(&format!("起不了等 {id} 启动的线程：{err}"));
-    }
+    poised.go(shared, session);
     Ok(id)
+}
+
+/// `term.open` 开的是「继续」的对话、有 agent 实现认得它：哪家程序。
+pub(super) fn continued(shared: &Shared, params: &TermOpen) -> Option<Program> {
+    let start = params.start.as_ref().filter(|start| start.chat)?;
+    let launch = &params.launch.as_ref()?.launch;
+    let program = Program::of_command(&start.command)
+        .or_else(|| Program::of_command(&launch.command))
+        .filter(|program| shared.native.launches(program.id))?;
+    Some(program)
+}
+
+/// 「继续」的对话 `params`（[`continued`]）准备好，终端还没开；开终端要设的环境加进 `env`。
+pub(super) fn poise(
+    shared: &Shared,
+    params: &mut TermOpen,
+    program: Program,
+    runner: Option<Picked>,
+    prep: Option<String>,
+    env: &mut Vec<(String, String)>,
+) -> Result<Poised> {
+    let first = params.launch.take().context("no launch")?;
+    let begin = Begin {
+        program,
+        how: How::Line {
+            launch: first.launch,
+            start: (params.start.as_ref()).map_or_else(String::new, |start| start.command.clone()),
+        },
+        runner,
+        cwd: params.cwd.clone(),
+        shell: params.shell.clone(),
+        text: first.prompt,
+    };
+    let ready = begin.ready(&shared.native, None)?;
+    env.extend(ready.env.iter().cloned());
+    if let (Some(boxed), Some(start)) = (&ready.boxed, &mut params.start) {
+        start.runner = Some(boxed.picked.clone());
+    }
+    Ok(Poised::new(begin, Picks::default(), ready, prep))
+}
+
+/// 准备好了、等终端开出来的。
+pub(super) struct Poised {
+    kept: Kept,
+    boxed: Option<Boxed>,
+    /// 放进这个运行环境只能在终端里用：输入命令就完了
+    bare: bool,
+}
+
+impl Poised {
+    fn new(begin: Begin, picks: Picks, ready: Ready, prep: Option<String>) -> Poised {
+        let refused = |plan: &Plan| plan.refused.iter().any(|one| one.option == "chat");
+        Poised {
+            bare: (ready.boxed.as_ref())
+                .and_then(|boxed| boxed.plan.as_ref())
+                .is_some_and(refused),
+            kept: Kept {
+                begin,
+                picks,
+                first: ready.first,
+                held: ready.held,
+                patience: ready.patience,
+                within: Within::opened(ready.env),
+                step: match prep {
+                    Some(prep) => Step::Prep(prep),
+                    None => Step::Enter,
+                },
+                waited: false,
+                keys: 0,
+            },
+            boxed: ready.boxed,
+        }
+    }
+
+    /// 会话进列表以前先记下：列表里头一次出现就带着「正在启动」。
+    pub fn expected(&self, shared: &Arc<Shared>) -> Option<Before> {
+        if self.bare {
+            return None;
+        }
+        let (shared, kept) = (shared.clone(), self.kept.clone());
+        Some(Box::new(move |term| {
+            shared.terms.starts().keep(term, kept.note());
+            kept.expect(&shared.native, term);
+        }))
+    }
+
+    /// 终端开好了：接着起。
+    pub fn go(self, shared: &Arc<Shared>, session: Arc<Session>) {
+        if let Some(boxed) = self.boxed {
+            session.wrap(boxed.wrapped, &boxed.picked.label);
+        }
+        if !self.bare {
+            return self.kept.go(shared, session);
+        }
+        let Kept {
+            begin, first, step, ..
+        } = self.kept;
+        let first = TermLaunch {
+            prompt: begin.text,
+            ..first
+        };
+        match step {
+            Step::Prep(prep) => type_prep(session, prep, Some(first), "", &begin.shell),
+            _ => type_first(session, first, "", &begin.shell),
+        }
+    }
+}
+
+/// 起到哪一步了，要接着做的都在里面。
+#[derive(Clone, Serialize, Deserialize)]
+struct Kept {
+    begin: Begin,
+    picks: Picks,
+    /// 要输入的命令
+    first: TermLaunch,
+    /// 第一句话由 kuaid 拿着
+    held: bool,
+    /// 见 [`Ready::patience`]
+    patience: Option<Duration>,
+    within: Within,
+    step: Step,
+    /// 为没收下的那一行等过一次了
+    waited: bool,
+    /// 没起来的那时人在终端里敲过几次键
+    keys: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+enum Step {
+    /// 新工作树的准备命令：还没输入
+    Prep(String),
+    /// 准备命令输入了，等它运行完
+    Prepping,
+    /// 起程序的命令还没输入
+    Enter,
+    /// 输入了：等程序起来，把第一句话交给它
+    Wait(Typed),
+    /// 没起来：原因，输入了、shell 还没收下的那一行
+    Fell { why: String, unread: Option<Typed> },
+}
+
+impl Kept {
+    fn note(&self) -> Value {
+        serde_json::to_value(self).unwrap_or_default()
+    }
+
+    /// 会话列表里从这时报「正在启动」。
+    fn expect(&self, native: &Native, term: &str) {
+        let first = Some(self.begin.text.clone()).filter(|text| !text.trim().is_empty());
+        native.expect(
+            term,
+            self.begin.program,
+            first,
+            self.held,
+            self.picks.clone(),
+        );
+        if let Step::Fell { why, .. } = &self.step {
+            native.fell(term, why.clone(), self.keys);
+        }
+    }
+
+    /// 另起线程接着做。
+    fn go(self, shared: &Arc<Shared>, session: Arc<Session>) {
+        let (id, shared) = (session.id.clone(), shared.clone());
+        let term = id.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("chat-open-{id}"))
+            .spawn(move || {
+                let (native, starts) = (&shared.native, shared.terms.starts());
+                let mut typist = Typist {
+                    native,
+                    starts,
+                    session,
+                    kept: self,
+                };
+                typist.tend();
+                starts.done(&term);
+                native.unexpect(&term);
+            });
+        if let Err(err) = spawned {
+            crate::daemon::log(&format!("起不了等 {id} 启动的线程：{err}"));
+        }
+    }
+}
+
+/// 常驻进程升级以后：上一个程序正起到一半的接着起。要在开始盯终端（`Native::start`）以前，不然先认出来的不知道还有
+/// 第一句话要交。
+pub(super) fn resume(shared: &Arc<Shared>) {
+    for (term, note) in shared.terms.starts().all() {
+        let kept: std::result::Result<Kept, _> = serde_json::from_value(note);
+        match (shared.terms.get(&term), kept) {
+            (Some(session), Ok(kept)) => {
+                kept.expect(&shared.native, &term);
+                kept.go(shared, session);
+            }
+            (_, kept) => {
+                shared.terms.starts().done(&term);
+                if let Err(err) = kept {
+                    let why = format!("会话 {term} 起到一半，接不下去：{err}");
+                    crate::daemon::log(&why);
+                }
+            }
+        }
+    }
 }
 
 /// 没起来以后等到的。
@@ -397,91 +666,133 @@ enum Next {
 /// 替人在终端里起程序、交第一句话的。
 struct Typist<'a> {
     native: &'a Native,
+    starts: &'a Starts,
     session: Arc<Session>,
-    begin: Begin,
-    /// 开终端时指定的 shell
-    shell: Vec<String>,
-    within: Within,
-    /// 没起来的那时人在终端里敲过几次键
-    keys: u64,
+    kept: Kept,
 }
 
 impl Typist<'_> {
-    /// 从输入命令（新工作树先运行准备命令 `prep`）盯到第一句话交给程序，或者会话结束。
-    fn tend(&mut self, ready: Ready, prep: Option<String>) {
-        if prep.is_some_and(|prep| !type_prep_now(&self.session, prep)) {
-            return;
-        }
-        let mut patience = ready.patience;
-        let mut typed = self.type_in(ready);
-        // 输入了、shell 还没收下的那一行；为它等过一次了
-        let (mut unread, mut waited): (Option<Typed>, bool) = (None, false);
+    /// 从记着的那一步盯到第一句话交给程序，或者会话结束。
+    fn tend(&mut self) {
         loop {
-            let line = match typed {
-                Ok(typed) => typed,
-                Err(why) => {
-                    if !self.session.glance().alive {
+            match self.kept.step.clone() {
+                Step::Prep(prep) => {
+                    if !wait_prompt(&self.session) {
                         return;
                     }
-                    self.keys = self.session.keystrokes();
-                    // 待查看从这时算
-                    self.session.turn(false);
-                    self.native.fell(&self.session.id, why, self.keys);
-                    match self.next() {
-                        Next::Over => return,
-                        Next::Begun => Typed::default(),
-                        Next::Again => {
-                            // 再输入一次的话，先那一行起来的程序会把后一行当成人说的话：先接着等它一次
-                            let unread = unread.take().filter(|_| !waited);
-                            waited = unread.is_some();
-                            typed = match unread {
-                                Some(line) if !self.touched() => Ok(line),
-                                _ => self.again(&mut patience),
-                            };
-                            continue;
+                    self.enter(prep, Step::Prepping);
+                }
+                Step::Prepping => {
+                    if !prep_over(&self.session) {
+                        return;
+                    }
+                    self.turn(Step::Enter);
+                }
+                Step::Enter => {
+                    let first = self.kept.first.clone();
+                    let shell = &self.kept.begin.shell;
+                    let within = &mut self.kept.within;
+                    match first_line(&self.session, first, "", shell, within) {
+                        Some((typed, paste)) => {
+                            // 改过的命令带不了第一句话：也由 kuaid 拿着
+                            if paste.is_some() {
+                                self.kept.held = true;
+                                self.native.retried(&self.session.id, true);
+                            }
+                            self.enter(typed.line.clone(), Step::Wait(typed));
                         }
+                        None => self.fell(tr("已取消等待代理").to_string(), None),
                     }
                 }
-            };
-            if !self.stumbles(&line, patience) {
+                Step::Wait(typed) => {
+                    if !self.stumbles(&typed) {
+                        return;
+                    }
+                    let why = last_words(&self.session, &typed);
+                    let unread = Some(typed).filter(|typed| !taken(&self.session, typed));
+                    self.fell(why, unread);
+                }
+                Step::Fell { unread, .. } => match self.next() {
+                    Next::Over => return,
+                    Next::Begun => self.turn(Step::Wait(Typed::default())),
+                    Next::Again => {
+                        // 再输入一次的话，先那一行起来的程序会把后一行当成人说的话：先接着等它一次
+                        let unread = unread.filter(|_| !self.kept.waited);
+                        self.kept.waited = unread.is_some();
+                        match unread.filter(|_| !self.touched()) {
+                            Some(typed) => self.turn(Step::Wait(typed)),
+                            None => self.again(),
+                        }
+                    }
+                },
+            }
+            if !self.session.glance().alive {
                 return;
             }
-            typed = Err(last_words(&self.session, &line));
-            unread = Some(line).filter(|line| !taken(&self.session, line));
         }
+    }
+
+    /// 到了下一步。
+    fn turn(&mut self, step: Step) {
+        self.kept.step = step;
+        self.starts.keep(&self.session.id, self.kept.note());
+    }
+
+    /// 输入一行、回车，就到了 `step`。
+    fn enter(&mut self, line: String, step: Step) {
+        let (session, kept) = (&self.session, &mut self.kept);
+        self.starts.act(&session.id, || {
+            session.input(format!("{line}\r").into_bytes());
+            kept.step = step;
+            ((), Some(kept.note()))
+        });
+    }
+
+    /// 没起来，写明原因。
+    fn fell(&mut self, why: String, unread: Option<Typed>) {
+        if !self.session.glance().alive {
+            return;
+        }
+        self.kept.keys = self.session.keystrokes();
+        // 待查看从这时算
+        self.session.turn(false);
+        (self.native).fell(&self.session.id, why.clone(), self.kept.keys);
+        self.turn(Step::Fell { why, unread });
     }
 
     /// 没起来以后，人在终端里敲过键。
     fn touched(&self) -> bool {
-        self.session.keystrokes() != self.keys
+        self.session.keystrokes() != self.kept.keys
     }
 
-    /// 「重新启动」：照原来的再输入一次。起不了的是原因。
-    fn again(&mut self, patience: &mut Option<Duration>) -> Result<Typed, String> {
-        let ready = (self.begin.ready(self.native, None)).map_err(|err| err.to_string())?;
+    /// 「重新启动」：照原来的再输入一次。
+    fn again(&mut self) {
+        let ready = match self.kept.begin.ready(self.native, None) {
+            Ok(ready) => ready,
+            Err(err) => return self.fell(err.to_string(), None),
+        };
         self.native.retried(&self.session.id, ready.held);
-        // 在终端里敲了一半的不要接在命令前面
-        if self.touched() {
-            self.session.input(vec![3]);
-        }
-        self.within.want(ready.env.clone());
-        *patience = ready.patience;
-        self.type_in(ready)
-    }
-
-    /// 输入命令。等代理时取消了的是原因。
-    fn type_in(&mut self, ready: Ready) -> Result<Typed, String> {
         if let Some(boxed) = ready.boxed {
             self.session.wrap(boxed.wrapped, &boxed.picked.label);
         }
-        let shell = &self.shell;
-        type_first_now(&self.session, ready.first, "", shell, &mut self.within)
-            .ok_or_else(|| tr("已取消等待代理").to_string())
+        let touched = self.touched();
+        let (session, kept) = (&self.session, &mut self.kept);
+        self.starts.act(&session.id, || {
+            // 在终端里敲了一半的不要接在命令前面
+            if touched {
+                session.input(vec![3]);
+            }
+            kept.within.want(ready.env);
+            (kept.first, kept.held) = (ready.first, ready.held);
+            (kept.patience, kept.step) = (ready.patience, Step::Enter);
+            ((), Some(kept.note()))
+        });
     }
 
     /// 等程序起来，把第一句话交给它。没起来的、还没交就退出了的是真；交了、会话结束了的是假。
-    fn stumbles(&self, typed: &Typed, mut patience: Option<Duration>) -> bool {
+    fn stumbles(&self, typed: &Typed) -> bool {
         let term = &self.session.id;
+        let mut patience = self.kept.patience;
         let since = Instant::now();
         let mut lost = Instant::now();
         let (mut ran, mut busy, mut gone, mut steady) = (false, false, 0, 0);
@@ -520,22 +831,30 @@ impl Typist<'_> {
                 Some(Status::Idle) => steady + 1,
                 _ => 0,
             };
-            let sent = match steady >= STEADY {
-                true => self.native.hand(term, &text),
-                false if lost.elapsed() < HOLD => continue,
-                false => Err(anyhow::anyhow!("没等到程序停在输入框上")),
-            };
-            if let Err(err) = &sent {
-                // 刚看到的输入框又被盖住了、程序正好退出了：什么都还没写
-                let unwritten = crate::native::not_ready(err) || !self.session.busy();
-                if unwritten && lost.elapsed() < HOLD {
-                    continue;
-                }
-                let why = format!("会话 {term} 的第一句话没交给程序：{err:#}");
-                crate::daemon::log(&why);
+            let left = lost.elapsed() < HOLD;
+            if steady < STEADY && left {
+                continue;
             }
-            self.native.held_done(term, sent.is_ok());
-            return false;
+            let done = self.starts.act(term, || {
+                let sent = match steady >= STEADY {
+                    true => self.native.hand(term, &text),
+                    false => Err(anyhow::anyhow!("没等到程序停在输入框上")),
+                };
+                if let Err(err) = &sent {
+                    // 刚看到的输入框又被盖住了、程序正好退出了：什么都还没写
+                    let unwritten = crate::native::not_ready(err) || !self.session.busy();
+                    if unwritten && left {
+                        return (false, Some(self.kept.note()));
+                    }
+                    let why = format!("会话 {term} 的第一句话没交给程序：{err:#}");
+                    crate::daemon::log(&why);
+                }
+                self.native.held_done(term, sent.is_ok());
+                (true, None)
+            });
+            if done {
+                return false;
+            }
         }
     }
 
