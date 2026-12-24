@@ -81,14 +81,9 @@ fn settings(preset: &str) -> Settings {
     settings
 }
 
-/// 停用、启用插件（`verb`）。改的不是这一端，让它再读一遍。
-fn switch(ui: &Ui, verb: &str, cx: &mut TestAppContext) {
+/// 停用、启用插件（`verb`）：改的不是这一端，界面跟着变。
+fn switch(ui: &Ui, verb: &str) {
     ui.kuai(&["plugin", verb, "box", "-y"]);
-    cx.update(|cx| {
-        let app = fr_ui::presets::app(cx).unwrap();
-        let list = fr_ui::plugin_host::HostPlugins::of(&app, LOCAL, cx);
-        list.update(cx, |list, cx| list.load(cx));
-    });
 }
 
 /// 左栏里头一个会话是第几行。
@@ -204,7 +199,7 @@ async fn 新会话开在运行环境里_没填的先说_各处标出来_插件�
         ready(window, "asleep-continue")
     })
     .await;
-    switch(&ui, "disable", cx);
+    switch(&ui, "disable");
     let mend = "mend runner box/box";
     until(cx, handle, "写着插件停用了", |window, _| {
         shown(window, mend)
@@ -245,14 +240,14 @@ async fn 新会话开在运行环境里_没填的先说_各处标出来_插件�
         ready(window, "archive-continue") && label(window, "archive-in").contains("盒子")
     })
     .await;
-    switch(&ui, "disable", cx);
+    switch(&ui, "disable");
     until(cx, handle, "归档继续不了", |window, _| {
         shown(window, mend)
             && !ready(window, "archive-continue")
             && label(window, "archive-detail").contains("插件「box」已停用")
     })
     .await;
-    switch(&ui, "enable", cx);
+    switch(&ui, "enable");
     until(cx, handle, "归档又能继续", |window, _| {
         !shown(window, mend) && ready(window, "archive-continue")
     })
@@ -343,6 +338,11 @@ async fn 任务里选运行环境_没填的不让存_存下以后信息卡上标
 ) {
     let ui = Ui::new(cx);
     install(&ui);
+    let (boxed, _) = preset(&ui, &["--runner", "box image=one"]);
+    let follows = ui.kuai(&[
+        "task", "add", "--name", "check", "-q", "--preset", &boxed, "--prompt", "check",
+    ]);
+    let follows = follows.trim().to_string();
     let id = ui.kuai(&[
         "task",
         "add",
@@ -360,10 +360,21 @@ async fn 任务里选运行环境_没填的不让存_存下以后信息卡上标
         ws.read(cx).knows_task(&own, cx)
     })
     .await;
+    // 自己没选的照预设
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.select_task(&follows, window, cx))
+    });
+    until(cx, handle, "照预设标着", |window, _| {
+        label(window, "task-in").contains("盒子")
+    })
+    .await;
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| ws.select_task(&id, window, cx))
     });
-    until(cx, handle, "详情", |window, _| ready(window, "task-edit")).await;
+    until(cx, handle, "换了任务", |window, _| {
+        ready(window, "task-edit") && !shown(window, "task-in")
+    })
+    .await;
     in_window(cx, handle, |window, cx| {
         assert!(!shown(window, "task-in"));
         window.click("task-edit", cx)

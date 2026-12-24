@@ -458,8 +458,15 @@ impl PresetForm {
             .child(div().text_sm().child(tr("程序")))
             .child(
                 Button::new("preset-program")
-                    .icon(icon(&logo).text_color(color(&logo, None, cx)))
-                    .label(name)
+                    .accessibility_label(name.clone())
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(7.))
+                            .child(icon(&logo).small().text_color(color(&logo, None, cx)))
+                            .child(div().min_w_0().truncate().child(name)),
+                    )
                     .dropdown_caret(true)
                     .dropdown_menu(menu),
             )

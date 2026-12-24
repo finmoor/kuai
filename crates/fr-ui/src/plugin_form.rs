@@ -1307,6 +1307,14 @@ impl PluginForm {
                 .gap(px(4.))
                 .child(titled(label.text_xs(), right))
                 .child(control),
+            // 排在主对话框的字段里：和旁边的字段名一样
+            Layout::Stack if self.led => v_flex()
+                .gap(px(4.))
+                .child(titled(
+                    label.text_sm().text_color(cx.theme().foreground),
+                    right,
+                ))
+                .child(control),
             Layout::Stack => v_flex()
                 .gap(px(6.))
                 .child(titled(label.text_size(ui::text_px(13.)), right))
