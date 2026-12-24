@@ -16,9 +16,11 @@ use fr_core::program::Program;
 use fr_core::protocol::{SessionStart, TermLaunch, TermOpen, method as m};
 use fr_core::runners::{self, Picked};
 use fr_core::session_name::split_key;
-use fr_core::task::{self, Confirm, term_efforts};
+use fr_core::task::{self, Confirm, next_number, term_efforts};
 use fr_core::tasks::{ModelAsk, ModelList, SessionDirAsk};
+use fr_front::resume;
 use fr_front::runner::{self, RunnerLook, RunnerMark, Runners, Runs, Spot};
+use fr_front::talks::Outside;
 use fr_front::task_edit::Filling;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -138,26 +140,6 @@ fn listed(presets: Vec<Preset>) -> Vec<Preset> {
 /// 开成终端时能不能指定模型、思考深度（[`Program::term_model`]，同电脑版）。
 pub(crate) fn term_takes_model(program: Option<Program>) -> bool {
     program.is_some_and(Program::term_model)
-}
-
-/// `dir` 里下一个空着的序号（Windows 路径不分大小写、两种斜杠一样）。
-pub(crate) fn next_number(keys: &[String], dir: &str) -> u32 {
-    let windows = dir.as_bytes().get(1) == Some(&b':');
-    let norm = |path: &str| {
-        let path = path.replace('\\', "/");
-        let path = path.trim_end_matches('/').to_string();
-        match windows {
-            true => path.to_lowercase(),
-            false => path,
-        }
-    };
-    let used: Vec<u32> = keys
-        .iter()
-        .map(|key| split_key(key))
-        .filter(|(path, _)| norm(path) == norm(dir))
-        .map(|(_, number)| number)
-        .collect();
-    (1..).find(|n| !used.contains(n)).unwrap_or(1)
 }
 
 fn preset_of(board: &Board, id: &str) -> Result<Option<Preset>> {
@@ -701,59 +683,42 @@ pub fn custom_run(
     )))
 }
 
-/// 继续：在原目录新开一个会话接着原来的对话。归档由 kuaid 在接上后删掉。
+/// 继续：在原目录新开一个会话接着原来的对话（[`resume::archived`]）。
 pub fn continue_archive(
     board: &Board,
     archive: &str,
     listed: Vec<String>,
-    cols: u16,
-    rows: u16,
+    size: (u16, u16),
 ) -> Result<Call> {
-    let no = || anyhow!(tr("此归档无法继续").to_string());
     let info = (board.archive(archive)).ok_or_else(|| anyhow!(tr("归档已不存在").to_string()))?;
-    let dir = match split_key(&info.key).0 {
-        "" => info.cwd.clone(),
-        dir => dir.to_string(),
-    };
-    let mut keys = listed;
-    keys.extend(board.keys());
-    let key = task::term_key(&dir, next_number(&keys, &dir));
-    let id = (info.resume.as_deref())
-        .filter(|id| fr_core::claude_code::valid_session(id))
-        .ok_or_else(no)?;
     let presets = preset::resolved(board.store());
-    let start = info.resume_start(&presets).ok_or_else(no)?;
-    let command =
-        fr_core::preset::resume_command(&info.program, &start.command, id).ok_or_else(no)?;
-    // 为它新建的工作树：开在那里，删了的由 kuaid 照分支建回来（同电脑版）
-    let cwd = match &info.made {
-        Some(made) => made.path.clone(),
-        None => info.cwd.clone(),
-    };
-    let open = TermOpen {
-        key,
-        cwd,
-        made: info.made.clone(),
-        cols,
-        rows,
-        launch: Some(TermLaunch {
-            launch: task::Launch {
-                command: command.clone(),
-                prompt: task::PromptVia::Paste,
-                prompt_flag: String::new(),
-                exits: false,
-            },
-            prompt: String::new(),
-            repo_vars: false,
-        }),
-        start: Some(SessionStart { command, ..start }),
-        archive: Some(info.id.clone()),
-        ..Default::default()
-    };
+    let open = resume::archived(info, &presets, &taken(board, listed), size)
+        .ok_or_else(|| anyhow!(tr("此归档无法继续").to_string()))?;
     Ok(Call {
         method: m::TERM_OPEN,
         params: json!(open),
     })
+}
+
+/// 继续一个外部对话（[`resume::outside`]）。
+pub fn continue_outside(
+    board: &Board,
+    talk: &Outside,
+    listed: Vec<String>,
+    size: (u16, u16),
+) -> Result<Call> {
+    let open = resume::outside(talk, &taken(board, listed), size)
+        .ok_or_else(|| anyhow!(tr("此对话无法继续").to_string()))?;
+    Ok(Call {
+        method: m::TERM_OPEN,
+        params: json!(open),
+    })
+}
+
+/// 已有会话的名字：刚问来的，加上手上的。
+fn taken(board: &Board, mut listed: Vec<String>) -> Vec<String> {
+    listed.extend(board.keys());
+    listed
 }
 
 /// 会话的「⋯」里有什么。
@@ -925,20 +890,6 @@ pub(crate) mod tests {
         let err = go("claude", true, Some(in_box(" "))).unwrap_err();
         assert_eq!(err.to_string(), "请填写「镜像」");
         assert!(go("", false, Some(in_box(""))).is_ok());
-    }
-
-    #[test]
-    fn 序号_取没用过的最小的() {
-        let keys = vec![
-            task::term_key("/srv/app", 1),
-            task::term_key("/srv/app", 3),
-            task::term_key("/srv/other", 2),
-        ];
-        assert_eq!(next_number(&keys, "/srv/app"), 2);
-        assert_eq!(next_number(&keys, "/srv/app/"), 2);
-        assert_eq!(next_number(&keys, "/srv/new"), 1);
-        let keys = vec![task::term_key("C:/Work/App", 1)];
-        assert_eq!(next_number(&keys, "c:\\work\\app"), 2, "Windows 不分大小写");
     }
 
     #[test]

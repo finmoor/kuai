@@ -951,8 +951,24 @@ fn 休眠归档的对话_一页一页往回翻_到头为零_认不得的游标�
     assert_eq!(native.page("t2", &reference, 0, 50).unwrap().first, 0);
     // 别的终端的游标、没翻过的终端：不认
     assert!(native.page("t2", &reference, last.first, 6).is_err());
-    // 重新打开以后，原来的游标作废
-    native.page("t1", &reference, 0, 50).unwrap();
+    // 几端各要各的条数：都接得上，谁也不影响谁
+    let other = native.page("t1", &reference, 0, 3).unwrap();
+    assert_eq!(said(&other), ["第 4 句"]);
+    let before = native.page("t1", &reference, other.first, 9).unwrap();
+    assert_eq!(said(&before), ["第 1 句", "第 2 句", "第 3 句"]);
+    let again = native.page("t1", &reference, last.first, 6).unwrap();
+    assert_eq!((said(&again), again.first), (said(&middle), middle.first));
+    // 后面又写了：重新打开以后，原来的游标作废
+    let more = json!({"type": "user", "uuid": "u5", "parentUuid": parent,
+        "message": {"role": "user", "content": "第 5 句"}});
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    std::io::Write::write_all(&mut file, format!("{more}\n").as_bytes()).unwrap();
+    drop(file);
+    let newer = native.page("t1", &reference, 0, 4).unwrap();
+    assert_eq!(said(&newer), ["第 4 句", "第 5 句"]);
     assert!(native.page("t1", &reference, middle.first, 6).is_err());
     // 记录没了
     std::fs::remove_file(&path).unwrap();

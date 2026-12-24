@@ -10,8 +10,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use aho_corasick::AhoCorasick;
-use fr_core::agent::{Body, Item};
-use fr_core::talk_search::{HITS, Hit, Role, Word};
+use fr_core::agent::Item;
+use fr_core::talk_search::{HITS, Hit, Role, Word, said};
 
 use crate::proto::SearchAsk;
 
@@ -97,10 +97,9 @@ pub fn real(path: &Path) -> PathBuf {
 
 /// 条目里命中的：只看用户说的、程序回答的。头 [`HITS`] 条，和后面还有几条。
 pub fn hits<'a>(needle: &Needle, items: impl Iterator<Item = &'a Item>) -> (Vec<Hit>, usize) {
-    let found = items.filter_map(|item| match &item.body {
-        Body::User { text, .. } => needle.hit(&item.id, Role::User, text),
-        Body::Assistant { text } => needle.hit(&item.id, Role::Assistant, text),
-        _ => None,
+    let found = items.filter_map(|item| {
+        let (role, text) = said(item)?;
+        needle.hit(&item.id, role, text)
     });
     first(found)
 }

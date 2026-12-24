@@ -1,5 +1,5 @@
 // 对话会话：kuaid 推来的事件交给核心（WebAssembly）排成一行行，这里画出来；下面是输入框。
-// 三种来源：开着的会话（能说话）、归档的对话、定时任务一次运行的对话（后两种只看）。
+// 几种来源：开着的会话（能说话）；归档的对话、定时任务一次运行的对话、外部对话（都只看）。
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type {
@@ -10,6 +10,7 @@ import type {
   ChatSettings,
   ChoiceView,
 } from "./chat-types";
+import { ChatFind } from "./ChatFind";
 import { Diff, Markdown, Row, type RowActions } from "./ChatRows";
 import { AttachStrip, dropDraft, prepare, toDrafts, Zoom, type Draft } from "./attach";
 import { Chat } from "./core/fr_web";
@@ -19,7 +20,8 @@ import { t, tf } from "./i18n";
 import { askLinks, linkEvent } from "./chatLinks";
 import { chatFill, removeNotes } from "./gitNotes";
 import { ContextChip, ModeChip, ModelChip } from "./chatPick";
-import { chatAttach } from "./sessionMenu";
+import { useKey } from "./keys";
+import { chatAttach, chatFinds } from "./sessionMenu";
 import { chatAppend, draftOf, joined, keepDraft } from "./chatDrafts";
 import { useLinkWeb } from "./links";
 import { commandItems, commandsAt, messageItems, runCommand, slashed } from "./pluginCommands";
@@ -37,16 +39,41 @@ export type ChatSource =
   /** 休眠的、归档的（`archive:` 加编号）终端里程序自己存的对话（`term.transcript`）：盖在存下的画面上，
    * 读到了才画。`agent` 是 `transcript_agent` 给的程序 */
   | { kind: "transcript"; id: string; agent: string; cwd: string; root?: string }
+  /** 没在 Kuai 里开着、也没归档的（「搜索对话」搜到的）：`talk` 是「程序/会话号」，`ref` 指它（`chat.read`） */
+  | { kind: "outside"; talk: string; ref: unknown; agent: string; cwd: string }
   | { kind: "run"; run: string };
+
+/** 从「搜索对话」来的：查找栏里先搜什么、停在哪一条。 */
+export interface Found {
+  word: string;
+  item: string;
+}
+
+/** 更早的对话怎么读：哪个方法、指哪个对话（`chat.find`、取附图也带它）。整份一次读完的没有。 */
+function pages(source: ChatSource): { method: string; of: object } | null {
+  switch (source.kind) {
+    case "live":
+      return { method: "chat.history", of: { id: source.id } };
+    case "transcript":
+      return { method: "term.transcript", of: { id: source.id } };
+    case "outside":
+      return { method: "chat.read", of: { ref: source.ref } };
+    case "run":
+      return null;
+  }
+}
+
+const keyOf = (source: ChatSource): string =>
+  `${source.kind}:${source.kind === "run" ? source.run : source.kind === "outside" ? source.talk : source.id}`;
 
 /** 核心里的一个对话，加上「变了」的通知。 */
 function useChat(source: ChatSource) {
-  const key = source.kind === "run" ? `run:${source.run}` : `${source.kind}:${source.id}`;
+  const key = keyOf(source);
   const frame = useRef(0);
   const chat = useMemo(() => {
     const cwd = source.kind === "run" ? "" : source.cwd;
     const made = new Chat(cwd);
-    made.set_links(source.kind === "run" ? "" : (source.root ?? ""), handshake()?.home ?? "", machine());
+    made.set_links("root" in source ? (source.root ?? "") : "", handshake()?.home ?? "", machine());
     made.set_archived(source.kind !== "live");
     if (source.kind === "live") made.set_inside(source.inside ?? "");
     return made;
@@ -101,14 +128,11 @@ function useChat(source: ChatSource) {
         gone = true;
       };
     }
-    if (source.kind === "transcript") {
+    if (source.kind !== "live") {
+      const { method, of } = pages(source)!;
       let gone = false;
       conn
-        .call<{ items: unknown[]; first: number }>("term.transcript", {
-          id: source.id,
-          before: 0,
-          limit: Chat.history_page(),
-        })
+        .call<{ items: unknown[]; first: number }>(method, { ...of, before: 0, limit: Chat.history_page() })
         .then(
           (page) => {
             if (gone) return;
@@ -145,11 +169,13 @@ function useChat(source: ChatSource) {
   return { chat, version, bump, loaded, lost, alive: () => !freed.current };
 }
 
-export function ChatPane(props: { source: ChatSource }) {
+/** 一个对话。`found`：从「搜索对话」来的，查找栏开着；`onFound`：查找栏关了。 */
+export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: () => void }) {
   const { source } = props;
   const { chat, version, bump, loaded, lost, alive } = useChat(source);
   const live = source.kind === "live";
-  const id = source.kind === "run" ? null : source.id;
+  const id = source.kind === "live" || source.kind === "transcript" ? source.id : null;
+  const paged = pages(source);
   const rows = useMemo(() => JSON.parse(chat.rows()) as ChatRow[], [chat, version]);
   const info = useMemo(() => JSON.parse(chat.info()) as ChatInfo, [chat, version]);
   // 回复里没问过的路径：问主机在不在，在的变成链接
@@ -214,32 +240,58 @@ export function ChatPane(props: { source: ChatSource }) {
     }
   }, [version, open, loaded]);
 
-  const older = async () => {
-    if (!id || info.loading_older) return;
+  const readOlder = async (limit: number): Promise<boolean> => {
+    if (!paged || !alive()) return false;
     const first = chat.first();
     chat.set_older(true);
     bump();
+    let done = true;
+    let history: { items: unknown[]; first: number } | null = null;
     try {
-      const method = source.kind === "transcript" ? "term.transcript" : "chat.history";
-      const history = await call<{ items: unknown[]; first: number }>(method, {
-        id,
-        before: first,
-        limit: Chat.history_page(),
-      });
-      // 这期间整份重推过（重连）：对不上就不接
-      if (chat.first() === first) {
-        before.current = scroller.current?.scrollHeight ?? null;
-        chat.prepend(JSON.stringify(history.items), history.first);
-      }
+      history = await call<{ items: unknown[]; first: number }>(paged.method, { ...paged.of, before: first, limit });
     } catch (err) {
+      done = false;
       fail(tf("无法读取更早的对话：{err}", { err: reason(err) }));
+    }
+    if (!alive()) return false;
+    // 这期间整份重推过（重连）：对不上就不接
+    if (history && chat.first() === first) {
+      before.current = scroller.current?.scrollHeight ?? null;
+      chat.prepend(JSON.stringify(history.items), history.first);
     }
     chat.set_older(false);
     bump();
+    return done;
+  };
+  /** 读更早的 `limit` 条，正读着的等它读完；没读成是 false。 */
+  const reading = useRef<Promise<boolean> | null>(null);
+  const older = (limit = Chat.history_page()): Promise<boolean> =>
+    (reading.current ??= readOlder(limit).finally(() => (reading.current = null)));
+
+  // 查找栏：从「搜索对话」来的一开始就开着；Ctrl+F、菜单里打开。`turn`：又按了一次
+  const [finding, setFinding] = useState<(Found & { turn: number }) | null>(props.found ? { ...props.found, turn: 0 } : null);
+  useEffect(() => {
+    if (props.found) setFinding({ ...props.found, turn: 0 });
+  }, [props.found?.word, props.found?.item]);
+  const shown = loaded && (source.kind !== "transcript" || (lost == null && rows.length > 0));
+  const showFind = () => {
+    if (!shown) return false;
+    setFinding((now) => ({ word: now?.word ?? "", item: now?.item ?? "", turn: (now?.turn ?? 0) + 1 }));
+  };
+  useKey("git.find", showFind);
+  useEffect(() => {
+    if (!id || !shown) return;
+    chatFinds.set(id, showFind);
+    return () => void chatFinds.delete(id);
+  }, [id, shown]);
+  const closeFind = () => {
+    setFinding(null);
+    props.onFound?.();
+    if (id) composerFocus.get(id)?.();
   };
 
   const actions: RowActions = {
-    session: id,
+    of: paged?.of ?? null,
     open,
     toggle: (key) => {
       const next = new Set(open);
@@ -253,10 +305,29 @@ export function ChatPane(props: { source: ChatSource }) {
   const ask = live ? (info.asks[0] ?? null) : null;
   const empty = loaded && rows.length === 0 && !info.activity && !ask;
   // 盖在画面上的：读到了才画，读不出照旧露出画面
-  if (source.kind === "transcript" && (!loaded || lost != null || rows.length === 0)) return null;
+  if (source.kind === "transcript" && !shown) return null;
   return (
     <>
       {live && !lost && info.unseen && <Unseen info={info} session={id!} />}
+      {finding && shown && (
+        <ChatFind
+          key={`${finding.word}|${finding.item}`}
+          chat={chat}
+          version={version}
+          alive={alive}
+          rows={rows}
+          box={scroller}
+          of={paged?.of ?? null}
+          word={finding.word}
+          item={finding.item}
+          turn={finding.turn}
+          open={open}
+          unfold={(key) => setOpen((now) => new Set([...now, key]))}
+          older={older}
+          onJump={() => (stick.current = false)}
+          onClose={closeFind}
+        />
+      )}
       <div
         class="chat"
         ref={scroller}

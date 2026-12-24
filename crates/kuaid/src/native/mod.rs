@@ -97,9 +97,11 @@ const FAR: usize = 1_000_000_000;
 /// 记着多少个没在跑的对话翻到了哪
 const COVERS: usize = 64;
 
-/// 一个没在跑的对话翻到了哪：记录的代次，各页的「第几条」对着插件给的游标。
+/// 一个没在跑的对话翻到了哪：记录的代次、最后一条是哪条，各页的「第几条」对着插件给的游标。「第几条」从
+/// 最后往前数：后面又写了的，原来记的就都对不上了。
 struct Cover {
     r#gen: String,
+    last: String,
     pages: Vec<(usize, String)>,
 }
 
@@ -1326,21 +1328,34 @@ impl Native {
         }
     }
 
-    /// `chat.read`：只读地看一个没在跑的对话（归档、休眠的、列表里的旧对话）。不带 `head` 是最近的
-    /// 一段，带着是往前翻。
-    pub fn read(&self, ask: &ReadAsk) -> Result<Records> {
-        let plugin = self.session_plugin(&ask.reference.program)?;
+    /// `chat.read`：只读地看一个不在 Kuai 里开着、也没归档的对话，一次一页（见 [`Native::page`]）。
+    pub fn read(&self, ask: &fr_core::talk_search::ReadAsk) -> Result<History> {
+        let reference: Ref = serde_json::from_value(ask.reference.clone())
+            .map_err(|err| ApiError::new(ErrorCode::BadRequest, err.to_string()))?;
+        let key = format!("{}/{}", reference.program, reference.conversation);
+        self.page(&key, &reference, ask.before, page(ask.limit, 300))
+    }
+
+    /// 没在跑的对话的一段记录：不带 `from` 是最近的，带着（上一段回的 `gen`、`head`）是往前翻。
+    fn records(
+        &self,
+        reference: &Ref,
+        limit: usize,
+        from: Option<(String, String)>,
+    ) -> Result<Records> {
+        let plugin = self.session_plugin(&reference.program)?;
+        let (r#gen, head) = from.unzip();
         let ask = RecordsAsk {
             at: None,
-            reference: Some(ask.reference.clone()),
-            mode: match ask.head {
+            reference: Some(reference.clone()),
+            mode: match head {
                 Some(_) => ReadMode::Before,
                 None => ReadMode::Open,
             },
-            r#gen: ask.r#gen.clone(),
+            r#gen,
             tail: None,
-            head: ask.head.clone(),
-            limit: page(ask.limit, 300),
+            head,
+            limit,
         };
         let mut records: Records =
             (plugin.call("records.read", &ask)).map_err(|err| anyhow::anyhow!(err.said()))?;
@@ -1406,15 +1421,11 @@ impl Native {
     /// 从后往前读一份存下的记录，到 `most` 条上下为止。
     fn saved(&self, reference: Ref, most: usize) -> Result<(Vec<fr_core::agent::Item>, String)> {
         let gone = || ApiError::not_found(tr("未找到会话记录"));
-        let mut ask = ReadAsk {
-            reference,
-            limit: 500,
-            ..ReadAsk::default()
-        };
+        let mut from = None;
         let mut all: Vec<fr_core::agent::Item> = Vec::new();
         let mut model = None;
         loop {
-            let records = self.read(&ask)?;
+            let records = self.records(&reference, 500, from)?;
             match records.state {
                 RecordsState::Ok => {}
                 RecordsState::Gone => return Err(gone()),
@@ -1428,7 +1439,7 @@ impl Native {
             if !records.more_before || all.len() >= most {
                 return Ok((all, model.unwrap_or_default()));
             }
-            (ask.r#gen, ask.head) = (Some(records.r#gen), Some(records.head));
+            from = Some((records.r#gen, records.head));
         }
     }
 
@@ -1495,9 +1506,9 @@ impl Native {
         })
     }
 
-    /// `term.transcript`：休眠、归档的终端（`key`）里那个对话的一页，沿用「第几条」翻页：`before` 为 0
-    /// 是最后一页，回的 `first` 是下一次的 `before`，为 0 是到头了。条数要读到头才知道，没到头时
-    /// 「第几条」从 [`FAR`] 往下数。
+    /// `term.transcript`、`chat.read`：没在跑的对话（`key`：休眠、归档的终端，或者程序和会话号）的一页，
+    /// 沿用「第几条」翻页：`before` 为 0 是最后一页，回的 `first` 是下一次的 `before`，为 0 是到头了。条数
+    /// 要读到头才知道，没到头时「第几条」从 [`FAR`] 往下数：几端各要各的条数，同一个数指的总是同一处。
     pub fn page(&self, key: &str, reference: &Ref, before: usize, limit: usize) -> Result<History> {
         let covers = || self.0.covers.lock().unwrap_or_else(|e| e.into_inner());
         let limit = limit.clamp(1, 500);
@@ -1512,12 +1523,7 @@ impl Native {
                 Some(found.ok_or_else(|| anyhow::anyhow!(tr("对话已更新，请重新打开")))?)
             }
         };
-        let records = self.read(&ReadAsk {
-            reference: reference.clone(),
-            limit,
-            r#gen: known.as_ref().map(|(generation, _)| generation.clone()),
-            head: known.as_ref().map(|(_, head)| head.clone()),
-        })?;
+        let records = self.records(reference, limit, known.clone())?;
         match records.state {
             RecordsState::Ok => {}
             RecordsState::Gone => return Err(ApiError::not_found(tr("未找到会话记录"))),
@@ -1530,23 +1536,34 @@ impl Native {
             anyhow::bail!(tr("对话已更新，请重新打开"));
         }
         let items: Vec<_> = records.items.into_iter().map(|rec| rec.item).collect();
-        let first = match (records.more_before, before) {
-            (false, _) => 0,
-            (true, 0) => FAR,
-            (true, before) => before.saturating_sub(items.len().max(1)),
+        let from = if before == 0 { FAR } else { before };
+        let first = match records.more_before {
+            true => from.saturating_sub(items.len().max(1)),
+            false => 0,
         };
         let mut covers = covers();
         if before == 0 {
-            if covers.len() >= COVERS {
-                covers.clear();
+            let last = (items.last()).map_or(String::new(), |item| item.id.clone());
+            // 没变的留着：别的端正照着它往前翻
+            let same = (covers.get(key))
+                .is_some_and(|cover| cover.r#gen == records.r#gen && cover.last == last);
+            if !same {
+                if covers.len() >= COVERS {
+                    covers.clear();
+                }
+                let cover = Cover {
+                    r#gen: records.r#gen.clone(),
+                    last,
+                    pages: Vec::new(),
+                };
+                covers.insert(key.to_string(), cover);
             }
-            let cover = Cover {
-                r#gen: records.r#gen,
-                pages: Vec::new(),
-            };
-            covers.insert(key.to_string(), cover);
         }
-        if let Some(cover) = covers.get_mut(key).filter(|_| records.more_before) {
+        // 读的时候别的端重新打开过、换了一代的不记
+        let cover = covers
+            .get_mut(key)
+            .filter(|cover| records.more_before && cover.r#gen == records.r#gen);
+        if let Some(cover) = cover {
             cover.pages.retain(|(number, _)| *number != first);
             cover.pages.push((first, records.head));
         }
@@ -1612,21 +1629,6 @@ pub struct ConversationsAsk {
     pub limit: usize,
     #[serde(default)]
     pub after: Option<String>,
-}
-
-/// `chat.read` 的参数。
-#[derive(Debug, Clone, Default, serde::Deserialize)]
-pub struct ReadAsk {
-    /// 对话引用（列表、归档里给的，原样带回）
-    #[serde(rename = "ref")]
-    pub reference: Ref,
-    #[serde(default)]
-    pub limit: usize,
-    /// 往前翻：上一页回的 `gen`、`head`
-    #[serde(default)]
-    pub r#gen: Option<String>,
-    #[serde(default)]
-    pub head: Option<String>,
 }
 
 /// 这个错是「现在做不了、还什么都没往终端里写」（屏幕上不是输入框）：过一会儿可以原样再试。

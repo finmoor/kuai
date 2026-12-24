@@ -23,7 +23,7 @@ use fr_core::protocol::{SessionStart, TermLaunch, TermOpen};
 use fr_core::quota;
 use fr_core::session_name::split_key;
 use fr_core::store::Op;
-use fr_core::task::{self, Confirm, term_efforts};
+use fr_core::task::{self, Confirm, next_number, term_efforts};
 use fr_core::tasks::{ModelAsk, SessionDirAsk};
 use fr_core::term_link::within;
 use fr_core::tf;
@@ -237,33 +237,6 @@ pub(crate) async fn open_term(
         }
     }
     anyhow::bail!(tr("会话启动失败").to_string())
-}
-
-/// `dir` 里下一个空着的序号（Windows 路径不分大小写、两种斜杠一样）。
-pub(crate) fn next_number(keys: &[String], dir: &str) -> u32 {
-    let windows = dir.as_bytes().get(1) == Some(&b':');
-    let same = |a: &str, b: &str| {
-        let norm = |path: &str| {
-            let path = path.replace('\\', "/");
-            let path = path.trim_end_matches('/').to_string();
-            match windows {
-                true => path.to_lowercase(),
-                false => path,
-            }
-        };
-        norm(a) == norm(b)
-    };
-    free_number(keys, dir, same)
-}
-
-fn free_number(keys: &[String], dir: &str, same: impl Fn(&str, &str) -> bool) -> u32 {
-    let used: Vec<u32> = keys
-        .iter()
-        .map(|key| split_key(key))
-        .filter(|(path, _)| same(path, dir))
-        .map(|(_, number)| number)
-        .collect();
-    (1..).find(|n| !used.contains(n)).unwrap_or(1)
 }
 
 /// 思考深度写成字（空的是默认）。
@@ -927,18 +900,6 @@ mod tests {
         // 没有订阅
         let none = quota_board(&quota::Quota::default());
         assert!(none.rows.is_empty() && none.worst == 0 && none.age == 0);
-    }
-
-    #[test]
-    fn 序号取没用过的最小的() {
-        let keys = vec![
-            "/w/a".to_string(),
-            format!("/w/a{}3", task::TERM_KEY_SEPARATOR),
-            "/w/b".to_string(),
-        ];
-        let same = |a: &str, b: &str| a == b;
-        assert_eq!(free_number(&keys, "/w/a", same), 2);
-        assert_eq!(free_number(&keys, "/w/c", same), 1);
     }
 
     #[test]

@@ -29,8 +29,8 @@ const STEP_ICON: Record<StepIcon, string> = {
 
 /** 对一行能做的事。 */
 export interface RowActions {
-  /** 会话的编号（取附图用）；只看的对话没有 */
-  session: string | null;
+  /** 取附图时带上：哪个对话（`{ id }`、外部的是 `{ ref }`）；取不了的没有 */
+  of: object | null;
   /** 记着哪些行点开了（重画时不丢） */
   open: Set<string>;
   toggle(key: string): void;
@@ -143,14 +143,14 @@ function Detail(props: { detail: StepDetail; id: string; actions: RowActions }) 
             </pre>
           )}
           {!detail.output && detail.note && <div class="nt">{detail.note}</div>}
-          {detail.images.length > 0 && props.actions.session && props.actions.zoom && (
+          {detail.images.length > 0 && props.actions.of && props.actions.zoom && (
             <div class="pics">
               {detail.images.map((image) => (
-                <Picture key={image.id} session={props.actions.session!} image={image} onZoom={props.actions.zoom!} />
+                <Picture key={image.id} of={props.actions.of!} image={image} onZoom={props.actions.zoom!} />
               ))}
             </div>
           )}
-          {detail.images.length > 0 && !(props.actions.session && props.actions.zoom) && (
+          {detail.images.length > 0 && !(props.actions.of && props.actions.zoom) && (
             <div class="nt">{tf("{n} 张图片", { n: detail.images.length })}</div>
           )}
         </div>
@@ -223,7 +223,7 @@ function Step(props: { step: StepView; actions: RowActions }) {
 }
 
 /** 话里附的一张图：取来以后显示缩略图，点开看大图。 */
-function Picture(props: { session: string; image: ImageRef; onZoom: (url: string) => void }) {
+function Picture(props: { of: object; image: ImageRef; onZoom: (url: string) => void }) {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [size, setSize] = useState("");
@@ -231,7 +231,7 @@ function Picture(props: { session: string; image: ImageRef; onZoom: (url: string
     let made: string | null = null;
     let gone = false;
     void connection()
-      ?.fetch<{ mime: string }>("chat.image", { id: props.session, image: props.image.id })
+      ?.fetch<{ mime: string }>("chat.image", { ...props.of, image: props.image.id })
       .then(({ result, payload }) => {
         if (gone) return;
         made = URL.createObjectURL(new Blob([payload as BlobPart], { type: result.mime }));
@@ -242,7 +242,7 @@ function Picture(props: { session: string; image: ImageRef; onZoom: (url: string
       gone = true;
       if (made) URL.revokeObjectURL(made);
     };
-  }, [props.session, props.image.id]);
+  }, [JSON.stringify(props.of), props.image.id]);
   if (!url || failed) {
     return <span class="pic ld">{failed ? t("图片无法显示") : <i class="spin sm" />}</span>;
   }
@@ -264,14 +264,14 @@ export function Row(props: { row: ChatRow; actions: RowActions; onZoom: (url: st
     case "user":
       return (
         <div class="urow">
-          {row.images.length > 0 && actions.session && (
+          {row.images.length > 0 && actions.of && (
             <div class="pics">
               {row.images.map((image) => (
-                <Picture key={image.id} session={actions.session!} image={image} onZoom={props.onZoom} />
+                <Picture key={image.id} of={actions.of!} image={image} onZoom={props.onZoom} />
               ))}
             </div>
           )}
-          {row.images.length > 0 && !actions.session && <div class="unt">{tf("{n} 张图片", { n: row.images.length })}</div>}
+          {row.images.length > 0 && !actions.of && <div class="unt">{tf("{n} 张图片", { n: row.images.length })}</div>}
           {row.text && (
             <div class="u" data-item={row.key}>
               {row.text}

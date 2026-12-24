@@ -981,10 +981,13 @@ export async function enter(): Promise<void> {
 export type Route =
   /** `repo`：停在这个仓库上，它已经没有会话了（「此仓库暂无会话」） */
   | { page: "home"; repo?: string }
-  | { page: "session"; id: string }
+  /** `find`、`item`：从「搜索对话」来的，在这个对话里接着搜什么、先停在哪一条 */
+  | { page: "session"; id: string; find?: string; item?: string }
   | { page: "new"; dir?: string }
   | { page: "tasks"; task?: string; run?: string; edit?: boolean; from?: string; repo?: string; copy?: string }
-  | { page: "archive"; id?: string }
+  | { page: "archive"; id?: string; find?: string; item?: string }
+  /** 搜索对话：搜 `q`，只搜程序 `p`（空的是全部）；`talk` 是看着的外部对话（`程序/会话号`） */
+  | { page: "search"; q: string; p: string; talk?: string; find?: string; item?: string }
   | { page: "settings"; section?: string }
   /** Git 页：`repo` 是仓库在网址里的写法（见 git.ts 的 `slugOf`）；没有是 Git 的首页（窄屏上的左栏） */
   /** `bare`：网址只到仓库（`/git/<仓库>`），看哪一页由 Git 页定（同电脑版：上次看的，没有按改动定） */
@@ -1008,13 +1011,20 @@ const MANAGE_SECTIONS: ManageSection[] = ["overview", "repos", "presets", "progr
 
 export type SshView = "hosts" | "new" | "edit" | "forwards" | "snippets" | "keys" | "term" | "files" | "web";
 
+/** 从「搜索对话」来的：`?find=<搜的字>&item=<停在哪一条>`。 */
+function found(query: string): { find?: string; item?: string } {
+  const ask = new URLSearchParams(query);
+  const find = ask.get("find");
+  return find ? { find, item: ask.get("item") ?? undefined } : {};
+}
+
 export function parse(address: string): Route {
   const [full, query = ""] = address.split("?");
   const path = base && full.startsWith(base) ? full.slice(base.length) : full;
   const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
   switch (parts[0]) {
     case "s":
-      return parts[1] ? { page: "session", id: parts[1] } : home(query);
+      return parts[1] ? { page: "session", id: parts[1], ...found(query) } : home(query);
     case "new":
       return { page: "new", dir: new URLSearchParams(query).get("dir") ?? undefined };
     case "tasks": {
@@ -1033,7 +1043,13 @@ export function parse(address: string): Route {
       };
     }
     case "archive":
-      return { page: "archive", id: parts[1] };
+      return { page: "archive", id: parts[1], ...found(query) };
+    case "search": {
+      // `/search?q=<字>&p=<程序>`；`/search/<程序>/<会话号>` 是一个外部对话
+      const ask = new URLSearchParams(query);
+      const talk = parts[1] && parts[2] ? `${parts[1]}/${parts[2]}` : undefined;
+      return { page: "search", q: ask.get("q") ?? "", p: ask.get("p") ?? "", talk, ...found(query) };
+    }
     case "settings":
       return { page: "settings", section: parts[1] };
     case "git":

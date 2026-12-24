@@ -1,12 +1,13 @@
 //! 搜对话（`session.search`）：交给 [`crate::native`] 去搜，给各个对话补上点了它做什么——正开着的切过去，
-//! 归档了的继续那条归档，别的照预设开。
+//! 归档了的继续那条归档，别的照预设开。「在此对话中搜索」（`chat.find`）也在这里。
 
 use std::path::{Path, PathBuf};
 
+use fr_core::agent::HistoryAsk;
 use fr_core::preset::Preset;
 use fr_core::program::Program;
 use fr_core::protocol::{Archived, SessionStart};
-use fr_core::talk_search::{Ask, Found, Talk};
+use fr_core::talk_search::{Ask, FindAsk, Finds, Found, ReadAsk, Talk, Word};
 
 use super::*;
 
@@ -26,6 +27,33 @@ pub(super) fn search(shared: &Shared, ask: &Ask) -> Result<Found> {
     (shared.native).search(ask, commands, |talks| {
         fill(shared, &presets, &archived, talks)
     })
+}
+
+/// 「在此对话中搜索」一次往前看几条。
+const FIND_PAGE: usize = 500;
+
+/// `chat.find`：开着的看连着的那份；休眠、归档的，和 `ref` 指的，读程序存着的。
+pub(super) fn find(shared: &Shared, ask: &FindAsk) -> Result<Finds> {
+    let Some(word) = Word::new(&ask.query).filter(|_| ask.before > 0) else {
+        return Ok(Finds::default());
+    };
+    let history = HistoryAsk {
+        id: ask.id.clone(),
+        before: ask.before,
+        limit: FIND_PAGE,
+    };
+    let page = match &ask.reference {
+        Some(reference) => shared.native.read(&ReadAsk {
+            reference: reference.clone(),
+            before: ask.before,
+            limit: FIND_PAGE,
+        })?,
+        None if shared.native.term_reference(&ask.id).is_some() => {
+            shared.native.history(&history)?
+        }
+        None => term_transcript(shared, &history)?,
+    };
+    Ok(Finds::of(&word, &page))
 }
 
 fn fill(shared: &Shared, presets: &[Preset], archived: &[Archived], talks: &mut [Talk]) {
@@ -56,9 +84,8 @@ fn fill(shared: &Shared, presets: &[Preset], archived: &[Archived], talks: &mut 
             .filter(|one| id_of(&one.program) == Some(&talk.program))
             .max_by_key(|one| one.ended)
             .map(|one| one.id.clone());
-        if talk.session.is_none() && talk.archive.is_none() {
-            talk.start = start(presets, talk);
-        }
+        // 开着的、归档的也带：搜到以后关了、删了的还能接着
+        talk.start = start(presets, talk);
     }
 }
 

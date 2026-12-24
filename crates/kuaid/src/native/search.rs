@@ -15,7 +15,7 @@ use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::protocol::{ApiError, ErrorCode};
-use fr_core::talk_search::{Ask, Found, HITS, Talk, Word};
+use fr_core::talk_search::{Ask, Found, HITS, Role, Talk, Word};
 use fr_plugin::manifest::{By, Group, Os};
 use fr_plugin::proto::{Ctx, Matched, SearchAsk, Searched};
 use fr_plugin::rpc::RpcError;
@@ -364,7 +364,10 @@ fn tidy(program: Program, word: &Word, one: Matched) -> Option<Talk> {
     let more = one.more + hits.len().saturating_sub(HITS);
     hits.truncate(HITS);
     for hit in &mut hits {
-        hit.text = word.around(&hit.text);
+        hit.text = match hit.role {
+            Role::User => word.around(&hit.text),
+            Role::Assistant => word.around(&word.plain(&hit.text)),
+        };
     }
     let title = one.title.split_whitespace().collect::<Vec<_>>().join(" ");
     (!hits.is_empty()).then(|| Talk {
@@ -416,7 +419,7 @@ fn ctxs(program: Program, commands: Vec<String>) -> Vec<Ctx> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fr_core::talk_search::{Hit, Role};
+    use fr_core::talk_search::Hit;
     use fr_plugin::proto::Ref;
 
     #[test]

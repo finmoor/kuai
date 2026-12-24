@@ -498,6 +498,10 @@ impl Board {
         self.store = store;
     }
 
+    pub fn archives(&self) -> impl Iterator<Item = &Archived> {
+        self.archives.iter()
+    }
+
     /// 一条归档。
     pub fn archive(&self, id: &str) -> Option<&Archived> {
         self.archives.iter().find(|info| info.id == id)
@@ -1003,6 +1007,27 @@ impl Board {
         }
         let known = dirs.iter().find(|dir| self.same(dir, path));
         (GroupKind::Dir, known.cloned().unwrap_or(path.to_string()))
+    }
+
+    /// 这台主机上有没有跑过 `program` 的会话、归档。
+    pub fn uses(&self, program: Program) -> bool {
+        let is = |name: &str| Program::by_bin(name) == Some(program);
+        let running = |info: &TermInfo| info.programs.iter().flatten().any(|name| is(name));
+        self.infos().any(running) || self.archives.iter().any(|info| is(&info.program))
+    }
+
+    /// 名字是 `key`、工作目录是 `cwd` 的会话、对话写哪个仓库、目录：同 [`Self::place`]，开在仓库的子目录里的
+    /// 也算它的。
+    pub fn spot_of(&self, key: &str, cwd: &str) -> (GroupKind, String) {
+        let dir = self.dir_of(key, cwd);
+        let spot = self.place(&dir, &[]);
+        let repo = (self.store.repos.iter())
+            .filter(|repo| spot.0 == GroupKind::Dir && fr_core::worktree::inside(&dir, repo))
+            .max_by_key(|repo| repo.len());
+        match repo {
+            Some(repo) => (GroupKind::Repo, repo.clone()),
+            None => spot,
+        }
     }
 
     /// 按仓库分好组的会话（`online`：主机连着）。仓库按主机上的仓库列表排，之后是别的目录，临时会话

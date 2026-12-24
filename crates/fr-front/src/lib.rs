@@ -2,16 +2,19 @@
 
 pub mod board;
 pub mod chat;
+pub mod find;
 pub mod forge;
 pub mod form;
 pub mod links;
 pub mod message;
 pub mod remote;
+pub mod resume;
 pub mod runner;
 pub mod servers;
 pub mod ssh;
 pub mod store;
 pub mod system;
+pub mod talks;
 pub mod task_edit;
 pub mod task_run;
 pub mod tasks;

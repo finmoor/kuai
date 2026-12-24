@@ -98,6 +98,11 @@ export function dropPick(id: string): void {
   talkPicked.value = rest;
 }
 
+/** 显示成对话（从「搜索对话」来的）。 */
+export function showTalk(id: string): void {
+  talkPicked.value = { ...talkPicked.peek(), [id]: true };
+}
+
 /** 对话页的「切换到终端」。 */
 export function showTerminal(id: string): void {
   talkPicked.value = { ...talkPicked.value, [id]: false };

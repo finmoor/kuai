@@ -4,8 +4,10 @@
 // 不输入时是仓库和常用的命令；输入几个字就在四组里一起找，「另有 N 项」展开。`>`、`@`、`/` 开头（或点上面的
 // 范围）只看命令、分支和标签、文件。上下键选，回车做默认的事：仓库是打开，命令是执行，本地分支是切换、远程分支
 // 是检出为本地分支、标签是在提交图里定位，文件是看它的历史。选中分支、标签、文件时按 Tab 列出能做的别的事。
+// 末尾一行拿这些字去搜对话。
 
 import { signal } from "@preact/signals";
+import { Fragment } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { hint, useKey } from "./keys";
 import { Palette } from "./core/fr_web";
@@ -42,7 +44,9 @@ type Group = "repos" | "commands" | "refs" | "files";
 type Line =
   | { line: "header"; group: Group; total: number }
   | { line: "item"; group: Group; item: number }
-  | { line: "more"; group: Group; more: number };
+  | { line: "more"; group: Group; more: number }
+  /** 末尾的一行：拿这些字去搜对话 */
+  | { line: "talks" };
 type Pickable = Exclude<Line, { line: "header" }>;
 
 interface Cmd {
@@ -357,6 +361,9 @@ function CommandPalette(props: { onClose: () => void }) {
     );
   }, [wantFiles]);
   // 能用方向键选的：各项和「另有 n 项…」（同电脑版）
+  const bare = view.lines.length === 0;
+  // 文件清单还没读到的先不列：别的一项都没有时，回车会误选它
+  if (view.scope === null && view.query && can("search") && !(wantFiles && (files === "idle" || files === "loading"))) view.lines.push({ line: "talks" });
   const items = view.lines.filter((line): line is Pickable => line.line !== "header");
   const at = Math.min(selected, Math.max(items.length - 1, 0));
   // 高亮的滚进看得见的地方
@@ -366,6 +373,11 @@ function CommandPalette(props: { onClose: () => void }) {
 
   const close = props.onClose;
   const pick = (line: Pickable) => {
+    if (line.line === "talks") {
+      close();
+      go(`/search?${new URLSearchParams({ q: view.query })}`);
+      return;
+    }
     if (line.line === "more") {
       setExpanded([...expanded, line.group]);
       input.current?.focus();
@@ -442,7 +454,7 @@ function CommandPalette(props: { onClose: () => void }) {
   };
 
   const empty = (() => {
-    if (view.lines.length > 0) return null;
+    if (!bare) return null;
     if (view.scope === "files" && files === "loading") return t("正在读取文件列表…");
     if (view.scope === "files" && typeof files === "object" && "error" in files) return files.error;
     if (typeof files === "object" && "cut" in files && files.cut && view.query) return tf("没有匹配的结果。文件太多，只搜索了前 {n} 个，请输入更具体的路径。", { n: FILES_MAX });
@@ -492,6 +504,7 @@ function CommandPalette(props: { onClose: () => void }) {
           />
         </label>
         <div class="cpal-list" ref={list}>
+          {!sub && empty && <div class="cpal-empty">{empty}</div>}
           {sub ? (
             <>
               <div class="cpal-gh">
@@ -519,6 +532,18 @@ function CommandPalette(props: { onClose: () => void }) {
             </>
           ) : (
             view.lines.map((line) => {
+              if (line.line === "talks") {
+                const mine = (index += 1);
+                return (
+                  <Fragment key="talks">
+                    <div class="cpal-gh">{t("对话")}</div>
+                    <button class={`cpal-row ${mine === at ? "on" : ""}`} onMouseMove={() => mine !== at && setSelected(mine)} onClick={() => pick(line)}>
+                      <Icon name="search" />
+                      <span class="nm">{tf("在对话中搜索「{word}」", { word: view.query })}</span>
+                    </button>
+                  </Fragment>
+                );
+              }
               if (line.line === "header") {
                 return (
                   <div key={`h-${line.group}`} class="cpal-gh">
@@ -554,7 +579,6 @@ function CommandPalette(props: { onClose: () => void }) {
               );
             })
           )}
-          {!sub && empty && <div class="cpal-empty">{empty}</div>}
         </div>
         {hint && <div class="cpal-hint">{hint}</div>}
         <div class="cpal-foot">{t("↑↓ 选择 · Enter 确认 · Tab 更多操作 · 前缀：> 命令、@ 分支和标签、/ 文件")}</div>

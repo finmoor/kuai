@@ -271,7 +271,7 @@
 /* 搜索时没匹配的行淡到 35%（同电脑版） */
 .hr.miss > * { opacity: .35; }
 .hr svg.g { flex: none; stroke-width: 2; fill: none; }
-.hr svg.g .n { stroke: none; }
+.hr svg.g .n:not(.hollow) { stroke: none; }
 .hr svg.g .n.hollow { fill: var(--main); stroke-width: 2; }
 .hr svg.g .clip { fill: var(--dim); stroke: none; font: calc(10px * var(--k)) var(--ui); }
 .g0 { stroke: #6f8df7; } .g1 { stroke: #b47cf2; } .g2 { stroke: #34d399; } .g3 { stroke: #f59e0b; }
