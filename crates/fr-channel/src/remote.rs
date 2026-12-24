@@ -767,34 +767,10 @@ impl Connection {
         async move { call.await.map(|_| ()) }.boxed()
     }
 
-    /// 会话不再等代理：终端里要输入的命令不输入，对话会话不启动程序。对话会话交回排着的话（原文）。
-    pub fn cancel_launch(&self, id: &str) -> BoxFuture<'static, Result<Vec<String>>> {
+    /// 会话不再等代理：终端里要输入的命令不输入；新建的对话算没起来，第一句话留在对话里。
+    pub fn cancel_launch(&self, id: &str) -> BoxFuture<'static, Result<()>> {
         let call = self.call(m::SESSION_CANCEL_LAUNCH, json!({ "id": id }), Vec::new());
-        async move {
-            let (result, _) = call.await?;
-            Ok(result
-                .get("texts")
-                .cloned()
-                .map(parsed)
-                .transpose()?
-                .unwrap_or_default())
-        }
-        .boxed()
-    }
-
-    /// 同 [`Self::cancel_launch`]（对话会话）：排着的话的原文和附的图（旧 kuaid 不回图）。
-    pub fn cancel_chat_launch(
-        &self,
-        id: &str,
-    ) -> BoxFuture<'static, Result<(Vec<String>, Vec<fr_core::agent::NewImage>)>> {
-        let call = self.call(m::SESSION_CANCEL_LAUNCH, json!({ "id": id }), Vec::new());
-        async move {
-            let (result, _) = call.await?;
-            let texts = (result.get("texts").cloned().map(parsed)).transpose()?;
-            let images = (result.get("images").cloned().map(parsed)).transpose()?;
-            Ok((texts.unwrap_or_default(), images.unwrap_or_default()))
-        }
-        .boxed()
+        async move { call.await.map(|_| ()) }.boxed()
     }
 
     /// 这台的 kuaid 有这项新功能（握手时报的 [`Hello::capabilities`]）。

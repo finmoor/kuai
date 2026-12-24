@@ -1250,7 +1250,7 @@ impl ChatView {
 
     // ---------- 现算的 ----------
 
-    /// 排着队的话：虚线框的气泡，下面写「排队中」。
+    /// 排着队的话：虚线框的气泡，下面写「排队中」。新建对话的第一句照发出去的画。
     fn render_queued(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(queued) = self.state.info.queued.get(at) else {
             return div().into_any_element();
@@ -1265,6 +1265,13 @@ impl ChatView {
                 n = n.to_string()
             ),
         };
+        if queued.is_first() {
+            return v_flex()
+                .w_full()
+                .items_end()
+                .child(bubble(&text, cx))
+                .into_any_element();
+        }
         v_flex()
             .w_full()
             .items_end()
@@ -1323,97 +1330,121 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// 进行中（第六版 `.live`）：转圈、在做什么、干了多久，后面「停止」；在等确认、等回答时写这个；
-    /// 程序还没启动、在等主机的代理就绪时写等了多久，后面「代理设置…」「取消」。
+    /// 最下面进行中的那一行（第六版 `.live`，画什么见 [`fr_front::chat::Activity`]）：在做什么、干了多久，
+    /// 后面「停止」；在等主机的代理就绪时后面是「代理设置…」「取消」；在运行环境里启动的、没起来的下面
+    /// 还有程序最后写的几行、「重新启动」「切换到终端」。
     fn render_working(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        use fr_front::chat::ActivityKind as Kind;
+        let Some(now) = self.activity(cx) else {
+            return div().into_any_element();
+        };
         let theme = cx.theme();
-        let (muted, fg, warning) = (theme.muted_foreground, theme.foreground, theme.warning);
-        if let Some(wait) = self.state.info.wait.clone() {
-            let waited = self.host_now().saturating_sub(wait.since) / 1000;
-            let text = tf!(
-                "等待代理就绪 · {proxy} · {time}",
-                proxy = wait.proxy,
-                time = fr_core::task_text::duration(waited)
-            );
-            let link = |id: &'static str, label: &'static str| {
-                div()
-                    .id(id)
-                    .flex_none()
-                    .ml(px(4.))
-                    .text_color(fg)
-                    .cursor_pointer()
-                    .hover(|s| s.underline())
-                    .child(label)
+        let (muted, fg) = (theme.muted_foreground, theme.foreground);
+        let failed = now.kind == Kind::Fail;
+        let color = match now.kind {
+            Kind::Busy | Kind::Proxy => muted,
+            Kind::Fail => theme.danger,
+            _ => theme.warning,
+        };
+        let glyph = match now.kind {
+            Kind::Busy | Kind::Proxy => None,
+            Kind::Answer => Some(IconName::MessageSquare),
+            Kind::Plan => Some(IconName::ListTodo),
+            Kind::Waiting => Some(IconName::ShieldAlert),
+            Kind::Alert => Some(IconName::TriangleAlert),
+            Kind::Fail => Some(IconName::CircleAlert),
+        };
+        let mark = match glyph {
+            Some(name) => (Icon::new(name).size(px(15.)).flex_none()).into_any_element(),
+            None => Busy::new().xsmall().color(muted).into_any_element(),
+        };
+        if now.restart || now.terminal {
+            let button = |id: &'static str, label: &'static str| {
+                Button::new(id).outline().small().label(label)
+            };
+            let buttons = h_flex()
+                .gap(px(6.))
+                .pt(px(4.))
+                .when(now.restart, |el| {
+                    el.child(
+                        button("chat-restart", tr("重新启动"))
+                            .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
+                    )
+                })
+                .when(now.terminal, |el| {
+                    el.child(button("chat-live-terminal", tr("切换到终端")).on_click(
+                        cx.listener(|_, _, _, cx| cx.emit(super::ChatEvent::ShowTerminal)),
+                    ))
+                });
+            let said = match now.note.is_empty() {
+                true => now.text.clone(),
+                false => format!("{}\n{}", now.text, now.note),
             };
             return h_flex()
+                .id("chat-live-start")
+                .test_support()
+                .aria_label(said)
+                .items_start()
                 .gap(px(9.))
-                .min_h(px(26.))
+                .py(px(2.))
                 .text_size(fonts::chat_px(14.))
-                .text_color(muted)
-                .child(Busy::new().xsmall().color(muted))
-                .child(ui::clipped("chat-live-proxy", text).flex_shrink(1.))
+                .line_height(relative(1.5))
+                .text_color(color)
+                .child(div().flex_none().pt(px(3.)).child(mark))
                 .child(
-                    link("chat-proxy-settings", tr("代理设置…"))
-                        .on_click(|_, _, cx| fr_ui::proxy::open_settings(cx)),
-                )
-                .child(
-                    link("chat-proxy-cancel", tr("取消"))
-                        .on_click(cx.listener(|this, _, window, cx| this.cancel_wait(window, cx))),
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(3.))
+                        .child(div().whitespace_normal().child(now.text))
+                        .when(failed && !now.note.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .whitespace_normal()
+                                    .text_size(fonts::chat_px(12.))
+                                    .text_color(muted)
+                                    .child(now.note),
+                            )
+                        })
+                        .child(buttons),
                 )
                 .into_any_element();
         }
-        let info = self.state.info.clone();
-        let now = self.host_now();
-        if let Some(ask) = self.current_ask() {
-            let (icon, text) = match &ask.kind {
-                fr_core::agent::AskKind::Question { .. } => {
-                    (IconName::MessageSquare, tr("等待回答").to_string())
-                }
-                fr_core::agent::AskKind::Plan { .. } => {
-                    (IconName::ListTodo, tr("等待确认计划").to_string())
-                }
-                _ => {
-                    let text = match self.ctx().ask_doing(ask) {
-                        Some(what) => tf!("等待确认 · {what}", what),
-                        None => tr("等待确认").to_string(),
-                    };
-                    (IconName::ShieldAlert, text)
-                }
-            };
-            return h_flex()
-                .gap(px(9.))
-                .min_h(px(26.))
-                .text_size(fonts::chat_px(14.))
-                .text_color(warning)
-                .child(Icon::new(icon).size(px(15.)))
-                .child(ui::clipped("chat-live-wait", text).flex_1())
-                .into_any_element();
-        }
-        let starting = self.state.info.status == fr_core::agent::Status::Starting;
-        let text = match &info.compacting {
-            Some(at) => tf!(
-                "正在压缩对话 · {n} 秒",
-                n = (now.saturating_sub(*at) / 1000).to_string()
-            ),
-            _ if starting => tf!("正在启动 {name}…", name = self.agent_name()),
-            _ => tf!("正在处理 · {n} 秒", n = self.turn_secs().to_string()),
+        let link = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .test_support()
+                .flex_none()
+                .ml(px(4.))
+                .text_color(fg)
+                .cursor_pointer()
+                .hover(|s| s.underline())
+                .child(label)
         };
         h_flex()
             .gap(px(9.))
             .min_h(px(26.))
             .text_size(fonts::chat_px(14.))
-            .text_color(muted)
-            .child(Busy::new().xsmall().color(muted))
-            .child(text)
-            .when(!starting, |el| {
+            .text_color(color)
+            .child(mark)
+            .child(
+                (ui::clipped("chat-live", now.text.clone()).flex_shrink(1.))
+                    .test_support()
+                    .aria_label(now.text),
+            )
+            .when(now.kind == Kind::Proxy, |el| {
                 el.child(
-                    div()
-                        .id("chat-live-stop")
-                        .ml(px(4.))
-                        .text_color(fg)
-                        .cursor_pointer()
-                        .hover(|s| s.underline())
-                        .child(tr("停止"))
+                    link("chat-proxy-settings", tr("代理设置…"))
+                        .on_click(|_, _, cx| fr_ui::proxy::open_settings(cx)),
+                )
+                .child(
+                    link("chat-proxy-cancel", tr("取消"))
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_wait(cx))),
+                )
+            })
+            .when(now.stop, |el| {
+                el.child(
+                    link("chat-live-stop", tr("停止"))
                         .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                 )
             })

@@ -130,6 +130,8 @@ pub struct ChatBegin {
     pub agent: Program,
     /// 交给 kuaid 的命令（见 [`Preset::chat_command`]）
     pub command: String,
+    /// 在哪种运行环境里（见 [`Preset::chat_runner`]）
+    pub runner: Option<fr_core::runners::Picked>,
     /// 程序报的编号；空着是程序的默认
     pub model: String,
     pub effort: String,
@@ -562,7 +564,7 @@ impl NewSession {
         cx.notify();
     }
 
-    /// 对话会话现在的模式：选过的（程序有这一种），不然是程序没选模式时用的。
+    /// 对话会话现在的模式：选过的（程序有这一种），不然是没选时用的；空的照预设的命令，说不出是哪种。
     fn chat_mode_in(&self, caps: &Caps) -> String {
         match caps.modes.iter().any(|mode| mode.id == self.chat_mode) {
             true => self.chat_mode.clone(),
@@ -630,6 +632,7 @@ impl NewSession {
                 Some(ChatBegin {
                     agent,
                     command: preset.chat_command(),
+                    runner: preset.chat_runner(),
                     model,
                     effort,
                     tier: self.chat_tier_used(cx),
@@ -1043,15 +1046,13 @@ impl NewSession {
         if picker::modes_of(&caps.modes).len() < 2 {
             return None;
         }
-        let info = picker::mode_info(&self.chat_mode_in(&caps))?;
+        let mode = self.chat_mode_in(&caps);
         let view = cx.entity().downgrade();
         Some(
             Popover::new("new-mode-pick")
                 .anchor(Anchor::BottomRight)
                 .p_0()
-                .trigger(
-                    Trigger::new("new-mode", picker::mode_label(info).into_any_element()).muted(),
-                )
+                .trigger(picker::mode_trigger("new-mode", &mode, tr("按预设")))
                 .content(move |_, _, cx| {
                     let Some(this) = view.upgrade() else {
                         return div().into_any_element();

@@ -32,11 +32,11 @@ pub fn dot(state: TermState, size: f32, cx: &App) -> Div {
     }
 }
 
-/// 状态的颜色（行尾的字、格头）：要人处理的警示色（出错的红色），有新回复、运行中主色，别的灰。
+/// 状态的颜色（行尾的字、格头）：没起来的红色，要人处理的警示色，有新回复、运行中主色，别的灰。
 pub fn state_color(row: &Row, cx: &App) -> Hsla {
     let theme = cx.theme();
     match (row.needs(), row.unread()) {
-        (true, _) if row.trouble().is_some() => theme.danger,
+        _ if row.failed().is_some() => theme.danger,
         (true, _) => theme.warning,
         (false, true) => theme.primary,
         _ if row.online && row.alive && row.state == TermState::Running => theme.primary,
@@ -47,7 +47,7 @@ pub fn state_color(row: &Row, cx: &App) -> Hsla {
 /// 状态写成字：等待确认、运行中、静默 3 分钟、有新回复 · 5 分钟前、空闲、已退出、状态未知；离开期间
 /// 有更新的写这个。
 pub fn state_text(row: &Row) -> SharedString {
-    if row.away && row.online && !row.needs() {
+    if row.away && row.online && !row.needs() && row.failed().is_none() {
         return tr("离开期间有更新").into();
     }
     state_words(row).into()
@@ -88,9 +88,9 @@ pub fn agent_icon(row: &Row, cx: &App) -> Div {
     }
 }
 
-/// 会话的状态（行尾）：未连接、已退出、等待代理，要人处理的（停止未生效、未响应、出错标红，等待确认、
-/// 等待回答），有新回复的（主色的点加多久以前），运行中、正在恢复（休眠的终端）、已转交，别的写多久以前
-/// 有过输出（休眠的也是：整行淡一半，见 [`Row::dimmed`]）。会话页、仓库页的详情面板都用它。
+/// 会话的状态（行尾）：未连接、已退出、等待代理，没起来的（标红），要人处理的（等待确认、等待回答），
+/// 有新回复的（主色的点加多久以前），运行中、正在恢复（休眠的终端）、已转交，别的写多久以前有过输出
+/// （休眠的也是：整行淡一半，见 [`Row::dimmed`]）。会话页、仓库页的详情面板都用它。
 pub fn row_status(row: &Row, cx: &App) -> Div {
     let theme = cx.theme();
     let base = h_flex()
@@ -112,12 +112,12 @@ pub fn row_status(row: &Row, cx: &App) -> Div {
             .child(icon(IconName::LoaderCircle))
             .child(tr("等待代理"));
     }
-    // 对话会话停止没生效、程序未响应、出错停下了：要人处理（强制结束、看一眼）
-    if let Some(text) = row.trouble() {
+    // 新建的对话没起来
+    if row.failed().is_some() {
         return base
             .text_color(theme.danger)
             .child(icon(IconName::TriangleAlert))
-            .child(text);
+            .child(need_words(row));
     }
     if row.needs() {
         let text = need_words(row);
@@ -174,7 +174,7 @@ pub fn ago(row: &Row) -> String {
 pub fn term_icon(row: &Row, cx: &App) -> Div {
     let theme = cx.theme();
     let color = match (row.alive && row.online, row.wants_look(), row.state) {
-        _ if row.needs() && row.trouble().is_some() => theme.danger,
+        _ if row.trouble() => theme.danger,
         _ if row.needs() => theme.warning,
         (_, true, _) => theme.primary,
         (true, false, TermState::Running) => theme.primary,

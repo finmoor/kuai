@@ -35,6 +35,7 @@ mod remote;
 mod requests;
 mod secrets;
 mod seen;
+mod starts;
 mod tasks;
 mod unwritable;
 mod writer;
@@ -593,6 +594,7 @@ async fn 新建会话开在新工作树_结束时问删不删_删了分支还在
     view.form.preset = Some(String::new());
     view.form.terminal = true;
     settings.host_views.insert(LOCAL.to_string(), view);
+    settings.layout.details_shown = true;
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
 
     // 新建会话：在哪里工作选新工作树，填分支名
@@ -622,6 +624,12 @@ async fn 新建会话开在新工作树_结束时问删不删_删了分支还在
     assert!(fr_core::worktree::same_path(cwd, &tree), "{cwd} != {tree}");
     assert_eq!(read(&Path::new(&tree).join(".env")), "KEY=1");
     assert_eq!(item["made"]["branch"], "kuai/ui-test", "{item}");
+    // 详情看的是这个工作树
+    cx.wait_for(handle, WAIT, |window, _| {
+        let branch = window.try_find("details-branch");
+        branch.is_some_and(|row| row.label() == Some("kuai/ui-test"))
+    })
+    .await;
 
     // 点行上的 × 结束：问删不删，删除。行的序号按左栏的行数（仓库那一行也算）
     let index = std::rc::Rc::new(std::cell::Cell::new(None));

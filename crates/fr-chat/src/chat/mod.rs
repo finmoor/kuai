@@ -6,7 +6,7 @@
 //!
 //! - 发消息：`chat.send`。程序干活时说的话由 kuaid 插进这一轮（Codex、OpenCode）或者排队（Claude）。
 //! - 确认、提问由程序发来（[`fr_core::agent::Ask`]），固定在输入框上方，`chat.answer` 回答。
-//! - 停止 `chat.cancel`；换模型、思考深度、模式 `chat.set`。
+//! - 停止 `chat.cancel`；换模型、思考深度、模式 `chat.set`；没起来的「重新启动」`chat.restart`。
 //! - 出了问题（`chat_recover`）：强制结束 `chat.kill`、压缩 `chat.compact`、重新发送出错的那一轮
 //!   `chat.retry`；在重试、压缩、未响应、停止未生效写在进行中的那一行。
 //!
@@ -30,8 +30,8 @@ use std::time::{Duration, Instant};
 
 use fr_channel::Connection;
 use fr_core::agent::{
-    self, Answer, Ask, AskKind, Body, Event, HistoryAsk, Image as AgentImage, Info, NewImage, Set,
-    Snapshot, State, Status,
+    self, Answer, Ask, AskKind, Body, Event, HistoryAsk, Image as AgentImage, Info, Set, Snapshot,
+    State, Status,
 };
 use fr_core::i18n::tr;
 use fr_core::program::Program;
@@ -663,24 +663,40 @@ impl ChatView {
         }
     }
 
-    /// 程序在干活、在等人回答。
+    /// 程序在启动、在干活、在等人回答。
     fn live(&self) -> bool {
-        self.state.info.status.busy()
-            || self.state.info.status == Status::Waiting
-            || !self.state.asks.is_empty()
+        self.state.info.status.busy() || !self.state.asks.is_empty()
+    }
+
+    /// 同 [`Self::live`]，还没起来的不算：没有一轮可停，说的话也不是插进去的。
+    fn running(&self) -> bool {
+        self.live() && self.state.info.status != Status::Starting
+    }
+
+    /// 最下面那一行：在启动、没起来、干活、等回答（三端一样，见 [`fr_front::chat::Activity`]）。
+    fn activity(&self, cx: &App) -> Option<fr_front::chat::Activity> {
+        if self.archived {
+            return None;
+        }
+        let inside = self.inside(cx);
+        fr_front::chat::activity_of(&self.state, self.host_now(), &inside, &self.ctx())
+    }
+
+    /// 会话在哪种运行环境里（名字）；在主机上的是空的。
+    fn inside(&self, cx: &App) -> String {
+        let board = cx.try_global::<fr_term::term_board::BoardHandle>();
+        (board.and_then(|board| board.0.read(cx).start_of(&self.id)))
+            .and_then(|start| start.runner.as_ref())
+            .and_then(|picked| {
+                fr_front::runner::Runners::of(&self.conn.hello.machine).mark(Some(picked))
+            })
+            .map(|mark| mark.name)
+            .unwrap_or_default()
     }
 
     /// 主机上现在的时刻（Unix 毫秒）。
     fn host_now(&self) -> u64 {
         (now_ms() as i64 + self.skew).max(0) as u64
-    }
-
-    /// 这一轮干了多久（秒）。
-    fn turn_secs(&self) -> u64 {
-        self.state
-            .info
-            .turn
-            .map_or(0, |start| self.host_now().saturating_sub(start) / 1000)
     }
 
     fn drop_stale_pending(&mut self) {
@@ -800,7 +816,7 @@ impl ChatView {
         }
         if self.ended.is_some() && !self.archived {
             out.rows.push(ListRow::Banner(Banner::Ended));
-        } else if live {
+        } else if !self.archived && (live || self.state.info.status == Status::Failed) {
             out.rows.push(ListRow::Working);
         } else if self.archived && items.is_empty() {
             out.rows.push(ListRow::Banner(Banner::Empty));
@@ -922,7 +938,14 @@ impl ChatView {
                 let sig = hash(&|h| pending.map(|p| (p.text.len(), p.images.len())).hash(h));
                 ("~pending".into(), sig)
             }
-            ListRow::Working => ("~working".into(), 0),
+            // 没起来的下面还有几行小字和按钮
+            ListRow::Working => {
+                let info = &self.state.info;
+                let failed = info.status == Status::Failed && info.wait.is_none();
+                let note = failed.then_some(&info.error);
+                let starting = info.status == Status::Starting;
+                ("~working".into(), hash(&|h| (note, starting).hash(h)))
+            }
             ListRow::Banner(banner) => ("~banner".into(), hash(&|h| banner.hash(h))),
         }
     }
@@ -1192,52 +1215,39 @@ impl ChatView {
         .detach();
     }
 
-    /// 还回来的话放回输入框（已有的字接在后面），图放回附件。
-    fn put_back(
-        &mut self,
-        texts: Vec<String>,
-        images: Vec<NewImage>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let texts: Vec<String> = texts.into_iter().filter(|text| !text.is_empty()).collect();
-        if !texts.is_empty() {
-            let mut text = texts.join("\n\n");
-            let typed = self.input.read(cx).value().to_string();
-            if !typed.trim().is_empty() {
-                text.push_str("\n\n");
-                text.push_str(&typed);
-            }
-            self.input
-                .update(cx, |input, cx| input.set_value(text, window, cx));
-        }
-        let back: Vec<Draft> = images.iter().filter_map(attach::draft_of).collect();
-        if !back.is_empty() {
-            self.drafts.update(cx, |drafts, _| {
-                drafts.0.splice(0..0, back);
-            });
-        }
+    /// 不再等代理：程序不启动，算没起来（第一句话留在对话里，能「重新启动」）。
+    fn cancel_wait(&mut self, cx: &mut Context<Self>) {
+        log::info!("对话页：不再等代理");
+        let call = self.conn.cancel_launch(&self.id.term);
+        self.told(call, |err| tf!("取消失败：{err}", err), cx);
     }
 
-    /// 不再等代理：程序不启动，排着的话放回输入框（已有的字接在后面），附的图放回附件。
-    fn cancel_wait(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        log::info!("对话页：不再等代理");
-        let call = self.conn.cancel_chat_launch(&self.id.term);
-        cx.spawn_in(window, async move |this, cx| {
-            let result = call.await;
-            this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok((texts, images)) => this.put_back(texts, images, window, cx),
-                    Err(err) => {
-                        let text = tf!("取消失败：{err}", err = format!("{err:#}"));
-                        this.notice = Some(text.into());
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
+    /// 没起来的再启动一次。
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        log::info!("对话页：重新启动");
+        let call = self.conn.agent_restart(&self.id.term);
+        self.told(call, |err| err, cx);
+    }
+
+    /// 等主机办完，没办成的写在输入框上面。
+    fn told(
+        &mut self,
+        call: impl Future<Output = anyhow::Result<()>> + 'static,
+        text: fn(String) -> String,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice = None;
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = call.await {
+                this.update(cx, |this, cx| {
+                    this.failed(text(format!("{err:#}")), &err);
+                    cx.notify();
+                })
+                .ok();
+            }
         })
         .detach();
+        cx.notify();
     }
 
     // ---------- 发消息 ----------
