@@ -21,18 +21,23 @@ use std::rc::Rc;
 
 use fr_core::i18n::tr;
 use fr_core::program::{Models as ModelSource, Program};
+use fr_core::runners::Picked;
 use fr_core::schedule::{Date, Schedule, Time};
 use fr_core::steps::{COMMAND, WORKTREE, When};
 use fr_core::task::{self, Confirm};
 use fr_core::tasks::{self as model, Missed, Overlap, PresetRef, TaskOp};
 use fr_core::tf;
+use fr_front::runner::{RunnerLook, Runs, Spot, reach, untouched};
 use fr_front::task_edit::{Filling, Kit, RulesDraft};
 use fr_ui::app_state::AppState;
+use fr_ui::kinds::Lacks;
 use fr_ui::machines::LOCAL;
 use fr_ui::mapping::Notice;
+use fr_ui::plugin_form::Layout;
 use fr_ui::presets::{self, Preset};
+use fr_ui::runner::{self, RunnerEvent, RunnerField};
 use fr_ui::settings::RepoEntry;
-use fr_ui::ui;
+use fr_ui::{kinds, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ObservedElement;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -48,7 +53,6 @@ use gpui_kit::*;
 
 use self::rules::RulesForm;
 use self::steps::Fill;
-use super::kinds::Lacks;
 use super::trigger::{Edited, TriggerField};
 use super::{Models, TrustKey, host_now, local_now, text};
 
@@ -284,6 +288,7 @@ fn show(editor: Entity<TaskEditor>, window: &mut Window, cx: &mut App) {
                         div()
                             .id("task-problem")
                             .test_support()
+                            .aria_label(problem.clone())
                             .flex_1()
                             .min_w_0()
                             .whitespace_normal()
@@ -383,8 +388,8 @@ pub(crate) struct TaskEditor {
     keep: u32,
     /// 完成时通知（[`model::Task::notify_done`]）
     notify_done: bool,
-    /// 在哪个环境里运行：这里还没有这一栏，照原任务留着
-    runner: Option<fr_core::runners::Picked>,
+    /// 运行环境：没动过的照选着的预设
+    runner: Entity<RunnerField>,
 
     saving: bool,
     /// 没选仓库时运行的目录：编辑的任务本来就没选仓库的是它原来的（改了名称也不换），别的按名称起
@@ -635,6 +640,21 @@ impl TaskEditor {
         );
         let lacks = cx.new(|_| Lacks::new(app.clone()));
         subscriptions.push(cx.observe(&lacks, |_, _, cx| cx.notify()));
+        let runner = {
+            let now = base.runner.as_ref().map(Filling::from);
+            let app = app.clone();
+            cx.new(|cx| RunnerField::new(app, &machine, Layout::Above, now, cx).paired())
+        };
+        subscriptions.push(cx.observe(&runner, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.subscribe_in(
+            &runner,
+            window,
+            |this: &mut Self, _, event: &RunnerEvent, window, cx| match event {
+                RunnerEvent::Edited => this.edited(cx),
+                RunnerEvent::Entered => {}
+                RunnerEvent::Install(plugin) => this.install(plugin.clone(), window, cx),
+            },
+        ));
         // 插件装上、停用了，能选的跟着变
         subscriptions.push(cx.observe(&app, |_, _, cx| cx.notify()));
         let kept_dir = (existing.as_ref())
@@ -687,7 +707,7 @@ impl TaskEditor {
             rules,
             keep: base.keep,
             notify_done: base.notify_done,
-            runner: base.runner,
+            runner,
             saving: false,
             kept_dir,
             trust_on_save,
@@ -951,6 +971,60 @@ impl TaskEditor {
         }
     }
 
+    /// 选着的预设现在的样子；删了的没有。
+    fn preset_now(&self, cx: &App) -> Option<Preset> {
+        (presets::all(&self.machine, cx).into_iter()).find(|one| one.id == self.preset.id)
+    }
+
+    /// 「运行环境」照现在填的算一遍。插件带来的运行内容没有这一项。
+    fn sync_runner(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let side = runner::on_host(self.app.read(cx), &self.machine);
+        let (home, windows) = (side.home.as_str(), side.windows);
+        let spot = match self.before.iter().any(|fill| fill.one.key == WORKTREE) {
+            _ if self.repo.is_none() => Spot::Task,
+            true => Spot::Tree,
+            false => Spot::Repo,
+        };
+        let field = self.runner.read(cx);
+        let look = match self.job.as_str() {
+            "" => {
+                let (preset, launch) = (self.preset_now(cx), self.launch(cx));
+                let own = preset.as_ref().and_then(|preset| preset.runner.as_ref());
+                let config = preset.as_ref().map_or("", |preset| preset.home.as_str());
+                let runs = match launch.command.trim() {
+                    // 还没写命令：先不说写得对不对
+                    "" => Runs::Any,
+                    line => Runs::Command { line, resume: "" },
+                };
+                let seen = reach(spot, self.run_program(cx).0, config, home, windows);
+                (side.runners).look(field.now(), own, &runs, &seen, windows)
+            }
+            COMMAND => {
+                let seen = reach(spot, None, "", home, windows);
+                (side.runners).look(field.now(), None, &Runs::Any, &seen, windows)
+            }
+            _ => RunnerLook::default(),
+        };
+        self.runner
+            .update(cx, |field, cx| field.sync(look, window, cx));
+    }
+
+    /// 要存的运行环境。编辑时没动过的原样留着。
+    fn runner_picked(&self, cx: &App) -> Result<Option<Picked>, String> {
+        let field = self.runner.read(cx);
+        if !field.look().problem.is_empty() {
+            return Err(field.look().problem.clone());
+        }
+        let old = self.editing.as_ref().and_then(|task| task.runner.as_ref());
+        if let Some(old) = untouched(field.now(), old) {
+            return Ok(Some(old.clone()));
+        }
+        let own = (self.preset_now(cx)).filter(|_| self.job.is_empty());
+        let own = own.and_then(|preset| preset.runner);
+        let side = runner::on_host(self.app.read(cx), &self.machine);
+        side.runners.pick(field.now(), own.as_ref())
+    }
+
     /// 按预设和选项拼出来的命令。
     fn composed(&self, cx: &App) -> task::Launch {
         let effort = match self.effort_usable(cx) {
@@ -1028,6 +1102,9 @@ impl TaskEditor {
             });
         }
         let rules = (self.rules.draft(cx).collect(ai)).map_err(|err| Page::Rules.miss(err))?;
+        let runner = self
+            .runner_picked(cx)
+            .map_err(|err| Page::Content.miss(err))?;
         let model = match self.program() {
             Some(_) if ai => self.model_text(cx),
             _ => String::new(),
@@ -1078,7 +1155,7 @@ impl TaskEditor {
             before,
             after,
             rules,
-            runner: self.runner.clone(),
+            runner,
             trust,
             preset: match ai {
                 true => self.preset.clone(),
@@ -1365,6 +1442,14 @@ impl TaskEditor {
             .child(label)
     }
 
+    /// 去插件库里 `plugin` 那一页；填到一半的留着。
+    fn install(&mut self, plugin: String, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.machine.clone();
+        self.leave(window, cx, move |window, cx| {
+            fr_ui::hooks::plugin_intro(&host, &plugin, window, cx)
+        });
+    }
+
     /// 插件不在了的那一样：缺什么，和去处理的按钮。
     fn render_lack(
         &self,
@@ -1374,40 +1459,13 @@ impl TaskEditor {
         size: f32,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let lack = (self.lacks).update(cx, |lacks, cx| {
-            lacks.look(&self.machine, kind, plugin, id, cx)
+        let (this, name) = (cx.weak_entity(), plugin.to_string());
+        let install = Rc::new(move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.install(name.clone(), window, cx))
+                .ok();
         });
-        let warning = cx.theme().warning;
-        let (name, plugin) = (format!("{kind} {id}"), plugin.to_string());
-        let text = ui::clipped(SharedString::from(format!("task-lack {name}")), lack.text)
-            .test_support()
-            .flex_1()
-            .text_size(ui::text_px(size))
-            .text_color(warning);
-        let mut out = vec![text.into_any_element()];
-        if !lack.action.is_empty() {
-            let install = lack.action == "install";
-            out.push(
-                Button::new(SharedString::from(format!("task-mend {name}")))
-                    .small()
-                    .outline()
-                    .flex_none()
-                    .label(lack.button)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let plugin = plugin.clone();
-                        if !install {
-                            let lacks = this.lacks.clone();
-                            return lacks.update(cx, |lacks, cx| lacks.enable(&plugin, window, cx));
-                        }
-                        let host = this.machine.clone();
-                        this.leave(window, cx, move |window, cx| {
-                            fr_ui::hooks::plugin_intro(&host, &plugin, window, cx)
-                        });
-                    }))
-                    .into_any_element(),
-            );
-        }
-        out
+        let (lacks, host) = (&self.lacks, &self.machine);
+        kinds::lack_row(lacks, host, kind, plugin, id, size, install, cx)
     }
 
     /// 左边的四页；窗口窄时排成顶上一行，只有名字。
@@ -1511,6 +1569,7 @@ impl TaskEditor {
 impl Render for TaskEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_lookups(cx);
+        self.sync_runner(window, cx);
         let machine = self.machine.clone();
         self.trigger
             .update(cx, |trigger, cx| trigger.sync(&machine, window, cx));

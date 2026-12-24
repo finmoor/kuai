@@ -1226,9 +1226,25 @@ impl TermOverview {
 
     /// 右边显示着一条归档时画的（顶栏和会话的一样，第五版 `.mh`）：「已归档 / 仓库 / 名字」（点
     /// 「已归档」回到归档页），横幅（什么时候、为什么归档，「继续」「删除」），存下的画面或对话。
-    pub(super) fn render_archive(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_archive(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let peek = self.archive.as_ref()?;
         let info = self.shown_archive(cx)?;
+        let picked = info.start.as_ref().and_then(|start| start.runner.clone());
+        let mark = runner::mark_on(self.app.read(cx), &peek.machine, picked.as_ref());
+        let resume = can_continue(&peek.machine, &info, cx);
+        // 开着它的插件不在了：继续不了，先写这个
+        let gone = match resume {
+            true => runner::gone(&self.lacks, &peek.machine, picked.as_ref(), cx),
+            false => None,
+        };
+        let (lost, mend) = match gone {
+            Some(gone) => (gone.text, gone.mend),
+            None => (String::new(), None),
+        };
         let theme = cx.theme();
         let (bg, border, muted, fg, hover) = (
             theme.background,
@@ -1309,6 +1325,10 @@ impl TermOverview {
                         ui::clipped("archive-title", label)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(fg),
+                    )
+                    .children(
+                        mark.as_ref()
+                            .map(|mark| runner::tag("archive-in", mark, window, cx)),
                     ),
             )
             .children(talk);
@@ -1320,7 +1340,15 @@ impl TermOverview {
             ),
             None => tf!("· {when} 结束", when = full_when(info.ended)),
         };
-        let resume = can_continue(&peek.machine, &info, cx);
+        let detail = match lost.is_empty() {
+            true => detail,
+            false => format!("· {lost} {detail}"),
+        };
+        let go_tip = match (&mark, lost.is_empty()) {
+            (_, false) => lost.clone(),
+            (Some(mark), _) => tf!("在「{place}」中新建会话并继续对话", place = mark.tip),
+            (None, _) => tr("在原目录新建会话并继续对话").to_string(),
+        };
         let (machine, archive_id) = (peek.machine.clone(), peek.id.clone());
         let icon = Icon::new(IconName::Archive).size(px(14.));
         // 和定时任务结束的横幅一样：次要的在前，主操作「继续对话」在最右
@@ -1346,13 +1374,15 @@ impl TermOverview {
                         this.delete_archive(&machine, &archive_id, window, cx)
                     })),
             )
+            .children(mend)
             .when(resume, |banner| {
                 banner.child(
                     Button::new("archive-continue")
                         .small()
                         .primary()
                         .label(tr("继续对话"))
-                        .tooltip(tr("在原目录新建会话并继续对话"))
+                        .disabled(!lost.is_empty())
+                        .tooltip(go_tip)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.continue_archive(window, cx)),
                         ),

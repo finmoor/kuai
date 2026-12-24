@@ -14,7 +14,7 @@ use fr_front::task_run::{self, AnswerView, RunStep};
 use fr_front::tasks as front;
 use fr_term::term_board::TermId;
 use fr_ui::machines::own_entry;
-use fr_ui::ui;
+use fr_ui::{runner, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{ObservedElement, SelectableText, TextSelectionHandle};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -339,6 +339,10 @@ impl TaskPage {
                     .flex_1()
                     .text_xs()
                     .text_color(muted),
+            )
+            .children(
+                runner::mark_on(self.app.read(cx), machine, run.runner.as_ref())
+                    .map(|mark| runner::tag("task-run-in", &mark, window, cx)),
             )
             .when(!answers.is_empty(), |head| {
                 head.child(render_answers(answers))

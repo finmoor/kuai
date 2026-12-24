@@ -49,19 +49,21 @@ use std::time::Duration;
 
 use fr_channel::{Channel, Connection};
 use fr_chat::chat::{ChatEvent, ChatView};
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, trc};
 use fr_core::tf;
+use fr_front::runner::RunnerMark;
 use fr_term::term_board::{
     GroupKey, RepoGroup, Row, Shown, TermBoard, TermId, TermState, free_number,
 };
 use fr_term::term_split::{self, Handler};
 use fr_term::terminal::{self, LinkBase, TerminalEvent, TerminalView};
 use fr_ui::app_state::AppState;
+use fr_ui::kinds::Lacks;
 use fr_ui::machines::{LOCAL, WorkspaceKey, machine_of, split_relay};
-use fr_ui::presets;
 use fr_ui::settings::{RepoEntry, TermSlot};
 use fr_ui::side_row::{self, FOLDER_HEIGHT, INDENT, ROW_HEIGHT, ROW_RADIUS};
 use fr_ui::ui;
+use fr_ui::{presets, runner};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -300,6 +302,8 @@ pub struct TermOverview {
     diffstat: details::DiffStats,
     /// 详情面板里插件的面板
     panels: Entity<crate::plugin_panels::PluginPanels>,
+    /// 会话、归档用的运行环境，插件还在不在
+    lacks: Entity<Lacks>,
     /// 正在改名的终端
     renaming: Option<Renaming>,
     /// 侧栏里勾上、要并排查看的终端（还没点「并排查看」时）
@@ -330,7 +334,7 @@ pub struct TermOverview {
     /// 左栏底部、额度上面的主机占用
     hosts: Entity<hosts::HostsPanel>,
     focus: FocusHandle,
-    _observe: [Subscription; 2],
+    _observe: [Subscription; 3],
 }
 
 impl EventEmitter<Go> for TermOverview {}
@@ -476,6 +480,8 @@ impl TermOverview {
         let quota = cx
             .new(|cx| quota::QuotaPanel::new(app.clone(), board.clone(), host.clone(), above, cx));
         let panels = cx.new(|_| crate::plugin_panels::PluginPanels::new(&app));
+        let lacks = cx.new(|_| Lacks::new(app.clone()));
+        let mended = cx.observe(&lacks, |_, _, cx| cx.notify());
         Self {
             app,
             board,
@@ -505,6 +511,7 @@ impl TermOverview {
             archive_wide: true,
             diffstat: details::DiffStats::default(),
             panels,
+            lacks,
             renaming: None,
             picks: Vec::new(),
             split: None,
@@ -520,7 +527,7 @@ impl TermOverview {
             quota,
             hosts,
             focus: cx.focus_handle(),
-            _observe: [observe, pick],
+            _observe: [observe, pick, mended],
         }
     }
 

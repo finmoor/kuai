@@ -188,8 +188,9 @@ impl NewSession {
                 }
             })
             .trigger(Chip::new(
+                "new-place-chip",
                 content.into_any_element(),
-                self.spot == Spot::New,
+                (self.spot == Spot::New).then_some(primary),
             ))
             .content(move |_, window, cx| {
                 let popover = cx.entity();
@@ -199,22 +200,38 @@ impl NewSession {
     }
 }
 
-/// 仓库后面那个点开弹层的小块（和仓库那块一样大小）。
+/// 仓库后面点开弹层的小块（和仓库那块一样大小）：位置、运行环境。
 #[derive(IntoElement)]
-struct Chip {
+pub(super) struct Chip {
+    id: &'static str,
     content: AnyElement,
     open: bool,
-    /// 选了新工作树：字是主色的
-    marked: bool,
+    /// 选了和平时不一样的：字是这个颜色，悬停也不变
+    marked: Option<Hsla>,
+    tip: Option<SharedString>,
+    label: String,
 }
 
 impl Chip {
-    fn new(content: AnyElement, marked: bool) -> Self {
+    pub(super) fn new(id: &'static str, content: AnyElement, marked: Option<Hsla>) -> Self {
         Self {
+            id,
             content,
             open: false,
             marked,
+            tip: None,
+            label: String::new(),
         }
+    }
+
+    pub(super) fn tip(mut self, tip: SharedString) -> Self {
+        self.tip = Some(tip);
+        self
+    }
+
+    pub(super) fn label(mut self, label: String) -> Self {
+        self.label = label;
+        self
     }
 }
 
@@ -234,22 +251,27 @@ impl RenderOnce for Chip {
         let theme = cx.theme();
         let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
         h_flex()
-            .id("new-place-chip")
+            .id(self.id)
             .test_support()
+            .when(!self.label.is_empty(), |el| el.aria_label(self.label))
+            .min_w_0()
             .h(px(28.))
             .px(px(8.))
             .gap(px(6.))
             .rounded(px(8.))
             .cursor_pointer()
             .whitespace_nowrap()
-            .text_color(muted)
+            .text_color(self.marked.unwrap_or(muted))
             .when(self.open, |el| el.bg(hover))
             .hover(move |s| match self.marked {
-                true => s.bg(hover),
-                false => s.bg(hover).text_color(fg),
+                Some(_) => s.bg(hover),
+                None => s.bg(hover).text_color(fg),
+            })
+            .when_some(self.tip, |el, tip| {
+                el.tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
             })
             .child(self.content)
-            .child(Icon::new(IconName::ChevronDown).size(px(13.)))
+            .child(Icon::new(IconName::ChevronDown).size(px(13.)).flex_none())
     }
 }
 

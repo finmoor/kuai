@@ -6,30 +6,35 @@
 //!   设了哪个目录（`preset.inspect`），提示一行，点「采用」填进去。
 //! - 配置目录只有程序表里写了变量的几家有（Claude Code、Codex）。下拉里列主机上已有的目录和登录的
 //!   账号（`preset.homes`），输入框下面写现在这个目录的情况：登录的账号、未登录、还不存在、写法不对。
+//! - 运行环境（插件带来的，主机上有才有）选了就跟着预设走；命令放不进去的写原因、不能保存。
 //! - 命令前面写了配置目录变量的（`CLAUDE_CONFIG_DIR=… claude`），离开命令框时移进「配置目录」。
 
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, trc};
 use fr_core::preset::{Place, Preset};
 use fr_core::program::Program;
 use fr_core::programs::{Home, HomesAsk, Inspected, Login};
 use fr_core::protocol::CAP_PRESET_PROGRAM;
 use fr_core::task::PROGRAM_NONE;
 use fr_core::tf;
+use fr_front::runner::{Runs, Spot, reach};
+use fr_front::task_edit::Filling;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app_state::AppState;
+use crate::plugin_form::Layout;
 use crate::presets::{color, icon};
+use crate::runner::{self, RunnerEvent, RunnerField};
 use crate::ui;
 use fr_core::preset_edit::{
     GLYPHS, HomeState, dir_key, home_of, home_state, icon_for, lift_home, same_login,
@@ -53,6 +58,7 @@ pub(crate) struct PresetForm {
     command: Entity<InputState>,
     home: Entity<InputState>,
     resume: Entity<InputState>,
+    runner: Entity<RunnerField>,
     /// [`Preset::program`]：空着按命令认
     program: String,
     icon: String,
@@ -102,7 +108,24 @@ impl PresetForm {
         let command = field(&base.command, tr("例如 npm run dev"), window, cx);
         let home = field(&base.home, "", window, cx);
         let resume = field(&base.resume, "", window, cx);
+        let runner = {
+            let now = base.runner.as_ref().map(Filling::from);
+            let app = app.clone();
+            cx.new(|cx| RunnerField::new(app, &machine, Layout::Stack, now, cx).lead())
+        };
         let subscriptions = vec![
+            cx.subscribe_in(&runner, window, |this, _, event, window, cx| match event {
+                RunnerEvent::Edited => {
+                    this.problem = None;
+                    cx.notify();
+                }
+                RunnerEvent::Entered => this.submit(window, cx),
+                RunnerEvent::Install(plugin) => {
+                    let host = this.machine.clone();
+                    window.close_dialog(cx);
+                    crate::hooks::plugin_intro(&host, plugin, window, cx);
+                }
+            }),
             cx.subscribe_in(
                 &command,
                 window,
@@ -150,6 +173,7 @@ impl PresetForm {
             command,
             home,
             resume,
+            runner,
             problem: None,
             moved: None,
             homes: HashMap::new(),
@@ -205,6 +229,50 @@ impl PresetForm {
             preset.home.clear();
         }
         preset
+    }
+
+    /// 「运行环境」跟上现在填的命令。
+    fn sync_runner(&self, draft: &Preset, window: &mut Window, cx: &mut Context<Self>) {
+        let app = self.app.read(cx);
+        let side = runner::on_host(app, &self.machine);
+        let resume = draft.run_resume(app.machine_id(&self.machine));
+        let (line, resume) = (draft.run(), resume.unwrap_or_default());
+        let runs = match draft.background {
+            true => Runs::Background,
+            // 还没写命令：先不说写得对不对
+            false if draft.command.is_empty() => Runs::Any,
+            false => Runs::Command {
+                line: &line,
+                resume: &resume,
+            },
+        };
+        let windows = side.windows;
+        let seen = reach(Spot::Any, draft.program(), &draft.home, &side.home, windows);
+        self.runner.update(cx, |runner, cx| {
+            let look = (side.runners).look(runner.now(), None, &runs, &seen, windows);
+            runner.sync(look, window, cx)
+        });
+    }
+
+    /// 命令放不进选着的运行环境：为什么。这时不能保存。
+    pub(crate) fn refused(&self, cx: &App) -> Option<SharedString> {
+        let problem = &self.runner.read(cx).look().problem;
+        (!problem.is_empty()).then(|| problem.clone().into())
+    }
+
+    /// 没填好的写在哪：对话框底下、按钮的上面，不跟着滚。
+    pub(crate) fn render_problem(&self, cx: &App) -> Option<AnyElement> {
+        let found = self.problem.clone()?;
+        Some(
+            div()
+                .id("preset-problem")
+                .test_support()
+                .aria_label(found.clone())
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(found)
+                .into_any_element(),
+        )
     }
 
     fn conn(&self, cx: &App) -> Option<std::sync::Arc<fr_channel::Connection>> {
@@ -318,7 +386,20 @@ impl PresetForm {
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 焦点还在命令框里：前面写的配置目录先移过去
         self.lift(window, cx);
-        let preset = self.draft(cx);
+        let mut preset = self.draft(cx);
+        self.sync_runner(&preset, window, cx);
+        if self.refused(cx).is_some() {
+            return;
+        }
+        if !self.runner.read(cx).look().missing.is_empty() {
+            (self.runner).update(cx, |runner, cx| runner.complain(window, cx));
+            if let Some(at) = self.runner.read(cx).missing_focus(cx) {
+                at.focus(window, cx);
+            }
+            return;
+        }
+        let side = runner::on_host(self.app.read(cx), &self.machine);
+        let picked = side.runners.pick(self.runner.read(cx).now(), None);
         let found = if preset.name.is_empty() {
             Some(tr("请填写名称"))
         } else if preset.command.is_empty() {
@@ -328,11 +409,13 @@ impl PresetForm {
         } else {
             None
         };
+        let found = (found.map(str::to_string)).or(picked.as_ref().err().cloned());
         if let Some(found) = found {
             self.problem = Some(found.into());
             cx.notify();
             return;
         }
+        preset.runner = picked.unwrap_or_default();
         (self.on_save.clone())(preset, window, cx);
     }
 
@@ -520,6 +603,66 @@ impl PresetForm {
     }
 }
 
+impl PresetForm {
+    /// 「运行环境」：左边选主机或哪一种，头一格在它右边，其余的在下面各占一行。命令放不进去的写在下面。
+    fn render_runner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let look = self.runner.read(cx).look().clone();
+        if !look.shown {
+            return None;
+        }
+        let theme = cx.theme();
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let form = self.runner.read(cx).form();
+        let lead = (form.as_ref()).and_then(|form| form.update(cx, |form, cx| form.lead(cx)));
+        let rest = form.filter(|form| form.read(cx).has_rest());
+        let (drop, lack) = self.runner.update(cx, |runner, cx| {
+            let button = Button::new("preset-runner").w_full();
+            let lack = look.gone.then(|| runner.render_lack(13., cx));
+            (runner.render_drop(button, cx), lack)
+        });
+        let why = match (look.problem.is_empty(), look.key.is_empty()) {
+            (false, _) => Some((look.problem, danger)),
+            (true, true) if !look.blocked.is_empty() => Some((look.blocked, muted)),
+            _ => None,
+        };
+        Some(
+            v_flex()
+                .gap_3()
+                .child(
+                    v_flex()
+                        .gap_1p5()
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .items_start()
+                                .child(
+                                    v_flex()
+                                        .w(px(210.))
+                                        .flex_none()
+                                        .gap_1()
+                                        .child(div().text_sm().child(trc("字段", "运行环境")))
+                                        .child(drop),
+                                )
+                                .children(lead.map(|lead| div().flex_1().min_w_0().child(lead))),
+                        )
+                        .children(lack.map(|lack| h_flex().gap(px(8.)).children(lack)))
+                        .children(why.map(|(text, color)| {
+                            div()
+                                .id("preset-runner-why")
+                                .test_support()
+                                .aria_label(text.clone())
+                                .text_xs()
+                                .text_color(color)
+                                .whitespace_normal()
+                                .child(text)
+                        })),
+                )
+                .children(rest)
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for PresetForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let program = self.program_now(cx);
@@ -541,6 +684,7 @@ impl Render for PresetForm {
         }
         // 占位文字跟着命令、程序
         let draft = self.draft(cx);
+        self.sync_runner(&draft, window, cx);
         let derived = Preset {
             resume: String::new(),
             ..draft.clone()
@@ -565,12 +709,7 @@ impl Render for PresetForm {
         self.hints = hints;
 
         let theme = cx.theme();
-        let (muted, danger, primary, border) = (
-            theme.muted_foreground,
-            theme.danger,
-            theme.primary,
-            theme.border,
-        );
+        let (muted, primary, border) = (theme.muted_foreground, theme.primary, theme.border);
         let label = |text: &'static str| div().text_sm().child(text);
         let hint = |text: SharedString| div().text_xs().text_color(muted).child(text);
         // 命令下面：一句说明，或刚把前面的变量移走了
@@ -617,6 +756,7 @@ impl Render for PresetForm {
         let home = (program.and_then(|program| Some((program, program.config_env?))))
             .map(|(program, var)| self.render_home(program, var, cx));
         let program_cell = self.render_program(program, cx);
+        let runner = self.render_runner(cx);
 
         let chosen_icon = self.icon.clone();
         let chosen_hue = self.hue;
@@ -701,13 +841,13 @@ impl Render for PresetForm {
                 v_flex()
                     .gap_1()
                     .child(label(tr("名称")))
-                    .child(Input::new(&self.name)),
+                    .child(Input::new(&self.name).aria_label(tr("名称"))),
             )
             .child(
                 v_flex()
                     .gap_1()
                     .child(label(tr("命令")))
-                    .child(Input::new(&self.command))
+                    .child(Input::new(&self.command).aria_label(tr("命令")))
                     .child(hint(command_hint))
                     .children(suggestion),
             )
@@ -718,6 +858,7 @@ impl Render for PresetForm {
                     .child(program_cell)
                     .children(home),
             )
+            .children(runner)
             .child(
                 v_flex()
                     .gap_1()
@@ -764,9 +905,6 @@ impl Render for PresetForm {
                                 })),
                         )
                     }),
-            )
-            .children(
-                (self.problem.clone()).map(|found| div().text_sm().text_color(danger).child(found)),
             )
     }
 }

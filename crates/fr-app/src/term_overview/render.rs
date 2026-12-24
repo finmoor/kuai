@@ -339,6 +339,7 @@ impl TermOverview {
     pub(super) fn render_head(
         &self,
         hub: &[RepoGroup],
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let shown = self
@@ -400,6 +401,9 @@ impl TermOverview {
                             .text_color(fg),
                     )
             }));
+        let place = (shown.as_ref())
+            .and_then(|row| self.runner_mark(row, cx))
+            .map(|mark| runner::tag("hub-in", &mark, window, cx));
         let handoff = shown.as_ref().and_then(|row| self.handoff_button(row, cx));
         let talk = shown.as_ref().and_then(|row| self.talk_button(row, cx));
         let details = ui::head_button(
@@ -431,6 +435,7 @@ impl TermOverview {
                 .pr(px(12.))
                 .gap(px(6.))
                 .child(crumb)
+                .children(place)
                 .children(handoff)
                 .children(talk)
                 .child(details)
@@ -579,7 +584,7 @@ impl TermOverview {
                 )
                 .into_any_element(),
         };
-        let header = self.render_head(hub, cx);
+        let header = self.render_head(hub, window, cx);
         let card = self
             .details_entry(hub, cx)
             .filter(|_| self.details_shown(cx))
@@ -727,7 +732,7 @@ impl Render for TermOverview {
                     .into_any_element(),
                 // 归档：看着一条时是它存下的画面，不然是归档页
                 (None, None) => match self
-                    .render_archive(cx)
+                    .render_archive(window, cx)
                     .or_else(|| self.render_archive_page(cx))
                 {
                     Some(archived) => archived,

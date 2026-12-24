@@ -7,7 +7,7 @@ use fr_core::task::{self, Confirm, EFFORTS, PromptVia};
 use fr_core::tf;
 use fr_front::task_edit::{KindChoice, Kit};
 use fr_ui::machines::LOCAL;
-use fr_ui::{fonts, presets, ui};
+use fr_ui::{fonts, kinds, presets, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, Textarea};
@@ -17,7 +17,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{Page, TaskEditor, choices, fixed, preset_ref, text};
-use crate::tasks::kinds;
 
 impl TaskEditor {
     /// 「将运行」在「自动」和「自定义」之间切。切到自定义时输入框里先放拼好的命令（每次都重新放：
@@ -125,6 +124,7 @@ impl TaskEditor {
             narrow,
         ))];
         rows.extend(self.render_trust(cx).map(fixed));
+        rows.extend(self.render_runner(narrow, cx).map(fixed));
         rows.push(fixed(self.render_jobs(kit, cx)));
         let kind = (kit.jobs(&self.job).into_iter()).find(|one| one.key == self.job);
         match kind {
@@ -317,6 +317,72 @@ impl TaskEditor {
         )
     }
 
+    /// 「运行环境」：左边选主机或哪一种，右边是要填的（插件不在的写缺什么）。放不进去的写在下面。
+    fn render_runner(&self, narrow: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let look = self.runner.read(cx).look().clone();
+        if !look.shown {
+            return None;
+        }
+        let danger = cx.theme().danger;
+        let (drop, lack) = self.runner.update(cx, |field, cx| {
+            let lack = look.gone.then(|| field.render_lack(13., cx));
+            let button = Button::new("task-runner").small().w_full();
+            (field.render_drop(button, cx), lack)
+        });
+        let left = v_flex()
+            .gap(px(6.))
+            .child(Self::label(trc("字段", "运行环境"), cx))
+            .child(drop);
+        let right = match lack {
+            Some(lack) => Some(self.lack_box("task-runner-gone", lack, cx)),
+            None => (self.runner.read(cx).form()).map(|form| form.into_any_element()),
+        };
+        let row = match narrow {
+            true => v_flex().gap(px(14.)).child(left).children(right),
+            false => h_flex()
+                .items_start()
+                .gap(px(16.))
+                .child(left.w(px(148.)).flex_none())
+                .children(right.map(|right| div().flex_1().min_w_0().child(right))),
+        };
+        let why = match (look.problem.is_empty(), look.key.is_empty()) {
+            (false, _) => Some(Self::note(look.problem, cx).text_color(danger)),
+            (true, true) if !look.blocked.is_empty() => Some(Self::note(look.blocked, cx)),
+            _ => None,
+        };
+        Some(
+            v_flex()
+                .gap(px(6.))
+                .child(row)
+                .children(why)
+                .into_any_element(),
+        )
+    }
+
+    /// 插件不在了的那一样占的一格：`row` 是缺什么、去处理的按钮。
+    fn lack_box(&self, id: &'static str, row: Vec<AnyElement>, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        h_flex()
+            .id(id)
+            .test_support()
+            .gap(px(9.))
+            .min_h(px(42.))
+            .pl(px(12.))
+            .pr(px(10.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.secondary.opacity(0.45))
+            .child(
+                ui::icon(IconName::Unplug)
+                    .size(px(15.))
+                    .flex_none()
+                    .text_color(theme.warning),
+            )
+            .children(row)
+            .into_any_element()
+    }
+
     /// 运行哪一种：AI 程序、命令、插件带来的。
     fn render_jobs(&self, kit: &Kit, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
@@ -343,27 +409,8 @@ impl TaskEditor {
 
     /// 用着的那种插件不在了：写缺什么，后面是去处理的按钮；存着的原样留着。
     fn render_job_gone(&self, kind: &KindChoice, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (border, second, warning) = (theme.border, theme.secondary, theme.warning);
-        h_flex()
-            .id("task-job-gone")
-            .test_support()
-            .gap(px(9.))
-            .min_h(px(42.))
-            .pl(px(12.))
-            .pr(px(10.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(border)
-            .bg(second.opacity(0.45))
-            .child(
-                ui::icon(IconName::Unplug)
-                    .size(px(15.))
-                    .flex_none()
-                    .text_color(warning),
-            )
-            .children(self.render_lack("job", &kind.plugin, &kind.key, 13., cx))
-            .into_any_element()
+        let row = self.render_lack("job", &kind.plugin, &kind.key, 13., cx);
+        self.lack_box("task-job-gone", row, cx)
     }
 
     /// 运行的是命令：写几行。
