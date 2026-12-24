@@ -2251,6 +2251,13 @@ impl Workspace {
         self.show_terms(window, cx);
     }
 
+    /// 会话页照会话列表再对一遍，同列表推来新的一份（界面测试用）。返回右边显示着的终端在列表里的
+    /// 列数。
+    #[cfg(test)]
+    pub(crate) fn resync_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) -> u16 {
+        (self.overview).update(cx, |overview, cx| overview.resync(window, cx))
+    }
+
     /// 会话页列表里的终端都并排查看（界面测试用）。
     #[cfg(test)]
     pub(crate) fn split_listed(&mut self, window: &mut Window, cx: &mut Context<Self>) {

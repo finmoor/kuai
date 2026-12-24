@@ -1,9 +1,11 @@
-//! 终端里的链接。
+//! 终端的画面：里面的链接，跟着哪边的大小。
 
-use gpui_kit::{Capslock, Focusable as _, Modifiers, ModifiersChangedEvent, PlatformInput};
+use gpui_kit::{
+    Capslock, Focusable as _, Modifiers, ModifiersChangedEvent, MouseButton, PlatformInput,
+};
 
 use super::*;
-use crate::testkit::wait_some;
+use crate::testkit::{press, until, wait_some};
 
 #[gpui_kit::test]
 async fn 鼠标停在网址上不动_按下松开_ctrl_线跟着变_焦点在不在终端里都一样(
@@ -76,6 +78,63 @@ async fn 鼠标停在网址上不动_按下松开_ctrl_线跟着变_焦点在不
         }
     }
 
+    ui.kuai(&["session", "close", &id, "-y"]);
+    ui.finish(cx);
+}
+
+/// 别处定过大小的终端，点进去这边把大小要过来。主机还没回话时列表又推来一次原来的大小：不能把画面
+/// 拆了重建，开着的右键菜单、选着的字会跟着没。
+#[gpui_kit::test]
+async fn 点进别处定过大小的终端_列表还没跟上时画面不重建(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "resized");
+    let mut settings = Ui::settings();
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+    let cwd = repo.to_string_lossy().into_owned();
+    ui.kuai(&["session", "new", "--cwd", &cwd, "-q", "--", "echo", "KUI-7"]);
+    let (id, _) = first_terminal(&ui, handle, cx).await;
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.open_sessions(window, cx))
+    });
+    until(cx, handle, "会话页显示这个终端", |_, cx| {
+        ws.read(cx).shown_term_id(cx).as_deref() == Some(id.as_str())
+    })
+    .await;
+    let term = in_window(cx, handle, |_, cx| ws.read(cx).shown_term(cx)).expect("没有终端");
+    let at = wait_some(cx, "终端里印出来", |cx| {
+        term.read(cx).place_of("KUI-7")
+    })
+    .await;
+    let resync = |cx: &mut TestAppContext| {
+        in_window(cx, handle, |window, cx| {
+            let cols = ws.update(cx, |ws, cx| ws.resync_sessions(window, cx));
+            let shown = ws.read(cx).shown_term(cx).map(|term| term.entity_id());
+            (cols, shown == Some(term.entity_id()))
+        })
+    };
+    let (old, same) = resync(cx);
+    assert!(same);
+
+    in_window(cx, handle, |window, cx| {
+        press(window, at, MouseButton::Left, cx)
+    });
+    // 这几步中间没有等：列表还是原来的
+    assert_eq!(resync(cx), (old, true));
+    let mut told = old;
+    for _ in 0..200 {
+        cx.executor().timer(Duration::from_millis(50)).await;
+        let (cols, same) = resync(cx);
+        assert!(same, "列表报 {cols} 列时画面重建了");
+        told = cols;
+        if told != old {
+            break;
+        }
+    }
+    assert_ne!(told, old, "大小没要过来");
     ui.kuai(&["session", "close", &id, "-y"]);
     ui.finish(cx);
 }

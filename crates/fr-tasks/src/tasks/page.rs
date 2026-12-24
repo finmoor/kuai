@@ -653,11 +653,10 @@ impl TaskPage {
             self.peek = None;
             return;
         };
-        let size = Some((cols.max(2), rows.max(1)));
         let current = self.peek.as_ref().is_some_and(|peek| {
             let view = peek.view.read(cx);
             peek.id == id
-                && view.size() == size
+                && view.fits(cols, rows)
                 // 那台电脑换了连接（改了地址）：编号、大小一样也得重新接，不然输入还发给旧的那台
                 && view.conn().is_none_or(|old| Arc::ptr_eq(&old, &conn))
         });

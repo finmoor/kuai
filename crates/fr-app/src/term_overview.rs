@@ -993,14 +993,13 @@ impl TermOverview {
             }
             false => self.chat = None,
         }
-        let size = Some((row.cols.max(2), row.rows.max(1)));
         let same = self.peek.as_ref().is_some_and(|peek| peek.slot == slot);
         let current = self.peek.as_ref().is_some_and(|peek| {
             let view = peek.view.read(cx);
             peek.slot == slot
                 && peek.id.as_ref() == Some(&row.id)
                 // 自己开的管着它的大小，不用跟
-                && (peek.owned || view.size() == size)
+                && (peek.owned || view.fits(row.cols, row.rows))
                 // 那台电脑换了连接（改了地址）：两边终端编号、大小一样也得重新接，不然输入还发给旧的
                 // 那台。自己开的还没接上时没有连接，不算
                 && view.conn().is_none_or(|old| std::sync::Arc::ptr_eq(&old, &conn))
@@ -1051,6 +1050,15 @@ impl TermOverview {
     #[cfg(test)]
     pub(crate) fn shown_term_id(&self, cx: &App) -> Option<String> {
         self.peek.as_ref()?.view.read(cx).term_id()
+    }
+
+    /// 照会话列表再对一遍（见 [`Workspace::resync_sessions`]）。
+    #[cfg(test)]
+    pub(crate) fn resync(&mut self, window: &mut Window, cx: &mut Context<Self>) -> u16 {
+        self.sync(window, cx);
+        let id = self.peek.as_ref().and_then(|peek| peek.id.clone());
+        let board = self.board.read(cx);
+        id.and_then(|id| board.row(&id)).map_or(0, |row| row.cols)
     }
 
     /// 右边显示着的终端（界面测试用）。

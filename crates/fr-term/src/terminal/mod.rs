@@ -108,6 +108,9 @@ const MIN_WATCH_FONT: f32 = 8.;
 const RUN_QUIET: Duration = Duration::from_millis(300);
 /// 新终端等提示符最多等这么久，看不出来也照样输入预设的命令
 const RUN_GIVE_UP: Duration = Duration::from_secs(8);
+
+/// 把大小要过来以后，列表报的还是原来的大小时最多等这么久
+const CLAIM_WAIT: Duration = Duration::from_secs(5);
 /// 输入预设的命令以后看这么久有没有「找不到命令」：Windows PowerShell 5.1 第一次找不到命令时
 /// 要先扫一遍模块，十几秒才报
 const MISSING_CHECK: Duration = Duration::from_secs(30);
@@ -326,6 +329,8 @@ pub struct TerminalView {
     size_wanted: bool,
     /// 下一次焦点进来不算要大小：会话页跟着别处改的大小换上新建的画面时（见 [`Self::follow_size`]）
     follow: bool,
+    /// 刚把大小要过来：原来多大、什么时候要的（见 [`Self::fits`]）
+    claimed: Cell<Option<(Grid, Instant)>>,
     /// 上一帧这块面板按设置里的字号放得下几行几列
     roomy: Option<Grid>,
     /// 发出去的消息，从早到晚（kuaid 推来的；开在 Kuai 进程里的终端自己记，见 [`scroll`]）
@@ -549,10 +554,19 @@ impl TerminalView {
         this
     }
 
-    /// [`Self::watch`] 建的这个画面按几列几行画：建的时候那个终端的大小，往里输入以后是这边要过来的
-    /// 大小（见 [`Self::claim`]）。
-    pub fn size(&self) -> Option<(u16, u16)> {
-        self.watch.map(|grid| (grid.cols as u16, grid.rows as u16))
+    /// [`Self::watch`] 建的这个画面和终端列表报的大小（`cols` 列 `rows` 行）对得上，不用重建。刚把
+    /// 大小要过来（见 [`Self::claim`]）时列表报的可能还是原来的：照旧用着。不然画面拆了重建两遍，开着
+    /// 的右键菜单、选着的字都没了。
+    pub fn fits(&self, cols: u16, rows: u16) -> bool {
+        let told = Grid {
+            cols: usize::from(cols).max(2),
+            rows: usize::from(rows).max(1),
+        };
+        if self.watch == Some(told) {
+            self.claimed.set(None);
+            return true;
+        }
+        (self.claimed.get()).is_some_and(|(old, at)| old == told && at.elapsed() < CLAIM_WAIT)
     }
 
     /// 「只看」接着的终端要不要把大小要过来：焦点在这里（正往里输入）、里面的程序还在、这块面板按
@@ -595,6 +609,8 @@ impl TerminalView {
         );
         let cell = session.cell;
         session.resize(grid, cell);
+        self.claimed
+            .set(self.watch.map(|old| (old, Instant::now())));
         self.watch = Some(grid);
         cx.notify();
     }
@@ -663,6 +679,7 @@ impl TerminalView {
             focused: false,
             focus_told: false,
             size_wanted: false,
+            claimed: Cell::default(),
             follow: false,
             roomy: None,
             marks: Vec::new(),
