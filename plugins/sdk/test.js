@@ -312,6 +312,78 @@ test("网页：只认带着那一段的，WebSocket 也是；关了连着的断�
   assert.deepEqual(await get(at), ["ECONNREFUSED"]);
 });
 
+/** 一个空着的、`fetch` 不肯连的端口。 */
+async function blocked() {
+  for (const port of [10080, 6697, 6679, 6669, 6668, 6667, 6666, 6665, 6566, 6000, 5061, 5060, 4190, 4045, 3659]) {
+    const server = net.createServer();
+    const free = await new Promise((resolve) => server.once("error", () => resolve(false)).listen(port, "127.0.0.1", () => resolve(true)));
+    if (free) return new Promise((resolve) => server.close(() => resolve(port)));
+  }
+  throw new Error("没有空着的");
+}
+
+test("网页：分到浏览器不肯连的端口，换一个", async () => {
+  const { webPage } = require(SDK);
+  const first = await blocked();
+  const { listen } = net.Server.prototype;
+  const asked = [];
+  net.Server.prototype.listen = function (port, ...rest) {
+    asked.push(port);
+    return listen.call(this, asked.length === 1 ? first : port, ...rest);
+  };
+  const page = await webPage((_, res) => res.end("好")).finally(() => (net.Server.prototype.listen = listen));
+  assert.deepEqual(asked, [0, 0]);
+  assert.notEqual(page.web.port, first);
+  assert.equal(await (await fetch(`http://127.0.0.1:${page.web.port}${page.web.path}`)).text(), "好");
+  page.close();
+});
+
+test("fetch：不肯连的端口也连，别的照原来的规矩", async (t) => {
+  const kuai = require(SDK);
+  const port = await blocked();
+  const at = `http://127.0.0.1:${port}`;
+  const got = [];
+  const server = http.createServer((req, res) => {
+    let text = "";
+    req.on("data", (some) => (text += some)).on("end", () => {
+      got.push([req.method, req.url, text, req.headers.authorization, req.headers["content-type"]]);
+      if (req.url === "/none") return res.writeHead(204).end();
+      if (req.url === "/away") return res.writeHead(302, { Location: `http://localhost:${port}/there` }).end();
+      if (req.url === "/loop") return res.writeHead(302, { Location: "/loop" }).end();
+      if (req.url === "/silent") return;
+      res.writeHead(201, { "Content-Type": "application/json", "X-One": "1" });
+      res.write('{"好":');
+      if (req.url !== "/half") res.end("1}");
+    });
+  });
+  await new Promise((resolve) => server.listen(port, resolve));
+  t.after(() => (server.closeAllConnections?.(), server.close()));
+  await assert.rejects(fetch(at), ({ cause }) => /bad port/.test(cause.message));
+
+  const init = { method: "POST", headers: { Authorization: "Bearer x" }, body: JSON.stringify({ a: "二" }) };
+  const reply = await kuai.fetch(`${at}/one`, init);
+  assert.deepEqual([reply.status, reply.ok, reply.headers.get("x-one")], [201, true, "1"]);
+  assert.deepEqual(await reply.json(), { 好: 1 });
+  assert.deepEqual(got.pop().slice(0, 4), ["POST", "/one", '{"a":"二"}', "Bearer x"]);
+  assert.equal((await kuai.fetch(`${at}/none`)).status, 204);
+
+  // 跳转：自己看的照给；跟着走的去别的网站不带口令，POST 变成 GET
+  got.length = 0;
+  const moved = await kuai.fetch(`${at}/away`, { ...init, redirect: "manual" });
+  assert.deepEqual([moved.status, moved.headers.get("location")], [302, `http://localhost:${port}/there`]);
+  assert.equal((await kuai.fetch(`${at}/away`, init)).status, 201);
+  assert.deepEqual(got.at(-1), ["GET", "/there", "", undefined, undefined]);
+  await assert.rejects(kuai.fetch(`${at}/loop`), ({ cause }) => /redirect/.test(cause.message));
+
+  // 到时间、取消：报的是原因。还没回答的、读到一半的都一样
+  await assert.rejects(kuai.fetch(`${at}/silent`, { signal: AbortSignal.timeout(50) }), { name: "TimeoutError" });
+  const half = await kuai.fetch(`${at}/half`, { signal: AbortSignal.timeout(300) });
+  await assert.rejects(half.text(), { name: "TimeoutError" });
+  server.closeAllConnections?.();
+  await new Promise((resolve) => server.close(resolve));
+  await assert.rejects(kuai.fetch(at), ({ cause }) => cause.code === "ECONNREFUSED" || cause.errors?.[0].code === "ECONNREFUSED");
+});
+
 test("WebSocket：收发文字、二进制、分几段的，答 ping；对方关了、说错了话断开", async () => {
   const { webPage, webSocket } = require(SDK);
   const page = await webPage(() => {}, {

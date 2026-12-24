@@ -285,7 +285,7 @@ example = "http://10.0.0.8/"
 ```
 
 ```js main.js
-const { serve, webPage } = require("./kuai.js");
+const { fetch, serve, webPage } = require("./kuai.js");
 
 const pages = new Map();
 serve({

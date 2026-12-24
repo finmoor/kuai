@@ -13,6 +13,30 @@ pub const MAX_FAILS: u32 = 5;
 /// 错满以后等多久（秒）。
 pub const LOCK_SECS: u64 = 300;
 
+/// 浏览器不肯连的端口（WHATWG Fetch 标准的 port blocking）。
+#[rustfmt::skip]
+const BLOCKED: [u16; 82] = [
+    1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103,
+    104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513,
+    514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720,
+    1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+];
+
+/// 浏览器肯不肯连这个端口。
+pub fn browsable(port: u16) -> bool {
+    !BLOCKED.contains(&port)
+}
+
+/// 监听本机一个空着的端口，浏览器肯连的：系统随手给的可能落在不肯连的上面，网页就打不开。
+pub fn listen() -> std::io::Result<std::net::TcpListener> {
+    loop {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        if browsable(listener.local_addr()?.port()) {
+            return Ok(listener);
+        }
+    }
+}
+
 /// `web.get` 的结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
@@ -286,6 +310,18 @@ pub fn params_allowed(method: &str, params: &serde_json::Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 浏览器不肯连的端口() {
+        assert!(BLOCKED.is_sorted() && browsable(DEFAULT_PORT));
+        for port in [22, 6000, 6666, 10080] {
+            assert!(!browsable(port), "{port}");
+        }
+        for port in [80, 443, 3000, 5173, 8080, 65535] {
+            assert!(browsable(port), "{port}");
+        }
+        assert!(browsable(listen().unwrap().local_addr().unwrap().port()));
+    }
 
     #[test]
     fn 网页导入导出不带密码私钥() {

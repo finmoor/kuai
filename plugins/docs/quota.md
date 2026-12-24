@@ -31,7 +31,7 @@ required = true
 ```js main.js
 const fs = require("node:fs/promises");
 const path = require("node:path");
-const { codes, fail, serve, settings } = require("./kuai.js");
+const { codes, fail, fetch, serve, settings } = require("./kuai.js");
 
 /** 后台服务的地址和密码，它写在状态目录里。 */
 async function service(home) {

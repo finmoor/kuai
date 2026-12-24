@@ -142,6 +142,50 @@ const keep = {
   delete: (id) => ask("host.keep.delete", { id }),
 };
 
+/** 浏览器和 `fetch` 不肯连的端口（WHATWG Fetch 标准的 port blocking），自己开的网页落在上面就打不开。 */
+const BLOCKED = new Set([
+  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179,
+  389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000,
+  6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+]);
+
+/**
+ * 同全局的 `fetch`，另外哪个端口都连：自己架的服务常开在 10080、6666 这样的端口上，`fetch` 照浏览器的规矩不连，报
+ * `bad port`。
+ */
+async function fetchAny(url, init = {}, hops = 20) {
+  const at = new URL(url);
+  // 写全：插件自己的 `const { fetch } = …` 在 `node -e` 里会盖住全局的那个
+  if (!BLOCKED.has(Number(at.port))) return globalThis.fetch(url, init);
+  const { redirect = "follow", signal } = init;
+  const asked = new Request(at, init);
+  const body = asked.body ? Buffer.from(await asked.arrayBuffer()) : undefined;
+  const { request } = require(at.protocol === "https:" ? "node:https" : "node:http");
+  const reply = await new Promise((resolve, reject) => {
+    const failed = (err) => reject(signal?.aborted ? signal.reason : new TypeError("fetch failed", { cause: err }));
+    request(at, { method: asked.method, headers: Object.fromEntries(asked.headers), signal }, resolve).on("error", failed).end(body);
+  });
+  const { statusCode: status, statusMessage: statusText, rawHeaders } = reply;
+  const to = redirect !== "manual" && status >= 300 && status < 400 && reply.headers.location;
+  const empty = to || asked.method === "HEAD" || [204, 205, 304].includes(status);
+  if (empty) reply.on("error", () => {}).resume();
+  if (to) {
+    if (hops === 0) throw new TypeError("fetch failed", { cause: new Error("redirect count exceeded") });
+    // 规矩同 `fetch`：去别的网站不带口令；303，和 POST 遇到 301、302 的，变成 GET
+    const next = new URL(to, at);
+    const headers = new Headers(asked.headers);
+    if (next.origin !== at.origin) ["authorization", "cookie"].forEach((name) => headers.delete(name));
+    const plain = status === 303 || (status < 303 && asked.method === "POST");
+    if (plain) headers.delete("content-type");
+    const same = plain ? { method: "GET", body: undefined } : { method: asked.method, body };
+    return fetchAny(next, { ...init, headers, ...same }, hops - 1);
+  }
+  const headers = rawHeaders.flatMap((name, i) => (i % 2 ? [] : [[name, rawHeaders[i + 1]]]));
+  const read = empty ? null : require("node:stream").Readable.toWeb(reply);
+  // 读到一半取消的，报的是取消的原因
+  return new Response(read && signal ? read.pipeThrough(new TransformStream(), { signal }) : read, { status, statusText, headers });
+}
+
 /**
  * 在本机开一个网页，给能放网页的功能点用（回答里的 `web`）。`handler(req, res)` 同 `node:http` 的，
  * `req.url` 已经去掉地址里随机的那段，是 `/`、`/app.js?v=1`；`socket(req, socket, head)` 收 WebSocket 的
@@ -177,7 +221,12 @@ async function webPage(handler, { height, socket } = {}) {
     if (!socket || !ours(req)) return one.destroy();
     return safely(() => socket(req, one, head), () => one.destroy());
   });
-  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const listen = () => new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  await listen();
+  while (BLOCKED.has(server.address().port)) {
+    await new Promise((resolve) => server.close(resolve));
+    await listen();
+  }
   return {
     web: { port: server.address().port, path: `${key}/`, height },
     close() {
@@ -714,6 +763,7 @@ module.exports = {
   dataDir,
   dirty,
   fail,
+  fetch: fetchAny,
   fired,
   keep,
   load,

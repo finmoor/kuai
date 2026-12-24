@@ -364,6 +364,37 @@ class Sdk(unittest.TestCase):
         with self.assertRaises(OSError):
             get(web["path"])
 
+    def test_网页_分到浏览器不肯连的端口_换一个(self):
+        import http.server
+        import urllib.request
+
+        import kuai
+
+        class First:
+            """头一个分到的当成不肯连的。"""
+
+            asked = []
+
+            def __contains__(self, port):
+                self.asked.append(port)
+                return len(self.asked) == 1
+
+        class Page(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+        blocked, kuai.BLOCKED = kuai.BLOCKED, First()
+        try:
+            web, close = kuai.web_page(Page)
+        finally:
+            kuai.BLOCKED = blocked
+        self.assertEqual((len(First.asked), web["port"]), (2, First.asked[1]))
+        with urllib.request.urlopen(f"http://127.0.0.1:{web['port']}{web['path']}", timeout=5) as reply:
+            self.assertEqual(reply.read(), b"ok")
+        close()
+
     def test_WebSocket_收发文字_二进制_分几段的_答_ping(self):
         import http.server
         import socket
