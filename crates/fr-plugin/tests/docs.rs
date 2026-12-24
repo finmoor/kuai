@@ -323,6 +323,34 @@ fn anchors(text: &str) -> Vec<String> {
 }
 
 #[test]
+fn 要填的写法那张表_一种不少() {
+    let pages = docs();
+    let table = &pages
+        .iter()
+        .find(|page| page.name == "settings")
+        .unwrap()
+        .text;
+    let mut kinds = 0;
+    for page in &pages {
+        let kind = &page.name;
+        let field = format!("[[{kind}.field]]\nid = \"x\"\nlabel = \"x\"\n");
+        let text =
+            format!("protocol = 4\nname = \"a\"\nversion = \"1\"\n[[{kind}]]\nid = \"a\"\n{field}");
+        let lost = Manifest::unread(&text);
+        // 讲别的事的几篇（事件、设置……）不是一种 `[[…]]`
+        let known =
+            fr_plugin::manifest::knows_kind(kind) && !lost.iter().any(|key| key.contains(".field"));
+        assert_eq!(
+            known,
+            table.contains(&format!("`[[{kind}.field]]`")),
+            "{kind}：{lost:?}"
+        );
+        kinds += usize::from(known);
+    }
+    assert!(kinds >= 9, "{kinds}");
+}
+
+#[test]
 fn 指到的文件和标题都在() {
     for page in all() {
         for (index, line) in page.text.lines().enumerate() {

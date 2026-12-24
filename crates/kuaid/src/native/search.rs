@@ -357,8 +357,10 @@ impl Route {
     }
 }
 
-/// 插件给的收拾一遍：片段截成一行；一条真命中的也没有的不要。
-fn tidy(program: Program, word: &Word, one: Matched) -> Option<Talk> {
+/// 插件给的收拾一遍：片段截成一行；一条真命中的也没有的不要。问的是哪家，对话就算哪家的：写成短名、别家的，
+/// 点开时找不到人读。
+fn tidy(program: Program, word: &Word, mut one: Matched) -> Option<Talk> {
+    one.reference.program = program.id.to_string();
     let mut hits = one.hits;
     hits.retain(|hit| word.is_in(&hit.text));
     let more = one.more + hits.len().saturating_sub(HITS);
@@ -439,6 +441,7 @@ mod tests {
     fn matched(id: &str, updated: u64, text: &str) -> Matched {
         Matched {
             reference: Ref {
+                program: "aide".into(),
                 conversation: id.into(),
                 ..Ref::default()
             },
@@ -469,6 +472,8 @@ mod tests {
         assert_eq!((route.state.clone(), route.before), (At::Idle, Some(80)));
         assert_eq!(route.kept.len(), 1);
         assert_eq!(route.kept[0].title, "登录 重试");
+        // 写成短名的（`aide`）换成问的那家：点开时照它找人读
+        assert_eq!(route.kept[0].reference["program"], Program::CLAUDE.id);
         assert_eq!(route.kept[0].hits[0].text, "失败 重试");
         // 要过的又给了一遍的不收；没往前走的当搜完了
         route.take(

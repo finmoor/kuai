@@ -43,7 +43,7 @@ function pick(list, limit, rank) {
 
 const list = {
   async commit(cwd, query, limit) {
-    const all = await recent(cwd, ["log", "--exclude=refs/stash", "--all", `--max-count=${COMMITS}`, "--format=%H%x1f%h%x1f%s%x1f%an%x1f%as"]);
+    const all = await recent(cwd, ["log", "--no-show-signature", "--exclude=refs/stash", "--all", `--max-count=${COMMITS}`, "--format=%H%x1f%h%x1f%s%x1f%an%x1f%as"]);
     const found = pick(all, limit, ([commit, , subject, author]) =>
       commit.startsWith(query) ? 0 : subject.toLowerCase().includes(query) ? 1 : author.toLowerCase().includes(query) ? 2 : -1,
     );

@@ -14,9 +14,8 @@ function head(reply) {
     if (count > LINES) break;
     kept.push(line.trimEnd());
   }
-  const text = kept.join("\n").trimEnd();
-  const cut = [...text].slice(0, CHARS).join("");
-  return cut.length < text.length || text.length < reply.trim().length ? `${cut}…` : cut;
+  const text = [...kept.join("\n").trimEnd()];
+  return `${text.slice(0, CHARS).join("")}${count > LINES || text.length > CHARS ? "…" : ""}`;
 }
 
 /** 本地的日期，`2026-12-23`。 */

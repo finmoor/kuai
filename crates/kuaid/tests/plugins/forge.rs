@@ -154,7 +154,7 @@ else process.exit(1);"#;
         (&got["next"], &got["place"]["request"]),
         (&json!("P2"), &json!("拉取请求"))
     );
-    assert!(got["trouble"].is_null() && got["read"].as_u64().unwrap() > 0);
+    assert!(got["trouble"].is_null() && got["read"].is_string());
     let asked = server.next("合并请求");
     assert_eq!(asked.line, "POST /api/graphql");
     assert!(
@@ -259,7 +259,7 @@ else process.exit(1);"#;
         (&json!("limited"), &json!("#12"))
     );
     assert!(
-        got["trouble"]["retry"].as_u64().unwrap() > 0 && err.contains("请求频率"),
+        got["trouble"]["retry"].is_string() && err.contains("请求频率"),
         "{err}"
     );
     assert_eq!(count(&server), 1);
@@ -381,7 +381,10 @@ kuai.serve({
     );
 
     // 删了：令牌一起删，又回到没指定
-    home.kuai(&["forge", "delete", &host]);
+    let err = home.fails(&["forge", "delete", &host]);
+    assert!(err.contains("--yes") && err.contains(&host), "{err}");
+    assert!(kept("plugin-secrets.json").contains("glpat"));
+    home.kuai(&["forge", "delete", &host, "--yes"]);
     assert!(!kept("plugin-secrets.json").contains("glpat"));
     assert_eq!(troubled(&home, &requests).0["trouble"]["why"], "unset");
     assert!(home.fails(&["forge", "delete", &host]).contains("未设置"));

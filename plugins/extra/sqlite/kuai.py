@@ -16,6 +16,8 @@ import itertools
 import json
 import os
 import queue
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -55,6 +57,7 @@ settings = {}
 
 _out = None  # 和 kuaid 说话的标准输出，`serve` 里收过来
 _writing = threading.Lock()
+_storing = threading.Lock()  # 数据目录里的文件一次一个人动
 _numbers = itertools.count(1)
 _waiting = {}  # 问出去、等着回答的：编号 → _Answer
 _working = {}  # 正在做的：kuaid 的请求的编号 → Stop
@@ -327,15 +330,40 @@ def _batch(words):
     return f'"{os.environ.get("ComSpec", "cmd.exe")}" /d /v:off /s /c "{quoted}"'
 
 
+def _under(pid):
+    """`pid` 起的程序，一层层往下。没有 `ps` 的是空的。"""
+    try:
+        listed = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True).stdout
+    except OSError:
+        return []
+    pairs = [tuple(map(int, line.split())) for line in listed.splitlines() if len(line.split()) == 2]
+    found = [pid]
+    for parent in found:
+        found += [child for child, of in pairs if of == parent]
+    return found[1:]
+
+
 def _end(process):
-    """结束一个程序。Windows 上连它起的一起：结束了 cmd.exe，它起的那个还在。"""
+    """结束一个程序和它起的：只结束 cmd.exe、`sh -c`，它起的那个还在。"""
     if os.name == "nt":
         taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
         subprocess.run([taskkill, "/pid", str(process.pid), "/t", "/f"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
     else:
-        process.terminate()
+        for pid in [process.pid, *_under(process.pid)]:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass  # 已经退出了
     # 收尸，不等它
     threading.Thread(target=process.wait, daemon=True).start()
+
+
+def _feed(stdin, data):
+    try:
+        with stdin:
+            stdin.write(data)
+    except OSError:
+        pass  # 它没读完就退出了
 
 
 def run(command, args=(), stop=None, timeout=20, cwd=None, env=None, input=b""):
@@ -364,13 +392,16 @@ def run(command, args=(), stop=None, timeout=20, cwd=None, env=None, input=b""):
         stderr=subprocess.PIPE,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+    # 另起线程写：它不读的话写满了就卡在那里，超时、取消都不管用
+    stdin, process.stdin = process.stdin, None
+    threading.Thread(target=_feed, args=(stdin, input), daemon=True).start()
     until = time.monotonic() + timeout
     while True:
         try:
-            out, err = process.communicate(input, 0.1)
+            out, err = process.communicate(timeout=0.1)
             return types.SimpleNamespace(file=file, code=process.returncode, stdout=out, stderr=err)
         except subprocess.TimeoutExpired:
-            input = None
+            pass
         if (stop and stop.is_set()) or time.monotonic() > until:
             _end(process)
             if stop:
@@ -535,22 +566,73 @@ def data_dir():
     return path
 
 
+def _patient(work):
+    """文件正被别的程序占着（杀毒、同步盘、备份）的，隔一会儿再试，最多约 1 秒。"""
+    for _ in range(20):
+        try:
+            return work()
+        except PermissionError:
+            time.sleep(0.05)
+    return work()
+
+
+def _read(path):
+    with open(path, "rb") as file:
+        return file.read()
+
+
 def load(name, fallback=None):
-    """读数据目录里的一个 JSON 文件；没有、读不了是 `fallback`。"""
-    try:
-        with open(os.path.join(data_dir(), name), encoding="utf-8") as file:
-            return json.load(file)
-    except (OSError, ValueError):
-        return fallback
+    """读数据目录里的一个 JSON 文件，没有的是 `fallback`。
+
+    内容坏了的（写到一半断电）改名成 `.broken` 留着，用上一份（`.bak`）。读不了的抛错：当成没有的话，下次 `save`
+    就把原来的盖掉了。
+    """
+    path = os.path.join(data_dir(), name)
+    with _storing:
+        while True:
+            try:
+                text = _patient(lambda: _read(path))
+            except FileNotFoundError:
+                return fallback
+            except OSError as err:
+                raise fail(f"无法读取 {path}：{err}", en=f"Cannot read {path}: {err}") from err
+            try:
+                return json.loads(text)
+            except ValueError as err:
+                log(f"{path} 已损坏，改名为 {name}.broken：{err}")
+                _patient(lambda: os.replace(path, f"{path}.broken"))
+            # 上一份也坏了的，下一圈读出来再看；用过就没有了，不会一直转
+            if os.path.exists(f"{path}.bak"):
+                _patient(lambda: os.replace(f"{path}.bak", path))
 
 
 def save(name, value):
-    """存成数据目录里的一个 JSON 文件。先写到旁边再换上去：写到一半被结束，原来的还在。"""
+    """存成数据目录里的一个 JSON 文件，上一份留成 `.bak`。先写到旁边再换上去：写到一半被结束，原来的还在。"""
     path = os.path.join(data_dir(), name)
     text = json.dumps(value, ensure_ascii=False).encode("utf-8", "replace")
-    with open(os.open(f"{path}.new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600), "wb") as file:
-        file.write(text)
-    os.replace(f"{path}.new", path)
+
+    def write():
+        with open(os.open(f"{path}.new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600), "wb") as file:
+            file.write(text)
+            file.flush()
+            # 真写到盘上了再换：不然断电以后可能只剩个空文件
+            os.fsync(file.fileno())
+
+    def keep():
+        try:
+            _patient(lambda: shutil.copy(path, f"{path}.bak"))
+        except FileNotFoundError:
+            pass  # 头一次存，还没有上一份
+        except OSError as err:
+            log(f"无法写入 {path}.bak：{err}")  # 只是少留一份，照样存
+
+    with _storing:
+        try:
+            _patient(write)
+            keep()
+            _patient(lambda: os.replace(f"{path}.new", path))
+        except OSError as err:
+            raise fail(f"无法写入 {path}：{err}", en=f"Cannot write {path}: {err}") from err
 
 
 def _error(method, err):
@@ -611,7 +693,7 @@ def serve(methods, start=None, on=None, lanes=None, closing=None):
         settings.update(params.get("settings") or {})
         if start:
             start(params)
-        return {"protocol": PROTOCOL, **({"lanes": lanes} if lanes else {})}
+        return {"protocol": PROTOCOL, "methods": list(methods), **({"lanes": lanes} if lanes else {})}
 
     works = {name: (work, _takes_stop(work)) for name, work in {**methods, "initialize": initialize}.items()}
 

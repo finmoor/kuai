@@ -11,7 +11,7 @@ description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出�
 
 - 找不到 `kuai` 时用 `~/.kuai/bin/kuai`（Windows：`%USERPROFILE%\.kuai\bin\kuai.exe`）。报告无法连接常驻进程时先运行 `kuai daemon start`。
 - 选项以帮助为准：`kuai help <命令>`，例如 `kuai help session send`。
-- 要解析输出就加 `--json`：字段为英文 snake_case，持续输出每行一个 JSON。时间为 RFC 3339，例外：`session list`/`show` 的 `slept.at`（秒）、`session events` 原样转发的事件、对话记录条目的 `at`/`end`（毫秒）。表格给人看，格式不保证。`-q` 只输出编号，没有编号的不输出。原样输出内容的 `fs read`、`task screen`、`archive show --screen` 不接受 `--json`、`-q`。批量命令的目标写 `-` 表示从标准输入逐行读取。
+- 要解析输出就加 `--json`：字段为英文 snake_case，持续输出每行一个 JSON。时间为 RFC 3339，例外：`session events` 原样转发的事件、对话记录条目的 `at`/`end`（毫秒）。表格给人看，格式不保证。`-q` 只输出编号，没有编号的不输出。原样输出内容的 `fs read`、`task screen`、`archive show --screen` 不接受 `--json`、`-q`。批量命令的目标写 `-` 表示从标准输入逐行读取。
 - 退出码：0 成功；1 失败（含等待超时、程序等人确认）；2 用法错误、目标有歧义或缺少确认；3 已取消。错误写在标准错误。
 - 指定对象用编号最可靠（会话 `t…`）。名称须唯一，重名时报错并列出候选。
 - 在 Kuai 打开的会话中，`KUAI_TERM` 是当前会话的编号，`--current` 指它。
@@ -20,7 +20,7 @@ description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出�
 
 ## 规矩
 
-- 查看类命令（`list`、`show`、`capture`、`search`、`runs`、`screen`、`export`、`status`、`quota`、`models`、`log`、`forge requests`、`fs preview`）随时可用。
+- 查看类命令（`list`、`show`、`capture`、`search`、`runs`、`screen`、`export`（不写文件的）、`status`、`quota`、`models`、`log`、`forge requests`、`fs preview`）随时可用。
 - `send`、`keys` 只发给本次自己新建的会话，或用户点名的会话：其他会话可能是用户正在使用的终端，或正在干活的 AI。
 - 结束、删除、归档会话，修改用户的数据（预设、任务、主机、SSH 主机、代理、通知渠道、托管平台等），须用户点名。其中结束、归档会话，删除（文件、工作树、名单中的项、保存的密码）和覆盖已有文件的命令，不在终端中运行时须带 `--yes`，否则以退出码 2 拒绝执行：用户明确同意后才加；支持 `--dry-run` 的先预览。
 - 自己新建的会话用完后保留，用户可在 Kuai 中查看；用户要求时再结束。

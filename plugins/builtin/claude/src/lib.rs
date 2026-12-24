@@ -85,6 +85,7 @@ impl Agent for Claude {
         Initialized {
             protocol: fr_plugin::PROTOCOL,
             lanes: Lanes::default(),
+            methods: None,
         }
     }
 

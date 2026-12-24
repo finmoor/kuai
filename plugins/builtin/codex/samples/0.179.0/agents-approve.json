@@ -137,6 +137,7 @@
       ],
       "complete": true,
       "detail": "Push?",
+      "guess": true,
       "kind": "approve",
       "mark": "70c173c7d73503bb",
       "nav": {

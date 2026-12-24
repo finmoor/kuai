@@ -63,7 +63,7 @@ kuai.serve({ ...board.methods }, { on: board.on });
 // 别处变了：board.refresh()
 ```
 
-Python 的一样，`show`、`actions` 是函数，`every` 是秒：
+Python 的一样，`show`、`actions` 是函数，`every` 是秒；`view` 带着 `view.item`（左栏选的）、`view.target`（面板对着的会话）、`view.by`：
 
 ```toml
 run = ["python3", "main.py"]
@@ -263,7 +263,7 @@ kuai.serve({**board.methods}, on=board.on)
 
 ## 时限和出错
 
-- `view.open`、`view.select` 30 秒，`view.action` 60 秒。回得慢的先给一份「正在读取」，算好了发 `view.changed`。
+- `view.open` 30 秒，`view.select` 10 秒，`view.action` 60 秒。回得慢的先给一份「正在读取」，算好了发 `view.changed`。
 - 报错的原因原样给用户看：`view.open` 的写在页面里，可以重试；另两个是提示。还没填设置的也这样报：旁边有
   「插件设置…」，填好自动再打开一次。
 - 插件退出了，kuaid 马上起它、照原来的 `key` 重新打开，连着三次不成写明原因。页面开着、`refresh` 时出的错只进日志，画面留着上一次的。

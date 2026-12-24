@@ -83,7 +83,7 @@ kuai plugin log my-plugin -f      # 收发的每一行：→ 发给插件，← 
 kuai plugin remove my-plugin      # 写完了：解除关联，再照正常的装法装一遍试试
 ```
 
-照着改：清单里换成要做的那一样，`main.js`（Python 的是 `main.py`）里写它的方法。各篇开发文档的「清单」接在生成的那几行后面、「代码」换掉 `main.js`，就是一个能运行的插件。要做 AI 程序的，先后见 [AI 程序](docs/program.md#调试)。
+照着改：清单里换成要做的那一样，`main.js`（Python 的是 `main.py`）里写它的方法。各篇开发文档的「清单」接在生成的那几行后面（不带方括号的行，如 `resident = true`，要挪到最前面）、「代码」换掉 `main.js`，就是一个能运行的插件。要做 AI 程序的，先后见 [AI 程序](docs/program.md#调试)。
 
 `kuai plugin call` 后面是方法和它的参数，写几组就照先后问几句。谁发起的（`by`）不写就是你；写 `"by": {}` 试没人在场时。参数写 `-` 从标准输入读：PowerShell 5.1 会去掉参数里的引号，用这个办法。插件发来的、问人的写在标准错误里，`--wait` 是问完再听一阵。
 

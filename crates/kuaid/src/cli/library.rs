@@ -79,7 +79,9 @@ fn state(one: &Listed, installed: &Plugins) -> String {
 pub fn search(ctx: &Ctx, client: &mut Client, query: &str, refresh: bool) -> Result<()> {
     let found = listing(client, query, refresh)?;
     if ctx.json {
-        return out::json(&found);
+        let mut all = json!(found);
+        out::times(&mut all, &[], &["fetched"]);
+        return out::json(&all);
     }
     if ctx.quiet {
         return out::ids(found.plugins.iter().map(|one| one.item.name.as_str()));

@@ -11,20 +11,24 @@ const KEEP = 30 * 24 * 3600 * 1000;
 const LONGEST = 500;
 
 /** 写成一行，太长的截断。 */
-const tidy = (text) => text.replace(/\s+/g, " ").trim().slice(0, LONGEST);
+const tidy = (text) => [...text.replace(/\s+/g, " ").trim()].slice(0, LONGEST).join("");
 
-/** 目录所在的仓库：往上找 `.git`；工作树算到它的主仓库。不在仓库里是空的。 */
+/** 目录所在的仓库：往上找 `.git`；工作树算到它的主仓库。不在仓库里的、读不了的（断开了的网络盘）是空的。 */
 function repoOf(dir) {
-  for (let at = path.resolve(dir); ; at = path.dirname(at)) {
-    const git = path.join(at, ".git");
-    const found = fs.statSync(git, { throwIfNoEntry: false });
-    if (found?.isDirectory()) return at;
-    if (found) {
-      // `gitdir: /repo/.git/worktrees/名字`
-      const main = /^gitdir: (.+)[/\\]\.git[/\\]worktrees[/\\][^/\\]+\s*$/m.exec(fs.readFileSync(git, "utf8"));
-      return main ? path.resolve(main[1]) : at;
+  try {
+    for (let at = path.resolve(dir); ; at = path.dirname(at)) {
+      const git = path.join(at, ".git");
+      const found = fs.statSync(git, { throwIfNoEntry: false });
+      if (found?.isDirectory()) return at;
+      if (found) {
+        // `gitdir: /repo/.git/worktrees/名字`
+        const main = /^gitdir: (.+)[/\\]\.git[/\\]worktrees[/\\][^/\\]+\s*$/m.exec(fs.readFileSync(git, "utf8"));
+        return main ? path.resolve(main[1]) : at;
+      }
+      if (path.dirname(at) === at) return "";
     }
-    if (path.dirname(at) === at) return "";
+  } catch {
+    return "";
   }
 }
 

@@ -700,7 +700,7 @@ pub fn programs(ctx: &Ctx, args: super::args::ProgramsArgs) -> Result<()> {
 }
 
 /// `api`：直接调一个方法。流式的每块一行 JSON。
-pub fn api(_ctx: &Ctx, args: ApiArgs) -> Result<()> {
+pub fn api(ctx: &Ctx, args: ApiArgs) -> Result<()> {
     let params: Value = match args.params.as_deref() {
         None => json!({}),
         Some("-") => serde_json::from_str(&out::stdin_text()?)
@@ -714,6 +714,10 @@ pub fn api(_ctx: &Ctx, args: ApiArgs) -> Result<()> {
         }
         None => Vec::new(),
     };
+    // 先问再做：做完了才说不能写，结果就没处放了
+    if let Some(path) = &args.output {
+        out::overwrite(ctx, path)?;
+    }
     let mut client = Client::connect(true)?;
     let id = client.send(&args.method, params, &payload)?;
     let mut saved = Vec::new();

@@ -125,7 +125,17 @@ fn next_run(file: &TaskFile, task: &Task) -> String {
 
 fn run_json(run: &Run) -> Value {
     let mut value = serde_json::to_value(run).unwrap_or_default();
-    out::times(&mut value, &["started", "ended", "term_at"], &[]);
+    let secs = [
+        "started",
+        "ended",
+        "term_at",
+        "deadline",
+        "retry",
+        "limit.resets",
+        "steps[].started",
+        "answered[].at",
+    ];
+    out::times(&mut value, &secs, &["wait.since"]);
     value
 }
 

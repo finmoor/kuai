@@ -109,6 +109,7 @@ pub trait Agent: Send + Sync + 'static {
         Initialized {
             protocol: crate::PROTOCOL,
             lanes: Lanes::default(),
+            methods: None,
         }
     }
 

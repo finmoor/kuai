@@ -447,7 +447,7 @@ bins = ["pi"]
 - 最近写的在前，一份一份往前看。找够 `limit` 个对话、过了 `ms` 毫秒就先回，`until` 写看到了哪：在这个时刻和之后写的都看过了。kuaid 接着要时带在 `before` 里，只要比它早的。全看完了不写 `until`。
 - 每次至少看完一份；`updated` 一样的几份要么都看了，要么都没看。
 - `hits` 的 `item` 是对话里那一条的编号（同 `records.read`），`role` 是 `user` 或 `assistant`，`text` 给命中处前后的一段，截短和标亮由 kuaid 做。最多给 20 条，`more` 写还有几条。
-- 不要每份都解析：记录能有几个 GB。先在原文里照字节找，有的才解析。记录是一行一条 JSON 的，用 `jsonl.js` 的 [`search`](#用-jsonljs-读)。
+- 不要每份都解析：记录能有几个 GB。先在原文里照字节找，有的才解析。记录是一行一条 JSON 的，用 `jsonl.js` 的 [`search`](#用-jsonljs-读)：中文原样写的、写成 `\u4f60` 的都找得到。
 
 ### `oneshot`
 
@@ -519,7 +519,7 @@ bins = ["pi"]
 | `status` | `running`、`done`、`failed`、`declined`（用户没批准）、`stopped`（用户停下了） |
 | `kind` | 是什么，见下 |
 
-一轮是用户说一句到程序做完：从 `user` 开始，末尾是一条 `turn`。
+一轮是用户说一句到程序做完：从 `user` 开始，末尾是一条 `turn`。记录里没有的自己补：少了它，派活的（`kuai session send … --wait`、定时任务）等不到结束，报「无法确认本轮是否已结束」。
 
 | `kind` | 是什么 | 带什么 |
 |---|---|---|
@@ -612,15 +612,19 @@ function running(at) {
 // 每份文件从头读时叫一次，回的 add 一行收一条
 const reader = (items) => {
   let turn = 0;
+  let asked = 0;
   items.info = { turn };
   return {
     add({ id, role, text, time }) {
       if (role === "user") {
         turn += 1;
+        asked = time;
         items.info = { turn };
       }
       items.open = role === "user";
       items.put({ id, turn, at: time, status: "done", kind: role, text });
+      // 这一轮做完了
+      if (role === "assistant") items.put({ id: `${id}.end`, turn, at: time, end: time, status: "done", kind: "turn", ms: time - asked, stop: "done" });
     },
   };
 };
@@ -651,7 +655,7 @@ serve(
     "sessions.search"(ask) {
       const names = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
       const files = names.map((name) => ({ id: path.basename(name, ".jsonl"), file: path.join(dir, name), updated: Math.round(fs.statSync(path.join(dir, name)).mtimeMs) }));
-      return search(ask, files, reader, ({ id }) => ({ ref: { program: "aide", conversation: id }, title: id }));
+      return search(ask, files, reader, ({ id }) => ({ ref: { program: ask.ctxs[0].program, conversation: id }, title: id }));
     },
 
     async oneshot({ ctx, prompt, model }, { signal }) {

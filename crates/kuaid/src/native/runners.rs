@@ -591,6 +591,14 @@ impl Runs {
         self.save(&list);
     }
 
+    /// 包好的命令没起来：不等了，下一次看就请插件收拾。
+    pub(super) fn fell(&self, key: &str) {
+        let mut list = self.list.locked();
+        if let Some(one) = list.iter_mut().find(|one| one.key == key) {
+            (one.seen, one.missed) = (true, MISSES);
+        }
+    }
+
     fn release(&self, key: &str) {
         let mut list = self.list.locked();
         if let Some(one) = list.iter_mut().find(|one| one.key == key) {
@@ -841,6 +849,12 @@ mod tests {
         next.hold("k3", "box", "one");
         next.release("k3");
         assert_eq!(keys(&next, &HashMap::new()), ["k3"]);
+        // 报了没起来的：不等
+        next.hold("k5", "box", "one");
+        assert!(keys(&next, &at("k5", false)).is_empty());
+        next.fell("k5");
+        assert_eq!(keys(&next, &at("k5", false)), ["k5"]);
+        next.called("k5", true);
         // 一直没见它起来
         next.called("k3", true);
         next.hold("k4", "box", "one");

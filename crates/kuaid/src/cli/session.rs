@@ -505,6 +505,7 @@ fn session_json(info: &TermInfo) -> Value {
         let started = out::now().saturating_sub(info.age);
         object.insert("started_at".into(), json!(out::rfc3339(started)));
     }
+    out::times(&mut value, &["slept.at", "ssh.since"], &["wait.since"]);
     value
 }
 
@@ -2278,6 +2279,7 @@ pub(super) fn export(
         true => path.join(&done.name),
         false => path,
     };
+    out::overwrite(ctx, &file)?;
     std::fs::write(&file, done.text.as_bytes())
         .with_context(|| tf!("无法写入 {path}", path = file.display()))?;
     if ctx.json {

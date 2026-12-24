@@ -85,6 +85,7 @@ impl Agent for Codex {
         Initialized {
             protocol: fr_plugin::PROTOCOL,
             lanes: Lanes::default(),
+            methods: None,
         }
     }
 

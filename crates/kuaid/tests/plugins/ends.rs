@@ -198,7 +198,9 @@ fn 等人回答时换了新程序_时限接着算_改了规则重新判() {
     ];
     work.add("发布", &ask);
     let id = work.start("发布");
-    let before = home.wait("定了时限", || work.run(&id)["deadline"].as_u64());
+    let before = home.wait("定了时限", || {
+        Some(work.run(&id)["deadline"].clone()).filter(Value::is_string)
+    });
     let term = asks(&work, &id);
     std::thread::sleep(Duration::from_secs(2));
     let exe = json!({ "exe": home.exe.to_string_lossy() });
@@ -208,7 +210,7 @@ fn 等人回答时换了新程序_时限接着算_改了规则重新判() {
     for _ in 0..8 {
         std::thread::sleep(Duration::from_secs(1));
         let run = work.run(&id);
-        assert_eq!(run["deadline"], json!(before), "{run}");
+        assert_eq!(run["deadline"], before, "{run}");
         assert_eq!(run["asked"], "运行 make deploy");
     }
     // 停在那里等人的，加上允许它的规则就接着做

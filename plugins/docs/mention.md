@@ -24,7 +24,7 @@ serve({
   // 字变了，signal 就触发：run 看着它，马上结束 git
   async "mention.list"({ query, cwd, limit }, { signal }) {
     if (!cwd) return { items: [] };
-    const args = ["log", `--max-count=${limit}`, "--fixed-strings", "--regexp-ignore-case", `--grep=${query}`, "--format=%h%x09%s%x09%an, %as"];
+    const args = ["log", "--no-show-signature", `--max-count=${limit}`, "--fixed-strings", "--regexp-ignore-case", `--grep=${query}`, "--format=%h%x09%s%x09%an, %as"];
     const { code, stdout, stderr } = await run("git", args, { cwd, signal });
     if (code) throw fail(stderr.trim());
     const commits = stdout.split("\n").filter(Boolean).map((line) => line.split("\t"));

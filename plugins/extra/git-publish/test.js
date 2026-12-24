@@ -20,6 +20,8 @@ test("提交说明：模板里的几样，回复取头几行；标题", () => {
   assert.equal(fill("{reply}", { task: "更新依赖", reply: " " }), "更新依赖\n");
   const long = Array.from({ length: 30 }, (_, n) => `第 ${n} 行`).join("\n");
   assert.ok(head(long).endsWith("第 9 行…") && head("字".repeat(2000)).length === 1001);
+  // 只去掉了行尾空格、回车的不算截过
+  assert.equal(head("做完了。  \r\n改了 a.txt \r\n"), "做完了。\n改了 a.txt");
   assert.equal(titled("", "更新依赖", now), "更新依赖 · 2026-12-03");
   assert.equal(titled(" 改版 ", "更新依赖", now), "改版");
 });
@@ -56,5 +58,18 @@ test("做不了的：不是仓库、没有远程、就在目标分支上；没�
   git("commit", "-q", "--allow-empty", "-m", "two");
   assert.match(await publish(), /none\.git|repository/);
   assert.ok(one.left("step.output").some(({ params }) => params.key === "s1" && params.text.startsWith("$ git push ")));
+
+  // 主分支叫别的，本地没记着：问远程；问不到又没填的不动用户的改动
+  git("checkout", "-q", "-b", "trunk", "main");
+  git("update-ref", "-d", "refs/remotes/origin/main");
+  fs.writeFileSync(path.join(dir, "mine.txt"), "1");
+  assert.match(await publish(), /^无法确定 origin 的默认分支/);
+  const far = path.join(dir, "far.git");
+  childProcess.execFileSync("git", ["init", "-q", "--bare", "-b", "trunk", far]);
+  git("remote", "set-url", "origin", far);
+  git("push", "-q", "origin", "trunk");
+  assert.match(await publish(), /^不能直接提交到 trunk/);
+  assert.match(await publish({ target: "release" }), /^不能直接提交到 trunk/);
+  assert.equal(git("status", "--porcelain", "mine.txt"), "?? mine.txt");
   await one.end();
 });

@@ -178,6 +178,7 @@
       ],
       "complete": true,
       "detail": "May I create b.txt containing hi in the workspace?",
+      "guess": true,
       "kind": "approve",
       "mark": "02d3c6eff5a7594e",
       "nav": {

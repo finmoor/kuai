@@ -123,10 +123,16 @@ impl Opens {
             .collect()
     }
 
-    /// 插件 `plugin` 现在开着的，停用、更新它就关了的那些。
-    pub fn using(&self, plugin: &str) -> Vec<UsingItem> {
+    /// 插件 `plugin`（现在的进程是 `instance`）开着的，停用、更新它就关了的那些。命令行看过的压缩包不算：看一眼
+    /// 就走了，留着只为下次快；插件重起过、等下次用到才再开的也不算。
+    pub fn using(&self, plugin: &str, instance: Option<u64>) -> Vec<UsingItem> {
+        let glanced = |one: &&Entry| one.kind == "files" && one.client == Some(Client::Cli);
+        let gone = |one: &&Entry| {
+            one.instance != 0 && Some(one.instance) != instance && one.reopen.is_none()
+        };
         (self.table().values())
             .filter(|one| one.plugin == plugin && !one.apart)
+            .filter(|one| !glanced(one) && !gone(one))
             .map(|one| UsingItem {
                 kind: one.kind.to_string(),
                 name: one.name.clone(),
@@ -223,6 +229,15 @@ impl Held {
     pub fn opened(&self, running: &Running) {
         if let Some(one) = self.opens.table().get_mut(&self.key) {
             one.instance = running.instance;
+        }
+    }
+
+    /// 又有人用它了：命令行打开、别的端接着看的，算在那一端名下。
+    pub fn by(&self, client: Option<Client>) {
+        if let Some(one) = self.opens.table().get_mut(&self.key)
+            && client.is_some_and(|client| client != Client::Cli)
+        {
+            one.client = client;
         }
     }
 
@@ -338,7 +353,7 @@ mod tests {
         let pages = opens.follow(&held.key).unwrap();
         assert_eq!(pages.recv().unwrap().port, 5001);
         assert_eq!(
-            opens.using("office-official"),
+            opens.using("office-official", Some(running.instance)),
             [UsingItem {
                 kind: "page".into(),
                 name: "报表".into(),
@@ -363,6 +378,20 @@ mod tests {
         opens.revive(&plugins);
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
         drop(held);
-        assert!(opens.used().is_empty() && opens.using("office-official").is_empty());
+        assert!(opens.used().is_empty());
+        assert!(opens.using("office-official", None).is_empty());
+
+        // 插件重起过、自己不重发的：等下次用到才再开，不算
+        let packed = opens.add("office-official", "files", "a.zip");
+        opens.table().get_mut(&packed.key).unwrap().instance = again;
+        assert_eq!(opens.using("office-official", Some(again)).len(), 1);
+        assert!(opens.using("office-official", Some(again + 1)).is_empty());
+        // 命令行看过一眼的不算；别的端又打开了就算它的
+        opens.table().get_mut(&packed.key).unwrap().client = Some(Client::Cli);
+        assert!(opens.using("office-official", Some(again)).is_empty());
+        packed.by(Some(Client::Cli));
+        assert!(opens.using("office-official", Some(again)).is_empty());
+        packed.by(Some(Client::Desktop));
+        assert_eq!(opens.using("office-official", Some(again)).len(), 1);
     }
 }

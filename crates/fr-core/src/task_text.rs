@@ -338,7 +338,9 @@ pub fn reason(text: &str) -> String {
     if let Some(said) = one(text) {
         return said;
     }
-    let parts = text.split('；').map(|part| one(part).ok_or(part));
+    // 接在一起时，前面几句末尾的句号去掉了
+    let ended = |part: &str| Some(one(&format!("{part}。"))?.trim_end_matches('.').to_string());
+    let parts = (text.split('；')).map(|part| one(part).or_else(|| ended(part)).ok_or(part));
     let parts: Vec<Result<String, &str>> = parts.collect();
     if parts.iter().all(Result::is_err) {
         return text.to_string();
@@ -368,6 +370,9 @@ mod tests {
             "{said}"
         );
         assert!(said.ends_with("; ai 说的话"), "{said}");
+        // 接在前面的，末尾的句号去掉了
+        let said = reason("未找到程序配置，无法信任运行目录。运行时可能需要确认；已取消");
+        assert!(said.is_ascii() && said.contains("; "), "{said}");
         // 变量里是中文的跟着换：`3 秒`
         let said = reason("等待确认超过 3 秒");
         assert!(said.is_ascii() && said.contains("3 s"), "{said}");

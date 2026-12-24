@@ -106,6 +106,12 @@ impl RpcError {
         error.en(format!("Invalid parameters: {err}"))
     }
 
+    /// 对方答的那一行不是 JSON（写了 `NaN` 这类）。
+    fn broken_answer(err: impl std::fmt::Display) -> RpcError {
+        let error = RpcError::other(format!("回答不是有效的 JSON：{err}"));
+        error.en(format!("The answer is not valid JSON: {err}"))
+    }
+
     /// 对方答了，但答的读不成要的样子。
     fn bad_answer(method: &str, err: impl std::fmt::Display) -> RpcError {
         let error = RpcError::other(format!("{method} 的回答格式错误：{err}"));
@@ -313,7 +319,7 @@ impl Peer {
     /// 久占：做得久的自己另开线程）。读到头以后等着的都按断开回。
     ///
     /// 不是消息的行（对方把别的字写进了标准输出）交给 `bad`；一行超过 [`LINE`] 的也交给它（前面那一段），
-    /// 不接着读了。
+    /// 不接着读了。读不成的回答、请求也交给它，看得出是哪一个的，那一个马上按出错算，不让人一直等。
     pub fn read(&self, input: impl BufRead, on: impl FnMut(Incoming), bad: impl FnMut(&[u8])) {
         self.each(input, LINE, on, bad);
         self.close();
@@ -328,7 +334,10 @@ impl Peer {
         mut bad: impl FnMut(&[u8]),
     ) {
         lines(input, most, |line, cut| {
-            let message = (!cut).then(|| serde_json::from_slice(line).ok()).flatten();
+            let message = match cut {
+                true => None,
+                false => parse(line).map_err(|err| self.garbled(line, &err)).ok(),
+            };
             let Some(Value::Object(mut map)) = message else {
                 if !line.is_empty() {
                     bad(line);
@@ -370,6 +379,20 @@ impl Peer {
             }
             true
         });
+    }
+
+    /// `line` 读不成 JSON：看得出是哪个请求、哪个回答的，那一个按出错算。
+    fn garbled(&self, line: &[u8], err: &serde_json::Error) {
+        match about(line) {
+            Some((id, true)) => {
+                let waiting = id.as_u64().and_then(|id| self.waiting().remove(&id));
+                if let Some(Waiting::Answer(waiting, _)) = waiting {
+                    let _ = waiting.send(Err(RpcError::broken_answer(err)));
+                }
+            }
+            Some((id, false)) => self.respond(id, Err(RpcError::bad_params(err))),
+            None => {}
+        }
     }
 
     /// 断开，等交出去的都写完：写的人马上要退出时用。
@@ -423,12 +446,111 @@ pub fn lines(mut input: impl BufRead, most: usize, mut on: impl FnMut(&[u8], boo
     }
 }
 
+/// 读一行。半个表情（`\ud83d` 后面没有另一半）换成 `\ufffd` 再读：JavaScript 截断文字时常写出它来，
+/// JSON 照理不收。
+fn parse(line: &[u8]) -> Result<Value, serde_json::Error> {
+    serde_json::from_slice(line).or_else(|err| match mend(line) {
+        Some(line) => serde_json::from_slice(&line),
+        None => Err(err),
+    })
+}
+
+/// 把落单的半个代理对换成 `\ufffd`；没有的是 None。
+fn mend(line: &[u8]) -> Option<Vec<u8>> {
+    /// `line[at..]` 是 `\uXXXX` 的话，写的是哪个码
+    fn unit(line: &[u8], at: usize) -> Option<u16> {
+        let code = line.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        u16::from_str_radix(std::str::from_utf8(code).ok()?, 16).ok()
+    }
+    let mut out = line.to_vec();
+    let (mut at, mut found) = (0, false);
+    while at < line.len() {
+        if line[at] != b'\\' {
+            at += 1;
+            continue;
+        }
+        at += match unit(line, at) {
+            Some(0xd800..=0xdbff) if matches!(unit(line, at + 6), Some(0xdc00..=0xdfff)) => 12,
+            Some(0xd800..=0xdfff) => {
+                out[at..at + 6].copy_from_slice(b"\\ufffd");
+                found = true;
+                6
+            }
+            Some(_) => 6,
+            None => 2,
+        };
+    }
+    found.then_some(out)
+}
+
+/// 读不成的一行说的是哪一个：编号，是回答（真）还是请求。看到出错的地方为止，前面没写编号的看不出。
+fn about(line: &[u8]) -> Option<(Value, bool)> {
+    #[derive(Default)]
+    struct Seen {
+        id: Value,
+        /// 先写了 `method` 的是请求，先写了 `result`、`error` 的是回答
+        answer: Option<bool>,
+    }
+    struct Look<'a>(&'a mut Seen);
+    impl<'de> serde::de::Visitor<'de> for Look<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a message")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            while let Some(key) = map.next_key::<String>()? {
+                match key.as_str() {
+                    "method" => _ = self.0.answer.get_or_insert(false),
+                    "result" | "error" => _ = self.0.answer.get_or_insert(true),
+                    _ => {}
+                }
+                match key.as_str() {
+                    "id" => self.0.id = map.next_value()?,
+                    _ => _ = map.next_value::<serde::de::IgnoredAny>()?,
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut seen = Seen::default();
+    let mut from = serde_json::Deserializer::from_slice(line);
+    let _ = serde::Deserializer::deserialize_map(&mut from, Look(&mut seen));
+    match seen.id.is_null() {
+        true => None,
+        false => Some((seen.id, seen.answer?)),
+    }
+}
+
 /// 读成 `T`；读不成的写明是哪一格：`hosts[1].id: invalid type: …`。
-pub fn read<T: DeserializeOwned>(value: Value) -> Result<T, String> {
-    serde_path_to_error::deserialize(value).map_err(|err| match err.path().to_string() {
+///
+/// 没有的写成了 `null`（Python 的 `None`）、那一格又不收的，当没写。
+pub fn read<T: DeserializeOwned>(mut value: Value) -> Result<T, String> {
+    let said = |err: serde_path_to_error::Error<serde_json::Error>| match err.path().to_string() {
         at if at == "." => err.inner().to_string(),
         at => format!("{at}: {}", err.inner()),
-    })
+    };
+    match serde_path_to_error::deserialize(&value) {
+        Ok(read) => Ok(read),
+        Err(_) if lean(&mut value) => serde_path_to_error::deserialize(value).map_err(said),
+        Err(err) => Err(said(err)),
+    }
+}
+
+/// 去掉值是 `null` 的键，去掉过的是真。列表里的 `null` 不动。
+fn lean(value: &mut Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            let before = map.len();
+            map.retain(|_, one| !one.is_null());
+            let mut less = map.len() < before;
+            for one in map.values_mut() {
+                less |= lean(one);
+            }
+            less
+        }
+        Value::Array(items) => items.iter_mut().fold(false, |less, one| lean(one) | less),
+        _ => false,
+    }
 }
 
 /// 把参数读成 `T`；读不成报参数不对。
@@ -584,6 +706,96 @@ mod tests {
             bad.push(String::from_utf8(line.to_vec()).unwrap());
         });
         assert_eq!(bad, ["hello", "[1]", "{\"a\":1}"]);
+    }
+
+    #[test]
+    fn 半个表情照样读_读不成的那一个马上知道_不等到时限() {
+        // JavaScript 照字数截断的：半个写成 `\ud83d`，后面可能接着别的转义
+        let line = br#"{"id":1,"result":["\ud83d","\ud83d\ude00","\\ud83d","\ude00\n","\ud83d\ud83d\ude00","\u4e2d"]}"#;
+        let read = parse(line).unwrap();
+        let wanted = json!([
+            "\u{fffd}",
+            "😀",
+            "\\ud83d",
+            "\u{fffd}\n",
+            "\u{fffd}😀",
+            "中"
+        ]);
+        assert_eq!(read["result"], wanted);
+        assert!(mend(br#"{"a":"\u4e2d\ud83d\ude00\\"}"#).is_none());
+        assert!(mend(br#"{"a":"\ud8"#).is_none() && mend(b"\\").is_none());
+
+        // `NaN` 是 Python 写得出来的
+        let peer = Peer::new(std::io::sink());
+        let ask = |line: &'static [u8]| {
+            let (send, receive) = mpsc::channel();
+            peer.waiting().insert(7, Waiting::Answer(send, None));
+            let mut bad = 0;
+            peer.each(line, LINE, |_| panic!("没有要办的"), |_| bad += 1);
+            assert_eq!(bad, 1);
+            peer.waiting().clear();
+            receive.recv().ok()
+        };
+        let err = ask(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"n\":[1,NaN]}}\n");
+        let err = err.unwrap().unwrap_err();
+        assert!(err.message.starts_with("回答不是有效的 JSON："), "{err}");
+        assert!(ask(b"{\"id\":7,\"error\":nope}\n").unwrap().is_err());
+        // 看不出是哪一个的、不是等着的那个，都不算
+        for line in [
+            &b"{\"result\":NaN,\"id\":7}\n"[..],
+            b"{\"id\":8,\"result\":NaN}\n",
+            b"{\"id\":7,\"method\":\"host.ask\",\"params\":NaN}\n",
+            b"{\"id\":7,\n",
+            b"[7,NaN]\n",
+        ] {
+            assert!(ask(line).is_none());
+        }
+
+        // 对方问的写坏了：回它一个错
+        let (write, read) = pipe();
+        let peer = Peer::new(write);
+        let line = &b"{\"id\":\"a1\",\"method\":\"host.ask\",\"params\":{\"x\":Infinity}}\n"[..];
+        peer.each(line, LINE, |_| panic!("读不成"), |_| {});
+        peer.close();
+        let mut said = Vec::new();
+        lines(BufReader::new(read), usize::MAX, |line, _| {
+            said.push(serde_json::from_slice::<Value>(line).unwrap());
+            true
+        });
+        assert_eq!((said.len(), &said[0]["id"]), (1, &json!("a1")));
+        assert_eq!(said[0]["error"]["code"], RpcError::INVALID_PARAMS);
+    }
+
+    #[test]
+    fn 没有的写成_null_也读得成() {
+        #[derive(Debug, Default, PartialEq, Deserialize)]
+        #[serde(default)]
+        struct Host {
+            name: String,
+            tags: Vec<String>,
+            note: Option<String>,
+            inner: Option<Box<Host>>,
+        }
+        let read = |value| read::<Host>(value);
+        let bare = json!({ "name": null, "tags": null, "note": null, "inner": { "tags": null } });
+        let wanted = Host {
+            inner: Some(Box::default()),
+            ..Host::default()
+        };
+        assert_eq!(read(bare).unwrap(), wanted);
+        // 列表里的照旧不收，写错了的照旧说得出是哪一格
+        assert_eq!(
+            read(json!({ "name": null, "tags": ["a", null] })).unwrap_err(),
+            "tags[1]: invalid type: null, expected a string"
+        );
+        assert!(
+            read(json!({ "name": 1 }))
+                .unwrap_err()
+                .starts_with("name: ")
+        );
+        // 收 null 的地方原样给
+        let value: Value = super::read(json!({ "a": null })).unwrap();
+        assert_eq!(value, json!({ "a": null }));
     }
 
     #[test]

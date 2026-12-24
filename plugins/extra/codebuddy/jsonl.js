@@ -324,13 +324,25 @@ class Books {
   }
 }
 
+/** 一个字在 JSON 原文里的几种写法：原样的，和有的程序写成的 `\u91cd`、`\u003c`、`\/`。照字节的样子。 */
+function spelled(char) {
+  const all = [Buffer.from(char).toString("latin1")];
+  if (/[^\0-\x7f]|[<>&'/]/.test(char)) {
+    all.push(char.replace(/[^]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`));
+  }
+  return char === "/" ? [...all, "\\/"] : all;
+}
+
 /** `query` 在 JSON 原文里的样子，照字节找用；找不了的是 null，要都读出来看。 */
 function rough(query) {
   // 照字节只有 ASCII 分得清大小写：别的有大小写的字从那里断开，拿最长的一段去找
   const parts = query.split(/(?![\0-\x7f])[\p{Lu}\p{Ll}\p{Lt}]/u);
   const longest = parts.reduce((a, b) => (b.length > a.length ? b : a));
-  const raw = Buffer.from(JSON.stringify(longest).slice(1, -1)).toString("latin1");
-  return raw && { size: raw.length, pattern: new RegExp(raw.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"), "i") };
+  const chars = [...JSON.stringify(longest).slice(1, -1)].map(spelled);
+  const plain = (text) => text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+  const pattern = chars.map((all) => (all.length > 1 ? `(?:${all.map(plain).join("|")})` : plain(all[0]))).join("");
+  const size = chars.reduce((sum, all) => sum + Math.max(...all.map((one) => one.length)), 0);
+  return pattern && { size, pattern: new RegExp(pattern, "i") };
 }
 
 /** 文件的原文里有没有。读不了的当没有。 */
@@ -379,7 +391,13 @@ async function search(ask, files, reader, about) {
     if (at > 0 && enough && updated !== list[at - 1].updated) break;
     if (raw && !(await holds(one.file, raw))) continue;
     const book = new Book(one.file, reader);
-    await book.refresh();
+    try {
+      await book.refresh();
+    } catch (err) {
+      // 一份读不了的不耽误别的
+      console.error(`无法搜索 ${one.file}：${err.stack}`);
+      continue;
+    }
     const items = book.items.list.map(({ rec }) => rec);
     const hits = [];
     let more = 0;

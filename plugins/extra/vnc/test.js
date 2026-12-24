@@ -104,6 +104,17 @@ test("打开：网页、noVNC 的文件拿得到，别的拿不到；连着画�
   await post("trust", "one");
   assert.deepEqual(await post("key", "one"), { fingerprint: print("one"), known: true, changed: false });
   assert.deepEqual(await post("key", "two"), { fingerprint: print("two"), known: false, changed: true });
+  // 记着公钥的文件读不了：说出原因，不当成没见过的，也不为它退出
+  const kept = path.join(data, "servers.json");
+  const text = fs.readFileSync(kept);
+  fs.rmSync(kept);
+  fs.mkdirSync(kept);
+  const unread = await fetch(`${base}key`, { method: "POST", body: "one" });
+  assert.equal(unread.status, 500);
+  assert.notEqual(await unread.text(), "");
+  fs.rmdirSync(kept);
+  fs.writeFileSync(kept, text);
+  assert.equal((await post("key", "one")).known, true);
 
   if (!globalThis.WebSocket) return;
   const connect = () => {

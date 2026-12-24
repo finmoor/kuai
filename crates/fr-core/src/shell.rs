@@ -237,11 +237,13 @@ pub(crate) fn rules(offers: &[Offer], old: &'static [&'static Rule]) -> Vec<&'st
     now
 }
 
-/// 程序的名字：去掉路径、登录 shell 前面的 `-`、`.exe`，小写。
+/// 程序的名字：去掉路径、登录 shell 前面的 `-`、Windows 上的扩展名（npm 装的是 `.cmd`），小写。
 fn name_of(program: &str) -> String {
     let name = program.rsplit(['\\', '/']).next().unwrap_or_default();
     let name = name.trim_start_matches('-').to_lowercase();
-    name.strip_suffix(".exe").unwrap_or(&name).to_string()
+    let bare = (["exe", "cmd", "bat", "ps1"].iter())
+        .find_map(|ext| name.strip_suffix(ext)?.strip_suffix('.'));
+    bare.unwrap_or(&name).to_string()
 }
 
 impl Rule {
@@ -632,6 +634,10 @@ pub(crate) mod tests {
         let shell = install(nu());
         assert!(matches!(shell, Shell::Other(rule) if rule.key == "nushell/nu"));
         assert_eq!(Shell::of_program("", r"C:\tools\nu.exe"), Some(shell));
+        // npm 装的
+        for program in [r"C:\Users\u\AppData\Roaming\npm\nu.cmd", "NU.PS1"] {
+            assert_eq!(Shell::of_program("", program), Some(shell), "{program}");
+        }
         // 又报了一遍一样的：还是那一份
         assert!(std::ptr::eq(shell.rule(), install(nu()).rule()));
         crate::program::hosted("", &Default::default());

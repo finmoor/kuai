@@ -103,12 +103,14 @@ fn sync(ctx: &Ctx, client: &mut Client, cmd: SshSyncCmd) -> Result<()> {
                             "name": name,
                             "me": *machine == status.me,
                             "synced": member.digest == status.digest,
-                            "at": member.at,
+                            "at": (member.at > 0).then(|| out::rfc3339(member.at / 1000)),
                             "off": member.off,
                         })
                     })
                     .collect();
-                return out::json(&json!({ "members": list, "peers": status.peers }));
+                let mut all = json!({ "members": list, "peers": status.peers });
+                out::times(&mut all, &[], &["peers[].ok_at"]);
+                return out::json(&all);
             }
             if now {
                 errln!("{}", tr("已开始同步"));
@@ -1524,10 +1526,7 @@ fn export(ctx: &Ctx, client: &mut Client, args: SshExportArgs) -> Result<()> {
     if secret && passphrase.is_empty() {
         bail!(out::usage(tr("带密码、密钥的 Kuai 文件须设口令")));
     }
-    if args.file.exists() {
-        let question = tf!("覆盖 {path}？", path = args.file.display());
-        out::confirm(ctx, &[], &question)?;
-    }
+    out::overwrite(ctx, &args.file)?;
     let ask = SshExportAsk {
         format,
         hosts,

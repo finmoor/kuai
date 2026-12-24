@@ -4,7 +4,7 @@
 use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::offers::What;
-use fr_core::plugins::{LinkAsk, Open, Options, OptionsAsk, Outcome, RunAsk, Target, Using};
+use fr_core::plugins::{LinkAsk, Open, Options, OptionsAsk, Outcome, RunAsk, State, Target, Using};
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::store::Reach;
 use fr_core::tf;
@@ -46,6 +46,25 @@ fn add(done: &mut Outcome, missed: &str) {
 }
 
 impl Native {
+    /// 插件 `plugin` 没有要的那一样。装着、没在用的，写明是没启用还是要重新确认；别的是 `none`。
+    fn lacks(&self, plugin: &str, none: &str) -> ApiError {
+        let why = match self.0.plugins.state(plugin) {
+            Some(State::Disabled | State::Unconfirmed) => {
+                tf!("插件「{name}」未启用", name = plugin)
+            }
+            Some(State::Changed) => {
+                tf!(
+                    "插件「{name}」的文件已更改，请重新确认并启用",
+                    name = plugin
+                )
+            }
+            Some(State::Broken) => tf!("插件「{name}」无法使用", name = plugin),
+            Some(State::Enabled) => none.to_string(),
+            None => tf!("插件「{name}」未安装", name = plugin),
+        };
+        ApiError::new(ErrorCode::NotFound, why)
+    }
+
     /// `plugin.run`：运行一条。`fill`：核对、补齐对着的对象。
     pub fn run_command(
         &self,
@@ -54,7 +73,7 @@ impl Native {
     ) -> Result<Outcome> {
         let plugins = &self.0.plugins;
         let known = (plugins.offer(&ask.plugin, "command", &ask.command))
-            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, tr("没有这条命令")))?;
+            .ok_or_else(|| self.lacks(&ask.plugin, tr("没有这条命令")))?;
         let fits = matches!(&known.what,
             What::Command { wheres, .. } if wheres.contains(&ask.target.kind));
         if !fits {
@@ -77,9 +96,9 @@ impl Native {
     /// 能写出指向任何字的链接，插件只收得到它的正则对得上的。
     pub fn open_link(&self, ask: LinkAsk) -> Result<Outcome> {
         let plugins = &self.0.plugins;
-        let known = (ask.link.split_once('/'))
-            .and_then(|(plugin, id)| plugins.offer(plugin, "link", id))
-            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, tr("没有这种链接")))?;
+        let (plugin, id) = ask.link.split_once('/').unwrap_or((&ask.link, ""));
+        let known = (plugins.offer(plugin, "link", id))
+            .ok_or_else(|| self.lacks(plugin, tr("没有这种链接")))?;
         let groups = match &known.what {
             What::Link { pattern, url, .. } if url.is_empty() => {
                 fr_core::link_rule::groups(pattern, &ask.text)
@@ -195,7 +214,7 @@ impl Native {
     /// `plugin.field.options`：由插件给选项的字段现在有哪些。
     pub fn field_options(&self, mut ask: OptionsAsk) -> Result<Options> {
         let plugins = &self.0.plugins;
-        let missing = || ApiError::new(ErrorCode::NotFound, tr("没有这个字段"));
+        let missing = || self.lacks(&ask.plugin, tr("没有这个字段"));
         let (kind, id) = ask.of.split_once('/').unwrap_or((&ask.of, ""));
         // 密码类的存在哪一份里（见 `Plugins::whole`）
         let (fields, kept) = match kind {
@@ -237,8 +256,9 @@ impl Native {
             let missing = tf!("插件「{name}」未安装", name = plugin);
             return Err(ApiError::new(ErrorCode::NotFound, missing).into());
         }
+        let instance = self.0.plugins.instance(plugin);
         Ok(Using {
-            items: self.0.plugins.opens.using(plugin),
+            items: self.0.plugins.opens.using(plugin, instance),
         })
     }
 }

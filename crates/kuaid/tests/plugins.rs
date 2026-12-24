@@ -148,11 +148,15 @@ impl Home {
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("CODEX_HOME")
-            .envs(self.env.iter().cloned())
             .current_dir(&self.dir);
-        if !cfg!(windows) {
-            cmd.env("HOME", &self.dir);
-        }
+        match cfg!(windows) {
+            // 终端的环境是从系统现读的，另外说一声
+            true => cmd
+                .env("USERPROFILE", &self.dir)
+                .env("FR_TEST_HOME", &self.dir),
+            false => cmd.env("HOME", &self.dir),
+        };
+        cmd.envs(self.env.iter().cloned());
         cmd
     }
 
@@ -622,12 +626,13 @@ fn 文件系统_archive() {
         let log = home.kuai(&["plugin", "log", "liar"]);
         log.contains("停手了").then_some(())
     });
-    // 正看着的写明白再停
-    let using = home.json(&["plugin", "show", "archive"])["using"].clone();
-    assert_eq!(using[0]["kind"], "files", "{using}");
-    let err = home.fails(&["plugin", "disable", "archive"]);
-    assert!(err.contains("需要确认"), "{err}");
-    home.kuai(&["plugin", "disable", "archive", "--yes"]);
+    // 命令行看过一眼的不算开着，停用不用确认
+    let shown = home.json(&["plugin", "show", "archive"]);
+    assert!(
+        shown["using"].as_array().is_none_or(Vec::is_empty),
+        "{shown}"
+    );
+    home.kuai(&["plugin", "disable", "archive"]);
     home.fails(&["fs", "preview", &book]);
     home.kuai(&["plugin", "enable", "archive", "--yes"]);
     home.add("notebook");
@@ -1683,6 +1688,7 @@ fn 主机来源_tailscale_hosts() {
     let hosts = home.json(&["plugin", "hosts", source]);
     let one = &hosts["sources"][0];
     assert_eq!((&one["id"], &one["off"]), (&json!(source), &json!([old])));
+    assert!(one["at"].as_str().is_some_and(|at| at.ends_with('Z')));
 
     // 只看设置的不去列；列的用 SSH 连，默认用户名、密钥用得上
     std::fs::remove_file(out.with_extension("args")).unwrap();
@@ -2047,7 +2053,9 @@ fn 通知渠道_ntfy() {
     // 密码类的不写出来
     let listed = home.kuai(&["notify", "list", "--json"]);
     assert!(!listed.contains("s3cret"), "{listed}");
-    let kept = |name: &str| std::fs::read_to_string(home.dir.join(".kuai").join(name)).unwrap();
+    // 一条都不剩时文件也没了
+    let kept =
+        |name: &str| std::fs::read_to_string(home.dir.join(".kuai").join(name)).unwrap_or_default();
     assert!(kept("notify.json").contains("demo") && !kept("notify.json").contains("s3cret"));
     assert!(kept("plugin-secrets.json").contains("s3cret"));
     // 对方不收的，原因要看得到
@@ -2057,6 +2065,13 @@ fn 通知渠道_ntfy() {
     home.kuai(&["notify", "set", &id, "topic=other"]);
     let err = home.fails(&["notify", "test", &id]);
     assert!(err.contains("不是 ntfy 服务器"), "{err}");
+    // 删之前先问
+    let err = home.fails(&["notify", "remove", &id]);
+    assert!(err.contains("--yes") && err.contains("ntfy"), "{err}");
+    assert!(kept("notify.json").contains("other"));
+    home.kuai(&["notify", "remove", &id, "--yes"]);
+    assert!(!kept("notify.json").contains("other"));
+    assert!(!kept("plugin-secrets.json").contains("s3cret"));
 }
 
 #[test]
@@ -2379,7 +2394,7 @@ impl Pi {
             let file = self.home.dir.join("picture");
             let ask = json!({ "id": term, "image": id }).to_string();
             let to = file.to_string_lossy();
-            let got = (self.home).kuai(&["api", "chat.image", &ask, "--output", &to]);
+            let got = (self.home).kuai(&["api", "chat.image", &ask, "--output", &to, "--yes"]);
             assert!(got.contains("image/png"), "{got}");
             assert_eq!(std::fs::read(&file).unwrap(), want);
         }
@@ -2439,6 +2454,18 @@ fn 自带程序_会话_画面_pi_和导出_export_html() {
         assert!(page.starts_with("<!doctype html>"), "{page}");
     };
     page(&["session", "export", &term]);
+    // 已经有的文件先问再盖
+    let to = home.write("报告.html", "原来的");
+    let read = || std::fs::read_to_string(&to).unwrap();
+    let html = ["--format", "export-html/html", "-o", &to];
+    let export = [&["session", "export", term.as_str()][..], &html].concat();
+    let err = home.fails(&export);
+    assert!(err.contains("覆盖") && err.contains("--yes"), "{err}");
+    let sessions = ["api", "session.list", "{}", "--output", &to];
+    assert!(home.fails(&sessions).contains("覆盖"));
+    assert_eq!(read(), "原来的");
+    home.kuai(&[&export[..], &["--yes"]].concat());
+    assert!(read().starts_with("<!doctype html>"));
     // 归档以后程序不在了，照记录导出
     page(&["archive", "export", &home.archive(&term)]);
 }
@@ -3443,6 +3470,17 @@ fn 链接识别_issue_links() {
     // 各端报的字对不上正则的不交给插件；写了网址的不用问
     assert!(!open("issue-links/commit", &format!("{short} --output=x")).0);
     assert!(!open("issue-links/ticket", "CORE-7").0);
+
+    // 只用于某几家程序的会话的：没说是哪家时写明怎么说
+    let more = "[[link]]\nid = \"ask\"\nname = \"提问\"\npattern = 'ASK~\\d+'\n\
+                programs = [\"codex\"]\nurl = \"https://a.example/{0}\"\n";
+    let code = "require('./kuai').serve({})\n";
+    commands::dev(&home, "codex-only", more, code);
+    let (ok, out, err) = home.run(&["plugin", "links", "见 ASK~7"]);
+    let want = "「提问」仅用于 Codex 的会话（--program codex）";
+    assert!(ok && out.is_empty() && err.contains(want), "{out}{err}");
+    let (_, out, err) = home.run(&["plugin", "links", "见 ASK~7", "--program", "codex"]);
+    assert!(out.contains("https://a.example/ASK~7"), "{out}{err}");
 }
 
 /// 一个问了不答的插件，另一个好好答的跟着它一起问。
@@ -3817,7 +3855,7 @@ const commands = {
 serve({
   "command.run": ({ command, by }, { signal }) => commands[command](by, signal),
   "field.options": ({ for: of, field, values, query }) => ({
-    options: [`${of} ${field} ${values.token} ${settings.token}`, "other"]
+    options: [`${of} ${field} ${values.token} ${settings.token}`, `server ${values.server}`]
       .filter((value) => value.includes(query))
       .map((value) => ({ value })),
   }),
@@ -3891,6 +3929,9 @@ fn 公共的几样_谁发起的_问人_密钥_选项_停手_插字() {
     assert!(!ok && err.contains("请填写「token」"), "{err}");
     let (ok, _, err) = config(&["server=https://b.example", "port=80", "token"], "other\n");
     assert!(ok, "{err}");
+    // 没用 --with 写的照存着的
+    assert_eq!(options(&["server"]), "server https://b.example");
+    assert_eq!(options(&["setting"]), "setting project other other");
     let set = || {
         let shown = home.json(&["plugin", "config", "kit"]);
         (shown["values"].clone(), shown["set"].clone())
@@ -4007,10 +4048,33 @@ fn 公共的几样_谁发起的_问人_密钥_选项_停手_插字() {
     assert!(!ok && err.contains("command.run 的回答格式错误"), "{err}");
     no_secrets();
 
-    // 不留数据的卸载：存的密码一起删
+    // 停用着的、没装的说得清是哪样
+    home.kuai(&["plugin", "disable", "kit"]);
+    let (ok, _, err) = run("who", &[]);
+    assert!(!ok && err.contains("插件「kit」未启用"), "{err}");
+    let err = home.fails(&["plugin", "run", "none/who", "--repo", "."]);
+    assert!(err.contains("插件「none」未安装"), "{err}");
+    home.kuai(&["plugin", "enable", "kit", "--yes"]);
+    let err = home.fails(&["plugin", "run", "kit/none", "--repo", "."]);
+    assert!(err.contains("没有这条命令"), "{err}");
+
+    // 卸载时留下的说得出，之后还能删；不留数据的卸载，存的密码一起删
+    let left = || {
+        let read = |name: &str| std::fs::read_to_string(home.dir.join(".kuai").join(name));
+        let all = ["plugin-secrets.json", "plugin-settings.json"].map(|name| read(name));
+        all.map(|text| text.unwrap_or_default().contains("kit"))
+    };
+    let (ok, _, err) = config(&["port=81"], "");
+    assert!(ok, "{err}");
+    let said = home.kuai(&["plugin", "remove", "kit", "--yes"]);
+    assert!(said.contains("kuai plugin remove kit --data"), "{said}");
+    assert_eq!(left(), [true, true]);
+    let err = home.fails(&["plugin", "remove", "kit", "--data"]);
+    assert!(err.contains("未安装") && err.contains("--yes"), "{err}");
     home.kuai(&["plugin", "remove", "kit", "--data", "--yes"]);
-    let left = std::fs::read_to_string(home.dir.join(".kuai/plugin-secrets.json"));
-    assert!(!left.unwrap_or_default().contains("kit:"));
+    assert_eq!(left(), [false, false]);
+    let err = home.fails(&["plugin", "remove", "kit", "--data", "--yes"]);
+    assert!(err.contains("也没有留下"), "{err}");
 }
 
 /// 起几个听着口的程序：两个脱离了插件的（像共用的后台服务）、一个没有的。口写进 `<目录>/<名字>`，收到字就
@@ -4370,6 +4434,29 @@ fn 生成的插件_不改就能用_开发模式() {
     home.kuai(&["plugin", "new", "my-tool"]);
     let checked = home.kuai(&["plugin", "check", "my-tool"]);
     assert!(checked.contains("握手：通过"), "{checked}");
+    // 清单写了、代码没接的说得出；最上面才有的写到了表后面，说往哪挪
+    let kept = ["plugin.toml", "main.js"].map(|name| {
+        let file = home.dir.join("my-tool").join(name);
+        (std::fs::read_to_string(&file).unwrap(), file)
+    });
+    let [(manifest, _), (code, _)] = &kept;
+    let more = "resident = true\n[[preview]]\nid = \"csv\"\nextensions = [\"csv\"]\n";
+    home.write("my-tool/plugin.toml", &format!("{manifest}\n{more}"));
+    home.write(
+        "my-tool/main.js",
+        &code.replace("\"command.run\"", "\"command.runs\""),
+    );
+    let err = home.fails(&["plugin", "check", "my-tool"]);
+    for wrong in [
+        "清单写了 [[command]] hello，代码中没有方法 command.run",
+        "清单写了 [[preview]] csv，代码中没有方法 preview.open",
+        "清单中的 resident 写在 [[",
+    ] {
+        assert!(err.contains(wrong), "{wrong}\n{err}");
+    }
+    for (text, file) in &kept {
+        std::fs::write(file, text).unwrap();
+    }
     // 有东西的目录不动；目录名就是插件名，要合规矩
     assert!(home.fails(&["plugin", "new", "my-tool"]).contains("不为空"));
     assert!(

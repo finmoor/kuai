@@ -2725,13 +2725,14 @@ fn opened_at(run: &Run) -> u64 {
     run.term_at.max(run.started)
 }
 
-/// 在运行记录的说明（[`Run::reason`]）后面加一句，已经有了的不重复加。
+/// 在运行记录的说明（[`Run::reason`]）后面加一句，已经有了的不重复加。前一句末尾的句号去掉。
 fn add_reason(run: &mut Run, text: &str) {
-    if text.is_empty() || run.reason.split('；').any(|part| part == text) {
+    let bare = |text: &str| text.trim_end_matches('。').to_string();
+    if text.is_empty() || run.reason.split('；').any(|part| bare(part) == bare(text)) {
         return;
     }
     if !run.reason.is_empty() {
-        run.reason.push('；');
+        run.reason = bare(&run.reason) + "；";
     }
     run.reason.push_str(text);
 }
@@ -4408,6 +4409,13 @@ mod tests {
         let mut again = run(&left);
         add_reason(&mut again, tr(KEPT_FAILED));
         assert_eq!(again.reason, tr(KEPT_FAILED));
+        // 接着写的，前一句末尾的句号去掉
+        again.reason = "没有配置。可能需要确认。".into();
+        for _ in 0..2 {
+            add_reason(&mut again, "可能需要确认");
+            add_reason(&mut again, "没有配置。可能需要确认。");
+        }
+        assert_eq!(again.reason, "没有配置。可能需要确认；可能需要确认");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

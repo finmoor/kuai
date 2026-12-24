@@ -11,7 +11,7 @@ description: "Use the kuai command to control the Kuai daemon on this host: list
 
 - If `kuai` is not found, use `~/.kuai/bin/kuai` (Windows: `%USERPROFILE%\.kuai\bin\kuai.exe`). If it reports that it cannot connect to the daemon, run `kuai daemon start` first.
 - Check the help for supported options: `kuai help <command>`, for example `kuai help session send`.
-- Add `--json` to parse output. Field names use English snake_case, and streaming output contains one JSON value per line. Timestamps use RFC 3339, except `slept.at` in `session list`/`show` (seconds), events forwarded as is by `session events`, and `at`/`end` of chat history items (milliseconds). Tables are for human readers; their format is not guaranteed. `-q` prints only IDs and nothing for commands without IDs. `fs read`, `task screen`, and `archive show --screen` print content as is and reject `--json` and `-q`. Use `-` as the target of a batch command to read targets from standard input, one per line.
+- Add `--json` to parse output. Field names use English snake_case, and streaming output contains one JSON value per line. Timestamps use RFC 3339, except events forwarded as is by `session events` and `at`/`end` of chat history items (milliseconds). Tables are for human readers; their format is not guaranteed. `-q` prints only IDs and nothing for commands without IDs. `fs read`, `task screen`, and `archive show --screen` print content as is and reject `--json` and `-q`. Use `-` as the target of a batch command to read targets from standard input, one per line.
 - Exit codes: 0 for success; 1 for failure (including timeouts and programs waiting for approval); 2 for incorrect usage, ambiguous targets, or missing confirmation; 3 for cancellation. Errors go to standard error.
 - IDs are the most reliable way to specify an item (session IDs start with `t…`). Names must be unique; ambiguous names produce an error listing the candidates.
 - In sessions opened by Kuai, `KUAI_TERM` holds the current session ID, and `--current` refers to it.
@@ -20,7 +20,7 @@ description: "Use the kuai command to control the Kuai daemon on this host: list
 
 ## Rules
 
-- Use inspection commands (`list`, `show`, `capture`, `search`, `runs`, `screen`, `export`, `status`, `quota`, `models`, `log`, `forge requests`, `fs preview`) at any time.
+- Use inspection commands (`list`, `show`, `capture`, `search`, `runs`, `screen`, `export` (when not writing a file), `status`, `quota`, `models`, `log`, `forge requests`, `fs preview`) at any time.
 - Use `send` and `keys` only with sessions you created for the current task or sessions the user explicitly named. Other sessions may be terminals the user is using or AI sessions already doing work.
 - Close, delete, or archive sessions or modify user data (presets, tasks, hosts, SSH hosts, proxies, notification channels, hosting platforms, etc.) only when the user explicitly specifies the target. Outside a terminal, commands that close or archive sessions, delete (files, worktrees, list entries, saved passwords), or overwrite existing files require `--yes`; otherwise they refuse to run and exit with code 2. Add it only after the user explicitly agrees. Preview the changes first with `--dry-run` where supported.
 - Keep sessions you create after you finish so the user can inspect them in Kuai. Close them only when the user asks.

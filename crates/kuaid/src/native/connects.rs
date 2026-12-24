@@ -126,12 +126,18 @@ impl Native {
             address: dial.address.clone(),
             by: Default::default(),
         };
-        let done: Tested = (self.plugin_for(dial)).and_then(|running| {
-            (running.call("connect.test", &ask))
-                .map_err(failed(&dial.offer.plugin, "连接测试"))
-                .map_err(|err| dial.explain(err))
-        })?;
-        Ok(done.message)
+        let running = self.plugin_for(dial)?;
+        match running.call::<Tested>("connect.test", &ask) {
+            Ok(done) => Ok(done.message),
+            Err(err) if err.missing() => {
+                let no = i18n::tr("此连接方式不支持测试连接。请直接连接。");
+                Err(ApiError::new(ErrorCode::Unsupported, no).into())
+            }
+            Err(err) => {
+                let err = failed(&dial.offer.plugin, "连接测试")(err);
+                Err(dial.explain(err))
+            }
+        }
     }
 
     fn plugin_for(&self, dial: &Dial) -> Result<Arc<Running>> {

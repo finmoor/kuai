@@ -36,6 +36,9 @@ pub struct Initialized {
     pub protocol: u32,
     #[serde(default)]
     pub lanes: Lanes,
+    /// 接了哪些方法。`kuai plugin check` 照它看清单里写的有没有漏接，不写的不查
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub methods: Option<Vec<String>>,
 }
 
 /// 能同时处理几个请求。kuaid 不多发，多的在它那边排队。

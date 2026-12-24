@@ -8,7 +8,7 @@ const path = require("node:path");
 const test = require("node:test");
 
 const { stand } = require("../../sdk/stand.js");
-const { Prompts, blanks, fill } = require("./prompts.js");
+const { Prompts, blanks, fill, literal } = require("./prompts.js");
 
 test("要填的几处", () => {
   const text = "用 {{ 语言 = 中文 }} 写 {{什么}}，{{语言}}，{{}} {{a\nb}}";
@@ -19,6 +19,13 @@ test("要填的几处", () => {
   // 填的里面有 $& 也照原样
   assert.equal(fill(text, { 语言: "$&", 什么: "说明" }), "用 $& 写 说明，$&，{{}} {{a\nb}}");
   assert.deepEqual(blanks("没有要填的"), []);
+  // 别的语法里的、写明原样的不算
+  const odd = "run: ${{ secrets.TOKEN }} \\{{ name }} {{谁}}";
+  assert.deepEqual(blanks(odd), [{ name: "谁", value: "" }]);
+  assert.equal(fill(odd, { 谁: "\\{{我}}" }), "run: ${{ secrets.TOKEN }} {{ name }} \\{{我}}");
+  const text2 = "<p>{{ user.name }}</p> \\{{a}} ${{ b }} {{c=1}}";
+  assert.deepEqual(blanks(literal(text2)), []);
+  assert.equal(fill(literal("<p>{{ user.name }}</p> ${{ b }} {{c=1}}"), {}), "<p>{{ user.name }}</p> ${{ b }} {{c=1}}");
 });
 
 test("按名称找：一样的只有它，不然是有它的；用得多的在前", () => {

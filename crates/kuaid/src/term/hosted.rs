@@ -347,6 +347,12 @@ pub(crate) fn shell_env(extra: &[(String, String)], term: &str) -> Vec<(String, 
             None => env.push((key, value)),
         }
     }
+    // 集成测试的主目录是测试自己的：替程序记的信任、程序的设置，不写进这台电脑上真的
+    #[cfg(debug_assertions)]
+    if let Ok(home) = std::env::var("FR_TEST_HOME") {
+        env.retain(|(key, _)| !key.eq_ignore_ascii_case("USERPROFILE"));
+        env.push(("USERPROFILE".into(), home));
+    }
     env.extend(
         [
             ("TERM", "xterm-256color"),

@@ -312,6 +312,7 @@ impl Archives {
             same.filter(|one| plugins.instance(&one.plugin) == Some(one.running.instance))
         {
             *lock(&one.used) = Instant::now();
+            (one.held).by(super::caller::current().and_then(|caller| caller.client));
             return Ok(one.clone());
         }
         // 插件重起过：还是那个 `key`
