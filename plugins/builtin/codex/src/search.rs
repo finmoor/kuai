@@ -65,7 +65,7 @@ fn look(scan: &Mutex<Scan>, needle: &Needle, one: &Rollout) -> Option<Matched> {
     if !needle.in_lines(&one.path, |line| said(needle, line)) {
         return None;
     }
-    let head = (scan.lock().unwrap_or_else(|e| e.into_inner())).head(&one.path)?;
+    let head = locate::head(scan, &one.path)?;
     let items = records::whole(&one.path);
     let (found, more) = hits(needle, items.iter());
     if found.is_empty() {

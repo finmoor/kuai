@@ -59,14 +59,33 @@ const EFFORTS: [&str; 8] = [
 ];
 
 pub fn view(screen: &Screen) -> View {
-    let end = used(&screen.lines);
     // 旁边还有一栏：只认对话那一栏
-    let Some(split) = split(&screen.lines[..end], screen.cols) else {
-        return single(screen, end);
+    let Some((talk, split)) = beside(screen) else {
+        return single(screen, used(&screen.lines));
     };
+    let mut view = view(&talk);
+    if !split.leave.is_empty() {
+        // 焦点不在对话这一栏时提示行空着，正往外写回答也看不出来
+        if view.busy == Tri::No {
+            view.busy = Tri::Unknown;
+        }
+        behind(&mut view, &split.hint, split.leave);
+    }
+    view
+}
+
+/// 对话那一栏有几格宽：命令照它折行。旁边没有别的栏的是整个屏幕。
+pub fn columns(screen: &Screen) -> u16 {
+    beside(screen).map_or(screen.cols, |(talk, _)| columns(&talk))
+}
+
+/// 旁边还有一栏的：去掉那一栏，单独成一屏。
+fn beside(screen: &Screen) -> Option<(Screen, Split)> {
+    let end = used(&screen.lines);
+    let split = split(&screen.lines[..end], screen.cols)?;
     let mut cursor = screen.cursor;
     cursor.col = cursor.col.saturating_sub(split.from as u16);
-    let mut view = view(&Screen {
+    let talk = Screen {
         rev: screen.rev,
         cols: (split.to - split.from) as u16,
         rows: screen.rows,
@@ -76,15 +95,8 @@ pub fn view(screen: &Screen) -> View {
             .map(|row| part(row, split.from, split.to))
             .collect(),
         ..Screen::default()
-    });
-    if !split.leave.is_empty() {
-        // 焦点不在对话这一栏时提示行空着，正往外写回答也看不出来
-        if view.busy == Tri::No {
-            view.busy = Tri::Unknown;
-        }
-        behind(&mut view, &split.hint, split.leave);
-    }
-    view
+    };
+    Some((talk, split))
 }
 
 /// 写着字的有几行（末尾的空行不算）。

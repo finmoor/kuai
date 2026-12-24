@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use fr_core::claude_code::valid_session;
@@ -283,6 +284,17 @@ impl Scan {
         let alone = found.len() == 1 && ask.rivals.is_empty();
         found.pop().map(|(_, head, path)| (head, path, alone))
     }
+}
+
+/// 同 [`Scan::head`]，读文件的时候不占着：列对话、搜索要看几千份，占着的话认会话、读记录都要等它。
+pub fn head(scan: &Mutex<Scan>, path: &Path) -> Option<Head> {
+    let scan = || scan.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(head) = scan().heads.get(path) {
+        return head.clone();
+    }
+    let head = read_head(path)?;
+    scan().heads.insert(path.to_path_buf(), head.clone());
+    head
 }
 
 /// 读第一行。只认终端里的主会话：审核、子代理这些子线程带 `parent_thread_id`；`codex exec`、桌面版的

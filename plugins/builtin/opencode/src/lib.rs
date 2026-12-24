@@ -6,12 +6,14 @@
 //! - [`service`]：找服务、连服务
 //! - [`http`]：连本机服务用的 HTTP
 //! - [`records`]：读对话（服务给的消息 → 条目）
+//! - [`forms`]：要人填的（提问工具问的）
 //! - [`search`]：在存着的全部对话里搜字，直接读它的库（[`db`]）
 //!
 //! 启动：先经服务建好会话，再起 `opencode --session <号>`（会话不存在时界面停在首页、等说第一句话才
 //! 建，那时经服务发的话它不跟）。会话号写在命令里，认会话就看命令。
 
 pub mod db;
+pub mod forms;
 pub mod http;
 pub mod records;
 pub mod search;
@@ -65,6 +67,7 @@ pub struct OpenCode {
     books: records::Books,
     /// 各会话上次问到的状态
     views: Mutex<HashMap<String, (Instant, View)>>,
+    forms: forms::Forms,
     /// 生成会话号用：同一毫秒里的第几个
     made: Mutex<u64>,
     /// 各模型的上下文上限（问到过的）
@@ -78,6 +81,7 @@ impl Default for OpenCode {
             http: Mutex::default(),
             books: records::Books::new(now_ms()),
             views: Mutex::default(),
+            forms: forms::Forms::default(),
             made: Mutex::default(),
             windows: Mutex::default(),
         }
@@ -408,12 +412,22 @@ impl OpenCode {
             effort: model["variant"].as_str().map(str::to_string),
             mode: Some(records::mode_of(info["agent"].as_str().unwrap_or("build")).to_string()),
         };
-        view.ask = match asks["data"].as_array().and_then(|list| list.first()) {
-            Some(request) => ask_of(request),
-            None => AskView {
-                state: Presence::None,
-                ..AskView::default()
-            },
+        let session = &open.open.at.session;
+        let asked = asks["data"].as_array().and_then(|list| list.first());
+        let form = match asked {
+            Some(_) => None,
+            None => self.form(ctx, id)?,
+        };
+        view.ask = match (asked, form) {
+            (Some(request), _) => ask_of(request),
+            (None, Some(form)) => self.forms.ask(session, &form),
+            (None, None) => {
+                self.forms.forget(session);
+                AskView {
+                    state: Presence::None,
+                    ..AskView::default()
+                }
+            }
         };
         if view.ask.state == Presence::Present {
             view.screen = ScreenKind::Ask;
@@ -421,15 +435,57 @@ impl OpenCode {
         Ok(view)
     }
 
+    /// 会话 `id` 等着填的头一张表单。旧版没有这个地址。
+    fn form(&self, ctx: &Ctx, id: &str) -> Reply<Option<Value>> {
+        let path = format!("/api/session/{id}/form");
+        let found = (self.http_kept(ctx)?).call("GET", &path, None, CALL_WAIT);
+        if matches!(found, Err((404, _))) {
+            return Ok(None);
+        }
+        let mut found = found.map_err(failed)?;
+        let list = found["data"].as_array_mut();
+        Ok(list.and_then(|list| (!list.is_empty()).then(|| list.swap_remove(0))))
+    }
+
     /// 做一个动作：请求服务里这个会话的 `path`。
     fn post(&self, at: &At, path: &str, body: Value) -> Reply<()> {
+        self.act(at, "POST", path, Some(&body))
+    }
+
+    fn act(&self, at: &At, method: &str, path: &str, body: Option<&Value>) -> Reply<()> {
         let open = self.open(at)?;
         let id = self.conversation(at)?;
         let path = format!("/api/session/{id}{path}");
-        self.call(&open.open.ctx, "POST", &path, Some(&body))?;
-        // 动过了：下次问状态不用记着的
-        (self.views.lock().unwrap_or_else(|e| e.into_inner())).remove(&at.session);
+        self.call(&open.open.ctx, method, &path, body)?;
+        self.acted(at);
         Ok(())
+    }
+
+    /// 动过了：下次问状态不用记着的。
+    fn acted(&self, at: &At) {
+        (self.views.lock().unwrap_or_else(|e| e.into_inner())).remove(&at.session);
+    }
+
+    /// 回答表单的一题；一样都没选的是不回答，整张取消。
+    fn fill(&self, act: &ActAnswer, (id, at): (&str, usize)) -> Reply<()> {
+        let picked: Vec<&str> = (act.answers.iter().flatten())
+            .map(|text| text.trim())
+            .filter(|text| !text.is_empty())
+            .collect();
+        if picked.is_empty() {
+            return self.act(&act.at, "DELETE", &format!("/form/{id}"), None);
+        }
+        match (self.forms).answer(&act.at.session, (id, at), &picked)? {
+            Some(answer) => {
+                let path = format!("/form/{id}/reply");
+                self.post(&act.at, &path, json!({ "answer": answer }))
+            }
+            // 还有下一题
+            None => {
+                self.acted(&act.at);
+                Ok(())
+            }
+        }
     }
 }
 
@@ -494,6 +550,7 @@ impl Agent for OpenCode {
                 self.books.forget(&id);
             }
             (self.views.lock().unwrap_or_else(|e| e.into_inner())).remove(&close.at.session);
+            self.forms.forget(&close.at.session);
         }
     }
 
@@ -788,6 +845,9 @@ impl Agent for OpenCode {
     }
 
     fn act_answer(&self, act: ActAnswer) -> Reply<()> {
+        if let Some(form) = forms::marked(&act.mark) {
+            return self.fill(&act, form);
+        }
         let decision = match act.choice.as_str() {
             "allow" => "once",
             "always" => "always",
@@ -935,5 +995,167 @@ mod tests {
             (ask.title.as_str(), ask.detail.as_str(), ask.item.as_str()),
             ("external_directory", "/srv/other/*", "call_9")
         );
+    }
+
+    type Asked = Arc<Mutex<Vec<(String, Value)>>>;
+
+    /// 假的服务：会话 `ses_1` 在干活，等着填 `form`（空的是旧版，没有这个地址）。收到的回答、取消记下来，
+    /// 收到以后就没有表单了。
+    fn service(form: Option<Value>) -> (Http, Asked) {
+        use std::io::{BufRead as _, Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let http = Http::new(listener.local_addr().unwrap().port(), "u", "p");
+        let told = Asked::default();
+        let kept = told.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let (mut first, mut line, mut len) = (String::new(), String::new(), 0);
+                reader.read_line(&mut first).unwrap();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    if let Some(rest) = line.to_lowercase().strip_prefix("content-length:") {
+                        len = rest.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body).unwrap();
+                let what = first.trim_end_matches(" HTTP/1.1\r\n").to_string();
+                let mut told = kept.lock().unwrap();
+                let (status, body) = match what.as_str() {
+                    "GET /api/session/ses_1" => (200, json!({"data": {"time": {"busy": 2}}})),
+                    "GET /api/session/ses_1/permission" => (200, json!({"data": []})),
+                    "GET /api/session/ses_1/form" => match &form {
+                        None => (404, Value::Null),
+                        Some(_) if !told.is_empty() => (200, json!({"data": []})),
+                        Some(form) => (200, json!({"data": [form]})),
+                    },
+                    _ => {
+                        told.push((what, serde_json::from_slice(&body).unwrap_or_default()));
+                        (200, Value::Null)
+                    }
+                };
+                let body = body.to_string();
+                let head = "Connection: close\r\nContent-Length: ";
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} x\r\n{head}{}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        (http, told)
+    }
+
+    fn at() -> At {
+        At {
+            session: "t1".into(),
+            run: 1,
+            ..At::default()
+        }
+    }
+
+    fn agent(http: Http) -> OpenCode {
+        let agent = OpenCode::default();
+        *agent.http.lock().unwrap() = Some(http);
+        let open =
+            json!({ "at": at(), "group": Group::Session, "argv": ["opencode", "-s", "ses_1"] });
+        agent
+            .session_open(serde_json::from_value(open).unwrap())
+            .unwrap();
+        agent
+    }
+
+    fn asked(agent: &OpenCode) -> AskView {
+        let screen = Screen::default();
+        agent.view(ViewAsk { at: at(), screen }).unwrap().ask
+    }
+
+    fn answer(agent: &OpenCode, ask: &AskView, picked: &[&str]) -> Reply<()> {
+        agent.act_answer(ActAnswer {
+            at: at(),
+            mark: ask.mark.clone(),
+            choice: String::new(),
+            answers: vec![picked.iter().map(|one| one.to_string()).collect()],
+        })
+    }
+
+    /// 提问工具（`question`）问的在服务里是一张表单。
+    #[test]
+    fn 提问工具问的_一题一个提问_答完一起交() {
+        let option = |name: &str| json!({"value": name, "label": name, "description": "说明"});
+        let form = json!({"id": "frm_1", "sessionID": "ses_1", "title": "Questions",
+        "metadata": {"kind": "question", "tool": {"messageID": "msg_1", "id": "call_1"}},
+        "fields": [
+            {"key": "q0", "title": "颜色", "description": "用哪个颜色？", "type": "string",
+             "options": [option("红"), option("蓝")], "custom": true},
+            {"key": "q1", "title": "配料", "description": "要哪几样？", "type": "multiselect",
+             "options": [option("奶酪"), option("火腿")], "custom": true},
+        ]});
+        let (http, told) = service(Some(form.clone()));
+        let one = agent(http);
+        let first = asked(&one);
+        assert_eq!(
+            (
+                first.kind.as_str(),
+                first.title.as_str(),
+                first.detail.as_str()
+            ),
+            ("question", "用哪个颜色？", "颜色")
+        );
+        let kinds = |ask: &AskView| -> Vec<String> {
+            ask.choices.iter().map(|one| one.kind.clone()).collect()
+        };
+        assert_eq!(kinds(&first), ["other", "other", "text", "cancel"]);
+        assert_eq!(
+            (
+                first.choices[1].label.as_str(),
+                first.choices[1].hint.as_str()
+            ),
+            ("蓝", "说明")
+        );
+        answer(&one, &first, &["蓝"]).unwrap();
+        assert!(told.lock().unwrap().is_empty(), "还有一题");
+        // 接着问第二题；头一题的卡片再点不算
+        let second = asked(&one);
+        assert_eq!(second.title, "要哪几样？");
+        assert_eq!(
+            kinds(&second),
+            ["other", "other", "text", "submit", "cancel"]
+        );
+        assert_ne!(second.mark, first.mark);
+        assert!(answer(&one, &first, &["红"]).is_err());
+        answer(&one, &second, &["火腿", "多放点"]).unwrap();
+        let want = json!({"answer": {"q0": "蓝", "q1": ["火腿", "多放点"]}});
+        let reply = "POST /api/session/ses_1/form/frm_1/reply".to_string();
+        assert_eq!(*told.lock().unwrap(), [(reply, want)]);
+        assert_eq!(asked(&one).state, Presence::None);
+
+        // 一样都没选是不回答：整张取消
+        let (http, told) = service(Some(form));
+        let one = agent(http);
+        answer(&one, &asked(&one), &[]).unwrap();
+        assert_eq!(
+            told.lock().unwrap()[0].0,
+            "DELETE /api/session/ses_1/form/frm_1"
+        );
+        assert_eq!(asked(&one).state, Presence::None);
+    }
+
+    /// 认不得的字段请人到终端里填，只给一个取消；旧版没有表单，照没有提问。
+    #[test]
+    fn 要登录网页的表单到终端里填_旧版没有表单() {
+        let form = json!({"id": "frm_2", "sessionID": "ses_1", "title": "MCP authorization",
+            "fields": [{"key": "a", "type": "external", "url": "https://example.com/login"}]});
+        let (http, _) = service(Some(form));
+        let ask = asked(&agent(http));
+        assert_eq!(
+            (ask.kind.as_str(), ask.title.as_str()),
+            ("dialog", "MCP authorization")
+        );
+        assert_eq!(ask.choices.len(), 1);
+        assert_eq!(asked(&agent(service(None).0)).state, Presence::None);
     }
 }

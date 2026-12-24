@@ -3,6 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use fr_plugin::proto::{Origin, Ref, SessionEntry, Sessions, SessionsAsk};
@@ -16,7 +17,7 @@ const PEEK: u64 = 4 * 1024 * 1024;
 /// 标题最多这么多字
 pub(crate) const TITLE_MAX: usize = 80;
 
-pub fn list(scan: &mut Scan, ask: &SessionsAsk) -> Sessions {
+pub fn list(scan: &Mutex<Scan>, ask: &SessionsAsk) -> Sessions {
     let home = config::dir(&ask.ctx);
     let place = locate::place_key(&ask.ctx.cwd);
     let from: usize = (ask.after.as_deref())
@@ -29,7 +30,7 @@ pub fn list(scan: &mut Scan, ask: &SessionsAsk) -> Sessions {
     let mut sessions = Vec::new();
     let (mut matched, mut more) = (0, false);
     for path in locate::rollouts(&home, None).into_iter().rev() {
-        let Some(head) = scan.head(&path) else {
+        let Some(head) = locate::head(scan, &path) else {
             continue;
         };
         if locate::place_key(&head.cwd) != place {
@@ -147,19 +148,19 @@ mod tests {
         };
         ctx.env
             .insert("CODEX_HOME".into(), home.to_string_lossy().into());
-        let mut scan = Scan::default();
+        let scan = Mutex::new(Scan::default());
         let ask = SessionsAsk {
             ctx,
             limit: 1,
             after: None,
         };
-        let first = list(&mut scan, &ask);
+        let first = list(&scan, &ask);
         assert_eq!(first.sessions.len(), 1);
         assert_eq!(first.sessions[0].reference.conversation, b);
         assert_eq!(first.sessions[0].title, "重构配置");
         assert_eq!(first.next.as_deref(), Some("1"));
         let second = list(
-            &mut scan,
+            &scan,
             &SessionsAsk {
                 after: first.next,
                 ..ask
@@ -170,7 +171,9 @@ mod tests {
         // 引用里记的路径没了：照 origin 重新找
         let mut reference = second.sessions[0].reference.clone();
         reference.records = json!({ "path": "/nowhere/x.jsonl" });
-        assert!(records_of(&mut scan, &reference).is_some_and(|path| path.is_file()));
+        assert!(
+            records_of(&mut scan.lock().unwrap(), &reference).is_some_and(|path| path.is_file())
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }
