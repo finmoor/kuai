@@ -142,25 +142,29 @@ impl Safe {
         }
     }
 
-    /// 叫 `plugin` 的插件（不管从哪来、还装没装着）存着的、编号以 `start` 开头的都删掉；空的是全部。
-    pub fn forget(&self, plugin: &str, start: &str) -> Result<()> {
+    /// 叫 `plugin` 的插件（不管从哪来、还装没装着）存着的、编号以 `start` 开头的都删掉；空的是全部。删到了的
+    /// 是真。
+    pub fn forget(&self, plugin: &str, start: &str) -> Result<bool> {
         let head = format!("{plugin}:");
         let hit = |name: &str| {
             (name.strip_prefix(&head))
                 .and_then(|rest| rest.split_once(':'))
                 .is_some_and(|(_, id)| id.starts_with(start))
         };
+        let mut found = false;
         for name in RING.names(&head).iter().filter(|name| hit(name)) {
             RING.forget(name)?;
+            found = true;
         }
         let mut inner = self.inner();
         let mut all = inner.all()?;
         let before = all.len();
         all.retain(|name, _| !hit(name));
-        match all.len() == before {
-            true => Ok(()),
-            false => inner.save(all),
+        if all.len() < before {
+            inner.save(all)?;
+            found = true;
         }
+        Ok(found)
     }
 
     /// 一份值（`what`：设置是 `setting`）合起来的样子：`kept` 是文件里的（或正在填的），密码类的从这里取。

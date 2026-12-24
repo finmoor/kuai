@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { askUser, dataDir, fail, load, pages, save, serve } = require("./kuai.js");
+const { askUser, dataDir, fail, load, log, pages, save, serve } = require("./kuai.js");
 const { Clock, TICK, csv, dayOf, names, shift, span, startOf } = require("./clock.js");
 
 const english = (by) => by?.lang === "en";
@@ -22,15 +22,24 @@ const clock = new Clock(
   ),
 );
 
+/** 存改过的几天。这一次存不了的（正被别的程序占着）留到下一次。 */
 function store() {
-  for (const day of clock.dirty) save(`${day}.json`, clock.days.get(day));
-  clock.dirty.clear();
+  for (const day of clock.dirty) {
+    try {
+      save(`${day}.json`, clock.days.get(day));
+    } catch (err) {
+      return log(err.message);
+    }
+    clock.dirty.delete(day);
+  }
 }
 
 function beat() {
   const now = Date.now();
   clock.tick(now);
-  for (const day of clock.expire(now)) fs.rmSync(path.join(dataDir(), `${day}.json`), { force: true });
+  for (const day of clock.expire(now)) {
+    for (const end of ["", ".bak", ".broken"]) fs.rmSync(path.join(dataDir(), `${day}.json${end}`), { force: true });
+  }
   store();
 }
 
@@ -67,9 +76,9 @@ function show(view) {
   if (!items.some(({ id }) => id === view.item)) view.item = `day/${dayOf(now)}`;
   const [kind, from] = view.item.split("/");
   const rows = clock.sum(from, kind === "week" ? shift(from, 6) : from);
-  const named = names(rows.map(({ repo }) => repo));
+  const named = names(rows.map(({ repo }) => repo), en);
   const line = (name, run, wait) => ({ cells: [name, span(run, en), span(wait, en)] });
-  const lines = rows.map(({ repo, run, wait }) => line(repo ? named.get(repo) : en ? "No repository" : "不在仓库中", run, wait));
+  const lines = rows.map(({ repo, run, wait }) => line(named.get(repo), run, wait));
   const add = (what) => rows.reduce((all, one) => all + one[what], 0);
   if (rows.length > 1) lines.push(line(en ? "Total" : "合计", add("run"), add("wait")));
   return {

@@ -3,12 +3,23 @@
 "use strict";
 
 const { askUser, codes, fail, load, pages, save, serve } = require("./kuai.js");
-const { Prompts, blanks, fill } = require("./prompts.js");
+const { MOST, Prompts, blanks, fill, literal } = require("./prompts.js");
 
 const PAGE = "prompts/prompts";
 
 const prompts = new Prompts(load("prompts.json", []));
-const store = () => save("prompts.json", prompts.items);
+let kept = JSON.stringify(prompts.items);
+
+/** 存下。存不了的退回原来的样子：报了错的不能过一会儿又冒出来。 */
+function store() {
+  try {
+    save("prompts.json", prompts.items);
+    kept = JSON.stringify(prompts.items);
+  } catch (err) {
+    prompts.items = JSON.parse(kept);
+    throw err;
+  }
+}
 
 const english = (by) => by?.lang === "en";
 const line = (text) => text.replace(/\s+/g, " ").trim();
@@ -34,15 +45,19 @@ async function edit(by, title, was) {
           label: en ? "Prompt" : "内容",
           required: true,
           multiline: true,
-          hint: en ? "Write {{name}} or {{name=default}} for the parts to fill in before inserting." : "插入前要填写的部分写成 {{名称}} 或 {{名称=默认值}}。",
+          hint: en
+            ? "Write {{name}} or {{name=default}} for the parts to fill in before inserting, and \\{{ for a literal {{."
+            : "插入前要填写的部分写成 {{名称}} 或 {{名称=默认值}}；{{ 要原样保留的，写成 \\{{。",
         },
       ],
       values,
       errors,
       confirm: en ? "Save" : "保存",
     });
-    if (!prompts.taken(values.name, was.id)) break;
-    errors = { name: en ? "Another prompt has this name" : "已有同名的提示词" };
+    errors = {};
+    if (prompts.taken(values.name, was.id)) errors.name = en ? "Another prompt has this name" : "已有同名的提示词";
+    if (blanks(values.text).length > MOST) errors.text = en ? `No more than ${MOST} parts to fill in` : `要填写的部分最多 ${MOST} 处`;
+    if (!Object.keys(errors).length) break;
   }
   prompts.put({ ...values, id: was.id });
   store();
@@ -62,7 +77,7 @@ const board = pages({
                 columns: [{ name: en ? "Name" : "名称" }, { name: en ? "Prompt" : "内容" }, { name: en ? "Uses" : "使用次数", align: "right" }],
                 rows: all.map((one) => ({
                   id: one.id,
-                  cells: [one.name, line(one.text).slice(0, 200), String(one.used)],
+                  cells: [one.name, [...line(one.text)].slice(0, 200).join(""), String(one.used)],
                   buttons: [
                     { id: "copy", text: en ? "Copy" : "复制" },
                     { id: "edit", text: en ? "Edit…" : "修改…" },
@@ -140,7 +155,7 @@ async function insert({ target, by }) {
 async function keep({ target, by }) {
   const en = english(by);
   if (target.cut) throw fail("此消息过长，无法存为提示词", { en: "This message is too long to save as a prompt" });
-  await edit(by, en ? "Save as prompt" : "存为提示词", { text: target.text });
+  await edit(by, en ? "Save as prompt" : "存为提示词", { text: literal(target.text) });
   await board.refresh();
   return { message: en ? "Prompt saved" : "已存为提示词" };
 }

@@ -20,7 +20,7 @@ use fr_core::i18n::tr;
 use fr_core::offers::{self, Offer, What};
 use fr_core::plugins as api;
 use fr_core::tf;
-use fr_plugin::manifest::{Group, HostsDef, Manifest, Os, fits};
+use fr_plugin::manifest::{Group, HostsDef, Manifest, Os, fits, valid_name};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::Agent;
 use fr_plugin::version::Version;
@@ -458,6 +458,14 @@ impl Plugins {
     /// 装着这个插件（随 Kuai 提供的也算）。
     pub fn installed(&self, name: &str) -> bool {
         self.find(name).is_some() || self.store.one(name).is_some()
+    }
+
+    /// 插件现在是什么样；没装着的是 None。随 Kuai 提供的一直启用着。
+    pub fn state(&self, name: &str) -> Option<api::State> {
+        match self.is_builtin(name) {
+            true => Some(api::State::Enabled),
+            false => self.store.one(name).map(|found| found.state),
+        }
     }
 
     /// 插件自己的设置有哪几样。
@@ -1385,13 +1393,37 @@ impl Plugins {
         Ok(name)
     }
 
-    /// `data`：它保存的数据、填的设置（里面有口令、令牌）一起删。
+    /// 早就卸载了的 `name`：删掉那时留下的设置、密码、数据。
+    fn clear(&self, name: &str) -> Result<(), String> {
+        let dir = (self.store.data_dir(name)).filter(|dir| valid_name(name) && dir.is_dir());
+        let said = |err: anyhow::Error| format!("{err:#}");
+        let secrets = self.safe.forget(name, "").map_err(said)?;
+        let mut settings = self.settings.locked();
+        let kept = settings.get().contains_key(name);
+        if kept {
+            (settings.change(|all| drop(all.remove(name)))).map_err(said)?;
+        }
+        drop(settings);
+        if !(secrets || kept || dir.is_some()) {
+            return Err(tf!("插件「{name}」未安装，也没有留下设置和数据", name));
+        }
+        if let Some(dir) = dir {
+            super::tree::remove(&dir);
+        }
+        self.forges.dropped(name);
+        Ok(())
+    }
+
+    /// `data`：它保存的数据、填的设置（里面有口令、令牌）一起删；已经卸载了的，删留下的那些。
     pub fn remove(&self, name: &str, data: bool) -> Result<(), String> {
+        if data && self.store.one(name).is_none() && !self.is_builtin(name) {
+            return self.clear(name);
+        }
         let owner = self.store.owner(name);
         let rest = || {
             let mut settings = self.settings.locked();
             let done = match data {
-                true => (self.safe.forget(name, "")).and_then(|()| {
+                true => (self.safe.forget(name, "")).and_then(|_| {
                     match settings.get().contains_key(name) {
                         true => settings.change(|all| drop(all.remove(name))),
                         false => Ok(()),

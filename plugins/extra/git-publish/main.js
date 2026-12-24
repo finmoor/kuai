@@ -38,10 +38,13 @@ async function remoteOf({ ask, git }, branch) {
   throw all.length === 0 ? fail("仓库没有远程，无法推送", { en: "The repository has no remote to push to" }) : fail("仓库有多个远程，请设置 remote.pushDefault", { en: "The repository has several remotes; set remote.pushDefault" });
 }
 
-/** 远程的默认分支；本地没记着的是空的。 */
-async function defaultOf({ ask }, remote) {
+/** 远程的默认分支：本地没记着的问远程，问不到的看有没有 `main`、`master`；都没有是空的。 */
+async function defaultOf({ ask }, remote, signal) {
   const head = (await ask(["symbolic-ref", "--short", "-q", `refs/remotes/${remote}/HEAD`])).stdout.trim();
   if (head) return head.slice(remote.length + 1);
+  const said = await ask(["ls-remote", "--symref", remote, "HEAD"]).catch(() => signal.throwIfAborted());
+  const found = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(said?.stdout ?? "")?.[1];
+  if (found) return found;
   for (const name of ["main", "master"]) {
     if ((await ask(["show-ref", "--verify", "--quiet", `refs/remotes/${remote}/${name}`])).code === 0) return name;
   }
@@ -98,8 +101,12 @@ serve({
     const branch = (await ask(["symbolic-ref", "--short", "-q", "HEAD"])).stdout.trim();
     if (!branch) throw fail("当前未检出分支，无法推送", { en: "No branch is checked out, nothing to push" });
     const remote = await remoteOf(all, branch);
-    const home = await defaultOf(all, remote);
+    const home = await defaultOf(all, remote, signal);
     const target = values.target || home;
+    // 不在新建的工作树里，说不准现在是不是就在主分支上：不替用户提交、推送
+    if (!target && !at.base) {
+      throw fail(`无法确定 ${remote} 的默认分支，请填写「目标分支」`, { en: `Cannot tell the default branch of ${remote}; fill in "Target branch"` });
+    }
     // 直接推到主分支上就没有合并请求了，也不该替用户这么做
     if ([target, home].includes(branch)) {
       throw fail(`不能直接提交到 ${branch}，请在「运行前」添加「新建工作树」`, { en: `Cannot commit directly to ${branch}; add "New worktree" to the steps before the run` });

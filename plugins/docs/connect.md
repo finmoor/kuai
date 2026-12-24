@@ -98,7 +98,7 @@ if (process.env.TARGET) {
 
 ### `connect.test`
 
-连得上吗。`kuai ssh host test` 和表单的「测试连接」用。
+连得上吗。`kuai ssh host test` 和表单的「测试连接」用。可以不做：那里写「此连接方式不支持测试连接」。
 
 ```json
 {"jsonrpc": "2.0", "id": 2, "method": "connect.test", "params": {
@@ -289,6 +289,7 @@ const { serve, webPage } = require("./kuai.js");
 
 const pages = new Map();
 serve({
+  "connect.test": async ({ values }, { signal }) => ({ message: `HTTP ${(await fetch(values.url, { signal })).status}` }),
   "connect.open": async ({ key, values }) => {
     const page = await webPage(async (req, res) => {
       res.setHeader("Content-Type", "text/html; charset=utf-8");

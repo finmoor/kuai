@@ -11,6 +11,8 @@ pub(super) fn claude(home: &Home) -> String {
     std::fs::copy(&home.exe, &exe).unwrap();
     let config = json!({"env": {"CLAUDE_CONFIG_DIR": home.dir.join("fake/config")}});
     let settings = home.write("fake/settings.json", &config.to_string());
+    // 信任记在主目录的这一份里
+    home.write(".claude.json", "{}");
     format!("{} fake-claude --settings {settings}", exe.display())
 }
 
@@ -63,6 +65,10 @@ fn 自动回答_写明的照规则_没写明的等人_逐条记下() {
             "- rm -rf dist"
         ]
     );
+    // 替它信任了运行目录：记在测试自己的主目录里
+    let trusted = std::fs::read_to_string(home.dir.join(".claude.json")).unwrap();
+    assert!(trusted.contains("hasTrustDialogAccepted"), "{trusted}");
+    assert_eq!(run["reason"], Value::Null, "{run}");
     let answered = run["answered"].as_array().unwrap();
     let noted: Vec<(&str, &str)> = (answered.iter())
         .map(|one| (one["asked"].as_str().unwrap(), one["do"].as_str().unwrap()))
@@ -133,7 +139,7 @@ fn 等人回答有时限_到了结束这次_照规则重试() {
     assert!(shown.contains("重试 1 次，间隔 1 秒"), "{shown}");
     let first = work.start("发布");
     let waiting = home.wait("在等人回答", || {
-        Some(work.run(&first)).filter(|run| run["deadline"].is_u64())
+        Some(work.run(&first)).filter(|run| run["deadline"].is_string())
     });
     assert_eq!(waiting["asked"], "运行 make deploy");
     assert!(home.kuai(&["task", "runs"]).contains("等待回答 · "));
@@ -189,9 +195,9 @@ fn 额度用完_重置以后接着跑_或者结束() {
     work.add("更新", &["--command", &command, "--prompt", "full"]);
     let id = work.start("更新");
     let run = home.wait("查到什么时候重置", || {
-        Some(work.run(&id)).filter(|run| run["limit"]["resets"].is_u64())
+        Some(work.run(&id)).filter(|run| run["limit"]["resets"].is_string())
     });
-    assert_eq!(run["limit"]["resets"], resets);
+    assert_eq!(run["limit"]["resets"], stamp);
     assert!(run["end"].is_null() && run["ended"].is_null());
     assert!(home.kuai(&["task", "runs"]).contains("等待额度重置 · "));
     // 换成新程序照样等

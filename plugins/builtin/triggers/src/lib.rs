@@ -154,6 +154,7 @@ impl Agent for Triggers {
         Initialized {
             protocol: fr_plugin::PROTOCOL,
             lanes: Lanes::default(),
+            methods: None,
         }
     }
 

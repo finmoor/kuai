@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
 
-const { codes, fail, load, notify, save, serve, webPage, webSocket } = require("./kuai.js");
+const { codes, fail, load, log, notify, save, serve, webPage, webSocket } = require("./kuai.js");
 const { dial, test, why } = require("./vnc.js");
 
 const PAGE = path.join(__dirname, "page");
@@ -111,8 +111,14 @@ async function show(key, to, lang, line) {
       let size = 0;
       req.on("data", (part) => ((size += part.length) > 65536 ? req.destroy() : parts.push(part)));
       return req.on("end", () => {
-        res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify(judge(Buffer.concat(parts), where === "trust")));
+        try {
+          const answer = JSON.stringify(judge(Buffer.concat(parts), where === "trust"));
+          res.setHeader("Content-Type", "application/json").end(answer);
+        } catch (err) {
+          // 记着的公钥读不了：不当成头一次连，也不为这个退出
+          log(err.message);
+          res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" }).end(zh ? err.message : (err.en ?? err.message));
+        }
       });
     }
     res.setHeader("Cache-Control", "no-store");

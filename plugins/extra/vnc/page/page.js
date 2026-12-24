@@ -177,8 +177,15 @@ $("login").addEventListener("submit", (event) => {
 async function verify(now, key) {
   asking = true;
   const body = new Uint8Array(key);
-  const { fingerprint, known, changed } = await fetch("key", { method: "POST", body }).then((got) => got.json());
+  const got = await fetch("key", { method: "POST", body });
+  const said = got.ok ? await got.json() : await got.text();
   if (rfb !== now) return;
+  // 记着的公钥读不了：说清楚，不当成头一次连
+  if (!got.ok) {
+    drop();
+    return card({ title: say("failed", { name }), text: said, act: { text: say("retry"), run: connect } });
+  }
+  const { fingerprint, known, changed } = said;
   const accept = () => {
     asking = false;
     card({ title: say("connecting", { name }), busy: true });

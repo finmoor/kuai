@@ -56,7 +56,8 @@ serve({
     if (target.kind === "repo") return { copy: web };
     const commit = await git("rev-parse", "HEAD");
     const dir = await git("rev-parse", "--show-prefix");
-    return { copy: `${web}/blob/${commit}/${encodeURI(dir + path.basename(target.path))}` };
+    const at = (dir + path.basename(target.path)).split("/").map(encodeURIComponent).join("/");
+    return { copy: `${web}/blob/${commit}/${at}` };
   },
 });
 ```

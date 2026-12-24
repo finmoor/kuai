@@ -50,6 +50,16 @@ test("隔得比心跳久的那段不算：睡着了、停过；时钟往回拨�
   assert.equal(clock.sum("2026-12-23", "2026-12-23")[0].run, run);
 });
 
+test("重新起来后给的那一遍不加时间；目录读不了的算不在仓库里，后面的照收", () => {
+  const clock = new Clock();
+  for (const n of [0, 1, 2, 3]) clock.take({ ...event("running", at("10:00:00") + n * 80_000, `t${n}`), first: true }, at("10:10:00"), "/app");
+  assert.deepEqual(clock.sum("2026-12-23", "2026-12-23"), []);
+  clock.tick(at("10:10:30"));
+  assert.equal(clock.sum("2026-12-23", "2026-12-23")[0].run, 4 * TICK);
+  assert.equal(repoOf(path.join(__filename, "none")), repoOf(__dirname));
+  assert.deepEqual([repoOf("\0"), repoOf(undefined)], ["", ""]);
+});
+
 test("跨零点的分到两天；一年以前的去掉", () => {
   const clock = new Clock({ "2025-12-01": { "/old": [1, 1] }, "2025-12-22": { "/old": [1, 1] } });
   clock.take(event("running", at("23:59:40")), at("23:59:40"), "/app");
@@ -64,9 +74,9 @@ test("跨零点的分到两天；一年以前的去掉", () => {
 test("写出来的样子", () => {
   assert.deepEqual([0, 20_000, 60_000, 3_600_000, 12_000_000].map((ms) => span(ms, false)), ["—", "不到 1 分钟", "1 分钟", "1 小时", "3 小时 20 分钟"]);
   assert.equal(span(12_000_000, true), "3h 20m");
-  assert.deepEqual([...names(["/a/web", "/b/web", "/c/api", ""]).values()], ["a/web", "b/web", "api", ""]);
+  assert.deepEqual([...names(["/a/web", "/b/web", "/c/api", ""]).values()], ["a/web", "b/web", "api", "不在仓库中"]);
   const clock = new Clock({ "2026-12-22": { '/a/"x",y': [90_000, 0], "": [0, 60_000] }, "2026-12-20": { "/a/z": [1, 1] } });
-  assert.equal(csv(clock, "2026-12-21", "2026-12-23", false), '\ufeff日期,仓库,路径,工作（分钟）,等待（分钟）\r\n2026-12-22,"""x"",y","/a/""x"",y",1.5,0\r\n2026-12-22,,,0,1\r\n');
+  assert.equal(csv(clock, "2026-12-21", "2026-12-23", false), '\ufeff日期,仓库,路径,工作（分钟）,等待（分钟）\r\n2026-12-22,"""x"",y","/a/""x"",y",1.5,0\r\n2026-12-22,不在仓库中,,0,1\r\n');
 });
 
 test("收下状态，存成一天一个文件，看得到，导得出；重起以后接着加", async () => {

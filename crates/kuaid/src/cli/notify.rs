@@ -80,7 +80,23 @@ pub fn notify(ctx: &Ctx, cmd: NotifyCmd) -> Result<()> {
             done(ctx, &after, tf!("已更新通知渠道 {id}", id = id.as_str()))
         }
         NotifyCmd::Remove { id } => {
-            find(&board, &id)?;
+            let one = find(&board, &id)?;
+            let kind = (board.channel(&one.plugin, &one.channel))
+                .map_or(one.channel.clone(), |channel| channel.name.clone());
+            let impact = [match one.name.is_empty() {
+                true => tf!(
+                    "将删除通知渠道 {id}（{kind}）和它存着的密码。",
+                    id = id.as_str(),
+                    kind
+                ),
+                false => tf!(
+                    "将删除通知渠道 {id}（{kind}「{name}」）和它存着的密码。",
+                    id = id.as_str(),
+                    kind,
+                    name = one.name.as_str()
+                ),
+            }];
+            out::confirm(ctx, &impact, tr("确认删除？"))?;
             let after: Board = client.call_as(m::REMOVE, json!({ "id": id }))?;
             done(ctx, &after, tf!("已删除通知渠道 {id}", id = id.as_str()))
         }

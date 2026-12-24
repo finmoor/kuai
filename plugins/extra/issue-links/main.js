@@ -5,7 +5,7 @@ const { fail, run, serve } = require("./kuai.js");
 
 async function open({ text, cwd }, { signal }) {
   if (!cwd) throw fail("不知道是哪个仓库", { en: "Cannot tell which repository this is" });
-  const args = ["log", "-1", "--format=%H%n%s%n%an, %ad", "--date=short", `${text}^{commit}`, "--"];
+  const args = ["log", "-1", "--no-show-signature", "--format=%H%n%s%n%an, %ad", "--date=short", `${text}^{commit}`, "--"];
   const { code, stdout, stderr } = await run("git", ["-C", cwd, ...args], { signal, env: { LC_ALL: "C" } });
   if (code !== 0) {
     if (/not a git repository/i.test(stderr)) throw fail("不在 Git 仓库中", { en: "Not in a Git repository" });

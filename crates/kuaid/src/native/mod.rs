@@ -871,6 +871,10 @@ impl Native {
     /// 没起来，程序最后写的是 `why`：各端留在对话里，第一句话还排着，等人点「重新启动」。`keys`：这时人在终端里
     /// 敲过几次键。
     pub fn fell(&self, term: &str, why: String, keys: u64) {
+        let session = self.0.terms.get().and_then(|terms| terms.get(term));
+        if let Some(wrapped) = session.and_then(|session| session.wrapped()) {
+            self.0.wraps.fell(&wrapped.key);
+        }
         self.expecting(term, |entry| {
             (entry.failed, entry.keys) = (Some(why), keys);
             (entry.slow, entry.wait) = (false, None);

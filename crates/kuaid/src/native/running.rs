@@ -233,8 +233,8 @@ impl Running {
         let answer = (peer.call("initialize", json!(init), HANDSHAKE))
             .and_then(|value| rpc::answer::<Initialized>("initialize", value))
             .map_err(|err| host.clean(err));
-        let lanes = match answer {
-            Ok(answer) if answer.protocol == fr_plugin::PROTOCOL => answer.lanes,
+        let (lanes, methods) = match answer {
+            Ok(answer) if answer.protocol == fr_plugin::PROTOCOL => (answer.lanes, answer.methods),
             Ok(answer) => {
                 stop(child);
                 return Err(both(|| {
@@ -256,6 +256,9 @@ impl Running {
         };
         crate::daemon::log(&format!("agent 实现 {} 起来了", manifest.label()));
         (host.trace).note(|| tf!("已启动：{plugin}", plugin = manifest.label()));
+        for method in super::lint::unmet(manifest, methods.as_deref()) {
+            (host.trace).note(|| method.say());
+        }
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Ok(Arc::new(Running {
             label: manifest.label(),
@@ -542,12 +545,12 @@ fn incoming(peer: &Arc<Peer>, inbox: &Inbox, host: &Arc<Host>, incoming: Incomin
                 crate::daemon::log(&format!("[{}] {text}", host.plugin));
             }
             "host.progress" => {
-                if let Ok(progress) = serde_json::from_value(params) {
+                if let Ok(progress) = rpc::read(params) {
                     host.progress(progress);
                 }
             }
             "connect.state" => {
-                if let Ok(ConnectState { key, state, text }) = serde_json::from_value(params) {
+                if let Ok(ConnectState { key, state, text }) = rpc::read(params) {
                     host.opens.state(&host.plugin, &key, state, text);
                 }
             }
@@ -578,8 +581,8 @@ fn incoming(peer: &Arc<Peer>, inbox: &Inbox, host: &Arc<Host>, incoming: Incomin
             }
             "trigger.fired" | "trigger.state" => {
                 let news = match method.as_str() {
-                    "trigger.fired" => serde_json::from_value(params).map(TriggerNews::Fired),
-                    _ => serde_json::from_value(params).map(TriggerNews::State),
+                    "trigger.fired" => rpc::read(params).map(TriggerNews::Fired),
+                    _ => rpc::read(params).map(TriggerNews::State),
                 };
                 if let Ok(news) = news {
                     (inbox.triggers.lock().unwrap_or_else(|e| e.into_inner())).push(news);
@@ -907,6 +910,44 @@ fn spawn_builtin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 协议文档里的时限表和代码一样() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/docs/protocol.md");
+        let text = std::fs::read_to_string(file).unwrap().replace("\r\n", "\n");
+        let table = text.split_once("\n## 时限\n").unwrap().1;
+        let table = table.split_once("\n## ").unwrap().0;
+        let mut listed = std::collections::BTreeMap::new();
+        for row in table.lines().filter(|line| line.starts_with("| `")) {
+            let cells: Vec<&str> = row.trim_matches('|').split(" | ").map(str::trim).collect();
+            for name in cells[0].split('`').skip(1).step_by(2) {
+                if fr_plugin::shape::from_kuaid(name).is_some() {
+                    listed.insert(name.to_string(), cells[1].to_string());
+                }
+            }
+        }
+        for method in fr_plugin::shape::FROM_KUAID {
+            let said = match limit(method.name, &Value::Null) {
+                Limit::Still(span) => format!("{} 秒没报", span.as_secs()),
+                // 测试时放宽了
+                Limit::Total(_) if method.name == "view" => "1 秒".to_string(),
+                Limit::Total(span) if span == Duration::from_secs(60) => {
+                    assert!(!listed.contains_key(method.name), "{}", method.name);
+                    continue;
+                }
+                Limit::Total(span) if span >= Duration::from_secs(300) => {
+                    format!("{} 分钟", span.as_secs() / 60)
+                }
+                Limit::Total(span) => format!("{} 秒", span.as_secs()),
+            };
+            let shown = listed.get(method.name).map_or("", String::as_str);
+            assert!(
+                shown.starts_with(&said),
+                "{}：{said}，文档写的是 {shown}",
+                method.name
+            );
+        }
+    }
 
     #[test]
     fn 找_python_写的名字没有就试别的() {

@@ -131,8 +131,13 @@ pub fn confirm(ctx: &Ctx, impact: &[String], question: &str) -> Result<()> {
     }
     let mut err = std::io::stderr().lock();
     if !can_ask() {
-        // 没人答也把影响列出来：加 `--yes` 之前看得到。`--json` 的标准错误是给程序读的
-        for line in impact.iter().filter(|_| !ctx.json) {
+        // 没人答也把影响列出来（没有要列的写要问的那句）：加 `--yes` 之前看得到。`--json` 的标准错误是给程序读的
+        let asked = [question.to_string()];
+        let shown = match impact.is_empty() {
+            true => &asked[..],
+            false => impact,
+        };
+        for line in shown.iter().filter(|_| !ctx.json) {
             let _ = writeln!(err, "{line}");
         }
         return Err(usage(tr("此操作需要确认。请使用 --yes。")));
@@ -656,19 +661,52 @@ pub fn rfc3339(secs: u64) -> String {
     )
 }
 
-/// JSON 里 1970 年以来的秒数、毫秒数换成 RFC 3339（`fields` 是秒，`millis` 是毫秒），0 和空的不动。
+/// 同 [`rfc3339`]，带上毫秒。
+pub fn rfc3339_millis(millis: u64) -> String {
+    let text = rfc3339(millis / 1000);
+    format!("{}.{:03}Z", text.trim_end_matches('Z'), millis % 1000)
+}
+
+/// JSON 里 1970 年以来的秒数、毫秒数换成 RFC 3339（`secs` 是秒，`millis` 是毫秒），0 和空的不动。里面的写成
+/// 路径：`slept.at`，列表里每一项的写 `steps[].started`，按编号记着时刻的写 `recent{}`。
 pub fn times(value: &mut Value, secs: &[&str], millis: &[&str]) {
-    let Some(object) = value.as_object_mut() else {
-        return;
-    };
-    for (names, scale) in [(secs, 1), (millis, 1000)] {
-        for name in names {
-            if let Some(field) = object.get_mut(*name)
-                && let Some(n) = field.as_u64().filter(|n| *n > 0)
-            {
-                *field = Value::String(rfc3339(n / scale));
-            }
+    fn stamp(value: &mut Value, scale: u64) {
+        if let Some(n) = value.as_u64().filter(|n| *n > 0) {
+            *value = Value::String(rfc3339(n / scale));
         }
+    }
+    fn change(value: &mut Value, path: &str, scale: u64) {
+        let (name, rest) = path.split_once('.').unwrap_or((path, ""));
+        let (list, map) = (name.strip_suffix("[]"), name.strip_suffix("{}"));
+        let Some(field) = value.get_mut(list.or(map).unwrap_or(name)) else {
+            return;
+        };
+        if list.is_some() {
+            for one in field.as_array_mut().into_iter().flatten() {
+                change(one, rest, scale);
+            }
+        } else if map.is_some() {
+            let map = field.as_object_mut().into_iter();
+            map.flat_map(|map| map.values_mut())
+                .for_each(|one| stamp(one, scale));
+        } else if rest.is_empty() {
+            stamp(field, scale);
+        } else {
+            change(field, rest, scale);
+        }
+    }
+    for (paths, scale) in [(secs, 1), (millis, 1000)] {
+        for path in paths {
+            change(value, path, scale);
+        }
+    }
+}
+
+/// 要写进 `path`：已经有这个文件的先问要不要覆盖。
+pub fn overwrite(ctx: &Ctx, path: &std::path::Path) -> Result<()> {
+    match path.exists() {
+        true => confirm(ctx, &[], &tf!("覆盖 {path}？", path = path.display())),
+        false => Ok(()),
     }
 }
 
@@ -759,6 +797,8 @@ pub fn parse_since(text: &str) -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -812,6 +852,33 @@ mod tests {
     fn 时间写成_rfc3339() {
         assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
         assert_eq!(rfc3339(1_765_100_000), "2025-12-07T09:33:20Z");
+        assert_eq!(
+            rfc3339_millis(1_765_100_000_042),
+            "2025-12-07T09:33:20.042Z"
+        );
+        let mut value = serde_json::json!({
+            "at": 1_765_100_000_u64, "none": null, "zero": 0,
+            "slept": { "at": 1_765_100_000_u64 },
+            "steps": [{ "started": 1_765_100_000_u64 }, { "name": "x" }],
+            "wait": { "since": 1_765_100_000_042_u64 },
+        });
+        let secs = [
+            "at",
+            "none",
+            "zero",
+            "gone.at",
+            "slept.at",
+            "steps[].started",
+        ];
+        times(&mut value, &secs, &["wait.since", "at.x"]);
+        let at = "2025-12-07T09:33:20Z";
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "at": at, "none": null, "zero": 0, "slept": { "at": at },
+                "steps": [{ "started": at }, { "name": "x" }], "wait": { "since": at },
+            })
+        );
         let mut value = serde_json::json!({ "ended": 1_765_100_000_u64, "at": 1_765_100_000_000_u64, "created": 0 });
         times(&mut value, &["ended", "created"], &["at"]);
         assert_eq!(value["ended"], "2025-12-07T09:33:20Z");
@@ -828,6 +895,26 @@ mod tests {
         assert!(parse_since("2026-12-07 09:00").is_ok());
         assert!(parse_since("2026-12-07").is_ok());
         assert!(parse_since("昨天").is_err());
+    }
+
+    #[test]
+    fn 结构里的时刻换成_rfc_3339() {
+        let mut value = json!({
+            "at": 1_765_100_000, "none": 0, "slept": { "at": 1_765_100_000 },
+            "steps": [{ "started": 1_765_100_000_500_u64 }, {}],
+            "recent": { "a.b": 1_765_100_000 },
+        });
+        times(
+            &mut value,
+            &["at", "none", "slept.at", "recent{}", "gone.at"],
+            &["steps[].started"],
+        );
+        let at = "2025-12-07T09:33:20Z";
+        let want = json!({
+            "at": at, "none": 0, "slept": { "at": at },
+            "steps": [{ "started": at }, {}], "recent": { "a.b": at },
+        });
+        assert_eq!(value, want);
     }
 
     #[test]

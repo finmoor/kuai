@@ -12,7 +12,18 @@ const ALL = "all";
 const LOOSE = "loose";
 
 const list = new List(load("list.json", []));
-const store = () => save("list.json", list.items);
+let kept = JSON.stringify(list.items);
+
+/** 存下。存不了的退回原来的样子：报了错的不能过一会儿又冒出来。 */
+function store() {
+  try {
+    save("list.json", list.items);
+    kept = JSON.stringify(list.items);
+  } catch (err) {
+    list.items = JSON.parse(kept);
+    throw err;
+  }
+}
 
 const english = (by) => by?.lang === "en";
 const field = (en, more = {}) => ({

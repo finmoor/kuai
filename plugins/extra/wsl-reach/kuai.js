@@ -9,7 +9,7 @@
 //   });
 "use strict";
 
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -76,8 +76,15 @@ function log(...parts) {
   console.error(...parts);
 }
 
+/** 写成一行。切断了的表情（半个代理对）不是合法的 JSON 文字，整条都会作废：换成 U+FFFD。 */
+function encode(message) {
+  const text = JSON.stringify(message);
+  // 成对的原样写，写成 `\ud83d` 的只有半个的
+  return text.includes("\\ud") ? text.replace(/\\(ud[89a-f][0-9a-f]{2}|[^])/g, (all, what) => (what.length > 1 ? "\\ufffd" : all)) : text;
+}
+
 function send(message) {
-  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  process.stdout.write(`${encode({ jsonrpc: "2.0", ...message })}\n`);
 }
 
 /** 给 kuaid 发一条通知，不等回答。 */
@@ -322,9 +329,27 @@ function batch(file, args) {
   return [process.env.ComSpec ?? "cmd.exe", ["/d", "/v:off", "/s", "/c", `"${words.join(" ")}"`]];
 }
 
-/** 结束一个程序。Windows 上连它起的一起：结束了 cmd.exe，它起的那个还在。 */
+/** `pid` 起的程序，一层层往下。没有 `ps` 的是空的。 */
+function under(pid) {
+  const listed = spawnSync("ps", ["-A", "-o", "pid=", "-o", "ppid="], { encoding: "utf8" }).stdout ?? "";
+  const pairs = listed.split("\n").map((line) => line.trim().split(/\s+/).map(Number));
+  const found = [pid];
+  for (const parent of found) found.push(...pairs.filter((pair) => pair[1] === parent).map(([child]) => child));
+  return found.slice(1);
+}
+
+/** 结束一个程序和它起的：只结束 cmd.exe、`sh -c`，它起的那个还在。 */
 function end(child) {
-  if (process.platform !== "win32") return child.kill();
+  if (process.platform !== "win32") {
+    for (const pid of [child.pid, ...under(child.pid)]) {
+      try {
+        process.kill(pid);
+      } catch {
+        // 已经退出了
+      }
+    }
+    return;
+  }
   const taskkill = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
   spawn(taskkill, ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" }).on("error", () => child.kill());
 }
@@ -503,21 +528,72 @@ function dataDir() {
   return dir;
 }
 
-/** 读数据目录里的一个 JSON 文件；没有、读不了是 `fallback`。 */
-function load(name, fallback) {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(dataDir(), name), "utf8"));
-  } catch {
-    return fallback;
+/** 文件正被别的程序占着（杀毒、同步盘、备份）的，隔一会儿再试，最多约 1 秒。 */
+function patient(work) {
+  for (let left = 20; ; left--) {
+    try {
+      return work();
+    } catch (err) {
+      if (left === 0 || !["EPERM", "EACCES", "EBUSY"].includes(err.code)) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
   }
 }
 
-/** 存成数据目录里的一个 JSON 文件。先写到旁边再换上去：写到一半被结束，原来的还在。 */
+/**
+ * 读数据目录里的一个 JSON 文件，没有的是 `fallback`。内容坏了的（写到一半断电）改名成 `.broken` 留着，用上一份
+ * （`.bak`）。读不了的抛错：当成没有的话，下次 `save` 就把原来的盖掉了。
+ */
+function load(name, fallback) {
+  const file = path.join(dataDir(), name);
+  const read = () => {
+    try {
+      return patient(() => fs.readFileSync(file, "utf8"));
+    } catch (err) {
+      if (err.code === "ENOENT") return null;
+      throw fail(`无法读取 ${file}：${err.message}`, { en: `Cannot read ${file}: ${err.message}` });
+    }
+  };
+  for (let text = read(); text !== null; text = read()) {
+    try {
+      return JSON.parse(text);
+    } catch (err) {
+      log(`${file} 已损坏，改名为 ${name}.broken：${err.message}`);
+      patient(() => fs.renameSync(file, `${file}.broken`));
+      // 上一份也坏了的，下一圈读出来再看；用过就没有了，不会一直转
+      if (fs.existsSync(`${file}.bak`)) patient(() => fs.renameSync(`${file}.bak`, file));
+    }
+  }
+  return fallback;
+}
+
+/** 存成数据目录里的一个 JSON 文件，上一份留成 `.bak`。先写到旁边再换上去：写到一半被结束，原来的还在。 */
 function save(name, value) {
   const file = path.join(dataDir(), name);
   const next = `${file}.new`;
-  fs.writeFileSync(next, JSON.stringify(value), { mode: 0o600 });
-  fs.renameSync(next, file);
+  const text = JSON.stringify(value);
+  const write = () => {
+    const out = fs.openSync(next, "w", 0o600);
+    try {
+      fs.writeFileSync(out, text);
+      // 真写到盘上了再换：不然断电以后可能只剩个空文件
+      fs.fsyncSync(out);
+    } finally {
+      fs.closeSync(out);
+    }
+  };
+  try {
+    patient(write);
+    try {
+      patient(() => fs.copyFileSync(file, `${file}.bak`));
+    } catch (err) {
+      // 头一次存还没有上一份；别的只是少留一份，照样存
+      if (err.code !== "ENOENT") log(`无法写入 ${file}.bak：${err.message}`);
+    }
+    patient(() => fs.renameSync(next, file));
+  } catch (err) {
+    throw fail(`无法写入 ${file}：${err.message}`, { en: `Cannot write ${file}: ${err.message}` });
+  }
 }
 
 /** 错误写成协议的样子。不是 `fail` 出来的把堆栈写进日志。 */
@@ -548,7 +624,7 @@ function serve(methods, { start, on = {}, closing, lanes } = {}) {
   const initialize = async (params) => {
     Object.assign(settings, params.settings);
     await start?.(params);
-    return { protocol: PROTOCOL, ...(lanes ? { lanes } : {}) };
+    return { protocol: PROTOCOL, methods: Object.keys(methods), ...(lanes ? { lanes } : {}) };
   };
 
   const answer = async (id, method, params) => {

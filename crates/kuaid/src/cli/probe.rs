@@ -35,7 +35,7 @@ pub fn check(ctx: &Ctx, dir: &str) -> Result<()> {
     let dir = PathBuf::from(absolute(dir));
     let manifest = crate::native::read_manifest(&dir).map_err(out::failed)?;
     let digest = crate::native::digest(&dir).map_err(out::failed)?;
-    let mistakes = crate::native::lint::wrong(&dir, &manifest);
+    let mut mistakes = crate::native::lint::wrong(&dir, &manifest);
     let mut lines = vec![tf!(
         "清单：{name} {version}",
         name = manifest.name.as_str(),
@@ -52,7 +52,9 @@ pub fn check(ctx: &Ctx, dir: &str) -> Result<()> {
     let undeclared = crate::native::lint::undeclared(&dir, &manifest);
     lines.extend(undeclared.iter().cloned());
     if !manifest.runnable() {
-        return Err(out::failed(tr("清单未写明如何运行（run）")));
+        // `run` 写错了地方、写错了名字的，上面已经找出来了
+        mistakes.insert(0, tr("清单未写明如何运行（run）").to_string());
+        return Err(out::failed(mistakes.join("\n")));
     }
     let samples = samples(&dir);
     let wrong = match manifest.run.is_empty() {
@@ -64,8 +66,10 @@ pub fn check(ctx: &Ctx, dir: &str) -> Result<()> {
             let probe = Probe::start(&manifest, &dir, |_, _| {}).map_err(out::failed)?;
             // 照没填过设置的样子起：清单里的默认值
             let settings = form::filled(&manifest.settings, &form::Values::new());
-            probe.handshake(settings).map_err(out::failed)?;
+            let answer = probe.handshake(settings).map_err(out::failed)?;
             lines.push(tr("握手：通过").to_string());
+            let unmet = crate::native::lint::unmet(&manifest, answer.methods.as_deref());
+            mistakes.extend(unmet.iter().map(|one| one.say()));
             probe.views(&samples)
         }
     };
@@ -407,7 +411,7 @@ impl Probe {
     }
 
     /// 握手、发一次心跳等它回。
-    fn handshake(&self, settings: form::Values) -> std::result::Result<(), String> {
+    fn handshake(&self, settings: form::Values) -> std::result::Result<Initialized, String> {
         let init = Initialize {
             protocol: fr_plugin::PROTOCOL,
             kuaid: crate::VERSION.to_string(),
@@ -439,7 +443,7 @@ impl Probe {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        Ok(())
+        Ok(answer)
     }
 
     /// 每个样本的画面问一次 `view`，和样本里记的结果比。回不一致的：名字和原因。

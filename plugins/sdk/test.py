@@ -100,7 +100,7 @@ class Sdk(unittest.TestCase):
             "           start=lambda init: kuai.log('起来了', init['kuaid']), lanes={'watch': 1})"
         )
         hello = one.call("initialize", {**HELLO, "settings": {"word": "好"}})
-        self.assertEqual(hello["result"], {"protocol": 4, "lanes": {"watch": 1}})
+        self.assertEqual(hello["result"], {"protocol": 4, "methods": ["command.run"], "lanes": {"watch": 1}})
         self.assertEqual(one.call("command.run")["result"], {"message": "好"})
         one.send({"method": "ping", "params": {"n": 7}})
         self.assertEqual(one.asked("pong")["params"], {"n": 7})
@@ -462,9 +462,41 @@ class Sdk(unittest.TestCase):
         stop = kuai.Stop()
         threading.Timer(0.5, stop.set).start()
         with self.assertRaises(kuai.Failure) as raised:
-            kuai.run(sys.executable, ["-c", forever], stop)
+            # 它不读标准输入，写不完的不卡住
+            kuai.run(sys.executable, ["-c", forever], stop, input=b"x" * (1 << 22))
         self.assertEqual(raised.exception.code, kuai.codes.CANCELLED)
         self.assertLess(time.monotonic() - since, 10)
+
+    def test_运行程序_不等了的连它起的一起结束_输入写得全(self):
+        with tempfile.TemporaryDirectory() as root:
+            mark = os.path.join(root, "mark")
+            beat = f"import time\nwhile True:\n    open({mark!r}, 'w').write(str(time.time()))\n    time.sleep(0.05)"
+            nested = f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', {beat!r}])\ntime.sleep(60)"
+            stop = kuai.Stop()
+
+            def watch():
+                while not os.path.exists(mark):
+                    time.sleep(0.05)
+                stop.set()
+
+            threading.Thread(target=watch, daemon=True).start()
+            with self.assertRaises(kuai.Failure):
+                kuai.run(sys.executable, ["-c", nested], stop, timeout=60)
+
+            def last():
+                with open(mark, encoding="utf-8") as file:
+                    return file.read()
+
+            end = time.monotonic() + 10
+            was = last()
+            time.sleep(0.5)
+            while last() != was:
+                self.assertLess(time.monotonic(), end)
+                was = last()
+                time.sleep(0.5)
+        size = "import sys; print(len(sys.stdin.buffer.read()))"
+        done = kuai.run(sys.executable, ["-c", size], input=b"x" * (1 << 22))
+        self.assertEqual(done.stdout.strip(), str(1 << 22).encode())
 
     def test_页面_只发变了的_点了和到时候了自己再问一遍_关了就停(self):
         one = Plugin(
@@ -524,20 +556,40 @@ class Sdk(unittest.TestCase):
                 time.sleep(0.05)
         one.close()
 
-    def test_数据目录_存下读得回_读不了的是给的那个(self):
+    def test_数据目录_存下读得回_留着上一份_坏了的用上一份_读不了的不当成没有(self):
         with tempfile.TemporaryDirectory() as root:
             data = os.path.join(root, "data")
             one = Plugin(
                 "kuai.serve({'put': lambda params: kuai.save('a.json', params['value']),\n"
                 "            'get': lambda params: {'value': kuai.load('a.json'), 'none': kuai.load('b.json', []),\n"
-                "                                   'dir': kuai.data_dir()}})",
+                "                                   'dir': kuai.data_dir()},\n"
+                "            'folder': lambda params: kuai.load('c.json')})",
                 {"KUAI_PLUGIN_DATA": data},
             )
             one.call("initialize", HELLO)
             one.call("put", {"value": {"n": 1}})
             one.call("put", {"value": {"n": "二"}})
             self.assertEqual(one.call("get")["result"], {"value": {"n": "二"}, "none": [], "dir": data})
-            self.assertEqual(os.listdir(data), ["a.json"])
+            self.assertEqual(sorted(os.listdir(data)), ["a.json", "a.json.bak"])
+
+            def write(name, text):
+                with open(os.path.join(data, name), "w", encoding="utf-8") as file:
+                    file.write(text)
+
+            def value():
+                return one.call("get")["result"]["value"]
+
+            # 写到一半断了电
+            write("a.json", '{"n": 3, "m')
+            self.assertEqual([value(), value()], [{"n": 1}, {"n": 1}])
+            self.assertEqual(sorted(os.listdir(data)), ["a.json", "a.json.broken"])
+            # 两份都坏了
+            write("a.json", "\0\0\0")
+            write("a.json.bak", "")
+            self.assertIsNone(value())
+            self.assertEqual(os.listdir(data), ["a.json.broken"])
+            os.mkdir(os.path.join(data, "c.json"))
+            self.assertRegex(one.call("folder")["error"]["message"], r"^无法读取 .*c\.json：")
             one.close()
 
     def test_开发文档_代码都读得进去_每个函数都写到了(self):

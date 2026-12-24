@@ -42,6 +42,37 @@ where = ["session"]
     assert!(!screen.contains("两行"), "{screen}");
 }
 
+/// 连接方式没做 `connect.test` 的：测试时说不支持，不说内部的方法名。
+#[test]
+fn 连接方式_没做测试的说得清() {
+    let Some(home) = Home::new() else { return };
+    dev(
+        &home,
+        "site",
+        r#"
+[[connect]]
+id = "site"
+name = "网页"
+views = ["web"]
+
+[[connect.field]]
+id = "url"
+label = "网址"
+"#,
+        r#"require("./kuai.js").serve({ "connect.open": () => ({}) });"#,
+    );
+    let to = [
+        "--connect",
+        "site/site",
+        "--with",
+        "url=http://127.0.0.1:9/",
+    ];
+    home.kuai(&[&["ssh", "host", "add", "前台"][..], &to].concat());
+    let err = home.fails(&["ssh", "host", "test", "前台"]);
+    assert!(err.contains("此连接方式不支持测试连接"), "{err}");
+    assert!(!err.contains("connect.test"), "{err}");
+}
+
 /// 从消息存成提示词，在输入框里打名称插回来；要填的先问。
 #[test]
 fn 命令_prompts_存_填_插() {

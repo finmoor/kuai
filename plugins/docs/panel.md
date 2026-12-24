@@ -30,7 +30,7 @@ const panels = pages({
     async show({ target, by }) {
       const none = { blocks: [{ kind: "text", text: by.lang === "en" ? "No changes" : "没有改动" }] };
       if (!target.path) return none;
-      const { stdout } = await run("git", ["diff", "--numstat", "HEAD"], { cwd: target.path });
+      const { stdout } = await run("git", ["-c", "core.quotepath=false", "diff", "--numstat", "HEAD"], { cwd: target.path });
       const rows = stdout.split("\n").filter(Boolean).map((line) => line.split("\t"));
       if (rows.length === 0) return none;
       return {
@@ -46,6 +46,33 @@ const panels = pages({
 });
 
 serve(panels.methods, { on: panels.on });
+```
+
+用 Python 写，对着的会话在 `view.target`：
+
+```toml
+run = ["python3", "main.py"]
+
+[[panel]]
+id = "place"
+name = "目录"
+where = "session"
+```
+
+```python main.py
+import os
+
+import kuai
+
+
+def show(view):
+    path = view.target.get("path", "")
+    names = os.listdir(path) if path else []
+    return {"blocks": [{"kind": "pairs", "pairs": [["目录", path], ["文件", str(len(names))]]}]}
+
+
+panels = kuai.pages({"place": {"show": show, "every": 10}})
+kuai.serve({**panels.methods}, on=panels.on)
 ```
 
 ## 消息

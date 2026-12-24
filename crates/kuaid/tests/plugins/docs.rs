@@ -17,7 +17,7 @@ const PAGES: &[(&str, usize)] = &[
     ("notice", 1),
     ("notify", 1),
     ("page", 2),
-    ("panel", 1),
+    ("panel", 2),
     ("preview", 1),
     ("quota", 1),
     ("reach", 1),
@@ -253,6 +253,13 @@ fn 仓库和文件的几篇() {
         ask["target"] = one.real(json!({ "kind": "repo", "path": "/home/me/app" }));
     });
     assert_eq!(said, json!({ "copy": web }));
+    // 名字里有井号的
+    home.write("app/src/C#笔记.md", "x");
+    let (said, _) = one.asked(2, |ask| {
+        ask["target"]["path"] = one.real(json!("/home/me/app/src/C#笔记.md"));
+    });
+    let copied = said["copy"].as_str().unwrap();
+    assert!(copied.ends_with("/src/C%23%E7%AC%94%E8%AE%B0.md"), "{said}");
 
     let one = Example::new(&home, "link", 0);
     let (said, wanted) = one.asked(2, |ask| ask["text"] = json!(commit[..7]));
@@ -655,6 +662,10 @@ fn 主机的几篇() {
 
     // 网页
     let one = Example::new(&home, "connect", 2);
+    let server = Server::new(|_| (200, json!({})));
+    let ask = json!({ "connect": "site", "values": { "url": server.url }, "address": "" });
+    let (said, _) = one.ask(&[("connect.test".to_string(), ask)]);
+    assert_eq!(said[0]["message"], "HTTP 200");
     let (said, _) = one.asked(6, |ask| {
         ask["values"] = json!({ "url": "http://127.0.0.1:9/" })
     });
@@ -841,4 +852,11 @@ fn 画面_页面的几篇() {
     let (said, sent) = one.ask(&[open("counter"), act("add", "")]);
     assert_eq!(said[0]["blocks"][0]["text"], "点了 0 次");
     assert!(sent.contains("点了 1 次"), "{sent}");
+
+    let one = Example::new(&home, "panel", 1);
+    let target = json!({ "kind": "session", "session": "t1", "path": home.dir });
+    let ask = json!({ "key": "p", "panel": "place", "target": target });
+    let (said, _) = one.ask(&[("view.open".to_string(), ask)]);
+    let shown = json!(["目录", home.dir]);
+    assert_eq!(said[0]["blocks"][0]["pairs"][0], shown);
 }

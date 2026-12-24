@@ -50,7 +50,6 @@ impl Originals {
         let ask = &mut view.ask;
         let about = ask.about.as_str();
         let sought = ask.kind == "approve" && matches!(about, "command" | "edit" | "tool");
-        ask.guess = sought && about == "command";
         let (true, Some(path)) = (sought, path) else {
             return;
         };
@@ -960,6 +959,7 @@ lines`, "deep": {a: [{b: "c"}], gone: undefined}, path: String.raw`C:\new` /* æ³
                 state: Presence::Present,
                 kind: "approve".into(),
                 about: about.into(),
+                guess: about == "command",
                 mark: format!("{about}{body:?}{files:?}"),
                 body: owned(body),
                 files: (files.iter())

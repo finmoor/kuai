@@ -108,11 +108,21 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             query,
             with,
         } => {
+            // 填的是插件的设置：没写的照存着的
+            let mut values = match of.as_str() {
+                "setting" => {
+                    let list: Plugins = client.call_as(m::LIST, json!({}))?;
+                    let one = list.plugins.into_iter().find(|one| one.name == name);
+                    one.ok_or_else(|| out::not_found(tr("插件"), &name))?.values
+                }
+                _ => Default::default(),
+            };
+            values.extend(with_values(&with)?);
             let ask = api::OptionsAsk {
                 plugin: name,
                 of,
                 field,
-                values: with_values(&with)?,
+                values,
                 query: query.unwrap_or_default(),
                 saved: String::new(),
             };
@@ -473,7 +483,25 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
         }
         PluginCmd::Remove { name, data } => {
             let list: Plugins = client.call_as(m::LIST, json!({}))?;
+            if data && !list.plugins.iter().any(|one| one.name == name) {
+                // 早先卸载时没一起删的
+                let impact = tf!(
+                    "插件「{name}」未安装。将删除它留下的设置和数据。",
+                    name = name.as_str()
+                );
+                out::confirm(ctx, &[impact], tr("确认删除？"))?;
+                let ask = Named {
+                    name: name.clone(),
+                    data,
+                    ..Named::default()
+                };
+                let list: Plugins = client.call_as(m::REMOVE, json!(ask))?;
+                let gone = tf!("已删除「{name}」留下的设置和数据", name = name.as_str());
+                return done(ctx, &list, gone);
+            }
             let one = find(&list, &name)?;
+            // 填过设置的、存过数据的
+            let keeps = one.data.is_some() || !one.values.is_empty() || !one.set.is_empty();
             let mut impact = vec![match one.dev {
                 true => tf!(
                     "将解除插件「{name}」的关联，不删除 {dir}",
@@ -488,14 +516,17 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             }];
             impact.push(match (data, one.data) {
                 (true, Some(bytes)) => tf!(
-                    "将删除它保存的数据（{size}）。它修改过的程序配置不会还原。",
+                    "将删除它的设置和数据（{size}）。它修改过的程序配置不会还原。",
                     size = fr_core::files::human_size(bytes).as_str()
                 ),
-                (false, Some(_)) => {
-                    tr("它保存的数据不会删除（加 --data 一并删除）。它修改过的程序配置不会还原。")
+                (true, None) if keeps => {
+                    tr("将删除它的设置。它修改过的程序配置不会还原。").to_string()
+                }
+                (false, _) if keeps => {
+                    tr("它的设置和数据不会删除（加 --data 一并删除）。它修改过的程序配置不会还原。")
                         .to_string()
                 }
-                (_, None) => tr("它修改过的程序配置不会还原。").to_string(),
+                _ => tr("它修改过的程序配置不会还原。").to_string(),
             });
             impact.extend(using_lines(&mut client, &name)?);
             out::confirm(ctx, &impact, tr("确认卸载？"))?;
@@ -505,7 +536,14 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 ..Named::default()
             };
             let list: Plugins = client.call_as(m::REMOVE, json!(ask))?;
-            done(ctx, &list, tf!("已卸载「{name}」", name = name.as_str()))
+            let gone = match keeps && !data {
+                true => tf!(
+                    "已卸载「{name}」。它的设置和数据仍保留，删除请运行 kuai plugin remove {name} --data",
+                    name = name.as_str()
+                ),
+                false => tf!("已卸载「{name}」", name = name.as_str()),
+            };
+            done(ctx, &list, gone)
         }
         PluginCmd::Enable { name } => {
             let list: Plugins = client.call_as(m::LIST, json!({}))?;
@@ -785,12 +823,30 @@ fn links(
         insert(&mut done, &mut |method, params| client.call(method, params))?;
         return outcome(ctx, done);
     }
-    // 对得上、网址却凑不齐的：说明差什么
+    // 对得上、却不算的：说明差什么
     for one in &offers {
-        let What::Link { pattern, url, .. } = &one.what else {
+        let What::Link {
+            pattern,
+            url,
+            programs,
+        } = &one.what
+        else {
             continue;
         };
         if !compile(pattern).is_ok_and(|pattern| pattern.is_match(text)) {
+            continue;
+        }
+        if !programs.is_empty() && !programs.iter().any(|one| one == program) {
+            let names: Vec<String> = programs.iter().map(|id| program_name(id)).collect();
+            errln!(
+                "{}",
+                tf!(
+                    "「{name}」仅用于 {programs} 的会话（--program {id}）",
+                    name = one.shown(),
+                    programs = names.join(tr("、")),
+                    id = programs[0].as_str()
+                )
+            );
             continue;
         }
         for hole in holes(url) {
@@ -1012,7 +1068,9 @@ fn hosts(
         listed = client.call_as(m::HOSTS_CONFIGURE, json!(ask))?;
     }
     if ctx.json {
-        return out::json(&listed);
+        let mut value = json!(listed);
+        out::times(&mut value, &["sources[].at", "sources[].recent{}"], &[]);
+        return out::json(&value);
     }
     let ids = || {
         (listed.sources.iter()).flat_map(|one| {
@@ -1331,7 +1389,11 @@ fn log(ctx: &Ctx, client: &mut Client, ask: api::LogAsk) -> Result<()> {
         let mut out = out::stdout();
         for line in log.lines {
             let written = match ctx.json {
-                true => writeln!(out, "{}", json!(line)),
+                true => {
+                    let mut value = json!(line);
+                    value["at"] = json!(out::rfc3339_millis(line.at));
+                    writeln!(out, "{value}")
+                }
                 false => {
                     let day = (line.at as i64 + offset).rem_euclid(86_400_000);
                     let (secs, millis) = (day / 1000, day % 1000);

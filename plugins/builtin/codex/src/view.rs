@@ -1135,6 +1135,8 @@ fn ask(block: &Block) -> AskView {
         body: block.body.clone(),
         files,
         complete: true,
+        // 查到原文的去掉（`original.rs`）
+        guess: block.kind == Kind::Command,
         choices,
         nav: Some(Nav {
             prev: "up".into(),

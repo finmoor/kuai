@@ -59,7 +59,7 @@ const { fail, run, serve } = require("./kuai.js");
 serve({
   async "link.open"({ text, cwd }) {
     if (!cwd) throw fail("不知道是哪个仓库", { en: "Cannot tell which repository this is" });
-    const { code, stdout } = await run("git", ["show", "--no-patch", "--format=%s%n%an, %as%n%H", text, "--"], { cwd });
+    const { code, stdout } = await run("git", ["show", "--no-patch", "--no-show-signature", "--format=%s%n%an, %as%n%H", text, "--"], { cwd });
     if (code) throw fail(`此仓库中没有提交 ${text}`, { en: `No commit ${text} in this repository` });
     const [subject, who, hash] = stdout.split("\n");
     return { message: `${subject}\n${who}`, copy: hash };
@@ -115,7 +115,7 @@ serve({
 kuai plugin call . link.open '{"link": "commit", "text": "3f9c2ab", "groups": [], "cwd": "/home/me/app"}'
 kuai plugin dev .
 kuai plugin config issue-links tickets=https://example.atlassian.net/browse
-kuai plugin links '修复 CORE-7，关闭 #12'    # 认出哪些、点了打开什么；认不了的写明缺什么
+kuai plugin links '修复 CORE-7，关闭 #12' --program claude   # 认出哪些、点了打开什么；认不了的写明缺什么
 kuai plugin links 3f9c2ab --open            # 点一下
 kuai plugin log issue-links                  # 收到什么、回了什么
 ```

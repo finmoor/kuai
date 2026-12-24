@@ -45,7 +45,7 @@ serve({
       throw fail(`网址应以 http:// 或 https:// 开头：${url}`, { code: codes.BAD_PARAMS, en: `The URL must start with http:// or https://: ${url}` });
     }
     return {
-      argv: ["curl", "--fail", "--silent", "--show-error", "--location", "--max-time", String(limit), "--output", devNull, "--write-out", "%{http_code} · %{time_total} s\n", url],
+      argv: ["curl", "--fail", "--silent", "--show-error", "--location", "--max-time", String(limit), "--output", devNull, "--write-out", "%{http_code} in %{time_total} s\n", url],
     };
   },
 });
@@ -76,6 +76,7 @@ serve({
 - `cwd` 是在哪个目录里运行：仓库、新建的工作树，没有仓库的是任务自己的目录。
 - `argv` 是程序和参数，在主机上的一个终端里直接运行，不经 shell：不用转义，`&&`、`|`、`$变量` 不起作用。程序没写目录的照用户登录 shell 的 `PATH` 找。要做得多的，写成插件目录里的一个脚本：`[process.execPath, path.join(__dirname, "check.js")]`。
 - `env` 是另加的环境变量，`cwd` 是换个目录，都可以不写。
+- 直接写字节的命令（`curl` 的 `--write-out`），给它写的字只用 ASCII：Windows 的终端照系统的代码页读，中文会成乱码。用 Node.js、Python 写的没有这个问题。
 - 令牌、口令放 `env`，不放 `argv`：参数同一台主机上谁都看得到。
 
 运行起来以后：

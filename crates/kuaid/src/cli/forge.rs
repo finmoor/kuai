@@ -7,7 +7,7 @@ use fr_core::forge::{
     SetAsk, Site, State, Tested, Trouble, method as m,
 };
 use fr_core::i18n::tr;
-use fr_core::protocol::ApiError;
+use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::tf;
 use serde_json::json;
 
@@ -54,6 +54,14 @@ pub fn forge(ctx: &Ctx, cmd: ForgeCmd) -> Result<()> {
             done(ctx, &after, tf!("已更新 {host}", host))
         }
         ForgeCmd::Delete { host } => {
+            let board: Board = client.call_as(m::LIST, json!({}))?;
+            let host = host.trim().to_ascii_lowercase();
+            if !board.site(&host).is_some_and(|site| site.saved) {
+                let missing = tf!("未设置 {host}", host = host.as_str());
+                return Err(ApiError::new(ErrorCode::NotFound, missing).into());
+            }
+            let impact = tf!("将删除对 {host} 的设置和存着的令牌。", host);
+            out::confirm(ctx, &[impact], tr("确认删除？"))?;
             let after: Board = client.call_as(m::DELETE, json!({ "host": host }))?;
             done(ctx, &after, tf!("已删除对 {host} 的设置", host))
         }
@@ -142,14 +150,18 @@ pub fn forge(ctx: &Ctx, cmd: ForgeCmd) -> Result<()> {
                 && let Some(ApiError { details, .. }) = err.downcast_ref()
                 && !details.is_null()
             {
-                out::json(&match details.get("why") {
+                let mut why = match details.get("why") {
                     Some(_) => json!({ "trouble": details }),
                     None => details.clone(),
-                })?;
+                };
+                out::times(&mut why, &[], &["trouble.retry"]);
+                out::json(&why)?;
             }
             let made = made?;
             if ctx.json {
-                return out::json(&made);
+                let mut value = json!(made);
+                out::times(&mut value, &[], &["request.updated"]);
+                return out::json(&value);
             }
             if made.unpushed > 0 {
                 errln!(
@@ -183,7 +195,7 @@ fn repo(client: &mut Client, at: &ForgeRepo) -> Result<String> {
 
 fn done(ctx: &Ctx, board: &Board, line: String) -> Result<()> {
     if ctx.json {
-        return out::json(board);
+        return out::json(&board_json(board));
     }
     if !ctx.quiet {
         outln!("{line}");
@@ -215,9 +227,17 @@ fn site_state(site: &Site) -> String {
     }
 }
 
+/// 时刻写成 RFC 3339。
+fn board_json(board: &Board) -> serde_json::Value {
+    let mut all = json!(board);
+    let millis = ["sites[].checked", "sites[].trouble.retry"];
+    out::times(&mut all, &[], &millis);
+    all
+}
+
 fn sites(ctx: &Ctx, board: &Board) -> Result<()> {
     if ctx.json {
-        return out::json(board);
+        return out::json(&board_json(board));
     }
     if ctx.quiet {
         return out::ids(board.sites.iter().map(|one| one.host.as_str()));
@@ -279,7 +299,13 @@ fn types(ctx: &Ctx, board: &Board) -> Result<()> {
 
 fn requests(ctx: &Ctx, got: &Requests) -> Result<()> {
     if ctx.json {
-        return out::json(got);
+        let mut all = json!(got);
+        out::times(
+            &mut all,
+            &[],
+            &["requests[].updated", "read", "trouble.retry"],
+        );
+        return out::json(&all);
     }
     if ctx.quiet {
         return out::ids(got.requests.iter().map(|one| one.id.as_str()));
@@ -328,7 +354,9 @@ fn requests(ctx: &Ctx, got: &Requests) -> Result<()> {
 
 fn checks(ctx: &Ctx, got: &Commits) -> Result<()> {
     if ctx.json {
-        return out::json(got);
+        let mut all = json!(got);
+        out::times(&mut all, &[], &["trouble.retry"]);
+        return out::json(&all);
     }
     let mut table = Table::new(&[tr("提交"), tr("检查"), tr("结果"), tr("用时"), tr("网址")]);
     for (commit, Checks { items, .. }) in &got.checks {

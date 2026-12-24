@@ -185,6 +185,7 @@
       ],
       "complete": true,
       "detail": "May I create c.txt in the workspace as requested?",
+      "guess": true,
       "kind": "approve",
       "mark": "d323662a271a8220",
       "nav": {

@@ -26,18 +26,22 @@ const startOf = (day, more = 0) => {
 };
 const shift = (day, more) => dayOf(startOf(day, more));
 
-/** 目录所在的仓库：往上找 `.git`；工作树算到它的主仓库。不在仓库里是空的。 */
+/** 目录所在的仓库：往上找 `.git`；工作树算到它的主仓库。不在仓库里的、读不了的（断开了的网络盘）是空的。 */
 function repoOf(dir) {
-  for (let at = path.resolve(dir); ; at = path.dirname(at)) {
-    const git = path.join(at, ".git");
-    const found = fs.statSync(git, { throwIfNoEntry: false });
-    if (found?.isDirectory()) return at;
-    if (found) {
-      // `gitdir: /repo/.git/worktrees/名字`
-      const main = /^gitdir: (.+)[/\\]\.git[/\\]worktrees[/\\][^/\\]+\s*$/m.exec(fs.readFileSync(git, "utf8"));
-      return main ? path.resolve(main[1]) : at;
+  try {
+    for (let at = path.resolve(dir); ; at = path.dirname(at)) {
+      const git = path.join(at, ".git");
+      const found = fs.statSync(git, { throwIfNoEntry: false });
+      if (found?.isDirectory()) return at;
+      if (found) {
+        // `gitdir: /repo/.git/worktrees/名字`
+        const main = /^gitdir: (.+)[/\\]\.git[/\\]worktrees[/\\][^/\\]+\s*$/m.exec(fs.readFileSync(git, "utf8"));
+        return main ? path.resolve(main[1]) : at;
+      }
+      if (path.dirname(at) === at) return "";
     }
-    if (path.dirname(at) === at) return "";
+  } catch {
+    return "";
   }
 }
 
@@ -82,9 +86,11 @@ class Clock {
   }
 
   /** 会话的状态变了（`events.push` 里 `session` 那一类的）。 */
-  take({ at, session, state }, now, repo = repoOf(session.cwd)) {
+  take({ at, session, state, first }, now, repo = repoOf(session.cwd)) {
+    // 插件刚起来时给的那一遍（`first`）说的是现在的样子：`at` 是以前变的，那以后的上次运行时记过了
+    if (first) this.tick(now);
     // 晚到的从现在算起：前面那段已经照原来的状态记了
-    if (at > this.last || !this.last) this.tick(Math.min(at, now));
+    else if (at > this.last || !this.last) this.tick(Math.min(at, now));
     if (state === "closed") this.open.delete(session.id);
     else this.open.set(session.id, { repo, state });
   }
@@ -112,10 +118,11 @@ class Clock {
 }
 
 /** 各个仓库显示的名字，同名的写上一级目录。 */
-function names(repos) {
+function names(repos, en) {
   const base = (repo) => path.basename(repo) || repo;
   return new Map(
     repos.map((repo) => {
+      if (!repo) return [repo, en ? "No repository" : "不在仓库中"];
       const twin = repos.some((other) => other !== repo && base(other) === base(repo));
       return [repo, twin ? `${path.basename(path.dirname(repo))}/${base(repo)}` : base(repo)];
     }),
@@ -138,7 +145,7 @@ function csv(clock, from, to, en) {
   const minutes = (ms) => String(Math.round(ms / 6000) / 10);
   const rows = [en ? ["Date", "Repository", "Path", "Working (min)", "Waiting (min)"] : ["日期", "仓库", "路径", "工作（分钟）", "等待（分钟）"]];
   const days = [...clock.days.keys()].filter((day) => day >= from && day <= to).sort();
-  const named = names(clock.sum(from, to).map(({ repo }) => repo));
+  const named = names(clock.sum(from, to).map(({ repo }) => repo), en);
   for (const day of days) {
     for (const { repo, run, wait } of clock.sum(day, day)) rows.push([day, named.get(repo), repo, minutes(run), minutes(wait)]);
   }

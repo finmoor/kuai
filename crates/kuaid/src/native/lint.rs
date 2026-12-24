@@ -16,7 +16,14 @@ pub fn wrong(dir: &Path, manifest: &Manifest) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join("plugin.toml")).unwrap_or_default();
     let mut found: Vec<String> = Manifest::unread(&text)
         .into_iter()
-        .map(|key| tf!("清单中有无法识别的项：{key}", key))
+        .map(|key| match misplaced(&key) {
+            Some((name, table)) => tf!(
+                "清单中的 {name} 写在 {table} 之后，成了它的一项。请移到文件最前面（所有方括号行之前）",
+                name,
+                table
+            ),
+            None => tf!("清单中有无法识别的项：{key}", key),
+        })
         .collect();
     let mut icons: Vec<&str> = Vec::new();
     for head in manifest.heads() {
@@ -35,9 +42,72 @@ pub fn wrong(dir: &Path, manifest: &Manifest) -> Vec<String> {
     found
 }
 
-/// 不是错、但这里看不到的：这台主机的系统上没有的，只在几端有的。
+/// 只有最上面才有的项（`run`、`resident` 这些）落进了一个表里（TOML 里表后面的都算它的）：是哪一项、哪个表。
+fn misplaced(key: &str) -> Option<(&str, String)> {
+    const TOP: [&str; 9] = [
+        "protocol", "name", "version", "about", "about_en", "run", "needs", "needs_en", "resident",
+    ];
+    let (table, name) = key.rsplit_once('.')?;
+    TOP.contains(&name).then(|| {
+        let nth = Regex::new(r"\[\d+\]").expect("写死的正则");
+        let bare = nth.replace_all(table, "");
+        let table = match table.ends_with(']') {
+            true => format!("[[{bare}]]"),
+            false => format!("[{bare}]"),
+        };
+        (name, table)
+    })
+}
+
+/// 清单写了、代码没接的一个方法。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unmet {
+    /// 清单里的哪一段
+    place: String,
+    method: String,
+}
+
+impl Unmet {
+    pub fn say(&self) -> String {
+        tf!(
+            "清单写了 {place}，代码中没有方法 {method}",
+            place = self.place.as_str(),
+            method = self.method.as_str()
+        )
+    }
+}
+
+/// 清单写了、代码没接的：`methods` 是握手时插件说它接了哪几个方法，没说的（没用 SDK）不查。
+pub fn unmet(manifest: &Manifest, methods: Option<&[String]>) -> Vec<Unmet> {
+    let mut found: Vec<Unmet> = Vec::new();
+    let Some(methods) = methods else {
+        return found;
+    };
+    for (place, method) in manifest.asks() {
+        let one = Unmet { place, method };
+        if !methods.contains(&one.method) && !found.contains(&one) {
+            found.push(one);
+        }
+    }
+    found
+}
+
+/// 不是错、但这里看不到的：这台主机的系统上没有的，只在几端有的，只用于不认识的程序的。
 pub fn hidden(manifest: &Manifest) -> Vec<String> {
     let mut found = Vec::new();
+    let own = manifest.program.as_ref().map(|one| one.id.as_str());
+    for link in &manifest.link {
+        let known = |id: &&String| {
+            fr_core::program::Program::by_id(id).is_some() || own == Some(id.as_str())
+        };
+        for program in link.programs.iter().filter(|id| !known(id)) {
+            found.push(tf!(
+                "[[link]] {id}：Kuai 不认识程序 {program}，需另有插件提供",
+                id = link.id.as_str(),
+                program = program.as_str()
+            ));
+        }
+    }
     for head in manifest.heads() {
         let what = format!("[[{}]] {}", head.kind, head.id);
         if !fr_plugin::manifest::fits(head.os) {
@@ -185,7 +255,8 @@ mod tests {
              [[preview]]\nid = \"one\"\nextensions = [\"a\"]\nicon = \"no.svg\"\nos = [\"{other}\"]\n\
              [[preview]]\nid = \"two\"\nextensions = [\"b\"]\nicon = \"text.svg\"\nclients = [\"web\"]\n\
              [[preview]]\nid = \"three\"\nextensions = [\"c\"]\nicon = \"big.svg\"\n\
-             [[preview]]\nid = \"four\"\nextensions = [\"d\"]\nicon = \"good.svg\"\n",
+             [[preview]]\nid = \"four\"\nextensions = [\"d\"]\nicon = \"good.svg\"\n\
+             [[link]]\nid = \"five\"\nname = \"f\"\npattern = \"x\"\nprograms = [\"codex\", \"nobody\"]\n",
             fr_plugin::PROTOCOL
         );
         std::fs::write(dir.join("plugin.toml"), &text).unwrap();
@@ -209,6 +280,7 @@ mod tests {
         assert_eq!(
             hidden(&manifest),
             [
+                "[[link]] five：Kuai 不认识程序 nobody，需另有插件提供".to_string(),
                 format!("[[preview]] one：仅用于 {other} 主机"),
                 "[[preview]] two：仅在 web 中可用".to_string(),
             ]

@@ -1167,6 +1167,88 @@ impl Manifest {
         all
     }
 
+    /// 照清单写的，kuaid 会问插件哪几个方法：`(清单里的哪一段, 方法)`。可以不接的不在里面（`connect.test`、
+    /// `runner.done`、`trigger.unwatch`、页面的 `view.select` 和 `view.action`）。
+    pub fn asks(&self) -> Vec<(String, String)> {
+        let mut all = Vec::new();
+        let mut add = |place: String, methods: &[&str]| {
+            all.extend((methods.iter()).map(|method| (place.clone(), method.to_string())));
+        };
+        for head in self.heads() {
+            let methods: &[&str] = match head.kind {
+                "notify" => &["notify.send"],
+                "trigger" => &["trigger.watch"],
+                "job" => &["job.plan"],
+                "step" => &["step.run"],
+                "runner" => &["runner.wrap"],
+                "export" => &["export.render"],
+                "command" => &["command.run"],
+                "preview" => &["preview.open"],
+                "files" => &["files.open", "files.list", "files.stat", "files.get"],
+                "hosts" => &["hosts.list"],
+                "reach" => &["reach.command"],
+                "connect" => &["connect.open"],
+                "mention" => &["mention.list"],
+                "secret" => &["secret.get"],
+                "page" | "panel" => &["view.open"],
+                _ => &[],
+            };
+            add(format!("[[{}]] {}", head.kind, head.id), methods);
+        }
+        for link in self.link.iter().filter(|link| link.url.is_empty()) {
+            add(format!("[[link]] {}", link.id), &["link.open"]);
+        }
+        for forge in (self.forge.iter()).filter(|one| !one.rule.features.is_empty()) {
+            let place = format!("[[forge]] {}", forge.id);
+            for feature in &forge.rule.features {
+                add(place.clone(), &[&format!("forge.{feature}")]);
+            }
+            add(place, &["forge.test"]);
+        }
+        let views = self.connect.iter().flat_map(|one| &one.views);
+        if views.into_iter().any(|view| *view == View::Files) {
+            add(
+                "[[connect]] views".into(),
+                &["files.list", "files.stat", "files.get"],
+            );
+        }
+        if !self.events.subscribe.is_empty() {
+            add("[events]".into(), &["events.push"]);
+        }
+        for group in self.agent.iter().flat_map(|agent| &agent.groups) {
+            for feature in group.features.iter().filter(|one| one.by == By::Plugin) {
+                let method = match feature.id.as_str() {
+                    "records" => "records.read",
+                    // 按键、开面板换的由 kuaid 做
+                    one if one.starts_with("option:") => {
+                        match feature.cycle.is_some() || feature.open.is_some() {
+                            true => continue,
+                            false => "option.set",
+                        }
+                    }
+                    one if group.id.features().contains(&one) => one,
+                    _ => continue,
+                };
+                add(format!("[agent] {}", feature.id), &[method]);
+            }
+        }
+        let asked = |fields: &[fr_core::form::Field]| fields.iter().any(|field| field.source);
+        let fields = (self.notify.iter().map(|one| &one.fields))
+            .chain(self.trigger.iter().map(|one| &one.fields))
+            .chain(self.job.iter().map(|one| &one.fields))
+            .chain(self.step.iter().map(|one| &one.fields))
+            .chain(self.runner.iter().map(|one| &one.fields))
+            .chain(self.hosts.iter().map(|one| &one.fields))
+            .chain(self.reach.iter().map(|one| &one.fields))
+            .chain(self.connect.iter().map(|one| &one.fields))
+            .chain(self.forge.iter().map(|one| &one.fields))
+            .chain([&self.settings]);
+        if fields.into_iter().any(|fields| asked(fields)) {
+            add("source = true".into(), &["field.options"]);
+        }
+        all
+    }
+
     /// 清单里写了而没人看的：键（[`crate::unread`]）、没有的功能点。多半是写错了名字。读清单时不因为它们报错
     /// （给新版写的清单在旧版上还能用），`kuai plugin check` 提出来。
     pub fn unread(text: &str) -> Vec<String> {

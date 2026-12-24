@@ -77,8 +77,12 @@ source = true              # 有哪些可选由插件给，见 field.options；�
 | `[[notify.field]]` | 通知渠道的每个去处，见 [notify.md](notify.md) |
 | `[[connect.field]]` | 「远程」页的主机，见 [connect.md](connect.md) |
 | `[[trigger.field]]` | 触发器的每个任务，见 [trigger.md](trigger.md)。不能有密码类的 |
+| `[[job.field]]` | 任务种类的每个任务，见 [job.md](job.md)。不能有密码类的 |
+| `[[step.field]]` | 任务步骤的每一处，见 [step.md](step.md)。不能有密码类的 |
+| `[[runner.field]]` | 运行环境的每个预设，见 [runner.md](runner.md)。不能有密码类的 |
 | `[[hosts.field]]` | 主机来源，见 [hosts.md](hosts.md) |
 | `[[reach.field]]` | 接入方式的每台主机，见 [reach.md](reach.md)。不能有密码类的 |
+| `[[forge.field]]` | 托管平台的每个主机名，见 [forge.md](forge.md) |
 
 ## 代码
 
@@ -166,7 +170,8 @@ kuai plugin config http-trigger port=8800      # 只写要改的，没提到的�
 kuai plugin config http-trigger token          # 密码类的只写名称：在终端里问，输入不显示；不在终端里时从标准输入读一行
 kuai plugin config http-trigger port= token=   # 等号后面空着是清掉
 kuai plugin config http-trigger --json
-kuai plugin options my-plugin setting project app    # 问 project 这一格有哪些可选
+kuai plugin options my-plugin setting project app    # 问 project 这一格有哪些可选；别的格照存着的
+kuai plugin options my-plugin setting project --with server=https://gitlab.example.com   # 换个值再问
 ```
 
 密码不要写成 `token=…`：会留在 shell 的历史里，运行时别的用户也看得到。
