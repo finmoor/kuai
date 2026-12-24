@@ -5964,5 +5964,8 @@
   "后台继续": "Continue in background",
   "退出登录？": "Sign out?",
   "刷新页面？": "Refresh the page?",
-  "此地址不支持复制，请改用 https 地址": "Copying is not available at this address. Use an https address instead."
+  "此地址不支持复制，请改用 https 地址": "Copying is not available at this address. Use an https address instead.",
+  "「{name}」由插件列出，不能用作跳板机。请先另存为自己的主机。": "“{name}” is listed by a plugin and cannot be used as a jump host. Save it as your own host first.",
+  "「{name}」由插件列出，不能经它转发端口。请先另存为自己的主机。": "“{name}” is listed by a plugin, so ports cannot be forwarded through it. Save it as your own host first.",
+  "「{name}」由插件列出，不能将其仓库添加到工作区。请先另存为自己的主机。": "“{name}” is listed by a plugin, so its repositories cannot be added to a workspace. Save it as your own host first."
 }

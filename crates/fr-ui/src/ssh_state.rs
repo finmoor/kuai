@@ -169,7 +169,7 @@ impl AppState {
 
     /// 主机上次连接的时刻（Unix 秒）。
     pub fn ssh_recent(&self, home: &str, id: &str) -> Option<u64> {
-        self.machine(home)?.store.recent.get(id).copied()
+        self.machine(home)?.store.recent_of(id)
     }
 
     /// 主机连接时实际用的设置（套上分组的默认值）。

@@ -409,10 +409,15 @@ fn opened(shared: &Arc<Shared>, created: Option<Arc<crate::term::Session>>) {
 }
 
 /// 连上了主机 `host`：记下时刻（「最近」、「上次连接」）。
-pub(super) fn touch(shared: &Shared, host: &str) -> Option<fr_core::store::Store> {
+pub(crate) fn touch(shared: &Shared, host: &str) -> Option<fr_core::store::Store> {
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    let store = shared.workspaces.get();
+    if let Some(listed) = store.found_by(host) {
+        shared.sources.touched(shared, &listed.id, host, at);
+        return Some(store);
+    }
     let touch = fr_core::store::Op::TouchHost {
         id: host.to_string(),
         at,

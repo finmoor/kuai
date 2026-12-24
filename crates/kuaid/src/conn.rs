@@ -54,6 +54,8 @@ mod talks;
 mod targets;
 use dispatch::handle;
 pub(crate) use hosts::link_within;
+#[cfg(test)]
+pub(crate) use hosts::touch;
 use hosts::{
     connect_host, forward_host, host_secret, net_open, open_ssh, reach_host, relay_reach,
     sftp_request, ssh_forward_request, ssh_import_request, ssh_key_request, ssh_load_request,
