@@ -17,6 +17,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # 另装的插件是 Node.js、Python 写的：crates/kuaid/tests/plugins.rs 真装上跑
@@ -33,6 +35,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # 和 release.yml 的 linux 任务一样
@@ -56,6 +60,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -68,8 +74,8 @@ jobs:
       # 插件和它们用的 SDK：认画面的样本、读记录、认会话、收发
       - name: 插件的测试
         run: |
-          node --test plugins/sdk/test.js plugins/extra/*/test.js
-          for test in plugins/sdk/test.py plugins/extra/*/test.py; do python3 "$test"; done
+          node --test plugins/sdk/test.js plugins/official/plugins/*/test.js
+          for test in plugins/sdk/test.py plugins/official/plugins/*/test.py; do python3 "$test"; done
       - name: 装 wasm-bindgen（版本同 crates/fr-web/Cargo.toml）
         run: |
           version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' crates/fr-web/Cargo.toml)

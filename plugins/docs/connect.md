@@ -4,7 +4,7 @@
 
 命令行：`kuai plugin connects` 列出有哪些，`kuai ssh host add`、`kuai ssh host set` 用 `--connect` 指定，`kuai ssh connect` 打开终端、网页，`kuai ssh file` 传文件。自动列出一批用[主机来源](hosts.md)，那边的一条带上 `connect` 就行。
 
-外挂插件：[`telnet`](../extra/telnet)，连接 Telnet 设备；[`docker-shell`](../extra/docker-shell)，打开容器的 shell，不在里面安装 Kuai；[`ftp`](../extra/ftp)，FTP 服务器上的文件；[`vnc`](../extra/vnc)，VNC 远程桌面。要在里面安装 Kuai、用全部功能的是[接入方式](reach.md)。
+外挂插件：[`telnet`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/telnet)，连接 Telnet 设备；[`docker-shell`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/docker-shell)，打开容器的 shell，不在里面安装 Kuai；[`ftp`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/ftp)，FTP 服务器上的文件；[`vnc`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/vnc)，VNC 远程桌面。要在里面安装 Kuai、用全部功能的是[接入方式](reach.md)。
 
 ## 清单
 

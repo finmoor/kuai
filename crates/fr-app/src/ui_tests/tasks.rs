@@ -35,8 +35,13 @@ fn step(ui: &Ui, what: &str) -> String {
 }
 
 fn install(ui: &Ui, name: &str) {
-    let extra = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/extra");
-    ui.kuai(&["plugin", "add", &extra.join(name).to_string_lossy(), "-y"]);
+    let official = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/official/plugins");
+    ui.kuai(&[
+        "plugin",
+        "add",
+        &official.join(name).to_string_lossy(),
+        "-y",
+    ]);
     ui.kuai(&["plugin", "enable", name, "-y"]);
 }
 

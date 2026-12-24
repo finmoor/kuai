@@ -2,7 +2,7 @@
 
 插件自己盯着什么，出了事报给 Kuai：磁盘将满、证书到期、队列堆积。用户在通知渠道里把它和内置的几类（等待确认、定时任务未能运行……）一起勾，发到哪由[通知渠道](notify.md)管。
 
-外挂插件：[`disk-watch`](../extra/disk-watch)，磁盘用到九成时报一次。
+外挂插件：[`disk-watch`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/disk-watch)，磁盘用到九成时报一次。
 
 ## 清单
 

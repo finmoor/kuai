@@ -348,7 +348,7 @@ mod tests {
         let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
         let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
         let mut seen = 0;
-        for of in ["extra", "builtin"] {
+        for of in ["official/plugins", "builtin"] {
             for entry in std::fs::read_dir(plugins.join(of)).unwrap().flatten() {
                 let dir = entry.path();
                 let Ok(text) = std::fs::read_to_string(dir.join("plugin.toml")) else {
@@ -358,7 +358,7 @@ mod tests {
                 let name = &manifest.name;
                 assert_eq!(undeclared(&dir, &manifest), Vec::<String>::new(), "{name}");
                 assert!(
-                    manifest.uses.is_some() || (of == "extra" && manifest.run.is_empty()),
+                    manifest.uses.is_some() || (of != "builtin" && manifest.run.is_empty()),
                     "{name}"
                 );
                 seen += 1;

@@ -10,7 +10,7 @@
 
 命令行：`kuai plugin view <插件名>/<编号>` 把内容写成文字，`--select` 选左栏的一项，`--action` 点一个按钮，`--watch` 接着看变化。
 
-外挂插件：[`todo`](../extra/todo)，几块搭的待办列表，有左栏、表单，几台设备上一起变；[`web-page`](../extra/web-page)，把填的网址放进标题栏，经主机打开。
+外挂插件：[`todo`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/todo)，几块搭的待办列表，有左栏、表单，几台设备上一起变；[`web-page`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/web-page)，把填的网址放进标题栏，经主机打开。
 
 ## 清单
 

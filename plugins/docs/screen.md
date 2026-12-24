@@ -4,7 +4,7 @@
 
 没有插件做这一组的程序，对话照样看得到，操作要到终端里。
 
-外挂插件：[`codebuddy`](../extra/codebuddy)（确认框、两种面板、权限模式）、[`pi`](../extra/pi)。随 Kuai 提供的 [`claude`](../builtin/claude)、[`codex`](../builtin/codex) 也用默认做法；[`opencode`](../builtin/opencode) 的动作交给程序的服务，由插件自己做。
+外挂插件：[`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)（确认框、两种面板、权限模式）、[`pi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/pi-agent)。随 Kuai 提供的 [`claude`](../builtin/claude)、[`codex`](../builtin/codex) 也用默认做法；[`opencode`](../builtin/opencode) 的动作交给程序的服务，由插件自己做。
 
 ## 清单
 
@@ -85,7 +85,7 @@ serve({
 });
 ```
 
-在问人的画面（[`ask`](#提问)）一种一种加，照着 [`pi/view.js`](../extra/pi/view.js) 写。
+在问人的画面（[`ask`](#提问)）一种一种加，照着 [`pi/view.js`](https://github.com/finmoor/kuai-plugins-official/blob/main/plugins/pi-agent/view.js) 写。
 
 ## 消息
 

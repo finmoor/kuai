@@ -4,7 +4,7 @@
 
 用在会话、归档的「导出对话」，对话还没归档、归档了都行。命令行：`kuai session export <会话> --format <插件名>/<编号> -o <文件>`，归档的用 `kuai archive export`。
 
-外挂插件：[`export-html`](../extra/export-html)，写成一个不联网也能看的网页。
+外挂插件：[`export-html`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/export-html)，写成一个不联网也能看的网页。
 
 ## 清单
 

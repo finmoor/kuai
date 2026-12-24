@@ -10,31 +10,31 @@
 
 | | 文档 | 外挂插件 |
 |---|---|---|
-| 让 Kuai 认得一家 AI 程序 | [AI 程序](docs/program.md) | [`pi`](extra/pi)、[`codebuddy`](extra/codebuddy) |
+| 让 Kuai 认得一家 AI 程序 | [AI 程序](docs/program.md) | [`pi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/pi-agent)、[`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent) |
 | 启动、恢复、认会话，读和搜索对话的记录，问一句答一句 | [会话](docs/session.md) | 同上 |
 | 认画面，在对话里发话、打断、回答、换模型 | [画面和操作](docs/screen.md) | 同上 |
-| 额度用了多少 | [额度](docs/quota.md) | [`opencode-budget`](extra/opencode-budget)：OpenCode 本月花费占预算的百分之几 |
-| 预览一种文件，对比它的两版 | [文件预览](docs/preview.md) | [`notebook`](extra/notebook)：Jupyter 的 `.ipynb`；[`sqlite`](extra/sqlite)：SQLite 数据库，用 Python 写的 |
-| 把一种文件当目录打开 | [文件系统](docs/files.md) | [`archive`](extra/archive)：zip、tar、tar.gz、tgz |
-| 自动列出一批主机 | [主机来源](docs/hosts.md) | [`tailscale-hosts`](extra/tailscale-hosts)：Tailscale 网络里的主机 |
-| 不经 SSH 连接一台主机 | [接入方式](docs/reach.md) | [`docker-reach`](extra/docker-reach)：Docker、Podman 容器；[`wsl-reach`](extra/wsl-reach)：WSL 发行版 |
-| 在「远程」页里不用 SSH 连接 | [连接方式](docs/connect.md) | [`telnet`](extra/telnet)：Telnet 设备；[`docker-shell`](extra/docker-shell)：容器的 shell；[`ftp`](extra/ftp)：FTP 服务器上的文件；[`vnc`](extra/vnc)：VNC 远程桌面 |
-| 从密码管理器取密码 | [密钥来源](docs/secret.md) | [`keepassxc`](extra/keepassxc)：KeePassXC 的数据库；[`onepassword`](extra/onepassword)：1Password |
-| 看托管平台上的合并请求和检查，创建合并请求 | [托管平台](docs/forge.md) | [`github`](extra/github)：GitHub；[`gitlab`](extra/gitlab)：GitLab |
-| 把发生的事发到外面 | [通知渠道](docs/notify.md) | [`ntfy`](extra/ntfy)：发到 ntfy |
-| 自己盯着什么，出了事报 | [通知类型](docs/notice.md) | [`disk-watch`](extra/disk-watch)：磁盘将满 |
-| 发生了事、会话的状态变了告诉插件 | [订阅](docs/events.md) | [`worklog`](extra/worklog)：各仓库每天 AI 工作和等待的时长；`disk-watch` |
-| 叫定时任务运行 | [触发器](docs/trigger.md) | [`http-trigger`](extra/http-trigger)：收到一个 HTTP 请求 |
-| 定时任务运行什么 | [任务种类](docs/job.md) | [`http-check`](extra/http-check)：检查一个网址 |
-| 定时任务运行前后做什么 | [任务步骤](docs/step.md) | [`git-publish`](extra/git-publish)：提交、推送、创建合并请求 |
-| 会话放到容器、沙盒里运行 | [运行环境](docs/runner.md) | [`docker-runner`](extra/docker-runner)：Docker、Podman 容器 |
-| 标题栏里加一个页面 | [页面](docs/page.md) | [`todo`](extra/todo)：待办列表；[`worklog`](extra/worklog)：工时；[`web-page`](extra/web-page)：把一个网页放进来，经主机打开 |
-| 会话的详情里加一节 | [面板](docs/panel.md) | [`session-stats`](extra/session-stats)：按目录统计改动 |
-| 菜单、输入框（打 `/`）、快速打开里加一条命令 | [命令](docs/command.md) | [`permalink`](extra/permalink)：复制网页链接；[`todo`](extra/todo)：添加待办；[`prompts`](extra/prompts)：把提示词插进输入框 |
-| 认出一段字，点了打开 | [链接识别](docs/link.md) | [`issue-links`](extra/issue-links)：工单号、`#12`、提交号 |
-| 输入框里打 `@` 时的候选 | [`@` 候选](docs/mention.md) | [`mention-git`](extra/mention-git)：提交、分支和标签 |
-| 一种 shell 的写法、提示符 | [shell](docs/shell.md) | [`nushell`](extra/nushell)：Nushell |
-| 把对话导出成一种文件 | [导出](docs/export.md) | [`export-html`](extra/export-html)：不联网也能看的网页 |
+| 额度用了多少 | [额度](docs/quota.md) | [`opencode-budget`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/opencode-budget)：OpenCode 本月花费占预算的百分之几 |
+| 预览一种文件，对比它的两版 | [文件预览](docs/preview.md) | [`notebook`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/notebook)：Jupyter 的 `.ipynb`；[`sqlite`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/sqlite)：SQLite 数据库，用 Python 写的 |
+| 把一种文件当目录打开 | [文件系统](docs/files.md) | [`archive`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/archive)：zip、tar、tar.gz、tgz |
+| 自动列出一批主机 | [主机来源](docs/hosts.md) | [`tailscale-hosts`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/tailscale-hosts)：Tailscale 网络里的主机 |
+| 不经 SSH 连接一台主机 | [接入方式](docs/reach.md) | [`docker-reach`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/docker-reach)：Docker、Podman 容器；[`wsl-reach`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/wsl-reach)：WSL 发行版 |
+| 在「远程」页里不用 SSH 连接 | [连接方式](docs/connect.md) | [`telnet`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/telnet)：Telnet 设备；[`docker-shell`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/docker-shell)：容器的 shell；[`ftp`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/ftp)：FTP 服务器上的文件；[`vnc`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/vnc)：VNC 远程桌面 |
+| 从密码管理器取密码 | [密钥来源](docs/secret.md) | [`keepassxc`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/keepassxc)：KeePassXC 的数据库；[`onepassword`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/onepassword)：1Password |
+| 看托管平台上的合并请求和检查，创建合并请求 | [托管平台](docs/forge.md) | [`github`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/github)：GitHub；[`gitlab`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/gitlab)：GitLab |
+| 把发生的事发到外面 | [通知渠道](docs/notify.md) | [`ntfy`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/ntfy)：发到 ntfy |
+| 自己盯着什么，出了事报 | [通知类型](docs/notice.md) | [`disk-watch`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/disk-watch)：磁盘将满 |
+| 发生了事、会话的状态变了告诉插件 | [订阅](docs/events.md) | [`worklog`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/worklog)：各仓库每天 AI 工作和等待的时长；`disk-watch` |
+| 叫定时任务运行 | [触发器](docs/trigger.md) | [`http-trigger`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/http-trigger)：收到一个 HTTP 请求 |
+| 定时任务运行什么 | [任务种类](docs/job.md) | [`http-check`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/http-check)：检查一个网址 |
+| 定时任务运行前后做什么 | [任务步骤](docs/step.md) | [`git-publish`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/git-publish)：提交、推送、创建合并请求 |
+| 会话放到容器、沙盒里运行 | [运行环境](docs/runner.md) | [`docker-runner`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/docker-runner)：Docker、Podman 容器 |
+| 标题栏里加一个页面 | [页面](docs/page.md) | [`todo`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/todo)：待办列表；[`worklog`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/worklog)：工时；[`web-page`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/web-page)：把一个网页放进来，经主机打开 |
+| 会话的详情里加一节 | [面板](docs/panel.md) | [`session-stats`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/session-stats)：按目录统计改动 |
+| 菜单、输入框（打 `/`）、快速打开里加一条命令 | [命令](docs/command.md) | [`permalink`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/permalink)：复制网页链接；[`todo`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/todo)：添加待办；[`prompts`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/prompts)：把提示词插进输入框 |
+| 认出一段字，点了打开 | [链接识别](docs/link.md) | [`issue-links`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/issue-links)：工单号、`#12`、提交号 |
+| 输入框里打 `@` 时的候选 | [`@` 候选](docs/mention.md) | [`mention-git`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/mention-git)：提交、分支和标签 |
+| 一种 shell 的写法、提示符 | [shell](docs/shell.md) | [`nushell`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/nushell)：Nushell |
+| 把对话导出成一种文件 | [导出](docs/export.md) | [`export-html`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/export-html)：不联网也能看的网页 |
 | 要用户填几样东西 | [设置](docs/settings.md) | `docker-runner`、`opencode-budget`、`http-trigger`、`git-publish`、`disk-watch`、`permalink`、`web-page` |
 
 握手、心跳、出错、时限、问 kuaid、用 Rust 写，见[消息的收发](docs/protocol.md)。
@@ -97,7 +97,7 @@ kuai plugin remove my-plugin      # 写完了：解除关联，再照正常的�
 - 改了文件，下次用到时重起；开着的页面马上重新打开。`node_modules`、`target`、`samples` 和 `.` 开头的不看，改了那里面的运行一次 `kuai plugin dev .`。
 - 日志（`kuai plugin log`）各个插件都有，只在内存里留最近的约 512 KB，一行 8 KB 以内；开发模式的留 8 MB，一行 4 MB 以内。密码换成 `***`。
 
-自己的测试可以用 [`sdk/stand.js`](sdk/stand.js)：替 kuaid 起插件、收发消息，`extra/` 里各个的 `test.js` 都是这样写的。
+自己的测试可以用 [`sdk/stand.js`](sdk/stand.js)：替 kuaid 起插件、收发消息，[官方插件](https://github.com/finmoor/kuai-plugins-official)的 `test.js` 都是这样写的。只有测试用它，不用放进插件目录。
 
 ### 目录
 
@@ -190,8 +190,8 @@ README.md  LICENSE     别的随意
 - 界面上照地址叫它 `用户/仓库`，仓库自己起不了名字。
 - 私有仓库照[上面](#装启用选)说的写登录。
 
-## 收进官方的插件源
+## 官方插件源
 
-`extra/` 里一个插件一个目录，比上面说的多一个 `test.js`（或 `test.py`）：起插件用 [`sdk/stand.js`](sdk/stand.js)，`node --test plugins/extra/<名字>/test.js`。
+[kuai-plugins-official](https://github.com/finmoor/kuai-plugins-official)，Kuai 内置了它的地址。改里面的插件、想收进一个新的，到那个仓库提合并请求。
 
-用的人看得出的改动要加版本、写更新记录；用的人更新以后都要重新确认，零碎的攒着一起合。
+这个仓库的 `official/` 是它的子模块，测试用：`git submodule update --init` 取下来。改了 `sdk/` 里的，`cd plugins/official && node sync-sdk.js ../sdk` 换掉那边的几份，两边一起提交。

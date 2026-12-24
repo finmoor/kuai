@@ -345,7 +345,7 @@ fn 一次性问答_各家() {
 fn 一次性问答_插件带的程序() {
     let Some(mut home) = Home::new() else { return };
     let command = fake_program(&mut home, "pi", PI);
-    home.add("pi");
+    home.add("pi-agent");
     home.kuai(&["preset", "add", "--name", "work", "--command", &command]);
     home.write("app/a.txt", "一\n");
     let root = home.dir.join("app");

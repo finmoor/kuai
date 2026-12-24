@@ -4,7 +4,7 @@
 
 填的地方：「管理此主机」的「插件」页，手机在主机页的「插件」里。命令行用 `kuai plugin config`，见[调试](#调试)。
 
-外挂插件：[`opencode-budget`](../extra/opencode-budget) 要填每月预算，[`http-trigger`](../extra/http-trigger) 要填口令，[`disk-watch`](../extra/disk-watch)、[`permalink`](../extra/permalink) 都有默认值，不填也能用。
+外挂插件：[`opencode-budget`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/opencode-budget) 要填每月预算，[`http-trigger`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/http-trigger) 要填口令，[`disk-watch`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/disk-watch)、[`permalink`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/permalink) 都有默认值，不填也能用。
 
 ## 清单
 

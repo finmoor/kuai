@@ -4,7 +4,7 @@
 
 用户在任务的编辑框里选触发器、填要填的。命令行：`kuai task add … --on <编号> --with 名称=值`，几个插件的编号重了写「插件名/编号」。
 
-外挂插件：[`http-trigger`](../extra/http-trigger)，收到一个 HTTP 请求就运行任务。随 Kuai 提供的「文件有改动」「远程仓库有新提交」在 [`triggers`](../builtin/triggers)。
+外挂插件：[`http-trigger`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/http-trigger)，收到一个 HTTP 请求就运行任务。随 Kuai 提供的「文件有改动」「远程仓库有新提交」在 [`triggers`](../builtin/triggers)。
 
 ## 清单
 

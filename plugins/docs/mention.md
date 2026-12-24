@@ -2,7 +2,7 @@
 
 在对话的输入框里打 `@`，后面接几个字，列表里先是 Kuai 自己找的文件，接着是插件给的：提交、分支、工单、同事、文档。选了哪条，`@` 和后面的字就换成它的 `text`。
 
-外挂插件：[`mention-git`](../extra/mention-git)，仓库的提交、分支和标签。
+外挂插件：[`mention-git`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/mention-git)，仓库的提交、分支和标签。
 
 ## 清单
 

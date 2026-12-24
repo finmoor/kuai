@@ -4,7 +4,7 @@
 
 用来自己做点什么：记账、点灯、触发下一步。只是要把消息发出去的，写成[通知渠道](notify.md)更合适：去处、要哪几类由用户选。
 
-外挂插件：[`disk-watch`](../extra/disk-watch)，有任务未能运行时马上看一次磁盘，不等下一轮；[`worklog`](../extra/worklog)，照会话的状态统计各仓库每天 AI 工作和等待了多久。
+外挂插件：[`disk-watch`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/disk-watch)，有任务未能运行时马上看一次磁盘，不等下一轮；[`worklog`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/worklog)，照会话的状态统计各仓库每天 AI 工作和等待了多久。
 
 ## 清单
 

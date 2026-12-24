@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 
 use fr_plugin::manifest::Manifest;
 
+/// 官方插件在另一个仓库里，这里是子模块。
+const OFFICIAL: &str = "official/plugins";
+
 fn plugins() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
 }
@@ -14,9 +17,12 @@ fn read(file: &Path) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// `group`（`builtin`、`extra`）下的各个插件目录。
+/// `group` 下的各个插件目录：`builtin`，或者 [`OFFICIAL`]。
 fn dirs(group: &str) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = (std::fs::read_dir(plugins().join(group)).unwrap())
+    let dir = plugins().join(group);
+    let all = std::fs::read_dir(&dir);
+    let all = all.unwrap_or_else(|_| panic!("没有 {dir:?}：git submodule update --init"));
+    let mut dirs: Vec<PathBuf> = all
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.is_dir())
         .collect();
@@ -28,7 +34,7 @@ fn dirs(group: &str) -> Vec<PathBuf> {
 #[test]
 fn 每份清单都读得进_没有写错的键() {
     let template = plugins().join("sdk/template");
-    for dir in (dirs("builtin").into_iter().chain(dirs("extra"))).chain([template]) {
+    for dir in (dirs("builtin").into_iter().chain(dirs(OFFICIAL))).chain([template]) {
         let text = read(&dir.join("plugin.toml"));
         let manifest = Manifest::parse(&text).unwrap_or_else(|err| panic!("{dir:?}：{err}"));
         assert_eq!(Manifest::unread(&text), Vec::<String>::new(), "{dir:?}");
@@ -66,14 +72,14 @@ fn 随_kuai_提供的几家只依赖接口包() {
     }
 }
 
-/// 插件装上去是整个目录拷走，所以各带一份 SDK。改了 `plugins/sdk/` 里的要拷到各个插件里：
+/// 插件装上去是整个目录拷走，所以各带一份 SDK。改了 `plugins/sdk/` 里的，官方插件仓库里的跟着换：
 ///
 /// ```text
-/// for file in plugins/extra/*/{kuai.*,jsonl.js}; do cp "plugins/sdk/${file##*/}" "$file"; done
+/// cd plugins/official && node sync-sdk.js ../sdk
 /// ```
 #[test]
 fn 各个插件里的_sdk_和源文件一样() {
-    for dir in dirs("extra") {
+    for dir in dirs(OFFICIAL) {
         let mut copies = 0;
         for name in ["kuai.js", "kuai.py", "jsonl.js"] {
             let copy = dir.join(name);
@@ -95,7 +101,7 @@ fn 各个插件里的_sdk_和源文件一样() {
 /// 从真的 Nushell 0.118 的屏幕上抄的：右边的日期和时间不当成敲的字。
 #[test]
 fn nushell_的提示符() {
-    let text = read(&plugins().join("extra/nushell/plugin.toml"));
+    let text = read(&plugins().join(OFFICIAL).join("nushell/plugin.toml"));
     let offers = Manifest::parse(&text).unwrap().offers(|_| String::new());
     let hosted = fr_core::program::Hosted {
         offers,

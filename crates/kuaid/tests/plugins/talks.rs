@@ -209,7 +209,7 @@ fn 搜对话() {
         &[said("u1", "user", "input_text", "重试按钮放哪")],
         4,
     );
-    home.add("codebuddy");
+    home.add("codebuddy-agent");
     for (name, dir) in [("same", "~/.claude-same"), ("work", "~/.claude-work")] {
         let args = [
             "preset",

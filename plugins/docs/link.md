@@ -4,7 +4,7 @@
 
 写了网址的由 Kuai 自己认、自己打开，插件的进程不用起来；没写的点了才问插件。
 
-外挂插件：[`issue-links`](../extra/issue-links)，工单号、`#12` 打开网页，提交号说明是哪次提交。
+外挂插件：[`issue-links`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/issue-links)，工单号、`#12` 打开网页，提交号说明是哪次提交。
 
 ## 清单
 

@@ -1,4 +1,4 @@
-//! 另装的插件（`plugins/extra`）真的装上用一遍：起一个隔离的常驻进程，`kuai plugin add`、`enable`，从命令行
+//! 官方插件（`plugins/official`）真的装上用一遍：起一个隔离的常驻进程，`kuai plugin add`、`enable`，从命令行
 //! 用一次它做的功能点，核对结果。每个插件一条，Windows、Linux 都跑。
 //!
 //! 网络上的东西是本机的假服务器，AI 程序是替身，不起真的。插件都是 Node.js 写的：没有 Node 时在 CI 上算失败，
@@ -67,6 +67,13 @@ fn repo(dir: &str) -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .join(dir)
+}
+
+/// 官方插件里的一个。它们在另一个仓库里，这里是子模块 `plugins/official`。
+fn extra(plugin: &str) -> PathBuf {
+    let dir = repo("plugins/official/plugins").join(plugin);
+    assert!(dir.is_dir(), "没有 {dir:?}：git submodule update --init");
+    dir
 }
 
 /// 这台电脑上没有测试要用的 `what`。
@@ -232,9 +239,9 @@ impl Home {
         err
     }
 
-    /// 装上 `plugins/extra` 里的一个插件，启用。
+    /// 装上官方插件里的一个，启用。
     fn add(&self, plugin: &str) {
-        let source = repo("plugins/extra").join(plugin);
+        let source = extra(plugin);
         self.kuai(&["plugin", "add", &source.to_string_lossy(), "-q"]);
         self.kuai(&["plugin", "enable", &self.newest(), "--yes"]);
     }
@@ -726,7 +733,7 @@ fn forwarded(home: &Home, host: &str) {
 fn far_view(home: &Home, host: &str) {
     let desktop = Fake::new("vnc", json!({}));
     let port = format!("port={}", desktop.port);
-    let source = repo("plugins/extra/vnc").to_string_lossy().into_owned();
+    let source = extra("vnc").to_string_lossy().into_owned();
     let on = |args: &[&str]| home.kuai(&[&["--host", host], args].concat());
     on(&["plugin", "add", &source, "-q"]);
     on(&["plugin", "enable", "vnc", "--yes"]);
@@ -1214,7 +1221,7 @@ struct Fake {
 impl Fake {
     fn new(plugin: &str, how: Value) -> Fake {
         let mut cmd = Command::new("node");
-        cmd.arg(repo("plugins/extra").join(plugin).join("test-server.js"))
+        cmd.arg(extra(plugin).join("test-server.js"))
             .arg(how.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::piped());
@@ -1839,7 +1846,7 @@ fn 密钥来源_keepassxc() {
     let err = home.fails(&from("跳板", "机房/跳板"));
     assert!(err.contains("未找到密钥来源 keepassxc/db"), "{err}");
 
-    let source = repo("plugins/extra/keepassxc");
+    let source = extra("keepassxc");
     home.kuai(&["plugin", "dev", &source.to_string_lossy()]);
     assert_eq!(home.kuai(&["plugin", "secrets", "-q"]), "keepassxc/db");
     let file = format!("file={}", home.write("a.kdbx", ""));
@@ -2331,7 +2338,7 @@ impl Pi {
         let (default, code) = (dir("pi-home"), dir("code"));
         std::fs::create_dir_all(&code).unwrap();
         home.env.push(("PI_CODING_AGENT_DIR".into(), default));
-        home.add("pi");
+        home.add("pi-agent");
         Some(Pi {
             home,
             command,
@@ -2755,7 +2762,7 @@ fn 选由谁做_记样本_更新_停用_卸载() {
     let Some(pi) = Pi::new() else { return };
     let home = &pi.home;
     let source = home.dir.join("pi-view");
-    copy_dir(&repo("plugins/extra/pi"), &source);
+    copy_dir(&extra("pi-agent"), &source);
     std::fs::write(source.join("plugin.toml"), PI_VIEW).unwrap();
     let from = source.to_string_lossy().into_owned();
     home.kuai(&["plugin", "add", &from, "-q"]);
@@ -3254,10 +3261,10 @@ fn 自带程序_codebuddy() {
         "CODEBUDDY_CONFIG_DIR".into(),
         home.dir.join("codebuddy").to_string_lossy().into_owned(),
     )];
-    let source = repo("plugins/extra/codebuddy");
+    let source = extra("codebuddy-agent");
     let checked = home.kuai(&["plugin", "check", &source.to_string_lossy()]);
     assert!(checked.contains("，0 个不一致"), "{checked}");
-    home.add("codebuddy");
+    home.add("codebuddy-agent");
     // 一个目录下有过的对话、其中一个的记录：都是它读出来的
     let code = home.dir.join("code");
     let say = |id: &str, role: &str, kind: &str, text: &str| {
@@ -3616,7 +3623,7 @@ fn shell_nushell() {
     let path = path.unwrap().into_string().unwrap();
     home.env.push(("FR_TEST_PATH".into(), path));
     home.env.push(("PROMPT".into(), "~/app$G ".into()));
-    let source = repo("plugins/extra/nushell");
+    let source = extra("nushell");
     let source = source.to_string_lossy();
     // 只声明的：不用运行，确认里也这么写
     let checked = home.kuai(&["plugin", "check", &source]);

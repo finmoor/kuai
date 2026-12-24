@@ -4,7 +4,7 @@
 
 用户给每个主机名指定一种平台，填令牌：`kuai forge set git.example.com token --forge gitlab`。`hosts` 里写了的主机名不用指定。
 
-外挂插件：[`github`](../extra/github)，GitHub 和 GitHub Enterprise；[`gitlab`](../extra/gitlab)，gitlab.com 和自己搭的 GitLab。
+外挂插件：[`github`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/github)，GitHub 和 GitHub Enterprise；[`gitlab`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/gitlab)，gitlab.com 和自己搭的 GitLab。
 
 ## 清单
 

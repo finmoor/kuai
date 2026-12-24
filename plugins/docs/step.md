@@ -4,7 +4,7 @@
 
 「新建工作树」「运行命令」「运行前检查」由 Kuai 自带。命令行：`kuai task kinds` 列出有哪些，`kuai task add`、`kuai task set` 用 `--before`、`--after` 指定。
 
-外挂插件：[`git-publish`](../extra/git-publish)，运行完提交、推送、创建合并请求。
+外挂插件：[`git-publish`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/git-publish)，运行完提交、推送、创建合并请求。
 
 ## 清单
 

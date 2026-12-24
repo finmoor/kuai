@@ -4,7 +4,7 @@
 
 命令行：`kuai plugin reaches` 列出有哪些，`kuai host add`、`kuai host set` 用 `--reach` 指定。自动列出能进的地方用[主机来源](hosts.md)，那边的一条带上 `reach` 就行。
 
-外挂插件：[`docker-reach`](../extra/docker-reach)，进 Docker、Podman 容器；[`wsl-reach`](../extra/wsl-reach)，进 WSL 发行版。
+外挂插件：[`docker-reach`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/docker-reach)，进 Docker、Podman 容器；[`wsl-reach`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/wsl-reach)，进 WSL 发行版。
 
 ## 清单
 

@@ -4,7 +4,7 @@
 
 用户在「管理此主机」的「通知」里加一个去处：选渠道、填要填的、勾要哪几类。命令行：`kuai notify add`。
 
-外挂插件：[`ntfy`](../extra/ntfy)，发到 ntfy 的服务器。随 Kuai 提供的 Webhook、Telegram 在 [`notify`](../builtin/notify)。
+外挂插件：[`ntfy`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/ntfy)，发到 ntfy 的服务器。随 Kuai 提供的 Webhook、Telegram 在 [`notify`](../builtin/notify)。
 
 ## 清单
 

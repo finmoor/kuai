@@ -6,7 +6,7 @@
 
 命令行：`kuai session runners` 列出有哪些，`kuai session new`、`kuai preset`、`kuai task` 用 `--runner` 指定。
 
-外挂插件：[`docker-runner`](../extra/docker-runner)，在 Docker、Podman 容器里运行。
+外挂插件：[`docker-runner`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/docker-runner)，在 Docker、Podman 容器里运行。
 
 ## 清单
 

@@ -4,7 +4,7 @@
 
 列出来的只读：不存盘，不同步到别的主机，插件停用就不见了。要改的由用户另存为自己的主机。命令行：`kuai plugin hosts`，`kuai ssh host list`、`kuai ssh connect` 里也有。
 
-外挂插件：[`tailscale-hosts`](../extra/tailscale-hosts)，列出 Tailscale 网络里的主机；[`docker-reach`](../extra/docker-reach)、[`docker-shell`](../extra/docker-shell)，列出容器。
+外挂插件：[`tailscale-hosts`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/tailscale-hosts)，列出 Tailscale 网络里的主机；[`docker-reach`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/docker-reach)、[`docker-shell`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/docker-shell)，列出容器。
 
 ## 清单
 

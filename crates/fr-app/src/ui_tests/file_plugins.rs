@@ -163,7 +163,8 @@ async fn 压缩包在树里展开_里面只读_读不了的写原因_开着时�
         window,
         "opaque-expand"
     )));
-    let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/extra/archive");
+    let plugin =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/official/plugins/archive");
     ui.kuai(&["plugin", "add", &plugin.to_string_lossy(), "-y"]);
     ui.kuai(&["plugin", "enable", "archive", "-y"]);
     cx.wait_for(handle, WAIT, |window, _| ready(window, "opaque-expand"))
