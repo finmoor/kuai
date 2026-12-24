@@ -310,7 +310,13 @@ pub fn worktree_create(run: &Run, ask: w::WorktreeCreate) -> Done {
 
 /// `repo.worktree.delete`
 pub fn worktree_delete(run: &Run, ask: w::WorktreeDelete) -> Done {
-    run.must(Step::args(worktree::remove_args(&ask.path, ask.force)))?;
+    // 取过子模块的，不加 --force git 一律不删：核对过没有会丢的才加
+    let force = ask.force
+        || match crate::worktree::submodules_clean(&run.root.join(&ask.path)) {
+            Ok(clean) => clean,
+            Err(err) => return Err(Fail::Other(format!("{err:#}"))),
+        };
+    run.must(Step::args(worktree::remove_args(&ask.path, force)))?;
     Ok(None)
 }
 
