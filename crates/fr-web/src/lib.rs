@@ -25,7 +25,7 @@ pub mod git_log;
 pub mod git_ops;
 pub mod hosting;
 pub use fr_front::links;
-use fr_front::{remote, servers};
+use fr_front::{remote, servers, tokens};
 pub mod manage;
 pub mod message;
 pub mod pair;
@@ -322,40 +322,48 @@ pub fn plugin_commands(machine: &str, place: &str) -> String {
     json(&commands)
 }
 
-/// 输入框里打 `/` 和 `query` 时列的插件命令（[`fr_core::offers::slashes`]）：每条多一个 `slash`，打什么运行。
-/// `own` 是程序自己的命令。
-#[wasm_bindgen]
-pub fn plugin_slashes(machine: &str, query: &str, own: &str) -> Result<String, JsError> {
-    let own: Vec<fr_core::agent::Command> = serde_json::from_str(own).map_err(bad)?;
-    let found: Vec<serde_json::Value> = (fr_core::offers::slashes(machine, query, &own).iter())
-        .map(|one| {
-            let mut command = plugin_command(&one.offer);
-            command["slash"] = one.name.as_str().into();
-            command
-        })
-        .collect();
-    Ok(json(&found))
-}
-
 /// 主机 `machine` 上有没有插件给 `@` 候选：没有就不用问 `plugin.mention`。
 #[wasm_bindgen]
 pub fn plugin_mentions(machine: &str) -> bool {
     !fr_core::offers::of(machine, "mention").is_empty()
 }
 
-/// `plugin.mention` 回的分成一段段：`[{key, plugin, name, icon, items: [{text, label, detail}]}]`。
+/// 输入框里光标前面那个词（[`tokens::Token`]）；不弹候选的是 null。
 #[wasm_bindgen]
-pub fn mention_sections(machine: &str, found: &str) -> Result<String, JsError> {
-    let found: fr_core::plugins::Mentions = serde_json::from_str(found).map_err(bad)?;
-    let sections: Vec<serde_json::Value> = (found.sections(machine).into_iter())
-        .map(|(kind, items)| {
-            serde_json::json!({
-                "key": kind.key(), "plugin": kind.plugin, "name": kind.shown(), "icon": kind.icon,
-                "items": items,
-            })
-        })
-        .collect();
-    Ok(json(&sections))
+pub fn token_at(before: &str) -> String {
+    json(&tokens::token(before))
+}
+
+/// `/`、`$`（`skill`）的候选（[`tokens::TokenSection`]）：`own` 是程序自己的，`plugins` 带上插件的。
+#[wasm_bindgen]
+pub fn token_commands(
+    machine: &str,
+    skill: bool,
+    query: &str,
+    own: &str,
+    plugins: bool,
+) -> Result<String, JsError> {
+    let own: Vec<fr_core::agent::Command> = serde_json::from_str(own).map_err(bad)?;
+    let token = tokens::Token {
+        kind: match skill {
+            true => tokens::TokenKind::Skill,
+            false => tokens::TokenKind::Command,
+        },
+        start: 0,
+        query: query.to_string(),
+    };
+    Ok(json(&tokens::commands(machine, &token, &own, plugins)))
+}
+
+/// `@` 的候选：找到的文件 `paths`，下面接插件给的（`mentioned` 是 `plugin.mention` 回的）。
+#[wasm_bindgen]
+pub fn token_files(machine: &str, paths: &str, mentioned: &str) -> Result<String, JsError> {
+    let paths: Vec<String> = serde_json::from_str(paths).map_err(bad)?;
+    let found = serde_json::from_str(mentioned).map_err(bad)?;
+    Ok(json(&tokens::files(
+        &paths,
+        &tokens::mentions(machine, found),
+    )))
 }
 
 /// 要发的这句 `text` 是不是一条插件命令（[`fr_core::offers::slashed`]）：是的话多一个 `text`，后面的字；
@@ -2623,8 +2631,8 @@ impl Chat {
         self.state.links.web = web.to_string();
     }
 
-    /// 排行时记下的回复里的路径，交给界面去问：`[{path, tries: [{repo, path, confine}]}]`，依次调
-    /// `fs.stat`，问到的交给 [`Chat::link_found`]。
+    /// 排行时记下的回复里的路径，交给界面去问：`[{path, moved, tries: [{repo, path, confine}]}]`，依次调
+    /// `fs.stat`，问到的交给 [`Chat::link_found`]，断了线没问成的交给 [`Chat::link_missed`]。
     pub fn link_asks(&mut self) -> String {
         json(&self.state.link_asks())
     }
@@ -2641,9 +2649,14 @@ impl Chat {
     }
 
     /// 问到了：`at` 是 `tries` 里第一个在的（都不在给 -1），`dir` 它是不是目录。
-    pub fn link_found(&mut self, path: &str, at: i32, dir: bool) {
+    pub fn link_found(&mut self, path: &str, moved: u32, at: i32, dir: bool) {
         let at = usize::try_from(at).ok();
-        self.state.links.found(path, at, dir);
+        self.state.links.found(path, moved, at, dir);
+    }
+
+    /// 断了线没问成：连上以后再问。
+    pub fn link_missed(&mut self, path: &str, moved: u32) {
+        self.state.links.missed(path, moved);
     }
 
     /// 点了回复里的链接 `url`（`href`）：要做什么（[`links::LinkOpen`]）；别的协议（`mailto:`）是

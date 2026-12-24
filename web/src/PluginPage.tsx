@@ -154,7 +154,7 @@ export function PluginTabs(props: { at: Route }) {
 // ---------- 页面 ----------
 
 /** 看着的页面：左栏、主区画的是同一份（主区那边打开） */
-const shown = signal<{ key: string; drawn: Drawn | null; ready: boolean; at: string } | null>(null);
+const shown = signal<{ key: string; drawn: Drawn | null; ready: boolean; at: string; select: (id: string) => void } | null>(null);
 /** 有左栏的页面：再打开时先留着位置，内容到了不跳 */
 const sided = new Set<string>();
 
@@ -178,6 +178,8 @@ export function PluginSide(props: { at: PluginRoute }) {
   const key = pageKey(props.at);
   const now = shown.value;
   const here = now?.key === key ? now : null;
+  // 网址里写的就是它（上次没打开）：再选一次
+  const pick = (id: string) => (id === props.at.item ? here?.select(id) : go(pluginUrl(key, id)));
   return (
     <div class="side">
       {narrow.value && (
@@ -189,7 +191,7 @@ export function PluginSide(props: { at: PluginRoute }) {
         </div>
       )}
       <div class={`sbody pv-side ${here?.ready ? "" : "pv-stale"}`}>
-        {here?.drawn && <SideTree items={here.drawn.side} at={narrow.value ? (props.at.item ?? "") : here.at} pick={(id) => go(pluginUrl(key, id))} />}
+        {here?.drawn && <SideTree items={here.drawn.side} at={narrow.value ? (props.at.item ?? "") : here.at} pick={pick} />}
       </div>
     </div>
   );
@@ -271,11 +273,21 @@ function PageOpen(props: { tab: ViewTab; at: PluginRoute }) {
     else sided.delete(tab.key);
     if (drawn.item) lastItem.set(tab.key, drawn.item);
   }, [drawn]);
+  // 插件自己换了一项（按钮建了新的一条）：网址跟着换
+  const last = useRef("");
+  useEffect(() => {
+    const now = drawn?.item ?? "";
+    const own = last.current && now && now !== last.current && !moving;
+    last.current = now;
+    if (own && item && item !== now) go(pluginUrl(tab.key, now), true);
+  }, [drawn?.item]);
+  const latest = useRef(select);
+  latest.current = select;
   // 点了就选上，不等内容来
   const chosen = moving || (drawn?.item ?? "");
   // 只在变了的时候写：外壳看着它，每次重画都写会转起来没完
   useEffect(() => {
-    shown.value = { key: tab.key, drawn, ready: view.ready, at: chosen };
+    shown.value = { key: tab.key, drawn, ready: view.ready, at: chosen, select: (id) => latest.current(id) };
   }, [drawn, view.ready, chosen]);
   useEffect(
     () => () => {

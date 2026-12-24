@@ -32,6 +32,11 @@ impl StoreWork {
                 false => self.source.is_empty() || key(&self.source) == key(&one.source),
             }
     }
+
+    /// 那一次没成，后来又成了（断线时主机接着装完了、在别处装上更新了）：`own` 是装着的，原因不再写。
+    pub fn past(&self, own: Option<&Plugin>) -> bool {
+        !self.error.is_empty() && own.is_some_and(|plugin| !self.update || plugin.newer.is_none())
+    }
 }
 
 /// 看的是哪台主机、现在几点。
@@ -283,7 +288,7 @@ fn third(one: &Listed) -> String {
 fn row(one: &Listed, plugins: &Plugins, works: &[StoreWork], here: &StoreHere) -> StoreRow {
     let item = &one.item;
     let had = Had::of(one, plugins);
-    let work = (works.iter()).find(|work| work.on(one, had.own.is_some()));
+    let work = (works.iter()).find(|work| work.on(one, had.own.is_some()) && !work.past(had.own));
     let failed = work.filter(|work| !work.error.is_empty());
     StoreRow {
         name: item.name.clone(),
@@ -509,7 +514,8 @@ pub fn intro_view(
     if listed.is_none() && plugin.is_none() {
         return None;
     }
-    let work = works.iter().find(|work| match listed {
+    let mut works = works.iter().filter(|work| !work.past(plugin));
+    let work = works.find(|work| match listed {
         Some(one) => work.on(one, plugin.is_some()),
         None => work.name == name && work.update,
     });
@@ -1004,6 +1010,41 @@ mod tests {
         assert_eq!(view.rows[9].act.tip, "仅支持 Windows，此主机为 Linux");
         assert_eq!(view.fetched, "今天 09:12 更新");
         assert_eq!((view.stale.as_str(), view.failed.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn 没成以后又装上了_更新了_原因不再写() {
+        let work = |name: &str, update: bool| StoreWork {
+            name: name.into(),
+            update,
+            error: "连接已断开".into(),
+            ..StoreWork::default()
+        };
+        let all = listing(vec![listed("todo", &["page"]), listed("k8s", &["connect"])]);
+        let works = [work("todo", false), work("k8s", true)];
+        let said = |plugins: &Plugins| -> Vec<(bool, String)> {
+            let view = store_view(&all, plugins, &works, &here(), "", "", "");
+            (view.rows.iter())
+                .map(|row| {
+                    let intro = intro_view(&row.name, "", &all, plugins, &works, &here(), None);
+                    (row.failed, intro.unwrap().trouble)
+                })
+                .collect()
+        };
+        let mut old = plugin("k8s", State::Enabled);
+        old.newer = Some("1.1.0".into());
+        assert_eq!(
+            said(&having(vec![old])),
+            [
+                (true, "安装失败：连接已断开".into()),
+                (true, "更新失败：连接已断开".into()),
+            ]
+        );
+        let now = having(vec![
+            plugin("todo", State::Unconfirmed),
+            plugin("k8s", State::Enabled),
+        ]);
+        assert_eq!(said(&now), [(false, String::new()), (false, String::new())]);
     }
 
     #[test]

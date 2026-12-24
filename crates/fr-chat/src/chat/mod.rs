@@ -722,6 +722,7 @@ impl ChatView {
         self.renewed = true;
         // 断线那一刻没取到的图再取
         (self.pictures).retain(|_, picture| !matches!(picture, Picture::Failed));
+        self.renew_links(cx);
         if self.loaded && self.ended.is_none() {
             return self.find_again(cx);
         }
@@ -847,7 +848,7 @@ impl ChatView {
             self.state.apply(event);
         }
         if self.state.info.work != work {
-            self.rebase_links();
+            self.rebase_links(cx);
         }
         // 刚发出去的已经出现在会话里（或者排上了队）：不再淡显
         if let Some(pending) = &self.pending {

@@ -112,6 +112,24 @@ async fn 远程页的主机_密码取自来源_存成引用_能清除(cx: &mut T
         json!({ "from": "vault/box", "name": "db/admin" })
     );
 
+    // 换一条：搜出来就是它，回车就用
+    in_window(cx, handle, |window, cx| window.click(REF, cx));
+    cx.wait_for(handle, WAIT, settled("ok")).await;
+    in_window(cx, handle, |window, cx| window.input("web/root", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, ("secret-item", 0usize)) && !shown(window, ("secret-item", 1usize))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.press("enter", cx));
+    cx.wait_for(handle, WAIT, |window, cx| {
+        closed(window, cx) && ready(window, "host-save")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("host-save", cx));
+    cx.wait_for(handle, WAIT, |window, _| !ready(window, "host-save"))
+        .await;
+    assert_eq!(refs(&ui)["name"], "web/root");
+
     // 清除：先不删，保存了才删
     in_window(cx, handle, |window, cx| window.click(CLEAR, cx));
     cx.wait_for(handle, WAIT, |window, _| {
@@ -125,7 +143,9 @@ async fn 远程页的主机_密码取自来源_存成引用_能清除(cx: &mut T
     let left = api(&ui, "ssh.secret.list", json!({}));
     assert_eq!(left["items"], json!([]), "{left}");
 
-    // 点了「保存」还没存完接着改：后改的留着
+    // 点了「保存」还没存完接着改：后改的留着。存好以后重新读过一遍才写着没有
+    cx.wait_for(handle, WAIT, |window, _| ready(window, PICK))
+        .await;
     pick(cx, handle, "db/admin").await;
     in_window(cx, handle, |window, cx| {
         window.click("host-save", cx);

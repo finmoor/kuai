@@ -1,15 +1,16 @@
 // 从密钥来源（插件的 `[[secret]]`）挑一条：只记下是哪一条，用到时由主机去取。
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Conn } from "./conn";
+import { secret_list } from "./core/fr_web";
 import { t, tf } from "./i18n";
 import { Icon } from "./icons";
 import { call } from "./state";
 import { autofocus, Dialog, reason } from "./ui";
 
-interface Entry {
+interface Row {
   name: string;
-  label?: string;
-  detail?: string;
+  label: string;
+  detail: string;
 }
 
 /** `conn` 是到装着来源的那台主机的连接，不写的是现在看着的这台。 */
@@ -22,14 +23,14 @@ export function SecretPick(props: {
 }) {
   const { source } = props;
   const [query, setQuery] = useState("");
-  const [found, setFound] = useState<{ items?: Entry[]; error?: string }>({});
-  const [picked, setPicked] = useState(props.chosen);
+  const [found, setFound] = useState<{ items?: unknown[]; error?: string }>({});
+  const [clicked, setPicked] = useState(props.chosen);
   const turn = useRef(0);
   const load = (text: string) => {
     const now = ++turn.current;
     setFound((old) => (old.error ? {} : old));
     const asked = { secret: source.key, query: text };
-    const list = props.conn ? props.conn.call<{ items?: Entry[] }>("plugin.secret.list", asked) : call<{ items?: Entry[] }>("plugin.secret.list", asked);
+    const list = props.conn ? props.conn.call<{ items?: unknown[] }>("plugin.secret.list", asked) : call<{ items?: unknown[] }>("plugin.secret.list", asked);
     list.then(
       (got) => now === turn.current && setFound({ items: got.items ?? [] }),
       (err) => now === turn.current && setFound({ error: reason(err) }),
@@ -45,11 +46,10 @@ export function SecretPick(props: {
     props.onPick(name);
     props.onClose();
   };
-  const items = found.items ?? [];
-  // 没列出来的也能照名字填
-  const typed = query.trim();
-  const own = typed && found.items && !items.some((one) => one.name === typed) ? typed : "";
-  const row = (name: string, label: string, detail: string) => (
+  const { rows, picked } = found.items
+    ? (JSON.parse(secret_list(JSON.stringify(found.items), query, clicked, props.chosen)) as { rows: Row[]; picked: string })
+    : { rows: [], picked: "" };
+  const row = ({ name, label, detail }: Row) => (
     <button key={name} type="button" class={`spk-row ${picked === name ? "on" : ""}`} title={name} onClick={() => setPicked(name)} onDblClick={() => use(name)}>
       <Icon name="keyRound" />
       <span>
@@ -78,7 +78,7 @@ export function SecretPick(props: {
       {found.error ? (
         <div class="spk-none">
           <span>{found.error}</span>
-          <button type="button" class="btn sm" onClick={() => load(typed)}>
+          <button type="button" class="btn sm" onClick={() => load(query.trim())}>
             {t("重试")}
           </button>
         </div>
@@ -86,15 +86,12 @@ export function SecretPick(props: {
         <div class="spk-none">
           <i class="spin" />
         </div>
-      ) : items.length === 0 && !own ? (
+      ) : rows.length === 0 ? (
         <div class="spk-none">
           <span>{t("暂无条目")}</span>
         </div>
       ) : (
-        <div class="spk-list">
-          {items.map((one) => row(one.name, one.label || one.name, one.detail ?? ""))}
-          {own && row(own, own, t("按名称使用"))}
-        </div>
+        <div class="spk-list">{rows.map(row)}</div>
       )}
       <p class="dnote2">{t("仅保存条目名称，使用时读取密码。")}</p>
       <div class="dbtns">

@@ -57,13 +57,18 @@ pub struct Links {
     turns: usize,
     /// 上次排行时程序的工作树
     work: String,
+    /// 换过几次工作树
+    moved: u32,
 }
 
-/// 问一个路径在不在：依次调这几个 `fs.stat`，第一个在的就是。
+/// 问一个路径在不在：依次调这几个 `fs.stat`，第一个在的就是。答案交给 [`Links::found`]；断了线没问成的
+/// 交给 [`Links::missed`]。
 #[derive(Debug, PartialEq, serde::Serialize)]
 pub struct LinkAsk {
     pub path: String,
     pub tries: Vec<Try>,
+    /// 问的时候换过几次工作树，原样交回：换过以后才到的答的是原来那个里的，不算
+    pub moved: u32,
 }
 
 /// `fs.stat` 的参数。
@@ -161,6 +166,7 @@ impl Links {
     pub fn settle(&mut self, turns: usize, work: &str) {
         if self.work != work {
             self.work = work.to_string();
+            self.moved += 1;
             self.checked.clear();
             self.asking.clear();
             self.written.borrow_mut().clear();
@@ -199,7 +205,11 @@ impl Links {
         let root = self.base(cwd).to_string();
         let tries = tries_of(&places, &root);
         self.asking.insert(path.clone(), (places, root));
-        Some(LinkAsk { path, tries })
+        Some(LinkAsk {
+            path,
+            tries,
+            moved: self.moved,
+        })
     }
 
     /// 记下的路径交给界面去问（记进 `asking`）。
@@ -220,8 +230,11 @@ impl Links {
         self.ask(path.to_string(), cwd, work)
     }
 
-    /// 问到了：`at` 是 [`LinkAsk::tries`] 里第一个在的（都不在是 None）。
-    pub fn found(&mut self, path: &str, at: Option<usize>, dir: bool) {
+    /// 问到了：`at` 是 [`LinkAsk::tries`] 里第一个在的（都不在是 None），`moved` 是 [`LinkAsk::moved`]。
+    pub fn found(&mut self, path: &str, moved: u32, at: Option<usize>, dir: bool) {
+        if moved != self.moved {
+            return;
+        }
         let Some((places, root)) = self.asking.remove(path) else {
             return;
         };
@@ -230,6 +243,13 @@ impl Links {
             .map(|place| Found { place, dir, root });
         self.checked.insert(path.to_string(), found);
         self.written.borrow_mut().clear();
+    }
+
+    /// 断了线没问成：不算不在，下次 [`Links::asks`] 再交给界面。
+    pub fn missed(&mut self, path: &str, moved: u32) {
+        if moved == self.moved && self.asking.remove(path).is_some() {
+            self.want.push(path.to_string());
+        }
     }
 
     /// 点了链接 `url`（回复里改写出来的 `kuai:` 地址，或回复自己写的 Markdown 链接）。别的协议
@@ -686,8 +706,8 @@ mod tests {
         // 问着的不再记
         all.want(vec!["a/src/x.rs".into()]);
         assert!(all.asks("/w/kuai/web", "").is_empty());
-        all.found("a/src/x.rs", Some(3), false);
-        all.found("~/notes.md", Some(0), false);
+        all.found("a/src/x.rs", 0, Some(3), false);
+        all.found("~/notes.md", 0, Some(0), false);
         let url = md_link::dest(&Target::Path {
             path: "a/src/x.rs".into(),
             line: Some(12),
@@ -726,8 +746,8 @@ mod tests {
         all.settle(3, "");
         all.want(vec!["x.md".into(), "y.md".into()]);
         all.asks("C:\\w\\kuai", "");
-        all.found("x.md", None, false);
-        all.found("y.md", Some(0), false);
+        all.found("x.md", 0, None, false);
+        all.found("y.md", 0, Some(0), false);
         all.settle(3, "");
         assert!(all.checked.contains_key("x.md"));
         all.settle(4, "");
@@ -735,6 +755,24 @@ mod tests {
         assert!(all.checked.contains_key("y.md"));
         all.settle(4, "C:\\w\\kuai-wt");
         assert!(all.checked.is_empty());
+
+        // 换以前问的、换了才到的不算
+        all.want(vec!["x.md".into()]);
+        let old = all.asks("C:\\w\\kuai", "C:\\w\\kuai-wt").remove(0);
+        all.settle(4, "C:\\w\\other");
+        all.want(vec!["x.md".into()]);
+        let new = all.asks("C:\\w\\kuai", "C:\\w\\other").remove(0);
+        all.found("x.md", old.moved, Some(0), false);
+        assert!(all.checked.is_empty());
+        all.missed("x.md", old.moved);
+        assert!(all.asks("C:\\w\\kuai", "C:\\w\\other").is_empty());
+        // 断了线没问成的，连上再问
+        all.missed("x.md", new.moved);
+        assert!(all.checked.is_empty());
+        let again = all.asks("C:\\w\\kuai", "C:\\w\\other");
+        assert_eq!(again, [new]);
+        all.found("x.md", again[0].moved, Some(0), false);
+        assert!(all.checked["x.md"].is_some());
 
         let mut none = links("");
         none.want(vec![
@@ -878,9 +916,9 @@ mod tests {
         assert_eq!(write(&mut all), (text.to_string(), 1));
         assert_eq!(write(&mut all), (text.to_string(), 0));
         assert_eq!(all.asks("/w/kuai", "").len(), 1);
-        all.found("docs/a.md", Some(0), false);
+        all.found("docs/a.md", 0, Some(0), false);
         assert_eq!(write(&mut all).0, "见 [docs/a.md](kuai:p:0:0:docs/a.md)");
-        all.found("docs/a.md", None, false);
+        all.found("docs/a.md", 0, None, false);
         all.settle(1, "");
         assert_eq!(write(&mut all).0, "见 [docs/a.md](kuai:p:0:0:docs/a.md)");
     }

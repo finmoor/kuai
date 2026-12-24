@@ -6,6 +6,7 @@ use std::time::Duration;
 use fr_core::i18n::tr;
 use fr_core::plugins::{SecretItem, SecretsAsk};
 use fr_core::tf;
+use fr_front::form::{self, SecretList, SecretRow};
 use fr_front::view::ViewTab;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -32,7 +33,9 @@ struct SecretPick {
     source: ViewTab,
     query: Entity<InputState>,
     found: Option<Result<Vec<SecretItem>, String>>,
+    /// 点过的、打开时写着的
     picked: String,
+    chosen: String,
     asking: Option<Task<()>>,
     done: Use,
     _typed: Subscription,
@@ -66,7 +69,8 @@ pub fn open(
             source,
             query,
             found: None,
-            picked: chosen,
+            picked: chosen.clone(),
+            chosen,
             asking: None,
             done: Rc::new(done),
             _typed: typed,
@@ -80,7 +84,7 @@ pub fn open(
             let input = view.read(cx).query.clone();
             input.focus_handle(cx).focus(window, cx);
         }
-        let none = view.read(cx).picked.is_empty();
+        let none = view.read(cx).list(cx).picked.is_empty();
         let take = view.clone();
         dialog
             .title(title.clone())
@@ -108,6 +112,15 @@ pub fn open(
 }
 
 impl SecretPick {
+    fn list(&self, cx: &App) -> SecretList {
+        let query = self.query.read(cx).value();
+        let items = self.found.as_ref().and_then(|found| found.as_ref().ok());
+        match items {
+            Some(items) => form::secret_list(items, &query, &self.picked, &self.chosen),
+            None => SecretList::default(),
+        }
+    }
+
     fn load(&mut self, typing: bool, cx: &mut Context<Self>) {
         let query = self.query.read(cx).value().trim().to_string();
         if self.found.as_ref().is_some_and(Result::is_err) {
@@ -144,20 +157,20 @@ impl SecretPick {
     }
 
     fn take(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picked.is_empty() {
+        let name = self.list(cx).picked;
+        if name.is_empty() {
             return;
         }
         window.close_dialog(cx);
-        let (done, name) = (self.done.clone(), self.picked.clone());
+        let done = self.done.clone();
         window.defer(cx, move |window, cx| done(name, window, cx));
     }
 
     fn render_row(
         &self,
         index: usize,
-        name: String,
-        label: String,
-        detail: String,
+        row: SecretRow,
+        on: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -167,7 +180,11 @@ impl SecretPick {
             theme.list_active,
             theme.primary,
         );
-        let on = self.picked == name;
+        let SecretRow {
+            name,
+            label,
+            detail,
+        } = row;
         let picked = name.clone();
         h_flex()
             .id(("secret-item", index))
@@ -227,7 +244,6 @@ impl SecretPick {
 impl Render for SecretPick {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let typed = self.query.read(cx).value().trim().to_string();
         let middle = |child: AnyElement| {
             v_flex()
                 .h(px(236.))
@@ -253,28 +269,17 @@ impl Render for SecretPick {
                     .on_click(cx.listener(|this, _, _, cx| this.load(false, cx))),
             )
             .into_any_element(),
-            Some(Ok(items)) => {
-                let mut rows: Vec<(String, String, String)> = (items.iter())
-                    .map(|one| {
-                        let label = match one.label.is_empty() {
-                            true => one.name.clone(),
-                            false => one.label.clone(),
-                        };
-                        (one.name.clone(), label, one.detail.clone())
-                    })
-                    .collect();
-                // 没列出来的也能照名字填
-                if !typed.is_empty() && !items.iter().any(|one| one.name == typed) {
-                    rows.push((typed.clone(), typed, tr("按名称使用").to_string()));
-                }
+            Some(Ok(_)) => {
+                let SecretList { rows, picked } = self.list(cx);
                 match rows.is_empty() {
                     true => {
                         middle(div().child(tr("暂无条目")).into_any_element()).into_any_element()
                     }
                     false => {
                         let rows: Vec<AnyElement> = (rows.into_iter().enumerate())
-                            .map(|(index, (name, label, detail))| {
-                                self.render_row(index, name, label, detail, cx)
+                            .map(|(index, row)| {
+                                let on = row.name == picked;
+                                self.render_row(index, row, on, cx)
                             })
                             .collect();
                         v_flex()

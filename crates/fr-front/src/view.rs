@@ -7,6 +7,7 @@ use fr_core::agent::{self, EditOp, Hunk};
 use fr_core::form::{self, Values};
 use fr_core::i18n::{tr, trc};
 use fr_core::offers;
+use fr_core::patchfile::unquote;
 use fr_core::plugins::{self, Plugins};
 use fr_core::tf;
 use fr_core::view::{Align, Block, Button, Chunk, ICONS, Item, Shape, Shown, State, Status, Style};
@@ -644,9 +645,8 @@ fn files(text: &str) -> Vec<FileView> {
     while at < lines.len() {
         let line = lines[at];
         if let Some(names) = line.strip_prefix("diff --git ") {
-            let name = names.rsplit_once(" b/").map_or(names, |(_, name)| name);
             all.push(Patch {
-                path: name.trim_matches('"').to_string(),
+                path: new_name(names),
                 ..Patch::default()
             });
         } else if let Some((old, new)) = heads(&lines, at) {
@@ -677,7 +677,7 @@ fn files(text: &str) -> Vec<FileView> {
             } else if line.starts_with("deleted file") {
                 last.op = EditOp::Delete;
             } else if let Some(to) = line.strip_prefix("rename to ") {
-                (last.path, last.op) = (to.trim_matches('"').to_string(), EditOp::Move);
+                (last.path, last.op) = (unquote(to), EditOp::Move);
             }
         }
         at += 1;
@@ -709,13 +709,30 @@ fn heads<'a>(lines: &[&'a str], at: usize) -> Option<(&'a str, &'a str)> {
     Some((name(old), name(new)))
 }
 
-/// 去掉 `a/`、`b/`，有空格、中文的 git 会加引号。
+/// 去掉 `a/`、`b/`；中文的 git 会加引号、转义，还原。
 fn bare(name: &str) -> String {
-    let name = name.trim_matches('"');
+    let name = unquote(name);
     (name.strip_prefix("a/"))
         .or_else(|| name.strip_prefix("b/"))
-        .unwrap_or(name)
+        .unwrap_or(&name)
         .to_string()
+}
+
+/// `diff --git` 那一行里后一个名字：二进制的、只改了名字的没有别的地方写。
+fn new_name(names: &str) -> String {
+    // 没改名的两个一样长：名字里有「 b/」也分得对
+    let half = names.len() / 2;
+    if let (Some(old), Some(new)) = (names.get(..half), names.get(half..))
+        && let Some(new) = new.strip_prefix(' ')
+        && bare(old) == bare(new)
+    {
+        return bare(new);
+    }
+    let split = match names.ends_with('"') {
+        true => names.rfind(" \""),
+        false => names.rfind(" b/"),
+    };
+    bare(split.map_or(names, |at| &names[at + 1..]))
 }
 
 /// 第 `at` 行起的一段（`@@ -1,4 +1,5 @@`）和它后面是第几行。段头里的行数用来分清「删掉的一行 `-- x`」和
@@ -733,7 +750,8 @@ fn hunk(lines: &[&str], at: usize) -> (Hunk, usize) {
     while let Some(line) = lines.get(next) {
         let over = old == 0 && new == 0;
         let head = line.starts_with("@@") || line.starts_with("diff --git ");
-        if head || (over && heads(lines, next).is_some()) {
+        // `git format-patch` 在末尾写一行「-- 」，下面是版本号
+        if head || (over && (line == &"-- " || heads(lines, next).is_some())) {
             break;
         }
         match line.as_bytes().first() {
@@ -1032,6 +1050,34 @@ mod tests {
         assert!(files("").is_empty());
 
         // 改了名字的、有空格的
+        // 中文名转义过的；改了名、二进制的只有头；名字里有「 b/」的；末尾的签名不算删的
+        let patch = concat!(
+            "diff --git \"a/\\346\\226\\207.txt\" \"b/\\346\\226\\207.txt\"\nindex 1..2 100644\n",
+            "--- \"a/\\346\\226\\207.txt\"\n+++ \"b/\\346\\226\\207.txt\"\n@@ -1 +1 @@\n-一\n+二\n",
+            "diff --git \"a/\\346\\226\\207.png\" \"b/\\346\\226\\207.png\"\nindex 1..2 100644\n",
+            "Binary files differ\n",
+            "diff --git a/old.png \"b/\\346\\226\\207 2.png\"\nsimilarity index 100%\n",
+            "rename from old.png\nrename to \"\\346\\226\\207 2.png\"\n",
+            "diff --git a/x b/y.bin b/x b/y.bin\nindex 1..2 100644\nBinary files differ\n",
+            "diff --git \"a/\\346\\226\\207\" b/doc\nindex 1..2 100644\nBinary files differ\n",
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-1\n+2\n-- \n2.45.0\n",
+        );
+        let short: Vec<(String, u32, u32)> = (told(patch).into_iter())
+            .map(|(name, added, removed, _)| (name, added, removed))
+            .collect();
+        let says = |name: &str, n: u32| (name.to_string(), n, n);
+        assert_eq!(
+            short,
+            [
+                says("文.txt", 1),
+                says("文.png", 0),
+                says("文 2.png", 0),
+                says("x b/y.bin", 0),
+                says("doc", 0),
+                says("a.txt", 1),
+            ]
+        );
+
         let moved = "diff --git a/old name.txt b/new name.txt\nsimilarity index 100%\nrename from old name.txt\nrename to new name.txt\n";
         assert_eq!(told(moved), [("new name.txt".into(), 0, 0, vec![])]);
     }

@@ -2,6 +2,7 @@
 // 主机、点了打开。单击：仓库里的文件到文件页打开（带行号的跳到那一行），目录在文件页里展开，网址在新标签页
 // 打开，插件加的没写网址的交给插件（links.tsx）；右键出菜单，最下面是插件的命令。在哪个仓库里、不在仓库里怎么
 // 打开见 openPath.ts。终端里 Ctrl+单击的（`termLink`）同样打开。
+import { Disconnected } from "./conn";
 import type { Chat } from "./core/fr_web";
 import { download, type FsStat } from "./filesState";
 import { openUrl } from "./hostUrl";
@@ -14,6 +15,8 @@ import { copyText, fail, menuAt, type MenuEntry } from "./ui";
 
 interface LinkAsk {
   path: string;
+  /** 问的时候换过几次工作树，原样交回核心 */
+  moved: number;
   tries: { repo: string; path: string; confine: boolean }[];
 }
 
@@ -34,15 +37,15 @@ export interface LinkAt {
 /** 同时问几个路径 */
 const WORKERS = 6;
 
-/** 依次试，第一个在的；问不到的（没连着、读不了）算不在，同电脑版。 */
-async function probe(ask: LinkAsk): Promise<{ at: number; dir: boolean }> {
+/** 依次试，第一个在的；读不了的算不在，断了线的往外抛。 */
+async function probe(ask: Pick<LinkAsk, "tries">): Promise<{ at: number; dir: boolean }> {
   for (const [at, one] of ask.tries.entries()) {
     try {
       const params = one.confine ? one : { repo: one.repo, path: one.path };
       const stat = await call<FsStat>("fs.stat", params);
       if (stat.exists) return { at, dir: !!stat.dir };
-    } catch {
-      // 照不在算
+    } catch (error) {
+      if (error instanceof Disconnected) throw error;
     }
   }
   return { at: -1, dir: false };
@@ -53,9 +56,10 @@ async function run(chat: Chat, asks: LinkAsk[], alive: () => boolean): Promise<v
   const worker = async () => {
     while (next < asks.length) {
       const ask = asks[next++];
-      const found = await probe(ask);
+      const found = await probe(ask).catch(() => null);
       if (!alive()) return;
-      chat.link_found(ask.path, found.at, found.dir);
+      if (found) chat.link_found(ask.path, ask.moved, found.at, found.dir);
+      else chat.link_missed(ask.path, ask.moved);
     }
   };
   await Promise.all(Array.from({ length: Math.min(WORKERS, asks.length) }, worker));
@@ -193,7 +197,7 @@ async function usable(link: TermLink): Promise<Exclude<LinkOpen, { kind: "ask" }
   for (const target of link.targets) {
     if (target.kind === "url") return { kind: "url", shown: target.url, url: target.url };
     if (target.kind === "rule") return target;
-    const found = await probe(target);
+    const found = await probe(target).catch(() => ({ at: -1, dir: false }));
     const one = target.tries[found.at];
     if (!one) continue;
     const { shown, line, col } = target;
