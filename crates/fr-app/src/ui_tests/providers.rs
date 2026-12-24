@@ -211,7 +211,7 @@ async fn 插件的设置_没填对说明是哪一项_存下后密码不回显(
     until(cx, handle, "接着填", settled("ok")).await;
     ui.local_ready(&app, cx).await;
     in_window(cx, handle, |window, cx| window.click("ok", cx));
-    cx.wait_for(handle, WAIT, |window, _| {
+    until(cx, handle, "存下了，框关了", |window, _| {
         !shown(window, "ok") && ready(window, ("plugin-settings", row))
     })
     .await;

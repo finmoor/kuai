@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use fr_ui::app_state::ConnStatus;
 use fr_ui::machines::LOCAL;
 use fr_ui::settings::{HostView, Settings};
 use gpui_kit::test::{
@@ -12,7 +13,7 @@ use gpui_kit::test::{
 use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
 
 use crate::testkit::{
-    Ui, WAIT, click_label, closed, dump, find_in, git, in_window, ready, settled, shown, wait,
+    Ui, WAIT, click_label, closed, cut, dump, find_in, git, in_window, ready, settled, shown, wait,
 };
 use crate::workspace::Workspace;
 
@@ -235,6 +236,37 @@ async fn 开窗口连上本机的_kuaid_点齿轮打开设置页(cx: &mut TestAp
         ws.read(cx).showing_settings()
     })
     .await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 断了重连_一写着连上就拿得到连接(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let (handle, _, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    in_window(cx, handle, |_, cx| cut(&app, cx));
+    // 排着的事一件一件做，每做完一件看一眼：自己重连的那一头先知道连上了，登记这条连接排在后面
+    let since = std::time::Instant::now();
+    loop {
+        let stepped = cx.executor().tick();
+        let (status, live) = cx.update(|cx| {
+            let app = app.read(cx);
+            (app.status(LOCAL), app.live_conn(LOCAL).is_some())
+        });
+        let ready = matches!(status, ConnStatus::Ready(_));
+        assert_eq!(ready, live, "写着连上了没有、拿不拿得到连接");
+        if ready {
+            break;
+        }
+        assert!(since.elapsed() < WAIT, "没有自己重连");
+        if !stepped && !matches!(status, ConnStatus::Connecting) {
+            // 等着重连的那几秒
+            cx.executor().advance_clock(Duration::from_millis(100));
+        }
+        if !stepped {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
     ui.finish(cx);
 }
 
