@@ -2,7 +2,7 @@
 //! 文件。插件的接在后面：`/` 里是它的命令，`@` 里一种候选一段（提交、分支）。
 
 use fr_core::agent::Command;
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, trc};
 use fr_core::plugins::Mentions;
 
 /// 一段最多列这么多
@@ -11,7 +11,8 @@ pub const MOST: usize = 50;
 const FILES_SHARED: usize = 12;
 pub const MENTIONS_EACH: usize = 8;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TokenKind {
     Command,
@@ -20,7 +21,7 @@ pub enum TokenKind {
 }
 
 /// 光标前面那个词。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Token {
     pub kind: TokenKind,
     /// 从第几个字起（UTF-16 的个数，同界面里数的）
@@ -30,7 +31,7 @@ pub struct Token {
 }
 
 /// 一条候选。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TokenItem {
     /// 换进输入框的字，不带后面的空格
@@ -43,7 +44,7 @@ pub struct TokenItem {
     pub plain: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TokenSection {
     pub title: String,
@@ -84,7 +85,7 @@ pub fn commands(host: &str, token: &Token, own: &[Command], plugins: bool) -> Ve
     let mut sections = vec![TokenSection {
         title: match skill {
             true => tr("技能").to_string(),
-            false => tr("命令").to_string(),
+            false => trc("候选", "命令").to_string(),
         },
         items: (found.into_iter().take(MOST))
             .map(|(_, command)| TokenItem {
@@ -99,7 +100,7 @@ pub fn commands(host: &str, token: &Token, own: &[Command], plugins: bool) -> Ve
     if plugins && !skill {
         let plugged = fr_core::offers::slashes(host, &token.query, own);
         sections.push(TokenSection {
-            title: tr("插件").to_string(),
+            title: trc("候选", "插件").to_string(),
             items: (plugged.into_iter())
                 .map(|one| TokenItem {
                     insert: format!("/{}", one.name),
@@ -198,6 +199,10 @@ mod tests {
             let items = sections.into_iter().flat_map(|section| section.items);
             items.map(|item| item.insert).collect()
         };
+        let titles = |before: &str| commands("没有的主机", &token(before).unwrap(), &own, true);
+        let _en = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::En));
+        assert_eq!(titles("/m")[0].title, "Commands");
+        assert_eq!(titles("$m")[0].title, "Skills");
         assert_eq!(list("/m"), ["/model", "/compact"]);
         assert_eq!(list("$mo"), ["$mock", "$Mobile"]);
         assert!(list("/没有").is_empty());

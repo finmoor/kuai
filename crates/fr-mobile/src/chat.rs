@@ -15,6 +15,7 @@ use fr_channel::{Channel, Connection};
 use fr_core::agent::{self, Answer, Event, HistoryAsk, NewImage, Set, Status};
 use fr_core::i18n::tr;
 use fr_core::program::Program;
+use fr_core::protocol::ApiError;
 use fr_core::talk_search::{FindAsk, ReadAsk, Word};
 use fr_core::tf;
 pub use fr_front::chat::*;
@@ -256,8 +257,8 @@ impl Shared {
         self.state.lock().unwrap().core.inside = inside.to_string();
     }
 
-    /// 问主机回复里记下的路径在不在（[`ChatState::link_asks`]）：依次试，第一个在的就是；问到了重排。
-    /// 没连着先不交出去，等连上了排行时再问。
+    /// 问主机回复里记下的路径在不在（[`ChatState::link_asks`]）：依次试，第一个在的就是，主机说读不了的算
+    /// 不在；问到了重排。没连着先不交出去、断了线没问成的不算，等连上了排行时再问。
     fn ask_links(self: &Arc<Self>, state: &mut Open) {
         let Some(conn) = state.asker() else {
             return;
@@ -277,13 +278,13 @@ impl Shared {
                             true => channel.fs_stat_confined(&one.repo, &one.path).await,
                             false => channel.fs_stat(&one.repo, &one.path).await,
                         };
-                        if let Ok(stat) = stat
-                            && stat.exists
-                        {
-                            return (ask.path, Some(at), stat.dir);
+                        match stat {
+                            Ok(stat) if stat.exists => return (ask, Some((Some(at), stat.dir))),
+                            Err(err) if ApiError::code_of(&err).is_none() => return (ask, None),
+                            _ => {}
                         }
                     }
-                    (ask.path, None, false)
+                    (ask, Some((None, false)))
                 }
             }))
             .await;
@@ -291,12 +292,18 @@ impl Shared {
                 return;
             };
             {
-                let mut state = shared.state.lock().unwrap();
-                for (path, at, dir) in found {
-                    state.core.links.found(&path, at, dir);
+                let links = &mut shared.state.lock().unwrap().core.links;
+                for (ask, found) in &found {
+                    match *found {
+                        Some((at, dir)) => links.found(&ask.path, ask.moved, at, dir),
+                        None => links.missed(&ask.path, ask.moved),
+                    }
                 }
             }
-            shared.schedule();
+            // 一个也没问成的不重排：排了又问
+            if found.iter().any(|(_, found)| found.is_some()) {
+                shared.schedule();
+            }
         });
     }
 

@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use fr_core::form::{self, Cell, Kind, Values};
+use fr_core::i18n::tr;
 use fr_core::offers;
+use fr_core::plugins::SecretItem;
 use fr_core::secrets::SecretRef;
 
 /// 表单上的一格。
@@ -106,6 +108,54 @@ pub fn source_name(machine: &str, from: &str) -> String {
         .map_or(from.to_string(), |one| one.shown().to_string())
 }
 
+/// 从密钥来源挑的框里的一行。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SecretRow {
+    /// 选了它写进引用的
+    pub name: String,
+    pub label: String,
+    pub detail: String,
+}
+
+/// 从密钥来源挑的框现在的样子。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct SecretList {
+    pub rows: Vec<SecretRow>,
+    /// 选着哪一行（[`SecretRow::name`]）：「使用」、回车用它；空的是没选
+    pub picked: String,
+}
+
+/// 照 `query` 列出来的 `items`，没有正好叫这个的能照名字用。`picked` 是点过的，`chosen` 是打开时写着的；列出来的
+/// 里没有选着的，搜的时候选着头一行。
+pub fn secret_list(items: &[SecretItem], query: &str, picked: &str, chosen: &str) -> SecretList {
+    let query = query.trim();
+    let own = !query.is_empty() && !items.iter().any(|one| one.name == query);
+    let own = own.then(|| SecretRow {
+        name: query.into(),
+        label: query.into(),
+        detail: tr("按名称使用").into(),
+    });
+    let each = items.iter().map(|one| SecretRow {
+        name: one.name.clone(),
+        label: match one.label.is_empty() {
+            true => one.name.clone(),
+            false => one.label.clone(),
+        },
+        detail: one.detail.clone(),
+    });
+    let rows: Vec<SecretRow> = each.chain(own).collect();
+    let picked = match rows.iter().any(|row| row.name == picked) {
+        true => picked,
+        // 没在搜：来源没全列出来，还是写着的那条
+        false if query.is_empty() => chosen,
+        false => rows.first().map_or("", |row| &row.name),
+    };
+    SecretList {
+        picked: picked.into(),
+        rows,
+    }
+}
+
 /// 给字段 `but` 问选项（`plugin.field.options`）时带上的：别的格现在填着的，空着的、要清掉的不带。
 pub fn filled(cells: &[FormCell], typed: &BTreeMap<String, String>, but: &str) -> Values {
     (cells.iter())
@@ -134,6 +184,35 @@ mod tests {
     use super::*;
     use fr_core::form::{Field, cells, submit};
     use serde_json::json;
+
+    #[test]
+    fn 挑密钥_搜到别的就选着头一条_没在搜的还是原来那条() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let items = |names: &[&str]| -> Vec<SecretItem> {
+            let one = |name: &&str| SecretItem {
+                name: name.to_string(),
+                ..SecretItem::default()
+            };
+            names.iter().map(one).collect()
+        };
+        let picked = |items: &[SecretItem], query: &str, picked: &str| {
+            secret_list(items, query, picked, "db/admin").picked
+        };
+        let all = items(&["db/admin", "web/root"]);
+        assert_eq!(picked(&all, "", "db/admin"), "db/admin");
+        assert_eq!(picked(&all, "", "web/root"), "web/root");
+        // 搜到的里没有它
+        assert_eq!(picked(&items(&["web/root"]), "web", "db/admin"), "web/root");
+        assert_eq!(picked(&items(&[]), "new", "db/admin"), "new");
+        // 点过的不在没搜时列的那些里：不留着看不见的
+        assert_eq!(picked(&items(&["db/admin"]), "", "old/one"), "db/admin");
+        assert_eq!(picked(&items(&["a"]), "", "db/admin"), "db/admin");
+        let list = secret_list(&all, " web ", "", "");
+        let names: Vec<&str> = list.rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["db/admin", "web/root", "web"]);
+        assert_eq!(list.rows[2].detail, "按名称使用");
+        assert_eq!(secret_list(&all, "web/root", "", "").rows.len(), 2);
+    }
 
     #[test]
     fn 写成引用的密码认得出_交回去还是它() {

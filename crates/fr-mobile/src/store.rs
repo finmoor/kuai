@@ -107,12 +107,21 @@ impl State {
         same
     }
 
+    /// 说明读到了、没读成。
+    fn told(&mut self, key: String, got: Result<Intro, String>) {
+        if got.is_ok() || !matches!(self.intros.get(&key), Some(Ok(_))) {
+            self.intros.insert(key, got);
+        }
+    }
+
     /// 装着的，加上正在更新的、更新没成的。
     fn installed(&self) -> Option<PluginList> {
-        let mut list = plugin_list(self.plugins.as_ref()?.view());
+        let plugins = self.plugins.as_ref()?;
+        let mut list = plugin_list(plugins.view());
         for line in &mut list.plugins {
+            let own = plugins.plugins.iter().find(|one| one.name == line.name);
             let mut works = self.works.iter().filter(|work| work.update);
-            let Some(work) = works.find(|work| work.name == line.name) else {
+            let Some(work) = works.find(|work| work.name == line.name && !work.past(own)) else {
                 continue;
             };
             match work.error.as_str() {
@@ -318,20 +327,13 @@ impl PluginStore {
         ))
     }
 
-    /// 读插件源 `source`（空的先看装着的）里插件 `name` 的说明和更新记录；读过这一版的不再读。
+    /// 读插件源 `source`（空的先看装着的）里插件 `name` 的说明和更新记录：读过的先画着，没读成也留着。
     pub fn read_intro(&self, name: String, source: String) {
-        let key = {
-            let state = self.state.lock().unwrap();
-            let key = state.intro_key(&name, &source);
-            if matches!(state.intros.get(&key), Some(Ok(_))) {
-                return;
-            }
-            key
-        };
+        let key = self.state.lock().unwrap().intro_key(&name, &source);
         let got = (self.conn())
             .and_then(|conn| runtime().block_on(conn.plugin_intro(&ShowAsk { name, source })))
             .map_err(|err| format!("{err:#}"));
-        self.change(|state| state.intros.insert(key, got));
+        self.change(|state| state.told(key, got));
     }
 
     /// 插件源 `source`（空的先看装着的）里插件 `name` 的介绍；插件库里没有、也没装着是空的。
@@ -499,6 +501,23 @@ mod tests {
         assert!(!state.listed(0, Plugins::default()));
         assert!(state.plugins.is_none());
         assert!(state.listed(1, Plugins::default()));
+    }
+
+    #[test]
+    fn 说明每次都换成新读到的_没读成的留着上次的() {
+        let mut state = State::default();
+        let key = state.intro_key("todo", "");
+        let intro = |text: &str| Intro {
+            readme: text.into(),
+            ..Intro::default()
+        };
+        state.told(key.clone(), Err("连不上".into()));
+        assert!(state.intros[&key].is_err());
+        for text in ["旧的", "新的"] {
+            state.told(key.clone(), Ok(intro(text)));
+        }
+        state.told(key.clone(), Err("连不上".into()));
+        assert_eq!(state.intros[&key].as_ref().unwrap().readme, "新的");
     }
 
     #[test]

@@ -173,6 +173,13 @@ pub fn form_cleared() -> String {
     fr_front::form::form_cleared()
 }
 
+/// 从密钥来源挑的框：`items` 是 `plugin.secret.list` 列出来的，别的和回的见 [`fr_front::form::secret_list`]。
+#[wasm_bindgen]
+pub fn secret_list(items: &str, query: &str, picked: &str, chosen: &str) -> String {
+    let items: Vec<fr_core::plugins::SecretItem> = serde_json::from_str(items).unwrap_or_default();
+    json(&fr_front::form::secret_list(&items, query, picked, chosen))
+}
+
 /// 把密码写成引用（密钥来源 `from` 里的 `name`）时那一格交的文字。
 #[wasm_bindgen]
 pub fn secret_text(from: &str, name: &str) -> String {

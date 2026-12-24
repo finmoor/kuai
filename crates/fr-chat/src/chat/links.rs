@@ -85,9 +85,28 @@ impl Links {
 
 impl ChatView {
     /// 程序换了工作树（[`fr_core::agent::Info::work`]）：问过的路径照原来的算的，全部重问。
-    pub(super) fn rebase_links(&mut self) {
+    pub(super) fn rebase_links(&mut self, cx: &mut Context<Self>) {
         self.links.checked.clear();
+        self.drop_link_asks(cx);
+    }
+
+    /// 重新连上了：断线时没问到的记成了不在，再问。
+    pub(super) fn renew_links(&mut self, cx: &mut Context<Self>) {
+        self.links.checked.retain(|_, found| found.is_some());
+        self.drop_link_asks(cx);
+    }
+
+    /// 正在问的那一批不要了：答的是原来的工作树、断了的连接。画到的再问，点了在等的现在就问。
+    fn drop_link_asks(&mut self, cx: &mut Context<Self>) {
+        self.links.task = None;
+        self.links.queue.clear();
+        self.links.asking.clear();
         self.links.cache.clear();
+        if let Some(path) = self.links.pending.as_ref().map(|one| one.path.clone()) {
+            self.links.asking.insert(path.clone());
+            self.links.queue.push((path, false));
+            self.ask_links(cx);
+        }
     }
 
     /// 插件管得到的会话的编号：归档、外部对话、只看的一次运行没有。

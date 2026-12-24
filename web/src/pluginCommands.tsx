@@ -1,7 +1,7 @@
 // 插件带来的命令（同电脑版 fr-ui 的 plugin_commands.rs）：各处菜单最下面一组，右边小字写是哪个插件的；对话输入框
 // 里打 `/`；快速打开。点了交给主机上的插件做，做完照它回的办（pluginWork.tsx）。
 import type { CommandView } from "./chat-types";
-import { plugin_commands, plugin_slashed, plugin_slashes } from "./core/fr_web";
+import { plugin_commands, plugin_slashed } from "./core/fr_web";
 import { t } from "./i18n";
 import { PluginMark } from "./pluginMark";
 import { failedWork, pluginWork, settle, type Outcome } from "./pluginWork";
@@ -62,10 +62,6 @@ export async function runCommand(command: PluginCommand, target: Target, before?
     return false;
   }
 }
-
-/** 对话输入框里能打的，名字对得上 `query` 的；`own` 是程序自己的命令，撞名的归它。 */
-export const slashes = (query: string, own: CommandView[]) =>
-  JSON.parse(plugin_slashes(machine(), query, JSON.stringify(own))) as (PluginCommand & { slash: string })[];
 
 /** 要发的这句是不是插件的命令：是哪条、后面的字；不是的是 null，照常发给程序。 */
 export const slashed = (text: string, own: CommandView[]) =>
