@@ -1,9 +1,9 @@
-// 离开这一页（刷新、换主机、关标签页）会丢的东西：没保存的修改、没传完的文件、没发的附件。各处自己登记，
-// 离开前问一句。
+// 离开这一页（刷新、换主机、关标签页）会丢的东西：没保存的修改、填着的对话框、没传完的文件、没发的附件。各处
+// 自己登记，离开前问一句。
 import { t, tf } from "./i18n";
 import { confirm } from "./ui";
 
-type Kind = "edits" | "transfers" | "attached";
+type Kind = "edits" | "forms" | "transfers" | "attached";
 
 const counts = new Map<() => number, Kind>();
 
@@ -15,10 +15,11 @@ export function losable(kind: Kind, count: () => number): () => void {
 
 /** 各样写一行；没有会丢的是空的。 */
 function losing(): string[] {
-  const n = { edits: 0, transfers: 0, attached: 0 };
+  const n = { edits: 0, forms: 0, transfers: 0, attached: 0 };
   for (const [count, kind] of counts) n[kind] += count();
   const lines: string[] = [];
   if (n.edits) lines.push(tf("未保存的文件：{n} 个", { n: n.edits }));
+  if (n.forms) lines.push(tf("未保存的表单：{n} 个", { n: n.forms }));
   if (n.transfers) lines.push(tf("未完成的传输：{n} 个", { n: n.transfers }));
   if (n.attached) lines.push(tf("未发送的附件：{n} 个", { n: n.attached }));
   return lines;

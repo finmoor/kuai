@@ -929,24 +929,33 @@ function CreateDialog(props: { repo: string; remote: string; source: string; onC
   const [reading, setReading] = useState(true);
   const [making, setMaking] = useState(false);
   const [bad, setBad] = useState("");
+  /** 点了几次「重试」 */
+  const [tries, setTries] = useState(0);
   /** 平台说已经有了的那一个 */
   const [had, setHad] = useState<Made | null>(null);
   /** 他改过标题、说明：换了分支也不动它 */
   const edited = useRef({ title: false, body: false });
   const stop = useRef<(() => void) | null>(null);
   const request = spot.value?.request ?? "";
+  const live = link.value.phase === "live";
   const take = (now: Draft) => {
     setDraft(now);
     setLook(JSON.parse(forge_draft(JSON.stringify(now))) as Look);
   };
 
   useEffect(() => {
+    const to = live ? connection() : null;
+    if (!to) {
+      // 读成过的留着；没读成的连上再读
+      setReading(false);
+      if (!look) setBad(t("主机未连接"));
+      return;
+    }
     let gone = false;
     setHad(null);
     setReading(true);
     const ask = { repo, remote, source: ends.source, target: ends.target };
-    connection()
-      ?.call<Draft>("plugin.forge.draft", ask)
+    to.call<Draft>("plugin.forge.draft", ask)
       .then(
         (now) => {
           if (gone) return;
@@ -965,7 +974,7 @@ function CreateDialog(props: { repo: string; remote: string; source: string; onC
     return () => {
       gone = true;
     };
-  }, [ends.source, ends.target, generation.value]);
+  }, [ends.source, ends.target, generation.value, live, tries]);
 
   const exists = had ?? (draft && look?.ready && !reading ? openRequest(draft.pushed_as, draft.target) : null);
   const show = (id: string) => {
@@ -1005,9 +1014,10 @@ function CreateDialog(props: { repo: string; remote: string; source: string; onC
     }
   };
   // 正在推送的停推送，正在创建的停创建
-  const cancel = () => (stop.current ? stop.current() : making ? cancelBusy() : onClose());
+  const cancel = () => (stop.current ? stop.current() : cancelBusy());
+  const changed = !exists && (edited.current.title || edited.current.body);
   return (
-    <Dialog title={tf("创建{request}", { request })} onClose={onClose} width={560} closable={!making} class="mdlg">
+    <Dialog title={tf("创建{request}", { request })} onClose={onClose} width={560} closable={!making} changed={changed} class="mdlg">
       <form
         class="px-form"
         onSubmit={(event) => {
@@ -1099,7 +1109,16 @@ function CreateDialog(props: { repo: string; remote: string; source: string; onC
             <Check label={t("创建为草稿")} on={asDraft} onChange={(on) => !making && setAsDraft(on)} />
           </>
         )}
-        {bad && <p class="dbad">{bad}</p>}
+        {bad && (
+          <p class="dbad">
+            {bad}
+            {!look && !reading && live && (
+              <button type="button" class="lk" onClick={() => setTries(tries + 1)}>
+                {t("重试")}
+              </button>
+            )}
+          </p>
+        )}
         <div class="dbtns">
           {!exists && (
             <button
@@ -1115,9 +1134,13 @@ function CreateDialog(props: { repo: string; remote: string; source: string; onC
               {t("在网页上创建")}
             </button>
           )}
-          <button type="button" class="btn" onClick={cancel}>
-            {t("取消")}
-          </button>
+          {making ? (
+            <button type="button" class="btn" onClick={cancel}>
+              {t("取消")}
+            </button>
+          ) : (
+            <Cancel />
+          )}
           {exists ? (
             <button type="button" class="btn pri" onClick={() => show(exists.id)}>
               {t("查看")}

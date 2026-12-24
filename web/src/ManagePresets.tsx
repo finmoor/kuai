@@ -11,7 +11,7 @@ import { PluginForm, sourceOf, typedOf, type FormCell } from "./PluginForm";
 import { focusWrong, pickRunner, runnerErrors, runnerItems, type Boxes, type RunnerLook, type RunnerMark } from "./Runner";
 import { call, can, core, generation, go, handshake, hostName, link, narrow, otherHosts, reconnect, storeOf, tick } from "./state";
 import { Lacking, Mark, type Filling } from "./taskParts";
-import { attempt, autofocus, Dialog, menu, Popup, reason, say, Switch } from "./ui";
+import { attempt, autofocus, Cancel, Dialog, menu, Popup, reason, say, Switch, useChanged } from "./ui";
 
 export interface IconView {
   name: string;
@@ -379,6 +379,7 @@ function PresetForm(props: { draft: Preset; onClose: () => void }) {
   // 只在主机连着、核心在的时候打开
   const host = core()!;
   const [draft, setDraft] = useState<Preset>(props.draft);
+  const changed = useChanged(draft);
   // 自己挑过图标：不再跟着程序换。存着的就是自动的那个：照旧跟着（同电脑版）
   const [iconSet, setIconSet] = useState(() => {
     if (!props.draft.id) return false;
@@ -494,7 +495,7 @@ function PresetForm(props: { draft: Preset; onClose: () => void }) {
   const programIcon = view.icons.find((one) => one.name === view.auto_icon);
   const suggestion = found && found.command === command && found.program && !draft.program ? preset_suggest(found.file, found.program, found.home ?? "") : undefined;
   return (
-    <Dialog title={draft.id ? t("编辑预设") : t("添加预设")} onClose={props.onClose} width={560} class="mdlg">
+    <Dialog title={draft.id ? t("编辑预设") : t("添加预设")} onClose={props.onClose} width={560} changed={changed} class="mdlg">
       <div
         onKeyDown={(event) => {
           // 列表里选一项的回车已经用掉了
@@ -676,9 +677,7 @@ function PresetForm(props: { draft: Preset; onClose: () => void }) {
         </div>
         {problem && <p class="pbad">{problem}</p>}
         <div class="dbtns">
-          <button class="btn" onClick={props.onClose}>
-            {t("取消")}
-          </button>
+          <Cancel />
           <button class="btn pri" disabled={Boolean(view.runner.problem)} title={view.runner.problem || undefined} onClick={() => void save()}>
             {t("保存")}
           </button>

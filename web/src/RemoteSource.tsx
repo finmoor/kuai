@@ -9,7 +9,7 @@ import { FormRow, PluginForm, sourceOf, typedOf, type FormCell, type Typed, type
 import { Pick, groupItems } from "./RemoteParts";
 import * as S from "./sshState";
 import { call, generation, link } from "./state";
-import { Dialog, attempt, autofocus, fail, menu, reason, type MenuEntry } from "./ui";
+import { attempt, autofocus, Cancel, Dialog, fail, menu, reason, type MenuEntry, useChanged } from "./ui";
 
 /** 一个来源的样子（核心的 `HostSource`），原样交回去算 */
 type Raw = { id: string } & Record<string, unknown>;
@@ -147,6 +147,7 @@ function Settings(props: { raw: Raw; where?: Where; onClose: () => void; onSaved
   const [key, setKey] = useState(form.key);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const changed = useChanged([typed, user, key]);
   const choices = S.formView("", "");
   const hints = S.hints("", "", "");
   const save = async () => {
@@ -164,7 +165,7 @@ function Settings(props: { raw: Raw; where?: Where; onClose: () => void; onSaved
     }
   };
   return (
-    <Dialog title={form.title} onClose={props.onClose} width={520}>
+    <Dialog title={form.title} onClose={props.onClose} width={520} closable={!saving} changed={changed}>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -212,9 +213,7 @@ function Settings(props: { raw: Raw; where?: Where; onClose: () => void; onSaved
         )}
         {error && <p class="dbody plg-bad">{error}</p>}
         <div class="dbtns">
-          <button type="button" class="btn" onClick={props.onClose}>
-            {t("取消")}
-          </button>
+          <Cancel disabled={saving} />
           <button type="submit" class="btn pri" disabled={saving}>
             {saving && <i class="spin sm" />}
             {t("保存")}

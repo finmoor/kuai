@@ -54,8 +54,12 @@ pub fn settle(shared: &Shared, ops: &mut [Op]) -> Result<Filed> {
     let store = shared.workspaces.get();
     let mut filed = Filed::new();
     for op in ops {
-        let Op::PutHost { host } = op else { continue };
-        let jump = host.jump.as_ref().and_then(|jump| store.host(jump));
+        let jump = match &*op {
+            Op::PutHost { host } => &host.jump,
+            Op::PutGroup { group } => &group.jump,
+            _ => continue,
+        };
+        let jump = jump.as_ref().and_then(|jump| store.host(jump));
         if let Some(jump) = jump.filter(|jump| jump.connect.is_some()) {
             let no = tf!(
                 "主机 {name} 不经 SSH 连接，不能用作跳板机",
@@ -63,6 +67,7 @@ pub fn settle(shared: &Shared, ops: &mut [Op]) -> Result<Filed> {
             );
             return Err(ApiError::new(ErrorCode::BadRequest, no).into());
         }
+        let Op::PutHost { host } = op else { continue };
         let Some(wanted) = host.connect.take() else {
             continue;
         };

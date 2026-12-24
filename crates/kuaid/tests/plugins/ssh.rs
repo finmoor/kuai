@@ -108,6 +108,17 @@ fn 自己挑的端口被占走_换一个再试() {
     std::fs::write(&fails, [taken; 3].join("\n\n")).unwrap();
     let err = home.fails(&["ssh", "host", "test", "交换机"]);
     assert!(err.contains("已被占用"), "{err}");
+
+    // 它不经 SSH：主机、分组都不能拿它当跳板机
+    let id = &home.json(&["ssh", "host", "show", "交换机"])["id"];
+    for op in [
+        json!({ "op": "put_host", "host": { "id": "h9", "name": "里面", "destination": "ops@in", "jump": id } }),
+        json!({ "op": "put_group", "group": { "id": "g9", "name": "车间", "jump": id } }),
+    ] {
+        let ask = json!({ "ops": [&op] }).to_string();
+        let err = home.fails(&["api", "state.apply", &ask]);
+        assert!(err.contains("不能用作跳板机"), "{op}：{err}");
+    }
 }
 
 #[test]

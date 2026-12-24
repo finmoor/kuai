@@ -59,6 +59,8 @@ export interface RulesDraft {
 /** 表单里填的（核心的 `task_form::Draft`）。 */
 export interface Draft {
   id: string;
+  /** 打开时它是什么样（核心的 `tasks::Task`）；新建的是 null */
+  base: object | null;
   /** 复制的是哪个任务（它的预设删了时还认得） */
   copy: string;
   name: string;
@@ -254,7 +256,7 @@ export function Mark(props: { mark: KindMark }) {
   return props.mark.name ? <Icon name={props.mark.name} /> : <PluginMark svg={props.mark.svg} />;
 }
 
-/** 用着的那一样插件不在了：写缺什么，后面是「启用插件」「安装插件…」。`kind` 是 `job`、`step`，`id` 是「插件/编号」。 */
+/** 用着的那一样插件不在了：写缺什么，后面是「启用插件」「安装插件…」。`kind` 是 `job`、`runner`、`step`，`id` 是「插件/编号」。 */
 export function Lacking(props: { kind: string; plugin: string; id: string; onLeave: (to: string) => void }) {
   useEffect(() => void loadPlugins(), []);
   const name = props.plugin;

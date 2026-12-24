@@ -26,7 +26,7 @@ import { forgePlugin, loadListing } from "./pluginListing";
 import { introUrl } from "./PluginStore";
 import { loadPlugins } from "./plugins";
 import { generation, go, link, narrow } from "./state";
-import { autofocus, confirm, Dialog, menu, reason } from "./ui";
+import { autofocus, Cancel, confirm, Dialog, menu, reason, useChanged } from "./ui";
 import "./forge.css";
 
 /** 正填着的：哪种平台，各种平台的几格（换来换去都在）。 */
@@ -49,6 +49,7 @@ function useSite(open: SiteDialog, host: string) {
     kinds,
     kind,
     key,
+    changed: useChanged([host, picked, typed]),
     pick: setPicked,
     values: () => formSubmit(fields, now, set),
     form: cells.length > 0 && (
@@ -135,7 +136,7 @@ function SiteForm(props: { open: SiteDialog; close: (forge: string | null) => vo
     if (ok) void act(() => deleteForge(open.host), null);
   };
   return (
-    <Dialog title={fresh ? t("添加托管平台") : tf("编辑 {host}", { host: open.host })} onClose={() => close(null)} width={480} class="mdlg">
+    <Dialog title={fresh ? t("添加托管平台") : tf("编辑 {host}", { host: open.host })} onClose={() => close(null)} width={480} closable={!waiting} changed={form.changed} class="mdlg">
       <form
         class="px-form"
         onSubmit={(event) => {
@@ -181,9 +182,7 @@ function SiteForm(props: { open: SiteDialog; close: (forge: string | null) => vo
               {t("删除")}
             </button>
           )}
-          <button type="button" class="btn" onClick={() => close(null)}>
-            {t("取消")}
-          </button>
+          <Cancel disabled={waiting} />
           <button class="btn pri" disabled={waiting || !host.trim()}>
             {fresh ? t("添加") : t("保存")}
           </button>
@@ -212,7 +211,7 @@ function AskForge(props: { open: SiteDialog; close: (forge: string | null) => vo
     }
   };
   return (
-    <Dialog title={tf("{host} 使用哪种托管平台？", { host: open.host })} onClose={() => close(null)} width={480} class="mdlg">
+    <Dialog title={tf("{host} 使用哪种托管平台？", { host: open.host })} onClose={() => close(null)} width={480} closable={!waiting} changed={form.changed} class="mdlg">
       <p class="dbody">{t("「其他」仅支持打开仓库首页。")}</p>
       <form
         class="px-form"
@@ -241,9 +240,7 @@ function AskForge(props: { open: SiteDialog; close: (forge: string | null) => vo
         {form.form}
         {bad && <p class="dbad">{bad}</p>}
         <div class="dbtns">
-          <button type="button" class="btn" onClick={() => close(null)}>
-            {t("取消")}
-          </button>
+          <Cancel disabled={waiting} />
           <button class="btn pri" disabled={waiting}>
             {t("确定")}
           </button>
