@@ -852,6 +852,7 @@ pub(super) fn term_open_slow(
     id: u64,
     mut params: TermOpen,
 ) -> Result<()> {
+    name_back(shared, &mut params);
     let runner = term_runner(shared, &params);
     let (new, old) = (params.worktree.take(), params.made.take());
     // 同名的会话已经有了（连着点了两次）：只接上，不再建工作树
@@ -915,7 +916,6 @@ pub(super) fn term_open_slow(
         }
         if let Some(archive) = &params.archive {
             shared.archive.continue_from(&session, archive);
-            name_back(shared, &session.id, &archived_name(shared, archive));
         }
         if let Some(poised) = poised {
             poised.go(shared, session);
@@ -973,18 +973,11 @@ pub(super) fn log_failed(made: &fr_core::worktree::Made, failed: &[String]) {
     }
 }
 
-/// 归档起的名字（归档时从名字登记表记下的）；没起是空的。
-pub(super) fn archived_name(shared: &Shared, archive: &str) -> String {
-    (shared.archive.info(archive)).map_or_else(|_| String::new(), |info| info.name)
-}
-
-/// 归档「继续」开出来的会话 `id`：名字照归档时起的。
-pub(super) fn name_back(shared: &Shared, id: &str, name: &str) {
-    if name.is_empty() {
-        return;
-    }
-    if let Err(err) = shared.terms.set(id, Some(name), None, None) {
-        crate::daemon::log(&format!("会话 {id} 从归档继续，名字没写上：{err:#}"));
+/// 归档「继续」开的会话，名字照归档时起的；没起的不动。
+pub(super) fn name_back(shared: &Shared, params: &mut TermOpen) {
+    let archived = (params.archive.as_ref()).and_then(|id| shared.archive.info(id).ok());
+    if let Some(info) = archived.filter(|info| !info.name.is_empty()) {
+        params.name = info.name;
     }
 }
 

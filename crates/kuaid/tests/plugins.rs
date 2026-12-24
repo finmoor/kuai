@@ -3300,7 +3300,7 @@ fn 自带程序_codebuddy() {
         .take(2)
         .collect();
     assert_eq!(said, ["看一下构建", "构建通过"], "{read}");
-    assert!(home.log().contains("codebuddy-agent@1.0.0 起来了"));
+    assert!(home.log().contains("agent 实现 codebuddy-agent@"));
 }
 
 /// 在 `dir` 里运行 git。不看这台机器上的配置。
