@@ -1,6 +1,6 @@
 ---
 name: kuai
-description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出、查看、新建、输入、结束终端和对话会话，读取其他终端的输出，新建 Claude Code、Codex、OpenCode 对话会话派活并等待回复，在用户看得见的终端中运行耗时的命令并等它结束；管理定时任务、归档、仓库和工作区、预设、主机和 SSH 主机、端口转发、发送到终端的文件、代理，查看订阅额度和可用的模型；经 --host 在其他主机上做这些。在 Kuai 打开的终端或对话会话中（环境变量有 KUAI_TERM），或用户提到 Kuai、其他终端或会话、派活给其他 AI、定时任务、端口转发、额度时使用。
+description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出、查看、新建、输入、结束终端和对话会话，读取其他终端的输出，新建 Claude Code、Codex、OpenCode 对话会话派活并等待回复，在用户看得见的终端中运行耗时的命令并等它结束；管理定时任务、归档、仓库和工作区、预设、主机和 SSH 主机、端口转发、发送到终端的文件、代理、插件、通知渠道、网页访问；查看、创建合并请求，把 Word、Excel 等文件转成文字；查看订阅额度和可用的模型；经 --host 在其他主机上做这些。在 Kuai 打开的终端或对话会话中（环境变量有 KUAI_TERM），或用户提到 Kuai、其他终端或会话、派活给其他 AI、定时任务、合并请求、端口转发、插件、额度时使用。
 ---
 
 # kuai
@@ -20,24 +20,25 @@ description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出�
 
 ## 规矩
 
-- 查看类命令（`list`、`show`、`capture`、`runs`、`screen`、`status`、`quota`、`models`、`log`）随时可用。
+- 查看类命令（`list`、`show`、`capture`、`search`、`runs`、`screen`、`export`、`status`、`quota`、`models`、`log`、`forge requests`、`fs preview`）随时可用。
 - `send`、`keys` 只发给本次自己新建的会话，或用户点名的会话：其他会话可能是用户正在使用的终端，或正在干活的 AI。
-- 结束、删除、归档会话，修改用户的数据（预设、任务、主机、SSH 主机、代理等），须用户点名。其中结束、归档会话，删除（文件、工作树、名单中的项、保存的密码）和覆盖已有文件的命令，不在终端中运行时须带 `--yes`，否则以退出码 2 拒绝执行：用户明确同意后才加；支持 `--dry-run` 的先预览。
+- 结束、删除、归档会话，修改用户的数据（预设、任务、主机、SSH 主机、代理、通知渠道、托管平台等），须用户点名。其中结束、归档会话，删除（文件、工作树、名单中的项、保存的密码）和覆盖已有文件的命令，不在终端中运行时须带 `--yes`，否则以退出码 2 拒绝执行：用户明确同意后才加；支持 `--dry-run` 的先预览。
 - 自己新建的会话用完后保留，用户可在 Kuai 中查看；用户要求时再结束。
-- 密码、口令经标准输入传入（`--stdin`），不写进命令行参数、文件或输出。
+- 安装、启用插件（它的代码以用户的身份运行），开启网页访问，创建合并请求、发送测试通知（别人看得到），须用户要求。
+- 密码、口令经标准输入传入（`--stdin`），不写进命令行参数、文件或输出；只能输入的（`名称=值` 里的密码），由用户在终端中运行。
 - `kuai daemon stop` 结束此主机上的全部会话（跑着 AI 程序的终端按休眠留着），用户明确要求才执行；`restart`、`upgrade` 保留会话，也须用户同意。
 
 ## 会话
 
-会话都是终端，分普通终端（`terminal`）、SSH 连接（`ssh`）。终端里的 Claude Code、Codex、OpenCode，Kuai 认出它的对话后算对话（`--kind chat`，JSON 里带 `talk`）：`send`、`capture` 按对话收发，加 `--enter`、`--area` 等终端选项时按终端画面。
+会话都是终端，分普通终端（`terminal`）、SSH 连接（`ssh`）。终端里的 Claude Code、Codex、OpenCode 和插件支持的程序，Kuai 认出它的对话后算对话（`--kind chat`，JSON 里带 `talk`）：`send`、`capture` 按对话收发，加 `--enter`、`--area` 等终端选项时按终端画面。
 
 ```sh
 kuai session list --json        # --kind terminal|ssh|chat，--repo <仓库>
 ```
 
-常用字段：`term` 编号、`kind`、`label` 列表中的名称、`cwd`、`alive`、`programs` 除 shell 外正在运行的程序、`last` 最后一行、`idle_ms` 距上次输出的毫秒数、`talk.status` 对话的状态（`starting`、`idle`、`running`、`waiting` 等待确认、`stopped`、`failed`）、`slept` 终端已休眠（AI 程序已结束，画面留着，`programs` 是休眠前的程序；`waking` 正在恢复，`failed` 上次没接上的原因）。
+常用字段：`term` 编号、`kind`、`label` 列表中的名称、`cwd`、`alive`、`programs` 除 shell 外正在运行的程序、`last` 最后一行、`idle_ms` 距上次输出的毫秒数、`talk.status` 对话的状态（`starting`、`idle`、`running`、`waiting` 等待确认、`stopped`、`failed` 未能启动：原因在 `talk.error`，`kuai session restart <会话>` 重新启动）、`slept` 终端已休眠（AI 程序已结束，画面留着，`programs` 是休眠前的程序；`waking` 正在恢复，`failed` 上次没接上的原因）。
 
-休眠的终端照常 `capture`（存下的画面）；`send`、`keys` 往里输入即恢复：接回原来的会话，程序就绪后交出输入的字。只恢复、不输入用 `kuai session wake <会话>`。
+休眠的照常 `capture`（对话是记录，终端是存下的画面）；`send`、`keys` 往里输入即恢复：接回原来的会话，程序就绪后交出输入的字。只恢复、不输入用 `kuai session wake <会话>`。
 
 查看其他会话的内容：
 
@@ -59,7 +60,7 @@ kuai session keys "$id" Ctrl+C
 ```
 
 - `--wait`（终端）：等命令启动的程序都结束、输出停下后，输出发送后新增的内容；`--timeout` 从发送前算起（含等 shell 就绪），到了输出已有内容，退出码 1。PowerShell 的 `Start-Sleep` 这类不启动程序的命令，有输出的停下 1 秒、没有输出的满 5 秒就算结束。终端里已有程序在运行（AI 程序、ssh、REPL）时，发送的是给它的输入，等它的输出停下 5 秒。休眠的终端从恢复好起算，恢复失败报原因，退出码 1。
-- 也可以新建时直接运行：`kuai session new -q --cwd <目录> -- <命令>`（不等待）。
+- 也可以新建时直接运行：`kuai session new -q --cwd <目录> -- <命令>`（不等待）。换 shell 加 `--shell <编号>`（见 `kuai session shells`）。
 
 向终端输入：
 
@@ -77,9 +78,9 @@ kuai session new --chat codex --cwd <目录> --name <名称> '<任务说明>' --
 kuai session send <对话> '<追问>' --wait
 ```
 
-- `--chat` 接能开对话的程序（`claude`、`codex`、`opencode`）或运行它们的预设名称；其他程序开成终端（`kuai session new --preset <预设>`）。
+- `--chat` 接能开对话的程序（`claude`、`codex`、`opencode`，插件支持的写 `插件名/编号`）或运行它们的预设名称；其他程序开成终端（`kuai session new --preset <预设>`）。
 - `--wait` 只输出这句话所在那一轮里它之后的内容（`--json` 时每行一条，同样只含这一轮）；排在前面的话、别人插的话的回复不算。`--timeout` 从发出消息算起。
-- `--model`、`--effort` 指定模型、思考深度，`--tier` 指定速度档，`--mode` 指定权限模式：`supervised` 每次询问、`edits` 自动接受修改、`plan` 规划（只读）、`auto` 自动、`full` 完全访问；默认 Claude 为 `full`（root 上为 `auto`），Codex 为 `auto`，OpenCode 为 `edits`。此主机可用的：`kuai models <程序或预设>`。`--chat` 和 `models` 先按预设找，再按程序名。
+- `--model`、`--effort` 指定模型、思考深度，`--tier` 指定速度档，`--mode` 指定权限模式：`supervised` 每次询问、`edits` 自动接受修改、`plan` 规划（只读）、`auto` 自动、`full` 完全访问；默认 Claude 为 `full`（root 上为 `auto`），Codex 为 `auto`，OpenCode 为 `edits`，预设的命令里写了的照它。此主机可用的：`kuai models <程序或预设>`。`--chat` 和 `models` 先按预设找，再按程序名。
 - 任务说明中写明能否修改文件、修改范围；只要结论的用 `--mode plan`（Codex 没有，在任务说明中写明不得修改）。
 - 耗时长的不加 `--wait`（或加 `--timeout`），之后看 `kuai session show <对话> --json` 的 `talk.status`，`idle` 后 `kuai session capture <对话> -n 20` 取回复。
 - 停止这一轮：`kuai session cancel <对话>`。
@@ -91,6 +92,7 @@ kuai session send <对话> '<追问>' --wait
 其他：
 
 - 开在新工作树里（并行修改同一仓库）：`kuai session new … --cwd <仓库> --worktree <分支>`（终端、对话都可以；`--remote` 从远程默认分支最新的提交开），按仓库的工作树设置拷文件、运行准备命令。设置：`kuai worktree show|set <仓库>`（`--dir`、`--prep`、`--copy`、`--after keep|ask|clean`）；`kuai worktree list <仓库>`；`kuai worktree remove <目录>` 删除工作树、保留分支。
+- 导出对话：`kuai session export <对话> -o <文件>`，默认 Markdown，其他格式见 `kuai session formats`。
 - 放在容器等运行环境里运行（由插件提供）：`kuai session runners` 列出，`kuai session new … --runner docker --with image=node:22`（终端、对话都可以）。预设用 `kuai preset set <预设> --runner 'docker image=node:22'`，`-` 是不用。
 - SSH 会话：`kuai ssh connect <SSH 主机>`（`--attach` 连上后接入，供人交互）。需要密码而未保存密码的，只能由用户在终端中连接。远程桌面这类网页视图（`--view web`）写出地址后一直开着，供人在浏览器中查看，不要使用。
 - 重命名：`kuai session rename <会话> [<名称>]`，省略名称恢复默认。
@@ -106,7 +108,7 @@ kuai session send <对话> '<追问>' --wait
 ```sh
 kuai archive list --json
 kuai archive show <归档>              # --screen：原样输出保存的终端画面
-kuai archive export <归档> -o <文件>   # 把对话导出为 Markdown；会话用 kuai session export
+kuai archive export <归档> [-o <文件>] # 把对话导出为 Markdown，不写 -o 则直接输出
 kuai archive rename <归档> <名称>
 kuai archive delete <归档>… --dry-run
 ```
@@ -120,10 +122,12 @@ kuai task list --json
 kuai task show <任务>
 kuai task runs [<任务>] -n 10 --json    # 运行记录
 kuai task screen <运行>                 # 运行结束时的终端画面
+kuai task export <运行> [-o <文件>]     # AI 程序在这次运行中的整段对话，Markdown
 kuai task step <运行> 2                 # 第 2 步的输出；省略序号时列出各步
 kuai task answers <运行>                # 自动回答了什么，依据哪条规则
 kuai task kinds --json                  # 可用的任务种类、步骤，和各自要填的项
-kuai task run <任务> --wait             # 立即运行，等会话结束后输出最后一行
+kuai task triggers --json               # 可用的触发器，和各自要填的项
+kuai task run <任务> --wait             # 立即运行，等命令结束或 AI 程序回答完，输出最后一行
 kuai task enable|disable <任务>…
 kuai task add --name <名称> --preset <预设> --prompt '<首条消息>' --repo <仓库> --schedule 'weekdays 09:00'
 kuai task set <任务> <要改的选项>
@@ -131,6 +135,7 @@ kuai task delete <任务>… --yes          # 连同运行记录
 ```
 
 - `--schedule`：`manual`、`hourly`、`daily 09:00`、`weekdays 09:00`、`weekly 1,3,5 09:00`、`once 2026-12-24 09:00`，或 cron 表达式。
+- `--on <触发器> --with <名称>=<值>`：由触发器运行，如 `--on file --with path=/srv/data`（文件有改动）、`--on git --with repo=<仓库>`（远程仓库有新提交）；`--on -` 不用。
 - `--before <步骤>`、`--after <步骤>`：运行前后的步骤，可重复，按先后执行。`'command npm ci'`、`'check git diff --quiet'`、`'worktree remote'`（仅运行前），或 `'插件名/编号 名称=值'`。会替换原有步骤；以 `+` 开头时加在原有步骤之后，`-` 清空。运行后的步骤只在运行成功后执行。
 - `--job 'command <命令>'`、`--job '插件名/编号 名称=值'`：不运行 AI 程序，直接运行命令或插件的任务，退出码 0 为成功。
 - `--runner '插件名/编号 名称=值'`：在运行环境中运行；`preset`（默认）按预设，`-` 不使用。步骤仍在主机上运行。
@@ -155,6 +160,18 @@ kuai preset default [<预设> | --none]
 
 预设是新建终端时运行的命令：`--name`、`--command`（在 shell 中运行的命令）、`--resume`（继续上次对话的命令）、`--shown yes|no`（是否在「新建终端」菜单中显示）、`--program <编号>|auto|none`（命令是包装脚本、别名时指定它运行的 AI 程序，如 `claude`；默认按命令识别）、`--home <目录>`（程序的配置目录，即 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`；另一个目录是另一个登录）、`--from <JSON 文件>`。内置预设只能改 `--shown`，不能删除。`preset default` 查看或设置默认预设：桌面「新终端」和 `session new --preset` 运行它。
 
+## 合并请求
+
+各托管平台由插件提供（`github`、`gitlab` 等）；报告未安装时告诉用户。GitHub 等平台的 PR 也叫合并请求。
+
+```sh
+kuai forge requests [--repo <仓库>] [--branch <分支>] [--state open|merged|closed|all] --json   # 默认当前目录的仓库、未合并的
+kuai forge checks [<提交>…] [--repo <仓库>] --json      # 提交的检查（CI），默认 HEAD
+kuai forge create --title '<标题>' --body - [--source <分支>] [--target <分支>] [--draft] < 描述   # 来源分支须已推送
+kuai forge list [--check] | test <主机名>               # 用到的平台、令牌能否登录
+kuai forge types | set <主机名> --forge <平台> | delete <主机名>   # 自己架设的，指定是哪种平台；令牌由用户在 Kuai 中填写
+```
+
 ## 主机
 
 Kuai 主机菜单中的主机（经 SSH 连接、各装一个 kuaid），名单保存在此主机上。
@@ -169,14 +186,15 @@ kuai host forward <主机> <端口> [--listen <端口>]           # 将主机上
 
 - 加 `--host <主机>` 在那台主机上执行，例如 `kuai --host dev session list`；名单中 A 名下的 B 写作 `A>B`。命令的路径参数（相对路径和 `~`）从那台主机的主目录算；`--from <JSON 文件>`、`ssh import <来源> <文件>`、`ssh export <文件>`、`ssh key import <文件>`、`api --input`/`--output` 读写的是运行 kuai 的这台电脑上的文件。`daemon upgrade` 不支持 `--host`。不能和 `--current` 同用。
 - 主机的选项：`--jump`（跳板机）、`--identity-file`、`--forward-agent yes|no`、`--password-auth yes|no`、`--start-dir`、`--auto-connect yes|no`、`--enabled yes|no`、`--from <JSON 文件>`。
+- 不经 SSH 的（容器、WSL 等，由插件提供）：`kuai host add <名称> --reach docker-reach/docker --with container=web`，可用的见 `kuai plugin reaches`。
 - `host forward` 在执行命令的主机上监听（带 `--host` 时是那台，输出里写明）；不会自行结束，须在后台运行并加超时，用完结束它。
 
 ## SSH
 
-Kuai「SSH」页的数据，由此主机发起连接；和名单中的主机自动同步。
+Kuai「远程」页的数据，由此主机发起连接；和名单中的主机自动同步。
 
 ```sh
-kuai ssh host list [--group <分组>] | show <主机> | add <名称> <目标> | set <主机> | delete <主机>…
+kuai ssh host list [--group <分组>] | show <主机> | add <名称> <目标> | set <主机> | test <主机> | delete <主机>…
 kuai ssh group list | add <名称> [--parent <分组>] | set | rename | move | delete
 kuai ssh secret list | set <主机> --stdin | delete <主机>…    # 只列出保存了密码的主机，读不出密码
 kuai ssh forward list | add <名称> | set | start <转发>… | stop <转发>… | delete <转发>…
@@ -193,6 +211,7 @@ kuai ssh export <文件> [--format kuai|openssh|csv] [--group <分组>] [--hosts
 - 导出：带密码、密钥的只能是 Kuai 文件，口令经 `--stdin` 传入；默认导出全部主机。
 
 - 目标：`user@host`、`ssh://user@host:port` 或 `~/.ssh/config` 中的别名。主机的选项：`--group`、`--jump`、`--key <密钥>`、`--route auto|direct|<主机>`、`--forward-agent yes|no`、`--password-auth yes|no`、`--start-dir`、`--run <快捷命令>`、`--note`。没选密钥的用分组的，再没有照 ssh 自己的（`~/.ssh`、ssh-agent）；`ssh key install` 装好后，没自己选密钥的主机改用装的这把。连接路径默认自动：先直连，不通再经名单中的其他主机。
+- 不用 SSH 的（Telnet、FTP、VNC、容器等，由插件提供）：`kuai ssh host add <名称> --connect telnet/telnet --with host=10.0.0.5`，可用的见 `kuai plugin connects`。
 - 端口转发：`--via <SSH 主机> --kind local|remote|dynamic --port <监听端口> --target <地址:端口>`。`local` 监听此主机的端口、转到 SSH 主机一侧；`remote` 相反；`dynamic` 是 SOCKS5 代理。例如将 SSH 主机 dev 上的 3000 端口转到此主机：
 
   ```sh
@@ -207,19 +226,42 @@ kuai ssh export <文件> [--format kuai|openssh|csv] [--group <分组>] [--hosts
 ```sh
 kuai fs list [<路径>] [-a] | stat <路径> | read <路径> | delete <路径>… [--dry-run]
 kuai fs write <路径> [--create] < 内容      # 从标准输入写入，写完才替换原文件；覆盖已有文件须确认；--create：已存在则失败
+kuai fs preview <路径> [--agent]            # 将 Word、Excel、PowerPoint、CSV 等转成文字，--agent 截断到合适的长度
+kuai fs preview <路径> --diff               # 比较两版：工作区和暂存区；--staged、--commit <提交> [--from <提交>]
 kuai drop list --json                       # 用户拖入、粘贴到终端的文件（图片等），新的在前，含路径
 kuai drop delete <名称>… --yes
 ```
 
 用户说「刚发的图」「刚拖进来的文件」时先看 `drop list`。
 
-## 代理、额度、模型、常驻进程
+## 插件
+
+插件为 Kuai 增加功能：支持更多 AI 程序、预览文件、连接方式、运行环境、任务步骤、通知渠道、菜单命令、页面等，装在各台主机上。
+
+```sh
+kuai plugin list | show <插件>                       # 装着的，各提供什么
+kuai plugin search [<文字>] [--refresh]              # 插件库中有哪些；show 也能看没装的
+kuai plugin add <名称、目录或 git 地址> | enable <插件> | disable <插件>   # 装好后须启用才运行
+kuai plugin outdated | update <插件> | remove <插件> [--data]
+kuai plugin config <插件> [<名称>=<值>…]             # 查看或填写设置
+kuai plugin commands [<位置>]                        # 菜单命令；运行：
+kuai plugin run <插件名/命令> --repo <目录>          # 或 --file、--session、--commit、--branch、--link、--app
+kuai plugin view <插件名/页面>                       # 以文字查看插件的页面、面板
+kuai plugin programs | use <程序或 .扩展名> <插件|auto>   # AI 程序、文件由哪个插件提供
+kuai plugin log <插件> -n 50                         # 收发的消息、标准错误输出
+```
+
+编写插件：`kuai plugin new <目录>` 生成一个能运行的，`plugin check <目录>` 检查，`plugin call <目录> <方法> '<JSON 参数>'` 不安装直接问，`plugin dev <目录>` 开发模式运行（须用户同意）。清单、消息怎么写：<https://github.com/finmoor/kuai/tree/main/plugins>。
+
+## 代理、额度、模型、通知、常驻进程
 
 ```sh
 kuai proxy status | set <地址> | clear | opencode yes|no    # 此主机新会话、程序和 git 使用的 HTTP 代理；用户要求才改
 kuai quota [--provider claude|codex|agy] [--refresh] --json # 订阅额度：派活前查看剩余
 kuai models <程序或预设> [--refresh] --json                 # 可用的模型、思考深度、速度档、权限模式
-kuai programs [--refresh] --json                            # 四家 AI 程序的版本、新版、登录状态
+kuai programs [--refresh] --json                            # 各 AI 程序的版本、新版、登录状态
+kuai notify list | types | kinds                            # 通知渠道（Webhook、Telegram 等）、能加的种类、发哪几类
+kuai notify add <种类> <名称>=<值>… --name <名称> --on ask,task_failed | set <编号> | test <编号> | remove <编号>
 kuai system [--all] --json                                  # 此主机的 CPU、内存、磁盘、网络、显卡、进程；--all：名单中的全部主机
 kuai ssh system <主机> --json                               # SSH 主机的，仅支持 Linux
 kuai ssh file list <主机> [<路径>] | stat <主机> <路径>        # SSH 主机上的文件；路径从它的主目录算
@@ -229,6 +271,7 @@ kuai status                                                  # 版本、运行�
 kuai paths | version
 kuai log [-f] [-n 100] [--since 10m]
 kuai autostart status | enable | disable
+kuai web status | enable [--port <端口>] | disable | login | revoke <浏览器>   # 在浏览器中使用此主机的 Kuai；login 生成一次性登录码
 kuai awake status | enable | disable                         # AI 工作时阻止此主机睡眠；用户要求才改
 kuai sleep status | enable [--after <分钟>] | disable        # 休眠闲置的 AI 会话（跑着 AI 程序的终端；输入时接着原来的会话）；用户要求才改
 kuai daemon start | stop | restart | upgrade
