@@ -132,6 +132,8 @@ pub struct Trigger {
     open: bool,
     /// 平时是次要文字的颜色（模式、上下文）
     muted: bool,
+    /// 只写着、点了没有可选的
+    off: bool,
     /// 上面的字（读屏、界面测试按它找）
     name: SharedString,
 }
@@ -143,6 +145,7 @@ impl Trigger {
             content,
             open: false,
             muted: false,
+            off: false,
             name: SharedString::default(),
         }
     }
@@ -154,6 +157,11 @@ impl Trigger {
 
     pub fn muted(mut self) -> Self {
         self.muted = true;
+        self
+    }
+
+    pub fn off(mut self) -> Self {
+        self.off = true;
         self
     }
 }
@@ -182,12 +190,13 @@ impl RenderOnce for Trigger {
             .px(px(10.))
             .gap(px(7.))
             .rounded(px(9.))
-            .cursor_pointer()
             .whitespace_nowrap()
             .text_size(fonts::chat_px(14.))
             .text_color(if self.muted && !self.open { muted } else { fg })
             .when(self.open, |el| el.bg(hover))
-            .hover(|s| s.bg(hover).text_color(fg))
+            .when(!self.off, |el| {
+                el.cursor_pointer().hover(|s| s.bg(hover).text_color(fg))
+            })
             .child(self.content)
     }
 }

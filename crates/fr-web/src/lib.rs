@@ -97,6 +97,14 @@ pub fn effort_name(level: &str) -> String {
     fr_core::task_text::effort_label(level)
 }
 
+/// 权限模式的编号写成字：还没读到程序有哪些模式时，照记着的写。不认识的写编号。
+#[wasm_bindgen]
+pub fn mode_name(id: &str) -> String {
+    fr_core::agent_view::mode_text(id)
+        .map_or(id, |mode| fr_core::i18n::tr(mode.name))
+        .to_string()
+}
+
 /// 主机上的 git、ssh 问的一句（密码、口令、用户名）怎么摆进对话框：标题、一句说明（认不出时没有）、
 /// 要不要遮住输入、上次答错的提示（`retry`）。句子同电脑版的密码弹窗。
 #[wasm_bindgen]
