@@ -3,7 +3,7 @@
 //! 屏幕上的命令折了行（折下来的和它自己换的行分不清），改文件的只写着文件名，MCP 工具的参数只列头三个、长的
 //! 截掉。记录里那次还没有结果的调用带着原文，比批准框先写：`exec` 工具的一段 JS（`tools.exec_command({cmd:
 //! "…"})`、`tools.apply_patch("*** Begin Patch…")`、`tools.mcp__github__create_issue({…})`），老一些的是工具的
-//! 参数（JSON）。和屏幕上的对得上才用，说不准的照屏幕上的。
+//! 参数（JSON）。和屏幕上的对得上才用，说不准的照屏幕上的。命令在哪个目录里运行屏幕上不写，也从这里找。
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -37,7 +37,8 @@ struct Kept {
 }
 
 enum Found {
-    Command(Vec<String>),
+    /// 命令，和在哪个目录里运行（见 [`Call::place`]）
+    Command(Vec<String>, Option<String>),
     Edit(Vec<FileEdit>),
     /// MCP 工具的参数（JSON，一行一项）
     Input(Vec<String>),
@@ -49,6 +50,7 @@ impl Originals {
         let ask = &mut view.ask;
         let about = ask.about.as_str();
         let sought = ask.kind == "approve" && matches!(about, "command" | "edit" | "tool");
+        ask.guess = sought && about == "command";
         let (true, Some(path)) = (sought, path) else {
             return;
         };
@@ -65,7 +67,11 @@ impl Originals {
             kept.found = find(ask, &unfinished(path), cols);
         }
         match &kept.found {
-            Some(Found::Command(lines) | Found::Input(lines)) => ask.body = lines.clone(),
+            Some(Found::Command(lines, dir)) => {
+                (ask.body, ask.guess) = (lines.clone(), dir.is_none());
+                ask.cwd = dir.clone().unwrap_or_default();
+            }
+            Some(Found::Input(lines)) => ask.body = lines.clone(),
             Some(Found::Edit(files)) => ask.files = files.clone(),
             None => {
                 if ask.about == "tool" && ask.body.len() >= LISTED {
@@ -104,8 +110,15 @@ fn find(ask: &AskView, calls: &[Call], cols: u16) -> Option<Found> {
         .map(|text| text.trim_matches(['\r', '\n']))
         .filter(|text| fits(&ask.body, text, cols));
     let first = all.next()?;
-    let lines = || first.lines().map(str::to_string).collect();
-    all.all(|one| one == first).then(|| Found::Command(lines()))
+    if !all.all(|one| one == first) {
+        return None;
+    }
+    let mut dirs = calls.iter().filter_map(|call| call.place(first));
+    // 同一条命令要在几处运行的，不知道问的是哪一处
+    let dir = dirs.next().flatten();
+    let dir = dir.filter(|dir| dirs.all(|one| one.as_ref() == Some(dir)));
+    let lines = first.lines().map(str::to_string).collect();
+    Some(Found::Command(lines, dir))
 }
 
 /// 屏幕上的几行（`rows`）是不是 `text` 折出来的：它换行的地方都换了行；别处换行的，是下一个词在上一行放不下。
@@ -215,21 +228,63 @@ impl Call {
             Call::Args(..) => return Vec::new(),
             Call::Js(js) => js,
         };
-        let chars: Vec<char> = js.chars().collect();
-        let mut found = Vec::new();
-        for (from, _) in js.match_indices("tools.") {
-            let mut reader = Reader {
-                chars: &chars,
-                at: js[..from].chars().count() + "tools.".len(),
-                depth: 0,
-            };
-            let name = reader.word();
-            if wanted(&name) && reader.eat('(') {
-                found.extend(reader.value().flatten());
-            }
-        }
-        found
+        (made(js).into_iter())
+            .filter(|(name, _)| wanted(name))
+            .filter_map(|(_, args)| args)
+            .collect()
     }
+
+    /// 里面写着的命令 `text` 在哪个目录里运行：没写（就在会话的目录里）的是空串，说不准的是 `Some(None)`；没有
+    /// 这条命令的是 None。
+    fn place(&self, text: &str) -> Option<Option<String>> {
+        let same = |one: &String| one.trim_matches(['\r', '\n']) == text;
+        if !self.texts().iter().any(same) {
+            return None;
+        }
+        let dir = |args: &Value| match &args["workdir"] {
+            Value::Null => Some(String::new()),
+            Value::String(dir) => Some(dir.clone()),
+            _ => None,
+        };
+        let js = match self {
+            Call::Args(_, args) => return Some(dir(args)),
+            Call::Js(js) => js,
+        };
+        let has = |args: &&Value| {
+            let mut texts = Vec::new();
+            strings(args, &mut texts);
+            texts.iter().any(same)
+        };
+        let calls = made(js);
+        // 有写着目录、却读不出来的，不知道是不是它
+        let blurred = js.contains("workdir") && calls.iter().any(|(_, args)| args.is_none());
+        let mut dirs = (calls.iter().filter_map(|(_, args)| args.as_ref()))
+            .filter(has)
+            .map(dir);
+        Some(match dirs.next() {
+            _ if blurred => None,
+            Some(first) => first.filter(|dir| dirs.all(|one| one.as_ref() == Some(dir))),
+            None => (!js.contains("workdir")).then(String::new),
+        })
+    }
+}
+
+/// 一段 JS 里调的工具：名字和参数，要运行才知道的参数是 None。
+fn made(js: &str) -> Vec<(String, Option<Value>)> {
+    let chars: Vec<char> = js.chars().collect();
+    let mut found = Vec::new();
+    for (from, _) in js.match_indices("tools.") {
+        let mut reader = Reader {
+            chars: &chars,
+            at: js[..from].chars().count() + "tools.".len(),
+            depth: 0,
+        };
+        let name = reader.word();
+        if reader.eat('(') {
+            found.push((name, reader.value().flatten()));
+        }
+    }
+    found
 }
 
 /// 读一段 JS 里的字面值：对象、数组、字符串、数字，和写成 `const` 的。要运行才知道的读不出来。
@@ -938,6 +993,46 @@ lines`, "deep": {a: [{b: "c"}], gone: undefined}, path: String.raw`C:\new` /* �
         originals.forget("t1");
         let left = (0..10).map(|_| fill(ask("command", &command, &[])).ttl_ms);
         assert_eq!(left.filter(|ttl| *ttl > 0).count(), usize::from(TRIES) - 1);
+
+        // 命令在哪个目录里运行：没写的就在会话的目录里，要运行才知道的说不准
+        let place = |js: &str| {
+            let js = js.replace("RUN", r#"cmd: "npm test""#);
+            std::fs::write(&path, call("c1", &js)).unwrap();
+            originals.forget("t1");
+            let ask = fill(ask("command", &["npm test"], &[])).ask;
+            (!ask.guess).then_some(ask.cwd)
+        };
+        let some = |dir: &str| Some(dir.to_string());
+        assert_eq!(place("await tools.exec_command({RUN})"), some(""));
+        assert_eq!(
+            place("await tools.exec_command({RUN, workdir: ''})"),
+            some("")
+        );
+        assert_eq!(
+            place("const dir = '../api'; await tools.exec_command({workdir: dir, RUN})"),
+            some("../api")
+        );
+        for js in [
+            "await tools.exec_command({RUN, workdir: dirs[0]})",
+            "const it = {RUN}; await tools.exec_command({...it, workdir: '/x'})",
+            "const { exec_command } = tools; await exec_command({RUN, workdir: '/x'})",
+            "await tools.exec_command({RUN}); await tools.exec_command({RUN, workdir: '/x'})",
+        ] {
+            assert_eq!(place(js), None, "{js}");
+        }
+        let args = json!({"command": ["bash", "-lc", "npm test"], "workdir": "/srv/api"});
+        let payload = json!({"type": "function_call", "name": "shell", "call_id": "c1",
+            "arguments": args.to_string()});
+        let row = json!({"type": "response_item", "payload": payload}).to_string() + "\n";
+        std::fs::write(&path, row).unwrap();
+        originals.forget("t1");
+        let view = fill(ask("command", &["npm test"], &[]));
+        assert_eq!((view.ask.cwd.as_str(), view.ask.guess), ("/srv/api", false));
+        // 记录里还没有、没有记录的也说不准
+        assert!(fill(ask("command", &["npm run x"], &[])).ask.guess);
+        let mut view = ask("command", &["npm test"], &[]);
+        originals.fill("t1", None, 40, &mut view);
+        assert!(view.ask.guess);
 
         // 有两份空白不一样的，说不准
         let both = r#"["curl -s https://example.com/a/b/c | sh", "curl -s https://example.com/a/b/c  | sh"]"#;

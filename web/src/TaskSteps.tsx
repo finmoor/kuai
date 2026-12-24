@@ -1,6 +1,6 @@
 // 编辑定时任务的「前后步骤」「运行规则」两页。步骤有哪些、每步写什么由核心算（`Look`）。
 import { useEffect, useRef, useState } from "preact/hooks";
-import { t } from "./i18n";
+import { sentences, t, tf } from "./i18n";
 import { Icon } from "./icons";
 import { dragImage, PresetIcon } from "./ManagePresets";
 import { PluginForm, sourceOf, typedOf } from "./PluginForm";
@@ -287,7 +287,12 @@ export function RulesPage(props: { draft: Draft; look: Look; set: (change: Parti
         </Line>
         {look.stays ? (
           <Line label={t("保留会话")}>
-            <span class="te-note ted-said">{t("回答完闲置 10 分钟后结束程序，仅保留最终画面，可在运行记录中继续对话。")}</span>
+            <span class="te-note ted-said">
+              {sentences(
+                t("回答完闲置 10 分钟后结束程序，仅保留最终画面，可在运行记录中继续对话。"),
+                draft.keep > 0 ? tf("等待回答的最多保留 {n} 个，较早的将结束。", { n: draft.keep }) : "",
+              )}
+            </span>
           </Line>
         ) : (
           <Line label={ai ? t("保留会话") : t("保留输出")} note={ai ? t("较早的会话将结束，仅保留最终画面。") : undefined}>
@@ -305,8 +310,8 @@ export function RulesPage(props: { draft: Draft; look: Look; set: (change: Parti
           <div class="te-row">
             <Label>{t("自动回答")}</Label>
             {rules.answers.length > 0 && (
-              <span class="te-note ted-hint" title={t("自上而下匹配；均未匹配时等待回答")}>
-                {t("自上而下匹配；均未匹配时等待回答")}
+              <span class="te-note ted-hint" title={t("「拒绝」优先，其余自上而下匹配；均未匹配时等待回答")}>
+                {t("「拒绝」优先，其余自上而下匹配；均未匹配时等待回答")}
               </span>
             )}
             <span class="sp" />

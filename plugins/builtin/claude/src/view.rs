@@ -1381,8 +1381,9 @@ fn ask(prompt: &Prompt, cols: usize) -> AskView {
         "Fetch" => "web",
         _ => "",
     };
+    let mut guess = false;
     if about == "command" {
-        body = command(&body, cols);
+        (body, guess) = command(&body, cols);
     }
     // 为什么要问、要当心什么（这个命令会删东西、换了目录再跑 git），MCP 工具是做什么的
     for text in unfold(lines(&told(&prompt.foot)), cols.saturating_sub(FOOT_INSET)) {
@@ -1405,6 +1406,7 @@ fn ask(prompt: &Prompt, cols: usize) -> AskView {
         detail,
         title: tool.unwrap_or_else(|| title.to_string()),
         body,
+        guess,
         complete,
         // 没编号的要挪过去
         nav: (prompt.options.iter().any(|option| option.key == 0)).then(|| arrows("")),
@@ -1417,10 +1419,12 @@ fn ask(prompt: &Prompt, cols: usize) -> AskView {
 const FOOT_INSET: usize = 3;
 
 /// 框里的命令，照窗口宽度折开的接回一行，要跑的到底是几行看得清楚。折在空格上的，空格留在下一行开头；一个词
-/// 一行放不下的从中间断开：都直接接上。左边 ` │ `、右边一格不写字。
-fn command(rows: &[String], cols: usize) -> Vec<String> {
+/// 一行放不下的从中间断开：都直接接上。左边 ` │ `、右边一格不写字。`true` 是有从中间断开的：也可能是它自己在
+/// 那里换了行，正好写满。
+fn command(rows: &[String], cols: usize) -> (Vec<String>, bool) {
     let room = cols.saturating_sub(4);
     let mut out: Vec<String> = Vec::new();
+    let mut guess = false;
     // 上一行写到第几格、它最后一个词有多长
     let (mut at, mut last) = (0, 0);
     for row in rows {
@@ -1434,13 +1438,16 @@ fn command(rows: &[String], cols: usize) -> Vec<String> {
             }
         };
         match out.last_mut() {
-            Some(line) if folded => line.push_str(row),
+            Some(line) if folded => {
+                guess |= !row.starts_with(' ');
+                line.push_str(row);
+            }
             _ => out.push(row.clone()),
         }
         at = cells(row);
         last = cells(row.rsplit(' ').next().unwrap_or_default());
     }
-    out
+    (out, guess)
 }
 
 /// 说明里去掉 MCP 工具的小标题（`About the fake — Delete Rows Tool:`）和全名（见 [`mcp_tool`]）。
@@ -1779,7 +1786,12 @@ mod tests {
         let read = |cols: usize, rows: &[&str]| {
             let rows: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
             assert!(rows.iter().all(|row| cells(row) <= cols - 4));
-            command(&rows, cols)
+            let (lines, guess) = command(&rows, cols);
+            // 从一个词中间接起来的，也可能是它自己在那里换了行
+            let starts = |row: &String| lines.iter().any(|line| line.starts_with(row));
+            let cut = |row: &String| !row.starts_with(' ') && !starts(row);
+            assert_eq!(guess, rows[1..].iter().any(cut), "{lines:?}");
+            lines
         };
         assert_eq!(
             read(
@@ -1848,6 +1860,9 @@ mod tests {
         assert_eq!(read(30, &block), block);
         let full = ["cargo build --release && ls", "cargo test"];
         assert_eq!(read(31, &full), full);
+        // 正好写满、两边的词又都长：看不出是不是同一个词
+        let long = ["curl https://example.com/abc", "/srv/tools/clean.sh --all"];
+        assert_eq!(read(32, &long), [long.concat()]);
     }
 
     #[test]

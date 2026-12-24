@@ -131,6 +131,7 @@
       ],
       "complete": true,
       "detail": "Count the items",
+      "guess": true,
       "kind": "approve",
       "mark": "07e5ba611d32a853",
       "state": "present",

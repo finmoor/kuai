@@ -5505,7 +5505,7 @@
   "等待回答最多多久，超过后结束本次运行，如 30m、2h；0 表示一直等待（默认）": "How long to wait for an answer before ending the run, such as 30m or 2h; 0 waits indefinitely (default)",
   "等待重置后继续": "Continue after the reset",
   "结束本次运行": "End this run",
-  "自动回答，可重复，自上而下匹配，* 匹配任意文字：\"command npm test* = allow\"、\"edit .env* = deny\"、\"web docs.example.com = allow\"、\"question 是否提交 = 不提交\"（first 表示选择第一项）。未匹配的等待回答。替换原有规则；以 + 开头时加在原有规则之后；- 表示清空": "Automatic answers, repeatable, matched from top to bottom, * matches any text: \"command npm test* = allow\", \"edit .env* = deny\", \"web docs.example.com = allow\", \"question commit now = no\" (first chooses the first option). Anything unmatched waits for you. Replaces the existing rules; a leading + appends; - clears them",
+  "自动回答，可重复，deny 优先，其余自上而下匹配，* 匹配任意文字：\"command npm test* = allow\"、\"edit .env* = deny\"、\"web docs.example.com = allow\"、\"question 是否提交 = 不提交\"（first 表示选择第一项）。未匹配的等待回答。替换原有规则；以 + 开头时加在原有规则之后；- 表示清空": "Automatic answers, repeatable; deny takes precedence, the rest are matched from top to bottom, * matches any text: \"command npm test* = allow\", \"edit .env* = deny\", \"web docs.example.com = allow\", \"question commit now = no\" (first chooses the first option). Anything unmatched waits for you. Replaces the existing rules; a leading + appends; - clears them",
   "规则|参数名": "rule",
   "重试的间隔，如 30s、10m；新设重试时默认 10m": "Time between retries, such as 30s or 10m; 10m by default when retries are first turned on",
   "额度用完时": "When the usage limit is reached",
@@ -5867,7 +5867,7 @@
   "次，间隔": "times, every",
   "保留输出": "Keep output",
   "运行失败时总会通知。": "You are always notified when a run fails.",
-  "自上而下匹配；均未匹配时等待回答": "Matched from top to bottom. Waits for an answer if none match",
+  "「拒绝」优先，其余自上而下匹配；均未匹配时等待回答": "Deny rules take precedence; the rest are matched from top to bottom. Waits for an answer if none match",
   "添加规则": "Add rule",
   "回复内容": "Reply text",
   "日期": "Date",
@@ -5967,5 +5967,14 @@
   "此地址不支持复制，请改用 https 地址": "Copying is not available at this address. Use an https address instead.",
   "「{name}」由插件列出，不能用作跳板机。请先另存为自己的主机。": "“{name}” is listed by a plugin and cannot be used as a jump host. Save it as your own host first.",
   "「{name}」由插件列出，不能经它转发端口。请先另存为自己的主机。": "“{name}” is listed by a plugin, so ports cannot be forwarded through it. Save it as your own host first.",
-  "「{name}」由插件列出，不能将其仓库添加到工作区。请先另存为自己的主机。": "“{name}” is listed by a plugin, so its repositories cannot be added to a workspace. Save it as your own host first."
+  "「{name}」由插件列出，不能将其仓库添加到工作区。请先另存为自己的主机。": "“{name}” is listed by a plugin, so its repositories cannot be added to a workspace. Save it as your own host first.",
+  "命令按 ;、&&、| 拆开后逐段匹配，请为每一段分别添加规则": "Commands are split at ;, && and | and matched part by part. Add a rule for each part",
+  "改动发生在上一次运行期间": "The change was made during the previous run",
+  "连续多次由任务运行期间的改动触发，已停止": "Stopped: triggered repeatedly by changes made while the task was running",
+  "等待回答的最多保留 {n} 个，较早的将结束。": "At most {n} {n|run|runs} waiting for an answer {n|is|are} kept; earlier ones are ended.",
+  "超出保留会话的个数，已结束": "Ended because the number of kept sessions was exceeded",
+  "请等待运行后的步骤完成，或先停止步骤": "Wait for the steps after the run to finish, or stop them first",
+  "在 {dir} 中运行": "Runs in {dir}",
+  "允许访问项目外的目录？": "Allow access to folders outside the project?",
+  "允许继续重复相同的操作？": "Allow repeating the same operation?"
 }
