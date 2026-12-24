@@ -34,6 +34,7 @@ pub mod i18n;
 pub mod ignore;
 pub mod impact;
 pub mod keys;
+pub mod ledger;
 pub mod library;
 pub mod link_rule;
 pub mod log;
