@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{Core, CoreError};
 use crate::board::{RepoView, Tool, tool_named};
-use crate::chat::{CommandView, ModelView, command_view, model_view};
+use crate::chat::{CommandView, ModeView, ModelView, command_view, model_view};
 use crate::ssh::runtime;
 
 /// 记住上次选的（各主机）
@@ -118,10 +118,23 @@ pub struct ModelChoices {
     pub efforts: Vec<String>,
     /// 能选的权限模式（开对话、程序能切的有两种以上时）；`mode`：没选时用的，照预设的命令、说不出是哪种的
     /// 是空的
-    pub modes: Vec<crate::chat::ModeView>,
+    pub modes: Vec<ModeView>,
     pub mode: String,
     /// 程序自己的命令、技能（对话）：第一句里打 `/`、`$` 列的
     pub commands: Vec<CommandView>,
+}
+
+/// 新建页选着的，照读到的列表画什么、发什么。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PickLook {
+    /// 发出去的，开成以后也记它
+    pub send: Pick,
+    /// 选中的模型叫什么；空的是默认
+    pub model: String,
+    /// 能选的思考深度
+    pub efforts: Vec<String>,
+    /// 「模式」一行写的（只对对话，程序能切的有两种以上时）；编号是空的写「按预设」
+    pub mode: Option<ModeView>,
 }
 
 /// 程序的订阅额度（电脑版左栏底部那一份）。
@@ -229,6 +242,29 @@ struct HostForm {
 }
 
 impl HostForm {
+    /// 记住开 `request` 时选的模型、思考深度、模式。
+    fn keep_pick(&mut self, request: &NewRequest, chat: bool) {
+        if request.preset.is_empty() {
+            return;
+        }
+        let pick = Pick {
+            model: request.model.clone(),
+            effort: request.effort.clone(),
+            mode: match chat {
+                true => request.mode.clone(),
+                false => String::new(),
+            },
+        };
+        let picks = match chat {
+            true => &mut self.chat_picks,
+            false => &mut self.term_picks,
+        };
+        match pick == Pick::default() {
+            true => drop(picks.remove(&request.preset)),
+            false => drop(picks.insert(request.preset.clone(), pick)),
+        }
+    }
+
     /// 记住这次在运行环境里填的。
     fn keep_box(&mut self, now: Option<&RunnerNow>) {
         if let Some(now) = now.filter(|now| !now.key.is_empty())
@@ -277,7 +313,58 @@ fn term_takes_model(program: Option<Program>) -> bool {
     program.is_some_and(Program::term_model)
 }
 
-/// 这个目录里没用过的最小序号（`keys`：主机上现有的会话的名字）。
+/// 新建页选着 `pick`，读到的列表是 `list`：画什么、发什么。程序没有的不发；还没读到的说不准，照记着的发、照记着的
+/// 写，不能当成没选：那样「每次询问」会变成程序先用的「完全访问」。
+#[uniffi::export]
+pub fn settle_pick(pick: Pick, list: Option<ModelChoices>, chat: bool) -> PickLook {
+    let Some(list) = list else {
+        return PickLook {
+            model: pick.model.clone(),
+            efforts: Vec::new(),
+            mode: chat.then(|| mode_named(&pick.mode)),
+            send: pick,
+        };
+    };
+    let model = list.models.iter().find(|one| one.id == pick.model);
+    let default = || list.models.iter().find(|one| one.default);
+    let efforts = match model {
+        Some(model) => model.efforts.clone(),
+        None => list.efforts,
+    };
+    let has = |id: &str| list.modes.iter().find(|mode| mode.id == id).cloned();
+    let picked = has(&pick.mode).filter(|_| chat);
+    PickLook {
+        model: match pick.model.is_empty() {
+            true => default().map(|one| one.name.clone()).unwrap_or_default(),
+            false => model.map_or(pick.model.clone(), |one| one.name.clone()),
+        },
+        send: Pick {
+            model: pick.model,
+            effort: match efforts.contains(&pick.effort) {
+                true => pick.effort,
+                false => String::new(),
+            },
+            mode: (picked.as_ref()).map_or(String::new(), |mode| mode.id.clone()),
+        },
+        efforts,
+        mode: (chat && list.modes.len() > 1).then(|| {
+            picked
+                .or_else(|| has(&list.mode))
+                .unwrap_or_else(|| mode_named(""))
+        }),
+    }
+}
+
+/// 只知道编号的模式。
+fn mode_named(id: &str) -> ModeView {
+    let name = fr_core::agent_view::mode_text(id).map_or(id, |mode| tr(mode.name));
+    ModeView {
+        id: id.to_string(),
+        name: name.to_string(),
+        about: String::new(),
+    }
+}
+
 /// 开一个终端，拿到编号就放下流：会话留着，界面另外接上。
 pub(crate) async fn open_term(
     conn: &fr_channel::Connection,
@@ -824,24 +911,7 @@ impl Core {
         form.preset = request.preset.clone();
         form.dir = request.dir.clone();
         form.keep_box(request.runner.as_ref());
-        if !request.preset.is_empty() {
-            let pick = Pick {
-                model: request.model.clone(),
-                effort: request.effort.clone(),
-                mode: match chat {
-                    true => request.mode.clone(),
-                    false => String::new(),
-                },
-            };
-            let picks = match chat {
-                true => &mut form.chat_picks,
-                false => &mut form.term_picks,
-            };
-            match pick == Pick::default() {
-                true => drop(picks.remove(&request.preset)),
-                false => drop(picks.insert(request.preset.clone(), pick)),
-            }
-        }
+        form.keep_pick(request, chat);
         save_forms(&self.inner.dir, &forms);
     }
 }
@@ -887,6 +957,79 @@ fn quota_board(got: &quota::Quota) -> QuotaBoard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn choices(models: Vec<ModelView>, modes: &[&str], mode: &str) -> ModelChoices {
+        ModelChoices {
+            efforts: vec!["high".into()],
+            models,
+            modes: modes.iter().map(|id| mode_named(id)).collect(),
+            mode: mode.into(),
+            commands: Vec::new(),
+        }
+    }
+
+    fn pick(model: &str, effort: &str, mode: &str) -> Pick {
+        Pick {
+            model: model.into(),
+            effort: effort.into(),
+            mode: mode.into(),
+        }
+    }
+
+    #[test]
+    fn 没读到模型列表时开_照记着的发_记着的不清() {
+        let kept = pick("opus", "max", "supervised");
+        let mut form = HostForm::default();
+        form.chat_picks.insert("p".into(), kept.clone());
+        let look = settle_pick(kept.clone(), None, true);
+        assert_eq!(look.send, kept);
+        assert_eq!(look.mode.unwrap().name, "每次询问");
+        let request = NewRequest {
+            chat: true,
+            preset: "p".into(),
+            model: look.send.model,
+            effort: look.send.effort,
+            mode: look.send.mode,
+            dir: String::new(),
+            text: String::new(),
+            runner: None,
+        };
+        form.keep_pick(&request, true);
+        assert_eq!(form.chat_picks, [("p".to_string(), kept)].into());
+        // 没选过的写「按预设」，不空着
+        assert_eq!(
+            settle_pick(Pick::default(), None, true).mode.unwrap().id,
+            ""
+        );
+        assert!(settle_pick(Pick::default(), None, false).mode.is_none());
+    }
+
+    #[test]
+    fn 读到了模型列表_程序没有的不发() {
+        let opus = ModelView {
+            id: "opus".into(),
+            name: "Opus".into(),
+            detail: String::new(),
+            efforts: vec!["max".into()],
+            default: false,
+        };
+        let list = choices(vec![opus], &["supervised", "full"], "full");
+        let look = settle_pick(pick("opus", "max", "supervised"), Some(list.clone()), true);
+        assert_eq!(look.send, pick("opus", "max", "supervised"));
+        assert_eq!(
+            (look.model.as_str(), look.efforts),
+            ("Opus", vec!["max".to_string()])
+        );
+        // 思考深度跟着模型；没有的模式写没选时用的
+        let look = settle_pick(pick("", "max", "plan"), Some(list.clone()), true);
+        assert_eq!(look.send, Pick::default());
+        assert_eq!(look.mode.unwrap().id, "full");
+        // 只有一种的不画，终端没有模式
+        let one = choices(Vec::new(), &["full"], "full");
+        assert!(settle_pick(Pick::default(), Some(one), true).mode.is_none());
+        let term = settle_pick(pick("", "", "supervised"), Some(list), false);
+        assert!(term.mode.is_none() && term.send == Pick::default());
+    }
 
     #[test]
     fn 在运行环境里开不成对话的开成终端() {

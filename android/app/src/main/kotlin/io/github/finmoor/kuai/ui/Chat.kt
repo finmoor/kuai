@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -103,6 +105,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.ChatHandle
 import io.github.finmoor.kuai.core.ChatListener
@@ -111,6 +114,7 @@ import io.github.finmoor.kuai.core.CommandPlace
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.MdBlock
 import io.github.finmoor.kuai.core.TermPhase
+import io.github.finmoor.kuai.core.WorkOpen
 import io.github.finmoor.kuai.core.effortName
 import io.github.finmoor.kuai.front.Activity
 import io.github.finmoor.kuai.front.ActivityKind
@@ -141,16 +145,29 @@ import kotlinx.coroutines.withContext
 /** 没做成的一句话；`swap`：换个提供方可能就行。不是 data class：同一句再来一次也要重新计时。 */
 private class Failure(val text: String, val swap: Boolean)
 
-/** 核心推来的行、状态、连接（在 Rust 的线程上写）。 */
-private class ChatFeed : ChatListener {
+/** 核心推来的行、状态、连接（在 Rust 的线程上写）。主机 [host] 上会话 [id] 的一页用一份。 */
+private class ChatFeed(private val app: Kuai, private val host: String, private val id: String) : ChatListener {
     val rows = MutableStateFlow<List<ChatRow>>(emptyList())
     val info = MutableStateFlow<ChatInfo?>(null)
     val phase = MutableStateFlow<TermPhase>(TermPhase.Connecting)
     val error = MutableStateFlow<Failure?>(null)
-    /** 没发出去、要退回输入框的那句 */
-    val unsent = MutableStateFlow<String?>(null)
     /** 「在此对话中搜索」：查找栏上画的，有匹配的各条 */
     val finds = MutableStateFlow<Pair<FindLook, Set<String>>?>(null)
+
+    // 以下只在主线程上动
+    private val main = Handler(Looper.getMainLooper())
+    /** 这一页关掉了：没做成的写在应用的提示里 */
+    var gone = false
+    private var turns = 0u
+    /** 交出去、还不知道成没成的：第几次 → 带的图片 */
+    private val sending = HashMap<UInt, List<Picked>>()
+
+    /** 发 [text] 和图片；没发成的退回草稿里（这一页关掉了也退）。 */
+    fun send(handle: ChatHandle, text: String, images: List<Picked>) {
+        val turn = ++turns
+        sending[turn] = images
+        handle.send(turn, text, images.map { it.input })
+    }
 
     override fun rowsChanged(from: UInt, rows: List<ChatRow>) {
         this.rows.update { it.take(from.toInt()) + rows }
@@ -165,11 +182,32 @@ private class ChatFeed : ChatListener {
     }
 
     override fun failed(message: String, swap: Boolean) {
-        error.value = Failure(message, swap)
+        main.post { say(message, swap) }
     }
 
-    override fun unsent(text: String) {
-        unsent.value = text
+    override fun taken(turn: UInt) {
+        main.post { sending.remove(turn) }
+    }
+
+    override fun unsent(turn: UInt, text: String, message: String, swap: Boolean) {
+        main.post {
+            ChatDrafts.restore("$host/$id", text)
+            sending.remove(turn)?.let { imagesOf("$host/$id").addAll(0, it) }
+            say(message, swap, text)
+        }
+    }
+
+    /** 写原因；这一页关掉了就写在应用的提示里，能点回会话。会话已经不在的给复制 [lost]：退回去也看不到了。 */
+    private fun say(message: String, swap: Boolean, lost: String = "") {
+        if (!gone) {
+            error.value = Failure(message, swap)
+            return
+        }
+        val title = app.board.titleOf(host, id)
+        app.note.value = when (title) {
+            null -> DeskNote(host, message, bad = true, copy = lost)
+            else -> DeskNote(host, title, message, bad = true, rest = opening(WorkOpen.Session(id)))
+        }
     }
 
     override fun findChanged(look: FindLook, items: List<String>) {
@@ -203,6 +241,8 @@ private val StepView.key: String
 
 /** 各会话输入框旁没发出去的图片（主机/会话 → 图片）。 */
 private val pendingImages = HashMap<String, SnapshotStateList<Picked>>()
+
+private fun imagesOf(key: String) = pendingImages.getOrPut(key) { mutableStateListOf() }
 
 /**
  * 列表里的一项：一行，或回答里的一块（段落、列表项、代码块……）。回答整段放成一项时，滑进屏幕要一次
@@ -368,7 +408,8 @@ fun ChatBody(
     onTerminal: (() -> Unit)? = null,
 ) {
     val p = kuai
-    val feed = remember(host, id) { ChatFeed() }
+    val app = LocalContext.current.applicationContext as Kuai
+    val feed = remember(host, id) { ChatFeed(app, host, id) }
     val handle = remember(host, id) {
         when {
             outside != null -> core.openOutsideChat(host, outside, feed)
@@ -380,6 +421,7 @@ fun ChatBody(
     KeepAwake(!still)
     DisposableEffect(handle) {
         onDispose {
+            feed.gone = true
             handle.close()
             if (!still) core.see(host, id)
         }
@@ -392,28 +434,17 @@ fun ChatBody(
     val open = remember(host, id) { mutableStateMapOf<String, Boolean>() }
     var draft by rememberSaveable(host, id) { mutableStateOf("") }
     // 没发的图片：离开会话再回来还在（只在内存里，不进保存的状态：图片大）
-    val images = remember(host, id) { pendingImages.getOrPut("$host/$id") { mutableStateListOf() } }
-    // 刚发的那句带的图片：没发出去时连同文字退回来
-    var sent by remember(host, id) { mutableStateOf<List<Picked>>(emptyList()) }
-    val unsent by feed.unsent.collectAsState()
-    LaunchedEffect(unsent) {
-        val text = unsent ?: return@LaunchedEffect
-        // 之后又写了的接在后面
-        draft = listOf(text, draft).filter { it.isNotBlank() }.joinToString("\n")
-        images.addAll(0, sent)
-        sent = emptyList()
-        feed.unsent.value = null
-    }
+    val images = remember(host, id) { imagesOf("$host/$id") }
     val desk = LocalDesk.current
     // 插件的命令正在做：不再发
     var working by remember(host, id) { mutableStateOf(false) }
     val typing = if (still) null else rememberTyping(core, host, id, draft, info?.commands.orEmpty(), asking = info?.asks?.isNotEmpty() == true)
-    // 别处往输入框里接的字（插件的）
+    // 别处往输入框里改的（插件接的字、没发成退回来的）
     if (!still) {
         DisposableEffect(host, id) {
-            val take = { text: String -> draft = ChatDrafts.joined(draft, text) }
-            ChatDrafts.attach("$host/$id", take)
-            onDispose { ChatDrafts.detach("$host/$id", take) }
+            val edit = { change: (String) -> String -> draft = change(draft) }
+            ChatDrafts.attach("$host/$id", edit)
+            onDispose { ChatDrafts.detach("$host/$id", edit) }
         }
     }
     val list = rememberLazyListState()
@@ -601,7 +632,8 @@ fun ChatBody(
         // 横屏时和对话一样限宽居中
         Column(Modifier.wide()) {
             if (ask != null && info != null) {
-                AskDock(ask, info!!.agent, live, draft, handle, onTerminal) { draft = "" }
+                // 换了一件：确认框、点开的都不留给它
+                key(ask.id) { AskDock(ask, info!!.agent, live, draft, handle, onTerminal) { draft = "" } }
             }
             // 等确认时收起：输入框这时用来写拒绝的说明
             val now = info
@@ -648,8 +680,7 @@ fun ChatBody(
                     if (ask != null && deny != null && draft.isNotBlank()) {
                         handle.answer(ask.id, deny.id, draft.trim())
                     } else {
-                        sent = images.toList()
-                        handle.send(draft.trim(), sent.map { it.input })
+                        feed.send(handle, draft.trim(), images.toList())
                         images.clear()
                     }
                     draft = ""

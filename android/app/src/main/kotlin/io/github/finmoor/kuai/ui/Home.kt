@@ -256,11 +256,6 @@ fun App(app: Kuai) {
         taskOpen = task
         runOpen = run
     }
-    LaunchedEffect(openRequest) {
-        val request = openRequest ?: return@LaunchedEffect
-        if (request.run.isNotEmpty()) openRun(request.host, request.task, request.run) else openAt(request.host, request.session)
-        app.openRequest.value = null
-    }
     // 离开会话再回来，输入框里没发的字还在（按会话分开存）
     val drafts = rememberSaveableStateHolder()
     // 插件做完以后要跳过去的：从页面、会话里点的都叠在它们上面打开
@@ -283,6 +278,25 @@ fun App(app: Kuai) {
         )
     } else {
         null
+    }
+    LaunchedEffect(openRequest) {
+        val request = openRequest ?: return@LaunchedEffect
+        // 盖在最上面的文件、网页收起，不然看不到
+        desk?.nav?.pages?.clear()
+        if (request.run.isNotEmpty()) openRun(request.host, request.task, request.run) else openAt(request.host, request.session)
+        app.openRequest.value = null
+    }
+    // 提示上点了「打开」：不在那台主机上的先切过去，换了 desk 再来
+    val follow by app.follow.collectAsState()
+    LaunchedEffect(follow, desk) {
+        val to = follow ?: return@LaunchedEffect
+        if (hosts.any { it.id == to.host }) {
+            leaveAll(to.host)
+            if (desk?.host != to.host) return@LaunchedEffect
+            desk.nav.pages.clear()
+            desk.scope.launch { desk.settle(to.name, to.rest) }
+        }
+        app.follow.value = null
     }
     CompositionLocalProvider(LocalDesk provides desk) { Box(Modifier.fillMaxSize().background(kuai.bg)) {
         val id = openId
