@@ -4,7 +4,7 @@
 
 有插件做这一组的程序才能开成「对话」：Kuai 不和程序的服务打交道，对话底下就是终端里的原生程序，显示的内容从它自己存的记录里读。没有的只在终端里用。往里发话、回答提问是另一组，见 [screen.md](screen.md)。
 
-外挂插件：[`pi`](../extra/pi)、[`codebuddy`](../extra/codebuddy)。随 Kuai 提供的三家在 [`claude`](../builtin/claude)、[`codex`](../builtin/codex)、[`opencode`](../builtin/opencode)。
+外挂插件：[`pi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/pi-agent)、[`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)。随 Kuai 提供的三家在 [`claude`](../builtin/claude)、[`codex`](../builtin/codex)、[`opencode`](../builtin/opencode)。
 
 ## 清单
 

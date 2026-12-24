@@ -584,7 +584,7 @@ pub(crate) mod tests {
         assert!(kept.starts_with("a\nb\n"), "{kept}");
     }
 
-    /// Nushell 的（和 `plugins/extra/nushell` 一样的写法）。
+    /// Nushell 的（和官方插件 `nushell` 一样的写法）。
     pub(crate) fn nu() -> Def {
         Def {
             bins: words(&["nu"]),

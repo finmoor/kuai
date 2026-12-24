@@ -2,7 +2,7 @@
 
 一家程序的订阅用了百分之多少、什么时候重置。显示在左栏底部、对话的输入框上方，也用来在额度用完、重置以后自动继续对话。
 
-外挂插件：[`opencode-budget`](../extra/opencode-budget)，OpenCode 本月的花费占预算的百分之几。只做这一组，会话、画面照旧由随 Kuai 提供的插件做。
+外挂插件：[`opencode-budget`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/opencode-budget)，OpenCode 本月的花费占预算的百分之几。只做这一组，会话、画面照旧由随 Kuai 提供的插件做。
 
 ## 清单
 

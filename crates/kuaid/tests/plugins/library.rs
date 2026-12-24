@@ -1,4 +1,4 @@
-//! 插件库、插件源：官方的源换成本机的一个 git 仓库，里面的插件是 `plugins/extra` 里的几个。
+//! 插件库、插件源：官方的源换成本机的一个 git 仓库，里面是真的那个里的几个插件。
 
 use super::*;
 
@@ -27,14 +27,11 @@ fn version(plugin: &Path) -> String {
     line.unwrap().split('"').nth(1).unwrap().to_string()
 }
 
-/// 建一个插件源，里面是 `plugins/extra` 里的这几个。
+/// 建一个插件源，里面是官方插件里的这几个。
 fn hub(dir: &Path, names: &[&str]) {
     std::fs::create_dir_all(dir).unwrap();
     for name in names {
-        copy(
-            &repo("plugins/extra").join(name),
-            &dir.join("plugins").join(name),
-        );
+        copy(&extra(name), &dir.join("plugins").join(name));
     }
     git(dir, &["init", "--quiet", "--initial-branch=main"]);
 }

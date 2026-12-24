@@ -6,7 +6,7 @@
 
 用在文件页（在文件树里展开）和命令行 `kuai fs list`、`stat`、`read`、`preview`，路径写成 `dist.zip/里面的路径`；AI 程序也用这几条。
 
-外挂插件：[`archive`](../extra/archive)，zip、tar、tar.gz、tgz。
+外挂插件：[`archive`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/archive)，zip、tar、tar.gz、tgz。
 
 ## 清单
 

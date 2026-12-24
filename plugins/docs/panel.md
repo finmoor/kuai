@@ -6,7 +6,7 @@
 
 命令行：`kuai plugin view <插件名>/<编号> --session <会话>`。
 
-外挂插件：[`session-stats`](../extra/session-stats)，会话所在的仓库里尚未推送的改动，按目录统计。
+外挂插件：[`session-stats`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/session-stats)，会话所在的仓库里尚未推送的改动，按目录统计。
 
 ## 清单
 

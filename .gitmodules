@@ -1,0 +1,3 @@
+[submodule "plugins/official"]
+	path = plugins/official
+	url = https://github.com/finmoor/kuai-plugins-official

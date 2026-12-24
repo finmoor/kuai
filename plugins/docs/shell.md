@@ -4,7 +4,7 @@
 
 只写清单，插件的进程不用起来；只有这一种（和写了网址的[链接](link.md)）时，清单里不用写 `run`。
 
-外挂插件：[`nushell`](../extra/nushell)，Nushell。
+外挂插件：[`nushell`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/nushell)，Nushell。
 
 ## 清单
 

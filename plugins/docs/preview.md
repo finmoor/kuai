@@ -4,7 +4,7 @@
 
 用在文件页（图片除外）、看改动时的[两版对比](#改动对比)和命令行 `kuai fs preview <路径>`；AI 程序也用这条命令读文件。本来就是文字的（`.ipynb`、`.csv`），文件页在源文件和预览之间切换。
 
-外挂插件：[`notebook`](../extra/notebook)，预览 Jupyter 笔记本；[`sqlite`](../extra/sqlite)，预览 SQLite 数据库，用 Python 写的。随 Kuai 提供的 Word、Excel、PowerPoint、CSV 在 [`office`](../builtin/office)。
+外挂插件：[`notebook`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/notebook)，预览 Jupyter 笔记本；[`sqlite`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/sqlite)，预览 SQLite 数据库，用 Python 写的。随 Kuai 提供的 Word、Excel、PowerPoint、CSV 在 [`office`](../builtin/office)。
 
 ## 清单
 

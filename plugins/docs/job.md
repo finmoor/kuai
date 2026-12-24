@@ -6,7 +6,7 @@
 
 命令行：`kuai task kinds` 列出有哪些，`kuai task add`、`kuai task set` 用 `--job` 指定。
 
-外挂插件：[`http-check`](../extra/http-check)，看一个网址通不通、返回的对不对。
+外挂插件：[`http-check`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/http-check)，看一个网址通不通、返回的对不对。
 
 ## 清单
 

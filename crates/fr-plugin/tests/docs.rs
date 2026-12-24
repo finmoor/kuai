@@ -286,7 +286,7 @@ fn 各篇照模板写_功能点_插件都写到了() {
         assert!(command.text.matches(&row).count() >= 2, "{place}");
     }
 
-    // 总览里列着每一篇、每个插件；每个外挂插件有一篇说它
+    // 总览里列着每一篇、每个插件；每个官方插件有一篇说它
     let readme = text_of(&plugins().join("README.md"));
     for page in &pages {
         assert!(
@@ -295,13 +295,14 @@ fn 各篇照模板写_功能点_插件都写到了() {
             page.name
         );
     }
-    for entry in std::fs::read_dir(plugins().join("extra")).unwrap() {
+    let official = plugins().join("official/plugins");
+    let listed = std::fs::read_dir(&official)
+        .unwrap_or_else(|_| panic!("没有 {official:?}：git submodule update --init"));
+    for entry in listed {
         let name = entry.unwrap().file_name().into_string().unwrap();
-        assert!(
-            readme.contains(&format!("(extra/{name})")),
-            "总览没列 {name}"
-        );
-        let link = format!("(../extra/{name})");
+        let link =
+            format!("(https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/{name})");
+        assert!(readme.contains(&link), "总览没列 {name}");
         assert!(
             pages.iter().any(|page| page.text.contains(&link)),
             "没有一篇说 {name}"

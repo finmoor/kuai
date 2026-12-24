@@ -4,7 +4,7 @@
 
 命令行：`kuai plugin secrets` 列出有哪些来源、来源里有哪些条目，`kuai ssh secret set`、`kuai host secret set` 用 `--from`、`--name` 指定。
 
-外挂插件：[`keepassxc`](../extra/keepassxc)，KeePassXC 的数据库；[`onepassword`](../extra/onepassword)，1Password。
+外挂插件：[`keepassxc`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/keepassxc)，KeePassXC 的数据库；[`onepassword`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/onepassword)，1Password。
 
 ## 清单
 

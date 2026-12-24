@@ -12,7 +12,7 @@
 
 做了 `session` 的才能开成对话，别的只在终端里用。
 
-外挂插件：[`pi`](../extra/pi)（Kuai 不认得的程序：自己带定义）、[`codebuddy`](../extra/codebuddy)（程序表里有的：只写做哪家）。
+外挂插件：[`pi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/pi-agent)（Kuai 不认得的程序：自己带定义）、[`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)（程序表里有的：只写做哪家）。
 
 ## 清单
 

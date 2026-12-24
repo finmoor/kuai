@@ -487,10 +487,7 @@ pub fn submodules_clean(dir: &Path) -> Result<bool> {
         }
         revs.extend(["--not", "--remotes"]);
         if String::from_utf8_lossy(&fr_core::git::run(sub, &revs)?).trim() != "0" {
-            bail!(
-                "{}",
-                tf!("子模块 {path} 中有尚未推送的提交或贮藏", path)
-            );
+            bail!("{}", tf!("子模块 {path} 中有尚未推送的提交或贮藏", path));
         }
     }
     if dirty(dir)? {
