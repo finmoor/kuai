@@ -312,7 +312,8 @@ impl Drop for Ui {
             std::env::set_var("FR_SETTINGS", done.join("settings.json"));
             std::env::set_var("FR_KUAID_HOME", done.join("kuaid-home"));
             std::env::set_var("FR_KUAID_DIR", done.join("bin"));
-            for (key, value) in self.restore.drain(..) {
+            // 倒着放回：同一个变量换过两次的，回到头一次之前的
+            for (key, value) in self.restore.drain(..).rev() {
                 match value {
                     Some(value) => std::env::set_var(key, value),
                     None => std::env::remove_var(key),
@@ -387,13 +388,15 @@ pub fn shown(window: &Window, id: impl Into<ElementId>) -> bool {
 }
 
 /// 看得见、而且停稳了：连着两帧在同一处。滑进来的通知按真实的时间走，机器慢时两帧之间挪得远，
-/// 没停稳就点，按下、抬起时它已经挪开了，点不中。给 `cx.wait_for` 用。
+/// 没停稳就点，按下、抬起时它已经挪开了，点不中。有两个的（上一个对话框还在收起，下一个已经开了）也算
+/// 没停稳。给 `cx.wait_for` 用。
 pub fn settled(id: &'static str) -> impl FnMut(&mut Window, &mut App) -> bool {
     let mut last = None;
     move |window, _| {
-        let now = (window.try_find(id))
-            .filter(|element| element.visible())
-            .map(|element| element.bounds());
+        let now = match &window.find_all(id)[..] {
+            [one] if one.visible() => Some(one.bounds()),
+            _ => None,
+        };
         let still = now.is_some() && now == last;
         last = now;
         still
