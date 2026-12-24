@@ -211,6 +211,8 @@ struct HostRun {
     terms: Vec<Weak<Shared>>,
     /// 打开着的对话
     chats: Vec<Weak<chat::Shared>>,
+    /// 打开着的、只看的对话（休眠的、归档的、外部的、任务的一次运行）
+    stills: Vec<Weak<chat::Shared>>,
     /// 打开着的插件页面、面板
     views: Vec<Weak<view::Shared>>,
     /// 「远程」页打开着的网页视图
@@ -239,6 +241,7 @@ impl HostRun {
             conn: None,
             terms: Vec::new(),
             chats: Vec::new(),
+            stills: Vec::new(),
             views: Vec::new(),
             webs: Webs::default(),
         }
@@ -713,31 +716,10 @@ impl Core {
         if let Some((_, root, _)) = &found {
             shared.set_root(root);
         }
+        self.inner.keep_still(&host, &shared);
         let lost = |reason: String| listener.phase_changed(TermPhase::Lost { reason });
         match (found, self.live(&host)) {
-            (Some((_, _, agent)), Ok(conn)) => {
-                let weak = Arc::downgrade(&shared);
-                runtime().spawn(async move {
-                    let ask = fr_core::agent::HistoryAsk {
-                        id: term,
-                        before: 0,
-                        limit: chat::HISTORY_PAGE,
-                    };
-                    let page = (conn.term_transcript(&ask).await).map_err(|err| format!("{err:#}"));
-                    match &page {
-                        Ok(page) => log::info!(
-                            "{}：读到终端里的对话 {} 条，前面还有 {} 条",
-                            ask.id,
-                            page.items.len(),
-                            page.first
-                        ),
-                        Err(err) => log::warn!("{}：没读到终端里的对话：{err}", ask.id),
-                    }
-                    if let Some(shared) = weak.upgrade() {
-                        shared.fill_page(agent, conn, page);
-                    }
-                });
-            }
+            (Some((_, _, agent)), Ok(conn)) => shared.read(agent, conn, None),
             (None, _) => {
                 log::warn!("打开终端里的对话：列表里没有这个休眠的终端、归档，或者读不出它的程序");
                 lost(fr_core::i18n::tr("无法读取该程序的对话").to_string())
@@ -1317,6 +1299,19 @@ impl Inner {
         }
         for view in run.open_views() {
             view.attach(conn.clone());
+        }
+        run.stills.retain(|chat| chat.strong_count() > 0);
+        for chat in run.stills.iter().filter_map(Weak::upgrade) {
+            chat.relink(conn.clone());
+        }
+    }
+
+    /// 记下界面刚打开的、只看的对话：重新连上以后经新的连接问。
+    pub(crate) fn keep_still(&self, id: &str, chat: &Arc<chat::Shared>) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(run) = state.runs.get_mut(id) {
+            run.stills.retain(|chat| chat.strong_count() > 0);
+            run.stills.push(Arc::downgrade(chat));
         }
     }
 

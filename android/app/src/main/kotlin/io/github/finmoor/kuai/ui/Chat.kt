@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -50,10 +52,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -88,6 +92,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -116,6 +121,7 @@ import io.github.finmoor.kuai.front.ChatInfo
 import io.github.finmoor.kuai.front.ChatRow
 import io.github.finmoor.kuai.front.ChoiceView
 import io.github.finmoor.kuai.front.FileView
+import io.github.finmoor.kuai.front.FindLook
 import io.github.finmoor.kuai.front.ImageInput
 import io.github.finmoor.kuai.front.LineView
 import io.github.finmoor.kuai.front.StepDetail
@@ -143,6 +149,8 @@ private class ChatFeed : ChatListener {
     val error = MutableStateFlow<Failure?>(null)
     /** 没发出去、要退回输入框的那句 */
     val unsent = MutableStateFlow<String?>(null)
+    /** 「在此对话中搜索」：查找栏上画的，有匹配的各条 */
+    val finds = MutableStateFlow<Pair<FindLook, Set<String>>?>(null)
 
     override fun rowsChanged(from: UInt, rows: List<ChatRow>) {
         this.rows.update { it.take(from.toInt()) + rows }
@@ -162,6 +170,10 @@ private class ChatFeed : ChatListener {
 
     override fun unsent(text: String) {
         unsent.value = text
+    }
+
+    override fun findChanged(look: FindLook, items: List<String>) {
+        finds.value = look to items.toSet()
     }
 }
 
@@ -224,7 +236,8 @@ private class RowEntry(val row: ChatRow) : Entry {
 
 /**
  * 回答（或计划卡片）的一块；`first`、`last`：头一块、末一块（上下多留一点）。`card`：计划卡片里的，
- * 接着卡片头画同一块底色，末一块收圆角。
+ * 接着卡片头画同一块底色，末一块收圆角。`item`：是哪一条回答的（计划卡片不能搜，是空的），这一块是它的第
+ * `skip` 段字起的 `pieces` 段（[piecesOf]）。
  */
 private class BlockEntry(
     override val key: String,
@@ -232,6 +245,9 @@ private class BlockEntry(
     val first: Boolean,
     val last: Boolean,
     val card: Boolean,
+    val item: String?,
+    val skip: Int,
+    val pieces: Int,
 ) : Entry {
     override val type: Int get() = (if (card) 40 else 20) + block.kind.ordinal
 }
@@ -246,7 +262,12 @@ private fun entries(rows: List<ChatRow>): List<Entry> {
     fun blocks(key: String, md: String, card: Boolean) {
         val blocks = mdBlocks(md)
         val last = blocks.lastIndex
-        blocks.forEachIndexed { index, block -> out += BlockEntry("$key#$index", block, index == 0, index == last, card) }
+        var skip = 0
+        blocks.forEachIndexed { index, block ->
+            val pieces = pieceCount(block)
+            out += BlockEntry("$key#$index", block, index == 0, index == last, card, key.takeIf { !card }, skip, pieces)
+            skip += pieces
+        }
     }
     for (row in rows) {
         when {
@@ -259,6 +280,44 @@ private fun entries(rows: List<ChatRow>): List<Entry> {
         }
     }
     return out
+}
+
+private fun List<StepView>.say(item: String) = firstNotNullOfOrNull { (it as? StepView.Say)?.takeIf { say -> say.key == item } }
+
+/** 能搜的一条（用户的话、回答）画在这一项里的是哪条；收着的过程、别的是 null。 */
+private fun Entry.item(open: Map<String, Boolean>): String? = when (this) {
+    is BlockEntry -> item
+    is PlanHeadEntry -> null
+    is RowEntry -> when (row) {
+        is ChatRow.User -> row.key
+        is ChatRow.Step -> (row.step as? StepView.Say)?.key
+        is ChatRow.Fold -> row.steps.takeIf { open[row.key] == true }?.firstNotNullOfOrNull { (it as? StepView.Say)?.key }
+        is ChatRow.Run -> row.steps.takeIf { open[row.key] == true }?.firstNotNullOfOrNull { (it as? StepView.Say)?.key }
+        else -> null
+    }
+}
+
+/** 收着的过程（折起来的一轮、连着的几次调用）里有 `item` 这一条的，给它的键：要先展开。 */
+private fun Entry.folds(item: String): String? = when (val row = (this as? RowEntry)?.row) {
+    is ChatRow.Fold -> row.key.takeIf { row.steps.say(item) != null }
+    is ChatRow.Run -> row.key.takeIf { row.steps.say(item) != null }
+    else -> null
+}
+
+/** `item` 那一条画出来的各段字。 */
+private fun textsOf(rows: List<ChatRow>, item: String): List<String> {
+    for (row in rows) {
+        val md = when (row) {
+            is ChatRow.User -> if (row.key == item) return listOf(row.text) else null
+            is ChatRow.Answer -> row.md.takeIf { row.key == item }
+            is ChatRow.Step -> listOf(row.step).say(item)?.md
+            is ChatRow.Fold -> row.steps.say(item)?.md
+            is ChatRow.Run -> row.steps.say(item)?.md
+            else -> null
+        }
+        if (md != null) return mdBlocks(md).flatMap(::piecesOf)
+    }
+    return emptyList()
 }
 
 /** 对话顶上一条：程序的界面认不出了，要到终端操作（同电脑版）。 */
@@ -295,8 +354,8 @@ private enum class ChatSheet { MODEL, MODE }
 
 /** 一个对话：对话、要回答的事、输入框。离开时算看过。`tool`：程序的图标（列表还没到时不知道）。
  * `run`：`id` 是定时任务的一次运行（`run:` 加编号），看的是它的对话，读不到的写原因；`asleep`：`id` 是休眠的、归档的终端，看的是里面
- * 那个 AI 程序存的对话，盖在终端存下的画面上（读到了才画，读不出就不画，底下的画面照旧）。这两种只看，
- * 没有输入框。`onTerminal`：换成看终端（会话页里才有）。 */
+ * 那个 AI 程序存的对话，盖在终端存下的画面上（读到了才画，读不出就不画，底下的画面照旧）；`outside`：外部对话
+ * （[io.github.finmoor.kuai.core.OutsideTalk.talk]），读不到的写原因。这三种只看，没有输入框。`onTerminal`：换成看终端（会话页里才有）。 */
 @Composable
 fun ChatBody(
     core: Core,
@@ -305,17 +364,19 @@ fun ChatBody(
     tool: Tool?,
     run: Boolean = false,
     asleep: Boolean = false,
+    outside: String? = null,
     onTerminal: (() -> Unit)? = null,
 ) {
     val p = kuai
     val feed = remember(host, id) { ChatFeed() }
     val handle = remember(host, id) {
         when {
+            outside != null -> core.openOutsideChat(host, outside, feed)
             run || asleep -> core.openTermChat(host, id, feed)
             else -> core.openChat(host, id, feed)
         }
     }
-    val still = run || asleep
+    val still = run || asleep || outside != null
     KeepAwake(!still)
     DisposableEffect(handle) {
         onDispose {
@@ -405,7 +466,7 @@ fun ChatBody(
     val ask = info?.asks?.firstOrNull()
     var sheet by remember(host, id) { mutableStateOf<ChatSheet?>(null) }
     // 一条消息、回复的菜单；归档的、定时任务的运行不是会话，没有插件的命令
-    val session = if (run || id.startsWith("archive:")) "" else id
+    val session = if (run || outside != null || id.startsWith("archive:")) "" else id
     var said by remember(host, id) { mutableStateOf<Said?>(null) }
     val says = Says(rememberCommands(core, host, CommandPlace.MESSAGE).isNotEmpty() && session.isNotEmpty()) { said = it }
     // 「更换提供方」：叠着打开「AI 程序」页（对话照常连着）
@@ -413,20 +474,68 @@ fun ChatBody(
     if (swapping) FullPage({ swapping = false }) { ProgramsScreen(core, host, point = info?.program) { swapping = false } }
 
     // 盖在终端画面上的：读到了才画
-    if (asleep && (rows.isEmpty() || phase is TermPhase.Lost)) return
+    val hidden = asleep && (rows.isEmpty() || phase is TermPhase.Lost)
+    // 在此对话中搜索
+    val find = LocalChatFind.current
+    val findable = rows.isNotEmpty() && !hidden
+    DisposableEffect(find, findable) {
+        find?.ready = findable
+        onDispose { find?.ready = false }
+    }
+    if (hidden) return
+    val finds by feed.finds.collectAsState()
+    val look = finds?.first?.takeIf { find?.open == true }
+    val jump = remember(handle, find?.turn) { FindJump() }
+    val finding = remember(look, finds, rows, jump) { look?.let { Finding(it, finds!!.second, textsOf(rows, it.item), jump) } }
+    // 停的那一处换了：滚到那一条（收着的过程先展开），里面的字排好以后再滚到中间（[marked]）
+    LaunchedEffect(look, entries, jump) {
+        if (look == null || look.item.isEmpty() || jump.ready == look.turn.toInt()) return@LaunchedEffect
+        stick = false
+        // 还没读到：核心在往前读，读到了再来
+        if (look.reach) return@LaunchedEffect
+        val piece = finding?.piece ?: 0
+        val at = entries.indexOfFirst { entry ->
+            when (entry) {
+                is BlockEntry -> entry.item == look.item && (piece < entry.skip + entry.pieces || entry.last)
+                else -> entry.item(emptyMap()) == look.item || entry.folds(look.item) != null
+            }
+        }
+        if (at < 0) return@LaunchedEffect
+        entries[at].folds(look.item)?.let { open[it] = true }
+        val index = at + if (feed.info.value?.older == true) 1 else 0
+        if (list.layoutInfo.visibleItemsInfo.none { it.index == index }) {
+            list.scrollToItem(index, -list.layoutInfo.viewportSize.height / 3)
+        }
+        jump.ready = look.turn.toInt()
+    }
     Column(
         Modifier
             .fillMaxSize()
             .then(if (asleep) Modifier.background(p.bg) else Modifier)
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
+        if (find?.open == true) {
+            key(handle, find.turn == 0) {
+                FindBar(
+                    find,
+                    handle,
+                    look,
+                    from = {
+                        val top = list.layoutInfo.visibleItemsInfo.firstOrNull { it.offset + it.size > 0 }?.key
+                        val at = entries.indexOfFirst { it.key == top }.coerceAtLeast(0)
+                        entries.drop(at).firstNotNullOfOrNull { it.item(open) } ?: ""
+                    },
+                    onEnd = { feed.finds.value = null },
+                )
+            }
+        }
         when (phase) {
             is TermPhase.Connecting -> if (!asleep) Strip(null, stringResource(R.string.term_connecting), spin = true)
             is TermPhase.Exited -> Strip(R.drawable.ic_square, stringResource(R.string.chat_ended))
-            // 读不出这次运行的对话：写原因
+            // 读不出这次运行的、外部的对话：写原因
             is TermPhase.Lost -> Strip(
                 R.drawable.ic_cloud_off,
-                (phase as TermPhase.Lost).reason.takeIf { run && it.isNotEmpty() } ?: stringResource(R.string.chat_lost),
+                (phase as TermPhase.Lost).reason.takeIf { (run || outside != null) && it.isNotEmpty() } ?: stringResource(R.string.chat_lost),
             )
             is TermPhase.Live -> {}
         }
@@ -436,7 +545,10 @@ fun ChatBody(
         // 横屏时内容限宽居中，滑动仍是整个宽度
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val side = sideOf(maxWidth)
-            LazyColumn(
+            val density = LocalDensity.current
+            val spec = LocalBringIntoViewSpec.current
+            val center = remember(density) { FindCenter(with(density) { 48.dp.toPx() }) }
+            CompositionLocalProvider(LocalFinding provides finding, LocalBringIntoViewSpec provides if (finding == null) spec else center) { LazyColumn(
                 state = list,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp + side, end = 16.dp + side, top = 8.dp, bottom = 16.dp),
@@ -447,23 +559,26 @@ fun ChatBody(
                     item(key = "~older") { OlderButton(older.loadingOlder, loadOlder) }
                 }
                 items(entries, key = { it.key }, contentType = { it.type }) { entry ->
-                    when (entry) {
-                        is RowEntry -> ChatRowView(entry.row, open, says)
-                        is PlanHeadEntry -> PlanHead(if (says.commands) ({ said = Said(entry.item, handle.said(entry.item)) }) else null)
-                        is BlockEntry -> if (entry.card) {
-                            PlanBlock(entry)
-                        } else {
-                            SelectableBlock(
-                                entry.block,
-                                Modifier.padding(top = if (entry.first) 6.dp else 8.dp, bottom = if (entry.last) 6.dp else 0.dp),
-                            )
+                    val mark = LocalFinding.current?.mark(entry.item(emptyMap()), (entry as? BlockEntry)?.skip ?: 0)
+                    CompositionLocalProvider(LocalFindMark provides mark) {
+                        when (entry) {
+                            is RowEntry -> ChatRowView(entry.row, open, says)
+                            is PlanHeadEntry -> PlanHead(if (says.commands) ({ said = Said(entry.item, handle.said(entry.item)) }) else null)
+                            is BlockEntry -> if (entry.card) {
+                                PlanBlock(entry)
+                            } else {
+                                SelectableBlock(
+                                    entry.block,
+                                    Modifier.padding(top = if (entry.first) 6.dp else 8.dp, bottom = if (entry.last) 6.dp else 0.dp),
+                                )
+                            }
                         }
                     }
                 }
                 if (activity != null) {
                     item(key = "~activity") { ActivityLine(activity, handle, onTerminal) }
                 }
-            }
+            } }
             if (live && rows.isEmpty() && activity == null) {
                 Text(
                     stringResource(R.string.no_messages),
@@ -481,7 +596,8 @@ fun ChatBody(
                 onAction = { swapping = true },
             )
         }
-        if (still) return@Column
+        // 光标在查找栏里、输入法弹着：输入框收起，留给对话
+        if (still || find?.typing == true && WindowInsets.isImeVisible) return@Column
         // 横屏时和对话一样限宽居中
         Column(Modifier.wide()) {
             if (ask != null && info != null) {
@@ -825,7 +941,15 @@ private fun Bubble(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 if (text.isNotEmpty()) {
-                    Text(text, color = if (dashed) p.mute else p.fg, fontSize = 15.sp, lineHeight = 24.sp)
+                    val shown = marked(remember(text) { AnnotatedString(text) })
+                    Text(
+                        shown.text,
+                        color = if (dashed) p.mute else p.fg,
+                        fontSize = 15.sp,
+                        lineHeight = 24.sp,
+                        onTextLayout = shown.onLayout,
+                        modifier = shown.modifier,
+                    )
                 }
                 if (images > 0) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -895,7 +1019,9 @@ private fun StepItem(step: StepView, open: MutableMap<String, Boolean>) {
             LineRow(step.line, expandable = detail != null, expanded = expanded, onTarget = fileOpener(step.line)) { open[step.key] = !expanded }
             if (expanded && detail != null) Detail(detail, step.key, open)
         }
-        is StepView.Say -> Markdown(step.md, size = 14.sp, modifier = Modifier.padding(vertical = 6.dp))
+        is StepView.Say -> CompositionLocalProvider(LocalFindMark provides LocalFinding.current?.mark(step.key)) {
+            Markdown(step.md, size = 14.sp, modifier = Modifier.padding(vertical = 6.dp))
+        }
         is StepView.Note -> NoteLine(
             step.text,
             if (step.error) p.red else if (step.warn) p.waitText else p.mute,

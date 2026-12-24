@@ -167,7 +167,7 @@ internal fun ErrorLine(text: String?) {
     Text(text, color = kuai.red, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
 }
 
-/** 会话的「⋯」：浏览文件（给了 `onBrowse` 时），查看改动（在仓库、目录里的），转交（连着对话的），导出对话（长按选
+/** 会话的「⋯」：在此对话中搜索（看着对话时），浏览文件（给了 `onBrowse` 时），查看改动（在仓库、目录里的），转交（连着对话的），导出对话（长按选
  * 格式），插件的面板（点了交给 `onPanel`）和命令，休眠或继续、不自动休眠（AI 会话）、归档、结束并删除。做完关掉
  * 会话页（`onGone`）；「查看改动」把会话所在的目录交给 `onChanges`，转交开的新会话交给 `onOpen`。 */
 @Composable
@@ -177,6 +177,7 @@ fun SessionMenu(
     id: String,
     title: String,
     runner: RunnerMark?,
+    find: ChatFind?,
     panels: List<ViewTab>,
     onDismiss: () -> Unit,
     onPanel: (ViewTab) -> Unit,
@@ -190,9 +191,7 @@ fun SessionMenu(
     var actions by remember { mutableStateOf<SessionActions?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var ending by remember { mutableStateOf(false) }
-    val context = LocalContext.current
     val commands = rememberCommands(core, host, CommandPlace.SESSION)
-    var exporting by remember { mutableStateOf(false) }
     var formats by remember { mutableStateOf(false) }
     var handoff by remember { mutableStateOf(false) }
     LaunchedEffect(id) { actions = call { core.sessionActions(host, id) }.getOrNull() }
@@ -206,6 +205,7 @@ fun SessionMenu(
     Sheet(onDismiss) { Column(Modifier.verticalScroll(rememberScrollState())) {
         val a = actions
         if (runner != null) RunnerLine(core, host, runner)
+        FindRow(find, onDismiss)
         if (onBrowse != null && a != null && a.dir.isNotEmpty()) {
             MenuRow(R.drawable.ic_folder, stringResource(R.string.browse_files), onClick = onBrowse)
         }
@@ -215,22 +215,7 @@ fun SessionMenu(
         if (a?.handoff == true) {
             MenuRow(R.drawable.ic_arrow_right_left, stringResource(R.string.handoff)) { handoff = true }
         }
-        if (a?.exports == true) {
-            MenuRow(
-                R.drawable.ic_share_2,
-                stringResource(R.string.export_chat),
-                busy = exporting,
-                onLong = { if (!exporting) formats = true },
-            ) {
-                if (exporting) return@MenuRow
-                exporting = true
-                error = null
-                scope.launch {
-                    shareChat(context, core, host, id).fold({ onDismiss() }, { error = it.reason() })
-                    exporting = false
-                }
-            }
-        }
+        if (a?.exports == true) ExportRow(core, host, id, onDismiss, onFormats = { formats = true }) { error = it }
         if (panels.isNotEmpty() || commands.isNotEmpty()) {
             SectionLabel(stringResource(R.string.plugins))
             panels.forEach { one ->

@@ -81,7 +81,12 @@ fun Markdown(md: String, color: Color = kuai.fg, size: TextUnit = 15.sp, modifie
 fun Markdown(blocks: List<MdBlock>, color: Color = kuai.fg, size: TextUnit = 15.sp, modifier: Modifier = Modifier) {
     SelectionContainer(modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (block in blocks) MdBlockView(block, color, size)
+            val mark = LocalFindMark.current
+            var skip = 0
+            for (block in blocks) {
+                CompositionLocalProvider(LocalFindMark provides mark?.after(skip)) { MdBlockView(block, color, size) }
+                skip += pieceCount(block)
+            }
         }
     }
 }
@@ -165,6 +170,7 @@ private fun MdTable(block: MdBlock, color: Color, size: TextUnit) {
                     val font = if (head) size * 0.87f else size * 0.97f
                     SpanText(
                         cell,
+                        piece = r * cols + c,
                         color = if (head) p.mute else color,
                         fontSize = font,
                         fontWeight = if (head) FontWeight.Medium else null,
@@ -251,14 +257,24 @@ fun CodeBox(code: String, modifier: Modifier = Modifier) {
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        Text(code.trimEnd(), color = p.fg, fontSize = 12.5.sp, lineHeight = 19.sp, fontFamily = FontFamily.Monospace, softWrap = false)
+        val shown = marked(remember(code) { AnnotatedString(code.trimEnd()) })
+        Text(
+            shown.text,
+            color = p.fg,
+            fontSize = 12.5.sp,
+            lineHeight = 19.sp,
+            fontFamily = FontFamily.Monospace,
+            softWrap = false,
+            onTextLayout = shown.onLayout,
+            modifier = shown.modifier,
+        )
     }
 }
 
 /** 长按链接时做什么（会话里弹菜单）；没有的照选字。 */
 internal val LocalLinkHold = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
-/** 一段 Markdown 的字，里面的链接能点、能长按。 */
+/** 一段 Markdown 的字，里面的链接能点、能长按。`piece`：是这一块里的第几段（[piecesOf]）。 */
 @Composable
 private fun SpanText(
     list: List<MdSpan>,
@@ -269,21 +285,26 @@ private fun SpanText(
     fontWeight: FontWeight? = null,
     textAlign: TextAlign? = null,
     style: TextStyle = LocalTextStyle.current,
+    piece: Int = 0,
 ) {
     val p = kuai
     val text = remember(list, p) { annotated(list, p) }
+    val shown = marked(text, piece)
     val taps = remember(text) { if (text.hasLinkAnnotations(0, text.length)) LinkTaps(text) else null }
     val body = @Composable { at: Modifier ->
         Text(
-            text,
+            shown.text,
             color = color,
             fontSize = fontSize,
             lineHeight = lineHeight,
             fontWeight = fontWeight,
             textAlign = textAlign,
             style = style,
-            onTextLayout = { taps?.layout = it },
-            modifier = at,
+            onTextLayout = {
+                taps?.layout = it
+                shown.onLayout(it)
+            },
+            modifier = at.then(shown.modifier),
         )
     }
     if (taps == null) return body(modifier)

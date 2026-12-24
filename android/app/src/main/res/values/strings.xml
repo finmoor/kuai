@@ -440,6 +440,14 @@
     <string name="search_by_name">Search by name</string>
     <string name="search">Search</string>
     <string name="clear">Clear</string>
+    <string name="search_chats">Search chats</string>
+    <string name="search_chat_content">Search chat content</string>
+    <string name="find_in_chat">Search this chat</string>
+    <string name="find_prev">Previous match</string>
+    <string name="find_next">Next match</string>
+    <plurals name="more_hits"><item quantity="one">%d more match</item><item quantity="other">%d more matches</item></plurals>
+    <string name="outside_chat">External chat</string>
+    <string name="no_continue">This chat can’t be continued</string>
     <string name="no_match_files">No matching files</string>
     <string name="show_ignored">Show ignored files</string>
     <plurals name="items_count"><item quantity="one">%d item</item><item quantity="other">%d items</item></plurals>

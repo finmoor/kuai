@@ -278,9 +278,15 @@ impl Core {
     }
 }
 
-/// `session` 不是开着的会话，是只看的记录：归档的（`archive:` 加编号）、定时任务的运行（[`RUN`] 加编号）。
+/// 外部对话（不是在 Kuai 里开的）：后面跟它的目录
+pub(crate) const DIR: &str = "dir:";
+
+/// `session` 不是开着的会话，是只看的记录：归档的（`archive:` 加编号）、定时任务的运行（[`RUN`] 加编号）、
+/// 外部对话（[`DIR`] 加目录）。
 pub(crate) fn recorded(session: &str) -> bool {
-    session.starts_with(ARCHIVE_TERM) || session.starts_with(RUN)
+    [ARCHIVE_TERM, RUN, DIR]
+        .iter()
+        .any(|kind| session.starts_with(kind))
 }
 
 /// `links` 里第一个能用的：路径由 `there` 看在不在，网址、插件认的不用看。

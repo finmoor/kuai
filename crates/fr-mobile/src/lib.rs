@@ -35,6 +35,7 @@ pub mod start;
 pub mod store;
 pub mod svg;
 pub mod system;
+pub mod talks;
 pub mod tasks;
 pub mod term;
 pub mod tokens;

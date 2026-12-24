@@ -1075,6 +1075,9 @@ impl Inner {
     /// 会话的仓库根（或临时会话的目录）和工作目录：开着的对话用程序报的（切了工作树的用那个），
     /// 别的用会话列表里的。只看的记录（[`crate::offers::recorded`]）照归档、运行记着的。
     pub(crate) fn session_dirs(&self, host: &str, session: &str) -> (String, String) {
+        if let Some(dir) = session.strip_prefix(crate::offers::DIR) {
+            return (dir.to_string(), dir.to_string());
+        }
         let listed = self
             .read_board(host, |board| {
                 if let Some(id) = session.strip_prefix(ARCHIVE_TERM) {
