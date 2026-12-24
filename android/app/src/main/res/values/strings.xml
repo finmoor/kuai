@@ -354,6 +354,7 @@
     <string name="answer_failed">Could not answer: %1$s</string>
     <string name="busy_hint">Takes effect from the next request</string>
     <string name="mode">Mode</string>
+    <string name="runner">Environment</string>
     <string name="by_preset">Set by preset</string>
     <string name="speed">Speed</string>
     <string name="show_older">Show earlier messages</string>

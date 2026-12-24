@@ -77,6 +77,7 @@ import io.github.finmoor.kuai.core.HostDetail
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.SessionActions
+import io.github.finmoor.kuai.front.RunnerMark
 import io.github.finmoor.kuai.front.ViewTab
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -175,6 +176,7 @@ fun SessionMenu(
     host: String,
     id: String,
     title: String,
+    runner: RunnerMark?,
     panels: List<ViewTab>,
     onDismiss: () -> Unit,
     onPanel: (ViewTab) -> Unit,
@@ -203,6 +205,7 @@ fun SessionMenu(
     }
     Sheet(onDismiss) { Column(Modifier.verticalScroll(rememberScrollState())) {
         val a = actions
+        if (runner != null) RunnerLine(core, host, runner)
         if (onBrowse != null && a != null && a.dir.isNotEmpty()) {
             MenuRow(R.drawable.ic_folder, stringResource(R.string.browse_files), onClick = onBrowse)
         }

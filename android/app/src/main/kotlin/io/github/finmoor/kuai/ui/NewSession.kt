@@ -44,14 +44,17 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -64,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostView
@@ -72,6 +76,7 @@ import io.github.finmoor.kuai.core.NewForm
 import io.github.finmoor.kuai.core.NewRequest
 import io.github.finmoor.kuai.core.Pick
 import io.github.finmoor.kuai.core.QuotaView
+import io.github.finmoor.kuai.core.RunnerNow
 import io.github.finmoor.kuai.core.effortName
 import java.time.Instant
 import java.time.LocalDate
@@ -88,7 +93,16 @@ private sealed interface Models {
     class Failed(val reason: String) : Models
 }
 
-private enum class Sheet { PROGRAM, MODEL, EFFORT, MODE, REPO, DIR }
+private enum class Sheet { PROGRAM, MODEL, EFFORT, MODE, REPO, DIR, RUNNER }
+
+/** 运行环境填到哪了，窗口重建时照样留着：没动过是空的，头一个是编号，后面一格两个（哪一格、写着的）。 */
+private val RunnerSaver = listSaver<RunnerNow?, String>(
+    save = { now -> if (now == null) emptyList() else listOf(now.key, if (now.typed == null) "" else "1") + now.typed.orEmpty().flatMap { listOf(it.key, it.value) } },
+    restore = { kept ->
+        if (kept.isEmpty()) null
+        else RunnerNow(kept[0], if (kept[1].isEmpty()) null else kept.drop(2).chunked(2).associate { it[0] to it[1] })
+    },
+)
 
 /**
  * 新建会话（原型第三版的新建页，照电脑版）：先选对话还是终端（默认对话），再选程序、模型、思考深度、
@@ -98,7 +112,10 @@ private enum class Sheet { PROGRAM, MODEL, EFFORT, MODE, REPO, DIR }
 fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted: (String) -> Unit) {
     BackHandler(onBack = onClose)
     val p = kuai
-    val form = remember(host.id) { core.newForm(host.id) }
+    // 插件带来的变了（启用、停用了一个）重新读
+    val places by (LocalContext.current.applicationContext as Kuai).board.places.collectAsState()
+    val turn = places[host.id]?.turn
+    val form = remember(host.id, turn) { core.newForm(host.id) }
     if (form == null) {
         Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
             Bar(onClose)
@@ -119,32 +136,45 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
             }
         }
     }
+    // 运行环境：没动过是空的，照预设；按过「开始」以后才说哪一格没填对
+    var box by rememberSaveable(host.id, stateSaver = RunnerSaver) { mutableStateOf<RunnerNow?>(null) }
+    var tried by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     var starting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     val chosen = form.presets.firstOrNull { it.id == preset }
-    val pickKey = (if (chat) "c:" else "t:") + preset
+    val env = remember(host.id, turn, preset, box, dir) { core.newRunner(host.id, preset, box, dir) }
+    val inside = env.key.isNotEmpty()
+    // 在运行环境里开不成对话的程序：开成终端
+    val noChat = if (inside) chosen?.noChat.orEmpty() else ""
+    val asChat = chat && noChat.isEmpty()
+    val pickKey = (if (asChat) "c:" else "t:") + preset
     val pick = picks[pickKey] ?: Pick("", "")
-    val takesModel = chosen != null && (if (chat) chosen.chat else chosen.termModel)
+    val takesModel = chosen != null && (if (asChat) chosen.chat else chosen.termModel)
     val takesText = chat || chosen != null
+
+    // 换预设：两边有一个自己定了运行环境的照新的那个，都没有的留着选过的（同 `fr_front::runner::kept`）
+    fun choose(id: String) {
+        if (chosen?.runner != null || form.presets.any { it.id == id && it.runner != null }) box = null
+        tried = false
+        preset = id
+    }
 
     // 对话只能选能开对话的程序：换成对话时选的不能开就换第一个能开的
     fun setKind(toChat: Boolean) {
         chat = toChat
-        if (toChat && chosen?.chat != true) {
-            preset = form.presets.firstOrNull { it.chat }?.id ?: ""
-        }
+        if (toChat && chosen?.chat != true) choose(form.presets.firstOrNull { it.chat }?.id ?: "")
     }
 
     var models by remember { mutableStateOf<Models?>(null) }
-    LaunchedEffect(preset, chat, takesModel) {
+    LaunchedEffect(preset, asChat, takesModel) {
         models = null
         if (!takesModel) return@LaunchedEffect
         models = Models.Loading
         models = withContext(Dispatchers.IO) {
-            runCatching { core.models(host.id, preset, chat) }
+            runCatching { core.models(host.id, preset, asChat) }
                 .fold({ Models.Ready(it) }, { Models.Failed(it.reason()) })
         }
     }
@@ -162,21 +192,28 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
         else -> ready?.efforts ?: emptyList()
     }
     // 模式只对对话会话（终端里的程序自己切换）：选过、程序也有的，不然是没选时用的
-    val modes = if (chat) ready?.modes.orEmpty() else emptyList()
+    val modes = if (asChat) ready?.modes.orEmpty() else emptyList()
     val mode = modes.firstOrNull { it.id == pick.mode } ?: modes.firstOrNull { it.id == ready?.mode }
 
     fun start() {
         if (starting) return
+        // 用不了、没填对：打开它，那里写着原因、能去处理
+        if (env.gone || env.problem.isNotEmpty() || env.missing.isNotEmpty()) {
+            tried = true
+            sheet = Sheet.RUNNER
+            return
+        }
         starting = true
         error = null
         val request = NewRequest(
-            chat = chat,
+            chat = asChat,
             preset = preset,
             model = if (takesModel) pick.model else "",
             effort = if (takesModel && pick.effort in efforts) pick.effort else "",
             mode = if (modes.any { it.id == pick.mode }) pick.mode else "",
             dir = dir,
             text = if (takesText) text.trim() else "",
+            runner = box,
         )
         scope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { core.startSession(host.id, request) } }
@@ -186,7 +223,7 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
     }
 
     // 第一句里打 `/`、`$`、`@`：开成对话的才有
-    val tokens = rememberTyping(core, host.id, "", text, ready?.commands.orEmpty(), dir = dir, on = chat)
+    val tokens = rememberTyping(core, host.id, "", text, ready?.commands.orEmpty(), dir = dir, on = asChat)
     val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Column(
         Modifier
@@ -196,7 +233,9 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
         Bar(onClose)
-        KindSwitch(chat, form.presets.any { it.chat }) { setKind(it) }
+        KindSwitch(asChat, form.presets.any { it.chat } && noChat.isEmpty()) { setKind(it) }
+        // 选着对话、换进了开不成对话的运行环境
+        if (chat && noChat.isNotEmpty()) Strip(R.drawable.ic_info, noChat)
         if (takesText) {
             BasicTextField(
                 value = tokens.value(text),
@@ -235,6 +274,7 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
                 stringResource(R.string.effort),
                 stringResource(R.string.repo_or_dir),
                 stringResource(R.string.mode),
+                stringResource(R.string.runner),
             )
             val labelWidth = labelColumn(labels)
             // 打字时（键盘弹出）收起选项，只留「开始」：不然屏幕矮的手机上输入框被选项挤没
@@ -285,6 +325,14 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
                         },
                     )
                 }
+                if (env.shown) {
+                    Line(p.line)
+                    val bad = env.gone || env.problem.isNotEmpty() || (tried && env.missing.isNotEmpty())
+                    FormRow(labels[5], labelWidth, onClick = { sheet = Sheet.RUNNER }) {
+                        MarkIcon(env.mark, "runner", if (bad) p.red else p.mute, 18.dp)
+                        Value(env.label.ifEmpty { env.name }, bad)
+                    }
+                }
             }
             Line(p.line)
             Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp)) {
@@ -300,13 +348,23 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
         ) {
             if (!chat) {
                 PickLine(stringResource(R.string.shell_only), on = preset.isEmpty(), icon = { Ico(R.drawable.ic_terminal, p.mute, size = 22.dp) }) {
-                    preset = ""
+                    choose("")
                     sheet = null
                 }
             }
             form.presets.filter { !chat || it.chat }.forEach { item ->
-                PickLine(item.name, on = preset == item.id, icon = { Ico(toolIcon(item.tool), p.mute, size = 22.dp) }) {
-                    preset = item.id
+                // 选着运行环境时，放不进去的写为什么
+                val bound = if (inside && preset != item.id) item.bound else ""
+                PickLine(
+                    item.name,
+                    on = preset == item.id,
+                    sub = bound,
+                    subLines = 2,
+                    icon = { Ico(toolIcon(item.tool), p.mute, size = 22.dp) },
+                    trail = item.runner?.let { { RunnerIcon(it, p.mute, 16.dp) } },
+                    enabled = bound.isEmpty(),
+                ) {
+                    choose(item.id)
                     sheet = null
                 }
             }
@@ -339,6 +397,7 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
             dir = it
             sheet = null
         }
+        Sheet.RUNNER -> RunnerSheet(core, host.id, env, box, form.boxes, tried, onChange = { box = it }) { sheet = null }
         null -> {}
     }
 }
@@ -436,8 +495,8 @@ private fun FormRow(label: String, labelWidth: Dp, onClick: () -> Unit, value: @
 }
 
 @Composable
-private fun Value(text: String) {
-    Text(text, color = kuai.fg, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun Value(text: String, bad: Boolean = false) {
+    Text(text, color = if (bad) kuai.red else kuai.fg, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /** 程序的额度：各档用了多少、最早什么时候重置。 */
@@ -514,12 +573,12 @@ private fun StartButton(busy: Boolean, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PickSheet(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+internal fun PickSheet(title: String, onDismiss: () -> Unit, color: Color = kuai.raised, content: @Composable () -> Unit) {
     val p = kuai
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = p.raised,
+        containerColor = color,
         scrimColor = p.scrim,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         dragHandle = {
@@ -545,7 +604,8 @@ internal fun PickSheet(title: String, onDismiss: () -> Unit, content: @Composabl
     }
 }
 
-/** 弹层里的一项：图标、名字、下面一句（`subLines` 行，多了截断），选中的打勾。 */
+/** 弹层里的一项：图标、名字、下面一句（`subLines` 行，多了截断），右边的小图标，选中的打勾。选不了的（`enabled` 是
+ * 假的）灰着。 */
 @Composable
 internal fun PickLine(
     title: String,
@@ -553,6 +613,8 @@ internal fun PickLine(
     sub: String = "",
     subLines: Int = 1,
     icon: (@Composable () -> Unit)? = null,
+    trail: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val p = kuai
@@ -560,15 +622,15 @@ internal fun PickLine(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .background(if (on) p.sel else p.raised)
-            .clickable(onClick = onClick)
+            .background(if (on) p.sel else Color.Transparent)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         icon?.invoke()
         Column(Modifier.weight(1f)) {
-            Text(title, color = p.fg, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = if (enabled) p.fg else p.dim, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (sub.isNotEmpty()) {
                 Text(
                     sub,
@@ -580,6 +642,7 @@ internal fun PickLine(
                 )
             }
         }
+        trail?.invoke()
         if (on) Ico(R.drawable.ic_check, p.accText, size = 20.dp)
     }
 }

@@ -272,13 +272,17 @@ private fun TaskCard(task: TaskView, onClick: () -> Unit, onToggle: (Boolean) ->
             } else {
                 stringResource(R.string.task_paused) + " · " + task.schedule
             }
-            Text(
-                whenText + " · " + task.place,
-                color = p.mute.copy(alpha = dim),
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    whenText + " · " + task.place,
+                    color = p.mute.copy(alpha = dim),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                task.runner?.let { RunnerIcon(it, p.mute.copy(alpha = dim)) }
+            }
             if (last == null) {
                 Text(stringResource(R.string.no_runs), color = p.mute.copy(alpha = dim), fontSize = 13.5.sp)
             } else {
@@ -340,6 +344,7 @@ fun TaskScreen(core: Core, host: HostView, task: TaskView, onBack: () -> Unit, o
                 Field(stringResource(if (task.job.isEmpty()) R.string.program else R.string.task_content), task.program.ifEmpty { "—" })
                 // 运行命令的写命令，别的种类写填了什么
                 if (task.job.isNotEmpty() && task.command.isNotEmpty()) Field(stringResource(R.string.will_run), task.commandLine, mono = true)
+                task.runner?.let { Field(stringResource(R.string.runner), it.tip) }
                 task.facts.forEach { Field(it.label, it.value) }
                 StepsField(stringResource(R.string.before_run), task.chain.takeWhile { !it.core })
                 StepsField(stringResource(R.string.after_run), task.chain.dropWhile { !it.core }.drop(1))
@@ -541,7 +546,9 @@ fun RunScreen(
         Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
             // 超时的带上等了多久（核心写成「· 1 小时内未回答」）
             val why = if (run.state == RunState.TIMEOUT && run.endedNote.isNotEmpty()) " " + run.endedNote else ""
-            TitleBar(task?.name ?: "", run.at + " · " + stateText(run) + why, onBack, leading = { RunTile(task, run) })
+            TitleBar(task?.name ?: "", run.at + " · " + stateText(run) + why, onBack, leading = { RunTile(task, run) }) {
+                run.runner?.let { Box(Modifier.padding(end = 8.dp)) { RunnerIcon(it, p.mute, 18.dp) } }
+            }
             val term = run.term
             RunNotice(run, stopping, stop)
             RunSteps(run, chat != null || term != null && (live || !answer), stopping, { step = it.index?.toInt() }, stop)

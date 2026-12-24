@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.StepText
@@ -80,6 +82,8 @@ internal fun MarkIcon(mark: KindMark, kind: String, tint: Color, size: Dp) {
         "circleCheck" -> R.drawable.ic_circle_check
         "unplug" -> R.drawable.ic_unplug
         "bolt" -> R.drawable.ic_sparkles
+        "monitor" -> R.drawable.ic_monitor
+        "container" -> R.drawable.ic_container
         else -> null
     }
     if (own != null) Ico(own, tint, size) else PluginIcon(mark.svg, kind, tint, size)
@@ -94,19 +98,25 @@ internal fun TaskIcon(task: TaskView, tint: Color, size: Dp) {
 /** 任务用着的插件停用、卸载了：写缺什么，右边去启用、去安装。 */
 @Composable
 internal fun TaskLacks(core: Core, host: String, task: TaskView) {
-    val p = kuai
-    val gone = task.chain.filter { it.gone }.map { it.key } + task.missing
-    var lacks by remember(task.id) { mutableStateOf<List<TaskLack>>(emptyList()) }
-    var mending by remember(task.id) { mutableStateOf<TaskLack?>(null) }
-    var error by remember(task.id) { mutableStateOf<String?>(null) }
-    var round by remember(task.id) { mutableIntStateOf(0) }
-    LaunchedEffect(host, task.id, gone, round) {
-        lacks = if (gone.all { it.isEmpty() }) emptyList() else call { core.taskLacks(host, task.id) }.getOrDefault(emptyList())
+    val used = task.chain.filter { it.gone }.map { it.key } + listOfNotNull(task.missing, task.runner?.key)
+    LackLines(core, host, listOf(task.id) + used, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
+        if (used.all { it.isEmpty() }) emptyList() else core.taskLacks(host, task.id)
     }
+}
+
+/** 用着的插件停用、卸载了，一个一行：写缺什么，右边去启用、去安装。`keys` 变了、那台主机上的插件变了重新问。 */
+@Composable
+internal fun LackLines(core: Core, host: String, keys: List<String>, modifier: Modifier, load: () -> List<TaskLack>) {
+    val p = kuai
+    val places by (LocalContext.current.applicationContext as Kuai).board.places.collectAsState()
+    var lacks by remember(keys) { mutableStateOf<List<TaskLack>>(emptyList()) }
+    var mending by remember(keys) { mutableStateOf<TaskLack?>(null) }
+    var error by remember(keys) { mutableStateOf<String?>(null) }
+    var round by remember(keys) { mutableIntStateOf(0) }
+    LaunchedEffect(host, keys, places[host]?.turn, round) { lacks = call(load).getOrDefault(emptyList()) }
     lacks.forEach { one ->
         Row(
-            Modifier
-                .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
+            modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
                 .background(p.waitBg)
