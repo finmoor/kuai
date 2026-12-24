@@ -29,6 +29,8 @@ const WARN: u8 = 75;
 /// 详情浮层的宽度
 const POP_WIDTH: f32 = 324.;
 const POP_RADIUS: f32 = 12.;
+/// 左栏窄于这么多时行里不画条
+const BARS_MIN: f32 = 230.;
 /// 一行的高度
 const ROW: f32 = 32.;
 
@@ -196,6 +198,8 @@ pub(super) struct QuotaPanel {
     focus: FocusHandle,
     /// 上面的主机占用：有它时合成一块，这里不画分隔线
     above: Entity<super::hosts::HostsPanel>,
+    /// 左栏窄于 [`BARS_MIN`]：行里不画条，让给名字
+    slim: bool,
     _tick: Task<()>,
     _watch: [Subscription; 3],
 }
@@ -233,6 +237,7 @@ impl QuotaPanel {
             rows: Rc::default(),
             focus: cx.focus_handle(),
             above,
+            slim: false,
             _tick: tick,
             _watch: watch,
         }
@@ -250,6 +255,14 @@ impl QuotaPanel {
         self.rows.borrow_mut().clear();
         self.poll(cx);
         cx.notify();
+    }
+
+    /// 左栏现在多宽。
+    pub(super) fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let slim = width < BARS_MIN;
+        if std::mem::replace(&mut self.slim, slim) != slim {
+            cx.notify();
+        }
     }
 
     /// 看着的会话换了。`using` 是 None（不用额度的）：留着上一个。
@@ -583,14 +596,18 @@ impl QuotaPanel {
             .child(mark(&self.host, &key, 13., cx))
             .child(ui::clipped(("quota-name", index), account.name.clone()).flex_1())
             .children(stale.map(|reason| Self::failed_mark(index, reason, cx)))
-            .child(
-                v_flex()
-                    .flex_none()
-                    .w(px(52.))
-                    .gap(px(3.))
-                    .child(Self::thin_bar(short, cx))
-                    .child(Self::thin_bar(long, cx)),
-            )
+            .when(!self.slim, |row| {
+                row.child(
+                    v_flex()
+                        .id(("quota-bars", index))
+                        .test_support()
+                        .flex_none()
+                        .w(px(52.))
+                        .gap(px(3.))
+                        .child(Self::thin_bar(short, cx))
+                        .child(Self::thin_bar(long, cx)),
+                )
+            })
             .child(Self::percent(
                 format!("{week}%"),
                 level(week, cx).unwrap_or(muted),
@@ -644,7 +661,7 @@ impl QuotaPanel {
             .child(mark(&self.host, key, 13., cx))
             .child(div().flex_1().min_w_0().truncate().child(key.1.clone()))
             .children(failed.map(|reason| Self::failed_mark(index, reason, cx)))
-            .when(failed.is_none(), |row| {
+            .when(failed.is_none() && !self.slim, |row| {
                 row.child(
                     v_flex()
                         .flex_none()

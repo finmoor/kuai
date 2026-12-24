@@ -27,7 +27,7 @@ use gpui_kit::*;
 
 use super::super::{host_now, text};
 use super::{
-    HEAD_HEIGHT, TaskPage, TaskPageEvent, kept_worktree, link_text, own_chat, place_name,
+    HEAD_HEIGHT, TaskPage, TaskPageEvent, gauge, kept_worktree, link_text, own_chat, place_name,
     run_state, talk_id, tone_color,
 };
 
@@ -425,29 +425,11 @@ impl TaskPage {
             .relative()
             .size_full()
             .bg(bg)
-            .child(self.gauge(cx))
+            .child(gauge(&self.width, slim, cx))
             .child(head)
             .children(notice)
             .child(body.flex_1().min_w_0().min_h_0().child(view))
             .into_any_element()
-    }
-
-    /// 量这一页有多宽；排法要换的等这一帧画完再画一次。
-    fn gauge(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let (width, page) = (self.width.clone(), cx.entity().downgrade());
-        canvas(
-            move |bounds, window, cx| {
-                let now = f32::from(bounds.size.width);
-                if slim(width.replace(now)) != slim(now) {
-                    window.defer(cx, move |_, cx| {
-                        page.update(cx, |_, cx| cx.notify()).ok();
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0()
     }
 
     /// 停下运行前后的步骤、等着的重试。

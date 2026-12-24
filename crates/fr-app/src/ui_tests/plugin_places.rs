@@ -63,6 +63,11 @@ async fn run_command(cx: &mut TestAppContext, handle: AnyWindowHandle) -> serde_
     })
     .await;
     in_window(cx, handle, |window, cx| window.click(COMMAND, cx));
+    // 菜单收完了才弹得出下一个
+    until(cx, handle, "菜单收了", |window, _| {
+        !shown(window, COMMAND)
+    })
+    .await;
     let text = wait_some(cx, "命令复制出收到的对象", |cx| {
         Some(copied(cx)).filter(|text| !text.is_empty())
     })

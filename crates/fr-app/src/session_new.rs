@@ -947,6 +947,7 @@ impl NewSession {
                 // `label` 已经翻译过
                 h_flex()
                     .id(id)
+                    .test_support()
                     .h(px(28.))
                     .px(px(10.))
                     .gap(px(6.))
@@ -1016,22 +1017,26 @@ impl NewSession {
                     _ => (program_name(preset, true), String::new(), String::new()),
                 };
                 h_flex()
+                    .min_w_0()
                     .gap(px(7.))
                     .child(picker::chat_icon(agent, &preset.icon, preset.hue, 13., cx))
-                    .child(name)
+                    .child(div().min_w_0().truncate().child(name))
                     .when(!effort.is_empty(), |el| {
-                        el.child(div().text_color(muted).child(picker::effort_label(&effort)))
+                        let effort = picker::effort_label(&effort);
+                        el.child(div().flex_none().text_color(muted).child(effort))
                     })
                     .children(picker::tier_mark(&tier, cx))
             }
             (Some(preset), false) => {
                 let color = presets::color(&preset.icon, preset.hue, cx);
                 h_flex()
+                    .min_w_0()
                     .gap(px(7.))
                     .child(presets::icon(&preset.icon).size(px(13.)).text_color(color))
-                    .child(preset.name.clone())
+                    .child(div().min_w_0().truncate().child(preset.name.clone()))
                     .when(self.takes_model(cx) && !self.model.is_empty(), |el| {
-                        el.child(div().text_color(muted).child(self.model.clone()))
+                        let model = self.model.clone();
+                        el.child(div().min_w_0().truncate().text_color(muted).child(model))
                     })
             }
             (None, _) => h_flex()
@@ -1055,6 +1060,8 @@ impl NewSession {
                     closed.update(cx, |this, _| this.search_focus = false).ok();
                 }
             })
+            // 名字太长时省略，发送按钮不被挤出去
+            .trigger_style(StyleRefinement::default().min_w_0())
             .trigger(Trigger::new("new-pick-button", content.into_any_element()))
             .content(move |state, window, cx| {
                 let popover = cx.entity();

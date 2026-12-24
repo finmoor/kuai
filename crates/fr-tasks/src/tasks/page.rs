@@ -61,6 +61,10 @@ const HEAD_HEIGHT: f32 = 52.;
 const TICK: std::time::Duration = std::time::Duration::from_secs(20);
 /// 有运行在等代理时隔这么久重画一遍（[`TaskPage::wait_tick`]）
 const WAIT_TICK: std::time::Duration = std::time::Duration::from_secs(1);
+/// 任务详情顶上：名字留不到这么宽时按钮折到下一行
+const TITLE_MIN: f32 = 180.;
+/// 运行记录表窄于这么多时一次运行折成两行、不画表头
+const TABLE_MIN: f32 = 540.;
 /// 运行记录里「状态」那一列的宽：放得下最长的英文（Waiting for proxy）
 const STATE_WIDTH: f32 = 132.;
 /// 旧版本存的画面没记大小：任务的终端开出来就是这么大（kuaid 的 `tasks::SIZE`）
@@ -165,6 +169,8 @@ pub struct TaskPage {
     rail: ScrollHandle,
     /// 上一帧量到的宽
     width: Rc<Cell<f32>>,
+    /// 上一帧量到的运行记录表的宽
+    table: Rc<Cell<f32>>,
     /// 任务用着的插件停用、卸载了：写什么、能怎么办
     lacks: Entity<Lacks>,
     /// 这一页显示着
@@ -302,6 +308,7 @@ impl TaskPage {
             step: None,
             rail: ScrollHandle::new(),
             width: Rc::default(),
+            table: Rc::default(),
             lacks,
             visible: false,
             focus: cx.focus_handle(),
@@ -1815,6 +1822,7 @@ impl TaskPage {
         let id_enable = task.id.clone();
         let enabled = task.enabled;
         let head = h_flex()
+            .flex_wrap()
             .items_start()
             .gap(px(12.))
             .child(
@@ -1831,10 +1839,12 @@ impl TaskPage {
             .child(
                 v_flex()
                     .flex_1()
+                    .flex_basis(px(TITLE_MIN))
                     .min_w_0()
                     .gap(px(4.))
                     .child(
                         ui::clipped("task-title", task.name.clone())
+                            .test_support()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD),
                     )
@@ -2065,6 +2075,7 @@ impl TaskPage {
                 .test_support()
                 .aria_label(tip.clone())
                 .min_w_0()
+                .text_sm()
                 .gap(px(6.))
                 .child(fr_ui::kinds::mark(&mark.mark, 14., muted))
                 .child(div().min_w_0().truncate().child(said))
@@ -2349,8 +2360,12 @@ impl TaskPage {
                 )
                 .into_any_element();
         }
-        let col = |w: f32| div().flex_none().w(px(w));
+        // 窄了各格不再对齐
+        let narrow = short(self.table.get());
+        let col = |w: f32| div().flex_none().when(!narrow, |cell| cell.w(px(w)));
         let head_row = h_flex()
+            .id("task-runs-head")
+            .test_support()
             .px(px(14.))
             .h(px(30.))
             .gap(px(10.))
@@ -2365,9 +2380,11 @@ impl TaskPage {
             .child(col(64.));
         let mut table = v_flex()
             .rounded(px(8.))
+            .relative()
             .border_1()
             .border_color(border)
-            .child(head_row);
+            .child(gauge(&self.table, short, cx))
+            .when(!narrow, |table| table.child(head_row));
         for (ix, run) in runs.iter().enumerate() {
             let state = run_state(run, machine, live, board);
             // 实际开始的时刻（主机时区）；补运行的计划时刻在前面，靠「补运行」标签区分
@@ -2513,6 +2530,23 @@ impl TaskPage {
                 }),
             };
             let color = state_color(state, cx);
+            let does = col(64.).flex().justify_end().children(action);
+            let last = h_flex()
+                .min_w_0()
+                .gap(px(6.))
+                .children(link)
+                .children(failed)
+                .children(tree)
+                .children(retry)
+                .child(
+                    // 放不下时先缩这一行，再缩小牌
+                    ui::clipped(("task-run-last", ix), last.clone())
+                        .test_support()
+                        .aria_label(last)
+                        .flex_shrink(50.)
+                        .font_family(fr_ui::fonts::mono())
+                        .when_some(last_color, |t, color| t.text_color(color)),
+                );
             table = table.child(
                 h_flex()
                     .id(("task-run", ix))
@@ -2520,6 +2554,7 @@ impl TaskPage {
                     .px(px(14.))
                     .min_h(px(34.))
                     .gap(px(10.))
+                    .when(narrow, |row| row.flex_wrap().gap_y(px(3.)).py(px(7.)))
                     .text_xs()
                     .when(ix > 0, |row| row.border_t_1().border_color(border))
                     .hover(|s| s.bg(hover))
@@ -2562,24 +2597,10 @@ impl TaskPage {
                             .child(state.label()),
                     )
                     .child(col(84.).text_color(muted).child(took))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(6.))
-                            .children(link)
-                            .children(failed)
-                            .children(tree)
-                            .children(retry)
-                            .child(
-                                // 放不下时先缩这一行，再缩小牌
-                                ui::clipped(("task-run-last", ix), last)
-                                    .flex_shrink(50.)
-                                    .font_family(fr_ui::fonts::mono())
-                                    .when_some(last_color, |t, color| t.text_color(color)),
-                            ),
-                    )
-                    .child(col(64.).flex().justify_end().children(action)),
+                    .map(|row| match narrow {
+                        true => row.child(does.ml_auto()).child(last.w_full()),
+                        false => row.child(last.flex_1()).child(does),
+                    }),
             );
         }
         v_flex()
@@ -2588,6 +2609,33 @@ impl TaskPage {
             .child(table)
             .into_any_element()
     }
+}
+
+/// 运行记录表折成两行；头一次画、还没量过的（0）先当放得下。
+fn short(width: f32) -> bool {
+    width > 0. && width < TABLE_MIN
+}
+
+/// 量一块有多宽，记在 `width` 里；`narrow` 说的排法要换的等这一帧画完再画一次。
+fn gauge(
+    width: &Rc<Cell<f32>>,
+    narrow: fn(f32) -> bool,
+    cx: &Context<TaskPage>,
+) -> impl IntoElement + use<> {
+    let (width, page) = (width.clone(), cx.entity().downgrade());
+    canvas(
+        move |bounds, window, cx| {
+            let now = f32::from(bounds.size.width);
+            if narrow(width.replace(now)) != narrow(now) {
+                window.defer(cx, move |_, cx| {
+                    page.update(cx, |_, cx| cx.notify()).ok();
+                });
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// 任务在哪运行的简称（侧栏、运行的说明里）：仓库名；没选仓库的是「任务目录」。
