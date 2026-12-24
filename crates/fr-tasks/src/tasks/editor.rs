@@ -29,8 +29,10 @@ use fr_core::tasks::{self as model, Missed, Overlap, PresetRef, TaskOp};
 use fr_core::tf;
 use fr_front::runner::{RunnerLook, Runs, Spot, reach, untouched};
 use fr_front::task_edit::{Filling, Kit, RulesDraft};
+use fr_front::task_merge;
 use fr_ui::app_state::AppState;
 use fr_ui::kinds::Lacks;
+use fr_ui::leave::{self, Leave};
 use fr_ui::machines::LOCAL;
 use fr_ui::mapping::Notice;
 use fr_ui::plugin_form::Layout;
@@ -38,6 +40,7 @@ use fr_ui::presets::{self, Preset};
 use fr_ui::runner::{self, RunnerEvent, RunnerField};
 use fr_ui::settings::RepoEntry;
 use fr_ui::{kinds, ui};
+use futures::channel::oneshot;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ObservedElement;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -109,9 +112,10 @@ impl Start {
 /// 保存好了：主机、任务的 id。
 pub(crate) type OnSaved = Box<dyn Fn(String, String, &mut App)>;
 
-/// 从编辑框里去了别的页（管理预设、安装插件）：填到一半的按窗口留着，见 [`resume`]。
+/// 从编辑框里去了别的页（管理预设、安装插件）：填到一半的按窗口留着，见 [`resume`]。后离开的在后面，
+/// 一个入口只有一份。
 #[derive(Default)]
-struct Parked(HashMap<WindowId, Left>);
+struct Parked(HashMap<WindowId, Vec<Left>>);
 
 struct Left {
     editor: Entity<TaskEditor>,
@@ -121,24 +125,32 @@ struct Left {
 
 impl Global for Parked {}
 
-fn parked(window: &Window, cx: &mut App) -> Option<Entity<TaskEditor>> {
-    let id = window.window_handle().window_id();
-    let left = cx.default_global::<Parked>().0.remove(&id)?;
-    Some(left.editor)
+impl Parked {
+    fn here<'a>(window: &Window, cx: &'a mut App) -> &'a mut Vec<Left> {
+        let id = window.window_handle().window_id();
+        cx.default_global::<Parked>().0.entry(id).or_default()
+    }
+}
+
+/// 取走入口 `key` 的那一份。
+fn parked(key: &str, window: &Window, cx: &mut App) -> Option<Entity<TaskEditor>> {
+    let all = Parked::here(window, cx).iter();
+    let all: Vec<_> = all.map(|left| left.editor.clone()).collect();
+    let at = all.iter().position(|one| one.read(cx).key == key)?;
+    Some(Parked::here(window, cx).remove(at).editor)
 }
 
 /// 这个窗口是不是刚从编辑框里去了别的页：是的话记下离开的是哪一页，回到那一页时叫 [`resume`]。
 /// 离开一次只答一次。
 pub fn left(window: &Window, cx: &mut App) -> bool {
-    let id = window.window_handle().window_id();
-    let left = cx.default_global::<Parked>().0.get_mut(&id);
+    let left = Parked::here(window, cx).last_mut();
     left.is_some_and(|left| std::mem::take(&mut left.fresh))
 }
 
 /// 退回来了：接着填。
 pub fn resume(window: &mut Window, cx: &mut App) {
-    if let Some(editor) = parked(window, cx) {
-        show(editor, window, cx);
+    if let Some(left) = Parked::here(window, cx).pop() {
+        show(left.editor, window, cx);
     }
 }
 
@@ -175,6 +187,7 @@ impl Page {
     fn miss(self, error: impl Into<SharedString>) -> Miss {
         Miss {
             page: self,
+            here: true,
             error: error.into(),
             step: None,
         }
@@ -184,6 +197,8 @@ impl Page {
 /// 点「保存」时头一处没填对的。
 struct Miss {
     page: Page,
+    /// 是这一页没填对；主机没存成的不是，不标哪一页
+    here: bool,
     error: SharedString,
     /// 哪一段的第几步
     step: Option<(When, usize)>,
@@ -244,7 +259,7 @@ pub fn open(
         return;
     };
     let key = start.key();
-    let editor = match parked(window, cx).filter(|kept| kept.read(cx).key == key) {
+    let editor = match parked(&key, window, cx) {
         Some(kept) => {
             kept.update(cx, |editor, _| editor.on_saved = on_saved);
             kept
@@ -260,6 +275,10 @@ fn show(editor: Entity<TaskEditor>, window: &mut Window, cx: &mut App) {
         true => tr("编辑定时任务").into(),
         false => tr("新建定时任务").into(),
     };
+    let leave = {
+        let editor = editor.clone();
+        Leave::new(move |cx| editor.read(cx).filling(cx))
+    };
     let first = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if first.replace(false) {
@@ -273,7 +292,8 @@ fn show(editor: Entity<TaskEditor>, window: &mut Window, cx: &mut App) {
         let tall = window.viewport_size().height;
         let height = (tall - (tall * 0.1).max(px(16.)) - px(16.)).min(px(HEIGHT));
         let body = editor.clone();
-        dialog
+        leave
+            .on(dialog, cx)
             .title(title.clone())
             .w(px(WIDTH))
             .h(height)
@@ -296,11 +316,7 @@ fn show(editor: Entity<TaskEditor>, window: &mut Window, cx: &mut App) {
                             .text_color(danger)
                             .child(problem)
                     }))
-                    .child(
-                        Button::new("task-cancel")
-                            .label(tr("取消"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
+                    .child(leave.button("task-cancel", cx))
                     .child(
                         Button::new("task-save-run")
                             .icon(ui::icon(IconName::Play))
@@ -392,6 +408,8 @@ pub(crate) struct TaskEditor {
     runner: Entity<RunnerField>,
 
     saving: bool,
+    /// 打开时各样填着什么（[`Self::shape`]）
+    start: Option<Shape>,
     /// 没选仓库时运行的目录：编辑的任务本来就没选仓库的是它原来的（改了名称也不换），别的按名称起
     /// （`model::task_dir_name`）
     kept_dir: Option<String>,
@@ -406,6 +424,32 @@ pub(crate) struct TaskEditor {
     /// 上次去问的信任、读的模型列表：变了再问
     looked: Option<(Option<TrustKey>, Option<ModelsAt>)>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// 见 [`TaskEditor::shape`]。
+#[derive(Clone, PartialEq)]
+struct Shape {
+    repo: Option<String>,
+    texts: Vec<String>,
+    prompt: String,
+    line: String,
+    command: Option<String>,
+    job: String,
+    jobs: Filling,
+    preset: PresetRef,
+    effort: String,
+    confirm: Confirm,
+    kind: Kind,
+    days: Vec<u32>,
+    trigger: (String, bool),
+    missed: Missed,
+    overlap: Overlap,
+    before: Vec<Filling>,
+    after: Vec<Filling>,
+    rules: RulesDraft,
+    keep: u32,
+    notify_done: bool,
+    runner: Option<Filling>,
 }
 
 /// 模型列表在哪：主机、程序、预设的命令。
@@ -709,6 +753,7 @@ impl TaskEditor {
             notify_done: base.notify_done,
             runner,
             saving: false,
+            start: None,
             kept_dir,
             trust_on_save,
             models_open: false,
@@ -728,6 +773,7 @@ impl TaskEditor {
             .map(|one| this.fill(one.into()))
             .collect();
         this.fix_repo(cx);
+        this.start = Some(this.shape(cx));
         this
     }
 
@@ -761,16 +807,18 @@ impl TaskEditor {
         cx: &mut Context<Self>,
         go: impl FnOnce(&mut Window, &mut App),
     ) {
+        if self.saving {
+            return;
+        }
         let preset = &self.preset;
         self.preset_known =
             (choices(&self.machine, cx).iter()).any(|one| preset_ref(one) == *preset);
         self.models_open = false;
-        let id = window.window_handle().window_id();
         let left = Left {
             editor: cx.entity(),
             fresh: true,
         };
-        cx.default_global::<Parked>().0.insert(id, left);
+        Parked::here(window, cx).push(left);
         window.close_dialog(cx);
         go(window, cx);
     }
@@ -1011,6 +1059,10 @@ impl TaskEditor {
 
     /// 要存的运行环境。编辑时没动过的原样留着。
     fn runner_picked(&self, cx: &App) -> Result<Option<Picked>, String> {
+        // 插件的种类没有这一栏：不带
+        if !self.job.is_empty() && self.job != COMMAND {
+            return Ok(None);
+        }
         let field = self.runner.read(cx);
         if !field.look().problem.is_empty() {
             return Err(field.look().problem.clone());
@@ -1199,7 +1251,20 @@ impl TaskEditor {
                 return;
             }
         };
+        // 编辑的这会儿它在别处变了（到点跑过、别处暂停）：只把这次改过的套上去
+        let task = match (&self.editing, self.book(cx)) {
+            (Some(base), Some(book)) => match book.file.task(&base.id) {
+                Some(now) => task_merge::merge(base, &task, now),
+                None => Err(tr("任务已在别处删除，请关闭后重新打开").to_string()),
+            },
+            _ => Ok(task),
+        };
+        let task = match task {
+            Ok(task) => task,
+            Err(err) => return self.failed(err, cx),
+        };
         self.saving = true;
+        self.miss = None;
         cx.notify();
         let id = task.id.clone();
         // 提示了「尚未信任」、勾着「保存时信任此目录」：存好就信任，不等运行前
@@ -1210,49 +1275,91 @@ impl TaskEditor {
             task: Box::new(task),
             new: self.editing.is_none(),
         }];
-        let done = self
-            .app
-            .update(cx, |app, cx| app.apply_tasks(&machine, ops, cx));
-        let window_handle = window.window_handle();
-        cx.spawn(async move |this, cx| {
-            let saved = done.await.is_some();
-            if saved && let Some(key) = grant {
-                let granting = this
-                    .update(cx, |this, cx| {
-                        this.app.update(cx, |app, cx| app.grant_trust(&key, cx))
-                    })
-                    .ok();
-                if let Some(granting) = granting
-                    && let Err(err) = granting.await
-                {
+        let app = self.app.clone();
+        let done = app.update(cx, |app, cx| app.apply_tasks_heard(&machine, ops, cx));
+        let (told, heard) = oneshot::channel();
+        // 存好以后的几件事不靠编辑框：等着的时候窗口关了照样做
+        let on = machine.clone();
+        let task = id.clone();
+        cx.spawn(async move |_, cx| {
+            if let Err(err) = done.await {
+                return drop(told.send(Err(err)));
+            }
+            if let Some(key) = grant {
+                let granting = app.update(cx, |app, cx| app.grant_trust(&key, cx));
+                if let Err(err) = granting.await {
                     // 存好了、没信任成：说一声（运行前常驻进程还会再试）
                     let text = tf!("任务已保存，信任目录失败：{err}", err = format!("{err:#}"));
-                    this.update(cx, |this, cx| {
-                        this.app
-                            .update(cx, |_, cx| cx.emit(Notice::Error(text.into())));
-                    })
-                    .ok();
+                    app.update(cx, |_, cx| cx.emit(Notice::Error(text.into())));
                 }
             }
-            let updated = this.update(cx, |this, cx| {
-                this.saving = false;
-                cx.notify();
-                if !saved {
-                    return;
-                }
-                if run {
-                    this.app
-                        .update(cx, |app, cx| app.run_task(&machine, &id, cx));
-                }
-                (this.on_saved)(machine.clone(), id.clone(), cx);
-            });
-            if saved && updated.is_ok() {
-                window_handle
-                    .update(cx, |_, window, cx| window.close_dialog(cx))
-                    .ok();
+            if run {
+                app.update(cx, |app, cx| app.run_task(&on, &task, cx));
             }
+            told.send(Ok(())).ok();
         })
         .detach();
+        let asking = (cx.background_executor()).spawn(async move { heard.await.unwrap_or(Ok(())) });
+        leave::wait(asking, window, cx, move |this, got, window, cx| {
+            this.saving = false;
+            cx.notify();
+            match got {
+                Ok(()) => {
+                    (this.on_saved)(machine, id, cx);
+                    window.close_dialog(cx);
+                }
+                Err(err) => this.failed(err, cx),
+            }
+        });
+    }
+
+    /// 没存成的原因写在按钮左边。
+    fn failed(&mut self, err: String, cx: &mut Context<Self>) {
+        self.miss = Some(Miss {
+            here: false,
+            ..self.page.miss(err)
+        });
+        cx.notify();
+    }
+
+    /// 各样填着什么：和打开时比，改过没有。
+    fn shape(&self, cx: &App) -> Shape {
+        let text = |input: &Entity<InputState>| input.read(cx).value().to_string();
+        let steps = |list: &[Fill]| list.iter().map(|fill| fill.one.clone()).collect();
+        Shape {
+            repo: self.repo.clone(),
+            texts: [&self.name, &self.model, &self.time, &self.date, &self.cron]
+                .map(text)
+                .to_vec(),
+            prompt: self.prompt.read(cx).value().to_string(),
+            line: self.line.read(cx).value().to_string(),
+            // 没切到「自定义」时框里写着什么不算
+            command: self.custom.then(|| text(&self.command)),
+            job: self.job.clone(),
+            jobs: self.job_now(),
+            preset: self.preset.clone(),
+            effort: self.effort.clone(),
+            confirm: self.confirm,
+            kind: self.kind,
+            days: self.days.clone(),
+            trigger: self.trigger.read(cx).shape(cx),
+            missed: self.missed,
+            overlap: self.overlap,
+            before: steps(&self.before),
+            after: steps(&self.after),
+            rules: self.rules.draft(cx),
+            keep: self.keep,
+            notify_done: self.notify_done,
+            runner: self.runner.read(cx).now().cloned(),
+        }
+    }
+
+    /// 填到哪了，见 [`Leave`]。
+    fn filling(&self, cx: &App) -> leave::Filling {
+        leave::Filling {
+            changed: self.start.as_ref() != Some(&self.shape(cx)),
+            saving: self.saving,
+        }
     }
 
     // ---- 画 ----
@@ -1481,7 +1588,10 @@ impl TaskEditor {
         let side = theme.sidebar.opacity(0.6);
         let items = Page::ALL.into_iter().enumerate().map(|(ix, page)| {
             let on = page == self.page;
-            let bad = self.miss.as_ref().is_some_and(|miss| miss.page == page);
+            let bad = self
+                .miss
+                .as_ref()
+                .is_some_and(|miss| miss.here && miss.page == page);
             let brief = match page {
                 Page::Content => self.content_brief(kit, cx),
                 Page::Time => self.time_brief(cx),

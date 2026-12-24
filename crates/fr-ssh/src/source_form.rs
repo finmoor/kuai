@@ -9,6 +9,7 @@ use fr_core::store::Key;
 use fr_core::tf;
 use fr_front::remote::{self, SourceForm};
 use fr_ui::app_state::AppState;
+use fr_ui::leave::{self, Filling, Leave};
 use fr_ui::machines::LOCAL;
 use fr_ui::plugin_form::{self, Changed, Layout, PluginForm, Source};
 use fr_ui::ui;
@@ -51,6 +52,7 @@ pub fn open_by_id(
     cx: &mut App,
 ) {
     let Some(conn) = app.read(cx).live_conn(home) else {
+        window.push_notification(fr_ui::failure::from_text(tr("主机未连接")), cx);
         return;
     };
     let (app, home, ask) = (app.clone(), home.to_string(), conn.plugin_source(id, false));
@@ -124,6 +126,10 @@ pub fn open(
             _subscriptions: subscriptions,
         }
     });
+    let leave = {
+        let view = view.clone();
+        Leave::new(move |cx| view.read(cx).filling(cx))
+    };
     let first = std::cell::Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if first.replace(false) {
@@ -134,7 +140,8 @@ pub fn open(
         }
         let saving = view.read(cx).saving;
         let (enter, click) = (view.clone(), view.clone());
-        dialog
+        leave
+            .on(dialog, cx)
             .title(title.clone())
             .w(px(520.))
             .on_ok(move |_, window, cx| {
@@ -143,27 +150,31 @@ pub fn open(
             })
             .child(view.clone())
             .footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("cancel")
-                            .label(tr("取消"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("ok")
-                            .primary()
-                            .label(tr("保存"))
-                            .loading(saving)
-                            .disabled(saving)
-                            .on_click(move |_, window, cx| {
-                                click.update(cx, |this, cx| this.save(window, cx))
-                            }),
-                    ),
+                DialogFooter::new().child(leave.button("cancel", cx)).child(
+                    Button::new("ok")
+                        .primary()
+                        .label(tr("保存"))
+                        .loading(saving)
+                        .disabled(saving)
+                        .on_click(move |_, window, cx| {
+                            click.update(cx, |this, cx| this.save(window, cx))
+                        }),
+                ),
             )
     });
 }
 
 impl SourceDialog {
+    /// 填到哪了，见 [`Leave`]。
+    fn filling(&self, cx: &App) -> Filling {
+        Filling {
+            changed: self.cells.read(cx).edited(cx)
+                || self.user.read(cx).value() != self.form.user.as_str()
+                || self.key.as_deref().unwrap_or_default() != self.form.key,
+            saving: self.saving,
+        }
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving {
             return;
@@ -184,24 +195,20 @@ impl SourceDialog {
         };
         self.saving = true;
         let ask = conn.plugin_source_set(&set);
-        cx.spawn_in(window, async move |this, cx| {
-            let got = ask.await;
-            this.update_in(cx, |this, window, cx| {
-                this.saving = false;
-                match got {
-                    Ok(one) => {
-                        let saved = this.saved.clone();
-                        window.close_dialog(cx);
-                        window.defer(cx, move |window, cx| saved(one, window, cx));
-                    }
-                    Err(err) => this.error = Some(format!("{err:#}")),
+        let ask = async move { ask.await.map_err(|err| format!("{err:#}")) };
+        leave::wait(ask, window, cx, |this, got, window, cx| {
+            this.saving = false;
+            match got {
+                Ok(one) => {
+                    let saved = this.saved.clone();
+                    window.close_dialog(cx);
+                    window.defer(cx, move |window, cx| saved(one, window, cx));
                 }
-                window.refresh();
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+                Err(err) => this.error = Some(err),
+            }
+            window.refresh();
+            cx.notify();
+        });
         window.refresh();
         cx.notify();
     }

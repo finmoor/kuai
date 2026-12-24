@@ -654,6 +654,8 @@ pub struct HostForm {
     ssh_hosts: Vec<String>,
     /// 改已有的：它存着的密码或口令是什么情况
     saved: Saved,
+    /// 窗口那台主机断着，没问成：重新连上再问
+    unread: bool,
     /// 存的是引用：从哪个来源取哪一条
     from: Option<SecretRef>,
     /// 没填对时的提示
@@ -786,6 +788,7 @@ impl HostForm {
             advanced: false,
             baseline: None,
             load_gen: 0,
+            unread: false,
             ssh_hosts: Vec::new(),
             saved: Saved::Absent,
             from: None,
@@ -886,6 +889,61 @@ impl HostForm {
         host.is_some_and(|host| can_jump_ssh(app, self.home(), id, &host))
     }
 
+    /// 问 `old` 存着的密码、口令是什么情况，写在那一格上。
+    fn read_secret(&mut self, old: &Server, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_gen += 1;
+        let generation = self.load_gen;
+        let (server, shown) = (old.clone(), old.clone());
+        // SSH 页的主机：密码存在窗口那台电脑的 kuaid 上，问它；连不上就按「不知道」
+        let conn = self.app.read(cx).ssh_conn(self.home());
+        self.unread = self.ssh.is_some() && conn.is_none();
+        let reading = match (self.ssh.is_some(), conn) {
+            // 管理的主机：密码在本机的 kuaid 那里，问它；问不了按「不知道」
+            (false, _) => {
+                let asking =
+                    (self.app).update(cx, |app, cx| app.host_secret_status(&server.id, cx));
+                cx.background_executor().spawn(async move {
+                    let Ok(one) = asking.await else {
+                        return (Saved::Unknown, None);
+                    };
+                    let saved = match one.status {
+                        SecretStatus::Usable => Saved::Usable,
+                        SecretStatus::Stale => Saved::Stale,
+                        SecretStatus::Absent => Saved::Absent,
+                        SecretStatus::Unknown => Saved::Unknown,
+                    };
+                    (saved, one.from)
+                })
+            }
+            (true, None) => Task::ready((Saved::Unknown, None)),
+            (true, Some(conn)) => {
+                let listing = conn.ssh_kept();
+                cx.background_executor().spawn(async move {
+                    match listing.await {
+                        Ok(mut list) if list.items.contains(&server.id) => {
+                            let refs = list.refs.remove(&server.id);
+                            (Saved::Usable, refs.and_then(|mut refs| refs.remove("")))
+                        }
+                        Ok(_) => (Saved::Absent, None),
+                        Err(_) => (Saved::Unknown, None),
+                    }
+                })
+            }
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let (saved, from) = reading.await;
+            this.update_in(cx, |this, window, cx| {
+                if this.load_gen == generation {
+                    (this.saved, this.from) = (saved, from);
+                    this.show_saved(&shown, window, cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// 表单填成 `old` 的样子（打开时、「放弃修改」、保存以后）。
     fn load(&mut self, old: &Server, window: &mut Window, cx: &mut Context<Self>) {
         let editing = matches!(self.mode, Mode::Edit(_));
@@ -897,7 +955,6 @@ impl HostForm {
             true => Saved::Unknown,
             false => Saved::Absent,
         };
-        self.load_gen += 1;
         // SSH 页多出来的几样：照它现在存着的
         let extras = self.stored_extras(cx);
         if let Some(ssh) = &mut self.ssh {
@@ -914,55 +971,7 @@ impl HostForm {
                 .map(str::to_string);
         }
         if editing {
-            let generation = self.load_gen;
-            let (server, shown) = (old.clone(), old.clone());
-            // SSH 页的主机：密码存在窗口那台电脑的 kuaid 上，问它；连不上就按「不知道」
-            let conn = self.app.read(cx).ssh_conn(self.home());
-            let reading = match (self.ssh.is_some(), conn) {
-                // 管理的主机：密码在本机的 kuaid 那里，问它；问不了按「不知道」
-                (false, _) => {
-                    let asking =
-                        (self.app).update(cx, |app, cx| app.host_secret_status(&server.id, cx));
-                    cx.background_executor().spawn(async move {
-                        let Ok(one) = asking.await else {
-                            return (Saved::Unknown, None);
-                        };
-                        let saved = match one.status {
-                            SecretStatus::Usable => Saved::Usable,
-                            SecretStatus::Stale => Saved::Stale,
-                            SecretStatus::Absent => Saved::Absent,
-                            SecretStatus::Unknown => Saved::Unknown,
-                        };
-                        (saved, one.from)
-                    })
-                }
-                (true, None) => Task::ready((Saved::Unknown, None)),
-                (true, Some(conn)) => {
-                    let listing = conn.ssh_kept();
-                    cx.background_executor().spawn(async move {
-                        match listing.await {
-                            Ok(mut list) if list.items.contains(&server.id) => {
-                                let refs = list.refs.remove(&server.id);
-                                (Saved::Usable, refs.and_then(|mut refs| refs.remove("")))
-                            }
-                            Ok(_) => (Saved::Absent, None),
-                            Err(_) => (Saved::Unknown, None),
-                        }
-                    })
-                }
-            };
-            cx.spawn_in(window, async move |this, cx| {
-                let (saved, from) = reading.await;
-                this.update_in(cx, |this, window, cx| {
-                    if this.load_gen == generation {
-                        (this.saved, this.from) = (saved, from);
-                        this.show_saved(&shown, window, cx);
-                        cx.notify();
-                    }
-                })
-                .ok();
-            })
-            .detach();
+            self.read_secret(old, window, cx);
         }
         self.auth = old.auth;
         self.jump = old
@@ -1061,6 +1070,8 @@ impl HostForm {
         let changed = *base != now || base_extras != self.stored_extras(cx);
         if changed && !self.differs(base, &base_extras, cx) {
             self.load(&now, window, cx);
+        } else if self.unread && self.app.read(cx).ssh_conn(self.home()).is_some() {
+            self.read_secret(&now, window, cx);
         }
     }
 
@@ -1274,6 +1285,12 @@ impl HostForm {
                 None
             }
         }
+    }
+
+    /// 表单上现在的样子：填的（没填对的是 None）、SSH 页多出来的、点没点「清除」。
+    fn filled(&self, cx: &App) -> (Option<(Server, String)>, Extras, bool) {
+        let fields = self.collect(false, cx).ok();
+        (fields, self.extras(cx), self.secret(cx).1)
     }
 
     /// 改已有的：表单和存着的设置不一样了。
@@ -1677,6 +1694,7 @@ impl HostForm {
             SecretJob::Keep
         };
         let (id, stored) = (server.id.clone(), server.clone());
+        let filled = self.filled(cx);
         let Ok(reconnect) = self.store_edit(server, cx) else {
             return;
         };
@@ -1710,9 +1728,21 @@ impl HostForm {
                     // 共用，不为它断开），没连上的拿新的试一次
                     app.update(cx, |app, cx| drop(app.connect_fresh(&id, cx)));
                 }
-                // 表单回到存好的样子（存着的密码、口令重新看一遍）
-                if let Some(now) = this.stored(cx) {
+                let Some(now) = this.stored(cx) else {
+                    return;
+                };
+                if this.filled(cx) == filled {
+                    // 表单回到存好的样子（存着的密码、口令重新看一遍）
                     this.load(&now, window, cx);
+                } else {
+                    // 等着的时候又改了：填着的留着，下次只存这几处
+                    this.baseline = Some(now.clone());
+                    let extras = this.stored_extras(cx);
+                    if let Some(ssh) = &mut this.ssh {
+                        ssh.base = extras;
+                    }
+                    this.read_secret(&now, window, cx);
+                    cx.notify();
                 }
             })
             .ok();
@@ -2525,7 +2555,7 @@ impl Render for HostForm {
                     .child(div().flex_1().min_w_0().child(field(
                         tr("名称"),
                         None,
-                        Input::new(&self.name),
+                        Input::new(&self.name).aria_label(tr("名称")),
                         cx,
                     )))
                     .children(group.map(|group| div().w(px(250.)).flex_none().child(group))),

@@ -456,6 +456,28 @@ pub fn find_in(
     (window.find_all(id).into_iter()).find(|element| element.path().contains(&scope))
 }
 
+/// 点叠在最上面的那个 `id`：对话框上又开了一个对话框，两个都有「确定」时用。
+pub fn click_top(window: &mut Window, id: &'static str, cx: &mut App) {
+    TestWindowExt::render_frame(window, cx);
+    // 对话框的编号是从下往上排的（`dialog-0`、`dialog-1`）
+    let layer = |id: &ElementId| {
+        let id = id.to_string();
+        (id.strip_prefix("dialog-")).and_then(|at| at.parse::<usize>().ok())
+    };
+    let all = window.find_all(id).into_iter();
+    let top = all.max_by_key(|one| one.path().iter().filter_map(layer).max());
+    let at = top.expect("没有这个元素").bounds().center();
+    window.pointer_move(at, None, cx);
+    window.pointer_down(at, MouseButton::Left, cx);
+    window.pointer_up(at, MouseButton::Left, cx);
+}
+
+/// 本机的 kuaid 断线，过一会儿客户端自己连回去：紧接着（同一个 [`in_window`] 里）做的碰上的是断着的。
+pub fn cut(app: &Entity<AppState>, cx: &App) {
+    let conn = app.read(cx).live_conn(LOCAL).expect("本来就没连着");
+    conn.close("test".to_string());
+}
+
 /// 按无障碍名字（`aria_label`）点一个元素的正中：给没有 ID 的输入框用。
 pub fn click_label(window: &mut Window, label: &str, cx: &mut App) {
     TestWindowExt::render_frame(window, cx);

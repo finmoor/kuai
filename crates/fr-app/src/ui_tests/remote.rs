@@ -322,6 +322,14 @@ async fn 编辑插件连的主机_存着的密码不动_插件停用了打不开
         ready(window, "host-save") && !ready(window, "form-terminal")
     })
     .await;
+    // 没存就走：先问，取消了还在这页
+    in_window(cx, handle, |window, cx| window.click("form-back", cx));
+    until(cx, handle, "问要不要放弃", settled("ok")).await;
+    in_window(cx, handle, |window, cx| window.click("cancel", cx));
+    until(cx, handle, "还在这页", |window, cx| {
+        closed(window, cx) && ready(window, "host-save")
+    })
+    .await;
     in_window(cx, handle, |window, cx| window.click("host-save", cx));
     let state = app.clone();
     wait(cx, "存好了", move |cx| {
@@ -471,12 +479,53 @@ async fn 打开文件和网页_做不了的不给_顶栏上换视图(cx: &mut Te
     })
     .await;
 
+    // 断着时关不了：说没连着，左栏那一行还在
+    let rows = |window: &gpui_kit::Window| {
+        let all = 0..9usize;
+        all.filter(|at| shown(window, ("ssh-term", *at)))
+            .collect::<Vec<_>>()
+    };
+    let before = in_window(cx, handle, |window, _| rows(window));
+    let one = *before.first().expect("左栏有终端");
+    in_window(cx, handle, |window, cx| {
+        // × 停在那一行上才有
+        let at = window.find(("ssh-term", one)).bounds().center();
+        window.pointer_move(at, None, cx);
+    });
+    until(cx, handle, "左栏的 ×", |window, _| {
+        shown(window, ("ssh-end", one))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        crate::testkit::cut(&app, cx);
+        window.click(("ssh-end", one), cx);
+    });
+    until(cx, handle, "说没连着", |window, _| {
+        shown(window, "notification")
+    })
+    .await;
+    ui.local_ready(&app, cx).await;
+    until(cx, handle, "连回来那一行还在", |window, _| {
+        rows(window) == before && ready(window, "ssh-new")
+    })
+    .await;
+    // 提示盖着「连接」
+    in_window(cx, handle, |window, cx| {
+        gpui_kit::component::WindowExt::clear_notifications(window, cx)
+    });
+    until(cx, handle, "提示收起", |window, _| {
+        !shown(window, "notification")
+    })
+    .await;
+
     // 连不上：写原因，能重试
     in_window(cx, handle, open("关着的"));
-    cx.wait_for(handle, WAIT, |window, _| ready(window, "ssh-detail-go"))
-        .await;
+    until(cx, handle, "那台的说明", |window, _| {
+        ready(window, "ssh-detail-go")
+    })
+    .await;
     in_window(cx, handle, go);
-    cx.wait_for(handle, WAIT, |window, _| {
+    until(cx, handle, "写着原因", |window, _| {
         label(window, "ssh-cover-title") == "无法连接 关着的" && ready(window, "ssh-view-retry")
     })
     .await;

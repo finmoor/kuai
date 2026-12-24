@@ -23,6 +23,7 @@ use gpui_kit::*;
 
 use crate::app_state::AppState;
 use crate::hooks::PluginPlace;
+use crate::leave::{self, Filling, Leave};
 use crate::plugin_form::{self, Changed, Layout, PluginForm, Source};
 use crate::plugin_host::HostPlugins;
 use crate::{failure, hooks, ui};
@@ -101,12 +102,17 @@ fn show(
     };
     let saved = which == Which::Edit && board.site(&host).is_some_and(|site| site.saved);
     let form = cx.new(|cx| SiteForm::new(app, key, which, host, board, done, window, cx));
+    let leave = {
+        let form = form.clone();
+        Leave::new(move |cx| form.read(cx).filling(cx))
+    };
     let room = window.viewport_size().height;
     window.open_dialog(cx, move |dialog, window, cx| {
         let (save, enter, remove) = (form.clone(), form.clone(), form.clone());
         form.update(cx, |form, cx| form.focus_once(window, cx));
         let ready = form.read(cx).ready(cx);
-        dialog
+        leave
+            .on(dialog, cx)
             .title(title.clone())
             .w(px(480.))
             .on_ok(move |_, window, cx| {
@@ -136,11 +142,7 @@ fn show(
                         )
                     })
                     .child(div().flex_1())
-                    .child(
-                        Button::new("cancel")
-                            .label(tr("取消"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
+                    .child(leave.button("cancel", cx))
                     .child(
                         Button::new("ok")
                             .primary()
@@ -302,6 +304,18 @@ impl SiteForm {
         !self.waiting && !self.host(cx).is_empty()
     }
 
+    /// 填到哪了，见 [`Leave`]。
+    fn filling(&self, cx: &App) -> Filling {
+        let was = (self.board.site(&self.host)).map_or("", |site| site.forge.as_str());
+        let form = self.forms.get(&self.forge(cx));
+        Filling {
+            changed: self.picked != was
+                || !self.typed.read(cx).value().trim().is_empty()
+                || form.is_some_and(|form| form.read(cx).edited(cx)),
+            saving: self.waiting,
+        }
+    }
+
     fn pick(&mut self, forge: String, window: &mut Window, cx: &mut Context<Self>) {
         self.picked = forge;
         self.bad = None;
@@ -460,8 +474,11 @@ impl SiteForm {
                 .h_auto()
                 .label(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    window.close_dialog(cx);
-                    hooks::plugin_place(&this.key, plugin.place(), window, cx);
+                    let (key, place) = (this.key.clone(), plugin.place());
+                    leave::go(this.filling(cx), window, cx, move |window, cx| {
+                        window.close_dialog(cx);
+                        hooks::plugin_place(&key, place.clone(), window, cx);
+                    });
                 }))
         });
         Some(

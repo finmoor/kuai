@@ -304,25 +304,39 @@ impl AppState {
         ops: Vec<TaskOp>,
         cx: &mut Context<Self>,
     ) -> Task<Option<TaskFile>> {
-        let Some(conn) = self.task_conn(key, cx) else {
+        if self.task_conn(key, cx).is_none() {
             return Task::ready(None);
+        }
+        let asking = self.apply_tasks_heard(key, ops, cx);
+        cx.spawn(async move |this, cx| match asking.await {
+            Ok(file) => Some(file),
+            Err(err) => {
+                this.update(cx, |_, cx| {
+                    cx.emit(Notice::Error(tf!("保存失败：{err}", err).into()))
+                })
+                .ok();
+                None
+            }
+        })
+    }
+
+    /// 同 [`Self::apply_tasks`]，做不了的不弹提示，回原因。
+    pub fn apply_tasks_heard(
+        &mut self,
+        key: &str,
+        ops: Vec<TaskOp>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<TaskFile, String>> {
+        let Some(conn) = self.links.get(key).filter(|conn| conn.is_alive()).cloned() else {
+            return Task::ready(Err(tr("主机未连接").to_string()));
         };
         let key = key.to_string();
         cx.spawn(async move |this, cx| {
-            let result = conn.task_apply(ops).await;
-            this.update(cx, |this, cx| match result {
-                Ok(file) => {
-                    this.tasks_arrived(&key, file.clone(), cx);
-                    Some(file)
-                }
-                Err(err) => {
-                    let text = tf!("保存失败：{err}", err = format!("{err:#}"));
-                    cx.emit(Notice::Error(text.into()));
-                    None
-                }
-            })
-            .ok()
-            .flatten()
+            let file = conn.task_apply(ops).await;
+            let file = file.map_err(|err| format!("{err:#}"))?;
+            this.update(cx, |this, cx| this.tasks_arrived(&key, file.clone(), cx))
+                .ok();
+            Ok(file)
         })
     }
 

@@ -306,6 +306,7 @@ impl SshPage {
         let subscriptions = vec![
             cx.observe_in(&app, window, |this, _, window, cx| {
                 this.check_near(cx);
+                this.revive_near(window, cx);
                 this.drop_removed(window, cx);
                 if this.visible {
                     this.watch_lacks(cx);
@@ -876,6 +877,13 @@ impl SshPage {
 
     /// 右边显示这一行的 `look` 视图，焦点不动。手里没有的打开它：终端是接上 kuaid 里同名的会话，没有就连过去。
     fn show_in(&mut self, slot: TermSlot, look: Look, window: &mut Window, cx: &mut Context<Self>) {
+        let to = slot.clone();
+        if self.asks_first(window, cx, move |this, window, cx| {
+            this.show_in(to.clone(), look, window, cx);
+            this.focus_scene(window, cx);
+        }) {
+            return;
+        }
         self.entering = false;
         self.look = look;
         self.scene = Scene::Term;
@@ -1045,9 +1053,30 @@ impl SshPage {
         }
     }
 
+    /// 主机断着，要结束的里面有还在主机上的：结束不了，提示、不动。
+    fn stuck(
+        &self,
+        slot: &TermSlot,
+        numbers: &[u32],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut rows = self.rows(cx).into_iter();
+        let stuck = self.app.read(cx).live_conn(&self.home).is_none()
+            && rows.any(|row| row.entry == slot.entry && numbers.contains(&row.number));
+        if stuck {
+            let note = fr_ui::failure::from_text(tr("主机未连接"));
+            window.push_notification(note, cx);
+        }
+        stuck
+    }
+
     /// 左栏一行上的 ×。「结束终端」：连着的先问一句，远程正在跑的程序会跟着结束；只占一行的主机是「关闭连接」，
     /// 不问。
     fn end(&mut self, slot: &TermSlot, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stuck(slot, &[slot.number], window, cx) {
+            return;
+        }
         let lines = self.lines(cx);
         let id = data::host_of(&slot.entry);
         let Some(host) = lines.iter().find(|host| Some(host.id.as_str()) == id) else {
@@ -1114,13 +1143,18 @@ impl SshPage {
             let conn = self.board.read(cx).conn(&row.id.machine)?;
             Some(conn.term_close(&row.id.term))
         });
-        if let Some(row) = row {
-            self.ending.push(row.id);
-        }
+        let ending = row.map(|row| row.id);
+        self.ending.extend(ending.clone());
         self.start_dirs.remove(slot);
         if let Some(closing) = closing {
-            cx.spawn_in(window, async move |_, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 if let Err(err) = closing.await {
+                    // 没结束成：左栏接着列
+                    this.update(cx, |this, cx| {
+                        this.ending.retain(|id| Some(id) != ending.as_ref());
+                        cx.notify();
+                    })
+                    .ok();
                     let text = tf!("结束终端失败：{err}", err = format!("{err:#}"));
                     cx.update(|window, cx| {
                         window.push_notification(fr_ui::failure::from_text(&text), cx)
@@ -1168,8 +1202,33 @@ impl SshPage {
 
     // ---- 换右边的内容 ----
 
+    /// 编辑着的主机改过、没保存：先问「放弃修改？」，答了放弃再做 `go`。不用问的回假。
+    fn asks_first(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        go: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let dirty = |form: &Entity<FormPage>| form.read(cx).dirty(cx);
+        if !self.form.as_ref().is_some_and(dirty) {
+            return false;
+        }
+        let this = cx.entity().downgrade();
+        fr_ui::leave::ask(window, cx, move |window, cx| {
+            this.update(cx, |this, cx| {
+                this.form = None;
+                go(this, window, cx);
+            })
+            .ok();
+        });
+        true
+    }
+
     /// 左栏的「新建连接」：主机页。
     pub(crate) fn show_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asks_first(window, cx, Self::show_hosts) {
+            return;
+        }
         self.scene = Scene::Hosts;
         self.form = None;
         self.focus_scene(window, cx);
@@ -1198,6 +1257,12 @@ impl SshPage {
     }
 
     fn open_form(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let again = mode.clone();
+        if self.asks_first(window, cx, move |this, window, cx| {
+            this.open_form(again.clone(), window, cx)
+        }) {
+            return;
+        }
         let (app, home) = (self.app.clone(), self.home.clone());
         let stored = match &mode {
             Mode::Edit(id) => self.stored(id),
@@ -1312,7 +1377,8 @@ impl SshPage {
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.end(&for_end, window, cx);
-            }));
+            }))
+            .test_support();
         side_row::row_shell(("ssh-term", index), "ssh-row", on, cx)
             .pl(px(if narrow { NARROW_INDENT } else { INDENT }))
             .pr(px(12.))
@@ -1344,6 +1410,7 @@ impl SshPage {
             .on_click(
                 cx.listener(move |this, _, window, cx| this.select(for_click.clone(), window, cx)),
             )
+            .test_support()
             .context_menu(self.line_menu(host, line, line.look, cx))
             .into_any_element()
     }

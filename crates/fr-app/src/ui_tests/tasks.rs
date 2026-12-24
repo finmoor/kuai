@@ -7,7 +7,7 @@ use gpui_kit::{App, Pixels, TestAppContext, Window, px, size};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::testkit::until;
+use crate::testkit::{click_top, until};
 
 /// `say 字`：写这几个字；`fail 字`：写完以 3 退出；`wait 文件`：等到有这个文件。
 const STEP: &str = r#"
@@ -34,7 +34,7 @@ fn step(ui: &Ui, what: &str) -> String {
     format!("command node {script} {what}")
 }
 
-fn install(ui: &Ui, name: &str) {
+pub(super) fn install(ui: &Ui, name: &str) {
     let official = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/official/plugins");
     ui.kuai(&[
         "plugin",
@@ -243,6 +243,120 @@ async fn 编辑框_步骤能加能排_没填的保存时标红_去过管理预�
     let saved = task(&ui, &id);
     assert_eq!(saved["job"]["job"], "http-check/http", "{saved}");
     assert_eq!(saved["job"]["values"]["url"], "https://example.com");
+    ui.finish(cx);
+}
+
+/// 点开编辑框，把名称换成 `name`。
+async fn rename(handle: AnyWindowHandle, name: &str, cx: &mut TestAppContext) {
+    in_window(cx, handle, |window, cx| window.click("task-edit", cx));
+    wait(handle, cx, settled("task-save")).await;
+    in_window(cx, handle, |window, cx| {
+        click_label(window, "名称", cx);
+        window.press("ctrl-a", cx);
+        window.input(name, cx);
+    });
+}
+
+#[gpui_kit::test]
+async fn 编辑框_改过的先问再关_别处改了别的照样存_改了同一样的写明(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    let id = add(&ui, &["--job", "command echo built"]);
+    let (handle, ws) = open(&ui, &id, cx).await;
+    let app = cx.update(|cx| cx.global::<crate::windows::Shared>().app.clone());
+    let seen = |name: &'static str, on: bool| {
+        let (app, id) = (app.clone(), id.clone());
+        move |_: &mut Window, cx: &mut App| {
+            let book = app.read(cx).task_book(LOCAL);
+            let task = book.and_then(|book| book.file.task(&id));
+            task.is_some_and(|task| task.name == name && task.enabled == on)
+        }
+    };
+    let asks = |window: &mut Window, _: &mut App| shown(window, "ok");
+
+    // 没改过：Esc 就关
+    in_window(cx, handle, |window, cx| window.click("task-edit", cx));
+    wait(handle, cx, settled("task-save")).await;
+    in_window(cx, handle, |window, cx| window.press("escape", cx));
+    wait(handle, cx, |window, _| !shown(window, "task-save")).await;
+
+    // 删的请求没回来就看别的：不关它
+    let doomed = add(&ui, &["--job", "command echo doomed"]);
+    look(handle, &ws, &doomed, cx).await;
+    in_window(cx, handle, |window, cx| window.click("task-more", cx));
+    wait(handle, cx, |window, _| dump(window).contains("删除…")).await;
+    in_window(cx, handle, |window, cx| click_label(window, "删除…", cx));
+    wait(handle, cx, settled("ok")).await;
+    in_window(cx, handle, |window, cx| {
+        window.click("ok", cx);
+        ws.update(cx, |ws, cx| ws.select_task(&id, window, cx));
+    });
+    let gone = {
+        let (app, doomed) = (app.clone(), doomed.clone());
+        move |_: &mut Window, cx: &mut App| {
+            let book = app.read(cx).task_book(LOCAL);
+            book.is_some_and(|book| book.file.task(&doomed).is_none())
+        }
+    };
+    wait(handle, cx, gone).await;
+    wait(handle, cx, |window, _| ready(window, "task-edit")).await;
+
+    // 改过：先问，取消了接着填。这时它在别处暂停了：改的名称存得上，还是暂停着
+    rename(handle, "mine", cx).await;
+    in_window(cx, handle, |window, cx| window.press("escape", cx));
+    wait(handle, cx, asks).await;
+    in_window(cx, handle, |window, cx| click_top(window, "cancel", cx));
+    wait(handle, cx, closed).await;
+    ui.kuai(&["task", "disable", &id]);
+    wait(handle, cx, seen("build", false)).await;
+    in_window(cx, handle, |window, cx| window.click("task-save", cx));
+    wait(handle, cx, |window, _| !shown(window, "task-save")).await;
+    let saved = task(&ui, &id);
+    assert_eq!(
+        (&saved["name"], &saved["enabled"]),
+        (&json!("mine"), &json!(false))
+    );
+
+    // 改了同一样：写明是哪一样，不关
+    rename(handle, "again", cx).await;
+    ui.kuai(&["task", "set", &id, "--name", "theirs"]);
+    wait(handle, cx, seen("theirs", false)).await;
+    in_window(cx, handle, |window, cx| window.click("task-save", cx));
+    wait(handle, cx, |window, _| {
+        label(window, "task-problem").contains("「名称」已在别处修改")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("task-cancel", cx));
+    wait(handle, cx, asks).await;
+    in_window(cx, handle, |window, cx| click_top(window, "ok", cx));
+    wait(handle, cx, |window, _| !shown(window, "task-save")).await;
+    assert_eq!(task(&ui, &id)["name"], "theirs");
+
+    // 去了「管理预设…」没退回来，又编辑别的：填到一半的那份还在
+    let other = add(&ui, &["--job", "command echo other"]);
+    rename(handle, "half", cx).await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("task-job", 0usize), cx)
+    });
+    let manage = "task-manage-presets";
+    wait(handle, cx, settled(manage)).await;
+    in_window(cx, handle, |window, cx| window.click(manage, cx));
+    wait(handle, cx, |window, _| !shown(window, "task-save")).await;
+    look(handle, &ws, &other, cx).await;
+    in_window(cx, handle, |window, cx| window.click("task-edit", cx));
+    wait(handle, cx, settled("task-save")).await;
+    in_window(cx, handle, |window, cx| window.press("escape", cx));
+    wait(handle, cx, |window, _| !shown(window, "task-save")).await;
+    look(handle, &ws, &id, cx).await;
+    in_window(cx, handle, |window, cx| window.click("task-edit", cx));
+    wait(handle, cx, settled("task-save")).await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("task-job", 1usize), cx);
+        window.click("task-save", cx);
+    });
+    wait(handle, cx, |window, _| !shown(window, "task-save")).await;
+    assert_eq!(task(&ui, &id)["name"], "half");
     ui.finish(cx);
 }
 

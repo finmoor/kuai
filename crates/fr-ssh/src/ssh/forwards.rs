@@ -7,8 +7,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{Ipv4Addr, TcpListener};
+use std::sync::Arc;
 use std::time::Duration;
 
+use fr_channel::Connection;
 use fr_core::protocol::{ForwardState, HostForward};
 use fr_core::store::{Forward, ForwardKind, forward_target};
 use futures::StreamExt as _;
@@ -27,6 +29,9 @@ const STATE: Col = Col::Share(1.2, 150.);
 const ACTIONS: Col = Col::Fixed(72.);
 /// 隔多久问一遍各条连上没有
 const POLL: Duration = Duration::from_millis(1500);
+/// 重开监听在本机的一条时，等上一次的端口放开：隔多久试一次、试几次
+const REOPEN_WAIT: Duration = Duration::from_millis(500);
+const REOPEN_TRIES: u32 = 10;
 
 /// 端口转发页的状态。
 #[derive(Default)]
@@ -74,6 +79,8 @@ struct Near {
     /// 开的时候照的规则和路线：别处（另一个窗口、另一台电脑）改了、删了就停（见 [`SshPage::check_near`]）
     rule: Forward,
     route: (String, Vec<(String, String)>),
+    /// 开成过的：那时窗口那台主机的连接。断了以后主机换了新的连接就再开（见 [`SshPage::revive_near`]）
+    on: Option<Arc<Connection>>,
     _task: Task<()>,
 }
 
@@ -268,6 +275,25 @@ impl SshPage {
         }
     }
 
+    /// 监听在本机、开成过又断了的：主机重新连上了就再开。一条连接只试一次。
+    pub(super) fn revive_near(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let failed = |near: &Near| matches!(near.state, NearState::Failed(_)) && near.on.is_some();
+        if !self.forwards.near.values().any(failed) {
+            return;
+        }
+        let Some(conn) = self.app.read(cx).ssh_conn(&self.home) else {
+            return;
+        };
+        let lost: Vec<Forward> = (self.forwards.near.values())
+            .filter(|near| failed(near))
+            .filter(|near| (near.on.as_ref()).is_some_and(|on| !Arc::ptr_eq(on, &conn)))
+            .map(|near| near.rule.clone())
+            .collect();
+        for rule in lost {
+            self.open_near(&rule, Some(conn.clone()), window, cx);
+        }
+    }
+
     /// 左栏「端口转发」那一行后面写的：开着几条；没有开着的不写。
     pub(super) fn render_forwards_count(&self, cx: &App) -> Option<Div> {
         let forwards = self.app.read(cx).ssh_forwards(&self.home);
@@ -346,12 +372,30 @@ impl SshPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        match on {
+            true => self.open_near(forward, None, window, cx),
+            false => {
+                self.forwards.near.remove(&forward.id);
+                cx.notify();
+            }
+        }
+    }
+
+    /// `again`：断了、改了以后重开的，那时主机的连接。
+    fn open_near(
+        &mut self,
+        forward: &Forward,
+        again: Option<Arc<Connection>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (key, id) = (forward.id.clone(), forward.id.clone());
         self.forwards.near.remove(&key);
         cx.notify();
-        let (true, Some((name, jumps))) = (on, self.near_route(cx)) else {
+        let Some((name, jumps)) = self.near_route(cx) else {
             return;
         };
+        let on = again.clone();
         let (rule, route) = (forward.clone(), (name.clone(), jumps.clone()));
         let (home, port) = (self.home.clone(), forward.port);
         // 本机的 kuaid 照自己那份名单连：这边刚改的先等交到它那里
@@ -361,9 +405,14 @@ impl SshPage {
         });
         let task = cx.spawn_in(window, async move |this, cx| {
             let ended = async {
-                // 本机的端口被占了就不用连了
-                if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
-                    return Err(tf!("端口 {port} 已被占用", port = port));
+                // 本机的端口被占了就不用连了；重开的，上一次的可能正在放开
+                let mut tries = if again.is_some() { REOPEN_TRIES } else { 0 };
+                while TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
+                    if tries == 0 {
+                        return Err(tf!("端口 {port} 已被占用", port = port));
+                    }
+                    tries -= 1;
+                    cx.background_executor().timer(REOPEN_WAIT).await;
                 }
                 let conn = connecting.await.map_err(|err| err.to_string())?;
                 let mut far = conn.ssh_forward_open(&id, BTreeMap::new());
@@ -390,7 +439,7 @@ impl SshPage {
                 }
                 this.update(cx, |this, cx| {
                     if let Some(near) = this.forwards.near.get_mut(&id) {
-                        near.state = NearState::On;
+                        (near.state, near.on) = (NearState::On, Some(conn.clone()));
                     }
                     cx.notify();
                 })
@@ -407,10 +456,12 @@ impl SshPage {
             }
             .await;
             if let Err(why) = ended {
-                this.update(cx, |this, cx| {
+                this.update_in(cx, |this, window, cx| {
                     if let Some(near) = this.forwards.near.get_mut(&id) {
                         near.state = NearState::Failed(why.into());
                     }
+                    // 主机可能已经先连上了
+                    this.revive_near(window, cx);
                     cx.notify();
                 })
                 .ok();
@@ -420,6 +471,7 @@ impl SshPage {
             state: NearState::Connecting,
             rule,
             route,
+            on,
             _task: task,
         };
         self.forwards.near.insert(key, near);
@@ -508,13 +560,26 @@ impl SshPage {
         if forward.id.is_empty() {
             forward.id = self.app.read(cx).ssh_new_id(&self.home, 'f');
         }
-        // 改了的那条：本机开着的一段、问到的情况都是照旧设置的，不留
-        self.forwards.near.remove(&forward.id);
-        self.forwards.states.remove(&forward.id);
         let home = self.home.clone();
-        if (self.app).update(cx, |app, cx| app.put_forward(&home, forward, cx)) {
-            self.close_forward_draft(window, cx);
+        if !(self.app).update(cx, |app, cx| app.put_forward(&home, forward.clone(), cx)) {
+            return;
         }
+        // 问到的情况是照旧设置的，不留。本机开着的一段：只改了名字的接着用，改了路线的照新的重开
+        self.forwards.states.remove(&forward.id);
+        let near = self.forwards.near.get_mut(&forward.id);
+        let reopens = near.is_some_and(|near| {
+            let same = same_route(&near.rule, &forward);
+            near.rule = forward.clone();
+            !same
+        });
+        if reopens {
+            let conn = self.app.read(cx).ssh_conn(&self.home);
+            match forward.client {
+                true => self.open_near(&forward, conn, window, cx),
+                false => drop(self.forwards.near.remove(&forward.id)),
+            }
+        }
+        self.close_forward_draft(window, cx);
     }
 
     fn remove_forward(&mut self, forward: &Forward, window: &mut Window, cx: &mut Context<Self>) {
@@ -603,6 +668,7 @@ impl SshPage {
         &self,
         draft: &Draft,
         hosts: &[(String, SharedString)],
+        choices: &[(String, SharedString)],
         cx: &mut Context<Self>,
     ) -> Div {
         let muted = cx.theme().muted_foreground;
@@ -614,7 +680,7 @@ impl SshPage {
         };
         let picked = draft.host.as_deref().and_then(host_name);
         let current = draft.host.clone();
-        let choices = hosts.to_vec();
+        let choices = choices.to_vec();
         let host = Button::new("forward-host")
             .label(picked.unwrap_or_else(|| tr("选择主机").into()))
             .dropdown_caret(true)
@@ -933,8 +999,13 @@ impl SshPage {
     pub(super) fn render_forwards(&self, cx: &mut Context<Self>) -> AnyElement {
         let bg = cx.theme().background;
         let forwards = self.app.read(cx).ssh_forwards(&self.home);
-        let hosts: Vec<(String, SharedString)> = (self.app.read(cx).ssh_hosts(&self.home))
-            .into_iter()
+        let all = self.app.read(cx).ssh_hosts(&self.home);
+        // 能选的：插件连的不经 SSH，转发不了
+        let choices: Vec<(String, SharedString)> = (all.iter())
+            .filter(|host| host.connect.is_none())
+            .map(|host| (host.id.clone(), host.name.clone().into()))
+            .collect();
+        let hosts: Vec<(String, SharedString)> = (all.into_iter())
             .map(|host| (host.id, host.name.into()))
             .collect();
         let on = (forwards.iter())
@@ -956,7 +1027,7 @@ impl SshPage {
                 })),
         );
         let draft = (self.forwards.draft.as_ref())
-            .map(|draft| self.render_forward_draft(draft, &hosts, cx));
+            .map(|draft| self.render_forward_draft(draft, &hosts, &choices, cx));
         let page = v_flex()
             .flex_1()
             .min_w_0()

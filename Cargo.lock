@@ -2688,6 +2688,7 @@ dependencies = [
  "fr-front",
  "fr-term",
  "fr-ui",
+ "futures",
  "gpui-kit",
  "log",
 ]

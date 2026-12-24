@@ -35,7 +35,7 @@ use crate::app_state::AppState;
 use crate::plugin_form::Layout;
 use crate::presets::{color, icon};
 use crate::runner::{self, RunnerEvent, RunnerField};
-use crate::ui;
+use crate::{leave, ui};
 use fr_core::preset_edit::{
     GLYPHS, HomeState, dir_key, home_of, home_state, icon_for, lift_home, same_login,
 };
@@ -47,7 +47,8 @@ const CHROME: f32 = 190.;
 const ASK_AFTER: Duration = Duration::from_millis(350);
 
 /// 存：表单查过了，交出填好的预设。
-pub(crate) type OnSave = Rc<dyn Fn(Preset, &mut Window, &mut App)>;
+/// 存到主机上；没成的回原因。
+pub(crate) type OnSave = Rc<dyn Fn(Preset, &mut App) -> Task<Result<(), String>>>;
 
 pub(crate) struct PresetForm {
     app: Entity<AppState>,
@@ -84,6 +85,9 @@ pub(crate) struct PresetForm {
     /// 现在两个输入框的占位文字（继续、配置目录）：变了才换，换一次输入框重画一次
     hints: [SharedString; 2],
     on_save: OnSave,
+    saving: bool,
+    /// 打开时的样子
+    start: Option<(Preset, Option<Filling>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -121,9 +125,11 @@ impl PresetForm {
                 }
                 RunnerEvent::Entered => this.submit(window, cx),
                 RunnerEvent::Install(plugin) => {
-                    let host = this.machine.clone();
-                    window.close_dialog(cx);
-                    crate::hooks::plugin_intro(&host, plugin, window, cx);
+                    let (host, plugin) = (this.machine.clone(), plugin.clone());
+                    leave::go(this.filling(cx), window, cx, move |window, cx| {
+                        window.close_dialog(cx);
+                        crate::hooks::plugin_intro(&host, &plugin, window, cx);
+                    });
                 }
             }),
             cx.subscribe_in(
@@ -184,8 +190,11 @@ impl PresetForm {
             home_var,
             hints: Default::default(),
             on_save,
+            saving: false,
+            start: None,
             _subscriptions: subscriptions,
         };
+        form.start = Some(form.shape(cx));
         form.inspect_soon(cx);
         form
     }
@@ -229,6 +238,23 @@ impl PresetForm {
             preset.home.clear();
         }
         preset
+    }
+
+    /// 现在填着的，和打开时比（图标跟着程序换的不算）。
+    fn shape(&self, cx: &App) -> (Preset, Option<Filling>) {
+        let mut draft = self.draft(cx);
+        if !self.icon_set {
+            draft.icon.clear();
+        }
+        (draft, self.runner.read(cx).now().cloned())
+    }
+
+    /// 填到哪了，见 [`leave::Leave`]。
+    pub(crate) fn filling(&self, cx: &App) -> leave::Filling {
+        leave::Filling {
+            changed: self.start.as_ref() != Some(&self.shape(cx)),
+            saving: self.saving,
+        }
     }
 
     /// 「运行环境」跟上现在填的命令。
@@ -384,6 +410,9 @@ impl PresetForm {
 
     /// 点「保存」、按 Enter：查一遍，没问题就交出去。
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
         // 焦点还在命令框里：前面写的配置目录先移过去
         self.lift(window, cx);
         let mut preset = self.draft(cx);
@@ -416,7 +445,17 @@ impl PresetForm {
             return;
         }
         preset.runner = picked.unwrap_or_default();
-        (self.on_save.clone())(preset, window, cx);
+        self.saving = true;
+        cx.notify();
+        let asking = (self.on_save.clone())(preset, cx);
+        leave::wait(asking, window, cx, |this, got, window, cx| {
+            this.saving = false;
+            cx.notify();
+            match got {
+                Ok(()) => window.close_dialog(cx),
+                Err(err) => this.problem = Some(err.into()),
+            }
+        });
     }
 
     /// 「程序」那一格：现在算哪家、是不是按命令认的，点开选。

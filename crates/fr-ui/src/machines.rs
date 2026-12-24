@@ -41,6 +41,9 @@ use crate::app_state::{AppState, ConnStatus};
 use crate::mapping::Notice;
 use crate::settings::{Auth, Front, RepoEntry, Settings, Tabs};
 
+/// 告诉等着的那一处存成没有。
+type Told = futures::channel::oneshot::Sender<Result<(), String>>;
+
 /// 2.1 以前存在设置里的主机名单 `old` 交给本机的状态 `store` 要做的改动：名单里已有的照设置里的换
 /// （那时设置里的是准的，每次启动都拿它整表换掉本机 kuaid 记的），没有的加上。跳板机要先在名单
 /// 里，所以一轮一轮地排；排不动了（跳板机不在了、绕成了圈）就把排在前面的那台改为直接连再排，
@@ -854,7 +857,39 @@ impl AppState {
     /// 改电脑 `machine` 保存的东西：先改这边读到的那份（界面马上跟着变），再交给那台电脑；还没连上
     /// 就等连上了再交。断开着改不了：说一声，返回假。
     pub fn apply(&mut self, machine: &str, ops: Vec<Op>, cx: &mut Context<Self>) -> bool {
+        self.apply_told(machine, ops, None, cx)
+    }
+
+    /// 同 [`Self::apply`]，等到那台电脑存成了才算；没成的不弹提示，回原因。
+    pub fn apply_heard(
+        &mut self,
+        machine: &str,
+        ops: Vec<Op>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let live = self.machines.get(machine).is_none_or(|loaded| loaded.live);
+        let (told, heard) = futures::channel::oneshot::channel();
+        // 那台电脑等着的时候移除了、换了，也没有回话
+        let lost = || Err(tr("主机未连接").to_string());
+        if !live {
+            return Task::ready(lost());
+        }
+        self.apply_told(machine, ops, Some(told), cx);
+        cx.background_executor()
+            .spawn(async move { heard.await.unwrap_or_else(|_| lost()) })
+    }
+
+    fn apply_told(
+        &mut self,
+        machine: &str,
+        ops: Vec<Op>,
+        told: Option<Told>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // 不用等的（直接写文件、连上了再交）当存成了
+        let done = |told: Option<Told>| told.map(|told| told.send(Ok(())));
         if ops.is_empty() {
+            done(told);
             return true;
         }
         let name = self.machine_name(machine);
@@ -865,7 +900,11 @@ impl AppState {
                 return false;
             }
             if let Err(err) = loaded.store.apply(&ops, loaded.windows) {
-                cx.emit(Notice::Error(format!("{err:#}").into()));
+                let err = format!("{err:#}");
+                match told {
+                    Some(told) => drop(told.send(Err(err))),
+                    None => cx.emit(Notice::Error(err.into())),
+                }
                 return false;
             }
             cx.notify();
@@ -882,12 +921,14 @@ impl AppState {
             .filter(|conn| conn.is_alive())
             .cloned()
         {
-            Some(conn) => self.send(machine, conn, ops, cx),
+            Some(conn) => self.send(machine, conn, ops, told, cx),
             // 本机的 kuaid 用不了：直接改状态文件
             None if machine == LOCAL && matches!(self.status(LOCAL), ConnStatus::Failed(_)) => {
                 let _ = self.write_local_file(ops, cx);
+                done(told);
             }
             None => {
+                done(told);
                 self.pending
                     .entry(machine.to_string())
                     .or_default()
@@ -901,8 +942,16 @@ impl AppState {
         true
     }
 
-    /// 交给那台电脑；那边做不了（比如工作区刚被别的电脑删了）就说一声，重新读一份。
-    fn send(&mut self, machine: &str, conn: Arc<Connection>, ops: Vec<Op>, cx: &mut Context<Self>) {
+    /// 交给那台电脑；那边做不了（比如工作区刚被别的电脑删了）就说一声（有 `told` 的告诉它），重新
+    /// 读一份。
+    fn send(
+        &mut self,
+        machine: &str,
+        conn: Arc<Connection>,
+        ops: Vec<Op>,
+        told: Option<Told>,
+        cx: &mut Context<Self>,
+    ) {
         let key = machine.to_string();
         // 改了代理：存好以后再问一次常驻进程，代理那一行马上写上就绪没有
         let proxy = ops.iter().any(|op| matches!(op, Op::SetProxy { .. }));
@@ -911,14 +960,24 @@ impl AppState {
             let result = conn.state_apply(ops).await;
             this.update(cx, |this, cx| match result {
                 Ok(store) => {
-                    if this.sent(&key, batch, Some(store), cx) && proxy {
+                    let ours = this.sent(&key, batch, Some(store), cx);
+                    if ours && proxy {
                         this.refresh_daemon(&key, cx);
+                    }
+                    if let Some(told) = told.filter(|_| ours) {
+                        told.send(Ok(())).ok();
                     }
                 }
                 Err(err) => {
                     if this.sent(&key, batch, None, cx) {
-                        let text = tf!("保存失败：{err}", err = format!("{err:#}"));
-                        cx.emit(Notice::Error(text.into()));
+                        let err = format!("{err:#}");
+                        match told {
+                            Some(told) => drop(told.send(Err(err))),
+                            None => {
+                                let text = tf!("保存失败：{err}", err);
+                                cx.emit(Notice::Error(text.into()));
+                            }
+                        }
                         this.reload(&key, cx);
                     }
                 }
@@ -1118,6 +1177,20 @@ impl AppState {
             return false;
         }
         self.apply(machine, vec![Op::SetPresets { presets, default }], cx)
+    }
+
+    /// 同 [`Self::set_presets`]，等到那台电脑存成了才算，没成的回原因。
+    pub(crate) fn set_presets_heard(
+        &mut self,
+        machine: &str,
+        presets: Option<Vec<fr_core::preset::Preset>>,
+        default: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        if !self.presets_writable(machine) {
+            return Task::ready(Err(tr("主机未连接").to_string()));
+        }
+        self.apply_heard(machine, vec![Op::SetPresets { presets, default }], cx)
     }
 
     /// 和一台电脑接上了：先交攒着的改动（和旧设置里它上面的仓库），再订阅它的改动。

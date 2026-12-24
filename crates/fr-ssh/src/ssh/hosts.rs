@@ -2075,14 +2075,14 @@ impl SshPage {
                 .child(label(tr("上级分组")))
                 .child(button)
         };
-        // 跳板机：这台主机上保存的别的主机；没选的沿用上级的
-        let choices: Vec<(String, SharedString)> = hosts
-            .iter()
+        // 跳板机：这台主机上保存的别的主机（插件连的不经 SSH，跳不了）；没选的沿用上级的
+        let choices: Vec<(String, SharedString)> = (hosts.iter())
+            .filter(|host| host.connect.is_none())
             .map(|host| (host.id.clone(), host.name.clone().into()))
             .collect();
         let name_of = |id: &str| -> SharedString {
-            (choices.iter().find(|(other, _)| other == id))
-                .map_or_else(|| id.to_string().into(), |(_, name)| name.clone())
+            (hosts.iter().find(|host| host.id == id))
+                .map_or_else(|| id.to_string().into(), |host| host.name.clone().into())
         };
         let none: SharedString = match form
             .parent

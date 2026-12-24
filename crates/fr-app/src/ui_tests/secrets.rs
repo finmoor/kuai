@@ -124,6 +124,31 @@ async fn 远程页的主机_密码取自来源_存成引用_能清除(cx: &mut T
         .await;
     let left = api(&ui, "ssh.secret.list", json!({}));
     assert_eq!(left["items"], json!([]), "{left}");
+
+    // 点了「保存」还没存完接着改：后改的留着
+    pick(cx, handle, "db/admin").await;
+    in_window(cx, handle, |window, cx| {
+        window.click("host-save", cx);
+        click_label(window, "名称", cx);
+        window.press("ctrl-a", cx);
+        window.input("后改的", cx);
+    });
+    for _ in 0..100 {
+        if refs(&ui).is_object() {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(100)).await;
+    }
+    assert!(refs(&ui).is_object());
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, REF) && ready(window, "host-save")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("host-save", cx));
+    cx.wait_for(handle, WAIT, |window, _| !ready(window, "host-save"))
+        .await;
+    let saved = cx.update(|cx| app.read(cx).ssh_host(LOCAL, &id).unwrap());
+    assert_eq!(saved.name, "后改的");
     ui.finish(cx);
 }
 

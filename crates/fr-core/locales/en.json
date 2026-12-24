@@ -6028,5 +6028,10 @@
   "插件源…": "Plugin sources…",
   "子模块 {path} 有未提交的改动": "Submodule {path} has uncommitted changes",
   "子模块 {path} 中有尚未推送的提交或贮藏": "Submodule {path} has commits or stashes that have not been pushed",
-  "工作树有未提交的改动": "The worktree has uncommitted changes"
+  "工作树有未提交的改动": "The worktree has uncommitted changes",
+  "放弃修改？": "Discard changes?",
+  "正在执行其他插件操作。请稍后重试。": "Another plugin operation is in progress. Try again later.",
+  "此预设已在别处删除。": "This preset was deleted elsewhere.",
+  "{items}已在别处修改，请关闭后重新打开": "{items} changed elsewhere. Close and reopen the task.",
+  "压缩包中的文件只读。": "Files in an archive are read-only."
 }

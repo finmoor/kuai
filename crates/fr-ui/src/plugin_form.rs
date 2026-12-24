@@ -4,7 +4,9 @@
 //! 用的人放一个 [`PluginForm`] 在对话框里，存的时候叫 [`PluginForm::typed`]（交给
 //! [`fr_core::notice::Board::build`]）或 [`PluginForm::submit`]（直接收成值）。
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 use fr_core::form::{self, Field, Values};
@@ -164,6 +166,9 @@ struct Open {
     index: usize,
     found: Option<Result<Vec<OptionItem>, String>>,
     at: Option<usize>,
+    scroll: ScrollHandle,
+    /// 列表放在格子上面、最多多高：照上一帧量的，下面放不下时放到上面
+    room: Rc<Cell<(bool, Pixels)>>,
     _asking: Task<()>,
 }
 
@@ -193,6 +198,8 @@ pub struct PluginForm {
     /// 改过的：内容更新了也不冲掉
     touched: BTreeSet<String>,
     open: Option<Open>,
+    /// 单选的下拉展开着
+    dropped: bool,
     /// 从选项里选的那一项叫什么（格的编号 → 值、名字）：存的是值，名字写在框下面
     named: BTreeMap<String, (String, String)>,
     _subscriptions: Vec<Subscription>,
@@ -200,6 +207,18 @@ pub struct PluginForm {
 
 impl EventEmitter<Changed> for PluginForm {}
 impl EventEmitter<Entered> for PluginForm {}
+
+/// 选项列表最高多高
+const OPTIONS: Pixels = px(212.);
+
+/// 格子在 `field`、窗口高 `height` 时，选项列表放不放到上面，最多多高。
+fn options_room(field: Bounds<Pixels>, height: Pixels) -> (bool, Pixels) {
+    let gap = px(12.);
+    let (above, below) = (field.top() - gap, height - field.bottom() - gap);
+    let up = below < OPTIONS && above > below;
+    let room = if up { above } else { below };
+    (up, room.clamp(px(60.), OPTIONS))
+}
 
 impl PluginForm {
     /// `values`、`set` 是存着的值和已经填了的密码类（见 [`form::public`]）；新填的给空的。
@@ -243,6 +262,7 @@ impl PluginForm {
             paired: false,
             touched: BTreeSet::new(),
             open: None,
+            dropped: false,
             named: BTreeMap::new(),
             _subscriptions: Vec::new(),
         };
@@ -394,7 +414,7 @@ impl PluginForm {
         cx.notify();
     }
 
-    /// 交成了：改过的都清掉，回到插件给的。
+    /// 改过的都清掉，回到打开时的。
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cells = std::mem::take(&mut self.cells);
         self.errors.clear();
@@ -404,6 +424,58 @@ impl PluginForm {
             cx,
         );
         cx.notify();
+    }
+
+    /// 交成了：交出去的几格（`typed`）回到插件给的，交着的时候又改过的留着。
+    pub fn sent(
+        &mut self,
+        typed: &BTreeMap<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.errors.clear();
+        for index in 0..self.cells.len() {
+            let id = self.cells[index].0.id.clone();
+            if !self.touched.contains(&id) || typed.get(&id) != Some(&self.text(index, cx)) {
+                continue;
+            }
+            self.touched.remove(&id);
+            self.named.remove(&id);
+            let (cell, control) = &mut self.cells[index];
+            if let Control::Secret(_, own) = control {
+                *own = Own::Kept;
+            }
+            control.set(&cell.text, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 改过的几格写着什么，不含密码：页面关掉以后再开，用 [`Self::keep`] 放回来。
+    pub fn drafts(&self, cx: &App) -> BTreeMap<String, String> {
+        (self.cells.iter().enumerate())
+            .filter(|(_, (cell, control))| {
+                self.touched.contains(&cell.id) && !matches!(control, Control::Secret(..))
+            })
+            .map(|(index, (cell, _))| (cell.id.clone(), self.text(index, cx)))
+            .filter(|(id, text)| {
+                (self.cells.iter()).any(|(cell, _)| cell.id == *id && cell.text != *text)
+            })
+            .collect()
+    }
+
+    /// 放回 [`Self::drafts`] 记下的：算改过的，内容更新了也不冲掉。
+    pub fn keep(
+        &mut self,
+        drafts: &BTreeMap<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.fill(drafts, window, cx);
+        (self.touched).extend(
+            (self.cells.iter())
+                .map(|(cell, _)| cell.id.clone())
+                .filter(|id| drafts.contains_key(id)),
+        );
     }
 
     fn text(&self, index: usize, cx: &App) -> String {
@@ -428,6 +500,13 @@ impl PluginForm {
         (0..self.cells.len())
             .map(|index| (self.cells[index].0.id.clone(), self.text(index, cx)))
             .collect()
+    }
+
+    /// 有哪一格改得和原来不一样了。
+    pub fn edited(&self, cx: &App) -> bool {
+        (self.cells.iter().enumerate()).any(|(index, (cell, _))| {
+            self.touched.contains(&cell.id) && self.text(index, cx) != cell.text
+        })
     }
 
     /// 写进去（同一件事里又问一遍时，上次填的留着）；密码类的不写。
@@ -460,6 +539,11 @@ impl PluginForm {
     pub fn focus_of(&self, id: &str, cx: &App) -> Option<FocusHandle> {
         let cell = self.cells.iter().find(|(cell, _)| cell.id == id);
         cell.and_then(|(_, control)| control.focus(cx))
+    }
+
+    /// 展开着选项：列表会伸到外面，装着它的弹层这时点外面不收。
+    pub fn spreads(&self) -> bool {
+        self.open.is_some() || self.dropped
     }
 
     /// 有这一格。
@@ -583,6 +667,8 @@ impl PluginForm {
             index,
             found: kept,
             at: None,
+            scroll: ScrollHandle::new(),
+            room: Rc::new(Cell::new((false, OPTIONS))),
             _asking: asking,
         });
         cx.notify();
@@ -634,7 +720,9 @@ impl PluginForm {
         {
             let count = items.len() as isize;
             let at = open.at.map_or(-1, |at| at as isize);
-            open.at = Some(((at + by + count) % count) as usize);
+            let at = ((at + by + count) % count) as usize;
+            open.at = Some(at);
+            open.scroll.scroll_to_item(at);
             cx.notify();
         }
     }
@@ -823,17 +911,25 @@ impl PluginForm {
                     .collect()
             }
         };
-        deferred(
+        let room = open.map(|open| open.room.clone()).unwrap_or_default();
+        let (up, tall) = room.get();
+        let view = cx.entity_id();
+        let list = deferred(
             v_flex()
                 .id("plugin-options")
                 .test_support()
                 .absolute()
                 .left(px(0.))
                 .right(px(0.))
-                .top(relative(1.))
-                .mt(px(4.))
-                .max_h(px(212.))
+                .map(|list| match up {
+                    true => list.bottom(relative(1.)).mb(px(4.)),
+                    false => list.top(relative(1.)).mt(px(4.)),
+                })
+                .max_h(tall)
                 .overflow_y_scroll()
+                .when_some(open.map(|open| &open.scroll), |list, scroll| {
+                    list.track_scroll(scroll)
+                })
                 .occlude()
                 .p(px(4.))
                 .rounded(px(10.))
@@ -848,8 +944,23 @@ impl PluginForm {
                     }
                 })),
         )
-        .with_priority(1)
-        .into_any_element()
+        // 表单多半在弹层、对话框里：低了就画在它们后面
+        .with_priority(gpui_kit::base::POPUP_PRIORITY + 1);
+        let measure = canvas(
+            move |field, window, cx| {
+                let now = options_room(field, window.viewport_size().height);
+                if room.replace(now) != now {
+                    window.defer(cx, move |_, cx| cx.notify(view));
+                }
+            },
+            |_, _, _, _| {},
+        );
+        div()
+            .absolute()
+            .inset_0()
+            .child(measure.absolute().inset_0())
+            .child(list)
+            .into_any_element()
     }
 
     // ---- 密码 ----
@@ -1132,6 +1243,7 @@ impl PluginForm {
                     .map_or(&cell.placeholder, |one| &one.label);
                 let (options, value) = (cell.options.clone(), value.clone());
                 let this = cx.entity().downgrade();
+                let dropped = this.clone();
                 h_flex()
                     .child(
                         Button::new(("plugin-field", index))
@@ -1161,6 +1273,15 @@ impl PluginForm {
                                     );
                                 }
                                 menu
+                            })
+                            .on_open_change(move |open, _, cx| {
+                                let open = *open;
+                                dropped
+                                    .update(cx, |this, cx| {
+                                        this.dropped = open;
+                                        cx.notify();
+                                    })
+                                    .ok();
                             }),
                     )
                     .into_any_element()
@@ -1482,5 +1603,20 @@ impl Render for PluginForm {
             Layout::Page => px(14.),
         };
         v_flex().w_full().gap(gap).children(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bounds, OPTIONS, options_room, point, px, size};
+
+    #[test]
+    fn 选项下面放不下时放到上面() {
+        let at = |top: f32| Bounds::new(point(px(100.), px(top)), size(px(300.), px(24.)));
+        assert_eq!(options_room(at(200.), px(800.)), (false, OPTIONS));
+        assert_eq!(options_room(at(700.), px(800.)), (true, OPTIONS));
+        // 两边都不够：用大的那边
+        assert_eq!(options_room(at(150.), px(350.)), (false, px(164.)));
+        assert_eq!(options_room(at(180.), px(350.)), (true, px(168.)));
     }
 }
