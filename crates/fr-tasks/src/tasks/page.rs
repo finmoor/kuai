@@ -33,9 +33,10 @@ use fr_front::{task_run, tasks as front};
 use fr_term::term_board::{Shown, TermBoard, TermId};
 use fr_term::terminal::{LinkBase, TerminalEvent, TerminalView};
 use fr_ui::app_state::AppState;
+use fr_ui::kinds::{self, Lacks};
 use fr_ui::machines::{LOCAL, machine_of, own_entry};
 use fr_ui::settings::RepoEntry;
-use fr_ui::ui;
+use fr_ui::{runner, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ObservedElement;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -48,7 +49,6 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::kinds::{self, Lacks};
 use super::{TrustKey, host_now, local_now, text};
 
 mod run;
@@ -1863,6 +1863,23 @@ impl TaskPage {
                     )
                 })
         });
+        let place = runner::mark_on(app, machine, task.runner.as_ref()).map(|mark| {
+            let tip = mark.tip.clone();
+            let said = match mark.label.is_empty() {
+                true => mark.name,
+                false => mark.label,
+            };
+            h_flex()
+                .id("task-in")
+                .test_support()
+                .aria_label(tip.clone())
+                .min_w_0()
+                .gap(px(6.))
+                .child(fr_ui::kinds::mark(&mark.mark, 14., muted))
+                .child(div().min_w_0().truncate().child(said))
+                .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+                .into_any_element()
+        });
         let program = front::program_name(&kit, task);
         let chain = task_run::chain(&kit, task, &program);
         let missing = task_run::missing(&kit, task);
@@ -1879,6 +1896,7 @@ impl TaskPage {
                 h_flex()
                     .flex_wrap()
                     .child(cell(tr("位置").into(), location))
+                    .children(place.map(|place| cell(trc("字段", "运行环境").into(), place)))
                     .child(match task.job.is_some() {
                         true => cell(tr("运行内容").into(), preset),
                         false => cell(tr("终端预设").into(), preset),

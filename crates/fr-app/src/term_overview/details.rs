@@ -206,6 +206,36 @@ impl TermOverview {
             .child(Icon::new(icon).size(px(16.)).flex_none().text_color(muted))
     }
 
+    /// 会话在哪种运行环境里：哪种、哪一个。
+    fn place_row(mark: &RunnerMark, cx: &App) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let tip = mark.tip.clone();
+        Self::card_row_bare("details-runner", cx)
+            .cursor_default()
+            .test_support()
+            .aria_label(mark.tip.clone())
+            .child(fr_ui::kinds::mark(&mark.mark, 16., muted))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(150.))
+                    .truncate()
+                    .child(mark.name.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(fr_ui::fonts::mono())
+                    .text_size(ui::text_px(12.))
+                    .text_color(ui::tones(cx).dim)
+                    .child(mark.label.clone()),
+            )
+            .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+            .into_any_element()
+    }
+
     /// 行尾的字（第五版 `.cr .end`）。
     fn card_end(cx: &App) -> Div {
         h_flex()
@@ -287,6 +317,10 @@ impl TermOverview {
                     });
                 }))
         };
+        let shown_row = (self.shown.as_ref())
+            .and_then(|slot| row_in(hub, slot))
+            .cloned();
+        let place = shown_row.as_ref().and_then(|row| self.runner_mark(row, cx));
         let host_row = Self::card_row("details-host", IconName::Monitor, cx)
             .cursor_default()
             .child(div().flex_none().max_w(px(110.)).truncate().child(host))
@@ -424,12 +458,32 @@ impl TermOverview {
                         .child(Self::card_end(cx).child(end)),
                 )
         });
-        // 显示着的会话各组由谁提供（连着对话的才有）
-        let by = (self.shown.as_ref())
-            .and_then(|slot| row_in(hub, slot))
+        // 显示着的会话各组由谁提供（连着对话的才有），运行环境由哪个插件提供
+        let mut by: Vec<(String, String, String)> = (shown_row.as_ref())
             .and_then(|row| row.talk.as_ref())
             .map(|talk| talk.by.clone())
-            .filter(|by| !by.is_empty());
+            .unwrap_or_default()
+            .iter()
+            .map(|one| {
+                let (group, who) = one.shown();
+                let version = match one.builtin {
+                    true => String::new(),
+                    false => one.version.clone(),
+                };
+                (group, who, version)
+            })
+            .collect();
+        if let (Some(row), Some(mark)) = (&shown_row, &place) {
+            let version = self.lacks.update(cx, |lacks, cx| {
+                lacks.version(&row.id.machine, &mark.plugin, cx)
+            });
+            by.push((
+                trc("字段", "运行环境").to_string(),
+                mark.plugin.clone(),
+                version,
+            ));
+        }
+        let by = Some(by).filter(|by| !by.is_empty());
         let providers = by.map(|by| {
             section()
                 .border_t_1()
@@ -442,35 +496,38 @@ impl TermOverview {
                         .text_color(muted)
                         .child(tr("提供方")),
                 )
-                .children(by.iter().enumerate().map(|(at, one)| {
-                    let (group, who) = one.shown();
-                    h_flex()
-                        .id(("details-provider", at))
-                        .h(px(28.))
-                        .px(px(10.))
-                        .gap(px(10.))
-                        .child(div().flex_none().child(group))
-                        .child(
+                .children(
+                    by.into_iter()
+                        .enumerate()
+                        .map(|(at, (group, who, version))| {
                             h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .justify_end()
-                                .gap(px(6.))
-                                .text_size(ui::text_px(12.5))
-                                .text_color(muted)
-                                .child(ui::clipped(("details-by", at), who))
-                                .when(!one.builtin, |row| {
-                                    row.child(
-                                        div()
-                                            .flex_none()
-                                            .font_family(fr_ui::fonts::mono())
-                                            .text_size(ui::text_px(12.))
-                                            .text_color(tones.dim)
-                                            .child(one.version.clone()),
-                                    )
-                                }),
-                        )
-                }))
+                                .id(("details-provider", at))
+                                .h(px(28.))
+                                .px(px(10.))
+                                .gap(px(10.))
+                                .child(div().flex_none().child(group))
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .justify_end()
+                                        .gap(px(6.))
+                                        .text_size(ui::text_px(12.5))
+                                        .text_color(muted)
+                                        .child(ui::clipped(("details-by", at), who))
+                                        .when(!version.is_empty(), |row| {
+                                            row.child(
+                                                div()
+                                                    .flex_none()
+                                                    .font_family(fr_ui::fonts::mono())
+                                                    .text_size(ui::text_px(12.))
+                                                    .text_color(tones.dim)
+                                                    .child(version),
+                                            )
+                                        }),
+                                )
+                        }),
+                )
         });
         // 此仓库的会话（临时会话各在各的目录里，没有「此仓库」）：连正在看的这个一起、照左栏的先后
         // 列，切换会话时各行不挪；正在看的用选中底色，点了不动。只有它自己时不列
@@ -538,7 +595,12 @@ impl TermOverview {
                 let mark = fr_ui::floating::mark(px(16.)).inset(px(-1.));
                 card.relative().shadow_lg().occlude().child(mark)
             })
-            .child(section().child(host_row).child(code_row))
+            .child(
+                section()
+                    .child(host_row)
+                    .children(place.map(|mark| Self::place_row(&mark, cx)))
+                    .child(code_row),
+            )
             .children(git_rows)
             .children((!self.panels.read(cx).is_empty()).then(|| self.panels.clone()))
             .children(providers)

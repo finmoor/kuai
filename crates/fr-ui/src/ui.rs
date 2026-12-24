@@ -679,7 +679,11 @@ pub fn banner(
         .text_color(muted)
         .child(div().flex_none().flex().items_center().child(icon))
         .child(div().flex_none().text_color(fg).child(title.into()))
-        .child(clipped(id, detail).flex_1())
+        .child(
+            (clipped(id, detail.clone()).test_support())
+                .aria_label(detail)
+                .flex_1(),
+        )
 }
 
 /// 临时会话的色块：虚线框。

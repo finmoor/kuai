@@ -154,6 +154,11 @@ struct Store(WeakEntity<AppState>);
 
 impl Global for Store {}
 
+/// 这个程序的 [`AppState`]：手边没有它的地方用。
+pub fn app(cx: &App) -> Option<Entity<AppState>> {
+    cx.try_global::<Store>().and_then(|store| store.0.upgrade())
+}
+
 /// 程序启动时调用一次。
 pub fn init(app: &Entity<AppState>, cx: &mut App) {
     cx.set_global(Store(app.downgrade()));
@@ -1170,6 +1175,7 @@ fn table(
         .child(cmd_col(div()).child(tr("继续上次的对话")))
         .child(div().w(px(36.)).flex_none().child(tr("显示")))
         .child(div().w(px(52.)).flex_none());
+    let runners = crate::runner::on_host(app.read(cx), &machine).runners;
     let rows = presets.iter().enumerate().map(|(index, preset)| {
         let builtin = preset.builtin();
         let drag = DragPreset {
@@ -1302,6 +1308,25 @@ fn table(
                             .text_xs()
                             .text_color(muted)
                     }))
+                    // 在运行环境里的：哪一个
+                    .children(runners.mark(preset.runner.as_ref()).map(|mark| {
+                        let tip = mark.tip.clone();
+                        let said = match mark.label.is_empty() {
+                            true => mark.name,
+                            false => mark.label,
+                        };
+                        h_flex()
+                            .id(("preset-in", index))
+                            .test_support()
+                            .aria_label(tip.clone())
+                            .pl(px(24.))
+                            .gap(px(5.))
+                            .text_xs()
+                            .text_color(muted)
+                            .child(crate::kinds::mark(&mark.mark, 12., muted))
+                            .child(div().min_w_0().truncate().child(said))
+                            .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+                    }))
                     // 还出现在哪些右键菜单里：「显示」只管新建终端的菜单，关着也照样在右键菜单里
                     .when(!preset.places.is_empty(), |name| {
                         let places: Vec<&str> =
@@ -1419,7 +1444,7 @@ fn table(
 /// 新加一个。
 fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Window, cx: &mut App) {
     ui::cancel_pending_tip(window, cx);
-    let Some(app) = cx.try_global::<Store>().and_then(|store| store.0.upgrade()) else {
+    let Some(app) = app(cx) else {
         return;
     };
     let base = existing.unwrap_or(Preset {
@@ -1464,6 +1489,7 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
             name.focus_handle(cx).focus(window, cx);
         }
         let (ok, enter) = (form.clone(), form.clone());
+        let refused = form.read(cx).refused(cx);
         dialog
             .title(title.clone())
             .w(px(560.))
@@ -1472,6 +1498,7 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
                 false
             })
             .child(form.clone())
+            .children(form.read(cx).render_problem(cx))
             .footer(
                 DialogFooter::new()
                     .child(
@@ -1479,9 +1506,16 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
-                    .child(Button::new("ok").primary().label(tr("保存")).on_click(
-                        move |_, window, cx| ok.update(cx, |form, cx| form.submit(window, cx)),
-                    )),
+                    .child(
+                        Button::new("ok")
+                            .primary()
+                            .label(tr("保存"))
+                            .disabled(refused.is_some())
+                            .when_some(refused, |button, why| button.tooltip(why))
+                            .on_click(move |_, window, cx| {
+                                ok.update(cx, |form, cx| form.submit(window, cx))
+                            }),
+                    ),
             )
     });
 }

@@ -274,7 +274,7 @@ async fn 用着的插件停用了_写出来_存着的不动_能启用(cx: &mut T
         window.click(("task-page", 2usize), cx)
     });
     wait(handle, cx, |window, _| {
-        ready(window, "task-mend step git-publish/publish")
+        ready(window, "mend step git-publish/publish")
     })
     .await;
     in_window(cx, handle, |window, cx| {

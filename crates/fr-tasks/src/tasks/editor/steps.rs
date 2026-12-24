@@ -6,7 +6,7 @@ use fr_core::steps::{self, When};
 use fr_front::form::FormCell;
 use fr_front::task_edit::{Filling, KindChoice, Kit, StepRow, steps_text};
 use fr_ui::plugin_form::{Changed, Fit, Layout, PluginForm, Source};
-use fr_ui::{fonts, ui};
+use fr_ui::{fonts, kinds, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -15,7 +15,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{TaskEditor, fixed};
-use crate::tasks::kinds;
 
 /// 一步、一种任务填到哪了。
 pub(super) struct Fill {

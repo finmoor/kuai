@@ -92,9 +92,12 @@ impl TermOverview {
         (self.chat.as_ref()).is_some_and(|chat| self.shown.as_ref() == Some(&chat.slot))
     }
 
-    /// 右边的对话输入框里的字（界面测试核对用）。
+    /// 右边的对话输入框、新建会话页里的字（界面测试核对用）。
     #[cfg(test)]
     pub(crate) fn typed(&self, cx: &App) -> String {
+        if let Some(composer) = &self.composer {
+            return composer.read(cx).typed(cx);
+        }
         (self.chat.as_ref())
             .map(|chat| chat.view.read(cx).typed(cx))
             .unwrap_or_default()

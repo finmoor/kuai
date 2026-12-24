@@ -16,7 +16,6 @@
 pub mod alerts;
 pub mod daemon;
 pub mod editor;
-mod kinds;
 pub(crate) mod logon;
 pub mod page;
 pub(crate) mod text;

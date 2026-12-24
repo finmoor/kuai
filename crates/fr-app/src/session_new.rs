@@ -19,12 +19,15 @@ use fr_core::agent::{Caps, Model};
 use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::protocol::TermLaunch;
+use fr_core::runners::Picked;
 use fr_core::task::{self, Confirm, EFFORTS};
 use fr_core::tf;
 use fr_tasks::tasks::Models;
 use fr_ui::app_state::AppState;
+use fr_ui::plugin_form::Layout;
 use fr_ui::presets::{self, Preset, Start};
 use fr_ui::presets::{effort_levels, program_name};
+use fr_ui::runner::{self, RunnerField};
 use fr_ui::settings::RepoEntry;
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
@@ -40,6 +43,8 @@ use crate::workspace::scope;
 
 #[path = "session_place.rs"]
 mod place;
+#[path = "session_runner.rs"]
+mod session_runner;
 pub use place::Place;
 use place::Spot;
 
@@ -190,6 +195,9 @@ pub struct NewSession {
     branch: Entity<InputState>,
     branch_default: String,
     base: fr_core::tasks::WorktreeBase,
+    /// 运行环境（见 `session_runner.rs`），它的弹层开着
+    runner: Entity<RunnerField>,
+    runner_open: bool,
     /// 读到的仓库的工作树（哪个仓库的）
     trees: Option<(RepoEntry, Vec<fr_core::worktree::Row>)>,
     focus: FocusHandle,
@@ -269,8 +277,14 @@ impl NewSession {
         let branch_default = place::default_branch();
         let branch = place::branch_input(&branch_default, window, cx);
         let focus = cx.focus_handle();
+        let runner = {
+            let (app, boxes) = (app.clone(), form.boxes.clone());
+            cx.new(|cx| RunnerField::new(app, &machine, Layout::Above, None, cx).remembered(boxes))
+        };
         let subscriptions =
             vec![
+                cx.subscribe_in(&runner, window, Self::runner_event),
+                cx.observe(&runner, |_, _, cx| cx.notify()),
                 cx.subscribe(&model_query, |_, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
                         cx.notify();
@@ -323,10 +337,18 @@ impl NewSession {
             branch,
             branch_default,
             base: fr_core::tasks::WorktreeBase::Head,
+            runner,
+            runner_open: false,
             trees: None,
             focus,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// 写了的话（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn typed(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
     }
 
     /// 仓库的分支从哪里读（会话页给）。
@@ -404,7 +426,7 @@ impl NewSession {
 
     /// 这次开成对话会话：想开对话、程序能开。
     fn chat_on(&self, cx: &App) -> bool {
-        self.chat && self.agent(cx).is_some()
+        self.chat && self.no_chat(cx).is_none()
     }
 
     /// 终端：这个程序的模型、思考深度能不能在交互会话里指定（[`Program::term_model`]；OpenCode 指定
@@ -444,6 +466,11 @@ impl NewSession {
         if self.preset == id {
             return;
         }
+        let next = (id.as_ref()).and_then(|id| {
+            let all = presets::all(&self.target(), cx);
+            all.into_iter().find(|preset| preset.id == *id)
+        });
+        self.keep_runner(next.as_ref(), cx);
         self.preset = id;
         self.menu.hide();
         // 换了程序再读一次模型列表（上次失败的也借此重试）
@@ -616,8 +643,11 @@ impl NewSession {
     // ---------- 开始 ----------
 
     /// 回车、点发送键。
-    fn begin(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let preset = self.chosen(cx);
+        let Ok(runner) = self.runner_picked(preset.as_ref(), window, cx) else {
+            return;
+        };
         let text = match self.takes_text(cx) {
             true => self.input.read(cx).value().trim().to_string(),
             false => String::new(),
@@ -632,7 +662,8 @@ impl NewSession {
                 Some(ChatBegin {
                     agent,
                     command: preset.chat_command(),
-                    runner: preset.chat_runner(),
+                    // 总是写明：主机按命令找预设，两个预设的命令一样时会认错
+                    runner: Some(runner.clone().unwrap_or_else(Picked::none)),
                     model,
                     effort,
                     tier: self.chat_tier_used(cx),
@@ -654,6 +685,7 @@ impl NewSession {
                     task::compose(&preset.run(), program, model, effort, Confirm::default());
                 let start = Start {
                     command: launch.command.clone(),
+                    runner,
                     ..Start::of(preset)
                 };
                 let repo_vars = presets::repo_vars_in(&launch.command);
@@ -695,6 +727,7 @@ impl NewSession {
         let chat_models = (self.chat_model.clone(), self.chat_effort.clone());
         let chat_tier = self.chat_tier.clone();
         let chat_mode = self.chat_mode.clone();
+        let boxes = self.runner.read(cx).boxes();
         let remember = |map: &mut std::collections::BTreeMap<String, (String, String)>,
                         id: &str,
                         pair: (String, String)| {
@@ -710,6 +743,7 @@ impl NewSession {
                 form.repo_entry = repo.clone();
                 form.preset = Some(id.clone().unwrap_or_default());
                 form.terminal = !chat;
+                form.boxes = boxes;
                 if let Some(id) = &id {
                     remember(&mut form.models, id, models);
                     remember(&mut form.chat_models, id, chat_models);
@@ -907,10 +941,7 @@ impl NewSession {
         let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
         let lift = ui::tones(cx).lift;
         let chat_on = self.chat_on(cx);
-        let why_not = self
-            .agent(cx)
-            .is_none()
-            .then(|| tr("此程序只能在终端中运行"));
+        let why_not = self.no_chat(cx);
         let item =
             |id: &'static str, icon: IconName, label: &'static str, on: bool, enabled: bool| {
                 // `label` 已经翻译过
@@ -937,8 +968,8 @@ impl NewSession {
             chat_on,
             why_not.is_none(),
         )
-        .when_some(why_not, |el, why| {
-            el.tooltip(move |window, cx| ui::tip(why, window, cx))
+        .when_some(why_not.clone(), |el, why| {
+            el.tooltip(move |window, cx| ui::tip(why.clone(), window, cx))
         })
         .when(why_not.is_none(), |el| {
             el.on_click(cx.listener(|this, _, window, cx| this.set_chat(true, window, cx)))
@@ -1178,6 +1209,7 @@ impl NewSession {
                 // 高度、边距各自带着：「在哪里工作」那块悬停时铺底色，要和字对齐
                 h_flex().min_w_0().text_color(muted).child(tail)
             }))
+            .children(self.render_runner(cx))
             .into_any_element()
     }
 }
@@ -1218,6 +1250,7 @@ impl MenuHost for NewSession {
 
 impl Render for NewSession {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_runner(window, cx);
         self.sync_models(cx);
         self.sync_caps(cx);
         self.sync_placeholder(window, cx);
@@ -1249,6 +1282,7 @@ impl Render for NewSession {
                 .w_full()
                 .p_0()
                 .text_size(fonts::chat_px(15.))
+                .aria_label(self.placeholder.clone().unwrap_or_default())
                 .on_paste({
                     let view = view.clone();
                     move |item, _, cx| {
@@ -1463,6 +1497,7 @@ fn pick3(
             .text_color(ui::tones(cx).dim)
             .child(tr("终端"))
     };
+    let marks = runner::on_host(this.app.read(cx), &this.target()).runners;
     let mut programs = v_flex()
         .id("new-pick-programs")
         .p(px(6.))
@@ -1472,8 +1507,13 @@ fn pick3(
         let color = presets::color(&preset.icon, preset.hue, cx);
         let chats = preset.chat_program(&host).is_some();
         let on = now.as_ref() == Some(&preset.id);
+        // 选着运行环境：命令放不进去的不能选
+        let bound = this.bound(preset, cx);
+        let inside = marks.mark(preset.runner.as_ref());
         programs = programs.child(
-            picker::row(("new-pick-program", index), true, on, cx)
+            picker::row(("new-pick-program", index), bound.is_none(), on, cx)
+                .test_support()
+                .aria_label(program_name(preset, chat_on))
                 .child(presets::icon(&preset.icon).size(px(13.)).text_color(color))
                 .child(
                     div()
@@ -1481,12 +1521,27 @@ fn pick3(
                         .truncate()
                         .child(program_name(preset, chat_on)),
                 )
-                .when(!chats, |el| el.child(terminal_tag(cx)))
+                .when_some(inside, |el, mark| {
+                    el.child(div().ml_auto().child(runner::icon(
+                        ("new-pick-runner", index),
+                        &mark,
+                        cx,
+                    )))
+                })
+                .when(!chats, |el| {
+                    el.child(terminal_tag(cx).when(preset.runner.is_some(), |tag| tag.ml(px(2.))))
+                })
                 // 有「终端」两个字时勾跟在它后面
                 .when(on, |el| {
-                    el.child(picker::check(cx).when(!chats, |check| check.ml(px(2.))))
+                    let after = !chats || preset.runner.is_some();
+                    el.child(picker::check(cx).when(after, |check| check.ml(px(2.))))
                 })
-                .on_click(pick_preset(Some(preset.id.clone()))),
+                .when_some(bound.clone(), |el, why| {
+                    el.tooltip(move |window, cx| ui::tip(why.clone(), window, cx))
+                })
+                .when(bound.is_none(), |el| {
+                    el.on_click(pick_preset(Some(preset.id.clone())))
+                }),
         );
     }
     // 只开 shell

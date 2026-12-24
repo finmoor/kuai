@@ -423,6 +423,7 @@ impl TermOverview {
                     .text_color(dim)
                     .child(repo.clone()),
             )
+            .children(self.runner_icon(("hub-pinned-in", index), row, cx))
             .child(self.status_badge(row, cx));
         let tall = self.last_line(row, cx).is_some();
         let outer = Self::row_shell(("hub-pinned-term", index), on, tall, cx).pl(px(10.));
@@ -438,6 +439,16 @@ impl TermOverview {
             .children(self.aim_line(Spot::Pinned, &slot, cx))
             .context_menu(term_menu(cx.entity().downgrade(), slot, true))
             .into_any_element()
+    }
+
+    /// 会话在哪种运行环境里；在主机上运行的没有。
+    pub(super) fn runner_mark(&self, row: &Row, cx: &App) -> Option<RunnerMark> {
+        let picked = row.start.as_ref().and_then(|start| start.runner.as_ref());
+        runner::mark_on(self.app.read(cx), &row.id.machine, picked)
+    }
+
+    fn runner_icon(&self, id: (&'static str, usize), row: &Row, cx: &App) -> Option<AnyElement> {
+        Some(runner::icon(id, &self.runner_mark(row, cx)?, cx))
     }
 
     /// 仓库下面的一个会话（第五版 `.fr`）：和仓库名对齐缩进，固定着的带图钉；鼠标移上去行尾换成
@@ -484,6 +495,7 @@ impl TermOverview {
                     .flex_none()
                     .text_color(dim)
             }))
+            .children(self.runner_icon(("hub-term-in", index), row, cx))
             .child(self.status_badge(row, cx));
         let tall = self.last_line(row, cx).is_some();
         let outer = Self::row_shell(("hub-term", index), on, tall, cx).pl(px(INDENT));

@@ -75,9 +75,8 @@ async fn 没起来的对话写明原因_切到终端再回来_装好以后重新
     until(cx, handle, "写着没起来和原因", |window, _| {
         // 第二行是 shell 说的原因
         let said = label(window, "chat-live-start");
-        (said.split_once('\n')).is_some_and(|(title, why)| {
-            title == "Claude 启动失败" && !why.is_empty()
-        })
+        (said.split_once('\n'))
+            .is_some_and(|(title, why)| title == "Claude 启动失败" && !why.is_empty())
     })
     .await;
     // 左栏：正看着，不算要人处理，一直标着「启动失败」

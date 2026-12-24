@@ -364,6 +364,8 @@ pub struct TerminalView {
     wait_tick: Option<Task<()>>,
     /// 休眠的终端没接上：展开着程序报的（见 [`asleep`]）
     asleep_output: bool,
+    /// 休眠着、运行环境的插件不在了：横幅上写缺什么（见 [`asleep`]）
+    lacks: Option<(Entity<fr_ui::kinds::Lacks>, Subscription)>,
     /// 休眠的横幅由外面那一层画在画面上方（会话页，见 [`Self::banner_outside`]），这里不画
     banner_outside: bool,
     /// 休眠着、没在恢复：敲的字不送出（点「继续」才恢复，见 [`asleep`]）。每帧画的时候更新
@@ -675,6 +677,7 @@ impl TerminalView {
             run_name: String::new(),
             wait_tick: None,
             asleep_output: false,
+            lacks: None,
             banner_outside: false,
             dormant: Cell::new(false),
             blocked: Cell::new(false),

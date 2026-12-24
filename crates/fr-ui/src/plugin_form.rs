@@ -39,6 +39,8 @@ pub struct Entered;
 
 /// 名字那一列的宽（[`Layout::Beside`]）
 pub const LABEL: f32 = 146.;
+/// 窗口宽过这么多才两格一行（[`PluginForm::paired`]，同网页）
+const PAIRED: f32 = 760.;
 /// 打字停了这么久才去问选项
 const TYPING: Duration = Duration::from_millis(250);
 
@@ -184,6 +186,10 @@ pub struct PluginForm {
     spread: bool,
     /// 高级选项不在这里画（[`Self::more`]）
     apart: bool,
+    /// 头一格不在这里画（[`Self::lead`]）
+    led: bool,
+    /// 两格一行（[`Self::paired`]）
+    paired: bool,
     /// 改过的：内容更新了也不冲掉
     touched: BTreeSet<String>,
     open: Option<Open>,
@@ -233,6 +239,8 @@ impl PluginForm {
             errors: BTreeMap::new(),
             spread: false,
             apart: false,
+            led: false,
+            paired: false,
             touched: BTreeSet::new(),
             open: None,
             named: BTreeMap::new(),
@@ -286,6 +294,30 @@ impl PluginForm {
             .filter(|index| self.cells[*index].0.advanced)
             .collect();
         self.render_page(&list, cx)
+    }
+
+    /// 头一格（不算高级选项）由用它的那边放在别处。
+    pub fn led(mut self) -> Self {
+        self.led = true;
+        self
+    }
+
+    /// 头一格（见 [`Self::led`]）。
+    pub fn lead(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let index = (self.cells.iter()).position(|(cell, _)| !cell.advanced)?;
+        Some(self.render_cell(index, true, cx).into_any_element())
+    }
+
+    /// 两格一行；窗口窄时一格一行。
+    pub fn paired(mut self) -> Self {
+        self.paired = true;
+        self
+    }
+
+    /// 除了头一格还有没有要画的（见 [`Self::led`]）。
+    pub fn has_rest(&self) -> bool {
+        let lead = (self.cells.iter()).any(|(cell, _)| !cell.advanced);
+        self.cells.len() > usize::from(lead)
     }
 
     fn build(&mut self, cells: Vec<FormCell>, window: &mut Window, cx: &mut Context<Self>) {
@@ -424,9 +456,19 @@ impl PluginForm {
         (self.cells.iter()).find_map(|(_, control)| control.focus(cx))
     }
 
+    /// 光标放进 `id` 那一格。
+    pub fn focus_of(&self, id: &str, cx: &App) -> Option<FocusHandle> {
+        let cell = self.cells.iter().find(|(cell, _)| cell.id == id);
+        cell.and_then(|(_, control)| control.focus(cx))
+    }
+
     /// 有这一格。
     pub fn has(&self, id: &str) -> bool {
         self.cells.iter().any(|(cell, _)| cell.id == id)
+    }
+
+    pub fn errors(&self) -> &BTreeMap<String, String> {
+        &self.errors
     }
 
     /// 哪几格不对：写在那一格下面，改了那一格就收掉。
@@ -1042,7 +1084,11 @@ impl PluginForm {
             Control::Typed(input) => div()
                 .id(("plugin-field", index))
                 .test_support()
-                .child(Input::new(input).when(small, |input| input.small()))
+                .child(
+                    Input::new(input)
+                        .aria_label(cell.label.clone())
+                        .when(small, |input| input.small()),
+                )
                 .into_any_element(),
             Control::Long(input) => div()
                 .id(("plugin-field", index))
@@ -1340,9 +1386,13 @@ fn row_in(width: f32, label: &str, required: bool, control: impl IntoElement, cx
 }
 
 impl Render for PluginForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (mut more, plain): (Vec<usize>, Vec<usize>) =
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pairs = self.paired && window.viewport_size().width > px(PAIRED);
+        let (mut more, mut plain): (Vec<usize>, Vec<usize>) =
             (0..self.cells.len()).partition(|index| self.cells[*index].0.advanced);
+        if self.led && !plain.is_empty() {
+            plain.remove(0);
+        }
         if self.apart {
             more.clear();
         }
@@ -1353,6 +1403,19 @@ impl Render for PluginForm {
         let some = |list: Vec<usize>, cx: &mut Context<Self>| -> Vec<AnyElement> {
             match page {
                 true => self.render_page(&list, cx),
+                false if pairs && list.len() > 1 => (list.chunks(2))
+                    .map(|pair| {
+                        let cells = (pair.iter())
+                            .map(|index| self.render_cell(*index, true, cx).flex_1().min_w_0());
+                        h_flex()
+                            .items_start()
+                            .gap(px(16.))
+                            .children(cells)
+                            // 单着的那一格也只占一半
+                            .when(pair.len() < 2, |row| row.child(div().flex_1()))
+                            .into_any_element()
+                    })
+                    .collect(),
                 false => (list.into_iter())
                     .map(|index| self.render_cell(index, true, cx).into_any_element())
                     .collect(),

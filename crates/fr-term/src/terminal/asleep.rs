@@ -9,10 +9,11 @@
 use fr_core::i18n::tr;
 use fr_core::protocol::{CAP_TERM_WAKE, SleepReason, TermSlept};
 use fr_core::tf;
-use fr_ui::ui;
+use fr_ui::kinds::Lacks;
+use fr_ui::{runner, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -119,8 +120,33 @@ impl TerminalView {
         )
     }
 
+    /// 它的运行环境不在了（插件停用、没装）：接不回去，写缺什么、怎么办。
+    fn runner_gone(&mut self, cx: &mut Context<Self>) -> Option<runner::Gone> {
+        let id = self.board_id()?;
+        let board = cx.try_global::<crate::term_board::BoardHandle>()?.0.clone();
+        let picked = (board.read(cx).start_of(&id))
+            .and_then(|start| start.runner.clone())
+            .filter(|picked| !picked.runner.is_empty())?;
+        if self.lacks.is_none() {
+            let app = fr_ui::presets::app(cx)?;
+            let lacks = cx.new(|_| Lacks::new(app));
+            let watch = cx.observe(&lacks, |_, _, cx| cx.notify());
+            self.lacks = Some((lacks, watch));
+        }
+        let (lacks, _) = self.lacks.as_ref()?;
+        runner::gone(&lacks.clone(), &id.machine, Some(&picked), cx)
+    }
+
     /// 横幅：休眠着（「继续」）、恢复中、没接上（「查看输出」「重试」）。
     fn sleep_banner(&mut self, slept: &TermSlept, cx: &mut Context<Self>) -> AnyElement {
+        let gone = match slept.waking {
+            true => None,
+            false => self.runner_gone(cx),
+        };
+        let (lost, mend) = match gone {
+            Some(gone) => (gone.text, gone.mend),
+            None => (String::new(), None),
+        };
         let theme = cx.theme();
         let (fg, border, warning) = (theme.foreground, theme.border, theme.warning);
         let icon = |name: IconName| Icon::new(name).size(px(14.));
@@ -155,10 +181,13 @@ impl TerminalView {
                                 cx.notify();
                             })),
                     )
+                    .children(mend)
                     .child(
                         Button::new("asleep-retry")
                             .small()
                             .primary()
+                            .disabled(!lost.is_empty())
+                            .when(!lost.is_empty(), |button| button.tooltip(lost.clone()))
                             .label(tr("重试"))
                             .on_click(cx.listener(|this, _, _, cx| this.wake(true, cx))),
                     );
@@ -198,6 +227,14 @@ impl TerminalView {
                     ),
                     (_, None) => tf!("· {when} 休眠", when),
                 };
+                let detail = match lost.is_empty() {
+                    true => detail,
+                    false => format!("· {lost} {detail}"),
+                };
+                let tip = match lost.is_empty() {
+                    true => tr("恢复会话").to_string(),
+                    false => lost.clone(),
+                };
                 ui::banner(
                     "asleep-detail",
                     icon(IconName::Moon),
@@ -205,12 +242,14 @@ impl TerminalView {
                     detail,
                     cx,
                 )
+                .children(mend)
                 .child(
                     Button::new("asleep-continue")
                         .small()
                         .primary()
                         .label(tr("继续"))
-                        .tooltip(tr("恢复会话"))
+                        .disabled(!lost.is_empty())
+                        .tooltip(tip)
                         .on_click(cx.listener(|this, _, _, cx| this.wake(false, cx))),
                 )
                 .into_any_element()

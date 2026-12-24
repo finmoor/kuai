@@ -1,24 +1,30 @@
-//! 步骤、任务种类在编辑框、详情、一次运行里共用的两样：图标，插件不在时写什么、能怎么办。
+//! 插件带来的步骤、任务种类、运行环境在各处共用的两样：图标，插件不在时写什么、能怎么办。
+
+use std::rc::Rc;
 
 use fr_core::tf;
 use fr_front::remote::{RemoteLack, lacking};
 use fr_front::task_edit::KindMark;
-use fr_ui::app_state::AppState;
-use fr_ui::plugin_host::HostPlugins;
-use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::app_state::AppState;
+use crate::plugin_host::HostPlugins;
+use crate::ui;
+
 /// [`KindMark`] 画成图标。
-pub(super) fn mark(mark: &KindMark, size: f32, color: Hsla) -> AnyElement {
+pub fn mark(mark: &KindMark, size: f32, color: Hsla) -> AnyElement {
     let icon = match mark.name.as_str() {
         "" => return ui::plugin_mark(&mark.svg, size, color),
         "bolt" => IconName::Zap,
         "prompt" => IconName::Terminal,
         "gitBranch" => IconName::GitBranch,
         "circleCheck" => IconName::CircleCheck,
+        "monitor" => IconName::Monitor,
+        "container" => IconName::Container,
         _ => IconName::Unplug,
     };
     (Icon::new(icon).size(px(size)).flex_none())
@@ -27,19 +33,19 @@ pub(super) fn mark(mark: &KindMark, size: f32, color: Hsla) -> AnyElement {
 }
 
 /// 一台主机上装着的插件：用着的那一样不在了，才去读。
-pub(super) struct Lacks {
+pub struct Lacks {
     app: Entity<AppState>,
     list: Option<(String, Entity<HostPlugins>, Subscription)>,
 }
 
 impl Lacks {
-    pub(super) fn new(app: Entity<AppState>) -> Self {
+    pub fn new(app: Entity<AppState>) -> Self {
         Self { app, list: None }
     }
 
-    /// 主机 `host` 上缺插件 `plugin` 的那一样（`kind` 是 `step`、`job`，`id` 是「插件/编号」）写什么、能怎么办。
-    /// 列表还没读到时不给按钮：没装还是停用了还不知道。
-    pub(super) fn look(
+    /// 主机 `host` 上缺插件 `plugin` 的那一样（`kind` 是 `step`、`job`、`runner`，`id` 是「插件/编号」）写什么、
+    /// 能怎么办。列表还没读到时不给按钮：没装还是停用了还不知道。
+    pub fn look(
         &mut self,
         host: &str,
         kind: &str,
@@ -47,31 +53,110 @@ impl Lacks {
         id: &str,
         cx: &mut Context<Self>,
     ) -> RemoteLack {
-        let list = match &self.list {
-            Some((of, list, _)) if of == host => list.clone(),
-            _ => {
-                let list = HostPlugins::of(&self.app, host, cx);
-                let watch = cx.observe(&list, |_, _, cx| cx.notify());
-                // 别处早就读过的那一份可能旧了
-                let load = list.clone();
-                cx.defer(move |cx| load.update(cx, |list, cx| list.load(cx)));
-                self.list = Some((host.to_string(), list.clone(), watch));
-                list
-            }
-        };
-        let known = (list.read(cx).plugins()).map(|plugins| lacking(plugins, kind, plugin, id));
-        known
-            .filter(|lack| !lack.text.is_empty())
+        self.known(host, kind, plugin, id, cx)
             .unwrap_or_else(|| RemoteLack {
                 text: tf!("需要插件「{name}」", name = plugin),
                 ..RemoteLack::default()
             })
     }
 
+    /// 同 [`Self::look`]，在的、列表还没读到的是 None。
+    pub fn known(
+        &mut self,
+        host: &str,
+        kind: &str,
+        plugin: &str,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<RemoteLack> {
+        (self.list(host, cx).read(cx).plugins())
+            .map(|plugins| lacking(plugins, kind, plugin, id))
+            .filter(|lack| !lack.text.is_empty())
+    }
+
+    /// 主机 `host` 上插件 `plugin` 的版本；没装、列表还没读到的是空的。
+    pub fn version(&mut self, host: &str, plugin: &str, cx: &mut Context<Self>) -> String {
+        let list = self.list(host, cx);
+        (list.read(cx).row(plugin)).map_or_else(String::new, |row| row.version.clone())
+    }
+
+    fn list(&mut self, host: &str, cx: &mut Context<Self>) -> Entity<HostPlugins> {
+        if let Some((of, list, _)) = &self.list
+            && of == host
+        {
+            return list.clone();
+        }
+        let list = HostPlugins::of(&self.app, host, cx);
+        let watch = cx.observe(&list, |_, _, cx| cx.notify());
+        // 别处早就读过的那一份可能旧了
+        let load = list.clone();
+        cx.defer(move |cx| load.update(cx, |list, cx| list.load(cx)));
+        self.list = Some((host.to_string(), list.clone(), watch));
+        list
+    }
+
     /// 「启用插件」。
-    pub(super) fn enable(&self, plugin: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn enable(&self, plugin: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((_, list, _)) = &self.list {
             (list.clone()).update(cx, |list, cx| list.enable_dialog(plugin, window, cx));
         }
     }
+}
+
+/// 点了「安装插件…」：去插件库里它那一页。
+pub type OnInstall = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// 插件不在了的那一样：缺什么，和去处理的按钮。`kind`、`plugin`、`id` 同 [`Lacks::look`]；`size` 是字号。
+#[allow(clippy::too_many_arguments)]
+pub fn lack_row(
+    lacks: &Entity<Lacks>,
+    host: &str,
+    kind: &str,
+    plugin: &str,
+    id: &str,
+    size: f32,
+    install: OnInstall,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    let lack = lacks.update(cx, |lacks, cx| lacks.look(host, kind, plugin, id, cx));
+    let name = format!("{kind} {id}");
+    let mend = mend_button(lacks, &lack, &name, plugin, install);
+    let text = ui::clipped(
+        SharedString::from(format!("lack {name}")),
+        lack.text.clone(),
+    )
+    .test_support()
+    .aria_label(lack.text)
+    .flex_1()
+    .text_size(ui::text_px(size))
+    .text_color(cx.theme().warning);
+    std::iter::once(text.into_any_element())
+        .chain(mend.map(|button| button.into_any_element()))
+        .collect()
+}
+
+/// 「启用插件」「安装插件…」；不能办的、列表还没读到的没有。`name` 是「种类 插件/编号」。
+pub fn mend_button(
+    lacks: &Entity<Lacks>,
+    lack: &RemoteLack,
+    name: &str,
+    plugin: &str,
+    install: OnInstall,
+) -> Option<Button> {
+    let (lacks, plugin) = (lacks.clone(), plugin.to_string());
+    let enable = match lack.action.as_str() {
+        "" => return None,
+        action => action != "install",
+    };
+    Some(
+        Button::new(SharedString::from(format!("mend {name}")))
+            .small()
+            .outline()
+            .flex_none()
+            .label(lack.button.clone())
+            .on_click(move |_, window, cx| match enable {
+                true => lacks.update(cx, |lacks, cx| lacks.enable(&plugin, window, cx)),
+                false => install(window, cx),
+            }),
+    )
 }
