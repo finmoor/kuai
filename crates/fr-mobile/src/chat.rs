@@ -40,7 +40,7 @@ pub trait ChatListener: Send + Sync {
     fn phase_changed(&self, phase: TermPhase);
     /// 发送、回答没成功：一句话。`swap`：换个提供方可能就行，给「更换提供方」
     fn failed(&self, message: String, swap: bool);
-    /// 第 `turn` 次交出去的话（[`ChatHandle::send`]）主机收下了
+    /// 第 `turn` 次交出去的（[`ChatHandle::send`]、[`ChatHandle::answer`]）主机收下了
     fn taken(&self, turn: u32);
     /// 第 `turn` 次交出去的没成：文字、图片退回输入框。`message`、`swap` 同 [`Self::failed`]。会话页已经关掉
     /// 的也会来
@@ -75,7 +75,7 @@ struct Open {
     info: Option<ChatInfo>,
     /// 只看的对话问主机用的连接（[`Shared::link_as`]）：更早的也经它再取
     transcript: Option<Arc<Connection>>,
-    /// 只看的对话（[`Shared::read`]）怎么读
+    /// 只看的对话（[`Shared::want`]）怎么读
     still: Option<Still>,
     /// 「在此对话中搜索」开着
     find: Option<Finding>,
@@ -83,10 +83,10 @@ struct Open {
 
 /// 只看的对话：哪家的，怎么指它。
 #[derive(Clone)]
-struct Still {
-    agent: Program,
+pub(crate) struct Still {
+    pub agent: Program,
     /// 外部对话：指它的那个（[`fr_front::talks::Outside::reference`]），别的没有
-    reference: Option<serde_json::Value>,
+    pub reference: Option<serde_json::Value>,
 }
 
 /// 「在此对话中搜索」：一共几处、停在哪一处在 [`TalkFind`]；这里管问主机、往前读到停的那一处。
@@ -120,6 +120,11 @@ impl Open {
         self.still.as_ref()?.reference.clone()
     }
 
+    /// 只看的对话还没读到：要读的那一份。
+    fn unread(&self) -> Option<Still> {
+        self.still.clone().filter(|_| !self.loaded)
+    }
+
     /// 重新连上了：查找里更早的没查成、没读成的再试。
     fn again(&mut self) {
         if let Some(finding) = &mut self.find {
@@ -148,18 +153,14 @@ impl Shared {
         self.ask_web();
     }
 
+    /// 只看的对话：读的是哪一份。没连着的连上以后照它读（[`Self::relink`]）。
+    pub(crate) fn want(&self, still: Still) {
+        self.state.lock().unwrap().still = Some(still);
+    }
+
     /// 只看的对话：读最后一页（见 [`page_of`]），更早的往回翻时经 `conn` 再取。读不出的推「连接中断」写原因。
-    /// `reference`：外部对话的，别的没有。
-    pub(crate) fn read(
-        self: &Arc<Self>,
-        agent: Program,
-        conn: Arc<Connection>,
-        reference: Option<serde_json::Value>,
-    ) {
-        self.state.lock().unwrap().still = Some(Still {
-            agent,
-            reference: reference.clone(),
-        });
+    pub(crate) fn read(self: &Arc<Self>, still: Still, conn: Arc<Connection>) {
+        let Still { agent, reference } = still;
         let page = page_of(&conn, reference, &self.id, 0, HISTORY_PAGE);
         let (weak, id) = (Arc::downgrade(self), self.id.clone());
         runtime().spawn(async move {
@@ -182,17 +183,15 @@ impl Shared {
     pub(crate) fn relink(self: &Arc<Self>, conn: Arc<Connection>) {
         let unread = {
             let mut state = self.state.lock().unwrap();
-            match state.loaded {
-                true => {
-                    state.transcript = Some(conn.clone());
-                    state.again();
-                    None
-                }
-                false => state.still.clone(),
+            let unread = state.unread();
+            if unread.is_none() {
+                state.transcript = Some(conn.clone());
+                state.again();
             }
+            unread
         };
         match unread {
-            Some(still) => self.read(still.agent, conn, still.reference),
+            Some(still) => self.read(still, conn),
             None => self.schedule(),
         }
     }
@@ -342,7 +341,7 @@ impl Shared {
         }
     }
 
-    fn set_phase(&self, phase: TermPhase) {
+    pub(crate) fn set_phase(&self, phase: TermPhase) {
         let _out = self.out.lock().unwrap();
         {
             let mut state = self.state.lock().unwrap();
@@ -710,17 +709,31 @@ async fn deliver<T>(
         }
         shared.schedule();
     }
+    settled(&*listener, turn, text, sent, |err| {
+        tf!("发送失败：{err}", err)
+    });
+}
+
+/// 第 `turn` 次交出去的 `text` 成没成，告诉界面；`say` 把错误写成给人看的那句。
+fn settled<T>(
+    listener: &dyn ChatListener,
+    turn: u32,
+    text: String,
+    sent: anyhow::Result<T>,
+    say: impl Fn(String) -> String,
+) {
     match sent {
         Ok(_) => listener.taken(turn),
         Err(err) => {
-            log::warn!("对话：没发出去：{err:#}");
-            listener.unsent(turn, text, unsent(&err), agent::swappable(&err));
+            log::warn!("对话：没交出去：{err:#}");
+            let swap = agent::swappable(&err);
+            listener.unsent(turn, text, say(format!("{err:#}")), swap);
         }
     }
 }
 
-fn unsent(err: &anyhow::Error) -> String {
-    tf!("发送失败：{err}", err = format!("{err:#}"))
+fn unlinked() -> anyhow::Error {
+    anyhow::anyhow!(tr("主机未连接"))
 }
 
 /// 最下面那一行里的时间在走：在干活、在启动（等代理写着等了多久）。没起来的不走。
@@ -792,6 +805,18 @@ pub struct ChatHandle {
     pub(crate) shared: Arc<Shared>,
 }
 
+impl ChatHandle {
+    fn reply(&self, turn: u32, answer: Answer, typed: String) {
+        let listener = self.shared.listener.clone();
+        let Some(conn) = self.shared.conn() else {
+            let sent = Err::<(), _>(unlinked());
+            return settled(&*listener, turn, typed, sent, |err| err);
+        };
+        let call = conn.agent_answer(&answer);
+        runtime().spawn(async move { settled(&*listener, turn, typed, call.await, |err| err) });
+    }
+}
+
 #[uniffi::export]
 impl ChatHandle {
     /// 说一句话（干活时说的排队或插进这一轮；休眠了的先恢复）。`turn`：界面数的第几次，结果带着它
@@ -799,8 +824,10 @@ impl ChatHandle {
     pub fn send(&self, turn: u32, text: String, images: Vec<ImageInput>) {
         let listener = self.shared.listener.clone();
         let Some(conn) = self.shared.conn() else {
-            let err = anyhow::anyhow!(tr("主机未连接"));
-            return listener.unsent(turn, text, unsent(&err), false);
+            let sent = Err::<(), _>(unlinked());
+            return settled(&*listener, turn, text, sent, |err| {
+                tf!("发送失败：{err}", err)
+            });
         };
         let images = images
             .into_iter()
@@ -824,26 +851,26 @@ impl ChatHandle {
         runtime().spawn(deliver(weak, listener, turn, text, call));
     }
 
-    /// 回答确认：选了 `choice`；`message` 是拒绝时附的话。
-    pub fn answer(&self, ask: String, choice: String, message: String) {
-        let Some(conn) = self.shared.conn() else {
-            return;
-        };
+    /// 回答确认：选了 `choice`；`message` 是拒绝时附的话，没答成的退回输入框。`turn` 同 [`Self::send`]。
+    pub fn answer(&self, turn: u32, ask: String, choice: String, message: String) {
         let answer = Answer {
             id: self.shared.id.clone(),
             ask,
             choice,
-            message,
+            message: message.clone(),
             answers: Vec::new(),
         };
-        self.shared.call(conn.agent_answer(&answer));
+        self.reply(turn, answer, message);
     }
 
-    /// 回答提问：每个问题选的（或自己写的）；全空是跳过。
-    pub fn answer_questions(&self, ask: String, answers: Vec<Vec<String>>) {
-        let Some(conn) = self.shared.conn() else {
-            return;
-        };
+    /// 回答提问：每个问题选的（或自己写的）；全空是跳过。`typed`：里面在输入框写的，没答成的退回去。
+    pub fn answer_questions(
+        &self,
+        turn: u32,
+        ask: String,
+        answers: Vec<Vec<String>>,
+        typed: String,
+    ) {
         let answer = Answer {
             id: self.shared.id.clone(),
             ask,
@@ -851,7 +878,7 @@ impl ChatHandle {
             message: String::new(),
             answers,
         };
-        self.shared.call(conn.agent_answer(&answer));
+        self.reply(turn, answer, typed);
     }
 
     /// 编号是 `item` 的那条消息、回复、计划的原文；没有的是空的。
@@ -1056,6 +1083,26 @@ mod tests {
     }
 
     #[test]
+    fn 没连着时打开的外部对话_记着连上以后读() {
+        let board = Arc::new(crate::app::tests::Seen::default());
+        let core = crate::app::Core::new(String::new(), "zh".into(), board);
+        let talk = fr_front::talks::Outside {
+            reference: serde_json::json!({"file": "a.jsonl"}),
+            program: Program::CLAUDE.id.into(),
+            cwd: "/w".into(),
+            ..Default::default()
+        };
+        let talk = serde_json::to_string(&talk).unwrap();
+        let handle = core.open_outside_chat("nas".into(), talk, Arc::new(Quiet));
+        let unread = handle.shared.state.lock().unwrap().unread().unwrap();
+        assert_eq!(unread.agent, Program::CLAUDE);
+        assert_eq!(unread.reference.unwrap()["file"], "a.jsonl");
+        // 认不出是哪个程序的：连上也读不了
+        let handle = core.open_outside_chat("nas".into(), "{}".into(), Arc::new(Quiet));
+        assert!(handle.shared.state.lock().unwrap().unread().is_none());
+    }
+
+    #[test]
     fn 没连着时发的退回_不悄悄丢() {
         let heard = Arc::new(Sends::default());
         let shared = Shared::new("c1", "/w", heard.clone());
@@ -1064,6 +1111,13 @@ mod tests {
         assert_eq!(
             *heard.0.lock().unwrap(),
             ["7 退回「改一下」：发送失败：主机未连接"]
+        );
+        // 拒绝时写的说明、提问里自己写的同样
+        handle.answer(8, "a1".into(), "deny".into(), "别动它".into());
+        handle.answer_questions(9, "a2".into(), vec![vec!["蓝".into()]], "蓝".into());
+        assert_eq!(
+            heard.0.lock().unwrap()[1..],
+            ["8 退回「别动它」：主机未连接", "9 退回「蓝」：主机未连接"]
         );
     }
 

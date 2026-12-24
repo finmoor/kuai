@@ -35,6 +35,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +80,11 @@ private data class Carry(
     val note: String = "",
 )
 
+private val CarrySaver = listSaver<Carry, String>(
+    save = { listOf(it.address, it.port, it.user, it.name, it.group, it.jump, it.note) },
+    restore = { Carry(it[0], it[1], it[2], it[3], it[4], it[5], it[6]) },
+)
+
 /** 点着的是哪一样，在忙。 */
 private enum class Doing { ADD, KEEP, SAVE, TEST }
 
@@ -87,7 +94,7 @@ private fun shared(cell: FormCell) = cell.kind == "text" && (cell.id == "host" |
 /**
  * 添加、编辑「远程」页的一台主机：保存在窗口的主机上，由它发起连接。[id] 是空的是添加，最上面选连接方式，改选时地址、
  * 用户名、名称这些带过去；连上了才加进列表并打开，「仍然保存」不连直接存。连接方式是插件的照它声明的字段画。
- * [prefill] 是搜索框里带过来的地址。
+ * [prefill] 是搜索框里带过来的地址。写到一半离开（点了通知、返回）再回来还在，密码不留；[onSaved] 是没连就存下了。
  */
 @Composable
 internal fun RemoteFormScreen(
@@ -97,6 +104,7 @@ internal fun RemoteFormScreen(
     id: String,
     prefill: String,
     onClose: () -> Unit,
+    onSaved: () -> Unit,
     onOpened: (RemoteOpened) -> Unit,
 ) {
     BackHandler(onBack = onClose)
@@ -104,20 +112,29 @@ internal fun RemoteFormScreen(
     val scope = rememberCoroutineScope()
     val live = host.status is HostStatus.Connected
     // 编辑的那台；添加时存下了、还有话要说的，接着编辑它
-    var at by remember { mutableStateOf(id) }
+    var at by rememberSaveable { mutableStateOf(id) }
     var ways by remember { mutableStateOf<List<RemoteWay>>(emptyList()) }
-    var way by remember { mutableStateOf("") }
+    var way by rememberSaveable { mutableStateOf("") }
     // SSH 的一张：可选的密钥、跳板机也是它给的
     var ssh by remember { mutableStateOf<SshFormView?>(null) }
     var plugs by remember { mutableStateOf<Map<String, RemoteFormView>>(emptyMap()) }
-    var typed by remember { mutableStateOf<Map<String, Map<String, String>>>(emptyMap()) }
-    var carry by remember {
+    // 保密的格（方式/格），不留
+    val hidden = remember { HashSet<String>() }
+    var typed by rememberSaveable(
+        stateSaver = listSaver(
+            save = { all -> all.flatMap { (way, cells) -> cells.filterKeys { "$way/$it" !in hidden }.flatMap { listOf(way, it.key, it.value) } } },
+            restore = { kept -> kept.chunked(3).groupBy({ it[0] }, { it[1] to it[2] }).mapValues { it.value.toMap() } },
+        ),
+    ) { mutableStateOf<Map<String, Map<String, String>>>(emptyMap()) }
+    var carry by rememberSaveable(stateSaver = CarrySaver) {
         val text = halfWidth(prefill)
         val split = splitAddress(text)
         mutableStateOf(if (split == null) Carry(address = text) else Carry(address = split.host, port = split.port, user = split.user))
     }
-    var byPassword by remember { mutableStateOf(true) }
-    var key by remember { mutableStateOf("") }
+    var byPassword by rememberSaveable { mutableStateOf(true) }
+    var key by rememberSaveable { mutableStateOf("") }
+    // 读到过、可能改过了：回来时照写着的，不照主机上的
+    var begun by rememberSaveable { mutableStateOf(false) }
     // 密码、私钥口令，写成引用的、要清掉的也在这里
     var secret by remember { mutableStateOf("") }
     var hints by remember { mutableStateOf(SshHints("", "", "", "", "")) }
@@ -193,6 +210,11 @@ internal fun RemoteFormScreen(
     LaunchedEffect(way, live) {
         if (!live) return@LaunchedEffect
         if (at.isEmpty()) ways = call { core.remoteWays(host.id) }.getOrDefault(emptyList())
+        // 离开的时候连接方式没了（插件停用了）
+        if (at.isEmpty() && ways.isNotEmpty() && way.isNotEmpty() && plug == null && ways.none { it.id == way }) {
+            way = ""
+            return@LaunchedEffect
+        }
         call {
             if (ssh == null) {
                 // 编辑的那台用什么连，决定画哪一张
@@ -207,11 +229,18 @@ internal fun RemoteFormScreen(
             }
         }.fold({ got ->
             val (kind, view, other) = got ?: return@fold
+            val kept = typed
             if (other != null) {
+                hidden += other.cells.filter { it.kind == "secret" }.map { "$kind/${it.id}" }
                 plugs = plugs + (kind to other)
-                typed = typed + (kind to other.form.typed)
+                typed = kept + (kind to other.form.typed)
             }
-            if (view == null) return@fold
+            if (view == null) {
+                // 离开前写过的
+                typed = typed + (kind to typed[kind].orEmpty() + kept[kind].orEmpty())
+                return@fold
+            }
+            val mine = Triple(byPassword, key, carry)
             hints = view.hints
             byPassword = view.form.passwordAuth
             key = view.form.key
@@ -227,6 +256,13 @@ internal fun RemoteFormScreen(
             }
             ssh = view
             if (at.isNotEmpty()) base = draft()
+            if (begun) {
+                byPassword = mine.first
+                key = mine.second
+                carry = mine.third
+                typed = typed + kept.mapValues { (at, cells) -> typed[at].orEmpty() + cells }
+            }
+            begun = true
         }) { error = it.reason() }
     }
     LaunchedEffect(carry.group, ssh == null) {
@@ -269,7 +305,7 @@ internal fun RemoteFormScreen(
         if (!begin(what)) return
         scope.launch {
             call { core.remoteSave(host.id, now, base) }.fold({ saved ->
-                if (saved.note.isEmpty()) return@fold onClose()
+                if (saved.note.isEmpty()) return@fold onSaved()
                 // 主机存好了，密码没存上这些：留在这一页说，接着是编辑它
                 at = saved.id
                 secret = ""

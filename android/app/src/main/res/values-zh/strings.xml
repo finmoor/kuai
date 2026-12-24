@@ -47,6 +47,8 @@
     <string name="pair_try_failed">试连失败</string>
     <string name="legacy_hosts_body">旧版逐台添加的主机已不再使用。请在电脑版「设置 → 手机」中移除此手机后重新添加。</string>
     <string name="new_session">新建会话</string>
+    <string name="session_started">会话已新建</string>
+    <string name="session_not_started">会话新建失败</string>
     <string name="yesterday_at">昨天 %1$s</string>
     <string name="back">返回</string>
     <string name="term_wide">%1$d 列（电脑）</string>

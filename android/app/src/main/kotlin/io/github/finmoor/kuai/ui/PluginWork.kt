@@ -77,22 +77,28 @@ import kotlinx.coroutines.launch
 
 /**
  * 一条提示，挂在应用上（[Kuai.note]）：离开了原来那一页、换了主机照样看得到。[host] 是哪台主机上的，不是正看着的那台
- * 时写出来。[rest] 是还没办的（打开会话、页面……），有就带「打开」；[copy] 是能复制走的字。
+ * 时写出来。[follow] 是点「打开」接着办的；[copy] 是能复制走的字。
  */
 internal class DeskNote(
     val host: String,
     val title: String,
     val text: String = "",
     val bad: Boolean = false,
-    val rest: WorkDone? = null,
+    val follow: Follow? = null,
     val copy: String = "",
 )
 
-/** 提示上点了「打开」：在主机 [host] 上接着办 [rest]。 */
-internal class Follow(val host: String, val name: String, val rest: WorkDone)
+/** 提示上点了「打开」要办的：到主机 [host] 上去做。 */
+internal sealed class Follow(val host: String) {
+    /** 打开会话 [id] */
+    class Session(host: String, val id: String) : Follow(host)
 
-/** 只打开一样东西的。 */
-internal fun opening(open: WorkOpen) = WorkDone("", "", false, "", null, open, emptyMap())
+    /** 回到新建会话页 */
+    class New(host: String) : Follow(host)
+
+    /** 照插件回的接着办，[name] 是做了什么 */
+    class Work(host: String, val name: String, val rest: WorkDone) : Follow(host)
+}
 
 /** 提示的标题：菜单、按钮上表示还要填的「…」不带。 */
 private fun titled(name: String) = name.removeSuffix("…")
@@ -242,7 +248,8 @@ internal fun DeskLayer(desk: PluginDesk, modifier: Modifier = Modifier) {
     LaunchedEffect(note, locked, owner) {
         if (note != null && !locked) {
             owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                delay(if (note.bad) 12_000 else 6000)
+                // 要看原因、能点的多留一会儿
+                delay(if (note.bad || note.follow != null) 12_000 else 6000)
                 app.note.compareAndSet(note, null)
             }
         }
@@ -256,9 +263,8 @@ internal fun DeskLayer(desk: PluginDesk, modifier: Modifier = Modifier) {
         if (note != null) {
             val where = if (note.host == desk.host) "" else hosts.orEmpty().firstOrNull { it.id == note.host }?.name.orEmpty()
             // 正看着那个会话的不用「打开」
-            val there = (note.rest?.open as? WorkOpen.Session)?.let { open == note.host to it.session } == true
-            val follow = note.rest?.takeIf { !there }?.let { rest -> { app.follow.value = Follow(note.host, note.title, rest) } }
-            NoteCard(note, where, follow) { app.note.value = null }
+            val follow = note.follow?.takeIf { it !is Follow.Session || open != it.host to it.id }
+            NoteCard(note, where, onOpen = follow?.let { { app.follow.value = it } }) { app.note.value = null }
         }
     }
 }

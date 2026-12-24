@@ -15,7 +15,6 @@ use crate::chat::{self, ChatHandle, ChatListener};
 use crate::manage::failed;
 use crate::offers::DIR;
 use crate::ssh::runtime;
-use crate::term::TermPhase;
 
 #[uniffi::export(with_foreign)]
 pub trait TalksListener: Send + Sync {
@@ -240,18 +239,15 @@ impl Core {
         talk: String,
         listener: Arc<dyn ChatListener>,
     ) -> Arc<ChatHandle> {
-        let lost = |reason: String| listener.phase_changed(TermPhase::Lost { reason });
         let found = outside_of(&talk).and_then(|talk| Some((Program::by_id(&talk.program)?, talk)));
         let cwd = found.as_ref().map_or("", |(_, talk)| talk.cwd.as_str());
-        let shared = chat::Shared::archived(&format!("{DIR}{cwd}"), cwd, listener.clone());
+        let shared = chat::Shared::archived(&format!("{DIR}{cwd}"), cwd, listener);
         shared.set_root(cwd);
-        self.inner.keep_still(&host, &shared);
-        match (found, self.live(&host)) {
-            (Some((agent, talk)), Ok(conn)) => shared.read(agent, conn, Some(talk.reference)),
-            (None, _) => lost(tr("无法读取该程序的对话").to_string()),
-            (_, Err(err)) => lost(err.to_string()),
-        }
-        Arc::new(ChatHandle { shared })
+        let still = found.map(|(agent, talk)| chat::Still {
+            agent,
+            reference: Some(talk.reference),
+        });
+        self.open_still(&host, shared, still)
     }
 
     /// 继续一个外部对话：在它的目录里新开一个会话，返回会话的编号。

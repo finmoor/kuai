@@ -31,7 +31,7 @@ use futures::StreamExt as _;
 
 use crate::asks::FormView;
 use crate::board::{ArchiveGroup, Board, SessionGroup, WaitingRow, now_ms};
-use crate::chat::{self, ChatHandle, ChatListener};
+use crate::chat::{self, ChatHandle, ChatListener, Still};
 use crate::forge::RepoForge;
 use crate::hosts::{self, Config, KEY_FILE};
 use crate::keys::{Identity, KeySigner, Keys};
@@ -712,26 +712,46 @@ impl Core {
             })
             .flatten();
         let cwd = found.as_ref().map_or("", |(cwd, _, _)| cwd.as_str());
-        let shared = chat::Shared::archived(&term, cwd, listener.clone());
+        let shared = chat::Shared::archived(&term, cwd, listener);
         if let Some((_, root, _)) = &found {
             shared.set_root(root);
         }
-        self.inner.keep_still(&host, &shared);
-        let lost = |reason: String| listener.phase_changed(TermPhase::Lost { reason });
-        match (found, self.live(&host)) {
-            (Some((_, _, agent)), Ok(conn)) => shared.read(agent, conn, None),
-            (None, _) => {
-                log::warn!("打开终端里的对话：列表里没有这个休眠的终端、归档，或者读不出它的程序");
-                lost(fr_core::i18n::tr("无法读取该程序的对话").to_string())
-            }
-            (_, Err(err)) => lost(err.to_string()),
-        }
-        Arc::new(ChatHandle { shared })
+        let still = found.map(|(_, _, agent)| Still {
+            agent,
+            reference: None,
+        });
+        self.open_still(&host, shared, still)
     }
 
     /// 每秒调一次（界面显示着时）：状态里有时长（静默 3 分钟），到时候会变。
     pub fn tick(&self) {
         self.inner.publish_all();
+    }
+}
+
+impl Core {
+    /// 打开只看的对话 `still`；没有的是列表里没有它，或者读不出它的程序。没连着的先写原因，连上以后读
+    /// （[`Inner::set_conn`]）。
+    pub(crate) fn open_still(
+        &self,
+        host: &str,
+        shared: Arc<chat::Shared>,
+        still: Option<Still>,
+    ) -> Arc<ChatHandle> {
+        if let Some(still) = &still {
+            shared.want(still.clone());
+        }
+        self.inner.keep_still(host, &shared);
+        let lose = |reason: String| shared.set_phase(TermPhase::Lost { reason });
+        match (still, self.live(host)) {
+            (Some(still), Ok(conn)) => shared.read(still, conn),
+            (None, _) => {
+                log::warn!("打开只看的对话：列表里没有它，或者读不出它的程序");
+                lose(fr_core::i18n::tr("无法读取该程序的对话").to_string())
+            }
+            (_, Err(err)) => lose(err.to_string()),
+        }
+        Arc::new(ChatHandle { shared })
     }
 }
 
@@ -1787,12 +1807,12 @@ fn run_host(inner: Arc<Inner>, id: String, mut wake: u64, generation: u64) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use fr_core::store::{Found, Store};
 
     #[derive(Default)]
-    struct Seen(Mutex<Vec<(Vec<HostView>, Vec<HostSource>)>>);
+    pub(crate) struct Seen(Mutex<Vec<(Vec<HostView>, Vec<HostSource>)>>);
 
     impl Listener for Seen {
         fn hosts_changed(&self, hosts: Vec<HostView>, sources: Vec<HostSource>) {

@@ -38,16 +38,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.Start
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
@@ -86,7 +88,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** 模型列表：在读、读到了、没读到。 */
@@ -107,18 +108,30 @@ private val RunnerSaver = listSaver<RunnerNow?, String>(
     },
 )
 
+/** 各预设改过的模型、思考深度、模式。 */
+private val PicksSaver = listSaver<SnapshotStateMap<String, Pick>, String>(
+    save = { picks -> picks.flatMap { (at, pick) -> listOf(at, pick.model, pick.effort, pick.mode) } },
+    restore = { kept -> mutableStateMapOf<String, Pick>().apply { kept.chunked(4).forEach { put(it[0], Pick(it[1], it[2], it[3])) } } },
+)
+
 /**
  * 新建会话（原型第三版的新建页，照电脑版）：先选对话还是终端（默认对话），再选程序、模型、思考深度、
- * 仓库或目录；首条消息可留空。都记住上次的（核心按主机记）。
+ * 仓库或目录；首条消息可留空。都记住上次的（核心按主机记）。`start`：按了「开始」的那一次，开成了由外面打开
+ * （[Kuai.startSession]）。
  */
 @Composable
-fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted: (String) -> Unit) {
+fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose: () -> Unit) {
     BackHandler(onBack = onClose)
     val p = kuai
-    // 插件带来的变了（启用、停用了一个）重新读
-    val places by (LocalContext.current.applicationContext as Kuai).board.places.collectAsState()
+    val app = LocalContext.current.applicationContext as Kuai
+    // 插件带来的变了（启用、停用了一个）重新读；会话列表来了，预设、仓库才是全的
+    val places by app.board.places.collectAsState()
     val turn = places[host.id]?.turn
-    val form = remember(host.id, turn) { core.newForm(host.id) }
+    val fresh = remember(host.id, turn, host.listed) { if (host.listed) core.newForm(host.id) else null }
+    // 断一下照上一份画，不收起
+    val before = remember(host.id) { arrayOfNulls<NewForm>(1) }
+    val form = fresh ?: before[0]
+    SideEffect { before[0] = form }
     if (form == null) {
         Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
             Bar(onClose)
@@ -130,31 +143,24 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
     var preset by rememberSaveable(host.id) { mutableStateOf(form.preset) }
     var dir by rememberSaveable(host.id) { mutableStateOf(form.dir) }
     var text by rememberSaveable(host.id) { mutableStateOf("") }
-    // 各预设选的模型、思考深度（对话、终端各一份），先照上次的
-    val picks = remember(host.id) {
-        mutableStateMapOf<String, Pick>().apply {
-            form.presets.forEach {
-                put("c:" + it.id, it.chatPick)
-                put("t:" + it.id, it.termPick)
-            }
-        }
-    }
+    // 各预设改过的模型、思考深度、模式（对话、终端各一份）；没改过的照上次的
+    val picks = rememberSaveable(host.id, saver = PicksSaver) { mutableStateMapOf() }
     // 运行环境：没动过是空的，照预设；按过「开始」以后才说哪一格没填对
     var box by rememberSaveable(host.id, stateSaver = RunnerSaver) { mutableStateOf<RunnerNow?>(null) }
     var tried by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
-    var starting by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+    val starting = start?.busy == true
 
     val chosen = form.presets.firstOrNull { it.id == preset }
+    // 写到一半离开，回来时选着的预设删了：换成上次的
+    if (chosen == null && preset.isNotEmpty() && preset != form.preset) preset = form.preset
     val env = remember(host.id, turn, preset, box, dir) { core.newRunner(host.id, preset, box, dir) }
     val inside = env.key.isNotEmpty()
     // 在运行环境里开不成对话的程序：开成终端
     val noChat = if (inside) chosen?.noChat.orEmpty() else ""
     val asChat = chat && noChat.isEmpty()
     val pickKey = (if (asChat) "c:" else "t:") + preset
-    val pick = picks[pickKey] ?: Pick("", "")
+    val pick = picks[pickKey] ?: chosen?.let { if (asChat) it.chatPick else it.termPick } ?: Pick("", "")
     val takesModel = chosen != null && (if (asChat) chosen.chat else chosen.termModel)
     val takesText = chat || chosen != null
 
@@ -202,7 +208,7 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
     // 读取失败的：点了重读，不打开弹层
     val open = { to: Sheet -> if (models is Models.Failed) again++ else sheet = to }
 
-    fun start() {
+    fun begin() {
         if (starting) return
         // 用不了、没填对：打开它，那里写着原因、能去处理
         if (env.gone || env.problem.isNotEmpty() || env.missing.isNotEmpty()) {
@@ -210,8 +216,6 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
             sheet = Sheet.RUNNER
             return
         }
-        starting = true
-        error = null
         val request = NewRequest(
             chat = asChat,
             preset = preset,
@@ -222,11 +226,7 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
             text = if (takesText) text.trim() else "",
             runner = box,
         )
-        scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { core.startSession(host.id, request) } }
-            starting = false
-            result.fold({ onStarted(it) }, { error = it.reason() })
-        }
+        app.startSession(core, host.id, request)
     }
 
     // 第一句里打 `/`、`$`、`@`：开成对话的才有
@@ -272,7 +272,7 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
                 tokens.take(menu, item, text)?.let { text = it }
             }
         }
-        error?.let { Strip(R.drawable.ic_triangle_alert, it) }
+        start?.error?.let { Strip(R.drawable.ic_triangle_alert, it) }
         Column(Modifier.fillMaxWidth()) {
             val first = stringResource(if (chat) R.string.program else R.string.preset_label)
             val labels = listOf(
@@ -337,7 +337,7 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
             }
             Line(p.line)
             Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp)) {
-                StartButton(starting) { start() }
+                StartButton(starting) { begin() }
             }
         }
     }
