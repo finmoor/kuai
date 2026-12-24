@@ -566,12 +566,12 @@ pub fn last_line(
             ),
             "mute",
         ),
-        tasks::RunState::Skipped => (task_text::reason(&run.reason).to_string(), "mute"),
+        tasks::RunState::Skipped => (task_text::reason(&run.reason), "mute"),
         // 屏幕最后一行是程序的状态栏，不说明什么
         tasks::RunState::Quota => (task_run::notice(run, state, clock), ""),
         // 前面的小牌写了是哪一步
         tasks::RunState::StepFailed if failed.is_some_and(|step| !step.message.is_empty()) => (
-            failed.map(|step| step.message.clone()).unwrap_or_default(),
+            (failed.map(|step| task_text::reason(&step.message))).unwrap_or_default(),
             "bad",
         ),
         tasks::RunState::Timeout if !run.asked.is_empty() => {
@@ -581,11 +581,13 @@ pub fn last_line(
         tasks::RunState::Asking if !run.asked.is_empty() => {
             (run.asked.lines().next().unwrap_or_default().to_string(), "")
         }
-        state if state.failed() && !run.reason.is_empty() => (run.reason.clone(), "bad"),
+        state if state.failed() && !run.reason.is_empty() => {
+            (task_text::reason(&run.reason), "bad")
+        }
         // 命令的、检查网址这类的，原因在最后一行
         tasks::RunState::RunFailed => (run.last.clone(), "bad"),
         // 运行了但要人处理（信任没写上、提示词没送到）：写原因
-        _ if !run.reason.is_empty() => (run.reason.clone(), "warn"),
+        _ if !run.reason.is_empty() => (task_text::reason(&run.reason), "warn"),
         _ => (run.last.clone(), ""),
     }
 }
@@ -627,7 +629,7 @@ pub fn ended_note(task: &Task, run: &Run) -> String {
         false => String::new(),
     };
     if run.end == Some(fr_core::steps::End::Timeout) && !run.reason.is_empty() {
-        note = format!("· {}", run.reason);
+        note = format!("· {}", task_text::reason(&run.reason));
     }
     if let (Err(why), true) = (tasks::continue_target(run), interactive(task, run)) {
         let why = format!("· {why}");
@@ -674,10 +676,8 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
     // 接着聊的对话：会话列表里还有它才算（结束了的 kuaid 过一会儿清掉记录）
     let chat = (run.chat.clone()).filter(|chat| board.info(chat).is_some());
     let last = match state {
-        tasks::RunState::Skipped => task_text::reason(&run.reason).to_string(),
-        state if state.failed() && !run.reason.is_empty() => {
-            task_text::reason(&run.reason).to_string()
-        }
+        tasks::RunState::Skipped => task_text::reason(&run.reason),
+        state if state.failed() && !run.reason.is_empty() => task_text::reason(&run.reason),
         // 会话还开着：屏幕上现在的最后一行；AI 助手的那一行是状态栏，写它的回复
         _ => match term.as_ref().filter(|term| !term.last.is_empty()) {
             Some(term) if run.enterable(state) && !run.replied => term.last.clone(),
@@ -765,11 +765,11 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
         steps_text: task_run::steps_text(&steps),
         steps,
         link: link.map_or_else(String::new, |step| match step.message.is_empty() {
-            true => step.name.clone(),
-            false => step.message.clone(),
+            true => task_text::reason(&step.name),
+            false => task_text::reason(&step.message),
         }),
         link_url: link.map(|step| step.url.clone()).unwrap_or_default(),
-        failed: failed.map(|step| step.name.clone()).unwrap_or_default(),
+        failed: (failed.map(|step| task_text::reason(&step.name))).unwrap_or_default(),
         notice: task_run::notice(run, state, file.clock.as_ref()),
         retry: task_run::retry(run, file.clock.as_ref()),
         cancel: task_run::cancel(run).to_string(),

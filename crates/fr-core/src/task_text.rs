@@ -1,6 +1,6 @@
 //! 定时任务的说法：时间怎么写、多久以后、用了多久、各个选项叫什么。桌面端的任务页和命令行共用。
 
-use crate::i18n::{tr, trc};
+use crate::i18n::{self, tr, trc};
 use crate::program::Program;
 use crate::schedule::{Schedule, Time, Wall};
 use crate::task::{Confirm, Launch};
@@ -321,19 +321,61 @@ pub fn keep(keep: u32) -> String {
     }
 }
 
-/// kuaid 写的跳过、失败的原因：认得的换成界面语言的说法，别的原样。
-pub fn reason(text: &str) -> &str {
-    match text {
-        "上一次仍在运行" => tr("上一次仍在运行"),
-        "主机未运行" => tr("主机未运行"),
-        _ => text,
+/// kuaid 写进运行记录的原因、说明、步骤的名字（中文）换成界面语言：几句的一句句换，`步骤名：原因` 的两半分开
+/// 换。程序自己说的原样。
+pub fn reason(text: &str) -> String {
+    let half = |text: &str| {
+        let (name, why) = text.split_once('：').filter(|_| !text.contains('；'))?;
+        let (en_name, en_why) = (i18n::restate(name), i18n::restate(why));
+        if en_name.is_none() && en_why.is_none() {
+            return None;
+        }
+        let name = en_name.unwrap_or_else(|| name.to_string());
+        let why = en_why.unwrap_or_else(|| why.to_string());
+        Some(format!("{name}{}{why}", tr("：")))
+    };
+    let one = |text: &str| i18n::restate(text).or_else(|| half(text));
+    if let Some(said) = one(text) {
+        return said;
     }
+    let parts = text.split('；').map(|part| one(part).ok_or(part));
+    let parts: Vec<Result<String, &str>> = parts.collect();
+    if parts.iter().all(Result::is_err) {
+        return text.to_string();
+    }
+    let parts: Vec<String> = (parts.into_iter())
+        .map(|part| part.unwrap_or_else(str::to_string))
+        .collect();
+    parts.join(tr("；"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{duration, fit_host, schedule, sorted_days, until, uptime, when};
+    use super::{duration, fit_host, reason, schedule, sorted_days, until, uptime, when};
     use crate::schedule::{Date, Schedule, Time, Wall};
+
+    #[test]
+    fn 常驻进程写的原因照界面语言写() {
+        use crate::i18n::{Lang, scoped};
+        let text = "提交：退出码 2；工作树中有 3 个被 Git 忽略的文件，已保留；AI 说的话";
+        let _zh = scoped(Some(Lang::Zh));
+        assert_eq!(reason(text), text);
+        let _en = scoped(Some(Lang::En));
+        assert_eq!(reason("上一次仍在运行"), "Previous run still running");
+        let said = reason(text).to_lowercase();
+        assert!(
+            said.contains("exit code 2; ") && said.contains("3 "),
+            "{said}"
+        );
+        assert!(said.ends_with("; ai 说的话"), "{said}");
+        // 变量里是中文的跟着换：`3 秒`
+        let said = reason("等待确认超过 3 秒");
+        assert!(said.is_ascii() && said.contains("3 s"), "{said}");
+        // 程序自己说的、认不出的原样
+        for text in ["3 个用例没过", "npm ERR! missing script", ""] {
+            assert_eq!(reason(text), text);
+        }
+    }
 
     #[test]
     fn 主机名两边的空格按名字定() {

@@ -231,17 +231,17 @@ pub fn run_steps(
             index: Some(ix as u32),
             part: id.to_string(),
             part_name: name.to_string(),
-            name: known.unwrap_or_else(|| step.name.clone()),
+            name: known.unwrap_or_else(|| task_text::reason(&step.name)),
             code,
             mark: kit.step_mark(&step.step),
             ai: false,
             state: state.to_string(),
             label: step.state.label().to_string(),
             tone: tone.to_string(),
-            text: step.message.clone(),
+            text: task_text::reason(&step.message),
             end: match (step.state, step.exit) {
                 (StepState::Failed, Some(code)) => tf!("退出码 {code}", code),
-                (StepState::Failed, None) => step.message.clone(),
+                (StepState::Failed, None) => task_text::reason(&step.message),
                 _ => String::new(),
             },
             url: step.url.clone(),
@@ -268,7 +268,7 @@ fn core(
     talk: Option<Status>,
     program: &str,
 ) -> RunStep {
-    let why = || task_text::reason(&run.reason).to_string();
+    let why = || task_text::reason(&run.reason);
     let exit = || match (run.last.is_empty(), run.exit) {
         (true, Some(code)) if code != 0 => tf!("退出码 {code}", code),
         _ => run.last.clone(),

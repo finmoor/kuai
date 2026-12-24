@@ -189,6 +189,103 @@ pub const fn tr_key(text: &'static str) -> &'static str {
     text
 }
 
+/// 别处写好的一句中文（存下来的、常驻进程给的）换成界面语言：整句认得的，或者是照哪一句填出来的。认不出的、
+/// 界面是中文的是 None。
+pub fn restate(text: &str) -> Option<String> {
+    match lang() {
+        Lang::Zh => None,
+        Lang::En => restated(text, 0),
+    }
+}
+
+fn restated(text: &str, depth: u8) -> Option<String> {
+    if let Some(en) = english().get(text) {
+        return Some(en.to_string());
+    }
+    if depth > 2 || !text.contains(ideograph) {
+        return None;
+    }
+    // 对得上几句的，用写死的字最多的那一句
+    let (template, values) = (templates().iter())
+        .filter_map(|one| Some((one, one.values(text)?)))
+        .max_by_key(|(one, _)| one.weight)?;
+    let values: Vec<String> = (values.into_iter())
+        .map(|value| restated(value, depth + 1).unwrap_or_else(|| value.to_string()))
+        .collect();
+    let args: Vec<(&str, &dyn Display)> = (template.names.iter().zip(&values))
+        .map(|(name, value)| (*name, value as &dyn Display))
+        .collect();
+    Some(fill(template.en, &args))
+}
+
+fn ideograph(c: char) -> bool {
+    ('\u{4e00}'..='\u{9fff}').contains(&c)
+}
+
+/// 译文表里带变量的一句，拆开。
+struct Template {
+    /// 变量之间写死的字，头尾各有一段（可以是空的）
+    pieces: Vec<&'static str>,
+    names: Vec<&'static str>,
+    /// 写死的有几个字，其中几个汉字
+    weight: usize,
+    solid: usize,
+    en: &'static str,
+}
+
+impl Template {
+    fn new(zh: &'static str, en: &'static str) -> Option<Template> {
+        let (mut pieces, mut names) = (Vec::new(), Vec::new());
+        let mut rest = zh;
+        while let Some((before, after)) = rest.split_once('{') {
+            let (name, after) = after.split_once('}')?;
+            pieces.push(before);
+            names.push(name);
+            rest = after;
+        }
+        pieces.push(rest);
+        let fixed = || pieces.iter().flat_map(|one| one.chars());
+        let (weight, solid) = (fixed().count(), fixed().filter(|c| ideograph(*c)).count());
+        // 带场合的（`词|场合`）不是整句；两个变量挨着的分不开
+        let glued = pieces.windows(2).skip(1).any(|two| two[0].is_empty());
+        (!names.is_empty() && solid > 0 && !glued && !zh.contains('|')).then_some(Template {
+            pieces,
+            names,
+            weight,
+            solid,
+            en,
+        })
+    }
+
+    /// `text` 是照这一句填的：各个变量填的什么。
+    fn values<'a>(&self, text: &'a str) -> Option<Vec<&'a str>> {
+        let (first, rest) = self.pieces.split_first()?;
+        let (last, middle) = rest.split_last()?;
+        let mut left = text.strip_prefix(first)?.strip_suffix(last)?;
+        let mut values = Vec::new();
+        for piece in middle {
+            let (value, after) = left.split_once(piece)?;
+            values.push(value);
+            left = after;
+        }
+        values.push(left);
+        // 只写死一个字的（`{n} 秒`）只认数；`；` 后面是另一句
+        let number = |value: &&str| value.chars().all(|c| c.is_ascii_digit());
+        let fits = (values.iter()).all(|value| !value.is_empty() && !value.contains('；'))
+            && (self.solid > 1 || values.iter().all(number));
+        fits.then_some(values)
+    }
+}
+
+fn templates() -> &'static [Template] {
+    static ALL: OnceLock<Vec<Template>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        (english().iter())
+            .filter_map(|(zh, en)| Template::new(zh, en))
+            .collect()
+    })
+}
+
 /// 这句话有没有英文译文（测试用）。
 pub fn has_english(text: &str) -> bool {
     english().contains_key(text)
@@ -273,6 +370,47 @@ fn system_is_chinese() -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Lang, fill, scoped, sentences};
+
+    #[test]
+    fn 填好的句子认得出是照哪一句填的() {
+        let _en = scoped(Some(Lang::En));
+        assert_eq!(super::restate("没有这样一句中文"), None);
+        assert_eq!(super::restate("no Chinese"), None);
+        // 表里每一句都试：填上 7，换出来的和直接填英文的一样；同样的话有几种英文的随便哪一种
+        let spots = |text: &str| -> Vec<(String, String)> {
+            (text.split('{').skip(1))
+                .filter_map(|part| Some((part.split_once('}')?.0.to_string(), "7".to_string())))
+                .collect()
+        };
+        let put = |text: &str, spots: &[(String, String)]| {
+            let args: Vec<(&str, &dyn std::fmt::Display)> = (spots.iter())
+                .map(|(name, value)| (name.as_str(), value as &dyn std::fmt::Display))
+                .collect();
+            fill(text, &args)
+        };
+        let mut all: std::collections::HashMap<String, Vec<String>> = Default::default();
+        for (zh, en) in super::english() {
+            if super::Template::new(zh, en).is_some() {
+                let spots = spots(zh);
+                all.entry(put(zh, &spots))
+                    .or_default()
+                    .push(put(en, &spots));
+            }
+        }
+        assert!(all.len() > 500);
+        let wrong: Vec<_> = (all.iter())
+            .filter_map(|(zh, en)| {
+                let got = super::restate(zh)?;
+                (!en.contains(&got)).then_some((zh, en, got))
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "{} 句：{:#?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(12)]
+        );
+    }
 
     #[test]
     fn 几句话接成一段_英文中间空一格() {

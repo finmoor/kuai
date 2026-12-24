@@ -2402,10 +2402,10 @@ impl TaskPage {
             let link = (run.steps.iter()).rfind(|step| !step.url.is_empty());
             let link = link.map(|step| {
                 let url = step.url.clone();
-                let said = match step.message.is_empty() {
-                    true => step.name.clone(),
-                    false => step.message.clone(),
-                };
+                let said = text::reason(match step.message.is_empty() {
+                    true => &step.name,
+                    false => &step.message,
+                });
                 let mark = kinds::mark(&kit.step_mark(&step.step), 11., accent);
                 let color = (accent.opacity(0.5), accent);
                 run_chip(
@@ -2424,11 +2424,12 @@ impl TaskPage {
                 })
             });
             let failed = task_run::failed_step(run).map(|step| {
-                let said = tf!("{name} 失败", name = step.name.as_str());
+                let name = text::reason(&step.name);
+                let said = tf!("{name} 失败", name);
                 let color = (danger.opacity(0.45), danger);
                 run_chip(("task-run-failed", ix), color, IconName::CircleX, &said, "")
                     .test_support()
-                    .aria_label(step.name.clone())
+                    .aria_label(name)
             });
             let retry = task_run::retry(run, clock.as_ref());
             let retry = (!retry.is_empty()).then(|| {
