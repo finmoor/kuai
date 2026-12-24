@@ -607,12 +607,13 @@ internal fun PickSheet(title: String, onDismiss: () -> Unit, color: Color = kuai
     }
 }
 
-/** 弹层里的一项：图标、名字、下面一句（`subLines` 行，多了截断），右边的小图标，选中的打勾。选不了的（`enabled` 是
+/** 弹层里的一项：图标、名字（`lines` 行）、下面一句（`subLines` 行，多了截断），右边的小图标，选中的打勾。选不了的（`enabled` 是
  * 假的）灰着。 */
 @Composable
 internal fun PickLine(
     title: String,
     on: Boolean,
+    lines: Int = 1,
     sub: String = "",
     subLines: Int = 1,
     icon: (@Composable () -> Unit)? = null,
@@ -633,7 +634,7 @@ internal fun PickLine(
     ) {
         icon?.invoke()
         Column(Modifier.weight(1f)) {
-            Text(title, color = if (enabled) p.fg else p.dim, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = if (enabled) p.fg else p.dim, fontSize = 16.sp, maxLines = lines, overflow = TextOverflow.Ellipsis)
             if (sub.isNotEmpty()) {
                 Text(
                     sub,

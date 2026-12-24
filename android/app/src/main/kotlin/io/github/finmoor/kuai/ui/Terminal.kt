@@ -511,6 +511,7 @@ internal fun Strip(
     spin: Boolean = false,
     trailing: String? = null,
     action: String? = null,
+    lines: Int = 2,
     onAction: () -> Unit = {},
 ) {
     val p = kuai
@@ -520,7 +521,7 @@ internal fun Strip(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (spin) Spinner(14.dp) else if (icon != null) Ico(icon, p.dim, size = 16.dp)
-        Text(text, color = p.mute, fontSize = 12.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(text, color = p.mute, fontSize = 12.5.sp, maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (trailing != null) Text(trailing, color = p.mute, fontSize = 12.5.sp)
         if (action != null) {
             Text(

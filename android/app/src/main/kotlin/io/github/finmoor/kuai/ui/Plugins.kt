@@ -228,11 +228,15 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
     var library by rememberSaveable { mutableStateOf(open != null) }
     var query by rememberSaveable { mutableStateOf("") }
     var tag by rememberSaveable { mutableStateOf("") }
+    var source by rememberSaveable { mutableStateOf("") }
+    var sources by rememberSaveable { mutableStateOf(false) }
+    val sourceActs = remember(store) { SourceActs(store, scope) }
     var intro by rememberSaveable { mutableStateOf(open) }
 
     /** 看的是哪个插件源里的；空的先看装着的 */
     var introFrom by rememberSaveable { mutableStateOf("") }
     var more by remember { mutableStateOf<PluginLine?>(null) }
+    var menu by remember { mutableStateOf(false) }
     var logging by rememberSaveable { mutableStateOf<String?>(null) }
     // 「前往启用」：复制到的那台的插件页
     var there by remember { mutableStateOf<CopyHost?>(null) }
@@ -253,7 +257,9 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
     LaunchedEffect(store, live, library, intro) { if (live && (library || intro != null)) call { store.read(false) } }
 
     val shown = intro
-    if (shown != null) {
+    if (sources) {
+        SourcesScreen(sourceActs, turn, hosts?.firstOrNull { it.id == host }?.name.orEmpty(), live, { read(true) }) { sources = false }
+    } else if (shown != null) {
         IntroScreen(store, turn, shown, introFrom, live, acts, onMore = { more = it }) {
             acts.error = null
             if (open != null) onBack() else intro = null
@@ -263,11 +269,10 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
         Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
             TitleBar(stringResource(R.string.plugins) + name?.let { " · $it" }.orEmpty(), null, onBack) {
                 if (library) {
-                    val reading = remember(turn) { store.reading() }
-                    if (reading) {
-                        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Spinner(18.dp) }
-                    } else {
-                        BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.refresh)) { read(true) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val reading = remember(turn) { store.reading() }
+                        if (reading) Spinner(18.dp)
+                        BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { menu = true }
                     }
                 }
             }
@@ -277,7 +282,22 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
             }
             Box(Modifier.weight(1f)) {
                 if (library) {
-                    StoreList(store, turn, list, live, found, query, tag, { query = it }, { tag = it }, { read(true) }, { acts.adding = true }) {
+                    StoreList(
+                        store,
+                        turn,
+                        list,
+                        live,
+                        found,
+                        query,
+                        tag,
+                        source,
+                        onQuery = { query = it },
+                        onTag = { tag = it },
+                        onSource = { source = it },
+                        onRead = { read(true) },
+                        onSources = { sources = true },
+                        onInstall = { acts.adding = true },
+                    ) {
                         introFrom = it.source
                         intro = it.name
                     }
@@ -287,6 +307,24 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
                         intro = name
                     }
                     Installed(list, live, acts, scroll, onOpen = show, onMore = { more = it })
+                }
+            }
+        }
+    }
+    if (menu) {
+        Sheet({ menu = false }) {
+            MenuRow(R.drawable.ic_folder_git_2, stringResource(R.string.plugin_sources)) {
+                menu = false
+                sources = true
+            }
+            if (live) {
+                MenuRow(R.drawable.ic_plus, stringResource(R.string.plugin_install)) {
+                    menu = false
+                    acts.adding = true
+                }
+                MenuRow(R.drawable.ic_refresh_cw, stringResource(R.string.refresh)) {
+                    menu = false
+                    read(true)
                 }
             }
         }

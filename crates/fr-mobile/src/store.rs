@@ -39,10 +39,19 @@ struct State {
     listing: Option<Listing>,
     /// 正在读目录
     reading: bool,
+    /// 读的路上插件源加了、移除了：那一份里没有，读完再要一遍
+    again: bool,
     works: Vec<StoreWork>,
     /// 说明和更新记录，照「名字 插件源 版本」记着；读不到的是原因
     intros: HashMap<String, Result<Intro, String>>,
 }
+
+/// 只要主机手上的，不等它去读。
+const KEPT: ListAsk = ListAsk {
+    query: String::new(),
+    refresh: false,
+    kept: true,
+};
 
 /// 一个插件的介绍。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -76,7 +85,6 @@ impl State {
 
     /// 内容换了一份的回 true。没读成的留着上次的，写上原因。
     fn take(&mut self, got: Result<Listing, String>) -> bool {
-        self.reading = false;
         match got {
             Ok(listing) => {
                 let fresh = listing.moved(self.listing.as_ref());
@@ -181,9 +189,19 @@ impl PluginStore {
         self.change(|state| state.settle(&work.name, failed));
     }
 
-    /// 读一遍插件库。
-    fn shelf(&self, ask: ListAsk) -> anyhow::Result<Listing> {
-        runtime().block_on(self.conn()?.plugin_store(&ask))
+    /// 读一遍插件库；没读成的回原因。
+    fn shelf(&self, ask: ListAsk) -> Result<Listing, String> {
+        let got = (self.conn()).and_then(|conn| runtime().block_on(conn.plugin_store(&ask)));
+        got.map_err(|err| format!("{err:#}"))
+    }
+
+    /// 插件源加了、移除了：主机手上已经是新的，要过来。
+    fn moved(&self) {
+        self.change(|state| state.again |= state.reading);
+        let got = self.shelf(KEPT);
+        if self.change(|state| state.take(got)) {
+            let _ = self.refresh();
+        }
     }
 
     fn here(&self, zone: i32) -> StoreHere {
@@ -240,19 +258,22 @@ impl PluginStore {
             return;
         }
         let first = self.state.lock().unwrap().listing.is_none();
-        let kept = ListAsk {
-            kept: true,
-            ..ListAsk::default()
-        };
-        if first && let Ok(listing) = self.shelf(kept) {
+        if first && let Ok(listing) = self.shelf(KEPT) {
             self.change(|state| state.listing.get_or_insert(listing).sources.len());
         }
-        let got = self.shelf(ListAsk {
+        let mut got = self.shelf(ListAsk {
             refresh: now,
             ..ListAsk::default()
         });
+        while std::mem::take(&mut self.state.lock().unwrap().again) {
+            got = self.shelf(KEPT);
+        }
+        let fresh = self.change(|state| {
+            state.reading = false;
+            state.take(got)
+        });
         // 内容换了一份：装着的有没有新版，主机照它又看了一遍
-        if self.change(|state| state.take(got.map_err(|err| format!("{err:#}")))) {
+        if fresh {
             let _ = self.refresh();
         }
     }
@@ -269,14 +290,14 @@ impl PluginStore {
     /// 添加插件源 `url`：主机读得到插件才加，读不到的报原因。
     pub fn add_source(&self, url: String) -> Result<(), CoreError> {
         runtime().block_on(self.conn()?.add_plugin_source(&url))?;
-        self.read(false);
+        self.moved();
         Ok(())
     }
 
     /// 移除插件源 `url`：从它装的插件留着。
     pub fn remove_source(&self, url: String) -> Result<(), CoreError> {
         runtime().block_on(self.conn()?.remove_plugin_source(&url))?;
-        self.read(false);
+        self.moved();
         Ok(())
     }
 
