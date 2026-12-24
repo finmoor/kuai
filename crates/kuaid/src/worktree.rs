@@ -440,6 +440,79 @@ fn in_cache(entry: &str) -> bool {
         .any(|part| CACHE_DIRS.iter().any(|dir| part.eq_ignore_ascii_case(dir)))
 }
 
+/// 工作树 `dir` 里取过的子模块（有自己的 `.git`），连同它们里面的。没取的只是空目录，不算。
+fn submodules(dir: &Path) -> Result<Vec<PathBuf>> {
+    let out = fr_core::git::run(dir, &["ls-files", "-s", "-z"])?;
+    let mut found = Vec::new();
+    for entry in out.split(|b| *b == 0) {
+        let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
+            continue;
+        };
+        if !entry.starts_with(b"160000 ") {
+            continue;
+        }
+        let sub = dir.join(&*String::from_utf8_lossy(&entry[tab + 1..]));
+        if sub.join(".git").exists() {
+            let inner = submodules(&sub)?;
+            found.push(sub);
+            found.extend(inner);
+        }
+    }
+    Ok(found)
+}
+
+/// 取过子模块的工作树，不加 `--force` git 一律不删，也不说里面有没有改动。这里替它核对：工作树、各个
+/// 子模块都没有未提交的改动，子模块里没有别处找不到的提交、贮藏（子模块的仓库放在这个工作树的记录里，
+/// 跟着一起没了）。没有取过的子模块是 Ok(false)，都干净、可以加 `--force` 的是 Ok(true)，不能删的是 Err
+/// （原因）。
+pub fn submodules_clean(dir: &Path) -> Result<bool> {
+    let subs = submodules(dir)?;
+    if subs.is_empty() {
+        return Ok(false);
+    }
+    let dirty = |at: &Path| -> Result<bool> {
+        let args = ["status", "--porcelain", "--ignore-submodules=none"];
+        Ok(!fr_core::git::run(at, &args)?.is_empty())
+    };
+    for sub in &subs {
+        let path = sub.strip_prefix(dir).unwrap_or(sub).to_string_lossy();
+        let path = path.replace('\\', "/");
+        if dirty(sub)? {
+            bail!("{}", tf!("子模块 {path} 有未提交的改动", path));
+        }
+        let mut revs = vec!["rev-list", "--count", "HEAD", "--branches"];
+        let stash = ["rev-parse", "--verify", "--quiet", "refs/stash"];
+        if fr_core::git::run(sub, &stash).is_ok() {
+            revs.push("refs/stash");
+        }
+        revs.extend(["--not", "--remotes"]);
+        if String::from_utf8_lossy(&fr_core::git::run(sub, &revs)?).trim() != "0" {
+            bail!(
+                "{}",
+                tf!("子模块 {path} 中有尚未推送的提交或贮藏", path)
+            );
+        }
+    }
+    if dirty(dir)? {
+        bail!("{}", tr("工作树有未提交的改动"));
+    }
+    Ok(true)
+}
+
+/// `git worktree remove`：里面有没提交的改动、没跟踪的文件时不删。取过子模块的另外核对
+/// （[`submodules_clean`]）。
+fn remove_tree(repo: &Path, path: &str) -> Result<()> {
+    let refused = match fr_core::git::run(repo, &["worktree", "remove", path]) {
+        Ok(_) => return Ok(()),
+        Err(err) => err,
+    };
+    // 核对不了的（目录删到一半）照 git 说的报
+    if !Path::new(path).join(".git").exists() || !submodules_clean(Path::new(path))? {
+        return Err(refused);
+    }
+    fr_core::git::run(repo, &["worktree", "remove", "--force", path]).map(|_| ())
+}
+
 /// 删工作树之前记下的目录（[`guard`]）：Git 删到一半剩下的目录，得还是这个目录、里面也没有之后才写的
 /// 文件，才自己删（见 [`left_over`]），免得删掉后来占了同一路径的目录。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -481,8 +554,8 @@ pub fn remove(repo: &Path, path: &str, branch: Option<&str>, base: Option<&str>)
 }
 
 /// 删除工作树和它的分支，删掉了返回 true。`last`：这是最后一次尝试，删不了记日志。
-/// 不加 `--force`：有没提交的改动、没跟踪的文件 git 自己会拒绝；拒绝了（git 出错）也不改成直接删
-/// 目录，下一次再试。只有 git 删到一半的（见 [`left_over`]，还得是删之前记下的 `guard` 那个目录）
+/// 有没提交的改动、没跟踪的文件不删（见 [`remove_tree`]）；拒绝了（git 出错）也不改成直接删目录，
+/// 下一次再试。只有 git 删到一半的（见 [`left_over`]，还得是删之前记下的 `guard` 那个目录）
 /// 剩下的目录自己删。分支上有 `base` 以外的提交的留着。
 pub fn try_remove(
     repo: &Path,
@@ -494,7 +567,7 @@ pub fn try_remove(
 ) -> bool {
     let dir = Path::new(path);
     if dir.exists()
-        && let Err(err) = fr_core::git::run(repo, &["worktree", "remove", path])
+        && let Err(err) = remove_tree(repo, path)
         && !(guard.is_some_and(|guard| left_over(repo, dir, guard))
             && std::fs::remove_dir_all(dir).is_ok())
     {
@@ -632,8 +705,7 @@ pub fn status(made: &Made) -> Result<fr_core::worktree::Status> {
 pub fn remove_keep_branch(repo: &str, path: &str) -> Result<()> {
     let (root, dir) = (Path::new(repo), Path::new(path));
     if dir.exists() {
-        fr_core::git::run(root, &["worktree", "remove", path])
-            .with_context(|| tf!("无法删除工作树 {path}", path))?;
+        remove_tree(root, path).with_context(|| tf!("无法删除工作树 {path}", path))?;
     }
     let _ = fr_core::git::run(root, &["worktree", "prune"]);
     if let Some(parent) = dir.parent()
@@ -738,6 +810,58 @@ mod tests {
             branch: branch.into(),
             base: WorktreeBase::Head,
         }
+    }
+
+    /// 取过子模块的工作树：都干净的照样删；子模块里有没提交的、没推送的，写明是哪个、留着。
+    #[test]
+    fn 取过子模块的工作树_干净的照样删_有东西的留着() {
+        let root = repo("subs");
+        let lib = repo("subs-lib");
+        let file = ["-c", "protocol.file.allow=always"];
+        let sub = |dir: &Path, args: &[&str]| git(dir, &[&file[..], args].concat());
+        let from = lib.to_string_lossy().into_owned();
+        sub(&root, &["submodule", "add", "-q", &from, "libs/a"]);
+        git(&root, &["commit", "-q", "-m", "sub"]);
+        let place = root.with_extension("worktrees");
+        let path = |name: &str| place.join(name).to_string_lossy().into_owned();
+        let add = |name: &str, take: bool| {
+            git(&root, &["worktree", "add", "-q", &path(name), "-b", name]);
+            if take {
+                sub(&place.join(name), &["submodule", "update", "-q", "--init"]);
+            }
+        };
+        let remove = |name: &str| remove_keep_branch(&root.to_string_lossy(), &path(name));
+        let said = |name: &str| format!("{:#}", remove(name).unwrap_err());
+
+        add("empty", false);
+        assert!(!submodules_clean(&place.join("empty")).unwrap());
+        remove("empty").unwrap();
+        add("clean", true);
+        assert!(submodules_clean(&place.join("clean")).unwrap());
+        remove("clean").unwrap();
+        assert!(!place.join("clean").exists());
+
+        add("work", true);
+        let inner = place.join("work/libs/a");
+        std::fs::write(inner.join("a.txt"), "2").unwrap();
+        let text = said("work");
+        assert!(text.ends_with("子模块 libs/a 有未提交的改动"), "{text}");
+        // 提交了、父仓库也记上了：工作树看着干净，提交只在这里有
+        git(&inner, &["commit", "-qam", "work"]);
+        git(&place.join("work"), &["commit", "-qam", "bump"]);
+        let text = said("work");
+        assert!(text.ends_with("中有尚未推送的提交或贮藏"), "{text}");
+        assert!(!try_remove(&root, &path("work"), None, None, None, true));
+        assert!(inner.join("a.txt").exists());
+        git(&inner, &["push", "-q", "origin", "HEAD:refs/heads/work"]);
+        std::fs::write(place.join("work/new.txt"), "x").unwrap();
+        let text = said("work");
+        assert!(text.ends_with("工作树有未提交的改动"), "{text}");
+        std::fs::remove_file(place.join("work/new.txt")).unwrap();
+        assert!(try_remove(&root, &path("work"), None, None, None, true));
+        assert!(!place.exists(), "旁边空着的目录也删掉");
+        clean(&root);
+        clean(&lib);
     }
 
     #[test]
