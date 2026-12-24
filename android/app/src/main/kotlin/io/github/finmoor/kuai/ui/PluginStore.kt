@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,10 +46,13 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
@@ -61,7 +65,7 @@ import io.github.finmoor.kuai.front.IntroView
 import io.github.finmoor.kuai.front.StoreAct
 import io.github.finmoor.kuai.front.StoreAsk
 import io.github.finmoor.kuai.front.StoreRow
-import io.github.finmoor.kuai.front.StoreTag
+import io.github.finmoor.kuai.front.StoreView
 import java.util.TimeZone
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -147,20 +151,23 @@ internal fun StoreList(
     scroll: LazyListState,
     query: String,
     tag: String,
+    source: String,
     onQuery: (String) -> Unit,
     onTag: (String) -> Unit,
+    onSource: (String) -> Unit,
     onRead: () -> Unit,
+    onSources: () -> Unit,
     onInstall: () -> Unit,
     onOpen: (StoreRow) -> Unit,
 ) {
     val p = kuai
-    val view = remember(turn, query, tag) { store.view(query, tag, "", zoneMinutes()) }
-    if (view == null) {
+    val view = remember(turn, query, tag, source) { store.view(query, tag, source, zoneMinutes()) }
+    val reading = remember(turn) { store.reading() }
+    if (view == null || view.waiting) {
         Waiting(stringResource(if (live) R.string.reading else R.string.host_not_connected))
         return
     }
     if (view.failed.isNotEmpty()) {
-        val reading = remember(turn) { store.reading() }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             ViewNotes(
                 R.drawable.ic_cloud_off,
@@ -179,9 +186,19 @@ internal fun StoreList(
         LazyColumn(Modifier.fillMaxSize(), scroll, contentPadding = PaddingValues(start = side, end = side)) {
             item(key = "find") {
                 Column {
-                    if (view.stale.isNotEmpty()) Strip(R.drawable.ic_triangle_alert, view.stale, action = stringResource(R.string.retry), onAction = onRead)
+                    if (view.stale.isNotEmpty()) {
+                        val look = view.staleAct.act == "sources"
+                        Strip(
+                            R.drawable.ic_triangle_alert,
+                            view.stale,
+                            spin = reading && !look,
+                            action = view.staleAct.label,
+                            lines = 4,
+                            onAction = if (look) onSources else onRead,
+                        )
+                    }
                     SearchField(query, stringResource(R.string.search_plugins), onChange = onQuery)
-                    StoreTags(view.tags, tag, onTag)
+                    StoreTags(view, tag, onTag, onSource)
                 }
             }
             if (view.empty.isNotEmpty()) {
@@ -216,36 +233,78 @@ internal fun StoreList(
     }
 }
 
-/** 按用途筛选：一排小牌，各带几个。 */
+/** 一排小牌：来源（几个插件源时才有，点了选）在前，后面是各个用途，各带几个。 */
 @Composable
-private fun StoreTags(tags: List<StoreTag>, now: String, onPick: (String) -> Unit) {
+private fun StoreTags(view: StoreView, now: String, onTag: (String) -> Unit, onSource: (String) -> Unit) {
     val p = kuai
-    val shape = RoundedCornerShape(12.dp)
+    var picking by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        tags.forEach { tag ->
+        view.sources.firstOrNull { it.id == view.source }?.let { from ->
+            val on = from.id.isNotEmpty()
+            StoreChip(on, Modifier.clickable(role = Role.DropdownList) { picking = true }) {
+                Text(
+                    from.label,
+                    color = if (on) p.fg else p.mute,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 200.dp),
+                )
+                Ico(R.drawable.ic_chevron_down, p.dim, size = 15.dp)
+            }
+        }
+        view.tags.forEach { tag ->
             val on = tag.id == now
-            Row(
-                Modifier
-                    .heightIn(min = 36.dp)
-                    .clip(shape)
-                    .background(if (on) p.sel else p.surf)
-                    .border(1.5.dp, if (on) p.acc else Color.Transparent, shape)
-                    .selectable(selected = on, role = Role.Tab) { onPick(tag.id) }
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            StoreChip(on, Modifier.selectable(selected = on, role = Role.Tab) { onTag(tag.id) }) {
                 Text(tag.label, color = if (on) p.fg else p.mute, fontSize = 14.sp, maxLines = 1)
                 Text(tag.count.toString(), color = p.dim, fontSize = 12.5.sp, maxLines = 1)
             }
         }
     }
+    if (picking) {
+        PickSheet(stringResource(R.string.plugin_sources), onDismiss = { picking = false }) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                view.sources.forEach { one ->
+                    PickLine(
+                        one.label,
+                        on = one.id == view.source,
+                        lines = 3,
+                        trail = { if (one.id.isNotEmpty()) Text(one.count.toString(), color = p.mute, fontSize = 13.sp) },
+                    ) {
+                        picking = false
+                        onSource(one.id)
+                    }
+                }
+            }
+        }
+    }
 }
 
-/** 一行：图标牌、名字、介绍，右边是状态。装、启用、更新都在介绍里。`line`：装着的。 */
+@Composable
+private fun StoreChip(on: Boolean, click: Modifier, content: @Composable RowScope.() -> Unit) {
+    val p = kuai
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        Modifier
+            .heightIn(min = 36.dp)
+            .clip(shape)
+            .background(if (on) p.sel else p.surf)
+            .border(1.5.dp, if (on) p.acc else Color.Transparent, shape)
+            .then(click)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        content = content,
+    )
+}
+
+/** 插件源的名字太长的只留两头：介绍还看得到；全的在介绍页。 */
+private fun shortSource(name: String): String = if (name.length <= 32) name else "${name.take(18)}…${name.takeLast(13)}"
+
+/** 一行：图标牌、名字、介绍（第三方插件源的前面写来源），右边是状态。装、启用、更新都在介绍里。`line`：装着的。 */
 @Composable
 private fun StoreLine(row: StoreRow, line: PluginLine?, onClick: () -> Unit) {
     val p = kuai
@@ -258,7 +317,10 @@ private fun StoreLine(row: StoreRow, line: PluginLine?, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(row.name, color = p.fg, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                row.about,
+                buildAnnotatedString {
+                    if (row.from.isNotEmpty()) withStyle(SpanStyle(color = p.mute)) { append("${shortSource(row.from)} · ") }
+                    append(row.about)
+                },
                 color = if (row.failed) p.red else p.mute,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
@@ -301,7 +363,8 @@ internal fun IntroScreen(store: PluginStore, turn: Int, name: String, source: St
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding().navigationBarsPadding()) {
         val view = intro?.view
         val line = intro?.line
-        val sub = view?.let { listOf(it.version, it.resident, it.state).filter { one -> one.isNotEmpty() }.joinToString(" · ") }
+        // 第三方插件源的名字可能很长，放最后：先截它
+        val sub = view?.let { listOf(it.version, it.resident, it.state, it.from).filter { one -> one.isNotEmpty() }.joinToString(" · ") }
         TitleBar(name, sub, onBack) {
             if (line != null) BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { onMore(line) }
         }
@@ -460,6 +523,17 @@ private fun IntroFoot(view: IntroView, line: PluginLine?, live: Boolean, acts: P
     val settings = line?.settings != null
     if (act.label.isEmpty() && !stops && !settings) return
     val on = live && !acts.busy
+    // 做不了的说明原因
+    if (act.act.isEmpty() && act.tip.isNotEmpty() && act.tip != act.label) {
+        Text(
+            act.tip,
+            color = kuai.mute,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.wide().fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp),
+        )
+    }
     Row(
         Modifier.wide().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -488,7 +562,7 @@ private fun ActButton(act: StoreAct, on: Boolean, onClick: () -> Unit) {
 
 /** 浅底的底部按钮；`busy` 时字前面转圈。 */
 @Composable
-private fun PlainButton(text: String, on: Boolean, busy: Boolean = false, onClick: () -> Unit) {
+internal fun PlainButton(text: String, on: Boolean, busy: Boolean = false, onClick: () -> Unit) {
     val p = kuai
     Row(
         Modifier

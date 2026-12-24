@@ -551,16 +551,17 @@ internal fun WideButton(text: String, enabled: Boolean, busy: Boolean, onClick: 
     Box(
         Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(if (enabled) Brush.verticalGradient(listOf(p.accHigh, p.accFill)) else SolidColor(p.surf))
-            .clickable(enabled = enabled && !busy, onClick = onClick),
+            .clickable(enabled = enabled && !busy, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (busy) {
             Spinner(18.dp)
         } else {
-            Text(text, color = if (enabled) p.onAcc else p.dim, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(text, color = if (enabled) p.onAcc else p.dim, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
         }
     }
 }

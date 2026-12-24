@@ -536,6 +536,13 @@
     <string name="collapse">Collapse</string>
     <string name="plugins_installed">Installed</string>
     <string name="plugin_library">Library</string>
+    <string name="plugin_sources">Plugin sources</string>
+    <string name="plugin_sources_note">Plugins run on the host as you. Kuai does not review third-party plugins.</string>
+    <string name="plugin_source_add">Add plugin source</string>
+    <string name="plugin_source_url">Git URL</string>
+    <string name="plugin_source_url_hint">For example https://github.com/acme/kuai-plugins</string>
+    <string name="plugin_source_add_note">The repository has a plugins folder with one folder per plugin.</string>
+    <string name="copy_address">Copy address</string>
     <string name="search_plugins">Search plugins</string>
     <string name="store_failed">Could not load the plugin library</string>
     <string name="plugin_install_source">Install from a folder or Git URL…</string>

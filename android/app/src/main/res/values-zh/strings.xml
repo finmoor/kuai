@@ -535,6 +535,13 @@
     <string name="collapse">收起</string>
     <string name="plugins_installed">已安装</string>
     <string name="plugin_library">插件库</string>
+    <string name="plugin_sources">插件源</string>
+    <string name="plugin_sources_note">插件以您的身份在主机上运行，Kuai 不审查第三方插件。</string>
+    <string name="plugin_source_add">添加插件源</string>
+    <string name="plugin_source_url">git 地址</string>
+    <string name="plugin_source_url_hint">例如 https://github.com/acme/kuai-plugins</string>
+    <string name="plugin_source_add_note">仓库的 plugins 目录中，每个插件一个目录。</string>
+    <string name="copy_address">复制地址</string>
     <string name="search_plugins">搜索插件</string>
     <string name="store_failed">无法加载插件库</string>
     <string name="plugin_install_source">从目录或 git 地址安装…</string>

@@ -58,6 +58,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -590,10 +591,10 @@ internal fun SwitchRow(title: String, on: Boolean, sub: String? = null, onChange
     }
 }
 
-/** 一组里两行之间的分隔线。 */
+/** 一组里两行之间的分隔线，从 `start` 开始。 */
 @Composable
-internal fun RowLine() {
-    Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(1.dp).background(kuai.line))
+internal fun RowLine(start: Dp = 16.dp) {
+    Box(Modifier.fillMaxWidth().padding(start = start).height(1.dp).background(kuai.line))
 }
 
 /**
