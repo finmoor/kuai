@@ -5,8 +5,8 @@
 //! - Linux：伪终端的前台那一组进程不是 shell 自己，就是有程序在跑，名字取这一组的组长。后台的作业
 //!   不算：zsh 的提示符插件（gitstatusd 这类）一直挂在后台，算上的话 shell 闲着也像在跑东西。
 //! - Windows：没有前台进程组，看 shell 起的子进程。只替别的程序开路的（[`WRAPPERS`]、[`RUNNERS`]）
-//!   看它起的程序。Git Bash 里敲的 npm 命令查不到：bash 起 sh 运行 npm 的包装脚本，起 sh 的那个 bash
-//!   随即退出，Windows 上 sh 的父进程断了，从 shell 往下找不到它。
+//!   看它起的程序。Git Bash 里有的程序从 shell 往下找不到（npm 装的命令就是），照连着的控制台认
+//!   （[`Procs::strays`]）。
 //! - npm 装的命令报命令名，不报 node（[`npm_command`]）：Windows 上敲 `codex` 运行的是 npm 生成的
 //!   `.ps1`、`.cmd` 包装，里面用 node 运行包里的脚本（Codex 的 node 下面才是 `codex.exe`）；Linux 上
 //!   没改进程名的（Gemini CLI、旧版 Node 上的 Codex）也叫 node。
@@ -117,6 +117,9 @@ fn parse_pgrp(stat: &str) -> Option<i32> {
 pub struct Procs {
     #[cfg(windows)]
     all: Vec<Proc>,
+    /// 控制台主机的进程号 → 连着它的进程，用到时才查
+    #[cfg(windows)]
+    consoles: std::sync::OnceLock<std::collections::HashMap<u32, Vec<u32>>>,
 }
 
 impl Procs {
@@ -124,8 +127,55 @@ impl Procs {
         Procs {
             #[cfg(windows)]
             all: win::snapshot(),
+            #[cfg(windows)]
+            consoles: Default::default(),
         }
     }
+
+    /// Git Bash（MSYS2、Cygwin 也是）终端 `shell` 里从它往下找不到的程序。bash 起另一个 MSYS 程序（npm 给它
+    /// 的包装脚本用的 sh，还有 vim、less、winpty）时，中间那个进程随即退出，父子关系断了：照连着的是不是同一个
+    /// 控制台认，当作 shell 自己起的。脱离了终端的后台服务（ssh-agent）没连着，不算。
+    #[cfg(windows)]
+    fn strays(&self, shell: u32) -> Vec<u32> {
+        let find = |pid: u32| self.all.iter().find(|p| p.pid == pid);
+        let posix = |name: &str| ["bash", "sh", "zsh", "fish", "dash"].contains(&name);
+        if !find(shell).is_some_and(|top| posix(&plain(&top.name))) {
+            return Vec::new();
+        }
+        let Some(console) = win::console_host(shell) else {
+            return Vec::new();
+        };
+        let consoles = self.consoles.get_or_init(|| {
+            let mut found: std::collections::HashMap<u32, Vec<u32>> = Default::default();
+            for pid in self.all.iter().map(|p| p.pid) {
+                if let Some(host) = win::console_host(pid) {
+                    found.entry(host).or_default().push(pid);
+                }
+            }
+            found
+        });
+        let near = consoles.get(&console).map_or(&[][..], Vec::as_slice);
+        let parent = |pid: u32| find(pid).map(|p| p.ppid);
+        unlinked(near, shell, parent, win::created, win::msys)
+    }
+}
+
+/// 连着同一个控制台的 `near` 里，父进程不在了的 MSYS 程序。号被别的进程用了的（比它晚启动）也是不在了。
+#[cfg(any(windows, test))]
+fn unlinked(
+    near: &[u32],
+    shell: u32,
+    parent: impl Fn(u32) -> Option<u32>,
+    created: impl Fn(u32) -> Option<u64>,
+    msys: impl Fn(u32) -> bool,
+) -> Vec<u32> {
+    let linked = |pid: u32| {
+        let up = parent(pid).filter(|up| near.contains(up));
+        up.is_some_and(|up| !matches!((created(up), created(pid)), (Some(up), Some(at)) if up > at))
+    };
+    (near.iter().copied())
+        .filter(|pid| *pid != shell && !linked(*pid) && msys(*pid))
+        .collect()
 }
 
 /// shell 起的子进程的名字（见 [`pick`]）。拍不了进程快照时不知道里面有什么：给一个空串，客户端
@@ -135,7 +185,13 @@ pub fn children(procs: &Procs, shell: u32) -> Vec<String> {
     if procs.all.is_empty() {
         return vec![String::new()];
     }
-    pick(&procs.all, shell, win::created, win::image, win::command)
+    let strays = procs.strays(shell);
+    let mut names = pick(&procs.all, shell, win::created, win::image, win::command);
+    add(
+        &mut names,
+        inside(&procs.all, &strays, win::created, win::command),
+    );
+    names
 }
 
 /// 往上最多数几层父进程（[`descends`]）：Claude Code 经 npm 的包装起是 pwsh → cmd → node 三四层。
@@ -146,7 +202,11 @@ const ANCESTRY: usize = 12;
 pub fn descends(procs: &Procs, pid: u32, shell: u32) -> bool {
     #[cfg(windows)]
     {
-        let parent = |pid: u32| procs.all.iter().find(|p| p.pid == pid).map(|p| p.ppid);
+        let strays = procs.strays(shell);
+        let parent = |pid: u32| match strays.contains(&pid) {
+            true => Some(shell),
+            false => procs.all.iter().find(|p| p.pid == pid).map(|p| p.ppid),
+        };
         ancestry(pid, shell, parent, win::created)
     }
     #[cfg(target_os = "linux")]
@@ -231,7 +291,15 @@ pub fn is_shell(procs: &Procs, pid: u32) -> bool {
 pub fn descendants(procs: &Procs, shell: u32) -> Vec<u32> {
     #[cfg(windows)]
     {
-        let all: Vec<(u32, u32)> = procs.all.iter().map(|p| (p.pid, p.ppid)).collect();
+        let strays = procs.strays(shell);
+        let up = |p: &Proc| {
+            if strays.contains(&p.pid) {
+                shell
+            } else {
+                p.ppid
+            }
+        };
+        let all: Vec<(u32, u32)> = procs.all.iter().map(|p| (p.pid, up(p))).collect();
         subtree(&all, shell, win::created)
     }
     #[cfg(target_os = "linux")]
@@ -307,11 +375,15 @@ pub fn commands_running(procs: &Procs, shell: u32) -> bool {
             return true;
         }
         let below = descendants(procs, shell);
+        let strays = procs.strays(shell);
         let find = |pid: u32| procs.all.iter().find(|p| p.pid == pid);
         commands_in(
             &below,
             shell,
-            |pid| find(pid).map(|p| p.ppid),
+            |pid| match strays.contains(&pid) {
+                true => Some(shell),
+                false => find(pid).map(|p| p.ppid),
+            },
             |pid| find(pid).map(|p| plain(&p.name)),
             win::created,
             // FILETIME 是 100 纳秒一格
@@ -619,9 +691,19 @@ pub struct Proc {
 
 /// 只替别的程序开路、自己不算一个程序的：cmd（npm 的 `.cmd` 包装、`cmd /c`）、sh（npm 给 Git Bash
 /// 生成的包装）、Git Bash 里每个外部 Windows 程序上面垫着的那个 bash（fork 出来、等着它结束的）、
-/// `env`，和又开了一层的 shell。下面有程序就报下面的，没有（在 pwsh 里又开了 cmd、闲着）报它自己。
+/// `env`，Git Bash 替 node、python 垫的 winpty，和又开了一层的 shell。下面有程序就报下面的，没有（在 pwsh 里又开了
+/// cmd、闲着）报它自己。
 #[cfg(any(windows, test))]
-const WRAPPERS: &[&str] = &["cmd", "sh", "bash", "env", "pwsh", "powershell"];
+const WRAPPERS: &[&str] = &[
+    "cmd",
+    "sh",
+    "bash",
+    "env",
+    "pwsh",
+    "powershell",
+    "winpty",
+    "winpty-agent",
+];
 
 /// npm 装的命令里替别的命令开路的（npx、`npm exec`、`pnpm dlx`）：一样看它起的程序。
 #[cfg(any(windows, test))]
@@ -649,18 +731,7 @@ fn pick(
     image: impl Fn(u32) -> Option<String>,
     command: impl Fn(u32) -> Option<String>,
 ) -> Vec<String> {
-    let kids = |parent: u32| -> Vec<&Proc> {
-        let born = created(parent);
-        all.iter()
-            .filter(|p| p.ppid == parent && p.pid != parent)
-            .filter(|p| !p.name.eq_ignore_ascii_case("conhost.exe"))
-            .filter(|p| match (born, created(p.pid)) {
-                (Some(born), Some(at)) => at >= born,
-                // 打不开的（别的用户的、刚退出的）认不出是不是，算上：多问一句不要紧
-                _ => true,
-            })
-            .collect()
-    };
+    let kids = |parent: u32| kids_of(all, parent, &created);
     let Some(top) = all.iter().find(|p| p.pid == shell) else {
         return Vec::new();
     };
@@ -678,6 +749,41 @@ fn pick(
     let mut names = Vec::new();
     for kid in kids(shell) {
         add(&mut names, running(kid, &kids, &command, 0));
+    }
+    names
+}
+
+/// `parent` 起的进程，见 [`pick`]。
+#[cfg(any(windows, test))]
+fn kids_of<'a>(
+    all: &'a [Proc],
+    parent: u32,
+    created: &impl Fn(u32) -> Option<u64>,
+) -> Vec<&'a Proc> {
+    let born = created(parent);
+    all.iter()
+        .filter(|p| p.ppid == parent && p.pid != parent)
+        .filter(|p| !p.name.eq_ignore_ascii_case("conhost.exe"))
+        .filter(|p| match (born, created(p.pid)) {
+            (Some(born), Some(at)) => at >= born,
+            // 打不开的（别的用户的、刚退出的）认不出是不是，算上：多问一句不要紧
+            _ => true,
+        })
+        .collect()
+}
+
+/// 从 shell 往下找不到的 `strays`（[`Procs::strays`]）算作哪些在跑的程序。
+#[cfg(any(windows, test))]
+fn inside(
+    all: &[Proc],
+    strays: &[u32],
+    created: impl Fn(u32) -> Option<u64>,
+    command: impl Fn(u32) -> Option<String>,
+) -> Vec<String> {
+    let kids = |parent: u32| kids_of(all, parent, &created);
+    let mut names = Vec::new();
+    for stray in all.iter().filter(|p| strays.contains(&p.pid)) {
+        add(&mut names, running(stray, &kids, &command, 0));
     }
     names
 }
@@ -1039,6 +1145,39 @@ mod win {
             CloseHandle(process);
             (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
         }
+    }
+
+    /// 进程连着的控制台：控制台主机（conhost、OpenConsole）的进程号。没连着、打不开是 None。
+    pub fn console_host(pid: u32) -> Option<u32> {
+        const PROCESS_CONSOLE_HOST_PROCESS: i32 = 49;
+        // SAFETY: 句柄用完关掉；结果的大小如实给了
+        let (status, host) = unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let mut host = 0usize;
+            let status = NtQueryInformationProcess(
+                process,
+                PROCESS_CONSOLE_HOST_PROCESS,
+                (&raw mut host).cast(),
+                size_of::<usize>() as u32,
+                std::ptr::null_mut(),
+            );
+            CloseHandle(process);
+            (status, host)
+        };
+        // 低两位是标记
+        let host = u32::try_from(host & !3).ok()?;
+        (status >= 0 && host != 0).then_some(host)
+    }
+
+    /// 进程是 MSYS（Git Bash 里的那些）、Cygwin 的程序：运行库和它在同一个目录里。
+    pub fn msys(pid: u32) -> bool {
+        let image = image(pid).map(std::path::PathBuf::from);
+        let dir = image.as_deref().and_then(std::path::Path::parent);
+        let has = |dll: &str| dir.is_some_and(|dir| dir.join(dll).exists());
+        has("msys-2.0.dll") || has("cygwin1.dll")
     }
 
     /// 这个 node（bun、deno）运行的是哪个 npm 装的命令（见 [`super::command_of`]）。
@@ -1466,6 +1605,47 @@ mod tests {
         stub.truncate(3);
         stub.push((13, 12, "PING.EXE", 103, "p"));
         assert_eq!(pick_from(10, &stub), ["ping"]);
+    }
+
+    #[test]
+    fn git_bash_里断了父进程的算_shell_起的() {
+        // shell 10 → 启动器起的 11；12 是 npm 包装脚本的 sh，起它的 99 退了；13 是它起的 node。14 的父进程号
+        // 被后来的 15 用了。16 也断了，但不是 MSYS 的程序
+        let near = [10, 11, 12, 13, 14, 15, 16];
+        let ups = [
+            (10, 1),
+            (11, 10),
+            (12, 99),
+            (13, 12),
+            (14, 15),
+            (15, 11),
+            (16, 98),
+        ];
+        let up = |pid: u32| ups.iter().find(|one| one.0 == pid).map(|one| one.1);
+        let born = |pid: u32| Some(u64::from(pid));
+        let found = unlinked(&near, 10, up, born, |pid| pid != 16);
+        assert_eq!(found, [12, 14]);
+
+        let all: Vec<Proc> = [
+            (12, 99, "sh.exe"),
+            (13, 12, "node.exe"),
+            (14, 97, "winpty.exe"),
+        ]
+        .into_iter()
+        .chain([
+            (20, 14, "winpty-agent.exe"),
+            (21, 20, "node.exe"),
+            (22, 20, "conhost.exe"),
+        ])
+        .map(|(pid, ppid, name)| Proc {
+            pid,
+            ppid,
+            name: name.into(),
+        })
+        .collect();
+        let npm = |pid: u32| (pid == 13).then(|| "codex".to_string());
+        assert_eq!(inside(&all, &[12, 14], born, npm), ["codex", "node"]);
+        assert!(inside(&all, &[], born, npm).is_empty());
     }
 
     #[test]
