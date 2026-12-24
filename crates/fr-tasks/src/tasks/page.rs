@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use fr_channel::Channel;
+use fr_channel::{Channel, Connection};
 use fr_chat::chat::{ChatEvent, ChatView};
 use fr_core::i18n::{tr, trc};
 use fr_core::program::Program;
@@ -127,6 +127,8 @@ struct RunScreen {
     run: String,
     /// 画面；还在读是 None，读不到是原因
     view: Option<Result<Entity<TerminalView>, String>>,
+    /// 用哪条连接读的
+    conn: Arc<Connection>,
     /// 画面里按住 Ctrl 单击了仓库里的文件
     _events: Option<Subscription>,
     _load: Task<()>,
@@ -856,12 +858,16 @@ impl TaskPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if (self.screen.as_ref())
-            .is_some_and(|shown| shown.machine == machine && shown.run == run.id)
-        {
+        let conn = self.board.read(cx).conn(machine);
+        let kept = (self.screen.as_ref()).is_some_and(|shown| {
+            // 没读到的，换了连接再读
+            let again = matches!(shown.view, Some(Err(_)))
+                && (conn.as_ref()).is_some_and(|conn| !Arc::ptr_eq(conn, &shown.conn));
+            shown.machine == machine && shown.run == run.id && !again
+        });
+        if kept {
             return;
         }
-        let conn = self.board.read(cx).conn(machine);
         let fetch = self.app.read(cx).task_screen(machine, &run.id);
         let (Some(conn), Some(fetch)) = (conn, fetch) else {
             self.screen = None;
@@ -875,6 +881,7 @@ impl TaskPage {
         };
         let key = format!("task:{}", run.id);
         let (at, id) = (machine.to_string(), run.id.clone());
+        let used = conn.clone();
         let load = cx.spawn_in(window, async move |this, cx| {
             let result = fetch.await;
             this.update_in(cx, |this, window, cx| {
@@ -905,6 +912,7 @@ impl TaskPage {
             machine: machine.to_string(),
             run: run.id.clone(),
             view: None,
+            conn: used,
             _events: None,
             _load: load,
         });
@@ -1206,10 +1214,12 @@ impl TaskPage {
                 }];
                 let done = app.update(cx, |app, cx| app.apply_tasks(&machine, ops, cx));
                 let page = page.clone();
+                let gone = (machine.clone(), task.id.clone());
                 cx.spawn(async move |cx| {
                     if done.await.is_some() {
                         page.update(cx, |page, cx| {
-                            page.selected = None;
+                            // 等的时候点开了别的：不动它
+                            page.selected.take_if(|now| *now == gone);
                             cx.notify();
                         })
                         .ok();
@@ -1250,6 +1260,7 @@ impl TaskPage {
             return;
         };
         self.continuing = Some(run.to_string());
+        let from = self.open_run.clone();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = call.await;
@@ -1258,7 +1269,8 @@ impl TaskPage {
                 match result {
                     Ok(term) => {
                         log::info!("任务页：运行接着聊的对话 {term}");
-                        this.chat_focus = true;
+                        // 等的时候去看别的了：光标不动
+                        this.chat_focus = this.open_run == from;
                         this.sync_run(window, cx);
                     }
                     Err(err) => {

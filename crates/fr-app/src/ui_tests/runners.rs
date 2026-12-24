@@ -7,7 +7,7 @@ use gpui_kit::{App, ElementId, TestAppContext, Window, px, size};
 use serde_json::Value;
 
 use super::*;
-use crate::testkit::until;
+use crate::testkit::{click_top, until};
 
 const BOX: (&str, &str) = (
     r#"
@@ -325,6 +325,43 @@ async fn 预设里选运行环境_没填的写在那一格下面_存下以后列
         label(window, "preset-runner-why").contains("命令含「|」") && !ready(window, "ok")
     })
     .await;
+
+    // 改过的先问；接着填，填好了、它在别处删了：不关，写明
+    in_window(cx, handle, |window, cx| window.press("escape", cx));
+    until(cx, handle, "问要不要放弃", |window, _| {
+        window.find_all("ok").len() == 2
+    })
+    .await;
+    in_window(cx, handle, |window, cx| click_top(window, "cancel", cx));
+    until(cx, handle, "收起了问的那个", |window, _| {
+        window.find_all("ok").len() == 1
+    })
+    .await;
+    until(cx, handle, "接着填", settled("preset-runner")).await;
+    in_window(cx, handle, |window, cx| {
+        click_label(window, "命令", cx);
+        window.press("ctrl-a", cx);
+        window.input("claude", cx);
+    });
+    ui.kuai(&["preset", "delete", &own, "-y"]);
+    until(cx, handle, "表里没有它了", |window, cx| {
+        let gone = !(fr_ui::presets::all(LOCAL, cx).iter()).any(|one| one.id == own);
+        gone && ready(window, "ok")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("ok", cx));
+    until(cx, handle, "写着已在别处删除", |window, _| {
+        label(window, "preset-problem").contains("已在别处删除")
+    })
+    .await;
+    // 放弃了就关
+    in_window(cx, handle, |window, cx| window.click("cancel", cx));
+    until(cx, handle, "又问一次", |window, _| {
+        window.find_all("ok").len() == 2
+    })
+    .await;
+    in_window(cx, handle, |window, cx| click_top(window, "ok", cx));
+    until(cx, handle, "关了", closed).await;
     ui.finish(cx);
 }
 
@@ -433,5 +470,32 @@ async fn 任务里选运行环境_没填的不让存_存下以后信息卡上标
     let saved: Value = serde_json::from_str(&ui.kuai(&["task", "show", &id, "--json"])).unwrap();
     assert_eq!(saved["name"], "renamed", "{saved}");
     assert_eq!(saved["runner"]["values"]["image"], "three", "{saved}");
+
+    // 换成插件带来的种类：没有这一栏，存的时候不带
+    super::tasks::install(&ui, "http-check");
+    in_window(cx, handle, |window, cx| window.click("task-edit", cx));
+    let http = ("task-job", 2usize);
+    until(cx, handle, "有插件的种类", |window, _| {
+        ready(window, http)
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click(http, cx));
+    let url = ("plugin-field", 0usize);
+    until(cx, handle, "要填的地址", |window, _| {
+        ready(window, url)
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(url, cx);
+        window.input("https://example.com", cx);
+    });
+    in_window(cx, handle, |window, cx| window.click("task-save", cx));
+    until(cx, handle, "存下了", |window, _| {
+        !shown(window, "task-save")
+    })
+    .await;
+    let saved: Value = serde_json::from_str(&ui.kuai(&["task", "show", &id, "--json"])).unwrap();
+    assert_eq!(saved["job"]["job"], "http-check/http", "{saved}");
+    assert!(saved["runner"].is_null(), "{saved}");
     ui.finish(cx);
 }

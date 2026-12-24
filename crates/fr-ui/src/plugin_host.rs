@@ -7,12 +7,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::app_state::AppState;
-use crate::ui;
+use crate::{leave, ui};
 use fr_core::i18n::{tr, tr_key};
 use fr_core::plugins::{
     Configure, Confirm, Named, PluginRow, Plugins, Remove, Source, Using, View, method,
 };
 use fr_front::store::{StoreWork, store_ask, using_text};
+use futures::channel::oneshot;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
@@ -162,70 +163,54 @@ impl HostPlugins {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_then(method, params, window, cx, |_, _| {});
+        let asking = self.ask(method, params, cx);
+        leave::wait(asking, window, cx, |_, got, window, cx| {
+            if let Err(err) = got {
+                window.push_notification(crate::failure::from_text(&err), cx);
+            }
+        });
     }
 
-    /// 同 [`Self::run`]，做完（成没成都算）接着做 `after`。
-    fn run_then(
+    /// 让主机做一个改动，等它回话。没连着、正在做别的也回原因。各窗口共用这一份：点的那个窗口关了，
+    /// 结果照收。
+    fn ask(
         &mut self,
         method: &'static str,
         params: Value,
-        window: &mut Window,
         cx: &mut Context<Self>,
-        after: impl FnOnce(&mut Window, &mut App) + 'static,
-    ) {
+    ) -> Task<Result<(), String>> {
         if self.busy {
-            return;
+            return Task::ready(Err(tr("正在执行其他插件操作。请稍后重试。").to_string()));
         }
         let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
-            return;
+            return Task::ready(Err(tr("主机未连接").to_string()));
         };
         self.busy = true;
+        cx.notify();
         let ask = conn.plugins(method, params);
-        cx.spawn_in(window, async move |this, cx| {
+        let (told, heard) = oneshot::channel();
+        cx.spawn(async move |this, cx| {
             let got = ask.await;
-            // 各窗口共用这一份：点的那个窗口关了，结果照收
-            let app: &mut AsyncApp = cx;
-            let failed = this.update(app, |this, cx| {
+            let got = this.update(cx, |this, cx| {
                 this.busy = false;
                 cx.notify();
                 match got {
                     Ok(list) => {
                         this.changed(list);
-                        None
+                        Ok(())
                     }
                     Err(err) => {
                         log::warn!("插件：{method}：{err:#}");
                         this.load(cx);
-                        Some(format!("{err:#}"))
+                        Err(format!("{err:#}"))
                     }
                 }
             });
-            let Ok(failed) = failed else { return };
-            let after = move |window: &mut Window, cx: &mut App| {
-                if let Some(err) = failed {
-                    window.push_notification(crate::failure::from_text(&err), cx);
-                }
-                after(window, cx);
-            };
-            // 提示、接着问的，窗口没了用最前面的
-            let mut after = Some(after);
-            let here = cx.update(|window, cx| {
-                if let Some(after) = after.take() {
-                    after(window, cx);
-                }
-            });
-            if here.is_err() {
-                let app: &mut AsyncApp = cx;
-                app.update(|cx| {
-                    if let Some(after) = after {
-                        crate::hooks::front_window(cx, after);
-                    }
-                });
-            }
+            told.send(got.unwrap_or(Ok(()))).ok();
         })
         .detach();
-        cx.notify();
+        cx.background_executor()
+            .spawn(async move { heard.await.unwrap_or(Ok(())) })
     }
 
     /// 装、更新一个：别的按钮不用等它；没成的原因写在它那一行。`source` 见 [`StoreWork::source`]。
@@ -241,17 +226,22 @@ impl HostPlugins {
         if self.works.iter().any(doing) {
             return;
         }
-        let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
-            return;
-        };
         let name = name.to_string();
+        let conn = self.app.read(cx).live_conn(&self.key);
         self.works.retain(|one| one.name != name);
         self.works.push(StoreWork {
             name: name.clone(),
             source: source.to_string(),
             update: method == method::UPDATE,
-            error: String::new(),
+            error: match conn {
+                Some(_) => String::new(),
+                None => tr("主机未连接").to_string(),
+            },
         });
+        cx.notify();
+        let Some(conn) = conn else {
+            return;
+        };
         let ask = conn.plugins(method, params);
         cx.spawn(async move |this, cx| {
             let got = ask.await;
@@ -274,7 +264,6 @@ impl HostPlugins {
             .ok();
         })
         .detach();
-        cx.notify();
     }
 
     /// 装插件源 `source`（[`fr_core::library::Origin::url`]）里的 `name`。
@@ -452,21 +441,14 @@ impl HostPlugins {
         let using = self.using(name, cx);
         let host = cx.entity();
         let page = host.downgrade();
-        let (saved, asked) = (after.clone(), name.to_string());
-        let save = move |values: fr_core::form::Values, window: &mut Window, cx: &mut App| {
+        let asked = name.to_string();
+        let save = move |values: fr_core::form::Values, cx: &mut App| {
             let ask = json!(Configure {
                 name: asked.clone(),
                 values,
             });
-            let after = saved.clone();
-            page.update(cx, |page, cx| {
-                page.run_then(method::CONFIGURE, ask, window, cx, move |window, cx| {
-                    if let Some(after) = after {
-                        after(window, cx);
-                    }
-                })
-            })
-            .ok();
+            page.update(cx, |page, cx| page.ask(method::CONFIGURE, ask, cx))
+                .unwrap_or(Task::ready(Ok(())))
         };
         let at = (self.app.clone(), self.key.clone());
         crate::plugins_settings::open(at, name, settings, using, save, after, window, cx);

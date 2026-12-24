@@ -16,6 +16,7 @@ pub mod store;
 pub mod system;
 pub mod talks;
 pub mod task_edit;
+pub mod task_merge;
 pub mod task_run;
 pub mod tasks;
 pub mod tokens;

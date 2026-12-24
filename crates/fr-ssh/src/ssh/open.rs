@@ -403,6 +403,9 @@ impl SshPage {
             Some(_) => self.numbers(&id, cx),
             None => vec![slot.number],
         };
+        if self.stuck(slot, &numbers, window, cx) {
+            return;
+        }
         self.drop_views(&id);
         for number in numbers {
             let entry = slot.entry.clone();

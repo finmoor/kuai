@@ -44,6 +44,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app_state::AppState;
+use crate::leave::Leave;
 use crate::ui;
 
 /// 主机 `machine` 上出现在 `place` 这种对象的右键菜单里的命令。
@@ -170,6 +171,19 @@ fn edit(machine: &str, cx: &mut App, f: impl FnOnce(&mut Vec<Preset>, &mut Strin
     let Some(app) = cx.try_global::<Store>().and_then(|store| store.0.upgrade()) else {
         return;
     };
+    let (presets, default) = edited(machine, cx, f);
+    let machine = machine.to_string();
+    app.update(cx, |app, cx| {
+        app.set_presets(&machine, presets, default, cx);
+    });
+}
+
+/// 主机 `machine` 的预设经 `f` 改了以后要存的。
+fn edited(
+    machine: &str,
+    cx: &App,
+    f: impl FnOnce(&mut Vec<Preset>, &mut String),
+) -> (Option<Vec<Preset>>, String) {
     let Host {
         id,
         presets: mut list,
@@ -182,11 +196,7 @@ fn edit(machine: &str, cx: &mut App, f: impl FnOnce(&mut Vec<Preset>, &mut Strin
     let (before, was) = (list.clone(), default.clone());
     f(&mut list, &mut default);
     fr_core::preset::settle_default(&before, &list, &was, &mut default);
-    let presets = fr_core::preset::stored(&id, &list, &[]);
-    let machine = machine.to_string();
-    app.update(cx, |app, cx| {
-        app.set_presets(&machine, presets, default, cx);
-    });
+    (fr_core::preset::stored(&id, &list, &[]), default)
 }
 
 /// 给主机 `machine` 加一个自己的预设。
@@ -1466,22 +1476,34 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
         false => tr("编辑预设").into(),
     };
     let on_save: crate::preset_form::OnSave = {
-        let machine = machine.clone();
-        Rc::new(move |preset, window, cx| {
-            window.close_dialog(cx);
-            if preset.id.is_empty() {
-                add(&machine, preset, cx);
-            } else {
-                edit(&machine, cx, move |list, _| {
+        let (app, machine) = (app.clone(), machine.clone());
+        Rc::new(move |mut preset, cx| {
+            let fresh = preset.id.is_empty();
+            if !fresh && !all(&machine, cx).iter().any(|one| one.id == preset.id) {
+                return Task::ready(Err(tr("此预设已在别处删除。").to_string()));
+            }
+            let (presets, default) = edited(&machine, cx, |list, _| match fresh {
+                true => {
+                    preset.id = new_id(list);
+                    list.push(preset);
+                }
+                false => {
                     if let Some(slot) = list.iter_mut().find(|p| p.id == preset.id) {
                         *slot = preset;
                     }
-                });
-            }
+                }
+            });
+            app.update(cx, |app, cx| {
+                app.set_presets_heard(&machine, presets, default, cx)
+            })
         })
     };
     let form =
         cx.new(|cx| crate::preset_form::PresetForm::new(app, machine, base, on_save, window, cx));
+    let leave = {
+        let form = form.clone();
+        Leave::new(move |cx| form.read(cx).filling(cx))
+    };
     let first_build = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if first_build.replace(false) {
@@ -1490,7 +1512,9 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
         }
         let (ok, enter) = (form.clone(), form.clone());
         let refused = form.read(cx).refused(cx);
-        dialog
+        let saving = form.read(cx).filling(cx).saving;
+        leave
+            .on(dialog, cx)
             .title(title.clone())
             .w(px(560.))
             .on_ok(move |_, window, cx| {
@@ -1500,22 +1524,16 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
             .child(form.clone())
             .children(form.read(cx).render_problem(cx))
             .footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("cancel")
-                            .label(tr("取消"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("ok")
-                            .primary()
-                            .label(tr("保存"))
-                            .disabled(refused.is_some())
-                            .when_some(refused, |button, why| button.tooltip(why))
-                            .on_click(move |_, window, cx| {
-                                ok.update(cx, |form, cx| form.submit(window, cx))
-                            }),
-                    ),
+                DialogFooter::new().child(leave.button("cancel", cx)).child(
+                    Button::new("ok")
+                        .primary()
+                        .label(tr("保存"))
+                        .disabled(refused.is_some() || saving)
+                        .when_some(refused, |button, why| button.tooltip(why))
+                        .on_click(move |_, window, cx| {
+                            ok.update(cx, |form, cx| form.submit(window, cx))
+                        }),
+                ),
             )
     });
 }

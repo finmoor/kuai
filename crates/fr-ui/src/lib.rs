@@ -22,6 +22,7 @@ pub mod images;
 pub mod instance;
 pub mod keymap;
 pub mod kinds;
+pub mod leave;
 pub mod link_open;
 pub mod linked_text;
 pub mod machines;

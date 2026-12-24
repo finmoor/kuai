@@ -248,7 +248,7 @@ impl PlugForm {
             .unwrap_or_default()
     }
 
-    fn dirty(&self, cx: &App) -> bool {
+    pub(super) fn dirty(&self, cx: &App) -> bool {
         self.base
             .as_ref()
             .is_some_and(|base| *base != self.form(cx))

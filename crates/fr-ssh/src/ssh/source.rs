@@ -85,9 +85,14 @@ impl SshPage {
             return;
         }
         let (ask, id) = (conn.plugin_source(id, true), id.to_string());
+        let home = self.home.clone();
         cx.spawn_in(window, async move |this, cx| {
             let got = ask.await;
             this.update_in(cx, |this, window, cx| {
+                // 窗口换了主机：两台的来源编号可能一样
+                if this.home != home {
+                    return;
+                }
                 this.sources.busy.remove(&id);
                 match got {
                     Ok(one) => drop(this.sources.known.insert(id, one)),
@@ -151,14 +156,17 @@ impl SshPage {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let Some(raw) = raw.clone() else { return };
                         let (page, id) = (cx.entity().downgrade(), raw.found.id.clone());
+                        let home = this.home.clone();
                         crate::source_form::open(
                             &this.app,
                             &this.home,
                             raw,
                             move |one, _, cx| {
                                 page.update(cx, |page, cx| {
-                                    page.sources.known.insert(id.clone(), one);
-                                    cx.notify();
+                                    if page.home == home {
+                                        page.sources.known.insert(id.clone(), one);
+                                        cx.notify();
+                                    }
                                 })
                                 .ok();
                             },

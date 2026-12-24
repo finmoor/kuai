@@ -2,6 +2,7 @@
 //! 和「时间」并存，见 [`fr_core::tasks::On`]。
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use fr_core::i18n::tr;
 use fr_core::protocol::CAP_NOTIFY;
@@ -16,6 +17,9 @@ use gpui_kit::*;
 
 /// 选的、填的变了。
 pub struct Edited;
+
+/// 没读成的隔多久再读
+const AGAIN: Duration = Duration::from_secs(5);
 
 pub struct TriggerField {
     app: Entity<AppState>,
@@ -66,7 +70,14 @@ impl TriggerField {
         !self.key.is_empty()
     }
 
-    /// 编辑框画的时候叫：换了主机，读那台有哪些。
+    /// 选着哪一种、它的几格改过没有。
+    pub fn shape(&self, cx: &App) -> (String, bool) {
+        let form = self.forms.get(&self.key);
+        let edited = form.is_some_and(|form| form.read(cx).edited(cx));
+        (self.key.clone(), edited)
+    }
+
+    /// 编辑框画的时候叫：换了主机，读那台有哪些；没读成的过几秒再读，断着的等重新连上。
     pub fn sync(&mut self, machine: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.machine.as_deref() == Some(machine) || !self.usable(machine, cx) {
             return;
@@ -76,7 +87,6 @@ impl TriggerField {
         };
         self.machine = Some(machine.to_string());
         self.got = None;
-        self.failed = None;
         self.forms.clear();
         let asked = self.machine.clone();
         let ask = conn.task_triggers();
@@ -88,12 +98,20 @@ impl TriggerField {
                 }
                 match got {
                     Ok(got) => {
-                        this.got = Some(got);
+                        (this.got, this.failed) = (Some(got), None);
                         this.build_form(window, cx);
                     }
                     Err(err) => this.failed = Some(format!("{err:#}").into()),
                 }
                 cx.notify();
+            })
+            .ok();
+            cx.background_executor().timer(AGAIN).await;
+            this.update(cx, |this, cx| {
+                if this.got.is_none() && this.machine == asked {
+                    this.machine = None;
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -151,9 +169,10 @@ impl Render for TriggerField {
         let muted = cx.theme().muted_foreground;
         let draft = (self.got.as_ref()).map(|got| got.draft(self.old.as_ref()));
         let choices = draft.map(|draft| draft.choices).unwrap_or_default();
-        let label = match self.got.is_some() || self.failed.is_some() {
-            false => tr("正在读取…").to_string(),
-            true => (choices.iter())
+        let label = match (&self.got, &self.failed) {
+            (None, Some(_)) => tr("读取失败").to_string(),
+            (None, None) => tr("正在读取…").to_string(),
+            (Some(_), _) => (choices.iter())
                 .find(|one| one.key == self.key)
                 .map_or_else(|| tr("不使用").to_string(), |one| one.name.clone()),
         };

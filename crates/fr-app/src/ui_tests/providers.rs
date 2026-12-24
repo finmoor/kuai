@@ -1,6 +1,7 @@
 //! 插件的更新、对话页的「更换提供方」。
 
 use super::*;
+use crate::testkit::{click_top, cut, until};
 
 /// 装上并启用另一份做 Claude Code 的插件（见 [`alt_plugin`]），返回它的来源目录。
 fn enabled_alt(ui: &Ui) -> PathBuf {
@@ -184,11 +185,32 @@ async fn 插件的设置_没填对说明是哪一项_存下后密码不回显(
         shown(window, "plugin-settings-error")
     })
     .await;
-    // 第一格已经选中，直接输入
+    // 第一格已经选中，直接输入；正好断线：不关，写着原因
     in_window(cx, handle, |window, cx| {
         window.input("s3cret", cx);
+        cut(&app, cx);
         window.click("ok", cx);
     });
+    until(cx, handle, "写着没连着", |window, _| {
+        (window.try_find("plugin-settings-error"))
+            .is_some_and(|one| one.label().is_some_and(|label| *label == *"主机未连接"))
+    })
+    .await;
+    // 填过的：点外面不关，Esc 先问
+    in_window(cx, handle, |window, cx| {
+        let at = gpui_kit::point(gpui_kit::px(5.), gpui_kit::px(400.));
+        window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
+    });
+    in_window(cx, handle, |window, cx| window.press("escape", cx));
+    until(cx, handle, "问要不要放弃", |window, _| {
+        window.find_all("ok").len() == 2
+    })
+    .await;
+    in_window(cx, handle, |window, cx| click_top(window, "cancel", cx));
+    until(cx, handle, "接着填", settled("ok")).await;
+    ui.local_ready(&app, cx).await;
+    in_window(cx, handle, |window, cx| window.click("ok", cx));
     cx.wait_for(handle, WAIT, |window, _| {
         !shown(window, "ok") && ready(window, ("plugin-settings", row))
     })

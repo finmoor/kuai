@@ -94,14 +94,19 @@ impl HostAdd {
                 }));
             self.plug.insert(way.to_string(), form);
         }
-        // 上一种没连上的那台不留
+        // 上一种没连上的那台不留；连上了的留着（连上以后插件停用，也会走到这里）
+        let ready = matches!(self.step(cx).0, Step::Ready(_));
         let common = match self.reach().cloned() {
             Some(form) => form.update(cx, |form, cx| {
-                form.discard(cx);
+                if !ready {
+                    form.discard(cx);
+                }
                 form.common(cx)
             }),
             None => self.ssh.update(cx, |form, cx| {
-                form.discard(cx);
+                if !ready {
+                    form.discard(cx);
+                }
                 form.common(cx)
             }),
         };

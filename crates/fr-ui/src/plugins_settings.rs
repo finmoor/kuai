@@ -1,39 +1,45 @@
 //! 插件的「设置」：清单里声明的几样照着画（[`crate::plugin_form`]），存到主机上。
 
-use std::rc::Rc;
-
 use crate::app_state::AppState;
+use crate::leave::{self, Filling, Leave};
 use crate::plugin_form::{Changed, Layout, PluginForm, Source};
 use crate::ui;
+use fr_core::form::Values;
 use fr_core::i18n::tr;
 use fr_core::plugins::{Settings, Using};
 use fr_front::store::using_note;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::plugin_host::After;
 
+/// 存到主机上；没成的回原因。
+type Save = Box<dyn Fn(Values, &mut App) -> Task<Result<(), String>>>;
+
 struct SettingsDialog {
     form: Entity<PluginForm>,
-    /// 没填对的是哪一项
+    /// 没填对的是哪一项，没存成的原因
     error: Option<String>,
+    saving: bool,
+    save: Save,
+    after: Option<After>,
     /// 写在「保存」左边：存了会断开哪些
     note: String,
     _changed: Subscription,
 }
 
 /// 打开插件 `name` 的对话框，它在主机 `at`（应用状态、设备键）上。`using` 是它正开着的；`save` 收到的是填好的
-/// 值（密码类空着的不带，主机照存着的）；`after` 是没存就关了以后接着做的。
+/// 值（密码类空着的不带，主机照存着的）；`after` 是关了以后（存好了、没改）接着做的。
 #[allow(clippy::too_many_arguments)]
 pub fn open(
     at: (Entity<AppState>, String),
     name: &str,
     settings: Settings,
     using: impl Future<Output = Using> + 'static,
-    save: impl Fn(fr_core::form::Values, &mut Window, &mut App) + 'static,
+    save: impl Fn(Values, &mut App) -> Task<Result<(), String>> + 'static,
     after: Option<After>,
     window: &mut Window,
     cx: &mut App,
@@ -67,6 +73,9 @@ pub fn open(
         SettingsDialog {
             form,
             error: None,
+            saving: false,
+            save: Box::new(save),
+            after: after.clone(),
             note: String::new(),
             _changed: changed,
         }
@@ -82,7 +91,21 @@ pub fn open(
         })
         .detach();
     });
-    let save = Rc::new(save);
+    let leave = {
+        let view = view.clone();
+        Leave::new(move |cx| {
+            let this = view.read(cx);
+            Filling {
+                changed: this.form.read(cx).edited(cx),
+                saving: this.saving,
+            }
+        })
+        .then(move |window, cx| {
+            if let Some(after) = &after {
+                after(window, cx);
+            }
+        })
+    };
     let first_build = std::cell::Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if first_build.replace(false)
@@ -90,43 +113,16 @@ pub fn open(
         {
             input.focus(window, cx);
         }
-        let submit = {
-            let (view, save) = (view.clone(), save.clone());
-            move |window: &mut Window, cx: &mut App| {
-                let form = view.read(cx).form.clone();
-                match form.read(cx).submit(cx) {
-                    Ok(values) => {
-                        window.close_dialog(cx);
-                        save(values, window, cx);
-                    }
-                    Err(err) => view.update(cx, |this, cx| {
-                        this.error = Some(err);
-                        cx.notify();
-                    }),
-                }
-            }
-        };
-        let leave = {
-            let after = after.clone();
-            move |window: &mut Window, cx: &mut App| {
-                if let Some(after) = after.clone() {
-                    window.defer(cx, move |window, cx| after(window, cx));
-                }
-            }
-        };
-        let (enter, cancel) = (submit.clone(), leave.clone());
+        let (enter, submit) = (view.clone(), view.clone());
         let warning = cx.theme().warning;
-        let note = view.read(cx).note.clone();
-        dialog
+        let (note, saving) = (view.read(cx).note.clone(), view.read(cx).saving);
+        leave
+            .on(dialog, cx)
             .title(settings.title.clone())
             .w(px(520.))
             .on_ok(move |_, window, cx| {
-                enter(window, cx);
+                enter.update(cx, |this, cx| this.submit(window, cx));
                 false
-            })
-            .on_cancel(move |_, window, cx| {
-                cancel(window, cx);
-                true
             })
             .child(view.clone())
             .footer(
@@ -144,20 +140,46 @@ pub fn open(
                                 .child(note),
                         )
                     })
-                    .child(Button::new("cancel").label(tr("取消")).on_click(
-                        move |_, window, cx| {
-                            window.close_dialog(cx);
-                            leave(window, cx);
-                        },
-                    ))
+                    .child(leave.button("cancel", cx))
                     .child(
                         Button::new("ok")
                             .primary()
                             .label(tr("保存"))
-                            .on_click(move |_, window, cx| submit(window, cx)),
+                            .disabled(saving)
+                            .on_click(move |_, window, cx| {
+                                submit.update(cx, |this, cx| this.submit(window, cx))
+                            }),
                     ),
             )
     });
+}
+
+impl SettingsDialog {
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        cx.notify();
+        let values = match self.form.read(cx).submit(cx) {
+            Ok(values) => values,
+            Err(err) => return self.error = Some(err),
+        };
+        (self.saving, self.error) = (true, None);
+        let asking = (self.save)(values, cx);
+        leave::wait(asking, window, cx, |this, got, window, cx| {
+            this.saving = false;
+            cx.notify();
+            match got {
+                Ok(()) => {
+                    window.close_dialog(cx);
+                    if let Some(after) = this.after.clone() {
+                        window.defer(cx, move |window, cx| after(window, cx));
+                    }
+                }
+                Err(err) => this.error = Some(err),
+            }
+        });
+    }
 }
 
 impl Render for SettingsDialog {
@@ -180,6 +202,7 @@ impl Render for SettingsDialog {
                 div()
                     .id("plugin-settings-error")
                     .test_support()
+                    .aria_label(text.clone())
                     .text_sm()
                     .text_color(danger)
                     .whitespace_normal()

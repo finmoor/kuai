@@ -314,6 +314,14 @@ impl FormPage {
         }
     }
 
+    /// 编辑的改过了、还没保存。
+    pub(super) fn dirty(&self, cx: &App) -> bool {
+        match self.way.is_empty() {
+            true => (self.ssh.as_ref()).is_some_and(|form| form.read(cx).dirty(cx)),
+            false => (self.plug()).is_some_and(|form| form.read(cx).dirty(cx)),
+        }
+    }
+
     /// 改的那台用的插件缺了：它的 id。
     pub(super) fn lacking(&self, cx: &App) -> Option<String> {
         let Mode::Edit(id) = &self.mode else {
