@@ -505,9 +505,10 @@ class _After:
         self.then = then
 
 
-def fired(key, summary=""):
-    """触发器该运行了：`key` 是 `trigger.watch` 给的，`summary` 写进运行记录。"""
-    notify("trigger.fired", {"key": key, "summary": summary})
+def fired(key, summary="", at=None):
+    """触发器该运行了：`key` 是 `trigger.watch` 给的，`summary` 写进运行记录。盯的东西任务自己也会改的，`at` 写
+    最近一次改动的时刻（1970 年以来的毫秒）：是它运行时改的就不再运行。"""
+    notify("trigger.fired", {"key": key, "summary": summary, **({} if at is None else {"at": int(at)})})
 
 
 def output(key, text):
@@ -590,13 +591,14 @@ def _takes_stop(work):
     return len(places) > 1 or any(one.kind == one.VAR_POSITIONAL for one in found)
 
 
-def serve(methods, start=None, on=None, lanes=None):
+def serve(methods, start=None, on=None, lanes=None, closing=None):
     """在标准输入输出上服务，一直到 kuaid 让它退出。
 
     - `methods`：方法名 → 函数。函数收 `params`，回答是一个 dict，没东西可回就不回；做不成抛 `fail(…)`。
       各在各的线程里跑。再收一个参数的给它 `Stop`：kuaid 不等了（取消、超时）就设上，做得久的看着它停手。
     - `start`：握手前先做的（连上什么、起本机的服务），收握手的参数，做完才算起来；抛错就是起不来，原因写进日志。
     - `on`：kuaid 发的通知，方法名 → 函数，收 `params`。
+    - `closing`：kuaid 要停它了，还攒着没说、没存的在这里做完（半秒内），做完就退出。
     - `lanes`：能同时处理几个请求，多的 kuaid 排着。默认 `{"watch": 4, "act": 4}`，`act` 是做得久的那几种（见
       docs/protocol.md）；一次只做一件的写 1。
     """
@@ -674,4 +676,10 @@ def serve(methods, start=None, on=None, lanes=None):
         pass
     finally:
         # kuaid 关了标准输入就是让它退出：不自己退的话开着的线程、端口会一直留着它
-        os._exit(0)
+        try:
+            if closing:
+                closing()
+        except Exception as err:
+            _error("closing", err)
+        finally:
+            os._exit(0)

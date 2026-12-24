@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use fr_core::form::Values;
-use fr_plugin::proto::{Initialize, Initialized, Lanes, TriggerUnwatch, TriggerWatch};
+use fr_plugin::proto::{
+    Initialize, Initialized, Lanes, TriggerFired, TriggerUnwatch, TriggerWatch,
+};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::{Agent, Host, Reply};
 use serde_json::Value;
@@ -21,8 +23,8 @@ pub const MANIFEST: &str = include_str!("../plugin.toml");
 /// 告诉 kuaid 的。
 #[derive(Debug, Clone, PartialEq)]
 pub enum News {
-    /// 该运行了：原因
-    Fired(String),
+    /// 该运行了：原因，改动的时刻（1970 年以来的毫秒，不知道是 None）
+    Fired(String, Option<u64>),
     /// 出了问题；None 是又好了
     State(Option<RpcError>),
 }
@@ -38,7 +40,14 @@ struct Watched {
     /// 上次说的问题：一样的不重说
     trouble: Mutex<Option<RpcError>>,
     /// 攒着、还没报的改动（盯文件的）
-    changed: Mutex<BTreeSet<String>>,
+    changed: Mutex<Changes>,
+}
+
+/// 攒着的改动：是哪些，最近一次是什么时候（1970 年以来的毫秒）。
+#[derive(Default)]
+struct Changes {
+    names: BTreeSet<String>,
+    at: u64,
 }
 
 impl Watched {
@@ -46,9 +55,9 @@ impl Watched {
         self.stop.load(Ordering::SeqCst)
     }
 
-    fn fired(&self, summary: &str) {
+    fn fired(&self, summary: &str, at: Option<u64>) {
         if !self.stopped() {
-            (self.tell)(&self.key, News::Fired(summary.to_string()));
+            (self.tell)(&self.key, News::Fired(summary.to_string(), at));
         }
     }
 
@@ -63,8 +72,8 @@ impl Watched {
     /// 攒着的改动报一次；没有就不报。
     fn flush(&self) {
         let changed = std::mem::take(&mut *locked(&self.changed));
-        if !changed.is_empty() {
-            self.fired(&file::summary(&changed));
+        if !changed.names.is_empty() {
+            self.fired(&file::summary(&changed.names), Some(changed.at));
         }
     }
 }
@@ -134,7 +143,11 @@ fn path(values: &Values, id: &str) -> Reply<PathBuf> {
 impl Agent for Triggers {
     fn initialize(&self, _init: Initialize, host: Host) -> Initialized {
         let tell: Tell = Arc::new(move |key, news| match news {
-            News::Fired(summary) => host.trigger_fired(key, &summary),
+            News::Fired(summary, at) => host.trigger_fired(&TriggerFired {
+                key: key.to_string(),
+                summary,
+                at,
+            }),
             News::State(error) => host.trigger_state(key, error),
         });
         *locked(&self.tell) = Some(tell);
@@ -235,11 +248,16 @@ mod tests {
 
     /// 等下一件是该运行了，返回原因；中间的状态不算。
     pub fn fired(heard: &Heard, wait: Duration) -> Option<String> {
+        fired_at(heard, wait).map(|(summary, _)| summary)
+    }
+
+    /// 同 [`fired`]，带上改动的时刻。
+    pub fn fired_at(heard: &Heard, wait: Duration) -> Option<(String, Option<u64>)> {
         let until = std::time::Instant::now() + wait;
         loop {
             let left = until.saturating_duration_since(std::time::Instant::now());
             match heard.recv_timeout(left).ok()?.1 {
-                News::Fired(summary) => return Some(summary),
+                News::Fired(summary, at) => return Some((summary, at)),
                 News::State(_) => {}
             }
         }

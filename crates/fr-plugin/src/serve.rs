@@ -45,10 +45,9 @@ impl Host {
         (self.0).call("host.notice", json!(notice), Duration::from_secs(10))
     }
 
-    /// 告诉 kuaid 这个触发器该运行了（[`TriggerFired`]）。
-    pub fn trigger_fired(&self, key: &str, summary: &str) {
-        self.0
-            .notify("trigger.fired", json!({ "key": key, "summary": summary }));
+    /// 告诉 kuaid 这个触发器该运行了。
+    pub fn trigger_fired(&self, fired: &TriggerFired) {
+        self.0.notify("trigger.fired", json!(fired));
     }
 
     /// 告诉 kuaid 盯着的这一个出了问题；None 是又好了（[`TriggerState`]）。

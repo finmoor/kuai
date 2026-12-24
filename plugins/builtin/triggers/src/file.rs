@@ -2,14 +2,15 @@
 //!
 //! 改动停下 [`QUIET`] 以后报一次，一直在改的最多等 [`LONGEST`]；`.git` 里的、盯一个文件时旁边的不算，
 //! 也不往后推。原因写改了的文件（相对盯的那个目录），多个写头一个和个数。目录删掉又建的（构建时清空的
-//! 输出目录）重新盯上，算改过一次；没了的说一声，回来了接着盯。
+//! 输出目录）重新盯上，算改过一次；没了的说一声，回来了接着盯。报的时候带上最近一次改动的时刻：是任务
+//! 自己运行时改的，kuaid 不再运行它。
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use fr_core::watch::DirId;
 use fr_plugin::rpc::RpcError;
@@ -27,7 +28,7 @@ const CHECK: Duration = Duration::from_secs(2);
 
 /// 系统的监听报来的。
 enum Seen {
-    Changed(PathBuf),
+    Changed(PathBuf, SystemTime),
     Trouble(RpcError),
 }
 
@@ -56,8 +57,9 @@ impl Place {
                 // 只读的访问不算
                 Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => {}
                 Ok(event) => {
+                    let now = SystemTime::now();
                     for path in event.paths {
-                        let _ = tx.send(Seen::Changed(path));
+                        let _ = tx.send(Seen::Changed(path, now));
                     }
                 }
                 Err(err) => {
@@ -98,6 +100,19 @@ impl Place {
         let name = path.file_name().unwrap_or(path.as_os_str());
         path.exists().then(|| name.to_string_lossy().into_owned())
     }
+
+    /// 又建了一个的目录是什么时候建的：隔 [`CHECK`] 才看一次，不能照看到的时候算。
+    fn made(&self) -> SystemTime {
+        let now = SystemTime::now();
+        (std::fs::metadata(&self.root).and_then(|info| info.modified()))
+            .map_or(now, |at| at.clamp(now - CHECK, now))
+    }
+}
+
+/// 1970 年以来的毫秒。
+fn millis(at: SystemTime) -> u64 {
+    let since = at.duration_since(SystemTime::UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as u64)
 }
 
 /// 文件名一样吗：Windows、macOS 上不分大小写，填的和磁盘上的可能不一样。
@@ -165,7 +180,7 @@ fn follow(
                     Ok(again) => {
                         eyes = Some(again);
                         watched.state(None);
-                        changed = place.name();
+                        changed = place.name().map(|name| (name, place.made()));
                     }
                     Err(err) => watched.state(Some(err)),
                 }
@@ -178,15 +193,20 @@ fn follow(
             let until = due.map_or(next, |due| due.min(next));
             let left = until.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left) {
-                Ok(Seen::Changed(path)) => changed = place.counts(&path),
+                Ok(Seen::Changed(path, at)) => {
+                    changed = place.counts(&path).map(|name| (name, at));
+                }
                 Ok(Seen::Trouble(err)) => watched.state(Some(err)),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
         let now = Instant::now();
-        if let Some(name) = changed {
-            locked(&watched.changed).insert(name);
+        if let Some((name, at)) = changed {
+            let mut changed = locked(&watched.changed);
+            changed.names.insert(name);
+            changed.at = changed.at.max(millis(at));
+            drop(changed);
             span = Some((span.map_or(now, |(first, _)| first), now));
         }
         if span.is_some_and(|(first, last)| now >= (last + QUIET).min(first + LONGEST)) {
@@ -209,7 +229,7 @@ pub fn summary(changed: &BTreeSet<String>) -> String {
 mod tests {
     use super::*;
     use crate::News;
-    use crate::tests::{dir, fired, watch, watching};
+    use crate::tests::{dir, fired, fired_at, watch, watching};
     use fr_plugin::proto::TriggerUnwatch;
     use fr_plugin::serve::Agent as _;
     use serde_json::json;
@@ -230,9 +250,14 @@ mod tests {
         std::thread::sleep(SETTLE);
         std::fs::write(dir.join(".git/index"), "x").unwrap();
         assert_eq!(fired(&heard, QUIET + Duration::from_secs(1)), None);
+        let before = millis(SystemTime::now());
         std::fs::write(dir.join("src/a.rs"), "1").unwrap();
         std::fs::write(dir.join("src/b.rs"), "1").unwrap();
-        assert_eq!(fired(&heard, SOON).unwrap(), "src/a.rs (+1)");
+        // 停下几秒以后才报，说的是改的那一刻
+        let (summary, at) = fired_at(&heard, SOON).unwrap();
+        assert_eq!(summary, "src/a.rs (+1)");
+        let at = at.unwrap();
+        assert!((before..before + 2000).contains(&at), "{before} {at}");
 
         // 还没报就要停的：最后说一声
         std::fs::write(dir.join("src/c.rs"), "1").unwrap();
@@ -309,7 +334,7 @@ mod tests {
         let trouble = loop {
             match heard.recv_timeout(SOON).unwrap().1 {
                 News::State(Some(trouble)) => break trouble,
-                News::State(None) | News::Fired(_) => {}
+                News::State(None) | News::Fired(..) => {}
             }
         };
         assert!(trouble.message.starts_with("路径不存在："));

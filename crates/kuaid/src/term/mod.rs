@@ -1037,6 +1037,11 @@ impl Session {
         }
     }
 
+    /// 程序结束多久了；还没结束是 None。
+    pub fn over(&self) -> Option<Duration> {
+        self.state.locked().ended.map(|at| at.elapsed())
+    }
+
     /// 定时任务的运行记录里写的「最后一行」，`replies`：运行的是不是 AI 助手（见
     /// [`Screen::summary_text`]）。
     pub fn summary(&self, replies: bool) -> String {

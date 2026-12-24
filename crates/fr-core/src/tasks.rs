@@ -482,7 +482,12 @@ pub enum Trigger {
 impl Trigger {
     /// 到点、触发器叫起来的：任务停用了、改了计划的不再运行。
     pub fn planned(self) -> bool {
-        !matches!(self, Trigger::Manual | Trigger::Retry)
+        self.timed() || self == Trigger::Event
+    }
+
+    /// 照计划的时刻运行的（补的也算）。
+    pub fn timed(self) -> bool {
+        matches!(self, Trigger::Scheduled | Trigger::CatchUp)
     }
 }
 
@@ -586,6 +591,9 @@ pub struct Run {
     /// 触发器叫起来的：它说的原因（「src/main.rs 有改动」）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cause: String,
+    /// 叫起它的那次改动落在这个任务另一次运行期间：多半是任务自己改的
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inside: bool,
     /// [`Outcome::Waiting`] 时：等的是哪个代理、从什么时候开始等
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<crate::proxy::Wait>,
@@ -1021,11 +1029,14 @@ pub struct Owed {
     /// 重试的是第几次（[`Run::attempt`]）；0 是触发器叫的
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub attempt: u32,
-    /// 重试的：到这时才启动（1970 年以来的秒数），重试的是哪一次运行
+    /// 到这时才启动（1970 年以来的秒数），0 是马上；重试的是哪一次运行
     #[serde(default, skip_serializing_if = "is_zero")]
     pub due: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub of: String,
+    /// 触发器说的改动时刻（1970 年以来的毫秒），不知道是 0
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub changed: u64,
 }
 
 /// 有步骤没做完的运行，启动时那一刻的任务，见 [`TaskFile::snaps`]。
@@ -1257,6 +1268,17 @@ impl TaskFile {
         }
         let id = run.id.clone();
         let task = run.task.clone();
+        // 触发器叫的，上一条也因为同样的原因没运行：只留这一条，不然一直在改的文件把历史都挤掉
+        let skipped = |one: &Run| one.outcome == Outcome::Skipped && one.trigger == Trigger::Event;
+        if skipped(&run) {
+            let last = (self.runs.iter()).position(|old| old.task == task && old.id != id);
+            if let Some(at) = last.filter(|at| {
+                let old = &self.runs[*at];
+                skipped(old) && old.reason == run.reason
+            }) {
+                self.runs.remove(at);
+            }
+        }
         // 做运行前的步骤时已经有一条了：原地换掉
         if let Some(kept) = self.run_mut(&id) {
             *kept = run;
@@ -1305,6 +1327,7 @@ impl TaskFile {
             attempt,
             due,
             of: id.to_string(),
+            changed: 0,
         });
         if let Some(run) = self.run_mut(id) {
             run.retry = Some(due);

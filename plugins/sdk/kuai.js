@@ -475,9 +475,10 @@ function pages(all) {
   return { methods, on, refresh, views: () => [...open.values()] };
 }
 
-/** 触发器该运行了：`key` 是 `trigger.watch` 给的，`summary` 写进运行记录。 */
-function fired(key, summary = "") {
-  notify("trigger.fired", { key, summary });
+/** 触发器该运行了：`key` 是 `trigger.watch` 给的，`summary` 写进运行记录。盯的东西任务自己也会改的，`at` 写
+ * 最近一次改动的时刻（`Date.now()` 那样的毫秒）：是它运行时改的就不再运行。 */
+function fired(key, summary = "", at) {
+  notify("trigger.fired", { key, summary, at });
 }
 
 /** 触发器盯不了了：`err` 是原因（`fail(…)`），写进任务。自己接着试，好了再叫一次，不带 `err`。 */
@@ -536,10 +537,11 @@ function errorOf(method, err) {
  *   `fail(…)`。`signal` 是 AbortSignal：kuaid 不等了（取消、超时）就触发，做得久的看着它停手。
  * - `start`：握手前先做的（连上什么、起本机的服务），做完才算起来；抛错就是起不来，原因写进日志。
  * - `on`：kuaid 发的通知，方法名 → `(params) => {}`。
+ * - `closing`：kuaid 要停它了，还攒着没说、没存的在这里做完（半秒内），做完就退出。
  * - `lanes`：能同时处理几个请求，多的 kuaid 排着。默认 `{ watch: 4, act: 4 }`，`act` 是做得久的那几种（见
  *   docs/protocol.md）；一次只做一件的写 1。
  */
-function serve(methods, { start, on = {}, lanes } = {}) {
+function serve(methods, { start, on = {}, closing, lanes } = {}) {
   // 标准输出是协议用的：顺手写的 console.log 改到日志里
   console.log = console.info = console.debug = console.error;
 
@@ -611,9 +613,20 @@ function serve(methods, { start, on = {}, lanes } = {}) {
     if (from < chunk.length) rest.push(chunk.subarray(from));
   });
   // kuaid 关了标准输入就是让它退出：不自己退的话开着的定时器、端口会一直留着它
-  for (const [stream, event] of [[process.stdin, "end"], [process.stdin, "error"], [process.stdout, "error"]]) {
-    stream.on(event, () => process.exit(0));
-  }
+  let leaving = false;
+  const leave = async () => {
+    if (leaving) return;
+    leaving = true;
+    try {
+      await closing?.();
+    } catch (err) {
+      errorOf("closing", err);
+    }
+    // 都写出去了再走
+    process.stdout.write("", () => process.exit(0));
+  };
+  process.stdin.on("end", leave).on("error", leave);
+  process.stdout.on("error", () => process.exit(0));
 }
 
 module.exports = {

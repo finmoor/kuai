@@ -129,8 +129,9 @@ fn run_json(run: &Run) -> Value {
     value
 }
 
-/// `task run --wait` 跟着运行 `id`：等代理的等它启动；启动了等这次的命令跑完（程序退出回到 shell、
-/// 交互的 AI 程序答完停在输入上，见 [`finished`]），或者会话结束。返回最后看到的运行记录和超时没有。
+/// `task run --wait` 跟着运行 `id`：等代理、做运行前步骤的等它启动；启动了等这次跑完（命令结束了、AI 程序
+/// 答完停在输入上，见 [`look`]）、运行后的步骤做完，或者会话结束。没成的、停在等人确认的报错。返回最后
+/// 看到的运行记录和超时没有。
 fn follow_run(
     client: &mut Client,
     id: &str,
@@ -138,7 +139,8 @@ fn follow_run(
     limit: Option<Duration>,
 ) -> Result<(Run, bool)> {
     let started = std::time::Instant::now();
-    let mut calm = 0;
+    // 连着几次看到停下了、在等人确认
+    let (mut calm, mut asked) = (0, 0);
     loop {
         std::thread::sleep(POLL);
         let file = tasks(client)?;
@@ -153,32 +155,31 @@ fn follow_run(
                 bail!("{}\n{}", steps::outcome(&run), run.last)
             }
             _ if failed => bail!("{}", steps::outcome(&run)),
-            // 步骤都做完了才算完
-            _ if run.unfinished() => {}
-            Outcome::Started
-                if run.ended.is_some() || run.end.is_some() || !run.steps.is_empty() =>
-            {
+            Outcome::Started if !run.unfinished() && (run.ended.is_some() || run.end.is_some()) => {
                 return Ok((run, false));
             }
-            // 等额度重置、等人回答（有时限的），都还没完
-            _ if run.limit.is_some() || run.deadline.is_some() => calm = 0,
-            // 命令还没输完的不看
-            Outcome::Started if !run.pending => {
-                calm = match finished(client, &run, stays)? {
-                    true => calm + 1,
-                    false => 0,
+            // 命令还没输完的不看；等额度重置、等人回答（有时限的），都还没完
+            Outcome::Started
+                if run.end.is_none()
+                    && !(run.pending || run.limit.is_some() || run.deadline.is_some()) =>
+            {
+                (calm, asked) = match look(client, &run, stays)? {
+                    Look::Asking => (0, asked + 1),
+                    // 直接运行命令的、后面还有步骤的，等常驻进程记上
+                    Look::Over if !(run.direct || run.unfinished()) => (calm + 1, 0),
+                    Look::Over | Look::Busy => (0, 0),
                 };
-                if calm >= CALM {
-                    // 交互的 AI 程序已经停了好几秒，最后的回复记上了；命令刚退出的等常驻进程记上
-                    if !stays {
-                        std::thread::sleep(NOTED);
-                    }
-                    let file = tasks(client)?;
-                    let now = file.runs.iter().find(|item| item.id == id).cloned();
-                    return Ok((now.unwrap_or(run), false));
+                if asked >= CALM {
+                    return Err(out::failed(tr("程序正在等待确认。请在 Kuai 中处理。")));
+                }
+                // 停稳以后再读一遍：没成的、最后一行，常驻进程隔几秒才记上
+                match calm {
+                    CALM if !stays => std::thread::sleep(NOTED),
+                    calm if calm > CALM => return Ok((run, false)),
+                    _ => {}
                 }
             }
-            _ => {}
+            _ => (calm, asked) = (0, 0),
         }
         if limit.is_some_and(|limit| started.elapsed() >= limit) {
             return Ok((run, true));
@@ -186,12 +187,20 @@ fn follow_run(
     }
 }
 
+/// 一次运行的终端现在怎么样。
+enum Look {
+    Busy,
+    /// AI 程序停在那里等人确认
+    Asking,
+    Over,
+}
+
 /// 这次运行的终端里命令跑完了没有：和常驻进程判断「上一次仍在运行」同一个规矩
 /// （[`crate::tasks::running`]）。会话没了、程序退出了算跑完。
-fn finished(client: &mut Client, run: &Run, stays: bool) -> Result<bool> {
+fn look(client: &mut Client, run: &Run, stays: bool) -> Result<Look> {
     use fr_core::protocol::{ApiError, ErrorCode, TermInfo};
     let Some(term) = run.term.as_deref() else {
-        return Ok(true);
+        return Ok(Look::Over);
     };
     let got = client.call_as::<TermInfo>(
         fr_core::protocol::method::SESSION_GET,
@@ -199,9 +208,15 @@ fn finished(client: &mut Client, run: &Run, stays: bool) -> Result<bool> {
     );
     let info = match got {
         Ok(info) => info,
-        Err(err) if ApiError::code_of(&err) == Some(ErrorCode::NotFound) => return Ok(true),
+        Err(err) if ApiError::code_of(&err) == Some(ErrorCode::NotFound) => {
+            return Ok(Look::Over);
+        }
         Err(err) => return Err(err),
     };
+    let said = fr_core::session_state::reported(info.talk.as_ref(), info.hook);
+    if info.alive && said == Some(fr_core::protocol::HookState::Asking) {
+        return Ok(Look::Asking);
+    }
     let ms = Duration::from_millis;
     let glance = crate::term::Glance {
         alive: info.alive,
@@ -213,7 +228,12 @@ fn finished(client: &mut Client, run: &Run, stays: bool) -> Result<bool> {
     };
     // 列不出程序的（旧版本、刚换过程序）当作还在跑
     let busy = || (info.programs.as_ref()).is_none_or(|programs| !programs.is_empty());
-    Ok(!crate::tasks::running(stays, &glance, info.age, busy))
+    Ok(
+        match crate::tasks::running(stays, &glance, info.age, busy) {
+            true => Look::Busy,
+            false => Look::Over,
+        },
+    )
 }
 
 pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {

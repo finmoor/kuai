@@ -216,7 +216,8 @@ fn look(branch: &Branch, seen: &Seen, watched: &Watched) {
     watched.state(None);
     if last.is_some_and(|last| last != commit) {
         let short = &commit[..commit.len().min(7)];
-        watched.fired(&format!("{}/{} {short}", branch.remote, branch.branch));
+        let summary = format!("{}/{} {short}", branch.remote, branch.branch);
+        watched.fired(&summary, None);
     }
     seen.note(watched, branch, commit);
 }

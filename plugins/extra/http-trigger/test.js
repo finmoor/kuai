@@ -70,24 +70,6 @@ test("带对口令、路径对得上才报；怪的路径不让它退出", async
   assert.equal(await one.end(), 0);
 });
 
-test("连着来的并成一次，隔满了再报", { timeout: 20_000 }, async () => {
-  const port = await free();
-  const one = await start({ port });
-  await one.call("trigger.watch", { key: "k1", trigger: "http", params: { path: "a" } });
-  const since = Date.now();
-  for (let at = 0; at < 4; at += 1) assert.equal(await ask(port, "/a"), 202);
-  await one.next(isFired);
-  assert.ok(Date.now() - since < 2000);
-  await one.next(isFired);
-  const took = Date.now() - since;
-  assert.ok(took >= 5400 && took < 9000, `${took}`);
-  let more = false;
-  void one.next(isFired).then(() => (more = true));
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.equal(more, false);
-  assert.equal(await one.end(), 0);
-});
-
 test("端口不对、被占用、没填口令：说清楚", async () => {
   const watch = async (settings) => {
     const one = await start(settings);

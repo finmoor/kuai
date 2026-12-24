@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use fr_core::form;
 use fr_core::tasks::On;
-use fr_plugin::proto::{TriggerUnwatch, TriggerWatch};
+use fr_plugin::proto::{TriggerFired, TriggerUnwatch, TriggerWatch};
 use fr_plugin::rpc::RpcError;
 use serde_json::Value;
 
@@ -32,7 +32,7 @@ struct Armed {
 }
 
 pub type Source = Box<dyn Fn() -> Vec<Want> + Send + Sync>;
-pub type Fire = Box<dyn Fn(&str, &str) + Send + Sync>;
+pub type Fire = Box<dyn Fn(&TriggerFired) + Send + Sync>;
 
 #[derive(Default)]
 pub struct Triggers {
@@ -186,7 +186,7 @@ impl Triggers {
                 TriggerNews::Fired(fired) => {
                     let fire = self.fire.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(fire) = fire.as_ref() {
-                        fire(&fired.key, &fired.summary);
+                        fire(&fired);
                     }
                 }
                 TriggerNews::State(state) => {
@@ -233,7 +233,7 @@ mod tests {
         }));
         let fired: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
         let got = fired.clone();
-        triggers.set_fire(Box::new(move |key, summary| {
+        triggers.set_fire(Box::new(move |TriggerFired { key, summary, .. }| {
             got.lock()
                 .unwrap()
                 .push((key.to_string(), summary.to_string()));
