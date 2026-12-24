@@ -34,6 +34,7 @@ mod reach;
 mod remote;
 mod requests;
 mod runners;
+mod search;
 mod secrets;
 mod seen;
 mod starts;

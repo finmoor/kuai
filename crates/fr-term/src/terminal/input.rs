@@ -350,7 +350,16 @@ impl TerminalView {
         self.send(files, cx);
     }
 
-    pub(super) fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 光标在盖着的对话里（见 `set_cover`）：它没要的键不交给程序
+        if self.cover.is_some() && !self.focus.is_focused(window) {
+            return;
+        }
         let keystroke = &event.keystroke;
         let mods = &keystroke.modifiers;
         let key = keystroke.key.as_str();

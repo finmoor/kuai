@@ -1586,7 +1586,6 @@
   "默认运行": "Default program",
   "默认颜色": "Default color",
   "新建终端（Ctrl+Shift+`）": "New terminal (Ctrl+Shift+`)",
-  "Git 页中搜索提交，文件页中查找打开的文件": "Searches commits on the Git page, or the open file on the Files page",
   "上一个终端": "Previous terminal",
   "上一条命令": "Previous command",
   "下一个终端": "Next terminal",

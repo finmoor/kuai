@@ -19,6 +19,7 @@ use fr_channel::Channel;
 use fr_core::diff_find::{MAX_HITS, occurrences};
 use fr_core::i18n::tr;
 use fr_core::preview::{Format, Preview, Refusal};
+use fr_ui::find_bar::{FindAct, FindLook, find_bar, stepped};
 use fr_webview::WebView;
 use gpui_kit::base::actions::{
     SelectDown, SelectNextColumn, SelectPageDown, SelectPageUp, SelectPrevColumn, SelectUp,
@@ -32,7 +33,6 @@ use gpui_kit::*;
 
 use super::RepoView;
 use super::files::{OpenFile, open_editor_search};
-use super::find_bar::{FindAct, FindLook, find_bar, stepped};
 use super::markdown::DocRefs;
 use super::sheet_grid::{Grid, ROW, SheetTab, copy_cell, pick, sheet_tabs, step};
 
@@ -142,7 +142,7 @@ impl Shown {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("查找…")));
         let typed = cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
             InputEvent::Change => this.search(true, cx),
-            InputEvent::PressEnter { .. } => this.step_find(1, cx),
+            InputEvent::PressEnter { shift: false, .. } => this.step_find(1, cx),
             _ => {}
         });
         let preview = Arc::new(preview);
@@ -443,16 +443,20 @@ impl Shown {
         if !self.find.open {
             return None;
         }
+        let find = &self.find;
         let look = FindLook {
-            id: "preview-find",
-            input: &self.find.input,
-            hits: self.find.hits.len(),
-            pos: self.find.pos,
-            case: self.find.case,
             scope: match &self.view {
                 View::Sheets { .. } if self.preview.sheets.len() > 1 => tr("仅查找此工作表"),
                 _ => "",
             },
+            ..FindLook::new(
+                "preview-find",
+                &find.input,
+                find.hits.len(),
+                find.pos,
+                find.case,
+                cx,
+            )
         };
         Some(find_bar(look, Self::find_act, cx))
     }

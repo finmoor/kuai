@@ -76,7 +76,8 @@ impl Render for TerminalView {
                 }
             }))
             .track_focus(&self.focus)
-            .key_context(KEY_CONTEXT)
+            // 盖着对话时键归对话、归界面（Ctrl+F 在对话里找）
+            .when(cover.is_none(), |panel| panel.key_context(KEY_CONTEXT))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_click))

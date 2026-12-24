@@ -1519,12 +1519,13 @@ impl Connection {
         &self,
         id: &str,
         image: &str,
+        talk: Option<&Value>,
     ) -> BoxFuture<'static, Result<(String, Vec<u8>)>> {
-        let call = self.call(
-            m::CHAT_IMAGE,
-            json!({ "id": id, "image": image }),
-            Vec::new(),
-        );
+        let mut ask = json!({ "id": id, "image": image });
+        if let Some(talk) = talk {
+            ask["ref"] = talk.clone();
+        }
+        let call = self.call(m::CHAT_IMAGE, ask, Vec::new());
         async move {
             let (result, bytes) = call.await?;
             let mime = result["mime"].as_str().unwrap_or_default().to_string();

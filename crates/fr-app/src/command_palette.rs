@@ -3,7 +3,8 @@
 //! 不输入时是最近的仓库和常用的命令；输入几个字就在四组里一起找，每组先列几个，「另有 N 项」展开。
 //! 输入 `>`、`@`、`/` 开头（或点上面的范围）只看命令、分支和标签、文件。上下键选，回车做默认的那
 //! 件事：仓库是打开或切过去，命令是执行，本地分支是切换、远程分支是检出为本地分支、标签是在提交图
-//! 里定位，文件是看它的历史。选中分支、标签、文件时按 Tab 列出对它能做的别的事。
+//! 里定位，文件是看它的历史。选中分支、标签、文件时按 Tab 列出对它能做的别的事。最后一项是「在对话中搜索」
+//! 输入的字（主机能搜索对话时）。
 //!
 //! 面板只是快路：每条命令在界面上另有鼠标能找到的地方。命令从三处来：快捷键登记表（`keymap.rs`）、
 //! 当前仓库页（`repo/palette.rs`）、主窗口（`workspace.rs`，连同插件的页面、放在这里的命令）；现在用不了的灰着，
@@ -33,6 +34,8 @@ pub enum Chosen {
     Command(String),
     Ref(PaletteRef, RefAction),
     File(String, FileAction),
+    /// 在对话中搜索这几个字
+    Talks(SharedString),
 }
 
 impl EventEmitter<Chosen> for Palette {}
@@ -81,11 +84,15 @@ enum Item {
     File(SharedString),
     /// 「另有 N 项」
     More(Group, usize),
+    /// 在对话中搜索输入的字
+    Talks(SharedString),
 }
 
 /// 画出来的一行：组的标题，或者能选的一项。
 enum Line {
     Header(Group, usize),
+    /// 「对话」那一组的标题
+    Talks,
     Item(Item),
 }
 
@@ -117,6 +124,8 @@ pub struct Palette {
     hint: Option<SharedString>,
     scroll: ScrollHandle,
     files_task: Option<Task<()>>,
+    /// 主机能搜索对话：末尾列「在对话中搜索」
+    talks: bool,
     _subscription: Subscription,
 }
 
@@ -154,6 +163,7 @@ impl Palette {
         repo: Option<Entity<RepoView>>,
         commands: Vec<CommandRow>,
         recent: Vec<String>,
+        talks: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -189,6 +199,7 @@ impl Palette {
             hint: None,
             scroll: ScrollHandle::new(),
             files_task: None,
+            talks,
             _subscription: subscription,
         }
     }
@@ -299,19 +310,27 @@ impl Palette {
         let (scope, query) = self.query(cx);
         let tokens = tokens(&query);
         let expanded: Vec<Group> = self.expanded.iter().copied().collect();
-        palette::layout(scope, !tokens.is_empty(), &expanded, |group| match group {
-            Group::Repos => self.repo_items(&tokens, cx),
-            Group::Commands => self.command_items(&tokens),
-            Group::Refs => self.ref_items(&tokens),
-            Group::Files => self.file_items(&tokens),
-        })
-        .into_iter()
-        .map(|line| match line {
-            palette::Line::Header { group, total } => Line::Header(group, total),
-            palette::Line::Item { item, .. } => Line::Item(item),
-            palette::Line::More { group, more } => Line::Item(Item::More(group, more)),
-        })
-        .collect()
+        let mut lines: Vec<Line> =
+            palette::layout(scope, !tokens.is_empty(), &expanded, |group| match group {
+                Group::Repos => self.repo_items(&tokens, cx),
+                Group::Commands => self.command_items(&tokens),
+                Group::Refs => self.ref_items(&tokens),
+                Group::Files => self.file_items(&tokens),
+            })
+            .into_iter()
+            .map(|line| match line {
+                palette::Line::Header { group, total } => Line::Header(group, total),
+                palette::Line::Item { item, .. } => Line::Item(item),
+                palette::Line::More { group, more } => Line::Item(Item::More(group, more)),
+            })
+            .collect();
+        // 文件的清单读到了再列，不然刚输入时回车落在它上面
+        let reading = self.repo.is_some() && matches!(self.files, Files::Idle | Files::Loading);
+        if self.talks && scope.is_none() && !tokens.is_empty() && !reading {
+            lines.push(Line::Talks);
+            lines.push(Line::Item(Item::Talks(query.trim().to_string().into())));
+        }
+        lines
     }
 
     /// 能选的那些行。
@@ -320,7 +339,7 @@ impl Palette {
             .into_iter()
             .filter_map(|line| match line {
                 Line::Item(item) => Some(item),
-                Line::Header(..) => None,
+                Line::Header(..) | Line::Talks => None,
             })
             .collect()
     }
@@ -377,6 +396,7 @@ impl Palette {
                     cx.emit(chosen.1);
                 }
             }
+            Item::Talks(query) => cx.emit(Chosen::Talks(query)),
             Item::More(group, _) => {
                 self.expanded.insert(group);
                 self.input.focus_handle(cx).focus(window, cx);
@@ -667,6 +687,17 @@ impl Palette {
                     )
                     .into_any_element()
             }
+            Item::Talks(query) => {
+                let text = tf!("在对话中搜索「{word}」", word = query);
+                row.child(ui::icon(IconName::Search).flex_none().text_color(muted))
+                    .child(
+                        ui::clipped("palette-talks", text)
+                            .test_support()
+                            .flex_1()
+                            .text_sm(),
+                    )
+                    .into_any_element()
+            }
             Item::More(_, more) => row
                 .child(div().flex_none().w(px(16.)))
                 .child(
@@ -736,17 +767,24 @@ impl Render for Palette {
         let selected = self.selected;
         let muted = cx.theme().muted_foreground;
         let mut at = 0;
+        let head = || {
+            h_flex()
+                .h(px(22.))
+                .px_2()
+                .mt(px(2.))
+                .gap_2()
+                .text_size(fr_ui::ui::text_px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(muted)
+        };
+        // 「在对话中搜索」不算找到的
+        let found =
+            (lines.iter()).any(|line| !matches!(line, Line::Talks | Line::Item(Item::Talks(_))));
         let rows: Vec<AnyElement> = lines
             .iter()
             .map(|line| match line {
-                Line::Header(group, total) => h_flex()
-                    .h(px(22.))
-                    .px_2()
-                    .mt(px(2.))
-                    .gap_2()
-                    .text_size(fr_ui::ui::text_px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(muted)
+                Line::Talks => head().child(tr("对话")).into_any_element(),
+                Line::Header(group, total) => head()
                     .child(group.title())
                     .child(
                         div()
@@ -762,7 +800,7 @@ impl Render for Palette {
             })
             .collect();
         // 一行都没有时说为什么
-        let empty: Option<SharedString> = match (rows.is_empty(), &self.files, scope) {
+        let empty: Option<SharedString> = match (!found, &self.files, scope) {
             (false, ..) => None,
             (true, Files::Loading, Some(Group::Files)) => Some(tr("正在读取文件列表…").into()),
             (true, Files::Failed(err), Some(Group::Files)) => Some(err.clone()),
@@ -797,8 +835,8 @@ impl Render for Palette {
                     .max_h(list_height)
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .child(v_flex().children(rows))
                     .children(empty.map(|text| div().p_2().text_sm().text_color(muted).child(text)))
+                    .child(v_flex().children(rows))
                     .into_any_element(),
             })
             .children(hint.map(|hint| {

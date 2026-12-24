@@ -67,6 +67,7 @@ impl TermOverview {
         if self.split.is_some()
             || self.archive.is_some()
             || self.archive_page.is_some()
+            || self.searching
             || self.aside.is_some()
             || self.composer.is_some()
         {

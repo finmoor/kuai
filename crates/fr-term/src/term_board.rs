@@ -633,6 +633,23 @@ impl TermBoard {
         })
     }
 
+    /// 那台主机上的会话，照主机报的；列表还没收到是 None。
+    pub fn infos(&self, machine: &str) -> Option<impl Iterator<Item = &TermInfo>> {
+        let list = self.lists.get(machine)?;
+        Some(list.iter().map(|listed| &listed.info))
+    }
+
+    /// 那台主机的目录 `cwd` 是哪个仓库；不是仓库的写法同开在那里的会话的，见 [`owner`]。
+    pub fn place_of(&self, machine: &str, cwd: &str, cx: &App) -> RepoEntry {
+        owner(
+            self.app.read(cx),
+            machine,
+            &terminal::session_key(cwd, 1),
+            cwd,
+        )
+        .0
+    }
+
     /// 那台主机的一条归档（列表推来以后还在不在）。
     pub fn archive(&self, machine: &str, id: &str) -> Option<&Archived> {
         let list = self.archives.get(machine)?;

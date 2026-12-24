@@ -567,6 +567,11 @@ impl Workspace {
                         this.show_page(Page::Tasks, window, cx);
                     }
                     Go::Sessions => this.show_terms(window, cx),
+                    Go::Run { machine, task, run } => {
+                        this.show_page(Page::Tasks, window, cx);
+                        this.tasks_page
+                            .update(cx, |page, cx| page.open_run(machine, task, run, window, cx));
+                    }
                     Go::Provider { program } => this.swap_provider(program, window, cx),
                     Go::Host(host) => this.glance_host(host.clone(), window, cx),
                 },
@@ -1963,9 +1968,9 @@ impl Workspace {
             {
                 return Some(self.app.read(cx).repo_name(&target));
             }
-            // 会话页里看着归档：先回到归档页、再回到会话
+            // 会话页里看着归档、搜索对话：先回到归档页、搜索页，再回到会话
             if self.page == Page::Terms
-                && let Some(target) = self.overview.read(cx).archive_back_label()
+                && let Some(target) = self.overview.read(cx).back_label()
             {
                 return Some(target);
             }
@@ -1977,7 +1982,7 @@ impl Workspace {
     }
 
     /// 后退（标题栏的 ←、Alt+←、鼠标侧键）：设置页开着就关掉它；在子仓库、工作树里先回到上一层；
-    /// 会话页里看着归档时先回到归档页、再回到会话；不然回到上一页。
+    /// 会话页里看着归档、搜索对话时先回到归档页、搜索页，再回到会话；不然回到上一页。
     pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.showing_settings {
             self.toggle_settings(window, cx);
@@ -1992,7 +1997,7 @@ impl Workspace {
         }
         if self.page == Page::Terms {
             let overview = self.overview.clone();
-            if overview.update(cx, |overview, cx| overview.back_from_archive(window, cx)) {
+            if overview.update(cx, |overview, cx| overview.back_step(window, cx)) {
                 cx.notify();
                 return;
             }
@@ -2245,6 +2250,12 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn chat_shown(&self, cx: &App) -> bool {
         self.overview.read(cx).chat_shown()
+    }
+
+    /// 会话页的对话里，查找条写的「第几处 / 共几处」、停在哪一条（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn found(&self, cx: &App) -> Option<(String, String)> {
+        self.overview.read(cx).found(cx)
     }
 
     /// 会话页的对话输入框里的字（界面测试核对用）。
@@ -3064,9 +3075,12 @@ impl Workspace {
         }
     }
 
-    /// Ctrl+F：在当前仓库页正看着的东西里找（文件、改动、提交……见 `RepoView::find`）。
+    /// Ctrl+F：在当前仓库页正看着的东西里找（文件、改动、提交……见 `RepoView::find`），会话页上是在显示着的
+    /// 对话里找。
     pub fn find_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.active_repo() {
+        if self.page == Page::Terms && !self.showing_settings {
+            (self.overview).update(cx, |overview, cx| overview.find_in_talk(window, cx));
+        } else if let Some(tab) = self.active_repo() {
             tab.shown(cx).update(cx, |view, cx| view.find(window, cx));
         }
     }
@@ -3078,10 +3092,12 @@ impl Workspace {
         let repo = self.active_repo().map(|tab| tab.shown(cx));
         let (rows, runners) = self.palette_commands(repo.as_ref(), cx);
         let recent = self.app.read(cx).settings.palette_recent.clone();
+        let talks = (self.app.read(cx).live_conn(&self.host))
+            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_SEARCH));
         let app = self.app.clone();
         let palette = cx.new({
             let repo = repo.clone();
-            |cx| Palette::new(app, repo, rows, recent, window, cx)
+            |cx| Palette::new(app, repo, rows, recent, talks, window, cx)
         });
         let runners = Rc::new(runners);
         cx.subscribe_in(
@@ -3306,6 +3322,13 @@ impl Workspace {
         use crate::command_palette::Chosen;
         match chosen {
             Chosen::Repo(entry) => self.open(entry, window, cx),
+            // 等对话框关掉、焦点回到原处再去，光标才留在搜索框里
+            Chosen::Talks(query) => cx.defer_in(window, move |this, window, cx| {
+                this.show_terms(window, cx);
+                (this.overview).update(cx, |overview, cx| {
+                    overview.show_search(Some(&query), window, cx)
+                });
+            }),
             Chosen::Command(id) => {
                 // 记进「最近用过」，下次排前面
                 self.app.update(cx, |app, cx| {

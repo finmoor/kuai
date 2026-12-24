@@ -91,6 +91,7 @@ mod menus;
 pub(crate) mod quota;
 mod render;
 mod rows;
+mod search;
 mod side;
 mod split;
 #[cfg(test)]
@@ -126,6 +127,12 @@ pub enum Go {
     Tasks,
     /// 右边显示着定时任务时，在左边一栏选了会话、新建了会话：右边换回会话
     Sessions,
+    /// 到任务页看任务 `task` 的一次运行（从搜索结果打开的）
+    Run {
+        machine: String,
+        task: String,
+        run: String,
+    },
     /// 到「管理此主机 → AI 程序」改程序 `program` 的「画面和操作」由谁提供
     Provider { program: String },
     /// 左栏底部的弹窗里点了这台主机：窗口所在的看它的「概览」，别的同主机菜单
@@ -329,6 +336,16 @@ pub struct TermOverview {
     archive_page: Option<archive::Browse>,
     /// 拖着时左栏列表露出来的范围（见 [`Self::aim_at`]）
     tree_clip: Option<Bounds<Pixels>>,
+    /// 搜索对话（[`search`]）：搜过的留着，换主机才清掉
+    search: Option<search::Search>,
+    /// 右边是搜索页，或者从它点开的一个外部对话
+    searching: bool,
+    /// 右边显示着的外部对话
+    outside: Option<search::OutsidePeek>,
+    /// 右边显示着的是从搜索结果打开的：后退回到搜索页
+    from_search: bool,
+    /// 从搜索结果打开的对话还没建好：建好以后在里面接着找
+    find_next: Option<search::FindNext>,
     /// 左栏底部的「额度」
     quota: Entity<quota::QuotaPanel>,
     /// 左栏底部、额度上面的主机占用
@@ -470,6 +487,8 @@ impl TermOverview {
     ) -> Self {
         let observe = cx.observe_in(&board, window, |this, _, window, cx| {
             this.sync(window, cx);
+            this.follow_outside(window, cx);
+            this.search_turned(cx);
             cx.notify();
         });
         let hosts = cx.new(|cx| hosts::HostsPanel::new(app.clone(), host.clone(), cx));
@@ -523,6 +542,11 @@ impl TermOverview {
             aim: None,
             archive: None,
             archive_page: None,
+            search: None,
+            searching: false,
+            outside: None,
+            from_search: false,
+            find_next: None,
             tree_clip: None,
             quota,
             hosts,
@@ -586,8 +610,8 @@ impl TermOverview {
         self.opening = None;
         self.picks.clear();
         self.split = None;
-        self.archive = None;
-        self.archive_page = None;
+        self.close_archive(cx);
+        self.search = None;
         // 新建会话页是按旧主机建的：换了主机就关掉，不然提交仍开到上一台
         self.close_composer(cx);
         self.sync(window, cx);
@@ -596,9 +620,12 @@ impl TermOverview {
 
     /// 右边换成别的页面（定时任务），None 是换回会话。左边一栏不变。
     pub fn set_aside(&mut self, aside: Option<AnyView>, cx: &mut Context<Self>) {
-        if aside.is_some() {
-            self.archive = None;
-            self.archive_page = None;
+        match aside.is_some() {
+            // 从搜索结果到任务的一次运行：后退回来还是搜索页
+            true if self.searching && self.from_search => {}
+            true => self.close_archive(cx),
+            false if self.searching => self.from_search = false,
+            false => {}
         }
         self.aside = aside;
         cx.notify();
@@ -701,6 +728,14 @@ impl TermOverview {
         }
         self.sync(window, cx);
         self.focus.focus(window, cx);
+        // 右边是搜索页：接着搜，光标进搜索框
+        if self.searching {
+            self.search_turned(cx);
+            if self.outside.is_none() {
+                self.focus_search(window, cx);
+            }
+            return cx.notify();
+        }
         // 右边是归档页：光标进它的搜索框（从定时任务点「已归档」过来时，这一页是刚显示出来的）。看着
         // 一条归档时留在这一页上（`type_in` 不进背后的会话）
         match self.archive.is_none() && self.archive_page.is_some() {
@@ -714,6 +749,7 @@ impl TermOverview {
     /// 放掉的话 kuaid 里已经开好的 shell 等不到这条命令（等提示符的计时在画面上）。
     pub fn hidden(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
+        self.pause_search();
         self.panels.update(cx, |panels, _| panels.close());
         self.cancel_rename(cx);
         // 对话页不显示了就不再接着：主机把接着的算作有人在看，这个会话就一直不自动休眠。没发的字和图
@@ -814,6 +850,7 @@ impl TermOverview {
         if self.composer.is_some()
             || self.archive.is_some()
             || self.archive_page.is_some()
+            || self.searching
             || self.aside.is_some()
         {
             return None;
@@ -1244,8 +1281,8 @@ impl TermOverview {
 
     /// 焦点放到右边的终端里，开始输入（后退回到这一页时，离开前就在输入的也放回去）。
     pub fn type_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 右边换成了归档：背后的会话没画出来，光标不进去（不然键盘没人接）
-        if self.archive.is_some() || self.archive_page.is_some() {
+        // 右边换成了归档、搜索页：背后的会话没画出来，光标不进去（不然键盘没人接）
+        if self.archive.is_some() || self.archive_page.is_some() || self.searching {
             return;
         }
         // 对话会话：光标进对话页的输入框

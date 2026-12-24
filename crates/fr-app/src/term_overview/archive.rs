@@ -10,7 +10,7 @@
 //! 右键「归档」、点 AI 会话那一行上的 × 时请 kuaid 存下再结束（`session.archive`）；程序自己退出、
 //! kuaid 停下时 kuaid 自己存（见 kuaid 的 `archive.rs`）。
 
-use chrono::TimeZone as _;
+use chrono::{Datelike as _, TimeZone as _};
 use fr_core::protocol::Archived;
 use fr_term::term_board::Program;
 
@@ -111,7 +111,7 @@ pub(super) struct ArchivePeek {
     /// 存下的终端画面
     view: Entity<TerminalView>,
     /// 选的是看对话、全屏的 AI 程序（存下的只有最后一屏）：盖上它自己存的对话（见 [`super::cover`]）
-    cover: Option<super::cover::Cover>,
+    pub(super) cover: Option<super::cover::Cover>,
 }
 
 /// 归档 `id` 当终端编号（读它的对话、记它选的展示用）。
@@ -122,8 +122,8 @@ fn archive_term(machine: &str, id: &str) -> TermId {
     }
 }
 
-/// 结束的时刻：今天的写时分，昨天的写「昨天 时分」，别的写月日。
-fn short_when(secs: u64) -> String {
+/// 结束的时刻：今天的写时分，昨天的写「昨天 时分」，别的写月日，不是今年的带年份。
+pub(super) fn short_when(secs: u64) -> String {
     let Some(at) = chrono::Local.timestamp_opt(secs as i64, 0).single() else {
         return String::new();
     };
@@ -131,16 +131,20 @@ fn short_when(secs: u64) -> String {
     match today.signed_duration_since(at.date_naive()).num_days() {
         0 => at.format("%H:%M").to_string(),
         1 => tf!("昨天 {time}", time = at.format("%H:%M").to_string()),
-        _ => at.format("%m-%d").to_string(),
+        _ if at.year() == today.year() => at.format("%m-%d").to_string(),
+        _ => at.format("%Y-%m-%d").to_string(),
     }
 }
 
-fn full_when(secs: u64) -> String {
-    chrono::Local
-        .timestamp_opt(secs as i64, 0)
-        .single()
-        .map(|at| at.format("%m-%d %H:%M").to_string())
-        .unwrap_or_default()
+pub(super) fn full_when(secs: u64) -> String {
+    let Some(at) = chrono::Local.timestamp_opt(secs as i64, 0).single() else {
+        return String::new();
+    };
+    let form = match at.year() == chrono::Local::now().year() {
+        true => "%m-%d %H:%M",
+        false => "%Y-%m-%d %H:%M",
+    };
+    at.format(form).to_string()
 }
 
 /// 能「继续」：认得出程序、有会话号（见 [`resume_start`]）。
@@ -302,6 +306,7 @@ impl TermOverview {
     ) {
         // 右边显示着定时任务、新建会话页：换回会话这一边
         self.close_composer(cx);
+        self.leave_search(cx);
         if self.aside.is_some() {
             cx.emit(Go::Sessions);
         }
@@ -409,11 +414,12 @@ impl TermOverview {
 
     /// 后退一步（标题栏的 ←、Esc、顶栏的「已归档」）：看着一条归档时回到归档页，在归档页时回到会话。
     /// 没在看归档是 false。
-    pub(crate) fn back_from_archive(
+    pub(super) fn back_from_archive(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.from_search = false;
         if self.archive.take().is_some() && self.archive_page.is_some() {
             self.focus_archive_search(window, cx);
             cx.notify();
@@ -428,7 +434,7 @@ impl TermOverview {
     }
 
     /// 后退会回到哪（标题栏后退按钮的提示）：看着一条归档时是归档页，在归档页时是会话。
-    pub(crate) fn archive_back_label(&self) -> Option<SharedString> {
+    pub(super) fn archive_back_label(&self) -> Option<SharedString> {
         match (&self.archive, &self.archive_page) {
             (Some(_), Some(_)) => Some(tr("已归档").into()),
             (None, Some(_)) => Some(fr_core::i18n::trc("页面", "会话").into()),
@@ -562,14 +568,17 @@ impl TermOverview {
         true
     }
 
-    /// 右边是归档时的 Esc：对话里放大着的图先收起来，不然后退一步（[`Self::back_from_archive`]）。
-    /// 没在看归档是 false。
+    /// 右边是归档、搜索页、外部对话时的 Esc：对话里放大着的图先收起来，不然后退一步
+    /// （[`Self::back_step`]）。都不是的是 false。
     pub(super) fn archive_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.archive.is_none() && self.archive_page.is_none() && !self.searching {
+            return false;
+        }
         let cover = (self.archive.as_ref()).and_then(|peek| peek.cover.as_ref());
-        if cover.is_some_and(|cover| cover.close_zoom(cx)) {
+        if cover.is_some_and(|cover| cover.close_zoom(cx)) || self.close_outside_zoom(cx) {
             return true;
         }
-        self.back_from_archive(window, cx)
+        self.back_step(window, cx)
     }
 
     /// 归档页上的 Enter：查看选着的那条，没选就是第一条。
@@ -1059,6 +1068,7 @@ impl TermOverview {
 
     /// 不再显示归档（左边选了别的、新建会话、会话接上了）：显示着的那一条和归档页一起关掉。
     pub(super) fn close_archive(&mut self, cx: &mut Context<Self>) {
+        self.leave_search(cx);
         let peeking = self.archive.take().is_some();
         if self.archive_page.take().is_some() || peeking {
             cx.notify();

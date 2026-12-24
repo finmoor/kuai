@@ -185,7 +185,7 @@ fn rows() -> Vec<Row> {
         ("git.stash", Git, tr_key("贮藏"), tr_key("将未提交的改动暂时收起"), &["ctrl-shift-s"], Pass, Some(|| Box::new(crate::StashChanges))),
         ("git.pop", Git, tr_key("弹出贮藏"), tr_key("恢复并删除最近一次贮藏"), &[], Pass, Some(|| Box::new(crate::PopStash))),
         ("git.branch", Git, tr_key("新建分支"), "", &[], Pass, Some(|| Box::new(crate::NewBranch))),
-        ("git.find", Git, tr_key("查找"), tr_key("Git 页中搜索提交，文件页中查找打开的文件"), &["ctrl-f"], Pass, Some(|| Box::new(crate::FindCommit))),
+        ("git.find", Git, tr_key("查找"), tr_key("Git 页中搜索提交，文件页中查找打开的文件，对话中搜索内容"), &["ctrl-f"], Pass, Some(|| Box::new(crate::FindCommit))),
         ("file.save", File, tr_key("保存文件"), "", &["ctrl-s"], Pass, Some(|| Box::new(crate::SaveFile))),
         // 和 VS Code 一样；焦点在终端里时归终端（粘贴）
         ("file.preview", File, tr_key("切换预览"), "", &["ctrl-shift-v"], Pass, Some(|| Box::new(crate::TogglePreview))),
