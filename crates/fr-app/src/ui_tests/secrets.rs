@@ -39,10 +39,14 @@ fn api(ui: &Ui, method: &str, params: Value) -> Value {
     serde_json::from_str(&ui.kuai(&["api", method, &params.to_string()])).unwrap()
 }
 
-/// 点「从 密码盒 获取…」，搜出 `name` 那一条，用它。写全名字：没列出来的另有一行「按名称使用」。
+/// 点「从 密码盒 获取…」，一打开就列着全部，搜出 `name` 那一条，用它。写全名字：没列出来的另有一行「按名称使用」。
 async fn pick(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &'static str) {
     in_window(cx, handle, |window, cx| window.click(PICK, cx));
     cx.wait_for(handle, WAIT, settled("ok")).await;
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, ("secret-item", 1usize))
+    })
+    .await;
     in_window(cx, handle, |window, cx| window.input(name, cx));
     cx.wait_for(handle, WAIT, |window, _| {
         ready(window, ("secret-item", 0usize)) && !shown(window, ("secret-item", 1usize))
