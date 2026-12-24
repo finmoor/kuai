@@ -53,6 +53,7 @@ fn asked(kind: AskKind, what: Wanted) -> Asked {
         ask: Ask {
             id: "q1".into(),
             item: String::new(),
+            what: None,
             kind,
         },
         what,

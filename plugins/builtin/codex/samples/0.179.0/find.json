@@ -1,0 +1,147 @@
+{
+  "about": "在对话里查找：字打进查找框",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 10,
+      "row": 28,
+      "shown": true
+    },
+    "lines": [
+      {
+        "text": "› push                                                                                                                  ",
+        "wraps": true
+      },
+      {
+        "text": "• Unrecognized command '/drsleep'. Type \"/\" for a list of supported commands.                                           ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› /drsleep/drsleep                                                                                                      ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✔ You approved codex to run Start-Sleep 6; Get-Location this time                                                       ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 120,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "faint": 120,
+        "text": "› Ask Codex to do anything                                                                                              ",
+        "wraps": true
+      },
+      {
+        "faint": 120,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "  GPT-6.2-Sol medium · ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd · drop them"
+      },
+      {
+        "text": "  Find: dr"
+      },
+      {
+        "faint": 7,
+        "text": "  enter accept · ctrl+p older · ctrl+n newer · full transcript · esc cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 133,
+    "rows": 30,
+    "title": "drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里正在对话中查找",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        23
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-6.2-sol"
+    }
+  }
+}

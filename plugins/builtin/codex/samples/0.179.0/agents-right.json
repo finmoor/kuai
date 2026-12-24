@@ -1,0 +1,157 @@
+{
+  "about": "左边开着代理列表，焦点在对话",
+  "screen": {
+    "alt": true,
+    "cols": 150,
+    "cursor": {
+      "col": 34,
+      "row": 18,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "  Group: Project  ctrl+g            │ › go3                                                                                                           ",
+        "wraps": true
+      },
+      {
+        "text": "   All 6   Needs you 0           ›  │ ■ Conversation interrupted - use /feedback if something went wrong                                              ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "  ────────────────────────────────  │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "  No matching tasks                 │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "                                    │ › hey/diff                                                                                                      ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                    │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                    │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "                                    │ • 好                                                                                                            ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                    │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                    │   Worked for <1s • 07:31                                                                                        ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                    │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                    │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "                                    │ › 滚上去以后发的                                                                                                ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                    │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                    │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "                                    │ • 滚上去也收到了                                                                                                ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                    │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                    │   Worked for <1s • 07:32                                                                                        ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                    │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                    │ ────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                    │ ›                                                                                                               ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                    │ ────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "faint": 129,
+        "text": "                                    │   GPT-6.2-Sol medium · ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realrepo · go2"
+      },
+      {
+        "faint": 5,
+        "text": "  ? help · esc back · ↑/↓ move …    │"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 108,
+    "rows": 24,
+    "title": "go2 | realrepo"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着代理列表：? help · esc back · ↑/↓ move …",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        18
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-6.2-sol"
+    }
+  }
+}

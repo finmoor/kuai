@@ -1,0 +1,229 @@
+{
+  "about": "批准删除的命令：下面写着在哪个目录里运行、要当心什么",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 1,
+      "row": 14,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": " ▐▛███▛█   Claude Code v2.1.357"
+      },
+      {
+        "text": "▝▜██████▀  Haiku 5.5 · API Usage Billing"
+      },
+      {
+        "text": " ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go ads"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Write(notes\\a:b.txt)"
+      },
+      {
+        "text": "  ⎿  Rejected write to notes\\a:b.txt"
+      },
+      {
+        "text": "      1 one"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go rm"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Removing leftovers"
+      },
+      {
+        "text": "  ⎿  $ rm -rf ./nothing-here-*"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": " Bash command"
+      },
+      {
+        "text": " Remove leftovers"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": " rm -rf ./nothing-here-*"
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Runs in ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " │ *, ? and square brackets count as wildcards, so what this may change or delete can't be checked. A path"
+      },
+      {
+        "text": " │ without them can be."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Do you want to proceed?"
+      },
+      {
+        "text": " ❯ 1. Yes"
+      },
+      {
+        "text": "   2. Yes, and always allow access to"
+      },
+      {
+        "text": "      C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd from this project"
+      },
+      {
+        "text": "   3. Yes, and switch to auto mode · auto mode handles these prompts for you                                  ",
+        "wraps": true
+      },
+      {
+        "text": "   4. No"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " tab to amend · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 18,
+    "rows": 50,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "about": "command",
+      "body": [
+        "rm -rf ./nothing-here-*"
+      ],
+      "choices": [
+        {
+          "id": "allow",
+          "key": "1",
+          "kind": "allow",
+          "label": "Yes",
+          "selected": true
+        },
+        {
+          "id": "always",
+          "key": "2",
+          "kind": "always",
+          "label": "Yes, and always allow access to C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd from this project",
+          "scope": "allow access to C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd from this project"
+        },
+        {
+          "id": "session",
+          "key": "3",
+          "kind": "session",
+          "label": "Yes, and switch to auto mode · auto mode handles these prompts for you",
+          "scope": "switch to auto mode · auto mode handles these prompts for you"
+        },
+        {
+          "id": "deny",
+          "key": "4",
+          "kind": "deny",
+          "label": "No"
+        }
+      ],
+      "complete": true,
+      "detail": "Remove leftovers\nRuns in ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd\n*, ? and square brackets count as wildcards, so what this may change or delete can't be checked. A path without them can be.",
+      "kind": "approve",
+      "mark": "5077cabdbe9a7132",
+      "state": "present",
+      "title": "Bash command"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        28
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

@@ -38,6 +38,8 @@ mod pages;
 mod rules;
 #[path = "plugins/runners.rs"]
 mod runners;
+#[path = "plugins/screens.rs"]
+mod screens;
 #[path = "plugins/sessions.rs"]
 mod sessions;
 #[path = "plugins/starts.rs"]
@@ -133,6 +135,8 @@ impl Home {
             .env("FR_PROFILE", "release")
             .env("FR_SETTINGS", self.dir.join("settings.json"))
             .env("FR_KUAID_HOME", &self.dir)
+            // 凭据管理器把问过的主机记进全局配置：不写进这台电脑的
+            .env("GIT_CONFIG_GLOBAL", self.dir.join("gitconfig"))
             .env_remove("SSH_AUTH_SOCK")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
@@ -2435,6 +2439,8 @@ fn 自带程序_会话_画面_pi_和导出_export_html() {
 struct Events {
     child: std::process::Child,
     events: Receiver<Value>,
+    /// 上一次问的编号
+    asked: std::cell::RefCell<Value>,
 }
 
 impl Events {
@@ -2455,7 +2461,11 @@ impl Events {
                 }
             }
         });
-        Events { child, events }
+        Events {
+            child,
+            events,
+            asked: Value::Null.into(),
+        }
     }
 
     fn until(&self, what: &str, check: impl Fn(&Value) -> bool) -> Value {
@@ -2468,9 +2478,14 @@ impl Events {
         }
     }
 
-    /// 等到程序问的下一句。
+    /// 等到程序问的下一句。同一句的内容变了会再发一次（记录里有了这次调用），不算。
     fn asked(&self) -> Value {
-        self.until("提问", |event| event["ev"] == "ask")
+        let last = self.asked.take();
+        let ask = self.until("提问", |event| {
+            event["ev"] == "ask" && event["id"] != last
+        });
+        self.asked.replace(ask["id"].clone());
+        ask
     }
 
     /// 等到会话信息里的这一项是 `value`。

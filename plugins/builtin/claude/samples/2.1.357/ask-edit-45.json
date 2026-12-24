@@ -1,0 +1,154 @@
+{
+  "about": "45 列：批准改文件，长的一行程序自己折了",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 23,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "─────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": " Edit file"
+      },
+      {
+        "text": " sample.txt"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        "wraps": true
+      },
+      {
+        "text": " 1  alpha"
+      },
+      {
+        "text": " 2 -beta                                     ",
+        "wraps": true
+      },
+      {
+        "text": " 2 +BETA                                     ",
+        "wraps": true
+      },
+      {
+        "text": " 3 +and one more line that is long enough to ",
+        "wraps": true
+      },
+      {
+        "text": "   +wrap when the window is narrow           ",
+        "wraps": true
+      },
+      {
+        "text": " 4  gamma"
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Do you want to make this edit to"
+      },
+      {
+        "text": " sample.txt?"
+      },
+      {
+        "text": " ❯ 1. Yes"
+      },
+      {
+        "text": "   2. Yes, and switch to accept edits"
+      },
+      {
+        "text": "      (auto-approve file edits and common"
+      },
+      {
+        "text": "      file commands) for this session"
+      },
+      {
+        "text": "      (shift+tab)"
+      },
+      {
+        "text": "   3. No"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " tab to amend · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 39,
+    "rows": 24,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "about": "edit",
+      "body": [
+        "1  alpha",
+        "2 -beta",
+        "2 +BETA",
+        "3 +and one more line that is long enough to",
+        "  +wrap when the window is narrow",
+        "4  gamma"
+      ],
+      "choices": [
+        {
+          "id": "allow",
+          "key": "1",
+          "kind": "allow",
+          "label": "Yes",
+          "selected": true
+        },
+        {
+          "id": "session",
+          "key": "2",
+          "kind": "session",
+          "label": "Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)",
+          "scope": "switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)"
+        },
+        {
+          "id": "deny",
+          "key": "3",
+          "kind": "deny",
+          "label": "No"
+        }
+      ],
+      "complete": true,
+      "detail": "sample.txt",
+      "kind": "approve",
+      "mark": "5a4f657b8da23c1d",
+      "state": "present",
+      "title": "Edit file"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        0
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

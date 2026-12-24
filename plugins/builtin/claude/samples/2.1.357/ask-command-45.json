@@ -1,0 +1,153 @@
+{
+  "about": "45 列：批准命令，网址从中间折开",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 23,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "─────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": " Bash command"
+      },
+      {
+        "text": " Count the items"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        "wraps": true
+      },
+      {
+        "text": " │ curl -s \"https://example.com/api/v1/items"
+      },
+      {
+        "text": " │ ?limit=100&offset=20&sort=created_at\" -H"
+      },
+      {
+        "text": " │  \"Accept: application/json\" | jq length"
+      },
+      {
+        "text": " │ echo done"
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Do you want to proceed?"
+      },
+      {
+        "text": " ❯ 1. Yes"
+      },
+      {
+        "text": "   2. Yes, and don’t ask again for: curl -s"
+      },
+      {
+        "text": "      \"https://example.com/api/v1/items?limi"
+      },
+      {
+        "text": "      t=100&offset=20&sort=created_at\" -H"
+      },
+      {
+        "text": "      \"Accept: application/json\""
+      },
+      {
+        "text": "   3. Yes, and switch to auto mode · auto"
+      },
+      {
+        "text": "      mode handles these prompts for you"
+      },
+      {
+        "text": "   4. No"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " tab to amend · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 26,
+    "rows": 24,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "about": "command",
+      "body": [
+        "curl -s \"https://example.com/api/v1/items?limit=100&offset=20&sort=created_at\" -H \"Accept: application/json\" | jq length",
+        "echo done"
+      ],
+      "choices": [
+        {
+          "id": "allow",
+          "key": "1",
+          "kind": "allow",
+          "label": "Yes",
+          "selected": true
+        },
+        {
+          "id": "always",
+          "key": "2",
+          "kind": "always",
+          "label": "Yes, and don’t ask again for: curl -s \"https://example.com/api/v1/items?limit=100&offset=20&sort=created_at\" -H \"Accept: application/json\"",
+          "scope": "curl -s \"https://example.com/api/v1/items?limit=100&offset=20&sort=created_at\" -H \"Accept: application/json\""
+        },
+        {
+          "id": "session",
+          "key": "3",
+          "kind": "session",
+          "label": "Yes, and switch to auto mode · auto mode handles these prompts for you",
+          "scope": "switch to auto mode · auto mode handles these prompts for you"
+        },
+        {
+          "id": "deny",
+          "key": "4",
+          "kind": "deny",
+          "label": "No"
+        }
+      ],
+      "complete": true,
+      "detail": "Count the items",
+      "kind": "approve",
+      "mark": "07e5ba611d32a853",
+      "state": "present",
+      "title": "Bash command"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        1
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

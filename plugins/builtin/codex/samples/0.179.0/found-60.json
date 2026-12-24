@@ -1,0 +1,133 @@
+{
+  "about": "60 列：停在找到的一处",
+  "screen": {
+    "alt": true,
+    "cols": 60,
+    "cursor": {
+      "col": 2,
+      "row": 18,
+      "shown": true
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "faint": 43,
+        "text": "  >_ OpenAI Codex (v0.179.0)                                ",
+        "wraps": true
+      },
+      {
+        "faint": 60,
+        "text": "     ~\\AppData\\Local\\Temp\\sample\\s\\…\\workfolder\\realrepo    ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› hello                                                     ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• 标题                                                      ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 60,
+        "text": "  Worked for <1s • 07:42                                    ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› 侧栏26738                                                 ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "                   ↓ Back to bottom · esc                   ",
+        "wraps": true
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "faint": 59,
+        "text": "› Ask Codex to do anything                                  ",
+        "wraps": true
+      },
+      {
+        "faint": 60,
+        "text": "────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  GPT-6.2-Sol medium ·"
+      },
+      {
+        "text": "  ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\real"
+      },
+      {
+        "text": "  repo · hello"
+      },
+      {
+        "faint": 7,
+        "text": "  Find · ctrl+p older · ctrl+n newer · esc latest"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 168,
+    "rows": 24,
+    "title": "hello | realrepo"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里的对话滚上去了",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        16
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-6.2-sol"
+    }
+  }
+}

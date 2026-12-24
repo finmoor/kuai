@@ -1194,6 +1194,7 @@ mod tests {
             ask: Ask {
                 id: id.to_string(),
                 item: String::new(),
+                what: None,
                 kind: AskKind::Approve {
                     title: "选一个".into(),
                     detail: String::new(),

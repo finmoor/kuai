@@ -1,10 +1,12 @@
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fr_core::agent::{AskKind, Body, ChoiceKind, Event, State, Status};
 use fr_core::protocol::TermOpen;
 use serde_json::json;
 
+use super::talk::now_ms;
 use super::*;
 use crate::term::Caller;
 use crate::term::tests::{Fake, Inbox, fake_registry, mailbox};
@@ -434,6 +436,196 @@ fn 在等人批准什么_照记录里的那一条_对不上的说不准() {
 }
 
 #[test]
+fn 要批准的事记录里还没有_先照屏幕上的写_写进去了换成那一条() {
+    let mut stage = Stage::new("later");
+    stage.register(FIRST);
+    stage.record(
+        FIRST,
+        json!({"type": "user", "uuid": "u1", "parentUuid": null,
+        "message": {"role": "user", "content": "发布"}}),
+    );
+    let draw = |stage: &Stage, title: &str, lines: &[&str], body: &[&str]| {
+        let screen = approving(title, lines, body, "Do you want to proceed?");
+        stage.draw(&screen.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut asks = stage.step().asks;
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        asks.remove(0)
+    };
+    let bash = |stage: &Stage| {
+        let lines = ["npm publish --tag", "  next"];
+        draw(stage, "Bash command", &["Publish"], &lines)
+    };
+    let command = bash(&stage);
+    let Some(Body::Command { command: text, .. }) = command.what.as_deref() else {
+        panic!("{command:?}");
+    };
+    assert_eq!(text, "npm publish --tag\n  next");
+    let AskKind::Approve { detail, code, .. } = &command.kind else {
+        panic!("{command:?}");
+    };
+    assert_eq!((detail.as_str(), *code), ("Publish", false));
+
+    // MCP 工具：写服务、工具和参数
+    let args = ["table: \"users\"", "limit: 3"];
+    let head = ["fake — Delete Rows Tool: (MCP)"];
+    let mcp = draw(&stage, "Tool use", &head, &args);
+    let Some(Body::Tool { name, input, .. }) = mcp.what.as_deref() else {
+        panic!("{mcp:?}");
+    };
+    assert_eq!(name, "mcp__fake__Delete Rows");
+    assert_eq!(input, "table: \"users\"\nlimit: 3");
+    assert_ne!(mcp.id, command.id);
+
+    // 写进记录了：还是同一个提问，指到那一条上
+    let calls = json!([
+        {"type": "tool_use", "id": "t1", "name": "Bash",
+            "input": {"command": "npm publish --tag next", "description": "Publish"}},
+        {"type": "tool_use", "id": "t2", "name": "mcp__fake__delete_rows",
+            "input": {"limit": 3, "table": "users"}}]);
+    let record = json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1",
+        "message": {"role": "assistant", "model": "claude-opus-5-5", "content": calls}});
+    stage.record(FIRST, record);
+    let again = stage.step().asks;
+    assert_eq!(again.len(), 1);
+    assert_eq!((&again[0].id, &again[0].item), (&mcp.id, &"t2".to_string()));
+    assert!(again[0].what.is_none());
+    let first = bash(&stage);
+    assert_eq!((first.item.as_str(), first.what), ("t1", None));
+}
+
+#[test]
+fn 要批准的是哪一条_命令比全文_改文件比路径和改的几行_工具比参数() {
+    use super::talk::subject;
+    use fr_core::agent::{EditOp, FileEdit, Hunk, Item, ItemStatus, ToolClass};
+    use fr_plugin::proto::AskView;
+    let item = |id: &str, body: Body| Item {
+        id: id.into(),
+        status: ItemStatus::Running,
+        body,
+        ..Item::default()
+    };
+    let command = |text: &str| Body::Command {
+        command: text.into(),
+        cwd: String::new(),
+        detail: String::new(),
+        output: String::new(),
+        exit: None,
+        background: false,
+    };
+    let edit = |path: &str, line: &str| Body::Edit {
+        files: vec![FileEdit::new(
+            path,
+            EditOp::Update,
+            vec![Hunk {
+                old_start: 1,
+                new_start: 1,
+                lines: vec![" same".into(), format!("+{line}")],
+            }],
+        )],
+        output: String::new(),
+    };
+    let tool = |name: &str, input: &str| Body::Tool {
+        class: ToolClass::Mcp,
+        name: name.into(),
+        target: String::new(),
+        detail: String::new(),
+        input: input.into(),
+        output: String::new(),
+        images: Vec::new(),
+        sub: None,
+    };
+    let items = [
+        item("c1", command("git push\n  origin main")),
+        item("e1", edit("/work/src/a.rs", "let a = 1;")),
+        item("e2", edit("/work/src/a.rs", "let b = 2;")),
+        item(
+            "m1",
+            tool("mcp__my-db__drop_rows", "{\"table\": \"users\", \"n\": 3}"),
+        ),
+        item(
+            "m2",
+            tool(
+                "mcp__my-db__drop_rows",
+                "{\"where\": {\"any\": [1, {\"b\": \"x\\ny\"}]}, \"why\": \"one\\ntwo\"}",
+            ),
+        ),
+        item(
+            "a1",
+            Body::Tool {
+                class: ToolClass::Agent,
+                name: "Agent".into(),
+                target: "Look around".into(),
+                detail: String::new(),
+                input: String::new(),
+                output: String::new(),
+                images: Vec::new(),
+                sub: None,
+            },
+        ),
+    ];
+    let ask = |about: &str, title: &str, detail: &str, body: &[&str]| AskView {
+        kind: "approve".into(),
+        complete: true,
+        about: about.into(),
+        title: title.into(),
+        detail: detail.into(),
+        body: body.iter().map(|line| line.to_string()).collect(),
+        ..AskView::default()
+    };
+    let which = |view: &AskView| subject(view, &items).0;
+
+    // 折行、缩进不一样也是它
+    assert_eq!(
+        which(&ask("command", "", "", &["git push origin", "main"])),
+        "c1"
+    );
+    assert_eq!(which(&ask("command", "", "", &["git push origin dev"])), "");
+    // 同一个文件改两次的，看画着哪几行
+    let second = ask("edit", "", "src/a.rs", &["1  same", "2 +let b = 2;"]);
+    assert_eq!(which(&second), "e2");
+    assert_eq!(which(&ask("edit", "", "src/b.rs", &["1  same"])), "");
+    // 参数的先后、写法不一样也是它；别的服务的不是
+    let args = ["n: 3", "table: \"users\""];
+    assert_eq!(
+        which(&ask("tool", "mcp__my-db__Drop Rows", "", &args)),
+        "m1"
+    );
+    assert_eq!(which(&ask("tool", "mcp__other__Drop Rows", "", &args)), "");
+    // 值里有换行的，屏幕上另起几行
+    let deep = [
+        "where:",
+        "  │ { any: [1, { b: \"x",
+        "  │ y\" }] }",
+        "why:",
+        "  │ one",
+        "  │ two",
+    ];
+    assert_eq!(
+        which(&ask("tool", "mcp__my-db__Drop Rows", "", &deep)),
+        "m2"
+    );
+    // 程序自己的工具照名字认；记录里没有的，照屏幕上的写
+    assert_eq!(which(&ask("tool", "Agent", "", &["Look"])), "a1");
+    let (_, what) = subject(&ask("tool", "Skill", "", &["review"]), &items);
+    assert!(
+        matches!(&what, Some(Body::Tool { class: ToolClass::Other, name, input, .. })
+            if name == "Skill" && input == "review"),
+        "{what:?}"
+    );
+    // 没读全的、不是批准的不认
+    let mut half = ask("command", "", "", &["git push origin main"]);
+    half.complete = false;
+    assert_eq!(which(&half), "");
+
+    // 插件找来了改动：照它写
+    let mut found = ask("edit", "", "", &[]);
+    found.files = vec![FileEdit::new("C:\\work\\new.md", EditOp::Add, Vec::new())];
+    let (item, what) = subject(&found, &items);
+    assert!(item.is_empty());
+    assert!(matches!(what, Some(Body::Edit { files, .. }) if files == found.files));
+}
+
+#[test]
 fn 停在用量上限上_接着说了就不算() {
     let mut stage = Stage::new("limited");
     assert_eq!(stage.talk.limited(), None);
@@ -830,11 +1022,15 @@ struct Mock {
     cancelled: u32,
     /// 方向键没反应
     stuck: bool,
+    /// 菜单、面板只画得出头两行（装作屏幕太矮）
+    cut: bool,
     /// 换成别的模型前再问一句（`switch`），要换成第几个
     confirm: bool,
     target: usize,
     /// 正在问的提问
     quiz: Option<Quiz>,
+    /// 完整的对话记录（Ctrl+O）盖着整个屏幕，按 Esc 关
+    record: bool,
 }
 
 /// 假程序的提问：一题一页，几题的最后一页问交不交。
@@ -1054,6 +1250,10 @@ impl Mock {
             }
             let key = rest.chars().next().unwrap();
             rest = &rest[key.len_utf8()..];
+            if self.record {
+                self.record = key != '\x1b';
+                continue;
+            }
             if let Some(quiz) = &mut self.quiz {
                 if key == '\x1b' {
                     self.cancelled += 1;
@@ -1158,6 +1358,19 @@ impl Mock {
     fn lines(&mut self) -> Vec<String> {
         self.ticks += 1;
         let mut lines = vec!["● 好".to_string(), String::new()];
+        if self.record {
+            let hint = "ctrl+o to toggle · ↑/↓ to scroll · ? for shortcuts";
+            let waiting = if self.asking {
+                "dialog waiting · "
+            } else {
+                ""
+            };
+            lines.push(RULE.to_string());
+            lines.push(format!(
+                "  {waiting}Showing detailed transcript · {hint}   verbose"
+            ));
+            return lines;
+        }
         if let Some(quiz) = &self.quiz {
             lines.extend(quiz.lines());
             return lines;
@@ -1251,6 +1464,9 @@ impl Mock {
                         .to_string(),
                     ]);
                 }
+            }
+            if self.cut {
+                lines.truncate(5);
             }
             return lines;
         }
@@ -1671,6 +1887,432 @@ fn 确认计划_全文读程序存的文件_对不上的照屏幕() {
     assert_eq!(plan("1. 写 hey.txt"), "1. 写 hey.txt");
 }
 
+/// 备用屏上的程序：终端大小一变就照新的整屏重画（`lines` 给多高的屏幕上画哪几行）。
+struct Redrawn {
+    stop: Arc<AtomicBool>,
+    /// 画过的各个高度
+    seen: Arc<Mutex<Vec<u16>>>,
+}
+
+impl Redrawn {
+    fn new(stage: &Stage, lines: impl Fn(u16) -> Vec<String> + Send + 'static) -> Redrawn {
+        let (stop, seen) = (Arc::new(AtomicBool::new(false)), Arc::default());
+        let drawn = Redrawn { stop, seen };
+        let (stop, seen) = (drawn.stop.clone(), drawn.seen.clone());
+        let (session, fake) = (stage.session.clone(), stage.fake.clone());
+        std::thread::spawn(move || {
+            let mut last = 0;
+            while !stop.load(Ordering::SeqCst) {
+                let rows = fake.size.lock().unwrap().map_or(30, |size| size.rows);
+                if rows != last {
+                    last = rows;
+                    let text = lines(rows).join("\r\n");
+                    session.output(format!("\x1b[?1049h\x1b[2J\x1b[H{text}").as_bytes());
+                    seen.lock().unwrap().push(rows);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        drawn.until(1);
+        drawn
+    }
+
+    fn until(&self, count: usize) {
+        let since = Instant::now();
+        while self.seen.lock().unwrap().len() < count {
+            assert!(since.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn seen(&self) -> Vec<u16> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Redrawn {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn 计划在框里滚着_临时改高看全文_选项都在屏幕上的答时不改() {
+    let stage = Stage::new("scrolls");
+    stage.register(FIRST);
+    let program = Redrawn::new(&stage, |rows| {
+        let mut lines = vec!["❯ go".to_string(), "▔".repeat(99)];
+        lines.extend(["  Ready to code?", "", "  Here is Claude's plan:", ""].map(String::from));
+        lines.push(format!("  {}", "╌".repeat(96)));
+        let room = usize::from(rows) - lines.len() - 13;
+        let mut plan: Vec<String> = (1..=40).map(|n| format!("   Step {n}")).collect();
+        // 放得下的底下也有一条虚线
+        plan.push(format!("  {}", "╌".repeat(96)));
+        if plan.len() > room {
+            plan.truncate(room);
+            let last = plan.last_mut().unwrap();
+            *last = format!("{last:<96}↓");
+        }
+        lines.extend(plan);
+        lines.push(format!("  {}", "─".repeat(96)));
+        let rest = [
+            "   Would you like to proceed?",
+            "",
+            "   ❯ 1. Yes, and use auto mode",
+            "     2. Yes, manually approve edits",
+            "     3. Tell Claude what to change",
+            "        shift+tab to approve with this feedback",
+            "",
+            "   ctrl+g to edit in Notepad · ~/no-such-dir/plan.md · esc to cancel",
+        ];
+        lines.extend(rest.map(String::from));
+        lines
+    });
+    let state = stage.step();
+    let AskKind::Plan { text, choices } = state.asks[0].kind.clone() else {
+        panic!("{:?}", state.asks);
+    };
+    assert!(text.contains("Step 1\n") && text.trim_end().ends_with("Step 40"));
+    assert_eq!(choices.len(), 3);
+    // 改高了几次看全，又改回来
+    let looked = program.seen();
+    assert_eq!((looked[0], looked.last()), (30, Some(&30)), "{looked:?}");
+    assert!(looked.iter().any(|rows| *rows > 60), "{looked:?}");
+
+    // 还是同一个；批准时一直是原来的大小
+    let again = stage.step();
+    assert_eq!(again.asks[0].id, state.asks[0].id);
+    let (talk, id) = (stage.talk.clone(), state.asks[0].id.clone());
+    // 指着的就是这一项：一个回车
+    let first = choices[0].id.clone();
+    let answered = std::thread::spawn(move || talk.answer(&id, &first, "", &[]));
+    let since = Instant::now();
+    while stage.fake.written.lock().unwrap().is_empty() && since.elapsed().as_secs() < 5 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!stage.fake.written.lock().unwrap().is_empty());
+    assert_eq!(program.seen(), looked);
+    drop(program);
+    stage.draw(&["● 好", "", RULE, "❯ ", RULE, "  ⏵⏵ auto mode on"]);
+    answered.join().unwrap().unwrap();
+}
+
+#[test]
+fn 屏幕上只有半截的确认框_有人正在敲键时先不出_停手了再看全() {
+    let stage = Stage::new("later");
+    stage.register(FIRST);
+    let program = Redrawn::new(&stage, |rows| {
+        let mut lines = vec!["● 好".to_string(), "▔".repeat(99)];
+        let text = ["Bash command", "", "  cargo test", "  Run the tests", ""];
+        let head: Vec<String> = text.iter().map(|line| format!(" {line}")).collect();
+        let ask = [
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+            "",
+            " esc to cancel · tab to amend",
+        ];
+        if rows < 20 {
+            let short = [ask[1], " ↑ 7 more lines", ask[4]];
+            lines.extend(short.map(String::from));
+        } else {
+            lines.extend(head);
+            lines.extend(ask.map(String::from));
+        }
+        lines
+    });
+    let small = crate::term::Size { cols: 100, rows: 9 };
+    stage.session.resize(small, None);
+    program.until(2);
+    std::thread::sleep(Duration::from_millis(100));
+    // 刚改过大小：他正在终端里，过一会儿再看
+    let state = stage.step();
+    assert!(state.asks.is_empty(), "{:?}", state.asks);
+    assert_eq!(stage.inspect()["asks"], 0);
+    std::thread::sleep(Duration::from_millis(1500));
+    let state = stage.step();
+    let AskKind::Approve {
+        detail, choices, ..
+    } = &state.asks[0].kind
+    else {
+        panic!("{:?}", state.asks);
+    };
+    assert!(detail.contains("cargo test"), "{detail}");
+    assert_eq!(choices.len(), 2);
+    assert_eq!(program.seen(), [30, 9, 48, 9]);
+}
+
+/// 全屏的 Claude Code 弹着的确认框：`lines` 是框里的字，框比屏幕高时顶上的滚掉，提示行上面的空行写成滚掉
+/// 几行。
+fn clipped(lines: Vec<String>, rows: u16) -> Vec<String> {
+    let (room, len) = (usize::from(rows), lines.len());
+    if len <= room {
+        return lines;
+    }
+    let mut shown = lines[len - room..].to_vec();
+    shown[room - 2] = format!(" ↑ {} more lines", len - room);
+    shown
+}
+
+fn dashed() -> String {
+    "╌".repeat(100)
+}
+
+#[test]
+fn 看全过的确认框_屏幕矮了还照看全的写_隔开的线不混进命令() {
+    let mut stage = Stage::new("shrunk");
+    stage.register(FIRST);
+    stage.record(
+        FIRST,
+        json!({"type": "user", "uuid": "u1", "parentUuid": null,
+        "message": {"role": "user", "content": "看看"}}),
+    );
+    let program = Redrawn::new(&stage, |rows| {
+        let mut lines = vec!["─".repeat(100), " Bash command".into(), " Say hi".into()];
+        lines.extend([dashed(), " echo hi > out.txt".into(), dashed()]);
+        let rest = [
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+            "",
+            " esc to cancel · tab to amend",
+        ];
+        lines.extend(rest.map(String::from));
+        clipped(lines, rows)
+    });
+    let command = |state: &State| {
+        let ask = state.asks.first().unwrap_or_else(|| panic!("{state:?}"));
+        match ask.what.as_deref() {
+            Some(Body::Command { command, .. }) => (ask.id.clone(), command.clone()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let first = command(&stage.step());
+    assert_eq!(first.1, "echo hi > out.txt");
+    // 顶上依次剩：说明、框住命令的线、命令、底下那条线
+    for (at, rows) in [9, 8, 7, 6].into_iter().enumerate() {
+        let size = crate::term::Size { cols: 100, rows };
+        stage.session.resize(size, None);
+        program.until(at + 2);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(command(&stage.step()), first, "{rows}");
+    }
+    assert_eq!(program.seen(), [30, 9, 8, 7, 6], "看全过的不用再改高");
+}
+
+#[test]
+fn 同一次调用换了写法_还是同一个提问_不再询问的那项写得不一样了请人重选() {
+    let mut stage = Stage::new("reworded");
+    stage.register(FIRST);
+    let user = json!({"type": "user", "uuid": "u1", "parentUuid": null,
+        "message": {"role": "user", "content": "发布"}});
+    stage.record(FIRST, user);
+    let call = |id: &str, command: &str| json!({"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}});
+    let calls = json!([call("t1", "npm publish"), call("t2", "npm version")]);
+    let calls = json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1",
+        "message": {"role": "assistant", "model": "claude-opus-5-5", "content": calls}});
+    stage.record(FIRST, calls);
+    // 要批准的命令、「不再询问」那一项写的
+    let shown = Arc::new(Mutex::new(("npm publish", "npm publish commands")));
+    let drawing = shown.clone();
+    let program = Redrawn::new(&stage, move |rows| {
+        let (command, always) = *drawing.lock().unwrap();
+        let mut lines = vec!["─".repeat(100), " Bash command".into()];
+        lines.extend([dashed(), format!(" {command}"), dashed()]);
+        lines.push(" Do you want to proceed?".into());
+        lines.push(" ❯ 1. Yes".into());
+        lines.push(format!("   2. Yes, and don't ask again for: {always}"));
+        lines.extend(["   3. No", "", " esc to cancel · tab to amend"].map(String::from));
+        // 太矮的只剩第一项
+        if rows < 10 {
+            lines = vec![
+                lines[6].clone(),
+                " ↑ 8 more lines".into(),
+                lines[10].clone(),
+            ];
+        }
+        lines
+    });
+    let redraw = |rows: u16, now: (&'static str, &'static str)| {
+        *shown.lock().unwrap() = now;
+        let seen = program.seen().len();
+        let size = crate::term::Size { cols: 100, rows };
+        stage.session.resize(size, None);
+        program.until(seen + 1);
+        std::thread::sleep(Duration::from_millis(100));
+        stage.step()
+    };
+    let label = |state: &State, id: &str| {
+        let AskKind::Approve { choices, .. } = &state.asks[0].kind else {
+            panic!("{:?}", state.asks);
+        };
+        let one = choices.iter().find(|one| one.id == id).unwrap();
+        one.label.clone()
+    };
+    let first = stage.step();
+    assert_eq!(first.asks[0].item, "t1");
+    assert!(label(&first, "always").ends_with("npm publish commands"));
+    // 换了写法：编号不变，各项照新的写
+    let again = redraw(28, ("npm publish", "npm publish in ~/work"));
+    assert_eq!(again.asks[0].id, first.asks[0].id);
+    assert!(label(&again, "always").ends_with("npm publish in ~/work"));
+
+    // 只剩几行：答的时候改高一看，写法又变了。放开的范围不是他看到的，拒绝的照样算
+    let small = redraw(8, ("npm publish", "npm publish in ~/work"));
+    assert_eq!(small.asks[0].id, first.asks[0].id);
+    shown.lock().unwrap().1 = "npm:*";
+    let answer = |choice: &'static str| {
+        let (talk, id) = (stage.talk.clone(), small.asks[0].id.clone());
+        stage.fake.written.lock().unwrap().clear();
+        std::thread::spawn(move || talk.answer(&id, choice, "", &[]))
+    };
+    let refused = answer("always").join().unwrap().unwrap_err();
+    assert_eq!(refused.to_string(), "选项已变化，请重新选择");
+    assert!(stage.fake.written.lock().unwrap().is_empty());
+    let denied = answer("deny");
+    let since = Instant::now();
+    while stage.fake.written.lock().unwrap().is_empty() && since.elapsed().as_secs() < 5 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(*stage.fake.written.lock().unwrap(), b"3");
+    // 接着问的是下一条命令：另一个提问
+    shown.lock().unwrap().0 = "npm version";
+    let next = redraw(30, ("npm version", "npm version commands"));
+    denied.join().unwrap().unwrap();
+    assert_eq!(next.asks[0].item, "t2");
+    assert_ne!(next.asks[0].id, first.asks[0].id);
+}
+
+#[test]
+fn 主屏上的程序_屏幕矮得收起选项_请人到终端_关得掉也不改大小() {
+    let stage = Stage::new("main-short");
+    stage.register(FIRST);
+    let small = crate::term::Size { cols: 100, rows: 9 };
+    stage.session.resize(small, None);
+    stage.draw(&[
+        " write a file",
+        "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        " echo one two three",
+        "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        " ↑ 2 more lines",
+        " esc to cancel · tab to amend",
+    ]);
+    // 改过大小的，等它画完
+    std::thread::sleep(Duration::from_millis(100));
+    let state = stage.step();
+    let AskKind::Approve {
+        terminal, choices, ..
+    } = &state.asks[0].kind
+    else {
+        panic!("{:?}", state.asks);
+    };
+    assert_eq!((*terminal, choices.len()), (true, 1));
+    let (talk, id) = (stage.talk.clone(), state.asks[0].id.clone());
+    stage.fake.written.lock().unwrap().clear();
+    let closing = std::thread::spawn(move || talk.answer(&id, "cancel", "", &[]));
+    let since = Instant::now();
+    while stage.fake.written.lock().unwrap().is_empty() && since.elapsed().as_secs() < 5 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(*stage.fake.written.lock().unwrap(), b"\x1b");
+    assert_eq!(*stage.fake.size.lock().unwrap(), Some(small));
+    stage.draw(&["● 好", "", RULE, "❯ ", RULE, "  ⏵⏵ auto mode on"]);
+    closing.join().unwrap().unwrap();
+    assert!(stage.step().asks.is_empty());
+}
+
+#[test]
+fn 人自己打开的菜单_对话里能选_列表里不当成等人() {
+    // 刚在终端里敲过键、刚在对话里说过话的是自己打开的；都没有的是程序弹的
+    for (name, hands, spoke) in [
+        ("own-hands", true, false),
+        ("own-chat", false, true),
+        ("own-none", false, false),
+    ] {
+        let stage = Stage::new(name);
+        let mut program = Mock::default();
+        stage.register(FIRST);
+        stage.show(&mut program);
+        stage.step();
+        if hands {
+            stage.session.fingers(b"/");
+        }
+        if spoke {
+            stage.talk.spoken();
+        }
+        let listed = |program: &mut Mock| {
+            stage.show(program);
+            let state = stage.step();
+            assert_eq!(state.asks.len(), 1, "{name}");
+            let brief = stage.talk.brief().unwrap();
+            (brief.status, brief.ask.is_some())
+        };
+        program.overlay = Some(("export", 0));
+        let own = hands || spoke;
+        let quiet = (Status::Idle, false);
+        let waiting = (Status::Waiting, true);
+        assert_eq!(listed(&mut program), if own { quiet } else { waiting });
+        // 要批准的总是等人
+        (program.overlay, program.asking) = (None, true);
+        assert_eq!(listed(&mut program), waiting, "{name}");
+        // 刚交过一句话：菜单是程序接着问的（用量上限）
+        program.asking = false;
+        stage.show(&mut program);
+        stage.step();
+        stage.session.heard(now_ms());
+        program.overlay = Some(("export", 0));
+        assert_eq!(listed(&mut program), waiting, "{name}");
+    }
+}
+
+#[test]
+fn 终端里开着完整的对话记录_发话打断前先关掉() {
+    let stage = Stage::new("record");
+    let mut program = Mock {
+        record: true,
+        ..Mock::default()
+    };
+    stage.register(FIRST);
+    stage.show(&mut program);
+    let state = stage.step();
+    assert_eq!(state.info.status, Status::Idle);
+    assert!(state.asks.is_empty());
+    stage.act(&mut program, |talk| talk.send("接着做")).unwrap();
+    assert_eq!((program.sent.len(), program.record), (1, false));
+    program.record = true;
+    stage.act(&mut program, |talk| talk.interrupt()).unwrap();
+    assert_eq!((program.interrupted, program.record), (1, false));
+
+    // 底下有确认框在等：出一件事，关掉这一屏就是那个框。刚敲过键（打开这一屏）也算等人
+    (program.record, program.asking) = (true, true);
+    stage.show(&mut program);
+    stage.session.fingers(b"\x0f");
+    let state = stage.step();
+    let AskKind::Approve {
+        terminal, choices, ..
+    } = &state.asks[0].kind
+    else {
+        panic!("{:?}", state.asks);
+    };
+    assert_eq!((*terminal, choices[0].id.as_str()), (true, "cancel"));
+    assert_eq!(stage.talk.brief().unwrap().status, Status::Waiting);
+    let id = state.asks[0].id.clone();
+    stage
+        .act(&mut program, move |talk| {
+            talk.answer(&id, "cancel", "", &[])
+        })
+        .unwrap();
+    assert!(!program.record && program.asking && program.answered.is_empty());
+    let state = stage.step();
+    assert!(
+        matches!(&state.asks[0].kind, AskKind::Approve { title, .. } if title == "Bash command"),
+        "{:?}",
+        state.asks
+    );
+}
+
 #[test]
 fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深度只管这个会话() {
     let stage = Stage::new("menu");
@@ -1987,6 +2629,15 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
     );
     assert_eq!((program.chosen.len(), program.overlay), (before, None));
     program.stuck = false;
+    // 打开的面板认不出来：关掉再报，不留在终端里
+    program.cut = true;
+    assert!(
+        stage
+            .act(&mut program, |talk| talk.set_option("model", "sonnet"))
+            .is_err()
+    );
+    assert_eq!((program.chosen.len(), program.overlay), (before, None));
+    program.cut = false;
 
     // 干活时不换
     program.busy = true;

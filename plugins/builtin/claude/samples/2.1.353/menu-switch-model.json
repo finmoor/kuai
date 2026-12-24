@@ -133,7 +133,7 @@
       "complete": true,
       "detail": "Your next response will be slower and use more tokens\nThis conversation is cached for the current model. Switching to Sonnet 5.5 means the full history gets re-read.",
       "kind": "menu",
-      "mark": "78855ae25b95e60f",
+      "mark": "685f4b6e08f9157c",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -153,6 +153,7 @@
         6
       ]
     ],
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

@@ -121,7 +121,7 @@
       ],
       "complete": true,
       "kind": "dialog",
-      "mark": "1ea89e632bb07a51",
+      "mark": "0fcb5eaecc37b99f",
       "state": "present",
       "title": "Get the Claude app on your phone"
     },
@@ -137,6 +137,7 @@
         4
       ]
     ],
-    "screen": "terminal"
+    "screen": "terminal",
+    "status": {}
   }
 }

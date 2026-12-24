@@ -127,7 +127,7 @@
       "complete": true,
       "detail": "Size:    Large\nExtras:  Bag, Box",
       "kind": "menu",
-      "mark": "de3a32d292a30a05",
+      "mark": "47459f057c5eaf6d",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -147,6 +147,7 @@
         11
       ]
     ],
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

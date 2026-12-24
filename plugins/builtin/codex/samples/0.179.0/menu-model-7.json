@@ -1,0 +1,104 @@
+{
+  "about": "7 行高的 /model",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 109,
+      "row": 6,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "  Select Model and Effort"
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 47,
+        "text": "  1. GPT-6.3-Astra          Our most capable and intuitive model."
+      },
+      {
+        "text": "› 2. GPT-6.2-Sol (current)  Fast, go-to model for coding and everyday work.                                   ",
+        "wraps": true
+      },
+      {
+        "faint": 77,
+        "text": "  3. GPT-6.2-Astra          Previous generation model for complex coding and professional work."
+      },
+      {
+        "faint": 5,
+        "text": "  enter select · esc back"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 87,
+    "rows": 7,
+    "title": "drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "3652fd8f416055bf",
+      "state": "present",
+      "title": "Select Model and Effort"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        0
+      ]
+    ],
+    "panel": {
+      "apply": "enter",
+      "id": "model",
+      "next": "down",
+      "options": [
+        {
+          "hint": "Our most capable and intuitive model.",
+          "id": "gpt-6.3-astra",
+          "label": "GPT-6.3-Astra"
+        },
+        {
+          "current": true,
+          "hint": "Fast, go-to model for coding and everyday work.",
+          "id": "gpt-6.2-sol",
+          "label": "GPT-6.2-Sol",
+          "pointed": true
+        },
+        {
+          "hint": "Previous generation model for complex coding and professional work.",
+          "id": "gpt-6.2-astra",
+          "label": "GPT-6.2-Astra"
+        }
+      ],
+      "prev": "up"
+    },
+    "screen": "terminal",
+    "status": {}
+  }
+}

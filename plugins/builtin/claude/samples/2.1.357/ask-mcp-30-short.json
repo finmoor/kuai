@@ -1,0 +1,164 @@
+{
+  "about": "30 列，窗口矮过以后：选项的写法短了，底下的全名也没有了",
+  "screen": {
+    "alt": true,
+    "cols": 30,
+    "cursor": {
+      "col": 29,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": " ▝▝   ▝▝   ~\\AppData\\Local\\Tem"
+      },
+      {
+        "text": "           …"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ delete"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Calling fake…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "──────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": " Tool use"
+      },
+      {
+        "text": " fake — Delete Rows To… (MCP)"
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        "wraps": true
+      },
+      {
+        "text": " table: \"users\""
+      },
+      {
+        "text": " where: \"id > 3\""
+      },
+      {
+        "text": " nested:"
+      },
+      {
+        "text": "   │ { a: [1, 2, { b: \"x"
+      },
+      {
+        "text": "   │ y\" }], c: null }"
+      },
+      {
+        "text": " text:"
+      },
+      {
+        "text": "   │ line one"
+      },
+      {
+        "text": "   │ line two"
+      },
+      {
+        "text": "   │ line three"
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        "wraps": true
+      },
+      {
+        "text": " About the fake — Delete Row…"
+      },
+      {
+        "text": " │ Delete rows of a table"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Do you want to proceed?"
+      },
+      {
+        "text": " ❯ 1. Yes"
+      },
+      {
+        "text": "   2. No"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " tab to amend · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 46,
+    "rows": 30,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "about": "tool",
+      "body": [
+        "table: \"users\"",
+        "where: \"id > 3\"",
+        "nested:",
+        "  │ { a: [1, 2, { b: \"x",
+        "  │ y\" }], c: null }",
+        "text:",
+        "  │ line one",
+        "  │ line two",
+        "  │ line three"
+      ],
+      "choices": [
+        {
+          "id": "allow",
+          "key": "1",
+          "kind": "allow",
+          "label": "Yes",
+          "selected": true
+        },
+        {
+          "id": "deny",
+          "key": "2",
+          "kind": "deny",
+          "label": "No"
+        }
+      ],
+      "complete": true,
+      "kind": "approve",
+      "mark": "1155fe4098e51930",
+      "state": "present",
+      "title": "mcp__fake__Delete Rows To…"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        7
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

@@ -813,6 +813,23 @@ pub fn command_of(body: &Body) -> Option<&str> {
     }
 }
 
+/// 确认框里写的原文：命令，或者工具的参数。`true` 是命令。改文件的画改动，不在这里。
+pub fn wanted_text(body: &Body) -> Option<(&str, bool)> {
+    if let Some(command) = command_of(body) {
+        return Some((command, true));
+    }
+    match body {
+        // 通用的工具挑不出主要的参数：全部写上
+        Body::Tool {
+            class: ToolClass::Mcp | ToolClass::Other,
+            input,
+            ..
+        } if !input.is_empty() => Some((input, false)),
+        Body::Tool { target, .. } if !target.is_empty() => Some((target, false)),
+        _ => None,
+    }
+}
+
 /// 一步的几行写法要的：所有条目、工作目录（路径写成相对的）、在等确认的那一条的编号（没有是空的）。
 #[derive(Clone, Copy)]
 pub struct Ctx<'a> {
@@ -1151,9 +1168,17 @@ impl Ctx<'_> {
         self.items.iter().rev().find(|item| item.id == id)
     }
 
+    /// 在等批准的是什么：记录里的那一条，没有的照提问里带的。
+    pub fn wanted<'b>(&'b self, ask: &'b Ask) -> Option<&'b Body> {
+        match self.item(&ask.item) {
+            Some(item) => Some(&item.body),
+            None => ask.what.as_deref(),
+        }
+    }
+
     /// 在等确认的事，写在「等待确认 · 」后面：运行什么、改哪个文件。
     pub fn ask_doing(&self, ask: &Ask) -> Option<String> {
-        match &self.item(&ask.item)?.body {
+        match self.wanted(ask)? {
             body if let Some(command) = command_of(body) => Some(tf!(
                 "运行 {command}",
                 command = command.lines().next().unwrap_or_default()
@@ -1161,6 +1186,12 @@ impl Ctx<'_> {
             Body::Edit { files, .. } => files
                 .first()
                 .map(|file| tf!("修改 {path}", path = short_path(&file.path, self.cwd))),
+            Body::Tool {
+                class: ToolClass::Fetch,
+                target,
+                ..
+            } => Some(tf!("访问 {url}", url = target)),
+            Body::Tool { name, .. } => Some(tf!("调用 {name}", name = tool_name(name))),
             _ => None,
         }
     }
@@ -1181,7 +1212,7 @@ impl Ctx<'_> {
             }
             _ => {}
         }
-        match self.item(&ask.item).map(|item| &item.body) {
+        match self.wanted(ask) {
             Some(body) if command_of(body).is_some() => tr("允许运行命令？").to_string(),
             Some(Body::Edit { files, .. }) => match files.as_slice() {
                 [file] => {
@@ -1205,6 +1236,8 @@ impl Ctx<'_> {
                 AskKind::Approve { title, .. } if title == "permissions" => {
                     tr("允许授予额外权限？").to_string()
                 }
+                // 程序问的是整句话
+                AskKind::Approve { title, .. } if title.ends_with(['?', '？']) => title.clone(),
                 AskKind::Approve { title, .. } if !title.is_empty() => {
                     tf!("允许 {title}？", title = tool_name(title))
                 }
@@ -1213,16 +1246,30 @@ impl Ctx<'_> {
         }
     }
 
-    /// 程序给的说明只是重复了要确认的路径、命令（不用再写一遍）。
-    pub fn repeats(&self, ask: &Ask, detail: &str) -> bool {
+    /// 程序给的说明，去掉只是重复要确认的路径、命令的（不用再写一遍）。
+    pub fn told(&self, ask: &Ask, detail: &str) -> String {
+        if self.repeats(ask, detail) {
+            return String::new();
+        }
+        let kept: Vec<&str> = (detail.trim().lines())
+            .filter(|line| line.trim().is_empty() || !self.repeats(ask, line))
+            .collect();
+        kept.join("\n").trim().to_string()
+    }
+
+    fn repeats(&self, ask: &Ask, detail: &str) -> bool {
         let norm = |text: &str| text.trim().replace('\\', "/").to_lowercase();
         let detail = norm(detail);
         if detail.is_empty() {
             return true;
         }
-        match self.item(&ask.item).map(|item| &item.body) {
+        match self.wanted(ask) {
             Some(Body::Edit { files, .. }) => files.iter().any(|file| {
-                norm(&file.path) == detail || norm(&short_path(&file.path, self.cwd)) == detail
+                let path = norm(&file.path);
+                path == detail
+                    || norm(&short_path(&file.path, self.cwd)) == detail
+                    // 目录外面的文件，程序从会话的目录写起：`../../notes/a.txt`
+                    || detail.starts_with("../") && climbed(&norm(self.cwd), &detail) == path
             }),
             Some(Body::Command { command, .. }) => norm(command) == detail,
             Some(Body::Tool { target, input, .. }) => {
@@ -1231,6 +1278,18 @@ impl Ctx<'_> {
             _ => false,
         }
     }
+}
+
+/// `../` 开头的路径从 `dir` 起往上走以后是哪儿。
+fn climbed(dir: &str, path: &str) -> String {
+    let mut parts: Vec<&str> = dir.trim_end_matches('/').split('/').collect();
+    for part in path.split('/') {
+        match part {
+            ".." => drop(parts.pop()),
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
 
 // ---------- 模式、速度档的说法（电脑版对话输入框下方的选择器，手机版的同一套） ----------
@@ -1590,6 +1649,7 @@ mod tests {
         let ask = Ask {
             id: "a1".into(),
             item: "c1".into(),
+            what: None,
             kind: AskKind::Approve {
                 title: "commandExecution".into(),
                 detail: "cat README.md".into(),
@@ -1602,13 +1662,19 @@ mod tests {
         };
         assert_eq!(ctx.ask_title(&ask), "允许运行命令？");
         assert_eq!(ctx.ask_doing(&ask).as_deref(), Some("运行 cat README.md"));
-        assert!(ctx.repeats(&ask, "cat README.md"));
+        assert_eq!(ctx.told(&ask, "cat README.md"), "");
+        // 只去掉重复的那一行，提醒留着
+        assert_eq!(
+            ctx.told(&ask, "cat README.md\nRuns in ~/work"),
+            "Runs in ~/work"
+        );
         assert_eq!(ctx.waiting_line(0).target, "cat README.md");
         assert_eq!(command_of(&items[0].body), Some("cat README.md"));
         // 让人选一样的（登录、打开链接）：标题照原样写，不套「允许…？」
         let login = Ask {
             id: "login-1".into(),
             item: String::new(),
+            what: None,
             kind: AskKind::Approve {
                 title: "Qwen Code 需要登录".into(),
                 detail: String::new(),
@@ -1620,6 +1686,100 @@ mod tests {
             },
         };
         assert_eq!(ctx.ask_title(&login), "Qwen Code 需要登录");
+    }
+
+    #[test]
+    fn 要批准的事记录里没有_照提问里带的写() {
+        let ctx = Ctx {
+            items: &[],
+            cwd: "/w",
+            asked: "",
+        };
+        let ask = |title: &str, what: Option<Body>| Ask {
+            id: "a1".into(),
+            item: String::new(),
+            what: what.map(Box::new),
+            kind: AskKind::Approve {
+                title: title.into(),
+                detail: "npm publish".into(),
+                choices: Vec::new(),
+                custom: false,
+                terminal: false,
+                code: false,
+                row: false,
+            },
+        };
+        let text = |ask: &Ask| {
+            let (text, command) = wanted_text(ctx.wanted(ask)?)?;
+            Some((text.to_string(), command))
+        };
+
+        let command = Body::Command {
+            command: "npm publish".into(),
+            cwd: String::new(),
+            detail: String::new(),
+            output: String::new(),
+            exit: None,
+            background: false,
+        };
+        let run = ask(
+            "Would you like to run the following command?",
+            Some(command),
+        );
+        assert_eq!(ctx.ask_title(&run), "允许运行命令？");
+        assert_eq!(ctx.ask_doing(&run).as_deref(), Some("运行 npm publish"));
+        assert_eq!(text(&run), Some(("npm publish".into(), true)));
+        assert_eq!(ctx.told(&run, "npm publish"), "");
+
+        let tool = Body::Tool {
+            class: ToolClass::Mcp,
+            name: "mcp__fake__Delete Rows".into(),
+            target: String::new(),
+            detail: String::new(),
+            input: "table: users".into(),
+            output: String::new(),
+            images: Vec::new(),
+            sub: None,
+        };
+        let call = ask("mcp__fake__Delete Rows", Some(tool));
+        assert_eq!(ctx.ask_title(&call), "允许调用 fake · Delete Rows？");
+        let doing = ctx.ask_doing(&call);
+        assert_eq!(doing.as_deref(), Some("调用 fake · Delete Rows"));
+        assert_eq!(text(&call), Some(("table: users".into(), false)));
+
+        let files = vec![FileEdit::new("/w/new.md", EditOp::Add, Vec::new())];
+        let output = String::new();
+        let edit = ask("", Some(Body::Edit { files, output }));
+        assert_eq!(ctx.ask_title(&edit), "允许新建 new.md？");
+        assert_eq!(text(&edit), None);
+        // 说明里只有要改的那个文件：不再写一遍，写法不一样也认得
+        let away = Ctx {
+            items: &[],
+            cwd: "C:\\Work\\repo\\web",
+            asked: "",
+        };
+        let files = vec![FileEdit::new(
+            "c:/work/notes/a.txt",
+            EditOp::Add,
+            Vec::new(),
+        )];
+        let output = String::new();
+        let outside = ask("", Some(Body::Edit { files, output }));
+        assert_eq!(away.told(&outside, "..\\..\\notes\\a.txt"), "");
+        assert_eq!(
+            away.told(&outside, "..\\..\\notes\\a.txt\nOutside the project"),
+            "Outside the project"
+        );
+        assert_eq!(away.told(&outside, "..\\notes\\a.txt"), "..\\notes\\a.txt");
+
+        // 说不准是什么的：程序问的整句话照原样，别的套上「允许…？」
+        let other = ask("Do you want to approve network access?", None);
+        assert_eq!(
+            ctx.ask_title(&other),
+            "Do you want to approve network access?"
+        );
+        assert_eq!(ctx.ask_title(&ask("Tool use", None)), "允许 Tool use？");
+        assert_eq!(ctx.ask_doing(&other), None);
     }
 
     #[test]

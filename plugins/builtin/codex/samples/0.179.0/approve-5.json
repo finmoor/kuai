@@ -1,0 +1,73 @@
+{
+  "about": "5 行高：只剩选项",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 109,
+      "row": 4,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "faint": 90,
+        "text": "  [… 7 lines] ctrl+a view all                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "› 1. Yes, proceed (y)                                                                                         ",
+        "wraps": true
+      },
+      {
+        "text": "  2. Yes, and don't ask again for commands that start with `git push` (p)                                     ",
+        "wraps": true
+      },
+      {
+        "faint": 10,
+        "text": "  Press enter to confirm or esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 76,
+    "rows": 5,
+    "title": "[ . ] Action Required | drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "6940189433657105",
+      "state": "present"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        0
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

@@ -100,27 +100,35 @@ impl AskBrief {
         if let AskKind::Plan { text, .. } = &mut ask.kind {
             cut(text, Self::PLAN);
         }
+        if let Some(what) = &mut ask.what {
+            Self::trim(what);
+        }
         let item = (items.iter().rev())
             .find(|item| !ask.item.is_empty() && item.id == ask.item)
             .map(|item| {
                 let mut item = item.clone();
-                match &mut item.body {
-                    Body::Command { output, .. } => output.clear(),
-                    Body::Edit { files, output } => {
-                        output.clear();
-                        for file in files {
-                            file.hunks.clear();
-                        }
-                    }
-                    Body::Tool { input, output, .. } => {
-                        output.clear();
-                        cut(input, Self::INPUT);
-                    }
-                    _ => {}
-                }
+                Self::trim(&mut item.body);
                 item
             });
         AskBrief { ask, item }
+    }
+
+    /// 去掉输出、改动的内容，参数截短。
+    fn trim(body: &mut Body) {
+        match body {
+            Body::Command { output, .. } => output.clear(),
+            Body::Edit { files, output } => {
+                output.clear();
+                for file in files {
+                    file.hunks.clear();
+                }
+            }
+            Body::Tool { input, output, .. } => {
+                output.clear();
+                cut(input, Self::INPUT);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -845,6 +853,9 @@ pub struct Ask {
     /// 问的是哪一条（命令、改文件）；空着是不对应哪条
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub item: String,
+    /// 要批准的事，记录里没有那一条的（命令、改动、工具的参数）：各端照它写
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<Box<Body>>,
     #[serde(flatten)]
     pub kind: AskKind,
 }
@@ -1541,6 +1552,7 @@ mod tests {
         let ask = Event::Ask(Box::new(Ask {
             id: "q".into(),
             item: "c1".into(),
+            what: None,
             kind: AskKind::Approve {
                 title: "运行命令".into(),
                 detail: String::new(),
@@ -1766,6 +1778,7 @@ mod tests {
         let approve = |item: &str| Ask {
             id: "q1".into(),
             item: item.into(),
+            what: None,
             kind: AskKind::Approve {
                 title: String::new(),
                 detail: String::new(),
@@ -1816,9 +1829,19 @@ mod tests {
         );
         assert!(AskBrief::of(&approve("gone"), &items).item.is_none());
 
+        // 记录里没有的：提问带着的那一份也去掉改动
+        let mut own = approve("");
+        own.what = Some(Box::new(items[1].body.clone()));
+        let brief = AskBrief::of(&own, &items);
+        assert!(brief.item.is_none());
+        let Some(Body::Edit { files, .. }) = brief.ask.what.as_deref() else {
+            panic!("{brief:?}");
+        };
+        assert!(files[0].hunks.is_empty());
         let plan = Ask {
             id: "p1".into(),
             item: String::new(),
+            what: None,
             kind: AskKind::Plan {
                 text: "计".repeat(1000),
                 choices: Vec::new(),

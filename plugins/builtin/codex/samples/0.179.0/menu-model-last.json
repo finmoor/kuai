@@ -1,0 +1,215 @@
+{
+  "about": "/model 翻到最后：后面几项没有编号，标题下面顶格写着 ↑",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "› patch it                                                                                                              ",
+        "wraps": true
+      },
+      {
+        "text": "    1 +ONE"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  └ notes\\new file.md (+4 -0)"
+      },
+      {
+        "text": "    1 +# Title                                                                                                          ",
+        "wraps": true
+      },
+      {
+        "text": "    2 +                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "    3 +first line                                                                                                       ",
+        "wraps": true
+      },
+      {
+        "faint": 120,
+        "text": "    + Show details                                                                                                      ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "■ Conversation interrupted - use /feedback if something went wrong"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› push                                                                                                                  ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 40,
+        "text": "✗ You canceled the request to run git push origin main --force-with-lease"
+      },
+      {
+        "faint": 58,
+        "text": "    ▸ Ran git push origin main --force-with-lease (exit 1)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "■ Conversation interrupted - use /feedback if something went wrong"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Select Model and Effort"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "↑"
+      },
+      {
+        "text": "› 9. GPT-5.6-Sol            Legacy model for coding and everyday work.                                                  ",
+        "wraps": true
+      },
+      {
+        "faint": 50,
+        "text": "      GPT-5.6-Terra         Legacy balanced model for agentic coding."
+      },
+      {
+        "faint": 46,
+        "text": "      GPT-5.6-Luna          Legacy fast model for simpler tasks."
+      },
+      {
+        "faint": 35,
+        "text": "      GPT-5.5               Legacy coding model."
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 5,
+        "text": "  enter select · esc back"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 97,
+    "rows": 30,
+    "title": "drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "hint": "Legacy model for coding and everyday work.",
+          "id": "o1",
+          "kind": "other",
+          "label": "GPT-5.6-Sol",
+          "selected": true
+        },
+        {
+          "hint": "Legacy balanced model for agentic coding.",
+          "id": "o2",
+          "kind": "other",
+          "label": "GPT-5.6-Terra"
+        },
+        {
+          "hint": "Legacy fast model for simpler tasks.",
+          "id": "o3",
+          "kind": "other",
+          "label": "GPT-5.6-Luna"
+        },
+        {
+          "hint": "Legacy coding model.",
+          "id": "o4",
+          "kind": "other",
+          "label": "GPT-5.5"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "menu",
+      "mark": "7a849cdbfa7a6e28",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "state": "present",
+      "title": "Select Model and Effort"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        20
+      ]
+    ],
+    "panel": {
+      "apply": "enter",
+      "id": "model",
+      "next": "down",
+      "options": [
+        {
+          "hint": "Legacy model for coding and everyday work.",
+          "id": "gpt-5.6-sol",
+          "label": "GPT-5.6-Sol",
+          "pointed": true
+        },
+        {
+          "hint": "Legacy balanced model for agentic coding.",
+          "id": "gpt-5.6-terra",
+          "label": "GPT-5.6-Terra"
+        },
+        {
+          "hint": "Legacy fast model for simpler tasks.",
+          "id": "gpt-5.6-luna",
+          "label": "GPT-5.6-Luna"
+        },
+        {
+          "hint": "Legacy coding model.",
+          "id": "gpt-5.5",
+          "label": "GPT-5.5"
+        }
+      ],
+      "prev": "up"
+    },
+    "screen": "ask",
+    "status": {}
+  }
+}

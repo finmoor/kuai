@@ -1,0 +1,121 @@
+{
+  "about": "14 行高的 /model：框里自己滚，写着 ↑ 3 more",
+  "screen": {
+    "alt": true,
+    "cols": 100,
+    "cursor": {
+      "col": 99,
+      "row": 13,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "● Declined to answer Claude's questions:"
+      },
+      {
+        "text": "  ⎿  · Which checks should run? (Lint / Types / Tests)"
+      },
+      {
+        "text": "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+        "wraps": true
+      },
+      {
+        "text": "  Select model"
+      },
+      {
+        "text": "  Your pick is the default for new sessions. For other models, use --model."
+      },
+      {
+        "text": "    ↑ 3 more"
+      },
+      {
+        "text": "    4. Sonnet                 Sonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok"
+      },
+      {
+        "text": "  ❯ 5. Haiku ✔                Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok"
+      },
+      {
+        "text": "                              ($0.50/$2.50 for prompts over 100k)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ◐ Medium effort (default) ←/→ to adjust"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 76,
+    "rows": 14,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "9ebe962ac839eafb",
+      "state": "present",
+      "title": "Select model"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        1
+      ],
+      [
+        5,
+        5
+      ]
+    ],
+    "panel": {
+      "apply": "s",
+      "id": "model",
+      "next": "down",
+      "options": [
+        {
+          "hint": "Sonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok",
+          "id": "sonnet",
+          "label": "Sonnet"
+        },
+        {
+          "current": true,
+          "hint": "Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)",
+          "id": "haiku",
+          "label": "Haiku",
+          "pointed": true
+        }
+      ],
+      "prev": "up"
+    },
+    "screen": "terminal",
+    "status": {}
+  }
+}

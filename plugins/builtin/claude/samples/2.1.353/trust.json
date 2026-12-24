@@ -133,9 +133,9 @@
         }
       ],
       "complete": true,
-      "detail": "C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\native-test\n\\proj\nFiles here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions",
+      "detail": "C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\native-test\\proj\nFiles here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions",
       "kind": "menu",
-      "mark": "8432099b49146b72",
+      "mark": "1ff48d58595f3139",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -155,6 +155,7 @@
         3
       ]
     ],
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

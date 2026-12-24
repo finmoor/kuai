@@ -57,6 +57,8 @@ impl Ui {
         let mut vars: Vec<(&str, OsString)> = vec![
             ("FR_SETTINGS", dir.join("settings.json").into()),
             ("FR_KUAID_HOME", dir.join("kuaid-home").into()),
+            // 不看这台电脑的 git 配置，也不往里写
+            ("GIT_CONFIG_GLOBAL", dir.join("gitconfig").into()),
             ("FR_KUAID_DIR", bin.into()),
             ("FR_SECRETS_PREFIX", "kuai-ui-test:".into()),
         ];

@@ -1,0 +1,113 @@
+{
+  "about": "45 列、20 行：批准长命令，「不再询问」的那一项折成了八行，顶上滚掉了",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 19,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": " │  same long line\" >> two-1.log && echo htt"
+      },
+      {
+        "text": " │ ps://example.com/api/v1/items/with/a/long"
+      },
+      {
+        "text": " │ /path?limit=100 >> two-1.log"
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Do you want to proceed?"
+      },
+      {
+        "text": " ❯ 1. Yes"
+      },
+      {
+        "text": "   2. Yes, and don't ask again for \"echo"
+      },
+      {
+        "text": "      \\\"first part of a long line\\\"\", \"echo"
+      },
+      {
+        "text": "      \\\"second part of the same long"
+      },
+      {
+        "text": "      line\\\"\", and echo"
+      },
+      {
+        "text": "      https://example.com/api/v1/items/with/"
+      },
+      {
+        "text": "      a/long/path?limit=100 commands in"
+      },
+      {
+        "text": "      C:\\Users\\user\\AppData\\Local\\Temp\\sampl"
+      },
+      {
+        "text": "      e\\s\\000000000000\\workfolder\\realcwd"
+      },
+      {
+        "text": "   3. Yes, and switch to auto mode · auto"
+      },
+      {
+        "text": "      mode handles these prompts for you"
+      },
+      {
+        "text": "   4. No"
+      },
+      {
+        "text": " ↑ 7 more lines"
+      },
+      {
+        "text": " tab to amend · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 67,
+    "rows": 20,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "above": 7,
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "a5086579949e4849",
+      "state": "present",
+      "title": "Do you want to proceed?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        18,
+        18
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

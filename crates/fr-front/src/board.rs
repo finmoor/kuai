@@ -1747,6 +1747,7 @@ mod tests {
         let ask = Ask {
             id: "q1".into(),
             item: "c1".into(),
+            what: None,
             kind: AskKind::Approve {
                 title: String::new(),
                 detail: String::new(),

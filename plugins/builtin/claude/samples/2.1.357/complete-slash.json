@@ -1,0 +1,141 @@
+{
+  "about": "输入 / 弹出的命令列表",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "  Read 1 file"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Update(notes-a.txt)                                                                                                   ",
+        "wraps": true
+      },
+      {
+        "text": "  ⎿  Added 1 line, removed 1 line"
+      },
+      {
+        "text": "      1  alpha                                                                                                          ",
+        "wraps": true
+      },
+      {
+        "text": "      2 -beta"
+      },
+      {
+        "text": "      2 +BETA                                                                                                           ",
+        "wraps": true
+      },
+      {
+        "text": "      3  gamma"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Sautéed for 0s · done 4:33 AM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ think slowly again                                                                                                    ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● This is a longer reply that takes a while to finish so that the busy state can be seen on the screen."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Sautéed for 9s · done 4:33 AM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ❯ /model                      Switch model (currently Haiku 5.5)                                                      ",
+        "wraps": true
+      },
+      {
+        "text": "    /mobile                     Show QR code to download the Claude mobile app"
+      },
+      {
+        "text": "    /auto-mode-setup            Teach auto mode about your environment                                                  ",
+        "wraps": true
+      },
+      {
+        "text": "    /memory                     Edit CLAUDE.md files and memory settings"
+      },
+      {
+        "text": "    /update-config              Change settings: hooks, permissions, environment variables"
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "❯ /mo"
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  ⏸ manual mode on"
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 158,
+    "rows": 30,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "text",
+      "text": "/mo"
+    },
+    "noise": [
+      [
+        0,
+        24
+      ]
+    ],
+    "screen": "input",
+    "status": {
+      "mode": "supervised"
+    }
+  }
+}

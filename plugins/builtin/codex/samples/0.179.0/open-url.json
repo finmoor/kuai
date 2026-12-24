@@ -1,0 +1,162 @@
+{
+  "about": "MCP 工具要打开一个网址",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› form                                                                                                                  ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 120,
+        "text": "▸ Worked for 7s • 06:31                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› url                                                                                                                   ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 26,
+        "text": "    ▸ Calling fake.ask_url"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Action required"
+      },
+      {
+        "faint": 14,
+        "text": "  Server: fake"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Sign in to continue"
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 5,
+        "text": "  URL"
+      },
+      {
+        "text": "  https://example.com/login?x=1"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Complete the requested action in your browser, then return here."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› 1. Open link                                                                                                          ",
+        "wraps": true
+      },
+      {
+        "text": "  2. Back"
+      },
+      {
+        "faint": 6,
+        "text": "  tab / ↑ ↓ move · enter select · esc close"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 22,
+    "rows": 30,
+    "title": "[ . ] Action Required | drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "o1",
+          "kind": "other",
+          "label": "Open link",
+          "selected": true
+        },
+        {
+          "id": "cancel",
+          "kind": "cancel",
+          "label": "Back"
+        }
+      ],
+      "complete": true,
+      "detail": "Server: fake\nhttps://example.com/login?x=1\nComplete the requested action in your browser, then return here.",
+      "kind": "menu",
+      "mark": "35b0f9de19140373",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "state": "present",
+      "title": "Sign in to continue"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        15
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

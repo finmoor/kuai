@@ -1,0 +1,91 @@
+{
+  "about": "45 列、12 行：批准调 MCP 工具",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 11,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "faint": 11,
+        "text": "  Field 1/1"
+      },
+      {
+        "text": "  Allow the fake MCP server to run tool"
+      },
+      {
+        "text": "  \"delete_rows\"?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  table: users"
+      },
+      {
+        "text": "  where: age < 3"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  › 1. Allow                  Run the tool"
+      },
+      {
+        "text": "                              and continue"
+      },
+      {
+        "text": "  option 1/4 | enter to submit | esc to can"
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 32,
+    "rows": 12,
+    "title": "[ . ] Action Required | drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "a4a89a69d56dd80a",
+      "state": "present",
+      "title": "Allow the fake MCP server to run tool \"delete_rows\"?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        0
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

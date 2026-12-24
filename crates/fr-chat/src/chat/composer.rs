@@ -706,18 +706,10 @@ impl ChatView {
                 ..
             } => {
                 let title = self.ctx().ask_title(ask);
-                // 程序给的说明只是重复了路径、命令的不再写一遍
-                let detail = match self.ctx().repeats(ask, detail) {
-                    true => String::new(),
-                    false => detail.clone(),
-                };
+                let detail = self.ctx().told(ask, detail);
                 let detail = fr_core::agent_view::terminal_note(detail, *terminal);
-                let body = self.state.item(&ask.item).map(|item| item.body.clone());
-                let what: Option<AnyElement> = match body {
-                    Some(ref body) if let Some(command) = model::command_of(body) => {
-                        let code = self.linked_code(&key("command"), command, cx);
-                        Some(command_box(code, cx))
-                    }
+                let body = self.ctx().wanted(ask).cloned();
+                let what: Option<AnyElement> = match &body {
                     Some(Body::Edit { files, .. }) => {
                         let hunks: Vec<fr_core::agent::Hunk> =
                             files.iter().flat_map(|file| file.hunks.clone()).collect();
@@ -732,12 +724,10 @@ impl ChatView {
                                 .into_any_element()
                         })
                     }
-                    Some(Body::Tool { target, .. }) if !target.is_empty() => Some(
-                        self.plain_text(&key("target"), &target, cx)
-                            .font_family(fonts::mono())
-                            .text_size(fonts::chat_px(13.))
-                            .into_any_element(),
-                    ),
+                    Some(body) if let Some((text, _)) = model::wanted_text(body) => {
+                        let code = self.linked_code(&key("command"), text, cx);
+                        Some(command_box(code, cx))
+                    }
                     // 从屏幕上读到的全文
                     _ if *code && !detail.is_empty() => {
                         let code = self.linked_code(&key("body"), &detail, cx);

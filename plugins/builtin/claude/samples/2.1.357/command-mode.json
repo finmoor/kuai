@@ -1,0 +1,138 @@
+{
+  "about": "命令模式：输入框前面是 !",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "  Read 1 file"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Update(notes-a.txt)                                                                                                   ",
+        "wraps": true
+      },
+      {
+        "text": "  ⎿  Added 1 line, removed 1 line"
+      },
+      {
+        "text": "      1  alpha                                                                                                          ",
+        "wraps": true
+      },
+      {
+        "text": "      2 -beta"
+      },
+      {
+        "text": "      2 +BETA                                                                                                           ",
+        "wraps": true
+      },
+      {
+        "text": "      3  gamma"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Sautéed for 0s · done 4:33 AM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ think slowly again                                                                                                    ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● This is a longer reply that takes a while to finish so that the busy state can be seen on the screen."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Sautéed for 9s · done 4:33 AM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ a queued message"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Cogitated-forf0s · done 4:33 AM"
+      },
+      {
+        "text": "──                                                                                        ctrl+y to paste deleted text──",
+        "wraps": true
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "! dir"
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  ! for shell mode"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 160,
+    "rows": 30,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "text",
+      "text": "! dir"
+    },
+    "noise": [
+      [
+        0,
+        25
+      ]
+    ],
+    "screen": "input",
+    "status": {}
+  }
+}

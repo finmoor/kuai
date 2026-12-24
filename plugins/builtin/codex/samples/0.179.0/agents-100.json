@@ -1,0 +1,99 @@
+{
+  "about": "100 列、12 行：代理列表",
+  "screen": {
+    "alt": true,
+    "cols": 100,
+    "cursor": {
+      "col": 99,
+      "row": 11,
+      "shown": false
+    },
+    "lines": [
+      {
+        "faint": 92,
+        "text": "  Group: Project  ctrl+g            │                                                               ",
+        "wraps": true
+      },
+      {
+        "text": "   All 9   Needs you 0           ›  │ › third from chat                                             ",
+        "wraps": true
+      },
+      {
+        "faint": 100,
+        "text": "  ────────────────────────────────  │                                                               ",
+        "wraps": true
+      },
+      {
+        "faint": 100,
+        "text": "  ↑                                 │                                                               ",
+        "wraps": true
+      },
+      {
+        "text": "    ○ drop them                     │ ■ stream disconnected before completion: stream closed before ",
+        "wraps": true
+      },
+      {
+        "text": "      Inactive                      │ response.completed                                            ",
+        "wraps": true
+      },
+      {
+        "faint": 92,
+        "text": "    ○ go                            │                                                               ",
+        "wraps": true
+      },
+      {
+        "faint": 100,
+        "text": "      Inactive                      │ ──────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "faint": 100,
+        "text": "  › ○ hello there                   │ ›                                                             ",
+        "wraps": true
+      },
+      {
+        "faint": 100,
+        "text": "      Ready                         │ ──────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "faint": 100,
+        "text": "  ↓                                 │   GPT-6.2-Sol default · ~\\AppData\\Local\\Temp\\sample\\s\\0000000…",
+        "wraps": true
+      },
+      {
+        "faint": 5,
+        "text": "  ? help · esc back · ↑/↓ move …    │"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 76,
+    "rows": 12,
+    "title": "hello there | realcwd"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着代理列表：? help · esc back · ↑/↓ move …",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        6
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

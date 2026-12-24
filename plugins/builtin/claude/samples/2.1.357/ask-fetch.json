@@ -1,0 +1,224 @@
+{
+  "about": "批准访问网页",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 109,
+      "row": 49,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": " ▐▛███▛█   Claude Code v2.1.357"
+      },
+      {
+        "text": "▝▜██████▀  Haiku 5.5 · API Usage Billing"
+      },
+      {
+        "text": " ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go path"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Write(C:\\Users\\user\\x:y\\a.txt)"
+      },
+      {
+        "text": "  ⎿  Rejected write to C:\\Users\\user\\x:y\\a.txt"
+      },
+      {
+        "text": "      1 one"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go claude"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Write(.claude\\settings.json)"
+      },
+      {
+        "text": "  ⎿  Rejected write to .claude\\settings.json"
+      },
+      {
+        "text": "      1 {}"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go git"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Write(.git\\config)"
+      },
+      {
+        "text": "  ⎿  Rejected write to .git\\config"
+      },
+      {
+        "text": "      1 x"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go cd"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Did not run 1 call"
+      },
+      {
+        "text": "  ⎿  $ cd notes && git status"
+      },
+      {
+        "text": "  ⎿  Interrupted · What should Claude do instead?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go fetch"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Fetch(https://example.com/a?b=1)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": " Fetch"
+      },
+      {
+        "text": " Claude wants to fetch content from example.com"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": " url: https://example.com/a?b=1                                                                               ",
+        "wraps": true
+      },
+      {
+        "text": " prompt: title"
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Do you want to allow Claude to fetch this content?"
+      },
+      {
+        "text": " ❯ 1. Yes"
+      },
+      {
+        "text": "   2. Yes, and don't ask again for example.com                                                                ",
+        "wraps": true
+      },
+      {
+        "text": "   3. No, and tell Claude what to do differently"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " enter to confirm · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 30,
+    "rows": 50,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "about": "web",
+      "body": [
+        "url: https://example.com/a?b=1",
+        "prompt: title"
+      ],
+      "choices": [
+        {
+          "id": "allow",
+          "key": "1",
+          "kind": "allow",
+          "label": "Yes",
+          "selected": true
+        },
+        {
+          "id": "always",
+          "key": "2",
+          "kind": "always",
+          "label": "Yes, and don't ask again for example.com",
+          "scope": "example.com"
+        },
+        {
+          "id": "deny",
+          "key": "3",
+          "kind": "deny",
+          "label": "No, and tell Claude what to do differently"
+        }
+      ],
+      "complete": true,
+      "detail": "Claude wants to fetch content from example.com",
+      "kind": "approve",
+      "mark": "37cc2499204bdbe2",
+      "state": "present",
+      "title": "Fetch"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        34
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

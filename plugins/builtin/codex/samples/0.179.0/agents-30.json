@@ -1,0 +1,103 @@
+{
+  "about": "30 列、16 行：代理列表",
+  "screen": {
+    "alt": true,
+    "cols": 30,
+    "cursor": {
+      "col": 29,
+      "row": 15,
+      "shown": false
+    },
+    "lines": [
+      {
+        "faint": 22,
+        "text": "  Group: Project  ctrl+g      ",
+        "wraps": true
+      },
+      {
+        "faint": 22,
+        "text": "   All 9   Needs you 0     ›  ",
+        "wraps": true
+      },
+      {
+        "faint": 30,
+        "text": "  ──────────────────────────  ",
+        "wraps": true
+      },
+      {
+        "faint": 30,
+        "text": "  ↑   Tasks                   ",
+        "wraps": true
+      },
+      {
+        "text": "    ○ drop them               ",
+        "wraps": true
+      },
+      {
+        "faint": 30,
+        "text": "      Inactive                ",
+        "wraps": true
+      },
+      {
+        "text": "    ○ go                      ",
+        "wraps": true
+      },
+      {
+        "faint": 30,
+        "text": "      Inactive                ",
+        "wraps": true
+      },
+      {
+        "text": "  › ○ hello there"
+      },
+      {
+        "text": "      Ready"
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 25,
+        "text": "  ~\\AppData\\…\\realrepo  5"
+      },
+      {
+        "text": "    ○ hello"
+      },
+      {
+        "faint": 18,
+        "text": "      Ready · main"
+      },
+      {
+        "faint": 3,
+        "text": "  ↓"
+      },
+      {
+        "text": "  ? help · esc back …"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 78,
+    "rows": 16,
+    "title": "hello there | realcwd"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着代理列表：? help · esc back …",
+    "leave": "esc",
+    "noise": [],
+    "screen": "terminal",
+    "status": {}
+  }
+}

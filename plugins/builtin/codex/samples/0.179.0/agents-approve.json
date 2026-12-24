@@ -1,0 +1,164 @@
+{
+  "about": "左边开着代理列表，右边要批准一条命令：列表的最后一行空着，焦点在对话",
+  "screen": {
+    "alt": true,
+    "cols": 150,
+    "cursor": {
+      "col": 149,
+      "row": 23,
+      "shown": false
+    },
+    "lines": [
+      {
+        "faint": 29,
+        "text": "  Group: Project                    │"
+      },
+      {
+        "faint": 37,
+        "text": "   All 11   Needs you 1          ›  │"
+      },
+      {
+        "text": "  ────────────────────────────────  │ › 推送"
+      },
+      {
+        "faint": 37,
+        "text": "  ↑                                 │"
+      },
+      {
+        "faint": 37,
+        "text": "                                    │"
+      },
+      {
+        "text": "  ~\\…\\workfolder\\realrepo  9        │ • 我先看一下仓库里改了什么，再推送。"
+      },
+      {
+        "faint": 37,
+        "text": "  › ● hello                         │"
+      },
+      {
+        "faint": 72,
+        "text": "      Needs input · main            │     ▸ Running git push origin main"
+      },
+      {
+        "faint": 26,
+        "text": "    ○ hello                         │"
+      },
+      {
+        "faint": 37,
+        "text": "      Inactive · main               │"
+      },
+      {
+        "text": "    ○ hello                         │   Would you like to run the following command?"
+      },
+      {
+        "faint": 37,
+        "text": "      Inactive · main               │"
+      },
+      {
+        "text": "    ○ hello                         │   Environment: local"
+      },
+      {
+        "faint": 37,
+        "text": "      Inactive · main               │"
+      },
+      {
+        "text": "    ○ hello                         │   Reason: Push?"
+      },
+      {
+        "faint": 37,
+        "text": "      Inactive · main               │"
+      },
+      {
+        "text": "    ○ hello                         │   $ git push origin main"
+      },
+      {
+        "faint": 37,
+        "text": "      Inactive · main               │"
+      },
+      {
+        "faint": 26,
+        "text": "    ○ hello                         │"
+      },
+      {
+        "faint": 59,
+        "text": "      Inactive · main               │ › 1. Yes, proceed (y)"
+      },
+      {
+        "text": "    ○ go2                           │   2. Yes, and don't ask again for commands that start with `git push origin main` (p)"
+      },
+      {
+        "text": "      Inactive · main               │   3. No, and tell Codex what to do differently (esc)"
+      },
+      {
+        "faint": 37,
+        "text": "  ↓                                 │"
+      },
+      {
+        "faint": 10,
+        "text": "                                    │   Press enter to confirm or esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 19,
+    "rows": 24,
+    "title": "[ . ] Action Required | hello | realrepo"
+  },
+  "view": {
+    "ask": {
+      "about": "command",
+      "body": [
+        "git push origin main"
+      ],
+      "choices": [
+        {
+          "id": "allow",
+          "key": "y",
+          "kind": "allow",
+          "label": "Yes, proceed",
+          "selected": true
+        },
+        {
+          "id": "always",
+          "key": "p",
+          "kind": "always",
+          "label": "Yes, and don't ask again for commands that start with `git push origin main`",
+          "scope": "git push origin main *"
+        },
+        {
+          "id": "deny",
+          "key": "esc",
+          "kind": "deny",
+          "label": "No, and tell Codex what to do differently"
+        }
+      ],
+      "complete": true,
+      "detail": "Push?",
+      "kind": "approve",
+      "mark": "70c173c7d73503bb",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "state": "present",
+      "title": "Would you like to run the following command?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        9
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

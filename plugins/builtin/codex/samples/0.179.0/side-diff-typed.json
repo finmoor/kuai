@@ -1,0 +1,149 @@
+{
+  "about": "开着侧栏，左边的输入框里打了字",
+  "screen": {
+    "alt": true,
+    "cols": 150,
+    "cursor": {
+      "col": 5,
+      "row": 20,
+      "shown": true
+    },
+    "lines": [
+      {
+        "text": "                                                                                                   │ Diff       ×                               +  ›  ",
+        "wraps": true
+      },
+      {
+        "text": "› go2                                                                                              │ Failed to compute diff: command/exec failed:     ",
+        "wraps": true
+      },
+      {
+        "text": "                                                                                                   │ custom outputBytesCap is not supported with      ",
+        "wraps": true
+      },
+      {
+        "text": "                                                                                                   │ windows sandbox (code -32600)                    ",
+        "wraps": true
+      },
+      {
+        "faint": 144,
+        "text": "• 标题                                                                                             │                                                  ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                                                                                   │                                                  ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "  Worked for <1s • 07:27                                                                           │                                                  ",
+        "wraps": true
+      },
+      {
+        "faint": 100,
+        "text": "                                                                                                   │"
+      },
+      {
+        "faint": 100,
+        "text": "                                                                                                   │"
+      },
+      {
+        "faint": 95,
+        "text": "› go3                                                                                              │"
+      },
+      {
+        "faint": 100,
+        "text": "                                                                                                   │"
+      },
+      {
+        "faint": 100,
+        "text": "                                                                                                   │"
+      },
+      {
+        "faint": 70,
+        "text": "• 我先看一下仓库里改了什么，再推送。这一段说得慢一些，好让人有时间打开侧栏看看。                   │                                                  ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                                                                                   │                                                  ",
+        "wraps": true
+      },
+      {
+        "faint": 67,
+        "text": "✗ You canceled the request to run git push origin main                                             │"
+      },
+      {
+        "faint": 100,
+        "text": "    ▸ Ran git push origin main (exit 1)                                                            │"
+      },
+      {
+        "faint": 100,
+        "text": "                                                                                                   │"
+      },
+      {
+        "faint": 34,
+        "text": "■ Conversation interrupted - use /feedback if something went wrong                                 │"
+      },
+      {
+        "faint": 150,
+        "text": "                                                                                                   │                                                  ",
+        "wraps": true
+      },
+      {
+        "faint": 51,
+        "text": "───────────────────────────────────────────────────────────────────────────────────────────────────│                                                  ",
+        "wraps": true
+      },
+      {
+        "faint": 95,
+        "text": "› hey                                                                                              │"
+      },
+      {
+        "faint": 51,
+        "text": "───────────────────────────────────────────────────────────────────────────────────────────────────│                                                  ",
+        "wraps": true
+      },
+      {
+        "faint": 59,
+        "text": "  GPT-6.2-Sol medium · ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realrepo · go2        │                                                  ",
+        "wraps": true
+      },
+      {
+        "text": "                                                                                                   │ ctrl+x s focus sidebar"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 55,
+    "rows": 24,
+    "title": "go2 | realrepo"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "text",
+      "text": "hey"
+    },
+    "noise": [
+      [
+        0,
+        18
+      ]
+    ],
+    "screen": "input",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-6.2-sol"
+    }
+  }
+}

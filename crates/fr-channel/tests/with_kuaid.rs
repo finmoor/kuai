@@ -101,6 +101,7 @@ impl Home {
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.exe);
         cmd.env("FR_KUAID_HOME", &self.dir)
+            .env("GIT_CONFIG_GLOBAL", self.dir.join("gitconfig"))
             .env_remove("SSH_AUTH_SOCK")
             .current_dir(&self.dir);
         cmd

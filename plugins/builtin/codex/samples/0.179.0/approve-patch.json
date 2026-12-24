@@ -1,0 +1,224 @@
+{
+  "about": "批准改文件：两个文件，写着完整路径",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 39,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "› form                                                                                                                  ",
+        "wraps": true
+      },
+      {
+        "text": "• 好                                                                                                                    ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› run it                                                                                                                ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 87,
+        "text": "✗ You canceled the request to run $ErrorActionPreference = 'Stop' ...                                                   ",
+        "wraps": true
+      },
+      {
+        "faint": 120,
+        "text": "    ▸ Ran $ErrorActionPreference = 'Stop' …                                                                             ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "■ Conversation interrupted - use /feedback if something went wrong                                                      ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› patch it                                                                                                              ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• Edited 2 files (+5 -1)"
+      },
+      {
+        "text": "  └ a.txt (+1 -1)"
+      },
+      {
+        "text": "    1 -one                                                                                                              ",
+        "wraps": true
+      },
+      {
+        "text": "    1 +ONE"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  └ notes\\new file.md (+4 -0)"
+      },
+      {
+        "text": "    1 +# Title                                                                                                          ",
+        "wraps": true
+      },
+      {
+        "text": "    2 +                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "    3 +first line                                                                                                       ",
+        "wraps": true
+      },
+      {
+        "faint": 18,
+        "text": "    + Show details"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Would you like to make the following edits?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Description: Apply proposed file edits"
+      },
+      {
+        "text": "  Destination: C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd\\a.txt"
+      },
+      {
+        "text": "  Destination: C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd\\notes\\new file.md"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› 1. Yes, proceed (y)                                                                                                   ",
+        "wraps": true
+      },
+      {
+        "text": "  2. Yes, and don't ask again for these files (a)"
+      },
+      {
+        "text": "  3. No, and tell Codex what to do differently (esc)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 10,
+        "text": "  Press enter to confirm or esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 64,
+    "rows": 40,
+    "title": "[ ! ] Action Required | drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "about": "edit",
+      "choices": [
+        {
+          "id": "allow",
+          "key": "y",
+          "kind": "allow",
+          "label": "Yes, proceed",
+          "selected": true
+        },
+        {
+          "id": "session",
+          "key": "a",
+          "kind": "session",
+          "label": "Yes, and don't ask again for these files",
+          "scope": "these files"
+        },
+        {
+          "id": "deny",
+          "key": "esc",
+          "kind": "deny",
+          "label": "No, and tell Codex what to do differently"
+        }
+      ],
+      "complete": true,
+      "files": [
+        {
+          "added": 0,
+          "hunks": [],
+          "op": "other",
+          "path": "C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd\\a.txt",
+          "removed": 0
+        },
+        {
+          "added": 0,
+          "hunks": [],
+          "op": "other",
+          "path": "C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd\\notes\\new file.md",
+          "removed": 0
+        }
+      ],
+      "kind": "approve",
+      "mark": "c75a6310ed074a94",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "state": "present",
+      "title": "Would you like to make the following edits?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        27
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

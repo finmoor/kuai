@@ -1,0 +1,187 @@
+{
+  "about": "45 列：文件的路径从字中间断开",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "› patch it                                   ",
+        "wraps": true
+      },
+      {
+        "text": "    1 +ONE                                   ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  └ notes\\new file.md (+4 -0)"
+      },
+      {
+        "text": "    1 +# Title                               ",
+        "wraps": true
+      },
+      {
+        "text": "    2 +                                      ",
+        "wraps": true
+      },
+      {
+        "text": "    3 +first line                            ",
+        "wraps": true
+      },
+      {
+        "faint": 18,
+        "text": "    + Show details"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Would you like to make the following"
+      },
+      {
+        "text": "  edits?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Description: Apply proposed file edits"
+      },
+      {
+        "text": "  Destination:"
+      },
+      {
+        "text": "  C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s"
+      },
+      {
+        "text": "  \\000000000000\\workfolder\\realcwd\\a.txt"
+      },
+      {
+        "text": "  Destination:"
+      },
+      {
+        "text": "  C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s"
+      },
+      {
+        "text": "  \\000000000000\\workfolder\\realcwd\\notes\\ne"
+      },
+      {
+        "text": "  w file.md"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› 1. Yes, proceed (y)                        ",
+        "wraps": true
+      },
+      {
+        "text": "  2. Yes, and don't ask again for these files",
+        "wraps": true
+      },
+      {
+        "text": "     (a)"
+      },
+      {
+        "text": "  3. No, and tell Codex what to do"
+      },
+      {
+        "text": "     differently (esc)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 10,
+        "text": "  Press enter to confirm or esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 67,
+    "rows": 30,
+    "title": "[ ! ] Action Required | drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "about": "edit",
+      "choices": [
+        {
+          "id": "allow",
+          "key": "y",
+          "kind": "allow",
+          "label": "Yes, proceed",
+          "selected": true
+        },
+        {
+          "id": "session",
+          "key": "a",
+          "kind": "session",
+          "label": "Yes, and don't ask again for these files",
+          "scope": "these files"
+        },
+        {
+          "id": "deny",
+          "key": "esc",
+          "kind": "deny",
+          "label": "No, and tell Codex what to do differently"
+        }
+      ],
+      "complete": true,
+      "files": [
+        {
+          "added": 0,
+          "hunks": [],
+          "op": "other",
+          "path": "C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd\\a.txt",
+          "removed": 0
+        },
+        {
+          "added": 0,
+          "hunks": [],
+          "op": "other",
+          "path": "C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd\\notes\\new file.md",
+          "removed": 0
+        }
+      ],
+      "kind": "approve",
+      "mark": "c75a6310ed074a94",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "state": "present",
+      "title": "Would you like to make the following edits?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        9
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

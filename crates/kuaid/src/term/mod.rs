@@ -391,6 +391,8 @@ struct State {
     held: Option<Held>,
     /// 临时改高了（见 [`tall`]）
     tall: Option<tall::Tall>,
+    /// 最近一次变大小（见 [`State::drawn`]）
+    sized: Option<tall::Sized>,
     /// 最近一次有客户端敲键、改大小的时候（终端自己的应答不算）
     touched: Option<Moment>,
 }
@@ -428,8 +430,7 @@ impl State {
         }
         let base = self.held.take()?.base;
         (self.exit.is_none() && self.screen.size() != base).then(|| {
-            self.screen.resize(base);
-            self.activity.resized(&self.screen, now);
+            self.set_size(base, now);
             base
         })
     }
@@ -481,10 +482,11 @@ impl Session {
         let mut guard = self.state.locked();
         let state = &mut *guard;
         let reply = state.screen.advance(bytes);
-        if let Some(tall) = state.tall.as_mut() {
-            tall.heard();
+        let now = Moment::now();
+        if let Some(sized) = state.sized.as_mut() {
+            sized.heard = Some(now);
         }
-        let changed = (state.activity).output(&state.screen, Moment::now(), state.asked);
+        let changed = (state.activity).output(&state.screen, now, state.asked);
         // 临时高着的画面不作数，改回去重画了再对
         if changed && state.tall.is_none() {
             state.screen_changed();
@@ -945,8 +947,7 @@ impl Session {
         });
         if state.screen.size() != size {
             state.touched = Some(now);
-            state.screen.resize(size);
-            state.activity.resized(&state.screen, now);
+            state.set_size(size, now);
             self.backend.resize(size);
         }
     }
@@ -1272,6 +1273,11 @@ impl Session {
 
     /// 认画面用的一屏（见 `crate::native`）。程序结束了、休眠的没有。
     pub(crate) fn shot(&self) -> Option<screen::Shot> {
+        self.seen().map(|(shot, _)| shot)
+    }
+
+    /// [`Self::shot`]，和程序照现在的大小画好了没有（见 [`State::drawn`]）。
+    pub(crate) fn seen(&self) -> Option<(screen::Shot, bool)> {
         if self.asleep.is_some() {
             return None;
         }
@@ -1280,7 +1286,7 @@ impl Session {
             return None;
         }
         state.screen.flush_sync();
-        state.screen.shot()
+        Some((state.screen.shot()?, state.drawn()))
     }
 
     /// 屏幕上面滚出去的最后 `count` 行（见 [`screen::Screen::above`]）。
@@ -2141,6 +2147,7 @@ impl Registry {
                 turn: None,
                 held: None,
                 tall: None,
+                sized: None,
                 touched: None,
             }),
             registry: Arc::downgrade(&self.0),
@@ -2580,6 +2587,7 @@ impl Registry {
                 turn: None,
                 held: None,
                 tall: None,
+                sized: None,
                 touched: None,
             }),
             registry: Arc::downgrade(&self.0),

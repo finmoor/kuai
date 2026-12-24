@@ -45,7 +45,7 @@ features = [
   { id = "view" },
   # 下面三样用默认做法：kuaid 照 view 的判断写键。在 0.179 上核对过
   # Ctrl+U 一次清一行
-  { id = "act.send", by = "default", clear = "ctrl+u" },
+  { id = "act.send", by = "default", clear = "ctrl+k ctrl+u" },
   { id = "act.interrupt", by = "default", keys = ["esc"] },
   { id = "act.answer", by = "default" },
   # 模型、思考深度：`/model` 开出来先选模型、再选思考深度，回车只管这一个会话。换模型时思考深度那一层

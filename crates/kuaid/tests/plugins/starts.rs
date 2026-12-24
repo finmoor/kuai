@@ -4,15 +4,15 @@
 use super::*;
 
 /// 装着假的 Claude Code。
-struct Starts {
-    home: Home,
+pub(super) struct Starts {
+    pub(super) home: Home,
     /// 启动它的命令
-    command: String,
+    pub(super) command: String,
     code: String,
 }
 
 impl Starts {
-    fn new() -> Option<Starts> {
+    pub(super) fn new() -> Option<Starts> {
         let home = Home::new()?;
         let command = rules::claude(&home);
         let code = home.dir.join("code");
@@ -25,7 +25,7 @@ impl Starts {
     }
 
     /// 用运行 `command` 的预设开一个对话。
-    fn open(&self, command: &str, text: &str) -> String {
+    pub(super) fn open(&self, command: &str, text: &str) -> String {
         // 配置目录另给：信任目录不写进用户自己的
         let config = self.home.dir.join("fake/config");
         let config = config.to_string_lossy();

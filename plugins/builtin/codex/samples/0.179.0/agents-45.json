@@ -1,0 +1,120 @@
+{
+  "about": "45 列：代理列表的标题写成 Command Center",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 19,
+      "shown": false
+    },
+    "lines": [
+      {
+        "faint": 29,
+        "text": "  Command Center  by Project  ctrl+g         ",
+        "wraps": true
+      },
+      {
+        "faint": 37,
+        "text": "   All 9   Needs you 0   Working 0        ›  ",
+        "wraps": true
+      },
+      {
+        "faint": 45,
+        "text": "  ─────────────────────────────────────────  ",
+        "wraps": true
+      },
+      {
+        "faint": 45,
+        "text": "  ↑   Tasks                                  ",
+        "wraps": true
+      },
+      {
+        "text": "    ○ drop them                              ",
+        "wraps": true
+      },
+      {
+        "faint": 45,
+        "text": "      Inactive                               ",
+        "wraps": true
+      },
+      {
+        "text": "    ○ go                                     ",
+        "wraps": true
+      },
+      {
+        "faint": 45,
+        "text": "      Inactive                               ",
+        "wraps": true
+      },
+      {
+        "text": "  › ○ hello there                            ",
+        "wraps": true
+      },
+      {
+        "text": "      Ready                                  ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 45,
+        "text": "  ~\\AppData\\Local\\…\\workfolder\\realrepo  5   ",
+        "wraps": true
+      },
+      {
+        "text": "    ○ hello"
+      },
+      {
+        "faint": 18,
+        "text": "      Ready · main"
+      },
+      {
+        "text": "    ○ hello"
+      },
+      {
+        "faint": 21,
+        "text": "      Inactive · main"
+      },
+      {
+        "text": "    ○ hello"
+      },
+      {
+        "faint": 21,
+        "text": "      Inactive · main"
+      },
+      {
+        "faint": 3,
+        "text": "  ↓"
+      },
+      {
+        "text": "  ? help · esc back · ↑/↓ move …"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 77,
+    "rows": 20,
+    "title": "hello there | realcwd"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着代理列表：? help · esc back · ↑/↓ move …",
+    "leave": "esc",
+    "noise": [],
+    "screen": "terminal",
+    "status": {}
+  }
+}

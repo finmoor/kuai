@@ -1,0 +1,141 @@
+{
+  "about": "45 列：信任目录的询问，路径从中间折开",
+  "screen": {
+    "alt": false,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 23,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "─────────────────────────────────────────────"
+      },
+      {
+        "text": " Trust this folder?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " │ C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s"
+      },
+      {
+        "text": " │ \\000000000000\\workfolder\\fresh-082342"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Files here can run code without asking."
+      },
+      {
+        "text": " Learn more"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " ❯ No, exit"
+      },
+      {
+        "text": "   Yes, I trust this folder"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " enter to confirm · esc to cancel"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 3,
+    "rows": 24,
+    "title": "claude"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "o1",
+          "kind": "other",
+          "label": "No, exit",
+          "selected": true
+        },
+        {
+          "id": "o2",
+          "kind": "other",
+          "label": "Yes, I trust this folder"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "detail": "C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\fresh-082342\nFiles here can run code without asking. Learn more",
+      "kind": "menu",
+      "mark": "1ff48d58595f3139",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "state": "present",
+      "title": "Trust this folder?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        0
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

@@ -1,0 +1,199 @@
+{
+  "about": "60 列：批准长命令，「不再询问」的那一项折成了六行",
+  "screen": {
+    "alt": true,
+    "cols": 60,
+    "cursor": {
+      "col": 1,
+      "row": 8,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": " ▐▛███▛█   Claude Code v2.1.357"
+      },
+      {
+        "text": "▝▜██████▀  Haiku 5.5 · API Usage Billing"
+      },
+      {
+        "text": " ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\w…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  First"
+      },
+      {
+        "text": "  ⎿  $ echo \"first part of a long line\" > two-1.log && echo"
+      },
+      {
+        "text": "     \"second part of the same long line\" >> two-1.log &&"
+      },
+      {
+        "text": "     echo https://example.com/api/v1/items/with/a/long/path?"
+      },
+      {
+        "text": "     limit=100 >> two-1.log"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": " Bash command"
+      },
+      {
+        "text": " First"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": " │ echo \"first part of a long line\" > two-1.log && echo"
+      },
+      {
+        "text": " │  \"second part of the same long line\" >> two-1.log &&"
+      },
+      {
+        "text": " │  echo https://example.com/api/v1/items/with/a/long/path?"
+      },
+      {
+        "text": " │ limit=100 >> two-1.log"
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Do you want to proceed?"
+      },
+      {
+        "text": " ❯ 1. Yes"
+      },
+      {
+        "text": "   2. Yes, and don't ask again for \"echo \\\"first part of a"
+      },
+      {
+        "text": "      long line\\\"\", \"echo \\\"second part of the same long"
+      },
+      {
+        "text": "      line\\\"\", and echo https://example.com/api/v1/items/wi"
+      },
+      {
+        "text": "      th/a/long/path?limit=100 commands in"
+      },
+      {
+        "text": "      C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s\\00000000000"
+      },
+      {
+        "text": "      0\\workfolder\\realcwd"
+      },
+      {
+        "text": "   3. Yes, and switch to auto mode · auto mode handles"
+      },
+      {
+        "text": "      these prompts for you                                 ",
+        "wraps": true
+      },
+      {
+        "text": "   4. No"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " tab to amend · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 30,
+    "rows": 40,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "about": "command",
+      "body": [
+        "echo \"first part of a long line\" > two-1.log && echo \"second part of the same long line\" >> two-1.log && echo https://example.com/api/v1/items/with/a/long/path?limit=100 >> two-1.log"
+      ],
+      "choices": [
+        {
+          "id": "allow",
+          "key": "1",
+          "kind": "allow",
+          "label": "Yes",
+          "selected": true
+        },
+        {
+          "id": "always",
+          "key": "2",
+          "kind": "always",
+          "label": "Yes, and don't ask again for \"echo \\\"first part of a long line\\\"\", \"echo \\\"second part of the same long line\\\"\", and echo https://example.com/api/v1/items/with/a/long/path?limit=100 commands in C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd",
+          "scope": "\"echo \\\"first part of a long line\\\"\", \"echo \\\"second part of the same long line\\\"\", and echo https://example.com/api/v1/items/with/a/long/path?limit=100 commands in C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd"
+        },
+        {
+          "id": "session",
+          "key": "3",
+          "kind": "session",
+          "label": "Yes, and switch to auto mode · auto mode handles these prompts for you",
+          "scope": "switch to auto mode · auto mode handles these prompts for you"
+        },
+        {
+          "id": "deny",
+          "key": "4",
+          "kind": "deny",
+          "label": "No"
+        }
+      ],
+      "complete": true,
+      "detail": "First",
+      "kind": "approve",
+      "mark": "07580038e36a509d",
+      "state": "present",
+      "title": "Bash command"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        15
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

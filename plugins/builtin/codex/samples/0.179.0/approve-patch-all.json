@@ -1,0 +1,149 @@
+{
+  "about": "批准改文件时按了 Ctrl+A 看全文",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "faint": 120,
+        "text": "/ P A T C H / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / ",
+        "wraps": true
+      },
+      {
+        "text": "a.txt (+1 -1)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  1 -one"
+      },
+      {
+        "text": "  1 +ONE"
+      },
+      {
+        "text": "  2  two"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "notes\\new file.md (+4 -0)                                                                                               ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  1 +# Title                                                                                                            ",
+        "wraps": true
+      },
+      {
+        "text": "  2 +"
+      },
+      {
+        "text": "  3 +first line                                                                                                         ",
+        "wraps": true
+      },
+      {
+        "text": "  4 +second line that is rather long so that it has to be wrapped somewhere around the right edge of the terminal window",
+        "wraps": true
+      },
+      {
+        "text": "     , I think"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "text": "~"
+      },
+      {
+        "faint": 120,
+        "text": "───────────────────────────────────────────────────────────────────────────────────────────────────────────────── 100% ─",
+        "wraps": true
+      },
+      {
+        "faint": 8,
+        "text": " ↑/↓ to scroll · pgup/pgdn to page · home/end to jump"
+      },
+      {
+        "faint": 6,
+        "text": " q close"
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 70,
+    "rows": 30,
+    "title": "[ ! ] Action Required | drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "q",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "3a8528d4c9c63a9c",
+      "state": "present",
+      "title": "Would you like to make the following edits?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着全文",
+    "leave": "q",
+    "noise": [],
+    "screen": "terminal",
+    "status": {}
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "about": "9 行高的 /model：提示行也没画出来",
+  "screen": {
+    "alt": true,
+    "cols": 100,
+    "cursor": {
+      "col": 99,
+      "row": 8,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "● Declined to answer Claude's questions:"
+      },
+      {
+        "text": "  ⎿  · Which checks should run? (Lint / Types / Tests)"
+      },
+      {
+        "text": "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+        "wraps": true
+      },
+      {
+        "text": "  Select model"
+      },
+      {
+        "text": "  Your pick is the default for new sessions. For other models, use --model."
+      },
+      {
+        "text": "    ↑ 4 more"
+      },
+      {
+        "text": "  ❯ 5. Haiku ✔                Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok"
+      },
+      {
+        "text": "                              ($0.50/$2.50 for prompts over 100k)"
+      },
+      {
+        "text": "                                                                                                  ↓"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 77,
+    "rows": 9,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "9ebe962ac839eafb",
+      "state": "present",
+      "title": "Select model"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        1
+      ],
+      [
+        5,
+        5
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

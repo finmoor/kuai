@@ -134,7 +134,7 @@
       ],
       "complete": true,
       "kind": "menu",
-      "mark": "164ecf40c4f4030e",
+      "mark": "a7d98df671761379",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -154,6 +154,7 @@
         21
       ]
     ],
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

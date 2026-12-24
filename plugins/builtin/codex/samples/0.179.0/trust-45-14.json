@@ -1,0 +1,95 @@
+{
+  "about": "45 列、14 行：信任目录的询问，说明没画全",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 13,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "  Folder access"
+      },
+      {
+        "faint": 43,
+        "text": "  C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s"
+      },
+      {
+        "faint": 35,
+        "text": "  \\000000000000\\workfolder\\realrepo"
+      },
+      {
+        "text": "  Trust this folder? Codex can read, edit,"
+      },
+      {
+        "text": "  and run files here, subject to your"
+      },
+      {
+        "text": "  permission settings. Folder settings can"
+      },
+      {
+        "text": "  run code automatically, even without a"
+      },
+      {
+        "text": "  model request. Continue only if you trust"
+      },
+      {
+        "text": "  these files. Your trust decision will be"
+      },
+      {
+        "text": "  saved."
+      },
+      {
+        "text": "› 1. Trust and continue                      ",
+        "wraps": true
+      },
+      {
+        "text": "  2. Back to Agent Command Center"
+      },
+      {
+        "faint": 5,
+        "text": "  enter continue · esc back · ctrl+c quit"
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 3,
+    "rows": 14,
+    "title": "C:\\WINDOWS\\system32\\cmd.exe"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "25e7634f4f9b91e8",
+      "state": "present",
+      "title": "Folder access C:\\Users\\user\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realrepo"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [],
+    "screen": "terminal",
+    "status": {}
+  }
+}

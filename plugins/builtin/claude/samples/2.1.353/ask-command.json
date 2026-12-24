@@ -129,8 +129,8 @@
           "id": "always",
           "key": "2",
           "kind": "always",
-          "label": "Yes, and always allow access to C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000- 000000000000\\scratchpad\\native-test\\proj from this project",
-          "scope": "allow access to C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000- 000000000000\\scratchpad\\native-test\\proj from this project"
+          "label": "Yes, and always allow access to C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\native-test\\proj from this project",
+          "scope": "allow access to C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\native-test\\proj from this project"
         },
         {
           "id": "deny",

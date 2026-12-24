@@ -1,0 +1,120 @@
+{
+  "about": "侧栏里有改动的内容，焦点在左边的输入框：占位字的右边有别的字",
+  "screen": {
+    "alt": true,
+    "cols": 150,
+    "cursor": {
+      "col": 2,
+      "row": 20,
+      "shown": true
+    },
+    "lines": [
+      {
+        "text": "› 慢慢说24622                                                                                      │ Diff       ×                               +  ›"
+      },
+      {
+        "text": "■ Conversation interrupted - use /feedback if something went wrong                                 │ diff --git a/a.txt b/a.txt"
+      },
+      {
+        "text": "                                                                                                   │ index 4cb29ea..ea14db2 100644"
+      },
+      {
+        "text": "                                                                                                   │ --- a/a.txt"
+      },
+      {
+        "text": "› 慢慢说20499                                                                                      │ +++ b/a.txt"
+      },
+      {
+        "text": "                                                                                                   │ @@ -1,3 +1,4 @@"
+      },
+      {
+        "text": "                                                                                                   │  one"
+      },
+      {
+        "text": "• 慢慢说的一段话，慢慢说的一段话，慢慢说的一段话，                                                 │ -two"
+      },
+      {
+        "text": "                                                                                                   │ +2"
+      },
+      {
+        "text": "■ Conversation interrupted - use /feedback if something went wrong                                 │  three"
+      },
+      {
+        "text": "                                                                                                   │ +four"
+      },
+      {
+        "text": "                                                                                                   │ diff --git a/c.txt b/c.txt"
+      },
+      {
+        "text": "› 慢慢说一遍                                                                                       │ new file mode 100644"
+      },
+      {
+        "text": "                                                                                                   │ index 0000000..2732149"
+      },
+      {
+        "text": "                                                                                                   │ --- /dev/null"
+      },
+      {
+        "text": "• 慢慢说的一段话，慢慢说的一段话，慢慢说的一段话，慢慢说的一段话，慢慢说的一段话，慢慢说的         │ +++ b/c.txt"
+      },
+      {
+        "text": "                                                                                                   │ @@ -0,0 +1,2 @@"
+      },
+      {
+        "text": "■ Conversation interrupted - use /feedback if something went wrong                                 │ +new file"
+      },
+      {
+        "text": "                                                                                                   │ +with lines"
+      },
+      {
+        "faint": 1,
+        "text": "───────────────────────────────────────────────────────────────────────────────────────────────────│"
+      },
+      {
+        "faint": 99,
+        "text": "› Ask Codex to do anything                                                                         │"
+      },
+      {
+        "faint": 1,
+        "text": "───────────────────────────────────────────────────────────────────────────────────────────────────│"
+      },
+      {
+        "faint": 7,
+        "text": "  GPT-6.2-Sol medium · ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realrepo · hello      │"
+      },
+      {
+        "text": "  ← for agents · ? for shortcuts                                                                   │ ctrl+x s focus sidebar"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 97,
+    "rows": 24,
+    "title": "hello | realrepo"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "noise": [
+      [
+        0,
+        18
+      ]
+    ],
+    "screen": "input",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-6.2-sol"
+    }
+  }
+}

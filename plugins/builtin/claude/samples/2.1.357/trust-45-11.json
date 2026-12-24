@@ -1,0 +1,102 @@
+{
+  "about": "45 列、11 行：信任目录的询问，空行都省掉了，路径截短了",
+  "screen": {
+    "alt": false,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 10,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "─────────────────────────────────────────────"
+      },
+      {
+        "text": " Trust this folder?"
+      },
+      {
+        "text": " C:\\Users\\us… [+56 chars] …resh-082342"
+      },
+      {
+        "text": " Files here can run code without asking."
+      },
+      {
+        "text": " Learn more"
+      },
+      {
+        "text": " ❯ No, exit"
+      },
+      {
+        "text": "   Yes, I trust this folder"
+      },
+      {
+        "text": " enter to confirm · esc to cancel"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 4,
+    "rows": 11,
+    "title": "claude"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "o1",
+          "kind": "other",
+          "label": "No, exit",
+          "selected": true
+        },
+        {
+          "id": "o2",
+          "kind": "other",
+          "label": "Yes, I trust this folder"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "detail": "C:\\Users\\us… [+56 chars] …resh-082342\nFiles here can run code without asking. Learn more",
+      "kind": "menu",
+      "mark": "1ff48d58595f3139",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "state": "present",
+      "title": "Trust this folder?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        0
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

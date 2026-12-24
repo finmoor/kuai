@@ -1,0 +1,98 @@
+{
+  "about": "110 列、12 行：左边开着代理列表，右边要批准一条命令",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 109,
+      "row": 11,
+      "shown": false
+    },
+    "lines": [
+      {
+        "faint": 29,
+        "text": "  Group: Project                    │"
+      },
+      {
+        "text": "   All 11   Needs you 1          ›  │   Would you like to run the following command?"
+      },
+      {
+        "faint": 37,
+        "text": "  ────────────────────────────────  │"
+      },
+      {
+        "text": "  ↑                                 │   Environment: local"
+      },
+      {
+        "faint": 22,
+        "text": "    ○ drop them                     │"
+      },
+      {
+        "text": "      Inactive                      │   Reason: Push?"
+      },
+      {
+        "faint": 37,
+        "text": "                                    │"
+      },
+      {
+        "text": "  ~\\…\\workfolder\\realrepo  9        │   $ git push origin main                                                ",
+        "wraps": true
+      },
+      {
+        "faint": 110,
+        "text": "  › ● hello                         │ › 1. Yes, proceed (y)                                                   ",
+        "wraps": true
+      },
+      {
+        "text": "      Needs input · main            │   2. Yes, and don't ask again for commands that start with `git push"
+      },
+      {
+        "text": "  ↓                                 │      origin main` (p)"
+      },
+      {
+        "faint": 10,
+        "text": "                                    │   Press enter to confirm or esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 37,
+    "rows": 12,
+    "title": "[ ! ] Action Required | hello | realrepo"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "9732b5ffb86ece43",
+      "state": "present",
+      "title": "Would you like to run the following command?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        0
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

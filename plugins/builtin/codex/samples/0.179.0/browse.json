@@ -1,0 +1,155 @@
+{
+  "about": "翻看对话：字按键有别的意思，按 Esc 回到输入框",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 91,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "› patch it                                                                                                              ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "■ Conversation interrupted - use /feedback if something went wrong                                                      ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› push                                                                                                                  ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 87,
+        "text": "✗ You canceled the request to run git push origin main --force-with-lease                                               ",
+        "wraps": true
+      },
+      {
+        "faint": 120,
+        "text": "    ▸ Ran git push origin main --force-with-lease (exit 1)                                                              ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "■ Conversation interrupted - use /feedback if something went wrong                                                      ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• Unrecognized command '/drsleep'. Type \"/\" for a list of supported commands.                                           ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 120,
+        "text": "› /drsleep/drsleep                                                                                                      ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 24,
+        "text": "▸ Worked for 26s • 06:44"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✔ You approved codex to run Start-Sleep 6; Get-Location this time                                                       ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "• 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 120,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "faint": 120,
+        "text": "› Ask Codex to do anything                                                                                              ",
+        "wraps": true
+      },
+      {
+        "faint": 120,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  GPT-6.2-Sol medium · ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd · drop them"
+      },
+      {
+        "faint": 5,
+        "text": "  Browsing transcript · ↑↓/jk scroll · ←→/hl prompts · ctrl+t details · ↵ rewind · esc back"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 129,
+    "rows": 30,
+    "title": "drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里正在翻看对话",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        24
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-6.2-sol"
+    }
+  }
+}

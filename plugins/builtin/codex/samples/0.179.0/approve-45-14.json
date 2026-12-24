@@ -1,0 +1,99 @@
+{
+  "about": "45 列、14 行：命令收起来，后面的选项直接没了，没有记号",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 13,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "  Would you like to run the following"
+      },
+      {
+        "text": "  command?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Environment: local"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Reason: May I list the text files of the"
+      },
+      {
+        "text": "  workspace, including the ones in folders"
+      },
+      {
+        "text": "  that are not readable from the sandbox?"
+      },
+      {
+        "faint": 9,
+        "text": "  [… 20 lines] ctrl+a view all"
+      },
+      {
+        "text": "› 1. Yes, proceed (y)                        ",
+        "wraps": true
+      },
+      {
+        "text": "  2. No, and tell Codex what to do"
+      },
+      {
+        "text": "     differently (esc)"
+      },
+      {
+        "faint": 10,
+        "text": "  Press enter to confirm or esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 51,
+    "rows": 14,
+    "title": "[ ! ] Action Required | drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "9732b5ffb86ece43",
+      "state": "present",
+      "title": "Would you like to run the following command?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        0
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

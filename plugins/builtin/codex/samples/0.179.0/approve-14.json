@@ -1,0 +1,99 @@
+{
+  "about": "14 行高的窗口里批准命令：放不下的命令收成一行，选项和提示行之间没有空行",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 109,
+      "row": 13,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "  Would you like to run the following command?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Environment: local"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Reason: May I list the text files of the workspace, including the ones in folders that are not readable"
+      },
+      {
+        "text": "  from the sandbox?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  $ $ErrorActionPreference = 'Stop'"
+      },
+      {
+        "text": "  foreach ($name in @('alpha','beta')) {"
+      },
+      {
+        "faint": 9,
+        "text": "  [… 16 lines] ctrl+a view all"
+      },
+      {
+        "text": "› 1. Yes, proceed (y)                                                                                         ",
+        "wraps": true
+      },
+      {
+        "text": "  2. No, and tell Codex what to do differently (esc)"
+      },
+      {
+        "faint": 10,
+        "text": "  Press enter to confirm or esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 44,
+    "rows": 14,
+    "title": "[ . ] Action Required | drop them | realcwd"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "9732b5ffb86ece43",
+      "state": "present",
+      "title": "Would you like to run the following command?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        0
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

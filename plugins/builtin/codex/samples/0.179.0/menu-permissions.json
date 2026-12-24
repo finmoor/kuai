@@ -1,5 +1,5 @@
 {
-  "about": "C:/Program Files/Git/permissions 开出来的一层：四种权限，当前的带 (current)，回车只管这一个会话",
+  "about": "/permissions 开出来的一层：四种权限，当前的带 (current)，回车只管这一个会话",
   "screen": {
     "alt": false,
     "cols": 120,
@@ -168,12 +168,12 @@
           "label": "Ask for approval"
         },
         {
+          "current": true,
           "hint": "Only ask for actions detected as potentially unsafe",
           "id": "o2",
           "kind": "other",
           "label": "Approve for me",
-          "selected": true,
-          "current": true
+          "selected": true
         },
         {
           "hint": "Use with caution: Codex can edit files outside this workspace and access the internet without approval",
@@ -196,7 +196,7 @@
       ],
       "complete": true,
       "kind": "menu",
-      "mark": "ecef033623536a3e",
+      "mark": "0699bac0a1fd16b9",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -222,30 +222,31 @@
       "next": "down",
       "options": [
         {
+          "hint": "Read and edit workspace files and run commands, with approval required for internet access or edits outside the workspace",
           "id": "edits",
-          "label": "Ask for approval",
-          "hint": "Read and edit workspace files and run commands, with approval required for internet access or edits outside the workspace"
+          "label": "Ask for approval"
         },
         {
+          "current": true,
+          "hint": "Only ask for actions detected as potentially unsafe",
           "id": "auto",
           "label": "Approve for me",
-          "pointed": true,
-          "current": true,
-          "hint": "Only ask for actions detected as potentially unsafe"
+          "pointed": true
         },
         {
+          "hint": "Use with caution: Codex can edit files outside this workspace and access the internet without approval",
           "id": "full",
-          "label": "Full Access",
-          "hint": "Use with caution: Codex can edit files outside this workspace and access the internet without approval"
+          "label": "Full Access"
         },
         {
+          "hint": "Read workspace files, with approval required for edits or internet access",
           "id": "supervised",
-          "label": "Read Only",
-          "hint": "Read workspace files, with approval required for edits or internet access"
+          "label": "Read Only"
         }
       ],
       "prev": "up"
     },
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

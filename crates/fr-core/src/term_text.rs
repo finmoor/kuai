@@ -392,6 +392,12 @@ fn starts_input(row: &Row) -> bool {
             .is_none_or(|c| c == ' ')
 }
 
+/// Claude Code 的命令模式：输入框里的提示符换成了 `!`。
+fn starts_shell(row: &Row) -> bool {
+    (row.text.strip_prefix('!'))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\u{a0}']))
+}
+
 /// 去掉行首的提示符，给后面的字；认不出提示符时是 `None`。
 pub fn prompt_rest(text: &str) -> Option<&str> {
     let text = unbox(text);
@@ -596,7 +602,7 @@ pub fn reply_after(rows: &[Row], at: usize, end: usize, count: usize) -> Vec<Str
 pub struct Prompt {
     /// 问的那一句
     pub question: String,
-    /// 选项，按编号的先后；按编号那个数字键就是选它并确认
+    /// 选项，按先后；有编号的按那个数字键就是选它并确认
     pub options: Vec<PromptOption>,
     /// 底下写着「Tab to amend」：选项可以补一句说明
     pub amend: bool,
@@ -606,10 +612,14 @@ pub struct Prompt {
     /// 两条虚线中间：要运行的命令（去掉了 `│`）、带行号的对比或新文件的内容，去掉了框的缩进。一条回复里
     /// 有几次调用时，问第一次时记录里还没有这次调用，要做什么只能从这里看
     pub body: Vec<String>,
+    /// 第二条虚线到问话之间的说明（要当心什么、MCP 工具是做什么的），去掉了 `│`。中间的空行留着：隔开的是
+    /// 两段
+    pub foot: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptOption {
+    /// 编号。没编号的是 0，要挪过去再回车
     pub key: u32,
     /// 选项的字（折行的接起来）
     pub label: String,
@@ -620,8 +630,21 @@ pub struct PromptOption {
 /// 确认框最多这么多个选项（再多不像确认框）
 const PROMPT_OPTIONS: usize = 9;
 
+/// 一个选项最多折成这么多行：「不再询问」的那项写着整条命令、整个路径，窄窗口里有十几行
+const OPTION_ROWS: usize = 24;
+
 /// 屏幕上（最下面那一截）Claude Code 问的确认：一句问话，下面 `1.`、`2.`……连着编号的选项，再往下
-/// 不远是「Esc to cancel」。认不出是 `None`，宁可不认：对话里正好有编号列表的不能当成确认框。
+/// 不远是「Esc to cancel」。规划模式里没法自动判断的那种选项没有编号，指着「No」：
+///
+/// ```text
+///  Do you want to proceed?
+///  ❯ No
+///    Yes
+///
+///  tab to amend · esc to cancel
+/// ```
+///
+/// 认不出是 `None`，宁可不认：对话里正好有编号列表的不能当成确认框。
 pub fn claude_prompt(rows: &[Row]) -> Option<Prompt> {
     let rows = above_blank(rows);
     // 从下往上找「Esc to cancel」，它上面最近的几行是选项
@@ -638,19 +661,67 @@ pub fn claude_prompt(rows: &[Row]) -> Option<Prompt> {
             break;
         }
     }
-    // 往上收选项：编号的行是一个选项的开头；不带编号、比编号缩进得深的行是上面那个选项折下来的字，
-    // 先攒着，见到它上面的编号再接上
+    // 框的线有多宽，窗口就有多宽。滚出屏幕了的不知道
+    let ruled = (rows[..end].iter().rev())
+        .find(|row| is_solid_rule(&row.text) || is_dashed_rule(&row.text));
+    let cols = ruled.map_or(usize::MAX, |row| cells(row.text.trim_end()));
+    let (mut at, options) = match numbered_options(rows, end, cols) {
+        Some(found) => found,
+        None => plain_options(rows, end).filter(|_| amend)?,
+    };
+    let mut question = rows[at].text.trim().to_string();
+    if !(question.ends_with('?') || question.ends_with('？')) {
+        return None;
+    }
+    // 窗口窄时问话也折行：上一行放不下这一行的头一个词的接回来
+    while !question.starts_with("Do you ") {
+        let Some(line) = at.checked_sub(1).map(|at| rows[at].text.trim_end()) else {
+            break;
+        };
+        let own = line.trim().is_empty() || line.trim_start().starts_with(['│', '╌', '─', '▔']);
+        let word = cells(question.split(' ').next().unwrap_or_default());
+        if own || cells(line) + 1 + word + 3 <= cols {
+            break;
+        }
+        let mut text = line.trim().to_string();
+        rejoin(&mut text, &question, cells(line) + 2 >= cols, cols - 2);
+        question = text;
+        at -= 1;
+    }
+    let [head, body, foot] = prompt_box(&rows[..at]);
+    Some(Prompt {
+        question,
+        options,
+        amend,
+        head,
+        body,
+        foot,
+    })
+}
+
+/// 最后一项在第 `end` 行的一列编号的选项：1、2、3……连着，至少两个。返回上面那一行（问话）在哪和各项。`cols`
+/// 是窗口多宽。
+fn numbered_options(rows: &[Row], end: usize, cols: usize) -> Option<(usize, Vec<PromptOption>)> {
+    // 往上收：编号的行是一个选项的开头；不带编号、比编号缩进得深的行是上面那个选项折下来的字，先攒着，见到
+    // 它上面的编号再接上
     let mut options: Vec<(u32, bool, usize, String)> = Vec::new();
     let mut pending: Vec<&str> = Vec::new();
     let mut at = end + 1;
-    let question = loop {
+    loop {
         at = at.checked_sub(1)?;
         let text = rows[at].text.trim_end();
         if let Some((key, selected, column, label)) = numbered_option(text) {
             let mut label = label.to_string();
+            let mut before = text;
             for more in pending.drain(..).rev() {
-                label.push(' ');
-                label.push_str(more.trim());
+                let full = cells(before) + 2 >= cols;
+                rejoin(
+                    &mut label,
+                    more.trim(),
+                    full,
+                    cols.saturating_sub(column + 2),
+                );
+                before = more;
             }
             options.push((key, selected, column, label));
             if options.len() > PROMPT_OPTIONS {
@@ -664,7 +735,7 @@ pub fn claude_prompt(rows: &[Row]) -> Option<Prompt> {
             Some(&(_, _, column, _)) => indent > column,
             None => indent >= 4,
         };
-        if !text.trim().is_empty() && deeper && pending.len() < 4 {
+        if !text.trim().is_empty() && deeper && pending.len() < OPTION_ROWS {
             pending.push(text);
             continue;
         }
@@ -672,59 +743,94 @@ pub fn claude_prompt(rows: &[Row]) -> Option<Prompt> {
         if !pending.is_empty() {
             return None;
         }
-        break text.trim().to_string();
-    };
+        break;
+    }
     options.reverse();
-    // 1、2、3……连着，至少两个
     let ordered = options.len() >= 2
         && options
             .iter()
             .enumerate()
             .all(|(index, (key, ..))| *key as usize == index + 1);
-    if !ordered || !(question.ends_with('?') || question.ends_with('？')) {
-        return None;
+    let options = (options.into_iter())
+        .map(|(key, selected, _, label)| PromptOption {
+            key,
+            label,
+            selected,
+        })
+        .collect();
+    ordered.then_some((at, options))
+}
+
+/// 同上，没编号的：几行一样齐，正好指着一个。
+fn plain_options(rows: &[Row], end: usize) -> Option<(usize, Vec<PromptOption>)> {
+    let mut options: Vec<PromptOption> = Vec::new();
+    // 选项的字从第几列开始
+    let mut column = None;
+    let mut at = end + 1;
+    loop {
+        at = at.checked_sub(1)?;
+        let text = rows[at].text.trim_end();
+        let bare = text.trim_start();
+        let label = bare.strip_prefix('❯').map(str::trim_start);
+        let start = text[..text.len() - label.unwrap_or(bare).len()]
+            .chars()
+            .count();
+        if bare.is_empty() || column.is_some_and(|column| column != start) {
+            break;
+        }
+        column = Some(start);
+        options.push(PromptOption {
+            key: 0,
+            label: label.unwrap_or(bare).to_string(),
+            selected: label.is_some(),
+        });
+        if options.len() > PROMPT_OPTIONS {
+            return None;
+        }
     }
-    let (head, body) = prompt_box(&rows[..at]);
-    Some(Prompt {
-        question,
-        options: options
-            .into_iter()
-            .map(|(key, selected, _, label)| PromptOption {
-                key,
-                label,
-                selected,
-            })
-            .collect(),
-        amend,
-        head,
-        body,
-    })
+    options.reverse();
+    let pointed = options.iter().filter(|option| option.selected).count();
+    (options.len() >= 2 && pointed == 1).then_some((at, options))
 }
 
 /// 确认框里问话上面那一截（`above` 是问话以上的行）：往上找到框顶上的实线，里面第一条虚线以上是
-/// [`Prompt::head`]，两条虚线中间是 [`Prompt::body`]。找不到实线（滚出屏幕了）就都不要，不拿半截。
-fn prompt_box(above: &[Row]) -> (Vec<String>, Vec<String>) {
+/// [`Prompt::head`]，两条虚线中间是 [`Prompt::body`]，再下面是 [`Prompt::foot`]。找不到实线（滚出屏幕了）就
+/// 都不要，不拿半截。
+fn prompt_box(above: &[Row]) -> [Vec<String>; 3] {
     let Some(top) = above.iter().rposition(|row| is_solid_rule(&row.text)) else {
-        return (Vec::new(), Vec::new());
+        return Default::default();
     };
     let inside = &above[top + 1..];
     let dashed: Vec<usize> = (0..inside.len())
         .filter(|&at| is_dashed_rule(&inside[at].text))
         .collect();
-    let (head, body) = match dashed.as_slice() {
-        [first, .., last] => (&inside[..*first], &inside[*first + 1..*last]),
-        [first] => (&inside[..*first], &inside[..0]),
-        [] => (inside, &inside[..0]),
+    let none = &inside[..0];
+    let (head, body, foot) = match dashed.as_slice() {
+        [first, .., last] => (
+            &inside[..*first],
+            &inside[*first + 1..*last],
+            &inside[*last + 1..],
+        ),
+        [first] => (&inside[..*first], none, none),
+        [] => (inside, none, none),
     };
-    let head = head
-        .iter()
-        .map(|row| row.text.trim())
-        // 命令有几行的，说明也以 `│` 开头（2.1.357）
-        .map(|text| text.strip_prefix('│').unwrap_or(text).trim())
-        .filter(|text| !text.is_empty() && !text.starts_with("Tip:"))
-        .map(str::to_string)
-        .collect();
-    (head, box_lines(body))
+    let said = |rows: &[Row]| -> Vec<String> {
+        (rows.iter())
+            .map(|row| row.text.trim())
+            // 命令有几行的，说明也以 `│` 开头（2.1.357）
+            .map(|text| text.strip_prefix('│').unwrap_or(text).trim())
+            .map(str::to_string)
+            .collect()
+    };
+    let mut head = said(head);
+    head.retain(|text| !text.is_empty() && !text.starts_with("Tip:"));
+    let mut foot = said(foot);
+    while foot.last().is_some_and(String::is_empty) {
+        foot.pop();
+    }
+    let blank = foot.iter().take_while(|text| text.is_empty()).count();
+    foot.drain(..blank);
+    [head, box_lines(body), foot]
 }
 
 /// 框里的几行：去掉前后的空行和各行共有的缩进；每行都以 `│` 开头的（2.1.334 的命令）再去掉它和后面的一个空格。
@@ -759,6 +865,31 @@ fn box_lines(rows: &[Row]) -> Vec<String> {
         }
     }
     lines
+}
+
+/// 占几格宽（中日韩的字、表情占两格）。
+pub fn cells(text: &str) -> usize {
+    (text.chars()).map(|c| 1 + usize::from(wide(c))).sum()
+}
+
+/// 占两格的字：中日韩的、表情。
+pub fn wide(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x115f | 0x2e80..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff
+        | 0xfe30..=0xfe6f | 0xff00..=0xff60 | 0xffe0..=0xffe6 | 0x1f300..=0x1faff)
+}
+
+/// 程序照窗口宽度折下来的一行 `next` 接回 `text` 后面。照词折的中间加空格；一个词长得一行放不下、写到右边
+/// （`full`）从中间断开的，中文，直接接上。`room`：一行放得下几格。
+pub fn rejoin(text: &mut String, next: &str, full: bool, room: usize) {
+    let last = text.rsplit(' ').next().unwrap_or_default();
+    let first = next.split(' ').next().unwrap_or_default();
+    let broken = full && cells(last) + cells(first) > room;
+    let tight = text.chars().last().is_none_or(wide) || first.chars().next().is_none_or(wide);
+    if !broken && !tight {
+        text.push(' ');
+    }
+    text.push_str(next);
 }
 
 /// 一整行实线（确认框的顶边），至少 8 个字。
@@ -849,7 +980,7 @@ pub fn claude_input_text(rows: &[Row]) -> Option<String> {
     })
 }
 
-/// 输入框里真正打的字（不含淡色的占位提示、提示符）；没有输入框是 `None`，空框是空串。
+/// 输入框里真正打的字（不含淡色的占位提示、提示符）；没有输入框是 `None`，空框是空串。命令模式的带着前面的 `!`。
 pub fn claude_input_typed(rows: &[Row]) -> Option<String> {
     let rows = input_rows(rows)?;
     let lines: Vec<String> = rows
@@ -877,17 +1008,18 @@ fn input_rows(rows: &[Row]) -> Option<&[Row]> {
 /// 输入框在去掉下面空行（[`above_blank`]）以后的第几行到第几行；下面那条横线就在 `end` 那一行。
 fn input_range(rows: &[Row]) -> Option<std::ops::Range<usize>> {
     let bottom = rows.len().saturating_sub(20).max(1);
-    let start =
-        (bottom..rows.len()).find(|&at| starts_input(&rows[at]) && is_rule(&rows[at - 1].text))?;
-    let end = (start + 1..rows.len())
-        .find(|&at| is_rule(&rows[at].text))
-        .unwrap_or(rows.len());
-    Some(start..end)
+    let start = (bottom..rows.len()).find(|&at| {
+        (starts_input(&rows[at]) || starts_shell(&rows[at])) && is_rule(&rows[at - 1].text)
+    })?;
+    let end = (start + 1..rows.len()).find(|&at| is_rule(&rows[at].text));
+    // `!` 开头的在对话里也常见，要两条线夹着才是
+    let shell = starts_shell(&rows[start]);
+    (!shell || end.is_some()).then(|| start..end.unwrap_or(rows.len()))
 }
 
 /// Claude Code 状态行（输入框下面）写的权限模式：`⏵⏵ accept edits on`、`⏸ plan mode on`、
 /// `⏵⏵ auto mode on`、`⏵⏵ bypass permissions on`，写法和会话记录里的 `permissionMode` 一样；输入框在、
-/// 状态行上没写的是 `default`。看不到输入框（确认框、菜单开着）是 None。
+/// 状态行上没写的是 `default`。看不到输入框（确认框、菜单开着）、在命令模式（那一行换成了别的）是 None。
 pub fn claude_mode(rows: &[Row]) -> Option<&'static str> {
     const MODES: [(&str, &str); 4] = [
         ("accept edits on", "acceptEdits"),
@@ -896,7 +1028,7 @@ pub fn claude_mode(rows: &[Row]) -> Option<&'static str> {
         ("bypass permissions on", "bypassPermissions"),
     ];
     let rows = above_blank(rows);
-    let range = input_range(rows)?;
+    let range = input_range(rows).filter(|range| !starts_shell(&rows[range.start]))?;
     let status = rows.get(range.end + 1..).unwrap_or_default();
     let found = status.iter().find_map(|row| {
         let text = row.text.to_lowercase();
@@ -1180,6 +1312,104 @@ mod tests {
         let prompt = claude_prompt(&create).unwrap();
         assert_eq!(prompt.head, ["Create file", "note.txt"]);
         assert_eq!(prompt.body, ["1 alpha", "2 beta"]);
+    }
+
+    #[test]
+    fn claude_code_没编号的确认框_和命令底下的提醒() {
+        // 2.1.357 实测：规划模式里没法自动判断的，选项没有编号
+        let plain = |foot: &str| {
+            rows(&[
+                "● 看看是谁",
+                "",
+                "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+                " Bash command",
+                " Write who",
+                "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+                " echo $(whoami) > out.txt",
+                "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+                " │ Runs in ~/work",
+                " │",
+                " │ Auto mode can't check actions in this session, so",
+                " │ this one needs your approval",
+                "",
+                " Do you want to proceed?",
+                " ❯ No",
+                "   Yes",
+                "",
+                foot,
+            ])
+        };
+        let prompt = claude_prompt(&plain(" tab to amend · esc to cancel")).unwrap();
+        assert_eq!(prompt.question, "Do you want to proceed?");
+        let options: Vec<(u32, &str, bool)> = (prompt.options.iter())
+            .map(|one| (one.key, one.label.as_str(), one.selected))
+            .collect();
+        assert_eq!(options, [(0, "No", true), (0, "Yes", false)]);
+        assert_eq!(prompt.head, ["Bash command", "Write who"]);
+        assert_eq!(prompt.body, ["echo $(whoami) > out.txt"]);
+        // 隔开的两段分得开
+        let foot = [
+            "Runs in ~/work",
+            "",
+            "Auto mode can't check actions in this session, so",
+            "this one needs your approval",
+        ];
+        assert_eq!(prompt.foot, foot);
+        // 别的菜单也是一列没编号的选项：不是确认
+        assert!(claude_prompt(&plain(" enter to confirm · esc to cancel")).is_none());
+    }
+
+    #[test]
+    fn claude_code_窄窗口里的确认框_折开的问话和选项接回来() {
+        // 45 列：网址写到右边从中间断开，别的照词折
+        let screen = rows(&[
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+            " Edit file",
+            " notes/today.txt",
+            "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+            " 1  alpha",
+            "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+            " Do you want to make this edit to",
+            " today.txt?",
+            " ❯ 1. Yes",
+            "   2. Yes, and don't ask again for curl -s",
+            "      https://example.com/api/v1/items?limit=1",
+            "      00&offset=20&sort=created_at -H",
+            "      \"Accept: application/json\"",
+            "   3. No",
+            "",
+            " esc to cancel · tab to amend",
+        ]);
+        let prompt = claude_prompt(&screen).unwrap();
+        assert_eq!(
+            prompt.question,
+            "Do you want to make this edit to today.txt?"
+        );
+        assert!(prompt.foot.is_empty());
+        assert_eq!(
+            prompt.options[1].label,
+            "Yes, and don't ask again for curl -s \
+             https://example.com/api/v1/items?limit=100&offset=20&sort=created_at -H \
+             \"Accept: application/json\""
+        );
+    }
+
+    #[test]
+    fn 折下来的一行接回去_照词折的加空格_断开的和中文直接接() {
+        let joined = |text: &str, next: &str, full: bool| {
+            let mut text = text.to_string();
+            rejoin(&mut text, next, full, 20);
+            text
+        };
+        assert_eq!(joined("one two", "three", false), "one two three");
+        // 写到了右边，但一行放得下这个词：正好在空格那里折开
+        assert_eq!(joined("one two three", "four", true), "one two three four");
+        assert_eq!(
+            joined("see /very/long/path", "/to/file.txt", true),
+            "see /very/long/path/to/file.txt"
+        );
+        assert_eq!(joined("先看一下", "这个文件", true), "先看一下这个文件");
+        assert_eq!(cells("a中🙂"), 5);
     }
 
     #[test]

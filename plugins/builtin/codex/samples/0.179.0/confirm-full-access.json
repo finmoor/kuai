@@ -176,9 +176,9 @@
         }
       ],
       "complete": true,
-      "detail": "When Codex runs with full access, it can edit any file on your\ncomputer and run commands with network, without your approval.\nExercise caution when enabling full access. This significantly\nincreases the risk of data loss, leaks, or unexpected behavior.",
+      "detail": "When Codex runs with full access, it can edit any file on your computer and run commands with network, without your approval. Exercise caution when enabling full access. This significantly increases the risk of data loss, leaks, or unexpected behavior.",
       "kind": "menu",
-      "mark": "5513ef05e343d166",
+      "mark": "77ad1acad1aba5f7",
       "nav": {
         "confirm": "enter",
         "next": "down",
@@ -198,6 +198,7 @@
         14
       ]
     ],
-    "screen": "ask"
+    "screen": "ask",
+    "status": {}
   }
 }

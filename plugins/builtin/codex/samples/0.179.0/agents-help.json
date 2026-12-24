@@ -1,0 +1,157 @@
+{
+  "about": "代理列表的帮助",
+  "screen": {
+    "alt": true,
+    "cols": 150,
+    "cursor": {
+      "col": 32,
+      "row": 23,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "  Group: Project                    │ › go3                                                                                                           ",
+        "wraps": true
+      },
+      {
+        "text": "   All 6   Needs you 0           ›  │ ■ Conversation interrupted - use /feedback if something went wrong                                              ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "  ────────────────────────────────  │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "faint": 134,
+        "text": "  Task shortcuts                    │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "                                    │ › hey/diff                                                                                                      ",
+        "wraps": true
+      },
+      {
+        "faint": 140,
+        "text": "  Navigate                          │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "faint": 137,
+        "text": "  ↑        Up                       │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "  ↓        Down                     │ • 好                                                                                                            ",
+        "wraps": true
+      },
+      {
+        "faint": 135,
+        "text": "  enter    Open                     │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "faint": 132,
+        "text": "  pgup     Page up                  │   Worked for <1s • 07:31                                                                                        ",
+        "wraps": true
+      },
+      {
+        "faint": 130,
+        "text": "  pgdn     Page down                │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "faint": 129,
+        "text": "  g        First item               │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "  shift+g  Last item                │ › 滚上去以后发的                                                                                                ",
+        "wraps": true
+      },
+      {
+        "faint": 129,
+        "text": "  shift+↓  Next group               │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "faint": 125,
+        "text": "  shift+↑  Previous group           │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "text": "  ctrl+c   Quit                     │ • 滚上去也收到了                                                                                                ",
+        "wraps": true
+      },
+      {
+        "faint": 150,
+        "text": "                                    │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "faint": 143,
+        "text": "  Tasks                             │   Worked for <1s • 07:32                                                                                        ",
+        "wraps": true
+      },
+      {
+        "faint": 134,
+        "text": "  n          New                    │                                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "faint": 125,
+        "text": "  w          New worktree           │ ────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "faint": 131,
+        "text": "  o          Resume                 │ ›                                                                                                               ",
+        "wraps": true
+      },
+      {
+        "faint": 133,
+        "text": "  f          Fork                   │ ────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "faint": 110,
+        "text": "  r          Rename                 │   GPT-6.2-Sol medium · ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realrepo · go2"
+      },
+      {
+        "faint": 14,
+        "text": "  esc back · ↑/↓ scroll             │"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 106,
+    "rows": 24,
+    "title": "go2 | realrepo"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着代理列表：esc back · ↑/↓ scroll",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        18
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-6.2-sol"
+    }
+  }
+}

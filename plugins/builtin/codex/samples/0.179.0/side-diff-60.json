@@ -1,0 +1,100 @@
+{
+  "about": "60 列：侧栏盖住整个屏幕",
+  "screen": {
+    "alt": true,
+    "cols": 60,
+    "cursor": {
+      "col": 59,
+      "row": 19,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": " Diff          ×                                      +  ›  ",
+        "wraps": true
+      },
+      {
+        "text": " `/diff` — _not inside a git repository_                    ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " esc close · ↑/↓ read · f3 find · ctrl+x [ select"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 344,
+    "rows": 20,
+    "title": "go | realcwd"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着侧栏：esc close · ↑/↓ read · f3 find · ctrl+x [ select",
+    "leave": "esc",
+    "noise": [],
+    "screen": "terminal",
+    "status": {}
+  }
+}

@@ -17,7 +17,7 @@ id = "screen"
 ranges = [{ since = "2.191.0" }]
 features = [
   { id = "view" },
-  { id = "act.send", by = "default", clear = "ctrl+u backspace" },
+  { id = "act.send", by = "default", clear = "ctrl+k backspace ctrl+u backspace delete" },
   { id = "act.interrupt", by = "default", keys = ["esc"] },
   { id = "act.answer", by = "default" },
   { id = "option:model", by = "default", open = "/model", via = ["model-scope"] },
@@ -43,13 +43,15 @@ features = [
 
 | 键 | 哪个功能点 | |
 |---|---|---|
-| `clear` | `act.send` | 清掉输入框里没发的字，按一次清一行；清一行要按几个键的用空格隔开。不写的话框里有字就不发 |
+| `clear` | `act.send` | 清掉输入框里没发的字，按一次清一行；清一行要按几个键的用空格隔开。光标可能停在哪一行的中间，上下左右都要清得到。不写的话框里有字就不发 |
 | `keys` | `act.interrupt` | 按哪个键打断，取第一个。不写是 `esc` |
 | `cycle` | `option:*` | 按这个键轮着换，按到 `status` 里是要的那个为止 |
 | `open` | `option:*` | 输入这句、回车打开面板，在面板里挪。和 `cycle` 写一个 |
 | `via` | `option:*` | `open` 先开出来的是别的面板时，是哪几个：照指着的那一项确认，走过去 |
 
-键的写法：`esc`、`enter`、`tab`、`up`、`backspace`、`ctrl+u`、`shift+tab`、`s`。
+键的写法：`esc`、`enter`、`tab`、`up`、`backspace`、`delete`、`ctrl+u`、`shift+tab`、`s`。
+
+`clear` 的几个键会一次写进去。多数程序是 `ctrl+k ctrl+u`（到了行头、行尾再按是接上隔壁一行）；CodeBuddy 一次读到挨着的几个控制键会当成文字，所以中间隔着退格。
 
 ## 代码
 
@@ -136,7 +138,7 @@ serve({
 |---|---|
 | `screen` | `input` 停在输入框（干活时也算，只要能打字）；`ask` 在问人；`terminal` 登录、设置页这类，要到终端操作；`starting` 还在启动；`unknown` 认不出 |
 | `noise` | 可以随便变的行（转圈、计时、上面的内容），每段 `[从, 到]`，含两头。kuaid 写键以前要有一次还作数的回答：别的行变过就不作数了 |
-| `busy` | 在不在干活：`yes`、`no`、`unknown` |
+| `busy` | 在不在干活：`yes`、`no`、`unknown`。被别的一屏盖住看不出的（见 `leave`）写 `unknown`，kuaid 照记录里这一轮写完没有算 |
 | `can_send` | 现在发话收不收 |
 | `draft` | 输入框里的字。`state`：`empty`；`text`，字放 `text`；`folded` 程序把贴进去的折成了一行摘要，摘要里写着几行的放 `lines`；`partial` 只看得见一部分；`unknown`。图片换成了记号的，几个写 `images` |
 | `progress` | 在干活时：干了几秒 `secs`，在做什么 `why`（`work`、`compact` 压缩对话） |
@@ -145,6 +147,8 @@ serve({
 | `panel`、`panels` | 开着的选项面板，见「[面板](#面板)」 |
 | `rebind` | 看得出换了对话（在程序里新开、恢复了别的）：马上重新 `locate` |
 | `above` | 提问比屏幕高，顶上滚出去了几行（最多 3000）：kuaid 把它们放进 `screen.over` 再问一次。带 `kept` 的是早先记下的，不用再对行数 |
+| `folded` | 屏幕矮，提问没画全，往回翻也没有（收起了几项、框在里面自己滚、底下几行没画）：`ask` 写 `dialog`，kuaid 把终端临时改高再问一次 |
+| `leave` | 只给人看的一屏（完整的对话记录、查找）盖着输入框，按哪个键退出来：发话、打断、换选项以前 kuaid 先按它。盖着几层的，一次写最上面那层的；`hint` 写是哪一层，各层要不一样 |
 | `ttl_ms` | 回答不是从屏幕上来的（问程序的服务）：屏幕没变，过这么多毫秒也再问一次 |
 | `hint` | `terminal` 时的原因，只在 `kuai api talk.inspect` 里看得到 |
 
@@ -175,23 +179,31 @@ serve({
 }
 ```
 
-- `mark`：按内容算的记号。内容没变就不变（光标挪了、指着另一项都不算），换了一个提问就变。
+- `mark`：按内容算的记号。内容没变就不变（光标挪了、指着另一项、窗口宽窄不同折行不同都不算），换了一个提问就变。
 - `kind`：
 
 | | 是什么 |
 |---|---|
 | `approve` | 要人批准：`title` 是工具，`detail` 是做什么，`body` 是全文（命令、对比） |
 | `question` | 程序问人，几选一或多选：`title` 是问的话，`detail` 是短标题 |
-| `plan` | 确认计划：`body` 是屏幕上的计划；全文另存成文件的，路径写进 `file` |
+| `plan` | 确认计划：`body` 是屏幕上的计划；全文另存成文件的，路径（完整的，或 `~/` 开头）写进 `file` |
 | `menu` | 程序的菜单：一列选项选一个。信任目录也用它 |
 | `dialog` | 别的样子的对话框：只出一个「关闭」，请人到终端操作 |
 
 - `complete`：要做的事和每个选项会放开什么都读全了。没读全的不出选项，请人到终端看。
-- `item`：问的是记录里哪一条（它的 `id`），各端照那一条画命令、对比。认不出不写。
-- `about`：要批准的是什么。`command` 运行命令（`body` 是命令）、`edit` 改文件、`web` 访问网址，别的不写。定时任务的自动回答照它和记录里的那一条判断，两样都没有的等人回答。
+- `item`：问的是记录里哪一条（它的 `id`），各端照那一条画命令、对比。不写的由 kuaid 照 `about` 和内容去找。同一条换了写法（窗口矮了，选项写得短）还算同一个提问。
+- `about`：要批准的是什么，别的不写。定时任务的自动回答照它和记录里的那一条判断，两样都没有的等人回答。
+
+| `about` | |
+|---|---|
+| `command` | 运行命令：`body` 是命令，程序照窗口宽度折开的接回一行 |
+| `edit` | 改文件：`detail` 第一行是文件。记录里要做完才写的，改动放进 `files`，写法同记录条目 `edit` 的 `files` |
+| `web` | 访问网址 |
+| `tool` | 调工具：`title` 是工具，MCP 的写 `mcp__<服务>__<工具>`；`body` 是参数，一行一个 |
+
 - `choices` 照屏幕上的先后。`id` 自己定；`key` 是按哪个键选它；`selected` 是指着的那一项；`checked` 勾上了；`hint` 是写在后面的说明；`current` 是现在用着的（`label` 里去掉打的勾、`(current)`）；`scope` 是「以后不再询问」放开到什么范围。
 - 选项的 `kind`：`allow` 允许、`session` 本会话不再询问、`always` 一直不再询问、`deny` 拒绝、`abort` 拒绝并停下、`cancel` 关掉、`other` 别的。`question`、`plan` 里另有 `text`（指着它能自己写，`label` 是已经写的字）和 `submit`（多选的「交」）。
-- 选项没有自己的键时写 `nav`：挪动的 `prev`、`next`，确认的 `confirm`，勾选的 `toggle`。
+- 有的选项没有自己的键，写 `nav`：挪动的 `prev`、`next`，确认的 `confirm`，勾选的 `toggle`。
 
 ```json AskView
 {
@@ -249,7 +261,7 @@ serve({
 
 ### 默认做法
 
-kuaid 每写一步都等屏幕上出现结果，最多 3 秒，等不到就停下、告诉用户。要认得出的：
+kuaid 每写一步都等屏幕上出现结果：屏幕动过以后又 3 秒没动、一直没动过的 15 秒，还不是要的样子就停下，告诉用户。发话、打断、换选项以前先照 `leave` 退到输入框。要认得出的：
 
 - **发话**：`screen` 是 `input`、`can_send`、`ask` 是 `none`。框里有字先照 `clear` 清掉，把话贴进去，等 `draft` 就是这句（空白不比；折成摘要的比行数），按回车，等 `draft` 变空。附的图片是把路径接在话后面贴进去：程序换成附件的，`images` 要对得上。
 - **打断**：`busy` 是 `yes` 时按 `keys`，等它不是。

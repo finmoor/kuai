@@ -1,0 +1,146 @@
+{
+  "about": "完整的对话记录底下有确认框在等：写着 dialog waiting",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "▝▜██████▀  Haiku 5.5 · API Usage Billing"
+      },
+      {
+        "text": " ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\sample\\s\\000000000000\\workfolder\\realcwd"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ 先说一句"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "                                                                                             06:08 AM claude-sonnet-5-6"
+      },
+      {
+        "text": "● 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Crunched for 0s · done 6:08 AM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Exited plan mode"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "                                                                                              06:09 AM claude-haiku-5-5"
+      },
+      {
+        "text": "● 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Churned for 0s · done 6:09 AM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ go2"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "                                                                                              06:09 AM claude-haiku-5-5"
+      },
+      {
+        "text": "● 慢慢说一段话，说完以后要批准一条命令。慢慢说一段话。"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Bash(echo hi > out3.txt)"
+      },
+      {
+        "text": "  ⎿  Waiting…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 120,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "  dialog waiting · Showing detailed transcript · ctrl+o to toggle · ? for shortcuts"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 26,
+    "rows": 30,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "df1db155d713589e",
+      "state": "present",
+      "title": "Showing detailed transcript"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着完整的对话记录",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        27
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

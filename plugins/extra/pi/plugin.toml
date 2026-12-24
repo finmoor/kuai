@@ -58,8 +58,8 @@ id = "screen"
 ranges = [{ since = "1.0.0" }]
 features = [
   { id = "view" },
-  # 这几样用默认做法：kuaid 照 view 的判断写键。Ctrl+U 一次清一行
-  { id = "act.send", by = "default", clear = "ctrl+u" },
+  # 这几样用默认做法：kuaid 照 view 的判断写键。Ctrl+K、Ctrl+U 清掉光标右边、左边，到了头再按是接上隔壁一行
+  { id = "act.send", by = "default", clear = "ctrl+k ctrl+u" },
   { id = "act.interrupt", by = "default", keys = ["esc"] },
   { id = "act.answer", by = "default" },
   # 换模型：/model 的面板里挪到那一项、回车；思考深度：Shift+Tab 轮着换，看状态行

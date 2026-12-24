@@ -14,7 +14,7 @@ use crate::sync::LockExt as _;
 
 /// 客户端敲了键、改了大小以后，这么久以内不改：他正在操作
 const HANDS: Duration = Duration::from_millis(1500);
-/// 改回去以后：输出停了这么久算重画好了；一直在输出的、一直没有输出的，各等这么久
+/// 改了大小以后：输出停了这么久算重画好了；一直在输出的、一直没有输出的，各等这么久
 const DRAWN: Duration = Duration::from_millis(60);
 const DRAWING: Duration = Duration::from_millis(600);
 const SILENT: Duration = Duration::from_millis(200);
@@ -27,14 +27,14 @@ pub(super) struct Tall {
     base: Size,
     /// 哪一次改的
     turn: u64,
-    /// 改了大小以后最近一次输出
-    heard: Option<Moment>,
 }
 
-impl Tall {
-    pub(super) fn heard(&mut self) {
-        self.heard = Some(Moment::now());
-    }
+/// 大小最近一次是什么时候变的，那以后程序最近一次输出。
+pub(super) struct Sized {
+    at: Moment,
+    pub(super) heard: Option<Moment>,
+    /// 照新的大小画好了：之后的输出是别的
+    drawn: bool,
 }
 
 /// 没改成高的。
@@ -58,8 +58,36 @@ impl State {
         (self.tall.as_ref()).map_or(self.screen.size(), |tall| tall.base)
     }
 
+    /// 这么久以内有人在客户端里敲过键
+    fn handled(&self, within: Duration) -> bool {
+        self.touched.is_some_and(|at| at.elapsed() < within)
+    }
+
     fn turn(&self, turn: u64) -> Option<&Tall> {
         self.tall.as_ref().filter(|tall| tall.turn == turn)
+    }
+
+    /// 屏幕改成 `size`；程序那头由调用的改。
+    pub(super) fn set_size(&mut self, size: Size, now: Moment) {
+        self.screen.resize(size);
+        self.activity.resized(&self.screen, now);
+        self.sized = Some(Sized {
+            at: now,
+            heard: None,
+            drawn: false,
+        });
+    }
+
+    /// 程序照现在的大小画好了：刚变过大小，屏幕上是原来那一屏裁剩下的。
+    pub(super) fn drawn(&mut self) -> bool {
+        let Some(sized) = &mut self.sized else {
+            return true;
+        };
+        sized.drawn |= match sized.heard {
+            Some(at) => at.elapsed() >= DRAWN || sized.at.elapsed() >= DRAWING,
+            None => sized.at.elapsed() >= SILENT,
+        };
+        sized.drawn
     }
 }
 
@@ -72,19 +100,14 @@ impl Session {
         if self.asleep.is_some() || self.ssh.is_some() || state.exit.is_some() {
             return Err(Unstretched::Never);
         }
-        let hands = !asked && state.touched.is_some_and(|at| at.elapsed() < HANDS);
-        if hands || state.tall.is_some() {
+        if !asked && state.handled(HANDS) || state.tall.is_some() {
             return Err(Unstretched::Busy);
         }
         if base.rows >= rows {
             return Err(Unstretched::Never);
         }
         let turn = TURNS.fetch_add(1, Ordering::Relaxed);
-        state.tall = Some(Tall {
-            base,
-            turn,
-            heard: None,
-        });
+        state.tall = Some(Tall { base, turn });
         self.set_size(&mut state, Size { rows, ..base });
         Ok(Stretch {
             session: self,
@@ -99,13 +122,12 @@ impl Session {
         let Ok(tall) = self.stretch(rows + 1, false) else {
             return;
         };
-        let start = Instant::now();
-        while tall.holds()
-            && tall.quiet().is_none_or(|quiet| quiet < DRAWN)
-            && start.elapsed() < REDRAW
-        {
-            std::thread::sleep(Duration::from_millis(15));
-        }
+        tall.drawn();
+    }
+
+    /// 这么久以内有人在客户端里敲过键、改过大小
+    pub(crate) fn handled(&self, within: Duration) -> bool {
+        self.state.locked().handled(within)
     }
 
     /// 正高着的马上改回去。
@@ -119,8 +141,7 @@ impl Session {
 
     fn set_size(&self, state: &mut State, size: Size) {
         if state.screen.size() != size {
-            state.screen.resize(size);
-            state.activity.resized(&state.screen, Moment::now());
+            state.set_size(size, Moment::now());
             self.backend.resize(size);
         }
     }
@@ -137,21 +158,27 @@ impl Stretch<'_> {
         let mut state = self.session.state.locked();
         let cols = state.screen.size().cols;
         if state.turn(self.turn).is_some() {
-            self.resize(&mut state, Size { cols, rows });
+            self.session.set_size(&mut state, Size { cols, rows });
         }
     }
 
     /// 改了大小以后，最近一次输出到现在多久了；还没有输出是 None。
     pub(crate) fn quiet(&self) -> Option<Duration> {
         let state = self.session.state.locked();
-        state.turn(self.turn)?.heard.map(|at| at.elapsed())
+        state.turn(self.turn)?;
+        (state.sized.as_ref()?.heard).map(|at| at.elapsed())
     }
 
-    fn resize(&self, state: &mut State, size: Size) {
-        if let Some(tall) = state.tall.as_mut() {
-            tall.heard = None;
+    /// 等程序照新的大小画好（最多 [`REDRAW`]）。
+    pub(crate) fn drawn(&self) {
+        let start = Instant::now();
+        while self.holds()
+            && self.quiet().is_none_or(|quiet| quiet < DRAWN)
+            && start.elapsed() < REDRAW
+        {
+            std::thread::sleep(Duration::from_millis(15));
         }
-        self.session.set_size(state, size);
+        self.session.state.locked().drawn();
     }
 }
 
@@ -162,21 +189,16 @@ impl Drop for Stretch<'_> {
             let Some(base) = state.turn(self.turn).map(|tall| tall.base) else {
                 return;
             };
-            self.resize(&mut state, base);
+            self.session.set_size(&mut state, base);
         }
         // 等程序照原来的大小画好：客户端看不到中间的样子
-        let start = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(15));
             let mut state = self.session.state.locked();
-            let Some(tall) = state.turn(self.turn) else {
+            if state.turn(self.turn).is_none() {
                 return;
-            };
-            let drawn = match tall.heard {
-                Some(at) => at.elapsed() >= DRAWN,
-                None => start.elapsed() >= SILENT,
-            };
-            if drawn || start.elapsed() >= DRAWING {
+            }
+            if state.drawn() {
                 state.tall = None;
                 catch_up(&mut state);
                 return;

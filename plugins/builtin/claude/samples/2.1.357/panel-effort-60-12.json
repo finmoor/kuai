@@ -1,0 +1,91 @@
+{
+  "about": "60 列、12 行的 /effort：提示行没画出来",
+  "screen": {
+    "alt": true,
+    "cols": 60,
+    "cursor": {
+      "col": 59,
+      "row": 11,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "  ⎿  Kept model as Haiku 5.5"
+      },
+      {
+        "text": "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+        "wraps": true
+      },
+      {
+        "text": "  Effort"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "         Faster                             Smarter"
+      },
+      {
+        "text": "         ──────────▲───────────────────────────────"
+      },
+      {
+        "text": "         low     medium     high     xhigh      max"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "                       Ultracode  off"
+      },
+      {
+        "text": "                       tab to toggle                       ↓"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 89,
+    "rows": 12,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "710dcf60cc98a118",
+      "state": "present",
+      "title": "Effort"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "folded": true,
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        1
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

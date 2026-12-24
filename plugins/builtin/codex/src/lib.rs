@@ -7,6 +7,7 @@
 //! - [`search`]：在存着的全部对话里搜字
 //! - [`launch`]：启动、恢复的参数表
 //! - [`view`]：认画面
+//! - [`original`]：批准框里要做的事的原文，在记录里找
 //! - [`oneshot`]：问一句、答一句
 //!
 //! 往终端里写的动作用 kuaid 的默认做法（清单里声明）。
@@ -15,6 +16,7 @@ pub mod config;
 pub mod launch;
 pub mod locate;
 pub mod oneshot;
+mod original;
 pub mod probe;
 pub mod records;
 pub mod search;
@@ -60,6 +62,7 @@ pub struct Codex {
     scan: Mutex<locate::Scan>,
     books: records::Books,
     watches: fr_plugin::watch::Watches,
+    originals: original::Originals,
 }
 
 impl Codex {
@@ -112,6 +115,7 @@ impl Agent for Codex {
         if (sessions.get(&close.at.session)).is_some_and(|open| open.open.at.run == close.at.run) {
             sessions.remove(&close.at.session);
             self.watches.drop(&close.at.session);
+            self.originals.forget(&close.at.session);
         }
     }
 
@@ -273,7 +277,12 @@ impl Agent for Codex {
     }
 
     fn view(&self, ask: ViewAsk) -> Reply<View> {
-        Ok(view::view(&ask.screen))
+        let mut view = view::view(&ask.screen);
+        let session = &ask.at.session;
+        let path =
+            (self.sessions().get(session)).and_then(|open| open.claim.as_ref()?.path.clone());
+        (self.originals).fill(session, path.as_deref(), ask.screen.cols, &mut view);
+        Ok(view)
     }
 }
 

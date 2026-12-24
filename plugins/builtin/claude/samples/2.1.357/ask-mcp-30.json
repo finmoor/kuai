@@ -1,0 +1,171 @@
+{
+  "about": "30 列：批准调 MCP 工具，顶上的工具名截短了，底下有全名",
+  "screen": {
+    "alt": true,
+    "cols": 30,
+    "cursor": {
+      "col": 1,
+      "row": 1,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "  Calling fake…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "──────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": " Tool use"
+      },
+      {
+        "text": " fake — Delete Rows To… (MCP)"
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        "wraps": true
+      },
+      {
+        "text": " table: \"users\""
+      },
+      {
+        "text": " where: \"id > 3\""
+      },
+      {
+        "text": " nested:"
+      },
+      {
+        "text": "   │ { a: [1, 2, { b: \"x"
+      },
+      {
+        "text": "   │ y\" }], c: null }"
+      },
+      {
+        "text": " text:"
+      },
+      {
+        "text": "   │ line one"
+      },
+      {
+        "text": "   │ line two"
+      },
+      {
+        "text": "   │ line three"
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        "wraps": true
+      },
+      {
+        "text": " About the fake — Delete Row…"
+      },
+      {
+        "text": " │ Delete rows of a table"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " │ This tool: fake — Delete"
+      },
+      {
+        "text": " │ Rows"
+      },
+      {
+        "text": " Do you want to proceed?"
+      },
+      {
+        "text": " ❯ 1. Yes"
+      },
+      {
+        "text": "   2. Yes, and don't ask"
+      },
+      {
+        "text": "      again for this tool in"
+      },
+      {
+        "text": "      this project"
+      },
+      {
+        "text": "   3. No"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " tab to amend · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 43,
+    "rows": 30,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "about": "tool",
+      "body": [
+        "table: \"users\"",
+        "where: \"id > 3\"",
+        "nested:",
+        "  │ { a: [1, 2, { b: \"x",
+        "  │ y\" }], c: null }",
+        "text:",
+        "  │ line one",
+        "  │ line two",
+        "  │ line three"
+      ],
+      "choices": [
+        {
+          "id": "allow",
+          "key": "1",
+          "kind": "allow",
+          "label": "Yes",
+          "selected": true
+        },
+        {
+          "id": "always",
+          "key": "2",
+          "kind": "always",
+          "label": "Yes, and don't ask again for this tool in this project",
+          "scope": "this tool in this project"
+        },
+        {
+          "id": "deny",
+          "key": "3",
+          "kind": "deny",
+          "label": "No"
+        }
+      ],
+      "complete": true,
+      "kind": "approve",
+      "mark": "52fd20cb3715c45d",
+      "state": "present",
+      "title": "mcp__fake__Delete Rows"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        2
+      ]
+    ],
+    "screen": "ask",
+    "status": {}
+  }
+}

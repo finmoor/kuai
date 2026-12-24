@@ -264,7 +264,9 @@ impl Agent for Claude {
             let screens = self.screens.lock().unwrap_or_else(|e| e.into_inner());
             let found = (screens.get(&ask.at.session))
                 .and_then(|seen| plans::find(&view.ask.file, &seen.dir, &seen.cwd));
-            view.ask.file = found.map_or_else(String::new, |file| file.to_string_lossy().into());
+            if let Some(file) = found {
+                view.ask.file = file.to_string_lossy().into();
+            }
         }
         Ok(view)
     }

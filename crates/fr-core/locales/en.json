@@ -5996,5 +5996,8 @@
   "重新启动": "Restart",
   "程序正在运行": "The program is running",
   "权限模式": "Permission mode",
-  "按预设": "Set by preset"
+  "按预设": "Set by preset",
+  "访问 {url}": "Open {url}",
+  "调用 {name}": "Call {name}",
+  "选项已变化，请重新选择": "The options have changed. Choose again."
 }

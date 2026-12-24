@@ -1,0 +1,144 @@
+{
+  "about": "45 列的 /effort：只写一档，左右各一个箭头",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 44,
+      "row": 19,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ ask me more"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● Declined to answer Claude's questions:"
+      },
+      {
+        "text": "  ⎿  · Which checks should run? (Lint / Types",
+        "wraps": true
+      },
+      {
+        "text": "     / Tests)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /model"
+      },
+      {
+        "text": "  ⎿  Kept model as Haiku 5.5"
+      },
+      {
+        "text": "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+        "wraps": true
+      },
+      {
+        "text": "  Effort"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "                  ‹ medium ›"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "                Ultracode  off"
+      },
+      {
+        "text": "                tab to toggle"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ←/→ to adjust · s to use this session"
+      },
+      {
+        "text": "  only · enter to save · esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 90,
+    "rows": 20,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "710dcf60cc98a118",
+      "state": "present",
+      "title": "Effort"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        8
+      ]
+    ],
+    "panel": {
+      "apply": "s",
+      "id": "effort",
+      "next": "right",
+      "options": [
+        {
+          "id": "low",
+          "label": "low"
+        },
+        {
+          "id": "medium",
+          "label": "medium",
+          "pointed": true
+        },
+        {
+          "id": "high",
+          "label": "high"
+        },
+        {
+          "id": "xhigh",
+          "label": "xhigh"
+        },
+        {
+          "id": "max",
+          "label": "max"
+        }
+      ],
+      "prev": "left"
+    },
+    "screen": "terminal",
+    "status": {}
+  }
+}
