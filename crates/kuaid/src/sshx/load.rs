@@ -9,13 +9,14 @@ use std::io::{BufRead as _, BufReader};
 use std::process::Stdio;
 
 use anyhow::{Context as _, Result, anyhow};
-use fr_core::exec::{Killer, Tree};
+use fr_core::exec::Tree;
 use fr_core::i18n::tr;
 use fr_core::ssh;
 use fr_core::system::SystemInfo;
 
 use super::answers;
 use super::sftp::Dial;
+use crate::dial::Abort;
 use crate::system::gpu;
 use crate::system::text::{Extra, Lines, Reader};
 
@@ -64,12 +65,12 @@ fn script(top: bool) -> String {
     .concat()
 }
 
-/// 盯着主机 `host`，直到 ssh 结束：每一轮交给 `each`。`top`：连同占用最多的进程。`spawned`：ssh 起来
-/// 了，拿去登记（取消时结束它）。返回主机报不报得出（不是 Linux 的是假）；连不上是错误。
+/// 盯着主机 `host`，直到 ssh 结束、`abort` 叫停：每一轮交给 `each`。`top`：连同占用最多的进程。返回主机
+/// 报不报得出（不是 Linux 的是假）；连不上是错误。
 pub fn watch(
     dial: &Dial,
     (host, top): (&str, bool),
-    spawned: &dyn Fn(Killer),
+    abort: &Abort,
     each: &mut dyn FnMut(SystemInfo),
 ) -> Result<bool> {
     let (mut cmd, tags) = super::command(dial, (host, &script(top)), true)?;
@@ -95,7 +96,7 @@ pub fn watch(
             return Err(err);
         }
     };
-    spawned(tree.killer());
+    abort.hold(tree.killer());
     let (mut lines, mut reader) = (Lines::default(), Reader::default());
     let (mut seen, mut supported, mut primed) = (false, true, false);
     if let Some(stdout) = pipes.stdout {

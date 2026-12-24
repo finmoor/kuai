@@ -191,11 +191,36 @@ pub(crate) fn comment_of(line: &str) -> String {
 }
 
 fn read_lines(path: &Path) -> Result<Vec<String>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text.lines().map(str::to_string).collect()),
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(decode(&bytes).lines().map(str::to_string).collect()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(err) => Err(err).with_context(|| tf!("无法读取 {path}", path = path.display())),
     }
+}
+
+/// `authorized_keys` 不一定都是 UTF-8（注释里 GBK 的中文名）：认不出的字节记成这一段里的字，[`encode`]
+/// 写回时照原样还原，别的行不会因为加、删一行就改了样。
+const BYTES: u32 = 0x10_FF00;
+
+pub fn decode(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        let odd = chunk.invalid().iter();
+        text.extend(odd.filter_map(|byte| char::from_u32(BYTES + u32::from(*byte))));
+    }
+    text
+}
+
+pub fn encode(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        match (u32::from(c).checked_sub(BYTES)).and_then(|byte| u8::try_from(byte).ok()) {
+            Some(byte) => bytes.push(byte),
+            None => bytes.extend(c.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    }
+    bytes
 }
 
 /// 整份写回。Linux 上先写临时文件再改名（sshd 不会读到写了一半的）；Windows 上照写原文件，留着它的
@@ -216,7 +241,7 @@ fn write_lines(path: &Path, lines: &[String]) -> Result<()> {
             let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
         }
         let tmp = path.with_extension("kuai-tmp");
-        std::fs::write(&tmp, text).with_context(failed)?;
+        std::fs::write(&tmp, encode(&text)).with_context(failed)?;
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
         std::fs::rename(&tmp, path).with_context(failed)
     }
@@ -231,7 +256,7 @@ fn write_lines(path: &Path, lines: &[String]) -> Result<()> {
             true => text.replace('\n', "\r\n"),
             false => text,
         };
-        std::fs::write(path, text).with_context(failed)
+        std::fs::write(path, encode(&text)).with_context(failed)
     }
 }
 
@@ -1139,6 +1164,18 @@ mod tests {
             forward_options(&["10.0.0.2:22".into()], false),
             "restrict,port-forwarding,permitopen=\"10.0.0.2:22\""
         );
+    }
+
+    #[test]
+    fn 不是_utf_8_的行写回去一个字节不变() {
+        let mine = b"ssh-ed25519 AAAAmine \xd5\xc5\xc8\xfd@pc\nssh-rsa AAAAb \xe5\xbc\xa0\n";
+        let text = decode(mine);
+        assert_eq!(text.lines().count(), 2);
+        assert_eq!(key_of(&text).as_deref(), Some("ssh-ed25519 AAAAmine"));
+        assert_eq!(encode(&text), mine);
+        let plain = "ssh-ed25519 AAAA 张三 🙂\n";
+        assert_eq!(decode(plain.as_bytes()), plain);
+        assert_eq!(encode(plain), plain.as_bytes());
     }
 
     #[test]

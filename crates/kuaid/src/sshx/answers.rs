@@ -6,14 +6,19 @@
 //!
 //! 没保存密码的主机：客户端输入过（弹框里答的、随请求带来的）、登录上了的那个留在内存里（[`TYPED`]），
 //! 它连着的期间再连这台主机（再开终端、开「文件」）不再问。
+//!
+//! `~/.ssh/config` 里给主机写了跳板机的，替它转接的 ssh 是它自己起的，带着同一个标记来问：存着的只答
+//! 这台自己问的（[`direct`]），跳板机问的照它的名字问人，不把这台的密码发给它。
 
 use crate::sync::LockExt as _;
 use std::collections::HashMap;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
-use fr_core::askpass::{PromptKind, prompt_kind};
+use fr_core::askpass::{PromptKind, host_key_prompt, prompt_kind};
 use fr_core::secrets::SecretRef;
+use fr_core::ssh::{self, Target};
 
 /// 标记的开头：和客户端连接的标记（`c<连接号>`）分开
 const PREFIX: &str = "ssh-";
@@ -28,21 +33,170 @@ struct Entry {
     secret: Option<String>,
     /// 存的是哪一种
     kind: PromptKind,
-    used: bool,
+    /// 用存着的答过几次
+    used: u8,
     /// 存着的答不了时问不问客户端（客户端在后台自己重连时不问，直接失败）
     ask: bool,
     /// 客户端这次答的密码、口令：登录上了才记下（见 [`confirm`]）
     typed: Option<String>,
-    /// 已经问过客户端哪几种（密码、口令）：同一种再问就是上次答错了
-    asked: Vec<PromptKind>,
+    /// 已经问过客户端哪几种（密码、口令）、各是谁问的：同样的再问就是上次答错了
+    asked: Vec<(PromptKind, Who)>,
     /// 撤掉了（ssh 结束了）：还在取密码的不等了
     stopped: Arc<AtomicBool>,
+    /// 这个 ssh 自己照 `~/.ssh/config` 去连的目标；怎么连由 kuaid 给的没有
+    direct: Option<Arc<Direct>>,
 }
 
 impl Drop for Entry {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
     }
+}
+
+/// 是谁在问。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Who {
+    /// 要连的这台
+    Own,
+    /// 配置里的跳板机：`用户@主机`
+    Jump(String),
+    /// 解的是另一把私钥：它的文件名
+    Key(String),
+    /// 看不出来
+    Unknown,
+}
+
+/// 照 `~/.ssh/config` 去连的目标，配置里带不带跳板机：问到了才看。
+struct Direct {
+    destination: String,
+    /// 给它指定的私钥文件
+    key: Option<String>,
+    own: OnceLock<Option<Own>>,
+}
+
+/// 配置里带跳板机的目标，它自己问话时写的名字、用的私钥。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Own {
+    user: String,
+    host: String,
+    /// 私钥的文件名：指定了的只有它，不然是配置里的（没配是 ssh 默认的那几个）
+    keys: Vec<String>,
+    /// 有一台跳板机和它同名（都是 `root@localhost` 这样）：看提示分不出是谁
+    alike: bool,
+}
+
+/// 提示里写着是谁问的：`(用户@主机) …`、`用户@主机's password:`。8.5 以前的 OpenSSH 转述服务器的问话时
+/// 不写。
+fn speaker(prompt: &str) -> Option<(&str, &str)> {
+    let prompt = prompt.trim();
+    let who = match prompt.strip_prefix('(') {
+        Some(rest) => rest.split_once(')')?.0,
+        None => prompt.strip_suffix("'s password:")?,
+    };
+    who.rsplit_once('@')
+}
+
+/// ssh 解私钥时问的那一句里，私钥的文件名。
+fn key_name(prompt: &str) -> Option<&str> {
+    let path = (prompt.trim_start()).strip_prefix("Enter passphrase for key '")?;
+    Some(file_name(&path[..path.rfind('\'')?]))
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+impl Own {
+    /// `config_of` 给出一个目标的 `ssh -G`。没配跳板机的是 None。
+    fn read(
+        (destination, key): (&str, Option<&str>),
+        config_of: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<Own> {
+        let config = config_of(destination).filter(|config| super::route::proxied(config))?;
+        let keys = match key {
+            Some(key) => vec![file_name(key).to_string()],
+            None => (config.lines())
+                .filter_map(|line| line.strip_prefix("identityfile "))
+                .map(|path| file_name(path.trim()).to_string())
+                .collect(),
+        };
+        let mut own = Own {
+            user: field(&config, "user")?.to_string(),
+            host: shown_host(&config)?.to_string(),
+            keys,
+            alike: false,
+        };
+        // 跳板机自己也可能配着跳板机，一台台看过去
+        let mut next = vec![config];
+        for _ in 0..8 {
+            let Some(config) = next.pop() else { break };
+            for jump in (field(&config, "proxyjump").unwrap_or_default()).split(',') {
+                let to = Target::parse(jump);
+                if to.host.is_empty() || to.host == "none" {
+                    continue;
+                }
+                let Some(config) = config_of(&ssh::with_user(&to.host, &to.user)) else {
+                    continue;
+                };
+                own.alike |= field(&config, "user").is_some_and(|user| own.user == user)
+                    && shown_host(&config).is_some_and(|host| own.host.eq_ignore_ascii_case(host));
+                next.push(config);
+            }
+        }
+        Some(own)
+    }
+
+    /// `prompt` 是谁问的。
+    fn who(&self, prompt: &str) -> Who {
+        if let Some(key) = host_key_prompt(prompt) {
+            let host = key.host.trim_start_matches('[');
+            let host = host.split_once("]:").map_or(host, |(host, _)| host);
+            return match self.host.eq_ignore_ascii_case(host) {
+                true => Who::Own,
+                false => Who::Unknown,
+            };
+        }
+        // 口令只在这台电脑上解私钥用，不发给谁：文件名对得上就算
+        if let Some(name) = key_name(prompt) {
+            return match self.keys.iter().any(|key| key.eq_ignore_ascii_case(name)) {
+                true => Who::Own,
+                false => Who::Key(name.to_string()),
+            };
+        }
+        let Some((user, host)) = speaker(prompt) else {
+            return Who::Unknown;
+        };
+        // 旧版 ssh 把用户名截到 30 个字
+        let cut: String = self.user.chars().take(30).collect();
+        let named = user == self.user || user == cut;
+        match named && self.host.eq_ignore_ascii_case(host) {
+            true if self.alike => Who::Unknown,
+            true => Who::Own,
+            false => Who::Jump(format!("{user}@{host}")),
+        }
+    }
+}
+
+/// `ssh -G` 输出里的一项。
+fn field<'a>(config: &'a str, name: &str) -> Option<&'a str> {
+    (config.lines()).find_map(|line| Some(line.strip_prefix(name)?.strip_prefix(' ')?.trim()))
+}
+
+/// ssh 在提示里写的主机名：设了 HostKeyAlias 的是它，不然是地址。
+fn shown_host(config: &str) -> Option<&str> {
+    (field(config, "hostkeyalias").filter(|alias| *alias != "none"))
+        .or_else(|| field(config, "hostname"))
+}
+
+/// `ssh -G`：照这台的 ssh 配置解析一个目标。
+fn config_of(destination: &str) -> Option<String> {
+    let mut cmd = Command::new(ssh::program());
+    cmd.args(["-G", "--", destination])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    ssh::no_window(&mut cmd);
+    let out = cmd.output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 static ENTRIES: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Mutex::default);
@@ -117,8 +271,10 @@ pub struct Asked {
     pub conn: u64,
     /// 引起这次连接的请求的编号；不知道是 0
     pub request: u64,
-    /// 登录哪台主机时问的；客户端自己的 git 问的是空的
+    /// 登录哪台主机时问的；客户端自己的 git 问的、`~/.ssh/config` 里的跳板机问的是空的
     pub host: String,
+    /// 是 `~/.ssh/config` 里的跳板机问的：`用户@主机`
+    pub jump: String,
     /// 这一种（密码、口令）已经答过一次：上次的不对
     pub retry: bool,
 }
@@ -129,6 +285,7 @@ impl Asked {
             conn,
             request,
             host: host.to_string(),
+            jump: String::new(),
             retry,
         }
     }
@@ -169,20 +326,49 @@ pub fn register_for(
             true => PromptKind::Password,
             false => PromptKind::Passphrase,
         },
-        used: false,
+        used: 0,
         ask,
         typed: None,
         asked: Vec::new(),
         stopped: Arc::default(),
+        direct: None,
     };
     ENTRIES.locked().insert(tag.clone(), entry);
     tag
 }
 
+/// 带着标记 `tag` 的 ssh 自己照 `~/.ssh/config` 去连 `destination`（没给它 `ProxyCommand`；`key` 是给它
+/// 指定的私钥文件）：配置里可能写着跳板机，那台问的话也会带着这个标记。
+pub fn direct(tag: &str, destination: &str, key: Option<&str>) {
+    if let Some(entry) = ENTRIES.locked().get_mut(tag) {
+        entry.direct = Some(Arc::new(Direct {
+            destination: destination.to_string(),
+            key: key.map(str::to_string),
+            own: OnceLock::new(),
+        }));
+    }
+}
+
+/// 带着标记 `tag` 的 ssh 问的 `prompt` 是谁问的，`~/.ssh/config` 里给它配了跳板机没有（没配的总是它
+/// 自己）。第一次要起 `ssh -G`，不能拿着 [`ENTRIES`] 的锁。
+fn asker(tag: &str, prompt: &str) -> (Who, bool) {
+    let direct = (ENTRIES.locked().get(tag)).and_then(|entry| entry.direct.clone());
+    let own = (direct.as_ref()).and_then(|direct| {
+        let to = (direct.destination.as_str(), direct.key.as_deref());
+        (direct.own.get_or_init(|| Own::read(to, &config_of))).as_ref()
+    });
+    match own {
+        Some(own) => (own.who(prompt), true),
+        None => (Who::Own, false),
+    }
+}
+
 /// 客户端回答了带着标记 `tag` 的 ssh 问的 `prompt`：问的正是这台主机登录要的那一种，先记在标记上。
 pub fn answered(tag: &str, prompt: &str, answer: &str) {
+    let (who, _) = asker(tag, prompt);
     let mut entries = ENTRIES.locked();
     if let Some(entry) = entries.get_mut(tag)
+        && who == Who::Own
         && asks_for(entry.kind, prompt)
     {
         entry.typed = Some(answer.to_string());
@@ -214,7 +400,7 @@ pub fn confirm(tags: &[String]) {
         let Some(entry) = entries.get_mut(tag) else {
             continue;
         };
-        let used = (entry.secret.clone()).filter(|secret| entry.used && !is_ref(secret));
+        let used = (entry.secret.clone()).filter(|secret| entry.used > 0 && !is_ref(secret));
         if let Some(answer) = entry.typed.take().or(used) {
             typed.insert((entry.conn, entry.host.clone()), answer);
         }
@@ -230,7 +416,7 @@ pub fn reject(tags: &[String]) {
             continue;
         };
         let key = (entry.conn, entry.host.clone());
-        if entry.used && entry.secret.is_some() && typed.get(&key) == entry.secret.as_ref() {
+        if entry.used > 0 && entry.secret.is_some() && typed.get(&key) == entry.secret.as_ref() {
             typed.remove(&key);
         }
     }
@@ -253,7 +439,7 @@ pub fn used(tags: &[String]) -> Vec<String> {
     let entries = ENTRIES.locked();
     (tags.iter())
         .filter_map(|tag| entries.get(tag))
-        .filter(|entry| entry.used && entry.secret.is_some())
+        .filter(|entry| entry.used > 0 && entry.secret.is_some())
         .map(|entry| entry.host.clone())
         .collect()
 }
@@ -288,12 +474,20 @@ pub fn reply(tag: &str, prompt: &str) -> Option<Reply> {
             false => Reply::Refuse,
         });
     }
+    let (who, jumps) = asker(tag, prompt);
     let mut entries = ENTRIES.locked();
     let entry = entries.get_mut(tag)?;
-    let fits = !entry.used && asks_for(entry.kind, prompt);
-    match (fits, entry.secret.clone()) {
+    let fits = who == Who::Own && asks_for(entry.kind, prompt);
+    // 配置里的跳板机和它用同一把私钥时各解一遍：没存的，人答过的那个接着用
+    let twice = jumps && entry.kind == PromptKind::Passphrase;
+    let (secret, left) = match (&entry.secret, &entry.typed) {
+        (Some(secret), _) => (Some(secret), entry.used < if twice { 2 } else { 1 }),
+        (None, Some(typed)) => (Some(typed), twice && entry.used < 1),
+        (None, None) => (None, false),
+    };
+    match (fits && left, secret.cloned()) {
         (true, Some(secret)) => {
-            entry.used = true;
+            entry.used += 1;
             Some(match SecretRef::read(&secret) {
                 Some(from) => Reply::Fetch {
                     from,
@@ -307,18 +501,24 @@ pub fn reply(tag: &str, prompt: &str) -> Option<Reply> {
             // 这一种自动答过、或者问过客户端了，ssh 还问：上次的不对。换一种认证方式时提示的写法会变
             // （先 `(u@h) Password:` 再 `u@h's password:`），按种类认。主机密钥、验证码不算
             let kind = prompt_kind(prompt);
-            let counted = kind != PromptKind::Other;
-            let retry =
-                counted && ((entry.used && entry.kind == kind) || entry.asked.contains(&kind));
-            if counted && !entry.asked.contains(&kind) {
-                entry.asked.push(kind);
+            let (own, seen) = (who == Who::Own, (kind, who));
+            let asked = entry.asked.contains(&seen);
+            let retry = match (kind, &seen.1) {
+                // 看不出是谁的：可能跳板机问过一遍，这台再问一遍
+                (PromptKind::Other, _) | (_, Who::Unknown) => false,
+                _ => asked || (own && entry.used > 0 && entry.kind == kind),
+            };
+            if kind != PromptKind::Other && !asked {
+                entry.asked.push(seen.clone());
             }
-            Some(Reply::Ask(Asked::new(
-                entry.conn,
-                entry.request,
-                &entry.host,
-                retry,
-            )))
+            let host = if own { entry.host.as_str() } else { "" };
+            Some(Reply::Ask(Asked {
+                jump: match seen.1 {
+                    Who::Jump(name) => name,
+                    _ => String::new(),
+                },
+                ..Asked::new(entry.conn, entry.request, host, retry)
+            }))
         }
         _ => Some(Reply::Refuse),
     }
@@ -396,6 +596,188 @@ mod tests {
             Some(Reply::Saved("pw".into()))
         );
         assert_eq!(reply(&silent, "u@h's password: "), Some(Reply::Refuse));
+    }
+
+    /// `~/.ssh/config` 里 `web` 经 `bastion` 连，`bastion` 再经 `outer`；`vm` 和它的跳板机同名。
+    fn sample_config(destination: &str) -> Option<String> {
+        let keys = "identityfile ~/.ssh/id_ed25519\nidentityfile ~/.ssh/id_rsa";
+        Some(match destination {
+            "web" => format!("user dba\nhostname 10.0.0.8\nport 22\n{keys}\nproxyjump bastion"),
+            "bastion" => format!("user ops\nhostname bastion.example\n{keys}\nproxyjump outer"),
+            "outer" => format!("user dba\nhostname outer.example\n{keys}\nproxyjump none"),
+            "named" => {
+                format!("user dba\nhostname 10.0.0.9\nhostkeyalias db\nproxycommand x\n{keys}")
+            }
+            "vm" => format!("user root\nhostname localhost\nport 2202\n{keys}\nproxyjump vm0:2201"),
+            "vm0" => format!("user root\nhostname LOCALHOST\n{keys}\nproxyjump bastion"),
+            _ => format!("user dba\nhostname {destination}\n{keys}"),
+        })
+    }
+
+    fn own(destination: &str, key: Option<&str>) -> Option<Own> {
+        Own::read((destination, key), &sample_config)
+    }
+
+    #[test]
+    fn 看提示认出是谁问的() {
+        assert_eq!(own("plain.example", None), None);
+        let web = own("web", None).unwrap();
+        assert!(!web.alike);
+        for (prompt, who) in [
+            ("dba@10.0.0.8's password: ", Who::Own),
+            ("(dba@10.0.0.8) Password: ", Who::Own),
+            ("(dba@10.0.0.8) Verification code: ", Who::Own),
+            (
+                "ops@bastion.example's password: ",
+                Who::Jump("ops@bastion.example".into()),
+            ),
+            (
+                "(ops@bastion.example) dba@10.0.0.8's password: ",
+                Who::Jump("ops@bastion.example".into()),
+            ),
+            // 只差用户名、只差主机名，都不是它
+            (
+                "ops@10.0.0.8's password: ",
+                Who::Jump("ops@10.0.0.8".into()),
+            ),
+            // 旧版 ssh 转述服务器的问话，不写是谁
+            ("Password: ", Who::Unknown),
+            ("Enter passphrase for key '/home/u/.ssh/id_rsa': ", Who::Own),
+            (
+                r"Enter passphrase for key 'C:\\Users\\u/.ssh/id_ed25519': ",
+                Who::Own,
+            ),
+            (
+                "Enter passphrase for key '/home/u/.ssh/jump key': ",
+                Who::Key("jump key".into()),
+            ),
+        ] {
+            assert_eq!(web.who(prompt), who, "{prompt}");
+        }
+        // 指定了私钥的只认它
+        let keyed = own("web", Some(r"C:\keys\work")).unwrap();
+        let key = |name: &str| format!("Enter passphrase for key '/k/{name}': ");
+        assert_eq!(keyed.who(&key("work")), Who::Own);
+        assert_eq!(keyed.who(&key("id_rsa")), Who::Key("id_rsa".into()));
+        // 设了 HostKeyAlias 的，提示里写的是它；主机密钥带端口的去掉
+        let named = own("named", None).unwrap();
+        assert_eq!(named.who("dba@db's password: "), Who::Own);
+        let trust = |host: &str| {
+            format!(
+                "The authenticity of host '{host} (<no hostip for proxy command>)' can't be \
+                 established.\nED25519 key fingerprint is SHA256:abc.\nAre you sure you want to \
+                 continue connecting (yes/no/[fingerprint])? "
+            )
+        };
+        assert_eq!(named.who(&trust("[db]:2222")), Who::Own);
+        assert_eq!(named.who(&trust("bastion.example")), Who::Unknown);
+        // 和跳板机同名：分不出是谁
+        let vm = own("vm", None).unwrap();
+        assert!(vm.alike);
+        assert_eq!(vm.who("root@localhost's password: "), Who::Unknown);
+    }
+
+    /// 登记一个照配置去连 `destination` 的（配置见 [`sample_config`]）。
+    fn dialing(tag: &str, destination: &str) {
+        direct(tag, destination, None);
+        let entries = ENTRIES.locked();
+        let direct = entries[tag].direct.as_ref().unwrap();
+        direct.own.set(own(destination, None)).unwrap();
+    }
+
+    #[test]
+    fn 配置里的跳板机问的_不答目标的密码_照它的名字问人() {
+        let (jump, target) = (
+            "ops@bastion.example's password: ",
+            "(dba@10.0.0.8) Password: ",
+        );
+        let tag = register(71, "jumped", Some("pw".into()), true);
+        dialing(&tag, "web");
+        let from_jump = |retry: bool| {
+            Some(Reply::Ask(Asked {
+                jump: "ops@bastion.example".into(),
+                ..Asked::new(71, 0, "", retry)
+            }))
+        };
+        assert_eq!(reply(&tag, jump), from_jump(false));
+        // 人答的是跳板机的，不当成目标的记下
+        answered(&tag, jump, "bastion-pw");
+        confirm(std::slice::from_ref(&tag));
+        assert_eq!(known(71, "jumped", None), None);
+        // 换了写法再问：上次的不对
+        assert_eq!(
+            reply(&tag, "(ops@bastion.example) Password: "),
+            from_jump(true)
+        );
+        // 看不出是谁的：不答，也不说上次不对
+        for _ in 0..2 {
+            assert_eq!(
+                reply(&tag, "Password: "),
+                Some(Reply::Ask(Asked::new(71, 0, "", false)))
+            );
+        }
+        // 轮到目标自己问：存着的还在
+        assert_eq!(reply(&tag, target), Some(Reply::Saved("pw".into())));
+        assert_eq!(
+            reply(&tag, target),
+            Some(Reply::Ask(Asked::new(71, 0, "jumped", true)))
+        );
+        forget(&tag);
+        // 不许问人的：跳板机问的不答，目标问的照答
+        let quiet = register_with(72, "jumped", Some("pw".into()), true, false);
+        dialing(&quiet, "web");
+        assert_eq!(reply(&quiet, jump), Some(Reply::Refuse));
+        assert_eq!(reply(&quiet, target), Some(Reply::Saved("pw".into())));
+        forget(&quiet);
+        // 没存的：目标、跳板机各问各的，不互相算答错；答目标的才记下
+        let empty = register(73, "jumped", None, true);
+        dialing(&empty, "web");
+        assert!(matches!(reply(&empty, jump), Some(Reply::Ask(asked)) if !asked.retry));
+        answered(&empty, jump, "bastion-pw");
+        assert_eq!(
+            reply(&empty, target),
+            Some(Reply::Ask(Asked::new(73, 0, "jumped", false)))
+        );
+        answered(&empty, target, "pw2");
+        confirm(std::slice::from_ref(&empty));
+        assert_eq!(known(73, "jumped", None), Some("pw2".to_string()));
+        forget(&empty);
+        drop_conn(73);
+    }
+
+    #[test]
+    fn 配置里的跳板机用同一把私钥_口令各答一遍() {
+        let key = |name: &str| format!("Enter passphrase for key '/home/u/.ssh/{name}': ");
+        let tag = register(74, "keyed", Some("pp".into()), false);
+        dialing(&tag, "web");
+        let other = |retry: bool| Some(Reply::Ask(Asked::new(74, 0, "", retry)));
+        assert_eq!(reply(&tag, &key("jump")), other(false));
+        assert_eq!(reply(&tag, &key("jump")), other(true));
+        for _ in 0..2 {
+            assert_eq!(reply(&tag, &key("id_rsa")), Some(Reply::Saved("pp".into())));
+        }
+        assert_eq!(
+            reply(&tag, &key("id_rsa")),
+            Some(Reply::Ask(Asked::new(74, 0, "keyed", true)))
+        );
+        forget(&tag);
+        // 没存的：人答过一遍，第二遍接着用，不说口令错误
+        let typed = register(75, "keyed", None, false);
+        dialing(&typed, "web");
+        assert_eq!(
+            reply(&typed, &key("id_rsa")),
+            Some(Reply::Ask(Asked::new(75, 0, "keyed", false)))
+        );
+        answered(&typed, &key("id_rsa"), "pp");
+        assert_eq!(
+            reply(&typed, &key("id_rsa")),
+            Some(Reply::Saved("pp".into()))
+        );
+        assert_eq!(
+            reply(&typed, &key("id_rsa")),
+            Some(Reply::Ask(Asked::new(75, 0, "keyed", true)))
+        );
+        forget(&typed);
     }
 
     #[test]

@@ -189,6 +189,23 @@ pub fn bytes(name: &str, app_cursor: bool) -> Result<Vec<u8>> {
     Ok(text.into_bytes())
 }
 
+/// 按下 `name` 时终端报上来的几种写法：[`bytes`] 的，和程序让终端换了报法以后的（kitty 键盘协议、
+/// xterm 的 modifyOtherKeys）。
+pub fn reports(name: &str) -> Result<Vec<Vec<u8>>> {
+    let mut all = vec![bytes(name, false)?];
+    let press = parse(name)?;
+    let mut key = press.key.chars();
+    if (press.ctrl || press.alt)
+        && let (Some(key), None) = (key.next(), key.next())
+    {
+        let held = 1 + u8::from(press.shift) + 2 * u8::from(press.alt) + 4 * u8::from(press.ctrl);
+        let code = u32::from(key.to_ascii_lowercase());
+        all.push(format!("\x1b[{code};{held}u").into_bytes());
+        all.push(format!("\x1b[27;{held};{code}~").into_bytes());
+    }
+    Ok(all)
+}
+
 /// 滚一格滚轮报给要了鼠标的程序的字节（见 [`mouse_report`]）：上 64、下 65。
 pub fn wheel_report(
     up: bool,
@@ -308,6 +325,16 @@ mod tests {
             b"/root/.kuai/drop/a.png '/tmp/b c.txt' "
         );
         assert!(paste_paths(&[], true, false).is_empty());
+    }
+
+    #[test]
+    fn 终端换了报法的键也认得出() {
+        let of = |name: &str| reports(name).unwrap();
+        let plain: [&[u8]; 3] = [b"\x1d", b"\x1b[93;5u", b"\x1b[27;5;93~"];
+        assert_eq!(of("Ctrl+]"), plain);
+        assert_eq!(of("Alt+q")[1], b"\x1b[113;3u");
+        // 功能键只有一种写法
+        assert_eq!(of("F12"), [b"\x1b[24~"]);
     }
 
     #[test]

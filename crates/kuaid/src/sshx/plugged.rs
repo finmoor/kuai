@@ -8,18 +8,19 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, bail};
 use fr_core::connect;
 use fr_core::form::{self, Field, Kind, Values};
 use fr_core::i18n::tr;
 use fr_core::plugins::ConnectAsk;
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::secrets::SecretRef;
-use fr_core::store::{Connect, Forward, Host, Op, Store};
+use fr_core::store::{Connect, Host, Op, Store};
 use fr_core::tf;
 
 use super::sftp::Dial;
-use super::{Link, Plan, RUN_FLAG, forward, log_path, path_text, route, secrets, tunnel};
+use super::tunnel::{self, Detour};
+use super::{Link, Plan, RUN_FLAG, forward, log_path, path_text, route, secrets};
 use crate::conn::{Conn, Shared};
 use crate::native::connects::Dial as Plugged;
 
@@ -241,25 +242,36 @@ pub fn refs(shared: &Shared, store: &Store) -> BTreeMap<String, BTreeMap<String,
 
 /// 主机 `host` 怎么连：填的和 `dial` 里的密码合到一起，没填的用默认值，写成引用的现取。经跳板机的先把转发开好。
 pub fn ready(dial: &Dial, host: &Host) -> Result<Plugged> {
-    let (mut ready, forward) = prepare(dial, host)?;
-    if let Some(forward) = forward {
-        let name = (dial.store.host(&forward.host)).map_or(String::new(), |jump| jump.name.clone());
-        let opened = forward::tunnel(dial.clone(), forward);
-        let opened = opened.map_err(|err| match err.is::<ApiError>() {
-            true => err,
-            false => anyhow!(tf!(
+    let (mut ready, detour) = prepare(dial, host)?;
+    let Some(mut detour) = detour else {
+        return Ok(ready);
+    };
+    let jump = dial.store.host(&detour.forward.host);
+    let name = jump.map_or(String::new(), |jump| jump.name.clone());
+    for left in (0..forward::PORTS).rev() {
+        let err = match forward::tunnel(dial.clone(), detour.forward.clone()) {
+            Ok(tunnel) => {
+                ready.tunnel = Some(Arc::new(tunnel));
+                break;
+            }
+            Err(err) => err,
+        };
+        match ApiError::code_of(&err) {
+            // 挑好以后、ssh 听上以前被别的程序占走了：换一个
+            Some(ErrorCode::Conflict) if left > 0 => detour.pick(&mut ready)?,
+            Some(ErrorCode::Cancelled) => return Err(err),
+            _ => bail!(tf!(
                 "无法连接跳板机 {name}：{err}",
                 name = name,
                 err = format!("{err:#}")
             )),
-        })?;
-        ready.tunnel = Some(Arc::new(opened));
+        }
     }
     Ok(ready)
 }
 
 /// 同 [`ready`]，要的转发还没开。
-fn prepare(dial: &Dial, host: &Host) -> Result<(Plugged, Option<Forward>)> {
+fn prepare(dial: &Dial, host: &Host) -> Result<(Plugged, Option<Detour>)> {
     let connect = host.connect.clone().unwrap_or_default();
     let offer = dial.native.connect_offer(&connect)?;
     let mut values = connect.values;
@@ -277,8 +289,8 @@ fn prepare(dial: &Dial, host: &Host) -> Result<(Plugged, Option<Forward>)> {
         tunnel: None,
     };
     let jump = dial.store.resolve(host.clone()).jump;
-    let forward = tunnel::divert(dial, jump.as_deref(), &mut ready)?;
-    Ok((ready, forward))
+    let detour = tunnel::divert(dial, jump.as_deref(), &mut ready)?;
+    Ok((ready, detour))
 }
 
 /// `plugin.connect.test`：照正填着的试一次。没填的密码用主机存着的（地址没变才给）。
@@ -308,7 +320,7 @@ pub fn test(shared: &Shared, conn: &Conn, ask: ConnectAsk) -> Result<String> {
 ///
 /// 经跳板机的，转发也由那个程序起（见 [`tunnel::run`]）：插件算命令的时候还没开。
 pub fn terminal(dial: &Dial, host: &Host) -> Result<Plan> {
-    let (ready, forward) = prepare(dial, host)?;
+    let (ready, detour) = prepare(dial, host)?;
     let (open, plan) = dial.native.open_terminal(&ready)?;
     let log = log_path(&dial.run)?;
     let mut program = vec![
@@ -319,8 +331,8 @@ pub fn terminal(dial: &Dial, host: &Host) -> Result<Plan> {
     program.extend(plan.argv);
     let mut env: Vec<(String, String)> = plan.env.into_iter().collect();
     let (mut hops, mut tags) = (1, Vec::new());
-    if let Some(forward) = &forward {
-        let (spec, jumps, marks) = tunnel::spec(dial, forward)?;
+    if let Some(detour) = &detour {
+        let (spec, jumps, marks) = tunnel::spec(dial, &detour.forward)?;
         env.push((tunnel::SPEC.to_string(), spec));
         (hops, tags) = (hops + jumps as u32, marks);
     }

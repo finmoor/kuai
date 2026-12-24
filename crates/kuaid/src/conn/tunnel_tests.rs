@@ -183,6 +183,8 @@ struct FakeHost {
     tries: AtomicUsize,
     /// 不答（取消了）也接着问：OpenSSH 先键盘交互再密码，取消了头一种，换第二种还会再问
     persist: AtomicBool,
+    /// 登录上以后、脚本开口以前打印的（`.bashrc` 里的）
+    greeting: Mutex<Vec<u8>>,
     /// 登录先卡着，放行了再往下
     held: Mutex<bool>,
     released: Condvar,
@@ -367,6 +369,7 @@ impl FakeHost {
         };
         let installed = self.installed.locked().is_some();
         let entry = self.entry.load(Ordering::SeqCst);
+        let _ = stdout.write_all(&self.greeting.locked());
         if script.contains("git --version") {
             // 测试连接的脚本：只看。sh 找的是不带 .exe 的，Windows 主机上它找不到
             if let Some(git) = self.git.locked().as_deref() {
@@ -569,6 +572,7 @@ fn fake_host(remote: Arc<Shared>) -> Arc<FakeHost> {
         asked: AtomicUsize::new(0),
         tries: AtomicUsize::new(1),
         persist: AtomicBool::new(false),
+        greeting: Mutex::default(),
         held: Mutex::new(false),
         released: Condvar::new(),
     })
@@ -1213,6 +1217,20 @@ fn 测试连接_没有给它装的安装包_主机上有固定入口就算装了
     let params = test_of(&world.server(), json!({ "bundle": world.bundle }));
     let packed = a.call("host.test", params);
     assert_eq!(seen(&packed), (json!(true), json!(false)));
+}
+
+#[test]
+fn 登录时打印的不是_utf_8_也连得上() {
+    let world = world(false);
+    // GBK 的「欢迎」
+    *world.host.greeting.locked() = b"\xbb\xb6\xd3\xad\r\n\xff\n".to_vec();
+    world.host.install();
+    let (mut a, _) = world.front();
+    let params = test_of(&world.server(), json!({ "bundle": world.bundle }));
+    let tested = a.call("host.test", params);
+    assert_eq!(tested["kuaid"], true, "{tested}");
+    a.call("hello", world.hello(json!({})));
+    assert_eq!(build_of(&mut a), "9.9.9-remote");
 }
 
 #[test]

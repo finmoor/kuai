@@ -2,7 +2,7 @@
 //! [`fr_core::store::Forward`]。
 //!
 //! 存着「开着」的由 [`Forwards`] 一直开着：常驻进程启动时起，连上以后断了自己重连（不再问人）；
-//! 客户端点开时一次都没连上的、认证不过的、端口被占的不重试，原因留着给界面看
+//! 客户端点开时一次都没连上的、再试也一样的（[`Why`]）不重试，原因留着给界面看
 //! （[`Forwards::states`]）。监听在客户端那台电脑上的（[`Forward::client`]）这台只开到主机的那一段，
 //! 起在一个空闲端口上，跟着那个请求走（[`open`]）。
 
@@ -23,6 +23,7 @@ use fr_core::{ssh, tf};
 
 use super::answers;
 use super::sftp::Dial;
+use crate::dial::Abort;
 use crate::native::caller;
 
 /// 没开起来时隔这么久看一次日志
@@ -31,15 +32,10 @@ const POLL: Duration = Duration::from_millis(150);
 pub const SETTLE: Duration = Duration::from_millis(700);
 /// 断了以后隔多久重连：从头一个起，一次比一次长，到后一个为止
 const RETRY: (Duration, Duration) = (Duration::from_secs(2), Duration::from_secs(30));
-/// ssh 报的错里有这些的，再连也一样：不重试
-const FATAL: [&str; 6] = [
-    "permission denied",
-    "authentication",
-    "host key",
-    "already in use",
-    "forwarding failed",
-    "could not request",
-];
+/// 主机那边的端口占着、这次运行里又没开起来过的，最长隔这么久试一次：每次都要登录
+const HELD: Duration = Duration::from_secs(300);
+/// 自己挑的端口转眼被别的程序占走时，一共挑几个
+pub const PORTS: usize = 3;
 
 /// 起转发用的 ssh：登录同 [`super::command`]，监听 `port`。返回要登录几台。
 pub fn command(
@@ -83,12 +79,51 @@ pub fn forwarding(cmd: &Command, rule: &[String]) -> Command {
     ssh
 }
 
+/// 没开起来是哪一种：再试有没有用、要不要换个端口看它。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    /// 这台电脑上的端口被别的程序占着
+    Taken,
+    /// 主机那边监听不了（`-R`）：多半是上次断开的那一条还占着，那边过一阵才发现
+    Held,
+    /// 再试也一样：不让登录、主机密钥不对、设置写错了
+    Final,
+    /// 连不上、跳板机到主机不通这些
+    Away,
+}
+
+impl Why {
+    /// 只看 ssh 最后那句：登录前的横幅里什么字都可能有。
+    fn of(log: &str) -> Why {
+        const FINAL: [&str; 5] = [
+            "Host key verification failed",
+            "Unable to negotiate",
+            "Bad local forwarding",
+            "Bad remote forwarding",
+            "Bad dynamic forwarding",
+        ];
+        let last = ssh::last_said(log);
+        if last.contains("remote port forwarding failed") {
+            return Why::Held;
+        }
+        // 后面跟着的是「Could not request local forwarding」
+        if ssh::port_taken(log) {
+            return Why::Taken;
+        }
+        let bound = last.starts_with("Could not request");
+        match ssh::refuses(last) || bound || FINAL.iter().any(|word| last.starts_with(word)) {
+            true => Why::Final,
+            false => Why::Away,
+        }
+    }
+}
+
 /// 一次 ssh 怎么结束的。
 enum End {
     /// 被叫停了
     Stopped,
-    /// 没开起来：原因，再试有没有用
-    Failed(String, bool),
+    /// 没开起来：原因，是哪一种
+    Failed(String, Why),
     /// 开起来以后断了
     Dropped(String),
 }
@@ -103,7 +138,7 @@ fn attempt(
     stopped: &dyn Fn() -> bool,
     up: &mut dyn FnMut(),
 ) -> End {
-    let failed = |err: anyhow::Error| End::Failed(format!("{err:#}"), false);
+    let failed = |err: anyhow::Error| End::Failed(format!("{err:#}"), Why::Final);
     let (mut cmd, tags, hops) = match command(dial, forward, port, quiet) {
         Ok(built) => built,
         Err(err) => return failed(err),
@@ -175,14 +210,14 @@ fn attempt(
     if stopped() {
         return End::Stopped;
     }
-    let lower = text.to_lowercase();
-    let reason = match lower.contains("already in use") {
-        true => tf!("端口 {port} 已被占用", port = port),
-        false => ssh::failure(&text).unwrap_or_else(|| tr("连接已断开").to_string()),
+    let why = Why::of(&text);
+    let reason = match why {
+        Why::Taken => tf!("端口 {port} 已被占用", port = port),
+        _ => ssh::failure(&text).unwrap_or_else(|| tr("连接已断开").to_string()),
     };
     match is_up {
         true => End::Dropped(reason),
-        false => End::Failed(reason, !FATAL.iter().any(|word| lower.contains(word))),
+        false => End::Failed(reason, why),
     }
 }
 
@@ -202,6 +237,8 @@ struct SlotState {
     log: PathBuf,
     /// 不再试了（等人重新点开）
     gave_up: bool,
+    /// 没开起来是因为端口被占着
+    taken: bool,
 }
 
 impl Slot {
@@ -234,6 +271,7 @@ impl Slot {
 /// 一直开着一条转发，直到被叫停或者没法再试。`quiet`：头一次也不问人（常驻进程启动时、改了设置）。
 fn keep(dial: &Dial, forward: &Forward, mut quiet: bool, slot: &Slot) {
     let mut wait = RETRY.0;
+    let mut opened = false;
     loop {
         let mut was_up = false;
         let end = attempt(
@@ -251,15 +289,18 @@ fn keep(dial: &Dial, forward: &Forward, mut quiet: bool, slot: &Slot) {
             },
         );
         slot.state.locked().killer = None;
-        let reason = match end {
+        opened |= was_up;
+        let (reason, why) = match end {
             End::Stopped => return,
             // 有人看着点开的、再试也没用的：不重试
-            End::Failed(reason, retry) if !quiet || !retry => {
+            End::Failed(reason, why) if !quiet || matches!(why, Why::Taken | Why::Final) => {
                 slot.set(false, Some(reason));
-                slot.state.locked().gave_up = true;
+                let mut state = slot.state.locked();
+                (state.gave_up, state.taken) = (true, why == Why::Taken);
                 return;
             }
-            End::Failed(reason, _) | End::Dropped(reason) => reason,
+            End::Failed(reason, why) => (reason, why),
+            End::Dropped(reason) => (reason, Why::Away),
         };
         slot.set(false, Some(reason));
         // 开起来过：下一次从头等起
@@ -269,7 +310,11 @@ fn keep(dial: &Dial, forward: &Forward, mut quiet: bool, slot: &Slot) {
         if !slot.pause(wait) {
             return;
         }
-        wait = (wait * 2).min(RETRY.1);
+        let most = match why == Why::Held && !opened {
+            true => HELD,
+            false => RETRY.1,
+        };
+        wait = (wait * 2).min(most);
         quiet = true;
     }
 }
@@ -381,7 +426,7 @@ impl Drop for Tunnel {
     }
 }
 
-/// 开 [`Tunnel`]，等到能用。头一次要密码的问 `dial.conn`。
+/// 开 [`Tunnel`]，等到能用。头一次要密码的问 `dial.conn`。端口被占的报 [`ErrorCode::Conflict`]。
 pub fn tunnel(dial: Dial, forward: Forward) -> Result<Tunnel> {
     let slot = Arc::new(Slot::default());
     {
@@ -398,14 +443,21 @@ pub fn tunnel(dial: Dial, forward: Forward) -> Result<Tunnel> {
     loop {
         let (on, failed) = {
             let state = tunnel.0.state.locked();
-            let failed = state.gave_up.then(|| state.reason.clone());
+            let failed = (state.gave_up).then(|| (state.reason.clone(), state.taken));
             (state.on, failed)
         };
         if on {
             return Ok(tunnel);
         }
-        if let Some(reason) = failed {
-            bail!(reason.unwrap_or_default());
+        match failed {
+            Some((reason, true)) => {
+                bail!(ApiError::new(
+                    ErrorCode::Conflict,
+                    reason.unwrap_or_default()
+                ))
+            }
+            Some((reason, false)) => bail!(reason.unwrap_or_default()),
+            None => {}
         }
         if caller::current().is_some_and(|caller| caller.stopped()) {
             return Err(ApiError::new(ErrorCode::Cancelled, tr("已取消")).into());
@@ -422,30 +474,30 @@ pub fn free_port() -> Result<u16> {
     Ok(port.port())
 }
 
-/// 监听在客户端的转发在这台的那一段：起在一个空闲端口上，开起来了用 `up` 报端口，然后等到 ssh 结束。
-/// `spawned` 拿去登记，取消时结束它。
-pub fn open(
-    dial: &Dial,
-    forward: &Forward,
-    spawned: &dyn Fn(Killer),
-    up: &mut dyn FnMut(u16),
-) -> Result<()> {
+/// 监听在客户端的转发在这台的那一段：起在一个空闲端口上，开起来了用 `up` 报端口，然后等到 ssh 结束，
+/// 或者 `abort` 叫停。
+pub fn open(dial: &Dial, forward: &Forward, abort: &Abort, up: &mut dyn FnMut(u16)) -> Result<()> {
     if forward.kind == ForwardKind::Remote {
         bail!(tr("无法通过客户端设置远程转发"));
     }
-    let port = free_port()?;
-    let end = attempt(
-        dial,
-        forward,
-        (port, false),
-        &|killer, _| spawned(killer),
-        &|| false,
-        &mut || up(port),
-    );
-    match end {
-        End::Stopped => Ok(()),
-        End::Failed(reason, _) | End::Dropped(reason) => bail!("{reason}"),
+    for left in (0..PORTS).rev() {
+        let port = free_port()?;
+        let end = attempt(
+            dial,
+            forward,
+            (port, false),
+            &|killer, _| abort.hold(killer),
+            &|| abort.fired(),
+            &mut || up(port),
+        );
+        match end {
+            End::Stopped => break,
+            // 挑好以后、ssh 听上以前被别的程序占走了：换一个
+            End::Failed(_, Why::Taken) if left > 0 => {}
+            End::Failed(reason, _) | End::Dropped(reason) => bail!("{reason}"),
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -455,6 +507,75 @@ mod tests {
     use fr_core::store::{Host, Op, Store};
 
     use super::*;
+
+    #[test]
+    fn 再试有没有用_照最先断的那台最后一句() {
+        let up = "Authenticated to jump ([192.0.2.1]:22) using \"publickey\".\n";
+        let banner =
+            "*** Authentication required. Host key policy: permission denied to guests ***\n";
+        let hop = format!("{}\n", fr_core::hop::FAILED);
+        for (log, why) in [
+            // 经跳板机的主机重启了、断网了：跳板机还在，到不了它
+            (
+                format!(
+                    "{up}channel 0: open failed: connect failed: No route to host\n\
+                     stdio forwarding failed\n{hop}Connection closed by UNKNOWN port 65535\n"
+                ),
+                Why::Away,
+            ),
+            // 远程转发断网后，那边的 sshd 还占着上次的
+            (
+                format!("{up}Error: remote port forwarding failed for listen port 3000\n"),
+                Why::Held,
+            ),
+            // 横幅里有这些字的，看后面真正的原因
+            (
+                format!("{banner}Connection timed out during banner exchange\n"),
+                Why::Away,
+            ),
+            (
+                "ssh: connect to host db.example port 22: Connection refused\n".into(),
+                Why::Away,
+            ),
+            (
+                format!(
+                    "{up}bind [127.0.0.1]:8080: Address already in use\r\n\
+                     channel_setup_fwd_listener_tcpip: cannot listen to port: 8080\r\n\
+                     Could not request local forwarding.\r\n"
+                ),
+                Why::Taken,
+            ),
+            (
+                format!(
+                    "{up}bind [127.0.0.1]:8080: Permission denied\r\n\
+                     Could not request local forwarding.\r\n"
+                ),
+                Why::Final,
+            ),
+            (
+                "ops@db.example: Permission denied (publickey,password).\n".into(),
+                Why::Final,
+            ),
+            // 密码没从密钥来源取到：说的是那个原因，ssh 的原话是登录被拒绝
+            (
+                format!(
+                    "{}数据库已锁定\nops@db.example: Permission denied (password).\n",
+                    fr_core::askpass::SAID
+                ),
+                Why::Final,
+            ),
+            ("Host key verification failed.\n".into(), Why::Final),
+            (
+                "Unable to negotiate with 192.0.2.8 port 22: no matching host key type found. \
+                 Their offer: ssh-rsa\n"
+                    .into(),
+                Why::Final,
+            ),
+            (String::new(), Why::Away),
+        ] {
+            assert_eq!(Why::of(&log), why, "{log}");
+        }
+    }
 
     #[test]
     fn 转发的参数加在目标前面_不带远程命令() {

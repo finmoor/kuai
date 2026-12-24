@@ -20,7 +20,7 @@ use fr_core::{ssh, tf};
 
 use super::answers;
 use super::sftp::Dial;
-use crate::pair::{comment_of, forward_options, key_of};
+use crate::pair::{self as pair_keys, comment_of, forward_options, key_of};
 
 /// 读完各行以后打的一行：之后等这边送不送新的内容来
 const END: &str = "--kuai-end--";
@@ -325,20 +325,17 @@ fn run(
                 killer.kill();
             }
         });
-        let mut text = String::new();
+        let mut text = Vec::new();
         if let Some(stdout) = pipes.stdout {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                let end = line.trim_end() == END;
-                text.push_str(&line);
-                line.clear();
-                if end {
+            for line in BufReader::new(stdout).split(b'\n').map_while(Result::ok) {
+                text.extend_from_slice(&line);
+                text.push(b'\n');
+                if line.trim_ascii_end() == END.as_bytes() {
                     break;
                 }
             }
         }
-        let read = parse(&text);
+        let read = parse(&pair_keys::decode(&text));
         let mut stdin = pipes.stdin;
         let outcome = match &read {
             None => Ok(None),
@@ -351,7 +348,7 @@ fn run(
                 body.push('\n');
             }
             // 写不进去是 ssh 已经退出了，看退出码
-            let _ = stdin.write_all(body.as_bytes());
+            let _ = stdin.write_all(&pair_keys::encode(&body));
         }
         drop(stdin);
         let status = tree.wait().context(tr("无法启动 ssh"))?;

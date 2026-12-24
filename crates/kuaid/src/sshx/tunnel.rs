@@ -29,9 +29,33 @@ pub const TETHER_FLAG: &str = "--ssh-tether";
 /// 隔这么久看一次日志
 const POLL: Duration = Duration::from_millis(100);
 
-/// 主机 `host`（设置见 [`fr_core::store::Store::resolve`]）经跳板机的：转发到它的地址，`ready` 里那两个
-/// 字段换成本机的。不经跳板机、这种连接方式不支持的是 None。
-pub fn divert(dial: &Dial, jump: Option<&str>, ready: &mut Plugged) -> Result<Option<Forward>> {
+/// 经跳板机的绕道：转发到主机的地址，插件连本机的那一头。
+pub struct Detour {
+    pub forward: Forward,
+    /// 填地址、端口的两个字段
+    fields: (String, String),
+    /// 端口那个字段是数字
+    number: bool,
+}
+
+impl Detour {
+    /// 挑一个空着的端口，`ready` 里那两个字段换成它。被别的程序占走了就再挑一次。
+    pub fn pick(&mut self, ready: &mut Plugged) -> Result<()> {
+        self.forward.port = forward::free_port()?;
+        let (host, port) = &self.fields;
+        ready.values.insert(host.clone(), json!("127.0.0.1"));
+        let value = match self.number {
+            true => json!(self.forward.port),
+            false => json!(self.forward.port.to_string()),
+        };
+        ready.values.insert(port.clone(), value);
+        Ok(())
+    }
+}
+
+/// 主机 `host`（设置见 [`fr_core::store::Store::resolve`]）经跳板机的怎么绕，端口已经挑好。不经跳板机、
+/// 这种连接方式不支持的是 None。
+pub fn divert(dial: &Dial, jump: Option<&str>, ready: &mut Plugged) -> Result<Option<Detour>> {
     let way = ready.way();
     let ([host, port], Some(jump)) = (way.tunnel.as_slice(), jump) else {
         return Ok(None);
@@ -50,21 +74,19 @@ pub fn divert(dial: &Dial, jump: Option<&str>, ready: &mut Plugged) -> Result<Op
         true => format!("[{bare}]"),
         false => bare.to_string(),
     };
-    let near = forward::free_port()?;
     let number = (ready.offer.fields.iter())
         .any(|field| field.id == *port && matches!(field.kind, Kind::Number));
-    ready.values.insert(host.clone(), json!("127.0.0.1"));
-    let value = match number {
-        true => json!(near),
-        false => json!(near.to_string()),
+    let mut detour = Detour {
+        forward: Forward {
+            host: jump.to_string(),
+            target: format!("{to}:{at}"),
+            ..Forward::default()
+        },
+        fields: (host.clone(), port.clone()),
+        number,
     };
-    ready.values.insert(port.clone(), value);
-    Ok(Some(Forward {
-        host: jump.to_string(),
-        port: near,
-        target: format!("{to}:{at}"),
-        ..Forward::default()
-    }))
+    detour.pick(ready)?;
+    Ok(Some(detour))
 }
 
 /// 起转发用的 ssh 要的：由包着命令的那个程序起。

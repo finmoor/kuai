@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result, anyhow};
-use fr_core::exec::Tree;
+use fr_core::exec::{Killer, Tree};
 use fr_core::i18n::tr;
 use fr_core::ssh;
 use fr_core::tf;
@@ -25,6 +25,17 @@ pub trait Ctl: Send + Sync {
     fn kill(&self);
     /// 等它结束，返回退出码（被杀掉、转接断了为空）。
     fn wait(&self) -> Option<i32>;
+}
+
+/// 只拿来结束它（见 [`super::Abort::hold`]），等它结束的另有人。
+impl Ctl for Killer {
+    fn kill(&self) {
+        Killer::kill(self);
+    }
+
+    fn wait(&self) -> Option<i32> {
+        None
+    }
 }
 
 struct Process {

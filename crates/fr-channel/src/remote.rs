@@ -12,7 +12,7 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead as _, BufReader, BufWriter, Cursor, Read, Write};
+use std::io::{BufReader, BufWriter, Cursor, Read, Write};
 #[cfg(unix)]
 use std::path::Path;
 use std::path::PathBuf;
@@ -28,7 +28,7 @@ use fr_core::exe::launch;
 use fr_core::moment::Moment;
 use fr_core::operation::Operation;
 use fr_core::protocol::{
-    self, ApiError, Archived, Ask, AskForm, AskHosts, Bundle, DaemonStatus, DialFailure,
+    self, ApiError, Archived, Ask, AskForm, AskHosts, AskKind, Bundle, DaemonStatus, DialFailure,
     DirListing, FilePut, FilePutReply, FsEntry, FsStat, FsWrite, FsWritten, GitResult, Hello,
     HelloAsk, HostEvent, HostForward, HostSecret, HostSecretSet, HostTest, HostTested, HostsInfo,
     Request, Response, SecretKind, SecretStatus, SubRepos, SystemAsk, SystemInfo, TermExit,
@@ -2823,6 +2823,11 @@ impl Inner {
             Some(Pending::Forward(_, names)) => (names.of(ask.server.as_deref()), None),
             _ => (None, None),
         };
+        // `~/.ssh/config` 里的跳板机问的：名单里没有，照提示里的名字写
+        let host = host.or_else(|| {
+            let name = (ask.host.clone()).filter(|_| ask.kind != AskKind::HostKey)?;
+            Some(PromptHost { name, jump: true })
+        });
         let inner = Arc::downgrade(self);
         std::thread::spawn(move || {
             let answer = crate::prompt_handler()
@@ -3286,13 +3291,9 @@ fn start(pipes: Pipes, remote: Option<&str>) -> Result<(Arc<Inner>, Hello)> {
     // （手机上没有安装包），请用户用电脑连一次（写法同本机 kuaid 拨号时，见 `kuaid` 的 `dial`）
     if remote.is_some() {
         loop {
-            let mut line = String::new();
-            // 一行最多读这么多：主机那头打了很长、不换行的东西也不会一直往内存里攒
-            let read = (&mut reader).take(64 << 10).read_line(&mut line);
-            if read.unwrap_or(0) == 0 {
+            let Some(line) = protocol::read_greeting(&mut reader).unwrap_or_default() else {
                 return Err(failed(&deadline));
-            }
-            let line = line.trim_end();
+            };
             if line == START_MARKER {
                 break;
             }

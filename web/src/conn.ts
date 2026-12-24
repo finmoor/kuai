@@ -53,6 +53,7 @@ export interface Ask {
   request: number;
   kind: "password" | "passphrase" | "host_key" | "text" | "form";
   prompt: string;
+  /** 主机密钥是哪台的；问密码、口令的是 `~/.ssh/config` 里的跳板机时是它的地址 */
   host?: string;
   key_type?: string;
   fingerprint?: string;

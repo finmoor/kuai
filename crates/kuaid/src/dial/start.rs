@@ -1,7 +1,7 @@
 //! 在接好的管子上等主机的 kuaid 起来、和它握手；连不上时看出是哪一段，翻译成人看得懂的话。
 
 use crate::sync::{CondvarExt as _, LockExt as _};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -151,10 +151,11 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
     if expect_marker {
         let mut noise = Vec::new();
         loop {
-            let mut line = String::new();
-            // 一行最多读这么多：主机那头打了很长、不换行的东西也不会一直往内存里攒
-            let read = (&mut reader).take(64 << 10).read_line(&mut line);
-            if read.unwrap_or(0) == 0 {
+            let Some(line) = protocol::read_greeting(&mut reader).unwrap_or_else(|_| {
+                // 管子坏了，不会自己结束
+                ctl.kill();
+                None
+            }) else {
                 let code = ctl.wait();
                 let timed_out = timed_out();
                 let failure = give_up(&noise);
@@ -164,8 +165,7 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
                     return Ok(Started::Refused(failure.message));
                 }
                 return Err(fail(failure));
-            }
-            let line = line.trim_end();
+            };
             if line == START_MARKER {
                 break;
             }
@@ -189,7 +189,7 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
                 });
             }
             if noise.len() < 10 {
-                noise.push(line.to_string());
+                noise.push(line);
             }
         }
     }

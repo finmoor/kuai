@@ -599,10 +599,14 @@ impl Conn {
     /// 问这个客户端要密码，等它回答。`asked` 里是引起这次提问的请求、登录的是哪台主机、是不是
     /// 答错了再问。
     fn ask(&self, asked: &crate::sshx::answers::Asked, prompt: &str) -> Option<String> {
+        let ask = Ask::new(0, asked.request, prompt);
         self.put(Ask {
             server: Some(asked.host.clone()).filter(|host| !host.is_empty()),
+            host: ask
+                .host
+                .or(Some(asked.jump.clone()).filter(|name| !name.is_empty())),
             retry: asked.retry,
-            ..Ask::new(0, asked.request, prompt)
+            ..ask
         })
     }
 

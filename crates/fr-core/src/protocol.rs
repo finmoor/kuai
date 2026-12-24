@@ -692,7 +692,8 @@ pub struct Ask {
     pub kind: AskKind,
     /// git、ssh 给的原文
     pub prompt: String,
-    /// 主机密钥的提问拆出来的：主机、密钥类型、指纹
+    /// 主机密钥的提问拆出来的：主机、密钥类型、指纹。别的提问里 `host` 是 `~/.ssh/config` 里的跳板机
+    /// （`用户@主机`）：名单里没有它，没有 `server`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2766,6 +2767,14 @@ pub fn read_frame<R: BufRead>(r: &mut R) -> Result<Option<RawFrame>> {
         line,
         payload,
     }))
+}
+
+/// 读主机上启动脚本开口以前的一行：登录时打印的东西（`.bashrc` 之类），不一定是 UTF-8。读到头是 None。
+/// 一行最多读 64 KB：很长、不换行的东西不会一直往内存里攒。
+pub fn read_greeting<R: BufRead>(r: &mut R) -> std::io::Result<Option<String>> {
+    let mut line = Vec::new();
+    (r.by_ref().take(64 << 10)).read_until(b'\n', &mut line)?;
+    Ok((!line.is_empty()).then(|| String::from_utf8_lossy(&line).trim_end().to_string()))
 }
 
 /// 读下一行不空的；读到头返回 false。

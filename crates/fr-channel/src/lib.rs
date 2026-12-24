@@ -481,7 +481,7 @@ pub(crate) fn prompt_handler() -> Option<PromptHandler> {
 }
 
 /// `prompt` 问的是不是登录要的密码或私钥口令，是哪一种。口令只认 ssh 自己解私钥时的那一句
-/// （`Enter passphrase for key '…'`：主机在键盘交互认证里问的话，OpenSSH 8.3 起前面都带
+/// （`Enter passphrase for key '…'`：主机在键盘交互认证里问的话，OpenSSH 8.5 起前面都带
 /// 「(用户@主机)」，开头对不上）；用户名、主机密钥、验证码不是。
 pub(crate) fn login_secret(prompt: &str) -> Option<PromptKind> {
     match fr_core::askpass::prompt_kind(prompt) {

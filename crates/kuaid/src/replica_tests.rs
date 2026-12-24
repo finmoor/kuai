@@ -285,3 +285,48 @@ fn 密钥连同私钥过去_重复的并起来_删了各台都删() {
     assert!(a.workspaces.get().key(&key.id).is_none());
     assert!(vault::read(&a.ssh_keys(), &key.id).is_none());
 }
+
+#[test]
+fn 登录被拒绝的不一直试() {
+    use fr_core::protocol::{ApiError, ErrorCode, FailedAt};
+    let server = |id: &str| Server {
+        id: id.into(),
+        ..Default::default()
+    };
+    let mut peers = [server("a"), server("b")];
+    let ids = |due: Vec<Server>| -> Vec<String> { due.into_iter().map(|at| at.id).collect() };
+    let failed = |denied: bool| {
+        let mut err = ApiError::new(ErrorCode::Internal, "连不上");
+        err.details = serde_json::to_value(DialFailure {
+            at: FailedAt::Login,
+            ssh: String::new(),
+            reason: "连不上".into(),
+            denied,
+            unfetched: false,
+        })
+        .unwrap();
+        Err(err.into())
+    };
+    let now = Instant::now();
+    let later = |minutes: u64| now + Duration::from_secs(minutes * 60);
+    let mut state = State {
+        dirty: Some(now),
+        ..Default::default()
+    };
+    assert_eq!(ids(state.due(&peers, &[], later(1))), ["a", "b"]);
+    state.tried(&peers[0], failed(true), later(1));
+    state.tried(&peers[1], failed(false), later(1));
+    // 到了时刻、本机又改了：都只试连不上的那台
+    assert_eq!(ids(state.due(&peers, &[], later(2))), ["b"]);
+    state.dirty = Some(later(3));
+    assert_eq!(ids(state.due(&peers, &[], later(4))), ["b"]);
+    // 人连上了就接着同步；一直没人连的隔 6 小时试一次
+    assert_eq!(ids(state.due(&peers, &["a".into()], later(5))), ["a", "b"]);
+    state.tried(&peers[1], Ok(()), later(5));
+    assert_eq!(ids(state.due(&peers, &[], later(300))), [""; 0]);
+    assert_eq!(ids(state.due(&peers, &[], later(362))), ["a"]);
+    // 改了这台主机的设置
+    state.tried(&peers[0], failed(true), later(362));
+    peers[0].destination = "ops@a".into();
+    assert_eq!(ids(state.due(&peers, &[], later(363))), ["a"]);
+}

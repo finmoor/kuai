@@ -122,8 +122,9 @@ async function asked(conn: Conn, ask: Ask, who?: AskWho): Promise<void> {
   // 远程页的主机：开连接时记下了要连哪台，不是它的就是跳板机
   const sshHost = ask.server ? sshName(ask.server) : undefined;
   const sshTarget = askTargets.get(ask.request);
+  // `~/.ssh/config` 里配的跳板机不在名单里，写它的地址
   const host = !ask.server
-    ? ""
+    ? ask.host ? tf("跳板机：{name}", { name: ask.host }) : ""
     : who
       ? tf(ask.server === who.target ? tk("主机：{name}") : tk("跳板机：{name}"), { name: who.names.get(ask.server) ?? ask.server })
       : sshHost
