@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// 终端的右键菜单（标签上、侧栏里终端的那一行上）。四组：看（打开仓库、并排、固定）、这个会话（重命名、
+/// 终端的右键菜单（标签上、侧栏里终端的那一行上）。四组：看（打开仓库、并排、固定、在对话中搜索）、这个会话（重命名、
 /// 发送文件、定时任务、转交、导出）、运行（休眠或继续、不自动休眠、重启）、结束（归档、结束并删除）。管仓库的（打开
 /// 工作区、新建终端）在仓库那一行的右键里。
 pub(super) fn term_menu(
@@ -46,6 +46,17 @@ pub(super) fn term_menu(
                     .ok();
             }),
         );
+
+        let find = (id.as_ref()).is_some_and(|id| this.read(cx).findable(id, cx));
+        let menu = menu.when(find, |menu| {
+            let key = fr_ui::keymap::label("git.find", cx).unwrap_or_default();
+            let view = view.clone();
+            let item = keyed_item("menu-find", tr("在此对话中搜索…"), key);
+            menu.item(item.on_click(move |_, window, cx| {
+                view.update(cx, |this, cx| this.find_in_talk(window, cx))
+                    .ok();
+            }))
+        });
 
         // 这个会话
         let key = fr_ui::keymap::label("hub.rename", cx).unwrap_or_default();

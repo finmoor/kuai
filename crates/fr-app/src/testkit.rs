@@ -118,6 +118,24 @@ impl Ui {
         unsafe { std::env::set_var("HOME", &home) };
     }
 
+    /// 主目录换成测试的，搜对话时不看这台电脑上真的（在 [`Self::workspace`] 之前，常驻进程带着它启动）。
+    pub fn own_home(&mut self) {
+        let home = self.dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        for (key, path) in [
+            ("USERPROFILE", home.clone()),
+            ("HOME", home.clone()),
+            ("XDG_DATA_HOME", home.join("data")),
+            // 起测试的程序设了配置目录的，不跟着它
+            ("CLAUDE_CONFIG_DIR", home.join(".claude")),
+            ("CODEX_HOME", home.join(".codex")),
+        ] {
+            self.restore.push((key, std::env::var_os(key)));
+            // SAFETY: 同 `Ui::new`
+            unsafe { std::env::set_var(key, path) };
+        }
+    }
+
     /// 测试目录在 Kuai 自己的仓库里：要「不是仓库的目录」时先调（在 [`Self::workspace`] 之前，常驻进程
     /// 带着它启动），git 找仓库时不往测试目录上面找。
     pub fn outside_repos(&mut self) {

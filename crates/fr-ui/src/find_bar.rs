@@ -1,11 +1,10 @@
-//! 查找条的样子和按键：在改动中搜索、文件的预览、两版预览的对比共用。
+//! 查找条的样子和按键：在改动中搜索、文件的预览、两版预览的对比、在此对话中搜索共用。
 //!
 //! 写「第几处 / 共几处」，Enter 下一处（输入框自己发事件，由用它的接）、Shift+Enter 上一处，可以区分
 //! 大小写，Esc 关掉。
 
 use fr_core::diff_find::count_text;
 use fr_core::i18n::tr;
-use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputState};
@@ -15,9 +14,11 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::ui;
+
 /// 在查找条上做了什么。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FindAct {
+pub enum FindAct {
     /// 往后（1）、往前（-1）一处
     Step(isize),
     /// 换要不要区分大小写
@@ -25,20 +26,47 @@ pub(super) enum FindAct {
     Close,
 }
 
-pub(super) struct FindLook<'a> {
+pub struct FindLook<'a> {
     /// 各个按钮的标识以它开头
-    pub(super) id: &'a str,
-    pub(super) input: &'a Entity<InputState>,
-    /// 找到几处，停在第几处
-    pub(super) hits: usize,
-    pub(super) pos: Option<usize>,
-    pub(super) case: bool,
+    pub id: &'a str,
+    pub input: &'a Entity<InputState>,
+    /// 「第几处 / 共几处」，见 [`fr_core::diff_find::count_text`]
+    pub count: String,
+    /// 有没有上一处、下一处
+    pub any: bool,
+    /// 区不区分大小写；不能选的是 None
+    pub case: Option<bool>,
+    /// 按钮后面接着的
+    pub more: Vec<AnyElement>,
     /// 右边写的查找范围
-    pub(super) scope: &'static str,
+    pub scope: &'static str,
+}
+
+impl<'a> FindLook<'a> {
+    /// 能区分大小写、数得出 `hits` 处、停在第 `pos` 处的。
+    pub fn new(
+        id: &'a str,
+        input: &'a Entity<InputState>,
+        hits: usize,
+        pos: Option<usize>,
+        case: bool,
+        cx: &App,
+    ) -> Self {
+        let typed = !input.read(cx).value().is_empty();
+        Self {
+            id,
+            input,
+            count: count_text(hits, pos, typed),
+            any: hits > 0,
+            case: Some(case),
+            more: Vec::new(),
+            scope: "",
+        }
+    }
 }
 
 /// 往后、往前一处，到头绕回去；一处也没有的不动。
-pub(super) fn stepped(pos: Option<usize>, count: usize, step: isize) -> Option<usize> {
+pub fn stepped(pos: Option<usize>, count: usize, step: isize) -> Option<usize> {
     let count = count as isize;
     if count == 0 {
         return pos;
@@ -50,15 +78,14 @@ pub(super) fn stepped(pos: Option<usize>, count: usize, step: isize) -> Option<u
     })
 }
 
-pub(super) fn find_bar<V: 'static>(
+pub fn find_bar<V: 'static>(
     look: FindLook,
     act: impl Fn(&mut V, FindAct, &mut Window, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let theme = cx.theme();
     let (border, muted) = (theme.border, theme.muted_foreground);
-    let typed = !look.input.read(cx).value().is_empty();
-    let any = look.hits > 0;
+    let any = look.any;
     let id = |part: &str| ElementId::Name(format!("{}-{part}", look.id).into());
     let button = |part: &str, icon: IconName, tip: &'static str| {
         Button::new(id(part))
@@ -116,7 +143,8 @@ pub(super) fn find_bar<V: 'static>(
                 .px(px(6.))
                 .text_xs()
                 .text_color(muted)
-                .child(count_text(look.hits, look.pos, typed)),
+                .aria_label(look.count.clone())
+                .child(look.count),
         )
         .child(
             button("prev", IconName::ChevronUp, tr("上一处（Shift+Enter）"))
@@ -128,11 +156,12 @@ pub(super) fn find_bar<V: 'static>(
                 .disabled(!any)
                 .on_click(on(FindAct::Step(1))),
         )
-        .child(
+        .children(look.case.map(|case| {
             button("case", IconName::CaseSensitive, tr("区分大小写"))
-                .selected(look.case)
-                .on_click(on(FindAct::Case)),
-        )
+                .selected(case)
+                .on_click(on(FindAct::Case))
+        }))
+        .children(look.more)
         .child(
             ui::clipped(id("scope"), look.scope)
                 .flex_1()

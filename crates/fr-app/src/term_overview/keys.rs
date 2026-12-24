@@ -98,8 +98,10 @@ impl TermOverview {
         if !self.focus.is_focused(window) {
             return;
         }
-        // 归档页上 ↑↓、Enter 走的是归档，不是左栏（左栏这时不高亮哪一行）
-        if !mods.modified() && self.archive_page_key(key, window, cx) {
+        // 归档页、搜索页上 ↑↓、Enter 走的是归档、搜到的，不是左栏（左栏这时不高亮哪一行）
+        if !mods.modified()
+            && (self.archive_page_key(key, window, cx) || self.search_page_key(key, window, cx))
+        {
             cx.stop_propagation();
             return;
         }

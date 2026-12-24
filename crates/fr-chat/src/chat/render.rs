@@ -19,8 +19,9 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::find::{LIST_BOTTOM, LIST_TOP, Target};
 use super::model::{self, End, Glyph, Line, Step, chip_of, edit_verb, read_verb};
-use super::{Banner, ChatView, ListRow, Picture, Role};
+use super::{Banner, ChatView, HISTORY_PAGE, ListRow, Picture, Role};
 
 /// 一栏最宽（第六版 `.col` 784 减去两边的 24）
 pub(super) const COLUMN: f32 = 736.;
@@ -91,10 +92,11 @@ impl ChatView {
             return div().into_any_element();
         };
         let top = self.top_space(ix, row);
+        let mut target = None;
         let body = match row {
             ListRow::Older => self.render_older(cx),
             ListRow::Plain(at) => self.render_note(at, cx),
-            ListRow::User(at) => self.render_user(at, cx),
+            ListRow::User(at) => self.render_user(at, &mut target, cx),
             ListRow::Step(at, _) => self.render_step(at, cx),
             ListRow::Answer(at) => self.render_answer(at, cx),
             ListRow::Fold(t) => self.render_fold(t, cx),
@@ -106,6 +108,16 @@ impl ChatView {
             ListRow::Working => self.render_working(cx),
             ListRow::Banner(banner) => self.render_banner(banner, cx),
         };
+        let item = match row {
+            ListRow::User(at) | ListRow::Answer(at) => Some(at),
+            ListRow::Step(at, _) => match &self.layout.steps[at] {
+                Step::One(at) => Some(*at),
+                _ => None,
+            },
+            _ => None,
+        };
+        let item = item.map(|at| self.state.items[at].id.as_str());
+        let body = self.centered(item, target, body);
         let body = match row {
             // 点开的过程：缩进，左边一道竖线（上面空的也在竖线里，几行连成一道）
             ListRow::Step(_, Role::Inner) => div()
@@ -179,7 +191,7 @@ impl ChatView {
                     .loading(loading)
                     .icon(ui::icon_small(IconName::ChevronUp))
                     .label(tr("显示更早的对话"))
-                    .on_click(cx.listener(|this, _, _, cx| this.load_older(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.load_older(HISTORY_PAGE, cx))),
             )
             .into_any_element()
     }
@@ -187,7 +199,13 @@ impl ChatView {
     // ---------- 用户的话、回答 ----------
 
     /// 用户的话：靠右的气泡，贴的图在上面。没交给程序的（程序退出、启动失败、被拒收）下面标「未送达」。
-    fn render_user(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// `target`：里面有查找停着的那一处的，写上它。
+    fn render_user(
+        &mut self,
+        at: usize,
+        target: &mut Option<Target>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let item = self.state.items[at].clone();
         let Body::User { text, images } = &item.body else {
             return div().into_any_element();
@@ -216,7 +234,9 @@ impl ChatView {
                 )
             })
             .when(!text.is_empty(), |el| {
-                el.child(self.plugged(bubble(text, cx), &item.id, text, cx))
+                let (said, at) = self.marked_text(&item.id, text, cx);
+                *target = at;
+                el.child(self.plugged(bubble(said, cx), &item.id, text, cx))
             })
             .when(undelivered, |el| {
                 el.child(
@@ -358,7 +378,10 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> TextView {
         let text = self.linked(key, text, cx);
-        self.link_view(key, text, cx)
+        match self.said_state(key, &text, cx) {
+            Some(state) => self.with_links(TextView::new(&state), cx),
+            None => self.link_view(key, text, cx),
+        }
     }
 
     /// 一段纯文字（卡片的标题、说明、程序的提问、提示）：照原样显示，路径、网址同样变成链接。
@@ -398,9 +421,13 @@ impl ChatView {
     }
 
     fn link_view(&self, key: &str, text: SharedString, cx: &mut Context<Self>) -> TextView {
+        let id = SharedString::from(format!("chat-md-{key}"));
+        self.with_links(TextView::markdown(id, text), cx)
+    }
+
+    fn with_links(&self, text: TextView, cx: &mut Context<Self>) -> TextView {
         let view = cx.entity().downgrade();
-        TextView::markdown(SharedString::from(format!("chat-md-{key}")), text)
-            .selectable(true)
+        text.selectable(true)
             .w_full()
             .when(!self.links.menu_open(), |text| {
                 text.link_tooltip(fr_ui::plugin_links::tip)
@@ -749,7 +776,7 @@ impl ChatView {
             Body::Assistant { text } => self.render_said(&item.id, text, cx),
             Body::Plan { text } => self.render_plan(&item.id, text, cx),
             Body::Notice { .. } | Body::Error { .. } => self.render_note(at, cx),
-            Body::User { .. } => self.render_user(at, cx),
+            Body::User { .. } => self.render_user(at, &mut None, cx),
             Body::Edit { .. } => self.render_edits(key, &[at], cx),
             Body::Command {
                 command,
@@ -1269,7 +1296,7 @@ impl ChatView {
             return v_flex()
                 .w_full()
                 .items_end()
-                .child(bubble(&text, cx))
+                .child(bubble(StyledText::new(text), cx))
                 .into_any_element();
         }
         v_flex()
@@ -1326,7 +1353,9 @@ impl ChatView {
                         })),
                 )
             })
-            .when(!text.is_empty(), |el| el.child(bubble(&text, cx)))
+            .when(!text.is_empty(), |el| {
+                el.child(bubble(StyledText::new(text), cx))
+            })
             .into_any_element()
     }
 
@@ -1594,11 +1623,12 @@ impl Render for ChatView {
             cx.processor(|this, ix, window, cx| this.render_row(ix, window, cx)),
         )
         .size_full()
-        .pt(px(12.))
-        .pb(px(8.));
+        .pt(px(LIST_TOP))
+        .pb(px(LIST_BOTTOM));
         let composer = (!self.archived).then(|| self.render_composer(window, cx));
         let zoom = self.zoom.clone().map(|image| self.render_zoom(image, cx));
         let unseen = self.render_unseen(cx);
+        let find = self.render_find(cx);
         v_flex()
             .id("chat-view")
             .size_full()
@@ -1630,6 +1660,7 @@ impl Render for ChatView {
             }))
             .on_key_down(cx.listener(Self::type_elsewhere))
             .children(unseen)
+            .children(find)
             .child(
                 div()
                     .flex_1()
@@ -1657,7 +1688,7 @@ fn resume_time(at: u64, now: chrono::DateTime<chrono::Local>) -> String {
 }
 
 /// 用户的话的气泡（第六版 `.u`，字里的换行照原样）。
-pub(super) fn bubble(text: &str, cx: &App) -> Div {
+pub(super) fn bubble(text: StyledText, cx: &App) -> Div {
     div()
         .max_w(relative(0.78))
         .px(px(16.))
@@ -1667,7 +1698,7 @@ pub(super) fn bubble(text: &str, cx: &App) -> Div {
         .text_size(fonts::chat_px(15.))
         .line_height(relative(1.6))
         .whitespace_normal()
-        .child(text.to_string())
+        .child(text)
 }
 
 /// 待办的每一项。

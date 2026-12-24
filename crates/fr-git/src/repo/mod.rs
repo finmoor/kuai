@@ -39,7 +39,6 @@ mod file_tree;
 mod files;
 mod files_ops;
 mod files_view;
-mod find_bar;
 mod forges;
 mod head;
 mod history;

@@ -20,6 +20,7 @@ use fr_core::i18n::tr;
 use fr_core::link_rule::Rules;
 use fr_core::md_link::{Spot, clicked, rewrite, rewrite_plain, scan, scan_text};
 use fr_core::plugins::Target as CommandTarget;
+use fr_core::protocol::{ARCHIVE_TERM, RUN_TERM};
 use fr_core::term_link::{self, Place, Target};
 use fr_core::tf;
 use fr_ui::link_open::{self, LinkAction, Open};
@@ -89,11 +90,12 @@ impl ChatView {
         self.links.cache.clear();
     }
 
-    /// 插件管得到的会话的编号：归档、只看的一次运行没有。
+    /// 插件管得到的会话的编号：归档、外部对话、只看的一次运行没有。
     pub(super) fn plugged_session(&self) -> Option<&str> {
         let id = self.id.term.as_str();
-        let live = !self.archived || self.transcript.is_some();
-        (live && !id.starts_with("archive:")).then_some(id)
+        let live = (!self.archived || self.transcript.is_some()) && self.talk.is_none();
+        let kept = id.starts_with(ARCHIVE_TERM) || id.starts_with(RUN_TERM);
+        (live && !kept).then_some(id)
     }
 
     /// 在哪个会话、哪个目录里（插件打开链接、插件的命令对着它）。

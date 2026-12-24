@@ -20,6 +20,7 @@ use fr_core::preview_diff::{AROUND, Ask, Band, Change, Compared, SheetDiff, Stat
 use fr_core::protocol::ApiError;
 use fr_core::tf;
 use fr_ui::app_state::AppState;
+use fr_ui::find_bar::{FindAct, FindLook, find_bar, stepped};
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{
@@ -40,7 +41,6 @@ use super::RepoView;
 use super::diff_grid::{DiffGrid, Found, Half, Line, Spot};
 use super::diff_search::{Hit, Where, decorations, hit_position, patch_hits};
 use super::diff_tools;
-use super::find_bar::{FindAct, FindLook, find_bar, stepped};
 use super::image_diff;
 use super::markdown::DocRefs;
 use super::preview::Shown;
@@ -776,7 +776,7 @@ impl PreviewDiff {
                 let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
                 let typed = cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
                     InputEvent::Change => this.search(true, cx),
-                    InputEvent::PressEnter { .. } => this.step_find(1, cx),
+                    InputEvent::PressEnter { shift: false, .. } => this.step_find(1, cx),
                     _ => {}
                 });
                 self.find.typed = Some(typed);
@@ -1153,17 +1153,14 @@ impl PreviewDiff {
 
     fn render_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let input = self.find.input.as_ref().filter(|_| self.find.open)?;
+        let (hits, pos, case) = (self.hit_count(), self.find.pos, self.find.case);
         let look = FindLook {
-            id: "preview-diff-find",
-            input,
-            hits: self.hit_count(),
-            pos: self.find.pos,
-            case: self.find.case,
             scope: match &self.body {
                 Some(Body::Text(_)) => tr("仅搜索此文件"),
                 _ if self.sheets().len() > 1 => tr("仅查找此工作表"),
                 _ => "",
             },
+            ..FindLook::new("preview-diff-find", input, hits, pos, case, cx)
         };
         Some(find_bar(look, Self::find_act, cx))
     }

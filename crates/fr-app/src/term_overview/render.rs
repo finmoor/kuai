@@ -191,11 +191,22 @@ impl TermOverview {
                             })),
                     )
             });
-        // 右边显示着定时任务、新建会话页、归档时不高亮会话
-        let archives_on = self.aside.is_none() && self.composer.is_none() && self.archives_shown();
-        let on = self
-            .highlight(side)
-            .filter(|_| self.aside.is_none() && self.composer.is_none() && !self.archives_shown());
+        // 右边显示着定时任务、新建会话页、归档、搜索页时不高亮会话
+        let here = self.aside.is_none() && self.composer.is_none();
+        let archives_on = here && self.archives_shown();
+        let search_on = here && self.search_shown();
+        let on = (self.highlight(side)).filter(|_| here && !archives_on && !search_on);
+        let search_row = self.can_search(cx).then(|| {
+            side_row::nav_row(
+                "overview-search",
+                IconName::Search,
+                tr("搜索对话"),
+                search_on,
+                cx,
+            )
+            .test_support()
+            .on_click(cx.listener(|this, _, window, cx| this.show_search(None, window, cx)))
+        });
         // 「已归档」：有归档才有这一行；归档页开着时删光了也留着，不然这一页没有入口了
         let archived = self.archive_count(cx);
         let archives_row = (archived > 0 || self.archives_shown()).then(|| {
@@ -286,6 +297,7 @@ impl TermOverview {
                             cx.listener(|this, _, window, cx| this.pick_new_terminal(window, cx)),
                         ),
                     )
+                    .children(search_row)
                     .child(
                         side_row::nav_row(
                             "overview-tasks",
@@ -645,6 +657,7 @@ impl Render for TermOverview {
         let hub = self.hub(cx);
         self.sync_archive(window, cx);
         self.sync_covers(window, cx);
+        self.find_opened(window, cx);
         // 额度收起时写看着的会话用的那个订阅
         if let Some(row) = (self.shown.as_ref()).and_then(|slot| row_in(&hub, slot)) {
             use fr_core::{program::Program, session_state::Kind};
@@ -730,9 +743,10 @@ impl Render for TermOverview {
                     .h_full()
                     .child(composer.clone())
                     .into_any_element(),
-                // 归档：看着一条时是它存下的画面，不然是归档页
+                // 归档：看着一条时是它存下的画面，不然是归档页；搜索页、外部对话见 [`search`]
                 (None, None) => match self
-                    .render_archive(window, cx)
+                    .render_search(window, cx)
+                    .or_else(|| self.render_archive(window, cx))
                     .or_else(|| self.render_archive_page(cx))
                 {
                     Some(archived) => archived,

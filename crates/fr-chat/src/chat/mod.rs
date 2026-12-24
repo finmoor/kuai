@@ -15,6 +15,7 @@
 pub mod attach;
 pub mod caps;
 mod composer;
+mod find;
 pub use composer::reset_label;
 pub mod handoff;
 mod links;
@@ -30,15 +31,17 @@ use std::time::{Duration, Instant};
 
 use fr_channel::Connection;
 use fr_core::agent::{
-    self, Answer, Ask, AskKind, Body, Event, HistoryAsk, Image as AgentImage, Info, Set, Snapshot,
-    State, Status,
+    self, Answer, Ask, AskKind, Body, Event, History, HistoryAsk, Image as AgentImage, Info, Set,
+    Snapshot, State, Status,
 };
 use fr_core::i18n::tr;
 use fr_core::program::Program;
+use fr_core::talk_search::ReadAsk;
 use fr_core::tf;
 use futures::StreamExt as _;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
+use serde_json::Value;
 
 use attach::{Draft, Drafts};
 use fr_term::term_board::TermId;
@@ -253,6 +256,8 @@ pub struct ChatView {
     archived: bool,
     /// 看的是休眠的终端里这家程序存的对话（[`Self::transcript`]）：只读，不接会话
     transcript: Option<Program>,
+    /// 看的是不在 Kuai 里开着、也没归档的对话（[`Self::outside`]）：指哪个对话
+    talk: Option<Value>,
     state: State,
     /// 整份到了
     loaded: bool,
@@ -298,6 +303,8 @@ pub struct ChatView {
     picture_tick: u64,
     /// 正看着的大图
     zoom: Option<ImageSource>,
+    /// 在此对话中搜索：打开着的查找条
+    find: Option<find::FindBar>,
     /// 回复里的路径、网址链接（见 `links.rs`）
     links: links::Links,
     /// 干活时每秒重画一次（秒数）
@@ -310,6 +317,47 @@ pub struct ChatView {
     focus: FocusHandle,
     _watch: Task<()>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// 对话从哪里读。
+enum Source {
+    /// 主机上的会话；`archived`：归档的，只读
+    Session { archived: bool },
+    /// 休眠、归档的终端、定时任务的一次运行里那个程序自己存的：只读
+    Term(Program),
+    /// 外部对话，和指它的：只读
+    Talk(Program, Value),
+}
+
+/// 一页对话。
+type Page = futures::future::BoxFuture<'static, anyhow::Result<History>>;
+
+/// 读第 `before` 条以前的 `limit` 条（0 是最后一页）：`talk` 指的外部对话；程序自己存的（`saved`）；不然是
+/// 接着的会话的。
+fn read_page(
+    conn: &Connection,
+    term: &str,
+    talk: Option<&Value>,
+    saved: bool,
+    before: usize,
+    limit: usize,
+) -> Page {
+    if let Some(talk) = talk {
+        return conn.chat_read(&ReadAsk {
+            reference: talk.clone(),
+            before,
+            limit,
+        });
+    }
+    let ask = HistoryAsk {
+        id: term.to_string(),
+        before,
+        limit,
+    };
+    match saved {
+        true => conn.term_transcript(&ask),
+        false => conn.agent_history(&ask),
+    }
 }
 
 impl EventEmitter<ChatEvent> for ChatView {}
@@ -372,11 +420,13 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(conn, id, entry, archived, None, window, cx)
+        let source = Source::Session { archived };
+        Self::build(conn, id, entry, source, window, cx)
     }
 
-    /// 只看的一段对话：休眠的终端 `id` 里那个 AI 程序（`agent`）自己存的（`term.transcript`）。全屏的
-    /// AI 程序休眠后只剩最后一屏、往回翻不了，会话页改成显示这个。不接会话，没有输入框。
+    /// 只看的一段对话：休眠、归档的终端、定时任务的一次运行（`id`）里那个 AI 程序（`agent`）自己存的
+    /// （`term.transcript`）。全屏的 AI 程序结束后只剩最后一屏、往回翻不了，会话页改成显示这个。不接会话，
+    /// 没有输入框。
     pub fn transcript(
         conn: Arc<Connection>,
         id: TermId,
@@ -385,7 +435,27 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(conn, id, entry, true, Some(agent), window, cx)
+        let source = Source::Term(agent);
+        Self::build(conn, id, entry, source, window, cx)
+    }
+
+    /// 只看的一个外部对话：不是在 Kuai 中新建的、也没归档，`talk` 指它（`chat.read`）。
+    pub fn outside(
+        conn: Arc<Connection>,
+        id: TermId,
+        entry: RepoEntry,
+        agent: Program,
+        talk: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let source = Source::Talk(agent, talk);
+        Self::build(conn, id, entry, source, window, cx)
+    }
+
+    /// 接着哪个会话。
+    pub fn id(&self) -> &TermId {
+        &self.id
     }
 
     /// 读出来了、有内容（[`Self::transcript`] 建的）：没读到、读不出时外面照旧显示终端存下的画面。
@@ -400,11 +470,15 @@ impl ChatView {
         conn: Arc<Connection>,
         id: TermId,
         entry: RepoEntry,
-        archived: bool,
-        transcript: Option<Program>,
+        source: Source,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (archived, transcript, talk) = match source {
+            Source::Session { archived } => (archived, None, None),
+            Source::Term(agent) => (true, Some(agent), None),
+            Source::Talk(agent, talk) => (true, Some(agent), Some(talk)),
+        };
         let saved = cx
             .try_global::<Composers>()
             .and_then(|composers| composers.0.get(&id).cloned());
@@ -421,9 +495,12 @@ impl ChatView {
         cx.on_release(|this, cx| this.park_composer(cx)).detach();
         let focus = cx.focus_handle();
         let model_query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索模型")));
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.on_focus(&focus, window, |this, window, cx| {
-                this.focus_input(window, cx)
+                // 只读的没有输入框：焦点留在这一页上，键盘才到得了外面
+                if !this.archived {
+                    this.focus_input(window, cx)
+                }
             }),
             cx.subscribe(&model_query, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -445,10 +522,21 @@ impl ChatView {
                 }
             }),
         ];
+        let board = cx.try_global::<fr_term::term_board::BoardHandle>();
+        if let Some(board) = board.map(|board| board.0.clone()).filter(|_| archived) {
+            subscriptions.push(cx.observe(&board, |this, board, cx| {
+                if let Some(conn) = board.read(cx).conn(&this.id.machine) {
+                    this.reconnected(conn, cx);
+                }
+            }));
+        }
         let list = ListState::new(0, ListAlignment::Top, px(800.));
         list.set_follow_mode(FollowMode::Tail);
         let watch = match transcript {
-            Some(agent) => Self::load_transcript(&conn, &id.term, agent, &entry.path, cx),
+            Some(agent) => {
+                let page = read_page(&conn, &id.term, talk.as_ref(), true, 0, HISTORY_PAGE);
+                Self::load_transcript(page, agent, &entry.path, cx)
+            }
             None => Self::subscribe(&conn, &id.term, archived, cx),
         };
         let mut view = Self {
@@ -457,6 +545,7 @@ impl ChatView {
             conn,
             archived,
             transcript,
+            talk,
             state: State::default(),
             loaded: false,
             ended: None,
@@ -484,6 +573,7 @@ impl ChatView {
             picture_used: HashMap::new(),
             picture_tick: 0,
             zoom: None,
+            find: None,
             links: Default::default(),
             tick: None,
             older: None,
@@ -497,13 +587,33 @@ impl ChatView {
         view
     }
 
-    /// 正在发送、回答确认：这时丢掉对话页会把正在做的停在半路。
+    /// 只读的这一段换到新的连接上（那台主机重新连上了）：没读到的重读，读到的留着。
+    fn reconnected(&mut self, conn: Arc<Connection>, cx: &mut Context<Self>) {
+        if Arc::ptr_eq(&conn, &self.conn) {
+            return;
+        }
+        self.conn = conn;
+        let Some(agent) = self
+            .transcript
+            .filter(|_| !self.loaded || self.ended.is_some())
+        else {
+            return self.find_again(cx);
+        };
+        self.loaded = false;
+        self.ended = None;
+        let talk = self.talk.as_ref();
+        let page = read_page(&self.conn, &self.id.term, talk, true, 0, HISTORY_PAGE);
+        self._watch = Self::load_transcript(page, agent, &self.entry.path, cx);
+        cx.notify();
+    }
+
     /// 输入框里的字（界面测试核对用）。
     #[cfg(feature = "test-support")]
     pub fn typed(&self, cx: &App) -> String {
         self.input.read(cx).value().to_string()
     }
 
+    /// 正在发送、回答确认：这时丢掉对话页会把正在做的停在半路。
     pub fn busy(&self, cx: &App) -> bool {
         self.pending.is_some() || self.sending(cx) || self.answering.is_some()
     }
@@ -551,22 +661,11 @@ impl ChatView {
         })
     }
 
-    /// 读休眠的终端里那个程序的对话（最后一页），当成整份放上；更早的往回翻时再取（[`Self::load_older`]）。
-    fn load_transcript(
-        conn: &Connection,
-        term: &str,
-        agent: Program,
-        cwd: &str,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
-        let call = conn.term_transcript(&HistoryAsk {
-            id: term.to_string(),
-            before: 0,
-            limit: HISTORY_PAGE,
-        });
+    /// 程序自己存的对话的最后一页（`page`）当成整份放上；更早的往回翻时再取（[`Self::load_older`]）。
+    fn load_transcript(page: Page, agent: Program, cwd: &str, cx: &mut Context<Self>) -> Task<()> {
         let cwd = cwd.to_string();
         cx.spawn(async move |this, cx| {
-            let page = call.await;
+            let page = page.await;
             this.update(cx, |this, cx| {
                 match page {
                     Ok(page) => {
@@ -585,12 +684,13 @@ impl ChatView {
                     }
                     Err(err) => {
                         let err = format!("{err:#}");
-                        log::info!("对话页：没读到终端里的对话：{err}");
+                        log::info!("对话页：没读到程序存的对话：{err}");
                         this.loaded = true;
                         this.ended = Some(tf!("无法读取会话：{err}", err).into());
                     }
                 }
                 this.sync_list();
+                this.recount(cx);
                 cx.notify();
             })
             .ok();
@@ -634,6 +734,7 @@ impl ChatView {
         }
         self.status_changed(cx);
         self.sync_list();
+        self.recount_soon(cx);
         cx.notify();
     }
 
@@ -1004,8 +1105,8 @@ impl ChatView {
         cx.notify();
     }
 
-    /// 「显示更早的对话」：往前再取一页，接在最前面。
-    fn load_older(&mut self, cx: &mut Context<Self>) {
+    /// 「显示更早的对话」、查找时往前读：再取 `limit` 条，接在最前面。
+    fn load_older(&mut self, limit: usize, cx: &mut Context<Self>) {
         if self.older.is_some() || self.state.first == 0 {
             return;
         }
@@ -1014,20 +1115,21 @@ impl ChatView {
             .iter()
             .find(|(key, _)| key != "~older")
             .map(|(key, _)| key.clone());
-        let ask = HistoryAsk {
-            id: self.id.term.clone(),
-            before: self.state.first,
-            limit: HISTORY_PAGE,
-        };
-        let call = match self.transcript {
-            Some(_) => self.conn.term_transcript(&ask),
-            None => self.conn.agent_history(&ask),
-        };
         let first = self.state.first;
+        let saved = self.transcript.is_some();
+        let call = read_page(
+            &self.conn,
+            &self.id.term,
+            self.talk.as_ref(),
+            saved,
+            first,
+            limit,
+        );
         self.older = Some(cx.spawn(async move |this, cx| {
             let result = call.await;
             this.update(cx, |this, cx| {
                 this.older = None;
+                let read = result.is_ok();
                 match result {
                     // 这期间整份重推过（重连）：对不上就不接
                     Ok(history) if this.state.first == first => {
@@ -1044,6 +1146,7 @@ impl ChatView {
                     }
                 }
                 this.sync_list();
+                this.older_done(read, cx);
                 cx.notify();
             })
             .ok();
@@ -1693,7 +1796,7 @@ impl ChatView {
             return None;
         }
         self.pictures.insert(key.clone(), Picture::Loading);
-        let fetch = self.conn.agent_image(&self.id.term, &image.id);
+        let fetch = (self.conn).agent_image(&self.id.term, &image.id, self.talk.as_ref());
         cx.spawn(async move |this, cx| {
             let decoded = match fetch.await {
                 Ok((mime, bytes)) => {

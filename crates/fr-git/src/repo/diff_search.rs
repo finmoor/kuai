@@ -11,6 +11,7 @@ use std::ops::Range;
 
 use fr_core::i18n::tr;
 use fr_core::patch::{self, LineKind};
+use fr_ui::find_bar::{FindAct, FindLook, find_bar, stepped};
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -22,7 +23,6 @@ use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::find_bar::{FindAct, FindLook, find_bar, stepped};
 use super::stage_diff::SearchLine;
 use super::{Mode, RepoView};
 
@@ -74,7 +74,7 @@ impl DiffSearch {
                 window,
                 move |this, _, event: &InputEvent, _, cx| match event {
                     InputEvent::Change => this.update_diff_search(at, true, cx),
-                    InputEvent::PressEnter { .. } => this.step_diff_search(at, 1, cx),
+                    InputEvent::PressEnter { shift: false, .. } => this.step_diff_search(at, 1, cx),
                     _ => {}
                 },
             );
@@ -414,16 +414,14 @@ impl RepoView {
         if !search.open {
             return None;
         }
+        let id = ["changes-find", "history-find", "compare-find"][at as usize];
+        let hits = search.hits.len();
         let look = FindLook {
-            id: ["changes-find", "history-find", "compare-find"][at as usize],
-            input: &search.input,
-            hits: search.hits.len(),
-            pos: search.pos,
-            case: search.case,
             scope: match at {
                 Where::History if !self.history_single() => tr("搜索此提交的全部改动"),
                 _ => tr("仅搜索此文件"),
             },
+            ..FindLook::new(id, &search.input, hits, search.pos, search.case, cx)
         };
         let act = move |this: &mut Self, act, window: &mut Window, cx: &mut Context<Self>| match act
         {

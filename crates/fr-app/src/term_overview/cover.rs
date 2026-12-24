@@ -61,6 +61,15 @@ impl Cover {
         self.key == *key && self.owner.entity_id() == owner.entity_id()
     }
 
+    pub(super) fn view(&self) -> &Entity<ChatView> {
+        &self.view
+    }
+
+    /// 盖的是不是 `owner`。
+    pub(super) fn over(&self, owner: &Entity<TerminalView>) -> bool {
+        self.owner.entity_id() == owner.entity_id()
+    }
+
     /// 对话里放大着的图收起来；没有放大着的是 false。
     pub(super) fn close_zoom(&self, cx: &mut App) -> bool {
         self.view.update(cx, |view, cx| view.close_zoom(cx))
