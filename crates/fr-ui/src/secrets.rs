@@ -114,7 +114,10 @@ mod imp {
     }
 
     pub(crate) fn list(filter: &str) -> Vec<String> {
-        credman::list(filter)
+        credman::list(filter).unwrap_or_else(|err| {
+            log::warn!("读不了凭据管理器：{err}");
+            Vec::new()
+        })
     }
 }
 

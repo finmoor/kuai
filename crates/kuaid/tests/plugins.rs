@@ -48,6 +48,8 @@ mod sessions;
 mod ssh;
 #[path = "plugins/starts.rs"]
 mod starts;
+#[path = "plugins/sync.rs"]
+mod sync;
 #[path = "plugins/talks.rs"]
 mod talks;
 #[path = "plugins/tasks.rs"]
@@ -1724,8 +1726,8 @@ fn 主机来源_tailscale_hosts() {
     home.api("ssh.secret.set", json!({ "host": web, "secret": "s3cret" }));
     let saved = || home.api("ssh.secret.list", json!({}))["items"].clone();
     assert_eq!(saved(), json!([web]));
-    let synced = home.api("ssh.sync.status", json!({}));
-    assert_eq!(synced["secrets"], 0, "{synced}");
+    let synced = home.api("sync.status", json!({}));
+    assert_eq!(synced["secrets"]["ssh"], 0, "{synced}");
     home.kuai(&["ssh", "key", "new", "work"]);
     home.kuai(&["plugin", "hosts", source, "--key", "work"]);
     assert!(home.json(&["ssh", "host", "show", web])["key"].is_string());
@@ -2319,7 +2321,10 @@ fn bin_first(home: &mut Home) {
     dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let dirs = std::env::join_paths(dirs).unwrap();
     let dirs = dirs.to_string_lossy().into_owned();
-    home.env = vec![("PATH".into(), dirs.clone()), ("FR_TEST_PATH".into(), dirs)];
+    for name in ["PATH", "FR_TEST_PATH"] {
+        home.env.retain(|(other, _)| other != name);
+        home.env.push((name.to_string(), dirs.clone()));
+    }
 }
 
 /// 装好替身的 `pi` 和它的插件：用 `command` 运行，在 `code` 目录里。只能照 `command` 运行：Windows 上终端的
@@ -4171,6 +4176,56 @@ fn 停插件时_它起的一起结束_别处正连着的后台服务留下() {
         }
         Err(_) => assert!(cfg!(windows), "自成一个会话的留着"),
     }
+}
+
+#[test]
+fn 插件起的占着它的目录_更新_卸载头一次就成() {
+    let Some(home) = Home::new() else { return };
+    let manifest = STARTER.0.replace("starter", "sitter");
+    home.write("sitter/plugin.toml", &manifest);
+    // 起两层，都在插件的目录里
+    home.write(
+        "sitter/main.js",
+        r#"
+const { spawn } = require("node:child_process");
+const { serve } = require("./kuai.js");
+
+const STAY = "setInterval(() => {}, 1000);";
+const CODE = `
+require("node:child_process").spawn(process.execPath, ["-e", "${STAY}"], { stdio: "ignore" });
+console.log("好");
+${STAY}
+`;
+
+serve({
+  "command.run": async () => {
+    const options = { cwd: __dirname, stdio: ["ignore", "pipe", "ignore"], windowsHide: true };
+    const one = spawn(process.execPath, ["-e", CODE], options);
+    await new Promise((done) => one.stdout.once("data", done));
+    return {};
+  },
+});
+"#,
+    );
+    let dir = home.dir.join("sitter");
+    std::fs::copy(repo("plugins/sdk/kuai.js"), dir.join("kuai.js")).unwrap();
+    home.kuai(&["plugin", "add", "sitter", "-q"]);
+    let go = || {
+        home.kuai(&["plugin", "enable", "sitter", "--yes"]);
+        home.kuai(&["plugin", "run", "sitter/go", "--repo", "."]);
+    };
+    for (now, next) in [("0.1.0", "0.2.0"), ("0.2.0", "0.3.0")] {
+        go();
+        home.write("sitter/plugin.toml", &manifest.replace("0.1.0", next));
+        home.kuai(&["plugin", "update", "sitter"]);
+        let listed = home.json(&["plugin", "list"]);
+        let mut all = listed["plugins"].as_array().unwrap().iter();
+        let one = all.find(|one| one["name"] == "sitter").unwrap();
+        assert_eq!(one["version"], next, "从 {now} 更新");
+    }
+    go();
+    home.kuai(&["plugin", "remove", "sitter", "--yes"]);
+    assert!(!home.dir.join(".kuai/plugins/sitter").exists());
 }
 
 /// 在 `dir` 里用 Python 跑一段代码；没有 Python 的是 None。

@@ -194,6 +194,9 @@ pub struct Item {
     /// 只声明了几样，没有代码要运行
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub declared: bool,
+    /// 它写的几种 shell：启用前写明会运行什么
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shells: Vec<crate::shell::Def>,
     /// 在仓库里的哪个目录
     pub path: String,
     /// 这个目录在 git 里的编号：内容变了它就变

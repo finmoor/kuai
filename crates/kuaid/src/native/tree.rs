@@ -237,6 +237,28 @@ pub fn digest(dir: &Path, git: bool) -> Result<String, String> {
     Ok(hex(whole.finalize()))
 }
 
+/// 2.24 算的整个目录的摘要：那时确认过的照它认，不用再确认一遍。
+pub fn digest_before(dir: &Path) -> Result<String, String> {
+    let mut whole = Sha256::new();
+    for item in walk(dir, true)? {
+        whole.update(item.relative.as_bytes());
+        whole.update([0, (item.kind == Kind::Link) as u8]);
+        match item.kind {
+            Kind::Link => {
+                let target = std::fs::read_link(&item.path).map_err(|err| err.to_string())?;
+                whole.update(target.to_string_lossy().as_bytes());
+            }
+            Kind::Other => return Err(special(&item.relative)),
+            Kind::File => {
+                let mut file = std::fs::File::open(&item.path).map_err(|err| err.to_string())?;
+                std::io::copy(&mut file, &mut whole).map_err(|err| err.to_string())?;
+            }
+        }
+        whole.update([0]);
+    }
+    Ok(hex(whole.finalize()))
+}
+
 /// 开发模式的目录现在的样子：各个文件的大小和改动时刻。依赖、编译结果、样本、版本库不看
 /// （`node_modules`、`target`、`samples` 和以 `.` 开头的），不然每次都要走一遍几万个文件。
 pub fn watched(dir: &Path) -> String {

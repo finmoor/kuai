@@ -167,7 +167,7 @@ pub struct Channel {
 /// 一个去处：用哪个渠道、填了什么、要哪几类。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Destination {
-    /// 这台主机上唯一；新加时空着，kuaid 起
+    /// 同步的各台一样；新加时空着，kuaid 起
     #[serde(default)]
     pub id: String,
     pub plugin: String,

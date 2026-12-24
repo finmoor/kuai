@@ -256,7 +256,7 @@ fn 握手和未知方法() {
         protocol::CAP_PAIR,
         protocol::CAP_SSH_PAIR,
         protocol::CAP_GLANCE,
-        protocol::CAP_SSH_SYNC,
+        protocol::CAP_SYNC,
         protocol::CAP_WEB,
         protocol::CAP_PRESET_PROGRAM,
         protocol::CAP_SESSION_MENTIONS,

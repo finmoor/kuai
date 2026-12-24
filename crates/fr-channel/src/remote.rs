@@ -1657,13 +1657,10 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// SSH 页的数据和名单里各台同步得怎么样；`now`：马上同步一次。
-    pub fn ssh_sync_status(
-        &self,
-        now: bool,
-    ) -> BoxFuture<'static, Result<fr_core::protocol::SyncStatus>> {
-        let call = self.call(m::SSH_SYNC_STATUS, json!({ "now": now }), Vec::new());
-        async move { Ok(serde_json::from_value(call.await?.0)?) }.boxed()
+    /// 各类配置和名单里各台同步得怎么样；`now`：马上同步一次。
+    pub fn sync_status(&self, now: bool) -> BoxFuture<'static, Result<fr_core::sync::Status>> {
+        let call = self.call(m::SYNC_STATUS, json!({ "now": now }), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
     }
 
     /// 导入：这台上存着会话的程序，各有几台。

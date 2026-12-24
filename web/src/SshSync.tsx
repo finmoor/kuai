@@ -1,5 +1,5 @@
 // SSH 主机页顶上的「已同步」和它的弹层（同电脑版 fr-ssh/src/ssh/sync.rs）：各台同步得怎么样、最近的更改，可逐台关闭。
-// 状态问网页连着的这台 kuaid（`ssh.sync.status`），主机表每变一次问一次，打开弹层时请它马上同步一次。
+// 状态问网页连着的这台 kuaid（`sync.status`），主机表、同步的情况每变一次问一次，打开弹层时请它马上同步一次。
 import { signal } from "@preact/signals";
 import { useEffect } from "preact/hooks";
 import { t } from "./i18n";
@@ -22,16 +22,16 @@ interface SyncView {
   changes: { when: string; text: string; by: string }[];
 }
 
-/** 上一次问到的（原样的 JSON），和按哪一版主机表、哪次连接问的 */
+/** 上一次问到的（原样的 JSON），和按哪次连接、哪一版主机表、第几次变过的情况问的 */
 const status = signal<string | null>(null);
 let asked = "";
 
 function refresh(now: boolean): void {
-  const version = core()?.store_version() ?? 0;
-  const key = `${generation.value}:${version}`;
+  const board = core();
+  const key = `${generation.value}:${board?.store_version() ?? 0}:${board?.sync_turn() ?? 0}`;
   if (!now && asked === key) return;
   asked = key;
-  void call("ssh.sync.status", now ? { now: true } : {}).then(
+  void call("sync.status", now ? { now: true } : {}).then(
     (got) => (status.value = JSON.stringify(got)),
     () => undefined,
   );
@@ -44,7 +44,7 @@ function Dot(props: { full: boolean; off?: boolean }) {
 export function SyncButton() {
   void tick.value;
   const round = generation.value;
-  const live = can("ssh_sync");
+  const live = can("sync");
   // 换了一次连接：旧的不算
   useEffect(() => {
     status.value = null;
@@ -56,7 +56,7 @@ export function SyncButton() {
   const board = core();
   if (!live || !board || !status.value) return null;
   const offset = -new Date().getTimezoneOffset();
-  const view = JSON.parse(board.ssh_sync(status.value, Date.now(), offset)) as SyncView | null;
+  const view = JSON.parse(board.synced("ssh", status.value, Date.now(), offset)) as SyncView | null;
   if (!view) return null;
   return (
     <Popup
@@ -94,7 +94,7 @@ export function SyncButton() {
                   on={!row.off}
                   label={row.name}
                   disabled={!row.machine}
-                  onChange={(on) => void S.apply([{ op: "set_sync_off", machine: row.machine, off: !on }])}
+                  onChange={(on) => void S.apply([{ op: "set_sync", class: "ssh", machine: row.machine, on }])}
                 />
               </div>
             ))}

@@ -1,9 +1,10 @@
-//! SSH 主机页顶上的「已同步」和弹层（同电脑版 fr-ssh/src/ssh/sync.rs；各台、数量、更改的算法在
+//! 各页右上角的「已同步」和弹层（同电脑版 fr-ssh/src/ssh/sync.rs；各台、数量、更改的算法在
 //! [`fr_core::sync_view`]）。
 
 use fr_core::i18n::tr;
-use fr_core::protocol::SyncStatus;
+use fr_core::ledger::Class;
 use fr_core::store::Store;
+use fr_core::sync::Status;
 use fr_core::sync_view;
 use fr_core::tf;
 use serde::Serialize;
@@ -35,16 +36,23 @@ pub struct SyncView {
     pub changes: Vec<Change>,
 }
 
-/// 没有别的主机参与时是 None（不显示）。`now` 是现在（Unix 毫秒），`offset` 是浏览器所在时区比 UTC 快几分钟。
-pub fn view(store: &Store, status: &SyncStatus, now: u64, offset: i32) -> Option<SyncView> {
-    let rows = sync_view::rows(store, status);
+/// `class` 这一类的。没有别的主机参与时是 None（不显示）。`now` 是现在（Unix 毫秒），`offset` 是浏览器所在时区
+/// 比 UTC 快几分钟。
+pub fn view(
+    store: &Store,
+    status: &Status,
+    class: Class,
+    now: u64,
+    offset: i32,
+) -> Option<SyncView> {
+    let rows = sync_view::rows(store, status, class);
     let label = sync_view::label(&rows)?.to_string();
     let when = |at: u64| when(at, now, offset);
     let name_of = |machine: &str| {
         (rows.iter().find(|row| row.machine == machine))
             .map_or(String::new(), |row| row.name.clone())
     };
-    let changes = (sync_view::changes(store).into_iter())
+    let changes = (sync_view::changes(store, status, class, 4).into_iter())
         .map(|change| Change {
             when: when(change.at),
             text: change.text,
@@ -53,7 +61,7 @@ pub fn view(store: &Store, status: &SyncStatus, now: u64, offset: i32) -> Option
         .collect();
     Some(SyncView {
         label,
-        counts: sync_view::counts(store, status).join(" · "),
+        counts: sync_view::counts(store, status, class).join(" · "),
         changes,
         rows: (rows.iter())
             .map(|row| Row {

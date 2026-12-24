@@ -5,6 +5,7 @@ use std::io::{self, BufRead as _, IsTerminal as _, Read as _, Write};
 
 use anyhow::Result;
 use fr_core::i18n::tr;
+use fr_core::printable;
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::schedule::Wall;
 use fr_core::tf;
@@ -130,6 +131,8 @@ pub fn confirm(ctx: &Ctx, impact: &[String], question: &str) -> Result<()> {
         return Ok(());
     }
     let mut err = std::io::stderr().lock();
+    // 一项一行：别人写的名称里有换行，也不能多出一行来
+    let one_line = |text: &String| printable::line(text);
     if !can_ask() {
         // 没人答也把影响列出来（没有要列的写要问的那句）：加 `--yes` 之前看得到。`--json` 的标准错误是给程序读的
         let asked = [question.to_string()];
@@ -137,7 +140,7 @@ pub fn confirm(ctx: &Ctx, impact: &[String], question: &str) -> Result<()> {
             true => &asked[..],
             false => impact,
         };
-        for line in shown.iter().filter(|_| !ctx.json) {
+        for line in shown.iter().filter(|_| !ctx.json).map(one_line) {
             let _ = writeln!(err, "{line}");
         }
         return Err(usage(tr("此操作需要确认。请使用 --yes。")));
@@ -146,10 +149,10 @@ pub fn confirm(ctx: &Ctx, impact: &[String], question: &str) -> Result<()> {
     if let Some(host) = super::client::target() {
         let _ = writeln!(err, "{}", tf!("主机：{name}", name = host));
     }
-    for line in impact {
+    for line in impact.iter().map(one_line) {
         let _ = writeln!(err, "{line}");
     }
-    let _ = write!(err, "{question} [y/N] ");
+    let _ = write!(err, "{} [y/N] ", printable::line(question));
     let _ = err.flush();
     drop(err);
     let mut answer = String::new();
@@ -242,6 +245,12 @@ pub fn not_found(what: &str, query: &str) -> anyhow::Error {
         tf!("未找到{what}：{query}", what = what, query = query),
     )
     .into()
+}
+
+/// 写一行给人看的（`outln!`、`errln!`）：里面多半有别人写的名称、说明，去掉会改屏幕的。自己要清屏、移光标，
+/// 或要原样写出去的不走这里。
+pub fn line(mut to: impl Write, text: fmt::Arguments<'_>) {
+    let _ = writeln!(to, "{}", printable::text(&text.to_string()));
 }
 
 /// 标准输出。读它的是 PowerShell 时按控制台代码页写（见 [`Text`]）。
@@ -524,7 +533,7 @@ impl Table {
             .map(|row| {
                 (row.into_iter().enumerate())
                     .map(|(i, cell)| {
-                        let cell = cell.replace(['\n', '\r', '\t'], " ");
+                        let cell = printable::line(&cell);
                         match self.caps.get(i).copied().unwrap_or(0) {
                             0 => cell,
                             cap => clip(&cell, cap),
@@ -591,7 +600,7 @@ pub fn fields(pairs: &[(&str, String)]) -> Result<()> {
             continue;
         }
         let pad = " ".repeat(width - name.width());
-        writeln!(out, "{name}{pad}  {value}")?;
+        writeln!(out, "{name}{pad}  {}", printable::text(value))?;
     }
     Ok(())
 }
@@ -808,6 +817,16 @@ mod tests {
         assert!(text.is_ascii());
         assert!(text.contains(r#""\u524d\u7aef\ud83d\ude00""#));
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), value);
+    }
+
+    #[test]
+    fn 给人看的一行_去掉会改屏幕的() {
+        let mut bytes = Vec::new();
+        line(
+            &mut bytes,
+            format_args!("运行：evil\u{1b}[1A\r好 {}", "x\n\ty"),
+        );
+        assert_eq!(bytes, "运行：evil[1A好 x\n\ty\n".as_bytes());
     }
 
     #[cfg(windows)]

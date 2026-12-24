@@ -323,6 +323,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     paths.create()?;
     // 启动时没有继承到标准输出：日志自己接
     crate::win::log_to(&paths.log());
+    crate::logfile::keep(paths.log());
     // 不占着拉起我们时所在的目录（Windows 上被占着的目录删不掉）
     let _ = std::env::set_current_dir(crate::dirs::home_dir());
 
@@ -656,12 +657,7 @@ fn unpacking(entry: &std::fs::DirEntry) -> bool {
 }
 
 /// 往日志里写一行（常驻进程的标准错误接在日志文件上）。
-pub fn log(text: &str) {
-    let secs = SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    eprintln!("[{secs}] {text}");
-}
+pub use crate::logfile::log;
 
 #[cfg(test)]
 mod tests {

@@ -703,7 +703,7 @@ mod tests {
             dir.0.clone(),
             crate::workspaces::Workspaces::new(dir.0.join("workspaces.json")),
         );
-        shared.native.load_plugins(dir.0.join("kuai"));
+        shared.native.load_plugins(dir.0.join("kuai"), "m1");
         ask(
             &shared,
             "plugin.add",

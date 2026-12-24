@@ -14,21 +14,21 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-fn change(path: &Path, from: &str, to: &str) {
+pub fn change(path: &Path, from: &str, to: &str) {
     let text = std::fs::read_to_string(path).unwrap();
     assert!(text.contains(from), "{}：{text}", path.display());
     std::fs::write(path, text.replacen(from, to, 1)).unwrap();
 }
 
 /// 清单里写的版本号。
-fn version(plugin: &Path) -> String {
+pub fn version(plugin: &Path) -> String {
     let text = std::fs::read_to_string(plugin.join("plugin.toml")).unwrap();
     let line = text.lines().find(|line| line.starts_with("version"));
     line.unwrap().split('"').nth(1).unwrap().to_string()
 }
 
 /// 建一个插件源，里面是官方插件里的这几个。
-fn hub(dir: &Path, names: &[&str]) {
+pub fn hub(dir: &Path, names: &[&str]) {
     std::fs::create_dir_all(dir).unwrap();
     for name in names {
         copy(&extra(name), &dir.join("plugins").join(name));
@@ -37,13 +37,13 @@ fn hub(dir: &Path, names: &[&str]) {
 }
 
 /// 里面现在的样子提交上去。
-fn publish(hub: &Path) {
+pub fn publish(hub: &Path) {
     git(hub, &["add", "--all"]);
     git(hub, &["commit", "--quiet", "-m", "x"]);
 }
 
 /// 官方的插件源换成 `hub`。
-fn official(home: &mut Home, hub: &Path) -> String {
+pub fn official(home: &mut Home, hub: &Path) -> String {
     let url = hub.to_string_lossy().into_owned();
     let one = ("KUAI_PLUGIN_SOURCE".to_string(), url.clone());
     home.env.push(one);

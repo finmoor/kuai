@@ -449,24 +449,75 @@ fn 合并_反复做结果不变() {
 fn 参与的主机_各自的那项取新的_开关取后改的() {
     let mut a = Store::default();
     let mut b = Store::default();
-    assert!(touch_member(&mut a, A, "atlas", "d1", 1000));
-    assert!(!touch_member(&mut a, A, "atlas", "d1", 1100));
-    touch_member(&mut b, B, "laptop", "d2", 1000);
-    swap(&mut a, A, &mut b, B, 1200);
+    let touch = |store: &mut Store, me: &str, name: &str, digest: &str, wall: u64| {
+        let now = Member {
+            name: name.into(),
+            key: format!("key-{me}"),
+            digests: [("ssh".to_string(), digest.to_string())].into(),
+            ..Member::default()
+        };
+        touch_member(store, me, now, wall)
+    };
+    let call = |store: &mut Store, me: &str, op: Op, wall: u64| local(store, me, wall, &[op]);
+    fn roll(from: &Store, to: &mut Store, me: &str) {
+        to.replica.merge_roll(&from.replica.roll(), me);
+    }
+    assert!(touch(&mut a, A, "atlas", "d1", 1000));
+    assert!(!touch(&mut a, A, "atlas", "d1", 1100));
+    touch(&mut b, B, "laptop", "d2", 1000);
+    roll(&a, &mut b, B);
+    roll(&b, &mut a, A);
     assert_eq!(b.replica.members[A].name, "atlas");
-    assert_eq!(a.replica.members[B].digest, "d2");
+    assert_eq!(a.replica.members[B].digests["ssh"], "d2");
 
-    // b 关掉 a 的同步
-    let before = b.clone();
-    b.replica.members.get_mut(A).unwrap().off = true;
-    stamp(&before, &mut b, B, 2000);
-    pull(&mut a, A, &mut b, B, 2100);
-    assert!(a.replica.members[A].off);
-    // a 自己更新名称不影响开关
-    touch_member(&mut a, A, "atlas-2", "d3", 2200);
-    pull(&mut b, B, &mut a, A, 2300);
-    assert!(b.replica.members[A].off);
+    // b 关掉 a 的：只管这一类
+    let set = |class, machine: &str, on| Op::SetSync {
+        class,
+        machine: machine.into(),
+        on,
+    };
+    call(&mut b, B, set(Class::Ssh, A, false), 2000);
+    roll(&b, &mut a, A);
+    assert!(!a.replica.on(Class::Ssh, A) && a.replica.on(Class::Ssh, B));
+    assert!(a.replica.on(Class::Plugins, A));
+    // a 自己更新名称不影响开关；别处说的 a 叫什么不算
+    touch(&mut a, A, "atlas-2", "d3", 2200);
+    roll(&a, &mut b, B);
+    assert!(!b.replica.on(Class::Ssh, A));
     assert_eq!(b.replica.members[A].name, "atlas-2");
+    b.replica.members.get_mut(A).unwrap().name = "别的".into();
+    b.replica.members.get_mut(A).unwrap().at = 9_000_000;
+    roll(&b, &mut a, A);
+    assert_eq!(a.replica.members[A].name, "atlas-2");
+    // 总开关管所有的；开回来，单独关的还关着
+    call(&mut a, A, set(Class::Ssh, "", false), 3000);
+    roll(&a, &mut b, B);
+    assert!(!b.replica.on(Class::Ssh, B));
+    // 后拨的算数，不管谁先传到；钟慢的也排在见过的后面
+    call(&mut b, B, set(Class::Ssh, "", true), 100);
+    roll(&a, &mut b, B);
+    roll(&b, &mut a, A);
+    for store in [&a, &b] {
+        assert!(store.replica.on(Class::Ssh, B) && !store.replica.on(Class::Ssh, A));
+    }
+}
+
+#[test]
+fn 以前只有一个开关的_读成远程页那一类的() {
+    let old = r#"{"name":"atlas","digest":"d1","at":5,"off":true,"switched":"1700.m1"}"#;
+    let member: Member = serde_json::from_str(old).unwrap();
+    let switch = Switch {
+        off: true,
+        at: Stamp {
+            at: 1700,
+            by: "m1".into(),
+        },
+    };
+    assert_eq!(member.switches, [("ssh".to_string(), switch)].into());
+    let again: Member = serde_json::from_str(&serde_json::to_string(&member).unwrap()).unwrap();
+    assert_eq!(again, member);
+    let plain: Member = serde_json::from_str(r#"{"name":"b"}"#).unwrap();
+    assert!(plain.switches.is_empty());
 }
 
 #[test]

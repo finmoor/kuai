@@ -108,11 +108,33 @@ pub struct Column {
 /// 一格最多拿这么多格子宽的字去量（列宽有上限，再长也是截断）
 const WIDEST_MAX: usize = 80;
 
+/// 一张表最多留这么多列、这么多格，再多的不要：比较两版时要一列列、一行行地对
+pub const COLS_MAX: usize = 1000;
+pub const CELLS_MAX: usize = 1_000_000;
+
 fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
 impl Preview {
+    /// 太大的表截到 [`COLS_MAX`]、[`CELLS_MAX`]：插件不一定自己截了。
+    pub fn fit(&mut self) {
+        for sheet in &mut self.sheets {
+            let width = sheet.width();
+            if width > COLS_MAX {
+                sheet.rows.iter_mut().for_each(|row| row.truncate(COLS_MAX));
+                let cut = u32::try_from(width - COLS_MAX).unwrap_or(u32::MAX);
+                sheet.more_cols = sheet.more_cols.saturating_add(cut);
+            }
+            let rows = CELLS_MAX / width.clamp(1, COLS_MAX);
+            if sheet.rows.len() > rows {
+                let cut = u32::try_from(sheet.rows.len() - rows).unwrap_or(u32::MAX);
+                sheet.rows.truncate(rows);
+                sheet.more = sheet.more.saturating_add(cut);
+            }
+        }
+    }
+
     /// 状态条上写的：几页、没给全、只有文字和表格。表格的在 [`Sheet::note`]，这里只有后面没给的工作表。
     pub fn note(&self) -> String {
         let mut parts = Vec::new();
@@ -396,6 +418,27 @@ mod tests {
             assert!(!sheet(rows).looks_headed(), "{rows:?}");
         }
         assert!(!Sheet::default().looks_headed());
+    }
+
+    #[test]
+    fn 太宽太长的表截断_写明还有多少() {
+        let row = vec!["x".to_string(); COLS_MAX + 5];
+        let mut preview = Preview {
+            sheets: vec![Sheet {
+                rows: vec![row; 1002],
+                more_cols: 1,
+                ..Sheet::default()
+            }],
+            ..Preview::default()
+        };
+        preview.fit();
+        let table = &preview.sheets[0];
+        assert_eq!((table.width(), table.more_cols), (COLS_MAX, 6));
+        assert_eq!((table.rows.len(), table.more), (1000, 2));
+        // 平常的不动
+        let before = preview.clone();
+        preview.fit();
+        assert_eq!(preview, before);
     }
 
     #[test]

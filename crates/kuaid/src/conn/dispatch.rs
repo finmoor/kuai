@@ -555,13 +555,25 @@ pub(super) fn handle(
                 conn.reply(id, done.and_then(|done| Ok(serde_json::to_value(done)?)));
             });
         }
+        // 几台主机之间的同步：要读各家存着的，可能要停插件、取代码
+        method if method.starts_with("sync.") => {
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let (method, params) = (method.to_string(), request.params);
+            spawn(move || conn.reply(id, sync_request(&shared, &method, params)));
+        }
         // 通知渠道：配、测试。测试要等插件发完
         method if method.starts_with("notify.") => {
             let called = Called::new(conn, id, &request.params);
             let (conn, shared) = (conn.clone(), shared.clone());
             let (method, params) = (method.to_string(), request.params);
             called.spawn(move || {
-                conn.reply(id, shared.native.notify_request(&method, params));
+                let done = shared.native.notify_request(&method, params);
+                use fr_core::notice::method as n;
+                let changes = [n::SET, n::REMOVE];
+                if done.is_ok() && changes.contains(&method.as_str()) {
+                    shared.replica.changed();
+                }
+                conn.reply(id, done);
             });
         }
         // 文件预览：交给插件转，可能慢
@@ -622,6 +634,11 @@ pub(super) fn handle(
             called.spawn(move || {
                 let repos = || shared.workspaces.get().repos.clone();
                 let done = (shared.native.plugins()).forge_request(&method, params, repos);
+                use fr_core::forge::method as f;
+                let changes = [f::SET, f::DELETE];
+                if done.is_ok() && changes.contains(&method.as_str()) {
+                    shared.replica.changed();
+                }
                 conn.reply(id, done);
             });
         }
@@ -638,11 +655,9 @@ pub(super) fn handle(
             spawn(move || {
                 let removed = (method == "plugin.remove").then(|| params.clone());
                 let done = shared.native.plugin_request(&method, params);
+                let reads = method == "plugin.list" || method.starts_with("plugin.store.");
                 // 插件源加了、移除了，装着的还是那些
-                let reads = method == "plugin.list"
-                    || method.starts_with("plugin.store.")
-                    || method.starts_with("plugin.source.");
-                if done.is_ok() && !reads {
+                if done.is_ok() && !reads && !method.starts_with("plugin.source.") {
                     if let Some(removed) = removed {
                         let name = removed["name"].as_str().unwrap_or_default();
                         shared
@@ -650,6 +665,9 @@ pub(super) fn handle(
                             .removed(&shared, name, removed["data"] == true);
                     }
                     shared.sources.changed(&shared);
+                }
+                if done.is_ok() && !reads {
+                    shared.replica.changed();
                 }
                 conn.reply(id, done);
             });
@@ -921,6 +939,7 @@ pub(super) fn handle(
                     let (before, store) = shared.workspaces.apply_seen(&params.ops, params.rev)?;
                     crate::sshx::plugged::file(shared, &store, filed)?;
                     shared.follow_servers(&before, &store);
+                    shared.follow_presets(&before, &store, None);
                     // SSH 页的主机删了、登录变了（含分组带来的用户名、私钥）：密码、口令不再交给它
                     shared.ssh_logins_changed(&crate::sshx::changed_logins(&before, &store));
                     // 删了的主机：开着的 SSH 会话一起结束（桌面端、命令行删的都一样）
@@ -1335,6 +1354,38 @@ fn connect_web(
         }
     }
     Ok(())
+}
+
+/// `sync.*`。
+fn sync_request(shared: &Shared, method: &str, params: Value) -> Result<Value> {
+    use crate::replica;
+    fn of<T: serde::de::DeserializeOwned>(params: Value) -> Result<T> {
+        serde_json::from_value(params).map_err(bad)
+    }
+    match method {
+        m::SYNC_EXCHANGE => {
+            let reply = replica::answer(shared, of(params)?)?;
+            return Ok(serde_json::to_value(reply)?);
+        }
+        m::SYNC_STATUS => {
+            if params["now"] == true {
+                shared.replica.poke();
+            }
+            return Ok(serde_json::to_value(shared.replica.status(shared))?);
+        }
+        m::SYNC_ADOPT => {
+            let done = replica::adopt(shared, &of(params)?)?;
+            return Ok(serde_json::to_value(done)?);
+        }
+        m::SYNC_RESTORE => replica::restore(shared, &of(params)?)?,
+        m::SYNC_LEAVE => replica::leave(shared, &of(params)?)?,
+        m::SYNC_JOIN => replica::join(shared, &of(params)?)?,
+        m::SYNC_RETRY => replica::retry(shared, &of(params)?),
+        m::SYNC_TRUST => replica::trust(shared, &of(params)?)?,
+        m::SYNC_VOUCH => replica::vouch(shared, of(params)?),
+        _ => return Err(unknown(method)),
+    }
+    Ok(json!({}))
 }
 
 /// `plugin.log`：不跟着时回一次；跟着时先回已有的，之后新的一块块回，直到取消、断开。

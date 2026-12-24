@@ -76,6 +76,9 @@ pub struct Field {
     /// 发到别处
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub endpoint: bool,
+    /// 只对填它的这台主机作数（路径、会运行的命令）：不同步到其他主机。只用在插件的设置上
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
 }
 
 impl Field {
@@ -313,6 +316,10 @@ pub fn check_fields(fields: &[Field]) -> Result<(), String> {
         }
         if field.endpoint && field.kind == Kind::Secret {
             return Err(tf!("endpoint 不能用于 secret 字段：{id}", id = field.id));
+        }
+        // 密码只发给存它时填的地址：地址各台不一样，同步过去的密码就用不了
+        if field.endpoint && field.local {
+            return Err(tf!("endpoint 不能与 local 同时使用：{id}", id = field.id));
         }
         let ends = [&field.min, &field.max].map(|end| end.as_ref().and_then(Number::as_f64));
         if field.kind != Kind::Number && (field.min.is_some() || field.max.is_some()) {

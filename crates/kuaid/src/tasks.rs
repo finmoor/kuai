@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use fr_core::events::Topic;
 use fr_core::i18n::tr;
+use fr_core::preset::Preset;
 use fr_core::program::Program;
 use fr_core::schedule::{Schedule, Wall};
 use fr_core::steps::End;
@@ -407,6 +408,37 @@ impl Tasks {
                 .cancel(|id| doing.iter().any(|one| one == id) && !kept(id));
         }
         Ok(pushed(&file, &self.waiting.locked()))
+    }
+
+    /// 预设从 `before` 改成了 `after`。没了的：用着它的任务接着在它选的运行环境里运行，不会改到主机上；
+    /// 并进了另一个的（`folded`：并掉的、留下的）：任务改指留下的那个。
+    pub fn follow_presets(
+        &self,
+        before: &[Preset],
+        after: &[Preset],
+        folded: Option<(&str, &str)>,
+    ) {
+        let mut file = self.file.locked();
+        let mut next = file.clone();
+        for task in &mut next.tasks {
+            let gone = (before.iter())
+                .find(|preset| preset.id == task.preset.id)
+                .filter(|preset| !after.iter().any(|now| now.id == preset.id));
+            let Some(gone) = gone else {
+                continue;
+            };
+            match folded.filter(|(from, _)| *from == gone.id) {
+                Some((_, to)) => task.preset.id = to.to_string(),
+                None if task.job.is_none() && task.runner.is_none() => {
+                    task.runner = gone.runner.clone();
+                }
+                None => {}
+            }
+        }
+        if next != *file {
+            *file = next;
+            self.commit(&file);
+        }
     }
 
     /// 存盘。到期的还没启动完时，游标停在登记之前（见 [`Hold`]）。

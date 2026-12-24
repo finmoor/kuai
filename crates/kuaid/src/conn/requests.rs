@@ -454,19 +454,8 @@ pub(super) fn simple(shared: &Shared, request: &Request) -> Result<Value> {
             };
             // 存了新的、清除了：这次连接期间输入过的、客户端带来过的不再用
             shared.ssh_forget_cached(&[host.to_string()]);
-            shared.replica.changed(shared);
+            shared.replica.changed();
             Ok(json!({ "items": hosts }))
-        }
-        m::SSH_SYNC => {
-            let ask: fr_core::protocol::SyncAsk =
-                serde_json::from_value(request.params.clone()).map_err(bad)?;
-            Ok(serde_json::to_value(crate::replica::answer(shared, ask)?)?)
-        }
-        m::SSH_SYNC_STATUS => {
-            if request.params.get("now").and_then(Value::as_bool) == Some(true) {
-                shared.replica.poke();
-            }
-            Ok(serde_json::to_value(shared.replica.status(shared))?)
         }
         m::SSH_SECRET_LIST => {
             let store = shared.workspaces.get();

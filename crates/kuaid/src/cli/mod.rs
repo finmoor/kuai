@@ -7,10 +7,12 @@
 // 替代 `println!`、`print!`、`eprintln!`、`eprint!`：读的是 PowerShell 时按它的代码页写
 // （见 `out::Text`）。写不出去（读的一方先关了）不管。
 macro_rules! outln {
-    ($($arg:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!($crate::cli::out::stdout(), $($arg)*);
-    }};
+    () => {
+        outln!("")
+    };
+    ($($arg:tt)*) => {
+        $crate::cli::out::line($crate::cli::out::stdout(), format_args!($($arg)*))
+    };
 }
 
 macro_rules! out {
@@ -21,10 +23,12 @@ macro_rules! out {
 }
 
 macro_rules! errln {
-    ($($arg:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!($crate::cli::out::stderr(), $($arg)*);
-    }};
+    () => {
+        errln!("")
+    };
+    ($($arg:tt)*) => {
+        $crate::cli::out::line($crate::cli::out::stderr(), format_args!($($arg)*))
+    };
 }
 
 macro_rules! err {
@@ -54,6 +58,7 @@ mod session;
 mod sftp;
 mod skill;
 mod ssh;
+mod sync;
 mod system;
 mod task;
 pub(crate) mod tty;
@@ -215,6 +220,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Plugin(cmd) => plugin::plugin(ctx, cmd),
         Cmd::Notify(cmd) => notify::notify(ctx, cmd),
         Cmd::Forge(cmd) => forge::forge(ctx, cmd),
+        Cmd::Sync(cmd) => sync::run(ctx, cmd),
     }
 }
 

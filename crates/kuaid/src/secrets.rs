@@ -328,6 +328,6 @@ mod tests {
         let _used = Used(format!("{prefix}s1"));
         let secrets = Secrets(Place::Credman(prefix.clone()));
         round_trip(&secrets, "s1");
-        assert!(kept::credman::list(&format!("{prefix}*")).is_empty());
+        assert_eq!(kept::credman::list(&format!("{prefix}*")), Ok(vec![]));
     }
 }

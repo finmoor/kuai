@@ -333,8 +333,8 @@ pub mod credman {
         }
     }
 
-    /// 名字和 `filter`（末尾可以带 `*`）对得上的普通凭据的名字。
-    pub fn list(filter: &str) -> Vec<String> {
+    /// 名字和 `filter`（末尾可以带 `*`）对得上的普通凭据的名字。读不了是 Err（原因）。
+    pub fn list(filter: &str) -> Result<Vec<String>, String> {
         let filter = wide(filter);
         let mut count = 0u32;
         let mut items: *mut *mut Credential = null_mut();
@@ -343,7 +343,10 @@ pub mod credman {
         // 读完整块用一次 CredFree 还回去。一条都没有时返回失败
         unsafe {
             if CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut items) == 0 || items.is_null() {
-                return Vec::new();
+                return match last_error() {
+                    (Some(ERROR_NOT_FOUND), _) => Ok(Vec::new()),
+                    (_, text) => Err(text),
+                };
             }
             let names = std::slice::from_raw_parts(items, count as usize)
                 .iter()
@@ -351,7 +354,7 @@ pub mod credman {
                 .filter_map(|item| from_wide((**item).target_name))
                 .collect();
             CredFree(items.cast());
-            names
+            Ok(names)
         }
     }
 
@@ -427,13 +430,13 @@ pub mod credman {
             for id in ["a", "b"] {
                 write(&format!("{prefix}{id}"), "tester", "v1:aa", "x").unwrap();
             }
-            let mut names = list(&format!("{prefix}*"));
+            let mut names = list(&format!("{prefix}*")).unwrap();
             names.sort();
             assert_eq!(names, [format!("{prefix}a"), format!("{prefix}b")]);
             for name in names {
                 delete(&name).unwrap();
             }
-            assert!(list(&format!("{prefix}*")).is_empty());
+            assert_eq!(list(&format!("{prefix}*")), Ok(vec![]));
         }
 
         #[test]

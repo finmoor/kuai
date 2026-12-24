@@ -165,7 +165,7 @@ fn keep(shared: &Shared, store: &Store, host: &str, values: &Values) -> Result<V
         false => Some(serde_json::to_string(values)?),
     };
     let saved = secrets::set(&shared.ssh_secrets(), store, host, text.as_deref())?;
-    shared.replica.changed(shared);
+    shared.replica.changed();
     Ok(saved)
 }
 

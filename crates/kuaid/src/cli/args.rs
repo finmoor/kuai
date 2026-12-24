@@ -116,6 +116,93 @@ pub enum Cmd {
     Notify(NotifyCmd),
     #[command(subcommand, about = tr("托管平台：GitHub、GitLab 等，查看和创建合并请求"))]
     Forge(ForgeCmd),
+    #[command(subcommand, about = tr("同步：各台主机的 SSH 主机、插件、预设、通知、托管平台保持一致"))]
+    Sync(SyncCmd),
+}
+
+/// 同步的几类。
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ClassArg {
+    Ssh,
+    Plugins,
+    Presets,
+    Notify,
+    Forges,
+}
+
+impl From<ClassArg> for fr_core::ledger::Class {
+    fn from(arg: ClassArg) -> Self {
+        match arg {
+            ClassArg::Ssh => Self::Ssh,
+            ClassArg::Plugins => Self::Plugins,
+            ClassArg::Presets => Self::Presets,
+            ClassArg::Notify => Self::Notify,
+            ClassArg::Forges => Self::Forges,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub enum SyncCmd {
+    #[command(about = tr("查看各台主机、各类内容的同步状态"))]
+    Status,
+    #[command(about = tr("立即同步"))]
+    Now,
+    #[command(about = tr("开启一类内容的同步"))]
+    On {
+        #[arg(value_name = trc("参数名", "类别"))]
+        class: ClassArg,
+        #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识。省略时为全部主机"))]
+        host: Option<String>,
+    },
+    #[command(about = tr("关闭一类内容的同步。已有的内容保留"))]
+    Off {
+        #[arg(value_name = trc("参数名", "类别"))]
+        class: ClassArg,
+        #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识。省略时为全部主机"))]
+        host: Option<String>,
+    },
+    #[command(about = tr("列出与其他主机不同的内容：等待采用、未能同步、不参与同步"))]
+    Pending,
+    #[command(about = tr("采用其他主机上的更改"))]
+    Adopt {
+        #[arg(required = true, value_name = trc("参数名", "编号"), help = tr("- 表示从标准输入读取"))]
+        items: Vec<String>,
+    },
+    #[command(about = tr("不采用更改，各台主机改回此主机的内容"))]
+    Restore {
+        #[arg(required = true, value_name = trc("参数名", "编号"), help = tr("- 表示从标准输入读取"))]
+        items: Vec<String>,
+    },
+    #[command(about = tr("不再同步某项，此主机使用自己的"))]
+    Leave {
+        #[arg(required = true, value_name = trc("参数名", "编号"), help = tr("- 表示从标准输入读取"))]
+        items: Vec<String>,
+    },
+    #[command(about = tr("恢复同步某项，此主机换成其他主机上的"))]
+    Join {
+        #[arg(required = true, value_name = trc("参数名", "编号"), help = tr("- 表示从标准输入读取"))]
+        items: Vec<String>,
+        #[arg(long, help = tr("其他主机换成此主机的"))]
+        mine: bool,
+    },
+    #[command(about = tr("重试未能同步的内容"))]
+    Retry {
+        #[arg(required = true, value_name = trc("参数名", "编号"), help = tr("- 表示从标准输入读取"))]
+        items: Vec<String>,
+    },
+    #[command(about = tr("直接采用某台主机的更改，不再逐项确认"))]
+    Trust {
+        #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识"))]
+        host: String,
+        #[arg(long, value_name = trc("参数名", "设备码"), help = tr("此主机未直接连接过的主机须填写，在那台主机上运行 kuai sync status 查看"))]
+        code: Option<String>,
+    },
+    #[command(about = tr("不再直接采用某台主机的更改"))]
+    Untrust {
+        #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识"))]
+        host: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1352,8 +1439,6 @@ pub enum SshCmd {
     Import(SshImportArgs),
     #[command(about = tr("导出主机"))]
     Export(SshExportArgs),
-    #[command(subcommand, about = tr("和其他主机同步"))]
-    Sync(SshSyncCmd),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -1434,24 +1519,6 @@ pub enum SshFileCmd {
         host: String,
         #[arg(required = true, value_name = trc("参数名", "路径"), help = tr("- 表示从标准输入读取"))]
         paths: Vec<String>,
-    },
-}
-
-#[derive(Subcommand)]
-pub enum SshSyncCmd {
-    #[command(about = tr("查看各台主机的同步状态"))]
-    Status,
-    #[command(about = tr("立即同步"))]
-    Now,
-    #[command(about = tr("开启某台主机的同步"))]
-    On {
-        #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识"))]
-        machine: String,
-    },
-    #[command(about = tr("关闭某台主机的同步"))]
-    Off {
-        #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识"))]
-        machine: String,
     },
 }
 

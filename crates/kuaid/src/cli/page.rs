@@ -159,8 +159,8 @@ pub fn view(ctx: &Ctx, client: &mut Client, ask: View) -> Result<()> {
         let asks = button(&now.shown.content, action, ask.item.as_deref())
             .and_then(|button| button.confirm.clone());
         if let Some(asks) = asks {
-            let text = Some(asks.text).filter(|text| !text.is_empty());
-            out::confirm(ctx, &Vec::from_iter(text), &asks.title)?;
+            let text: Vec<String> = asks.text.lines().map(str::to_string).collect();
+            out::confirm(ctx, &text, &asks.title)?;
         }
         let act = ActionAsk {
             view,

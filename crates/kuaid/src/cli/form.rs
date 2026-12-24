@@ -41,10 +41,10 @@ pub fn fill(form: &AskForm) -> Result<String> {
     let given = GIVEN.get().unwrap_or(&none);
     let known = |field: &Field| given.contains_key(&field.id);
     let before = |field: &Field| form.values.get(&field.id).map(form::plain);
-    // 先填上的不用再给，可总得给了一样，才算有人答了
+    // 总得给了一样，才算有人答了：别的先填上了、可以不填的不用再给
     let answered = form.fields.iter().any(known);
     let enough =
-        |field: &Field| known(field) || !field.required || (answered && before(field).is_some());
+        |field: &Field| known(field) || (answered && (!field.required || before(field).is_some()));
     // 上次给的不对：再给一样的没用，改成问
     if !form.fields.is_empty() && form.errors.is_empty() && form.fields.iter().all(enough) {
         let typed = (form.fields.iter())
@@ -117,9 +117,8 @@ fn ask(field: &Field, before: Option<String>) -> Result<String> {
             Some(before) if text.trim().is_empty() => before.clone(),
             _ => text,
         };
-        let text = match (field.kind, text.trim().to_ascii_lowercase().as_str()) {
-            (Kind::Bool, "y" | "yes" | "true") => "true".to_string(),
-            (Kind::Bool, _) => "false".to_string(),
+        let text = match field.kind {
+            Kind::Bool => yes(field, &text).to_string(),
             _ => text,
         };
         match submit(one, &[(field.id.clone(), text.clone())].into()) {
@@ -128,6 +127,17 @@ fn ask(field: &Field, before: Option<String>) -> Result<String> {
         }
     }
     bail!(tr("已取消"))
+}
+
+/// 是非题答的：直接回车的照默认（提示里大写的那个）。
+fn yes(field: &Field, text: &str) -> bool {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "" => field
+            .default
+            .as_ref()
+            .is_some_and(|one| form::plain(one) == "true"),
+        text => matches!(text, "y" | "yes" | "true"),
+    }
 }
 
 /// 读几行：单独一行 `.` 结束，第一行就是空的也结束（用先填上的）。`read` 读一行。
@@ -204,13 +214,33 @@ mod tests {
             fill(&form).unwrap(),
             r#"{"code":"12=3","name":"甲","note":"乙"}"#
         );
-        // 只有先填上的：没人答，不替他点头
-        let form = AskForm {
-            fields: vec![field("name", true)],
-            values: form.values,
-            ..AskForm::default()
+        // 只有先填上的：没人答，不替他点头。都可以不填的也是
+        for required in [true, false] {
+            let form = AskForm {
+                fields: vec![field("name", required)],
+                values: form.values.clone(),
+                ..AskForm::default()
+            };
+            assert!(fill(&form).is_err());
+        }
+    }
+
+    #[test]
+    fn 是非题直接回车照默认() {
+        let field = |default: Option<bool>| Field {
+            kind: Kind::Bool,
+            default: default.map(Into::into),
+            ..Field::default()
         };
-        assert!(fill(&form).is_err());
+        for (default, typed, expect) in [
+            (Some(true), "", true),
+            (Some(true), " n ", false),
+            (Some(false), "", false),
+            (None, "", false),
+            (None, "Yes", true),
+        ] {
+            assert_eq!(yes(&field(default), typed), expect, "{default:?} {typed}");
+        }
     }
 
     #[test]

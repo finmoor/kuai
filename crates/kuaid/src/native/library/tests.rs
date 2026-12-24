@@ -421,7 +421,7 @@ fn 装的_有没有新版比那个目录_不比仓库的提交() {
     assert_eq!(store.one("hello").unwrap().newer.as_deref(), Some("1.1.0"));
     assert_eq!(newer().as_deref(), Some("1.1.0"));
     let staged = store.fetch_again("hello", "", &latest).unwrap();
-    store.swap("hello", staged).unwrap();
+    store.swap("hello", staged, None).unwrap();
     store.check_shelf(&shelf());
     assert_eq!(store.one("hello").unwrap().newer, None);
     assert_eq!(newer(), None);
@@ -464,7 +464,7 @@ fn 检查更新时读过更新的_插件更新好了_旧的结果不算() {
 
     let updated = |_: &str| {
         let staged = store.fetch_again("hello", "", &|_| Some(Ok(new.clone())));
-        store.swap("hello", staged.unwrap()).unwrap();
+        store.swap("hello", staged.unwrap(), None).unwrap();
         Some(Ok(new.clone()))
     };
     store.check_updates(&|_| String::new(), &updated);
@@ -701,6 +701,31 @@ fn 地址里的登录_读的时候带着_加过的能换() {
 }
 
 /// 不带登录存着：地址里带的由调用的人拆出来另存。
+#[test]
+fn 照别的主机的加_不去读_换了写法的只留一个() {
+    let dir = scratch("hold");
+    let home = dir.0.join("home");
+    let official = "https://example.com/official";
+    let library = open(&home, official);
+    let urls = |library: &Library| -> Vec<String> {
+        (library.added().unwrap().into_iter())
+            .map(|(url, _)| url)
+            .collect()
+    };
+    library.hold("https://example.com/a/b.git", "").unwrap();
+    library.hold("https://example.com/a/b", "me:pw").unwrap();
+    assert_eq!(urls(&library), ["https://example.com/a/b"]);
+    assert!(
+        library
+            .hold("https://example.com/official.git", "")
+            .is_err()
+    );
+    assert_eq!(library.official_url(), official);
+    assert_eq!(urls(&open(&home, official)), ["https://example.com/a/b"]);
+    library.remove("https://example.com/a/b.git").unwrap();
+    assert!(urls(&library).is_empty());
+}
+
 #[test]
 fn 记下的只有地址() {
     let three = Three::new("file");

@@ -1,15 +1,27 @@
-//! SSH 主机页顶上的「已同步」和它的弹层要显示的：参与同步的各台、数量、最近的更改（电脑版、网页共用）。
+//! 「已同步」按钮、它的弹层和「同步」页要显示的：参与同步的各台、数量、最近的更改（三端共用）。
 //! 时刻怎么写（「刚刚」「昨天 21:10」）各端自己定。
 
 use serde::Serialize;
 
 use crate::i18n::tr;
-use crate::protocol::SyncStatus;
-use crate::replica::{FORWARD, GROUP, HOST, KEY, SNIPPET, Stamp};
+use crate::ledger::{self, CHANNEL, Class, DEFAULT, FORGE, Fields, PLUGIN, PRESET, SOURCE};
+use crate::replica::{FORWARD, GROUP, HOST, KEY, SNIPPET};
 use crate::store::Store;
+use crate::sync::{Change as Raw, Did, Item, State, Status};
 use crate::tf;
 
-/// 参与同步的一台。
+/// 一类叫什么。
+pub fn title(class: Class) -> &'static str {
+    match class {
+        Class::Ssh => tr("远程"),
+        Class::Plugins => tr("插件"),
+        Class::Presets => tr("预设"),
+        Class::Notify => tr("通知"),
+        Class::Forges => tr("托管平台"),
+    }
+}
+
+/// 参与同步的一台，`class` 类怎么样。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SyncRow {
     /// 机器标识；名单里有、还没连上过的是空的（开关不能拨）
@@ -21,26 +33,28 @@ pub struct SyncRow {
     pub synced: bool,
     /// 它最后一次更新状态的时刻（Unix 毫秒）；0 是从没同步过
     pub at: u64,
+    /// 这一类在它上面关着（总开关关着也算）
     pub off: bool,
+    /// 它的 Kuai 版本不一样，同步不了
+    pub old: bool,
 }
 
 /// 参与同步的各台：连着的那台在前，别的按名称。名单里有、还没同步过的也列上。
-pub fn rows(store: &Store, status: &SyncStatus) -> Vec<SyncRow> {
-    let name_of = |machine: &str, fallback: &str| {
-        (store.servers.iter())
-            .find(|server| server.machine.as_deref() == Some(machine))
-            .map(|server| server.name.clone())
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| fallback.to_string())
+pub fn rows(store: &Store, status: &Status, class: Class) -> Vec<SyncRow> {
+    let replica = &store.replica;
+    let old = |machine: &str| {
+        (status.peers.iter()).any(|peer| peer.old && peer.machine == machine && !machine.is_empty())
     };
-    let mut rows: Vec<SyncRow> = (store.replica.members.iter())
+    let here = status.digests.get(class.id());
+    let mut rows: Vec<SyncRow> = (replica.members.iter())
         .map(|(machine, member)| SyncRow {
             machine: machine.clone(),
-            name: name_of(machine, &member.name),
+            name: (listed(store, machine).unwrap_or(&member.name)).to_string(),
             me: *machine == status.me,
-            synced: member.digest == status.digest,
+            synced: here.is_some() && member.digests.get(class.id()) == here,
             at: member.at,
-            off: member.off,
+            off: !replica.on(class, machine),
+            old: old(machine),
         })
         .collect();
     for peer in &status.peers {
@@ -56,7 +70,8 @@ pub fn rows(store: &Store, status: &SyncStatus) -> Vec<SyncRow> {
             me: false,
             synced: false,
             at: 0,
-            off: false,
+            off: !replica.class_on(class),
+            old: peer.old,
         });
     }
     if !rows.iter().any(|row| row.me) {
@@ -66,18 +81,22 @@ pub fn rows(store: &Store, status: &SyncStatus) -> Vec<SyncRow> {
             me: true,
             synced: true,
             at: 0,
-            off: false,
+            off: !replica.class_on(class),
+            old: false,
         });
     }
     rows.sort_by_key(|row| (!row.me, row.name.to_lowercase()));
     rows
 }
 
-/// 顶上按钮的字：「已同步」（有一台开着的和这台一样，或者没有别的开着的）或「未同步」。
-/// 只有这台自己（没有别的参与）时不显示，是 None。
+/// 顶上按钮的字：这台关着的是「未开启同步」；「已同步」（有一台开着的和这台一样，或者没有别的开着的）或
+/// 「未同步」。只有这台自己（没有别的参与）时不显示，是 None。
 pub fn label(rows: &[SyncRow]) -> Option<&'static str> {
     if rows.len() < 2 {
         return None;
+    }
+    if rows.iter().any(|row| row.me && row.off) {
+        return Some(tr("未开启同步"));
     }
     let others = rows.iter().filter(|row| !row.me && !row.off);
     Some(
@@ -88,36 +107,185 @@ pub fn label(rows: &[SyncRow]) -> Option<&'static str> {
     )
 }
 
-/// 弹层顶上的数量：几台主机，有的话几条快捷命令、端口转发、几个密码、密钥。
-pub fn counts(store: &Store, status: &SyncStatus) -> Vec<String> {
-    let mut counts = vec![tf!("{n} 台主机", n = store.hosts.len())];
-    if !store.snippets.is_empty() {
-        counts.push(tf!("{n} 条快捷命令", n = store.snippets.len()));
-    }
-    if !store.forwards.is_empty() {
-        counts.push(tf!("{n} 条端口转发", n = store.forwards.len()));
-    }
-    if status.secrets > 0 {
-        counts.push(tf!("{n} 个密码", n = status.secrets));
-    }
-    if !store.keys.is_empty() {
-        counts.push(tf!("{n} 个密钥", n = store.keys.len()));
-    }
-    counts
+/// `class` 类有多少（弹层顶上、「同步」页里每类后面）。
+pub fn counts(store: &Store, status: &Status, class: Class) -> Vec<String> {
+    let count = |kind: &str| status.counts.get(kind).copied().unwrap_or(0);
+    let secrets = status.secrets.get(class.id()).copied().unwrap_or(0);
+    let tokens = (secrets > 0).then(|| tf!("{n} 个令牌", n = secrets));
+    let some = |n: usize, text: fn(usize) -> String| (n > 0).then(|| text(n));
+    let all = match class {
+        Class::Ssh => vec![
+            Some(tf!("{n} 台主机", n = store.hosts.len())),
+            some(store.snippets.len(), |n| tf!("{n} 条快捷命令", n)),
+            some(store.forwards.len(), |n| tf!("{n} 条端口转发", n)),
+            some(secrets, |n| tf!("{n} 个密码", n)),
+            some(store.keys.len(), |n| tf!("{n} 个密钥", n)),
+        ],
+        Class::Plugins => vec![
+            some(count(SOURCE), |n| tf!("{n} 个插件源", n)),
+            Some(tf!("{n} 个插件", n = count(PLUGIN))),
+            tokens,
+        ],
+        Class::Presets => {
+            // 主机自己算好的内置预设里没有的（带来它的插件停用着）不写
+            let presets = crate::preset::resolved(&status.me, store);
+            let named = (presets.iter()).find(|preset| preset.id == store.preset_default);
+            vec![
+                Some(tf!("{n} 个自定义预设", n = count(PRESET))),
+                named.map(|preset| tf!("默认 {name}", name = preset.name.as_str())),
+            ]
+        }
+        Class::Notify => vec![Some(tf!("{n} 个通知渠道", n = count(CHANNEL))), tokens],
+        Class::Forges => vec![Some(tf!("{n} 个网址", n = count(FORGE))), tokens],
+    };
+    all.into_iter().flatten().collect()
 }
 
 /// 一台下面那行小字；`when` 把毫秒时刻写成字。
 pub fn sub(row: &SyncRow, when: impl Fn(u64) -> String) -> String {
     match (row.me, row.off, row.synced, row.at) {
+        (true, true, ..) => tr("本机 · 已关闭").to_string(),
         (true, ..) => tr("本机").to_string(),
         (_, true, ..) => tr("已关闭").to_string(),
+        _ if row.old => tr("需要更新 Kuai").to_string(),
         (_, _, true, at) => tf!("已同步 · {time}", time = when(at)),
         (_, _, false, 0) => tr("未连接").to_string(),
         (_, _, false, at) => tf!("未连接 · 上次同步 {time}", time = when(at)),
     }
 }
 
-/// 最近的一条更改。
+/// 名单里给 `machine` 起的名字：连过的记着是哪台。
+fn listed<'a>(store: &'a Store, machine: &str) -> Option<&'a str> {
+    let mut known = store.servers.iter().filter(|_| !machine.is_empty());
+    let name = (known
+        .find(|one| one.machine.as_deref() == Some(machine))?
+        .name)
+        .trim();
+    (!name.is_empty()).then_some(name)
+}
+
+/// 机器标识 `machine` 是哪台：名单里起的名字，没有的用它自己报的。
+pub fn host_name(store: &Store, status: &Status, machine: &str) -> String {
+    let own = (store.replica.members.get(machine)).map(|member| member.name.trim());
+    let listed = listed(store, machine);
+    match listed.into_iter().chain(own).find(|name| !name.is_empty()) {
+        Some(name) => name.to_string(),
+        None if machine == status.me => tr("本机").to_string(),
+        None => machine.to_string(),
+    }
+}
+
+/// 和各台不一样的一条叫什么。
+pub fn called(status: &Status, item: &Item) -> String {
+    named(&status.me, &item.key, &item.name)
+}
+
+/// 主机 `me` 说的 `key` 叫什么，`name` 是账上记的（[`ledger::called`]）。
+fn named(me: &str, key: &str, name: &str) -> String {
+    let known = match key.split_once(':') {
+        Some((DEFAULT, _)) => Some(tr("默认预设").to_string()),
+        Some((SOURCE, _)) => Some(crate::library::label(name, false)),
+        // 没起名字的
+        Some((CHANNEL, _)) => crate::offers::name_of(me, "notify", name),
+        _ => None,
+    };
+    known.unwrap_or_else(|| name.to_string())
+}
+
+/// 它怎么个不一样，写成一句。`when` 把毫秒时刻写成字。
+pub fn told(store: &Store, status: &Status, item: &Item, when: impl Fn(u64) -> String) -> String {
+    let kind = item.key.split_once(':').map_or("", |(kind, _)| kind);
+    let (used, agreed) = (item.used.as_ref(), item.agreed.as_ref());
+    match item.state {
+        State::Alone if agreed.is_none() || agreed == used => tr("不参与同步").to_string(),
+        State::Alone => tr("不参与同步，与其他主机上的不同").to_string(),
+        State::Working if !item.error.is_empty() => {
+            let err = crate::i18n::restate(&item.error);
+            tf!("未能同步：{err}", err = err.as_ref().unwrap_or(&item.error))
+        }
+        State::Working if kind == PLUGIN => match (used, agreed) {
+            (None, _) => tr("正在安装…"),
+            (_, None) => tr("正在卸载…"),
+            _ => tr("正在更新…"),
+        }
+        .to_string(),
+        State::Working => tr("正在同步…").to_string(),
+        State::Pending => {
+            let text = |fields: Option<&Fields>, name: &str| -> String {
+                let value = fields.and_then(|fields| fields.get(name)?.as_str());
+                value.unwrap_or_default().to_string()
+            };
+            let (host, time) = (host_name(store, status, &item.at.by), when(item.at.at));
+            let (command, version) = (text(agreed, "command"), text(agreed, "version"));
+            let other = |name: &str| text(used, name) != text(agreed, name);
+            match (kind, used, agreed) {
+                (PLUGIN, None, _) => tf!("在 {host} 上安装 · {time}", host, time),
+                (PLUGIN, _, None) => tf!("已在 {host} 上卸载 · {time}", host, time),
+                (PLUGIN, ..) if other("version") => {
+                    tf!(
+                        "已在 {host} 上更新到 {version} · {time}",
+                        host,
+                        version,
+                        time
+                    )
+                }
+                (PLUGIN, ..) if !other("commit") => {
+                    tf!("设置已在 {host} 上修改 · {time}", host, time)
+                }
+                (_, None, _) => tf!("在 {host} 上添加 · {time}", host, time),
+                (_, _, None) => tf!("已在 {host} 上删除 · {time}", host, time),
+                (PRESET, ..) if other("command") => {
+                    tf!("命令已在 {host} 上改为 {command}", host, command)
+                }
+                _ => tf!("已在 {host} 上修改 · {time}", host, time),
+            }
+        }
+    }
+}
+
+/// 采用它会怎样，一句一行（问之前先写给人看）：带着命令的写出命令。
+pub fn adopted(
+    store: &Store,
+    status: &Status,
+    item: &Item,
+    when: impl Fn(u64) -> String,
+) -> Vec<String> {
+    let mut lines = vec![tf!(
+        "{name}：{text}",
+        name = called(status, item),
+        text = told(store, status, item, when)
+    )];
+    let texts = [
+        ("command", tr("命令")),
+        ("resume", tr("继续上次的对话")),
+        ("home", tr("配置目录")),
+    ];
+    for (field, label) in texts {
+        let value = |fields: &Option<Fields>| -> Option<String> {
+            Some(fields.as_ref()?.get(field)?.as_str()?.to_string())
+        };
+        let now = value(&item.agreed);
+        if let Some(now) = now.filter(|now| Some(now) != value(&item.used).as_ref()) {
+            lines.push(format!(
+                "  {}",
+                tf!("{name}：{text}", name = label, text = now)
+            ));
+        }
+    }
+    lines
+}
+
+/// 不采用它、各台改回这台的会怎样，写成一句。
+pub fn restored(status: &Status, item: &Item) -> String {
+    let name = called(status, item);
+    match (item.used.is_some(), item.key.split_once(':')) {
+        (true, _) => tf!("各台主机上的「{name}」改回此主机的", name),
+        (false, Some((PLUGIN, _))) => tf!("从各台主机上卸载「{name}」", name),
+        (false, _) => tf!("从各台主机上删除「{name}」", name),
+    }
+}
+
+/// 最近的一处更改。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Change {
     /// Unix 毫秒
@@ -127,8 +295,63 @@ pub struct Change {
     pub by: String,
 }
 
-/// 最近的更改（最多四条，新的在前）。相邻的同一台、同一种、一秒内的合成一条。
-pub fn changes(store: &Store) -> Vec<Change> {
+/// `class` 类最近的更改，新的在前，最多 `most` 条。相邻的同一台、同一种、一秒内的合成一条。
+pub fn changes(store: &Store, status: &Status, class: Class, most: usize) -> Vec<Change> {
+    let all = match class {
+        Class::Ssh => remote(store),
+        _ => (status.changes.get(class.id()))
+            .cloned()
+            .unwrap_or_default(),
+    };
+    let mut out: Vec<(Raw, usize)> = Vec::new();
+    for change in all {
+        if let Some((last, n)) = out.last_mut()
+            && last.by == change.by
+            && last.did == change.did
+            && last.at.abs_diff(change.at) < 1000
+        {
+            *n += 1;
+            continue;
+        }
+        if out.len() == most {
+            break;
+        }
+        out.push((change, 1));
+    }
+    (out.into_iter())
+        .map(|(change, n)| Change {
+            at: change.at,
+            text: text(&status.me, &change, n),
+            by: change.by,
+        })
+        .collect()
+}
+
+fn text(me: &str, change: &Raw, n: usize) -> String {
+    let name = named(me, &change.key, &change.name);
+    let kind = change.key.split_once(':').map_or("", |(kind, _)| kind);
+    match (change.did, n) {
+        (Did::Add, 1) if kind == PLUGIN => tf!("安装 {name}", name),
+        (Did::Remove, 1) if kind == PLUGIN => tf!("卸载 {name}", name),
+        (did, 1) if kind == SOURCE => match did {
+            Did::Add => tf!("添加插件源 {name}", name),
+            Did::Remove => tf!("移除插件源 {name}", name),
+            _ => tf!("修改插件源 {name}", name),
+        },
+        (_, 1) if kind == DEFAULT => tr("修改默认预设").to_string(),
+        (Did::Add, 1) => tf!("添加 {name}", name),
+        (Did::Edit, 1) => tf!("修改 {name}", name),
+        (Did::Remove, 1) => tf!("删除 {name}", name),
+        (Did::Merge, 1) => tf!("合并 {name}", name),
+        (Did::Add, n) => tf!("添加 {n} 项", n),
+        (Did::Edit, n) => tf!("修改 {n} 项", n),
+        (Did::Remove, n) => tf!("删除 {n} 项", n),
+        (Did::Merge, n) => tf!("合并重复 {n} 项", n),
+    }
+}
+
+/// 「远程」页的更改，新的在前。
+fn remote(store: &Store) -> Vec<Raw> {
     let name = |kind: &str, id: &str| -> Option<String> {
         match kind {
             HOST => store.host(id).map(|host| host.name.clone()),
@@ -143,102 +366,95 @@ pub fn changes(store: &Store) -> Vec<Change> {
             _ => None,
         }
     };
-    // （时刻、种类：0 添加 1 修改 2 删除 3 合并、名称）
-    let mut all: Vec<(Stamp, u8, String)> = Vec::new();
+    let mut all = Vec::new();
     for (key, meta) in &store.replica.meta {
-        let Some((kind, id)) = key.split_once(':') else {
-            continue;
-        };
-        let Some(name) = name(kind, id) else {
-            continue;
-        };
-        let latest = meta.latest().clone();
-        let verb = if latest == *meta.born() { 0 } else { 1 };
-        all.push((latest, verb, name));
-    }
-    for gone in store.replica.gone.values() {
-        all.push((gone.at.clone(), 2, gone.name.clone()));
-    }
-    for merged in store.replica.merged.values() {
-        all.push((merged.at.clone(), 3, merged.name.clone()));
-    }
-    all.sort_by(|a, b| b.0.cmp(&a.0));
-    let mut out: Vec<(u64, String, String, u8, usize)> = Vec::new();
-    for (stamp, verb, name) in all {
-        if let Some(last) = out.last_mut()
-            && last.2 == stamp.by
-            && last.3 == verb
-            && last.0.abs_diff(stamp.at) < 1000
-        {
-            last.4 += 1;
-            continue;
-        }
-        if out.len() == 4 {
-            break;
-        }
-        out.push((stamp.at, name, stamp.by, verb, 1));
-    }
-    (out.into_iter())
-        .map(|(at, name, by, verb, n)| {
-            let text = match (verb, n) {
-                (0, 1) => tf!("添加 {name}", name),
-                (1, 1) => tf!("修改 {name}", name),
-                (2, 1) => tf!("删除 {name}", name),
-                (3, 1) => tf!("合并 {name}", name),
-                (0, n) => tf!("添加 {n} 项", n),
-                (1, n) => tf!("修改 {n} 项", n),
-                (2, n) => tf!("删除 {n} 项", n),
-                (_, n) => tf!("合并重复 {n} 项", n),
+        let named = key.split_once(':').and_then(|(kind, id)| name(kind, id));
+        if let Some(name) = named {
+            let did = match meta.latest() == meta.born() {
+                true => Did::Add,
+                false => Did::Edit,
             };
-            Change { at, text, by }
-        })
-        .collect()
+            all.push(ledger::change(key, meta.latest(), did, name));
+        }
+    }
+    for (key, gone) in &store.replica.gone {
+        all.push(ledger::change(
+            key,
+            &gone.at,
+            Did::Remove,
+            gone.name.clone(),
+        ));
+    }
+    for (key, merged) in &store.replica.merged {
+        all.push(ledger::change(
+            key,
+            &merged.at,
+            Did::Merge,
+            merged.name.clone(),
+        ));
+    }
+    ledger::newest(all)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::SyncPeer;
-    use crate::replica::Member;
+    use crate::replica::{Member, Stamp};
+    use crate::store::Op;
+    use crate::sync::Peer;
 
-    fn member(name: &str, digest: &str, off: bool) -> Member {
+    fn member(name: &str, digest: &str) -> Member {
         Member {
             name: name.into(),
-            digest: digest.into(),
+            digests: [("plugins".to_string(), digest.to_string())].into(),
             at: 1,
-            off,
             ..Default::default()
         }
     }
 
     #[test]
-    fn rows_and_label() {
+    fn 各台一行_和按钮上的字() {
         let mut store = Store::default();
-        let status = SyncStatus {
+        let status = Status {
             me: "m1".into(),
-            digest: "d".into(),
+            digests: [("plugins".to_string(), "d".to_string())].into(),
             ..Default::default()
         };
+        let rows = |store: &Store, status: &Status| rows(store, status, Class::Plugins);
         // 只有这台自己：不显示
         assert_eq!(label(&rows(&store, &status)), None);
         let members = &mut store.replica.members;
-        members.insert("m1".into(), member("本台", "d", false));
-        members.insert("m2".into(), member("b", "x", false));
-        members.insert("m3".into(), member("a", "d", true));
-        let status = SyncStatus {
-            peers: vec![SyncPeer {
-                server: "s9".into(),
-                ..Default::default()
-            }],
+        members.insert("m1".into(), member("本台", "d"));
+        members.insert("m2".into(), member("b", "x"));
+        members.insert("m3".into(), member("a", "d"));
+        members.insert("m4".into(), member("c", "x"));
+        let set = |store: &mut Store, class, machine: &str| {
+            let machine = machine.into();
+            let on = false;
+            let op = Op::SetSync { class, machine, on };
+            assert!(store.apply(&[op], false).unwrap());
+        };
+        set(&mut store, Class::Plugins, "m3");
+        // 别的类关着不影响
+        set(&mut store, Class::Ssh, "");
+        let peer = |server: &str, machine: &str, old| Peer {
+            server: server.into(),
+            machine: machine.into(),
+            old,
+            ..Default::default()
+        };
+        let status = Status {
+            peers: vec![peer("s9", "", false), peer("s4", "m4", true)],
             ..status
         };
         let got = rows(&store, &status);
         // 这台在前，别的按名称；名单里还没连上过的也列上（名字取不到是空的）
         let names: Vec<_> = got.iter().map(|row| row.name.as_str()).collect();
-        assert_eq!(names, ["本台", "", "a", "b"]);
-        // 开着的别的（m2、还没连上的）都和这台不一样
+        assert_eq!(names, ["本台", "", "a", "b", "c"]);
+        // 开着的别的（m2、m4、还没连上的）都和这台不一样
         assert_eq!(label(&got), Some(tr("未同步")));
-        store.replica.members.get_mut("m2").unwrap().digest = "d".into();
+        let digests = &mut store.replica.members.get_mut("m2").unwrap().digests;
+        digests.insert("plugins".into(), "d".into());
         assert_eq!(label(&rows(&store, &status)), Some(tr("已同步")));
         let sub = |machine: &str| {
             let row = got.iter().find(|row| row.machine == machine).unwrap();
@@ -248,5 +464,81 @@ mod tests {
         assert_eq!(sub("m3"), tr("已关闭"));
         assert_eq!(sub(""), tr("未连接"));
         assert_eq!(sub("m2"), tf!("未连接 · 上次同步 {time}", time = "T"));
+        assert_eq!(sub("m4"), tr("需要更新 Kuai"));
+        // 总开关关了
+        set(&mut store, Class::Plugins, "");
+        assert_eq!(label(&rows(&store, &status)), Some(tr("未开启同步")));
+    }
+
+    #[test]
+    fn 主机的名称照名单里起的() {
+        let mut store = Store::default();
+        let server = |id: &str, name: &str| crate::store::Server {
+            id: id.into(),
+            name: name.into(),
+            machine: Some(id.replace('s', "m")),
+            ..Default::default()
+        };
+        store.servers = vec![server("s1", "后台"), server("s2", " ")];
+        for (machine, name) in [("m1", "pc-1"), ("m2", "pc-2"), ("m3", "pc-3")] {
+            let members = &mut store.replica.members;
+            members.insert(machine.into(), member(name, "d"));
+        }
+        let status = Status {
+            me: "m0".into(),
+            ..Default::default()
+        };
+        // 没起名字的、不在名单里的用它自己报的，都没有的写标识
+        let named = |machine: &str| host_name(&store, &status, machine);
+        let all = ["m0", "m1", "m2", "m3", "m9"].map(named);
+        assert_eq!(all, [tr("本机"), "后台", "pc-2", "pc-3", "m9"]);
+        let rows = rows(&store, &status, Class::Plugins);
+        let row = rows.iter().find(|row| row.machine == "m1").unwrap();
+        assert_eq!(row.name, "后台");
+    }
+
+    #[test]
+    fn 更改写成一句_连着的合成一条() {
+        let at = |at: u64, by: &str| Stamp { at, by: by.into() };
+        let change = |key: &str, at: &Stamp, did, name: &str| {
+            crate::ledger::change(key, at, did, name.to_string())
+        };
+        let list = vec![
+            change("def:default", &at(9_000, "a"), Did::Edit, ""),
+            change("plg:x", &at(8_000, "a"), Did::Add, "x"),
+            change("plg:y", &at(7_500, "a"), Did::Add, "y"),
+            change(
+                "src:k",
+                &at(6_000, "b"),
+                Did::Remove,
+                "https://github.com/acme/plugins",
+            ),
+            change("plg:x", &at(5_000, "b"), Did::Remove, "x"),
+            change("pre:p", &at(4_000, "b"), Did::Edit, "检查"),
+            // 没起名字的渠道：带来它的插件不在的写编号
+            change("not:to-1", &at(3_000, "b"), Did::Add, "none/hook"),
+        ];
+        let status = Status {
+            changes: [("plugins".to_string(), list)].into(),
+            ..Default::default()
+        };
+        let texts = |most| -> Vec<String> {
+            changes(&Store::default(), &status, Class::Plugins, most)
+                .into_iter()
+                .map(|change| format!("{} {}", change.text, change.by))
+                .collect()
+        };
+        assert_eq!(
+            texts(9),
+            [
+                format!("{} a", tr("修改默认预设")),
+                format!("{} a", tf!("添加 {n} 项", n = 2)),
+                format!("{} b", tf!("移除插件源 {name}", name = "acme/plugins")),
+                format!("{} b", tf!("卸载 {name}", name = "x")),
+                format!("{} b", tf!("修改 {name}", name = "检查")),
+                format!("{} b", tf!("添加 {name}", name = "none/hook")),
+            ]
+        );
+        assert_eq!(texts(2).len(), 2);
     }
 }

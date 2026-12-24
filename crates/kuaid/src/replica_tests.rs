@@ -4,6 +4,13 @@ use crate::term::tests::fake_registry;
 use crate::workspaces::Workspaces;
 use fr_core::store::{Host, Op};
 
+#[path = "replica/config_tests.rs"]
+mod config_tests;
+#[path = "replica/plugins_tests.rs"]
+mod plugins_tests;
+#[path = "replica/values_tests.rs"]
+mod values_tests;
+
 /// 一台主机的常驻进程（状态放在 `dir` 下自己的目录里，机器标识各不相同）。
 fn machine(dir: &TempDir, name: &str) -> Arc<Shared> {
     let home = dir.0.join(name);
@@ -63,7 +70,8 @@ fn 两台交换_主机和密码都过去_删了也跟着删() {
     assert_eq!(names(&b), ["web"]);
     assert_eq!(password(&b, "h1").as_deref(), Some("pw"));
     let (sa, sb) = (a.replica.status(&a), b.replica.status(&b));
-    assert_eq!(sa.digest, sb.digest);
+    assert_eq!(sa.digests, sb.digests);
+    assert_eq!(sa.secrets["ssh"], 1);
     // 各自记下了对方
     touch_me(&a).unwrap();
     touch_me(&b).unwrap();
@@ -71,8 +79,8 @@ fn 两台交换_主机和密码都过去_删了也跟着删() {
     let members = a.workspaces.get().replica.members;
     assert!(members.contains_key(b.workspaces.machine()));
     assert_eq!(
-        members[a.workspaces.machine()].digest,
-        members[b.workspaces.machine()].digest
+        members[a.workspaces.machine()].digests,
+        members[b.workspaces.machine()].digests
     );
 
     // b 上改密码、删主机，a 发起的下一次交换照样拿到
@@ -180,11 +188,11 @@ fn 经中间那台转达() {
     sync(&a, &b);
     sync(&c, &b);
     assert_eq!(names(&c), ["web"]);
-    assert_eq!(a.replica.status(&a).digest, c.replica.status(&c).digest);
+    assert_eq!(a.replica.status(&a).digests, c.replica.status(&c).digests);
 }
 
 #[test]
-fn 名单里关了同步的不交换() {
+fn 名单里哪几台要去连() {
     let mut store = Store {
         servers: vec![
             Server {
@@ -210,20 +218,75 @@ fn 名单里关了同步的不交换() {
         ],
         ..Default::default()
     };
-    let member = |off| Member {
-        off,
-        ..Default::default()
-    };
-    store.replica.members.insert("m2".into(), member(true));
     let ids = |store: &Store| -> Vec<String> {
         (peers_of(store, "m0").into_iter())
+            .filter(|server| shares(store, "m0", server))
             .map(|server| server.id.clone())
             .collect()
     };
+    let set = |store: &mut Store, class, machine: &str, on| {
+        let machine = machine.to_string();
+        let op = Op::SetSync { class, machine, on };
+        store.apply(&[op], false).unwrap();
+    };
+    assert_eq!(ids(&store), ["s1", "s2"]);
+    // 对方有一类开着就要连，全关了才不连
+    set(&mut store, Class::Ssh, "m2", false);
+    assert_eq!(ids(&store), ["s1", "s2"]);
+    for class in Class::ALL {
+        set(&mut store, class, "m2", false);
+    }
     assert_eq!(ids(&store), ["s1"]);
-    // 本机关了：和谁都不交换
-    store.replica.members.insert("m0".into(), member(true));
+    // 两台开着的不是同一类
+    set(&mut store, Class::Ssh, "m2", true);
+    set(&mut store, Class::Ssh, "m0", false);
+    assert_eq!(ids(&store), ["s1"]);
+    // 这台都关了：和谁都不交换
+    for class in Class::ALL {
+        set(&mut store, class, "m0", false);
+    }
     assert!(ids(&store).is_empty());
+}
+
+#[test]
+fn 关了远程页的同步_哪边都不再收() {
+    let dir = TempDir::new();
+    let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
+    let add = |shared: &Shared, id: &str| {
+        let host = host(id, id, &format!("10.0.0.{}", &id[1..]));
+        shared.workspaces.apply(&[Op::PutHost { host }]).unwrap();
+    };
+    let set = |shared: &Shared, on| {
+        let machine = b.workspaces.machine().to_string();
+        let class = Class::Ssh;
+        let op = Op::SetSync { class, machine, on };
+        shared.workspaces.apply(&[op]).unwrap();
+    };
+    set(&a, false);
+    add(&a, "h1");
+    add(&b, "h2");
+    // 开关自己先传过去，两边的主机都不动
+    sync(&a, &b);
+    let me = b.workspaces.machine();
+    assert!(!b.workspaces.get().replica.on(Class::Ssh, me));
+    assert_eq!(
+        (names(&a), names(&b)),
+        (vec!["h1".into()], vec!["h2".into()])
+    );
+    assert!(!b.replica.status(&b).digests.contains_key("ssh"));
+    // 在关着的那台上重新打开，也传得过来
+    set(&b, true);
+    sync(&a, &b);
+    assert_eq!((names(&a).len(), names(&b).len()), (2, 2));
+}
+
+#[test]
+fn 版本不一样的写明原因() {
+    let server = Server::default();
+    let mut state = State::default();
+    state.tried(&server, Err(Outdated.into()), Instant::now());
+    let peer = &state.peers[&server.id];
+    assert!(peer.old && peer.error.is_some());
 }
 
 #[test]
@@ -256,7 +319,7 @@ fn 密钥连同私钥过去_重复的并起来_删了各台都删() {
         assert!(vault::read(&shared.ssh_keys(), &second.id).is_none());
     }
     // 私钥不算在密码里
-    assert_eq!(a.replica.status(&a).secrets, 0);
+    assert_eq!(a.replica.status(&a).secrets["ssh"], 0);
 
     // 只在 a 上的一把：私钥跟着过去
     crate::sshx::keys::generate(&dir.0, "id_other", "ed25519", "").unwrap();

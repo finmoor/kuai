@@ -23,6 +23,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
+use crate::ledger::Class;
 use crate::store::{Forward, Group, Host, Key, RouteTry, Snippet, Store};
 
 /// 种类：记录的键是「种类:id」（[`key`]）。
@@ -133,22 +134,95 @@ pub struct Merged {
     pub name: String,
 }
 
-/// 参与同步的一台主机。`name`、`digest`、`at` 只由它自己写；`off` 谁都能改，`switched` 定先后。
+/// 参与同步的一台主机。`name`、`key`、`digests`、`at` 只由它自己写；`switches` 谁都能改，各取后改的。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "KeptMember")]
 pub struct Member {
     pub name: String,
-    /// 它手上那份的摘要（[`digest`]）：和本机的一样就是已同步
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub digest: String,
-    /// 它最后一次更新这一项的时刻（Unix 毫秒）
-    #[serde(default)]
+    /// 它签名用的公钥
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// 它手上各类的摘要（键是 [`Class::id`]，关着的没有）：和本机的一样就是已同步
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub digests: BTreeMap<String, String>,
+    /// 它最后一次更新上面这些的时刻（Unix 毫秒）
     pub at: u64,
-    /// 关了同步：别的主机不和它交换，它自己也不发
+    /// 各类在它上面开没开（键同上，没有的是开着）
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub switches: BTreeMap<String, Switch>,
+}
+
+/// 文件里的 [`Member`]：2.24 以前只有「远程」页的数据，一个开关。
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct KeptMember {
+    name: String,
+    key: String,
+    digests: BTreeMap<String, String>,
+    at: u64,
+    switches: BTreeMap<String, Switch>,
+    off: bool,
+    switched: Option<Stamp>,
+}
+
+impl From<KeptMember> for Member {
+    fn from(kept: KeptMember) -> Member {
+        let mut switches = kept.switches;
+        if kept.off || kept.switched.is_some() {
+            let old = Switch {
+                off: kept.off,
+                at: kept.switched.unwrap_or_default(),
+            };
+            switches.entry(Class::Ssh.id().into()).or_insert(old);
+        }
+        Member {
+            name: kept.name,
+            key: kept.key,
+            digests: kept.digests,
+            at: kept.at,
+            switches,
+        }
+    }
+}
+
+/// 一类的开关，和最后一次拨它的时间戳。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Switch {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
-    /// 最后一次开、关同步的时间戳
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub switched: Option<Stamp>,
+    pub at: Stamp,
+}
+
+/// 参与的主机和各类的总开关：不管哪一类开没开都交换。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Roll {
+    #[serde(default)]
+    pub members: BTreeMap<String, Member>,
+    #[serde(default)]
+    pub classes: BTreeMap<String, Switch>,
+}
+
+/// 几个开关各取后拨的。
+fn merge_switches(mine: &mut BTreeMap<String, Switch>, theirs: &BTreeMap<String, Switch>) {
+    for (class, switch) in theirs {
+        if mine.get(class).is_none_or(|kept| switch.at > kept.at) {
+            mine.insert(class.clone(), switch.clone());
+        }
+    }
+}
+
+/// 拨过的开关盖上时间戳。
+fn stamp_switches(
+    before: Option<&BTreeMap<String, Switch>>,
+    after: &mut BTreeMap<String, Switch>,
+    now: &Stamp,
+) {
+    for (class, switch) in after {
+        let was = before.and_then(|all| all.get(class));
+        if was.map_or(switch.at == Stamp::default(), |was| was.off != switch.off) {
+            switch.at = now.clone();
+        }
+    }
 }
 
 /// [`Store`] 里同步要记的：各条记录的时间戳、墓碑、并掉的重复项、参与的主机。
@@ -165,6 +239,9 @@ pub struct Replica {
     /// 按机器标识
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub members: BTreeMap<String, Member>,
+    /// 各类的总开关（键是 [`Class::id`]，没有的是开着）
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub classes: BTreeMap<String, Switch>,
     /// 本机发过、见过的最大的时间戳（毫秒）。只归本机，不同步
     #[serde(default, skip_serializing_if = "is_zero")]
     pub clock: u64,
@@ -177,6 +254,52 @@ fn is_zero(value: &u64) -> bool {
 impl Replica {
     pub fn is_empty(&self) -> bool {
         *self == Replica::default()
+    }
+
+    /// `class` 类的总开关。
+    pub fn class_on(&self, class: Class) -> bool {
+        (self.classes.get(class.id())).is_none_or(|switch| !switch.off)
+    }
+
+    /// `class` 类在 `machine` 上开着：总开关开着，单独这台的没关。
+    pub fn on(&self, class: Class, machine: &str) -> bool {
+        let member = self.members.get(machine);
+        let switch = member.and_then(|member| member.switches.get(class.id()));
+        self.class_on(class) && switch.is_none_or(|switch| !switch.off)
+    }
+
+    pub fn roll(&self) -> Roll {
+        Roll {
+            members: self.members.clone(),
+            classes: self.classes.clone(),
+        }
+    }
+
+    /// 并进别的主机给的名单和开关。`me` 是本机：它的名称、摘要只由本机写。返回变没变。
+    pub fn merge_roll(&mut self, theirs: &Roll, me: &str) -> bool {
+        let before = self.roll();
+        for (machine, member) in &theirs.members {
+            let mine = self.members.entry(machine.clone()).or_default();
+            if member.at > mine.at && machine != me {
+                *mine = Member {
+                    switches: std::mem::take(&mut mine.switches),
+                    ..member.clone()
+                };
+            }
+            merge_switches(&mut mine.switches, &member.switches);
+        }
+        merge_switches(&mut self.classes, &theirs.classes);
+        let seen = (theirs.classes.values())
+            .chain(
+                theirs
+                    .members
+                    .values()
+                    .flat_map(|member| member.switches.values()),
+            )
+            .map(|switch| switch.at.at)
+            .max();
+        self.clock = self.clock.max(seen.unwrap_or(0));
+        self.roll() != before
     }
 }
 
@@ -214,8 +337,6 @@ pub struct Shared {
     pub gone: BTreeMap<String, Gone>,
     #[serde(default)]
     pub merged: BTreeMap<String, Merged>,
-    #[serde(default)]
-    pub members: BTreeMap<String, Member>,
     /// 按 kuaid 定的键（主机的密码是 `h:<id>`）
     #[serde(default)]
     pub secrets: BTreeMap<String, Secret>,
@@ -344,11 +465,14 @@ pub fn stamp(before: &Store, after: &mut Store, me: &str, wall: u64) {
         .collect();
     after.replica.meta.retain(|key, _| live.contains(key));
     for (machine, member) in &mut after.replica.members {
-        let was = before.replica.members.get(machine).map(|old| old.off);
-        if was.is_some_and(|was| was != member.off) || (was.is_none() && member.off) {
-            member.switched = Some(now.clone());
-        }
+        let was = (before.replica.members.get(machine)).map(|member| &member.switches);
+        stamp_switches(was, &mut member.switches, &now);
     }
+    stamp_switches(
+        Some(&before.replica.classes),
+        &mut after.replica.classes,
+        &now,
+    );
     after.replica.clock = match issued(after) {
         true => clock.last,
         false => start,
@@ -370,12 +494,11 @@ pub fn shared(store: &mut Store, me: &str, wall: u64) -> Shared {
         meta: store.replica.meta.clone(),
         gone: store.replica.gone.clone(),
         merged: store.replica.merged.clone(),
-        members: store.replica.members.clone(),
         secrets: BTreeMap::new(),
     }
 }
 
-/// 一份的摘要（十六进制）：两份同步的内容一样，摘要就一样。不含 `members`、只归本机的字段；密码只算它
+/// 一份的摘要（十六进制）：两份同步的内容一样，摘要就一样。不含只归本机的字段；密码只算它
 /// 的摘要。记录按 id 排，列表里的先后不算。
 pub fn digest(shared: &Shared) -> String {
     fn sorted<T: Serialize>(kind: &str, list: &[T]) -> Vec<Value> {
@@ -651,18 +774,6 @@ pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Out
             replica.merged.insert(key.clone(), merged.clone());
         }
     }
-    for (machine, member) in &theirs.members {
-        let mine = replica.members.entry(machine.clone()).or_default();
-        if member.at > mine.at {
-            mine.name = member.name.clone();
-            mine.digest = member.digest.clone();
-            mine.at = member.at;
-        }
-        if member.switched > mine.switched {
-            mine.off = member.off;
-            mine.switched = member.switched.clone();
-        }
-    }
     for (id, at) in &theirs.recent {
         let mine = store.recent.entry(id.clone()).or_default();
         *mine = (*mine).max(*at);
@@ -778,7 +889,7 @@ fn shared_part(store: &Store) -> Value {
     serde_json::json!({
         "hosts": store.hosts, "groups": store.groups, "snippets": store.snippets,
         "forwards": store.forwards, "keys": store.keys, "recent": store.recent, "routes": store.routes, "meta": store.replica.meta,
-        "gone": store.replica.gone, "merged": store.replica.merged, "members": store.replica.members,
+        "gone": store.replica.gone, "merged": store.replica.merged,
     })
 }
 
@@ -1055,15 +1166,21 @@ pub fn merge_secrets(
     *mine != before
 }
 
-/// 更新本机在 `members` 里的那一项（名称、摘要）；有变化才改时刻。返回变没变。
-pub fn touch_member(store: &mut Store, me: &str, name: &str, digest: &str, wall: u64) -> bool {
+/// 更新本机在 `members` 里的那一项（名称、公钥、摘要）；有变化才改时刻。返回变没变。
+pub fn touch_member(store: &mut Store, me: &str, now: Member, wall: u64) -> bool {
     let member = store.replica.members.entry(me.to_string()).or_default();
-    if member.name == name && member.digest == digest && member.at != 0 {
+    let next = Member {
+        at: member.at,
+        switches: member.switches.clone(),
+        ..now
+    };
+    if next == *member && member.at != 0 {
         return false;
     }
-    member.name = name.to_string();
-    member.digest = digest.to_string();
-    member.at = wall.max(member.at + 1);
+    *member = Member {
+        at: wall.max(member.at + 1),
+        ..next
+    };
     true
 }
 

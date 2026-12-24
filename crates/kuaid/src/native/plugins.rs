@@ -40,6 +40,8 @@ use super::trace::Journal;
 use crate::private::Stored;
 use crate::sync::LockExt as _;
 
+mod sync;
+
 /// 编进来的一家：清单，和它怎么服务。
 struct Builtin {
     manifest: &'static str,
@@ -308,7 +310,11 @@ type Seen = (
 
 pub struct Plugins {
     builtin: Vec<Arc<Known>>,
+    /// 换代码、卸载、改设置的时候拿着：同步的照现在的核对过再换，中间不让别处改
+    changing: Mutex<()>,
     store: Installed,
+    /// 照别的主机正在取的
+    pub fetches: sync::Fetches,
     pub library: Library,
     /// 哪个主机名是哪种托管平台、读到的合并请求和检查
     pub forges: Forges,
@@ -363,7 +369,9 @@ impl Default for Plugins {
         Plugins {
             known: RwLock::new(builtin.clone()),
             builtin,
+            changing: Mutex::default(),
             store: Installed::default(),
+            fetches: sync::Fetches::default(),
             library: Library::default(),
             forges: Forges::default(),
             picks: RwLock::default(),
@@ -495,6 +503,7 @@ impl Plugins {
 
     /// `plugin.configure`：填一个插件的设置。存下后停掉它，下次用到照新的起。
     pub fn configure(&self, name: &str, values: &form::Values) -> Result<(), String> {
+        let _changing = self.changing.locked();
         let known = (self.find(name)).ok_or_else(|| tf!("插件「{name}」未安装", name = name))?;
         let fields = &known.manifest.settings;
         if fields.is_empty() {
@@ -507,10 +516,15 @@ impl Plugins {
         self.vouch_all(fields, &merged, &before)?;
         let saved = self
             .put_away(name, "setting", fields, merged)
-            .and_then(|rest| {
+            .and_then(|mut rest| {
                 let mut settings = self.settings.locked();
-                (settings.change(|all| drop(all.insert(name.to_string(), rest))))
-                    .map_err(|err| format!("{err:#}"))
+                (settings.change(|all| {
+                    // 清单里没有的留着：别的主机装的是别的版本，那一版里有
+                    let kept = all.remove(name).unwrap_or_default().into_iter();
+                    rest.extend(kept.filter(|(id, _)| !fields.iter().any(|field| field.id == *id)));
+                    all.insert(name.to_string(), rest);
+                }))
+                .map_err(|err| format!("{err:#}"))
             });
         if let Err(err) = saved {
             // 没存成的整个不算：密码也换回去
@@ -1409,7 +1423,8 @@ impl Plugins {
         // 取的时候照常能用，只在换的那一下停着
         let latest = |url: &str| self.library.latest(url);
         let staged = (self.store).fetch_again(name, &self.login(name), &latest)?;
-        let done = self.halted(name, || self.store.swap(name, staged));
+        let _changing = self.changing.locked();
+        let done = self.halted(name, || self.store.swap(name, staged, None));
         self.retry(name);
         self.refresh();
         done
@@ -1473,6 +1488,11 @@ impl Plugins {
 
     /// `data`：它保存的数据、填的设置（里面有口令、令牌）一起删；已经卸载了的，删留下的那些。
     pub fn remove(&self, name: &str, data: bool) -> Result<(), String> {
+        let _changing = self.changing.locked();
+        self.take_out(name, data)
+    }
+
+    fn take_out(&self, name: &str, data: bool) -> Result<(), String> {
         if data && self.store.one(name).is_none() && !self.is_builtin(name) {
             return self.clear(name);
         }
@@ -1522,6 +1542,7 @@ impl Plugins {
     }
 
     pub fn enable(&self, name: &str, digest: &str) -> Result<(), String> {
+        let _changing = self.changing.locked();
         let done = self.store.enable(name, digest);
         self.retry(name);
         self.refresh();
@@ -1529,6 +1550,7 @@ impl Plugins {
     }
 
     pub fn disable(&self, name: &str) -> Result<(), String> {
+        let _changing = self.changing.locked();
         let done = self.store.disable(name);
         self.refresh();
         done
