@@ -16,6 +16,7 @@ use crate::testkit::{
 };
 use crate::workspace::Workspace;
 
+mod branches;
 mod export;
 mod file_plugins;
 mod host_info;
