@@ -538,6 +538,9 @@ pub struct Run {
     /// 存了会话结束时的画面（`task.screen` 读）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub screen: bool,
+    /// 存下的画面在备用屏上（全屏程序）：历史在程序自己手里，存下的只有最后一屏
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_screen: bool,
     /// 存下的画面有几列、几行：照这个大小还原。0 是没记（旧版本存的，任务终端开出来是 120×36）
     #[serde(default, skip_serializing_if = "is_zero_u16")]
     pub cols: u16,
@@ -898,9 +901,25 @@ pub fn continue_target(run: &Run) -> std::result::Result<(Program, &str), &'stat
     }
 }
 
-/// 读得出这次运行的对话（`task.turn`）：这家程序有 agent 实现读它的记录、认出了会话号的。
-pub fn turn_readable(run: &Run) -> bool {
-    run.outcome == Outcome::Started && !run.detached && continue_target(run).is_ok()
+impl Run {
+    /// 程序自己存的对话读得出（`term.transcript`）：哪家。要有 agent 实现读它的记录、认出了会话号。
+    pub fn talk(&self) -> Option<Program> {
+        let read = self.outcome == Outcome::Started && !self.detached;
+        (read.then(|| continue_target(self).ok()).flatten()).map(|(agent, _)| agent)
+    }
+
+    /// 结束以后显示它的对话、不显示存下的画面：同归档的（[`crate::protocol::Archived::transcript`]），
+    /// 画面没存下的也是。`chat`：选的是看对话。
+    pub fn transcript(&self, chat: bool) -> Option<Program> {
+        let only = self.full_screen || !self.screen;
+        (self.talk()).filter(|_| crate::protocol::shows_talk(chat, only))
+    }
+
+    /// 存下的画面和对话能切换着看。
+    pub fn switches(&self) -> bool {
+        let only = self.full_screen || !self.screen;
+        crate::protocol::switches(self.talk().is_some(), only)
+    }
 }
 
 /// 一个修改动作。
@@ -2204,12 +2223,12 @@ mod tests {
             continue_target(&run).map(|(agent, _)| agent),
             Ok(Program::CLAUDE)
         );
-        assert!(turn_readable(&run));
+        assert_eq!(run.talk(), Some(Program::CLAUDE));
         run.program = "opencode".into();
-        assert!(continue_target(&run).is_ok() && turn_readable(&run));
+        assert!(continue_target(&run).is_ok() && run.talk().is_some());
         // 没有 agent 实现的接不上、读不出
         run.program = "agy".into();
-        assert!(continue_target(&run).is_err() && !turn_readable(&run));
+        assert!(continue_target(&run).is_err() && run.talk().is_none());
         run.program = "claude".into();
         run.resume = Some("bad id; rm".into());
         assert!(continue_target(&run).is_err());
@@ -2232,7 +2251,33 @@ mod tests {
         run.program = "task-robot".into();
         assert!(continue_target(&run).is_err(), "没认出会话号");
         run.resume = Some("6f1c2a9e-1111-2222-3333-444455556666".into());
-        assert!(continue_target(&run).is_ok() && turn_readable(&run));
+        assert!(continue_target(&run).is_ok() && run.talk().is_some());
+    }
+
+    #[test]
+    fn 结束的运行_全屏的程序显示对话_别的能切换着看() {
+        let run = |screen, full_screen| Run {
+            program: "claude".into(),
+            resume: Some("6f1c2a9e-1111-2222-3333-444455556666".into()),
+            screen,
+            full_screen,
+            ..Default::default()
+        };
+        // 主屏的先看画面，能换成对话
+        let main = run(true, false);
+        assert!(main.transcript(false).is_none() && main.transcript(true).is_some());
+        assert!(main.switches());
+        // 全屏的只剩最后一屏，画面没存下的什么都没有：都没得选
+        for only in [run(true, true), run(false, false)] {
+            assert_eq!(only.transcript(false), Some(Program::CLAUDE));
+            assert!(!only.switches());
+        }
+        // 读不出对话的照旧是画面
+        let vim = Run {
+            program: "vim".into(),
+            ..run(true, true)
+        };
+        assert!(vim.transcript(true).is_none() && !vim.switches());
     }
 
     #[test]

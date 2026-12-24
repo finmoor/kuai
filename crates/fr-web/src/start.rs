@@ -760,27 +760,6 @@ pub fn session_actions(
     })
 }
 
-/// 定时任务的一次运行的对话在哪看：工作目录和程序（[`crate::Chat::fill`] 用）。
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct RunChat {
-    pub cwd: String,
-    pub agent: Option<Program>,
-}
-
-pub fn run_chat(board: &Board, run: &str) -> Option<RunChat> {
-    let run = board.task_run(run)?;
-    let task = board.task_def(&run.task);
-    Some(RunChat {
-        cwd: (run.worktree.clone()).unwrap_or_else(|| match run.repo.is_empty() {
-            false => run.repo.clone(),
-            true => task.map(|task| task.repo.clone()).unwrap_or_default(),
-        }),
-        agent: fr_core::tasks::continue_target(run)
-            .ok()
-            .map(|(agent, _)| agent),
-    })
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

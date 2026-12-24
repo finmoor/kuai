@@ -41,7 +41,7 @@ use fr_core::tasks::{
 use fr_core::tf;
 
 use crate::clock;
-use crate::conn::Shared;
+use crate::conn::{Shared, TermSource};
 use crate::deliver;
 use crate::events::{Events, Item, Now};
 use crate::out::Outbox;
@@ -438,16 +438,19 @@ impl Tasks {
             .map_err(|_| anyhow::anyhow!(tr("未保存终端画面")))
     }
 
-    /// `task.turn`：这次运行的对话，程序自己存的，由 agent 实现读（`Native::items`）。认不出程序、
-    /// 会话号的报错。
-    pub fn turn(&self, shared: &Shared, id: &str) -> Result<Vec<fr_core::agent::Item>> {
+    /// 这次运行的对话，程序自己存的。认不出程序、会话号的报错。
+    pub fn talk(&self, id: &str) -> Result<TermSource> {
         let (task, run) = self.task_run(id)?;
-        if !tasks::turn_readable(&run) {
+        let agent = run.talk();
+        let (Some(agent), Some(session)) = (agent, run.resume.as_deref()) else {
             bail!(tr("无法读取该运行的对话"));
-        }
-        let (agent, session) = tasks::continue_target(&run).map_err(|err| anyhow::anyhow!(err))?;
-        let cwd = run_cwd(&task, &run).unwrap_or_default();
-        (shared.native).items(agent, run_launch(&task, &run), &cwd, session)
+        };
+        Ok(TermSource {
+            agent,
+            command: run_launch(&task, &run).to_string(),
+            cwd: run_cwd(&task, &run).unwrap_or_default(),
+            session: session.to_string(),
+        })
     }
 
     /// `task.continue`：接着这次运行的程序会话聊；返回会话编号。开终端照会话号恢复原生的程序（对话由
@@ -1504,6 +1507,7 @@ impl Tasks {
         let run = file.run_mut(id)?;
         if let Some(session) = session {
             let (dump, size) = session.snapshot();
+            run.full_screen = crate::archive::full_screen(&dump);
             let saved = std::fs::create_dir_all(&screens)
                 .and_then(|()| std::fs::write(screens.join(format!("{id}.bin")), dump));
             run.screen = saved.is_ok();

@@ -6,9 +6,8 @@ use std::sync::Arc;
 use fr_core::files::human_size;
 use fr_core::plugins::method;
 use fr_core::steps::StepOutput;
-use fr_core::tasks::{Run, Task, TaskOp};
+use fr_core::tasks::{Task, TaskOp};
 use fr_core::tf;
-use fr_front::board::Board;
 use fr_front::remote::{RemoteLack, lacking};
 use fr_front::task_edit::Kit;
 pub use fr_front::task_run::RunStep;
@@ -16,12 +15,11 @@ pub use fr_front::tasks::*;
 use serde_json::json;
 
 use crate::app::{Core, CoreError};
-use crate::chat::{ChatHandle, ChatListener};
 use crate::ssh::runtime;
 use crate::term::{Shared, TermHandle, TermListener};
 
 /// 一次运行的画面、对话在各处的编号：它加运行的编号
-pub(crate) const RUN: &str = "run/";
+pub(crate) const RUN: &str = fr_core::protocol::RUN_TERM;
 
 /// 一步的输出。
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
@@ -72,17 +70,6 @@ fn gone(kit: &Kit, task: &Task) -> Vec<(&'static str, String)> {
         .filter(|step| step.plugged().is_some() && kit.kinds.step(&step.step).is_none())
         .map(|step| ("step", step.step.clone()));
     job.chain(steps).collect()
-}
-
-/// 一次运行在哪个仓库、哪个目录：在工作树里的是工作树。
-pub(crate) fn run_dirs(board: &Board, run: &Run) -> (String, String) {
-    let task = || board.task_def(&run.task).map(|task| task.repo.clone());
-    let root = match run.repo.is_empty() {
-        true => task().unwrap_or_default(),
-        false => run.repo.clone(),
-    };
-    let cwd = run.worktree.clone().unwrap_or_else(|| root.clone());
-    (root, cwd)
 }
 
 #[uniffi::export]
@@ -164,7 +151,7 @@ impl Core {
             .inner
             .read_board(&host, |board| {
                 let run = board.task_run(&run)?;
-                Some((run.clone(), run_dirs(board, run)))
+                Some((run.clone(), board.run_dirs(run)))
             })
             .flatten();
         let bytes = runtime().block_on(conn.task_screen(&run))?;
@@ -178,40 +165,6 @@ impl Core {
             shared.link_as(conn, &run.program, repo);
         }
         Ok(Arc::new(TermHandle { shared }))
-    }
-
-    /// 打开一次运行的对话（只看）：程序自己存的，kuaid 读出来（`task.turn`），读到了推给 `listener`；
-    /// 读不到时推「连接中断」写原因。
-    pub fn open_run_chat(
-        &self,
-        host: String,
-        run: String,
-        listener: Arc<dyn ChatListener>,
-    ) -> Arc<ChatHandle> {
-        let found = (self.inner)
-            .read_board(&host, |board| {
-                let run = board.task_run(&run)?;
-                let agent = fr_core::tasks::continue_target(run).ok();
-                Some((run_dirs(board, run), agent.map(|(agent, _)| agent)))
-            })
-            .flatten();
-        let ((root, cwd), agent) = found.unwrap_or_default();
-        let shared = crate::chat::Shared::archived(&format!("{RUN}{run}"), &cwd, listener);
-        shared.set_root(&root);
-        match self.live(&host) {
-            Ok(conn) => {
-                shared.link_as(conn.clone());
-                let weak = Arc::downgrade(&shared);
-                runtime().spawn(async move {
-                    let items = (conn.task_turn(&run).await).map_err(|err| format!("{err:#}"));
-                    if let Some(shared) = weak.upgrade() {
-                        shared.fill(agent, items);
-                    }
-                });
-            }
-            Err(err) => shared.fill(agent, Err(err.to_string())),
-        }
-        Arc::new(ChatHandle { shared })
     }
 
     /// 「继续对话」：主机上开对话会话接着这次运行（带上这次的对话，接着程序那边的会话），返回会话

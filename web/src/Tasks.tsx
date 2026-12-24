@@ -439,41 +439,45 @@ function Runs(props: { task: TaskView; live: boolean }) {
   );
 }
 
+/** 「最后一行」那一格里的小牌：放不下时缩窄，悬停写全文，下一行是 `tip` */
+function RunChip(props: { kind?: "on" | "bad"; mark: ComponentChildren; text: string; tip?: string; act?: () => void; children?: ComponentChildren }) {
+  const { kind = "", mark, text, tip, act, children } = props;
+  const same = { class: `tk-tree ${kind}`, title: tip ? `${text}\n${tip}` : text };
+  const inner = (
+    <>
+      {mark}
+      <span>{text}</span>
+      {children}
+    </>
+  );
+  if (!act) return <span {...same}>{inner}</span>;
+  const press = (event: MouseEvent) => {
+    event.stopPropagation();
+    act();
+  };
+  return (
+    <button {...same} onClick={press}>
+      {inner}
+    </button>
+  );
+}
+
 function RunRow(props: { task: TaskView; run: RunView }) {
   const { task, run } = props;
   const opens = run.action === "open" || run.action === "view";
   const open = () => go(runUrl(task, run));
   const tree = (() => {
+    const mark = <Icon name="gitBranch" />;
+    const kept = (text: string) => <RunChip kind="on" mark={mark} text={text} tip={t("打开工作树")} act={() => go(gitUrl(run.tree_path))} />;
     switch (run.tree) {
       case "changed":
+        return kept(tf("{n} 个文件有改动", { n: run.changes }));
       case "kept":
-        return (
-          <button
-            class="tk-tree on"
-            title={t("打开工作树")}
-            onClick={(event) => {
-              event.stopPropagation();
-              go(gitUrl(run.tree_path));
-            }}
-          >
-            <Icon name="gitBranch" />
-            {run.tree === "changed" ? tf("{n} 个文件有改动", { n: run.changes }) : t("工作树已保留")}
-          </button>
-        );
+        return kept(t("工作树已保留"));
       case "gone":
-        return (
-          <span class="tk-tree">
-            <Icon name="gitBranch" />
-            {t("工作树已删除")}
-          </span>
-        );
+        return <RunChip mark={mark} text={t("工作树已删除")} />;
       case "live":
-        return (
-          <span class="tk-tree" title={run.tree_path}>
-            <Icon name="gitBranch" />
-            {t("工作树")}
-          </span>
-        );
+        return <RunChip mark={mark} text={t("工作树")} tip={run.tree_path} />;
       default:
         return null;
     }
@@ -518,29 +522,18 @@ function RunRow(props: { task: TaskView; run: RunView }) {
       <span class="c3">{run.took_cell}</span>
       <span class="c4">
         {linked && (
-          <button
-            class="tk-tree on"
-            title={t("在浏览器中打开")}
-            onClick={(event) => {
-              event.stopPropagation();
-              window.open(run.link_url, "_blank", "noopener");
-            }}
-          >
-            <Mark mark={linked.mark} />
-            <span>{run.link}</span>
-          </button>
+          <RunChip
+            kind="on"
+            mark={<Mark mark={linked.mark} />}
+            text={run.link}
+            tip={t("在浏览器中打开")}
+            act={() => window.open(run.link_url, "_blank", "noopener")}
+          />
         )}
-        {run.failed && (
-          <span class="tk-tree bad" title={run.failed}>
-            <Icon name="circleX" />
-            <span>{tf("{name} 失败", { name: run.failed })}</span>
-          </span>
-        )}
+        {run.failed && <RunChip kind="bad" mark={<Icon name="circleX" />} text={tf("{name} 失败", { name: run.failed })} />}
         {tree}
         {run.retry && (
-          <span class="tk-tree">
-            <Icon name="hourglass" />
-            {run.retry}
+          <RunChip mark={<Icon name="hourglass" />} text={run.retry}>
             <button
               class="tkr-x"
               title={t("取消重试")}
@@ -551,7 +544,7 @@ function RunRow(props: { task: TaskView; run: RunView }) {
             >
               <Icon name="x" />
             </button>
-          </span>
+          </RunChip>
         )}
         <code class={run.line_tone ? tone(run.line_tone) : ""} title={run.line}>
           {run.line}

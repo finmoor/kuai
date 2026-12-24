@@ -293,7 +293,7 @@ private class Picked(val input: ImageInput, val thumb: ImageBitmap)
 private enum class ChatSheet { MODEL, MODE }
 
 /** 一个对话：对话、要回答的事、输入框。离开时算看过。`tool`：程序的图标（列表还没到时不知道）。
- * `run`：看的是定时任务这次运行的对话（程序自己存的）；`asleep`：`id` 是休眠的、归档的终端，看的是里面
+ * `run`：`id` 是定时任务的一次运行（`run:` 加编号），看的是它的对话，读不到的写原因；`asleep`：`id` 是休眠的、归档的终端，看的是里面
  * 那个 AI 程序存的对话，盖在终端存下的画面上（读到了才画，读不出就不画，底下的画面照旧）。这两种只看，
  * 没有输入框。`onTerminal`：换成看终端（会话页里才有）。 */
 @Composable
@@ -302,7 +302,7 @@ fun ChatBody(
     host: String,
     id: String,
     tool: Tool?,
-    run: String? = null,
+    run: Boolean = false,
     asleep: Boolean = false,
     onTerminal: (() -> Unit)? = null,
 ) {
@@ -310,12 +310,11 @@ fun ChatBody(
     val feed = remember(host, id) { ChatFeed() }
     val handle = remember(host, id) {
         when {
-            run != null -> core.openRunChat(host, run, feed)
-            asleep -> core.openTermChat(host, id, feed)
+            run || asleep -> core.openTermChat(host, id, feed)
             else -> core.openChat(host, id, feed)
         }
     }
-    val still = run != null || asleep
+    val still = run || asleep
     KeepAwake(!still)
     DisposableEffect(handle) {
         onDispose {
@@ -405,7 +404,7 @@ fun ChatBody(
     val ask = info?.asks?.firstOrNull()
     var sheet by remember(host, id) { mutableStateOf<ChatSheet?>(null) }
     // 一条消息、回复的菜单；归档的、定时任务的运行不是会话，没有插件的命令
-    val session = if (run != null || id.startsWith("archive:")) "" else id
+    val session = if (run || id.startsWith("archive:")) "" else id
     var said by remember(host, id) { mutableStateOf<Said?>(null) }
     val says = Says(rememberCommands(core, host, CommandPlace.MESSAGE).isNotEmpty() && session.isNotEmpty()) { said = it }
     // 「更换提供方」：叠着打开「AI 程序」页（对话照常连着）
@@ -426,7 +425,7 @@ fun ChatBody(
             // 读不出这次运行的对话：写原因
             is TermPhase.Lost -> Strip(
                 R.drawable.ic_cloud_off,
-                (phase as TermPhase.Lost).reason.takeIf { run != null && it.isNotEmpty() } ?: stringResource(R.string.chat_lost),
+                (phase as TermPhase.Lost).reason.takeIf { run && it.isNotEmpty() } ?: stringResource(R.string.chat_lost),
             )
             is TermPhase.Live -> {}
         }

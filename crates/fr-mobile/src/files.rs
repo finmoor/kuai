@@ -21,7 +21,7 @@ use crate::app::{Core, CoreError, Inner};
 use crate::md::{self, MdBlock};
 use crate::offers::RuleLink;
 use crate::ssh::runtime;
-use crate::tasks::{RUN, run_dirs};
+use crate::tasks::RUN;
 
 /// 文本最多读这么多（超过的只显示开头）
 const TEXT_MAX: u64 = fr_core::files::READ_MAX;
@@ -1082,7 +1082,7 @@ impl Inner {
                         .map(|info| (crate::app::root_of(&info.key), info.cwd.clone()));
                 }
                 if let Some(id) = session.strip_prefix(RUN) {
-                    return board.task_run(id).map(|run| run_dirs(board, run));
+                    return board.task_run(id).map(|run| board.run_dirs(run));
                 }
                 (board.info(session)).map(|info| (crate::app::root_of(&info.key), info.cwd.clone()))
             })

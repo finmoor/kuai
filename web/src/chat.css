@@ -81,7 +81,6 @@ select.field { appearance: auto; color: var(--fg); }
 .urow.pend { opacity: .55; }
 .qtag { display: flex; align-items: center; gap: 10px; font-size: calc(12px * var(--k)); color: var(--mute); }
 .undel { font-size: calc(12px * var(--k)); color: var(--del); }
-.unt { font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .pics { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .pic { flex: none; display: block; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: #fff; cursor: pointer; padding: 0; }
 .pic:hover { border-color: var(--acc); }
@@ -723,10 +722,10 @@ textarea.field::placeholder { color: var(--dim); }
 .tk-back svg { width: 12px; height: 12px; }
 .tk-dscroll { flex: 1; min-height: 0; overflow-y: auto; }
 .tk-dcol { width: 100%; max-width: 1000px; margin: 0 auto; padding: 22px 28px; display: flex; flex-direction: column; gap: 16px; }
-.tk-dhead { display: flex; align-items: flex-start; gap: 12px; }
+.tk-dhead { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
 .tk-dicon { flex: none; width: 40px; height: 40px; border-radius: 9px; background: var(--m-second); display: grid; place-items: center; }
 .tk-dicon .picon svg, .tk-dicon .picon .pmark { width: 20px; height: 20px; }
-.tk-dtitles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.tk-dtitles { flex: 1 1 180px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .tk-dtitles > b { font-size: calc(18px * var(--k)); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk-dwhen { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: calc(12px * var(--k)); color: var(--mute); }
 .tk-dwhen .fg { color: var(--fg); }
@@ -772,7 +771,8 @@ textarea.field::placeholder { color: var(--dim); }
 .tk-tr + .tk-tr { border-top: 1px solid var(--line); }
 .tk-tr:hover { background: var(--hover); }
 .tk-tr.click { cursor: pointer; }
-.tk-th .c1, .tk-tr .c1 { flex: none; width: 128px; display: flex; align-items: center; gap: 4px; }
+.tk-table:lang(en) { --at: 158px; }
+.tk-th .c1, .tk-tr .c1 { flex: none; width: var(--at, 128px); display: flex; align-items: center; gap: 4px; }
 .tk-th .c2, .tk-tr .c2 { flex: none; width: 132px; display: flex; align-items: center; gap: 5px; }
 .tk-th .c3, .tk-tr .c3 { flex: none; width: 84px; }
 .tk-tr .c3 { color: var(--mute); }
@@ -783,7 +783,7 @@ textarea.field::placeholder { color: var(--dim); }
 .tk-dot.hollow { background: none; border: 1px solid currentColor; }
 .tk-spin { flex: none; width: 11px; height: 11px; animation: sp 1s linear infinite; }
 .tk-tr .c4 code { flex: 0 50 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: calc(12px * var(--k)) var(--mono); }
-.tk-tree { flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; font-size: calc(12px * var(--k)); color: var(--mute); }
+.tk-tree { flex: 0 1 auto; min-width: 40px; display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; font-size: calc(12px * var(--k)); color: var(--mute); }
 .tk-tree.on { border-color: color-mix(in srgb, var(--acc) 50%, transparent); color: var(--acc-t); cursor: pointer; }
 .tk-tree svg, .tk-tree .pmark { flex: none; width: 11px; height: 11px; }
 .tk-link { font-size: calc(12px * var(--k)); color: var(--acc-t); }

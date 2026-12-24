@@ -122,8 +122,10 @@ pub struct RunView {
     pub term: Option<String>,
     /// 结束了、存着最后的画面
     pub screen: bool,
-    /// 读得到 AI 的回答（Claude Code、Codex，跑完了的）：运行页先显示回答
+    /// 跑完了、读得出它的对话（`term.transcript`）：手机的运行页先显示对话
     pub answer: bool,
+    /// 存下的画面和对话能切换着看（[`tasks::Run::switches`]）
+    pub talk_saved: bool,
     /// 能「继续对话」
     pub can_continue: bool,
     /// 交互的 AI 程序不能继续对话的原因；能的、不是 AI 程序的是空的
@@ -531,14 +533,15 @@ pub fn action(
     opens: bool,
     session: bool,
 ) -> &'static str {
-    let screen = state.over() && run.ended.is_some() && run.screen;
+    let shown = run.ended.is_some() && run.screen || run.talk().is_some();
+    let shown = state.over() && shown;
     match state {
         _ if opens => "open",
         tasks::RunState::Proxy => "cancel",
         tasks::RunState::Detached if session => "session",
         _ if online && run.outcome == Outcome::Waiting && !run.steps.is_empty() => "open",
         // 没存画面的也看得到各步怎么样
-        _ if online && (screen || run.steps.iter().any(|step| step.started.is_some())) => "view",
+        _ if online && (shown || run.steps.iter().any(|step| step.started.is_some())) => "view",
         _ => "",
     }
 }
@@ -747,7 +750,8 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
         last,
         term: (run.term.clone()).filter(|_| run.enterable(state)),
         screen: run.screen && run.ended.is_some(),
-        answer: tasks::turn_readable(run) && state.over(),
+        answer: run.talk().is_some() && state.over(),
+        talk_saved: run.switches() && state.over(),
         can_continue: started && interactive && target.is_ok() && state.over(),
         no_continue: match (target, interactive && started) {
             (Err(why), true) => why.to_string(),

@@ -107,8 +107,8 @@ export function ChatFind(props: {
   rows: ChatRow[];
   /** 滚动的那一块 */
   box: RefObject<HTMLDivElement | null>;
-  /** 指哪个对话，带给 `chat.find`；整份都在手上的没有 */
-  of: object | null;
+  /** 指哪个对话，带给 `chat.find` */
+  of: object;
   /** 一开始搜什么、停在哪一条（从「搜索对话」来的） */
   word: string;
   item: string;
@@ -141,7 +141,7 @@ export function ChatFind(props: {
     if (gone.current || !alive()) return;
     finder.sync(chat, firstShown(box.current));
     const conn = connection();
-    const next = of && conn ? finder.next() : undefined;
+    const next = conn ? finder.next() : undefined;
     if (conn && next) {
       const { turn, query, before } = JSON.parse(next) as { turn: number; query: string; before: number };
       conn

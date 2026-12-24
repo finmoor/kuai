@@ -83,7 +83,7 @@ pub const EMPTY_FULL_SCREEN: &[u8] = b"\x1b[?1049h";
 
 /// 存下的画面 `dump` 在备用屏上（全屏程序）：画面里写的只有格子里的字，换到备用屏的这一句只在拍的时候
 /// 在备用屏上才有（见 `Screen::picture`）。
-fn full_screen(dump: &[u8]) -> bool {
+pub fn full_screen(dump: &[u8]) -> bool {
     const ALT: &[u8] = b"\x1b[?1049h";
     dump.windows(ALT.len()).any(|bytes| bytes == ALT)
 }

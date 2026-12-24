@@ -11,7 +11,7 @@ import { RunnerTag } from "./Runner";
 import { askEnd, rename } from "./sessionMenu";
 import { call, connection, core, generation, go, hostName, narrow, sessionInfo, tick, type AnswerView, type RunStep, type RunView, type TaskView } from "./state";
 import { StillTerm, TermView } from "./Term";
-import { dropPick, rawPicked } from "./termPrefs";
+import { dropPick, rawPicked, showsTalk, toggleTalk } from "./termPrefs";
 import { attempt, confirm, fail, Popup, reason, useWidth } from "./ui";
 import "./taskRun.css";
 
@@ -29,6 +29,9 @@ const SIGNS: Record<RunStep["state"], string> = {
 
 const web = (url: string) => void window.open(url, "_blank", "noopener");
 
+/** 结束了的运行看画面还是对话，记在哪（`run:` 同 RUN_TERM），同归档的。 */
+const picks = (run: RunView) => ({ id: `run:${run.id}`, chat_first: false });
+
 /** 停下运行前后的步骤、等着的重试。 */
 export const stopRun = (run: RunView) => void attempt(() => call("task.cancel", { run: run.id }));
 
@@ -41,7 +44,8 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string }) {
   const open = chat != null || run.term != null;
   const repo = task.in_task_dir ? "" : task.short_place;
   // 没什么可看的回到记录（同电脑版）
-  const nothing = !open && !run.screen && run.steps.length === 0;
+  const seen = open || run.screen || run.answer;
+  const nothing = !seen && run.steps.length === 0;
   useEffect(() => {
     if (nothing) go(back, true);
   }, [nothing]);
@@ -124,6 +128,11 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string }) {
         </span>
         {run.runner && <RunnerTag runner={run.runner} />}
         {run.answers.length > 0 && <Answers list={run.answers} />}
+        {!open && !side && run.talk_saved && (
+          <button class="ib" title={showsTalk(picks(run)) ? t("切换到终端") : t("切换到对话")} onClick={() => toggleTalk(picks(run))}>
+            <Icon name={showsTalk(picks(run)) ? "term" : "chat"} />
+          </button>
+        )}
         {run.can_detach && (
           <button class="btn bsm" disabled={!live} title={moves} onClick={() => void detach()}>
             <Icon name="ext" />
@@ -155,7 +164,7 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string }) {
         </div>
       )}
       <div class={`tk-rbody ${run.steps.length > 0 ? "tkr-body" : ""} ${slim ? "slim" : ""}`}>
-        {run.steps.length > 0 && <Steps run={run} seen={open || run.screen} look={look} slim={slim} pick={pick} />}
+        {run.steps.length > 0 && <Steps run={run} seen={seen} look={look} slim={slim} pick={pick} />}
         {side ? <Output key={side.index} run={run.id} step={side} /> : <Main task={task} run={run} chat={chat} live={live} />}
       </div>
     </div>
@@ -363,11 +372,11 @@ function Main(props: { task: TaskView; run: RunView; chat: string | null; live: 
   }
   // 命令的没有可继续的，只在工作树留着时有横幅
   const banner = run.ended && (run.ai || run.kept_tree) && <EndedBanner task={task} run={run} />;
-  if (run.screen) {
+  if (run.screen || run.answer) {
     return frame(
       <>
         {banner}
-        <RunScreen run={run.id} />
+        <RunScreen key={run.id} run={run} />
       </>,
     );
   }
@@ -425,26 +434,49 @@ function EndedBanner(props: { task: TaskView; run: RunView }) {
   );
 }
 
-/** 结束了的运行存下的画面（同电脑版 `render_screen`）：在读、读不到、主机没连着时写一句。 */
-function RunScreen(props: { run: string }) {
+/** 结束了的运行存下的画面（同电脑版 `render_screen`）：在读、读不到、主机没连着时写一句。全屏的程序只存得下
+ *  最后一屏，盖上它自己存的对话；别的选了看对话才盖（同归档的）。 */
+function RunScreen(props: { run: RunView }) {
+  const { run } = props;
+  const { id } = picks(run);
+  const agent = core()?.transcript_agent(id, showsTalk(picks(run)));
+  const [root, cwd] = core()?.run_dirs(run.id) ?? [];
+  // 读到了才有东西，盖住底下的
+  const talk = agent && (
+    <div class="tcover">
+      <ChatPane source={{ kind: "transcript", id, agent, cwd: cwd ?? "", root }} />
+    </div>
+  );
   const [bytes, setBytes] = useState<Uint8Array | null>(null);
   const [why, setWhy] = useState<string | null>(null);
   const round = generation.value;
   const conn = connection();
   useEffect(() => {
+    if (!run.screen) return;
     let gone = false;
     setWhy(null);
-    void conn?.fetch("task.screen", { run: props.run }).then(
+    void conn?.fetch("task.screen", { run: run.id }).then(
       ({ payload }) => !gone && setBytes(payload),
       (err) => !gone && setWhy(reason(err)),
     );
     return () => {
       gone = true;
     };
-  }, [props.run, round]);
-  const [cols, rows] = Array.from(core()?.run_size(props.run) ?? [120, 36]);
+  }, [round]);
+  const [cols, rows] = Array.from(core()?.run_size(run.id) ?? [120, 36]);
   if (!conn && !bytes) return <Center icon="cloudOff">{tf("{host} 未连接。", { host: hostName() })}</Center>;
-  if (why) return <Center bad>{why}</Center>;
+  if (!run.screen || why) {
+    return (
+      <div class="termwrap still">
+        <Center bad={!!why}>{why ?? t("未保存画面。")}</Center>
+        {talk}
+      </div>
+    );
+  }
   if (!bytes) return <Center>{t("正在读取…")}</Center>;
-  return <StillTerm bytes={bytes} cols={cols} rows={rows} />;
+  return (
+    <StillTerm bytes={bytes} cols={cols} rows={rows}>
+      {talk}
+    </StillTerm>
+  );
 }

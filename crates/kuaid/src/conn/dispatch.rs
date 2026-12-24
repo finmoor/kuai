@@ -275,20 +275,14 @@ pub(super) fn handle(
                 .map(|output| json!(output));
             conn.reply(id, output);
         }
-        // 读对话（Codex 要先起它的服务）、开对话会话要等一会儿：放到自己的线程里
-        m::TASK_TURN | m::TASK_CONTINUE => match required(&request.params, "run") {
+        // 开会话要等一会儿：放到自己的线程里
+        m::TASK_CONTINUE => match required(&request.params, "run") {
             Err(err) => conn.reply(id, Err(err)),
             Ok(run) => {
                 let (conn, shared) = (conn.clone(), shared.clone());
-                let turn = request.method == m::TASK_TURN;
                 spawn(move || {
-                    let result = match turn {
-                        true => (shared.tasks.turn(&shared, &run))
-                            .map(|items| json!({ "items": items })),
-                        false => (shared.tasks.continue_run(&shared, &conn, &run))
-                            .map(|id| json!({ "id": id })),
-                    };
-                    conn.reply(id, result);
+                    let made = shared.tasks.continue_run(&shared, &conn, &run);
+                    conn.reply(id, made.map(|id| json!({ "id": id })));
                 });
             }
         },

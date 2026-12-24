@@ -149,7 +149,7 @@ internal class FileNav(
     private val context: Context,
 ) {
     /** 插件的命令对着哪个会话；只看的记录没有 */
-    val session = if (place.startsWith("archive:") || place.startsWith("run/")) "" else place
+    val session = if (place.startsWith("archive:") || place.startsWith("run:")) "" else place
     val pages = mutableStateListOf<FilePage>()
 
     /** 点了插件认的链接：交给它 */

@@ -97,12 +97,15 @@ impl Home {
                 .collect(),
             false => std::env::temp_dir(),
         };
-        let dir: PathBuf = tmp.join(format!(
-            "kuaid-plugin-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+        // 以前没收尾的测试可能还占着同一个编号的
+        let dir = loop {
+            let next = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = tmp.join(format!("kuaid-plugin-{}-{next}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            if !dir.exists() {
+                break dir;
+            }
+        };
         let bin = dir.join(".kuai").join("1.0.0-plugins");
         std::fs::create_dir_all(&bin).unwrap();
         let kuaid = std::env::var_os("KUAID_BIN")
@@ -2686,8 +2689,8 @@ fn 自带程序_pi_定时任务_继续对话() {
 
     // 会话号记在这次运行上：运行记录里看它的对话，「继续对话」接着的还是这一个
     let turn = home.wait("运行记下会话号", || {
-        let ask = json!({ "run": run }).to_string();
-        let (ok, out, _) = home.run(&["api", "task.turn", &ask]);
+        let ask = json!({ "id": format!("run:{run}"), "before": 0, "limit": 100 }).to_string();
+        let (ok, out, _) = home.run(&["api", "term.transcript", &ask]);
         ok.then_some(out)
     });
     assert!(turn.contains("收到：跑一下测试"), "{turn}");

@@ -286,12 +286,12 @@ pub(super) fn export_chat(
     shared.native.export(items, format, meta)
 }
 
-/// 休眠、归档的终端里那个对话：哪家程序、起它的命令（认配置目录）、目录、程序那边的会话号。
-pub(super) struct TermSource {
-    agent: fr_core::program::Program,
-    command: String,
-    cwd: String,
-    session: String,
+/// 休眠、归档的终端，任务的一次运行里那个对话：哪家程序、起它的命令（认配置目录）、目录、程序那边的会话号。
+pub struct TermSource {
+    pub agent: fr_core::program::Program,
+    pub command: String,
+    pub cwd: String,
+    pub session: String,
 }
 
 impl TermSource {
@@ -317,6 +317,9 @@ pub(super) fn saved_source(shared: &Shared, term: &str) -> Result<fr_plugin::pro
 
 pub(super) fn term_source(shared: &Shared, term: &str) -> Result<TermSource> {
     let unreadable = || anyhow::anyhow!(tr("无法读取该程序的对话"));
+    if let Some(run) = term.strip_prefix(fr_core::protocol::RUN_TERM) {
+        return shared.tasks.talk(run);
+    }
     if let Some(id) = term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {
         let info = shared.archive.info(id)?;
         let agent = info.talk().ok_or_else(unreadable)?;

@@ -675,8 +675,9 @@ impl Core {
         Arc::new(ChatHandle { shared })
     }
 
-    /// 打开休眠的、归档的终端里那个 AI 程序存的对话（只看，读得出的才有：[`crate::term::TermSlept`]、
-    /// [`crate::board::ArchivedRow`] 的 `transcript`、`talk_saved`；归档的 `term` 是 `archive:` 加归档的编号）：
+    /// 打开休眠的、归档的终端，任务的一次运行里那个 AI 程序存的对话（只看，读得出的才有：
+    /// [`crate::term::TermSlept`]、[`crate::board::ArchivedRow`] 的 `transcript`、`talk_saved`，
+    /// [`crate::tasks::RunView`] 的 `answer`；归档的 `term` 是 `archive:` 加归档的编号，运行的是 `run:` 加运行的编号）：
     /// kuaid 读出来（`term.transcript`），读到了推给 `listener`；读不到时推「连接中断」写原因，界面照旧
     /// 显示存下的画面。
     pub fn open_term_chat(
@@ -690,6 +691,11 @@ impl Core {
                 if let Some(id) = term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {
                     let info = board.archive(id)?;
                     return Some((info.cwd.clone(), root_of(&info.key), info.talk()?));
+                }
+                if let Some(id) = term.strip_prefix(fr_core::protocol::RUN_TERM) {
+                    let run = board.task_run(id)?;
+                    let (root, cwd) = board.run_dirs(run);
+                    return Some((cwd, root, run.talk()?));
                 }
                 let info = board.info(&term)?;
                 let agent = info.slept.as_ref()?.talk()?;
