@@ -698,7 +698,7 @@ impl Board {
                     run.id.clone(),
                     WaitWhy::Failed,
                     state.label().to_string(),
-                    fr_core::task_text::reason(&run.reason).to_string(),
+                    fr_core::task_text::reason(&run.reason),
                     run.started,
                 ),
                 _ => (

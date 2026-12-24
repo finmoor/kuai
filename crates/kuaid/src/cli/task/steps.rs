@@ -146,7 +146,8 @@ pub fn lines(kinds: &Kinds, steps: &[Step]) -> String {
 
 /// 一次运行的几步写成一行：「npm ci 成功、npm test 运行中」。
 pub fn summary(run: &Run) -> String {
-    let steps = (run.steps.iter()).map(|step| format!("{} {}", step.name, step.state.label()));
+    let steps = (run.steps.iter())
+        .map(|step| format!("{} {}", task_text::reason(&step.name), step.state.label()));
     steps.collect::<Vec<_>>().join(tr("、"))
 }
 
@@ -161,7 +162,7 @@ pub fn outcome(run: &Run) -> String {
         why if !why.is_empty() => format!("{state} · {why}"),
         _ => state.to_string(),
     };
-    let doing = |step: &StepRun| tf!("运行中 · {step}", step = step.name.as_str());
+    let doing = |step: &StepRun| tf!("运行中 · {step}", step = task_text::reason(&step.name));
     let step = (run.steps.iter()).find(|step| step.state.left());
     match (run.outcome, run.end) {
         (Outcome::Skipped, _) => {
@@ -180,7 +181,7 @@ pub fn outcome(run: &Run) -> String {
         (Outcome::Waiting, _) => match (&run.wait, step) {
             (Some(wait), _) => tf!("等待代理就绪 · {proxy}", proxy = wait.proxy.as_str()),
             (None, Some(step)) => doing(step),
-            (None, None) => tr("等待代理就绪").into(),
+            (None, None) => tr("运行中").into(),
         },
         _ if run.detached => started(tr("已转为会话")),
         (_, Some(End::Ok)) if step.is_some() => step.map(doing).unwrap_or_default(),
@@ -211,11 +212,11 @@ pub fn print_step(
             .cap(1, 48)
             .cap(4, 64);
         for (ix, step) in found.steps.iter().enumerate() {
-            let said = [step.message.as_str(), step.url.as_str()];
-            let said: Vec<&str> = said.into_iter().filter(|text| !text.is_empty()).collect();
+            let said = [task_text::reason(&step.message), step.url.clone()];
+            let said: Vec<String> = said.into_iter().filter(|text| !text.is_empty()).collect();
             table.row(vec![
                 (ix + 1).to_string(),
-                step.name.clone(),
+                task_text::reason(&step.name),
                 step.state.label().into(),
                 step.seconds.map(out::span).unwrap_or_default(),
                 said.join(" "),

@@ -358,12 +358,13 @@ impl AppState {
                     Ok(run) if run.outcome == Outcome::Skipped => {
                         let text = tf!(
                             "未运行：{reason}",
-                            reason = fr_core::task_text::reason(&run.reason).to_string()
+                            reason = fr_core::task_text::reason(&run.reason)
                         );
                         cx.emit(Notice::Info(text.into()));
                     }
                     Ok(run) if run.outcome == Outcome::Failed => {
-                        let text = tf!("运行失败：{reason}", reason = run.reason);
+                        let why = fr_core::task_text::reason(&run.reason);
+                        let text = tf!("运行失败：{reason}", reason = why);
                         cx.emit(Notice::Error(text.into()));
                     }
                     Ok(_) => {}
