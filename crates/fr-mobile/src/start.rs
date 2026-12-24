@@ -86,7 +86,8 @@ pub struct ModelChoices {
     pub models: Vec<ModelView>,
     /// 模型选「默认」时能选的思考深度
     pub efforts: Vec<String>,
-    /// 能选的权限模式（开对话、程序能切的有两种以上时）；`mode`：没选时用的
+    /// 能选的权限模式（开对话、程序能切的有两种以上时）；`mode`：没选时用的，照预设的命令、说不出是哪种的
+    /// 是空的
     pub modes: Vec<crate::chat::ModeView>,
     pub mode: String,
     /// 程序自己的命令、技能（对话）：第一句里打 `/`、`$` 列的
@@ -630,6 +631,7 @@ impl Core {
                 model: pick.model,
                 effort: pick.effort,
                 mode: pick.mode,
+                runner: preset.chat_runner(),
                 from: session.clone(),
                 ..agent::Open::default()
             };

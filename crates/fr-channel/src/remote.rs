@@ -1502,6 +1502,12 @@ impl Connection {
         async move { call.await.map(|_| ()) }.boxed()
     }
 
+    /// 新建的对话没起来：再来一次，留着的第一句话接着交给它。
+    pub fn agent_restart(&self, id: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::CHAT_RESTART, json!({ "id": id }), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// 会话里的一张图：类型和内容。
     pub fn agent_image(
         &self,

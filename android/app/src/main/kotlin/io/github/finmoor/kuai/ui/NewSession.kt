@@ -267,11 +267,12 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
                             Value(effortName(if (pick.effort in efforts) pick.effort else ""))
                         }
                     }
-                    if (modes.size > 1 && mode != null) {
+                    if (modes.size > 1) {
                         Line(p.line)
                         FormRow(labels[4], labelWidth, onClick = { sheet = Sheet.MODE }) {
-                            Ico(modeIcon(mode.id), p.mute, size = 18.dp)
-                            Value(mode.name)
+                            Ico(modeIcon(mode?.id ?: ""), p.mute, size = 18.dp)
+                            // 预设的命令里自己写着、对不上哪种的
+                            Value(mode?.name ?: stringResource(R.string.by_preset))
                         }
                     }
                 }

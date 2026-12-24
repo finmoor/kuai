@@ -77,6 +77,8 @@
     <string name="chat_lost">Session closed</string>
     <string name="no_messages">No messages</string>
     <string name="queued">Queued</string>
+    <string name="not_delivered">Not delivered</string>
+    <string name="restart">Restart</string>
     <string name="plan">Plan</string>
     <string name="images_count">%1$d images</string>
     <string name="more_lines">%1$d more lines</string>
@@ -352,6 +354,7 @@
     <string name="answer_failed">Could not answer: %1$s</string>
     <string name="busy_hint">Takes effect from the next request</string>
     <string name="mode">Mode</string>
+    <string name="by_preset">Set by preset</string>
     <string name="speed">Speed</string>
     <string name="show_older">Show earlier messages</string>
     <string name="display_section">Display</string>

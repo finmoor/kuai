@@ -51,7 +51,7 @@ struct Open {
     core: ChatState,
     conn: Option<Arc<Connection>>,
     pump: Option<tokio::task::JoinHandle<()>>,
-    /// 每秒重算进行中那一行
+    /// 每秒重算最下面那一行
     ticker: Option<tokio::task::JoinHandle<()>>,
     attached: u64,
     loaded: bool,
@@ -144,6 +144,11 @@ impl Shared {
     /// 会话的仓库根（临时会话的目录）：回复里的相对路径从这里、从程序的工作目录算。
     pub(crate) fn set_root(&self, root: &str) {
         self.state.lock().unwrap().core.links.root = root.to_string();
+    }
+
+    /// 在哪种运行环境里（[`fr_front::runner::RunnerMark::name`]）；在主机上的是空的。
+    pub(crate) fn set_inside(&self, inside: &str) {
+        self.state.lock().unwrap().core.inside = inside.to_string();
     }
 
     /// 问主机回复里记下的路径在不在（[`ChatState::link_asks`]）：依次试，第一个在的就是；问到了重排。
@@ -360,7 +365,7 @@ impl Shared {
 
     fn push(self: &Arc<Self>) {
         let out = self.out.lock().unwrap();
-        let (from, rows, info, busy) = {
+        let (from, rows, info, ticks) = {
             let mut state = self.state.lock().unwrap();
             state.scheduled = false;
             if !state.loaded {
@@ -381,12 +386,12 @@ impl Shared {
             state.rows = rows;
             let info_changed = state.info.as_ref() != Some(&info);
             state.info = Some(info.clone());
-            let busy = info.busy;
+            let ticks = ticks(&info);
             (
                 changed_rows.then_some(from),
                 tail,
                 info_changed.then_some(info),
-                busy,
+                ticks,
             )
         };
         if let Some(from) = from {
@@ -396,13 +401,13 @@ impl Shared {
             self.listener.info_changed(info);
         }
         drop(out);
-        self.tick(busy);
+        self.tick(ticks);
     }
 
-    /// 干活时每秒重算一次（「正在处理 · 12 秒」）；闲下来就停。
-    fn tick(self: &Arc<Self>, busy: bool) {
+    /// 干活、等代理时每秒重算一次（「正在处理 · 12 秒」）；闲下来就停。
+    fn tick(self: &Arc<Self>, on: bool) {
         let mut state = self.state.lock().unwrap();
-        match (busy, state.ticker.is_some()) {
+        match (on, state.ticker.is_some()) {
             (true, false) => {
                 let weak = Arc::downgrade(self);
                 state.ticker = Some(runtime().spawn(async move {
@@ -452,6 +457,11 @@ impl Shared {
             }
         });
     }
+}
+
+/// 最下面那一行里的时间在走：在干活、在启动（等代理写着等了多久）。没起来的不走。
+fn ticks(info: &ChatInfo) -> bool {
+    (info.activity.as_ref()).is_some_and(|line| line.kind != ActivityKind::Fail)
 }
 
 impl Drop for Shared {
@@ -593,6 +603,22 @@ impl ChatHandle {
         }
     }
 
+    /// 没起来的再来一次。
+    pub fn restart(&self) {
+        if let Some(conn) = self.shared.conn() {
+            self.shared.call(conn.agent_restart(&self.shared.id));
+        }
+    }
+
+    /// 新建的对话在等代理：不等了，算没起来。
+    pub fn cancel_launch(&self) {
+        if let Some(conn) = self.shared.conn() {
+            let call = conn.cancel_launch(&self.shared.id);
+            let call = async move { call.await.map(|_| ()) };
+            (self.shared).call_as(call, |err| tf!("取消失败：{err}", err));
+        }
+    }
+
     /// 换模型、思考深度、速度、模式时列的。
     pub fn settings(&self) -> ChatSettings {
         self.shared.state.lock().unwrap().core.settings()
@@ -676,5 +702,47 @@ impl ChatHandle {
             }
             shared.schedule();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Quiet;
+
+    impl ChatListener for Quiet {
+        fn rows_changed(&self, _from: u32, _rows: Vec<ChatRow>) {}
+        fn info_changed(&self, _info: ChatInfo) {}
+        fn phase_changed(&self, _phase: TermPhase) {}
+        fn failed(&self, _message: String, _swap: bool) {}
+        fn unsent(&self, _text: String) {}
+    }
+
+    #[test]
+    fn 最下面一行的时间_干活_启动_等代理时在走_没起来_闲着的不走() {
+        let shared = Shared::new("c1", "/w", Arc::new(Quiet));
+        let ticking = |status: Status, wait: Option<fr_core::proxy::Wait>| {
+            let snapshot = agent::Snapshot {
+                info: agent::Info {
+                    agent: Program::CLAUDE,
+                    status,
+                    wait,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            shared.apply(vec![Event::Snapshot(Box::new(snapshot))]);
+            shared.push();
+            shared.state.lock().unwrap().ticker.is_some()
+        };
+        let wait = || Some(fr_core::proxy::Wait::default());
+        assert!(ticking(Status::Running, None));
+        assert!(!ticking(Status::Idle, None));
+        assert!(ticking(Status::Starting, None));
+        assert!(!ticking(Status::Failed, None));
+        // 等代理时程序还没起来，写着等了多久
+        assert!(ticking(Status::Starting, wait()));
+        assert!(!ticking(Status::Failed, None));
     }
 }
