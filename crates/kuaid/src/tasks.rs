@@ -124,7 +124,7 @@ struct Typing {
 }
 
 /// 程序起来以后粘贴进去的提示词。
-struct Paste {
+pub(crate) struct Paste {
     text: String,
     /// 运行的程序（程序表里的命令名；表里没有的是 None）：等它起来、能收字
     program: Option<&'static str>,
@@ -2859,6 +2859,7 @@ pub(crate) fn type_first(
 }
 
 /// 命令要输入到的 shell 现在是什么环境：和要的不一样的，写在命令前面改掉。
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Within {
     proxy: Option<fr_core::proxy::Proxy>,
     own: Vec<(String, String)>,
@@ -2889,14 +2890,27 @@ impl Within {
     }
 }
 
-/// 同 [`type_first`]，在调用的线程里做，做完才返回：回输入了什么。等代理时取消了、会话结束了的没输入。
-pub(crate) fn type_first_now(
+/// 同 [`type_first`]，在调用的线程里做，做完才返回。
+fn type_first_now(
     session: &Arc<Session>,
     first: fr_core::protocol::TermLaunch,
     name: &str,
     shell: &[String],
     within: &mut Within,
-) -> Option<deliver::Typed> {
+) {
+    if let Some((typed, paste)) = first_line(session, first, name, shell, within) {
+        type_when_ready(session.clone(), Some(typed.line), paste);
+    }
+}
+
+/// 等代理、等提示符，回要输入哪一行；提示词要另外粘贴的带着它。等代理时取消了、会话结束了的是 None。
+pub(crate) fn first_line(
+    session: &Arc<Session>,
+    first: fr_core::protocol::TermLaunch,
+    name: &str,
+    shell: &[String],
+    within: &mut Within,
+) -> Option<(deliver::Typed, Option<Paste>)> {
     let shell = shell_kind(shell);
     let run = match name.trim() {
         "" => task::program_word(&first.launch.command)
@@ -2931,8 +2945,7 @@ pub(crate) fn type_first_now(
         return None;
     }
     let before = session.tail_text(usize::MAX);
-    type_when_ready(session.clone(), Some(line.clone()), paste);
-    Some(deliver::Typed { line, before })
+    Some((deliver::Typed { line, before }, paste))
 }
 
 /// 新工作树里新开的终端（`term.open` 带 `worktree`，见 `crate::worktree`）：先输入准备命令 `prep`，等它
@@ -2957,8 +2970,13 @@ pub(crate) fn type_prep(
 }
 
 /// [`type_prep`] 的前一半，在调用的线程里做：输入准备命令 `prep`，等它运行完才返回。会话结束了是 false。
-pub(crate) fn type_prep_now(session: &Arc<Session>, prep: String) -> bool {
+fn type_prep_now(session: &Arc<Session>, prep: String) -> bool {
     type_when_ready(session.clone(), Some(prep), None);
+    prep_over(session)
+}
+
+/// 等输入了的准备命令运行完。会话结束了是 false。
+pub(crate) fn prep_over(session: &Session) -> bool {
     let typed = Instant::now();
     loop {
         std::thread::sleep(Duration::from_millis(500));
@@ -2974,7 +2992,7 @@ pub(crate) fn type_prep_now(session: &Arc<Session>, prep: String) -> bool {
 }
 
 /// 等提示符出来（屏幕安静了、光标不在行首），最多等 [`PROMPT_WAIT`]、[`BLANK_WAIT`]。会话结束了是 false。
-fn wait_prompt(session: &Session) -> bool {
+pub(crate) fn wait_prompt(session: &Session) -> bool {
     let start = Instant::now();
     loop {
         let glance = session.glance();

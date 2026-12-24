@@ -1027,6 +1027,7 @@ pub(super) fn handle(
             if let Ok(params) = &params
                 && (params.worktree.is_some()
                     || params.made.is_some()
+                    || start::continued(shared, params).is_some()
                     || term_runner(shared, params).is_some())
             {
                 let (conn, shared, params) = (conn.clone(), shared.clone(), params.clone());

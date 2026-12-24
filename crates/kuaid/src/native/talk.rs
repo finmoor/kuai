@@ -443,7 +443,7 @@ pub enum Wanted {
 }
 
 /// 「新建对话」启动时选的（空的是没选）。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Picks {
     pub model: String,
     pub effort: String,

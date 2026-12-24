@@ -46,10 +46,32 @@ impl Starts {
 
     /// 等到 `term` 里的程序收到了 `text`。
     fn heard(&self, term: &str, text: &str) {
-        self.home.wait(text, || {
-            let (_, said, _) = self.home.run(&["session", "capture", term, "-n", "20"]);
-            said.contains(&format!("收到：{text}")).then_some(())
-        });
+        let run = |args: &[&str]| self.home.run(args).1;
+        self.home.wait_or(
+            text,
+            || {
+                let said = run(&["session", "capture", term, "-n", "20"]);
+                said.contains(&format!("收到：{text}")).then_some(())
+            },
+            || {
+                let shown = run(&["session", "show", term, "--json"]);
+                let screen = run(&["session", "capture", term, "--area", "screen"]);
+                format!("{shown}\n{screen}")
+            },
+        );
+    }
+
+    /// `term` 里的对话停下来了，程序一共只收到过一句。
+    fn heard_once(&self, term: &str) {
+        self.home.talking(term, "idle");
+        // 刚认出来时记录还没读到
+        let read = || self.home.kuai(&["session", "capture", term, "-n", "20"]);
+        let said = self.home.wait_or(
+            "读到记录",
+            || Some(read()).filter(|said| said.contains("收到：")),
+            || self.home.kuai(&["session", "show", term, "--json"]),
+        );
+        assert_eq!(said.matches("收到：").count(), 1, "{said}");
     }
 }
 
@@ -112,14 +134,17 @@ fn shell_启动得慢_第一句话只交一遍_重新启动不再输入一遍() 
     }
     let Some(starts) = Starts::new() else { return };
     let home = &starts.home;
-    // 先跑一个外部命令，再由 shell 自己忙一阵：比「没起来」等得久。Linux 上开的是登录 shell，不读
+    // 先跑一个外部命令，再由 shell 自己忙着，直到放行：比「没起来」等得久。Linux 上开的是登录 shell，不读
     // `--rcfile`
-    let slow = "printf '> '\nsleep 1\nend=$((SECONDS+13))\nwhile [ $SECONDS -lt $end ]; do :; done\nPS1='$ '\n";
+    let go = home.dir.join("go").to_string_lossy().replace('\\', "/");
+    let slow = format!(
+        "printf '> '\nsleep 1\nwhile [ ! -e '{go}' ] && [ $SECONDS -lt 100 ]; do :; done\nPS1='$ '\n"
+    );
     let rc = match cfg!(windows) {
         true => "slow.rc",
         false => ".bash_profile",
     };
-    let rc = home.write(rc, slow);
+    let rc = home.write(rc, &slow);
     let command = starts.command.replace('\\', "/");
     let open = json!({
         "agent": "claude", "command": command, "cwd": starts.code, "key": "慢",
@@ -134,6 +159,7 @@ fn shell_启动得慢_第一句话只交一遍_重新启动不再输入一遍() 
     // 上次输入的还没轮到：接着等它，不再输入一遍
     home.kuai(&["session", "restart", &term]);
     watch.info("status", "starting");
+    home.write("go", "");
     starts.heard(&term, "第一句");
     home.talking(&term, "idle");
     home.kuai(&["session", "send", &term, "第二句"]);
@@ -453,4 +479,121 @@ fn 休眠的对话_照样发话等回复_读记录_权限模式不变() {
     home.kuai(&["session", "sleep", &term]);
     home.kuai(&["session", "send", &term, "第三句\n也是两行"]);
     starts.heard(&term, "第三句");
+}
+
+/// 归档、外部对话的「继续」：命令是各端给的，也和「新建对话」一样报正在启动，没起来能重新启动。
+#[test]
+fn 继续归档的对话_列表里先报正在启动_没起来能重新启动() {
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    let old = starts.open(&starts.command, "第一句");
+    starts.heard(&old, "第一句");
+    let talk = home.talking(&old, "idle")["talk"]["session"].clone();
+    let archive = home.archive(&old);
+
+    // 程序还没装上
+    let exe = PathBuf::from(starts.command.split(" fake-claude ").next().unwrap());
+    let later = home.dir.join("later").join(exe.file_name().unwrap());
+    let own = starts
+        .command
+        .replace(&*exe.to_string_lossy(), &later.to_string_lossy());
+    let command = format!("{own} --resume {}", talk.as_str().unwrap());
+    let open = json!({
+        "key": "继续", "cwd": starts.code, "cols": 120, "rows": 30, "archive": archive,
+        "launch": { "launch": { "command": command, "prompt": "paste" }, "prompt": "" },
+        "start": { "name": "替身", "command": command, "chat": true },
+    });
+    let mut opened = (home.command().args(["api", "term.open", &open.to_string()]))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // 头一次出现在列表里就是对话
+    let first = home.wait_or(
+        "出现在列表里",
+        || {
+            let listed = home.json(&["session", "list"]);
+            let one = &listed["items"][0];
+            (one["term"].is_string() && one["term"] != *old).then(|| one.clone())
+        },
+        || home.run(&["session", "list", "--json"]).1,
+    );
+    assert_eq!(first["talk"]["agent"], "claude", "{first}");
+    let term = first["term"].as_str().unwrap();
+    let why = starts.failed(term);
+    assert!(!why.is_empty());
+    assert_eq!(home.kuai(&["archive", "list", "-q"]).trim(), archive);
+
+    std::fs::create_dir_all(later.parent().unwrap()).unwrap();
+    std::fs::copy(&exe, &later).unwrap();
+    home.kuai(&["session", "restart", term]);
+    let shown = home.talking(term, "idle");
+    assert_eq!(shown["talk"]["session"], talk, "{shown}");
+    home.kuai(&["session", "send", term, "第二句"]);
+    starts.heard(term, "第二句");
+    let said = home.kuai(&["session", "capture", term, "-n", "20"]);
+    assert!(said.contains("收到：第一句"), "{said}");
+    home.wait("接上了，删掉归档", || {
+        let left = home.kuai(&["archive", "list", "-q"]);
+        left.trim().is_empty().then_some(())
+    });
+    let _ = opened.kill();
+    let _ = opened.wait();
+}
+
+/// 还没输入命令的、输入了还没起来的、停在输入框上正要交的、交了的，换程序时都有。
+#[test]
+fn 正在启动时换成新程序_接着起_第一句话只交一遍() {
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    let terms: Vec<(String, String)> = (0..7)
+        .map(|n| {
+            let text = format!("第{n}句");
+            let open = json!({
+                "agent": "claude", "command": starts.command, "cwd": starts.code,
+                "key": text, "text": text,
+            });
+            let opened = home.api("chat.open", open);
+            std::thread::sleep(Duration::from_millis(700));
+            (opened["id"].as_str().unwrap().to_string(), text)
+        })
+        .collect();
+    home.kuai(&["daemon", "restart", "--yes"]);
+    // 列表里一直是对话
+    let listed = home.json(&["session", "list"]);
+    for one in listed["items"].as_array().unwrap() {
+        assert_eq!(one["talk"]["agent"], "claude", "{one}");
+    }
+    for (term, text) in &terms {
+        starts.heard(term, text);
+    }
+    // 交了两遍的，后一句也答完
+    std::thread::sleep(Duration::from_secs(4));
+    for (term, _) in &terms {
+        starts.heard_once(term);
+    }
+    let (term, _) = terms.last().unwrap();
+    home.kuai(&["session", "send", term, "第二句"]);
+    starts.heard(term, "第二句");
+}
+
+#[test]
+fn 没起来以后换成新程序_原因_第一句话还在() {
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    let term = starts.open("no-such-claude --x", "第一句");
+    let why = starts.failed(&term);
+    home.kuai(&["daemon", "restart", "--yes"]);
+    let shown = home.json(&["session", "show", &term]);
+    assert_eq!(shown["talk"]["status"], "failed", "{shown}");
+    assert_eq!(shown["talk"]["error"], *why, "{shown}");
+    let watch = Events::new(home, &term);
+    home.kuai(&["session", "restart", &term]);
+    watch.info("status", "starting");
+    watch.info("status", "failed");
+
+    home.kuai(&["session", "send", &term, &starts.command, "--enter"]);
+    starts.heard(&term, "第一句");
+    starts.heard_once(&term);
 }

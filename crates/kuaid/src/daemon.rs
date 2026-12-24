@@ -184,6 +184,9 @@ struct HandoffSession {
     /// 连着的对话（见 `term::Frozen`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     talk: Option<serde_json::Value>,
+    /// 替人起的程序起到哪一步了
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start: Option<crate::term::Started>,
     /// 是一条 SSH 连接：连到哪一步了
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ssh: Option<crate::sshx::Kept>,
@@ -515,6 +518,7 @@ fn write_handoff(
                 viewed_at: f.viewed,
                 ago: Default::default(),
                 talk: f.talk.clone(),
+                start: f.start.clone(),
                 ssh: f.ssh.clone(),
             })
             .collect(),
@@ -607,6 +611,7 @@ fn resume_from(path: &Path, terms: &Registry, kept: &Path) -> Result<(UnixListen
                 work: session.work_at.or(session.ago.work()),
                 viewed: session.viewed_at.or(session.ago.viewed()),
                 talk: session.talk,
+                start: session.start,
                 ssh: session.ssh,
             },
             backend,
@@ -663,6 +668,7 @@ fn recover_kept(kept: &Path, terms: &Registry) -> usize {
                 work: None,
                 viewed: None,
                 talk: None,
+                start: None,
                 ssh: None,
             },
             Box::new(backend),
@@ -711,6 +717,10 @@ mod tests {
                 work: Some(Moment::from_unix_ms(1_700_000_040_456)),
                 viewed: Some(Moment::from_unix_ms(1_700_000_060_789)),
                 talk: Some(serde_json::json!({"agent": "claude", "status": "idle"})),
+                start: Some(crate::term::Started {
+                    keys: 3,
+                    step: serde_json::json!({"text": "第一句"}),
+                }),
                 ssh: None,
             },
             Frozen {
@@ -727,6 +737,7 @@ mod tests {
                 work: None,
                 viewed: None,
                 talk: None,
+                start: None,
                 ssh: None,
             },
         ];
@@ -742,6 +753,7 @@ mod tests {
         assert_eq!((live.fd, live.pid, live.exited), (9, 4321, false));
         assert_eq!((live.cols, live.rows, live.dump), (100, 30, 8));
         assert_eq!(live.marks, frozen[0].marks, "发出去的消息带过去");
+        assert_eq!(live.start, frozen[0].start, "起到哪一步带过去");
         assert_eq!(
             (live.changed_at, live.work_at, live.viewed_at),
             (frozen[0].changed, frozen[0].work, frozen[0].viewed),

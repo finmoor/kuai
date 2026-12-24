@@ -127,6 +127,8 @@ struct Pending {
     held: bool,
     /// 没起来：程序最后写的几行，什么都没写是空的
     failed: Option<String>,
+    /// 什么时候判的没起来
+    fell: Option<Instant>,
     /// 没起来的那时，人在终端里敲过几次键
     keys: u64,
     /// 点了「重新启动」，还没动手
@@ -324,6 +326,18 @@ impl Inner {
                 entry.wait = wait;
                 entry.tell();
             }
+        }
+    }
+
+    /// 终端 `term` 里的程序 `seen` 那时在跑、已经连上对话。在那以前判了没起来的不算：判之前要等它写的话停下来，
+    /// 正好在这时起来了。不然它一直标着没起来，第一句话也不交。
+    fn rose(&self, term: &str, seen: Instant) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = (pending.get_mut(term))
+            .filter(|entry| entry.failed.is_some() && entry.fell.is_some_and(|at| at < seen));
+        if let Some(entry) = entry {
+            entry.failed = None;
+            entry.tell();
         }
     }
 
@@ -849,6 +863,7 @@ impl Native {
             first,
             held,
             failed: None,
+            fell: None,
             keys: 0,
             again: false,
             slow: false,
@@ -888,6 +903,7 @@ impl Native {
         }
         self.expecting(term, |entry| {
             (entry.failed, entry.keys) = (Some(why), keys);
+            entry.fell = Some(Instant::now());
             (entry.slow, entry.wait) = (false, None);
             entry.tell();
         });
@@ -924,6 +940,7 @@ impl Native {
             first: None,
             held: false,
             failed: None,
+            fell: None,
             keys: 0,
             again: false,
             slow: false,
@@ -1802,6 +1819,7 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) -> Option<Procs> {
         return None;
     }
     inner.waits(&sessions);
+    let seen = Instant::now();
     let procs = Procs::take();
     let mut found: HashMap<String, (Arc<Session>, Found)> = HashMap::new();
     for session in sessions {
@@ -1837,6 +1855,7 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) -> Option<Procs> {
     });
     for (term, (session, one)) in found {
         if talks.contains_key(&term) {
+            inner.rose(&term, seen);
             continue;
         }
         let run = {

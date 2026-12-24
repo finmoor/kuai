@@ -103,10 +103,16 @@ impl Shared {
             last_busy: Mutex::new(Instant::now()),
             started: Instant::now(),
         });
+        // 会话的名字、包它的运行环境记在哪（单元测试不往用户的目录里存）
+        if !cfg!(test) {
+            let file = shared.workspaces.path().with_file_name("names.json");
+            shared.terms.names().load(file);
+        }
         // 盯着终端里的 AI 程序（单元测试里要用的自己开）
         if !cfg!(test) {
             crate::native::set_machine(shared.workspaces.machine());
             shared.native.load_plugins(crate::dirs::kuai_root());
+            start::resume(&shared);
             shared.native.start(&shared.terms);
             let weak = Arc::downgrade(&shared);
             (shared.native.notices()).set_tasks(Box::new(move |term| {
@@ -140,11 +146,7 @@ impl Shared {
             weak.upgrade()
                 .is_some_and(|shared| Archive::ended(&shared, session, code))
         }));
-        // 会话的名字：记在哪（单元测试不往用户的目录里存），起名字用到的会话以外的
-        if !cfg!(test) {
-            let file = shared.workspaces.path().with_file_name("names.json");
-            shared.terms.names().load(file);
-        }
+        // 起名字用到的会话以外的
         let weak = Arc::downgrade(&shared);
         shared.terms.set_context(Box::new(move || {
             weak.upgrade()
@@ -263,14 +265,20 @@ impl Shared {
         }
     }
 
-    /// 升级换程序前：在做的 Git 写先做完（最多等 30 秒，联网的到时取消），不再接新的（见
-    /// `Operations::drain`）。还没完就报错、照常接，这次不换。
+    /// 升级换程序前：在做的 Git 写、正往程序里交的第一句话先做完（各最多等 30 秒，联网的到时取消），不再接新的
+    /// （见 `Operations::drain`、`Starts::halt`）。还没完就报错、照常接，这次不换。
     pub fn drain_writes(&self) -> Result<()> {
-        if self.operations.drain(Duration::from_secs(30)) {
-            return Ok(());
+        let limit = Duration::from_secs(30);
+        if !self.operations.drain(limit) {
+            self.operations.reopen();
+            bail!(tr("无法更新：Git 操作仍在进行"));
         }
-        self.operations.reopen();
-        bail!(tr("无法更新：Git 操作仍在进行"))
+        if !self.terms.starts().halt(limit) {
+            self.terms.starts().go();
+            self.operations.reopen();
+            bail!(tr("无法更新：对话的第一句话仍在发送"));
+        }
+        Ok(())
     }
 
     pub fn info(&self) -> DaemonInfo {

@@ -155,7 +155,7 @@ fn confirm(session: &Session, program: Option<&str>, at: u64, press: impl Fn()) 
 }
 
 /// 输入到终端里的一行命令。
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Typed {
     pub line: String,
     /// 输入以前屏幕上的字：重新启动时再输入的是同一行，以前的不算

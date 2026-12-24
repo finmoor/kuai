@@ -1451,3 +1451,22 @@ fn ssh_会话_连到哪一步_怎么断的() {
         json!([])
     );
 }
+
+#[test]
+fn 换程序前不再替人往终端里写_没换成接着写() {
+    let shared = Shared::new(Registry::unsupported(), None, String::new());
+    shared.drain_writes().unwrap();
+    let wrote = Arc::new(AtomicBool::new(false));
+    let writing = std::thread::spawn({
+        let (shared, wrote) = (shared.clone(), wrote.clone());
+        move || {
+            let write = || (wrote.store(true, Ordering::SeqCst), None);
+            shared.terms.starts().act("t1", write);
+        }
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!wrote.load(Ordering::SeqCst));
+    shared.terms.release_opens();
+    writing.join().unwrap();
+    assert!(wrote.load(Ordering::SeqCst));
+}
