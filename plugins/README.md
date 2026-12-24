@@ -23,7 +23,7 @@
 | 看托管平台上的合并请求和检查，创建合并请求 | [托管平台](docs/forge.md) | [`github`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/github)：GitHub；[`gitlab`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/gitlab)：GitLab |
 | 把发生的事发到外面 | [通知渠道](docs/notify.md) | [`ntfy`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/ntfy)：发到 ntfy |
 | 自己盯着什么，出了事报 | [通知类型](docs/notice.md) | [`disk-watch`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/disk-watch)：磁盘将满 |
-| 发生了事、会话的状态变了告诉插件 | [订阅](docs/events.md) | [`worklog`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/worklog)：各仓库每天 AI 工作和等待的时长；`disk-watch` |
+| 发生了事、会话的状态变了告诉插件 | [订阅](docs/events.md) | [`worklog`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/worklog)：各仓库每天 AI 工作和等待的时长；[`http-api`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/http-api)：给灯、按键和脚本用的 HTTP 接口；`disk-watch` |
 | 叫定时任务运行 | [触发器](docs/trigger.md) | [`http-trigger`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/http-trigger)：收到一个 HTTP 请求 |
 | 定时任务运行什么 | [任务种类](docs/job.md) | [`http-check`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/http-check)：检查一个网址 |
 | 定时任务运行前后做什么 | [任务步骤](docs/step.md) | [`git-publish`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/git-publish)：提交、推送、创建合并请求 |
@@ -40,6 +40,17 @@
 握手、心跳、出错、时限、问 kuaid、用 Rust 写，见[消息的收发](docs/protocol.md)。
 
 `builtin/` 是编进 kuaid 的几个：`claude`、`codex`、`opencode`（三家 AI 程序），`office`（预览 Word、Excel、PowerPoint、CSV），`notify`（通知渠道 Webhook、Telegram），`triggers`（触发器「文件有改动」「远程仓库有新提交」）。
+
+### 对接灯、按键和脚本
+
+不用写插件：
+
+| 要做的 | 用什么 |
+|---|---|
+| 会话在等人、做完了、任务没跑成，请求一个网址 | 「通知」里的 Webhook |
+| 灯、屏幕一直跟着会话的状态，按键停止、发话、运行任务 | [`http-api`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/http-api) |
+| 收到一个 HTTP 请求就运行任务 | [`http-trigger`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/http-trigger) |
+| 主机上的脚本 | `kuai` 命令，加 `--json` |
 
 ## 装、启用、选
 

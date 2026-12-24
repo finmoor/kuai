@@ -16,6 +16,7 @@ use fr_core::protocol::{
     ArchiveReason, Archived, HookState, SessionKind, SessionStart, TermExit, TermInfo, TermLaunch,
     TermOpened, method as m,
 };
+use fr_core::session_state;
 use fr_core::shell::Shells;
 use fr_core::talk_search::{self, Ask, Found, Role};
 use fr_core::task::{Launch, PromptVia};
@@ -498,12 +499,14 @@ fn shift_current(target: &mut SessionTarget, rest: &mut Vec<String>) {
     }
 }
 
-/// 列表的 JSON：时刻写成 RFC 3339。
+/// 列表的 JSON：时刻写成 RFC 3339；另带在做什么、里面是哪个 AI 程序（和给插件的一样）。
 fn session_json(info: &TermInfo) -> Value {
     let mut value = serde_json::to_value(info).unwrap_or_default();
     if let Some(object) = value.as_object_mut() {
         let started = out::now().saturating_sub(info.age);
         object.insert("started_at".into(), json!(out::rfc3339(started)));
+        object.insert("state".into(), json!(session_state::doing(info)));
+        object.insert("program".into(), json!(session_state::program_in(info)));
     }
     out::times(&mut value, &["slept.at", "ssh.since"], &["wait.since"]);
     value

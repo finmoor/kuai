@@ -28,6 +28,8 @@ mod docs;
 mod ends;
 #[path = "plugins/forge.rs"]
 mod forge;
+#[path = "plugins/http_api.rs"]
+mod http_api;
 #[path = "plugins/library.rs"]
 mod library;
 #[path = "plugins/logs.rs"]
@@ -4209,7 +4211,7 @@ serve({
     );
     let dir = home.dir.join("sitter");
     std::fs::copy(repo("plugins/sdk/kuai.js"), dir.join("kuai.js")).unwrap();
-    home.kuai(&["plugin", "add", "sitter", "-q"]);
+    home.kuai(&["plugin", "add", "./sitter", "-q"]);
     let go = || {
         home.kuai(&["plugin", "enable", "sitter", "--yes"]);
         home.kuai(&["plugin", "run", "sitter/go", "--repo", "."]);
