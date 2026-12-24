@@ -232,6 +232,7 @@ impl NewSession {
             || host.clone(),
             |entry| fr_ui::machines::machine_of(entry).to_string(),
         );
+        let on = presets::machine_id(&machine, cx);
         let preset = match &form.preset {
             Some(id) if id.is_empty() => None,
             Some(id) => presets::all(&machine, cx)
@@ -242,7 +243,7 @@ impl NewSession {
                 .or_else(|| {
                     presets::all(&machine, cx)
                         .into_iter()
-                        .find(|p| p.shown && p.chat_program().is_some())
+                        .find(|p| p.shown && p.chat_program(&on).is_some())
                 })
                 .map(|preset| preset.id),
         };
@@ -386,13 +387,17 @@ impl NewSession {
 
     /// 选的预设运行的、程序表里写了参数写法的程序。
     fn program(&self, cx: &App) -> Option<Program> {
-        self.chosen(cx)
-            .and_then(|preset| Program::with_args(&preset.run()))
+        Program::with_args_on(&self.on(cx), &self.chosen(cx)?.run())
+    }
+
+    /// 开在哪台上：它的机器标识。
+    fn on(&self, cx: &App) -> String {
+        presets::machine_id(&self.target(), cx)
     }
 
     /// 选的程序能开对话会话的话，是哪家。
     fn agent(&self, cx: &App) -> Option<Program> {
-        self.chosen(cx).and_then(|preset| preset.chat_program())
+        self.chosen(cx)?.chat_program(&self.on(cx))
     }
 
     /// 这次开成对话会话：想开对话、程序能开。
@@ -637,7 +642,7 @@ impl NewSession {
         let (start, first) = match (&chat, &preset) {
             (Some(_), _) | (None, None) => (None, None),
             (None, Some(preset)) => {
-                let program = Program::with_args(&preset.run());
+                let program = Program::with_args_on(&self.on(cx), &preset.run());
                 let (model, effort) = match self.takes_model(cx) {
                     true => (self.model.as_str(), self.effort_used(cx)),
                     false => ("", ""),
@@ -749,7 +754,7 @@ impl NewSession {
         let Some(preset) = self.chosen(cx) else {
             return (Vec::new(), None);
         };
-        match Program::with_args(&preset.run()) {
+        match Program::with_args_on(&self.on(cx), &preset.run()) {
             Some(program) if !program.lists_models() => (
                 fr_tasks::tasks::editor::claude_aliases()
                     .iter()
@@ -788,7 +793,8 @@ impl NewSession {
             return;
         }
         let now = self.chosen(cx).and_then(|preset| {
-            let program = Program::with_args(&preset.run()).filter(|p| p.lists_models())?;
+            let program = Program::with_args_on(&self.on(cx), &preset.run());
+            let program = program.filter(|p| p.lists_models())?;
             Some((program, preset.command))
         });
         if self.looked == now || !self.takes_model(cx) {
@@ -1416,6 +1422,7 @@ fn pick3(
     let border = theme.border;
     let chat_on = this.chat_on(cx);
     let now = this.preset.clone();
+    let host = this.on(cx);
     let list: Vec<Preset> = presets::all(&this.target(), cx)
         .into_iter()
         .filter(|preset| preset.shown || Some(&preset.id) == now.as_ref())
@@ -1462,7 +1469,7 @@ fn pick3(
         .overflow_y_scroll();
     for (index, preset) in list.iter().enumerate() {
         let color = presets::color(&preset.icon, preset.hue, cx);
-        let chats = preset.chat_program().is_some();
+        let chats = preset.chat_program(&host).is_some();
         let on = now.as_ref() == Some(&preset.id);
         programs = programs.child(
             picker::row(("new-pick-program", index), true, on, cx)

@@ -1091,8 +1091,9 @@ impl Store {
             }
             Op::SetPresets { presets, default } => {
                 let before = self.presets.as_deref().unwrap_or_default();
-                self.presets =
-                    (presets.as_deref()).and_then(|presets| crate::preset::stored(presets, before));
+                // 主机自己照自己的插件算；各端先改着自己手里那份时，送来的已经是存的写法
+                let list = (presets.clone()).unwrap_or_else(|| crate::preset::builtins(""));
+                self.presets = crate::preset::stored("", &list, before);
                 self.preset_default = default.clone();
             }
             Op::PutHost { host } => {
@@ -2257,7 +2258,7 @@ mod tests {
         };
         let mut store = Store::default();
         // 只改「默认运行」；给的和内置的一样：不存列表
-        let all = crate::preset::builtins();
+        let all = crate::preset::builtins("");
         assert!(
             store
                 .apply(&[set(Some(all.clone()), "claude")], false)
@@ -2281,17 +2282,27 @@ mod tests {
         );
         assert!(!saved[1].shown && saved[0].shown);
         assert_eq!(saved.last().unwrap().command, "npm run dev");
-        assert_eq!(crate::preset::resolved(&store), list);
+        assert_eq!(crate::preset::resolved("", &store), list);
         // 只给自己加的那个（内置的漏了）、内置的内容乱写：内置的补上，内容照程序表
         let mut wrong = all[0].clone();
         wrong.command = "rm -rf /".into();
         let custom = preset("custom-1", "开发服务器", "pnpm dev");
         (store.apply(&[set(Some(vec![custom.clone(), wrong]), "")], false)).unwrap();
-        let now = crate::preset::resolved(&store);
+        let now = crate::preset::resolved("", &store);
         assert_eq!(now.len(), all.len() + 1);
         assert_eq!(now[0], custom);
         assert_eq!(now[1], all[0]);
         assert!(now[2..].iter().all(|p| p.shown), "补上的照常显示");
+        // 没列出来的（带来它的插件停用着）不管给的是哪一份都留着
+        store.presets.get_or_insert_default().push(Preset {
+            command: String::new(),
+            ..preset("gone/one", "", "")
+        });
+        store.apply(&[set(None, "gone/one")], false).unwrap();
+        let kept = store.presets.clone().unwrap();
+        assert!(kept.iter().any(|preset| preset.id == "gone/one"));
+        assert_eq!(crate::preset::resolved("", &store), all);
+        store.presets = Some(all.clone());
         // 换回 None 是恢复成内置的
         assert!(store.apply(&[set(None, "")], false).unwrap());
         assert_eq!((store.presets, store.preset_default.as_str()), (None, ""));

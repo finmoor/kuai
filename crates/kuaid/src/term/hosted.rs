@@ -270,7 +270,7 @@ pub fn default_shell() -> Vec<String> {
         .or_else(|| find_in_path("powershell.exe"))
         .or_else(|| std::env::var("COMSPEC").ok())
         .unwrap_or_else(|| "cmd.exe".into());
-    let args = fr_core::task::Shell::of_program(&program)
+    let args = fr_core::task::Shell::of_program("", &program)
         .map(|shell| shell.def().args.clone())
         .unwrap_or_default();
     std::iter::once(program).chain(args).collect()

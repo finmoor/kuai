@@ -96,7 +96,7 @@ fn show(
 ) {
     let title = match which {
         Which::Add => tr("添加托管平台").to_string(),
-        Which::Edit => tf!("修改 {host}", host = host.as_str()),
+        Which::Edit => tf!("编辑 {host}", host = host.as_str()),
         Which::Ask => tf!("{host} 使用哪种托管平台？", host = host.as_str()),
     };
     let saved = which == Which::Edit && board.site(&host).is_some_and(|site| site.saved);

@@ -6,6 +6,7 @@ import wasmUrl from "./core/fr_web_bg.wasm?url";
 import { whoami, type Guest, type Me } from "./api";
 import { Conn, Disconnected, relang, type Ask, type AskForm } from "./conn";
 import { lang, t, tf, tk } from "./i18n";
+import { leaving } from "./leave";
 import type { RunnerMark } from "./Runner";
 import type { KindMark } from "./taskParts";
 import { termPrefs } from "./termPrefs";
@@ -20,8 +21,9 @@ import { confirm, input } from "./ui";
 export const via: string = decodeURIComponent(/^\/h\/([^/]+)/.exec(location.pathname)?.[1] ?? "");
 export const base = via ? `/h/${encodeURIComponent(via)}` : "";
 
-/** 换到另一台（空的是登录的这台）；`name` 记下来给标题栏写。 */
-export function switchHost(chain: string, name: string): void {
+/** 换到另一台（空的是登录的这台）；`name` 记下来给标题栏写。有会丢的先问。 */
+export async function switchHost(chain: string, name: string): Promise<void> {
+  if (!(await leaving(tf("切换到 {name}？", { name }), t("切换")))) return;
   if (chain) sessionStorage.setItem(`kuai.host:${chain}`, name);
   // 同电脑版：回到那台上次看的页面；在管理此主机里换的留在同一个分栏
   const now = route.value;
@@ -808,9 +810,9 @@ async function connect(attempt: number, redial = false): Promise<void> {
     // 重连的还是那台：接着用原来的，列表到了整份换掉；页面不先空一下，打开着的会话留在原处
     const same = hello?.machine === shook.machine && hello.os === shook.os && hello.root === shook.root ? host : null;
     hello = shook;
-    host_programs(shook.machine, JSON.stringify(shook.programs ?? {}));
+    host_programs(shook.machine, JSON.stringify(shook.programs ?? {}), !via);
     same?.set_online(true);
-    host = same ?? new Host(shook.os, shook.machine, shook.home, shook.root);
+    host = same ?? new Host(shook.os, shook.machine, shook.home, shook.root, !via);
     arrived.value = false;
     const until = Number(localStorage.getItem(UNTIL));
     if (until > 0) host.came_back(until, termPrefs.value.away);
@@ -897,7 +899,7 @@ export async function quietOn(chain: string): Promise<{ conn: Conn; hello: Hello
       lang: lang.value,
       ...(chain ? { host: chain, quiet: true } : {}),
     });
-    host_programs(shook.machine, JSON.stringify(shook.programs ?? {}));
+    host_programs(shook.machine, JSON.stringify(shook.programs ?? {}), !chain);
     return { conn: other, hello: shook };
   } catch (err) {
     other.close();
@@ -941,7 +943,7 @@ export async function openOn(chain: string, who?: AskWho): Promise<{ conn: Conn;
       lang: lang.value,
       ...(chain ? { host: chain } : {}),
     });
-    host_programs(shook.machine, JSON.stringify(shook.programs ?? {}));
+    host_programs(shook.machine, JSON.stringify(shook.programs ?? {}), !chain);
     return { conn: other, hello: shook };
   } catch (err) {
     other.close();

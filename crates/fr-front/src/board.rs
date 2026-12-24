@@ -363,6 +363,11 @@ impl Board {
         &self.home
     }
 
+    /// 主机上现在的预设，按排的先后。
+    pub fn presets(&self) -> Vec<fr_core::preset::Preset> {
+        fr_core::preset::resolved(&self.machine, &self.store)
+    }
+
     /// 这台主机的机器标识（握手时报的）。
     pub fn machine(&self) -> &str {
         &self.machine
@@ -866,7 +871,7 @@ impl Board {
         };
         let known = match program {
             "agent" | "command" => {
-                let presets = fr_core::preset::resolved(&self.store);
+                let presets = self.presets();
                 let names: Vec<String> = info.programs.iter().flatten().cloned().collect();
                 program_icon(&presets, &names)
                     .map(|icon| (icon, None))
@@ -1000,7 +1005,7 @@ impl Board {
         if matches!(kind, Kind::Shell) {
             return String::new();
         }
-        let presets = fr_core::preset::resolved(&self.store);
+        let presets = self.presets();
         let names: Vec<String> = info.programs.iter().flatten().cloned().collect();
         program_icon(&presets, &names)
             .or_else(|| info.start.as_ref().map(|start| start.icon.clone()))
@@ -1090,7 +1095,7 @@ impl Board {
     pub fn archive_groups(&self) -> Vec<ArchiveGroup> {
         let mut archives: Vec<&Archived> = self.archives.iter().collect();
         archives.sort_by_key(|info| std::cmp::Reverse(info.ended));
-        let presets = fr_core::preset::resolved(&self.store);
+        let presets = self.presets();
         let mut dirs: Vec<String> = Vec::new();
         let mut groups: Vec<ArchiveGroup> = Vec::new();
         for info in archives {
@@ -1098,7 +1103,7 @@ impl Board {
             if kind == GroupKind::Dir && !dirs.contains(&key) {
                 dirs.push(key.clone());
             }
-            let mut row = archived_row(info, &presets);
+            let mut row = archived_row(&self.machine, info, &presets);
             if !info.program.is_empty() {
                 row.icon =
                     program_icon(&presets, std::slice::from_ref(&info.program)).unwrap_or_default();
@@ -1318,7 +1323,7 @@ pub fn tool_named(program: &str) -> Option<Tool> {
         .map(Tool::of)
 }
 
-fn archived_row(info: &Archived, presets: &[fr_core::preset::Preset]) -> ArchivedRow {
+fn archived_row(host: &str, info: &Archived, presets: &[fr_core::preset::Preset]) -> ArchivedRow {
     let tool = match tool_named(&info.program) {
         Some(tool) => tool,
         None if info.program.is_empty() => Tool::Shell,
@@ -1334,7 +1339,7 @@ fn archived_row(info: &Archived, presets: &[fr_core::preset::Preset]) -> Archive
         reason: info.reason_text().unwrap_or_default(),
         term: info.term.clone(),
         cwd: info.cwd.clone(),
-        resume: can_continue(info),
+        resume: can_continue(host, info),
         transcript: info.transcript(false).is_some(),
         talk_saved: info.switches(),
         chat_first: info.chat_first(),
@@ -1343,10 +1348,10 @@ fn archived_row(info: &Archived, presets: &[fr_core::preset::Preset]) -> Archive
     }
 }
 
-/// 归档能「继续」：认得出接着原来对话的命令的程序。
-pub fn can_continue(info: &Archived) -> bool {
+/// 主机 `host` 上的归档能「继续」：认得出接着原来对话的命令的程序。
+pub fn can_continue(host: &str, info: &Archived) -> bool {
     (info.resume.as_deref()).is_some_and(|id| {
-        fr_core::preset::resume_command(&info.program, &info.program, id).is_some()
+        fr_core::preset::resume_command(host, &info.program, &info.program, id).is_some()
     })
 }
 
@@ -1922,7 +1927,7 @@ mod tests {
             program: program.into(),
             ..Default::default()
         };
-        assert_eq!(archived_row(&archived("qwen"), &[]).tool, tool("qwen"));
-        assert_eq!(archived_row(&archived("mine"), &[]).tool, Tool::Command);
+        assert_eq!(archived_row("", &archived("qwen"), &[]).tool, tool("qwen"));
+        assert_eq!(archived_row("", &archived("mine"), &[]).tool, Tool::Command);
     }
 }

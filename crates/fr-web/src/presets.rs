@@ -237,13 +237,13 @@ fn cleaned(mut preset: Preset) -> Preset {
 impl Board {
     pub fn presets_page(&self) -> PresetsPage {
         let store = self.store();
-        let list = preset::resolved(store);
+        let list = self.presets();
         let runners = Runners::of(self.machine());
         let rows = (list.iter())
             .map(|preset| {
                 let places: Vec<&str> = preset.places.iter().map(|place| place.label()).collect();
                 let resume_auto = match preset.resume.is_empty() {
-                    true => preset.resume_command(),
+                    true => preset.resume_command(self.machine()),
                     false => None,
                 };
                 PresetRow {
@@ -325,9 +325,9 @@ impl Board {
 
     /// 表单一开始填的：`id` 空的是新加的；`copy` 是「复制为新预设」（照它起一个没有 id 的）。
     pub fn preset_draft(&self, id: &str, copy: bool) -> PresetDraft {
-        let found = (preset::resolved(self.store()).into_iter()).find(|preset| preset.id == id);
+        let found = (self.presets().into_iter()).find(|preset| preset.id == id);
         let preset = match (found, copy) {
-            (Some(preset), true) => duplicate(&preset),
+            (Some(preset), true) => duplicate(&preset, self.machine()),
             (Some(preset), false) => preset,
             (None, _) => Preset {
                 id: String::new(),
@@ -358,7 +358,7 @@ impl Board {
         let PresetDraft { preset, runner } = draft;
         let draft = cleaned(preset);
         let program = draft.program();
-        let resume = draft.run_resume().unwrap_or_default();
+        let resume = draft.run_resume(self.machine()).unwrap_or_default();
         let line = draft.run();
         let runs = match draft.background {
             true => Runs::Background,
@@ -377,12 +377,12 @@ impl Board {
             resume: String::new(),
             ..draft.clone()
         }
-        .resume_command();
+        .resume_command(self.machine());
         let config_var = program.and_then(|program| program.config_env);
         let (home_kind, home_text) = match (program, config_var) {
             (Some(program), Some(_)) => {
                 let same = homes.as_deref().and_then(|homes| {
-                    let others = preset::resolved(self.store());
+                    let others = self.presets();
                     same_login(&others, &draft.id, program, &draft.home, homes)
                 });
                 home_line(home_state(homes.as_deref(), &draft.home, asking), same)
@@ -390,7 +390,7 @@ impl Board {
             _ => ("", String::new()),
         };
         let mut icons: Vec<&'static str> = Vec::new();
-        for choice in Program::all()
+        for choice in Program::all_on(self.machine())
             .filter_map(|program| program.logo)
             .chain(preset_edit::GLYPHS)
         {
@@ -404,7 +404,7 @@ impl Board {
             icon: None,
         }];
         programs.extend(
-            Program::all()
+            Program::all_on(self.machine())
                 .filter(|program| program.preset.is_some())
                 .map(program_choice),
         );
@@ -463,7 +463,7 @@ impl Board {
         }
         let picked = Runners::of(self.machine()).pick(runner.as_ref(), None);
         draft.runner = picked.map_err(|err| anyhow!(err))?;
-        preset::check_runner(&draft, self.windows()).map_err(|err| anyhow!(err))?;
+        preset::check_runner(&draft, self.machine(), self.windows()).map_err(|err| anyhow!(err))?;
         Ok(self.presets_edit(move |list, _| {
             let mut draft = draft;
             match list
@@ -481,7 +481,7 @@ impl Board {
 
     /// 别的主机上的预设（那边的 `Store.presets` 展开后的）和这台比：只列那边自己加的。
     pub fn presets_compare(&self, theirs: Vec<Preset>) -> Vec<CopyRow> {
-        let mine = preset::resolved(self.store());
+        let mine = self.presets();
         (theirs.into_iter())
             .filter(|preset| !preset.builtin())
             .map(|preset| CopyRow {
@@ -509,17 +509,17 @@ impl Board {
         })
     }
 
-    /// 改预设：`f` 改列表和「默认运行」，算出写回主机的那一步。默认运行指着的预设没了就改回只开 shell。
+    /// 改预设：`f` 改列表和「默认运行」，算出写回主机的那一步。默认运行指着的预设没了就改回只开 shell
+    /// （[`preset::settle_default`]）。
     pub(crate) fn presets_edit(&self, f: impl FnOnce(&mut Vec<Preset>, &mut String)) -> Vec<Op> {
         let store = self.store();
-        let mut list = preset::resolved(store);
+        let mut list = self.presets();
         let mut default = store.preset_default.clone();
+        let before = list.clone();
         f(&mut list, &mut default);
-        if !list.iter().any(|preset| preset.id == default) {
-            default.clear();
-        }
+        preset::settle_default(&before, &list, &store.preset_default, &mut default);
         vec![Op::SetPresets {
-            presets: preset::stored(&list, &[]),
+            presets: preset::stored(self.machine(), &list, &[]),
             default,
         }]
     }
@@ -623,9 +623,9 @@ pub fn skill_rows(list: &SkillList, home: &str, windows: bool) -> Vec<SkillRow> 
         .collect()
 }
 
-/// 别的主机 `state.get` 读来的 `Store` 里的预设展开（内置的照程序表补齐）。
+/// 别的主机 `state.get` 读来的 `Store` 里的预设展开（内置的照程序表补齐，那台的插件带来的不算）。
 pub fn presets_of(store: &fr_core::store::Store) -> Vec<Preset> {
-    preset::resolved(store)
+    preset::resolved("", store)
 }
 
 #[cfg(test)]

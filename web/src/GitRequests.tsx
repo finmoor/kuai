@@ -42,7 +42,7 @@ import { createRequest, creating, openWeb, requestUrl } from "./gitWeb";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { connection, generation, go, link, narrow } from "./state";
-import { autofocus, Check, Dialog, menu, reason, say, useDismiss, type MenuEntry } from "./ui";
+import { autofocus, Check, copyText, Dialog, menu, type MenuEntry, reason, say, useDismiss } from "./ui";
 import "./forge.css";
 
 const TAB_NAMES: Record<Tab, () => string> = {
@@ -103,6 +103,22 @@ function popOn(key: string, mark: ForgeMark, branch = "") {
   };
 }
 
+/** 同上，画在一行里面的（行自己能点，不能套 `button`）。 */
+function popIn(key: string, mark: ForgeMark, branch = "") {
+  const on = popOn(key, mark, branch);
+  return {
+    ...on,
+    role: "button" as const,
+    tabIndex: 0,
+    onKeyDown: (event: KeyboardEvent) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      event.stopPropagation();
+      (event.currentTarget as HTMLElement).click();
+    },
+  };
+}
+
 const lit = (key: string) => (card.value?.key === key ? "on" : "");
 
 /** 顶栏分支名右边：当前分支的合并请求、检查。`bare`：地方不够，只画图标。 */
@@ -134,7 +150,7 @@ export function SideMark(props: { branch: string; remote: boolean }) {
   if (!mark?.request) return null;
   const key = `${props.remote ? "r" : "b"}:${props.branch}`;
   return (
-    <span class={`px-mk px-popb ${lit(key)}`} role="button" {...popOn(key, mark, props.branch)}>
+    <span class={`px-mk px-popb ${lit(key)}`} {...popIn(key, mark, props.branch)}>
       <RequestIcon kind={mark.request.kind} />
       {mark.request.marked && <CheckIcon kind={mark.request.checks} />}
     </span>
@@ -156,13 +172,13 @@ export function CommitMark(props: { id: string }) {
   const { request } = mark;
   if (!request) {
     return (
-      <span class={`px-mk px-popb ${lit(key)}`} role="button" {...popOn(key, mark)}>
+      <span class={`px-mk px-popb ${lit(key)}`} {...popIn(key, mark)}>
         <CheckIcon kind={mark.checks} />
       </span>
     );
   }
   return (
-    <span class={`rchip px-rmr px-popb ${lit(key)}`} role="button" {...popOn(key, mark)}>
+    <span class={`rchip px-rmr px-popb ${lit(key)}`} {...popIn(key, mark)}>
       <RequestIcon kind={request.kind} />
       {request.id}
       {request.marked && <CheckIcon kind={request.checks} />}
@@ -422,11 +438,15 @@ function useFiles(repo: string, line: RequestLine): [Files, () => void] {
 
 // ---------- 页面 ----------
 
-/** 切到它的来源分支：本地有的切过去，没有的照远程上的新建一个。 */
-function switchTo(line: RequestLine): void {
-  const local = everyBranch(allRefs.value?.branches ?? []).some((one) => one.name === line.source);
-  void (local ? checkoutBranch(line.source) : checkoutRemote(`${spot.value?.remote}/${line.source}`));
+/** 切到它的来源分支：本地有的切过去，没有的照远程上的新建一个；远程上的还没获取过，先获取。 */
+async function switchTo(line: RequestLine): Promise<void> {
+  if (everyBranch(allRefs.value?.branches ?? []).some((one) => one.name === line.source)) return checkoutBranch(line.source);
+  const far = `${spot.value?.remote}/${line.source}`;
+  if (!hasRemote(far) && !(await fetchRequest(line))) return;
+  await checkoutRemote(far);
 }
+
+const hasRemote = (far: string) => (allRefs.value?.remotes ?? []).some((one) => everyBranch(one.children).some((branch) => branch.name === far));
 
 /** 能切到来源分支：打开着的，在这个仓库里，不是当前分支。 */
 const switchable = (line: RequestLine) => (line.kind === "open" || line.kind === "draft") && !line.fork && !line.current;
@@ -439,7 +459,7 @@ function requestMenu(repo: string, line: RequestLine): MenuEntry[] {
     const local = everyBranch(all?.branches ?? []).some((one) => one.name === line.source);
     // 本地没有的，照远程上的新建一个
     const far = `${spot.value?.remote}/${line.source}`;
-    const known = local || (all?.remotes ?? []).some((one) => everyBranch(one.children).some((branch) => branch.name === far));
+    const known = local || hasRemote(far);
     if (known && hasTreesItem(repo) && !treeHolding(line.source)) {
       items.push({ text: t("在新工作树中检出…"), run: () => (newTreeAsk.value = { branch: line.source, from: local ? undefined : far }) });
     }
@@ -447,7 +467,7 @@ function requestMenu(repo: string, line: RequestLine): MenuEntry[] {
   items.push(
     { sep: true },
     { text: t("在网页上查看"), disabled: !line.url, run: () => openUrl(line.url) },
-    { text: t("复制链接"), disabled: !line.url, run: () => void navigator.clipboard?.writeText(line.url) },
+    { text: t("复制链接"), disabled: !line.url, run: () => void copyText(line.url) },
   );
   return items;
 }
@@ -933,7 +953,7 @@ function CreateDialog(props: { repo: string; remote: string; source: string; onC
     return () => {
       gone = true;
     };
-  }, [ends.source, ends.target]);
+  }, [ends.source, ends.target, generation.value]);
 
   const exists = had ?? (draft && look?.ready && !reading ? openRequest(draft.pushed_as, draft.target) : null);
   const show = (id: string) => {

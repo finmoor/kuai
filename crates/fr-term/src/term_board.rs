@@ -731,6 +731,7 @@ impl TermBoard {
             self.came_back(machine, now, cx);
         }
         self.recompute(cx);
+        self.app.update(cx, |app, cx| app.programs_changed(cx));
         // 标题、最后一行也可能变了
         cx.notify();
     }

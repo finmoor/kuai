@@ -21,9 +21,9 @@ import {
 } from "./gitState";
 import { dropUndo, notifyWritten, rebaseUndoPoint, undoPoint } from "./gitCurate";
 import { offerTreeHolding } from "./gitTrees";
-import { choose, confirm, fail, form, reason, say, type ImpactRow } from "./ui";
-import { first_remote_branch, merge_predict_text, push_summary } from "./core/fr_web";
-import { countText, findRow, listCommits, row, type Listed } from "./gitImpact";
+import { choose, confirm, confirmAlt, fail, form, reason, say, type ImpactRow } from "./ui";
+import { branch_name_from, first_remote_branch, merge_predict_text, push_summary } from "./core/fr_web";
+import { aloneRow, countText, findRow, listAlone, listCommits, row, type Listed } from "./gitImpact";
 import { activityOpen } from "./gitActivity";
 import { rememberDeleted } from "./gitRecover";
 import { connection, handshake } from "./state";
@@ -453,9 +453,38 @@ async function switchTo(label: string, method: string, params: object): Promise<
   return end.ok;
 }
 
+/**
+ * 要切到 `target`：现在在分离的 HEAD 上，而且有不在任何分支、远程分支、标签上的提交时先问（同电脑版 detached.rs）：
+ * 新建分支留住它们，或者直接切换。可以切是真。
+ */
+async function leaveDetached(target: string): Promise<boolean> {
+  const now = head.value;
+  if (!now || now.branch || !now.head || opState()) return true;
+  const orphans = await listAlone("HEAD");
+  if (orphans.total === 0 && !orphans.error) return true;
+  const picked = await confirmAlt({
+    title: tf("切换到 {target}？", { target }),
+    body: t("切换后，分离的 HEAD 上的新提交将不属于任何分支。"),
+    impact: [aloneRow(orphans), findRow()],
+    alt: t("直接切换"),
+    action: t("新建分支并切换…"),
+  });
+  if (picked !== true) return picked === "alt";
+  const got = await form({
+    title: t("新建分支以保留提交"),
+    fields: [{ name: "name", placeholder: t("分支名称，例如 feature/login"), value: branch_name_from(orphans.commits[0]?.subject ?? "", orphans.commits[0]?.id ?? now.head), mono: true }],
+    note: tf("从当前 HEAD 新建分支，再切换到 {target}。", { target }),
+    action: t("新建并切换"),
+    validate: (values) => branchNameError(String(values.name)),
+  });
+  if (!got) return false;
+  return (await run(t("新建分支"), "repo.branch.create", { name: String(got.name), start: "HEAD" }))?.ok ?? false;
+}
+
 export async function checkoutBranch(name: string): Promise<void> {
   if (head.value?.branch === name) return;
   if (await offerTreeHolding(name)) return;
+  if (!(await leaveDetached(name))) return;
   const stash = await withLocalChanges(tf("切换到 {name}", { name }), t("保留改动并切换"));
   if (stash === null) return;
   await switchTo(t("切换分支"), "repo.branch.checkout", { target: name, ...(stash ? { stash } : {}) });
@@ -469,6 +498,7 @@ export async function checkoutRemote(remote: string): Promise<void> {
   const same = localBranches().find((branch) => branch.name === local);
   let name = local;
   if (same?.upstream === remote) return checkoutBranch(local);
+  if (!(await leaveDetached(remote))) return;
   if (same) {
     const tracking = same.upstream ? tf("跟踪 {upstream}", { upstream: same.upstream }) : t("未设置上游");
     const got = await form({
@@ -493,8 +523,8 @@ function branchNameError(name: string): string | null {
   return localBranches().some((branch) => branch.name === name) ? tf("分支 {name} 已存在", { name }) : null;
 }
 
-/** 新建分支：`start` 是起点（提交、分支），不给是当前 HEAD；`subject` 写在起点后面。 */
-/** 新建分支；`options`：默认的名字、「创建后切换」默认勾不勾（找回提交时不勾，当前分支不动）。 */
+/** 新建分支：`start` 是起点（提交、分支），不给是当前 HEAD；`subject` 写在起点后面。`options`：默认的名字、
+ * 「创建后切换」默认勾不勾（找回提交时不勾，当前分支不动）。 */
 export async function newBranch(start?: string, subject?: string, options: { name?: string; checkout?: boolean } = {}): Promise<void> {
   const got = await form({
     title: t("新建分支"),
@@ -553,9 +583,12 @@ export async function deleteBranch(branch: Branch): Promise<void> {
   if (end.ok) rememberDeleted(name, branch.target);
   if (end.ok || end.cancelled) return;
   if (end.changed || end.broken || !end.detail) return report(end);
+  // 不肯删一般是没合并。不认 git 的话（跟着系统语言变）：数出只在这条分支上的，由人决定
+  const only = await listAlone(`refs/heads/${name}`);
   const force = await confirm({
     title: tf("强制删除分支 {name}？", { name }),
-    body: `${t("此分支有未合并到其他分支的提交。")}\n\n${end.detail}`,
+    body: only.total > 0 ? t("此分支有未合并到其他分支的提交。") : tf("删除 {name} 失败：{text}", { name, text: end.detail.trim() }),
+    impact: [...(only.total > 0 || only.error ? [aloneRow(only)] : []), ...(only.total > 0 ? [row("good", "archiveRestore", tf("可在侧栏「找回提交」中从 {id} 按原名恢复分支。", { id: branch.target.slice(0, 8) }))] : [])],
     action: t("强制删除"),
     danger: true,
   });
@@ -881,6 +914,7 @@ export async function reset(target: string, mode: "soft" | "mixed" | "hard"): Pr
 /** 检出一个提交、标签（分离 HEAD）。 */
 export async function checkoutCommit(rev: string): Promise<void> {
   const shown = rev.length === 40 ? rev.slice(0, 7) : rev;
+  if (!(await leaveDetached(shown))) return;
   const stash = await withLocalChanges(tf("检出 {rev}", { rev: shown }), t("保留改动并切换"));
   if (stash === null) return;
   await switchTo(t("检出"), "repo.branch.checkout", { target: rev, detach: true, ...(stash ? { stash } : {}) });

@@ -62,6 +62,14 @@ test("确认框的上边滚出去了：不出记号", () => {
   assert.deepEqual(seen.ask.choices.map((choice) => [choice.kind, choice.key]), [["allow", "1"], ["session", "2"], ["deny", "3"]]);
 });
 
+test("确认框：没见过的第二个「Yes」不当成批准这一次，照原话显示", () => {
+  const sample = JSON.parse(fs.readFileSync(path.join(__dirname, "samples/2.191.3/ask-box.json"), "utf8"));
+  const line = sample.screen.lines.find((one) => one.text.includes("2. Yes, and don't ask again"));
+  line.text = line.text.replace("Yes, and don't ask again this session (shift + tab)", "Yes, open the gates".padEnd(51));
+  const seen = view(sample.screen).ask.choices.map((choice) => [choice.kind, choice.label]);
+  assert.deepEqual(seen.slice(0, 2), [["allow", "Yes"], ["other", "Yes, open the gates"]]);
+});
+
 /** 读一次 `file`：同一个 `books` 接着上次的。 */
 const books = new Books(reader);
 const read = (file, ask = {}) => books.read(file, { mode: "open", ...ask });

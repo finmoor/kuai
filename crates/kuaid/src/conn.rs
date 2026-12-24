@@ -370,9 +370,9 @@ fn argv_launch(
     }
     if let (None, Some(command)) = (&params.start, own)
         && let Some(program) = fr_core::program::Program::of_command(&command)
-        && let Some(command) = fr_core::preset::reopen_command(program.bin(), &command)
+        && let Some(command) = fr_core::preset::reopen_command(program, &command)
     {
-        let start = fr_core::session_name::program_start(&[program.bin().into()], &presets());
+        let start = fr_core::session_name::program_start("", &[program.bin().into()], &presets());
         params.start = Some(SessionStart {
             command: command.clone(),
             runner: None,

@@ -345,6 +345,7 @@ impl PresetForm {
         };
         let logo = icon_for(program);
         let (form, chosen) = (cx.entity().downgrade(), self.program.clone());
+        let host = crate::presets::machine_id(&self.machine, cx);
         let menu = move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
             let item = |label: SharedString, value: &'static str| {
                 let form = form.clone();
@@ -361,7 +362,7 @@ impl PresetForm {
                     })
             };
             menu = menu.item(item(tr("按命令识别").into(), "")).separator();
-            for program in Program::all().filter(|program| program.preset.is_some()) {
+            for program in Program::all_on(&host).filter(|program| program.preset.is_some()) {
                 menu = menu.item(item(program.name.into(), program.id));
             }
             menu.separator()
@@ -544,7 +545,7 @@ impl Render for PresetForm {
             resume: String::new(),
             ..draft.clone()
         }
-        .resume_command();
+        .resume_command(&crate::presets::machine_id(&self.machine, cx));
         let resume_hint: SharedString = match derived {
             Some(command) => tf!("留空使用 {command}", command = command).into(),
             None => tr("例如 claude -c").into(),
@@ -619,7 +620,8 @@ impl Render for PresetForm {
 
         let chosen_icon = self.icon.clone();
         let chosen_hue = self.hue;
-        let logos = Program::all().filter_map(|program| program.spec().logo);
+        let host = crate::presets::machine_id(&self.machine, cx);
+        let logos = Program::all_on(&host).filter_map(|program| program.spec().logo);
         let mut choices: Vec<&'static str> = Vec::new();
         for choice in logos.chain(GLYPHS) {
             if !choices.contains(&choice) {

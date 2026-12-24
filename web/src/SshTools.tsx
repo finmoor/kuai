@@ -9,7 +9,7 @@ import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
 import * as S from "./sshState";
 import { call, connection, core, generation, go, narrow, servers, tick } from "./state";
-import { autofocus, confirm, fail, menu, Popup, reason, say, Switch, type MenuEntry } from "./ui";
+import { autofocus, confirm, copyText, fail, menu, type MenuEntry, Popup, reason, say, Switch } from "./ui";
 import { SyncButton } from "./SshSync";
 
 interface Store {
@@ -997,7 +997,7 @@ export function KeysPage() {
                   <Print print={row.fingerprint} />
                   <span class="sshk-c4 q">{tf("{n} 台", { n: row.used })}</span>
                   <span class="sshk-c5">
-                    <button class="ib" title={t("复制公钥")} onClick={() => void navigator.clipboard?.writeText(row.public)}>
+                    <button class="ib" title={t("复制公钥")} onClick={() => void copyText(row.public)}>
                       <Icon name="copy" />
                     </button>
                     <Popup

@@ -972,10 +972,17 @@ impl RepoView {
         if self.refs.branches.iter().any(|one| one.name == line.source) {
             return self.checkout_branch(&line.source, window, cx);
         }
-        if let Some(spot) = self.forge_spot() {
-            let far = format!("{}/{}", spot.remote, line.source);
-            self.checkout_remote(&far, window, cx);
+        let Some(spot) = self.forge_spot() else {
+            return;
+        };
+        let far = format!("{}/{}", spot.remote, line.source);
+        if self.refs.remotes.iter().any(|one| one.name == far) {
+            return self.checkout_remote(&far, window, cx);
         }
+        // 还没获取过
+        self.fetch_request(line, window, cx, move |this, window, cx| {
+            this.checkout_remote(&far, window, cx)
+        });
     }
 }
 

@@ -1188,7 +1188,7 @@ fn 预设_存在这台电脑上_订阅的都收到() {
     let set = json!({ "ops": [
         { "op": "set_presets", "presets": [dev], "default": "custom-1" },
     ]});
-    let builtins = fr_core::preset::builtins().len();
+    let builtins = fr_core::preset::builtins("").len();
     let applied = first.call("state.apply", set.clone());
     assert_eq!(applied["presets"].as_array().unwrap().len(), builtins + 1);
     assert_eq!(applied["presets"][builtins]["command"], "npm run dev");
@@ -1197,7 +1197,7 @@ fn 预设_存在这台电脑上_订阅的都收到() {
     assert_eq!(applied["preset_default"], "custom-1");
     let store = pushed(&mut second);
     assert_eq!(store.presets.as_ref().unwrap()[builtins].id, "custom-1");
-    let listed = fr_core::preset::resolved(&store);
+    let listed = fr_core::preset::resolved("", &store);
     assert_eq!(listed[0].command, "claude");
     // 再存一遍：没有变化，版本号不动
     assert_eq!(first.call("state.apply", set)["version"], 1);
@@ -1211,7 +1211,7 @@ fn 预设_存在这台电脑上_订阅的都收到() {
     ]});
     assert_eq!(first.call("state.apply", set)["version"], 2);
     let store = pushed(&mut second);
-    let listed = fr_core::preset::resolved(&store);
+    let listed = fr_core::preset::resolved("", &store);
     assert_eq!(listed[builtins + 1].id, "custom-2");
     assert_eq!(
         listed[builtins + 1].run(),

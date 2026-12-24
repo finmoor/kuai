@@ -13,7 +13,7 @@ import { t, tf } from "./i18n";
 import { languageOf, paint, type Token } from "./paint";
 import { sink } from "./save";
 import { connection } from "./state";
-import { menu, reason, say } from "./ui";
+import { copyText, menu, reason, say } from "./ui";
 
 /** 最多列这么多行：再多用过滤框找 */
 const MAX_ROWS = 1500;
@@ -182,7 +182,7 @@ function TreeFile(props: { path: string; depth: number; on: boolean; onPick: (pa
           { sep: true },
           {
             text: t("复制路径"),
-            run: () => void navigator.clipboard?.writeText(props.path),
+            run: () => void copyText(props.path),
           },
         ])
       }

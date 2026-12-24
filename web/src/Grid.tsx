@@ -4,7 +4,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { t } from "./i18n";
-import { menu, type MenuEntry } from "./ui";
+import { copyText, menu, type MenuEntry } from "./ui";
 
 export const ROW = 26;
 const COL_MAX = 320;
@@ -16,7 +16,7 @@ const GAP = 7;
 
 export const isNumber = (text: string) => /^\s*[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?\s*$/i.test(text);
 export const oneLine = (text: string) => text.replace(/\r\n|[\r\n\t]/g, " ");
-export const copy = (text: string) => void navigator.clipboard?.writeText(text);
+export const copy = (text: string) => void copyText(text);
 
 /** 一格：第几行（画着的行里）、第几列。 */
 export interface At {

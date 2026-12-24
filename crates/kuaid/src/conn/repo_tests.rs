@@ -318,6 +318,26 @@ fn 仓库的其余读_找回_影响_文件_提交前后() {
     assert_eq!(pushed.pushed, Some(1));
     assert!(pushed.commits[0].pushed);
     assert_eq!(impact(false).pushed, None);
+    // 只在这里的：另一条分支、标签上有的不算，自己不算「别的」
+    let alone = |rev: &str| -> Vec<String> {
+        let ask = json!({ "repo": path, "range": [rev], "alone": true });
+        let got: fr_core::repo::Impact = serde_json::from_value(call("repo.impact", ask)).unwrap();
+        assert_eq!(got.total, got.commits.len());
+        (got.commits.into_iter())
+            .map(|one| one.commit.subject)
+            .collect()
+    };
+    git(&["branch", "solo", &second]);
+    assert!(alone("refs/heads/solo").is_empty());
+    let tree = git(&["rev-parse", "HEAD^{tree}"]);
+    let only = git(&["commit-tree", tree.trim(), "-p", &second, "-m", "only"]);
+    let only = only.trim();
+    git(&["update-ref", "refs/heads/solo", only]);
+    assert_eq!(alone("refs/heads/solo"), ["only"]);
+    // 分离的 HEAD 上的：在 solo 里就不算
+    assert_eq!(alone(only), Vec::<String>::new());
+    git(&["branch", "-D", "solo"]);
+    assert_eq!(alone(only), ["only"]);
     let bad = send("repo.impact", json!({ "repo": path, "range": ["--all"] }));
     assert_eq!(bad.error.map(|err| err.code), Some(ErrorCode::BadRequest));
 

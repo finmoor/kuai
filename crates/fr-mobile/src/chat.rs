@@ -776,19 +776,29 @@ impl ChatHandle {
             images,
             ..Default::default()
         };
-        let at = Instant::now();
-        self.shared.state.lock().unwrap().core.pending = Some((text.clone(), at));
+        self.shared.state.lock().unwrap().core.pending = Some(Pending::new(text.clone()));
         self.shared.schedule();
         let call = conn.agent_send(&send);
         let weak = Arc::downgrade(&self.shared);
         let send = async move {
             let sent = call.await;
-            if sent.is_err()
-                && let Some(shared) = weak.upgrade()
+            let Some(shared) = weak.upgrade() else {
+                return sent;
+            };
             {
-                // 不再显示成正在发
-                (shared.state.lock().unwrap().core.pending).take_if(|(_, since)| *since == at);
-                shared.schedule();
+                let pending = &mut shared.state.lock().unwrap().core.pending;
+                match &sent {
+                    Ok(_) => {
+                        if let Some(one) = pending.as_mut().filter(|one| one.text == text) {
+                            one.taken = Some(Instant::now());
+                        }
+                    }
+                    // 不再显示成正在发
+                    Err(_) => drop(pending.take_if(|one| one.text == text)),
+                }
+            }
+            shared.schedule();
+            if sent.is_err() {
                 shared.listener.unsent(text);
             }
             sent

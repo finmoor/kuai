@@ -10,7 +10,7 @@ import type { FormCell, SecretRef, Typed } from "./PluginForm";
 import { loadPlugins, pluginsRaw } from "./plugins";
 import { introUrl } from "./PluginStore";
 import { askTargets, call, connection, core, go, hostName as currentHost, keyed, link, route, sshName, termSize, tick } from "./state";
-import { attempt, confirm, fail, input, reason, say } from "./ui";
+import { attempt, confirm, copyText, fail, input, reason, say } from "./ui";
 
 // ---------- 核心给的 ----------
 
@@ -1067,7 +1067,7 @@ export async function toggleRecord(row: TermRow): Promise<void> {
   const was = row.record;
   try {
     await call("term.record", { term: row.term, on: !was });
-    if (was) say({ text: tf("输出已保存到 {path}", { path: was }), info: true, action: { label: t("复制路径"), run: () => void navigator.clipboard?.writeText(was) } });
+    if (was) say({ text: tf("输出已保存到 {path}", { path: was }), info: true, action: { label: t("复制路径"), run: () => void copyText(was) } });
   } catch (err) {
     fail(tf("无法记录输出：{err}", { err: reason(err) }));
   }

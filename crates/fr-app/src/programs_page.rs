@@ -290,13 +290,19 @@ impl ProgramsPage {
         };
         let mut actions = h_flex().gap(px(6.)).justify_end();
         let me = state.clone();
+        let host = presets::machine_id(&self.key, cx);
+        let setup = &state
+            .program
+            .on(&host)
+            .unwrap_or(state.program)
+            .spec()
+            .setup;
         if state.version.is_empty() {
             // 和终端里找不到程序时提示的同一条命令（Claude Code 用官方脚本，不要 Node.js）
             let windows = (self.app.read(cx).live_conn(&self.key))
                 .is_some_and(|conn| conn.hello.os == "windows");
-            if let Some(command) = fr_core::programs::install_for(state.program.bin(), windows)
-                .map(|(command, _)| command.to_string())
-            {
+            let install = fr_core::programs::install_for(&host, state.program.bin(), windows);
+            if let Some(command) = install.map(|(command, _)| command.to_string()) {
                 let name = tf!("安装 {program}", program = label);
                 actions = actions.child(
                     Button::new(("program-install", index))
@@ -312,7 +318,7 @@ impl ProgramsPage {
             }
         } else {
             if state.outdated()
-                && let Some(command) = state.program.spec().setup.update
+                && let Some(command) = setup.update
             {
                 let (me, command) = (state.clone(), command.to_string());
                 let name = tf!("更新 {program}", program = label);
@@ -329,7 +335,7 @@ impl ProgramsPage {
                 );
             }
             if state.login == Login::No
-                && let Some(command) = state.program.spec().setup.login
+                && let Some(command) = setup.login
             {
                 let (me, command) = (state.clone(), command.to_string());
                 let name = tf!("登录 {program}", program = label);
@@ -438,9 +444,11 @@ impl ProgramsPage {
                 .into_any_element(),
         };
         let mut actions = h_flex().gap(px(6.)).justify_end();
+        let host = presets::machine_id(&self.key, cx);
+        let program = state.program.on(&host).unwrap_or(state.program);
         if home.login != Login::Yes
-            && let Some(login) = state.program.spec().setup.login
-            && let Some(var) = state.program.config_env
+            && let Some(login) = program.spec().setup.login
+            && let Some(var) = program.config_env
         {
             let command = format!("{} {login}", fr_core::task::env_word(var, &home.dir));
             let name = tf!("登录 {program}", program = state.program.spec().name);

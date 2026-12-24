@@ -397,7 +397,7 @@ impl SettingsPage {
 
     /// 终端：最上面是预览，下面是字体、光标、滚动和复制、本机仓库用哪个 shell。
     /// 每一项改了马上作用在所有开着的终端上（见 `terminal::prefs`）。
-    fn terminal(&self) -> SettingPage {
+    fn terminal(&self, cx: &App) -> SettingPage {
         let app = self.app.clone();
         let defaults = TerminalSettings::default();
         // 读终端设置里的一项、改一项
@@ -692,7 +692,7 @@ impl SettingsPage {
             let mut options: Vec<(SharedString, SharedString)> =
                 vec![("auto".into(), tr("自动").into())];
             options.extend(
-                fr_ui::shell::local_shells()
+                fr_ui::shell::local_shells(app.read(cx).machine_id(fr_ui::machines::LOCAL))
                     .into_iter()
                     .map(|shell| (shell.id.into(), shell.label.into())),
             );
@@ -1571,7 +1571,7 @@ impl Render for SettingsPage {
                     .pages([
                         self.general(),
                         self.appearance(cx),
-                        self.terminal(),
+                        self.terminal(cx),
                         self.shortcuts(keys),
                         self.phones(phones),
                         self.about(),

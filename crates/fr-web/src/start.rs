@@ -146,7 +146,8 @@ fn preset_of(board: &Board, id: &str) -> Result<Option<Preset>> {
     if id.is_empty() {
         return Ok(None);
     }
-    preset::resolved(board.store())
+    board
+        .presets()
         .into_iter()
         .find(|preset| preset.id == id)
         .map(Some)
@@ -156,9 +157,9 @@ fn preset_of(board: &Board, id: &str) -> Result<Option<Preset>> {
 pub fn new_form(board: &Board) -> NewForm {
     let store = board.store();
     let runners = Runners::of(board.machine());
-    let presets: Vec<PresetView> = listed(preset::resolved(store))
+    let presets: Vec<PresetView> = listed(board.presets())
         .iter()
-        .map(|preset| preset_view(&runners, board.windows(), preset))
+        .map(|preset| preset_view(board, &runners, preset))
         .collect();
     let default = match presets
         .iter()
@@ -192,7 +193,7 @@ pub fn new_runner(
 pub fn models(board: &Board, preset: &str, chat: bool, refresh: bool) -> Result<ModelSource> {
     let preset = preset_of(board, preset)?.ok_or_else(|| anyhow!(tr("未选择程序").to_string()))?;
     if chat {
-        let agent = (preset.chat_program())
+        let agent = (preset.chat_program(board.machine()))
             .ok_or_else(|| anyhow!(tr("此程序只能在终端中运行").to_string()))?;
         let ask = agent::CapsAsk {
             agent,
@@ -206,8 +207,8 @@ pub fn models(board: &Board, preset: &str, chat: bool, refresh: bool) -> Result<
             },
         });
     }
-    let Some(program) = Program::with_args(&preset.run()).filter(|program| program.term_model())
-    else {
+    let program = Program::with_args_on(board.machine(), &preset.run());
+    let Some(program) = program.filter(|program| program.term_model()) else {
         return Ok(ModelSource::Ready {
             choices: ModelChoices::default(),
         });
@@ -248,7 +249,7 @@ pub fn models(board: &Board, preset: &str, chat: bool, refresh: bool) -> Result<
 pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Result<ModelChoices> {
     let preset = preset_of(board, preset)?.ok_or_else(|| anyhow!(tr("未选择程序").to_string()))?;
     if chat {
-        let agent = (preset.chat_program())
+        let agent = (preset.chat_program(board.machine()))
             .ok_or_else(|| anyhow!(tr("此程序只能在终端中运行").to_string()))?;
         let caps: agent::Caps = serde_json::from_value(result)?;
         let models: Vec<ModelView> = caps.models.iter().map(model_view).collect();
@@ -288,8 +289,8 @@ pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Re
             effort_note: String::new(),
         });
     }
-    let program =
-        Program::with_args(&preset.run()).ok_or_else(|| anyhow!(tr("未选择程序").to_string()))?;
+    let program = Program::with_args_on(board.machine(), &preset.run())
+        .ok_or_else(|| anyhow!(tr("未选择程序").to_string()))?;
     let list: ModelList = serde_json::from_value(result)?;
     let models = (list.models.iter())
         .map(|model| ModelView {
@@ -341,7 +342,7 @@ pub fn start(
     rows: u16,
 ) -> Result<Call> {
     let preset = preset_of(board, &request.preset)?;
-    let agent = preset.as_ref().and_then(Preset::chat_program);
+    let agent = (preset.as_ref()).and_then(|preset| preset.chat_program(board.machine()));
     let command = preset
         .as_ref()
         .map(|preset| preset.run())
@@ -378,7 +379,7 @@ pub fn start(
             params: json!(open),
         });
     }
-    let program = Program::with_args(&command);
+    let program = Program::with_args_on(board.machine(), &command);
     let (model, effort) = match term_takes_model(program) {
         true => {
             let in_model = program.and_then(|p| p.effort_in_model(&request.model));
@@ -432,14 +433,14 @@ pub struct TermChoices {
     pub default: String,
 }
 
-fn preset_view(runners: &Runners, windows: bool, preset: &Preset) -> PresetView {
-    let agent = preset.chat_program();
+fn preset_view(board: &Board, runners: &Runners, preset: &Preset) -> PresetView {
+    let agent = preset.chat_program(board.machine());
     PresetView {
         id: preset.id.clone(),
         name: preset.name.clone(),
         tool: tool_named(&preset::program_of(&preset.run())).unwrap_or(Tool::Command),
         chat: agent.is_some(),
-        term_model: term_takes_model(Program::with_args(&preset.run())),
+        term_model: term_takes_model(Program::with_args_on(board.machine(), &preset.run())),
         icon: icon_view(&preset.icon, preset.hue),
         chat_icon: match agent {
             Some(agent) if agent.logo.is_some() || preset.icon.is_empty() => {
@@ -449,7 +450,7 @@ fn preset_view(runners: &Runners, windows: bool, preset: &Preset) -> PresetView 
         },
         chat_name: preset.shown_name(true),
         runner: runners.mark(preset.runner.as_ref()),
-        bound: runner::only_host(&Runs::Preset(preset), windows),
+        bound: runner::only_host(&Runs::Preset(preset), board.windows()),
         no_chat: runner::no_chat(agent),
     }
 }
@@ -457,9 +458,8 @@ fn preset_view(runners: &Runners, windows: bool, preset: &Preset) -> PresetView 
 pub fn term_choices(board: &Board) -> TermChoices {
     let store = board.store();
     let runners = Runners::of(board.machine());
-    let view = |preset: &Preset| preset_view(&runners, board.windows(), preset);
-    let shown: Vec<Preset> = preset::resolved(store)
-        .into_iter()
+    let view = |preset: &Preset| preset_view(board, &runners, preset);
+    let shown: Vec<Preset> = (board.presets().into_iter())
         .filter(|preset| preset.shown)
         .collect();
     let default = (shown.iter())
@@ -469,7 +469,7 @@ pub fn term_choices(board: &Board) -> TermChoices {
     TermChoices {
         presets: shown.iter().map(view).collect(),
         resumable: (shown.iter())
-            .filter(|preset| SessionStart::resume_of(preset).is_some())
+            .filter(|preset| SessionStart::resume_of(preset, board.machine()).is_some())
             .map(view)
             .collect(),
         default,
@@ -493,7 +493,7 @@ pub fn open_term(
         None if what.is_empty() => None,
         Some(("preset", id)) => Some(SessionStart::of(&find(id)?)),
         Some(("resume", id)) => Some(
-            SessionStart::resume_of(&find(id)?)
+            SessionStart::resume_of(&find(id)?, board.machine())
                 .ok_or_else(|| anyhow!(tr("未找到预设").to_string()))?,
         ),
         Some(("command", command)) if !command.trim().is_empty() => {
@@ -530,7 +530,7 @@ fn term_call_with(
     let launch = start.as_ref().map(|start| TermLaunch {
         launch: task::compose(
             &start.command,
-            Program::with_args(&start.command),
+            Program::with_args_on(board.machine(), &start.command),
             "",
             "",
             Confirm::default(),
@@ -579,11 +579,12 @@ pub fn custom_commands(board: &Board, place: &str) -> Vec<CustomView> {
         return Vec::new();
     };
     let runners = Runners::of(board.machine());
-    preset::resolved(board.store())
+    board
+        .presets()
         .iter()
         .filter(|preset| preset.places.contains(&place))
         .map(|preset| CustomView {
-            preset: preset_view(&runners, board.windows(), preset),
+            preset: preset_view(board, &runners, preset),
             background: preset.background,
         })
         .collect()
@@ -634,7 +635,7 @@ pub fn custom_run(
     // 后台运行由 kuaid 用 sh 跑，终端里按终端的 shell 引用
     let shell = match preset.background {
         true => task::Shell::Posix,
-        false => task::Shell::of_host(os, shell),
+        false => task::Shell::of_host(board.machine(), os, shell),
     };
     let command = preset::expand(&preset.run(), &vars, shell).map_err(|text| anyhow!(text))?;
     if preset.background {
@@ -664,8 +665,8 @@ pub fn continue_archive(
     size: (u16, u16),
 ) -> Result<Call> {
     let info = (board.archive(archive)).ok_or_else(|| anyhow!(tr("归档已不存在").to_string()))?;
-    let presets = preset::resolved(board.store());
-    let open = resume::archived(info, &presets, &taken(board, listed), size)
+    let presets = board.presets();
+    let open = resume::archived(board.machine(), info, &presets, &taken(board, listed), size)
         .ok_or_else(|| anyhow!(tr("此归档无法继续").to_string()))?;
     Ok(Call {
         method: m::TERM_OPEN,
@@ -680,7 +681,7 @@ pub fn continue_outside(
     listed: Vec<String>,
     size: (u16, u16),
 ) -> Result<Call> {
-    let open = resume::outside(talk, &taken(board, listed), size)
+    let open = resume::outside(board.machine(), talk, &taken(board, listed), size)
         .ok_or_else(|| anyhow!(tr("此对话无法继续").to_string()))?;
     Ok(Call {
         method: m::TERM_OPEN,
@@ -765,7 +766,7 @@ pub(crate) mod tests {
         let mut board = Board::default();
         with_box(&mut board, "新建会话的主机");
         let mut store = Store::default();
-        let mut mine = preset::resolved(&store)
+        let mut mine = preset::resolved("", &store)
             .into_iter()
             .find(|preset| preset.id == "claude")
             .unwrap();
@@ -775,7 +776,7 @@ pub(crate) mod tests {
             values: [("image".to_string(), json!("node:22"))].into(),
             label: String::new(),
         });
-        let mut presets = preset::resolved(&store);
+        let mut presets = preset::resolved("", &store);
         presets.push(mine);
         let put = Op::SetPresets {
             presets: Some(presets),

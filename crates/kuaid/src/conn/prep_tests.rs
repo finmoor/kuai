@@ -464,7 +464,7 @@ fn 直接给命令开的会话_记下恢复时照哪条命令开() {
             shell: vec!["bash".into()],
             ..Default::default()
         };
-        super::argv_launch(params, fr_core::preset::builtins)
+        super::argv_launch(params, || fr_core::preset::builtins(""))
             .unwrap()
             .start
     };

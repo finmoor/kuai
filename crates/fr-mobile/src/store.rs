@@ -34,6 +34,8 @@ struct State {
     listener: Option<Arc<dyn StoreListener>>,
     /// 还没读到过的是 None
     plugins: Option<Plugins>,
+    /// 做完过几个改动
+    changes: u64,
     listing: Option<Listing>,
     /// 正在读目录
     reading: bool,
@@ -93,6 +95,15 @@ impl State {
         }
     }
 
+    /// 读到了装着的，开始读的时候做完过 `changes` 个改动。读的时候又做完了的不用它：可能是改之前的，返回 false。
+    fn listed(&mut self, changes: u64, plugins: Plugins) -> bool {
+        let same = changes == self.changes;
+        if same {
+            self.plugins = Some(plugins);
+        }
+        same
+    }
+
     /// 装着的，加上正在更新的、更新没成的。
     fn installed(&self) -> Option<PluginList> {
         let mut list = plugin_list(self.plugins.as_ref()?.view());
@@ -142,7 +153,10 @@ impl PluginStore {
     fn run(&self, method: &str, params: Value) -> Result<(), CoreError> {
         match self.plugins(method, params) {
             Ok(plugins) => {
-                self.change(|state| state.plugins = Some(plugins));
+                self.change(|state| {
+                    state.changes += 1;
+                    state.plugins = Some(plugins);
+                });
                 Ok(())
             }
             Err(err) => {
@@ -198,9 +212,13 @@ impl PluginStore {
 
     /// 读装着的（主机顺带核对一遍各个插件的文件变没变）。
     pub fn refresh(&self) -> Result<(), CoreError> {
-        let plugins = self.plugins(method::LIST, json!({}))?;
-        self.change(|state| state.plugins = Some(plugins));
-        Ok(())
+        loop {
+            let changes = self.state.lock().unwrap().changes;
+            let plugins = self.plugins(method::LIST, json!({}))?;
+            if self.change(|state| state.listed(changes, plugins)) {
+                return Ok(());
+            }
+        }
     }
 
     /// 正在读目录。
@@ -390,6 +408,16 @@ mod tests {
         let mut state = State::default();
         assert!(!state.take(Err("连不上".into())));
         assert_eq!(state.listing.unwrap().error, "连不上");
+    }
+
+    #[test]
+    fn 读装着的时候做完了改动_读到的不用() {
+        let mut state = State::default();
+        assert!(state.listed(0, Plugins::default()));
+        (state.changes, state.plugins) = (1, None);
+        assert!(!state.listed(0, Plugins::default()));
+        assert!(state.plugins.is_none());
+        assert!(state.listed(1, Plugins::default()));
     }
 
     #[test]

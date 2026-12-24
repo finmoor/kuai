@@ -181,6 +181,8 @@ pub struct AppState {
     pub(crate) local_machine: Option<String>,
     /// 这次运行里连上的各台电脑握手时报的标识（直接配置的、经别的电脑连的都记）
     pub(crate) machine_ids: HashMap<String, String>,
+    /// 预设照哪一次的程序表算的（[`fr_core::program::turn`]）
+    pub(crate) programs_turn: u64,
     /// 连上时用的、在弹窗里输入的密码或口令（哪一种、内容），等用户点「保存」（见 [`SecretTyped`]）。
     /// 只在内存里，下次连接这台时换掉；主机改了地址、跳板机就丢掉，不会绑到新地址上
     /// 连接时弹窗里输入的密码、口令（见 `offer_typed_secret`）：哪一种、内容、输入时那种登录
@@ -214,6 +216,7 @@ impl AppState {
             reconnect_kicked: None,
             local_machine: None,
             machine_ids: HashMap::new(),
+            programs_turn: 0,
             typed_secrets: HashMap::new(),
             tasks: crate::task_state::TaskState::default(),
         };

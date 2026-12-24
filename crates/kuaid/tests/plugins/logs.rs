@@ -52,7 +52,7 @@ fn 日志_收发和标准错误输出_遮掉密码_截断_跟着看() {
     home.kuai(&["plugin", "add", &home.dir.join("tool").to_string_lossy()]);
     home.kuai(&["plugin", "enable", "tool", "--yes"]);
     let none = home.fails(&["plugin", "log", "tool"]);
-    assert!(none.contains("尚无记录"), "{none}");
+    assert!(none.contains("暂无记录"), "{none}");
     let (ok, _, err) = home.typed(&["plugin", "config", "tool", "token"], "s3cret-token\n");
     assert!(ok, "{err}");
 

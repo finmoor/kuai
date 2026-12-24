@@ -436,21 +436,26 @@ pub fn impact(root: &Path, ask: &ImpactAsk) -> Result<Impact> {
     for rev in &ask.range {
         check_rev(rev)?;
     }
-    let not_remotes: &[&str] = match ask.unpushed {
-        true => &["--not", "--remotes"],
-        false => &[],
-    };
-    let run = |head: &[&str], tail: &[&str]| {
+    let mut left_out: Vec<String> = Vec::new();
+    if ask.alone {
+        left_out.push("--not".into());
+        let mine = (ask.range.iter()).filter_map(|rev| rev.strip_prefix("refs/heads/"));
+        left_out.extend(mine.map(|name| format!("--exclude={name}")));
+        left_out.extend(["--branches", "--remotes", "--tags"].map(String::from));
+    } else if ask.unpushed {
+        left_out.extend(["--not", "--remotes"].map(String::from));
+    }
+    let run = |head: &[&str], tail: &[String]| {
         let mut args: Vec<String> = head.iter().map(|arg| arg.to_string()).collect();
         if ask.first_parent {
             args.push("--first-parent".into());
         }
         args.extend(ask.range.iter().cloned());
-        args.extend(tail.iter().map(|arg| arg.to_string()));
+        args.extend(tail.iter().cloned());
         args.push("--".into());
         git(root, args, None)
     };
-    let total: usize = String::from_utf8_lossy(&run(&["rev-list", "--count"], not_remotes)?)
+    let total: usize = String::from_utf8_lossy(&run(&["rev-list", "--count"], &left_out)?)
         .trim()
         .parse()
         .unwrap_or(0);
@@ -461,7 +466,10 @@ pub fn impact(root: &Path, ask: &ImpactAsk) -> Result<Impact> {
     let unpushed: Option<std::collections::HashSet<String>> = match ask.pushed && !ask.unpushed {
         true => {
             let max = format!("--max-count={UNPUSHED_MAX}");
-            let out = run(&["rev-list", &max], &["--not", "--remotes"])?;
+            let out = run(
+                &["rev-list", &max],
+                &["--not", "--remotes"].map(String::from),
+            )?;
             let ids: std::collections::HashSet<String> = String::from_utf8_lossy(&out)
                 .lines()
                 .map(str::trim)
@@ -478,7 +486,7 @@ pub fn impact(root: &Path, ask: &ImpactAsk) -> Result<Impact> {
     );
     let out = run(
         &["log", "--no-color", "-z", fr_core::log::FORMAT, &limit],
-        not_remotes,
+        &left_out,
     )?;
     let commits = (out.split(|&b| b == 0))
         .filter_map(super::history::parse_record)

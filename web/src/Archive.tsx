@@ -76,18 +76,27 @@ function matches(words: string, texts: string[]): boolean {
 
 const resume = (row: ArchivedRow) => resumeBy((keys, cols, rows) => core()!.continue_archive(row.id, keys, cols, rows));
 
+/** 正在开会话接着一份对话：按钮转圈，不能再点 */
+export const resuming = signal(false);
+
 /** 「继续对话」：开一个会话接着原来的，过去看它。`make` 由核心拼出怎么开（`keys` 是已有会话的名字）。 */
 export async function resumeBy(make: (keys: string, cols: number, rows: number) => string): Promise<void> {
-  if (!core()) return;
+  if (!core() || resuming.value) return;
+  resuming.value = true;
+  const from = location.pathname;
   try {
     const { cols, rows } = termSize();
     const what = JSON.parse(make(await listedKeys(), cols, rows)) as Call;
     const id = await open(what);
     await listed(id);
+    // 等的时候去了别的页：不拉过来，会话在左栏里
+    if (location.pathname !== from) return;
     see(id);
     go(`/s/${encodeURIComponent(id)}`);
   } catch (err) {
     fail(tf("无法继续：{err}", { err: reason(err) }));
+  } finally {
+    resuming.value = false;
   }
 }
 

@@ -368,8 +368,14 @@ window.addEventListener(
     const combo = comboOf(event);
     if (!combo) return;
     const term = inTerminal();
+    const covered = !!document.querySelector(".dim");
     for (const entry of ENTRIES) {
       if (entry.scope === "fixed" || !keysOf(entry).includes(combo)) continue;
+      // 对话框开着：底下的页面不动（再按一次收起命令面板的除外）
+      if (covered && entry.id !== "quick") {
+        if (!inText()) event.preventDefault();
+        continue;
+      }
       if (term && entry.scope === "pass") continue;
       if ((entry.id === "back" || entry.id === "forward") && inText()) continue;
       const list = runs.get(entry.id) ?? [];

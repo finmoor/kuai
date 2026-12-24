@@ -1,12 +1,12 @@
 // 对话里的一行行：话、过程、回答、改动、出错。排成什么样由核心定（ChatRow），这里只管画。
 import { Fragment } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { ChatRow, DiffLine, FileView, ImageRef, LineView, StepDetail, StepIcon, StepView } from "./chat-types";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { markdown } from "./md";
-import { connection } from "./state";
-import { clock, menu, type MenuEntry } from "./ui";
+import { connection, generation } from "./state";
+import { clock, copyText, menu, type MenuEntry } from "./ui";
 
 const STEP_ICON: Record<StepIcon, string> = {
   file_text: "file",
@@ -224,22 +224,33 @@ function Picture(props: { of: object; image: ImageRef; onZoom: (url: string) => 
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [size, setSize] = useState("");
+  const made = useRef<string | null>(null);
+  const which = JSON.stringify([props.of, props.image.id]);
+  useEffect(
+    () => () => {
+      if (made.current) URL.revokeObjectURL(made.current);
+      made.current = null;
+      setUrl(null);
+    },
+    [which],
+  );
   useEffect(() => {
-    let made: string | null = null;
+    // 重连以后：没读到的再读，读到了的不动
+    if (made.current) return;
     let gone = false;
+    setFailed(false);
     void connection()
       ?.fetch<{ mime: string }>("chat.image", { ...props.of, image: props.image.id })
       .then(({ result, payload }) => {
         if (gone) return;
-        made = URL.createObjectURL(new Blob([payload as BlobPart], { type: result.mime }));
-        setUrl(made);
+        made.current = URL.createObjectURL(new Blob([payload as BlobPart], { type: result.mime }));
+        setUrl(made.current);
       })
       .catch(() => !gone && setFailed(true));
     return () => {
       gone = true;
-      if (made) URL.revokeObjectURL(made);
     };
-  }, [JSON.stringify(props.of), props.image.id]);
+  }, [which, generation.value]);
   if (!url || failed) {
     return <span class="pic ld">{failed ? t("图片无法显示") : <i class="spin sm" />}</span>;
   }
@@ -435,7 +446,8 @@ function CopyButton(props: { text: string; more?: () => MenuEntry[] }) {
         class="cpb"
         title={done ? t("已复制") : t("复制")}
         onClick={() => {
-          void navigator.clipboard?.writeText(props.text).then(() => {
+          void copyText(props.text).then((ok) => {
+            if (!ok) return;
             setDone(true);
             window.setTimeout(() => setDone(false), 1500);
           });
@@ -444,7 +456,7 @@ function CopyButton(props: { text: string; more?: () => MenuEntry[] }) {
         <Icon name={done ? "check" : "copy"} />
       </button>
       {more && (
-        <button class="cpb" title={t("更多操作")} aria-haspopup="menu" onClick={(event) => menu(event.currentTarget, more(), { end: true })}>
+        <button class="cpb" title={t("更多")} aria-haspopup="menu" onClick={(event) => menu(event.currentTarget, more(), { end: true })}>
           <Icon name="more" />
         </button>
       )}

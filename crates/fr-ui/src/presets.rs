@@ -63,6 +63,8 @@ pub use fr_core::protocol::SessionStart as Start;
 /// 一台主机现在的预设和「默认运行」。
 #[derive(Clone, PartialEq)]
 struct Host {
+    /// 它的机器标识（[`AppState::machine_id`]）
+    id: String,
     presets: Vec<Preset>,
     default: String,
 }
@@ -73,19 +75,22 @@ struct Current(HashMap<String, Host>);
 
 impl Global for Current {}
 
-/// 主机状态里存的：没改过用内置的；内置预设以前的命令换成现在的。
-fn resolved(store: &fr_core::store::Store) -> Host {
+/// 主机 `id` 的状态里存的：没改过用内置的；内置预设以前的命令换成现在的。
+fn resolved(id: &str, store: &fr_core::store::Store) -> Host {
     Host {
-        presets: fr_core::preset::resolved(store),
+        id: id.to_string(),
+        presets: fr_core::preset::resolved(id, store),
         default: store.preset_default.clone(),
     }
 }
 
-/// 主机的状态变了（或者程序刚启动）：换成这一份。返回预设变了没有（快捷键跟着预设走）。
-pub(crate) fn sync(machines: &HashMap<String, crate::machines::Machine>, cx: &mut App) -> bool {
+/// 主机的状态、报的程序变了（或者程序刚启动）：换成这一份。返回预设变了没有（快捷键跟着预设走）。
+pub(crate) fn sync<'a>(
+    machines: impl Iterator<Item = (&'a String, &'a str, &'a fr_core::store::Store)>,
+    cx: &mut App,
+) -> bool {
     let next: HashMap<String, Host> = machines
-        .iter()
-        .map(|(key, machine)| (key.clone(), resolved(&machine.store)))
+        .map(|(key, id, store)| (key.clone(), resolved(id, store)))
         .collect();
     if cx
         .try_global::<Current>()
@@ -101,9 +106,14 @@ fn host<'a>(machine: &str, cx: &'a App) -> Option<&'a Host> {
     cx.try_global::<Current>()?.0.get(machine)
 }
 
+/// 主机 `machine` 的机器标识：在它上面执行的命令、shell 规则照这台报的（[`Program::on`]）。没连上过的是空的。
+pub fn machine_id(machine: &str, cx: &App) -> String {
+    host(machine, cx).map_or_else(String::new, |host| host.id.clone())
+}
+
 /// 主机 `machine` 的全部预设，按排的先后。还没读到它的（这次运行没连上过）是内置的那几个。
 pub fn all(machine: &str, cx: &App) -> Vec<Preset> {
-    host(machine, cx).map_or_else(builtins, |host| host.presets.clone())
+    host(machine, cx).map_or_else(|| builtins(""), |host| host.presets.clone())
 }
 
 /// 各台主机的预设合在一起，`first` 那台的排在前面，同一个 id 只留先看到的。快捷键按 id 绑：在哪台
@@ -156,17 +166,18 @@ fn edit(machine: &str, cx: &mut App, f: impl FnOnce(&mut Vec<Preset>, &mut Strin
         return;
     };
     let Host {
+        id,
         presets: mut list,
         mut default,
     } = host(machine, cx).cloned().unwrap_or_else(|| Host {
-        presets: builtins(),
+        id: String::new(),
+        presets: builtins(""),
         default: String::new(),
     });
+    let (before, was) = (list.clone(), default.clone());
     f(&mut list, &mut default);
-    if !list.iter().any(|preset| preset.id == default) {
-        default.clear();
-    }
-    let presets = fr_core::preset::stored(&list, &[]);
+    fr_core::preset::settle_default(&before, &list, &was, &mut default);
+    let presets = fr_core::preset::stored(&id, &list, &[]);
     let machine = machine.to_string();
     app.update(cx, |app, cx| {
         app.set_presets(&machine, presets, default, cx);
@@ -203,9 +214,9 @@ pub fn display_name(title: Option<&str>, start: Option<&Start>) -> Option<Shared
 
 pub use fr_core::session_name::{shell_title, without_folder};
 
-/// 在跑的程序按主机 `machine` 的哪个预设起名，见 [`fr_core::session_name::program_start`]。
-pub fn program_start(machine: &str, programs: &[String], cx: &App) -> Option<Start> {
-    fr_core::session_name::program_start(programs, &all(machine, cx))
+/// 在跑的程序按主机 `machine` 的哪个预设起名，见 [`fr_core::session_name::start_named`]。
+pub fn start_named(machine: &str, programs: &[String], cx: &App) -> Option<Start> {
+    fr_core::session_name::start_named(programs, &all(machine, cx))
 }
 
 // ---------- 图标 ----------
@@ -354,6 +365,7 @@ pub fn menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let presets = all(&machine, cx);
+    let id = machine_id(&machine, cx);
     let default = default_preset(&machine, cx).map(|preset| preset.id);
     // 行尾写快捷键：「默认运行」的那个写新建终端的键，别的写给它设的键（设置 → 快捷键）
     let key = |own: String, is_default: bool, cx: &App| {
@@ -385,7 +397,7 @@ pub fn menu(
     let resumable: Vec<Start> = presets
         .iter()
         .filter(|preset| preset.shown)
-        .filter_map(Start::resume_of)
+        .filter_map(|preset| Start::resume_of(preset, &id))
         .collect();
     if !resumable.is_empty() {
         let on = on_start.clone();
@@ -1134,6 +1146,7 @@ fn table(
     cx: &mut App,
 ) -> AnyElement {
     let presets = all(machine, cx);
+    let id = machine_id(machine, cx);
     let machine: SharedString = machine.to_string().into();
     let theme = cx.theme();
     let (muted, border, hover, mono) = (
@@ -1178,7 +1191,7 @@ fn table(
                 Some((_, home)) => format!("{} · {home}", program.name),
                 None => program.name.to_string(),
             });
-        let resume: AnyElement = match (preset.resume.is_empty(), preset.resume_command()) {
+        let resume: AnyElement = match (preset.resume.is_empty(), preset.resume_command(&id)) {
             (false, _) => ui::clipped(("preset-resume", index), preset.resume.clone())
                 .text_xs()
                 .font_family(mono.clone())
@@ -1206,7 +1219,8 @@ fn table(
                     .tooltip(tr("复制为新预设"))
                     .disabled(!writable)
                     .on_click(move |_, window, cx| {
-                        edit_dialog(edit_on.clone(), Some(duplicate(&edit_one)), window, cx)
+                        let copy = duplicate(&edit_one, &machine_id(&edit_on, cx));
+                        edit_dialog(edit_on.clone(), Some(copy), window, cx)
                     }),
             ),
             false => h_flex()
@@ -1526,7 +1540,7 @@ mod tests {
 
     #[test]
     fn 内置的命令不用备用屏() {
-        let all = builtins();
+        let all = builtins("");
         let command = |id: &str| {
             let preset = all.iter().find(|p| p.id == id).unwrap();
             (preset.command.clone(), preset.resume.clone())
@@ -1564,25 +1578,25 @@ mod tests {
 
     #[test]
     fn 复制为新预设_没有编号_继续的命令留给程序表得出() {
-        let all = builtins();
+        let all = builtins("");
         for preset in &all {
-            let copy = duplicate(preset);
+            let copy = duplicate(preset, "");
             assert!(copy.id.is_empty() && !copy.builtin(), "{}", preset.id);
             assert_eq!(copy.command, preset.command);
             // 留空了的，得出来的还是原来那条
             assert_eq!(
-                copy.resume_command().unwrap_or_default(),
+                copy.resume_command("").unwrap_or_default(),
                 preset.resume,
                 "{}",
                 preset.id
             );
         }
-        let claude = duplicate(all.iter().find(|p| p.id == "claude").unwrap());
+        let claude = duplicate(all.iter().find(|p| p.id == "claude").unwrap(), "");
         assert_eq!(claude.resume, "");
         // 关着的内置预设复制出来是显示的
         let mut hidden = all[0].clone();
         hidden.shown = false;
-        assert!(duplicate(&hidden).shown);
+        assert!(duplicate(&hidden, "").shown);
     }
 
     #[test]
@@ -1598,12 +1612,12 @@ mod tests {
 
     #[test]
     fn 新的预设编号不重复_不按序号起() {
-        let mut list = builtins();
+        let mut list = builtins("");
         let first = new_id(&list);
         assert!(first.starts_with("custom-") && first.len() == "custom-".len() + 6);
         list.push(Preset {
             id: first.clone(),
-            ..builtins().remove(0)
+            ..builtins("").remove(0)
         });
         assert_ne!(new_id(&list), first);
     }
@@ -1614,10 +1628,10 @@ mod tests {
             id: id.into(),
             name: name.into(),
             command: command.into(),
-            ..builtins().remove(0)
+            ..builtins("").remove(0)
         };
         let mut mine = vec![
-            builtins().remove(0),
+            builtins("").remove(0),
             preset("custom-0", "Claude Work", "claude-work"),
             preset("custom-1", "开发服务器", "npm run dev"),
             preset("custom-2", "格式化", "cargo fmt"),

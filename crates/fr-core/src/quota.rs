@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn 有插件查得了额度的程序_只在那台主机上算() {
-        let presets = crate::preset::resolved(&crate::store::Store::default());
+        let presets = crate::preset::resolved("", &crate::store::Store::default());
         let asked = |host: &str| -> Vec<Program> {
             (sources(host, &presets).into_iter())
                 .map(|source| source.program)

@@ -169,6 +169,20 @@ impl Typed {
         let prompt = last(&self.before);
         !prompt.is_empty() && last(screen) == prompt && times(screen) > times(&self.before)
     }
+
+    /// shell 收下了这一行：屏幕 `screen` 上它后面又写了别的。启动脚本还没跑完的 shell，先打的字只回显在那里，
+    /// 或者还看不到。
+    fn read(&self, screen: &str) -> bool {
+        let (line, screen) = (solid(&self.line), solid(screen));
+        let found = places(&screen, &line);
+        found.len() > places(&solid(&self.before), &line).len()
+            && (found.last()).is_some_and(|at| at + line.len() < screen.len())
+    }
+}
+
+/// 输入的命令 `typed`，shell 收下了。
+pub(crate) fn taken(session: &Session, typed: &Typed) -> bool {
+    typed.read(&session.tail_text(usize::MAX))
 }
 
 /// 输入的命令 `typed` 运行完了：又回到了输入以前的提示符。

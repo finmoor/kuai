@@ -80,6 +80,14 @@ export const pluginsRaw = signal("");
 /** 正在等主机做完一个改动：按钮灰着 */
 export const pluginsBusy = signal(false);
 let loading: Promise<void> | null = null;
+/** 正在路上的那一份可能是改之前的，读完再读一遍 */
+let again = false;
+
+/** 一个改动做完了，回的是整份。 */
+function changed(got: unknown): void {
+  again ||= loading !== null;
+  take(got);
+}
 
 function take(got: unknown): void {
   pluginsRaw.value = JSON.stringify(got);
@@ -101,7 +109,7 @@ async function work(name: string, update: boolean, method: string, params: objec
   if (works.value.some((one) => one.name === name && !one.error)) return;
   works.value = [...others(), { name, update, error: "" }];
   try {
-    take(await call(method, params));
+    changed(await call(method, params));
     works.value = others();
   } catch (err) {
     works.value = [...others(), { name, update, error: reason(err) }];
@@ -124,7 +132,13 @@ export function loadPlugins(): Promise<void> {
   if (link.value.phase !== "live" || !can("plugins")) return Promise.resolve();
   loading ??= call("plugin.list", {})
     .then(take, (err) => void (plugins.value = { error: reason(err) }))
-    .finally(() => (loading = null));
+    .finally(() => {
+      loading = null;
+      if (again) {
+        again = false;
+        return loadPlugins();
+      }
+    });
   return loading;
 }
 
@@ -133,7 +147,7 @@ export async function runPlugin(method: string, params: object): Promise<void> {
   if (pluginsBusy.value) return;
   pluginsBusy.value = true;
   try {
-    take(await call(method, params));
+    changed(await call(method, params));
   } catch (err) {
     fail(reason(err));
     void loadPlugins();

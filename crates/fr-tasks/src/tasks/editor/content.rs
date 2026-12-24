@@ -401,7 +401,8 @@ impl TaskEditor {
                         // 换到另一个程序：模型是各家自己的名字（Claude Code 的 sonnet 给 Antigravity CLI
                         // 不认），悄悄清掉，不另外提示；同一种写法的
                         // （Claude Code 和自己加的 Claude）留着
-                        let changed = Program::with_args(&picked.command) != this.program();
+                        let changed =
+                            Program::with_args_on(&this.on, &picked.command) != this.program();
                         if changed && !this.model_text(cx).is_empty() {
                             this.model
                                 .update(cx, |state, cx| state.set_value("", window, cx));

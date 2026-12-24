@@ -7,6 +7,7 @@ import { PluginMark } from "./pluginMark";
 import { failedWork, pluginWork, settle, type Outcome } from "./pluginWork";
 import { machine } from "./state";
 import type { MenuEntry } from "./ui";
+import { copyText } from "./ui";
 
 /** 放在哪一处，也是对着的那种对象（同核心 `offers::WHERES`）。认得出是哪一个就够了，别的由 kuaid 补齐。 */
 export type Target =
@@ -73,7 +74,7 @@ export const slashed = (text: string, own: CommandView[]) =>
 /** 一条消息、回复的菜单：复制，下面是插件的命令。`said` 是它的原文。 */
 export function messageItems(session: string, item: string, said: string): MenuEntry[] {
   return [
-    { text: t("复制"), icon: "copy", run: () => void navigator.clipboard?.writeText(said) },
+    { text: t("复制"), icon: "copy", run: () => void copyText(said) },
     ...commandItems({ kind: "message", session, item }),
   ];
 }

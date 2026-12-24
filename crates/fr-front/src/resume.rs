@@ -9,9 +9,10 @@ use fr_core::task::{Launch, PromptVia, next_number, term_key};
 
 use crate::talks::Outside;
 
-/// 继续一条归档，交给 `term.open`；继续不了的是 None。`taken` 是主机上已有会话的名字（键）。归档由 kuaid
-/// 在接上以后删掉。
+/// 继续主机 `host` 上的一条归档，交给 `term.open`；继续不了的是 None。`taken` 是主机上已有会话的名字（键）。
+/// 归档由 kuaid 在接上以后删掉。
 pub fn archived(
+    host: &str,
     info: &Archived,
     presets: &[Preset],
     taken: &[String],
@@ -31,15 +32,21 @@ pub fn archived(
         rows,
         archive: Some(info.id.clone()),
         ..open(
+            host,
             &info.program,
             info.resume.as_deref()?,
-            info.resume_start(presets)?,
+            info.resume_start(host, presets)?,
         )?
     })
 }
 
-/// 继续一个外部对话：开在它的目录里，先显示对话。
-pub fn outside(talk: &Outside, taken: &[String], (cols, rows): (u16, u16)) -> Option<TermOpen> {
+/// 继续主机 `host` 上的一个外部对话：开在它的目录里，先显示对话。
+pub fn outside(
+    host: &str,
+    talk: &Outside,
+    taken: &[String],
+    (cols, rows): (u16, u16),
+) -> Option<TermOpen> {
     let start = SessionStart {
         chat: true,
         ..talk.start.clone()?
@@ -50,14 +57,14 @@ pub fn outside(talk: &Outside, taken: &[String], (cols, rows): (u16, u16)) -> Op
         cwd: talk.cwd.clone(),
         cols,
         rows,
-        ..open(program.bin(), &talk.conversation, start)?
+        ..open(host, program.bin(), &talk.conversation, start)?
     })
 }
 
-/// 程序 `bin` 接着会话 `id`。
-fn open(bin: &str, id: &str, start: SessionStart) -> Option<TermOpen> {
+/// 主机 `host` 上的程序 `bin` 接着会话 `id`。
+fn open(host: &str, bin: &str, id: &str, start: SessionStart) -> Option<TermOpen> {
     let id = Some(id).filter(|id| valid_session(id))?;
-    let command = resume_command(bin, &start.command, id)?;
+    let command = resume_command(host, bin, &start.command, id)?;
     Some(TermOpen {
         launch: Some(TermLaunch {
             launch: Launch {
@@ -88,7 +95,7 @@ mod tests {
             ..Outside::default()
         };
         let taken = ["/work/shop".to_string()];
-        let open = outside(&talk, &taken, (120, 40)).unwrap();
+        let open = outside("", &talk, &taken, (120, 40)).unwrap();
         assert_eq!(open.key, term_key("/work/shop", 2));
         assert_eq!((open.cwd.as_str(), open.cols), ("/work/shop", 120));
         let start = open.start.unwrap();
@@ -100,12 +107,12 @@ mod tests {
             start: None,
             ..talk.clone()
         };
-        assert!(outside(&none, &taken, (80, 24)).is_none());
+        assert!(outside("", &none, &taken, (80, 24)).is_none());
         let bad = Outside {
             conversation: "x; rm".into(),
             ..talk
         };
-        assert!(outside(&bad, &taken, (80, 24)).is_none());
+        assert!(outside("", &bad, &taken, (80, 24)).is_none());
     }
 
     #[test]
@@ -124,7 +131,7 @@ mod tests {
             made: Some(made.clone()),
             ..Archived::default()
         };
-        let open = archived(&info, &[], &[], (80, 24)).unwrap();
+        let open = archived("", &info, &[], &[], (80, 24)).unwrap();
         assert_eq!((&open.cwd, &open.made), (&made.path, &Some(made.clone())));
         assert_eq!(open.key, "/work/shop");
         assert_eq!(open.archive.as_deref(), Some("a1"));
@@ -132,6 +139,6 @@ mod tests {
             resume: None,
             ..info
         };
-        assert!(archived(&shell, &[], &[], (80, 24)).is_none());
+        assert!(archived("", &shell, &[], &[], (80, 24)).is_none());
     }
 }

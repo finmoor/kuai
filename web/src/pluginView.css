@@ -56,9 +56,9 @@
 .pgoing-t .n { flex: none; margin-left: auto; font-style: normal; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .pgoing-b { height: 5px; margin-top: 5px; border-radius: 3px; background: var(--track); overflow: hidden; }
 .pgoing-b i { display: block; height: 100%; border-radius: 3px; background: var(--acc); transition: width .2s; }
-.pworks { position: fixed; right: 16px; bottom: 16px; z-index: 29; display: flex; flex-direction: column; gap: 8px; width: min(312px, calc(100vw - 32px)); }
+.pworks { position: fixed; right: 16px; bottom: calc(16px + var(--dock, 0px)); z-index: 29; display: flex; flex-direction: column; gap: 8px; width: min(312px, calc(100vw - 32px)); }
 /* 有提示时让到它上面 */
-body:has(.toast) .pworks { bottom: 104px; }
+body:has(.toast) .pworks { bottom: calc(104px + var(--dock, 0px)); }
 .pwork { padding: 12px 14px; border: 1px solid var(--line2); border-radius: 10px; background: var(--pop); box-shadow: var(--shadow); }
 .pwork header { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .pwork header b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(13.5px * var(--k)); font-weight: 600; }

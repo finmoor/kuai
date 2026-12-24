@@ -20,7 +20,7 @@ pub fn installed_shells() -> Shells {
     let default = PathBuf::from(default_shell());
     let login = (cfg!(unix)).then_some(default.as_path());
     let find = |name: &str| crate::native::find_in(&path, name);
-    let shells = shell::installed(find, login.filter(|path| path.is_file()));
+    let shells = shell::installed("", find, login.filter(|path| path.is_file()));
     let same = |path: &Path| match cfg!(windows) {
         true => path.as_os_str().eq_ignore_ascii_case(&default),
         false => path == default,

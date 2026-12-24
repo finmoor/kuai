@@ -64,10 +64,10 @@ function load(refresh: boolean): void {
   // 上次的报错不留着（刚打开时是「主机未连接」）
   const { status } = shown.value;
   shown.value = { status: status?.view ? status : null, loading: true };
-  const windows = handshake()?.os === "windows";
+  const [machine, windows] = [handshake()?.machine ?? "", handshake()?.os === "windows"];
   void call("programs.status", { refresh })
     .then(
-      (got): Status => ({ view: JSON.parse(programs_view(JSON.stringify(got), windows)) as View }),
+      (got): Status => ({ view: JSON.parse(programs_view(JSON.stringify(got), machine, windows)) as View }),
       (err): Status => ({ error: reason(err) }),
     )
     .then((status) => {

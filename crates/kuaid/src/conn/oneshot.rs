@@ -7,7 +7,7 @@ use crate::native::oneshot::{failed, nothing};
 
 pub(super) fn request(shared: &Shared, method: &str, params: Value) -> Result<Value> {
     let store = shared.workspaces.get();
-    let mut presets = fr_core::preset::resolved(&store);
+    let mut presets = fr_core::preset::resolved("", &store);
     // 默认预设排在最前面
     presets.sort_by_key(|preset| preset.id != store.preset_default);
     if method == api::MESSAGE {

@@ -7,6 +7,7 @@ import type { Conn, Stream } from "./conn";
 import { Back } from "./Head";
 import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
+import { leaving } from "./leave";
 import { can, connection, generation, go, hostName, link, narrow, quietOn, switchHost, via } from "./state";
 import { besideRow, useDismiss } from "./ui";
 import "./host.css";
@@ -458,9 +459,10 @@ export function HostLoad(props: { host: string }) {
 // ---------- 左栏底部的一行、弹窗 ----------
 
 /** 换到弹窗里的一台：窗口所在的进它的「概览」，停用的到它的「连接」，同主机菜单。 */
-function pick(one: HostView): void {
+async function pick(one: HostView): Promise<void> {
   if (one.host === via) return go(can("system") ? "/manage/overview" : "/manage");
   if (!one.disabled) return switchHost(one.host, one.name);
+  if (!(await leaving(tf("切换到 {name}？", { name: one.name }), t("切换")))) return;
   sessionStorage.setItem(`kuai.host:${one.host}`, one.name);
   location.assign(`/h/${encodeURIComponent(one.host)}/manage/conn`);
 }

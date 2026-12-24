@@ -49,7 +49,9 @@ pub fn skill(ctx: &Ctx, cmd: SkillCmd) -> Result<()> {
             let lang = code(fr_core::i18n::lang()).to_string();
             let asks: Vec<InstallAsk> = match preset {
                 Some(query) => {
-                    let preset = super::session::find_preset(&client.store()?, &query)?;
+                    let store = client.store()?;
+                    let preset =
+                        super::session::find_preset(&client.hello.machine, &store, &query)?;
                     vec![InstallAsk {
                         preset: preset.id,
                         lang,

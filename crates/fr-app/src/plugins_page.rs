@@ -330,7 +330,7 @@ impl PluginsPage {
             .ghost()
             .icon(ui::icon(IconName::Ellipsis))
             .when(!big, |button| button.small())
-            .tooltip(tr("更多操作"))
+            .tooltip(tr("更多"))
             .disabled(!live || self.busy(cx))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 type Go = fn(&mut PluginsPage, String, &mut Window, &mut Context<PluginsPage>);

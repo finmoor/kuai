@@ -191,6 +191,8 @@ impl TalkFind {
                     self.rest = self.rest.min(chat.first);
                 }
                 false => {
+                    // 读过、又不在手上的：走到那里要重新读
+                    self.counted.retain(|id, _| known.contains(id.as_str()));
                     self.older.clear();
                     self.rest = chat.first;
                     self.asking = None;
@@ -515,6 +517,25 @@ mod tests {
         assert_eq!(shown(&find), "3 处 #0");
         find.step(1);
         assert_eq!(shown(&find), "1 / 3 a#0");
+    }
+
+    #[test]
+    fn 整份换过_读过的几条不在手上了_走到那里重新读() {
+        let mut find = TalkFind::default();
+        find.set("重试");
+        find.sync(
+            &state(0, &[("a", "重试"), ("b", "重试"), ("c", "重试")]),
+            "c",
+        );
+        // 断线重连：只剩最后一页
+        let chat = state(2, &[("c", "重试")]);
+        find.sync(&chat, "c");
+        let ask = find.next().unwrap();
+        find.came(ask.turn, finds(0, &[("a", 1), ("b", 1)]));
+        find.sync(&chat, "c");
+        find.step(-1);
+        assert_eq!(shown(&find), "2 / 3 b#0");
+        assert!(find.look().reach);
     }
 
     #[test]

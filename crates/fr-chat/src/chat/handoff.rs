@@ -24,9 +24,10 @@ pub struct Choice {
 
 /// 主机 `machine` 上能接手的预设：能开成对话的、没隐藏的，按排的先后。
 pub fn choices(machine: &str, cx: &App) -> Vec<Choice> {
+    let host = presets::machine_id(machine, cx);
     (presets::all(machine, cx).into_iter())
         .filter(|preset| preset.shown)
-        .filter(|preset| preset.chat_program().is_some())
+        .filter(|preset| preset.chat_program(&host).is_some())
         .map(|preset| Choice {
             used: fr_ui::quota_state::weekly_used(machine, &preset.name, cx)
                 .map(|used| tf!("{window}额度已用 {n}%", window = tr("本周"), n = used)),

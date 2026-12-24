@@ -829,7 +829,8 @@ fn plan(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
         let lower = label.to_lowercase();
         let (id, kind) = match () {
             () if at + 1 == list.len() => ("text".to_string(), "text"),
-            // 逐个确认修改的是一般的批准；自动接受修改的有自己的说法。放开更多的照程序写的显示
+            // 逐个确认修改的是一般的批准；自动接受修改的有自己的说法。先清空上下文的、放开更多的照程序写的显示
+            () if lower.contains("clear context") => (format!("o{}", at + 1), "other"),
             () if lower.contains("manually approve") => ("allow".to_string(), "allow"),
             () if lower.contains("auto-accept edits") => ("session".to_string(), "session"),
             () => (format!("o{}", at + 1), "other"),
@@ -1288,8 +1289,9 @@ fn draft(text: String) -> Draft {
     }
 }
 
-/// 批准工具调用的一项是什么意思、放开的是什么。写着 `Yes, and …` 的都不只是批准这一次。
-fn meaning(label: &str) -> (&'static str, String) {
+/// 批准工具调用的一项是什么意思、放开的是什么。写着 `Yes, and …`、`Yes, allow …` 的都不只是批准这一次；前面已经有
+/// 一项批准这一次的（`once`），再来的 `Yes, …` 没见过的照程序的原话显示。
+fn meaning(label: &str, once: bool) -> (&'static str, String) {
     let plain = label.replace('’', "'");
     let lower = plain.to_lowercase();
     if lower.starts_with("no") {
@@ -1299,18 +1301,20 @@ fn meaning(label: &str) -> (&'static str, String) {
         return ("other", String::new());
     }
     let session = ["this session", "during this", "allow all", "and switch to "];
-    let always = ["always", "don't ask again", "yes, and "];
+    let always = ["always", "don't ask again", "yes, and ", "yes, allow "];
     let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
-    let kind = match (has(&session), has(&always)) {
-        (true, _) => "session",
-        (_, true) => "always",
-        _ => return ("allow", String::new()),
+    let kind = match () {
+        () if has(&session) => "session",
+        () if has(&always) => "always",
+        () if once => return ("other", String::new()),
+        () => return ("allow", String::new()),
     };
     // 「Yes, and don't ask again for: docker compose up *」只写后面放开的
     let heads = [
         "yes, and don't ask again for",
         "yes, and always ",
         "yes, and ",
+        "yes, allow ",
         "yes, ",
     ];
     let cut = (heads.iter()).find(|head| lower.starts_with(*head));
@@ -1327,7 +1331,8 @@ fn ask(prompt: &Prompt, cols: usize) -> AskView {
     };
     let mut choices: Vec<AskChoice> = Vec::new();
     for option in &prompt.options {
-        let (kind, scope) = meaning(&option.label);
+        let once = choices.iter().any(|choice| choice.kind == "allow");
+        let (kind, scope) = meaning(&option.label, once);
         // 编号按意思起；同一种有几项的在后面加序号
         let same = choices.iter().filter(|choice| choice.kind == kind).count();
         choices.push(AskChoice {
@@ -1742,6 +1747,25 @@ mod tests {
         assert_eq!(cut.screen, ScreenKind::Ask);
         assert_eq!(cut.ask.state, Presence::Unknown);
         assert!(!cut.ask.complete && cut.ask.mark.is_empty());
+    }
+
+    #[test]
+    fn 批准的几项_只有头一个_yes_是批准这一次() {
+        let scoped = |kind, scope: &str| (kind, scope.to_string());
+        assert_eq!(meaning("Yes", false), scoped("allow", ""));
+        assert_eq!(meaning("Yes, run it", false), scoped("allow", ""));
+        // 读项目外的文件：放开的是整个目录
+        assert_eq!(
+            meaning(r"Yes, allow reading from other\ from this project", true),
+            scoped("always", r"reading from other\ from this project")
+        );
+        // 前面已经有一项「Yes」了，没见过的写法不当成批准这一次
+        assert_eq!(meaning("Yes, open the gates", true), scoped("other", ""));
+        assert_eq!(
+            meaning("Yes, for this session", true),
+            scoped("session", "for this session")
+        );
+        assert_eq!(meaning("No", true), scoped("deny", ""));
     }
 
     #[test]

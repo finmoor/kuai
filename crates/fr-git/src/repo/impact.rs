@@ -108,6 +108,18 @@ impl Listed {
     pub(super) fn count_text(&self) -> String {
         fr_core::impact::count_text(self.total, self.pushed)
     }
+
+    /// [`list_alone`] 数出来的那一行；没数出来的不能写成「无」。
+    pub(super) fn alone_row(&self, key: &'static str) -> Row {
+        let row = |tone, text| Row::new(tone, IconName::GitCommitHorizontal, key, text);
+        match self.total {
+            _ if self.error.is_some() => {
+                row(Tone::Warn, tr("无法确认是否有未合并的提交。").to_string())
+            }
+            0 => row(Tone::Plain, tr("无").to_string()),
+            _ => row(Tone::Warn, self.count_text()).listed(self),
+        }
+    }
 }
 
 /// 读 `range`（`git rev-list` 的写法，比如 `["abc..HEAD"]`；不能带 `--not`）里的提交，新的在前。
@@ -123,9 +135,24 @@ pub(super) async fn list_commits(
         repo,
         range,
         pushed: check_pushed,
-        limit: Some(MAX_LISTED),
         ..Default::default()
     };
+    read(channel, ask, author).await
+}
+
+/// `rev`（分支写全名，或 `HEAD`）上不在别的分支、远程分支、标签里的提交。
+pub(super) async fn list_alone(channel: Channel, repo: String, rev: String) -> Listed {
+    let ask = fr_core::repo::ImpactAsk {
+        repo,
+        range: vec![rev],
+        alone: true,
+        ..Default::default()
+    };
+    read(channel, ask, false).await
+}
+
+async fn read(channel: Channel, mut ask: fr_core::repo::ImpactAsk, author: bool) -> Listed {
+    ask.limit = Some(MAX_LISTED);
     match channel.repo_impact(&ask).await {
         Ok(impact) => listed(impact, author),
         Err(err) => {

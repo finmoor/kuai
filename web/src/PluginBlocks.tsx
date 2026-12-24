@@ -13,7 +13,8 @@ import { PluginForm, typedOf, type Typed } from "./PluginForm";
 import { PLUGIN_ICONS } from "./pluginIcons";
 import type { OpenView, ViewBlock, ViewButton, ViewGoes, ViewItem, ViewShape } from "./pluginOpen";
 import { failedWork, openSession, Progress, settle } from "./pluginWork";
-import { confirm, fail, reason } from "./ui";
+import { generation } from "./state";
+import { confirm, copyText, fail, reason } from "./ui";
 import "./pluginView.css";
 
 /** 插件的内容里能用的图标（清单见 `fr_core::view::ICONS`）。 */
@@ -141,13 +142,9 @@ function Code(props: { text: string; lang: string }) {
     };
   }, [props.text, props.lang]);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(props.text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      fail(t("浏览器不允许访问剪贴板"));
-    }
+    if (!(await copyText(props.text))) return;
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
   };
   return (
     <div class="pv-code">
@@ -177,27 +174,35 @@ function Picture(props: { path: string; alt: string }) {
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
   const [big, setBig] = useState(false);
+  const made = useRef("");
+  useEffect(
+    () => () => {
+      if (made.current) URL.revokeObjectURL(made.current);
+      made.current = "";
+      setUrl("");
+    },
+    [props.path],
+  );
   useEffect(() => {
+    // 重连以后：没读到的再读，读到了的不动
+    if (made.current) return;
     let left = false;
-    let made = "";
     setError("");
-    setUrl("");
     const cut = Math.max(props.path.lastIndexOf("/"), props.path.lastIndexOf("\\"));
     const [dir, name] = [props.path.slice(0, cut) || "/", props.path.slice(cut + 1)];
     readAll(/^[A-Za-z]:$/.test(dir) ? `${dir}\\` : dir, name, Number.MAX_SAFE_INTEGER).then(
       (bytes) => {
         if (left) return;
         const end = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
-        made = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: IMAGE_TYPE[end] ?? "image/png" }));
-        setUrl(made);
+        made.current = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: IMAGE_TYPE[end] ?? "image/png" }));
+        setUrl(made.current);
       },
       (err) => !left && setError(reason(err)),
     );
     return () => {
       left = true;
-      if (made) URL.revokeObjectURL(made);
     };
-  }, [props.path]);
+  }, [props.path, generation.value]);
   return (
     <figure class="pv-img">
       {error ? (
@@ -226,10 +231,12 @@ function FormBlock(props: { form: Extract<ViewShape, { kind: "form" }>; on: Acti
   const send = async () => {
     if (!on.ready || busy) return;
     setErrors({});
+    const sent = shown;
     try {
-      const refused = await on.submit(form, shown);
+      const refused = await on.submit(form, sent);
       if (refused) setErrors(refused);
-      else setTouched({});
+      // 交着的时候又改过的留着
+      else setTouched((now) => Object.fromEntries(Object.entries(now).filter(([id, value]) => value !== sent[id])));
       setBad("");
     } catch (err) {
       setBad(reason(err));

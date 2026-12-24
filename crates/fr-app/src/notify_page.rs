@@ -30,6 +30,8 @@ pub struct NotifyPage {
     /// 读到的；还没读过是 None
     board: Option<Result<Board, String>>,
     loading: bool,
+    /// 正在路上的那一份可能是改之前的，读完再读一遍
+    again: bool,
     /// 正在等主机做完一个改动、发完一条测试的：按钮灰着
     busy: bool,
     /// 刚往哪个发成了测试通知
@@ -43,6 +45,7 @@ impl NotifyPage {
             key: key.to_string(),
             board: None,
             loading: false,
+            again: false,
             busy: false,
             sent: None,
         };
@@ -61,6 +64,7 @@ impl NotifyPage {
     /// 问主机；读到之前留着上次的。
     pub fn load(&mut self, cx: &mut Context<Self>) {
         if self.loading {
+            self.again = true;
             return;
         }
         let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
@@ -75,11 +79,20 @@ impl NotifyPage {
             this.update(cx, |this, cx| {
                 this.loading = false;
                 this.board = Some(got.map_err(|err| format!("{err:#}")));
+                if std::mem::take(&mut this.again) {
+                    this.load(cx);
+                }
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// 一个改动做完了，回的是 `board`。
+    fn changed(&mut self, board: Board) {
+        self.again |= self.loading;
+        self.board = Some(Ok(board));
     }
 
     /// 让主机做一个改动（回的是改完以后的整份）；出错弹一条不自动消失的通知，再读一遍。
@@ -104,7 +117,7 @@ impl NotifyPage {
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match got {
-                    Ok(board) => this.board = Some(Ok(board)),
+                    Ok(board) => this.changed(board),
                     Err(err) => {
                         log::warn!("通知渠道：{method}：{err:#}");
                         let note = fr_ui::failure::from_text(&format!("{err:#}"));
@@ -137,7 +150,7 @@ impl NotifyPage {
                 this.busy = false;
                 match got {
                     Ok(board) => {
-                        this.board = Some(Ok(board));
+                        this.changed(board);
                         this.sent = Some(id);
                     }
                     Err(err) => {

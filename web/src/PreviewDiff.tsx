@@ -13,7 +13,7 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { markdownFile } from "./md";
 import { askFind, MAX_HITS, PreviewView, useSearch } from "./PreviewView";
-import { connection, tick } from "./state";
+import { connection, generation, tick } from "./state";
 import { reason, type MenuEntry } from "./ui";
 import "./previewDiff.css";
 
@@ -186,7 +186,7 @@ export function useFace(ask: Ask | null, file: FileView | null | undefined, vers
     return () => {
       gone = true;
     };
-  }, [on, key, version, turn]);
+  }, [on, key, version, turn, generation.value]);
   if (!by) return null;
   const now = got?.key === key ? got : null;
   const text = now?.layout?.text?.files[0];

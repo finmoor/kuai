@@ -79,16 +79,16 @@ impl Preset {
         self.wrap(&self.command)
     }
 
-    /// 「继续上次的对话」运行的命令（同 [`Self::run`] 加了前面那一段）：填了的照填的，空着的照程序表得出
-    /// （[`default_resume`]）。这个预设没有是 None。
-    pub fn run_resume(&self) -> Option<String> {
-        self.resume_command().map(|resume| self.wrap(&resume))
+    /// 「继续上次的对话」在主机 `host` 上运行的命令（同 [`Self::run`] 加了前面那一段）：填了的照填的，空着的照
+    /// 那台上的程序表得出（[`default_resume`]）。这个预设没有是 None。
+    pub fn run_resume(&self, host: &str) -> Option<String> {
+        self.resume_command(host).map(|resume| self.wrap(&resume))
     }
 
     /// 「继续上次的对话」的命令，不带前面那一段：界面上显示它。
-    pub fn resume_command(&self) -> Option<String> {
+    pub fn resume_command(&self, host: &str) -> Option<String> {
         match self.resume.trim() {
-            "" => default_resume(self.program()?, &self.command),
+            "" => default_resume(self.program()?.on(host)?, &self.command),
             resume => Some(resume.to_string()),
         }
     }
@@ -115,20 +115,16 @@ impl Preset {
         builtin_of(&self.id).is_some()
     }
 
-    /// 开成对话的话是哪家（有 agent 实现的，见 [`Program::talks`]）；别的只能开终端。
-    pub fn chat_program(&self) -> Option<Program> {
-        self.program().filter(|program| program.talks())
+    /// 在主机 `host` 上开成对话的话是哪家（有 agent 实现的，见 [`Program::talks_on`]）；别的只能开终端。
+    pub fn chat_program(&self, host: &str) -> Option<Program> {
+        self.program().filter(|program| program.talks_on(host))
     }
 
     /// 弹层、按钮上写的程序名：开成对话时内置的那几家写程序的名字（Kuai 驱动的会话不叫「Claude Code」），
     /// 自己起了名字的照写预设名。
     pub fn shown_name(&self, chat: bool) -> String {
-        let builtin = || {
-            builtins()
-                .iter()
-                .any(|own| own.id == self.id && own.name == self.name)
-        };
-        match self.chat_program() {
+        let builtin = || builtin_of(&self.id).is_some_and(|own| own.name == self.name);
+        match self.program().filter(|program| program.talks()) {
             Some(program) if chat && builtin() => program.label().to_string(),
             _ => self.name.clone(),
         }
@@ -177,9 +173,10 @@ impl Place {
     }
 }
 
-/// 内置的预设：程序表里有内置预设的那几家，按表的先后（[`crate::program::Spec::preset`]）。
-pub fn builtins() -> Vec<Preset> {
-    Program::all().filter_map(builtin_preset).collect()
+/// 主机 `host` 上内置的预设：程序表里、那台的插件带来的有内置预设的那几家，按表的先后
+/// （[`crate::program::Spec::preset`]）。
+pub fn builtins(host: &str) -> Vec<Preset> {
+    Program::all_on(host).filter_map(builtin_preset).collect()
 }
 
 /// 程序表里这家的内置预设；没有内置预设的是 None。
@@ -201,41 +198,48 @@ fn builtin_preset(program: Program) -> Option<Preset> {
     })
 }
 
-/// 编号是 `id` 的内置预设；不是内置的是 None。
+/// 编号是 `id` 的内置预设；哪台主机上都不是内置的是 None。
 pub fn builtin_of(id: &str) -> Option<Preset> {
     (Program::all().find(|program| program.id == id)).and_then(builtin_preset)
 }
 
-/// 存着的内置预设（只有 id 和「显示」），带来它的插件停用、卸掉了：不列出来，存着，插件回来时照旧。
-fn absent(preset: &Preset) -> bool {
-    preset.command.is_empty() && !preset.builtin()
+/// 同 [`builtin_of`]，只算主机 `host` 上的。
+pub fn builtin_on(host: &str, id: &str) -> Option<Preset> {
+    (Program::all_on(host).find(|program| program.id == id)).and_then(builtin_preset)
 }
 
-/// 主机上存的预设 `saved`（没改过是 None）加上内置的，就是界面上列的。
+/// 存着的内置预设（只有 id 和「显示」），带来它的插件不在主机 `host` 上、停用、卸掉了：不列出来，存着，插件
+/// 回来时照旧。
+fn absent(host: &str, preset: &Preset) -> bool {
+    preset.command.is_empty() && builtin_on(host, &preset.id).is_none()
+}
+
+/// 主机 `host` 上存的预设 `saved`（没改过是 None）加上内置的，就是界面上列的。
 ///
 /// 内置预设始终都在：内容照程序表（存的只有 id 和「显示」，命令那些空着），位置、「显示」照存的；
-/// 程序表里新增的插在表里它前面那个内置预设后面，默认显示。各台主机因此一样，不会因为存得早而少几个。
+/// 程序表里新增的插在表里它前面那个内置预设后面，默认显示。各台主机因此一样，不会因为存得早而少几个；
+/// 插件带来的只列在装着它的那台上。
 ///
 /// 2.18 以前内置预设能改、能删，存的是整条（命令不空）。那样的一份：改过的变成自己加的预设（id 是
 /// `custom-` 加原来的 id，内容不变），内置的那个关掉「显示」，免得出现两个同名的；删掉的加回来，关着。
-pub fn arrange(saved: Option<&[Preset]>) -> Vec<Preset> {
+pub fn arrange(host: &str, saved: Option<&[Preset]>) -> Vec<Preset> {
     let Some(saved) = saved else {
-        return builtins();
+        return builtins(host);
     };
     let old = !saved
         .iter()
         .any(|preset| preset.command.is_empty() && preset.builtin());
-    let mut list = complete(saved, old);
-    list.retain(|preset| !absent(preset));
+    let mut list = complete(host, saved, old);
+    list.retain(|preset| !absent(host, preset));
     list
 }
 
 /// `saved` 加上内置的，[`absent`] 的留着。`old`：是 2.18 以前存的一份（见 [`arrange`]）；不是的，内置预设的内容一律照程序表
 /// （给的不算），漏了的补上、照常显示。
-fn complete(saved: &[Preset], old: bool) -> Vec<Preset> {
+fn complete(host: &str, saved: &[Preset], old: bool) -> Vec<Preset> {
     let mut list: Vec<Preset> = Vec::with_capacity(saved.len() + 4);
     for preset in saved {
-        let Some(mut builtin) = builtin_of(&preset.id) else {
+        let Some(mut builtin) = builtin_on(host, &preset.id) else {
             list.push(preset.clone());
             continue;
         };
@@ -261,7 +265,7 @@ fn complete(saved: &[Preset], old: bool) -> Vec<Preset> {
         }
         list.push(builtin);
     }
-    let all = builtins();
+    let all = builtins(host);
     for (order, mut builtin) in all.iter().cloned().enumerate() {
         if list.iter().any(|preset| preset.id == builtin.id) {
             continue;
@@ -278,13 +282,13 @@ fn complete(saved: &[Preset], old: bool) -> Vec<Preset> {
     list
 }
 
-/// [`arrange`] 反过来：界面上列的 `list` 存进主机的写法。内置的只存 id 和「显示」；和内置的全部一样
-/// （一个没加、都显示、先后没动）就不存，是 None。`before`：原来存着的，里面没列出来的（[`absent`]）
+/// [`arrange`] 反过来：界面上列的 `list` 存进主机 `host` 的写法。内置的只存 id 和「显示」；和内置的全部
+/// 一样（一个没加、都显示、先后没动）就不存，是 None。`before`：原来存着的，里面没列出来的（[`absent`]）
 /// 接着存在它前面那个后面。
-pub fn stored(list: &[Preset], before: &[Preset]) -> Option<Vec<Preset>> {
-    let mut list = complete(list, false);
+pub fn stored(host: &str, list: &[Preset], before: &[Preset]) -> Option<Vec<Preset>> {
+    let mut list = complete(host, list, false);
     for (order, gone) in before.iter().enumerate() {
-        if !absent(gone) || list.iter().any(|preset| preset.id == gone.id) {
+        if !absent(host, gone) || list.iter().any(|preset| preset.id == gone.id) {
             continue;
         }
         let at = (before[..order].iter().rev())
@@ -292,7 +296,7 @@ pub fn stored(list: &[Preset], before: &[Preset]) -> Option<Vec<Preset>> {
             .map_or(0, |at| at + 1);
         list.insert(at, gone.clone());
     }
-    if list == builtins() {
+    if list == builtins(host) {
         return None;
     }
     Some(
@@ -325,12 +329,13 @@ pub fn program_of(command: &str) -> String {
         .unwrap_or_default()
 }
 
-/// 接着 `program`（`claude` 这样）的会话 `id` 运行的命令：`command` 是平时启动它的命令，里面原来的
+/// 在主机 `host` 上接着 `program`（`claude` 这样）的会话 `id` 运行的命令：`command` 是平时启动它的命令，里面原来的
 /// 「继续」参数、写着的第一句话先去掉（[`without_resume`]、[`without_first`]），照程序表的
 /// [`crate::program::Resume`] 加上会话号。程序表里没写的是 None。归档的「继续」、定时任务的「继续对话」、
 /// 休眠的终端恢复都用它。
-pub fn resume_command(program: &str, command: &str, id: &str) -> Option<String> {
-    let resume = Program::by_bin(program)?.spec().term.resume.as_ref()?;
+pub fn resume_command(host: &str, program: &str, command: &str, id: &str) -> Option<String> {
+    let program = Program::by_bin(program)?.on(host)?;
+    let resume = program.spec().term.resume.as_ref()?;
     let command = without_resume(program, command.trim());
     let command = without_first(program, command.trim());
     let command = command.trim();
@@ -350,8 +355,8 @@ pub fn resume_command(program: &str, command: &str, id: &str) -> Option<String> 
 
 /// 去掉命令里原来的「继续」参数（`claude -c`、`codex resume --last`、`--session <会话号>` 这些，见
 /// [`crate::program::Resume`]）：继续时换成指名会话号的。别的参数、写法原样留着。
-pub fn without_resume(program: &str, command: &str) -> String {
-    let Some(resume) = Program::by_bin(program).and_then(|p| p.spec().term.resume.as_ref()) else {
+pub fn without_resume(program: Program, command: &str) -> String {
+    let Some(resume) = program.spec().term.resume.as_ref() else {
         return command.to_string();
     };
     let words = crate::task::word_spans(command);
@@ -411,8 +416,8 @@ pub fn without_resume(program: &str, command: &str) -> String {
 /// 去掉命令里写着的第一句话（`claude "看看改动"`、`opencode --prompt …`）：开头已经说过，继续时不再说一遍。
 /// 直接写在后面的（[`PromptArg::Dashes`]）只认拿得准的：`--` 后面的；紧跟程序、写在最后的一句（带空白、
 /// 不是英文），又不是前一个参数的值。
-pub fn without_first(program: &str, command: &str) -> String {
-    let Some(args) = Program::by_bin(program).and_then(Program::args) else {
+pub fn without_first(program: Program, command: &str) -> String {
+    let Some(args) = program.args() else {
         return command.to_string();
     };
     let words = crate::task::word_spans(command);
@@ -466,7 +471,7 @@ pub fn without_first(program: &str, command: &str) -> String {
 /// 直接给命令开的会话（`kuai session new -- claude …`）恢复、重启时照哪条命令开：写着的第一句话去掉
 /// （[`without_first`]）。分不清去干净了没有的（`codex login`、`codex --search "fix it"`）只留下程序，它要写着
 /// 路径；没写路径的是 None，照这个程序的预设。
-pub fn reopen_command(program: &str, command: &str) -> Option<String> {
+pub fn reopen_command(program: Program, command: &str) -> Option<String> {
     let command = without_first(program, command);
     let words = crate::task::word_spans(&command);
     let (_, end) = crate::task::program_span(&command)?;
@@ -502,9 +507,18 @@ pub fn started_with(all: &[Preset], name: &str, command: &str) -> Option<(String
         })
 }
 
-/// 主机上现在的预设：存的加上内置的（[`arrange`]）。
-pub fn resolved(store: &crate::store::Store) -> Vec<Preset> {
-    arrange(store.presets.as_deref())
+/// 主机 `host`（它的标识；kuaid 自己用空的）上现在的预设：存的加上内置的（[`arrange`]）。
+pub fn resolved(host: &str, store: &crate::store::Store) -> Vec<Preset> {
+    arrange(host, store.presets.as_deref())
+}
+
+/// 改过预设以后「默认运行」指着谁：`now` 指着的没了，改回只开 shell。原来就没列出来的 `was`（带来它的插件停用着）
+/// 留着，插件回来时照旧。
+pub fn settle_default(before: &[Preset], after: &[Preset], was: &str, now: &mut String) {
+    let listed = |list: &[Preset], id: &str| list.iter().any(|preset| preset.id == id);
+    if !listed(after, now) && (now != was || listed(before, was)) {
+        now.clear();
+    }
 }
 
 /// 存之前查一遍：名称、命令不能空着（菜单里成了没名字、点了只开 shell 的一项）；配置目录要是绝对路径
@@ -533,15 +547,15 @@ pub fn knot(line: &str, resume: Option<&str>, windows: bool) -> Option<(String, 
 }
 
 /// 选了运行环境的，两条命令放不放得进去（[`knot`]）；在后台运行的不经终端，也不经运行环境。各端存之前查一遍，
-/// 返回原因。
-pub fn check_runner(preset: &Preset, windows: bool) -> Result<(), String> {
+/// 返回原因。`host`、`windows`：预设在哪台主机上，它是不是 Windows。
+pub fn check_runner(preset: &Preset, host: &str, windows: bool) -> Result<(), String> {
     if runners::chosen(None, preset.runner.as_ref()).is_none() {
         return Ok(());
     }
     if preset.background {
         return Err(tr("在后台运行的命令只能在主机上运行。").to_string());
     }
-    match knot(&preset.run(), preset.run_resume().as_deref(), windows) {
+    match knot(&preset.run(), preset.run_resume(host).as_deref(), windows) {
         Some((whose, knot)) => Err(knot.refused(&whose)),
         None => Ok(()),
     }
@@ -574,7 +588,7 @@ pub fn default_resume(program: Program, command: &str) -> Option<String> {
         return None;
     }
     let extra = extra.join(" ");
-    let command = without_resume(program.bin(), command.trim());
+    let command = without_resume(program, command.trim());
     let command = command.trim();
     let sub = program
         .spec()
@@ -751,24 +765,30 @@ mod tests {
     fn 继续命令_环境变量和带引号的路径不拆开_原来的继续参数换掉() {
         let id = "0199a2b3-c4d5";
         assert_eq!(
-            resume_command("codex", "CODEX_HOME=~/.codex2 codex --no-alt-screen", id).unwrap(),
+            resume_command(
+                "",
+                "codex",
+                "CODEX_HOME=~/.codex2 codex --no-alt-screen",
+                id
+            )
+            .unwrap(),
             format!("CODEX_HOME=~/.codex2 codex resume {id} --no-alt-screen")
         );
         assert_eq!(
-            resume_command("codex", r#""C:\Program Files\codex.cmd" -m gpt"#, id).unwrap(),
+            resume_command("", "codex", r#""C:\Program Files\codex.cmd" -m gpt"#, id).unwrap(),
             format!(r#""C:\Program Files\codex.cmd" resume {id} -m gpt"#)
         );
         // 预设里本来带着继续参数：换成这个会话号，不叠加
         assert_eq!(
-            resume_command("codex", "codex resume --last --no-alt-screen", id).unwrap(),
+            resume_command("", "codex", "codex resume --last --no-alt-screen", id).unwrap(),
             format!("codex resume {id} --no-alt-screen")
         );
         assert_eq!(
-            resume_command("claude", "claude -c --model opus", id).unwrap(),
+            resume_command("", "claude", "claude -c --model opus", id).unwrap(),
             format!("claude --model opus --resume {id}")
         );
         assert_eq!(
-            resume_command("opencode", "opencode --session abc", id).unwrap(),
+            resume_command("", "opencode", "opencode --session abc", id).unwrap(),
             format!("opencode --session {id}")
         );
     }
@@ -776,7 +796,8 @@ mod tests {
     #[test]
     fn 继续时不再说一遍命令里写着的第一句话() {
         let id = "0199a2b3-c4d5";
-        let claude = |rest: &str| resume_command("claude", &format!("claude{rest}"), id).unwrap();
+        let claude =
+            |rest: &str| resume_command("", "claude", &format!("claude{rest}"), id).unwrap();
         let bare = format!("claude --resume {id}");
         for said in [
             r#" "修 登录的 bug""#,
@@ -804,23 +825,23 @@ mod tests {
             assert_eq!(claude(kept), format!("claude{kept} --resume {id}"));
         }
         assert_eq!(
-            resume_command("codex", r#"codex --no-alt-screen "fix it""#, id).unwrap(),
+            resume_command("", "codex", r#"codex --no-alt-screen "fix it""#, id).unwrap(),
             format!(r#"codex resume {id} --no-alt-screen "fix it""#),
             "不知道前一个参数带不带值的留着"
         );
         assert_eq!(
-            resume_command("opencode", r#"opencode ./web --prompt "看 看""#, id).unwrap(),
+            resume_command("", "opencode", r#"opencode ./web --prompt "看 看""#, id).unwrap(),
             format!("opencode ./web --session {id}")
         );
         assert_eq!(
-            resume_command("opencode", r#"opencode --prompt="看 看" ./web"#, id).unwrap(),
+            resume_command("", "opencode", r#"opencode --prompt="看 看" ./web"#, id).unwrap(),
             format!("opencode ./web --session {id}")
         );
     }
 
     #[test]
     fn 直接给命令开的_照什么命令恢复() {
-        let claude = |command: &str| reopen_command("claude", command);
+        let claude = |command: &str| reopen_command(Program::CLAUDE, command);
         for kept in [
             "claude",
             "CLAUDE_CONFIG_DIR=~/b claude --model opus --verbose",
@@ -843,7 +864,7 @@ mod tests {
         }
         let pathed = claude(r#""C:/my bin/claude.exe" fake-claude --settings a.json"#);
         assert_eq!(pathed.as_deref(), Some(r#""C:/my bin/claude.exe""#));
-        assert_eq!(reopen_command("codex", "codex login"), None);
+        assert_eq!(reopen_command(Program::CODEX, "codex login"), None);
     }
 
     fn preset(id: &str, name: &str, command: &str) -> Preset {
@@ -917,7 +938,7 @@ mod tests {
             "CLAUDE_CONFIG_DIR=~/.claude-work claude --verbose"
         );
         assert_eq!(
-            second.run_resume().unwrap(),
+            second.run_resume("").unwrap(),
             "CLAUDE_CONFIG_DIR=~/.claude-work claude --verbose -c"
         );
         assert_eq!(second.chat_command(), second.run());
@@ -930,15 +951,15 @@ mod tests {
         // 包装脚本：认不出，指定了才是 Claude Code
         let mut wrapped = preset("custom-2", "Claude Work", "claude-work");
         assert_eq!(wrapped.program(), None);
-        assert_eq!(wrapped.chat_program(), None);
+        assert_eq!(wrapped.chat_program(""), None);
         assert_eq!(
-            (wrapped.run(), wrapped.run_resume()),
+            (wrapped.run(), wrapped.run_resume("")),
             ("claude-work".into(), None)
         );
         wrapped.program = "claude".into();
         wrapped.home = r"C:\Users\a b\.claude-work".into();
         assert_eq!(wrapped.program(), Some(Program::CLAUDE));
-        assert_eq!(wrapped.chat_program(), Some(Program::CLAUDE));
+        assert_eq!(wrapped.chat_program(""), Some(Program::CLAUDE));
         let run = wrapped.run();
         assert_eq!(
             run,
@@ -957,14 +978,14 @@ mod tests {
             )]
         );
         assert_eq!(
-            wrapped.run_resume().unwrap(),
+            wrapped.run_resume("").unwrap(),
             r#"KUAI_PROGRAM=claude CLAUDE_CONFIG_DIR="C:\Users\a b\.claude-work" claude-work -c"#
         );
         // 填了「继续」的照填的
         wrapped.resume = "claude-work --continue".into();
         assert!(
             wrapped
-                .run_resume()
+                .run_resume("")
                 .unwrap()
                 .ends_with(" claude-work --continue")
         );
@@ -977,14 +998,14 @@ mod tests {
             r#"KUAI_PROGRAM=codex CODEX_HOME="$HOME/my codex" cx-team --no-alt-screen"#
         );
         assert_eq!(
-            team.resume_command().unwrap(),
+            team.resume_command("").unwrap(),
             "cx-team resume --last --no-alt-screen"
         );
         // 没有配置目录变量的程序：填了也不带
         let mut open = preset("custom-4", "OpenCode", "opencode");
         open.home = "~/x".into();
         assert_eq!((open.home_env(), open.run()), (None, "opencode".into()));
-        assert_eq!(open.resume_command().unwrap(), "opencode -c");
+        assert_eq!(open.resume_command("").unwrap(), "opencode -c");
         // 指定「无」：认得出的命令也只当命令运行
         let mut plain = preset("custom-5", "claude", "claude");
         plain.program = "none".into();
@@ -993,7 +1014,7 @@ mod tests {
         assert_eq!(plain.run(), "KUAI_PROGRAM=none claude");
         assert_eq!(Program::of_command(&plain.run()), None);
         assert_eq!(program_of(&plain.run()), "claude");
-        assert_eq!(plain.run_resume(), None);
+        assert_eq!(plain.run_resume(""), None);
         // 不认得的编号（更新的版本加的）：按命令认
         plain.program = "future-tool".into();
         assert_eq!(plain.program(), Some(Program::CLAUDE));
@@ -1034,10 +1055,11 @@ mod tests {
 
     #[test]
     fn 内置预设始终都在_存的只有显示和位置() {
-        let all = builtins();
+        let all = builtins("");
         assert!(all.iter().all(Preset::builtin) && all.len() >= 7);
-        assert_eq!(arrange(None), all);
-        let stored = |list: &[Preset]| stored(list, &[]);
+        assert_eq!(arrange("", None), all);
+        let stored = |list: &[Preset]| stored("", list, &[]);
+        let arrange = |saved: Option<&[Preset]>| arrange("", saved);
         assert_eq!(stored(&all), None);
         // 关一个、挪一个、加一个
         let mut list = all.clone();
@@ -1080,6 +1102,9 @@ mod tests {
             };
             crate::program::hosted("host-preset", &hosted);
         };
+        let builtins = || builtins("host-preset");
+        let stored = |list: &[Preset], before: &[Preset]| stored("host-preset", list, before);
+        let arrange = |saved: Option<&[Preset]>| arrange("host-preset", saved);
         tell(std::slice::from_ref(&pi));
         let mut list = builtins();
         let at = list.iter().position(|p| p.id == pi.id).unwrap();
@@ -1100,6 +1125,18 @@ mod tests {
         assert_eq!(stored(&saved, &[]).unwrap(), saved);
         // 恢复成内置的样子就都不存
         assert_eq!(stored(&builtins(), &[]), None);
+        // 没有这个插件的主机上不列
+        assert!(super::builtins("elsewhere").iter().all(|p| p.id != pi.id));
+        // 「默认运行」指着它：改别的时留着；指着的刚删掉、改成别的不在的，改回只开 shell
+        let settled = |before: &[Preset], after: &[Preset], was: &str, now: &str| {
+            let mut now = now.to_string();
+            settle_default(before, after, was, &mut now);
+            now
+        };
+        assert_eq!(settled(&fewer, &fewer, &pi.id, &pi.id), pi.id);
+        assert_eq!(settled(&fewer, &fewer[1..], &fewer[0].id, &fewer[0].id), "");
+        assert_eq!(settled(&fewer, &fewer, &pi.id, "claude"), "claude");
+        assert_eq!(settled(&fewer, &fewer, "claude", &pi.id), "");
         tell(&[pi]);
         list[0].shown = false;
         assert_eq!(arrange(Some(&after)), list);
@@ -1107,7 +1144,9 @@ mod tests {
 
     #[test]
     fn 以前存的整条内置预设_改过的变成自己的_删掉的加回来关着() {
-        let all = builtins();
+        let all = builtins("");
+        let stored = |list: &[Preset], before: &[Preset]| stored("", list, before);
+        let arrange = |saved: Option<&[Preset]>| arrange("", saved);
         // 以前的一份：Claude Code 改了命令、Codex 原样但关着、别的删了，另有一个自己加的
         let mut claude = all[0].clone();
         claude.command = "claude --dangerously-skip-permissions".into();
@@ -1286,15 +1325,15 @@ mod tests {
 
     #[test]
     fn 有_agent_实现的才开成对话() {
-        let all = builtins();
+        let all = builtins("");
         for id in ["claude", "codex", "opencode"] {
             let preset = all.iter().find(|p| p.id == id).unwrap();
-            assert_eq!(preset.chat_program().map(|program| program.id), Some(id));
+            assert_eq!(preset.chat_program("").map(|program| program.id), Some(id));
             assert_eq!(preset.chat_command(), preset.run());
         }
         for id in ["agy", "qwen", "kimi", "copilot"] {
             let preset = all.iter().find(|p| p.id == id).unwrap();
-            assert_eq!(preset.chat_program(), None, "{id}");
+            assert_eq!(preset.chat_program(""), None, "{id}");
             assert!(preset.program().is_some(), "{id}");
         }
     }
@@ -1344,7 +1383,11 @@ mod tests {
             ("agy", "agy --conversation=abc -c", "agy"),
         ];
         for (program, command, want) in cases {
-            assert_eq!(without_resume(program, command), want, "{command}");
+            assert_eq!(
+                without_resume(Program::by_bin(program).unwrap(), command),
+                want,
+                "{command}"
+            );
         }
     }
 }

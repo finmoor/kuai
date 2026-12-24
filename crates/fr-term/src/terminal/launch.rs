@@ -33,8 +33,9 @@ pub fn terminal_launch(
         (false, false) => format!("{root}/{dir}"),
     };
     let Some(server) = &entry.server else {
-        let preferred = app.read(cx).settings.terminal_shell.clone();
-        let mut shells = local_shells();
+        let state = app.read(cx);
+        let preferred = state.settings.terminal_shell.clone();
+        let mut shells = local_shells(state.machine_id(fr_ui::machines::LOCAL));
         let at = shells
             .iter()
             .position(|shell| shell.id == preferred)

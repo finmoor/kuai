@@ -910,9 +910,13 @@ fn command_line(words: &[String], windows: bool) -> String {
     words.iter().map(quote).collect::<Vec<_>>().join(" ")
 }
 
-/// 预设：照编号或名称找。
-pub fn find_preset(store: &fr_core::store::Store, query: &str) -> Result<fr_core::preset::Preset> {
-    let presets = fr_core::preset::resolved(store);
+/// 主机 `host` 上的预设：照编号或名称找。
+pub fn find_preset(
+    host: &str,
+    store: &fr_core::store::Store,
+    query: &str,
+) -> Result<fr_core::preset::Preset> {
+    let presets = fr_core::preset::resolved(host, store);
     out::resolve(&presets, query, trc("对象", "预设"), |preset| {
         (&preset.id, &preset.name)
     })
@@ -960,8 +964,8 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
                 }
                 true => store.preset_default.as_str(),
             };
-            let preset = find_preset(&store, query)?;
-            let launch = preset_launch(&preset, &args)?;
+            let preset = find_preset(&client.hello.machine, &store, query)?;
+            let launch = preset_launch(&client.hello.machine, &preset, &args)?;
             let start = SessionStart {
                 command: launch.command.clone(),
                 ..SessionStart::of(&preset)
@@ -1047,15 +1051,19 @@ fn typed(command: String) -> Launch {
     }
 }
 
-/// 预设开成终端的命令：`--model`、`--effort` 照程序的参数表加（和各端新建会话选「终端」一样）。
-fn preset_launch(preset: &fr_core::preset::Preset, args: &SessionNew) -> Result<Launch> {
+/// 主机 `host` 上的预设开成终端的命令：`--model`、`--effort` 照程序的参数表加（和各端新建会话选「终端」一样）。
+fn preset_launch(
+    host: &str,
+    preset: &fr_core::preset::Preset,
+    args: &SessionNew,
+) -> Result<Launch> {
     let command = preset.run();
     let model = args.model.as_deref().unwrap_or_default();
     let effort = args.effort.as_deref().unwrap_or_default();
     if model.is_empty() && effort.is_empty() {
         return Ok(typed(command));
     }
-    let program = Program::with_args(&command).filter(|program| program.term_model());
+    let program = Program::with_args_on(host, &command).filter(|program| program.term_model());
     let Some(program) = program else {
         return Err(out::usage(tf!(
             "预设「{name}」开成终端时无法指定模型",
@@ -1110,7 +1118,7 @@ fn shell_words(client: &mut Client, wanted: Option<&str>) -> Result<Vec<String>>
             shell = wanted
         )));
     }
-    let args = fr_core::task::Shell::of_program(wanted)
+    let args = fr_core::task::Shell::of_program(&client.hello.machine, wanted)
         .map(|shell| shell.def().args.clone())
         .unwrap_or_default();
     Ok(std::iter::once(wanted.to_string()).chain(args).collect())
@@ -1384,16 +1392,17 @@ fn resolve_program(
     query: &str,
 ) -> Result<(Program, String, Option<fr_core::runners::Picked>)> {
     let store = client.store()?;
-    let known = (fr_core::preset::resolved(&store).iter())
+    let host = client.hello.machine.as_str();
+    let known = (fr_core::preset::resolved(host, &store).iter())
         .any(|preset| preset.id == query || preset.name.to_lowercase() == query.to_lowercase());
     if !known {
         let program = Program::by_id(&query.to_lowercase())
-            .filter(|program| program.talks())
+            .filter(|program| program.talks_on(host))
             .ok_or_else(|| out::usage(tf!("未找到程序或预设：{name}", name = query)))?;
         return Ok((program, String::new(), None));
     }
-    let preset = find_preset(&store, query)?;
-    let program = preset.chat_program().ok_or_else(|| {
+    let preset = find_preset(host, &store, query)?;
+    let program = preset.chat_program(host).ok_or_else(|| {
         out::usage(tf!(
             "预设「{name}」运行的程序不能开成对话",
             name = preset.name.as_str()

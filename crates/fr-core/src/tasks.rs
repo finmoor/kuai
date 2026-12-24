@@ -530,6 +530,9 @@ pub struct Run {
     /// `Screen::summary_text`、`note_last`）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last: String,
+    /// `last` 是 AI 助手的回复（开头的符号去掉了）：只换成它新的回复
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replied: bool,
     /// 用了多久（秒）：程序停下输出时记下，从开始到屏幕最后一次变化；停下后一分钟之内、没人在终端
     /// 里按过回车又有了输出的，先清掉，再停下时重记（见 kuaid 的 `settle`）。会话结束时还没记的，
     /// 记到结束

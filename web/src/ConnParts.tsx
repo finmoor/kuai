@@ -7,7 +7,7 @@ import { conn_checks, conn_report, server_target } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { failure, link, openOn, reconnect, via, type Hello } from "./state";
-import { Check, Dialog, reason } from "./ui";
+import { Check, copyText, Dialog, reason } from "./ui";
 
 interface CheckRow {
   name: string;
@@ -34,7 +34,7 @@ export interface Owner {
   name: string | null;
 }
 
-export const copy = (text: string) => void navigator.clipboard?.writeText(text);
+export const copy = (text: string) => void copyText(text);
 
 /** 一格：上面是名字（右边可以带个小按钮、一句话），下面是填的地方（同电脑版 host_form `field`）。 */
 export function Field(props: { label: string; aside?: ComponentChildren; class?: string; children: ComponentChildren }) {

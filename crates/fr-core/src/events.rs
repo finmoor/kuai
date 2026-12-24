@@ -146,11 +146,15 @@ impl Items {
     }
 
     /// 会话主题里顺带推的「主机上另有的 AI 程序、哪些程序能开成对话」（种类 `programs`，主机上的插件
-    /// 变了就推）：记进程序表（[`crate::program::hosted`]）。
-    pub fn note_programs(&self) {
+    /// 变了就推）：记进程序表（[`crate::program::hosted`]）。`machine`：这条连接连的是哪台（握手时说的），
+    /// `here`：直接连着的那台（[`crate::program::hosted_here`]）。
+    pub fn note_programs(&self, machine: &str, here: bool) {
         let listed = self.list::<crate::program::Hosted>("programs");
         for hosted in listed.iter().flatten() {
-            crate::program::hosted(&hosted.machine, hosted);
+            match here {
+                true => crate::program::hosted_here(machine, hosted),
+                false => crate::program::hosted(machine, hosted),
+            }
         }
     }
 

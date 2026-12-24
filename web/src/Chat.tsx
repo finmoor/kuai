@@ -22,7 +22,7 @@ import { chatFill, removeNotes } from "./gitNotes";
 import { ContextChip, ModeChip, ModelChip } from "./chatPick";
 import { useKey } from "./keys";
 import { chatAttach, chatFinds } from "./sessionMenu";
-import { chatAppend, draftOf, joined, keepDraft } from "./chatDrafts";
+import { ahead, chatAppend, chatReturn, draftOf, joined, keepDraft, returnDraft } from "./chatDrafts";
 import { useLinkWeb } from "./links";
 import { commandItems, commandsAt, messageItems, runCommand, slashed } from "./pluginCommands";
 import { TokenMenuView, useTokenMenu } from "./tokenMenu";
@@ -30,7 +30,7 @@ import { HANDOFF_SIZE, canHandOff, handoffItems } from "./handoff";
 import { resetLabel } from "./Shell";
 import { swapProvider } from "./plugins";
 import { showTerminal } from "./termPrefs";
-import { call, connection, generation, go, handshake, machine } from "./state";
+import { call, connection, generation, go, handshake, machine, rowOf } from "./state";
 import { attempt, confirm, fail, menu, Popup, reason, type MenuEntry } from "./ui";
 
 /** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算；`inside`：在哪种运行环境里。 */
@@ -384,10 +384,13 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
             bump();
           }}
           onDelivered={() => {
+            if (alive()) chat.pending_sent();
             if (sentNotes.current) removeNotes(sentNotes.current.repo, sentNotes.current.ids);
             sentNotes.current = null;
           }}
           onFailed={() => {
+            if (alive()) chat.set_pending(undefined);
+            bump();
             noted.current = noted.current ?? sentNotes.current;
             sentNotes.current = null;
           }}
@@ -700,11 +703,18 @@ function Composer(props: {
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
 
-  // 撤回的那句放回来
+  // 没发成的、撤回的那句放回来
+  const putBack = (back: string, files: Draft[]) => {
+    setText((now) => ahead(now, back));
+    setImages((now) => [...files, ...now]);
+  };
+  useEffect(() => {
+    chatReturn.set(session, putBack);
+    return () => void chatReturn.delete(session);
+  }, [session]);
   useEffect(() => {
     if (!props.draft) return;
-    setText((now) => (now.trim() ? `${props.draft!.text}\n${now}` : props.draft!.text));
-    setImages((now) => [...props.draft!.images, ...now]);
+    putBack(props.draft.text, props.draft.images);
     props.onDraftTaken();
     area.current?.focus();
   }, [props.draft]);
@@ -743,6 +753,8 @@ function Composer(props: {
       if (event.ctrlKey || event.metaKey || event.altKey || event.key.length !== 1 || event.isComposing) return;
       const now = document.activeElement as HTMLElement | null;
       if (now && now !== document.body && (now.closest("input,textarea,select,[contenteditable],.term,.dim,.pop") || !now.closest(".chat"))) return;
+      // 停在按钮上按空格是按它
+      if (event.key === " " && now?.closest("button,a,[role=button],[role=checkbox]")) return;
       if (document.querySelector(".dim")) return;
       area.current?.focus();
     };
@@ -795,7 +807,7 @@ function Composer(props: {
     if (option === null) area.current?.focus();
   };
   const answer = async (choice: ChoiceView | null, message: string, answers: string[][], used: string) => {
-    if (!ask || answering) return;
+    if (!ask || answering || early()) return;
     if (choice?.lasting) {
       const ok = await confirm({ title: choice.lasting.title, body: choice.lasting.body, action: choice.lasting.action });
       if (!ok) return;
@@ -806,15 +818,15 @@ function Composer(props: {
     try {
       await call("chat.answer", { id: session, ask: ask.id, choice: choice?.id ?? "", message, answers });
     } catch (err) {
+      returnDraft(session, used, []);
       failed(tf("回答失败：{err}", { err: reason(err) }), err);
-      if (used) setText((now) => (now.trim() ? now : used));
     } finally {
       setAnswering(false);
     }
   };
   /** 提交提问的答案（同电脑版 `submit_answers`）：选了「其他」的、没有选项的用输入框里的字，几题时每行一个。 */
   const submitAnswers = () => {
-    if (ask?.kind.kind !== "question") return;
+    if (ask?.kind.kind !== "question" || early()) return;
     const questions = ask.kind.questions;
     const typed = text.trim();
     const wants = questions.map((question, index) => (question.options.length === 0 || (picked[index] ?? []).includes(null) ? index : -1)).filter((index) => index >= 0);
@@ -832,10 +844,15 @@ function Composer(props: {
   };
 
   const sending = useRef(false);
+  /** 正在做的插件命令：同一条不连着做两遍 */
+  const running = useRef(new Set<string>());
+  /** 附件传到哪了 */
+  const [uploading, setUploading] = useState<{ text: string; stop: () => void } | null>(null);
   const send = () => {
     const said = text.trim();
+    if (ask && early()) return;
     if (ask?.kind.kind === "question") return submitAnswers();
-    if ((!said && images.length === 0) || sending.current) return;
+    if (!said && images.length === 0) return;
     if (denies && ask) {
       const deny = (ask.kind as { deny: ChoiceView }).deny;
       void answer(deny, said, [], said);
@@ -844,37 +861,73 @@ function Composer(props: {
     // 插件的命令：不发给程序，做成了清掉这一条，没成的留着
     const command = said.startsWith("/") ? slashed(said, info.commands) : null;
     if (command) {
-      sending.current = true;
+      if (running.current.has(said)) return;
+      running.current.add(said);
       const clear = () => setText((now) => (now.trim() === said ? "" : now));
-      void runCommand(command, { kind: "input", session, text: command.text }, clear).finally(() => (sending.current = false));
+      void runCommand(command, { kind: "input", session, text: command.text }, clear).finally(() => running.current.delete(said));
       return;
     }
+    if (sending.current) return;
     const sent = images;
     sending.current = true;
     props.onSent(said);
+    setNotice("");
     setText("");
     setImages([]);
+    const cut = new AbortController();
     // 图片以外的附件先传上去，话后面接上路径（同电脑版）
-    prepare(sent, said, true)
-      .then((ready) => call("chat.send", { id: session, text: ready.text, images: ready.images }))
-      .then(() => props.onDelivered())
+    prepare(sent, said, true, (note) => setUploading({ text: note, stop: () => cut.abort() }), cut.signal)
+      .then((ready) => {
+        setUploading(null);
+        return call("chat.send", { id: session, text: ready.text, images: ready.images });
+      })
+      .then(() => {
+        props.onDelivered();
+        sent.forEach(dropDraft);
+      })
       .catch((err) => {
-        props.chat.set_pending(undefined);
+        // 先放回去，再说为什么
+        returnDraft(session, said, sent);
+        setUploading(null);
         props.onFailed();
-        // 放回去：等着的时候又写的字接在后面
-        setText((now) => (now.trim() ? `${said}\n${now}` : said));
-        setImages((now) => [...sent, ...now]);
-        failed(tf("发送失败：{err}", { err: reason(err) }), err);
+        if (!cut.signal.aborted) failed(tf("发送失败：{err}", { err: reason(err) }), err);
       })
       .finally(() => (sending.current = false));
   };
   const [notice, setNotice] = useState("");
   /** 上面那句换个提供方可能就行：多一个「更换提供方」 */
   const [swap, setSwap] = useState(false);
+  const here = useRef(true);
+  const dock = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    here.current = true;
+    // 右下角的提示、插件的进度挡着输入框时，让到它上面
+    const root = document.documentElement;
+    const box = dock.current!.querySelector(".comp")!;
+    const fit = () => {
+      const at = box.getBoundingClientRect();
+      const under = at.right > window.innerWidth - 336;
+      root.style.setProperty("--dock", under ? `${Math.round(window.innerHeight - at.top)}px` : "0px");
+    };
+    const watch = new ResizeObserver(fit);
+    watch.observe(box);
+    watch.observe(dock.current!.parentElement!);
+    return () => {
+      here.current = false;
+      watch.disconnect();
+      root.style.removeProperty("--dock");
+    };
+  }, []);
+  /** 写在输入框上面；已经切走了的弹提示，写明是哪个会话。 */
   const failed = (said: string, err: unknown) => {
+    if (!here.current) return fail(tf("{name}：{err}", { name: rowOf(session)?.title ?? session, err: said }));
     setNotice(said);
     setSwap(swappable(err));
   };
+  // 确认刚出现、刚收起的半秒里不收点击：那一下本来是要点原来在这里的「发送」「停止」「批准」
+  const came = useRef({ ask: ask?.id ?? "", at: -Infinity });
+  if (came.current.ask !== (ask?.id ?? "")) came.current = { ask: ask?.id ?? "", at: performance.now() };
+  const early = () => performance.now() - came.current.at < 500;
   // 换模型、权限模式：换个提供方可能就行的写在输入框上面，别的照旧弹提示
   const change = (what: object) =>
     void call("chat.set", { id: session, ...what }).catch((err) => {
@@ -903,7 +956,16 @@ function Composer(props: {
   const stopping = info.busy && !has;
   const compact = info.commands.some((command) => command.name === "compact" && !command.skill);
   return (
-    <div class="cdock">
+    <div class="cdock" ref={dock}>
+      {uploading && (
+        <div class="cnote up">
+          <i class="spin sm" />
+          <span>{uploading.text}</span>
+          <button class="btn sm" onClick={uploading.stop}>
+            {t("取消")}
+          </button>
+        </div>
+      )}
       {notice && (
         <div class="cnote">
           <Icon name="alert" />
@@ -1009,7 +1071,7 @@ function Composer(props: {
           <ModeChip modes={settings.modes} mode={settings.mode} unset={t("权限模式")} onPick={(id) => change({ mode: id })} />
           <ModelChip settings={settings} name={info.model} busy={live} onPick={change} />
           {stopping ? (
-            <button class="send stop" title={t("停止")} onClick={stop}>
+            <button class="send stop" title={t("停止")} onClick={() => !early() && stop()}>
               <i />
             </button>
           ) : (

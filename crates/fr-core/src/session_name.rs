@@ -7,7 +7,8 @@
 //! 自己的语言写「终端 N」（[`fallback`]）：列表推给所有客户端，不能带哪一种语言的字。
 
 use crate::i18n::tr;
-use crate::preset::{Preset, builtins, program_of};
+use crate::preset::{Preset, program_of};
+use crate::program::Program;
 use crate::protocol::{Archived, SessionStart, TermInfo, is_session_dir};
 use crate::schedule::Wall;
 use crate::task::TERM_KEY_SEPARATOR;
@@ -120,7 +121,7 @@ fn base(item: &Item, path: &str, presets: &[Preset]) -> Option<String> {
             .filter(|programs| {
                 crate::program::Program::of_names(programs.iter().map(String::as_str)).is_some()
             })
-            .and_then(|programs| program_start(programs, presets)),
+            .and_then(|programs| start_named(programs, presets)),
     };
     display_name(title, info.start.as_ref().or(program.as_ref()))
 }
@@ -286,7 +287,7 @@ pub fn archived(info: &Archived, presets: &[Preset]) -> String {
     }
     let start = info.start.clone().or_else(|| {
         (!info.program.is_empty())
-            .then(|| program_start(std::slice::from_ref(&info.program), presets))
+            .then(|| start_named(std::slice::from_ref(&info.program), presets))
             .flatten()
     });
     let path = split_key(&info.key).0;
@@ -299,21 +300,33 @@ pub fn archived(info: &Archived, presets: &[Preset]) -> String {
     display_name(title, start.as_ref()).unwrap_or_else(|| fallback(&info.key))
 }
 
-/// 在跑的程序按哪个预设起名：先按 `presets` 里预设的命令认（第一个词是这个程序），再按内置的认。
-/// 认不出是 None。只拿它给 AI 程序起名：别的命令按第一个词对上预设不一定是那个预设（`npm test` 和
+/// 主机 `host` 上在跑的程序照哪个预设再开：先按 `presets` 里预设的命令认（第一个词是这个程序），再按那台上
+/// 内置的认。认不出是 None。只认 AI 程序：别的命令按第一个词对上预设不一定是那个预设（`npm test` 和
 /// 叫「开发服务器」的 `npm run dev`）。
-pub fn program_start(programs: &[String], presets: &[Preset]) -> Option<SessionStart> {
-    let builtins = builtins();
+pub fn program_start(host: &str, programs: &[String], presets: &[Preset]) -> Option<SessionStart> {
+    start_of(programs, presets, |id| crate::preset::builtin_on(host, id))
+}
+
+/// 同 [`program_start`]，只拿它起名、画图标：哪台主机上内置的都认，带来它的插件停用、卸掉了也认得。
+pub fn start_named(programs: &[String], presets: &[Preset]) -> Option<SessionStart> {
+    start_of(programs, presets, crate::preset::builtin_of)
+}
+
+fn start_of(
+    programs: &[String],
+    presets: &[Preset],
+    builtin: impl Fn(&str) -> Option<Preset>,
+) -> Option<SessionStart> {
     programs.iter().find_map(|name| {
         let name = program_of(name);
         if name.is_empty() {
             return None;
         }
-        presets
-            .iter()
-            .chain(&builtins)
+        (presets.iter())
             .find(|preset| program_of(&preset.run()) == name)
-            .map(SessionStart::of)
+            .cloned()
+            .or_else(|| builtin(Program::by_bin(&name)?.id))
+            .map(|preset| SessionStart::of(&preset))
     })
 }
 
@@ -355,12 +368,13 @@ pub fn shell_title(title: &str) -> bool {
         || user_at_host
         || dir
         || crate::shell::dir(title).is_some()
-        || crate::task::Shell::of_program(&program_of(title)).is_some() && !title.contains(' ')
+        || crate::shell::known(&program_of(title)) && !title.contains(' ')
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preset::builtins;
     use crate::task::term_key;
 
     fn term(id: &str, key: &str, title: &str) -> TermInfo {
@@ -381,7 +395,7 @@ mod tests {
                 host: None,
             })
             .collect();
-        labels(&items, &builtins(), None)
+        labels(&items, &builtins(""), None)
     }
 
     #[test]
@@ -403,7 +417,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            labels(&items, &builtins(), None),
+            labels(&items, &builtins(""), None),
             ["网站", "网站 #2", "机房", "~"].map(String::from)
         );
     }
@@ -682,17 +696,17 @@ mod tests {
 
     #[test]
     fn 手敲启动的_ai_程序按预设起名() {
-        let presets = builtins();
+        let presets = builtins("");
         let start = |programs: &[&str]| {
             let programs: Vec<String> = programs.iter().map(|p| p.to_string()).collect();
-            program_start(&programs, &presets).map(|start| start.name)
+            start_named(&programs, &presets).map(|start| start.name)
         };
         assert_eq!(start(&["agy"]).as_deref(), Some("Antigravity CLI"));
         assert_eq!(start(&["codex.exe"]).as_deref(), Some("Codex"));
         assert_eq!(start(&["pwsh"]), None);
         assert_eq!(start(&[]), None);
         // agy 不设标题，标题一直是 shell 的：叫预设的名字；程序设了标题的照用标题
-        let agy = program_start(&["agy".to_string()], &presets);
+        let agy = start_named(&["agy".to_string()], &presets);
         let shell = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
         assert_eq!(
             display_name(Some(shell), agy.as_ref()).as_deref(),
@@ -703,11 +717,11 @@ mod tests {
             Some("Count to 15")
         );
         // 改过名字的预设、删掉了内置的：先按自己的列表，没有再按内置的
-        let mut mine = builtins();
+        let mut mine = builtins("");
         mine.retain(|preset| preset.id != "agy");
         mine[0].name = "Claude".to_string();
         let named =
-            |program: &str| program_start(&[program.to_string()], &mine).map(|start| start.name);
+            |program: &str| start_named(&[program.to_string()], &mine).map(|start| start.name);
         assert_eq!(named("claude").as_deref(), Some("Claude"));
         assert_eq!(named("agy").as_deref(), Some("Antigravity CLI"));
     }

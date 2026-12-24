@@ -12,7 +12,7 @@ use fr_core::talk_search::{Ask, FindAsk, Finds, Found, ReadAsk, Talk, Word};
 use super::*;
 
 pub(super) fn search(shared: &Shared, ask: &Ask) -> Result<Found> {
-    let presets = fr_core::preset::resolved(&shared.workspaces.get());
+    let presets = fr_core::preset::resolved("", &shared.workspaces.get());
     let archived = shared.archive.list();
     // 预设删了，归档里还记着它的配置目录
     let commands = |program: Program| -> Vec<String> {

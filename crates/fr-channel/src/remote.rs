@@ -83,6 +83,8 @@ pub(crate) struct Inner {
     forms: Mutex<HashSet<u64>>,
     /// 连的是哪台主机（`hello.machine`）
     machine: Mutex<String>,
+    /// 直接连着的这台电脑（见 [`fr_core::program::hosted_here`]）：没经 SSH，也没转到名单里的主机
+    here: AtomicBool,
     next_id: AtomicU64,
     alive: AtomicBool,
     link: Arc<Link>,
@@ -568,8 +570,9 @@ impl Connection {
         async move {
             let hello = joined.await?;
             self.hello = serde_json::from_value(hello).context(tr("常驻进程握手响应格式错误"))?;
-            fr_core::program::hosted(&self.hello.machine, &self.hello.programs);
+            self.inner.here.store(false, Ordering::Release);
             *self.inner.machine.lock().unwrap() = self.hello.machine.clone();
+            self.inner.note_programs(&self.hello.programs);
             self.destination = host;
             self.local = false;
             self.installed = installing.load(Ordering::Relaxed);
@@ -2704,6 +2707,15 @@ pub fn local_run_dir() -> PathBuf {
 }
 
 impl Inner {
+    /// 记下这台主机上插件带来的程序、哪些程序能开成对话（[`fr_core::program::hosted`]）。
+    fn note_programs(&self, hosted: &fr_core::program::Hosted) {
+        let machine = self.machine.lock().unwrap();
+        match self.here.load(Ordering::Acquire) {
+            true => fr_core::program::hosted_here(&machine, hosted),
+            false => fr_core::program::hosted(&machine, hosted),
+        }
+    }
+
     fn next_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
@@ -2975,7 +2987,8 @@ impl Inner {
                     let list = event(&mut response)
                         .and_then(|e| items.apply(e))
                         .and_then(|()| {
-                            items.note_programs();
+                            let here = self.here.load(Ordering::Acquire);
+                            items.note_programs(&self.machine.lock().unwrap(), here);
                             sessions(items)
                         });
                     broken = list.is_err();
@@ -3327,20 +3340,20 @@ fn start(pipes: Pipes, remote: Option<&str>) -> Result<(Arc<Inner>, Hello)> {
     }
     let hello: Hello = serde_json::from_value(response.result.unwrap_or_default())
         .context(tr("常驻进程握手响应格式错误"))?;
-    // 这台主机上插件带来的程序、哪些程序能开成对话：各端都从这里连，在这里记下
-    fr_core::program::hosted(&hello.machine, &hello.programs);
-
     let (tx, rx) = std::sync::mpsc::channel::<(Request, Vec<u8>)>();
     let inner = Arc::new(Inner {
         outgoing: Mutex::new(Some(tx)),
         pending: Mutex::default(),
         forms: Mutex::default(),
         machine: Mutex::new(hello.machine.clone()),
+        here: AtomicBool::new(remote.is_none()),
         next_id: AtomicU64::new(1),
         alive: AtomicBool::new(true),
         link,
         stderr,
     });
+    // 这台主机上插件带来的程序、哪些程序能开成对话：各端都从这里连，在这里记下
+    inner.note_programs(&hello.programs);
     LIVE.lock().unwrap().push(Arc::downgrade(&inner));
     let writer_inner = Arc::downgrade(&inner);
     std::thread::Builder::new()

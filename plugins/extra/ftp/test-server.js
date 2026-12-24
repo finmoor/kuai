@@ -38,7 +38,9 @@ const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
 /**
  * `how`：`root` 放出去的目录；`user`、`password`；`mlsd`、`epsv`、`utf8` 写 false 是没有；`dos` 列表写成
  * Windows 的样子；`encoding` 文件名的编码；`tls` 是 `explicit`、`implicit`；`strict` 数据连接要接着控制连接的
- * 会话；`keep` 改名不肯盖掉原来的；`cut` 头一次传到这么多字节断开；`idle` 多少毫秒没动静就断开。
+ * 会话；`keep` 改名不肯盖掉原来的；`stuck` 名字对得上这个正则的不许改名；`cut` 头一次传到这么多字节断开；`idle`
+ * 多少毫秒没动静就断开；`hello` 欢迎词（字节）；`on(说的一句)` 回 `cut` 是不做、断开，`lost` 是做了不回话、断开，别的
+ * 字是就回这句。
  */
 async function serve(how) {
   const { root, user = "ops", password = "secret", encoding = "utf-8" } = how;
@@ -59,7 +61,8 @@ async function serve(how) {
     let named = "";
     let rest = Buffer.alloc(0);
     const real = (name) => path.join(root, path.posix.join("/", name.startsWith("/") ? name : path.posix.join(cwd, name)));
-    const say = (text) => socket.write(encode(`${text}\r\n`));
+    let mute = false;
+    const say = (text) => !mute && socket.write(encode(`${text}\r\n`));
 
     const wrap = (plain) => {
       const safe = new tls.TLSSocket(plain, { isServer: true, secureContext: context });
@@ -236,6 +239,7 @@ async function serve(how) {
       },
       RNFR: (arg) => {
         from = real(arg);
+        if (how.stuck?.test(arg)) return say("550 Permission denied");
         say(fs.existsSync(from) ? "350 Go on" : "550 No such file");
       },
       RNTO: (arg) => {
@@ -297,8 +301,14 @@ async function serve(how) {
           if (!verb) continue;
           seen.push(verb === "PASS" ? "PASS" : said);
           const work = does[verb.toUpperCase()];
-          if (work) await work(arg);
-          else say("500 What?");
+          const then = how.on?.(said);
+          mute = then === "lost";
+          if (then && !mute && then !== "cut") {
+            say(then);
+            continue;
+          }
+          if (then !== "cut") await (work ? work(arg) : say("500 What?"));
+          if (then) return socket.destroy();
         }
       });
       wake();
@@ -306,7 +316,8 @@ async function serve(how) {
     raw.on("error", () => {});
     if (how.tls === "implicit") secured = true;
     attach(how.tls === "implicit" ? wrap(raw) : raw);
-    say("220-----\r\n220-(Test FTP 1.0)\r\n220 Ready");
+    if (how.hello) socket.write(how.hello);
+    else say("220-----\r\n220-(Test FTP 1.0)\r\n220 Ready");
   };
 
   const server = net.createServer((socket) => {

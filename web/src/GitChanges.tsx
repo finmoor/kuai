@@ -55,7 +55,7 @@ import { encodePath } from "./gitHistory";
 import { commandItems } from "./pluginCommands";
 import { FaceBar, PreviewDiff, useFace } from "./PreviewDiff";
 import { applyFromClipboard, copyPatch, dropPatch, exportPatch, patchItems, pickPatchFile, type PatchSource } from "./gitPatch";
-import { confirm, confirmAlt, fail, form, Item, menu, MidName, Popup, Sash, say, useSize, useTight, useWidth, type MenuEntry } from "./ui";
+import { confirm, confirmAlt, copyText, fail, form, Item, menu, type MenuEntry, MidName, Popup, Sash, say, useSize, useTight, useWidth } from "./ui";
 
 // ---------- 文件列表 ----------
 
@@ -252,7 +252,7 @@ function rowMenu(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
 function rowItems(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
   const many = picked.length > 1;
   const patch: MenuEntry[] = row.kind === "conflicted" ? [] : [{ sep: true }, ...patchItems(entrySource(area, picked))];
-  const copy: MenuEntry = { text: t("复制路径"), run: () => void navigator.clipboard?.writeText(row.path) };
+  const copy: MenuEntry = { text: t("复制路径"), run: () => void copyText(row.path) };
   // 删掉的、子模块没有文件可开
   const files: MenuEntry[] =
     row.kind === "deleted" || row.submodule

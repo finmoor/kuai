@@ -8,6 +8,7 @@ import { conflict_blocks, conflict_has_marker, conflict_replace, conflict_transf
 import { gitUrl, selected, write, writeCall } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { losable } from "./leave";
 import type { Change, ResultApi } from "./MergeEditor";
 import { connection, go, narrow } from "./state";
 import { fail, reason, say } from "./ui";
@@ -56,6 +57,10 @@ class Unsupported extends Error {}
 
 /** 关掉时没保存的：仓库和路径 → 那一份。文件被改过（散列不同）就作废。 */
 const drafts = new Map<string, Draft>();
+/** 开着的那一个 */
+let opened: Draft | null = null;
+const touched = (draft: Draft | null): draft is Draft => !!draft && (draft.value !== draft.text || draft.choices.some(Boolean));
+losable("edits", () => drafts.size + (touched(opened) ? 1 : 0));
 
 type Row = { kind: "same"; line: number } | { kind: "fold"; key: number; from: number; to: number } | { kind: "head"; block: number } | { kind: "pair"; block: number; k: number };
 
@@ -158,10 +163,11 @@ export function MergePane(props: { repo: string; path: string }) {
   // 关掉（换页）时没保存的留着
   const live = useRef<Draft | null>(null);
   live.current = draft;
+  opened = draft;
   useEffect(
     () => () => {
-      const now = live.current;
-      if (now && (now.value !== now.text || now.choices.some(Boolean))) drafts.set(key, now);
+      opened = null;
+      if (touched(live.current)) drafts.set(key, live.current);
     },
     [key],
   );

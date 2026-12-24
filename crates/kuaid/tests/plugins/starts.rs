@@ -79,6 +79,43 @@ fn 没装的程序_写明原因_自己在终端里起来的也交第一句话() 
     assert!(refused.contains("正在运行"), "{refused}");
 }
 
+/// 先画出提示符、再慢慢跑启动脚本的 shell（zsh 的即时提示符就是这样）：输入的命令过一阵才运行。
+#[test]
+fn shell_启动得慢_第一句话只交一遍_重新启动不再输入一遍() {
+    let bash = match cfg!(windows) {
+        true => r"C:\Program Files\Git\bin\bash.exe",
+        false => "/bin/bash",
+    };
+    if !Path::new(bash).exists() {
+        return eprintln!("没有 bash，跳过");
+    }
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    // 先跑一个外部命令，再由 shell 自己忙一阵：比「没起来」等得久
+    let slow = "printf '> '\nsleep 1\nend=$((SECONDS+13))\nwhile [ $SECONDS -lt $end ]; do :; done\nPS1='$ '\n";
+    let rc = home.write("slow.rc", slow);
+    let command = starts.command.replace('\\', "/");
+    let open = json!({
+        "agent": "claude", "command": command, "cwd": starts.code, "key": "慢",
+        "shell": [bash, "--rcfile", rc.replace('\\', "/"), "-i"], "text": "第一句",
+    });
+    let term = home.api("chat.open", open)["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let watch = Events::new(home, &term);
+    watch.info("status", "failed");
+    // 上次输入的还没轮到：接着等它，不再输入一遍
+    home.kuai(&["session", "restart", &term]);
+    watch.info("status", "starting");
+    starts.heard(&term, "第一句");
+    home.talking(&term, "idle");
+    home.kuai(&["session", "send", &term, "第二句"]);
+    starts.heard(&term, "第二句");
+    let said = home.kuai(&["session", "capture", &term, "-n", "20"]);
+    assert_eq!(said.matches("收到：").count(), 2, "{said}");
+}
+
 #[test]
 fn 等代理时取消_第一句话留着_重新启动后接着等() {
     let Some(starts) = Starts::new() else { return };

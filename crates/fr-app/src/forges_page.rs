@@ -229,7 +229,7 @@ impl ForgesPage {
                         .small()
                         .ghost()
                         .icon(ui::icon_small(IconName::Pencil))
-                        .tooltip(tr("修改"))
+                        .tooltip(tr("编辑"))
                         .disabled(off)
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.edit(&edit, window, cx)),

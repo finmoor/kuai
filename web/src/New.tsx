@@ -1,5 +1,6 @@
 // 新建会话（同电脑版 session_new.rs）：卡片里写首条消息，底下选开成对话还是终端、程序、模型、思考深度，
 // 卡片下面选仓库或目录。选项由核心算（预设、仓库、命令怎么拼）；各程序上次选的记在这个浏览器里。
+import { effect, signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AttachStrip, dropDraft, prepare, toDrafts, Zoom, type Draft } from "./attach";
 import type { CommandView, ModelView, ModeView } from "./chat-types";
@@ -10,6 +11,7 @@ import { Avatar } from "./Head";
 import { recognizeDir, statusOf } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf, tk } from "./i18n";
+import { losable } from "./leave";
 import { PresetIcon, type IconView } from "./ManagePresets";
 import { pickRunner, RunnerIcon, RunnerPick, type Boxes, type RunnerLook, type RunnerMark } from "./Runner";
 import { call, can, core, go, hostName, keyed, listed, listedKeys, open, see, termSize, tick, type Call, type Tool } from "./state";
@@ -96,6 +98,14 @@ const WS_KEY = keyed("kuai.new.ws");
 const NO_PICK: Pick = { model: "", effort: "", mode: "", tier: "" };
 /** 速度的「标准」（同 fr-core `TIER_STANDARD`） */
 const STANDARD = "default";
+
+/** 首条消息、附件写了一半离开：回来还在（附件刷新以后没有了）；起着的时候离开也一样，没起成的不丢 */
+const TEXT_KEY = keyed("kuai.new.text");
+const typed = signal(sessionStorage.getItem(TEXT_KEY) ?? "");
+const attached = signal<Draft[]>([]);
+const starting = signal(false);
+effect(() => (typed.value ? sessionStorage.setItem(TEXT_KEY, typed.value) : sessionStorage.removeItem(TEXT_KEY)));
+losable("attached", () => attached.value.length);
 
 /** 没记过（头一次用）是 null。 */
 function load(): Saved | null {
@@ -193,11 +203,12 @@ export function NewPage(props: { dir?: string }) {
   const [boxAsk, setBoxAsk] = useState(false);
   const [tried, setTried] = useState(false);
   const [reload, setReload] = useState(0);
-  const [text, setText] = useState("");
-  const [caret, setCaret] = useState(0);
-  const [drafts, setDrafts] = useState<Draft[]>([]);
+  const text = typed.value;
+  const setText = (next: string) => (typed.value = next);
+  const [caret, setCaret] = useState(text.length);
+  const drafts = attached.value;
   const [zoom, setZoom] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const busy = starting.value;
   const [dialog, setDialog] = useState<"repo" | "dir" | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const files = useRef<HTMLInputElement>(null);
@@ -260,7 +271,7 @@ export function NewPage(props: { dir?: string }) {
   }, [text, takesText]);
 
   const repo = form?.repos.find((one) => one.listed && one.path === dir) ?? null;
-  const menu = useTokenMenu({ text, caret, commands: asChat ? (choices?.commands ?? []) : [], cwd: dir, off: !asChat });
+  const menu = useTokenMenu({ text, caret, commands: asChat ? (choices?.commands ?? []) : [], cwd: place, off: !asChat });
   const take = (index: number) => {
     const next = menu.take(index);
     if (!next) return;
@@ -274,7 +285,7 @@ export function NewPage(props: { dir?: string }) {
   const add = (list: Iterable<File>) => {
     if (!takesText) return;
     const more = toDrafts(list);
-    if (more.length > 0) setDrafts((have) => [...have, ...more]);
+    if (more.length > 0) attached.value = [...attached.value, ...more];
   };
 
   const start = async () => {
@@ -283,7 +294,8 @@ export function NewPage(props: { dir?: string }) {
       setTried(true);
       return setBoxAsk(true);
     }
-    setBusy(true);
+    starting.value = true;
+    const page = location.pathname;
     try {
       let where = spot.kind === "tree" ? spot.path : dir;
       if (!where) {
@@ -304,13 +316,20 @@ export function NewPage(props: { dir?: string }) {
       const boxes = box?.key && box.typed ? { ...saved.boxes, [box.key]: box.typed } : saved.boxes;
       const next: Saved = { chat, preset, dir, chatPicks, termPicks, boxes };
       localStorage.setItem(KEY, JSON.stringify(next));
-      drafts.forEach(dropDraft);
+      if (takesText) {
+        if (typed.value === text) typed.value = "";
+        attached.value = attached.value.filter((one) => !drafts.includes(one));
+        drafts.forEach(dropDraft);
+      }
       await listed(id);
+      // 等的时候去了别的页：不拉过来，会话在左栏里
+      if (location.pathname !== page) return;
       see(id);
       go(`/s/${encodeURIComponent(id)}`, true);
     } catch (err) {
       fail(tf(asChat ? tk("会话启动失败：{err}") : tk("终端启动失败：{err}"), { err: reason(err) }));
-      setBusy(false);
+    } finally {
+      starting.value = false;
     }
   };
 
@@ -357,7 +376,7 @@ export function NewPage(props: { dir?: string }) {
               onOpen={setZoom}
               onRemove={(index) => {
                 dropDraft(drafts[index]);
-                setDrafts(drafts.filter((_, at) => at !== index));
+                attached.value = drafts.filter((_, at) => at !== index);
               }}
             />
           )}

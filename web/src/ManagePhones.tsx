@@ -462,6 +462,7 @@ function hex(n: number): string {
 async function tempKey(): Promise<{ k: string; public: string }> {
   let seed: Uint8Array;
   let raw: Uint8Array;
+  if (!window.isSecureContext) throw new Error(t("此地址无法生成密钥，请改用 https 地址"));
   try {
     const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
     const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));

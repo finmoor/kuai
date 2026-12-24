@@ -47,6 +47,8 @@ export interface TokenMenu {
   /** 各段的连起来：`selected` 数的是它 */
   items: Item[];
   searching: boolean;
+  /** 列着的还是上一个词的：画淡，选不了 */
+  stale: boolean;
   selected: number;
 }
 
@@ -205,7 +207,8 @@ export function useTokenMenu(ask: TokenAsk) {
     sections = sections.filter((one) => one.items.length > 0);
     const items = sections.flatMap((one) => one.items);
     if (items.length > 0 || found.kind === "file") {
-      menu = { kind: found.kind, start: found.start, sections, items, searching: looking, selected: Math.min(selected, Math.max(items.length - 1, 0)) };
+      const stale = found.kind === "file" && files?.query !== found.query;
+      menu = { kind: found.kind, start: found.start, sections, items, searching: looking, stale, selected: Math.min(selected, Math.max(items.length - 1, 0)) };
     }
   }
   useEffect(() => setSelected(0), [found?.kind, found?.start, found?.query]);
@@ -227,7 +230,7 @@ export function useTokenMenu(ask: TokenAsk) {
     /** 换进去：新的字和光标的位置 */
     take(index: number): { text: string; caret: number } | null {
       const item = menu?.items[index];
-      if (!menu || !item) return null;
+      if (!menu || !item || menu.stale) return null;
       const insert = `${item.insert} `;
       return { text: text.slice(0, menu.start) + insert + text.slice(caret), caret: menu.start + insert.length };
     },
@@ -244,7 +247,7 @@ export function TokenMenuView(props: { menu: TokenMenu; below?: boolean; onHover
   }, [menu.selected]);
   let index = -1;
   return (
-    <div class={`tmenu ${props.below ? "below" : ""}`} ref={box} onMouseDown={(event) => event.preventDefault()}>
+    <div class={`tmenu ${props.below ? "below" : ""} ${menu.stale ? "stale" : ""}`} ref={box} onMouseDown={(event) => event.preventDefault()}>
       {menu.items.length === 0 && (
         <>
           <div class="tmh">{t("文件")}</div>

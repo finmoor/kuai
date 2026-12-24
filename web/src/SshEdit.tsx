@@ -7,6 +7,7 @@ import { blank, ftick, sizeText, split, toggleWrap, type Decoded, type Doc, type
 import "./files.css";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { losable } from "./leave";
 import { place, wire, type Via } from "./sshWire";
 import { confirm, fail, reason } from "./ui";
 
@@ -164,13 +165,7 @@ export function SshEdit(props: { via: Via; host: string | null; path: string; si
     void load();
   }, []);
 
-  // 有没保存的修改时关页面先问
-  useEffect(() => {
-    if (!doc.dirty) return;
-    const stay = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", stay);
-    return () => window.removeEventListener("beforeunload", stay);
-  }, [doc.dirty]);
+  useEffect(() => losable("edits", () => (doc.dirty ? 1 : 0)), []);
 
   const close = async () => {
     if (doc.dirty) {

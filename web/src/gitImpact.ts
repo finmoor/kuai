@@ -27,11 +27,20 @@ interface Impact {
 
 /** 读 `range`（`git rev-list` 的写法，比如 `abc..HEAD`）里的提交，新的在前。`author` 时写上作者和时间，
  * `checkPushed` 时数出其中几个已推送。 */
-export async function listCommits(range: string[], author: boolean, checkPushed: boolean): Promise<Listed> {
+export function listCommits(range: string[], author: boolean, checkPushed: boolean): Promise<Listed> {
+  return ask({ range, pushed: checkPushed }, author);
+}
+
+/** `rev`（分支写全名，或 `HEAD`）上不在别的分支、远程分支、标签里的提交。 */
+export function listAlone(rev: string): Promise<Listed> {
+  return ask({ range: [rev], alone: true }, false);
+}
+
+async function ask(what: { range: string[]; pushed?: boolean; alone?: boolean }, author: boolean): Promise<Listed> {
   const live = connection();
   if (!live) return { commits: [], total: 0, pushed: 0, error: t("主机未连接") };
   try {
-    const got = await live.call<Impact>("repo.impact", { repo: repoPath.value, range, pushed: checkPushed, limit: MAX_LISTED });
+    const got = await live.call<Impact>("repo.impact", { repo: repoPath.value, ...what, limit: MAX_LISTED });
     const known = got.pushed !== undefined && got.pushed !== null;
     return {
       commits: got.commits.map((one) => ({
@@ -55,6 +64,11 @@ export function countText(listed: Listed): string {
 /** 一行：图标、一句话；给了 `listed` 时下面列出那几个提交。 */
 export function row(tone: ImpactRow["tone"], icon: string, text: string, listed?: Listed): ImpactRow {
   return { tone, icon, text, ...(listed ? { commits: listed.commits, more: Math.max(0, listed.total - listed.commits.length) } : {}) };
+}
+
+/** [`listAlone`] 数出来的那一行；没数出来的不能当成没有。 */
+export function aloneRow(listed: Listed): ImpactRow {
+  return listed.error ? row("warn", "commit", t("无法确认是否有未合并的提交。")) : row("warn", "commit", countText(listed), listed);
 }
 
 /** 「怎么找回」那一行常用的话：提交还在「找回提交」里。 */

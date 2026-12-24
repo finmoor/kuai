@@ -22,6 +22,8 @@ const TRIES = 4;
 const TELL = 200;
 /** 一个目录里最多看这么多个链接指向哪 */
 const LINKS = 40;
+/** `PWD`、`MKD` 的回答 */
+const PATH = Buffer.from("257");
 
 const coded = (code, message = code) => Object.assign(new Error(message), { code });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -51,6 +53,10 @@ function worded({ code, text }) {
 const missing = () => fail("不存在", { code: codes.MISSING, en: "Not found" });
 const denied = () => fail("权限不足", { code: codes.DENIED, en: "Permission denied" });
 const exists = () => fail("目标已存在", { code: codes.EXISTS, en: "The target already exists" });
+
+const base = (path) => path.slice(path.lastIndexOf("/") + 1);
+/** 旁边的一个没人用的名字 */
+const beside = (path, kind) => `${path}.${crypto.randomBytes(4).toString("hex")}.${kind}`;
 
 class Ftp {
   /**
@@ -246,9 +252,11 @@ class Ftp {
   receive(chunk) {
     this.rest = Buffer.concat([this.rest, chunk]);
     for (let to = this.rest.indexOf(10); to >= 0; to = this.rest.indexOf(10)) {
-      const line = this.names.decode(this.rest.subarray(0, to)).replace(/\r$/, "");
+      const raw = this.rest.subarray(0, to);
       this.rest = this.rest.subarray(to + 1);
-      this.line(line);
+      // 257 里是路径；别的是服务器自己的话
+      const line = raw.subarray(0, 3).equals(PATH) ? this.names.decode(raw) : this.names.read(raw);
+      this.line(line.replace(/\r$/, ""));
     }
     if (this.rest.length > 1 << 20) this.lose(coded("ECONNRESET"));
   }
@@ -545,16 +553,23 @@ class Ftp {
   async put(path, from, { replace, mtime, mode }, tell) {
     if (!replace && (await this.stat(path))) throw exists();
     const { size } = await fs.promises.stat(from);
-    const temp = `${path}.${crypto.randomBytes(4).toString("hex")}.kuaipart`;
+    const temp = beside(path, "kuaipart");
     let target = temp;
     let at = 0;
+    // 开始传了没有，交出去了多少
     let begun = false;
+    let sent = 0;
+    let placing = false;
     try {
       await this.keep(async () => {
-        // 断过的：看那边收到了多少，不知道就从头来
-        at = begun ? ((await this.size(target)) ?? 0) : 0;
-        if (at > size) at = 0;
-        const send = () => this.transfer(`${at ? "APPE" : "STOR"} ${target}`, (data) => pour(from, at, data, (now) => tell((at = now))), { last: SETTLE });
+        // 断过的：看那边收到了多少，不知道就从头来。比交出去的还多：是直接写的那个文件原来的内容，还没清掉
+        const there = begun ? ((await this.size(target)) ?? 0) : 0;
+        at = there <= Math.min(sent, size) ? there : 0;
+        const work = (data) => {
+          begun = true;
+          return pour(from, at, data, (now) => tell((at = now)), (now) => (sent = now));
+        };
+        const send = () => this.transfer(`${at ? "APPE" : "STOR"} ${target}`, work, { last: SETTLE });
         const beat = setInterval(() => tell(at), 5000);
         try {
           await send().catch(async (err) => {
@@ -564,17 +579,18 @@ class Ftp {
           });
         } finally {
           clearInterval(beat);
-          begun = true;
         }
-        const there = await this.size(target);
-        if (there !== null && there !== size) throw Object.assign(coded("ECONNRESET"), { cut: true });
+        const now = await this.size(target);
+        if (now !== null && now !== size) throw Object.assign(coded("ECONNRESET"), { cut: true });
       }, () => at);
       if (mode) await this.say(`SITE CHMOD ${mode.toString(8)} ${target}`);
       // vsftpd 用 MDTM 带着时间来设；别的把整句当成文件名，不要紧
       const set = ["MFMT", "MDTM"].find((one) => this.can.has(one));
       if (mtime && set) await this.say(`${set} ${stamped(mtime)} ${target}`);
-      if (target !== path) await this.swap(target, path, replace);
+      placing = target !== path;
+      if (placing) await this.swap(target, path, { replace, spare: true });
     } catch (err) {
+      if (placing) throw err;
       // 没传成的收拾掉：叫停的那条连接已经断了，另连一次
       const clean = () => this.say(`DELE ${target}`).catch(() => {});
       if (target === temp && !this.gone) await clean();
@@ -583,23 +599,56 @@ class Ftp {
     }
   }
 
-  /** 改名。`replace`：目标有了的换掉；有的服务器不肯直接换，先删掉再改。 */
-  async swap(from, to, replace) {
-    const move = async () => {
-      await this.command(`RNFR ${from}`);
-      return this.say(`RNTO ${to}`);
+  /**
+   * 改名。`replace`：目标有了的换掉；`spare`：没换成的 `from` 不要了（传好的临时文件）。
+   *
+   * 有的服务器不肯直接换：旧的先挪到旁边，新的改上去了才删它，没成的挪回来。断了重连接着做，叫停了另连一次收拾：
+   * 停在哪一步，旧的、新的总有一份在。
+   */
+  async swap(from, to, { replace, spare } = {}) {
+    const aside = beside(to, "kuaiold");
+    let away = false;
+    let again = false;
+    const move = async (one, other) => {
+      const said = await this.say(`RNFR ${one}`);
+      return said.code >= 400 ? said : this.say(`RNTO ${other}`);
     };
-    let said = await move().catch(this.blame(from));
-    if (said.code >= 400 && replace) {
-      await this.say(`DELE ${to}`);
-      said = await move();
+    const settle = async () => {
+      if (away && !(await this.stat(to))) {
+        const said = await move(aside, to);
+        if (said.code >= 400) throw refused(said);
+      }
+      if (away) await this.say(`DELE ${aside}`);
+      if (spare) await this.say(`DELE ${from}`);
+    };
+    try {
+      await this.keep(async () => {
+        // 断的那一下做没做成不知道：`from` 不在了就是改上去了
+        if (again && !(await this.stat(from))) return;
+        again = true;
+        await this.command(`RNFR ${from}`).catch(this.blame(from));
+        let said = await this.say(`RNTO ${to}`);
+        if (said.code >= 400 && replace) {
+          away = true;
+          if ((await move(to, aside)).code < 400) said = await move(from, to);
+        }
+        if (said.code >= 400) throw said.code === 550 && refused(said).code === codes.OTHER ? denied() : refused(said);
+      }, () => 0);
+    } catch (err) {
+      try {
+        if (!this.gone) await this.keep(settle, () => 0);
+      } catch (worse) {
+        if (away && told(worse)) throw stranded(aside, spare && from);
+      }
+      if (this.gone) void this.run(null, settle).catch(() => {});
+      throw err;
     }
-    if (said.code >= 400) throw said.code === 550 && refused(said).code === codes.OTHER ? denied() : refused(said);
+    if (away) await this.keep(() => this.say(`DELE ${aside}`), () => 0).catch(() => {});
   }
 
   async rename(from, to, replace) {
     if (!replace && (await this.stat(to))) throw exists();
-    await this.swap(from, to, replace);
+    await this.swap(from, to, { replace });
   }
 
   async mkdir(path) {
@@ -644,13 +693,19 @@ class Ftp {
 
 const join = (dir, name) => (dir.endsWith("/") ? dir + name : `${dir}/${name}`);
 
+/** 没换成，原来的也放不回去：说明两份各在哪。 */
+function stranded(old, fresh) {
+  const [zh, en] = fresh ? [`，新内容在「${base(fresh)}」`, `; the new content is in “${base(fresh)}”`] : ["", ""];
+  return fail(`替换失败：原文件已改名为「${base(old)}」${zh}`, { en: `Could not replace the file: the original was renamed to “${base(old)}”${en}` });
+}
+
 /** 数据连接断了、没开成（425、426、451）：能再来一次的。 */
 function transient(said) {
   return [425, 426, 451].includes(said.code) ? Object.assign(coded("ECONNRESET", said.text), { cut: true }) : refused(said);
 }
 
-/** 把文件从 `at` 起倒进数据连接。 */
-async function pour(from, at, data, tell) {
+/** 把文件从 `at` 起倒进数据连接。`tell`：传到哪了；`gave`：交给连接的到哪了（可能还没发出去）。 */
+async function pour(from, at, data, tell, gave) {
   let last = 0;
   const file = fs.createReadStream(from, { start: at, highWaterMark: 256 * 1024 });
   const broken = new Promise((_, reject) => {
@@ -660,8 +715,9 @@ async function pour(from, at, data, tell) {
   broken.catch(() => {});
   try {
     for await (const chunk of file) {
-      if (!data.write(chunk)) await Promise.race([new Promise((resolve) => data.once("drain", resolve)), broken]);
       at += chunk.length;
+      gave(at);
+      if (!data.write(chunk)) await Promise.race([new Promise((resolve) => data.once("drain", resolve)), broken]);
       const now = Date.now();
       if (now - last >= TELL) {
         last = now;

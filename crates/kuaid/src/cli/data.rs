@@ -693,13 +693,14 @@ fn preset_runner(client: &mut Client, preset: &mut Preset, fields: &PresetFields
         let picked = super::pick::runner(client, text, &fields.with)?;
         preset.runner = fr_core::runners::chosen(Some(&picked), None);
     }
-    fr_core::preset::check_runner(preset, client.windows()).map_err(out::usage)
+    fr_core::preset::check_runner(preset, &client.hello.machine, client.windows())
+        .map_err(out::usage)
 }
 
 pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
     let mut client = Client::connect(true)?;
     let store = client.store()?;
-    let mut list = fr_core::preset::resolved(&store);
+    let mut list = fr_core::preset::resolved(&client.hello.machine, &store);
     let default = store.preset_default.clone();
     let find = |list: &[Preset], query: &str| -> Result<usize> {
         let found = out::resolve(list, query, trc("对象", "预设"), |preset| {
@@ -764,7 +765,7 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                 ),
                 (
                     tr("继续上次对话"),
-                    preset.resume_command().unwrap_or_default(),
+                    (preset.resume_command(&client.hello.machine)).unwrap_or_default(),
                 ),
                 (tr("内置"), out::yes_no(preset.builtin())),
                 (tr("在菜单中显示"), out::yes_no(preset.shown)),

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { activity, outputOpen, type Activity } from "./gitActivity";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { copyText } from "./ui";
 
 /** 远程说的话：`remote:` 开头的行。 */
 function remoteLines(text: string): string[] {
@@ -52,7 +53,7 @@ export function OutputPanel(props: { repo: string }) {
             {t("仅远程输出")}
           </button>
         </span>
-        <button class="ib" title={t("复制输出")} disabled={!text} onClick={() => void navigator.clipboard?.writeText(text)}>
+        <button class="ib" title={t("复制输出")} disabled={!text} onClick={() => void copyText(text)}>
           <Icon name="copy" />
         </button>
         <button class="ib" title={t("关闭")} onClick={() => (outputOpen.value = null)}>

@@ -7,7 +7,7 @@ import { t, tf } from "./i18n";
 import { commandItems } from "./pluginCommands";
 import { pluginWork, settle, type Outcome } from "./pluginWork";
 import { call, can, generation, machine, tick } from "./state";
-import { menu, reason, say, type MenuEntry } from "./ui";
+import { copyText, menu, type MenuEntry, reason, say } from "./ui";
 
 /** 仓库的网页首页：规则的网址里用得到（`{web}`）才问，问到以前、没有的是空的。`session`、`cwd` 有一样就行。 */
 export function useLinkWeb(session: string, cwd: string): string {
@@ -47,7 +47,7 @@ export async function openRule(rule: RuleLink, at: { session?: string; cwd?: str
   }
 }
 
-const copy = (text: string) => void navigator.clipboard?.writeText(text);
+const copy = (text: string) => void copyText(text);
 
 /** 网址的菜单，下面接插件的命令（在会话里的才有）。`ssh` 同 [`openUrl`]。 */
 export function urlItems(url: string, session?: string, ssh = false): MenuEntry[] {

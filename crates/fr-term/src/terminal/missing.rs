@@ -18,9 +18,14 @@ pub(super) fn not_found_line(line: &str, word: &str) -> bool {
 }
 
 /// 常用的几个程序的安装命令，和装的时候要不要 npm：和「AI 程序」的安装按钮同一份
-/// （[`fr_core::programs::install_for`]）。`windows` 是终端里的 shell 在 Windows 上。
-pub(super) fn install_command(word: &str, windows: bool) -> Option<(&'static str, bool)> {
-    fr_core::programs::install_for(word, windows)
+/// （[`fr_core::programs::install_for`]）。`host` 是终端开在哪台上（机器标识），`windows` 是那里的 shell 在
+/// Windows 上。
+pub(super) fn install_command(
+    host: &str,
+    word: &str,
+    windows: bool,
+) -> Option<(&'static str, bool)> {
+    fr_core::programs::install_for(host, word, windows)
 }
 
 /// 把用户目录下的 `dir`（程序表的 `user_bin`，`.local/bin`）加进用户的 PATH。Windows 上 Claude Code
@@ -47,8 +52,14 @@ pub(super) fn off_path(word: &str) -> Option<(Program, &'static str)> {
 }
 
 /// 找不到的是哪个程序：常用的几个给出安装命令，装好后再运行一次登录。`remote` 是终端开在主机上
-/// （不是本机），`windows` 见 [`install_command`]。
-pub(super) fn missing_tool(word: &str, name: &str, remote: bool, windows: bool) -> MissingTool {
+/// （不是本机），`host`、`windows` 见 [`install_command`]。
+pub(super) fn missing_tool(
+    host: &str,
+    word: &str,
+    name: &str,
+    remote: bool,
+    windows: bool,
+) -> MissingTool {
     // 本机的终端里找不到、其实已经装了：给加进 PATH 的命令（kuaid 新开终端时从注册表现读环境变量，
     // 加完新开的终端就找得到）
     if let Some((program, dir)) = off_path(word).filter(|_| !remote && windows) {
@@ -63,7 +74,7 @@ pub(super) fn missing_tool(word: &str, name: &str, remote: bool, windows: bool) 
             install: Some(add_user_bin(dir).into()),
         };
     }
-    let install = install_command(word, windows);
+    let install = install_command(host, word, windows);
     let missing = match remote {
         true => tf!("主机上未找到 {word}（{name} 可能未安装）。", word, name),
         false => tf!("本机未找到 {word}（{name} 可能未安装）。", word, name),
@@ -276,37 +287,37 @@ mod missing_tests {
         // Claude Code：Linux 主机用 install.sh，Windows 上交给 powershell 跑 install.ps1（终端里可能是
         // 命令提示符、Git Bash），都不要 Node.js
         assert_eq!(
-            install_command("claude", false),
+            install_command("", "claude", false),
             Some(("curl -fsSL https://claude.ai/install.sh | bash", false))
         );
         assert_eq!(
-            install_command("claude", true),
+            install_command("", "claude", true),
             Some((
                 r#"powershell -NoProfile -Command "irm https://claude.ai/install.ps1 | iex""#,
                 false
             ))
         );
         assert_eq!(
-            install_command("opencode", false),
+            install_command("", "opencode", false),
             Some(("npm install -g @opencode/cli", true)),
             "和「AI 程序」装同一个包（OpenCode 2）"
         );
         assert_eq!(
-            install_command("codex", false).map(|(_, npm)| npm),
+            install_command("", "codex", false).map(|(_, npm)| npm),
             Some(true)
         );
-        assert_eq!(install_command("agy", false), None);
+        assert_eq!(install_command("", "agy", false), None);
     }
 
     #[test]
     fn 本机和主机上找不到的说法分开() {
-        let remote = missing_tool("claude", "Claude Code", true, false);
+        let remote = missing_tool("", "claude", "Claude Code", true, false);
         assert!(remote.text.starts_with("主机上未找到 claude"));
         assert!(!remote.text.contains("Node.js"));
-        let local = missing_tool("codex", "Codex", false, true);
+        let local = missing_tool("", "codex", "Codex", false, true);
         assert!(local.text.starts_with("本机未找到 codex"));
         assert!(local.text.contains("Node.js"));
-        let unknown = missing_tool("agy", "Antigravity CLI", true, false);
+        let unknown = missing_tool("", "agy", "Antigravity CLI", true, false);
         assert!(unknown.text.ends_with("请先安装。"));
         assert_eq!(unknown.install, None);
     }

@@ -417,7 +417,7 @@ fn checked(made: &RunnerPlan, plugin: &str) -> Result<()> {
 /// 命令里写着接哪个对话：没写是 None，写了没指名（`--continue`）的里面是 None。
 fn resumed(program: Program, command: &str) -> Option<Option<String>> {
     let words = |line: &str| fr_core::task::words(line);
-    let kept = words(&fr_core::preset::without_resume(program.bin(), command));
+    let kept = words(&fr_core::preset::without_resume(program, command));
     let mut kept = kept.iter().peekable();
     // 去掉的那几个词
     let gone: Vec<String> = (words(command).into_iter())
@@ -437,7 +437,7 @@ fn resumed(program: Program, command: &str) -> Option<Option<String>> {
 fn recorded(program: Option<Program>, env: &[(String, String)], argv: &[String]) -> Option<String> {
     let line = Shell::Posix.argv_line(argv).ok()?;
     let line = match program {
-        Some(program) => fr_core::preset::without_resume(program.bin(), &line),
+        Some(program) => fr_core::preset::without_resume(program, &line),
         None => line,
     };
     let named = program.filter(|_| Program::of_command(&line) != program);

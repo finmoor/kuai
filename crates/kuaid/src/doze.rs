@@ -485,7 +485,7 @@ fn plan_for(
     let own = shared.terms.names().start(id.0, id.1);
     let base = crate::homes::start_of(own, &program, used.as_ref(), &shared.presets())
         .map_or_else(|| program.clone(), |start| start.command);
-    let mut command = fr_core::preset::resume_command(&program, &base, &resume)?;
+    let mut command = fr_core::preset::resume_command("", &program, &base, &resume)?;
     if Program::by_bin(&program) == Some(Program::CLAUDE) {
         command = with_mode(&command, mode);
     }

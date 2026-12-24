@@ -248,7 +248,7 @@ pub(super) fn export_chat(
     // 归档的、任务的一次运行：叫什么、在哪个目录
     let ended = if let Some(id) = term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {
         let archived = shared.archive.info(id)?;
-        let presets = fr_core::preset::resolved(&shared.workspaces.get());
+        let presets = fr_core::preset::resolved("", &shared.workspaces.get());
         Some((session_name::archived(&archived, &presets), archived.cwd))
     } else if let Some(run) = term.strip_prefix(fr_core::protocol::RUN_TERM) {
         Some(shared.tasks.called(run)?)

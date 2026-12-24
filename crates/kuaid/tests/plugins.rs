@@ -1918,7 +1918,7 @@ fn 密钥来源_keepassxc() {
         &at,
         token,
         "--on",
-        "disk-watch/low",
+        "disk-watch/unreadable",
         "-q",
     ];
     let sent = home.kuai(&add);
@@ -1941,9 +1941,10 @@ fn 密钥来源_keepassxc() {
     );
     not_kept(&home, &["pw-jump-1", "pw-switch-1", "pw-token-1"]);
 
-    // 没人在场、又锁着：不等人，不重试，写明要解锁
+    // 没人在场、又锁着：不等人，不重试，写明要解锁。通知照填错的位置来，和这台电脑的磁盘满不满没关系
     home.kuai(&["plugin", "config", "keepassxc", "password="]);
-    home.kuai(&["plugin", "config", "disk-watch", "percent=1"]);
+    let nowhere = format!("paths={}", home.dir.join("没有这个目录").display());
+    home.kuai(&["plugin", "config", "disk-watch", &nowhere]);
     home.wait("没发出去", || {
         let board = home.kuai(&["notify", "list"]);
         board.contains("需要解锁「KeePassXC」").then_some(())

@@ -4,7 +4,8 @@
 
 use anyhow::Result;
 use fr_core::i18n::tr;
-use fr_core::programs::{Home, Login, Programs, State, install_for};
+use fr_core::program::Program;
+use fr_core::programs::{Home, Login, Programs, install_for};
 use fr_core::protocol::SessionStart;
 use fr_core::tf;
 use serde::Serialize;
@@ -81,12 +82,13 @@ pub struct ProgramsView {
     pub rows: Vec<ProgramRow>,
 }
 
-fn home_row(state: &State, home: &Home) -> HomeRow {
-    let name = state.program.spec().name;
+/// `program`：这家在这台主机上的定义（[`Program::on`]）。
+fn home_row(program: Program, home: &Home) -> HomeRow {
+    let name = program.name;
     let sign_in = (home.login != Login::Yes)
         .then_some(())
-        .and(state.program.spec().setup.login)
-        .zip(state.program.config_env)
+        .and(program.setup.login)
+        .zip(program.config_env)
         .map(|(login, var)| Action {
             name: tf!("登录 {program}", program = name),
             command: format!("{} {login}", fr_core::task::env_word(var, &home.dir)),
@@ -106,14 +108,15 @@ fn home_row(state: &State, home: &Home) -> HomeRow {
     }
 }
 
-/// `programs.status` 问来的算成表格。`windows`：主机是 Windows（安装命令不一样）。
-pub fn programs_view(status: &Programs, windows: bool) -> ProgramsView {
+/// 主机 `host` 上 `programs.status` 问来的算成表格。`windows`：它是 Windows（安装命令不一样）。
+pub fn programs_view(status: &Programs, host: &str, windows: bool) -> ProgramsView {
     let rows = (status.items.iter())
         .map(|state| {
-            let spec = state.program.spec();
+            let program = state.program.on(host).unwrap_or(state.program);
+            let spec = program.spec();
             let installed = !state.version.is_empty();
             let install = (!installed)
-                .then(|| install_for(state.program.bin(), windows))
+                .then(|| install_for(host, program.bin(), windows))
                 .flatten()
                 .map(|(command, _)| Action {
                     name: tf!("安装 {program}", program = spec.name),
@@ -149,7 +152,7 @@ pub fn programs_view(status: &Programs, windows: bool) -> ProgramsView {
                 homes: state
                     .homes
                     .iter()
-                    .map(|home| home_row(state, home))
+                    .map(|home| home_row(program, home))
                     .collect(),
             }
         })
@@ -194,6 +197,7 @@ impl Board {
 mod tests {
     use super::*;
     use fr_core::program::Program;
+    use fr_core::programs::State;
 
     #[test]
     fn 没装的给安装_旧的给更新_没登录的给登录() {
@@ -212,7 +216,7 @@ mod tests {
                 state("1.2.0", "1.2.0", Login::Yes),
             ],
         };
-        let view = programs_view(&status, false);
+        let view = programs_view(&status, "", false);
         assert_eq!(view.node, "node 22.1.0");
         let [missing, old, fine] = view.rows.as_slice() else {
             panic!()

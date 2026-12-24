@@ -1187,7 +1187,9 @@ impl Talk {
             return self.set_option("mode", mode);
         };
         let unable = || unsure(tr("无法切换到该权限模式，请切换到终端"));
-        self.cycle("mode", mode, &key, &unable, &unable)
+        // 转了一圈没有：启动时没开放的，到终端里也换不了
+        let missing = || anyhow!(tr("当前会话无法切换到该权限模式，请在新建会话时选择"));
+        self.cycle("mode", mode, &key, &unable, &missing)
     }
 
     /// 按轮换的键，按到状态行上的 `id`（`mode`、`effort`、`model`）是 `value` 为止；转了一圈没有的不再按

@@ -113,6 +113,12 @@ impl HostPlugins {
         self.error = None;
     }
 
+    /// 一个改动做完了，回的是 `list`。还有一次读在路上的，它可能是改之前的：读完再读一遍。
+    fn changed(&mut self, list: Plugins) {
+        self.again |= self.loading;
+        self.take(list);
+    }
+
     /// 问主机（它顺带核对一遍各个插件的文件变没变）；读到之前留着上次的。
     pub fn load(&mut self, cx: &mut Context<Self>) {
         if self.loading {
@@ -181,7 +187,7 @@ impl HostPlugins {
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match got {
-                    Ok(list) => this.take(list),
+                    Ok(list) => this.changed(list),
                     Err(err) => {
                         log::warn!("插件：{method}：{err:#}");
                         let note = crate::failure::from_text(&format!("{err:#}"));
@@ -228,7 +234,7 @@ impl HostPlugins {
                 match got {
                     Ok(list) => {
                         this.works.retain(|one| one.name != name);
-                        this.take(list);
+                        this.changed(list);
                     }
                     Err(err) => {
                         log::warn!("插件 {name}：{method}：{err:#}");

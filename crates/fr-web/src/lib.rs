@@ -55,7 +55,7 @@ use wasm_bindgen::prelude::*;
 use web_time::Instant;
 
 use board::Board;
-use chat::ChatState;
+use chat::{ChatState, Pending};
 
 fn json<T: Serialize>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "null".into())
@@ -117,10 +117,14 @@ pub fn ask_view(prompt: &str, retry: bool) -> String {
 }
 
 /// 握手时主机报的（`hello` 的 `machine`、`programs`，JSON）：插件带来的 AI 程序、哪些程序能开成对话。
+/// `here`：就是经它登录的那台，不是经它连的（[`fr_core::program::hosted_here`]）。
 #[wasm_bindgen]
-pub fn host_programs(machine: &str, programs: &str) {
+pub fn host_programs(machine: &str, programs: &str, here: bool) {
     let hosted = serde_json::from_str(programs).unwrap_or_default();
-    fr_core::program::hosted(machine, &hosted);
+    match here {
+        true => fr_core::program::hosted_here(machine, &hosted),
+        false => fr_core::program::hosted(machine, &hosted),
+    }
 }
 
 /// 主机上的位置换成 git、kuaid 认得的写法：`~` 换成主目录，Windows 主机只写盘符的补成盘的根目录。
@@ -148,11 +152,12 @@ pub fn host_join(parent: &str, name: &str, os: &str) -> String {
     }
 }
 
-/// AI 程序页：`programs.status` 问来的（JSON）算成表格（[`ai::ProgramsView`]）。`windows`：主机是 Windows。
+/// AI 程序页：主机 `machine` 上 `programs.status` 问来的（JSON）算成表格（[`ai::ProgramsView`]）。`windows`：
+/// 它是 Windows。
 #[wasm_bindgen]
-pub fn programs_view(status: &str, windows: bool) -> Result<String, JsError> {
+pub fn programs_view(status: &str, machine: &str, windows: bool) -> Result<String, JsError> {
     let status: fr_core::programs::Programs = serde_json::from_str(status).map_err(bad)?;
-    Ok(json(&ai::programs_view(&status, windows)))
+    Ok(json(&ai::programs_view(&status, machine, windows)))
 }
 
 /// 详情面板的「提供方」：会话的 `talk.by`（JSON）算成 `[[组, 提供方, 版本], …]`，内置的版本是空的。
@@ -425,6 +430,12 @@ pub fn image_mime(path: &str) -> String {
 #[wasm_bindgen]
 pub fn image_limit() -> f64 {
     fr_core::textfile::IMAGE_LIMIT as f64
+}
+
+/// 从提交说明里取一个分支名（留住分离的 HEAD 上的提交时先填上）。
+#[wasm_bindgen]
+pub fn branch_name_from(subject: &str, id: &str) -> String {
+    fr_core::refs::branch_name_from(subject, id)
 }
 
 /// 一次推送推的是什么（「main → origin」）：`push` 是 `repo.push` 的参数，`branch` 是当前分支（空的是分离 HEAD）。
@@ -1419,6 +1430,8 @@ pub struct Host {
     tasks: Items,
     /// 常驻进程以 root 运行（握手时报的）
     root: bool,
+    /// 直接连着的那台，不是经它连的
+    here: bool,
     online: bool,
     /// 收到过主机的仓库、预设、SSH 主机这些（`state`）
     stated: bool,
@@ -1426,9 +1439,9 @@ pub struct Host {
 
 #[wasm_bindgen]
 impl Host {
-    /// 几样都是握手（`hello`）的结果里的。
+    /// 头几样都是握手（`hello`）的结果里的；`here` 同 [`host_programs`]。
     #[wasm_bindgen(constructor)]
-    pub fn new(os: &str, machine: &str, home: &str, root: bool) -> Host {
+    pub fn new(os: &str, machine: &str, home: &str, root: bool, here: bool) -> Host {
         let windows = os == "windows";
         let mut board = Board::new(windows);
         board.set_machine(machine.to_string());
@@ -1440,6 +1453,7 @@ impl Host {
             archives: Items::default(),
             tasks: Items::default(),
             root,
+            here,
             online: true,
             stated: false,
         }
@@ -2430,7 +2444,7 @@ impl Host {
             }
             Topic::Sessions => {
                 self.sessions.apply(event)?;
-                self.sessions.note_programs();
+                (self.sessions).note_programs(self.board.machine(), self.here);
                 // 没再推的那几个，相对的时间加上收到以后过了多久（同 `fr-channel`）
                 let list = self.sessions.list_aged::<TermInfo>("session")?;
                 let list = (list.into_iter())
@@ -2506,7 +2520,14 @@ impl Chat {
 
     /// 刚发出去的话：到会话里之前先淡显着。
     pub fn set_pending(&mut self, text: Option<String>) {
-        self.state.pending = text.map(|text| (text, Instant::now()));
+        self.state.pending = text.map(Pending::new);
+    }
+
+    /// 主机收下了刚发的那句：再过几秒还没出现就不淡显了。
+    pub fn pending_sent(&mut self) {
+        if let Some(pending) = &mut self.state.pending {
+            pending.taken = Some(Instant::now());
+        }
     }
 
     /// `chat.watch` 推来的一块（`{"events": [...]}`，每件是 [`fr_core::agent::Event`]）。

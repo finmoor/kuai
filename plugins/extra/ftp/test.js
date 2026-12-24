@@ -137,11 +137,85 @@ test("取和放：内容、修改时间、权限；换掉原来的", async (t) =
   assert.deepEqual(fs.readdirSync(real("www")).sort(), ["a.txt", "b.bin", "c.bin", "静态 文件"]);
 });
 
-test("旁边不许新建的直接写", async (t) => {
-  const { ftp, run, real, local } = await given(t, { fixed: true });
-  fs.writeFileSync(local, "new");
+/** 目录里的文件和内容 */
+const held = (dir) => Object.fromEntries(fs.readdirSync(dir, { withFileTypes: true }).filter((one) => one.isFile()).map((one) => [one.name, fs.readFileSync(path.join(dir, one.name), "utf8")]));
+
+test("旁边不许新建的直接写；没开成的从头来，不接在旧内容后面", async (t) => {
+  let once = "425 Can't open data connection";
+  const on = (said) => {
+    if (said !== "STOR /www/a.txt") return;
+    const now = once;
+    once = "";
+    return now;
+  };
+  const { ftp, run, real, local } = await given(t, { fixed: true, on });
+  fs.writeFileSync(real("www/a.txt"), "O".repeat(1000));
+  fs.writeFileSync(local, "N".repeat(5000));
   await run(() => ftp.put("/www/a.txt", local, { replace: true }, () => {}));
-  assert.equal(fs.readFileSync(real("www/a.txt"), "utf8"), "new");
+  assert.equal(once, "");
+  assert.deepEqual(held(real("www")), { "a.txt": "N".repeat(5000) });
+});
+
+test("换掉原来的：换不上的，原来的放回去；放不回去的说明在哪", async (t) => {
+  for (const [stuck, left] of [
+    [/kuaipart$/, { "a.txt": "hello" }],
+    [/./, { "a.txt": "hello" }],
+  ]) {
+    const { ftp, run, real, local } = await given(t, { keep: true, stuck });
+    fs.writeFileSync(local, "new");
+    await assert.rejects(run(() => ftp.put("/www/a.txt", local, { replace: true }, () => {})), { code: codes.DENIED });
+    assert.deepEqual(held(real("www")), left);
+  }
+  const { ftp, run, real, local } = await given(t, { keep: true, on: (said) => (/^RNTO \/www\/a.txt$/.test(said) ? "550 Busy" : undefined) });
+  fs.writeFileSync(local, "new");
+  const err = await run(() => ftp.put("/www/a.txt", local, { replace: true }, () => {})).catch((err) => err);
+  const now = held(real("www"));
+  const [old, fresh] = ["hello", "new"].map((text) => Object.keys(now).find((name) => now[name] === text));
+  assert.equal(err.message, `替换失败：原文件已改名为「${old}」，新内容在「${fresh}」`);
+  assert.equal(Object.keys(now).length, 2);
+});
+
+test("换掉原来的：停在哪一步都有一份在，断了的重连接着换好", async (t) => {
+  const steps = ["RNFR part", "RNTO", "RNFR", "RNTO old", "RNFR part", "RNTO", "DELE old"];
+  for (const way of ["cut", "lost", "stop"]) {
+    for (let step = 0; step < steps.length; step += 1) {
+      const stop = new AbortController();
+      const seen = [];
+      let hit = false;
+      const on = (said) => {
+        const brief = said.replace(/^(\S+) \/www\/a\.txt(?:\.\w+\.kuai(part|old))?$/, (_, verb, kind) => (kind ? `${verb} ${kind}` : verb));
+        if (hit || !/^(RNFR|RNTO|DELE)/.test(brief)) return;
+        seen.push(brief);
+        if (seen.length <= step) return;
+        hit = true;
+        if (way === "stop") return void stop.abort();
+        return way;
+      };
+      const { ftp, run, real, local } = await given(t, { keep: true, on });
+      fs.writeFileSync(local, "new");
+      const putting = run(() => ftp.put("/www/a.txt", local, { replace: true }, () => {}), stop.signal);
+      const name = `${way} ${step}`;
+      if (way !== "stop") await putting;
+      // 已经换好、只差删掉旧的：不算没成
+      else if (step === 6) await putting.catch(() => {});
+      else await assert.rejects(putting, name);
+      // 收拾完才算
+      await run(() => ftp.list("/"));
+      assert.deepEqual(seen, steps.slice(0, step + 1), name);
+      const now = held(real("www"));
+      assert.deepEqual(Object.keys(now), ["a.txt"], name);
+      if (way !== "stop") assert.equal(now["a.txt"], "new", name);
+    }
+  }
+});
+
+test("自动认编码：欢迎词是 GBK 的，不当成文件名也是", async (t) => {
+  const learned = [];
+  const hello = encoder("gbk")("220 欢迎使用\r\n");
+  const { ftp, run } = await given(t, { hello }, {}, { learned: (name) => learned.push(name) });
+  assert.deepEqual(names(await run(() => ftp.list("/www"))), ["a.txt", "静态 文件/"]);
+  assert.deepEqual(learned, []);
+  assert.equal(ftp.hello, "欢迎使用");
 });
 
 for (const way of ["取", "放"]) {

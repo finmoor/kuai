@@ -289,7 +289,7 @@ fn subtree(all: &[(u32, u32)], shell: u32, created: impl Fn(u32) -> Option<u64>)
 /// 进程名（小写、去掉 `.exe`）是 shell 的（[`fr_core::shell`]）。
 #[cfg(any(windows, target_os = "linux", test))]
 fn shell_name(name: &str) -> bool {
-    fr_core::task::Shell::of_program(name).is_some()
+    fr_core::task::Shell::of_program("", name).is_some()
 }
 
 /// 程序启动后这么久以内起的 shell 不算它在跑的命令：MCP 服务这类常驻的辅助进程在程序启动时就起

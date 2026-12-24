@@ -8,7 +8,7 @@ import { blameUrl, fileHistoryUrl } from "./gitHistory";
 import { useVisible } from "./GitFileDiff";
 import { t, tf } from "./i18n";
 import { connection, go, route, via } from "./state";
-import { menu, reason, say, type MenuEntry } from "./ui";
+import { copyText, menu, type MenuEntry, reason, say } from "./ui";
 
 interface BlameCommit {
   id: string;
@@ -202,7 +202,7 @@ export function BlamePane(props: { repo: string; path: string; rev?: string }) {
       ...items,
       { text: t("在提交历史中查看"), run: () => jump(index) },
       { sep: true },
-      { text: t("复制哈希"), run: () => void navigator.clipboard?.writeText(commit.id) },
+      { text: t("复制哈希"), run: () => void copyText(commit.id) },
     ];
   };
   const keys = (event: KeyboardEvent) => {

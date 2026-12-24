@@ -126,6 +126,8 @@ struct Pending {
     held: bool,
     /// 没起来：程序最后写的几行，什么都没写是空的
     failed: Option<String>,
+    /// 没起来的那时，人在终端里敲过几次键
+    keys: u64,
     /// 点了「重新启动」，还没动手
     again: bool,
     /// 起了很久还没认出来，多半停在要人处理的界面上
@@ -836,6 +838,7 @@ impl Native {
             first,
             held,
             failed: None,
+            keys: 0,
             again: false,
             slow: false,
             wait: None,
@@ -865,10 +868,11 @@ impl Native {
         });
     }
 
-    /// 没起来，程序最后写的是 `why`：各端留在对话里，第一句话还排着，等人点「重新启动」。
-    pub fn fell(&self, term: &str, why: String) {
+    /// 没起来，程序最后写的是 `why`：各端留在对话里，第一句话还排着，等人点「重新启动」。`keys`：这时人在终端里
+    /// 敲过几次键。
+    pub fn fell(&self, term: &str, why: String, keys: u64) {
         self.expecting(term, |entry| {
-            entry.failed = Some(why);
+            (entry.failed, entry.keys) = (Some(why), keys);
             (entry.slow, entry.wait) = (false, None);
             entry.tell();
         });
@@ -905,6 +909,7 @@ impl Native {
             first: None,
             held: false,
             failed: None,
+            keys: 0,
             again: false,
             slow: false,
             wait: None,
@@ -1832,8 +1837,9 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) -> Option<Procs> {
                 .get_mut(&term)
                 .filter(|entry| entry.recalled.is_none()))
             .map(|entry| {
-                // 没起来，人自己在终端里起来的：第一句话没有写在命令里
-                if entry.failed.take().is_some() {
+                // 没起来，人自己在终端里起来的：第一句话没有写在命令里。没人敲过键的，是 kuaid 输入的那一行
+                // 这时才运行（shell 的启动脚本跑得慢）
+                if entry.failed.take().is_some() && session.keystrokes() != entry.keys {
                     entry.held = entry.first.is_some();
                 }
                 (entry.first.clone(), entry.held, entry.picks.clone())

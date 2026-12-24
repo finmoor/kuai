@@ -497,7 +497,8 @@ function PresetForm(props: { draft: Preset; onClose: () => void }) {
     <Dialog title={draft.id ? t("编辑预设") : t("添加预设")} onClose={props.onClose} width={560} class="mdlg">
       <div
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.isComposing && (event.target as HTMLElement).tagName === "INPUT") {
+          // 列表里选一项的回车已经用掉了
+          if (event.key === "Enter" && !event.isComposing && !event.defaultPrevented && (event.target as HTMLElement).tagName === "INPUT") {
             event.preventDefault();
             void save();
           }

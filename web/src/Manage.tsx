@@ -47,7 +47,7 @@ import {
 import { busy as gitBusy, pathOf, repoPath, slugOf } from "./gitState";
 import { unsavedIn } from "./filesState";
 import { forgetOpened, markOpened, openedRepos } from "./RepoTabs";
-import { attempt, confirm, input, menu, say, type MenuEntry } from "./ui";
+import { attempt, confirm, copyText, input, menu, type MenuEntry, say } from "./ui";
 import "./manage.css";
 
 export type ManageRoute = Extract<Route, { page: "manage" }>;
@@ -545,7 +545,7 @@ function ReposSection() {
       { sep: true },
       { text: t("工作树设置"), disabled: !live || !can("worktree"), run: () => go(`/manage/repos/${encodeURIComponent(slugOf(path))}`) },
       { text: t("重命名…"), disabled: !live, run: () => void rename(path, name) },
-      { text: t("复制仓库路径"), run: () => void navigator.clipboard?.writeText(path) },
+      { text: t("复制仓库路径"), run: () => void copyText(path) },
     );
     if (sub) items.push({ sep: true }, { text: t("从列表中移除…"), disabled: !live, run: () => void remove(sub) });
     return items;

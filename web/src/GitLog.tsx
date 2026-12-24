@@ -23,7 +23,7 @@ import { stamp } from "./gitTime";
 import { exportPatch, patchItems } from "./gitPatch";
 import { curateOne, curateUnpushed, openCurate, pendingCommits } from "./gitCurate";
 import { connection, generation, go, keyed, narrow } from "./state";
-import { confirm, fail, Item, menu, menuAt, Popup, reason, Sash, useSize, useWidth, type MenuEntry } from "./ui";
+import { confirm, copyText, fail, Item, menu, menuAt, type MenuEntry, Popup, reason, Sash, useSize, useWidth } from "./ui";
 import { lang } from "./i18n";
 import { commitWebItems } from "./gitWeb";
 import { CommitMark, markWidth } from "./GitRequests";
@@ -405,8 +405,8 @@ export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "paren
         ]
       : []),
     { sep: true },
-    { text: t("复制哈希"), run: () => void navigator.clipboard?.writeText(row.id) },
-    { text: t("复制说明"), run: () => void navigator.clipboard?.writeText(row.subject) },
+    { text: t("复制哈希"), run: () => void copyText(row.id) },
+    { text: t("复制说明"), run: () => void copyText(row.subject) },
     ...patchItems({ kind: "commits", ids: [row.id] }),
     ...(web.length > 0 ? [{ sep: true } as MenuEntry, ...web] : []),
     ...customItems("commit", { sha: row.id }),
@@ -470,7 +470,7 @@ function multiItems(path: string, picked: LogRow[], clear: () => void): MenuEntr
     { text: tf("还原 {count} 个提交…", { count }), run: () => void revertMany(picked, clear) },
     { text: tf("压缩 {count} 个提交为一个…", { count }), disabled: !squashOf(picked).base, run: () => squashMany(picked) },
     { sep: true },
-    { text: t("复制哈希"), run: () => void navigator.clipboard?.writeText(ids.join("\n")) },
+    { text: t("复制哈希"), run: () => void copyText(ids.join("\n")) },
     ...patchItems({ kind: "commits", ids }),
   );
   return items;
@@ -512,7 +512,7 @@ function MultiPanel(props: { path: string; picked: LogRow[]; clear: () => void }
         >
           {t("压缩为一个…")}
         </button>
-        <button class="btn sm ghost" onClick={() => void navigator.clipboard?.writeText(ids.join("\n"))}>
+        <button class="btn sm ghost" onClick={() => void copyText(ids.join("\n"))}>
           <Icon name="copy" />
           {t("复制哈希")}
         </button>
@@ -535,7 +535,7 @@ function MultiPanel(props: { path: string; picked: LogRow[]; clear: () => void }
 }
 
 function stashRowMenu(row: LogRow): MenuEntry[] {
-  return [{ text: t("复制哈希"), run: () => void navigator.clipboard?.writeText(row.id) }];
+  return [{ text: t("复制哈希"), run: () => void copyText(row.id) }];
 }
 
 /** 所有提交；`file` 给了是文件历史（只列改了它的提交）。 */
@@ -796,7 +796,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
       const ids = picked.length >= 2 ? picked.map((one) => one.id) : row && !row.stash ? [row.id] : [];
       if (ids.length === 0 || getSelection()?.toString()) return;
       event.preventDefault();
-      void navigator.clipboard?.writeText(ids.join("\n"));
+      void copyText(ids.join("\n"));
       return;
     }
     if (rows.length === 0) return;
@@ -1208,7 +1208,7 @@ export function commitFileMenu(path: string, id: string, parent: string | undefi
     ...(deleted ? [] : [{ text: t("恢复到此提交中的版本…"), run: () => void restoreFile(path, file.path, id, false) } as MenuEntry]),
     { text: t("恢复到此提交之前的版本…"), run: () => void restoreFile(path, file.path, id, true) },
     { sep: true },
-    { text: t("复制路径"), run: () => void navigator.clipboard?.writeText(file.path) },
+    { text: t("复制路径"), run: () => void copyText(file.path) },
     // 提交详情里的文件：`$sha` 是正在看的那个提交
     ...customItems("file", { sha: id, file: file.path }),
   ];
