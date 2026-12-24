@@ -50,7 +50,7 @@ use session::{Feed, Geometry, Grid, Link, Proxy, Session, window_size};
 
 pub use asleep::banner as sleep_banner;
 pub use attach::{Attachment, Pasted, from_clipboard, placeholder_text};
-pub use attach::{image_bytes, local_paths, uploads};
+pub use attach::{Sees, image_bytes, local_paths, uploads};
 pub use launch::terminal_launch;
 pub use links::{LinkBase, modifiers_changed};
 pub use prefs::{font_choices, set_prefs, set_prefs_writer};

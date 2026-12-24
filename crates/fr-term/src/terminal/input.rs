@@ -168,7 +168,7 @@ impl TerminalView {
     }
 
     /// 把图片、文件发给终端里的程序：发过去的是它们的路径（每个作为一次粘贴）。本机的终端直接给
-    /// 本机的路径；服务器上的终端先把文件传到服务器，给服务器上的路径。
+    /// 本机的路径；服务器上的、开在运行环境里看不到那个文件的，先把文件传过去，给传到的路径。
     pub(crate) fn send(&mut self, items: Vec<Attachment>, cx: &mut Context<Self>) {
         if items.is_empty() {
             return;
@@ -191,25 +191,22 @@ impl TerminalView {
         let Some(session) = &self.session else {
             return;
         };
+        let sees = (self.board_id())
+            .zip(cx.try_global::<crate::term_board::BoardHandle>())
+            .map(|(id, board)| board.0.read(cx).sees(&id));
+        let boxed = matches!(sees, Some(Sees::Under(_)));
+        let (seen, items) = match (&sees, boxed) {
+            (Some(sees), true) => sees.split(items),
+            _ => (Vec::new(), items),
+        };
+        if items.is_empty() {
+            self.paste_paths(&seen, cx);
+            return cx.notify();
+        }
         let (name, count) = (SharedString::from(items[0].name()), items.len());
         let task = match &session.link {
-            Link::Local { .. } | Link::Remote { local: true, .. } => {
-                cx.spawn(async move |this, cx| {
-                    // 图片要转格式、写文件，放到后台
-                    let prepared = cx
-                        .background_spawn(async move { attach::local_paths(items) })
-                        .await;
-                    this.update(cx, |this, cx| {
-                        this.sending = None;
-                        match prepared {
-                            Ok(paths) => this.paste_paths(&paths, cx),
-                            Err(err) => this.flash = Some(err.into()),
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-                })
-            }
+            Link::Local { .. } => self.send_local(items, cx),
+            Link::Remote { local: true, .. } if !boxed => self.send_local(items, cx),
             Link::Remote { conn, .. } => {
                 let conn = conn.clone();
                 cx.spawn(async move |this, cx| {
@@ -229,7 +226,7 @@ impl TerminalView {
                             return;
                         }
                     };
-                    let mut paths = Vec::new();
+                    let mut paths = seen;
                     let mut failed: Option<SharedString> = None;
                     for (index, (name, source)) in uploads.into_iter().enumerate() {
                         let shown = SharedString::from(name.clone());
@@ -301,6 +298,24 @@ impl TerminalView {
             _task: task,
         });
         cx.notify();
+    }
+
+    /// 本机的路径直接给。图片要转格式、写文件，放到后台。
+    fn send_local(&self, items: Vec<Attachment>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let prepared = cx
+                .background_spawn(async move { attach::local_paths(items) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.sending = None;
+                match prepared {
+                    Ok(paths) => this.paste_paths(&paths, cx),
+                    Err(err) => this.flash = Some(err.into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
     }
 
     /// 把几个路径贴给程序。名字里有控制字符（换行这些）的不贴：怎么加引号都可能被 shell 当成别的。

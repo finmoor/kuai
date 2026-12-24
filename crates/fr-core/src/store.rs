@@ -291,16 +291,21 @@ impl Reach {
         format!("{}/{}", self.plugin, self.id)
     }
 
-    /// 写在地址那一栏的：填了的几样，都没填的是 [`Self::kind`]。
-    pub fn shown(&self) -> String {
-        let values: Vec<String> = (self.values.values())
+    /// 填了的几样，写成文字。
+    pub fn filled(&self) -> Vec<String> {
+        (self.values.values())
             .filter_map(|value| match value {
                 serde_json::Value::String(text) => Some(text.trim().to_string()),
                 serde_json::Value::Number(number) => Some(number.to_string()),
                 _ => None,
             })
             .filter(|text| !text.is_empty())
-            .collect();
+            .collect()
+    }
+
+    /// 写在地址那一栏的：填了的几样，都没填的是 [`Self::kind`]。
+    pub fn shown(&self) -> String {
+        let values = self.filled();
         match values.is_empty() {
             true => self.kind(),
             false => values.join(" "),

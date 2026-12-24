@@ -1428,6 +1428,18 @@ impl TermBoard {
             .and_then(|listed| listed.info.start.as_ref())
     }
 
+    /// 终端 `id` 里的程序看得到这台电脑上的哪些文件。
+    pub fn sees(&self, id: &TermId) -> crate::terminal::Sees {
+        let listed = (self.lists.get(&id.machine))
+            .and_then(|list| list.iter().find(|listed| listed.info.term == id.term));
+        let info = listed.map(|listed| &listed.info);
+        let runner = info
+            .and_then(|info| info.start.as_ref())
+            .and_then(|start| start.runner.as_ref());
+        let dir = info.map_or("", |info| info.cwd.as_str());
+        crate::terminal::Sees::of(id.machine.is_empty(), runner, dir)
+    }
+
     /// 终端 `id` 是从「新建对话」开的（[`Row::chat_first`]）。
     pub fn chat_first_of(&self, id: &TermId) -> bool {
         (self.lists.get(&id.machine))

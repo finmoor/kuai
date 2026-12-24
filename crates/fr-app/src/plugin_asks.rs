@@ -273,6 +273,15 @@ fn open(app: Entity<AppState>, ask: FormAsk, window: &mut Window, cx: &mut App) 
                 cx.notify();
             })
         });
+        // 没填就关了窗口：当取消，接着弹下一个
+        cx.on_release(|this: &mut AskDialog, cx| {
+            if let Some(ask) = this.ask.take() {
+                ask.answer(None);
+            }
+            let app = this.app.clone();
+            cx.defer(move |cx| next(&app, cx));
+        })
+        .detach();
         AskDialog {
             app,
             ask: Some(ask),
@@ -309,11 +318,15 @@ fn open(app: Entity<AppState>, ask: FormAsk, window: &mut Window, cx: &mut App) 
             }
         };
         let (enter, dismiss, cancel) = (submit.clone(), view.clone(), view.clone());
+        // 只有说明、等人确认的：多半弹在正打着字的时候，回车不算
+        let asks = view.read(cx).form.is_none();
         dialog
             .title(title.clone())
             .w(px(440.))
             .on_ok(move |_, window, cx| {
-                enter(window, cx);
+                if !asks {
+                    enter(window, cx);
+                }
                 false
             })
             .on_cancel(move |_, _, cx| {

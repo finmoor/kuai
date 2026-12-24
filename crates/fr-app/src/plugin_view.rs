@@ -53,6 +53,9 @@ pub enum At {
 pub struct Moved;
 
 /// 一张表单：他改过的几格留着，内容更新了也不冲掉；交成了清空。
+/// 写了一半的表单（左栏哪一项、哪一块）→ 各格的字，不含密码。
+pub type Drafts = HashMap<(String, String), BTreeMap<String, String>>;
+
 struct FormUi {
     form: Entity<PluginForm>,
     /// 提交时的动作
@@ -65,8 +68,8 @@ struct FormUi {
 }
 
 enum Picture {
-    Reading { _task: Task<()> },
-    Done(Arc<Image>),
+    /// 图、读到时文件的大小和修改时间
+    Done(Arc<Image>, (u64, u64)),
     Failed(String),
 }
 
@@ -92,7 +95,11 @@ pub struct PluginView {
     forms: HashMap<String, FormUi>,
     /// 他自己收起、展开过的组
     folds: HashMap<String, bool>,
+    /// 写了一半、不在眼前的表单（左栏哪一项、哪一块）：回来时放回去
+    drafts: Drafts,
     pictures: HashMap<String, Picture>,
+    /// 正在读的图；读着时内容又更新了的读完再读一遍
+    reading: HashMap<String, (Task<()>, bool)>,
     /// 点开看大图
     zoom: Option<Arc<Image>>,
     /// 各张表格的列宽：字号 → 宽
@@ -145,7 +152,9 @@ impl PluginView {
             busy: BTreeSet::new(),
             forms: HashMap::new(),
             folds: HashMap::new(),
+            drafts: Drafts::new(),
             pictures: HashMap::new(),
+            reading: HashMap::new(),
             zoom: None,
             widths: HashMap::new(),
             copied: None,
@@ -267,6 +276,7 @@ impl PluginView {
         let before = self.drawn.as_ref().map(|old| old.item.clone());
         if before.is_some_and(|before| before != drawn.item) {
             // 换了一项：表单、开合从头来，滚回顶上
+            self.put_aside(cx);
             self.forms.clear();
             self.folds.clear();
             self.scroll.set_offset(Point::default());
@@ -276,10 +286,14 @@ impl PluginView {
         }
         self.ready = drawn.attempt == 0;
         self.widths.clear();
-        let mut seen = Seen::default();
+        let mut seen = Seen {
+            item: drawn.item.clone(),
+            ..Seen::default()
+        };
         self.keep(&drawn.blocks, &mut seen, window, cx);
         self.forms.retain(|key, _| seen.forms.contains(key));
         self.pictures.retain(|path, _| seen.pictures.contains(path));
+        self.reading.retain(|path, _| seen.pictures.contains(path));
         self.keep_terminal(&drawn.terminal, window, cx);
         self.keep_web(&drawn, window, cx);
         self.drawn = Some(drawn);
@@ -287,7 +301,29 @@ impl PluginView {
         cx.notify();
     }
 
-    /// 表单留着他写的字，图没读过的去读。
+    /// 眼前这几张表单写了一半的收起来。
+    fn put_aside(&mut self, cx: &App) {
+        let item = (self.drawn.as_ref()).map_or("", |drawn| drawn.item.as_str());
+        for (key, ui) in &self.forms {
+            let typed = ui.form.read(cx).drafts(cx);
+            if !typed.is_empty() {
+                (self.drafts).insert((item.to_string(), key.clone()), typed);
+            }
+        }
+    }
+
+    /// 写了一半的表单：页面丢掉前拿走，再开时用 [`Self::with_drafts`] 给回来。
+    pub fn take_drafts(&mut self, cx: &App) -> Drafts {
+        self.put_aside(cx);
+        std::mem::take(&mut self.drafts)
+    }
+
+    pub fn with_drafts(mut self, drafts: Drafts) -> Self {
+        self.drafts = drafts;
+        self
+    }
+
+    /// 表单留着他写的字，图去读。
     fn keep(
         &mut self,
         blocks: &[ViewBlock],
@@ -313,9 +349,13 @@ impl PluginView {
                         true => Layout::Stack,
                         false => Layout::Beside,
                     };
+                    let kept = (self.drafts).remove(&(seen.item.clone(), block.key.clone()));
                     let form = cx.new(|cx| {
-                        PluginForm::of_cells(cells, layout, window, cx)
-                            .on_host(&app, &key, None, true, cx)
+                        let mut form = PluginForm::of_cells(cells, layout, window, cx);
+                        if let Some(kept) = kept {
+                            form.keep(&kept, window, cx);
+                        }
+                        form.on_host(&app, &key, None, true, cx)
                     });
                     let at = block.key.clone();
                     let changed = cx.subscribe(&form, move |this, _, _: &Changed, cx| {
@@ -335,9 +375,13 @@ impl PluginView {
                 }
                 ViewShape::Image { path, .. } => {
                     seen.pictures.insert(path.clone());
-                    if !self.pictures.contains_key(path) {
-                        let reading = self.read(path.clone(), cx);
-                        (self.pictures).insert(path.clone(), Picture::Reading { _task: reading });
+                    // 每来一份内容都读：没读到的重读，读到了的看文件变没变
+                    match self.reading.get_mut(path) {
+                        Some((_, again)) => *again = true,
+                        None => {
+                            let reading = self.read(path.clone(), cx);
+                            self.reading.insert(path.clone(), (reading, false));
+                        }
                     }
                 }
                 ViewShape::Group { blocks, .. } => self.keep(blocks, seen, window, cx),
@@ -363,13 +407,22 @@ impl PluginView {
                 }
                 let format = fr_ui::images::image_format(mime(&path), &bytes);
                 let format = format.ok_or_else(|| tr("图片无法显示").to_string())?;
-                Ok(Arc::new(Image::from_bytes(format, bytes)))
+                let image = Arc::new(Image::from_bytes(format, bytes));
+                Ok((image, (stat.size, stat.mtime)))
             };
-            let got = match read.await {
-                Ok(image) => Picture::Done(image),
-                Err(err) => Picture::Failed(err),
-            };
+            let got = read.await;
             this.update(cx, |this, cx| {
+                if let Some((_, true)) = this.reading.remove(&path) {
+                    let reading = this.read(path.clone(), cx);
+                    this.reading.insert(path.clone(), (reading, false));
+                }
+                let got = match (got, this.pictures.get(&path)) {
+                    // 没变的不换（换了要重新解码，动图从头放）；再看时没读到的留着原来的
+                    (Ok((_, now)), Some(Picture::Done(_, mark))) if *mark == now => return,
+                    (Err(_), Some(Picture::Done(..))) => return,
+                    (Ok((image, mark)), _) => Picture::Done(image, mark),
+                    (Err(err), _) => Picture::Failed(err),
+                };
                 this.pictures.insert(path, got);
                 cx.notify();
             })
@@ -551,7 +604,8 @@ impl PluginView {
         }
         let form = ui.form.clone();
         form.update(cx, |form, cx| form.set_errors(BTreeMap::new(), cx));
-        let values = match self.open.submit(&ui.id, &form.read(cx).typed(cx)) {
+        let typed = form.read(cx).typed(cx);
+        let values = match self.open.submit(&ui.id, &typed) {
             Ok(values) => values,
             Err(err) => {
                 ui.bad = err;
@@ -573,7 +627,7 @@ impl PluginView {
                 Ok(None) => return,
                 Err(err) => Some(err.clone()),
                 Ok(Some(done)) if done.errors.is_empty() => {
-                    form.update(cx, |form, cx| form.reset(window, cx));
+                    form.update(cx, |form, cx| form.sent(&typed, window, cx));
                     None
                 }
                 Ok(Some(done)) => {
@@ -867,6 +921,8 @@ impl Render for PluginView {
 
 #[derive(Default)]
 struct Seen {
+    /// 左栏哪一项
+    item: String,
     forms: BTreeSet<String>,
     pictures: BTreeSet<String>,
 }

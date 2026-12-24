@@ -1301,7 +1301,11 @@ impl MenuHost for NewSession {
 
     /// 选了仓库（目录）才找；临时会话的目录开始时才建。
     fn menu_files(&self, _: &App) -> Option<String> {
-        Some(self.repo.as_ref()?.path.clone())
+        let repo = self.repo.as_ref()?;
+        Some(match &self.spot {
+            Spot::Tree(path, _) => path.clone(),
+            _ => repo.path.clone(),
+        })
     }
 
     fn menu_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1431,6 +1435,7 @@ impl Render for NewSession {
             .border_1()
             .border_color(if focused { tones.line_strong } else { border })
             .bg(tones.card)
+            .child(fr_ui::plugin_work::floor())
             .children(menu)
             .children(drafts)
             .child(body)

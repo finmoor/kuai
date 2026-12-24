@@ -82,9 +82,9 @@ pub fn has_text(item: &ClipboardItem) -> bool {
 /// 准备好要发的：图片、别的文件（本机的路径，或者要传到主机上的）。
 pub struct Prepared {
     pub images: Vec<NewImage>,
-    /// 本机会话：直接给的路径
+    /// 程序看得到的：直接给的路径
     pub paths: Vec<String>,
-    /// 主机上的会话：要先传上去的（名字、内容）
+    /// 看不到的：要先传上去的（名字、内容）
     pub uploads: Vec<(String, UploadSource)>,
 }
 
@@ -96,9 +96,8 @@ pub fn attachments(drafts: &[Draft]) -> Vec<Attachment> {
         .collect()
 }
 
-/// 把附件分成图片和文件，图片读出来、转好格式。在后台调（读文件、转格式会卡）。`local`：会话开在
-/// 这台电脑上。
-pub fn prepare(items: Vec<Attachment>, local: bool) -> Result<Prepared, String> {
+/// 把附件分成图片和文件，图片读出来、转好格式。在后台调（读文件、转格式会卡）。
+pub fn prepare(items: Vec<Attachment>, sees: &Sees) -> Result<Prepared, String> {
     let mut out = Prepared {
         images: Vec::new(),
         paths: Vec::new(),
@@ -115,7 +114,7 @@ pub fn prepare(items: Vec<Attachment>, local: bool) -> Result<Prepared, String> 
                 return Err(tf!("无法发送文件夹：{name}", name));
             }
             Attachment::File(path) => {
-                match local {
+                match sees.file(&path) {
                     true => out.paths.push(path.to_string_lossy().into_owned()),
                     false => out.uploads.push((name, UploadSource::File(path))),
                 }
@@ -184,6 +183,7 @@ pub async fn upload(
 }
 
 pub use fr_core::agent::with_paths;
+pub use fr_term::terminal::Sees;
 
 /// 输入框上方附着的一排（第六版 `.atts`）：图片是缩略图（点了看大图），别的是文件名；右上角的 ×
 /// 去掉它。

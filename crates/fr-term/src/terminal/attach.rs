@@ -5,7 +5,7 @@
 //!
 //! - 本机的终端：程序读得到本机的文件，路径直接给它；剪贴板里的图片先存成临时文件。
 //! - 服务器上的终端：先把文件传到服务器（`fr_channel::Connection::upload`，kuaid 放在
-//!   `~/.kuai/drop/` 下），给它服务器上的路径。
+//!   `~/.kuai/drop/` 下），给它服务器上的路径。本机的终端开在运行环境里、看不到的文件也这样（[`Sees`]）。
 //!
 //! 每个路径单独作为一次粘贴写进去，后面跟一个空格：这些程序是按「一次粘贴是不是一个图片路径」来认的
 //! （[`fr_core::keys::paste_paths`]，手机往终端里发文件也走它）。
@@ -21,6 +21,51 @@ use gpui_kit::{ClipboardEntry, ClipboardItem, Image, ImageFormat};
 
 /// 本机终端里贴的图片存成的临时文件，留这么久
 const KEEP_LOCAL: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// 会话里的程序看得到这台电脑上的哪些文件：看不到的先传过去。
+#[derive(Clone)]
+pub enum Sees {
+    /// 开在这台电脑上
+    All,
+    /// 开在这台电脑的运行环境里：只有它的目录
+    Under(String),
+    /// 在别的主机上
+    None,
+}
+
+impl Sees {
+    /// `local` 是开在这台电脑上，`dir` 是会话的目录。
+    pub fn of(local: bool, runner: Option<&fr_core::runners::Picked>, dir: &str) -> Sees {
+        match (local, runner.filter(|picked| !picked.runner.is_empty())) {
+            (false, _) => Sees::None,
+            (true, Some(_)) => Sees::Under(dir.to_string()),
+            (true, None) => Sees::All,
+        }
+    }
+
+    pub fn file(&self, path: &Path) -> bool {
+        match self {
+            Sees::All => true,
+            Sees::Under(dir) => !dir.is_empty() && path.starts_with(dir),
+            Sees::None => false,
+        }
+    }
+
+    /// 分成看得到的（给路径）和要传的。
+    pub fn split(&self, items: Vec<Attachment>) -> (Vec<String>, Vec<Attachment>) {
+        let mut paths = Vec::new();
+        let mut rest = Vec::new();
+        for item in items {
+            match item {
+                Attachment::File(path) if self.file(&path) => {
+                    paths.push(path.to_string_lossy().into_owned())
+                }
+                item => rest.push(item),
+            }
+        }
+        (paths, rest)
+    }
+}
 
 /// 要发给终端里的程序的一样东西。
 #[derive(Clone)]
@@ -325,6 +370,29 @@ mod tests {
         ] {
             assert!(!placeholder_text(text), "{text}");
         }
+    }
+
+    #[test]
+    fn 运行环境里只看得到自己的目录() {
+        let picked = |runner: &str| fr_core::runners::Picked {
+            runner: runner.into(),
+            ..Default::default()
+        };
+        let items = || {
+            let file = |path: &str| Attachment::File(PathBuf::from(path));
+            vec![file("/work/demo/a.txt"), file("/work/demo-2/b.txt")]
+        };
+        let direct = |local, runner: Option<&str>, dir| {
+            let picked = runner.map(picked);
+            Sees::of(local, picked.as_ref(), dir).split(items()).0.len()
+        };
+        assert_eq!(direct(true, None, "/work/demo"), 2);
+        // 说明了不用运行环境的一样
+        assert_eq!(direct(true, Some(""), "/work/demo"), 2);
+        assert_eq!(direct(true, Some("docker/docker"), "/work/demo"), 1);
+        // 新开的工作树：还不知道在哪
+        assert_eq!(direct(true, Some("docker/docker"), ""), 0);
+        assert_eq!(direct(false, None, "/work/demo"), 0);
     }
 
     #[test]

@@ -342,9 +342,18 @@ impl TermOverview {
                 let number = archive::free_slot(&this, &conn, &entry, cx).await?;
                 // 图片转好格式；别的文件给路径，主机上的先传上去
                 let local = entry.server.is_none();
+                let sees = {
+                    use crate::session_new::Place;
+                    let dir = match &place {
+                        Place::Here => entry.path.as_str(),
+                        Place::New(_) => "",
+                        Place::Tree(path) => path.as_str(),
+                    };
+                    fr_chat::chat::attach::Sees::of(local, begin.runner.as_ref(), dir)
+                };
                 let items = fr_chat::chat::attach::attachments(&drafts);
                 let prepared = cx
-                    .background_spawn(async move { fr_chat::chat::attach::prepare(items, local) })
+                    .background_spawn(async move { fr_chat::chat::attach::prepare(items, &sees) })
                     .await?;
                 let mut paths = prepared.paths;
                 if !prepared.uploads.is_empty() {

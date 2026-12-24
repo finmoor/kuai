@@ -366,6 +366,19 @@ async fn 对话里打插件的命令_消息菜单_候选_快速打开(cx: &mut T
         window.press("enter", cx);
     });
     assert_eq!(typed(cx), "同事 a.t ");
+    // 列着的是上一个词的：回车不选它
+    in_window(cx, handle, |window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("@a.t", cx);
+    });
+    until(cx, handle, "打 @ 的候选", |window, _| {
+        shown(window, ("chat-menu", 1usize))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.input("z", cx));
+    in_window(cx, handle, |window, cx| window.press("enter", cx));
+    let now = typed(cx);
+    assert!(!now.contains("a.txt"), "{now}");
 
     // 快速打开
     in_window(cx, handle, |window, cx| {

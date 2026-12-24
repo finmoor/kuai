@@ -720,6 +720,8 @@ impl ChatView {
         }
         self.conn = conn;
         self.renewed = true;
+        // 断线那一刻没取到的图再取
+        (self.pictures).retain(|_, picture| !matches!(picture, Picture::Failed));
         if self.loaded && self.ended.is_none() {
             return self.find_again(cx);
         }
@@ -1049,7 +1051,8 @@ impl ChatView {
                 out.rows.push(ListRow::Pending);
             }
         }
-        if self.ended.is_some() && !self.archived {
+        // 只看的读不出来时写原因，读到了一些的不写
+        if self.ended.is_some() && (!self.archived || items.is_empty()) {
             out.rows.push(ListRow::Banner(Banner::Ended));
         } else if !self.archived && (live || self.state.info.status == Status::Failed) {
             out.rows.push(ListRow::Working);
@@ -1622,7 +1625,10 @@ impl ChatView {
             until: None,
             seen: false,
         });
-        let local = self.id.machine.is_empty();
+        let sees = match cx.try_global::<fr_term::term_board::BoardHandle>() {
+            Some(board) => board.0.read(cx).sees(&self.id),
+            None => attach::Sees::of(self.id.machine.is_empty(), None, ""),
+        };
         let (conn, id) = (self.conn.clone(), self.id.term.clone());
         let items = attach::attachments(&drafts);
         let kept = drafts;
@@ -1630,7 +1636,7 @@ impl ChatView {
         (cx.default_global::<Sending>().0).insert(key.clone());
         cx.spawn_in(window, async move |this, cx| {
             let prepared = cx
-                .background_spawn(async move { attach::prepare(items, local) })
+                .background_spawn(async move { attach::prepare(items, &sees) })
                 .await;
             let mut swap = false;
             let sent: Result<(), String> = async {

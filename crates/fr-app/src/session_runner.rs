@@ -171,6 +171,7 @@ impl NewSession {
                 .anchor(Anchor::TopLeft)
                 .p_0()
                 .open(self.runner_open)
+                .overlay_closable(!(field.form()).is_some_and(|form| form.read(cx).spreads()))
                 .when_some(field.missing_focus(cx), |popover, at| {
                     popover.track_focus(&at)
                 })
