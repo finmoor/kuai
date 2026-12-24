@@ -8,8 +8,8 @@ use serde_json::json;
 
 use super::talk::now_ms;
 use super::*;
-use crate::term::Caller;
 use crate::term::tests::{Fake, Inbox, fake_registry, mailbox};
+use crate::term::{Caller, Registry};
 
 const RULE: &str = "────────────────────────────────────────────────────────────";
 const FIRST: &str = "c323b398-7bc2-40fc-9210-a4de57fa9f5e";
@@ -21,6 +21,7 @@ const PID: u32 = 4_194_321;
 /// 屏幕由测试自己画。agent 实现是真的那一份（进程里起）。
 struct Stage {
     dir: PathBuf,
+    registry: Registry,
     session: Arc<Session>,
     talk: Arc<Talk>,
     inbox: Inbox,
@@ -71,9 +72,10 @@ impl Stage {
         talk.watch(2, 7, &out);
         // 假终端、它的收件箱留着不放，不然会话就结束了
         let fake = fakes.lock().unwrap()[0].clone();
-        std::mem::forget((registry, term_out, term_inbox, fakes));
+        std::mem::forget((registry.clone(), term_out, term_inbox, fakes));
         Stage {
             fake,
+            registry,
             dir,
             session,
             talk,
@@ -1810,6 +1812,46 @@ fn 发话_打断_回答_照屏幕上的判断往终端里写() {
     assert!(stage.step().asks.is_empty());
 }
 
+#[test]
+fn 换程序前_正在发的话发完() {
+    let stage = Stage::new("halt");
+    let mut program = Mock::default();
+    stage.register(FIRST);
+    stage.show(&mut program);
+    stage.step();
+    // 正要写的时候要换程序：等它发完
+    let (halted, turn) = std::sync::mpsc::channel();
+    let (early, registry) = (Arc::new(AtomicBool::new(false)), stage.registry.clone());
+    let seen = early.clone();
+    stage.talk.disturb_after(0, move || {
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let done = registry.starts().halt(Duration::from_secs(20));
+            let _ = tell.send(());
+            halted.send(done).unwrap();
+        });
+        let now = told.recv_timeout(Duration::from_millis(200));
+        seen.store(now.is_ok(), Ordering::SeqCst);
+    });
+    stage
+        .act(&mut program, |talk| talk.send("跑一下测试"))
+        .unwrap();
+    assert_eq!(program.sent, ["跑一下测试"]);
+    assert!(turn.recv_timeout(Duration::from_secs(20)).unwrap());
+    assert!(!early.load(Ordering::SeqCst), "没等它发完");
+    // 停手以后来的一个键也不写，没换成再接着
+    stage.fake.written.lock().unwrap().clear();
+    let (registry, fake) = (stage.registry.clone(), stage.fake.clone());
+    let going = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        let wrote = fake.written.lock().unwrap().len();
+        registry.starts().go();
+        wrote
+    });
+    stage.act(&mut program, |talk| talk.interrupt()).unwrap();
+    assert_eq!((going.join().unwrap(), program.interrupted), (0, 1));
+}
+
 impl Stage {
     /// 做一个动作，第 `after` 次正要写键的时候弹出确认框。回做成没有、那时有没有写到第 `after` 次。
     fn upset(
@@ -3541,7 +3583,7 @@ fn 第一句话交了以前_又发的话等着() {
     assert_eq!(native.stage(&term), Some(Status::Idle));
 
     let (asked, at) = (native.clone(), term.clone());
-    let next = std::thread::spawn(move || asked.started(&at).map(|_| ()));
+    let next = std::thread::spawn(move || asked.ready(&at).map(|_| ()));
     std::thread::sleep(Duration::from_millis(800));
     assert!(!next.is_finished());
     native.held_done(&term, true);

@@ -58,7 +58,7 @@ use screen::Screen;
 pub use screen::Size;
 pub(crate) use sleep::READ_ONLY_MODES;
 pub use sleep::{Plan, Sleep, Snapshot, dump_claude_mode};
-pub use starts::{Started, Starts};
+pub use starts::{Started, Starts, Writing};
 pub(crate) use tall::{Stretch, Unstretched};
 
 /// 程序结束了、一直没有客户端来看的会话，留这么久就忘掉
@@ -495,6 +495,11 @@ impl State {
 }
 
 impl Session {
+    /// 要替人往里写几下（见 [`Starts::writing`]）。
+    pub fn writing(&self) -> Option<Writing> {
+        Some(self.registry.upgrade()?.starts.writing())
+    }
+
     /// 程序的一块输出。
     pub fn output(&self, bytes: &[u8]) {
         let mut guard = self.state.locked();

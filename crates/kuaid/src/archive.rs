@@ -93,6 +93,16 @@ pub fn full_screen(dump: &[u8]) -> bool {
 struct Stored {
     #[serde(flatten)]
     info: Archived,
+    /// 在哪个终端里「继续」着（见 [`Archive::continue_from`]）：换了程序以后接着等
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<Next>,
+}
+
+/// 见 [`Stored::next`]。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Next {
+    term: String,
+    created: u64,
 }
 
 /// 在跑的会话记下的（`live/<会话编号>.json`）。
@@ -237,6 +247,18 @@ struct Pending {
     running: Option<Instant>,
 }
 
+impl Pending {
+    fn new(archive: &str, next: &Next) -> Pending {
+        Pending {
+            archive: archive.to_string(),
+            term: next.term.clone(),
+            created: next.created,
+            at: Instant::now(),
+            running: None,
+        }
+    }
+}
+
 /// 认 Codex 会话号时读过的记录（见 [`codex_session`]）：第一行不会变，按文件记着；最近一次写的时刻
 /// 按文件的大小记着，大小没变就不再读末尾。
 #[derive(Default)]
@@ -296,10 +318,14 @@ impl Archive {
             })
             .collect();
         list.sort_by_key(|stored| stored.info.ended);
+        let pending = (list.iter())
+            .filter_map(|stored| Some(Pending::new(&stored.info.id, stored.next.as_ref()?)))
+            .collect();
         Archive {
             dir: Some(dir),
             state: Mutex::new(State {
                 list,
+                pending,
                 ..Default::default()
             }),
             events: OnceLock::new(),
@@ -452,7 +478,10 @@ impl Archive {
             start,
             full_screen: view.full_screen,
         };
-        let stored = Stored { info: info.clone() };
+        let stored = Stored {
+            info: info.clone(),
+            next: None,
+        };
         write_pair(dir, &info.id, &stored, &view.dump)?;
         drop_live();
         self.add(dir, stored);
@@ -497,26 +526,36 @@ impl Archive {
         if stored.info.start.is_none() {
             stored.info.start = start;
         }
-        let path = dir.join(format!("{}.json", stored.info.id));
-        let written = serde_json::to_string_pretty(stored)
-            .map_err(anyhow::Error::from)
-            .and_then(|text| write_atomic(&path, text.as_bytes()))
-            .and_then(|()| write_atomic(&path.with_extension("bin"), EMPTY_FULL_SCREEN));
+        let screen = dir.join(format!("{}.bin", stored.info.id));
+        let written = rewrite(dir, stored).and_then(|()| write_atomic(&screen, EMPTY_FULL_SCREEN));
         if let Err(err) = written {
-            crate::daemon::log(&format!("无法改写归档 {}：{err:#}", path.display()));
+            crate::daemon::log(&format!("无法改写归档 {term}：{err:#}"));
+        }
+    }
+
+    /// 记下归档 `archive` 在 `next` 里「继续」着，None 是不等了。
+    fn mark(&self, state: &mut State, archive: &str, next: Option<Next>) {
+        let stored = (state.list.iter_mut()).find(|stored| stored.info.id == archive);
+        if let Some(stored) = stored
+            && let Some(dir) = &self.dir
+        {
+            stored.next = next;
+            if let Err(err) = rewrite(dir, stored) {
+                crate::daemon::log(&format!("无法改写归档 {archive}：{err:#}"));
+            }
         }
     }
 
     /// 归档 `archive` 的「继续」开的终端 `session`（`term.open` 带 `archive`）：接上了再删归档（看在跑的
     /// 会话时，见 [`Self::settle`]）。
     pub fn continue_from(&self, session: &Session, archive: &str) {
-        self.state.locked().pending.push(Pending {
-            archive: archive.to_string(),
+        let next = Next {
             term: session.id.clone(),
             created: session.created_at(),
-            at: Instant::now(),
-            running: None,
-        });
+        };
+        let mut state = self.state.locked();
+        state.pending.push(Pending::new(archive, &next));
+        self.mark(&mut state, archive, Some(next));
     }
 
     /// 看「继续」的归档接上了没有：接上了的删掉。`starting`：还在起、没起来等人重新启动的终端，接着等。
@@ -525,6 +564,9 @@ impl Archive {
         let mut done = Vec::new();
         {
             let mut guard = self.state.locked();
+            let before: Vec<String> = (guard.pending.iter())
+                .map(|pending| pending.archive.clone())
+                .collect();
             let State {
                 pending,
                 live,
@@ -571,6 +613,13 @@ impl Archive {
                 };
                 running || pending.at.elapsed() < CONTINUE_WAIT || starting(&pending.term)
             });
+            // 没接上，不等了
+            for archive in before {
+                let waits = guard.pending.iter().any(|one| one.archive == archive);
+                if !waits && !done.contains(&archive) {
+                    self.mark(&mut guard, &archive, None);
+                }
+            }
         }
         for id in done {
             if self.delete(&id).is_ok() {
@@ -616,8 +665,7 @@ impl Archive {
             .find(|stored| stored.info.id == id)
             .ok_or_else(|| ApiError::not_found(tr("未找到归档")))?;
         stored.info.name = name.trim().to_string();
-        let text = serde_json::to_string_pretty(stored)?;
-        write_atomic(&dir.join(format!("{id}.json")), text.as_bytes())?;
+        rewrite(dir, stored)?;
         self.notify(&state);
         Ok(())
     }
@@ -804,7 +852,7 @@ impl Archive {
                 start,
                 full_screen: full_screen(&dump),
             };
-            let stored = Stored { info };
+            let stored = Stored { info, next: None };
             match write_pair(dir, &stored.info.id, &stored, &dump) {
                 Ok(()) => {
                     remove_pair(&live_dir, &term);
@@ -1181,6 +1229,15 @@ fn write_pair(dir: &Path, name: &str, meta: &impl Serialize, dump: &[u8]) -> Res
     write_atomic(&dir.join(format!("{name}.json")), text.as_bytes())
 }
 
+/// 只改写 `<编号>.json`。
+fn rewrite(dir: &Path, stored: &Stored) -> Result<()> {
+    let text = serde_json::to_string_pretty(stored)?;
+    write_atomic(
+        &dir.join(format!("{}.json", stored.info.id)),
+        text.as_bytes(),
+    )
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let temp = path.with_extension("tmp");
     std::fs::write(&temp, bytes).with_context(|| tf!("无法写入 {path}", path = temp.display()))?;
@@ -1434,6 +1491,7 @@ mod tests {
                 ended,
                 ..Default::default()
             },
+            next: None,
         }
     }
 
@@ -1676,6 +1734,72 @@ mod tests {
         assert_eq!(pending, ["unverified", "failed", "elsewhere"]);
         assert!(!dir.join("matched.json").exists());
         assert!(!dir.join("steady.json").exists());
+    }
+
+    #[test]
+    fn 继续以后换了程序_接着等_接上了照样删() {
+        use crate::term::tests::{fake_registry, mailbox};
+        let temp = TempDir::new();
+        let archive = Archive::new(temp.0.clone());
+        let id = "49fe8e84-b38b-4794-9ba4-5e4da514d632";
+        let (registry, fakes) = fake_registry();
+        let (out, mut inbox) = mailbox();
+        let params = fr_core::protocol::TermOpen {
+            key: "/repo".into(),
+            cwd: "/repo".into(),
+            cols: 20,
+            rows: 4,
+            ..Default::default()
+        };
+        let caller = crate::term::Caller {
+            conn: 1,
+            request: 1,
+        };
+        registry.open(&params, Vec::new(), caller, &out).unwrap();
+        inbox.opened();
+        let session = (fakes.locked()[0].session.locked().clone()).unwrap();
+        for name in ["on", "off"] {
+            let mut one = stored(name, "/repo", 1);
+            one.info.resume = Some(id.into());
+            one.info.program = "claude".into();
+            write_pair(&temp.0, name, &one, b"x").unwrap();
+            archive.add(&temp.0, one);
+            archive.continue_from(&session, name);
+        }
+        let waits = |archive: &Archive| -> Vec<String> {
+            let state = archive.state.locked();
+            state
+                .pending
+                .iter()
+                .map(|one| one.archive.clone())
+                .collect()
+        };
+        // 换了程序：两条都还等着
+        let archive = Archive::new(temp.0.clone());
+        assert_eq!(waits(&archive), ["off", "on"]);
+        {
+            // 一条的终端没了、等到时了；另一条接上了
+            let mut state = archive.state.locked();
+            for one in &mut state.pending {
+                if one.archive == "off" {
+                    one.term = "t99".into();
+                    one.at = Instant::now().checked_sub(CONTINUE_WAIT).unwrap();
+                }
+            }
+            let live = Live {
+                created: session.created_at(),
+                program: "claude".into(),
+                resume: Some(id.into()),
+                running: true,
+                ..Default::default()
+            };
+            state.live.insert(session.id.clone(), live);
+        }
+        archive.settle(|_| false);
+        // 没接上的留着，不再等：再换一次程序也不等
+        let archive = Archive::new(temp.0.clone());
+        let left: Vec<String> = archive.list().into_iter().map(|info| info.id).collect();
+        assert_eq!((left, waits(&archive)), (vec!["off".to_string()], vec![]));
     }
 
     #[test]

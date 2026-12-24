@@ -213,7 +213,7 @@ impl OpenCode {
         {
             return Ok(http.clone());
         }
-        let found = service::connect(&ctx.home, &ctx.env, start).map_err(RpcError::other)?;
+        let found = service::connect(&ctx.home, &ctx.env, start)?;
         *kept = Some(found.clone());
         Ok(found)
     }
