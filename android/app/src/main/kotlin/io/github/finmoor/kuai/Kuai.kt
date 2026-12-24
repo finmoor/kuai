@@ -23,6 +23,7 @@ import java.util.Locale
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import io.github.finmoor.kuai.ui.TalkBook
 import kotlinx.coroutines.flow.update
 
 /** Rust 核心推来的主机和会话列表（在 Rust 的线程上写，界面收集）。 */
@@ -130,6 +131,14 @@ class Kuai : Application() {
 
     /** 现在看的主机（记在设置里，下次打开还是它）。 */
     val current = MutableStateFlow<String?>(null)
+
+    /** 「搜索对话」里搜着的：看完一个对话回来还是原样，换了主机重新来 */
+    private var talks: TalkBook? = null
+
+    fun talks(core: Core, host: String): TalkBook = talks?.takeIf { it.host == host } ?: TalkBook(core, host).also {
+        talks?.search?.close()
+        talks = it
+    }
 
     /** 屏幕上正打开着的会话（主机、编号）：App 在前台时不为它发通知。 */
     val shown = MutableStateFlow<Pair<String, String>?>(null)

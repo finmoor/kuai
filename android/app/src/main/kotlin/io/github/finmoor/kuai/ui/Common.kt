@@ -142,10 +142,10 @@ fun Pulse(color: Color) {
 }
 
 @Composable
-fun Spinner(size: Dp = 16.dp) {
+fun Spinner(size: Dp = 16.dp, color: Color = kuai.accText) {
     CircularProgressIndicator(
         modifier = Modifier.size(size),
-        color = kuai.accText,
+        color = color,
         trackColor = kuai.line,
         strokeWidth = 2.dp,
     )

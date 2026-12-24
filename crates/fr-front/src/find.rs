@@ -81,6 +81,52 @@ pub struct FindNext {
     pub before: usize,
 }
 
+/// 停着的那一处画在哪（[`drawn`]）：第几段字里的第几处，都从 0 起。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct FindSpot {
+    pub text: u32,
+    pub nth: u32,
+}
+
+/// 停着的那一处画在哪：`texts` 是那一条画出来的各段字。Markdown 的记号、网址不画，画出来的可能比原文里少，
+/// 按先后折算过去。一处都没画的是 None。
+pub fn drawn(look: &FindLook, texts: &[String]) -> Option<FindSpot> {
+    let word = Word::new(&look.query)?;
+    let counts: Vec<usize> = (texts.iter())
+        .map(|text| word.marks(text).count())
+        .collect();
+    let count: usize = counts.iter().sum();
+    let (nth, of) = (look.nth as usize, look.of as usize);
+    let mut nth = match of == count {
+        true => nth,
+        false => (nth * count / of.max(1)).min(count.checked_sub(1)?),
+    };
+    for (text, count) in counts.into_iter().enumerate() {
+        if nth < count {
+            return Some(FindSpot {
+                text: text as u32,
+                nth: nth as u32,
+            });
+        }
+        nth -= count;
+    }
+    None
+}
+
+/// `text` 里的各处 `marks`（从哪个字节到哪个字节）换成 UTF-16 的位置，一对一对排：网页、安卓的字符串这样数。
+pub fn utf16(text: &str, marks: Vec<(usize, usize)>) -> Vec<u32> {
+    let mut at = (0, 0);
+    let mut unit = |byte: usize| {
+        at.1 += text[at.0..byte].encode_utf16().count() as u32;
+        at.0 = byte;
+        at.1
+    };
+    (marks.into_iter())
+        .flat_map(|(start, end)| [unit(start), unit(end)])
+        .collect()
+}
+
 impl TalkFind {
     /// 从搜索结果来的：搜 `query`，停在 `item` 那一条。
     pub fn at(query: &str, item: &str) -> TalkFind {
@@ -380,6 +426,39 @@ mod tests {
     fn shown(find: &TalkFind) -> String {
         let look = find.look();
         format!("{} {}#{}", look.count, look.item, look.nth)
+    }
+
+    #[test]
+    fn 停的那一处画在哪_记号里的不画_按先后折算() {
+        let look = |nth: u32, of: u32| FindLook {
+            query: "重试".into(),
+            nth,
+            of,
+            ..FindLook::default()
+        };
+        let at = |look: FindLook, texts: &[&str]| {
+            let texts: Vec<String> = texts.iter().map(|text| text.to_string()).collect();
+            drawn(&look, &texts).map(|spot| (spot.text, spot.nth))
+        };
+        // 都画出来了：数过去
+        let texts = ["重试", "没有", "先重试，再重试"];
+        assert_eq!(at(look(0, 3), &texts), Some((0, 0)));
+        assert_eq!(at(look(1, 3), &texts), Some((2, 0)));
+        assert_eq!(at(look(2, 3), &texts), Some((2, 1)));
+        // 原文里六处、画出来三处
+        assert_eq!(at(look(5, 6), &texts), Some((2, 1)));
+        assert_eq!(at(look(2, 6), &texts), Some((2, 0)));
+        // 画出来的反而多：不会数过头
+        assert_eq!(at(look(1, 2), &texts), Some((2, 0)));
+        assert_eq!(at(look(0, 1), &["没有"]), None);
+        assert_eq!(at(FindLook::default(), &texts), None);
+    }
+
+    #[test]
+    fn 各处换成_utf16_的位置() {
+        let text = "🙂先重试，再重试";
+        let marks = Word::new("重试").unwrap().marks(text).collect();
+        assert_eq!(utf16(text, marks), [3, 5, 7, 9]);
     }
 
     #[test]

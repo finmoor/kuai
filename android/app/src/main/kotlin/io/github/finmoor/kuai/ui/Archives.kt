@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -48,6 +49,7 @@ import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.SessionShow
 import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.front.ArchiveGroup
 import io.github.finmoor.kuai.front.ArchivedRow
@@ -141,44 +143,53 @@ fun ArchiveGroupScreen(group: ArchiveGroup, onBack: () -> Unit, onRow: (Archived
 }
 
 /** 一条归档：存下的对话或最后的终端画面（只看）；底栏写原因和结束时间，「删除…」「继续」。继续开出的会话
- * 交给 `onOpen`。 */
+ * 交给 `onOpen`。`found`：从「搜索对话」来的，显示对话、停在搜到的那一处。 */
 @Composable
-fun ArchiveScreen(core: Core, host: HostView, group: ArchiveGroup, row: ArchivedRow, onBack: () -> Unit, onOpen: (String) -> Unit) {
+fun ArchiveScreen(
+    core: Core,
+    host: HostView,
+    group: ArchiveGroup,
+    row: ArchivedRow,
+    found: Found?,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+) {
     BackHandler(onBack = onBack)
     val p = kuai
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     var canContinue by remember(row.id) { mutableStateOf(false) }
     // 它的运行环境用不了（插件停用、没装）
     var lacking by remember(row.id) { mutableStateOf(false) }
     var busy by remember(row.id) { mutableStateOf(false) }
     var error by remember(row.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(host.status is HostStatus.Connected) { error = null }
     var deleting by remember(row.id) { mutableStateOf(false) }
     LaunchedEffect(row.id) {
         canContinue = call { core.canContinue(host.id, row.id) }.getOrDefault(false)
     }
     // 归档不改变展示：没切过的，从「新建对话」开的是对话，别的照设置；全屏的 AI 程序只存下最后一屏，只显示对话
     val show by (LocalContext.current.applicationContext as Kuai).sessionShow.collectAsState()
-    var picked by remember(row.id) { mutableStateOf<Boolean?>(null) }
+    var picked by remember(row.id, found) { mutableStateOf(if (found != null) true else null) }
     val wants = picked ?: (row.chatFirst || show == SessionShow.CHAT)
+    val find = remember(row.id, found) { ChatFind(found) }
+    var menu by remember { mutableStateOf(false) }
+    val readable = row.transcript || row.talkSaved
     LinkHost(rememberFileNav(core, host, "archive:" + row.id)) {
         Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-            val export: (() -> Unit)? = if (!row.transcript && !row.talkSaved) null else ({
-                if (!busy) {
-                    busy = true
-                    error = null
-                    scope.launch {
-                        shareChat(context, core, host.id, "archive:" + row.id).onFailure { error = it.reason() }
-                        busy = false
-                    }
-                }
-            })
-            Header(row, listOf(stringResource(R.string.archived), group.name, host.name).joinToString(" · "), onBack, export, if (row.talkSaved) wants else null) {
+            Header(
+                row,
+                listOf(stringResource(R.string.archived), group.name, host.name).joinToString(" · "),
+                onBack,
+                if (readable) ({ menu = true }) else null,
+                if (row.talkSaved) wants else null,
+            ) {
                 picked = !wants
             }
             // 底栏让开了导航条：里面的对话、终端不再让
             Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.navigationBars)) {
-                ArchiveScreenBody(core, host.id, row.id, row.transcript || row.talkSaved && wants)
+                CompositionLocalProvider(LocalChatFind provides find) {
+                    ArchiveScreenBody(core, host.id, row.id, row.transcript || row.talkSaved && wants)
+                }
             }
             error?.let { Strip(R.drawable.ic_triangle_alert, it) }
             // 开着它的插件不在了：继续不了，先写这个
@@ -202,10 +213,10 @@ fun ArchiveScreen(core: Core, host: HostView, group: ArchiveGroup, row: Archived
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                BarButton(stringResource(R.string.delete_ellipsis), primary = false) { deleting = true }
+                FootButton(stringResource(R.string.delete_ellipsis), primary = false) { deleting = true }
                 if (canContinue && !lacking) {
-                    BarButton(stringResource(R.string.continue_label), primary = true) {
-                        if (busy) return@BarButton
+                    FootButton(stringResource(R.string.continue_label), primary = true) {
+                        if (busy) return@FootButton
                         busy = true
                         scope.launch {
                             call { core.continueArchive(host.id, row.id) }.fold({ onOpen(it) }, { error = it.reason(); busy = false })
@@ -215,6 +226,7 @@ fun ArchiveScreen(core: Core, host: HostView, group: ArchiveGroup, row: Archived
             }
         }
     }
+    if (menu) RecordMenu(core, host.id, "archive:" + row.id, find) { menu = false }
     if (deleting) {
         Confirm(
             title = stringResource(R.string.delete_archive_title),
@@ -236,8 +248,8 @@ private fun Header(
     row: ArchivedRow,
     sub: String,
     onBack: () -> Unit,
-    // 「导出对话」：对话读得出的才有
-    onExport: (() -> Unit)?,
+    // 「⋯」：对话读得出的才有
+    onMenu: (() -> Unit)?,
     // 存下的画面和对话能切换时：现在显示的是不是对话
     talk: Boolean?,
     onTalk: () -> Unit,
@@ -245,7 +257,7 @@ private fun Header(
     val p = kuai
     val back = stringResource(R.string.back)
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = if (talk == null && onExport == null) 16.dp else 12.dp),
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = if (talk == null && onMenu == null) 16.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -265,22 +277,25 @@ private fun Header(
             false -> BarButton(R.drawable.ic_message_square, stringResource(R.string.switch_to_chat), onClick = onTalk)
             null -> {}
         }
-        if (onExport != null) BarButton(R.drawable.ic_share_2, stringResource(R.string.export_chat), onClick = onExport)
+        if (onMenu != null) BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more), onClick = onMenu)
     }
 }
 
+/** 只看的对话底栏里的按钮。 */
 @Composable
-private fun BarButton(text: String, primary: Boolean, onClick: () -> Unit) {
+internal fun FootButton(text: String, primary: Boolean, busy: Boolean = false, onClick: () -> Unit) {
     val p = kuai
-    Box(
+    Row(
         Modifier
             .height(44.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(if (primary) p.accFill else p.high)
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp),
-        contentAlignment = Alignment.Center,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (busy) Spinner(15.dp, color = if (primary) p.onAcc else p.mute)
         Text(text, color = if (primary) p.onAcc else p.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }

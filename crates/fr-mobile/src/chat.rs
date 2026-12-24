@@ -14,9 +14,12 @@ use std::time::{Duration, Instant};
 use fr_channel::{Channel, Connection};
 use fr_core::agent::{self, Answer, Event, HistoryAsk, NewImage, Set, Status};
 use fr_core::program::Program;
+use fr_core::talk_search::{FindAsk, ReadAsk, Word};
 use fr_core::tf;
 pub use fr_front::chat::*;
+use fr_front::find::{self, FindLook, FindSpot, TalkFind};
 use futures::StreamExt as _;
+use futures::future::BoxFuture;
 
 use crate::board::now_ms;
 use crate::ssh::runtime;
@@ -24,6 +27,9 @@ use crate::term::TermPhase;
 
 /// 画面变了以后最多攒这么久再交给界面
 const FRAME: Duration = Duration::from_millis(50);
+
+/// 为了查找停的那一处往前读时，一次读几条
+const REACH: usize = 500;
 
 #[uniffi::export(with_foreign)]
 pub trait ChatListener: Send + Sync {
@@ -35,6 +41,8 @@ pub trait ChatListener: Send + Sync {
     fn failed(&self, message: String, swap: bool);
     /// 刚发的话没发出去（原因另由 [`Self::failed`] 说）：文字、图片退回输入框
     fn unsent(&self, text: String);
+    /// 「在此对话中搜索」变了：查找栏上画的，有命中的各条（在它们里面标）。行先推到，再推这个
+    fn find_changed(&self, look: FindLook, items: Vec<String>);
 }
 
 /// 一个打开着的对话会话（界面拿着 [`ChatHandle`]，关掉时 `close()` 放下；核心记着弱引用：重连时找得到它）。
@@ -63,12 +71,57 @@ struct Open {
     info: Option<ChatInfo>,
     /// 只看的对话问主机用的连接（[`Shared::link_as`]）：更早的也经它再取
     transcript: Option<Arc<Connection>>,
+    /// 只看的对话（[`Shared::read`]）怎么读
+    still: Option<Still>,
+    /// 「在此对话中搜索」开着
+    find: Option<Finding>,
+}
+
+/// 只看的对话：哪家的，怎么指它。
+#[derive(Clone)]
+struct Still {
+    agent: Program,
+    /// 外部对话：指它的那个（[`fr_front::talks::Outside::reference`]），别的没有
+    reference: Option<serde_json::Value>,
+}
+
+/// 「在此对话中搜索」：一共几处、停在哪一处在 [`TalkFind`]；这里管问主机、往前读到停的那一处。
+struct Finding {
+    find: TalkFind,
+    /// 开始找时视野里的头一条：从它起往后停
+    from: String,
+    /// 往前读没读成的是第几次停：不再试，再停一次才试
+    stuck: Option<u32>,
+}
+
+impl Finding {
+    /// 查找栏上画的：在往前读的也算忙。
+    fn look(&self) -> FindLook {
+        let look = self.find.look();
+        let reaching = look.reach && self.stuck != Some(look.turn);
+        FindLook {
+            busy: look.busy || reaching,
+            ..look
+        }
+    }
 }
 
 impl Open {
     /// 问主机用的连接：连着的，没有用读对话记录的那条。
     fn asker(&self) -> Option<Arc<Connection>> {
         self.conn.clone().or_else(|| self.transcript.clone())
+    }
+
+    fn reference(&self) -> Option<serde_json::Value> {
+        self.still.as_ref()?.reference.clone()
+    }
+
+    /// 重新连上了：查找里更早的没查成、没读成的再试。
+    fn again(&mut self) {
+        if let Some(finding) = &mut self.find {
+            finding.find.again();
+            finding.stuck = None;
+        }
     }
 }
 
@@ -91,9 +144,56 @@ impl Shared {
         self.ask_web();
     }
 
-    /// 放上终端里那个程序存的对话的最后一页（`term.transcript`）；更早的往回翻时经 `conn` 再取
-    /// （[`ChatHandle::load_older`]）。读不出的推「连接中断」写原因。
-    pub(crate) fn fill_page(
+    /// 只看的对话：读最后一页（见 [`page_of`]），更早的往回翻时经 `conn` 再取。读不出的推「连接中断」写原因。
+    /// `reference`：外部对话的，别的没有。
+    pub(crate) fn read(
+        self: &Arc<Self>,
+        agent: Program,
+        conn: Arc<Connection>,
+        reference: Option<serde_json::Value>,
+    ) {
+        self.state.lock().unwrap().still = Some(Still {
+            agent,
+            reference: reference.clone(),
+        });
+        let page = page_of(&conn, reference, &self.id, 0, HISTORY_PAGE);
+        let (weak, id) = (Arc::downgrade(self), self.id.clone());
+        runtime().spawn(async move {
+            let page = page.await.map_err(|err| format!("{err:#}"));
+            match &page {
+                Ok(page) => log::info!(
+                    "{id}：读到存着的对话 {} 条，前面还有 {} 条",
+                    page.items.len(),
+                    page.first
+                ),
+                Err(err) => log::warn!("{id}：没读到存着的对话：{err}"),
+            }
+            if let Some(shared) = weak.upgrade() {
+                shared.fill_page(agent, conn, page);
+            }
+        });
+    }
+
+    /// 只看的对话：主机重新连上了。没读到的重新读，读到了的往后经 `conn` 问；更早的没查成的再查。
+    pub(crate) fn relink(self: &Arc<Self>, conn: Arc<Connection>) {
+        let unread = {
+            let mut state = self.state.lock().unwrap();
+            match state.loaded {
+                true => {
+                    state.transcript = Some(conn.clone());
+                    state.again();
+                    None
+                }
+                false => state.still.clone(),
+            }
+        };
+        match unread {
+            Some(still) => self.read(still.agent, conn, still.reference),
+            None => self.schedule(),
+        }
+    }
+
+    fn fill_page(
         self: &Arc<Self>,
         agent: Program,
         conn: Arc<Connection>,
@@ -136,6 +236,8 @@ impl Shared {
                 rows: Vec::new(),
                 info: None,
                 transcript: None,
+                still: None,
+                find: None,
             }),
             out: Mutex::new(()),
         })
@@ -262,6 +364,7 @@ impl Shared {
             state.attached += 1;
             state.loaded = false;
             state.paused = !crate::term::foreground();
+            state.again();
             match state.paused {
                 true => None,
                 false => Some((conn.agent_watch(&self.id), state.attached)),
@@ -402,6 +505,129 @@ impl Shared {
         }
         drop(out);
         self.tick(ticks);
+        self.search();
+    }
+
+    /// 重新数一遍推给界面；更早的还没查完接着问主机，停的那一处还没读到就往前读。
+    fn search(self: &Arc<Self>) {
+        let out = self.out.lock().unwrap();
+        let (look, items, ask, reach) = {
+            let mut state = self.state.lock().unwrap();
+            let Open {
+                core,
+                conn,
+                transcript,
+                still,
+                find: Some(finding),
+                loaded: true,
+                ..
+            } = &mut *state
+            else {
+                return;
+            };
+            finding.find.sync(&core.chat, &finding.from);
+            let conn = conn.clone().or_else(|| transcript.clone());
+            let ask = conn.and_then(|conn| {
+                let next = finding.find.next()?;
+                let ask = FindAsk {
+                    id: self.id.clone(),
+                    reference: still.as_ref().and_then(|still| still.reference.clone()),
+                    query: next.query,
+                    before: next.before,
+                };
+                Some((next.turn, conn.chat_find(&ask)))
+            });
+            let look = finding.look();
+            let reach = look.reach && finding.stuck != Some(look.turn) && !core.older;
+            (look, finding.find.items(), ask, reach)
+        };
+        let turn = look.turn;
+        self.listener.find_changed(look, items);
+        drop(out);
+        if let Some((turn, call)) = ask {
+            let weak = Arc::downgrade(self);
+            runtime().spawn(async move {
+                let found = call.await;
+                let Some(shared) = weak.upgrade() else {
+                    return;
+                };
+                if let Some(finding) = &mut shared.state.lock().unwrap().find {
+                    match found {
+                        Ok(found) => finding.find.came(turn, found),
+                        Err(err) => finding.find.broke(turn, &format!("{err:#}")),
+                    }
+                }
+                shared.search();
+            });
+        }
+        if reach {
+            self.older(REACH, move |shared, read| {
+                // 没读成、没读到更早的：不再试
+                if !read && let Some(finding) = &mut shared.state.lock().unwrap().find {
+                    finding.stuck = Some(turn);
+                }
+            });
+        }
+    }
+
+    /// 读更早的 `limit` 条接在前面，读完调 `then`（读到了没有）再重排。没读成的告诉界面。
+    fn older(
+        self: &Arc<Self>,
+        limit: usize,
+        then: impl FnOnce(&Shared, bool) + std::marker::Send + 'static,
+    ) {
+        let (call, before) = {
+            let mut state = self.state.lock().unwrap();
+            if state.core.older || state.core.chat.first == 0 {
+                return;
+            }
+            let before = state.core.chat.first;
+            let call = match (&state.transcript, &state.conn) {
+                (Some(conn), _) => page_of(conn, state.reference(), &self.id, before, limit),
+                (None, Some(conn)) => conn.agent_history(&HistoryAsk {
+                    id: self.id.clone(),
+                    before,
+                    limit,
+                }),
+                (None, None) => return,
+            };
+            state.core.older = true;
+            (call, before)
+        };
+        self.schedule();
+        let weak = Arc::downgrade(self);
+        runtime().spawn(async move {
+            let result = call.await;
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            let (read, failed) = {
+                let mut state = shared.state.lock().unwrap();
+                state.core.older = false;
+                match result {
+                    // 这期间整份重推过（重连）：对不上就不接
+                    Ok(history) if state.core.chat.first == before => {
+                        let read = history.first < before;
+                        let mut items = history.items;
+                        items.append(&mut state.core.chat.items);
+                        state.core.chat.items = items;
+                        state.core.chat.first = history.first;
+                        (read, None)
+                    }
+                    Ok(_) => (true, None),
+                    Err(err) => (
+                        false,
+                        Some(tf!("无法读取更早的对话：{err}", err = format!("{err:#}"))),
+                    ),
+                }
+            };
+            if let Some(message) = failed {
+                log::warn!("对话：{message}");
+                shared.listener.failed(message, false);
+            }
+            then(&shared, read);
+            shared.schedule();
+        });
     }
 
     /// 干活、等代理时每秒重算一次（「正在处理 · 12 秒」）；闲下来就停。
@@ -462,6 +688,16 @@ impl Shared {
 /// 最下面那一行里的时间在走：在干活、在启动（等代理写着等了多久）。没起来的不走。
 fn ticks(info: &ChatInfo) -> bool {
     (info.activity.as_ref()).is_some_and(|line| line.kind != ActivityKind::Fail)
+}
+
+impl Shared {
+    /// 查找栏开着时改一下它，重新推给界面。
+    fn finding(self: &Arc<Self>, change: impl FnOnce(&mut Finding)) {
+        if let Some(finding) = &mut self.state.lock().unwrap().find {
+            change(finding);
+        }
+        self.search();
+    }
 }
 
 impl Drop for Shared {
@@ -651,58 +887,83 @@ impl ChatHandle {
 
     /// 读更早的一段对话，接在前面（[`ChatInfo::older`] 时才有）。没读到告诉界面。
     pub fn load_older(&self) {
-        let shared = &self.shared;
-        let (conn, before, transcript) = {
-            let mut state = shared.state.lock().unwrap();
-            let transcript = state.transcript.is_some();
-            let Some(conn) = state.transcript.clone().or_else(|| state.conn.clone()) else {
-                return;
-            };
-            if state.core.older || state.core.chat.first == 0 {
-                return;
-            }
-            state.core.older = true;
-            (conn, state.core.chat.first, transcript)
-        };
-        shared.schedule();
-        let ask = HistoryAsk {
-            id: shared.id.clone(),
-            before,
-            limit: HISTORY_PAGE,
-        };
-        let call = match transcript {
-            true => conn.term_transcript(&ask),
-            false => conn.agent_history(&ask),
-        };
-        let weak = Arc::downgrade(shared);
-        runtime().spawn(async move {
-            let result = call.await;
-            let Some(shared) = weak.upgrade() else {
-                return;
-            };
-            let failed = {
-                let mut state = shared.state.lock().unwrap();
-                state.core.older = false;
-                match result {
-                    // 这期间整份重推过（重连）：对不上就不接
-                    Ok(history) if state.core.chat.first == before => {
-                        let mut items = history.items;
-                        items.append(&mut state.core.chat.items);
-                        state.core.chat.items = items;
-                        state.core.chat.first = history.first;
-                        None
-                    }
-                    Ok(_) => None,
-                    Err(err) => Some(tf!("无法读取更早的对话：{err}", err = format!("{err:#}"))),
+        self.shared.older(HISTORY_PAGE, |_, _| {});
+    }
+
+    /// 「在此对话中搜索」：打开、改了字。`item`：从搜索结果来的，停在这一条；`from`：视野里的头一条，从它起往
+    /// 后停。结果推给 [`ChatListener::find_changed`]。
+    pub fn find(&self, query: String, item: String, from: String) {
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            match &mut state.find {
+                Some(finding) => {
+                    finding.find.set(&query);
+                    finding.from = from;
                 }
-            };
-            if let Some(message) = failed {
-                log::warn!("对话：{message}");
-                shared.listener.failed(message, false);
+                None => {
+                    state.find = Some(Finding {
+                        find: TalkFind::at(&query, &item),
+                        from,
+                        stuck: None,
+                    });
+                }
             }
-            shared.schedule();
+        }
+        self.shared.search();
+    }
+
+    /// 下一处（1）、上一处（-1）。
+    pub fn find_step(&self, by: i32) {
+        self.shared.finding(|finding| finding.find.step(by));
+    }
+
+    /// 更早的没查成：重试。
+    pub fn find_again(&self) {
+        self.shared.finding(|finding| {
+            finding.find.again();
+            finding.stuck = None;
         });
     }
+
+    /// 关掉查找栏。
+    pub fn find_end(&self) {
+        self.shared.state.lock().unwrap().find = None;
+    }
+}
+
+/// 只看的对话的一页：外部对话照 `reference` 读，别的（休眠的、归档的、任务的一次运行）照编号 `id`。
+fn page_of(
+    conn: &Connection,
+    reference: Option<serde_json::Value>,
+    id: &str,
+    before: usize,
+    limit: usize,
+) -> BoxFuture<'static, anyhow::Result<agent::History>> {
+    match reference {
+        Some(reference) => conn.chat_read(&ReadAsk {
+            reference,
+            before,
+            limit,
+        }),
+        None => conn.term_transcript(&HistoryAsk {
+            id: id.to_string(),
+            before,
+            limit,
+        }),
+    }
+}
+
+/// 画出来的一段字 `text` 里 `query` 的各处：从第几个 UTF-16 单位到第几个，一对一对排。
+#[uniffi::export]
+pub fn find_marks(query: String, text: String) -> Vec<u32> {
+    let marks = Word::new(&query).map(|word| word.marks(&text).collect::<Vec<_>>());
+    find::utf16(&text, marks.unwrap_or_default())
+}
+
+/// 停着的那一处画在哪（[`find::drawn`]）：`texts` 是那一条画出来的各段字。
+#[uniffi::export]
+pub fn find_spot(look: FindLook, texts: Vec<String>) -> Option<FindSpot> {
+    find::drawn(&look, &texts)
 }
 
 #[cfg(test)]
@@ -717,6 +978,105 @@ mod tests {
         fn phase_changed(&self, _phase: TermPhase) {}
         fn failed(&self, _message: String, _swap: bool) {}
         fn unsent(&self, _text: String) {}
+        fn find_changed(&self, _look: FindLook, _items: Vec<String>) {}
+    }
+
+    /// 记下查找栏推了什么
+    #[derive(Default)]
+    struct Finds(Mutex<Vec<(FindLook, Vec<String>)>>);
+
+    impl ChatListener for Finds {
+        fn rows_changed(&self, _from: u32, _rows: Vec<ChatRow>) {}
+        fn info_changed(&self, _info: ChatInfo) {}
+        fn phase_changed(&self, _phase: TermPhase) {}
+        fn failed(&self, _message: String, _swap: bool) {}
+        fn unsent(&self, _text: String) {}
+        fn find_changed(&self, look: FindLook, items: Vec<String>) {
+            self.0.lock().unwrap().push((look, items));
+        }
+    }
+
+    #[test]
+    fn 从搜索结果来的停在那一条_读到对话以后才数_改了字从视野里起() {
+        let heard = Arc::new(Finds::default());
+        let shared = Shared::new("c1", "/w", heard.clone());
+        let handle = ChatHandle {
+            shared: shared.clone(),
+        };
+        handle.find("重试".into(), "c".into(), String::new());
+        assert!(heard.0.lock().unwrap().is_empty(), "还没读到对话");
+        let item = |id: &str, text: &str| agent::Item {
+            id: id.into(),
+            body: agent::Body::Assistant { text: text.into() },
+            ..Default::default()
+        };
+        let snapshot = agent::Snapshot {
+            info: agent::Info {
+                agent: Program::CLAUDE,
+                status: Status::Idle,
+                ..Default::default()
+            },
+            items: vec![
+                item("a", "先重试一次"),
+                item("b", "超时"),
+                item("c", "重试，再重试"),
+            ],
+            ..Default::default()
+        };
+        shared.apply(vec![Event::Snapshot(Box::new(snapshot))]);
+        shared.push();
+        let last = || heard.0.lock().unwrap().last().cloned().unwrap();
+        let (look, items) = last();
+        assert_eq!((look.item.as_str(), look.count.as_str()), ("c", "2 / 3"));
+        assert_eq!(items, ["a", "c"]);
+        handle.find_step(1);
+        assert_eq!((last().0.item.as_str(), last().0.nth), ("c", 1));
+        handle.find_step(1);
+        assert_eq!(last().0.item, "a", "到头接着另一头");
+        handle.find("超时".into(), String::new(), "a".into());
+        assert_eq!(last().0.item, "b");
+        // 关掉以后不再推
+        handle.find_end();
+        let heard_so_far = heard.0.lock().unwrap().len();
+        shared.push();
+        assert_eq!(heard.0.lock().unwrap().len(), heard_so_far);
+    }
+
+    #[test]
+    fn 往前没读成的不再试_再停一次才试() {
+        let mut finding = Finding {
+            find: TalkFind::at("重试", ""),
+            from: String::new(),
+            stuck: None,
+        };
+        // 手上的从第 50 条起，更早的第 10 条里有一处
+        let state = agent::State {
+            first: 50,
+            items: vec![agent::Item {
+                id: "z".into(),
+                body: agent::Body::Assistant {
+                    text: "重试".into(),
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        finding.find.sync(&state, "");
+        let next = finding.find.next().unwrap();
+        let hits = vec![fr_core::talk_search::FindHit {
+            item: "k".into(),
+            count: 1,
+        }];
+        let found = fr_core::talk_search::Finds { hits, first: 0 };
+        finding.find.came(next.turn, found);
+        finding.find.step(-1);
+        let look = finding.look();
+        assert!(look.reach && look.busy);
+        finding.stuck = Some(look.turn);
+        assert!(!finding.look().busy, "没读成：不转圈了");
+        finding.find.step(1);
+        finding.find.step(1);
+        assert!(finding.look().busy, "再停到它：再试");
     }
 
     #[test]

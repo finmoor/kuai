@@ -16,7 +16,7 @@ use crate::hosts::{Config, HopConfig};
 use crate::ssh::runtime;
 use crate::term::{Shared, TermHandle, TermListener};
 
-fn failed(reason: &str) -> CoreError {
+pub(crate) fn failed(reason: &str) -> CoreError {
     CoreError::Failed {
         reason: reason.to_string(),
     }
@@ -194,19 +194,15 @@ impl Core {
     /// 继续：在原目录新开一个会话接着原来的对话，返回新会话的编号。归档由 kuaid 在接上后删掉。
     pub fn continue_archive(&self, host: String, archive: String) -> Result<String, CoreError> {
         let conn = self.live(&host)?;
-        let (info, presets, keys) = self
+        let (info, presets) = self
             .inner
             .read_board(&host, |board| {
                 let presets = fr_core::preset::resolved(board.store());
-                (board.archive(&archive).cloned(), presets, board.keys())
+                (board.archive(&archive).cloned(), presets)
             })
             .ok_or_else(|| failed(tr("主机未连接")))?;
         let info = info.ok_or_else(|| failed(tr("归档已不存在")))?;
-        let mut taken = runtime()
-            .block_on(conn.term_list())
-            .map(|list| list.into_iter().map(|info| info.key).collect::<Vec<_>>())
-            .unwrap_or_default();
-        taken.extend(keys);
+        let taken = self.taken(&host, &conn);
         let open = resume::archived(&info, &presets, &taken, crate::term::last_view())
             .ok_or_else(|| failed(tr("此归档无法继续")))?;
         Ok(runtime().block_on(crate::start::open_term(&conn, &open))?)
@@ -296,6 +292,17 @@ pub(crate) fn save_name(dir: &Path, name: &str) {
 }
 
 impl Core {
+    /// 主机上已有会话的名字：刚问来的，加上手上的。
+    pub(crate) fn taken(&self, host: &str, conn: &fr_channel::Connection) -> Vec<String> {
+        let mut taken: Vec<String> = runtime()
+            .block_on(conn.term_list())
+            .map(|list| list.into_iter().map(|info| info.key).collect())
+            .unwrap_or_default();
+        let known = self.inner.read_board(host, |board| board.keys());
+        taken.extend(known.unwrap_or_default());
+        taken
+    }
+
     /// 连着的这台。
     pub(crate) fn live(
         &self,

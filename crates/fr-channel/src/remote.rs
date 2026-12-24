@@ -818,6 +818,33 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 搜这台主机上各家程序存着的对话，一次一页（见 [`fr_core::talk_search`]）。
+    pub fn session_search(
+        &self,
+        ask: &fr_core::talk_search::Ask,
+    ) -> BoxFuture<'static, Result<fr_core::talk_search::Found>> {
+        let call = self.call(fr_core::talk_search::METHOD, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 一个对话里更早的有几处（「在此对话中搜索」）。
+    pub fn chat_find(
+        &self,
+        ask: &fr_core::talk_search::FindAsk,
+    ) -> BoxFuture<'static, Result<fr_core::talk_search::Finds>> {
+        let call = self.call(m::CHAT_FIND, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 只读地看一个不在 Kuai 里开着、也没归档的对话，一次一页。
+    pub fn chat_read(
+        &self,
+        ask: &fr_core::talk_search::ReadAsk,
+    ) -> BoxFuture<'static, Result<fr_core::agent::History>> {
+        let call = self.call(m::CHAT_READ, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     /// 会话 `id` 里写过、提到的文件和网址（主机上确实在的，新的在前，见 [`fr_core::mentions`]）。
     pub fn session_mentions(
         &self,

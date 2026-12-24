@@ -80,10 +80,12 @@ import io.github.finmoor.kuai.core.ChangedView
 import io.github.finmoor.kuai.core.CommandPlace
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
+import io.github.finmoor.kuai.core.OutsideTalk
 import io.github.finmoor.kuai.front.GroupKind
 import io.github.finmoor.kuai.front.RowState
 import io.github.finmoor.kuai.front.SessionGroup
 import io.github.finmoor.kuai.front.SessionRow
+import io.github.finmoor.kuai.front.TalkOpen
 import io.github.finmoor.kuai.front.Tool
 import io.github.finmoor.kuai.front.ViewTab
 import io.github.finmoor.kuai.front.WaitWhy
@@ -159,6 +161,10 @@ fun App(app: Kuai) {
     var pluginPage by rememberSaveable { mutableStateOf<String?>(null) }
     // 从哪个会话里跳过去的：返回时回到它
     var pageFrom by rememberSaveable { mutableStateOf<String?>(null) }
+    // 「搜索对话」页开着（在哪台主机上）；从它打开的：搜到的那一处，外部对话
+    var talksOn by rememberSaveable { mutableStateOf<String?>(null) }
+    var found by rememberSaveable(stateSaver = FoundSaver) { mutableStateOf<Found?>(null) }
+    var outside by rememberSaveable(stateSaver = OutsideSaver) { mutableStateOf<OutsideTalk?>(null) }
     val core = app.core
     // 当前主机的额度（顶栏的环）；弹层开着
     val quota = rememberQuota(core, host?.id, host?.status is HostStatus.Connected)
@@ -183,9 +189,40 @@ fun App(app: Kuai) {
         sshTermId = null
         sshWeb = null
         pluginPage = null
+        talksOn = null
+        outside = null
+        found = null
         sheet = false
         quotaOpen = false
         openId = null
+    }
+
+    /** 打开搜到的一处 `at`：会话、归档，外部对话 `talk`。它们返回时回到「搜索对话」页。 */
+    fun openTalk(hostId: String, at: Found, to: TalkOpen, talk: OutsideTalk?) {
+        when (to) {
+            is TalkOpen.Session -> {
+                openHost = hostId
+                openId = to.id
+            }
+            is TalkOpen.Archive -> {
+                val group = archives[hostId].orEmpty().firstOrNull { group -> group.rows.any { it.id == to.id } } ?: return
+                archivesOn = hostId
+                archiveGroup = group.id()
+                archiveOpen = to.id
+            }
+            TalkOpen.Outside -> outside = talk
+        }
+        found = at
+    }
+
+    /** 从搜索结果打开的归档关掉了：回到「搜索对话」页，不停在「已归档」。 */
+    fun leaveArchive() {
+        archiveOpen = null
+        if (found != null) {
+            archivesOn = null
+            archiveGroup = null
+            found = null
+        }
     }
 
     // 上次看着的是自动列出的一台：开着的接着连，没开着的等人点（连它要先把它开起来）
@@ -294,6 +331,7 @@ fun App(app: Kuai) {
                         host,
                         id,
                         sessions[host.id],
+                        found?.takeIf { it.talk == id },
                         onChanges = { dir, name ->
                             changesHost = host.id
                             changesDir = dir
@@ -303,6 +341,7 @@ fun App(app: Kuai) {
                         onOpen = { openId = it },
                     ) {
                         openId = null
+                        found = null
                     }
                 }
             }
@@ -348,13 +387,14 @@ fun App(app: Kuai) {
                 val row = group?.rows?.firstOrNull { it.id == archiveOpen }
                 // 这一组的归档都继续、删除了：回到上一层，不记着它；这一条继续、删除了同样
                 LaunchedEffect(group == null) { if (group == null) archiveGroup = null }
-                LaunchedEffect(row == null) { if (row == null) archiveOpen = null }
+                LaunchedEffect(row == null) { if (row == null) leaveArchive() }
                 when {
-                    group != null && row != null -> ArchiveScreen(core, host, group, row, onBack = { archiveOpen = null }) {
+                    group != null && row != null -> ArchiveScreen(core, host, group, row, found?.takeIf { it.talk == row.id }, onBack = { leaveArchive() }) {
                         // 继续：回到首页那一层，会话出现在它的仓库下面
                         archiveOpen = null
                         archivesOn = null
                         archiveGroup = null
+                        found = null
                         openHost = host.id
                         openId = it
                     }
@@ -413,6 +453,36 @@ fun App(app: Kuai) {
                         }
                         pageFrom = null
                     }
+                }
+            }
+            core != null && talksOn == host.id -> {
+                val one = outside
+                if (one != null) {
+                    // 已经接着它开了会话（归档了）的：看那个
+                    LaunchedEffect(one, sessions[host.id], archives[host.id]) {
+                        val now = call { core.talkOpen(host.id, one.talk) }.getOrNull()
+                        if (now == null || now == TalkOpen.Outside) return@LaunchedEffect
+                        outside = null
+                        val id = if (now is TalkOpen.Session) now.id else (now as TalkOpen.Archive).id
+                        openTalk(host.id, found?.copy(talk = id) ?: Found(id, "", ""), now, null)
+                    }
+                    OutsideScreen(
+                        core,
+                        host,
+                        one,
+                        found,
+                        onBack = {
+                            outside = null
+                            found = null
+                        },
+                    ) {
+                        outside = null
+                        found = null
+                        openHost = host.id
+                        openId = it
+                    }
+                } else {
+                    TalksScreen(host, app.talks(core, host.id), onBack = { talksOn = null }) { at, to, talk -> openTalk(host.id, at, to, talk) }
                 }
             }
             else -> Home(
@@ -493,6 +563,7 @@ fun App(app: Kuai) {
                 },
                 onHostInfo = { hostPage = host.id },
                 onSettings = { settings = true },
+                onSearch = if (host.status is HostStatus.Connected && core?.canSearch(host.id) == true) ({ talksOn = host.id }) else null,
                 onUpdate = { updating = true },
                 quota = quota,
                 onQuota = {
@@ -678,6 +749,8 @@ private fun Home(
     onArchives: () -> Unit,
     onHostInfo: () -> Unit,
     onSettings: () -> Unit,
+    // 「搜索对话」：主机搜得了的才有
+    onSearch: (() -> Unit)?,
     onUpdate: () -> Unit,
     quota: QuotaHolder,
     onQuota: () -> Unit,
@@ -705,6 +778,15 @@ private fun Home(
             HostButton(host, others, onHosts)
             Spacer(Modifier.weight(1f))
             UpdatePill(updater, onUpdate)
+            if (onSearch != null) {
+                val search = stringResource(R.string.search_chats)
+                Box(
+                    Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onSearch).semantics { contentDescription = search },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Ico(R.drawable.ic_search, p.fg)
+                }
+            }
             if (host.status is HostStatus.Connected) QuotaRing(quota, onQuota)
             val settingsLabel = stringResource(R.string.settings)
             Box(
@@ -1255,7 +1337,7 @@ private fun StateText(row: SessionRow) {
     }
 }
 
-/** 时刻写短：今天的写时分，昨天的写「昨天 时分」，更早的写月日。 */
+/** 时刻写短：今天的写时分，昨天的写「昨天 时分」，更早的写月日，不是今年的写上年份。 */
 @Composable
 fun whenText(secs: ULong): String {
     val at = Instant.ofEpochSecond(secs.toLong()).atZone(ZoneId.systemDefault())
@@ -1264,7 +1346,7 @@ fun whenText(secs: ULong): String {
     return when (at.toLocalDate()) {
         today -> time
         today.minusDays(1) -> stringResource(R.string.yesterday_at, time)
-        else -> at.format(DateTimeFormatter.ofPattern("MM-dd"))
+        else -> at.format(DateTimeFormatter.ofPattern(if (at.year == today.year) "MM-dd" else "yyyy-MM-dd"))
     }
 }
 

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,26 +45,28 @@ import io.github.finmoor.kuai.front.SessionRow
 import io.github.finmoor.kuai.front.ViewTab
 
 /** 列表里的这一行和它所在的组（顶栏写「仓库 · 主机」用）。 */
-private class Found(val group: SessionGroup, val row: SessionRow)
+private class Place(val group: SessionGroup, val row: SessionRow)
 
 /** 列表里最后一次见到的样子：会话从列表里没了（结束了）也照样显示顶栏。 */
-private class Last(var found: Found? = null)
+private class Last(var found: Place? = null)
 
-/** 打开的会话：顶栏（返回、程序图标、名字、仓库和主机），下面是对话或终端。 */
+/** 打开的会话：顶栏（返回、程序图标、名字、仓库和主机），下面是对话或终端。`found`：从「搜索对话」来的，显示对话、
+ * 停在搜到的那一处。 */
 @Composable
 fun SessionScreen(
     core: Core,
     host: HostView,
     id: String,
     groups: List<SessionGroup>?,
+    found: Found?,
     onChanges: (dir: String, name: String) -> Unit,
     onOpen: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
     val last = remember(host.id, id) { Last() }
-    groups?.firstNotNullOfOrNull { g -> g.sessions.firstOrNull { it.id == id }?.let { Found(g, it) } }?.let { last.found = it }
-    val found = last.found
+    groups?.firstNotNullOfOrNull { g -> g.sessions.firstOrNull { it.id == id }?.let { Place(g, it) } }?.let { last.found = it }
+    val at = last.found
     var menu by remember { mutableStateOf(false) }
     var files by remember { mutableStateOf(false) }
     // 打开着的插件面板
@@ -76,7 +79,8 @@ fun SessionScreen(
     val panels = places[host.id]?.panels.orEmpty()
     val desk = LocalDesk.current
     // 这次打开期间切到了哪种（null 是没切过）
-    var picked by remember(host.id, id) { mutableStateOf<Boolean?>(null) }
+    var picked by remember(host.id, id, found) { mutableStateOf(if (found != null) true else null) }
+    val find = remember(host.id, id, found) { ChatFind(found) }
     val nav = rememberFileNav(core, host, id)
     // 主机的 kuaid 列得出会话中的文件时才有顶栏「文件」；列表刷新时再看一次（连上以后）
     val canFiles = remember(groups) { core.canViewFiles(host.id) }
@@ -84,7 +88,7 @@ fun SessionScreen(
         Column(Modifier.fillMaxSize().background(kuai.bg).statusBarsPadding()) {
             // 终端中的 AI 程序关联了对话：终端、对话能切换；没切过的，从「新建对话」开的是对话，别的照设置。
             // 休眠不改变展示：存下的画面和程序存的对话照样能切换
-            val row = found?.row
+            val row = at?.row
             val talk = row?.talk == true
             val wants = picked ?: (row?.chatFirst == true || show == SessionShow.CHAT)
             val switches = talk || row?.talkSaved == true
@@ -94,13 +98,13 @@ fun SessionScreen(
                 desk?.looking = now
                 onDispose { if (desk?.looking === now) desk.looking = null }
             }
-            Header(found, host.name, onBack, if (canFiles) ({ files = true }) else null, if (switches) wants else null, { picked = !wants }) { menu = true }
-            when {
+            Header(at, host.name, onBack, if (canFiles) ({ files = true }) else null, if (switches) wants else null, { picked = !wants }) { menu = true }
+            CompositionLocalProvider(LocalChatFind provides find) { when {
                 // 列表还没到（刚打开、点了通知进来）：不知道该显示对话还是终端。先当终端接上去的话，电脑上的终端会被改成手机的大小
-                found == null && !host.listed -> Strip(null, stringResource(R.string.term_connecting), spin = true)
+                at == null && !host.listed -> Strip(null, stringResource(R.string.term_connecting), spin = true)
                 talk && wants -> ChatBody(core, host.id, id, row?.tool, onTerminal = { picked = false })
                 else -> TerminalBody(core, host.id, id, chat = wants)
-            }
+            } }
         }
     }
     if (files) FilesSheet(nav, id) { files = false }
@@ -113,8 +117,9 @@ fun SessionScreen(
             core,
             host.id,
             id,
-            found?.row?.title ?: "",
-            runner = found?.row?.runner,
+            at?.row?.title ?: "",
+            runner = at?.row?.runner,
+            find = find,
             panels = panels,
             onDismiss = { menu = false },
             onPanel = {
@@ -123,7 +128,7 @@ fun SessionScreen(
             },
             onChanges = { dir ->
                 menu = false
-                onChanges(dir, found?.group?.name ?: dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\'))
+                onChanges(dir, at?.group?.name ?: dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\'))
             },
             onBrowse = {
                 menu = false
@@ -143,7 +148,7 @@ fun SessionScreen(
 /** 顶栏。横屏时矮一些、名字和「仓库 · 主机」排在一行，输入法弹出着时收起。 */
 @Composable
 private fun Header(
-    found: Found?,
+    found: Place?,
     hostName: String,
     onBack: () -> Unit,
     onFiles: (() -> Unit)?,

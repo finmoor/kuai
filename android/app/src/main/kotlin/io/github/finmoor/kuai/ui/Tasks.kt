@@ -24,6 +24,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -542,12 +543,16 @@ fun RunScreen(
     val answer = remember(run.id, chat != null) { run.answer }
     // 链接在哪个会话里：接着聊的、还开着的终端，别的是只看的这一次
     val place = chat ?: run.term?.takeIf { live || !answer } ?: "run:${run.id}"
+    val find = remember(place) { ChatFind(null) }
+    var menu by remember(run.id) { mutableStateOf(false) }
+    val exports = chat != null || run.answer
     LinkHost(rememberFileNav(core, host, place)) {
         Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
             // 超时的带上等了多久（核心写成「· 1 小时内未回答」）
             val why = if (run.state == RunState.TIMEOUT && run.endedNote.isNotEmpty()) " " + run.endedNote else ""
             TitleBar(task?.name ?: "", run.at + " · " + stateText(run) + why, onBack, leading = { RunTile(task, run) }) {
                 run.runner?.let { Box(Modifier.padding(end = 8.dp)) { RunnerIcon(it, p.mute, 18.dp) } }
+                if (exports || find.ready) BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { menu = true }
             }
             val term = run.term
             RunNotice(run, stopping, stop)
@@ -555,7 +560,7 @@ fun RunScreen(
             // 运行内容没什么可看的，看拦下它的、正在做的那一步
             val main = run.steps.firstOrNull { it.part == "run" }
             val look = run.steps.getOrNull(run.look.toInt())?.takeIf { it.part != "run" && it.output }
-            when {
+            CompositionLocalProvider(LocalChatFind provides find) { when {
                 chat != null -> Box(Modifier.weight(1f)) { ChatBody(core, host.id, chat, task?.tool) }
                 live && term != null -> Box(Modifier.weight(1f)) { TerminalBody(core, host.id, term) }
                 run.state == RunState.FAILED -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
@@ -580,7 +585,7 @@ fun RunScreen(
                     val color = if (main?.state == "fail") p.red else p.mute
                     Text(said, color = color, fontSize = 14.5.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(24.dp))
                 }
-            }
+            } }
             val note = when {
                 chat != null -> null
                 moved != null -> stringResource(R.string.run_continued)
@@ -644,6 +649,7 @@ fun RunScreen(
             }
         }
     }
+    if (menu) RecordMenu(core, host.id, chat ?: "run:${run.id}", find, exports) { menu = false }
     step?.let { index ->
         FullPage({ step = null }) { StepScreen(core, host.id, run, index.toUInt()) { step = null } }
     }

@@ -1,6 +1,6 @@
 //! 「搜索对话」页、「在此对话中搜索」：网页用的两个对象，规则在 [`fr_front::talks`]、[`fr_front::find`]。
 
-use fr_front::find::TalkFind;
+use fr_front::find::{self, TalkFind};
 use fr_front::talks::TalkFinder;
 use wasm_bindgen::prelude::*;
 
@@ -132,15 +132,7 @@ impl Finder {
 
     /// 画出来的字 `text` 里的各处：从第几个 UTF-16 单位到第几个，一对一对排。
     pub fn marks(&self, text: &str) -> Vec<u32> {
-        let mut at = (0, 0);
-        let mut utf16 = |byte: usize| {
-            at.1 += text[at.0..byte].encode_utf16().count() as u32;
-            at.0 = byte;
-            at.1
-        };
-        (self.find.marks(text).into_iter())
-            .flat_map(|(start, end)| [utf16(start), utf16(end)])
-            .collect()
+        find::utf16(text, self.find.marks(text))
     }
 }
 
