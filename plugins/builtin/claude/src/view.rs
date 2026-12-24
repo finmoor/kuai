@@ -831,8 +831,8 @@ fn plan(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
             () if at + 1 == list.len() => ("text".to_string(), "text"),
             // 逐个确认修改的是一般的批准；自动接受修改的有自己的说法。先清空上下文的、放开更多的照程序写的显示
             () if lower.contains("clear context") => (format!("o{}", at + 1), "other"),
-            () if lower.contains("manually approve") => ("allow".to_string(), "allow"),
-            () if lower.contains("auto-accept edits") => ("session".to_string(), "session"),
+            () if lower.contains("manually approve") => (nth(&choices, "allow"), "allow"),
+            () if lower.contains("auto-accept edits") => (nth(&choices, "session"), "session"),
             () => (format!("o{}", at + 1), "other"),
         };
         choices.push(AskChoice {
@@ -1323,6 +1323,14 @@ fn meaning(label: &str, once: bool) -> (&'static str, String) {
     (kind, scope.to_string())
 }
 
+/// 选项的编号按意思起；同一种有几项的在后面加序号，不然点后一个按到前一个。
+fn nth(before: &[AskChoice], kind: &str) -> String {
+    match before.iter().filter(|choice| choice.kind == kind).count() {
+        0 => kind.to_string(),
+        more => format!("{kind}{}", more + 1),
+    }
+}
+
 fn ask(prompt: &Prompt, cols: usize) -> AskView {
     let question = prompt.question.to_lowercase();
     let kind = match question.contains("trust") {
@@ -1333,13 +1341,8 @@ fn ask(prompt: &Prompt, cols: usize) -> AskView {
     for option in &prompt.options {
         let once = choices.iter().any(|choice| choice.kind == "allow");
         let (kind, scope) = meaning(&option.label, once);
-        // 编号按意思起；同一种有几项的在后面加序号
-        let same = choices.iter().filter(|choice| choice.kind == kind).count();
         choices.push(AskChoice {
-            id: match same {
-                0 => kind.to_string(),
-                more => format!("{kind}{}", more + 1),
-            },
+            id: nth(&choices, kind),
             kind: kind.to_string(),
             label: option.label.clone(),
             key: match option.key {

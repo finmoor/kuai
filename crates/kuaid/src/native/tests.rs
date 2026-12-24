@@ -1953,6 +1953,32 @@ fn 停在提问和菜单上算在忙_认不出的看底下的提示() {
     );
 }
 
+/// 新对话的第一个确认框比「认出换了对话」先出来：原来的卡片清掉以后，照屏幕上的重新出一张。
+#[test]
+fn 换了对话时屏幕上正有确认框_卡片重新出来() {
+    let stage = Stage::new("switched");
+    stage.register(FIRST);
+    let mut program = Mock::default();
+    stage.show(&mut program);
+    stage.step();
+    program.asking = true;
+    stage.show(&mut program);
+    let old = stage.step().asks[0].id.clone();
+    stage.register(SECOND);
+    stage.step();
+    let state = stage.step();
+    assert_eq!(state.info.session, SECOND);
+    assert_eq!(state.asks.len(), 1, "{:?}", state.info.status);
+    assert_ne!(state.asks[0].id, old);
+    let ask = state.asks[0].id.clone();
+    stage
+        .act(&mut program, move |talk| {
+            talk.answer(&ask, "allow", "", &[])
+        })
+        .unwrap();
+    assert!(!program.asking);
+}
+
 /// 官方的轮换次序里「规划」和「自动」之间隔着「完全访问」：干活时不途经它，停着时换不下去的不停在它上面。
 #[test]
 fn 换权限模式_不在完全访问上停留() {

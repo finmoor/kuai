@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use fr_core::agent::{Body, EditOp, Fail, FileEdit, Image, Item, ItemStatus, ToolClass};
+use fr_core::i18n::{tr, tr_key};
 use fr_plugin::proto::{
     ContextUse, ImageData, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop,
 };
@@ -473,7 +474,7 @@ impl Reader {
         match &mut body {
             // 张数对得上的才算是这句话的
             Body::User { text, images } if !sent.is_empty() && sent.len() == attached(item) => {
-                if text == NO_TEXT {
+                if text == tr(NO_TEXT) {
                     text.clear();
                 }
                 *images = sent;
@@ -575,7 +576,7 @@ impl Reader {
 }
 
 /// 用户只发了图、图又没读到时写的
-const NO_TEXT: &str = "[图片]";
+const NO_TEXT: &str = tr_key("[图片]");
 
 /// 用户的一句话带了几张图。
 fn attached(item: &Value) -> usize {
@@ -604,7 +605,7 @@ fn item_body(item: &Value) -> Option<(Body, ItemStatus)> {
             let text = texts(&item["content"], "\n");
             let text = match (text.trim().is_empty(), attached(item)) {
                 (true, 0) => return None,
-                (true, _) => NO_TEXT.to_string(),
+                (true, _) => tr(NO_TEXT).to_string(),
                 (false, _) => text.trim().to_string(),
             };
             let body = Body::User {

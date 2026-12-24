@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use fr_core::agent::{Body, Fail, Item, ItemStatus, ToolClass};
+use fr_core::i18n::tr;
 use fr_plugin::proto::{
     ContextUse, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop,
 };
@@ -776,9 +777,7 @@ impl Reader {
         if value["origin"]["kind"] == "task-notification" || text.starts_with("<task-notification>")
         {
             self.begin_turn(at);
-            let text = tag(text, "summary")
-                .unwrap_or("后台任务有了结果")
-                .to_string();
+            let text = summary(text);
             self.push(id, at, ItemStatus::Done, Body::Notice { text, warn: false });
             return;
         }
@@ -787,7 +786,7 @@ impl Reader {
             Some(line) => line,
             None if text.starts_with('<') && text.contains("</") => return,
             // 没有行号的取不回图：只说有图
-            None if text.is_empty() && id.is_none() => "[图片]".to_string(),
+            None if text.is_empty() && id.is_none() => tr("[图片]").to_string(),
             None => text.to_string(),
         };
         self.begin_turn(at);
@@ -978,9 +977,7 @@ impl Reader {
             || text.starts_with("<task-notification>")
         {
             Body::Notice {
-                text: tag(text, "summary")
-                    .unwrap_or("后台任务有了结果")
-                    .to_string(),
+                text: summary(text),
                 warn: false,
             }
         } else if text.starts_with('<') && text.contains("</") {
@@ -1093,6 +1090,13 @@ impl Reader {
         });
         self.open = false;
     }
+}
+
+/// 后台任务的结果那一行写什么：程序的一句总结。
+fn summary(text: &str) -> String {
+    tag(text, "summary")
+        .unwrap_or(tr("后台任务有了结果"))
+        .to_string()
 }
 
 /// `<名字>…</名字>` 里面的字。

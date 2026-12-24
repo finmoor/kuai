@@ -1153,6 +1153,10 @@ impl Talk {
                     core.drop_records();
                     if claimed.is_some() {
                         core.state.asks.clear();
+                        // 屏幕上正有提问的（新对话的确认框先出来了）：照当时的屏幕重新出卡片
+                        core.ask_id.clear();
+                        core.ask_mark.clear();
+                        core.view_rev = 0;
                         core.resend();
                     }
                     let bind = BindSet {
@@ -1165,7 +1169,7 @@ impl Talk {
             }
             (LocateState::Ambiguous, _) => {
                 core.bound = LocateState::Ambiguous;
-                core.trouble = "分不清这个终端连着哪个对话，请在终端里查看".into();
+                core.trouble = tr("无法确定此终端连接的对话，请切换到终端").into();
             }
             (LocateState::Gone, _) => core.bound = LocateState::Gone,
             // 认领过的不会回到「还认不出」

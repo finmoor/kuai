@@ -111,6 +111,19 @@ fn kinds(records: &Records) -> Vec<String> {
 }
 
 #[test]
+fn 自己写的提示照界面语言() {
+    use fr_core::i18n::{Lang, scoped};
+    let _en = scoped(Some(Lang::En));
+    let mut log = Log::new("english");
+    log.user(
+        "u1",
+        None,
+        "<task-notification><task-id>b1</task-id></task-notification>",
+    );
+    assert_eq!(kinds(&log.open()), ["note:A background task has a result"]);
+}
+
+#[test]
 fn 跟着记录一步步出条目_一轮结束认专门的那一行() {
     let mut log = Log::new("steps");
     // 记录还没建
