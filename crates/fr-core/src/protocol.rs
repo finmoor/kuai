@@ -478,6 +478,8 @@ pub mod method {
     pub const HOST_SECRET_SET: &str = "host.secret.set";
     pub const HOST_SECRET_DELETE: &str = "host.secret.delete";
     pub const HOST_SECRET_STATUS: &str = "host.secret.status";
+    /// 读出存着的那条（`{ "secret" }`）：界面上点了「显示」「复制」才要，命令行不给
+    pub const HOST_SECRET_SHOW: &str = "host.secret.show";
     pub const HOST_FORWARD: &str = "host.forward";
     /// 名单里不经 ssh 的一台（`{ "server", "wake" }`，`wake`：没开着的可不可以开起来）是什么系统、
     /// 要不要一直连着（[`super::HostReach`]）：别的 kuaid 要经这台连它（`relay.open`）时先问
@@ -505,6 +507,8 @@ pub mod method {
     pub const SYNC_FORGET: &str = "sync.forget";
     pub const SYNC_VOUCH: &str = "sync.vouch";
     pub const SSH_SECRET_LIST: &str = "ssh.secret.list";
+    /// 同 [`HOST_SECRET_SHOW`]；插件连的主机另写哪一格（`field`）
+    pub const SSH_SECRET_SHOW: &str = "ssh.secret.show";
     pub const SSH_SECRET_SET: &str = "ssh.secret.set";
     pub const SSH_SECRET_DELETE: &str = "ssh.secret.delete";
     /// 这台 `~/.ssh` 里的私钥
@@ -864,8 +868,8 @@ impl DialFailure {
 }
 
 /// `host.secret.set` 的参数：存下名单里一台主机登录用的密码或私钥口令（已有就换掉）。存在 kuaid 那台
-/// 电脑上，接口读不回来。`host.secret.delete {host}` 删掉，`host.secret.status {host}` 问有没有；
-/// 三个方法的结果都是 [`HostSecret`]。
+/// 电脑上。`host.secret.delete {host}` 删掉，`host.secret.status {host}` 问有没有；三个方法的结果都是
+/// [`HostSecret`]。原文只有 `host.secret.show` 给。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostSecretSet {
     /// 主机的 id
@@ -2187,6 +2191,11 @@ impl TermInfo {
     /// 有对话：里面跑着、休眠前跑着 Kuai 认得的 AI 程序。
     pub fn talks(&self) -> bool {
         self.talk.is_some() || (self.slept.as_ref()).is_some_and(|slept| slept.talk().is_some())
+    }
+
+    /// 正连着的对话：状态、在等什么照它报的。没有的（不能开成对话的、回到 shell 的、休眠了的）当终端看。
+    pub fn talking(&self) -> Option<&crate::agent::Brief> {
+        self.talk.as_ref().filter(|_| self.slept.is_none())
     }
 }
 

@@ -26,7 +26,7 @@ use fr_core::tf;
 use fr_front::form::{FormCell, FormSecret};
 use fr_ui::app_state::{AppState, ConnStatus};
 use fr_ui::machines::LOCAL;
-use fr_ui::plugin_form::{Changed, Entered, Layout, PluginForm};
+use fr_ui::plugin_form::{Changed, Entered, Layout, PluginForm, Reader};
 use fr_ui::secrets::Saved;
 use fr_ui::settings::{Auth, Server, Target};
 use fr_ui::ui;
@@ -1026,8 +1026,33 @@ impl HostForm {
         ] {
             let stored = self.saved == Saved::Usable && auth == old.auth;
             let cell = secret_cell(label, stored.then_some(&self.from));
-            form.update(cx, |form, cx| form.refill(vec![cell], window, cx));
+            let reader = self.reader(&old.id);
+            form.update(cx, |form, cx| {
+                form.reads(reader);
+                form.refill(vec![cell], window, cx)
+            });
         }
+    }
+
+    /// 主机 `id` 存着的那条点「显示」时怎么读。
+    fn reader(&self, id: &str) -> Reader {
+        let (app, home, id) = (self.app.clone(), self.home().to_string(), id.to_string());
+        let own = self.ssh.is_none();
+        Rc::new(move |_, cx| {
+            app.update(cx, |app, cx| match own {
+                true => app.host_secret_show(&id, cx),
+                false => app.ssh_secret_show(&home, &id, "", cx),
+            })
+        })
+    }
+
+    /// 填着的密码是点「显示」读出来的，没有改过。
+    fn only_seen(&self, secret: &str, cx: &App) -> bool {
+        let form = match self.auth {
+            Auth::Key => &self.passphrase,
+            Auth::Password => &self.password,
+        };
+        form.read(cx).is_seen(SECRET, secret)
     }
 
     /// 现在这种登录方式的那一格填的密码（写成引用的是引用的文字），和点没点「清除」：存着的不要了。
@@ -1305,7 +1330,7 @@ impl HostForm {
         match self.collect(false, cx) {
             Err(_) => true,
             Ok((new, secret)) => {
-                !secret.is_empty()
+                !(secret.is_empty() || self.only_seen(&secret, cx))
                     || new.name != old.name
                     || new.destination != old.destination
                     || new.forward_agent != old.forward_agent

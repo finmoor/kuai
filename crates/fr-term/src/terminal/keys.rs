@@ -174,7 +174,8 @@ mod tests {
         let paste = Typed::Paste("a\nb".into());
         assert_eq!(
             encode_typed(&paste, TermMode::BRACKETED_PASTE).unwrap(),
-            b"\x1b[200~a\nb\x1b[201~"
+            b"\x1b[200~a\rb\x1b[201~",
+            "换行写成回车"
         );
         assert_eq!(
             encode_typed(&paste, TermMode::empty()).unwrap(),

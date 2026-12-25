@@ -88,7 +88,7 @@ fn 屏幕矮得画不全_确认框看得全答得了_能换模型和思考深度
 /// 一屏空的。输入框里能挪光标。屏幕矮的时候，确认框只画得出第一项。
 const LAYER: &str = r#"
 const fs = require("node:fs");
-let last = 0, draft = [], at = 0, pasting = false, busy = false, pick = -1;
+let last = 0, draft = [], at = 0, pasting = false, busy = false, helping = false, pick = -1;
 const layers = [], OPTIONS = ["Yes", "Always", "No"];
 const put = (role, text) => fs.appendFileSync(process.env.LAYER_LOG, JSON.stringify({ id: `${++last}`, role, text, time: Date.now() }) + "\n");
 const answer = (text) => put("assistant", text);
@@ -97,7 +97,9 @@ const submit = () => {
   (draft = []), (at = 0);
   if (!text) return;
   put("user", text);
-  if (text === "慢慢来") busy = true;
+  const stop = { 慢慢来: 1, 停两下: 2, 派出去: 99, 停不下: 99 }[text];
+  helping = text === "派出去";
+  if (stop) busy = stop;
   else if (text === "问我") pick = 0;
   else answer(`收到：${text}`);
 };
@@ -113,7 +115,7 @@ const press = (key) => {
   else if (key === "\x1b[D") at = Math.max(at - 1, 0);
   else if (key === "\x0b") draft.splice(at);
   else if (key === "\x15") draft.splice(0, at), (at = 0);
-  else if (key === "\x1b") busy && ((busy = false), answer("停下了"));
+  else if (key === "\x1b") busy && --busy === 0 && answer("停下了");
   else if (key === "\r" && !pasting) submit();
   else if (key >= " " && key[0] !== "\x1b") draft.splice(at++, 0, key);
 };
@@ -125,7 +127,7 @@ const body = () => {
   if (layers.length) return ["· 第一句", "· 第二句", RULE, layers.join(" ")];
   if (pick >= 0 && process.stdout.rows < 10) return [`> ${OPTIONS[0]}`, "+2 more", "ASK"];
   if (pick >= 0) return ["Run it?", "", "npm test", "", ...OPTIONS.map((one, n) => `${n === pick ? ">" : " "} ${one}`), "", "ASK"];
-  return [busy ? "working" : "", RULE, draft.join(""), RULE, "READY"];
+  return [busy ? `${helping ? "helping" : "working"} ${busy}` : "", RULE, draft.join(""), RULE, "READY"];
 };
 const draw = () => process.stdout.write("\x1b[H\x1b[2J" + body().join("\r\n"));
 const tick = () => {
@@ -167,7 +169,7 @@ id = "screen"
 features = [
   { id = "view" },
   { id = "act.send", by = "default", clear = "ctrl+k ctrl+u" },
-  { id = "act.interrupt", by = "default", keys = ["esc"] },
+  { id = "act.interrupt", by = "default", keys = ["esc", "esc"] },
   { id = "act.answer", by = "default" },
 ]
 "#,
@@ -207,7 +209,8 @@ serve({
     const text = rows[end - 2];
     return {
       screen: "input",
-      busy: rows[0] === "working" ? "yes" : "no",
+      busy: rows[0] ? "yes" : "no",
+      only_subtasks: rows[0].startsWith("helping"),
       can_send: true,
       draft: text ? { state: "text", text } : { state: "empty" },
       ask: { state: "none" },
@@ -298,4 +301,100 @@ fn 盖着几层只给人看的屏幕_先一层层关掉再操作_看不出忙闲
     });
     home.talking(&term, "idle");
     assert_eq!(size(&home, &term), 8, "改回来了");
+
+    // 清单里写了两下的：按一下还没停就再按一下。怎么按都不停的报错
+    send("停两下");
+    home.talking(&term, "running");
+    home.kuai(&["session", "cancel", &term]);
+    home.talking(&term, "idle");
+    // 只剩子任务在跑的：一下都不按
+    send("派出去");
+    home.talking(&term, "running");
+    let helping = home.fails(&["session", "cancel", &term]);
+    assert!(helping.contains("仅子任务在运行"), "{helping}");
+    let shown = home.kuai(&["session", "capture", &term, "--area", "screen"]);
+    assert!(shown.contains("helping 99"), "{shown}");
+    send("停不下");
+    home.talking(&term, "running");
+    let still = home.fails(&["session", "cancel", &term]);
+    assert!(still.contains("程序未停止"), "{still}");
+}
+
+/// 四种权限模式，Shift+Tab 换下一种。
+const MODES: &str = r#"
+const names = ["default", "edits", "auto", "plan"];
+let at = 0;
+const draw = () => process.stdout.write("\x1b[H\x1b[2J" + `READY ${names[at]}`);
+draw();
+process.stdin.setRawMode(true);
+process.stdin.on("data", (data) => {
+  if (data.includes("\x1b[Z")) at = (at + 1) % names.length;
+  draw();
+});
+"#;
+
+/// 以完全访问启动的：除了规划都读成它。
+const MODES_PLUGIN: (&str, &str) = (
+    r#"
+protocol = 4
+name = "modes"
+version = "0.1.0"
+run = ["node", "main.js"]
+
+[program]
+id = "modes"
+name = "Modes"
+bins = ["modes"]
+
+[agent]
+for = "modes"
+
+[[agent.group]]
+id = "session"
+features = [{ id = "locate" }]
+
+[[agent.group]]
+id = "screen"
+features = [
+  { id = "view" },
+  { id = "option:mode", by = "default", cycle = "shift+tab", order = ["supervised", "edits", "auto", "plan"] },
+]
+"#,
+    r#"
+const { serve } = require("./kuai.js");
+
+serve({
+  "session.open": () => ({}),
+  locate: () => ({ state: "bound", conversation: "c1", sure: true }),
+  view({ screen: { lines } }) {
+    const mode = /^READY (\w+)$/.exec(lines[0].text)?.[1];
+    if (!mode) return { screen: "unknown" };
+    return { screen: "input", busy: "no", can_send: true, draft: { state: "empty" }, ask: { state: "none" }, status: { mode: mode === "plan" ? "plan" : "full" } };
+  },
+});
+"#,
+);
+
+#[test]
+fn 几档权限模式读成一样的_照样轮得过去_没有的转一圈就报() {
+    let Some(mut home) = Home::new() else { return };
+    let command = fake_program(&mut home, "modes", MODES);
+    home.write("modes/plugin.toml", MODES_PLUGIN.0);
+    home.write("modes/main.js", MODES_PLUGIN.1);
+    let sdk = repo("plugins/sdk").join("kuai.js");
+    std::fs::copy(sdk, home.dir.join("modes/kuai.js")).unwrap();
+    let dir = home.dir.join("modes").to_string_lossy().into_owned();
+    home.kuai(&["plugin", "add", &dir, "-q"]);
+    home.kuai(&["plugin", "enable", "modes", "--yes"]);
+    let term = home.kuai(&["session", "new", "-q", "--", &command]);
+    home.talking(&term, "idle");
+    let shown = || home.kuai(&["session", "capture", &term, "--area", "screen"]);
+    let set = |mode: &str| json!({ "id": term, "mode": mode }).to_string();
+
+    home.kuai(&["api", "chat.set", &set("plan")]);
+    assert_eq!(shown().trim(), "READY plan");
+    home.kuai(&["api", "chat.set", &set("full")]);
+    assert_eq!(shown().trim(), "READY default");
+    let missing = home.fails(&["api", "chat.set", &set("auto")]);
+    assert!(missing.contains("需在启动会话时选择"), "{missing}");
 }

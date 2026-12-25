@@ -335,6 +335,20 @@ impl AppState {
         })
     }
 
+    /// 主机 `id` 存着的密码、口令原文（问本机的 kuaid）：点了「显示」才读。
+    pub fn host_secret_show(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String, String>> {
+        let (local, id) = (self.connect_local(cx), id.to_string());
+        cx.background_executor().spawn(async move {
+            let local = local.await.map_err(|err| err.to_string())?;
+            let shown = local.host_secret_show(&id).await;
+            shown.map_err(|err| format!("{err:#}"))
+        })
+    }
+
     /// 主机 `id` 的密码、口令存没存、连接时用不用得上（问本机的 kuaid）。
     pub fn host_secret_status(
         &mut self,

@@ -343,20 +343,16 @@ pub fn markdown(items: &[Item], meta: &Meta) -> String {
                 push(&mut out, false, &lines.join("\n"), false);
             }
             Body::Plan { text } => push(&mut out, false, text, false),
-            Body::Notice { text, .. } if !text.trim().is_empty() => {
-                push(
-                    &mut out,
-                    false,
-                    &format!("> {}", text.trim().replace('\n', "\n> ")),
-                    false,
-                );
+            Body::Notice { .. } if !item.body.said().trim().is_empty() => {
+                let text = item.body.said().trim().replace('\n', "\n> ");
+                push(&mut out, false, &format!("> {text}"), false);
             }
-            Body::Error { text, .. } => {
+            Body::Error { .. } => {
                 let block = format!(
                     "> **{}**{}{}",
                     tr("出错"),
                     tr("："),
-                    text.trim().replace('\n', "\n> ")
+                    item.body.said().trim().replace('\n', "\n> ")
                 );
                 push(&mut out, false, &block, false);
             }

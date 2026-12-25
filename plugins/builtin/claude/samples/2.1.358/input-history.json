@@ -1,0 +1,105 @@
+{
+  "about": "空框里按上键翻以前发的话：上边写着 History",
+  "screen": {
+    "rev": 20,
+    "cols": 50,
+    "rows": 20,
+    "alt": true,
+    "title": "✳ Claude Code",
+    "cursor": {
+      "row": 17,
+      "col": 12,
+      "shown": false
+    },
+    "modes": {
+      "paste": true,
+      "mouse": true,
+      "app_cursor": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": " ▐▛███▛█   Claude Code v2.1.358"
+      },
+      {
+        "text": "▝▜██████▀  Haiku 5.5 · API Usage Billing"
+      },
+      {
+        "text": " ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\sample\\s\\0000…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ 只回答：好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Churned for 0s · done 7:14 PM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "─── History 100/100 ──────────────────────────────"
+      },
+      {
+        "text": "❯ 只回答：好"
+      },
+      {
+        "text": "──────────────────────────────────────────────────"
+      },
+      {
+        "text": "  ⏸ plan mode on (shift+tab to cycle)"
+      }
+    ]
+  },
+  "view": {
+    "noise": [
+      [
+        0,
+        15
+      ]
+    ],
+    "screen": "input",
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "text",
+      "text": "只回答：好"
+    },
+    "ask": {
+      "state": "none",
+      "complete": false
+    },
+    "status": {
+      "model": "Haiku 5.5",
+      "mode": "plan"
+    }
+  }
+}

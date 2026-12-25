@@ -8,8 +8,9 @@ use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
-use fr_core::agent::{Choice, ChoiceKind};
+use fr_core::agent::{Choice, ChoiceKind, Status};
 use fr_core::i18n::tr;
+use fr_core::term_text::strip_images;
 use fr_plugin::manifest::{By, Feature, Group, Os};
 use fr_plugin::proto::{
     ActAnswer, ActInterrupt, ActSend, AskChoice, At, Draft, DraftState, Nav, OptionSet, Panel,
@@ -18,6 +19,7 @@ use fr_plugin::proto::{
 use fr_plugin::version::Version;
 use unicode_normalization::UnicodeNormalization as _;
 
+use super::super::images::{is_path, split};
 use super::{Core, Talk};
 use crate::native::running::Running;
 use crate::term::{Session, Stretch, Writing};
@@ -32,6 +34,17 @@ const SLOW: Duration = match cfg!(test) {
     false => Duration::from_secs(15),
 };
 const POLL: Duration = Duration::from_millis(40);
+/// 打断要连着按几个键的，两下之间隔这么久：挨着的两个 Esc 会当成一个组合键
+const PRESS_GAP: Duration = Duration::from_millis(300);
+/// 打断的键按完一遍，等程序停下来这么久；还在工作的再按一遍，一共 [`STOP_ROUNDS`] 遍
+const STOP_WAIT: Duration = match cfg!(test) {
+    true => Duration::from_millis(400),
+    false => Duration::from_millis(2500),
+};
+const STOP_ROUNDS: usize = 3;
+/// 字打完、屏幕上看到了，再等这么久才按回车。Windows 上的 Codex 收不到「这是粘贴」的记号，靠字来得快认：最后
+/// 一个字以后 120 毫秒里的回车当成内容里的换行，话就留在框里发不出去
+const TYPED: Duration = Duration::from_millis(200);
 /// 关对话框最多按几次；屏幕动过、又这么久没再动还开着的，再按一次
 const CLOSES: usize = 3;
 const CLOSED: Duration = Duration::from_millis(1200);
@@ -40,6 +53,8 @@ const CLEAR_ROUNDS: usize = 4;
 const CLEAR_PRESSES: usize = 120;
 /// 轮着换的选项最多按几次
 const CYCLE: usize = 8;
+/// 几档读成一样的（[`Talk::cycle`]）：按了以后屏幕动过、又这么久没再动就算过了一档
+const PASSED: Duration = Duration::from_millis(600);
 /// 面板里最多挪几次（列表长了要滚）
 const WALK: usize = 64;
 /// 面板最多几层（出错时一层按一次 Esc）
@@ -186,18 +201,60 @@ impl Talk {
     }
 }
 
-/// 框里就是交的这一句：读全了的比字（[`plain`]），屏幕上会走样的（[`tangled`]）只比大半（[`mostly`]）；折成摘要的
-/// 比行数。
+/// 框里就是交的这一句：读全了的比字（[`plain`]），屏幕上会走样的（[`tangled`]）只比大半（[`mostly`]）；放不下、只看
+/// 得见一截的，要是这一句的末尾；折成摘要的比行数、字数（空白的个数各家算法不同，不计较）。
 fn same(draft: &Draft, text: &str) -> bool {
     match draft.state {
         DraftState::Text => {
             plain(&draft.text) == plain(text)
                 || tangled(text) && mostly(&base(&draft.text), &base(text))
         }
-        DraftState::Folded => draft
-            .lines
-            .is_none_or(|lines| lines == text.lines().count() as u64),
+        DraftState::Partial => {
+            let seen = plain(&draft.text);
+            !seen.is_empty() && plain(text).ends_with(&seen)
+        }
+        DraftState::Folded => {
+            let blank = text.chars().filter(|c| c.is_whitespace()).count() as u64;
+            let (lines, chars) = (text.lines().count() as u64, text.chars().count() as u64);
+            draft.lines.is_none_or(|told| told == lines)
+                && draft.chars.is_none_or(|told| told + blank >= chars)
+        }
         _ => false,
+    }
+}
+
+/// 输入框里该有的：这句话，附着几张图。
+struct Filled {
+    text: String,
+    images: usize,
+}
+
+impl Filled {
+    /// 框里就是它。附着的图在框里是记号（`[Image #1]`），插件数好了的不在字里；话里自己写着这样的字的，也当记号数。
+    fn is(&self, draft: &Draft) -> bool {
+        let (text, marks) = strip_images(&draft.text);
+        let draft = Draft {
+            text,
+            images: draft.images + marks,
+            ..draft.clone()
+        };
+        let (bare, marks) = strip_images(&self.text);
+        let none = draft.images > 0 && draft.text.trim().is_empty();
+        let count = |want: usize| match draft.state {
+            // 只看得见一截的，话里写着的记号不一定看得见；附的图跟在话后面，看得见话就都看得见
+            DraftState::Partial if none => draft.images <= want,
+            DraftState::Partial => (self.images..=want).contains(&draft.images),
+            _ => draft.images == want,
+        };
+        let words = |text: &str| same(&draft, text) || none && draft.state == DraftState::Partial;
+        // 整句就是一个图片路径的，程序自己把它换成附件，或者加上引号
+        let path = || {
+            let quoted = draft.text.trim().trim_matches(['"', '\'']);
+            is_path(&self.text)
+                && (none && count(self.images + 1)
+                    || count(self.images) && plain(quoted) == plain(self.text.trim()))
+        };
+        count(marks + self.images) && words(&bare) || path()
     }
 }
 
@@ -536,7 +593,7 @@ impl Talk {
             {
                 let mut core = self.core();
                 if let Some(shot) = session.shot() {
-                    core.tracker.update(shot);
+                    core.tracker.update(shot, plugin.colors);
                 }
                 if let Some(now) = core.standing() {
                     return match alike(now, view) {
@@ -557,6 +614,30 @@ impl Talk {
         }
     }
 
+    /// 打的字屏幕上看到了：再等 [`TYPED`]，给那时的样子，字还得是 `fits` 说的。不照看到字的那一屏：这一会儿里
+    /// 状态行上的字可能变了（Codex 给对话起好了名字）。
+    fn typed(
+        &self,
+        session: &Session,
+        plugin: &Arc<Running>,
+        fits: impl Fn(&View) -> bool,
+    ) -> Result<View> {
+        let from = Instant::now();
+        loop {
+            std::thread::sleep(TYPED);
+            let view = self.now(session, plugin).ok_or_else(not_seen)?;
+            if fits(&view) {
+                return Ok(view);
+            }
+            // 只看得见一截的，字有重复时没打完就对得上：接着等它打完
+            let typing =
+                view.screen == ScreenKind::Input && view.draft.state == DraftState::Partial;
+            if !typing || from.elapsed() >= SLOW {
+                return Err(changed(&view, Some(&view)));
+            }
+        }
+    }
+
     /// 屏幕还是 `view` 那样就按 `keys`（见 [`Self::still`]），等屏幕上是 `want`（见 [`Self::after`]）。
     fn press(
         &self,
@@ -570,6 +651,23 @@ impl Talk {
         let from = self.core().tracker.rev;
         session.keys(keys)?;
         Ok(self.after(session, plugin, from, want))
+    }
+
+    /// 同 [`Self::press`]。屏幕动过、又 [`PASSED`] 没再动的，不是 `want` 也给。
+    fn press_past(
+        &self,
+        session: &Session,
+        plugin: &Arc<Running>,
+        view: &View,
+        keys: &[String],
+        want: impl Fn(&View) -> bool,
+    ) -> Result<Option<View>> {
+        self.still(session, plugin, view)?;
+        let from = self.core().tracker.rev;
+        session.keys(keys)?;
+        let next = self.wait(session, plugin, from, (SLOW, PASSED), want);
+        let moved = next.is_none() && self.core().moved(from);
+        Ok(next.or_else(|| self.now(session, plugin).filter(|_| moved)))
     }
 
     /// 往终端里写了以后等屏幕上是 `want`；`from` 是写之前看到第几屏。屏幕还没动过的接着等，最多
@@ -616,19 +714,34 @@ impl Talk {
         }
     }
 
-    /// `chat.send`：把这句话交给程序。干活时交的由程序排着。末尾带着附的图片的路径的（见
-    /// [`super::super::images`]）：程序把它们换成附件（框里只剩前面的话和几个图片的记号）也算交对了。
+    /// `chat.send`：把这句话交给程序。干活时交的由程序排着，对话里照排着的显示（[`super::queue`]）。
+    pub fn say(&self, text: &str) -> Result<()> {
+        let after = {
+            let core = self.core();
+            let busy = matches!(core.stage, Status::Running | Status::Waiting);
+            busy.then(|| super::last_said(&core.state.items).to_string())
+        };
+        self.send(text)?;
+        if let Some(after) = after {
+            let text = text.replace("\r\n", "\n");
+            let (words, images) = split(text.trim_matches('\n'));
+            self.core().queue.hand(&words, images.len(), after);
+        }
+        Ok(())
+    }
+
+    /// 把这句话交给程序。末尾带着附的图片的路径（见 [`super::super::images`]）。
     pub fn send(&self, text: &str) -> Result<()> {
         let text = text.replace("\r\n", "\n");
         let text = text.trim_matches('\n');
         if text.trim().is_empty() {
             bail!(tr("消息不能为空"));
         }
+        let (words, images) = split(text);
         if self.by_plugin("act.send") {
-            let text = text.to_string();
-            return self.plugin_act("act.send", |at| ActSend { at, text });
+            let text = words;
+            return self.plugin_act("act.send", |at| ActSend { at, text, images });
         }
-        let (plain, images) = super::super::images::split(text);
         let feature = self.default_act("act.send")?;
         let (session, plugin) = self.hands()?;
         let _acting = self.acting(&session);
@@ -637,8 +750,10 @@ impl Talk {
         let view = self.clear(&session, &plugin, view, feature.clear)?;
 
         // 贴进去，等框里就是这一句，再回车
-        let attached = (!images.is_empty()).then_some((plain.as_str(), images.len()));
-        self.enter(&session, &plugin, &view, text, true, attached)?;
+        match self.program.spec().term.attach {
+            true => self.enter(&session, &plugin, &view, &words, true, &images)?,
+            false => self.enter(&session, &plugin, &view, text, true, &[])?,
+        }
         self.nudge();
         Ok(())
     }
@@ -696,8 +811,8 @@ impl Talk {
         Ok(view)
     }
 
-    /// 把 `text` 写进空的输入框（`view` 是那一屏），等框里就是这一句，再回车、等框空。`attached`：`text` 末尾带着几张图
-    /// 的路径时，不带路径的那句话和图片数（程序把路径换成附件的，框里是这句话加这么多个记号）。
+    /// 把 `text` 写进空的输入框（`view` 是那一屏），等框里就是这一句，再回车、等框空。`images`：附的图片的路径。程序只把
+    /// 单独贴的一个路径换成附件，跟在字后面一张张贴，框里多了一个再贴下一张。
     fn enter(
         &self,
         session: &Arc<Session>,
@@ -705,30 +820,59 @@ impl Talk {
         view: &View,
         text: &str,
         paste: bool,
-        attached: Option<(&str, usize)>,
+        images: &[String],
     ) -> Result<()> {
         self.still(session, plugin, view)?;
-        let from = self.core().tracker.rev;
-        session.send(text, paste, false);
-        let fits = |draft: &Draft| {
-            let taken = attached.is_some_and(|(plain, count)| {
-                draft.images == count && draft.state == DraftState::Text && {
-                    let bare = Draft {
-                        images: 0,
-                        ..draft.clone()
-                    };
-                    same(&bare, plain)
-                }
-            });
-            taken || (draft.images == 0 && same(draft, text))
-        };
         // 认不出的可能是画到一半，接着等
         let other = |view: &View| matches!(view.screen, ScreenKind::Ask | ScreenKind::Terminal);
-        let typed = self.after(session, plugin, from, |view| {
-            other(view) || view.screen == ScreenKind::Input && fits(&view.draft)
-        });
-        let typed = typed.ok_or_else(|| unsure(tr("未能确认内容已输入，请到终端查看")))?;
-        // 字还在框里、没有回车，就弹出了别的：不算交出去了
+        // 写一段，等框里是 `wants` 里的一个，返回是哪个。字还在框里、没有回车，就弹出了别的：不算交出去了
+        let put = |piece: &str, wants: &[&Filled]| -> Result<usize> {
+            let from = self.core().tracker.rev;
+            session.send(piece, paste, false);
+            let more = session.intake(piece);
+            let patience = (SLOW + more, SHOWN + more);
+            let which = |view: &View| wants.iter().position(|want| want.is(&view.draft));
+            let typed = self.wait(session, plugin, from, patience, |view| {
+                other(view) || view.screen == ScreenKind::Input && which(view).is_some()
+            });
+            typed.as_ref().map_or(Ok(()), on_input)?;
+            (typed.as_ref().and_then(which))
+                .ok_or_else(|| unsure(tr("未能确认内容已输入，请到终端查看")))
+        };
+        let mut want = Filled {
+            text: text.to_string(),
+            images: 0,
+        };
+        // 前面一段是字，和它隔着什么
+        let mut worded = !text.trim().is_empty();
+        let mut apart = "";
+        let said = fr_core::keys::said(text, self.program);
+        let written = session.guarded(&said);
+        if images.is_empty() {
+            put(&written, &[&want])?;
+        } else if worded {
+            put(&format!("{} ", written.trim_end()), &[&want])?;
+        }
+        for path in images {
+            let image = Filled {
+                text: want.text.clone(),
+                images: want.images + 1,
+            };
+            // 没换成附件（不认带空格的，运行环境里没有这个文件），路径留在框里：程序自己去读
+            let plain = Filled {
+                text: format!("{} {path}", want.text),
+                images: want.images,
+            };
+            if worded {
+                session.part();
+            }
+            worded = put(&format!("{apart}{path}"), &[&image, &plain])? == 1;
+            (want, apart) = match worded {
+                true => (plain, " "),
+                false => (image, ""),
+            };
+        }
+        let typed = self.typed(session, plugin, |view| other(view) || want.is(&view.draft))?;
         on_input(&typed)?;
         let (idle, said) = (typed.busy != Tri::Yes, self.last_said());
         let gone = self.press(session, plugin, &typed, &["enter".to_string()], |view| {
@@ -743,26 +887,65 @@ impl Talk {
         Ok(())
     }
 
-    /// `chat.cancel`：打断正在干的这一轮。
+    /// `chat.cancel`：打断正在干的这一轮。没停下来的报错：它还在改文件、运行命令，不能当成停了。
     pub fn interrupt(&self) -> Result<()> {
         if self.by_plugin("act.interrupt") {
             return self.plugin_act("act.interrupt", |at| ActInterrupt { at });
         }
         let feature = self.default_act("act.interrupt")?;
-        let key = (feature.keys.first().cloned()).unwrap_or_else(|| "esc".to_string());
+        let keys = match feature.keys.is_empty() {
+            true => vec!["esc".to_string()],
+            false => feature.keys,
+        };
         let (session, plugin) = self.hands()?;
         let _acting = self.acting(&session);
-        let view = (self.now(&session, &plugin))
-            .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
-        let view = self.at_input(&session, &plugin, view)?;
-        if view.busy != Tri::Yes {
-            bail!(tr("程序未在工作"));
+        let turn = {
+            let core = self.core();
+            core.open_turn.then_some(core.info.turn)
+        };
+        // 照记录这一轮已经完了：停下以后程序接着交了排队的话，又在工作，也算停了
+        let over = || {
+            let core = self.core();
+            turn.is_some_and(|turn| !core.open_turn || core.info.turn != turn)
+        };
+        let idle = |view: &View| view.screen == ScreenKind::Input && view.busy != Tri::Yes;
+        // 画到一半的那一下会看不出在工作：隔一会儿再看还是停着才算
+        let rests = || {
+            std::thread::sleep(PRESS_GAP);
+            (self.judge(&session, &plugin, JUDGE, |_| true)).is_some_and(|view| idle(&view))
+        };
+        let mut stopped = false;
+        for (at, key) in (keys.iter().cycle().enumerate()).take(keys.len() * STOP_ROUNDS) {
+            let view = (self.now(&session, &plugin))
+                .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
+            let view = self.at_input(&session, &plugin, view)?;
+            if view.busy != Tri::Yes && rests() {
+                // 按第一下以前就没在干活
+                if at == 0 {
+                    bail!(tr("程序未在工作"));
+                }
+                stopped = true;
+                break;
+            }
+            if view.only_subtasks {
+                bail!(tr("仅子任务在运行，请切换到终端停止"));
+            }
+            self.still(&session, &plugin, &view)?;
+            session.keys(std::slice::from_ref(key))?;
+            let wait = match (at + 1).is_multiple_of(keys.len()) {
+                true => STOP_WAIT,
+                false => PRESS_GAP,
+            };
+            stopped = self.judge(&session, &plugin, wait, idle).is_some() && rests() || over();
+            if stopped {
+                break;
+            }
         }
-        self.still(&session, &plugin, &view)?;
-        session.keys(&[key])?;
-        self.judge(&session, &plugin, SHOWN, |view| view.busy != Tri::Yes);
         self.nudge();
-        Ok(())
+        match stopped {
+            true => Ok(()),
+            false => Err(unsure(tr("程序未停止，请到终端查看"))),
+        }
     }
 
     /// `chat.answer`：选屏幕上那个提问的一项。`message` 是拒绝时附的话，`answers` 是提问的回答（选的
@@ -1017,7 +1200,10 @@ impl Talk {
         self.still(session, plugin, &view)?;
         let from = self.core().tracker.rev;
         session.send(&line.join(" "), false, false);
-        until(from, bare(text))
+        until(from, bare(text))?;
+        self.typed(session, plugin, |view| {
+            view.ask.mark == mark && written(view) == Some(bare(text))
+        })
     }
 
     /// 按确认，等这个提问消失，给之后的那一屏。
@@ -1250,7 +1436,7 @@ impl Talk {
             on_input(&view)?;
         }
         let view = self.clear(session, plugin, view, clear)?;
-        self.enter(session, plugin, &view, &open, false, None)?;
+        self.enter(session, plugin, &view, &open, false, &[])?;
         // 要换的这个选项的面板：屏幕上开着的那个，或者它上面还能调的
         let shown = |view: &View| -> Option<Panel> {
             (view.panel.iter().chain(&view.panels))
@@ -1383,6 +1569,9 @@ impl Talk {
     ///
     /// 轮换要途经「完全访问」的（[`Feature::order`]）：停在那里的一会儿，程序做什么都不问。干活时不换；停着时轮到一半
     /// 换不下去的，接着往前按到不是它为止。
+    ///
+    /// 读数不在那份次序里的，底下可能有几档（以「完全访问」启动的 Antigravity，除了规划都读成它）：按了读数没变、屏幕
+    /// 变了，也算过了一档。
     fn cycle(
         &self,
         id: &str,
@@ -1404,22 +1593,32 @@ impl Talk {
             .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
         view = self.at_input(&session, &plugin, view)?;
         let mut seen: Vec<Option<String>> = Vec::new();
+        let mut presses = 0;
         let err = loop {
             let now = read(&view);
             if now.as_deref() == Some(value) {
                 return Ok(());
             }
-            if seen.contains(&now) || seen.len() >= CYCLE {
+            let same = seen.last() == Some(&now);
+            if (seen.contains(&now) && !same) || presses >= CYCLE {
                 break missing();
             }
             let crosses = id == "mode" && crosses(&feature.order, now.as_deref(), value);
             if crosses && view.busy != Tri::No {
                 break anyhow!(tr("程序正在工作，请在本轮结束后更换"));
             }
-            seen.push(now.clone());
-            let next = self.press(&session, &plugin, &view, &key, |view| {
-                view.screen != ScreenKind::Input || read(view) != now
-            });
+            if !same {
+                seen.push(now.clone());
+            }
+            presses += 1;
+            let several = now
+                .as_ref()
+                .is_some_and(|now| !feature.order.is_empty() && !feature.order.contains(now));
+            let changed = |view: &View| view.screen != ScreenKind::Input || read(view) != now;
+            let next = match several {
+                true => self.press_past(&session, &plugin, &view, &key, changed),
+                false => self.press(&session, &plugin, &view, &key, changed),
+            };
             match next {
                 Ok(Some(next)) => match on_input(&next) {
                     Ok(()) => view = next,
@@ -1512,5 +1711,37 @@ mod tests {
         assert!(!same("另一句", "ที่นี่ ภาษาไทย 泰文"));
         assert!(!same("ที่นี่ ภาษาไทย 泰文x", "ที่นี่ ภาษาไทย 泰文"));
         assert!(!same("看", "看 ⚠\u{fe0f} 这几个文件"));
+    }
+
+    #[test]
+    fn 框里放不下_看得见的是那一句的末尾就算() {
+        let same = |shown: &str, text: &str| {
+            let draft = Draft {
+                state: DraftState::Partial,
+                text: shown.into(),
+                ..Draft::default()
+            };
+            same(&draft, text)
+        };
+        let text = "第一段\n第二段很长 折成几行\n第三段";
+        assert!(same("很长 折\n成几行\n第三段", text));
+        assert!(!same("第一段\n第二段", text) && !same("另外的\n第三段", text));
+        assert!(!same("", text));
+    }
+
+    #[test]
+    fn 折成了摘要的比行数_字数() {
+        let folded = |lines: Option<u64>, chars: Option<u64>| {
+            let draft = Draft {
+                state: DraftState::Folded,
+                lines,
+                chars,
+                ..Draft::default()
+            };
+            same(&draft, "ab cd\nefg")
+        };
+        assert!(folded(None, None) && folded(Some(2), None) && !folded(Some(3), None));
+        // 还没收完的
+        assert!(folded(None, Some(9)) && folded(None, Some(7)) && !folded(None, Some(6)));
     }
 }

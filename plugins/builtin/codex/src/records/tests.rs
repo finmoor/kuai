@@ -424,6 +424,24 @@ fn 真记录_各读一遍() {
 }
 
 #[test]
+fn 正文里图片的记号只去掉程序写的() {
+    let text = "看 [Image #1] 和 [Image #2]，写着「[Image #1]」的照留";
+    let mark = |start: usize| {
+        json!({"byte_range": {"start": start, "end": start + 10},
+            "placeholder": &text[start..start + 10]})
+    };
+    let at = |mark: &str| text.find(mark).unwrap();
+    let item = json!({"type": "UserMessage", "content": [
+        {"type": "text", "text": text, "text_elements": [mark(at("[Image #1]")), mark(at("[Image #2]")),
+            // 不是图片的、位置不对的不管
+            {"byte_range": {"start": 0, "end": 3}, "placeholder": "看"},
+            {"byte_range": {"start": 900, "end": 910}, "placeholder": "[Image #9]"}]},
+        {"type": "text", "text": "第二段"}]});
+    let want = "看 和 ，写着「[Image #1]」的照留\n第二段";
+    assert_eq!(user_text(&item), want);
+}
+
+#[test]
 fn 看的图_发的图从原文里取() {
     let png = |text: &str| {
         let data = fr_core::b64::encode(text.as_bytes());
@@ -438,8 +456,11 @@ fn 看的图_发的图从原文里取() {
         json!([{"type": "input_text", "text": "<image name=[Image #1]>"}, png("sent"),
             {"type": "input_text", "text": "</image>"}]),
     );
+    // 正文里的记号照 `text_elements` 去掉
     log.item(json!({"type": "UserMessage", "id": "u1",
-        "content": [{"type": "local_image", "path": "C:\\gone.png"}]}));
+        "content": [{"type": "local_image", "path": "C:\\gone.png"},
+            {"type": "text", "text": "[Image #1]", "text_elements":
+                [{"byte_range": {"start": 0, "end": 10}, "placeholder": "[Image #1]"}]}]}));
     log.item(view("v1", "1.png"));
     log.item(view("v2", "2.png"));
     let images = |rec: &RecItem| match &rec.item.body {
@@ -507,4 +528,31 @@ fn 看的图_发的图从原文里取() {
     for id in ["", "0:0", "7:0", "x:1", "999999999:0"] {
         assert!(image(&log.path, id).is_none(), "{id}");
     }
+}
+
+#[test]
+fn 终端里敲的命令_写出敲的那句和输出() {
+    let mut log = Log::new("typed");
+    log.start("turn-1");
+    log.item(
+        json!({"type": "CommandExecution", "id": "exec-1", "source": "user_shell",
+        "command": ["bash", "-lc", "cat a.md"], "cwd": "file:///home/me/repo",
+        "parsed_cmd": [{"type": "read", "cmd": "cat a.md", "name": "a.md", "path": "a.md"}],
+        "status": "completed", "aggregated_output": "第一行", "exit_code": 0}),
+    );
+    let records = log.open();
+    let [
+        Body::User { text, .. },
+        Body::Command {
+            command, output, ..
+        },
+    ] = bodies(&records)[..]
+    else {
+        panic!("{:?}", bodies(&records))
+    };
+    assert_eq!(
+        (text.as_str(), command.as_str(), output.as_str()),
+        ("!cat a.md", "cat a.md", "第一行")
+    );
+    assert_ne!(records.items[0].item.id, records.items[1].item.id);
 }

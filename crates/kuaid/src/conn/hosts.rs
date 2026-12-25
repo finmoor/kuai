@@ -602,6 +602,12 @@ pub(super) fn host_secret(shared: &Shared, request: &Request) -> Result<Value> {
             shared.secrets.delete(&id)?;
             shared.hosts.forget(&id);
         }
+        m::HOST_SECRET_SHOW => {
+            let secret =
+                (shared.secrets.get(server)).filter(|text| SecretRef::read(text).is_none());
+            let secret = secret.ok_or_else(|| gone(tr("未保存密码")))?;
+            return Ok(json!({ "secret": secret }));
+        }
         _ => {}
     }
     let status = shared.secrets.status(server);

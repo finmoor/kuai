@@ -293,11 +293,7 @@ pub fn server_rows(store: &Store, machine: &str, id: &str) -> Vec<RemoteRow> {
     let Some(reach) = store.server(id).and_then(|server| server.reach.as_ref()) else {
         return Vec::new();
     };
-    let row = |name: &str, value: String| RemoteRow {
-        name: name.to_string(),
-        value,
-        from: String::new(),
-    };
+    let row = |name: &str, value: String| RemoteRow::new(name, value, String::new());
     let Some(offer) = offer(machine, &reach.kind()) else {
         return vec![row(tr("主机地址"), reach.shown())];
     };

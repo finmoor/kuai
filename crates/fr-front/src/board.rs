@@ -559,15 +559,16 @@ impl Board {
         };
         Some(RunTerm {
             state,
-            hook: session_state::reported(talk_of(&item.info), item.info.hook),
+            hook: session_state::reported(item.info.talking(), item.info.hook),
             seen,
             last: item.info.last.clone(),
         })
     }
 
-    /// 一次运行名下接着聊的对话会话（[`Run::own_chat`]）报的状态；没有、不在列表里是 None。
+    /// 一次运行名下接着聊的会话（[`Run::own_chat`]）怎么样；没有、不在列表里是 None。
     pub fn run_chat(&self, run: &Run) -> Option<fr_core::agent::Status> {
-        talk_of(self.info(run.own_chat()?)?).map(|brief| brief.status)
+        let info = self.info(run.own_chat()?)?;
+        session_state::chat_status(info.talking(), info.hook)
     }
 
     /// 主机推来的那份任务和运行记录。
@@ -622,7 +623,7 @@ impl Board {
         }
         let kind = kind_of_info(&item.info);
         let seen = self.seen.get(&item.info.term).copied();
-        match (talk_of(&item.info), item.info.hook) {
+        match (item.info.talking(), item.info.hook) {
             (Some(brief), _) => chat_state(brief, item.last_work, seen),
             (None, Some(hook)) => hook_state(hook, item.last_work, seen),
             (None, None) => {
@@ -748,7 +749,7 @@ impl Board {
                     task: String::new(),
                     run: String::new(),
                     notice: false,
-                    chat: talk_of(info).is_some(),
+                    chat: info.talking().is_some(),
                     tool: tool_of(info, kind),
                     title: shown(info),
                     place: self.name_of(place, &key),
@@ -817,7 +818,7 @@ impl Board {
         };
         SessionRow {
             id: info.term.clone(),
-            talk: talk_of(info).is_some(),
+            talk: info.talking().is_some(),
             talk_saved: online && info.slept.as_ref().is_some_and(|slept| slept.switches()),
             chat_first: info.start.as_ref().is_some_and(|start| start.chat),
             tool: tool_of(info, kind),
@@ -844,7 +845,7 @@ impl Board {
         let (online, alive) = (look.online, info.alive);
         let away = online && self.away.contains(&info.term);
         let wants_look = online && (look.state == TermState::Waiting || away);
-        let agent = talk_of(info);
+        let agent = info.talking();
         // 没起来的一直标着，看过以后不再算要人处理
         let failed = agent.filter(|brief| online && alive && brief.status.stuck().is_some());
         let asking = agent.is_some_and(|brief| brief.status == Status::Waiting)
@@ -1226,16 +1227,11 @@ impl Board {
     }
 }
 
-/// 这个终端连着的对话（休眠了的不算：程序不在了）。连着的，列表里的状态、在等什么照它报的。
-fn talk_of(info: &TermInfo) -> Option<&fr_core::agent::Brief> {
-    info.talk.as_ref().filter(|_| info.slept.is_none())
-}
-
 /// 待查看的原因、写的那一句、在等的确认（连着对话的）。说法同电脑版「待查看」通知的第二行。
 fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
     use fr_core::agent::{AskKind, Status};
     let say = |why: WaitWhy, text: &'static str| (why, tr(text).to_string(), None);
-    match (talk_of(info), info.hook) {
+    match (info.talking(), info.hook) {
         (Some(brief), _) => match (brief.status, &brief.ask) {
             (Status::Waiting, Some(asked)) => {
                 let items: Vec<_> = asked.item.iter().cloned().collect();

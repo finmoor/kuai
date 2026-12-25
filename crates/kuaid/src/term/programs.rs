@@ -267,6 +267,12 @@ pub fn detached(pid: u32) -> bool {
     win::console(pid) == Some(false)
 }
 
+/// 有自己的控制台，不是终端的那个：起它时要求了一个看不见的（`CREATE_NO_WINDOW`）。
+#[cfg(windows)]
+pub fn own_console(procs: &Procs, pid: u32) -> bool {
+    win::console_host(pid).and_then(|host| parent(procs, host)) == Some(pid)
+}
+
 /// 是 kuaid（按程序文件的名字，哪个版本都算）。
 #[cfg(windows)]
 pub fn is_kuaid(procs: &Procs, pid: u32) -> bool {
@@ -558,6 +564,18 @@ pub fn is_program(procs: &Procs, pid: u32, program: Program) -> bool {
     process_name(procs, pid).is_some_and(|name| Program::by_bin(&name) == Some(program))
 }
 
+/// 进程 `pid` 是 AI 程序的后台服务（程序表的 [`fr_core::program::Term::service`]）。
+pub fn is_service(procs: &Procs, pid: u32) -> bool {
+    let program = process_name(procs, pid).and_then(|name| Program::by_bin(&name));
+    program.is_some_and(|program| serves(program, &process_args(pid)))
+}
+
+/// 命令行 `args` 是 `program` 的后台服务。
+fn serves(program: Program, args: &[String]) -> bool {
+    let words = program.term.service;
+    !words.is_empty() && args.windows(words.len()).skip(1).any(|at| at == words)
+}
+
 /// 进程的命令行拆成的参数（第一个是程序）。读不出是空的。
 pub fn process_args(pid: u32) -> Vec<String> {
     #[cfg(windows)]
@@ -625,6 +643,32 @@ pub fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = pid;
+        None
+    }
+}
+
+/// 正开着文件 `path` 的进程（只看得到本人的）；查不了是 None。Windows 上问一次几十到一百多毫秒，别反复问。
+pub fn opened_by(path: &std::path::Path) -> Option<Vec<u32>> {
+    #[cfg(windows)]
+    {
+        win::opened_by(path)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let path = path.canonicalize().ok()?;
+        let opened = |pid: u32| {
+            std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|list| {
+                (list.flatten())
+                    .any(|entry| std::fs::read_link(entry.path()).is_ok_and(|at| at == path))
+            })
+        };
+        let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+        let found = all.filter_map(|entry| entry.file_name().to_str()?.parse().ok());
+        Some(found.filter(|pid| opened(*pid)).collect())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = path;
         None
     }
 }
@@ -1059,6 +1103,54 @@ mod win {
 
     use super::Proc;
 
+    /// 见 [`super::opened_by`]：问系统的重启管理器（安装程序用它查谁占着要换的文件）。
+    pub fn opened_by(path: &std::path::Path) -> Option<Vec<u32>> {
+        use std::os::windows::ffi::OsStrExt as _;
+
+        use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+        use windows_sys::Win32::System::RestartManager::{
+            CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources,
+            RmStartSession,
+        };
+
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut found = None;
+        // SAFETY: 缓冲区和它们的长度如实给了，会话用完关掉；只问，不结束谁
+        unsafe {
+            let (mut session, mut key) = (0u32, [0u16; CCH_RM_SESSION_KEY as usize + 1]);
+            if RmStartSession(&mut session, 0, key.as_mut_ptr()) != ERROR_SUCCESS {
+                return found;
+            }
+            let (files, none) = ([wide.as_ptr()], std::ptr::null());
+            let named =
+                RmRegisterResources(session, 1, files.as_ptr(), 0, std::ptr::null(), 0, none);
+            // 问完有几个到读之间可能又多了：不够再来
+            let mut room = 4;
+            while named == ERROR_SUCCESS && room <= 256 {
+                let mut list: Vec<RM_PROCESS_INFO> = vec![std::mem::zeroed(); room];
+                let (mut needed, mut count, mut why) = (0u32, room as u32, 0u32);
+                let got = RmGetList(
+                    session,
+                    &mut needed,
+                    &mut count,
+                    list.as_mut_ptr(),
+                    &mut why,
+                );
+                if got == ERROR_MORE_DATA {
+                    room = (needed as usize).max(room * 2);
+                    continue;
+                }
+                if got == ERROR_SUCCESS {
+                    let by = list.iter().take(count as usize);
+                    found = Some(by.map(|one| one.Process.dwProcessId).collect());
+                }
+                break;
+            }
+            RmEndSession(session);
+        }
+        found
+    }
+
     /// 现在所有的进程。拍不了快照是空的。
     pub fn snapshot() -> Vec<Proc> {
         let mut all = Vec::new();
@@ -1345,13 +1437,28 @@ mod tests {
             // 刚起来的一瞬间还没初始化好：等一下再看
             std::thread::sleep(std::time::Duration::from_millis(300));
             let got = detached(child.id());
+            let own = own_console(&Procs::take(), child.id());
             let _ = (child.kill(), child.wait());
-            assert_eq!(got, want, "{flags:#x}");
+            assert_eq!((got, own), (want, !want), "{flags:#x}");
         }
         assert!(!detached(4), "读不了的不算");
         let procs = Procs::take();
         assert!(parent(&procs, std::process::id()).is_some());
         assert!(!is_shell(&procs, std::process::id()));
+    }
+
+    #[test]
+    fn 认出_ai_程序的后台服务() {
+        let args = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let opencode = |line: &str| serves(Program::OPENCODE, &args(line));
+        assert!(opencode("opencode.exe serve --service --port 0"));
+        assert!(!opencode(r"opencode.exe C:\w\repo"));
+        let agy = |line: &str| serves(Program::AGY, &args(line));
+        assert!(agy("agy --gemini_dir=/h --log-file=/h/a.log server run"));
+        assert!(!agy("agy server start"));
+        assert!(!agy("agy --server"));
+        assert!(!serves(Program::CODEX, &args("codex serve")));
+        assert!(!serves(Program::OPENCODE, &[]));
     }
 
     #[test]

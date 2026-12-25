@@ -132,6 +132,10 @@ pub struct RunView {
     pub no_continue: String,
     /// 「继续对话」开的对话会话还在、算这次运行的：运行页原地是它，接着聊
     pub chat: Option<String>,
+    /// 它现在是终端，不是对话页：不能开成对话的、休眠了的（盖上程序存的对话）
+    pub chat_term: bool,
+    /// 它的对话能导出
+    pub chat_export: bool,
     /// 那个对话会话转成了普通会话、还在：「打开对话」到会话列表里看它
     pub moved_chat: Option<String>,
     /// 运行记录（同电脑版 `render_runs`）：实际开始的时刻（没记的是本该运行的）、「补运行」「手动」
@@ -684,6 +688,7 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
         },
     };
     let interactive = interactive(task, run);
+    let chat_info = chat.as_ref().and_then(|chat| board.info(chat));
     let target = tasks::continue_target(run);
     let started = run.outcome == Outcome::Started && !run.detached;
     // 接着聊的对话还在、会话还开着的能打开；结束了、存了画面的能查看（同电脑版）
@@ -757,6 +762,8 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
             _ => String::new(),
         },
         can_detach: !task.in_task_dir() && ran.1 && (run.enterable(state) || chatting),
+        chat_term: chat_info.is_some_and(|info| info.talking().is_none()),
+        chat_export: chat_info.is_some_and(|info| info.talks()),
         chat: chat.clone().filter(|_| !run.chat_free),
         moved_chat: chat.filter(|_| run.chat_free),
         ai: ran.1,
@@ -806,6 +813,61 @@ mod tests {
         );
         run.seconds = None;
         assert!(!notice(true, &run, finished, 1100), "还没记用时");
+    }
+
+    #[test]
+    fn 接着聊的会话_连着对话的是对话页_别的是终端() {
+        use fr_core::agent::Brief;
+        use fr_core::protocol::{TermInfo, TermSlept};
+        let run = Run {
+            ended: Some(2000),
+            chat: Some("a1".into()),
+            ..started()
+        };
+        let talking = TermInfo {
+            term: "a1".into(),
+            talk: Some(Brief::default()),
+            ..TermInfo::default()
+        };
+        let slept = |program: &str| TermInfo {
+            talk: None,
+            slept: Some(TermSlept {
+                program: program.into(),
+                ..TermSlept::default()
+            }),
+            ..talking.clone()
+        };
+        let plain = TermInfo {
+            talk: None,
+            ..talking.clone()
+        };
+        let task: Task = serde_json::from_value(serde_json::json!({
+            "id": "t1", "name": "更新依赖", "prompt": "更新依赖", "repo": "/srv/webapp",
+            "preset": { "id": "claude", "name": "Claude Code", "command": "claude" },
+            "launch": { "command": "claude", "prompt": "arg" },
+            "schedule": { "kind": "manual" },
+        }))
+        .unwrap();
+        // 休眠了的看存下的画面、程序存的对话；不能开成对话的没有对话可导出
+        for (info, wanted) in [
+            (talking.clone(), (false, true)),
+            (slept("claude"), (true, true)),
+            (slept("agy"), (true, false)),
+            (plain, (true, false)),
+        ] {
+            let mut board = Board::new(false);
+            board.set_sessions(vec![info]);
+            let place = Place {
+                board: &board,
+                file: &TaskFile::default(),
+                kit: &Kit::with(Vec::new()),
+                now: None,
+                online: true,
+            };
+            let view = place.run_view(&task, &run, "claude");
+            assert_eq!(view.chat.as_deref(), Some("a1"));
+            assert_eq!((view.chat_term, view.chat_export), wanted);
+        }
     }
 
     #[test]

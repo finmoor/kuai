@@ -216,6 +216,19 @@ pub fn set_secret(
     keep(shared, store, &host.id, &values)
 }
 
+/// 主机 `host` 存着的原文：SSH 主机的密码、口令，插件连的主机的那一样（`field`）。没存、存的是引用的是 None。
+pub fn shown(shared: &Shared, store: &Store, host: &str, field: &str) -> Option<String> {
+    let plugged = store.host(host)?.connect.is_some();
+    let text = match plugged {
+        true => match stored(shared, store, host).remove(field)? {
+            serde_json::Value::String(text) => text,
+            _ => return None,
+        },
+        false => secrets::one(&shared.ssh_secrets(), store, host)?,
+    };
+    SecretRef::read(&text).is_none().then_some(text)
+}
+
 /// 各台插件连的主机存着哪几样密码类的（字段的编号）。
 pub fn saved_fields(shared: &Shared, store: &Store) -> BTreeMap<String, Vec<String>> {
     let connects = store.every_host().filter(|host| host.connect.is_some());

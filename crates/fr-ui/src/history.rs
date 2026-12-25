@@ -89,14 +89,14 @@ mod tests {
 
     #[test]
     fn 回不去的跳过_和现在这一页一样的也跳过() {
-        let mut history = walked(&["会话", "kuai", "会话", "agent-config"]);
+        let mut history = walked(&["会话", "kuai", "会话", "notes"]);
         // kuai 的标签页关了
         let ok = |page: &&str| *page != "kuai";
-        assert_eq!(history.step(true, "agent-config", ok), Some("会话"));
+        assert_eq!(history.step(true, "notes", ok), Some("会话"));
         // 再退：kuai 回不去，跳过；下一个「会话」就是现在这一页，也跳过
         assert_eq!(history.step(true, "会话", ok), None);
-        // 没得退时两串都没动：还能前进回 agent-config
-        assert_eq!(history.step(false, "会话", ok), Some("agent-config"));
+        // 没得退时两串都没动：还能前进回 notes
+        assert_eq!(history.step(false, "会话", ok), Some("notes"));
     }
 
     #[test]

@@ -1,0 +1,78 @@
+{
+  "about": "40 列、12 行：框放不下，底下的状态行没画出来",
+  "screen": {
+    "rev": 23,
+    "cols": 40,
+    "rows": 12,
+    "alt": true,
+    "title": "✳ Claude Code",
+    "cursor": {
+      "row": 10,
+      "col": 14,
+      "shown": false
+    },
+    "modes": {
+      "paste": true,
+      "mouse": true,
+      "app_cursor": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ 只回答：好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Churned for 0s · done 7:14 PM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "─── ↑ 13 more ──────────────────────────"
+      },
+      {
+        "text": "  很长的话，看它在小窗口里认不认得出来"
+      },
+      {
+        "text": "  ，这是一段很长的话，看它在小窗口里认"
+      },
+      {
+        "text": "  不认得出来，"
+      },
+      {
+        "text": "────────────────────────────────────────"
+      }
+    ]
+  },
+  "view": {
+    "noise": [
+      [
+        0,
+        6
+      ]
+    ],
+    "screen": "input",
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "partial",
+      "text": "很长的话，看它在小窗口里认不认得出来\n，这是一段很长的话，看它在小窗口里认\n不认得出来，"
+    },
+    "ask": {
+      "state": "none",
+      "complete": false
+    },
+    "status": {}
+  }
+}

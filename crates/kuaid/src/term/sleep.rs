@@ -231,7 +231,8 @@ fn edit(typed: &mut String, enter: &mut bool, bytes: &[u8]) -> (bool, bool) {
                 None => (after, &[][..]),
             };
             if !*enter {
-                typed.push_str(&String::from_utf8_lossy(pasted));
+                let pasted = String::from_utf8_lossy(pasted);
+                typed.push_str(&pasted.replace("\r\n", "\n").replace('\r', "\n"));
             }
             keyed = true;
             rest = tail;
@@ -607,6 +608,7 @@ impl Registry {
             tree: OnceLock::new(),
             created: dormant.created,
             backend,
+            sending: Mutex::default(),
             state: Mutex::new(State {
                 activity: Activity::new(&screen),
                 screen,
@@ -628,6 +630,7 @@ impl Registry {
                 sized: None,
                 heard: None,
                 touched: None,
+                asking: None,
             }),
             registry: Arc::downgrade(&self.0),
             // 换上去以前结束了不归档
@@ -773,6 +776,7 @@ impl Registry {
             tree: OnceLock::new(),
             created: snapshot.created,
             backend: Box::new(Ended),
+            sending: Mutex::default(),
             state: Mutex::new(State {
                 activity,
                 screen,
@@ -793,6 +797,7 @@ impl Registry {
                 sized: None,
                 heard: None,
                 touched: None,
+                asking: None,
             }),
             registry: Arc::downgrade(&self.0),
             discard: AtomicBool::new(false),
@@ -1465,7 +1470,8 @@ mod tests {
         let (text, enter, keyed) = typed(&[
             "修一下".as_bytes(),
             b"x\x7f",
-            b"\x1b[200~bug\nfix\x1b[201~",
+            // 终端里粘贴的，换行写成回车
+            b"\x1b[200~bug\rfix\x1b[201~",
             b"\r",
             b"later",
         ]);

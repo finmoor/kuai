@@ -833,7 +833,7 @@ impl Native {
     ) -> Result<Plan> {
         let ask = LaunchAsk {
             ctx: Ctx {
-                env: crate::launch_env::lift(command).into_iter().collect(),
+                env: config_dirs(program, command),
                 command: command.to_string(),
                 ..ctx_of(program, cwd)
             },
@@ -1035,6 +1035,21 @@ impl Native {
         (self.0.talk(term)?.brief()).map(|brief| brief.status)
     }
 
+    /// 有没有插件认 `program` 的画面。
+    pub fn sees(&self, program: Program) -> bool {
+        (self.0.plugins.pick(program.id, Group::Screen, None)).is_some()
+    }
+
+    /// 正在恢复、列表里还没有的终端 `session` 停在什么上（`program` 的画面由插件认），记到它的 [`Session::posing`]。
+    /// 返回认没认出来；没有插件认、只能连着对话认的（OpenCode）是 None。
+    pub fn peek(&self, session: &Session, program: Program) -> Option<bool> {
+        let manifest = self.0.plugins.pick(program.id, Group::Screen, None)?;
+        let plugin = self.0.plugins.get(&manifest.name).ok()?;
+        let posing = talk::posing(talk::peek(&plugin, session)?);
+        session.poses(posing);
+        Some(posing.is_some())
+    }
+
     /// 同 [`Self::status`]，但不管「新建对话」的第一句话交了没有（没交时 [`Self::status`] 一直是正在启动）：
     /// 等程序停在输入框上好交给它的看这个。
     pub fn stage(&self, term: &str) -> Option<Status> {
@@ -1130,7 +1145,7 @@ impl Native {
     ) -> Result<fr_core::agent::Sent> {
         let talk = self.talk(term)?;
         let after = talk.last_said();
-        talk.send(&self.attach(text, images)?)?;
+        talk.say(&self.attach(text, images)?)?;
         Ok(fr_core::agent::Sent { after })
     }
 
@@ -1362,7 +1377,7 @@ impl Native {
         {
             return Some(Ok(caps.clone()));
         }
-        let asked = plugin_caps(&self.0.plugins, program, command);
+        let asked = plugin_caps(&self.0.plugins, program, probe_ctx(program, command));
         if let Ok(caps) = &asked {
             kept().insert(key, (Instant::now(), caps.clone()));
         }
@@ -1556,7 +1571,7 @@ impl Native {
         let plugin = self.session_plugin(program).ok()?;
         let ctx = Ctx {
             argv: fr_core::task::argv(command),
-            env: crate::launch_env::lift(command).into_iter().collect(),
+            env: config_dirs(program, command),
             ..ctx_of(program, cwd)
         };
         let ask = fr_plugin::proto::ConfigAsk { ctx };
@@ -1726,6 +1741,11 @@ fn not_yet() -> anyhow::Error {
     anyhow::anyhow!(tr("程序正在启动。请稍后重试。"))
 }
 
+/// 这句话附着图（见 [`Native::attach`]）。
+pub fn pictured(text: &str) -> bool {
+    !images::split(text).1.is_empty()
+}
+
 /// 一页最多几条：没说的是 `usual`。插件收到的一定是正数。
 fn page(limit: usize, usual: usize) -> usize {
     match limit {
@@ -1748,11 +1768,18 @@ fn ctx_of(program: &str, cwd: &str) -> Ctx {
     }
 }
 
+/// 命令 `command` 起的程序 `program`（编号）用哪几个配置目录。
+fn config_dirs(program: &str, command: &str) -> std::collections::BTreeMap<String, String> {
+    (Program::by_id(program)).map_or_else(Default::default, |program| {
+        crate::launch_env::config_dirs(program, command)
+    })
+}
+
 /// 要起程序问的（能选什么、额度）：带上起它的预设命令 `command`（空的是程序自己的名字）、命令前面
 /// 设的变量。
 fn probe_ctx(program: Program, command: &str) -> Ctx {
     Ctx {
-        env: crate::launch_env::lift(command).into_iter().collect(),
+        env: config_dirs(program.id, command),
         command: command.to_string(),
         ..ctx_of(program.id, &fr_core::dir::home())
     }
@@ -1960,20 +1987,19 @@ fn gives_caps(plugins: &Plugins, program: Program) -> bool {
     })
 }
 
-/// 问 agent 实现这家程序能选什么。`command`：起它的预设命令（前面设的配置目录）。
-fn plugin_caps(plugins: &Plugins, program: Program, command: &str) -> Result<fr_core::agent::Caps> {
+/// 问 agent 实现这家程序能选什么。`ctx`：见 [`probe_ctx`]。
+fn plugin_caps(plugins: &Plugins, program: Program, ctx: Ctx) -> Result<fr_core::agent::Caps> {
     let name = (plugins.pick(program.id, Group::Session, None))
         .map(|manifest| manifest.name.clone())
         .ok_or_else(|| anyhow::anyhow!(tr("无法读取该程序的对话")))?;
     let plugin = plugins
         .get(&name)
         .map_err(|err| anyhow::anyhow!(err.said()))?;
-    let ask = fr_plugin::proto::CapsQuery {
-        ctx: probe_ctx(program, command),
-    };
+    let command = ctx.command.clone();
+    let ask = fr_plugin::proto::CapsQuery { ctx };
     let mut caps: fr_core::agent::Caps =
         (plugin.call("caps", &ask)).map_err(|err| probe_error(&err))?;
-    caps.settle_mode(program, command);
+    caps.settle_mode(program, &command);
     Ok(caps)
 }
 
@@ -1994,7 +2020,7 @@ fn ask_caps(inner: &Inner, talk: Arc<Talk>) {
             if !gives_caps(&plugins, talk.program) {
                 return;
             }
-            match plugin_caps(&plugins, talk.program, "") {
+            match plugin_caps(&plugins, talk.program, talk.probed()) {
                 Ok(caps) => talk.set_caps(caps),
                 Err(err) => {
                     crate::daemon::log(&format!("读不到 {} 能选的模型：{err:#}", talk.program.id))

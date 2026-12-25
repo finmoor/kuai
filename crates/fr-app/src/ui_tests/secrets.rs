@@ -2,12 +2,13 @@
 
 use fr_core::offers;
 use fr_ui::app_state::AppState;
-use gpui_kit::{App, ScrollDelta, point, px};
+use gpui_kit::{App, ScrollDelta, Window, point, px};
 use serde_json::{Value, json};
 
 use super::plugins::install;
 use super::*;
 use crate::manager::Section;
+use crate::testkit::find_label;
 
 /// 来源 `box` 里两条：`db/admin`、`web/root`。
 const VAULT: (&str, &str) = (
@@ -228,5 +229,91 @@ async fn 窗口的主机_密码取自来源_放弃修改_存成引用(cx: &mut T
         saved["from"],
         json!({ "from": "vault/box", "name": "web/root" })
     );
+    ui.finish(cx);
+}
+
+/// 远程页那台主机的详情，到「编辑」能点为止。
+async fn details(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    in_window(cx, handle, |window, cx| window.click("page-ssh", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, ("ssh-card", 0usize))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("ssh-card", 0usize), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "ssh-secret-show-"))
+        .await;
+}
+
+#[gpui_kit::test]
+async fn 远程页存着的密码_详情里显示和复制_表单里显示了不算改过(
+    cx: &mut TestAppContext,
+) {
+    const SHOW: &str = "ssh-secret-show-";
+    const EYE: (&str, usize) = ("plugin-secret-eye", 0);
+    let ui = Ui::new(cx);
+    let (handle, _ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    let add = ["ssh", "host", "add", "数据库", "ops@127.0.0.1:1"];
+    let id = ui.kuai(&[&add[..], &["--password-auth", "yes", "-q"]].concat());
+    let id = id.trim().to_string();
+    api(
+        &ui,
+        "ssh.secret.set",
+        json!({ "host": id, "secret": "pw of db" }),
+    );
+    details(cx, handle).await;
+    let says = |window: &Window, text: &str| find_label(window, text).is_some();
+    in_window(cx, handle, |window, _| {
+        assert!(says(window, fr_front::remote::HIDDEN) && !says(window, "pw of db"));
+    });
+
+    // 「复制」不用先显示，复制了也不显示
+    in_window(cx, handle, |window, cx| {
+        window.click("ssh-secret-copy-", cx)
+    });
+    wait(cx, "复制好了", |cx| {
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        copied.as_deref() == Some("pw of db")
+    })
+    .await;
+    assert!(!in_window(cx, handle, |window, _| says(window, "pw of db")));
+    // 「显示」再点一下是「隐藏」
+    in_window(cx, handle, |window, cx| window.click(SHOW, cx));
+    cx.wait_for(handle, WAIT, move |window, _| says(window, "pw of db"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click(SHOW, cx));
+    cx.wait_for(handle, WAIT, move |window, _| !says(window, "pw of db"))
+        .await;
+
+    // 编辑：读出来写进格子，没改过；接着改的在它后面
+    in_window(cx, handle, |window, cx| window.click("ssh-detail-edit", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, EYE) && ready(window, CLEAR)
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click(EYE, cx));
+    cx.wait_for(handle, WAIT, move |window, _| says(window, "隐藏"))
+        .await;
+    assert!(!in_window(cx, handle, |window, _| ready(
+        window,
+        "host-save"
+    )));
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-field", 0usize), cx);
+        window.press("end", cx);
+        window.input("!", cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "host-save"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("host-save", cx));
+    cx.wait_for(handle, WAIT, |window, _| !ready(window, "host-save"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("form-back", cx));
+    details(cx, handle).await;
+    in_window(cx, handle, |window, cx| window.click(SHOW, cx));
+    cx.wait_for(handle, WAIT, move |window, _| says(window, "pw of db!"))
+        .await;
     ui.finish(cx);
 }

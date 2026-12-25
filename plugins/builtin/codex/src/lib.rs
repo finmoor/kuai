@@ -395,6 +395,7 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 codex.locate(LocateAsk {
+                    conversation: None,
                     at: at("t1"),
                     title: String::new(),
                 })

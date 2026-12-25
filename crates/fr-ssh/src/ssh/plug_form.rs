@@ -5,6 +5,7 @@
 //! 「测试连接」照填着的连一次，不存。
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use fr_core::plugins::Connected;
 use fr_core::protocol::{ApiError, ErrorCode};
@@ -175,14 +176,14 @@ impl PlugForm {
         };
         let source = Source::of("connect", way, saved);
         let cells = view.cells.clone();
+        let (owner, computer, id) = (app.clone(), home.to_string(), saved.to_string());
         cx.new(|cx| {
-            PluginForm::of_cells(cells, Layout::Page, window, cx).on_host(
-                app,
-                home,
-                Some(source),
-                true,
-                cx,
-            )
+            let form = PluginForm::of_cells(cells, Layout::Page, window, cx);
+            let mut form = form.on_host(app, home, Some(source), true, cx);
+            form.reads(Rc::new(move |field, cx| {
+                (owner.read(cx)).ssh_secret_show(&computer, &id, field, cx)
+            }));
+            form
         })
     }
 
@@ -225,6 +226,22 @@ impl PlugForm {
         }
     }
 
+    /// 各格里写着的。点「显示」读出来、没再改的密码不算填过；别的格子动过的照写着的交（地址改了，存着的那条不再作数）。
+    fn typed(&self, cx: &App) -> HashMap<String, String> {
+        let cells = self.cells.read(cx);
+        let typed: HashMap<String, String> = cells.typed(cx).into_iter().collect();
+        let mut kept = typed.clone();
+        for (id, text) in &mut kept {
+            if cells.is_seen(id, text) {
+                text.clear();
+            }
+        }
+        match &self.base {
+            Some(base) if base.typed == kept => kept,
+            _ => typed,
+        }
+    }
+
     /// 现在填的。
     fn form(&self, cx: &App) -> RemoteForm {
         RemoteForm {
@@ -233,7 +250,7 @@ impl PlugForm {
                 Mode::Add => String::new(),
             },
             way: self.way.clone(),
-            typed: self.cells.read(cx).typed(cx).into_iter().collect(),
+            typed: self.typed(cx),
             name: self.name.read(cx).value().to_string(),
             group: self.group.clone().unwrap_or_default(),
             jump: self.jump.clone().unwrap_or_default(),

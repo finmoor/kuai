@@ -45,10 +45,11 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fr_channel::{Channel, Connection};
 use fr_chat::chat::{ChatEvent, ChatView};
+use fr_chat::cover::Cover;
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
 use fr_front::runner::RunnerMark;
@@ -336,9 +337,13 @@ pub struct TermOverview {
     chat_focus: bool,
     /// 连着对话的终端各自选的展示（这次打开窗口期间记着）：true 是看对话。没选过的照设置
     talk_show: std::collections::HashMap<TermId, bool>,
+    /// 右边正当终端看着的会话，从什么时候起：后来认出它连着对话也不自己换过去（[`Self::stays`]）
+    plain: Option<(TermId, Instant)>,
+    /// 右边最近显示成对话的会话：断线、常驻进程重启时一时认不出，认出来了照旧换回去
+    talked: Option<TermId>,
     /// 显示着的终端（右边的、并排的）休眠了、读得出里面那个 AI 程序的对话：盖在画面上的对话（见
-    /// [`cover::Cover`]）
-    covers: Vec<cover::Cover>,
+    /// [`Cover`]）
+    covers: Vec<Cover>,
     /// 正拖着排顺序的终端：左栏里它那一行画淡
     dragging: Option<TermSlot>,
     /// 拖着时鼠标对着的终端
@@ -554,6 +559,8 @@ impl TermOverview {
             covers: Vec::new(),
             chat_focus: false,
             talk_show: Default::default(),
+            plain: None,
+            talked: None,
             dragging: None,
             aim: None,
             archive: None,
@@ -1011,7 +1018,10 @@ impl TermOverview {
                 let row = row.clone();
                 self.ensure_chat(&row, conn.clone(), window, cx);
             }
-            false => self.chat = None,
+            false => {
+                self.chat = None;
+                self.mark_plain(row);
+            }
         }
         let same = self.peek.as_ref().is_some_and(|peek| peek.slot == slot);
         let current = self.peek.as_ref().is_some_and(|peek| {

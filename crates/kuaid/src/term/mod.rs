@@ -53,8 +53,8 @@ use crate::out::Outbox;
 #[cfg(windows)]
 pub use programs::process_image;
 pub use programs::{
-    Procs, descendants, descends, find_program, is_program, process_args, process_cwd, process_env,
-    process_started, process_var, started_as, tree_memory,
+    Procs, descendants, descends, find_program, is_program, is_service, opened_by, process_args,
+    process_cwd, process_env, process_started, process_var, started_as, tree_memory,
 };
 pub use screen::Size;
 use screen::{Said, Screen};
@@ -69,6 +69,13 @@ const KEEP_ENDED: Duration = Duration::from_secs(24 * 3600);
 const DUMP_CHUNK: usize = 64 * 1024;
 /// 括号粘贴以后等这么久再按回车（`term.send`）：程序（Claude Code）把粘贴的字处理完才认这一下回车
 const PASTE_SETTLE: Duration = Duration::from_millis(300);
+/// 看末尾这么多个字上没上屏幕
+const PASTE_TAIL: usize = 6;
+/// 括号粘贴以后，最多等这么久看字上没上屏幕：电脑忙时程序收得慢
+const PASTE_SEEN: Duration = Duration::from_secs(1);
+/// 一个键一个键读字的程序，收一个字最多算这么久（闲的电脑上一毫秒多），一共不超过这么久。见 [`Session::intake`]
+const KEY_READ: Duration = Duration::from_millis(5);
+const INTAKE_MAX: Duration = Duration::from_secs(60);
 /// 有人订阅会话列表（`sessions`）时，隔这么久看一次有没有变化
 const WATCH_EVERY: Duration = Duration::from_secs(1);
 /// 最近这么久以内有过输出的算「正在输出」
@@ -324,6 +331,8 @@ pub struct Session {
     created: u64,
     backend: Box<dyn Backend>,
     state: Mutex<State>,
+    /// `term.send`、`term.keys` 一个个来：一段字和它后面隔一会儿才按的回车中间不插进别的
+    sending: Mutex<()>,
     registry: Weak<Inner>,
     /// 结束时不归档：`session.close` 结束的、已经归档过的（见 [`Registry::close`]、[`Session::discard`]）
     discard: AtomicBool,
@@ -417,6 +426,8 @@ struct State {
     heard: Option<Moment>,
     /// 最近一次有客户端敲键、改大小的时候（终端自己的应答不算）
     touched: Option<Moment>,
+    /// 程序问了光标在哪、等客户端答：那时在第几行、第几列。之后又有输出的不算（见 [`Session::placed`]）
+    asking: Option<(usize, usize)>,
 }
 
 /// 连着的对话（`crate::native`）报的：在干活，或者那时停下了。
@@ -628,6 +639,7 @@ impl Session {
         let unrecorded = (self.ssh.as_ref()).is_some_and(|link| link.output(bytes, cols));
         // 没人接着（只看的不算）、接着的眼下收不到输出：程序问终端的话由我们回答，不然它会一直等
         let answer = !reply.is_empty() && (state.tall.is_some() || !state.attended());
+        state.asking = state.screen.take_asked().filter(|_| !answer);
         // 连接已经断了的不再发（断开的连接随后会整个摘掉）
         state.clients.retain(|client| !client.out.is_closed());
         let tall = state.tall.is_some();
@@ -930,11 +942,12 @@ impl Session {
             }
             return;
         }
+        let bytes = self.readable(bytes);
         let mut state = self.state.locked();
         if state.exit.is_some() {
             return;
         }
-        if bytes.contains(&b'\r') {
+        if fr_core::keys::enters(&bytes) {
             state.asked = Some(Moment::now());
         }
         if let Some(tall) = &mut state.tall {
@@ -959,6 +972,20 @@ impl Session {
         self.backend.write(bytes);
     }
 
+    /// 收不到粘贴标记的程序（见 [`fr_core::program::Term::newline`]）：几行的粘贴改成一行行敲给它。
+    fn readable(&self, bytes: Vec<u8>) -> Vec<u8> {
+        // 开在运行环境里的是那边的程序，标记收得到
+        if !cfg!(windows) || !fr_core::keys::pastes_lines(&bytes) || self.wrapped().is_some() {
+            return bytes;
+        }
+        let newline = (self.agent().and_then(|program| program.term.newline))
+            .and_then(|key| fr_core::keys::bytes(key, false).ok());
+        match newline {
+            Some(newline) => fr_core::keys::type_pastes(&bytes, &newline),
+            None => bytes,
+        }
+    }
+
     /// 客户端发来的（`term.input`）：同 [`Self::input`]，带回车的另外记下时间。定时任务靠它分辨程序
     /// 停下以后屏幕又变了，是程序自己接着在干，还是有人接着在用（见 [`Glance::entered`]）；程序问终端
     /// 的话由客户端回答、焦点和鼠标的报告，都不带回车。
@@ -967,7 +994,7 @@ impl Session {
     pub fn typed(&self, bytes: Vec<u8>) {
         {
             let mut state = self.state.locked();
-            if bytes.contains(&b'\r') {
+            if fr_core::keys::enters(&bytes) {
                 state.entered = Some(Moment::now());
                 state.drafting = false;
             } else if bytes == b"\x03" {
@@ -988,6 +1015,30 @@ impl Session {
         if !is_report(bytes) {
             self.state.locked().touched = Some(Moment::now());
         }
+    }
+
+    /// 客户端 `conn` 发来 `bytes`：是答程序问的光标位置（`CSI 6n`）的话，把这里的画面挪到和它答的一样，
+    /// 别的客户端重新画。
+    ///
+    /// 答的是几，程序就当光标在第几行，接下来照它写行号：随带的 ConPTY 改大小以后，头一次要画时会问。浏览器里
+    /// 的终端折行、往下拉记录的办法和这里的不一样，答的行数就可能不一样；不挪的话接着画的都落在别的行上。
+    pub fn placed(&self, conn: u64, bytes: &[u8]) {
+        let Some((row, col)) = screen::cursor_report(bytes) else {
+            return;
+        };
+        let mut guard = self.state.locked();
+        let state = &mut *guard;
+        let Some(at) = state.asking.take() else {
+            return;
+        };
+        if at.0 == row || at.1 != col || !state.screen.place(row) {
+            return;
+        }
+        state.activity.digest = state.screen.digest();
+        for client in state.clients.iter_mut().filter(|one| one.conn != conn) {
+            client.lagging = true;
+        }
+        catch_up(state);
     }
 
     /// 新开时要替用户输入的命令先等代理就绪（见 [`crate::proxy::wait_ready`]），等的时候列表里带上
@@ -1046,20 +1097,93 @@ impl Session {
     }
 
     /// `term.send`：像用户粘贴一样送一段字进去（见 [`fr_core::keys::paste`]），`enter` 再按一下
-    /// 回车。包了括号粘贴的，回车等 [`PASTE_SETTLE`] 再按；在调用的线程里等。
+    /// 回车。包了括号粘贴的，字上了屏幕、再过 [`PASTE_SETTLE`] 才按；在调用的线程里等。
     pub fn send(&self, text: &str, paste: bool, enter: bool) {
+        let _turn = self.sending.locked();
         // 休眠的收着，恢复好了再交：几行的不能当成按了回车
-        let bracketed =
-            paste && (self.asleep.is_some() || self.state.locked().screen.bracketed_paste());
-        if !text.is_empty() {
-            self.typed(fr_core::keys::paste(text, bracketed));
-        }
-        if enter {
-            if bracketed && !text.is_empty() {
-                std::thread::sleep(PASTE_SETTLE);
+        let asleep = self.asleep.is_some();
+        let bracketed = paste && (asleep || self.state.locked().screen.bracketed_paste());
+        if !enter || !bracketed || text.is_empty() {
+            if !text.is_empty() {
+                self.typed(fr_core::keys::paste(text, bracketed));
             }
-            self.typed(b"\r".to_vec());
+            if enter {
+                self.typed(b"\r".to_vec());
+            }
+            return;
         }
+        let text = &*self.guarded(text);
+        let before = self.sighted(text);
+        self.typed(fr_core::keys::paste(text, true));
+        if !asleep {
+            self.settle(text, before);
+        }
+        self.typed(b"\r".to_vec());
+    }
+
+    /// 马上要按回车的 `text`：给 AI 程序的两头补上空格（见 [`fr_core::keys::guarded`]）。别的程序（问密码的）可能连空格
+    /// 一起收，照原样。
+    pub(crate) fn guarded<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        let guarded = fr_core::keys::guarded(text, self.by_key());
+        match guarded != text && self.agent().is_some() {
+            true => guarded,
+            false => text.into(),
+        }
+    }
+
+    /// 终端里跑的 AI 程序收不到粘贴标记，一个键一个键读字（见 [`fr_core::program::Term::newline`]）。
+    fn by_key(&self) -> bool {
+        // 开在运行环境里的是那边的程序，标记收得到
+        cfg!(windows)
+            && self.wrapped().is_none()
+            && (self.agent()).is_some_and(|program| program.term.newline.is_some())
+    }
+
+    /// 屏幕上有几处像是 `text`：写着它末尾的几个字（不算空白），或折成了摘要（各家都写着 `[Pasted …`）。
+    pub(crate) fn sighted(&self, text: &str) -> usize {
+        let solid =
+            |text: &str| -> Vec<char> { (text.chars().filter(|c| !c.is_whitespace())).collect() };
+        let screen = self.tail_text(usize::MAX);
+        let folded = screen.to_ascii_lowercase().matches("[paste").count();
+        let (text, screen) = (solid(text), solid(&screen));
+        let tail = &text[text.len().saturating_sub(PASTE_TAIL)..];
+        folded
+            + (screen
+                .windows(tail.len().max(1))
+                .filter(|part| *part == tail))
+            .count()
+    }
+
+    /// 刚贴进去的 `text` 等程序收完：屏幕上多出来一处（原来有 `before` 处，见 [`Self::sighted`]），再过
+    /// [`PASTE_SETTLE`]。看不到的最多等 [`PASTE_SEEN`]，收得慢的加上 [`Self::intake`]。
+    pub(crate) fn settle(&self, text: &str, before: usize) {
+        let until = Instant::now() + PASTE_SEEN + self.intake(text);
+        while Instant::now() < until && self.sighted(text) <= before {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(PASTE_SETTLE);
+    }
+
+    /// 接着写另一段以前隔 [`PASTE_SETTLE`]：一个键一个键读的，挨着的两段会当成一次粘贴。
+    pub(crate) fn part(&self) {
+        if self.by_key() {
+            std::thread::sleep(PASTE_SETTLE);
+        }
+    }
+
+    /// 贴进去的 `text`，程序最多要读多久。一个键一个键读的（[`Self::by_key`]），几千字要几秒，这期间屏幕上可能什么都
+    /// 没有；别的一下就读完，算零。
+    pub(crate) fn intake(&self, text: &str) -> Duration {
+        match self.by_key() {
+            true => (KEY_READ * text.chars().count() as u32).min(INTAKE_MAX),
+            false => Duration::ZERO,
+        }
+    }
+
+    /// 终端里跑着哪家 AI 程序。
+    fn agent(&self) -> Option<fr_core::program::Program> {
+        let running = self.running(&programs::Procs::take());
+        fr_core::program::Program::of_names(running.iter().map(String::as_str))
     }
 
     /// 往输入框里插一段字，不按回车（见 [`fr_core::keys::insertable`]）。
@@ -1080,6 +1204,7 @@ impl Session {
             .map_err(|err| {
                 ApiError::new(fr_core::protocol::ErrorCode::BadRequest, format!("{err:#}"))
             })?;
+        let _turn = self.sending.locked();
         for bytes in presses {
             self.typed(bytes);
         }
@@ -2345,6 +2470,7 @@ impl Registry {
             tree: OnceLock::new(),
             created: spawn.created,
             backend,
+            sending: Mutex::default(),
             state: Mutex::new(State {
                 activity: Activity::new(&screen),
                 screen,
@@ -2365,6 +2491,7 @@ impl Registry {
                 sized: None,
                 heard: None,
                 touched: None,
+                asking: None,
             }),
             registry: Arc::downgrade(&self.0),
             discard: AtomicBool::new(false),
@@ -2827,6 +2954,7 @@ impl Registry {
             tree: OnceLock::new(),
             created: frozen.created,
             backend,
+            sending: Mutex::default(),
             state: Mutex::new(State {
                 activity,
                 screen,
@@ -2848,6 +2976,7 @@ impl Registry {
                 sized: None,
                 heard: None,
                 touched: None,
+                asking: None,
             }),
             registry: Arc::downgrade(&self.0),
             // SSH 会话不归档
@@ -3237,6 +3366,69 @@ pub(crate) mod tests {
         left_long_ago(&session);
         session.tick();
         assert_eq!(size(), Some(desk));
+    }
+
+    #[test]
+    fn 发出去的_字上了屏幕才按回车_给_ai_程序的末尾是补全记号的补空格() {
+        let (registry, fakes) = fake_registry();
+        let (out, mut inbox) = mailbox();
+        open(&registry, "/repo", 1, 10, &out);
+        let term = inbox.opened().term;
+        let fake = fakes.locked()[0].clone();
+        let session = registry.get(&term).unwrap();
+        session.output(b"\x1b[?2004h");
+        let written = || String::from_utf8(fake.written.locked().clone()).unwrap();
+        // 不是 AI 程序（可能在问密码）：给什么是什么
+        session.send("p@ss", true, true);
+        assert_eq!(written(), "\x1b[200~p@ss\x1b[201~\r");
+        fake.written.locked().clear();
+
+        *fake.programs.locked() = vec!["claude".into()];
+        let from = Instant::now();
+        std::thread::scope(|scope| {
+            let sending = scope.spawn(|| session.send("看 @a.txt", true, true));
+            while written().is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(written(), "\x1b[200~看 @a.txt \x1b[201~", "回车还没按");
+            session.output("> 看 @a.txt".as_bytes());
+            sending.join().unwrap();
+        });
+        assert!(from.elapsed() < PASTE_SEEN, "看到字就不用等满");
+        assert_eq!(written(), "\x1b[200~看 @a.txt \x1b[201~\r");
+        // 不按回车的不补
+        fake.written.locked().clear();
+        session.send("看 @a.txt", true, false);
+        assert_eq!(written(), "\x1b[200~看 @a.txt\x1b[201~");
+    }
+
+    #[test]
+    fn 粘贴几行_收不到标记的程序那里换成一行行敲_粘贴的换行不算按回车() {
+        let (registry, fakes) = fake_registry();
+        let (out, mut inbox) = mailbox();
+        open(&registry, "/repo", 1, 10, &out);
+        let term = inbox.opened().term;
+        let fake = fakes.locked()[0].clone();
+        let session = registry.get(&term).unwrap();
+        session.output(b"\x1b[?2004h");
+        let sent = |program: &str, text: &str| {
+            *fake.programs.locked() = vec![program.into()];
+            session.insert(text);
+            String::from_utf8(std::mem::take(&mut *fake.written.locked())).unwrap()
+        };
+        let marked = "\x1b[200~好\r的\r嗯\x1b[201~";
+        assert_eq!(sent("claude", "好\n的\n嗯"), marked);
+        let typed = match cfg!(windows) {
+            true => "好\x1b\r的\x1b\r嗯",
+            false => marked,
+        };
+        assert_eq!(sent("codex", "好\n的\n嗯"), typed);
+        // 只有一行的不用换
+        assert_eq!(sent("codex", "一行"), "\x1b[200~一行\x1b[201~");
+        let asked = || session.state.locked().asked;
+        assert!(asked().is_none(), "粘贴的换行不算");
+        session.typed(b"\r".to_vec());
+        assert!(asked().is_some());
     }
 
     #[test]
@@ -3708,6 +3900,53 @@ pub(crate) mod tests {
         assert_eq!(first_line(&late.next().1), "hello!");
         assert!(!late.next().0.chunk);
         assert_eq!(registry.count(), 1);
+    }
+
+    #[test]
+    fn 客户端答的光标行号和这里不一样_画面挪到一致_别的客户端重画() {
+        let (registry, fakes) = fake_registry();
+        let (out, mut inbox) = mailbox();
+        open(&registry, "/repo", 1, 1, &out);
+        let term = inbox.opened().term;
+        let fake = fakes.locked()[0].clone();
+        let session = fake.session.locked().clone().unwrap();
+        session.output(b"ab\r\n$ ");
+        let (watch_out, mut watcher) = mailbox();
+        registry
+            .attach(&term, Size::new(20, 4), true, caller(2, 7), &watch_out)
+            .unwrap();
+        watcher.opened();
+        watcher.next();
+        let ask = || session.output(b"\x1b[6n");
+        let line = |at: usize| session.state.locked().screen.line_text(at);
+
+        // 有正经接着的，由它答；答的一样，不动
+        ask();
+        assert!(fake.written.locked().is_empty());
+        session.placed(1, b"\x1b[2;3R");
+        assert_eq!(watcher.next().1, b"\x1b[6n");
+        // 没在问、问过以后又有输出的不管
+        session.placed(1, b"\x1b[3;3R");
+        ask();
+        session.output(b"\x1b[0m");
+        session.placed(1, b"\x1b[3;3R");
+        assert_eq!((line(0), line(1)), ("ab".into(), "$".into()));
+        watcher.next();
+        watcher.next();
+
+        // 答的低一行：这里的跟着低一行，只看的那个重新画，之后照行号画的落在一起
+        ask();
+        session.placed(1, b"\x1b[3;3R");
+        session.output(b"\x1b[3;3Hx");
+        assert_eq!((line(1), line(2)), ("ab".into(), "$ x".into()));
+        assert_eq!(watcher.next().1, b"\x1b[6n");
+        let mut seen = Screen::new(Size::new(20, 4));
+        seen.advance(&watcher.next().1);
+        seen.advance(&watcher.next().1);
+        assert_eq!(
+            (seen.line_text(1), seen.line_text(2)),
+            ("ab".into(), "$ x".into())
+        );
     }
 
     #[test]

@@ -13,7 +13,7 @@ fn 读输出的走了就安静退出() {
     std::fs::write(home.dir.join("big.txt"), "一行\n".repeat(200_000)).unwrap();
     for args in [
         &["paths"][..],
-        &["session", "list"],
+        &["preset", "list"],
         &["session", "list", "--json"],
         &["session", "list", "--watch", "--json"],
         &["fs", "read", "big.txt"],

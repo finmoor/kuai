@@ -201,6 +201,12 @@ fn main() {
             native::fake::run();
             Ok(())
         }
+        // 照 Codex 的办法读按键的替身
+        #[cfg(all(windows, debug_assertions))]
+        ["fake-burst"] => {
+            native::fake::burst();
+            Ok(())
+        }
         // AI 程序的钩子（见 `hooks`）：不经命令行的解析，越快越好
         ["hook", rest @ ..] => std::process::exit(cli::hook(rest)),
         // 存着 Windows 密码的任务的动作（见 `logon`）

@@ -120,6 +120,8 @@ struct Inbox {
 pub struct Running {
     /// `名字@版本`
     pub label: String,
+    /// 认画面时要颜色（[`Manifest::colors`]）
+    pub colors: bool,
     /// 这个进程里第几个起来的插件进程：同一个插件重起以后是另一个数
     pub instance: u64,
     /// 开发模式的：起它时目录的样子（`Installed::dev_stamp`）；别的是空的
@@ -262,6 +264,7 @@ impl Running {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Ok(Arc::new(Running {
             label: manifest.label(),
+            colors: manifest.colors(),
             instance: NEXT.fetch_add(1, Ordering::Relaxed),
             stamp: start.stamp,
             started: Instant::now(),

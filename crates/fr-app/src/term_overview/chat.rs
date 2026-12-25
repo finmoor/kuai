@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// 当终端看着这么久的，连上对话也不自己换过去
+const STAY: Duration = Duration::from_secs(3);
+
 /// 这一行连着 AI 程序的对话：正跑着的，或者休眠着、存下的画面和对话能切换着看的。
 fn has_talk(row: &Row) -> bool {
     let saved = row.slept.as_ref().is_some_and(|slept| slept.switches());
@@ -39,11 +42,30 @@ impl TermOverview {
     }
 
     /// 终端 `id` 选的是看对话：切过的照切的，没切过的从「新建对话」开的（`chat_first`）是对话，别的照
-    /// 设置。休眠、归档不改变它（归档的 `id` 是 `archive:` 加编号）。
+    /// 设置；正当终端看着的不换。休眠、归档不改变它（归档的 `id` 是 `archive:` 加编号）。
     pub(crate) fn wants_talk(&self, id: &TermId, chat_first: bool, cx: &App) -> bool {
         let default = self.app.read(cx).settings.session_show;
-        (self.talk_show.get(id).copied())
-            .unwrap_or(chat_first || default == fr_ui::settings::SessionShow::Chat)
+        self.talk_show.get(id).copied().unwrap_or_else(|| {
+            (chat_first || default == fr_ui::settings::SessionShow::Chat) && !self.stays(id)
+        })
+    }
+
+    /// 右边一直当终端看着 `id`：正看着、用着的时候界面不自己换。要看对话点顶栏的按钮；去看了别的再回来，照选的来。
+    fn stays(&self, id: &TermId) -> bool {
+        (self.plain.as_ref()).is_some_and(|(own, since)| own == id && since.elapsed() >= STAY)
+    }
+
+    /// 右边把 `row` 显示成终端。刚才是对话的（断线、常驻进程重启）、休眠着的（盖着对话）恢复以后照旧是对话。
+    pub(super) fn mark_plain(&mut self, row: &Row) {
+        if (self.plain.as_ref()).is_some_and(|(id, _)| *id == row.id) {
+            return;
+        }
+        if row.slept.is_some() {
+            self.talked = Some(row.id.clone());
+        }
+        self.talked.take_if(|id| *id != row.id);
+        let plain = self.talked.is_none();
+        self.plain = plain.then(|| (row.id.clone(), Instant::now()));
     }
 
     /// 这个终端现在显示成对话页：里面的 AI 程序连着对话、没休眠（休眠的另盖只读的对话，见 `cover`），
@@ -134,6 +156,8 @@ impl TermOverview {
         if focus {
             view.focus_handle(cx).focus(window, cx);
         }
+        self.plain = None;
+        self.talked = Some(id.clone());
         self.chat = Some(AgentChat {
             slot,
             id,

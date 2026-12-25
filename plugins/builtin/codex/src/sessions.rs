@@ -105,10 +105,8 @@ pub fn title(path: &Path) -> Option<String> {
         if value["type"] != "event_msg" || item["type"] != "UserMessage" {
             continue;
         }
-        let text = (item["content"].as_array().into_iter().flatten())
-            .filter_map(|part| part["text"].as_str())
-            .find(|text| !text.trim().is_empty())?;
-        let first = text.trim().lines().next().unwrap_or_default();
+        let text = crate::records::user_text(item);
+        let first = text.lines().next()?;
         return Some(first.chars().take(TITLE_MAX).collect());
     }
 }

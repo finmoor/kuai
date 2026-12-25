@@ -703,6 +703,10 @@ pub fn programs(ctx: &Ctx, args: super::args::ProgramsArgs) -> Result<()> {
 
 /// `api`：直接调一个方法。流式的每块一行 JSON。
 pub fn api(ctx: &Ctx, args: ApiArgs) -> Result<()> {
+    // 终端里的 AI 也能运行命令行：密码不从这里给出去
+    if [m::HOST_SECRET_SHOW, m::SSH_SECRET_SHOW].contains(&args.method.as_str()) {
+        return Err(out::usage(tr("保存的密码仅可在 Kuai 的界面中查看")));
+    }
     let params: Value = match args.params.as_deref() {
         None => json!({}),
         Some("-") => serde_json::from_str(&out::stdin_text()?)

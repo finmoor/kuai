@@ -4,13 +4,14 @@
 //! 会话，连着对话时追读记录。问插件都不拿着锁。往终端里写的动作在 [`act`]。
 
 mod act;
+mod queue;
 pub use act::{NotReady, blamed};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use fr_core::agent::{
     Ask, AskKind, Body, Brief, Choice, ChoiceKind, Context, Event, FileEdit, History, Info, Item,
@@ -35,6 +36,7 @@ use super::plugins::Plugins;
 use super::runners::Wrapped;
 use super::running::{Running, both};
 use crate::out::Outbox;
+use crate::sync::LockExt as _;
 use crate::term::screen::Shot;
 use crate::term::{Seen, Session, Stretch, Unstretched};
 
@@ -316,21 +318,25 @@ struct Tracker {
 }
 
 impl Tracker {
-    /// 记下新的一屏；有变化（字、光标、主备用屏、模式、大小）返回 true。
-    fn update(&mut self, shot: Shot) -> bool {
+    /// 记下新的一屏；有变化（字、光标、主备用屏、模式、大小，`colors` 时还有行首的颜色）返回 true。
+    fn update(&mut self, shot: Shot, colors: bool) -> bool {
         let rev = self.rev + 1;
         let mut changed = false;
         if self.lines.len() != shot.rows.len() {
             self.lines = vec![Line::default(); shot.rows.len()];
             changed = true;
         }
-        for (line, row) in self.lines.iter_mut().zip(&shot.rows) {
+        for (at, (line, row)) in self.lines.iter_mut().zip(&shot.rows).enumerate() {
+            let style = (shot.styles.get(at)).filter(|_| colors);
+            let style = style.map_or("", String::as_str);
             let same = line.text == row.text && line.wraps == row.wraps && line.faint == row.faint;
+            let same = same && line.style == style;
             if !same || line.at == 0 {
                 *line = Line {
                     text: row.text.clone(),
                     wraps: row.wraps,
                     faint: row.faint,
+                    style: style.to_string(),
                     at: rev,
                 };
                 changed = true;
@@ -392,10 +398,32 @@ impl Tracker {
     }
 }
 
-/// 没连着对话的终端（还没有插件做这家程序）现在的一屏：录样本用。
-pub fn plain_screen(shot: Shot) -> Option<Screen> {
+/// 问插件 `session` 这一屏是什么，不认对话。问不出来是 None。
+pub(super) fn peek(plugin: &Running, session: &Session) -> Option<ScreenKind> {
+    let ask = ViewAsk {
+        at: At {
+            session: session.id.clone(),
+            ..At::default()
+        },
+        screen: plain_screen(session.shot()?, plugin.colors)?,
+    };
+    let view: View = plugin.call("view", &ask).ok()?;
+    Some(view.screen)
+}
+
+/// 停在提问、菜单、登录这类上（[`Session::posing`]）；认不出是 None。
+pub(super) fn posing(screen: ScreenKind) -> Option<bool> {
+    match screen {
+        ScreenKind::Ask | ScreenKind::Terminal => Some(true),
+        ScreenKind::Input => Some(false),
+        ScreenKind::Unknown | ScreenKind::Starting => None,
+    }
+}
+
+/// 没连着对话的终端（还没有插件做这家程序）现在的一屏：录样本、临时看一眼用。
+pub fn plain_screen(shot: Shot, colors: bool) -> Option<Screen> {
     let mut tracker = Tracker::default();
-    tracker.update(shot);
+    tracker.update(shot, colors);
     tracker.screen()
 }
 
@@ -568,6 +596,8 @@ struct Core {
     held: Option<Held>,
     /// 那句话是什么时候交出去的
     handed: Option<Instant>,
+    /// 干活时说的，还排着队
+    queue: queue::Queue,
     /// 干过活（问过它）：没干过、记录里也没有终端开了以后的是刚打开的（[`Brief::blank`]）
     worked: bool,
     /// 告诉过会话在干活了（[`Session::turn`]）
@@ -601,6 +631,8 @@ pub struct Talk {
     pub command: String,
     pub program: Program,
     pub pid: u32,
+    /// 程序什么时候启动的（1970 年以来的毫秒数，查不到是 0）
+    started: u64,
     argv: Vec<String>,
     /// 在运行环境里：`pid` 是包好的那条命令
     wrapped: Option<Wrapped>,
@@ -616,6 +648,8 @@ pub struct Talk {
     looking: Mutex<()>,
     /// 问过这家程序能选什么了
     caps_asked: AtomicBool,
+    /// kuaid 自己认的会话号（[`Talk::spot`]）
+    spotted: Mutex<crate::resume::Spotted>,
     core: Mutex<Core>,
 }
 
@@ -721,11 +755,7 @@ impl Core {
 
     /// 程序停在提问、菜单、登录这类上，替人写的字会落进去（[`Session::posing`]）；认不出是 None。
     fn posing(&self) -> Option<bool> {
-        match self.view.as_ref()?.screen {
-            ScreenKind::Ask | ScreenKind::Terminal => Some(true),
-            ScreenKind::Input => Some(false),
-            ScreenKind::Unknown | ScreenKind::Starting => None,
-        }
+        posing(self.view.as_ref()?.screen)
     }
 
     /// 照 `view`，手上的提问要换掉、没了、冒出来一个：换成哪个（没了是空的）。
@@ -801,8 +831,8 @@ impl Talk {
         };
         let command =
             (session.start()).map_or_else(|| program.bin().to_string(), |start| start.command);
-        let running =
-            crate::term::process_started(pid).map_or(0, |started| now_ms().saturating_sub(started));
+        let started = crate::term::process_started(pid);
+        let running = started.map_or(0, |started| now_ms().saturating_sub(started));
         let patience = match wrapped {
             Some(_) => UNSEEN_INSIDE,
             None => UNSEEN_START,
@@ -819,12 +849,14 @@ impl Talk {
             command,
             program,
             pid,
+            started: started.unwrap_or(0),
             argv,
             wrapped,
             run,
             plugins,
             stop: AtomicBool::new(false),
             caps_asked: AtomicBool::new(false),
+            spotted: Mutex::default(),
             acting: Mutex::new(()),
             #[cfg(test)]
             disturbing: Mutex::new(None),
@@ -887,6 +919,7 @@ impl Talk {
                 pending: None,
                 held: None,
                 handed: None,
+                queue: queue::Queue::default(),
                 worked: false,
                 told: false,
                 busy_until: 0,
@@ -1055,7 +1088,7 @@ impl Talk {
                 group,
                 ctx: self.ctx(session, &core, group),
                 pid: self.wrapped.is_none().then_some(self.pid),
-                started: crate::term::process_started(self.pid).unwrap_or(0),
+                started: self.started,
                 argv: self.argv.clone(),
                 title: core.title.clone(),
                 conversation: (self.wrapped.as_ref()).and_then(|one| one.conversation.clone()),
@@ -1121,8 +1154,15 @@ impl Talk {
 
     // ---------- 认会话 ----------
 
+    /// kuaid 自己认出来的会话号（见 [`LocateAsk::conversation`]）。运行环境里的进程看不见，认不了。
+    fn spot(&self) -> Option<String> {
+        let session = self.session.upgrade().filter(|_| self.wrapped.is_none())?;
+        let since = UNIX_EPOCH + Duration::from_millis(self.opened);
+        (self.spotted.locked()).look(&session, self.program, self.pid, since)
+    }
+
     fn locate(&self, plugin: &Arc<Running>) {
-        let ask = {
+        let mut ask = {
             let mut core = self.core();
             let every = match core.bound {
                 LocateState::Pending => LOCATE_UNBOUND,
@@ -1137,8 +1177,10 @@ impl Talk {
             LocateAsk {
                 at: self.at(&core, Group::Session),
                 title: core.title.clone(),
+                conversation: None,
             }
         };
+        ask.conversation = self.spot();
         let found: Located = match plugin.call("locate", &ask) {
             Ok(found) => found,
             Err(err) => return self.failed(Group::Session, plugin, &err),
@@ -1488,7 +1530,7 @@ impl Talk {
                 core.title = shot.title.clone();
                 core.locate_now = true;
             }
-            core.tracker.update(shot);
+            core.tracker.update(shot, plugin.colors);
             // 刚变过大小：画到一半的不问，免得一个提问认成两个
             if !drawn {
                 return None;
@@ -1529,6 +1571,7 @@ impl Talk {
                     text: row.text,
                     wraps: row.wraps,
                     faint: row.faint,
+                    style: String::new(),
                     at: 0,
                 })
                 .collect();
@@ -1709,7 +1752,9 @@ impl Talk {
             let Some(quiet) = tall.quiet() else {
                 continue;
             };
-            let Some(screen) = session.shot().and_then(plain_screen) else {
+            let colors = plugin.colors;
+            let shot = session.shot();
+            let Some(screen) = shot.and_then(|shot| plain_screen(shot, colors)) else {
                 return Ok(None);
             };
             // 连着两次一样才问
@@ -1912,14 +1957,17 @@ impl Talk {
         }
         if status == Status::Running {
             core.worked = true;
-            if core.working_since.is_none() {
-                // 转圈的那一行写着干了多久的，从那时算起
-                let secs = (view.as_ref())
-                    .and_then(|view| view.progress.as_ref())
-                    .and_then(|progress| progress.secs)
-                    .unwrap_or(0);
-                core.working_since = Some(now_ms().saturating_sub(secs * 1000));
-            }
+            // 转圈的那一行写着干了多久的照它：和终端里看到的一样。压缩对话的只写压缩了多久，不算
+            let written = (view.as_ref())
+                .and_then(|view| view.progress.as_ref())
+                .filter(|progress| progress.why != "compact")
+                .and_then(|progress| progress.secs);
+            let seen = core.view_at.map_or(0, |at| at.elapsed().as_millis() as u64);
+            let since = core.working_since;
+            core.working_since = Some(match written {
+                Some(secs) => began(since, secs, now_ms().saturating_sub(seen)),
+                None => since.unwrap_or_else(now_ms),
+            });
         } else if status != Status::Waiting {
             core.working_since = None;
         }
@@ -1958,6 +2006,15 @@ impl Talk {
             .picked_effort
             .as_ref()
             .map(|(effort, _)| effort.clone());
+        let mut queued = held_queue(core.held.as_ref().map(|held| held.text.as_str()));
+        {
+            let busy = matches!(status, Status::Running | Status::Waiting);
+            let Core {
+                queue, state, info, ..
+            } = &mut *core;
+            let (items, listed) = (&state.items, info.queued.as_deref());
+            queued.extend(queue.now(busy, items, listed, self.started, Instant::now()));
+        }
         let info = Info {
             agent: self.program,
             status,
@@ -1999,7 +2056,7 @@ impl Talk {
                 }),
             work: core.work.clone(),
             limits: crate::quota::limits(&self.login),
-            queued: held_queue(core.held.as_ref().map(|held| held.text.as_str())),
+            queued,
             compacting: match compacting {
                 true => core.state.info.compacting.or(Some(now_ms())),
                 false => None,
@@ -2105,6 +2162,20 @@ impl Talk {
     #[cfg(debug_assertions)]
     pub fn fake(&self) -> bool {
         self.argv.iter().any(|arg| arg == "fake-claude")
+    }
+
+    /// 问这家程序能选什么时带的（见 [`super::probe_ctx`]）：照起它的命令、它自己用着的目录，换了账号、配置的
+    /// 问到的才对。运行环境里的命令在这台主机上跑不了，照程序自己的名字问。
+    pub fn probed(&self) -> Ctx {
+        let known = (self.session.upgrade()).filter(|_| self.wrapped.is_none());
+        let Some(session) = known else {
+            return super::probe_ctx(self.program, "");
+        };
+        let Ctx { env, .. } = self.ctx(&session, &self.core(), Group::Session);
+        Ctx {
+            env,
+            ..super::probe_ctx(self.program, &self.command)
+        }
     }
 
     /// 能选的模型、思考深度、权限模式。速度档在对话里换不了，不列。
@@ -2384,10 +2455,18 @@ impl Talk {
         })
     }
 
-    /// 录样本用：现在的一屏和对它的判断。
+    /// 录样本用：现在的一屏，和插件对着这一屏答的（手上那份补全过、加过选项，核对样本时对不上）。
     pub fn sample(&self) -> Option<(Screen, Option<View>)> {
-        let core = self.core();
-        Some((core.tracker.screen()?, core.view.clone()))
+        let ask = {
+            let core = self.core();
+            ViewAsk {
+                at: self.at(&core, Group::Screen),
+                screen: core.tracker.screen()?,
+            }
+        };
+        let plugin = self.plugin(Group::Screen, true).ok();
+        let view = plugin.and_then(|plugin| self.view(&plugin, &ask).ok());
+        Some((ask.screen, view))
     }
 
     /// 测试用：接下来 `times` 次问画面都当没等到。
@@ -2633,18 +2712,37 @@ pub(super) fn subject(view: &AskView, items: &[Item]) -> (String, Option<Body>) 
     let from = (items.iter()).rposition(|item| matches!(item.body, Body::User { .. }));
     let calls = || (items[from.map_or(0, |at| at + 1)..].iter()).filter(|item| item.running());
     let found = |item: Option<&Item>| item.map(|item| (item.id.clone(), None));
+    // 只有一条才算
+    fn only<'a>(all: &mut dyn Iterator<Item = &'a Item>) -> Option<&'a Item> {
+        all.next().filter(|_| all.next().is_none())
+    }
     // 屏幕上省略了的不算全文
     let full = !body.is_empty() && !body.contains('…');
     match view.about.as_str() {
         "command" => {
-            let same = |item: &&Item| match &item.body {
+            let lines = |item: &Item| match &item.body {
                 Body::Command {
                     command, detail, ..
                 } => {
                     let line = flat(command);
-                    line == shown || format!("{line}{}", flat(detail)) == shown
+                    Some([format!("{line}{}", flat(detail)), line])
                 }
-                _ => false,
+                _ => None,
+            };
+            let same = |item: &&Item| lines(item).is_some_and(|all| all.contains(&shown));
+            // 屏幕上省略了一截的：两头对得上，而且只有这一条
+            let ends = shown.split_once('…').zip(shown.rsplit_once('…'));
+            let ends = ends.map(|((head, _), (_, tail))| (head, tail));
+            let partly = |item: &&Item| {
+                let (Some((head, tail)), Some(all)) = (ends, lines(item)) else {
+                    return false;
+                };
+                (all.iter()).any(|line| {
+                    !head.is_empty()
+                        && line.len() >= head.len() + tail.len()
+                        && line.starts_with(head)
+                        && line.ends_with(tail)
+                })
             };
             let own = || Body::Command {
                 command: body.clone(),
@@ -2655,6 +2753,7 @@ pub(super) fn subject(view: &AskView, items: &[Item]) -> (String, Option<Body>) 
                 background: false,
             };
             found(calls().find(same))
+                .or_else(|| found(only(&mut calls().filter(partly))))
                 .or_else(|| full.then(|| (String::new(), Some(own()))))
                 .unwrap_or(unclear)
         }
@@ -2699,11 +2798,38 @@ pub(super) fn subject(view: &AskView, items: &[Item]) -> (String, Option<Body>) 
             };
             (String::new(), Some(edit))
         }
-        "web" => found(calls().find(|item| {
-            matches!(&item.body, Body::Tool { class: ToolClass::Fetch, target, .. }
-                if !target.is_empty() && shown.contains(&flat(target)))
-        }))
-        .unwrap_or(unclear),
+        "web" => {
+            let has = |item: &Item, pick: fn(&Body) -> Option<&String>| {
+                (pick(&item.body)).is_some_and(|text| {
+                    let text = flat(text);
+                    !text.is_empty() && shown.contains(&text)
+                })
+            };
+            let target = |item: &&Item| {
+                has(item, |body| match body {
+                    Body::Tool {
+                        class: ToolClass::Fetch,
+                        target,
+                        ..
+                    } => Some(target),
+                    _ => None,
+                })
+            };
+            // 屏幕上没写网址的（CodeBuddy Code），照写着的别的认
+            let detail = |item: &&Item| {
+                has(item, |body| match body {
+                    Body::Tool {
+                        class: ToolClass::Fetch,
+                        detail,
+                        ..
+                    } => Some(detail),
+                    _ => None,
+                })
+            };
+            found(calls().find(target))
+                .or_else(|| found(only(&mut calls().filter(detail))))
+                .unwrap_or(unclear)
+        }
         // 屏幕上的参数一行一个，记录里的是 JSON：只比字，不管先后
         "tool" => {
             let bare = |text: &str| -> Vec<char> {
@@ -2794,6 +2920,19 @@ fn last_said(items: &[Item]) -> &str {
         .map_or("", |item| item.id.as_str())
 }
 
+/// 这一轮什么时候开始的（毫秒）：`seen` 那时看到程序写着干了 `secs` 秒。和原来算的 `since` 差得不多的照旧，
+/// 界面上一秒一秒跳的不来回变；干久了的程序不写秒，多让一分钟。
+fn began(since: Option<u64>, secs: u64, seen: u64) -> u64 {
+    let start = seen.saturating_sub(secs.saturating_mul(1000));
+    let slack = match secs {
+        0..3600 => 3_000,
+        _ => 63_000,
+    };
+    since
+        .filter(|since| since.abs_diff(start) <= slack)
+        .unwrap_or(start)
+}
+
 /// kuaid 替人拿着的第一句话，照「排着的话」报（已经算交出去了的：撤不回）。
 pub(super) fn held_queue(text: Option<&str>) -> Vec<fr_core::agent::Queued> {
     text.map(fr_core::agent::Queued::first)
@@ -2853,5 +2992,53 @@ pub(super) fn is_root() -> bool {
     #[cfg(not(unix))]
     {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::term::screen;
+
+    #[test]
+    fn 只变了行首的颜色_清单里要颜色的才算画面变了() {
+        let draw = |at: usize| {
+            let mut own = screen::Screen::new(screen::Size::new(20, 4));
+            let color = |row| if row == at { "\x1b[32m" } else { "\x1b[0m" };
+            own.advance(format!("{}one\r\n{}two", color(0), color(1)).as_bytes());
+            own.shot().unwrap()
+        };
+        let look = |colors: bool| {
+            let mut tracker = Tracker::default();
+            assert!(tracker.update(draw(0), colors));
+            let same = tracker.update(draw(0), colors);
+            let moved = tracker.update(draw(1), colors);
+            let screen = tracker.screen().unwrap();
+            let styles = screen.lines.iter().take(2).map(|line| line.style.clone());
+            (same, moved, styles.collect::<Vec<_>>())
+        };
+        assert_eq!(look(true), (false, true, vec!["".into(), "32".into()]));
+        assert_eq!(look(false), (false, false, vec!["".into(), "".into()]));
+    }
+
+    #[test]
+    fn 开始干活的时刻照程序写的用时核对_差一点的不动() {
+        let seen = 1_000_000_000;
+        // 头一次看到：往前推
+        assert_eq!(began(None, 40, seen), seen - 40_000);
+        // 一秒一秒跳的照旧
+        let since = seen - 41_500;
+        assert_eq!(began(Some(since), 40, seen), since);
+        // 差得多的（中途接着上一轮算、常驻进程换过程序）照程序的
+        assert_eq!(began(Some(seen - 5_000), 40, seen), seen - 40_000);
+        // 一小时以上只写到分钟
+        let (hours, since) = (3_600 + 120, seen - 3_600_000 - 170_000);
+        assert_eq!(began(Some(since), hours, seen), since);
+        assert_eq!(
+            began(Some(seen - 12_033_000), 28 * 3600 + 120, seen),
+            seen - (28 * 3600 + 120) * 1000
+        );
+        // 写的比开机还久也不溢出
+        assert_eq!(began(None, u64::MAX, seen), 0);
     }
 }

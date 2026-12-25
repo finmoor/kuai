@@ -1264,19 +1264,18 @@ fn 结束终端会把里面的程序都带走() {
 #[ignore = "替身，由「结束终端时放过别处正连着的后台服务」起"]
 fn stand_in_service() {
     use std::os::windows::process::CommandExt as _;
-    const DETACHED_PROCESS: u32 = 0x8;
     let Some(file) = std::env::var_os("KUAI_TEST_FILE").map(PathBuf::from) else {
         return;
     };
-    // 起一个脱离了终端的，自己马上退出（Node.js 的 `detached` 就是这样起）
-    if std::env::var_os("KUAI_TEST_DETACH").is_some() {
+    // 照这几个标记起一个，自己马上退出（Node.js 的 `detached` 就是这样起）
+    if let Ok(flags) = std::env::var("KUAI_TEST_DETACH") {
         Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "stand_in_service"])
+            .args(std::env::args_os().skip(1))
             .env_remove("KUAI_TEST_DETACH")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .creation_flags(DETACHED_PROCESS)
+            .creation_flags(flags.parse().unwrap())
             .spawn()
             .unwrap();
         return;
@@ -1303,16 +1302,22 @@ fn 结束终端时放过别处正连着的后台服务() {
     let exe = home.install("1.0.0-aaaaaaaaaaaa");
     let mut client = home.connect(&exe);
     client.hello();
+    const DETACHED: &str = "8"; // DETACHED_PROCESS
+    const HIDDEN: &str = "134217728"; // CREATE_NO_WINDOW
     let me = std::env::current_exe().unwrap();
+    // Antigravity CLI 的后台服务：`agy server run`，带一个看不见的控制台
+    let agy = home.dir.join("agy.exe");
+    std::fs::copy(&me, &agy).unwrap();
     // 在终端里起一个，返回它的进程号、口
-    let start = |client: &mut Client, term: &str, name: &str, detach: bool| {
+    let start = |client: &mut Client, term: &str, name: &str, detach: &str| {
         let file = home.dir.join(name);
+        let me = if name.starts_with("agy") { &agy } else { &me };
         let set = |name: &str, value: &str| format!("$env:{name}='{value}'; ");
-        let args = "'--ignored','--exact','stand_in_service'";
+        let args = "'--ignored','--exact','stand_in_service','server','run'";
         let line = format!(
             "{}{}$null = Start-Process '{}' -ArgumentList {args} -NoNewWindow -PassThru",
             set("KUAI_TEST_FILE", &file.display().to_string()),
-            set("KUAI_TEST_DETACH", if detach { "1" } else { "" }),
+            set("KUAI_TEST_DETACH", detach),
             me.display(),
         );
         client.line(term, &line);
@@ -1325,33 +1330,44 @@ fn 结束终端时放过别处正连着的后台服务() {
 
     let (stream, opened) = client.open("a", &home.dir);
     client.output_until(stream, "PS ");
-    let (shared, port) = start(&mut client, &opened.term, "shared", true);
-    let (idle, _) = start(&mut client, &opened.term, "idle", true);
-    let (dev, dev_port) = start(&mut client, &opened.term, "dev", false);
-    // 等三个都接上：接了才在连接表里
-    let _held = (connect(port), connect(dev_port));
+    let (shared, port) = start(&mut client, &opened.term, "shared", DETACHED);
+    let (idle, _) = start(&mut client, &opened.term, "idle", DETACHED);
+    let (dev, dev_port) = start(&mut client, &opened.term, "dev", "");
+    let (hidden, hidden_port) = start(&mut client, &opened.term, "hidden", HIDDEN);
+    let (named, named_port) = start(&mut client, &opened.term, "agy-shared", HIDDEN);
+    let (named_idle, _) = start(&mut client, &opened.term, "agy-idle", HIDDEN);
+    let (typed, typed_port) = start(&mut client, &opened.term, "agy-typed", "");
+    // 等都接上：接了才在连接表里
+    let _held = [port, dev_port, hidden_port, named_port, typed_port].map(connect);
     std::thread::sleep(Duration::from_millis(200));
     client.call("session.close", json!({ "id": opened.term }));
     client.exit_of(stream);
     wait_until("没人连着的后台服务结束", || {
-        !process_exists(&idle)
+        !process_exists(&idle) && !process_exists(&named_idle)
     });
     wait_until("没脱离终端的结束，有人连着也一样", || {
-        !process_exists(&dev)
+        [&dev, &hidden, &typed]
+            .iter()
+            .all(|pid| !process_exists(pid))
     });
     assert!(process_exists(&shared), "别处正连着的后台服务留下");
+    assert!(process_exists(&named), "AI 程序自己的后台服务也留下");
 
     // 自己退出的终端也一样
     let (stream, opened) = client.open("b", &home.dir);
     client.output_until(stream, "PS ");
-    let (other, port) = start(&mut client, &opened.term, "other", true);
+    let (other, port) = start(&mut client, &opened.term, "other", DETACHED);
     let _held_too = connect(port);
     std::thread::sleep(Duration::from_millis(200));
     client.line(&opened.term, "exit");
     client.exit_of(stream);
     std::thread::sleep(Duration::from_millis(500));
     assert!(process_exists(&other), "别处正连着的后台服务留下");
-    for (name, pid) in [("shared", &shared), ("other", &other)] {
+    for (name, pid) in [
+        ("shared", &shared),
+        ("agy-shared", &named),
+        ("other", &other),
+    ] {
         std::fs::remove_file(home.dir.join(name)).unwrap();
         wait_until("替身退出", || !process_exists(pid));
     }

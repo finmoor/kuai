@@ -985,10 +985,10 @@ impl ChatView {
             }
             let base = out.steps.len();
             out.steps.extend(turn.steps.iter().cloned());
-            if turn.end == model::End::Running {
-                // 连着的几次工具调用只露最新的一步，点开才列出这一段
+            if turn.spread() {
+                // 连着的几次工具调用合成一行（还在进行的只露最新的一步），点开才列出这一段
                 let lives = model::live(items, &turn.steps);
-                let last = lives.len().checked_sub(1);
+                let last = (lives.len().checked_sub(1)).filter(|_| turn.end == model::End::Running);
                 for (index, live) in lives.into_iter().enumerate() {
                     match live {
                         // 在等确认的那一步不另列一行：最下面「等待确认 · …」说了
@@ -1039,9 +1039,9 @@ impl ChatView {
                 {
                     out.rows.push(ListRow::Copy(t));
                 }
-                if model::has_changes(items, &turn.steps) {
-                    out.rows.push(ListRow::Changes(t));
-                }
+            }
+            if model::has_changes(items, &turn.edits) {
+                out.rows.push(ListRow::Changes(t));
             }
             out.turns.push(turn);
         }
@@ -1133,7 +1133,7 @@ impl ChatView {
                 let turn = &self.layout.turns[t];
                 let key = self.turn_key(turn, "fold");
                 let sig = hash(&|h| {
-                    (turn.end, turn.tools(items)).hash(h);
+                    turn.end.hash(h);
                     self.is_open(&key, false).hash(h);
                 });
                 (key, sig)
@@ -1155,9 +1155,7 @@ impl ChatView {
                 let turn = &self.layout.turns[t];
                 let key = self.turn_key(turn, "chg");
                 let sig = hash(&|h| {
-                    for step in &turn.steps {
-                        item_sigs(step.items(), h);
-                    }
+                    item_sigs(&turn.edits, h);
                     self.is_open(&key, false).hash(h);
                     for index in 0..64 {
                         self.is_open(&format!("{key}/{index}"), false).hash(h);

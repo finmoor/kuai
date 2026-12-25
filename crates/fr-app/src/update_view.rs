@@ -344,6 +344,8 @@ pub fn about_version(updater: &Entity<Updater>, cx: &App) -> AnyElement {
                 .gap_4()
                 .child(
                     v_flex()
+                        .flex_1()
+                        .min_w_0()
                         .gap_1()
                         .child(
                             div()

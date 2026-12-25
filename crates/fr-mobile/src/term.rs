@@ -25,7 +25,7 @@ use anyhow::{Context as _, bail};
 use fr_channel::{Connection, Restore, TermItem, UploadItem, UploadSource};
 use fr_core::i18n::tr;
 use fr_core::link_rule::Rules;
-use fr_core::protocol::{CAP_TERM_WAKE, TermInfo};
+use fr_core::protocol::{CAP_TERM_WAKE, TermInfo, TermSend};
 use fr_core::term_link::Target;
 use fr_core::{keys, term_colors, term_wrap, tf};
 use futures::StreamExt as _;
@@ -980,20 +980,25 @@ impl Shared {
         self.listener.screen_changed(screen);
     }
 
-    /// 写进终端：电脑上操作过（或者大小不对）就先改成手机的大小。休眠了的 kuaid 会先接回程序。
+    /// 写进终端。休眠了的 kuaid 会先接回程序。
     fn input(self: &Arc<Self>, bytes: Vec<u8>) {
+        if let Some(conn) = self.touch() {
+            conn.term_input(&self.id, bytes);
+        }
+    }
+
+    /// 要往终端里写了：电脑上操作过（或者大小不对）就先改成手机的大小，画面回到最底下。没有连接的是 None。
+    fn touch(self: &Arc<Self>) -> Option<Arc<Connection>> {
         let conn = {
             let mut state = self.state.lock().unwrap();
-            let Some(conn) = state.conn.clone() else {
-                return;
-            };
+            let conn = state.conn.clone()?;
             state.mine = true;
             state.fit(&self.id);
             state.emu.term.scroll_display(Scroll::Bottom);
             conn
         };
-        conn.term_input(&self.id, bytes);
         self.schedule();
+        Some(conn)
     }
 
     /// 把攒着的滚轮报给程序：先报一格，之后隔 [`WHEEL_EVERY`] 一格，报完为止。只是看，不算在手机上
@@ -1268,11 +1273,23 @@ impl TermHandle {
         self.shared.schedule();
     }
 
-    /// 输入框里的一行：写进去再回车。
+    /// 输入框里的一行：写进去再回车。由 kuaid 来做，它等程序收完字再按回车：和字一起到的，Codex 当成换行。
     pub fn send_line(&self, text: String) {
-        let mut bytes = text.into_bytes();
-        bytes.push(b'\r');
-        self.shared.input(bytes);
+        let Some(conn) = self.shared.touch() else {
+            return;
+        };
+        let term = self.shared.id.clone();
+        let sent = conn.term_send(&TermSend {
+            term: term.clone(),
+            text,
+            paste: true,
+            enter: true,
+        });
+        runtime().spawn(async move {
+            if let Err(err) = sent.await {
+                log::warn!("{term}：没发出去：{err:#}");
+            }
+        });
     }
 
     /// 按键栏的键。休眠着时这一下只是恢复，不送给程序：kuaid 只把字、回车当作恢复后要交给程序的输入，

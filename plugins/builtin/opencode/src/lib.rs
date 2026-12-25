@@ -227,6 +227,34 @@ impl OpenCode {
         }
     }
 
+    /// 读哪个对话、问哪个服务：运行中的会话的（还没认出是哪个对话的是 None），或者说好的那个。
+    fn kept(&self, at: Option<&At>, reference: Option<&Ref>) -> Reply<Option<(Http, String)>> {
+        match (at, reference) {
+            (Some(at), _) => {
+                let open = self.open(at)?;
+                let Some(id) = open.conversation else {
+                    return Ok(None);
+                };
+                Ok(Some((self.http_kept(&open.open.ctx)?, id)))
+            }
+            // 没在跑的对话也要服务在：没起就起
+            (None, Some(reference)) => {
+                let ctx = Ctx {
+                    home: fr_core::dir::home(),
+                    cwd: reference.origin.cwd.clone(),
+                    ..Ctx::default()
+                };
+                Ok(Some((
+                    self.http(&ctx, true)?,
+                    reference.conversation.clone(),
+                )))
+            }
+            (None, None) => {
+                Err(RpcError::bad_params("没说读哪个对话").en("No conversation to read was given"))
+            }
+        }
+    }
+
     /// 问服务；连不上的重新找一次服务再问（服务重启过，端口、密码都换了）。
     fn call(&self, ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> Reply<Value> {
         let http = self.http_kept(ctx)?;
@@ -606,35 +634,17 @@ impl Agent for OpenCode {
     }
 
     fn records_read(&self, ask: RecordsAsk) -> Reply<Records> {
-        let (ctx, id) = match (&ask.at, &ask.reference) {
-            (Some(at), _) => {
-                let open = self.open(at)?;
-                match open.conversation {
-                    Some(id) => (open.open.ctx, id),
-                    None => return Ok(Records::default()),
-                }
-            }
-            (None, Some(reference)) => {
-                let ctx = Ctx {
-                    home: fr_core::dir::home(),
-                    cwd: reference.origin.cwd.clone(),
-                    ..Ctx::default()
-                };
-                (ctx, reference.conversation.clone())
-            }
-            (None, None) => {
-                return Err(
-                    RpcError::bad_params("没说读哪个对话").en("No conversation to read was given")
-                );
-            }
-        };
-        // 没在跑的对话也要服务在：没起就起
-        let http = match ask.at.is_some() {
-            true => self.http_kept(&ctx)?,
-            false => self.http(&ctx, true)?,
+        let Some((http, id)) = self.kept(ask.at.as_ref(), ask.reference.as_ref())? else {
+            return Ok(Records::default());
         };
         let window = |model: &str| self.window(&http, model);
         Ok(records::read(&http, &self.books, &id, &ask, window))
+    }
+
+    fn records_image(&self, ask: ImageAsk) -> Reply<ImageData> {
+        self.kept(ask.at.as_ref(), ask.reference.as_ref())?
+            .and_then(|(http, id)| records::image(&http, &id, &ask.id))
+            .ok_or_else(|| RpcError::other("未找到图片").en("Image not found"))
     }
 
     fn sessions_list(&self, ask: SessionsAsk) -> Reply<Sessions> {
@@ -838,7 +848,17 @@ impl Agent for OpenCode {
 
     fn act_send(&self, act: ActSend) -> Reply<()> {
         // 干活时说的插进这一轮（OpenCode 的默认做法）
-        self.post(&act.at, "/prompt", json!({ "text": act.text }))
+        let files: Vec<Value> = (act.images.iter())
+            .map(|path| {
+                let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                json!({ "uri": fr_core::term_link::file_url(path), "name": name })
+            })
+            .collect();
+        self.post(
+            &act.at,
+            "/prompt",
+            json!({ "text": act.text, "files": files }),
+        )
     }
 
     fn act_interrupt(&self, act: ActInterrupt) -> Reply<()> {
@@ -1067,6 +1087,33 @@ mod tests {
             .session_open(serde_json::from_value(open).unwrap())
             .unwrap();
         agent
+    }
+
+    #[test]
+    fn 附的图照文件的网址交() {
+        let (http, told) = service(None);
+        let send = |text: &str, images: &[&str]| ActSend {
+            at: at(),
+            text: text.into(),
+            images: images.iter().map(|path| path.to_string()).collect(),
+        };
+        let agent = agent(http);
+        agent
+            .act_send(send("看这张", &["C:\\a b\\图#1.png"]))
+            .unwrap();
+        agent.act_send(send("你好", &[])).unwrap();
+        let want = [
+            json!({"text": "看这张", "files": [
+                {"uri": "file:///C:/a%20b/%E5%9B%BE%231.png", "name": "图#1.png"}]}),
+            json!({"text": "你好", "files": []}),
+        ];
+        let told: Vec<Value> = told
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|one| one.1.clone())
+            .collect();
+        assert_eq!(told, want);
     }
 
     fn asked(agent: &OpenCode) -> AskView {

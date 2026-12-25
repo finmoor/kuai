@@ -967,7 +967,7 @@ fn free_key_except(client: &mut Client, cwd: &str, taken: &[String]) -> Result<S
 const KEY_TRIES: usize = 5;
 
 fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
-    if args.text.is_some() {
+    if args.text.is_some() && args.preset.is_none() {
         return Err(out::usage(tr(
             "终端要运行的命令写在 -- 之后；新建对话会话请加 --chat",
         )));
@@ -1022,10 +1022,10 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
             })
         }
     };
-    // 只输入命令，不带第一句话。预设里的仓库变量由常驻进程照目录的仓库换
+    // 预设里的仓库变量由常驻进程照目录的仓库换
     let launch = command.map(|launch| TermLaunch {
         launch,
-        prompt: String::new(),
+        prompt: args.text.clone().unwrap_or_default().trim().to_string(),
         repo_vars: vars,
     });
     let (cols, rows) = super::tty::size().unwrap_or((120, 30));
@@ -1076,7 +1076,7 @@ fn typed(command: String) -> Launch {
     }
 }
 
-/// 主机 `host` 上的预设开成终端的命令：`--model`、`--effort` 照程序的参数表加（和各端新建会话选「终端」一样）。
+/// 主机 `host` 上的预设开成终端的命令：`--model`、`--effort`、第一句话照程序的参数表加（和各端新建会话选「终端」一样）。
 fn preset_launch(
     host: &str,
     preset: &fr_core::preset::Preset,
@@ -1085,23 +1085,32 @@ fn preset_launch(
     let command = preset.run();
     let model = args.model.as_deref().unwrap_or_default();
     let effort = args.effort.as_deref().unwrap_or_default();
-    if model.is_empty() && effort.is_empty() {
+    let picks = !model.is_empty() || !effort.is_empty();
+    let speaks = (args.text.as_deref()).is_some_and(|text| !text.trim().is_empty());
+    if !picks && !speaks {
         return Ok(typed(command));
     }
-    let program = Program::with_args_on(host, &command).filter(|program| program.term_model());
-    let Some(program) = program else {
+    let name = preset.name.as_str();
+    if speaks && preset.program().is_none() {
+        return Err(out::usage(tf!(
+            "预设「{name}」运行的不是 AI 程序，无法发送首条消息",
+            name
+        )));
+    }
+    let program = Program::with_args_on(host, &command);
+    if picks && !program.is_some_and(|program| program.term_model()) {
         return Err(out::usage(tf!(
             "预设「{name}」开成终端时无法指定模型",
-            name = preset.name.as_str()
+            name
         )));
-    };
-    let effort = match program.effort_in_model(model) {
+    }
+    let effort = match program.and_then(|program| program.effort_in_model(model)) {
         Some(_) => "",
         None => effort,
     };
     Ok(fr_core::task::compose(
         &command,
-        Some(program),
+        program,
         model,
         effort,
         fr_core::task::Confirm::default(),
@@ -2239,7 +2248,9 @@ impl Printer {
                 outln!("{}", tf!("已修改 {files}", files = names.join(tr("、"))));
             }
             Body::Tool { name, target, .. } => outln!("· {name} {target}"),
-            Body::Error { text, .. } => outln!("{}", tf!("出错：{text}", text = text.trim())),
+            Body::Error { .. } => {
+                outln!("{}", tf!("出错：{text}", text = item.body.said().trim()));
+            }
             _ => {}
         }
         let _ = std::io::stdout().flush();

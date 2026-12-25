@@ -464,9 +464,18 @@ pub(super) fn simple(shared: &Shared, request: &Request) -> Result<Value> {
             let refs = crate::sshx::plugged::refs(shared, &store);
             Ok(json!({ "items": saved, "fields": fields, "refs": refs }))
         }
-        m::HOST_SECRET_SET | m::HOST_SECRET_DELETE | m::HOST_SECRET_STATUS => {
-            host_secret(shared, request)
+        m::SSH_SECRET_SHOW => {
+            let host = required(&request.params, "host")?;
+            let store = shared.workspaces.get();
+            let field = param("field").unwrap_or_default();
+            let secret = crate::sshx::plugged::shown(shared, &store, &host, field);
+            let secret = secret.ok_or_else(|| gone(tr("未保存密码")))?;
+            Ok(json!({ "secret": secret }))
         }
+        m::HOST_SECRET_SET
+        | m::HOST_SECRET_DELETE
+        | m::HOST_SECRET_STATUS
+        | m::HOST_SECRET_SHOW => host_secret(shared, request),
         m::SSH_FORWARD_STATES => Ok(json!({ "items": shared.forwards.states() })),
         "term.record" => {
             let session = shared.terms.get(param("term").unwrap_or_default());
@@ -883,7 +892,8 @@ pub(super) fn term_open_slow(
     }
     let mut env = term_env(shared, conn);
     if let Some(first) = &params.launch {
-        env.extend(fr_core::task::prompt_env(&first.prompt));
+        let command = &first.launch.command;
+        env.extend(fr_core::task::prompt_env(command, &first.prompt));
     }
     let (mut boxed, mut poised) = (None, None);
     let chat = start::continued(shared, &params);

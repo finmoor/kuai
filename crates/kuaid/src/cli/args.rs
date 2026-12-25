@@ -967,9 +967,9 @@ pub struct SessionTarget {
 /// `session new`：默认新建终端；`--chat` 新建对话会话。
 #[derive(Args)]
 pub struct SessionNew {
-    #[arg(long, value_name = trc("参数名", "程序"), help = tr("新建对话会话：程序（claude、codex、opencode）或预设的名称"))]
+    #[arg(long, value_name = trc("参数名", "程序"), help = tr("新建对话会话：程序（claude、codex、opencode 等）或预设的名称"))]
     pub chat: Option<String>,
-    #[arg(value_name = trc("参数名", "文字"), help = tr("对话的首条消息"))]
+    #[arg(value_name = trc("参数名", "文字"), help = tr("首条消息：对话，或以预设运行的 AI 程序"))]
     pub text: Option<String>,
     #[arg(last = true, value_name = trc("参数名", "命令"), conflicts_with = "chat", help = tr("在终端中运行的命令"))]
     pub command: Vec<String>,

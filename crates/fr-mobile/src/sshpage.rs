@@ -275,8 +275,7 @@ impl Core {
                 way: detail.way,
                 // 状态已经写了
                 rows: (detail.rows.into_iter())
-                    .filter(|[name, ..]| name != tr("状态"))
-                    .map(|[name, value, from]| RemoteRow { name, value, from })
+                    .filter(|row| row.name != tr("状态"))
                     .collect(),
             })
         };

@@ -970,6 +970,7 @@ impl Hosts {
                     installed,
                     entry,
                     git,
+                    ..
                 } => {
                     let kind = boot::server_os(&os);
                     // 装不了的系统只报系统那一项
@@ -1083,7 +1084,7 @@ impl Hosts {
                     }
                     windows = !windows;
                 }
-                Started::Missing { os, arch, .. } => {
+                Started::Missing { os, arch, gzip, .. } => {
                     if installed {
                         bail!(tr("上传 kuaid 后仍无法启动"));
                     }
@@ -1105,7 +1106,11 @@ impl Hosts {
                             let files = kit.files(Os::Linux, &arch)?;
                             let binary = files.into_iter().next().map(|(_, bytes)| bytes);
                             let binary = binary.context(tr("未找到本机可用的 kuaid"))?;
-                            (boot::install_script(&kit.build, binary.len()), binary)
+                            let data = match gzip {
+                                true => boot::gzip(&binary),
+                                false => binary,
+                            };
+                            (boot::install_script(&kit.build, data.len(), gzip), data)
                         }
                         Some(Os::Windows) if windows => {
                             let files = kit.files(Os::Windows, &arch)?;
@@ -1114,7 +1119,7 @@ impl Hosts {
                                 .collect();
                             (
                                 boot::windows_install_script(&kit.build),
-                                boot::tar_files(&files),
+                                boot::gzip(&boot::tar_files(&files)),
                             )
                         }
                         // Windows 上 PATH 里有 Git 带的 sh，头一种写法跑得了：按 Windows 的写法再问一次

@@ -258,6 +258,8 @@ pub struct SshPage {
     sources: source::Sources,
     /// 各台主机存着的密码、从密钥来源取的密码
     saved: fr_channel::Kept,
+    /// 详情里点了「显示」的密码；离开主机页、换一台就收回去
+    peek: Option<hosts::Peek>,
     /// 文件正拖在哪个终端上面（见 [`upload`]）
     drop_over: Option<TermSlot>,
     /// 「在终端中打开」开的终端从哪个目录开始
@@ -388,6 +390,7 @@ impl SshPage {
             lacks: Default::default(),
             sources: Default::default(),
             saved: Default::default(),
+            peek: None,
             drop_over: None,
             start_dirs: HashMap::new(),
             ending: Vec::new(),
@@ -455,6 +458,7 @@ impl SshPage {
 
     pub fn hidden(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
+        self.peek = None;
         self.drop_load();
         self.follow_source(cx);
         cx.notify();
@@ -486,10 +490,14 @@ impl SshPage {
         .detach();
     }
 
-    /// 主机 `id` 存着的密码（插件的表单）。
+    /// 主机 `id` 存着的密码。
     fn stored(&self, id: &str) -> Stored {
+        let mut fields = self.saved.fields.get(id).cloned().unwrap_or_default();
+        if self.saved.items.iter().any(|one| one == id) {
+            fields.push(String::new());
+        }
         Stored {
-            fields: self.saved.fields.get(id).cloned().unwrap_or_default(),
+            fields,
             refs: self.saved.refs.get(id).cloned().unwrap_or_default(),
         }
     }
@@ -887,6 +895,7 @@ impl SshPage {
         self.entering = false;
         self.look = look;
         self.scene = Scene::Term;
+        self.peek = None;
         self.form = None;
         self.group_form = None;
         let id = data::host_of(&slot.entry).map(str::to_string);
@@ -1292,6 +1301,7 @@ impl SshPage {
         self.form = Some(page);
         self.group_form = None;
         self.scene = Scene::Form;
+        self.peek = None;
         cx.notify();
     }
 

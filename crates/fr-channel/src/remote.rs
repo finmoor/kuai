@@ -611,7 +611,7 @@ impl Connection {
         async move { parsed(tested.await?) }.boxed()
     }
 
-    /// 存下名单里的主机 `host` 登录用的密码或私钥口令（已有就换掉）：存在这台电脑上，读不回来。
+    /// 存下名单里的主机 `host` 登录用的密码或私钥口令（已有就换掉）：存在这台电脑上。
     /// `kind` 给了就和主机现在的登录方式核对，对不上不存。返回存完的情况。
     pub fn host_secret_set(
         &self,
@@ -1645,6 +1645,17 @@ impl Connection {
         saved_hosts(self.call(m::SSH_SECRET_DELETE, params, Vec::new()))
     }
 
+    /// 主机 `host` 存着的密码、口令原文（插件连的主机的那一格 `field`）：点了「显示」「复制」才读。
+    pub fn ssh_secret_show(&self, host: &str, field: &str) -> BoxFuture<'static, Result<String>> {
+        let params = json!({ "host": host, "field": field });
+        shown_secret(self.call(m::SSH_SECRET_SHOW, params, Vec::new()))
+    }
+
+    /// 同 [`Self::ssh_secret_show`]，管理的主机的。
+    pub fn host_secret_show(&self, host: &str) -> BoxFuture<'static, Result<String>> {
+        shown_secret(self.call(m::HOST_SECRET_SHOW, json!({ "host": host }), Vec::new()))
+    }
+
     /// 这台电脑上哪些主机存着密码。
     pub fn ssh_secrets(&self) -> BoxFuture<'static, Result<Vec<String>>> {
         let kept = self.ssh_kept();
@@ -2428,8 +2439,19 @@ fn git_output(
     .boxed()
 }
 
+/// `*.secret.show` 的回答里的原文。
+fn shown_secret(
+    call: BoxFuture<'static, Result<(Value, Vec<u8>)>>,
+) -> BoxFuture<'static, Result<String>> {
+    async move {
+        let (mut result, _) = call.await?;
+        parsed(result["secret"].take())
+    }
+    .boxed()
+}
+
 /// `ssh.secret.*` 的结果：`{items: [id]}`。
-/// 「远程」页的主机存着哪些密码类（[`Connection::ssh_kept`]），读不回来。
+/// 「远程」页的主机存着哪些密码类（[`Connection::ssh_kept`]），原文要看时再读。
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
 pub struct Kept {

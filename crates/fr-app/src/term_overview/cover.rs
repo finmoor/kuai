@@ -1,87 +1,34 @@
-//! 盖在终端存下的画面上的只读对话（程序自己存的，`term.transcript`）：休眠、归档不改变会话的展示，选的
-//! 是看对话就盖上；全屏的 AI 程序历史在它自己手里，存下的只有最后一屏，也盖上（见
-//! [`fr_core::protocol::TermSlept::transcript`]、[`fr_core::protocol::Archived::transcript`]）。读到了才
-//! 盖上，读不出照旧显示画面。
+//! 会话页里盖在存下的画面上的对话（[`Cover`]）：显示着的终端休眠了、归档了。
 
 use super::*;
 use fr_core::program::Program;
 
-pub(super) struct Cover {
-    /// 读的是哪个终端（归档的是 `archive:<编号>`）、什么时候休眠的（恢复过又休眠了重新读；归档的是 0）
-    key: (TermId, u64),
-    /// 盖在哪个终端的画面上
-    owner: Entity<TerminalView>,
-    view: Entity<ChatView>,
-    _events: [Subscription; 2],
-}
-
-impl Cover {
-    /// 读终端 `key` 里程序 `agent` 的对话（仓库是 `entry`），读到了盖在 `owner` 上。
-    pub(super) fn new(
+impl TermOverview {
+    /// 读终端 `key` 里程序 `agent` 的对话，读到了盖在 `owner` 上；点了回复里仓库 `entry` 中的文件，到文件页
+    /// 打开。
+    pub(super) fn cover(
         conn: Arc<Connection>,
         key: (TermId, u64),
         agent: Program,
         entry: RepoEntry,
         owner: Entity<TerminalView>,
         window: &mut Window,
-        cx: &mut Context<TermOverview>,
+        cx: &mut Context<Self>,
     ) -> Cover {
-        let id = key.0.clone();
-        let view = cx.new(|cx| ChatView::transcript(conn, id, entry.clone(), agent, window, cx));
-        let opens = cx.subscribe(&view, move |_, _, event: &ChatEvent, cx| {
+        let place = entry.clone();
+        let heard = move |event: &ChatEvent, cx: &mut Context<Self>| {
             if let ChatEvent::OpenFile { path, at, dir } = event {
                 cx.emit(Go::File {
-                    entry: entry.clone(),
+                    entry: place.clone(),
                     path: path.clone(),
                     at: *at,
                     dir: *dir,
                 });
             }
-        });
-        // 读到了就盖上去；之后对话页自己滚、自己画，不用跟着
-        let target = owner.clone();
-        let mut shown = false;
-        let loaded = cx.observe(&view, move |_, view, cx| {
-            if !shown && view.read(cx).transcript_ready() {
-                shown = true;
-                let cover = AnyView::from(view);
-                target.update(cx, |owner, cx| owner.set_cover(Some(cover), cx));
-            }
-        });
-        Cover {
-            key,
-            owner,
-            view,
-            _events: [opens, loaded],
-        }
+        };
+        Cover::new(conn, key, agent, entry, owner, heard, window, cx)
     }
 
-    /// 盖的是不是终端 `key`、盖在 `owner` 上。
-    pub(super) fn covers(&self, key: &(TermId, u64), owner: &Entity<TerminalView>) -> bool {
-        self.key == *key && self.owner.entity_id() == owner.entity_id()
-    }
-
-    pub(super) fn view(&self) -> &Entity<ChatView> {
-        &self.view
-    }
-
-    /// 盖的是不是 `owner`。
-    pub(super) fn over(&self, owner: &Entity<TerminalView>) -> bool {
-        self.owner.entity_id() == owner.entity_id()
-    }
-
-    /// 对话里放大着的图收起来；没有放大着的是 false。
-    pub(super) fn close_zoom(&self, cx: &mut App) -> bool {
-        self.view.update(cx, |view, cx| view.close_zoom(cx))
-    }
-
-    /// 揭掉：画面露出来。
-    pub(super) fn lift(self, cx: &mut App) {
-        self.owner.update(cx, |owner, cx| owner.set_cover(None, cx));
-    }
-}
-
-impl TermOverview {
     /// 列表里的终端都勾上、并排查看（界面测试用）。
     #[cfg(test)]
     pub(crate) fn split_listed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -161,7 +108,7 @@ impl TermOverview {
         self.covers = keep;
         for (key, agent, conn, entry, owner) in want {
             if !self.covers.iter().any(|cover| cover.covers(&key, &owner)) {
-                let cover = Cover::new(conn, key, agent, entry, owner, window, cx);
+                let cover = Self::cover(conn, key, agent, entry, owner, window, cx);
                 self.covers.push(cover);
             }
         }

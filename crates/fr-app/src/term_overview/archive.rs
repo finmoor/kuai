@@ -111,7 +111,7 @@ pub(super) struct ArchivePeek {
     /// 存下的终端画面
     view: Entity<TerminalView>,
     /// 选的是看对话、全屏的 AI 程序（存下的只有最后一屏）：盖上它自己存的对话（见 [`super::cover`]）
-    pub(super) cover: Option<super::cover::Cover>,
+    pub(super) cover: Option<Cover>,
 }
 
 /// 归档 `id` 当终端编号（读它的对话、记它选的展示用）。
@@ -1025,11 +1025,11 @@ impl TermOverview {
         owner: Entity<TerminalView>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<super::cover::Cover> {
+    ) -> Option<Cover> {
         let term = archive_term(machine, &info.id);
         let agent = info.transcript(self.wants_talk(&term, info.chat_first(), cx))?;
         let conn = self.board.read(cx).archive_conn(machine)?;
-        Some(super::cover::Cover::new(
+        Some(Self::cover(
             conn,
             (term, 0),
             agent,

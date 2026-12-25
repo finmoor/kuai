@@ -461,6 +461,8 @@ struct Probe {
     peer: Arc<Peer>,
     child: std::process::Child,
     ponged: Arc<AtomicBool>,
+    /// 认画面时要不要颜色：不要的，样本里录着的也不给
+    colors: bool,
     needs: String,
     /// 给它放数据的临时目录：装着的那份正在用的不碰
     data: PathBuf,
@@ -532,6 +534,7 @@ impl Probe {
             peer,
             child,
             ponged,
+            colors: manifest.colors(),
             needs,
             data,
         })
@@ -589,7 +592,7 @@ impl Probe {
                     continue;
                 }
             };
-            let screen = match serde_json::from_value::<Screen>(sample["screen"].clone()) {
+            let mut screen = match serde_json::from_value::<Screen>(sample["screen"].clone()) {
                 Ok(screen) => screen,
                 Err(err) => {
                     wrong.push((
@@ -599,6 +602,9 @@ impl Probe {
                     continue;
                 }
             };
+            if !self.colors {
+                (screen.lines.iter_mut()).for_each(|line| line.style.clear());
+            }
             let Ok(expected) = serde_json::from_value::<View>(sample["view"].clone()) else {
                 wrong.push((name.clone(), tr("未写明期望的结果（view）").to_string()));
                 continue;

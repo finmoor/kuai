@@ -123,6 +123,8 @@ impl EventListener for Events {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shot {
     pub rows: Vec<Row>,
+    /// 每一行头一个看得见的字的样子（SGR 的参数），没有特别样子的是空的
+    pub styles: Vec<String>,
     /// 光标在第几行、第几格（从 0 起）
     pub cursor: (u16, u16),
     pub shown: bool,
@@ -143,6 +145,19 @@ pub struct Screen {
     size: Size,
     /// 程序自己设的标题（OSC 0、2）
     title: Option<String>,
+    /// 见 [`Screen::take_asked`]
+    asked: Option<(usize, usize)>,
+}
+
+/// 终端答的光标位置（`CSI 行 ; 列 R`）：第几行、第几列，从 0 起。
+pub fn cursor_report(bytes: &[u8]) -> Option<(usize, usize)> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let (row, col) = text
+        .strip_prefix("\x1b[")?
+        .strip_suffix('R')?
+        .split_once(';')?;
+    let at = |text: &str| text.parse::<usize>().ok()?.checked_sub(1);
+    Some((at(row)?, at(col)?))
 }
 
 /// 输出里仿真库不管的几样（[`Screen::take_said`]）。
@@ -170,6 +185,7 @@ impl Screen {
             tail: Tail::default(),
             size,
             title: None,
+            asked: None,
         }
     }
 
@@ -195,6 +211,44 @@ impl Screen {
         std::mem::take(&mut self.tail.said)
     }
 
+    /// 上次取过以后程序问过光标在哪（`CSI 6n`）：在第几行、第几列，从 0 起。问完又挪过的不算。
+    pub fn take_asked(&mut self) -> Option<(usize, usize)> {
+        let at = self.term.grid().cursor.point;
+        (self.asked.take()).filter(|asked| *asked == (at.line.0.max(0) as usize, at.column.0))
+    }
+
+    /// 主屏的内容上下挪，让光标停在第 `row` 行（从 0 起）。往下挪时顶上补往回翻的记录，不够的是空行；往上
+    /// 挪时顶上的进记录。在备用屏里、底下有字要挤掉的不动，返回 false。
+    pub fn place(&mut self, row: usize) -> bool {
+        let (lines, cols) = (self.term.screen_lines(), self.term.columns());
+        if row >= lines || self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return false;
+        }
+        let all = Line(0)..Line(lines as i32);
+        let grid = self.term.grid_mut();
+        let now = grid.cursor.point.line.0.max(0) as usize;
+        if row < now {
+            let up = now - row;
+            grid.scroll_up(&all, up);
+            grid.cursor.point.line -= up;
+            grid.saved_cursor.point.line = (grid.saved_cursor.point.line - up).max(Line(0));
+            return true;
+        }
+        let down = row - now;
+        if !(lines - down..lines).all(|line| grid[Line(line as i32)].is_clear()) {
+            return false;
+        }
+        // 加高时仿真器从记录里拉下来补在顶上，光标跟着往下；再改回去只裁掉底下的空行
+        let pulled = down.min(grid.history_size());
+        grid.resize(false, lines + pulled, cols);
+        grid.resize(false, lines, cols);
+        if down > pulled {
+            grid.scroll_down(&all, down - pulled);
+            grid.cursor.point.line += down - pulled;
+        }
+        true
+    }
+
     /// 程序开了「同步刷新」又迟迟不结束时，到时间就把攒着的画出来。隔一会儿调用一次。
     pub fn flush_sync(&mut self) {
         let due = self
@@ -212,7 +266,10 @@ impl Screen {
         let mut reply = Vec::new();
         for event in events {
             match event {
-                Event::PtyWrite(text) => reply.extend_from_slice(text.as_bytes()),
+                Event::PtyWrite(text) => {
+                    self.asked = cursor_report(text.as_bytes()).or(self.asked);
+                    reply.extend_from_slice(text.as_bytes());
+                }
                 Event::TextAreaSizeRequest(format) => {
                     let size = WindowSize {
                         num_lines: self.size.rows,
@@ -564,6 +621,7 @@ impl Screen {
         let at = self.term.grid().cursor.point;
         Some(Shot {
             rows,
+            styles: self.styles(),
             cursor: (at.line.0.max(0) as u16, at.column.0 as u16),
             shown,
             alt: mode.contains(TermMode::ALT_SCREEN),
@@ -573,6 +631,20 @@ impl Screen {
             size: self.size,
             title: self.title.clone().unwrap_or_default(),
         })
+    }
+
+    /// 屏幕上每一行头一个看得见的字的样子。
+    fn styles(&self) -> Vec<String> {
+        let grid = self.term.grid();
+        (0..grid.screen_lines() as i32)
+            .map(|line| {
+                let row = &grid[Line(line)];
+                let first = (0..grid.columns())
+                    .map(|col| &row[Column(col)])
+                    .find(|cell| !cell.c.is_whitespace());
+                first.map_or(String::new(), |cell| sgr(&Style::of(cell)))
+            })
+            .collect()
     }
 
     /// 屏幕上面滚出去的最后 `count` 行（认画面补全比屏幕高的提问用）。没有那么多行、在备用屏里的是空的。
@@ -831,7 +903,14 @@ impl Pen {
 
 /// 整个重设一遍样式：先清掉，再把有的都加上。
 fn write_sgr(out: &mut Vec<u8>, style: &Style) {
-    let mut codes = String::from("\x1b[0");
+    let codes = sgr(style);
+    let apart = if codes.is_empty() { "" } else { ";" };
+    out.extend_from_slice(format!("\x1b[0{apart}{codes}m").as_bytes());
+}
+
+/// 一个样式的 SGR 参数，用分号隔开；默认的样子是空的。
+fn sgr(style: &Style) -> String {
+    let mut codes = String::new();
     let flags = style.flags;
     for (flag, code) in [
         (Flags::BOLD, ";1"),
@@ -857,8 +936,7 @@ fn write_sgr(out: &mut Vec<u8>, style: &Style) {
         Some(Color::Indexed(index)) => codes.push_str(&format!(";58;5;{index}")),
         _ => {}
     }
-    codes.push('m');
-    out.extend_from_slice(codes.as_bytes());
+    codes.trim_start_matches(';').to_string()
 }
 
 /// 前景或背景色的 SGR 参数。默认色不用写（开头的 0 已经清成默认了）。
@@ -1347,6 +1425,21 @@ mod tests {
         assert_eq!(screen.last_text(), text);
         let (typed, at) = screen.cursor_line().unwrap();
         assert_eq!(typed.len(), at, "光标按格子里的字算");
+    }
+
+    #[test]
+    fn 认画面用的一屏_行首的颜色_制表符当空格() {
+        let mut screen = Screen::new(Size::new(40, 6));
+        screen.advance(
+            b"plain\r\n  \x1b[1;38;2;40;184;148m> one\x1b[0m two\r\n\x1b[7;31mx\x1b[0m\r\na\tb",
+        );
+        let shot = screen.shot().unwrap();
+        assert_eq!(
+            shot.styles,
+            ["", "1;38;2;40;184;148", "7;31", "", "", ""],
+            "看头一个看得见的字"
+        );
+        assert_eq!(shot.rows[3].text, "a       b");
     }
 
     #[test]
@@ -1913,6 +2006,50 @@ mod tests {
         assert_eq!(reply, b"\x1b[1;3R");
         // 问终端型号
         assert!(!screen.advance(b"\x1b[c").is_empty());
+    }
+
+    #[test]
+    fn 把内容上下挪到光标在某一行() {
+        let size = Size::new(20, 6);
+        let filled = |lines: std::ops::Range<usize>, size| {
+            let mut screen = Screen::new(size);
+            for line in lines {
+                screen.advance(format!("{line}\r\n").as_bytes());
+            }
+            screen.advance(b"$ ");
+            screen
+        };
+        // 往上：顶上两行进记录；再挪回来，记录里的拉下来，和原来一样
+        let original = filled(0..9, size);
+        let mut moved = filled(0..9, size);
+        assert!(moved.place(3));
+        assert_eq!(
+            [0, 2, 3, 4].map(|line| moved.line_text(line)),
+            ["6", "8", "$", ""]
+        );
+        moved.advance(b"x");
+        assert_eq!(moved.line_text(3), "$ x");
+        moved.advance(b"\x08 \x08");
+        assert!(moved.place(5));
+        assert_same(&original, &moved, "挪回来");
+
+        // 记录不够：顶上是空行
+        let mut short = filled(0..2, size);
+        assert!(short.place(4));
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5].map(|line| short.line_text(line)),
+            ["", "", "0", "1", "$", ""]
+        );
+        // 底下有字、超出屏幕、备用屏里：不动
+        let mut full = filled(0..2, size);
+        full.advance(b"\x1b[6;1Hend\x1b[3;3H");
+        assert!(!full.place(4) && !full.place(6));
+        assert_eq!(
+            (full.line_text(0), full.line_text(5)),
+            ("0".into(), "end".into())
+        );
+        full.advance(b"\x1b[?1049h");
+        assert!(!full.place(3));
     }
 
     #[test]

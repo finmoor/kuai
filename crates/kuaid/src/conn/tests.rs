@@ -353,7 +353,7 @@ fn 画面_送字_按键() {
     client.call("term.send", send);
     assert_eq!(
         std::mem::take(&mut *fake.written.locked()),
-        b"\x1b[200~a\nb\x1b[201~\r"
+        b"\x1b[200~a\rb\x1b[201~\r"
     );
     // 按键：方向键照应用模式发
     let keys = json!({ "term": term, "keys": ["Up", "Ctrl+C", "Enter"] });
@@ -542,6 +542,12 @@ fn 主机的密码_存_问_清除_登录方式改了_主机删了就不留() {
     let ask = json!({ "host": "s2", "secret": "口令" });
     assert_eq!(client.call("host.secret.set", ask)["status"], "usable");
     assert_eq!(kept("s2").as_deref(), Some("口令"));
+    // 点「显示」读得出来；引用的不给，里面是取自哪里
+    let show = |client: &mut Client, host: &str| {
+        client.call("host.secret.show", json!({ "host": host }))["secret"].clone()
+    };
+    assert_eq!(show(&mut client, "s1"), "pw");
+    assert_eq!(show(&mut client, "s2"), "口令");
     // 空的、名单里没有的主机
     let empty = json!({ "host": "s1", "secret": "" });
     assert_eq!(
@@ -552,6 +558,7 @@ fn 主机的密码_存_问_清除_登录方式改了_主机删了就不留() {
         "host.secret.set",
         "host.secret.delete",
         "host.secret.status",
+        "host.secret.show",
     ] {
         let nowhere = json!({ "host": "nope", "secret": "x" });
         assert_eq!(
@@ -568,6 +575,10 @@ fn 主机的密码_存_问_清除_登录方式改了_主机删了就不留() {
     assert_eq!(status(&mut client, "s1"), "usable");
     client.call("state.apply", set(server("s1", "u@elsewhere", true)));
     assert_eq!(status(&mut client, "s1"), "absent");
+    assert_eq!(
+        refused(&mut client, "host.secret.show", json!({ "host": "s1" })),
+        ErrorCode::NotFound
+    );
     assert_eq!(kept("s1"), None);
     // 私钥口令：改地址照用，换了私钥文件不留
     client.call("state.apply", set(server("s2", "u@elsewhere", false)));
@@ -1380,6 +1391,11 @@ fn ssh_会话_连到哪一步_怎么断的() {
     assert_eq!(client.call("state.apply", put)["hosts"][0]["id"], "web");
     let saved = client.call("ssh.secret.set", json!({ "host": "web", "secret": "pw" }));
     assert_eq!(saved["items"], json!(["web"]));
+    let shown = client.call("ssh.secret.show", json!({ "host": "web" }));
+    assert_eq!(shown, json!({ "secret": "pw" }));
+    client.send("ssh.secret.show", json!({ "host": "gone" }), &[]);
+    let refused = client.next().0.error.expect("应该不行");
+    assert_eq!(refused.code, ErrorCode::NotFound);
 
     // 没有这台主机：开不了
     let open =

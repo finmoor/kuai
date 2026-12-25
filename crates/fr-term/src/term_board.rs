@@ -322,11 +322,6 @@ pub fn need_words(row: &Row) -> &'static str {
     }
 }
 
-/// 这个终端连着的对话（休眠了的不算：程序不在了）。连着的，状态、在等什么照它报的。
-fn talk_of(info: &TermInfo) -> Option<&fr_core::agent::Brief> {
-    info.talk.as_ref().filter(|_| info.slept.is_none())
-}
-
 /// 一台主机的会话里属于仓库 `entry` 的（SSH 终端不算），带上在这个仓库里的序号。按会话的名字认，
 /// 见 [`TermBoard::terms_of`]。
 fn in_repo<'a>(
@@ -955,7 +950,7 @@ impl TermBoard {
                     _ => Duration::MAX,
                 };
                 let seen = self.seen.get(&id).copied();
-                let state = match (online, talk_of(&item.info), item.info.hook) {
+                let state = match (online, item.info.talking(), item.info.hook) {
                     (false, ..) => TermState::Unknown,
                     (true, Some(brief), _) => chat_state(brief, item.last_work, seen),
                     (true, None, Some(hook)) => hook_state(hook, item.last_work, seen),
@@ -1365,10 +1360,12 @@ impl TermBoard {
             born: listed.born,
             programs: listed.info.programs.clone(),
             task,
-            talk: talk_of(&listed.info).cloned(),
+            talk: listed.info.talking().cloned(),
             chat_first: (listed.info.start.as_ref()).is_some_and(|start| start.chat),
             // 连着的对话在等，终端里的程序的钩子报着等确认
-            asking: talk_of(&listed.info)
+            asking: listed
+                .info
+                .talking()
                 .is_some_and(|brief| brief.status == fr_core::agent::Status::Waiting)
                 || listed.info.hook == Some(fr_core::protocol::HookState::Asking),
             reply: listed.info.reply.clone(),
@@ -1411,7 +1408,7 @@ impl TermBoard {
     pub(crate) fn program_of(&self, id: &TermId) -> &'static str {
         (self.lists.get(&id.machine))
             .and_then(|list| list.iter().find(|listed| listed.info.term == id.term))
-            .and_then(|listed| talk_of(&listed.info))
+            .and_then(|listed| listed.info.talking())
             .map_or("", |talk| talk.agent.spec().id)
     }
 

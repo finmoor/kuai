@@ -1,0 +1,105 @@
+{
+  "about": "50 列、20 行：框放不下，上边写着 ↑ 7 more，看得见的是末尾几行",
+  "screen": {
+    "rev": 8,
+    "cols": 50,
+    "rows": 20,
+    "alt": true,
+    "title": "✳ Claude Code",
+    "cursor": {
+      "row": 17,
+      "col": 48,
+      "shown": false
+    },
+    "modes": {
+      "paste": true,
+      "mouse": true,
+      "app_cursor": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": " ▐▛███▛█   Claude Code v2.1.358"
+      },
+      {
+        "text": "▝▜██████▀  Haiku 5.5 · API Usage Billing"
+      },
+      {
+        "text": " ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\sample\\s\\0000…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ 只回答：好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 好"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Churned for 0s · done 7:14 PM"
+      },
+      {
+        "text": "                              ◐ medium · /effort"
+      },
+      {
+        "text": "─── ↑ 7 more ─────────────────────────────────────"
+      },
+      {
+        "text": "  这是一段很长的话，看它在小窗口里认不认得出来，"
+      },
+      {
+        "text": "  这是一段很长的话，看它在小窗口里认不认得出来，"
+      },
+      {
+        "text": "  这是一段很长的话，看它在小窗口里认不认得出来，"
+      },
+      {
+        "text": "  这是一段很长的话，看它在小窗口里认不认得出来，"
+      },
+      {
+        "text": "  这是一段很长的话，看它在小窗口里认不认得出来，"
+      },
+      {
+        "text": "──────────────────────────────────────────────────"
+      },
+      {
+        "text": "  ⏸ plan mode on (shift+tab to cycle)"
+      }
+    ]
+  },
+  "view": {
+    "noise": [
+      [
+        0,
+        11
+      ]
+    ],
+    "screen": "input",
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "partial",
+      "text": "这是一段很长的话，看它在小窗口里认不认得出来，\n这是一段很长的话，看它在小窗口里认不认得出来，\n这是一段很长的话，看它在小窗口里认不认得出来，\n这是一段很长的话，看它在小窗口里认不认得出来，\n这是一段很长的话，看它在小窗口里认不认得出来，"
+    },
+    "ask": {
+      "state": "none",
+      "complete": false
+    },
+    "status": {
+      "model": "Haiku 5.5",
+      "mode": "plan"
+    }
+  }
+}
