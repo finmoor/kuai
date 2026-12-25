@@ -1213,20 +1213,23 @@ impl Store {
             }
             Op::SetSync { class, machine, on } => {
                 let replica = &mut self.replica;
-                let switches = match machine.trim() {
-                    "" => &mut replica.classes,
-                    machine => &mut replica.members.entry(machine.into()).or_default().switches,
+                let (switches, start) = match machine.trim() {
+                    "" => (&mut replica.classes, class.starts_on()),
+                    machine => {
+                        let member = replica.members.entry(machine.into()).or_default();
+                        (&mut member.switches, true)
+                    }
                 };
                 match switches.get_mut(class.id()) {
                     Some(switch) => switch.off = !*on,
-                    // 本来就开着
-                    None if *on => {}
+                    // 本来就是这样
+                    None if *on == start => {}
                     None => {
-                        let off = crate::replica::Switch {
-                            off: true,
+                        let switch = crate::replica::Switch {
+                            off: !*on,
                             ..Default::default()
                         };
-                        switches.insert(class.id().into(), off);
+                        switches.insert(class.id().into(), switch);
                     }
                 }
             }
