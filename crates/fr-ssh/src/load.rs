@@ -472,11 +472,15 @@ pub fn processes(info: Option<&InfoView>, by: By, wide: bool, cx: &App) -> Div {
         },
         None => vec![None; 5],
     };
-    let width = px(if wide { 76. } else { 58. });
-    let cell = |text: SharedString, on: bool| {
+    // 窄窗口里两列并排，数字几列只占够用的宽，留给名称
+    let (pid_width, cpu_width, mem_width) = match wide {
+        true => (52., 54., 68.),
+        false => (0., 54., 62.),
+    };
+    let cell = |width: f32, text: SharedString, on: bool| {
         div()
             .flex_none()
-            .w(width)
+            .w(ui::text_px(width))
             .whitespace_nowrap()
             .text_right()
             .when(on, |cell| cell.text_color(fg))
@@ -484,7 +488,7 @@ pub fn processes(info: Option<&InfoView>, by: By, wide: bool, cx: &App) -> Div {
     };
     let line = || {
         h_flex()
-            .gap(px(if wide { 12. } else { 8. }))
+            .gap(px(if wide { 10. } else { 8. }))
             .text_color(muted)
     };
     let head = wide.then(|| {
@@ -493,9 +497,9 @@ pub fn processes(info: Option<&InfoView>, by: By, wide: bool, cx: &App) -> Div {
             .h(px(27.))
             .text_size(ui::text_px(12.))
             .child(div().flex_1().min_w_0().truncate().child(tr("名称")))
-            .child(cell("PID".into(), false))
-            .child(cell("CPU".into(), false))
-            .child(cell(tr("内存").into(), false))
+            .child(cell(pid_width, "PID".into(), false))
+            .child(cell(cpu_width, "CPU".into(), false))
+            .child(cell(mem_width, tr("内存").into(), false))
     });
     v_flex()
         .mt(px(4.))
@@ -517,9 +521,9 @@ pub fn processes(info: Option<&InfoView>, by: By, wide: bool, cx: &App) -> Div {
                         .flex_1()
                         .text_color(fg),
                 )
-                .when(wide, |line| line.child(cell(pid.into(), false)))
-                .child(cell(text(|row| &row.cpu), by == By::Cpu))
-                .child(cell(text(|row| &row.mem), by == By::Mem))
+                .when(wide, |line| line.child(cell(pid_width, pid.into(), false)))
+                .child(cell(cpu_width, text(|row| &row.cpu), by == By::Cpu))
+                .child(cell(mem_width, text(|row| &row.mem), by == By::Mem))
         }))
 }
 
