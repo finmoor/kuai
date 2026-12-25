@@ -4,8 +4,9 @@
 # kuaid 单独编一份（windows 上编：要出 kuaid.exe），Windows、Linux 两个包都用这一份
 # （两个平台的包里要带一模一样的 kuaid，见 tools/package-linux.sh）。两个打包任务不等它：先编界面程序，
 # 编完再等 kuaid 传上来（见「等 kuaid」），三份同时编，安卓版也同时编。都打好了才建 Release，不会出现只有一半附件的版本。
-# 不重跑测试：发版的提交推 main 时 CI 已经在两个平台上测过（ci.yml），这里等那次 CI 跑完，没过就不
-# 发布；标签可以推 main 以后马上打，CI 和打包同时跑。
+# 不重跑测试：发版的提交推 main（修复旧版的推 release/ 分支）时 CI 已经在两个平台上测过（ci.yml），这里等那次 CI
+# 跑完，没过就不发布；标签可以推分支以后马上打，CI 和打包同时跑。
+# 标签带后缀的（v2.25.0-preview.3）是预览版：标成 Pre-release，只有选了「预览版」通道的 Kuai 收得到。
 # 手动运行（workflow_dispatch）只编、只打包，不等 CI、不建 Release（即使选的是标签）：改了这个文件、打包脚本以后先这样试一遍。
 # 发布说明取自 CHANGELOG.md 里这个版本的那一节。GitHub 会给附件算 SHA-256（API 的 assets[].digest），
 # Kuai 升级时拿它核对下载的文件，所以不另传校验文件。
@@ -26,7 +27,7 @@ env:
   KUAI_RELEASE: "1"
 
 jobs:
-  # 等这个提交在 CI 里的那次运行（推 main 时触发的）跑完：过了才发布；只在推标签时运行
+  # 等这个提交在 CI 里的那次运行（推分支时触发的）跑完：过了才发布；只在推标签时运行
   ci:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -38,7 +39,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for i in $(seq 1 80); do
-            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&per_page=1" \
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
               --jq '.workflow_runs[0] // {} | "\(.status // "none") \(.conclusion // "")"')
             echo "CI：$run"
             case "$run" in
@@ -47,7 +48,7 @@ jobs:
             esac
             sleep 30
           done
-          echo "等了 40 分钟，这个提交的 CI 还没跑完（提交推到 main 了吗；CI 只认 main 上的 push 运行）"
+          echo "等了 40 分钟，这个提交的 CI 还没跑完（提交推到 main 或 release/ 分支了吗）"
           exit 1
 
   kuaid:
@@ -301,9 +302,11 @@ jobs:
     env:
       TAG: ${{ github.ref_name }}
     steps:
+      # 预览版的说明要和上一个预览版的标签比
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/download-artifact@v4
         with:
@@ -335,4 +338,5 @@ jobs:
             if (-not $file) { throw "缺 $_" }
             $file.FullName
           }
-          gh release create $env:TAG @files --title "Kuai $env:TAG" --notes-file notes.md --verify-tag
+          $flags = $env:TAG.Contains('-') ? @('--prerelease') : @()
+          gh release create $env:TAG @files @flags --title "Kuai $env:TAG" --notes-file notes.md --verify-tag

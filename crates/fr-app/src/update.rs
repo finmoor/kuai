@@ -5,7 +5,8 @@
 //! 单独发的安卓版，就翻最近的发布取版本号最大的，见 [`fetch_latest`]），比自己新就在标题栏上提示
 //! （没问成的过一会儿再试，见 [`wait_before_next`]；再次启动时也问，见
 //! [`Updater::window_shown`]）
-//! （`update_view.rs`）。问到的版本不死守：点「升级」时先重新问一遍，下的是那时最新的；下好了
+//! （`update_view.rs`）。设置里选了预览通道的，标成 Pre-release 的预览版（`2.25.0-preview.3`）也算；换回
+//! 正式通道不降级，等版本号更大的正式版（[`Updater::channel_changed`]）。问到的版本不死守：点「升级」时先重新问一遍，下的是那时最新的；下好了
 //! 没重启时照样问，又出了更新的就丢掉下好的、提示更新的（见 [`after_check`]）。
 //! 点「升级」才下载，下到 `%LOCALAPPDATA%\kuai\update\`（Linux 上是
 //! `~/.cache/kuai/update/`）里这一份 Kuai 自己的子目录（装法、装在哪不一样的各用各的，见
@@ -44,6 +45,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_ui::app_state::AppState;
+use fr_ui::settings::UpdateChannel;
 use futures::channel::oneshot;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -370,8 +372,9 @@ impl Updater {
         cx.notify();
         // 问到的新版本已经下好了（.deb 的启动时不装，重开 Kuai 以后接着用它）：对的是 GitHub 这次
         // 给的校验值，不是暂存目录里记的
+        let channel = self.channel(cx);
         let task = cx.background_executor().spawn(async move {
-            let release = fetch_latest()?;
+            let release = fetch_latest(channel)?;
             let staged = release
                 .as_ref()
                 .is_some_and(|r| r.version > current_version() && staged_matches(r));
@@ -419,6 +422,26 @@ impl Updater {
         }));
     }
 
+    fn channel(&self, cx: &App) -> UpdateChannel {
+        self.app.read(cx).settings.update_channel
+    }
+
+    /// 设置里换了更新通道：照原来的通道找到的不再提，下好的也删掉（不然下次启动照样换上），马上照新的问一遍。
+    /// .deb 正在装、已经装好的不动。
+    pub fn channel_changed(&mut self, cx: &mut Context<Self>) {
+        if self.installing || self.installed {
+            return;
+        }
+        self.cancel(cx);
+        if matches!(self.stage, Stage::Ready(_)) {
+            discard_staged();
+        }
+        self.stage = Stage::Idle;
+        // 正在问的那次照的是原来的通道
+        (self._work, self._refetch, self.checking) = (None, None, false);
+        self.check(true, cx);
+    }
+
     /// 「跳过这一版」：标题栏上不再提示它，有更新的版本再提示；关于页里照样能升级。
     pub fn skip(&mut self, cx: &mut Context<Self>) {
         if let Stage::Available(release) = &self.stage {
@@ -452,9 +475,10 @@ impl Updater {
     fn refetch_then_download(&mut self, cx: &mut Context<Self>) {
         self.checking = true;
         cx.notify();
+        let channel = self.channel(cx);
         let task = cx
             .background_executor()
-            .spawn(async move { fetch_latest() });
+            .spawn(async move { fetch_latest(channel) });
         self._refetch = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -860,19 +884,22 @@ fn agent(body_timeout: Duration) -> ureq::Agent {
         .into()
 }
 
-/// GitHub 上最新的正式版本。还没发过版（404）、没有 Windows 的发布包，都当作没有。
-fn fetch_latest() -> Result<Option<Release>> {
+/// GitHub 上这条通道最新的版本。还没发过版（404）、没有 Windows 的发布包，都当作没有。
+fn fetch_latest(channel: UpdateChannel) -> Result<Option<Release>> {
     let kind = kind();
-    let Some(latest) = get_json::<GhRelease>("releases/latest")? else {
-        return Ok(None);
-    };
-    if let Some(release) = parse_release(latest, kind) {
-        return Ok(Some(release));
+    // GitHub 的「最新」不算预览版
+    if channel == UpdateChannel::Stable {
+        let Some(latest) = get_json::<GhRelease>("releases/latest")? else {
+            return Ok(None);
+        };
+        if let Some(release) = parse_release(latest, kind, channel) {
+            return Ok(Some(release));
+        }
     }
     // GitHub 认的「最新」是最后发布的那一个，不看是不是电脑版：2.9.0 发完以后单独发的
     // android-v0.1.0 一度就是「最新」，那时问到的都当成没有新版本。翻最近的几十个发布取版本号最大的
     let list = get_json::<Vec<GhRelease>>("releases?per_page=30")?.unwrap_or_default();
-    Ok(newest(list, kind))
+    Ok(newest(list, kind, channel))
 }
 
 /// 问 `https://api.github.com/repos/<REPO>/<path>`，解析成 JSON。404 是 None。
@@ -894,20 +921,23 @@ fn get_json<T: serde::de::DeserializeOwned>(path: &str) -> Result<Option<T>> {
     Ok(Some(value))
 }
 
-/// 一串发布里这份 Kuai 能用的、版本号最大的（按语义化版本比，2.10.0 比 2.9.0 新）。
-fn newest(releases: Vec<GhRelease>, kind: Kind) -> Option<Release> {
+/// 一串发布里这份 Kuai 能用的、版本号最大的（按语义化版本比，2.10.0 比 2.9.0 新，2.25.0 比 2.25.0-preview.3
+/// 新）。
+fn newest(releases: Vec<GhRelease>, kind: Kind, channel: UpdateChannel) -> Option<Release> {
     releases
         .into_iter()
-        .filter_map(|release| parse_release(release, kind))
+        .filter_map(|release| parse_release(release, kind, channel))
         .max_by(|a, b| a.version.cmp(&b.version))
 }
 
-/// 认出版本号和要下的附件：安装版要安装程序（没有就退回 zip，照解压版的办法换），解压版要 zip。
-fn parse_release(mut release: GhRelease, kind: Kind) -> Option<Release> {
-    if release.draft || release.prerelease {
+/// 认出版本号和要下的附件：安装版要安装程序（没有就退回 zip，照解压版的办法换），解压版要 zip。预览版只有预览通道
+/// 要；版本号写着预览、发布时漏标了的也不给正式通道。
+fn parse_release(mut release: GhRelease, kind: Kind, channel: UpdateChannel) -> Option<Release> {
+    let version = Version::parse(release.tag_name.trim_start_matches('v')).ok()?;
+    let preview = release.prerelease || !version.pre.is_empty();
+    if release.draft || preview && channel == UpdateChannel::Stable {
         return None;
     }
-    let version = Version::parse(release.tag_name.trim_start_matches('v')).ok()?;
     let find = |want: fn(&str) -> bool| release.assets.iter().position(|a| want(&a.name));
     let index = match kind {
         Kind::Installed => find(is_setup).or_else(|| find(is_package)),
@@ -1880,11 +1910,13 @@ mod tests {
         EXE, GhAsset, GhRelease, KEPT_PREFIX, Kind, PACKAGE_SUFFIX, READY_MARK, SETUP_EXE, Swap,
         Version, common_top, extract, install_tag, stage_single, swap_in, verify_staged, writable,
     };
-    use super::{parse_release, plain};
+    use super::{UpdateChannel, parse_release, plain};
     use std::fs::{self, File};
     use std::io::Write as _;
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
+
+    const STABLE: UpdateChannel = UpdateChannel::Stable;
 
     fn gh(tag: &str, assets: &[(&str, Option<&str>)]) -> GhRelease {
         GhRelease {
@@ -1930,6 +1962,7 @@ mod tests {
                 &[("notes.txt", None), (&name, Some("sha256:ABCD"))],
             ),
             Kind::Portable,
+            STABLE,
         )
         .unwrap();
         assert_eq!(release.version, Version::new(1, 8, 0));
@@ -1955,18 +1988,18 @@ mod tests {
                 ],
             )
         };
-        let installed = parse_release(both(), Kind::Installed).unwrap();
+        let installed = parse_release(both(), Kind::Installed, STABLE).unwrap();
         assert_eq!(installed.asset.name, "kuai-1.8.0-windows-x64-setup.exe");
         assert_eq!(installed.asset.sha256.as_deref(), Some("bb"));
-        let portable = parse_release(both(), Kind::Portable).unwrap();
+        let portable = parse_release(both(), Kind::Portable, STABLE).unwrap();
         assert_eq!(portable.asset.name, zip);
         // 安装版遇到只有 zip 的版本：退回 zip
         let zip_only = gh("v1.8.0", &[(&zip, None)]);
-        let fallback = parse_release(zip_only, Kind::Installed).unwrap();
+        let fallback = parse_release(zip_only, Kind::Installed, STABLE).unwrap();
         assert_eq!(fallback.asset.name, zip);
         // 解压版遇到只有安装程序的版本：当作没有
         let setup_only = gh("v1.8.0", &[("kuai-1.8.0-windows-x64-setup.exe", None)]);
-        assert!(parse_release(setup_only, Kind::Portable).is_none());
+        assert!(parse_release(setup_only, Kind::Portable, STABLE).is_none());
     }
 
     /// 带着这个平台发布包的版本
@@ -2003,7 +2036,7 @@ mod tests {
         assert!(version("2.10.1") > version("2.10.0"));
         assert!(version("10.0.0") > version("9.99.99"));
         assert!(version("2.9.10") > version("2.9.9"));
-        let parsed = parse_release(desktop("2.10.0"), Kind::Portable).unwrap();
+        let parsed = parse_release(desktop("2.10.0"), Kind::Portable, STABLE).unwrap();
         assert_eq!(parsed.version, Version::new(2, 10, 0));
     }
 
@@ -2016,7 +2049,7 @@ mod tests {
             desktop("2.7.0"),
             gh("android-v0.1.0", &[("kuai-android-0.1.0.apk", None)]),
         ];
-        let best = newest(list, Kind::Portable).unwrap();
+        let best = newest(list, Kind::Portable, STABLE).unwrap();
         assert_eq!(best.version, Version::new(2, 10, 0));
         // 安卓版的、预发布的、草稿都不算
         let mut pre = desktop("2.11.0");
@@ -2024,9 +2057,51 @@ mod tests {
         let mut draft = desktop("2.12.0");
         draft.draft = true;
         let android = gh("android-v9.0.0", &[("kuai-android-9.0.0.apk", None)]);
-        let best = newest(vec![pre, draft, android, desktop("2.10.1")], Kind::Portable);
+        let best = newest(
+            vec![pre, draft, android, desktop("2.10.1")],
+            Kind::Portable,
+            STABLE,
+        );
         assert_eq!(best.unwrap().version, Version::new(2, 10, 1));
-        assert!(newest(Vec::new(), Kind::Portable).is_none());
+        assert!(newest(Vec::new(), Kind::Portable, STABLE).is_none());
+    }
+
+    #[test]
+    fn 预览版只给预览通道_正式版出来了两条通道都给() {
+        let preview = |version: &str| {
+            let mut release = desktop(version);
+            release.prerelease = true;
+            release
+        };
+        let pick = |list: Vec<GhRelease>, channel| {
+            newest(list, Kind::Portable, channel).map(|release| release.version.to_string())
+        };
+        let before = || {
+            vec![
+                preview("2.25.0-preview.10"),
+                preview("2.25.0-preview.9"),
+                desktop("2.24.1"),
+            ]
+        };
+        let got = |channel| pick(before(), channel);
+        assert_eq!(got(STABLE).as_deref(), Some("2.24.1"));
+        assert_eq!(
+            got(UpdateChannel::Preview).as_deref(),
+            Some("2.25.0-preview.10")
+        );
+        let after = || {
+            let mut list = before();
+            list.push(desktop("2.25.0"));
+            list
+        };
+        assert_eq!(pick(after(), STABLE).as_deref(), Some("2.25.0"));
+        assert_eq!(
+            pick(after(), UpdateChannel::Preview).as_deref(),
+            Some("2.25.0")
+        );
+        // 漏标了 Pre-release 的预览版，正式通道也不要
+        let unmarked = vec![desktop("2.25.0-preview.11"), desktop("2.24.1")];
+        assert_eq!(pick(unmarked, STABLE).as_deref(), Some("2.24.1"));
     }
 
     #[test]
@@ -2104,19 +2179,19 @@ mod tests {
             ("kuai-1.8.0-windows-x64.zip", None),
             ("kuai-1.8.0-linux-x64.tar.gz", None),
         ];
-        let release = parse_release(gh("v1.8.0", &assets), Kind::Portable).unwrap();
+        let release = parse_release(gh("v1.8.0", &assets), Kind::Portable, STABLE).unwrap();
         assert_eq!(release.asset.name, package("1.8.0"));
         // 只发了别的平台的：当作没有
         let other = match cfg!(windows) {
             true => "kuai-1.8.0-linux-x64.tar.gz",
             false => "kuai-1.8.0-windows-x64.zip",
         };
-        assert!(parse_release(gh("v1.8.0", &[(other, None)]), Kind::Portable).is_none());
+        assert!(parse_release(gh("v1.8.0", &[(other, None)]), Kind::Portable, STABLE).is_none());
     }
 
     #[test]
     fn 没有发布包或者版本号不对就当没有() {
-        let portable = |release| parse_release(release, Kind::Portable);
+        let portable = |release| parse_release(release, Kind::Portable, STABLE);
         assert!(portable(gh("v1.8.0", &[("source.zip", None)])).is_none());
         assert!(portable(gh("nightly", &[(&package("x"), None)])).is_none());
         let mut pre = gh("v1.9.0-beta.1", &[(&package("1.9.0"), None)]);

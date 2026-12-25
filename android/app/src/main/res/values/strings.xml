@@ -209,6 +209,11 @@
     <string name="update_checksum">The file’s checksum does not match GitHub’s record</string>
     <string name="update_no_installer">Cannot open the system installer</string>
     <string name="update_section">Updates</string>
+    <string name="update_channel">Update channel</string>
+    <string name="channel_stable">Stable</string>
+    <string name="channel_preview">Preview</string>
+    <string name="channel_stable_sub">Switching back from Preview does not downgrade; Kuai updates when the next stable version is released.</string>
+    <string name="channel_preview_sub">New features earlier, may be unstable.</string>
     <string name="update_auto_check">Check automatically</string>
     <string name="update_auto_check_sub">On launch and every 6 hours.</string>
     <string name="update_wifi_download">Download automatically on Wi-Fi</string>

@@ -1,4 +1,4 @@
-# 推到 main、提 PR 时跑测试：Windows、Linux 各跑一遍整个工作区的测试。
+# 推到 main、修复旧版的 release/ 分支、提 PR 时跑测试：Windows、Linux 各跑一遍整个工作区的测试。
 # kuaid 常驻那一套（拉起、终端断开后还在、升级不断终端）两个系统各有一份实现、各测各的：
 # Windows 版（crates/kuaid/tests/windows.rs）在 windows 任务里，Linux 版（tests/linux.rs）在 linux 任务里。
 # Linux 任务和发版时一样在 ubuntu-22.04 上（发布的 Linux 版客户端要 glibc 2.35 及以上）。
@@ -6,7 +6,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
   pull_request:
 
 permissions:
