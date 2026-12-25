@@ -401,6 +401,7 @@ impl OpenCode {
                 secs: (info["time"]["busy"].as_u64())
                     .map(|since| now_ms().saturating_sub(since) / 1000),
                 why: "work".into(),
+                ..Progress::default()
             });
         }
         let model = &info["model"];

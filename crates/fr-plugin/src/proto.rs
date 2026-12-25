@@ -1977,6 +1977,9 @@ pub struct Progress {
     /// 在做什么：`work`、`compact`（压缩上下文）
     #[serde(default)]
     pub why: String,
+    /// 正在运行的命令、调用的工具，一行；看不出的是空的。做完了记录里才有的程序才要给
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub what: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -1584,7 +1584,11 @@ pub fn activity_of(
             let secs = info
                 .turn
                 .map_or(0, |start| host_now.saturating_sub(start) / 1000);
-            tf!("正在处理 · {n} 秒", n = secs.to_string())
+            let text = tf!("正在处理 · {n} 秒", n = secs.to_string());
+            match info.doing.is_empty() {
+                true => text,
+                false => format!("{text} · {}", info.doing),
+            }
         }
     };
     Some(Activity {
@@ -1827,6 +1831,16 @@ mod tests {
         let inside = line(&chat);
         assert!(inside.terminal && !inside.stop, "{inside:?}");
         assert!(inside.text.contains("Docker 容器"), "{inside:?}");
+
+        // 在干活：程序写着在跑什么的跟在后面
+        chat.inside.clear();
+        chat.chat.info.status = agent::Status::Running;
+        assert_eq!(line(&chat).text, "正在处理 · 0 秒");
+        chat.chat.info.doing = "npm test".into();
+        let working = line(&chat);
+        assert_eq!(working.text, "正在处理 · 0 秒 · npm test");
+        assert!(working.stop);
+        chat.chat.info.doing.clear();
 
         chat.chat.info.status = agent::Status::Failed;
         chat.chat.info.error = "没有这个镜像".into();

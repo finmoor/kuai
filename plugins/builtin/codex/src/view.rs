@@ -150,9 +150,9 @@ fn single(screen: &Screen, end: usize) -> View {
         // 线以上：对话、干活的那一行（计时一直在变）、斜杠命令的提示。判断只依据输入框和它底下的
         above(&mut view, top);
         // 在干活：线上面有计时的那一行；正往外写回答时那一行没了，提示行上写着能打断
-        let working = (rows[top.saturating_sub(6)..top].iter())
+        let working = (top.saturating_sub(6)..top)
             .rev()
-            .find(|row| row.text.contains(INTERRUPT));
+            .find(|at| rows[*at].text.contains(INTERRUPT));
         let foot = &rows[bottom + 1..end];
         // 界面出来了、程序还没准备好：刚答完信任目录的写着正在启动；刚起来的头一两秒底下只有一行
         // 快捷键提示（还没有状态行），这时候可能马上换成信任目录的询问
@@ -167,8 +167,9 @@ fn single(screen: &Screen, end: usize) -> View {
         if working.is_some() || writing {
             view.busy = Tri::Yes;
             view.progress = Some(Progress {
-                secs: working.and_then(|row| elapsed(&row.text)),
+                secs: working.and_then(|at| elapsed(&rows[at].text)),
                 why: "work".into(),
+                what: working.map_or(String::new(), |at| running(&rows[..at])),
             });
         } else {
             view.busy = Tri::No;
@@ -467,6 +468,41 @@ fn draft(inside: &[Line], home: bool) -> Draft {
         lines: None,
         images: 0,
     }
+}
+
+/// `rows` 最底下正在做的一样：`• Running npm test`、`▸ Calling server.tool`，在翻文件的是最后翻的那个
+/// （`• Exploring` 底下的 `└ Read a.txt`）。做完的、说的话不算。
+fn running(rows: &[Line]) -> String {
+    let texts = rows.iter().rev().map(|row| row.text.trim());
+    let mut under = "";
+    for text in texts.filter(|text| !text.is_empty()).take(12) {
+        let Some(head) = text.strip_prefix(['•', '◦', '▸']) else {
+            if text.starts_with(['›', '■', '✔', '✗', '─']) {
+                break;
+            }
+            under = if under.is_empty() { text } else { under };
+            continue;
+        };
+        let head = head.trim_start();
+        if head == "Exploring" {
+            return under.trim_start_matches(['└', '│', ' ']).to_string();
+        }
+        let doing = head
+            .strip_prefix("Running ")
+            .or_else(|| head.strip_prefix("Calling "));
+        // 说的话也是 `• ` 开头，写成一句的
+        let said = |what: &str| {
+            let end = what.strip_suffix(['.', ':', '…']);
+            end.is_some_and(|rest| rest.ends_with(|c: char| c.is_alphabetic() || c == ')'))
+        };
+        return match doing {
+            // 写不下、有几行的只写头一行
+            Some(what) if under.starts_with('│') => format!("{what} …"),
+            Some(what) if !said(what) => what.to_string(),
+            _ => String::new(),
+        };
+    }
+    String::new()
 }
 
 /// 干活那一行括号里写的用时：`(12s •`、`(1m 05s •`。
@@ -1315,6 +1351,44 @@ mod tests {
         assert_eq!(typed.busy, Tri::Yes);
         assert_eq!(typed.progress.unwrap().secs, Some(65));
         assert_eq!(typed.status, Status::default());
+
+        // 正在做的
+        let doing = |above: &[&str]| {
+            let mut lines: Vec<(&str, usize)> = above.iter().map(|text| (*text, 0)).collect();
+            lines.extend([
+                ("", 0),
+                ("• Working (4s • esc to interrupt)", 0),
+                ("", 0),
+                (RULE, 0),
+                ("› Ask Codex to do anything", 25),
+                (RULE, 0),
+                ("  ? for shortcuts", 0),
+            ]);
+            view(&screen(&lines)).progress.unwrap().what
+        };
+        let run = "• Running npm test";
+        assert_eq!(
+            doing(&["• Explored", "  └ Read a.txt", "", run]),
+            "npm test"
+        );
+        assert_eq!(
+            doing(&["    ▸ Calling fake.delete_rows"]),
+            "fake.delete_rows"
+        );
+        assert_eq!(doing(&["◦ Running git add ."]), "git add .");
+        let folded = ["◦ Running for f in *.txt; do", "  │ wc -l $f", "  │ done"];
+        assert_eq!(doing(&folded), "for f in *.txt; do …");
+        let exploring = ["• Exploring", "  └ Read a.txt", "    Search todo in src"];
+        assert_eq!(doing(&exploring), "Search todo in src");
+        for done in [
+            &["• Ran npm test", "  └ (no output)"][..],
+            &["• Explored", "  └ Read a.txt"],
+            &["• Running the tests to make sure nothing broke."],
+            &[run, "■ Conversation interrupted"],
+            &["› Running late"],
+        ] {
+            assert_eq!(doing(done), "", "{done:?}");
+        }
 
         // 线没画满（抓到画了一半的）：认不出，等下一帧
         let half = view(&screen(&[

@@ -142,7 +142,7 @@ serve({
 | `busy` | 在不在干活：`yes`、`no`、`unknown`。被别的一屏盖住看不出的（见 `leave`）写 `unknown`，kuaid 照记录里这一轮写完没有算 |
 | `can_send` | 现在发话收不收 |
 | `draft` | 输入框里的字。`state`：`empty`；`text`，字放 `text`；`folded` 程序把贴进去的折成了一行摘要，摘要里写着几行的放 `lines`；`partial` 只看得见一部分；`unknown`。图片换成了记号的，几个写 `images` |
-| `progress` | 在干活时：干了几秒 `secs`，在做什么 `why`（`work`、`compact` 压缩对话） |
+| `progress` | 在干活时：干了几秒 `secs`，在做什么 `why`（`work`、`compact` 压缩对话）。工具做完了才写进记录的，另给正在运行的命令、调用的工具 `what`（一行），写在「正在处理」后面 |
 | `ask` | 在问什么，见「[提问](#提问)」。`state`：`present` 在问；`none` 没在问；`unknown` 看不清，上一个提问留着；`unsupported` 这个版本认不了提问。没在问要写明 `none`：不写是 `unknown` |
 | `status` | 状态行上写的 `model`、`effort`、`mode`，写 `caps` 里报的编号；没写着的不给 |
 | `panel`、`panels` | 开着的选项面板，见「[面板](#面板)」 |

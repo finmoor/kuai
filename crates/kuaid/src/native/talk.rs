@@ -30,6 +30,7 @@ use fr_plugin::rpc::RpcError;
 use fr_plugin::version::Version;
 use serde_json::{Value, json};
 
+use super::host::{TITLE, plain};
 use super::plugins::Plugins;
 use super::runners::Wrapped;
 use super::running::{Running, both};
@@ -1969,6 +1970,12 @@ impl Talk {
                 max: context.max,
             }),
             turn: core.working_since,
+            doing: (view.as_ref())
+                .filter(|_| status == Status::Running)
+                .and_then(|view| view.progress.as_ref())
+                .map_or(String::new(), |progress| {
+                    plain(&progress.what, TITLE, false)
+                }),
             work: core.work.clone(),
             limits: crate::quota::limits(&self.login),
             queued: held_queue(core.held.as_ref().map(|(text, _)| text.as_str())),
