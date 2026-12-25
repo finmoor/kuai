@@ -207,7 +207,7 @@ fn openssh(ask: &SshExportAsk, store: &Store, hosts: &[&Host]) -> String {
             let file = resolved
                 .key
                 .as_deref()
-                .map(|id| super::super::vault::file_of(&keys, id));
+                .and_then(|id| super::super::vault::file_of(&keys, id));
             if let Some(file) = file.filter(|file| file.is_file()) {
                 out.push_str(&format!("  IdentityFile \"{}\"\n", file.display()));
             }

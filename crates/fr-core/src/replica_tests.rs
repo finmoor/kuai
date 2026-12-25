@@ -505,6 +505,94 @@ fn 密码_取后改的_并掉的主机挪到留下的() {
 }
 
 #[test]
+fn 编号不合规矩的_一条都不收() {
+    let stamp = || Stamp {
+        at: 5000,
+        by: B.into(),
+    };
+    for bad in [
+        "",
+        "..",
+        "../x",
+        "..\\..\\x.bat",
+        "/etc/x",
+        "C:\\x",
+        "k1:x",
+        "x;id;",
+        "k 1",
+        "密钥",
+        "-x",
+        "~root",
+        &"k".repeat(81),
+    ] {
+        assert!(!id_ok(bad), "{bad}");
+        let key_of = |kind: &str| key(kind, bad);
+        let mut theirs = Shared {
+            hosts: vec![host(bad, "坏的", "root@10.0.0.9")],
+            groups: vec![Group {
+                id: bad.into(),
+                ..Group::default()
+            }],
+            snippets: vec![Snippet {
+                id: bad.into(),
+                ..Snippet::default()
+            }],
+            keys: vec![Key {
+                id: bad.into(),
+                ..Key::default()
+            }],
+            gone: [(
+                key_of(KEY),
+                Gone {
+                    at: stamp(),
+                    ..Gone::default()
+                },
+            )]
+            .into(),
+            merged: [
+                (
+                    key_of(KEY),
+                    Merged {
+                        to: "k2".into(),
+                        at: stamp(),
+                        name: String::new(),
+                    },
+                ),
+                (
+                    key(KEY, "k3"),
+                    Merged {
+                        to: bad.into(),
+                        at: stamp(),
+                        name: String::new(),
+                    },
+                ),
+            ]
+            .into(),
+            ..Shared::default()
+        };
+        theirs.hosts.push(host("h1", "好的", "root@10.0.0.8"));
+        let mut store = Store::default();
+        merge(&mut store, &mut theirs, A, 6000);
+        let ids: Vec<&str> = store.hosts.iter().map(|host| host.id.as_str()).collect();
+        assert_eq!(ids, ["h1"], "{bad}");
+        assert!(store.groups.is_empty() && store.snippets.is_empty() && store.keys.is_empty());
+        assert!(store.replica.gone.is_empty() && store.replica.merged.is_empty());
+
+        let mut mine = BTreeMap::new();
+        let secret = Secret {
+            value: Some("x".into()),
+            binding: "key".into(),
+            at: stamp(),
+        };
+        let theirs = [(key_of(KEY), secret)].into();
+        assert!(!merge_secrets(&mut mine, &theirs, &BTreeMap::new()));
+    }
+    for good in ["h1734998400000a1b2", "k1", "h100~bbbbbbbb", "my-host_2"] {
+        assert!(id_ok(good), "{good}");
+    }
+}
+
+#[test]
 fn 摘要_不管列表的先后() {
     let mut a = Store::default();
     local(
