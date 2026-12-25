@@ -1,13 +1,10 @@
-//! 和托管平台的接口说话，回答一律是 JSON。GitHub、GitLab 两个插件共用。
-//!
-//! 请求交给主机上的 curl 发：kuaid 只依赖纯 Rust 的库，不带 TLS。令牌、内容从标准输入给它，不进命令行。代理照
-//! 环境变量走（kuaid 起插件时设好）。
+//! 和托管平台的接口说话，回答一律是 JSON。GitHub、GitLab 两个插件共用。请求交给主机上的 curl 发（[`curl`]）。
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use fr_plugin::program::{self, How, Why};
+use fr_plugin::curl::{self, Headers};
 use fr_plugin::rpc::{self, RpcError};
 use fr_plugin::serve::Reply;
 use serde_json::{Value, json};
@@ -22,8 +19,6 @@ const REST: u64 = 60_000;
 const HOPS: usize = 3;
 /// 一次的回答最多多少字节
 const MOST: usize = 32 << 20;
-/// 内容比这长的不写进 curl 的配置：有的版本一行最多收 100 KB
-const LONG: usize = 64 << 10;
 
 pub fn wrong(message: &str, en: &str) -> RpcError {
     RpcError::new(RpcError::INVALID_PARAMS, message).en(en)
@@ -59,36 +54,23 @@ pub fn authorization(token: &str) -> Reply<Option<String>> {
     Ok((!token.is_empty()).then(|| format!("Bearer {token}")))
 }
 
-/// 响应头：名字小写，照来的先后。
-#[derive(Debug, Clone, Default)]
-pub struct Headers(Vec<(String, String)>);
-
-impl Headers {
-    /// 写了几遍的接成一个。
-    pub fn get(&self, name: &str) -> Option<String> {
-        let all: Vec<&str> = (self.0.iter())
-            .filter(|(one, _)| one == name)
-            .map(|(_, value)| value.as_str())
-            .collect();
-        (!all.is_empty()).then(|| all.join(", "))
-    }
-
-    /// 是个数的才算。GitHub、GitLab 的只差开头的 `x-`。
-    fn number(&self, name: &str) -> Option<f64> {
-        let text = self.get(name).or_else(|| self.get(&format!("x-{name}")))?;
-        text.trim().parse::<f64>().ok().filter(|n| n.is_finite())
-    }
+/// 响应头 `name` 是多少，是个数的才算。GitHub、GitLab 的只差开头的 `x-`。
+fn number(headers: &Headers, name: &str) -> Option<f64> {
+    let text = headers
+        .get(name)
+        .or_else(|| headers.get(&format!("x-{name}")))?;
+    text.trim().parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
 /// 请求头里写着要等多少毫秒；没写是 None。`now` 是现在几点，毫秒。
 fn told(headers: &Headers, now: u64) -> Option<u64> {
-    if let Some(after) = headers.number("retry-after") {
+    if let Some(after) = number(headers, "retry-after") {
         return Some((after * 1000.0).max(0.0).round() as u64);
     }
-    if headers.number("ratelimit-remaining") != Some(0.0) {
+    if number(headers, "ratelimit-remaining") != Some(0.0) {
         return None;
     }
-    Some(match headers.number("ratelimit-reset") {
+    Some(match number(headers, "ratelimit-reset") {
         Some(reset) if reset > 0.0 => ((reset * 1000.0) as u64).saturating_sub(now).max(1000),
         _ => REST,
     })
@@ -139,16 +121,10 @@ pub struct Answer {
     pub body: Option<Value>,
 }
 
-/// 发一次、收一次，不跟跳转。
-struct Raw {
-    status: u16,
-    headers: Headers,
-    body: Vec<u8>,
-}
-
 /// 发一次请求：地址、`Authorization`、内容、最多等多久。
-type Send =
-    dyn Fn(&Url, Option<&str>, Option<&str>, Duration) -> Reply<Raw> + std::marker::Send + Sync;
+type Send = dyn Fn(&Url, Option<&str>, Option<&str>, Duration) -> Reply<curl::Answer>
+    + std::marker::Send
+    + Sync;
 
 pub struct Http {
     /// 明文的站点 → 实际问哪个
@@ -160,7 +136,7 @@ impl Default for Http {
     fn default() -> Http {
         Http {
             moved: Mutex::default(),
-            send: Box::new(curl),
+            send: Box::new(send),
         }
     }
 }
@@ -234,156 +210,32 @@ impl Http {
 }
 
 /// 让 curl 发一次。
-fn curl(url: &Url, auth: Option<&str>, body: Option<&str>, limit: Duration) -> Reply<Raw> {
-    let host = url.host();
-    let how = How {
-        input: config(url, auth, body),
+fn send(url: &Url, auth: Option<&str>, body: Option<&str>, limit: Duration) -> Reply<curl::Answer> {
+    let mut headers = vec![
+        ("Accept", "application/json"),
+        ("User-Agent", "kuai-plugin"),
+    ];
+    headers.extend(auth.map(|auth| ("Authorization", auth)));
+    curl::send(&curl::Ask {
+        url: &url.to_string(),
+        host: &url.host(),
+        headers: &headers,
+        body,
         limit,
         most: MOST,
-        ..How::default()
-    };
-    // `-q` 要写在头一个：不读用户的 .curlrc，里面可能设了跟着跳转、多打几行
-    let ran = program::run("curl", &["-q", "--config", "-"], how).map_err(|err| match err.why {
-        Why::Late => RpcError::new(RpcError::TIMEOUT, format!("{host} 没有响应"))
-            .en(format!("No response from {host}")),
-        Why::TooMuch => RpcError::other(format!("{host} 的回答过大"))
-            .en(format!("The answer from {host} is too large")),
-        _ => err.into(),
-    })?;
-    let unreachable = |why: &str| {
-        RpcError::other(format!("无法连接 {host}（{why}）"))
-            .en(format!("Cannot reach {host} ({why})"))
-    };
-    if ran.code != 0 {
-        // `curl: (7) Failed to connect to …`，后面几行是哪里有说明
-        let said = String::from_utf8_lossy(&ran.stderr);
-        let said = said.lines().next().unwrap_or_default();
-        let why = said.trim_start_matches("curl: ").trim();
-        let why = match why.split_once(") ") {
-            Some((code, why)) if code.starts_with('(') => why,
-            _ => why,
-        };
-        return Err(match why {
-            "" => unreachable(&format!("curl {}", ran.code)),
-            why => unreachable(why),
-        });
-    }
-    read(&ran.stdout).ok_or_else(|| {
-        RpcError::other(format!("{host} 的回答不是 HTTP"))
-            .en(format!("{host} did not answer in HTTP"))
     })
-}
-
-/// 答完以后 curl 另起一行写的：状态码、代理对 CONNECT 答的状态码（没经代理是 `000`）、内容有多少字节
-const TAIL: &str = "\\n%{http_code} %{http_connect} %{size_download}";
-
-/// 给 curl 的配置，一行一项。
-fn config(url: &Url, auth: Option<&str>, body: Option<&str>) -> Vec<u8> {
-    let mut lines: Vec<(&str, String)> = vec![
-        ("url", url.to_string()),
-        ("proto", "=http,https".into()),
-        ("write-out", TAIL.into()),
-        ("user-agent", "kuai-plugin".into()),
-    ];
-    let mut header = |text: String| lines.push(("header", text));
-    header("Accept: application/json".into());
-    if let Some(auth) = auth {
-        header(format!("Authorization: {auth}"));
-    }
-    if body.is_some() {
-        header("Content-Type: application/json".into());
-        // 不先问收不收：多等一趟，有的代理不认
-        header("Expect:".into());
-    }
-    let long = body.is_some_and(|body| body.len() > LONG);
-    match body {
-        // 接在配置后面，读到头：JSON 写成一行时里面没有控制字符
-        Some(_) if long => lines.push(("data-binary", "@-".into())),
-        Some(body) => lines.push(("data-binary", body.into())),
-        None => {}
-    }
-    let mut all = String::from("silent\nshow-error\ninclude\ngloboff\n");
-    for (key, value) in lines {
-        let value = match key {
-            "write-out" => value,
-            _ => value.replace('\\', "\\\\").replace('"', "\\\""),
-        };
-        all.push_str(&format!("{key} = \"{value}\"\n"));
-    }
-    let mut all = all.into_bytes();
-    if long {
-        all.extend_from_slice(body.unwrap_or_default().as_bytes());
-    }
-    all
-}
-
-/// curl 打出来的 → 对方答的。内容前面可能有几段响应头：中间的 `100 Continue`、代理对 CONNECT 答的，要的是最后
-/// 一段；读不出来是 None。
-fn read(out: &[u8]) -> Option<Raw> {
-    let at = out.iter().rposition(|b| *b == b'\n')?;
-    let tail = std::str::from_utf8(&out[at + 1..]).ok()?;
-    let mut tail = tail.split_whitespace();
-    let status: u16 = tail.next()?.parse().ok()?;
-    let mut tunnel = tail.next()? != "000";
-    let size = tail.next()?.parse::<f64>().ok()? as usize;
-    let mut rest = &out[..at];
-    loop {
-        let ((code, headers), after) = block(rest)?;
-        rest = after;
-        let midway = (100..200).contains(&code);
-        // 经代理的，头一段是代理答的，后面接着真正的那段
-        if midway || tunnel && rest.starts_with(b"HTTP/") {
-            tunnel &= midway;
-            continue;
-        }
-        // 分块的可能在内容后面又带几个响应头
-        let body = rest[..size.min(rest.len())].to_vec();
-        return (code == status).then_some(Raw {
-            status,
-            headers,
-            body,
-        });
-    }
-}
-
-/// 一段响应头（`HTTP/2 200` 到空行）和它后面的。
-fn block(text: &[u8]) -> Option<((u16, Headers), &[u8])> {
-    let mut rest = text;
-    let mut line = || {
-        let at = rest.iter().position(|b| *b == b'\n')?;
-        let line = String::from_utf8_lossy(&rest[..at]);
-        rest = &rest[at + 1..];
-        Some(line.trim_end_matches('\r').to_string())
-    };
-    let first = line()?;
-    let status = first.strip_prefix("HTTP/")?.split(' ').nth(1)?;
-    let status = status.parse().ok()?;
-    let mut headers = Headers::default();
-    loop {
-        let line = line()?;
-        if line.is_empty() {
-            return Some(((status, headers), rest));
-        }
-        if let Some((name, value)) = line.split_once(':') {
-            let name = name.trim().to_ascii_lowercase();
-            headers.0.push((name, value.trim().to_string()));
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::stand::{Server, say};
-    use std::io::{Read, Write};
     use std::sync::Arc;
 
     fn headers(all: &[(&str, &str)]) -> Headers {
         let all = all.iter();
-        Headers(
-            all.map(|(name, value)| (name.to_lowercase(), value.to_string()))
-                .collect(),
-        )
+        all.map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
     }
 
     fn url(text: &str) -> Url {
@@ -443,7 +295,7 @@ mod tests {
                 mine.lock().unwrap().push(sent);
                 let (status, all) = answer(url);
                 let all: Vec<_> = all.iter().map(|(k, v)| (*k, v.as_str())).collect();
-                Ok(Raw {
+                Ok(curl::Answer {
                     status,
                     headers: headers(&all),
                     body: b"{\"ok\":true}".to_vec(),
@@ -565,64 +417,11 @@ mod tests {
         assert_eq!(call("/empty").unwrap().status, 302);
     }
 
-    /// 只答一次的服务器：原样写 `reply`，回收到的。`hold` 是答完以后先不断开。
-    fn raw(reply: Vec<u8>, hold: Duration) -> (Url, std::sync::mpsc::Receiver<String>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let at = url(&format!("http://{}/api", listener.local_addr().unwrap()));
-        let (send, got) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut some = vec![0; 1 << 20];
-            let n = stream.read(&mut some).unwrap();
-            let _ = send.send(String::from_utf8_lossy(&some[..n]).into_owned());
-            let _ = stream.write_all(&reply);
-            std::thread::sleep(hold);
-        });
-        (at, got)
-    }
-
-    #[test]
-    fn 响应头不止一段的读最后一段() {
-        let reply = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: a\r\nRetry-After: 9\r\n\r\n\
-            HTTP/1.1 200 OK\r\nX-Two: a\r\nx-two: b\r\nTransfer-Encoding: chunked\r\nTrailer: X-End\r\n\r\n\
-            8\r\n{\"a\":1}\n\r\n0\r\nX-End: 9\r\n\r\n";
-        let (at, _) = raw(reply.into(), Duration::ZERO);
-        let raw = curl(&at, None, None, WAIT).unwrap();
-        assert_eq!(raw.status, 200);
-        assert_eq!(raw.body, b"{\"a\":1}\n");
-        assert_eq!(raw.headers.get("x-two").as_deref(), Some("a, b"));
-        assert_eq!(raw.headers.get("retry-after"), None);
-
-        // 经代理的：代理对 CONNECT 答的在前
-        let tunnel = "HTTP/1.1 200 Connection established\r\nRetry-After: 9\r\n\r\n";
-        let real = "HTTP/2 429 \r\nretry-after: 5\r\n\r\n{}";
-        let got = read(format!("{tunnel}{real}\n429 200 2").as_bytes()).unwrap();
-        assert_eq!((got.status, got.body), (429, b"{}".to_vec()));
-        assert_eq!(got.headers.get("retry-after").as_deref(), Some("5"));
-        // 没经代理，内容正好像一段响应头的
-        let odd = "HTTP/1.1 200 OK\r\n\r\nHTTP/1.1 500 X\r\n\r\n";
-        let got = read(format!("{odd}\n200 000 18").as_bytes()).unwrap();
-        assert_eq!(
-            (got.status, got.body),
-            (200, b"HTTP/1.1 500 X\r\n\r\n".to_vec())
-        );
-        // 对不上的不硬读
-        for text in [
-            "",
-            "\n200 000 0",
-            "HTTP/1.1 200 OK\r\n",
-            "HTTP/1.1 200 OK\r\n\r\n\n404 000 0",
-        ] {
-            assert!(read(text.as_bytes()).is_none(), "{text:?}");
-        }
-    }
-
     #[test]
     fn 令牌和内容原样到对方手里() {
         let server = Server::new(|_| say(200, json!({})));
         let at = url(&format!("{}/api?q=%20", server.web()));
-        // 短的写进配置，长的接在后面
-        for size in [1, LONG] {
+        for size in [1usize, 64 << 10] {
             let body = json!({ "a": "引号\" 反斜杠\\ 换行\n@-#".repeat(size.div_ceil(20)) });
             let ask = Ask {
                 auth: Some("Bearer a\"b\\c"),
@@ -666,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn 连不上_不答_答得太大() {
+    fn 连不上的报错里没有令牌() {
         let gone = {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.local_addr().unwrap()
@@ -677,28 +476,9 @@ mod tests {
             body: None,
         };
         let err = Http::default().call(&at, ask).unwrap_err();
-        assert!(
-            err.message.starts_with(&format!("无法连接 {gone}（")),
-            "{err}"
-        );
-        assert!(!err.message.contains("curl") && !err.message.contains("secret"));
-        assert!(err.data["en"].as_str().unwrap().starts_with("Cannot reach"));
-
-        let (at, _) = raw(b"HTTP/1.1 200 OK\r\n".to_vec(), Duration::from_secs(5));
-        let err = curl(&at, None, None, Duration::from_millis(500))
-            .err()
-            .unwrap();
-        assert_eq!(err.code, RpcError::TIMEOUT);
-        assert_eq!(err.message, format!("{} 没有响应", at.host()));
-
-        let mut huge = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
-        huge.resize(MOST + 100, b' ');
-        let (at, _) = raw(huge, Duration::ZERO);
-        let err = curl(&at, None, None, WAIT).err().unwrap();
-        assert_eq!(err.message, format!("{} 的回答过大", at.host()));
-
-        let (at, _) = raw(b"SSH-2.0-x\r\n".to_vec(), Duration::ZERO);
-        assert!(curl(&at, None, None, WAIT).is_err());
+        let said = &err.message;
+        assert!(said.starts_with(&format!("无法连接 {gone}（")), "{err}");
+        assert!(!said.contains("secret"));
     }
 
     #[test]
