@@ -134,9 +134,11 @@ pub fn search(
         let kinds: Vec<&str> = (one.item.kinds().into_iter())
             .map(fr_core::offers::label)
             .collect();
+        // 随 Kuai 提供的，用的不是库里的这一份
+        let own = (installed.plugins.iter()).find(|plugin| plugin.builtin && plugin.is_from(one));
         let mut row = vec![
             one.item.name.clone(),
-            one.item.version.clone(),
+            own.map_or(&one.item.version, |own| &own.version).clone(),
             kinds.join(tr("、")),
             state(one, &installed),
             one.item.about().to_string(),
