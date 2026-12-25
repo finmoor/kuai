@@ -83,6 +83,8 @@ const SCAN: Duration = Duration::from_secs(1);
 /// 看插件的来源里有没有新版：常驻进程起来后过这么久看第一次，之后隔这么久
 const UPDATES_FIRST: Duration = Duration::from_secs(120);
 const UPDATES_EVERY: Duration = Duration::from_secs(6 * 3600);
+/// 程序刚能收字，最多等这么久连上它的对话
+const LINK_WAIT: Duration = Duration::from_secs(5);
 /// 「新建对话」刚开的，发话时最多等程序起来这么久
 const START_WAIT: Duration = match cfg!(test) {
     true => Duration::from_secs(3),
@@ -1040,6 +1042,58 @@ impl Native {
     /// 有没有插件认 `program` 的画面。
     pub fn sees(&self, program: Program) -> bool {
         (self.0.plugins.pick(program.id, Group::Screen, None)).is_some()
+    }
+
+    /// 选了权限模式 `mode` 的，要不要等 `program` 起来、核对过（[`talk::Talk::astray`]）再交第一句话：读得出、换得了的
+    /// 才能核对，选最宽松的不用。
+    pub fn proves(&self, program: Program, mode: &str) -> bool {
+        !matches!(mode, "" | "full") && self.turns_mode(program)
+    }
+
+    /// `program` 的状态行上写着权限模式，在对话里按键能换。
+    pub fn turns_mode(&self, program: Program) -> bool {
+        let shown = |manifest: &fr_plugin::manifest::Manifest| {
+            let os = fr_plugin::manifest::Os::here();
+            (manifest.feature(Group::Screen, "option:mode", None, os))
+                .is_some_and(|feature| feature.cycle.is_some())
+        };
+        (self.0.plugins.pick(program.id, Group::Screen, None))
+            .is_some_and(|manifest| shown(&manifest))
+    }
+
+    /// 终端 `term` 的状态行上写着的权限模式（[`talk::Talk::mode`]）。
+    pub fn mode(&self, term: &str) -> Option<String> {
+        self.0.talk(term)?.mode()
+    }
+
+    /// 替人往终端里交话以前：权限比 `want` 宽松、也换不过去的是真（见 [`talk::Talk::astray`]）。
+    pub fn too_loose(&self, session: &Session, eye: Option<&mut talk::Eye>, want: &str) -> bool {
+        let seen = eye.and_then(|eye| eye.mode(session));
+        let looser = |now: &String| fr_core::agent::looser(now, want);
+        if seen.as_ref().is_some_and(|now| !looser(now)) {
+            return false;
+        }
+        match self.linked(session).and_then(|talk| talk.astray(want)) {
+            Ok(why) => why.is_some(),
+            Err(_) => seen.as_ref().is_some_and(looser),
+        }
+    }
+
+    /// 权限模式换成 `mode`（刚恢复好的会话：等对话连上）。
+    pub fn turn_mode(&self, session: &Session, mode: &str) -> Result<()> {
+        self.linked(session)?.set_mode(mode)
+    }
+
+    /// 程序刚能收字，等它的对话连上，最多 [`LINK_WAIT`]。
+    fn linked(&self, session: &Session) -> Result<Arc<Talk>> {
+        let since = Instant::now();
+        while self.status(&session.id).is_none()
+            && session.is_alive()
+            && since.elapsed() < LINK_WAIT
+        {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        self.talk(&session.id)
     }
 
     /// 看 `program` 停在什么上（画面由插件认）：等它起来、恢复好用，那时还没连着对话。没有插件认的是 None。

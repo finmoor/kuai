@@ -358,6 +358,8 @@ struct Launch {
     said: std::sync::atomic::AtomicU64,
     /// 见 [`Session::posing`]
     posing: Mutex<Option<bool>>,
+    /// 见 [`Session::unproven`]
+    mode: Mutex<Option<String>>,
 }
 
 /// 是人敲的：可显示的字、回车、退格、Ctrl 加字母、粘贴。终端的应答（光标位置、颜色、焦点的报告都以
@@ -1111,6 +1113,16 @@ impl Session {
             Some(next) => next.awaiting(),
             None => self.launch.wait.locked().clone(),
         }
+    }
+
+    /// 启动时选的、休眠以前的权限模式，还没看过生效了没有的：头一次替人发话以前看（`native::talk::Talk::prove`）。
+    pub fn unproven(&self) -> Option<String> {
+        self.launch.mode.locked().clone()
+    }
+
+    /// 记下要看的权限模式；空着是不用看、看过了。
+    pub fn prove(&self, mode: &str) {
+        *self.launch.mode.locked() = Some(mode.to_string()).filter(|mode| !mode.is_empty());
     }
 
     /// 休眠的正在恢复，另起的那个会话（还没放进登记表）。

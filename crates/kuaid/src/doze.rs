@@ -20,6 +20,7 @@ use fr_core::protocol::{HookState, SleepReason};
 use fr_core::task::{Launch, PromptVia};
 use fr_core::tf;
 
+use agent_claude::launch::{native_mode, unified_mode};
 use fr_core::program::Program;
 
 use crate::archive::{Recovered, agent_of};
@@ -164,11 +165,12 @@ pub fn sleep_now(shared: &Shared, session: &Session) -> Result<(), String> {
         return Err(tr("终端中有命令在运行，无法休眠。").to_string());
     }
     let freed = freed_of(session, &procs, shell);
+    let mode = mode_of(shared, session, &agent.program);
     let plan = plan_for(
         shared,
         (session.id.as_str(), session.created_at()),
         agent,
-        session.claude_mode(),
+        mode.as_deref(),
         SleepReason::Idle,
         freed,
     )
@@ -236,14 +238,8 @@ fn idle_plan(
     }
     let freed = freed_of(session, procs, shell);
     let id = (session.id.as_str(), session.created_at());
-    plan_for(
-        shared,
-        id,
-        agent,
-        session.claude_mode(),
-        SleepReason::Idle,
-        freed,
-    )
+    let mode = mode_of(shared, session, &agent.program);
+    plan_for(shared, id, agent, mode.as_deref(), SleepReason::Idle, freed)
 }
 
 /// 休眠能腾出多少内存；在运行环境里的量不到。
@@ -337,11 +333,12 @@ pub fn on_end(shared: &Shared, session: &Session, code: Option<i32>) -> bool {
         return false;
     }
     let id = (session.id.as_str(), session.created_at());
+    let mode = mode_of(shared, session, &agent.program);
     let Some(plan) = plan_for(
         shared,
         id,
         agent,
-        session.claude_mode(),
+        mode.as_deref(),
         SleepReason::Restart,
         None,
     ) else {
@@ -381,11 +378,12 @@ pub fn on_stop(shared: &Shared, session: &Session) -> bool {
         return false;
     }
     let id = (session.id.as_str(), session.created_at());
+    let mode = mode_of(shared, session, &agent.program);
     let Some(plan) = plan_for(
         shared,
         id,
         agent,
-        session.claude_mode(),
+        mode.as_deref(),
         SleepReason::Restart,
         None,
     ) else {
@@ -409,8 +407,7 @@ pub fn recovered(shared: &Shared, recovered: Recovered) -> bool {
     put_back(shared, recovered, None)
 }
 
-/// 旧的对话会话接到终端上（见 `crate::old_chats`）：按休眠放进登记表。`mode`：它当时的权限模式（Claude
-/// Code 的叫法），恢复的命令带上。
+/// 旧的对话会话接到终端上（见 `crate::old_chats`）：按休眠放进登记表。`mode`：它当时的权限模式，恢复的命令带上。
 pub fn adopt(shared: &Shared, recovered: Recovered, mode: Option<&str>) -> bool {
     put_back(shared, recovered, mode)
 }
@@ -447,7 +444,7 @@ fn put_back(shared: &Shared, recovered: Recovered, mode: Option<&str>) -> bool {
             dir,
             used,
         },
-        mode.or_else(|| crate::term::dump_claude_mode(&dump, size)),
+        mode.or_else(|| unified_mode(crate::term::dump_claude_mode(&dump, size)?)),
         SleepReason::Restart,
         None,
     ) else {
@@ -466,8 +463,17 @@ fn put_back(shared: &Shared, recovered: Recovered, mode: Option<&str>) -> bool {
     shared.terms.put_asleep(snapshot, plan).is_some()
 }
 
-/// 恢复要用的：照哪条命令开见 [`crate::homes::start_of`]，去掉原来的「继续」参数，带上会话号；Claude Code
-/// 再带上休眠前状态行上的权限模式 `mode`（见 [`with_mode`]）。`id`：会话编号和开出来的时刻。
+/// 休眠前状态行上的权限模式（统一的编号）：连着对话的照它认的画面，没连着的只认 Claude Code。读不出是 None。
+fn mode_of(shared: &Shared, session: &Session, program: &str) -> Option<String> {
+    (shared.native.mode(&session.id)).or_else(|| {
+        let claude = Program::by_bin(program) == Some(Program::CLAUDE);
+        let mode = session.claude_mode().filter(|_| claude)?;
+        unified_mode(mode).map(str::to_string)
+    })
+}
+
+/// 恢复要用的：照哪条命令开见 [`crate::homes::start_of`]，去掉原来的「继续」参数，带上会话号、休眠前的权限模式
+/// `mode`。`id`：会话编号和开出来的时刻。
 fn plan_for(
     shared: &Shared,
     id: (&str, u64),
@@ -486,19 +492,37 @@ fn plan_for(
     let base = crate::homes::start_of(own, &program, used.as_ref(), &shared.presets())
         .map_or_else(|| program.clone(), |start| start.command);
     let mut command = fr_core::preset::resume_command("", &program, &base, &resume)?;
-    if Program::by_bin(&program) == Some(Program::CLAUDE) {
-        command = with_mode(&command, mode);
+    match Program::by_bin(&program) {
+        Some(program) if program == Program::CLAUDE => {
+            command = with_mode(&command, mode.and_then(native_mode));
+        }
+        Some(program) => command = start_as(program, &command, mode),
+        None => {}
     }
     Some(Plan {
         program,
         resume,
         command,
+        mode: mode.unwrap_or_default().to_string(),
         cwd: dir,
         used,
         reason,
         freed,
         at: unix_now(),
     })
+}
+
+/// 别家恢复的命令带上权限模式 `mode`。程序没有对应参数的（多半是「每次询问」）去掉命令里原来写的，恢复后再换
+/// （[`same_mode`]）。
+fn start_as(program: Program, command: &str, mode: Option<&str>) -> String {
+    use fr_core::task::{Confirm, with_confirm, without_confirm};
+    let Some(mode) = mode else {
+        return command.to_string();
+    };
+    match (Confirm::CHOICES.into_iter()).find(|one| program.mode_of(*one) == Some(mode)) {
+        Some(confirm) => with_confirm(program, command, confirm),
+        None => without_confirm(program, command),
+    }
 }
 
 /// Claude Code 恢复的命令 `command` 带上休眠前的权限模式 `mode`：只认输入框下面状态行上写的（见
@@ -583,6 +607,10 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
     };
     // 换上去以前终端表里还没有 `woke`：不占着就当没用上、请插件收拾了
     let _held = boxed.inspect(|boxed| woke.wrap(boxed.wrapped.clone(), &boxed.picked.label));
+    let program = Program::by_bin(&plan.program);
+    if program.is_some_and(|program| shared.native.proves(program, &plan.mode)) {
+        woke.prove(&plan.mode);
+    }
     match bring_up(shared, &woke, &plan) {
         Came::Later => {
             crate::daemon::log(&format!("终端 {} 更新后再恢复", dormant.id));
@@ -601,13 +629,17 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
             // 输入的字原样交出去；只按了回车的不交（回车只是叫醒它）。不在输入框了的不交：字会落进确认框、
             // 退出后的 shell 里
             let (text, enter) = asleep.take_typed();
+            let press = match ready {
+                true => Some(true),
+                // 停在别的框上：没有要交的就不等人答完
+                false if text.is_empty() => return,
+                false => free(shared, &woke, &plan.program),
+            };
+            // 权限比休眠前宽松、换不回去的不替人按回车
+            let press = press.map(|press| same_mode(shared, &woke, &plan) && press);
             if text.is_empty() {
                 return;
             }
-            let press = match ready {
-                true => Some(true),
-                false => free(shared, &woke, &plan.program),
-            };
             let hand = |press: bool| {
                 let (program, enter) = (Some(plan.program.as_str()), enter && press);
                 deliver::deliver(&woke, program, &text, enter, deliver::Via::Typed)
@@ -624,6 +656,34 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
             shared.terms.wake_failed(dormant, Some(&woke), why);
         }
     }
+}
+
+/// 恢复好了：权限模式还不是休眠前那种的换回去（没有对应的参数、包装脚本里写着跳过确认）。比休眠前宽松、换不回去的是
+/// 假；换不到更宽松的照现在的。
+fn same_mode(shared: &Shared, woke: &Session, plan: &Plan) -> bool {
+    let (native, want) = (&shared.native, plan.mode.as_str());
+    let turns = Program::by_bin(&plan.program).is_some_and(|program| native.turns_mode(program));
+    if want.is_empty() || !turns {
+        return true;
+    }
+    let mut eye = deliver::eye(native, Some(&plan.program));
+    if native.too_loose(woke, eye.as_mut(), want) {
+        crate::daemon::log(&format!(
+            "终端 {} 恢复后的权限比休眠前宽松（{want}），输入的字没有按回车",
+            woke.id
+        ));
+        return false;
+    }
+    let now = eye.and_then(|mut eye| eye.mode(woke));
+    if now.is_some_and(|now| fr_core::agent::looser(want, &now))
+        && let Err(err) = native.turn_mode(woke, want)
+    {
+        crate::daemon::log(&format!(
+            "终端 {} 恢复后没能换回「{want}」：{err:#}",
+            woke.id
+        ));
+    }
+    true
 }
 
 /// 换上去时程序还没就绪（要登录、在问什么、还在干活）：等人答完、它停在输入框上，好把休眠时输入的字交给它。返回按不按
@@ -839,12 +899,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn 别家恢复的命令带上休眠前的权限模式() {
+        let started = "agy --mode auto --conversation 5f";
+        let now = |mode| start_as(Program::AGY, started, mode);
+        assert_eq!(now(None), started, "读不出照原样");
+        assert_eq!(now(Some("plan")), "agy --conversation 5f --mode plan");
+        assert_eq!(now(Some("supervised")), "agy --conversation 5f");
+        let skips = "agy --dangerously-skip-permissions --conversation 5f";
+        assert_eq!(
+            start_as(Program::AGY, skips, Some("plan")),
+            "agy --conversation 5f --mode plan"
+        );
+    }
+
+    #[test]
     fn 没接上的原因_从输入的命令以后算_报错里又写一遍命令的不算() {
         let id = "3c408035-06e2-4b48-9b34-09137720e921";
         let plan = Plan {
             program: "claude".into(),
             resume: id.into(),
             command: format!("claude --resume {id} --permission-mode auto"),
+            mode: "auto".into(),
             cwd: None,
             used: None,
             reason: fr_core::protocol::SleepReason::Idle,

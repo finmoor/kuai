@@ -11,6 +11,7 @@ use anyhow::{Result, anyhow, bail};
 use fr_core::agent::{Choice, ChoiceKind, Status};
 use fr_core::i18n::tr;
 use fr_core::term_text::strip_images;
+use fr_core::tf;
 use fr_plugin::manifest::{By, Feature, Group, Os};
 use fr_plugin::proto::{
     ActAnswer, ActInterrupt, ActSend, AskChoice, At, Draft, DraftState, Nav, OptionSet, Panel,
@@ -20,7 +21,7 @@ use fr_plugin::version::Version;
 use unicode_normalization::UnicodeNormalization as _;
 
 use super::super::images::{is_path, split};
-use super::{Core, Talk};
+use super::{Core, Talk, now_ms};
 use crate::native::running::Running;
 use crate::term::{Session, Stretch, Writing};
 
@@ -53,6 +54,11 @@ const CLEAR_ROUNDS: usize = 4;
 const CLEAR_PRESSES: usize = 120;
 /// 轮着换的选项最多按几次
 const CYCLE: usize = 8;
+/// 程序起来不到这么久的，轮换里没有要换的那种时过一会儿再找
+const FRESH: Duration = match cfg!(test) {
+    true => Duration::ZERO,
+    false => Duration::from_secs(8),
+};
 /// 几档读成一样的（[`Talk::cycle`]）：按了以后屏幕动过、又这么久没再动就算过了一档
 const PASSED: Duration = Duration::from_millis(600);
 /// 面板里最多挪几次（列表长了要滚）
@@ -63,6 +69,8 @@ const LAYERS: usize = 6;
 const CRAMPED: u16 = 24;
 /// 「完全访问」的编号
 const FULL: &str = "full";
+/// 只做计划，不改文件
+const PLAN: &str = "plan";
 
 /// 看清了程序停在哪。
 fn known(view: &View) -> bool {
@@ -409,6 +417,28 @@ fn unsure(text: &str) -> anyhow::Error {
     Unsure(text.to_string()).into()
 }
 
+/// 轮换里没有要换的那种权限模式。
+#[derive(Debug)]
+struct Absent;
+
+impl std::fmt::Display for Absent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(tr("当前会话无法切换到该权限模式，需在启动会话时选择"))
+    }
+}
+
+impl std::error::Error for Absent {}
+
+/// 起来时比选的权限模式宽松：写给人看的原因。
+fn started_as(now: &str, want: &str) -> String {
+    let name = |id: &str| tr(fr_core::agent_view::mode_text(id).map_or("", |mode| mode.name));
+    tf!(
+        "程序以「{now}」启动，所选的「{want}」未生效。请检查预设的命令、脚本或别名是否写有跳过确认的参数。",
+        now = name(now),
+        want = name(want)
+    )
+}
+
 /// 这个错怪做「画面和操作」组的插件。
 pub fn blamed(err: &anyhow::Error) -> bool {
     err.downcast_ref::<Unsure>().is_some()
@@ -737,6 +767,7 @@ impl Talk {
         if text.trim().is_empty() {
             bail!(tr("消息不能为空"));
         }
+        self.prove()?;
         let (words, images) = split(text);
         if self.by_plugin("act.send") {
             let text = words;
@@ -1551,6 +1582,22 @@ impl Talk {
     /// `chat.set` 的权限模式。程序给了轮换的键的：按到状态行上是 `mode` 为止，转了一圈没有的不再按；
     /// 开面板选的照 [`Self::set_option`]。
     pub fn set_mode(&self, mode: &str) -> Result<()> {
+        while let Err(err) = self.turn_mode(mode) {
+            // 刚起来时可能还没放进轮换里（Antigravity 的「自动」要等五秒左右）
+            let fresh = now_ms().saturating_sub(self.started) < FRESH.as_millis() as u64;
+            if !fresh || err.downcast_ref::<Absent>().is_none() {
+                return Err(err);
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        // 人自己选了：启动时选的不用再看
+        if let Some(session) = self.session() {
+            session.prove("");
+        }
+        Ok(())
+    }
+
+    fn turn_mode(&self, mode: &str) -> Result<()> {
         if self.by_plugin("option:mode") {
             return self.set_option("mode", mode);
         }
@@ -1560,8 +1607,47 @@ impl Talk {
         }
         let unable = || unsure(tr("无法切换到该权限模式，请切换到终端"));
         // 转了一圈没有：启动时没开放的，到终端里也换不了
-        let missing = || anyhow!(tr("当前会话无法切换到该权限模式，需在启动会话时选择"));
+        let missing = || Absent.into();
         self.cycle("mode", mode, &feature, &unable, &missing)
+    }
+
+    /// 头一次替人发话以前：启动时选的、休眠以前的权限模式生效了没有（见 [`Self::astray`]）。没生效的报原因，再发一次
+    /// 就照现在的发。
+    fn prove(&self) -> Result<()> {
+        let session = (self.session()).ok_or_else(|| anyhow!(tr("终端已结束")))?;
+        let Some(want) = session.unproven() else {
+            return Ok(());
+        };
+        let why = self.astray(&want)?;
+        session.prove("");
+        why.map_or(Ok(()), |why| Err(anyhow!(why)))
+    }
+
+    /// 替人交话以前：权限模式 `want` 生效了没有。预设的命令是包装脚本、shell 里的别名，里面自己写着跳过确认的，选的
+    /// 不算数（Claude Code 只认 `--dangerously-skip-permissions`）。比它宽松的换过去；换不了的，和以「完全访问」
+    /// 启动、要的是「规划」的（它在「规划」里也不问）返回原因。状态行上读不出是哪种的不管。
+    pub fn astray(&self, want: &str) -> Result<Option<String>> {
+        let (session, plugin) = self.hands()?;
+        let shown = |view: &View| view.screen == ScreenKind::Input && view.status.mode.is_some();
+        let Some(now) = (self.judge(&session, &plugin, SHOWN, shown)).and_then(|v| v.status.mode)
+        else {
+            return Ok(None);
+        };
+        if !fr_core::agent::looser(&now, want) {
+            return Ok(None);
+        }
+        let barred = want == PLAN && (now == FULL || self.core().loose);
+        if !barred {
+            match self.set_mode(want) {
+                Ok(()) => return Ok(None),
+                Err(err) if crate::native::not_ready(&err) => return Err(err),
+                Err(err) => crate::daemon::log(&format!(
+                    "会话 {} 换不到启动时选的「{want}」：{err:#}",
+                    self.term
+                )),
+            }
+        }
+        Ok(Some(started_as(&now, want)))
     }
 
     /// 按轮换的键，按到状态行上的 `id`（`mode`、`effort`、`model`）是 `value` 为止；转了一圈没有的不再按

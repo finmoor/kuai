@@ -1827,6 +1827,7 @@ mod tests {
             program: "claude".into(),
             resume: id.into(),
             command: format!("CLAUDE_CONFIG_DIR=~/.claude-b claude --resume {id}"),
+            mode: String::new(),
             cwd: None,
             used: serde_json::from_str(r#"{"dirs":{"CLAUDE_CONFIG_DIR":"~/.claude-b"}}"#).unwrap(),
             reason: fr_core::protocol::SleepReason::Restart,

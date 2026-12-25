@@ -451,6 +451,13 @@ impl Eye {
         Some((posing, since.elapsed()))
     }
 
+    /// 状态行上写着哪种权限模式；问不出来、不停在输入框上的是 None。
+    pub fn mode(&mut self, session: &Session) -> Option<String> {
+        let (posing, _) = self.look(session)?;
+        let (view, ..) = self.view.as_ref().filter(|_| posing == Some(false))?;
+        view.status.mode.clone()
+    }
+
     /// 输入框里写着什么、附着几张图；问不出来、不停在输入框上的是 None。
     pub fn draft(&mut self, session: &Session) -> Option<Draft> {
         let (posing, _) = self.look(session)?;
@@ -2410,6 +2417,13 @@ impl Talk {
     pub fn stage(&self) -> Option<Status> {
         let core = self.core();
         core.shown().then_some(core.stage)
+    }
+
+    /// 状态行上写着的权限模式；认不出、不停在输入框上的是 None。
+    pub fn mode(&self) -> Option<String> {
+        let core = self.core();
+        let view = (core.view.as_ref()).filter(|view| view.screen == ScreenKind::Input)?;
+        view.status.mode.clone()
     }
 
     /// 程序起来了：停在输入框上、在干活。启动时问的（信任目录、登录）答完才算。

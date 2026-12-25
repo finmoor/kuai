@@ -43,17 +43,6 @@ struct Meta {
     made: Option<fr_core::worktree::Made>,
 }
 
-/// 我们的权限模式 → Claude Code 的叫法（恢复的命令带上）。没选过的当时是「完全访问」。
-fn claude_mode(mode: &str) -> &'static str {
-    match mode {
-        "supervised" => "default",
-        "edits" => "acceptEdits",
-        "plan" => "plan",
-        "auto" => "auto",
-        _ => "bypassPermissions",
-    }
-}
-
 /// 常驻进程启动时：`dir`（状态目录的 `agents`）里有旧的对话会话就接过来。
 pub fn adopt(shared: &Shared, dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -91,7 +80,12 @@ pub fn adopt(shared: &Shared, dir: &Path) {
             name => name,
         };
         names.opened(&term, meta.created, &name, start, meta.made.clone(), &[]);
-        let mode = (meta.agent == Program::CLAUDE).then(|| claude_mode(&meta.mode));
+        // 没选过的当时是「完全访问」
+        let mode = match meta.mode.as_str() {
+            "" => "full",
+            mode => mode,
+        };
+        let mode = Some(mode).filter(|_| meta.agent == Program::CLAUDE);
         let recovered = crate::archive::Recovered {
             term: term.clone(),
             key: meta.key,

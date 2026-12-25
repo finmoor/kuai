@@ -45,6 +45,18 @@ pub fn unified_mode(native: &str) -> Option<&'static str> {
     })
 }
 
+/// [`unified_mode`] 反过来。
+pub fn native_mode(mode: &str) -> Option<&'static str> {
+    const NATIVE: [&str; 5] = [
+        "default",
+        "acceptEdits",
+        "auto",
+        "plan",
+        "bypassPermissions",
+    ];
+    (NATIVE.into_iter()).find(|native| unified_mode(native) == Some(mode))
+}
+
 /// 在这套配置里接受过「完全访问」的提示。用别的模式启动时没带 [`ALLOW`] 的，之后切不到「完全访问」；没接受过
 /// 的带上它，一启动就弹出那个提示，所以不带。
 fn accepted(ctx: &Ctx) -> bool {
