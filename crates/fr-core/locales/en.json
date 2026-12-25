@@ -6120,5 +6120,6 @@
   "此主机上没有该预设": "This preset does not exist on this host",
   "{name}：{text}": "{name}: {text}",
   "设置 {id} 看起来是此主机上的路径或命令。加上 local = true，则不同步到其他主机": "Setting {id} looks like a path or command on this host. Add local = true so that it is not synced to other hosts",
-  "浏览器禁止访问端口 {port}，请换一个": "Browsers block port {port}. Choose another port"
+  "浏览器禁止访问端口 {port}，请换一个": "Browsers block port {port}. Choose another port",
+  "等待登录": "Waiting for sign-in"
 }

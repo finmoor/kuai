@@ -2702,6 +2702,8 @@ impl Workspace {
                 };
                 ctx.ask_doing(&asked.ask)
             });
+        let told = row.told.as_ref().map(|told| told.msg.clone());
+        let doing = doing.or(told);
         let detail = match (row.needs(), doing, row.reply.trim()) {
             (true, doing, _) => doing.unwrap_or_default(),
             (false, _, reply) if !reply.is_empty() => reply.to_string(),

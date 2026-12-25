@@ -40,8 +40,10 @@ use anyhow::{Context as _, Result};
 use fr_core::events::Topic;
 use fr_core::moment::Moment;
 use fr_core::protocol::{
-    Response, SessionStart, TermExit, TermInfo, TermMark, TermMarks, TermOpen, TermOpened,
+    HookState, Response, SessionStart, TermExit, TermInfo, TermMark, TermMarks, TermOpen,
+    TermOpened,
 };
+use fr_core::term_status::{self, Records, Report};
 use serde::Serialize;
 use serde_json::json;
 
@@ -54,8 +56,8 @@ pub use programs::{
     Procs, descendants, descends, find_program, is_program, process_args, process_cwd, process_env,
     process_started, process_var, started_as, tree_memory,
 };
-use screen::Screen;
 pub use screen::Size;
+use screen::{Said, Screen};
 pub(crate) use sleep::READ_ONLY_MODES;
 pub use sleep::{Plan, Sleep, Snapshot, dump_claude_mode};
 pub use starts::{Started, Starts, Writing};
@@ -401,6 +403,8 @@ struct State {
     hook: Option<crate::hooks::Hooked>,
     /// 连着的对话报的（[`Session::turn`]）：没有钩子的程序照它，也不看屏幕猜
     turn: Option<Turn>,
+    /// 程序自己往终端报的：没有钩子、没连着对话的照它
+    told: Option<Told>,
     /// 现在的大小只在某个客户端看着时有效（见 [`Session::resize`]）
     held: Option<Held>,
     /// 临时改高了（见 [`tall`]）
@@ -420,6 +424,52 @@ struct State {
 enum Turn {
     Working,
     Stopped(Moment),
+}
+
+/// 程序自己往终端报的状态（OSC 7501，见 [`fr_core::term_status`]）。
+#[derive(Clone, Debug)]
+struct Told {
+    records: Records,
+    state: HookState,
+    /// 最近一次停下（做完、开始等人）的时候；还没干过活是 None
+    stopped: Option<Moment>,
+}
+
+impl Told {
+    /// 报的变成 `records` 以后；什么都没有了是 None。
+    fn next(prev: Option<&Told>, records: Records, now: Moment) -> Option<Told> {
+        let top = records.top()?;
+        let (was, stopped) = prev.map_or((HookState::Ready, None), |one| (one.state, one.stopped));
+        let state = match top.state {
+            term_status::State::Working => HookState::Working,
+            term_status::State::Blocked => HookState::Asking,
+            term_status::State::Done | term_status::State::Error => HookState::Done,
+            // 被打断的、答了「不」的报闲着
+            term_status::State::Idle if was == HookState::Ready => HookState::Ready,
+            term_status::State::Idle => HookState::Done,
+        };
+        // 同一件事再报一次、做完的看过了改报闲着，不算又停下一次
+        let same = was == state
+            && (top.state == term_status::State::Idle
+                || prev.and_then(|one| one.records.top()) == Some(top));
+        let stopped = match state {
+            HookState::Asking | HookState::Done if !same => Some(now),
+            _ => stopped,
+        };
+        Some(Told {
+            state,
+            stopped,
+            records,
+        })
+    }
+
+    /// 最近一次干活的时候：在干的是现在。
+    fn work(&self, now: Moment) -> Option<Moment> {
+        match self.state {
+            HookState::Working => Some(now),
+            _ => self.stopped,
+        }
+    }
 }
 
 /// 只在一个客户端看着时有效的大小：手机打开电脑上的终端，改成手机的大小；手机不看了（切走、切到
@@ -467,24 +517,79 @@ impl State {
             && !self.screen.shows_near_end(SPINNER_ROWS, &[COMPACTING])
     }
 
-    /// 最近一次干活的时候：有钩子按钩子，没有的按连着的对话（在干的都是现在），都没有看屏幕
-    /// （[`Activity::work`]）。
+    /// 最近一次干活的时候：有钩子按钩子，没有的按连着的对话（在干的都是现在），再没有按程序往终端报的，
+    /// 都没有看屏幕（[`Activity::work`]）。
     fn work(&self, now: Moment) -> Option<Moment> {
         match (self.hook, self.turn) {
             (Some(hook), _) => hook.work(now),
             (None, Some(Turn::Working)) => Some(now),
             (None, Some(Turn::Stopped(at))) => Some(at),
-            (None, None) => self.activity.work,
+            (None, None) => match &self.told {
+                Some(told) => told.work(now),
+                None => self.activity.work,
+            },
         }
     }
 
-    /// 里面的 AI 程序退出了，回到 shell：钩子、对话报的作废，最近一次干活的时候留着。
+    /// 程序自己往终端报的，用得上的（没有钩子、没连着对话）。
+    fn told(&self) -> Option<&Told> {
+        (self.told.as_ref()).filter(|_| self.hook.is_none() && self.turn.is_none())
+    }
+
+    /// 程序自己报的状态：钩子报的，没有钩子、没连着对话的照往终端报的。
+    fn hooked(&self) -> Option<HookState> {
+        let hook = self.hook.map(|hook| hook.state);
+        hook.or(self.told().map(|told| told.state))
+    }
+
+    /// 往终端报的状态改成 `records`。
+    fn tell(&mut self, records: Records) {
+        let now = Moment::now();
+        let next = Told::next(self.told.as_ref(), records, now);
+        if let (Some(told), None) = (&self.told, &next) {
+            self.activity.work = told.work(now);
+        }
+        self.told = next;
+    }
+
+    /// 输出里说的（[`Screen::take_said`]）：返回要不要答认不认 OSC 7501。Windows 上不答：ConPTY 自己抢先
+    /// 答了后面那句 `CSI c`，也不把 OSC 交给程序，改用环境变量告诉（[`fr_core::program::tells`]）。
+    fn hear(&mut self, said: Vec<Said>) -> bool {
+        let mut asked = false;
+        for one in said {
+            let mut records = self.told.as_ref().map(|told| told.records.clone());
+            match (one, &mut records) {
+                (Said::Status(Report::Ask), _) => {
+                    asked = cfg!(not(windows));
+                    continue;
+                }
+                (Said::Status(Report::Set(record)), _) => {
+                    records.get_or_insert_default().set(record);
+                }
+                (Said::Status(Report::Clear(id)), Some(records)) => records.clear(&id),
+                (Said::Prompt, Some(records)) => records.left(),
+                (Said::Reset, Some(records)) => records.clear(""),
+                (_, None) => continue,
+            }
+            self.tell(records.unwrap_or_default());
+        }
+        asked
+    }
+
+    /// 里面的 AI 程序退出了，回到 shell：钩子、对话报的作废，最近一次干活的时候留着；往终端报的只留做完的。
     fn left(&mut self) {
         self.hook = None;
         match self.turn.take() {
             Some(Turn::Working) => self.activity.work = Some(Moment::now()),
             Some(Turn::Stopped(at)) => self.activity.work = Some(at),
             None => {}
+        }
+        if let Some(told) = &self.told {
+            let mut records = told.records.clone();
+            records.left();
+            if records != told.records {
+                self.tell(records);
+            }
         }
     }
 
@@ -507,6 +612,9 @@ impl Session {
         let reply = state.screen.advance(bytes);
         let now = Moment::now();
         state.heard = Some(now);
+        // SSH 会话里的不认：那边的程序什么时候退出的看不到，等人的会一直挂着
+        let said = state.screen.take_said();
+        let asked = self.ssh.is_none() && !said.is_empty() && state.hear(said);
         if let Some(sized) = state.sized.as_mut() {
             sized.output(&state.screen, state.activity.digest, !reply.is_empty(), now);
         }
@@ -542,6 +650,10 @@ impl Session {
         drop(guard);
         if let Some(size) = restore {
             self.backend.resize(size);
+        }
+        // 客户端的终端不答这一句，一律由这里答；要在别的应答前面：程序拿后面那句的应答当「不认」
+        if asked {
+            self.backend.write(fr_core::term_status::ANSWER.to_vec());
         }
         if answer {
             self.backend.write(reply);
@@ -1115,7 +1227,8 @@ impl Session {
             idle_ms: state.activity.last_change.map(ago),
             work_ms: work.map(ago),
             seen_ms,
-            hook: state.hook.map(|hook| hook.state),
+            hook: state.hooked(),
+            told: state.told().and_then(|told| told.records.top().cloned()),
             last: state.screen.last_text(),
             // 有程序在跑才找（Windows 上 npm 装的 AI 程序进程名是 node，这里认不出是不是 AI，客户端认）
             reply: match programs.is_empty() {
@@ -1177,7 +1290,7 @@ impl Session {
     fn unhook_if_idle(&self, procs: &programs::Procs) {
         let told = {
             let state = self.state.locked();
-            state.hook.is_some() || state.turn.is_some()
+            state.hook.is_some() || state.turn.is_some() || state.told.is_some()
         };
         if told && self.running(procs).is_empty() {
             self.state.locked().left();
@@ -1284,9 +1397,15 @@ impl Session {
         *self.launch.posing.locked() = posing;
     }
 
-    /// 钩子报的状态；程序没有钩子、没报过是 None。
+    /// 钩子报的状态，没有钩子的照程序往终端报的；都没报过是 None。
     pub(crate) fn hook_state(&self) -> Option<fr_core::protocol::HookState> {
-        self.state.locked().hook.map(|hook| hook.state)
+        self.state.locked().hooked()
+    }
+
+    /// 程序往终端报的，见 [`State::told`]。
+    pub(crate) fn told(&self) -> Option<term_status::Record> {
+        let state = self.state.locked();
+        state.told().and_then(|told| told.records.top().cloned())
     }
 
     /// 最后几行里有 AI 程序干活时、弹出确认框时写的提示（见 [`interrupt_hints`]）。
@@ -1549,6 +1668,8 @@ pub struct Frozen {
     /// 最近一次干活的时刻（见 `Activity::work`；没干过是 None）。接过来以后接着算，不然换了程序以后看过的
     /// 又成了待查看
     pub work: Option<Moment>,
+    /// 程序往终端报的（OSC 7501）：它不会再报一遍
+    pub told: Records,
     /// 最近一次有客户端接着的时刻（见 [`Glance::viewed`]）。接过来以后接着算，不然定时任务闲置结束时把
     /// 换程序前看过的记成没看过
     pub viewed: Option<Moment>,
@@ -1721,6 +1842,7 @@ struct Brief {
     start: Option<SessionStart>,
     wait: Option<fr_core::proxy::Wait>,
     hook: Option<fr_core::protocol::HookState>,
+    told: Option<term_status::Record>,
     slept: Option<fr_core::protocol::TermSlept>,
     no_sleep: bool,
     seen: bool,
@@ -1731,6 +1853,7 @@ struct Brief {
 fn brief(info: &TermInfo, beat: u64) -> Brief {
     Brief {
         hook: info.hook,
+        told: info.told.clone(),
         name: info.name.clone(),
         label: info.label.clone(),
         start: info.start.clone(),
@@ -1765,6 +1888,8 @@ struct StateMark<'a> {
     programs: Option<&'a [String]>,
     talk: Option<&'a fr_core::agent::Brief>,
     hook: Option<fr_core::protocol::HookState>,
+    /// 等人做什么；在干活时写的字一直在变，不看
+    told: Option<&'a term_status::Record>,
     slept: Option<&'a fr_core::protocol::TermSlept>,
     no_sleep: bool,
     seen: bool,
@@ -1779,6 +1904,7 @@ fn state_mark(info: &TermInfo) -> StateMark<'_> {
         programs: info.programs.as_deref(),
         talk: info.talk.as_ref(),
         hook: info.hook,
+        told: (info.told.as_ref()).filter(|told| told.state != term_status::State::Working),
         slept: info.slept.as_ref(),
         no_sleep: info.no_sleep,
         seen: info.seen(),
@@ -2212,6 +2338,7 @@ impl Registry {
                 viewed: None,
                 hook: None,
                 turn: None,
+                told: None,
                 held: None,
                 tall: None,
                 odd: false,
@@ -2490,6 +2617,14 @@ impl Registry {
         }
     }
 
+    /// 没有钩子、没连着对话，程序自己往终端报着状态的（见 [`State::told`]）。
+    pub fn told(&self) -> Vec<(String, term_status::Record)> {
+        (self.all().into_iter())
+            .filter(|session| session.is_alive())
+            .filter_map(|session| Some((session.id.clone(), session.told()?)))
+            .collect()
+    }
+
     /// 程序结束很久、一直没人来看的会话，忘掉。隔一会儿调用一次。
     pub fn sweep(&self) {
         self.0.sessions.locked().retain(|_, session| {
@@ -2498,7 +2633,10 @@ impl Registry {
         });
         // 有钩子报着的才扫进程：程序退出以后没人订阅列表时也要去掉（干活的时刻给定时任务、不睡眠看）
         let hooked: Vec<_> = (self.all().into_iter())
-            .filter(|session| session.state.locked().hook.is_some())
+            .filter(|session| {
+                let state = session.state.locked();
+                state.hook.is_some() || state.told.is_some()
+            })
             .collect();
         if !hooked.is_empty() {
             let procs = programs::Procs::take();
@@ -2611,6 +2749,9 @@ impl Registry {
                     changed: state.activity.last_change,
                     // 刚打开、还没问过的 AI 程序启动时屏幕也在变：带过去当没干过活
                     work: (state.work(now)).filter(|_| !talk.is_some_and(|talk| talk.blank)),
+                    told: (state.told.as_ref())
+                        .map(|told| told.records.clone())
+                        .unwrap_or_default(),
                     viewed: match state.clients.is_empty() {
                         true => state.viewed,
                         false => Some(now),
@@ -2640,6 +2781,18 @@ impl Registry {
         let mut activity = Activity::new(&screen);
         activity.last_change = frozen.changed;
         activity.work = frozen.work;
+        let before = Told {
+            records: Records::default(),
+            state: match frozen.work {
+                Some(_) => HookState::Done,
+                None => HookState::Ready,
+            },
+            stopped: frozen.work,
+        };
+        let told = Told::next(Some(&before), frozen.told, Moment::now()).map(|told| Told {
+            stopped: frozen.work,
+            ..told
+        });
         let session = Arc::new(Session {
             id: frozen.id.clone(),
             key: frozen.key,
@@ -2661,6 +2814,7 @@ impl Registry {
                 // 钩子报的不带过来：下一次报来以前看屏幕（干活的时刻带过来了）
                 hook: None,
                 turn: None,
+                told,
                 held: None,
                 tall: None,
                 odd: false,
@@ -3688,6 +3842,84 @@ pub(crate) mod tests {
         session.hook("claude", HookEvent::Work);
         registry.sweep();
         assert_eq!(session.state.locked().hook, None);
+    }
+
+    #[test]
+    fn 程序往终端报的状态_没有钩子没连着对话的照它() {
+        use fr_core::protocol::HookEvent;
+        use fr_core::term_status::{ANSWER, Kind};
+        let (registry, fakes) = fake_registry();
+        let (out, mut inbox) = mailbox();
+        open(&registry, "/repo", 1, 1, &out);
+        inbox.opened();
+        let fake = fakes.locked()[0].clone();
+        let session = fake.session.locked().clone().unwrap();
+        *fake.programs.locked() = vec!["agy".to_string()];
+        let info = || registry.list().remove(0);
+        // 问认不认：有客户端接着也由这里答（客户端的终端不答这一句）
+        session.output(b"\x1b]7501;?\x1b\\\x1b[c");
+        let answer: &[u8] = if cfg!(windows) { b"" } else { ANSWER };
+        assert_eq!(*fake.written.locked(), answer);
+        assert_eq!(info().hook, None);
+
+        // 刚打开的闲着；干活；等人确认，写着在等什么
+        session.output(b"\x1b]7501;state=idle\x07");
+        assert_eq!(
+            (info().hook, info().work_ms),
+            (Some(HookState::Ready), None)
+        );
+        session.output(b"\x1b]7501;state=working:msg=SGk=\x07");
+        assert_eq!(
+            (info().hook, info().work_ms),
+            (Some(HookState::Working), Some(0))
+        );
+        session.output(b"\x1b]7501;state=blocked:kind=permission:msg=bnBtIHRlc3Q=\x07");
+        let asks = info();
+        assert_eq!(asks.hook, Some(HookState::Asking));
+        let told = asks.told.unwrap();
+        assert_eq!(
+            (told.kind, told.msg.as_str()),
+            (Some(Kind::Permission), "npm test")
+        );
+        assert_eq!(registry.told(), [(session.id.clone(), told)]);
+        let asked = session.last_work().unwrap();
+        // 同一件事再报一次不算又停下；答了接着干，做完了；看过了改报闲着，还是那时停下的
+        session.output(b"\x1b]7501;state=blocked:kind=permission:msg=bnBtIHRlc3Q=\x07");
+        assert_eq!(session.last_work(), Some(asked));
+        session.output(b"\x1b]7501;state=working\x07\x1b]7501;state=done\x07");
+        let done = session.last_work().unwrap();
+        session.output(b"\x1b]7501;state=idle\x07");
+        assert_eq!(
+            (info().hook, session.last_work()),
+            (Some(HookState::Done), Some(done))
+        );
+
+        // 有钩子的、连着对话的不看它
+        session.output(b"\x1b]7501;state=blocked\x07");
+        session.hook("claude", HookEvent::Work);
+        assert_eq!((info().hook, info().told), (Some(HookState::Working), None));
+        session.state.locked().hook = None;
+        session.turn(true);
+        assert_eq!((info().hook, info().told), (None, None));
+        session.state.locked().turn = None;
+        assert_eq!(info().hook, Some(HookState::Asking));
+
+        // 升级换程序带过去：程序不会再报一遍
+        let (_, mut frozen) = registry.freeze();
+        let (fresh, _) = fake_registry();
+        fresh.adopt(frozen.remove(0), Box::new(fake.clone()));
+        assert_eq!(fresh.list()[0].hook, Some(HookState::Asking));
+        assert!(fresh.list()[0].told.is_some());
+
+        // 程序退出：等人的作废，做完的留到清掉、终端重来
+        fake.programs.locked().clear();
+        assert_eq!((info().hook, info().told), (None, None));
+        session.output(b"\x1b]7501;state=done:id=a\x07");
+        assert_eq!(info().hook, Some(HookState::Done));
+        session.output(b"\x1b]7501;state=working:id=b\x07\x1b]133;A\x07");
+        assert_eq!(session.hook_state(), Some(HookState::Done), "又到提示符了");
+        session.output(b"\x1bc");
+        assert_eq!(session.hook_state(), None);
     }
 
     #[test]

@@ -97,6 +97,7 @@ pub mod tasks;
 pub mod term_colors;
 pub mod term_end;
 pub mod term_link;
+pub mod term_status;
 pub mod term_text;
 pub mod term_wrap;
 pub mod textfile;

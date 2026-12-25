@@ -24,6 +24,7 @@ use fr_core::session_state::{
 };
 use fr_core::store::Store;
 use fr_core::tasks::{Run, TaskFile};
+use fr_core::term_status;
 use fr_core::tf;
 
 use crate::chat::AskView;
@@ -908,15 +909,20 @@ impl Board {
                 .map_or((now_ms / 1000).saturating_sub(info.age), |ms| ms / 1000);
             fr_core::task_text::ago(at, now_ms / 1000)
         };
+        let told = info.told.as_ref().filter(|_| agent.is_none());
         let answer = (agent.and_then(|brief| brief.ask.as_ref()))
-            .is_some_and(|asked| matches!(asked.ask.kind, AskKind::Question { .. }));
+            .is_some_and(|asked| matches!(asked.ask.kind, AskKind::Question { .. }))
+            || told.is_some_and(|told| told.kind == Some(term_status::Kind::Question));
+        let waits = told
+            .map(|told| told.needs())
+            .filter(|text| !text.is_empty());
         let (badge, text): (&str, String) = match () {
             _ if !online => ("offline", tr("未连接").to_string()),
             _ if !alive => ("exited", tr("已退出").to_string()),
             _ if info.wait.is_some() => ("proxy", tr("等待代理").to_string()),
             _ if failed.is_some() => ("trouble", tr("启动失败").to_string()),
             _ if needs && answer => ("question", tr("等待回答").to_string()),
-            _ if needs => ("ask", tr("等待确认").to_string()),
+            _ if needs => ("ask", waits.unwrap_or(tr("等待确认")).to_string()),
             _ if unread => ("unread", ago.clone()),
             _ if look.state == TermState::Running => ("running", tr("运行中").to_string()),
             _ if slept.as_ref().is_some_and(|slept| slept.waking) => {
@@ -1253,7 +1259,20 @@ fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
             (Status::Failed, _) => say(WaitWhy::Failed, "启动失败"),
             _ => say(WaitWhy::Done, "有新回复"),
         },
-        (None, Some(HookState::Asking)) => say(WaitWhy::Ask, "等待确认"),
+        (None, Some(HookState::Asking)) => match &info.told {
+            Some(told) => {
+                let why = match told.kind {
+                    Some(term_status::Kind::Question) => WaitWhy::Question,
+                    _ => WaitWhy::Ask,
+                };
+                let text = match told.msg.as_str() {
+                    "" => told.needs().to_string(),
+                    what => format!("{} · {what}", told.needs()),
+                };
+                (why, text, None)
+            }
+            None => say(WaitWhy::Ask, "等待确认"),
+        },
         (None, Some(_)) => say(WaitWhy::Done, "有新回复"),
         (None, None) => {
             let wait = match kind {
@@ -1846,6 +1865,14 @@ mod tests {
                 hook: Some(HookState::Asking),
                 ..term("t1", "claude", 30_000)
             },
+            TermInfo {
+                hook: Some(HookState::Asking),
+                told: match term_status::parse("state=blocked:kind=question:msg=5ZOq5LiA5Liq") {
+                    Some(term_status::Report::Set(told)) => Some(told),
+                    other => panic!("{other:?}"),
+                },
+                ..term("t5", "agy", 40_000)
+            },
             term("t2", "opencode", 5 * 60_000),
             term("t3", "opencode", 30_000),
             TermInfo {
@@ -1863,6 +1890,7 @@ mod tests {
                 ("a1", WaitWhy::Ask, "等待确认 · 运行 npm test"),
                 ("a2", WaitWhy::Done, "有新回复"),
                 ("t1", WaitWhy::Ask, "等待确认"),
+                ("t5", WaitWhy::Question, "等待回答 · 哪一个"),
                 ("t2", WaitWhy::Quiet, "静默超过 2 分钟"),
             ],
             "在干活的、没静默够的、shell 不算"
@@ -1884,10 +1912,10 @@ mod tests {
         let needs: Vec<_> = rows.iter().map(|row| row.needs).collect();
         assert_eq!(
             needs,
-            [true, false, true, false],
+            [true, false, true, true, false],
             "等确认的要处理，做完的是新回复"
         );
-        assert_eq!(board.counts(true), (2, 2));
+        assert_eq!(board.counts(true), (3, 2));
 
         // 列表的一行：要处理的写在等什么，新回复、闲着的写多久以前
         let groups = board.groups(true);
@@ -1901,6 +1929,7 @@ mod tests {
                 ("a2", RowState::Unread, "2 分钟前"),
                 ("a3", RowState::Running, "运行中"),
                 ("t1", RowState::Waiting, "等待确认"),
+                ("t5", RowState::Waiting, "等待回答"),
                 ("t2", RowState::Unread, "5 分钟前"),
                 ("t3", RowState::Quiet, "刚刚"),
                 ("t4", RowState::Quiet, "10 分钟前"),
@@ -1913,7 +1942,7 @@ mod tests {
         let left: Vec<_> = (board.waiting_rows("hub", "台式机").into_iter())
             .map(|row| row.session)
             .collect();
-        assert_eq!(left, ["a1", "t1", "t2"]);
+        assert_eq!(left, ["a1", "t1", "t5", "t2"]);
     }
 
     #[test]

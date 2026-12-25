@@ -157,3 +157,75 @@ fn 工时_worklog_工作和等待各算各的_导出() {
     );
     assert!(text.contains(",code,"), "{text}");
 }
+
+/// 照 OSC 7501 往终端报状态的：先问终端认不认，再照按的键报。
+const TELLER: &str = r#"
+const say = (body) => process.stdout.write(`\x1b]7501;${body}\x1b\\`);
+const waits = `state=blocked:kind=permission:msg=${Buffer.from("运行 npm test").toString("base64")}`;
+const keys = { w: "state=working", b: waits, d: "state=done" };
+let got = "";
+let ready = false;
+const start = () => {
+  if (ready) return;
+  ready = true;
+  // 应答要先于 `CSI c` 的那句到，晚到的不算
+  const told = /^\x1b\]7501;\?:states=/.test(got);
+  if (told || process.env.AGY_CLI_OSC7501 === "on") say("state=idle");
+  console.log(told ? "终端答了\r" : "照变量报\r");
+};
+process.stdin.setRawMode(true);
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (data) => {
+  got += data;
+  if (!ready && /\x1b\[\?[\d;]*c/.test(got)) return start();
+  if (data === "q") process.exit(0);
+  if (keys[data]) say(keys[data]);
+});
+process.stdout.write("\x1b]7501;?\x1b\\\x1b[c");
+"#;
+
+#[test]
+fn 自己往终端报状态的_照它_换新版不丢_退出了作废() {
+    let Some(mut home) = Home::new() else { return };
+    let command = fake_program(&mut home, "agy", TELLER);
+    let term = home.kuai(&["session", "new", "-q", "--", &command]);
+    let until = |state: &str, hook: Value| {
+        home.wait_or(
+            &format!("{state} {hook}"),
+            || {
+                let now = home.json(&["session", "show", &term]);
+                (now["state"] == state && now["hook"] == hook).then_some(now)
+            },
+            || home.json(&["session", "show", &term]).to_string(),
+        )
+    };
+    until("idle", json!("ready"));
+    // Windows 的 ConPTY 抢先答了，靠环境变量
+    let how = if cfg!(windows) {
+        "照变量报"
+    } else {
+        "终端答了"
+    };
+    home.wait(how, || {
+        let screen = home.kuai(&["session", "capture", &term]);
+        screen.contains(how).then_some(())
+    });
+    let press = |key: &str| home.kuai(&["session", "keys", &term, key]);
+    press("w");
+    until("running", json!("working"));
+    press("b");
+    let waits = until("waiting", json!("asking"));
+    assert_eq!(waits["program"], "agy", "{waits}");
+    assert_eq!(waits["told"]["msg"], "运行 npm test", "{waits}");
+    let listed = home.kuai(&["session", "list"]);
+    assert!(listed.contains("等待确认"), "{listed}");
+    // 换新程序：程序不会再报一遍
+    home.kuai(&["daemon", "restart", "--yes"]);
+    assert_eq!(until("waiting", json!("asking"))["told"], waits["told"]);
+    press("d");
+    until("idle", json!("done"));
+    press("b");
+    until("waiting", json!("asking"));
+    press("q");
+    assert!(until("idle", Value::Null).get("told").is_none());
+}

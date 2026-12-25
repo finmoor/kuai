@@ -2138,10 +2138,13 @@ pub struct TermInfo {
     /// 为这个会话新建的工作树（[`TermOpen::worktree`]）：会话结束时按仓库的设置删、问或留着
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<crate::worktree::Made>,
-    /// 终端里的 AI 程序的钩子报的状态：有就不看屏幕猜（`work_ms` 也按它算）。程序没有钩子、
-    /// 还没报过、回到了 shell 是 None
+    /// 终端里的程序自己报的状态（AI 程序的钩子，没有钩子的往终端报的）：有就不看屏幕猜（`work_ms` 也按
+    /// 它算）。没报过、回到了 shell 是 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook: Option<HookState>,
+    /// `hook` 是照程序往终端报的（OSC 7501）来的：它写的在做什么、等人做什么
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<crate::term_status::Record>,
     /// 休眠了的终端（见 [`TermSlept`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slept: Option<TermSlept>,

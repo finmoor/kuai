@@ -4,7 +4,7 @@
 use crate::launch_env::Output;
 use crate::sync::LockExt as _;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -72,7 +72,7 @@ fn ask_in(
     };
     let out = crate::launch_env::run(command, &format!("{flags} {args}"), wait)?;
     // 换登录令牌时写成了真文件的，换回链接：不留副本
-    let _ = link_login(&home.join(bare.home).join(bare.login_file), own, bare);
+    let _ = link_login(&home.join(bare.home), own, bare);
     if out.code == Some(0) || known == Some(false) {
         return Ok(out);
     }
@@ -86,7 +86,7 @@ fn ask_in(
 /// 换到空的配置目录 `own` 要加的参数。设置用平时的那份；登录在系统的凭据库里，存成文件的链过来。
 fn bare_args(bare: &Bare, home: &Path, own: &Path) -> std::io::Result<String> {
     let real = home.join(bare.home);
-    link_login(&real.join(bare.login_file), own, bare)?;
+    link_login(&real, own, bare)?;
     let mut args = format!("{} {}", bare.dir, path_word(own));
     let settings = real.join(bare.settings_file);
     if settings.is_file() {
@@ -95,11 +95,14 @@ fn bare_args(bare: &Bare, home: &Path, own: &Path) -> std::io::Result<String> {
     Ok(args)
 }
 
-/// 把存登录的文件 `real` 链到 `own` 里（没有的去掉）。先链成别的名字再换过去：同时在问的那个一直读得到。
-/// Windows 上建符号链接要管理员或开发者模式，不链（登录一般在凭据管理器里）。
+/// 把平时的配置目录 `real` 里存登录的文件链到 `own` 里（没有的去掉）。先链成别的名字再换过去：同时在问的
+/// 那个一直读得到。Windows 上建符号链接要管理员或开发者模式，不链（登录一般在凭据管理器里）。
 fn link_login(real: &Path, own: &Path, bare: &Bare) -> std::io::Result<()> {
-    let link = own.join(bare.login_file);
-    std::fs::create_dir_all(link.parent().unwrap_or(own))?;
+    (bare.login_files.iter()).try_for_each(|file| link(&real.join(file), own.join(file)))
+}
+
+fn link(real: &Path, link: PathBuf) -> std::io::Result<()> {
+    std::fs::create_dir_all(link.parent().unwrap_or(&link))?;
     #[cfg(unix)]
     if real.is_file() {
         let fresh = link.with_extension(format!("{:?}", std::thread::current().id()));
@@ -460,11 +463,9 @@ mod tests {
         assert!(args.contains("settings.json"), "{args}");
 
         #[cfg(unix)]
-        {
-            let (login, link) = (
-                home.join(bare.home).join(bare.login_file),
-                own.join(bare.login_file),
-            );
+        for file in bare.login_files {
+            let real = home.join(bare.home);
+            let (login, link) = (real.join(file), own.join(file));
             assert!(!link.exists());
             std::fs::write(&login, "一").unwrap();
             bare_args(bare, &home, &own).unwrap();
@@ -472,11 +473,11 @@ mod tests {
             // 被换成了真文件的，换回链接；平时那份不动
             std::fs::remove_file(&link).unwrap();
             std::fs::write(&link, "二").unwrap();
-            link_login(&login, &own, bare).unwrap();
+            link_login(&real, &own, bare).unwrap();
             assert_eq!(std::fs::read_to_string(&link).unwrap(), "一");
             // 退出登录的，链接跟着去掉
             std::fs::remove_file(&login).unwrap();
-            link_login(&login, &own, bare).unwrap();
+            link_login(&real, &own, bare).unwrap();
             assert!(std::fs::symlink_metadata(&link).is_err());
             assert_eq!(
                 std::fs::read_dir(link.parent().unwrap()).unwrap().count(),

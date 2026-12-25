@@ -34,6 +34,7 @@ use crate::term::pty::{self, Pty};
 use crate::term::{Backend, Ended, Frozen, Registry, Size};
 use fr_core::moment::Moment;
 use fr_core::protocol::TermMark;
+use fr_core::term_status::Records;
 
 /// 没有客户端、没有终端会话这么久就退出
 const IDLE: Duration = Duration::from_secs(600);
@@ -178,6 +179,9 @@ struct HandoffSession {
     work_at: Option<Moment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     viewed_at: Option<Moment>,
+    /// 程序往终端报的（见 `term::Frozen`）
+    #[serde(default, skip_serializing_if = "Records::is_empty")]
+    told: Records,
     /// 更早的程序写的是多久以前（毫秒）
     #[serde(flatten, skip_serializing)]
     ago: crate::term::FrozenAgo,
@@ -516,6 +520,7 @@ fn write_handoff(
                 marks: f.marks.clone(),
                 changed_at: f.changed,
                 work_at: f.work,
+                told: f.told.clone(),
                 viewed_at: f.viewed,
                 ago: Default::default(),
                 talk: f.talk.clone(),
@@ -610,6 +615,7 @@ fn resume_from(path: &Path, terms: &Registry, kept: &Path) -> Result<(UnixListen
                 marks: session.marks,
                 changed: session.changed_at.or(session.ago.changed()),
                 work: session.work_at.or(session.ago.work()),
+                told: session.told,
                 viewed: session.viewed_at.or(session.ago.viewed()),
                 talk: session.talk,
                 start: session.start,
@@ -667,6 +673,7 @@ fn recover_kept(kept: &Path, terms: &Registry) -> usize {
                 marks: Vec::new(),
                 changed: None,
                 work: None,
+                told: Records::default(),
                 viewed: None,
                 talk: None,
                 start: None,
@@ -688,7 +695,19 @@ pub use crate::logfile::log;
 
 #[cfg(test)]
 mod tests {
+    use fr_core::term_status::{Report, parse};
+
     use super::*;
+
+    /// 正报着等人确认。
+    fn records() -> Records {
+        let mut records = Records::default();
+        if let Some(Report::Set(one)) = parse("state=blocked:kind=permission:msg=bHM=") {
+            records.set(one);
+        }
+        assert!(!records.is_empty());
+        records
+    }
 
     #[test]
     fn 交接文件新程序读得回来() {
@@ -711,6 +730,7 @@ mod tests {
                 }],
                 changed: Some(Moment::from_unix_ms(1_700_000_050_123)),
                 work: Some(Moment::from_unix_ms(1_700_000_040_456)),
+                told: records(),
                 viewed: Some(Moment::from_unix_ms(1_700_000_060_789)),
                 talk: Some(serde_json::json!({"agent": "claude", "status": "idle"})),
                 start: Some(crate::term::Started {
@@ -731,6 +751,7 @@ mod tests {
                 marks: Vec::new(),
                 changed: None,
                 work: None,
+                told: Records::default(),
                 viewed: None,
                 talk: None,
                 start: None,
@@ -755,6 +776,7 @@ mod tests {
             (frozen[0].changed, frozen[0].work, frozen[0].viewed),
             "屏幕变、干活、有人看的时刻带过去"
         );
+        assert_eq!(live.told, frozen[0].told, "程序往终端报的带过去");
         assert_eq!((ended.fd, ended.exited, ended.exit), (-1, true, Some(2)));
         assert_eq!(
             (ended.changed_at, ended.work_at, ended.viewed_at),

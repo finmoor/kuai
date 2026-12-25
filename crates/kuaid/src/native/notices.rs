@@ -25,6 +25,7 @@ use fr_core::notice::{Board, Destination, Kind, Notice, SESSION, SessionRef, Tas
 use fr_core::protocol::TermInfo;
 use fr_core::session_state::{Doing, doing, program_in};
 use fr_core::tasks::RunState;
+use fr_core::term_status::{self, Record};
 use fr_core::tf;
 use fr_plugin::proto::{EventsPush, HostNotice, NotifySend};
 use fr_plugin::rpc::RpcError;
@@ -312,6 +313,16 @@ impl Drop for Sending {
 /// （[`Notices::task_ended`]）。
 pub type TaskOf = Box<dyn Fn(&str) -> Option<(TaskRef, crate::tasks::Quiet)> + Send + Sync>;
 
+/// 看出来的一件事。
+enum Fired {
+    /// 连着的对话等人回答
+    Ask(AskBrief),
+    /// 连着的对话一轮做完了；没起来的 `failed`
+    Done { failed: bool },
+    /// 没连着对话的程序自己往终端报的：等人、做完、出错
+    Told(Record),
+}
+
 /// 一个会话给人看的几样（要发的时候才问）。
 #[derive(Default)]
 pub struct Described {
@@ -321,6 +332,8 @@ pub struct Described {
     pub cwd: String,
     /// 最后一段回复的头一行
     pub reply: String,
+    /// 里面的 AI 程序；没有是空的
+    pub program: String,
 }
 
 struct Inner {
@@ -647,20 +660,50 @@ impl Notices {
         self.0.wake.notify_all();
     }
 
-    /// 各个对话现在的样子（终端的编号、程序的编号、连着的对话）。`describe`：要发的时候问这个会话
-    /// 给人看的几样。
+    /// 各个对话现在的样子（终端的编号、程序的编号、连着的对话），没连着对话的程序自己往终端报的
+    /// （`told`）。`describe`：要发的时候问这个会话给人看的几样。
     pub fn observe(
         &self,
         plugins: &Plugins,
         talks: &[(String, String, Option<Brief>)],
+        told: &[(String, Record)],
         describe: &dyn Fn(&str) -> Described,
     ) {
         let settled = self.0.started.elapsed() >= SETTLE;
-        let mut fired: Vec<(Kind, usize, Option<AskBrief>, bool)> = Vec::new();
+        let mut fired: Vec<(&str, Fired)> = Vec::new();
         {
             let mut seen = self.0.seen.lock().unwrap_or_else(|e| e.into_inner());
-            seen.retain(|term, _| talks.iter().any(|(one, _, _)| one == term));
-            for (at, (term, _, brief)) in talks.iter().enumerate() {
+            seen.retain(|term, _| {
+                talks.iter().any(|(one, _, _)| one == term)
+                    || told.iter().any(|(one, _)| one == term)
+            });
+            for (term, record) in told {
+                let fresh = !seen.contains_key(term);
+                let state = seen.entry(term.clone()).or_default();
+                let took = match record.state {
+                    term_status::State::Working => {
+                        state.running.get_or_insert_with(Instant::now);
+                        state.ask.clear();
+                        continue;
+                    }
+                    term_status::State::Blocked => {
+                        let ask = format!("{:?} {}", record.kind, record.msg);
+                        if state.ask != ask {
+                            state.ask = ask;
+                            if settled || !fresh {
+                                fired.push((term, Fired::Told(record.clone())));
+                            }
+                        }
+                        continue;
+                    }
+                    _ => state.running.take().map(|since| since.elapsed()),
+                };
+                state.ask.clear();
+                if took.is_some_and(|took| took >= DONE_MIN) {
+                    fired.push((term, Fired::Told(record.clone())));
+                }
+            }
+            for (term, _, brief) in talks {
                 let fresh = !seen.contains_key(term);
                 let state = seen.entry(term.clone()).or_default();
                 let Some(brief) = brief else {
@@ -671,7 +714,7 @@ impl Notices {
                         state.ask = asked.ask.id.clone();
                         // 头一次看到就挂着的：是重启前的，不再报一次
                         if settled || !fresh {
-                            fired.push((Kind::Ask, at, Some(asked.clone()), false));
+                            fired.push((term, Fired::Ask(asked.clone())));
                         }
                     }
                     Some(_) => {}
@@ -688,14 +731,21 @@ impl Notices {
                         // 启动得慢的：还没问过它，没有回复
                         if took.is_some_and(|took| took >= DONE_MIN) && !brief.blank {
                             let failed = brief.status == Status::Failed;
-                            fired.push((Kind::Done, at, None, failed));
+                            fired.push((term, Fired::Done { failed }));
                         }
                     }
                 }
             }
         }
-        for (kind, at, asked, failed) in fired {
-            let (term, program, _) = &talks[at];
+        for (term, what) in fired {
+            let (kind, failed) = match &what {
+                Fired::Ask(_) => (Kind::Ask, false),
+                Fired::Done { failed } => (Kind::Done, *failed),
+                Fired::Told(record) => match record.state {
+                    term_status::State::Blocked => (Kind::Ask, false),
+                    state => (Kind::Done, state == term_status::State::Error),
+                },
+            };
             let tasks = self.0.tasks.lock().unwrap_or_else(|e| e.into_inner());
             let task = tasks.as_ref().and_then(|tasks| tasks(term));
             drop(tasks);
@@ -710,9 +760,11 @@ impl Notices {
             }
             let described = describe(term);
             let session = SessionRef {
-                id: term.clone(),
+                id: term.to_string(),
                 name: described.name.clone(),
-                program: program.clone(),
+                program: (talks.iter())
+                    .find(|(one, _, _)| one == term)
+                    .map_or(described.program.clone(), |(_, program, _)| program.clone()),
                 cwd: described.cwd.clone(),
             };
             let words = || -> (String, String) {
@@ -723,8 +775,8 @@ impl Notices {
                     (_, "") => fr_core::session_name::fallback(&described.key),
                     (_, name) => name.to_string(),
                 };
-                match &asked {
-                    Some(asked) => {
+                match &what {
+                    Fired::Ask(asked) => {
                         let items: Vec<_> = asked.item.iter().cloned().collect();
                         let ctx = Ctx {
                             items: &items,
@@ -742,13 +794,25 @@ impl Notices {
                         };
                         (format!("{name}{}{why}", tr("：")), what)
                     }
-                    None => {
+                    Fired::Told(record) if kind == Kind::Ask => {
+                        let why = record.needs();
+                        (format!("{name}{}{why}", tr("：")), record.msg.clone())
+                    }
+                    what => {
+                        let (wrong, said) = match what {
+                            Fired::Told(record) => (tr("出错"), record.msg.as_str()),
+                            _ => (tr("启动失败"), ""),
+                        };
                         let why = match (failed, &task) {
-                            (true, _) => tr("启动失败"),
+                            (true, _) => wrong,
                             (false, Some(_)) => tr("已完成"),
                             (false, None) => tr("有新回复"),
                         };
-                        (format!("{name}{}{why}", tr("：")), described.reply.clone())
+                        let text = match said {
+                            "" => described.reply.clone(),
+                            said => said.to_string(),
+                        };
+                        (format!("{name}{}{why}", tr("：")), text)
                     }
                 }
             };
@@ -1318,16 +1382,19 @@ mod tests {
         notices.observe(
             &plugins,
             &talks(brief(Status::Waiting, Some("a1"))),
+            &[],
             &describe,
         );
         notices.observe(
             &plugins,
             &talks(brief(Status::Waiting, Some("a2"))),
+            &[],
             &describe,
         );
         notices.observe(
             &plugins,
             &talks(brief(Status::Waiting, Some("a2"))),
+            &[],
             &describe,
         );
         let sent = got.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -1336,8 +1403,27 @@ mod tests {
         assert_eq!(sent["text"], "选一个");
         assert_eq!(sent["session"]["id"], "t1");
         assert!(got.recv_timeout(Duration::from_millis(600)).is_err());
+        // 没连着对话、自己往终端报着等人的：写它说的
+        let told = |body: &str| match term_status::parse(body) {
+            Some(term_status::Report::Set(one)) => [("t2".to_string(), one)],
+            other => panic!("{other:?}"),
+        };
+        for body in [
+            "state=working",
+            "state=blocked:kind=question:msg=5ZOq5LiA5Liq",
+            "state=blocked:kind=question:msg=5ZOq5LiA5Liq",
+        ] {
+            notices.observe(&plugins, &[], &told(body), &describe);
+        }
+        let sent = got.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(sent["title"], "修登录: Waiting for an answer");
+        assert_eq!(
+            (&sent["text"], &sent["session"]["id"]),
+            (&json!("哪一个"), &json!("t2"))
+        );
+        assert!(got.recv_timeout(Duration::from_millis(600)).is_err());
         // 没要「做完了」的不发
-        notices.observe(&plugins, &talks(brief(Status::Idle, None)), &describe);
+        notices.observe(&plugins, &talks(brief(Status::Idle, None)), &[], &describe);
         assert!(got.recv_timeout(Duration::from_millis(300)).is_err());
 
         let gone = first();
@@ -1432,14 +1518,14 @@ mod tests {
         // 先是 `busy`，过了半分钟闲下来
         let round = |busy: Status, blank: bool| {
             let describe = |_: &str| Described::default();
-            notices.observe(&plugins, &talks(brief(busy, None)), &describe);
+            notices.observe(&plugins, &talks(brief(busy, None)), &[], &describe);
             let since = Instant::now().checked_sub(Duration::from_secs(30));
             let mut seen = notices.0.seen.lock().unwrap();
             let running = &mut seen.get_mut("t1").unwrap().running;
             *running = running.and(since);
             drop(seen);
             let idle = brief(Status::Idle, None).map(|brief| Brief { blank, ..brief });
-            notices.observe(&plugins, &talks(idle), &describe);
+            notices.observe(&plugins, &talks(idle), &[], &describe);
         };
         round(Status::Starting, false);
         round(Status::Running, true);
