@@ -1,5 +1,5 @@
-//! 提示词：标题栏里的一个页面管增删改；会话菜单里的「插入提示词…」、对话输入框里的 `/prompt 名称` 插进输入框，
-//! 不发送；消息菜单里的「存为提示词…」；快速打开里的「打开提示词」。
+//! 提示词：会话菜单里的「插入提示词…」、对话输入框里的 `/prompt 名称` 插进输入框，不发送；消息菜单里的
+//! 「存为提示词…」；一个页面管增删改，从插入时的「管理提示词…」、快速打开里的「打开提示词」进。
 //!
 //! [`blanks`] 是提示词里要填的几处，[`book`] 存着的提示词。
 
@@ -30,6 +30,8 @@ pub const PLUGINS: &[Builtin] = &[Builtin {
 }];
 
 const PAGE: &str = "prompts/prompts";
+/// 插入时挑哪个，最后一项「管理提示词…」；提示词的编号没有叫这个的
+const MANAGE: &str = "manage";
 
 /// 数据放哪。kuaid 会说；没说的（直接运行的）用临时目录。
 fn data() -> PathBuf {
@@ -203,8 +205,8 @@ impl Prompts {
         }
     }
 
-    /// 用哪个：后面写了名称、只对得上一个的不用问。
-    fn pick(&self, target: &Target, by: &By) -> Reply<Prompt> {
+    /// 用哪个：后面写了名称、只对得上一个的不用问。选了「管理提示词…」的是 None。
+    fn pick(&self, target: &Target, by: &By) -> Reply<Option<Prompt>> {
         let en = english(by);
         let typed = target.text.as_str();
         let (found, all) = self.with(|book| {
@@ -221,16 +223,20 @@ impl Prompts {
             (own(found), own(all))
         })?;
         if let [one] = &found[..] {
-            return Ok(one.clone());
+            return Ok(Some(one.clone()));
         }
         let first = all.first().ok_or_else(gone)?;
+        let mut options: Vec<String> = all.iter().map(|one| one.id.clone()).collect();
+        let mut option_names: Vec<String> = all.iter().map(|one| one.name.clone()).collect();
+        options.push(MANAGE.into());
+        option_names.push(say(en, "管理提示词…", "Manage prompts…"));
         let none = !typed.is_empty() && found.is_empty();
         let field = Field {
             id: "id".into(),
             label: say(en, "提示词", "Prompt"),
             kind: Kind::Choice,
-            options: all.iter().map(|one| one.id.clone()).collect(),
-            option_names: all.iter().map(|one| one.name.clone()).collect(),
+            options,
+            option_names,
             required: true,
             ..Field::default()
         };
@@ -249,7 +255,11 @@ impl Prompts {
             confirm: say(en, "插入", "Insert"),
             ..HostAsk::default()
         };
-        self.known(text(&self.ask(by, ask)?, "id"))
+        let values = self.ask(by, ask)?;
+        match text(&values, "id") {
+            MANAGE => Ok(None),
+            id => self.known(id).map(Some),
+        }
     }
 
     fn insert(&self, target: &Target, by: &By) -> Reply<Outcome> {
@@ -260,7 +270,9 @@ impl Prompts {
                 ..to_page()
             });
         }
-        let one = self.pick(target, by)?;
+        let Some(one) = self.pick(target, by)? else {
+            return Ok(to_page());
+        };
         let asked = blanks(&one.text);
         let mut filled = Values::new();
         if !asked.is_empty() {

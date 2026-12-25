@@ -896,8 +896,11 @@ impl Plugin {
         crate::i18n::either(&self.needs, &self.needs_en, "")
     }
 
-    /// 启用以后它能做什么，一条一行。
+    /// 启用以后它能做什么，一条一行。随 Kuai 提供的不是别人的代码，没有要提醒的。
     pub fn points(&self) -> Vec<String> {
+        if self.builtin {
+            return Vec::new();
+        }
         let program = match (self.program.is_empty(), self.program_name.is_empty()) {
             (true, _) => String::new(),
             (_, true) => program_name(&self.program),

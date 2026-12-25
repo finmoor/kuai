@@ -102,6 +102,8 @@ impl Home {
         let mut cmd = Command::new(&self.exe);
         cmd.env("FR_KUAID_HOME", &self.dir)
             .env("GIT_CONFIG_GLOBAL", self.dir.join("gitconfig"))
+            // 不去列这台电脑真的 WSL 发行版
+            .env("FR_TEST_NO_BUILTIN", "wsl-reach")
             .env_remove("SSH_AUTH_SOCK")
             .current_dir(&self.dir);
         cmd

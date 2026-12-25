@@ -158,11 +158,7 @@ async fn 插件库_搜索_看介绍_装上_启用_更新和停用前说关掉哪
             ..OpenAsk::default()
         })
     });
-    let version = |ui: &Ui| -> String {
-        let list: serde_json::Value =
-            serde_json::from_str(&ui.kuai(&["plugin", "list", "--json"])).unwrap();
-        (list["plugins"][row]["version"].as_str().unwrap()).to_string()
-    };
+    let version = |ui: &Ui| plugin_of(ui, "alpha").unwrap().version;
     in_window(cx, handle, move |window, cx| {
         window.click(("plugin-update", row), cx)
     });
@@ -264,7 +260,7 @@ async fn 插件库_搜索_看介绍_装上_启用_更新和停用前说关掉哪
     cx.wait_for(handle, WAIT, settled("ok")).await;
     in_window(cx, handle, |window, cx| window.click("ok", cx));
     cx.wait_for(handle, WAIT, move |window, _| {
-        !shown(window, ("plugin-name", row))
+        plugin_at(window, row) != "alpha"
     })
     .await;
     ui.finish(cx);

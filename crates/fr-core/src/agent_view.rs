@@ -397,6 +397,8 @@ pub fn sig(item: &Item) -> u64 {
 /// 结束了的一轮折起来的那一行：「用时 1 分 12 秒」「已停止」「失败 · 12 秒」（不到一秒的只写「失败」）。
 pub fn fold_label(end: End) -> String {
     match end {
+        // Antigravity 的记录只精确到秒
+        End::Done(0..100) => tr("用时不到 1 秒").to_string(),
         End::Done(ms) => tf!("用时 {time}", time = duration_label(ms)),
         End::Stopped(_) => tr("已停止").to_string(),
         End::Failed(0..1000) => tr("失败").to_string(),
@@ -703,10 +705,10 @@ pub fn chip_of(item: &Item) -> Option<String> {
     }
 }
 
-/// 一次工具调用的用时（命令行尾）。
+/// 一次工具调用的用时（命令行尾）；一眨眼的不写。
 pub fn took_note(item: &Item) -> String {
-    match item.status {
-        ItemStatus::Done => item.took().map(duration_label).unwrap_or_default(),
+    match (item.status, item.took()) {
+        (ItemStatus::Done, Some(ms @ 100..)) => duration_label(ms),
         _ => String::new(),
     }
 }
@@ -1949,6 +1951,7 @@ mod tests {
         assert_eq!(error_detail("API Error: 500 oops"), "API Error: 500 oops");
         assert_eq!(fold_label(End::Failed(12_000)), "失败 · 12 秒");
         assert_eq!(fold_label(End::Failed(40)), "失败");
+        assert_eq!(fold_label(End::Done(0)), "用时不到 1 秒");
         assert_eq!(
             error_title(&failure(Fail::Auth, 0), Program::OTHER, "Qwen Code").as_deref(),
             Some("Qwen Code 登录已失效，请重新登录。")

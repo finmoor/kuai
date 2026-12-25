@@ -971,8 +971,8 @@ fn show(ctx: &Ctx, client: &mut Client, name: &str, source: Option<String>) -> R
     if let Some(line) = one.unsupported() {
         outln!("{line}");
     }
-    // 随 Kuai 提供的、只声明的没有「未声明」可说
-    if one.uses.is_some() || (!one.builtin && !one.run.is_empty()) {
+    // 只声明的没有「未声明」可说；随 Kuai 提供的不是别人的代码
+    if !one.builtin && (one.uses.is_some() || !one.run.is_empty()) {
         for line in fr_core::uses::lines(one.uses.as_ref(), &one.missing) {
             outln!("{line}");
         }

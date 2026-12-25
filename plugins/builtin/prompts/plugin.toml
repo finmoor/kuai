@@ -13,7 +13,7 @@ id = "prompts"
 name = "提示词"
 name_en = "Prompts"
 icon = "icon.svg"
-# 从「打开提示词」、还没有提示词时的「插入提示词…」打开
+# 从「插入提示词…」里的「管理提示词…」、快速打开里的「打开提示词」进
 bar = false
 
 [[command]]

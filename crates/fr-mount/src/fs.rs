@@ -2921,6 +2921,8 @@ mod tests {
                 .env("HOME", &self.dir)
                 .env_remove("XDG_CONFIG_HOME")
                 .env_remove("SSH_AUTH_SOCK")
+                // 不去列这台电脑真的 WSL 发行版
+                .env("FR_TEST_NO_BUILTIN", "wsl-reach")
                 .current_dir(&self.dir);
             cmd
         }

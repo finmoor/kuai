@@ -40,6 +40,11 @@ fn 随_kuai_提供的压缩包_不用装就能看() {
     // 在插件列表里，能停用；停用了只是一个文件
     let listed = home.json(&["plugin", "show", "archive"]);
     assert_eq!(listed["plugin"]["builtin"], true, "{listed}");
+    let shown = home.kuai(&["plugin", "show", "github"]);
+    assert!(
+        shown.contains("随 Kuai 提供") && !shown.contains("作者"),
+        "{shown}"
+    );
     home.kuai(&["plugin", "disable", "archive"]);
     home.fails(&["fs", "list", &file("a.zip")]);
 }
