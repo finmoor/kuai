@@ -1,4 +1,4 @@
-//! SSH 页的主机当手机的跳板机（[`fr_core::pair::SshJump`]）：那台不装常驻进程，这台照它的设置登录上去
+//! 远程页的主机当手机的跳板机（[`fr_core::pair::SshJump`]）：那台不装常驻进程，这台照它的设置登录上去
 //! （同 [`super::command`]，要密码照常问发起的客户端），读写它的 `~/.ssh/authorized_keys`。
 //!
 //! 一次登录先读后写（[`SCRIPT`]）：先打出账户、OpenSSH 的版本、主机公钥和 `authorized_keys` 的每一行，

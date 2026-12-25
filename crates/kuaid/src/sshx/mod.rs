@@ -1,4 +1,4 @@
-//! SSH 页的连接：这台电脑的 kuaid 用系统的 ssh 连 `Store` 里的主机。
+//! 远程页的连接：这台电脑的 kuaid 用系统的 ssh 连 `Store` 里的主机。
 //!
 //! 终端是一个会话，里面跑的是 `ssh -t`，不是 shell（[`plan`]），客户端断开、退出以后连接还在。ssh 的
 //! 标准错误不进终端的画面，另接到运行目录的一个日志文件里（[`run`]，各台跳板机的 ssh 也写在这里）：
@@ -258,7 +258,7 @@ fn build(
     ))
 }
 
-/// 连 SSH 页的主机 `host` 现在连到哪、怎么登录（沿路各台的地址、登录方式、私钥、转发代理）：连接
+/// 连远程页的主机 `host` 现在连到哪、怎么登录（沿路各台的地址、登录方式、私钥、转发代理）：连接
 /// 留着复用时拿它对一遍，主机改过就不再复用。
 pub fn route_sig(store: &Store, host: &str) -> String {
     // 插件连的：填的那些，和经的跳板机
@@ -284,7 +284,7 @@ pub fn route_sig(store: &Store, host: &str) -> String {
         .join("\n\n")
 }
 
-/// 从 `before` 到 `after`，删掉了的、登录变了的 SSH 页主机（地址、用户名、登录方式、私钥，含分组
+/// 从 `before` 到 `after`，删掉了的、登录变了的远程页主机（地址、用户名、登录方式、私钥，含分组
 /// 带来的；见 [`secrets::binding_of`]）：给它们存的、输入过的密码和口令不再作数。
 pub fn changed_logins(before: &Store, after: &Store) -> Vec<String> {
     (before.hosts.iter())

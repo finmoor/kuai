@@ -1,4 +1,4 @@
-//! SSH 页的数据（主机、分组、快捷命令、端口转发）在 `ssh_state`，这里转出来；删主机用到终端和
+//! 远程页的数据（主机、分组、快捷命令、端口转发）在 `ssh_state`，这里转出来；删主机用到终端和
 //! 主机表单，留在这一层。
 
 use fr_core::store::Op;
@@ -8,7 +8,7 @@ pub(crate) use fr_ui::ssh_state::*;
 
 use fr_ui::app_state::AppState;
 
-/// 删 SSH 页的主机，连同它开着的 SSH 会话、存着的密码。
+/// 删远程页的主机，连同它开着的 SSH 会话、存着的密码。
 pub(crate) fn remove_host(
     app: &mut AppState,
     home: &str,

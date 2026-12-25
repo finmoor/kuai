@@ -294,7 +294,7 @@ pub struct FormOwner {
 pub struct FormAsk {
     pub form: AskForm,
     pub owner: FormOwner,
-    /// 连 SSH 页的主机时问的：kuaid 名单里那台的 id
+    /// 连远程页的主机时问的：kuaid 名单里那台的 id
     pub server: String,
     /// 哪台主机上的插件（`hello.machine`）
     pub machine: String,

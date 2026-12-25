@@ -61,7 +61,7 @@ pub mod method {
     /// 照正填着的试一次能不能连上（[`ConnectAsk`](super::ConnectAsk)），回
     /// [`Connected`](super::Connected)
     pub const CONNECT_TEST: &str = "plugin.connect.test";
-    /// 打开 SSH 页一台主机的网页视图（[`ViewOpen`](super::ViewOpen)）：一块一个
+    /// 打开远程页一台主机的网页视图（[`ViewOpen`](super::ViewOpen)）：一块一个
     /// [`ViewNow`](super::ViewNow)，变了再来一块；取消、断开就关
     pub const CONNECT_OPEN: &str = "plugin.connect.open";
     /// 一个插件现在开着哪些（参数 `{ "plugin" }`），回 [`Using`](super::Using)：更新、停用、改设置、卸载
@@ -306,7 +306,7 @@ pub struct Open {
     pub page: String,
 }
 
-/// `plugin.connect.test`：SSH 页一台不用 SSH 的主机能不能连上。
+/// `plugin.connect.test`：远程页一台不用 SSH 的主机能不能连上。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectAsk {
     pub connect: crate::store::Connect,
@@ -330,7 +330,7 @@ pub struct Connected {
     pub message: String,
 }
 
-/// `plugin.connect.open`：打开主机 `host`（SSH 页的编号）的网页视图。
+/// `plugin.connect.open`：打开主机 `host`（远程页的编号）的网页视图。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewOpen {
     pub host: String,

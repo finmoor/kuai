@@ -2132,7 +2132,7 @@ impl Host {
         }
     }
 
-    // ---------- SSH 页（见 ssh.rs）。`millis`、`salt` 是新 id 用的现在的毫秒数和随机数 ----------
+    // ---------- 远程页（见 ssh.rs）。`millis`、`salt` 是新 id 用的现在的毫秒数和随机数 ----------
 
     /// 左栏的 SSH 终端，按主机分（[`ssh::TermHost`]）。`ended` 是这个浏览器记下的、列表里没了的
     /// （[`ssh::Ended`] 的数组），`open` 是它开着的文件、网页视图（[`ssh::OpenView`] 的数组）。

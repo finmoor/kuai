@@ -35,7 +35,7 @@ pub fn system(ctx: &Ctx, args: SystemArgs) -> Result<()> {
     }
 }
 
-/// SSH 页的主机 `host`（编号）的。
+/// 远程页的主机 `host`（编号）的。
 pub fn ssh(ctx: &Ctx, watch: bool, client: &mut Client, host: String) -> Result<()> {
     client.require(CAP_SYSTEM)?;
     let ask = SshLoadAsk {

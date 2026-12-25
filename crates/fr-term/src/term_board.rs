@@ -163,7 +163,7 @@ pub struct Row {
     pub hook: Option<fr_core::protocol::HookState>,
     /// 程序自己往终端报的（见 [`TermInfo::told`]）
     pub told: Option<fr_core::term_status::Record>,
-    /// SSH 页的终端：连的哪台、连到哪一步。只在 SSH 页列（[`TermBoard::ssh_rows`]）
+    /// 远程页的终端：连的哪台、连到哪一步。只在远程页列（[`TermBoard::ssh_rows`]）
     pub ssh: Option<fr_core::protocol::SshBrief>,
     /// 开它的预设（kuaid 记着的）：图标、重启时再输入一遍
     pub start: Option<presets::Start>,
@@ -978,7 +978,7 @@ impl TermBoard {
                 );
                 let watching = shown.contains(&id);
                 let from_live = matches!(before, Some(TermState::Running | TermState::Quiet));
-                // SSH 页的终端不提醒：里面跑的是远程的 shell，停下不等人处理
+                // 远程页的终端不提醒：里面跑的是远程的 shell，停下不等人处理
                 let alerting = item.info.ssh.is_none();
                 if state == TermState::Waiting
                     && from_live
@@ -1485,7 +1485,7 @@ impl TermBoard {
         rows
     }
 
-    /// 电脑 `machine` 上的 SSH 终端（SSH 页左栏列的），按主机、序号。
+    /// 电脑 `machine` 上的 SSH 终端（远程页左栏列的），按主机、序号。
     pub fn ssh_rows(&self, machine: &str) -> Vec<Row> {
         let mut rows: Vec<Row> = self
             .lists
@@ -1538,7 +1538,7 @@ impl TermBoard {
         rows
     }
 
-    /// 主机 `machine` 上开在目录 `dir` 里（或下面）的会话有几个（SSH 页的、编号是 `except` 的不算）。
+    /// 主机 `machine` 上开在目录 `dir` 里（或下面）的会话有几个（远程页的、编号是 `except` 的不算）。
     pub fn sessions_in(&self, machine: &str, dir: &str, except: &str) -> usize {
         (self.lists.get(machine).into_iter().flatten())
             .filter(|listed| listed.info.ssh.is_none() && listed.info.term != except)

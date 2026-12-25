@@ -55,7 +55,7 @@ pub const API: u32 = 1;
 /// - `fs_mode`：新建目录、文件时按给的权限位建（`fs.mkdir`、`fs.resize` 的 `mode`，Linux 映射用）
 /// - `repo_vars`：新开终端时由 kuaid 照仓库展开命令里的仓库变量（[`TermLaunch::repo_vars`]）
 /// - `pair`：添加手机（`pair.*`、`phone.*`，见 [`crate::pair`]）
-/// - `ssh_pair`：SSH 页的主机当手机的跳板机（`ssh.pair.*`、`ssh.phone.*`，[`crate::pair::SshJump`]）
+/// - `ssh_pair`：远程页的主机当手机的跳板机（`ssh.pair.*`、`ssh.phone.*`，[`crate::pair::SshJump`]）
 /// - `glance`：订阅主题 `glance`（[`crate::events::Topic::Glance`]，会话列表只在状态变了时推）
 /// - `plugins`：插件的安装、启用，各家程序由谁提供（`plugin.*`，见 [`crate::plugins`]）
 /// - `notify`：通知渠道（`notify.*`，见 [`crate::notice`]）和定时任务的触发器（`task.triggers`）
@@ -464,7 +464,7 @@ pub mod method {
     pub const RELAY_INPUT: &str = "relay.input";
     /// 开一条 TCP 连接，字节同转接（[`super::NetOpen`]）：这台自己连，或经名单里的一台
     pub const NET_OPEN: &str = "net.open";
-    /// `kuaid --ssh-via` 问连 SSH 页的主机走哪几条路径（[`super::RouteAsk`]）
+    /// `kuaid --ssh-via` 问连远程页的主机走哪几条路径（[`super::RouteAsk`]）
     pub const SSH_ROUTE: &str = "ssh.route";
     /// `kuaid --ssh-via` 报直连试的结果（[`super::RouteReport`]）
     pub const SSH_ROUTE_REPORT: &str = "ssh.route.report";
@@ -714,7 +714,7 @@ pub struct Ask {
     pub key_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
-    /// 登录哪台主机时问的：kuaid 名单（或 SSH 页）里那台的 id，跳板机是跳板机自己的。git 问的没有
+    /// 登录哪台主机时问的：kuaid 名单（或远程页）里那台的 id，跳板机是跳板机自己的。git 问的没有
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
     /// 这一种（密码、口令）同一次登录里已经答过：上次的不对
@@ -1597,7 +1597,7 @@ pub struct SshBrief {
     pub lost: Option<String>,
 }
 
-/// 连 SSH 页的主机时一条路径试连的情况（连接图的一行）。
+/// 连远程页的主机时一条路径试连的情况（连接图的一行）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PathTry {
     /// 经的那台的机器标识；直连是空的
@@ -1633,7 +1633,7 @@ pub enum Leg {
     Bad,
 }
 
-/// `ssh.route` 的参数：连 SSH 页的主机 `host` 时，第一台（`to_host`、`to_port`，ssh 的 `%h`、`%p`）走哪几条
+/// `ssh.route` 的参数：连远程页的主机 `host` 时，第一台（`to_host`、`to_port`，ssh 的 `%h`、`%p`）走哪几条
 /// 路径。`tag` 是那个 ssh 的 askpass 标记，认出是哪个会话（报进度用）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RouteAsk {
@@ -1706,7 +1706,7 @@ pub struct NetOpen {
     pub window: u64,
 }
 
-/// `ssh.load` 的参数（SSH 页的「负载」）。隔几秒回一份 [`SystemInfo`]；没有 `/proc` 的系统报不出，最后
+/// `ssh.load` 的参数（远程页的「负载」）。隔几秒回一份 [`SystemInfo`]；没有 `/proc` 的系统报不出，最后
 /// 回的 `supported` 是假。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SshLoadAsk {
@@ -1924,7 +1924,7 @@ pub struct ForwardState {
     pub reason: Option<String>,
 }
 
-/// 哪台上的哪个路径（SSH 页的「文件」）。
+/// 哪台上的哪个路径（远程页的「文件」）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Place {
     /// 主机的 id（[`crate::store::Store::server`]），由收到请求的 kuaid 连过去；省略是它所在的这台电脑

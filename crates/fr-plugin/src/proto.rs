@@ -1170,7 +1170,7 @@ pub struct ListedHost {
     /// 不经 ssh 连的：用自己的哪一种接入方式。带它的进主机菜单，地址可以不写
     #[serde(default)]
     pub reach: Option<ListedWay>,
-    /// 不用 ssh 的：用自己的哪一种连接方式。照样在 SSH 页，地址可以不写
+    /// 不用 ssh 的：用自己的哪一种连接方式。照样在远程页，地址可以不写
     #[serde(default)]
     pub connect: Option<ListedWay>,
 }

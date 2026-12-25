@@ -113,9 +113,9 @@ pub trait Listener: Send + Sync {
     fn archives_changed(&self, host: String, groups: Vec<ArchiveGroup>);
     /// 一台主机的定时任务（或运行记录、运行的状态）变了
     fn tasks_changed(&self, host: String, tasks: Vec<TaskView>);
-    /// 一台主机的 SSH 页变了
+    /// 一台主机的远程页变了
     fn ssh_changed(&self, host: String, page: SshPage);
-    /// kuaid 替 SSH 页的 ssh 问话（主机密钥、密码）：弹框，答了调 [`Core::answer_prompt`]
+    /// kuaid 替远程页的 ssh 问话（主机密钥、密码）：弹框，答了调 [`Core::answer_prompt`]
     fn prompt(&self, prompt: PromptView);
     /// 这一问不用答了（等太久）：关掉弹框
     fn prompt_closed(&self, id: u64);
@@ -190,7 +190,7 @@ struct HostRun {
     shown_archives: Option<Vec<ArchiveGroup>>,
     /// 上次交给界面的定时任务
     shown_tasks: Option<Vec<TaskView>>,
-    /// 上次交给界面的 SSH 页
+    /// 上次交给界面的远程页
     shown_ssh: Option<SshPage>,
     /// 上次交给界面的插件的页面、面板
     shown_places: PluginPlaces,
@@ -810,7 +810,7 @@ impl Inner {
         self.state.lock().unwrap().runs.keys().cloned().collect()
     }
 
-    /// 主机 `machine`（它的标识）的 SSH 页上那台 `id` 叫什么。
+    /// 主机 `machine`（它的标识）的远程页上那台 `id` 叫什么。
     pub(crate) fn ssh_name(&self, machine: &str, id: &str) -> Option<String> {
         let state = self.state.lock().unwrap();
         let run = (state.runs.values()).find(|run| run.board.machine() == machine)?;

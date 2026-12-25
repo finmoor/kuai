@@ -1,4 +1,4 @@
-//! 起 ssh 登录一台主机（可能经几台跳板机）的命令。SSH 页的主机（[`super::command`]）、名单里的主机
+//! 起 ssh 登录一台主机（可能经几台跳板机）的命令。远程页的主机（[`super::command`]）、名单里的主机
 //! （[`crate::dial`]）、替别的电脑转接（[`crate::relay`]）共用。
 
 use std::path::Path;
@@ -79,7 +79,7 @@ pub fn command(
     command_via(nodes, secret_of, asker, askpass_env, (remote, None))
 }
 
-/// 同 [`command`]；`proxy` 是第一台（第一台跳板机，没有是目标）的 `ProxyCommand`（SSH 页的主机由
+/// 同 [`command`]；`proxy` 是第一台（第一台跳板机，没有是目标）的 `ProxyCommand`（远程页的主机由
 /// kuaid 找路，见 [`super::route`]），没有是直接连。
 pub fn command_via(
     (target, route): (&Node, &[Node]),

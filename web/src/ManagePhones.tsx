@@ -427,7 +427,7 @@ interface Issued {
   state?: PairState;
 }
 
-/** 发在 SSH 页的主机（跳板机）上的：它不装常驻进程，进度这边记。`allowed` 是正在写手机的公钥。 */
+/** 发在远程页的主机（跳板机）上的：它不装常驻进程，进度这边记。`allowed` 是正在写手机的公钥。 */
 interface SshIssued {
   jumper: Jumper;
   id: string;
@@ -582,7 +582,7 @@ function AddPhone(props: { onClose: () => void }) {
           throw new Error(tf("跳板机 {name}：{err}", { name: viaJump.name, err: reason(err) }));
         });
         const jumpKey = second.host_keys[0];
-        // SSH 页的主机：手机不在它上面交公钥（编号留空），允许时由这边写进去
+        // 远程页的主机：手机不在它上面交公钥（编号留空），允许时由这边写进去
         if (viaJump.ssh) madeSsh = { jumper: viaJump, id: second.id, forward, phase: "waiting" };
         else made.push({ name: viaJump.name, jump: true, via: viaJump.via, id: second.id, phase: "waiting" });
         if (!jumpKey) throw new Error(tf("无法读取 {name} 的主机公钥", { name: viaJump.name }));
@@ -679,7 +679,7 @@ function AddPhone(props: { onClose: () => void }) {
     }
     const key = stage.key;
     setStage({ kind: "finish" });
-    // 跳板机是 SSH 页的主机：先写进手机的公钥再允许这台（手机随后经它试连）。没写成的经它连不上，直连的照常
+    // 跳板机是远程页的主机：先写进手机的公钥再允许这台（手机随后经它试连）。没写成的经它连不上，直连的照常
     const pending = ssh.current;
     if (pending && pending.phase === "waiting") {
       pending.phase = "allowed";

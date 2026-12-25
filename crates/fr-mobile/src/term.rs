@@ -1451,7 +1451,7 @@ mod tests {
 
     #[test]
     fn 量好之前报来的大小不算电脑占着() {
-        // 刚新建的终端（SSH 页连主机）：界面打开时列表里还没有它，手机认领了、还没量好
+        // 刚新建的终端（远程页连主机）：界面打开时列表里还没有它，手机认领了、还没量好
         let shared = Shared::new("t1", None, Arc::new(Blind));
         shared.claim();
         shared.follow(&listed(80, 30));

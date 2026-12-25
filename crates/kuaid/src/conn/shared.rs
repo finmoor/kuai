@@ -393,7 +393,7 @@ impl Shared {
         crate::sshx::secrets::path(self.workspaces.path())
     }
 
-    /// SSH 页这几台主机的登录变了（地址、用户名、登录方式、私钥，含分组带来的）或者删了：存着的、
+    /// 远程页这几台主机的登录变了（地址、用户名、登录方式、私钥，含分组带来的）或者删了：存着的、
     /// 这次连接期间输入过的、客户端带来过的密码和口令都不再交给它们，闲着的文件连接断开。
     pub fn ssh_logins_changed(&self, ids: &[String]) {
         if ids.is_empty() {
@@ -403,7 +403,7 @@ impl Shared {
         self.ssh_forget_cached(ids);
     }
 
-    /// SSH 页的数据从 `before` 变成了 `after`（合并了别的主机给的，见 [`crate::replica`]）：做和
+    /// 远程页的数据从 `before` 变成了 `after`（合并了别的主机给的，见 [`crate::replica`]）：做和
     /// `state.apply` 一样的后续：登录变了的不再交出存着的密码，删了的主机结束开着的会话，转发对一遍。
     pub fn ssh_store_changed(&self, before: &Store, after: &Store) {
         self.ssh_logins_changed(&crate::sshx::changed_logins(before, after));
@@ -422,7 +422,7 @@ impl Shared {
         }
     }
 
-    /// SSH 页这几台主机：各个客户端连着的期间输入过、带来过的密码和口令不再用。
+    /// 远程页这几台主机：各个客户端连着的期间输入过、带来过的密码和口令不再用。
     pub fn ssh_forget_cached(&self, ids: &[String]) {
         crate::sshx::answers::forget_hosts(ids);
         let conns: Vec<Arc<Conn>> = self.conns.locked().values().cloned().collect();
@@ -441,7 +441,7 @@ impl Shared {
         }
     }
 
-    /// 连 SSH 页的主机要的东西：这台电脑存着的密码，加上客户端带来的 `carried`。`conn`：问哪个客户端。
+    /// 连远程页的主机要的东西：这台电脑存着的密码，加上客户端带来的 `carried`。`conn`：问哪个客户端。
     pub fn ssh_dial(
         &self,
         conn: Option<&Conn>,

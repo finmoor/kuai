@@ -149,7 +149,7 @@ struct Pending {
 pub(super) struct LinkUi {
     /// 终端开在哪个仓库：认路径用；没有就只认网址
     base: Option<LinkBase>,
-    /// SSH 页的终端，是哪台主机（设备键）的：程序打印的本地地址（localhost:3000）在 SSH 主机上，本机打开
+    /// 远程页的终端，是哪台主机（设备键）的：程序打印的本地地址（localhost:3000）在 SSH 主机上，本机打开
     /// 连不到它；插件的命令也管不到那边
     ssh: Option<String>,
     /// 插件加的链接照哪些规则认：看鼠标底下、开菜单以前换成现在的
@@ -336,7 +336,7 @@ fn hyperlink_at(term: &Term<Proxy>, point: GridPoint) -> Option<Found> {
 }
 
 impl TerminalView {
-    /// SSH 页的终端，`home` 是配置在哪台主机（设备键）上（见 [`LinkUi::ssh`]）。
+    /// 远程页的终端，`home` 是配置在哪台主机（设备键）上（见 [`LinkUi::ssh`]）。
     pub fn set_ssh_links(&mut self, home: String) {
         self.links.ssh = Some(home);
     }

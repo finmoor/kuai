@@ -711,7 +711,7 @@ fn 命令行_逐条() {
     ok(&["archive", "delete", &archived, "--yes"]);
     ok(&["session", "close", &first, &second, "--yes"]);
 
-    // SSH 页：分组、主机（经标准输入批量删）
+    // 远程页：分组、主机（经标准输入批量删）
     let group = ok(&["ssh", "group", "add", "生产", "-q"]);
     let host = ok(&[
         "ssh",

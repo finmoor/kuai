@@ -1,5 +1,5 @@
 //! 存着的登录密码、私钥口令：对哪种登录作数（[`binding`]），和 Windows 上放它们的地方
-//! （[`credman`]，凭据管理器）。kuaid（名单里的主机）和桌面端（SSH 页本机的主机）共用。
+//! （[`credman`]，凭据管理器）。kuaid（名单里的主机）和桌面端（远程页本机的主机）共用。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

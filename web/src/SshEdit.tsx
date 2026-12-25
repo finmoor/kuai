@@ -1,4 +1,4 @@
-// SSH 页文件栏的「编辑」：读进网页的编辑器（同文件页），存回去前先看主机上那份。读进来、上次存了以后被别处改过
+// 远程页文件栏的「编辑」：读进网页的编辑器（同文件页），存回去前先看主机上那份。读进来、上次存了以后被别处改过
 // 或删了的，先提示冲突（同电脑版「编辑」传回前的核对），不悄悄盖掉。
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";

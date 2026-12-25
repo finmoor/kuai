@@ -1,4 +1,4 @@
-//! 连接方式（插件的 `[[connect]]`）：SSH 页里不用 SSH 的主机。有哪几种视图、地址怎么写。
+//! 连接方式（插件的 `[[connect]]`）：远程页里不用 SSH 的主机。有哪几种视图、地址怎么写。
 
 use std::collections::BTreeMap;
 

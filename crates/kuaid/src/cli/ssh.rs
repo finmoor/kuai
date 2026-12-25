@@ -1,5 +1,5 @@
-//! SSH 页的东西：`ssh connect`、主机、分组、密码、端口转发、快捷命令、密钥、导入。主机表经
-//! `state.apply` 改，和桌面端的 SSH 页是同一份；密码存在这台主机上。
+//! 远程页的东西：`ssh connect`、主机、分组、密码、端口转发、快捷命令、密钥、导入。主机表经
+//! `state.apply` 改，和桌面端的远程页是同一份；密码存在这台主机上。
 
 use std::collections::BTreeMap;
 

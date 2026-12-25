@@ -1,4 +1,4 @@
-//! SSH 页主机的网页视图（`ssh connect --view web`）：写出地址，开到这个命令结束。带 `--host` 的开在那台
+//! 远程页主机的网页视图（`ssh connect --view web`）：写出地址，开到这个命令结束。带 `--host` 的开在那台
 //! 主机上，经常驻进程转到这台来。
 
 use anyhow::Result;

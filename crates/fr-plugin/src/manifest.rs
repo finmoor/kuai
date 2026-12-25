@@ -182,7 +182,7 @@ pub struct Manifest {
     /// 接入方式：不经 ssh 怎么进到一台主机里
     #[serde(default)]
     pub reach: Vec<ReachDef>,
-    /// 连接方式：SSH 页里不用 SSH 的主机
+    /// 连接方式：远程页里不用 SSH 的主机
     #[serde(default)]
     pub connect: Vec<ConnectDef>,
     /// 终端、对话、提交说明里认的链接（`[[link]]`）
@@ -486,7 +486,7 @@ pub struct ReachDef {
     pub fields: Vec<fr_core::form::Field>,
 }
 
-/// 一种连接方式（`connect.open`）：SSH 页里不用 SSH 的主机。
+/// 一种连接方式（`connect.open`）：远程页里不用 SSH 的主机。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct ConnectDef {

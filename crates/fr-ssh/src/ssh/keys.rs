@@ -490,7 +490,7 @@ impl SshPage {
         );
     }
 
-    /// 「安装到主机」点开的菜单：SSH 页的主机。
+    /// 「安装到主机」点开的菜单：远程页的主机。
     fn install_menu(
         &self,
         key: &Key,

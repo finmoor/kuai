@@ -228,7 +228,7 @@ impl Render for AskDialog {
     }
 }
 
-/// 替登录哪台问的（连 SSH 页的主机途中，插件要口令、验证码）。
+/// 替登录哪台问的（连远程页的主机途中，插件要口令、验证码）。
 fn target(app: &AppState, ask: &FormAsk) -> Option<String> {
     if ask.server.is_empty() {
         return None;

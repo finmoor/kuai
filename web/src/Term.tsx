@@ -276,7 +276,7 @@ function cellAt(terminal: Terminal, screen: Element | null, event: MouseEvent): 
 /**
  * 一个开着的终端。`head`：顶栏怎么画，给它终端自己的两个按钮（发送按键、全屏）。
  * `asleep`：休眠了（程序结束了、画面留着），点「继续」恢复；恢复中的也算。
- * SSH 页的：`watch` 只看（已经结束的会话，看了 kuaid 也接着留），`onSsh` 收连接的样子，`onExit` 收退出码，
+ * 远程页的：`watch` 只看（已经结束的会话，看了 kuaid 也接着留），`onSsh` 收连接的样子，`onExit` 收退出码，
  * 结束的样子由外面画；`children` 盖在画面上（连接中、连不上、断开）。
  */
 export function TermView(props: {
@@ -285,7 +285,7 @@ export function TermView(props: {
   head: (buttons: ComponentChildren) => ComponentChildren;
   watch?: boolean;
   onSsh?: (brief: { host: string; connected?: boolean; reason?: string }) => void;
-  /** SSH 页的终端：远程主机上的本地地址（localhost:3000 这类）在这里打不开，复制下来提示去端口转发（同电脑版） */
+  /** 远程页的终端：远程主机上的本地地址（localhost:3000 这类）在这里打不开，复制下来提示去端口转发（同电脑版） */
   ssh?: boolean;
   onExit?: (exit: Exit) => void;
   children?: ComponentChildren;

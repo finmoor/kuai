@@ -14,8 +14,8 @@
 //! （[`Store::proxy`]）同理：这台电脑上启动的程序经它访问网络。AI 干活时不睡眠
 //! （[`Store::awake_off`]）、休眠闲置的对话会话（[`Store::sleep_off`]）也是这台电脑的事；仓库的
 //! 工作树设置（[`Store::worktrees`]）同理：工作树建在这台电脑上。
-//! 还有 SSH 页的东西：主机（[`Store::hosts`]）、分组、快捷命令。它们由这台电脑发起连接，
-//! 连着这台的哪个 Kuai 都能改；密码、口令另存（见 kuaid 的 `sshx::secrets`）。SSH 页的主机和
+//! 还有远程页的东西：主机（[`Store::hosts`]）、分组、快捷命令。它们由这台电脑发起连接，
+//! 连着这台的哪个 Kuai 都能改；密码、口令另存（见 kuaid 的 `sshx::secrets`）。远程页的主机和
 //! `servers`（这台电脑的 Kuai 管理的主机）是两张表，互不相干。
 //!
 //! 同一个目录里还有这台电脑的标识（[`machine_id`]）：别的电脑靠它认出「经由某台配置的服务器其实
@@ -65,7 +65,7 @@ pub struct Store {
     /// 「默认运行」的预设（它的 id）；空着是只开 shell
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preset_default: String,
-    /// SSH 页的主机：由这台电脑发起连接，连着这台的 Kuai 都能改
+    /// 远程页的主机：由这台电脑发起连接，连着这台的 Kuai 都能改
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<Host>,
     /// 插件列出来的主机：kuaid 叠上去的，文件里没有
@@ -89,7 +89,7 @@ pub struct Store {
     /// 各主机上次连接的时刻（Unix 秒），按主机 id
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub recent: BTreeMap<String, u64>,
-    /// 连 SSH 页的主机时各条路径试过的结果，按 [`route_key`]（主机、发起的那台），再按 [`DIRECT`] 或
+    /// 连远程页的主机时各条路径试过的结果，按 [`route_key`]（主机、发起的那台），再按 [`DIRECT`] 或
     /// 经的那台的机器标识。在各台之间同步
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub routes: BTreeMap<String, BTreeMap<String, RouteTry>>,
@@ -113,7 +113,7 @@ pub struct Store {
     /// 各仓库的工作树设置，按仓库路径；没设的用默认（见 [`Store::worktree_of`]）
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub worktrees: BTreeMap<String, WorktreeSetup>,
-    /// SSH 页的数据在各台主机之间同步要记的（见 [`crate::replica`]）
+    /// 远程页的数据在各台主机之间同步要记的（见 [`crate::replica`]）
     #[serde(default, skip_serializing_if = "crate::replica::Replica::is_empty")]
     pub replica: crate::replica::Replica,
 }
@@ -320,7 +320,7 @@ impl Reach {
     }
 }
 
-/// SSH 页的一台主机：只用 SSH 连，密码、口令不在这里。
+/// 远程页的一台主机：只用 SSH 连，密码、口令不在这里。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Host {
     pub id: String,
@@ -338,7 +338,7 @@ pub struct Host {
     /// 升级前填的私钥文件（那台主机上的路径）：常驻进程启动时导入成密钥、改填 `key`，不再写回
     #[serde(default, rename = "identity_file", skip_serializing)]
     pub legacy_key_file: Option<String>,
-    /// 跳板机：另一台 SSH 页主机的 id
+    /// 跳板机：另一台远程页主机的 id
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<String>,
     /// 连接路径：[`AUTO`]、[`DIRECT`] 或经的那台的机器标识；空着用分组的，再没有自动找路
@@ -399,7 +399,7 @@ pub struct Found {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name_en: String,
-    /// SSH 页的。编号是 `插件.来源.它自己的`
+    /// 远程页的。编号是 `插件.来源.它自己的`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<Host>,
     /// 管理的主机（带 [`Server::reach`]）。编号同上
@@ -408,7 +408,7 @@ pub struct Found {
     /// 现在不在线的是哪几台（编号）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off: Vec<String>,
-    /// SSH 页的各台上次连接的时刻（Unix 秒），按编号
+    /// 远程页的各台上次连接的时刻（Unix 秒），按编号
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub recent: BTreeMap<String, u64>,
     /// 上次没列成的原因：列着的还是之前的
@@ -453,7 +453,7 @@ pub struct Group {
     /// 升级前填的私钥文件，见 [`Host::legacy_key_file`]
     #[serde(default, rename = "identity_file", skip_serializing)]
     pub legacy_key_file: Option<String>,
-    /// 跳板机：SSH 页主机的 id
+    /// 跳板机：远程页主机的 id
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<String>,
     /// 固定的连接路径，同 [`Host::route`]
@@ -485,7 +485,7 @@ pub fn route_key(host: &str, origin: &str) -> String {
     format!("{host}@{origin}")
 }
 
-/// SSH 页的一把密钥。私钥由 kuaid 存（状态文件旁边的 `ssh-keys/<id>`），和这份列表一起在各台主机
+/// 远程页的一把密钥。私钥由 kuaid 存（状态文件旁边的 `ssh-keys/<id>`），和这份列表一起在各台主机
 /// 之间同步；连接时交给 ssh。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Key {
@@ -762,11 +762,11 @@ pub enum Op {
         #[serde(default)]
         default: String,
     },
-    /// 加一台 SSH 页的主机，或者按 id 换掉它的设置
+    /// 加一台远程页的主机，或者按 id 换掉它的设置
     PutHost {
         host: Host,
     },
-    /// 删 SSH 页的主机
+    /// 删远程页的主机
     RemoveHost {
         id: String,
     },
@@ -1422,13 +1422,13 @@ impl Store {
         Ok((target, route))
     }
 
-    /// SSH 页的主机 `id`；插件列出来的也算。
+    /// 远程页的主机 `id`；插件列出来的也算。
     pub fn host(&self, id: &str) -> Option<&Host> {
         let mut found = self.found.iter().flat_map(|one| &one.hosts);
         (self.hosts.iter().find(|host| host.id == id)).or_else(|| found.find(|host| host.id == id))
     }
 
-    /// SSH 页的各台主机，插件列出来的在后面。
+    /// 远程页的各台主机，插件列出来的在后面。
     pub fn every_host(&self) -> impl Iterator<Item = &Host> {
         (self.hosts.iter()).chain(self.found.iter().flat_map(|one| &one.hosts))
     }
@@ -1441,7 +1441,7 @@ impl Store {
         })
     }
 
-    /// SSH 页的主机 `id` 上次连接的时刻（Unix 秒）；插件列出来的也算。
+    /// 远程页的主机 `id` 上次连接的时刻（Unix 秒）；插件列出来的也算。
     pub fn recent_of(&self, id: &str) -> Option<u64> {
         let listed = || self.found.iter().find_map(|one| one.recent.get(id));
         self.recent.get(id).or_else(listed).copied()
@@ -1502,7 +1502,7 @@ impl Store {
         GroupTree(&self.groups)
     }
 
-    /// SSH 页的主机 `id` 连接时实际用的设置：没填的用户名、密钥、跳板机、连接路径用它分组的默认值，
+    /// 远程页的主机 `id` 连接时实际用的设置：没填的用户名、密钥、跳板机、连接路径用它分组的默认值，
     /// 分组没填的逐级沿用上级（跳板机就是它自己时不用）。密钥都没选的照 ssh 自己的。
     pub fn resolved(&self, id: &str) -> Option<Host> {
         self.host(id).cloned().map(|host| self.resolve(host))
@@ -1587,7 +1587,7 @@ impl Store {
         self.keys.iter().find(|key| key.id == id)
     }
 
-    /// 连 SSH 页的主机 `id`：它的设置（见 [`Store::resolved`]），和要依次经过的跳板机（从直接连的
+    /// 连远程页的主机 `id`：它的设置（见 [`Store::resolved`]），和要依次经过的跳板机（从直接连的
     /// 那台起，见 [`Host::jump`]）。没有这台主机、跳板机不在了或者绕成了圈、它或跳板机不用 SSH，报错。
     pub fn host_route(&self, id: &str) -> Result<(Host, Vec<Host>)> {
         let target = self
@@ -1649,7 +1649,7 @@ impl Store {
         }
     }
 
-    /// 删掉 SSH 页的主机 `id` 以后连接路线会变的其他主机：选它当跳板机的，包括经分组的默认跳板机、
+    /// 删掉远程页的主机 `id` 以后连接路线会变的其他主机：选它当跳板机的，包括经分组的默认跳板机、
     /// 经别的跳板机间接经过它的（删了以后改为直接连接）。删除前的确认里列出来。
     pub fn rerouted_without(&self, id: &str) -> Vec<&Host> {
         let mut after = self.clone();
@@ -1667,7 +1667,7 @@ impl Store {
             .collect()
     }
 
-    /// 理一遍：工作区里指向已经不在的服务器的仓库去掉；SSH 页的主机不在了，它的端口转发、上次连接
+    /// 理一遍：工作区里指向已经不在的服务器的仓库去掉；远程页的主机不在了，它的端口转发、上次连接
     /// 的时刻不留，选它当跳板机的主机、分组改为直接连接；上级不在了的分组改到顶层，绕成圈的断开；
     /// 起的名字只留还用得着的（列表里的仓库、它们目录下面的子仓库、工作区里的）。
     pub(crate) fn prune(&mut self, windows: bool) {
@@ -3002,7 +3002,7 @@ mod tests {
         assert_eq!(store.host("h1").unwrap().destination, "ops@198.51.100.7");
         assert!(store.server("h1").is_none() && store.route("h1").is_err());
         assert!(store.host("s1").is_none() && store.host_route("s1").is_err());
-        // 这台电脑的 Kuai 换它管理的主机列表：SSH 页的主机还在
+        // 这台电脑的 Kuai 换它管理的主机列表：远程页的主机还在
         store
             .apply(&[Op::SetServers { servers: vec![] }], false)
             .unwrap();
@@ -3033,7 +3033,7 @@ mod tests {
             .unwrap();
         assert!(store.recent.is_empty());
         assert_eq!(store.servers.len(), 1);
-        // 没有 SSH 页的东西时文件里不多出字段
+        // 没有远程页的东西时文件里不多出字段
         let text = serde_json::to_string(&Store::default()).unwrap();
         assert!(!text.contains("hosts") && !text.contains("groups") && !text.contains("recent"));
     }
@@ -3295,7 +3295,7 @@ mod tests {
             Op::PutHost {
                 host: via("web", "bastion"),
             },
-            // 管理的主机不能当 SSH 页主机的跳板机：不认
+            // 管理的主机不能当远程页主机的跳板机：不认
             Op::PutHost {
                 host: via("db", "s1"),
             },

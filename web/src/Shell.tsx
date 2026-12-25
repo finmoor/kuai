@@ -95,7 +95,7 @@ export function Shell(props: { me: Me }) {
   // 标签页标题：在看什么 · 主机；有要处理的在前面带数字
   useEffect(() => {
     const needs = counts.value.needs;
-    // Git 页的标题由它自己写（仓库名），SSH 页同
+    // Git 页的标题由它自己写（仓库名），远程页同
     if (((at.page === "git" || at.page === "files") && at.repo) || at.page === "ssh") return;
     const what = at.page === "session" ? (rowOf(at.id)?.title ?? "") : pageName(at);
     const name = [what, props.me.host].filter(Boolean).join(" · ");
@@ -144,7 +144,7 @@ export function Shell(props: { me: Me }) {
     if (at.page === "session" && present()) see(at.id);
   }, [beat, at.page === "session" ? at.id : ""]);
   const [sideW, setSideW, resetSideW] = useSize("kuai.side.w", 272);
-  // SSH 页的左栏单独记宽：默认 200、最窄 150（同电脑版 `SIDE_DEFAULT`、`SIDE_MIN`）
+  // 远程页的左栏单独记宽：默认 200、最窄 150（同电脑版 `SIDE_DEFAULT`、`SIDE_MIN`）
   const [sshW, setSshW, resetSshW] = useSize("kuai.ssh.side.w", 200);
   const ssh = at.page === "ssh";
   // 左栏宽 160～480，右边至少留 560（同电脑版 `sidebar_open`）；窗口变了跟着收
@@ -180,7 +180,7 @@ export function Shell(props: { me: Me }) {
           <Side at={at} />
         )}
         {/* 侧栏和主区之间的分隔条：拖着调宽，双击恢复默认；Git、文件页往左拖到头收起，别的页停在最窄（同电脑版） */}
-        {/* SSH 页叠着分组栏时不拖（同电脑版） */}
+        {/* 远程页叠着分组栏时不拖（同电脑版） */}
         {!narrow.value && !sideHidden.value && !bare && at.page !== "settings" && !(at.page === "ssh" && sshLayered(at)) && (
           <Sash
             axis="x"
