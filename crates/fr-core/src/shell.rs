@@ -557,6 +557,19 @@ pub struct Installed {
     pub args: Vec<String>,
 }
 
+/// `git` 带着的 Git Bash：git 在 `…\Git\cmd` 里，bash 在旁边的 `bin` 里。从 Git Bash 里起的 kuaid，PATH 里
+/// 找到的是 `…\Git\mingw64\bin` 下的 git。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn git_bash(git: &Path) -> Option<PathBuf> {
+    let mut root = git.parent()?.parent()?;
+    let name = root.file_name()?.to_string_lossy().to_lowercase();
+    if name.starts_with("mingw") || name.starts_with("clang") {
+        root = root.parent()?;
+    }
+    let bash = root.join("bin").join("bash.exe");
+    bash.is_file().then_some(bash)
+}
+
 /// 主机 `host`（就是运行着的这台：kuaid 用空的，电脑版用本机 kuaid 报的标识）上找得到的 shell，照自动挑选
 /// 的先后。`find`：在 PATH 里找一个命令。
 ///
@@ -588,10 +601,7 @@ pub fn installed(
         add("pwsh", "PowerShell 7", crate::pwsh::find(), ps);
         add("powershell", "Windows PowerShell", find("powershell"), ps);
         add("cmd", crate::i18n::tr("命令提示符"), find("cmd"), &[]);
-        // git 装在 …\Git\cmd\git.exe，bash 在旁边的 bin 里
-        let bash = find("git")
-            .and_then(|git| Some(git.parent()?.parent()?.join("bin").join("bash.exe")))
-            .filter(|bash| bash.is_file());
+        let bash = find("git").and_then(|git| git_bash(&git));
         add("git-bash", "Git Bash", bash, args(Shell::Posix));
     } else {
         // 都不带参数：开在伪终端里，本来就是交互的
@@ -620,6 +630,21 @@ pub fn installed(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn 找_git_bash_从_git_bash_里起的也找得到() {
+        let dir = std::env::temp_dir().join(format!("fr-git-bash-{}", std::process::id()));
+        let bash = dir.join("Git/bin/bash.exe");
+        std::fs::create_dir_all(bash.parent().unwrap()).unwrap();
+        std::fs::write(&bash, "").unwrap();
+        for git in ["Git/cmd/git.exe", "Git/mingw64/bin/git.exe"] {
+            assert_eq!(git_bash(&dir.join(git)), Some(bash.clone()), "{git}");
+        }
+        // 只有 git 的那种（MinGit）、转接程序
+        assert_eq!(git_bash(&dir.join("shims/git.exe")), None);
+        assert_eq!(git_bash(Path::new("git.exe")), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn 命令提示符里写了几行的接成一行() {
