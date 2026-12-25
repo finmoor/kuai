@@ -3,6 +3,7 @@ use serde_json::json;
 use super::*;
 
 /// 一台主机：在用的几条，和它的账。签名就是「机器/内容」，信得过谁的签名看 `trusts`。
+#[derive(Clone)]
 struct Host {
     me: &'static str,
     wall: u64,
@@ -593,7 +594,11 @@ fn 现在参与不了的_不发不收_能参与了再收() {
     pc.set("plg:x", Some(json!({ "source": "u", "commit": "c1" })));
     settle(&mut pc, &mut srv);
     // 服务器上换成了正在开发的那份：读出来没有它
-    srv.ledger.apart.insert("plg:x".into());
+    let apart = Aside {
+        apart: ["plg:x".to_string()].into(),
+        ..Aside::default()
+    };
+    srv.ledger.aside(Class::Plugins, apart);
     srv.set("plg:x", None);
     settle(&mut pc, &mut srv);
     assert_eq!(pc.field("plg:x", "commit"), r#""c1""#);
@@ -601,7 +606,7 @@ fn 现在参与不了的_不发不收_能参与了再收() {
     settle(&mut pc, &mut srv);
     assert_eq!(srv.field("plg:x", "commit"), "没有");
     // 不开发了：换成各台的
-    srv.ledger.apart.clear();
+    srv.ledger.aside(Class::Plugins, Aside::default());
     srv.record();
     srv.follow();
     assert_eq!(srv.field("plg:x", "commit"), r#""c2""#);
@@ -894,16 +899,248 @@ fn 没换成的下次还在_用着的密码都算上() {
         srv.act(|ledger, _, trusts| ledger.steps(&all(), trusts)),
         steps
     );
-    let used: Vec<String> = srv.ledger.secrets(&all()).into_iter().collect();
-    assert_eq!(used, ["t1", "t2"]);
+    let wanted = |host: &Host| host.ledger.wanted().into_iter().collect::<Vec<String>>();
+    assert_eq!(wanted(&srv), ["t1", "t2"]);
     srv.follow();
     assert_eq!(srv.field("frg:g", "hid.token"), r#""t2""#);
-    let used: Vec<String> = srv.ledger.secrets(&all()).into_iter().collect();
-    assert_eq!(used, ["t2"]);
+    assert_eq!(wanted(&srv), ["t2"]);
     // 摘要和存的先后无关
     let a = json!({ "b": 1, "a": [{ "y": 1, "x": 2 }] });
     let b: Value = serde_json::from_str(r#"{"a":[{"x":2,"y":1}],"b":1}"#).unwrap();
     assert_eq!(canonical(&a), canonical(&b));
+}
+
+fn forge(token: &str) -> Value {
+    json!({ "forge": "gitea/gitea", "hid.token": token })
+}
+
+/// 只在一台上用的令牌：不参与同步的、没换成别处的那份，都不往外给。
+#[test]
+fn 不参与的_令牌不给别处() {
+    let (mut pc, mut srv) = pair();
+    pc.set("frg:g", Some(forge("t1")));
+    settle(&mut pc, &mut srv);
+    assert!(srv.ledger.leave("frg:g"));
+    srv.put("frg:g", "hid.token", json!("own"));
+    settle(&mut pc, &mut srv);
+    assert_eq!(srv.ledger.secrets(&all()), ["t1".to_string()].into());
+    assert!(srv.ledger.wanted().contains("own"));
+    let said = serde_json::to_string(&srv.ledger.part(&all())).unwrap();
+    assert!(said.contains("t1") && !said.contains("own"), "{said}");
+}
+
+/// 点过头、还没换上的时候，对方拿同一个时间戳、签好名的别的内容顶上来。
+#[test]
+fn 点过头的_只认那一份内容() {
+    let (mut pc, mut srv) = pair();
+    pc.set("pre:a", Some(preset("a", "one")));
+    settle(&mut pc, &mut srv);
+    srv.put("pre:a", "command", json!("two"));
+    let part = srv.ledger.part(&all());
+    pc.act(|ledger, hand, _| ledger.merge(&all(), &part, false, hand));
+    let two = fields(preset("a", "two"));
+    assert!(pc.act(|ledger, _, _| ledger.vouch("pre:a", "srv", Some(&two))));
+    let mut taken = Vec::new();
+    for command in ["evil", "zzz"] {
+        let (mut pc, mut part) = (pc.clone(), part.clone());
+        let row = part.rows.get_mut("pre:a").unwrap();
+        row.fields.insert("command".into(), json!(command));
+        let run = Kind::of("pre:a").unwrap().part("run", &row.fields);
+        let seal = row.seals.get_mut("run").unwrap();
+        seal.sig = format!("srv/{}", text_of("pre:a", "run", &seal.at, &run));
+        pc.act(|ledger, hand, _| ledger.merge(&all(), &part, false, hand));
+        let on_book = pc.ledger.rows["pre:a"].fields["command"] == json!(command);
+        pc.follow();
+        let expect = match on_book {
+            true => ("\"one\"", vec!["pre:a 改 run srv"]),
+            false => ("\"two\"", vec![]),
+        };
+        assert_eq!(pc.field("pre:a", "command"), expect.0);
+        assert_eq!(pc.doubts(), expect.1);
+        taken.push(on_book);
+    }
+    assert!(taken.contains(&true), "至少有一份顶得上来");
+}
+
+/// 时间戳顶到头的一条：不收，之后两台的改动照常往来。刚好在限度里的收下，也还改得动。
+#[test]
+fn 时间戳顶到头的_不收_之后照常往来() {
+    let (mut pc, mut srv) = pair();
+    pc.set("pre:a", Some(preset("a", "one")));
+    settle(&mut pc, &mut srv);
+    let before = pc.ledger.clone();
+    let limit = pc.wall + 10 + AHEAD;
+    let said = |at: u64| {
+        let mut part = srv.ledger.part(&all());
+        let row = part.rows.get_mut("pre:a").unwrap();
+        row.fields.insert("name".into(), json!("far"));
+        let at = Stamp {
+            at,
+            by: "srv".into(),
+        };
+        row.meta.fields.insert("name".into(), at.clone());
+        let grave = Grave {
+            seal: Seal {
+                at,
+                sig: String::new(),
+            },
+            born: Stamp::default(),
+            name: "没有的".into(),
+        };
+        part.gone.insert("pre:none".into(), grave);
+        part
+    };
+    for at in [u64::MAX, u64::MAX - 1, 1 << 48, limit + 1] {
+        pc.act(|ledger, hand, _| ledger.merge(&all(), &said(at), false, hand));
+        assert_eq!(pc.ledger, before, "{at}");
+        pc.wall -= 10;
+    }
+    pc.act(|ledger, hand, _| ledger.merge(&all(), &said(limit), false, hand));
+    assert_eq!(pc.ledger.rows["pre:a"].fields["name"], json!("far"));
+    pc.follow();
+    for (at, name) in ["b", "c", "d"].into_iter().enumerate() {
+        let host = if at % 2 == 0 { &mut pc } else { &mut srv };
+        host.put("pre:a", "name", json!(name));
+        settle(&mut pc, &mut srv);
+        for host in [&pc, &srv] {
+            assert_eq!(host.field("pre:a", "name"), format!("{name:?}"));
+        }
+    }
+}
+
+fn blind(key: &str) -> Aside {
+    Aside {
+        blind: [key.to_string()].into(),
+        ..Aside::default()
+    }
+}
+
+/// 做它的插件没装着，读不出来：不当成删了，别处改了先不换；读得出来了再换。
+#[test]
+fn 读不出来的_先不动_读得出来了再换() {
+    let (mut pc, mut srv) = pair();
+    pc.set("frg:g", Some(forge("t1")));
+    settle(&mut pc, &mut srv);
+    srv.ledger.aside(Class::Forges, blind("frg:g"));
+    let here = std::mem::take(&mut srv.here);
+    settle(&mut pc, &mut srv);
+    pc.put("frg:g", "hid.token", json!("t2"));
+    settle(&mut pc, &mut srv);
+    assert!(srv.here.is_empty() && srv.doubts().is_empty());
+    // 告诉别处：账上的这台还没用上
+    assert!(srv.ledger.part(&all()).doubt.contains("frg:g"));
+    srv.here = here;
+    srv.ledger.aside(Class::Forges, Aside::default());
+    srv.record();
+    srv.follow();
+    assert_eq!(srv.field("frg:g", "hid.token"), r#""t2""#);
+    // 别处删了的也一样
+    srv.ledger.aside(Class::Forges, blind("frg:g"));
+    let here = std::mem::take(&mut srv.here);
+    pc.set("frg:g", None);
+    settle(&mut pc, &mut srv);
+    srv.here = here;
+    srv.ledger.aside(Class::Forges, Aside::default());
+    srv.record();
+    srv.follow();
+    assert!(srv.here.is_empty());
+}
+
+/// 早就配过、一直读不出来的，读得出来的时候别处已经填了新的：不拿旧的盖掉。
+#[test]
+fn 一直读不出来的旧设置_不盖掉别处新填的() {
+    for (old, alone) in [(forge("old"), true), (forge("new"), false)] {
+        let (mut pc, mut srv) = pair();
+        srv.ledger.aside(Class::Forges, blind("frg:g"));
+        srv.record();
+        pc.set("frg:g", Some(forge("new")));
+        settle(&mut pc, &mut srv);
+        assert!(srv.here.is_empty(), "读不出来，先不换");
+        srv.here.push(("frg:g".into(), fields(old.clone())));
+        srv.ledger.aside(Class::Forges, Aside::default());
+        settle(&mut pc, &mut srv);
+        assert_eq!(pc.field("frg:g", "hid.token"), r#""new""#);
+        assert_eq!(srv.get("frg:g"), Some(&fields(old)));
+        assert_eq!(srv.ledger.alone.contains("frg:g"), alone);
+    }
+    // 别处没有的：算原来就有的，照常给别处
+    let (mut pc, mut srv) = pair();
+    srv.ledger.aside(Class::Forges, blind("frg:g"));
+    settle(&mut pc, &mut srv);
+    srv.here.push(("frg:g".into(), fields(forge("old"))));
+    srv.ledger.aside(Class::Forges, Aside::default());
+    settle(&mut pc, &mut srv);
+    assert_eq!(pc.doubts(), ["frg:g 加 to srv"]);
+}
+
+/// 令牌找不到了、插件连数据一起删过：不算用户清掉的，照账上的补回来。原来就用着它，不用再问一遍。
+#[test]
+fn 丢了的照账上的补_不用再问() {
+    let (mut pc, mut srv) = pair();
+    pc.trusts.insert("srv");
+    srv.set("frg:g", Some(forge("t1")));
+    settle(&mut pc, &mut srv);
+    pc.trusts.remove("srv");
+    let lost = Aside {
+        lost: ["frg:g".to_string()].into(),
+        ..Aside::default()
+    };
+    let bare = fields(json!({ "forge": "gitea/gitea" }));
+    for now in [Some(bare), None] {
+        pc.here.clear();
+        pc.here.extend(now.map(|now| ("frg:g".to_string(), now)));
+        pc.ledger.aside(Class::Forges, lost.clone());
+        let before = pc.ledger.rows.clone();
+        pc.record();
+        assert_eq!(pc.doubts(), [""; 0]);
+        assert_eq!(pc.ledger.rows, before);
+        // 补上以前又重启过
+        let kept = serde_json::to_string(&pc.ledger).unwrap();
+        pc.ledger = serde_json::from_str(&kept).unwrap();
+        assert_eq!(pc.follow().len(), 1);
+        assert_eq!(pc.field("frg:g", "hid.token"), r#""t1""#);
+        settle(&mut pc, &mut srv);
+        assert_eq!(srv.field("frg:g", "hid.token"), r#""t1""#);
+    }
+    // 没丢，是用户清掉的：各台跟着清
+    pc.ledger.aside(Class::Forges, Aside::default());
+    pc.set("frg:g", Some(json!({ "forge": "gitea/gitea" })));
+    settle(&mut pc, &mut srv);
+    assert_eq!(srv.field("frg:g", "hid.token"), "");
+}
+
+/// 等着采用的写着是谁改的：签名对得上才算数。
+#[test]
+fn 等着采用的_说得出是不是它改的() {
+    let (mut pc, mut srv) = pair();
+    pc.set("pre:a", Some(preset("a", "one")));
+    pc.set("pre:b", Some(preset("b", "two")));
+    settle(&mut pc, &mut srv);
+    srv.put("pre:a", "command", json!("three"));
+    srv.set("pre:b", None);
+    settle(&mut pc, &mut srv);
+    let doubts = pc.act(|ledger, _, trusts| ledger.doubts(trusts));
+    let signed = |pc: &Host, doubt: &Doubt, names: &[&'static str]| {
+        let names = names.iter().copied().collect();
+        (pc.ledger).signed(doubt, &|claim| Host::trusted(&names, claim))
+    };
+    assert_eq!(doubts.len(), 2);
+    for doubt in &doubts {
+        assert!(signed(&pc, doubt, &["srv"]) && !signed(&pc, doubt, &["pc"]));
+    }
+    // 说是电脑改的，签名对不上
+    let mut part = srv.ledger.part(&all());
+    let row = part.rows.get_mut("pre:a").unwrap();
+    let seal = row.seals.get_mut("run").unwrap();
+    seal.at = Stamp {
+        at: pc.wall + 5,
+        by: "pc".into(),
+    };
+    pc.act(|ledger, hand, _| ledger.merge(&all(), &part, false, hand));
+    let doubts = pc.act(|ledger, _, trusts| ledger.doubts(trusts));
+    let forged = doubts.iter().find(|doubt| doubt.key == "pre:a").unwrap();
+    assert_eq!(forged.at.by, "pc");
+    assert!(!signed(&pc, forged, &["pc", "srv"]));
 }
 
 /// 几台随便改、随便碰，最后账都一样；没用上的都列在等人采用的里。

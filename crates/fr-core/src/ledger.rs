@@ -12,6 +12,7 @@
 //!   自己也在用的，直接用。别的照样记账、照样往别处传，这台先不用（[`Ledger::doubts`]），等人采用
 //!   （[`Ledger::adopt`]）或恢复（[`Ledger::restore`]）。
 //! - **不参与的**（[`Ledger::alone`]）：这台用自己的，别处的改动只记账。
+//! - **读不出来的**（[`Aside::blind`]）：做它的插件没装着。只记别处的，这台的照上次那样算，读得出来了再对。
 //! - **原来就有的**（[`Ledger::fresh`]）：头一次同步以前各存各的。同一条两台各写了各的（[`clash`]），一台的
 //!   上账，另一台不参与，不互相盖掉。
 
@@ -21,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use crate::replica::{Meta, Stamp};
+use crate::replica::{AHEAD, Meta, Stamp};
 use crate::sync::{Change, Did};
 
 /// 一条记录的各个字段。密码类的（名字以 [`HIDDEN`] 开头）记的是 [`Secret::digest`]，值另外传。
@@ -31,9 +32,6 @@ pub type Fields = BTreeMap<String, Value>;
 pub const VALUE: &str = "set.";
 /// 密码类的格子。
 pub const HIDDEN: &str = "hid.";
-
-/// 时间戳最大到这里（毫秒）：再大的是写坏了的，不收，免得把钟顶到头。
-const LATEST: u64 = 1 << 48;
 
 /// 同步的几类，各自开关。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -158,7 +156,11 @@ impl Kind {
     /// 键 `key` 的种类；不认得的（新版本加的、写坏了的）是 None。
     pub fn of(key: &str) -> Option<&'static Kind> {
         let (id, rest) = key.split_once(':')?;
-        (KINDS.iter()).find(|kind| kind.id == id && !rest.is_empty())
+        let known = match id {
+            DEFAULT => rest == "default",
+            _ => !rest.is_empty(),
+        };
+        KINDS.iter().find(|kind| known && kind.id == id)
     }
 
     /// 字段 `field` 归哪一组。
@@ -245,9 +247,9 @@ impl Row {
         self.seals.insert(group.to_string(), seal);
     }
 
-    /// 时间戳都没写坏。
-    fn sound(&self) -> bool {
-        self.latest().at < LATEST && !self.meta.base.by.is_empty()
+    /// 时间戳都没写坏，没晚过 `limit`。
+    fn sound(&self, limit: u64) -> bool {
+        self.latest().max(self.meta.born()).at <= limit && !self.meta.base.by.is_empty()
     }
 }
 
@@ -273,9 +275,20 @@ pub struct Fold {
     pub name: String,
 }
 
-/// 删除、并掉在 [`text_of`]、[`Ledger::nods`] 里的「组名」。
+/// 删除、并掉在 [`text_of`]、[`Ledger::nodded`] 里的「组名」。
 const BURIED: &str = "-";
 const FOLDED: &str = ">";
+
+/// 一类里记账时要单独对待的，每次记账以前给（[`Ledger::aside`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Aside {
+    /// 在用的不能给别处用：正在开发的插件这类
+    pub apart: BTreeSet<String>,
+    /// 现在读不出来：做它的插件没装着
+    pub blind: BTreeSet<String>,
+    /// 和上次的不一样，但不是用户改的：令牌找不到了，插件连数据一起删过
+    pub lost: BTreeSet<String>,
+}
 
 /// 一台主机的账。[`rows`](Self::rows)、[`gone`](Self::gone)、[`merged`](Self::merged) 各台一样，别的只归这台。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -293,15 +306,25 @@ pub struct Ledger {
     /// 在用的和账上不一样的几条：在用的是什么（这台没有的是 None）
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     held: BTreeMap<String, Option<Fields>>,
-    /// 还没换上的里，不看签名也信得过的：键 → 哪几组、哪次改动
+    /// 还没换上的里，不看签名也信得过的：键 → 哪几组、签的内容（[`text_of`]）的摘要。只记哪次改动不够：别的
+    /// 主机能拿时间戳一样、内容不一样的顶上来
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    nods: BTreeMap<String, BTreeMap<String, Stamp>>,
+    nodded: BTreeMap<String, BTreeMap<String, String>>,
     /// 这台不参与的
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub alone: BTreeSet<String>,
-    /// 这台现在参与不了的：在用的是正在开发的插件这类，不能给别处用。每次记账以前重新给
+    /// 这台现在参与不了的（[`Aside::apart`]）
     #[serde(skip)]
-    pub apart: BTreeSet<String>,
+    apart: BTreeSet<String>,
+    /// 现在读不出来的（[`Aside::blind`]）：不算这台改的，也不换
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    blind: BTreeSet<String>,
+    /// 上次读不出来、这次读得出来了的
+    #[serde(skip)]
+    back: BTreeSet<String>,
+    /// [`Aside::lost`]
+    #[serde(skip)]
+    lost: BTreeSet<String>,
     /// 原来就有、还没和别的主机对过的
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     fresh: BTreeSet<String>,
@@ -592,10 +615,27 @@ impl Ledger {
     fn hold(&mut self, key: &str, used: Option<Fields>) {
         if self.rows.get(key).map(|row| &row.fields) == used.as_ref() {
             self.held.remove(key);
-            self.nods.remove(key);
+            self.nodded.remove(key);
         } else {
             self.held.insert(key.to_string(), used);
         }
+    }
+
+    /// 在用的 `key` 丢了，现在是 `now`，不是这台改的：之后照账上的补回来（[`Self::steps`]）。原来用着的就是账上的
+    /// 那份，不用再问一遍。
+    fn lose(&mut self, key: &str, now: Option<Fields>) {
+        if !self.held.contains_key(key) {
+            let groups: Vec<String> = match self.rows.get(key) {
+                Some(row) => row.seals.keys().cloned().collect(),
+                None => vec![BURIED.into(), FOLDED.into()],
+            };
+            for group in groups {
+                if let Some((_, text)) = self.claim(key, &group) {
+                    self.agree(key, &group, &text);
+                }
+            }
+        }
+        self.hold(key, now);
     }
 
     /// 这台现在加的一条。
@@ -667,6 +707,24 @@ impl Ledger {
         }
     }
 
+    /// 记账以前：`class` 类里这次单独对待的是这些。
+    pub fn aside(&mut self, class: Class, now: Aside) {
+        let other = |key: &String| Kind::of(key).is_some_and(|kind| kind.class != class);
+        let back = (self.blind.iter())
+            .filter(|key| !other(key) && !now.blind.contains(*key))
+            .cloned()
+            .collect();
+        for (mine, now) in [
+            (&mut self.apart, now.apart),
+            (&mut self.blind, now.blind),
+            (&mut self.back, back),
+            (&mut self.lost, now.lost),
+        ] {
+            mine.retain(other);
+            mine.extend(now);
+        }
+    }
+
     /// 这台 `class` 类在用的是 `now`（照列表的先后）：和上次的不一样就是这台改的，盖上时间戳。返回改没改。
     ///
     /// 头一次记的是原来就有的（[`Self::fresh`]）。读不出来的时候不要调：少了的会当成删了。
@@ -703,6 +761,10 @@ impl Ledger {
         // 一次改动用同一个时间戳
         let mut stamp: Option<Stamp> = None;
         for key in keys {
+            if self.blind.contains(&key) {
+                continue;
+            }
+            let kind = Kind::of(&key).expect("上面挑过");
             let used = self.used(&key).cloned();
             let now = here.get(&key).copied();
             if used.as_ref() == now {
@@ -714,6 +776,21 @@ impl Ledger {
                 self.hold(&key, now.cloned());
                 continue;
             }
+            if self.lost.contains(&key) {
+                self.lose(&key, now.cloned());
+                continue;
+            }
+            // 早就有的，一直读不出来：不是刚加的，照原来就有的来，不盖掉别处的
+            if let (None, Some(now), true) = (&used, now, self.back.contains(&key)) {
+                if let Some(row) = self.rows.get(&key) {
+                    if clash(kind, &row.fields, now) {
+                        self.alone.insert(key.clone());
+                    }
+                    self.hold(&key, Some(now.clone()));
+                    continue;
+                }
+                self.fresh.insert(key.clone());
+            }
             let at = match &stamp {
                 Some(at) => at.clone(),
                 None => {
@@ -721,7 +798,6 @@ impl Ledger {
                     stamp.insert(at).clone()
                 }
             };
-            let kind = Kind::of(&key).expect("上面挑过");
             match now {
                 Some(now) => self.edit(kind, &key, (used.as_ref(), now), &at, hand),
                 None => {
@@ -748,7 +824,7 @@ impl Ledger {
             .collect();
         let gone = (self.gone.keys()).chain(self.merged.keys()).filter(|_| old);
         let keys: BTreeSet<String> = (self.rows.keys().chain(self.held.keys()).chain(gone))
-            .filter(|key| kind_of(key).is_some() && !self.out(key))
+            .filter(|key| kind_of(key).is_some() && !self.idle(key))
             .cloned()
             .collect();
         for key in keys {
@@ -762,7 +838,7 @@ impl Ledger {
                 (None, _) => false,
             };
             if lost {
-                self.hold(&key, now);
+                self.lose(&key, now);
             }
         }
     }
@@ -770,7 +846,7 @@ impl Ledger {
     /// 记账以前：上次换 `keys` 的时候断了，现在在用的不管换到了哪一步，都不算这台改的，之后接着换。
     pub fn retake(&mut self, keys: &BTreeSet<String>, now: &[Item]) {
         for key in keys {
-            if !self.out(key) {
+            if !self.idle(key) {
                 let now = now.iter().find(|item| item.key == *key);
                 self.hold(key, now.map(|item| item.fields.clone()));
             }
@@ -780,6 +856,11 @@ impl Ledger {
     /// 这台不参与 `key`，或者现在参与不了。
     fn out(&self, key: &str) -> bool {
         self.alone.contains(key) || self.apart.contains(key)
+    }
+
+    /// `key` 现在不换：不参与，或者读不出来。
+    fn idle(&self, key: &str) -> bool {
+        self.out(key) || self.blind.contains(key)
     }
 
     /// `class` 类里有原来就有、还没和别的主机对过的。
@@ -810,7 +891,10 @@ impl Ledger {
             merged: some(&self.merged, classes),
             fresh: these(self.fresh.iter(), classes),
             doubt: these(
-                self.held.keys().chain(&self.alone).chain(&self.apart),
+                (self.held.keys())
+                    .chain(&self.alone)
+                    .chain(&self.apart)
+                    .chain(&self.blind),
                 classes,
             ),
             secrets: BTreeMap::new(),
@@ -867,7 +951,7 @@ impl Ledger {
         hand: &Hand,
     ) -> bool {
         let before = self.clone();
-        let theirs = theirs.sound(classes);
+        let theirs = theirs.sound(classes, hand.wall.saturating_add(AHEAD));
         self.clock = self.clock.max(theirs.latest());
         let mut used: BTreeMap<String, Option<Fields>> = (self.rows.keys())
             .chain(self.held.keys())
@@ -929,27 +1013,29 @@ impl Ledger {
 
     /// 能登录这台的主机传来、它自己也在用的：记下是哪几处。
     fn nod(&mut self, theirs: &Part) {
-        let mut seen: Vec<(&String, &str, &Seal)> = Vec::new();
+        let mut seen: Vec<(&String, &str)> = Vec::new();
         for (key, row) in &theirs.rows {
-            seen.extend(
-                row.seals
-                    .iter()
-                    .map(|(group, seal)| (key, group.as_str(), seal)),
-            );
+            seen.extend(row.seals.keys().map(|group| (key, group.as_str())));
         }
-        seen.extend((theirs.gone.iter()).map(|(key, grave)| (key, BURIED, &grave.seal)));
-        seen.extend((theirs.merged.iter()).map(|(key, fold)| (key, FOLDED, &fold.seal)));
-        for (key, group, seal) in seen {
-            if !self.held.contains_key(key) {
+        seen.extend(theirs.gone.keys().map(|key| (key, BURIED)));
+        seen.extend(theirs.merged.keys().map(|key| (key, FOLDED)));
+        for (key, group) in seen {
+            if !self.held.contains_key(key) || theirs.doubt.contains(key) {
                 continue;
             }
-            if !theirs.doubt.contains(key)
-                && self.claim(key, group).is_some_and(|(at, _)| at == seal)
-            {
-                let nods = self.nods.entry(key.clone()).or_default();
-                nods.insert(group.to_string(), seal.at.clone());
+            // 合并以后账上的就是它说的那一处，内容也一样
+            let said = theirs.book().claim(key, group).map(|(_, text)| text);
+            let kept = self.claim(key, group).map(|(_, text)| text);
+            if let Some(text) = kept.filter(|text| Some(text) == said.as_ref()) {
+                self.agree(key, group, &text);
             }
         }
+    }
+
+    /// `key` 的 `group` 改成了签的 `text`，不看签名也信得过。
+    fn agree(&mut self, key: &str, group: &str, text: &str) {
+        let nodded = self.nodded.entry(key.to_string()).or_default();
+        nodded.insert(group.to_string(), hash(&[text]));
     }
 
     /// 用户在 `by` 那台上亲手把 `key` 改成了 `now`（None 是删了）：等着的里它改的、和 `now` 一样的几组信得过。
@@ -972,10 +1058,9 @@ impl Ledger {
         };
         let mut any = false;
         for group in groups {
-            let at = self.claim(key, group).map(|(seal, _)| seal.at.clone());
-            if let Some(at) = at.filter(|at| at.by == by) {
-                let nods = self.nods.entry(key.to_string()).or_default();
-                nods.insert(group.to_string(), at);
+            let its = (self.claim(key, group)).filter(|(seal, _)| seal.at.by == by);
+            if let Some((_, text)) = its {
+                self.agree(key, group, &text);
                 any = true;
             }
         }
@@ -1113,23 +1198,14 @@ impl Ledger {
         None
     }
 
-    /// `key` 的 `group`（删除、并掉也算）是谁、什么时候改的，签的是什么。
+    /// 见 [`Book::claim`]。
     fn claim(&self, key: &str, group: &str) -> Option<(&Seal, String)> {
-        let (seal, part) = match group {
-            BURIED => (&self.gone.get(key)?.seal, Fields::new()),
-            FOLDED => {
-                let fold = self.merged.get(key)?;
-                (&fold.seal, folds_to(&fold.to))
-            }
-            _ => {
-                let row = self.rows.get(key)?;
-                (
-                    row.seals.get(group)?,
-                    Kind::of(key)?.part(group, &row.fields),
-                )
-            }
+        let book = Book {
+            rows: &self.rows,
+            gone: &self.gone,
+            merged: &self.merged,
         };
-        Some((seal, text_of(key, group, &seal.at, &part)))
+        book.claim(key, group)
     }
 
     /// `key` 的 `group` 信得过。
@@ -1137,8 +1213,8 @@ impl Ledger {
         let Some((seal, text)) = self.claim(key, group) else {
             return false;
         };
-        let nod = self.nods.get(key).and_then(|nods| nods.get(group));
-        nod == Some(&seal.at)
+        let nodded = (self.nodded.get(key)).and_then(|nodded| nodded.get(group));
+        nodded.is_some_and(|nodded| *nodded == hash(&[&text]))
             || trusts(&Claim {
                 key,
                 by: &seal.at.by,
@@ -1196,7 +1272,7 @@ impl Ledger {
             let Some(kind) = Kind::of(key).filter(|kind| classes.contains(&kind.class)) else {
                 continue;
             };
-            if self.out(key) {
+            if self.idle(key) {
                 continue;
             }
             let mut into = None;
@@ -1254,7 +1330,7 @@ impl Ledger {
             let Some(kind) = Kind::of(key) else {
                 continue;
             };
-            if self.out(key) {
+            if self.idle(key) {
                 continue;
             }
             let (at, groups) = match self.rows.get(key) {
@@ -1288,6 +1364,25 @@ impl Ledger {
         out
     }
 
+    /// 说 `doubt` 是谁改的，签名都对得上（`knows`：认不认得那台的）。
+    pub fn signed(&self, doubt: &Doubt, knows: Trusts) -> bool {
+        let groups = match (doubt.groups.as_slice(), self.gone.contains_key(&doubt.key)) {
+            ([], true) => &[BURIED],
+            ([], false) => &[FOLDED],
+            (groups, _) => groups,
+        };
+        (groups.iter()).all(|group| {
+            self.claim(&doubt.key, group).is_some_and(|(seal, text)| {
+                knows(&Claim {
+                    key: &doubt.key,
+                    by: &seal.at.by,
+                    text: &text,
+                    sig: &seal.sig,
+                })
+            })
+        })
+    }
+
     /// 采用 `key`：换成这台改的，之后 [`Self::steps`] 里就有它。`seen` 是看到的那次改动，后来又变了的
     /// 不算，返回 false。
     pub fn adopt(&mut self, key: &str, seen: &Stamp, hand: &Hand, trusts: Trusts) -> bool {
@@ -1306,8 +1401,9 @@ impl Ledger {
                 self.bury(key, name, &at, hand);
             }
             None => {
-                let nods = self.nods.entry(key.to_string()).or_default();
-                nods.insert(FOLDED.to_string(), doubt.at);
+                if let Some((_, text)) = self.claim(key, FOLDED) {
+                    self.agree(key, FOLDED, &text);
+                }
             }
         }
         true
@@ -1396,16 +1492,50 @@ impl Ledger {
         (keys.into_iter()).filter_map(|key| Some((key, self.used(key)?)))
     }
 
-    /// 账上、在用的里用着的密码（[`Secret::digest`]）：别的不用留。
+    /// 账上用着的密码（[`Secret::digest`]）。给别的主机的、向它们要的只有这些：只这台在用的（不参与的、没采用别处
+    /// 的）不给出去。
     pub fn secrets(&self, classes: &BTreeSet<Class>) -> BTreeSet<String> {
-        let rows = self.rows.iter().map(|(key, row)| (key, Some(&row.fields)));
-        let held = (self.held.iter()).map(|(key, used)| (key, used.as_ref()));
-        (rows.chain(held))
+        (self.rows.iter())
             .filter(|(key, _)| within(key, classes))
-            .filter_map(|(_, fields)| fields)
-            .flat_map(hidden)
+            .flat_map(|(_, row)| hidden(&row.fields))
             .map(|(_, digest)| digest.to_string())
             .collect()
+    }
+
+    /// 账上、在用的里用着的密码：别的不用留。
+    pub fn wanted(&self) -> BTreeSet<String> {
+        let mut all = self.secrets(&Class::ALL.into());
+        let held = self.held.values().flatten().flat_map(hidden);
+        all.extend(held.map(|(_, digest)| digest.to_string()));
+        all
+    }
+}
+
+/// 说各处是谁改的要看的几样：账上的（[`Ledger`]）、传来的（[`Part`]）都有。
+struct Book<'a> {
+    rows: &'a BTreeMap<String, Row>,
+    gone: &'a BTreeMap<String, Grave>,
+    merged: &'a BTreeMap<String, Fold>,
+}
+
+impl<'a> Book<'a> {
+    /// `key` 的 `group`（删除、并掉也算）是谁、什么时候改的，签的是什么。
+    fn claim(&self, key: &str, group: &str) -> Option<(&'a Seal, String)> {
+        let (seal, part) = match group {
+            BURIED => (&self.gone.get(key)?.seal, Fields::new()),
+            FOLDED => {
+                let fold = self.merged.get(key)?;
+                (&fold.seal, folds_to(&fold.to))
+            }
+            _ => {
+                let row = self.rows.get(key)?;
+                (
+                    row.seals.get(group)?,
+                    Kind::of(key)?.part(group, &row.fields),
+                )
+            }
+        };
+        Some((seal, text_of(key, group, &seal.at, &part)))
     }
 }
 
@@ -1426,14 +1556,22 @@ fn within(key: &str, classes: &BTreeSet<Class>) -> bool {
 }
 
 impl Part {
-    /// 去掉写坏了的、不认得的、不收的类。
-    fn sound(&self, classes: &BTreeSet<Class>) -> Part {
+    fn book(&self) -> Book<'_> {
+        Book {
+            rows: &self.rows,
+            gone: &self.gone,
+            merged: &self.merged,
+        }
+    }
+
+    /// 去掉写坏了的、不认得的、不收的类；时间戳晚过 `limit` 的也不收，不然那一条谁也改不动了，钟还会顶到头。
+    fn sound(&self, classes: &BTreeSet<Class>, limit: u64) -> Part {
         let ok = |key: &str| within(key, classes);
         let mut out = self.clone();
-        out.rows.retain(|key, row| ok(key) && row.sound());
-        (out.gone).retain(|key, grave| ok(key) && grave.seal.at.at < LATEST);
+        out.rows.retain(|key, row| ok(key) && row.sound(limit));
+        (out.gone).retain(|key, grave| ok(key) && grave.seal.at.at.max(grave.born.at) <= limit);
         (out.merged)
-            .retain(|key, fold| ok(key) && fold.seal.at.at < LATEST && id_of(key) != fold.to);
+            .retain(|key, fold| ok(key) && fold.seal.at.at <= limit && id_of(key) != fold.to);
         out.fresh.retain(|key| ok(key));
         out
     }

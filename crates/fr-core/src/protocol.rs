@@ -502,6 +502,7 @@ pub mod method {
     /// 没装成的插件马上再试（[`crate::sync::Pick`]）
     pub const SYNC_RETRY: &str = "sync.retry";
     pub const SYNC_TRUST: &str = "sync.trust";
+    pub const SYNC_FORGET: &str = "sync.forget";
     pub const SYNC_VOUCH: &str = "sync.vouch";
     pub const SSH_SECRET_LIST: &str = "ssh.secret.list";
     pub const SSH_SECRET_SET: &str = "ssh.secret.set";

@@ -207,7 +207,7 @@ impl Plugins {
         // 官方的各台都有，不用同步
         let official = ledger::key(ledger::SOURCE, &key(shelves::OFFICIAL));
         if ledger.rows.contains_key(&official) {
-            home.apart.insert(official);
+            home.aside.apart.insert(official);
         }
         for (url, at) in sources {
             // 目录只有这台有
@@ -226,7 +226,7 @@ impl Plugins {
         for one in noted {
             let key = ledger::key(ledger::PLUGIN, &one.name);
             if one.own || !(is_git(&one.code.source) || self.library.official(&one.code.source)) {
-                home.apart.insert(key);
+                home.aside.apart.insert(key);
                 continue;
             }
             let Some(agreed) = &one.agreed else {
@@ -235,7 +235,7 @@ impl Plugins {
                 let ours = self.there(one.code.clone());
                 if other.is_some_and(|other| (other.source, other.path) != (ours.source, ours.path))
                 {
-                    home.apart.insert(key);
+                    home.aside.apart.insert(key);
                 }
                 continue;
             };
@@ -321,6 +321,10 @@ impl Plugins {
 
     /// 换一个插件源，回换好以后读出来的样子。
     pub fn put_source(&self, swap: &Swap) -> Result<Option<Fields>, Held> {
+        // 加完了再换：这边拿着同步的锁，不等它联网
+        if self.library.is_adding() {
+            return Err(Held::Busy);
+        }
         let step = swap.step;
         let id = ledger::id_of(&step.key);
         let now = |used: Option<&Fields>| -> Result<Option<(String, Fields)>, Held> {

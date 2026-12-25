@@ -14,8 +14,8 @@ use fr_core::ledger::{
     self, Claim, Class, Doubt, Fields, Hand, Kind, Ledger, Part, Secret, Trusts,
 };
 use fr_core::protocol::{ApiError, ErrorCode};
-use fr_core::replica::Stamp;
-use fr_core::store::now_ms;
+use fr_core::replica::{Member, Stamp};
+use fr_core::store::{Store, now_ms};
 use fr_core::sync::{self, Digests, Item, State, Status, Vouch};
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +31,7 @@ const KEY: &str = "sync-key.json";
 const SECRETS: &str = "sync-secrets.json";
 const RING: Keyring = Keyring::new("kuai:sync:");
 
-/// 登录这台来同步过的，隔这么久没再来，就不再直接用它改的（毫秒）
+/// 登录这台来同步过的，它改的直接用；隔这么久没再来就不了（毫秒）
 const LOGIN_KEPT: u64 = 30 * 24 * 60 * 60 * 1000;
 /// 它又来了，隔这么久才重记一次时刻
 const LOGIN_NOTED: u64 = 24 * 60 * 60 * 1000;
@@ -54,6 +54,7 @@ impl Config {
             kept.file = Stored::open(beside(FILE));
             kept.key_file = Stored::open(beside(KEY));
             kept.filed = Stored::open(beside(SECRETS));
+            kept.halfway = kept.file.get().doing.clone();
             kept.opened = true;
         }
         kept
@@ -69,11 +70,14 @@ struct File {
     logins: BTreeMap<String, Login>,
     /// 用户说了直接采用的：机器标识 → 公钥
     trusted: BTreeMap<String, String>,
-    /// 这台登录过去的，它们报的公钥
-    seen: BTreeMap<String, String>,
+    /// 用户说了不直接采用的，登录这台来的也一样；改回来的时候照这里记的
+    refused: BTreeMap<String, Login>,
+    /// 名单里各台（编号）连上时说自己是哪台
+    direct: BTreeMap<String, Direct>,
     /// 手上有、还没用上的密码（[`Secret::digest`]）
     spare: BTreeSet<String>,
-    /// 正在换的几条：进程死在半路，下次起来在用的可能是换到一半的，不能当成这台改的
+    /// 正在换的几条：进程死在半路，下次起来在用的可能是换到一半的，不能当成这台改的。换完了不急着去掉
+    /// （[`Kept::save`]），这次运行里以 [`Kept::halfway`] 为准
     doing: BTreeSet<String>,
     presets: Mark,
 }
@@ -85,12 +89,24 @@ struct Login {
     at: u64,
 }
 
+impl Login {
+    fn is_kept(&self) -> bool {
+        now_ms() < self.at + LOGIN_KEPT
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Direct {
+    machine: String,
+    key: String,
+}
+
 /// 别的主机给的。
 pub struct Got<'a> {
     pub from: &'a str,
     pub key: &'a str,
-    /// 它登录这台来的；不然是这台登录过去的
-    pub login: bool,
+    /// 这台登录过去的，是名单里的哪台（编号）；它登录这台来的是 None
+    pub server: Option<&'a str>,
     pub part: Option<&'a Part>,
 }
 
@@ -121,37 +137,98 @@ impl File {
             ..
         } = self;
         let public = own.key.public();
-        let now = now_ms();
         let trusts = |claim: &Claim| {
-            let key = match claim.by == own.me {
-                true => Some(&public),
-                false => trusted.get(claim.by).or_else(|| {
-                    let login = logins.get(claim.by)?;
-                    (now < login.at + LOGIN_KEPT).then_some(&login.key)
-                }),
+            let login = logins.get(claim.by).filter(|login| login.is_kept());
+            let keys = match claim.by == own.me {
+                true => [Some(&public), None],
+                false => [trusted.get(claim.by), login.map(|login| &login.key)],
             };
-            key.is_some_and(|key| keys::verify(key, claim.text, claim.sig))
+            (keys.into_iter().flatten()).any(|key| keys::verify(key, claim.text, claim.sig))
         };
         own.act(|hand| run(ledger, hand, &trusts))
     }
 
-    /// 记下是谁给的。
-    fn meet(&mut self, own: &Own, got: &Got) {
-        if got.from.is_empty() || got.key.is_empty() || got.from == own.me {
-            return;
-        }
-        if !got.login {
-            self.seen.insert(got.from.into(), got.key.into());
-            return;
-        }
-        let login = self.logins.entry(got.from.into()).or_default();
-        let now = now_ms();
-        if login.key != got.key || now >= login.at + LOGIN_NOTED {
-            *login = Login {
+    /// `claim` 真是它说的那台写的：那台的公钥是它自己报的，或者用户核对过。信不信得过是另一回事。
+    fn is_known(&self, own: &Own, claim: &Claim) -> bool {
+        let public = own.key.public();
+        let logins = [&self.logins, &self.refused].map(|all| Some(&all.get(claim.by)?.key));
+        let keys = match claim.by == own.me {
+            true => vec![&public],
+            false => ([self.trusted.get(claim.by), self.direct_key(claim.by)].into_iter())
+                .chain(logins)
+                .flatten()
+                .collect(),
+        };
+        (keys.into_iter()).any(|key| keys::verify(key, claim.text, claim.sig))
+    }
+
+    /// 这台登录过去时 `machine` 自己报的公钥。名单里有几台说自己是它、报的却不一样：有一台是冒充的，不知道是哪台。
+    fn direct_key(&self, machine: &str) -> Option<&String> {
+        let mut keys = self.direct_keys(machine);
+        let key = keys.next()?;
+        keys.all(|other| other == key).then_some(key)
+    }
+
+    fn direct_keys(&self, machine: &str) -> impl Iterator<Item = &String> {
+        (self.direct.values())
+            .filter(move |one| one.machine == machine)
+            .map(|one| &one.key)
+    }
+
+    /// 记下是谁给的。回它给的是不是直接用：登录这台来的，用户没说不行的。
+    fn meet(&mut self, own: &Own, got: &Got) -> bool {
+        let refused = self.refused.contains_key(got.from);
+        let known = !got.key.is_empty() && got.from != own.me;
+        if let Some(server) = got.server {
+            let now = Direct {
+                machine: got.from.into(),
                 key: got.key.into(),
-                at: now,
             };
+            if known {
+                self.direct.insert(server.into(), now);
+            }
+            return false;
         }
+        if known {
+            let login = match refused {
+                true => self.refused.entry(got.from.into()).or_default(),
+                false => self.logins.entry(got.from.into()).or_default(),
+            };
+            let now = now_ms();
+            if login.key != got.key || now >= login.at + LOGIN_NOTED {
+                *login = Login {
+                    key: got.key.into(),
+                    at: now,
+                };
+            }
+        }
+        !refused
+    }
+
+    /// 主机名单里没有了的、从同步里去掉了的，记着的公钥都去掉。用户说了不直接采用的留着：它再来也还是不。
+    fn tidy(&mut self, store: &Store) {
+        self.direct.retain(|id, _| store.server(id).is_some());
+        let members = &store.replica.members;
+        let gone = |machine: &String| members.get(machine).is_some_and(Member::is_gone);
+        self.trusted.retain(|machine, _| !gone(machine));
+        self.logins.retain(|machine, _| !gone(machine));
+    }
+
+    /// 除了 [`Self::doing`] 都和 `other` 一样。
+    fn same(&self, other: &File) -> bool {
+        let File {
+            ledger,
+            logins,
+            trusted,
+            refused,
+            direct,
+            spare,
+            doing: _,
+            presets,
+        } = self;
+        (*ledger == other.ledger)
+            && (logins, trusted, refused) == (&other.logins, &other.trusted, &other.refused)
+            && (direct, spare, presets) == (&other.direct, &other.spare, &other.presets)
     }
 }
 
@@ -178,6 +255,8 @@ pub struct Kept {
     vouched: Vec<(Instant, Vouch)>,
     /// 等人确认启用的插件：启用以后连它的设置一起采用
     adopting: BTreeMap<String, Stamp>,
+    /// 可能换到一半的几条，下次记账不算这台改的：上次死在半路的、换插件时连带要换的
+    halfway: BTreeSet<String>,
 }
 
 impl Kept {
@@ -200,9 +279,8 @@ impl Kept {
     pub fn settle(&mut self, shared: &Shared, got: Option<&Got>) -> Result<()> {
         let own = self.own(shared)?;
         let mut file = self.file.get().clone();
-        if let Some(got) = got {
-            file.meet(&own, got);
-        }
+        file.tidy(&shared.workspaces.get());
+        let login = got.is_some_and(|got| file.meet(&own, got));
         // 并的时候对上了就不算没对过了，先记下来
         let mut fresh = BTreeSet::new();
         for round in 0..ROUNDS {
@@ -211,7 +289,7 @@ impl Kept {
                 fresh = homes::CLASSES.into();
                 fresh.retain(|class| file.ledger.is_fresh(*class));
                 if let Some(got) = got {
-                    self.merge(shared, &own, &mut file, got);
+                    self.merge(shared, &own, &mut file, (got, login));
                 }
             }
             self.confirm(&own, &mut file);
@@ -220,11 +298,14 @@ impl Kept {
             }
         }
         self.sweep(&mut file);
+        file.doing = self.halfway.clone();
         self.save(&file)
     }
 
+    /// 只是换完了几条的不另写一遍：有一条一直换不上时，每次记账都要写两遍盘。
     fn save(&mut self, file: &File) -> Result<()> {
-        match self.file.get() == file {
+        let now = self.file.get();
+        match now.same(file) && now.doing.is_superset(&file.doing) {
             true => Ok(()),
             false => self.file.change(|now| *now = file.clone()),
         }
@@ -247,6 +328,7 @@ impl Kept {
             };
             self.unread.remove(&class);
             let first = self.read.insert(class);
+            file.ledger.aside(class, home.aside);
             match home.mark {
                 Some(mark) => {
                     if file.presets.is_after(&mark) {
@@ -260,19 +342,17 @@ impl Kept {
                 None if first => file.ledger.recover(class, &home.items, false),
                 None => {}
             }
-            let other = |key: &String| Kind::of(key).is_some_and(|kind| kind.class != class);
-            file.ledger.apart.retain(other);
-            file.ledger.apart.extend(home.apart);
-            let doing: BTreeSet<String> = file.doing.extract_if(.., |key| !other(key)).collect();
-            file.ledger.retake(&doing, &home.items);
+            let ours = |key: &String| Kind::of(key).is_none_or(|kind| kind.class == class);
+            let halfway: BTreeSet<String> = self.halfway.extract_if(.., |key| ours(key)).collect();
+            file.ledger.retake(&halfway, &home.items);
             own.act(|hand| file.ledger.record(class, &home.items, hand));
             self.values.extend(home.secrets);
             self.ready.insert(class);
         }
     }
 
-    /// 并进别的主机给的，两台都开着的几类。
-    fn merge(&mut self, shared: &Shared, own: &Own, file: &mut File, got: &Got) {
+    /// 并进别的主机给的，两台都开着的几类。`login`：它给的直接用。
+    fn merge(&mut self, shared: &Shared, own: &Own, file: &mut File, (got, login): (&Got, bool)) {
         let Some(part) = got.part else {
             return;
         };
@@ -280,8 +360,8 @@ impl Kept {
         let classes: BTreeSet<Class> = (sync::both(&replica, &own.me, got.from).into_iter())
             .filter(|class| self.ready.contains(class))
             .collect();
-        own.act(|hand| file.ledger.merge(&classes, part, got.login, hand));
-        let used = file.ledger.secrets(&Class::ALL.into());
+        own.act(|hand| file.ledger.merge(&classes, part, login, hand));
+        let used = file.ledger.wanted();
         for (digest, secret) in &part.secrets {
             let missing = used.contains(digest) && !self.values.contains_key(digest);
             if missing && secret.digest() == *digest && !file.spare.contains(digest) {
@@ -334,8 +414,8 @@ impl Kept {
         }
         // 先存账再换
         file.doing = steps.iter().map(|step| step.key.clone()).collect();
+        file.doing.extend(self.halfway.iter().cloned());
         self.save(file)?;
-        file.doing.clear();
         let mut again = false;
         for mut step in steps {
             let Some(kind) = Kind::of(&step.key).filter(|_| !self.odd.contains_key(&step.key))
@@ -369,7 +449,7 @@ impl Kept {
                 ),
             };
             if let Ok(_) | Err(Held::Part(_)) = done {
-                file.doing.extend(leaning);
+                self.halfway.extend(leaning);
             }
             match done {
                 Ok(now) => {
@@ -455,7 +535,7 @@ impl Kept {
 
     /// 用上了的、没人要了的，这里不留。
     fn sweep(&mut self, file: &mut File) {
-        let used = file.ledger.secrets(&Class::ALL.into());
+        let used = file.ledger.wanted();
         let idle = |digest: &&String| !used.contains(*digest) || self.values.contains_key(*digest);
         let idle: Vec<String> = file.spare.iter().filter(idle).cloned().collect();
         for digest in idle {
@@ -581,25 +661,48 @@ impl Kept {
         self.vouched.push((Instant::now(), one));
     }
 
-    /// `machine` 的更改以后直接采用（`on`）。这台登录过去过的信它自己报的公钥；经别的主机转来认识的，公钥
-    /// 是 `known`（名单里写的），要和用户看到的设备码 `code` 对得上。
+    /// `machine` 的更改以后直接采用（`on`），或者不直接采用：它登录这台来的也一样。
+    ///
+    /// 和它直接连过的，信它自己报的公钥。经别的主机转来认识的，公钥是 `known`（名单里写的），谁都写得出来，
+    /// 要和用户看到的设备码 `code` 对得上；写了设备码的一定核对。
     pub fn trust(&mut self, machine: &str, on: bool, known: &str, code: &str) -> Result<()> {
         self.file.ready()?;
         let mut file = self.file.get().clone();
-        if on {
-            let key = match file.seen.get(machine) {
-                Some(key) => key.clone(),
-                None => {
-                    anyhow::ensure!(!known.is_empty(), tr("尚未收到该主机的设备码"));
-                    anyhow::ensure!(sync::code(known) == code, tr("设备码不一致"));
-                    known.to_string()
-                }
-            };
-            file.trusted.insert(machine.into(), key);
-        } else {
+        let login = (file.refused.remove(machine)).or(file.logins.remove(machine));
+        if !on {
+            (file.refused).insert(machine.into(), login.unwrap_or_default());
             file.trusted.remove(machine);
+            return self.save(&file);
         }
+        let login = login.filter(Login::is_kept);
+        let key = match code.trim() {
+            "" => file.direct_key(machine).cloned(),
+            code => {
+                let plain = |code: &str| -> String {
+                    let code = code.chars().filter(char::is_ascii_alphanumeric);
+                    code.map(|c| c.to_ascii_uppercase()).collect()
+                };
+                let keys: BTreeSet<&str> = (file.direct_keys(machine).map(String::as_str))
+                    .chain(login.iter().map(|login| login.key.as_str()))
+                    .chain([known])
+                    .filter(|key| !key.is_empty())
+                    .collect();
+                anyhow::ensure!(!keys.is_empty(), tr("尚未收到该主机的设备码"));
+                let key = (keys.into_iter()).find(|key| plain(&sync::code(key)) == plain(code));
+                Some(key.ok_or_else(|| bad(tr("设备码不一致")))?.to_string())
+            }
+        };
+        if key.is_none() && login.is_none() {
+            return Err(bad(tr("请填写该主机的设备码")));
+        }
+        (file.trusted).extend(key.map(|key| (machine.to_string(), key)));
+        (file.logins).extend(login.map(|login| (machine.to_string(), login)));
         self.save(&file)
+    }
+
+    /// 用户说了不直接采用 `machine` 的更改。
+    pub fn refuses(&mut self, machine: &str) -> bool {
+        self.file.get().refused.contains_key(machine)
     }
 
     // ---------- 给各端看的 ----------
@@ -620,6 +723,7 @@ impl Kept {
         status.code = sync::code(&own.key.public());
         status.digests.extend(self.digests(&on));
         let ledger = &file.ledger;
+        let knows = |claim: &Claim| file.is_known(&own, claim);
         let within = |key: &str| Kind::of(key).is_some_and(|kind| on.contains(&kind.class));
         let named = |key: &str| {
             let fields = ledger
@@ -641,6 +745,7 @@ impl Kept {
                 used: step.from.as_ref().map(sync::shown),
                 agreed: step.to.as_ref().map(sync::shown),
                 error: self.errors.get(&step.key).cloned().unwrap_or_default(),
+                unsure: false,
                 key: step.key,
             };
             items.insert(one.key.clone(), one);
@@ -649,6 +754,7 @@ impl Kept {
             let one = Item {
                 name: named(&doubt.key),
                 state: State::Pending,
+                unsure: !ledger.signed(&doubt, &knows),
                 at: doubt.at,
                 used: doubt.used.as_ref().map(sync::shown),
                 agreed: doubt.offered.as_ref().map(sync::shown),
@@ -667,6 +773,7 @@ impl Kept {
                 used: ledger.used(key).map(sync::shown),
                 agreed: agreed.map(|row| sync::shown(&row.fields)),
                 error: String::new(),
+                unsure: false,
             };
             items.insert(key.clone(), one);
         }
@@ -685,13 +792,20 @@ impl Kept {
                 status.changes.insert(class.id().to_string(), changes);
             }
         }
-        let now = now_ms();
         status.logins = (file.logins.iter())
-            .filter(|(_, login)| now < login.at + LOGIN_KEPT)
+            .filter(|(_, login)| login.is_kept())
             .map(|(machine, _)| machine.clone())
             .collect();
-        status.trusted = file.trusted.keys().cloned().collect();
+        // 它换了密钥的，之后改的对不上了，要重新点
+        status.trusted = (file.trusted.iter())
+            .filter(|(machine, key)| file.direct_key(machine).is_none_or(|now| now == *key))
+            .map(|(machine, _)| machine.clone())
+            .collect();
     }
+}
+
+fn bad(why: &str) -> anyhow::Error {
+    ApiError::new(ErrorCode::BadRequest, why).into()
 }
 
 fn moved() -> anyhow::Error {

@@ -6095,7 +6095,6 @@
   "重试未能同步的内容": "Retry content that failed to sync",
   "直接采用某台主机的更改，不再逐项确认": "Adopt a host's changes directly, without confirming each one",
   "此主机未直接连接过的主机须填写，在那台主机上运行 kuai sync status 查看": "Required for a host this one has never connected to directly. Run kuai sync status on that host to see it",
-  "不再直接采用某台主机的更改": "Stop adopting a host's changes directly",
   "未找到程序：{query}。可选：{known}": "Program not found: {query}. Available: {known}",
   "待处理项|对象": "pending item",
   "采用这些更改？": "Adopt these changes?",
@@ -6137,5 +6136,11 @@
   "机器标识与其他主机相同，未同步": "Not synced: another host has the same machine ID",
   "主机的机器标识前后不一致，未同步": "Not synced: the host's machine ID changed during sync",
   "主机的机器标识无效，未同步": "Not synced: the host's machine ID is invalid",
-  "两台主机的时间相差超过一年，未同步": "Not synced: the clocks of the two hosts differ by more than a year"
+  "两台主机的时间相差超过一年，未同步": "Not synced: the clocks of the two hosts differ by more than a year",
+  "{host}（未核实）": "{host} (unverified)",
+  "不能移除本机": "This host cannot be removed",
+  "该主机仍在主机列表中。请先从列表中移除": "The host is still in the host list. Remove it from the list first",
+  "请填写该主机的设备码": "Enter the device code of that host",
+  "不直接采用某台主机的更改，能登录此主机的也需逐项确认": "Stop adopting a host's changes directly, even if it can sign in to this host",
+  "从同步中移除不再使用的主机": "Remove a host that is no longer used from sync"
 }

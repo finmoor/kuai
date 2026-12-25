@@ -64,6 +64,9 @@ struct Kept {
     /// 值里没有密码类的（见 [`whole`]）
     #[serde(default)]
     destinations: Vec<Destination>,
+    /// 去处的编号 → 存的时候填了哪几格密码：后来找不到了的是丢了，不是用户清掉的。以前存的没有
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    filled: BTreeMap<String, BTreeSet<String>>,
     /// 还没发出去的
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unsent: Vec<Unsent>,
@@ -507,10 +510,14 @@ impl Notices {
         }
         let what = safe_id(&wanted.id);
         let plugin = wanted.plugin.clone();
+        let filled = form::public(&channel.fields, &wanted.values).1;
         wanted.values = plugins.put_away(&plugin, &what, &channel.fields, wanted.values)?;
-        let saved = state.file.change(|kept| match at {
-            Some(at) => kept.destinations[at] = wanted,
-            None => kept.destinations.push(wanted),
+        let saved = state.file.change(|kept| {
+            (kept.filled).insert(wanted.id.clone(), filled.into_iter().collect());
+            match at {
+                Some(at) => kept.destinations[at] = wanted,
+                None => kept.destinations.push(wanted),
+            }
         });
         match (saved, before) {
             (Err(err), before) => {
@@ -538,6 +545,7 @@ impl Notices {
                 .ok_or_else(|| tr("通知渠道不存在").to_string())?;
             let removed = state.file.change(|kept| {
                 kept.destinations.retain(|one| one.id != id);
+                kept.filled.remove(id);
                 kept.unsent.retain(|one| one.to != id);
             });
             removed.map_err(|err| format!("{err:#}"))?;

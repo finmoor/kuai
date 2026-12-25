@@ -1,5 +1,6 @@
 //! 几台之间同步预设、插件这些（[`super::config`]、[`super::homes`]）。
 
+use fr_core::i18n::tr;
 use fr_core::ledger::{self, PRESET};
 use fr_core::preset::{self, Preset};
 use fr_core::sync::{Pick, State};
@@ -236,6 +237,222 @@ fn 经服务器转来的_认得出是哪台改的() {
     command(&server, "custom-1", "evil");
     sync(&pc, &server);
     assert_eq!(presets(&pc)["审查"], "claude --a");
+}
+
+/// 三台：电脑、笔记本都能登录服务器，互相没连过。笔记本上加了一个预设，经服务器传到了电脑上，等人采用。
+fn three(dir: &TempDir) -> (Arc<Shared>, Arc<Shared>, Arc<Shared>) {
+    let (pc, server) = pair(dir);
+    let laptop = machine(dir, "laptop");
+    edit(&laptop, |list| {
+        list.push(preset("custom-1", "审查", "claude --a"))
+    });
+    touch_me(&laptop).unwrap();
+    sync(&laptop, &server);
+    sync(&pc, &server);
+    waiting(&pc, &key("custom-1"));
+    (pc, server, laptop)
+}
+
+fn trusting(of: &Shared, on: bool, code: &str) -> Trust {
+    Trust {
+        machine: of.workspaces.machine().to_string(),
+        on,
+        code: code.to_string(),
+    }
+}
+
+fn trusts(shared: &Shared, of: &Shared) -> bool {
+    let status = shared.replica.status(shared);
+    status.trusts(of.workspaces.machine())
+}
+
+/// 「等着采用」里说的是哪台改的，核实得了。
+fn sure(shared: &Shared, id: &str) -> bool {
+    let items = shared.replica.status(shared).items;
+    !(items.iter().find(|item| item.key == key(id)).unwrap()).unsure
+}
+
+/// 被人控制的服务器说自己就是笔记本，报的是它自己的公钥：信的始终是设备码对得上的那把。
+#[test]
+fn 冒充别的主机的_设备码对不上() {
+    let dir = TempDir::new();
+    let (pc, server, laptop) = three(&dir);
+    assert!(!sure(&pc, "custom-1"));
+    let id = laptop.workspaces.machine();
+    let public = |shared: &Shared| shared.replica.config.lock(shared).public(shared);
+    let own = public(&server);
+    let entry = listed(&pc, server.workspaces.machine());
+    exchange_with(&pc, &entry, id, |_| {
+        let mut roll = server.workspaces.get().replica.roll();
+        let member = roll.members.get_mut(id).unwrap();
+        (member.key, member.at) = (own.clone(), now_ms() + 5000);
+        Ok(Exchange {
+            from: id.into(),
+            key: own.clone(),
+            roll,
+            ..Exchange::default()
+        })
+    })
+    .unwrap();
+    // 名单里的公钥也被它换了：笔记本上看到的设备码对不上
+    let code = laptop.replica.status(&laptop).code;
+    let why = trust(&pc, &trusting(&laptop, true, &code)).unwrap_err();
+    assert_eq!(why.to_string(), tr("设备码不一致"));
+    assert!(!trusts(&pc, &laptop));
+
+    // 笔记本自己也连上了：两台都说自己是它，不写设备码就不知道信哪个
+    let twin = Server {
+        id: "s-twin".into(),
+        name: "笔记本".into(),
+        destination: "me@laptop".into(),
+        ..Default::default()
+    };
+    (pc.workspaces.apply(&[Op::AddServer { server: twin }])).unwrap();
+    exchange_with(&pc, "s-twin", id, |ask| answer(&laptop, ask.clone())).unwrap();
+    assert!(trust(&pc, &trusting(&laptop, true, "")).is_err());
+    let code = format!(" {} ", code.to_lowercase().replace('-', " "));
+    trust(&pc, &trusting(&laptop, true, &code)).unwrap();
+    assert_eq!(presets(&pc)["审查"], "claude --a");
+    let kept = std::fs::read(dir.0.join("pc").join("sync.json")).unwrap();
+    let kept: serde_json::Value = serde_json::from_slice(&kept).unwrap();
+    assert_eq!(kept["trusted"][id], public(&laptop));
+}
+
+/// 直接连过的不用核对设备码；它换了密钥，就不再直接采用，要重新点。
+#[test]
+fn 直接连过的_不用设备码_换了密钥要重新点() {
+    let dir = TempDir::new();
+    let (pc, server) = pair(&dir);
+    edit(&server, |list| list.push(preset("custom-2", "部署", "run")));
+    sync(&pc, &server);
+    assert!(sure(&pc, "custom-2"));
+    assert!(trust(&pc, &trusting(&server, true, "0000")).is_err());
+    trust(&pc, &trusting(&server, true, "")).unwrap();
+    assert!(trusts(&pc, &server));
+    let file = dir.0.join("server").join("sync-key.json");
+    drop(server);
+    std::fs::remove_file(&file).unwrap();
+    let server = machine(&dir, "server");
+    command(&server, "custom-2", "run 2");
+    sync(&pc, &server);
+    assert!(!trusts(&pc, &server));
+    assert_eq!(presets(&pc)["部署"], "run");
+    waiting(&pc, &key("custom-2"));
+    trust(&pc, &trusting(&server, true, "")).unwrap();
+    assert_eq!(presets(&pc)["部署"], "run 2");
+    // 没连过、名单里也没有的
+    let ask = Trust {
+        machine: "nobody".into(),
+        on: true,
+        code: "1".into(),
+    };
+    let why = trust(&pc, &ask).unwrap_err().to_string();
+    assert_eq!(why, tr("尚未收到该主机的设备码"));
+}
+
+/// 用户说了不直接采用的，它登录进来改的也要等，它说打开了哪类也不算；改回来不用再核对。
+#[test]
+fn 说了不直接采用的_登录进来的也要等() {
+    let dir = TempDir::new();
+    let (pc, server) = pair(&dir);
+    edit(&pc, |list| list.push(preset("custom-1", "审查", "a")));
+    sync(&pc, &server);
+    assert!(trusts(&server, &pc));
+    trust(&server, &trusting(&pc, false, "")).unwrap();
+    assert!(!trusts(&server, &pc));
+    // 用着的照用；它再来改的要等
+    command(&pc, "custom-1", "b");
+    switch(&server, Class::Notify, "", false);
+    sync(&pc, &server);
+    std::thread::sleep(Duration::from_millis(5));
+    switch(&pc, Class::Notify, "", true);
+    sync(&pc, &server);
+    assert!(!server.workspaces.get().replica.class_on(Class::Notify));
+    assert_eq!(presets(&server)["审查"], "a");
+    waiting(&server, &key("custom-1"));
+    assert!(sure(&server, "custom-1") && !trusts(&server, &pc));
+    // 重启以后也一样
+    drop(server);
+    let server = machine(&dir, "server");
+    sync(&pc, &server);
+    assert_eq!(presets(&server)["审查"], "a");
+    trust(&server, &trusting(&pc, true, "")).unwrap();
+    assert!(trusts(&server, &pc));
+    assert_eq!(presets(&server)["审查"], "b");
+    command(&pc, "custom-1", "c");
+    sync(&pc, &server);
+    assert_eq!(presets(&server)["审查"], "c");
+}
+
+/// 不用了的主机从同步里去掉：各台都不再信它，名单里也没有了。它再来，能登录的那台照旧认，别的要重新核对。
+#[test]
+fn 从同步里去掉的主机_不再信它() {
+    let dir = TempDir::new();
+    let (pc, server, laptop) = three(&dir);
+    let code = laptop.replica.status(&laptop).code;
+    trust(&pc, &trusting(&laptop, true, &code)).unwrap();
+    assert!(trusts(&pc, &laptop) && trusts(&server, &laptop));
+    let gone = |shared: &Shared| Forget {
+        machine: shared.workspaces.machine().to_string(),
+    };
+    // 在主机名单里的、自己，都去不掉
+    assert!(forget(&pc, &gone(&server)).is_err() && forget(&pc, &gone(&pc)).is_err());
+    forget(&pc, &gone(&laptop)).unwrap();
+    sync(&pc, &server);
+    let rows = |shared: &Shared| {
+        let status = shared.replica.status(shared);
+        let rows = fr_core::sync_view::rows(&shared.workspaces.get(), &status, Class::Presets);
+        rows.iter()
+            .any(|row| row.machine == laptop.workspaces.machine())
+    };
+    for shared in [&pc, &server] {
+        assert!(!trusts(shared, &laptop) && !rows(shared));
+    }
+    // 已经用上的照旧
+    assert_eq!(presets(&pc)["审查"], "claude --a");
+
+    command(&laptop, "custom-1", "claude --b");
+    sync(&laptop, &server);
+    sync(&pc, &server);
+    assert!(rows(&pc) && trusts(&server, &laptop) && !trusts(&pc, &laptop));
+    assert_eq!(presets(&server)["审查"], "claude --b");
+    assert_eq!(presets(&pc)["审查"], "claude --a");
+    waiting(&pc, &key("custom-1"));
+}
+
+/// 有一条一直换不上：每次记账不再反复写盘；用户后来改了那一条，也不当成换到一半的。
+#[test]
+fn 换不上的一直在_不反复写盘() {
+    let dir = TempDir::new();
+    let (pc, server) = pair(&dir);
+    let default = |shared: &Shared, id: &str| {
+        let op = Op::SetPresets {
+            presets: shared.workspaces.get().presets,
+            default: id.into(),
+        };
+        shared.workspaces.apply(&[op]).unwrap();
+    };
+    default(&pc, "acme/pi");
+    sync(&pc, &server);
+    refresh(&server);
+    let items = server.replica.status(&server).items;
+    assert!(!items[0].error.is_empty(), "{items:?}");
+    let file = dir.0.join("server").join("sync.json");
+    std::fs::remove_file(&file).unwrap();
+    for _ in 0..3 {
+        refresh(&server);
+    }
+    assert!(!file.exists());
+    edit(&server, |list| list.push(preset("custom-3", "测试", "t")));
+    refresh(&server);
+    assert!(file.exists());
+    refresh(&server);
+    default(&server, "custom-3");
+    sync(&pc, &server);
+    assert_eq!(server.workspaces.get().preset_default, "custom-3");
+    let items = pc.replica.status(&pc).items;
+    let one = items.iter().find(|item| item.key == "def:default").unwrap();
+    assert_eq!(one.error, tr("此主机上没有该预设"));
 }
 
 #[test]

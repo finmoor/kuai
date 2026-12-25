@@ -85,6 +85,19 @@ label = "目录"
 local = true
 "#;
 
+/// 接在 [`MANIFEST`] 后面：带一个托管平台。
+const GIT: &str = r#"
+[[forge]]
+id = "git"
+name = "Git"
+features = ["requests"]
+
+[[forge.field]]
+id = "token"
+label = "令牌"
+kind = "secret"
+"#;
+
 /// 一台主机：官方的插件源在 `hub`。
 fn with_hub(dir: &TempDir, name: &str, hub: &Hub) -> Arc<Shared> {
     let shared = machine(dir, name);
@@ -610,6 +623,55 @@ fn 第三方的源跟着加_单独从地址装的照地址取() {
     follow(&pc, &server);
     assert_eq!(seen(&server, "todo"), on("1.0.0"));
     assert_eq!(settings(&server, "todo"), json!({}));
+}
+
+/// 换成另一个源的同名插件：按来源分开存的令牌它读不到，不当成用户清掉了，各台都补上。
+#[test]
+fn 插件换了来源_托管平台的令牌还在() {
+    let dir = TempDir::new();
+    let (hub, acme) = (Hub::new(&dir, "official"), Hub::new(&dir, "acme"));
+    for (hub, version) in [(&hub, "1.0.0"), (&acme, "2.0.0")] {
+        hub.shelve("todo", version);
+        let manifest = hub.0.join("plugins/todo/plugin.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap() + GIT;
+        std::fs::write(&manifest, text).unwrap();
+        hub.git(&["commit", "--quiet", "--all", "-m", "托管平台"]);
+    }
+    let Some(daemon) = Daemon::new(&dir.0) else {
+        return;
+    };
+    let (pc, server) = (with_hub(&dir, "pc", &hub), with_hub(&dir, "server", &hub));
+    install(&pc, "todo");
+    let host = "git.example.com";
+    let ask = fr_core::forge::SetAsk {
+        host: host.into(),
+        forge: "todo/git".into(),
+        values: Values::from([("token".to_string(), json!("t1"))]),
+    };
+    pc.native.plugins().forge_set(&ask).unwrap();
+    pc.replica.changed();
+    follow(&pc, &server);
+    let token = |shared: &Shared| {
+        let plugins = shared.native.plugins();
+        assert_eq!(plugins.forges.picked()[host], "todo/git");
+        let hidden = plugins.hidden(&plugins.chest(), "todo", &format!("forge/{host}"));
+        Some(hidden?.remove("token")?.value)
+    };
+    assert_eq!(token(&server).as_deref(), Some("t1"));
+
+    let plugins = pc.native.plugins();
+    plugins.add_source(&daemon.url("acme")).unwrap();
+    plugins.remove("todo", false).unwrap();
+    plugins.add_shelved("todo", &daemon.url("acme")).unwrap();
+    enable(&pc, "todo");
+    assert_eq!(token(&pc), None);
+    follow(&pc, &server);
+    follow(&pc, &server);
+    for shared in [&pc, &server] {
+        assert_eq!(seen(shared, "todo"), on("2.0.0"));
+        assert_eq!(token(shared).as_deref(), Some("t1"));
+        settled(shared);
+    }
 }
 
 #[test]

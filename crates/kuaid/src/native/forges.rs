@@ -59,6 +59,12 @@ struct Config {
     forge: String,
     #[serde(default, skip_serializing_if = "Values::is_empty")]
     values: Values,
+    /// 存的时候填了哪几格密码：后来找不到了的是丢了，不是用户清掉的。以前存的没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    set: Option<BTreeSet<String>>,
+    /// 做它的插件连数据一起删了，填的都不在了，算没有指定。别的主机上的还留着，插件装回来由它们补
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dropped: bool,
 }
 
 #[derive(Default)]
@@ -268,6 +274,7 @@ impl Forges {
     /// 指定过的：主机名 → 平台的编号，报给各端。
     pub fn picked(&self) -> BTreeMap<String, String> {
         (self.configs.locked().get().iter())
+            .filter(|(_, config)| !config.dropped)
             .map(|(host, config)| (host.clone(), config.forge.clone()))
             .collect()
     }
@@ -280,17 +287,27 @@ impl Forges {
         state.checks.clear();
     }
 
-    /// 插件 `name` 连数据一起删了：指定给它的不要了。
+    /// 插件 `name` 连数据一起删了：指定给它的不要了（[`Config::dropped`]，记账时没有别的主机可补的才去掉）。
     pub fn dropped(&self, name: &str) {
         let _editing = self.editing.locked();
         let mut configs = self.configs.locked();
-        if (configs.get().values()).any(|one| plugin_of(&one.forge) == name) {
-            configs.apply(|all| all.retain(|_, one| plugin_of(&one.forge) != name));
+        let its = |one: &Config| plugin_of(&one.forge) == name && !one.dropped;
+        if configs.get().values().any(its) {
+            configs.apply(|all| {
+                for one in all.values_mut().filter(|one| its(one)) {
+                    *one = Config {
+                        forge: std::mem::take(&mut one.forge),
+                        dropped: true,
+                        ..Config::default()
+                    };
+                }
+            });
         }
     }
 
     fn config(&self, host: &str) -> Option<Config> {
-        self.configs.locked().get().get(host).cloned()
+        let config = self.configs.locked().get().get(host).cloned();
+        config.filter(|config| !config.dropped)
     }
 
     /// 一个主机名的忘掉：重新填了、删了。
@@ -814,6 +831,7 @@ impl Plugins {
         let before = self.forges.config(&host).unwrap_or_default();
         let old = plugin_of(&before.forge);
         let kept = self.whole(old, &what, &fields, &before.values);
+        let set = form::public(&fields, &values).1.into_iter().collect();
         let values = match plugin {
             "" => values,
             _ => (self.put_away(plugin, &what, &fields, values)).map_err(failed)?,
@@ -821,6 +839,8 @@ impl Plugins {
         let config = Config {
             forge: forge.key(),
             values,
+            set: Some(set),
+            dropped: false,
         };
         let saved =
             (self.forges.configs.locked()).change(|all| drop(all.insert(host.clone(), config)));
