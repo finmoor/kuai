@@ -12,7 +12,10 @@
 //!   - 失败的，隔 1、5、30 分钟再试；要人处理的（登录被拒绝）隔 6 小时，本机改了别的不去试。
 //! - **不许问人**：要密码、要确认主机密钥而没存着的连不上，记下原因，等前端连过、记住了再说。
 //! - **交换**（`sync.exchange`，见 [`Exchange`]）：先发各类的摘要，对方的不一样就回整份；合并以后还和对方不
-//!   一样，再把整份发过去。
+//!   一样，再把整份发过去。只说两台都开着的几类。
+//! - **信多少**：能登录这台的，什么都做得了，它说的都收。这台登录过去的可能被别人控制着：它的编号、时间戳核对过才收
+//!   （[`replica::id_ok`]、[`replica::AHEAD`]），它说重新打开了哪台的同步不算数，换一个标识、说自己是别的主机也不行
+//!   （[`Op::SeenServer`]）。
 
 use crate::sync::{CondvarExt as _, LockExt as _};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -274,6 +277,15 @@ fn digests_of(shared: &Shared) -> Digests {
     digests
 }
 
+/// 这台和 `to` 都开着的几类。
+fn both(shared: &Shared, to: &str) -> BTreeSet<Class> {
+    sync::both(
+        &shared.workspaces.get().replica,
+        shared.workspaces.machine(),
+        to,
+    )
+}
+
 /// 这台开着的几类。
 fn on(store: &Store, me: &str) -> BTreeSet<Class> {
     (Class::ALL.into_iter())
@@ -458,51 +470,77 @@ pub(crate) fn exchange(shared: &Arc<Shared>, server: &Server) -> Result<()> {
         exe: crate::exe()?,
     };
     let (link, _hold) = shared.hosts.quiet_link(&server.id, &local)?;
-    let machine = exchange_with(shared, |ask| call(&link, ask))?;
-    // 没打开过、只在后台连过的也记下它是哪台，各处才认得出、叫得出名字
-    if server.machine.as_deref() != Some(&machine) {
-        let id = server.id.clone();
-        shared.workspaces.apply(&[Op::SeenServer { id, machine }])?;
+    seen(shared, server, &link.machine)?;
+    // 名单里的这台就是自己
+    if link.machine == shared.workspaces.machine() {
+        return Ok(());
     }
+    exchange_with(shared, &link.machine, |ask| call(&link, ask))
+}
+
+/// 连上了 `server`，它说自己是 `machine`：和记着的不一样就记下。刚加的、改过地址的，这时才知道是哪台、开着哪几类；
+/// 各处也才认得出、叫得出名字。
+fn seen(shared: &Shared, server: &Server, machine: &str) -> Result<()> {
+    if server.machine.as_deref() == Some(machine) {
+        return Ok(());
+    }
+    shared.workspaces.apply(&[Op::SeenServer {
+        id: server.id.clone(),
+        machine: machine.into(),
+    }])?;
+    let store = shared.workspaces.get();
+    let known = store
+        .server(&server.id)
+        .and_then(|server| server.machine.as_deref());
+    anyhow::ensure!(known == Some(machine), tr("机器标识与其他主机相同，未同步"));
     Ok(())
 }
 
-/// 交换一次，回对方的机器标识；`call` 把一次 `sync.exchange` 发给对方、等回答。
-fn exchange_with(shared: &Shared, call: impl Fn(&Exchange) -> Result<Exchange>) -> Result<String> {
-    let me = shared.workspaces.machine().to_string();
+/// 和 `to`（机器标识）交换一次；`call` 把一次 `sync.exchange` 发给对方、等回答。
+fn exchange_with(
+    shared: &Shared,
+    to: &str,
+    call: impl Fn(&Exchange) -> Result<Exchange>,
+) -> Result<()> {
+    let call = |ask: Exchange| -> Result<Exchange> {
+        let got = call(&ask)?;
+        anyhow::ensure!(got.from == to, tr("主机的机器标识前后不一致，未同步"));
+        absorb(shared, &got, false)?;
+        Ok(got)
+    };
     refresh(shared);
-    let reply = call(&say(shared, &BTreeSet::new(), "", &BTreeSet::new())?)?;
-    absorb(shared, &reply, false)?;
-    let classes = sync::both(&shared.workspaces.get().replica, &me, &reply.from);
+    let mut last = call(say(shared, &BTreeSet::new(), to, &BTreeSet::new())?)?;
+    let classes = both(shared, to);
     let doubt = shared.replica.config.lock(shared).doubt(&classes);
-    let mut whole = differ(shared, &reply.digests);
-    if shared.replica.state.locked().told.get(&reply.from) != Some(&doubt) {
+    let mut whole = differ(shared, &last.digests, to);
+    if shared.replica.state.locked().told.get(to) != Some(&doubt) {
         whole.extend(classes.iter().filter(|class| **class != Class::Ssh));
     }
-    let mut last = reply;
     if !whole.is_empty() || !last.need.is_empty() {
-        let ask = say(shared, &whole, &last.from, &last.need)?;
-        last = call(&ask)?;
-        absorb(shared, &last, false)?;
-        (shared.replica.state.locked().told).insert(last.from.clone(), doubt);
+        last = call(say(shared, &whole, to, &last.need)?)?;
+        (shared.replica.state.locked().told).insert(to.to_string(), doubt);
     }
-    agreed(shared, &last)?;
-    Ok(last.from)
+    agreed(shared, &last)
 }
 
 /// `sync.exchange`：别的主机来交换。
 pub fn answer(shared: &Shared, ask: Exchange) -> Result<Exchange> {
+    let known = replica::id_ok(&ask.from) && ask.from != shared.workspaces.machine();
+    anyhow::ensure!(known, tr("主机的机器标识无效，未同步"));
     absorb(shared, &ask, true)?;
     agreed(shared, &ask)?;
     // 不一样就回整份（它推过来合并了还不一样：它缺本机的）
-    say(shared, &differ(shared, &ask.digests), &ask.from, &ask.need)
+    let whole = differ(shared, &ask.digests, &ask.from);
+    say(shared, &whole, &ask.from, &ask.need)
 }
 
-/// 和 `theirs` 不一样的几类；对方没开、没读出来的不算。
-fn differ(shared: &Shared, theirs: &Digests) -> BTreeSet<Class> {
+/// 和 `to` 的（`theirs`）不一样的几类；没有两台都开着、没读出来的不算。
+fn differ(shared: &Shared, theirs: &Digests, to: &str) -> BTreeSet<Class> {
+    let both = both(shared, to);
     (digests_of(shared).into_iter())
         .filter(|(class, digest)| theirs.get(class).is_some_and(|their| their != digest))
         .filter_map(|(class, _)| Class::find(&class))
+        .filter(|class| both.contains(class))
         .collect()
 }
 
@@ -515,7 +553,7 @@ fn agreed(shared: &Shared, got: &Exchange) -> Result<()> {
     shared.replica.config.lock(shared).met(&same)
 }
 
-/// 要对 `to`（机器标识，还不知道的空着）说的：摘要，`whole` 几类的整份，它缺的密码 `need`。
+/// 要对 `to`（机器标识）说的：两台都开着的几类的摘要，`whole` 几类的整份，它缺的密码 `need`。
 fn say(
     shared: &Shared,
     whole: &BTreeSet<Class>,
@@ -525,19 +563,20 @@ fn say(
     let me = shared.workspaces.machine().to_string();
     let part = mine(shared)?;
     let store = shared.workspaces.get();
-    let classes = on(&store, &me);
+    let both = sync::both(&store.replica, &me, to);
+    let whole: BTreeSet<Class> = whole.intersection(&both).copied().collect();
     let mut config = shared.replica.config.lock(shared);
-    let mut digests = config.digests(&classes);
-    if classes.contains(&Class::Ssh) {
+    let mut digests = config.digests(&both);
+    if both.contains(&Class::Ssh) {
         digests.insert(Class::Ssh.id().to_string(), replica::digest(&part));
     }
-    let both = sync::both(&store.replica, &me, to);
     Ok(Exchange {
+        now: now_ms(),
         key: config.public(shared),
-        roll: store.replica.roll(),
+        roll: store.replica.roll_for(&me, to),
         digests,
         ssh: whole.contains(&Class::Ssh).then_some(part),
-        config: config.part(whole, &both, need),
+        config: config.part(&whole, &both, need),
         need: config.need(&both),
         from: me,
     })
@@ -556,8 +595,12 @@ fn call(link: &crate::dial::link::Link, ask: &Exchange) -> Result<Exchange> {
 /// 收下别的主机给的。`login`：它登录这台来的。
 fn absorb(shared: &Shared, got: &Exchange, login: bool) -> Result<()> {
     let me = shared.workspaces.machine().to_string();
+    let now = now_ms();
+    // 差这么多的，一台改的另一台不收，说不清为什么
+    let apart = got.now != 0 && got.now.abs_diff(now) > replica::AHEAD;
+    anyhow::ensure!(!apart, tr("两台主机的时间相差超过一年，未同步"));
     let (store, _) = shared.workspaces.change(|store| {
-        let changed = store.replica.merge_roll(&got.roll, &me);
+        let changed = store.replica.merge_roll(&got.roll, &me, login, now);
         Ok((changed, ()))
     })?;
     if let Some(theirs) = &got.ssh

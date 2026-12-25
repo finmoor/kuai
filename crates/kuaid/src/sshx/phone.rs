@@ -26,7 +26,8 @@ use crate::pair::{self as pair_keys, comment_of, forward_options, key_of};
 const END: &str = "--kuai-end--";
 
 /// 在 SSH 主机上执行的。要 POSIX 的 sh：Windows 主机（OpenSSH 默认的 shell 是命令提示符）运行不了。
-/// 写的时候先写进同目录的临时文件，写完整了再照原文件写回（留着它原来的权限、所有者）。
+/// 写的时候先写进同目录的临时文件，照说好的字节数写完整了再照原文件写回（留着它原来的权限、所有者）：写到一半断了的
+/// 不写回，不然别的公钥就没了。
 const SCRIPT: &str = concat!(
     r#"sh -c 'umask 077; d="$HOME/.ssh"; f="$d/authorized_keys"; "#,
     r#"printf "user=%s\n" "$(id -un)"; printf "ssh=%s\n" "$(ssh -V 2>&1 | head -n 1)"; "#,
@@ -35,8 +36,9 @@ const SCRIPT: &str = concat!(
     r#"if [ -e "$f" ]; then w="$f"; elif [ -d "$d" ]; then w="$d"; else w="$HOME"; fi; "#,
     r#"[ -w "$w" ] && echo writable; "#,
     r#"[ -r "$f" ] && while IFS= read -r l || [ -n "$l" ]; do printf "line=%s\n" "$l"; done < "$f"; "#,
-    r#"echo --kuai-end--; IFS= read -r go || exit 0; [ "$go" = write ] || exit 0; "#,
-    r#"mkdir -p "$d" && t="$d/.kuai-$$" && cat > "$t" && cat "$t" > "$f"; s=$?; rm -f "$t"; exit $s'"#,
+    r#"echo --kuai-end--; read -r go n || exit 0; [ "$go" = write ] || exit 0; "#,
+    r#"mkdir -p "$d" && t="$d/.kuai-$$" && cat > "$t" && [ $(wc -c < "$t") -eq "$n" ] && "#,
+    r#"cat "$t" > "$f"; s=$?; rm -f "$t"; exit $s'"#,
 );
 
 /// 登录、读、写合起来最多等多久（要密码时人还得输入）
@@ -342,13 +344,15 @@ fn run(
             Some(remote) => edit(remote).map(|lines| lines.filter(|lines| *lines != remote.lines)),
         };
         if let (Ok(Some(lines)), Some(stdin)) = (&outcome, stdin.as_mut()) {
-            let mut body = String::from("write\n");
+            let mut body = String::new();
             for line in lines {
                 body.push_str(line);
                 body.push('\n');
             }
+            let body = pair_keys::encode(&body);
             // 写不进去是 ssh 已经退出了，看退出码
-            let _ = stdin.write_all(&pair_keys::encode(&body));
+            let _ = (stdin.write_all(format!("write {}\n", body.len()).as_bytes()))
+                .and_then(|()| stdin.write_all(&body));
         }
         drop(stdin);
         let status = tree.wait().context(tr("无法启动 ssh"))?;
@@ -457,6 +461,33 @@ mod tests {
             writable: true,
             lines: lines.iter().map(|line| line.to_string()).collect(),
         }
+    }
+
+    /// 送到一半断了：原来的一行都不少。
+    #[cfg(unix)]
+    #[test]
+    fn 没写完整的不写回() {
+        use std::process::Command;
+        let dir = crate::files::tests::TempDir::new();
+        let file = dir.0.join(".ssh/authorized_keys");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "ssh-ed25519 AAAA a\n").unwrap();
+        let run = |input: &str| {
+            let mut sh = Command::new("sh");
+            sh.args(["-c", SCRIPT]).env("HOME", &dir.0);
+            let mut child = (sh.stdin(Stdio::piped()).stdout(Stdio::null()))
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(input.as_bytes()).unwrap();
+            drop(stdin);
+            let done = child.wait().unwrap().success();
+            (done, std::fs::read_to_string(&file).unwrap())
+        };
+        let kept = "ssh-ed25519 AAAA a\n".to_string();
+        assert_eq!(run("write 40\nssh-ed25519 BBBB b\n"), (false, kept));
+        let new = "ssh-ed25519 BBBB b\n".to_string();
+        assert_eq!(run(&format!("write 19\n{new}")), (true, new));
     }
 
     #[test]

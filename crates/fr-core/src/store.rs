@@ -1085,7 +1085,10 @@ impl Store {
                 let moved = old.destination != server.destination
                     || old.jump != server.jump
                     || old.reach != server.reach;
-                server.machine = match moved {
+                // 关了同步的留着：连上、它说了自己是哪台以前照样关着
+                let off = (old.machine.as_deref())
+                    .is_some_and(|machine| !self.replica.offs(machine).is_empty());
+                server.machine = match moved && !off {
                     true => None,
                     false => old.machine.clone(),
                 };
@@ -1102,6 +1105,27 @@ impl Store {
                 }
             }
             Op::SeenServer { id, machine } => {
+                let was = self.server(id).and_then(|server| server.machine.clone());
+                let was = was.filter(|was| was != machine).unwrap_or_default();
+                let offs = self.replica.offs(&was);
+                if !offs.is_empty() {
+                    // 关了同步的换了标识，还是关着；说自己是别的主机的不认
+                    let other = self.replica.members.contains_key(machine)
+                        || (self.servers.iter())
+                            .any(|server| server.machine.as_deref() == Some(machine));
+                    if machine.is_empty() || other {
+                        return Ok(());
+                    }
+                    let member = self.replica.members.entry(machine.clone()).or_default();
+                    let off = |class| {
+                        let switch = crate::replica::Switch {
+                            off: true,
+                            ..Default::default()
+                        };
+                        (class, switch)
+                    };
+                    member.switches = offs.into_iter().map(off).collect();
+                }
                 if let Some(server) = self.servers.iter_mut().find(|server| server.id == *id) {
                     server.machine = Some(machine.clone()).filter(|machine| !machine.is_empty());
                 }

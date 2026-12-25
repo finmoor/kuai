@@ -460,7 +460,7 @@ fn 参与的主机_各自的那项取新的_开关取后改的() {
     };
     let call = |store: &mut Store, me: &str, op: Op, wall: u64| local(store, me, wall, &[op]);
     fn roll(from: &Store, to: &mut Store, me: &str) {
-        to.replica.merge_roll(&from.replica.roll(), me);
+        (to.replica).merge_roll(&from.replica.roll(), me, true, 10_000_000);
     }
     assert!(touch(&mut a, A, "atlas", "d1", 1000));
     assert!(!touch(&mut a, A, "atlas", "d1", 1100));
@@ -500,6 +500,90 @@ fn 参与的主机_各自的那项取新的_开关取后改的() {
     for store in [&a, &b] {
         assert!(store.replica.on(Class::Ssh, B) && !store.replica.on(Class::Ssh, A));
     }
+}
+
+/// 本机登录过去的那台说的：关掉的收，重新打开的不收；时间戳晚得离谱的、标识不合规矩的都不收。
+#[test]
+fn 登录过去的主机_只能关_不能开() {
+    const NOW: u64 = 1_800_000_000_000;
+    let switch = |off: bool, at: u64| Switch {
+        off,
+        at: Stamp { at, by: B.into() },
+    };
+    let said = |machine: &str, off: bool, at: u64| Roll {
+        members: [(
+            machine.to_string(),
+            Member {
+                name: "它说的".into(),
+                at,
+                switches: [("ssh".to_string(), switch(off, at))].into(),
+                ..Member::default()
+            },
+        )]
+        .into(),
+        classes: [("ssh".to_string(), switch(off, at))].into(),
+    };
+    let on = |mine: &Replica| [mine.on(Class::Ssh, C), mine.class_on(Class::Ssh)];
+    let mut mine = Replica::default();
+    assert!(mine.merge_roll(&said(C, true, NOW), A, false, NOW));
+    assert_eq!(on(&mine), [false, false]);
+    mine.merge_roll(&said(C, false, NOW + 1), A, false, NOW);
+    assert_eq!(on(&mine), [false, false]);
+    mine.merge_roll(&said(C, false, NOW + 2), A, true, NOW);
+    assert_eq!(on(&mine), [true, true]);
+
+    let before = mine.clone();
+    for at in [u64::MAX, NOW + AHEAD + 1] {
+        mine.merge_roll(&said(C, true, at), A, true, NOW);
+        assert_eq!(mine, before);
+    }
+    mine.merge_roll(&said("../坏的", true, NOW + 3), A, false, NOW);
+    assert_eq!(mine.members.len(), 1);
+}
+
+/// 时间戳顶到头的一份：不收，之后的改动照常往来。
+#[test]
+fn 时间戳晚得离谱的不收_钟不会顶到头() {
+    const NOW: u64 = 1_800_000_000_000;
+    let mut a = Store::default();
+    let put = |name: &str| Op::PutHost {
+        host: host("h1", name, "root@10.0.0.1"),
+    };
+    local(&mut a, A, NOW, &[put("web")]);
+    for at in [u64::MAX, NOW + AHEAD + 2] {
+        let late = || Stamp { at, by: B.into() };
+        let gone = Gone {
+            at: late(),
+            ..Gone::default()
+        };
+        let merged = Merged {
+            to: "h2".into(),
+            at: late(),
+            ..Merged::default()
+        };
+        let secret = Secret {
+            value: Some("坏的".into()),
+            at: late(),
+            ..Secret::default()
+        };
+        let mut theirs = Shared {
+            hosts: (["h1", "h2"].map(|id| host(id, "坏的", "root@10.0.0.9"))).into(),
+            meta: (["h1", "h2"].map(|id| (key(HOST, id), Meta::new(late())))).into(),
+            gone: [(key(HOST, "h3"), gone)].into(),
+            merged: [(key(HOST, "h4"), merged)].into(),
+            recent: [("h1".to_string(), at)].into(),
+            secrets: [(key(HOST, "h1"), secret)].into(),
+            ..Shared::default()
+        };
+        let before = a.clone();
+        merge(&mut a, &mut theirs, A, NOW + 1);
+        assert_eq!(a, before);
+        assert!(theirs.secrets.is_empty());
+    }
+    local(&mut a, A, NOW + 5, &[put("web2")]);
+    let mut b = Store::default();
+    pull(&mut b, B, &mut a, A, NOW + 9);
+    assert_eq!(names(&b), [("h1".to_string(), "web2".to_string())]);
 }
 
 #[test]
@@ -553,6 +637,94 @@ fn 密码_取后改的_并掉的主机挪到留下的() {
     assert_eq!(mine["h:h1"].value.as_deref(), Some("nine"));
     assert!(!mine.contains_key("h:h9"));
     assert_eq!(mine["h:h2"].value, None, "墓碑也传");
+}
+
+#[test]
+fn 编号不合规矩的_一条都不收() {
+    let stamp = || Stamp {
+        at: 5000,
+        by: B.into(),
+    };
+    for bad in [
+        "",
+        "..",
+        "../x",
+        "..\\..\\x.bat",
+        "/etc/x",
+        "C:\\x",
+        "k1:x",
+        "x;id;",
+        "k 1",
+        "密钥",
+        "-x",
+        "~root",
+        &"k".repeat(81),
+    ] {
+        assert!(!id_ok(bad), "{bad}");
+        let key_of = |kind: &str| key(kind, bad);
+        let mut theirs = Shared {
+            hosts: vec![host(bad, "坏的", "root@10.0.0.9")],
+            groups: vec![Group {
+                id: bad.into(),
+                ..Group::default()
+            }],
+            snippets: vec![Snippet {
+                id: bad.into(),
+                ..Snippet::default()
+            }],
+            keys: vec![Key {
+                id: bad.into(),
+                ..Key::default()
+            }],
+            gone: [(
+                key_of(KEY),
+                Gone {
+                    at: stamp(),
+                    ..Gone::default()
+                },
+            )]
+            .into(),
+            merged: [
+                (
+                    key_of(KEY),
+                    Merged {
+                        to: "k2".into(),
+                        at: stamp(),
+                        name: String::new(),
+                    },
+                ),
+                (
+                    key(KEY, "k3"),
+                    Merged {
+                        to: bad.into(),
+                        at: stamp(),
+                        name: String::new(),
+                    },
+                ),
+            ]
+            .into(),
+            ..Shared::default()
+        };
+        theirs.hosts.push(host("h1", "好的", "root@10.0.0.8"));
+        let mut store = Store::default();
+        merge(&mut store, &mut theirs, A, 6000);
+        let ids: Vec<&str> = store.hosts.iter().map(|host| host.id.as_str()).collect();
+        assert_eq!(ids, ["h1"], "{bad}");
+        assert!(store.groups.is_empty() && store.snippets.is_empty() && store.keys.is_empty());
+        assert!(store.replica.gone.is_empty() && store.replica.merged.is_empty());
+
+        let mut mine = BTreeMap::new();
+        let secret = Secret {
+            value: Some("x".into()),
+            binding: "key".into(),
+            at: stamp(),
+        };
+        let theirs = [(key_of(KEY), secret)].into();
+        assert!(!merge_secrets(&mut mine, &theirs, &BTreeMap::new()));
+    }
+    for good in ["h1734998400000a1b2", "k1", "h100~bbbbbbbb", "my-host_2"] {
+        assert!(id_ok(good), "{good}");
+    }
 }
 
 #[test]
