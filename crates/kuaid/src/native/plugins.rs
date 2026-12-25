@@ -1824,13 +1824,18 @@ url = "https://example.com/{1}"
             let dir = shelf.join(name);
             let text = std::fs::read_to_string(dir.join("plugin.toml")).unwrap();
             let theirs = own_program(Manifest::parse(&text).unwrap());
-            // 随 Kuai 提供的页面不放在标题栏上：人人都有的，用得着再打开
+            // 随 Kuai 提供的页面不放在标题栏上：人人都有的，用得着再打开。提交的菜单里 Kuai 自己就有
+            // 「复制提交链接」，不放 permalink 的
             let plain = |mut offers: Vec<Offer>| {
                 for one in &mut offers {
                     one.plugin.clear();
                     one.builtin = false;
-                    if let What::Page { bar } = &mut one.what {
-                        *bar = false;
+                    match &mut one.what {
+                        What::Page { bar } => *bar = false,
+                        What::Command { wheres, .. } if name == "permalink" => {
+                            wheres.retain(|place| place != "commit");
+                        }
+                        _ => {}
                     }
                 }
                 serde_json::to_value(offers).unwrap()
@@ -1840,10 +1845,12 @@ url = "https://example.com/{1}"
             let own = &own.manifest;
             assert_eq!(own.settings, theirs.settings, "{name}");
             assert_eq!(own.agent, theirs.agent, "{name}");
-            assert_eq!(
-                (&own.about, &own.about_en),
-                (&theirs.about, &theirs.about_en)
-            );
+            if name != "permalink" {
+                assert_eq!(
+                    (&own.about, &own.about_en),
+                    (&theirs.about, &theirs.about_en)
+                );
+            }
             assert_eq!(
                 (own.resident, &own.events),
                 (theirs.resident, &theirs.events)

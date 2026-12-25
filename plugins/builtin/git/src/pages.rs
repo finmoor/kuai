@@ -108,16 +108,6 @@ pub fn page(base: &str, flavor: Flavor, commit: &str, dir: bool, path: &str) -> 
     joined(format!("{base}/{kind}/{commit}"), path)
 }
 
-/// 一个提交。
-pub fn commit_page(base: &str, flavor: Flavor, commit: &str) -> String {
-    let kind = match flavor {
-        Github | Gitee | Gitea => "commit",
-        Gitlab => "-/commit",
-        Bitbucket => "commits",
-    };
-    format!("{base}/{kind}/{commit}")
-}
-
 /// 一个分支，名字里可以有 `/`。
 pub fn branch_page(base: &str, flavor: Flavor, branch: &str) -> String {
     let kind = match flavor {
@@ -246,16 +236,8 @@ mod tests {
     }
 
     #[test]
-    fn 链接_提交_分支_第几行() {
+    fn 链接_分支_第几行() {
         let base = "https://x/a/b";
-        assert_eq!(
-            commit_page(base, Gitlab, "c0ffee"),
-            "https://x/a/b/-/commit/c0ffee"
-        );
-        assert_eq!(
-            commit_page(base, Bitbucket, "c0ffee"),
-            "https://x/a/b/commits/c0ffee"
-        );
         assert_eq!(
             branch_page(base, Github, "feat/登录#2"),
             "https://x/a/b/tree/feat/%E7%99%BB%E5%BD%95%232"

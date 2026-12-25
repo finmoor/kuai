@@ -61,7 +61,7 @@ export function urlItems(url: string, session?: string, ssh = false): MenuEntry[
 export function ruleItems(rule: RuleLink, at: { session?: string; cwd?: string }): MenuEntry[] {
   return [
     { text: rule.shown, head: true },
-    { text: t("打开"), icon: "ext", trail: rule.link.split("/")[0], run: () => void openRule(rule, at) },
+    { text: t("打开"), icon: "ext", trail: link_by(rule.link), run: () => void openRule(rule, at) },
     { text: t("复制"), icon: "copy", run: () => copy(rule.shown) },
   ];
 }
