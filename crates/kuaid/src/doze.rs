@@ -34,10 +34,6 @@ const FAILURE_ROWS: usize = 100;
 const PROMPT_WAIT: Duration = Duration::from_secs(8);
 /// 屏幕这么久没变、光标不在行首，算提示符出来了
 const PROMPT_QUIET: Duration = Duration::from_millis(300);
-/// 屏幕这么久没变，看程序是不是停在要人答的框上
-const BOX_QUIET: Duration = Duration::from_secs(1);
-/// 换上去时程序还没就绪的，输入的字最多留这么久（同新建对话的第一句话）
-const ANSWER_WAIT: Duration = Duration::from_secs(600);
 /// 人答完以后屏幕静了这么久，或一直是输入框这么久，再交
 const FREE_QUIET: Duration = Duration::from_secs(3);
 const FREE_STEADY: Duration = Duration::from_secs(8);
@@ -636,7 +632,8 @@ fn free(shared: &Shared, woke: &Session, program: &str) -> Option<bool> {
     let sees = Program::by_bin(program).is_some_and(|program| shared.native.sees(program));
     let start = Instant::now();
     let (mut asked, mut keys, mut since) = (true, 0, start);
-    while start.elapsed() < ANSWER_WAIT {
+    // 同新建对话的第一句话
+    while start.elapsed() < deliver::ANSWER_WAIT {
         std::thread::sleep(Duration::from_millis(200));
         let running = deliver::runs(woke, &Procs::take(), Some(program));
         if shared.terms.opens_held() || !running {
@@ -761,26 +758,31 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Came {
     }
     woke.input(format!("{line}\r").into_bytes());
     // 停在要人答的框上（要登录、问信不信任目录、恢复前问要不要压缩）的不等到最后，停在输入框上的也不等满。画面由插件认的
-    // 问它，屏幕变过才再问；程序自己说在等人的不用等屏幕静下来
-    let program = Program::by_bin(&plan.program);
-    let (moved, known) = (Cell::new(true), Cell::new(None));
+    // 问它；程序自己说在等人的马上算
+    let mut eye = deliver::eye(&shared.native, Some(&plan.program));
+    // 插件认没认出来；没有插件认、只能连着对话认的（OpenCode）是 None
+    let known = Cell::new(None);
     let look = || {
-        let quiet = (woke.glance().quiet).is_some_and(|quiet| quiet >= BOX_QUIET);
-        if !quiet {
-            moved.set(true);
-        } else if moved.replace(false) {
-            known.set(program.and_then(|program| shared.native.peek(woke, program)));
-        }
+        let seen = eye.as_mut().and_then(|eye| eye.look(woke));
+        known.set(seen.map(|(posing, _)| posing.is_some()));
+        let (posing, steady) = match seen {
+            Some((posing, steady)) => (posing, steady >= deliver::STEADY),
+            None => {
+                let quiet = (woke.glance().quiet).is_some_and(|quiet| quiet >= deliver::STEADY);
+                (None, quiet)
+            }
+        };
         let told = woke.hook_state() == Some(HookState::Asking);
-        if held() || told || quiet && deliver::asks(woke) {
+        if held() || told || steady && deliver::asks(woke) {
             return Look::Stop;
         }
-        match quiet && known.get() == Some(true) && woke.posing() == Some(false) {
+        match steady && posing == Some(false) {
             true => Look::Input,
             false => Look::Wait,
         }
     };
-    match deliver::wait_ready(woke, Some(&plan.program), Instant::now(), look) {
+    let begun = Instant::now();
+    match deliver::wait_ready(woke, Some(&plan.program), begun, Duration::ZERO, look) {
         deliver::Up::Ready if known.get() == Some(false) => Came::Busy,
         deliver::Up::Ready => Came::Ready,
         deliver::Up::Busy => Came::Busy,

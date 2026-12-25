@@ -561,11 +561,16 @@ impl Screen {
     /// 输入区里有没发出去的字；认不出输入区是 None。备用屏里只认两条横线之间的输入框（全屏的 Claude
     /// Code），提示符、光标所在的行认不准（OpenCode、vim）。
     pub fn draft(&self) -> Option<bool> {
+        self.drafted().map(|text| !text.trim().is_empty())
+    }
+
+    /// 输入区里写着的字，见 [`Self::draft`]。
+    pub fn drafted(&self) -> Option<String> {
         if self.full_screen() {
             let (rows, _, _) = self.input_rows()?;
-            return fr_core::term_text::claude_input_typed(&rows).map(|text| !text.is_empty());
+            return fr_core::term_text::claude_input_typed(&rows);
         }
-        self.entered().map(|(text, _)| !text.trim().is_empty())
+        self.entered().map(|(text, _)| text)
     }
 
     /// 在备用屏上：全屏程序（OpenCode、vim 这样）开着。

@@ -1,18 +1,21 @@
 //! 把字交给终端里刚起来的 AI 程序：新建终端写的第一句话、定时任务的提示词（`crate::tasks`），休眠
 //! 恢复后输入的字（`crate::doze`）。
 //!
-//! 程序画出界面以前收到的字，Claude Code 只放进输入框，跟着的回车不算数：等它起来、闲下来再交
-//! （[`wait_ready`]）；交了按回车，字还留在输入框里（启动慢，交的时候还没画出界面）再补按（[`deliver`]）。
+//! 程序画出界面以前收到的字，Claude Code 只放进输入框，跟着的回车不算数：等它起来、停在输入框上再交
+//! （[`wait_ready`]）；交了按回车，字还留在输入框里（启动慢，交的时候还没画出界面）再补按（[`deliver`]）。画面由插件
+//! 认的只看输入框那几行（[`Eye`]）：开场的动画会一直画下去，等不到整个画面静下来。
 //! 发没发出去看屏幕，连着对话的（`crate::native`）还看记录：答得快的，屏幕上来不及看到它在干活。
 //!
 //! 程序没起来的，它最后写了什么见 [`last_words`]。
 
 use std::time::{Duration, Instant};
 
+use fr_core::program::Program;
 use fr_core::protocol::HookState;
-use fr_core::term_status;
+use fr_core::{keys, term_status, term_text};
 
 use crate::archive::agent_of;
+use crate::native::{Native, talk::Eye};
 use crate::term::{Procs, Session};
 
 /// 输入启动命令以后这么久程序还没起来，算没起来
@@ -22,14 +25,21 @@ const START_WAIT: Duration = Duration::from_secs(20);
 const READY_MIN: Duration = Duration::from_secs(5);
 /// 屏幕这么久没变、程序没在干活，算就绪
 const READY_QUIET: Duration = Duration::from_secs(3);
-/// 最多等就绪这么久
+/// 插件认出停在输入框、确认框上，这个样子过了这么久才算：刚起来时输入框会闪一下，接着换成别的（问信任目录）
+pub(crate) const STEADY: Duration = Duration::from_secs(1);
+/// 最多等就绪这么久；停在确认框上的，从人答完算起
 const READY_WAIT: Duration = Duration::from_secs(90);
+/// 人自己开的，停在确认框上最多一共等这么久
+pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(600);
 /// 屏幕静了这么久，算画完了
 const SETTLED: Duration = Duration::from_millis(300);
+/// 单独贴的图片路径，最多等程序这么久换成附件；看不出框里写着什么的，过了这么久、屏幕静了就算
+const ATTACH_WAIT: Duration = Duration::from_secs(5);
+const ATTACH_BLIND: Duration = Duration::from_millis(1500);
 /// 按了回车以后看这么久：字还留在输入框里就补按。启动慢的程序交的时候还没画出界面，过一会儿字才
 /// 出现在输入框里
 const SENT_CHECK: Duration = Duration::from_secs(15);
-/// 字在输入框里、屏幕静了这么久才补按（程序还在画）
+/// 字在输入框里、这么久没变才补按（程序还在画）
 const DRAFT_QUIET: Duration = Duration::from_secs(1);
 /// 最多补按几次
 const RETRIES: usize = 2;
@@ -74,16 +84,25 @@ pub(crate) enum Via {
     Input,
 }
 
+/// 看 `program` 停在什么上的（画面由插件认）；没有插件认的是 None。
+pub(crate) fn eye(native: &Native, program: Option<&str>) -> Option<Eye> {
+    native.eye(Program::by_bin(program?)?)
+}
+
 /// 输入了启动程序的命令以后（`typed` 那一刻）等它能收字：`program`（程序表里的命令名，见 [`runs`]）
 /// 起来满 [`READY_MIN`]、屏幕静了 [`READY_QUIET`]、没在干活和等人确认；自己往终端报了在等输入的（agy）画完就算，
-/// `look` 说停在输入框上了的也不等满。
+/// `look` 说停在输入框上了的也不等满。停在确认框上的，等人答最多等 `asking`。
 pub(crate) fn wait_ready(
     session: &Session,
     program: Option<&str>,
     typed: Instant,
-    look: impl Fn() -> Look,
+    asking: Duration,
+    mut look: impl FnMut() -> Look,
 ) -> Up {
     let mut started: Option<Instant> = None;
+    // 从什么时候起一直报在等输入；等到什么时候
+    let mut told: Option<Instant> = None;
+    let mut until = typed + READY_WAIT;
     loop {
         std::thread::sleep(Duration::from_millis(200));
         let glance = session.glance();
@@ -106,14 +125,18 @@ pub(crate) fn wait_ready(
             continue;
         };
         let quiet = |long: Duration| glance.quiet.is_some_and(|quiet| quiet >= long);
-        let told = (session.told()).is_some_and(|told| told.state == term_status::State::Idle);
+        let idle = (session.told()).is_some_and(|told| told.state == term_status::State::Idle);
+        told = idle.then(|| told.unwrap_or_else(Instant::now));
         let up = look == Look::Input
-            || told && quiet(SETTLED)
+            || told.is_some_and(|since| quiet(SETTLED) || since.elapsed() >= STEADY)
             || at.elapsed() >= READY_MIN && quiet(READY_QUIET);
         if up && !busy(session) {
             return Up::Ready;
         }
-        if typed.elapsed() >= READY_WAIT {
+        if asks(session) {
+            until = until.max((Instant::now() + READY_WAIT).min(typed + asking));
+        }
+        if Instant::now() >= until {
             return Up::Busy;
         }
     }
@@ -136,36 +159,107 @@ pub(crate) fn deliver(
         true => session.guarded(text),
         false => text.into(),
     };
-    let write = |bytes: Vec<u8>| match via {
-        Via::Typed => session.typed(bytes),
-        Via::Input => session.input(bytes),
-    };
     let before = session.sighted(text);
     match via {
         // 照程序开没开括号粘贴（同 `term.send`）
         Via::Typed => session.send(text, true, false),
         // 一律括号粘贴：多行的提示词不会被当成几次回车
-        Via::Input => write(fr_core::keys::paste(text, true)),
+        Via::Input => session.input(keys::paste(text, true)),
     }
     if !enter {
         return true;
     }
     session.settle(text, before);
+    submit(session, program, via)
+}
+
+/// 同 [`deliver`]（替人输入、按回车），后面附着图：程序只把单独贴的一个路径换成附件，贴完话再一张张贴 `images`。
+pub(crate) fn deliver_pictured(
+    session: &Session,
+    program: Option<&str>,
+    text: &str,
+    images: &[&str],
+    eye: &mut Option<Eye>,
+) -> bool {
     if !takes_input(session, program) {
         return false;
     }
+    let text = session.guarded(text);
+    if !text.trim().is_empty() {
+        let text = format!("{} ", text.trim_end());
+        let before = session.sighted(&text);
+        session.input(keys::paste(&text, true));
+        session.settle(&text, before);
+    }
+    let mut taken = true;
+    for path in images {
+        // 前一张没换成附件的，路径留在框里
+        let apart = if taken { "" } else { " " };
+        taken = attach(session, &format!("{apart}{path}"), eye);
+    }
+    submit(session, program, Via::Input)
+}
+
+/// 单独贴一张图的路径 `path`，等程序收下：换成附件要先读文件，这时按了回车图就没跟上。返回看没看到它换成了附件。
+fn attach(session: &Session, path: &str, eye: &mut Option<Eye>) -> bool {
+    // 框里的字、附着几张图
+    let mut boxed = || {
+        let seen = eye.as_mut().and_then(|eye| eye.draft(session));
+        let (text, images) = match seen {
+            Some(draft) => (draft.text, draft.images),
+            None => (session.drafted()?, 0),
+        };
+        let (text, marks) = term_text::strip_images(&text);
+        Some((text, images + marks))
+    };
+    let count = |held: &Option<(String, usize)>| held.as_ref().map_or(0, |(_, images)| *images);
+    session.part();
+    let before = boxed();
+    session.input(keys::paste(path, true));
+    let from = Instant::now();
+    let mut held = (before.clone(), from);
+    while from.elapsed() < ATTACH_WAIT {
+        std::thread::sleep(Duration::from_millis(50));
+        let now = boxed();
+        if now != held.0 {
+            held = (now, Instant::now());
+        }
+        let quiet = session.glance().quiet;
+        let still = quiet.is_some_and(|quiet| quiet >= SETTLED);
+        let settled = match held.0 {
+            Some(_) => held.0 != before && held.1.elapsed() >= SETTLED,
+            None => still && from.elapsed() >= ATTACH_BLIND,
+        };
+        if settled {
+            break;
+        }
+    }
+    count(&held.0) > count(&before)
+}
+
+/// 贴好了：按回车，没算数的补按。程序这时不在收字的不按，返回假。
+fn submit(session: &Session, program: Option<&str>, via: Via) -> bool {
+    if !takes_input(session, program) {
+        return false;
+    }
+    let press = || match via {
+        Via::Typed => session.typed(b"\r".to_vec()),
+        Via::Input => session.input(b"\r".to_vec()),
+    };
     let at = fr_core::store::now_ms();
-    write(b"\r".to_vec());
-    confirm(session, program, at, || write(b"\r".to_vec()));
+    press();
+    confirm(session, program, at, press);
     true
 }
 
-/// `at` 按了回车以后看 [`SENT_CHECK`]：干起活来、记录里有了这句就是发出去了；字还留在输入框里、屏幕静了
-/// [`DRAFT_QUIET`]、程序闲着，再按回车（`press`）。有人接着打字就不管了。
+/// `at` 按了回车以后看 [`SENT_CHECK`]：干起活来、记录里有了这句就是发出去了；字还留在输入框里、[`DRAFT_QUIET`]
+/// 没变、程序闲着，再按回车（`press`）。有人接着打字就不管了。
 fn confirm(session: &Session, program: Option<&str>, at: u64, press: impl Fn()) {
     let mut keys = session.keystrokes();
     let mut pressed = Instant::now();
     let mut retries = 0;
+    // 框里写着什么，从什么时候起是这样
+    let mut held = (session.drafted(), Instant::now());
     while pressed.elapsed() < SENT_CHECK {
         std::thread::sleep(Duration::from_millis(250));
         let glance = session.glance();
@@ -173,7 +267,15 @@ fn confirm(session: &Session, program: Option<&str>, at: u64, press: impl Fn()) 
         if !glance.alive || session.keystrokes() != keys || sent {
             return;
         }
-        let settled = glance.quiet.is_some_and(|quiet| quiet >= DRAFT_QUIET);
+        let now = session.drafted();
+        if now != held.0 {
+            held = (now, Instant::now());
+        }
+        // 读不出框里写着什么的，看整个屏幕
+        let settled = match held.0 {
+            Some(_) => held.1.elapsed() >= DRAFT_QUIET,
+            None => glance.quiet.is_some_and(|quiet| quiet >= DRAFT_QUIET),
+        };
         if settled && session.has_draft() && takes_input(session, program) {
             if retries == RETRIES {
                 return;

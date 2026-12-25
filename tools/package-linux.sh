@@ -78,8 +78,8 @@ if [ "$build_kuaid" = 1 ]; then
   # 网页端先打包（产物 web/dist 编进 kuaid）
   node web/scripts/all.mjs
   # 照体积编，见 package.ps1
-  CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
-    CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release -p kuaid --target x86_64-unknown-linux-musl
+  CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_STRIP=symbols \
+    cargo build --release -p kuaid --target x86_64-unknown-linux-musl
 fi
 
 rm -rf "${dist:?}/$name"

@@ -37,9 +37,9 @@ function New-KuaidFolder([string] $dest) {
     # 网页端先打包（产物 web\dist 编进 kuaid）：要 Node、wasm32-unknown-unknown 编译目标、wasm-bindgen
     node web/scripts/all.mjs
     if ($LASTEXITCODE -ne 0) { throw '网页端打包失败' }
-    # 每台主机都要传一份 kuaid，照体积编（约为照速度编的一半，终端吞吐比过没有差别）。只管 kuaid：界面程序
-    # 照原来的编，所以写成环境变量，不写进 Cargo.toml
-    $small = @{ OPT_LEVEL = 's'; LTO = 'fat'; CODEGEN_UNITS = '1'; STRIP = 'symbols' }
+    # 每台主机都要传一份 kuaid，照体积编（比照速度编的小四分之一，终端吞吐比过没有差别；整体优化再小五分之一，
+    # 压过却差不多大，要多编好几倍时间）。只管 kuaid：界面程序照原来的编，所以写成环境变量，不写进 Cargo.toml
+    $small = @{ OPT_LEVEL = 's'; STRIP = 'symbols' }
     foreach ($one in $small.Keys) { Set-Item "env:CARGO_PROFILE_RELEASE_$one" $small[$one] }
     # Windows 版 kuaid：和客户端同一个编译目标，编在 target\release 下
     cargo build --release -p kuaid

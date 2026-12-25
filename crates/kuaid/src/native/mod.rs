@@ -35,7 +35,7 @@ mod search;
 mod secrets;
 pub mod source;
 mod steps;
-mod talk;
+pub(crate) mod talk;
 mod trace;
 mod tree;
 pub mod triggers;
@@ -1040,14 +1040,11 @@ impl Native {
         (self.0.plugins.pick(program.id, Group::Screen, None)).is_some()
     }
 
-    /// 正在恢复、列表里还没有的终端 `session` 停在什么上（`program` 的画面由插件认），记到它的 [`Session::posing`]。
-    /// 返回认没认出来；没有插件认、只能连着对话认的（OpenCode）是 None。
-    pub fn peek(&self, session: &Session, program: Program) -> Option<bool> {
+    /// 看 `program` 停在什么上（画面由插件认）：等它起来、恢复好用，那时还没连着对话。没有插件认的是 None。
+    pub fn eye(&self, program: Program) -> Option<talk::Eye> {
         let manifest = self.0.plugins.pick(program.id, Group::Screen, None)?;
         let plugin = self.0.plugins.get(&manifest.name).ok()?;
-        let posing = talk::posing(talk::peek(&plugin, session)?);
-        session.poses(posing);
-        Some(posing.is_some())
+        Some(talk::Eye::new(plugin))
     }
 
     /// 同 [`Self::status`]，但不管「新建对话」的第一句话交了没有（没交时 [`Self::status`] 一直是正在启动）：
@@ -1740,6 +1737,8 @@ pub fn with_swap(native: &Native, term: &str, err: anyhow::Error) -> anyhow::Err
 fn not_yet() -> anyhow::Error {
     anyhow::anyhow!(tr("程序正在启动。请稍后重试。"))
 }
+
+pub(crate) use images::apart;
 
 /// 这句话附着图（见 [`Native::attach`]）。
 pub fn pictured(text: &str) -> bool {

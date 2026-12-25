@@ -127,6 +127,26 @@ pub fn split(text: &str) -> (String, Vec<String>) {
     (left.to_string(), found)
 }
 
+/// 开成终端的第一句话末尾一行一个的图片路径（各端用 [`fr_core::agent::with_paths`] 接的），这台主机上有这个文件的：
+/// 分成前面的话、各张图的路径。
+pub fn apart(text: &str) -> (&str, Vec<&str>) {
+    let (mut left, mut found) = (text.trim_end(), Vec::new());
+    loop {
+        let start = left.rfind('\n').map_or(0, |at| at + 1);
+        let line = left[start..].trim();
+        if !is_path(line) || !Path::new(line).is_file() {
+            break;
+        }
+        found.push(line);
+        left = left[..start].trim_end();
+    }
+    found.reverse();
+    match found.is_empty() {
+        true => (text, found),
+        false => (left, found),
+    }
+}
+
 /// 整句就是一个图片路径：程序自己会把它换成附件。
 pub fn is_path(text: &str) -> bool {
     let text = text.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
@@ -191,6 +211,29 @@ mod tests {
                 images: Vec::new(),
             },
         }
+    }
+
+    #[test]
+    fn 第一句话末尾的图片路径分开() {
+        let home = crate::files::tests::TempDir::new();
+        std::fs::create_dir_all(&home.0).unwrap();
+        let file = |name: &str| {
+            let path = home.0.join(name);
+            std::fs::write(&path, "x").unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let (one, two, note) = (file("a b.png"), file("c.JPG"), file("说明.txt"));
+        let gone = home.0.join("没有.png").to_string_lossy().into_owned();
+        let text = fr_core::agent::with_paths("看图\n第二行", &[one.clone(), two.clone()]);
+        assert_eq!(apart(&text), ("看图\n第二行", vec![&*one, &*two]));
+        assert_eq!(apart(&one), ("", vec![&*one]));
+        // 不是图片、没有这个文件、写在话里的：照原样
+        let text = format!("{one}\n\n{note}");
+        assert_eq!(apart(&text), (&*text, vec![]));
+        for text in [&format!("看 {one}"), &gone, "看图\n", "a.png"] {
+            assert_eq!(apart(text), (text, vec![]));
+        }
+        assert_eq!(apart(&format!("{gone}\n{two}")), (&*gone, vec![&*two]));
     }
 
     #[test]

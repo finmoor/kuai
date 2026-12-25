@@ -46,6 +46,7 @@ use crate::clock;
 use crate::conn::{Shared, TermSource};
 use crate::deliver;
 use crate::events::{Events, Item, Now};
+use crate::native::Native;
 use crate::out::Outbox;
 use crate::term::{Glance, Session, Size, session_key};
 use crate::trust::Granted;
@@ -148,6 +149,41 @@ impl Paste {
                 ..self
             },
             None => self,
+        }
+    }
+
+    /// 等程序能收字再粘贴、回车，回车没算数再补按（见 [`crate::deliver`]）。没有送到的返回原因：程序没起来、
+    /// 已经退出（不粘贴，免得粘进 shell 的提示词被当成命令执行），一直没闲下来（在等人确认，最多等 `asking`）。
+    fn hand(self, session: &Session, native: &Native, asking: Duration) -> Option<&'static str> {
+        let Paste { text, program } = self;
+        let mut eye = deliver::eye(native, program);
+        let look = || match eye.as_mut().and_then(|eye| eye.look(session)) {
+            Some((Some(false), steady)) if steady >= deliver::STEADY => deliver::Look::Input,
+            _ => deliver::Look::Wait,
+        };
+        let up = deliver::wait_ready(session, program, Instant::now(), asking, look);
+        if up == deliver::Up::Gone {
+            return Some(NOT_DELIVERED);
+        }
+        let known = program.and_then(Program::by_bin);
+        let said = match known {
+            Some(program) => fr_core::keys::said(&text, program),
+            None => text.as_str().into(),
+        };
+        let (words, images) = match known.is_some_and(|program| program.term.attach) {
+            true => crate::native::apart(&said),
+            false => (&*said, Vec::new()),
+        };
+        let handed = match images.is_empty() {
+            true => deliver::deliver(session, program, words, true, deliver::Via::Input),
+            false => deliver::deliver_pictured(session, program, words, &images, &mut eye),
+        };
+        if handed {
+            return None;
+        }
+        match session.is_alive() && deliver::runs(session, &crate::term::Procs::take(), program) {
+            true => Some(NOT_READY),
+            false => Some(NOT_DELIVERED),
         }
     }
 }
@@ -1075,7 +1111,7 @@ impl Tasks {
             // 这一张占位由输命令的线程放开：工作线程放开它自己那张时游标还停着
             self.hold.lock().unwrap_or_else(|e| e.into_inner()).inflight += 1;
         }
-        let weak = Arc::downgrade(shared);
+        let (weak, native) = (Arc::downgrade(shared), shared.native.clone());
         let (task, run) = (task.clone(), run.to_string());
         std::thread::spawn(move || {
             let Typing {
@@ -1084,7 +1120,11 @@ impl Tasks {
                 paste,
             } = typing;
             let (term, term_at) = (session.id.clone(), session.created_at());
-            let reason = type_when_ready(session, line, paste);
+            // 等人答确认框的不多等：这次运行记着「没输完」，存盘的游标停着
+            let reason = match line.is_none_or(|line| type_line(&session, line)) {
+                true => paste.and_then(|paste| paste.hand(&session, &native, Duration::ZERO)),
+                false => None,
+            };
             // 常驻进程在退出：运行记录还带着「还没输完」，重启后重新排
             let Some(shared) = Weak::upgrade(&weak) else {
                 return;
@@ -2911,15 +2951,16 @@ pub(crate) fn shell_kind(shell: &[String]) -> Shell {
 /// 有人在这个终端里敲了键、会话结束了就不输入。`name`：开它的预设的名称（`term.open` 的 `start`），
 /// 等代理时界面上写，空着写程序名。
 pub(crate) fn type_first(
+    native: &Native,
     session: Arc<Session>,
     first: fr_core::protocol::TermLaunch,
     name: &str,
     shell: &[String],
 ) {
-    let (name, shell) = (name.to_string(), shell.to_vec());
+    let (native, name, shell) = (native.clone(), name.to_string(), shell.to_vec());
     let mut within = Within::opened(Vec::new());
     std::thread::spawn(move || {
-        type_first_now(&session, first, &name, &shell, &mut within);
+        type_first_now(&native, &session, first, &name, &shell, &mut within);
     });
 }
 
@@ -2957,14 +2998,20 @@ impl Within {
 
 /// 同 [`type_first`]，在调用的线程里做，做完才返回。
 fn type_first_now(
+    native: &Native,
     session: &Arc<Session>,
     first: fr_core::protocol::TermLaunch,
     name: &str,
     shell: &[String],
     within: &mut Within,
 ) {
-    if let Some((typed, paste)) = first_line(session, first, name, shell, within) {
-        type_when_ready(session.clone(), Some(typed.line), paste);
+    let Some((typed, paste)) = first_line(session, first, name, shell, within) else {
+        return;
+    };
+    if type_line(session, typed.line)
+        && let Some(why) = paste.and_then(|paste| paste.hand(session, native, deliver::ANSWER_WAIT))
+    {
+        crate::daemon::log(&format!("会话 {} 的首条消息：{why}", session.id));
     }
 }
 
@@ -3017,27 +3064,27 @@ pub(crate) fn first_line(
 /// 运行完（shell 又闲下来，最多 [`PREP_WAIT`]），再照 [`type_first`] 输入要运行的命令；没有要运行的只
 /// 输入准备命令。会话结束了就不再输入。
 pub(crate) fn type_prep(
+    native: &Native,
     session: Arc<Session>,
     prep: String,
     first: Option<fr_core::protocol::TermLaunch>,
     name: &str,
     shell: &[String],
 ) {
-    let (name, shell) = (name.to_string(), shell.to_vec());
+    let (native, name, shell) = (native.clone(), name.to_string(), shell.to_vec());
     let mut within = Within::opened(Vec::new());
     std::thread::spawn(move || {
         if type_prep_now(&session, prep)
             && let Some(first) = first
         {
-            type_first_now(&session, first, &name, &shell, &mut within);
+            type_first_now(&native, &session, first, &name, &shell, &mut within);
         }
     });
 }
 
 /// [`type_prep`] 的前一半，在调用的线程里做：输入准备命令 `prep`，等它运行完才返回。会话结束了是 false。
-fn type_prep_now(session: &Arc<Session>, prep: String) -> bool {
-    type_when_ready(session.clone(), Some(prep), None);
-    prep_over(session)
+fn type_prep_now(session: &Session, prep: String) -> bool {
+    type_line(session, prep) && prep_over(session)
 }
 
 /// 等输入了的准备命令运行完。会话结束了是 false。
@@ -3075,36 +3122,13 @@ pub(crate) fn wait_prompt(session: &Session) -> bool {
     }
 }
 
-/// 提示符出来了就输入命令、回车；等不到也照样输入。提示词要粘贴的，
-/// 等程序能收字再粘贴、回车，回车没算数再补按（见 [`crate::deliver`]）。提示词没有送到的返回原因：
-/// 程序没起来、已经退出（不粘贴，免得粘进 shell 的提示词被当成命令执行），一直没闲下来（在等人确认）。
-fn type_when_ready(
-    session: Arc<Session>,
-    line: Option<String>,
-    paste: Option<Paste>,
-) -> Option<&'static str> {
-    if let Some(line) = line {
-        if !wait_prompt(&session) {
-            return None;
-        }
+/// 提示符出来了就输入命令、回车；等不到也照样输入。会话结束了是 false。
+fn type_line(session: &Session, line: String) -> bool {
+    let ready = wait_prompt(session);
+    if ready {
         session.input(format!("{line}\r").into_bytes());
     }
-    let Paste { text, program } = paste?;
-    let look = || deliver::Look::Wait;
-    if deliver::wait_ready(&session, program, Instant::now(), look) == deliver::Up::Gone {
-        return Some(NOT_DELIVERED);
-    }
-    let said = match program.and_then(fr_core::program::Program::by_bin) {
-        Some(program) => fr_core::keys::said(&text, program),
-        None => text.as_str().into(),
-    };
-    if deliver::deliver(&session, program, &said, true, deliver::Via::Input) {
-        return None;
-    }
-    match session.is_alive() && deliver::runs(&session, &crate::term::Procs::take(), program) {
-        true => Some(NOT_READY),
-        false => Some(NOT_DELIVERED),
-    }
+    ready
 }
 
 #[cfg(test)]
