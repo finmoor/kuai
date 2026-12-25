@@ -1223,7 +1223,7 @@ impl Plugins {
                 data: self.store.data_size(&found.name),
                 source: found.source.clone(),
                 store: found.store,
-                official: found.store && self.library.official(&found.source),
+                official: found.store && found.proven && self.library.official(&found.source),
                 from: found.from.clone(),
                 dir: crate::dirs::shown(&found.dir.to_string_lossy()),
                 digest: found.digest.clone(),
@@ -1459,7 +1459,8 @@ impl Plugins {
 
     /// `plugin.import`：装一份打好的。装上是未确认的。
     pub fn import(&self, pack: &api::Pack, bytes: &[u8]) -> Result<String, String> {
-        let name = (self.store).import(pack, bytes, &|name| self.is_builtin(name))?;
+        let has = |source: &str, name: &str, tree: &str| self.library.has(source, name, tree);
+        let name = (self.store).import(pack, bytes, &|name| self.is_builtin(name), &has)?;
         self.retry(&name);
         self.refresh();
         Ok(name)

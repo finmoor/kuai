@@ -1,7 +1,7 @@
 use super::*;
 use crate::native::installed::Installed;
 use fr_core::library::ListAsk;
-use fr_core::plugins::State;
+use fr_core::plugins::{Pack, State};
 
 struct Scratch(PathBuf);
 
@@ -49,14 +49,18 @@ impl Hub {
     }
 
     fn feed(&self, args: &[&str], stdin: Option<&str>) -> String {
-        let repo = Repo {
-            dir: &self.0,
-            url: "",
-            login: "",
-        };
         let stdin = stdin.map(|text| text.as_bytes().to_vec());
-        let out = repo.with(READ, args, stdin, &[]);
-        line(out.unwrap_or_else(|err| panic!("git {args:?}：{err}")))
+        let bounds = Bounds {
+            time: READ,
+            output: OUT_MAX,
+            stop: None,
+        };
+        let env = source::git_env("", "", &self.0);
+        match fr_core::exec::unattended_with(&self.0, args, stdin, &env, bounds) {
+            Ok(Ended::Done(out, done)) if done.code == Some(0) => line(out),
+            Ok(Ended::Done(_, done)) => panic!("git {args:?}：{}", done.stderr),
+            _ => panic!("git {args:?} 没做完"),
+        }
     }
 
     fn write(&self, path: &str, text: &str) {
@@ -218,6 +222,27 @@ fn 仓库又变了_装的还是读的时候那个提交() {
         let err = library.holding("", "nothing").err().unwrap();
         assert_eq!(err, "插件库中没有「nothing」");
     }
+}
+
+#[test]
+fn 写得很大的_介绍只取开头_清单和更新记录不往盘上写() {
+    let dir = scratch("big");
+    let hub = Hub::new(dir.0.join("hub"));
+    let at = |file: &str| format!("{PLUGINS}/hello/{file}");
+    hub.plugin("hello", "1.0.0", HELLO, "\n");
+    hub.write(&at(README), &"长".repeat(20 * TEXT_MAX / 3));
+    hub.commit();
+    let library = open(&dir.0.join("home"), &hub.url());
+    let intro = library.intro("", "hello").unwrap().unwrap();
+    assert!(intro.readme.starts_with("长长"));
+    assert!(intro.readme.len() <= TEXT_MAX && intro.readme.ends_with("长长"));
+
+    hub.write(&at(CHANGES), &"x".repeat(NOTES_MAX as usize + 1));
+    hub.commit();
+    let after = listed(&library, "", true);
+    assert_eq!(names(&after), ["hello"], "接着用上次的");
+    let why = &after.sources[0].error;
+    assert!(why.contains("插件的清单和更新记录过大"), "{why}");
 }
 
 #[test]
@@ -438,6 +463,59 @@ fn 装的_有没有新版比那个目录_不比仓库的提交() {
 
 /// 检查更新要一会儿：中途又读过一遍、插件更新好了，拿着旧的看出来的不算。
 #[test]
+fn 复制来的_内容和来源里的一样才算是那里的() {
+    let dir = scratch("copied");
+    let hub = Hub::new(dir.0.join("hub"));
+    hub.release("1.0.0");
+    let library = open(&dir.0.join("home"), &hub.url());
+    let shelf = library.at(&hub.url()).unwrap().read(false).0.unwrap();
+    let there = installed(&dir.0.join("there"));
+    there.add_shelved("hello", &shelf, &|_| false).unwrap();
+    let (pack, bytes) = there.export("hello").unwrap();
+    let pack = Pack {
+        from: "dev".into(),
+        source: "https://example.com/hub".into(),
+        path: "plugins/hello".into(),
+        tree: shelf.find("hello").unwrap().tree.clone(),
+        ..pack
+    };
+    // `read`：这台主机读过那个源没有
+    let copy = |to: &str, bytes: &[u8], read: bool| {
+        let store = installed(&dir.0.join(to));
+        let has = |_: &str, name: &str, tree: &str| read && library.has(&hub.url(), name, tree);
+        store.import(&pack, bytes, &|_| false, &has).unwrap();
+        store
+    };
+    let proven = |store: &Installed| store.one("hello").unwrap().proven;
+    assert!(proven(&copy("same", &bytes, true)));
+    // 改过内容，还说是那一份
+    let mut other = bytes.clone();
+    let main = b"// 1.0.0";
+    let at = other.windows(main.len()).position(|one| one == main);
+    other[at.unwrap()] = b'#';
+    let changed = copy("changed", &other, true);
+    assert!(!proven(&changed));
+    // 复制来的时候还没读过那个源：读到了再核对
+    let late = copy("late", &bytes, false);
+    assert!(!proven(&late));
+    let read = Shelf {
+        dir: shelf.dir.clone(),
+        note: Note {
+            url: pack.source.clone(),
+            ..shelf.note.clone()
+        },
+        login: shelf.login.clone(),
+        old: AtomicBool::new(false),
+    };
+    late.check_shelf(&read);
+    assert!(proven(&late));
+    assert_eq!(late.one("hello").unwrap().newer, None);
+    changed.check_shelf(&read);
+    assert!(!proven(&changed));
+    assert_eq!(changed.one("hello").unwrap().newer, Some(String::new()));
+}
+
+#[test]
 fn 检查更新时读过更新的_插件更新好了_旧的结果不算() {
     let dir = scratch("late");
     let hub = Hub::new(dir.0.join("hub"));
@@ -598,6 +676,28 @@ fn 添加插件源_读得到插件才加_重启以后还在() {
     assert_eq!(all.plugins[0].item.version, "1.1.0");
     assert_eq!(all.sources[0].error, "");
     assert!(!all.sources[1].error.is_empty() && all.sources[1].count == 3);
+}
+
+#[test]
+fn 官方的一次都没读成_同名插件要指定了源才装别处的() {
+    let three = Three::new("unread");
+    let away = three.dir.0.join("away");
+    std::fs::rename(&three.official.0, &away).unwrap();
+    let library = three.library();
+    let one = three.one.url();
+    library.add(&one, "").unwrap();
+    let from = |source: &str, name: &str| {
+        let shelf = library.holding(source, name);
+        shelf.map(|shelf| shelf.find(name).unwrap().version.clone())
+    };
+    let err = from("", "hello").unwrap_err();
+    assert!(err.starts_with("无法读取插件源「Kuai 官方」："), "{err}");
+    assert!(err.ends_with(&format!("请指定该插件源：{one}")), "{err}");
+    assert_eq!(from(&one, "hello").as_deref(), Ok("2.0.0"));
+
+    std::fs::rename(&away, &three.official.0).unwrap();
+    assert_eq!(from("", "hello").as_deref(), Ok("1.0.0"));
+    assert_eq!(from("", "only").as_deref(), Ok("2.0.0"));
 }
 
 #[test]

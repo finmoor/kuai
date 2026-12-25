@@ -23,7 +23,7 @@ use fr_core::tf;
 use fr_plugin::manifest::{Manifest, valid_name};
 use serde::{Deserialize, Serialize};
 
-use super::library::{Shelf, absent, blocked, lost};
+use super::library::{Shelf, absent, blocked, lost, tree_of};
 use super::safe::Owner;
 use super::source::{self, STAGED, Staged};
 use super::tree;
@@ -50,6 +50,9 @@ struct Entry {
     /// 从哪台主机复制来的（[`Installed::import`]）：`source` 是那台说的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     from: String,
+    /// 复制来的：和来源里的核对过，是一样的（或者又从那里更新过）
+    #[serde(default, skip_serializing_if = "is_false")]
+    proven: bool,
     /// git 装的：取下来的是哪个提交
     #[serde(default, skip_serializing_if = "String::is_empty")]
     commit: String,
@@ -78,6 +81,10 @@ struct Entry {
     /// 开发模式：直接运行这个目录里的代码（完整路径）；不是开发模式是空的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     dev: String,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl Entry {
@@ -143,6 +150,8 @@ pub struct Found {
     pub store: bool,
     /// 从哪台主机复制来的
     pub from: String,
+    /// 确实是 `source` 里的，不只是复制来的那台主机这样说
+    pub proven: bool,
     pub owner: Owner,
     /// 目录现在的摘要（算不出是空的）
     pub digest: String,
@@ -359,6 +368,7 @@ impl Installed {
             owner: entry.owner(name),
             source: entry.source,
             store: !entry.path.is_empty(),
+            proven: entry.from.is_empty() || entry.proven,
             from: entry.from,
             digest: digest.unwrap_or_default(),
             added: entry.added,
@@ -550,8 +560,15 @@ impl Installed {
         Ok((pack, bytes))
     }
 
-    /// 装一份打好的（[`Self::export`]）。装上是未确认的。回它的名字。
-    pub fn import(&self, pack: &Pack, bytes: &[u8], taken: Taken) -> Result<String, String> {
+    /// 装一份打好的（[`Self::export`]）。装上是未确认的。回它的名字。`has`：手上的插件源（地址）里有没有叫
+    /// 这个名字的这一份（git 编号）。
+    pub fn import(
+        &self,
+        pack: &Pack,
+        bytes: &[u8],
+        taken: Taken,
+        has: &dyn Fn(&str, &str, &str) -> bool,
+    ) -> Result<String, String> {
         let total = (pack.files.iter()).try_fold(0u64, |sum, file| sum.checked_add(file.len));
         if total != Some(bytes.len() as u64) || bytes.len() as u64 > PACK_MAX {
             return Err(tr("收到的插件内容不完整").to_string());
@@ -580,7 +597,13 @@ impl Installed {
         // 来源是对方说的：地址里不该有登录，有的话不要
         let (source, _) = source::split_login(&pack.source);
         let git = source::is_git(&source);
+        // 哪一份也是对方说的：照内容算
+        let tree = match git && !pack.path.is_empty() {
+            true => tree_of(staged.dir(), &plugins),
+            false => String::new(),
+        };
         let entry = Entry {
+            proven: has(&source, &pack.name, &tree),
             source: git.then_some(source).unwrap_or_default(),
             from: match pack.from.trim() {
                 "" => tr("其他主机").to_string(),
@@ -588,7 +611,7 @@ impl Installed {
             },
             commit: pack.commit.clone(),
             path: git.then(|| pack.path.clone()).unwrap_or_default(),
-            taken: git.then(|| pack.tree.clone()).unwrap_or_default(),
+            taken: tree,
             ..Entry::default()
         };
         self.place(&plugins, staged, entry, taken)
@@ -684,6 +707,10 @@ impl Installed {
             .into_iter()
             .map(|(name, entry)| {
                 let newer = self.newer_on(shelf, &name, &entry);
+                let proven = entry.from.is_empty() || entry.proven;
+                if !proven && shelf.holds(&name, &entry.taken) {
+                    self.prove(&name, &entry);
+                }
                 (name, newer)
             })
             .collect();
@@ -698,6 +725,15 @@ impl Installed {
                 None => drop(updates.found.remove(&name)),
             }
         }
+    }
+
+    /// 复制来的 `then` 那一份，来源里确实有。
+    fn prove(&self, name: &str, then: &Entry) {
+        self.file.locked().apply(|file| {
+            if let Some(entry) = file.plugins.get_mut(name).filter(|now| now.same(then)) {
+                entry.proven = true;
+            }
+        });
     }
 
     /// 开发模式：记下 `source` 这个目录，直接运行里面的代码，不用确认。回它的名字。
@@ -783,6 +819,7 @@ impl Installed {
             }
             if let Some(entry) = file.plugins.get_mut(name) {
                 entry.commit = commit;
+                entry.proven = !entry.from.is_empty();
                 if let Some(library) = library {
                     entry.path = library.path;
                     entry.taken = library.tree;
@@ -1004,6 +1041,7 @@ fn look_dev(name: &str, entry: Entry) -> Found {
         source: entry.source,
         store: false,
         from: String::new(),
+        proven: true,
         digest: String::new(),
         added: entry.added,
         dev: true,
@@ -1480,7 +1518,12 @@ features = [{ id = "view" }]
 
         let other = Installed::default();
         other.load(dir.join("other"));
-        assert_eq!(other.import(&pack, &bytes, &|_| false).unwrap(), "pi-fix");
+        assert_eq!(
+            other
+                .import(&pack, &bytes, &|_| false, &|_, _, _| false)
+                .unwrap(),
+            "pi-fix"
+        );
         let there = other.one("pi-fix").unwrap();
         assert_eq!(there.state, State::Unconfirmed);
         assert_eq!(there.digest, store.one("pi-fix").unwrap().digest);
@@ -1489,15 +1532,27 @@ features = [{ id = "view" }]
         assert_eq!(there.from, "dev");
         assert_ne!(there.owner, Owner::new("pi-fix", &there.source));
         // 已经有了的不盖
-        assert!(other.import(&pack, &bytes, &|_| false).is_err());
+        assert!(
+            other
+                .import(&pack, &bytes, &|_| false, &|_, _, _| false)
+                .is_err()
+        );
 
         // 内容不全、路径往外的不装，也不留下东西
         let third = Installed::default();
         third.load(dir.join("third"));
-        assert!(third.import(&pack, &bytes[1..], &|_| false).is_err());
+        assert!(
+            third
+                .import(&pack, &bytes[1..], &|_| false, &|_, _, _| false)
+                .is_err()
+        );
         let mut bad = pack.clone();
         bad.files[0].path = "../out.js".into();
-        assert!(third.import(&bad, &bytes, &|_| false).is_err());
+        assert!(
+            third
+                .import(&bad, &bytes, &|_| false, &|_, _, _| false)
+                .is_err()
+        );
         assert!(!dir.join("third/plugins/out.js").exists());
         assert!(third.all().is_empty());
         let _ = std::fs::remove_dir_all(&dir);

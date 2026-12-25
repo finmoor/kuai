@@ -5910,7 +5910,6 @@
   "程序启动失败": "Program failed to start",
   "程序启动失败：{error}": "Program failed to start: {error}",
   "程序启动失败，请先重新启动。": "The program failed to start. Restart it first.",
-  "对话启动失败时重新启动": "Restart a chat that failed to start",
   "终端中有程序正在运行，请先结束它。": "A program is running in the terminal. End it first.",
   "重新启动": "Restart",
   "程序正在运行": "The program is running",
@@ -6128,5 +6127,12 @@
   "正式版": "Stable",
   "预览版": "Preview",
   "预览版提前提供新功能，可能不稳定。换回正式版不会降级，下一个正式版发布后更新。": "Preview versions bring new features earlier and may be unstable. Switching back to Stable does not downgrade; Kuai updates when the next stable version is released.",
-  "启动时及每 2 小时检查。": "Checks at startup and every 2 hours."
+  "启动时及每 2 小时检查。": "Checks at startup and every 2 hours.",
+  "首条消息未发送": "First message not sent",
+  "首条消息未发送：{error}": "First message not sent: {error}",
+  "重试启动失败的对话或未发送的首条消息": "Retry a chat that failed to start, or a first message that was not sent",
+  "无法更新：有会话正在启动": "Cannot update: a session is still starting",
+  "{err}。要从其他插件源安装，请指定该插件源：{source}": "{err}. To install from another plugin source, specify it: {source}",
+  "内容过大": "Content too large",
+  "插件的清单和更新记录过大": "The plugin manifests and changelogs are too large"
 }

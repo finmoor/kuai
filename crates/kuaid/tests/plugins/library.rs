@@ -64,6 +64,9 @@ fn 插件库_搜索_介绍_安装_更新_离线() {
     hub(&store, &["todo", "ntfy", "wsl-reach", "docker-shell"]);
     publish(&store);
     let at = official(&mut home, &store);
+    // 用户不让 git 自己去认裸仓库：照样读得到
+    let config = "[safe]\n\tbareRepository = explicit\n";
+    std::fs::write(home.dir.join("gitconfig"), config).unwrap();
     // 推之前核对整个仓库
     let checked = home.kuai(&["plugin", "check", &at]);
     assert!(

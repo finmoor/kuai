@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use fr_core::exec::{Bounds, Ended};
 use fr_core::i18n::tr;
 use fr_core::library::{self, Intro, Item, Listed, Listing, Origin, PLUGINS};
 use fr_core::tf;
@@ -42,6 +43,13 @@ const TAKE: Duration = Duration::from_secs(300);
 const TEXT_MAX: usize = 256 * 1024;
 /// 一个源最多列几个
 const PLUGINS_MAX: usize = 1000;
+/// 各个插件的清单和更新记录加起来最多写这么多到盘上（字节）
+const NOTES_MAX: u64 = match cfg!(test) {
+    true => 1024 * 1024,
+    false => 128 * 1024 * 1024,
+};
+/// 一条 git 最多读它这么多输出（字节）
+const OUT_MAX: usize = 64 * 1024 * 1024;
 const NOTE: &str = "note.json";
 const README: &str = "README.md";
 pub const CHANGES: &str = "CHANGELOG.md";
@@ -93,28 +101,65 @@ struct Repo<'a> {
 impl Repo<'_> {
     /// 跑一条没有人可以问的 git，回它的标准输出。
     fn git(&self, limit: Duration, args: &[&str]) -> Result<Vec<u8>, String> {
-        self.with(limit, args, None, &[])
+        self.with(limit, args, None)
     }
 
+    /// 同 [`Self::git`]，`stdin` 从标准输入给它。
     fn with(
         &self,
         limit: Duration,
         args: &[&str],
         stdin: Option<Vec<u8>>,
-        env: &[(&str, &Path)],
     ) -> Result<Vec<u8>, String> {
+        let bounds = Bounds {
+            time: limit,
+            output: OUT_MAX,
+            stop: None,
+        };
+        match self.run(args, stdin, &[], bounds)? {
+            Ended::Done(out, _) => Ok(out),
+            _ => Err(tr("内容过大").to_string()),
+        }
+    }
+
+    /// 跑到 `bounds` 为止。没做成、到时限的报错。
+    fn run(
+        &self,
+        args: &[&str],
+        stdin: Option<Vec<u8>>,
+        env: &[(&str, &Path)],
+        bounds: Bounds,
+    ) -> Result<Ended, String> {
         let mut all = source::git_env(self.url, self.login, self.dir);
+        // 用户设了 `safe.bareRepository=explicit` 的，不写明目录就不认
+        let env = [&[("GIT_DIR", self.dir)][..], env].concat();
         all.extend(
             (env.iter())
                 .map(|(name, value)| (name.to_string(), value.to_string_lossy().into_owned())),
         );
-        let (out, done) = fr_core::exec::unattended_with(self.dir, args, stdin, limit, &all)
-            .map_err(|err| format!("{err:#}"))?
-            .ok_or_else(|| tr("git 未在时限内完成").to_string())?;
-        match done.code {
-            Some(0) => Ok(out),
-            _ => Err(fr_core::git::explain(&done.stderr)),
+        let ended = fr_core::exec::unattended_with(self.dir, args, stdin, &all, bounds);
+        match ended.map_err(|err| format!("{err:#}"))? {
+            Ended::Done(_, done) if done.code != Some(0) => {
+                Err(fr_core::git::explain(&done.stderr))
+            }
+            Ended::Late => Err(source::late()),
+            ended => Ok(ended),
         }
+    }
+
+    /// 文件 `id` 的开头，最多 [`TEXT_MAX`]。
+    fn head(&self, id: &str) -> Result<Vec<u8>, String> {
+        let bounds = Bounds {
+            time: READ,
+            output: TEXT_MAX,
+            stop: None,
+        };
+        Ok(
+            match self.run(&["cat-file", "blob", id], None, &[], bounds)? {
+                Ended::Done(out, _) | Ended::Enough(out) => out,
+                _ => Vec::new(),
+            },
+        )
     }
 
     /// 建一个空的。
@@ -169,19 +214,46 @@ impl Repo<'_> {
         now.filter(|found| *found == code.tree).ok_or_else(gone)
     }
 
-    /// 把 `tree` 写进 `into`。差的内容一次取齐。
-    fn write_out(&self, limit: Duration, tree: &str, into: &Path) -> Result<(), String> {
+    /// 把 `tree` 写进 `into`，超过 `most` 字节的不要。差的内容一次取齐。
+    fn write_out(&self, limit: Duration, tree: &str, into: &Path, most: u64) -> Result<(), String> {
         std::fs::create_dir_all(into).map_err(io)?;
         let name = into.file_name().unwrap_or_default().to_string_lossy();
         let index = self.dir.join(format!("index-{name}"));
-        let env = [
-            ("GIT_DIR", self.dir),
-            ("GIT_WORK_TREE", into),
-            ("GIT_INDEX_FILE", &index),
-        ];
-        let done = self.with(limit, &["read-tree", "--reset", "-u", tree], None, &env);
+        let env = [("GIT_WORK_TREE", into), ("GIT_INDEX_FILE", &index)];
+        let big = || tree::over(into, most);
+        let bounds = Bounds {
+            time: limit,
+            output: OUT_MAX,
+            stop: Some(&big),
+        };
+        let done = self.run(&["read-tree", "--reset", "-u", tree], None, &env, bounds);
         let _ = std::fs::remove_file(&index);
-        done.map(drop)
+        match done? {
+            Ended::Done(..) if !big() => Ok(()),
+            _ => Err(match most {
+                tree::COPY_MAX => tree::too_big(),
+                _ => tr("插件的清单和更新记录过大").to_string(),
+            }),
+        }
+    }
+
+    /// `dir` 里现在的内容在 git 里的编号。
+    fn tree_of(&self, dir: &Path) -> Result<String, String> {
+        let index = self.dir.join("index-tree");
+        let env = [("GIT_WORK_TREE", dir), ("GIT_INDEX_FILE", &index)];
+        let run = |args: &[&str]| {
+            let bounds = Bounds {
+                time: READ,
+                output: OUT_MAX,
+                stop: None,
+            };
+            match self.run(args, None, &env, bounds)? {
+                Ended::Done(out, _) => Ok(line(out)),
+                _ => Err(String::new()),
+            }
+        };
+        run(&["add", "--all", "--force"])?;
+        run(&["write-tree"])
     }
 
     /// 提交 `commit` 里的各个插件；`work` 是一个能写的空目录。写得不对的不列，记进日志。
@@ -227,8 +299,8 @@ impl Repo<'_> {
                 }
             }
         }
-        let tree = line(self.with(READ, &["mktree", "-z", "--missing"], Some(tree), &[])?);
-        self.write_out(READ, &tree, work)?;
+        let tree = line(self.with(READ, &["mktree", "-z", "--missing"], Some(tree))?);
+        self.write_out(READ, &tree, work, NOTES_MAX)?;
         let read = |name: String| tree::read(work, &name, TEXT_MAX as u64);
         let mut items = Vec::new();
         for (at, (dir, [id, _, changes])) in dirs.into_iter().take(PLUGINS_MAX).enumerate() {
@@ -361,6 +433,11 @@ impl Shelf {
         self.note.plugins.iter().find(|item| item.name == name)
     }
 
+    /// 里面的 `name` 是不是 `tree` 这一份。
+    pub fn holds(&self, name: &str, tree: &str) -> bool {
+        !tree.is_empty() && self.find(name).is_some_and(|item| item.tree == tree)
+    }
+
     fn fresh(&self) -> bool {
         let age = fr_core::store::now_ms().saturating_sub(self.note.fetched);
         u128::from(age) < FRESH.as_millis() && self.note.by == version()
@@ -372,7 +449,7 @@ impl Shelf {
             return Err(why);
         }
         let mut staged = Staged::new(plugins);
-        self.with(|repo| repo.write_out(TAKE, &item.tree, staged.dir()))
+        self.with(|repo| repo.write_out(TAKE, &item.tree, staged.dir(), tree::COPY_MAX))
             .map_err(|err| tf!("下载失败：{err}", err))?;
         staged.commit = self.note.commit.clone();
         staged.library = Some(Taken {
@@ -390,11 +467,24 @@ impl Shelf {
             let Some(one) = found.first().filter(|one| one.kind == "blob") else {
                 return Ok(String::new());
             };
-            let text = repo.git(READ, &["cat-file", "blob", one.id])?;
-            let text = String::from_utf8_lossy(&text[..text.len().min(TEXT_MAX)]);
-            Ok(text.replace("\r\n", "\n"))
+            let text = repo.head(one.id)?;
+            // 截在一个字中间的，那半个不要
+            let text = String::from_utf8_lossy(&text);
+            Ok(text.trim_end_matches('\u{fffd}').replace("\r\n", "\n"))
         })
     }
+}
+
+/// `dir` 里现在的内容在 git 里的编号；`plugins` 是装插件的地方。算不出（没有 git）是空的。
+pub fn tree_of(dir: &Path, plugins: &Path) -> String {
+    let work = Staged::new(plugins);
+    let repo = Repo {
+        dir: &work.dir().join("git"),
+        url: "",
+        login: "",
+    };
+    let found = repo.init().and_then(|()| repo.tree_of(dir));
+    found.unwrap_or_default()
 }
 
 /// 照别的主机装着的那一份 `code` 取来，放在 `plugins` 里的一边。
@@ -419,7 +509,7 @@ pub fn take_code(code: &Code, login: &str, plugins: &Path) -> Result<Staged, Str
     let mut staged = Staged::new(plugins);
     (repo.init())
         .and_then(|()| repo.find(code))
-        .and_then(|tree| repo.write_out(TAKE, &tree, staged.dir()))
+        .and_then(|tree| repo.write_out(TAKE, &tree, staged.dir(), tree::COPY_MAX))
         .map_err(|err| tf!("下载失败：{err}", err))?;
     staged.commit = code.commit.clone();
     Ok(staged)
@@ -657,6 +747,12 @@ impl Library {
         self.at(url).is_some_and(|one| one.official)
     }
 
+    /// `url` 那个源里现在的 `name` 是不是 `tree` 这一份。照手上有的看，不联网。
+    pub fn has(&self, url: &str, name: &str, tree: &str) -> bool {
+        let shelf = self.at(url).and_then(|one| one.kept().0);
+        shelf.is_some_and(|shelf| shelf.holds(name, tree))
+    }
+
     /// 官方的那个源在这台主机上的地址（测试时顶替的是别处）。
     pub fn official_url(&self) -> String {
         let all = self.all();
@@ -824,16 +920,29 @@ impl Library {
         Ok(Some(intro_of(read(README)?, &read(CHANGES)?)))
     }
 
-    /// 装 `name` 用哪一份：没有的，再去读一遍看看是不是刚加的。
+    /// 装 `name` 用哪一份：没有的，再去读一遍看看是不是刚加的。没说是哪个源、又有读不到的源时，只有官方的作数：
+    /// 读不到的那个里可能也有同名的，不能不声不响装了别处的。
     pub fn holding(&self, source: &str, name: &str) -> Result<Arc<Shelf>, String> {
-        if let (Some(shelf), _) = self.find(source, name, false)? {
+        let official = self.official_url();
+        let sure = |shelf: &Shelf, unsure: &str| {
+            !source.is_empty() || unsure.is_empty() || shelf.url() == official
+        };
+        if let (Some(shelf), unsure) = self.find(source, name, false)?
+            && sure(&shelf, &unsure)
+        {
             return Ok(shelf);
         }
         let (shelf, unsure) = self.find(source, name, true)?;
-        shelf.ok_or(match unsure.is_empty() {
-            true => lost(name),
-            false => unsure,
-        })
+        match shelf {
+            Some(shelf) if sure(&shelf, &unsure) => Ok(shelf),
+            Some(shelf) => Err(tf!(
+                "{err}。要从其他插件源安装，请指定该插件源：{source}",
+                err = unsure.trim_end_matches(['。', '.']),
+                source = library::spelled(shelf.url())
+            )),
+            None if unsure.is_empty() => Err(lost(name)),
+            None => Err(unsure),
+        }
     }
 
     /// 加一个：`url` 不带登录。读得到插件才加；加过的、又给了登录的换成用它登录。

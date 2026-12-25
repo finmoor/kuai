@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use fr_core::exec::{Bounds, Ended};
 use fr_core::i18n::tr;
 use fr_core::tf;
 
@@ -169,19 +170,41 @@ fn git(
 ) -> Result<(Vec<u8>, fr_core::exec::Finished), String> {
     fr_core::exec::unattended(plugins, args, limit, &git_env(url, login, plugins))
         .map_err(|err| format!("{err:#}"))?
-        .ok_or_else(|| tr("git 未在时限内完成").to_string())
+        .ok_or_else(late)
+}
+
+pub fn late() -> String {
+    tr("git 未在时限内完成").to_string()
 }
 
 /// `git clone --depth 1`，取完去掉 `.git`（目录里的每个文件都算进摘要）。回取下来的提交。
 fn clone(url: &str, login: &str, plugins: &Path, into: &Path) -> Result<String, String> {
-    let git = |args: &[&str]| git(url, login, plugins, CLONE, args);
     let target = into.to_string_lossy();
-    let (_, done) = git(&["clone", "--quiet", "--depth", "1", "--", url, &target])?;
+    let args = ["clone", "--quiet", "--depth", "1", "--", url, &target];
+    let big = || tree::over(into, tree::COPY_MAX);
+    let bounds = Bounds {
+        time: CLONE,
+        output: usize::MAX,
+        stop: Some(&big),
+    };
+    let env = git_env(url, login, plugins);
+    let ended = fr_core::exec::unattended_with(plugins, &args, None, &env, bounds);
+    let done = match ended.map_err(|err| format!("{err:#}"))? {
+        Ended::Done(_, done) => done,
+        Ended::Stopped => return Err(tree::too_big()),
+        Ended::Late | Ended::Enough(_) => return Err(late()),
+    };
     if done.code != Some(0) {
         let err = fr_core::git::explain(&done.stderr);
         return Err(tf!("git clone 失败：{err}", err));
     }
-    let (head, _) = git(&["-C", &target, "rev-parse", "HEAD"])?;
+    let (head, _) = git(
+        url,
+        login,
+        plugins,
+        ASK,
+        &["-C", &target, "rev-parse", "HEAD"],
+    )?;
     tree::remove(&into.join(".git"));
     Ok(String::from_utf8_lossy(&head).trim().to_string())
 }
