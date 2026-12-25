@@ -411,6 +411,9 @@ a.btn { color: inherit; text-decoration: none; }
 .tb .admin .ax { width: 16px; height: 16px; border-radius: 4px; display: inline-grid; place-items: center; color: var(--mute); flex: none; }
 .tb .admin .ax:hover { background: var(--hover); }
 .tb .admin .ax svg { width: 12px; height: 12px; }
+/* 插件的那一组收到底了还放不下：两处主机名截断 */
+.tb .host, .tb .admin { flex: 0 1 auto; min-width: 72px; }
+.tb .admin .pl { overflow: hidden; text-overflow: ellipsis; }
 /* 更新的小牌（同电脑版 title_pill，small 的主色按钮）：齿轮左边 */
 .tb .upill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; margin-right: 6px; border-radius: 6px; font-size: calc(12px * var(--k)); background: var(--acc); color: var(--acc-fg); white-space: nowrap; flex: none; }
 .tb .upill:hover { background: var(--acc-h); }
@@ -418,6 +421,7 @@ a.btn { color: inherit; text-decoration: none; }
 @media (min-width: 761px) { .body.noside > .side { display: none; } }
 /* 窄窗口（同电脑版 NARROW_WIDTH）：主机只留点和箭头，四个页面只留图标（32 宽） */
 @media (max-width: 759.98px) {
+  .tb .host, .tb .admin { min-width: 0; }
   .tb .host .hn { display: none; }
   .tb .ptab { width: 32px; padding: 0; justify-content: center; }
   .tb .ptab .pl { display: none; }
