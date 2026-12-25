@@ -1,0 +1,21 @@
+# 输入框里打 `@` 时列出仓库的提交、分支和标签。功能点：`@` 候选（plugins/docs/mention.md）。
+protocol = 4
+name = "mention-git"
+version = "1.1.0"
+about = "在输入框中用 @ 引用提交、分支和标签"
+about_en = "Refer to commits, branches and tags with @ in the message box"
+
+[uses]
+run = ["git"]
+
+[[mention]]
+id = "commit"
+name = "提交"
+name_en = "Commits"
+icon = "commit.svg"
+
+[[mention]]
+id = "ref"
+name = "分支和标签"
+name_en = "Branches and tags"
+icon = "branch.svg"
