@@ -294,7 +294,10 @@ fn row(one: &Listed, plugins: &Plugins, works: &[StoreWork], here: &StoreHere) -
         name: item.name.clone(),
         source: one.source.clone(),
         from: third(one),
-        version: item.version.clone(),
+        version: match had.own.filter(|plugin| plugin.builtin) {
+            Some(plugin) => plugin.version.clone(),
+            None => item.version.clone(),
+        },
         icon: icon(item.kinds().first().copied().unwrap_or_default()),
         about: match failed {
             Some(work) => said(work),
@@ -399,7 +402,7 @@ fn act(
         });
     };
     match plugin.state {
-        _ if plugin.builtin => None,
+        State::Enabled if plugin.builtin => Some(StoreAct::says(tr("内置"), "", String::new())),
         State::Unconfirmed => Some(StoreAct::button("enable", tr("启用"), true)),
         State::Changed => Some(StoreAct::button("enable", tr("重新确认"), true)),
         _ if plugin.newer.is_some() => Some(StoreAct::button("update", tr("更新"), true)),
@@ -549,8 +552,9 @@ pub fn intro_view(
         .or(plugin.map(|plugin| plugin.note.clone()))
         .unwrap_or_default();
     let mut act = act(listed, had, work, here).unwrap_or_default();
-    // 「无法使用」已经写在名称后面了；没装的这里是主按钮
-    if act.tone == "bad" {
+    let builtin = plugin.is_some_and(|plugin| plugin.builtin);
+    // 「无法使用」「内置」已经写在名称后面了；没装的这里是主按钮
+    if act.tone == "bad" || builtin && act.act.is_empty() {
         act = StoreAct::default();
     }
     act.primary |= act.act == "install";
@@ -587,7 +591,8 @@ pub fn intro_view(
         readme: (intro.map(|intro| intro.readme.clone()))
             .filter(|readme| !readme.trim().is_empty())
             .unwrap_or_else(|| about.to_string()),
-        changes: (intro.iter())
+        // 更新记录是插件库里那一份的
+        changes: (intro.iter().filter(|_| !builtin))
             .flat_map(|intro| &intro.changes)
             .map(|one| IntroRelease {
                 version: one.version.clone(),
@@ -679,6 +684,10 @@ fn facts(listed: Option<&Listed>, plugin: Option<&Plugin>) -> Vec<IntroFact> {
         let clients = [tr("电脑"), tr("网页"), tr("手机")].join(tr("、"));
         let clients = all_of(one.item.clients_shown(), clients);
         add(tr("客户端"), clients, String::new(), false);
+    }
+    // 内置的和插件库里那一份只有做什么是一样的
+    if plugin.is_some_and(|plugin| plugin.builtin) {
+        return all;
     }
     let needs = (plugin.map(Plugin::needs))
         .filter(|needs| !needs.is_empty())
@@ -1237,6 +1246,57 @@ mod tests {
         assert_eq!(ask.title, "移除插件源「acme/kuai-plugins」？");
         assert_eq!(ask.body, "从该源安装的 1 个插件继续可用，不再更新：k8s。");
         assert!(rows[0].ask.is_none() && rows[2].ask.is_none() && rows[2].bad);
+    }
+
+    #[test]
+    fn 随_kuai_提供的_列着_不给装_停用的给启用_版本写自己的() {
+        let shipped = |state| Plugin {
+            builtin: true,
+            version: "2.0.0".into(),
+            source: String::new(),
+            store: false,
+            run: Vec::new(),
+            ..plugin("github", state)
+        };
+        let mut one = listed("github", &["forge"]);
+        (one.item.needs, one.item.updated) = ("Node.js 18 以上".into(), "2026-12-25".into());
+        // 别处同名的不是它：装不了
+        let all = both(vec![one, other("github", &["forge"])]);
+        let intro = Intro {
+            changes: vec![Release::default()],
+            ..Intro::default()
+        };
+        for (state, act) in [
+            (State::Enabled, ("内置", "", "")),
+            (State::Disabled, ("启用", "enable", "")),
+        ] {
+            let plugins = having(vec![shipped(state)]);
+            let view = store_view(&all, &plugins, &[], &here(), "", "", "");
+            let row = &view.rows[0];
+            let shown = (
+                row.act.label.as_str(),
+                row.act.act.as_str(),
+                row.act.tone.as_str(),
+            );
+            assert_eq!((shown, row.version.as_str()), (act, "2.0.0"));
+            assert!(!row.act.primary);
+            let row = &view.rows[1];
+            assert_eq!(
+                (row.act.label.as_str(), row.act.act.as_str()),
+                ("无法安装", "")
+            );
+            // 介绍里：要 Node.js、什么时候更新的、更新记录都是插件库里那一份的
+            let seen = |source| {
+                intro_view("github", source, &all, &plugins, &[], &here(), Some(&intro)).unwrap()
+            };
+            let view = seen("");
+            assert_eq!(view.version, "2.0.0");
+            assert_eq!(view.act.act, act.1);
+            assert!(view.changes.is_empty());
+            let facts: Vec<&str> = view.facts.iter().map(|fact| fact.name.as_str()).collect();
+            assert_eq!(facts, ["系统", "客户端"]);
+            assert_eq!(seen(ACME).act.label, "无法安装");
+        }
     }
 
     #[test]

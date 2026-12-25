@@ -880,13 +880,13 @@ impl ForgeBook {
         self.lines(std::slice::from_ref(one)).pop()
     }
 
-    /// 读不到，去做点什么就能读到：左栏那一项画成要处理的。
+    /// 读不到，去做点什么就能读到：左栏那一项画成要处理的。没登录过平台的不催，点开才说。
     pub fn blocked(&self) -> bool {
-        (self.lists[0].trouble.as_ref()).is_some_and(|trouble| {
-            matches!(
-                trouble.why,
-                Why::Unset | Why::Plugin | Why::Token | Why::Expired
-            )
+        let list = &self.lists[0];
+        (list.trouble.as_ref()).is_some_and(|trouble| match trouble.why {
+            Why::Unset | Why::Plugin | Why::Expired => true,
+            Why::Token => list.read > 0,
+            Why::Failed | Why::Nowhere | Why::Plain | Why::Limited => false,
         })
     }
 }
@@ -911,7 +911,7 @@ pub fn tab_name(state: State) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::super::RequestKind;
+    use super::super::{ForgeFix, RequestKind};
     use super::*;
     use fr_core::hosting::{Def, FEATURES};
     use fr_core::offers::{Offer, What};
@@ -1421,6 +1421,26 @@ mod tests {
         assert_eq!(book.card("t", "").trouble, "x");
     }
 
+    /// 平台的插件人人都有：没登录过的左栏不标，点开写着；读到过、后来退出登录的才标。
+    #[test]
+    fn 没登录过平台的_左栏不标_点开写着() {
+        let token = json!({ "place": Place::default(), "requests": [],
+            "trouble": { "why": "token", "message": "x" } })
+        .to_string();
+        let mut book = super::tests::book();
+        let asks = book.asks(NOW);
+        book.got(asks[0].id, &token, NOW);
+        let notice = book.list(State::Open, "", CLOCK).notice.unwrap();
+        assert!(!book.blocked() && notice.fix == ForgeFix::Token);
+
+        let mut book = super::tests::book();
+        answer(&mut book, NOW, &[], &[]);
+        let later = NOW + 5 * MINUTE;
+        let asks = book.asks(later);
+        book.got(asks[0].id, &token, later);
+        assert!(book.blocked());
+    }
+
     #[test]
     fn 看着的提交_刚创建的() {
         let mut book = book();
@@ -1503,7 +1523,10 @@ mod tests {
         assert!(book.asks(NOW).is_empty());
         let list = book.list(State::Open, "", CLOCK);
         assert!(!list.loading);
-        assert_eq!(list.notice.unwrap().title, "未安装支持 GitHub 的插件");
+        assert_eq!(
+            list.notice.unwrap().title,
+            "支持 GitHub 的插件未安装或未启用"
+        );
         // 选过看它的：有别的能看就看别的
         remotes.extend(
             self::remotes("app")

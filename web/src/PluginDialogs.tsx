@@ -23,6 +23,9 @@ export function pluginRow(name: string): PluginRow | undefined {
 
 /** 打开插件 `name` 的一个对话框。 */
 export function pluginDialog(kind: Kind, name: string): void {
+  const asks = pluginRow(name)?.enable;
+  // 内置的不用确认
+  if (kind === "enable" && asks && !asks.confirm) return void enable(name, "");
   now.value = { kind, name };
 }
 
@@ -36,7 +39,7 @@ export function PluginDialogs() {
   const row = pluginRow(name);
   const close = () => (now.value = null);
   const key = `${kind} ${name}`;
-  if (kind === "enable" && row?.enable) return <EnableDialog key={key} name={name} ask={row.enable.confirm} onClose={close} />;
+  if (kind === "enable" && row?.enable?.confirm) return <EnableDialog key={key} name={name} ask={row.enable.confirm} onClose={close} />;
   if (kind === "settings" && row?.settings) return <SettingsDialog key={key} name={name} ask={row.settings} onClose={close} />;
   if (kind === "remove" && row?.remove) return <RemoveDialog key={key} name={name} ask={row.remove} onClose={close} />;
   if (kind === "copy") return <PluginCopyDialog key={key} name={name} onClose={close} />;

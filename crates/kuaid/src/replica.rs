@@ -682,6 +682,7 @@ pub struct Adopted {
 pub fn adopt(shared: &Shared, pick: &Pick) -> Result<Adopted> {
     let doubt = (shared.replica.config.lock(shared)).doubt_of(shared, &pick.key, &pick.seen)?;
     if doubt.groups.contains(&ledger::CODE)
+        && !homes::ships(shared, &pick.key)
         && let Some(offered) = &doubt.offered
     {
         let secrets = (shared.replica.config.lock(shared)).secrets_of(offered);

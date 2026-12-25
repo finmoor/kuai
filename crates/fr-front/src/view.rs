@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use fr_core::agent::{self, EditOp, Hunk};
 use fr_core::form::{self, Values};
 use fr_core::i18n::{tr, trc};
-use fr_core::offers;
+use fr_core::offers::{self, What};
 use fr_core::patchfile::unquote;
 use fr_core::plugins::{self, Plugins};
 use fr_core::tf;
@@ -29,6 +29,8 @@ pub struct ViewTab {
     pub name: String,
     /// SVG 的文字，单色，当遮罩上色；没有的是空的，画插件通用的图标
     pub icon: String,
+    /// 页面：放在标题栏上（手机上是首页的「插件」）；不放的从快速打开、插件的命令打开
+    pub bar: bool,
 }
 
 /// 主机 `machine` 上的插件给的 `kind`（`page`、`panel`、`secret`）：先照插件的名字、再照清单里的先后。
@@ -36,6 +38,7 @@ pub fn tabs(machine: &str, kind: &str) -> Vec<ViewTab> {
     let mut all: Vec<ViewTab> = (offers::of(machine, kind).into_iter())
         .map(|one| ViewTab {
             key: one.key(),
+            bar: matches!(one.what, What::Page { bar: true }),
             name: one.shown().to_string(),
             plugin: one.plugin,
             id: one.id,

@@ -106,6 +106,7 @@ fn with_hub(dir: &TempDir, name: &str, hub: &Hub) -> Arc<Shared> {
     plugins.load(root.clone());
     let url = hub.0.to_string_lossy();
     plugins.library.load_from(&root, &url, &|_| String::new());
+    plugins.look_again();
     shared
 }
 
@@ -322,6 +323,117 @@ fn 服务器上装的_电脑上取来等人启用() {
     let one = waiting(&laptop, &key("todo"));
     adopt(&laptop, &one).unwrap();
     assert!(found(&laptop, "todo").is_none());
+}
+
+/// `todo` 随 Kuai 提供，官方插件源里也有。
+const SHIPPED: &[fr_plugin::serve::Builtin] = &[fr_plugin::serve::Builtin {
+    manifest: r#"
+protocol = 4
+name = "todo"
+version = "2.0.0"
+
+[[command]]
+id = "add"
+name = "添加"
+where = ["session"]
+
+[[setting]]
+id = "list"
+label = "清单"
+
+[[setting]]
+id = "token"
+label = "令牌"
+kind = "secret"
+
+[[setting]]
+id = "dir"
+label = "目录"
+local = true
+"#,
+    icons: &[],
+    agent: || agent_claude::Claude::new(),
+    shelf: true,
+}];
+
+/// 主机 `name` 更新到 `todo` 随 Kuai 提供的一版。
+fn upgrade(dir: &TempDir, name: &str, hub: &Hub, old: Arc<Shared>) -> Arc<Shared> {
+    drop(old);
+    crate::native::ALSO.set(SHIPPED);
+    let new = with_hub(dir, name, hub);
+    crate::native::ALSO.set(&[]);
+    new.replica.changed();
+    new
+}
+
+#[test]
+fn 插件改成随_kuai_提供_没更新的主机照用装着的_设置接着同步() {
+    let dir = TempDir::new();
+    let hub = Hub::new(&dir, "official");
+    hub.shelve("todo", "1.0.0");
+    let (pc, server) = (with_hub(&dir, "pc", &hub), with_hub(&dir, "server", &hub));
+    install(&pc, "todo");
+    configure(
+        &pc,
+        "todo",
+        json!({ "list": "工作", "token": "t1", "dir": "D:/a" }),
+    );
+    follow(&pc, &server);
+    assert_eq!(seen(&server, "todo"), on("1.0.0"));
+
+    // 一台先更新：那一台上装着的不动，设置照样过去、过来
+    let pc = upgrade(&dir, "pc", &hub, pc);
+    let one = found(&pc, "todo").unwrap();
+    assert_eq!((one.builtin, one.version.as_str()), (true, "2.0.0"));
+    let mine = json!({ "list": "工作", "token": "t1", "dir": "D:/a" });
+    assert_eq!(settings(&pc, "todo"), mine);
+    sync(&pc, &server);
+    settled(&pc);
+    settled(&server);
+    assert_eq!(seen(&server, "todo"), on("1.0.0"));
+    let kept = json!({ "list": "生活", "token": "t2", "dir": "D:/a" });
+    configure(&pc, "todo", kept.clone());
+    sync(&pc, &server);
+    let theirs = json!({ "list": "生活", "token": "t2" });
+    assert_eq!(settings(&server, "todo"), theirs);
+    // 装着的更新了：这台没有要换的
+    hub.shelve("todo", "1.1.0");
+    update(&server, "todo");
+    enable(&server, "todo");
+    follow(&server, &pc);
+    assert_eq!(seen(&pc, "todo"), on("2.0.0"));
+    settled(&pc);
+    // 卸了：这台的设置留着，也不再给它装上
+    server.native.plugins().remove("todo", false).unwrap();
+    server.replica.changed();
+    sync(&server, &pc);
+    settled(&pc);
+    assert_eq!(settings(&pc, "todo"), kept);
+    sync(&pc, &server);
+    assert!(found(&server, "todo").is_none());
+    settled(&server);
+
+    // 都更新了：改了的过去，清掉的跟着清
+    let server = upgrade(&dir, "server", &hub, server);
+    configure(&server, "todo", json!({ "dir": "/srv" }));
+    configure(&pc, "todo", json!({ "list": "新的", "token": "t3" }));
+    sync(&pc, &server);
+    assert_eq!(
+        settings(&server, "todo"),
+        json!({ "list": "新的", "token": "t3", "dir": "/srv" })
+    );
+    settled(&server);
+    configure(&pc, "todo", json!({ "list": "", "token": "" }));
+    sync(&pc, &server);
+    assert_eq!(settings(&server, "todo"), json!({ "dir": "/srv" }));
+    settled(&server);
+    settled(&pc);
+    // 停用只管这一台
+    pc.native.plugins().disable("todo").unwrap();
+    pc.replica.changed();
+    sync(&pc, &server);
+    assert_eq!(seen(&server, "todo"), on("2.0.0"));
+    settled(&pc);
 }
 
 #[test]

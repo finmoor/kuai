@@ -387,7 +387,7 @@ impl Plugins {
         }
         let said = match forge.plugin.as_str() {
             "" if forge.id == hosting::OTHER => tr("此平台仅支持打开网页").to_string(),
-            "" => tf!("未安装支持 {name} 的插件", name = forge.label()),
+            "" => tf!("支持 {name} 的插件未安装或未启用", name = forge.label()),
             name => tf!("插件「{name}」不支持此操作", name),
         };
         Some(trouble(Why::Plain, said))

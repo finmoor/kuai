@@ -4,7 +4,7 @@
 use std::sync::Condvar;
 
 use anyhow::Result;
-use fr_core::ledger::{self, Fields, HIDDEN, Item, Ledger, Secret, VALUE};
+use fr_core::ledger::{self, Fields, HIDDEN, Item, Kind, Ledger, Secret, VALUE};
 use serde_json::Value;
 
 use super::super::installed::{Code, Noted};
@@ -223,7 +223,11 @@ impl Plugins {
                 since: Some(at),
             });
         }
+        let mut names: BTreeSet<String> = (self.builtin.iter())
+            .map(|one| one.manifest.name.clone())
+            .collect();
         for one in noted {
+            names.insert(one.name.clone());
             let key = ledger::key(ledger::PLUGIN, &one.name);
             if one.own || !(is_git(&one.code.source) || self.library.official(&one.code.source)) {
                 home.aside.apart.insert(key);
@@ -249,7 +253,56 @@ impl Plugins {
                 since: Some(at),
             });
         }
+        for (key, row) in &ledger.rows {
+            // 别的主机的 Kuai 带着、这台没有的：等这台也更新
+            let plugin = Kind::of(key).is_some_and(|kind| kind.id == ledger::PLUGIN);
+            if plugin && is_plain(&row.fields) && !names.contains(ledger::id_of(key)) {
+                home.aside.apart.insert(key.clone());
+            }
+        }
+        for known in self.known().iter().filter(|known| known.shipped()) {
+            let key = ledger::key(ledger::PLUGIN, &known.manifest.name);
+            let row = ledger.rows.get(&key).map(|row| code_of(&row.fields));
+            // 账上是别处来的同名的：这台装不了，各用各的
+            if row.as_ref().is_some_and(|code| !ships(code)) {
+                home.aside.apart.insert(key);
+                continue;
+            }
+            // 别处卸了从插件源装的那一份：这台填着的设置重新算这台加的
+            let used = ledger.used(&key);
+            if let Some((fields, hidden)) = self.shipped_fields(known, &chest, used, row.is_some())
+            {
+                home.keep(hidden.into_values());
+                home.items.push(Item {
+                    key,
+                    fields,
+                    since: None,
+                });
+            }
+        }
         Ok(home)
+    }
+
+    /// 随 Kuai 提供的 `known` 写成账上的样子：各台都有，只同步设置，没填的不上账。`echo`：`used` 里写着从官方
+    /// 插件源装的是哪一份的（别的主机还没更新 Kuai，或者这台更新以前装的）照它写，不算这台改了。
+    fn shipped_fields(
+        &self,
+        known: &Known,
+        chest: &Chest,
+        used: Option<&Fields>,
+        echo: bool,
+    ) -> Option<(Fields, BTreeMap<String, Secret>)> {
+        let code = used.filter(|_| echo).map(code_of).filter(ships);
+        let mut fields = fields_of(&code.unwrap_or_default());
+        let mut hidden = BTreeMap::new();
+        self.setting_fields(
+            &known.manifest.name,
+            &known.owner,
+            (&mut fields, &mut hidden),
+            chest,
+            used,
+        );
+        (!fields.is_empty()).then_some((fields, hidden))
     }
 
     /// 装着的 `one` 写成账上的样子（`code` 是确认过的那一份），和用到的密码。`used` 是账上记的在用的：读不到的
@@ -268,16 +321,35 @@ impl Plugins {
         {
             hidden.insert(SOURCE_LOGIN.to_string(), login);
         }
-        let known = self.find(&one.name);
+        self.setting_fields(
+            &one.name,
+            &one.owner,
+            (&mut fields, &mut hidden),
+            chest,
+            used,
+        );
+        (fields, hidden)
+    }
+
+    /// 插件 `name` 的设置写进 `fields`，密码记进 `hidden`（里面有的一起写进 `fields`）。
+    fn setting_fields(
+        &self,
+        name: &str,
+        owner: &Owner,
+        (fields, hidden): (&mut Fields, &mut BTreeMap<String, Secret>),
+        chest: &Chest,
+        used: Option<&Fields>,
+    ) {
+        let known = self.find(name);
         if let Some(known) = &known {
-            let kept = self.settings.locked().get().get(&one.name).cloned();
+            let kept = self.settings.locked().get().get(name).cloned();
             let mut values = kept.unwrap_or_default();
             values.retain(|cell, _| !is_local(known, cell));
-            homes::give(&mut fields, &values);
-            hidden.extend(chest.of(&one.owner, SETTING));
+            homes::give(fields, &values);
+            hidden.extend(chest.of(owner, SETTING));
             hidden.retain(|cell, _| !is_local(known, cell));
         }
-        homes::hide(&mut fields, &hidden);
+        homes::hide(fields, hidden);
         for (field, value) in used.into_iter().flatten() {
             let Some(cell) = cell_of(field) else {
                 continue;
@@ -289,11 +361,14 @@ impl Plugins {
                 fields.entry(field.clone()).or_insert_with(|| value.clone());
             }
         }
-        (fields, hidden)
     }
 
     /// `name` 在用的，照 [`Self::read_plugins`] 再读一遍。
     fn plugin_now(&self, name: &str, used: Option<&Fields>) -> Result<Option<Fields>, Held> {
+        if let Some(known) = self.find(name).filter(|known| known.shipped()) {
+            let now = self.shipped_fields(&known, &self.chest(), used, true);
+            return Ok(now.map(|(fields, _)| fields));
+        }
         let noted = self.store.noted().map_err(Held::Failed)?;
         let one = noted.iter().find(|one| one.name == name);
         Ok(one.and_then(|one| {
@@ -368,17 +443,30 @@ impl Plugins {
             return Err(Held::Moved);
         }
         let using = !(self.opens.using(name, self.instance(name))).is_empty();
-        let Some(to) = &step.to else {
-            if using {
+        let shipped = self.ships(name);
+        let empty = Fields::new();
+        let to = match &step.to {
+            Some(to) => to,
+            // 别处卸的是从插件源装的那一份，不管这台填着的
+            None if shipped && step.from.as_ref().is_some_and(|from| !is_plain(from)) => {
+                return Err(Held::Moved);
+            }
+            None if shipped => &empty,
+            None if using => {
                 return Err(Held::Failed(tr("插件正在使用，稍后卸载").to_string()));
             }
-            self.take_out(name, false).map_err(Held::Failed)?;
-            return Ok(None);
+            None => {
+                self.take_out(name, false).map_err(Held::Failed)?;
+                return Ok(None);
+            }
         };
         let wait = || Held::Failed(tr("插件正在使用，稍后更新").to_string());
         let from = step.from.as_ref().map(code_of);
         let code = code_of(to);
-        if from.as_ref() != Some(&code) {
+        if shipped && !ships(&code) {
+            return Err(Held::Failed(taken_name(name)));
+        }
+        if !shipped && from.as_ref() != Some(&code) {
             if from.as_ref().is_some_and(|from| from.alike(&code)) {
                 let code = self.here(code);
                 self.store.restate(name, &code).map_err(Held::Failed)?;
@@ -389,7 +477,7 @@ impl Plugins {
                     return Err(wait());
                 }
                 let staged = self.fetches.claim(name, wanted.clone())?;
-                let taken = |name: &str| self.is_builtin(name);
+                let taken = |name: &str| self.reserved(name);
                 let done = self.halted(name, || {
                     self.store.settle(name, staged, &wanted.code, &taken)
                 });
@@ -420,13 +508,15 @@ impl Plugins {
         if !valid_name(name) || !is_git(&code.source) || !split_login(&code.source).1.is_empty() {
             return Err(tr("插件的来源无效").to_string());
         }
-        match self.is_builtin(name) {
-            true => Err(tf!(
-                "插件「{name}」与随 Kuai 提供的插件同名，无法安装",
-                name
-            )),
+        match self.reserved(name) {
+            true => Err(taken_name(name)),
             false => Ok(()),
         }
+    }
+
+    /// 现在的 `name` 是随 Kuai 提供的，官方插件源里也有：别处说的来源不用管，只换设置。
+    pub fn ships(&self, name: &str) -> bool {
+        self.find(name).is_some_and(|known| known.shipped())
     }
 
     /// 要取的：从插件源装的用那个源的登录，单独装的用它自己带着的。
@@ -477,7 +567,7 @@ impl Plugins {
         let wanted = self.wanted(code, offered, secrets);
         let staged = (self.fetch(name, &wanted)).map_err(|miss| miss.text().to_string())?;
         let _changing = self.changing.locked();
-        let taken = |name: &str| self.is_builtin(name);
+        let taken = |name: &str| self.reserved(name);
         let done = self.halted(name, || self.store.put(name, staged, &wanted.code, &taken));
         self.retry(name);
         self.refresh();
@@ -504,7 +594,7 @@ impl Plugins {
             })
         };
         self.rehide(name, SETTING, (from, to), secrets, save)?;
-        if code_of(to).path.is_empty() {
+        if !known.builtin() && code_of(to).path.is_empty() {
             let login = homes::secrets(to, secrets).remove(SOURCE_LOGIN);
             let login = login.unwrap_or_default().value;
             self.safe.set(&known.owner, LOGIN, &login)?;
@@ -575,6 +665,20 @@ impl Plugins {
             Held::from(err)
         })
     }
+}
+
+/// 账上的这一份装的就是随 Kuai 提供的那个：没写来源的，从官方插件源装的。
+fn ships(code: &Code) -> bool {
+    code.source.is_empty() || key(&code.source) == key(shelves::OFFICIAL)
+}
+
+/// 只有设置，没写从哪装的。
+fn is_plain(fields: &Fields) -> bool {
+    code_of(fields) == Code::default()
+}
+
+fn taken_name(name: &str) -> String {
+    tf!("插件「{name}」与随 Kuai 提供的插件同名，无法安装", name)
 }
 
 fn absent(name: &str) -> String {

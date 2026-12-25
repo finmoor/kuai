@@ -5382,7 +5382,7 @@
   "仓库没有远程": "The repository has no remotes",
   "已有打开的合并请求：{id} {url}": "A merge request is already open: {id} {url}",
   "插件「{name}」不支持此操作": "Plugin \"{name}\" does not support this",
-  "未安装支持 {name} 的插件": "No plugin installed for {name}",
+  "支持 {name} 的插件未安装或未启用": "The plugin for {name} is not installed or not enabled",
   "未找到提交 {id}": "Commit {id} not found",
   "未指定 {host} 使用的托管平台": "No hosting platform chosen for {host}",
   "未设置 {host}": "{host} has no settings",
@@ -5807,7 +5807,6 @@
   "添加托管平台": "Add hosting platform",
   "编辑 {host}": "Edit {host}",
   "例如 git.example.com": "e.g. git.example.com",
-  "安装后可查看{request}和检查。": "Install it to view {request}s and checks.",
   "正在生成提交说明": "Generating a commit message",
   "生成提交说明": "Generate commit message",
   "生成提交说明（{using}）": "Generate commit message ({using})",
@@ -6148,5 +6147,9 @@
   "未保存密码": "No saved password",
   "保存的密码仅可在 Kuai 的界面中查看": "Saved passwords can only be viewed in the Kuai app",
   "复制失败：{err}": "Failed to copy: {err}",
-  "仅子任务在运行，请切换到终端停止": "Only subtasks are running. Switch to the terminal to stop them"
+  "仅子任务在运行，请切换到终端停止": "Only subtasks are running. Switch to the terminal to stop them",
+  "插件「{name}」随 Kuai 提供，不能卸载": "Plugin “{name}” comes with Kuai and cannot be uninstalled",
+  "Kuai 依赖插件「{name}」，不能停用": "Kuai depends on plugin “{name}”, so it cannot be disabled",
+  "插件「{name}」随 Kuai 提供，无需安装": "Plugin “{name}” comes with Kuai and does not need to be installed",
+  "插件「{name}」随 Kuai 提供，随 Kuai 更新": "Plugin “{name}” comes with Kuai and is updated with it"
 }

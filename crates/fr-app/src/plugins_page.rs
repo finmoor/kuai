@@ -456,7 +456,7 @@ impl PluginsPage {
                             .flex_none()
                             .max_w_full()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .when(!row.builtin, |name| {
+                            .when(row.intro, |name| {
                                 name.cursor_pointer().hover(|s| s.underline()).on_click(
                                     cx.listener(move |this, _, _, cx| {
                                         this.open_intro(&open, "", cx)

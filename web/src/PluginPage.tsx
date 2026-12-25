@@ -33,7 +33,7 @@ function openPage(key: string): void {
 export function usePages(): ViewTab[] {
   void tick.value;
   void link.value;
-  return can("plugins") ? viewTabs("page") : [];
+  return can("plugins") ? viewTabs("page").filter((tab) => tab.bar) : [];
 }
 
 async function tabMenu(event: MouseEvent, tab: ViewTab): Promise<void> {

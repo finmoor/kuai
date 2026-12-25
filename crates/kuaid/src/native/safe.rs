@@ -225,6 +225,20 @@ impl Safe {
         Ok(())
     }
 
+    /// `from` 存着的也记到 `to` 名下；`to` 已经有的不动。
+    pub fn share(&self, from: &Owner, to: &Owner) -> Result<()> {
+        let all = self.all().all;
+        let start = from.key("");
+        let own = |(name, _): &(&String, &Secret)| name.starts_with(&start);
+        for (name, secret) in all.range(start.clone()..).take_while(own) {
+            let id = &name[start.len()..];
+            if !all.contains_key(&to.key(id)) {
+                self.bind(to, id, &secret.value, &secret.binding)?;
+            }
+        }
+        Ok(())
+    }
+
     /// 空的是删掉。
     pub fn set(&self, owner: &Owner, id: &str, secret: &str) -> Result<()> {
         self.bind(owner, id, secret, "")

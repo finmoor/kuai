@@ -21,6 +21,7 @@ name = "待办"
 name_en = "To-do"          # 界面是英文时用；不写用 name
 icon = "icon.svg"
 # name_from = "name"       # 名字让用户起：用这个设置里填的，没填用 name。那个设置要是 text
+# bar = false              # 不放在标题栏：从快速打开、插件自己的命令（回 open）打开
 ```
 
 标题栏里先照插件的名字、再照清单里的先后排。

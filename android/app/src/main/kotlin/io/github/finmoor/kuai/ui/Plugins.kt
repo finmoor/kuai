@@ -462,9 +462,9 @@ private fun Installed(list: PluginList?, live: Boolean, acts: PluginActs, scroll
 @Composable
 private fun PluginCard(line: PluginLine, on: Boolean, acts: PluginActs, onOpen: () -> Unit, onMore: () -> Unit) {
     // 内置的多半没有能点的：「更多」放在旁边，不另占一排
-    val bare = line.builtin && line.settings == null
+    val bare = line.builtin && line.settings == null && !line.disable && line.enable == null
     Row(verticalAlignment = Alignment.CenterVertically) {
-        CardText(line, Modifier.weight(1f).then(if (line.builtin) Modifier else Modifier.clickable(onClick = onOpen)))
+        CardText(line, Modifier.weight(1f).then(if (line.intro) Modifier.clickable(onClick = onOpen) else Modifier))
         if (bare) MoreDots(on, onMore)
     }
     if (bare) return
@@ -483,7 +483,7 @@ private fun PluginCard(line: PluginLine, on: Boolean, acts: PluginActs, onOpen: 
     }
     FlowRow(Modifier.fillMaxWidth().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.End, verticalArrangement = Arrangement.Center) {
         line.enable?.let { ask ->
-            TextButton(onClick = { acts.enabling = line }, enabled = on) {
+            TextButton(onClick = { acts.turnOn(line) }, enabled = on) {
                 Text(ask.label, color = p.accText, fontWeight = if (ask.primary) FontWeight.SemiBold else null)
             }
         }

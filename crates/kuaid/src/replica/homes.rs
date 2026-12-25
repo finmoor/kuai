@@ -205,6 +205,12 @@ pub fn fetch(
     Ok(name.to_string())
 }
 
+/// `key` 是随 Kuai 提供的插件：没有代码要取。
+pub fn ships(shared: &Shared, key: &str) -> bool {
+    Kind::of(key).is_some_and(|kind| kind.id == ledger::PLUGIN)
+        && shared.native.plugins().ships(ledger::id_of(key))
+}
+
 /// `key` 没换上的马上再换。
 pub fn retry(shared: &Shared, key: &str) {
     if Kind::of(key).is_some_and(|kind| kind.id == ledger::PLUGIN) {

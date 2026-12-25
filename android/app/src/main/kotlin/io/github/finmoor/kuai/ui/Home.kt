@@ -605,7 +605,7 @@ fun App(app: Kuai) {
                         )
                     }
                 },
-                pages = places[host.id]?.pages.orEmpty(),
+                pages = places[host.id]?.pages.orEmpty().filter { it.bar },
                 onPage = {
                     pageFrom = null
                     pluginHost = host.id

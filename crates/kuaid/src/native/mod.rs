@@ -59,6 +59,8 @@ use fr_plugin::proto::{
 
 pub use installed::{MANIFEST, read_manifest, several};
 pub use library::CHANGES;
+#[cfg(test)]
+pub use plugins::ALSO;
 use plugins::{BEAT, Plugins};
 pub use plugins::{hosted_item, hosted_programs, provides, serve, set_machine};
 use running::Running;

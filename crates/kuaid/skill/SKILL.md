@@ -1,6 +1,6 @@
 ---
 name: kuai
-description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出、查看、新建、输入、结束终端和对话会话，读取其他终端的输出，新建 Claude Code、Codex、OpenCode 对话会话派活并等待回复，在用户看得见的终端中运行耗时的命令并等它结束；管理定时任务、归档、仓库和工作区、预设、主机和 SSH 主机、端口转发、发送到终端的文件、代理、插件、通知渠道、网页访问；查看、创建合并请求，把 Word、Excel 等文件转成文字；查看订阅额度和可用的模型；经 --host 在其他主机上做这些。在 Kuai 打开的终端或对话会话中（环境变量有 KUAI_TERM），或用户提到 Kuai、其他终端或会话、派活给其他 AI、定时任务、合并请求、端口转发、插件、额度时使用。
+description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出、查看、新建、输入、结束终端和对话会话，读取其他终端的输出，新建 Claude Code、Codex、OpenCode、Antigravity 对话会话派活并等待回复，在用户看得见的终端中运行耗时的命令并等它结束；管理定时任务、归档、仓库和工作区、预设、主机和 SSH 主机、端口转发、发送到终端的文件、代理、插件、通知渠道、网页访问；查看、创建合并请求，把 Word、Excel 等文件转成文字；查看订阅额度和可用的模型；经 --host 在其他主机上做这些。在 Kuai 打开的终端或对话会话中（环境变量有 KUAI_TERM），或用户提到 Kuai、其他终端或会话、派活给其他 AI、定时任务、合并请求、端口转发、插件、额度时使用。
 ---
 
 # kuai
@@ -30,7 +30,7 @@ description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出�
 
 ## 会话
 
-会话都是终端，分普通终端（`terminal`）、SSH 连接（`ssh`）。终端里的 Claude Code、Codex、OpenCode 和插件支持的程序，Kuai 认出它的对话后算对话（`--kind chat`，JSON 里带 `talk`）：`send`、`capture` 按对话收发，加 `--enter`、`--area` 等终端选项时按终端画面。
+会话都是终端，分普通终端（`terminal`）、SSH 连接（`ssh`）。终端里的 Claude Code、Codex、OpenCode、Antigravity CLI 和插件支持的程序，Kuai 认出它的对话后算对话（`--kind chat`，JSON 里带 `talk`）：`send`、`capture` 按对话收发，加 `--enter`、`--area` 等终端选项时按终端画面。
 
 ```sh
 kuai session list --json        # --kind terminal|ssh|chat，--repo <仓库>
@@ -78,9 +78,9 @@ kuai session new --chat codex --cwd <目录> --name <名称> '<任务说明>' --
 kuai session send <对话> '<追问>' --wait
 ```
 
-- `--chat` 接能开对话的程序（`claude`、`codex`、`opencode`，插件支持的写 `插件名/编号`）或运行它们的预设名称；其他程序开成终端（`kuai session new --preset <预设>`）。
+- `--chat` 接能开对话的程序（`claude`、`codex`、`opencode`、`agy`，插件支持的写 `插件名/编号`）或运行它们的预设名称；其他程序开成终端（`kuai session new --preset <预设>`）。
 - `--wait` 只输出这句话所在那一轮里它之后的内容（`--json` 时每行一条，同样只含这一轮）；排在前面的话、别人插的话的回复不算。`--timeout` 从发出消息算起。
-- `--model`、`--effort` 指定模型、思考深度，`--tier` 指定速度档，`--mode` 指定权限模式：`supervised` 每次询问、`edits` 自动接受修改、`plan` 规划（只读）、`auto` 自动、`full` 完全访问；默认 Claude 为 `full`（root 上为 `auto`），Codex 为 `auto`，OpenCode 为 `edits`，预设的命令里写了的照它。此主机可用的：`kuai models <程序或预设>`。`--chat` 和 `models` 先按预设找，再按程序名。
+- `--model`、`--effort` 指定模型、思考深度，`--tier` 指定速度档，`--mode` 指定权限模式：`supervised` 每次询问、`edits` 自动接受修改、`plan` 规划（只读）、`auto` 自动、`full` 完全访问；默认 Claude 为 `full`（root 上为 `auto`），Codex 为 `auto`，OpenCode 为 `edits`，其他照程序自己的设置；预设的命令里写了的照它。此主机可用的：`kuai models <程序或预设>`。`--chat` 和 `models` 先按预设找，再按程序名。
 - 任务说明中写明能否修改文件、修改范围；只要结论的用 `--mode plan`（Codex 没有，在任务说明中写明不得修改）。
 - 耗时长的不加 `--wait`（或加 `--timeout`），之后看 `kuai session show <对话> --json` 的 `talk.status`，`idle` 后 `kuai session capture <对话> -n 20` 取回复。
 - 停止这一轮：`kuai session cancel <对话>`。
@@ -162,7 +162,7 @@ kuai preset default [<预设> | --none]
 
 ## 合并请求
 
-各托管平台由插件提供（`github`、`gitlab` 等）；报告未安装时告诉用户。GitHub 等平台的 PR 也叫合并请求。
+GitHub、GitLab 随 Kuai 提供，其他托管平台由插件提供；报告未安装、未启用时告诉用户。GitHub 等平台的 PR 也叫合并请求。
 
 ```sh
 kuai forge requests [--repo <仓库>] [--branch <分支>] [--state open|merged|closed|all] --json   # 默认当前目录的仓库、未合并的
@@ -186,7 +186,7 @@ kuai host forward <主机> <端口> [--listen <端口>]           # 将主机上
 
 - 加 `--host <主机>` 在那台主机上执行，例如 `kuai --host dev session list`；名单中 A 名下的 B 写作 `A>B`。命令的路径参数（相对路径和 `~`）从那台主机的主目录算；`--from <JSON 文件>`、`ssh import <来源> <文件>`、`ssh export <文件>`、`ssh key import <文件>`、`api --input`/`--output` 读写的是运行 kuai 的这台电脑上的文件。`daemon upgrade` 不支持 `--host`。不能和 `--current` 同用。
 - 主机的选项：`--jump`（跳板机）、`--identity-file`、`--forward-agent yes|no`、`--password-auth yes|no`、`--start-dir`、`--auto-connect yes|no`、`--enabled yes|no`、`--from <JSON 文件>`。
-- 不经 SSH 的（容器、WSL 等，由插件提供）：`kuai host add <名称> --reach docker-reach/docker --with container=web`，可用的见 `kuai plugin reaches`。
+- 不经 SSH 的（WSL 随 Kuai 提供，容器等由插件提供）：`kuai host add <名称> --reach docker-reach/docker --with container=web`，可用的见 `kuai plugin reaches`。
 - `host forward` 在执行命令的主机上监听（带 `--host` 时是那台，输出里写明）；不会自行结束，须在后台运行并加超时，用完结束它。
 
 ## SSH
@@ -251,7 +251,7 @@ kuai drop delete <名称>… --yes
 
 ## 插件
 
-插件为 Kuai 增加功能：支持更多 AI 程序、预览文件、连接方式、运行环境、任务步骤、通知渠道、菜单命令、页面等，装在各台主机上。
+插件为 Kuai 增加功能：支持更多 AI 程序、预览文件、连接方式、运行环境、任务步骤、通知渠道、菜单命令、页面等，装在各台主机上。随 Kuai 提供的几个（`plugin list` 中标为内置）不用安装，不能卸载。
 
 ```sh
 kuai plugin list | show <插件>                       # 装着的，各提供什么

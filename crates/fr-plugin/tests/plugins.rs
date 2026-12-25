@@ -31,19 +31,31 @@ fn dirs(group: &str) -> Vec<PathBuf> {
     dirs
 }
 
+/// 编进 kuaid 的几个插件的清单：一个包里可以有几份。
+fn shipped() -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    for dir in dirs("builtin") {
+        let files = std::fs::read_dir(&dir).unwrap();
+        all.extend(files.map(|entry| entry.unwrap().path()).filter(|path| {
+            path.extension().is_some_and(|ext| ext == "toml") && !path.ends_with("Cargo.toml")
+        }));
+    }
+    all.sort();
+    assert!(!all.is_empty());
+    all
+}
+
 #[test]
 fn 每份清单都读得进_没有写错的键() {
-    let template = plugins().join("sdk/template");
-    for dir in (dirs("builtin").into_iter().chain(dirs(OFFICIAL))).chain([template]) {
-        let text = read(&dir.join("plugin.toml"));
-        let manifest = Manifest::parse(&text).unwrap_or_else(|err| panic!("{dir:?}：{err}"));
-        assert_eq!(Manifest::unread(&text), Vec::<String>::new(), "{dir:?}");
-        // 另装的由 kuaid 照 `run` 起（只声明的用不着起），编进来的没有
-        assert_eq!(
-            manifest.runnable(),
-            !dir.starts_with(plugins().join("builtin")),
-            "{dir:?}"
-        );
+    let official = dirs(OFFICIAL).into_iter();
+    let official = official.chain([plugins().join("sdk/template")]);
+    let official = official.map(|dir| (dir.join("plugin.toml"), true));
+    // 另装的由 kuaid 照 `run` 起（只声明的用不着起），编进来的没有
+    for (file, runs) in official.chain(shipped().into_iter().map(|file| (file, false))) {
+        let text = read(&file);
+        let manifest = Manifest::parse(&text).unwrap_or_else(|err| panic!("{file:?}：{err}"));
+        assert_eq!(Manifest::unread(&text), Vec::<String>::new(), "{file:?}");
+        assert_eq!(manifest.runnable(), runs, "{file:?}");
     }
 }
 

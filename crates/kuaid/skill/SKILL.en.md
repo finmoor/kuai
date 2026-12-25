@@ -1,6 +1,6 @@
 ---
 name: kuai
-description: "Use the kuai command to control the Kuai daemon on this host: list, inspect, create, send input to, and close terminal and chat sessions; read output from other terminals; create Claude Code, Codex, and OpenCode chat sessions to delegate tasks and wait for replies; run long-running commands in a terminal the user can see and wait for them to finish; manage scheduled tasks, archives, repositories, workspaces, presets, hosts, port forwarding, plugins, and notifications; view and create merge requests; convert Word and Excel files to text; check quotas and models. Use --host for other hosts. Use this skill in a session opened by Kuai (KUAI_TERM is set), or when the user mentions Kuai, other terminals or sessions, delegating to other AIs, scheduled tasks, merge requests, port forwarding, plugins, or quotas."
+description: "Use the kuai command to control the Kuai daemon on this host: list, inspect, create, send input to, and close terminal and chat sessions; read output from other terminals; create Claude Code, Codex, OpenCode, and Antigravity chat sessions to delegate tasks and wait for replies; run long-running commands in a terminal the user can see and wait for them to finish; manage scheduled tasks, archives, repositories, workspaces, presets, hosts, port forwarding, plugins, and notifications; view and create merge requests; convert Word and Excel files to text; check quotas and models. Use --host for other hosts. Use this skill in a session opened by Kuai (KUAI_TERM is set), or when the user mentions Kuai, other terminals or sessions, delegating to other AIs, scheduled tasks, merge requests, port forwarding, plugins, or quotas."
 ---
 
 # kuai
@@ -30,7 +30,7 @@ description: "Use the kuai command to control the Kuai daemon on this host: list
 
 ## Sessions
 
-Every session is a terminal: either a regular terminal (`terminal`) or an SSH connection (`ssh`). Once Kuai recognizes the conversation of Claude Code, Codex, OpenCode, or a program supported by a plugin running in a terminal, the session counts as a chat (`--kind chat`; its JSON has `talk`): `send` and `capture` work on the conversation, or on the terminal screen when you add terminal options such as `--enter` or `--area`.
+Every session is a terminal: either a regular terminal (`terminal`) or an SSH connection (`ssh`). Once Kuai recognizes the conversation of Claude Code, Codex, OpenCode, Antigravity CLI, or a program supported by a plugin running in a terminal, the session counts as a chat (`--kind chat`; its JSON has `talk`): `send` and `capture` work on the conversation, or on the terminal screen when you add terminal options such as `--enter` or `--area`.
 
 ```sh
 kuai session list --json        # --kind terminal|ssh|chat, --repo <repo>
@@ -78,9 +78,9 @@ kuai session new --chat codex --cwd <dir> --name <name> '<task-description>' --w
 kuai session send <chat> '<follow-up>' --wait
 ```
 
-- `--chat` accepts a program that supports chat (`claude`, `codex`, `opencode`, or `plugin-name/id` for one supported by a plugin) or the name of a preset that runs one. Open other programs in a terminal (`kuai session new --preset <preset>`).
+- `--chat` accepts a program that supports chat (`claude`, `codex`, `opencode`, `agy`, or `plugin-name/id` for one supported by a plugin) or the name of a preset that runs one. Open other programs in a terminal (`kuai session new --preset <preset>`).
 - `--wait` prints only what follows your message in the turn that contains it (with `--json`, one item per line, limited to that turn); replies to earlier queued messages or to messages from others are excluded. `--timeout` counts from sending the message.
-- Set the model with `--model`, reasoning effort with `--effort`, speed tier with `--tier`, and permission mode with `--mode`: `supervised` asks every time, `edits` auto-accepts edits, `plan` is read-only planning, `auto` is automatic, and `full` grants full access. Defaults: `full` for Claude (`auto` as root), `auto` for Codex, `edits` for OpenCode; a mode set in the preset's command takes precedence. Check what is available on this host with `kuai models <program-or-preset>`. `--chat` and `models` look up presets first, then program names.
+- Set the model with `--model`, reasoning effort with `--effort`, speed tier with `--tier`, and permission mode with `--mode`: `supervised` asks every time, `edits` auto-accepts edits, `plan` is read-only planning, `auto` is automatic, and `full` grants full access. Defaults: `full` for Claude (`auto` as root), `auto` for Codex, `edits` for OpenCode, and the program's own setting for others; a mode set in the preset's command takes precedence. Check what is available on this host with `kuai models <program-or-preset>`. `--chat` and `models` look up presets first, then program names.
 - State in the task description whether file changes are allowed and what may be changed. Use `--mode plan` if you only need findings (Codex has no plan mode; say in the task description that no changes are allowed).
 - For long tasks, omit `--wait` (or add `--timeout`). Later, check `talk.status` in `kuai session show <chat> --json`. Once it is `idle`, retrieve the reply with `kuai session capture <chat> -n 20`.
 - Stop the current turn: `kuai session cancel <chat>`.
@@ -162,7 +162,7 @@ A preset defines the command to run when creating a terminal: `--name`, `--comma
 
 ## Merge Requests
 
-Each hosting platform is supported by a plugin (`github`, `gitlab`, etc.); if one is reported missing, tell the user. Pull requests on GitHub are merge requests here.
+Support for GitHub and GitLab comes with Kuai; other hosting platforms need a plugin. If one is reported as not installed or not enabled, tell the user. Pull requests on GitHub are merge requests here.
 
 ```sh
 kuai forge requests [--repo <repo>] [--branch <branch>] [--state open|merged|closed|all] --json   # Open ones in the repository of the current directory by default
@@ -186,7 +186,7 @@ kuai host forward <host> <port> [--listen <port>]             # Forward a port o
 
 - Add `--host <host>` to run a command on that host, for example `kuai --host dev session list`. Refer to B under A in the list as `A>B`. Path arguments (relative paths and `~`) are resolved against that host's home directory; `--from <json-file>`, `ssh import <source> <file>`, `ssh export <file>`, `ssh key import <file>`, and `api --input`/`--output` read and write files on the computer running kuai. `daemon upgrade` does not support `--host`. Do not combine `--host` with `--current`.
 - Host options: `--jump` (jump host), `--identity-file`, `--forward-agent yes|no`, `--password-auth yes|no`, `--start-dir`, `--auto-connect yes|no`, `--enabled yes|no`, `--from <json-file>`.
-- Hosts reached without SSH (containers, WSL, etc., provided by plugins): `kuai host add <name> --reach docker-reach/docker --with container=web`; see `kuai plugin reaches`.
+- Hosts reached without SSH (WSL comes with Kuai; containers and others are provided by plugins): `kuai host add <name> --reach docker-reach/docker --with container=web`; see `kuai plugin reaches`.
 - `host forward` listens on the host running the command (with `--host`, that host, as the output says). It does not exit on its own. Run it in the background with a timeout and stop it when done.
 
 ## SSH
@@ -251,7 +251,7 @@ Check `drop list` first when the user says “the image I just sent” or “the
 
 ## Plugins
 
-Plugins add features to Kuai: more AI programs, file previews, connection types, run environments, task steps, notification channels, menu commands, pages, and so on. They are installed on each host.
+Plugins add features to Kuai: more AI programs, file previews, connection types, run environments, task steps, notification channels, menu commands, pages, and so on. They are installed on each host. Those that come with Kuai (marked built-in in `plugin list`) need no installation and cannot be removed.
 
 ```sh
 kuai plugin list | show <plugin>                    # Installed plugins and what each provides
