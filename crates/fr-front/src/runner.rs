@@ -290,7 +290,7 @@ impl Runners {
         }
         (self.kinds.get(key).map(|kind| kind.name.clone()))
             .or_else(|| offers::name_of(&self.machine, "runner", key))
-            .unwrap_or_else(|| key.split('/').next_back().unwrap_or(key).to_string())
+            .unwrap_or_else(|| key.to_string())
     }
 
     /// 是哪一个：插件包好以后给的那句；还没包过的写必填的几样。
@@ -617,7 +617,10 @@ mod tests {
         let gone = picked("old-box/vm", "x");
         let one = all.look(None, Some(&gone), &CLAUDE, "", false);
         assert!(one.shown && one.gone);
-        assert_eq!((one.name.as_str(), one.plugin.as_str()), ("vm", "old-box"));
+        assert_eq!(
+            (one.name.as_str(), one.plugin.as_str()),
+            ("old-box/vm", "old-box")
+        );
         assert_eq!(one.choices.len(), 4);
         assert!(one.choices[3].gone);
         let kept = Filling::from(&gone);
@@ -630,7 +633,7 @@ mod tests {
         let mark = all.mark(Some(&ran)).unwrap();
         assert_eq!(
             (mark.label.as_str(), mark.tip.as_str()),
-            ("x:1", "vm · x:1")
+            ("x:1", "old-box/vm · x:1")
         );
         assert_eq!(all.mark(Some(&Picked::none())), None);
         assert_eq!(all.mark(None), None);

@@ -7,6 +7,9 @@ const { after } = require("node:test");
 
 const HELLO = { protocol: 4, kuaid: "0.0.0", os: { win32: "windows", darwin: "macos" }[process.platform] ?? "linux" };
 
+/** 等它发来一条，最多等多久（毫秒）。 */
+const WAIT = 60_000;
+
 /** 还开着的。哪一条测试没过时来不及叫它退出，留着的话测试一直不结束。 */
 const open = new Set();
 after(() => open.forEach((child) => child.kill()));
@@ -44,12 +47,17 @@ function stand(args, { env = {}, answers = {} } = {}) {
       else got.push(message);
     }
   });
-  /** 等到它发来的、`wants` 认的那一条。 */
+  /** 等到它发来的、`wants` 认的那一条；太久没等到的报错，连同它写在日志里的。 */
   const next = (wants) =>
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
       const at = got.findIndex(wants);
-      if (at >= 0) resolve(got.splice(at, 1)[0]);
-      else waiters.push({ wants, resolve });
+      if (at >= 0) return resolve(got.splice(at, 1)[0]);
+      const one = { wants, resolve: (message) => (clearTimeout(late), resolve(message)) };
+      const late = setTimeout(() => {
+        waiters.splice(waiters.indexOf(one), 1);
+        reject(new Error(`等了 ${WAIT / 1000} 秒没等到。日志：\n${errors}`));
+      }, WAIT).unref();
+      waiters.push(one);
     });
   open.add(child);
   const closed = new Promise((resolve) => child.on("close", (code) => (open.delete(child), resolve(code))));

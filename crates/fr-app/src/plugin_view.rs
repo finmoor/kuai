@@ -52,10 +52,10 @@ pub enum At {
 /// 画的变了。
 pub struct Moved;
 
-/// 一张表单：他改过的几格留着，内容更新了也不冲掉；交成了清空。
 /// 写了一半的表单（左栏哪一项、哪一块）→ 各格的字，不含密码。
 pub type Drafts = HashMap<(String, String), BTreeMap<String, String>>;
 
+/// 一张表单：他改过的几格留着，内容更新了也不冲掉；交成了清空。
 struct FormUi {
     form: Entity<PluginForm>,
     /// 提交时的动作

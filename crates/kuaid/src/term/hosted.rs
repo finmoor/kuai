@@ -347,11 +347,14 @@ pub(crate) fn shell_env(extra: &[(String, String)], term: &str) -> Vec<(String, 
             None => env.push((key, value)),
         }
     }
-    // 集成测试的主目录是测试自己的：替程序记的信任、程序的设置，不写进这台电脑上真的
+    // 测试的主目录是测试自己的：替程序记的信任、程序的设置，不写进这台电脑上真的；`PATH` 是测试给的：
+    // 找到的是替身，不是这台电脑上装的
     #[cfg(debug_assertions)]
-    if let Ok(home) = std::env::var("FR_TEST_HOME") {
-        env.retain(|(key, _)| !key.eq_ignore_ascii_case("USERPROFILE"));
-        env.push(("USERPROFILE".into(), home));
+    for (name, test) in [("USERPROFILE", "FR_TEST_HOME"), ("PATH", "FR_TEST_PATH")] {
+        if let Ok(value) = std::env::var(test) {
+            env.retain(|(key, _)| !key.eq_ignore_ascii_case(name));
+            env.push((name.into(), value));
+        }
     }
     env.extend(
         [
