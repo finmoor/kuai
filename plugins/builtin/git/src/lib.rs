@@ -4,6 +4,7 @@
 //! - [`publish`]：任务运行后提交、推送、创建合并请求（`git-publish`）
 //! - [`permalink`]：复制网页链接，[`pages`] 是各平台的网页怎么写
 //! - [`issues`]：识别工单号、`#12`、提交号（`issue-links`）
+//! - [`mention`]：`@` 引用提交、分支、标签（`mention-git`）
 //!
 //! 公用的：[`git`] 运行 git，[`http`] 问平台的接口，[`login`] 平台的登录，[`url`] 拆网址，[`words`] 提交说明
 //! 怎么写。
@@ -14,6 +15,7 @@ mod gitlab;
 mod http;
 mod issues;
 mod login;
+mod mention;
 mod pages;
 mod permalink;
 mod publish;
@@ -61,6 +63,15 @@ pub const PLUGINS: &[Builtin] = &[
             ("commit.svg", include_str!("../icons/commit.svg")),
         ],
         agent: || issues::Issues::new(),
+        shelf: true,
+    },
+    Builtin {
+        manifest: include_str!("../mention-git.toml"),
+        icons: &[
+            ("commit.svg", include_str!("../icons/commit.svg")),
+            ("branch.svg", include_str!("../icons/branch.svg")),
+        ],
+        agent: || mention::Mention::new(),
         shelf: true,
     },
 ];

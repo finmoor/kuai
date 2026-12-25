@@ -194,3 +194,46 @@ fn 随_kuai_提供的_git_publish_推送后经_kuai_创建合并请求() {
     let run = work.done(&work.start("没改"));
     assert_eq!(tasks::states(&run), ["ok", "skipped"], "{run}");
 }
+
+#[test]
+fn 随_kuai_提供的_网页链接_工单号_提交号_候选() {
+    let Some(home) = Home::shipped() else { return };
+    let repo = app(&home, "ssh://git@git.example.com:2222/acme/app.git");
+    let root = home.dir.join("app");
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    let copy = ["plugin", "run", "permalink/copy", "--repo", &repo];
+    let err = home.fails(&copy);
+    assert!(err.contains("无法识别 git.example.com 的托管平台"), "{err}");
+    home.kuai(&["plugin", "config", "permalink", "flavor=gitlab"]);
+    let web = "https://git.example.com/acme/app";
+    assert_eq!(home.kuai(&copy), format!("{web}/-/tree/{head}"));
+    let branch = [&copy[..], &["--branch", "topic"]].concat();
+    assert_eq!(home.kuai(&branch), format!("{web}/-/tree/topic"));
+
+    let tickets = "tickets=https://t.example/browse";
+    home.kuai(&["plugin", "config", "issue-links", tickets]);
+    let found = home.json(&["plugin", "links", "修 CORE-7、#12", "--repo", &repo]);
+    let urls: Vec<_> = (found["links"].as_array().unwrap().iter())
+        .map(|one| one["url"].as_str().unwrap())
+        .collect();
+    let issue = format!("{web}/issues/12");
+    assert_eq!(urls, ["https://t.example/browse/CORE-7", issue.as_str()]);
+    // 前几个字可能全是数字，那样的不认
+    let letter = head.find(|c: char| c.is_ascii_lowercase()).unwrap();
+    let short = &head[..=letter.max(8)];
+    let out = home.kuai(&["plugin", "links", short, "--open", "--repo", &repo]);
+    assert!(
+        out.starts_with("登录改版\n") && out.ends_with(&head),
+        "{out}"
+    );
+
+    let find = |query: &str| {
+        let found = home.json(&["plugin", "mention", query, "--cwd", &repo]);
+        let items = found["items"].as_array().unwrap().iter();
+        let texts = items.map(|one| one["text"].as_str().unwrap().to_string());
+        texts.collect::<Vec<_>>()
+    };
+    let abbreviated = git(&root, &["rev-parse", "--short", "HEAD"]);
+    assert_eq!(find("登录"), [format!("{abbreviated} (登录改版)")]);
+    assert_eq!(find("topic"), ["topic", "origin/topic"]);
+}
