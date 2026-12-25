@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "agent-claude"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "agent-codex"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "agent-opencode"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
@@ -2491,7 +2491,7 @@ dependencies = [
 
 [[package]]
 name = "fr-app"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2525,7 +2525,7 @@ dependencies = [
 
 [[package]]
 name = "fr-channel"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "anyhow",
  "fr-core",
@@ -2537,7 +2537,7 @@ dependencies = [
 
 [[package]]
 name = "fr-chat"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2556,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "fr-core"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -2575,7 +2575,7 @@ dependencies = [
 
 [[package]]
 name = "fr-front"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "fr-core",
  "serde",
@@ -2586,7 +2586,7 @@ dependencies = [
 
 [[package]]
 name = "fr-git"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2610,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "fr-mobile"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "alacritty_terminal",
  "android_logger",
@@ -2631,14 +2631,14 @@ dependencies = [
 
 [[package]]
 name = "fr-mobile-bindgen"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "fr-mount"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "anyhow",
  "fr-channel",
@@ -2651,7 +2651,7 @@ dependencies = [
 
 [[package]]
 name = "fr-plugin"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "aho-corasick",
  "fr-core",
@@ -2664,7 +2664,7 @@ dependencies = [
 
 [[package]]
 name = "fr-ssh"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2681,7 +2681,7 @@ dependencies = [
 
 [[package]]
 name = "fr-tasks"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "fr-channel",
  "fr-chat",
@@ -2696,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "fr-term"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -2712,7 +2712,7 @@ dependencies = [
 
 [[package]]
 name = "fr-ui"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
@@ -2748,7 +2748,7 @@ dependencies = [
 
 [[package]]
 name = "fr-web"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "anyhow",
  "fr-core",
@@ -2764,7 +2764,7 @@ dependencies = [
 
 [[package]]
 name = "fr-webview"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "anyhow",
  "fr-core",
@@ -4945,7 +4945,7 @@ dependencies = [
 
 [[package]]
 name = "kuaid"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm",
@@ -6630,7 +6630,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-notify"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
@@ -6639,7 +6639,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-office"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
@@ -6649,7 +6649,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-triggers"
-version = "2.24.0"
+version = "2.25.0-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
