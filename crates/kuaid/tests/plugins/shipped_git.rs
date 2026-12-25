@@ -142,3 +142,55 @@ fn 问公开的站点_一律走_https_经代理时不把令牌给代理_没装_c
         (&json!(-32012), &json!("未找到命令 curl"))
     );
 }
+
+#[test]
+fn 随_kuai_提供的_git_publish_推送后经_kuai_创建合并请求() {
+    let Some(mut home) = Home::shipped() else {
+        return;
+    };
+    home.env.push(("FR_KUAID_TASK_TICK".into(), "300".into()));
+    let work = tasks::Work::at(home);
+    let home = &work.home;
+    let server = forge::github(Arc::default());
+    let host = server.url.strip_prefix("http://").unwrap().to_string();
+    // 地址是托管平台的，推送到本机的一个裸仓库
+    let (code, bare) = (home.dir.join("code"), home.dir.join("bare.git"));
+    git(&home.dir, &["init", "-q", "--bare", "bare.git"]);
+    let web = format!("{}/team/app.git", server.url);
+    git(&code, &["remote", "add", "origin", &web]);
+    let instead = format!("url.{}.pushInsteadOf", bare.to_string_lossy());
+    for (key, value) in [
+        (instead.as_str(), web.as_str()),
+        ("user.name", "dev-a"),
+        ("user.email", "dev-a@example.com"),
+    ] {
+        git(&code, &["config", key, value]);
+    }
+    git(&code, &["push", "-q", "origin", "main"]);
+    home.kuai(&["plugin", "config", "git-publish", "message=chore: {task}"]);
+    home.kuai(&["forge", "set", &host, "--forge", "github", "token=ghp_x"]);
+
+    let steps = |job| {
+        let after = "publish draft=true";
+        ["--before", "worktree", "--job", job, "--after", after]
+    };
+    work.add("更新依赖", &steps("command echo new> b.txt"));
+    let run = work.done(&work.start("更新依赖"));
+    let step = &run["steps"][1];
+    assert_eq!(
+        (&step["message"], &step["url"]),
+        (&json!("已创建拉取请求 #13"), &json!("https://x.example/13")),
+        "{run}"
+    );
+    let branch = run["branch"].as_str().unwrap();
+    let said = git(&bare, &["log", "-1", "--format=%s", branch]);
+    assert_eq!(said, "chore: 更新依赖");
+    let output = home.kuai(&["task", "step", run["id"].as_str().unwrap(), "2"]);
+    for one in ["$ git add --all", "$ git push", "#13  https://x.example/13"] {
+        assert!(output.contains(one), "{output}");
+    }
+    // 没有改动的跳过
+    work.add("没改", &steps("command echo hi"));
+    let run = work.done(&work.start("没改"));
+    assert_eq!(tasks::states(&run), ["ok", "skipped"], "{run}");
+}
