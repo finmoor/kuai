@@ -6676,6 +6676,7 @@ dependencies = [
 name = "plugin-prompts"
 version = "3.0.0-preview.1"
 dependencies = [
+ "encoding_rs",
  "fr-core",
  "fr-plugin",
  "serde",

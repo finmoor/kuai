@@ -479,6 +479,15 @@ impl Stop {
     }
 }
 
+thread_local! {
+    static AFTER: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// 现在这个线程做的请求，回答发出去以后再做 `work`：正在打开的页面变了，要先有回答再说变了。
+pub fn after_reply(work: impl FnOnce() + 'static) {
+    AFTER.with_borrow_mut(|all| all.push(Box::new(work)));
+}
+
 /// 在标准输入输出上服务，读到头返回。
 pub fn serve(agent: Arc<dyn Agent>) {
     serve_on(agent, BufReader::new(std::io::stdin()), std::io::stdout());
@@ -511,6 +520,9 @@ pub fn serve_on(agent: Arc<dyn Agent>, input: impl BufRead, output: impl Write +
                 let reply = reply.unwrap_or_else(|_| Err(broken()));
                 (working.lock().unwrap_or_else(|e| e.into_inner())).remove(&number);
                 peer.respond(id, reply);
+                for work in AFTER.take() {
+                    let _ = catch_unwind(AssertUnwindSafe(work));
+                }
             });
         }
         Incoming::Notify { method, params } => match method.as_str() {
@@ -575,6 +587,42 @@ mod tests {
         assert_eq!(next()["error"], json!(broken()));
         writeln!(write, r#"{{"id":2,"method":"ok"}}"#).unwrap();
         assert_eq!(next()["result"], 1);
+    }
+
+    #[test]
+    fn 回答以后再做的_在回答后面() {
+        struct Later(std::sync::OnceLock<Host>);
+        impl Agent for Later {
+            fn initialize(&self, _: Initialize, host: Host) -> Initialized {
+                let _ = self.0.set(host);
+                Initialized {
+                    protocol: crate::PROTOCOL,
+                    lanes: Lanes::default(),
+                    methods: None,
+                }
+            }
+            fn other(&self, _: &str, _: Value) -> Reply<Value> {
+                let host = self.0.get().unwrap().clone();
+                after_reply(move || host.log("后"));
+                Ok(json!("先"))
+            }
+        }
+        let (read, mut write) = std::io::pipe().unwrap();
+        let (answers, out) = std::io::pipe().unwrap();
+        let later = Arc::new(Later(std::sync::OnceLock::new()));
+        std::thread::spawn(move || serve_on(later, BufReader::new(read), out));
+        writeln!(
+            write,
+            r#"{{"id":1,"method":"initialize","params":{{"protocol":4}}}}"#
+        )
+        .unwrap();
+        writeln!(write, r#"{{"id":2,"method":"x"}}"#).unwrap();
+        let lines = BufReader::new(answers).lines().skip(1).take(2);
+        let said: Vec<Value> = lines
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        assert_eq!(said[0]["result"], "先");
+        assert_eq!(said[1]["params"]["text"], "后");
     }
 
     #[test]

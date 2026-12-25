@@ -55,6 +55,8 @@ mod screens;
 mod sessions;
 #[path = "plugins/shipped_git.rs"]
 mod shipped_git;
+#[path = "plugins/shipped_prompts.rs"]
+mod shipped_prompts;
 #[path = "plugins/ssh.rs"]
 mod ssh;
 #[path = "plugins/starts.rs"]
@@ -151,9 +153,11 @@ impl Home {
     }
 
     /// 同 [`Home::new`]，随 Kuai 提供的插件都在：别的测试里，插件库也有的那几个让开，好装上那一份来测。
+    /// `wsl-reach` 除外：它会去列这台电脑上真的 WSL，要测它的先放好替身。
     fn shipped() -> Option<Home> {
         let mut home = Home::new()?;
-        home.env.push(("FR_TEST_NO_BUILTIN".into(), String::new()));
+        home.env
+            .push(("FR_TEST_NO_BUILTIN".into(), "wsl-reach".into()));
         Some(home)
     }
 
@@ -2367,18 +2371,21 @@ struct Pi {
 
 impl Pi {
     fn new() -> Option<Pi> {
-        let mut home = Home::new()?;
+        Home::new().map(Pi::at)
+    }
+
+    fn at(mut home: Home) -> Pi {
         let command = fake_program(&mut home, "pi", FAKE_PI);
         let dir = |name: &str| home.dir.join(name).to_string_lossy().into_owned();
         let (default, code) = (dir("pi-home"), dir("code"));
         std::fs::create_dir_all(&code).unwrap();
         home.env.push(("PI_CODING_AGENT_DIR".into(), default));
         home.add("pi-agent");
-        Some(Pi {
+        Pi {
             home,
             command,
             code,
-        })
+        }
     }
 
     /// 加一个运行替身的预设 `work`；`home` 是「配置目录」，空的不填。
