@@ -8,12 +8,13 @@
 //! - [`docx`]、[`xlsx`]、[`pptx`]、[`csv`]：各一种
 //! - [`md`]：写 Markdown 时要转义的、表格
 //!
-//! `archive`：压缩包当目录看（[`archive`]）。
+//! `archive`：压缩包当目录看（[`archive`]）。`notebook`：预览 Jupyter 笔记本（[`notebook`]）。
 
 pub mod archive;
 pub mod csv;
 pub mod docx;
 pub mod md;
+pub mod notebook;
 pub mod pack;
 pub mod pptx;
 pub mod xlsx;
@@ -40,6 +41,12 @@ pub const PLUGINS: &[Builtin] = &[
         manifest: include_str!("../archive.toml"),
         icons: &[("icon.svg", include_str!("../icons/archive.svg"))],
         agent: || Arc::new(archive::Archive::default()),
+        shelf: true,
+    },
+    Builtin {
+        manifest: include_str!("../notebook.toml"),
+        icons: &[("icon.svg", include_str!("../icons/notebook.svg"))],
+        agent: || Arc::new(notebook::Notebook),
         shelf: true,
     },
 ];

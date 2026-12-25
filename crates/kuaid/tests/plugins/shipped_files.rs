@@ -1,4 +1,4 @@
-//! 编进 kuaid 的压缩包：没装 Node.js、没装插件，直接就能看。
+//! 编进 kuaid 的压缩包、Jupyter 笔记本：没装 Node.js、没装插件，直接就能看。
 
 use super::*;
 
@@ -42,4 +42,45 @@ fn 随_kuai_提供的压缩包_不用装就能看() {
     assert_eq!(listed["plugin"]["builtin"], true, "{listed}");
     home.kuai(&["plugin", "disable", "archive"]);
     home.fails(&["fs", "list", &file("a.zip")]);
+}
+
+#[test]
+fn 随_kuai_提供的笔记本预览_压缩包里的也行() {
+    let Some(home) = Home::shipped() else { return };
+    let book = |text: &str| {
+        let shown = json!({ "image/png": "AAAA", "text/plain": "<Figure>" });
+        let output = json!({ "output_type": "display_data", "data": shown });
+        json!({
+            "nbformat": 4,
+            "metadata": { "language_info": { "name": "python" } },
+            "cells": [
+                { "cell_type": "markdown", "source": ["# 标题\n", text] },
+                { "cell_type": "code", "execution_count": 2, "source": "plot()", "outputs": [output] },
+            ],
+        })
+        .to_string()
+    };
+    let file = home.write("分析.ipynb", &book("说明"));
+    let preview = home.json(&["fs", "preview", &file]);
+    assert_eq!(preview["by"], "notebook/jupyter");
+    let text = "# 标题\n说明\n\n`In [2]`\n\n```python\nplot()\n```\n\n*[图片]*";
+    assert_eq!(preview["text"], text);
+    assert_eq!(preview["plain"], true);
+
+    let packed = zip(&[("docs/a.ipynb", &book("里面的"))]);
+    std::fs::write(home.dir.join("a.zip"), packed).unwrap();
+    let inside = home.dir.join("a.zip/docs/a.ipynb");
+    let preview = home.json(&["fs", "preview", &inside.to_string_lossy()]);
+    assert_eq!(preview["text"], text.replace("说明", "里面的"));
+
+    let bad = home.write("坏的.ipynb", "not json");
+    let err = home.fails(&["fs", "preview", &bad]);
+    assert!(err.contains("文件已损坏"), "{err}");
+    let old = home.write("旧的.ipynb", r#"{ "worksheets": [] }"#);
+    home.fails(&["fs", "preview", &old]);
+    let log = home.log();
+    assert!(
+        log.contains("不是 JSON") && log.contains("旧格式的笔记本"),
+        "{log}"
+    );
 }

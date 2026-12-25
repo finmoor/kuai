@@ -1,0 +1,16 @@
+# 预览 Jupyter 笔记本（.ipynb；官方的，编进 kuaid，没有 run）。功能点：文件预览（plugins/docs/preview.md）。
+protocol = 4
+name = "notebook"
+version = "1.1.0"
+about = "预览 Jupyter 笔记本"
+about_en = "Previews Jupyter notebooks"
+
+# 只读交给它的文件
+[uses]
+
+[[preview]]
+id = "jupyter"
+name = "Jupyter"
+icon = "icon.svg"
+extensions = ["ipynb"]
+first = true
