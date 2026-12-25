@@ -1,0 +1,47 @@
+# 任务步骤：运行完提交、推送、创建合并请求。功能点：任务步骤（plugins/docs/step.md）、设置（plugins/docs/settings.md）。
+#
+#   kuai task set 更新依赖 --after "git-publish/publish draft=true"
+protocol = 4
+name = "git-publish"
+version = "1.1.0"
+about = "定时任务运行后，提交改动、推送并创建合并请求"
+about_en = "After a task runs, commits its changes, pushes them and opens a pull request"
+
+[uses]
+run = ["git"]
+
+[[setting]]
+id = "message"
+label = "提交说明"
+label_en = "Commit message"
+default = "{task}\\n\\n{reply}"
+hint = "可用 {task}（任务名称）、{reply}（AI 最后一条回复的前几行）、{date}（日期）；\\n 表示换行"
+hint_en = "Available: {task} (task name), {reply} (first lines of the last AI reply), {date}; \\n starts a new line"
+
+[[step]]
+id = "publish"
+name = "提交并创建合并请求"
+name_en = "Commit and open a pull request"
+icon = "icon.svg"
+when = ["after"]
+
+[[step.field]]
+id = "target"
+label = "目标分支"
+label_en = "Target branch"
+hint = "留空使用远程的默认分支"
+hint_en = "Leave empty to use the remote's default branch"
+
+[[step.field]]
+id = "title"
+label = "标题"
+label_en = "Title"
+hint = "留空使用任务名称和日期"
+hint_en = "Leave empty to use the task name and date"
+
+[[step.field]]
+id = "draft"
+label = "创建为草稿"
+label_en = "Create as draft"
+kind = "bool"
+default = false

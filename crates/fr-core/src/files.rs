@@ -1183,7 +1183,7 @@ fn trash_into(trash: &Path, full: &Path) -> Result<()> {
 #[cfg(unix)]
 // musl 版的 libc 把 time_t 标成了过时的（以后要换成 64 位），这里只是照着系统的定义传给 localtime_r
 #[allow(deprecated)]
-fn local_time_now() -> String {
+pub fn local_time_now() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs()) as libc::time_t;
@@ -1198,6 +1198,22 @@ fn local_time_now() -> String {
         tm.tm_hour,
         tm.tm_min,
         tm.tm_sec
+    )
+}
+
+/// 同上。
+#[cfg(windows)]
+pub fn local_time_now() -> String {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: GetLocalTime 只写给它的 st
+    let st = unsafe {
+        let mut st = std::mem::zeroed();
+        GetLocalTime(&mut st);
+        st
+    };
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
     )
 }
 
