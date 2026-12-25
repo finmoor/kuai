@@ -362,6 +362,9 @@ export interface TermInfo {
   /** 里面的 AI 程序 */
   talk?: { agent: { id: string } };
   no_sleep?: boolean;
+  /** 会话现在的大小 */
+  cols?: number;
+  rows?: number;
   /** 休眠着、正在恢复。主机断开时也照它最后说的（`SessionRow.state` 那时一律是「不确定」） */
   slept?: Slept;
 }
@@ -663,6 +666,8 @@ export interface RunView {
   no_continue: string;
   /** 「继续对话」开的对话，还算这次运行的：运行页原地是它 */
   chat: string | null;
+  /** 它现在是终端，不是对话页：不能开成对话的、休眠了的（盖上程序存的对话） */
+  chat_term: boolean;
   /** 那个对话转成了普通会话：在会话列表里 */
   moved_chat: string | null;
   // 以下见 fr-front `tasks::RunView`（运行记录表格、运行页）

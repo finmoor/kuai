@@ -137,6 +137,16 @@ export interface RouteChoice {
   sub: string;
 }
 
+/** 详情里的一行（核心的 `remote::RemoteRow`）。 */
+export interface DetailRow {
+  name: string;
+  value: string;
+  /** 沿用自哪个分组、来源；自己填的是空的 */
+  from: string;
+  /** 存着的密码：要看时读哪一格（SSH 主机的是空串）；别的是 null */
+  secret: string | null;
+}
+
 export interface Detail {
   id: string;
   name: string;
@@ -145,7 +155,7 @@ export interface Detail {
   way: HostWay;
   /** 哪个来源列出来的（只读）；自己加的是空的 */
   source: string;
-  rows: [string, string, string][];
+  rows: DetailRow[];
   route: string | null;
   /** 不能固定的（插件连的、自动列出的）是空的 */
   routes: RouteChoice[];
@@ -504,7 +514,7 @@ export function apply(ops: object[]): Promise<boolean> {
   return attempt(() => call("state.apply", { ops }));
 }
 
-/** 主机存着的密码、口令：只知道有没有、写成引用的取自哪条，读不到内容。 */
+/** 主机存着的密码、口令：有没有、写成引用的取自哪条；内容要看时再读（`showSecret`）。 */
 interface Kept {
   /** 存着的主机 */
   items: string[];
@@ -515,10 +525,19 @@ interface Kept {
 }
 const kept = signal<Kept>({ items: [] });
 export const secrets = computed(() => kept.value.items);
+/** 重新读过一次就换一个 */
+export const secretsTurn = computed(() => kept.value);
 
 /** 主机 `id` 存着的（核心的 `remote::Stored`）。 */
 export function storedOf(id: string): { fields: string[]; refs: Record<string, SecretRef> } {
-  return { fields: kept.value.fields?.[id] ?? [], refs: kept.value.refs?.[id] ?? {} };
+  const fields = kept.value.fields?.[id] ?? [];
+  // SSH 主机自己的那格是空串
+  return { fields: kept.value.items.includes(id) ? [...fields, ""] : fields, refs: kept.value.refs?.[id] ?? {} };
+}
+
+/** 主机 `id` 存着的密码、口令原文（插件连的主机的那一格 `field`）：点了「显示」「复制」才读。 */
+export async function showSecret(id: string, field: string): Promise<string> {
+  return (await call<{ secret: string }>("ssh.secret.show", { host: id, field })).secret;
 }
 
 export async function loadSecrets(): Promise<void> {

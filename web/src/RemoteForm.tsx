@@ -229,6 +229,11 @@ function SshForm(props: { id?: string; group?: string; adding?: Adding }) {
   const [base, setBase] = useState<S.HostForm | null>(null);
   /** 密码、口令：填的，或写成引用的；点了「清除」是 `form_cleared()` */
   const [secret, setSecret] = useState(drafts?.current.ssh?.secret ?? "");
+  /** 点「显示」读出来的：没再改就不算填过 */
+  const [seen, setSeen] = useState("");
+  useEffect(() => {
+    if (!secret) setSeen("");
+  }, [secret]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [more, setMore] = useState(false);
@@ -293,7 +298,7 @@ function SshForm(props: { id?: string; group?: string; adding?: Adding }) {
   const id = added ?? form.id;
   // 存着的对这种登录方式才作数（同电脑版）
   const stored = editing && S.secrets.value.includes(id) && base.password_auth === form.password_auth;
-  const dirty = editing && (secret !== "" || JSON.stringify(form) !== JSON.stringify(base));
+  const dirty = editing && ((secret !== "" && secret !== seen) || JSON.stringify(form) !== JSON.stringify(base));
   // 用的那把密钥（自己选的，没选的用分组给的）设了口令才填口令（同电脑版）
   const usedKey = view.keys.find((one) => one.id === (form.key || hints.key_id));
   const locked = !form.password_auth && Boolean(usedKey?.encrypted);
@@ -385,7 +390,7 @@ function SshForm(props: { id?: string; group?: string; adding?: Adding }) {
     };
     return (
       <div class="pfm page">
-        <SecretRow cell={cell} value={secret} refs bare onChange={setSecret} />
+        <SecretRow cell={cell} value={secret} refs read={() => S.showSecret(id, "")} onSeen={setSeen} onChange={setSecret} />
       </div>
     );
   };
@@ -671,6 +676,14 @@ function withSecrets(cells: FormCell[], typed: Typed, to: string, when?: string)
   return { ...typed, ...Object.fromEntries(secrets.map((cell) => [cell.id, to])) };
 }
 
+/** 点「显示」读出来、没再改的密码（`seen`）不算填过。别的格子动过的照写着的交：地址改了，存着的那条不再作数（同电脑版 `typed`）。 */
+function unseen(form: S.PlugForm, base: S.PlugForm, seen: Typed): S.PlugForm {
+  const typed = { ...form.typed };
+  for (const [id, text] of Object.entries(seen)) if (typed[id] === text) typed[id] = base.typed[id] ?? "";
+  const same = Object.keys(typed).every((id) => typed[id] === (base.typed[id] ?? ""));
+  return same ? { ...form, typed: base.typed } : form;
+}
+
 function PlugForm(props: { way: string; id?: string; group?: string; adding?: Adding }) {
   void tick.value;
   const { way } = props;
@@ -681,6 +694,8 @@ function PlugForm(props: { way: string; id?: string; group?: string; adding?: Ad
   const choices = ready ? S.formView("", "") : null;
   const [form, setForm] = useState<S.PlugForm | null>(null);
   const [base, setBase] = useState<S.PlugForm | null>(null);
+  /** 点「显示」读出来的那几格 */
+  const [seen, setSeen] = useState<Typed>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   // 添加：点了「连接」存下的那台（连得上才算添加，取消就移除）
@@ -757,7 +772,8 @@ function PlugForm(props: { way: string; id?: string; group?: string; adding?: Ad
     if (test && test.step !== "failed") quit();
   };
   const editing = Boolean(props.id);
-  const dirty = editing && JSON.stringify(form) !== JSON.stringify(base);
+  const given = editing ? unseen(form, base, seen) : form;
+  const dirty = editing && JSON.stringify(given) !== JSON.stringify(base);
   const step: Step = test
     ? test.step
     : !state
@@ -772,7 +788,7 @@ function PlugForm(props: { way: string; id?: string; group?: string; adding?: Ad
   const why = test ? test.text : (state?.reason ?? "");
   const store = async (): Promise<string | null> => {
     // 上一次连的时候存下了密码、现在删空了的：清掉，不用旧的
-    const sent = added ? { ...form, id: added, typed: withSecrets(view.cells, form.typed, form_cleared(), "") } : form;
+    const sent = added ? { ...form, id: added, typed: withSecrets(view.cells, form.typed, form_cleared(), "") } : given;
     const done = await S.savePlug(sent, editing ? base : null);
     if ("error" in done) {
       setError(done.error);
@@ -811,6 +827,7 @@ function PlugForm(props: { way: string; id?: string; group?: string; adding?: Ad
       const now = { ...form, typed: withSecrets(view.cells, form.typed, "") };
       setForm(now);
       setBase(now);
+      setSeen({});
       refill.current = was;
     });
   const revert = () => {
@@ -818,6 +835,7 @@ function PlugForm(props: { way: string; id?: string; group?: string; adding?: Ad
     setError("");
     setForm(view.form);
     setBase(view.form);
+    setSeen({});
   };
   const attempt = () => {
     quit();
@@ -901,7 +919,16 @@ function PlugForm(props: { way: string; id?: string; group?: string; adding?: Ad
     <Shell title={editing ? base.name || view.name : t("添加主机")} step={step} card={card} onEnter={enter}>
       {props.adding?.kinds(false)}
       <div ref={box}>
-        <PluginForm cells={view.cells} typed={form.typed} onChange={(typed) => set({ typed })} page refs source={sourceOf("connect", way, form.id || undefined)} />
+        <PluginForm
+          cells={view.cells}
+          typed={form.typed}
+          onChange={(typed) => set({ typed })}
+          page
+          refs
+          source={sourceOf("connect", way, form.id || undefined)}
+          read={(field) => S.showSecret(form.id, field)}
+          onSeen={(field, text) => setSeen((now) => ({ ...now, [field]: text }))}
+        />
       </div>
       <div class="row">
         <Lab label={t("名称")}>

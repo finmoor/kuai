@@ -154,6 +154,11 @@ function ConnFormView(props: {
   };
   const [draft, setDraft] = useState<Draft>(initial);
   const { base, form, password, passphrase, forget, keyOpen, advanced } = draft;
+  // 这次填的是哪一格：密码登录是密码，密钥登录是口令
+  const secret = form.key ? passphrase : password;
+  /** 点「显示」读出来的：没再改就不算填过，也不留在草稿里 */
+  const [seen, setSeen] = useState("");
+  const typedIn = secret !== "" && secret !== seen;
   const [saved, setSaved] = useState<HostSecret>({ status: "absent" });
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -161,14 +166,15 @@ function ConnFormView(props: {
   const [testing, setTesting] = useState<{ server: ServerJson; secret: string; noSaved: boolean } | null>(null);
   const { conn } = props.owner;
   useEffect(() => {
-    if (key !== null) drafts.set(key, draft);
+    if (key !== null) drafts.set(key, secret && !typedIn ? { ...draft, [form.key ? "passphrase" : "password"]: "" } : draft);
+    if (!secret) setSeen("");
   }, [draft]);
   if (props.drafts) {
     const { name, start_dir, auto_connect } = form;
     props.drafts.current = { ...props.drafts.current, ssh: draft, carry: { name, start_dir, auto_connect } };
   }
   const patch = (change: Partial<Draft>) => setDraft((now) => ({ ...now, ...change }));
-  // 存着的密码、口令（读不回来，只问有没有）
+  // 存着的密码、口令：问有没有，内容点「显示」再读
   const askStatus = () => {
     if (adding) return;
     void conn.call<HostSecret>("host.secret.status", { host: props.id }).then(setSaved, () => setSaved({ status: "unknown" }));
@@ -178,9 +184,7 @@ function ConnFormView(props: {
     setDraft((now) => ({ ...now, form: { ...now.form, ...change } }));
     setProblem(null);
   };
-  // 这次填的是哪一格：密码登录是密码，密钥登录是口令
-  const secret = form.key ? passphrase : password;
-  const dirty = JSON.stringify(form) !== JSON.stringify(base) || secret !== "" || forget;
+  const dirty = JSON.stringify(form) !== JSON.stringify(base) || typedIn || forget;
   const windows = props.owner.hello.os === "windows";
   // 存着可用的，而且是给现在这种登录方式的：可以「清除」，留空保留原值（同电脑版 secret_field）
   const kept = !adding && saved.status === "usable" && base.key === form.key;
@@ -303,6 +307,8 @@ function ConnFormView(props: {
         gone={asking}
         refs
         where={{ conn, machine: props.owner.hello.machine }}
+        read={async () => (await conn.call<{ secret: string }>("host.secret.show", { host: props.id })).secret}
+        onSeen={setSeen}
         onChange={(value) => {
           const gone = value === form_cleared();
           const text = gone ? "" : value;

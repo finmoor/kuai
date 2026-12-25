@@ -131,20 +131,53 @@ export function SecretRow(props: {
   /** 清掉以后格子里写的；不写的是空的 */
   gone?: string;
   refs: boolean;
-  bare?: boolean;
   where?: Where;
+  /** 存着的点「显示」时怎么读；不写的只看得到这次填的 */
+  read?: () => Promise<string>;
+  /** 读出来写进格子的：没再改的不算填过，记着的那边告诉外面 */
+  onSeen?: (text: string) => void;
   onChange: (value: string) => void;
 }) {
   const { cell, value, onChange } = props;
   const machineId = props.where?.machine ?? machine();
   const [shown, setShown] = useState(false);
+  const [seen, setSeen] = useState("");
+  const [reading, setReading] = useState(false);
+  const [unread, setUnread] = useState("");
   const [picking, setPicking] = useState<{ key: string; name: string } | null>(null);
+  const latest = useRef(value);
+  latest.current = value;
   // 清掉以后又填、又删空：还是清掉。存好了、放弃了（外面把这一格换成空的）从头算
   const [dropped, setDropped] = useState(false);
   useEffect(() => {
     if (value === "") setDropped(false);
+    // 读出来的存好了、放弃了、清掉了：又是没显示的样子
+    if (seen && (value === "" || value === form_cleared())) {
+      setSeen("");
+      setShown(false);
+    }
   }, [value]);
   const cleared = value === form_cleared();
+  // 读出来、没再改的，和没填过一样
+  const kept = !value || (seen !== "" && value === seen);
+  const see = async () => {
+    setUnread("");
+    if (shown || value || !cell.stored || !props.read) return setShown(!shown);
+    setReading(true);
+    try {
+      const text = await props.read();
+      // 读着的时候填了的不盖
+      if (!latest.current) {
+        setSeen(text);
+        props.onSeen?.(text);
+        onChange(text);
+      }
+      setShown(true);
+    } catch (err) {
+      setUnread(reason(err));
+    }
+    setReading(false);
+  };
   const ref = value ? refOf(value) : (cell.from ?? null);
   const sources = props.refs ? viewTabs("secret", machineId) : [];
   const clear = () => {
@@ -161,8 +194,8 @@ export function SecretRow(props: {
       sources.map((one) => ({ text: one.name, run: () => setPicking(one) })),
     );
   };
-  const clearable = ref || (cell.stored && !cell.required && !value);
-  const pickable = !ref && sources.length > 0 && (!value || cleared);
+  const clearable = ref || (cell.stored && !cell.required && kept);
+  const pickable = !ref && sources.length > 0 && (kept || cleared);
   const aside = (clearable || pickable) && (
     <>
       {clearable && (
@@ -178,7 +211,7 @@ export function SecretRow(props: {
     </>
   );
   return (
-    <FormRow label={cell.label} required={cell.required} hint={cell.hint} error={props.error} aside={aside}>
+    <FormRow label={cell.label} required={cell.required} hint={cell.hint} error={props.error ?? (unread || undefined)} aside={aside}>
       {ref ? (
         <button type="button" class="field pfm-ref" title={`${source} · ${ref.name}`} disabled={sources.length === 0} onClick={pick}>
           <Icon name="keyRound" />
@@ -196,11 +229,9 @@ export function SecretRow(props: {
             value={cleared ? "" : value}
             onInput={(event) => onChange(event.currentTarget.value || (dropped ? form_cleared() : ""))}
           />
-          {!props.bare && (
-            <button type="button" class="ib" tabIndex={-1} title={shown ? t("隐藏|按钮") : t("显示")} onClick={() => setShown(!shown)}>
-              <Icon name={shown ? "eyeOff" : "eye"} />
-            </button>
-          )}
+          <button type="button" class="ib" tabIndex={-1} title={shown ? t("隐藏|按钮") : t("显示")} disabled={reading} onClick={() => void see()}>
+            {reading ? <i class="spin sm" /> : <Icon name={shown ? "eyeOff" : "eye"} />}
+          </button>
         </div>
       )}
       {picking && (
@@ -513,6 +544,9 @@ export function PluginForm(props: {
   errors?: Record<string, string>;
   source?: FieldSource;
   refs?: boolean;
+  /** 存着的密码点「显示」时怎么读（格的编号），读出来了告诉外面 */
+  read?: (id: string) => Promise<string>;
+  onSeen?: (id: string, text: string) => void;
 }) {
   const { cells, typed, source, page } = props;
   const [open, setOpen] = useState(false);
@@ -531,7 +565,20 @@ export function PluginForm(props: {
       props.onChange(latest.current);
     };
     if (cell.kind === "secret") {
-      return <SecretRow key={cell.id} cell={cell} value={value} error={errors[cell.id]} refs={Boolean(props.refs)} bare={page} where={props.where} onChange={change} />;
+      const { read, onSeen } = props;
+      return (
+        <SecretRow
+          key={cell.id}
+          cell={cell}
+          value={value}
+          error={errors[cell.id]}
+          refs={Boolean(props.refs)}
+          where={props.where}
+          read={read && (() => read(cell.id))}
+          onSeen={onSeen && ((text) => onSeen(cell.id, text))}
+          onChange={change}
+        />
+      );
     }
     if (page && cell.kind === "bool") {
       return (

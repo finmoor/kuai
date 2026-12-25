@@ -35,7 +35,7 @@ import { ExportDialog, ImportDialog } from "./SshPort";
 import { ForwardsPage, KeysPage, SnippetMenu, SnippetsPage, forwardCount } from "./SshTools";
 import { core, generation, go, link, narrow, reconnect, sideHidden, tick, type Route } from "./state";
 import { type Exit, TermView } from "./Term";
-import { autofocus, menu, type MenuEntry } from "./ui";
+import { autofocus, copyText, menu, reason, type MenuEntry } from "./ui";
 
 type SshRoute = Extract<Route, { page: "ssh" }>;
 
@@ -890,6 +890,38 @@ function groupMenu(id: string): MenuEntry[] {
   ];
 }
 
+/** 详情里存着的密码：点「显示」才向主机读，「复制」不用先显示（同电脑版 `secret_row`）。 */
+function SecretText(props: { host: string; field: string; hidden: string }) {
+  const [text, setText] = useState<string | null>(null);
+  const [why, setWhy] = useState("");
+  const [busy, setBusy] = useState(false);
+  // 换了密码的：显示着的不再作数
+  const stored = S.secretsTurn.value;
+  useEffect(() => setText(null), [stored]);
+  const read = async (then: (text: string) => void) => {
+    setBusy(true);
+    setWhy("");
+    try {
+      then(await S.showSecret(props.host, props.field));
+    } catch (err) {
+      setText(null);
+      setWhy(reason(err));
+    }
+    setBusy(false);
+  };
+  return (
+    <div class="v ssec">
+      {why ? <span class="err">{why}</span> : <span class={text === null ? undefined : "mono"}>{text ?? props.hidden}</span>}
+      <button class="ib" title={text === null ? t("显示") : t("隐藏|按钮")} disabled={busy} onClick={() => (text === null ? void read(setText) : setText(null))}>
+        {busy ? <i class="spin sm" /> : <Icon name={text === null ? "eye" : "eyeOff"} />}
+      </button>
+      <button class="ib" title={t("复制")} disabled={busy} onClick={() => (text === null ? void read((got) => void copyText(got)) : void copyText(text))}>
+        <Icon name="copy" />
+      </button>
+    </div>
+  );
+}
+
 function HostDetail(props: { id: string }) {
   void tick.value;
   const detail = S.detail(props.id);
@@ -929,13 +961,17 @@ function HostDetail(props: { id: string }) {
         </button>
       </div>
       <div class="dbody">
-        {detail.rows.map(([name, value, from]) => (
+        {detail.rows.map(({ name, value, from, secret }) => (
           <div key={name} class="skv">
             <span>{name}</span>
-            <div class="v">
-              <span>{value}</span>
-              {from && <em>{tf("来自 {group}", { group: from })}</em>}
-            </div>
+            {secret !== null ? (
+              <SecretText key={`${id}/${secret}`} host={id} field={secret} hidden={value} />
+            ) : (
+              <div class="v">
+                <span>{value}</span>
+                {from && <em>{tf("来自 {group}", { group: from })}</em>}
+              </div>
+            )}
           </div>
         ))}
         {/* 连接路径（同电脑版 `render_route_section`）：上面一条线，选自动、直连还是经哪台，下面是要经过的几台。自动列出的
