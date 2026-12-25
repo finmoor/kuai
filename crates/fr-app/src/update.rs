@@ -423,7 +423,7 @@ impl Updater {
     }
 
     fn channel(&self, cx: &App) -> UpdateChannel {
-        self.app.read(cx).settings.update_channel
+        self.app.read(cx).settings.update_channel()
     }
 
     /// 设置里换了更新通道：照原来的通道找到的不再提，下好的也删掉（不然下次启动照样换上），马上照新的问一遍。

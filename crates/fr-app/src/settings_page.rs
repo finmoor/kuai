@@ -1042,16 +1042,16 @@ impl SettingsPage {
                         .iter()
                         .map(|one| (one.key().into(), one.label().into()))
                         .collect(),
-                    move |cx| get.read(cx).settings.update_channel.key().into(),
+                    move |cx| get.read(cx).settings.update_channel().key().into(),
                     move |value: SharedString, cx| {
                         let picked = (UpdateChannel::ALL.into_iter())
                             .find(|one| one.key() == value.as_ref())
                             .unwrap_or_default();
-                        if set.read(cx).settings.update_channel == picked {
+                        if set.read(cx).settings.update_channel() == picked {
                             return;
                         }
                         set.update(cx, |app, cx| {
-                            app.update_settings(cx, |s| s.update_channel = picked)
+                            app.update_settings(cx, |s| s.update_channel = Some(picked))
                         });
                         updater.update(cx, |updater, cx| updater.channel_changed(cx));
                     },

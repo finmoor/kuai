@@ -622,9 +622,9 @@ pub struct Settings {
     /// 启动时和之后每隔一阵问一次 GitHub 有没有新版本（见 `update.rs`）
     #[serde(default = "default_true")]
     pub check_updates: bool,
-    /// 更新到正式版，还是连预览版也要
-    #[serde(default, skip_serializing_if = "UpdateChannel::is_stable")]
-    pub update_channel: UpdateChannel,
+    /// 更新到正式版，还是连预览版也要；没选过的是 None（见 [`Settings::update_channel`]）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_channel: Option<UpdateChannel>,
     /// 点过「跳过这一版」的版本号：标题栏上不再提示它
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_version: Option<String>,
@@ -644,8 +644,9 @@ pub enum UpdateChannel {
 impl UpdateChannel {
     pub const ALL: [UpdateChannel; 2] = [UpdateChannel::Stable, UpdateChannel::Preview];
 
-    pub fn is_stable(&self) -> bool {
-        *self == UpdateChannel::Stable
+    /// 没选过的，装着 `version` 时记成哪个：装的是预览版就接着收预览版。
+    fn of(version: &str) -> Option<UpdateChannel> {
+        version.contains('-').then_some(UpdateChannel::Preview)
     }
 
     /// 设置页下拉框里的键
@@ -1199,7 +1200,7 @@ impl Default for Settings {
             host_views: std::collections::BTreeMap::new(),
             window: None,
             check_updates: true,
-            update_channel: UpdateChannel::Stable,
+            update_channel: None,
             skipped_version: None,
         };
         settings.normalize();
@@ -1208,10 +1209,18 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// 更新通道，没选过的是正式版。
+    pub fn update_channel(&self) -> UpdateChannel {
+        self.update_channel.unwrap_or_default()
+    }
+
     /// 读进来以后理一遍：旧版本的标签页挪进第一个工作区；保证至少有一个工作区、下标不越界。
     /// 补上的那个工作区不起名字：这时界面语言还没定（语言也在设置里），交给本机的 kuaid 时
     /// 再叫「默认」（[`crate::machines::migration_ops`]）。原来在这里起，英文界面也叫「默认」。
     pub(crate) fn normalize(&mut self) {
+        // 记下来：以后更新到正式版了，也还收预览版
+        self.update_channel =
+            (self.update_channel).or(UpdateChannel::of(env!("CARGO_PKG_VERSION")));
         if self.workspaces.is_empty() {
             self.workspaces.push(TabGroup {
                 name: String::new(),
@@ -2238,6 +2247,13 @@ pub(crate) fn save(settings: &Settings) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 没选过更新通道的_装着预览版接着收预览版() {
+        assert_eq!(UpdateChannel::of("2.25.0"), None);
+        let preview = UpdateChannel::of("2.25.0-preview.3");
+        assert_eq!(preview, Some(UpdateChannel::Preview));
+    }
 
     #[test]
     fn 仓库换了写法_标签的固定和先后跟着换() {
