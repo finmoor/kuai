@@ -28,13 +28,13 @@
 
 /* 占用最多的进程 */
 .hi-procs { margin-top: 4px; }
-.hi-proc { display: flex; align-items: center; gap: 12px; height: 27px; font-size: calc(13px * var(--k)); color: var(--mute); font-variant-numeric: tabular-nums; }
-.hi-proc > span { flex: none; width: 64px; text-align: right; }
+.hi-proc { display: flex; align-items: center; gap: 10px; height: 27px; font-size: calc(13px * var(--k)); color: var(--mute); font-variant-numeric: tabular-nums; }
+.hi-proc > span { flex: none; width: calc(54px * var(--k)); text-align: right; white-space: nowrap; }
+.hi-proc > span:last-child { width: calc(68px * var(--k)); }
 .hi-proc > .nm { flex: 1; width: auto; min-width: 0; text-align: left; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hi-proc > .on { color: var(--fg); }
 .hi-proc.h { font-size: calc(12px * var(--k)); }
 .hi-proc.h > .nm { color: var(--mute); }
-.hi-procs.pid .hi-proc > span:not(.nm) { width: 76px; }
 
 /* 概览：两栏的格子，窄了一栏 */
 .hi-tiles { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
@@ -67,7 +67,7 @@
   .hi-tiles > .hi-tile { grid-area: auto; }
 }
 @media (max-width: 760px) {
-  .hi-procs.pid .hi-proc { gap: 8px; } .hi-procs.pid .hi-proc > span:not(.nm) { width: 58px; }
+  .hi-proc { gap: 8px; }
 }
 
 /* SSH 主机的「负载」 */
@@ -79,7 +79,7 @@
 .hi-fold:hover { background: var(--hover); }
 .hi-fold svg { width: 13px; height: 13px; }
 .hi-ssh .hi-proc { height: 25px; gap: 8px; font-size: calc(12.5px * var(--k)); }
-.hi-ssh .hi-proc > span:not(.nm) { width: 58px; }
+.hi-ssh .hi-proc > span:last-child { width: calc(62px * var(--k)); }
 .hi-ssh .mwt-seg button { height: 20px; padding: 0 8px; }
 
 /* 左栏底部的一行：在额度上面，合成一块。窄了依次放不下 CPU、内存（折到下一行，看不见） */
