@@ -212,7 +212,7 @@ pub fn fs(ctx: &Ctx, cmd: FsCmd) -> Result<()> {
         }
         FsCmd::Read { path } => {
             out::raw_only(ctx)?;
-            let mut stdout = std::io::stdout().lock();
+            let mut stdout = out::raw();
             let mut offset = 0u64;
             loop {
                 let params = with(place(&path), json!({ "offset": offset }));
@@ -274,7 +274,7 @@ pub fn fs(ctx: &Ctx, cmd: FsCmd) -> Result<()> {
                 return out::json(&preview);
             }
             out::raw_only(ctx)?;
-            let mut stdout = std::io::stdout().lock();
+            let mut stdout = out::raw();
             let text = preview.plain();
             stdout.write_all(text.as_bytes())?;
             if !text.ends_with('\n') {
