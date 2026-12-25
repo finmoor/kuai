@@ -19,6 +19,9 @@
 #ifndef AppVersion
   #error 要用 /DAppVersion=<版本号> 编译
 #endif
+#ifndef FileVersion
+  #define FileVersion AppVersion
+#endif
 #ifndef PackageDir
   #error 要用 /DPackageDir=<打好的 Kuai 文件夹> 编译
 #endif
@@ -36,7 +39,7 @@ AppPublisher=finmoor
 AppPublisherURL=https://github.com/finmoor/kuai
 AppSupportURL=https://github.com/finmoor/kuai/issues
 AppUpdatesURL=https://github.com/finmoor/kuai/releases
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#FileVersion}
 ; 不要管理员权限时 {autopf} 就是 %LOCALAPPDATA%\Programs
 DefaultDirName={autopf}\Kuai
 PrivilegesRequired=lowest

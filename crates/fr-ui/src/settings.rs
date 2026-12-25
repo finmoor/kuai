@@ -604,12 +604,49 @@ pub struct Settings {
     /// 各台主机的窗口记着的：在哪一页、Git 和文件看的是哪个工作区的哪个仓库（按主机的键）
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub host_views: std::collections::BTreeMap<String, HostView>,
-    /// 启动时和之后每 6 小时问一次 GitHub 有没有新版本（见 `update.rs`）
+    /// 启动时和之后每隔一阵问一次 GitHub 有没有新版本（见 `update.rs`）
     #[serde(default = "default_true")]
     pub check_updates: bool,
+    /// 更新到正式版，还是连预览版也要
+    #[serde(default, skip_serializing_if = "UpdateChannel::is_stable")]
+    pub update_channel: UpdateChannel,
     /// 点过「跳过这一版」的版本号：标题栏上不再提示它
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_version: Option<String>,
+}
+
+/// 更新通道。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    /// 只更新到正式版
+    #[default]
+    Stable,
+    /// 预览版（`2.25.0-preview.3`）也更新，正式版出来时照样更新过去
+    Preview,
+}
+
+impl UpdateChannel {
+    pub const ALL: [UpdateChannel; 2] = [UpdateChannel::Stable, UpdateChannel::Preview];
+
+    pub fn is_stable(&self) -> bool {
+        *self == UpdateChannel::Stable
+    }
+
+    /// 设置页下拉框里的键
+    pub fn key(self) -> &'static str {
+        match self {
+            UpdateChannel::Stable => "stable",
+            UpdateChannel::Preview => "preview",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            UpdateChannel::Stable => tr("正式版"),
+            UpdateChannel::Preview => tr("预览版"),
+        }
+    }
 }
 
 /// 主窗口以外再开的一个窗口。
@@ -1137,6 +1174,7 @@ impl Default for Settings {
             host_views: std::collections::BTreeMap::new(),
             window: None,
             check_updates: true,
+            update_channel: UpdateChannel::Stable,
             skipped_version: None,
         };
         settings.normalize();

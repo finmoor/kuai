@@ -197,6 +197,11 @@
     <string name="update_checksum">下载文件校验值与 GitHub 记录不符</string>
     <string name="update_no_installer">无法打开系统安装程序</string>
     <string name="update_section">更新</string>
+    <string name="update_channel">更新通道</string>
+    <string name="channel_stable">正式版</string>
+    <string name="channel_preview">预览版</string>
+    <string name="channel_stable_sub">从预览版换回时不会降级，下一个正式版发布后更新。</string>
+    <string name="channel_preview_sub">提前提供新功能，可能不稳定。</string>
     <string name="update_auto_check">自动检查更新</string>
     <string name="update_auto_check_sub">启动时及每 6 小时检查。</string>
     <string name="update_wifi_download">连接 WLAN 时自动下载</string>

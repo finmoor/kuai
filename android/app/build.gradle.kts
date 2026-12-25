@@ -29,7 +29,12 @@ android {
         targetSdk = 36
         // 发版时 CI 也传 Cargo.toml 的版本号（见 .github/workflows/android.yml）
         versionName = providers.gradleProperty("kuai.version").orElse(cargoVersion).get()
-        versionCode = versionName!!.split(".").map { it.toInt() }.let { (a, b, c) -> a * 10000 + b * 100 + c }
+        // 末两位给预览版：2.25.0-preview.3 是 2250003，2.25.0 是 2250099（2.24.0 及以前没有这两位，都比它们小）
+        versionCode = versionName!!.split("-").let { parts ->
+            val (a, b, c) = parts[0].split(".").map { it.toInt() }
+            val preview = parts.getOrNull(1)?.substringAfterLast('.')?.toInt() ?: 99
+            (a * 10000 + b * 100 + c) * 100 + preview
+        }
         // JNA 的 aar 带四种 ABI，只留 Rust 核心编了的
         ndk { abiFilters += rustAbis }
     }
