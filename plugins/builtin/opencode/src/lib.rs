@@ -7,12 +7,11 @@
 //! - [`http`]：连本机服务用的 HTTP
 //! - [`records`]：读对话（服务给的消息 → 条目）
 //! - [`forms`]：要人填的（提问工具问的）
-//! - [`search`]：在存着的全部对话里搜字，直接读它的库（[`db`]）
+//! - [`search`]：在存着的全部对话里搜字，直接读它的库（[`fr_plugin::sqlite`]）
 //!
 //! 启动：先经服务建好会话，再起 `opencode --session <号>`（会话不存在时界面停在首页、等说第一句话才
 //! 建，那时经服务发的话它不跟）。会话号写在命令里，认会话就看命令。
 
-pub mod db;
 pub mod forms;
 pub mod http;
 pub mod records;

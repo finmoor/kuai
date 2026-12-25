@@ -29,6 +29,43 @@ pub struct Needle {
 
 impl Needle {
     pub fn new(query: &str) -> Option<Needle> {
+        Needle::spelled(query, |raw| vec![raw.to_string()])
+    }
+
+    /// 同 [`Self::new`]，原文里写成 `\u91cd`、`\u003c`、`\/` 的也找得到（用 Go 写的程序把 `<`、`>`、`&` 写成
+    /// 这样）。
+    pub fn escaped(query: &str) -> Option<Needle> {
+        Needle::spelled(query, |raw| {
+            let mut all: Vec<String> = Vec::new();
+            for how in 0..8 {
+                let mut text = String::new();
+                for one in raw.chars() {
+                    // 同一个程序写同一类字只有一种写法
+                    let coded = match one {
+                        '<' | '>' | '&' | '\'' => how & 1 != 0,
+                        '/' => how & 2 != 0,
+                        one => how & 4 != 0 && !one.is_ascii(),
+                    };
+                    match one {
+                        '/' if coded => text.push_str("\\/"),
+                        one if coded => {
+                            for unit in one.encode_utf16(&mut [0; 2]) {
+                                text.push_str(&format!("\\u{unit:04x}"));
+                            }
+                        }
+                        one => text.push(one),
+                    }
+                }
+                if !all.contains(&text) {
+                    all.push(text);
+                }
+            }
+            all
+        })
+    }
+
+    /// `spell`：在 JSON 原文里可能的几种写法。
+    fn spelled(query: &str, spell: impl Fn(&str) -> Vec<String>) -> Option<Needle> {
         let query = query.trim();
         let word = Word::new(query)?;
         // 按字节找时只有 ASCII 分得清大小写：别的有大小写的字从那里断开，拿最长的一段去找
@@ -39,7 +76,7 @@ impl Needle {
         let raw = (!raw.is_empty()).then(|| {
             AhoCorasick::builder()
                 .ascii_case_insensitive(true)
-                .build([raw])
+                .build(spell(raw))
                 .ok()
         });
         Some(Needle {
@@ -196,6 +233,14 @@ mod tests {
         assert!(needle.maybe(&line("ёЛКА RUN")));
         assert!(needle.is_in("ёлка RUN"));
         assert!(Needle::new("ё").unwrap().maybe(&line("别的")));
+        // 有的程序另有写法
+        let raw = br#"{"t":"\u91CD\u8BD5 a \u003c b \ud83d\ude00 c\/d"}"#;
+        for query in ["重试", "a < B", "😀", "C/D"] {
+            assert!(!Needle::new(query).unwrap().maybe(raw), "{query}");
+            assert!(Needle::escaped(query).unwrap().maybe(raw), "{query}");
+            assert!(Needle::escaped(query).unwrap().maybe(&line(query)));
+        }
+        assert!(!Needle::escaped("重来").unwrap().maybe(raw));
         assert!(Needle::new(" ").is_none());
     }
 

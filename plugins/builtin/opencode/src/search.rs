@@ -1,4 +1,4 @@
-//! 在存着的全部对话里搜字（`sessions.search`）：直接读它的库（[`crate::db`]），不起服务。
+//! 在存着的全部对话里搜字（`sessions.search`）：直接读它的库（[`fr_plugin::sqlite`]），不起服务。
 //!
 //! 主会话照最近更新的先后往前看。一个会话的消息在 `session_message`（照 `seq`）：`user` 的话在 `text`，
 //! `assistant` 的内容在 `content`，或者拆开放在 `session_part`（照 `ordinal`）。工具的输出占了库的绝大部分，
@@ -12,9 +12,8 @@ use fr_plugin::proto::{Ctx, Matched, Origin, Ref, SearchAsk, Searched};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::search::{Needle, first, newest_first, real};
 use fr_plugin::serve::Reply;
+use fr_plugin::sqlite::{Broken, Db, Read, Table, Value};
 use serde_json::Value as Json;
-
-use crate::db::{Broken, Db, Read, Table, Value};
 
 struct Store {
     path: PathBuf,
@@ -225,7 +224,29 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::tests::{python, temp};
+
+    /// 用 Python 自带的 sqlite3 建一个库。
+    fn python(dir: &Path, code: &str) {
+        let script = dir.join("make.py");
+        std::fs::write(&script, code).unwrap();
+        let bin = if cfg!(windows) { "python" } else { "python3" };
+        let mut command = std::process::Command::new(bin);
+        command.arg("-I").arg(&script).current_dir(dir);
+        let out = command.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("agent-opencode-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     /// 建库的几句：列只留用得上的，写法照 2.5.1。
     const MAKE: &str = r#"
