@@ -1,11 +1,16 @@
-//! Word、Excel、PowerPoint 文件的预览：`.docx` 转成 Markdown，`.xlsx`、`.xlsm` 转成表格，`.pptx` 转成
+//! 看文件的几个插件。
+//!
+//! `office-official`，Word、Excel、PowerPoint 文件的预览：`.docx` 转成 Markdown，`.xlsx`、`.xlsm` 转成表格，`.pptx` 转成
 //! Markdown（一页一节），`.csv`、`.tsv` 转成一张表。Office 的文件都是 zip 包着的 XML，只读里面的字，不带
 //! 样式、图片。
 //!
 //! - [`pack`]：从 zip 里取一个文件、解析 XML
 //! - [`docx`]、[`xlsx`]、[`pptx`]、[`csv`]：各一种
 //! - [`md`]：写 Markdown 时要转义的、表格
+//!
+//! `archive`：压缩包当目录看（[`archive`]）。
 
+pub mod archive;
 pub mod csv;
 pub mod docx;
 pub mod md;
@@ -24,12 +29,20 @@ use fr_plugin::serve::{Agent, Builtin, Reply};
 pub const MANIFEST: &str = include_str!("../plugin.toml");
 
 /// 编进 kuaid 的。
-pub const PLUGINS: &[Builtin] = &[Builtin {
-    manifest: MANIFEST,
-    icons: &[],
-    agent: || Office::new(),
-    shelf: false,
-}];
+pub const PLUGINS: &[Builtin] = &[
+    Builtin {
+        manifest: MANIFEST,
+        icons: &[],
+        agent: || Office::new(),
+        shelf: false,
+    },
+    Builtin {
+        manifest: include_str!("../archive.toml"),
+        icons: &[("icon.svg", include_str!("../icons/archive.svg"))],
+        agent: || Arc::new(archive::Archive::default()),
+        shelf: true,
+    },
+];
 
 #[derive(Default)]
 pub struct Office;

@@ -1222,6 +1222,58 @@ pub fn local_time_now() -> String {
     )
 }
 
+/// 照这台主机的时区，本地时间 `local`（从 1970-01-01 00:00 起的秒）是哪一刻（从 1970 年起的秒）。没有时区的
+/// 本地时间（zip 里写的）换算用。
+#[cfg(unix)]
+// musl 版的 libc 把 time_t 标成了过时的，见 `local_time_now`
+#[allow(deprecated)]
+pub fn local_to_epoch(local: i64) -> i64 {
+    let wall = crate::schedule::Wall::from_minutes(local.div_euclid(60));
+    // SAFETY: mktime 只读写给它的 tm
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    tm.tm_year = wall.year - 1900;
+    tm.tm_mon = wall.month as i32 - 1;
+    tm.tm_mday = wall.day as i32;
+    tm.tm_hour = wall.hour as i32;
+    tm.tm_min = wall.minute as i32;
+    tm.tm_sec = local.rem_euclid(60) as i32;
+    // 是不是夏令时由它照时区定
+    tm.tm_isdst = -1;
+    unsafe { libc::mktime(&mut tm) as i64 }
+}
+
+/// 照这台主机的时区，本地时间 `local`（从 1970-01-01 00:00 起的秒）是哪一刻（从 1970 年起的秒）。没有时区的
+/// 本地时间（zip 里写的）换算用。
+#[cfg(windows)]
+pub fn local_to_epoch(local: i64) -> i64 {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::Time::TzSpecificLocalTimeToSystemTimeEx;
+    let wall = crate::schedule::Wall::from_minutes(local.div_euclid(60));
+    let from = SYSTEMTIME {
+        wYear: wall.year as u16,
+        wMonth: wall.month as u16,
+        wDayOfWeek: 0,
+        wDay: wall.day as u16,
+        wHour: wall.hour as u16,
+        wMinute: wall.minute as u16,
+        wSecond: local.rem_euclid(60) as u16,
+        wMilliseconds: 0,
+    };
+    // SAFETY: 只写给它的 SYSTEMTIME；时区给空的是现在用的，夏令时照那一年的
+    let mut to: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    if unsafe { TzSpecificLocalTimeToSystemTimeEx(std::ptr::null(), &from, &mut to) } == 0 {
+        return local;
+    }
+    let wall = crate::schedule::Wall::new(
+        i32::from(to.wYear),
+        u32::from(to.wMonth),
+        u32::from(to.wDay),
+        u32::from(to.wHour),
+        u32::from(to.wMinute),
+    );
+    wall.minutes() * 60 + i64::from(to.wSecond)
+}
+
 /// 字节数写成人看的大小：`812 B`、`3.4 KB`、`12 MB`、`340 KB`。不到 100 的留一位小数
 /// （是 0 就不写），100 以上取整。界面上所有的大小都用它（kuaid 写的提示也是），写法一致。
 pub fn human_size(bytes: u64) -> String {
@@ -1322,6 +1374,15 @@ mod git_name_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 本地时间换成哪一刻_差的是时区() {
+        // 2020-05-06 07:08:09、2024-02-29 23:59:59
+        for local in [1_588_748_889, 1_709_251_199] {
+            let offset = local - local_to_epoch(local);
+            assert!(offset % 900 == 0 && offset.abs() <= 14 * 3600, "{offset}");
+        }
+    }
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
