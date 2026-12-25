@@ -9,6 +9,8 @@ repository.workspace = true
 # 提示词：存、改、插入。编进 kuaid，由它另起进程（`kuaid agent-impl prompts`）经插件协议说话。清单是同目录的
 # plugin.toml。
 [dependencies]
+# 名称里的汉字照拼音排（book.rs）
+encoding_rs.workspace = true
 fr-core.workspace = true
 fr-plugin.workspace = true
 serde.workspace = true
