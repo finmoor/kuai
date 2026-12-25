@@ -139,6 +139,7 @@
     ],
     "progress": {
       "secs": 4,
+      "what": "Start-Sleep 6; Get-Location",
       "why": "work"
     },
     "screen": "input",

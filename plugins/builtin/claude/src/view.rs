@@ -221,6 +221,7 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
                         true => "compact".into(),
                         false => "work".into(),
                     },
+                    ..Progress::default()
                 });
             }
             view.status = Status {
