@@ -134,7 +134,7 @@ const PATHS: Record<string, string> = {
   circleCheck: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
   circleX: '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6M9 9l6 6"/>',
   loader: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
-  // 同电脑版的 Upload、Download、Route、FolderSymlink、FileSymlink（SSH 页的文件、传输队列）
+  // 同电脑版的 Upload、Download、Route、FolderSymlink、FileSymlink（远程页的文件、传输队列）
   upload: '<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
   download: '<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
   route: '<circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>',

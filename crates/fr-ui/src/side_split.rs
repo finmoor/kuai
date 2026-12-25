@@ -2,7 +2,7 @@
 //!
 //! 这三页左边那一栏和仓库页的侧栏一样宽，用的是设置里同一个数（见 [`sidebar_open`]）：
 //! 会话页的画面这样才和仓库的终端页一样大，换页时终端不用改行列。所以拖哪一页的分隔条，几页一起变；
-//! 双击回到默认宽度。这几页往左拖到头只是停在最窄，不像仓库页那样藏起。SSH 页的左栏只放导航和 SSH
+//! 双击回到默认宽度。这几页往左拖到头只是停在最窄，不像仓库页那样藏起。远程页的左栏只放导航和 SSH
 //! 终端，宽度单独记（[`ssh_handle`]）。
 //!
 //! 用法：那一栏 `.relative()`，最后一个孩子放 [`handle`]；页面的根上接
@@ -31,7 +31,7 @@ pub fn handle(id: impl Into<ElementId>, app: &Entity<AppState>) -> impl IntoElem
     handle_with(id, app, |layout| layout.sidebar = None)
 }
 
-/// SSH 页左栏的分隔条：宽度单独记（[`Layout::ssh_sidebar`]），拖动由 SSH 页自己接，双击回到它的默认
+/// 远程页左栏的分隔条：宽度单独记（[`Layout::ssh_sidebar`]），拖动由远程页自己接，双击回到它的默认
 /// 宽度。
 pub fn ssh_handle(id: impl Into<ElementId>, app: &Entity<AppState>) -> impl IntoElement {
     handle_with(id, app, |layout| layout.ssh_sidebar = None)

@@ -609,7 +609,7 @@ pub(super) fn host_secret(shared: &Shared, request: &Request) -> Result<Value> {
     Ok(serde_json::to_value(HostSecret { status, from })?)
 }
 
-/// SSH 页的端口转发（见 [`crate::sshx::forward`]）。
+/// 远程页的端口转发（见 [`crate::sshx::forward`]）。
 pub(super) fn ssh_forward_request(
     shared: &Arc<Shared>,
     conn: &Arc<Conn>,
@@ -720,7 +720,7 @@ pub(super) fn ssh_load_request(
     ended.map(|supported| json!({ "supported": supported }))
 }
 
-/// SSH 页的「密钥」（见 [`crate::sshx::keys`]）：装到主机以外的都返回新的一份。
+/// 远程页的「密钥」（见 [`crate::sshx::keys`]）：装到主机以外的都返回新的一份。
 pub(super) fn ssh_key_request(
     shared: &Arc<Shared>,
     conn: &Arc<Conn>,
@@ -865,7 +865,7 @@ pub(super) fn ssh_key_request(
     }
 }
 
-/// SSH 页的主机当手机的跳板机（见 [`crate::sshx::phone`]）。
+/// 远程页的主机当手机的跳板机（见 [`crate::sshx::phone`]）。
 pub(super) fn ssh_pair_request(
     shared: &Arc<Shared>,
     conn: &Arc<Conn>,
@@ -876,7 +876,7 @@ pub(super) fn ssh_pair_request(
     crate::sshx::phone::request(&dial, &request.method, ask)
 }
 
-/// SSH 页的「文件」：主机上的经 SFTP（插件连的问插件），这台电脑自己的直接读写。
+/// 远程页的「文件」：主机上的经 SFTP（插件连的问插件），这台电脑自己的直接读写。
 pub(super) fn sftp_request(
     shared: &Arc<Shared>,
     conn: &Arc<Conn>,

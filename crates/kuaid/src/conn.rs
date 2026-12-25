@@ -103,7 +103,7 @@ pub struct Shared {
     pub archive: Archive,
     /// 终端里的 AI 程序连着的对话（原生会话）
     pub native: crate::native::Native,
-    /// SSH 页开着的端口转发
+    /// 远程页开着的端口转发
     pub forwards: crate::sshx::forward::Forwards,
     /// 到名单里各台主机的链路
     pub hosts: Arc<Hosts>,
@@ -117,7 +117,7 @@ pub struct Shared {
     pub operations: crate::operation::Operations,
     /// AI 干活时不让电脑睡眠
     pub awake: crate::awake::Awake,
-    /// SSH 页的数据和名单里各台主机同步
+    /// 远程页的数据和名单里各台主机同步
     pub replica: crate::replica::Replicator,
     /// 插件列出来的主机
     pub sources: crate::sources::Sources,
@@ -156,7 +156,7 @@ pub struct Conn {
     client: Mutex<String>,
     /// 同一个文件的 `fs.pwrite` 排着队做（见 [`Writes`]）
     writes: Arc<Writes>,
-    /// SSH 页「文件」用的 SFTP 连接，断开时跟着结束
+    /// 远程页「文件」用的 SFTP 连接，断开时跟着结束
     sftp: Arc<crate::sshx::sftp::Pool>,
     /// 把这条链路挂断（虚拟连接的什么也不做）
     hangup: Hangup,

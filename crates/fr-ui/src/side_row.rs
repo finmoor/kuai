@@ -1,4 +1,4 @@
-//! 左栏的行，会话页和 SSH 页共用：行高、圆角、缩进，顶上的导航行，选中、悬停的底色，行尾的小按钮。
+//! 左栏的行，会话页和远程页共用：行高、圆角、缩进，顶上的导航行，选中、悬停的底色，行尾的小按钮。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};

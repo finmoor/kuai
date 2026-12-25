@@ -762,7 +762,7 @@ pub fn confirm_in(
 }
 
 /// 传文件遇到同名的：「取消」「覆盖」（危险）「仅传新文件」（回车）。`action` 收到的是要不要覆盖。
-/// 文件页、SSH 页共用。
+/// 文件页、远程页共用。
 pub fn confirm_clash(
     description: String,
     skip_label: &'static str,

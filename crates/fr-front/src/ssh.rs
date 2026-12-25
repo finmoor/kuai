@@ -27,7 +27,7 @@ const COLORS: [&str; 6] = [
 /// 「最近」最多列这么多台
 const RECENT_MAX: usize = 12;
 
-/// 会话是 SSH 页哪台主机的：`ssh/<主机>`，同一台的第二个起后面加分隔符和序号。返回（主机，序号）。
+/// 会话是远程页哪台主机的：`ssh/<主机>`，同一台的第二个起后面加分隔符和序号。返回（主机，序号）。
 pub fn parse_key(key: &str) -> Option<(&str, u32)> {
     let rest = key.strip_prefix(SSH_KEY)?;
     match rest.split_once(KEY_SEPARATOR) {
@@ -1954,7 +1954,7 @@ impl Board {
         Slot { existing, key }
     }
 
-    /// 会话 `term` 是 SSH 页哪台主机的第几个终端。
+    /// 会话 `term` 是远程页哪台主机的第几个终端。
     pub fn ssh_term_of(&self, term: &str) -> Option<(String, u32)> {
         let info = self.info(term)?;
         let (host, n) = parse_key(&info.key)?;

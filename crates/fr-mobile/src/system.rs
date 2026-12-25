@@ -54,7 +54,7 @@ impl Core {
         self.watch_load(host, name, listener, |conn| conn.system_watch())
     }
 
-    /// 读 `host` 的 SSH 页里主机 `id` 的负载，`top` 时连同占用最多的进程。不问密码：连着终端的才读。
+    /// 读 `host` 的远程页里主机 `id` 的负载，`top` 时连同占用最多的进程。不问密码：连着终端的才读。
     pub fn watch_ssh(
         &self,
         host: String,

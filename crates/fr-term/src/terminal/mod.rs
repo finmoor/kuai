@@ -196,11 +196,11 @@ pub struct Launch {
     pub made: Option<fr_core::worktree::Made>,
     /// 继续归档的会话：归档的编号（kuaid 接上了再删）
     pub archive: Option<String>,
-    /// SSH 页的终端：不开 shell，由 `connect` 那台电脑的 kuaid 起 ssh 连它保存的主机
+    /// 远程页的终端：不开 shell，由 `connect` 那台电脑的 kuaid 起 ssh 连它保存的主机
     pub ssh: Option<SshLaunch>,
 }
 
-/// SSH 页的终端要连哪台。
+/// 远程页的终端要连哪台。
 #[derive(Clone)]
 pub struct SshLaunch {
     /// 主机的 id（保存在发起连接的那台电脑上）
@@ -379,22 +379,22 @@ pub struct TerminalView {
     blocked: Cell<bool>,
     /// 休眠着时盖在存下的画面上的东西（见 [`Self::set_cover`]）
     cover: Option<AnyView>,
-    /// SSH 页的终端：连接中、连不上、断开由外面那一层画（见 [`Self::ssh_state`]），这里不写提示；
+    /// 远程页的终端：连接中、连不上、断开由外面那一层画（见 [`Self::ssh_state`]），这里不写提示；
     /// 连不上、断开后按 Enter 是重新连接
     ssh: bool,
     /// SSH 会话连到哪一步了（kuaid 推来的最新一份）
     ssh_brief: Option<SshBrief>,
     /// 插件页面里的（[`Self::embed`]）
     embedded: bool,
-    /// 用户敲的字另外交给它一份（SSH 页的「同时输入」）
+    /// 用户敲的字另外交给它一份（远程页的「同时输入」）
     typed_hook: Option<TypedHook>,
-    /// 从外面拖进来的文件交给它，不贴路径（SSH 页：传到终端所在的目录）
+    /// 从外面拖进来的文件交给它，不贴路径（远程页：传到终端所在的目录）
     drop_hook: Option<DropHook>,
     _blink: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
-/// SSH 页的终端的状态（[`TerminalView::ssh_state`]）。
+/// 远程页的终端的状态（[`TerminalView::ssh_state`]）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum SshState {
     /// 还在连：登录上几台了、一共几台（跳板机和目标主机）
@@ -789,7 +789,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// SSH 页的终端现在什么样（见 [`SshState`]）。
+    /// 远程页的终端现在什么样（见 [`SshState`]）。
     pub fn ssh_state(&self) -> SshState {
         let brief = self.ssh_brief.as_ref();
         let connected = brief.is_some_and(|brief| brief.connected);
@@ -826,7 +826,7 @@ impl TerminalView {
         }
     }
 
-    /// SSH 页的终端：重新连接（连不上、断开以后）。那台电脑上同名的会话还在就是接上它。
+    /// 远程页的终端：重新连接（连不上、断开以后）。那台电脑上同名的会话还在就是接上它。
     pub fn reconnect(&mut self, cx: &mut Context<Self>) {
         if self.launcher.is_some() {
             self.reopen(cx);
@@ -875,7 +875,7 @@ impl TerminalView {
         self.session.as_ref().is_some_and(Session::in_process)
     }
 
-    /// 程序设的标题原样（SSH 页从里面认当前目录）。
+    /// 程序设的标题原样（远程页从里面认当前目录）。
     pub fn title(&self) -> Option<SharedString> {
         self.title.clone()
     }
@@ -1095,7 +1095,7 @@ impl TerminalView {
         if self.archived {
             return self.flash.clone();
         }
-        // SSH 页的终端：连接中、连不上、断开由外面那一层画
+        // 远程页的终端：连接中、连不上、断开由外面那一层画
         if self.ssh {
             return match &self.sending {
                 Some(sending) => Some(sending.notice()),

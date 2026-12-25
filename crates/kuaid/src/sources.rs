@@ -166,7 +166,7 @@ impl Sources {
         }
     }
 
-    /// 连上了来源 `source`（`插件/编号`）列出来的 SSH 页的主机 `id`：记下时刻。
+    /// 连上了来源 `source`（`插件/编号`）列出来的远程页的主机 `id`：记下时刻。
     pub fn touched(&self, shared: &Shared, source: &str, id: &str, at: u64) {
         self.state.locked().configs.apply(|all| {
             let recent = &mut all.entry(source.to_string()).or_default().recent;
@@ -572,7 +572,7 @@ fn server_of(plugin: &str, source: &str, listed: &ListedHost) -> Option<Server> 
     })
 }
 
-/// 列出来的一台带连接方式的写成 SSH 页的主机：由插件 `plugin` 自己连。名单各端都看得到，密码类的不要。
+/// 列出来的一台带连接方式的写成远程页的主机：由插件 `plugin` 自己连。名单各端都看得到，密码类的不要。
 fn plugged_of(
     plugin: &str,
     source: &str,

@@ -1,4 +1,4 @@
-// SSH 页的端口转发、快捷命令、密钥（同电脑版 fr-ssh/src/ssh/forwards.rs、snippets.rs、keys.rs，共用的样子同
+// 远程页的端口转发、快捷命令、密钥（同电脑版 fr-ssh/src/ssh/forwards.rs、snippets.rs、keys.rs，共用的样子同
 // table.rs）。端口转发由这台主机开着；网页能生成、导入、安装密钥，读不出私钥。
 import { computed, signal } from "@preact/signals";
 import { Fragment, type ComponentChildren } from "preact";

@@ -891,7 +891,7 @@ pub(super) fn handle(
                 }
             });
         }
-        // SSH 页的主机当手机的跳板机：要等登录，同上
+        // 远程页的主机当手机的跳板机：要等登录，同上
         m::SSH_PAIR_CHECK
         | m::SSH_PAIR_START
         | m::SSH_PAIR_ALLOW
@@ -940,7 +940,7 @@ pub(super) fn handle(
                     crate::sshx::plugged::file(shared, &store, filed)?;
                     shared.follow_servers(&before, &store);
                     shared.follow_presets(&before, &store, None);
-                    // SSH 页的主机删了、登录变了（含分组带来的用户名、私钥）：密码、口令不再交给它
+                    // 远程页的主机删了、登录变了（含分组带来的用户名、私钥）：密码、口令不再交给它
                     shared.ssh_logins_changed(&crate::sshx::changed_logins(&before, &store));
                     // 删了的主机：开着的 SSH 会话一起结束（桌面端、命令行删的都一样）
                     let removed: Vec<String> = (before.hosts.iter())

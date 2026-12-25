@@ -306,7 +306,7 @@ pub struct Board {
     told: HashMap<String, Moment>,
     /// 主机是 Windows：路径不分大小写
     windows: bool,
-    /// 主机的机器标识（握手时报的）：SSH 页看它连各台走哪条
+    /// 主机的机器标识（握手时报的）：远程页看它连各台走哪条
     machine: String,
     /// 主机的主目录（握手时报的）
     home: String,
@@ -609,7 +609,7 @@ impl Board {
         ids
     }
 
-    /// 列表里列的会话：定时任务的、SSH 页的不列。
+    /// 列表里列的会话：定时任务的、远程页的不列。
     fn shown(&self) -> impl Iterator<Item = &Listed> {
         self.listed.iter().filter(|item| {
             item.info.kind != SessionKind::Ssh && !self.tasks.contains(&item.info.term)

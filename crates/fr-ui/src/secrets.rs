@@ -1,7 +1,7 @@
 //! 系统里存着的登录密码、私钥口令：Windows 凭据管理器里的普通凭据，Linux 钥匙圈（Secret Service）
 //! 里的，由系统按登录用户加密。这边只读、删。
 //!
-//! 主机的密码、口令都由本机的 kuaid 存（管理的主机经 `AppState::set_host_secret`，SSH 页的主机经
+//! 主机的密码、口令都由本机的 kuaid 存（管理的主机经 `AppState::set_host_secret`，远程页的主机经
 //! `ssh_secret`）；Windows 上它存的就是凭据管理器里的这几条。这里用到的：端口转发还在这边起 ssh，
 //! 读管理的主机存着的那条；以前 Linux 上存在钥匙圈里的读出来交给本机的 kuaid
 //! （`AppState::hand_over_secrets`、`AppState::hand_over_ssh_secrets`）；卸载时清掉。

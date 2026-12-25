@@ -1,7 +1,7 @@
-//! SSH 页的数据：主机、分组、快捷命令、端口转发保存在窗口的那台主机上（它的 kuaid 的状态文件，
+//! 远程页的数据：主机、分组、快捷命令、端口转发保存在窗口的那台主机上（它的 kuaid 的状态文件，
 //! [`fr_core::store::Store`] 的 `hosts`、`groups`、`snippets`、`forwards`），由它发起连接。
 //!
-//! SSH 页的主机只在 SSH 页添加，只用 SSH。它和左上角主机菜单里管理的主机（这台电脑设置里的主机
+//! 远程页的主机只在远程页添加，只用 SSH。它和左上角主机菜单里管理的主机（这台电脑设置里的主机
 //! 列表：装常驻进程，能切换过去）是两回事：互不列出，跳板机也只在各自那张表里选。同一台机器两边
 //! 都要用就各加一次。
 //!
@@ -26,7 +26,7 @@ use crate::app_state::{AppState, ConnStatus, Connecting};
 use crate::machines::LOCAL;
 use crate::settings::{Auth, RepoEntry, Server};
 
-/// 连一台 SSH 页主机现在走哪条（[`AppState::ssh_route_now`]）。
+/// 连一台远程页主机现在走哪条（[`AppState::ssh_route_now`]）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RouteNow {
     /// 主机或分组固定的路径：[`DIRECT`] 或机器标识
@@ -43,7 +43,7 @@ pub const GROUP_COLORS: [&str; 6] = [
     "#fb7185", "#fbbf24", "#34d399", "#8aaaff", "#c4a7ff", "#94a3b8",
 ];
 
-/// 表单里填的一台主机（设置里的写法）写成 SSH 页主机表里的样子（不含密码）。分组、备注、连接后
+/// 表单里填的一台主机（设置里的写法）写成远程页主机表里的样子（不含密码）。分组、备注、连接后
 /// 运行不在那种写法里，另填。密钥写作 `key:<id>`（见 [`loose`]）。
 pub fn kept(server: &Server) -> Host {
     Host {
@@ -61,7 +61,7 @@ pub fn kept(server: &Server) -> Host {
     }
 }
 
-/// 反过来：SSH 页的主机写成设置里的样子（表单、凭据的绑定用）。
+/// 反过来：远程页的主机写成设置里的样子（表单、凭据的绑定用）。
 pub fn loose(host: &Host) -> Server {
     Server {
         id: host.id.clone(),
@@ -110,7 +110,7 @@ impl AppState {
         }
     }
 
-    /// 电脑 `home` 的 SSH 页主机表。
+    /// 电脑 `home` 的远程页主机表。
     pub fn ssh_hosts(&self, home: &str) -> Vec<Host> {
         self.machine(home)
             .map(|machine| machine.store.hosts.clone())
@@ -297,7 +297,7 @@ impl AppState {
         self.machine(home).map_or(&EMPTY, |machine| &machine.store)
     }
 
-    /// Linux：2.7 以前本机窗口的 SSH 页主机的密码、口令存在钥匙圈里，交给本机的 kuaid，交成了从
+    /// Linux：2.7 以前本机窗口的远程页主机的密码、口令存在钥匙圈里，交给本机的 kuaid，交成了从
     /// 钥匙圈里删掉。kuaid 那边已经存着的不盖。钥匙圈锁着、交不成的下次连上再交；都交完了记在设置里，
     /// 以后不再看钥匙圈。Windows 上不用交：本机的 kuaid 读的就是凭据管理器里的同一条。
     pub(crate) fn hand_over_ssh_secrets(&mut self, conn: &Arc<Connection>, cx: &mut Context<Self>) {
@@ -362,7 +362,7 @@ impl AppState {
         loose(&store.resolved(&host.id).unwrap_or_else(|| host.clone()))
     }
 
-    /// 加一台 SSH 页的主机，或者按 id 换掉它的设置。
+    /// 加一台远程页的主机，或者按 id 换掉它的设置。
     pub fn put_host(&mut self, home: &str, host: Host, cx: &mut Context<Self>) -> bool {
         self.apply(home, vec![Op::PutHost { host }], cx)
     }

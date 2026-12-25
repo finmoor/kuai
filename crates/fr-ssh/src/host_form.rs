@@ -4,17 +4,17 @@
 //! 主机地址、端口、用户名、密码各占一格；把 `用户名@地址:端口`、`ssh 用户名@地址 -p 端口` 整串粘进主机
 //! 地址时拆进各格。登录方式选密码或密钥；跳板机、初始目录、转发 ssh-agent、启动时自动连接收在「高级
 //! 选项」里。填了的密码、私钥口令不进名单：管理的主机的交给本机的 kuaid 存（它存进系统的凭据
-//! 管理器），SSH 页的见下。
+//! 管理器），远程页的见下。
 //!
 //! - 添加（[`Mode::Add`]）：「连接」把这台存下来去连，连不上可以改了再连、「仍然保存」，取消就移除
 //!   （连得上才算添加）。连到哪一步了由 [`HostForm::step`] 给添加主机页画。
 //! - 改已有的（[`Mode::Edit`]）：表单是它现在的设置，改了「保存」「放弃修改」才能点；「测试连接」拿
 //!   表单里现在填的逐步登录一次，不保存。
 //!
-//! SSH 页的添加、编辑也是这一张（[`HostForm::for_ssh`]，原型见 `docs/design/ssh/design-demos/
-//! ssh-v5.html`），多了分组、连接后运行、备注。SSH 页的主机和上面两处管理的主机是两回事，互不相干：
+//! 远程页的添加、编辑也是这一张（[`HostForm::for_ssh`]，原型见 `docs/design/ssh/design-demos/
+//! ssh-v5.html`），多了分组、连接后运行、备注。远程页的主机和上面两处管理的主机是两回事，互不相干：
 //!
-//! - 保存在窗口那台电脑的 SSH 页主机表里（它的 kuaid 保存），由它发起连接，只用 SSH、不装常驻进程；
+//! - 保存在窗口那台电脑的远程页主机表里（它的 kuaid 保存），由它发起连接，只用 SSH、不装常驻进程；
 //!   密码也存在那台电脑上（它的 kuaid 保存，和命令行 `kuai ssh secret` 是同一份）。
 //! - 添加时由表单自己开一个 SSH 会话试着连：连上了那个会话留着，就是它的第一个终端。
 
@@ -241,8 +241,8 @@ fn merge_edit(base: &Server, mine: &Server, now: &Server) -> Server {
     merged
 }
 
-/// 存着的这台主机，写成设置里的样子。`home` 是 SSH 页的表单所在窗口的那台电脑：按它的 SSH 页
-/// 主机表找；不是 SSH 页的表单按这台电脑管理的主机找。
+/// 存着的这台主机，写成设置里的样子。`home` 是远程页的表单所在窗口的那台电脑：按它的远程页
+/// 主机表找；不是远程页的表单按这台电脑管理的主机找。
 fn lookup(app: &AppState, home: Option<&str>, id: &str) -> Option<Server> {
     match home {
         None => app.server(id).cloned(),
@@ -250,7 +250,7 @@ fn lookup(app: &AppState, home: Option<&str>, id: &str) -> Option<Server> {
     }
 }
 
-/// SSH 页的主机多出来的几样。
+/// 远程页的主机多出来的几样。
 #[derive(Clone, Default, PartialEq)]
 struct Extras {
     group: Option<String>,
@@ -288,7 +288,7 @@ impl Extras {
     }
 }
 
-/// 表单里填的这台写成 SSH 页主机表里的样子。
+/// 表单里填的这台写成远程页主机表里的样子。
 fn ssh_host(server: &Server, extras: Extras) -> Host {
     Host {
         group: extras.group,
@@ -299,7 +299,7 @@ fn ssh_host(server: &Server, extras: Extras) -> Host {
     }
 }
 
-/// SSH 页打开的表单多出来的几样。
+/// 远程页打开的表单多出来的几样。
 struct SshSide {
     /// 窗口的那台电脑（本机是 [`LOCAL`]）：主机保存在它上面，由它发起连接
     home: String,
@@ -318,7 +318,7 @@ struct SshSide {
     probing: Option<Task<()>>,
 }
 
-/// 添加 SSH 页的主机时，试着连到哪了。
+/// 添加远程页的主机时，试着连到哪了。
 pub(crate) enum Probe {
     Idle,
     /// 已经登录上几台
@@ -476,7 +476,7 @@ pub(crate) struct JumpChoice {
     via: Vec<SharedString>,
 }
 
-/// 电脑 `home` 的 SSH 页主机里能当主机 `id` 的跳板机的：别的、用 SSH 连的，而且不经这台连接（不然绕圈）。
+/// 电脑 `home` 的远程页主机里能当主机 `id` 的跳板机的：别的、用 SSH 连的，而且不经这台连接（不然绕圈）。
 pub(crate) fn ssh_jump_choices(app: &AppState, home: &str, id: &str) -> Vec<JumpChoice> {
     (app.ssh_hosts(home).into_iter())
         .filter(|host| can_jump_ssh(app, home, id, host))
@@ -662,7 +662,7 @@ pub struct HostForm {
     added: Option<String>,
     /// 主机地址那一格上次有几个字：一下子多出几个字的是粘贴进来的（见 [`split_pasted`]）
     address_len: usize,
-    /// SSH 页打开的表单
+    /// 远程页打开的表单
     ssh: Option<SshSide>,
     _subscriptions: Vec<Subscription>,
 }
@@ -679,7 +679,7 @@ impl HostForm {
         Self::build(app, mode, None, window, cx)
     }
 
-    /// SSH 页的表单：主机保存在电脑 `home` 的 SSH 页主机表里。
+    /// 远程页的表单：主机保存在电脑 `home` 的远程页主机表里。
     pub(crate) fn for_ssh(
         app: Entity<AppState>,
         home: String,
@@ -815,7 +815,7 @@ impl HostForm {
         this
     }
 
-    /// 窗口的那台电脑（不是 SSH 页的表单时是本机）。
+    /// 窗口的那台电脑（不是远程页的表单时是本机）。
     fn home(&self) -> &str {
         self.ssh.as_ref().map_or(LOCAL, |ssh| ssh.home.as_str())
     }
@@ -825,7 +825,7 @@ impl HostForm {
         Some(self.home()).filter(|home| *home != LOCAL)
     }
 
-    /// SSH 页的表单：分组、连接后运行、备注现在填的。
+    /// 远程页的表单：分组、连接后运行、备注现在填的。
     fn extras(&self, cx: &App) -> Extras {
         let Some(ssh) = &self.ssh else {
             return Extras::default();
@@ -839,7 +839,7 @@ impl HostForm {
         }
     }
 
-    /// SSH 页的表单改已有的：那几样现在存着的。
+    /// 远程页的表单改已有的：那几样现在存着的。
     fn stored_extras(&self, cx: &App) -> Extras {
         let (Some(ssh), Mode::Edit(id)) = (&self.ssh, &self.mode) else {
             return Extras::default();
@@ -857,7 +857,7 @@ impl HostForm {
         lookup(self.app.read(cx), home, id)
     }
 
-    /// SSH 页的表单：填的 `server` 连同分组（照表单里现在选的）套上分组默认值以后的样子，密码、
+    /// 远程页的表单：填的 `server` 连同分组（照表单里现在选的）套上分组默认值以后的样子，密码、
     /// 口令对它作数（同 kuaid、开终端时取的时候）。管理的主机原样返回。
     fn bound(&self, server: &Server, cx: &App) -> Server {
         let Some(ssh) = &self.ssh else {
@@ -876,7 +876,7 @@ impl HostForm {
         self.app.read(cx).ssh_bound(&ssh.home, &host)
     }
 
-    /// `jump` 能不能当主机 `id` 的跳板机：是同一张表里的另一台主机（管理的主机、SSH 页的主机各选
+    /// `jump` 能不能当主机 `id` 的跳板机：是同一张表里的另一台主机（管理的主机、远程页的主机各选
     /// 各的），而且不经这台连接（不然绕圈）。
     fn can_jump(&self, id: &str, jump: &str, cx: &App) -> bool {
         let app = self.app.read(cx);
@@ -892,7 +892,7 @@ impl HostForm {
         self.load_gen += 1;
         let generation = self.load_gen;
         let (server, shown) = (old.clone(), old.clone());
-        // SSH 页的主机：密码存在窗口那台电脑的 kuaid 上，问它；连不上就按「不知道」
+        // 远程页的主机：密码存在窗口那台电脑的 kuaid 上，问它；连不上就按「不知道」
         let conn = self.app.read(cx).ssh_conn(self.home());
         self.unread = self.ssh.is_some() && conn.is_none();
         let reading = match (self.ssh.is_some(), conn) {
@@ -953,7 +953,7 @@ impl HostForm {
             true => Saved::Unknown,
             false => Saved::Absent,
         };
-        // SSH 页多出来的几样：照它现在存着的
+        // 远程页多出来的几样：照它现在存着的
         let extras = self.stored_extras(cx);
         if let Some(ssh) = &mut self.ssh {
             ssh.group = extras.group.clone();
@@ -963,7 +963,7 @@ impl HostForm {
             ssh.note
                 .update(cx, |state, cx| state.set_value(note, window, cx));
             ssh.base = extras.clone();
-            // SSH 页的主机：密钥写作 `key:<id>`（见 `kept`）
+            // 远程页的主机：密钥写作 `key:<id>`（见 `kept`）
             ssh.key = (old.identity_file.as_deref())
                 .and_then(|file| file.strip_prefix("key:"))
                 .map(str::to_string);
@@ -1285,7 +1285,7 @@ impl HostForm {
         }
     }
 
-    /// 表单上现在的样子：填的（没填对的是 None）、SSH 页多出来的、点没点「清除」。
+    /// 表单上现在的样子：填的（没填对的是 None）、远程页多出来的、点没点「清除」。
     fn filled(&self, cx: &App) -> (Option<(Server, String)>, Extras, bool) {
         let fields = self.collect(false, cx).ok();
         (fields, self.extras(cx), self.secret(cx).1)
@@ -1297,7 +1297,7 @@ impl HostForm {
         (self.stored(cx)).is_some_and(|old| self.differs(&old, &extras, cx))
     }
 
-    /// 表单和 `old`、`extras`（SSH 页多出来的几样）不一样（密码、口令填了或点了清除也算）。
+    /// 表单和 `old`、`extras`（远程页多出来的几样）不一样（密码、口令填了或点了清除也算）。
     fn differs(&self, old: &Server, extras: &Extras, cx: &App) -> bool {
         if self.secret(cx).1 || self.extras(cx) != *extras {
             return true;
@@ -1319,7 +1319,7 @@ impl HostForm {
     }
 
     /// 存、删这台主机的密码或口令。管理的主机：交给本机的 kuaid（它只给名单里的主机存，这边刚改的
-    /// 名单它先收到）。SSH 页的主机：存在窗口那台电脑的 kuaid 上，主机表先落到那边再存（它也只给表里
+    /// 名单它先收到）。远程页的主机：存在窗口那台电脑的 kuaid 上，主机表先落到那边再存（它也只给表里
     /// 的主机存）。出错时是给用户看的那句话。
     fn secret_task(
         &self,
@@ -1400,7 +1400,7 @@ impl HostForm {
             return Step::Form;
         };
         let app = self.app.read(cx);
-        // SSH 页的主机：表单自己试着连的那一次
+        // 远程页的主机：表单自己试着连的那一次
         if let Some(ssh) = &self.ssh {
             return match &ssh.probe {
                 Probe::Idle => Step::Connecting(tr("正在连接…").into()),
@@ -1485,7 +1485,7 @@ impl HostForm {
         cx.notify();
     }
 
-    /// 「连接」，SSH 页的主机：存进窗口那台电脑的主机表，再由它开一个 SSH 会话试着连，连上了那个
+    /// 「连接」，远程页的主机：存进窗口那台电脑的主机表，再由它开一个 SSH 会话试着连，连上了那个
     /// 会话留着，就是它的第一个终端。
     fn connect_ssh(&mut self, mut server: Server, secret: String, cx: &mut Context<Self>) {
         let Some(ssh) = &self.ssh else {
@@ -1670,7 +1670,7 @@ impl HostForm {
         // 的也留着）。密码只对原来的地址作数，口令只对原来的私钥文件作数：改了就不留，不然旧密码会
         // 自动交给新地址；存着的对不上现在这种登录的（见 secrets::binding）也删掉
         let had_secret = self.saved == Saved::Usable;
-        // SSH 页的主机按套上分组默认值以后的比：换了分组、分组的默认用户名、私钥不一样也算改了
+        // 远程页的主机按套上分组默认值以后的比：换了分组、分组的默认用户名、私钥不一样也算改了
         let bound = match self.ssh.is_some() {
             true => same_secret_binding(&self.bound_stored(&old, cx), &self.bound(&server, cx)),
             false => same_secret_binding(&old, &server),
@@ -1696,7 +1696,7 @@ impl HostForm {
         let Ok(reconnect) = self.store_edit(server, cx) else {
             return;
         };
-        // 存、删要等（交给本机的 kuaid；SSH 页的本机窗口里钥匙圈锁着、还没有时弹系统的框等用户），
+        // 存、删要等（交给本机的 kuaid；远程页的本机窗口里钥匙圈锁着、还没有时弹系统的框等用户），
         // 放到后台做，不卡界面；做完再连，连接时要用存着的
         let done = self.secret_task(&stored, job, cx);
         let app = self.app.clone();
@@ -1748,8 +1748,8 @@ impl HostForm {
         .detach();
     }
 
-    /// 把改好的主机存下。返回要不要重新连接（管理的主机登录参数变了才要；SSH 页的主机开着的会话
-    /// 不动，再开的照新设置连）。存不了（名单不收；SSH 页的主机，窗口那台电脑没连着）是 Err，原因
+    /// 把改好的主机存下。返回要不要重新连接（管理的主机登录参数变了才要；远程页的主机开着的会话
+    /// 不动，再开的照新设置连）。存不了（名单不收；远程页的主机，窗口那台电脑没连着）是 Err，原因
     /// 已经说了。
     fn store_edit(&self, server: Server, cx: &mut Context<Self>) -> Result<bool, ()> {
         let Some(ssh) = &self.ssh else {
@@ -1870,7 +1870,7 @@ impl HostForm {
         let app = self.app.read(cx);
         let settings = &app.settings;
         let id = self.id();
-        // SSH 页的主机：只经同一张主机表里的别的主机
+        // 远程页的主机：只经同一张主机表里的别的主机
         if self.ssh.is_some() {
             return ssh_jump_choices(app, self.home(), &id);
         }
@@ -1914,7 +1914,7 @@ impl HostForm {
             }
             None => tr("直接连接").into(),
         };
-        // 能选的是哪一类：SSH 页的表单只列 SSH 主机
+        // 能选的是哪一类：远程页的表单只列 SSH 主机
         let listed = match self.ssh.is_some() {
             true => tr("SSH 主机"),
             false => tr("已配置主机"),
@@ -1969,7 +1969,7 @@ impl HostForm {
                         .child(name),
                 );
             }
-            // SSH 页的主机都不安装，不用说
+            // 远程页的主机都不安装，不用说
             let managed = self.ssh.is_none();
             v_flex().gap(px(6.)).child(line).when(managed, |column| {
                 column.child(
@@ -1980,7 +1980,7 @@ impl HostForm {
                 )
             })
         });
-        // 连接路径：SSH 页的主机才有，和跳板机并排
+        // 连接路径：远程页的主机才有，和跳板机并排
         let route_field = self.ssh.as_ref().map(|ssh| {
             let app = self.app.read(cx);
             let inherit = self.inherited(GroupField::Route, cx).map(|(value, group)| {
@@ -2135,7 +2135,7 @@ impl HostForm {
         }
     }
 
-    /// SSH 页的表单：「密钥」不选时用哪一把的说法（所选分组逐级往上设了的，再没有照 ssh 自己的）。
+    /// 远程页的表单：「密钥」不选时用哪一把的说法（所选分组逐级往上设了的，再没有照 ssh 自己的）。
     fn key_none(&self, keys: &[Key], cx: &App) -> SharedString {
         match self.inherited(GroupField::Key, cx) {
             Some((id, group)) => tf!(
@@ -2148,7 +2148,7 @@ impl HostForm {
         }
     }
 
-    /// SSH 页的表单：连接时实际用的那把密钥（选的、分组给的）。
+    /// 远程页的表单：连接时实际用的那把密钥（选的、分组给的）。
     fn key_used(&self, keys: &[Key], cx: &App) -> Option<Key> {
         let ssh = self.ssh.as_ref()?;
         let id =
@@ -2156,7 +2156,7 @@ impl HostForm {
         keys.iter().find(|key| key.id == id).cloned()
     }
 
-    /// SSH 页的表单选了一把密钥（None 是不选）。
+    /// 远程页的表单选了一把密钥（None 是不选）。
     fn pick_ssh_key(&mut self, to: Option<String>, cx: &mut Context<Self>) {
         if let Some(ssh) = &mut self.ssh {
             ssh.key = to;
@@ -2165,7 +2165,7 @@ impl HostForm {
         cx.notify();
     }
 
-    /// SSH 页的表单：所选分组给的一项默认值（它没填的逐级沿用上级）和给它的分组的名称。
+    /// 远程页的表单：所选分组给的一项默认值（它没填的逐级沿用上级）和给它的分组的名称。
     fn inherited(&self, field: GroupField, cx: &App) -> Option<(String, String)> {
         let ssh = self.ssh.as_ref()?;
         let id = ssh.group.as_deref()?;
@@ -2174,7 +2174,7 @@ impl HostForm {
         Some((value.to_string(), from.name.clone()))
     }
 
-    /// SSH 页的表单：经的那台（名字、已固定还是预计）。没固定的：改的是这台上次经的，新加的按同组
+    /// 远程页的表单：经的那台（名字、已固定还是预计）。没固定的：改的是这台上次经的，新加的按同组
     /// 主机最近一次连通的。
     fn route_via(&self, cx: &App) -> Option<(SharedString, SharedString)> {
         let ssh = self.ssh.as_ref()?;
@@ -2200,7 +2200,7 @@ impl HostForm {
         Some((app.ssh_machine_name(&ssh.home, &machine), note.into()))
     }
 
-    /// SSH 页的表单：跳板机不选时沿用的（所选分组给的，不是这台自己）：那台的 id、名称，给它的分组。
+    /// 远程页的表单：跳板机不选时沿用的（所选分组给的，不是这台自己）：那台的 id、名称，给它的分组。
     fn inherited_jump(&self, cx: &App) -> Option<(String, SharedString, String)> {
         let ssh = self.ssh.as_ref()?;
         let me = match &self.mode {
@@ -2210,7 +2210,7 @@ impl HostForm {
         group_jump(self.app.read(cx), &ssh.home, ssh.group.as_deref(), me)
     }
 
-    /// SSH 页的表单换了分组：用户名、密钥留空时用谁的，主机地址那一格的提示跟着变。
+    /// 远程页的表单换了分组：用户名、密钥留空时用谁的，主机地址那一格的提示跟着变。
     pub(crate) fn set_ssh_group(
         &mut self,
         group: Option<String>,
@@ -2230,7 +2230,7 @@ impl HostForm {
         cx.notify();
     }
 
-    /// 「分组」：SSH 页的主机按它归拢，分组可以给组内的主机设默认的用户名、密钥、跳板机。下拉里按
+    /// 「分组」：远程页的主机按它归拢，分组可以给组内的主机设默认的用户名、密钥、跳板机。下拉里按
     /// 层级缩进，按钮上写完整路径；末项「新建分组…」建在现在选的分组下面。
     fn render_group(&self, cx: &mut Context<Self>) -> Option<Div> {
         let ssh = self.ssh.as_ref()?;
@@ -2286,7 +2286,7 @@ impl HostForm {
         let row = h_flex().gap(px(8.)).pt(px(4.));
         if matches!(self.mode, Mode::Edit(_)) {
             let dirty = self.dirty(cx);
-            // SSH 页的表单占着整页：右边是「关闭」；「管理此主机」里的是「测试连接」
+            // 远程页的表单占着整页：右边是「关闭」；「管理此主机」里的是「测试连接」
             let last = match self.ssh.is_some() {
                 true => Button::new("host-close")
                     .ghost()
@@ -2405,7 +2405,7 @@ impl Render for HostForm {
             .child(self.segment(tr("密码"), Auth::Password, cx))
             .child(self.segment(tr("密钥"), Auth::Key, cx));
         let key_empty = self.key_file.read(cx).value().trim().is_empty();
-        // SSH 页：密钥从 Kuai 保存的里选；用的那把设了口令才填口令
+        // 远程页：密钥从 Kuai 保存的里选；用的那把设了口令才填口令
         let ssh_keys = (self.ssh.as_ref()).map(|ssh| self.app.read(cx).ssh_keys(&ssh.home));
         let locked = (ssh_keys.as_deref())
             .and_then(|keys| self.key_used(keys, cx))

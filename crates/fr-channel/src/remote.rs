@@ -939,7 +939,7 @@ impl Connection {
         async move { call.await.map(|_| ()) }.boxed()
     }
 
-    /// SSH 页的主机 `ask.host` 当手机的跳板机（`ssh.pair.*`、`ssh.phone.*`，见
+    /// 远程页的主机 `ask.host` 当手机的跳板机（`ssh.pair.*`、`ssh.phone.*`，见
     /// [`fr_core::pair::SshJump`]）：这台登录上去读写它的 `authorized_keys`。
     fn ssh_jump(
         &self,
@@ -1696,7 +1696,7 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// SSH 页的「密钥」：`ssh.key.create` 生成、`ssh.key.import` 导入（私钥的内容是 `payload`）、
+    /// 远程页的「密钥」：`ssh.key.create` 生成、`ssh.key.import` 导入（私钥的内容是 `payload`）、
     /// `ssh.key.adopt` 导入某台 `~/.ssh` 里的一把，返回新的那把（[`fr_core::store::Key`]）；
     /// `ssh.key.delete` 删掉、`ssh.key.install` 把公钥装到主机 `ask.host` 上，返回 None。
     pub fn ssh_key(
@@ -1721,7 +1721,7 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// SSH 页的端口转发：开、关这台电脑保存的一条，开着的由它的 kuaid 一直开着。
+    /// 远程页的端口转发：开、关这台电脑保存的一条，开着的由它的 kuaid 一直开着。
     /// `secrets` 同 [`Self::ssh_open`]。返回新的整份状态。
     pub fn ssh_forward_set(
         &self,
@@ -1908,7 +1908,7 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// SSH 页的「文件」：列出一个目录。`ask.place.host` 是这台电脑保存的主机的 id，由它的
+    /// 远程页的「文件」：列出一个目录。`ask.place.host` 是这台电脑保存的主机的 id，由它的
     /// kuaid 经 SFTP 去读写；为空是这台电脑自己的文件。`ask.secrets` 同 [`Self::ssh_open`]。
     pub fn sftp_list(
         &self,

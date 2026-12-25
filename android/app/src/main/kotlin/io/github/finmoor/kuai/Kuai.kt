@@ -58,7 +58,7 @@ class Board : Listener {
     val tasks: StateFlow<Map<String, List<TaskView>>> = _tasks
     val ssh: StateFlow<Map<String, SshPage>> = _ssh
 
-    /** kuaid 替 SSH 页的 ssh 问的话，先来的在前：界面一次弹一个 */
+    /** kuaid 替远程页的 ssh 问的话，先来的在前：界面一次弹一个 */
     val prompts: StateFlow<List<PromptView>> = _prompts
 
     /** 各台待查看的会话，新停下的在前（首页「待查看」、通知） */

@@ -1627,7 +1627,7 @@ fn 连接方式_docker_shell() {
     inspected("inspect.out", "exited");
     inspected("started", "running");
     home.add("docker-shell");
-    // 运行着的容器自动列在 SSH 页
+    // 运行着的容器自动列在远程页
     let found = "docker-shell.containers.web";
     home.wait("列出容器", || {
         let ids = home.kuai(&["ssh", "host", "list", "-q"]);

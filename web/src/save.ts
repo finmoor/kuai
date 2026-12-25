@@ -1,4 +1,4 @@
-// 存到这台电脑：一个文件，或者打包成 zip（不压缩）的目录。文件页、SSH 页的下载共用。
+// 存到这台电脑：一个文件，或者打包成 zip（不压缩）的目录。文件页、远程页的下载共用。
 
 export interface Sink {
   write(chunk: Uint8Array): Promise<void>;

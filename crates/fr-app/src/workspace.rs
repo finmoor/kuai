@@ -320,7 +320,7 @@ pub struct Workspace {
     manager: Entity<ManagerView>,
     /// 定时任务（会话页左边的「定时任务」）
     tasks_page: Entity<TaskPage>,
-    /// SSH 页（标题栏第四格）
+    /// 远程页（标题栏第四格）
     ssh_page: Entity<fr_ssh::ssh::SshPage>,
     /// 插件的页面：显示着才开着
     plugin_page: Option<(Entity<crate::plugin_page::PluginPage>, Subscription)>,
@@ -896,7 +896,7 @@ impl Workspace {
                 crate::windows::note_place(this.handle, &this.host, state, cx);
             });
         }
-        // 主窗口恢复上次显示着的那一页：仓库的 Git 页、文件页回到那个仓库的那一页，SSH 页、任务页照旧，
+        // 主窗口恢复上次显示着的那一页：仓库的 Git 页、文件页回到那个仓库的那一页，远程页、任务页照旧，
         // 别的回到会话页（管理页不恢复）
         let front = match primary {
             true => app.read(cx).tabs().front.clone(),
@@ -2466,12 +2466,12 @@ impl Workspace {
         }
     }
 
-    /// Ctrl+Shift+H、欢迎页的「SSH」：到 SSH 页。
+    /// Ctrl+Shift+H、欢迎页的「远程」：到远程页。
     pub fn show_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_page(Page::Ssh, window, cx);
     }
 
-    /// 「添加 SSH 主机…」（设置跳板机对话框里的）：到 SSH 页的添加表单。
+    /// 「添加 SSH 主机…」（设置跳板机对话框里的）：到远程页的添加表单。
     pub fn add_ssh_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_page(Page::Ssh, window, cx);
         self.ssh_page
@@ -3467,7 +3467,7 @@ impl Workspace {
     fn welcome(&self, cx: &App) -> bool {
         let app = self.app.read(cx);
         !self.showing_settings
-            // 点「添加主机…」会切到主机页，点「SSH」、按 Ctrl+Shift+H 会切到 SSH 页，都不能再被欢迎页盖住
+            // 点「添加主机…」会切到主机页，点「远程」、按 Ctrl+Shift+H 会切到远程页，都不能再被欢迎页盖住
             && !matches!(self.page, Page::Servers | Page::Ssh | Page::Plugin)
             && !app.settings.welcome_skipped
             && app.settings.servers().is_empty()
@@ -3477,7 +3477,7 @@ impl Workspace {
                 .is_some_and(|repos| repos.is_empty())
     }
 
-    /// 欢迎页：三张卡片，底下「暂时跳过」。「连接远程主机」「SSH」整张可点；「在本机开始」里列三件事
+    /// 欢迎页：三张卡片，底下「暂时跳过」。「连接远程主机」「远程」整张可点；「在本机开始」里列三件事
     /// （打开仓库、新建项目、克隆），各点各的（`docs/design/sandbox-1126/` 第 3 题方向 A）。
     fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();

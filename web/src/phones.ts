@@ -1,7 +1,7 @@
 // 添加手机的逻辑（同电脑版 fr-app/src/phones.rs）：手机只登录这台主机，名单里的其他主机经它连接。手机连它的
 // 地址、跳板机记在浏览器里（各台分开；电脑版记在设置里）。这台主机的网卡、`ssh -G` 网页看不到，请它的常驻进程
 // 看（`pair.addresses`）。跳板机是名单里的主机（装着常驻进程，配对那一套它自己做，经登录的这台另开连接）或
-// SSH 页的主机（不装常驻进程，这台登录上去改它的 `authorized_keys`）。
+// 远程页的主机（不装常驻进程，这台登录上去改它的 `authorized_keys`）。
 import { pair_address } from "./core/fr_web";
 import { t, tf } from "./i18n";
 import { wire, type Via } from "./sshWire";
@@ -74,7 +74,7 @@ export const TTL = 600;
 
 // ---------- 存在浏览器里的 ----------
 
-/** 跳板机：`ssh` 是这台主机 SSH 页的主机；没有是名单里的主机 `server`。`address` 是手机连它用的，空的同它的地址。 */
+/** 跳板机：`ssh` 是这台主机远程页的主机；没有是名单里的主机 `server`。`address` 是手机连它用的，空的同它的地址。 */
 export interface JumpSetting {
   server: string;
   ssh?: string;
@@ -126,7 +126,7 @@ function sshHosts(): StoreHost[] {
   return (JSON.parse(core()?.store() ?? "{}") as { hosts?: StoreHost[] }).hosts ?? [];
 }
 
-/** 一台候选的跳板机：SSH 页的主机在前，名单里的主机在后（同电脑版的 `jump_choices`）。 */
+/** 一台候选的跳板机：远程页的主机在前，名单里的主机在后（同电脑版的 `jump_choices`）。 */
 export interface JumpChoice {
   jump: JumpSetting;
   name: string;
@@ -155,7 +155,7 @@ export function jumpChoices(): JumpChoice[] {
   return choices;
 }
 
-/** 跳板机：请谁做（`via`：SSH 页的主机由这台做，名单里的主机由它自己做）。 */
+/** 跳板机：请谁做（`via`：远程页的主机由这台做，名单里的主机由它自己做）。 */
 export interface Jumper {
   name: string;
   destination: string;

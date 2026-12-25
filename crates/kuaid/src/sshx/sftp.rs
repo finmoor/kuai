@@ -1,4 +1,4 @@
-//! SSH 页的「文件」：这台电脑的 kuaid 起 `ssh -s … sftp` 连 `Store` 里的主机，自己说 SFTP
+//! 远程页的「文件」：这台电脑的 kuaid 起 `ssh -s … sftp` 连 `Store` 里的主机，自己说 SFTP
 //! 第 3 版（OpenSSH 的 sftp-server 说的就是这一版）。登录见 [`super::subsystem`]：
 //! 存着的密码自动回答，别的问发起的客户端。
 //!

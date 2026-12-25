@@ -3,7 +3,7 @@
 //!
 //! 手机只登录本机，名单里的其他主机经本机的常驻进程连接。手机的公钥只记在 `authorized_keys` 里
 //! （`phone.list` 读出来按公钥合并），不另存；各台都读，认出逐台添加时留下的旧登记。手机连本机的地址
-//! （空的是自动选择）、跳板机记在设置里（[`PhoneJump`]，名单里的主机或 SSH 页的主机，见 [`Jumper`]）。
+//! （空的是自动选择）、跳板机记在设置里（[`PhoneJump`]，名单里的主机或远程页的主机，见 [`Jumper`]）。
 //! 添加的做法见 [`fr_core::pair`]：检查本机、生成二维码、手机交上公钥后核对确认码、点「允许」。
 
 use std::collections::{BTreeMap, HashSet};
@@ -211,12 +211,12 @@ fn start_pair(
     .boxed()
 }
 
-/// 跳板机：名单里的主机（装着常驻进程，配对那一套它自己做），或者 SSH 页的主机（不装常驻进程，存着
+/// 跳板机：名单里的主机（装着常驻进程，配对那一套它自己做），或者远程页的主机（不装常驻进程，存着
 /// 它的那台登录上去改它的 `authorized_keys`，见 [`fr_core::pair::SshJump`]）。
 #[derive(Clone)]
 struct Jumper {
     conn: Arc<Connection>,
-    /// SSH 页的主机的 id；None 是 `conn` 那台自己
+    /// 远程页的主机的 id；None 是 `conn` 那台自己
     ssh: Option<String>,
 }
 
@@ -292,7 +292,7 @@ impl Jumper {
     }
 }
 
-/// 跳板机的名字、ssh 目标；名单里、SSH 页里删掉了的是 None。
+/// 跳板机的名字、ssh 目标；名单里、远程页里删掉了的是 None。
 fn jump_info(app: &AppState, jump: &PhoneJump) -> Option<(String, String)> {
     match &jump.ssh {
         None => (app.settings.server(&jump.server))
@@ -344,7 +344,7 @@ fn card() -> Div {
 struct PhoneRow {
     name: String,
     key: String,
-    /// 登记着它的（名单里主机的 id，SSH 页的主机当跳板机的是 None；名字）
+    /// 登记着它的（名单里主机的 id，远程页的主机当跳板机的是 None；名字）
     hosts: Vec<(Option<String>, String)>,
     /// 逐台添加的旧版留下的：本机以外的主机上能直接登录
     old: bool,
@@ -467,7 +467,7 @@ impl PhonesPage {
             .collect()
     }
 
-    /// 跳板机是 SSH 页的主机：它和名字（名单里的主机已经在 [`Self::conns`] 里）。
+    /// 跳板机是远程页的主机：它和名字（名单里的主机已经在 [`Self::conns`] 里）。
     fn ssh_jump(&self, cx: &App) -> Option<(Jumper, String)> {
         let app = self.app.read(cx);
         let jump = app
@@ -883,7 +883,7 @@ impl Closing for JumpPicker {
     fn closing(&mut self, _: &mut Context<Self>) {}
 }
 
-/// 候选的跳板机：SSH 页的主机（各台存着的）在前，名单里的主机在后。
+/// 候选的跳板机：远程页的主机（各台存着的）在前，名单里的主机在后。
 fn jump_choices(app: &AppState) -> Vec<JumpChoice> {
     let servers = app.settings.servers();
     let homes = std::iter::once(LOCAL.to_string()).chain(servers.iter().map(|s| s.id.clone()));
@@ -1087,7 +1087,7 @@ impl JumpPicker {
         }
     }
 
-    /// 「添加 SSH 主机…」：到 SSH 页的添加表单，加好了再回来选。
+    /// 「添加 SSH 主机…」：到远程页的添加表单，加好了再回来选。
     fn add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.close_dialog(cx);
         // 在这个窗口里发（App 的 dispatch_action 会再去借正在用的窗口，报 window not found）
@@ -1139,7 +1139,7 @@ impl Render for JumpPicker {
                     .into_any_element()
             })
             .collect();
-        // 「添加手机」里打开的不给：要到 SSH 页去，「添加手机」还开着
+        // 「添加手机」里打开的不给：要到远程页去，「添加手机」还开着
         rows.extend(self.saved.is_none().then(|| {
             h_flex()
                 .id("jump-add-host")
@@ -1677,7 +1677,7 @@ struct Other {
     disabled: bool,
 }
 
-/// 发在 SSH 页的主机（跳板机）上的临时密钥：它不装常驻进程，进度这边记。`Allowed` 是正在写手机的公钥。
+/// 发在远程页的主机（跳板机）上的临时密钥：它不装常驻进程，进度这边记。`Allowed` 是正在写手机的公钥。
 struct SshIssued {
     jumper: Jumper,
     name: String,
@@ -1990,7 +1990,7 @@ impl AddPhone {
                     let host_key = ticket.host_keys.first().cloned().ok_or_else(|| {
                         anyhow::anyhow!("{}", tf!("无法读取 {name} 的主机公钥", name = name))
                     })?;
-                    // SSH 页的主机：手机不在它上面交公钥（编号留空），允许时由这边写进去
+                    // 远程页的主机：手机不在它上面交公钥（编号留空），允许时由这边写进去
                     let ticket_id = match setting.ssh {
                         None => {
                             issued.push(Issued {
@@ -2214,7 +2214,7 @@ impl AddPhone {
             self.allow(key, cx);
             return;
         };
-        // 跳板机是 SSH 页的主机：先写进手机的公钥再允许本机（手机随后经它试连）。没写成的经它连不上，
+        // 跳板机是远程页的主机：先写进手机的公钥再允许本机（手机随后经它试连）。没写成的经它连不上，
         // 直连的照常
         ssh.phase = Phase::Allowed;
         let host = ssh.jumper.ssh.clone().unwrap_or_default();

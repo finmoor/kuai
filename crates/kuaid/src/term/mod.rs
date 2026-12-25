@@ -2560,7 +2560,7 @@ impl Registry {
         }
     }
 
-    /// 这几台 SSH 页的主机删了：连着它们的 SSH 会话都结束（按会话实际连的主机认，不看名字）。
+    /// 这几台远程页的主机删了：连着它们的 SSH 会话都结束（按会话实际连的主机认，不看名字）。
     /// 返回结束了几个。
     pub fn close_ssh_hosts(&self, hosts: &[String]) -> usize {
         let linked = |session: &Arc<Session>| {

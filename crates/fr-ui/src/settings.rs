@@ -70,7 +70,7 @@ pub struct Layout {
     /// 左栏收起了（会话、Git、文件三页共用）；展开时还是上面的宽度
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sidebar_collapsed: bool,
-    /// SSH 页左栏的宽度：只放导航和 SSH 终端，用不着别的页那么宽，单独记（见 `ssh::SIDE_DEFAULT`）
+    /// 远程页左栏的宽度：只放导航和 SSH 终端，用不着别的页那么宽，单独记（见 `ssh::SIDE_DEFAULT`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_sidebar: Option<f32>,
     /// 本地修改里文件列表的宽度
@@ -279,7 +279,7 @@ pub enum Front {
     Repo(RepoEntry),
     /// 一个仓库（或子仓库）的文件页
     Files(RepoEntry),
-    /// SSH 页
+    /// 远程页
     Ssh,
     /// 插件的一个页面（`插件/编号`）
     Plugin(String),
@@ -426,7 +426,7 @@ pub struct Settings {
     /// （见 `AppState::hand_over_secrets`）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) old_secrets: Vec<String>,
-    /// Linux：钥匙圈里 SSH 页主机的密码、口令都已交给本机的 kuaid（见
+    /// Linux：钥匙圈里远程页主机的密码、口令都已交给本机的 kuaid（见
     /// `AppState::hand_over_ssh_secrets`）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) ssh_secrets_moved: bool,
@@ -1658,13 +1658,13 @@ impl Auth {
     }
 }
 
-/// 手机的跳板机：名单里的一台主机，或者 SSH 页的一台主机（不装常驻进程，由存着它的那台登录上去写手机
+/// 手机的跳板机：名单里的一台主机，或者远程页的一台主机（不装常驻进程，由存着它的那台登录上去写手机
 /// 的公钥）；手机连它用的地址（经端口转发对外时和电脑上的不同）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhoneJump {
-    /// 名单里主机的 id；SSH 页的主机是存着它的那台（本机是空的）
+    /// 名单里主机的 id；远程页的主机是存着它的那台（本机是空的）
     pub server: String,
-    /// SSH 页的主机的 id；None 是 `server` 自己
+    /// 远程页的主机的 id；None 是 `server` 自己
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<String>,
     /// 手机连它用的 `地址:端口`；空的是和主机地址一样
@@ -3162,7 +3162,7 @@ mod tests {
         let text = r#"{"tabs": {"front": "servers"}}"#;
         let settings: Settings = serde_json::from_str(text).unwrap();
         assert_eq!(settings.tabs().front, Front::Servers);
-        // 文件页、SSH 页
+        // 文件页、远程页
         let text =
             r#"{"tabs": {"repos": [{"path": "C:/a"}], "front": {"files": {"path": "C:/a"}}}}"#;
         let settings: Settings = serde_json::from_str(text).unwrap();
