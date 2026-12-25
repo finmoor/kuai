@@ -370,7 +370,7 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 | `crates/fr-term` | 内置终端：画面、按键和输入法、链接、粘贴附件；各窗口共用的终端情况、分屏 |
 | `crates/fr-git` | Git 页：历史、本地修改、文件、分支和子仓库、合并和整理；仓库列表、克隆 |
 | `crates/fr-chat` | 对话视图：把终端里的 AI 程序显示成对话 |
-| `crates/fr-plugin`、`plugins/` | 插件：`fr-plugin` 是 kuaid 和插件之间的协议（标准输入输出上的 JSON-RPC）；`plugins/builtin/` 编进 kuaid（Claude Code、Codex、OpenCode 及文件预览、通知、触发器），`plugins/official` 是[官方插件源](https://github.com/finmoor/kuai-plugins-official)（子模块，pi、CodeBuddy Code，和各功能点一个），写法见 `plugins/README.md` |
+| `crates/fr-plugin`、`plugins/` | 插件：`fr-plugin` 是 kuaid 和插件之间的协议（标准输入输出上的 JSON-RPC）；`plugins/builtin/` 编进 kuaid（Claude Code、Codex、OpenCode、Antigravity CLI，GitHub、GitLab，及文件预览、通知、触发器等），`plugins/official` 是[官方插件源](https://github.com/finmoor/kuai-plugins-official)（子模块，pi、CodeBuddy Code，和各功能点一个），写法见 `plugins/README.md` |
 | `crates/fr-tasks` | 定时任务的界面 |
 | `crates/fr-ssh` | 远程页 |
 | `crates/fr-app` | 客户端程序：窗口和工作区、会话页、主机页、设置、升级，把上面几个包组装起来 |

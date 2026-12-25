@@ -34,7 +34,10 @@ export interface PluginRow {
   tone: "" | "ok" | "warn" | "bad";
   note: string;
   builtin: boolean;
-  enable?: { label: string; primary: boolean; confirm: Confirm };
+  /** 点名称打开介绍 */
+  intro: boolean;
+  /** 「启用」「重新确认」；没有 `confirm` 的点了就启用 */
+  enable?: { label: string; primary: boolean; confirm?: Confirm };
   disable: boolean;
   update: boolean;
   /** 卸载前的确认；`data` 是「同时删除它保存的数据」那一项的字，空的不出 */

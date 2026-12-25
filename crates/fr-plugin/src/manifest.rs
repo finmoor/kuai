@@ -622,7 +622,7 @@ pub struct ShellDef {
 }
 
 /// 标题栏上的一个页面（`view.open`）。
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct PageDef {
     pub id: String,
@@ -633,6 +633,23 @@ pub struct PageDef {
     pub icon: String,
     /// 名字让用户定：插件的哪个设置（`[[setting]]`）；没填时用 `name`
     pub name_from: String,
+    /// 放在标题栏上；不放的从快速打开、插件自己的命令打开
+    pub bar: bool,
+}
+
+impl Default for PageDef {
+    fn default() -> PageDef {
+        PageDef {
+            id: String::new(),
+            name: String::new(),
+            name_en: String::new(),
+            os: Vec::new(),
+            clients: Vec::new(),
+            icon: String::new(),
+            name_from: String::new(),
+            bar: true,
+        }
+    }
 }
 
 impl PageDef {
@@ -1239,7 +1256,7 @@ impl Manifest {
             add(one.head(), &[], What::Shell(one.rule.clone()));
         }
         for one in &self.page {
-            add(one.head(), &[], What::Page {});
+            add(one.head(), &[], What::Page { bar: one.bar });
         }
         for one in &self.panel {
             let place = one.place.clone();

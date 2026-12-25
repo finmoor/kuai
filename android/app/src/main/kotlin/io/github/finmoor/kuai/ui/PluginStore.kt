@@ -105,6 +105,12 @@ internal class PluginActs(val store: PluginStore, private val scope: CoroutineSc
         }
     }
 
+    /** 点了启用 [line]：先确认；内置的不用。 */
+    fun turnOn(line: PluginLine?) {
+        val ask = line?.enable ?: return
+        if (ask.asks) enabling = line else enable(line.name, ask.digest)
+    }
+
     /** 启用；必填的设置还没填的，接着打开它。 */
     fun enable(name: String, digest: String) = run {
         store.enable(name, digest)
@@ -553,7 +559,7 @@ private fun IntroFoot(view: IntroView, line: PluginLine?, live: Boolean, acts: P
 private fun PluginActs.act(view: IntroView, line: PluginLine?) = when (view.act.act) {
     "install" -> install(view.name, view.source)
     "update" -> update(view.name)
-    "enable" -> enabling = line
+    "enable" -> turnOn(line)
     else -> {}
 }
 

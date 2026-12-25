@@ -822,10 +822,14 @@ impl Plugin {
             .collect()
     }
 
-    /// 是从插件库里的 `one` 装的，不是别处同名的。
+    /// 就是插件库里的 `one`，不是别处同名的：从那里装的，或随 Kuai 提供的里、官方插件源也有的那种。
     pub fn is_from(&self, one: &crate::library::Listed) -> bool {
         use crate::library::key;
-        self.store && self.name == one.item.name && key(&self.source) == key(&one.source)
+        self.name == one.item.name
+            && match self.builtin {
+                true => !self.fixed && one.official,
+                false => self.store && key(&self.source) == key(&one.source),
+            }
     }
 
     /// 从第三方插件源装的：那个源给人看的名字；别的是空的。
@@ -1229,7 +1233,9 @@ pub struct PluginRow {
     /// 不能用的原因
     pub note: String,
     pub builtin: bool,
-    /// 「启用」「重新确认」：点了先确认
+    /// 点名称打开介绍
+    pub intro: bool,
+    /// 「启用」「重新确认」
     pub enable: Option<Enable>,
     /// 能「停用」
     pub disable: bool,
@@ -1281,7 +1287,8 @@ pub struct Enable {
     pub label: String,
     /// 等着确认的（未确认、文件变了）：主按钮
     pub primary: bool,
-    pub confirm: Confirm,
+    /// 先确认；随 Kuai 提供的没有，点了就启用
+    pub confirm: Option<Confirm>,
 }
 
 /// 启用前的确认框。
@@ -1400,7 +1407,10 @@ impl Plugins {
     }
 
     pub fn view(&self) -> View {
-        let rows: Vec<PluginRow> = self.plugins.iter().map(plugin_row).collect();
+        // 另装的在前
+        let own = self.plugins.iter().filter(|plugin| !plugin.builtin);
+        let shipped = self.plugins.iter().filter(|plugin| plugin.builtin);
+        let rows: Vec<PluginRow> = own.chain(shipped).map(plugin_row).collect();
         View {
             waiting: (self.plugins.iter())
                 .filter(|plugin| matches!(plugin.state, State::Unconfirmed | State::Changed))
@@ -1499,7 +1509,7 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
         Enable {
         label: label.to_string(),
         primary,
-        confirm: Confirm {
+        confirm: (!plugin.builtin).then(|| Confirm {
             title: crate::tf!("启用插件「{name}」？", name = plugin.name.as_str()),
             lead: match plugin.dev {
                 _ if plugin.declares() && !plugin.shells().is_empty() => {
@@ -1514,7 +1524,7 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
             run: run_line(plugin),
             source: plugin.source_shown(),
             digest: plugin.digest.clone(),
-        },
+        }),
     }
     };
     let unfilled = plugin.unfilled();
@@ -1525,7 +1535,7 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
         source: plugin.source_shown(),
         groups,
         state: match (plugin.builtin, plugin.dev, plugin.state) {
-            (true, _, _) => tr("内置").to_string(),
+            (true, _, State::Enabled) => tr("内置").to_string(),
             (_, true, State::Enabled) => tr("开发模式").to_string(),
             (_, _, state) => state.label().to_string(),
         },
@@ -1544,14 +1554,14 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
             (note, _) => note.to_string(),
         },
         builtin: plugin.builtin,
+        intro: !plugin.fixed,
         enable: match plugin.state {
-            _ if plugin.builtin => None,
             State::Unconfirmed => Some(enable(tr("启用"), true)),
             State::Changed => Some(enable(tr("重新确认"), true)),
             State::Disabled => Some(enable(tr("启用"), false)),
             State::Enabled | State::Broken => None,
         },
-        disable: !plugin.builtin && plugin.state == State::Enabled,
+        disable: !plugin.fixed && plugin.state == State::Enabled,
         update: !plugin.builtin && !plugin.dev && !plugin.source.is_empty(),
         newer: match &plugin.newer {
             Some(_) => tr("有新版本").to_string(),
@@ -1724,6 +1734,7 @@ mod tests {
     fn official() -> Plugin {
         Plugin {
             builtin: true,
+            fixed: true,
             ..plugin(
                 "claude-official",
                 "claude",
@@ -1791,11 +1802,11 @@ mod tests {
         };
         let view = list.view();
         assert_eq!(view.waiting, 1);
-        let fresh = &view.rows[2];
+        let fresh = &view.rows[1];
         let enable = fresh.enable.as_ref().expect("未确认的给「启用」");
         assert!(enable.primary && enable.label == "启用" && fresh.tone == "warn");
-        assert_eq!(enable.confirm.points.len(), 6);
-        assert!(view.rows[1].disable && view.rows[1].enable.is_none());
+        assert_eq!(enable.confirm.as_ref().unwrap().points.len(), 6);
+        assert!(view.rows[0].disable && view.rows[0].enable.is_none());
         let provider = &view.providers[0];
         let whole = provider.choice.as_ref().expect("两个能用的：出下拉");
         let labels: Vec<&str> = (whole.options.iter())
@@ -1835,7 +1846,7 @@ mod tests {
         let view = list.view();
         assert_eq!(view.waiting, 1);
         assert_eq!(
-            view.rows[1].enable.as_ref().map(|one| one.label.as_str()),
+            view.rows[0].enable.as_ref().map(|one| one.label.as_str()),
             Some("重新确认")
         );
         let provider = &view.providers[0];
@@ -1891,11 +1902,11 @@ mod tests {
             ..Plugins::default()
         };
         let view = list.view();
-        assert!(view.rows[0].settings.is_none() && view.rows[0].resident.is_empty());
-        let settings = view.rows[1].settings.as_ref().unwrap();
+        assert!(view.rows[1].settings.is_none() && view.rows[1].resident.is_empty());
+        let settings = view.rows[0].settings.as_ref().unwrap();
         assert_eq!(settings.title, "「events」的设置");
         assert_eq!((settings.fields.len(), settings.set.len()), (1, 1));
-        assert_eq!(view.rows[1].resident, "常驻");
+        assert_eq!(view.rows[0].resident, "常驻");
     }
 
     #[test]
@@ -1945,7 +1956,8 @@ mod tests {
             ]
         );
         let row = plugin_row(&shell);
-        assert!(row.enable.unwrap().confirm.lead.contains("写明的命令"));
+        let confirm = row.enable.unwrap().confirm.unwrap();
+        assert!(confirm.lead.contains("写明的命令"));
     }
 
     #[test]
@@ -1963,6 +1975,22 @@ mod tests {
         let both = lines(&["ask", "session"]);
         assert!(both.contains(state) && both.contains("名称和目录：等待确认或回答。"));
         assert!(!lines(&[]).contains("会话"));
+    }
+
+    #[test]
+    fn 内置的_能停用的那种_启用不用确认_不能卸载更新() {
+        let shipped = |state| Plugin {
+            builtin: true,
+            ..plugin("github", "", &[], state)
+        };
+        let on = plugin_row(&shipped(State::Enabled));
+        assert_eq!((on.state.as_str(), on.tone), ("内置", ""));
+        assert!(on.disable && on.enable.is_none() && on.intro);
+        assert!(on.remove.is_none() && !on.update && !on.copy);
+        let off = plugin_row(&shipped(State::Disabled));
+        assert_eq!((off.state.as_str(), off.tone), ("已停用", ""));
+        let enable = off.enable.unwrap();
+        assert!(!off.disable && enable.confirm.is_none() && !enable.primary);
     }
 
     #[test]
@@ -1984,10 +2012,11 @@ mod tests {
             ..Plugins::default()
         };
         let view = list.view();
-        let [builtin, fix, pi] = view.rows.as_slice() else {
+        // 另装的在前
+        let [fix, pi, builtin] = view.rows.as_slice() else {
             panic!()
         };
-        assert!(builtin.remove.is_none() && !builtin.update);
+        assert!(builtin.remove.is_none() && !builtin.update && !builtin.intro);
         let remove = fix.remove.as_ref().unwrap();
         assert!(fix.update);
         assert_eq!(

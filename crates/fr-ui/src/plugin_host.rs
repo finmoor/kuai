@@ -357,12 +357,15 @@ impl HostPlugins {
         });
     }
 
-    /// 启用前的确认：它能做什么、怎么运行、从哪来。回车不算，要点「启用」。
+    /// 启用前的确认：它能做什么、怎么运行、从哪来。回车不算，要点「启用」。内置的不用确认，直接启用。
     pub fn enable_dialog(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(enable) = self.row(name).and_then(|row| row.enable.clone()) else {
             return;
         };
-        let (name, confirm): (String, Confirm) = (name.to_string(), enable.confirm);
+        let name = name.to_string();
+        let Some(confirm): Option<Confirm> = enable.confirm else {
+            return self.enable(&name, "", window, cx);
+        };
         let page = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
             let theme = cx.theme();

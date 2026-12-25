@@ -39,7 +39,26 @@
 
 握手、心跳、出错、时限、问 kuaid、用 Rust 写，见[消息的收发](docs/protocol.md)。
 
-`builtin/` 是编进 kuaid 的几个：`claude`、`codex`、`opencode`（三家 AI 程序），`office`（预览 Word、Excel、PowerPoint、CSV），`notify`（通知渠道 Webhook、Telegram），`triggers`（触发器「文件有改动」「远程仓库有新提交」）。
+### 随 Kuai 提供的
+
+`builtin/` 下的包编进 kuaid，不用装，随 Kuai 更新，也不需要 Node.js：
+
+| 包 | 插件 |
+|---|---|
+| `claude`、`codex`、`opencode` | 三家 AI 程序，各一个 |
+| `office` | `office`：预览 Word、Excel、PowerPoint、CSV；`archive`：压缩包；`notebook`：Jupyter 笔记本 |
+| `notify` | 通知渠道 Webhook、Telegram |
+| `triggers` | 触发器「文件有改动」「远程仓库有新提交」 |
+| `git` | `github`、`gitlab`、`mention-git`、`issue-links`、`permalink`、`git-publish` |
+| `agy` | `antigravity-agent`：Antigravity CLI |
+| `prompts` | 提示词 |
+| `wsl` | `wsl-reach`：WSL 发行版作为主机 |
+
+除了三家 AI 程序、`office`、`notify`、`triggers`，其余的在官方插件源里也有同名的一份，用 JavaScript 写，是上面各种功能的示例。这几个：
+
+- 可以停用（`kuai plugin disable <名字>`），不能卸载、不能单独更新。
+- 从官方插件源装过的，更新 Kuai 后换成随 Kuai 提供的，设置、令牌和数据接着用。
+- 从别的插件源、git 地址、目录装过同名的，用装的那个。之后不能再装同名的；改它们时用开发模式（`kuai plugin dev <目录>`），那期间用目录里的。
 
 ### 对接灯、按键和脚本
 

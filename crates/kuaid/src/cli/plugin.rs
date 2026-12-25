@@ -507,6 +507,12 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 return done(ctx, &list, gone);
             }
             let one = find(&list, &name)?;
+            if one.builtin {
+                return Err(out::failed(tf!(
+                    "插件「{name}」随 Kuai 提供，不能卸载",
+                    name = name.as_str()
+                )));
+            }
             // 填过设置的、存过数据的
             let keeps = one.data.is_some() || !one.values.is_empty() || !one.set.is_empty();
             let mut impact = vec![match one.dev {
@@ -951,6 +957,7 @@ fn show(ctx: &Ctx, client: &mut Client, name: &str, source: Option<String>) -> R
         return out::ids(offers.iter().map(String::as_str));
     }
     let state = match (one.builtin, one.dev) {
+        _ if one.state != State::Enabled => one.state.label(),
         (true, _) => tr("随 Kuai 提供"),
         (_, true) => tr("开发模式"),
         _ => one.state.label(),
@@ -1006,7 +1013,7 @@ fn show(ctx: &Ctx, client: &mut Client, name: &str, source: Option<String>) -> R
 
 fn find<'a>(list: &'a Plugins, name: &str) -> Result<&'a Plugin> {
     (list.plugins.iter())
-        .find(|one| one.name == name && !one.builtin)
+        .find(|one| one.name == name)
         .ok_or_else(|| out::not_found(tr("插件"), name))
 }
 
@@ -1145,9 +1152,11 @@ fn print_plugins(ctx: &Ctx, list: &Plugins) -> Result<()> {
         tr("来源"),
     ])
     .cap(5, 48);
-    for one in &list.plugins {
+    // 另装的在前
+    let own = list.plugins.iter().filter(|one| !one.builtin);
+    for one in own.chain(list.plugins.iter().filter(|one| one.builtin)) {
         let state = match (one.builtin, one.state, one.note.as_str()) {
-            (true, _, _) => tr("随 Kuai 提供").to_string(),
+            (true, State::Enabled, _) => tr("随 Kuai 提供").to_string(),
             (_, State::Enabled, _) if one.dev => tr("开发模式").to_string(),
             (_, State::Broken, note) if !note.is_empty() => {
                 format!("{}{}{note}", State::Broken.label(), tr("："))
@@ -1184,7 +1193,10 @@ pub(super) fn enable(ctx: &Ctx, client: &mut Client, name: &str) -> Result<()> {
         true => String::new(),
         false => one.shown().0,
     };
-    out::confirm(ctx, &api::confirm_lines(one, &program), tr("确认启用？"))?;
+    // 随 Kuai 提供的不是别人的代码
+    if !one.builtin {
+        out::confirm(ctx, &api::confirm_lines(one, &program), tr("确认启用？"))?;
+    }
     let ask = Named {
         name: name.to_string(),
         digest: one.digest.clone(),

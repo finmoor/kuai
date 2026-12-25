@@ -50,7 +50,9 @@ pub struct PluginLine {
     /// 不能用的原因
     pub note: String,
     pub builtin: bool,
-    /// 「启用」「重新确认」：点了先确认
+    /// 点开看介绍
+    pub intro: bool,
+    /// 「启用」「重新确认」
     pub enable: Option<EnableAsk>,
     /// 能「停用」
     pub disable: bool,
@@ -109,6 +111,8 @@ pub struct EnableAsk {
     pub label: String,
     /// 等着确认的（未确认、文件变了）
     pub primary: bool,
+    /// 先确认；内置的不用，点了就启用，下面几样是空的
+    pub asks: bool,
     pub title: String,
     /// 它能做什么、怎么运行、从哪来
     pub body: String,
@@ -169,7 +173,8 @@ pub(crate) fn plugin_list(view: View) -> PluginList {
         plugins: (view.rows.into_iter())
             .map(|row| PluginLine {
                 enable: row.enable.map(|enable| {
-                    let confirm = enable.confirm;
+                    let asks = enable.confirm.is_some();
+                    let confirm = enable.confirm.unwrap_or_default();
                     let mut body = vec![confirm.lead];
                     body.extend(confirm.points.iter().map(|point| format!("• {point}")));
                     if !confirm.run.is_empty() {
@@ -182,6 +187,7 @@ pub(crate) fn plugin_list(view: View) -> PluginList {
                     EnableAsk {
                         label: enable.label,
                         primary: enable.primary,
+                        asks,
                         title: confirm.title,
                         body: body.join("\n"),
                         digest: confirm.digest,
@@ -207,6 +213,7 @@ pub(crate) fn plugin_list(view: View) -> PluginList {
                 tone: row.tone.to_string(),
                 note: row.note,
                 builtin: row.builtin,
+                intro: row.intro,
                 disable: row.disable,
                 update: row.update,
                 remove: row.remove.map(|remove| RemoveAsk {

@@ -16,6 +16,8 @@ export interface ViewTab {
   id: string;
   name: string;
   icon: string;
+  /** 页面：放在标题栏上；不放的从快速打开、插件的命令打开 */
+  bar: boolean;
 }
 
 /** `secret` 是密钥来源；`on` 是哪台主机上的（机器标识），不写的是现在看着的这台。 */

@@ -121,7 +121,9 @@ impl Workspace {
         // 断线重连时标签留着；停用的主机没有
         let app = self.app.read(cx);
         if app.live_conn(&self.host).is_some() {
-            self.plugin_tabs = (self.host.clone(), host_tabs(app, &self.host, "page"));
+            let mut tabs = host_tabs(app, &self.host, "page");
+            tabs.retain(|tab| tab.bar);
+            self.plugin_tabs = (self.host.clone(), tabs);
         } else if self.plugin_tabs.0 != self.host
             || matches!(app.status(&self.host), fr_ui::app_state::ConnStatus::Idle)
         {

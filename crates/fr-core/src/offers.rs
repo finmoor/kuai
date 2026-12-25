@@ -96,6 +96,14 @@ pub struct Offer {
     pub what: What,
 }
 
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// 是哪一种，和这一种自己的几样。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -171,7 +179,11 @@ pub enum What {
     /// 一种 shell（[`crate::shell`]）。各端都要认它的提示符，不看 `clients`
     Shell(crate::shell::Def),
     /// 标题栏上的一个页面（[`crate::view`]）
-    Page {},
+    Page {
+        /// 放在标题栏上（手机上是首页的「插件」）
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        bar: bool,
+    },
     /// 别处的一块（[`crate::view`]）
     Panel {
         /// 在哪：`session`，会话详情里的一节
@@ -207,7 +219,7 @@ impl What {
             What::Mention {} => "mention",
             What::Secret {} => "secret",
             What::Shell(_) => "shell",
-            What::Page {} => "page",
+            What::Page { .. } => "page",
             What::Panel { .. } => "panel",
             What::Forge(_) => "forge",
             What::Unknown => "",

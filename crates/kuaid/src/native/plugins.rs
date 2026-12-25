@@ -285,6 +285,11 @@ impl Known {
         matches!(self.origin, Origin::Builtin { .. })
     }
 
+    /// 随 Kuai 提供的里，官方插件源也有的那种。
+    fn shipped(&self) -> bool {
+        self.builtin() && self.shelf
+    }
+
     /// 随 Kuai 提供的现在是什么样。
     fn state(&self) -> api::State {
         match self.usable {
@@ -372,9 +377,18 @@ pub struct Plugins {
     closing: AtomicBool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 这个线程上接着建的 [`Plugins`] 里，当成编进来的另几个
+    pub static ALSO: std::cell::Cell<&'static [Builtin]> = const { std::cell::Cell::new(&[]) };
+}
+
 impl Default for Plugins {
     fn default() -> Plugins {
-        Plugins::with(BUILTIN.iter().copied().flatten())
+        let all = BUILTIN.iter().copied();
+        #[cfg(test)]
+        let all = all.chain([ALSO.get()]);
+        Plugins::with(all.flatten())
     }
 }
 
@@ -431,15 +445,27 @@ impl Plugins {
         for one in self.builtin.iter().filter(|one| one.shelf) {
             let name = &one.manifest.name;
             let found = self.store.one(name);
-            if found.is_some_and(|found| found.store && self.library.official(&found.source)) {
-                match self.store.hand_over(name) {
-                    Ok(()) => crate::daemon::log(&format!("插件 {name} 换成随 Kuai 提供的")),
-                    Err(err) => {
-                        crate::daemon::log(&format!("插件 {name} 没换成随 Kuai 提供的：{err}"));
-                    }
-                }
-            }
+            let Some(found) =
+                found.filter(|found| found.store && self.library.official(&found.source))
+            else {
+                continue;
+            };
+            // 官方插件源的地址换过的，密码记在原来的地址下
+            let shared = self.safe.share(&found.owner, &one.owner);
+            let done = (shared.map_err(|err| format!("{err:#}")))
+                .and_then(|()| self.store.hand_over(name));
+            crate::daemon::log(&match done {
+                Ok(()) => format!("插件 {name} 换成随 Kuai 提供的"),
+                Err(err) => format!("插件 {name} 没换成随 Kuai 提供的：{err}"),
+            });
         }
+    }
+
+    /// 官方的插件源换成了测试里的：照它再认一遍装着的。
+    #[cfg(test)]
+    pub fn look_again(&self) {
+        self.take_over();
+        self.refresh();
     }
 
     /// `host.sessions`、`host.notice` 这几件怎么答。
@@ -809,7 +835,7 @@ impl Plugins {
         }
         let values = form::filled(&one.manifest.settings, &self.settings_of(one));
         for offer in &mut offers {
-            if let (What::Page {}, Some(page)) = (&offer.what, named(&offer.id))
+            if let (What::Page { .. }, Some(page)) = (&offer.what, named(&offer.id))
                 && let Some(name) = values.get(&page.name_from).and_then(|name| name.as_str())
                 && let Some(name) = name.lines().map(str::trim).find(|line| !line.is_empty())
             {
@@ -1483,6 +1509,9 @@ impl Plugins {
     }
 
     pub fn update(&self, name: &str) -> Result<(), String> {
+        if self.is_builtin(name) {
+            return Err(tf!("插件「{name}」随 Kuai 提供，随 Kuai 更新", name));
+        }
         // 取的时候照常能用，只在换的那一下停着
         let latest = |url: &str| self.library.latest(url);
         let staged = (self.store).fetch_again(name, &self.login(name), &latest)?;
@@ -1785,8 +1814,14 @@ url = "https://example.com/{1}"
             let dir = shelf.join(name);
             let text = std::fs::read_to_string(dir.join("plugin.toml")).unwrap();
             let theirs = own_program(Manifest::parse(&text).unwrap());
+            // 随 Kuai 提供的页面不放在标题栏上：人人都有的，用得着再打开
             let plain = |mut offers: Vec<Offer>| {
-                offers.iter_mut().for_each(|one| one.plugin.clear());
+                for one in &mut offers {
+                    one.plugin.clear();
+                    if let What::Page { bar } = &mut one.what {
+                        *bar = false;
+                    }
+                }
                 serde_json::to_value(offers).unwrap()
             };
             let offers = offers_of(&theirs, Some(&dir));

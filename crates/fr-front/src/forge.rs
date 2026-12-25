@@ -623,13 +623,16 @@ pub fn notice(place: &Place, trouble: &Trouble, had: &str, now: u64) -> ForgeNot
 
 /// 平台看不了合并请求的（没有这一页，照旧网址进来时说一声）。
 pub fn plain(spot: &ForgeSpot) -> ForgeNotice {
-    // 认得的平台：装上插件就能看
+    // 认得的平台：装上、启用插件就能看
     let known = spot.forge != hosting::OTHER && !spot.forge.contains('/');
     let (title, text) = match known {
         true => (
-            tf!("未安装支持 {name} 的插件", name = spot.name.as_str()),
             tf!(
-                "安装后可查看{request}和检查。",
+                "支持 {name} 的插件未安装或未启用",
+                name = spot.name.as_str()
+            ),
+            tf!(
+                "启用后可查看{request}和检查。",
                 request = spot.request.as_str()
             ),
         ),
@@ -643,7 +646,7 @@ pub fn plain(spot: &ForgeSpot) -> ForgeNotice {
             true => ForgeFix::Plugins,
             false => ForgeFix::None,
         },
-        button: if known { tr("安装插件…") } else { "" }.into(),
+        button: if known { tr("管理插件") } else { "" }.into(),
         banner: false,
     }
 }
@@ -906,7 +909,7 @@ mod tests {
         let public = spot("upstream", "https://github.com/me/app.git", "nowhere").unwrap();
         assert!(!public.page && public.name == "GitHub" && public.request == "拉取请求");
         let said = plain(&public);
-        assert_eq!(said.title, "未安装支持 GitHub 的插件");
+        assert_eq!(said.title, "支持 GitHub 的插件未安装或未启用");
         assert_eq!(said.fix, ForgeFix::Plugins);
         // 上游的平台看不了合并请求：看自己的。都看不了的照先后
         let mine = vec![spots[0].clone(), public.clone()];

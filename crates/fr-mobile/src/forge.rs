@@ -200,8 +200,9 @@ impl Watch {
         self.book.spot().filter(|spot| spot.page)?;
         let list = self.book.list(State::Open, "", clock);
         let notice = list.notice?;
-        // 有上次读到的、过一会儿自己会好的不说：没有合并请求就是没有
-        if notice.fix == ForgeFix::None || notice.banner && !self.book.blocked() {
+        // 没登录过平台的、有上次读到的过一会儿自己会好的不说：没有合并请求就是没有
+        let quiet = notice.banner || notice.fix == ForgeFix::Token;
+        if notice.fix == ForgeFix::None || quiet && !self.book.blocked() {
             return None;
         }
         let trouble = ForgeTrouble::from(notice);
@@ -590,14 +591,19 @@ mod tests {
                 json!({ "place": place(), "read": 0, "requests": [], "checks": {},
                     "trouble": { "why": why, "message": "连接超时" } })
             });
-            watch.strip(CLOCK).unwrap()
+            watch.strip(CLOCK)
         };
-        let token = trouble("token");
-        assert_eq!(token.title, "需要 git.example.com 的令牌");
-        assert_eq!(token.sub, "请在电脑版或网页版中设置。");
-        assert_eq!((token.trouble.as_str(), token.retry), ("key-round", false));
-        assert!(token.request.is_empty() && token.commit.is_empty());
-        let failed = trouble("failed");
+        let expired = trouble("expired").unwrap();
+        assert_eq!(expired.title, "git.example.com 的令牌不可用");
+        assert!(expired.sub.contains("请在电脑版或网页版中设置。"));
+        assert_eq!(
+            (expired.trouble.as_str(), expired.retry),
+            ("key-round", false)
+        );
+        assert!(expired.request.is_empty() && expired.commit.is_empty());
+        // 没登录过平台的不催
+        assert_eq!(trouble("token"), None);
+        let failed = trouble("failed").unwrap();
         assert_eq!(
             (failed.title.as_str(), failed.sub.as_str()),
             ("读取失败", "连接超时")

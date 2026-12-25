@@ -68,12 +68,12 @@ function Row(props: { row: PluginRow }) {
       <span class="plc-name">
         <span class="plg-name">
           <b title={row.name}>
-            {row.builtin ? (
-              row.name
-            ) : (
+            {row.intro ? (
               <button class="pls-lk" onClick={() => go(introUrl("installed", row.name))}>
                 {row.name}
               </button>
+            ) : (
+              row.name
             )}
           </b>
           <code>{row.version}</code>
