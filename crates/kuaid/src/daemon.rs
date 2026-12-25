@@ -346,6 +346,8 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     };
     let build = crate::build();
     let _ = std::fs::write(paths.current(), &build);
+    #[cfg(target_os = "linux")]
+    crate::place::mark();
     let linked = crate::exe().map_err(anyhow::Error::from);
     if let Err(err) = linked.and_then(|exe| crate::entry::link(&exe)) {
         log(&format!("无法更新固定入口：{err:#}"));

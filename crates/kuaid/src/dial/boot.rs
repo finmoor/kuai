@@ -161,6 +161,8 @@ pub(super) const INSTALL_INCOMPLETE: i32 = 3;
 /// 收完先核对大小，对不上就删掉、以 [`INSTALL_INCOMPLETE`] 退出：`ssh -T` 没有伪终端，上传中途断开时
 /// 远端只是读到标准输入的结尾，cat 照样成功，原来会把半个程序当成装好了发布出去，之后启动脚本只看
 /// 文件在不在，连不上也不会重装。临时文件名带上 shell 的进程号，同一版本同时装的两边不共用它。
+///
+/// 装好以后删掉旧版本，留着在用的：常驻进程的，和共用这个主目录的容器里的（见 `place`）。
 pub(super) fn install_script(dir: &str, size: usize) -> String {
     install_script_for(profile::current(), dir, size)
 }
@@ -168,7 +170,7 @@ pub(super) fn install_script(dir: &str, size: usize) -> String {
 fn install_script_for(profile: &Profile, dir: &str, size: usize) -> String {
     let (pre, home) = sh_home(profile);
     format!(
-        r#"sh -c 'set -e; {pre}R="{home}/.kuai"; V="{dir}"; T="$R/$V/kuaid.tmp.$$"; mkdir -p "$R/$V"; cat > "$T"; if [ "$(wc -c < "$T" | tr -d " ")" != "{size}" ]; then rm -f "$T"; exit {INSTALL_INCOMPLETE}; fi; chmod 755 "$T"; mv -f "$T" "$R/$V/kuaid"; K=$(cat "$R/run/current" 2>/dev/null || true); cd "$R"; for x in *; do case "$x" in "$V"|"$K") ;; [0-9]*) rm -rf -- "$x" ;; esac; done; rm -rf -- "$HOME/.fork-remote"'"#
+        r#"sh -c 'set -e; {pre}R="{home}/.kuai"; V="{dir}"; T="$R/$V/kuaid.tmp.$$"; mkdir -p "$R/$V"; cat > "$T"; if [ "$(wc -c < "$T" | tr -d " ")" != "{size}" ]; then rm -f "$T"; exit {INSTALL_INCOMPLETE}; fi; chmod 755 "$T"; mv -f "$T" "$R/$V/kuaid"; cd "$R"; for x in *; do case "$x" in "$V") ;; [0-9]*) K=; for f in run/current in/*/.kuai/run/current; do if [ "$(cat "$f" 2>/dev/null)" = "$x" ]; then K=1; fi; done; if [ -z "$K" ]; then rm -rf -- "$x"; fi ;; esac; done; rm -rf -- "$HOME/.fork-remote"'"#
     )
 }
 
@@ -193,8 +195,6 @@ mod tests {
         assert!(entry.contains(r#"exec "$A" --connect"#), "{entry}");
         let install = install_script_for(R, "1.5.0-abc", 1234);
         assert!(install.contains(r#"!= "1234""#), "{install}");
-        assert!(install.contains(r#"K=$(cat "$R/run/current" 2>/dev/null || true)"#));
-        assert!(install.contains(r#""$V"|"$K") ;;"#));
         // 整个脚本包在单引号里，里面不能再有单引号
         for script in [&boot, &entry, &install] {
             assert_eq!(script.matches('\'').count(), 2, "{script}");
@@ -299,6 +299,35 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o755);
+
+        // 再装一次：常驻进程在用的、共用主目录的容器在用的旧版本留着，没人用的删掉
+        let root = home.join(".kuai");
+        let put = |at: &str, text: &str| {
+            let at = root.join(at);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        };
+        for old in ["1.0.0-host", "1.1.0-box", "1.2.0-none", "tasks"] {
+            put(&format!("{old}/kuaid"), "");
+        }
+        put("run/current", "1.0.0-host");
+        put("in/box/.kuai/run/current", "1.1.0-box");
+        assert_eq!(run(&data), Some(0));
+        let mut kept: Vec<_> = (std::fs::read_dir(&root).unwrap().flatten())
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect();
+        kept.sort();
+        assert_eq!(
+            kept,
+            [
+                "1.0.0-host",
+                "1.1.0-box",
+                "9.9.9-test",
+                "in",
+                "run",
+                "tasks"
+            ]
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 

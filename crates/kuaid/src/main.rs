@@ -61,6 +61,8 @@ mod out;
 mod pair;
 #[cfg(windows)]
 mod pipe;
+#[cfg(target_os = "linux")]
+mod place;
 mod private;
 mod programs;
 mod proxy;
@@ -108,6 +110,9 @@ fn main() {
     win::forget_sshd_state();
     // 开发版用自己的一套主目录（见 `fr_core::profile`），不碰在用的常驻进程
     fr_core::profile::apply_env_defaults(fr_core::profile::Role::Kuaid);
+    // 容器和主机共用主目录的，各用各的一套
+    #[cfg(target_os = "linux")]
+    place::settle();
     let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let args: Vec<String> = (raw.iter().skip(1))
         .map(|arg| arg.to_string_lossy().into_owned())

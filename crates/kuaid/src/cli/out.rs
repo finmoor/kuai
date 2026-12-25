@@ -254,8 +254,36 @@ pub fn line(mut to: impl Write, text: fmt::Arguments<'_>) {
 }
 
 /// 标准输出。读它的是 PowerShell 时按控制台代码页写（见 [`Text`]）。
-pub fn stdout() -> Text<io::StdoutLock<'static>> {
-    Text::new(io::stdout().lock(), code_page::stdout())
+pub fn stdout() -> Text<Stdout> {
+    Text::new(raw(), code_page::stdout())
+}
+
+/// 标准输出，原样写（文件内容、导出的文字）。
+pub fn raw() -> Stdout {
+    Stdout(io::stdout().lock())
+}
+
+/// 读的那头走了（`kuai … | head`）就安静退出，和别的命令行程序一样：再写没人看，持续输出的命令会一直
+/// 留在那里。
+pub struct Stdout(io::StdoutLock<'static>);
+
+impl Stdout {
+    fn heard<T>(done: io::Result<T>) -> io::Result<T> {
+        if matches!(&done, Err(err) if err.kind() == io::ErrorKind::BrokenPipe) {
+            std::process::exit(0);
+        }
+        done
+    }
+}
+
+impl Write for Stdout {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        Stdout::heard(self.0.write(buf))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Stdout::heard(self.0.flush())
+    }
 }
 
 /// 标准错误，同 [`stdout`]。

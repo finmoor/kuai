@@ -36,6 +36,8 @@ mod library;
 mod logs;
 #[path = "plugins/oneshot.rs"]
 mod oneshot;
+#[path = "plugins/output.rs"]
+mod output;
 #[path = "plugins/pages.rs"]
 mod pages;
 #[path = "plugins/rules.rs"]

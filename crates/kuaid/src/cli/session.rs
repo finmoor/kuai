@@ -692,7 +692,7 @@ fn list(ctx: &Ctx, args: SessionList) -> Result<()> {
                 out!("\x1b[H\x1b[2J");
             }
             print(&list)?;
-            std::io::stdout().flush()?;
+            out::raw().flush()?;
             Ok(true)
         },
     )
@@ -826,7 +826,7 @@ fn events(ctx: &Ctx, target: Option<String>, since: Option<u64>) -> Result<()> {
                 };
                 outln!("{stamp}  {line}");
             }
-            std::io::stdout().flush()?;
+            out::raw().flush()?;
             Ok(true)
         },
     )
@@ -2277,7 +2277,7 @@ pub(super) fn export(
             return out::json(&done);
         }
         use std::io::Write as _;
-        let mut stdout = std::io::stdout().lock();
+        let mut stdout = out::raw();
         stdout.write_all(done.text.as_bytes())?;
         stdout.flush()?;
         return Ok(());
