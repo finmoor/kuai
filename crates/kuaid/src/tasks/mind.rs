@@ -168,9 +168,10 @@ impl Tasks {
         let bound = shared.native.bound(&session.id);
         let (id, title) = match &pending {
             Some(pending) => (pending.ask.id.clone(), pending.title.clone()),
-            // 读不了对话的只知道在等人
+            // 读不了对话的只知道在等人；往终端报的还写着等什么
             None if !bound && session.hook_state() == Some(HookState::Asking) => {
-                (HOOK.to_string(), String::new())
+                let what = session.told().map(|told| told.msg).unwrap_or_default();
+                (format!("{HOOK}{what}"), what)
             }
             None => {
                 // 刚换成新程序，还没看清它在不在等人

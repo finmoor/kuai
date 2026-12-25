@@ -375,7 +375,10 @@ fn state_label(info: &TermInfo) -> String {
     if let Some(brief) = &info.talk {
         return chat_status(brief.status).into();
     }
-    // AI 程序的钩子报着状态：照它（和桌面端一样），不看进程还在不在
+    // AI 程序的钩子报着状态、自己往终端报着的：照它（和桌面端一样），不看进程还在不在
+    if let Some(told) = info.told.as_ref().filter(|told| !told.needs().is_empty()) {
+        return told.needs().into();
+    }
     if let Some(hook) = info.hook {
         return hook_label(hook).into();
     }
@@ -388,7 +391,7 @@ fn state_label(info: &TermInfo) -> String {
     }
 }
 
-/// 钩子报的 AI 程序的状态：在干的是运行中，等确认的、一轮做完等人说话的分开写。
+/// AI 程序报的状态：在干的是运行中，等确认的、一轮做完等人说话的分开写。
 fn hook_label(hook: HookState) -> &'static str {
     match hook {
         HookState::Working => tr("运行中"),

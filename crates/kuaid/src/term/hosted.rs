@@ -366,6 +366,13 @@ pub(crate) fn shell_env(extra: &[(String, String)], term: &str) -> Vec<(String, 
     );
     // 不是会话的（插件页面里的终端）没有编号
     env.retain(|(key, value)| key != "KUAI_TERM" || !value.is_empty());
+    // 问终端认不认的那句由 ConPTY 抢先答了，告诉它们照样报。用户自己设过的不动
+    for (key, value) in fr_core::program::tells() {
+        let set = |(name, _): &(String, String)| name.eq_ignore_ascii_case(key);
+        if !env.iter().any(set) && !extra.iter().any(set) {
+            env.push((key.into(), value.into()));
+        }
+    }
     super::add_kuai_env(&mut env);
     env.extend(extra.iter().cloned());
     env
@@ -381,7 +388,20 @@ pub fn spawner(token: String) -> super::Spawner {
 
 #[cfg(test)]
 mod tests {
-    use super::store_pwsh;
+    use super::{shell_env, store_pwsh};
+
+    #[test]
+    fn 答不了程序问的_设上开关_给过的不动() {
+        let of = |extra: &[(String, String)]| -> Vec<String> {
+            (shell_env(extra, "t1").into_iter())
+                .filter(|(key, _)| key.eq_ignore_ascii_case("AGY_CLI_OSC7501"))
+                .map(|(_, value)| value)
+                .collect()
+        };
+        assert_eq!(of(&[]), ["on"]);
+        let off = ("agy_cli_osc7501".to_string(), "off".to_string());
+        assert_eq!(of(&[off]), ["off"]);
+    }
 
     #[test]
     fn sshd_配的商店版_pwsh_才换() {

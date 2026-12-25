@@ -1787,13 +1787,15 @@ fn observe(inner: &Arc<Inner>, terms: &Registry) {
     let describe = |term: &str| {
         let found = terms.sessions().into_iter().find(|info| info.term == term);
         found.map_or_else(notices::Described::default, |info| notices::Described {
+            program: fr_core::session_state::program_in(&info),
             name: info.label,
             key: info.key,
             cwd: info.cwd,
             reply: info.reply,
         })
     };
-    inner.notices.observe(&inner.plugins, &talks, &describe);
+    let told = terms.told();
+    (inner.notices).observe(&inner.plugins, &talks, &told, &describe);
     (inner.notices).sessions(&inner.plugins, || terms.sessions());
 }
 

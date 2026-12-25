@@ -22,7 +22,7 @@ pub fn encode(bytes: &[u8]) -> String {
     out
 }
 
-/// 标准的和网址用的两种字母表都认；空白跳过，结尾的 `=` 可有可无。认不得的字符是 None。
+/// 标准的和网址用的两种字母表都认；空白跳过，结尾的 `=` 可有可无。认不得的字符、多出来一个字的是 None。
 pub fn decode(text: &str) -> Option<Vec<u8>> {
     let value = |byte: u8| match byte {
         b'A'..=b'Z' => Some(byte - b'A'),
@@ -45,7 +45,7 @@ pub fn decode(text: &str) -> Option<Vec<u8>> {
             out.push((bits >> count) as u8);
         }
     }
-    Some(out)
+    (count < 6).then_some(out)
 }
 
 #[cfg(test)]
@@ -63,5 +63,6 @@ mod tests {
         let all: Vec<u8> = (0..=255).collect();
         assert_eq!(decode(&encode(&all)).unwrap(), all);
         assert!(decode("ab$c").is_none());
+        assert!(decode("Zm9vY").is_none());
     }
 }

@@ -81,6 +81,11 @@ pub fn busy_hints() -> &'static [&'static str] {
     &HINTS
 }
 
+/// 终端答不了程序问的「认不认」时，要设的环境变量（[`Term::tell`]）。
+pub fn tells() -> impl Iterator<Item = (&'static str, &'static str)> {
+    SPECS.iter().filter_map(|spec| spec.term.tell)
+}
+
 /// 这一行是 AI 程序的回答、调用的工具：以某家的 [`Term::reply`] 开头。
 pub fn is_reply(text: &str) -> bool {
     (text.chars().next()).is_some_and(|c| SPECS.iter().any(|spec| spec.term.reply == Some(c)))
@@ -116,8 +121,8 @@ pub struct Bare {
     pub home: &'static str,
     /// 配置目录里的设置文件
     pub settings_file: &'static str,
-    /// 配置目录里存登录的文件（系统没有凭据库时才有）
-    pub login_file: &'static str,
+    /// 配置目录里存登录的文件（系统没有凭据库时才有）；换过名字的都写上
+    pub login_files: &'static [&'static str],
 }
 
 /// 安装的命令。
@@ -174,6 +179,8 @@ pub struct Term {
     pub args: Option<Args>,
     /// 用代理时要连自己起的服务（OpenCode 的 `--standalone`）
     pub server: Option<Server>,
+    /// 往终端报状态（[`crate::term_status`]）的：终端认、却答不了它问的，设上这个环境变量照样报
+    pub tell: Option<(&'static str, &'static str)>,
 }
 
 /// 按会话号继续的写法。
@@ -1184,6 +1191,7 @@ const fn only(id: &'static str, name: &'static str, bins: &'static [&'static str
             title_tag: None,
             args: None,
             server: None,
+            tell: None,
         },
         chat: None,
         quota: None,
@@ -1219,6 +1227,7 @@ const NO_TERM: Term = Term {
     title_tag: None,
     args: None,
     server: None,
+    tell: None,
 };
 
 /// 有内置预设的程序（对话由另装的插件做，或只在终端里用）。
@@ -1321,6 +1330,7 @@ static SPECS: [Spec; 17] = [
                 common: &["fable", "opus", "sonnet", "haiku"],
             }),
             server: None,
+            tell: None,
         },
         chat: Some(Chat {
             inside: true,
@@ -1424,6 +1434,7 @@ static SPECS: [Spec; 17] = [
                 common: &["gpt-6.2-sol", "gpt-6-astra"],
             }),
             server: None,
+            tell: None,
         },
         chat: Some(Chat {
             inside: true,
@@ -1528,6 +1539,7 @@ static SPECS: [Spec; 17] = [
                 ],
                 service: "serve",
             }),
+            tell: None,
         },
         chat: Some(Chat {
             inside: false,
@@ -1569,7 +1581,10 @@ static SPECS: [Spec; 17] = [
                 settings: "--settings",
                 home: ".gemini",
                 settings_file: "antigravity-cli/settings.json",
-                login_file: "antigravity-cli/antigravity-oauth-token",
+                login_files: &[
+                    "antigravity-cli/antigravity-oauth-token",
+                    "antigravity-cli/antigravity-oauth-token-unified",
+                ],
             }),
             user_bin: None,
         },
@@ -1617,6 +1632,7 @@ static SPECS: [Spec; 17] = [
                 common: &[],
             }),
             server: None,
+            tell: Some(("AGY_CLI_OSC7501", "on")),
         },
         chat: None,
         quota: Some(Quota::Agy),

@@ -161,6 +161,8 @@ pub struct Row {
     pub reply: String,
     /// 终端里的 AI 程序的钩子报的状态（Claude Code、Codex）；没报过是 None
     pub hook: Option<fr_core::protocol::HookState>,
+    /// 程序自己往终端报的（见 [`TermInfo::told`]）
+    pub told: Option<fr_core::term_status::Record>,
     /// SSH 页的终端：连的哪台、连到哪一步。只在 SSH 页列（[`TermBoard::ssh_rows`]）
     pub ssh: Option<fr_core::protocol::SshBrief>,
     /// 开它的预设（kuaid 记着的）：图标、重启时再输入一遍
@@ -308,6 +310,9 @@ pub fn need_words(row: &Row) -> &'static str {
     use fr_core::agent::AskKind;
     if row.failed().is_some() {
         return fr_core::i18n::tr("启动失败");
+    }
+    if let Some(told) = row.told.as_ref().filter(|told| !told.needs().is_empty()) {
+        return told.needs();
     }
     let answer = (row.talk.as_ref())
         .and_then(|talk| talk.ask.as_ref())
@@ -1369,6 +1374,7 @@ impl TermBoard {
                 || listed.info.hook == Some(fr_core::protocol::HookState::Asking),
             reply: listed.info.reply.clone(),
             hook: listed.info.hook,
+            told: listed.info.told.clone(),
             ssh: listed.info.ssh.clone(),
             start: listed.info.start.clone(),
             wait: listed.info.wait.clone(),
@@ -1775,6 +1781,7 @@ pub mod testing {
             asking: false,
             reply: String::new(),
             hook: None,
+            told: None,
             start: None,
             wait: None,
             made: None,

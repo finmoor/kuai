@@ -7,7 +7,8 @@
 //!   被后台任务叫醒、自己接着干时不报开始，看屏幕推断（[`screen`]）。
 //! - Codex：`-c notify=[…]`，只报做完，开始照旧看屏幕。用户自己配了 `notify` 的串在后面：`kuai hook`
 //!   照原样运行它（[`user_notify`]）。
-//! - OpenCode（插件要放进它的配置目录）、Antigravity CLI（没有钩子）照旧看屏幕。
+//! - OpenCode（插件要放进它的配置目录）看屏幕；Antigravity CLI 自己往终端报
+//!   （[`fr_core::term_status`]）。
 //!
 //! 只有经预设、定时任务开的才有：手敲的命令 kuaid 改不了。
 

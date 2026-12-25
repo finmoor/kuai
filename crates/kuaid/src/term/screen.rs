@@ -19,6 +19,7 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor, Processor, Rgb};
 use fr_core::protocol::CaptureArea;
+use fr_core::term_status::Report;
 use fr_core::term_text::{Row, Shade};
 
 /// 往回翻的内容留多少行。客户端接上时全部还原，所以不能太多
@@ -144,6 +145,17 @@ pub struct Screen {
     title: Option<String>,
 }
 
+/// 输出里仿真库不管的几样（[`Screen::take_said`]）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Said {
+    /// 程序报自己的状态（OSC 7501，见 [`fr_core::term_status`]）
+    Status(Report),
+    /// shell 又等着输入了（OSC 133 ; A）
+    Prompt,
+    /// 整个终端重来（RIS）
+    Reset,
+}
+
 impl Screen {
     pub fn new(size: Size) -> Screen {
         let events = Events::default();
@@ -176,6 +188,11 @@ impl Screen {
         self.parser.advance(&mut self.term, bytes);
         self.tail.feed(bytes);
         self.take_events()
+    }
+
+    /// 上次取过以后输出里说的，先说的在前。
+    pub fn take_said(&mut self) -> Vec<Said> {
+        std::mem::take(&mut self.tail.said)
     }
 
     /// 程序开了「同步刷新」又迟迟不结束时，到时间就把攒着的画出来。隔一会儿调用一次。
@@ -1085,12 +1102,13 @@ fn kitty<T>(term: &Term<T>) -> u32 {
     (*term.mode() & TermMode::KITTY_KEYBOARD_PROTOCOL).bits() >> 18
 }
 
-/// 跟着输出走的一个很小的状态机，只管一件事：现在是不是停在一条没写完的转义序列（或者
-/// 没写完的 UTF-8 字符）中间，是的话已经来了哪些字节。
+/// 跟着输出走的一个很小的状态机：现在是不是停在一条没写完的转义序列（或者没写完的 UTF-8 字符）中间，
+/// 是的话已经来了哪些字节；写完的里面有没有要认的（[`Said`]）。
 #[derive(Default)]
 struct Tail {
     state: TailState,
     bytes: Vec<u8>,
+    said: Vec<Said>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -1144,6 +1162,9 @@ impl Tail {
                 (Text, _) => Text,
             };
             if next == Ground || self.bytes.len() >= TAIL_LIMIT {
+                if let Some(said) = said(&self.bytes, byte) {
+                    self.said.push(said);
+                }
                 self.bytes.clear();
                 // 太长的不记了，当它不存在
                 self.state = Ground;
@@ -1158,6 +1179,27 @@ impl Tail {
     fn pending(&self) -> &[u8] {
         &self.bytes
     }
+}
+
+/// 一条写完的转义序列（`bytes` 是前面的，`last` 是最后一个字节）是不是要认的。
+fn said(bytes: &[u8], last: u8) -> Option<Said> {
+    let head = match last {
+        b'c' if bytes.ends_with(b"\x1b") => return Some(Said::Reset),
+        0x07 => bytes,
+        b'\\' => bytes.strip_suffix(b"\x1b")?,
+        _ => return None,
+    };
+    let body = head.strip_prefix(b"\x1b]")?;
+    if matches!(
+        body,
+        [b'1', b'3', b'3', b';', b'A'] | [b'1', b'3', b'3', b';', b'A', b';', ..]
+    ) {
+        return Some(Said::Prompt);
+    }
+    let body = body.strip_prefix(b"7501;")?;
+    let whole = bytes.len() < fr_core::term_status::LONGEST;
+    let body = std::str::from_utf8(body).ok().filter(|_| whole)?;
+    fr_core::term_status::parse(body).map(Said::Status)
 }
 
 #[cfg(test)]
@@ -1218,6 +1260,36 @@ mod tests {
         restored.advance(more);
         assert_same(&original, &restored, "接着输出后");
         original
+    }
+
+    #[test]
+    fn 输出里报的状态_几块拼起来也认() {
+        let mut screen = Screen::new(Size::new(20, 4));
+        let status = |body: &str| Said::Status(fr_core::term_status::parse(body).unwrap());
+        // 两种结束符、夹在别的输出和标题中间、切成一个字节一块
+        let input = "你好\x1b]7501;?\x1b\\\x1b[c\x1b]0;标题\x07\x1b]7501;state=working\x07x\
+                     \x1b]133;A\x1b\\\x1b]133;A;cl=m\x07\x1b]133;B\x07\x1bc\x1b]7501;state=done\x1b\\";
+        let want = [
+            status("?"),
+            status("state=working"),
+            Said::Prompt,
+            Said::Prompt,
+            Said::Reset,
+            status("state=done"),
+        ];
+        screen.advance(input.as_bytes());
+        assert_eq!(screen.take_said(), want);
+        assert_eq!(screen.take_said(), []);
+        for byte in input.as_bytes() {
+            screen.advance(&[*byte]);
+        }
+        assert_eq!(screen.take_said(), want);
+        // 太长的、被打断的、不合规矩的不要；后面的照认
+        let long = format!("\x1b]7501;state=done:x={}\x07", "a".repeat(4096));
+        screen.advance(long.as_bytes());
+        screen.advance(b"\x1b]7501;state=done\x18\x1b]7501;inherit\x07\x1b]7501;state=idle\x07");
+        assert_eq!(screen.take_said(), [status("state=idle")]);
+        assert_eq!(screen.title(), Some("标题"));
     }
 
     #[test]
