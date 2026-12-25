@@ -81,7 +81,7 @@
     <string name="queued">Queued</string>
     <string name="not_delivered">Not delivered</string>
     <string name="plan">Plan</string>
-    <string name="images_count">%1$d images</string>
+    <string name="image">Image</string>
     <string name="more_lines">%1$d more lines</string>
     <string name="view_changes">View changes</string>
     <string name="export_chat">Export chat</string>

@@ -132,6 +132,7 @@ import io.github.finmoor.kuai.front.ChoiceView
 import io.github.finmoor.kuai.front.FileView
 import io.github.finmoor.kuai.front.FindLook
 import io.github.finmoor.kuai.front.ImageInput
+import io.github.finmoor.kuai.front.ImageRef
 import io.github.finmoor.kuai.front.LineView
 import io.github.finmoor.kuai.front.StepDetail
 import io.github.finmoor.kuai.front.StepIcon
@@ -475,6 +476,8 @@ fun ChatBody(
     val error by feed.error.collectAsState()
     // 点开了的（折叠的过程、一步的明细、改动）
     val open = remember(host, id) { mutableStateMapOf<String, Boolean>() }
+    val shots = remember(handle) { Shots(handle) }
+    LaunchedEffect(shots, phase is TermPhase.Live) { if (phase is TermPhase.Live) shots.turn++ }
     var draft by rememberSaveable(host, id) { mutableStateOf("") }
     // 没发的图片：离开会话再回来还在（只在内存里，不进保存的状态：图片大）
     val images = remember(host, id) { imagesOf("$host/$id") }
@@ -624,7 +627,11 @@ fun ChatBody(
             val density = LocalDensity.current
             val spec = LocalBringIntoViewSpec.current
             val center = remember(density) { FindCenter(with(density) { 48.dp.toPx() }) }
-            CompositionLocalProvider(LocalFinding provides finding, LocalBringIntoViewSpec provides if (finding == null) spec else center) { LazyColumn(
+            CompositionLocalProvider(
+                LocalFinding provides finding,
+                LocalBringIntoViewSpec provides if (finding == null) spec else center,
+                LocalShots provides shots,
+            ) { LazyColumn(
                 state = list,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp + side, end = 16.dp + side, top = 8.dp, bottom = 16.dp),
@@ -901,17 +908,17 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, says: S
     when (row) {
         is ChatRow.User -> Bubble(
             row.text,
-            row.images.size,
+            row.images,
             Modifier.padding(top = 18.dp, bottom = 10.dp),
             note = if (row.undelivered) stringResource(R.string.not_delivered) else null,
             bad = true,
         ) { says.show(Said(row.key, row.text)) }
-        is ChatRow.Pending -> Bubble(row.text, 0, Modifier.padding(top = 18.dp, bottom = 10.dp).alpha(0.55f))
+        is ChatRow.Pending -> Bubble(row.text, emptyList(), Modifier.padding(top = 18.dp, bottom = 10.dp).alpha(0.55f))
         // 新建对话的第一句：照发出去的画，最下面一行写着在启动、没起来
         is ChatRow.Queued -> if (row.first) {
-            Bubble(row.text, 0, Modifier.padding(top = 18.dp, bottom = 10.dp))
+            Bubble(row.text, emptyList(), Modifier.padding(top = 18.dp, bottom = 10.dp))
         } else {
-            Bubble(row.text, 0, Modifier.padding(top = 10.dp), dashed = true, note = stringResource(R.string.queued))
+            Bubble(row.text, emptyList(), Modifier.padding(top = 10.dp), dashed = true, note = stringResource(R.string.queued))
         }
         is ChatRow.Fold -> {
             val expanded = open[row.key] == true
@@ -979,11 +986,11 @@ private fun SaidButton(onClick: () -> Unit) {
     ) { Ico(R.drawable.ic_ellipsis_vertical, kuai.mute, size = 16.dp) }
 }
 
-/** 用户的话：靠右的气泡，长按出菜单。排着队的是虚线框。`note`：写在下面的（「排队中」「未送达」），`bad` 用红字。 */
+/** 用户的话：靠右的气泡，长按出菜单，附的图排在上面。排着队的是虚线框。`note`：写在下面的（「排队中」「未送达」），`bad` 用红字。 */
 @Composable
 private fun Bubble(
     text: String,
-    images: Int,
+    images: List<ImageRef>,
     modifier: Modifier,
     dashed: Boolean = false,
     note: String? = null,
@@ -997,7 +1004,8 @@ private fun Bubble(
             val shape = RoundedCornerShape(18.dp)
             val line = p.line
             val touch = remember { MutableInteractionSource() }
-            Column(
+            if (images.isNotEmpty()) ShotRow(images, Modifier.padding(bottom = if (text.isEmpty()) 0.dp else 6.dp), end = true)
+            if (text.isNotEmpty() || images.isEmpty()) Column(
                 Modifier
                     .clip(shape)
                     .then(if (onLong == null) Modifier else Modifier.combinedClickable(touch, indication = null, onLongClick = onLong) {})
@@ -1026,12 +1034,6 @@ private fun Bubble(
                         onTextLayout = shown.onLayout,
                         modifier = shown.modifier,
                     )
-                }
-                if (images > 0) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Ico(R.drawable.ic_image, p.mute, size = 14.dp)
-                        Text(stringResource(R.string.images_count, images), color = p.mute, fontSize = 13.sp)
-                    }
                 }
             }
             if (note != null) {
@@ -1207,7 +1209,7 @@ private fun Detail(detail: StepDetail, key: String, open: MutableMap<String, Boo
                 if (detail.command.isNotEmpty()) CodeBox(detail.command)
                 if (detail.output.isNotBlank()) OutputBox(detail.output)
                 if (detail.note.isNotEmpty()) Text(detail.note, color = p.mute, fontSize = 12.5.sp)
-                if (detail.images.isNotEmpty()) Text(stringResource(R.string.images_count, detail.images.size), color = p.mute, fontSize = 12.5.sp)
+                if (detail.images.isNotEmpty()) ShotRow(detail.images)
             }
             is StepDetail.Text -> Text(detail.text, color = p.mute, fontSize = 13.5.sp, lineHeight = 21.sp)
             is StepDetail.Markdown -> Markdown(detail.md, size = 14.sp)

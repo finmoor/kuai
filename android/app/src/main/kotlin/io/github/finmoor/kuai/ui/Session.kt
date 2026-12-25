@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +44,10 @@ import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.front.SessionGroup
 import io.github.finmoor.kuai.front.SessionRow
 import io.github.finmoor.kuai.front.ViewTab
+import kotlinx.coroutines.delay
+
+/** 当终端看着这么久的，连上对话也不自己换过去（毫秒）。 */
+private const val STAY = 3000L
 
 /** 列表里的这一行和它所在的组（顶栏写「仓库 · 主机」用）。 */
 private class Place(val group: SessionGroup, val row: SessionRow)
@@ -80,6 +85,9 @@ fun SessionScreen(
     val desk = LocalDesk.current
     // 这次打开期间切到了哪种（null 是没切过）
     var picked by remember(host.id, id, found) { mutableStateOf(if (found != null) true else null) }
+    // 当终端看了一阵的，后来认出它连着对话也不自己换过去；刚才是对话的（断线、常驻进程重启）照旧换回去
+    var stays by remember(host.id, id) { mutableStateOf(false) }
+    var talked by remember(host.id, id) { mutableStateOf(false) }
     val find = remember(host.id, id, found) { ChatFind(found) }
     val nav = rememberFileNav(core, host, id)
     // 主机的 kuaid 列得出会话中的文件时才有顶栏「文件」；列表刷新时再看一次（连上以后）
@@ -90,7 +98,18 @@ fun SessionScreen(
             // 休眠不改变展示：存下的画面和程序存的对话照样能切换
             val row = at?.row
             val talk = row?.talk == true
-            val wants = picked ?: (row?.chatFirst == true || show == SessionShow.CHAT)
+            val asleep = row?.talkSaved == true
+            val wants = picked ?: ((row?.chatFirst == true || show == SessionShow.CHAT) && !stays)
+            LaunchedEffect(host.id, id, row == null, talk, asleep, wants) {
+                when {
+                    // 休眠着的盖着对话，恢复以后照旧
+                    (talk || asleep) && wants -> talked = true
+                    row != null && !talk && !asleep && !talked -> {
+                        delay(STAY)
+                        stays = true
+                    }
+                }
+            }
             val switches = talk || row?.talkSaved == true
             // 插件往输入框里插的字：看着对话的接在草稿后面，别的插进终端
             DisposableEffect(desk, id, talk && wants) {

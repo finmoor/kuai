@@ -28,6 +28,8 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,13 +57,23 @@ import io.github.finmoor.kuai.core.secretText
 import io.github.finmoor.kuai.front.FormCell
 import io.github.finmoor.kuai.front.ViewTab
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** 打开时各格里写着的（编号 → 文字，开关是 true、false）。 */
 internal fun typedOf(cells: List<FormCell>): Map<String, String> = cells.associate { it.id to it.text }
 
 /** 表单要问主机的：`from` 是选项由插件现给的格去问谁，没有的照普通的文字填；`refs`：密码能写成引用（向密钥来源取）。
- * `latin`：填的是地址、账号、路径这些，弹英文键盘（拼音键盘上的「.」打出来是「。」）。 */
-internal class FormSide(val core: Core, val host: String, val from: FieldFrom? = null, val refs: Boolean = false, val latin: Boolean = false)
+ * `latin`：填的是地址、账号、路径这些，弹英文键盘（拼音键盘上的「.」打出来是「。」）。`saved`：改的是「远程」页的哪台，
+ * 它存着的密码点「显示」时读出来，读出来的（格、原文）告诉 `seen`。 */
+internal class FormSide(
+    val core: Core,
+    val host: String,
+    val from: FieldFrom? = null,
+    val refs: Boolean = false,
+    val latin: Boolean = false,
+    val saved: String = "",
+    val seen: (String, String) -> Unit = { _, _ -> },
+)
 
 /** 从密钥来源挑一条：给哪一格、哪个来源、现在选着的。 */
 private class SecretAsk(val cell: FormCell, val source: ViewTab, val chosen: String)
@@ -312,14 +324,14 @@ private fun Lines(value: String, hint: String, onChange: (String) -> Unit) {
 }
 
 @Composable
-private fun FieldButton(icon: Int, label: String, onClick: () -> Unit) {
+internal fun FieldButton(icon: Int, label: String, onClick: () -> Unit) {
     Box(
         Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) { Ico(icon, kuai.mute, size = 18.dp) }
 }
 
-/** 一格密码：自己填，或者写成引用（只写取自哪个来源的哪一条）。存着的不读出来，能清掉。 */
+/** 一格密码：自己填，或者写成引用（只写取自哪个来源的哪一条）。存着的点「显示」才读出来，能清掉。 */
 @Composable
 private fun SecretField(
     cell: FormCell,
@@ -332,13 +344,47 @@ private fun SecretField(
 ) {
     val p = kuai
     val empty = remember { formCleared() }
+    val scope = rememberCoroutineScope()
     var shown by remember { mutableStateOf(false) }
+    // 读出来写进格子的：没再改的，和没填过一样
+    var seen by remember { mutableStateOf("") }
+    var reading by remember { mutableStateOf(false) }
+    var unread by remember { mutableStateOf<String?>(null) }
+    val now by rememberUpdatedState(value)
+    LaunchedEffect(value) {
+        // 存好了、清掉了：又是没显示的样子
+        if (seen.isNotEmpty() && (value.isEmpty() || value == empty)) {
+            seen = ""
+            shown = false
+        }
+    }
+    val see: () -> Unit = {
+        unread = null
+        if (shown || value.isNotEmpty() || !cell.stored || side == null || side.saved.isEmpty()) {
+            shown = !shown
+        } else if (!reading) {
+            reading = true
+            scope.launch {
+                call { side.core.sshSecretShow(side.host, side.saved, cell.id) }.fold({
+                    // 读着的时候填了的不盖
+                    if (now.isEmpty()) {
+                        seen = it
+                        side.seen(cell.id, it)
+                        onChange(it)
+                    }
+                    shown = true
+                }) { unread = it.reason() }
+                reading = false
+            }
+        }
+    }
     // 清掉以后又填、又删空：还是清掉
     var dropped by remember { mutableStateOf(false) }
     val cleared = value == empty
     val ref = remember(value, cell.from) { if (value.isEmpty()) cell.from else secretRef(value) }
-    val clearable = ref != null || (cell.stored && !cell.required && value.isEmpty())
-    val pickable = ref == null && sources.isNotEmpty() && (value.isEmpty() || cleared)
+    val kept = value.isEmpty() || value == seen
+    val clearable = ref != null || (cell.stored && !cell.required && kept)
+    val pickable = ref == null && sources.isNotEmpty() && (kept || cleared)
     val aside: (@Composable () -> Unit)? = if (!clearable && !pickable) {
         null
     } else {
@@ -355,7 +401,7 @@ private fun SecretField(
             }
         }
     }
-    FieldBox(cell, error, aside = aside) {
+    FieldBox(cell, error ?: unread, aside = aside) {
         if (ref != null) {
             Row(
                 Modifier.fillMaxWidth().clickable(enabled = sources.isNotEmpty(), onClick = onPick).heightIn(min = 50.dp).padding(horizontal = 14.dp),
@@ -377,7 +423,8 @@ private fun SecretField(
                     FieldButton(
                         if (shown) R.drawable.ic_eye_off else R.drawable.ic_eye,
                         stringResource(if (shown) R.string.hide_password else R.string.show_password),
-                    ) { shown = !shown }
+                        see,
+                    )
                 },
             ) { onChange(it.ifEmpty { if (dropped) empty else "" }) }
         }
