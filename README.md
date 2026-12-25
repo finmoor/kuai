@@ -441,7 +441,7 @@ pwsh tools/package.ps1
 
 发版：改 `Cargo.toml` 的版本号，在 `CHANGELOG.md` 加上这个版本的一节（每条一句话，会显示在 Kuai 的更新提示中），提交推到 main 后打标签 `v<版本>` 推上去，`release.yml` 等这个提交的 CI 通过后打包、建 GitHub Release（改了 `release.yml` 或打包脚本时，可以先在 Actions 页手动运行一次，只打包、不发布）。Kuai 检查更新时按装法认附件：Windows 安装版 `kuai-*-windows-x64-setup.exe`、Windows 解压版 `kuai-*-windows-x64.zip`、Linux 解压版 `kuai-*-linux-x64.tar.gz`、.deb `kuai_*_amd64.deb`、AppImage `kuai-*-linux-x64.AppImage`（见 `crates/fr-app/src/update.rs` 的 `parse_release`），附件改名要两边一起改。
 
-预览版：版本号写成 `2.25.0-preview.1`，照样推 `v<版本>` 标签。发布时标为 Pre-release，只有更新通道选了「预览版」的 Kuai 收得到；说明取 `CHANGELOG.md`「未发布」一节里上一个预览版以后新加的条目。修复旧版：从那一版的标签开 `release/<版本>` 分支，改完推上去，CI 和标签都认这个分支。
+预览版：版本号写成 `3.0.0-preview.1`，照样推 `v<版本>` 标签。发布时标为 Pre-release，只有更新通道选了「预览版」的 Kuai 收得到；说明取 `CHANGELOG.md`「未发布」一节里上一个预览版以后新加的条目。修复旧版：从那一版的标签开 `release/<版本>` 分支，改完推上去，CI 和标签都认这个分支。
 
 开发版：本机编的都是开发版，只有发版时 CI 编的（编译时设了 `KUAI_RELEASE=1`，`kuaid --profile` 打出 `release`）是正式版。开发版按工作树的目录名各用一套，不碰装好的 Kuai 和主机上在用的常驻进程：设置在 `%APPDATA%\kuai-dev\<目录名>\`（Linux 是 `~/.config/kuai-dev/<目录名>/`），本机 kuaid 的主目录是它下面的 `kuaid-home`，主机上的 kuaid 装在 `~/.kuai-dev/<目录名>/.kuai`；凭据、开机自启另起，不检查更新，窗口标题带 `(dev: <目录名>)`。设 `FR_PROFILE=release` 用正式版那一套，`FR_PROFILE=<名字>` 换一套（见 `crates/fr-core/src/profile.rs`）。
 

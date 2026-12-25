@@ -1,5 +1,5 @@
-# 从 CHANGELOG.md 里取出一个版本的那一节（不含标题行），发版时当发布说明。预览版（2.25.0-preview.3）取「未发布」那一节里
-# 上一个预览版以后新加的条目。
+# 从 CHANGELOG.md 里取出一个版本的那一节（不含标题行），发版时当发布说明。预览版（3.0.0-preview.3）取「未发布」那一节里
+# 上一个预览版（版本号可以不同）以后新加的条目。
 #
 # 用法：pwsh tools/release-notes.ps1 1.8.0
 param([Parameter(Mandatory)] [string] $Version)
@@ -15,19 +15,28 @@ function Get-Section([string[]] $Lines, [string] $Title) {
 }
 
 $lines = Get-Content -Encoding utf8 (Join-Path $root 'CHANGELOG.md')
-$preview = $Version -match '^(.+-\D*)(\d+)$'
+$preview = $Version.Contains('-')
 $title = $preview ? '未发布' : $Version
 $section = @(Get-Section $lines $title)
 if (-not ($section -match '\S')) { throw "CHANGELOG.md 里没有「## $title」这一节" }
 if ($preview) {
-    $stem, $number = $Matches[1], [int] $Matches[2]
-    # 上一个预览版：标签里号码比这个小的最大的一个
-    $last = git -C $root tag --list "v$stem*" | ForEach-Object { [int] ($_ -replace '^.*\D', '') } |
-        Where-Object { $_ -lt $number } | Sort-Object | Select-Object -Last 1
-    if ($last) {
-        $old = @(Get-Section (git -C $root show "v$stem${last}:CHANGELOG.md") '未发布')
-        $section = @($section | Where-Object { $_ -notin $old })
-        if (-not ($section -match '\S')) { $section = @('- 修正和改进') }
+    # 上一个预览版：预览版的标签照版本号排，这个前面的那一个（这个的标签可能还没打）
+    $tags = @(git -C $root tag --list 'v*-*' --sort=version:refname)
+    $here = [array]::IndexOf($tags, "v$Version")
+    if ($here -ge 0) { $tags = @($tags | Select-Object -First $here) }
+    if ($tags) {
+        $old = @(Get-Section (git -C $root show "$($tags[-1]):CHANGELOG.md") '未发布')
+        # 只剩标题、下面没有新条目的小节不留
+        $new = @($section | Where-Object { -not $_ -or $_.StartsWith('### ') -or $_ -notin $old })
+        $section = @()
+        $heading = ''
+        foreach ($line in $new) {
+            if ($line.StartsWith('### ')) { $heading = $line; continue }
+            if (-not $line) { continue }
+            if ($heading) { $section += @('', $heading, ''); $heading = '' }
+            $section += $line
+        }
+        if (-not $section) { $section = @('- 修正和改进') }
     }
 }
 ($section -join "`n").Trim()
