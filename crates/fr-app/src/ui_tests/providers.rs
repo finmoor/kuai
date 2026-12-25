@@ -89,15 +89,7 @@ async fn 来源改了_检查更新后出有新版本_更新后等着重新确认
     let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
     ui.local_ready(&app, cx).await;
     let source = enabled_alt(&ui);
-    let alt = |ui: &Ui| -> (usize, serde_json::Value) {
-        let list: serde_json::Value =
-            serde_json::from_str(&ui.kuai(&["plugin", "list", "--json"])).unwrap();
-        let plugins = list["plugins"].as_array().unwrap();
-        let at = (plugins.iter()).position(|one| one["name"] == "claude-alt");
-        let at = at.unwrap();
-        (at, plugins[at].clone())
-    };
-    let (row, _) = alt(&ui);
+    let row = plugin_row(&ui, "claude-alt");
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| {
             ws.open_host_section(crate::manager::Section::Plugins, window, cx)
@@ -131,7 +123,8 @@ async fn 来源改了_检查更新后出有新版本_更新后等着重新确认
         shown(window, ("plugin-newer", row))
     })
     .await;
-    assert_ne!(alt(&ui).1["version"], "99.0.0", "只是检查，没更新");
+    let version = |ui: &Ui| plugin_of(ui, "claude-alt").unwrap().version;
+    assert_ne!(version(&ui), "99.0.0", "只是检查，没更新");
 
     in_window(cx, handle, |window, cx| {
         window.click(("plugin-update", row), cx)
@@ -140,7 +133,7 @@ async fn 来源改了_检查更新后出有新版本_更新后等着重新确认
         ready(window, ("plugin-enable", row)) && !shown(window, ("plugin-newer", row))
     })
     .await;
-    assert_eq!(alt(&ui).1["version"], "99.0.0");
+    assert_eq!(version(&ui), "99.0.0");
     ui.finish(cx);
 }
 
@@ -157,14 +150,7 @@ async fn 插件的设置_没填对说明是哪一项_存下后密码不回显(
         "\n[[setting]]\nid = \"token\"\nlabel = \"令牌\"\nkind = \"secret\"\nrequired = true\n";
     std::fs::write(&manifest, read(&manifest) + fields).unwrap();
     ui.kuai(&["plugin", "add", &source.to_string_lossy(), "-y"]);
-    let alt = |ui: &Ui| -> (usize, serde_json::Value) {
-        let list: serde_json::Value =
-            serde_json::from_str(&ui.kuai(&["plugin", "list", "--json"])).unwrap();
-        let plugins = list["plugins"].as_array().unwrap();
-        let at = (plugins.iter()).position(|one| one["name"] == "claude-alt");
-        (at.unwrap(), plugins[at.unwrap()].clone())
-    };
-    let (row, _) = alt(&ui);
+    let row = plugin_row(&ui, "claude-alt");
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| {
             ws.open_host_section(crate::manager::Section::Plugins, window, cx)
@@ -215,8 +201,8 @@ async fn 插件的设置_没填对说明是哪一项_存下后密码不回显(
         !shown(window, "ok") && ready(window, ("plugin-settings", row))
     })
     .await;
-    let (_, now) = alt(&ui);
-    assert_eq!(now["set"], serde_json::json!(["token"]), "{now}");
-    assert!(!now.to_string().contains("s3cret"), "密码不给各端");
+    assert_eq!(plugin_of(&ui, "claude-alt").unwrap().set, ["token"]);
+    let list = ui.kuai(&["plugin", "list", "--json"]);
+    assert!(!list.contains("s3cret"), "密码不给各端");
     ui.finish(cx);
 }

@@ -1697,6 +1697,23 @@ async fn 换到别的主机再换回来_回到原来的会话和页面(cx: &mut 
     ui.finish(cx);
 }
 
+/// 主机上装着的、随 Kuai 提供的插件。
+fn plugins(ui: &Ui) -> fr_core::plugins::Plugins {
+    serde_json::from_str(&ui.kuai(&["plugin", "list", "--json"])).unwrap()
+}
+
+/// 主机上叫 `name` 的插件；没装是 None。
+fn plugin_of(ui: &Ui, name: &str) -> Option<fr_core::plugins::Plugin> {
+    let mut all = plugins(ui).plugins.into_iter();
+    all.find(|plugin| plugin.name == name)
+}
+
+/// 「插件」页里 `name` 是第几行。
+fn plugin_row(ui: &Ui, name: &str) -> usize {
+    let rows = plugins(ui).view().rows;
+    rows.iter().position(|row| row.name == name).unwrap()
+}
+
 /// 另装的一份插件的来源目录：清单照抄 Claude Code 那一份，换个名字，运行的是测试的 kuaid 里那一份实现。
 fn alt_plugin(ui: &Ui) -> PathBuf {
     let kuaid = (std::fs::read_dir(ui.dir.join("bin")).unwrap().flatten())
@@ -1723,6 +1740,7 @@ fn alt_plugin(ui: &Ui) -> PathBuf {
 async fn 插件页安装一个插件_确认后启用_停用_卸载_主机上跟着变(
     cx: &mut TestAppContext,
 ) {
+    use fr_core::plugins::State;
     let ui = Ui::new(cx);
     let source = alt_plugin(&ui);
     let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
@@ -1732,22 +1750,9 @@ async fn 插件页安装一个插件_确认后启用_停用_卸载_主机上跟�
             ws.open_host_section(crate::manager::Section::Plugins, window, cx)
         })
     });
-    // 主机上这个插件的状态；没装是 None
-    let state = |ui: &Ui| -> Option<String> {
-        let list: serde_json::Value =
-            serde_json::from_str(&ui.kuai(&["plugin", "list", "--json"])).unwrap();
-        (list["plugins"].as_array().unwrap().iter())
-            .find(|plugin| plugin["name"] == "claude-alt")
-            .map(|plugin| plugin["state"].as_str().unwrap().to_string())
-    };
-    // 随 Kuai 提供的排在前面：另装的接在它们后面
-    let list: serde_json::Value =
-        serde_json::from_str(&ui.kuai(&["plugin", "list", "--json"])).unwrap();
-    let builtin = |plugin: &&serde_json::Value| plugin["builtin"] == true;
-    #[allow(non_snake_case)]
-    let ROW: usize = (list["plugins"].as_array().unwrap().iter())
-        .filter(builtin)
-        .count();
+    let state = |ui: &Ui| plugin_of(ui, "claude-alt").map(|plugin| plugin.state);
+    // 另装的排在随 Kuai 提供的前面
+    const ROW: usize = 0;
 
     // 安装：填来源目录。装上是未确认的，不运行
     cx.wait_for(handle, WAIT, |window, _| ready(window, "plugins-add"))
@@ -1762,7 +1767,7 @@ async fn 插件页安装一个插件_确认后启用_停用_卸载_主机上跟�
         ready(window, ("plugin-enable", ROW))
     })
     .await;
-    assert_eq!(state(&ui).as_deref(), Some("unconfirmed"));
+    assert_eq!(state(&ui), Some(State::Unconfirmed));
     cx.wait_for(handle, WAIT, closed).await;
 
     // 启用：先出确认框，点了「启用」才启用
@@ -1770,13 +1775,13 @@ async fn 插件页安装一个插件_确认后启用_停用_卸载_主机上跟�
         window.click(("plugin-enable", ROW), cx)
     });
     cx.wait_for(handle, WAIT, settled("ok")).await;
-    assert_eq!(state(&ui).as_deref(), Some("unconfirmed"), "还没确认");
+    assert_eq!(state(&ui), Some(State::Unconfirmed), "还没确认");
     in_window(cx, handle, |window, cx| window.click("ok", cx));
     cx.wait_for(handle, WAIT, |window, _| {
         ready(window, ("plugin-disable", ROW))
     })
     .await;
-    assert_eq!(state(&ui).as_deref(), Some("enabled"));
+    assert_eq!(state(&ui), Some(State::Enabled));
 
     // 停用：不用确认
     in_window(cx, handle, |window, cx| {
@@ -1786,7 +1791,7 @@ async fn 插件页安装一个插件_确认后启用_停用_卸载_主机上跟�
         ready(window, ("plugin-enable", ROW))
     })
     .await;
-    assert_eq!(state(&ui).as_deref(), Some("disabled"));
+    assert_eq!(state(&ui), Some(State::Disabled));
 
     cx.wait_for(handle, WAIT, closed).await;
     // 卸载：确认后这一行没了
@@ -1807,5 +1812,59 @@ async fn 插件页安装一个插件_确认后启用_停用_卸载_主机上跟�
     })
     .await;
     assert_eq!(state(&ui), None);
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 随_kuai_提供的插件_停用以后再启用都不用确认_页面不在标题栏(
+    cx: &mut TestAppContext,
+) {
+    use fr_core::plugins::State;
+    let mut ui = Ui::new(cx);
+    ui.shipped();
+    let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_host_section(crate::manager::Section::Plugins, window, cx)
+        })
+    });
+    let state = |ui: &Ui| plugin_of(ui, "prompts").map(|plugin| plugin.state);
+    let row = plugin_row(&ui, "prompts");
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, ("plugin-disable", row))
+    })
+    .await;
+    // 列表比窗口长：滚到底
+    in_window(cx, handle, |window, cx| {
+        use gpui_kit::{ScrollDelta, point, px};
+        let down = ScrollDelta::Pixels(point(px(0.), px(-2000.)));
+        window.scroll(("plugin-name", 0usize), down, cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, ("plugin-disable", row))
+    })
+    .await;
+    assert!(!in_window(cx, handle, |window, _| shown(
+        window,
+        ("page-plugin", 0usize)
+    )));
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-disable", row), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, ("plugin-enable", row))
+    })
+    .await;
+    assert_eq!(state(&ui), Some(State::Disabled));
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-enable", row), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, ("plugin-disable", row))
+    })
+    .await;
+    assert!(in_window(cx, handle, |window, cx| closed(window, cx)));
+    assert_eq!(state(&ui), Some(State::Enabled));
     ui.finish(cx);
 }

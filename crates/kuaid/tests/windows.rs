@@ -80,6 +80,8 @@ impl Home {
         cmd.env("KUAI_LANG", "zh-CN");
         cmd.env("FR_KUAID_HOME", &self.dir)
             .env("GIT_CONFIG_GLOBAL", self.dir.join("gitconfig"))
+            // 它会列这台电脑真的 WSL 发行版
+            .env("FR_TEST_NO_BUILTIN", "wsl-reach")
             .env_remove("SSH_AUTH_SOCK")
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(&self.dir);
@@ -1755,7 +1757,9 @@ impl FakeKuai {
                     continue;
                 };
                 let mut cmd = Command::new(request["daemon"].as_str().unwrap_or_default());
-                cmd.arg("--spawn-daemon").env("FR_KUAID_HOME", &dir);
+                cmd.arg("--spawn-daemon")
+                    .env("FR_KUAID_HOME", &dir)
+                    .env("FR_TEST_NO_BUILTIN", "wsl-reach");
                 if let Some(state) = request["resume"].as_str() {
                     cmd.args(["--resume", state]);
                 }

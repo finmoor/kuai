@@ -103,7 +103,7 @@ fn seconds(text: &str) -> Option<u64> {
     };
     let parts = re!(r"(\d+)([dhms])").captures_iter(span);
     parts
-        .map(|part| Some(part[1].parse::<u64>().ok()? * unit(&part[2])))
+        .map(|part| Some(u64::from(part[1].parse::<u32>().ok()?) * unit(&part[2])))
         .sum()
 }
 
@@ -158,7 +158,7 @@ fn status_of(foot: &Option<Foot>) -> Status {
 /// 折成了摘要的：一共几行、几个字，框里另外的字也算上。贴进去的长文字折成的记号：`[Pasted text #1 +40 lines]`、
 /// `[Pasted text #3 1098 chars]`。没有折的是 None。
 fn folded(text: &str) -> Option<Draft> {
-    let mut chars = 0;
+    let (mut lines, mut chars) = (0, 0);
     let folds = re!(r"\[Pasted text #\d+ (?:\+(\d+) lines|(\d+) chars)\]");
     if !folds.is_match(text) {
         return None;
@@ -166,11 +166,12 @@ fn folded(text: &str) -> Option<Draft> {
     let open = folds.replace_all(text, |found: &regex_lite::Captures| {
         let number = |nth: usize| found.get(nth).and_then(|n| n.as_str().parse::<u32>().ok());
         chars += u64::from(number(2).unwrap_or(0));
-        "\n".repeat(number(1).unwrap_or(0).saturating_sub(1) as usize)
+        lines += u64::from(number(1).unwrap_or(0).saturating_sub(1));
+        ""
     });
     let (lines, chars) = match chars {
-        0 => (Some(open.split('\n').count() as u64), None),
-        chars => (None, Some(chars + open.chars().count() as u64)),
+        0 => (Some(lines + open.split('\n').count() as u64), None),
+        chars => (None, Some(chars + lines + open.chars().count() as u64)),
     };
     Some(Draft {
         state: DraftState::Folded,

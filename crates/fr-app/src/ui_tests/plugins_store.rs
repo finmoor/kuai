@@ -146,14 +146,7 @@ async fn 插件库_搜索_看介绍_装上_启用_更新和停用前说关掉哪
     cx.wait_for(handle, WAIT, |window, _| ready(window, "plugins-check"))
         .await;
     in_window(cx, handle, |window, cx| window.click("plugins-check", cx));
-    let row = {
-        let list: serde_json::Value =
-            serde_json::from_str(&ui.kuai(&["plugin", "list", "--json"])).unwrap();
-        let mut plugins = list["plugins"].as_array().unwrap().iter();
-        plugins
-            .position(|plugin| plugin["name"] == "alpha")
-            .unwrap()
-    };
+    let row = plugin_row(&ui, "alpha");
     cx.wait_for(handle, WAIT, move |window, _| {
         ready(window, ("plugin-update", row))
     })

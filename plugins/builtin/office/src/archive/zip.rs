@@ -188,13 +188,15 @@ pub fn index(source: &Path) -> Reply<Tree> {
 
         // zip64：放不下的几样照先后写在这里
         let mut wide = extra(&more, 1).unwrap_or_default();
-        let mut number = |at: usize| match le(&head[at..at + 4]) {
-            WIDE => {
-                let (number, rest) = wide.split_at_checked(8).ok_or_else(broken)?;
-                wide = rest;
-                Ok(le(number))
+        let mut number = |at: usize| -> Reply<u64> {
+            match le(&head[at..at + 4]) {
+                WIDE => {
+                    let (number, rest) = wide.split_at_checked(8).ok_or_else(broken)?;
+                    wide = rest;
+                    Ok(le(number))
+                }
+                number => Ok(number),
             }
-            number => Ok(number),
         };
         let (size, packed, offset) = (number(24)?, number(20)?, number(42)?);
         let body = Packed {
