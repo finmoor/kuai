@@ -252,7 +252,7 @@ export function StoreList() {
       <div class="tbl2 aitbl pls-tbl">
         {view.waiting ? <div class="ai-msg">{t("正在读取…")}</div> : view.empty && <div class="ai-msg">{view.empty}</div>}
         {view.rows.map((row) => {
-          const open = () => go(introUrl("store", row.name, row.from));
+          const open = () => go(introUrl("store", row.name, row.source));
           return (
             <div
               key={`${row.source} ${row.name}`}
@@ -297,7 +297,7 @@ export function StoreList() {
   );
 }
 
-/** 介绍的网址；`from` 是从哪一页来的（返回到那一页），`source` 是第三方插件源里的写它的名字或地址。 */
+/** 介绍的网址；`from` 是从哪一页来的（返回到那一页），`source` 是哪个插件源里的（地址），空的先看装着的。 */
 export function introUrl(from: "store" | "installed", name: string, source = ""): string {
   const ask = source ? `?${new URLSearchParams({ source })}` : "";
   return `/manage/plugins/${from}/${encodeURIComponent(name)}${ask}`;

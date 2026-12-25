@@ -9,8 +9,8 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use sha2::{Digest as _, Sha256};
 
-/// 装一个插件最多拷这么多：再大的多半是写错了来源
-const COPY_MAX: u64 = match cfg!(test) {
+/// 装一个插件最多拷、取这么多：再大的多半是写错了来源
+pub const COPY_MAX: u64 = match cfg!(test) {
     true => 64 * 1024,
     false => 1024 * 1024 * 1024,
 };
@@ -95,12 +95,7 @@ pub fn copy(from: &Path, to: &Path) -> Result<(), String> {
                 Kind::Other => return Err(special(&path.to_string_lossy())),
                 Kind::File => {
                     let size = entry.metadata().map_err(|err| err.to_string())?.len();
-                    *left = left.checked_sub(size).ok_or_else(|| {
-                        tf!(
-                            "目录超过 {size} GB，无法安装",
-                            size = COPY_MAX / (1024 * 1024 * 1024)
-                        )
-                    })?;
+                    *left = left.checked_sub(size).ok_or_else(too_big)?;
                     std::fs::copy(&path, &target).map_err(|err| err.to_string())?;
                 }
             }
@@ -108,6 +103,27 @@ pub fn copy(from: &Path, to: &Path) -> Result<(), String> {
         Ok(())
     }
     inner(from, to, &mut { COPY_MAX })
+}
+
+pub fn too_big() -> String {
+    tf!(
+        "目录超过 {size} GB，无法安装",
+        size = COPY_MAX / (1024 * 1024 * 1024)
+    )
+}
+
+/// `dir` 里的文件加起来有没有超过 `most` 字节，`.git` 里的也算。读不了的不算。
+pub fn over(dir: &Path, most: u64) -> bool {
+    fn inner(dir: &Path, left: u64) -> Option<u64> {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        entries.into_iter().try_fold(left, |left, entry| {
+            match entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                true => inner(&entry.path(), left),
+                false => left.checked_sub(entry.metadata().map_or(0, |meta| meta.len())),
+            }
+        })
+    }
+    inner(dir, most).is_none()
 }
 
 fn special(path: &str) -> String {

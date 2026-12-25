@@ -487,6 +487,27 @@ const UNATTENDED: [(&str, &str); 5] = [
     ("SSH_ASKPASS_REQUIRE", "force"),
 ];
 
+/// [`unattended_with`] 跑到什么时候为止，到了连它的子进程一起结束。
+pub struct Bounds<'a> {
+    /// 最多等多久
+    pub time: Duration,
+    /// 标准输出要这么多，后面的不要了
+    pub output: usize,
+    /// 每隔 [`WATCH`] 问一次，返回真就结束
+    pub stop: Option<&'a (dyn Fn() -> bool + Sync)>,
+}
+
+const WATCH: Duration = Duration::from_millis(500);
+
+/// [`unattended_with`] 怎么完的。
+pub enum Ended {
+    Done(Vec<u8>, Finished),
+    /// 标准输出够了
+    Enough(Vec<u8>),
+    Late,
+    Stopped,
+}
+
 /// 在 `dir` 里跑一条没有人可以问的 git（后台的、替插件取代码的），读完它的输出。最多等 `limit`，到时连它的
 /// 子进程一起结束，返回 None。`env` 是另外再带的环境变量。
 pub fn unattended(
@@ -495,17 +516,25 @@ pub fn unattended(
     limit: Duration,
     env: &[(String, String)],
 ) -> Result<Option<(Vec<u8>, Finished)>> {
-    unattended_with(dir, args, None, limit, env)
+    let bounds = Bounds {
+        time: limit,
+        output: usize::MAX,
+        stop: None,
+    };
+    Ok(match unattended_with(dir, args, None, env, bounds)? {
+        Ended::Done(out, finished) => Some((out, finished)),
+        _ => None,
+    })
 }
 
-/// 同 [`unattended`]，`stdin` 从标准输入给它。
+/// 同 [`unattended`]，`stdin` 从标准输入给它，到 `bounds` 为止。
 pub fn unattended_with(
     dir: &Path,
     args: &[&str],
     stdin: Option<Vec<u8>>,
-    limit: Duration,
     env: &[(String, String)],
-) -> Result<Option<(Vec<u8>, Finished)>> {
+    bounds: Bounds,
+) -> Result<Ended> {
     let mut all = UNATTENDED
         .map(|(key, value)| (key.into(), value.into()))
         .to_vec();
@@ -513,19 +542,40 @@ pub fn unattended_with(
     let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
     let (running, killer) = spawn_env(dir, &args, stdin, None, &all)?;
     let (done, waiting) = mpsc::channel::<()>();
-    let timer = std::thread::spawn(move || {
-        let late = waiting.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
-        if late {
-            killer.kill();
+    let until = Instant::now() + bounds.time;
+    std::thread::scope(|scope| {
+        let (tree, stop) = (killer.clone(), bounds.stop);
+        let watching = scope.spawn(move || {
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                let tick = stop.map_or(left, |_| left.min(WATCH));
+                if waiting.recv_timeout(tick) != Err(RecvTimeoutError::Timeout) {
+                    return None;
+                }
+                let ended = match stop {
+                    _ if Instant::now() >= until => Ended::Late,
+                    Some(stop) if stop() => Ended::Stopped,
+                    _ => continue,
+                };
+                tree.kill();
+                return Some(ended);
+            }
+        });
+        let (mut out, mut enough) = (Vec::new(), false);
+        let finished = running.finish(|chunk| {
+            let room = bounds.output - out.len();
+            out.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            if chunk.len() > room && !std::mem::replace(&mut enough, true) {
+                killer.kill();
+            }
+        });
+        drop(done);
+        match watching.join() {
+            Ok(Some(ended)) => Ok(ended),
+            _ if enough => Ok(Ended::Enough(out)),
+            _ => finished.map(|finished| Ended::Done(out, finished)),
         }
-        late
-    });
-    let answer = running.collect();
-    drop(done);
-    match timer.join().unwrap_or(false) {
-        true => Ok(None),
-        false => answer.map(Some),
-    }
+    })
 }
 
 impl Running {
@@ -618,6 +668,23 @@ mod tests {
         let done = unattended(&dir, &["ls-remote", "--", &slow], limit, &env);
         assert!(done.unwrap().is_none());
         assert!(since.elapsed() < Duration::from_secs(10));
+        // 说不要了的
+        let bounds = Bounds {
+            time: Duration::from_secs(60),
+            output: 10,
+            stop: Some(&|| true),
+        };
+        let done = unattended_with(&dir, &["ls-remote", "--", &slow], None, &env, bounds);
+        assert!(matches!(done.unwrap(), Ended::Stopped));
+        assert!(since.elapsed() < Duration::from_secs(15));
+        // 输出只要前面这些
+        let bounds = Bounds {
+            time: Duration::from_secs(60),
+            output: 11,
+            stop: None,
+        };
+        let done = unattended_with(&dir, &["--version"], None, &env, bounds);
+        assert!(matches!(done.unwrap(), Ended::Enough(out) if out == b"git version"));
         let _ = std::fs::remove_file(&config);
     }
 

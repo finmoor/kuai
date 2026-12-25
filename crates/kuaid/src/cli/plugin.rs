@@ -443,6 +443,9 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                         "{}",
                         tf!("已安装「{name}」，尚未启用", name = one.name.as_str())
                     );
+                    if one.store {
+                        outln!("{}", tf!("来源：{source}", source = one.source_shown()));
+                    }
                     outln!(
                         "{}",
                         tf!(
