@@ -18,10 +18,18 @@ use std::sync::Arc;
 use fr_core::preview::Preview;
 use fr_plugin::proto::PreviewAsk;
 use fr_plugin::rpc::RpcError;
-use fr_plugin::serve::{Agent, Reply};
+use fr_plugin::serve::{Agent, Builtin, Reply};
 
 /// 清单（`plugin.toml`）。
 pub const MANIFEST: &str = include_str!("../plugin.toml");
+
+/// 编进 kuaid 的。
+pub const PLUGINS: &[Builtin] = &[Builtin {
+    manifest: MANIFEST,
+    icons: &[],
+    agent: || Office::new(),
+    shelf: false,
+}];
 
 #[derive(Default)]
 pub struct Office;
@@ -53,9 +61,4 @@ impl Agent for Office {
     fn preview_open(&self, ask: PreviewAsk) -> Reply<Preview> {
         convert(std::path::Path::new(&ask.path), ask.limit)
     }
-}
-
-/// 在标准输入输出上服务（`kuaid agent-impl office-official`）。
-pub fn serve() {
-    fr_plugin::serve::serve(Office::new());
 }

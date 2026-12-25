@@ -28,6 +28,10 @@ agent-opencode = { path = "plugins/builtin/opencode" }
 plugin-office = { path = "plugins/builtin/office" }
 plugin-notify = { path = "plugins/builtin/notify" }
 plugin-triggers = { path = "plugins/builtin/triggers" }
+plugin-git = { path = "plugins/builtin/git" }
+agent-agy = { path = "plugins/builtin/agy" }
+plugin-wsl = { path = "plugins/builtin/wsl" }
+plugin-prompts = { path = "plugins/builtin/prompts" }
 anyhow = "1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }

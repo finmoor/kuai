@@ -18,6 +18,10 @@ agent-opencode.workspace = true
 plugin-office.workspace = true
 plugin-notify.workspace = true
 plugin-triggers.workspace = true
+plugin-git.workspace = true
+agent-agy.workspace = true
+plugin-wsl.workspace = true
+plugin-prompts.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 # 改 Claude Code、Antigravity CLI 的配置（替定时任务信任目录）时不打乱原来的键的先后

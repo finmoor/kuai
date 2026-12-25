@@ -31,10 +31,18 @@ use std::sync::{Arc, Mutex};
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::*;
 use fr_plugin::rpc::RpcError;
-use fr_plugin::serve::{Agent, Reply};
+use fr_plugin::serve::{Agent, Builtin, Reply};
 
 /// 清单（`plugin.toml`）。
 pub const MANIFEST: &str = include_str!("../plugin.toml");
+
+/// 编进 kuaid 的。
+pub const PLUGINS: &[Builtin] = &[Builtin {
+    manifest: MANIFEST,
+    icons: &[],
+    agent: || Claude::new(),
+    shelf: false,
+}];
 
 /// 程序表里的编号。
 pub const PROGRAM: &str = "claude";
@@ -283,9 +291,4 @@ impl Agent for Claude {
         }
         Ok(view)
     }
-}
-
-/// 在标准输入输出上服务（`kuaid agent-impl claude-official`）。
-pub fn serve() {
-    fr_plugin::serve::serve(Claude::new());
 }

@@ -702,6 +702,9 @@ pub struct Plugin {
     /// 随 Kuai 提供
     #[serde(default)]
     pub builtin: bool,
+    /// 随 Kuai 提供的里，别处依赖着、不能停用的
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fixed: bool,
     #[serde(default)]
     pub state: State,
     /// 不能用的原因（[`State::Broken`]）

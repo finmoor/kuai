@@ -23,7 +23,7 @@ use fr_core::plugins as api;
 use fr_core::tf;
 use fr_plugin::manifest::{Group, HostsDef, Manifest, Os, fits, valid_name};
 use fr_plugin::rpc::RpcError;
-use fr_plugin::serve::Agent;
+use fr_plugin::serve::Builtin;
 use fr_plugin::version::Version;
 
 use super::forges::Forges;
@@ -42,46 +42,18 @@ use crate::sync::LockExt as _;
 
 mod sync;
 
-/// 编进来的一家：清单，和它怎么服务。
-struct Builtin {
-    manifest: &'static str,
-    serve: fn(),
-    /// 进程里起一个（测试用：测试程序不能把自己当插件起）
-    #[cfg_attr(not(test), allow(dead_code))]
-    agent: fn() -> Arc<dyn Agent>,
-}
-
-const BUILTIN: &[Builtin] = &[
-    Builtin {
-        manifest: agent_claude::MANIFEST,
-        serve: agent_claude::serve,
-        agent: || agent_claude::Claude::new(),
-    },
-    Builtin {
-        manifest: agent_codex::MANIFEST,
-        serve: agent_codex::serve,
-        agent: || agent_codex::Codex::new(),
-    },
-    Builtin {
-        manifest: agent_opencode::MANIFEST,
-        serve: agent_opencode::serve,
-        agent: || agent_opencode::OpenCode::new(),
-    },
-    Builtin {
-        manifest: plugin_office::MANIFEST,
-        serve: plugin_office::serve,
-        agent: || plugin_office::Office::new(),
-    },
-    Builtin {
-        manifest: plugin_notify::MANIFEST,
-        serve: plugin_notify::serve,
-        agent: || plugin_notify::Notify::new(),
-    },
-    Builtin {
-        manifest: plugin_triggers::MANIFEST,
-        serve: plugin_triggers::serve,
-        agent: || plugin_triggers::Triggers::new(),
-    },
+/// 编进来的，一个包一份。
+const BUILTIN: &[&[Builtin]] = &[
+    agent_claude::PLUGINS,
+    agent_codex::PLUGINS,
+    agent_opencode::PLUGINS,
+    plugin_office::PLUGINS,
+    plugin_notify::PLUGINS,
+    plugin_triggers::PLUGINS,
+    plugin_git::PLUGINS,
+    agent_agy::PLUGINS,
+    plugin_wsl::PLUGINS,
+    plugin_prompts::PLUGINS,
 ];
 
 /// 心跳隔这么久一次
@@ -145,9 +117,9 @@ pub fn serve(name: &str) -> anyhow::Result<()> {
         text: crate::launch_env::text_of,
         noise: crate::launch_env::noise,
     });
-    for builtin in BUILTIN {
+    for builtin in BUILTIN.iter().copied().flatten() {
         if Manifest::parse(builtin.manifest).is_ok_and(|manifest| manifest.name == name) {
-            (builtin.serve)();
+            fr_plugin::serve::serve((builtin.agent)());
             return Ok(());
         }
     }
@@ -225,6 +197,43 @@ fn offers_of(manifest: &Manifest, dir: Option<&Path>) -> Vec<Offer> {
     })
 }
 
+/// 编进来的一个；`Known` 的 `usable` 照没停用的写。
+fn built_in(builtin: &Builtin) -> Option<Arc<Known>> {
+    let manifest = match Manifest::parse(builtin.manifest) {
+        Ok(manifest) => own_program(manifest),
+        Err(err) => {
+            crate::daemon::log(&format!("编进来的插件的清单读不了：{err}"));
+            return None;
+        }
+    };
+    let icon = |name: &str| {
+        let found = builtin.icons.iter().find(|(file, _)| *file == name);
+        found.map_or(String::new(), |(_, text)| text.to_string())
+    };
+    Some(Arc::new(Known {
+        // 官方插件源里也有的，密码照那边的归属存：装过的接着读得到
+        owner: Owner::new(
+            &manifest.name,
+            if builtin.shelf { shelves::OFFICIAL } else { "" },
+        ),
+        offers: manifest.offers(icon),
+        manifest: Arc::new(manifest),
+        origin: Origin::Builtin {
+            agent: builtin.agent,
+        },
+        shelf: builtin.shelf,
+        usable: true,
+    }))
+}
+
+/// 测试里让开的那几个：官方插件源里也有的，要装上那一份来测（`FR_TEST_NO_BUILTIN` 是逗号隔开的名字，
+/// `*` 是全部）。
+fn left_out(name: &str) -> bool {
+    cfg!(debug_assertions)
+        && std::env::var("FR_TEST_NO_BUILTIN")
+            .is_ok_and(|names| names.split(',').any(|one| one == "*" || one == name))
+}
+
 /// 清单里带着程序定义（`[program]`）、`for` 写的就是这家的：换成完整的编号。
 fn own_program(mut manifest: Manifest) -> Manifest {
     if let (Some(def), Some(agent)) = (&manifest.program, &mut manifest.agent)
@@ -259,9 +268,12 @@ pub fn provides(manifest: &Manifest) -> (String, String) {
     shown.shown()
 }
 
+#[derive(Clone)]
 struct Known {
     manifest: Arc<Manifest>,
     origin: Origin,
+    /// 随 Kuai 提供的里，官方插件源也有的那种（[`Builtin::shelf`]）
+    shelf: bool,
     owner: Owner,
     offers: Vec<Offer>,
     /// 能起：编进来的，或确认过、启用着的。不能起的也留着：指定了它的组不落到别家
@@ -269,6 +281,18 @@ struct Known {
 }
 
 impl Known {
+    fn builtin(&self) -> bool {
+        matches!(self.origin, Origin::Builtin { .. })
+    }
+
+    /// 随 Kuai 提供的现在是什么样。
+    fn state(&self) -> api::State {
+        match self.usable {
+            true => api::State::Enabled,
+            false => api::State::Disabled,
+        }
+    }
+
     fn does(&self, program: &str) -> bool {
         (self.manifest.agent.as_ref()).is_some_and(|agent| agent.program == program)
     }
@@ -302,10 +326,11 @@ impl Failed {
     }
 }
 
-/// 装着的各个的名字、状态、文件的摘要、来源里的新版，和各家程序指定了谁。
+/// 装着的各个的名字、状态、文件的摘要、来源里的新版；各家程序指定了谁；停用了的内置的。
 type Seen = (
     Vec<(String, api::State, String, Option<String>)>,
     BTreeMap<String, Picked>,
+    BTreeSet<String>,
 );
 
 pub struct Plugins {
@@ -349,22 +374,14 @@ pub struct Plugins {
 
 impl Default for Plugins {
     fn default() -> Plugins {
-        let builtin: Vec<Arc<Known>> = (BUILTIN.iter())
-            .filter_map(|builtin| match Manifest::parse(builtin.manifest) {
-                Ok(manifest) => Some(Arc::new(Known {
-                    owner: Owner::new(&manifest.name, ""),
-                    offers: offers_of(&manifest, None),
-                    manifest: Arc::new(manifest),
-                    origin: Origin::Builtin {
-                        agent: builtin.agent,
-                    },
-                    usable: true,
-                })),
-                Err(err) => {
-                    crate::daemon::log(&format!("编进来的 agent 实现的清单读不了：{err}"));
-                    None
-                }
-            })
+        Plugins::with(BUILTIN.iter().copied().flatten())
+    }
+}
+
+impl Plugins {
+    fn with<'a>(builtin: impl Iterator<Item = &'a Builtin>) -> Plugins {
+        let builtin: Vec<Arc<Known>> = (builtin.filter_map(built_in))
+            .filter(|one| !(one.shelf && left_out(&one.manifest.name)))
             .collect();
         Plugins {
             known: RwLock::new(builtin.clone()),
@@ -400,12 +417,29 @@ impl Plugins {
         (self.library).load(&root, &|url| login(url).ok().flatten().unwrap_or_default());
         self.forges.load(&root);
         self.store.load(root);
+        self.take_over();
         for (owner, login) in self.store.take_logins() {
             if let Err(err) = self.safe.set(&owner, LOGIN, &login) {
                 crate::daemon::log(&format!("插件来源的登录存不下来：{err:#}"));
             }
         }
         self.refresh();
+    }
+
+    /// 从官方插件源装过、现在随 Kuai 提供的：换成随 Kuai 提供的那份。目录被占着的下次启动再换，先用着装的。
+    fn take_over(&self) {
+        for one in self.builtin.iter().filter(|one| one.shelf) {
+            let name = &one.manifest.name;
+            let found = self.store.one(name);
+            if found.is_some_and(|found| found.store && self.library.official(&found.source)) {
+                match self.store.hand_over(name) {
+                    Ok(()) => crate::daemon::log(&format!("插件 {name} 换成随 Kuai 提供的")),
+                    Err(err) => {
+                        crate::daemon::log(&format!("插件 {name} 没换成随 Kuai 提供的：{err}"));
+                    }
+                }
+            }
+        }
     }
 
     /// `host.sessions`、`host.notice` 这几件怎么答。
@@ -484,11 +518,11 @@ impl Plugins {
         self.find(name).is_some() || self.store.one(name).is_some()
     }
 
-    /// 插件现在是什么样；没装着的是 None。随 Kuai 提供的一直启用着。
+    /// 插件现在是什么样；没装着的是 None。
     pub fn state(&self, name: &str) -> Option<api::State> {
-        match self.is_builtin(name) {
-            true => Some(api::State::Enabled),
-            false => self.store.one(name).map(|found| found.state),
+        match self.find(name).filter(|one| one.builtin()) {
+            Some(one) => Some(one.state()),
+            None => self.store.one(name).map(|found| found.state),
         }
     }
 
@@ -617,9 +651,19 @@ impl Plugins {
 
     /// 照盘上现在的重列一遍；不能用了的（停用、卸了、文件变了）结束它的进程。
     fn refresh(&self) {
-        let mut known = self.builtin.clone();
-        let (all, picks) = (self.store.all(), self.store.picks());
-        self.count(&all, &picks);
+        let (all, picks, off) = (self.store.all(), self.store.picks(), self.store.off());
+        self.count(&all, &picks, &off);
+        // 另装了同名的，官方插件源里也有的那几个让开
+        let mut known: Vec<Arc<Known>> = (self.builtin.iter())
+            .filter(|one| !one.shelf || all.iter().all(|found| found.name != one.manifest.name))
+            .map(|one| match one.shelf && off.contains(&one.manifest.name) {
+                true => Arc::new(Known {
+                    usable: false,
+                    ..Known::clone(one)
+                }),
+                false => one.clone(),
+            })
+            .collect();
         for found in all {
             let Ok(manifest) = found.manifest else {
                 continue;
@@ -637,6 +681,7 @@ impl Plugins {
                     dir: found.dir,
                     dev: found.dev,
                 },
+                shelf: false,
                 usable,
             }));
         }
@@ -662,13 +707,13 @@ impl Plugins {
         }
     }
 
-    /// 装着的、指定的和上次看到的不一样：记一次，各端照它重读列表。
-    fn count(&self, all: &[Found], picks: &BTreeMap<String, Picked>) {
+    /// 装着的、指定的、停用的和上次看到的不一样：记一次，各端照它重读列表。
+    fn count(&self, all: &[Found], picks: &BTreeMap<String, Picked>, off: &BTreeSet<String>) {
         let all = (all.iter()).map(|one| {
             let (name, digest) = (one.name.clone(), one.digest.clone());
             (name, one.state, digest, one.newer.clone())
         });
-        let now: Seen = (all.collect(), picks.clone());
+        let now: Seen = (all.collect(), picks.clone(), off.clone());
         let mut turn = self.turn.locked();
         if turn.1 != now {
             *turn = (turn.0 + 1, now);
@@ -972,9 +1017,19 @@ impl Plugins {
         (now.is_some(), other)
     }
 
-    /// 随 Kuai 提供的那几个里有没有 `name`。
+    /// 现在的 `name` 是不是随 Kuai 提供的那个（另装了同名的、让开了的不是）。
     pub fn is_builtin(&self, name: &str) -> bool {
+        self.find(name).is_some_and(|one| one.builtin())
+    }
+
+    /// 随 Kuai 提供的里有 `name`：不能再装同名的。
+    pub fn reserved(&self, name: &str) -> bool {
         self.builtin.iter().any(|one| one.manifest.name == name)
+    }
+
+    /// 同 [`Self::reserved`]，不算能让开的那几个（开发模式可以关联同名的）。
+    fn fixed(&self, name: &str) -> bool {
+        (self.builtin.iter()).any(|one| one.manifest.name == name && !one.shelf)
     }
 
     /// 这一组里现在被跳过的那家（起不来、已经换了下一家，还没到再试的时候）。
@@ -1183,11 +1238,16 @@ impl Plugins {
         let program = |manifest: &Manifest| {
             (manifest.agent.as_ref()).map_or(String::new(), |agent| agent.program.clone())
         };
-        let mut plugins: Vec<api::Plugin> = (self.builtin.iter())
+        let mut plugins: Vec<api::Plugin> = (known.iter().filter(|one| one.builtin()))
             .map(|one| api::Plugin {
                 name: one.manifest.name.clone(),
                 version: one.manifest.version.clone(),
                 builtin: true,
+                fixed: !one.shelf,
+                state: one.state(),
+                about: one.manifest.about.clone(),
+                about_en: one.manifest.about_en.clone(),
+                data: self.store.data_size(&one.manifest.name),
                 program: program(&one.manifest),
                 groups: groups(&one.manifest),
                 offers: one.offers.clone(),
@@ -1203,14 +1263,12 @@ impl Plugins {
             });
             let manifest = installed.map(|one| one.manifest.as_ref());
             let shown = (installed.map(|one| self.settings_shown(one))).unwrap_or_default();
-            let taken = self
-                .builtin
-                .iter()
-                .any(|one| one.manifest.name == found.name);
+            let taken = self.fixed(&found.name);
             plugins.push(api::Plugin {
                 name: found.name.clone(),
                 version: manifest.map_or(String::new(), |one| one.version.clone()),
                 builtin: false,
+                fixed: false,
                 state: match taken {
                     true => api::State::Broken,
                     false => found.state,
@@ -1342,9 +1400,9 @@ impl Plugins {
     /// `plugin.add`：装一个（目录或 git 地址）。装上是未确认的。`dev`：开发模式，不拷进来，直接运行那个
     /// 目录里的代码，不用确认。
     pub fn add(&self, source: &str, dev: bool) -> Result<String, String> {
-        let taken = |name: &str| self.is_builtin(name);
+        let taken = |name: &str| self.reserved(name);
         let name = match dev {
-            true => self.store.add_dev(source, &taken)?,
+            true => self.store.add_dev(source, &|name| self.fixed(name))?,
             false => {
                 let (source, login) = super::source::split_login(source.trim());
                 if !login.is_empty()
@@ -1372,8 +1430,11 @@ impl Plugins {
     /// `plugin.add` 带 `store`：装插件源 `source`（空的照 [`fr_core::library::choose`] 选）里的 `name`。
     /// 装上是未确认的。
     pub fn add_shelved(&self, name: &str, source: &str) -> Result<(), String> {
+        if self.is_builtin(name) && (source.is_empty() || self.library.official(source)) {
+            return Err(tf!("插件「{name}」随 Kuai 提供，无需安装", name));
+        }
         let shelf = self.library.holding(source, name)?;
-        (self.store).add_shelved(name, &shelf, &|name| self.is_builtin(name))?;
+        (self.store).add_shelved(name, &shelf, &|name| self.reserved(name))?;
         self.retry(name);
         self.refresh();
         Ok(())
@@ -1462,7 +1523,7 @@ impl Plugins {
     /// `plugin.import`：装一份打好的。装上是未确认的。
     pub fn import(&self, pack: &api::Pack, bytes: &[u8]) -> Result<String, String> {
         let has = |source: &str, name: &str, tree: &str| self.library.has(source, name, tree);
-        let name = (self.store).import(pack, bytes, &|name| self.is_builtin(name), &has)?;
+        let name = (self.store).import(pack, bytes, &|name| self.reserved(name), &has)?;
         self.retry(&name);
         self.refresh();
         Ok(name)
@@ -1496,7 +1557,10 @@ impl Plugins {
     }
 
     fn take_out(&self, name: &str, data: bool) -> Result<(), String> {
-        if data && self.store.one(name).is_none() && !self.is_builtin(name) {
+        if self.is_builtin(name) {
+            return Err(tf!("插件「{name}」随 Kuai 提供，不能卸载", name));
+        }
+        if data && self.store.one(name).is_none() {
             return self.clear(name);
         }
         let owner = self.store.owner(name);
@@ -1546,7 +1610,10 @@ impl Plugins {
 
     pub fn enable(&self, name: &str, digest: &str) -> Result<(), String> {
         let _changing = self.changing.locked();
-        let done = self.store.enable(name, digest);
+        let done = match self.is_builtin(name) {
+            true => self.store.set_off(name, false),
+            false => self.store.enable(name, digest),
+        };
         self.retry(name);
         self.refresh();
         done
@@ -1554,7 +1621,11 @@ impl Plugins {
 
     pub fn disable(&self, name: &str) -> Result<(), String> {
         let _changing = self.changing.locked();
-        let done = self.store.disable(name);
+        let done = match self.is_builtin(name) {
+            true if self.fixed(name) => Err(tf!("Kuai 依赖插件「{name}」，不能停用", name)),
+            true => self.store.set_off(name, true),
+            false => self.store.disable(name),
+        };
         self.refresh();
         done
     }
@@ -1599,7 +1670,7 @@ impl Plugins {
                 running.keys().cloned().collect()
             };
             let changed = (names.iter())
-                .filter(|name| !self.builtin.iter().any(|one| one.manifest.name == **name))
+                .filter(|name| !self.is_builtin(name))
                 .any(|name| self.store.usable(name).is_err());
             if changed {
                 self.refresh();
@@ -1679,6 +1750,153 @@ mod tests {
     use super::*;
     use fr_plugin::proto::{Screen, View, ViewAsk};
     use serde_json::{Value, json};
+
+    /// 官方插件源里也有同名的一个：带图标、密码类的设置。
+    const SHARED: Builtin = Builtin {
+        manifest: r#"
+protocol = 4
+name = "shared"
+version = "2.0.0"
+
+[[setting]]
+id = "token"
+label = "令牌"
+kind = "secret"
+
+[[link]]
+id = "issue"
+name = "议题"
+icon = "issue.svg"
+pattern = '#(\d+)'
+url = "https://example.com/{1}"
+"#,
+        icons: &[("issue.svg", "<svg id=\"own\"/>")],
+        agent: || agent_claude::Claude::new(),
+        shelf: true,
+    };
+
+    /// 编进来的和官方插件源里同名的那个：功能点、设置、图标都一样，版本更新。装过那一份的换过来，存着的都接得上。
+    #[test]
+    fn 编进来的和插件库里的同名插件对得上() {
+        let shelf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/official/plugins");
+        for one in (BUILTIN.iter().copied().flatten()).filter(|one| one.shelf) {
+            let own = built_in(one).unwrap();
+            let name = &own.manifest.name;
+            let dir = shelf.join(name);
+            let text = std::fs::read_to_string(dir.join("plugin.toml")).unwrap();
+            let theirs = own_program(Manifest::parse(&text).unwrap());
+            let plain = |mut offers: Vec<Offer>| {
+                offers.iter_mut().for_each(|one| one.plugin.clear());
+                serde_json::to_value(offers).unwrap()
+            };
+            let offers = offers_of(&theirs, Some(&dir));
+            assert_eq!(plain(own.offers.clone()), plain(offers), "{name}");
+            let own = &own.manifest;
+            assert_eq!(own.settings, theirs.settings, "{name}");
+            assert_eq!(own.agent, theirs.agent, "{name}");
+            assert_eq!(
+                (&own.about, &own.about_en),
+                (&theirs.about, &theirs.about_en)
+            );
+            assert_eq!(
+                (own.resident, &own.events),
+                (theirs.resident, &theirs.events)
+            );
+            let version = |manifest: &Manifest| Version::parse(&manifest.version).unwrap();
+            assert!(version(own) > version(&theirs), "{name}");
+            assert!(own.run.is_empty() && own.needs.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn 随_kuai_提供的_能停用_另装了同名的让开_从官方源装过的换成它() {
+        let root = std::env::temp_dir().join(format!("kuai-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let own = Builtin {
+            manifest: agent_claude::MANIFEST,
+            icons: &[],
+            shelf: false,
+            ..SHARED
+        };
+        let open = || {
+            let plugins = Plugins::with([own, SHARED].iter());
+            plugins.load(home.clone());
+            plugins
+        };
+        let plugins = open();
+        let row = |plugins: &Plugins, name: &str| {
+            let list = plugins.list().plugins;
+            let mut found = list.into_iter().filter(|one| one.name == name);
+            let one = found.next().unwrap();
+            assert!(found.next().is_none(), "{name} 只有一行");
+            one
+        };
+        let icon = |plugins: &Plugins| {
+            let offers = plugins.offers();
+            let found = offers.iter().find(|one| one.plugin == "shared");
+            found.map(|one| one.icon.clone())
+        };
+
+        // 停用、启用：重开还在；别处依赖着的不能停用；都不能卸载，也不用装
+        assert_eq!(icon(&plugins).as_deref(), Some("<svg id=\"own\"/>"));
+        let one = row(&plugins, "shared");
+        assert!(one.builtin && !one.fixed && one.state == api::State::Enabled);
+        plugins.disable("shared").unwrap();
+        assert!(plugins.disable("claude-official").is_err());
+        assert_eq!(plugins.state("shared"), Some(api::State::Disabled));
+        assert!(icon(&plugins).is_none() && plugins.get("shared").is_err());
+        let plugins = open();
+        assert_eq!(row(&plugins, "shared").state, api::State::Disabled);
+        plugins.enable("shared", "").unwrap();
+        assert!(icon(&plugins).is_some());
+        assert!(row(&plugins, "claude-official").fixed);
+        assert!(plugins.remove("shared", false).is_err());
+        assert!(plugins.add_shelved("shared", "").is_err());
+
+        // 从别处装同名的不行，开发模式可以：它在的时候随 Kuai 提供的让开
+        let source = root.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        let text = SHARED.manifest.replace("2.0.0", "1.0.0");
+        std::fs::write(source.join("plugin.toml"), &text).unwrap();
+        std::fs::write(source.join("issue.svg"), "<svg id=\"dev\"/>").unwrap();
+        let from = source.to_string_lossy().into_owned();
+        assert!(plugins.add(&from, false).is_err());
+        plugins.add(&from, true).unwrap();
+        assert_eq!(icon(&plugins).as_deref(), Some("<svg id=\"dev\"/>"));
+        let one = row(&plugins, "shared");
+        assert!(!one.builtin && one.dev && one.version == "1.0.0");
+        plugins.remove("shared", false).unwrap();
+        assert!(row(&plugins, "shared").builtin);
+        drop(plugins);
+
+        // 从官方源装过的：换成随 Kuai 提供的，存着的密码、数据接着用；停用着的还是停用
+        let installed = |enabled: bool| {
+            let dir = home.join("plugins/shared");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("plugin.toml"), &text).unwrap();
+            let entry = json!({
+                "source": shelves::OFFICIAL, "path": "plugins/shared", "taken": "x",
+                "enabled": enabled, "confirmed": "y",
+            });
+            let file = json!({ "plugins": { "shared": entry } });
+            std::fs::write(home.join("plugins.json"), file.to_string()).unwrap();
+        };
+        let owner = Owner::new("shared", shelves::OFFICIAL);
+        for (enabled, state) in [(true, api::State::Enabled), (false, api::State::Disabled)] {
+            installed(enabled);
+            let data = home.join("plugin-data/shared");
+            std::fs::create_dir_all(&data).unwrap();
+            std::fs::write(data.join("kept.json"), "{}").unwrap();
+            let plugins = open();
+            plugins.safe.set(&owner, "setting/token", "s3cret").unwrap();
+            let one = row(&plugins, "shared");
+            assert!(one.builtin && one.version == "2.0.0" && one.data == Some(2));
+            assert_eq!((one.state, one.set), (state, vec!["token".to_string()]));
+            assert!(!home.join("plugins/shared").exists());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn 起不来的_歇着的时候不再起_自己要起的和用户要的分开() {

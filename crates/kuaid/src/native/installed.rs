@@ -132,6 +132,9 @@ struct File {
     /// 某种后缀的文件指定由谁打开：后缀 → `插件/编号`
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     openers: BTreeMap<String, String>,
+    /// 随 Kuai 提供的插件里停用了的
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    off: BTreeSet<String>,
 }
 
 /// 装着的一个。
@@ -926,6 +929,46 @@ impl Installed {
             unpick(file, name);
         })
         .map_err(text)
+    }
+
+    /// 随 Kuai 提供的插件里停用了的。
+    pub fn off(&self) -> BTreeSet<String> {
+        self.file.locked().get().off.clone()
+    }
+
+    /// 停用（`off`）、启用随 Kuai 提供的 `name`；停用时指定它的选择去掉。
+    pub fn set_off(&self, name: &str, off: bool) -> Result<(), String> {
+        let mut file = self.file.locked();
+        file.change(|file| match off {
+            true => {
+                file.off.insert(name.to_string());
+                unpick(file, name);
+            }
+            false => drop(file.off.remove(name)),
+        })
+        .map_err(text)
+    }
+
+    /// 装过的 `name` 现在随 Kuai 提供：装的这份代码不要了，数据、指定它的选择接着用；停用着的还是停用。
+    pub fn hand_over(&self, name: &str) -> Result<(), String> {
+        let found = self.one(name).ok_or_else(|| gone(name))?;
+        let moved = aside(&self.plugins_dir()?, name);
+        tree::rename(&found.dir, &moved).map_err(busy)?;
+        let done = self.file.locked().change(|file| {
+            let entry = file.plugins.remove(name);
+            // 启用过又停用的；装了还没启用的不算
+            if entry.is_some_and(|entry| !entry.enabled && !entry.confirmed.is_empty()) {
+                file.off.insert(name.to_string());
+            }
+        });
+        if let Err(err) = done {
+            let _ = tree::rename(&moved, &found.dir);
+            return Err(text(err));
+        }
+        self.digests.locked().remove(name);
+        self.updates.locked().found.remove(name);
+        discard(vec![moved]);
+        Ok(())
     }
 
     /// 各家程序选了谁。

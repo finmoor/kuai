@@ -30,10 +30,18 @@ use std::sync::{Arc, Mutex};
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::*;
 use fr_plugin::rpc::RpcError;
-use fr_plugin::serve::{Agent, Reply};
+use fr_plugin::serve::{Agent, Builtin, Reply};
 
 /// 清单（`plugin.toml`）。
 pub const MANIFEST: &str = include_str!("../plugin.toml");
+
+/// 编进 kuaid 的。
+pub const PLUGINS: &[Builtin] = &[Builtin {
+    manifest: MANIFEST,
+    icons: &[],
+    agent: || Codex::new(),
+    shelf: false,
+}];
 
 /// 程序表里的编号。
 pub const PROGRAM: &str = "codex";
@@ -421,9 +429,4 @@ mod tests {
             seen.expect("认画面要等读完记录");
         });
     }
-}
-
-/// 在标准输入输出上服务（`kuaid agent-impl codex-official`）。
-pub fn serve() {
-    fr_plugin::serve::serve(Codex::new());
 }

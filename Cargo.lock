@@ -147,6 +147,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-agy"
+version = "3.0.0-preview.1"
+dependencies = [
+ "fr-core",
+ "fr-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "agent-claude"
 version = "3.0.0-preview.1"
 dependencies = [
@@ -4949,6 +4959,7 @@ version = "3.0.0-preview.1"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm",
+ "agent-agy",
  "agent-claude",
  "agent-codex",
  "agent-opencode",
@@ -4968,9 +4979,12 @@ dependencies = [
  "getrandom 0.3.4",
  "libc",
  "md-5",
+ "plugin-git",
  "plugin-notify",
  "plugin-office",
+ "plugin-prompts",
  "plugin-triggers",
+ "plugin-wsl",
  "regex-lite",
  "serde",
  "serde_json",
@@ -6630,6 +6644,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugin-git"
+version = "3.0.0-preview.1"
+dependencies = [
+ "fr-core",
+ "fr-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "plugin-notify"
 version = "3.0.0-preview.1"
 dependencies = [
@@ -6649,12 +6673,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugin-prompts"
+version = "3.0.0-preview.1"
+dependencies = [
+ "fr-core",
+ "fr-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "plugin-triggers"
 version = "3.0.0-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
  "notify",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "plugin-wsl"
+version = "3.0.0-preview.1"
+dependencies = [
+ "fr-core",
+ "fr-plugin",
  "serde",
  "serde_json",
 ]
