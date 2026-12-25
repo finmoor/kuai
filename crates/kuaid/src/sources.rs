@@ -77,6 +77,8 @@ struct State {
     changes: u64,
     /// 列出来的管理的主机是哪台电脑（[`Server::machine`]），连上过的才知道
     machines: BTreeMap<String, String>,
+    /// 列出来过的主机那时怎么登录：不见了又换了地址回来的，这期间输入过的密码不交给它
+    logins: BTreeMap<String, String>,
     poked: bool,
 }
 
@@ -258,14 +260,16 @@ impl Sources {
         }
         let (before, after) = shared.workspaces.lay_found(found);
         // 登录变了的不再交出存着的密码。不见了的不动：多半只是停用了插件，或者对面暂时没列
-        let changed: Vec<String> = (before.found.iter().flat_map(|one| &one.hosts))
-            .map(|host| host.id.clone())
-            .filter(|id| after.host(id).is_some())
-            .filter(|id| {
-                use crate::sshx::secrets::current;
-                current(&before, id) != current(&after, id)
-            })
-            .collect();
+        let changed: Vec<String> = {
+            let mut state = self.state.locked();
+            (after.found.iter().flat_map(|one| &one.hosts))
+                .filter_map(|host| {
+                    let login = crate::sshx::secrets::current(&after, &host.id)?;
+                    let was = state.logins.insert(host.id.clone(), login.clone());
+                    (was.is_some_and(|was| was != login)).then(|| host.id.clone())
+                })
+                .collect()
+        };
         shared.ssh_logins_changed(&changed);
         // 接入方式变了的、不见了的：照旧设置连着的断开
         shared.follow_servers(&before, &after);
@@ -694,7 +698,9 @@ mod tests {
         let source = dir.0.join("ts");
         std::fs::create_dir_all(&source).unwrap();
         let manifest = "protocol = 4\nname = \"ts\"\nversion = \"1\"\nrun = [\"kuai-no-such-program\"]\n\
-                        [[hosts]]\nid = \"main\"\nname = \"来源\"\n";
+                        [[hosts]]\nid = \"main\"\nname = \"来源\"\n\
+                        [[connect]]\nid = \"telnet\"\nviews = [\"terminal\"]\n\
+                        address = \"{host}\"\n[[connect.field]]\nid = \"host\"\n";
         std::fs::write(source.join("plugin.toml"), manifest).unwrap();
         let shared = Shared::with_dirs(
             crate::term::tests::fake_registry().0,
@@ -789,6 +795,51 @@ mod tests {
         assert!(kept.contains_key("ts.main.n1") && !kept.contains_key("ts.main.old0"));
         let shown = shared.workspaces.get().found[0].recent.len();
         assert_eq!(shown, 1, "不列了的不推给各端");
+    }
+
+    #[test]
+    fn 换了地址的_不见了又换地址回来的_输入过的密码不交() {
+        use crate::sshx::answers::{confirm, known, register, reply};
+        let (_dir, shared) = with_plugin();
+        enable(&shared);
+        let lay = |listed: Vec<ListedHost>| {
+            let last = Last {
+                at: Some(Instant::now()),
+                done: 1,
+                listed,
+                ..Last::default()
+            };
+            (shared.sources.state.locked().last).insert("ts/main".into(), last);
+            shared.sources.lay(&shared);
+        };
+        // 用密码登录的：插件自己连的那种（经 ssh 的没说用密码，存的是私钥口令，只在本机用）
+        let moved = |address: &str| ListedHost {
+            connect: Some(ListedWay {
+                id: "telnet".into(),
+                values: [("host".to_string(), address.into())].into(),
+            }),
+            ..listed("moved", "")
+        };
+        let (conn, id) = (7_101, "ts.main.moved");
+        let typed = || {
+            let tag = register(conn, id, Some("pw".into()), true);
+            reply(&tag, "root@10.0.0.1's password: ").unwrap();
+            confirm(&[tag]);
+            assert_eq!(known(conn, id, None).as_deref(), Some("pw"));
+        };
+        lay(vec![moved("10.0.0.1")]);
+        assert!(shared.workspaces.get().host(id).is_some());
+        typed();
+        // 一时没列、照原样回来的还用
+        lay(Vec::new());
+        lay(vec![moved("10.0.0.1")]);
+        assert_eq!(known(conn, id, None).as_deref(), Some("pw"));
+        lay(vec![moved("10.0.0.2")]);
+        assert_eq!(known(conn, id, None), None);
+        typed();
+        lay(Vec::new());
+        lay(vec![moved("10.0.0.3")]);
+        assert_eq!(known(conn, id, None), None);
     }
 
     #[test]

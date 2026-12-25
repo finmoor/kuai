@@ -1754,17 +1754,17 @@ impl Connection {
         .boxed()
     }
 
-    /// 监听在客户端的端口转发：在这台电脑上起到主机的那一段。丢弃返回的流就是停下。
+    /// 监听在客户端的端口转发：在这台电脑上起到主机的那一段，断了它自己重连。丢弃返回的流就是停下。
     pub fn ssh_forward_open(
         &self,
         id: &str,
         secrets: std::collections::BTreeMap<String, String>,
-    ) -> crate::ForwardStream {
+    ) -> crate::Samples<fr_core::protocol::ForwardNow> {
         let ask = fr_core::protocol::ForwardAsk {
             id: id.to_string(),
             secrets,
         };
-        self.forward_stream(m::SSH_FORWARD_OPEN, json!(ask), Names::default())
+        self.samples(m::SSH_FORWARD_OPEN, json!(ask))
     }
 
     /// 把这台电脑的 kuaid 名单里一台主机（或它名下的 `sa>sb`）上的端口转到这台电脑上（见
@@ -1783,10 +1783,10 @@ impl Connection {
             name: name.map(str::to_string),
             jumps: jumps.to_vec(),
         };
-        self.forward_stream(m::HOST_FORWARD, json!(ask), names)
+        self.forward_stream(json!(ask), names)
     }
 
-    fn forward_stream(&self, method: &str, params: Value, names: Names) -> crate::ForwardStream {
+    fn forward_stream(&self, params: Value, names: Names) -> crate::ForwardStream {
         let (tx, rx) = mpsc::unbounded();
         let id = self.inner.next_id();
         self.inner
@@ -1796,7 +1796,7 @@ impl Connection {
             .insert(id, Pending::Forward(tx.clone(), names));
         let request = Request {
             id,
-            method: method.into(),
+            method: m::HOST_FORWARD.into(),
             params,
             bytes: 0,
         };
