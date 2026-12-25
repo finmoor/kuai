@@ -996,6 +996,60 @@ mod tests {
         }
     }
 
+    /// OpenCode 没有自己的变量，照 `XDG_*` 四个找目录：命令前面写了哪几个就设哪几个，插件也照着找。
+    #[test]
+    fn 配置目录_opencode_照_xdg_四个() {
+        let home = fr_core::dir::home();
+        let at = |rest: &str| match cfg!(windows) {
+            true => format!("{home}{}", rest.replace('/', "\\")),
+            false => format!("{home}{rest}"),
+        };
+        let four = ["CONFIG", "DATA", "STATE", "CACHE"].map(|one| {
+            let name = format!("XDG_{one}_HOME");
+            (name, format!("/oc b/{}", one.to_lowercase()))
+        });
+        let set = four
+            .clone()
+            .map(|(name, dir)| format!("{name}=\"$HOME{dir}\""));
+        let run = format!("{} opencode --agent build", set.join(" "));
+        let lifted = lift(&run);
+        let mut seen = lifted.clone();
+        seen.sort();
+        let mut want = four.map(|(name, dir)| (name, at(&dir)));
+        want.sort();
+        assert_eq!(seen, want);
+        assert_eq!(typed(&run, &lifted), "opencode --agent build");
+        let opencode = fr_core::program::Program::by_id("opencode").unwrap();
+        let dirs = config_dirs(opencode, &run);
+        for (name, dir) in &want {
+            assert_eq!(dirs.get(name), Some(dir));
+        }
+        // 只写一个的只设那一个；别家的程序不认这几个
+        assert_eq!(
+            lift("XDG_DATA_HOME=~/b opencode"),
+            [("XDG_DATA_HOME".to_string(), at("/b"))]
+        );
+        assert!(lift("XDG_DATA_HOME=~/b claude").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 问登录_shell_的变量_各家找目录的都在() {
+        let all = wanted();
+        for var in [
+            "HOME",
+            "PATH",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+        ] {
+            assert_eq!(all.iter().filter(|one| **one == var).count(), 1, "{var}");
+        }
+    }
+
     #[test]
     fn 读失败不当成没设() {
         let mut env = env(&[]);
