@@ -1,0 +1,42 @@
+# 工单号、`#12`、提交号变成链接。功能点：链接识别（plugins/docs/link.md）、设置（plugins/docs/settings.md）。
+protocol = 4
+name = "issue-links"
+version = "1.1.0"
+about = "识别终端、对话和提交说明中的工单号、#12 和提交号"
+about_en = "Recognizes ticket keys, #12 and commit hashes in terminals, chats and commit messages"
+
+[uses]
+run = ["git"]
+
+[[link]]
+id = "ticket"
+name = "工单"
+name_en = "Ticket"
+icon = "ticket.svg"
+pattern = '\b([A-Z][A-Z0-9]+-\d+)\b'
+url = "{tickets}/{1}"
+
+# GitHub 上是合并请求的会自己转过去；GitLab 会转到 /-/issues/
+[[link]]
+id = "issue"
+name = "议题"
+name_en = "Issue"
+icon = "issue.svg"
+pattern = '\B#(\d{1,6})\b'
+url = "{web}/issues/{1}"
+
+# 没有 url：点了由 main.js 做。至少要有一个字母，免得把数字都当成提交号：前面有几个数字，后面就少要几个字
+[[link]]
+id = "commit"
+name = "提交"
+name_en = "Commit"
+icon = "commit.svg"
+pattern = '\b(?:[a-f][0-9a-f]{6,39}|\d[a-f][0-9a-f]{5,38}|\d{2}[a-f][0-9a-f]{4,37}|\d{3}[a-f][0-9a-f]{3,36}|\d{4}[a-f][0-9a-f]{2,35}|\d{5}[a-f][0-9a-f]{1,34}|\d{6,39}[a-f][0-9a-f]{0,33})\b'
+
+[[setting]]
+id = "tickets"
+label = "工单网址"
+label_en = "Ticket URL"
+example = "https://example.atlassian.net/browse"
+hint = "工单的网址中，工单号之前的部分。不填写则不识别工单号"
+hint_en = "The part of a ticket's URL before its key. Leave empty to not recognize ticket keys"
