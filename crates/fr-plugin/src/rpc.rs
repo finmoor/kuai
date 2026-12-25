@@ -448,7 +448,7 @@ pub fn lines(mut input: impl BufRead, most: usize, mut on: impl FnMut(&[u8], boo
 
 /// 读一行。半个表情（`\ud83d` 后面没有另一半）换成 `\ufffd` 再读：JavaScript 截断文字时常写出它来，
 /// JSON 照理不收。
-fn parse(line: &[u8]) -> Result<Value, serde_json::Error> {
+pub fn parse(line: &[u8]) -> Result<Value, serde_json::Error> {
     serde_json::from_slice(line).or_else(|err| match mend(line) {
         Some(line) => serde_json::from_slice(&line),
         None => Err(err),

@@ -53,6 +53,8 @@ mod runners;
 mod screens;
 #[path = "plugins/sessions.rs"]
 mod sessions;
+#[path = "plugins/shipped_git.rs"]
+mod shipped_git;
 #[path = "plugins/ssh.rs"]
 mod ssh;
 #[path = "plugins/starts.rs"]

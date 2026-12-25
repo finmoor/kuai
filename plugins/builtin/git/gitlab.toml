@@ -1,0 +1,40 @@
+# 托管平台：gitlab.com 和自己搭的 GitLab 的合并请求和检查。功能点：托管平台（plugins/docs/forge.md）。
+protocol = 4
+name = "gitlab"
+version = "1.1.0"
+about = "查看和创建 GitLab 合并请求，查看提交的检查"
+about_en = "Lists and creates GitLab merge requests, and shows the checks of commits"
+
+[uses]
+net = ["gitlab.com", "*"]
+run = ["curl", "glab"]
+
+[[forge]]
+id = "gitlab"
+name = "GitLab"
+icon = "icon.svg"
+hosts = ["gitlab.com"]
+request = "合并请求"
+request_en = "merge request"
+commit = "{web}/-/commit/{id}"
+branch = "{web}/-/tree/{branch}"
+new = "{web}/-/merge_requests/new?merge_request%5Bsource_branch%5D={source}&merge_request%5Btarget_branch%5D={target}"
+new_plain = "{web}/-/merge_requests/new?merge_request%5Bsource_branch%5D={source}"
+features = ["requests", "checks", "create"]
+
+[[forge.field]]
+id = "token"
+label = "访问令牌"
+label_en = "Access token"
+kind = "secret"
+hint = "需要 api 权限；仅查看时 read_api 即可。留空则使用此主机上 GitLab CLI（glab）的登录，都没有时只能查看公开的项目。"
+hint_en = "Needs the api scope, or read_api for viewing only. Leave empty to use the sign-in of GitLab CLI (glab) on this host. With neither, only public projects can be viewed."
+
+[[forge.field]]
+id = "api"
+label = "接口地址"
+label_en = "API address"
+endpoint = true
+advanced = true
+hint = "GitLab 装在子目录中，或接口不在 https://主机名/api/v4 时填写。"
+hint_en = "Only if GitLab is installed under a path, or its API is not at https://host/api/v4."

@@ -88,6 +88,14 @@ impl Host {
         self.0.notify("host.progress", json!(progress));
     }
 
+    /// 正在做的这一步（`step.run`）的输出，接在后面。`key` 是请求里的。
+    pub fn step_output(&self, key: &str, text: &str) {
+        let (key, text) = (key.to_string(), text.to_string());
+        if !text.is_empty() {
+            self.0.notify("step.output", json!(StepSaid { key, text }));
+        }
+    }
+
     /// 自己存着的密钥 `id`；没存过是 None。
     pub fn kept(&self, id: &str) -> Reply<Option<String>> {
         let answer = self.keep("get", id, "")?;
@@ -448,11 +456,27 @@ thread_local! {
 
 /// 现在这个线程做的请求 kuaid 不等了（超时、用户取消、发起的那一端断开）：做得久的看着它停手。
 pub fn cancelled() -> bool {
-    STOPPED.with_borrow(|stopped| {
-        stopped
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Relaxed))
-    })
+    Stop::here().asked()
+}
+
+/// 一个请求 kuaid 还等不等。[`cancelled`] 只认做请求的那个线程，另起的线程要带着它。
+#[derive(Clone, Default)]
+pub struct Stop(Option<Arc<AtomicBool>>);
+
+impl Stop {
+    /// 现在这个线程做的请求的。
+    pub fn here() -> Stop {
+        Stop(STOPPED.with_borrow(Clone::clone))
+    }
+
+    pub fn asked(&self) -> bool {
+        (self.0.as_ref()).is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
+    /// 这个线程也在做那个请求：里面的 [`cancelled`] 照它答。
+    pub fn adopt(self) {
+        STOPPED.set(self.0);
+    }
 }
 
 /// 在标准输入输出上服务，读到头返回。
