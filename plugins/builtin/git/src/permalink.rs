@@ -1,5 +1,5 @@
-//! 命令 `permalink`：文件、仓库、提交、分支的菜单里「复制网页链接」。文件的链接带着当前提交：以后文件改了、
-//! 删了，打开的还是现在这一版。
+//! 命令 `permalink`：文件、仓库、分支的菜单里「复制网页链接」（提交的菜单里 Kuai 自己有「复制提交链接」）。文件的
+//! 链接带着当前提交：以后文件改了、删了，打开的还是现在这一版。
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -12,7 +12,7 @@ use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::{Agent, Host, Reply, cancelled};
 
 use crate::git::{self, How};
-use crate::pages::{Flavor, aliased, branch_page, commit_page, flavor, line_mark, page, web};
+use crate::pages::{Flavor, aliased, branch_page, flavor, line_mark, page, web};
 use crate::text;
 
 #[derive(Default)]
@@ -184,11 +184,7 @@ impl Agent for Permalink {
             return Ok(copied(link, pushed, &by, "此分支", "This branch"));
         }
 
-        let commit = match target.commit.is_empty() {
-            true => at.ask(&["rev-parse", "-q", "--verify", "HEAD^{commit}"])?,
-            false => Some(target.commit.clone()),
-        };
-        let commit = commit
+        let commit = (at.ask(&["rev-parse", "-q", "--verify", "HEAD^{commit}"])?)
             .filter(|commit| !commit.is_empty())
             .ok_or_else(|| RpcError::other("仓库中没有提交").en("The repository has no commits"))?;
         let (mut dir, mut inside) = (true, String::new());
@@ -211,10 +207,6 @@ impl Agent for Permalink {
         );
         let pushed = at.ask(&["for-each-ref", "--count=1", &contains, &on])?;
         let pushed = pushed.is_some_and(|found| !found.is_empty());
-        if !target.commit.is_empty() {
-            let link = commit_page(&base, flavor, &commit);
-            return Ok(copied(link, pushed, &by, "此提交", "This commit"));
-        }
         let mut link = page(&base, flavor, &commit, dir, &inside);
         if !dir {
             link += &line_mark(flavor, &inside, target.line);
@@ -229,7 +221,7 @@ mod tests {
     use crate::stand::Repo;
 
     #[test]
-    fn 文件_仓库_提交_分支的链接_没推送的说一句() {
+    fn 文件_仓库_分支的链接_没推送的说一句() {
         let repo = Repo::new();
         let git = |args: &[&str]| repo.git(args);
         let dir = repo.dir.to_string_lossy().into_owned();
