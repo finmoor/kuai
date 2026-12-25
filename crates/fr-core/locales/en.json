@@ -691,7 +691,6 @@
   "发布包中有不安全的路径": "The package contains an unsafe path",
   "发布包中缺少 {exe}": "The package does not contain {exe}",
   "无法启动新版本": "Could not start the new version",
-  "启动时及每 6 小时检查。": "Checks at startup and every 6 hours.",
   "已通过 SHA-256 校验": "SHA-256 checksum verified",
   "完整更新说明": "Full release notes",
   "已是最新版本 · {when}检查": "Up to date · checked {when}",
