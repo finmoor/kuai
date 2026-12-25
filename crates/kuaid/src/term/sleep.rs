@@ -122,6 +122,22 @@ struct Wake {
     next: Option<Arc<Session>>,
     /// 上一次没接上：为什么
     failed: Option<String>,
+    /// 要换成新程序了，恢复到一半作罢（见 [`Registry::wake_later`]）
+    later: bool,
+}
+
+/// 升级交接时带给新程序的休眠会话：在恢复的接着恢复，上次没接上的留着原因（[`Registry::pending`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pending {
+    id: String,
+    /// 记下的输入
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    typed: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    enter: bool,
+    /// 上次没接上的原因；没有的是在恢复
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed: Option<String>,
 }
 
 impl Asleep {
@@ -472,6 +488,8 @@ impl Registry {
             return 0;
         };
         let mut restored = 0;
+        let mut pending = std::mem::take(&mut *self.0.pending.locked());
+        let mut waking = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().is_none_or(|ext| ext != "json") {
@@ -524,10 +542,21 @@ impl Registry {
                 forget_files(&dir, &stored.id);
                 continue;
             }
-            sessions.insert(stored.id.clone(), dormant);
+            sessions.insert(stored.id.clone(), dormant.clone());
             drop(sessions);
             self.bump_next(&stored.id);
             restored += 1;
+            let at = pending.iter().position(|one| one.id == stored.id);
+            if let (Some(at), Some(asleep)) = (at, &dormant.asleep) {
+                let one = pending.swap_remove(at);
+                let mut wake = asleep.wake.locked();
+                wake.busy = one.failed.is_none();
+                (wake.typed, wake.enter, wake.failed) = (one.typed, one.enter, one.failed);
+                waking.extend(wake.busy.then(|| dormant.clone()));
+            }
+        }
+        for dormant in waking {
+            self.0.wake(&dormant);
         }
         restored
     }
@@ -543,7 +572,7 @@ impl Registry {
         let asleep = dormant.asleep.as_ref().context("not asleep")?;
         let waking = {
             let mut opening = self.0.opening.locked();
-            // 升级正在交接：现在开的不会被交接过去
+            // 升级正在交接：现在开的不会被交接过去（[`Self::wake_later`]）
             if opening.held {
                 anyhow::bail!(fr_core::i18n::tr("kuaid 正在更新。请稍后重试。"));
             }
@@ -667,6 +696,59 @@ impl Registry {
             wake.busy = false;
             wake.failed = Some(why);
         }
+    }
+
+    /// 要换成新程序了，恢复到一半作罢：结束新会话 `woke`，记下的输入留着，由新程序接着恢复（[`Self::pending`]）；
+    /// 没换成的由 [`Self::release_opens`] 重新开始。
+    pub fn wake_later(&self, dormant: &Session, woke: Option<&Session>) {
+        if let Some(woke) = woke {
+            woke.discard();
+            woke.backend.kill();
+        }
+        let Some(asleep) = &dormant.asleep else {
+            return;
+        };
+        let opening = self.0.opening.locked();
+        {
+            let mut wake = asleep.wake.locked();
+            (wake.next, wake.later) = (None, opening.held);
+        }
+        let held = opening.held;
+        drop(opening);
+        if !held {
+            self.0.wake(dormant);
+        }
+    }
+
+    /// 没换成新程序：恢复到一半作罢的重新开始。
+    pub(super) fn wake_again(&self) {
+        for session in self.all() {
+            let later = (session.asleep.as_ref())
+                .is_some_and(|asleep| std::mem::take(&mut asleep.wake.locked().later));
+            if later {
+                self.0.wake(&session);
+            }
+        }
+    }
+
+    /// 交给新程序的休眠会话（见 [`Pending`]）。没有要带的不列。
+    pub fn pending(&self) -> Vec<Pending> {
+        let pending = |session: Arc<Session>| {
+            let wake = session.asleep.as_ref()?.wake.locked();
+            let failed = wake.failed.clone().filter(|_| !wake.busy);
+            (wake.busy || failed.is_some()).then(|| Pending {
+                id: session.id.clone(),
+                typed: wake.typed.clone(),
+                enter: wake.enter,
+                failed,
+            })
+        };
+        self.all().into_iter().filter_map(pending).collect()
+    }
+
+    /// 上一个程序交过来的，读回休眠的会话时（[`Self::restore_asleep`]）接着办。
+    pub fn set_pending(&self, pending: Vec<Pending>) {
+        *self.0.pending.locked() = pending;
     }
 
     /// 删掉存着的休眠的会话 `id`（结束了、恢复了）。
@@ -1234,6 +1316,59 @@ mod tests {
         assert!(registry.wake_done(&dormant, &woke));
         let (_, dump) = inbox.next();
         assert_eq!(first_line(&dump), "resumed");
+    }
+
+    #[test]
+    fn 恢复到一半换程序_输入的字交给新程序接着恢复_没换成的重新开始() {
+        let dir = std::env::temp_dir().join(format!("kuaid-sleep-later-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (registry, fakes, live, _inbox) = opened();
+        registry.set_sleep_dir(dir.clone());
+        let dormant = registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
+        let woken = Arc::new(Mutex::new(0));
+        let hook = |registry: &Registry| {
+            let calls = woken.clone();
+            registry.on_wake(Box::new(move |_| *calls.locked() += 1));
+        };
+        hook(&registry);
+        dormant.typed(b"hi\r".to_vec());
+        assert_eq!(*woken.locked(), 1);
+        let (woke, waking) = registry.wake_begin(&dormant, Vec::new()).unwrap();
+        assert!(!registry.hold_opens(Duration::ZERO), "还在恢复");
+        registry.wake_later(&dormant, Some(&woke));
+        drop(waking);
+        assert!(registry.hold_opens(Duration::ZERO));
+        assert!(*fakes.locked()[1].killed.locked(), "恢复到一半的结束了");
+        let pending = registry.pending();
+        assert_eq!(*woken.locked(), 1);
+
+        let (fresh, _) = fake_registry();
+        fresh.set_sleep_dir(dir.clone());
+        hook(&fresh);
+        fresh.set_pending(pending);
+        assert_eq!(fresh.restore_asleep(), 1);
+        assert_eq!(*woken.locked(), 2);
+        let slept = fresh.get(&live.id).unwrap().asleep().unwrap().slept();
+        assert!(slept.waking && slept.enter);
+        assert_eq!(slept.typed, "hi");
+
+        // 没换成：这边重新开始；再没接上的，换过去原因和字也在
+        registry.release_opens();
+        assert_eq!(*woken.locked(), 3);
+        let (woke, _waking) = registry.wake_begin(&dormant, Vec::new()).unwrap();
+        registry.wake_failed(&dormant, Some(&woke), "没登录".into());
+        fresh.close(&live.id);
+        registry.keep_asleep(&dormant).unwrap();
+        fresh.set_pending(registry.pending());
+        assert_eq!(fresh.restore_asleep(), 1);
+        assert_eq!(*woken.locked(), 3);
+        let slept = fresh.get(&live.id).unwrap().asleep().unwrap().slept();
+        assert!(!slept.waking);
+        assert_eq!(
+            (slept.failed.as_deref(), &*slept.typed),
+            (Some("没登录"), "hi")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

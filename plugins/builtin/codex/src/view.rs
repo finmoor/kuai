@@ -22,7 +22,7 @@
 //! 屏幕会被抓到画了一半的样子（线没画满）：线不满宽就当没有，等下一帧。
 
 use fr_core::agent::{EditOp, FileEdit};
-use fr_core::term_text::{cells, rejoin, wide};
+use fr_core::term_text::{cells, rejoin, width};
 use fr_plugin::proto::{
     AskChoice, AskView, Draft, DraftState, Line, Nav, Panel, PanelOption, Presence, Progress,
     Screen, ScreenKind, Status, Tri, View,
@@ -260,7 +260,7 @@ fn split(rows: &[Line], cols: u16) -> Option<Split> {
         if c == '│' && rows.iter().all(|row| slice(&row.text, at, at + 1) == "│") {
             bars.push(at);
         }
-        at += 1 + usize::from(wide(c));
+        at += width(c);
     }
     let end = usize::from(cols);
     // 侧栏在右边，代理列表在左边；很宽的窗口两样都有，一次去掉一栏
@@ -288,7 +288,9 @@ fn split(rows: &[Line], cols: u16) -> Option<Split> {
 fn slice(text: &str, from: usize, to: usize) -> &str {
     let mut cell = 0;
     let (mut start, mut end) = (text.len(), text.len());
-    for (at, c) in text.char_indices() {
+    // 叠在别的字上的跟着那个字
+    let shown = text.char_indices().filter(|(_, c)| width(*c) > 0);
+    for (at, c) in shown {
         if cell >= from && start == text.len() {
             start = at;
         }
@@ -296,7 +298,7 @@ fn slice(text: &str, from: usize, to: usize) -> &str {
             end = at;
             break;
         }
-        cell += 1 + usize::from(wide(c));
+        cell += width(c);
     }
     &text[start.min(end)..end]
 }
@@ -1310,6 +1312,14 @@ mod tests {
                 .collect(),
             ..Screen::default()
         }
+    }
+
+    #[test]
+    fn 按格子截_附加字符跟着前一个字() {
+        assert_eq!(slice("ab中文cd", 1, 6), "b中文");
+        assert_eq!(slice("ที่นี่ │ x", 0, 2), "ที่นี่");
+        assert_eq!(slice("ที่นี่ │ x", 3, 4), "│");
+        assert_eq!(slice("ab", 5, 9), "");
     }
 
     #[test]

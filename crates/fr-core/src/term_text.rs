@@ -56,6 +56,23 @@ impl Row {
         Row::from_cells(text.into().chars().map(|c| (c, Shade::Plain)), false)
     }
 
+    /// 屏幕上的一格是哪几个字：字本身，叠在上面的附加字符（`marks`：表情后面的变体选择符、连接符，声调，泰文、
+    /// 印地文的元音）。空格上叠的、看不出样子的零宽字符（零宽空格、换方向的）不算。
+    pub fn cell<'a>(
+        c: char,
+        marks: Option<&'a [char]>,
+        shade: Shade,
+    ) -> impl Iterator<Item = (char, Shade)> + 'a {
+        let marks = marks.filter(|_| !c.is_whitespace()).unwrap_or_default();
+        let seen = |c: &char| {
+            !matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{feff}')
+                && !matches!(*c as u32, 0x202a..=0x202e | 0x2060..=0x206f)
+        };
+        std::iter::once(c)
+            .chain(marks.iter().copied().filter(seen))
+            .map(move |c| (c, shade))
+    }
+
     /// 一格一格拼成一行，记下行尾连着的淡色字有几个（中间的空格、程序画的光标不打断）。不换行的空格
     /// 当普通空格：Claude Code 输入框里提示符后面是它（`❯` 加 U+00A0），往回翻的记录里是普通空格。
     pub fn from_cells(cells: impl IntoIterator<Item = (char, Shade)>, wraps: bool) -> Row {
@@ -499,9 +516,16 @@ pub fn prompt_dir(text: &str) -> Option<String> {
     Some(dir.to_string())
 }
 
-/// 空白连成一个空格、去掉两头的空白：比较消息和屏幕上的字时用（屏幕上换行、多出来的空格不算）。
+/// 空白连成一个空格、去掉两头的空白和叠在别的字上的附加字符：比较消息和屏幕上的字时用（屏幕上换行、多出来的空格
+/// 不算；表情后面的变体选择符、连接符，有的程序不画）。
 pub fn normalize(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mark = |c: char| {
+        matches!(c as u32,
+            0x300..=0x36f | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x206f
+            | 0x20d0..=0x20ff | 0xfe00..=0xfe0f | 0xfeff)
+    };
+    let bare = text.replace(mark, "");
+    bare.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// 一串发出去的消息（从早到晚）各在往回翻的记录（`rows`，从上到下）里的哪一行。
@@ -867,16 +891,21 @@ fn box_lines(rows: &[Row]) -> Vec<String> {
     lines
 }
 
-/// 占几格宽（中日韩的字、表情占两格）。
+/// 占几格宽（中日韩的字、表情占两格，叠在别的字上的不占）。
 pub fn cells(text: &str) -> usize {
-    (text.chars()).map(|c| 1 + usize::from(wide(c))).sum()
+    text.chars().map(width).sum()
 }
 
-/// 占两格的字：中日韩的、表情。
-pub fn wide(c: char) -> bool {
+/// 一个字在屏幕上占几格。
+pub fn width(c: char) -> usize {
+    unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)
+}
+
+/// 中日韩的字：词之间不写空格。
+fn cjk(c: char) -> bool {
     matches!(c as u32,
         0x1100..=0x115f | 0x2e80..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff
-        | 0xfe30..=0xfe6f | 0xff00..=0xff60 | 0xffe0..=0xffe6 | 0x1f300..=0x1faff)
+        | 0xfe30..=0xfe6f | 0xff00..=0xff60 | 0xffe0..=0xffe6)
 }
 
 /// 程序照窗口宽度折下来的一行 `next` 接回 `text` 后面。照词折的中间加空格；一个词长得一行放不下、写到右边
@@ -885,7 +914,7 @@ pub fn rejoin(text: &mut String, next: &str, full: bool, room: usize) {
     let last = text.rsplit(' ').next().unwrap_or_default();
     let first = next.split(' ').next().unwrap_or_default();
     let broken = full && cells(last) + cells(first) > room;
-    let tight = text.chars().last().is_none_or(wide) || first.chars().next().is_none_or(wide);
+    let tight = text.chars().last().is_none_or(cjk) || first.chars().next().is_none_or(cjk);
     if !broken && !tight {
         text.push(' ');
     }
@@ -1011,10 +1040,22 @@ fn input_range(rows: &[Row]) -> Option<std::ops::Range<usize>> {
     let start = (bottom..rows.len()).find(|&at| {
         (starts_input(&rows[at]) || starts_shell(&rows[at])) && is_rule(&rows[at - 1].text)
     })?;
-    let end = (start + 1..rows.len()).find(|&at| is_rule(&rows[at].text));
+    let end =
+        (start + 1..rows.len()).find(|&at| is_rule(&rows[at].text) || is_stacked(&rows[at].text));
     // `!` 开头的在对话里也常见，要两条线夹着才是
     let shell = starts_shell(&rows[start]);
     (!shell || end.is_some()).then(|| start..end.unwrap_or(rows.len()))
+}
+
+/// 输入框的底边和它下面的状态行叠在一行（`──⏸ manual mode on · ? for shortcuts───`）：Windows 的控制台算错泰文这类
+/// 字占几格，重画时会这样。
+fn is_stacked(text: &str) -> bool {
+    let text = text.trim_end();
+    let inner = text.trim_matches('─');
+    let edge = text
+        .strip_suffix("──")
+        .and_then(|text| text.strip_prefix("──"));
+    edge.is_some_and(|rest| !rest.starts_with(['─', ' '])) && inner.contains(' ')
 }
 
 /// Claude Code 状态行（输入框下面）写的权限模式：`⏵⏵ accept edits on`、`⏸ plan mode on`、
@@ -1029,8 +1070,9 @@ pub fn claude_mode(rows: &[Row]) -> Option<&'static str> {
     ];
     let rows = above_blank(rows);
     let range = input_range(rows).filter(|range| !starts_shell(&rows[range.start]))?;
-    let status = rows.get(range.end + 1..).unwrap_or_default();
-    let found = status.iter().find_map(|row| {
+    let stacked = (rows.get(range.end)).is_some_and(|row| is_stacked(&row.text));
+    let status = rows.get(range.end + usize::from(!stacked)..);
+    let found = status.unwrap_or_default().iter().find_map(|row| {
         let text = row.text.to_lowercase();
         MODES
             .iter()
@@ -1147,6 +1189,14 @@ mod tests {
         let typed = rows(&[rule, "❯ 你好 abc", rule]);
         assert_eq!(claude_input_typed(&typed).as_deref(), Some("你好 abc"));
         assert_eq!(claude_input_typed(&rows(&["随便一行"])), None);
+        // 底边和状态行叠在一起的；自己打的横线缩进着
+        let stacked = "──⏸ plan mode on (shift+tab to cycle)───────────";
+        let line = "────────────────────────";
+        let empty = rows(&[line, "❯ ", stacked]);
+        assert_eq!(claude_input_typed(&empty).as_deref(), Some(""));
+        assert_eq!(claude_mode(&empty), Some("plan"));
+        let own = rows(&[line, "❯ 看", "  ──一 二──", line]);
+        assert_eq!(claude_input_typed(&own).as_deref(), Some("看\n──一 二──"));
     }
 
     #[test]
@@ -1409,7 +1459,34 @@ mod tests {
             "see /very/long/path/to/file.txt"
         );
         assert_eq!(joined("先看一下", "这个文件", true), "先看一下这个文件");
+        // 表情后面的英文是另一个词
+        assert_eq!(joined("ship it 🚀", "now", true), "ship it 🚀 now");
         assert_eq!(cells("a中🙂"), 5);
+        // 叠在别的字上的不占格子
+        assert_eq!(cells("⚠\u{fe0f}e\u{301}ที่✅"), 5);
+    }
+
+    #[test]
+    fn 带表情的消息在屏幕上找得到_画没画附加字符都一样() {
+        let shown = rows(&["❯ 看 ⚠ 这个 1\u{20e3}", "● 好", "❯ 再看 ❤\u{fe0f}", "● 好"]);
+        let sent = ["看 ⚠\u{fe0f} 这个 1\u{fe0f}\u{20e3}", "再看 ❤"];
+        assert_eq!(locate_all(&shown, &sent), [Some(0), Some(2)]);
+    }
+
+    #[test]
+    fn 一格里叠着的附加字符跟着那个字_看不见的不要() {
+        let cell = |c: char, marks: &[char]| -> String {
+            Row::cell(c, Some(marks), Shade::Plain)
+                .map(|(c, _)| c)
+                .collect()
+        };
+        assert_eq!(cell('⚠', &['\u{fe0f}']), "⚠\u{fe0f}");
+        assert_eq!(cell('1', &['\u{fe0f}', '\u{20e3}']), "1\u{fe0f}\u{20e3}");
+        assert_eq!(cell('ท', &['\u{e35}', '\u{e48}']), "ที่");
+        assert_eq!(cell('a', &['\u{200b}', '\u{202e}', '\u{301}']), "a\u{301}");
+        assert_eq!(cell(' ', &['\u{200d}']), " ");
+        let row = Row::from_cells(Row::cell(' ', Some(&['\u{200d}']), Shade::Plain), false);
+        assert_eq!(row.text, "");
     }
 
     #[test]

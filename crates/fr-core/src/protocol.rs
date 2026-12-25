@@ -412,7 +412,8 @@ pub mod method {
     pub const CHAT_ANSWER: &str = "chat.answer";
     pub const CHAT_SET: &str = "chat.set";
     pub const CHAT_CANCEL: &str = "chat.cancel";
-    /// 从「新建对话」开的没起来（[`crate::agent::Status::Failed`]）：再来一次
+    /// 从「新建对话」开的没起来（[`crate::agent::Status::Failed`]）：再来一次；第一句话没交成
+    /// （[`crate::agent::Status::Unsent`]）：再交一次
     pub const CHAT_RESTART: &str = "chat.restart";
     pub const CHAT_IMAGE: &str = "chat.image";
     pub const CHAT_HISTORY: &str = "chat.history";

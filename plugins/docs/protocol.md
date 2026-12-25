@@ -209,7 +209,7 @@ SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直
 ]}}
 ```
 
-`program` 空的是里面没跑 AI 程序。`status`：`starting`、`idle`、`running`、`waiting`（在等人回答）、`stopped`、`failed`；没连着对话的是 `null`。
+`program` 空的是里面没跑 AI 程序。`status`：`starting`、`idle`、`running`、`waiting`（在等人回答）、`stopped`、`failed`、`unsent`（程序起来了，第一句话没发出去）；没连着对话的是 `null`。
 
 ### 别的
 

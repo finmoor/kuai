@@ -878,7 +878,7 @@ pub enum SessionCmd {
     },
     #[command(about = tr("停止本轮对话"))]
     Cancel(SessionTarget),
-    #[command(about = tr("对话启动失败时重新启动"))]
+    #[command(about = tr("重试启动失败的对话或未发送的首条消息"))]
     Restart(SessionTarget),
     #[command(about = tr("结束会话"))]
     Close {

@@ -451,6 +451,21 @@ pub struct Picks {
     pub mode: String,
 }
 
+/// 「新建对话」写的第一句话。
+struct Held {
+    text: String,
+    at: HeldAt,
+}
+
+enum HeldAt {
+    /// kuaid 拿着，等程序停在输入框上再交
+    Waiting,
+    /// 交出去了
+    Sent,
+    /// 没交成：原因；那时最后一句用户的话（[`Talk::last_said`]），变了就是人又说了、或者其实交到了
+    Stuck { why: String, said: String },
+}
+
 struct Core {
     /// 两个组各是第几次接手
     serve: BTreeMap<Group, u64>,
@@ -549,9 +564,8 @@ struct Core {
     driving: bool,
     /// 替人换选项时程序再问了一句，还没答：换的哪个选项、换成什么
     pending: Option<(String, String)>,
-    /// 「新建对话」写的第一句话，kuaid 替人拿着（等程序停在输入框上再交）、交出去了没有。对话页当成
-    /// 排着的话显示；交了、记录里有了才去掉
-    held: Option<(String, bool)>,
+    /// 「新建对话」写的第一句话：对话页当成排着的话显示，记录里有了才去掉
+    held: Option<Held>,
     /// 那句话是什么时候交出去的
     handed: Option<Instant>,
     /// 干过活（问过它）：没干过、记录里也没有终端开了以后的是刚打开的（[`Brief::blank`]）
@@ -1809,8 +1823,13 @@ impl Talk {
             (self.plugins).standby(self.program.id, Group::Screen, version.as_ref());
         let mut core = self.core();
         // 拿着的第一句话交出去了、记录里有了用户的话：不用再垫着。画面还没转起来的那一下照算在干活
-        let said = || (core.state.items.iter()).any(|item| matches!(item.body, Body::User { .. }));
-        if core.held.as_ref().is_some_and(|(_, sent)| *sent) && said() {
+        let last = last_said(&core.state.items);
+        let over = match core.held.as_ref().map(|held| &held.at) {
+            Some(HeldAt::Sent) => !last.is_empty(),
+            Some(HeldAt::Stuck { said, .. }) => said != last,
+            Some(HeldAt::Waiting) | None => false,
+        };
+        if over {
             core.held = None;
             if core.open_turn {
                 core.busy_at = Some(Instant::now());
@@ -1870,17 +1889,18 @@ impl Talk {
         core.stage = status;
         // 写在启动命令里的第一句话：程序起来、问的答完以后才轮到它
         if matches!(status, Status::Starting | Status::Waiting)
-            && core.held.as_ref().is_some_and(|(_, sent)| *sent)
+            && (core.held.as_ref()).is_some_and(|held| matches!(held.at, HeldAt::Sent))
         {
             core.handed = Some(Instant::now());
         }
         // 第一句话还没交：程序停在输入框上也还是在启动，不是做完了一轮（各端会当成有新回复来提醒）。
         // 交了、记录里还没有的算在干活
-        let status = match (status, core.held.as_ref()) {
-            (Status::Idle, Some((_, false))) => Status::Starting,
-            (Status::Idle, Some((_, true))) if handed.is_some_and(|gone| gone < HANDED) => {
+        let status = match (status, core.held.as_ref().map(|held| &held.at)) {
+            (Status::Idle, Some(HeldAt::Waiting)) => Status::Starting,
+            (Status::Idle, Some(HeldAt::Sent)) if handed.is_some_and(|gone| gone < HANDED) => {
                 Status::Running
             }
+            (Status::Idle | Status::Starting, Some(HeldAt::Stuck { .. })) => Status::Unsent,
             _ => status,
         };
         // 交了很久、程序也闲着，记录里还是没有：斜杠命令这些不进记录，不再排着
@@ -1941,9 +1961,10 @@ impl Talk {
         let info = Info {
             agent: self.program,
             status,
-            error: match core.down.is_empty() {
-                true => core.trouble.clone(),
-                false => core.down.clone(),
+            error: match core.held.as_ref().map(|held| &held.at) {
+                Some(HeldAt::Stuck { why, .. }) if status == Status::Unsent => why.clone(),
+                _ if core.down.is_empty() => core.trouble.clone(),
+                _ => core.down.clone(),
             },
             title: core.info.title.clone().unwrap_or_default(),
             cwd: (core.info.cwd.clone()).unwrap_or_else(|| core.state.info.cwd.clone()),
@@ -1978,7 +1999,7 @@ impl Talk {
                 }),
             work: core.work.clone(),
             limits: crate::quota::limits(&self.login),
-            queued: held_queue(core.held.as_ref().map(|(text, _)| text.as_str())),
+            queued: held_queue(core.held.as_ref().map(|held| held.text.as_str())),
             compacting: match compacting {
                 true => core.state.info.compacting.or(Some(now_ms())),
                 false => None,
@@ -2038,24 +2059,41 @@ impl Talk {
 
     /// kuaid 替人拿着「新建对话」写的第一句话：对话页当成排着的话显示。
     pub fn hold(&self, text: String) {
-        self.core().held = Some((text, false));
+        let at = HeldAt::Waiting;
+        self.core().held = Some(Held { text, at });
         self.sync();
     }
 
-    /// 拿着的那句话交给程序了（`sent`，等记录里出现再去掉）或者不交了。
-    pub fn held_done(&self, sent: bool) {
+    /// 拿着的那句话交给程序了：等记录里出现再去掉。
+    pub fn held_sent(&self) {
         {
             let mut core = self.core();
-            match (sent, core.held.as_mut()) {
-                (true, Some(held)) => {
-                    held.1 = true;
-                    core.handed = Some(Instant::now());
-                    core.busy_at = core.handed;
-                }
-                _ => core.held = None,
-            }
+            let Some(held) = core.held.as_mut() else {
+                return;
+            };
+            held.at = HeldAt::Sent;
+            core.handed = Some(Instant::now());
+            core.busy_at = core.handed;
         }
         self.sync();
+    }
+
+    /// 拿着的那句话没交成（`why`）：留着，等人看。
+    pub fn held_stuck(&self, why: String) {
+        {
+            let mut core = self.core();
+            let said = last_said(&core.state.items).to_string();
+            let Some(held) = core.held.as_mut() else {
+                return;
+            };
+            held.at = HeldAt::Stuck { why, said };
+        }
+        self.sync();
+    }
+
+    /// 那句话还没交成，人也没有接着说别的。
+    pub fn stuck(&self) -> bool {
+        (self.core().held.as_ref()).is_some_and(|held| matches!(held.at, HeldAt::Stuck { .. }))
     }
 
     /// 还没问过这家程序能选什么：返回 true 的那一次去问。
@@ -2086,11 +2124,7 @@ impl Talk {
 
     /// 对话里最后一句用户的话的编号；还没有是空的。
     pub fn last_said(&self) -> String {
-        let core = self.core();
-        (core.state.items.iter().rev())
-            .find(|item| matches!(item.body, Body::User { .. }))
-            .map(|item| item.id.clone())
-            .unwrap_or_default()
+        last_said(&self.core().state.items).to_string()
     }
 
     /// 定时任务有自动回答的：新来的提问先不给会话列表看，等它说答不了（[`Self::show`]）。
@@ -2327,7 +2361,11 @@ impl Talk {
             "open_turn": core.open_turn,
             "worked": core.worked,
             "told": core.told,
-            "held": core.held.as_ref().map(|(_, sent)| sent),
+            "held": core.held.as_ref().map(|held| match &held.at {
+                HeldAt::Waiting => "waiting",
+                HeldAt::Sent => "sent",
+                HeldAt::Stuck { .. } => "stuck",
+            }),
             "watched": core.watched,
             "hook": core.hook.map(|(state, _)| state),
             "by": core.state.info.by,
@@ -2747,6 +2785,13 @@ fn wanted(body: &Body) -> Wanted {
         } => Wanted::Web(target.clone()),
         _ => Wanted::Unclear,
     }
+}
+
+/// 见 [`Talk::last_said`]。
+fn last_said(items: &[Item]) -> &str {
+    (items.iter().rev())
+        .find(|item| matches!(item.body, Body::User { .. }))
+        .map_or("", |item| item.id.as_str())
 }
 
 /// kuaid 替人拿着的第一句话，照「排着的话」报（已经算交出去了的：撤不回）。

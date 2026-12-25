@@ -2943,7 +2943,7 @@ pub(crate) fn first_line(
             .unwrap_or_default(),
         name => name.to_string(),
     };
-    if session.wait_launch(&run, None) != crate::proxy::Waited::Ready {
+    if session.wait_launch(&run, None, || false) != crate::proxy::Waited::Ready {
         return None;
     }
     // 等完再拼：等的时候代理的设置可能改了。带上状态钩子（见 `crate::hooks`）。运行环境包好的照原样
@@ -3050,7 +3050,7 @@ fn type_when_ready(
         session.input(format!("{line}\r").into_bytes());
     }
     let Paste { text, program } = paste?;
-    if deliver::wait_ready(&session, program, Instant::now()) == deliver::Up::Gone {
+    if deliver::wait_ready(&session, program, Instant::now(), || false) == deliver::Up::Gone {
         return Some(NOT_DELIVERED);
     }
     if deliver::deliver(&session, program, &text, true, deliver::Via::Input) {
@@ -3747,7 +3747,7 @@ mod tests {
         };
         shared.tasks.apply(&[set]).unwrap();
         // 正在换成新程序：记下，不启动；还没启动又叫的合成一次，停手时存下
-        shared.terms.hold_opens();
+        assert!(shared.terms.hold_opens(Duration::ZERO));
         shared.tasks.fire(&shared, &fired("b.txt", None));
         shared.tasks.fire(&shared, &fired("a.txt", None));
         shared.tasks.start_owed(&shared);

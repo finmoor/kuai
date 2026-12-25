@@ -408,16 +408,17 @@ fn chat_status(status: Status) -> &'static str {
         Status::Running => tr("运行中"),
         Status::Waiting => tr("等待确认"),
         Status::Stopped => tr("已停止"),
-        Status::Failed => tr("启动失败"),
+        Status::Failed | Status::Unsent => status.stuck().unwrap_or_default(),
         Status::Other => "",
     }
 }
 
-/// 没起来（[`Status::Failed`]）：`error` 是程序最后写的几行。
-fn start_failed(error: &str) -> anyhow::Error {
-    out::failed(match error {
-        "" => tr("程序启动失败").to_string(),
-        error => tf!("程序启动失败：{error}", error),
+/// 没能开始（[`Status::stuck`]）：`error` 是程序最后写的几行、没交成的原因。
+fn stuck(status: Status, error: &str) -> anyhow::Error {
+    out::failed(match (status, error) {
+        (Status::Unsent, error) => tf!("首条消息未发送：{error}", error),
+        (_, "") => tr("程序启动失败").to_string(),
+        (_, error) => tf!("程序启动失败：{error}", error),
     })
 }
 
@@ -1746,7 +1747,7 @@ fn chat_follow(
 struct Follow {
     /// 说过「程序正在等待确认」了
     asked: bool,
-    failure: Option<String>,
+    failure: Option<(Status, String)>,
 }
 
 impl Follow {
@@ -1775,14 +1776,14 @@ impl Follow {
     }
 
     fn status(&mut self, status: Status, error: &str) {
-        if status == Status::Failed {
-            self.failure = Some(error.to_string());
+        if status.stuck().is_some() {
+            self.failure = Some((status, error.to_string()));
         }
     }
 
     fn outcome(self) -> Result<()> {
         match self.failure {
-            Some(error) => Err(start_failed(&error)),
+            Some((status, error)) => Err(stuck(status, &error)),
             None => Ok(()),
         }
     }
@@ -1849,7 +1850,7 @@ struct Wait {
     /// 从什么时候起空闲着，还没读到这一轮的结束。空闲不等于结束：程序的钩子先报做完，记录里的那一条
     /// 晚一点才有；两次工具调用之间画面也会停一下
     idle: Option<Instant>,
-    failure: Option<String>,
+    failure: Option<(Status, String)>,
     needs_answer: bool,
 }
 
@@ -1953,8 +1954,8 @@ impl Wait {
     /// 会话的状态变了，返回还要不要接着等：出错了（`fresh`：是这句话说出以后的）、程序退出了不等。
     /// 空闲了接着等这一轮结束的那一条（见 [`Self::idle`]）。
     fn status(&mut self, status: Status, error: &str, fresh: bool) -> bool {
-        if status == Status::Failed && fresh {
-            self.failure = Some(error.to_string());
+        if status.stuck().is_some() && fresh {
+            self.failure = Some((status, error.to_string()));
             return false;
         }
         self.idle = match status {
@@ -1969,8 +1970,8 @@ impl Wait {
         if self.needs_answer {
             return Err(out::failed(tr("程序正在等待确认。请在 Kuai 中处理。")));
         }
-        if let Some(error) = self.failure {
-            return Err(start_failed(&error));
+        if let Some((status, error)) = self.failure {
+            return Err(stuck(status, &error));
         }
         match self.end {
             Some(agent::TurnEnd::Failed) => Err(out::failed(tr("本轮出错。"))),

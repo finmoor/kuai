@@ -179,10 +179,12 @@ pub fn agent_state(
     match status {
         Status::Starting | Status::Running => TermState::Running,
         Status::Waiting => TermState::Waiting,
-        Status::Idle | Status::Stopped | Status::Failed | Status::Other => match work {
-            Some(at) if !seen.is_some_and(|seen| seen >= at) => TermState::Waiting,
-            _ => TermState::Idle,
-        },
+        Status::Idle | Status::Stopped | Status::Failed | Status::Unsent | Status::Other => {
+            match work {
+                Some(at) if !seen.is_some_and(|seen| seen >= at) => TermState::Waiting,
+                _ => TermState::Idle,
+            }
+        }
     }
 }
 
@@ -208,7 +210,9 @@ pub fn reported(talk: Option<&crate::agent::Brief>, hook: Option<HookState>) -> 
         Status::Starting | Status::Running => HookState::Working,
         Status::Waiting => HookState::Asking,
         Status::Idle if brief.blank => HookState::Ready,
-        Status::Idle | Status::Stopped | Status::Failed | Status::Other => HookState::Done,
+        Status::Idle | Status::Stopped | Status::Failed | Status::Unsent | Status::Other => {
+            HookState::Done
+        }
     })
 }
 

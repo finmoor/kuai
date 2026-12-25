@@ -3448,6 +3448,9 @@ fn 新建对话开的终端_认出来以前报正在启动_没起来就结束() 
     assert!(err.contains("正在启动"), "{err}");
     assert!(!native.bound("t9"));
     assert_eq!(native.status("t9"), None);
+    // 发话的等到时限：报出来，不接着往下发
+    let err = native.ready("t9").err().unwrap().to_string();
+    assert!(err.contains("正在启动"), "{err}");
     // 没起来：推一条「已停止」，流结束；之后又是没有对话
     native.unexpect("t9");
     assert_eq!(pushed(&mut inbox).status, Status::Stopped);
@@ -3477,7 +3480,7 @@ fn 新建的对话没起来_写原因留着第一句话_能重新启动() {
     native.expect("t9", Program::CLAUDE, first, true, Picks::default());
     native.watch(1, 5, "t9", &out).unwrap();
     assert_eq!(pushed(&mut inbox).status, Status::Starting);
-    let err = native.restart("t9").unwrap_err().to_string();
+    let err = native.restart("t9", || false).unwrap_err().to_string();
     assert!(err.contains("正在启动"), "{err}");
 
     native.slow("t9");
@@ -3501,9 +3504,13 @@ fn 新建的对话没起来_写原因留着第一句话_能重新启动() {
     assert!(err.contains("重新启动"), "{err}");
     assert_eq!(native.expected("t9"), Some(true));
 
+    // 终端里有人自己开着别的程序
+    let err = native.restart("t9", || true).unwrap_err().to_string();
+    assert!(err.contains("请先结束它"), "{err}");
+
     // 点一次只来一次
     assert!(!native.again("t9"));
-    native.restart("t9").unwrap();
+    native.restart("t9", || false).unwrap();
     for _ in [5, 6] {
         let info = pushed(&mut inbox);
         assert_eq!((info.status, info.error.as_str()), (Status::Starting, ""));
@@ -3512,7 +3519,42 @@ fn 新建的对话没起来_写原因留着第一句话_能重新启动() {
     // 这次写在启动的命令里了
     native.retried("t9", false);
     assert_eq!(native.holding("t9"), None);
-    assert!(native.restart("t10").is_err());
+    assert!(native.restart("t10", || false).is_err());
+}
+
+#[test]
+fn 第一句话没交成_换成新程序以后还标着_重新发送再拿着() {
+    let native = Native::default();
+    let stage = Stage::new("unsent");
+    let term = stage.talk.term.clone();
+    let first = Some("第一句".to_string());
+    native.expect(&term, Program::CLAUDE, first, true, Picks::default());
+    // 对话还没认回来：列表照记着的报
+    native.unsent(&term, "没看到字".into());
+    let brief = native.0.brief(&term).unwrap();
+    assert_eq!(
+        (brief.status, brief.error.as_str()),
+        (Status::Unsent, "没看到字")
+    );
+    assert_eq!(native.stuck(&term), None);
+
+    stage.talk.hold("第一句".into());
+    let entry = Entry {
+        talk: stage.talk.clone(),
+        missed: 0,
+    };
+    (native.0.talks.lock().unwrap()).insert(term.clone(), entry);
+    native.unsent(&term, "没看到字".into());
+    assert_eq!(native.stuck(&term), Some(true));
+    assert!(!native.again(&term));
+
+    // 程序就在那里开着
+    native.restart(&term, || true).unwrap();
+    assert_eq!(native.stuck(&term), Some(false));
+    assert!(native.again(&term) && !native.again(&term));
+    assert_eq!(native.holding(&term).as_deref(), Some("第一句"));
+    let err = native.restart(&term, || false).unwrap_err().to_string();
+    assert!(err.contains("正在启动"), "{err}");
 }
 
 #[test]
@@ -3586,7 +3628,7 @@ fn 第一句话交了以前_又发的话等着() {
     let next = std::thread::spawn(move || asked.ready(&at).map(|_| ()));
     std::thread::sleep(Duration::from_millis(800));
     assert!(!next.is_finished());
-    native.held_done(&term, true);
+    native.held_sent(&term);
     next.join().unwrap().unwrap();
 }
 
@@ -3718,7 +3760,7 @@ fn 新建对话的第一句话_没交之前算正在启动_交了算在干活() 
     assert_eq!(stage.talk.stage(), Some(Status::Idle));
 
     // 交了，画面上还没转起来、记录里也还没有
-    stage.talk.held_done(true);
+    stage.talk.held_sent();
     let state = stage.step();
     assert!(!stage.talk.brief().unwrap().blank);
     assert_eq!(state.info.status, Status::Running);
@@ -3745,11 +3787,29 @@ fn 新建对话的第一句话_没交之前算正在启动_交了算在干活() 
     let state = stage.step();
     assert_eq!(state.info.status, Status::Idle);
 
-    // 交不出去的不再拿着
+    // 没交成的留着，写明原因；接着说了别的就不再留
     stage.talk.hold("第二句".into());
     assert_eq!(stage.step().info.status, Status::Starting);
-    stage.talk.held_done(false);
-    assert_eq!(stage.step().info.status, Status::Idle);
+    stage.talk.held_stuck("没看到字".into());
+    let info = stage.step().info;
+    assert_eq!(
+        (info.status, info.error.as_str(), info.queued.len()),
+        (Status::Unsent, "没看到字", 1)
+    );
+    let brief = stage.talk.brief().unwrap();
+    assert_eq!(
+        (brief.status, brief.error.as_str()),
+        (Status::Unsent, "没看到字")
+    );
+    assert!(stage.talk.stuck());
+    stage.record(
+        FIRST,
+        json!({"type": "user", "uuid": "u2", "parentUuid": "a1",
+        "message": {"role": "user", "content": "换一句说"}}),
+    );
+    let info = stage.step().info;
+    assert!(info.queued.is_empty() && info.error.is_empty(), "{info:?}");
+    assert!(!stage.talk.stuck());
 }
 
 #[test]

@@ -451,7 +451,8 @@ impl Screen {
                         .flags
                         .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
                 })
-                .map(|cell| cell.c)
+                .flat_map(|cell| Row::cell(cell.c, cell.zerowidth(), Shade::Plain))
+                .map(|(c, _)| c)
                 .collect()
         };
         // 这一行写满了、接着折到了下一行
@@ -546,9 +547,9 @@ impl Screen {
                             .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
                             && !(padded && col == cols - 1)
                     })
-                    .map(move |(col, cell)| {
+                    .flat_map(move |(col, cell)| {
                         let after = in_tail && (line > at.line.0 || col >= at.column.0);
-                        (cell.c, shade(cell, after))
+                        Row::cell(cell.c, cell.zerowidth(), shade(cell, after))
                     });
                 Row::from_cells(cells, wraps)
             })
@@ -591,7 +592,7 @@ impl Screen {
                         !(cell.flags)
                             .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
                     })
-                    .map(|cell| (cell.c, shade(cell, false)));
+                    .flat_map(|cell| Row::cell(cell.c, cell.zerowidth(), shade(cell, false)));
                 Row::from_cells(cells, wraps)
             })
             .collect()
@@ -1335,6 +1336,17 @@ mod tests {
         vim.advance(b"\x1b[?1049h\x1b[Hfn main() {}\r\n> quoted");
         assert_eq!(vim.draft(), None, "光标所在的行不当输入区");
         assert_eq!(vim.claude_mode(), None);
+    }
+
+    #[test]
+    fn 叠在别的字上的附加字符读得出来() {
+        let mut screen = Screen::new(Size::new(40, 6));
+        let text = "⚠\u{fe0f} 1\u{fe0f}\u{20e3} e\u{301} ที่นี่ हिन्दी";
+        screen.advance(text.as_bytes());
+        assert_eq!(screen.lines(1).next().unwrap().trim_end(), text);
+        assert_eq!(screen.last_text(), text);
+        let (typed, at) = screen.cursor_line().unwrap();
+        assert_eq!(typed.len(), at, "光标按格子里的字算");
     }
 
     #[test]

@@ -50,6 +50,8 @@ pub(crate) enum Up {
     Busy,
     /// 程序没起来，或起来又退出了
     Gone,
+    /// `stop` 说不等了
+    Stopped,
 }
 
 /// 字怎么写进终端。
@@ -62,14 +64,22 @@ pub(crate) enum Via {
 }
 
 /// 输入了启动程序的命令以后（`typed` 那一刻）等它能收字：`program`（程序表里的命令名，见 [`runs`]）
-/// 起来满 [`READY_MIN`]、屏幕静了 [`READY_QUIET`]、没在干活和等人确认。
-pub(crate) fn wait_ready(session: &Session, program: Option<&str>, typed: Instant) -> Up {
+/// 起来满 [`READY_MIN`]、屏幕静了 [`READY_QUIET`]、没在干活和等人确认。`stop` 返回真就不等了。
+pub(crate) fn wait_ready(
+    session: &Session,
+    program: Option<&str>,
+    typed: Instant,
+    stop: impl Fn() -> bool,
+) -> Up {
     let mut started: Option<Instant> = None;
     loop {
         std::thread::sleep(Duration::from_millis(200));
         let glance = session.glance();
         if !glance.alive {
             return Up::Gone;
+        }
+        if stop() {
+            return Up::Stopped;
         }
         let running = runs(session, &Procs::take(), program);
         match (running, started) {

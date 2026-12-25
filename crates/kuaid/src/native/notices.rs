@@ -726,7 +726,11 @@ impl Notices {
                     }
                     // 启动不是干活；等人回答时这一轮还没完
                     Status::Starting | Status::Waiting => {}
-                    Status::Idle | Status::Stopped | Status::Failed | Status::Other => {
+                    Status::Idle
+                    | Status::Stopped
+                    | Status::Failed
+                    | Status::Unsent
+                    | Status::Other => {
                         let took = state.running.take().map(|since| since.elapsed());
                         // 启动得慢的：还没问过它，没有回复
                         if took.is_some_and(|took| took >= DONE_MIN) && !brief.blank {

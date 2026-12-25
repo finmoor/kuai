@@ -846,7 +846,7 @@ impl Board {
         let wants_look = online && (look.state == TermState::Waiting || away);
         let agent = talk_of(info);
         // 没起来的一直标着，看过以后不再算要人处理
-        let failed = agent.filter(|brief| online && alive && brief.status == Status::Failed);
+        let failed = agent.filter(|brief| online && alive && brief.status.stuck().is_some());
         let asking = agent.is_some_and(|brief| brief.status == Status::Waiting)
             || info.hook == Some(fr_core::protocol::HookState::Asking);
         let trouble = failed.is_some() && look.state == TermState::Waiting;
@@ -920,7 +920,10 @@ impl Board {
             _ if !online => ("offline", tr("未连接").to_string()),
             _ if !alive => ("exited", tr("已退出").to_string()),
             _ if info.wait.is_some() => ("proxy", tr("等待代理").to_string()),
-            _ if failed.is_some() => ("trouble", tr("启动失败").to_string()),
+            _ if failed.is_some() => {
+                let text = failed.and_then(|brief| brief.status.stuck());
+                ("trouble", text.unwrap_or_default().to_string())
+            }
             _ if needs && answer => ("question", tr("等待回答").to_string()),
             _ if needs => ("ask", waits.unwrap_or(tr("等待确认")).to_string()),
             _ if unread => ("unread", ago.clone()),
@@ -1256,8 +1259,10 @@ fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
                 (why, text, Some(ask))
             }
             (Status::Waiting, None) => say(WaitWhy::Ask, "等待确认"),
-            (Status::Failed, _) => say(WaitWhy::Failed, "启动失败"),
-            _ => say(WaitWhy::Done, "有新回复"),
+            (status, _) => match status.stuck() {
+                Some(text) => (WaitWhy::Failed, text.to_string(), None),
+                None => say(WaitWhy::Done, "有新回复"),
+            },
         },
         (None, Some(HookState::Asking)) => match &info.told {
             Some(told) => {

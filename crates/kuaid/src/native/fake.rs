@@ -6,7 +6,7 @@
 //! （默认 1500）再回一句；话里有 `ask` 的先弹确认框，有 `slow` 的干 8 秒，有 `touch <路径>` 的记一次改那个
 //! 文件。写成几行（或用 ` // ` 隔开）`run: <命令>`、`edit: <路径>` 的依次要批准，批了哪些、拒绝了哪些
 //! 写在配置目录的 `acts.log`（并不真的做）；`full` 一行是额度用完了。问它额度的，照配置目录的
-//! `usage.json` 回。
+//! `usage.json` 回。配置目录里有 `garble` 的，输入框里画的比打的少头一个字。
 //! Ctrl+U 清一行，Esc 打断，Shift+Tab 换模式，干活时交的排着。`/export` 开一个菜单，`/model`、`/effort`
 //! 开选项面板（按 s 只管这一个会话；答过话以后换模型先再问一句）。`/blur` 换成一屏谁也认不出的界面，按
 //! 回车复原。`--session-id <会话号>` 是给它定好的号，`--resume <会话号>` 接着这个目录里的那份记录写（没有的
@@ -1135,6 +1135,9 @@ impl Fake {
             };
             let draft = if long {
                 vec![summary]
+            } else if self.dir.join("garble").exists() {
+                let short = |line: &String| line.chars().skip(1).collect();
+                self.draft.iter().map(short).collect()
             } else {
                 self.draft.clone()
             };

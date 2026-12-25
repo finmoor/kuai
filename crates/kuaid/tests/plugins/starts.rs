@@ -381,6 +381,45 @@ fn 等代理时取消_第一句话留着_重新启动后接着等() {
     drop(ready);
 }
 
+/// 恢复到一半换程序：先作罢，新程序接着来。原来会一直停在换程序前。
+#[test]
+fn 恢复时在等代理_写着在等能取消_更新后接着恢复_输入的字还在() {
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    let term = starts.open(&starts.command, "第一句");
+    starts.heard(&term, "第一句");
+    home.talking(&term, "idle");
+    home.kuai(&["session", "sleep", &term]);
+    let closed = listener();
+    let proxy = closed.local_addr().unwrap().to_string();
+    drop(closed);
+    home.kuai(&["proxy", "set", &format!("http://{proxy}")]);
+    let waits = |typed: &str| {
+        home.wait("恢复时等代理", || {
+            let shown = home.json(&["session", "show", &term]);
+            let on = shown["wait"]["proxy"] == proxy && shown["slept"]["waking"] == true;
+            (on && shown["slept"]["typed"].as_str().unwrap_or_default() == typed).then_some(())
+        });
+    };
+
+    home.api("term.wake", json!({ "id": term }));
+    waits("");
+    home.api("session.cancel_launch", json!({ "id": term }));
+    home.wait("取消了", || {
+        let shown = home.json(&["session", "show", &term]);
+        (shown["slept"]["failed"] == "已取消").then_some(())
+    });
+
+    let said = json!({ "term": term, "text": "第二句", "enter": true });
+    home.api("term.send", said);
+    waits("第二句");
+    home.kuai(&["daemon", "restart", "--yes"]);
+    waits("第二句");
+    let ready = TcpListener::bind(&proxy).unwrap();
+    starts.heard(&term, "第二句");
+    drop(ready);
+}
+
 #[test]
 fn 权限模式_没选的用完全访问_预设写着的照预设_选了别的换掉() {
     let Some(starts) = Starts::new() else { return };
@@ -444,6 +483,59 @@ fn 第一句话很长_开得了_整句都交给程序() {
     let made: Value = serde_json::from_str(&out).unwrap();
     let term = made["id"].as_str().unwrap();
     starts.heard(term, &text);
+}
+
+/// 占的格子和字数对不上的几种字：叠在别的字上的（变体选择符、连接符、分开写的声调和浊点、泰文印地文的元音），宽的表情。
+const MARKED: &str = "看 ⚠️ ❤️ 1️⃣ ✅ 👨‍👩‍👧 cafe\u{301} か\u{3099} ที่นี่ हिन्दी 再说";
+
+#[test]
+fn 带附加字符的话_新建时和对话里都发得出去() {
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    // 有引号、有几行的由常驻进程拿着，停在输入框上再交
+    let first = format!("\"第一句\" {MARKED}\n第二行 ⚠️");
+    let term = starts.open(&starts.command, &first);
+    starts.heard(&term, "\"第一句\"");
+    home.talking(&term, "idle");
+    home.kuai(&["session", "send", &term, MARKED]);
+    starts.heard(&term, MARKED);
+}
+
+#[test]
+fn 第一句话没交成_写明原因留着_换新程序后还在_重新发送() {
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    let config = home.dir.join("fake/config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("garble"), "").unwrap();
+    let term = starts.open(&starts.command, "\"第一句\"");
+    let watch = Events::new(home, &term);
+    let shown = home.talking(&term, "unsent");
+    let why = shown["talk"]["error"].as_str().unwrap().to_string();
+    assert!(why.contains("未能确认内容已输入"), "{why}");
+    watch.info("status", "unsent");
+    // 后来的订阅看得到留着的话和原因
+    let held = || {
+        let unsent =
+            |event: &Value| event["ev"] == "snapshot" && event["info"]["status"] == "unsent";
+        let info = Events::new(home, &term).until("没交成", unsent)["info"].take();
+        assert_eq!(info["queued"][0]["text"], "\"第一句\"", "{info}");
+        assert_eq!(info["error"], *why, "{info}");
+    };
+    held();
+    // 留着没交的话，不休眠
+    home.fails(&["session", "sleep", &term]);
+
+    home.kuai(&["daemon", "restart", "--yes"]);
+    home.talking(&term, "unsent");
+    held();
+
+    std::fs::remove_file(config.join("garble")).unwrap();
+    home.kuai(&["session", "restart", &term]);
+    starts.heard(&term, "\"第一句\"");
+    starts.heard_once(&term);
+    let refused = home.fails(&["session", "restart", &term]);
+    assert!(refused.contains("正在运行"), "{refused}");
 }
 
 #[test]

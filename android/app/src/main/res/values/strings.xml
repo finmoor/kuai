@@ -80,7 +80,6 @@
     <string name="no_messages">No messages</string>
     <string name="queued">Queued</string>
     <string name="not_delivered">Not delivered</string>
-    <string name="restart">Restart</string>
     <string name="plan">Plan</string>
     <string name="images_count">%1$d images</string>
     <string name="more_lines">%1$d more lines</string>

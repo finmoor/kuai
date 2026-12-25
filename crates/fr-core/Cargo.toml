@@ -20,6 +20,8 @@ sha2.workspace = true
 web-time = "1"
 # 插件加的链接照正则认（link_rule.rs）：不回溯，编出来小
 regex-lite = "0.1.9"
+# 屏幕上的字各占几格（term_text.rs）：和终端仿真用的是同一张表
+unicode-width = "0.2"
 
 [target.'cfg(any(unix, windows))'.dependencies]
 # 列网卡：手机连这台电脑的地址（pair.rs 的 local_addresses）；编成 WebAssembly 时用不着

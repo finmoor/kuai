@@ -215,7 +215,7 @@ pub(super) fn read_rows(term: &Term<Proxy>, from: i32, to: i32) -> Vec<Row> {
                         .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
                         && !(padded && col == cols - 1)
                 })
-                .map(move |(col, cell)| {
+                .flat_map(move |(col, cell)| {
                     let after = in_tail && (line > at.line.0 || col >= at.column.0);
                     let gray = matches!(
                         cell.fg,
@@ -233,7 +233,7 @@ pub(super) fn read_rows(term: &Term<Proxy>, from: i32, to: i32) -> Vec<Row> {
                         gray,
                         after,
                     );
-                    (cell.c, shade)
+                    Row::cell(cell.c, cell.zerowidth(), shade)
                 });
             Row::from_cells(cells, wraps)
         })

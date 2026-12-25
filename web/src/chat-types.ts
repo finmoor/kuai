@@ -96,7 +96,7 @@ export interface Activity {
   note: string;
   stop: boolean;
   /** 带「重新启动」 */
-  restart: boolean;
+  again: string;
   /** 带「切换到终端」 */
   terminal: boolean;
 }

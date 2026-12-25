@@ -14,8 +14,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use fr_core::i18n::tr;
 use fr_core::protocol::{HookState, SleepReason};
 use fr_core::task::{Launch, PromptVia};
+use fr_core::tf;
 
 use fr_core::program::Program;
 
@@ -295,7 +297,8 @@ pub(crate) fn live_plan(shared: &Shared, session: &Session) -> Option<Plan> {
 /// 输入区里有没发出去的字：连着对话的照它的 agent 实现认的画面说（程序给的灰字建议不算），别的照屏幕
 /// 和按键猜（[`Session::has_draft`]）。
 pub(crate) fn has_draft(shared: &Shared, session: &Session) -> bool {
-    (shared.native.draft(&session.id)).unwrap_or_else(|| session.has_draft())
+    shared.native.stuck(&session.id) == Some(true)
+        || (shared.native.draft(&session.id)).unwrap_or_else(|| session.has_draft())
 }
 
 /// 程序 `program` 接得上：程序表写了怎么按会话号继续（[`fr_core::program::Resume`]）。
@@ -573,6 +576,7 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
     // 恢复完以前留着：升级交接等它
     let (woke, _waking) = match shared.terms.wake_begin(dormant, env) {
         Ok(begun) => begun,
+        Err(_) if shared.terms.opens_held() => return shared.terms.wake_later(dormant, None),
         Err(err) => {
             let why = format!("{err:#}");
             crate::daemon::log(&format!("无法恢复终端 {}：{why}", dormant.id));
@@ -583,7 +587,12 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
     // 换上去以前终端表里还没有 `woke`：不占着就当没用上、请插件收拾了
     let _held = boxed.inspect(|boxed| woke.wrap(boxed.wrapped.clone(), &boxed.picked.label));
     match bring_up(shared, &woke, &plan) {
-        Ok(ready) => {
+        Came::Later => {
+            crate::daemon::log(&format!("终端 {} 更新后再恢复", dormant.id));
+            shared.terms.wake_later(dormant, Some(&woke));
+        }
+        came @ (Came::Ready | Came::Busy) => {
+            let ready = matches!(came, Came::Ready);
             if ready {
                 shared.terms.wake_quiet(dormant, &woke);
             }
@@ -605,7 +614,7 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
                 ));
             }
         }
-        Err(why) => {
+        Came::Failed(why) => {
             crate::daemon::log(&format!("终端 {} 没能恢复：{why}", dormant.id));
             shared.terms.wake_failed(dormant, Some(&woke), why);
         }
@@ -637,17 +646,31 @@ fn box_again(
     shared.native.wrap(want).map(Some)
 }
 
-/// 在恢复的终端 `woke` 里输入恢复的命令，等程序就绪（[`deliver::wait_ready`]）。返回就绪了没有：等到
-/// 最后程序还在忙、在等人确认的照样换上去（让人看到），但不算就绪。没接上返回原因（程序在屏幕上写的）。
-fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<bool, String> {
+/// 恢复得怎样了。
+enum Came {
+    Ready,
+    /// 等到最后程序还在忙、在等人确认：照样换上去（让人看到），但不算就绪
+    Busy,
+    /// 没接上，原因（程序在屏幕上写的）
+    Failed(String),
+    /// 正要换成新程序：不等了，新程序接着恢复
+    Later,
+}
+
+/// 在恢复的终端 `woke` 里输入恢复的命令，等程序就绪（[`deliver::wait_ready`]）。
+fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Came {
+    let held = || shared.terms.opens_held();
     let shell = (shared.terms.names()).shell(&woke.id, woke.created_at());
     let shell = crate::tasks::shell_kind(&shell);
     // 和新开时一样：设了代理、还没就绪时先等（列表里写着在等，能取消），等完再拼命令
     let opened = crate::proxy::current();
-    match woke.wait_launch(&plan.program, None) {
+    match woke.wait_launch(&plan.program, None, held) {
         crate::proxy::Waited::Ready => {}
-        crate::proxy::Waited::Cancelled => return Err(fr_core::i18n::tr("已取消").to_string()),
-        crate::proxy::Waited::TimedOut(proxy) => return Err(crate::proxy::timed_out(&proxy)),
+        crate::proxy::Waited::Cancelled if held() => return Came::Later,
+        crate::proxy::Waited::Cancelled => return Came::Failed(tr("已取消").to_string()),
+        crate::proxy::Waited::TimedOut(proxy) => {
+            return Came::Failed(crate::proxy::timed_out(&proxy));
+        }
     }
     // 和新开时一样带上代理、状态钩子
     let launch = Launch {
@@ -660,12 +683,15 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<bool, S
     // 等的时候改了代理：shell 里还是开的时候那份，先换成现在的
     let line = match woke.wrapped() {
         // 运行环境包好的（刚重新包过）照原样
-        Some(wrapped) => (shell.argv_line(&wrapped.outer)).map_err(|word| {
-            fr_core::tf!(
-                "无法在此主机的 shell 中原样传入参数 {word}。请将命令写成一行。",
-                word
-            )
-        })?,
+        Some(wrapped) => match shell.argv_line(&wrapped.outer) {
+            Ok(line) => line,
+            Err(word) => {
+                return Came::Failed(tf!(
+                    "无法在此主机的 shell 中原样传入参数 {word}。请将命令写成一行。",
+                    word
+                ));
+            }
+        },
         None => {
             let launch = crate::hooks::adjust(&crate::proxy::adjust(&launch), dir);
             launch.typed_line(shell)
@@ -679,7 +705,10 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<bool, S
         std::thread::sleep(Duration::from_millis(100));
         let glance = woke.glance();
         if !glance.alive {
-            return Err(failure(woke, plan));
+            return Came::Failed(failure(woke, plan));
+        }
+        if held() {
+            return Came::Later;
         }
         let prompt = glance.quiet.is_some_and(|quiet| quiet >= PROMPT_QUIET)
             && glance.column.is_some_and(|column| column > 0);
@@ -688,10 +717,11 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<bool, S
         }
     }
     woke.input(format!("{line}\r").into_bytes());
-    match deliver::wait_ready(woke, Some(&plan.program), Instant::now()) {
-        deliver::Up::Ready => Ok(true),
-        deliver::Up::Busy => Ok(false),
-        deliver::Up::Gone => Err(failure(woke, plan)),
+    match deliver::wait_ready(woke, Some(&plan.program), Instant::now(), held) {
+        deliver::Up::Ready => Came::Ready,
+        deliver::Up::Busy => Came::Busy,
+        deliver::Up::Gone => Came::Failed(failure(woke, plan)),
+        deliver::Up::Stopped => Came::Later,
     }
 }
 
