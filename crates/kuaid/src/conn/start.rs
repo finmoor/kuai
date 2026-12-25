@@ -293,7 +293,11 @@ impl Begin {
             Some(boxed) => boxed.launch(&launch, shell)?,
             None => launch,
         };
-        let launch = launch.carrying(&self.text);
+        let mut launch = launch.carrying(&self.text);
+        // 附着图的等程序起来再贴：写进命令的只是一行路径，图没附上
+        if self.program.spec().term.attach && crate::native::pictured(&self.text) {
+            launch.prompt = PromptVia::Paste;
+        }
         let held = launch.prompt_via(shell) == PromptVia::Paste && !self.text.trim().is_empty();
         Ok(Ready {
             first: TermLaunch {
@@ -426,7 +430,7 @@ pub(crate) fn chat_open_native(
         }
     };
     let mut env = term_env(shared, conn);
-    env.extend(fr_core::task::prompt_env(&begin.text));
+    env.extend(fr_core::task::prompt_env(&ready.command, &begin.text));
     env.extend(ready.env.iter().cloned());
     let cwd = begin.cwd.clone();
     let picks = Picks {
@@ -446,6 +450,59 @@ pub(crate) fn chat_open_native(
         poised.expected(shared),
     );
     let session = opened.inspect_err(|_| undo())?;
+    let id = session.id.clone();
+    poised.go(shared, session);
+    Ok(id)
+}
+
+/// 接着聊的程序没有 agent 实现（agy），开不成对话：开一个没有客户端接着的终端运行 `open` 的命令（已经带着会话
+/// 号）。`named`：原来那条命令，会话照对得上它的预设起名、画图标。回终端的编号。
+pub(crate) fn term_open_native(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    open: Open,
+    named: &str,
+    made: Option<fr_core::worktree::Made>,
+) -> Result<String> {
+    let begin = Begin {
+        program: open.agent,
+        how: How::Line {
+            launch: Launch {
+                command: open.command.clone(),
+                prompt: PromptVia::Paste,
+                prompt_flag: String::new(),
+                exits: false,
+            },
+            start: open.command.clone(),
+        },
+        runner: fr_core::runners::chosen(open.runner.as_ref(), None),
+        cwd: open.cwd.clone(),
+        shell: open.shell.clone(),
+        text: String::new(),
+    };
+    let ready = begin.ready(&shared.native, None)?;
+    let presets = fr_core::preset::resolved("", &shared.workspaces.get());
+    let preset = presets.iter().find(|preset| preset.run() == named);
+    let start = SessionStart {
+        command: open.command.clone(),
+        chat: false,
+        runner: ready.boxed.as_ref().map(|boxed| boxed.picked.clone()),
+        ..preset.map_or_else(|| SessionStart::command(named), SessionStart::of)
+    };
+    let mut env = term_env(shared, conn);
+    env.extend(ready.env.iter().cloned());
+    let mut poised = Poised::new(begin, Picks::default(), ready, None);
+    poised.bare = true;
+    let session = (shared.terms).open_detached_made(
+        &open.key,
+        &open.cwd,
+        Size::new(120, 32),
+        env,
+        open.shell,
+        Some(start),
+        made,
+        None,
+    )?;
     let id = session.id.clone();
     poised.go(shared, session);
     Ok(id)

@@ -688,13 +688,19 @@ pub enum Body {
     /// 提示：换了模型、压缩了对话
     Notice {
         text: String,
+        /// 英文写法，见 [`Body::said`]
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        text_en: String,
         #[serde(default, skip_serializing_if = "is_false")]
         warn: bool,
     },
     /// 出错
     Error {
-        /// 程序的原话
+        /// 程序的原话；程序没说的，是 agent 实现写的一句
         text: String,
+        /// 英文写法，见 [`Body::said`]
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        text_en: String,
         /// 归了类的原因；认不出的、旧的 kuaid 记的是 [`Fail::Other`]（照原话显示）
         #[serde(default, skip_serializing_if = "Fail::is_other")]
         fail: Fail,
@@ -723,14 +729,46 @@ pub enum Body {
 
 impl Default for Body {
     fn default() -> Self {
-        Body::Notice {
-            text: String::new(),
-            warn: false,
-        }
+        Body::notice("", false)
     }
 }
 
 impl Body {
+    /// 一句提示，照程序的原话。
+    pub fn notice(text: impl Into<String>, warn: bool) -> Body {
+        Body::Notice {
+            text: text.into(),
+            text_en: String::new(),
+            warn,
+        }
+    }
+
+    /// Kuai 自己写的一句提示：`say` 照界面语言写，两种语言各写一遍，由各端照自己的取。
+    pub fn note(say: impl Fn() -> String, warn: bool) -> Body {
+        use crate::i18n::{Lang, scoped};
+        let written = |lang| {
+            let _lang = scoped(Some(lang));
+            say()
+        };
+        Body::Notice {
+            text: written(Lang::Zh),
+            text_en: written(Lang::En),
+            warn,
+        }
+    }
+
+    /// 提示、出错写着什么，照界面语言：agent 实现自己写的一句带着英文写法，程序的原话没有，哪种语言都照它。
+    /// 别的是空的。
+    pub fn said(&self) -> &str {
+        let (Body::Notice { text, text_en, .. } | Body::Error { text, text_en, .. }) = self else {
+            return "";
+        };
+        match crate::i18n::lang() {
+            crate::i18n::Lang::En if !text_en.is_empty() => text_en,
+            _ => text,
+        }
+    }
+
     /// 没归类的出错（照原话显示）。
     pub fn error(text: impl Into<String>) -> Body {
         Body::failure(text, Fail::Other)
@@ -740,6 +778,7 @@ impl Body {
     pub fn failure(text: impl Into<String>, fail: Fail) -> Body {
         Body::Error {
             text: text.into(),
+            text_en: String::new(),
             fail,
             retries: 0,
             limit: String::new(),
@@ -1031,6 +1070,12 @@ pub struct Snapshot {
     pub now: u64,
 }
 
+/// 两句话的字一样，空白不算。
+pub fn same_words(a: &str, b: &str) -> bool {
+    let chars = |text| str::split_whitespace(text).flat_map(str::chars);
+    chars(a).eq(chars(b))
+}
+
 /// 一个会话的状态。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
@@ -1045,13 +1090,10 @@ pub struct State {
 impl State {
     /// 刚发出去的 `text` 是不是已经在会话里、排上了队。空白不算：程序收下时会改行尾的空格、制表符。
     pub fn has_said(&self, text: &str) -> bool {
-        let same = |said: &str| {
-            let (said, text) = (said.split_whitespace(), text.split_whitespace());
-            said.flat_map(str::chars).eq(text.flat_map(str::chars))
-        };
+        let said = |own: &str| same_words(own, text);
         (self.items.iter().rev().take(8))
-            .any(|item| matches!(&item.body, Body::User { text, .. } if same(text)))
-            || (self.info.queued.iter()).any(|queued| same(&queued.text))
+            .any(|item| matches!(&item.body, Body::User { text, .. } if said(text)))
+            || (self.info.queued.iter()).any(|queued| said(&queued.text))
     }
 
     /// 照着一件事改。改了的是哪一条（换了、接了字），整份、信息这些是 `None`。
@@ -1507,6 +1549,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn 自己写的提示两种语言各一句_原话不分语言() {
+        use crate::i18n::{Lang, scoped, tr};
+        let own = Body::note(|| tr("对话已压缩").into(), false);
+        let theirs = Body::notice("rate limited", true);
+        let wrote = Body::Error {
+            text: "登录已过期".into(),
+            text_en: "Signed out".into(),
+            fail: Fail::Auth,
+            retries: 0,
+            limit: String::new(),
+            resets: None,
+        };
+        for (lang, note, error) in [
+            (Lang::Zh, "对话已压缩", "登录已过期"),
+            (Lang::En, "Conversation compacted", "Signed out"),
+        ] {
+            let _lang = scoped(Some(lang));
+            assert_eq!((own.said(), wrote.said()), (note, error));
+            assert_eq!(theirs.said(), "rate limited");
+        }
+        assert_eq!(
+            Body::User {
+                text: "看看".into(),
+                images: vec![]
+            }
+            .said(),
+            ""
+        );
+    }
+
+    #[test]
     fn 文件路径接在话后面() {
         assert_eq!(with_paths("看看", &[]), "看看");
         assert_eq!(with_paths("看看 ", &["/a.log".into()]), "看看\n\n/a.log");
@@ -1661,6 +1734,7 @@ mod tests {
         assert_eq!(old.body, Body::error("boom"));
         let limit = Body::Error {
             text: "limit".into(),
+            text_en: String::new(),
             fail: Fail::Limit,
             retries: 0,
             limit: "5h".into(),

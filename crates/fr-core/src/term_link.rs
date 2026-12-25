@@ -236,6 +236,24 @@ pub fn percent_decode(rest: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// 主机上的一个文件写成 `file://` 网址。
+pub fn file_url(path: &str) -> String {
+    let path = crate::dir::forward_slashes(path);
+    let mut url = String::from(match (path.starts_with("//"), path.starts_with('/')) {
+        // 共享目录：`//主机/目录`
+        (true, _) => "file:",
+        (_, true) => "file://",
+        _ => "file:///",
+    });
+    for byte in path.bytes() {
+        match byte.is_ascii_alphanumeric() || b"/:-_.~".contains(&byte) {
+            true => url.push(byte as char),
+            false => url.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    url
+}
+
 /// 路径里能有的字：空白、引号、括号、逗号这些常拿来把路径括起来、隔开的不算（带空格的路径认不了）；
 /// 中文、全角标点里只有标点、制表线不算，`docs/架构.md` 这样的照样认。终端那边接程序折开的路径时
 /// 也按它找一段的头尾。
@@ -726,6 +744,20 @@ pub fn loopback(url: &str) -> Option<(u16, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 路径写成文件的网址_能换回来() {
+        let shared = r"\\nas\share\a.png";
+        assert_eq!(file_url(shared), "file://nas/share/a.png");
+        for (path, url) in [
+            (r"C:\a b\图#1.png", "file:///C:/a%20b/%E5%9B%BE%231.png"),
+            ("/home/me/a?b.png", "file:///home/me/a%3Fb.png"),
+        ] {
+            assert_eq!(file_url(path), url);
+            let back = file_url_path(url.strip_prefix("file://").unwrap());
+            assert_eq!(back, crate::dir::forward_slashes(path));
+        }
+    }
 
     /// 鼠标在 `needle` 的第一个字上时认出来的链接：链接那几个字、链接指向哪。
     fn at(text: &str, needle: &str) -> Option<(String, Target)> {

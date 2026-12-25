@@ -11,6 +11,7 @@
 //!   预设、程序用着的配置目录，带上会话号；Claude Code 带上原来的权限模式），程序就绪后换上去，再交出
 //!   输入的字。
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,7 +24,7 @@ use fr_core::program::Program;
 
 use crate::archive::{Recovered, agent_of};
 use crate::conn::Shared;
-use crate::deliver;
+use crate::deliver::{self, Look};
 use crate::homes::Used;
 use crate::term::{Plan, Procs, Session, Size, Sleep, Snapshot};
 
@@ -33,6 +34,15 @@ const FAILURE_ROWS: usize = 100;
 const PROMPT_WAIT: Duration = Duration::from_secs(8);
 /// 屏幕这么久没变、光标不在行首，算提示符出来了
 const PROMPT_QUIET: Duration = Duration::from_millis(300);
+/// 屏幕这么久没变，看程序是不是停在要人答的框上
+const BOX_QUIET: Duration = Duration::from_secs(1);
+/// 换上去时程序还没就绪的，输入的字最多留这么久（同新建对话的第一句话）
+const ANSWER_WAIT: Duration = Duration::from_secs(600);
+/// 人答完以后屏幕静了这么久，或一直是输入框这么久，再交
+const FREE_QUIET: Duration = Duration::from_secs(3);
+const FREE_STEADY: Duration = Duration::from_secs(8);
+/// 插件这么久还认不出画面，字放进去、不按回车
+const UNSEEN_WAIT: Duration = Duration::from_secs(10);
 
 /// 常驻进程启动时：休眠的终端存在哪、点「继续」时恢复；读回存着的。
 pub fn start(shared: &Arc<Shared>) {
@@ -311,20 +321,11 @@ fn runs(session: &Session, procs: &Procs, program: &str) -> bool {
     (session.running(procs).iter()).any(|name| agent_of(name).is_some_and(|p| p.bin() == program))
 }
 
-/// 终端里跑着 AI 程序的后台服务（`opencode serve --service`，见 [`fr_core::program::Server`]）：第一个用到
-/// 它的拉起、挂在那个终端下面，别的共用。休眠结束整个终端，会连它一起结束。
+/// 终端里跑着 AI 程序的后台服务（`opencode serve --service`、`agy server run`）：第一个用到它的拉起、挂在
+/// 那个终端下面，别的共用。休眠结束整个终端，会连它一起结束。
 fn hosts_service(procs: &Procs, shell: u32) -> bool {
     (crate::term::descendants(procs, shell).into_iter())
-        .any(|pid| is_service(&crate::term::process_args(pid)))
-}
-
-/// 命令行 `args` 是 AI 程序的后台服务。
-fn is_service(args: &[String]) -> bool {
-    let program = (args.first())
-        .map(|exe| exe.rsplit(['\\', '/']).next().unwrap_or(exe))
-        .and_then(agent_of);
-    let service = program.and_then(|program| program.spec().term.server.as_ref());
-    service.is_some_and(|server| args.iter().skip(1).any(|arg| arg == server.service))
+        .any(|pid| crate::term::is_service(procs, pid))
 }
 
 /// 终端的程序结束时（[`crate::archive::Archive::ended`]，`code` 是退出码）：终端是被结束的（电脑重启、
@@ -573,8 +574,8 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
             ));
         }
     }
-    // 恢复完以前留着：升级交接等它
-    let (woke, _waking) = match shared.terms.wake_begin(dormant, env) {
+    // 换上去以前留着：升级交接等它
+    let (woke, waking) = match shared.terms.wake_begin(dormant, env) {
         Ok(begun) => begun,
         Err(_) if shared.terms.opens_held() => return shared.terms.wake_later(dormant, None),
         Err(err) => {
@@ -600,14 +601,22 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
                 return;
             }
             crate::daemon::log(&format!("已恢复终端 {}（{}）", dormant.id, plan.program));
-            // 输入的字原样交出去；只按了回车的不交（回车只是叫醒它）。程序没就绪（等到最后还在忙、在等人
-            // 确认）、交之前又不在输入框了的不交：字会落进确认框、退出后的 shell 里
+            drop(waking);
+            // 输入的字原样交出去；只按了回车的不交（回车只是叫醒它）。不在输入框了的不交：字会落进确认框、
+            // 退出后的 shell 里
             let (text, enter) = asleep.take_typed();
             if text.is_empty() {
                 return;
             }
-            let program = Some(plan.program.as_str());
-            if !ready || !deliver::deliver(&woke, program, &text, enter, deliver::Via::Typed) {
+            let press = match ready {
+                true => Some(true),
+                false => free(shared, &woke, &plan.program),
+            };
+            let hand = |press: bool| {
+                let (program, enter) = (Some(plan.program.as_str()), enter && press);
+                deliver::deliver(&woke, program, &text, enter, deliver::Via::Typed)
+            };
+            if !press.is_some_and(hand) {
                 crate::daemon::log(&format!(
                     "终端 {} 恢复后程序未就绪，输入的字没有交出",
                     dormant.id
@@ -619,6 +628,40 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
             shared.terms.wake_failed(dormant, Some(&woke), why);
         }
     }
+}
+
+/// 换上去时程序还没就绪（要登录、在问什么、还在干活）：等人答完、它停在输入框上，好把休眠时输入的字交给它。返回按不按
+/// 回车：插件认不出这一屏的不按，免得替人选了框里的默认项。人答完又自己打了字的、程序退出了的、要换成新程序了的不交。
+fn free(shared: &Shared, woke: &Session, program: &str) -> Option<bool> {
+    let sees = Program::by_bin(program).is_some_and(|program| shared.native.sees(program));
+    let start = Instant::now();
+    let (mut asked, mut keys, mut since) = (true, 0, start);
+    while start.elapsed() < ANSWER_WAIT {
+        std::thread::sleep(Duration::from_millis(200));
+        let running = deliver::runs(woke, &Procs::take(), Some(program));
+        if shared.terms.opens_held() || !running {
+            return None;
+        }
+        let asks = deliver::asks(woke);
+        // 答的时候按的键，连同让框消失的那一下，不算自己打字
+        if asks || std::mem::replace(&mut asked, asks) {
+            (keys, since) = (woke.keystrokes(), Instant::now());
+        } else if woke.keystrokes() != keys {
+            return None;
+        } else if deliver::busy(woke) {
+            since = Instant::now();
+        }
+        asked = asks;
+        let quiet = (woke.glance().quiet).is_some_and(|quiet| quiet >= FREE_QUIET);
+        let steady = since.elapsed();
+        match woke.posing() {
+            None if sees && steady >= UNSEEN_WAIT => return Some(false),
+            None if sees => {}
+            _ if steady >= FREE_STEADY || steady >= FREE_QUIET && quiet => return Some(true),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// 原来在运行环境里的，恢复的命令重新请插件包一次；不在的是 None。
@@ -649,7 +692,7 @@ fn box_again(
 /// 恢复得怎样了。
 enum Came {
     Ready,
-    /// 等到最后程序还在忙、在等人确认：照样换上去（让人看到），但不算就绪
+    /// 停在要人答的框上、等到最后还在忙、插件认不出这一屏：换上去让人看到，不算就绪
     Busy,
     /// 没接上，原因（程序在屏幕上写的）
     Failed(String),
@@ -717,11 +760,33 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Came {
         }
     }
     woke.input(format!("{line}\r").into_bytes());
-    match deliver::wait_ready(woke, Some(&plan.program), Instant::now(), held) {
+    // 停在要人答的框上（要登录、问信不信任目录、恢复前问要不要压缩）的不等到最后，停在输入框上的也不等满。画面由插件认的
+    // 问它，屏幕变过才再问；程序自己说在等人的不用等屏幕静下来
+    let program = Program::by_bin(&plan.program);
+    let (moved, known) = (Cell::new(true), Cell::new(None));
+    let look = || {
+        let quiet = (woke.glance().quiet).is_some_and(|quiet| quiet >= BOX_QUIET);
+        if !quiet {
+            moved.set(true);
+        } else if moved.replace(false) {
+            known.set(program.and_then(|program| shared.native.peek(woke, program)));
+        }
+        let told = woke.hook_state() == Some(HookState::Asking);
+        if held() || told || quiet && deliver::asks(woke) {
+            return Look::Stop;
+        }
+        match quiet && known.get() == Some(true) && woke.posing() == Some(false) {
+            true => Look::Input,
+            false => Look::Wait,
+        }
+    };
+    match deliver::wait_ready(woke, Some(&plan.program), Instant::now(), look) {
+        deliver::Up::Ready if known.get() == Some(false) => Came::Busy,
         deliver::Up::Ready => Came::Ready,
         deliver::Up::Busy => Came::Busy,
         deliver::Up::Gone => Came::Failed(failure(woke, plan)),
-        deliver::Up::Stopped => Came::Later,
+        deliver::Up::Stopped if held() => Came::Later,
+        deliver::Up::Stopped => Came::Busy,
     }
 }
 
@@ -880,17 +945,5 @@ mod tests {
         assert!(!killed(Some(0)));
         assert!(!killed(Some(1)));
         assert_eq!(killed(Some(0x4001_0004_u32 as i32)), cfg!(windows));
-    }
-
-    #[test]
-    fn 认出_opencode_的后台服务() {
-        let args = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
-        assert!(is_service(&args(
-            r"C:\nvm\node_modules\@opencode\cli\bin\opencode.exe serve --service"
-        )));
-        assert!(is_service(&args("/usr/bin/opencode serve --port 4096")));
-        assert!(!is_service(&args(r"C:\bin\opencode.exe C:\w\repo")));
-        assert!(!is_service(&args("codex serve")));
-        assert!(!is_service(&[]));
     }
 }

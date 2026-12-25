@@ -4962,6 +4962,7 @@ dependencies = [
  "clap_mangen",
  "des",
  "encoding_rs",
+ "flate2",
  "fr-core",
  "fr-plugin",
  "getrandom 0.3.4",

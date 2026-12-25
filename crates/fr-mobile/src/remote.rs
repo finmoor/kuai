@@ -490,7 +490,10 @@ fn kept(conn: &Connection, id: &str) -> (Stored, bool) {
     match runtime().block_on(conn.ssh_kept()) {
         Ok(mut kept) => (
             Stored {
-                fields: kept.fields.remove(id).unwrap_or_default(),
+                // SSH 主机自己的那格是空的
+                fields: (kept.fields.remove(id).unwrap_or_default().into_iter())
+                    .chain(kept.items.contains(&id.to_string()).then(String::new))
+                    .collect(),
                 refs: kept.refs.remove(id).unwrap_or_default(),
             },
             kept.items.iter().any(|one| one == id),
@@ -568,6 +571,17 @@ impl Core {
             })
             .flatten()
             .ok_or_else(|| said(tr("未找到此连接方式").to_string()))
+    }
+
+    /// 主机 `id` 存着的密码、口令原文（插件连的主机的那一格 `field`）：点了「显示」「复制」才读。
+    pub fn ssh_secret_show(
+        &self,
+        host: String,
+        id: String,
+        field: String,
+    ) -> Result<String, CoreError> {
+        let conn = self.live(&host)?;
+        Ok(runtime().block_on(conn.ssh_secret_show(&id, &field))?)
     }
 
     /// 存一台主机。`base` 是打开表单时的样子：只存改过的几样。

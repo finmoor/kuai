@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use fr_channel::{Channel, Connection};
 use fr_chat::chat::{ChatEvent, ChatView};
+use fr_chat::cover::Cover;
 use fr_core::i18n::{tr, trc};
 use fr_core::program::Program;
 use fr_core::schedule::{Schedule, Wall};
@@ -99,6 +100,8 @@ pub enum TaskPageEvent {
 struct RunPeek {
     id: TermId,
     view: Entity<TerminalView>,
+    /// 接着聊的会话休眠了：盖在画面上的对话（见 [`TaskPage::sync_cover`]）
+    cover: Option<Cover>,
     /// 终端里按住 Ctrl 单击了仓库里的文件
     _events: Subscription,
 }
@@ -226,10 +229,13 @@ pub(crate) fn run_state(run: &Run, machine: &str, live: bool, board: &TermBoard)
                 seen: row.seen,
             })
     });
-    let chat = own_chat(run, machine)
-        .and_then(|id| board.row(&id))
-        .and_then(|row| row.talk.map(|brief| brief.status));
-    fr_core::tasks::run_state(run, look, chat, live)
+    fr_core::tasks::run_state(run, look, chat_status(run, machine, board), live)
+}
+
+/// 这次运行接着聊的会话怎么样；没有、不在会话列表里是 None。
+fn chat_status(run: &Run, machine: &str, board: &TermBoard) -> Option<fr_core::agent::Status> {
+    let row = board.row(&own_chat(run, machine)?)?;
+    fr_core::session_state::chat_status(row.talk.as_ref(), row.hook)
 }
 
 /// 这次运行接着聊的对话会话（[`Run::own_chat`]）在主机 `machine` 上的编号。
@@ -458,7 +464,13 @@ impl TaskPage {
         let on = |_: &()| self.visible && self.open_run.is_some() && self.on_core();
         Some(()).filter(on)?;
         let chat = self.chat.as_ref().map(|chat| &chat.view);
-        chat.or(self.talk.as_ref().map(|talk| &talk.view)).cloned()
+        let chat = chat.or(self.talk.as_ref().map(|talk| &talk.view));
+        chat.or(self.covered()).cloned()
+    }
+
+    /// 盖在接着聊的会话画面上的对话（见 [`Self::sync_cover`]）。
+    fn covered(&self) -> Option<&Entity<ChatView>> {
+        Some(self.peek.as_ref()?.cover.as_ref()?.view())
     }
 
     /// Ctrl+F：在显示着的对话里找。
@@ -542,7 +554,8 @@ impl TaskPage {
 
     /// 焦点在存下的对话里（查找条）。
     fn in_talk(&self, window: &Window, cx: &App) -> bool {
-        (self.talk.as_ref()).is_some_and(|talk| talk.view.read(cx).contains_focus(window, cx))
+        let talk = self.talk.as_ref().map(|talk| &talk.view);
+        (talk.or(self.covered())).is_some_and(|view| view.read(cx).contains_focus(window, cx))
     }
 
     /// 告诉 [`TermBoard`] 正显示着哪个会话：打开着的那次运行的终端、接着聊的对话（这一页显示着时）。
@@ -665,7 +678,8 @@ impl TaskPage {
                 && view.conn().is_none_or(|old| Arc::ptr_eq(&old, &conn))
         });
         if current {
-            return;
+            self.sync_cover(&machine, &task, &run, window, cx);
+            return self.find_opened(window, cx);
         }
         let same = self.peek.as_ref().is_some_and(|peek| peek.id == id);
         let view = cx.new(|cx| TerminalView::watch(&conn, &id, cols, rows, window, cx));
@@ -688,18 +702,80 @@ impl TaskPage {
                 false => self.focus.focus(window, cx),
             }
         }
+        if !typing && self.in_talk(window, cx) {
+            self.focus.focus(window, cx);
+        }
         self.peek = Some(RunPeek {
             id,
             view,
+            cover: None,
             _events: events,
         });
+        self.sync_cover(&machine, &task, &run, window, cx);
+        self.find_opened(window, cx);
     }
 
-    /// 接着聊的对话改看终端（[`Self::chat_raw`]）、它还在会话列表里：那个会话。
+    /// 接着聊的会话显示成终端：改看终端的（[`Self::chat_raw`]）、没连着对话的（不能开成对话的、休眠了的，见
+    /// [`Self::sync_cover`]）。它还在会话列表里时回它。
     fn raw_chat(&self, run: &Run, machine: &str, cx: &App) -> Option<TermId> {
-        let id = self.chat_raw.clone().filter(|_| run.ended.is_some())?;
-        let own = own_chat(run, machine).as_ref() == Some(&id);
-        (own && self.board.read(cx).row(&id).is_some()).then_some(id)
+        let id = own_chat(run, machine).filter(|_| run.ended.is_some())?;
+        let row = self.board.read(cx).row(&id)?;
+        (row.talk.is_none() || self.chat_raw.as_ref() == Some(&id)).then_some(id)
+    }
+
+    /// 接着聊的会话休眠了：画面上盖上程序自己存的对话（点过「切换到终端」的不盖；全屏的程序只剩最后一屏，也
+    /// 盖）。恢复了揭掉。
+    fn sync_cover(
+        &mut self,
+        machine: &str,
+        task: &TaskDef,
+        run: &Run,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(peek) = self.peek.as_mut() else {
+            return;
+        };
+        let (own, raw) = (own_chat(run, machine), self.chat_raw.as_ref());
+        let chat = |id: &TermId| own.as_ref() == Some(id) && raw != Some(id);
+        let view = peek.view.read(cx);
+        let want = view.asleep_transcript(chat, cx).zip(view.conn());
+        let want = want.map(|((id, agent, at), conn)| ((id, at), agent, conn));
+        let key = want.as_ref().map(|(key, ..)| key);
+        if peek
+            .cover
+            .as_ref()
+            .is_some_and(|cover| key.is_some_and(|key| cover.covers(key, &peek.view)))
+        {
+            return;
+        }
+        if let Some(cover) = peek.cover.take() {
+            if cover.view().read(cx).contains_focus(window, cx) {
+                peek.view.focus_handle(cx).focus(window, cx);
+            }
+            cover.lift(cx);
+        }
+        let Some((key, agent, conn)) = want else {
+            return;
+        };
+        let owner = peek.view.clone();
+        let entry = self.run_entry(machine, task, run, cx);
+        // 没选仓库的：对话里的路径不认（文件页是按仓库打开的）
+        let place = (!task.in_task_dir()).then(|| entry.clone());
+        let heard = move |event: &ChatEvent, cx: &mut Context<Self>| {
+            if let (Some(entry), ChatEvent::OpenFile { path, at, dir }) = (&place, event) {
+                cx.emit(TaskPageEvent::OpenFile {
+                    entry: entry.clone(),
+                    path: path.clone(),
+                    at: *at,
+                    dir: *dir,
+                });
+            }
+        };
+        let cover = Cover::new(conn, key, agent, entry, owner, heard, window, cx);
+        if let Some(peek) = self.peek.as_mut() {
+            peek.cover = Some(cover);
+        }
     }
 
     /// 从「搜索对话」来的、那次运行的终端 `term` 连着对话：显示成对话的那个会话。

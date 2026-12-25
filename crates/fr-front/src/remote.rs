@@ -93,13 +93,30 @@ pub struct RemoteRow {
     pub name: String,
     pub value: String,
     pub from: String,
+    /// 存着的密码、口令：要看、要复制时读哪一格（`ssh.secret.show` 的 `field`，SSH 主机的是空的），`value` 是
+    /// [`HIDDEN`]。别的是 None
+    pub secret: Option<String>,
 }
+
+impl RemoteRow {
+    pub fn new(name: &str, value: String, from: String) -> RemoteRow {
+        RemoteRow {
+            name: name.to_string(),
+            value,
+            from,
+            secret: None,
+        }
+    }
+}
+
+/// 密码没点「显示」时写的
+pub const HIDDEN: &str = "••••••••";
 
 /// 主机存着的密码类（`ssh.secret.list` 的 `fields`、`refs`）：只知道存着哪几样，写成引用的知道取自哪里。
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Stored {
-    /// 存着的那几格
+    /// 存着的那几格（SSH 的是空的）
     pub fields: Vec<String>,
     /// 写成引用的：字段（SSH 的是空的）→ 引用
     pub refs: BTreeMap<String, SecretRef>,
@@ -620,21 +637,41 @@ pub fn rows(machine: &str, host: &Host, stored: &Stored) -> Vec<RemoteRow> {
     let Some(connect) = &host.connect else {
         return Vec::new();
     };
-    let row = |name: &str, value: String| RemoteRow {
-        name: name.to_string(),
-        value,
-        from: String::new(),
-    };
+    let row = |name: &str, value: String| RemoteRow::new(name, value, String::new());
     let Some(offer) = offer(machine, &connect.kind()) else {
         return vec![row(tr("主机地址"), connect.address.clone())];
     };
     let mut rows = vec![row(trc("字段", "连接方式"), offer.shown().to_string())];
     for field in &offer.fields {
-        if let Some(value) = field_text(machine, field, &connect.values, stored) {
+        if field.kind == Kind::Secret {
+            rows.extend(secret_row(machine, field.shown(), &field.id, stored));
+        } else if let Some(value) = field_text(machine, field, &connect.values, stored) {
             rows.push(row(field.shown(), value));
         }
     }
     rows
+}
+
+/// SSH 主机存着的密码（用密钥登录的是口令）一行，见 [`secret_row`]。
+pub fn login_row(machine: &str, host: &Host, stored: &Stored) -> Option<RemoteRow> {
+    let name = match host.password_auth {
+        true => tr("密码"),
+        false => tr("私钥口令"),
+    };
+    secret_row(machine, name, "", stored)
+}
+
+/// 存着的密码、口令一行（`field` 是哪一格，SSH 主机的是空的）：点「显示」再读；写成引用的写取自哪里。没存没有。
+pub fn secret_row(machine: &str, name: &str, field: &str, stored: &Stored) -> Option<RemoteRow> {
+    if let Some(one) = stored.refs.get(field) {
+        let from = crate::form::source_name(machine, &one.from);
+        let said = tf!("取自 {from}：{name}", from, name = one.name.as_str());
+        return Some(RemoteRow::new(name, said, String::new()));
+    }
+    (stored.fields.iter().any(|one| one == field)).then(|| RemoteRow {
+        secret: Some(field.to_string()),
+        ..RemoteRow::new(name, HIDDEN.to_string(), String::new())
+    })
 }
 
 /// 一格写成一句；没填的、照默认的「高级选项」、关着的开关没有。

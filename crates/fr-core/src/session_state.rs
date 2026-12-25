@@ -216,6 +216,19 @@ pub fn reported(talk: Option<&crate::agent::Brief>, hook: Option<HookState>) -> 
     })
 }
 
+/// 定时任务的运行名下接着聊的会话（[`crate::tasks::Run::own_chat`]）怎么样：连着对话的照对话，开成终端的
+/// 照程序自己报的。
+pub fn chat_status(talk: Option<&crate::agent::Brief>, hook: Option<HookState>) -> Option<Status> {
+    if let Some(brief) = talk {
+        return Some(brief.status);
+    }
+    Some(match hook? {
+        HookState::Asking => Status::Waiting,
+        HookState::Working => Status::Running,
+        HookState::Ready | HookState::Done => Status::Idle,
+    })
+}
+
 /// 会话在做什么，和有没有人看过无关：交给订阅的插件（[`crate::notice::SESSION`]）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -333,7 +346,9 @@ pub fn words(look: &Look) -> String {
 mod tests {
     use std::time::Duration;
 
-    use super::{Kind, Program, TermState, chat_state, hook_state, kind_of, reported, state_of};
+    use super::{
+        Kind, Program, TermState, chat_state, chat_status, hook_state, kind_of, reported, state_of,
+    };
     use crate::moment::Moment;
     use crate::protocol::SessionStart;
 
@@ -358,6 +373,30 @@ mod tests {
         ] {
             assert_eq!(reported(Some(&talk(status, blank)), hook), Some(wanted));
         }
+    }
+
+    #[test]
+    fn 接着聊的会话_连着对话的照对话_别的照程序自己报的() {
+        use crate::agent::{Brief, Status};
+        use crate::protocol::HookState;
+        let talk = Brief {
+            status: Status::Waiting,
+            ..Brief::default()
+        };
+        assert_eq!(
+            chat_status(Some(&talk), Some(HookState::Done)),
+            Some(Status::Waiting)
+        );
+        for (hook, wanted) in [
+            (HookState::Ready, Status::Idle),
+            (HookState::Working, Status::Running),
+            (HookState::Asking, Status::Waiting),
+            (HookState::Done, Status::Idle),
+        ] {
+            assert_eq!(chat_status(None, Some(hook)), Some(wanted));
+        }
+        // 什么都不报的说不出
+        assert_eq!(chat_status(None, None), None);
     }
 
     #[test]

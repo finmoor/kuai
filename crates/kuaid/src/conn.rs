@@ -70,7 +70,7 @@ use requests::{
 };
 
 use start::handoff_text;
-pub(crate) use start::{ChatMore, chat_open_native};
+pub(crate) use start::{ChatMore, chat_open_native, term_open_native};
 
 /// 密码请求最多等用户这么久
 const ASK_TIMEOUT: Duration = Duration::from_secs(600);

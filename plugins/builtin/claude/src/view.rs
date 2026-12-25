@@ -202,13 +202,14 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
             view.can_send = true;
             // 输入框顶上的线以上：对话、转圈的那一行、用户装的 mod 画的行（各人不同，一直在变）。
             // 判断只依据输入框和它底下的状态行
-            let top = (0..end.saturating_sub(1))
-                .rev()
-                .find(|&at| rule(&rows[at].text) && rows[at + 1].text.starts_with(['❯', '!']));
-            if let Some(top) = top {
+            if let Some(top) = term_text::claude_input_top(&rows) {
                 above(&mut view, top);
             }
             view.draft = draft(text);
+            // 框放不下：只看得见一截
+            if view.draft.state == DraftState::Text && term_text::claude_input_clipped(&rows) {
+                view.draft.state = DraftState::Partial;
+            }
             view.busy = match spinner.is_some() || interruptible {
                 true => Tri::Yes,
                 false => Tri::No,
@@ -1267,7 +1268,7 @@ fn draft(text: String) -> Draft {
             ..Draft::default()
         };
     }
-    let (text, images) = crate::records::strip_images(&text);
+    let (text, images) = term_text::strip_images(&text);
     if let Some(at) = text.find("[Pasted text #") {
         let lines = text[at..]
             .split_once('+')
@@ -1279,6 +1280,7 @@ fn draft(text: String) -> Draft {
             state: DraftState::Folded,
             text,
             lines,
+            chars: None,
             images,
         };
     }
@@ -1286,6 +1288,7 @@ fn draft(text: String) -> Draft {
         state: DraftState::Text,
         text,
         lines: None,
+        chars: None,
         images,
     }
 }

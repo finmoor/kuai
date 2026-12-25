@@ -412,6 +412,8 @@ struct Fake {
     /// 屏幕上的对话（一行一项）
     log: Vec<String>,
     draft: Vec<String>,
+    /// 附过的图，第几张就是记号里的几
+    pictures: Vec<PathBuf>,
     /// 粘贴的分几次读到：收全以前先攒着
     held: Vec<u8>,
     queued: Vec<String>,
@@ -538,19 +540,22 @@ impl Fake {
             (args.iter().position(|arg| arg == "--session-id")).and_then(|at| args.get(at + 1));
         let settings = std::fs::read_to_string(dir.join("settings.json")).ok();
         let settings = settings.and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        // 一起来就停在一个要人答的框上
+        let overlay = (dir.join("boxed").exists()).then_some(Overlay::Model(0));
         Fake {
             dir,
             cwd,
             session: resume.or(given).cloned().unwrap_or_else(|| uuid(0)),
             log: Vec::new(),
             draft: Vec::new(),
+            pictures: Vec::new(),
             held: Vec::new(),
             queued: Vec::new(),
             working: None,
             asking: None,
             act: None,
             todo: Default::default(),
-            overlay: None,
+            overlay,
             blurred: false,
             model: model.unwrap_or(2),
             effort: effort.unwrap_or(2),
@@ -609,8 +614,9 @@ impl Fake {
     fn start(&mut self, text: String) {
         self.log.push(format!("❯ {}", text.replace('\n', "\n  ")));
         self.log.push(String::new());
+        let (content, ids) = self.content(&text);
         self.record(json!({"type": "user", "permissionMode": MODES[self.mode].1,
-            "message": {"role": "user", "content": text}}));
+            "imagePasteIds": ids, "message": {"role": "user", "content": content}}));
         self.todo = acts(&text);
         if !self.todo.is_empty() {
             self.next(text);
@@ -646,6 +652,38 @@ impl Fake {
             false => self.work,
         };
         self.working = Some((text, Instant::now(), Instant::now() + long));
+    }
+
+    /// 交给模型的：话，附了图的后面跟着图；是哪几张。
+    fn content(&self, text: &str) -> (Value, Vec<usize>) {
+        let ids: Vec<usize> = (1..=self.pictures.len())
+            .filter(|nth| text.contains(&format!("[Image #{nth}]")))
+            .collect();
+        if ids.is_empty() {
+            return (text.into(), ids);
+        }
+        let images = ids.iter().map(|nth| {
+            let bytes = std::fs::read(&self.pictures[nth - 1]).unwrap_or_default();
+            json!({"type": "image", "source": {"type": "base64",
+                "media_type": "image/png", "data": fr_core::b64::encode(&bytes)}})
+        });
+        let parts = std::iter::once(json!({ "type": "text", "text": text })).chain(images);
+        (parts.collect(), ids)
+    }
+
+    /// 单独贴进来的一个图片路径换成附件的记号，和真的一样；别的照原样。配置目录里有 `blind` 时一律照原样。
+    fn pasted(&mut self, text: &str) -> String {
+        let path = PathBuf::from(text.trim());
+        let picture = path.extension().is_some_and(|kind| kind == "png") && path.is_file();
+        if !picture || self.dir.join("blind").exists() {
+            return text.to_string();
+        }
+        self.pictures.push(path);
+        let apart = match self.draft.last() {
+            Some(line) if !line.is_empty() && !line.ends_with(' ') => " ",
+            _ => "",
+        };
+        format!("{apart}[Image #{}]", self.pictures.len())
     }
 
     /// 话里写的下一件事；没有了就答完。
@@ -841,6 +879,7 @@ impl Fake {
             if let Some(after) = rest.strip_prefix("\x1b[200~") {
                 let (pasted, tail) = after.split_once("\x1b[201~").unwrap_or((after, ""));
                 let pasted = pasted.replace("\r\n", "\n").replace('\r', "\n");
+                let pasted = self.pasted(&pasted);
                 let mut lines = pasted.split('\n').map(str::to_string);
                 if self.asking.is_none() {
                     match self.draft.last_mut() {
@@ -1393,4 +1432,87 @@ pub fn run() {
         print!("\x1b[?1049l");
     }
     print!("\x1b[?2004l\x1b[?25h\r\n");
+}
+
+/// `codex fake-burst`：在这个终端里照 Codex 0.179 在 Windows 上的办法读按键。它收不到粘贴的标记，照按键来得快不快
+/// 认粘贴，认作粘贴的，120 毫秒里的回车是换行；短的、没有空格的中文认不出来，回车就发送，Ctrl+回车什么都不做。
+/// Alt+回车总是换行，Ctrl+U 清空，空的框里按 `?` 是看快捷键、不算字。发出去的（两头的空白去掉）一行行写
+/// `发出 <JSON>`，框里的写在最后一行（`框 <JSON>`）；`exit` 退出。
+#[cfg(windows)]
+pub fn burst() {
+    use windows_sys::Win32::System::Console::{
+        ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, GetConsoleMode, GetStdHandle,
+        INPUT_RECORD, KEY_EVENT, LEFT_ALT_PRESSED, LEFT_CTRL_PRESSED, RIGHT_ALT_PRESSED,
+        RIGHT_CTRL_PRESSED, ReadConsoleInputW, STD_INPUT_HANDLE, SetConsoleMode,
+    };
+    const FAST: Duration = Duration::from_millis(8);
+    const WINDOW: Duration = Duration::from_millis(120);
+    let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    let mut mode = 0;
+    unsafe { GetConsoleMode(input, &mut mode) };
+    let raw = mode & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT);
+    unsafe { SetConsoleMode(input, raw) };
+    print!("\x1b[?2004h");
+    let mut units: Vec<u16> = Vec::new();
+    let mut draft = String::new();
+    // 连着快快来的几个字、最后一个什么时候来的；认作粘贴到什么时候
+    let (mut run, mut last) = (String::new(), None::<Instant>);
+    let mut until = None::<Instant>;
+    loop {
+        print!("\r\x1b[2K框 {}", json!(draft));
+        let _ = std::io::stdout().flush();
+        let mut record: INPUT_RECORD = unsafe { std::mem::zeroed() };
+        let mut read = 0;
+        if unsafe { ReadConsoleInputW(input, &mut record, 1, &mut read) } == 0 {
+            return;
+        }
+        let key = unsafe { record.Event.KeyEvent };
+        if u32::from(record.EventType) != KEY_EVENT || key.bKeyDown == 0 {
+            continue;
+        }
+        let now = Instant::now();
+        let held = |bits: u32| key.dwControlKeyState & bits != 0;
+        let ctrl = held(LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED);
+        let alt = held(LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED);
+        let unit = unsafe { key.uChar.UnicodeChar };
+        if key.wVirtualKeyCode == 0x0d {
+            let pasting = until.is_some_and(|until| now <= until);
+            if alt || pasting {
+                draft.push('\n');
+                until = until.map(|_| now + WINDOW);
+            } else if !ctrl {
+                if draft == "exit" {
+                    return;
+                }
+                print!("\r\x1b[2K发出 {}\r\n", json!(draft.trim()));
+                draft.clear();
+            }
+            continue;
+        }
+        if ctrl && unit == 0x15 {
+            draft.clear();
+        }
+        if unit < 0x20 || ctrl || alt {
+            continue;
+        }
+        units.push(unit);
+        let Ok(text) = String::from_utf16(&units) else {
+            continue;
+        };
+        units.clear();
+        if draft.is_empty() && text == "?" {
+            continue;
+        }
+        if last.is_none_or(|last| now.duration_since(last) > FAST) {
+            run.clear();
+        }
+        last = Some(now);
+        run.push_str(&text);
+        draft.push_str(&text);
+        let many = run.chars().count();
+        let looks = run.is_ascii() || run.contains(char::is_whitespace) || many >= 16;
+        if many >= 3 && looks || until.is_some_and(|until| now <= until) {
+            until = Some(now + WINDOW);
+        }
+    }
 }

@@ -603,6 +603,37 @@ fn 要批准的是哪一条_命令比全文_改文件比路径和改的几行_�
         "c1"
     );
     assert_eq!(which(&ask("command", "", "", &["git push origin dev"])), "");
+    // 屏幕上省略了一截的：两头对得上，而且只有一条对得上
+    assert_eq!(which(&ask("command", "", "", &["git pu…"])), "c1");
+    assert_eq!(which(&ask("command", "", "", &["git…", "main"])), "c1");
+    assert_eq!(which(&ask("command", "", "", &["git…dev"])), "");
+    assert_eq!(which(&ask("command", "", "", &["…main"])), "", "没有开头");
+    let twins = [
+        item("c1", command("git push origin main")),
+        item("c2", command("git push origin dev")),
+    ];
+    let cut = ask("command", "", "", &["git push…"]);
+    assert_eq!(subject(&cut, &twins), (String::new(), None), "说不准");
+    // 访问网址：屏幕上没写网址的照提示词认，也只认一条
+    let fetch = |target: &str, detail: &str| Body::Tool {
+        class: ToolClass::Fetch,
+        name: "WebFetch".into(),
+        target: target.into(),
+        detail: detail.into(),
+        input: String::new(),
+        output: String::new(),
+        images: Vec::new(),
+        sub: None,
+    };
+    let pages = [
+        item("w1", fetch("https://a.example/x", "找出价格")),
+        item("w2", fetch("https://b.example/y", "找出价格")),
+        item("w3", fetch("https://c.example/z", "总结")),
+    ];
+    let web = |body: &[&str]| subject(&ask("web", "", "", body), &pages).0;
+    assert_eq!(web(&["https://b.example/y"]), "w2");
+    assert_eq!(web(&["总结"]), "w3");
+    assert_eq!(web(&["找出价格"]), "");
     // 同一个文件改两次的，看画着哪几行
     let second = ask("edit", "", "src/a.rs", &["1  same", "2 +let b = 2;"]);
     assert_eq!(which(&second), "e2");
@@ -1075,6 +1106,8 @@ struct Mock {
     sent: Vec<String>,
     answered: Vec<char>,
     interrupted: u32,
+    /// 干活时按 Esc，头这么多下不停
+    stubborn: u32,
     /// 每画一次变一下，装作用户的 mod 画的那一行
     ticks: u32,
     /// 下一次写进来的过这么久才收（装作电脑忙）
@@ -1325,7 +1358,7 @@ impl Mock {
                     true => &pasted[..cut],
                     false => pasted,
                 };
-                let mut lines = pasted.split('\n').map(str::to_string);
+                let mut lines = pasted.split(['\r', '\n']).map(str::to_string);
                 match self.draft.last_mut() {
                     Some(last) => last.push_str(&lines.next().unwrap()),
                     None => self.draft.push(lines.next().unwrap()),
@@ -1458,7 +1491,8 @@ impl Mock {
                 }
                 '\x1b' if self.busy => {
                     self.interrupted += 1;
-                    self.busy = false;
+                    self.busy = self.stubborn > 0;
+                    self.stubborn = self.stubborn.saturating_sub(1);
                 }
                 '1'..='9' if self.asking => {
                     self.answered.push(key);
@@ -1714,6 +1748,18 @@ fn 发话_打断_回答_照屏幕上的判断往终端里写() {
     let idle = stage.act(&mut program, |talk| talk.interrupt());
     assert!(idle.is_err());
     assert_eq!(program.interrupted, 1);
+    // 按一下没停的再按；怎么按都不停的报错，不当成停了
+    (program.busy, program.stubborn) = (true, 1);
+    stage.show(&mut program);
+    stage.act(&mut program, |talk| talk.interrupt()).unwrap();
+    assert_eq!((program.interrupted, program.busy), (3, false));
+    (program.busy, program.stubborn) = (true, 99);
+    stage.show(&mut program);
+    let going = stage.act(&mut program, |talk| talk.interrupt());
+    assert_eq!(going.unwrap_err().to_string(), "程序未停止，请到终端查看");
+    assert_eq!((program.interrupted, program.busy), (6, true));
+    (program.busy, program.stubborn, program.interrupted) = (false, 0, 1);
+    stage.show(&mut program);
 
     // 终端输入框里有没发的字（三行）：清掉再发，不拼在后面
     program.draft = vec!["敲了一半".into(), "第二行".into(), "第三行".into()];

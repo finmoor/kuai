@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use crate::remote::{self, HostWay, RemoteSource, Stored};
+use crate::remote::{self, HostWay, RemoteRow, RemoteSource, Stored};
 use fr_core::i18n::tr;
 use fr_core::protocol::{Leg, SSH_KEY, SessionKind, TermInfo};
 use fr_core::ssh::Target;
@@ -1017,8 +1017,8 @@ pub struct HostDetail {
     pub way: HostWay,
     /// 哪个来源列出来的（只读）；自己加的是空的
     pub source: String,
-    /// 各行：名称、值、沿用自哪个分组或来源（没有是空的）
-    pub rows: Vec<[String; 3]>,
+    /// 各行；`from` 是沿用自哪个分组或来源
+    pub rows: Vec<RemoteRow>,
     pub route: Option<String>,
     /// 能固定的路径；不能固定的（插件连的、自动列出的）是空的
     pub routes: Vec<RouteChoice>,
@@ -1083,7 +1083,7 @@ impl Board {
             (false, _, _) => tr("默认密钥和 ssh-agent").to_string(),
         };
         let way = remote::host_way(self.machine(), host);
-        let row = |name: &str, value: String, from: String| [name.to_string(), value, from];
+        let row = RemoteRow::new;
         let mut rows = Vec::new();
         if let Some(found) = found {
             let off = found.off.contains(&host.id);
@@ -1092,10 +1092,7 @@ impl Board {
             rows.push(row(tr("状态"), state.to_string(), String::new()));
         }
         match host.connect {
-            Some(_) => rows.extend(
-                (remote::rows(self.machine(), host, stored).into_iter())
-                    .map(|one| [one.name, one.value, one.from]),
-            ),
+            Some(_) => rows.extend(remote::rows(self.machine(), host, stored)),
             None => {
                 // 列出来的：用户名、密钥是来源的设置里填的
                 let given = |given: bool| match given {
@@ -1123,19 +1120,7 @@ impl Board {
                     None => from(GroupField::Key, !host.password_auth && host.key.is_none()),
                 };
                 rows.push(row(tr("登录方式"), auth, of));
-                if let Some(one) = stored.refs.get("") {
-                    let name = tr(if host.password_auth {
-                        "密码"
-                    } else {
-                        "私钥口令"
-                    });
-                    let said = tf!(
-                        "取自 {from}：{name}",
-                        from = crate::form::source_name(self.machine(), &one.from),
-                        name = one.name.as_str()
-                    );
-                    rows.push(row(name, said, String::new()));
-                }
+                rows.extend(remote::login_row(self.machine(), host, stored));
             }
         }
         // 缺插件的不知道能不能经跳板机
@@ -1162,7 +1147,7 @@ impl Board {
             rows.push(row(tr("上次连接"), last, String::new()));
         }
         if let Some(note) = host.note.as_ref().filter(|note| !note.trim().is_empty()) {
-            rows.push([tr("备注").to_string(), note.clone(), String::new()]);
+            rows.push(row(tr("备注"), note.clone(), String::new()));
         }
         let me = self.machine();
         let via = match host.connect {
@@ -2584,16 +2569,45 @@ mod tests {
         };
         let detail = |id: &str| board.ssh_detail(id, "atlas", 0, true, &stored).unwrap();
         let names = |detail: &HostDetail| -> Vec<String> {
-            detail.rows.iter().map(|[name, ..]| name.clone()).collect()
+            detail.rows.iter().map(|row| row.name.clone()).collect()
         };
         let desk = detail("desk");
         assert_eq!(
             names(&desk),
             ["连接方式", "地址", "密码", "分组", "上次连接"]
         );
-        assert_eq!(desk.rows[2][1], "已保存");
+        // 密码点「显示」再读
+        let secret = |row: &RemoteRow| (row.value.clone(), row.secret.clone());
+        let hidden = (remote::HIDDEN.to_string(), Some("password".to_string()));
+        assert_eq!(secret(&desk.rows[2]), hidden);
+        assert_eq!(secret(&desk.rows[1]).1, None);
         assert!(desk.routes.is_empty() && desk.source.is_empty());
         assert_eq!(names(&detail("old")), ["主机地址", "分组"]);
+        // SSH 主机存着密码的多一行；写成引用的写取自哪里，不能显示
+        let mine = |stored: &Stored| {
+            let rows = board.ssh_detail("h1", "atlas", 0, true, stored).unwrap();
+            let named = |row: &RemoteRow| ["密码", "私钥口令"].contains(&row.name.as_str());
+            rows.rows.into_iter().find(named)
+        };
+        assert_eq!(mine(&Stored::default()), None);
+        let kept = Stored {
+            fields: vec![String::new()],
+            ..Stored::default()
+        };
+        assert_eq!(mine(&kept).unwrap().secret.as_deref(), Some(""));
+        let from = fr_core::secrets::SecretRef {
+            from: "vault/box".into(),
+            name: "web/root".into(),
+        };
+        let kept = Stored {
+            refs: [(String::new(), from)].into(),
+            ..kept
+        };
+        let row = mine(&kept).unwrap();
+        assert!(
+            row.value.ends_with("：web/root") && row.secret.is_none(),
+            "{row:?}"
+        );
         let lab = detail("tailscale-hosts.tailscale.n1");
         assert_eq!(
             names(&lab),
@@ -2607,13 +2621,16 @@ mod tests {
                 "上次连接"
             ]
         );
-        assert_eq!(lab.rows[4], ["用户名", "dev", "Tailscale"]);
+        assert_eq!(
+            lab.rows[4],
+            RemoteRow::new("用户名", "dev".into(), "Tailscale".into())
+        );
         let mac = detail("tailscale-hosts.tailscale.n2");
         assert_eq!(
-            (mac.rows[6][1].as_str(), mac.last.as_str()),
+            (mac.rows[6].value.as_str(), mac.last.as_str()),
             ("从未连接", "从未连接")
         );
-        assert_ne!(lab.rows[6][1], "从未连接");
+        assert_ne!(lab.rows[6].value, "从未连接");
         assert!(lab.last.starts_with("上次连接"), "{}", lab.last);
         assert_eq!(lab.source, "tailscale-hosts/tailscale");
         assert!(lab.routes.is_empty());

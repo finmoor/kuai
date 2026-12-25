@@ -124,6 +124,64 @@ async fn 没起来的对话写明原因_切到终端再回来_装好以后重新
     ui.finish(cx);
 }
 
+/// 一直显示着终端：等 `secs` 秒，中间一次也没换成对话。
+async fn stays_terminal(cx: &mut TestAppContext, ws: &Entity<Workspace>, secs: u64) {
+    for _ in 0..secs * 5 {
+        assert!(
+            !cx.update(|cx| ws.read(cx).chat_shown(cx)),
+            "自己换成了对话"
+        );
+        cx.executor().timer(Duration::from_millis(200)).await;
+    }
+}
+
+#[gpui_kit::test]
+async fn 看着终端时不自己换成对话(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "stays");
+    let (command, config) = fake_claude(&ui);
+    let mut settings = settings();
+    settings.session_show = fr_ui::settings::SessionShow::Chat;
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+
+    // 从「新建对话」开的，切到终端以后它答完、又答了一句，还是终端
+    let id = open(&ui, handle, &ws, &repo, &command, cx).await;
+    wait(cx, "假 Claude Code 收到第一句话", |_| {
+        fake_recorded(&config, "收到：kuai-start-test")
+    })
+    .await;
+    cx.wait_for(handle, WAIT, settled("hub-talk")).await;
+    ui.kuai(&["session", "send", &id, "slow 干完再说"]);
+    in_window(cx, handle, |window, cx| window.click("hub-talk", cx));
+    cx.wait_for(handle, WAIT, |_, cx| !ws.read(cx).chat_shown(cx))
+        .await;
+    wait(cx, "假 Claude Code 答完", |_| {
+        fake_recorded(&config, "收到：slow 干完再说")
+    })
+    .await;
+    stays_terminal(cx, &ws, 3).await;
+    ui.kuai(&["session", "close", &id, "-y"]);
+
+    // 看着的普通终端里后来才跑起来的，认出了对话也不换；点了才换
+    let cwd = repo.to_string_lossy().into_owned();
+    let term = ui.kuai(&["session", "new", "--cwd", &cwd, "-q"]);
+    let term = term.trim().to_string();
+    cx.wait_for(handle, WAIT, |_, cx| {
+        ws.read(cx).shown_term_id(cx).as_deref() == Some(term.as_str())
+    })
+    .await;
+    stays_terminal(cx, &ws, 4).await;
+    ui.kuai(&["session", "send", &term, &command, "--enter"]);
+    until(cx, handle, "认出它连着对话", settled("hub-talk")).await;
+    stays_terminal(cx, &ws, 2).await;
+    in_window(cx, handle, |window, cx| window.click("hub-talk", cx));
+    cx.wait_for(handle, WAIT, |_, cx| ws.read(cx).chat_shown(cx))
+        .await;
+    ui.kuai(&["session", "close", &term, "-y"]);
+    ui.finish(cx);
+}
+
 #[gpui_kit::test]
 async fn 等代理时在对话里取消_算没起来_能重新启动接着等(
     cx: &mut TestAppContext,

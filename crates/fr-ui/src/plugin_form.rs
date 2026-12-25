@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use fr_core::form::{self, Field, Values};
-use fr_core::i18n::{Lang, lang, tr};
+use fr_core::i18n::{Lang, lang, tr, trc};
 use fr_core::plugins::{OptionItem, OptionsAsk};
 use fr_core::secrets::SecretRef;
 use fr_core::tf;
@@ -172,6 +172,9 @@ struct Open {
     _asking: Task<()>,
 }
 
+/// 存着的密码读出来：格的编号 → 原文，或者读不到的原因。
+pub type Reader = Rc<dyn Fn(&str, &mut App) -> Task<Result<String, String>>>;
+
 pub struct PluginForm {
     cells: Vec<(FormCell, Control)>,
     fields: Vec<Field>,
@@ -185,6 +188,14 @@ pub struct PluginForm {
     refs: bool,
     /// 密码清掉以后框里的字
     gone: SharedString,
+    /// 存着的密码点「显示」时怎么读，见 [`Self::reads`]
+    reader: Option<Reader>,
+    /// 正在读的那一格
+    reading: Option<(String, Task<()>)>,
+    /// 读出来写进格子的：格的编号 → 原文，没再改的不算填过
+    seen: BTreeMap<String, String>,
+    /// 点了「显示」的几格
+    bare: BTreeSet<String>,
     /// 字段的编号 → 哪里不对
     errors: BTreeMap<String, String>,
     /// 「高级选项」展开着
@@ -255,6 +266,10 @@ impl PluginForm {
             source: None,
             refs: false,
             gone: SharedString::default(),
+            reader: None,
+            reading: None,
+            seen: BTreeMap::new(),
+            bare: BTreeSet::new(),
             errors: BTreeMap::new(),
             spread: false,
             apart: false,
@@ -302,6 +317,16 @@ impl PluginForm {
         self
     }
 
+    /// 存着的密码点「显示」时用 `reader` 读；不给的只看得到这次填的。
+    pub fn reads(&mut self, reader: Reader) {
+        self.reader = Some(reader);
+    }
+
+    /// 编号是 `id` 的格写着的 `text` 就是读出来的那个，没有改过。
+    pub fn is_seen(&self, id: &str, text: &str) -> bool {
+        self.seen.get(id).is_some_and(|seen| seen == text)
+    }
+
     /// 高级选项那几格由用它的那边放进自己的「高级选项」里。
     pub fn apart(mut self) -> Self {
         self.apart = true;
@@ -343,6 +368,9 @@ impl PluginForm {
     fn build(&mut self, cells: Vec<FormCell>, window: &mut Window, cx: &mut Context<Self>) {
         self._subscriptions.clear();
         self.touched.clear();
+        self.seen.clear();
+        self.bare.clear();
+        self.reading = None;
         self.open = None;
         self.cells = (cells.into_iter().enumerate())
             .map(|(index, cell)| {
@@ -991,11 +1019,71 @@ impl PluginForm {
             _ => self.gone.to_string(),
         };
         *now = own;
+        let bare = self.bare.remove(&cell.id);
+        self.seen.remove(&cell.id);
         input.update(cx, |state, cx| {
             state.set_value("", window, cx);
             state.set_placeholder(hint, window, cx);
+            if bare {
+                state.set_masked(true, window, cx);
+            }
         });
         self.changed(index, cx);
+    }
+
+    /// 「显示」「隐藏」：存着、格子空着的先读出来写进格子。
+    fn toggle_bare(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (cell, Control::Secret(input, own)) = &self.cells[index] else {
+            return;
+        };
+        let (id, input) = (cell.id.clone(), input.clone());
+        let show = !self.bare.contains(&id);
+        let stored = cell.stored && *own == Own::Kept && input.read(cx).value().is_empty();
+        let Some(read) = self.reader.clone().filter(|_| show && stored) else {
+            return self.set_bare(id, &input, show, window, cx);
+        };
+        self.errors.remove(&id);
+        let asking = read(&id, cx);
+        let of = id.clone();
+        let reading = cx.spawn_in(window, async move |this, cx| {
+            let got = asking.await;
+            this.update_in(cx, |this, window, cx| {
+                this.reading = None;
+                match got {
+                    Ok(text) => {
+                        // 读着的时候填了的不盖
+                        if input.read(cx).value().is_empty() {
+                            this.seen.insert(id.clone(), text.clone());
+                            input.update(cx, |state, cx| state.set_value(text, window, cx));
+                        }
+                        this.set_bare(id, &input, true, window, cx);
+                    }
+                    Err(err) => {
+                        this.errors.insert(id, err);
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        });
+        self.reading = Some((of, reading));
+        cx.notify();
+    }
+
+    fn set_bare(
+        &mut self,
+        id: String,
+        input: &Entity<InputState>,
+        bare: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        input.update(cx, |state, cx| state.set_masked(!bare, window, cx));
+        match bare {
+            true => self.bare.insert(id),
+            false => self.bare.remove(&id),
+        };
+        cx.notify();
     }
 
     /// 这台主机上的密钥来源。
@@ -1057,6 +1145,8 @@ impl PluginForm {
         let (machine, sources) = self.sources(cx);
         let reference = self.reference(index, cx);
         let empty = input.read(cx).value().is_empty();
+        // 点「显示」读出来、没再改的，和没填过一样
+        let kept = empty || self.is_seen(&cell.id, &input.read(cx).value());
         let only = match (&reference, sources.len()) {
             (Some(one), _) => sources.iter().find(|tab| tab.key == one.from).cloned(),
             (None, 1) => sources.first().cloned(),
@@ -1065,7 +1155,7 @@ impl PluginForm {
         .or_else(|| (sources.len() == 1).then(|| sources[0].clone()));
         let mut links: Vec<AnyElement> = Vec::new();
         let clearable =
-            reference.is_some() || (cell.stored && !cell.required && empty && *own == Own::Kept);
+            reference.is_some() || (cell.stored && !cell.required && kept && *own == Own::Kept);
         if clearable {
             let stored = cell.stored;
             links.push(
@@ -1080,7 +1170,7 @@ impl PluginForm {
                     .into_any_element(),
             );
         }
-        if reference.is_none() && !sources.is_empty() && empty {
+        if reference.is_none() && !sources.is_empty() && kept {
             let text = match &only {
                 Some(one) => tf!("从 {name} 获取…", name = one.name.as_str()),
                 None => tr("从密钥来源获取…").to_string(),
@@ -1094,15 +1184,34 @@ impl PluginForm {
             ));
         }
         let field = match reference {
-            None => div()
-                .id(("plugin-field", index))
-                .test_support()
-                .child(
-                    Input::new(input)
-                        .mask_toggle()
-                        .when(small, |input| input.small()),
-                )
-                .into_any_element(),
+            None => {
+                let bare = self.bare.contains(&cell.id);
+                let reading = (self.reading.as_ref()).is_some_and(|(id, _)| *id == cell.id);
+                let (icon, tip) = match bare {
+                    true => (IconName::EyeOff, trc("按钮", "隐藏")),
+                    false => (IconName::Eye, tr("显示")),
+                };
+                let eye = Button::new(("plugin-secret-eye", index))
+                    .icon(icon)
+                    .accessibility_label(tip)
+                    .xsmall()
+                    .text()
+                    .tab_stop(false)
+                    .loading(reading)
+                    .tooltip(tip)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.toggle_bare(index, window, cx);
+                    }));
+                div()
+                    .id(("plugin-field", index))
+                    .test_support()
+                    .child(
+                        Input::new(input)
+                            .suffix(eye)
+                            .when(small, |input| input.small()),
+                    )
+                    .into_any_element()
+            }
             Some(one) => {
                 let source = source_name(&machine, &one.from);
                 let row = Button::new(("plugin-secret-ref", index))

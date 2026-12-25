@@ -111,16 +111,21 @@ fn kinds(records: &Records) -> Vec<String> {
 }
 
 #[test]
-fn 自己写的提示照界面语言() {
+fn 自己写的提示两种语言都带着() {
     use fr_core::i18n::{Lang, scoped};
-    let _en = scoped(Some(Lang::En));
     let mut log = Log::new("english");
     log.user(
         "u1",
         None,
         "<task-notification><task-id>b1</task-id></task-notification>",
     );
-    assert_eq!(kinds(&log.open()), ["note:A background task has a result"]);
+    let records = log.open();
+    let said = |lang: Lang| {
+        let _lang = scoped(Some(lang));
+        records.items[0].item.body.said().to_string()
+    };
+    assert_eq!(said(Lang::Zh), "后台任务有了结果");
+    assert_eq!(said(Lang::En), "A background task has a result");
 }
 
 #[test]
@@ -373,6 +378,98 @@ fn 打断_报错_压缩_本地命令_排队的话() {
 }
 
 #[test]
+fn 干活时说的话先排着_交给模型了才算说过() {
+    let mut log = Log::new("queue");
+    let op = |log: &mut Log, operation: &str, content: Option<&str>| {
+        log.time += 1;
+        let at = format!("2026-12-19T10:00:{:02}.000Z", log.time);
+        let mut line = json!({"type": "queue-operation", "operation": operation, "timestamp": at});
+        if let Some(content) = content {
+            line["content"] = content.into();
+        }
+        log.add(line);
+    };
+    let queued = |records: &Records| -> Option<Vec<(String, usize)>> {
+        let queued = records.info.as_ref()?.queued.as_ref()?;
+        Some((queued.iter().map(|one| (one.text.clone(), one.images))).collect())
+    };
+    let said = |text: &str, images: usize| (text.to_string(), images);
+    log.user("u1", None, "写个长的");
+    let first = log.books.read(Some(&log.path), &RecordsAsk::default());
+    // 没写过进队出队：看不出来
+    assert_eq!(queued(&first), None);
+
+    // 后台任务的结果也排在里面，不列
+    op(
+        &mut log,
+        "enqueue",
+        Some("<task-notification>\n<summary>好了</summary>\n</task-notification>"),
+    );
+    op(&mut log, "enqueue", Some("[Image #7] [Image #8] 时间不对"));
+    op(&mut log, "enqueue", Some("顺便 改文档"));
+    let second = log.tail(&first);
+    let both = [said("时间不对", 2), said("顺便 改文档", 0)];
+    assert_eq!(queued(&second), Some(both.to_vec()));
+    let at = second.info.as_ref().unwrap().queued.as_ref().unwrap()[0].at;
+    assert!(at > first.items[0].item.at);
+
+    // 中途交给了模型：带着图
+    op(&mut log, "remove", Some("[Image #7] [Image #8] 时间不对"));
+    log.add(json!({"type": "attachment", "uuid": "q1", "parentUuid": "u1",
+        "attachment": {"type": "queued_command", "imagePasteIds": [7, 8], "origin": {"kind": "human"},
+            "prompt": [
+                {"type": "text", "text": "[Image #7] [Image #8] 时间不对，像 [Image #9]"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "REVG"}}]}}));
+    let third = log.tail(&second);
+    assert_eq!(queued(&third), Some(vec![said("顺便 改文档", 0)]));
+    let [RecItem { item, .. }] = &third.items[..] else {
+        panic!("{:?}", third.items);
+    };
+    let Body::User { text, images } = &item.body else {
+        panic!("{item:?}");
+    };
+    // 人自己写的记号留着
+    assert_eq!(text, "时间不对，像 [Image #9]");
+    let images: Vec<_> = images
+        .iter()
+        .map(|one| (&one.id[..], &one.mime[..]))
+        .collect();
+    assert_eq!(images, [("q1:0", "image/png"), ("q1:1", "image/jpeg")]);
+    assert_eq!(image(&log.path, "q1:1").unwrap().data, "REVG");
+
+    // 这一轮完了轮到后面那句，任务的结果还排着：不写是哪一个，照接着写的那句认
+    op(&mut log, "dequeue", None);
+    let waiting = log.tail(&third);
+    assert_eq!(queued(&waiting), None);
+    log.user("u2", Some("q1"), "顺便 改文档");
+    let fourth = log.tail(&waiting);
+    assert_eq!(queued(&fourth), Some(vec![]));
+    // 从头读的一样
+    let fresh = Books::default().read(Some(&log.path), &RecordsAsk::default());
+    assert_eq!(queued(&fresh), Some(vec![]));
+
+    // 轮到的有一句对不上（程序自己换了写法）：都轮到了再一起去掉
+    op(&mut log, "enqueue", Some("/deploy now"));
+    op(&mut log, "enqueue", Some("再来一遍"));
+    op(&mut log, "dequeue", None);
+    op(&mut log, "dequeue", None);
+    log.user("u3", Some("u2"), "再来一遍");
+    assert_eq!(
+        queued(&log.tail(&fourth)),
+        Some(vec![said("/deploy now", 0)])
+    );
+    op(&mut log, "dequeue", None);
+    let fifth = log.tail(&fourth);
+    assert_eq!(queued(&fifth), Some(vec![]));
+    // 人都取回去改了
+    op(&mut log, "enqueue", Some("先这样"));
+    assert_eq!(queued(&log.tail(&fifth)), Some(vec![said("先这样", 0)]));
+    op(&mut log, "popAll", Some("先这样"));
+    assert_eq!(queued(&log.tail(&fifth)), Some(vec![]));
+}
+
+#[test]
 fn 翻页_文件换了一份_没了() {
     let mut log = Log::new("pages");
     let mut parent = None;
@@ -513,21 +610,6 @@ fn 工具结果里的图_记在那次调用上_照编号取得回来() {
 }
 
 #[test]
-fn 图片的记号_去掉并数个数() {
-    assert_eq!(strip_images("[Image #1] 看这张"), ("看这张".to_string(), 1));
-    assert_eq!(strip_images("[Image #1] [Image #12]"), (String::new(), 2));
-    assert_eq!(
-        strip_images("前面 [Image #3] 后面"),
-        ("前面 后面".to_string(), 1)
-    );
-    // 长得像、不是记号的照留
-    assert_eq!(
-        strip_images("[Image #] [Image #x]"),
-        ("[Image #] [Image #x]".to_string(), 0)
-    );
-}
-
-#[test]
 fn 子任务做的事_挂在起它的那次调用上() {
     use std::io::Write as _;
     let mut log = Log::new("subs");
@@ -640,4 +722,82 @@ fn 子任务做的事_挂在起它的那次调用上() {
     let again = Books::default().read(Some(&log.path), &RecordsAsk::default());
     assert_eq!(sub_of(&again, 1), sub_of(&fourth, 0));
     let _ = std::fs::remove_dir_all(log.path.with_extension(""));
+}
+
+#[test]
+fn 终端里敲的命令_当成一轮_输出换回原文() {
+    let mut log = Log::new("typed");
+    log.user("u1", None, "先说一句");
+    log.say("a1", "u1", "好");
+    log.done("d1", "a1", 100);
+    let row = |uuid: &str, parent: &str, text: &str| {
+        json!({"type": "user", "uuid": uuid, "parentUuid": parent, "rowSource": "local",
+            "message": {"role": "user", "content": text}})
+    };
+    log.add(row("b1", "d1", "<bash-input>echo \"<a> & b\"</bash-input>"));
+    let first = log.open();
+    assert!(first.open_turn);
+    let running = &first.items.last().unwrap().item;
+    assert_eq!((running.status, running.end), (ItemStatus::Running, None));
+
+    // 新的版本把输出交给模型，它接着答
+    let mut out = row(
+        "b2",
+        "b1",
+        "<bash-stdout>&lt;a&gt; &amp; b</bash-stdout><bash-stderr>&amp;lt;</bash-stderr>",
+    );
+    out["turnPosition"] = json!({"promptIndex": 2, "turnIndex": 2});
+    log.add(out);
+    log.say("a2", "b2", "看到了");
+    log.done("d2", "a2", 700);
+    let all = log.open();
+    assert_eq!(
+        kinds(&all)[3..],
+        [
+            "user:!echo \"<a> & b\"",
+            "run:echo \"<a> & b\"=<a> & b\n&lt;",
+            "say:看到了",
+            "turn:700:Done"
+        ]
+    );
+    let run = &all.items[4].item;
+    assert_eq!((run.status, run.turn), (ItemStatus::Done, 2));
+
+    // 老的不交给模型：有了输出就完了
+    log.add(row("b3", "d2", "<bash-input>false</bash-input>"));
+    log.add(row(
+        "b4",
+        "b3",
+        "<bash-stdout></bash-stdout><bash-stderr></bash-stderr><bash-exit-code>1</bash-exit-code>",
+    ));
+    let all = log.open();
+    assert!(!all.open_turn);
+    assert_eq!(kinds(&all)[7..9], ["user:!false", "run:false="]);
+    let run = &all.items[8].item;
+    assert_eq!(run.status, ItemStatus::Failed);
+    assert!(matches!(run.body, Body::Command { exit: Some(1), .. }));
+}
+
+#[test]
+fn 排着队的命令_轮到了就不再排着() {
+    let mut log = Log::new("typed-queue");
+    log.user("u1", None, "跑一条命令");
+    log.add(json!({"type": "queue-operation", "operation": "enqueue",
+        "timestamp": "2026-12-19T10:00:02.500Z", "content": "echo 1"}));
+    log.add(json!({"type": "queue-operation", "operation": "enqueue",
+        "timestamp": "2026-12-19T10:00:02.600Z", "content": "再说一句"}));
+    let queued = |records: &Records| -> Vec<String> {
+        let queued = records.info.as_ref().and_then(|info| info.queued.clone());
+        (queued.unwrap_or_default().into_iter())
+            .map(|one| one.text)
+            .collect()
+    };
+    assert_eq!(queued(&log.open()), ["echo 1", "再说一句"]);
+    log.done("d1", "u1", 100);
+    log.add(json!({"type": "queue-operation", "operation": "dequeue"}));
+    log.add(
+        json!({"type": "user", "uuid": "b1", "parentUuid": "d1", "rowSource": "local",
+        "message": {"role": "user", "content": "<bash-input>echo 1</bash-input>"}}),
+    );
+    assert_eq!(queued(&log.open()), ["再说一句"]);
 }

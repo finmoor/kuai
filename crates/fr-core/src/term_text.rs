@@ -57,12 +57,14 @@ impl Row {
     }
 
     /// 屏幕上的一格是哪几个字：字本身，叠在上面的附加字符（`marks`：表情后面的变体选择符、连接符，声调，泰文、
-    /// 印地文的元音）。空格上叠的、看不出样子的零宽字符（零宽空格、换方向的）不算。
+    /// 印地文的元音）。空格上叠的、看不出样子的零宽字符（零宽空格、换方向的）不算。制表符当空格：它占的那几格
+    /// 后面本来就是空着的。
     pub fn cell<'a>(
         c: char,
         marks: Option<&'a [char]>,
         shade: Shade,
     ) -> impl Iterator<Item = (char, Shade)> + 'a {
+        let c = if c == '\t' { ' ' } else { c };
         let marks = marks.filter(|_| !c.is_whitespace()).unwrap_or_default();
         let seen = |c: &char| {
             !matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{feff}')
@@ -153,7 +155,7 @@ fn input_start(rows: &[Row], cursor: usize, cursor_shown: bool) -> Option<usize>
         return None;
     }
     let line = line_start(rows, cursor);
-    let in_box = line > 0 && is_rule(&rows[line - 1].text);
+    let in_box = line > 0 && is_edge(&rows[line - 1].text);
     if cursor_shown && !in_box {
         if let Some(start) = statement_start(rows, line) {
             return Some(start);
@@ -167,7 +169,8 @@ fn input_start(rows: &[Row], cursor: usize, cursor_shown: bool) -> Option<usize>
         if rows[at].text.trim().is_empty() {
             continue;
         }
-        if is_rule(&rows[at].text) && rows.get(at + 1).is_some_and(starts_input) {
+        let edge = &rows[at].text;
+        if is_edge(edge) && rows.get(at + 1).is_some_and(starts_input) || clipped(edge, '↑') {
             return Some(at);
         }
         seen += 1;
@@ -256,12 +259,16 @@ pub fn record(marks: &mut Vec<TermMark>, text: String, continued: bool, at: u64)
 /// 不算。`cursor_shown`：程序没把光标藏起来。
 pub fn message(rows: &[Row], cursor: usize, cursor_shown: bool) -> Option<String> {
     let top = input_start(rows, cursor, cursor_shown)?;
-    let boxed = is_rule(&rows[top].text);
+    let boxed = is_edge(&rows[top].text);
+    // 框放不下，开头几行没画出来
+    if clipped(&rows[top].text, '↑') {
+        return None;
+    }
     let mut lines: Vec<&Row> = match boxed {
         // 输入框：两条横线之间
         true => rows[top + 1..]
             .iter()
-            .take_while(|row| !is_rule(&row.text))
+            .take_while(|row| !is_edge(&row.text))
             .collect(),
         // 提示符那一行，连同折到下面的
         false => {
@@ -397,6 +404,28 @@ fn is_rule(text: &str) -> bool {
         }
     }
     count >= 8
+}
+
+/// Claude Code 输入框的边上写着的字。框放不下时上边写 `─── ↑ 7 more ───`、下边写 `─── ↓ 1 more ───`，翻以前发的话时
+/// 上边写 `─── History 3/100 ───`。
+fn edge_label(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix("─── ")?;
+    let label = rest.trim_end_matches('─');
+    let ruled = rest.len() - label.len() >= "───".len();
+    let known = label.starts_with(['↑', '↓']) || label.starts_with("History ");
+    (ruled && known).then(|| label.trim_end())
+}
+
+/// 输入框的上边、下边：一整行横线，中间可以写着字（[`edge_label`]）。
+fn is_edge(text: &str) -> bool {
+    is_rule(text) || edge_label(text).is_some()
+}
+
+/// 框的这条边外面还有几行没画出来：`mark` 是 `↑`（上边）、`↓`（下边）。
+fn clipped(edge: &str, mark: char) -> bool {
+    (edge_label(edge).and_then(|label| label.strip_prefix(mark)))
+        .and_then(|rest| rest.trim().strip_suffix(" more"))
+        .is_some_and(|count| count.parse::<u32>().is_ok())
 }
 
 /// 这一行是不是提示符开头的输入行（Claude Code、Codex 的输入框里那一行）。
@@ -921,6 +950,33 @@ pub fn rejoin(text: &mut String, next: &str, full: bool, room: usize) {
     text.push_str(next);
 }
 
+/// 去掉图片的记号（`[Image #1]`，连同后面的一个空格），数一数有几个。
+pub fn strip_images(text: &str) -> (String, usize) {
+    strip_images_of(text, |_| true)
+}
+
+/// 同 [`strip_images`]，只去掉编号是 `ours` 的：别的是人自己写的字。
+pub fn strip_images_of(text: &str, ours: impl Fn(u64) -> bool) -> (String, usize) {
+    const OPEN: &str = "[Image #";
+    let (mut out, mut count, mut rest) = (String::with_capacity(text.len()), 0, text);
+    while let Some(from) = rest.find(OPEN) {
+        let tail = &rest[from + OPEN.len()..];
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        out.push_str(&rest[..from]);
+        let known = tail[..digits].parse().is_ok_and(&ours);
+        if !known || !tail[digits..].starts_with(']') {
+            out.push_str(OPEN);
+            rest = tail;
+            continue;
+        }
+        count += 1;
+        let after = &tail[digits + 1..];
+        rest = after.strip_prefix(' ').unwrap_or(after);
+    }
+    out.push_str(rest);
+    (out, count)
+}
+
 /// 一整行实线（确认框的顶边），至少 8 个字。
 fn is_solid_rule(text: &str) -> bool {
     let text = text.trim();
@@ -1001,8 +1057,9 @@ fn spinner_line(text: &str) -> Option<Spinner> {
 /// 拿它看终端里是不是有要在终端里操作的界面，发图时数里面有几个 `[Image #`。输入框里写了好几行时
 /// 横线往上挪，所以看最下面 20 行（下面空着的行不算，见 [`above_blank`]）。
 pub fn claude_input_text(rows: &[Row]) -> Option<String> {
-    input_rows(rows).map(|rows| {
-        rows.iter()
+    let rows = above_blank(rows);
+    input_box(rows).map(|input| {
+        (rows[input.start..input.end].iter())
             .map(|row| row.text.trim_end())
             .collect::<Vec<_>>()
             .join("\n")
@@ -1011,15 +1068,16 @@ pub fn claude_input_text(rows: &[Row]) -> Option<String> {
 
 /// 输入框里真正打的字（不含淡色的占位提示、提示符）；没有输入框是 `None`，空框是空串。命令模式的带着前面的 `!`。
 pub fn claude_input_typed(rows: &[Row]) -> Option<String> {
-    let rows = input_rows(rows)?;
-    let lines: Vec<String> = rows
+    let rows = above_blank(rows);
+    let input = input_box(rows)?;
+    let lines: Vec<String> = rows[input.start..input.end]
         .iter()
         .enumerate()
         .map(|(at, row)| {
             let keep = row.text.chars().count().saturating_sub(row.faint);
             let text: String = row.text.chars().take(keep).collect();
             let mut text = unbox(&text).trim_start();
-            if at == 0 {
+            if at == 0 && !input.above {
                 text = text.strip_prefix(['❯', '>', '›']).unwrap_or(text);
             }
             text.trim().to_string()
@@ -1028,23 +1086,45 @@ pub fn claude_input_typed(rows: &[Row]) -> Option<String> {
     Some(lines.join("\n").trim().to_string())
 }
 
-/// 输入框那几行（见 [`claude_input_text`]）。
-fn input_rows(rows: &[Row]) -> Option<&[Row]> {
-    let rows = above_blank(rows);
-    input_range(rows).map(|range| &rows[range])
+/// 输入框的上边在第几行；没有输入框是 `None`。
+pub fn claude_input_top(rows: &[Row]) -> Option<usize> {
+    input_box(above_blank(rows)).map(|input| input.start - 1)
 }
 
-/// 输入框在去掉下面空行（[`above_blank`]）以后的第几行到第几行；下面那条横线就在 `end` 那一行。
-fn input_range(rows: &[Row]) -> Option<std::ops::Range<usize>> {
-    let bottom = rows.len().saturating_sub(20).max(1);
+/// 输入框放不下，字只看得见一截。
+pub fn claude_input_clipped(rows: &[Row]) -> bool {
+    input_box(above_blank(rows)).is_some_and(|input| input.above || input.below)
+}
+
+/// 输入框在去掉下面空行（[`above_blank`]）以后的第 `start` 行到第 `end` 行（不含）：上边在 `start` 的上一行，
+/// 下边就在 `end` 那一行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InputBox {
+    start: usize,
+    end: usize,
+    /// 上面、下面还有没画出来的行
+    above: bool,
+    below: bool,
+}
+
+/// 找输入框：最下面 20 行，窗口高的看下半屏（框最高占到差不多半屏）。
+fn input_box(rows: &[Row]) -> Option<InputBox> {
+    let bottom = rows.len().saturating_sub(20.max(rows.len() / 2)).max(1);
     let start = (bottom..rows.len()).find(|&at| {
-        (starts_input(&rows[at]) || starts_shell(&rows[at])) && is_rule(&rows[at - 1].text)
+        let edge = &rows[at - 1].text;
+        (starts_input(&rows[at]) || starts_shell(&rows[at])) && is_edge(edge) || clipped(edge, '↑')
     })?;
+    let above = clipped(&rows[start - 1].text, '↑');
     let end =
-        (start + 1..rows.len()).find(|&at| is_rule(&rows[at].text) || is_stacked(&rows[at].text));
+        (start + 1..rows.len()).find(|&at| is_edge(&rows[at].text) || is_stacked(&rows[at].text));
     // `!` 开头的在对话里也常见，要两条线夹着才是
-    let shell = starts_shell(&rows[start]);
-    (!shell || end.is_some()).then(|| start..end.unwrap_or(rows.len()))
+    let shell = !above && starts_shell(&rows[start]);
+    (!shell || end.is_some()).then(|| InputBox {
+        start,
+        end: end.unwrap_or(rows.len()),
+        above,
+        below: end.is_none_or(|at| clipped(&rows[at].text, '↓')),
+    })
 }
 
 /// 输入框的底边和它下面的状态行叠在一行（`──⏸ manual mode on · ? for shortcuts───`）：Windows 的控制台算错泰文这类
@@ -1060,7 +1140,8 @@ fn is_stacked(text: &str) -> bool {
 
 /// Claude Code 状态行（输入框下面）写的权限模式：`⏵⏵ accept edits on`、`⏸ plan mode on`、
 /// `⏵⏵ auto mode on`、`⏵⏵ bypass permissions on`，写法和会话记录里的 `permissionMode` 一样；输入框在、
-/// 状态行上没写的是 `default`。看不到输入框（确认框、菜单开着）、在命令模式（那一行换成了别的）是 None。
+/// 状态行上没写的是 `default`。看不到输入框（确认框、菜单开着）、在命令模式（那一行换成了别的）、窗口太矮没画
+/// 状态行的是 None。
 pub fn claude_mode(rows: &[Row]) -> Option<&'static str> {
     const MODES: [(&str, &str); 4] = [
         ("accept edits on", "acceptEdits"),
@@ -1068,11 +1149,15 @@ pub fn claude_mode(rows: &[Row]) -> Option<&'static str> {
         ("auto mode on", "auto"),
         ("bypass permissions on", "bypassPermissions"),
     ];
+    let all = rows.len();
     let rows = above_blank(rows);
-    let range = input_range(rows).filter(|range| !starts_shell(&rows[range.start]))?;
-    let stacked = (rows.get(range.end)).is_some_and(|row| is_stacked(&row.text));
-    let status = rows.get(range.end + usize::from(!stacked)..);
-    let found = status.unwrap_or_default().iter().find_map(|row| {
+    let input = input_box(rows).filter(|input| input.above || !starts_shell(&rows[input.start]))?;
+    let stacked = (rows.get(input.end)).is_some_and(|row| is_stacked(&row.text));
+    let status = (rows.get(input.end + usize::from(!stacked)..)).unwrap_or_default();
+    if status.is_empty() && rows.len() == all {
+        return None;
+    }
+    let found = status.iter().find_map(|row| {
         let text = row.text.to_lowercase();
         MODES
             .iter()
@@ -1099,8 +1184,8 @@ const EFFORTS: [&str; 6] = ["auto", "low", "medium", "high", "xhigh", "max"];
 /// （`Opus 5.5 with xhigh effort`）。都看不到是 None。
 pub fn claude_effort(rows: &[Row]) -> Option<&'static str> {
     let rows = above_blank(rows);
-    let status = input_range(rows)
-        .and_then(|range| rows.get(range.end + 1..))
+    let status = input_box(rows)
+        .and_then(|input| rows.get(input.end + 1..))
         .unwrap_or_default();
     let word = |text: &str| EFFORTS.iter().copied().find(|level| *level == text);
     status
@@ -1150,8 +1235,8 @@ pub fn claude_input_box(rows: &[Row]) -> bool {
     claude_input_text(rows).is_some()
 }
 
-/// `5s`、`1m 5s`、`1h 2m 3s` 这样的时长。
-fn duration_secs(text: &str) -> Option<u64> {
+/// `5s`、`1m 5s`、`1h 2m 3s`、`1d 4h 2m` 这样的时长。
+pub fn duration_secs(text: &str) -> Option<u64> {
     let mut total: u64 = 0;
     for part in text.split_whitespace() {
         // 按后缀剥单位，不按字节切：单位可能是多字节字符
@@ -1159,8 +1244,10 @@ fn duration_secs(text: &str) -> Option<u64> {
             (n, 1)
         } else if let Some(n) = part.strip_suffix('m') {
             (n, 60)
+        } else if let Some(n) = part.strip_suffix('h') {
+            (n, 3600)
         } else {
-            (part.strip_suffix('h')?, 3600)
+            (part.strip_suffix('d')?, 86400)
         };
         let number: u64 = number.parse().ok()?;
         total = total.checked_add(number.checked_mul(scale)?)?;
@@ -1171,6 +1258,25 @@ fn duration_secs(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 图片的记号_去掉并数个数() {
+        assert_eq!(strip_images("[Image #1] 看这张"), ("看这张".to_string(), 1));
+        assert_eq!(strip_images("[Image #1] [Image #12]"), (String::new(), 2));
+        assert_eq!(
+            strip_images_of("[Image #1] 是什么 [Image #2]", |nth| nth == 2),
+            ("[Image #1] 是什么 ".to_string(), 1)
+        );
+        assert_eq!(
+            strip_images("前面 [Image #3] 后面"),
+            ("前面 后面".to_string(), 1)
+        );
+        // 长得像、不是记号的照留
+        assert_eq!(
+            strip_images("[Image #] [Image #x]"),
+            ("[Image #] [Image #x]".to_string(), 0)
+        );
+    }
 
     fn rows(lines: &[&str]) -> Vec<Row> {
         lines.iter().map(|line| Row::new(*line)).collect()
@@ -1199,13 +1305,101 @@ mod tests {
         assert_eq!(claude_input_typed(&own).as_deref(), Some("看\n──一 二──"));
     }
 
+    /// Claude Code 2.1.358 实测（50×20、40×12）。
+    #[test]
+    fn 输入框放不下时边上写着还有几行_翻以前的话时写着第几句() {
+        const EDGE: &str = "──────────────────────────────────────────────────";
+        let screen = |top: &str, lines: &[&str], bottom: &str, more: &[&str]| {
+            let mut all = vec!["  前面的输出"; 12];
+            all.extend(["● 好", "", "✻ Cooked for 0s · done 7:05 PM", "", top]);
+            all.extend(lines);
+            all.push(bottom);
+            all.extend(more);
+            rows(&all)
+        };
+        let status = ["  ⏸ plan mode on (shift+tab to cycle)"];
+        // 光标在末尾：上面还有
+        let up = "─── ↑ 7 more ─────────────────────────────────────";
+        let tail = screen(up, &["  倒数第二行，", "  > 最后一行"], EDGE, &status);
+        assert_eq!(
+            claude_input_typed(&tail).as_deref(),
+            Some("倒数第二行，\n> 最后一行")
+        );
+        assert_eq!(claude_input_top(&tail), Some(16));
+        assert!(claude_input_clipped(&tail));
+        assert_eq!(claude_mode(&tail), Some("plan"));
+        assert_eq!(message(&tail, 19, false), None);
+        // 两头都有；光标在开头：下面还有
+        let down = "─── ↓ 13 more ────────────────────────────────────";
+        let middle = screen(up, &["  中间一行"], down, &status);
+        assert_eq!(claude_input_typed(&middle).as_deref(), Some("中间一行"));
+        assert!(claude_input_clipped(&middle));
+        let first = screen(EDGE, &["❯ 第一行", "  第二行"], down, &status);
+        assert_eq!(
+            claude_input_typed(&first).as_deref(),
+            Some("第一行\n第二行")
+        );
+        assert!(claude_input_clipped(&first));
+        // 翻以前发的话：框里是整句
+        let history = "─── History 100/100 ──────────────────────────────";
+        let old = screen(history, &["❯ 以前的话"], EDGE, &status);
+        assert_eq!(claude_input_typed(&old).as_deref(), Some("以前的话"));
+        assert!(!claude_input_clipped(&old));
+        assert_eq!(message(&old, 18, false).as_deref(), Some("以前的话"));
+        // 窗口太矮，状态行没画：不知道是哪种权限模式；底下空着的是没写
+        let low = screen(EDGE, &["❯ "], EDGE, &[]);
+        assert_eq!(claude_mode(&low), None);
+        let blank = screen(EDGE, &["❯ "], EDGE, &["", ""]);
+        assert_eq!(claude_mode(&blank), Some("default"));
+        // 别的写着字的横线不是输入框的边
+        for text in [
+            "─── 小结 ─────────────",
+            "─── ↑ 3 more",
+            "↑ 3 more ───",
+            "─── ↑ 几行 more ───",
+        ] {
+            let other = screen(text, &["  不是输入框"], EDGE, &status);
+            assert_eq!(claude_input_typed(&other), None, "{text}");
+        }
+    }
+
+    /// 窗口高时输入框能长到二十多行。
+    #[test]
+    fn 高的窗口里输入框超过二十行也认() {
+        let mut lines = vec!["输出".to_string(); 34];
+        lines.push(RULE.into());
+        lines.extend((0..22).map(|at| format!("{} 第 {at} 行", ["❯", " "][at.min(1)])));
+        lines.push(RULE.into());
+        lines.push("  ⏸ plan mode on (shift+tab to cycle)".into());
+        let screen: Vec<Row> = lines.iter().map(|line| Row::new(line.as_str())).collect();
+        assert_eq!(claude_input_top(&screen), Some(34));
+        assert_eq!(claude_mode(&screen), Some("plan"));
+        let typed = claude_input_typed(&screen).unwrap();
+        assert!(typed.starts_with("第 0 行\n") && typed.ends_with("第 21 行"));
+    }
+
     #[test]
     fn 时长单位是多字节字符时不崩() {
         assert_eq!(duration_secs("3秒"), None);
         assert_eq!(duration_secs("1m 5秒"), None);
         assert_eq!(duration_secs("1m 5s"), Some(65));
+        assert_eq!(duration_secs("1h 2m 3s"), Some(3723));
         assert_eq!(duration_secs("18446744073709551615h"), None);
         assert_eq!(spinner_line("✻ Waiting… (3秒 · ↓ 5 tokens)"), None);
+    }
+
+    #[test]
+    fn 干了一天以上_不写秒() {
+        assert_eq!(duration_secs("1d 4h 2m"), Some(100_920));
+        assert_eq!(duration_secs("2d"), Some(172_800));
+        let found = spinner_line("✻ Smooshing… (1d 4h 2m · ↓ 35.9k tokens)");
+        assert_eq!(
+            found,
+            Some(Spinner {
+                secs: 100_920,
+                tokens: Some(35_900)
+            })
+        );
     }
 
     #[test]

@@ -8,7 +8,8 @@
 //!
 //! - 它自己，或者起它的（看守进程），脱离了终端：没有控制台（`DETACHED_PROCESS`，Node.js 的
 //!   `detached`）。终端里开的开发服务器都有控制台，照旧结束；AI 跑命令的 shell 也常常没有控制台，
-//!   里面的命令算终端里的，不看它；
+//!   里面的命令算终端里的，不看它。AI 程序自己的后台服务（程序表里写着，`agy server run`）有个看不见的
+//!   控制台也算脱离了；
 //! - 这个终端以外的程序正连着它（TCP）。没有人连着的照旧结束，下次用到时会再起。Kuai 自己连着的
 //!   （插件读 OpenCode 的对话）不算：会话关了它就断开。
 
@@ -151,8 +152,12 @@ fn in_use(inside: &[u32]) -> Vec<u32> {
     let serving = serving(&sockets, |pid| inside.contains(&pid), outside);
     let up = |pid: u32| programs::parent(&procs, pid).filter(|up| inside.contains(up));
     let shell = |pid: u32| programs::is_shell(&procs, pid);
+    let named = |pid: u32| programs::is_service(&procs, pid) && programs::own_console(&procs, pid);
     let mut found: Vec<u32> = (serving.into_iter())
-        .filter_map(|pid| service(pid, up, shell, programs::detached))
+        .filter_map(|pid| match named(pid) {
+            true => Some(pid),
+            false => service(pid, up, shell, programs::detached),
+        })
         .collect();
     found.sort_unstable();
     found.dedup();

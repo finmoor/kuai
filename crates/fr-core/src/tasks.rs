@@ -717,7 +717,8 @@ impl Run {
             && !matches!(state, RunState::Ended | RunState::Detached)
     }
 
-    /// 这次运行名下的对话会话（「继续对话」开的、没转成普通会话的）。
+    /// 这次运行名下的对话会话（「继续对话」开的、没转成普通会话的）。不能开成对话的程序是终端，见
+    /// [`crate::protocol::TermInfo::plain`]。
     pub fn own_chat(&self) -> Option<&str> {
         self.chat.as_deref().filter(|_| !self.chat_free)
     }
@@ -906,9 +907,9 @@ pub fn attention(file: &TaskFile, run: &Run, state: RunState) -> bool {
 
 /// 「继续对话」接着哪个程序的哪个会话；接不上的写为什么。只看交互的 AI 程序开过终端的运行。
 pub fn continue_target(run: &Run) -> std::result::Result<(Program, &str), &'static str> {
-    // 接得上的：能开对话的程序，结束时认出了会话号
+    // 接得上的：能开对话的程序，不能的看程序表里写没写怎么接着旧会话（开成终端）；结束时认出了会话号
     let agent = Program::by_bin(&run.program)
-        .filter(|program| program.talks())
+        .filter(|program| program.talks() || program.spec().term.resume.is_some())
         .ok_or_else(|| tr("未识别到原会话，无法继续对话"))?;
     match run.resume.as_deref() {
         Some(id) if crate::claude_code::valid_session(id) => Ok((agent, id)),
@@ -920,7 +921,9 @@ impl Run {
     /// 程序自己存的对话读得出（`term.transcript`）：哪家。要有 agent 实现读它的记录、认出了会话号。
     pub fn talk(&self) -> Option<Program> {
         let read = self.outcome == Outcome::Started && !self.detached;
-        (read.then(|| continue_target(self).ok()).flatten()).map(|(agent, _)| agent)
+        (read.then(|| continue_target(self).ok()).flatten())
+            .map(|(agent, _)| agent)
+            .filter(|agent| agent.talks())
     }
 
     /// 结束以后显示它的对话、不显示存下的画面：同归档的（[`crate::protocol::Archived::transcript`]），
@@ -2274,9 +2277,9 @@ mod tests {
         assert_eq!(run.talk(), Some(Program::CLAUDE));
         run.program = "opencode".into();
         assert!(continue_target(&run).is_ok() && run.talk().is_some());
-        // 没有 agent 实现的接不上、读不出
+        // 没有 agent 实现的开终端接着，读不出对话
         run.program = "agy".into();
-        assert!(continue_target(&run).is_err() && run.talk().is_none());
+        assert!(continue_target(&run).is_ok() && run.talk().is_none());
         run.program = "claude".into();
         run.resume = Some("bad id; rm".into());
         assert!(continue_target(&run).is_err());

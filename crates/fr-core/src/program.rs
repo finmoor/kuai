@@ -58,8 +58,8 @@ pub struct Spec {
     pub config_dir: Option<&'static str>,
     /// 里面有其中一个文件的目录才算它的配置目录：列名字和 [`Self::config_dir`] 相近的目录时看
     pub config_files: &'static [&'static str],
-    /// 另外几个指定目录的环境变量：记录另放在别处的（`PI_CODING_AGENT_SESSION_DIR`）。和
-    /// [`Self::config_env`] 一样设进终端、交给插件，不拿来分账号
+    /// 另外几个指定目录的环境变量：记录另放在别处的（`PI_CODING_AGENT_SESSION_DIR`），配置、数据、状态各放一处的
+    /// （OpenCode）。和 [`Self::config_env`] 一样设进终端、交给插件，不拿来分账号
     pub config_also: &'static [&'static str],
     /// 命令行的 `--settings` 里能设环境变量（Claude Code）：找配置目录先看它
     pub settings: bool,
@@ -181,8 +181,17 @@ pub struct Term {
     pub args: Option<Args>,
     /// 用代理时要连自己起的服务（OpenCode 的 `--standalone`）
     pub server: Option<Server>,
+    /// 它的后台服务的子命令（`opencode serve`、`agy server run`）：第一个用到的起，几个终端连着同一个
+    pub service: &'static [&'static str],
     /// 往终端报状态（[`crate::term_status`]）的：终端认、却答不了它问的，设上这个环境变量照样报
     pub tell: Option<(&'static str, &'static str)>,
+    /// Windows 上收不到粘贴标记、照按键来得快不快认粘贴的（Codex）：几行的话，行与行之间按这个键（见
+    /// [`crate::keys::type_pastes`]）。它没认出是粘贴时，回车会当成发送，换行符（到它那里是 Ctrl+回车）会丢
+    pub newline: Option<&'static str>,
+    /// 单独贴进去的一个图片路径，它换成附件、模型看得到图；和别的字一起贴的是一行路径，要模型自己去读
+    pub attach: bool,
+    /// 说给 AI 的话以 `!` 开头时前面垫的，见 [`crate::keys::said`]
+    pub veil: &'static str,
 }
 
 /// 按会话号继续的写法。
@@ -325,8 +334,6 @@ pub struct Server {
     pub url: &'static str,
     /// 不连服务的子命令：不加 [`Self::standalone`]
     pub skip: &'static [&'static str],
-    /// 后台服务的子命令（`opencode serve`）
-    pub service: &'static str,
 }
 
 /// 能开成对话：这家有 agent 实现（`plugins/`），终端里的原生程序连着对话。
@@ -585,6 +592,12 @@ pub struct Defined {
     /// 配置目录；没写的只有一套配置，预设里不能填「配置目录」
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<ConfigDef>,
+    /// 见 [`Term::newline`]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub newline: String,
+    /// 见 [`Term::attach`]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attach: bool,
 }
 
 /// 插件带来的程序的配置目录（清单 `[program]` 的 `config`，同程序表的 [`Spec::config_env`]、
@@ -935,6 +948,7 @@ fn note(registry: &mut Registry, host: &str, hosted: &Hosted) {
         let resume = def.resume.as_ref().filter(|resume| resume.check().is_ok());
         let args = def.args.as_ref().filter(|args| args.check().is_ok());
         let config = def.config.as_ref().filter(|one| one.check().is_ok());
+        let newline = Some(def.newline.trim()).filter(|key| crate::keys::bytes(key, false).is_ok());
         let [install, update, npm, login] = def.setup.clone().unwrap_or_default().commands();
         let same = |old: &Spec| {
             let had = |text: Option<&str>| text.map(str::to_string);
@@ -945,6 +959,8 @@ fn note(registry: &mut Registry, host: &str, hosted: &Hosted) {
                 && resume_def(old) == resume.cloned()
                 && args_def(old) == args.map(ArgsDef::trimmed)
                 && config_def(old) == config.cloned()
+                && old.term.newline == newline
+                && old.term.attach == def.attach
                 && had(old.setup.install.as_ref().map(|install| install.unix)) == install
                 && had(old.setup.update) == update
                 && had(old.setup.npm) == npm
@@ -1023,6 +1039,8 @@ fn note(registry: &mut Registry, host: &str, hosted: &Hosted) {
             models: Models::Plugin,
             common: &[],
         });
+        spec.term.newline = newline.map(keep);
+        spec.term.attach = def.attach;
         spec.setup = Setup {
             install: install.as_deref().map(|command| Install {
                 unix: keep(command),
@@ -1208,7 +1226,11 @@ const fn only(id: &'static str, name: &'static str, bins: &'static [&'static str
             title_tag: None,
             args: None,
             server: None,
+            service: &[],
             tell: None,
+            newline: None,
+            attach: false,
+            veil: HIDDEN,
         },
         chat: None,
         quota: None,
@@ -1245,8 +1267,17 @@ const NO_TERM: Term = Term {
     title_tag: None,
     args: None,
     server: None,
+    service: &[],
     tell: None,
+    newline: None,
+    attach: false,
+    veil: HIDDEN,
 };
+
+/// 看不见的一个字：各家去掉两头的空白时留着它。
+const HIDDEN: &str = "\u{200b}";
+/// Claude Code 的输入框去掉看不见的字，这样的话回车也不交；开头是空格的不当命令。
+const SPACE: &str = " ";
 
 /// 有内置预设的程序（对话由另装的插件做，或只在终端里用）。
 const fn cli(
@@ -1348,7 +1379,11 @@ static SPECS: [Spec; 17] = [
                 common: &["fable", "opus", "sonnet", "haiku"],
             }),
             server: None,
+            service: &[],
             tell: None,
+            newline: None,
+            attach: true,
+            veil: SPACE,
         },
         chat: Some(Chat {
             inside: true,
@@ -1453,7 +1488,11 @@ static SPECS: [Spec; 17] = [
                 common: &["gpt-6.2-sol", "gpt-6-astra"],
             }),
             server: None,
+            service: &[],
             tell: None,
+            newline: Some("alt+enter"),
+            attach: true,
+            veil: HIDDEN,
         },
         chat: Some(Chat {
             inside: true,
@@ -1557,9 +1596,12 @@ static SPECS: [Spec; 17] = [
                     "pair",
                     "serve",
                 ],
-                service: "serve",
             }),
+            service: &["serve"],
             tell: None,
+            newline: None,
+            attach: true,
+            veil: HIDDEN,
         },
         chat: Some(Chat {
             inside: false,
@@ -1574,7 +1616,12 @@ static SPECS: [Spec; 17] = [
         skills: Some(Skills::Home(".agents/skills")),
         config_env: None,
         config_dir: None,
-        config_also: &[],
+        config_also: &[
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+        ],
         config_files: &[],
         settings: false,
         worktrees: None,
@@ -1592,8 +1639,7 @@ static SPECS: [Spec; 17] = [
             install: None,
             npm: None,
             update: Some("agy update"),
-            // 没有单独的登录命令：启动时没登录就让人登录
-            login: Some("agy"),
+            login: Some("agy login"),
             status: Some(Status::Agy),
             no_log: Some("--log-file"),
             // 没有不加载 MCP 的开关。`--gemini_dir` 没写进帮助，它自己起更新程序时也这样传
@@ -1617,7 +1663,7 @@ static SPECS: [Spec; 17] = [
             resume: Some(Resume {
                 place: Place::Flag("--conversation"),
                 flags: &["-c", "--continue"],
-                valued: &["--conversation"],
+                valued: &["--conversation", "--resume", "-r"],
                 optional: &[],
                 subcommands: &[],
             }),
@@ -1653,7 +1699,11 @@ static SPECS: [Spec; 17] = [
                 common: &[],
             }),
             server: None,
+            service: &["server", "run"],
             tell: Some(("AGY_CLI_OSC7501", "on")),
+            newline: None,
+            attach: true,
+            veil: HIDDEN,
         },
         chat: None,
         quota: Some(Quota::Agy),
@@ -1860,6 +1910,8 @@ mod tests {
             setup: None,
             args: None,
             config: None,
+            newline: "alt+enter".into(),
+            attach: true,
         };
         assert!(Program::by_id("pi-official/pi").is_none());
         assert!(!Program::by_id("gemini").unwrap().talks());
@@ -1874,6 +1926,8 @@ mod tests {
         let found = Program::by_id("pi-official/pi").unwrap();
         assert_eq!((found.name, found.bins), ("pi", &["pi-test"][..]));
         assert_eq!(found.wait_minutes(), 4);
+        assert_eq!(found.term.newline, Some("alt+enter"));
+        assert!(found.term.attach);
         assert_eq!(Program::by_bin("pi-test.exe"), Some(found));
         assert_eq!(Program::by_bin("claude"), Some(Program::CLAUDE));
         assert!(found.talks() && Program::by_id("gemini").unwrap().talks());

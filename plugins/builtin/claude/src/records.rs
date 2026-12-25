@@ -9,6 +9,9 @@
 //!   （`tool_use_id`）对回去，不靠它在不在这一支上。
 //! - 一轮结束有专门的一行（`system` 的 `turn_duration`）；被打断的是一行 `[Request interrupted by user`；
 //!   接口报错是一行带 `isApiErrorMessage` 的回答。都没有、文件到头了：这一轮还没写完整。
+//! - 人在终端里敲的 `!命令` 是两行 `user`：`<bash-input>命令</bash-input>`（原文），跑完了的
+//!   `<bash-stdout>…</bash-stdout><bash-stderr>…</bash-stderr>`（`<`、`>`、`&` 转义过）。模型接着答的，后一行
+//!   带 `turnPosition`。
 //! - 别的行（请求的存档、文件快照、标题、权限模式）没有 `uuid`，不在树上。
 //!
 //! 文件能有几百 MB：记住读到哪，只读新增的行；树上只记每行在文件里的位置，用到时再读那一行。
@@ -19,10 +22,10 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use fr_core::agent::{Body, Fail, Item, ItemStatus, ToolClass};
+use fr_core::agent::{Body, Fail, Item, ItemStatus, ToolClass, same_words};
 use fr_core::i18n::tr;
 use fr_plugin::proto::{
-    ContextUse, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop,
+    ContextUse, ReadMode, RecInfo, RecItem, RecQueued, Records, RecordsAsk, RecordsState, Stop,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -34,6 +37,8 @@ mod subs;
 
 /// 一次最多给这么多条
 const PAGE: usize = 200;
+/// 人敲的命令在 [`Reader::tools`] 里的编号
+const TYPED: &str = "bash-input";
 /// 拿文件开头这么多字节认「还是不是原来那一份」
 const HEAD: usize = 256;
 
@@ -336,6 +341,11 @@ impl Book {
                         self.reader.set_mode(&mode);
                     }
                 }
+                Some("queue-operation") => {
+                    if let Ok(value) = serde_json::from_slice::<Value>(line) {
+                        self.reader.queue_moved(&value);
+                    }
+                }
                 _ => {}
             }
             return None;
@@ -467,6 +477,21 @@ impl Book {
             .filter(|&at| self.nodes[at].result)
             .collect();
         self.chain = chain;
+        // 排着队的也记在树外面的行里。轮到的是哪一句，照条目里有的认
+        reader.queue = old.queue.clone();
+        reader.lined = old.lined;
+        reader.taken = old.taken;
+        reader.list_queue();
+        for at in 0..reader.items.len() {
+            if reader.taken == 0 {
+                break;
+            }
+            let item = &reader.items[at].rec.item;
+            if let Body::User { text, .. } = &item.body {
+                let (text, at) = (text.clone(), item.at);
+                reader.heard(&text, at);
+            }
+        }
         // 和原来的比
         let same = old.items.len() <= reader.items.len()
             && (old.items.iter().zip(&reader.items)).all(|(a, b)| a.rec.item.id == b.rec.item.id);
@@ -640,13 +665,112 @@ struct Reader {
     info_changed: u64,
     /// 记录里记的权限模式（Claude Code 的写法）
     mode: Option<String>,
+    /// 排着队、还没交给模型的：人说的话，还有后台任务的结果、别的会话捎来的话。没读到过进队出队的行（老版本
+    /// 不写）是 None
+    queue: Option<Vec<Lined>>,
+    /// 一共进过几次队
+    lined: u64,
+    /// 里面有几个已经轮到了，还不知道是哪几个（[`Reader::queue_moved`]）
+    taken: usize,
+}
+
+/// 排着队的一句。
+#[derive(Clone)]
+struct Lined {
+    id: String,
+    at: u64,
+    /// 闲着时说的马上就交给模型，不写内容；别的会话捎来的也不写
+    text: Option<String>,
+    images: usize,
+}
+
+impl Lined {
+    /// 内容是不是这个，空白不算。
+    fn is(&self, text: Option<&str>) -> bool {
+        match (&self.text, text) {
+            (Some(own), Some(text)) => same_words(own, text),
+            (own, text) => own.is_none() && text.is_none(),
+        }
+    }
 }
 
 impl Reader {
+    /// 进队、出队。中途交给模型的（`remove`）写着内容；这一轮完了轮到的（`dequeue`）不写是哪一句，也不一定是排在
+    /// 最前的：记下出去了几个，接着写的那句话对得出是哪一句（[`Reader::heard`]），对不出的等都出去了一起去掉。
+    fn queue_moved(&mut self, value: &Value) {
+        let queue = self.queue.get_or_insert_default();
+        let said = (value["content"].as_str())
+            .map(|text| fr_core::term_text::strip_images(&unwrap_pasted(text)));
+        match value["operation"].as_str() {
+            Some("enqueue") => {
+                self.lined += 1;
+                let (text, images) = said.map_or((None, 0), |(text, images)| (Some(text), images));
+                queue.push(Lined {
+                    id: format!("queue-{}", self.lined),
+                    at: time_of(value).unwrap_or(self.last),
+                    text,
+                    images,
+                });
+            }
+            Some("dequeue") => self.taken += 1,
+            Some("remove") => {
+                let own = said.as_ref().map(|(text, _)| text.as_str());
+                let own = queue.iter().position(|one| one.is(own));
+                if let Some(at) = own.or_else(|| queue.iter().position(|one| one.is(None))) {
+                    queue.remove(at);
+                }
+            }
+            Some("popAll") => {
+                queue.clear();
+                self.taken = 0;
+            }
+            _ => {}
+        }
+        self.list_queue();
+    }
+
+    /// 记录里有了 `at` 时说的这句话：不再排着。
+    fn heard(&mut self, text: &str, at: u64) {
+        // 中途交给模型的那一行写的是进队的时刻，早一点点
+        let sound = |one: &Lined| one.is(Some(text)) && one.at <= at + 1000;
+        let Some(queue) = self.queue.as_mut() else {
+            return;
+        };
+        if let Some(at) = queue.iter().position(sound) {
+            queue.remove(at);
+            self.taken = self.taken.saturating_sub(1);
+            self.list_queue();
+        }
+    }
+
+    /// 人说的、还排着的写进会话信息，别的不列。
+    fn list_queue(&mut self) {
+        let Some(queue) = &mut self.queue else {
+            return;
+        };
+        if self.taken >= queue.len() {
+            queue.clear();
+            self.taken = 0;
+        }
+        let listed = (queue.iter()).filter_map(|one| {
+            let text = one.text.as_deref()?.trim();
+            let ours = text.starts_with('<') && text.contains("</");
+            (!ours && (!text.is_empty() || one.images > 0)).then(|| RecQueued {
+                id: one.id.clone(),
+                at: one.at,
+                text: text.to_string(),
+                images: one.images,
+            })
+        });
+        let listed: Vec<RecQueued> = listed.collect();
+        if self.info.queued.as_ref() != Some(&listed) {
+            self.info.queued = Some(listed);
+            self.info_changed = self.epoch;
+        }
+    }
+
     fn line(&mut self, value: &Value) {
-        let at = (value["timestamp"].as_str())
-            .and_then(fr_core::quota::parse_time_ms)
-            .unwrap_or(self.last);
+        let at = time_of(value).unwrap_or(self.last);
         if let Some(cwd) = value["cwd"].as_str().filter(|cwd| !cwd.is_empty()) {
             self.note(|info| &mut info.cwd, cwd);
         }
@@ -662,9 +786,7 @@ impl Reader {
 
     /// 只收这一行里的工具结果（结果不在当前这一支上的）。
     fn results_only(&mut self, value: &Value) {
-        let at = (value["timestamp"].as_str())
-            .and_then(fr_core::quota::parse_time_ms)
-            .unwrap_or(self.last);
+        let at = time_of(value).unwrap_or(self.last);
         let mut seen = 0;
         for block in value["message"]["content"].as_array().into_iter().flatten() {
             match block["type"].as_str() {
@@ -744,12 +866,7 @@ impl Reader {
         if let Some(mode) = value["permissionMode"].as_str() {
             self.set_mode(mode);
         }
-        let text = unwrap_pasted(&texts.join("\n"));
-        // 图片在正文里留的记号（`[Image #1]`）不显示
-        let (text, _) = match images.is_empty() {
-            true => (text, 0),
-            false => strip_images(&text),
-        };
+        let text = without_marks(&texts.join("\n"), images.len(), &value["imagePasteIds"]);
         let text = text.trim();
         if text.is_empty() && images.is_empty() {
             return;
@@ -760,10 +877,7 @@ impl Reader {
         }
         if let Some(out) = tools::local_output(text) {
             if self.turn > 0 {
-                let body = Body::Notice {
-                    text: tools::keep_lines(&out),
-                    warn: false,
-                };
+                let body = Body::notice(tools::keep_lines(&out), false);
                 self.push(None, at, ItemStatus::Done, body);
             }
             // `/model` 这类本地命令：出了结果就是做完了，没有模型的回答
@@ -772,13 +886,26 @@ impl Reader {
             }
             return;
         }
+        if text.starts_with("<bash-stdout>") || text.starts_with("<bash-stderr>") {
+            self.typed_output(text, at);
+            // 不交给模型的（老版本）到这里就完了
+            if value["turnPosition"].is_null() {
+                self.close_turn(Stop::Done, None, at);
+            }
+            return;
+        }
         let id = value["uuid"].as_str().map(str::to_string);
+        if text.starts_with("<bash-input>")
+            && let Some(command) = tag(text, TYPED)
+        {
+            self.typed(id, command, at);
+            return;
+        }
         // 后台任务有了结果：不是人说的，程序接着干
         if value["origin"]["kind"] == "task-notification" || text.starts_with("<task-notification>")
         {
             self.begin_turn(at);
-            let text = summary(text);
-            self.push(id, at, ItemStatus::Done, Body::Notice { text, warn: false });
+            self.push(id, at, ItemStatus::Done, summary(text));
             return;
         }
         // `/model opus` 这类命令：记的是 `<command-name>…`，写成人敲的样子
@@ -790,18 +917,50 @@ impl Reader {
             None => text.to_string(),
         };
         self.begin_turn(at);
-        // 图的编号：这一行的行号加它是第几张（[`image`] 照它取）
-        let images = (images.iter())
-            .filter_map(|(nth, mime)| {
-                Some(fr_core::agent::Image {
-                    id: format!("{}:{nth}", id.as_ref()?),
-                    mime: mime.to_string(),
-                    name: String::new(),
-                })
-            })
-            .collect();
+        let images = numbered(id.as_deref(), images);
         let body = Body::User { text, images };
         self.push(id, at, ItemStatus::Done, body);
+    }
+
+    /// 人在终端里敲的 `!命令`：敲的那句，和在跑的命令。
+    fn typed(&mut self, id: Option<String>, command: &str, at: u64) {
+        self.begin_turn(at);
+        // 排着队的不带感叹号
+        self.heard(command, at);
+        let run = id.as_ref().map(|id| format!("{id}:run"));
+        let said = Body::User {
+            text: format!("!{command}"),
+            images: Vec::new(),
+        };
+        self.push(id, at, ItemStatus::Done, said);
+        let body = tools::tool_body("Bash", &serde_json::json!({ "command": command }));
+        let index = self.push(run, at, ItemStatus::Running, body);
+        self.tools.insert(TYPED.to_string(), index);
+    }
+
+    /// 它的输出。
+    fn typed_output(&mut self, text: &str, at: u64) {
+        let Some(index) = self.tools.remove(TYPED) else {
+            return;
+        };
+        let part = |name| tag(text, name).map(unescape).unwrap_or_default();
+        let detail = serde_json::json!({
+            "stdout": part("bash-stdout"),
+            "stderr": part("bash-stderr"),
+        });
+        let code = tag(text, "bash-exit-code").and_then(|code| code.parse().ok());
+        let entry = &mut self.items[index];
+        tools::apply_result(&mut entry.rec.item.body, "", &detail, false);
+        if let Body::Command { exit, .. } = &mut entry.rec.item.body {
+            *exit = code;
+        }
+        entry.rec.item.status = match code {
+            Some(code) if code != 0 => ItemStatus::Failed,
+            _ => ItemStatus::Done,
+        };
+        entry.rec.item.end = Some(at);
+        entry.rec.rev += 1;
+        entry.changed = self.epoch;
     }
 
     fn assistant(&mut self, value: &Value, at: u64) {
@@ -916,8 +1075,8 @@ impl Reader {
                 };
                 let before = meta["preTokens"].as_u64().or(meta["pre_tokens"].as_u64());
                 let after = meta["postTokens"].as_u64().or(meta["post_tokens"].as_u64());
-                let text = fr_core::agent_view::compacted_note(before, after);
-                self.push(id, at, ItemStatus::Done, Body::Notice { text, warn: false });
+                let note = || fr_core::agent_view::compacted_note(before, after);
+                self.push(id, at, ItemStatus::Done, Body::note(note, false));
             }
             // 本地命令（`/clear`、`/model`）的输出：2.1.353 记成这样一行（更早的是一行 `user`）
             Some("local_command") => {
@@ -926,10 +1085,7 @@ impl Reader {
                     return;
                 }
                 if let Some(out) = tools::local_output(content) {
-                    let body = Body::Notice {
-                        text: tools::keep_lines(&out),
-                        warn: false,
-                    };
+                    let body = Body::notice(tools::keep_lines(&out), false);
                     self.push(id, at, ItemStatus::Done, body);
                 }
                 // 出了结果就是做完了，没有模型的回答
@@ -941,10 +1097,7 @@ impl Reader {
                 let Some(text) = value["content"].as_str().filter(|t| !t.trim().is_empty()) else {
                     return;
                 };
-                let body = Body::Notice {
-                    text: text.to_string(),
-                    warn: value["level"] == "warning",
-                };
+                let body = Body::notice(text, value["level"] == "warning");
                 self.push(id, at, ItemStatus::Done, body);
             }
             _ => {}
@@ -957,16 +1110,21 @@ impl Reader {
         if attachment["type"] != "queued_command" || attachment["isMeta"] == true {
             return;
         }
-        let text = match &attachment["prompt"] {
+        let blocks = attachment["prompt"].as_array();
+        let texts = match &attachment["prompt"] {
             Value::String(text) => text.clone(),
-            Value::Array(blocks) => (blocks.iter())
+            _ => (blocks.into_iter().flatten())
                 .filter_map(|block| block["text"].as_str())
                 .collect::<Vec<_>>()
                 .join("\n"),
-            _ => return,
         };
+        let images: Vec<(usize, &str)> = image_blocks(&attachment["prompt"])
+            .map(|image| image["source"]["media_type"].as_str().unwrap_or_default())
+            .enumerate()
+            .collect();
+        let text = without_marks(&texts, images.len(), &attachment["imagePasteIds"]);
         let text = text.trim();
-        if text.is_empty() {
+        if text.is_empty() && images.is_empty() {
             return;
         }
         let id = value["uuid"].as_str().map(str::to_string);
@@ -976,16 +1134,13 @@ impl Reader {
         let body = if attachment["origin"]["kind"] == "task-notification"
             || text.starts_with("<task-notification>")
         {
-            Body::Notice {
-                text: summary(text),
-                warn: false,
-            }
+            summary(text)
         } else if text.starts_with('<') && text.contains("</") {
             return;
         } else {
             Body::User {
                 text: text.to_string(),
-                images: Vec::new(),
+                images: numbered(id.as_deref(), images),
             }
         };
         self.push(id, at, ItemStatus::Done, body);
@@ -1031,6 +1186,9 @@ impl Reader {
     }
 
     fn push(&mut self, id: Option<String>, at: u64, status: ItemStatus, body: Body) -> usize {
+        if let Body::User { text, .. } = &body {
+            self.heard(text, at);
+        }
         self.count += 1;
         let done = status != ItemStatus::Running;
         let rec = RecItem {
@@ -1093,10 +1251,11 @@ impl Reader {
 }
 
 /// 后台任务的结果那一行写什么：程序的一句总结。
-fn summary(text: &str) -> String {
-    tag(text, "summary")
-        .unwrap_or(tr("后台任务有了结果"))
-        .to_string()
+fn summary(text: &str) -> Body {
+    match tag(text, "summary") {
+        Some(text) => Body::notice(text, false),
+        None => Body::note(|| tr("后台任务有了结果").to_string(), false),
+    }
 }
 
 /// `<名字>…</名字>` 里面的字。
@@ -1108,30 +1267,45 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     Some(text[from..to].trim()).filter(|inner| !inner.is_empty())
 }
 
-/// 命令行传进去的长提示词，Claude Code 记成 `<pasted_content id="e10c">…</pasted_content id="e10c">`：
-/// 换回原文。
-/// 去掉图片的记号（`[Image #1]`，连同后面的一个空格），数一数有几个。
-pub fn strip_images(text: &str) -> (String, usize) {
-    const OPEN: &str = "[Image #";
-    let (mut out, mut count, mut rest) = (String::with_capacity(text.len()), 0, text);
-    while let Some(from) = rest.find(OPEN) {
-        let tail = &rest[from + OPEN.len()..];
-        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
-        out.push_str(&rest[..from]);
-        if digits == 0 || !tail[digits..].starts_with(']') {
-            out.push_str(OPEN);
-            rest = tail;
-            continue;
-        }
-        count += 1;
-        let after = &tail[digits + 1..];
-        rest = after.strip_prefix(' ').unwrap_or(after);
-    }
-    out.push_str(rest);
-    (out, count)
+/// 转义过的字换回来。
+fn unescape(text: &str) -> String {
+    (text.replace("&lt;", "<").replace("&gt;", ">"))
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
 }
 
-/// 工具结果的内容里的图。
+/// 这一行的时刻（毫秒）。
+fn time_of(value: &Value) -> Option<u64> {
+    fr_core::quota::parse_time_ms(value["timestamp"].as_str()?)
+}
+
+/// 人说的话去掉附了 `images` 张图时留的记号（`[Image #1]`）。编号写在 `ids`（`imagePasteIds`）里，别的是人自己写的。
+fn without_marks(text: &str, images: usize, ids: &Value) -> String {
+    let text = unwrap_pasted(text);
+    if images == 0 {
+        return text;
+    }
+    let ids = ids.as_array();
+    let ours = |nth: u64| ids.is_none_or(|ids| ids.iter().any(|id| *id == nth));
+    fr_core::term_text::strip_images_of(&text, ours).0
+}
+
+/// 一行里的图（第几张、类型）编上号：行号加它是第几张，[`image`] 照它取。
+fn numbered(row: Option<&str>, images: Vec<(usize, &str)>) -> Vec<fr_core::agent::Image> {
+    let Some(row) = row else {
+        return Vec::new();
+    };
+    (images.into_iter())
+        .map(|(nth, mime)| fr_core::agent::Image {
+            id: format!("{row}:{nth}"),
+            mime: mime.to_string(),
+            name: String::new(),
+        })
+        .collect()
+}
+
+/// 内容（工具的结果、插进来的话）里的图。
 fn image_blocks(content: &Value) -> impl Iterator<Item = &Value> {
     (content.as_array().into_iter().flatten()).filter(|part| part["type"] == "image")
 }
@@ -1165,7 +1339,9 @@ pub fn image(path: &std::path::Path, id: &str) -> Option<fr_plugin::proto::Image
         if value["uuid"] != line {
             continue;
         }
-        let blocks = value["message"]["content"].as_array()?;
+        // 干活时说的记成一行附件
+        let blocks = (value["message"]["content"].as_array())
+            .or_else(|| value["attachment"]["prompt"].as_array())?;
         // 人发的图是这一行的块，工具结果里的图在结果的内容里：一起数
         let source = &(blocks.iter())
             .flat_map(|block| -> Box<dyn Iterator<Item = &Value>> {
@@ -1184,6 +1360,8 @@ pub fn image(path: &std::path::Path, id: &str) -> Option<fr_plugin::proto::Image
     None
 }
 
+/// 命令行传进去的长提示词，Claude Code 记成 `<pasted_content id="e10c">…</pasted_content id="e10c">`：
+/// 换回原文。
 fn unwrap_pasted(text: &str) -> String {
     const OPEN: &str = "<pasted_content";
     const CLOSE: &str = "</pasted_content";

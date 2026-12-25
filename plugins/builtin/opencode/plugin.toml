@@ -22,6 +22,7 @@ features = [
   { id = "resume" },
   { id = "locate" },
   { id = "records" },
+  { id = "records.image" },
   # 能选的模型、思考深度、命令问服务
   { id = "caps" },
   { id = "sessions.list" },

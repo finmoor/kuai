@@ -152,9 +152,9 @@ struct Live {
     /// 第一次看到这个 AI 程序在跑的时候（Codex、OpenCode、Antigravity CLI 找会话号用）
     #[serde(skip)]
     since: Option<SystemTime>,
-    /// 认出的 Antigravity CLI 日志
+    /// 认 Antigravity CLI 的会话号认到哪了
     #[serde(skip)]
-    agy: Option<crate::resume::AgyLog>,
+    agy: crate::resume::AgySeen,
     /// 什么时候去问 OpenCode
     #[serde(skip)]
     opencode: crate::resume::OpenCodeAsk,
@@ -187,7 +187,7 @@ impl Live {
         self.used = None;
         self.pid = None;
         self.since = None;
-        self.agy = None;
+        self.agy = Default::default();
         self.opencode = Default::default();
     }
 
@@ -987,16 +987,15 @@ impl Archive {
                     }
                 }
                 (Some(Finder::Agy), Some(shell)) => {
+                    // 换了一个 agy 进程（退出后又开了一个）：旧的会话号不是它的
+                    if live.agy.follow(live.pid, live.resume.is_some()) {
+                        live.resume = None;
+                    }
                     let dir = crate::resume::agy_dir();
-                    let before = live.agy.as_ref().map(|log| log.pid());
-                    let found =
-                        crate::resume::agy_session(&dir, &procs, shell, &mut live.agy, since);
-                    let after = live.agy.as_ref().map(|log| log.pid());
-                    match found {
-                        Some(id) => live.resume = Some(id),
-                        // 换了一个 agy 进程（退出后又开了一个）、还没写会话号：旧的不是它的
-                        None if before.is_some() && before != after => live.resume = None,
-                        None => {}
+                    let inside = |pid| crate::term::descends(&procs, pid, shell);
+                    let known = live.resume.as_deref();
+                    if let Some(id) = live.agy.look(&dir, &inside, known, since) {
+                        live.resume = Some(id);
                     }
                 }
                 (Some(Finder::OpenCode), Some(shell)) if told.is_none() => {

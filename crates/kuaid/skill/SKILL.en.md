@@ -69,7 +69,7 @@ kuai session send <terminal> '<text>' --enter    # Pastes by default; --no-paste
 kuai session keys <terminal> Up Enter            # Key names include Enter, Esc, Tab, Shift+Tab, Up, Ctrl+C, F5, and a; if any key is unrecognized, none are sent
 ```
 
-Create a terminal from a preset: `kuai session new --preset <preset>` (see `kuai preset list` for presets); `--preset` alone uses the default preset. Without a preset or command, only a shell opens.
+Create a terminal from a preset: `kuai session new --preset <preset>` (see `kuai preset list` for presets); `--preset` alone uses the default preset. If the preset runs an AI program, you can include a first message: `kuai session new --preset <preset> '<first-message>'`. Without a preset or command, only a shell opens.
 
 Delegate a task to another AI and wait for its reply:
 

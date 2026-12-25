@@ -11,7 +11,7 @@
 //! `fr_core::store::Store::resolved`）。
 
 use fr_core::store::{Group, GroupField, GroupTree};
-use fr_front::remote::{HostWay, RemoteSource};
+use fr_front::remote::{HostWay, RemoteRow, RemoteSource};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{Disableable as _, Selectable as _};
@@ -21,6 +21,20 @@ use super::open::opens_term;
 use super::ways::{group_items, host_chip, usable};
 use super::*;
 use crate::host_form::tight;
+
+/// 详情里点了「显示」的那一格密码。
+pub(super) struct Peek {
+    host: String,
+    field: String,
+    look: Peeked,
+}
+
+enum Peeked {
+    Reading(#[allow(dead_code)] Task<()>),
+    Shown(SharedString),
+    /// 读不出来的原因
+    Failed(SharedString),
+}
 
 /// 卡片最窄这么宽，一行排几张按它算
 const CARD_MIN: f32 = 250.;
@@ -358,6 +372,9 @@ impl SshPage {
     }
 
     pub(super) fn pick(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.picked.as_deref() != Some(id) {
+            self.peek = None;
+        }
         self.picked = Some(id.to_string());
         self.picks.clear();
         self.group_form = None;
@@ -1480,6 +1497,125 @@ impl SshPage {
             )
     }
 
+    /// 详情里存着的密码（主机 `id` 的 `field` 那一格）：点「显示」才向主机读出来，「复制」不用先显示。
+    fn secret_row(
+        &self,
+        id: &str,
+        label: SharedString,
+        field: String,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme();
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let peek = (self.peek.as_ref()).filter(|one| one.host == id && one.field == field);
+        let look = peek.map(|one| &one.look);
+        let bare = matches!(look, Some(Peeked::Shown(_)));
+        let text: SharedString = match look {
+            Some(Peeked::Shown(text) | Peeked::Failed(text)) => text.clone(),
+            _ => fr_front::remote::HIDDEN.into(),
+        };
+        let failed = matches!(look, Some(Peeked::Failed(_)));
+        let button = |name: &'static str, icon: IconName, tip: &'static str| {
+            let id = SharedString::from(format!("{name}-{field}"));
+            (fr_ui::side_row::row_button(id, icon, cx).cursor_pointer())
+                .test_support()
+                .tooltip(move |window, cx| ui::tip(tip, window, cx))
+        };
+        let (eye, tip) = match bare {
+            true => (IconName::EyeOff, trc("按钮", "隐藏")),
+            false => (IconName::Eye, tr("显示")),
+        };
+        let see = button("ssh-secret-show", eye, tip).on_click(cx.listener({
+            let (id, field) = (id.to_string(), field.clone());
+            move |this, _, window, cx| match bare {
+                true => {
+                    this.peek = None;
+                    cx.notify();
+                }
+                false => this.peek_secret(&id, &field, window, cx),
+            }
+        }));
+        let copy = button("ssh-secret-copy", IconName::Copy, tr("复制")).on_click(cx.listener({
+            let (id, field) = (id.to_string(), field.clone());
+            move |this, _, window, cx| this.copy_secret(&id, &field, window, cx)
+        }));
+        let reading = matches!(look, Some(Peeked::Reading(_)));
+        h_flex()
+            .items_start()
+            .gap(px(12.))
+            .text_size(ui::text_px(13.))
+            .child(div().w(px(72.)).flex_none().text_color(muted).child(label))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_start()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .id("ssh-secret-text")
+                            .test_support()
+                            .aria_label(text.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .when(bare, |text| text.font_family(fr_ui::fonts::mono()))
+                            .when(failed, |text| text.text_color(danger))
+                            .child(text),
+                    )
+                    // 按钮比字高，往上收一点，这一行不撑高
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .my(px(-3.))
+                            .when(reading, |row| {
+                                row.child(Spinner::new().small().color(muted))
+                            })
+                            .when(!reading, |row| row.child(see))
+                            .child(copy),
+                    ),
+            )
+    }
+
+    fn peek_secret(&mut self, id: &str, field: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let asking = (self.app.read(cx)).ssh_secret_show(&self.home, id, field, cx);
+        let reading = cx.spawn_in(window, async move |this, cx| {
+            let got = asking.await;
+            this.update(cx, |this, cx| {
+                if let Some(peek) = &mut this.peek {
+                    peek.look = match got {
+                        Ok(text) => Peeked::Shown(text.into()),
+                        Err(err) => Peeked::Failed(err.into()),
+                    };
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.peek = Some(Peek {
+            host: id.to_string(),
+            field: field.to_string(),
+            look: Peeked::Reading(reading),
+        });
+        cx.notify();
+    }
+
+    fn copy_secret(&self, id: &str, field: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let asking = (self.app.read(cx)).ssh_secret_show(&self.home, id, field, cx);
+        cx.spawn_in(window, async move |_, cx| {
+            let got = asking.await;
+            cx.update(|window, cx| match got {
+                Ok(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                Err(err) => {
+                    let said = tf!("复制失败：{err}", err);
+                    window.push_notification(Notification::error(said), cx)
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// 右边的面板壳：顶上一条、中间滚动、底下按钮。
     pub(super) fn panel(head: Div, body: Div, foot: Div, cx: &App) -> AnyElement {
         let theme = cx.theme();
@@ -1771,12 +1907,14 @@ impl SshPage {
                     .tooltip(|window, cx| ui::tip(tr("关闭"), window, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.picked = None;
+                        this.peek = None;
                         cx.notify();
                     })),
             );
-        let mut rows: Vec<(SharedString, SharedString, Option<SharedString>)> = Vec::new();
+        let mut rows: Vec<RemoteRow> = Vec::new();
         let mut row = |name: &str, value: SharedString, from: Option<SharedString>| {
-            rows.push((name.to_string().into(), value, from));
+            let from = from.map(String::from).unwrap_or_default();
+            rows.push(RemoteRow::new(name, value.into(), from));
         };
         if let Some(source) = source.clone() {
             row(tr("来源"), source, None);
@@ -1788,31 +1926,19 @@ impl SshPage {
         }
         let stored = self.stored(&host.id);
         match host.connect {
-            Some(_) => {
-                for one in fr_front::remote::rows(&machine, host, &stored) {
-                    let from = Some(one.from).filter(|from| !from.is_empty());
-                    row(&one.name, one.value.into(), from.map(Into::into));
-                }
-            }
+            Some(_) => rows.extend(fr_front::remote::rows(&machine, host, &stored)),
             None => {
                 row(tr("主机地址"), used.host.clone().into(), None);
                 row(tr("端口"), port, None);
                 row(tr("用户名"), user, user_from);
                 row(tr("登录方式"), auth, key_from);
-                if let Some(one) = stored.refs.get("") {
-                    let name = match host.password_auth {
-                        true => tr("密码"),
-                        false => tr("私钥口令"),
-                    };
-                    let from = fr_front::form::source_name(&machine, &one.from);
-                    row(
-                        name,
-                        tf!("取自 {from}：{name}", from, name = one.name.as_str()).into(),
-                        None,
-                    );
-                }
+                rows.extend(fr_front::remote::login_row(&machine, host, &stored));
             }
         }
+        let mut row = |name: &str, value: SharedString, from: Option<SharedString>| {
+            let from = from.map(String::from).unwrap_or_default();
+            rows.push(RemoteRow::new(name, value.into(), from));
+        };
         // 缺插件的不知道能不能经跳板机
         let jumps =
             host.connect.is_none() || !self.app.read(cx).ssh_jumps(&self.home, &host.id).is_empty();
@@ -1829,9 +1955,14 @@ impl SshPage {
             row(tr("备注"), note.into(), None);
         }
         let plain = host.connect.is_none();
-        let mut body = v_flex().children(
-            (rows.into_iter()).map(|(name, value, from)| Self::detail_row(name, value, from, cx)),
-        );
+        let rows = (rows.into_iter()).map(|one| match one.secret {
+            Some(field) => self.secret_row(&host.id, one.name.into(), field, cx),
+            None => {
+                let from = Some(one.from).filter(|from| !from.is_empty());
+                Self::detail_row(one.name.into(), one.value.into(), from.map(Into::into), cx)
+            }
+        });
+        let mut body = v_flex().children(rows.collect::<Vec<_>>());
         // 自动列出的不能固定路径，插件连的由插件自己连
         if plain {
             body = body.child(self.render_route_section(server, source.is_none(), cx));

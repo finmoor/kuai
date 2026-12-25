@@ -70,8 +70,8 @@ pub fn windows_attach_script() -> String {
     cmd_script(profile::current(), ("bin", "kuai.exe"), "--attach")
 }
 
-/// `program`（`~/.kuai` 下的路径）在就启动它的转接程序，不在就报告系统和架构。
-/// 包一层 `sh -c`，用户的登录 shell 是 fish 之类时也能跑。
+/// `program`（`~/.kuai` 下的路径）在就启动它的转接程序，不在就报告系统和架构，后面跟着 `gzip`＝主机上
+/// 有它，装的时候能传压过的。包一层 `sh -c`，用户的登录 shell 是 fish 之类时也能跑。
 pub fn launch_script(profile: &Profile, program: &str) -> String {
     sh_script(profile, program, "--connect")
 }
@@ -79,7 +79,7 @@ pub fn launch_script(profile: &Profile, program: &str) -> String {
 fn sh_script(profile: &Profile, program: &str, flag: &str) -> String {
     let (pre, home) = sh_home(profile);
     format!(
-        r#"sh -c '{pre}A="{home}/.kuai/{program}"; if [ -x "$A" ]; then echo {START_MARKER}; exec "$A" {flag}; fi; echo "{MISSING_MARKER} $(uname -s) $(uname -m)"'"#
+        r#"sh -c '{pre}A="{home}/.kuai/{program}"; if [ -x "$A" ]; then echo {START_MARKER}; exec "$A" {flag}; fi; echo "{MISSING_MARKER} $(uname -s) $(uname -m) $(command -v gzip >/dev/null && echo gzip)"'"#
     )
 }
 

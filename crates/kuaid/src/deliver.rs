@@ -10,6 +10,7 @@
 use std::time::{Duration, Instant};
 
 use fr_core::protocol::HookState;
+use fr_core::term_status;
 
 use crate::archive::agent_of;
 use crate::term::{Procs, Session};
@@ -23,8 +24,8 @@ const READY_MIN: Duration = Duration::from_secs(5);
 const READY_QUIET: Duration = Duration::from_secs(3);
 /// 最多等就绪这么久
 const READY_WAIT: Duration = Duration::from_secs(90);
-/// 粘贴以后等这么久再按回车（同 `crate::term` 的 `term.send`）
-const PASTE_SETTLE: Duration = Duration::from_millis(300);
+/// 屏幕静了这么久，算画完了
+const SETTLED: Duration = Duration::from_millis(300);
 /// 按了回车以后看这么久：字还留在输入框里就补按。启动慢的程序交的时候还没画出界面，过一会儿字才
 /// 出现在输入框里
 const SENT_CHECK: Duration = Duration::from_secs(15);
@@ -54,6 +55,16 @@ pub(crate) enum Up {
     Stopped,
 }
 
+/// [`wait_ready`] 每看一次问一下调用的人。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Look {
+    Wait,
+    /// 插件认出它停在输入框上了：没在干活就算就绪
+    Input,
+    /// 不等了
+    Stop,
+}
+
 /// 字怎么写进终端。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Via {
@@ -64,12 +75,13 @@ pub(crate) enum Via {
 }
 
 /// 输入了启动程序的命令以后（`typed` 那一刻）等它能收字：`program`（程序表里的命令名，见 [`runs`]）
-/// 起来满 [`READY_MIN`]、屏幕静了 [`READY_QUIET`]、没在干活和等人确认。`stop` 返回真就不等了。
+/// 起来满 [`READY_MIN`]、屏幕静了 [`READY_QUIET`]、没在干活和等人确认；自己往终端报了在等输入的（agy）画完就算，
+/// `look` 说停在输入框上了的也不等满。
 pub(crate) fn wait_ready(
     session: &Session,
     program: Option<&str>,
     typed: Instant,
-    stop: impl Fn() -> bool,
+    look: impl Fn() -> Look,
 ) -> Up {
     let mut started: Option<Instant> = None;
     loop {
@@ -78,7 +90,8 @@ pub(crate) fn wait_ready(
         if !glance.alive {
             return Up::Gone;
         }
-        if stop() {
+        let look = look();
+        if look == Look::Stop {
             return Up::Stopped;
         }
         let running = runs(session, &Procs::take(), program);
@@ -92,8 +105,12 @@ pub(crate) fn wait_ready(
         let Some(at) = started else {
             continue;
         };
-        let quiet = glance.quiet.is_some_and(|quiet| quiet >= READY_QUIET);
-        if at.elapsed() >= READY_MIN && quiet && !busy(session) {
+        let quiet = |long: Duration| glance.quiet.is_some_and(|quiet| quiet >= long);
+        let told = (session.told()).is_some_and(|told| told.state == term_status::State::Idle);
+        let up = look == Look::Input
+            || told && quiet(SETTLED)
+            || at.elapsed() >= READY_MIN && quiet(READY_QUIET);
+        if up && !busy(session) {
             return Up::Ready;
         }
         if typed.elapsed() >= READY_WAIT {
@@ -115,10 +132,15 @@ pub(crate) fn deliver(
     if !takes_input(session, program) {
         return false;
     }
+    let text = &*match enter {
+        true => session.guarded(text),
+        false => text.into(),
+    };
     let write = |bytes: Vec<u8>| match via {
         Via::Typed => session.typed(bytes),
         Via::Input => session.input(bytes),
     };
+    let before = session.sighted(text);
     match via {
         // 照程序开没开括号粘贴（同 `term.send`）
         Via::Typed => session.send(text, true, false),
@@ -128,7 +150,7 @@ pub(crate) fn deliver(
     if !enter {
         return true;
     }
-    std::thread::sleep(PASTE_SETTLE);
+    session.settle(text, before);
     if !takes_input(session, program) {
         return false;
     }
@@ -203,7 +225,7 @@ pub(crate) fn taken(session: &Session, typed: &Typed) -> bool {
 /// 输入的命令 `typed` 运行完了：又回到了输入以前的提示符。
 pub(crate) fn finished(session: &Session, typed: &Typed) -> bool {
     let quiet = session.glance().quiet;
-    quiet.is_some_and(|quiet| quiet >= PASTE_SETTLE) && typed.over(&session.tail_text(usize::MAX))
+    quiet.is_some_and(|quiet| quiet >= SETTLED) && typed.over(&session.tail_text(usize::MAX))
 }
 
 /// 去掉空白：窄屏幕上命令折成几行，折的地方空白也不一样。
@@ -222,7 +244,7 @@ pub(crate) fn last_words(session: &Session, typed: &Typed) -> String {
     let since = Instant::now();
     loop {
         let glance = session.glance();
-        let settled = glance.quiet.is_some_and(|quiet| quiet >= PASTE_SETTLE)
+        let settled = glance.quiet.is_some_and(|quiet| quiet >= SETTLED)
             && glance.column.is_some_and(|column| column > 0);
         if settled || !glance.alive || since.elapsed() >= PROMPT_WAIT {
             break;
@@ -275,9 +297,12 @@ fn said_after<'a>(screen: &'a str, typed: &Typed) -> Vec<&'a str> {
 
 /// 程序在干活、在等人确认（钩子报的、连着的对话认出来的、屏幕上的提示）。
 pub(crate) fn busy(session: &Session) -> bool {
-    let hook = session.hook_state();
-    matches!(hook, Some(HookState::Working | HookState::Asking))
-        || session.shows_busy()
+    session.hook_state() == Some(HookState::Working) || session.shows_busy() || asks(session)
+}
+
+/// 停在要人答的框上：要登录、问信不信任目录、要批准。
+pub(crate) fn asks(session: &Session) -> bool {
+    session.hook_state() == Some(HookState::Asking)
         || (session.posing()).unwrap_or_else(|| session.shows(HINT_ROWS, BOX_HINTS))
 }
 

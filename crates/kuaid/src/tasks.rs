@@ -504,7 +504,7 @@ impl Tasks {
     }
 
     /// `task.continue`：接着这次运行的程序会话聊；返回会话编号。开终端照会话号恢复原生的程序（对话由
-    /// 它读程序自己的记录）；这家程序没有 agent 实现能起会话的接不了。
+    /// 它读程序自己的记录）；这家程序没有 agent 实现能起会话的，开出来的只是终端。
     /// 会话还开着的先像闲置结束那样结束（存下画面，记成结束）。新建的工作树交给新的会话管，删了的
     /// 建回原处（Claude Code 按目录找会话）。开出来的对话算这次运行的（[`Run::own_chat`]）：已经开着
     /// 的不再开一个，回它的编号。
@@ -527,9 +527,19 @@ impl Tasks {
         let (agent, session) = tasks::continue_target(&run)
             .map(|(agent, session)| (agent, session.to_string()))
             .map_err(|err| anyhow::anyhow!(err))?;
-        if run.detached || run.outcome != Outcome::Started || !shared.native.launches(agent.id) {
+        if run.detached || run.outcome != Outcome::Started {
             bail!(tr("未识别到原会话，无法继续对话"));
         }
+        let confirm = match task.custom {
+            true => Default::default(),
+            false => task.confirm,
+        };
+        let command = run_launch(&task, &run).to_string();
+        // 开不成对话的：命令先拼好，拼不出的不动这次运行
+        let plain = match shared.native.launches(agent.id) {
+            true => None,
+            false => Some(resume_line(&task, agent, &command, confirm, &session)?),
+        };
         if run.ended.is_none() {
             let mut file = self.file.locked();
             self.close_run_with(shared, &mut file, id, true, true);
@@ -556,28 +566,38 @@ impl Tasks {
                 .with_write_lock(Path::new(&made.repo), || crate::worktree::rebuild(made))?;
         }
         let cwd = run_cwd(&task, &run)?;
-        let command = run_launch(&task, &run).to_string();
         let open = fr_core::agent::Open {
             agent,
-            command,
             key: free_key(&shared.terms.keys(), &cwd, 1),
             cwd,
-            model: task.model.clone(),
-            effort: task.effort.clone(),
-            resume: session,
             // 那次在哪里运行的还在哪里
             runner: Some(run.runner.clone().unwrap_or_default()),
             ..Default::default()
         };
-        let more = crate::conn::ChatMore {
-            kept: made,
-            confirm: match task.custom {
-                true => Default::default(),
-                false => task.confirm,
-            },
-            ..Default::default()
+        let chat = match plain {
+            Some(line) => {
+                let open = fr_core::agent::Open {
+                    command: line,
+                    ..open
+                };
+                crate::conn::term_open_native(shared, conn, open, &command, made)?
+            }
+            None => {
+                let open = fr_core::agent::Open {
+                    command,
+                    model: task.model.clone(),
+                    effort: task.effort.clone(),
+                    resume: session,
+                    ..open
+                };
+                let more = crate::conn::ChatMore {
+                    kept: made,
+                    confirm,
+                    ..Default::default()
+                };
+                crate::conn::chat_open_native(shared, conn, open, more)?
+            }
         };
-        let chat = crate::conn::chat_open_native(shared, conn, open, more)?;
         self.own_chat(shared, id, &task.name, chat)
     }
 
@@ -1285,7 +1305,7 @@ impl Tasks {
             // 从 2 起：1.5 里第 1 个是仓库页自己开的
             let key = free_key(&shared.terms.keys(), &key_base, 2);
             let mut env = vec![(TASK_ENV.to_string(), task.id.clone())];
-            env.extend(task::prompt_env(&task.prompt));
+            env.extend(task::prompt_env(task.program_command(), &task.prompt));
             env.extend(given.iter().cloned());
             env.extend(boxed.iter().flat_map(|boxed| boxed.env.iter().cloned()));
             let size = Size::new(SIZE.0, SIZE.1);
@@ -1689,8 +1709,10 @@ impl Tasks {
             (run.cols, run.rows) = (size.cols, size.rows);
             note_last(run, session.summary(replies), replies);
             if let Some((program, resume)) = shared.resume_of(&session) {
+                // 这会儿认不出会话号的（常驻进程刚换过程序、程序刚清空了对话）留着先前记下的
+                let before = run.resume.take().filter(|_| run.program == program);
+                run.resume = resume.or(before);
                 run.program = program;
-                run.resume = resume;
             }
             // 命令运行完了
             if run.direct && run.end.is_none() && !session.is_alive() {
@@ -2183,8 +2205,8 @@ fn answered(
             Some(Body::Error {
                 fail: Fail::Limit, ..
             }) => return None,
-            Some(Body::Error { text, .. }) => {
-                let why = match text.trim() {
+            Some(error @ Body::Error { .. }) => {
+                let why = match error.said().trim() {
                     "" => tr("程序执行出错").to_string(),
                     text => text.to_string(),
                 };
@@ -2443,6 +2465,24 @@ fn run_cwd(task: &Task, run: &Run) -> Result<String> {
     };
     let dir = run_dir(repo, &task.dir)?;
     Ok(crate::dirs::shown(&dir.to_string_lossy()))
+}
+
+/// 在终端里接着 `program` 的会话 `session`：那次的命令 `command` 加上任务选的模型、思考深度、「需要确认时」。
+fn resume_line(
+    task: &Task,
+    program: Program,
+    command: &str,
+    confirm: task::Confirm,
+    session: &str,
+) -> Result<String> {
+    let picked = task::compose(command, Some(program), &task.model, &task.effort, confirm);
+    // 指定了模型只能运行完就退出的（`opencode run`）：不带模型
+    let picked = match picked.exits {
+        true => task::with_confirm(program, command, confirm),
+        false => picked.command,
+    };
+    fr_core::preset::resume_command("", program.bin(), &picked, session)
+        .ok_or_else(|| anyhow::anyhow!(tr("未识别到原会话，无法继续对话")))
 }
 
 /// 这次运行启动时的命令（[`Run::launch`]）；旧记录没记的用任务现在的。
@@ -3050,10 +3090,15 @@ fn type_when_ready(
         session.input(format!("{line}\r").into_bytes());
     }
     let Paste { text, program } = paste?;
-    if deliver::wait_ready(&session, program, Instant::now(), || false) == deliver::Up::Gone {
+    let look = || deliver::Look::Wait;
+    if deliver::wait_ready(&session, program, Instant::now(), look) == deliver::Up::Gone {
         return Some(NOT_DELIVERED);
     }
-    if deliver::deliver(&session, program, &text, true, deliver::Via::Input) {
+    let said = match program.and_then(fr_core::program::Program::by_bin) {
+        Some(program) => fr_core::keys::said(&text, program),
+        None => text.as_str().into(),
+    };
+    if deliver::deliver(&session, program, &said, true, deliver::Via::Input) {
         return None;
     }
     match session.is_alive() && deliver::runs(&session, &crate::term::Procs::take(), program) {

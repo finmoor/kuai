@@ -1,9 +1,10 @@
-//! 对话里发的图片。终端那条路只能过文字：图片存到 `~/.kuai/drop/`（[`crate::files`]，过期自己清），
-//! 路径接在这句话后面贴进输入框，程序自己去读。
+//! 对话里发的图片。终端那条路只能过文字：图片存到 `~/.kuai/drop/`（[`crate::files`]，过期自己清），在 kuaid
+//! 里路径接在这句话后面。交给程序时：
 //!
-//! - 有的程序把贴进去的图片路径换成附件（Claude Code 的 `[Image #1]`）：记录里是图本身，由 agent
-//!   实现给（`records.image`）。
-//! - 照原样当字留着的（Codex）：记录里这句话末尾是那几行路径。显示时收成图（[`lift`]），不显示路径。
+//! - 把单独贴的一个图片路径换成附件的（[`fr_core::program::Term::attach`]）：先贴字，再一张张贴路径
+//!   （[`super::talk`] 的 `send`）。记录里是图本身，由 agent 实现给（`records.image`）。
+//! - 插件自己发话的：路径另外给它（`act.send` 的 `images`）。
+//! - 别的：路径跟着这句话一起交，程序自己去读。记录里这句话末尾是那几行路径，显示时收成图（[`lift`]）。
 
 use std::path::{Path, PathBuf};
 
@@ -89,32 +90,70 @@ fn dropped_name(line: &str, dir: &Path) -> Option<String> {
     (inside && name.starts_with(PREFIX) && mime_of(name).is_some()).then(|| name.to_string())
 }
 
-/// 一句话末尾那几行图片路径：分成前面的话、各张图的文件名。
+/// 一句话末尾的图片路径（一行一个；没换成附件的，和前面的字隔一个空格；有的程序给单独贴的路径加上引号）：
+/// 分成前面的话、各张图的路径。
 pub fn split(text: &str) -> (String, Vec<String>) {
     let dir = dir();
-    let mut lines: Vec<&str> = text.lines().collect();
+    let own = dir.to_string_lossy().len() + 1;
+    let mut left = text.trim_end();
     let mut found = Vec::new();
-    while let Some(name) = lines.last().and_then(|line| dropped_name(line, &dir)) {
-        found.push(name);
-        lines.pop();
+    loop {
+        let start = left.rfind('\n').map_or(0, |at| at + 1);
+        let line = &left[start..];
+        let quote = (line.chars().last()).filter(|last| matches!(last, '"' | '\''));
+        let bare = quote.map_or(line, |quote| &line[..line.len() - quote.len_utf8()]);
+        // 从存图片的目录开头起，到这一行（引号里）的末尾
+        let at = (bare.rfind(PREFIX).and_then(|name| name.checked_sub(own)))
+            .filter(|&at| bare.is_char_boundary(at) && dropped_name(&bare[at..], &dir).is_some());
+        let Some(at) = at else {
+            break;
+        };
+        let before = match quote {
+            Some(quote) => bare[..at].strip_suffix(quote),
+            None => Some(&bare[..at]),
+        };
+        let Some(before) =
+            before.filter(|before| before.chars().last().is_none_or(char::is_whitespace))
+        else {
+            break;
+        };
+        found.push(bare[at..].to_string());
+        left = left[..start + before.len()].trim_end();
     }
     if found.is_empty() {
         return (text.to_string(), found);
     }
     found.reverse();
-    (lines.join("\n").trim_end().to_string(), found)
+    (left.to_string(), found)
 }
 
-/// 用户的话末尾那几行图片路径：收成图，正文里去掉。
+/// 整句就是一个图片路径：程序自己会把它换成附件。
+pub fn is_path(text: &str) -> bool {
+    let text = text.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
+    let rooted = text.starts_with(['/', '~', '\\'])
+        || text
+            .get(1..3)
+            .is_some_and(|two| two == ":\\" || two == ":/");
+    let image = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"];
+    rooted && !text.contains('\n') && image.iter().any(|ext| text.ends_with(ext))
+}
+
+/// 用户的话照他写的显示：开头垫的字去掉（见 [`fr_core::keys::said`]），末尾那几行图片路径收成图。
 pub fn lift(item: &mut Item) {
     let Body::User { text, images } = &mut item.body else {
         return;
     };
+    let written = fr_core::keys::unsaid(text);
+    if written.len() < text.len() {
+        *text = written.to_string();
+    }
     let (kept, found) = split(text);
     if found.is_empty() {
         return;
     }
-    images.extend(found.into_iter().map(|name| Image {
+    let dir = dir();
+    let names = found.iter().filter_map(|path| dropped_name(path, &dir));
+    images.extend(names.map(|name| Image {
         mime: mime_of(&name).unwrap_or_default().to_string(),
         id: format!("{DROPPED}{name}"),
         name: String::new(),
@@ -173,12 +212,39 @@ mod tests {
         assert_eq!(ids, ["drop:kuai-img-1-0.png", "drop:kuai-img-1-1.jpg"]);
         assert_eq!(images[1].mime, "image/jpeg");
 
+        // 感叹号前面垫的字
+        let mut item = user(&fr_core::keys::said(
+            "!123 看看",
+            fr_core::program::Program::CODEX,
+        ));
+        lift(&mut item);
+        assert!(matches!(&item.body, Body::User { text, .. } if text == "!123 看看"));
+
         // 只有图
         let mut item = user(&with_paths("", &[one.to_string_lossy().into()]));
         lift(&mut item);
         assert!(
             matches!(&item.body, Body::User { text, images } if text.is_empty() && images.len() == 1)
         );
+
+        // 没换成附件的跟在字后面，隔一个空格
+        let (one, two) = (one.to_string_lossy(), two.to_string_lossy());
+        let (words, paths) = split(&format!("看这两张 {one} {two}"));
+        assert_eq!(
+            (words.as_str(), paths),
+            ("看这两张", vec![one.to_string(), two.to_string()])
+        );
+        // 紧挨着字的不是我们写的
+        assert!(split(&format!("看{one}")).1.is_empty());
+        // 程序加了引号的一起去掉；只有一边的、紧挨着字的不是
+        for quoted in [format!("\"{one}\""), format!("'{one}'")] {
+            assert_eq!(split(&quoted), (String::new(), vec![one.to_string()]));
+            let (words, paths) = split(&format!("看这张\n{quoted}"));
+            assert_eq!((words.as_str(), paths), ("看这张", vec![one.to_string()]));
+        }
+        for odd in [format!("{one}\""), format!("看\"{one}\"")] {
+            assert_eq!(split(&odd), (odd.clone(), Vec::new()));
+        }
 
         // 别处的同名文件、不是图片的不收
         let other = Path::new("/elsewhere").join("kuai-img-1-0.png");
@@ -189,6 +255,21 @@ mod tests {
             let mut item = user(&format!("看\n\n{line}"));
             lift(&mut item);
             assert!(matches!(&item.body, Body::User { images, .. } if images.is_empty()));
+        }
+    }
+
+    #[test]
+    fn 整句是不是一个图片路径() {
+        for text in [
+            "C:\\a b\\c.PNG",
+            " /tmp/x.jpg ",
+            "~/x.webp",
+            "\"D:/x y.gif\"",
+        ] {
+            assert!(is_path(text), "{text}");
+        }
+        for text in ["看 C:\\a.png", "/tmp/x.txt", "a.png", "/a.png\n/b.png", ""] {
+            assert!(!is_path(text), "{text}");
         }
     }
 

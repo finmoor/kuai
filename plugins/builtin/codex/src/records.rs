@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 
 use fr_core::agent::{Body, EditOp, Fail, FileEdit, Image, Item, ItemStatus, ToolClass};
 use fr_core::i18n::{tr, tr_key};
+use fr_core::term_text::strip_images;
 use fr_plugin::proto::{
     ContextUse, ImageData, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop,
 };
@@ -36,6 +37,8 @@ const PAGE: usize = 200;
 const HEAD: usize = 256;
 /// 命令的输出最多留这么多（末尾的）
 const OUTPUT_MAX: usize = 64 * 1024;
+/// 命令的 `source`：人在终端里敲的 `!命令`
+const USER_SHELL: &str = "user_shell";
 /// 标题最多这么多字
 const TITLE_MAX: usize = 80;
 
@@ -393,14 +396,8 @@ impl Reader {
                 }
             }
             Some("compacted") => {
-                let text = fr_core::agent_view::compacted_note(None, None);
-                self.push(
-                    None,
-                    at,
-                    at,
-                    ItemStatus::Done,
-                    Body::Notice { text, warn: false },
-                );
+                let note = || fr_core::agent_view::compacted_note(None, None);
+                self.push(None, at, at, ItemStatus::Done, Body::note(note, false));
             }
             Some("event_msg") => self.event(payload, at),
             _ => return,
@@ -496,6 +493,15 @@ impl Reader {
             self.note(|info| &mut info.title, Some(&title));
         }
         let id = item["id"].as_str().map(str::to_string);
+        // 人在终端里敲的 `!命令`：敲的那句也写出来
+        if item["source"] == USER_SHELL {
+            let said = Body::User {
+                text: format!("!{}", shown_command(&item["command"])),
+                images: Vec::new(),
+            };
+            let id = id.as_ref().map(|id| format!("{id}:said"));
+            self.push(id, started, started, ItemStatus::Done, said);
+        }
         if item["type"] == "ImageView" {
             self.views.push_back(self.items.len());
         }
@@ -578,6 +584,27 @@ impl Reader {
 /// 用户只发了图、图又没读到时写的
 const NO_TEXT: &str = tr_key("[图片]");
 
+/// 用户的一句话，一段文字一行。附的图在正文里留着记号（`[Image #1]`，`text_elements` 写着各在哪）：去掉。
+pub fn user_text(item: &Value) -> String {
+    let texts = (item["content"].as_array().into_iter().flatten()).filter_map(|part| {
+        let mut text = part["text"].as_str()?.to_string();
+        let marks = part["text_elements"].as_array().into_iter().flatten();
+        for mark in marks.rev() {
+            let at = |key: &str| Some(mark["byte_range"][key].as_u64()? as usize);
+            let (Some(start), Some(end)) = (at("start"), at("end")) else {
+                continue;
+            };
+            let shown = text.get(start..end).unwrap_or_default();
+            if strip_images(shown) == (String::new(), 1) {
+                let space = usize::from(text[end..].starts_with(' '));
+                text.replace_range(start..end + space, "");
+            }
+        }
+        Some(text).filter(|text| !text.is_empty())
+    });
+    texts.collect::<Vec<_>>().join("\n").trim().to_string()
+}
+
 /// 用户的一句话带了几张图。
 fn attached(item: &Value) -> usize {
     (item["content"].as_array().into_iter().flatten())
@@ -602,11 +629,11 @@ fn item_body(item: &Value) -> Option<(Body, ItemStatus)> {
     };
     Some(match item["type"].as_str()? {
         "UserMessage" => {
-            let text = texts(&item["content"], "\n");
-            let text = match (text.trim().is_empty(), attached(item)) {
+            let text = user_text(item);
+            let text = match (text.is_empty(), attached(item)) {
                 (true, 0) => return None,
                 (true, _) => tr(NO_TEXT).to_string(),
-                (false, _) => text.trim().to_string(),
+                (false, _) => text,
             };
             let body = Body::User {
                 text,
@@ -640,8 +667,10 @@ fn item_body(item: &Value) -> Option<(Body, ItemStatus)> {
             };
             let command = shown_command(&item["command"]);
             let output = tail(&text("aggregated_output"), OUTPUT_MAX);
-            let parsed = item["parsed_cmd"].as_array().map(Vec::as_slice);
-            let body = match parsed.and_then(quiet) {
+            // 人自己敲的照命令写：输出是给人看的
+            let own = item["source"] == USER_SHELL;
+            let parsed = item["parsed_cmd"].as_array().filter(|_| !own);
+            let body = match parsed.and_then(|parsed| quiet(parsed)) {
                 Some((class, target, detail)) => Body::Tool {
                     class,
                     name: "command".into(),

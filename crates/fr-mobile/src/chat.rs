@@ -23,6 +23,7 @@ use fr_front::find::{self, FindLook, FindSpot, TalkFind};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 
+use crate::app::CoreError;
 use crate::board::now_ms;
 use crate::ssh::runtime;
 use crate::term::TermPhase;
@@ -119,6 +120,11 @@ impl Open {
 
     fn reference(&self) -> Option<serde_json::Value> {
         self.still.as_ref()?.reference.clone()
+    }
+
+    /// 对话里的一张图向谁要：连接，外部对话另带指它的那个。
+    fn shot(&self) -> Option<(Arc<Connection>, Option<serde_json::Value>)> {
+        Some((self.asker()?, self.reference()))
     }
 
     /// 只看的对话还没读到：要读的那一份。
@@ -826,6 +832,14 @@ impl ChatHandle {
 
 #[uniffi::export]
 impl ChatHandle {
+    /// 对话里的一张图（[`ImageRef::id`]）。
+    pub fn image(&self, image: String) -> Result<Vec<u8>, CoreError> {
+        let shot = self.shared.state.lock().unwrap().shot();
+        let (conn, talk) = shot.ok_or_else(unlinked)?;
+        let call = conn.agent_image(&self.shared.id, &image, talk.as_ref());
+        Ok(runtime().block_on(call)?.1)
+    }
+
     /// 说一句话（干活时说的排队或插进这一轮；休眠了的先恢复）。`turn`：界面数的第几次，结果带着它
     /// （[`ChatListener::taken`]、[`ChatListener::unsent`]）。
     pub fn send(&self, turn: u32, text: String, images: Vec<ImageInput>) {

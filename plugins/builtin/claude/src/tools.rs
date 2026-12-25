@@ -103,10 +103,14 @@ pub fn tool_body(name: &str, input: &Value) -> Body {
             output: String::new(),
         },
         "Read" => {
-            let lines = match (input["offset"].as_u64(), input["limit"].as_u64()) {
-                (Some(offset), Some(limit)) => format!("{offset}-{}", offset + limit),
-                (Some(offset), None) => format!("{offset}-"),
-                _ => String::new(),
+            let from = input["offset"].as_u64().map(|offset| offset.max(1));
+            let lines = match (from, input["limit"].as_u64().filter(|limit| *limit > 0)) {
+                (from, Some(limit)) => {
+                    let from = from.unwrap_or(1);
+                    format!("{from}-{}", from.saturating_add(limit - 1))
+                }
+                (Some(from), None) => format!("{from}-"),
+                (None, None) => String::new(),
             };
             tool(ToolClass::Read, arg("file_path"), lines)
         }

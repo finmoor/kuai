@@ -704,6 +704,8 @@ impl Plugins {
                     setup: def.setup.clone(),
                     args: def.args.clone(),
                     config: def.config.clone(),
+                    newline: def.newline.clone(),
+                    attach: def.attach,
                 })
             })
             .collect();

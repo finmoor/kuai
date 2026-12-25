@@ -69,7 +69,7 @@ kuai session send <终端> '<文字>' --enter    # 默认以粘贴方式输入�
 kuai session keys <终端> Up Enter            # 键名：Enter、Esc、Tab、Shift+Tab、Up、Ctrl+C、F5、a 等；有一个不认识则全部不发送
 ```
 
-以预设新建终端：`kuai session new --preset <预设>`（预设见 `kuai preset list`）；只写 `--preset` 用默认预设。不给预设也不给命令只开 shell。
+以预设新建终端：`kuai session new --preset <预设>`（预设见 `kuai preset list`）；只写 `--preset` 用默认预设。预设运行的是 AI 程序时可以带首条消息：`kuai session new --preset <预设> '<首条消息>'`。不给预设也不给命令只开 shell。
 
 派活给其他 AI 并等待回复：
 

@@ -25,6 +25,12 @@ impl Http {
         }
     }
 
+    /// 取一个地址的内容，照原样。
+    pub fn bytes(&self, path: &str, wait: Duration) -> Option<Vec<u8>> {
+        let (status, bytes) = self.ask("GET", path, None, wait).ok()?;
+        (status < 400).then_some(bytes)
+    }
+
     /// 发一个请求，读回 JSON（空的回答是 `null`）。状态码 400 以上时报错：状态码和回答里的说法。
     pub fn call(
         &self,
@@ -33,10 +39,34 @@ impl Http {
         body: Option<&Value>,
         wait: Duration,
     ) -> Result<Value, (u16, String)> {
-        let io = |err: std::io::Error| (0, err.to_string());
+        let (status, bytes) =
+            (self.ask(method, path, body, wait)).map_err(|err| (0, err.to_string()))?;
+        let value: Value = match bytes.iter().all(u8::is_ascii_whitespace) {
+            true => Value::Null,
+            false => serde_json::from_slice(&bytes).map_err(|err| (status, err.to_string()))?,
+        };
+        if status >= 400 {
+            let message = (value["message"].as_str())
+                .or_else(|| value["error"]["message"].as_str())
+                .or_else(|| value["data"]["message"].as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| value.to_string());
+            return Err((status, message));
+        }
+        Ok(value)
+    }
+
+    /// 发一个请求，读回状态码和正文。
+    fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        wait: Duration,
+    ) -> std::io::Result<(u16, Vec<u8>)> {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
-        let mut stream = TcpStream::connect_timeout(&addr, CONNECT_WAIT).map_err(io)?;
-        stream.set_read_timeout(Some(wait)).map_err(io)?;
+        let mut stream = TcpStream::connect_timeout(&addr, CONNECT_WAIT)?;
+        stream.set_read_timeout(Some(wait))?;
         let body = match body {
             Some(body) => serde_json::to_vec(body).unwrap_or_default(),
             None => Vec::new(),
@@ -52,35 +82,23 @@ impl Http {
             ));
         }
         head.push_str("\r\n");
-        stream.write_all(head.as_bytes()).map_err(io)?;
-        stream.write_all(&body).map_err(io)?;
-        stream.flush().map_err(io)?;
+        stream.write_all(head.as_bytes())?;
+        stream.write_all(&body)?;
+        stream.flush()?;
         let mut reader = BufReader::new(stream);
-        let (status, chunked, length) = read_head(&mut reader).map_err(io)?;
+        let (status, chunked, length) = read_head(&mut reader)?;
         let mut bytes = Vec::new();
         match (chunked, length) {
-            (true, _) => read_chunks(&mut reader, &mut bytes).map_err(io)?,
+            (true, _) => read_chunks(&mut reader, &mut bytes)?,
             (false, Some(len)) => {
                 bytes.resize(len, 0);
-                reader.read_exact(&mut bytes).map_err(io)?;
+                reader.read_exact(&mut bytes)?;
             }
             (false, None) => {
-                reader.read_to_end(&mut bytes).map_err(io)?;
+                reader.read_to_end(&mut bytes)?;
             }
         }
-        let value: Value = match bytes.iter().all(u8::is_ascii_whitespace) {
-            true => Value::Null,
-            false => serde_json::from_slice(&bytes).map_err(|err| (status, err.to_string()))?,
-        };
-        if status >= 400 {
-            let message = (value["message"].as_str())
-                .or_else(|| value["error"]["message"].as_str())
-                .or_else(|| value["data"]["message"].as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| value.to_string());
-            return Err((status, message));
-        }
-        Ok(value)
+        Ok((status, bytes))
     }
 }
 

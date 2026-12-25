@@ -76,6 +76,8 @@ pub enum Started {
         entry: Option<bool>,
         /// 测试连接的脚本在标记前打的 `git --version`；没有 git、启动脚本是 None
         git: Option<String>,
+        /// 启动脚本另外报的：主机上有 gzip，传压过的给它（只问 Linux 的）
+        gzip: bool,
     },
     /// 登录上了，但主机跑不了启动脚本（比如拿 Linux 的写法去问 Windows）。里面是报错
     Refused(String),
@@ -173,6 +175,7 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
             }
             if let Some(rest) = line.strip_prefix(MISSING_MARKER) {
                 let _ = ctl.wait();
+                let gzip = rest.split_whitespace().any(|part| part == "gzip");
                 let mut parts = rest.split_whitespace();
                 let flag = |text: Option<&str>| match text {
                     Some("1") => Some(true),
@@ -188,6 +191,7 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
                         .iter()
                         .find(|line| line.starts_with("git version "))
                         .cloned(),
+                    gzip,
                 });
             }
             if noise.len() < 10 {

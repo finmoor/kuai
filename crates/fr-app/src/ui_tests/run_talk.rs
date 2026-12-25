@@ -1,4 +1,4 @@
-//! 定时任务的一次运行里 AI 程序的对话：开着的从搜索结果显示成对话，结束了的换成对话、查找、导出。
+//! 定时任务的一次运行里 AI 程序的对话：开着的从搜索结果显示成对话，结束了的换成对话、查找、导出，接着聊的。
 
 use gpui_kit::{App, Window};
 use serde_json::Value;
@@ -176,16 +176,19 @@ async fn 运行开着时从搜索结果看它的对话_结束以后换成对话_
     ui.finish(cx);
 }
 
-#[gpui_kit::test]
-async fn 全屏的运行结束后直接显示对话_不能换成画面(cx: &mut TestAppContext) {
-    let mut ui = Ui::new(cx);
-    let (handle, ws, task, term) = ran(&mut ui, true, cx).await;
+/// 打开任务最近的一次运行：它的终端还开着。
+async fn open_run(
+    handle: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    task: &str,
+    cx: &mut TestAppContext,
+) {
     until(cx, handle, "任务读到了", |_, cx| {
-        ws.read(cx).knows_task(&task, cx)
+        ws.read(cx).knows_task(task, cx)
     })
     .await;
     in_window(cx, handle, |window, cx| {
-        ws.update(cx, |ws, cx| ws.select_task(&task, window, cx))
+        ws.update(cx, |ws, cx| ws.select_task(task, window, cx))
     });
     until(cx, handle, "运行记录", |window, _| {
         shown(window, ("task-run-open", 0usize))
@@ -198,6 +201,62 @@ async fn 全屏的运行结束后直接显示对话_不能换成画面(cx: &mut 
         shown(window, "task-run-end")
     })
     .await;
+}
+
+#[gpui_kit::test]
+async fn 接着聊的对话休眠了_运行页盖着它的对话_继续以后换回对话页(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    let (handle, ws, task, term) = ran(&mut ui, false, cx).await;
+    open_run(handle, &ws, &task, cx).await;
+    ui.kuai(&["session", "close", &term, "-y"]);
+    until(cx, handle, "已结束", over).await;
+    until(cx, handle, "继续对话", settled("task-run-continue")).await;
+    in_window(cx, handle, |window, cx| {
+        window.click("task-run-continue", cx)
+    });
+    // 能说话的对话页：输入框那里能选模式
+    let talks = |window: &mut Window, _: &mut App| {
+        shown(window, "chat-mode") && dump(window).contains("chat-said")
+    };
+    until(cx, handle, "对话页", talks).await;
+
+    let runs: Value = serde_json::from_str(&ui.kuai(&["task", "runs", &task, "--json"])).unwrap();
+    let run = runs.get(0).or(runs["items"].get(0)).or(runs["runs"].get(0));
+    let chat = run.and_then(|run| run["chat"].as_str()).unwrap();
+    ui.kuai(&["session", "sleep", chat]);
+    until(
+        cx,
+        handle,
+        "休眠的横幅，下面是它的对话",
+        |window, _| {
+            shown(window, "asleep-continue")
+                && dump(window).contains("chat-said")
+                && !shown(window, "chat-mode")
+        },
+    )
+    .await;
+    assert!(in_window(cx, handle, |window, _| shown(
+        window,
+        "task-run-end"
+    )));
+    in_window(cx, handle, |window, cx| window.click("asleep-continue", cx));
+    until(
+        cx,
+        handle,
+        "恢复了，换回对话页",
+        move |window, cx| talks(window, cx) && !shown(window, "asleep-continue"),
+    )
+    .await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 全屏的运行结束后直接显示对话_不能换成画面(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    let (handle, ws, task, term) = ran(&mut ui, true, cx).await;
+    open_run(handle, &ws, &task, cx).await;
     ui.kuai(&["session", "close", &term, "-y"]);
     until(cx, handle, "已结束、能导出", |window, cx| {
         over(window, cx) && ready(window, "task-run-export")

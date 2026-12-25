@@ -7,6 +7,10 @@ pub(super) use fr_core::boot::{
     MISSING_MARKER, START_MARKER, attach_script, entry_script, windows_attach_script,
     windows_entry_script,
 };
+use std::io::Write as _;
+
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use fr_core::boot::{cmd_home, launch_script, sh_home, windows_launch_script};
 use fr_core::profile::{self, Profile};
 
@@ -104,8 +108,9 @@ fn windows_bootstrap_script_for(profile: &Profile, dir: &str) -> String {
     windows_launch_script(profile, dir, "kuaid.exe")
 }
 
-/// Windows 服务器上的安装脚本：标准输入进来的是一个 tar 包，里面是 `kuaid.exe` 和它带的 ConPTY，
+/// Windows 服务器上的安装脚本：标准输入进来的是一个 tar.gz 包，里面是 `kuaid.exe` 和它带的 ConPTY，
 /// 用系统自带的 `tar.exe` 解开（Windows 10 1803 起就有；PowerShell 从标准输入收二进制会卡住，不用它）。
+/// `-z` 它不看，PATH 里排在前面的是 Git 带的 GNU tar 时要写明。
 /// 先解到这一次独有的临时目录（`<版本>.tmp.<随机数>`）再改名，免得留下半个文件；别的电脑同时在装
 /// 同一版时互不删对方的。这一版已经有人装好了（目录里有 `kuaid.exe`）就用它，不删掉重来：它可能
 /// 正在运行。清掉旧版本的事交给刚装好的 kuaid 自己做（`kuaid --installed`）：正在用的那一版、
@@ -117,7 +122,7 @@ pub(super) fn windows_install_script(dir: &str) -> String {
 fn windows_install_script_for(profile: &Profile, dir: &str) -> String {
     let (pre, _, rel) = cmd_home(profile);
     format!(
-        r#"cmd /v:on /c "{pre}cd /d !USERPROFILE! && (if not exist {rel} mkdir {rel}) && cd {rel} && set T={dir}.tmp.!RANDOM!!RANDOM!&& mkdir !T! && tar -xf - -C !T! && (if exist {dir}\kuaid.exe (rmdir /s /q !T!) else ((if exist {dir} rmdir /s /q {dir}) & ren !T! {dir} || (rmdir /s /q !T! & if not exist {dir}\kuaid.exe exit /b 1))) && {dir}\kuaid.exe --installed""#
+        r#"cmd /v:on /c "{pre}cd /d !USERPROFILE! && (if not exist {rel} mkdir {rel}) && cd {rel} && set T={dir}.tmp.!RANDOM!!RANDOM!&& mkdir !T! && tar -xzf - -C !T! && (if exist {dir}\kuaid.exe (rmdir /s /q !T!) else ((if exist {dir} rmdir /s /q {dir}) & ren !T! {dir} || (rmdir /s /q !T! & if not exist {dir}\kuaid.exe exit /b 1))) && {dir}\kuaid.exe --installed""#
     )
 }
 
@@ -153,24 +158,38 @@ pub(super) fn tar_files(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
     archive
 }
 
+/// 压成 gzip：kuaid 压过只有三分之一大，传得快。
+pub(super) fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut packer = GzEncoder::new(Vec::with_capacity(data.len() / 2), Compression::default());
+    // 写进内存，不会出错
+    let _ = packer.write_all(data);
+    packer.finish().unwrap_or_default()
+}
+
 /// 安装脚本收到的程序不完整（上传中途断了）时的退出码。
 pub(super) const INSTALL_INCOMPLETE: i32 = 3;
 
-/// 远程执行的安装脚本，kuaid 程序从标准输入进来，一共 `size` 字节。
+/// 远程执行的安装脚本，kuaid 程序从标准输入进来，一共 `size` 字节；`gzip`＝是压过的（见 [`gzip`]）。
 ///
 /// 收完先核对大小，对不上就删掉、以 [`INSTALL_INCOMPLETE`] 退出：`ssh -T` 没有伪终端，上传中途断开时
 /// 远端只是读到标准输入的结尾，cat 照样成功，原来会把半个程序当成装好了发布出去，之后启动脚本只看
 /// 文件在不在，连不上也不会重装。临时文件名带上 shell 的进程号，同一版本同时装的两边不共用它。
 ///
 /// 装好以后删掉旧版本，留着在用的：常驻进程的，和共用这个主目录的容器里的（见 `place`）。
-pub(super) fn install_script(dir: &str, size: usize) -> String {
-    install_script_for(profile::current(), dir, size)
+pub(super) fn install_script(dir: &str, size: usize, gzip: bool) -> String {
+    install_script_for(profile::current(), dir, size, gzip)
 }
 
-fn install_script_for(profile: &Profile, dir: &str, size: usize) -> String {
+fn install_script_for(profile: &Profile, dir: &str, size: usize, gzip: bool) -> String {
     let (pre, home) = sh_home(profile);
+    let unpack = match gzip {
+        true => {
+            r#"gzip -dc < "$T" > "$T.x" || { rm -f "$T" "$T.x"; exit 1; }; mv -f "$T.x" "$T"; "#
+        }
+        false => "",
+    };
     format!(
-        r#"sh -c 'set -e; {pre}R="{home}/.kuai"; V="{dir}"; T="$R/$V/kuaid.tmp.$$"; mkdir -p "$R/$V"; cat > "$T"; if [ "$(wc -c < "$T" | tr -d " ")" != "{size}" ]; then rm -f "$T"; exit {INSTALL_INCOMPLETE}; fi; chmod 755 "$T"; mv -f "$T" "$R/$V/kuaid"; cd "$R"; for x in *; do case "$x" in "$V") ;; [0-9]*) K=; for f in run/current in/*/.kuai/run/current; do if [ "$(cat "$f" 2>/dev/null)" = "$x" ]; then K=1; fi; done; if [ -z "$K" ]; then rm -rf -- "$x"; fi ;; esac; done; rm -rf -- "$HOME/.fork-remote"'"#
+        r#"sh -c 'set -e; {pre}R="{home}/.kuai"; V="{dir}"; T="$R/$V/kuaid.tmp.$$"; mkdir -p "$R/$V"; cat > "$T" || {{ rm -f "$T"; exit 1; }}; if [ "$(wc -c < "$T" | tr -d " ")" != "{size}" ]; then rm -f "$T"; exit {INSTALL_INCOMPLETE}; fi; {unpack}chmod 755 "$T"; mv -f "$T" "$R/$V/kuaid"; cd "$R"; for x in *; do case "$x" in "$V") ;; [0-9]*) K=; for f in run/current in/*/.kuai/run/current; do if [ "$(cat "$f" 2>/dev/null)" = "$x" ]; then K=1; fi; done; if [ -z "$K" ]; then rm -rf -- "$x"; fi ;; esac; done; rm -rf -- "$HOME/.fork-remote"'"#
     )
 }
 
@@ -193,7 +212,7 @@ mod tests {
         let entry = entry_script_for(R);
         assert!(entry.contains(r#"A="$HOME/.kuai/bin/kuai""#), "{entry}");
         assert!(entry.contains(r#"exec "$A" --connect"#), "{entry}");
-        let install = install_script_for(R, "1.5.0-abc", 1234);
+        let install = install_script_for(R, "1.5.0-abc", 1234, true);
         assert!(install.contains(r#"!= "1234""#), "{install}");
         // 整个脚本包在单引号里，里面不能再有单引号
         for script in [&boot, &entry, &install] {
@@ -240,6 +259,7 @@ mod tests {
                 out.starts_with(MISSING_MARKER) && !out.contains(START_MARKER),
                 "{out}"
             );
+            assert!(out.trim_end().ends_with(" gzip"), "{out}");
         }
         assert_eq!(flags(run(probe_script_for(R, Some(dir)))), "0 0");
 
@@ -263,7 +283,7 @@ mod tests {
     }
 
     /// 安装脚本真交给 sh 跑：上传中途断了（只收到一半）就删掉临时文件、以 INSTALL_INCOMPLETE 退出，
-    /// 不留下半个程序；收全了装好、可以执行。
+    /// 不留下半个程序；收全了装好、可以执行。压过的一样，收全了解不开的也不留下。
     #[cfg(unix)]
     #[test]
     fn 安装脚本收不全就不装_收全了装好() {
@@ -273,10 +293,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let data = b"#!/bin/sh\necho kuaid\n".repeat(4096);
-        let run = |sent: &[u8]| {
+        let run = |sent: &[u8], size: usize, gzip: bool| {
             let mut child = std::process::Command::new("sh")
                 .arg("-c")
-                .arg(install_script_for(R, "9.9.9-test", data.len()))
+                .arg(install_script_for(R, "9.9.9-test", size, gzip))
                 .env("HOME", &home)
                 .stdin(std::process::Stdio::piped())
                 .spawn()
@@ -285,20 +305,23 @@ mod tests {
             child.wait().unwrap().code()
         };
         let dir = home.join(".kuai/9.9.9-test");
-        assert_eq!(run(&data[..data.len() / 2]), Some(INSTALL_INCOMPLETE));
-        assert!(!dir.join("kuaid").exists());
-        assert_eq!(
-            std::fs::read_dir(&dir).unwrap().count(),
-            0,
-            "临时文件没删掉"
-        );
-        assert_eq!(run(&data), Some(0));
-        assert_eq!(std::fs::read(dir.join("kuaid")).unwrap(), data);
-        let mode = std::fs::metadata(dir.join("kuaid"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o755);
+        let left = || std::fs::read_dir(&dir).unwrap().count();
+        for (sent, packed) in [(data.clone(), false), (gzip(&data), true)] {
+            let half = run(&sent[..sent.len() / 2], sent.len(), packed);
+            assert_eq!(half, Some(INSTALL_INCOMPLETE));
+            assert_eq!(left(), 0, "临时文件没删掉");
+            assert_eq!(run(&sent, sent.len(), packed), Some(0));
+            assert_eq!(std::fs::read(dir.join("kuaid")).unwrap(), data);
+            assert_eq!(left(), 1);
+            let mode = std::fs::metadata(dir.join("kuaid"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o755);
+            std::fs::remove_file(dir.join("kuaid")).unwrap();
+        }
+        assert_eq!(run(&data, data.len(), true), Some(1));
+        assert_eq!(left(), 0);
 
         // 再装一次：常驻进程在用的、共用主目录的容器在用的旧版本留着，没人用的删掉
         let root = home.join(".kuai");
@@ -312,7 +335,7 @@ mod tests {
         }
         put("run/current", "1.0.0-host");
         put("in/box/.kuai/run/current", "1.1.0-box");
-        assert_eq!(run(&data), Some(0));
+        assert_eq!(run(&data, data.len(), false), Some(0));
         let mut kept: Vec<_> = (std::fs::read_dir(&root).unwrap().flatten())
             .map(|entry| entry.file_name().into_string().unwrap())
             .collect();
@@ -503,7 +526,7 @@ mod tests {
         let install = windows_install_script_for(R, "1.11.0-abc");
         assert!(
             install
-                .contains("set T=1.11.0-abc.tmp.!RANDOM!!RANDOM!&& mkdir !T! && tar -xf - -C !T!"),
+                .contains("set T=1.11.0-abc.tmp.!RANDOM!!RANDOM!&& mkdir !T! && tar -xzf - -C !T!"),
             "{install}"
         );
         assert!(
@@ -530,7 +553,7 @@ mod tests {
             ),
             "{boot}"
         );
-        let install = install_script_for(dev, "1.5.0-abc", 1);
+        let install = install_script_for(dev, "1.5.0-abc", 1, true);
         assert!(install.contains(r#"R="$FR_KUAID_HOME/.kuai""#), "{install}");
         let probe = probe_script_for(dev, Some("1.5.0-abc"));
         assert!(
@@ -578,7 +601,7 @@ mod tests {
             for script in [
                 bootstrap_script_for(profile, "1.5.0-abc"),
                 entry_script_for(profile),
-                install_script_for(profile, "1.5.0-abc", 1),
+                install_script_for(profile, "1.5.0-abc", 1, true),
                 probe_script_for(profile, Some("1.5.0-abc")),
             ] {
                 assert!(script.contains(sh), "{script}");
@@ -621,7 +644,7 @@ mod tests {
                 .stdin
                 .take()
                 .unwrap()
-                .write_all(&tar_files(files))
+                .write_all(&gzip(&tar_files(files)))
                 .unwrap();
             child.wait().unwrap();
         };
@@ -689,7 +712,7 @@ mod tests {
         let other = "9.9.8-test";
         let mut child = Command::new("sh")
             .arg("-c")
-            .arg(install_script_for(dev, other, 3))
+            .arg(install_script_for(dev, other, 3, false))
             .env("HOME", &home)
             .stdin(Stdio::piped())
             .spawn()
@@ -774,17 +797,19 @@ mod tests {
             let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
             assert_eq!(stored, format!("{sum:06o}"));
         }
-        // 有 tar 的话真的解一遍（Windows 10 1803 起自带）
+        // 有 tar 的话真的解一遍（Windows 10 1803 起自带），照装的时候那样压过
+        let packed = gzip(&archive);
+        assert!(packed.len() < archive.len() / 10, "{}", packed.len());
         let dir = std::env::temp_dir().join(format!("fr-tar-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let spawned = Command::new("tar")
-            .args(["-xf", "-", "-C"])
-            .arg(&dir)
+            .args(["-xzf", "-"])
+            .current_dir(&dir)
             .stdin(Stdio::piped())
             .spawn();
         if let Ok(mut child) = spawned {
-            child.stdin.take().unwrap().write_all(&archive).unwrap();
+            child.stdin.take().unwrap().write_all(&packed).unwrap();
             assert!(child.wait().unwrap().success());
             assert_eq!(std::fs::read(dir.join("kuaid.exe")).unwrap(), data);
             assert_eq!(std::fs::read(dir.join("conpty.dll")).unwrap(), dll);

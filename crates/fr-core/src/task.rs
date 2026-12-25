@@ -22,9 +22,13 @@ const ARG_MAX: usize = 20_000;
 /// 放进环境变量的最多这么多字节：Linux 上一个变量最多 128 KB，超过的连 shell 都起不来。
 const ENV_MAX: usize = if cfg!(windows) { 30_000 } else { 120_000 };
 
-/// 开终端时带着的提示词（[`PROMPT_ENV`]），太长的不带。
-pub fn prompt_env(prompt: &str) -> Option<(String, String)> {
-    (prompt.len() <= ENV_MAX).then(|| (PROMPT_ENV.to_string(), prompt.to_string()))
+/// 开终端运行 `command` 时带着的提示词（[`PROMPT_ENV`]），太长的不带。运行 AI 程序的照 [`crate::keys::said`] 交。
+pub fn prompt_env(command: &str, prompt: &str) -> Option<(String, String)> {
+    let prompt = match Program::of_command(command) {
+        Some(program) => crate::keys::said(prompt, program),
+        None => prompt.into(),
+    };
+    (prompt.len() <= ENV_MAX).then(|| (PROMPT_ENV.to_string(), prompt.into_owned()))
 }
 
 /// 终端里的程序看这个环境变量知道自己是哪个定时任务运行的。
@@ -417,7 +421,7 @@ fn leading_env(command: &str) -> Vec<(String, String)> {
 }
 
 /// `name` 能当环境变量的名字。
-pub(crate) fn is_env_name(name: &str) -> bool {
+pub fn is_env_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -2003,7 +2007,12 @@ mod tests {
             Confirm::Default,
         );
         assert!(once.exits && once.clone().carrying(&long) == once);
-        assert!(prompt_env(&long).is_some() && prompt_env(&"a".repeat(ENV_MAX + 1)).is_none());
+        let carried = |command: &str, text: &str| prompt_env(command, text).map(|(_, text)| text);
+        assert!(carried("claude", &long).is_some());
+        assert!(carried("claude", &"a".repeat(ENV_MAX + 1)).is_none());
+        // 说给 AI 的话不当命令运行；别的命令照原样
+        assert_ne!(carried("codex", "!123 看看").unwrap(), "!123 看看");
+        assert_eq!(carried("./notes.sh", "!123 看看").unwrap(), "!123 看看");
         let launch = compose("agy", Some(Program::AGY), "", "", Confirm::Default);
         assert_eq!(launch.line(Shell::PowerShell), "agy");
         assert_eq!(launch.line(Shell::Cmd), "agy");

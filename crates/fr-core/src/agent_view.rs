@@ -59,6 +59,12 @@ pub enum End {
 }
 
 impl End {
+    /// 过程一条条画出来，不折成一行：进行中的，和没写怎么结束的（插话以前说的、做的都还在这一轮里，
+    /// 收起来就像前面的对话没了）。
+    pub fn spread(self) -> bool {
+        matches!(self, End::Running | End::Open)
+    }
+
     fn of(outcome: TurnEnd, ms: u64) -> End {
         match outcome {
             TurnEnd::Done | TurnEnd::Other => End::Done(ms),
@@ -77,25 +83,25 @@ pub struct Turn {
     pub plans: Vec<usize>,
     /// 最后的回答、出错（结束了的一轮才分）
     pub answer: Vec<usize>,
+    /// 改了文件的条目，列在末尾的「改动」里。中途插过话的，前几段改的都算在最后一段上；进行中的没有
+    pub edits: Vec<usize>,
     pub end: End,
 }
 
 impl Turn {
+    /// 过程一条条画出来，不折成一行：[`End::spread`] 的，和做完了却没有回答的（人自己跑的一条命令：
+    /// 折起来就什么都看不到了）。
+    pub fn spread(&self) -> bool {
+        let bare = self.answer.is_empty() && self.plans.is_empty() && !self.steps.is_empty();
+        self.end.spread() || (bare && matches!(self.end, End::Done(_)))
+    }
+
     /// 这一轮的第一条（折叠行、改动这些现算的行的 key 从它来）。
     pub fn first(&self) -> Option<usize> {
         self.head
             .or_else(|| self.steps.first().map(Step::first))
             .or_else(|| self.plans.first().copied())
             .or_else(|| self.answer.first().copied())
-    }
-
-    /// 过程里调用了几次工具。
-    pub fn tools(&self, items: &[Item]) -> usize {
-        self.steps
-            .iter()
-            .flat_map(Step::items)
-            .filter(|&&at| is_tool(&items[at]))
-            .count()
     }
 }
 
@@ -159,16 +165,19 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
         head: Option<usize>,
         body: Vec<usize>,
     }
-    let close = |open: Option<Open>, end: End, out: &mut Vec<Block>| {
+    // 这一轮改了文件的条目：中途插过话的跨着几段
+    let mut edits: Vec<usize> = Vec::new();
+    let close = |open: Option<Open>, end: End, edits: Vec<usize>, out: &mut Vec<Block>| {
         let Some(open) = open else {
             return;
         };
-        if end == End::Running {
+        if end.spread() {
             out.push(Block::Turn(Turn {
                 head: open.head,
                 steps: group(items, &open.body),
                 plans: Vec::new(),
                 answer: Vec::new(),
+                edits,
                 end,
             }));
             return;
@@ -187,22 +196,27 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
             steps: group(items, &process),
             plans,
             answer: answer.to_vec(),
+            edits,
             end,
         }));
     };
     let mut out = Vec::new();
     let mut open: Option<Open> = None;
     for (at, item) in items.iter().enumerate() {
+        if is_edit(item) {
+            edits.push(at);
+        }
         match &item.body {
             Body::User { .. } => {
-                close(open.take(), End::Open, &mut out);
+                close(open.take(), End::Open, Vec::new(), &mut out);
                 open = Some(Open {
                     head: Some(at),
                     ..Open::default()
                 });
             }
             Body::Turn { ms, outcome } => {
-                close(open.take(), End::of(*outcome, *ms), &mut out);
+                let edits = std::mem::take(&mut edits);
+                close(open.take(), End::of(*outcome, *ms), edits, &mut out);
             }
             _ if hidden(item) => {}
             // 提示、出错：在一轮里就算这一轮的，不在就单独一行
@@ -213,11 +227,11 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
             _ => open.get_or_insert_with(Open::default).body.push(at),
         }
     }
-    let end = match live {
-        true => End::Running,
-        false => End::Open,
+    let (end, edits) = match live {
+        true => (End::Running, Vec::new()),
+        false => (End::Open, edits),
     };
-    close(open.take(), end, &mut out);
+    close(open.take(), end, edits, &mut out);
     out
 }
 
@@ -242,7 +256,8 @@ pub fn group(items: &[Item], body: &[usize]) -> Vec<Step> {
     out
 }
 
-/// 进行中的一轮里的一行：照常一行，或者连着的几次工具调用合成一段（值是 `steps` 里的位置）。
+/// 一条条画出来的一轮（[`End::spread`]）里的一行：照常一行，或者连着的几次工具调用合成一段（值是 `steps`
+/// 里的位置）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Live {
     One(usize),
@@ -284,24 +299,22 @@ pub struct FileChange {
 }
 
 /// 改成了的改文件条目（出错、拒绝的不算）。
-fn done_edits<'a>(items: &'a [Item], steps: &'a [Step]) -> impl Iterator<Item = &'a Item> {
-    steps
-        .iter()
-        .flat_map(Step::items)
+fn done_edits<'a>(items: &'a [Item], edits: &'a [usize]) -> impl Iterator<Item = &'a Item> {
+    (edits.iter())
         .map(|&at| &items[at])
         .filter(|item| is_edit(item) && item.status == ItemStatus::Done)
 }
 
-/// 这一轮有没有改成了的文件（排列表时每次都要问，不拼对比）。
-pub fn has_changes(items: &[Item], steps: &[Step]) -> bool {
-    done_edits(items, steps)
+/// 这一轮（[`Turn::edits`]）有没有改成了的文件（排列表时每次都要问，不拼对比）。
+pub fn has_changes(items: &[Item], edits: &[usize]) -> bool {
+    done_edits(items, edits)
         .any(|item| matches!(&item.body, Body::Edit { files, .. } if !files.is_empty()))
 }
 
 /// 这一轮改了的文件，按头一次改它的先后。
-pub fn changes(items: &[Item], steps: &[Step]) -> Vec<FileChange> {
+pub fn changes(items: &[Item], edits: &[usize]) -> Vec<FileChange> {
     let mut out: Vec<FileChange> = Vec::new();
-    for item in done_edits(items, steps) {
+    for item in done_edits(items, edits) {
         let Body::Edit { files, .. } = &item.body else {
             continue;
         };
@@ -361,30 +374,34 @@ pub fn sig(item: &Item) -> u64 {
         Body::Plan { text } => (6u8, text.len()).hash(&mut h),
         Body::Error {
             text,
+            text_en,
             fail,
             retries,
             limit,
             resets,
-        } => (10u8, text.len(), fail, retries, limit, resets).hash(&mut h),
-        Body::Notice { text, warn } => (7u8, text.len(), warn).hash(&mut h),
+        } => {
+            let words = (text.len(), text_en.len());
+            (10u8, words, fail, retries, limit, resets).hash(&mut h)
+        }
+        Body::Notice {
+            text,
+            text_en,
+            warn,
+        } => (7u8, text.len(), text_en.len(), warn).hash(&mut h),
         Body::Turn { ms, outcome } => (8u8, ms, outcome).hash(&mut h),
         Body::Unknown => 9u8.hash(&mut h),
     }
     h.finish()
 }
 
-/// 结束了的一轮折起来的那一行：「用时 1 分 12 秒」「已停止」「失败 · 12 秒」（不到一秒的只写「失败」）；
-/// 没写怎么结束的写几步。
-pub fn fold_label(end: End, tools: usize) -> String {
+/// 结束了的一轮折起来的那一行：「用时 1 分 12 秒」「已停止」「失败 · 12 秒」（不到一秒的只写「失败」）。
+pub fn fold_label(end: End) -> String {
     match end {
         End::Done(ms) => tf!("用时 {time}", time = duration_label(ms)),
         End::Stopped(_) => tr("已停止").to_string(),
         End::Failed(0..1000) => tr("失败").to_string(),
         End::Failed(ms) => tf!("失败 · {time}", time = duration_label(ms)),
-        End::Running | End::Open => match tools {
-            0 => String::new(),
-            n => tf!("{n} 步", n = n.to_string()),
-        },
+        End::Running | End::Open => String::new(),
     }
 }
 
@@ -1521,10 +1538,32 @@ mod tests {
         );
         assert_eq!(turn.answer, vec![6]);
         assert_eq!(turn.end, End::Done(2500));
-        assert_eq!(turn.tools(&items), 4);
-        let changes = changes(&items, &turn.steps);
+        assert_eq!(turn.edits, vec![4, 5]);
+        let changes = changes(&items, &turn.edits);
         assert_eq!(changes.len(), 2);
         assert_eq!((changes[0].added, changes[0].removed), (1, 1));
+    }
+
+    #[test]
+    fn 没有回答的一轮_做完了也不折() {
+        let spread = |items: &[Item]| match blocks(items, false).as_slice() {
+            [Block::Turn(turn)] => turn.spread(),
+            other => panic!("{other:?}"),
+        };
+        assert!(spread(&[user("u1"), read("r1"), turn("k1", 300)]));
+        assert!(!spread(&[
+            user("u1"),
+            read("r1"),
+            text("t1", "好"),
+            turn("k1", 300)
+        ]));
+        // 什么都没做、停下来的照旧写一行「用时」「已停止」
+        assert!(!spread(&[user("u1"), turn("k1", 300)]));
+        let stopped = Body::Turn {
+            ms: 300,
+            outcome: TurnEnd::Stopped,
+        };
+        assert!(!spread(&[user("u1"), read("r1"), item("k1", stopped)]));
     }
 
     #[test]
@@ -1553,7 +1592,7 @@ mod tests {
             panic!()
         };
         assert_eq!(turn.end, End::Running);
-        assert!(turn.answer.is_empty());
+        assert!(turn.answer.is_empty() && turn.edits.is_empty());
         let live = live(&items, &turn.steps);
         assert_eq!(
             live,
@@ -1569,13 +1608,7 @@ mod tests {
             user("u2"),
             text("t2", "好"),
             turn("k1", 900),
-            item(
-                "n1",
-                Body::Notice {
-                    text: "已换模型".into(),
-                    warn: false,
-                },
-            ),
+            item("n1", Body::notice("已换模型", false)),
             item(
                 "p1",
                 Body::Todo {
@@ -1588,7 +1621,12 @@ mod tests {
         let Block::Turn(first) = &blocks[0] else {
             panic!()
         };
-        assert_eq!((first.end, first.answer.clone()), (End::Open, vec![1]));
+        // 插话以前的那一段还在这一轮里：不分回答，不折起来
+        assert_eq!(
+            (first.end, first.steps.clone()),
+            (End::Open, vec![Step::One(1)])
+        );
+        assert!(first.end.spread() && first.answer.is_empty());
         let Block::Turn(second) = &blocks[1] else {
             panic!()
         };
@@ -1599,6 +1637,31 @@ mod tests {
             panic!()
         };
         assert_eq!((third.head, third.end), (None, End::Open));
+    }
+
+    #[test]
+    fn 插过话的一轮_几段改的文件都列在最后() {
+        let mut items = vec![
+            user("u1"),
+            edit("e1", "/w/a.rs"),
+            user("u2"),
+            edit("e2", "/w/a.rs"),
+            edit("e3", "/w/b.rs"),
+        ];
+        let edits = |items: &[Item], live: bool| -> Vec<Vec<usize>> {
+            (blocks(items, live).into_iter())
+                .filter_map(|block| match block {
+                    Block::Turn(turn) => Some(turn.edits),
+                    Block::Plain(_) => None,
+                })
+                .collect()
+        };
+        // 还在进行：不列
+        assert_eq!(edits(&items, true), [Vec::<usize>::new(), vec![]]);
+        // 程序退出了：照样列
+        assert_eq!(edits(&items, false), [vec![], vec![1, 3, 4]]);
+        items.extend([turn("k1", 900), user("u3"), text("t1", "好"), turn("k2", 9)]);
+        assert_eq!(edits(&items, false), [vec![], vec![1, 3, 4], vec![]]);
     }
 
     #[test]
@@ -1850,6 +1913,7 @@ mod tests {
     fn 出错先写原因_能处理的给按钮() {
         let failure = |fail: Fail, retries: u32| Body::Error {
             text: "API Error: 529 overloaded_error".into(),
+            text_en: String::new(),
             fail,
             retries,
             limit: String::new(),
@@ -1883,8 +1947,8 @@ mod tests {
         );
         assert_eq!(error_detail("Prompt is too long"), "Prompt is too long");
         assert_eq!(error_detail("API Error: 500 oops"), "API Error: 500 oops");
-        assert_eq!(fold_label(End::Failed(12_000), 0), "失败 · 12 秒");
-        assert_eq!(fold_label(End::Failed(40), 0), "失败");
+        assert_eq!(fold_label(End::Failed(12_000)), "失败 · 12 秒");
+        assert_eq!(fold_label(End::Failed(40)), "失败");
         assert_eq!(
             error_title(&failure(Fail::Auth, 0), Program::OTHER, "Qwen Code").as_deref(),
             Some("Qwen Code 登录已失效，请重新登录。")

@@ -420,6 +420,80 @@ fn 恢复时在等代理_写着在等能取消_更新后接着恢复_输入的�
     drop(ready);
 }
 
+/// `session new --preset`：预设运行的是 AI 程序的可以带第一句话，别的不行。
+#[test]
+fn 以预设新建终端_能带首条消息() {
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    let add = ["preset", "add", "--name"];
+    home.kuai(&[&add[..], &["替身", "--command", &starts.command]].concat());
+    home.kuai(&[&add[..], &["列目录", "--command", "git status"]].concat());
+    let new = ["session", "new", "-q", "--cwd", &starts.code, "--preset"];
+    let term = home.kuai(&[&new[..], &["替身", "第一行\n第二行"]].concat());
+    starts.heard(&term, "第一行\n第二行");
+    let refused = home.fails(&[&new[..], &["列目录", "看一下"]].concat());
+    assert!(refused.contains("运行的不是 AI 程序"), "{refused}");
+}
+
+/// 恢复以后程序停在要人答的框上（要登录、问信不信任目录、恢复前问要不要压缩）：马上换上去给人看，休眠时输入的话等人
+/// 答完再交。原来等满一分半才换上去，话也丢了；认不出是框的，跟着的回车替人选了默认那一项。
+#[test]
+fn 恢复时停在要人答的框上_马上给人看_输入的话等人答完再交() {
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    let term = starts.open(&starts.command, "第一句");
+    starts.heard(&term, "第一句");
+    home.talking(&term, "idle");
+    let screen = || home.kuai(&["session", "capture", &term, "--area", "screen"]);
+    let woken = |what: &str| {
+        let from = Instant::now();
+        home.wait(what, || {
+            let shown = home.json(&["session", "show", &term]);
+            (shown["slept"].is_null()).then_some(())
+        });
+        from.elapsed()
+    };
+
+    home.kuai(&["session", "sleep", &term]);
+    let boxed = home.dir.join("fake/config/boxed");
+    std::fs::write(&boxed, "").unwrap();
+    let said = json!({ "term": term, "text": "第二句", "enter": true });
+    home.api("term.send", said);
+    let took = woken("停在框上就换上去");
+    assert!(took < Duration::from_secs(30), "{took:?}");
+    std::fs::remove_file(&boxed).unwrap();
+    // 不替人选
+    std::thread::sleep(Duration::from_secs(6));
+    let shown = screen();
+    assert!(shown.contains("Select model"), "{shown}");
+    assert!(!shown.contains("第二句"), "{shown}");
+    home.kuai(&["session", "keys", &term, "Esc"]);
+    starts.heard(&term, "第二句");
+    home.talking(&term, "idle");
+
+    // 答完自己接着打了别的：前面那句不再插进来
+    home.kuai(&["session", "sleep", &term]);
+    std::fs::write(&boxed, "").unwrap();
+    let said = json!({ "term": term, "text": "第三句", "enter": true });
+    home.api("term.send", said);
+    woken("又停在框上");
+    std::fs::remove_file(&boxed).unwrap();
+    home.kuai(&["session", "keys", &term, "Esc"]);
+    std::thread::sleep(Duration::from_millis(1200));
+    home.kuai(&[
+        "session",
+        "send",
+        &term,
+        "--no-paste",
+        "--enter",
+        "自己打的",
+    ]);
+    starts.heard(&term, "自己打的");
+    std::thread::sleep(Duration::from_secs(12));
+    let said = home.kuai(&["session", "capture", &term, "-n", "20"]);
+    assert!(!said.contains("第三句"), "{said}");
+}
+
 #[test]
 fn 权限模式_没选的用完全访问_预设写着的照预设_选了别的换掉() {
     let Some(starts) = Starts::new() else { return };
@@ -499,6 +573,94 @@ fn 带附加字符的话_新建时和对话里都发得出去() {
     home.talking(&term, "idle");
     home.kuai(&["session", "send", &term, MARKED]);
     starts.heard(&term, MARKED);
+}
+
+#[test]
+fn 附的图真的附给程序_程序不认的留成路径() {
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    let config = home.dir.join("fake/config");
+    let picture = |nth: u8| [b"\x89PNG\r\n\x1a\n", &[nth; 9][..]].concat();
+    let images = |all: &[u8]| -> Vec<Value> {
+        (all.iter())
+            .map(|&nth| {
+                let data = fr_core::b64::encode(&picture(nth));
+                json!({ "name": format!("图 {nth}.png"), "mime": "image/png", "data": data })
+            })
+            .collect()
+    };
+    // 每句：程序收到的（图在 `content` 里，路径留在字里），对话里的字和图
+    let mut term = String::new();
+    let mut said = 0;
+    let mut check = |term: &str, text: &str, all: &[u8], given: usize| {
+        said += 1;
+        home.talking(term, "idle");
+        let users = home.wait_or(
+            "对话里有这句",
+            || {
+                let ask = json!({ "id": term, "before": 1000, "limit": 100 });
+                let page = home.api("chat.history", ask);
+                let users: Vec<Value> = (page["items"].as_array().unwrap().iter())
+                    .filter(|item| item["kind"] == "user")
+                    .cloned()
+                    .collect();
+                (users.len() == said).then_some(users)
+            },
+            || home.kuai(&["session", "capture", term, "--area", "screen"]),
+        );
+        let last = users.last().unwrap();
+        assert_eq!(last["text"], *text, "{last}");
+        let shown = last["images"].as_array().cloned().unwrap_or_default();
+        let to = home.dir.join("back.png");
+        let got: Vec<Vec<u8>> = (shown.iter())
+            .map(|image| {
+                let ask = json!({ "id": term, "image": image["id"] }).to_string();
+                home.kuai(&["api", "chat.image", &ask, "--output", &to.to_string_lossy()]);
+                let bytes = std::fs::read(&to).unwrap();
+                std::fs::remove_file(&to).unwrap();
+                bytes
+            })
+            .collect();
+        assert_eq!(got, all.iter().map(|&nth| picture(nth)).collect::<Vec<_>>());
+        let records = std::fs::read_dir(config.join("projects")).unwrap();
+        let record = records.flatten().find_map(|dir| {
+            let files = std::fs::read_dir(dir.path()).ok()?;
+            files.flatten().next().map(|file| file.path())
+        });
+        let record = std::fs::read_to_string(record.unwrap()).unwrap();
+        let heard = (record.lines().rev())
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|line| line["type"] == "user")
+            .unwrap();
+        let parts = heard["message"]["content"].as_array().map_or(0, Vec::len);
+        assert_eq!(parts.saturating_sub(1), given, "{heard}");
+    };
+    // 首条消息就带着图
+    let ask = json!({ "agent": "claude", "command": starts.command, "key": "图", "cwd": starts.code,
+        "text": "首条\n第二行", "images": images(&[1, 2]) });
+    term.push_str(home.api("chat.open", ask)["id"].as_str().unwrap());
+    check(&term, "首条\n第二行", &[1, 2], 2);
+    let send = |text: &str, all: &[u8]| {
+        let ask = json!({ "id": term, "text": text, "images": images(all) });
+        home.api("chat.send", ask);
+    };
+    send("看这张", &[3]);
+    check(&term, "看这张", &[3], 1);
+    send("", &[4, 5]);
+    check(&term, "", &[4, 5], 2);
+    // 自己写的记号还是字；整句就是一个图片路径的，程序自己换成附件
+    send("[Image #9] 是什么", &[6]);
+    check(&term, "[Image #9] 是什么", &[6], 1);
+    let mine = home.dir.join("mine.png");
+    std::fs::write(&mine, picture(7)).unwrap();
+    send(&mine.to_string_lossy(), &[]);
+    check(&term, "", &[7], 1);
+    // 程序不认的：路径留成字，对话里照样是图
+    std::fs::write(config.join("blind"), "").unwrap();
+    send("看这两张", &[8, 9]);
+    check(&term, "看这两张", &[8, 9], 0);
+    send("", &[10, 11]);
+    check(&term, "", &[10, 11], 0);
 }
 
 #[test]

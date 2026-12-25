@@ -40,6 +40,11 @@ mod oneshot;
 mod output;
 #[path = "plugins/pages.rs"]
 mod pages;
+#[cfg(windows)]
+#[path = "plugins/paste.rs"]
+mod paste;
+#[path = "plugins/plain.rs"]
+mod plain;
 #[path = "plugins/rules.rs"]
 mod rules;
 #[path = "plugins/runners.rs"]
@@ -994,6 +999,17 @@ fn 连接方式_telnet() {
     assert!(!shown.to_string().contains("secret"), "{shown}");
     let saved = home.api("ssh.secret.list", json!({}));
     assert_eq!(saved["fields"][&id], json!(["password"]));
+    // 命令行读不出来：终端里的 AI 也用得到它
+    for (method, ask) in [
+        (
+            "ssh.secret.show",
+            json!({ "host": &id, "field": "password" }),
+        ),
+        ("host.secret.show", json!({ "host": &id })),
+    ] {
+        let err = home.fails(&["api", method, &ask.to_string()]);
+        assert!(err.contains("仅可在 Kuai 的界面中查看"), "{err}");
+    }
     assert!(home.kuai(&["ssh", "host", "show", &id]).contains(&address));
     assert!(home.kuai(&["ssh", "host", "list"]).contains(&address));
 
@@ -2265,13 +2281,13 @@ const press = (key) => {
   else if (key >= " ") draft += key;
 };
 
-const RULE = "─".repeat(60), faint = (text) => `\x1b[2m${text}\x1b[0m`;
+const rule = () => "─".repeat(process.stdout.columns), faint = (text) => `\x1b[2m${text}\x1b[0m`;
 const body = () => {
-  if (panel !== null) return [RULE, "", ">", "", ...MODELS.map((one, at) => `${at === panel ? "→" : " "} ${one === model ? "✓" : " "} ${one} [acme]`), "", faint("  Enter to select · Escape/Ctrl+C to cancel")];
-  if (menu !== null) return [RULE, "", " 要继续吗？", "", ...MENU.map((one, at) => ` ${at === menu ? "→" : " "} ${one}`), "", faint(" ↑↓ navigate  enter select  escape/ctrl+c cancel"), ""];
-  return [busy ? `── ⠋ Working ${"─".repeat(40)}` : RULE, ...draft.split("\n")];
+  if (panel !== null) return [rule(), "", ">", "", ...MODELS.map((one, at) => `${at === panel ? "→" : " "} ${one === model ? "✓" : " "} ${one} [acme]`), "", faint("  Enter to select · Escape/Ctrl+C to cancel")];
+  if (menu !== null) return [rule(), "", " 要继续吗？", "", ...MENU.map((one, at) => ` ${at === menu ? "→" : " "} ${one}`), "", faint(" ↑↓ navigate  enter select  escape/ctrl+c cancel"), ""];
+  return [busy ? `── ⠋ Working ${"─".repeat(40)}` : rule(), ...draft.split("\n")];
 };
-const draw = () => process.stdout.write("\x1b[H\x1b[2J" + [...body(), RULE, cwd, `$0.000 0.0%/200k (auto)   ${model} • ${effort}`].join("\r\n"));
+const draw = () => process.stdout.write("\x1b[H\x1b[2J" + [...body(), rule(), cwd, `$0.000 0.0%/200k (auto)   ${model} • ${effort}`].join("\r\n"));
 
 if (args.includes("--")) submit(args.slice(args.indexOf("--") + 1).join(" "));
 else if (!kept && !value("--session-id")) {
@@ -2825,7 +2841,12 @@ fn 选由谁做_记样本_更新_停用_卸载() {
     home.kuai(&record);
     assert!(home.fails(&record).contains("样本已存在"));
     let checked = home.kuai(&["plugin", "check", &from]);
-    assert!(checked.contains("样本：11 个，0 个不一致"), "{checked}");
+    let versions = std::fs::read_dir(source.join("samples")).unwrap();
+    let count: usize = versions
+        .map(|version| std::fs::read_dir(version.unwrap().path()).unwrap().count())
+        .sum();
+    let all = format!("样本：{count} 个，0 个不一致");
+    assert!(count > 1 && checked.contains(&all), "{checked}");
 
     // 来源变了：看得出有新的，更新以后要重新确认；没确认的这一阵画面没人做，不落到别家
     assert_eq!(home.kuai(&["plugin", "outdated", "-q"]), "pi-view");

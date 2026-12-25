@@ -17,11 +17,11 @@ use std::hash::{Hash as _, Hasher as _};
 use std::sync::Mutex;
 
 use fr_core::agent::{
-    Body, EditOp, Fail, FileEdit, Item, ItemStatus, Sub, Todo, TodoState, ToolClass,
+    Body, EditOp, Fail, FileEdit, Image, Item, ItemStatus, Sub, Todo, TodoState, ToolClass,
 };
 use fr_core::i18n::tr;
 use fr_plugin::proto::{
-    ContextUse, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop,
+    ContextUse, ImageData, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop,
 };
 use serde_json::Value;
 
@@ -163,7 +163,7 @@ pub fn read(
         more_before: full,
         open_turn,
         info: (!older).then(|| {
-            let mut info = info_of(&info, maker.turn);
+            let mut info = info_of(&info, &messages, maker.turn);
             // 上下文的上限照模型查
             if let (Some(context), Some(model)) = (info.context.as_mut(), info.model.as_deref()) {
                 context.max = window(model);
@@ -361,9 +361,14 @@ pub fn export(http: &Http, session: &str, to: &std::path::Path) -> Result<(), St
     std::fs::write(to, text).map_err(|err| err.to_string())
 }
 
-fn info_of(info: &Value, turn: u32) -> RecInfo {
+fn info_of(info: &Value, messages: &[Value], turn: u32) -> RecInfo {
     let text = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_string);
-    let model = &info["model"];
+    // 没选过模型的（用着默认的）会话上没写：照最近一次回答用的
+    let answered = || (messages.iter().rev()).find(|message| message["model"]["id"].is_string());
+    let model = match info["model"]["id"].is_string() {
+        true => &info["model"],
+        false => answered().map_or(&Value::Null, |message| &message["model"]),
+    };
     let used = ["input", "output", "reasoning"]
         .iter()
         .filter_map(|key| info["tokens"][key].as_u64())
@@ -446,9 +451,10 @@ impl Maker {
         match message["type"].as_str().unwrap_or_default() {
             "user" => {
                 self.begin(at);
+                let files = message["files"].as_array().into_iter().flatten();
                 let body = Body::User {
                     text: text("text"),
-                    images: Vec::new(),
+                    images: pictures(files, &format!("{id}#")),
                 };
                 self.push(id, at, Some(at), ItemStatus::Done, body);
             }
@@ -493,6 +499,43 @@ impl Maker {
                 self.items.push(rec);
                 self.open = false;
             }
+            // 人用 `!` 运行的命令：自成一轮（没有 `idle`），干活时运行的算这一轮
+            "shell" => {
+                let alone = !self.open;
+                if alone {
+                    self.begin(at);
+                }
+                let command = text("command");
+                let said = Body::User {
+                    text: format!("!{command}"),
+                    images: Vec::new(),
+                };
+                self.push(id.clone(), at, Some(at), ItemStatus::Done, said);
+                let end = message["time"]["completed"].as_u64();
+                let exit = message["exit"].as_i64().map(|code| code as i32);
+                let status = match message["status"].as_str() {
+                    Some("running") => ItemStatus::Running,
+                    Some("killed" | "timeout") => ItemStatus::Stopped,
+                    _ if exit.is_some_and(|code| code != 0) => ItemStatus::Failed,
+                    _ => ItemStatus::Done,
+                };
+                let output = message["output"]["output"].as_str().unwrap_or_default();
+                let body = Body::Command {
+                    command,
+                    cwd: String::new(),
+                    detail: String::new(),
+                    output: tail(output.trim_end(), OUTPUT_MAX),
+                    exit,
+                    background: false,
+                };
+                self.push(format!("{id}:run"), at, end, status, body);
+                if let Some(end) = end.filter(|_| alone) {
+                    let mut rec = RecItem::turn(self.turn, end, end.saturating_sub(at), Stop::Done);
+                    rec.item.id = format!("{id}:end");
+                    self.items.push(rec);
+                    self.open = false;
+                }
+            }
             // 后台的子任务做完一轮：不是人说的，程序接着干
             "synthetic" if message["metadata"]["source"] == "subagent" => {
                 let child = message["metadata"]["childID"].as_str().unwrap_or_default();
@@ -500,24 +543,21 @@ impl Maker {
                 if !self.open {
                     self.begin(at);
                 }
-                let text = match message["description"].as_str() {
-                    Some(text) if !text.trim().is_empty() => text.to_string(),
-                    _ => tr("后台任务有了结果").to_string(),
-                };
                 let state = message["metadata"]["state"].as_str();
                 let warn = matches!(state, Some("error" | "failed"));
-                let body = Body::Notice { text, warn };
+                let body = match message["description"].as_str() {
+                    Some(text) if !text.trim().is_empty() => Body::notice(text, warn),
+                    _ => Body::note(|| tr("后台任务有了结果").to_string(), warn),
+                };
                 self.push(id, at, Some(at), ItemStatus::Done, body);
             }
             "compaction" => {
-                let text = match message["status"].as_str() {
-                    Some("completed") => fr_core::agent_view::compacted_note(None, None),
-                    Some("failed") => tr("压缩对话失败").to_string(),
+                let body = match message["status"].as_str() {
+                    Some("completed") => {
+                        Body::note(|| fr_core::agent_view::compacted_note(None, None), false)
+                    }
+                    Some("failed") => Body::note(|| tr("压缩对话失败").to_string(), true),
                     _ => return,
-                };
-                let body = Body::Notice {
-                    text,
-                    warn: message["status"] == "failed",
                 };
                 self.push(id, at, Some(at), ItemStatus::Done, body);
             }
@@ -568,6 +608,10 @@ impl Maker {
                     (_, status) => status,
                 };
                 let id = (part["id"].as_str().map(str::to_string)).unwrap_or(id);
+                if let Body::Tool { images, .. } = &mut body {
+                    let content = state["content"].as_array().into_iter().flatten();
+                    *images = pictures(content, &format!("{message}#{nth}."));
+                }
                 if let Body::Tool {
                     class: ToolClass::Agent,
                     output,
@@ -593,6 +637,55 @@ impl Maker {
             _ => {}
         }
     }
+}
+
+/// `files` 里的图。编号是 `head` 加它是第几个，取的时候照它找（[`image`]）。
+fn pictures<'a>(files: impl Iterator<Item = &'a Value>, head: &str) -> Vec<Image> {
+    (files.enumerate())
+        .filter(|(_, file)| {
+            file["mime"]
+                .as_str()
+                .is_some_and(|mime| mime.starts_with("image/"))
+        })
+        .map(|(nth, file)| Image {
+            id: format!("{head}{nth}"),
+            mime: file["mime"].as_str().unwrap_or_default().to_string(),
+            name: file["name"].as_str().unwrap_or_default().to_string(),
+        })
+        .collect()
+}
+
+/// `records.image`：编号是「消息#第几个附件」，工具结果里的是「消息#第几段.第几个」。
+pub fn image(http: &Http, session: &str, id: &str) -> Option<ImageData> {
+    let (message, at) = id.split_once('#')?;
+    let plain = |id: &str| id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !plain(message) {
+        return None;
+    }
+    let path = format!("/api/session/{session}/message/{message}");
+    let found = &http.call("GET", &path, None, CALL_WAIT).ok()?["data"];
+    let file = match at.split_once('.') {
+        Some((part, nth)) => {
+            let part = &found["content"][part.parse::<usize>().ok()?];
+            &part["state"]["content"][nth.parse::<usize>().ok()?]
+        }
+        None => &found["files"][at.parse::<usize>().ok()?],
+    };
+    let mime = file["mime"].as_str()?.to_string();
+    // 用户附的，内容就在里面；工具结果里的是网址：`data:…;base64,…`，或者另外存着的 `media:<摘要>`
+    let data = match file["data"].as_str() {
+        Some(data) => data.to_string(),
+        None => match file["uri"].as_str()?.split_once(";base64,") {
+            Some((_, data)) => data.to_string(),
+            None => {
+                let hash = file["uri"].as_str()?.strip_prefix("media:")?;
+                let hash = hash.rsplit([':', '/']).next().filter(|hash| plain(hash))?;
+                let path = format!("/api/experimental/media/{hash}");
+                fr_core::b64::encode(&http.bytes(&path, CALL_WAIT)?)
+            }
+        },
+    };
+    Some(ImageData { mime, data })
 }
 
 fn error_text(error: &Value) -> String {
@@ -799,9 +892,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn 自己写的提示照界面语言() {
-        use fr_core::i18n::{Lang, scoped};
-        let _en = scoped(Some(Lang::En));
+    fn 自己写的提示带着两种语言() {
         let mut maker = Maker::default();
         let at = json!({"created": 1_000_000});
         maker.message(&json!({"id": "m1", "type": "synthetic", "time": at,
@@ -812,14 +903,18 @@ mod tests {
         }
         let notes: Vec<_> = (maker.items.iter())
             .filter_map(|rec| match &rec.item.body {
-                Body::Notice { text, warn } => Some((text.as_str(), *warn)),
+                Body::Notice {
+                    text,
+                    text_en,
+                    warn,
+                } => Some((text.as_str(), text_en.as_str(), *warn)),
                 _ => None,
             })
             .collect();
         let wanted = [
-            ("A background task has a result", false),
-            ("Conversation compacted", false),
-            ("Failed to compact the conversation", true),
+            ("后台任务有了结果", "A background task has a result", false),
+            ("对话已压缩", "Conversation compacted", false),
+            ("压缩对话失败", "Failed to compact the conversation", true),
         ];
         assert_eq!(notes, wanted);
     }
@@ -899,6 +994,58 @@ mod tests {
     }
 
     #[test]
+    fn 人用感叹号运行的命令自成一轮_干活时的算这一轮() {
+        let shell = |id: &str, at: u64, more: Value| {
+            let mut message =
+                json!({"id": id, "type": "shell", "command": "ls", "time": {"created": at}});
+            for (key, value) in more.as_object().unwrap() {
+                message[key] = value.clone();
+            }
+            message
+        };
+        let exited = |at: u64, end: u64, code: i32| {
+            json!({"time": {"created": at, "completed": end}, "status": "exited", "exit": code,
+                "output": {"output": "a.txt\n"}})
+        };
+        let mut maker = Maker::default();
+        maker.message(&shell("m1", 1_000_000, exited(1_000_000, 1_000_300, 2)));
+        maker.message(
+            &json!({"id": "m2", "type": "user", "text": "看看", "time": {"created": 1_001_000}}),
+        );
+        maker.message(&shell("m3", 1_002_000, exited(1_002_000, 1_002_100, 0)));
+        maker.message(&json!({"id": "m4", "type": "idle", "outcome": "succeeded", "time": {"created": 1_003_000}}));
+        maker.message(&shell("m5", 1_004_000, json!({"status": "running"})));
+        let shown: Vec<_> = (maker.items.iter())
+            .map(|rec| match &rec.item.body {
+                Body::User { text, .. } => format!("说 {text}"),
+                Body::Command { output, exit, .. } => {
+                    format!("跑 {output} {exit:?} {:?}", rec.item.status)
+                }
+                Body::Turn { ms, .. } => format!("完 {ms}"),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "说 !ls",
+                "跑 a.txt Some(2) Failed",
+                "完 300",
+                "说 看看",
+                "说 !ls",
+                "跑 a.txt Some(0) Done",
+                "完 2000",
+                "说 !ls",
+                "跑  None Running",
+            ]
+        );
+        assert!(maker.open);
+        let ids: std::collections::HashSet<&str> =
+            maker.items.iter().map(|rec| rec.item.id.as_str()).collect();
+        assert_eq!(ids.len(), maker.items.len());
+    }
+
+    #[test]
     fn 失败的一轮写出原因_回答里写过的不重复() {
         let failed = |id: &str, at: u64, error: Value| json!({"id": id, "type": "idle", "outcome": "failed", "error": error, "time": {"created": at}});
         let user = |id: &str, at: u64| json!({"id": id, "type": "user", "text": "跑一下", "time": {"created": at}});
@@ -939,28 +1086,90 @@ mod tests {
         );
     }
 
-    /// 只答子会话 `ses_child` 的消息（新的在前），数问了几次。
-    fn serve(messages: Value) -> (Http, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    #[test]
+    fn 没选过模型的_照最近一次回答用的() {
+        let used = |id: &str| json!({"type": "assistant", "model": {"id": id, "providerID": "p"}});
+        let messages = [used("old"), used("new"), json!({"type": "idle"})];
+        let model = |info: Value| info_of(&info, &messages, 1).model;
+        assert_eq!(model(json!({})).as_deref(), Some("p/new"));
+        let picked = json!({"model": {"id": "picked", "providerID": "q"}});
+        assert_eq!(model(picked).as_deref(), Some("q/picked"));
+        assert_eq!(info_of(&json!({}), &[], 0).model, None);
+    }
+
+    #[test]
+    fn 附的图_工具看的图_照编号取() {
+        let uri =
+            |data: &str| json!({"type": "file", "mime": "image/png", "uri": data, "name": null});
+        let user = json!({"id": "m1", "type": "user", "text": "看", "time": {"created": 1_000_000},
+            "files": [{"mime": "text/plain", "data": "eA==", "source": {"type": "inline"}},
+                {"mime": "image/jpeg", "data": "QUJD", "source": {"type": "inline"}, "name": "a.jpg"}]});
+        let hash = "ab".repeat(32);
+        let reply = json!({"id": "m2", "type": "assistant", "time": {"created": 1_000_100},
+            "content": [{"type": "text", "text": "看到了"},
+                {"type": "tool", "id": "call_1", "name": "read",
+                 "state": {"status": "completed", "input": {"filePath": "/w/a.png"},
+                    "content": [{"type": "text", "text": "ok"}, uri("data:image/png;base64,REVG"),
+                        uri(&format!("media:{hash}"))]}}]});
+        let mut maker = Maker::default();
+        maker.message(&user);
+        maker.message(&reply);
+        let images: Vec<(String, String)> = (maker.items.iter())
+            .flat_map(|rec| match &rec.item.body {
+                Body::User { images, .. } | Body::Tool { images, .. } => images.clone(),
+                _ => Vec::new(),
+            })
+            .map(|image| (image.id, image.name))
+            .collect();
+        let want = [("m1#1", "a.jpg"), ("m2#1.1", ""), ("m2#1.2", "")];
+        assert_eq!(images, want.map(|(id, name)| (id.into(), name.into())));
+
+        let http = answering(move |path| {
+            let one = |message: &Value| json!({ "data": message }).to_string();
+            match path {
+                "/api/session/ses_1/message/m1" => one(&user),
+                "/api/session/ses_1/message/m2" => one(&reply),
+                path if path.ends_with(&format!("/media/{hash}")) => "raw".into(),
+                other => panic!("{other}"),
+            }
+        });
+        let get = |id: &str| image(&http, "ses_1", id).map(|found| (found.mime, found.data));
+        let found = |mime: &str, data: &str| Some((mime.to_string(), data.to_string()));
+        assert_eq!(get("m1#1"), found("image/jpeg", "QUJD"));
+        assert_eq!(get("m2#1.1"), found("image/png", "REVG"));
+        assert_eq!(get("m2#1.2"), found("image/png", "cmF3"));
+        for none in ["m1#9", "m2#1", "m2#0.0", "../m1#1", "m1", ""] {
+            assert_eq!(get(none), None, "{none}");
+        }
+    }
+
+    /// 照 `answer`（问的地址 → 正文）回答的服务。
+    fn answering(answer: impl Fn(&str) -> String + Send + 'static) -> Http {
         use std::io::{BufRead as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let http = Http::new(listener.local_addr().unwrap().port(), "u", "p");
-        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let count = asked.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let mut lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
                 let first = lines.next().unwrap().unwrap();
-                while lines
-                    .next()
-                    .is_some_and(|line| line.is_ok_and(|line| !line.is_empty()))
-                {}
-                assert!(first.starts_with("GET /api/session/ses_child/message"));
-                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let body = json!({ "data": messages, "cursor": {} }).to_string();
+                while (lines.next()).is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
+                let body = answer(first.split(' ').nth(1).unwrap());
                 let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ";
                 write!(stream, "{head}{}\r\n\r\n{body}", body.len()).unwrap();
             }
+        });
+        http
+    }
+
+    /// 只答子会话 `ses_child` 的消息（新的在前），数问了几次。
+    fn serve(messages: Value) -> (Http, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        let http = answering(move |path| {
+            assert!(path.starts_with("/api/session/ses_child/message"));
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            json!({ "data": messages, "cursor": {} }).to_string()
         });
         (http, asked)
     }
@@ -1046,7 +1255,7 @@ mod tests {
             (0..rounds).for_each(|_| maker.message(&back));
             let notice = maker.items[2].item.clone();
             assert!(
-                matches!(&notice.body, Body::Notice { text, warn: false } if text == "查调用方")
+                matches!(&notice.body, Body::Notice { text, warn: false, .. } if text == "查调用方")
             );
             assert!(notice.turn > maker.items[0].item.turn, "另起一轮");
             assert!(matches!(&maker.items[0].item.body,

@@ -27,8 +27,8 @@ use gpui_kit::*;
 
 use super::super::{host_now, text};
 use super::{
-    HEAD_HEIGHT, TaskPage, TaskPageEvent, gauge, kept_worktree, link_text, own_chat, place_name,
-    run_state, talk_id, tone_color,
+    HEAD_HEIGHT, TaskPage, TaskPageEvent, chat_status, gauge, kept_worktree, link_text, own_chat,
+    place_name, run_state, talk_id, tone_color,
 };
 
 /// 窄于这么多，左边一栏改成顶上一排
@@ -94,9 +94,7 @@ impl TaskPage {
         let board = self.board.read(cx);
         let live = (self.app.read(cx).task_book(machine)).is_some_and(|book| book.live);
         let state = run_state(run, machine, live, board);
-        let talk = own_chat(run, machine)
-            .and_then(|id| board.row(&id))
-            .and_then(|row| row.talk.map(|brief| brief.status));
+        let talk = chat_status(run, machine, board);
         let kit = self.kit(machine, cx);
         let program = front::program_name(&kit, task);
         task_run::run_steps(&kit, task, run, state, talk, &program)

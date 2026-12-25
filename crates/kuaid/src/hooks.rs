@@ -132,7 +132,9 @@ pub(crate) fn typed(prev: Option<Hooked>, bytes: &[u8], now: Moment) -> Option<H
             state: HookState::Working,
             ..hooked
         }),
-        HookState::Done | HookState::Ready if !hooked.starts && bytes.contains(&b'\r') => None,
+        HookState::Done | HookState::Ready if !hooked.starts && fr_core::keys::enters(bytes) => {
+            None
+        }
         _ => prev,
     }
 }

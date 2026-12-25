@@ -479,9 +479,9 @@ impl ChatView {
                 resets,
                 ..
             } => self.render_limit(&limit, resets, cx),
-            Body::Error { text, .. } => {
+            body @ Body::Error { .. } => {
                 // 先写原因，原话在下面一行；能处理的给按钮
-                let body = self.state.items[at].body.clone();
+                let text = body.said().to_string();
                 let title = model::error_title(&body, self.state.info.agent, self.agent_name());
                 let shown = match title.is_some() {
                     true => model::error_detail(&text),
@@ -515,7 +515,8 @@ impl ChatView {
                     )
                     .into_any_element()
             }
-            Body::Notice { text, warn } => {
+            body @ Body::Notice { warn, .. } => {
+                let text = body.said().to_string();
                 let color = if warn { warning } else { muted };
                 h_flex()
                     .gap(px(6.))
@@ -1050,7 +1051,7 @@ impl ChatView {
             return div().into_any_element();
         };
         let has_steps = !turn.steps.is_empty();
-        let label = model::fold_label(turn.end, turn.tools(&self.state.items));
+        let label = model::fold_label(turn.end);
         let key = self.turn_key(turn, "fold");
         let open = self.is_open(&key, false);
         let theme = cx.theme();
@@ -1151,7 +1152,7 @@ impl ChatView {
         let Some(turn) = self.layout.turns.get(t) else {
             return div().into_any_element();
         };
-        let changes = model::changes(&self.state.items, &turn.steps);
+        let changes = model::changes(&self.state.items, &turn.edits);
         if changes.is_empty() {
             return div().into_any_element();
         }

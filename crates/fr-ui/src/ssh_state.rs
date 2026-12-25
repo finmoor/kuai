@@ -102,6 +102,22 @@ impl AppState {
         }
     }
 
+    /// 电脑 `home` 上主机 `host` 存着的密码原文（插件连的主机的那一格 `field`）：点了「显示」「复制」才读。
+    pub fn ssh_secret_show(
+        &self,
+        home: &str,
+        host: &str,
+        field: &str,
+        cx: &App,
+    ) -> Task<Result<String, String>> {
+        let Some(conn) = self.ssh_conn(home) else {
+            return Task::ready(Err(tr("主机未连接").to_string()));
+        };
+        let asking = conn.ssh_secret_show(host, field);
+        cx.background_executor()
+            .spawn(async move { asking.await.map_err(|err| format!("{err:#}")) })
+    }
+
     /// 连电脑 `home`（已经连着就沿用）。
     pub fn ssh_connect(&mut self, home: &str, cx: &mut Context<Self>) -> Connecting {
         match home == LOCAL {

@@ -862,10 +862,10 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
                 undelivered: items[head].status == agent::ItemStatus::Failed,
             });
         }
-        if turn.end == End::Running {
-            // 连着的几次工具调用只露最新的一步，点开列出这一段
+        if turn.spread() {
+            // 连着的几次工具调用合成一行（还在进行的只露最新的一步），点开列出这一段
             let lives = view::live(items, &turn.steps);
-            let last = lives.len().checked_sub(1);
+            let last = (lives.len().checked_sub(1)).filter(|_| turn.end == End::Running);
             for (index, live) in lives.into_iter().enumerate() {
                 match live {
                     // 在等确认的那一步不另列一行：最下面「等待确认 · …」说了
@@ -891,6 +891,7 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
                     }
                 }
             }
+            rows.extend(changes_row(&ctx, &key, &turn));
             continue;
         }
         // 结束了：过程折成一行，计划和回答照常显示
@@ -901,7 +902,7 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
             || matches!(turn.end, End::Stopped(_) | End::Failed(_));
         if fold {
             // 同电脑版：只写用时，不写几步
-            let label = view::fold_label(turn.end, turn.tools(items));
+            let label = view::fold_label(turn.end);
             rows.push(ChatRow::Fold {
                 key: format!("{key}~fold"),
                 label,
@@ -942,24 +943,7 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
                 item: last,
             });
         }
-        if view::has_changes(items, &turn.steps) {
-            let files = view::changes(items, &turn.steps)
-                .into_iter()
-                .map(|change| {
-                    file_view(
-                        &view::short_path(&change.path, ctx.cwd),
-                        change.op,
-                        &change.hunks,
-                        change.added,
-                        change.removed,
-                    )
-                })
-                .collect();
-            rows.push(ChatRow::Changes {
-                key: format!("{key}~changes"),
-                files,
-            });
-        }
+        rows.extend(changes_row(&ctx, &key, &turn));
     }
     if state.archived {
         return rows;
@@ -988,15 +972,37 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
     rows
 }
 
+/// 一轮改了的文件。
+fn changes_row(ctx: &view::Ctx, key: &str, turn: &view::Turn) -> Option<ChatRow> {
+    if !view::has_changes(ctx.items, &turn.edits) {
+        return None;
+    }
+    let files = (view::changes(ctx.items, &turn.edits).into_iter())
+        .map(|change| {
+            file_view(
+                &view::short_path(&change.path, ctx.cwd),
+                change.op,
+                &change.hunks,
+                change.added,
+                change.removed,
+            )
+        })
+        .collect();
+    Some(ChatRow::Changes {
+        key: format!("{key}~changes"),
+        files,
+    })
+}
+
 /// 一轮外的提示、出错，一轮最后的出错。出错先写原因。
 fn plain_row(state: &ChatState, at: usize, linker: &Linker) -> Option<ChatRow> {
     let items = &state.chat.items;
     let item = &items[at];
     let info = &state.chat.info;
     match &item.body {
-        Body::Notice { text, warn } => Some(ChatRow::Notice {
+        Body::Notice { warn, .. } => Some(ChatRow::Notice {
             key: item.id.clone(),
-            text: text.clone(),
+            text: item.body.said().to_string(),
             warn: *warn,
         }),
         Body::Error {
@@ -1009,12 +1015,13 @@ fn plain_row(state: &ChatState, at: usize, linker: &Linker) -> Option<ChatRow> {
             head: view::limit_reached(limit).to_string(),
             resets: *resets,
         }),
-        Body::Error { text, .. } => {
+        Body::Error { .. } => {
+            let text = item.body.said();
             let title =
                 view::error_title(&item.body, info.agent, info.agent.label()).unwrap_or_default();
             // 写了原因的，原话只留状态码和说明
             let text = match title.is_empty() {
-                true => text.clone(),
+                true => text.to_string(),
                 false => view::error_detail(text),
             };
             Some(ChatRow::Error {
@@ -1096,15 +1103,15 @@ fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
                         md: linker.md(&item.id, text),
                     }),
                 },
-                Body::Notice { text, warn } => StepView::Note {
+                Body::Notice { warn, .. } => StepView::Note {
                     key,
-                    text: text.clone(),
+                    text: item.body.said().to_string(),
                     warn: *warn,
                     error: false,
                 },
-                Body::Error { text, .. } => StepView::Note {
+                Body::Error { .. } => StepView::Note {
                     key,
-                    text: text.clone(),
+                    text: item.body.said().to_string(),
                     warn: false,
                     error: true,
                 },
@@ -1582,15 +1589,16 @@ pub fn activity_of(
     let starting = info.status == Status::Starting;
     let text = match &info.compacting {
         Some(at) => tf!(
-            "正在压缩对话 · {n} 秒",
-            n = (host_now.saturating_sub(*at) / 1000).to_string()
+            "正在压缩对话 · {time}",
+            time = fr_core::task_text::duration(host_now.saturating_sub(*at) / 1000)
         ),
         _ if starting => starting_text(info.agent.label(), inside),
         _ => {
             let secs = info
                 .turn
                 .map_or(0, |start| host_now.saturating_sub(start) / 1000);
-            let text = tf!("正在处理 · {n} 秒", n = secs.to_string());
+            let time = fr_core::task_text::duration(secs);
+            let text = tf!("正在处理 · {time}", time);
             match info.doing.is_empty() {
                 true => text,
                 false => format!("{text} · {}", info.doing),

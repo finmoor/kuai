@@ -3,6 +3,7 @@
 
 use anyhow::{Result, bail};
 
+use crate::program::Program;
 use crate::tf;
 
 /// 一次按键。`key` 是小写的键名（`enter`、`up`、`f5`），字母、符号键是那个字本身。
@@ -252,15 +253,108 @@ pub fn mouse_report(
     Some(out)
 }
 
-/// 粘贴进去的文字：程序开了「括号粘贴」就包上标记（它知道这是粘贴的，不会一行行当命令执行），
-/// 没开就把换行换成回车。文字里的 ESC 去掉，免得粘贴的内容冒充按键。
+/// 「括号粘贴」的标记：开头、结尾。
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
+/// 粘贴进去的文字：程序开了「括号粘贴」就包上标记（它知道这是粘贴的，不会一行行当命令执行）。换行都写成
+/// 回车，和别的终端一样：写成换行符的，Windows 上照按键读的程序收到的是 Ctrl+回车。文字里的 ESC 去掉，
+/// 免得粘贴的内容冒充按键。
 pub fn paste(text: &str, bracketed: bool) -> Vec<u8> {
     let text = text.replace('\x1b', "");
-    if bracketed {
-        format!("\x1b[200~{text}\x1b[201~").into_bytes()
-    } else {
-        text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    match bracketed {
+        true => format!("\x1b[200~{text}\x1b[201~").into_bytes(),
+        false => text.into_bytes(),
     }
+}
+
+/// 交给 AI 程序、马上要按回车的 `text`，两头该补的补一个空格，各家发的时候都会去掉：
+///
+/// - 末尾是补全的记号（`@文件`、`$技能`）或反斜杠的。不补的，补全的菜单开着，回车是选中那一项（Codex、OpenCode、
+///   CodeBuddy）；反斜杠加回车是换行（Claude Code、pi）。
+/// - 开头是 `?`、程序一个键一个键读字的（`by_key`，见 [`crate::program::Term::newline`]）：空的输入框里按 `?` 是看
+///   快捷键，这个字就没了。
+pub fn guarded(text: &str, by_key: bool) -> std::borrow::Cow<'_, str> {
+    let last = (text.rsplit(char::is_whitespace).next()).unwrap_or_default();
+    let after = last.contains(['@', '$']) || last.ends_with('\\');
+    let space = |need: bool| if need { " " } else { "" };
+    match (by_key && text.starts_with('?'), after) {
+        (false, false) => text.into(),
+        (before, after) => format!("{}{text}{}", space(before), space(after)).into(),
+    }
+}
+
+/// 说给 `program` 的 `text`：开头是 `!` 的前面垫一个字（[`crate::program::Term::veil`]）。好几家（Claude Code、
+/// Codex、pi）的输入框把 `!` 开头的当命令，不问就在 shell 里运行，权限模式管不着；对话里写的、任务的首条消息是说给
+/// AI 的，`!123` 也常是合并请求。人在终端里自己敲的不经过这里。
+pub fn said(text: &str, program: Program) -> std::borrow::Cow<'_, str> {
+    match text.trim_start().starts_with('!') {
+        true => format!("{}{text}", program.spec().term.veil).into(),
+        false => text.into(),
+    }
+}
+
+/// 去掉 [`said`] 垫的那个字，照原来写的显示。
+pub fn unsaid(text: &str) -> &str {
+    (text.strip_prefix(['\u{200b}', ' ']))
+        .filter(|rest| rest.trim_start().starts_with('!'))
+        .unwrap_or(text)
+}
+
+/// `bytes` 分成几段，依次是：粘贴的（两头的标记去掉，写着真）、别的。没有结尾标记的，后面都是粘贴的。
+pub fn pastes(bytes: &[u8]) -> Vec<(bool, &[u8])> {
+    let find = |text: &[u8], mark: &[u8]| text.windows(mark.len()).position(|at| at == mark);
+    let (mut all, mut rest) = (Vec::new(), bytes);
+    while !rest.is_empty() {
+        let start = find(rest, PASTE_START).unwrap_or(rest.len());
+        if start > 0 {
+            all.push((false, &rest[..start]));
+        }
+        let Some(inner) = rest.get(start + PASTE_START.len()..) else {
+            break;
+        };
+        let end = find(inner, PASTE_END);
+        all.push((true, &inner[..end.unwrap_or(inner.len())]));
+        rest = end.map_or(&[], |end| &inner[end + PASTE_END.len()..]);
+    }
+    all
+}
+
+/// 里面有没有按下回车：粘贴的文字里的换行、Alt+回车不算。
+pub fn enters(bytes: &[u8]) -> bool {
+    let enter = |text: &[u8]| {
+        (text.iter().enumerate())
+            .any(|(at, byte)| *byte == b'\r' && (at == 0 || text[at - 1] != 0x1b))
+    };
+    (pastes(bytes).into_iter()).any(|(pasted, text)| !pasted && enter(text))
+}
+
+/// 粘贴的文字里有没有换行。
+pub fn pastes_lines(bytes: &[u8]) -> bool {
+    let line = |text: &[u8]| text.iter().any(|byte| matches!(byte, b'\r' | b'\n'));
+    (pastes(bytes).into_iter()).any(|(pasted, text)| pasted && line(text))
+}
+
+/// 粘贴的文字改成一行行敲进去：去掉标记，换行换成 `newline` 这个键的字节。给收不到标记的程序，见
+/// [`crate::program::Term::newline`]。
+pub fn type_pastes(bytes: &[u8], newline: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for (pasted, text) in pastes(bytes) {
+        if !pasted {
+            out.extend_from_slice(text);
+            continue;
+        }
+        let mut rest = text;
+        while let Some(at) = rest.iter().position(|byte| matches!(byte, b'\r' | b'\n')) {
+            out.extend_from_slice(&rest[..at]);
+            out.extend_from_slice(newline);
+            let two = rest[at..].starts_with(b"\r\n");
+            rest = &rest[at + 1 + usize::from(two)..];
+        }
+        out.extend_from_slice(rest);
+    }
+    out
 }
 
 /// 替用户插进输入框的字：去掉控制字符和末尾的换行。没开「括号粘贴」的，中间的换行、制表符会被当成按键，
@@ -404,8 +498,88 @@ mod tests {
     #[test]
     fn 粘贴() {
         assert_eq!(paste("a\r\nb\nc", false), b"a\rb\rc");
-        assert_eq!(paste("a\nb", true), b"\x1b[200~a\nb\x1b[201~");
+        assert_eq!(paste("a\r\nb\nc", true), b"\x1b[200~a\rb\rc\x1b[201~");
         // 里面的 ESC 去掉，冒充不了「粘贴结束」
         assert_eq!(paste("x\x1b[201~y", true), b"\x1b[200~x[201~y\x1b[201~");
+    }
+
+    #[test]
+    fn 末尾是补全的记号_反斜杠的_开头是问号的补空格() {
+        for text in [
+            "看 @a.txt",
+            "@a",
+            "用 $skill",
+            "第一行\n看@src/a.rs",
+            r"C:\tmp\",
+            "a@b.c",
+        ] {
+            assert_eq!(guarded(text, false), format!("{text} "));
+        }
+        for text in [
+            "",
+            "一句话",
+            "看 @a.txt 这个",
+            "看 @a.txt ",
+            "/compact",
+            "#12",
+            "$5 块\n好",
+            "？中文的问号",
+        ] {
+            assert_eq!(guarded(text, false), text);
+            assert_eq!(guarded(text, true), text);
+        }
+        assert_eq!(guarded("?为什么", false), "?为什么");
+        assert_eq!(guarded("?为什么", true), " ?为什么");
+        assert_eq!(guarded("?看 @a.txt", true), " ?看 @a.txt ");
+        // 感叹号开头的不能当命令运行：垫一个去掉空白也还在的字；Claude Code 垫空格
+        for program in [Program::CLAUDE, Program::CODEX, Program::AGY] {
+            for text in ["!ls", " !123 看看", "!\n第二行"] {
+                let sent = said(text, program);
+                assert!(!sent.starts_with('!'), "{sent:?}");
+                assert_eq!(sent.trim().starts_with('!'), program == Program::CLAUDE);
+                assert_eq!(unsaid(&sent), text);
+            }
+            for text in ["看 !123", "", "\u{200b}别的", " 空格开头"] {
+                assert_eq!((said(text, program).as_ref(), unsaid(text)), (text, text));
+            }
+        }
+    }
+
+    #[test]
+    fn 粘贴的换行不算按回车() {
+        assert!(enters(b"\r") && enters(b"ls\r"));
+        assert!(!enters(b"") && !enters(b"ls"));
+        assert!(!enters(&paste("a\nb\n", true)));
+        assert!(enters(&paste("a\nb", false)), "没有标记的，就是一次次回车");
+        // 粘贴以后又按了一下；粘贴还没写完
+        let mut both = paste("a\nb", true);
+        both.push(b'\r');
+        assert!(enters(&both));
+        assert!(!enters(b"\x1b[200~a\rb"));
+        assert!(!enters(&bytes("Alt+Enter", false).unwrap()));
+
+        assert!(pastes_lines(&paste("a\nb", true)) && pastes_lines(b"\x1b[200~a\nb\x1b[201~"));
+        assert!(!pastes_lines(&paste("ab", true)) && !pastes_lines(b"a\rb"));
+    }
+
+    #[test]
+    fn 粘贴改成一行行敲() {
+        let newline = bytes("alt+enter", false).unwrap();
+        assert_eq!(newline, b"\x1b\r");
+        let typed = |bytes: &[u8]| String::from_utf8(type_pastes(bytes, &newline)).unwrap();
+        assert_eq!(
+            typed(&paste("好\n的\n\n嗯\n", true)),
+            "好\x1b\r的\x1b\r\x1b\r嗯\x1b\r"
+        );
+        assert_eq!(
+            typed(b"\x1b[200~a\r\nb\nc\rd\x1b[201~"),
+            "a\x1b\rb\x1b\rc\x1b\rd"
+        );
+        // 前后的按键照旧
+        assert_eq!(
+            typed(b"x\x1b[200~a\rb\x1b[201~\r\x1b[A"),
+            "xa\x1b\rb\r\x1b[A"
+        );
+        assert_eq!(typed(b"\x1b[200~\x1b[201~"), "");
     }
 }

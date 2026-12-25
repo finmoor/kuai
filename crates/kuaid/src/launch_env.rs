@@ -11,6 +11,7 @@
 //! `--settings` 里设的 `CLAUDE_CONFIG_DIR` 不算：读到它时全局配置（`.claude.json`，信任记在里面）的位置
 //! 已经定了，只有会话登记、记录跟着换目录（对话视图另外找，见 `chat.rs`）。
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -31,9 +32,6 @@ const FAILED_KEPT: Duration = Duration::from_secs(30);
 /// 读变量时最多等 shell 多久
 #[cfg(unix)]
 const PROBE_WAIT: Duration = Duration::from_secs(15);
-/// 程序找配置目录要看的变量
-#[cfg(unix)]
-const WANTED: [&str; 4] = ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PATH"];
 /// 命令的输出最多收这么多，多的读掉丢弃
 const OUTPUT_LIMIT: usize = 4 << 20;
 /// 超时发了终止信号以后，这么久还没退出就强制结束
@@ -203,6 +201,25 @@ pub fn lift(command: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// 命令 `command` 起的 `program` 会看到的配置目录：命令前面设的（[`lift`]），没写的照终端里的（登录 shell 里设的）。
+/// 读不到、展开不了的不带。
+pub fn config_dirs(program: fr_core::program::Program, command: &str) -> BTreeMap<String, String> {
+    let mut dirs: BTreeMap<String, String> = lift(command).into_iter().collect();
+    let mut rest = (program.config_vars())
+        .filter(|var| !dirs.contains_key(*var))
+        .collect::<Vec<_>>();
+    if !rest.is_empty() {
+        let env = Env::for_command(command);
+        rest.retain(|var| env.get(var).is_some());
+        for var in rest {
+            if let Ok(Some(dir)) = env.dir(var) {
+                dirs.insert(var.to_string(), dir.to_string_lossy().into_owned());
+            }
+        }
+    }
+    dirs
+}
+
 /// 往终端里输入的一行 `line`：去掉前面指定程序的那一个（[`fr_core::task::PROGRAM_ENV`]，只是给 Kuai
 /// 认的）和已经设进终端环境的 `lifted`（[`lift`]）。
 pub fn typed(line: &str, lifted: &[(String, String)]) -> String {
@@ -264,13 +281,14 @@ fn base() -> (Vec<(String, String)>, Option<String>) {
     // 锁只管存取，不在等 shell 的时候持着：那要等十几秒，信任、模型和调度都会被堵住
     let fresh = {
         let kept = KEPT_VARS.lock().unwrap_or_else(|e| e.into_inner());
+        // 后来启用的插件带来的程序，它要的变量还没问过
+        let whole = |vars: &[(String, String)]| {
+            (wanted().iter()).all(|name| vars.iter().any(|(known, _)| known == name))
+        };
         kept.as_ref()
-            .filter(|(at, result)| {
-                at.elapsed()
-                    < match result {
-                        Ok(_) => KEPT,
-                        Err(_) => FAILED_KEPT,
-                    }
+            .filter(|(at, result)| match result {
+                Ok(vars) => at.elapsed() < KEPT && whole(vars),
+                Err(_) => at.elapsed() < FAILED_KEPT,
             })
             .map(|(_, result)| result.clone())
     };
@@ -297,12 +315,27 @@ fn base() -> (Vec<(String, String)>, Option<String>) {
     }
 }
 
-/// 在登录 shell 里打印 [`WANTED`] 这几个变量：先打一个记号（`.bashrc` 里打印别的东西的跳过），
+/// 要问登录 shell 的变量：主目录、`PATH`、各家程序找配置目录要看的（程序表的
+/// [`fr_core::program::Program::config_vars`]，含插件带来的）。
+#[cfg(unix)]
+fn wanted() -> Vec<&'static str> {
+    let mut all = vec!["HOME", "PATH"];
+    let programs = fr_core::program::Program::all_on("");
+    for var in programs.into_iter().flat_map(|one| one.config_vars()) {
+        if !all.contains(&var) && fr_core::task::is_env_name(var) {
+            all.push(var);
+        }
+    }
+    all
+}
+
+/// 在登录 shell 里打印 [`wanted`] 这几个变量：先打一个记号（`.bashrc` 里打印别的东西的跳过），
 /// 之后每个一段，用 0 隔开。没设的是空串，照样返回：用来盖掉常驻进程继承来的旧值。
 #[cfg(unix)]
 fn probe() -> Result<Vec<(String, String)>> {
     let mut script = String::from("printf '%s\\0' __KUAI_ENV__");
-    for name in WANTED {
+    let wanted = wanted();
+    for name in &wanted {
         script.push_str(&format!(" \"${name}\""));
     }
     let script = (login().1.sh_line(&script)).context(tr("shell 未输出环境变量"))?;
@@ -314,10 +347,10 @@ fn probe() -> Result<Vec<(String, String)>> {
         .context(tr("shell 未输出环境变量"))?;
     let values: Vec<&str> = rest.split('\0').collect();
     // 最后一段后面还有一个 0 隔出的空串，所以至少比变量多一段
-    if values.len() <= WANTED.len() {
+    if values.len() <= wanted.len() {
         bail!(tr("shell 输出的环境变量不完整"));
     }
-    Ok(WANTED
+    Ok(wanted
         .iter()
         .zip(values)
         .map(|(name, value)| (name.to_string(), value.to_string()))
@@ -372,10 +405,11 @@ pub fn run_in(command: &str, args: &str, dir: &std::path::Path, wait: Duration) 
 
 /// 直接运行程序 `exe`（完整路径），参数 `args` 原样一个个传过去、不经 shell：程序路径、参数是从别的进程
 /// 的命令行读来的（OpenCode 的服务地址这些），交给 shell 会被当成语法解析。环境同 [`run_in`] 的（登录
-/// shell 里的），在目录 `dir` 里运行，最多等 `wait`。
+/// shell 里的）再加 `env`，在目录 `dir` 里运行，最多等 `wait`。
 pub fn run_exe(
     exe: &std::path::Path,
     args: &[String],
+    env: &[(String, String)],
     dir: &std::path::Path,
     wait: Duration,
 ) -> Result<Output> {
@@ -383,6 +417,7 @@ pub fn run_exe(
     cmd.args(args)
         .env_clear()
         .envs(Env::for_command("").vars)
+        .envs(env.iter().cloned())
         .env("NO_COLOR", "1")
         .current_dir(dir);
     #[cfg(windows)]

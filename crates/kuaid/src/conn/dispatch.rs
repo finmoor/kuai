@@ -672,16 +672,23 @@ pub(super) fn handle(
                 conn.reply(id, done);
             });
         }
+        // 要问插件
         "talk.sample" => {
-            let sample = required(&request.params, "term").and_then(|term| {
-                shared.native.sample(&term).or_else(|err| {
-                    // 没连着对话的终端（还没有插件做这家程序）：只给画面
-                    let shot = shared.terms.get(&term).and_then(|session| session.shot());
-                    let screen = shot.and_then(crate::native::plain_screen).ok_or(err)?;
-                    Ok(serde_json::json!({ "screen": screen }))
-                })
+            let term = required(&request.params, "term");
+            let (conn, shared) = (conn.clone(), shared.clone());
+            spawn(move || {
+                let sample = term.and_then(|term| {
+                    shared.native.sample(&term).or_else(|err| {
+                        // 没连着对话的终端（还没有插件做这家程序）：只给画面
+                        let shot = shared.terms.get(&term).and_then(|session| session.shot());
+                        let screen = shot
+                            .and_then(|shot| crate::native::plain_screen(shot, true))
+                            .ok_or(err)?;
+                        Ok(serde_json::json!({ "screen": screen }))
+                    })
+                });
+                conn.reply(id, sample);
             });
-            conn.reply(id, sample);
         }
         // 给不绑仓库的会话建目录、替程序信任它：和 `task_trust` 一样放到自己的线程里
         "session.dir" => {
@@ -1062,7 +1069,8 @@ pub(super) fn handle(
                 repo_vars_launch(&mut params, &shared.workspaces.get())?;
                 let mut env = term_env(shared, conn);
                 if let Some(first) = &params.launch {
-                    env.extend(fr_core::task::prompt_env(&first.prompt));
+                    let command = &first.launch.command;
+                    env.extend(fr_core::task::prompt_env(command, &first.prompt));
                 }
                 let created = shared
                     .terms
@@ -1099,6 +1107,7 @@ pub(super) fn handle(
         "term.input" => {
             let term = param("term").and_then(Value::as_str).unwrap_or_default();
             if let Some(session) = shared.terms.find(term) {
+                session.placed(conn.id, &payload);
                 session.fingers(&payload);
                 session.typed(payload);
             }

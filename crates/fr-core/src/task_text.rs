@@ -130,7 +130,7 @@ pub fn until(at: &Wall, now: &Wall) -> String {
     tf!("{n} 天后", n = days.max(1))
 }
 
-/// 用了多久：「40 秒」「26 分 00 秒」「1 小时 05 分」。
+/// 用了多久：「40 秒」「26 分 00 秒」「1 小时 05 分」「1 天 4 小时」。
 pub fn duration(seconds: u64) -> String {
     match seconds {
         0..60 => tf!("{s} 秒", s = seconds),
@@ -139,10 +139,15 @@ pub fn duration(seconds: u64) -> String {
             m = seconds / 60,
             s = format!("{:02}", seconds % 60)
         ),
-        _ => tf!(
+        3600..86400 => tf!(
             "{h} 小时 {m} 分",
             h = seconds / 3600,
             m = format!("{:02}", seconds % 3600 / 60)
+        ),
+        _ => tf!(
+            "{d} 天 {h} 小时",
+            d = seconds / 86400,
+            h = seconds % 86400 / 3600
         ),
     }
 }
@@ -436,6 +441,7 @@ mod tests {
         assert_eq!(duration(40), "40 秒");
         assert_eq!(duration(26 * 60), "26 分 00 秒");
         assert_eq!(duration(3600 + 5 * 60), "1 小时 05 分");
+        assert_eq!(duration(28 * 3600 + 120), "1 天 4 小时");
         assert_eq!(uptime(5 * 60), "5 分钟");
         assert_eq!(uptime(2 * 3600 + 600), "2 小时 10 分钟");
         assert_eq!(uptime(3 * 86400 + 2 * 3600), "3 天 2 小时");

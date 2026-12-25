@@ -4,7 +4,7 @@
 //!
 //! - **输入框**：上下两条满宽的线夹着，第一行以 `› ` 开头，续行缩进两格。空着时是淡色的占位字。线
 //!   下面是 `  <模型> <思考深度> · <目录> · <标题>`（刚起来的头几秒没有；窗口窄的折成几行），再一行是
-//!   快捷键提示。
+//!   快捷键提示。开头敲了 `!` 的（运行命令），`›` 换成 `!`，提示行写着 `Shell mode`。
 //! - **翻看对话**：空着输入框按 Esc 进，输入框还画着，最底下写着 `Browsing …`；再按 `/` 是找字，多一行
 //!   `Find: …`。这时打的字、回车都不是给输入框的（回车是回退到那一句）。
 //! - **在干活**：输入框顶上的线上面有一行 `• Working (12s • esc to interrupt)`；正往外写回答时没有
@@ -22,7 +22,7 @@
 //! 屏幕会被抓到画了一半的样子（线没画满）：线不满宽就当没有，等下一帧。
 
 use fr_core::agent::{EditOp, FileEdit};
-use fr_core::term_text::{cells, rejoin, width};
+use fr_core::term_text::{cells, rejoin, strip_images, width};
 use fr_plugin::proto::{
     AskChoice, AskView, Draft, DraftState, Line, Nav, Panel, PanelOption, Presence, Progress,
     Screen, ScreenKind, Status, Tri, View,
@@ -34,8 +34,6 @@ const INTERRUPT: &str = "esc to interrupt";
 /// 刚起来、还没准备好时最底下写的
 const STARTING: &str = "Waiting for startup";
 const FRESH: &str = "? for shortcuts";
-/// 输入框最多这么多行（再多它自己滚）
-const BOX_ROWS: usize = 16;
 /// 输入框底下最多几行：窗口窄的，状态折成几行，加上找字、快捷键提示
 const FOOT_ROWS: usize = 7;
 /// 要人选的那一块最多往上找这么多行
@@ -48,6 +46,8 @@ const LIST_ROWS: usize = 8;
 const OPEN: &str = "终端里开着菜单或对话框";
 /// 输入框空着时的占位字
 const PLACEHOLDER: &str = "Ask Codex to do anything";
+/// 输入框第一行的开头：说话、运行命令
+const PROMPTS: [char; 2] = ['›', '!'];
 /// 选择文字时才有的提示，写着 `q close` 的另认
 const KEYS: [&str; 2] = ["enter/q/esc close", "esc clear"];
 /// 批准命令、改文件的问话
@@ -147,6 +147,11 @@ fn single(screen: &Screen, end: usize) -> View {
         // 光标停在头一格
         let home = usize::from(screen.cursor.row) == top + 1 && screen.cursor.col == 2;
         view.draft = draft(&rows[top + 1..bottom], home);
+        // 框占满了它能占的（30 行的窗口里 18 行），底下的状态行就没了；再长的在框里滚，只看得见末尾
+        let filled = bottom + 1 == end;
+        if filled && view.draft.state == DraftState::Text {
+            view.draft.state = DraftState::Partial;
+        }
         // 线以上：对话、干活的那一行（计时一直在变）、斜杠命令的提示。判断只依据输入框和它底下的
         above(&mut view, top);
         // 在干活：线上面有计时的那一行；正往外写回答时那一行没了，提示行上写着能打断
@@ -172,7 +177,8 @@ fn single(screen: &Screen, end: usize) -> View {
                 what: working.map_or(String::new(), |at| running(&rows[..at])),
             });
         } else {
-            view.busy = Tri::No;
+            // 状态行没了的，正往外写回答也看不出来
+            view.busy = if filled { Tri::Unknown } else { Tri::No };
         }
         view.status = status(foot);
         if let Some((hint, leave)) = browsing(foot) {
@@ -315,6 +321,7 @@ fn part(row: &Line, from: usize, to: usize) -> Line {
         text: text.to_string(),
         wraps: cells(text) >= to - from,
         faint: count.min((before + count).saturating_sub(plain)),
+        style: String::new(),
         at: row.at,
     }
 }
@@ -424,11 +431,11 @@ fn input_box(rows: &[Line], end: usize, cols: u16) -> Option<(usize, usize)> {
     let bottom = (end.saturating_sub(FOOT_ROWS + 1)..end)
         .rev()
         .find(|&at| rule(&rows[at], cols))?;
-    let top = (bottom.saturating_sub(BOX_ROWS + 1)..bottom)
-        .rev()
-        .find(|&at| rule(&rows[at], cols))?;
+    let top = (0..bottom).rev().find(|&at| rule(&rows[at], cols))?;
     let inside = &rows[top + 1..bottom];
-    let shaped = inside.first().is_some_and(|row| row.text.starts_with('›'))
+    let shaped = inside
+        .first()
+        .is_some_and(|row| row.text.starts_with(PROMPTS))
         && (inside[1..].iter()).all(|row| row.text.is_empty() || row.text.starts_with("  "));
     shaped.then_some((top, bottom))
 }
@@ -438,21 +445,27 @@ fn draft(inside: &[Line], home: bool) -> Draft {
     let Some(first) = inside.first() else {
         return Draft::default();
     };
-    let head = first.text.strip_prefix('›').unwrap_or(&first.text);
+    let shell = first.text.starts_with('!');
+    let head = first.text.strip_prefix(PROMPTS).unwrap_or(&first.text);
     // 占位字：`›` 后面全是淡色的。旁边那一栏在同一行写着字的看不出深浅，照字和光标认
     let placeholder = (first.faint > 0 && first.faint >= head.chars().count())
         || (home && head.trim() == PLACEHOLDER);
-    if inside.len() == 1 && (placeholder || head.trim().is_empty()) {
+    let head = match placeholder {
+        true => "",
+        false => head,
+    };
+    if inside.len() == 1 && head.trim().is_empty() && !shell {
         return Draft {
             state: DraftState::Empty,
             ..Draft::default()
         };
     }
-    let mut text = head
-        .strip_prefix(' ')
-        .unwrap_or(head)
-        .trim_end()
-        .to_string();
+    let mut text = if shell {
+        "!".to_string()
+    } else {
+        String::new()
+    };
+    text.push_str(head.strip_prefix(' ').unwrap_or(head).trim_end());
     for (before, row) in inside.iter().zip(&inside[1..]) {
         // 写满了折下来的接着写，自己换的行另起
         if !before.wraps {
@@ -460,16 +473,33 @@ fn draft(inside: &[Line], home: bool) -> Draft {
         }
         text.push_str(row.text.strip_prefix("  ").unwrap_or(&row.text).trim_end());
     }
-    let state = match text.contains("[Pasted Content") {
-        true => DraftState::Folded,
-        false => DraftState::Text,
-    };
+    // 贴进去的图片路径换成了附件的，框里是记号：只数个数
+    let (text, images) = strip_images(&text);
+    let chars = folded(&text);
     Draft {
-        state,
+        state: match chars {
+            Some(_) => DraftState::Folded,
+            None => DraftState::Text,
+        },
         text,
-        lines: None,
-        images: 0,
+        chars,
+        images,
+        ..Draft::default()
     }
+}
+
+/// 贴进去的很长、折成了 `[Pasted Content 3401 chars]` 的（分几次收到的有几个）：一共几个字，连框里另外写着的。
+fn folded(text: &str) -> Option<u64> {
+    const HEAD: &str = "[Pasted Content ";
+    let mut parts = text.split(HEAD);
+    let mut count = parts.next()?.chars().count() as u64;
+    let mut any = false;
+    for part in parts {
+        let (chars, rest) = part.split_once(" chars]")?;
+        count += chars.replace(',', "").parse::<u64>().ok()? + rest.chars().count() as u64;
+        any = true;
+    }
+    any.then_some(count)
 }
 
 /// `rows` 最底下正在做的一样：`• Running npm test`、`▸ Calling server.tool`，在翻文件的是最后翻的那个
@@ -509,19 +539,7 @@ fn running(rows: &[Line]) -> String {
 
 /// 干活那一行括号里写的用时：`(12s •`、`(1m 05s •`。
 fn elapsed(text: &str) -> Option<u64> {
-    let inner = text.split_once('(')?.1.split('•').next()?.trim();
-    let mut secs = 0u64;
-    for part in inner.split_whitespace() {
-        let (number, unit) = part.split_at(part.len().checked_sub(1)?);
-        let number: u64 = number.parse().ok()?;
-        secs += match unit {
-            "s" => number,
-            "m" => number * 60,
-            "h" => number * 3600,
-            _ => return None,
-        };
-    }
-    Some(secs)
+    fr_core::term_text::duration_secs(text.split_once('(')?.1.split('•').next()?.trim())
 }
 
 /// 输入框底下的状态行：`  GPT-6.2-Sol low · ~/repo`，窗口窄的折成几行。
@@ -599,6 +617,16 @@ struct Block {
     shut: bool,
 }
 
+/// 折下来的半行 `next` 接回 `text`（见 [`rejoin`]）。Codex 在词里的连字符后面也折，那里没有空格。
+fn refold(text: &mut String, next: &str, full: bool, room: usize) {
+    let mut last = text.chars().rev();
+    let hyphen = last.next() == Some('-') && last.next().is_some_and(char::is_alphanumeric);
+    match hyphen && next.starts_with(char::is_alphanumeric) {
+        true => text.push_str(next),
+        false => rejoin(text, next, full, room),
+    }
+}
+
 /// 写着字的几行：空行隔开的是两段，一段里折下来的（上一行放不下它的头一个词）接回去。`label`：这一行是另起的
 /// 一项。
 fn lines(rows: &[Line], cols: u16, mut label: impl FnMut(&str) -> bool) -> Vec<String> {
@@ -616,7 +644,7 @@ fn lines(rows: &[Line], cols: u16, mut label: impl FnMut(&str) -> bool) -> Vec<S
         let own = label(text);
         let folded = !own && before.is_some_and(|at| at + 1 + word > edge);
         match out.last_mut().filter(|_| folded) {
-            Some(last) => rejoin(last, text, before >= Some(edge), edge.saturating_sub(2)),
+            Some(last) => refold(last, text, before >= Some(edge), edge.saturating_sub(2)),
             None => out.push(text.to_string()),
         }
         before = Some(cells(row.text.trim_end()));
@@ -781,8 +809,8 @@ impl Span {
             };
             match col {
                 Some(col) if start >= col => hint = text.trim_start(),
-                Some(_) => rejoin(&mut choice.label, name.trim(), false, edge),
-                None => rejoin(
+                Some(_) => refold(&mut choice.label, name.trim(), false, edge),
+                None => refold(
                     &mut choice.label,
                     name.trim(),
                     before,
@@ -791,7 +819,7 @@ impl Span {
             }
             if !hint.is_empty() {
                 let room = edge.saturating_sub(col.unwrap_or_default() + self.shift);
-                rejoin(&mut choice.hint, hint, before, room);
+                refold(&mut choice.hint, hint, before, room);
             }
         }
         for choice in &mut out {
@@ -1362,6 +1390,40 @@ mod tests {
         assert_eq!(typed.progress.unwrap().secs, Some(65));
         assert_eq!(typed.status, Status::default());
 
+        // 开头敲了 `!`，要运行命令
+        let shell = |first: &str, faint: usize| {
+            let rows = [("• OK", 0), (RULE, 0), (first, faint), (RULE, 0)];
+            let foot = [("  GPT-6.2-Sol low · ~/repo", 0), ("  Shell mode", 0)];
+            let seen = view(&screen(&[&rows[..], &foot[..]].concat()));
+            assert_eq!((seen.screen, seen.busy), (ScreenKind::Input, Tri::No));
+            (seen.draft.state, seen.draft.text)
+        };
+        assert_eq!(shell("! ls -a", 0), (DraftState::Text, "!ls -a".into()));
+        assert_eq!(shell("!", 0), (DraftState::Text, "!".into()));
+        assert_eq!(
+            shell("! Ask Codex to do anything", 25),
+            (DraftState::Text, "!".into())
+        );
+
+        // 折成了摘要的，后面又敲了几个字
+        let pasted = |text: &str| folded(text);
+        assert_eq!(pasted("[Pasted Content 1045 chars]"), Some(1045));
+        assert_eq!(
+            pasted("看 [Pasted Content 1200 chars][Pasted Content 20 chars] 好"),
+            Some(1224)
+        );
+        assert_eq!(pasted("一句话"), None);
+
+        // 很长的话占满了框：状态行没了，只看得见末尾
+        let mut rows = vec![("• OK", 0), (RULE, 0), ("› 那一截", 0)];
+        rows.extend([("  很长的话", 0); 25]);
+        rows.push((RULE, 0));
+        let long = view(&screen(&rows));
+        assert_eq!(long.screen, ScreenKind::Input);
+        assert_eq!(long.draft.state, DraftState::Partial);
+        assert!(long.draft.text.starts_with("那一截\n很长的话"));
+        assert_eq!(long.busy, Tri::Unknown);
+
         // 正在做的
         let doing = |above: &[&str]| {
             let mut lines: Vec<(&str, usize)> = above.iter().map(|text| (*text, 0)).collect();
@@ -1463,6 +1525,22 @@ mod tests {
         assert_eq!(ids, vec![("allow", "y"), ("always", "p"), ("deny", "esc")]);
         assert!(ask.choices[0].selected);
         assert_eq!(found.noise, vec![[0, 3]]);
+    }
+
+    #[test]
+    fn 在连字符后面折开的接回去不加空格() {
+        let join = |text: &str, next: &str| {
+            let mut text = text.to_string();
+            refold(&mut text, next, false, 40);
+            text
+        };
+        assert_eq!(
+            join("git push --force-", "with-lease"),
+            "git push --force-with-lease"
+        );
+        assert_eq!(join("git checkout --", "a.txt"), "git checkout -- a.txt");
+        assert_eq!(join("git push", "--force"), "git push --force");
+        assert_eq!(join("cat a.txt -", "b.txt"), "cat a.txt - b.txt");
     }
 
     #[test]
