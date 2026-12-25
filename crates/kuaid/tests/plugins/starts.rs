@@ -508,7 +508,12 @@ fn 第一句话没交成_写明原因留着_换新程序后还在_重新发送()
     let config = home.dir.join("fake/config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("garble"), "").unwrap();
-    let term = starts.open(&starts.command, "\"第一句\"");
+    // 写不进命令、要替人输入的：Windows 上带引号的就是，别处只有很长的
+    let text = match cfg!(windows) {
+        true => "\"第一句\"".to_string(),
+        false => "第一句".repeat(2_300),
+    };
+    let term = starts.open(&starts.command, &text);
     let watch = Events::new(home, &term);
     let shown = home.talking(&term, "unsent");
     let why = shown["talk"]["error"].as_str().unwrap().to_string();
@@ -519,7 +524,7 @@ fn 第一句话没交成_写明原因留着_换新程序后还在_重新发送()
         let unsent =
             |event: &Value| event["ev"] == "snapshot" && event["info"]["status"] == "unsent";
         let info = Events::new(home, &term).until("没交成", unsent)["info"].take();
-        assert_eq!(info["queued"][0]["text"], "\"第一句\"", "{info}");
+        assert_eq!(info["queued"][0]["text"], *text, "{info}");
         assert_eq!(info["error"], *why, "{info}");
     };
     held();
@@ -532,7 +537,7 @@ fn 第一句话没交成_写明原因留着_换新程序后还在_重新发送()
 
     std::fs::remove_file(config.join("garble")).unwrap();
     home.kuai(&["session", "restart", &term]);
-    starts.heard(&term, "\"第一句\"");
+    starts.heard(&term, &text);
     starts.heard_once(&term);
     let refused = home.fails(&["session", "restart", &term]);
     assert!(refused.contains("正在运行"), "{refused}");

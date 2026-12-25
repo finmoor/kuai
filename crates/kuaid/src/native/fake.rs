@@ -1133,14 +1133,15 @@ impl Fake {
                 0 | 1 => "[Pasted text #1]".to_string(),
                 count => format!("[Pasted text #1 +{} lines]", count - 1),
             };
-            let draft = if long {
-                vec![summary]
-            } else if self.dir.join("garble").exists() {
-                let short = |line: &String| line.chars().skip(1).collect();
-                self.draft.iter().map(short).collect()
-            } else {
-                self.draft.clone()
+            let mut draft = match long {
+                true => vec![summary],
+                false => self.draft.clone(),
             };
+            if self.dir.join("garble").exists() {
+                for line in &mut draft {
+                    *line = line.chars().skip(1).collect();
+                }
+            }
             match draft.split_first() {
                 None if !self.queued.is_empty() => lines.push("❯ ".into()),
                 None => lines.push("❯ ".into()),
