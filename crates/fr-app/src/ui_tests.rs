@@ -1714,6 +1714,13 @@ fn plugin_row(ui: &Ui, name: &str) -> usize {
     rows.iter().position(|row| row.name == name).unwrap()
 }
 
+/// 「插件」页第 `row` 行的名字；没有这一行是空的。
+fn plugin_at(window: &gpui_kit::Window, row: usize) -> String {
+    let name = window.try_find(("plugin-name", row));
+    let name = name.and_then(|name| name.label().map(|label| label.to_string()));
+    name.unwrap_or_default()
+}
+
 /// 另装的一份插件的来源目录：清单照抄 Claude Code 那一份，换个名字，运行的是测试的 kuaid 里那一份实现。
 fn alt_plugin(ui: &Ui) -> PathBuf {
     let kuaid = (std::fs::read_dir(ui.dir.join("bin")).unwrap().flatten())
@@ -1808,7 +1815,7 @@ async fn 插件页安装一个插件_确认后启用_停用_卸载_主机上跟�
     cx.wait_for(handle, WAIT, settled("ok")).await;
     in_window(cx, handle, |window, cx| window.click("ok", cx));
     cx.wait_for(handle, WAIT, |window, _| {
-        !shown(window, ("plugin-name", ROW))
+        plugin_at(window, ROW) != "claude-alt"
     })
     .await;
     assert_eq!(state(&ui), None);
@@ -1832,7 +1839,7 @@ async fn 随_kuai_提供的插件_停用以后再启用都不用确认_页面不
     let state = |ui: &Ui| plugin_of(ui, "prompts").map(|plugin| plugin.state);
     let row = plugin_row(&ui, "prompts");
     cx.wait_for(handle, WAIT, |window, _| {
-        shown(window, ("plugin-disable", row))
+        shown(window, ("plugin-name", 0usize))
     })
     .await;
     // 列表比窗口长：滚到底

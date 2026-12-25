@@ -1293,6 +1293,8 @@ mod tests {
             assert_eq!(view.version, "2.0.0");
             assert_eq!(view.act.act, act.1);
             assert!(view.changes.is_empty());
+            // 不是别人的代码：没有启用后的提醒
+            assert!(view.points.is_empty(), "{:?}", view.points);
             let facts: Vec<&str> = view.facts.iter().map(|fact| fact.name.as_str()).collect();
             assert_eq!(facts, ["系统", "客户端"]);
             assert_eq!(seen(ACME).act.label, "无法安装");

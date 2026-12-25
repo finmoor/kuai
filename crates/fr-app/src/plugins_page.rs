@@ -452,6 +452,7 @@ impl PluginsPage {
                     .gap_y(px(2.))
                     .child(
                         ui::clipped(("plugin-name", index), row.name.clone())
+                            .aria_label(row.name.clone())
                             .test_support()
                             .flex_none()
                             .max_w_full()

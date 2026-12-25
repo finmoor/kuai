@@ -6151,5 +6151,6 @@
   "插件「{name}」随 Kuai 提供，不能卸载": "Plugin “{name}” comes with Kuai and cannot be uninstalled",
   "Kuai 依赖插件「{name}」，不能停用": "Kuai depends on plugin “{name}”, so it cannot be disabled",
   "插件「{name}」随 Kuai 提供，无需安装": "Plugin “{name}” comes with Kuai and does not need to be installed",
-  "插件「{name}」随 Kuai 提供，随 Kuai 更新": "Plugin “{name}” comes with Kuai and is updated with it"
+  "插件「{name}」随 Kuai 提供，随 Kuai 更新": "Plugin “{name}” comes with Kuai and is updated with it",
+  "用时不到 1 秒": "Took under 1 s"
 }

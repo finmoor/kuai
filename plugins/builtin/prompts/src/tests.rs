@@ -154,11 +154,17 @@ fn 页面里加_输入框里打名称插入_要填的先问() {
     let choice = one.fill(json!({ "id": kept[1]["id"] }));
     assert_eq!(
         choice["fields"][0]["option_names"],
-        json!(["审查", "审查安全"])
+        json!(["审查", "审查安全", "管理提示词…"])
     );
     assert_eq!(
         one.answer(id)["result"],
         json!({ "insert": { "text": "b" } })
+    );
+    let id = one.run("insert", json!({ "kind": "session", "session": "t1" }));
+    one.fill(json!({ "id": "manage" }));
+    assert_eq!(
+        one.answer(id)["result"],
+        json!({ "open": { "page": "prompts/prompts" } })
     );
     let id = typed(&mut one, "没有的");
     let choice = one.fill(json!({ "id": "gone" }));

@@ -120,14 +120,19 @@ impl Agent for Mention {
         let limit = ask.limit;
         let items = match ask.mention.as_str() {
             "commit" => {
-                // 作者、说明里都不会有 \x1f
+                // 不用 `--all`：贮藏、注释这些是 git 自己的提交。作者、说明里都不会有 \x1f
                 let args = [
                     "log",
                     "--no-show-signature",
-                    "--exclude=refs/stash",
-                    "--all",
+                    // 新分支还没提交过的没有 HEAD
+                    "--ignore-missing",
+                    "--branches",
+                    "--tags",
+                    "--remotes",
                     COMMITS,
                     "--format=%H%x1f%h%x1f%s%x1f%an%x1f%as",
+                    "HEAD",
+                    "--",
                 ];
                 let rows = self.recent(cwd, &args);
                 rows.get().map(|rows| commits(rows, &query, limit))
@@ -232,7 +237,19 @@ mod tests {
             .items;
         assert_eq!(entry.len(), 1);
         assert_eq!(entry[0].text, format!("{} (发布)", &last[..7]));
+        // git 自己的提交不列；没有分支在上面的 HEAD、还没提交过的分支都照样列
+        git(&["notes", "add", "-m", "备注"]);
+        git(&["checkout", "-q", "--detach"]);
+        let loose = commit("dev-c", "没有分支的");
+        assert_eq!(labels(list("commit", "notes")), [""; 0]);
+        assert_eq!(
+            labels(list("commit", "没有分支")),
+            [format!("{} 没有分支的", &loose[..7])]
+        );
+        git(&["checkout", "-q", "--orphan", "empty"]);
+        assert_eq!(list("commit", "").len(), 3);
         // 刚读过的接着用
+        git(&["checkout", "-q", "main"]);
         git(&["commit", "-q", "--allow-empty", "-m", "新的"]);
         let again = mention
             .mention_list(ask("commit", "", &dir, 1))
