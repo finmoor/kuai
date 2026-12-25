@@ -227,11 +227,12 @@ fn built_in(builtin: &Builtin) -> Option<Arc<Known>> {
 }
 
 /// 测试里让开的那几个：官方插件源里也有的，要装上那一份来测（`FR_TEST_NO_BUILTIN` 是逗号隔开的名字，
-/// `*` 是全部）。
+/// `*` 是全部）。单元测试里没有 `wsl-reach`：它会列这台电脑真的发行版。
 fn left_out(name: &str) -> bool {
-    cfg!(debug_assertions)
-        && std::env::var("FR_TEST_NO_BUILTIN")
-            .is_ok_and(|names| names.split(',').any(|one| one == "*" || one == name))
+    (cfg!(test) && name == "wsl-reach")
+        || cfg!(debug_assertions)
+            && std::env::var("FR_TEST_NO_BUILTIN")
+                .is_ok_and(|names| names.split(',').any(|one| one == "*" || one == name))
 }
 
 /// 清单里带着程序定义（`[program]`）、`for` 写的就是这家的：换成完整的编号。

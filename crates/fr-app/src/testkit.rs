@@ -72,6 +72,8 @@ impl Ui {
             ("GIT_CONFIG_GLOBAL", dir.join("gitconfig").into()),
             ("FR_KUAID_DIR", bin.into()),
             ("FR_SECRETS_PREFIX", "kuai-ui-test:".into()),
+            // 随 Kuai 提供、能停用的插件都让开：同名的要装插件库那一份来测，`wsl-reach` 会列这台电脑真的 WSL
+            ("FR_TEST_NO_BUILTIN", "*".into()),
         ];
         if cfg!(windows) {
             vars.push(("FR_AUTOSTART_KEY", r"Software\Kuai-test\ui\Run".into()));
@@ -110,6 +112,12 @@ impl Ui {
             restore: Vec::new(),
             inside: None,
         }
+    }
+
+    /// 随 Kuai 提供、能停用的插件也在（`wsl-reach` 除外）。在 [`Self::workspace`] 之前调。
+    pub fn shipped(&mut self) {
+        // SAFETY: 同 `Ui::new`
+        unsafe { std::env::set_var("FR_TEST_NO_BUILTIN", "wsl-reach") };
     }
 
     /// 测试里在终端打字之前调（在 [`Self::workspace`] 之前，常驻进程带着它启动）：Linux 上 bash 等
