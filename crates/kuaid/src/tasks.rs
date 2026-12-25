@@ -125,6 +125,17 @@ struct Typing {
     paste: Option<Paste>,
 }
 
+/// 带着提示词 `prompt` 的命令（见 [`task::Launch::carrying`]）。末尾附着图的也改成粘贴：写进命令的只是一行路径，
+/// 图没附上。
+fn carrying(launch: task::Launch, prompt: &str) -> task::Launch {
+    let mut launch = launch.carrying(prompt);
+    let attach = Program::of_command(&launch.command).is_some_and(|program| program.term.attach);
+    if attach && !launch.exits && !crate::native::apart(prompt).1.is_empty() {
+        launch.prompt = PromptVia::Paste;
+    }
+    launch
+}
+
 /// 程序起来以后粘贴进去的提示词。
 pub(crate) struct Paste {
     text: String,
@@ -1327,7 +1338,7 @@ impl Tasks {
             }
             Some(boxed) => {
                 let launch = boxed.launch(&task.launch.typed(), own_shell)?;
-                let launch = launch.carrying(&task.prompt);
+                let launch = carrying(launch, &task.prompt);
                 if run.direct {
                     shell = in_shell(task, &launch.line(own_shell));
                 }
@@ -1380,7 +1391,7 @@ impl Tasks {
             let paste = (task.job.is_none())
                 .then(|| {
                     let launch = launch.unwrap_or_else(|| task.launch.clone());
-                    let launch = launch.carrying(&task.prompt);
+                    let launch = carrying(launch, &task.prompt);
                     Paste::of(&launch, shell, task.prompt.clone())
                 })
                 .flatten();
@@ -1401,7 +1412,7 @@ impl Tasks {
             None => {
                 let launch = crate::proxy::adjust(&task.launch);
                 let launch = crate::hooks::adjust(&launch, &session.cwd);
-                let launch = launch.carrying(&task.prompt);
+                let launch = carrying(launch, &task.prompt);
                 let line = launch.typed_line(shell);
                 (launch, line)
             }
@@ -2343,7 +2354,7 @@ fn direct_shell(task: &Task, cwd: &str) -> Vec<String> {
         Some(job) => job.line().to_string(),
         None => {
             let launch = crate::hooks::adjust(&crate::proxy::adjust(&task.launch), cwd);
-            let launch = launch.carrying(&task.prompt);
+            let launch = carrying(launch, &task.prompt);
             let lifted = crate::launch_env::lift(&launch.command);
             crate::launch_env::typed(&launch.typed_line(shell), &lifted)
         }
@@ -3039,7 +3050,7 @@ pub(crate) fn first_line(
         Some(_) => first.launch,
         None => crate::hooks::adjust(&crate::proxy::adjust(&first.launch), &session.cwd),
     };
-    let launch = launch.carrying(&first.prompt);
+    let launch = carrying(launch, &first.prompt);
     let asked = !first.prompt.trim().is_empty();
     // 带第一句话的：Codex 不在启动时问要不要更新（见 `typed_line`）；只运行命令的照原样输入
     let line = match asked && wrapped.is_none() {

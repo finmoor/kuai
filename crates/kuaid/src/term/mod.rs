@@ -586,7 +586,7 @@ impl State {
             && prev.mine.is_none()
             && next.mine.is_some()
             && next.state == HookState::Ready
-            && let Some(asked) = self.asked.filter(|asked| *asked > prev.from)
+            && let Some(asked) = self.asked.filter(|asked| *asked >= prev.from)
             && let Some(work) = self.activity.work.filter(|work| *work >= asked)
         {
             (next.state, next.stopped) = (HookState::Done, Some(work));
