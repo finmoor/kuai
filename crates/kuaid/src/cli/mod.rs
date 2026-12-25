@@ -67,6 +67,7 @@ mod worktree;
 
 use std::ffi::OsString;
 
+use clap::builder::{StringValueParser, TypedValueParser as _};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Arg, ArgAction, Command, CommandFactory as _, FromArgMatches as _};
 use fr_core::i18n::{Lang, tr, trc};
@@ -80,7 +81,7 @@ pub use out::Ctx;
 pub fn run(args: Vec<OsString>) -> i32 {
     set_lang();
     fr_core::offers::Client::Cli.set();
-    let matches = match command().try_get_matches_from(args) {
+    let matches = match parse(args) {
         Ok(matches) => matches,
         Err(err) => return clap_error(&err),
     };
@@ -114,6 +115,63 @@ pub fn run(args: Vec<OsString>) -> i32 {
             out::exit_code(&err)
         }
     }
+}
+
+/// 垫在以 `-` 开头的一段话前面的字（零宽，写在报错里也看不见）。
+const PAD: char = '\u{200b}';
+
+/// clap 把以 `-` 开头的词都当成选项，一段话（Markdown 的列表、`--resume '-c {id}'`）不是（见 [`is_prose`]）：前面
+/// 垫上 [`PAD`]，认完去掉。写错的选项（`--entre`）照旧报未知，不会当成话发出去。`--` 以后的 clap 本来就不当选项。
+fn parse(mut args: Vec<OsString>) -> Result<clap::ArgMatches, clap::Error> {
+    let cmd = command();
+    let end = (args.iter().position(|arg| arg == "--")).unwrap_or(args.len());
+    // 哪条命令：它的短选项后面能紧跟着值（`-o报告.md`）
+    let leaf = args[..end]
+        .iter()
+        .fold(&cmd, |at, word| at.find_subcommand(word).unwrap_or(at));
+    let shorts: Vec<char> = (leaf.get_arguments())
+        .filter(|arg| arg.get_action().takes_values())
+        .filter_map(Arg::get_short)
+        .collect();
+    let mut padded = false;
+    for arg in &mut args[..end] {
+        if let Some(text) = arg.to_str().filter(|text| is_prose(text, &shorts)) {
+            *arg = format!("{PAD}{text}").into();
+            padded = true;
+        }
+    }
+    let cmd = match padded {
+        true => cmd.mut_subcommands(unpad),
+        false => cmd,
+    };
+    cmd.try_get_matches_from(args)
+}
+
+/// 以 `-` 开头的是一段话，不是选项：`=` 以前有选项名里不会有的字（空白、中文、标点）。
+fn is_prose(text: &str, shorts: &[char]) -> bool {
+    let name = text.split('=').next().unwrap_or_default();
+    let mut rest = name.chars().skip(1);
+    let attached = rest.next().is_some_and(|short| shorts.contains(&short))
+        && rest.next().is_some_and(|next| !next.is_whitespace());
+    let of_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    text.starts_with('-') && !attached && !name.chars().all(of_name)
+}
+
+/// 收文字的参数把垫的字去掉。
+fn unpad(cmd: Command) -> Command {
+    let strip = |text: String| match text.strip_prefix(PAD) {
+        Some(own) if own.starts_with('-') => own.to_string(),
+        _ => text,
+    };
+    cmd.mut_args(|arg| {
+        let text = arg.get_action().takes_values()
+            && arg.get_value_parser().type_id() == std::any::TypeId::of::<String>();
+        match text {
+            true => arg.value_parser(StringValueParser::new().map(strip)),
+            false => arg,
+        }
+    })
+    .mut_subcommands(unpad)
 }
 
 /// `kuai hook <程序>`：AI 程序的钩子运行它（见 `crate::hooks`），报给常驻进程。什么都不打印、总是成功：
@@ -333,11 +391,11 @@ fn clap_error(err: &clap::Error) -> i32 {
         _ => {}
     }
     if fr_core::i18n::lang() == Lang::En {
-        err!("{}", err.render());
+        err!("{}", err.render().to_string().replace(PAD, ""));
         return out::USAGE;
     }
     let text = |kind: ContextKind| -> String {
-        match err.get(kind) {
+        let text = match err.get(kind) {
             Some(ContextValue::String(value)) => value.clone(),
             Some(ContextValue::Strings(values)) => values.join(tr("、")),
             Some(ContextValue::StyledStr(value)) => value.to_string(),
@@ -347,7 +405,8 @@ fn clap_error(err: &clap::Error) -> i32 {
                 .join(tr("、")),
             Some(ContextValue::Number(value)) => value.to_string(),
             _ => String::new(),
-        }
+        };
+        text.replace(PAD, "")
     };
     let (arg, value) = (
         text(ContextKind::InvalidArg),
@@ -407,6 +466,76 @@ mod tests {
     #[test]
     fn 命令定义自洽() {
         command().debug_assert();
+    }
+
+    /// 最里面那条命令收到的。
+    fn given(line: &[&str]) -> Result<clap::ArgMatches, clap::Error> {
+        let args = std::iter::once(&"kuai").chain(line).map(OsString::from);
+        let mut at = parse(args.collect())?;
+        while let Some((_, inner)) = at.remove_subcommand() {
+            at = inner;
+        }
+        Ok(at)
+    }
+
+    #[test]
+    fn 以减号开头的一段话是文字_写错的选项照旧报未知() {
+        let list = "- 做 A\n- 做 B";
+        let text = |line: &[&str], id: &str| -> Result<Vec<String>, String> {
+            let found = given(line).map_err(|err| err.to_string())?;
+            Ok((found.get_many(id).into_iter().flatten().cloned()).collect())
+        };
+        for (line, id) in [
+            (&["session", "send", "t1", list, "--enter"][..], "text"),
+            (&["session", "send", "--enter", "t1", list], "text"),
+            (
+                &["session", "new", "--chat", "claude", list, "--name", "x"],
+                "text",
+            ),
+            (&["session", "new", "--name", list, "--json"], "name"),
+            (&["session", "search", list, "-n", "5"], "query"),
+            (
+                &["task", "set", "1", "--prompt", list, "--effort", "low"],
+                "prompt",
+            ),
+            (&["plugin", "search", list], "query"),
+        ] {
+            assert_eq!(
+                text(line, id).as_deref(),
+                Ok(&[list.to_string()][..]),
+                "{line:?}"
+            );
+        }
+        for own in ["-c x", "-中文", "--- 分隔", "-1 度", "--a b=c", "- "] {
+            let line = ["preset", "set", "x", "--command", own];
+            assert_eq!(
+                text(&line, "command").as_deref(),
+                Ok(&[own.to_string()][..])
+            );
+        }
+        // 一次收几个的、`--` 后面的照旧
+        let line = ["plugin", "search", "- a", "- b", "--refresh"];
+        assert_eq!(text(&line, "query").unwrap(), ["- a", "- b"]);
+        let line = ["session", "send", "t1", "--enter", "--", "-中文"];
+        assert_eq!(text(&line, "text").unwrap(), ["-中文"]);
+        // 短选项后面紧跟着的是它的值
+        for (own, want) in [("-o报告 1.md", "报告 1.md"), ("-o=a b.md", "a b.md")] {
+            let found = given(&["session", "export", "t1", own]).unwrap();
+            let output: Option<&std::path::PathBuf> = found.get_one("output");
+            assert_eq!(output.unwrap(), std::path::Path::new(want));
+        }
+        // 写错的选项不会当成话；一段话多出来了的，报的是它自己
+        for (line, wrong) in [
+            (&["session", "send", "t1", "--entre"][..], "--entre"),
+            (&["session", "send", "t1", list, "--entre"], "--entre"),
+            (&["session", "new", "--name", list, "--wiat"], "--wiat"),
+            (&["session", "new", "--name", "--wiat", list], "--wiat"),
+            (&["session", "show", "t1", "- x"], "- x"),
+        ] {
+            let err = given(line).unwrap_err();
+            let arg = err.get(ContextKind::InvalidArg).unwrap().to_string();
+            assert!(arg.replace(PAD, "").starts_with(wrong), "{line:?} {arg}");
+        }
     }
 
     /// 一行 shell 拆成几条命令、各个词：引号里的是一个词，`#` 起是注释，`<…>` 是要人填的一个词，`[…]` 是可以
