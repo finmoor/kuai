@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::conn::{self, Control, Shared};
 use crate::files;
 use crate::term::hosted::{self, Hosted};
-use crate::term::{Backend, Ended, Frozen, Registry, Size};
+use crate::term::{Backend, Ended, Frozen, Pending, Registry, Size};
 use fr_core::moment::Moment;
 use fr_core::protocol::TermMark;
 use fr_core::term_status::Records;
@@ -142,6 +142,9 @@ struct Handoff {
     /// 下一个终端会话的编号
     #[serde(default)]
     next_term: u64,
+    /// 休眠的会话里正在恢复、没接上的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<Pending>,
     #[serde(default)]
     sessions: Vec<HandoffSession>,
 }
@@ -228,8 +231,6 @@ impl Control for Daemon {
             return err;
         }
         shared.kill_git();
-        // 不再开新的终端，正在开的开完（暂停、拍快照都包括它）
-        shared.terms.hold_opens();
         // 定时任务的步骤停手，新程序接着做
         shared.tasks.halt();
         shared.terms.close_views();
@@ -244,8 +245,10 @@ impl Control for Daemon {
             return anyhow!(tr("无法更新：终端托管进程未确认暂停"));
         }
         let (next_term, frozen) = shared.terms.freeze();
+        let pending = shared.terms.pending();
         let path = self.paths.handoff();
-        let started = write_handoff(&path, &self.host_token, next_term, &frozen).and_then(|()| {
+        let written = write_handoff(&path, &self.host_token, next_term, pending, &frozen);
+        let started = written.and_then(|()| {
             let state = path.to_string_lossy();
             // 运行着 Kuai 就请它来起：新的常驻进程落在桌面上（原来在会话 0 的就此搬过去）
             if crate::win::ask_kuai(&self.paths.run, exe, Some(&state)) {
@@ -519,11 +522,18 @@ fn handoff_is_fresh(paths: &Paths) -> bool {
         })
 }
 
-fn write_handoff(path: &Path, host_token: &str, next_term: u64, frozen: &[Frozen]) -> Result<()> {
+fn write_handoff(
+    path: &Path,
+    host_token: &str,
+    next_term: u64,
+    pending: Vec<Pending>,
+    frozen: &[Frozen],
+) -> Result<()> {
     let handoff = Handoff {
         format: HANDOFF_FORMAT,
         host_token: host_token.to_string(),
         next_term,
+        pending,
         sessions: frozen
             .iter()
             .map(|f| HandoffSession {
@@ -590,6 +600,7 @@ fn read_handoff(path: &Path) -> Result<(Handoff, Vec<Vec<u8>>)> {
 /// 把上一个程序留下的终端会话接过来。返回接过来几个。
 fn adopt(terms: &Registry, handoff: Handoff, dumps: Vec<Vec<u8>>, host_token: &str) -> usize {
     terms.set_next(handoff.next_term);
+    terms.set_pending(handoff.pending);
     let mut adopted = 0;
     for (session, dump) in handoff.sessions.into_iter().zip(dumps) {
         let exit = session.exited.then_some(session.exit);
@@ -730,7 +741,7 @@ mod tests {
                 ssh: None,
             },
         ];
-        write_handoff(&path, "secret", 7, &frozen).unwrap();
+        write_handoff(&path, "secret", 7, Vec::new(), &frozen).unwrap();
         let (handoff, dumps) = read_handoff(&path).unwrap();
         assert!(!path.exists(), "读完要删掉");
         assert_eq!((handoff.format, handoff.next_term), (1, 7));

@@ -35,12 +35,24 @@ pub enum Status {
     /// 从「新建对话」开的，程序没起来（没装、参数不对、镜像没有）：它最后写的几行在 [`Info::error`]，第一句话
     /// 还在 [`Info::queued`] 里，`chat.restart` 再来一次
     Failed,
+    /// 从「新建对话」开的，程序起来了，第一句话没能交给它：原因在 [`Info::error`]，那句话还在 [`Info::queued`] 里，
+    /// `chat.restart` 再交一次
+    Unsent,
     /// 更新的 kuaid 加的
     #[serde(other)]
     Other,
 }
 
 impl Status {
+    /// 从「新建对话」开的没能开始、要人处理的：写什么。别的是 None。
+    pub fn stuck(self) -> Option<&'static str> {
+        match self {
+            Status::Failed => Some(crate::i18n::tr("启动失败")),
+            Status::Unsent => Some(crate::i18n::tr("首条消息未发送")),
+            _ => None,
+        }
+    }
+
     /// 能不能接着说话（干活时说的排队或插话）。
     pub fn busy(self) -> bool {
         matches!(self, Status::Starting | Status::Running | Status::Waiting)
@@ -73,7 +85,7 @@ pub struct Brief {
     /// 这一次运行各组由哪个插件做（详情面板的「提供方」）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by: Vec<By>,
-    /// 没起来的（[`Status::Failed`]）：程序最后写的几行
+    /// 没起来的（[`Status::Failed`]）：程序最后写的几行；第一句话没交成的（[`Status::Unsent`]）：原因
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
 }
@@ -252,9 +264,9 @@ impl Info {
             blank: false,
             ask: None,
             by: self.by.clone(),
-            error: match self.status {
-                Status::Failed => self.error.clone(),
-                _ => String::new(),
+            error: match self.status.stuck() {
+                Some(_) => self.error.clone(),
+                None => String::new(),
             },
         }
     }

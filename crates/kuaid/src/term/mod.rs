@@ -59,7 +59,7 @@ pub use programs::{
 pub use screen::Size;
 use screen::{Said, Screen};
 pub(crate) use sleep::READ_ONLY_MODES;
-pub use sleep::{Plan, Sleep, Snapshot, dump_claude_mode};
+pub use sleep::{Pending, Plan, Sleep, Snapshot, dump_claude_mode};
 pub use starts::{Started, Starts, Writing};
 pub(crate) use tall::{Stretch, Unstretched};
 
@@ -992,8 +992,13 @@ impl Session {
 
     /// 新开时要替用户输入的命令先等代理就绪（见 [`crate::proxy::wait_ready`]），等的时候列表里带上
     /// [`TermInfo::wait`]。`run`：就绪后运行什么；`limit`：最多等多久。点了取消、等的时候有人在这个
-    /// 终端里敲了键、会话结束了，都算取消。
-    pub fn wait_launch(&self, run: &str, limit: Option<Duration>) -> crate::proxy::Waited {
+    /// 终端里敲了键、会话结束了、`stop` 说不等了，都算取消。
+    pub fn wait_launch(
+        &self,
+        run: &str,
+        limit: Option<Duration>,
+        stop: impl Fn() -> bool,
+    ) -> crate::proxy::Waited {
         let keys = self.launch.keys.load(Ordering::SeqCst);
         self.launch.cancelled.store(false, Ordering::SeqCst);
         crate::proxy::wait_ready(
@@ -1003,18 +1008,30 @@ impl Session {
                 self.launch.cancelled.load(Ordering::SeqCst)
                     || self.launch.keys.load(Ordering::SeqCst) != keys
                     || !self.is_alive()
+                    || stop()
             },
             |wait| *self.launch.wait.locked() = wait,
         )
     }
 
-    /// 要替用户输入的命令在等代理（见 [`Self::wait_launch`]）；没在等的是 None。
+    /// 要替用户输入的命令在等代理（见 [`Self::wait_launch`]）；没在等的是 None。休眠的看正在恢复的那个。
     pub fn awaiting(&self) -> Option<fr_core::proxy::Wait> {
-        self.launch.wait.locked().clone()
+        match self.waking() {
+            Some(next) => next.awaiting(),
+            None => self.launch.wait.locked().clone(),
+        }
+    }
+
+    /// 休眠的正在恢复，另起的那个会话（还没放进登记表）。
+    fn waking(&self) -> Option<Arc<Session>> {
+        self.asleep.as_ref()?.next()
     }
 
     /// `session.cancel_launch`：在等代理的不再等，命令不输入。没在等的返回假。
     pub fn cancel_launch(&self) -> bool {
+        if let Some(next) = self.waking() {
+            return next.cancel_launch();
+        }
         let waiting = self.awaiting().is_some();
         if waiting {
             self.launch.cancelled.store(true, Ordering::SeqCst);
@@ -1739,6 +1756,8 @@ struct Inner {
     talks: Mutex<Option<TalksFn>>,
     /// 上一个程序交过来的终端那时连着的对话（[`Frozen::talk`]）
     recalled: Mutex<Vec<(String, serde_json::Value)>>,
+    /// 上一个程序交过来的休眠会话，读回来时接着办（见 [`Registry::set_pending`]）
+    pending: Mutex<Vec<Pending>>,
     /// 正替人起的程序
     starts: Starts,
     /// 会话起的名字、开它的预设（见 `crate::names`）
@@ -1980,6 +1999,7 @@ impl Registry {
             on_end: Mutex::default(),
             talks: Mutex::default(),
             recalled: Mutex::default(),
+            pending: Mutex::default(),
             starts: Starts::default(),
             names: crate::names::Names::default(),
             context: Mutex::default(),
@@ -2678,15 +2698,21 @@ impl Registry {
         }
     }
 
-    /// 升级交接前：不再开新的终端，等正在开的开完再返回。之后开的会被拒绝，不会有开好了却没
-    /// 交接过去的（原来升级只挡住再升级，冻结之后照样开得出新终端，客户端收到「开好了」，
-    /// 换了程序以后它就没了）。
-    pub fn hold_opens(&self) {
+    /// 升级交接前：不再开新的终端，等正在开的、正在恢复的完了再返回，最多等 `limit`；没等到的是 false。
+    /// 之后开的会被拒绝，不会有开好了却没交接过去的（原来升级只挡住再升级，冻结之后照样开得出新终端，
+    /// 客户端收到「开好了」，换了程序以后它就没了）。
+    pub fn hold_opens(&self, limit: Duration) -> bool {
+        let since = Instant::now();
         let mut opening = self.0.opening.locked();
         opening.held = true;
         while opening.in_flight > 0 {
-            opening = self.0.opened.wait_locked(opening);
+            let left = limit.saturating_sub(since.elapsed());
+            if left.is_zero() {
+                return false;
+            }
+            (opening, _) = self.0.opened.wait_timeout_locked(opening, left);
         }
+        true
     }
 
     /// 升级没成：又可以开终端、替人写了。
@@ -2694,6 +2720,7 @@ impl Registry {
         self.0.starts.go();
         self.0.opening.locked().held = false;
         self.0.opened.notify_all();
+        self.wake_again();
     }
 
     /// 现在不许开终端：正要换成新程序。
@@ -3620,7 +3647,7 @@ pub(crate) mod tests {
     fn 升级交接时不开新终端_没成接着开() {
         let (registry, _) = fake_registry();
         let (out, mut inbox) = mailbox();
-        registry.hold_opens();
+        assert!(registry.hold_opens(Duration::ZERO));
         let params = TermOpen {
             key: "/repo".into(),
             cwd: "/repo".into(),

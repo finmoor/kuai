@@ -36,6 +36,8 @@ aho-corasick = "1.1"
 regex-lite = "0.1.9"
 # 表格按显示宽度对齐（中文占两格）
 unicode-width = "0.2"
+# 核对输入框里的字：分开写的声调、浊点有的程序会合成一个字（native/talk/act.rs）
+unicode-normalization = "0.1"
 # 导入别的程序存的会话：解它们存的密码（Xshell、SecureCRT、FinalShell），读 GBK、UTF-16 的文件
 sha2.workspace = true
 md-5 = "0.10"

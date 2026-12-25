@@ -161,7 +161,6 @@ impl Session {
     }
 
     /// 让程序把画面重画一遍：大小变一行，等它画了再变回去。只发「大小变了」的信号不够，Node 写的程序一看没变就不画。
-    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn redraw(&self) {
         let rows = self.state.locked().screen.size().rows;
         let Ok(tall) = self.stretch(rows + 1, false) else {

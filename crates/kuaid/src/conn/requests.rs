@@ -588,13 +588,7 @@ pub(super) fn agent_request(
         m::CHAT_RESTART => {
             let asked = (shared.terms.get(&target))
                 .ok_or_else(|| gone(tr("终端已结束")))
-                .and_then(|session| match session.busy() {
-                    true => bail!(ApiError::new(
-                        ErrorCode::Conflict,
-                        tr("终端中有程序正在运行，请先结束它。")
-                    )),
-                    false => shared.native.restart(&target),
-                });
+                .and_then(|session| shared.native.restart(&target, || session.busy()));
             conn.reply(id, asked.map(|()| json!({})));
         }
         // 往终端里写的：每一步都要等屏幕上出现结果，另起线程
@@ -605,8 +599,10 @@ pub(super) fn agent_request(
                 let native = &shared.native;
                 native.spoken(&target);
                 // 程序还在起的先等着：换程序不用等它
-                if method == "chat.send" {
-                    let _ = native.ready(&target);
+                if method == "chat.send"
+                    && let Err(err) = native.ready(&target)
+                {
+                    return conn.reply(id, Err(err));
                 }
                 // 做到一半不换程序，结果也送到了再换（见 `Shared::drain_writes`）
                 let _writing = shared.terms.starts().writing();

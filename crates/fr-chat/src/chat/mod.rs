@@ -1055,7 +1055,7 @@ impl ChatView {
         // 只看的读不出来时写原因，读到了一些的不写
         if self.ended.is_some() && (!self.archived || items.is_empty()) {
             out.rows.push(ListRow::Banner(Banner::Ended));
-        } else if !self.archived && (live || self.state.info.status == Status::Failed) {
+        } else if !self.archived && (live || self.state.info.status.stuck().is_some()) {
             out.rows.push(ListRow::Working);
         } else if self.archived && items.is_empty() {
             out.rows.push(ListRow::Banner(Banner::Empty));
@@ -1180,7 +1180,7 @@ impl ChatView {
             // 没起来的下面还有几行小字和按钮
             ListRow::Working => {
                 let info = &self.state.info;
-                let failed = info.status == Status::Failed && info.wait.is_none();
+                let failed = info.status.stuck().is_some() && info.wait.is_none();
                 let note = failed.then_some(&info.error);
                 let starting = info.status == Status::Starting;
                 ("~working".into(), hash(&|h| (note, starting).hash(h)))
@@ -1479,9 +1479,9 @@ impl ChatView {
         self.told(call, |err| tf!("取消失败：{err}", err), cx);
     }
 
-    /// 没起来的再启动一次。
+    /// 没起来的再启动一次，第一句话没交成的再交一次。
     fn restart(&mut self, cx: &mut Context<Self>) {
-        log::info!("对话页：重新启动");
+        log::info!("对话页：重新启动、重新发送");
         let call = self.conn.agent_restart(&self.id.term);
         self.told(call, |err| err, cx);
     }

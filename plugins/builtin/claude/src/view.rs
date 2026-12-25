@@ -4,7 +4,7 @@
 //! 它们的结果拼成协议里的回答。
 
 use fr_core::task::EFFORTS;
-use fr_core::term_text::{self, Prompt, Row, cells, rejoin, wide};
+use fr_core::term_text::{self, Prompt, Row, cells, rejoin, width};
 use fr_plugin::proto::{
     AskChoice, AskView, Draft, DraftState, Line, Nav, Panel, PanelOption, Presence, Progress,
     Screen, ScreenKind, Status, Tri, View,
@@ -1437,7 +1437,7 @@ fn command(rows: &[String], cols: usize) -> (Vec<String>, bool) {
             // 缩进不会只空一格
             Some(rest) => !rest.starts_with(' ') && at + 1 + word(rest) > room,
             None => {
-                let first = row.chars().next().map_or(0, |c| 1 + usize::from(wide(c)));
+                let first = row.chars().next().map_or(0, width);
                 at + first > room && last + word(row) > room
             }
         };

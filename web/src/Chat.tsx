@@ -473,7 +473,7 @@ function ActivityLine(props: { session: string; activity: Activity }) {
   const { session: id, activity } = props;
   const mark =
     activity.kind === "busy" || activity.kind === "proxy" ? <i class="spin sm" /> : <Icon name={ACTIVITY_ICON[activity.kind] ?? "info"} />;
-  if (activity.restart || activity.terminal) {
+  if (activity.again || activity.terminal) {
     return (
       <div class={`nrow start ${activity.kind === "fail" ? "err" : ""}`}>
         {mark}
@@ -481,9 +481,9 @@ function ActivityLine(props: { session: string; activity: Activity }) {
           <div>{activity.text}</div>
           {activity.note && <div class="nd">{activity.note}</div>}
           <div class="nbtn">
-            {activity.restart && (
+            {activity.again && (
               <button class="btn" onClick={() => void attempt(() => call("chat.restart", { id }))}>
-                {t("重新启动")}
+                {activity.again}
               </button>
             )}
             {activity.terminal && (

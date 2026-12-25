@@ -1387,23 +1387,25 @@ impl ChatView {
             Some(name) => (Icon::new(name).size(px(15.)).flex_none()).into_any_element(),
             None => Busy::new().xsmall().color(muted).into_any_element(),
         };
-        if now.restart || now.terminal {
-            let button = |id: &'static str, label: &'static str| {
+        if !now.again.is_empty() || now.terminal {
+            let button = |id: &'static str, label: SharedString| {
                 Button::new(id).outline().small().label(label)
             };
             let buttons = h_flex()
                 .gap(px(6.))
                 .pt(px(4.))
-                .when(now.restart, |el| {
+                .when(!now.again.is_empty(), |el| {
                     el.child(
-                        button("chat-restart", tr("重新启动"))
+                        button("chat-restart", now.again.clone().into())
                             .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
                     )
                 })
                 .when(now.terminal, |el| {
-                    el.child(button("chat-live-terminal", tr("切换到终端")).on_click(
-                        cx.listener(|_, _, _, cx| cx.emit(super::ChatEvent::ShowTerminal)),
-                    ))
+                    el.child(
+                        button("chat-live-terminal", tr("切换到终端").into()).on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(super::ChatEvent::ShowTerminal)),
+                        ),
+                    )
                 });
             let said = match now.note.is_empty() {
                 true => now.text.clone(),

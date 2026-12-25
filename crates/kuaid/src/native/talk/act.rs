@@ -16,6 +16,7 @@ use fr_plugin::proto::{
     PanelOption, Presence, ScreenKind, Tri, View,
 };
 use fr_plugin::version::Version;
+use unicode_normalization::UnicodeNormalization as _;
 
 use super::{Core, Talk};
 use crate::native::running::Running;
@@ -185,16 +186,63 @@ impl Talk {
     }
 }
 
-/// 框里就是交的这一句：读全了的比字（空白不算：折行、缩进各家画法不同）；折成摘要的比行数。
+/// 框里就是交的这一句：读全了的比字（[`plain`]），屏幕上会走样的（[`tangled`]）只比大半（[`mostly`]）；折成摘要的
+/// 比行数。
 fn same(draft: &Draft, text: &str) -> bool {
-    let squeeze = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
     match draft.state {
-        DraftState::Text => squeeze(&draft.text) == squeeze(text),
+        DraftState::Text => {
+            plain(&draft.text) == plain(text)
+                || tangled(text) && mostly(&base(&draft.text), &base(text))
+        }
         DraftState::Folded => draft
             .lines
             .is_none_or(|lines| lines == text.lines().count() as u64),
         _ => false,
     }
+}
+
+/// 比字时只看这些：不算空白（折行、缩进各家画法不同）；分开写的声调、浊点先合成一个字（有的程序会合），叠在字上的
+/// 附加字符有的程序、ConPTY 不画；表情占几格程序和终端算得不一样，挨着的会互相盖掉。
+fn plain(text: &str) -> String {
+    text.nfc().filter(|&c| counts(c)).collect()
+}
+
+/// 同 [`plain`]，合成的字拆开、只留打底的那个：叠在上面的可能没画出来，`か` 加浊点剩下 `か`。
+fn base(text: &str) -> String {
+    text.nfd().filter(|&c| counts(c)).collect()
+}
+
+fn counts(c: char) -> bool {
+    !c.is_whitespace() && fr_core::term_text::width(c) > 0 && !emoji(c)
+}
+
+fn emoji(c: char) -> bool {
+    matches!(c as u32,
+        0x2190..=0x21ff | 0x2300..=0x23ff | 0x25a0..=0x27bf | 0x2b00..=0x2bff | 0x1f000..=0x1fbff)
+}
+
+/// 里面有屏幕上会走样的字：表情和叠在别的字上的（泰文、印地文的元音等），程序和终端算的格数不一样，旁边的字会被
+/// 盖掉几个；从右往左写的（希伯来文、阿拉伯文），有的程序自己倒过来画。
+fn tangled(text: &str) -> bool {
+    let backward = |c: char| matches!(c as u32, 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff);
+    text.chars().any(|c| {
+        let stacked = !c.is_control() && fr_core::term_text::width(c) == 0;
+        stacked || emoji(c) || backward(c)
+    })
+}
+
+/// `shown` 里的每个字 `whole` 里都有，合起来不少于它的一半，不看先后。
+fn mostly(shown: &str, whole: &str) -> bool {
+    let mut left = std::collections::HashMap::<char, usize>::new();
+    whole.chars().for_each(|c| *left.entry(c).or_default() += 1);
+    let known = shown.chars().all(|c| match left.get_mut(&c) {
+        Some(count) if *count > 0 => {
+            *count -= 1;
+            true
+        }
+        _ => false,
+    });
+    known && shown.chars().count() * 2 >= whole.chars().count()
 }
 
 /// 面板上的这一项是不是要的那个值：编号、名字对得上，或值里带着它的编号（`claude-fable-5-2[1m]`
@@ -604,6 +652,7 @@ impl Talk {
         mut view: View,
         key: Option<String>,
     ) -> Result<View> {
+        let mut redrawn = false;
         for _ in 0..CLEAR_ROUNDS {
             let draft = &view.draft;
             match draft.state {
@@ -622,10 +671,23 @@ impl Talk {
                 .take(keys.len() * presses)
                 .cloned()
                 .collect();
-            let next = self.press(session, plugin, &view, &all, |next| {
+            self.still(session, plugin, &view)?;
+            let from = self.core().tracker.rev;
+            session.keys(&all)?;
+            let slow = if redrawn { SLOW } else { SHOWN };
+            let next = self.wait(session, plugin, from, (slow, SHOWN), |next| {
                 next.screen != ScreenKind::Input || next.draft != *draft
-            })?;
-            view = next.ok_or_else(|| unsure(tr("未能清除终端输入框中的内容，请切换到终端")))?;
+            });
+            view = match next {
+                Some(next) => next,
+                // 可能是没擦干净的残字（Windows 的控制台画泰文这类字会这样）：让程序重画一遍再看
+                None if !redrawn => {
+                    redrawn = true;
+                    session.redraw();
+                    self.now(session, plugin).ok_or_else(not_seen)?
+                }
+                None => bail!(unsure(tr("未能清除终端输入框中的内容，请切换到终端"))),
+            };
             on_input(&view)?;
         }
         if view.draft.state != DraftState::Empty {
@@ -668,10 +730,14 @@ impl Talk {
         let typed = typed.ok_or_else(|| unsure(tr("未能确认内容已输入，请到终端查看")))?;
         // 字还在框里、没有回车，就弹出了别的：不算交出去了
         on_input(&typed)?;
+        let (idle, said) = (typed.busy != Tri::Yes, self.last_said());
         let gone = self.press(session, plugin, &typed, &["enter".to_string()], |view| {
-            view.screen != ScreenKind::Input || view.draft.state == DraftState::Empty
+            view.screen != ScreenKind::Input
+                || view.draft.state == DraftState::Empty
+                // 程序和终端算的宽度不一样的字（泰文这些），框里会留着擦不掉的：开始干活了就是交出去了
+                || idle && view.busy == Tri::Yes
         })?;
-        if gone.is_none() {
+        if gone.is_none() && self.last_said() == said {
             return Err(unsure(tr("未能确认已发送，请到终端查看")));
         }
         Ok(())
@@ -1414,5 +1480,37 @@ impl Talk {
         let mut core = self.core();
         core.records_at = None;
         core.active_at = Some(Instant::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 框里是不是交的那一句_屏幕上会走样的字只比大半() {
+        let same = |shown: &str, text: &str| {
+            let draft = Draft {
+                state: DraftState::Text,
+                text: shown.into(),
+                ..Draft::default()
+            };
+            same(&draft, text)
+        };
+        assert!(same("改一下 这个\n文件", "改一下\n这个文件"));
+        assert!(!same("改一下这个文", "改一下这个文件"));
+        assert!(!same("改一下这个文件吗", "改一下这个文件"));
+        // 合成了一个字的、没画出来的表情和附加字符
+        assert!(same("caf\u{e9}", "cafe\u{301}"));
+        assert!(same("看  好", "看 ⚠\u{fe0f} 好"));
+        assert!(same("✅", "✅"));
+        // 泰文盖掉了几个，希伯来文倒着画
+        assert!(same("ที่ภาษาไทย 泰文", "ที่นี่ ภาษาไทย 泰文"));
+        assert!(same("希伯来 םולש", "שלום 希伯来"));
+        assert!(same("か 浊点", "か\u{3099} 浊点"));
+        // 别的话、多出来的字、只剩开头的不算
+        assert!(!same("另一句", "ที่นี่ ภาษาไทย 泰文"));
+        assert!(!same("ที่นี่ ภาษาไทย 泰文x", "ที่นี่ ภาษาไทย 泰文"));
+        assert!(!same("看", "看 ⚠\u{fe0f} 这几个文件"));
     }
 }

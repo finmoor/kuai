@@ -4,8 +4,8 @@
 //! - 归档、外部对话的「继续」（带 `chat` 的 `term.open`）：命令是各端给的
 //!
 //! 程序起来、第一句话交给它以前由 [`Typist::tend`] 盯着：会话列表里报「正在启动」；没起来的写明原因，第一句话留着，等人
-//! 点「重新启动」（`chat.restart`），或者自己在终端里把程序起来。每走一步记一次（[`Kept`]）：常驻进程这时升级，新程序
-//! 接着做（[`resume`]），第一句话不丢也不发两遍。
+//! 点「重新启动」（`chat.restart`），或者自己在终端里把程序起来；起来了、那句话没交成的同样留着，点「重新发送」再交。
+//! 每走一步记一次（[`Kept`]）：常驻进程这时升级，新程序接着做（[`resume`]），第一句话不丢也不发两遍。
 
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +30,8 @@ const TICK: Duration = Duration::from_millis(500);
 const START_WAIT: Duration = Duration::from_secs(10);
 /// 连着这么多次没看到程序在跑才算退出了：起它的脚本两步之间有空档
 const GONE: u32 = 2;
+/// 换成新程序以后，连着这么多次还没认回来的算退出了
+const UNSEEN: u32 = 40;
 /// 连着这么多次都停在输入框上才交第一句话：刚起来时输入框会闪一下，接着换成别的（问信任目录）
 const STEADY: u32 = 3;
 /// 起了这么久还没认出来就请人到终端里看；程序家说要更久的照它
@@ -586,6 +588,8 @@ enum Step {
     Wait(Typed),
     /// 没起来：原因，输入了、shell 还没收下的那一行
     Fell { why: String, unread: Option<Typed> },
+    /// 起来了，第一句话没交成：原因
+    Unsent(String),
 }
 
 impl Kept {
@@ -603,8 +607,10 @@ impl Kept {
             self.held,
             self.picks.clone(),
         );
-        if let Step::Fell { why, .. } = &self.step {
-            native.fell(term, why.clone(), self.keys);
+        match &self.step {
+            Step::Fell { why, .. } => native.fell(term, why.clone(), self.keys),
+            Step::Unsent(why) => native.unsent(term, why.clone()),
+            _ => {}
         }
     }
 
@@ -651,6 +657,16 @@ pub(super) fn resume(shared: &Arc<Shared>) {
             }
         }
     }
+}
+
+/// 起程序、交第一句话等到的。
+enum Came {
+    /// 没起来，或者还没交就退出了
+    Fell,
+    /// 起来了，那句话没交成：原因
+    Unsent(String),
+    /// 交了，或者会话结束了
+    Over,
 }
 
 /// 没起来以后等到的。
@@ -704,14 +720,23 @@ impl Typist<'_> {
                         None => self.fell(tr("已取消等待代理").to_string(), None),
                     }
                 }
-                Step::Wait(typed) => {
-                    if !self.stumbles(&typed) {
-                        return;
+                Step::Wait(typed) => match self.hand_over(&typed) {
+                    Came::Over => return,
+                    Came::Fell => {
+                        let why = last_words(&self.session, &typed);
+                        let unread = Some(typed).filter(|typed| !taken(&self.session, typed));
+                        self.fell(why, unread);
                     }
-                    let why = last_words(&self.session, &typed);
-                    let unread = Some(typed).filter(|typed| !taken(&self.session, typed));
-                    self.fell(why, unread);
-                }
+                    Came::Unsent(why) => {
+                        // 待查看从这时算
+                        self.session.turn(false);
+                        self.native.unsent(&self.session.id, why);
+                    }
+                },
+                Step::Unsent(_) => match self.resend() {
+                    true => self.turn(Step::Wait(Typed::default())),
+                    false => return,
+                },
                 Step::Fell { unread, .. } => match self.next() {
                     Next::Over => return,
                     Next::Begun => self.turn(Step::Wait(Typed::default())),
@@ -789,17 +814,17 @@ impl Typist<'_> {
         });
     }
 
-    /// 等程序起来，把第一句话交给它。没起来的、还没交就退出了的是真；交了、会话结束了的是假。
-    fn stumbles(&self, typed: &Typed) -> bool {
-        let term = &self.session.id;
-        let mut patience = self.kept.patience;
+    /// 等程序起来，把第一句话交给它。
+    fn hand_over(&mut self, typed: &Typed) -> Came {
+        let (term, kept) = (&self.session.id, &mut self.kept);
+        let mut patience = kept.patience;
         let since = Instant::now();
         let mut lost = Instant::now();
         let (mut ran, mut busy, mut gone, mut steady) = (false, false, 0, 0);
         loop {
             std::thread::sleep(TICK);
             if !self.session.glance().alive {
-                return false;
+                return Came::Over;
             }
             let stage = self.native.stage(term);
             ran |= stage.is_some();
@@ -810,7 +835,7 @@ impl Typist<'_> {
             // 没跑起来（没装、参数不对），跑起来又退出了。shell 收下命令以前跑的是它的启动脚本
             let quit = || busy && taken(&self.session, typed) || finished(&self.session, typed);
             if gone >= GONE && (ran || since.elapsed() >= START_WAIT || quit()) {
-                return true;
+                return Came::Fell;
             }
             if stage.is_none() && patience.is_some_and(|patience| since.elapsed() >= patience) {
                 patience = None;
@@ -819,7 +844,7 @@ impl Typist<'_> {
             let Some(text) = self.native.holding(term) else {
                 // 写在命令里的，起来就是收到了
                 match self.native.begun(term) {
-                    true => return false,
+                    true => return Came::Over,
                     false => continue,
                 }
             };
@@ -835,24 +860,51 @@ impl Typist<'_> {
             if steady < STEADY && left {
                 continue;
             }
-            let done = self.starts.act(term, || {
+            let came = self.starts.act(term, || {
                 let sent = match steady >= STEADY {
                     true => self.native.hand(term, &text),
-                    false => Err(anyhow::anyhow!("没等到程序停在输入框上")),
+                    false => Err(anyhow::anyhow!(tr("尚未识别程序的界面，请切换到终端"))),
                 };
-                if let Err(err) = &sent {
-                    // 刚看到的输入框又被盖住了、程序正好退出了：什么都还没写
-                    let unwritten = crate::native::not_ready(err) || !self.session.busy();
-                    if unwritten && left {
-                        return (false, Some(self.kept.note()));
-                    }
-                    let why = format!("会话 {term} 的第一句话没交给程序：{err:#}");
-                    crate::daemon::log(&why);
+                let Err(err) = sent else {
+                    self.native.held_sent(term);
+                    return (Some(Came::Over), None);
+                };
+                // 刚看到的输入框又被盖住了、程序正好退出了：什么都还没写
+                let unwritten = crate::native::not_ready(&err) || !self.session.busy();
+                if unwritten && left {
+                    return (None, Some(kept.note()));
                 }
-                self.native.held_done(term, sent.is_ok());
-                (true, None)
+                crate::daemon::log(&format!("会话 {term} 的第一句话没交给程序：{err:#}"));
+                let why = err.to_string();
+                kept.step = Step::Unsent(why.clone());
+                (Some(Came::Unsent(why)), Some(kept.note()))
             });
-            if done {
+            if let Some(came) = came {
+                return came;
+            }
+        }
+    }
+
+    /// 第一句话没交成以后：点了「重新发送」的是真；人接着说了别的、程序退出了、会话结束了的不用再等。
+    fn resend(&self) -> bool {
+        let term = &self.session.id;
+        // 刚换成新程序的，对话要过一阵才认回来
+        let (mut seen, mut gone) = (false, 0);
+        loop {
+            std::thread::sleep(TICK);
+            if !self.session.glance().alive {
+                return false;
+            }
+            if self.native.again(term) {
+                return true;
+            }
+            match self.native.stuck(term) {
+                Some(true) => (seen, gone) = (true, 0),
+                // 正好在这时点的
+                Some(false) => return self.native.again(term),
+                None => gone += 1,
+            }
+            if gone >= if seen { GONE } else { UNSEEN } {
                 return false;
             }
         }

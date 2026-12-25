@@ -82,7 +82,10 @@ const SCAN: Duration = Duration::from_secs(1);
 const UPDATES_FIRST: Duration = Duration::from_secs(120);
 const UPDATES_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// 「新建对话」刚开的，发话时最多等程序起来这么久
-const START_WAIT: Duration = Duration::from_secs(120);
+const START_WAIT: Duration = match cfg!(test) {
+    true => Duration::from_secs(3),
+    false => Duration::from_secs(120),
+};
 /// 问到的「能选什么」留这么久
 const CAPS_KEPT: Duration = Duration::from_secs(600);
 /// 整段读一个对话时最多读这么多条
@@ -129,11 +132,13 @@ struct Pending {
     held: bool,
     /// 没起来：程序最后写的几行，什么都没写是空的
     failed: Option<String>,
+    /// 起来了，拿着的第一句话没交成：原因（见 [`Talk::held_stuck`]）
+    unsent: Option<String>,
     /// 什么时候判的没起来
     fell: Option<Instant>,
     /// 没起来的那时，人在终端里敲过几次键
     keys: u64,
-    /// 点了「重新启动」，还没动手
+    /// 点了「重新启动」「重新发送」，还没动手
     again: bool,
     /// 起了很久还没认出来，多半停在要人处理的界面上
     slow: bool,
@@ -178,11 +183,14 @@ impl Pending {
     fn info(&self) -> Info {
         Info {
             agent: self.program,
-            status: match self.failed {
-                Some(_) => Status::Failed,
-                None => Status::Starting,
+            status: match (&self.failed, &self.unsent) {
+                (Some(_), _) => Status::Failed,
+                (_, Some(_)) => Status::Unsent,
+                _ => Status::Starting,
             },
-            error: self.failed.clone().unwrap_or_default(),
+            error: (self.failed.clone())
+                .or_else(|| self.unsent.clone())
+                .unwrap_or_default(),
             model: self.picks.model.clone(),
             effort: self.picks.effort.clone(),
             mode: self.picks.mode.clone(),
@@ -759,7 +767,7 @@ impl Native {
         match self.0.talk(term) {
             Some(talk) => Ok(talk),
             None => Err(match self.expected(term) {
-                Some(false) => anyhow::anyhow!(tr("程序正在启动。请稍后重试。")),
+                Some(false) => not_yet(),
                 Some(true) => anyhow::anyhow!(tr("程序启动失败，请先重新启动。")),
                 None => ApiError::not_found(tr("该终端没有关联的对话")),
             }),
@@ -856,7 +864,7 @@ impl Native {
     }
 
     /// 终端 `term` 是「新建对话」开的、正要起 `program`：认出来以前会话列表里先报「正在启动」。`first`：写的
-    /// 第一句话；`held`：由 kuaid 拿着（等程序停在输入框上再交，交完调 [`Self::held_done`]）。
+    /// 第一句话；`held`：由 kuaid 拿着（等程序停在输入框上再交，交完调 [`Self::held_sent`]）。
     pub fn expect(
         &self,
         term: &str,
@@ -870,6 +878,7 @@ impl Native {
             first,
             held,
             failed: None,
+            unsent: None,
             fell: None,
             keys: 0,
             again: false,
@@ -916,25 +925,56 @@ impl Native {
         });
     }
 
-    /// `chat.restart`：没起来的再来一次，由开它的那个线程动手（[`Self::again`]）。
-    pub fn restart(&self, term: &str) -> Result<()> {
+    /// `chat.restart`：没起来的再来一次，第一句话没交成的再交一次，由开它的那个线程动手（[`Self::again`]）。
+    /// `busy`：终端里有程序在跑。
+    pub fn restart(&self, term: &str, busy: impl FnOnce() -> bool) -> Result<()> {
+        let unsent = self.expecting(term, |entry| entry.unsent.is_some());
+        if unsent != Some(true) && busy() {
+            anyhow::bail!(ApiError::new(
+                ErrorCode::Conflict,
+                tr("终端中有程序正在运行，请先结束它。")
+            ));
+        }
+        let mut left = None;
         let asked = self.expecting(term, |entry| {
-            let fell = entry.failed.take().is_some();
-            if fell {
+            if entry.unsent.take().is_some() {
+                left = entry.first.clone();
+            }
+            let stuck = left.is_some() || entry.failed.take().is_some();
+            if stuck {
                 entry.again = true;
                 entry.tell();
             }
-            fell
+            stuck
         });
+        if let (Some(first), Some(talk)) = (left, self.0.talk(term)) {
+            talk.hold(first);
+        }
         match asked {
             Some(true) => Ok(()),
-            Some(false) => anyhow::bail!(tr("程序正在启动。请稍后重试。")),
+            Some(false) => Err(not_yet()),
             None if self.bound(term) => anyhow::bail!(tr("程序正在运行")),
             None => Err(ApiError::not_found(tr("该终端没有关联的对话"))),
         }
     }
 
-    /// 点了「重新启动」没有；只答一次。
+    /// 拿着的第一句话没交成（`why`）：各端写明，点「重新发送」再来（[`Self::again`]）。
+    pub fn unsent(&self, term: &str, why: String) {
+        self.expecting(term, |entry| {
+            entry.unsent = Some(why.clone());
+            entry.tell();
+        });
+        if let Some(talk) = self.0.talk(term) {
+            talk.held_stuck(why);
+        }
+    }
+
+    /// 没交成的那句话还在等人看：人没有接着说别的。没连着对话（程序退出了）是 None。
+    pub fn stuck(&self, term: &str) -> Option<bool> {
+        Some(self.0.talk(term)?.stuck())
+    }
+
+    /// 点了「重新启动」「重新发送」没有；只答一次。
     pub fn again(&self, term: &str) -> bool {
         (self.expecting(term, |entry| std::mem::take(&mut entry.again))).unwrap_or(false)
     }
@@ -947,6 +987,7 @@ impl Native {
             first: None,
             held: false,
             failed: None,
+            unsent: None,
             fell: None,
             keys: 0,
             again: false,
@@ -982,10 +1023,10 @@ impl Native {
         }
     }
 
-    /// 拿着的第一句话交给程序了（`sent`）或者不交了。
-    pub fn held_done(&self, term: &str, sent: bool) {
-        if let Ok(talk) = self.talk(term) {
-            talk.held_done(sent);
+    /// 拿着的第一句话交给程序了。
+    pub fn held_sent(&self, term: &str) {
+        if let Some(talk) = self.0.talk(term) {
+            talk.held_sent();
         }
     }
 
@@ -1080,14 +1121,14 @@ impl Native {
         }
     }
 
-    /// `chat.send`（编号是终端的）：把这句话交给终端里的程序。
+    /// `chat.send`（编号是终端的）：把这句话交给终端里的程序。程序还在起的先等好（[`Self::ready`]）。
     pub fn send(
         &self,
         term: &str,
         text: &str,
         images: &[fr_core::agent::NewImage],
     ) -> Result<fr_core::agent::Sent> {
-        let talk = self.ready(term)?;
+        let talk = self.talk(term)?;
         let after = talk.last_said();
         talk.send(&self.attach(text, images)?)?;
         Ok(fr_core::agent::Sent { after })
@@ -1141,7 +1182,10 @@ impl Native {
             Some(status) => status == Status::Starting,
             None => self.expected(term) == Some(false),
         };
-        while starting() && since.elapsed() < START_WAIT {
+        while starting() {
+            if since.elapsed() >= START_WAIT {
+                return Err(not_yet());
+            }
             std::thread::sleep(Duration::from_millis(300));
         }
         self.talk(term)
@@ -1678,6 +1722,10 @@ pub fn with_swap(native: &Native, term: &str, err: anyhow::Error) -> anyhow::Err
     }
 }
 
+fn not_yet() -> anyhow::Error {
+    anyhow::anyhow!(tr("程序正在启动。请稍后重试。"))
+}
+
 /// 一页最多几条：没说的是 `usual`。插件收到的一定是正数。
 fn page(limit: usize, usual: usize) -> usize {
     match limit {
@@ -1872,16 +1920,19 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) -> Option<Procs> {
                 if entry.failed.take().is_some() && session.keystrokes() != entry.keys {
                     entry.held = entry.first.is_some();
                 }
-                (entry.first.clone(), entry.held, entry.picks.clone())
+                let first = entry.first.clone();
+                (first, entry.held, entry.unsent.clone(), entry.picks.clone())
             })
         };
-        if let Some((first, held, picks)) = begun {
+        if let Some((first, held, unsent, picks)) = begun {
             talk.launched(picks);
             if let Some(first) = first {
                 talk.hold(first);
-                // 写在启动的命令里的，程序一起来就收到了
-                if !held {
-                    talk.held_done(true);
+                match unsent {
+                    Some(why) => talk.held_stuck(why),
+                    // 写在启动的命令里的，程序一起来就收到了
+                    None if !held => talk.held_sent(),
+                    None => {}
                 }
             }
         }

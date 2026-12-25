@@ -367,7 +367,7 @@ pub enum ActivityKind {
     Proxy,
     /// 出了问题、要人处理（未响应、停止未生效）：提醒的颜色、警告的图标
     Alert,
-    /// 程序没起来：红色
+    /// 程序没起来、第一句话没交成：红色
     Fail,
 }
 
@@ -377,12 +377,12 @@ pub enum ActivityKind {
 pub struct Activity {
     pub kind: ActivityKind,
     pub text: String,
-    /// 下面的小字：程序最后写的几行
+    /// 下面的小字：程序最后写的几行，没交成的原因
     pub note: String,
     /// 后面带「停止」
     pub stop: bool,
-    /// 带「重新启动」（`chat.restart`）
-    pub restart: bool,
+    /// 再来一次（`chat.restart`）的按钮写什么：没起来的「重新启动」，第一句话没交成的「重新发送」；空的没有
+    pub again: String,
     /// 带「切换到终端」：没起来的；在运行环境里启动的（多半在下载镜像，进度在终端里）
     pub terminal: bool,
 }
@@ -394,7 +394,7 @@ impl Activity {
             text,
             note: String::new(),
             stop: false,
-            restart: false,
+            again: String::new(),
             terminal: false,
         }
     }
@@ -1356,7 +1356,7 @@ fn info_of(state: &ChatState) -> ChatInfo {
             Status::Running => ChatStatus::Running,
             Status::Waiting => ChatStatus::Waiting,
             Status::Stopped | Status::Other => ChatStatus::Stopped,
-            Status::Failed => ChatStatus::Failed,
+            Status::Failed | Status::Unsent => ChatStatus::Failed,
         },
         agent: info.agent.label().to_string(),
         program: info.agent.id.to_string(),
@@ -1547,11 +1547,17 @@ pub fn activity_of(
         return Some(Activity::new(ActivityKind::Proxy, text));
     }
     let info = &chat.info;
-    if info.status == Status::Failed {
-        let text = tf!("{program} 启动失败", program = info.agent.label());
+    if let Some(stuck) = info.status.stuck() {
+        let (text, again) = match info.status {
+            Status::Failed => (
+                tf!("{program} 启动失败", program = info.agent.label()),
+                tr("重新启动"),
+            ),
+            _ => (stuck.to_string(), tr("重新发送")),
+        };
         return Some(Activity {
             note: info.error.clone(),
-            restart: true,
+            again: again.to_string(),
             terminal: true,
             ..Activity::new(ActivityKind::Fail, text)
         });
@@ -1849,7 +1855,8 @@ mod tests {
             (fell.kind, fell.note.as_str()),
             (ActivityKind::Fail, "没有这个镜像")
         );
-        assert!(fell.restart && fell.terminal && !fell.stop, "{fell:?}");
+        assert!(fell.terminal && !fell.stop, "{fell:?}");
+        assert_eq!(fell.again, tr("重新启动"));
         assert_eq!(rows_of(&mut chat).len(), 1);
         // 没在干活：发送按钮不是停止
         assert!(!info_of(&chat).busy);

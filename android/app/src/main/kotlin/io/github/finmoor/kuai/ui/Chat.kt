@@ -1444,7 +1444,7 @@ private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit)
  * 里启动的另有按钮（[StartLine]）。 */
 @Composable
 private fun ActivityLine(activity: Activity, handle: ChatHandle, onTerminal: (() -> Unit)?) {
-    if (activity.restart || activity.terminal) return StartLine(activity, handle, onTerminal)
+    if (activity.again.isNotEmpty() || activity.terminal) return StartLine(activity, handle, onTerminal)
     val p = kuai
     val proxy = activity.kind == ActivityKind.PROXY
     val waiting = activity.kind in setOf(ActivityKind.WAITING, ActivityKind.ANSWER, ActivityKind.PLAN, ActivityKind.ALERT)
@@ -1483,8 +1483,8 @@ private fun ActivityLine(activity: Activity, handle: ChatHandle, onTerminal: (()
     }
 }
 
-/** 没起来的：原因、程序最后写的几行，「重新启动」「切换到终端」。在运行环境里启动的（多半在下载镜像）也能去
- * 终端看。 */
+/** 没起来的、第一句话没交成的：原因，「重新启动」「重新发送」「切换到终端」。在运行环境里启动的（多半在下载镜像）
+ * 也能去终端看。 */
 @Composable
 private fun StartLine(activity: Activity, handle: ChatHandle, onTerminal: (() -> Unit)?) {
     val p = kuai
@@ -1502,7 +1502,7 @@ private fun StartLine(activity: Activity, handle: ChatHandle, onTerminal: (() ->
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (activity.restart) LineButton(stringResource(R.string.restart)) { handle.restart() }
+                if (activity.again.isNotEmpty()) LineButton(activity.again) { handle.restart() }
                 if (activity.terminal && onTerminal != null) LineButton(stringResource(R.string.switch_to_terminal), onTerminal)
             }
         }

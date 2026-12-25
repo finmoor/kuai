@@ -31,7 +31,7 @@ use crate::conn::{self, Control, Shared};
 use crate::files;
 use crate::term::keep;
 use crate::term::pty::{self, Pty};
-use crate::term::{Backend, Ended, Frozen, Registry, Size};
+use crate::term::{Backend, Ended, Frozen, Pending, Registry, Size};
 use fr_core::moment::Moment;
 use fr_core::protocol::TermMark;
 use fr_core::term_status::Records;
@@ -141,6 +141,9 @@ struct Handoff {
     /// 下一个终端会话的编号
     #[serde(default)]
     next_term: u64,
+    /// 休眠的会话里正在恢复、没接上的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<Pending>,
     #[serde(default)]
     sessions: Vec<HandoffSession>,
 }
@@ -226,17 +229,18 @@ impl Control for Daemon {
             return err;
         }
         shared.kill_git();
-        shared.terms.hold_opens();
         // 定时任务的步骤停手，新程序接着做
         shared.tasks.halt();
         shared.terms.close_views();
         // 从这里起不再读终端的输出：程序写的东西留在伪终端里，新程序接着读
         let gate = pty::freeze();
         let (next_term, frozen) = shared.terms.freeze();
+        let pending = shared.terms.pending();
         let mut kept = vec![self.listener, self.lock];
         kept.extend(frozen.iter().filter_map(|f| f.handle.map(|(fd, _)| fd)));
         let path = self.paths.handoff();
-        let failed = match write_handoff(&path, self.listener, self.lock, next_term, &frozen) {
+        let (listener, lock) = (self.listener, self.lock);
+        let failed = match write_handoff(&path, listener, lock, next_term, pending, &frozen) {
             Ok(()) => {
                 for fd in &kept {
                     pty::set_cloexec(*fd, false);
@@ -496,6 +500,7 @@ fn write_handoff(
     listener: RawFd,
     lock: RawFd,
     next_term: u64,
+    pending: Vec<Pending>,
     frozen: &[Frozen],
 ) -> Result<()> {
     let handoff = Handoff {
@@ -503,6 +508,7 @@ fn write_handoff(
         listener,
         lock,
         next_term,
+        pending,
         sessions: frozen
             .iter()
             .map(|f| HandoffSession {
@@ -569,6 +575,7 @@ fn resume_from(path: &Path, terms: &Registry, kept: &Path) -> Result<(UnixListen
         )
     };
     terms.set_next(handoff.next_term);
+    terms.set_pending(handoff.pending);
     let mut adopted = 0;
     for session in handoff.sessions {
         let mut dump = vec![0u8; session.dump as usize];
@@ -758,7 +765,7 @@ mod tests {
                 ssh: None,
             },
         ];
-        write_handoff(&path, 5, 6, 7, &frozen).unwrap();
+        write_handoff(&path, 5, 6, 7, Vec::new(), &frozen).unwrap();
         let text = std::fs::read(&path).unwrap();
         let end = text.iter().position(|b| *b == b'\n').unwrap();
         let handoff: Handoff = serde_json::from_slice(&text[..end]).unwrap();
