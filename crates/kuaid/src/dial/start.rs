@@ -61,6 +61,8 @@ pub struct Ready {
     /// 同 [`Watch::reach`]、[`Watch::keep`]
     pub reach: bool,
     pub keep: bool,
+    /// 它是哪台电脑（[`Hello::machine`]）
+    pub machine: String,
 }
 
 pub enum Started {
@@ -231,6 +233,7 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
         capabilities: hello.capabilities,
         reach: watch.reach,
         keep: watch.keep,
+        machine: hello.machine,
     }))
 }
 

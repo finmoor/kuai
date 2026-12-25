@@ -27,7 +27,7 @@ fn machine(dir: &TempDir, name: &str) -> Arc<Shared> {
 
 /// `from` 发起，和 `to` 交换一次（不经链路，直接调它的 `answer`）。
 fn sync(from: &Shared, to: &Shared) {
-    exchange_with(from, |ask| answer(to, ask.clone())).unwrap();
+    exchange_with(from, to.workspaces.machine(), |ask| answer(to, ask.clone())).unwrap();
 }
 
 fn host(id: &str, name: &str, destination: &str) -> Host {
@@ -274,8 +274,11 @@ fn 关了远程页的同步_哪边都不再收() {
         (vec!["h1".into()], vec!["h2".into()])
     );
     assert!(!b.replica.status(&b).digests.contains_key("ssh"));
-    // 在关着的那台上重新打开，也传得过来
+    // 在关着的那台上重新打开：登录过去的这台不认；在这台上打开才行
     set(&b, true);
+    sync(&a, &b);
+    assert_eq!((names(&a).len(), names(&b).len()), (1, 1));
+    set(&a, true);
     sync(&a, &b);
     assert_eq!((names(&a).len(), names(&b).len()), (2, 2));
 }
@@ -392,4 +395,207 @@ fn 登录被拒绝的不一直试() {
     state.tried(&peers[0], failed(true), later(362));
     peers[0].destination = "ops@a".into();
     assert_eq!(ids(state.due(&peers, &[], later(363))), ["a"]);
+}
+
+/// `from` 说的，还没带内容。
+fn said_by(from: &Shared) -> Exchange {
+    Exchange {
+        from: from.workspaces.machine().to_string(),
+        roll: from.workspaces.get().replica.roll(),
+        ..Exchange::default()
+    }
+}
+
+fn switch(shared: &Shared, class: Class, machine: &str, on: bool) {
+    let machine = machine.to_string();
+    let op = Op::SetSync { class, machine, on };
+    shared.workspaces.apply(&[op]).unwrap();
+}
+
+/// 关掉的主机、整类关掉的，登录过去的那台说又打开了不算数；能登录这台的说的才算。
+#[test]
+fn 关掉的同步_登录过去的主机打不开() {
+    let dir = TempDir::new();
+    let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
+    let on = |shared: &Shared| {
+        let replica = shared.workspaces.get().replica;
+        [
+            replica.on(Class::Ssh, "bad"),
+            replica.class_on(Class::Notify),
+        ]
+    };
+    switch(&a, Class::Ssh, "bad", false);
+    switch(&a, Class::Notify, "", false);
+    sync(&a, &b);
+    assert_eq!(on(&b), [false, false]);
+
+    std::thread::sleep(Duration::from_millis(5));
+    switch(&b, Class::Ssh, "bad", true);
+    switch(&b, Class::Notify, "", true);
+    sync(&a, &b);
+    assert_eq!((on(&a), on(&b)), ([false, false], [true, true]));
+    sync(&b, &a);
+    assert_eq!(on(&a), [true, true]);
+}
+
+/// 刚加的、改过地址的主机，连上了才知道是哪台：是关了同步的就还关着，换了标识也一样，也不能说自己是别的主机。
+#[test]
+fn 连上了才知道是哪台的_关了同步的还关着() {
+    let dir = TempDir::new();
+    let a = machine(&dir, "a");
+    let server = |id: &str, destination: &str| Server {
+        id: id.into(),
+        name: id.into(),
+        destination: destination.into(),
+        ..Default::default()
+    };
+    let apply = |ops: &[Op]| drop(a.workspaces.apply(ops).unwrap());
+    let now = || a.workspaces.get().server("s1").unwrap().clone();
+    let on = |machine: &str| both(&a, machine).contains(&Class::Ssh);
+    let add = |id: &str, destination: &str| Op::AddServer {
+        server: server(id, destination),
+    };
+    apply(&[add("s1", "root@10.0.0.1"), add("s2", "root@10.0.0.2")]);
+    seen(&a, &server("s2", "root@10.0.0.2"), "m9").unwrap();
+    switch(&a, Class::Ssh, "m1", false);
+    seen(&a, &now(), "m1").unwrap();
+    assert!(!on("m1") && on("m9"));
+    apply(&[Op::SetServer {
+        server: server("s1", "root@10.0.0.7"),
+    }]);
+    assert_eq!(now().machine.as_deref(), Some("m1"));
+    // 说自己是另一台没关的；换成没见过的
+    assert!(seen(&a, &now(), "m9").is_err());
+    assert_eq!(now().machine.as_deref(), Some("m1"));
+    seen(&a, &now(), "m2").unwrap();
+    assert_eq!(now().machine.as_deref(), Some("m2"));
+    assert!(!on("m2"));
+    switch(&a, Class::Ssh, "m2", true);
+    assert!(on("m2"));
+}
+
+/// 关着的那类，对方要什么都不给，给的也不收；一类都没开着的，名单里只说这两台。回答的不是连着的那台就不收。
+#[test]
+fn 关着的那类_什么都不说_回答的不是那台的不收() {
+    let dir = TempDir::new();
+    let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
+    let to = b.workspaces.machine();
+    let add = |shared: &Shared, id: &str| {
+        let host = host(id, id, &format!("10.0.0.{}", &id[1..]));
+        shared.workspaces.apply(&[Op::PutHost { host }]).unwrap();
+    };
+    add(&a, "h1");
+    add(&b, "h2");
+    switch(&a, Class::Ssh, "m3", false);
+    switch(&a, Class::Ssh, to, false);
+    // 对方把自己说成开着的，还说两台不一样
+    let ask = |a: &Shared| {
+        let asked = std::cell::RefCell::new(Vec::new());
+        exchange_with(a, to, |ask| {
+            asked.borrow_mut().push(ask.clone());
+            Ok(Exchange {
+                digests: (Class::ALL.iter())
+                    .map(|class| (class.id().to_string(), "不一样".to_string()))
+                    .collect(),
+                ssh: Some(mine(&b)?),
+                ..said_by(&b)
+            })
+        })
+        .unwrap();
+        asked.into_inner()
+    };
+    let asked = ask(&a);
+    assert_eq!(asked.len(), 2, "别的几类照常");
+    for ask in &asked {
+        assert!(ask.ssh.is_none() && !ask.digests.contains_key("ssh"));
+        assert!(ask.digests.contains_key("presets") && ask.roll.members.contains_key("m3"));
+    }
+    assert_eq!(names(&a), ["h1"]);
+
+    for class in Class::ALL {
+        switch(&a, class, to, false);
+    }
+    let asked = ask(&a);
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].digests.is_empty() && !asked[0].roll.members.contains_key("m3"));
+
+    let other = exchange_with(&a, "m4", |_| Ok(said_by(&b)));
+    assert!(other.is_err());
+    // 登录这台来的：没报标识、说自己就是这台的
+    for from in ["", a.workspaces.machine()] {
+        let ask = Exchange {
+            from: from.into(),
+            ..said_by(&b)
+        };
+        assert!(answer(&a, ask).is_err());
+    }
+    // 钟差得太多
+    let ask = Exchange {
+        now: 1,
+        ..said_by(&b)
+    };
+    assert!(answer(&a, ask).is_err());
+}
+
+/// 对方（被人控制的服务器）列几把编号指到别处的密钥：写一个、删一个、读一个，这台的文件都不动。
+#[test]
+fn 对方给的密钥编号指到别处_不碰外面的文件() {
+    use fr_core::replica::{Secret, Stamp};
+    use fr_core::store::Key;
+    let dir = TempDir::new();
+    let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
+    let home = dir.0.join("a");
+    for name in ["改.txt", "删.txt", "读.txt"] {
+        std::fs::write(home.join(name), "原来的").unwrap();
+    }
+    std::fs::create_dir_all(a.ssh_keys()).unwrap();
+    let sent = std::cell::RefCell::new(Vec::new());
+    exchange_with(&a, b.workspaces.machine(), |ask| {
+        if let Some(state) = &ask.ssh {
+            sent.borrow_mut().extend(state.secrets.clone());
+        }
+        let mut part = mine(&b)?;
+        let at = |at: u64| Stamp { at, by: "b".into() };
+        for (name, value) in [
+            ("新.bat", Some("坏的")),
+            ("改.txt", Some("坏的")),
+            ("删.txt", None),
+        ] {
+            for id in [
+                format!("../{name}"),
+                home.join(name).to_string_lossy().into(),
+            ] {
+                if value.is_some() {
+                    part.keys.push(Key {
+                        id: id.clone(),
+                        ..Key::default()
+                    });
+                }
+                let secret = Secret {
+                    value: value.map(str::to_string),
+                    binding: "key".into(),
+                    at: at(now_ms() + 1000),
+                };
+                part.secrets.insert(format!("k:{id}"), secret);
+            }
+        }
+        part.keys.push(Key {
+            id: "../读.txt".into(),
+            ..Key::default()
+        });
+        Ok(Exchange {
+            digests: [("ssh".to_string(), "对方的".to_string())].into(),
+            ssh: Some(part),
+            ..said_by(&b)
+        })
+    })
+    .unwrap();
+    assert!(!home.join("新.bat").exists());
+    for name in ["改.txt", "删.txt", "读.txt"] {
+        let now = std::fs::read_to_string(home.join(name)).unwrap_or_default();
+        assert_eq!(now, "原来的", "{name}");
+    }
+    assert!(a.workspaces.get().keys.is_empty());
+    let sent = sent.into_inner();
+    assert!(sent.iter().all(|(_, one)| one.value.is_none()), "{sent:?}");
 }

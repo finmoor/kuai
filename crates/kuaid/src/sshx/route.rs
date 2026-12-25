@@ -47,11 +47,12 @@ pub const LINK_WAIT: Duration = Duration::from_secs(15);
 /// 找路的记录留多久（会话靠它报进度）
 const RUN_KEEP: Duration = Duration::from_secs(600);
 
-/// 第一台由 kuaid 找路的 `ProxyCommand`：`host` 是 SSH 页的主机（看它固定的路径、记着的结果）。
-pub fn proxy_command(helper: &Path, host: &str) -> String {
+/// 第一台由 kuaid 找路的 `ProxyCommand`：`host` 是 SSH 页的主机（看它固定的路径、记着的结果）。它的编号
+/// 不合规矩的没有：ssh 把这一句交给 shell。
+pub fn proxy_command(helper: &Path, host: &str) -> Option<String> {
     // % 在 ProxyCommand 里是占位符的开头，路径里的要写两遍
     let helper = helper.to_string_lossy().replace('%', "%%");
-    format!("\"{helper}\" {VIA_FLAG} {host} %h %p")
+    fr_core::replica::id_ok(host).then(|| format!("\"{helper}\" {VIA_FLAG} {host} %h %p"))
 }
 
 /// 第一台能不能由 kuaid 找路：`~/.ssh/config` 里给它配了 ProxyJump、ProxyCommand 的照它的。

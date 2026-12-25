@@ -202,10 +202,19 @@ pub struct Roll {
     pub classes: BTreeMap<String, Switch>,
 }
 
-/// 几个开关各取后拨的。
-fn merge_switches(mine: &mut BTreeMap<String, Switch>, theirs: &BTreeMap<String, Switch>) {
+/// 几个开关各取后拨的，时间戳晚过 `limit` 的不收。`starts`：没拨过的开着没有。`login`：说的那台能登录本机；不能的
+/// 说重新打开了不算数。
+fn merge_switches(
+    mine: &mut BTreeMap<String, Switch>,
+    theirs: &BTreeMap<String, Switch>,
+    starts: impl Fn(&str) -> bool,
+    (login, limit): (bool, u64),
+) {
     for (class, switch) in theirs {
-        if mine.get(class).is_none_or(|kept| switch.at > kept.at) {
+        let kept = mine.get(class);
+        let newer = kept.is_none_or(|kept| switch.at > kept.at);
+        let on = kept.map_or_else(|| starts(class), |kept| !kept.off);
+        if newer && switch.at.at <= limit && (login || switch.off || on) {
             mine.insert(class.clone(), switch.clone());
         }
     }
@@ -268,6 +277,15 @@ impl Replica {
         self.class_on(class) && switch.is_none_or(|switch| !switch.off)
     }
 
+    /// 单独在 `machine` 上关掉的几类（[`Class::id`]）。
+    pub fn offs(&self, machine: &str) -> Vec<String> {
+        let switches = self.members.get(machine).map(|member| &member.switches);
+        (switches.into_iter().flatten())
+            .filter(|(_, switch)| switch.off)
+            .map(|(class, _)| class.clone())
+            .collect()
+    }
+
     pub fn roll(&self) -> Roll {
         Roll {
             members: self.members.clone(),
@@ -275,28 +293,42 @@ impl Replica {
         }
     }
 
-    /// 并进别的主机给的名单和开关。`me` 是本机：它的名称、摘要只由本机写。返回变没变。
-    pub fn merge_roll(&mut self, theirs: &Roll, me: &str) -> bool {
+    /// 本机 `me` 给 `to` 的一份：没有一类两台都开着的，只说这两台。
+    pub fn roll_for(&self, me: &str, to: &str) -> Roll {
+        let mut roll = self.roll();
+        if !(Class::ALL.into_iter()).any(|class| self.on(class, me) && self.on(class, to)) {
+            (roll.members).retain(|machine, _| machine == me || machine == to);
+        }
+        roll
+    }
+
+    /// 并进别的主机给的名单和开关。`me` 是本机：它的名称、摘要只由本机写。`login`：对方登录本机来的；本机登录过去的
+    /// 那些说重新打开了哪个不算数，用户关掉的只能在能登录本机的主机上打开。返回变没变。
+    pub fn merge_roll(&mut self, theirs: &Roll, me: &str, login: bool, wall: u64) -> bool {
+        let limit = wall.saturating_add(AHEAD);
         let before = self.roll();
-        for (machine, member) in &theirs.members {
+        for (machine, member) in theirs.members.iter().filter(|(id, _)| id_ok(id)) {
             let mine = self.members.entry(machine.clone()).or_default();
-            if member.at > mine.at && machine != me {
+            if member.at > mine.at && member.at <= limit && machine != me {
                 *mine = Member {
                     switches: std::mem::take(&mut mine.switches),
                     ..member.clone()
                 };
             }
-            merge_switches(&mut mine.switches, &member.switches);
+            merge_switches(
+                &mut mine.switches,
+                &member.switches,
+                |_| true,
+                (login, limit),
+            );
         }
-        merge_switches(&mut self.classes, &theirs.classes);
-        let seen = (theirs.classes.values())
-            .chain(
-                theirs
-                    .members
-                    .values()
-                    .flat_map(|member| member.switches.values()),
-            )
+        let starts = |class: &str| Class::find(class).is_some_and(Class::starts_on);
+        merge_switches(&mut self.classes, &theirs.classes, starts, (login, limit));
+        let members = theirs.members.values().map(|member| &member.switches);
+        let seen = (members.chain([&theirs.classes]))
+            .flat_map(|switches| switches.values())
             .map(|switch| switch.at.at)
+            .filter(|at| *at <= limit)
             .max();
         self.clock = self.clock.max(seen.unwrap_or(0));
         self.roll() != before
@@ -340,6 +372,48 @@ pub struct Shared {
     /// 按 kuaid 定的键（主机的密码是 `h:<id>`）
     #[serde(default)]
     pub secrets: BTreeMap<String, Secret>,
+}
+
+/// 编号收不收：字母或数字开头，只有字母、数字、`-`、`_`、`~`（撞了号改的，见 [`split_clashes`]），最多 80 个
+/// 字。密钥的编号就是它的文件名，主机的写进 ssh 的 `ProxyCommand`，别的主机给的不能照单全收。
+pub fn id_ok(id: &str) -> bool {
+    let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'~');
+    id.len() <= 80 && id.starts_with(|c: char| c.is_ascii_alphanumeric()) && id.bytes().all(plain)
+}
+
+/// 键（`<种类>:<编号>`）里的编号收不收。
+fn key_ok(key: &str) -> bool {
+    key.split_once(':').is_some_and(|(_, id)| id_ok(id))
+}
+
+/// 时间戳最多比现在晚这么多（毫秒，一年）。再晚的不收：它把钟顶到头，之后谁也改不动它。
+pub const AHEAD: u64 = 365 * 24 * 60 * 60 * 1000;
+
+impl Shared {
+    /// 编号不合规矩的、时间戳晚过 `limit` 的都去掉。
+    fn retain_sound(&mut self, limit: u64) {
+        let late: BTreeSet<String> = (self.meta.iter())
+            .filter(|(_, meta)| meta.latest().at > limit)
+            .map(|(key, _)| key.clone())
+            .collect();
+        self.meta.retain(|key, _| !late.contains(key));
+        let ok = |kind: &str, id: &str| id_ok(id) && !late.contains(&key(kind, id));
+        self.hosts.retain(|one| ok(HOST, &one.id));
+        self.groups.retain(|one| ok(GROUP, &one.id));
+        self.snippets.retain(|one| ok(SNIPPET, &one.id));
+        self.forwards.retain(|one| ok(FORWARD, &one.id));
+        self.keys.retain(|one| ok(KEY, &one.id));
+        self.gone
+            .retain(|key, gone| key_ok(key) && gone.at.at <= limit);
+        self.merged
+            .retain(|key, merged| key_ok(key) && id_ok(&merged.to) && merged.at.at <= limit);
+        self.secrets
+            .retain(|key, secret| key_ok(key) && secret.at.at <= limit);
+        self.recent.retain(|_, at| *at <= limit);
+        for tries in self.routes.values_mut() {
+            tries.retain(|_, tried| tried.at <= limit);
+        }
+    }
 }
 
 /// 发时间戳的钟：不小于见过的最大值加一。
@@ -613,7 +687,10 @@ fn split_clashes(store: &mut Store, theirs: &mut Shared) -> Vec<(String, String)
             }
             let mine_later = a.born() > b.born();
             let later = if mine_later { a.born() } else { b.born() };
-            let short: String = later.by.chars().take(8).collect();
+            let short: String = (later.by.chars())
+                .filter(char::is_ascii_alphanumeric)
+                .take(8)
+                .collect();
             let to = format!("{id}~{short}");
             if mine_later {
                 rename(&mut mine, kind, &id, &to);
@@ -747,6 +824,7 @@ fn rename(parts: &mut Shared, kind: &str, from: &str, to: &str) {
 /// `theirs` 里撞了号的记录先改了 id（连同它的密码的键），之后拿它合并密码（[`merge_secrets`]），本机的
 /// 密码照 [`Outcome::renamed`] 改键。
 pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Outcome {
+    theirs.retain_sound(wall.saturating_add(AHEAD));
     let start = store.clone();
     stamp(&start, store, me, wall);
     let before = store.clone();
@@ -1141,7 +1219,7 @@ pub fn merge_secrets(
     merged: &BTreeMap<String, Merged>,
 ) -> bool {
     let before = mine.clone();
-    for (key, secret) in theirs {
+    for (key, secret) in theirs.iter().filter(|(key, _)| key_ok(key)) {
         let newer = mine.get(key).is_none_or(|kept| secret.at > kept.at);
         if newer {
             mine.insert(key.clone(), secret.clone());

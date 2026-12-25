@@ -22,12 +22,15 @@ pub type Digests = BTreeMap<String, String>;
 pub struct Exchange {
     /// 说话的这台（机器标识）
     pub from: String,
+    /// 它的钟（Unix 毫秒）
+    #[serde(default)]
+    pub now: u64,
     /// 它签名用的公钥
     #[serde(default)]
     pub key: String,
     #[serde(default)]
     pub roll: Roll,
-    /// 它开着的几类
+    /// 两台都开着的几类
     #[serde(default)]
     pub digests: Digests,
     /// 「远程」页的

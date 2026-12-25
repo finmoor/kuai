@@ -6134,5 +6134,9 @@
   "无法更新：有会话正在启动": "Cannot update: a session is still starting",
   "{err}。要从其他插件源安装，请指定该插件源：{source}": "{err}. To install from another plugin source, specify it: {source}",
   "内容过大": "Content too large",
-  "插件的清单和更新记录过大": "The plugin manifests and changelogs are too large"
+  "插件的清单和更新记录过大": "The plugin manifests and changelogs are too large",
+  "机器标识与其他主机相同，未同步": "Not synced: another host has the same machine ID",
+  "主机的机器标识前后不一致，未同步": "Not synced: the host's machine ID changed during sync",
+  "主机的机器标识无效，未同步": "Not synced: the host's machine ID is invalid",
+  "两台主机的时间相差超过一年，未同步": "Not synced: the clocks of the two hosts differ by more than a year"
 }
