@@ -37,10 +37,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -57,6 +59,7 @@ import io.github.finmoor.kuai.core.SourceView
 import io.github.finmoor.kuai.core.SshHostDetail
 import io.github.finmoor.kuai.core.SshPage
 import io.github.finmoor.kuai.front.RemoteLack
+import io.github.finmoor.kuai.front.RemoteRow
 import io.github.finmoor.kuai.front.RemoteSource
 import io.github.finmoor.kuai.front.TermState
 import kotlinx.coroutines.delay
@@ -161,7 +164,12 @@ internal fun RemoteHostSheet(
                     }
                 }
                 d.rows.forEach { row ->
-                    Field(row.name, row.value, note = row.from.ifEmpty { null }?.let { stringResource(R.string.value_from, it) })
+                    val field = row.secret
+                    if (field != null) {
+                        SecretLine(core, host, id, row, field)
+                    } else {
+                        Field(row.name, row.value, note = row.from.ifEmpty { null }?.let { stringResource(R.string.value_from, it) })
+                    }
                 }
             }
             if (connected && plain && !none) {
@@ -206,6 +214,48 @@ internal fun RemoteHostSheet(
             keeping = false
             onDismiss()
         }
+    }
+}
+
+/** 详情里存着的密码：点「显示」才向主机读，「复制」不用先显示。 */
+@Composable
+private fun SecretLine(core: Core, host: String, id: String, row: RemoteRow, field: String) {
+    val p = kuai
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboard.current
+    var text by remember { mutableStateOf<String?>(null) }
+    var why by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    fun read(then: suspend (String) -> Unit) {
+        if (busy) return
+        busy = true
+        why = null
+        scope.launch {
+            call { core.sshSecretShow(host, id, field) }.fold({ then(it) }) {
+                text = null
+                why = it.reason()
+            }
+            busy = false
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(start = 16.dp, top = 12.dp, bottom = 12.dp)) {
+            Text(row.name, color = p.mute, fontSize = 13.sp)
+            Spacer(Modifier.height(3.dp))
+            val plain = why == null && text != null
+            Text(
+                why ?: text ?: row.value,
+                color = if (why != null) p.red else p.fg,
+                fontSize = 15.5.sp,
+                fontFamily = if (plain) FontFamily.Monospace else null,
+            )
+        }
+        val shown = text != null
+        FieldButton(
+            if (shown) R.drawable.ic_eye_off else R.drawable.ic_eye,
+            stringResource(if (shown) R.string.hide_password else R.string.show_password),
+        ) { if (shown) text = null else read { text = it } }
+        FieldButton(R.drawable.ic_copy, stringResource(R.string.copy)) { read { clipboard.putSecret(it) } }
     }
 }
 

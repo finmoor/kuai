@@ -546,7 +546,7 @@ fun RunScreen(
     val place = chat ?: run.term?.takeIf { live || !answer } ?: "run:${run.id}"
     val find = remember(place, found) { ChatFind(found) }
     var menu by remember(run.id) { mutableStateOf(false) }
-    val exports = chat != null || run.answer
+    val exports = chat != null && run.chatExport || run.answer
     LinkHost(rememberFileNav(core, host, place)) {
         Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
             // 超时的带上等了多久（核心写成「· 1 小时内未回答」）
@@ -562,6 +562,7 @@ fun RunScreen(
             val main = run.steps.firstOrNull { it.part == "run" }
             val look = run.steps.getOrNull(run.look.toInt())?.takeIf { it.part != "run" && it.output }
             CompositionLocalProvider(LocalChatFind provides find) { when {
+                chat != null && run.chatTerm -> Box(Modifier.weight(1f)) { TerminalBody(core, host.id, chat, chat = true) }
                 chat != null -> Box(Modifier.weight(1f)) { ChatBody(core, host.id, chat, task?.tool) }
                 live && term != null -> Box(Modifier.weight(1f)) { TerminalBody(core, host.id, term) }
                 run.state == RunState.FAILED -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
@@ -607,7 +608,7 @@ fun RunScreen(
             val screen = chat == null && answer && run.state != RunState.FAILED
             val next = chat == null && (moved != null || run.canContinue)
             if (chat != null) {
-                // 对话页的输入框自己让开导航栏
+                // 对话页、终端的输入框自己让开导航栏
             } else if (screen || next) {
                 Row(
                     Modifier

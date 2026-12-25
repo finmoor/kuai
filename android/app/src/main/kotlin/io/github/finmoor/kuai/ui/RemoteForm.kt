@@ -137,6 +137,8 @@ internal fun RemoteFormScreen(
     var begun by rememberSaveable { mutableStateOf(false) }
     // 密码、私钥口令，写成引用的、要清掉的也在这里
     var secret by remember { mutableStateOf("") }
+    // 点「显示」读出来的密码（格 → 原文）：没再改的不算改过
+    var seen by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var hints by remember { mutableStateOf(SshHints("", "", "", "", "")) }
     // 打开时的样子：只存改过的几样
     var base by remember { mutableStateOf<RemoteDraft?>(null) }
@@ -195,6 +197,18 @@ internal fun RemoteFormScreen(
             ),
             if (byPassword || locked) secret else "",
         )
+    }
+    fun changed(): Boolean {
+        val now = draft()
+        val from = base
+        return from != when {
+            now is RemoteDraft.Ssh && now.secret.isNotEmpty() && now.secret == seen["secret"] -> now.copy(secret = "")
+            now is RemoteDraft.Plug && from is RemoteDraft.Plug -> {
+                val same = now.form.typed.filter { (id, text) -> text.isNotEmpty() && text == seen[id] }.keys
+                now.copy(form = now.form.copy(typed = now.form.typed - same + from.form.typed.filterKeys(same::contains)))
+            }
+            else -> now
+        }
     }
     fun quit() {
         run?.cancel()
@@ -429,14 +443,16 @@ internal fun RemoteFormScreen(
                         source = false,
                         multiline = false,
                     )
-                    val side = remember { FormSide(core, host.id, refs = true) }
+                    val side = remember(at) { FormSide(core, host.id, refs = true, saved = at) { id, text -> seen = seen + (id to text) } }
                     PluginForm(listOf(cell), mapOf("secret" to secret), side = side) {
                         secret = it["secret"].orEmpty()
                         touched()
                     }
                 }
             } else if (plug != null) {
-                val side = remember(way) { FormSide(core, host.id, fieldsOf("connect", way, at), refs = true, latin = true) }
+                val side = remember(way, at) {
+                    FormSide(core, host.id, fieldsOf("connect", way, at), refs = true, latin = true, saved = at) { id, text -> seen = seen + (id to text) }
+                }
                 PluginForm(plug.cells, cells(plug), side = side) { next ->
                     typed = typed + (way to next)
                     if (plug.cells.any { it.id == "host" && shared(it) }) carry = carry.copy(address = next["host"].orEmpty())
@@ -479,7 +495,7 @@ internal fun RemoteFormScreen(
         }
         if (tight) return@Column
         val filled = way.isNotEmpty() || carry.address.isNotBlank()
-        val dirty = at.isNotEmpty() && draft() != base
+        val dirty = at.isNotEmpty() && changed()
         Actions(
             listOfNotNull(
                 if (doing == Doing.ADD) {

@@ -80,7 +80,7 @@
     <string name="queued">排队中</string>
     <string name="not_delivered">未送达</string>
     <string name="plan">计划</string>
-    <string name="images_count">%1$d 张图片</string>
+    <string name="image">图片</string>
     <string name="more_lines">%1$d 行未显示</string>
     <string name="view_changes">查看改动</string>
     <string name="export_chat">导出对话</string>

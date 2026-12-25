@@ -262,27 +262,7 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
         }
     }
     if (now is Content.Picture) {
-        // 图片铺满黑底，顶栏和下面的尺寸点一下收起；状态栏用浅色字
-        LightStatusIcons()
-        CompositionLocalProvider(LocalPalette provides DarkPalette) {
-            Box(Modifier.fillMaxSize().background(Color.Black)) {
-                ImageBody(now.bitmap) { bars = !bars }
-                if (bars) {
-                    Box(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)).statusBarsPadding()) { header() }
-                    Text(
-                        "${now.width} × ${now.height} · ${sizeText(now.size)}",
-                        color = Color(0xFFC9CED6),
-                        fontSize = 13.sp,
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .background(Color.Black.copy(alpha = 0.6f))
-                            .navigationBarsPadding()
-                            .padding(horizontal = 18.dp, vertical = 12.dp),
-                    )
-                }
-            }
-        }
+        PictureBody(now, bars, header) { bars = !bars }
     } else {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             header()
@@ -317,6 +297,64 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
     }
     if (menu) {
         ViewerMenu(nav, page, kind, now, info, by) { menu = false }
+    }
+}
+
+/** 图片铺满黑底，顶栏和下面的尺寸点一下收起；状态栏用浅色字。 */
+@Composable
+private fun PictureBody(picture: Content.Picture, bars: Boolean, header: @Composable () -> Unit, onTap: () -> Unit) {
+    LightStatusIcons()
+    CompositionLocalProvider(LocalPalette provides DarkPalette) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            ImageBody(picture.bitmap, onTap)
+            if (bars) {
+                Box(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)).statusBarsPadding()) { header() }
+                Text(
+                    "${picture.width} × ${picture.height} · ${sizeText(picture.size)}",
+                    color = Color(0xFFC9CED6),
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.6f))
+                        .navigationBarsPadding()
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 看对话里的一张图。 */
+@Composable
+internal fun ShotScreen(nav: FileNav, page: FilePage.Shot) {
+    BackHandler { nav.pop() }
+    var round by remember(page) { mutableIntStateOf(0) }
+    var bars by remember(page) { mutableStateOf(true) }
+    var content by remember(page) { mutableStateOf<Content>(Content.Busy) }
+    val unshown = stringResource(R.string.image_failed)
+    LaunchedEffect(page, round) {
+        content = Content.Busy
+        content = page.read().fold({ bytes ->
+            when (val image = call { decodeImage(bytes) }.getOrNull()) {
+                null -> Content.Failed(unshown)
+                else -> Content.Picture(image.first.asImageBitmap(), image.second, image.third, bytes.size.toULong(), 0u)
+            }
+        }, { Content.Failed(it.reason()) })
+    }
+    val header: @Composable () -> Unit = {
+        TitleBar(page.name.ifEmpty { stringResource(R.string.image) }, nav.hostName, { nav.pop() }) {}
+    }
+    when (val now = content) {
+        is Content.Picture -> PictureBody(now, bars, header) { bars = !bars }
+        else -> Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            header()
+            if (now is Content.Failed) {
+                Empty(R.drawable.ic_triangle_alert, unshown, now.reason.takeIf { it != unshown }.orEmpty(), action = stringResource(R.string.retry)) { round++ }
+            } else {
+                Waiting(stringResource(R.string.reading))
+            }
+        }
     }
 }
 

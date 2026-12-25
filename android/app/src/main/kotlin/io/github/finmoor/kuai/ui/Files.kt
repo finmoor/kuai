@@ -3,6 +3,7 @@ package io.github.finmoor.kuai.ui
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.os.PersistableBundle
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -131,6 +132,9 @@ internal sealed class FilePage {
         var width by mutableStateOf(PageWidth.AUTO)
     }
 
+    /** 对话里的一张图，[read] 向主机取。 */
+    class Shot(val name: String, val read: suspend () -> Result<ByteArray>) : FilePage()
+
     /** 主机上没有（`reason` 不为空是没查成的原因）。 */
     class Missing(val shown: String, val reason: String?) : FilePage()
 }
@@ -254,6 +258,13 @@ internal fun copyText(clipboard: Clipboard, scope: CoroutineScope, text: String)
 
 internal suspend fun Clipboard.put(text: String) =
     setClipEntry(ClipEntry(ClipData.newPlainText("Kuai", text)))
+
+/** 同 [put]，密码：系统弹出的「已复制」里不显示内容（安卓 13 起）。 */
+internal suspend fun Clipboard.putSecret(text: String) {
+    val clip = ClipData.newPlainText("Kuai", text)
+    clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+    setClipEntry(ClipEntry(clip))
+}
 
 /** 把主机上的文件存到手机的缓存里，交给系统的分享面板。 */
 internal suspend fun shareFile(context: Context, core: Core, host: String, file: FileRef): Result<Unit> {
@@ -524,6 +535,7 @@ internal fun FilePageHost(nav: FileNav, page: FilePage) {
             is FilePage.View -> FileViewer(nav, page)
             is FilePage.Browse -> BrowseScreen(nav, page)
             is FilePage.Web -> WebScreen(nav, page)
+            is FilePage.Shot -> ShotScreen(nav, page)
             is FilePage.Missing -> MissingScreen(nav, page)
         }
     }
