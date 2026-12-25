@@ -2428,7 +2428,7 @@ features = [{ id = "launch" }, { id = "records" }]
         let before = plugins.hosted();
         assert_eq!(before.turn, 1);
         assert!(before.extra.is_empty());
-        assert_eq!(before.chats, ["claude", "codex", "opencode"]);
+        assert_eq!(before.chats, ["agy", "claude", "codex", "opencode"]);
         let listed = plugins.list();
         let one = listed.plugins.iter().find(|one| one.name == "pi-agent");
         let one = one.unwrap();
