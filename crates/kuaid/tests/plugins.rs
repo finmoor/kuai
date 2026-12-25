@@ -57,6 +57,8 @@ mod sessions;
 mod shipped_git;
 #[path = "plugins/shipped_prompts.rs"]
 mod shipped_prompts;
+#[path = "plugins/shipped_wsl.rs"]
+mod shipped_wsl;
 #[path = "plugins/ssh.rs"]
 mod ssh;
 #[path = "plugins/starts.rs"]

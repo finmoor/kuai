@@ -67,6 +67,7 @@ pub mod quota;
 pub mod rebase;
 pub mod recover;
 pub mod refs;
+pub mod registry;
 pub mod release;
 pub mod replica;
 pub mod repo;
