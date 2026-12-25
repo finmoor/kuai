@@ -13,7 +13,8 @@ use fr_core::exec::{Killer, Pipes, Tree};
 use serde_json::Value;
 
 use crate::proto::Ctx;
-use crate::serve::cancelled;
+use crate::rpc::RpcError;
+use crate::serve::{Reply, cancelled};
 
 /// 起程序：照 `ctx` 里的预设命令，后面接 `args`，标准输入输出都是管道。
 pub struct Launch<'a> {
@@ -83,6 +84,83 @@ fn plain(launch: &Launch) -> Result<(Arc<Tree>, Pipes), String> {
         cmd.creation_flags(0x0800_0000);
     }
     Tree::spawn(&mut cmd).map_err(|err| err.to_string())
+}
+
+/// 跑完了的程序。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Output {
+    /// 被结束的没有
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// 两路输出各最多留这么多字节
+const OUTPUT_KEPT: usize = 64 << 20;
+/// 它自己退了、留在后台的还占着输出：再等这么久
+const DRAIN: Duration = Duration::from_secs(1);
+
+/// 等起来的程序跑完：标准输入关掉，两路输出都读完。到 `limit` 没跑完、kuaid 不等了（[`cancelled`]）的，连它起
+/// 的一起结束，报原因。
+pub fn output((tree, pipes): (Arc<Tree>, Pipes), limit: Duration) -> Reply<Output> {
+    drop(pipes.stdin);
+    // 一路输出读完了发 None，程序退了发它的退出码
+    let (tx, rx) = mpsc::channel::<Option<Option<i32>>>();
+    let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        let (tx, kept) = (tx.clone(), Arc::new(Mutex::new(Vec::new())));
+        let into = kept.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 16 << 10];
+            let mut pipe = pipe;
+            while let Some(pipe) = &mut pipe
+                && let Ok(read @ 1..) = pipe.read(&mut chunk)
+            {
+                let mut into = into.lock().unwrap_or_else(|e| e.into_inner());
+                let room = OUTPUT_KEPT.saturating_sub(into.len());
+                into.extend_from_slice(&chunk[..read.min(room)]);
+            }
+            let _ = tx.send(None);
+        });
+        kept
+    };
+    let stdout = read(pipes.stdout.map(|pipe| Box::new(pipe) as _));
+    let stderr = read(pipes.stderr.map(|pipe| Box::new(pipe) as _));
+    let killer = tree.killer();
+    std::thread::spawn(move || {
+        let _ = tx.send(Some(tree.wait().ok().and_then(|status| status.code())));
+    });
+    let mut until = Instant::now() + limit;
+    let (mut left, mut ended) = (3, None);
+    while left > 0 {
+        let wait = until.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(wait.min(LOOK)) {
+            Ok(done) => {
+                left -= 1;
+                if done.is_some() {
+                    ended = done;
+                    until = until.min(Instant::now() + DRAIN);
+                }
+            }
+            Err(_) if cancelled() => {
+                killer.kill();
+                return Err(RpcError::cancelled());
+            }
+            Err(_) if Instant::now() < until => {}
+            Err(_) if ended.is_some() => break,
+            Err(_) => {
+                killer.kill();
+                return Err(RpcError::timeout());
+            }
+        }
+    }
+    let text = |kept: Arc<Mutex<Vec<u8>>>| {
+        (runner().text)(&kept.lock().unwrap_or_else(|e| e.into_inner()))
+    };
+    Ok(Output {
+        code: ended.flatten(),
+        stdout: text(stdout),
+        stderr: text(stderr),
+    })
 }
 
 /// 和起来的程序一行一条 JSON 地说话。丢掉时结束程序。
@@ -217,5 +295,38 @@ impl Lines {
 impl Drop for Lines {
     fn drop(&mut self) {
         self.killer.kill();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shell(line: &str) -> (Arc<Tree>, Pipes) {
+        let (shell, flag) = match cfg!(windows) {
+            true => ("cmd", "/c"),
+            false => ("sh", "-c"),
+        };
+        let mut cmd = Command::new(shell);
+        cmd.args([flag, line])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Tree::spawn(&mut cmd).unwrap()
+    }
+
+    #[test]
+    fn 跑完的两路输出和退出码_到时没跑完的结束() {
+        let done = output(shell("echo one&& echo two 1>&2&& exit 3"), LEAVE).unwrap();
+        assert_eq!(done.code, Some(3));
+        assert_eq!((done.stdout.trim(), done.stderr.trim()), ("one", "two"));
+        let slow = match cfg!(windows) {
+            true => "ping -n 30 127.0.0.1",
+            false => "sleep 30",
+        };
+        let since = Instant::now();
+        let late = output(shell(slow), Duration::from_millis(300)).unwrap_err();
+        assert!(late.is(RpcError::TIMEOUT));
+        assert!(since.elapsed() < Duration::from_secs(10));
     }
 }

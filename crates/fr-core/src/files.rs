@@ -111,6 +111,11 @@ fn stat_of_file(file: &File, full: &Path) -> std::io::Result<FsStat> {
     Ok(stat)
 }
 
+/// 打开着的 `file` 的身份（见 [`FsStat::id`]）：同一个路径换成了别的文件就不一样。取不到是 0。
+pub fn file_id(file: &File) -> u64 {
+    stat_of_file(file, Path::new("")).map_or(0, |stat| stat.id)
+}
+
 /// 文件身份（见 [`FsStat::id`]）。Windows 上从元数据取不到，是 0。
 #[cfg(unix)]
 fn identity(meta: &Metadata) -> u64 {

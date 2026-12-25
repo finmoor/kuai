@@ -1,0 +1,47 @@
+# Antigravity CLI（命令 agy，https://antigravity.google）的 agent 实现（官方的，编进 kuaid，没有 run）。程序在程序表里。
+protocol = 4
+name = "antigravity-agent"
+version = "1.1.0"
+about = "在对话中使用 Antigravity CLI"
+about_en = "Use Antigravity CLI in chats"
+
+[uses]
+run = ["agy"]
+files = ["~/.gemini/antigravity-cli"]
+
+[agent]
+for = "agy"
+
+# 记录的写法、启动参数、画面都在 1.6.4 上核对过；更早的没试，1.6 以前的不认
+[[agent.group]]
+id = "session"
+ranges = [{ since = "1.6.0" }]
+features = [
+  { id = "launch" },
+  { id = "resume" },
+  # 会话号由 kuaid 照进程认出来，放在 locate 的参数里
+  { id = "locate" },
+  { id = "records" },
+  { id = "records.image" },
+  { id = "sessions.list" },
+  { id = "sessions.search" },
+  { id = "handoff.path" },
+  # 模型经 `kuai api models.list` 问：kuaid 用一套空的配置跑 `agy models`，不会带起用户的 MCP 服务
+  { id = "caps" },
+]
+
+[[agent.group]]
+id = "screen"
+ranges = [{ since = "1.6.0" }]
+features = [
+  { id = "view" },
+  # 这几样用默认做法：kuaid 照 view 的判断写键。清输入框：从行尾清到行头，再接上前后两行。不用 Ctrl+K：有子代理
+  # 等着批准时，它是「批准」
+  { id = "act.send", by = "default", clear = "end ctrl+u backspace delete" },
+  { id = "act.interrupt", by = "default", keys = ["esc"] },
+  { id = "act.answer", by = "default" },
+  # 权限模式：Shift+Tab 轮着换，看状态行。「完全访问」只有启动时能选
+  { id = "option:mode", by = "default", cycle = "shift+tab", order = ["auto", "plan", "supervised", "edits"] },
+  { id = "option:model", by = "default", open = "/model" },
+  { id = "option:effort", by = "default", open = "/effort" },
+]

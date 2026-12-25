@@ -8,6 +8,7 @@
 //! - [`run`]：起自己那家程序问几句（能选什么、额度）
 //! - [`program`]：运行主机上的程序一次，读完它的输出；[`curl`]：让主机上的 curl 发一次请求
 //! - [`watch`]：盯记录文件，变了告诉 kuaid
+//! - [`sqlite`]：只读一个 SQLite 库
 //! - [`shape`]：每个方法带什么、答什么；写错的找出来
 //! - [`unread`]：找出写了而没人读的键
 //!
@@ -22,6 +23,7 @@ pub mod run;
 pub mod search;
 pub mod serve;
 pub mod shape;
+pub mod sqlite;
 pub mod unread;
 pub mod version;
 pub mod watch;

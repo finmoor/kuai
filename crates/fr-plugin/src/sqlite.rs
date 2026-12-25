@@ -1,8 +1,8 @@
-//! 只读一个 SQLite 库：搜对话要翻 OpenCode 存的全部对话，库有几个 GB，经服务要一遍太慢，服务没起来时
-//! 还得先起它。
+//! 只读一个 SQLite 库：OpenCode 的全部对话（几个 GB，经它的服务要一遍太慢，服务没起来时还得先起它）、
+//! Antigravity CLI 的会话列表都存在这样的文件里。
 //!
 //! 自己读文件，不用现成的库：那些都带着 C 代码，Linux 版是交叉编译的，没有 C 编译器。只做要用的几样：照
-//! 索引找、照行号取一行、长的内容用到了才读、盖上 WAL 里提交了的页。
+//! 索引找、照行号取一行、从头看到尾、长的内容用到了才读、盖上 WAL 里提交了的页。
 //!
 //! 不加锁，也不写。读到一半别人整理了 WAL，页就对不上，报 [`Broken`]：重开一次再读。文件里的数一概不信，
 //! 越界的都是 [`Broken`]。
@@ -345,6 +345,11 @@ impl Db {
         }
     }
 
+    /// 表里各行，照行号的先后交给 `each`。
+    pub fn rows(&self, table: &Table, mut each: impl FnMut(Row) -> Read<()>) -> Read<()> {
+        self.walk(table.root, 0, &mut each)
+    }
+
     /// 行号是 `id` 的一行。
     pub fn row(&self, table: &Table, id: i64) -> Read<Option<Row>> {
         let mut no = table.root;
@@ -617,12 +622,12 @@ fn agrees(sum: (u32, u32), written: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use std::path::PathBuf;
 
     /// 用 Python 自带的 sqlite3 建一个库。
-    pub fn python(dir: &Path, code: &str) {
+    fn python(dir: &Path, code: &str) {
         let script = dir.join("make.py");
         std::fs::write(&script, code).unwrap();
         let bin = if cfg!(windows) { "python" } else { "python3" };
@@ -636,9 +641,8 @@ pub(crate) mod tests {
         );
     }
 
-    pub fn temp(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("agent-opencode-{name}-{}", std::process::id()));
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fr-plugin-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -718,6 +722,13 @@ os._exit(0)
         }
         // 2000 行，删了一行、加了一行；没提交的不在里面
         assert_eq!(rows, 2000);
+        let mut all = Vec::new();
+        let walked = db.rows(&table, |mut row| {
+            all.push(row.get(&db, 0)?.text().to_string());
+            Ok(())
+        });
+        assert_eq!((walked, all.len()), (Ok(()), 2000));
+        assert_eq!((&*all[0], &*all[1999]), ("id0", "new"));
         let both = [Value::Text("short".into()), Value::Int(-7)];
         assert_eq!(db.keys(index, &both).unwrap().len(), 1);
         assert!(db.row(&table, 999_999).unwrap().is_none());

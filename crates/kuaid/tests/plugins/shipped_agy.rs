@@ -1,0 +1,261 @@
+//! 编进 kuaid 的 Antigravity 对话：从开对话到读记录、批准、打断、换选项、恢复，走一遍。程序是替身。
+
+use super::*;
+
+const CONVERSATION: &str = "0f52a339-3cb6-42ce-a2ba-2dff222bdbf8";
+
+/// 替身的 agy 1.6.4：照它的样子画屏、写记录和启动日志（会话号从那里认）。说一句答一句；「跑一下」要人批准一条命令，
+/// 「慢慢来」一直干活、按 Esc 停下，「坏了」画上出错的原话。
+const AGY: &str = r#"
+const fs = require("node:fs"), path = require("node:path");
+const home = path.join(__dirname, "..", "..", "..");
+const args = process.argv.slice(2);
+const value = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : "");
+if (args.includes("--version")) return console.log("1.6.4");
+if (args.includes("models")) return console.log("gemini-4-neon-low\tGemini Neon (Low)\ngemini-4-neon-high\tGemini Neon (High)\ngemini-helium-low\tGemini Helium (Low)");
+fs.appendFileSync(path.join(home, "agy.log"), JSON.stringify(args) + "\n");
+const id = value("--conversation") || "CONVERSATION";
+const data = path.join(home, ".gemini", "antigravity-cli");
+fs.mkdirSync(path.join(data, "log"), { recursive: true });
+fs.writeFileSync(
+  path.join(data, "log", `cli-${Date.now()}.log`),
+  `I1 a.go:1] Starting language server process with pid ${process.pid}\nI1 a.go:2] Created conversation ${id}\n`,
+);
+
+const logs = path.join(data, "brain", id, ".system_generated", "logs");
+const file = path.join(logs, "transcript_full.jsonl");
+let step = fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n").length : 0;
+const put = (entry) => {
+  fs.mkdirSync(logs, { recursive: true });
+  fs.appendFileSync(file, JSON.stringify({ step_index: step++, status: "DONE", created_at: new Date().toISOString(), ...entry }) + "\n");
+};
+const model = () => `gemini-4-neon-${effort}`;
+const say = (more) => put({ type: "PLANNER_RESPONSE", response_id: "r", model: model(), input_tokens: 1000, ...more });
+const result = (text) => put({ type: "GENERIC", content: `Created At: ${new Date().toISOString()}\nCompleted At: ${new Date().toISOString()}\n${text}` });
+
+let effort = value("--effort") || "low", mode = args.includes("--dangerously-skip-permissions") ? "auto" : "";
+let draft = "", pasting = false, state = "idle", shown = [];
+const submit = (text) => {
+  draft = "";
+  shown.push(`> ${text}`, "");
+  put({ type: "USER_INPUT", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n</ADDITIONAL_METADATA>` });
+  fs.appendFileSync(path.join(data, "history.jsonl"), JSON.stringify({ display: text, workspace: process.cwd(), conversationId: id }) + "\n");
+  if (text === "慢慢来") state = "busy";
+  else if (text === "跑一下") {
+    say({ tool_calls: [{ name: "run_command", args: { CommandLine: "echo built", Cwd: process.cwd(), toolSummary: "Build" } }] });
+    state = "ask";
+  } else if (text === "坏了") {
+    step++;
+    shown.push("⚠ agent executor error: request failed: Bad Gateway", "Error ID: 0-1", "");
+  } else answer(`收到：${text}`);
+};
+const answer = (text) => {
+  say({ content: text });
+  shown.push(`  ${text}`, "");
+};
+const press = (key) => {
+  if (key === "\x03") process.exit(0);
+  if (/^\x1b\[20[01]~$/.test(key)) return void (pasting = key === "\x1b[200~");
+  if (pasting) return void (draft += key.replace("\r", "\n"));
+  if (state === "ask") {
+    if (key !== "1" && key !== "4") return;
+    state = "idle";
+    if (key === "4") return void put({ type: "GENERIC", status: "ERROR", error: "user denied permission", content: "user denied permission" });
+    result("Command exited with code 0.\n\nCommand output:\nbuilt\n");
+    answer("跑完了");
+  } else if (state === "busy") {
+    if (key !== "\x1b") return;
+    state = "idle";
+    shown.push("  ⎿  Interrupted · What should Antigravity CLI do instead?");
+  } else if (key === "\x15") draft = "";
+  else if (key === "\r") draft && submit(draft);
+  else if (key >= " " && !key.startsWith("\x1b")) draft += key;
+};
+
+const cols = () => process.stdout.columns;
+const rule = () => "─".repeat(cols());
+const foot = (left) => {
+  const right = `${mode ? `${mode} · ` : ""}Gemini Neon · ${effort}`;
+  return `\x1b[2m${left.padEnd(cols() - right.length - 1)}${right}\x1b[0m`;
+};
+const body = () => {
+  if (state === "ask")
+    return ["Command", rule(), "", "Requesting permission for:", "   echo built", "", "Run this command?", "> 1. Yes, run command", "  2. Yes, and always allow in this conversation for commands that start with 'echo built'", "  3. Yes, and always allow for commands that start with 'echo built' (Persist to settings.json)", "  4. No, cancel", "", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command · ctrl+r Review", foot("esc to cancel")];
+  const busy = state === "busy";
+  return [...(busy ? ["⣯ Generating... 4s"] : []), rule(), ...draft.split("\n").map((line, at) => `${at ? " " : ">"} ${line}`), rule(), foot(busy ? "esc to cancel" : draft ? "" : "? for shortcuts")];
+};
+const draw = () => {
+  const [seen, rows] = [shown.slice(-8), body()];
+  const at = seen.length + (state === "busy" ? 3 : 2) + draft.split("\n").length - 1;
+  const lines = [...seen, ...rows].map((line) => `${line}\x1b[K`).join("\r\n");
+  process.stdout.write(`\x1b[H${lines}\x1b[J${state === "ask" ? "\x1b[?25l" : `\x1b[?25h\x1b[${at};3H`}`);
+};
+process.stdout.write("\x1b[?1049h\x1b[?2004h");
+const first = value("-i");
+if (first) submit(first);
+draw();
+process.stdout.on("resize", draw);
+process.stdin.setRawMode(true);
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (data) => {
+  for (const key of data.match(/\x1b\[\d*[~A-Z]|[^]/g)) press(key);
+  draw();
+});
+"#;
+
+struct Desk {
+    home: Home,
+    command: String,
+    code: String,
+}
+
+impl Desk {
+    fn new() -> Option<Desk> {
+        let mut home = Home::shipped()?;
+        let script = AGY.replace("CONVERSATION", CONVERSATION);
+        let command = fake_program(&mut home, "agy", &script);
+        let code = home.dir.join("code");
+        std::fs::create_dir_all(&code).unwrap();
+        Some(Desk {
+            home,
+            command,
+            code: code.to_string_lossy().into_owned(),
+        })
+    }
+
+    fn open(&self, key: &str, more: Value) -> String {
+        let mut ask =
+            json!({ "agent": "agy", "command": self.command, "cwd": self.code, "key": key });
+        for (name, value) in more.as_object().unwrap() {
+            ask[name] = value.clone();
+        }
+        let opened = self.home.api("chat.open", ask);
+        let term = opened["id"].as_str().unwrap().to_string();
+        self.home.talking(&term, "idle");
+        term
+    }
+
+    fn send(&self, term: &str, text: &str) {
+        (self.home).api("chat.send", json!({ "id": term, "text": text }));
+    }
+
+    fn items(&self, term: &str) -> Vec<Value> {
+        let ask = json!({ "id": term, "before": 1000, "limit": 1000 });
+        let found = self.home.api("chat.history", ask);
+        found["items"].as_array().unwrap().clone()
+    }
+
+    /// 等到最后一条是 `kind`、`check` 认的，回它。
+    fn last(&self, term: &str, what: &str, check: impl Fn(&Value) -> bool) -> Value {
+        self.home.wait_or(
+            what,
+            || self.items(term).pop().filter(|item| check(item)),
+            || json!(self.items(term)).to_string(),
+        )
+    }
+
+    fn said(&self, term: &str, text: &str) {
+        self.home.wait_or(
+            text,
+            || {
+                let items = self.items(term);
+                let said = |item: &Value| item["kind"] == "assistant" && item["text"] == text;
+                items.iter().any(said).then_some(())
+            },
+            || json!(self.items(term)).to_string(),
+        );
+    }
+}
+
+#[test]
+fn 随_kuai_提供的_agy_说话_批准_打断_出错() {
+    let Some(desk) = Desk::new() else { return };
+    let home = &desk.home;
+    let term = desk.open("一", json!({ "mode": "auto", "effort": "high" }));
+    let args = std::fs::read_to_string(home.dir.join("agy.log")).unwrap();
+    assert!(
+        args.contains(r#"["--effort","high","--mode","auto"]"#),
+        "{args}"
+    );
+    desk.send(&term, "你好");
+    desk.said(&term, "收到：你好");
+    let shown = home.talking(&term, "idle");
+    assert_eq!(shown["talk"]["session"], CONVERSATION, "{shown}");
+    assert_eq!(shown["talk"]["model"], "gemini-4-neon", "{shown}");
+
+    // 要批准的命令：画面上问，记录里等着，答了接着跑
+    let events = Events::new(home, &term);
+    desk.send(&term, "跑一下");
+    let ask = events.asked();
+    assert_eq!(ask["what"]["command"], "echo built", "{ask}");
+    let choice = &ask["choices"][0];
+    assert_eq!(choice["kind"], "allow", "{ask}");
+    let answer = json!({ "id": term, "ask": ask["id"], "choice": choice["id"] });
+    home.api("chat.answer", answer);
+    desk.said(&term, "跑完了");
+    let items = desk.items(&term);
+    let ran = items.iter().find(|item| item["kind"] == "command").unwrap();
+    assert_eq!(
+        json!([ran["command"], ran["output"], ran["exit"], ran["status"]]),
+        json!(["echo built", "built", 0, "done"])
+    );
+
+    // 打断的、出错的记录里都不写，照画面记
+    home.talking(&term, "idle");
+    desk.send(&term, "慢慢来");
+    home.talking(&term, "running");
+    home.kuai(&["session", "cancel", &term]);
+    home.talking(&term, "idle");
+    desk.last(&term, "停下的一轮", |item| {
+        item["outcome"] == "stopped"
+    });
+    desk.send(&term, "坏了");
+    desk.last(&term, "出错的一轮", |item| item["outcome"] == "failed");
+    let items = desk.items(&term);
+    let error = items.iter().find(|item| item["kind"] == "error").unwrap();
+    let text = error["text"].as_str().unwrap();
+    assert!(text.ends_with("Bad Gateway"), "{error}");
+
+    // 能选的模型：从插件进程里请常驻进程去问的
+    let models = home.kuai(&["models", "agy", "-q"]);
+    assert!(models.contains("gemini-helium"), "{models}");
+}
+
+#[test]
+fn 随_kuai_提供的_agy_休眠_归档_列表_搜索_接着说() {
+    let Some(desk) = Desk::new() else { return };
+    let home = &desk.home;
+    let term = desk.open("一", json!({}));
+    desk.send(&term, "记住这句");
+    desk.said(&term, "收到：记住这句");
+    home.kuai(&["session", "sleep", &term]);
+    // 程序不在了，照记录看
+    let kept = |term: &str| {
+        let ask = json!({ "id": term, "before": 0, "limit": 100 });
+        home.api("term.transcript", ask)["items"].to_string()
+    };
+    assert!(kept(&term).contains("收到：记住这句"));
+    home.kuai(&["session", "wake", &term]);
+    home.talking(&term, "idle");
+    desk.send(&term, "醒了");
+    desk.said(&term, "收到：醒了");
+    desk.said(&term, "收到：记住这句");
+    let archive = home.archive(&term);
+    assert!(kept(&format!("archive:{archive}")).contains("收到：醒了"));
+
+    // 这个目录下有过的，和在全部对话里搜
+    let ask = json!({ "program": "agy", "cwd": desk.code });
+    let listed = home.api("conversations.list", ask);
+    let [one] = &listed["sessions"].as_array().unwrap()[..] else {
+        panic!("{listed}");
+    };
+    assert_eq!(one["title"], "记住这句", "{listed}");
+    assert_eq!(one["ref"]["conversation"], CONVERSATION, "{listed}");
+    let search = ["session", "search", "-q", "醒了", "--program", "agy"];
+    assert_eq!(home.kuai(&search), CONVERSATION);
+
+    let next = desk.open("继续", json!({ "resume": CONVERSATION }));
+    desk.said(&next, "收到：记住这句");
+    desk.send(&next, "还在吗");
+    desk.said(&next, "收到：还在吗");
+}
