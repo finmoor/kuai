@@ -103,7 +103,7 @@ class Updater(private val app: Kuai) {
     private val _wifiDownload = MutableStateFlow(prefs.getBoolean(WIFI_DOWNLOAD, true))
     val wifiDownload: StateFlow<Boolean> = _wifiDownload
     /** 设置：更新通道，预览版也要 */
-    private val _preview = MutableStateFlow(prefs.getBoolean(PREVIEW, false))
+    private val _preview = MutableStateFlow(keptPreview())
     val preview: StateFlow<Boolean> = _preview
     /** 要拉起的系统安装程序：由显示着的界面拉起，见 [launched] */
     val confirm = MutableStateFlow<Intent?>(null)
@@ -171,6 +171,13 @@ class Updater(private val app: Kuai) {
         prefs.edit().putBoolean(WIFI_DOWNLOAD, on).apply()
         _wifiDownload.value = on
         if (on) autoDownload()
+    }
+
+    /** 没选过的，装着预览版就接着收预览版；记下来，以后更新到正式版了也还收。 */
+    private fun keptPreview(): Boolean {
+        val kept = prefs.contains(PREVIEW)
+        if (!kept && '-' in current) prefs.edit().putBoolean(PREVIEW, true).apply()
+        return prefs.getBoolean(PREVIEW, false)
     }
 
     /** 换更新通道：照原来的通道找到的不再提，下到一半的不下了，马上照新的问一遍。 */
