@@ -4,6 +4,7 @@
 # 用法：pwsh tools/release-notes.ps1 1.8.0
 param([Parameter(Mandatory)] [string] $Version)
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $root = Split-Path $PSScriptRoot -Parent
 
 # 更新记录 $Lines 里「## $Title」那一节的各行；没有这一节是空的
@@ -24,7 +25,6 @@ if ($preview) {
     $last = git -C $root tag --list "v$stem*" | ForEach-Object { [int] ($_ -replace '^.*\D', '') } |
         Where-Object { $_ -lt $number } | Sort-Object | Select-Object -Last 1
     if ($last) {
-        [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
         $old = @(Get-Section (git -C $root show "v$stem${last}:CHANGELOG.md") '未发布')
         $section = @($section | Where-Object { $_ -notin $old })
         if (-not ($section -match '\S')) { $section = @('- 修正和改进') }
