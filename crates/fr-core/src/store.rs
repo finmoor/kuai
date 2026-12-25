@@ -930,7 +930,9 @@ impl Store {
                     .with_context(|| tf!("未找到主机 {id}", id = server.id))?;
                 let old = &self.servers[at];
                 let moved = old.destination != server.destination || old.jump != server.jump;
-                server.machine = match moved {
+                // 关了同步的留着：连上、它说了自己是哪台以前照样关着
+                let off = (old.machine.as_deref()).is_some_and(|machine| self.sync_off(machine));
+                server.machine = match moved && !off {
                     true => None,
                     false => old.machine.clone(),
                 };
@@ -947,6 +949,18 @@ impl Store {
                 }
             }
             Op::SeenServer { id, machine } => {
+                let was = self.server(id).and_then(|server| server.machine.clone());
+                let off = was.is_some_and(|was| was != *machine && self.sync_off(&was));
+                if off {
+                    // 关了同步的换了标识，还是关着；说自己是别的主机的不认
+                    let other = self.replica.members.contains_key(machine)
+                        || (self.servers.iter())
+                            .any(|server| server.machine.as_deref() == Some(machine));
+                    if machine.is_empty() || other {
+                        return Ok(());
+                    }
+                    (self.replica.members.entry(machine.clone()).or_default()).off = true;
+                }
                 if let Some(server) = self.servers.iter_mut().find(|server| server.id == *id) {
                     server.machine = Some(machine.clone()).filter(|machine| !machine.is_empty());
                 }
@@ -1278,6 +1292,11 @@ impl Store {
         let via = route.filter(|route| *route != DIRECT && Some(*route) != origin);
         let via = via.map(str::to_string);
         (pin, via)
+    }
+
+    /// 这台（机器标识）关了同步。
+    pub fn sync_off(&self, machine: &str) -> bool {
+        (self.replica.members.get(machine)).is_some_and(|member| member.off)
     }
 
     /// 机器标识对应的名称：名单里的主机、同步里记着的；都没有是 None。
@@ -2236,6 +2255,31 @@ mod tests {
             .apply(&[Op::SetServer { server: moved }], false)
             .unwrap();
         assert_eq!(store.server("s15").unwrap().machine, None);
+        // 关了同步的：改了地址、它换了标识都还关着，说自己是别的主机的不认
+        let machine = |store: &Store| store.server("s15").unwrap().machine.clone().unwrap();
+        let off = Op::SetSyncOff {
+            machine: "m15".into(),
+            off: true,
+        };
+        let moved = Server {
+            destination: "root@another".into(),
+            ..server("s15", Some("s49"))
+        };
+        let ops = [
+            seen("s49", "m49"),
+            seen("s15", "m15"),
+            off,
+            Op::SetServer { server: moved },
+        ];
+        store.apply(&ops, false).unwrap();
+        assert_eq!(machine(&store), "m15");
+        store
+            .apply(&[seen("s15", "m49"), seen("s15", "")], false)
+            .unwrap();
+        assert_eq!(machine(&store), "m15");
+        store.apply(&[seen("s15", "m16")], false).unwrap();
+        assert_eq!(machine(&store), "m16");
+        assert!(store.sync_off("m16") && !store.sync_off("m49"));
         // 没有的改不了；绕成圈的不让改
         assert!(
             store

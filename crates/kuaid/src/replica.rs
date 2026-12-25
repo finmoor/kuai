@@ -19,7 +19,7 @@ use anyhow::{Result, anyhow};
 use fr_core::i18n::tr;
 use fr_core::protocol::{SyncAsk, SyncPeer, SyncReply, SyncStatus, method as m};
 use fr_core::replica::{self, Member, Shared as Part};
-use fr_core::store::{Server, Store, now_ms};
+use fr_core::store::{Op, Server, Store, now_ms};
 
 use crate::conn::Shared;
 use crate::dial::Local;
@@ -155,9 +155,7 @@ fn peers_of<'a>(store: &'a Store, me: &str) -> Vec<&'a Server> {
         return Vec::new();
     }
     let off = |server: &Server| {
-        (server.machine.as_deref())
-            .and_then(|machine| store.replica.members.get(machine))
-            .is_some_and(|member| member.off)
+        (server.machine.as_deref()).is_some_and(|machine| store.sync_off(machine))
     };
     (store.servers.iter())
         .filter(|server| !server.disabled && server.machine.as_deref() != Some(me) && !off(server))
@@ -290,7 +288,24 @@ pub(crate) fn exchange(shared: &Arc<Shared>, server: &Server) -> Result<()> {
         exe: crate::exe()?,
     };
     let (link, _hold) = shared.hosts.quiet_link(&server.id, &local)?;
+    if !is_peer(shared, server, &link.machine)? {
+        return Ok(());
+    }
     exchange_with(shared, |ask| call(&link, ask))
+}
+
+/// 连上了 `server`，它说自己是 `machine`：和记着的不一样就记下，再看和不和它交换。刚加的、改过地址的，这时才
+/// 知道是不是关了同步的那台。
+fn is_peer(shared: &Shared, server: &Server, machine: &str) -> Result<bool> {
+    if server.machine.as_deref() != Some(machine) {
+        shared.workspaces.apply(&[Op::SeenServer {
+            id: server.id.clone(),
+            machine: machine.into(),
+        }])?;
+    }
+    let store = shared.workspaces.get();
+    let peers = peers_of(&store, shared.workspaces.machine());
+    Ok(peers.iter().any(|one| one.id == server.id))
 }
 
 /// 交换一次；`call` 把一次 `ssh.sync` 发给对方、等回答。
@@ -306,13 +321,13 @@ fn exchange_with(shared: &Shared, call: impl Fn(&SyncAsk) -> Result<SyncReply>) 
     };
     let reply = call(&ask)?;
     if reply.digest == digest {
-        absorb(shared, members_only(reply.members))?;
+        absorb(shared, members_only(reply.members), false)?;
         return Ok(());
     }
     if let Some(theirs) = reply.state {
-        absorb(shared, theirs)?;
+        absorb(shared, theirs, false)?;
     } else {
-        absorb(shared, members_only(reply.members))?;
+        absorb(shared, members_only(reply.members), false)?;
     }
     let part = mine(shared)?;
     let digest = replica::digest(&part);
@@ -327,6 +342,7 @@ fn exchange_with(shared: &Shared, call: impl Fn(&SyncAsk) -> Result<SyncReply>) 
         absorb(
             shared,
             reply.state.unwrap_or_else(|| members_only(reply.members)),
+            false,
         )?;
     }
     Ok(())
@@ -352,11 +368,15 @@ fn members_only(members: BTreeMap<String, Member>) -> Part {
     }
 }
 
-/// 把别的主机给的一份合并进来（记录、密码），做合并带来的后续（同 `state.apply`）。返回本机变没变。
-fn absorb(shared: &Shared, mut theirs: Part) -> Result<bool> {
+/// 把别的主机给的一份合并进来（记录、密码），做合并带来的后续（同 `state.apply`）。`login`：它登录本机来的。
+/// 返回本机变没变。
+fn absorb(shared: &Shared, mut theirs: Part, login: bool) -> Result<bool> {
     let me = shared.workspaces.machine().to_string();
     let before = shared.workspaces.get();
     let (store, outcome) = shared.workspaces.change(|store| {
+        if !login {
+            theirs.keep_off(store);
+        }
         let outcome = replica::merge(store, &mut theirs, &me, now_ms());
         Ok((true, outcome))
     })?;
@@ -399,7 +419,7 @@ fn absorb(shared: &Shared, mut theirs: Part) -> Result<bool> {
 /// `ssh.sync`：别的主机来交换。
 pub fn answer(shared: &Shared, ask: SyncAsk) -> Result<SyncReply> {
     let theirs = ask.state.unwrap_or_else(|| members_only(ask.members));
-    absorb(shared, theirs)?;
+    absorb(shared, theirs, true)?;
     let part = mine(shared)?;
     let digest = replica::digest(&part);
     // 不一样就回整份（它推过来合并了还不一样：它缺本机的）

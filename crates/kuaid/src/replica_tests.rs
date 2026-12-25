@@ -247,6 +247,69 @@ fn 密钥连同私钥过去_重复的并起来_删了各台都删() {
     assert!(vault::read(&a.ssh_keys(), &key.id).is_none());
 }
 
+/// 关掉的主机，登录过去的那台说它又打开了不算数；能登录这台的说的才算。
+#[test]
+fn 关掉的同步_登录过去的主机打不开() {
+    let dir = TempDir::new();
+    let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
+    let off = |shared: &Shared, machine: &str| {
+        (shared.workspaces.get().replica.members.get(machine)).is_some_and(|member| member.off)
+    };
+    let switch = |shared: &Shared, off: bool| {
+        let op = Op::SetSyncOff {
+            machine: "坏的".into(),
+            off,
+        };
+        shared.workspaces.apply(&[op]).unwrap();
+    };
+    switch(&a, true);
+    sync(&a, &b);
+    assert!(off(&b, "坏的"));
+
+    std::thread::sleep(Duration::from_millis(5));
+    switch(&b, false);
+    sync(&a, &b);
+    assert!(off(&a, "坏的") && !off(&b, "坏的"));
+    sync(&b, &a);
+    assert!(!off(&a, "坏的"));
+}
+
+/// 刚加的、改过地址的主机，连上了才知道是哪台：是关了同步的就不交换，换了标识也一样。
+#[test]
+fn 连上了才知道是哪台的_关了同步的不交换() {
+    let dir = TempDir::new();
+    let a = machine(&dir, "a");
+    let server = |id: &str, destination: &str| Server {
+        id: id.into(),
+        name: id.into(),
+        destination: destination.into(),
+        ..Default::default()
+    };
+    let switch = |machine: &str, off: bool| Op::SetSyncOff {
+        machine: machine.into(),
+        off,
+    };
+    let apply = |ops: &[Op]| drop(a.workspaces.apply(ops).unwrap());
+    let now = || a.workspaces.get().server("s1").unwrap().clone();
+    let add = |id: &str, destination: &str| Op::AddServer {
+        server: server(id, destination),
+    };
+    apply(&[add("s1", "root@10.0.0.1"), add("s2", "root@10.0.0.2")]);
+    assert!(is_peer(&a, &server("s2", "root@10.0.0.2"), "m9").unwrap());
+    apply(&[switch("m1", true)]);
+    assert!(!is_peer(&a, &now(), "m1").unwrap());
+    assert_eq!(now().machine.as_deref(), Some("m1"));
+    apply(&[Op::SetServer {
+        server: server("s1", "root@10.0.0.7"),
+    }]);
+    // 说自己是另一台没关的；换成没见过的
+    assert!(!is_peer(&a, &now(), "m9").unwrap());
+    assert!(!is_peer(&a, &now(), "m2").unwrap());
+    assert_eq!(now().machine.as_deref(), Some("m2"));
+    apply(&[switch("m2", false)]);
+    assert!(is_peer(&a, &now(), "m2").unwrap());
+}
+
 /// 对方（被人控制的服务器）列几把编号指到别处的密钥：写一个、删一个、读一个，这台的文件都不动。
 #[test]
 fn 对方给的密钥编号指到别处_不碰外面的文件() {

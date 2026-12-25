@@ -233,18 +233,47 @@ fn key_ok(key: &str) -> bool {
     key.split_once(':').is_some_and(|(_, id)| id_ok(id))
 }
 
+/// 时间戳最多比现在晚这么多（毫秒，一年）。再晚的不收：它把钟顶到头，之后谁也改不动它。
+const AHEAD: u64 = 365 * 24 * 60 * 60 * 1000;
+
 impl Shared {
-    /// 编号不合规矩的都去掉。
-    fn retain_sound(&mut self) {
-        self.hosts.retain(|one| id_ok(&one.id));
-        self.groups.retain(|one| id_ok(&one.id));
-        self.snippets.retain(|one| id_ok(&one.id));
-        self.forwards.retain(|one| id_ok(&one.id));
-        self.keys.retain(|one| id_ok(&one.id));
-        self.gone.retain(|key, _| key_ok(key));
+    /// 编号不合规矩的、时间戳晚过 `limit` 的都去掉。
+    fn retain_sound(&mut self, limit: u64) {
+        let late: BTreeSet<String> = (self.meta.iter())
+            .filter(|(_, meta)| meta.latest().at > limit)
+            .map(|(key, _)| key.clone())
+            .collect();
+        self.meta.retain(|key, _| !late.contains(key));
+        let ok = |kind: &str, id: &str| id_ok(id) && !late.contains(&key(kind, id));
+        self.hosts.retain(|one| ok(HOST, &one.id));
+        self.groups.retain(|one| ok(GROUP, &one.id));
+        self.snippets.retain(|one| ok(SNIPPET, &one.id));
+        self.forwards.retain(|one| ok(FORWARD, &one.id));
+        self.keys.retain(|one| ok(KEY, &one.id));
+        self.gone
+            .retain(|key, gone| key_ok(key) && gone.at.at <= limit);
         self.merged
-            .retain(|key, merged| key_ok(key) && id_ok(&merged.to));
-        self.secrets.retain(|key, _| key_ok(key));
+            .retain(|key, merged| key_ok(key) && id_ok(&merged.to) && merged.at.at <= limit);
+        self.secrets
+            .retain(|key, secret| key_ok(key) && secret.at.at <= limit);
+        self.recent.retain(|_, at| *at <= limit);
+        for tries in self.routes.values_mut() {
+            tries.retain(|_, tried| tried.at <= limit);
+        }
+        self.members.retain(|_, member| {
+            let switched = member.switched.as_ref().map_or(0, |at| at.at);
+            member.at.max(switched) <= limit
+        });
+    }
+
+    /// 本机登录过去的那台给的：它说重新打开了哪台的同步不算数，用户关掉的只能在能登录本机的主机上打开。
+    pub fn keep_off(&mut self, mine: &Store) {
+        for (machine, member) in &mut self.members {
+            let off = (mine.replica.members.get(machine)).is_some_and(|mine| mine.off);
+            if off && !member.off {
+                member.switched = None;
+            }
+        }
     }
 }
 
@@ -654,7 +683,7 @@ fn rename(parts: &mut Shared, kind: &str, from: &str, to: &str) {
 /// `theirs` 里撞了号的记录先改了 id（连同它的密码的键），之后拿它合并密码（[`merge_secrets`]），本机的
 /// 密码照 [`Outcome::renamed`] 改键。
 pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Outcome {
-    theirs.retain_sound();
+    theirs.retain_sound(wall.saturating_add(AHEAD));
     let start = store.clone();
     stamp(&start, store, me, wall);
     let before = store.clone();
@@ -831,9 +860,14 @@ fn latest_seen(theirs: &Shared) -> u64 {
     let gones = theirs.gone.values().map(|gone| gone.at.at);
     let merged = theirs.merged.values().map(|merged| merged.at.at);
     let secrets = theirs.secrets.values().map(|secret| secret.at.at);
-    (metas.chain(gones).chain(merged).chain(secrets))
-        .max()
-        .unwrap_or(0)
+    let switched = (theirs.members.values()).filter_map(|one| Some(one.switched.as_ref()?.at));
+    (metas
+        .chain(gones)
+        .chain(merged)
+        .chain(secrets)
+        .chain(switched))
+    .max()
+    .unwrap_or(0)
 }
 
 /// 顺着 `merged` 找到最后留下的那条（并的链不会绕圈：留下的总是先建的；万一绕了也停）。

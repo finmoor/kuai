@@ -592,6 +592,83 @@ fn 编号不合规矩的_一条都不收() {
     }
 }
 
+/// 时间戳顶到头的一份：不收，之后的改动照常往来。
+#[test]
+fn 时间戳晚得离谱的不收_钟不会顶到头() {
+    const NOW: u64 = 1_800_000_000_000;
+    let mut a = Store::default();
+    let put = |name: &str| Op::PutHost {
+        host: host("h1", name, "root@10.0.0.1"),
+    };
+    local(&mut a, A, NOW, &[put("web")]);
+    for at in [u64::MAX, NOW + AHEAD + 2] {
+        let late = || Stamp { at, by: B.into() };
+        let mut theirs = Shared {
+            hosts: vec![
+                host("h1", "坏的", "root@10.0.0.9"),
+                host("h2", "坏的", "root@10.0.0.9"),
+            ],
+            meta: ["h1", "h2"]
+                .map(|id| (key(HOST, id), Meta::new(late())))
+                .into(),
+            gone: [(
+                key(HOST, "h3"),
+                Gone {
+                    at: late(),
+                    ..Gone::default()
+                },
+            )]
+            .into(),
+            merged: [(
+                key(HOST, "h4"),
+                Merged {
+                    to: "h2".into(),
+                    at: late(),
+                    ..Merged::default()
+                },
+            )]
+            .into(),
+            members: [
+                (
+                    B.to_string(),
+                    Member {
+                        at,
+                        ..Member::default()
+                    },
+                ),
+                (
+                    C.to_string(),
+                    Member {
+                        off: true,
+                        switched: Some(late()),
+                        ..Member::default()
+                    },
+                ),
+            ]
+            .into(),
+            recent: [("h1".to_string(), at)].into(),
+            secrets: [(
+                key(HOST, "h1"),
+                Secret {
+                    value: Some("坏的".into()),
+                    at: late(),
+                    ..Secret::default()
+                },
+            )]
+            .into(),
+            ..Shared::default()
+        };
+        let before = a.clone();
+        merge(&mut a, &mut theirs, A, NOW + 1);
+        assert_eq!(a, before);
+        assert!(theirs.secrets.is_empty());
+    }
+    local(&mut a, A, NOW + 5, &[put("web2")]);
+    let mut b = Store::default();
+    pull(&mut b, B, &mut a, A, NOW + 9);
+    assert_eq!(names(&b), [("h1".to_string(), "web2".to_string())]);
+}
+
 #[test]
 fn 摘要_不管列表的先后() {
     let mut a = Store::default();
