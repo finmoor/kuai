@@ -52,6 +52,8 @@ pub struct Ready {
     pub ctl: Arc<dyn Ctl>,
     /// 主机的 kuaid 握手时报的新功能（[`Hello::capabilities`]）
     pub capabilities: Vec<String>,
+    /// 它是哪台电脑（[`Hello::machine`]）
+    pub machine: String,
 }
 
 pub enum Started {
@@ -191,6 +193,7 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
         stderr,
         ctl,
         capabilities: hello.capabilities,
+        machine: hello.machine,
     }))
 }
 
