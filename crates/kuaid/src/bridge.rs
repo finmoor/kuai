@@ -11,6 +11,7 @@
 //! 之后只是原样搬字节，协议由客户端和常驻进程自己说。
 
 use fr_core::i18n::tr;
+use fr_core::release;
 #[cfg(unix)]
 use fr_core::tf;
 use std::fs::File;
@@ -186,15 +187,7 @@ pub fn boot() -> Result<()> {
 
 /// 常驻进程换不换成我们这一版：版本号比我们旧就换；版本号一样、程序不一样（开发时）也换。
 fn should_replace(theirs: &str, mine: &str) -> bool {
-    let version = |build: &str| -> Vec<u64> {
-        build
-            .split('-')
-            .next()
-            .unwrap_or_default()
-            .split('.')
-            .map(|part| part.parse().unwrap_or(0))
-            .collect()
-    };
+    let version = |build| release::order(release::of_build(build));
     version(theirs) <= version(mine)
 }
 
@@ -568,5 +561,17 @@ mod tests {
         assert!(!should_replace("2.10.0-aaaa", "2.7.0-bbbb"));
         assert!(!should_replace("1.6.0-aaaa", "1.5.0-bbbb"));
         assert!(!should_replace("2.0.0-aaaa", "1.9.9-bbbb"));
+        // 预览版之间照先后，正式版比同号的预览版新
+        assert!(should_replace(
+            "2.25.0-preview.2-aaaa",
+            "2.25.0-preview.10-bbbb"
+        ));
+        assert!(!should_replace(
+            "2.25.0-preview.3-aaaa",
+            "2.25.0-preview.2-bbbb"
+        ));
+        assert!(should_replace("2.25.0-preview.3-aaaa", "2.25.0-bbbb"));
+        assert!(!should_replace("2.25.0-aaaa", "2.25.0-preview.3-bbbb"));
+        assert!(!should_replace("2.25.0-preview.1-aaaa", "2.24.1-bbbb"));
     }
 }

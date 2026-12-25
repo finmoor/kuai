@@ -48,6 +48,7 @@ https://github.com/finmoor/kuai 。
 ----
 有新版本时，标题栏齿轮左侧显示「新版本 x.y.z」，点击可查看更新内容，点击「更新」开始下载，
 下载完成后点击「重启以完成更新」，在原文件夹中替换文件。远程主机上和本机 kuaid 中的终端不受影响。
+「设置 → 关于」中可将更新通道换为「预览版」（提前提供新功能，可能不稳定）。
 文件夹没有写入权限时无法自动更新，请前往 https://github.com/finmoor/kuai/releases 手动下载。
 .deb 安装的会弹出系统的管理员认证，由 apt 安装新的 .deb（需要 pkexec；没有时请下载新的 .deb，
 用 sudo apt install ./kuai_<版本>_amd64.deb 安装）；AppImage 会替换原来的 .AppImage 文件。

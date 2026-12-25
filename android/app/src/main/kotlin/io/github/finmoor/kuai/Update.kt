@@ -17,6 +17,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -29,7 +30,7 @@ import java.security.MessageDigest
  *
  * 版本和电脑版一起发在 GitHub Releases 上，附件 `kuai-android-<版本>.apk`。打开应用时问
  * `releases/latest`（每次启动问一次，之后距上次问成超过 6 小时再问；设置里可以关；调试版不自动问），比自己
- * 新就在首页顶栏显示小牌。连着 WLAN（不计流量的网络）时先在后台下好、校验好（设置里可以关），小牌改成
+ * 新就在首页顶栏显示小牌。设置里选了预览通道的，标成 Pre-release 的预览版（`2.25.0-preview.3`）也算。连着 WLAN（不计流量的网络）时先在后台下好、校验好（设置里可以关），小牌改成
  * 「安装更新」。点「更新」：没有「安装未知应用」权限的先说明、去系统设置里允许，回来接着下；下到缓存目录，
  * 和 GitHub 给附件记的 SHA-256（`digest`）对一遍，交给系统的安装程序：确认、安装，装好了它给「打开」。
  * 不用 PackageInstaller 会话：自己更新自己时装完进程被结束，系统什么也不显示，像闪退。
@@ -101,6 +102,9 @@ class Updater(private val app: Kuai) {
     /** 设置：连着 WLAN 时有新版先在后台下好 */
     private val _wifiDownload = MutableStateFlow(prefs.getBoolean(WIFI_DOWNLOAD, true))
     val wifiDownload: StateFlow<Boolean> = _wifiDownload
+    /** 设置：更新通道，预览版也要 */
+    private val _preview = MutableStateFlow(prefs.getBoolean(PREVIEW, false))
+    val preview: StateFlow<Boolean> = _preview
     /** 要拉起的系统安装程序：由显示着的界面拉起，见 [launched] */
     val confirm = MutableStateFlow<Intent?>(null)
 
@@ -169,6 +173,21 @@ class Updater(private val app: Kuai) {
         if (on) autoDownload()
     }
 
+    /** 换更新通道：照原来的通道找到的不再提，下到一半的不下了，马上照新的问一遍。 */
+    fun setPreview(on: Boolean) {
+        if (_preview.value == on) return
+        prefs.edit().putBoolean(PREVIEW, on).apply()
+        _preview.value = on
+        checking?.cancel()
+        checking = null
+        job?.cancel()
+        job = null
+        downloaded = null
+        _phase.value = Phase.Idle
+        _release.value = null
+        check()
+    }
+
     /** 能装应用（「安装未知应用」允许了 Kuai）。没有的先说明，再 [allowInstalls]。 */
     fun canInstall(): Boolean = app.packageManager.canRequestPackageInstalls()
 
@@ -234,18 +253,30 @@ class Updater(private val app: Kuai) {
         }
     }
 
-    /** 问 `releases/latest`：比这一版新、带着安卓的附件才算，否则是空的。 */
+    /** 这条通道最新的版本，没有比这一版新的是空的。正式版问 `releases/latest`（不含预览版），预览版翻最近的发布。 */
     private fun latest(): Release? {
-        val conn = open("$API/repos/$REPO/releases/latest")
+        if (!_preview.value) return parse(JSONObject(ask("releases/latest")), preview = false)
+        val list = JSONArray(ask("releases?per_page=30"))
+        return (0 until list.length()).mapNotNull { parse(list.getJSONObject(it), preview = true) }
+            .reduceOrNull { best, one -> if (newer(one.version, best.version)) one else best }
+    }
+
+    private fun ask(path: String): String {
+        val conn = open("$API/repos/$REPO/$path")
         conn.setRequestProperty("Accept", "application/vnd.github+json")
-        val json = try {
+        try {
             if (conn.responseCode != HttpURLConnection.HTTP_OK) throw IOException("HTTP ${conn.responseCode}")
-            JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            return conn.inputStream.bufferedReader().use { it.readText() }
         } finally {
             conn.disconnect()
         }
-        if (json.optBoolean("draft") || json.optBoolean("prerelease")) return null
+    }
+
+    /** 比这一版新、带着安卓的附件才算，否则是空的。 */
+    private fun parse(json: JSONObject, preview: Boolean): Release? {
         val version = json.getString("tag_name").removePrefix("v")
+        if (json.optBoolean("draft")) return null
+        if (!preview && (json.optBoolean("prerelease") || '-' in version)) return null
         if (!newer(version, current)) return null
         val assets = json.getJSONArray("assets")
         val name = "kuai-android-$version.apk"
@@ -362,6 +393,7 @@ class Updater(private val app: Kuai) {
         private const val SKIPPED = "skipped"
         private const val AUTO_CHECK = "auto_check"
         private const val WIFI_DOWNLOAD = "wifi_download"
+        private const val PREVIEW = "preview"
         private const val CHECK_EVERY = 6 * 3600_000L
         /** 没问成的，过这么久回到前台再问 */
         private const val RETRY_AFTER = 10 * 60_000L
@@ -371,15 +403,20 @@ class Updater(private val app: Kuai) {
         /** 源代码 */
         const val SOURCE = "https://github.com/$REPO"
 
-        /** `a.b.c` 按数字比，[a] 比 [b] 新。 */
+        /** [a] 比 [b] 新：按数字比，预览版（`2.25.0-preview.3`）排在同号的正式版前面。 */
         fun newer(a: String, b: String): Boolean {
-            val x = a.split(".").map { it.toIntOrNull() ?: 0 }
-            val y = b.split(".").map { it.toIntOrNull() ?: 0 }
-            for (i in 0 until maxOf(x.size, y.size)) {
-                val d = x.getOrElse(i) { 0 } - y.getOrElse(i) { 0 }
-                if (d != 0) return d > 0
+            val pairs = order(a).zip(order(b))
+            val (x, y) = pairs.firstOrNull { (x, y) -> x != y } ?: return false
+            return x > y
+        }
+
+        private fun order(version: String): List<Int> {
+            val number = version.substringBefore('-').split(".").map { it.toIntOrNull() ?: 0 }
+            val preview = when ('-' in version) {
+                true -> version.substringAfterLast('.').toIntOrNull() ?: 0
+                false -> Int.MAX_VALUE
             }
-            return false
+            return List(3) { number.getOrElse(it) { 0 } } + preview
         }
 
         /** 发布说明（Markdown）里最外层的要点：`- `、`* ` 开头的行，去掉加粗、代码、链接的记号。 */

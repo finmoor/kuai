@@ -11,7 +11,7 @@ use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::palette::PALETTES;
 use fr_ui::settings::{
-    AUTO_FETCH_CHOICES, RightClick, TerminalCursor, TerminalSettings, ThemeChoice,
+    AUTO_FETCH_CHOICES, RightClick, TerminalCursor, TerminalSettings, ThemeChoice, UpdateChannel,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
@@ -1118,7 +1118,36 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(tr("启动时及每 6 小时检查。"))
+            .description(tr("启动时及每 2 小时检查。"))
+        };
+        let channel = {
+            let (get, set) = (self.app.clone(), self.app.clone());
+            let updater = self.updater.clone();
+            SettingItem::new(
+                tr("更新通道"),
+                SettingField::dropdown(
+                    UpdateChannel::ALL
+                        .iter()
+                        .map(|one| (one.key().into(), one.label().into()))
+                        .collect(),
+                    move |cx| get.read(cx).settings.update_channel.key().into(),
+                    move |value: SharedString, cx| {
+                        let picked = (UpdateChannel::ALL.into_iter())
+                            .find(|one| one.key() == value.as_ref())
+                            .unwrap_or_default();
+                        if set.read(cx).settings.update_channel == picked {
+                            return;
+                        }
+                        set.update(cx, |app, cx| {
+                            app.update_settings(cx, |s| s.update_channel = picked)
+                        });
+                        updater.update(cx, |updater, cx| updater.channel_changed(cx));
+                    },
+                ),
+            )
+            .description(tr(
+                "预览版提前提供新功能，可能不稳定。换回正式版不会降级，下一个正式版发布后更新。",
+            ))
         };
         let source = SettingItem::new(
             tr("源代码"),
@@ -1240,6 +1269,7 @@ impl SettingsPage {
                     .title("Kuai")
                     .item(version)
                     .item(check_updates)
+                    .item(channel)
                     .item(changelog)
                     .item(issues)
                     .item(source)

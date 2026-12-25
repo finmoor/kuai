@@ -698,18 +698,33 @@ private fun SecuritySection(app: Kuai) {
 private fun lockAfterName(minutes: Int): String =
     if (minutes == 0) stringResource(R.string.lock_now) else stringResource(R.string.lock_after_minutes, minutes)
 
-/** 设置 → 更新：检查更新（写状态，有新版本时点击看更新说明）、自动检查、连接 WLAN 时自动下载。 */
+/** 设置 → 更新：检查更新（写状态，有新版本时点击看更新说明）、更新通道、自动检查、连接 WLAN 时自动下载。 */
 @Composable
 private fun UpdateSection(updater: Updater, onUpdate: () -> Unit) {
     val auto by updater.autoCheck.collectAsState()
     val wifi by updater.wifiDownload.collectAsState()
+    val preview by updater.preview.collectAsState()
+    var picking by remember { mutableStateOf(false) }
+    val name = @Composable { on: Boolean -> stringResource(if (on) R.string.channel_preview else R.string.channel_stable) }
     SectionLabel(stringResource(R.string.update_section))
     Group {
         UpdateCheckRow(updater, onUpdate)
         RowLine()
+        ValueRow(stringResource(R.string.update_channel), name(preview)) { picking = true }
+        RowLine()
         SwitchRow(stringResource(R.string.update_auto_check), auto, sub = stringResource(R.string.update_auto_check_sub)) { updater.setAutoCheck(it) }
         RowLine()
         SwitchRow(stringResource(R.string.update_wifi_download), wifi) { updater.setWifiDownload(it) }
+    }
+    if (picking) {
+        PickSheet(stringResource(R.string.update_channel), onDismiss = { picking = false }) {
+            listOf(false to R.string.channel_stable_sub, true to R.string.channel_preview_sub).forEach { (one, sub) ->
+                PickLine(name(one), on = preview == one, sub = stringResource(sub), subLines = 2) {
+                    picking = false
+                    updater.setPreview(one)
+                }
+            }
+        }
     }
 }
 
