@@ -177,6 +177,9 @@ pub struct LocateAsk {
     /// 终端现在的标题
     #[serde(default)]
     pub title: String,
+    /// kuaid 自己照进程认出来的会话号，有就照它。只有插件认不准的程序带着（`agy`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1722,6 +1725,21 @@ pub struct RecInfo {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// 排着队、还没交给模型的话，先排的在前。记录里看得出来的才写，没有在排的写空的；不写是看不出来
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<Vec<RecQueued>>,
+}
+
+/// 排着队的一句话。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecQueued {
+    pub id: String,
+    /// 什么时候排上的（Unix 毫秒）。程序启动以前排的不算：上次没说完就退出了
+    pub at: u64,
+    pub text: String,
+    /// 附了几张图
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub images: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1787,6 +1805,10 @@ pub struct Line {
     /// 行尾这么多个字是淡色的（占位提示、灰字建议）
     #[serde(default, skip_serializing_if = "is_zero")]
     pub faint: usize,
+    /// 头一个看得见的字是什么样子：转义序列（SGR）里的参数（`1;38;2;40;184;148`），没有特别样子的是空的。清单里写了
+    /// `colors = true` 才带
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub style: String,
     /// 这一行最后一次变是在第几版
     #[serde(default)]
     pub at: u64,
@@ -1858,6 +1880,9 @@ pub struct View {
     pub screen: ScreenKind,
     #[serde(default)]
     pub busy: Tri,
+    /// 在工作的只剩派出去的子任务，程序自己停在输入框上：按打断的键停不了它们
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub only_subtasks: bool,
     /// 现在发话程序收不收
     #[serde(default)]
     pub can_send: bool,
@@ -1964,6 +1989,9 @@ pub struct Draft {
     /// `folded` 时摘要上写的行数
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<u64>,
+    /// `folded` 时摘要上写的字数，框里另外还有字的加上
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chars: Option<u64>,
     /// 框里附着几张图（程序把贴进去的图片路径换成的记号；记号不算进 `text`）
     #[serde(default, skip_serializing_if = "is_zero")]
     pub images: usize,
@@ -2075,11 +2103,15 @@ pub struct AskChoice {
 
 // ---------- 插件自己做的动作 ----------
 
-/// `act.send`：把这句话交给程序。附的图片已经存成主机上的文件，路径接在话后面。
+/// `act.send`：把这句话交给程序。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActSend {
     pub at: At,
+    /// 只附了图的是空的
     pub text: String,
+    /// 附的图片：已经存在主机上，这里是各张的完整路径
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 /// `act.interrupt`：停下正在干的这一轮。

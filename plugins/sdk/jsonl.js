@@ -148,10 +148,12 @@ function same(a, b) {
 }
 
 /**
- * 一份记录文件。`reader(items)` 造一个从头读的：
+ * 一份记录文件。`reader(items, file)` 造一个从头读的，`file` 是这份文件（旁边还有别的要读时用）：
  *
  * - `add(entry)`：收一条，往 `items` 里放。接不上（不是跟着上一条写的）回 `false`，会从头再读一遍。
  * - `pick(entries)`：从头读时先问它哪几条算数、照什么先后，不写就是全部。
+ * - `end(stopped)`：每次读到末尾叫它，不写就是没有。先留着、要看后面怎么写的（出了错，程序可能自己再试），在这里定：
+ *   `stopped` 是程序停着，不会接着写了。
  */
 class Book {
   constructor(file, reader) {
@@ -163,21 +165,22 @@ class Book {
     this.items = new Items(0);
     this.infoChanged = 0;
     this.stamp = "";
+    this.stopped = false;
     this.missing = false;
     this.reading = null;
     this.reader = null;
     this.at = 0;
   }
 
-  /** 文件变了就接着读。同时来的几次一起等。 */
-  refresh() {
-    this.reading ??= this.read().finally(() => {
+  /** 文件变了就接着读。同时来的几次一起等。`stopped`：见 `end`。 */
+  refresh(stopped) {
+    this.reading ??= this.read(stopped).finally(() => {
       this.reading = null;
     });
     return this.reading;
   }
 
-  async read() {
+  async read(stopped) {
     let handle;
     try {
       handle = await fs.promises.open(this.file, "r");
@@ -191,19 +194,19 @@ class Book {
       this.missing = false;
       const { ino, size, mtimeMs } = await handle.stat();
       const stamp = `${ino}:${size}:${mtimeMs}`;
-      if (stamp === this.stamp) return;
+      if (stamp === this.stamp && (this.stopped || !stopped)) return;
       this.epoch += 1;
       const info = JSON.stringify(this.items.info);
-      if (!(await this.more(handle, ino, size))) await this.again(handle);
+      if (!(await this.more(handle, ino, size, stopped))) await this.again(handle, stopped);
       if (JSON.stringify(this.items.info) !== info) this.infoChanged = this.epoch;
-      [this.stamp, this.ino] = [stamp, ino];
+      [this.stamp, this.ino, this.stopped] = [stamp, ino, stopped];
     } finally {
       await handle.close();
     }
   }
 
   /** 接着上次的往下读。接不上回假。 */
-  async more(handle, ino, size) {
+  async more(handle, ino, size, stopped) {
     if (!this.reader || ino !== this.ino || size < this.at) return false;
     const seam = Buffer.alloc(this.seam.length);
     await handle.read(seam, 0, seam.length, this.at - seam.length);
@@ -219,13 +222,14 @@ class Book {
       }
       [this.at, this.seam] = [at, seam];
     }
+    reader.end?.(stopped);
     this.reader = reader;
     return true;
   }
 
-  async again(handle) {
+  async again(handle, stopped) {
     const items = new Items(this.epoch);
-    const reader = this.make(items);
+    const reader = this.make(items, this.file);
     const all = [];
     let [end, last] = [0, Buffer.alloc(0)];
     for await (const { lines, at, seam } of batches(handle, 0)) {
@@ -238,6 +242,7 @@ class Book {
       [end, last] = [at, seam];
     }
     if (reader.pick) for (const entry of reader.pick(all)) reader.add(entry);
+    reader.end?.(stopped);
     if (!items.follow(this.items)) this.generation += 1;
     [this.items, this.reader, this.at, this.seam] = [items, reader, end, last];
   }
@@ -309,8 +314,11 @@ class Books {
     this.books = new Map();
   }
 
-  /** 答一次 `records.read`。`file` 空着是没有这个文件：运行中的还没说第一句话，没在跑的是记录没了。 */
-  async read(file, ask) {
+  /**
+   * 答一次 `records.read`。`file` 空着是没有这个文件：运行中的还没说第一句话，没在跑的是记录没了。`stopped`：程序停着，
+   * 不会接着写了；不写的，没在跑的算停着。
+   */
+  async read(file, ask, stopped = !ask.at) {
     if (!file) return { state: ask.at ? "ok" : "gone", gen: `${BOOT}-0`, items: [], tail: "0:0", head: "0", info: { turn: 0 } };
     const book = this.books.get(file) ?? new Book(file, this.reader);
     // 最近用过的排在后面，多了的从前面去掉
@@ -319,7 +327,7 @@ class Books {
     if (this.books.size > KEPT) this.books.delete(this.books.keys().next().value);
     // 先盯上再读：读的时候又写了的也收得到
     const watched = Boolean(ask.at) && watch(ask.at, file);
-    await book.refresh();
+    await book.refresh(stopped);
     const answer = book.answer(ask);
     return watched ? { ...answer, watched } : answer;
   }
@@ -393,7 +401,7 @@ async function search(ask, files, reader, about) {
     if (raw && !(await holds(one.file, raw))) continue;
     const book = new Book(one.file, reader);
     try {
-      await book.refresh();
+      await book.refresh(true);
     } catch (err) {
       // 一份读不了的不耽误别的
       console.error(`无法搜索 ${one.file}：${err.stack}`);

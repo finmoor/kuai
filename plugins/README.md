@@ -10,7 +10,7 @@
 
 | | 文档 | 外挂插件 |
 |---|---|---|
-| 让 Kuai 认得一家 AI 程序 | [AI 程序](docs/program.md) | [`pi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/pi-agent)、[`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent) |
+| 让 Kuai 认得一家 AI 程序 | [AI 程序](docs/program.md) | [`pi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/pi-agent)、[`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)、[`antigravity-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/antigravity-agent) |
 | 启动、恢复、认会话，读和搜索对话的记录，问一句答一句 | [会话](docs/session.md) | 同上 |
 | 认画面，在对话里发话、打断、回答、换模型 | [画面和操作](docs/screen.md) | 同上 |
 | 额度用了多少 | [额度](docs/quota.md) | [`opencode-budget`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/opencode-budget)：OpenCode 本月花费占预算的百分之几 |
