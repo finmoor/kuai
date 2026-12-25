@@ -12,6 +12,7 @@
 //!   输入的字。
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,6 +20,7 @@ use fr_core::i18n::tr;
 use fr_core::protocol::{HookState, SleepReason};
 use fr_core::task::{Launch, PromptVia};
 use fr_core::tf;
+use fr_plugin::proto::Ref;
 
 use agent_claude::launch::{native_mode, unified_mode};
 use fr_core::program::Program;
@@ -512,8 +514,8 @@ fn plan_for(
     })
 }
 
-/// 别家恢复的命令带上权限模式 `mode`。程序没有对应参数的（多半是「每次询问」）去掉命令里原来写的，恢复后再换
-/// （[`same_mode`]）。
+/// 别家恢复的命令 `command` 带上权限模式 `mode`：照程序表里的参数，没有对应的去掉命令里原来写的。插件在的恢复时重拼
+/// 一遍（[`by_plugin`]）。
 fn start_as(program: Program, command: &str, mode: Option<&str>) -> String {
     use fr_core::task::{Confirm, with_confirm, without_confirm};
     let Some(mode) = mode else {
@@ -523,6 +525,40 @@ fn start_as(program: Program, command: &str, mode: Option<&str>) -> String {
         Some(confirm) => with_confirm(program, command, confirm),
         None => without_confirm(program, command),
     }
+}
+
+/// 恢复的命令请插件照「继续对话」拼，带上休眠前的权限模式：有的写法只有它知道（Antigravity 的「每次询问」没有参数，要
+/// 另给一份设置；不给的过几秒自己变成「自动」）。拼不了的（Claude Code 见 [`with_mode`]）是 None，照存下的。
+fn by_plugin(shared: &Shared, dormant: &Session, plan: &Plan) -> Option<String> {
+    let program = Program::by_bin(&plan.program).filter(|program| *program != Program::CLAUDE)?;
+    let native = &shared.native;
+    if plan.mode.is_empty() || !native.turns_mode(program) {
+        return None;
+    }
+    let base = fr_core::preset::without_resume(program, &plan.command);
+    let base = fr_core::task::without_confirm(program, base.trim());
+    let options = BTreeMap::from([("mode".to_string(), plan.mode.as_str().into())]);
+    let conversation = Ref {
+        program: program.id.to_string(),
+        conversation: plan.resume.clone(),
+        ..Ref::default()
+    };
+    let cwd = plan.cwd.as_deref().unwrap_or(&dormant.cwd);
+    let made = (native.plan(program.id, &base, cwd, options.clone(), Some(conversation)))
+        .inspect_err(|err| {
+            crate::daemon::log(&format!(
+                "终端 {} 的插件拼不了恢复的命令：{err:#}",
+                dormant.id
+            ));
+        })
+        .ok()
+        .filter(|made| crate::native::runners::unmet(made, &options, true).is_none())?;
+    let shell = shared
+        .terms
+        .names()
+        .shell(&dormant.id, dormant.created_at());
+    let args = (crate::tasks::shell_kind(&shell).args_line(made.argv.get(1..)?)).ok()?;
+    Some(format!("{base} {args}"))
 }
 
 /// Claude Code 恢复的命令 `command` 带上休眠前的权限模式 `mode`：只认输入框下面状态行上写的（见
@@ -572,7 +608,7 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
     let Some(asleep) = dormant.asleep() else {
         return;
     };
-    let plan = asleep.plan.clone();
+    let mut plan = asleep.plan.clone();
     let boxed = match box_again(shared, dormant, &plan) {
         Ok(boxed) => boxed,
         Err(err) => {
@@ -582,6 +618,11 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
             return;
         }
     };
+    if boxed.is_none()
+        && let Some(command) = by_plugin(shared, dormant, &plan)
+    {
+        plan.command = command;
+    }
     let mut env: Vec<(String, String)> =
         (boxed.iter().flat_map(|boxed| boxed.env.iter().cloned())).collect();
     // 终端里的 ssh 用连接转发过来的 ssh-agent（Linux 上常驻进程给它的固定地址，见 `term_env`）
@@ -658,32 +699,26 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
     }
 }
 
-/// 恢复好了：权限模式还不是休眠前那种的换回去（没有对应的参数、包装脚本里写着跳过确认）。比休眠前宽松、换不回去的是
-/// 假；换不到更宽松的照现在的。
+/// 恢复好了：比休眠前宽松的（包装脚本里写着跳过确认）换回去，换不回去是假。更严的不管：命令里写着休眠前那种，
+/// Antigravity 要过几秒才变成「自动」，这时替它按键反倒停在别的上。
 fn same_mode(shared: &Shared, woke: &Session, plan: &Plan) -> bool {
     let (native, want) = (&shared.native, plan.mode.as_str());
     let turns = Program::by_bin(&plan.program).is_some_and(|program| native.turns_mode(program));
     if want.is_empty() || !turns {
         return true;
     }
-    let mut eye = deliver::eye(native, Some(&plan.program));
-    if native.too_loose(woke, eye.as_mut(), want) {
+    let loose = native.too_loose(
+        woke,
+        deliver::eye(native, Some(&plan.program)).as_mut(),
+        want,
+    );
+    if loose {
         crate::daemon::log(&format!(
             "终端 {} 恢复后的权限比休眠前宽松（{want}），输入的字没有按回车",
             woke.id
         ));
-        return false;
     }
-    let now = eye.and_then(|mut eye| eye.mode(woke));
-    if now.is_some_and(|now| fr_core::agent::looser(want, &now))
-        && let Err(err) = native.turn_mode(woke, want)
-    {
-        crate::daemon::log(&format!(
-            "终端 {} 恢复后没能换回「{want}」：{err:#}",
-            woke.id
-        ));
-    }
-    true
+    !loose
 }
 
 /// 换上去时程序还没就绪（要登录、在问什么、还在干活）：等人答完、它停在输入框上，好把休眠时输入的字交给它。返回按不按

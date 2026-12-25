@@ -33,9 +33,16 @@ const model = () => `gemini-4-neon-${effort}`;
 const say = (more) => put({ type: "PLANNER_RESPONSE", response_id: "r", model: model(), input_tokens: 1000, ...more });
 const result = (text) => put({ type: "GENERIC", content: `Created At: ${new Date().toISOString()}\nCompleted At: ${new Date().toISOString()}\n${text}` });
 
-let effort = value("--effort") || "low", mode = args.includes("--dangerously-skip-permissions") ? "auto" : value("--mode") || "";
-// 和真的一样：「自动」要起来一阵才放进轮换里
-const born = Date.now(), modes = () => ["plan", "", "accept-edits", ...(mode === "auto" || Date.now() - born > 3000 ? ["auto"] : [])];
+let effort = value("--effort") || "low", mode = args.includes("--dangerously-skip-permissions") ? "auto" : value("--mode");
+// 和真的一样：没另给设置的默认是「自动」。它要起来一阵才能用，这以前写着每次询问，没人按过轮换的键就自己变过去
+let ready = false, waits = mode === "auto" || (!mode && !args.includes("--settings"));
+if (waits) mode = "";
+setTimeout(() => {
+  ready = true;
+  if (waits) mode = "auto";
+  draw();
+}, LATE);
+const modes = () => ["plan", "", "accept-edits", ...(ready ? ["auto"] : [])];
 let draft = "", pasting = false, state = "idle", shown = [];
 const submit = (text) => {
   draft = "";
@@ -57,7 +64,10 @@ const answer = (text) => {
 };
 const press = (key) => {
   if (key === "\x03") process.exit(0);
-  if (key === "\x1b[Z") return void (mode = modes()[(modes().indexOf(mode) + 1) % modes().length]);
+  if (key === "\x1b[Z") {
+    waits = false;
+    return void (mode = modes()[(modes().indexOf(mode) + 1) % modes().length]);
+  }
   if (/^\x1b\[20[01]~$/.test(key)) return void (pasting = key === "\x1b[200~");
   if (pasting) return void (draft += key.replace("\r", "\n"));
   if (state === "ask") {
@@ -106,6 +116,9 @@ process.stdin.on("data", (data) => {
 });
 "#;
 
+/// 替身的「自动」起来这么久才能用。
+const LATE: Duration = Duration::from_millis(2500);
+
 struct Desk {
     home: Home,
     command: String,
@@ -116,6 +129,7 @@ impl Desk {
     fn new() -> Option<Desk> {
         let mut home = Home::shipped()?;
         let script = AGY.replace("CONVERSATION", CONVERSATION);
+        let script = script.replace("LATE", &LATE.as_millis().to_string());
         let command = fake_program(&mut home, "agy", &script);
         let code = home.dir.join("code");
         std::fs::create_dir_all(&code).unwrap();
@@ -190,7 +204,14 @@ fn 随_kuai_提供的_agy_说话_批准_打断_出错() {
     let events = Events::new(home, &term);
     desk.send(&term, "跑一下");
     let ask = events.asked();
-    assert_eq!(ask["what"]["command"], "echo built", "{ask}");
+    // 记录里已经有这次调用的只写是哪一条，还没有的照屏幕写一份
+    let about = match ask["item"].as_str() {
+        Some(id) => (desk.items(&term).into_iter())
+            .find(|item| item["id"] == id)
+            .unwrap(),
+        None => ask["what"].clone(),
+    };
+    assert_eq!(about["command"], "echo built", "{ask}");
     let choice = &ask["choices"][0];
     assert_eq!(choice["kind"], "allow", "{ask}");
     let answer = json!({ "id": term, "ask": ask["id"], "choice": choice["id"] });
@@ -229,8 +250,10 @@ fn 随_kuai_提供的_agy_休眠_归档_列表_搜索_接着说() {
     let Some(desk) = Desk::new() else { return };
     let home = &desk.home;
     let term = desk.open("一", json!({}));
+    let mode = |want: &str| Events::new(home, &term).info("mode", want);
     desk.send(&term, "记住这句");
     desk.said(&term, "收到：记住这句");
+    mode("auto");
     home.kuai(&["session", "sleep", &term]);
     // 程序不在了，照记录看
     let kept = |term: &str| {
@@ -240,17 +263,30 @@ fn 随_kuai_提供的_agy_休眠_归档_列表_搜索_接着说() {
     assert!(kept(&term).contains("收到：记住这句"));
     home.kuai(&["session", "wake", &term]);
     home.talking(&term, "idle");
-    let mode = |want: &str| Events::new(home, &term).info("mode", want);
-    mode("supervised");
-    // 休眠前换过的，恢复后还是它。「每次询问」没有对应的参数，起来以后再换
-    for want in ["plan", "edits", "auto", "supervised"] {
+    mode("auto");
+    let pick = |want: &str| {
         home.api("chat.set", json!({ "id": term, "mode": want }));
         mode(want);
+    };
+    let nap = || {
         home.kuai(&["session", "sleep", &term]);
         home.kuai(&["session", "wake", &term]);
         home.talking(&term, "idle");
+    };
+    // 休眠前换过的，恢复后还是它，过一阵也不自己变。「自动」还不能用时换到它的，等得到
+    for want in ["plan", "edits", "auto", "supervised"] {
+        pick(want);
+        nap();
+        std::thread::sleep(LATE);
         mode(want);
     }
+    pick("auto");
+    // 刚恢复就换了别的：不被休眠前那种盖回去
+    nap();
+    pick("plan");
+    std::thread::sleep(LATE);
+    mode("plan");
+    pick("supervised");
     desk.send(&term, "醒了");
     desk.said(&term, "收到：醒了");
     desk.said(&term, "收到：记住这句");

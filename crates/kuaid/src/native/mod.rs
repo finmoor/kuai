@@ -1079,11 +1079,6 @@ impl Native {
         }
     }
 
-    /// 权限模式换成 `mode`（刚恢复好的会话：等对话连上）。
-    pub fn turn_mode(&self, session: &Session, mode: &str) -> Result<()> {
-        self.linked(session)?.set_mode(mode)
-    }
-
     /// 程序刚能收字，等它的对话连上，最多 [`LINK_WAIT`]。
     fn linked(&self, session: &Session) -> Result<Arc<Talk>> {
         let since = Instant::now();

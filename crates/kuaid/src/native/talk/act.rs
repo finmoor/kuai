@@ -1579,9 +1579,13 @@ impl Talk {
         Err(close(anyhow!(tr("未找到该选项"))))
     }
 
-    /// `chat.set` 的权限模式。程序给了轮换的键的：按到状态行上是 `mode` 为止，转了一圈没有的不再按；
-    /// 开面板选的照 [`Self::set_option`]。
+    /// `chat.set` 的权限模式。
     pub fn set_mode(&self, mode: &str) -> Result<()> {
+        let mine = {
+            let mut core = self.core();
+            core.mode_asks += 1;
+            core.mode_asks
+        };
         while let Err(err) = self.turn_mode(mode) {
             // 刚起来时可能还没放进轮换里（Antigravity 的「自动」要等五秒左右）
             let fresh = now_ms().saturating_sub(self.started) < FRESH.as_millis() as u64;
@@ -1589,6 +1593,10 @@ impl Talk {
                 return Err(err);
             }
             std::thread::sleep(Duration::from_secs(1));
+            // 等的时候又选了别的：照后选的
+            if self.core().mode_asks != mine {
+                return Ok(());
+            }
         }
         // 人自己选了：启动时选的不用再看
         if let Some(session) = self.session() {
@@ -1597,6 +1605,8 @@ impl Talk {
         Ok(())
     }
 
+    /// 换成 `mode`。程序给了轮换的键的：按到状态行上是它为止，转了一圈没有的不再按；开面板选的照
+    /// [`Self::set_option`]。
     fn turn_mode(&self, mode: &str) -> Result<()> {
         if self.by_plugin("option:mode") {
             return self.set_option("mode", mode);
@@ -1638,7 +1648,7 @@ impl Talk {
         }
         let barred = want == PLAN && (now == FULL || self.core().loose);
         if !barred {
-            match self.set_mode(want) {
+            match self.turn_mode(want) {
                 Ok(()) => return Ok(None),
                 Err(err) if crate::native::not_ready(&err) => return Err(err),
                 Err(err) => crate::daemon::log(&format!(

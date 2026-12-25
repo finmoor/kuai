@@ -643,6 +643,8 @@ struct Core {
     /// 上面三样里有启动时选的、还没和记录对过：头一次读到记录时，把「换的时候记录里写的」记成那时的
     /// （恢复的对话，记录里是上一轮的）
     picked_at_launch: bool,
+    /// 换过几次权限模式：等着换上去时又选了别的，照后选的
+    mode_asks: u64,
     /// kuaid 正在替人换选项（开着程序的面板）
     driving: bool,
     /// 替人换选项时程序再问了一句，还没答：换的哪个选项、换成什么
@@ -969,6 +971,7 @@ impl Talk {
                 picked_model: None,
                 picked_effort: None,
                 picked_mode: None,
+                mode_asks: 0,
                 picked_at_launch: false,
                 driving: false,
                 pending: None,
