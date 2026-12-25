@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fr_core::form::Values;
 use fr_core::i18n::tr;
-use fr_core::ledger::{self, Class, Fields, HIDDEN, Item, Kind, Ledger, Secret, Step, VALUE};
+use fr_core::ledger::{
+    self, Aside, Class, Fields, HIDDEN, Item, Kind, Ledger, Secret, Step, VALUE,
+};
 use fr_core::preset::{self, Preset};
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::store::{self, Op, Store};
@@ -27,8 +29,8 @@ pub struct Home {
     pub items: Vec<Item>,
     /// 用到的密码，按 [`Secret::digest`]
     pub secrets: BTreeMap<String, Secret>,
-    /// 现在不能给别处用的几条（[`Ledger::apart`]）
-    pub apart: BTreeSet<String>,
+    /// 记账时单独对待的
+    pub aside: Aside,
     /// 和别的东西存在一个文件里、坏了会拿以前的一份顶上的
     pub mark: Option<Mark>,
 }
@@ -60,6 +62,27 @@ pub fn unseen(fields: &mut Fields, used: Option<&Fields>) {
         let name = format!("{HIDDEN}{name}");
         fields.entry(name).or_insert_with(|| digest.into());
     }
+}
+
+/// 存的时候填了 `set` 这几格密码（以前存的没记，照 `used`），现在只找得到 `hidden`：少了的是丢了，不是用户清掉的。
+pub fn short(
+    set: Option<&BTreeSet<String>>,
+    hidden: &BTreeMap<String, Secret>,
+    used: Option<&Fields>,
+) -> bool {
+    let gone = |cell: &str| !hidden.contains_key(cell);
+    match (set, used) {
+        (_, None) => false,
+        (Some(set), _) => set.iter().any(|cell| gone(cell)),
+        (None, Some(used)) => ledger::hidden(used).any(|(cell, _)| gone(cell)),
+    }
+}
+
+/// 字段里的密码填了哪几格。
+pub fn cells(fields: &Fields) -> BTreeSet<String> {
+    (ledger::hidden(fields))
+        .map(|(cell, _)| cell.to_string())
+        .collect()
 }
 
 /// 字段里填的值，密码不在里面。
@@ -122,13 +145,13 @@ impl From<anyhow::Error> for Held {
 /// `class` 类现在在用的。读不出来的报错，不能当成没有。`ledger` 是上次记的账：现在读不全的照它报。
 pub fn read(shared: &Shared, class: Class, ledger: &Ledger) -> Result<Home, String> {
     let native = &shared.native;
+    let machine = shared.workspaces.machine();
+    // 丢了的有没有别处可补。不看哪几类开着：关着的时候丢的，再打开时也补得回来
+    let others = || shared.workspaces.get().replica.others(machine);
     match class {
         Class::Presets => presets(shared),
-        Class::Notify => {
-            let machine = shared.workspaces.machine();
-            (native.notices()).read(native.plugins(), machine, ledger)
-        }
-        Class::Forges => native.plugins().read_forges(ledger),
+        Class::Notify => (native.notices()).read(native.plugins(), machine, ledger, others()),
+        Class::Forges => native.plugins().read_forges(ledger, others()),
         Class::Plugins => native.plugins().read_plugins(ledger),
         Class::Ssh => Err(String::new()),
     }

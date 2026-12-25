@@ -47,6 +47,7 @@ pub fn rows(store: &Store, status: &Status, class: Class) -> Vec<SyncRow> {
     };
     let here = status.digests.get(class.id());
     let mut rows: Vec<SyncRow> = (replica.members.iter())
+        .filter(|(machine, member)| **machine == status.me || !member.is_gone())
         .map(|(machine, member)| SyncRow {
             machine: machine.clone(),
             name: (listed(store, machine).unwrap_or(&member.name)).to_string(),
@@ -215,7 +216,12 @@ pub fn told(store: &Store, status: &Status, item: &Item, when: impl Fn(u64) -> S
                 let value = fields.and_then(|fields| fields.get(name)?.as_str());
                 value.unwrap_or_default().to_string()
             };
-            let (host, time) = (host_name(store, status, &item.at.by), when(item.at.at));
+            let host = host_name(store, status, &item.at.by);
+            let host = match item.unsure {
+                true => tf!("{host}（未核实）", host),
+                false => host,
+            };
+            let time = when(item.at.at);
             let (command, version) = (text(agreed, "command"), text(agreed, "version"));
             let other = |name: &str| text(used, name) != text(agreed, name);
             match (kind, used, agreed) {

@@ -198,8 +198,13 @@ pub enum SyncCmd {
         #[arg(long, value_name = trc("参数名", "设备码"), help = tr("此主机未直接连接过的主机须填写，在那台主机上运行 kuai sync status 查看"))]
         code: Option<String>,
     },
-    #[command(about = tr("不再直接采用某台主机的更改"))]
+    #[command(about = tr("不直接采用某台主机的更改，能登录此主机的也需逐项确认"))]
     Untrust {
+        #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识"))]
+        host: String,
+    },
+    #[command(about = tr("从同步中移除不再使用的主机"))]
+    Forget {
         #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识"))]
         host: String,
     },

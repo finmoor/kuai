@@ -7,7 +7,7 @@ use fr_core::i18n::{tr, trc};
 use fr_core::ledger::Class;
 use fr_core::protocol::method as m;
 use fr_core::store::{Op, Store};
-use fr_core::sync::{Item, Pick, State, Status, Trust};
+use fr_core::sync::{Forget, Item, Pick, State, Status, Trust};
 use fr_core::sync_view::{self, SyncRow};
 use fr_core::tf;
 use serde_json::{Value, json};
@@ -31,6 +31,7 @@ pub fn run(ctx: &Ctx, cmd: SyncCmd) -> Result<()> {
         SyncCmd::Retry { items } => decide(&mut client, m::SYNC_RETRY, items, false),
         SyncCmd::Trust { host, code } => trust(&mut client, &host, true, code),
         SyncCmd::Untrust { host } => trust(&mut client, &host, false, None),
+        SyncCmd::Forget { host } => forget(&mut client, &host),
     }
 }
 
@@ -71,7 +72,7 @@ fn status(ctx: &Ctx, client: &mut Client, now: bool) -> Result<()> {
                     "me": host.me,
                     "at": (host.at > 0).then(|| out::rfc3339(host.at / 1000)),
                     "outdated": host.old,
-                    "trusted": status.trusted.contains(&host.machine),
+                    "trusted": status.trusts(&host.machine),
                     "classes": classes,
                 })
             })
@@ -275,8 +276,15 @@ fn trust(client: &mut Client, host: &str, on: bool, code: Option<String>) -> Res
     let ask = Trust {
         machine: find(&store, &status, host)?,
         on,
-        code: code.unwrap_or_default().trim().to_uppercase(),
+        code: code.unwrap_or_default(),
     };
     client.call(m::SYNC_TRUST, serde_json::to_value(ask)?)?;
+    Ok(())
+}
+
+fn forget(client: &mut Client, host: &str) -> Result<()> {
+    let (store, status) = read(client, false)?;
+    let machine = find(&store, &status, host)?;
+    client.call(m::SYNC_FORGET, serde_json::to_value(Forget { machine })?)?;
     Ok(())
 }

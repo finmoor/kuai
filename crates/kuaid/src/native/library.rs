@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use fr_core::exec::{Bounds, Ended};
@@ -770,6 +770,11 @@ impl Library {
             .filter(|one| !self.official(&one.url))
             .map(|one| (one.url, one.added))
             .collect())
+    }
+
+    /// 正在加一个：要联网，最多一分钟。
+    pub fn is_adding(&self) -> bool {
+        matches!(self.adding.try_lock(), Err(TryLockError::WouldBlock))
     }
 
     /// 照别的主机加的加上，不去读；加过的换成这个写法、用 `login` 登录。

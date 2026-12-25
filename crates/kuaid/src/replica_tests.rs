@@ -25,9 +25,33 @@ fn machine(dir: &TempDir, name: &str) -> Arc<Shared> {
     )
 }
 
-/// `from` 发起，和 `to` 交换一次（不经链路，直接调它的 `answer`）。
+/// `from` 发起，和名单里的 `to` 交换一次（不经链路，直接调它的 `answer`）。
 fn sync(from: &Shared, to: &Shared) {
-    exchange_with(from, to.workspaces.machine(), |ask| answer(to, ask.clone())).unwrap();
+    let machine = to.workspaces.machine();
+    let server = listed(from, machine);
+    exchange_with(from, &server, machine, |ask| answer(to, ask.clone())).unwrap();
+}
+
+/// 机器标识是 `machine` 的在 `shared` 的主机名单里的编号，没有就加上。
+fn listed(shared: &Shared, machine: &str) -> String {
+    let store = shared.workspaces.get();
+    let mut servers = store.servers.into_iter();
+    if let Some(one) = servers.find(|one| one.machine.as_deref() == Some(machine)) {
+        return one.id;
+    }
+    let id = format!("s-{machine}");
+    let server = Server {
+        id: id.clone(),
+        name: id.clone(),
+        destination: format!("root@{machine}"),
+        ..Default::default()
+    };
+    let seen = Op::SeenServer {
+        id: id.clone(),
+        machine: machine.into(),
+    };
+    (shared.workspaces.apply(&[Op::AddServer { server }, seen])).unwrap();
+    id
 }
 
 fn host(id: &str, name: &str, destination: &str) -> Host {
@@ -491,7 +515,7 @@ fn 关着的那类_什么都不说_回答的不是那台的不收() {
     // 对方把自己说成开着的，还说两台不一样
     let ask = |a: &Shared| {
         let asked = std::cell::RefCell::new(Vec::new());
-        exchange_with(a, to, |ask| {
+        exchange_with(a, "s1", to, |ask| {
             asked.borrow_mut().push(ask.clone());
             Ok(Exchange {
                 digests: (Class::ALL.iter())
@@ -519,7 +543,7 @@ fn 关着的那类_什么都不说_回答的不是那台的不收() {
     assert_eq!(asked.len(), 1);
     assert!(asked[0].digests.is_empty() && !asked[0].roll.members.contains_key("m3"));
 
-    let other = exchange_with(&a, "m4", |_| Ok(said_by(&b)));
+    let other = exchange_with(&a, "s1", "m4", |_| Ok(said_by(&b)));
     assert!(other.is_err());
     // 登录这台来的：没报标识、说自己就是这台的
     for from in ["", a.workspaces.machine()] {
@@ -550,7 +574,7 @@ fn 对方给的密钥编号指到别处_不碰外面的文件() {
     }
     std::fs::create_dir_all(a.ssh_keys()).unwrap();
     let sent = std::cell::RefCell::new(Vec::new());
-    exchange_with(&a, b.workspaces.machine(), |ask| {
+    exchange_with(&a, "s1", b.workspaces.machine(), |ask| {
         if let Some(state) = &ask.ssh {
             sent.borrow_mut().extend(state.secrets.clone());
         }

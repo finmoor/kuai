@@ -231,6 +231,7 @@ kuai sync on|off <category> [<host>]          # Categories: ssh, plugins, preset
 kuai sync pending --json                      # Items that differ from other hosts: waiting to be adopted, failed to sync, not synced
 kuai sync adopt|restore|leave|join|retry <item>…
 kuai sync trust|untrust <host>                # Adopt changes from a host directly, without confirming each one
+kuai sync forget <host>                       # Remove a host that is no longer used from sync. Only when the user names it
 ```
 
 - Changes made on a server to anything that runs code (plugins, preset commands) take effect on the user's computer only after they are adopted there. `adopt` and `trust` are the user's decision: do not run them on the user's behalf, just tell the user what is waiting.

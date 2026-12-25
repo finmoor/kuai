@@ -231,6 +231,7 @@ kuai sync on|off <类别> [<主机>]              # 类别：ssh、plugins、pre
 kuai sync pending --json                      # 与其他主机不同的内容：等待采用、未能同步、不参与同步
 kuai sync adopt|restore|leave|join|retry <编号>…
 kuai sync trust|untrust <主机>                # 直接采用某台主机的更改，不再逐项确认
+kuai sync forget <主机>                       # 从同步中移除不再使用的主机。用户点名才执行
 ```
 
 - 在服务器上改了会运行代码的内容（插件、预设的命令），用户的电脑上要采用后才生效。`adopt`、`trust` 由用户决定，不代为执行；告诉用户有哪些在等待即可。

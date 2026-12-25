@@ -75,6 +75,13 @@ pub struct Status {
     pub trusted: BTreeSet<String>,
 }
 
+impl Status {
+    /// `machine` 的更改直接采用。
+    pub fn trusts(&self, machine: &str) -> bool {
+        self.logins.contains(machine) || self.trusted.contains(machine)
+    }
+}
+
 /// 名单里的一台同步得怎么样。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Peer {
@@ -112,6 +119,9 @@ pub struct Item {
     /// 还没换上的原因；空着是正在做
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
+    /// 说是 [`Self::at`] 那台改的，没法核实：这台没和它直接连过、没核对过设备码，或者签名不对
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsure: bool,
 }
 
 /// 怎么个不一样。
@@ -166,9 +176,15 @@ pub struct Pick {
 pub struct Trust {
     pub machine: String,
     pub on: bool,
-    /// 用户看到的设备码；没直接连过的主机要核对它
+    /// 用户看到的设备码。写了就核对；没直接连过的主机一定要写
     #[serde(default)]
     pub code: String,
+}
+
+/// `sync.forget`：不用了的主机，从同步里去掉（[`crate::replica::Replica::forget`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Forget {
+    pub machine: String,
 }
 
 /// `sync.vouch`：用户在这台电脑的 Kuai 里、在 `by` 的窗口上把 `key` 改成了 `now`（None 是删了）。

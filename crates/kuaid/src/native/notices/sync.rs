@@ -1,7 +1,7 @@
 //! 通知渠道在几台主机之间保持一致（[`crate::replica`]）：一个去处是一条，编号各台一样。
 //!
 //! 启用没启用只管这台，不同步。提供渠道的插件没装着的，看不到清单，分不出哪几样是密码：同步过的照账上的
-//! 报，没同步过的先不给别处。
+//! 报，没同步过的先不给别处。密码丢了的，由别的主机补回来。
 
 use fr_core::ledger::{self, Fields, Item, Ledger, Secret};
 
@@ -64,6 +64,11 @@ pub(super) fn renumber(state: &mut State, plugins: &Plugins, machine: &str) -> R
                 .iter_mut()
                 .for_each(|one| new(&mut one.id));
             kept.unsent.iter_mut().for_each(|one| new(&mut one.to));
+            for (id, new, _) in &old {
+                if let Some(filled) = kept.filled.remove(id) {
+                    kept.filled.insert(new.clone(), filled);
+                }
+            }
         })
         .map_err(|err| format!("{err:#}"))
 }
@@ -107,13 +112,14 @@ fn of_fields(id: &str, fields: &Fields, order: &[String]) -> Destination {
     }
 }
 
-/// 一个去处连同它的密码；`used` 是上次记的账里在用的。说不准哪几样是密码的是 None。
+/// 一个去处连同它的密码，和密码是不是丢了；`filled` 是存的时候填了哪几格，`used` 是上次记的账里在用的。说不准
+/// 哪几样是密码的是 None。
 fn whole_of(
     plugins: &Plugins,
     chest: &Chest,
-    one: &Destination,
+    (one, filled): (&Destination, Option<&BTreeSet<String>>),
     used: Option<&Fields>,
-) -> Option<(Fields, Hidden)> {
+) -> Option<(Fields, Hidden, bool)> {
     let declared = plugins.channel_fields(&one.plugin, &one.channel).is_some();
     if !declared && used.is_none() {
         return None;
@@ -126,17 +132,25 @@ fn whole_of(
     if !sure {
         homes::unseen(&mut fields, used);
     }
-    Some((fields, hidden))
+    let lost = sure && homes::short(filled, &hidden, used);
+    Some((fields, hidden, lost))
 }
 
 impl Notices {
-    /// 现在配着的。
-    pub fn read(&self, plugins: &Plugins, machine: &str, ledger: &Ledger) -> Result<Home, String> {
+    /// 现在配着的。`others`：丢了的有别的主机可补。
+    pub fn read(
+        &self,
+        plugins: &Plugins,
+        machine: &str,
+        ledger: &Ledger,
+        others: bool,
+    ) -> Result<Home, String> {
         let mut state = self.state();
         (state.file.ready()).map_err(|err| format!("{err:#}"))?;
         renumber(&mut state, plugins, machine)?;
         move_secrets(&mut state, plugins);
-        let list = state.file.get().destinations.clone();
+        let kept = state.file.get();
+        let (list, filled) = (kept.destinations.clone(), kept.filled.clone());
         let mut home = Home::default();
         if list.is_empty() {
             return Ok(home);
@@ -144,16 +158,20 @@ impl Notices {
         let chest = plugins.chest();
         for one in &list {
             let key = ledger::key(ledger::CHANNEL, &one.id);
+            let one = (one, filled.get(&one.id));
             match whole_of(plugins, &chest, one, ledger.used(&key)) {
-                Some((fields, hidden)) => {
+                Some((fields, hidden, lost)) => {
                     home.keep(hidden.into_values());
+                    if lost && others {
+                        home.aside.lost.insert(key.clone());
+                    }
                     home.items.push(Item {
                         key,
                         fields,
                         since: None,
                     });
                 }
-                None => drop(home.apart.insert(key)),
+                None => drop(home.aside.blind.insert(key)),
             }
         }
         Ok(home)
@@ -171,8 +189,8 @@ impl Notices {
         let list = state.file.get().destinations.clone();
         let chest = plugins.chest();
         let now = list.iter().find(|one| one.id == id);
-        let from = (now.and_then(|one| whole_of(plugins, &chest, one, step.from.as_ref())))
-            .map(|(fields, _)| fields);
+        let from = (now.and_then(|one| whole_of(plugins, &chest, (one, None), step.from.as_ref())))
+            .map(|(fields, ..)| fields);
         if now.is_some() != from.is_some() || from != step.from {
             return Err(Held::Moved);
         }
@@ -198,6 +216,7 @@ impl Notices {
             swap.secrets,
             || {
                 (state.file).change(|kept| {
+                    kept.filled.insert(id.to_string(), homes::cells(to));
                     match kept.destinations.iter_mut().find(|one| one.id == id) {
                         Some(one) => *one = wanted.clone(),
                         None => kept.destinations.push(wanted.clone()),
@@ -211,8 +230,8 @@ impl Notices {
         drop(state);
         self.note(id, None);
         self.0.wake.notify_all();
-        let back = whole_of(plugins, &plugins.chest(), &wanted, Some(to));
-        Ok(back.map(|(fields, _)| fields))
+        let back = whole_of(plugins, &plugins.chest(), (&wanted, None), Some(to));
+        Ok(back.map(|(fields, ..)| fields))
     }
 }
 
@@ -249,6 +268,7 @@ fn take_out(state: &mut State, id: &str, into: Option<&str>) -> Result<bool, Hel
     }
     state.file.change(|kept| {
         let gone = kept.destinations.extract_if(.., |one| one.id == id).next();
+        kept.filled.remove(id);
         let Some(into) = into else {
             kept.unsent.retain(|one| one.to != id);
             return;

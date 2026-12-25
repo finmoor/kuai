@@ -134,7 +134,7 @@ pub struct Merged {
     pub name: String,
 }
 
-/// 参与同步的一台主机。`name`、`key`、`digests`、`at` 只由它自己写；`switches` 谁都能改，各取后改的。
+/// 参与同步的一台主机。`name`、`key`、`digests`、`at` 只由它自己写；`switches`、`gone` 谁都能改，各取后改的。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "KeptMember")]
 pub struct Member {
@@ -150,6 +150,16 @@ pub struct Member {
     /// 各类在它上面开没开（键同上，没有的是开着）
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub switches: BTreeMap<String, Switch>,
+    /// 什么时候从同步里去掉的（[`Replica::forget`]）。开关留着：去掉一台不能把它关着的打开
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gone: Option<Stamp>,
+}
+
+impl Member {
+    /// 去掉了，之后它自己没再来过。
+    pub fn is_gone(&self) -> bool {
+        self.gone.as_ref().is_some_and(|gone| gone.at >= self.at)
+    }
 }
 
 /// 文件里的 [`Member`]：2.24 以前只有「远程」页的数据，一个开关。
@@ -161,6 +171,7 @@ struct KeptMember {
     digests: BTreeMap<String, String>,
     at: u64,
     switches: BTreeMap<String, Switch>,
+    gone: Option<Stamp>,
     off: bool,
     switched: Option<Stamp>,
 }
@@ -181,6 +192,7 @@ impl From<KeptMember> for Member {
             digests: kept.digests,
             at: kept.at,
             switches,
+            gone: kept.gone,
         }
     }
 }
@@ -200,6 +212,15 @@ pub struct Roll {
     pub members: BTreeMap<String, Member>,
     #[serde(default)]
     pub classes: BTreeMap<String, Switch>,
+}
+
+/// 给名单的是哪台。
+#[derive(Debug, Clone, Copy)]
+pub struct Teller<'a> {
+    /// 机器标识
+    pub machine: &'a str,
+    /// 它能登录本机：说重新打开了哪个也算数
+    pub login: bool,
 }
 
 /// 几个开关各取后拨的，时间戳晚过 `limit` 的不收。`starts`：没拨过的开着没有。`login`：说的那台能登录本机；不能的
@@ -277,6 +298,26 @@ impl Replica {
         self.class_on(class) && switch.is_none_or(|switch| !switch.off)
     }
 
+    /// 除了本机 `me`，还有别的主机参与（不管哪几类开着）。
+    pub fn others(&self, me: &str) -> bool {
+        (self.members.iter()).any(|(machine, member)| machine != me && !member.is_gone())
+    }
+
+    /// 从同步里去掉 `machine`：不用了的主机。它自己再来同步就又算参与。返回有没有去掉。
+    pub fn forget(&mut self, machine: &str, me: &str, wall: u64) -> bool {
+        let next = wall.max(self.clock + 1);
+        let member = self.members.get_mut(machine);
+        let Some(member) = member.filter(|one| machine != me && !one.is_gone()) else {
+            return false;
+        };
+        self.clock = next.max(member.at);
+        member.gone = Some(Stamp {
+            at: self.clock,
+            by: me.to_string(),
+        });
+        true
+    }
+
     /// 单独在 `machine` 上关掉的几类（[`Class::id`]）。
     pub fn offs(&self, machine: &str) -> Vec<String> {
         let switches = self.members.get(machine).map(|member| &member.switches);
@@ -302,32 +343,52 @@ impl Replica {
         roll
     }
 
-    /// 并进别的主机给的名单和开关。`me` 是本机：它的名称、摘要只由本机写。`login`：对方登录本机来的；本机登录过去的
-    /// 那些说重新打开了哪个不算数，用户关掉的只能在能登录本机的主机上打开。返回变没变。
-    pub fn merge_roll(&mut self, theirs: &Roll, me: &str, login: bool, wall: u64) -> bool {
+    /// 并进 `from` 给的名单和开关。`me` 是本机：它的名称、摘要只由本机写。本机登录过去的那些说重新打开了哪个不算数，
+    /// 用户关掉的只能在能登录本机的主机上打开。返回变没变。
+    pub fn merge_roll(&mut self, theirs: &Roll, me: &str, from: Teller, wall: u64) -> bool {
         let limit = wall.saturating_add(AHEAD);
         let before = self.roll();
         for (machine, member) in theirs.members.iter().filter(|(id, _)| id_ok(id)) {
             let mine = self.members.entry(machine.clone()).or_default();
-            if member.at > mine.at && member.at <= limit && machine != me {
+            // 取新的；它自己来说的就是现在的，别处转来过更新的也照它
+            let said = |one: &Member| (one.name.clone(), one.key.clone(), one.digests.clone());
+            let own = machine == from.machine && said(member) != said(mine);
+            if (member.at > mine.at || own) && member.at <= limit && machine != me {
                 *mine = Member {
+                    at: member.at.max(mine.at + 1),
                     switches: std::mem::take(&mut mine.switches),
+                    gone: mine.gone.take(),
                     ..member.clone()
                 };
+            }
+            if (member.gone.as_ref()).is_some_and(|gone| gone.at <= limit) {
+                mine.gone = member.gone.clone().max(mine.gone.take());
             }
             merge_switches(
                 &mut mine.switches,
                 &member.switches,
                 |_| true,
-                (login, limit),
+                (from.login, limit),
             );
         }
+        // 去掉了的又来了：还在用
+        if let Some(mine) = self.members.get_mut(from.machine)
+            && let Some(gone) = &mine.gone
+        {
+            mine.at = mine.at.max(gone.at + 1);
+        }
         let starts = |class: &str| Class::find(class).is_some_and(Class::starts_on);
-        merge_switches(&mut self.classes, &theirs.classes, starts, (login, limit));
-        let members = theirs.members.values().map(|member| &member.switches);
-        let seen = (members.chain([&theirs.classes]))
-            .flat_map(|switches| switches.values())
+        merge_switches(
+            &mut self.classes,
+            &theirs.classes,
+            starts,
+            (from.login, limit),
+        );
+        let members = theirs.members.values();
+        let switches = (members.clone().map(|member| &member.switches)).chain([&theirs.classes]);
+        let seen = (switches.flat_map(|switches| switches.values()))
             .map(|switch| switch.at.at)
+            .chain(members.filter_map(|member| Some(member.gone.as_ref()?.at)))
             .filter(|at| *at <= limit)
             .max();
         self.clock = self.clock.max(seen.unwrap_or(0));
@@ -1244,19 +1305,21 @@ pub fn merge_secrets(
     *mine != before
 }
 
-/// 更新本机在 `members` 里的那一项（名称、公钥、摘要）；有变化才改时刻。返回变没变。
+/// 更新本机在 `members` 里的那一项（名称、公钥、摘要）；有变化、别处当它不用了的，才改时刻。返回变没变。
 pub fn touch_member(store: &mut Store, me: &str, now: Member, wall: u64) -> bool {
     let member = store.replica.members.entry(me.to_string()).or_default();
     let next = Member {
         at: member.at,
         switches: member.switches.clone(),
+        gone: member.gone.clone(),
         ..now
     };
-    if next == *member && member.at != 0 {
+    if next == *member && member.at != 0 && !member.is_gone() {
         return false;
     }
+    let gone = member.gone.as_ref().map_or(0, |gone| gone.at);
     *member = Member {
-        at: wall.max(member.at + 1),
+        at: wall.max(member.at.max(gone) + 1),
         ..next
     };
     true

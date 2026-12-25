@@ -1382,6 +1382,7 @@ fn sync_request(shared: &Shared, method: &str, params: Value) -> Result<Value> {
         m::SYNC_JOIN => replica::join(shared, &of(params)?)?,
         m::SYNC_RETRY => replica::retry(shared, &of(params)?),
         m::SYNC_TRUST => replica::trust(shared, &of(params)?)?,
+        m::SYNC_FORGET => replica::forget(shared, &of(params)?)?,
         m::SYNC_VOUCH => replica::vouch(shared, of(params)?),
         _ => return Err(unknown(method)),
     }

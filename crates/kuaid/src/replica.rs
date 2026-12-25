@@ -13,9 +13,9 @@
 //! - **不许问人**：要密码、要确认主机密钥而没存着的连不上，记下原因，等前端连过、记住了再说。
 //! - **交换**（`sync.exchange`，见 [`Exchange`]）：先发各类的摘要，对方的不一样就回整份；合并以后还和对方不
 //!   一样，再把整份发过去。只说两台都开着的几类。
-//! - **信多少**：能登录这台的，什么都做得了，它说的都收。这台登录过去的可能被别人控制着：它的编号、时间戳核对过才收
-//!   （[`replica::id_ok`]、[`replica::AHEAD`]），它说重新打开了哪台的同步不算数，换一个标识、说自己是别的主机也不行
-//!   （[`Op::SeenServer`]）。
+//! - **信多少**：能登录这台的，什么都做得了，它说的都收，除非用户说了不直接采用它的更改。这台登录过去的可能被别人
+//!   控制着：它的编号、时间戳核对过才收（[`replica::id_ok`]、[`replica::AHEAD`]），它说重新打开了哪台的同步不算数，
+//!   换一个标识、说自己是别的主机也不行（[`Op::SeenServer`]）。
 
 use crate::sync::{CondvarExt as _, LockExt as _};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -25,10 +25,10 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::ledger::{self, Class};
-use fr_core::protocol::{DialFailure, method as m};
-use fr_core::replica::{self, Member, Shared as Part};
+use fr_core::protocol::{ApiError, DialFailure, ErrorCode, method as m};
+use fr_core::replica::{self, Member, Shared as Part, Teller};
 use fr_core::store::{Op, Server, Store, now_ms};
-use fr_core::sync::{self, Digests, Exchange, Pick, Status, Trust, Vouch};
+use fr_core::sync::{self, Digests, Exchange, Forget, Pick, Status, Trust, Vouch};
 
 use crate::conn::Shared;
 use crate::dial::Local;
@@ -475,7 +475,7 @@ pub(crate) fn exchange(shared: &Arc<Shared>, server: &Server) -> Result<()> {
     if link.machine == shared.workspaces.machine() {
         return Ok(());
     }
-    exchange_with(shared, &link.machine, |ask| call(&link, ask))
+    exchange_with(shared, &server.id, &link.machine, |ask| call(&link, ask))
 }
 
 /// 连上了 `server`，它说自己是 `machine`：和记着的不一样就记下。刚加的、改过地址的，这时才知道是哪台、开着哪几类；
@@ -496,16 +496,17 @@ fn seen(shared: &Shared, server: &Server, machine: &str) -> Result<()> {
     Ok(())
 }
 
-/// 和 `to`（机器标识）交换一次；`call` 把一次 `sync.exchange` 发给对方、等回答。
+/// 和名单里的 `server`（编号）、也就是 `to`（机器标识）交换一次；`call` 把一次 `sync.exchange` 发给对方、等回答。
 fn exchange_with(
     shared: &Shared,
+    server: &str,
     to: &str,
     call: impl Fn(&Exchange) -> Result<Exchange>,
 ) -> Result<()> {
     let call = |ask: Exchange| -> Result<Exchange> {
         let got = call(&ask)?;
         anyhow::ensure!(got.from == to, tr("主机的机器标识前后不一致，未同步"));
-        absorb(shared, &got, false)?;
+        absorb(shared, &got, Some(server))?;
         Ok(got)
     };
     refresh(shared);
@@ -527,7 +528,7 @@ fn exchange_with(
 pub fn answer(shared: &Shared, ask: Exchange) -> Result<Exchange> {
     let known = replica::id_ok(&ask.from) && ask.from != shared.workspaces.machine();
     anyhow::ensure!(known, tr("主机的机器标识无效，未同步"));
-    absorb(shared, &ask, true)?;
+    absorb(shared, &ask, None)?;
     agreed(shared, &ask)?;
     // 不一样就回整份（它推过来合并了还不一样：它缺本机的）
     let whole = differ(shared, &ask.digests, &ask.from);
@@ -561,6 +562,8 @@ fn say(
     need: &BTreeSet<String>,
 ) -> Result<Exchange> {
     let me = shared.workspaces.machine().to_string();
+    // 名单里总有自己：对方据此知道还有别的主机（丢了的由它补，不当成用户删的）
+    touch_me(shared)?;
     let part = mine(shared)?;
     let store = shared.workspaces.get();
     let both = sync::both(&store.replica, &me, to);
@@ -592,15 +595,19 @@ fn call(link: &crate::dial::link::Link, ask: &Exchange) -> Result<Exchange> {
     Ok(serde_json::from_value(value)?)
 }
 
-/// 收下别的主机给的。`login`：它登录这台来的。
-fn absorb(shared: &Shared, got: &Exchange, login: bool) -> Result<()> {
+/// 收下别的主机给的。`server`：这台登录过去的，是名单里的哪台（编号）；它登录这台来的是 None。
+fn absorb(shared: &Shared, got: &Exchange, server: Option<&str>) -> Result<()> {
     let me = shared.workspaces.machine().to_string();
     let now = now_ms();
     // 差这么多的，一台改的另一台不收，说不清为什么
     let apart = got.now != 0 && got.now.abs_diff(now) > replica::AHEAD;
     anyhow::ensure!(!apart, tr("两台主机的时间相差超过一年，未同步"));
+    let from = Teller {
+        machine: &got.from,
+        login: server.is_none() && !shared.replica.config.lock(shared).refuses(&got.from),
+    };
     let (store, _) = shared.workspaces.change(|store| {
-        let changed = store.replica.merge_roll(&got.roll, &me, login, now);
+        let changed = store.replica.merge_roll(&got.roll, &me, from, now);
         Ok((changed, ()))
     })?;
     if let Some(theirs) = &got.ssh
@@ -611,7 +618,7 @@ fn absorb(shared: &Shared, got: &Exchange, login: bool) -> Result<()> {
     let got = config::Got {
         from: &got.from,
         key: &got.key,
-        login,
+        server,
         part: got.config.as_ref(),
     };
     settle(shared, Some(&got));
@@ -714,6 +721,26 @@ pub fn retry(shared: &Shared, pick: &Pick) {
     shared.replica.config.lock(shared).retry(&pick.key);
     homes::retry(shared, &pick.key);
     refresh(shared);
+}
+
+/// 不用了的主机，从同步里去掉。
+pub fn forget(shared: &Shared, ask: &Forget) -> Result<()> {
+    let me = shared.workspaces.machine().to_string();
+    shared.workspaces.change(|store| {
+        // 还在名单里的，下次交换又算参与了
+        let mut servers = store.servers.iter();
+        let listed = servers.any(|server| server.machine.as_deref() == Some(&ask.machine));
+        let why = match ask.machine == me {
+            true => Some(tr("不能移除本机")),
+            false => listed.then(|| tr("该主机仍在主机列表中。请先从列表中移除")),
+        };
+        if let Some(why) = why {
+            return Err(ApiError::new(ErrorCode::BadRequest, why).into());
+        }
+        Ok((store.replica.forget(&ask.machine, &me, now_ms()), ()))
+    })?;
+    refresh(shared);
+    Ok(())
 }
 
 /// 以后直接采用一台主机的更改，或者不再直接采用。

@@ -234,6 +234,7 @@ pub fn method_allowed(method: &str) -> bool {
         "sync.join",
         "sync.retry",
         "sync.trust",
+        "sync.forget",
         "ssh.secret.list",
         "ssh.secret.set",
         "ssh.secret.delete",

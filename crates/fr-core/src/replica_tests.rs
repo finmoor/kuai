@@ -460,7 +460,7 @@ fn 参与的主机_各自的那项取新的_开关取后改的() {
     };
     let call = |store: &mut Store, me: &str, op: Op, wall: u64| local(store, me, wall, &[op]);
     fn roll(from: &Store, to: &mut Store, me: &str) {
-        (to.replica).merge_roll(&from.replica.roll(), me, true, 10_000_000);
+        (to.replica).merge_roll(&from.replica.roll(), me, said_by("", true), 10_000_000);
     }
     assert!(touch(&mut a, A, "atlas", "d1", 1000));
     assert!(!touch(&mut a, A, "atlas", "d1", 1100));
@@ -502,6 +502,112 @@ fn 参与的主机_各自的那项取新的_开关取后改的() {
     }
 }
 
+fn said_by(machine: &str, login: bool) -> Teller<'_> {
+    Teller { machine, login }
+}
+
+/// 不用了的主机去掉以后，别处的名单里也没有了，关着的还关着；它自己再来就又算参与。
+#[test]
+fn 去掉的主机_各处都去掉_它再来才回来() {
+    const NOW: u64 = 1_800_000_000_000;
+    let member = |name: &str, at: u64| Member {
+        name: name.into(),
+        at,
+        ..Member::default()
+    };
+    let hosts = |replica: &Replica, me: &str| -> Vec<String> {
+        (replica.members.iter())
+            .filter(|(id, one)| *id != me && !one.is_gone())
+            .map(|(_, one)| one.name.clone())
+            .collect()
+    };
+    let merge = |to: &mut Replica, from: &Replica, me: &str, machine: &str| {
+        to.merge_roll(&from.roll(), me, said_by(machine, false), NOW)
+    };
+    let (mut a, mut b) = (Replica::default(), Replica::default());
+    a.members.insert(A.into(), member("a", NOW));
+    b.members.insert(B.into(), member("b", NOW));
+    // 它的钟快
+    b.members.insert(C.into(), member("c", NOW + 5000));
+    b.members.get_mut(C).unwrap().switches = [("ssh".to_string(), Switch::default())].into();
+    (b.members
+        .get_mut(C)
+        .unwrap()
+        .switches
+        .get_mut("ssh")
+        .unwrap())
+    .off = true;
+    merge(&mut a, &b, A, B);
+    assert_eq!(hosts(&a, A), ["b", "c"]);
+    assert!(a.others(A));
+    assert!(!a.forget(A, A, NOW) && !a.forget("没有", A, NOW));
+    assert!(a.forget(C, A, NOW) && !a.forget(C, A, NOW));
+    assert_eq!(hosts(&a, A), ["b"]);
+    merge(&mut b, &a, B, A);
+    assert_eq!(hosts(&b, B), ["a"]);
+    // 没去掉的那份传回来，不会又有了
+    merge(&mut a, &b, A, B);
+    assert!(!merge(&mut a, &b, A, B));
+    assert_eq!(hosts(&a, A), ["b"]);
+    assert!(!a.on(Class::Ssh, C));
+
+    // c 自己来了，说的还是老样子：又有了，来回传不再变，关着的照旧关着
+    let mut c = Replica::default();
+    c.members.insert(C.into(), member("c", NOW + 5000));
+    assert!(merge(&mut b, &c, B, C));
+    assert!(!merge(&mut b, &c, B, C));
+    merge(&mut a, &b, A, B);
+    assert_eq!(
+        (hosts(&a, A), a.on(Class::Ssh, C)),
+        (vec!["b".into(), "c".into()], false)
+    );
+    // c 收到了去掉它的名单：自己那项排到后面
+    a.forget(C, A, NOW + 10);
+    let mut store = Store {
+        replica: c,
+        ..Store::default()
+    };
+    merge(&mut store.replica, &a, C, A);
+    assert!(store.replica.members[C].is_gone());
+    assert!(touch_member(&mut store, C, member("c", 0), NOW));
+    assert!(!store.replica.members[C].is_gone());
+    assert!(!touch_member(&mut store, C, member("c", 0), NOW));
+    // 只有自己、去掉了的都不算别的主机
+    let mut one = Replica::default();
+    one.members.insert(A.into(), member("a", NOW));
+    one.members.insert(C.into(), member("c", NOW));
+    one.forget(C, A, NOW);
+    assert!(!one.others(A));
+}
+
+/// 别处转来的说它改了名、换了公钥，时间戳还更新：它自己来说的才作数，来回传也不再变。
+#[test]
+fn 它自己说的_盖得掉别处转来的() {
+    const NOW: u64 = 1_800_000_000_000;
+    let roll = |key: &str, at: u64| {
+        let member = Member {
+            key: key.into(),
+            at,
+            ..Member::default()
+        };
+        Roll {
+            members: [(C.to_string(), member)].into(),
+            ..Roll::default()
+        }
+    };
+    let mut mine = Replica::default();
+    mine.merge_roll(&roll("真的", NOW), A, said_by(C, false), NOW);
+    mine.merge_roll(&roll("冒充的", NOW + 1000), A, said_by(B, false), NOW);
+    assert_eq!(mine.members[C].key, "冒充的");
+    assert!(mine.merge_roll(&roll("真的", NOW), A, said_by(C, false), NOW));
+    assert_eq!(mine.members[C].key, "真的");
+    for (from, key) in [(B, "冒充的"), (C, "真的")] {
+        let again = roll(key, if from == B { NOW + 1000 } else { NOW });
+        assert!(!mine.merge_roll(&again, A, said_by(from, false), NOW));
+    }
+    assert_eq!(mine.members[C].key, "真的");
+}
+
 /// 本机登录过去的那台说的：关掉的收，重新打开的不收；时间戳晚得离谱的、标识不合规矩的都不收。
 #[test]
 fn 登录过去的主机_只能关_不能开() {
@@ -525,19 +631,20 @@ fn 登录过去的主机_只能关_不能开() {
     };
     let on = |mine: &Replica| [mine.on(Class::Ssh, C), mine.class_on(Class::Ssh)];
     let mut mine = Replica::default();
-    assert!(mine.merge_roll(&said(C, true, NOW), A, false, NOW));
+    let (there, here) = (said_by(B, false), said_by(B, true));
+    assert!(mine.merge_roll(&said(C, true, NOW), A, there, NOW));
     assert_eq!(on(&mine), [false, false]);
-    mine.merge_roll(&said(C, false, NOW + 1), A, false, NOW);
+    mine.merge_roll(&said(C, false, NOW + 1), A, there, NOW);
     assert_eq!(on(&mine), [false, false]);
-    mine.merge_roll(&said(C, false, NOW + 2), A, true, NOW);
+    mine.merge_roll(&said(C, false, NOW + 2), A, here, NOW);
     assert_eq!(on(&mine), [true, true]);
 
     let before = mine.clone();
     for at in [u64::MAX, NOW + AHEAD + 1] {
-        mine.merge_roll(&said(C, true, at), A, true, NOW);
+        mine.merge_roll(&said(C, true, at), A, here, NOW);
         assert_eq!(mine, before);
     }
-    mine.merge_roll(&said("../坏的", true, NOW + 3), A, false, NOW);
+    mine.merge_roll(&said("../坏的", true, NOW + 3), A, there, NOW);
     assert_eq!(mine.members.len(), 1);
 }
 

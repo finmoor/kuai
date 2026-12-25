@@ -220,6 +220,19 @@ run = ["node", "main.js"]
 id = "low"
 name = "快满了"
 
+[[notify]]
+id = "chat"
+name = "Chat"
+
+[[notify.field]]
+id = "room"
+label = "房间"
+
+[[notify.field]]
+id = "token"
+label = "令牌"
+kind = "secret"
+
 [[forge]]
 id = "demo"
 name = "Demo"
@@ -275,27 +288,169 @@ fn 以前勾了插件的消息_换成现在各插件的各类() {
     pc.native.notices().stop();
 }
 
+/// 指定给插件 `demo` 的那个平台。
+const HOST: &str = "git.example.com";
+
+fn set_forge(shared: &Shared, token: &str) {
+    let ask = fr_core::forge::SetAsk {
+        host: HOST.into(),
+        forge: "demo/demo".into(),
+        values: Values::from([("token".to_string(), json!(token))]),
+    };
+    shared.native.plugins().forge_set(&ask).unwrap();
+    shared.replica.changed();
+}
+
+/// 填着的令牌；没装插件、没填的是 None。
+fn token(shared: &Shared) -> Option<String> {
+    let plugins = shared.native.plugins();
+    let hidden = plugins.hidden(&plugins.chest(), "demo", &format!("forge/{HOST}"));
+    Some(hidden?.remove("token")?.value)
+}
+
+fn picked(shared: &Shared) -> BTreeMap<String, String> {
+    shared.native.plugins().forges.picked()
+}
+
+/// 卸载插件 `demo`；`data`：连数据一起删。
+fn uninstall(shared: &Shared, data: bool) {
+    shared.native.plugins().remove("demo", data).unwrap();
+    shared.replica.changed();
+}
+
+#[test]
+fn 连数据卸载插件_只删这台的_装回来由别处补上() {
+    let dir = TempDir::new();
+    let (pc, server) = pair(&dir);
+    install(&dir, &pc, "pc");
+    install(&dir, &server, "server");
+    set_forge(&pc, "t1");
+    let chat = Destination {
+        plugin: "demo".into(),
+        channel: "chat".into(),
+        name: "群".into(),
+        kinds: vec!["ask".into()],
+        enabled: true,
+        values: serde_json::from_value(json!({ "room": "r", "token": "c1" })).unwrap(),
+        ..Destination::default()
+    };
+    put(&pc, chat.clone());
+    let whole = (true, chat.values);
+    sync(&pc, &server);
+    let both = |shared: &Shared| {
+        assert_eq!(picked(shared)[HOST], "demo/demo");
+        assert_eq!(token(shared).as_deref(), Some("t1"));
+        assert_eq!(channels(shared)["群"], whole);
+        settled(shared);
+    };
+    both(&server);
+
+    // 关着同步时删的，再打开也一样
+    for off in [false, true] {
+        if off {
+            switch(&pc, Class::Forges, "", false);
+            switch(&pc, Class::Notify, "", false);
+        }
+        uninstall(&pc, true);
+        refresh(&pc);
+        if off {
+            std::thread::sleep(Duration::from_millis(5));
+            switch(&pc, Class::Forges, "", true);
+            switch(&pc, Class::Notify, "", true);
+        }
+        sync(&pc, &server);
+        assert!(picked(&pc).is_empty());
+        settled(&pc);
+        both(&server);
+        install(&dir, &pc, "pc");
+        pc.replica.changed();
+        sync(&pc, &server);
+        both(&pc);
+        both(&server);
+    }
+
+    // 存密码的文件没了：一样由别处补上
+    let root = dir.0.join("pc").join("kuai");
+    std::fs::write(root.join("plugin-secrets.json"), "{}").unwrap();
+    pc.native.plugins().load(root);
+    pc.replica.changed();
+    assert_eq!(token(&pc), None);
+    sync(&pc, &server);
+    both(&pc);
+    both(&server);
+
+    // 自己清掉的，各台一起清
+    set_forge(&pc, "");
+    edit(&pc, "群", |one| {
+        one.values.insert("token".into(), json!(""));
+    });
+    sync(&pc, &server);
+    assert_eq!(token(&server), None);
+    assert_eq!(
+        channels(&server)["群"].1,
+        Values::from([("room".to_string(), json!("r"))])
+    );
+    settled(&pc);
+    settled(&server);
+}
+
+#[test]
+fn 只有一台时连数据卸载插件_指定的平台不留着() {
+    let dir = TempDir::new();
+    let pc = machine(&dir, "pc");
+    install(&dir, &pc, "pc");
+    set_forge(&pc, "t1");
+    refresh(&pc);
+    uninstall(&pc, true);
+    assert!(picked(&pc).is_empty());
+    let file = dir.0.join("pc").join("kuai").join("forges.json");
+    let text = || std::fs::read_to_string(&file).unwrap();
+    assert!(text().contains(HOST));
+    settled(&pc);
+    assert!(!text().contains(HOST), "{}", text());
+    // 装回来重新填，照常用
+    install(&dir, &pc, "pc");
+    set_forge(&pc, "t2");
+    settled(&pc);
+    assert_eq!(token(&pc).as_deref(), Some("t2"));
+}
+
+/// 早先配过、后来卸了做它的插件，留着旧令牌：插件装回来，不拿旧的盖掉别处新填的。
+#[test]
+fn 插件装回来才读得出的旧令牌_不盖掉别处的() {
+    for (old, same) in [("旧的", false), ("新的", true)] {
+        let dir = TempDir::new();
+        let (pc, server) = pair(&dir);
+        install(&dir, &server, "server");
+        set_forge(&server, old);
+        uninstall(&server, false);
+        install(&dir, &pc, "pc");
+        set_forge(&pc, "新的");
+        sync(&pc, &server);
+        settled(&server);
+        std::thread::sleep(Duration::from_millis(5));
+        install(&dir, &server, "server");
+        server.replica.changed();
+        sync(&pc, &server);
+        sync(&pc, &server);
+        assert_eq!(token(&pc).as_deref(), Some("新的"));
+        assert_eq!(token(&server).as_deref(), Some(old));
+        settled(&pc);
+        let items = server.replica.status(&server).items;
+        match same {
+            true => assert!(items.is_empty(), "{items:?}"),
+            false => assert_eq!(items[0].state, fr_core::sync::State::Alone, "{items:?}"),
+        }
+    }
+}
+
 #[test]
 fn 托管平台和令牌一起过去_没装插件的等装上() {
     let dir = TempDir::new();
     let (pc, server) = pair(&dir);
     install(&dir, &pc, "pc");
-    let host = "git.example.com";
-    let set = |token: &str| {
-        let ask = fr_core::forge::SetAsk {
-            host: host.into(),
-            forge: "demo/demo".into(),
-            values: Values::from([("token".to_string(), json!(token))]),
-        };
-        pc.native.plugins().forge_set(&ask).unwrap();
-        pc.replica.changed();
-    };
-    let token = |shared: &Shared| {
-        let plugins = shared.native.plugins();
-        let hidden = plugins.hidden(&plugins.chest(), "demo", &format!("forge/{host}"));
-        Some(hidden?.remove("token")?.value)
-    };
-    let picked = |shared: &Shared| shared.native.plugins().forges.picked();
+    let host = HOST;
+    let set = |token: &str| set_forge(&pc, token);
     set("t1");
     sync(&pc, &server);
     assert!(picked(&server).is_empty());
