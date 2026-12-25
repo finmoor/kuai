@@ -867,7 +867,13 @@ impl Plugin {
                 ["hosts", "reach"] => crate::offers::label("reach"),
                 _ => tr("扩展"),
             };
-            let names: Vec<&str> = self.offers.iter().map(Offer::shown).collect();
+            let mut names: Vec<&str> = Vec::new();
+            for name in self.offers.iter().map(Offer::shown) {
+                // 主机来源和怎么接入它们，常常叫一个名字
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
             return (label.to_string(), names.join(tr("、")));
         }
         let program = match self.program_name.is_empty() {
@@ -1991,6 +1997,22 @@ mod tests {
         assert_eq!((off.state.as_str(), off.tone), ("已停用", ""));
         let enable = off.enable.unwrap();
         assert!(!off.disable && enable.confirm.is_none() && !enable.primary);
+    }
+
+    #[test]
+    fn 提供的几样_同名的只写一次() {
+        use serde_json::{Value, json};
+        let offers = |all: Value| Plugin {
+            offers: serde_json::from_value(all).unwrap(),
+            ..plugin("wsl-reach", "", &[], State::Enabled)
+        };
+        let wsl = |kind: &str| json!({ "id": "x", "name": "WSL 发行版", "kind": kind });
+        let own = offers(json!([wsl("reach"), wsl("hosts")]));
+        assert_eq!(own.shown(), ("接入方式".into(), "WSL 发行版".into()));
+        let more = offers(
+            json!([wsl("reach"), wsl("hosts"), { "id": "y", "name": "容器", "kind": "hosts" }]),
+        );
+        assert_eq!(more.shown().1, "WSL 发行版、容器");
     }
 
     #[test]
