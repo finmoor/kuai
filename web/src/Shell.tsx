@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { Me } from "./api";
 import { ArchivePage } from "./Archive";
 import { CommandPaletteRoot, usePaletteKey } from "./CommandPalette";
-import { ChatPane } from "./Chat";
+import { ChatPane, SleptTalk } from "./Chat";
 import type { Conn } from "./conn";
 import { FilesPage, FilesSide } from "./FilesPage";
 import { gitBare, GitPage, GitSide } from "./GitPage";
@@ -74,6 +74,7 @@ import {
   via,
   viaName,
   type Route,
+  type SessionRow,
   type Tool,
 } from "./state";
 import { lastSearch, OutsidePage, SearchPage } from "./TalkSearch";
@@ -82,7 +83,7 @@ import { focusTerm, TermView } from "./Term";
 import { startDefault } from "./termMenu";
 import { useKey, withKey } from "./keys";
 import { worktree_same_path as same_dir } from "./core/fr_web";
-import { showsTalk } from "./termPrefs";
+import { showsTalk, useShown } from "./termPrefs";
 import { ExportChat } from "./sessionExport";
 import { besideRow, closeMenu, ContextMenu, fail, inlineSubmenus, menu, Modal, Notice, reason, Sash, useDismiss, useSize, type MenuEntry } from "./ui";
 import { WorktreeAsk } from "./worktreeAsk";
@@ -1015,6 +1016,43 @@ function Gone(props: { id: string; live: boolean }) {
   return <div class="empty">{props.live && !next ? t("会话已结束") : ""}</div>;
 }
 
+/** 会话页的右边：终端里的 AI 程序连着对话、选的是看对话的，对话页接着这个终端。 */
+function SessionPane(props: { row: SessionRow; found?: { word: string; item: string }; onFound: () => void }) {
+  const { row, found, onFound } = props;
+  const asleep = !!sessionInfo(row.id)?.slept;
+  const chat = row.talk && showsTalk(row);
+  useShown(row.id, chat, asleep);
+  if (chat) {
+    return (
+      <>
+        <SessionHead row={row} />
+        <div class="termrow">
+          <div class="chatcol">
+            <ChatPane
+              key={row.id}
+              source={{ kind: "live", id: row.id, cwd: sessionInfo(row.id)?.cwd ?? "", root: core()?.session_root(row.id), inside: row.runner?.name }}
+              found={found}
+              onFound={onFound}
+            />
+          </div>
+          <SessionDetails row={row} />
+        </div>
+      </>
+    );
+  }
+  return (
+    <TermView
+      key={row.id}
+      id={row.id}
+      asleep={asleep}
+      head={(buttons) => <SessionHead row={row}>{buttons}</SessionHead>}
+      side={<SessionDetails row={row} />}
+    >
+      <SleptTalk id={row.id} chat={showsTalk(row)} found={found} onFound={onFound} />
+    </TermView>
+  );
+}
+
 function Main(props: { at: Route; me: Me }) {
   const at = props.at;
   switch (at.page) {
@@ -1030,54 +1068,7 @@ function Main(props: { at: Route; me: Me }) {
       }
       rememberSession(row.id);
       if (inSplit(row.id)) return <SessionSplit focus={row.id} />;
-      // 终端里的 AI 程序连着对话、选的是看对话：对话页接着这个终端
-      if (row.talk && showsTalk(row)) {
-        return (
-          <>
-            <SessionHead row={row} />
-            <div class="termrow">
-              <div class="chatcol">
-                <ChatPane
-                  key={row.id}
-                  source={{ kind: "live", id: row.id, cwd: sessionInfo(row.id)?.cwd ?? "", root: core()?.session_root(row.id), inside: row.runner?.name }}
-                  found={found}
-                  onFound={onFound}
-                />
-              </div>
-              <SessionDetails row={row} />
-            </div>
-          </>
-        );
-      }
-      // 休眠不改变展示：选的是看对话就盖上程序自己存的对话；全屏的 AI 程序只剩最后一屏，也盖
-      const slept = sessionInfo(row.id)?.slept;
-      const agent = slept && !slept.waking ? core()?.transcript_agent(row.id, showsTalk(row)) : undefined;
-      return (
-        <TermView
-          key={row.id}
-          id={row.id}
-          asleep={!!slept}
-          head={(buttons) => <SessionHead row={row}>{buttons}</SessionHead>}
-          side={<SessionDetails row={row} />}
-        >
-          {agent && (
-            <div class="tcover slept">
-              <ChatPane
-                key={`${row.id}:${agent}`}
-                source={{
-                  kind: "transcript",
-                  id: row.id,
-                  agent,
-                  cwd: sessionInfo(row.id)?.cwd ?? "",
-                  root: core()?.session_root(row.id),
-                }}
-                found={found}
-                onFound={onFound}
-              />
-            </div>
-          )}
-        </TermView>
-      );
+      return <SessionPane row={row} found={found} onFound={onFound} />;
     }
     case "new":
       return <NewPage dir={at.dir} />;

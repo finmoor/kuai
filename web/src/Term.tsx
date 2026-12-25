@@ -96,8 +96,22 @@ export const BROWSER_KEYS = ["Ctrl+W", "Ctrl+T", "Ctrl+N", "Ctrl+Tab", "Ctrl+Shi
 /** 开着的终端的「发送按键」「全屏」（会话 id → 动作），会话的「⋯」菜单用。 */
 export const termTools = new Map<string, { press: (key: string) => void; fullscreen: () => void; send: (files: File[]) => void }>();
 
-/** 各终端的调整大小（调字号以后重新排） */
-const fits = new WeakMap<Terminal, FitAddon>();
+/** 各终端的重新排（调字号以后）：见 `TermView` 里的 `layout` */
+const fits = new WeakMap<Terminal, () => void>();
+
+interface Size {
+  cols: number;
+  rows: number;
+}
+
+/** 照会话的大小画、地方不够时，字最小缩到多大（同电脑版 `MIN_WATCH_FONT`） */
+const MIN_FONT = 8;
+/** 刚把大小改成这边的，会话列表这么久里报的还是原来的，不算别处又改了（同电脑版 `CLAIM_WAIT`） */
+const CLAIM_WAIT = 5000;
+/** 仿真器自己回答程序的话（是什么终端、光标在哪、什么颜色），不是敲的 */
+const REPLY = /^\x1b(?:\[(?:\??\d+;\d+R|0n|[?>][\d;]*c|\??[\d;]*\$y|[468];\d+;\d+t)|\]\d[\d;]*;[^\x07\x1b]*(?:\x07|\x1b\\)|P[^\x1b]*\x1b\\)$/;
+/** 报给程序的焦点进出、鼠标，不算在这里打字 */
+const REPORT = /^\x1b\[(?:[IO]$|<|M)/;
 
 /** 调终端字号（`step` 为 0 是回到默认）：Ctrl+加减号在 9～24 之间调，Ctrl+0 回到默认（同电脑版）。 */
 function zoom(step: number): void {
@@ -131,7 +145,7 @@ effect(() => {
   const now = prefOptions(termPrefs.value);
   for (const terminal of open.values()) {
     Object.assign(terminal.options, now);
-    fits.get(terminal)?.fit();
+    fits.get(terminal)?.();
   }
 });
 
@@ -278,6 +292,9 @@ function cellAt(terminal: Terminal, screen: Element | null, event: MouseEvent): 
  * `asleep`：休眠了（程序结束了、画面留着），点「继续」恢复；恢复中的也算。
  * 远程页的：`watch` 只看（已经结束的会话，看了 kuaid 也接着留），`onSsh` 收连接的样子，`onExit` 收退出码，
  * 结束的样子由外面画；`children` 盖在画面上（连接中、连不上、断开）。
+ *
+ * 大小：平时接上就把会话改成这边放得下的。只看的、别处（电脑上、手机上）又改了大小的，照会话自己的大小画，
+ * 放不下就把字缩小；在这里点一下、打字、改窗口大小，再改成这边的（同电脑版 `wants_size`、`claim`）。
  */
 export function TermView(props: {
   id: string;
@@ -333,7 +350,23 @@ export function TermView(props: {
   ownRef.current = !props.onExit;
   // 休眠着、没在恢复：敲的字不送出（同电脑版 `dormant`）
   const dormant = useRef(false);
-  dormant.current = !!props.asleep && !sessionInfo(id)?.slept?.waking;
+  void tick.value;
+  const info = sessionInfo(id);
+  dormant.current = !!props.asleep && !info?.slept?.waking;
+  // 会话现在的大小：列表里说的，不在列表里是 0
+  const [cols, rows] = [info?.cols ?? 0, info?.rows ?? 0];
+  const told = useRef<Size>({ cols, rows });
+  told.current = { cols, rows };
+  // 照会话自己的大小画时是它的大小；空着是照这边放得下的
+  const grid = useRef<Size | null>(null);
+  // 上一次改成这边的：什么时候、改之前列表里说的
+  const claimed = useRef({ at: 0, cols: 0, rows: 0 });
+  const mine = () => (claimed.current = { at: Date.now(), ...told.current });
+  const [again, setAgain] = useState(0);
+  // 跟着会话的大小重新接：不说「正在连接主机…」
+  const follow = useRef(false);
+  // 接着、程序还在
+  const alive = useRef(false);
 
   /** 把文件传到主机，路径贴进终端（同电脑版 `send`）：底下写进度，Esc 取消。 */
   const sendFiles = async (files: File[]) => {
@@ -371,7 +404,7 @@ export function TermView(props: {
   sendRef.current = sendFiles;
 
   /** 程序没在跑时按 Enter（同电脑版）：结束了是重启，连接断了是重新接上，连不上是再试。 */
-  const again = (kind: Notice["kind"]) => {
+  const revive = (kind: Notice["kind"]) => {
     const terminal = term.current;
     if (kind === "lost") reconnect();
     else if (kind === "failed") setRetry((n) => n + 1);
@@ -380,8 +413,8 @@ export function TermView(props: {
       if (row && terminal) void restart(row, terminal.cols, terminal.rows);
     }
   };
-  const againRef = useRef(again);
-  againRef.current = again;
+  const reviveRef = useRef(revive);
+  reviveRef.current = revive;
 
   // 终端本身只建一次；每连上一次重新接（画面由 kuaid 还原）
   useEffect(() => {
@@ -389,8 +422,31 @@ export function TermView(props: {
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(box.current!);
-    fit.fit();
-    fits.set(terminal, fit);
+    const layout = () => {
+      const size = termPrefs.value.size;
+      terminal.options.fontSize = size;
+      box.current!.classList.remove("over");
+      const own = grid.current;
+      if (!own) return fit.fit();
+      let room = fit.proposeDimensions();
+      const share = room ? Math.min(1, room.cols / own.cols, room.rows / own.rows) : 1;
+      for (let font = Math.ceil(size * share * 2) / 2; room && share < 1; font -= 0.5) {
+        terminal.options.fontSize = Math.max(MIN_FONT, font);
+        room = fit.proposeDimensions();
+        if (font <= MIN_FONT || !room || (room.cols >= own.cols && room.rows >= own.rows)) break;
+      }
+      // 字小到头还放不下（手机上看宽的）：能横着滑
+      if (room && (room.cols < own.cols || room.rows < own.rows)) box.current!.classList.add("over");
+      terminal.resize(own.cols, own.rows);
+    };
+    const claim = () => {
+      if (!grid.current || !alive.current || dormant.current) return;
+      grid.current = null;
+      layout();
+    };
+    if (props.watch && told.current.cols > 0) grid.current = told.current;
+    layout();
+    fits.set(terminal, layout);
     term.current = terminal;
     open.set(id, terminal);
     const send = (data: string | Uint8Array) => {
@@ -398,6 +454,12 @@ export function TermView(props: {
       if (dormant.current) {
         say({ text: t("点击「继续」恢复会话"), info: true });
         return;
+      }
+      if (typeof data === "string") {
+        // 只看的不答程序的话：正经接着它的那一头或者 kuaid 答，再答就重了（同电脑版）
+        if (REPLY.test(data)) {
+          if (watchRef.current) return;
+        } else if (!REPORT.test(data)) claim();
       }
       const payload = typeof data === "string" ? bytes(data) : data;
       connection()?.send("term.input", { term: id }, payload);
@@ -408,6 +470,8 @@ export function TermView(props: {
     const typed = terminal.onData(send);
     const binary = terminal.onBinary((data) => send(Uint8Array.from(data, (char) => char.charCodeAt(0))));
     const resized = terminal.onResize(({ cols, rows }) => {
+      if (grid.current) return;
+      mine();
       connection()?.send("term.resize", { term: id, cols, rows });
       // 新开的终端照这个大小开
       localStorage.setItem("kuai.term.view", `${cols}x${rows}`);
@@ -459,7 +523,6 @@ export function TermView(props: {
       if (ctrl && !event.shiftKey && ["=", "+", "-", "0"].includes(key)) {
         event.preventDefault();
         zoom(key === "0" ? 0 : key === "-" ? -1 : 1);
-        fit.fit();
         return false;
       }
       if (key === "escape" && stop.current) {
@@ -486,7 +549,7 @@ export function TermView(props: {
       const now = noteRef.current;
       if (now && now.kind !== "info") {
         if (event.shiftKey && (key === "pageup" || key === "pagedown")) return true;
-        if (key === "enter" && now.kind !== "connecting" && !watchRef.current && ownRef.current) againRef.current(now.kind);
+        if (key === "enter" && now.kind !== "connecting" && !watchRef.current && ownRef.current) reviveRef.current(now.kind);
         return false;
       }
       return true;
@@ -545,13 +608,26 @@ export function TermView(props: {
       void sendRef.current(files);
     };
     box.current!.addEventListener("paste", pasted, true);
-    const watch = new ResizeObserver(() => fit.fit());
+    // 点了画面（不是在选字）就是这边要用
+    const pressedHere = (event: MouseEvent) => {
+      if (event.button === 0) window.setTimeout(() => !terminal.hasSelection() && claim());
+    };
+    box.current!.addEventListener("mouseup", pressedHere);
+    let shown = "";
+    const watch = new ResizeObserver(([entry]) => {
+      const now = `${Math.round(entry.contentRect.width)}x${Math.round(entry.contentRect.height)}`;
+      const changed = shown !== "" && shown !== now;
+      shown = now;
+      if (changed && document.hasFocus() && box.current?.contains(document.activeElement)) claim();
+      layout();
+    });
     watch.observe(box.current!);
     if (!props.quiet && !keepSide.on) terminal.focus();
     keepSide.on = false;
     return () => {
       box.current?.removeEventListener("paste", pasted, true);
       box.current?.removeEventListener("mouseup", lifted);
+      box.current?.removeEventListener("mouseup", pressedHere);
       window.removeEventListener("keydown", held, true);
       window.removeEventListener("keyup", held, true);
       window.removeEventListener("blur", away);
@@ -583,7 +659,9 @@ export function TermView(props: {
       if (own) setNote(props.watch ? { kind: "info", text: t("连接已断开") } : { kind: "lost", text: t("主机连接已断开，程序仍在运行。按 Enter 重新连接。") });
       return;
     }
-    setNote(own ? { kind: "connecting", text: t("正在连接主机…") } : null);
+    if (!follow.current) setNote(own ? { kind: "connecting", text: t("正在连接主机…") } : null);
+    follow.current = false;
+    if (!props.watch && !grid.current) mine();
     // 还原屏幕用的几段：一段收齐了才一起画（慢线路上照着一块块画，看到的是从头滚下来）
     let restore: number[] = [];
     let held: Uint8Array[] = [];
@@ -618,6 +696,7 @@ export function TermView(props: {
         }
         if (first) {
           first = false;
+          alive.current = true;
           terminal.reset();
           restore = ((head.result as Opened | undefined)?.restore ?? []).filter((size) => size > 0);
           setNote(null);
@@ -629,6 +708,7 @@ export function TermView(props: {
     stream.done.then(
       ({ head }) => {
         if (gone) return;
+        alive.current = false;
         const exit = (head.result ?? {}) as Exit;
         if (props.onExit) {
           props.onExit(exit);
@@ -643,16 +723,37 @@ export function TermView(props: {
           });
       },
       (err) => {
-        if (gone || !own) return;
+        if (gone) return;
+        alive.current = false;
+        if (!own) return;
         if (!connection()) setNote(props.watch ? { kind: "info", text: t("连接已断开") } : { kind: "lost", text: t("主机连接已断开，程序仍在运行。按 Enter 重新连接。") });
         else setNote(props.watch ? { kind: "info", text: reason(err) } : { kind: "failed", text: tf("{error} 按 Enter 重试。", { error: reason(err) }) });
       },
     );
     return () => {
       gone = true;
+      alive.current = false;
       stream.cancel();
     };
   }, [id, round, retry]);
+
+  // 会话的大小和这边画的不一样：别处改了，照它的重新接（刚改成这边的、列表还没跟上的等一等）
+  useEffect(() => {
+    const terminal = term.current;
+    if (!terminal || cols === 0 || rows === 0 || !(props.watch || alive.current)) return;
+    const now = grid.current ?? terminal;
+    if (now.cols === cols && now.rows === rows) return;
+    const last = claimed.current;
+    const wait = last.at + CLAIM_WAIT - Date.now();
+    if (!grid.current && wait > 0 && last.cols === cols && last.rows === rows) {
+      const timer = window.setTimeout(() => setAgain((n) => n + 1), wait);
+      return () => window.clearTimeout(timer);
+    }
+    grid.current = { cols, rows };
+    fits.get(terminal)?.();
+    follow.current = alive.current;
+    setRetry((n) => n + 1);
+  }, [id, cols, rows, again]);
 
   // 浏览器占着的键、全屏收在「⋯」里（顶栏照电脑版，没有这两个按钮）；「发送图片或文件…」传完贴进这里
   useEffect(() => {

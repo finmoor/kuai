@@ -15,6 +15,7 @@ input.field::placeholder { color: var(--dim); }
 .termwrap:focus-within { border-color: color-mix(in srgb, var(--acc) 50%, transparent); }
 .termwrap .term { flex: 1; min-width: 0; margin: 0; border: 0; border-radius: 0; padding: 4px 8px 0 16px; white-space: normal; background: transparent; }
 .termwrap:fullscreen { margin: 0; border: 0; border-radius: 0; }
+.termwrap .term.over { overflow: auto; scrollbar-width: none; }
 .termwrap .xterm { height: 100%; }
 .termwrap .xterm-viewport { background: transparent !important; }
 .keypop { right: 10px; top: 6px; width: 330px; }

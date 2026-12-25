@@ -109,6 +109,13 @@
 .skv .v { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .skv .v span { min-width: 0; overflow-wrap: anywhere; }
 .skv em { flex: none; font-style: normal; padding: 0 6px; border-radius: 4px; background: var(--hover); color: var(--mute); font-size: calc(11.5px * var(--k)); }
+/* 存着的密码：后面「显示」「复制」，比字高也不撑开这一行（同电脑版 `secret_row`） */
+.skv .ssec { flex-wrap: nowrap; align-items: flex-start; gap: 2px; }
+.skv .ssec > span { flex: 1; }
+.skv .ssec > .mono { font-family: var(--mono); }
+.skv .ssec > .err { color: var(--del); }
+.skv .ssec > .ib { flex: none; width: 24px; height: 24px; margin: -3px 0; border-radius: 6px; }
+.skv .ssec > .ib svg { width: 14px; height: 14px; }
 /* 连接路径（同电脑版 `render_route_section`、`route::chain`）：上面一条线；路径一台一个小牌（24 高、圆角 7、最宽 200），起点主色底 */
 .sroute { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
 .sroute .srh { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--mute); }

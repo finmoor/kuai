@@ -1,6 +1,7 @@
 // 终端设置（同电脑版 `TerminalSettings`、`TermAlerts`）：字号、行高、光标、回滚行数、选中即复制、右键、Ctrl+V，
 // 标出离开期间有更新的、会话行多一行最后一行字。存在这个浏览器里，改了开着的终端立即跟着变。
 import { signal } from "@preact/signals";
+import { useEffect } from "preact/hooks";
 
 export type TermCursor = "block" | "bar" | "underline";
 
@@ -77,9 +78,33 @@ export const termPrefs = signal<TermPrefs>(load());
 /** 连着对话的终端各自选的展示（这次打开页面期间记着）：true 是看对话。没选过的照设置。 */
 const talkPicked = signal<Record<string, boolean>>({});
 
-/** 这个终端现在显示成对话：没切过的，从「新建对话」开的是对话，别的照设置。 */
+/** 正当终端看着的会话：后来认出它连着对话也不自己换过去。去看了别的再回来，照选的来。 */
+const stays = signal<string | null>(null);
+
+/** 这个终端现在显示成对话：没切过的，从「新建对话」开的是对话，别的照设置；正当终端看着的不换。 */
 export function showsTalk(row: { id: string; chat_first: boolean }): boolean {
-  return talkPicked.value[row.id] ?? (row.chat_first || termPrefs.value.sessionShow === "chat");
+  return talkPicked.value[row.id] ?? ((row.chat_first || termPrefs.value.sessionShow === "chat") && stays.value !== row.id);
+}
+
+/** 当终端看着这么久的，连上对话也不自己换过去（毫秒） */
+const STAY = 3000;
+/** 最近显示成对话的会话：断线、常驻进程重启时一时认不出，认出来了照旧换回去 */
+let talked: string | null = null;
+
+/** 会话页显示着会话 `id`：成了对话（`chat`），还是终端。休眠着的盖着对话，恢复以后照旧。 */
+export function useShown(id: string, chat: boolean, asleep: boolean): void {
+  useEffect(() => {
+    if (chat || asleep) talked = id;
+    else if (talked !== id) talked = null;
+    if (chat || talked) {
+      if (chat) stays.value = null;
+      return;
+    }
+    const timer = setTimeout(() => (stays.value = id), STAY);
+    return () => clearTimeout(timer);
+  }, [id, chat, asleep]);
+  // 去看别的了
+  useEffect(() => () => void (stays.value = null), [id]);
 }
 
 /** 顶栏的切换：在终端和对话之间换。 */

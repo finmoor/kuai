@@ -30,7 +30,7 @@ import { HANDOFF_SIZE, canHandOff, handoffItems } from "./handoff";
 import { resetLabel } from "./Shell";
 import { swapProvider } from "./plugins";
 import { showTerminal } from "./termPrefs";
-import { call, connection, generation, go, handshake, machine, rowOf } from "./state";
+import { call, connection, core, generation, go, handshake, machine, rowOf, sessionInfo } from "./state";
 import { attempt, confirm, fail, menu, Popup, reason, type MenuEntry } from "./ui";
 
 /** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算；`inside`：在哪种运行环境里。 */
@@ -146,6 +146,25 @@ function useChat(source: ChatSource) {
     };
   }, [chat, round]);
   return { chat, version, bump, loaded, lost, alive: () => !freed.current };
+}
+
+/** 休眠了的终端盖在存下的画面上的：程序自己存的对话。休眠不改变展示，选的是看对话（`chat`）才盖；全屏的 AI
+ *  程序只剩最后一屏，也盖。 */
+export function SleptTalk(props: { id: string; chat: boolean; found?: Found; onFound?: () => void }) {
+  const { id } = props;
+  const info = sessionInfo(id);
+  const agent = info?.slept && !info.slept.waking ? core()?.transcript_agent(id, props.chat) : undefined;
+  if (!agent) return null;
+  return (
+    <div class="tcover slept">
+      <ChatPane
+        key={`${id}:${agent}`}
+        source={{ kind: "transcript", id, agent, cwd: info?.cwd ?? "", root: core()?.session_root(id) }}
+        found={props.found}
+        onFound={props.onFound}
+      />
+    </div>
+  );
 }
 
 /** 一个对话。`found`：从「搜索对话」来的，查找栏开着；`onFound`：查找栏关了。 */

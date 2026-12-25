@@ -99,6 +99,7 @@ button.fold:disabled { opacity: 1; cursor: default; }
 .fold.bad { color: var(--del); }
 .steps { margin: -4px 0 14px; padding-left: 4px; display: flex; flex-direction: column; gap: 2px; }
 .steps.live { margin: 0 0 4px; padding-left: 0; }
+.steps.live + .urow { margin-top: 14px; }
 /* 点开的过程：左缩 6、左内距 14、一道 2 像素的竖线 */
 .steps.in { margin: 2px 0 4px 6px; border-left: 2px solid var(--line); padding-left: 14px; }
 /* 一步（同电脑版 draw_line：最低 28、左右 6 且往外扩 6、13 号字）：能点的整行悬停铺底，箭头在最后；等着的整行警告色 */

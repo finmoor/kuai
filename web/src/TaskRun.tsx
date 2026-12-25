@@ -2,7 +2,7 @@
 // 对话、结束后存下的画面，别的步骤是输出。没设步骤的没有左边一栏。
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
-import { ChatPane, type Found } from "./Chat";
+import { ChatPane, SleptTalk, type Found } from "./Chat";
 import { human_size } from "./core/fr_web";
 import { gitUrl } from "./gitState";
 import { Icon } from "./icons";
@@ -355,9 +355,14 @@ function Output(props: { run: string; step: RunStep }) {
 function Main(props: { task: TaskView; run: RunView; chat: string | null; live: boolean; found?: Found; onFound: () => void }) {
   const { task, run, chat, live } = props;
   const frame = (body: ComponentChildren) => <div class="tkr-view">{body}</div>;
-  const term = (id: string) => <TermView key={id} id={id} watch head={() => null} />;
-  // 对话页里点了「切换到终端」：看它的终端
-  if (chat && rawPicked(chat)) return frame(term(chat));
+  const term = (id: string, talk?: boolean) => (
+    <TermView key={id} id={id} watch asleep={!!sessionInfo(id)?.slept} head={() => null}>
+      {talk != null && <SleptTalk id={id} chat={talk} found={props.found} onFound={props.onFound} />}
+    </TermView>
+  );
+  // 不能开成对话的、休眠了的、对话页里点了「切换到终端」的：看它的终端
+  const raw = !!chat && rawPicked(chat);
+  if (chat && (run.chat_term || raw)) return frame(term(chat, !raw));
   if (chat) {
     return (
       <ChatPane
