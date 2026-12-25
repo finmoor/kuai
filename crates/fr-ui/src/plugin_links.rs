@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 
 use fr_channel::Connection;
 use fr_core::link_rule::{Rules, wants_web};
+use fr_core::offers;
 use fr_core::plugins::{LinkAsk, Outcome, WebAsk, method};
 use fr_core::protocol::CAP_SHELLS;
 use fr_core::term_link::Target;
@@ -84,11 +85,6 @@ impl PluginLinks {
     }
 }
 
-/// 插件加的链接 `link`（`插件/编号`）是哪个插件的。
-pub fn plugin_of(link: &str) -> &str {
-    link.split('/').next().unwrap_or_default()
-}
-
 /// 点了插件加的、没写网址的链接 `text`：交给插件，照它回的办。
 pub fn open(link: &str, text: &str, at: &LinkAt, window: &mut Window, cx: &mut App) {
     let Some(app) = crate::hooks::app(cx) else {
@@ -102,7 +98,7 @@ pub fn open(link: &str, text: &str, at: &LinkAt, window: &mut Window, cx: &mut A
         .map_or_else(|| link.to_string(), |offer| offer.shown().to_string());
     let job = Job {
         name: name.clone(),
-        plugin: plugin_of(link).to_string(),
+        by: offers::by(link).to_string(),
     };
     let ask = json!(LinkAsk {
         link: link.to_string(),
@@ -128,10 +124,14 @@ pub fn open(link: &str, text: &str, at: &LinkAt, window: &mut Window, cx: &mut A
     plugin_work::run(&app, &at.machine, job, ask, window, cx, done);
 }
 
-/// 停在链接 `url`（[`fr_core::md_link::dest`]）上时的提示：插件加的写是哪个插件，别的不出。
+/// 停在链接 `url`（[`fr_core::md_link::dest`]）上时的提示：插件加的写是哪个插件（[`offers::by`]），别的不出。
 pub fn tip(url: &SharedString, window: &mut Window, cx: &mut App) -> AnyView {
-    match fr_core::md_link::parse_dest(url) {
-        Some(Target::Rule { link, .. }) => crate::ui::tip(plugin_of(&link).to_string(), window, cx),
-        _ => cx.new(|_| Empty).into(),
+    let by = match fr_core::md_link::parse_dest(url) {
+        Some(Target::Rule { link, .. }) => offers::by(&link).to_string(),
+        _ => String::new(),
+    };
+    match by.is_empty() {
+        true => cx.new(|_| Empty).into(),
+        false => crate::ui::tip(by, window, cx),
     }
 }

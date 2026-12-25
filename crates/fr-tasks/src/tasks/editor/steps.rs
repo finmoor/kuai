@@ -560,7 +560,7 @@ fn choice_row(one: &KindChoice, cx: &App) -> AnyElement {
     let off = !one.blocked.is_empty();
     let trail = match off {
         true => one.blocked.clone(),
-        false => one.plugin.clone(),
+        false => one.by.clone(),
     };
     h_flex()
         .id(SharedString::from(format!("task-add-{}", one.key)))

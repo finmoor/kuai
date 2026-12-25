@@ -33,6 +33,8 @@ interface Section {
   /** 插件给的：哪个插件、图标；别的是空的 */
   plugin: string;
   icon: string;
+  /** 标题右边写是哪个插件的；随 Kuai 提供的不写 */
+  by: string;
   items: Item[];
 }
 
@@ -210,7 +212,7 @@ export function TokenMenuView(props: { menu: TokenMenu; below?: boolean; onHover
           <div class="tmh">
             {section.plugin && <PluginMark svg={section.icon} />}
             <span>{section.title}</span>
-            {section.plugin && <small>{section.plugin}</small>}
+            {section.by && <small>{section.by}</small>}
           </div>
           {section.items.map((item) => {
             const at = ++index;

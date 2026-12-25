@@ -25,6 +25,8 @@ export type Target =
 
 export interface PluginCommand {
   plugin: string;
+  /** 界面上写是哪个插件的；随 Kuai 提供的是空的，不写 */
+  by: string;
   id: string;
   name: string;
   /** SVG；没有是空的 */
@@ -42,7 +44,7 @@ export function commandItems(target: Target): MenuEntry[] {
     ...commands.map((one) => ({
       text: one.name,
       lead: one.icon ? <PluginMark svg={one.icon} /> : undefined,
-      trail: one.plugin,
+      trail: one.by,
       run: () => void runCommand(one, target),
     })),
   ];

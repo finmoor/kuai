@@ -1,7 +1,7 @@
 // 插件加的链接（工单号、`#12` 这些，规则在核心 `fr_core::link_rule`）：对话、终端里的由 chatLinks.ts 接着办，提交说明
 // 里的画在这里。没写网址的点了交给插件。
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { link_web, text_links } from "./core/fr_web";
+import { link_by, link_web, text_links } from "./core/fr_web";
 import { openUrl } from "./hostUrl";
 import { t, tf } from "./i18n";
 import { commandItems } from "./pluginCommands";
@@ -38,9 +38,8 @@ export interface RuleLink {
 }
 
 export async function openRule(rule: RuleLink, at: { session?: string; cwd?: string }): Promise<void> {
-  const plugin = rule.link.split("/")[0];
   try {
-    const done = await pluginWork<Outcome>({ name: rule.name, plugin }, "plugin.link.open", { link: rule.link, text: rule.shown, ...at });
+    const done = await pluginWork<Outcome>({ name: rule.name, by: link_by(rule.link) }, "plugin.link.open", { link: rule.link, text: rule.shown, ...at });
     if (done) await settle(done, rule.name);
   } catch (err) {
     say({ title: tf("无法打开「{name}」", { name: rule.shown }), text: reason(err) });

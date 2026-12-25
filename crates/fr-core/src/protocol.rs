@@ -680,6 +680,8 @@ pub enum AskKind {
 /// 插件做到一半要人填的（插件的 `host.ask`）。提问框写明是哪个插件在问。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AskForm {
+    /// 随 Kuai 提供的是空的，不写
+    #[serde(default)]
     pub plugin: String,
     pub title: String,
     /// 纯文字，可以有几行

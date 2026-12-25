@@ -207,7 +207,7 @@ function commands(): Cmd[] {
     ...commandsAt("app").map((one) => ({
       id: `plugin.${one.plugin}/${one.id}`,
       name: one.name,
-      group: one.plugin,
+      group: one.by,
       mark: one.icon,
       run: () => void runCommand(one, { kind: "app" }),
     })),

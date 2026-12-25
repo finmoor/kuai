@@ -8,6 +8,14 @@ use fr_core::i18n::tr;
 use fr_core::offers;
 use fr_core::plugins::SecretItem;
 use fr_core::secrets::SecretRef;
+use fr_core::tf;
+
+/// 提问框标题下面的一行：为哪台主机、是哪个插件在问。随 Kuai 提供的（`plugin` 是空的）不写插件。
+pub fn who(host: Option<String>, plugin: &str) -> String {
+    let plugin = (!plugin.is_empty()).then(|| tf!("插件 {name}", name = plugin));
+    let parts: Vec<String> = host.into_iter().chain(plugin).collect();
+    parts.join(" · ")
+}
 
 /// 表单上的一格。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
@@ -212,6 +220,16 @@ mod tests {
         assert_eq!(names, ["db/admin", "web/root", "web"]);
         assert_eq!(list.rows[2].detail, "按名称使用");
         assert_eq!(secret_list(&all, "web/root", "", "").rows.len(), 2);
+    }
+
+    #[test]
+    fn 提问框写明是谁在问() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let host = || Some("web-1".to_string());
+        assert_eq!(who(host(), "vault"), "web-1 · 插件 vault");
+        assert_eq!(who(None, "vault"), "插件 vault");
+        assert_eq!(who(host(), ""), "web-1");
+        assert_eq!(who(None, ""), "");
     }
 
     #[test]

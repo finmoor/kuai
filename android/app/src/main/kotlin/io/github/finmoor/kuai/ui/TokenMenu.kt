@@ -128,7 +128,7 @@ internal fun TokenMenuView(menu: TokenMenu, modifier: Modifier = Modifier, onPic
         modifier = modifier.fillMaxWidth().heightIn(max = 280.dp).clip(shape).background(p.raised).border(1.dp, p.line, shape),
     ) {
         if (menu.sections.isEmpty()) {
-            if (!tight) item { SectionHead(TokenSection(stringResource(R.string.files_group), "", "", emptyList())) }
+            if (!tight) item { SectionHead(TokenSection(stringResource(R.string.files_group), "", "", "", emptyList())) }
             item {
                 Text(
                     stringResource(if (menu.searching) R.string.finding else R.string.no_match),
@@ -155,8 +155,8 @@ private fun SectionHead(section: TokenSection) {
     ) {
         if (section.plugin.isNotEmpty()) PluginIcon(section.icon, "mention", p.mute, 14.dp)
         Text(section.title, color = p.mute, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-        if (section.plugin.isNotEmpty()) {
-            Text(section.plugin, color = p.dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (section.by.isNotEmpty()) {
+            Text(section.by, color = p.dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

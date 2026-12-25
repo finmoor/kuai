@@ -61,10 +61,10 @@ internal fun FileSheet(nav: FileNav, file: FileRef, dir: Boolean, pack: Boolean,
     }
 }
 
-/** 「打开方式」：右边写现在由哪个插件。 */
+/** 「打开方式」：右边写现在由哪个。 */
 @Composable
 internal fun OpenerRow(by: OpenedView, onClick: () -> Unit) =
-    MenuRow(R.drawable.ic_plug, stringResource(R.string.open_with), trail = by.plugin, onClick = onClick)
+    MenuRow(R.drawable.ic_plug, stringResource(R.string.open_with), trail = by.choices.firstOrNull { it.key == by.key }?.label.orEmpty(), onClick = onClick)
 
 /** 这种后缀的文件换由哪个插件打开：记在主机上，各端都照它。 */
 @Composable

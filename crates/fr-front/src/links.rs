@@ -15,6 +15,7 @@ use std::ops::RangeInclusive;
 
 use fr_core::link_rule::Rules;
 use fr_core::md_link;
+use fr_core::offers;
 use fr_core::term_link::{self, Place, Target, network_path, split_absolute};
 use fr_core::term_wrap::{self, Cell, Line, Piece, Screen};
 
@@ -298,11 +299,6 @@ fn rule_name(host: &str, link: &str) -> String {
         .map_or_else(|| link.to_string(), |offer| offer.shown().to_string())
 }
 
-/// 插件加的链接 `link`（`插件/编号`）是哪个插件的。
-fn plugin_of(link: &str) -> &str {
-    link.split('/').next().unwrap_or_default()
-}
-
 /// 依次要调的 `fs.stat`：仓库里的限在仓库根 `root` 里。
 fn tries_of(places: &[Place], root: &str) -> Vec<Try> {
     places
@@ -512,7 +508,7 @@ pub fn term_links(rows: &TermRows, row: i32, place: &TermPlace) -> Vec<TermLink>
         // 网址、插件加的不问，就是它；路径把几个写法都带上，都不在的轮到插件加的
         let (targets, tip) = match &best.target {
             Target::Url(_) => (target(best).into_iter().collect(), ""),
-            Target::Rule { link, .. } => (target(best).into_iter().collect(), plugin_of(link)),
+            Target::Rule { link, .. } => (target(best).into_iter().collect(), offers::by(link)),
             Target::Path { .. } => (found.iter().filter_map(target).collect(), ""),
         };
         all.push(TermLink {
@@ -558,7 +554,7 @@ pub fn text_links(text: &str, host: &str, web: &str) -> Vec<TextPiece> {
                 String::new(),
             ),
             Target::Rule { link, url, .. } => {
-                let tip = plugin_of(&link).to_string();
+                let tip = offers::by(&link).to_string();
                 let open = match url {
                     Some(url) => LinkOpen::Url {
                         shown: url.clone(),

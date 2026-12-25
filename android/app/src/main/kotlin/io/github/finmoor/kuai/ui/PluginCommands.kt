@@ -47,7 +47,7 @@ internal fun CommandRows(commands: List<PluginCommand>, sep: Boolean = true, onD
     if (sep) MenuSep()
     val tint = kuai.fg
     commands.forEach { one ->
-        MenuRow(0, one.name, lead = { PluginIcon(one.icon, "command", tint, 22.dp) }, trail = one.plugin) {
+        MenuRow(0, one.name, lead = { PluginIcon(one.icon, "command", tint, 22.dp) }, trail = one.by) {
             onDismiss()
             desk.run(one.name) { desk.core.runCommand(desk.host, one, on()) }
         }
@@ -120,7 +120,7 @@ internal fun PressSheet(nav: FileNav, link: TermLink, onDismiss: () -> Unit) {
             modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 10.dp),
         )
         when {
-            rule != null -> MenuRow(R.drawable.ic_external_link, stringResource(R.string.open), trail = rule.plugin) {
+            rule != null -> MenuRow(R.drawable.ic_external_link, stringResource(R.string.open), trail = rule.by) {
                 onDismiss()
                 nav.open(LinkTarget.Rule(rule))
             }

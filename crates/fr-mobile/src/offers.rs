@@ -22,6 +22,8 @@ const PICK_WAIT: Duration = Duration::from_millis(800);
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PluginCommand {
     pub plugin: String,
+    /// 界面上写是哪个插件的；随 Kuai 提供的是空的，不写
+    pub by: String,
     pub id: String,
     pub name: String,
     /// SVG；没有是空的
@@ -32,6 +34,7 @@ impl From<fr_core::offers::Offer> for PluginCommand {
     fn from(offer: fr_core::offers::Offer) -> PluginCommand {
         PluginCommand {
             name: offer.shown().to_string(),
+            by: offer.by().to_string(),
             plugin: offer.plugin,
             id: offer.id,
             icon: offer.icon,
@@ -140,7 +143,8 @@ pub struct RuleLink {
     pub shown: String,
     /// `插件/编号`
     pub link: String,
-    pub plugin: String,
+    /// 同 [`PluginCommand::by`]
+    pub by: String,
     /// 这条规则叫什么：提示的标题
     pub name: String,
 }
@@ -151,7 +155,7 @@ impl RuleLink {
             .find(|offer| offer.key() == link)
             .map_or_else(|| link.clone(), |offer| offer.shown().to_string());
         RuleLink {
-            plugin: link.split('/').next().unwrap_or_default().to_string(),
+            by: fr_core::offers::by(&link).to_string(),
             shown,
             link,
             name,
@@ -195,7 +199,7 @@ impl Core {
         };
         let job = Job {
             name: command.name,
-            plugin: command.plugin,
+            by: command.by,
         };
         let work = conn.plugin_work(method::RUN, json!(ask));
         self.inner.work(job, work)
@@ -271,7 +275,7 @@ impl Core {
         };
         let job = Job {
             name: rule.name,
-            plugin: rule.plugin,
+            by: rule.by,
         };
         let work = conn.plugin_work(method::LINK_OPEN, json!(ask));
         self.inner.work(job, work)
@@ -388,6 +392,6 @@ mod tests {
     fn 停用了的插件的链接写编号() {
         let rule = RuleLink::new("没有的主机", "#12".into(), "tickets/issue".into());
         assert_eq!(rule.name, "tickets/issue");
-        assert_eq!(rule.plugin, "tickets");
+        assert_eq!(rule.by, "tickets");
     }
 }

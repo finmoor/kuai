@@ -731,6 +731,7 @@ export interface OpenedBy {
   kind: "files" | "preview" | "";
   /** `插件/编号` */
   key: string;
+  /** 界面上写是哪个插件；随 Kuai 提供的是空的 */
   plugin: string;
   /** 能当文字打开的也先给预览看 */
   first: boolean;

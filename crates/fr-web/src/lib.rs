@@ -314,9 +314,24 @@ fn answer<T: Serialize>(done: Result<T, String>) -> String {
     })
 }
 
-/// 一条插件命令：`{plugin, id, name, icon}`，名字照现在的语言，图标是 SVG（没有是空的）。
+/// 一条插件命令：`{plugin, by, id, name, icon}`，`by` 是界面上写哪个插件的，名字照现在的语言，图标是 SVG
+/// （没有是空的）。
 fn plugin_command(one: &fr_core::offers::Offer) -> serde_json::Value {
-    serde_json::json!({ "plugin": one.plugin, "id": one.id, "name": one.shown(), "icon": one.icon })
+    serde_json::json!({
+        "plugin": one.plugin, "by": one.by(), "id": one.id, "name": one.shown(), "icon": one.icon
+    })
+}
+
+/// 认出来的链接 `link`（`插件/编号`）在界面上写是哪个插件的；随 Kuai 提供的是空的，不写。
+#[wasm_bindgen]
+pub fn link_by(link: &str) -> String {
+    fr_core::offers::by(link).to_string()
+}
+
+/// 提问框标题下面的一行：为哪台主机、哪个插件在问（[`fr_front::form::who`]）。
+#[wasm_bindgen]
+pub fn asked_by(host: Option<String>, plugin: &str) -> String {
+    fr_front::form::who(host, plugin)
 }
 
 /// 主机 `machine` 上插件带来的命令里，放在 `place`（[`fr_core::offers::WHERES`] 里的）这一处的。

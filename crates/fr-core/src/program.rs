@@ -1096,6 +1096,15 @@ pub(crate) fn offers(host: &str) -> Vec<Offer> {
     registry().offers.get(host).cloned().unwrap_or_default()
 }
 
+/// `插件/编号` 这一样，报过它的主机上都是随 Kuai 提供的；没有主机报过的不算。
+pub(crate) fn shipped(key: &str) -> bool {
+    let registry = registry();
+    let mut found = (registry.offers.values().flatten())
+        .filter(|offer| offer.key() == key)
+        .peekable();
+    found.peek().is_some() && found.all(|offer| offer.builtin)
+}
+
 /// 主机 `host` 上装着、不能用的插件带来的。
 pub(crate) fn idle(host: &str) -> Vec<Idle> {
     registry().idle.get(host).cloned().unwrap_or_default()

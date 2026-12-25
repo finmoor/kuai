@@ -23,7 +23,8 @@ const SLOW: Duration = Duration::from_millis(800);
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Job {
     pub(crate) name: String,
-    pub(crate) plugin: String,
+    /// 是哪个插件的；随 Kuai 提供的是空的，不写
+    pub(crate) by: String,
 }
 
 /// 正在做的一件。
@@ -32,7 +33,7 @@ pub struct JobView {
     /// 取消时用（[`Core::cancel_job`]）
     pub id: u64,
     pub name: String,
-    pub plugin: String,
+    pub by: String,
     /// 做到哪了；插件没报过的写「正在执行…」
     pub progress: ViewProgress,
 }
@@ -151,7 +152,7 @@ impl List {
                 id: one.id,
                 // 菜单、按钮上表示还要填的「…」不带
                 name: one.job.name.trim_end_matches('…').to_string(),
-                plugin: one.job.plugin.clone(),
+                by: one.job.by.clone(),
                 progress: match &one.progress {
                     Some(progress) => fr_front::view::progress(progress),
                     None => ViewProgress {
@@ -267,7 +268,7 @@ mod tests {
         let mut list = List::default();
         let job = |name: &str| Job {
             name: name.into(),
-            plugin: "todo".into(),
+            by: "todo".into(),
         };
         let owner = |request| FormOwner { conn: 1, request };
         let (first, _keep) = list.add(owner(1), job("同步"));

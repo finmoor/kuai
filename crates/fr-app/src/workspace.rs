@@ -3334,9 +3334,9 @@ impl Workspace {
             .map(|conn| fr_core::offers::commands(&conn.hello.machine, "app"))
             .unwrap_or_default();
         for command in commands {
-            let (name, plugin) = (command.shown().to_string(), command.plugin.clone());
+            let (name, by) = (command.shown().to_string(), command.by().to_string());
             let (key, icon) = (command.key(), command.icon.clone());
-            plugged(key, name, plugin, icon, PaletteRun::Command(command));
+            plugged(key, name, by, icon, PaletteRun::Command(command));
         }
         (rows, runners)
     }

@@ -55,14 +55,13 @@ pub fn fill(form: &AskForm) -> Result<String> {
             .collect();
         return Ok(serde_json::to_string(&submit(&form.fields, &typed)?)?);
     }
-    errln!(
-        "{}",
-        tf!(
-            "插件「{name}」：{title}",
-            name = form.plugin.as_str(),
-            title = form.title.as_str()
-        )
-    );
+    match form.plugin.as_str() {
+        "" => errln!("{}", form.title),
+        name => errln!(
+            "{}",
+            tf!("插件「{name}」：{title}", name, title = form.title.as_str())
+        ),
+    }
     if !form.text.is_empty() {
         errln!("{}", form.text);
     }

@@ -521,7 +521,7 @@ impl TerminalView {
             let open = match target {
                 Target::Url(url) => Open::Url(url),
                 Target::Rule { link, text, url } => {
-                    plugin = plugin_links::plugin_of(&link).to_string().into();
+                    plugin = fr_core::offers::by(&link).to_string().into();
                     rule_open(link, text, url)
                 }
                 Target::Path { path, line, col } => {

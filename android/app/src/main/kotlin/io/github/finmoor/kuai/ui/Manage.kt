@@ -220,7 +220,7 @@ fun SessionMenu(
         if (panels.isNotEmpty() || commands.isNotEmpty()) {
             SectionLabel(stringResource(R.string.plugins))
             panels.forEach { one ->
-                MenuRow(0, one.name, lead = { PluginIcon(one.icon, "panel", p.fg, 22.dp) }, trail = one.plugin) { onPanel(one) }
+                MenuRow(0, one.name, lead = { PluginIcon(one.icon, "panel", p.fg, 22.dp) }, trail = one.by) { onPanel(one) }
             }
             CommandRows(commands, sep = false, onDismiss = onDismiss) { CommandOn.Session(id) }
         }

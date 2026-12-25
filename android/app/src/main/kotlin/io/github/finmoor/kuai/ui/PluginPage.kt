@@ -111,7 +111,7 @@ internal fun PluginsTab(pages: List<ViewTab>, modifier: Modifier, onOpen: (Strin
                         IconTile { PluginIcon(page.icon, "page", it) }
                         Column(Modifier.weight(1f)) {
                             Text(page.name, color = p.fg, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(page.plugin, color = p.mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (page.by.isNotEmpty()) Text(page.by, color = p.mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Ico(R.drawable.ic_chevron_right, p.dim, size = 18.dp)
                     }

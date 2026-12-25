@@ -38,7 +38,8 @@ const TIP: Pixels = px(56.);
 #[derive(Clone)]
 pub struct Job {
     pub name: String,
-    pub plugin: String,
+    /// 是哪个插件的；随 Kuai 提供的是空的，不写
+    pub by: String,
 }
 
 /// 右下角的一张卡片。
@@ -439,7 +440,7 @@ pub fn cards(window: &mut Window, cx: &mut App) -> AnyElement {
                                 .truncate()
                                 .text_xs()
                                 .text_color(muted)
-                                .child(job.plugin),
+                                .child(job.by),
                         )
                         .child(
                             Button::new(("plugin-work-stop", id))
