@@ -258,7 +258,7 @@ impl Replica {
 
     /// `class` 类的总开关。
     pub fn class_on(&self, class: Class) -> bool {
-        (self.classes.get(class.id())).is_none_or(|switch| !switch.off)
+        (self.classes.get(class.id())).map_or(class.starts_on(), |switch| !switch.off)
     }
 
     /// `class` 类在 `machine` 上开着：总开关开着，单独这台的没关。

@@ -67,6 +67,11 @@ impl Class {
         }
     }
 
+    /// 没拨过总开关时开不开。SSH 以外的几类还没有界面（「同步」页），发布版里先关着，`kuai sync on` 能打开。
+    pub fn starts_on(self) -> bool {
+        self == Class::Ssh || cfg!(debug_assertions)
+    }
+
     pub fn find(id: &str) -> Option<Class> {
         Class::ALL.into_iter().find(|class| class.id() == id)
     }
