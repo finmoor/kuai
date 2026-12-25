@@ -221,6 +221,33 @@ pub struct Shared {
     pub secrets: BTreeMap<String, Secret>,
 }
 
+/// 编号收不收：字母或数字开头，只有字母、数字、`-`、`_`、`~`（撞了号改的，见 [`split_clashes`]），最多 80 个
+/// 字。密钥的编号就是它的文件名，主机的写进 ssh 的 `ProxyCommand`，别的主机给的不能照单全收。
+pub fn id_ok(id: &str) -> bool {
+    let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'~');
+    id.len() <= 80 && id.starts_with(|c: char| c.is_ascii_alphanumeric()) && id.bytes().all(plain)
+}
+
+/// 键（`<种类>:<编号>`）里的编号收不收。
+fn key_ok(key: &str) -> bool {
+    key.split_once(':').is_some_and(|(_, id)| id_ok(id))
+}
+
+impl Shared {
+    /// 编号不合规矩的都去掉。
+    fn retain_sound(&mut self) {
+        self.hosts.retain(|one| id_ok(&one.id));
+        self.groups.retain(|one| id_ok(&one.id));
+        self.snippets.retain(|one| id_ok(&one.id));
+        self.forwards.retain(|one| id_ok(&one.id));
+        self.keys.retain(|one| id_ok(&one.id));
+        self.gone.retain(|key, _| key_ok(key));
+        self.merged
+            .retain(|key, merged| key_ok(key) && id_ok(&merged.to));
+        self.secrets.retain(|key, _| key_ok(key));
+    }
+}
+
 /// 发时间戳的钟：不小于见过的最大值加一。
 struct Clock<'a> {
     last: u64,
@@ -490,7 +517,10 @@ fn split_clashes(store: &mut Store, theirs: &mut Shared) -> Vec<(String, String)
             }
             let mine_later = a.born() > b.born();
             let later = if mine_later { a.born() } else { b.born() };
-            let short: String = later.by.chars().take(8).collect();
+            let short: String = (later.by.chars())
+                .filter(char::is_ascii_alphanumeric)
+                .take(8)
+                .collect();
             let to = format!("{id}~{short}");
             if mine_later {
                 rename(&mut mine, kind, &id, &to);
@@ -624,6 +654,7 @@ fn rename(parts: &mut Shared, kind: &str, from: &str, to: &str) {
 /// `theirs` 里撞了号的记录先改了 id（连同它的密码的键），之后拿它合并密码（[`merge_secrets`]），本机的
 /// 密码照 [`Outcome::renamed`] 改键。
 pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Outcome {
+    theirs.retain_sound();
     let start = store.clone();
     stamp(&start, store, me, wall);
     let before = store.clone();
@@ -1024,7 +1055,7 @@ pub fn merge_secrets(
     merged: &BTreeMap<String, Merged>,
 ) -> bool {
     let before = mine.clone();
-    for (key, secret) in theirs {
+    for (key, secret) in theirs.iter().filter(|(key, _)| key_ok(key)) {
         let newer = mine.get(key).is_none_or(|kept| secret.at > kept.at);
         if newer {
             mine.insert(key.clone(), secret.clone());

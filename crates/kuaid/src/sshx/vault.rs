@@ -47,28 +47,30 @@ pub fn dir() -> PathBuf {
         .unwrap_or_else(|| fr_core::store::dir().join(FOLDER))
 }
 
-/// 密钥 `id` 的私钥文件。
-pub fn file_of(dir: &Path, id: &str) -> PathBuf {
-    dir.join(id)
+/// 密钥 `id` 的私钥文件。编号不合规矩的没有：不能指到这个目录外面去。
+pub fn file_of(dir: &Path, id: &str) -> Option<PathBuf> {
+    fr_core::replica::id_ok(id).then(|| dir.join(id))
 }
 
 /// 主机（套上分组、默认值以后的，[`Store::resolved`]）连接时交给 ssh 的私钥文件：选了密钥、本机有这个
 /// 文件才有。还没同步过来的不给，ssh 照它默认的试。
 pub fn key_file(host: &Host) -> Option<String> {
     let id = host.key.as_deref()?;
-    let path = file_of(&dir(), id);
+    let path = file_of(&dir(), id)?;
     path.is_file().then(|| path.to_string_lossy().into_owned())
 }
 
 /// 私钥的内容（同步用）；没有是 None。
 pub fn read(dir: &Path, id: &str) -> Option<String> {
-    std::fs::read_to_string(file_of(dir, id)).ok()
+    std::fs::read_to_string(file_of(dir, id)?).ok()
 }
 
 /// 写下密钥 `key` 的私钥（同步来的、新导入的），公钥一起写。
 pub fn write(dir: &Path, key: &Key, private: &str) -> Result<()> {
+    let Some(path) = file_of(dir, &key.id) else {
+        bail!("key id {:?}", key.id);
+    };
     std::fs::create_dir_all(dir).with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
-    let path = file_of(dir, &key.id);
     if std::fs::read_to_string(&path).is_ok_and(|now| now == private) {
         return Ok(());
     }
@@ -85,14 +87,18 @@ pub fn write(dir: &Path, key: &Key, private: &str) -> Result<()> {
 
 /// 删掉密钥 `id` 的文件。
 pub fn remove(dir: &Path, id: &str) {
-    let path = file_of(dir, id);
+    let Some(path) = file_of(dir, id) else {
+        return;
+    };
     let _ = std::fs::remove_file(path.with_extension("pub"));
     let _ = std::fs::remove_file(path);
 }
 
 /// 密钥 `from` 的文件改成 `to` 的（同步时改了 id、并掉的重复项）；`to` 已经有了就删掉 `from` 的。
 pub fn rename(dir: &Path, from: &str, to: &str) {
-    let (old, new) = (file_of(dir, from), file_of(dir, to));
+    let (Some(old), Some(new)) = (file_of(dir, from), file_of(dir, to)) else {
+        return;
+    };
     if !old.is_file() {
         return;
     }

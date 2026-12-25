@@ -246,3 +246,66 @@ fn 密钥连同私钥过去_重复的并起来_删了各台都删() {
     assert!(a.workspaces.get().key(&key.id).is_none());
     assert!(vault::read(&a.ssh_keys(), &key.id).is_none());
 }
+
+/// 对方（被人控制的服务器）列几把编号指到别处的密钥：写一个、删一个、读一个，这台的文件都不动。
+#[test]
+fn 对方给的密钥编号指到别处_不碰外面的文件() {
+    use fr_core::replica::{Secret, Stamp};
+    use fr_core::store::Key;
+    let dir = TempDir::new();
+    let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
+    let home = dir.0.join("a");
+    for name in ["改.txt", "删.txt", "读.txt"] {
+        std::fs::write(home.join(name), "原来的").unwrap();
+    }
+    std::fs::create_dir_all(a.ssh_keys()).unwrap();
+    let sent = std::cell::RefCell::new(Vec::new());
+    exchange_with(&a, |ask| {
+        if let Some(state) = &ask.state {
+            sent.borrow_mut().extend(state.secrets.clone());
+        }
+        let mut part = mine(&b)?;
+        let at = |at: u64| Stamp { at, by: "b".into() };
+        for (name, value) in [
+            ("新.bat", Some("坏的")),
+            ("改.txt", Some("坏的")),
+            ("删.txt", None),
+        ] {
+            for id in [
+                format!("../{name}"),
+                home.join(name).to_string_lossy().into(),
+            ] {
+                if value.is_some() {
+                    part.keys.push(Key {
+                        id: id.clone(),
+                        ..Key::default()
+                    });
+                }
+                let secret = Secret {
+                    value: value.map(str::to_string),
+                    binding: "key".into(),
+                    at: at(now_ms() + 1000),
+                };
+                part.secrets.insert(format!("k:{id}"), secret);
+            }
+        }
+        part.keys.push(Key {
+            id: "../读.txt".into(),
+            ..Key::default()
+        });
+        Ok(SyncReply {
+            digest: "对方的".into(),
+            members: part.members.clone(),
+            state: Some(part),
+        })
+    })
+    .unwrap();
+    assert!(!home.join("新.bat").exists());
+    for name in ["改.txt", "删.txt", "读.txt"] {
+        let now = std::fs::read_to_string(home.join(name)).unwrap_or_default();
+        assert_eq!(now, "原来的", "{name}");
+    }
+    assert!(a.workspaces.get().keys.is_empty());
+    let sent = sent.into_inner();
+    assert!(sent.iter().all(|(_, one)| one.value.is_none()), "{sent:?}");
+}

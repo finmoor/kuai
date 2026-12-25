@@ -95,8 +95,9 @@ pub fn plan(
     };
     // 第一台由 kuaid 找路（见 [`route`]）
     let first = route.first().unwrap_or(&target);
-    let via =
-        (route::routable(&first.destination)).then(|| route::proxy_command(helper, &target.id));
+    let via = (route::routable(&first.destination))
+        .then(|| route::proxy_command(helper, &target.id))
+        .flatten();
     let hops: Vec<Hop> = route
         .iter()
         .enumerate()
@@ -234,7 +235,9 @@ fn build(
     let first = route
         .first()
         .map_or(&target.destination, |node| &node.destination);
-    let via = (route::routable(first)).then(|| route::proxy_command(&dial.helper, host));
+    let via = (route::routable(first))
+        .then(|| route::proxy_command(&dial.helper, host))
+        .flatten();
     Ok(login::command_via(
         nodes,
         &secret_of,
@@ -760,7 +763,8 @@ mod tests {
             run: PathBuf::from("."),
         };
         let askpass = vec![("SSH_ASKPASS".to_string(), "kuaid".to_string())];
-        let file = vault::file_of(&dir, "k1").to_string_lossy().into_owned();
+        let file = vault::file_of(&dir, "k1").unwrap();
+        let file = file.to_string_lossy().into_owned();
         let (cmd, tags) = build(&dial, ("web", "true"), &askpass, false).unwrap();
         let list = args(&cmd);
         let at = list.iter().position(|arg| *arg == "-i").expect("-i");
