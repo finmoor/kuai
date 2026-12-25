@@ -672,7 +672,7 @@ impl PluginView {
         ask.view = (self.drawn.as_ref()).map_or(String::new(), |now| now.view.clone());
         let job = Job {
             name,
-            plugin: self.tab.plugin.clone(),
+            by: self.tab.by.clone(),
         };
         let this = cx.entity().downgrade();
         let (app, key) = (self.app.clone(), self.key.clone());

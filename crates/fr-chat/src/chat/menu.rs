@@ -415,8 +415,8 @@ pub fn render<T: MenuHost>(this: &mut T, side: Side, cx: &mut Context<T>) -> Opt
                 el.child(ui::plugin_mark(&section.icon, 13., tones.dim))
             })
             .child((div().flex_1().min_w_0().truncate()).child(section.title.clone()))
-            .when(plugged, |el| {
-                el.child(div().flex_none().child(section.plugin.clone()))
+            .when(!section.by.is_empty(), |el| {
+                el.child(div().flex_none().child(section.by.clone()))
             })
             .into_any_element()
     };

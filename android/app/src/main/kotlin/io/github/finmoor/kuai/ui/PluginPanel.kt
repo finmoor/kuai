@@ -82,7 +82,7 @@ internal fun PluginPanelSheet(core: Core, host: String, session: String, tab: Vi
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            Text(tab.plugin, color = p.mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(tab.by, color = p.mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         DeskLayer(desk)
         if (drawn != null && state.lost) Strip(null, stringResource(R.string.term_connecting), spin = true)

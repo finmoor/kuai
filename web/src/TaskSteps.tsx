@@ -58,7 +58,7 @@ export function StepsPage(props: {
                 choices.map((one) => ({
                   text: one.name,
                   ...(one.mark.name ? { icon: one.mark.name } : { lead: <PluginMark svg={one.mark.svg} /> }),
-                  trail: one.blocked || one.plugin,
+                  trail: one.blocked || one.by,
                   disabled: one.blocked !== "",
                   run: () => add(one),
                 })),

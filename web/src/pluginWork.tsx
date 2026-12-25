@@ -33,7 +33,8 @@ export interface ViewProgress {
 interface Work {
   id: number;
   name: string;
-  plugin: string;
+  /** 是哪个插件的；随 Kuai 提供的是空的，不写 */
+  by: string;
   /** 发出去的请求：插件问人时照它对上 */
   conn: Conn;
   request: number;
@@ -53,8 +54,8 @@ const titled = (name: string) => name.replace(/…$/, "");
 export const failedWork = (name: string, err: unknown) =>
   say({ title: tf("「{name}」失败", { name: titled(name) }), text: reason(err) });
 
-/** 叫插件 `plugin` 做 `name`：回它的结果；取消了的是 null，出错的抛出。 */
-export async function pluginWork<T>(work: { name: string; plugin: string }, method: string, params: object): Promise<T | null> {
+/** 叫插件做 `name`：回它的结果；取消了的是 null，出错的抛出。`by`：卡片上写是哪个插件的。 */
+export async function pluginWork<T>(work: { name: string; by: string }, method: string, params: object): Promise<T | null> {
   const live = connection();
   if (!live) throw new Disconnected();
   const id = ++seq;
@@ -66,7 +67,7 @@ export async function pluginWork<T>(work: { name: string; plugin: string }, meth
   });
   const draw = () => {
     shown = true;
-    const card: Work = { id, name: titled(work.name), plugin: work.plugin, conn: live, request: stream.id, progress, stop: stream.cancel };
+    const card: Work = { id, name: titled(work.name), by: work.by, conn: live, request: stream.id, progress, stop: stream.cancel };
     const rest = works.value.filter((one) => one.id !== id);
     works.value = [...rest, card].sort((a, b) => a.id - b.id);
   };
@@ -112,7 +113,7 @@ export function PluginWorks() {
         <div key={work.id} class="pwork" role="status">
           <header>
             <b title={work.name}>{work.name}</b>
-            <small>{work.plugin}</small>
+            <small>{work.by}</small>
             <button class="btn sm" onClick={work.stop}>
               {t("取消")}
             </button>

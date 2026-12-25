@@ -264,6 +264,8 @@ pub type Outside = Box<dyn Fn(&str, &str, Value) -> Option<Result<Value, RpcErro
 /// 一个起着的插件问得到的。
 pub struct Host {
     pub plugin: String,
+    /// 随 Kuai 提供的：向用户提问时不写是哪个插件
+    pub builtin: bool,
     pub owner: Owner,
     pub safe: Arc<Safe>,
     pub outside: Arc<OnceLock<Outside>>,
@@ -363,6 +365,7 @@ impl Host {
         let masks = Masks::default();
         Host {
             plugin: plugin.to_string(),
+            builtin: false,
             owner,
             safe,
             outside,
@@ -497,7 +500,10 @@ impl Host {
         let caller = doing.caller.as_ref().ok_or_else(RpcError::cancelled)?;
         let form = AskForm {
             values,
-            plugin: self.plugin.clone(),
+            plugin: match self.builtin {
+                true => String::new(),
+                false => self.plugin.clone(),
+            },
             title,
             text: plain(&ask.text, TEXT, true),
             errors: (ask.errors.iter())

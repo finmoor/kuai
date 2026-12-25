@@ -25,6 +25,8 @@ pub struct ViewTab {
     /// `插件/编号`：打开它用
     pub key: String,
     pub plugin: String,
+    /// 界面上写是哪个插件的；随 Kuai 提供的是空的，不写
+    pub by: String,
     pub id: String,
     pub name: String,
     /// SVG 的文字，单色，当遮罩上色；没有的是空的，画插件通用的图标
@@ -40,6 +42,7 @@ pub fn tabs(machine: &str, kind: &str) -> Vec<ViewTab> {
             key: one.key(),
             bar: matches!(one.what, What::Page { bar: true }),
             name: one.shown().to_string(),
+            by: one.by().to_string(),
             plugin: one.plugin,
             id: one.id,
             icon: one.icon,

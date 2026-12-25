@@ -8,7 +8,6 @@ use std::sync::Mutex;
 
 use fr_channel::{FormAsk, FormEvent, FormOwner};
 use fr_core::i18n::tr;
-use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
 use fr_ui::plugin_form::{Changed, Layout, PluginForm};
@@ -183,15 +182,17 @@ impl Render for AskDialog {
             .test_support()
             .track_focus(&self.focus)
             .gap(px(12.))
-            .child(
-                div()
-                    .id("plugin-ask-who")
-                    .test_support()
-                    .aria_label(self.who.clone())
-                    .text_size(ui::text_px(12.5))
-                    .text_color(muted)
-                    .child(self.who.clone()),
-            )
+            .when(!self.who.is_empty(), |body| {
+                body.child(
+                    div()
+                        .id("plugin-ask-who")
+                        .test_support()
+                        .aria_label(self.who.clone())
+                        .text_size(ui::text_px(12.5))
+                        .text_color(muted)
+                        .child(self.who.clone()),
+                )
+            })
             .when(!self.text.is_empty(), |body| {
                 let lines = self.text.lines().map(|line| {
                     // 空行也占一行
@@ -244,12 +245,8 @@ fn target(app: &AppState, ask: &FormAsk) -> Option<String> {
 
 fn open(app: Entity<AppState>, ask: FormAsk, window: &mut Window, cx: &mut App) {
     let form = ask.form.clone();
-    let plugin = tf!("插件 {name}", name = form.plugin.as_str());
-    let who = plugin_work::about_whom(ask.owner).or_else(|| target(app.read(cx), &ask));
-    let who = match who {
-        Some(host) => format!("{host} · {plugin}"),
-        None => plugin,
-    };
+    let host = plugin_work::about_whom(ask.owner).or_else(|| target(app.read(cx), &ask));
+    let who = fr_front::form::who(host, &form.plugin);
     let owner = ask.owner;
     let kept = (cx.default_global::<Asks>().last.clone())
         .filter(|(of, _)| *of == owner && owner.request != 0);

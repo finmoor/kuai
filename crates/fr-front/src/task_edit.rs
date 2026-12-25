@@ -49,6 +49,8 @@ pub struct KindChoice {
     pub mark: KindMark,
     /// 带来它的插件；自带的是空的
     pub plugin: String,
+    /// 界面上写是哪个插件的；随 Kuai 提供的也是空的
+    pub by: String,
     /// 插件停用、卸载了
     pub gone: bool,
     /// 现在不能加的原因（「已添加」）；能加的是空的
@@ -134,6 +136,13 @@ fn plugin_of(key: &str) -> String {
     match key.split_once('/') {
         Some((plugin, _)) if plugin != steps::OWN => plugin.to_string(),
         _ => String::new(),
+    }
+}
+
+fn by(key: &str) -> String {
+    match plugin_of(key).is_empty() {
+        true => String::new(),
+        false => offers::by(key).to_string(),
     }
 }
 
@@ -229,6 +238,7 @@ impl Kit {
                 name: self.job_name(key),
                 mark: self.job_mark(key),
                 plugin: plugin_of(key),
+                by: by(key),
                 gone: gone && key == now,
                 blocked: String::new(),
                 at: 0,
@@ -295,6 +305,7 @@ impl Kit {
                     name: kind.name.clone(),
                     mark: self.step_mark(&kind.key),
                     plugin: plugin_of(&kind.key),
+                    by: by(&kind.key),
                     gone: false,
                     blocked: blocked.to_string(),
                     at: match tree {
@@ -684,6 +695,34 @@ mod tests {
                 ],
                 ..Default::default()
             },
+        );
+        // 随 Kuai 提供的不写是哪个插件，另装的写
+        let job = |plugin: &str, builtin: bool| Offer {
+            plugin: plugin.into(),
+            id: "job".into(),
+            builtin,
+            what: What::Job {},
+            ..Offer::default()
+        };
+        fr_core::program::hosted(
+            "两种都有的主机",
+            &fr_core::program::Hosted {
+                offers: vec![job("随带", true), job("另装", false)],
+                ..Default::default()
+            },
+        );
+        let by: Vec<(String, String)> = (Kit::of("两种都有的主机").jobs("").into_iter())
+            .map(|one| (one.plugin, one.by))
+            .collect();
+        let pair = |plugin: &str, by: &str| (plugin.to_string(), by.to_string());
+        assert_eq!(
+            by,
+            [
+                pair("", ""),
+                pair("", ""),
+                pair("随带", ""),
+                pair("另装", "另装")
+            ]
         );
         let kit = Kit::of("停用插件的主机");
         assert_eq!(kit.job_name("off/http"), "检查网址");

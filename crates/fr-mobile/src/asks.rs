@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, Once, Weak};
 
 use fr_channel::{FormAsk, FormEvent, FormOwner};
+use fr_core::form;
 use fr_core::i18n::tr;
 use fr_core::protocol::AskForm;
-use fr_core::{form, tf};
 use fr_front::form::FormCell;
 
 use crate::app::{Core, CoreError, Inner};
@@ -117,13 +117,9 @@ fn view(id: u64, form: &AskForm, host: Option<String>, kept: Option<&Typed>) -> 
     let cells: Vec<FormCell> = (form::cells(&form.fields, &form.values, &[]).into_iter())
         .map(FormCell::from)
         .collect();
-    let plugin = tf!("插件 {name}", name = form.plugin.as_str());
     FormView {
         id,
-        who: match host {
-            Some(host) => format!("{host} · {plugin}"),
-            None => plugin,
-        },
+        who: fr_front::form::who(host, &form.plugin),
         title: form.title.clone(),
         text: form.text.clone(),
         typed: typed(form, &cells, kept),

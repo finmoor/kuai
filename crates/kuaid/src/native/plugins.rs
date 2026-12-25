@@ -216,7 +216,12 @@ fn built_in(builtin: &Builtin) -> Option<Arc<Known>> {
             &manifest.name,
             if builtin.shelf { shelves::OFFICIAL } else { "" },
         ),
-        offers: manifest.offers(icon),
+        offers: (manifest.offers(icon).into_iter())
+            .map(|offer| Offer {
+                builtin: true,
+                ..offer
+            })
+            .collect(),
         manifest: Arc::new(manifest),
         origin: Origin::Builtin {
             agent: builtin.agent,
@@ -1215,6 +1220,7 @@ impl Plugins {
             self.outside.clone(),
         );
         host.opens = self.opens.clone();
+        host.builtin = matches!(known.origin, Origin::Builtin { .. });
         let dev = matches!(known.origin, Origin::Installed { dev: true, .. });
         host.log_to(self.journal(name), dev);
         let started =
@@ -1822,6 +1828,7 @@ url = "https://example.com/{1}"
             let plain = |mut offers: Vec<Offer>| {
                 for one in &mut offers {
                     one.plugin.clear();
+                    one.builtin = false;
                     if let What::Page { bar } = &mut one.what {
                         *bar = false;
                     }

@@ -310,7 +310,7 @@ private fun JobCard(job: JobView, onCancel: () -> Unit) {
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    Text(job.plugin, color = p.mute, fontSize = 13.sp, maxLines = 1)
+                    Text(job.by, color = p.mute, fontSize = 13.sp, maxLines = 1)
                 }
                 TextLink(stringResource(R.string.cancel), onCancel)
             }

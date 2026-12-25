@@ -411,7 +411,7 @@ function ContentPage(props: {
               key={one.key}
               class={`te-chip te-preset ${one.key === job.key ? "on" : ""}`}
               aria-pressed={one.key === job.key}
-              title={one.plugin ? tf("由插件「{name}」提供", { name: one.plugin }) : undefined}
+              title={one.by ? tf("由插件「{name}」提供", { name: one.by }) : undefined}
               onClick={() => one.key !== job.key && props.onJob(one.key)}
             >
               <Mark mark={one.mark} />

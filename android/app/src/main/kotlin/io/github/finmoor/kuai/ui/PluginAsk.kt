@@ -85,7 +85,7 @@ internal fun PluginAskSheet(core: Core, form: FormView) {
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                     Column(Modifier.padding(horizontal = 18.dp)) {
                         Text(form.title, color = p.fg, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
-                        Text(form.who, color = p.mute, fontSize = 13.sp, modifier = Modifier.padding(top = 3.dp))
+                        if (form.who.isNotEmpty()) Text(form.who, color = p.mute, fontSize = 13.sp, modifier = Modifier.padding(top = 3.dp))
                         if (form.text.isNotEmpty()) {
                             Text(form.text, color = p.mute, fontSize = 15.sp, lineHeight = 22.sp, modifier = Modifier.padding(top = 12.dp))
                         }

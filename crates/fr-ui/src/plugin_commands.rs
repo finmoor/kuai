@@ -32,7 +32,7 @@ pub fn items(
     for command in commands {
         let (app, machine, target) = (app.clone(), machine.to_string(), target.clone());
         let id = SharedString::from(format!("plugin-command-{}-{}", command.plugin, command.id));
-        let (name, plugin) = (command.shown().to_string(), command.plugin.clone());
+        let (name, by) = (command.shown().to_string(), command.by().to_string());
         let icon = command.icon.clone();
         let item = PopupMenuItem::element(move |_, cx| {
             let muted = cx.theme().muted_foreground;
@@ -45,14 +45,16 @@ pub fn items(
                     row.child(crate::ui::plugin_mark(&icon, 14., muted))
                 })
                 .child(div().flex_1().min_w_0().child(name.clone()))
-                .child(
-                    div()
-                        .flex_none()
-                        .pl(px(8.))
-                        .text_size(crate::ui::text_px(12.))
-                        .text_color(muted)
-                        .child(plugin.clone()),
-                )
+                .when(!by.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .pl(px(8.))
+                            .text_size(crate::ui::text_px(12.))
+                            .text_color(muted)
+                            .child(by.clone()),
+                    )
+                })
         });
         menu = menu.item(item.on_click(move |_, window, cx| {
             let (command, target) = (command.clone(), target.clone());
@@ -91,7 +93,7 @@ pub fn run(
     let name = command.shown().to_string();
     let job = Job {
         name: name.clone(),
-        plugin: command.plugin.clone(),
+        by: command.by().to_string(),
     };
     let ask = json!(RunAsk {
         plugin: command.plugin,

@@ -391,8 +391,8 @@ impl TaskEditor {
             let key = one.key.clone();
             let icon = Some(kinds::mark(&one.mark, 14., muted));
             Self::icon_chip(("task-job", ix), icon, one.name, on, cx)
-                .when(!one.plugin.is_empty(), |chip| {
-                    let tip = tf!("由插件「{name}」提供", name = one.plugin.as_str());
+                .when(!one.by.is_empty(), |chip| {
+                    let tip = tf!("由插件「{name}」提供", name = one.by.as_str());
                     chip.tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
                 })
                 .when(!on, |chip| {

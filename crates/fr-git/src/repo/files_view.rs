@@ -991,7 +991,7 @@ impl RepoView {
         let inside = path.as_deref().and_then(|path| self.files.archive_of(path));
         let inside = inside.is_some();
         let by: Option<SharedString> = tab
-            .filter(|tab| tab.by.kind == "preview")
+            .filter(|tab| tab.by.kind == "preview" && !tab.by.plugin.is_empty())
             .map(|tab| tf!("由 {plugin} 预览", plugin = tab.by.plugin.as_str()).into());
         let slash = || div().flex_none().text_color(tones.dim).child("/");
         // 面包屑：一段一段的路径（点一段在目录树里显示出来），文件名不弱化；仓库名在窗口的标签行上

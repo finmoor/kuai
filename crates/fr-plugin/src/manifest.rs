@@ -1186,6 +1186,7 @@ impl Manifest {
                 },
                 clients: head.clients.to_vec(),
                 fields: fields.to_vec(),
+                builtin: false,
                 what,
             };
             all.push((head.os.to_vec(), offer));

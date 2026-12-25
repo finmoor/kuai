@@ -1,7 +1,8 @@
 // 插件做到一半要人填的（插件的 `host.ask`：验证码、确认证书、选一样）：弹对话框，一个个来。写明是哪个插件
 // 在问；标题、说明、要填的几格由插件给。
 import { useEffect, useRef, useState } from "preact/hooks";
-import { t, tf } from "./i18n";
+import { asked_by } from "./core/fr_web";
+import { t } from "./i18n";
 import { formCells, formSubmit, PluginForm, typedOf, type Typed } from "./PluginForm";
 import { askTargets, pluginAsks, sshName, type PluginAsk } from "./state";
 import { Dialog, reason } from "./ui";
@@ -23,9 +24,9 @@ export function PluginAsks() {
 }
 
 /** 连远程页的主机时问的：是哪台。还没存下的（「测试连接」）记的就是名称。 */
-function hostOf(request: number): string {
+function hostOf(request: number): string | undefined {
   const id = askTargets.get(request);
-  return id ? (sshName(id) ?? id) : "";
+  return id ? (sshName(id) ?? id) : undefined;
 }
 
 function AskDialog(props: { ask: PluginAsk }) {
@@ -58,7 +59,7 @@ function AskDialog(props: { ask: PluginAsk }) {
       setBad(reason(err));
     }
   };
-  const host = hostOf(request);
+  const who = asked_by(hostOf(request), form.plugin);
   return (
     <Dialog title={form.title} onClose={() => answer(null)}>
       <form
@@ -68,7 +69,7 @@ function AskDialog(props: { ask: PluginAsk }) {
           submit();
         }}
       >
-        <p class="pask-who">{[host, tf("插件 {name}", { name: form.plugin })].filter(Boolean).join(" · ")}</p>
+        {who && <p class="pask-who">{who}</p>}
         {form.text && <p class="dbody">{form.text}</p>}
         {cells.length > 0 && (
           <PluginForm

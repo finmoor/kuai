@@ -11,7 +11,7 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, BackgroundExecutor, Hsla, SharedString, div, px};
 
-use crate::plugin_links::{self, LinkAt};
+use crate::plugin_links::LinkAt;
 use crate::{hooks, open_with, plugin_commands};
 
 /// 单击链接时打开什么。
@@ -184,9 +184,12 @@ pub fn items(
             .item(first(tr("在浏览器中打开"), LinkAction::Url(url.clone())))
             .item(act(tr("复制链接"), LinkAction::CopyText(url))),
         Open::Rule { link, text } => {
-            let plugin = Kind::Plugin(plugin_links::plugin_of(&link).to_string().into());
+            let kind = match fr_core::offers::by(&link) {
+                "" => Kind::First,
+                plugin => Kind::Plugin(plugin.to_string().into()),
+            };
             let copy = act(tr("复制"), LinkAction::CopyText(text.clone()));
-            menu.item(item(tr("打开"), LinkAction::Rule { link, text }, plugin))
+            menu.item(item(tr("打开"), LinkAction::Rule { link, text }, kind))
                 .item(copy)
         }
         Open::Repo {

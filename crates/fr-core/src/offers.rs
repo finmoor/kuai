@@ -92,6 +92,9 @@ pub struct Offer {
     /// 用它时要人填的
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<Field>,
+    /// 随 Kuai 提供的插件带来的（[`Offer::by`]）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub builtin: bool,
     #[serde(flatten)]
     pub what: What,
 }
@@ -244,6 +247,14 @@ impl Offer {
     /// `插件/编号`。
     pub fn key(&self) -> String {
         format!("{}/{}", self.plugin, self.id)
+    }
+
+    /// 界面上写是哪个插件的；随 Kuai 提供的是空的，不写。
+    pub fn by(&self) -> &str {
+        match self.builtin {
+            true => "",
+            false => &self.plugin,
+        }
     }
 
     /// 能不能打开后缀 `extension` 的文件。
@@ -453,6 +464,7 @@ pub struct OpenedBy {
     pub kind: String,
     /// `插件/编号`
     pub key: String,
+    /// 界面上写是哪个插件（[`Offer::by`]）：随 Kuai 提供的是空的
     pub plugin: String,
     /// 能当文字打开的也先给预览看
     pub first: bool,
@@ -485,7 +497,7 @@ fn opened_by_of(offers: &[Offer], picks: &BTreeMap<String, String>, name: &str) 
     OpenedBy {
         kind: offer.what.kind().to_string(),
         key: offer.key(),
-        plugin: offer.plugin.clone(),
+        plugin: offer.by().to_string(),
         first: matches!(offer.what, What::Preview { first: true, .. }),
         extension,
         choices: (able.iter())
@@ -494,7 +506,10 @@ fn opened_by_of(offers: &[Offer], picks: &BTreeMap<String, String>, name: &str) 
                 label: crate::tf!(
                     "{name}（{plugin}）",
                     name = one.shown(),
-                    plugin = one.plugin.as_str()
+                    plugin = match one.by() {
+                        "" => tr("内置"),
+                        plugin => plugin,
+                    }
                 ),
             })
             .collect(),
@@ -579,6 +594,14 @@ pub fn name_of(host: &str, kind: &str, key: &str) -> Option<String> {
     let one =
         (crate::program::idle(host).into_iter()).find(|one| one.kind == kind && one.key == key)?;
     Some(crate::i18n::either(&one.name, &one.name_en, key).to_string())
+}
+
+/// 同 [`Offer::by`]，手里只有 `插件/编号` 的（认出来的链接）：各台主机报的都是随 Kuai 提供的才不写。
+pub fn by(key: &str) -> &str {
+    match crate::program::shipped(key) {
+        true => "",
+        false => key.split('/').next().unwrap_or_default(),
+    }
 }
 
 /// 命令能放的位置：会话、文件（终端、对话里认出来的路径也是）、仓库、提交、分支的菜单，对话里一条消息的菜单，
@@ -682,6 +705,40 @@ mod tests {
             what,
             ..Offer::default()
         }
+    }
+
+    /// 同一个名字，有的主机上是随 Kuai 提供的、有的是另装的：分不清是哪台的，写上。
+    #[test]
+    fn 随_kuai_提供的不写是哪个插件() {
+        let hosted = |host: &str, builtin: bool| {
+            let offers = vec![Offer {
+                builtin,
+                ..offer(
+                    "add",
+                    What::Command {
+                        wheres: Vec::new(),
+                        slash: String::new(),
+                    },
+                )
+            }];
+            assert_eq!(offers[0].by(), if builtin { "" } else { "p" });
+            let hosted = crate::program::Hosted {
+                offers: (offers.into_iter())
+                    .map(|one| Offer {
+                        plugin: "随带".into(),
+                        ..one
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            crate::program::hosted(host, &hosted);
+        };
+        assert_eq!(by("随带/add"), "随带", "没有主机报过");
+        hosted("随带的主机", true);
+        assert_eq!(by("随带/add"), "");
+        assert_eq!(by("随带/other"), "随带");
+        hosted("另装的主机", false);
+        assert_eq!(by("随带/add"), "随带");
     }
 
     #[test]

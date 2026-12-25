@@ -109,6 +109,8 @@ export interface KindChoice {
   name: string;
   mark: KindMark;
   plugin: string;
+  /** 界面上写是哪个插件的；随 Kuai 提供的是空的，不写 */
+  by: string;
   gone: boolean;
   blocked: string;
   at: number;

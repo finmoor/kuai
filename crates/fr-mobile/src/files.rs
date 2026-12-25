@@ -477,7 +477,6 @@ pub struct OpenedView {
     pub kind: OpenKind,
     /// `插件/编号`
     pub key: String,
-    pub plugin: String,
     /// 能当文字打开的也先看预览
     pub first: bool,
     /// 认的是哪个后缀
@@ -500,7 +499,6 @@ fn opened_view(by: fr_core::offers::OpenedBy) -> OpenedView {
             _ => OpenKind::Plain,
         },
         key: by.key,
-        plugin: by.plugin,
         first: by.first,
         extension: by.extension,
         choices: (by.choices.into_iter())

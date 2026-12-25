@@ -41,9 +41,10 @@ pub enum ViewWhat {
 }
 
 impl ViewWhat {
-    fn plugin(&self) -> &str {
+    /// 界面上写是哪个插件的；随 Kuai 提供的是空的，不写。
+    fn by(&self) -> &str {
         let (ViewWhat::Page { key } | ViewWhat::Panel { key, .. }) = self;
-        key.split('/').next().unwrap_or_default()
+        fr_core::offers::by(key)
     }
 
     fn ask(&self, item: String) -> OpenAsk {
@@ -467,7 +468,7 @@ impl ViewHandle {
         });
         let job = Job {
             name,
-            plugin: self.shared.what.plugin().to_string(),
+            by: self.shared.what.by().to_string(),
         };
         self.inner.work(job, work)
     }
@@ -589,7 +590,7 @@ mod tests {
         let page = ViewWhat::Page {
             key: "todo/list".into(),
         };
-        assert_eq!(page.plugin(), "todo");
+        assert_eq!(page.by(), "todo");
         assert_eq!(
             json!(page.ask("a".into())),
             json!({ "page": "todo/list", "item": "a" })

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { FileView } from "./chat-types";
 import { ApiError, Disconnected } from "./conn";
-import { PluginView, plugin_tabs, plugin_tabs_fit } from "./core/fr_web";
+import { link_by, PluginView, plugin_tabs, plugin_tabs_fit } from "./core/fr_web";
 import type { FormCell, Typed } from "./PluginForm";
 import { pluginWork, type Outcome, type ViewProgress } from "./pluginWork";
 import { connection, generation, link, machine } from "./state";
@@ -13,6 +13,8 @@ import { reason } from "./ui";
 export interface ViewTab {
   key: string;
   plugin: string;
+  /** 界面上写是哪个插件的；随 Kuai 提供的是空的，不写 */
+  by: string;
   id: string;
   name: string;
   icon: string;
@@ -152,7 +154,6 @@ export function useView(ask: { kind: "page" | "panel"; key: string; session?: st
   }, [kind, key, session, live, round, turn]);
   const now = useRef(state.drawn);
   now.current = state.drawn;
-  const plugin = key.split("/")[0];
   return {
     ...state,
     retry: () => setTurn((n) => n + 1),
@@ -168,7 +169,7 @@ export function useView(ask: { kind: "page" | "panel"; key: string; session?: st
       }
     },
     act: (name, action, more) =>
-      pluginWork<Outcome>({ name, plugin }, "plugin.view.action", { view: now.current?.view ?? "", action, ...more }),
+      pluginWork<Outcome>({ name, by: link_by(key) }, "plugin.view.action", { view: now.current?.view ?? "", action, ...more }),
     collect: (form, typed) => {
       const got = JSON.parse(core.current?.submit(form, JSON.stringify(typed)) ?? "{}") as { ok?: object; error?: string };
       if (!got.ok) throw new Error(got.error);

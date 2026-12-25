@@ -18,6 +18,9 @@ fn 随_kuai_提供的_提示词_接着用外挂那份存的() {
     ]
     .concat();
     assert_eq!(home.kuai(&insert), "审查 web\n只看改动");
+    // 要人填的：写明填什么，不写是哪个插件
+    let asked = home.fails(&[&on("prompts/insert")[..], &["--input", "审"]].concat());
+    assert!(asked.contains("审查") && !asked.contains("插件"), "{asked}");
 
     let said = "写测试 {{x}}";
     pi.send(&term, said);

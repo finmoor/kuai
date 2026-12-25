@@ -51,6 +51,8 @@ pub struct TokenSection {
     /// 插件给的：哪个插件、图标（SVG）；别的都是空的
     pub plugin: String,
     pub icon: String,
+    /// 标题右边写是哪个插件的；随 Kuai 提供的不写
+    pub by: String,
     pub items: Vec<TokenItem>,
 }
 
@@ -99,19 +101,23 @@ pub fn commands(host: &str, token: &Token, own: &[Command], plugins: bool) -> Ve
     }];
     if plugins && !skill {
         let plugged = fr_core::offers::slashes(host, &token.query, own);
-        sections.push(TokenSection {
-            title: trc("候选", "插件").to_string(),
-            items: (plugged.into_iter())
-                .map(|one| TokenItem {
-                    insert: format!("/{}", one.name),
-                    label: format!("/{}", one.name),
-                    detail: one.offer.shown().to_string(),
-                    trail: one.offer.plugin,
-                    plain: false,
-                })
-                .collect(),
-            ..TokenSection::default()
-        });
+        let (own, others): (Vec<_>, Vec<_>) =
+            plugged.into_iter().partition(|one| one.offer.builtin);
+        for (title, found) in [("Kuai", own), (trc("候选", "插件"), others)] {
+            sections.push(TokenSection {
+                title: title.to_string(),
+                items: (found.into_iter())
+                    .map(|one| TokenItem {
+                        insert: format!("/{}", one.name),
+                        label: format!("/{}", one.name),
+                        detail: one.offer.shown().to_string(),
+                        trail: one.offer.by().to_string(),
+                        plain: false,
+                    })
+                    .collect(),
+                ..TokenSection::default()
+            });
+        }
     }
     sections.retain(|section| !section.items.is_empty());
     sections
@@ -147,6 +153,7 @@ pub fn mentions(host: &str, found: Mentions) -> Vec<TokenSection> {
             title: kind.shown().to_string(),
             plugin: kind.plugin.clone(),
             icon: kind.icon.clone(),
+            by: kind.by().to_string(),
             items: (items.into_iter())
                 .map(|item| TokenItem {
                     insert: item.text,
@@ -206,6 +213,36 @@ mod tests {
         assert_eq!(list("/m"), ["/model", "/compact"]);
         assert_eq!(list("$mo"), ["$mock", "$Mobile"]);
         assert!(list("/没有").is_empty());
+    }
+
+    /// 随 Kuai 提供的单列一段，不写是哪个插件。
+    #[test]
+    fn 插件的命令_随_kuai_提供的在前() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let slash = |plugin: &str, slash: &str, builtin: bool| fr_core::offers::Offer {
+            plugin: plugin.into(),
+            id: slash.into(),
+            name: slash.into(),
+            builtin,
+            what: fr_core::offers::What::Command {
+                wheres: vec!["input".into()],
+                slash: slash.into(),
+            },
+            ..Default::default()
+        };
+        fr_core::program::hosted(
+            "候选的主机",
+            &fr_core::program::Hosted {
+                offers: vec![slash("todo", "todo", false), slash("prompts", "tpl", true)],
+                ..Default::default()
+            },
+        );
+        let sections = commands("候选的主机", &token("/t").unwrap(), &[], true);
+        let shown: Vec<_> = (sections.iter())
+            .map(|one| (one.title.as_str(), &one.items[0]))
+            .map(|(title, item)| (title, item.insert.as_str(), item.trail.as_str()))
+            .collect();
+        assert_eq!(shown, [("Kuai", "/tpl", ""), ("插件", "/todo", "todo")]);
     }
 
     #[test]
