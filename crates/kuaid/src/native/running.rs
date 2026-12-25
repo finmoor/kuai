@@ -776,14 +776,7 @@ fn external(manifest: &Manifest, dir: &Path, start: &Start) -> Result<Command, R
         }
     }
     command.env("KUAI_PLUGIN_DIR", dir);
-    // kuaid 自己就是 `kuai` 命令；测试实例的主目录在环境变量里，插件跟着带上
-    if let Ok(exe) = crate::exe() {
-        command.env("KUAI_BIN", exe);
-    }
-    if let Some(path) = &start.path {
-        command.env("PATH", path);
-    }
-    give_data(&mut command, start.data.as_deref());
+    equip(&mut command, start);
     let mut env = Vec::new();
     crate::proxy::add_env(&mut env);
     if !env.is_empty() {
@@ -794,9 +787,16 @@ fn external(manifest: &Manifest, dir: &Path, start: &Start) -> Result<Command, R
     Ok(command)
 }
 
-/// 告诉它数据放哪。
-fn give_data(command: &mut Command, data: Option<&Path>) {
-    if let Some(data) = data {
+/// 告诉它数据放哪、`kuai` 命令在哪、照哪个 PATH 找程序。
+fn equip(command: &mut Command, start: &Start) {
+    // kuaid 自己就是 `kuai` 命令；测试实例的主目录在环境变量里，插件跟着带上
+    if let Ok(exe) = crate::exe() {
+        command.env("KUAI_BIN", exe);
+    }
+    if let Some(path) = &start.path {
+        command.env("PATH", path);
+    }
+    if let Some(data) = &start.data {
         let _ = std::fs::create_dir_all(data);
         command.env("KUAI_PLUGIN_DATA", data);
     }
@@ -842,7 +842,7 @@ fn spawn_builtin(
     })?;
     let mut command = Command::new(exe);
     command.args(["agent-impl", name]);
-    give_data(&mut command, start.data.as_deref());
+    equip(&mut command, start);
     // 要联网的（通知渠道）照主机设的代理走
     let mut env = Vec::new();
     crate::proxy::add_env(&mut env);

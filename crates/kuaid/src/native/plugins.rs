@@ -1195,13 +1195,16 @@ impl Plugins {
             settings: form::filled(fields, &settings),
             ..Start::default()
         };
+        // 运行主机上的程序（`gh`、`curl`、`wsl`）的，照登录 shell 的 PATH 找
+        if known.shelf || matches!(known.origin, Origin::Installed { .. }) {
+            start.path = search_path();
+        }
         if let Origin::Installed { dev, .. } = known.origin {
             // 还是确认过的那一份才起
             if let Err(err) = self.store.usable(name) {
                 self.refresh();
                 return Err(RpcError::other(err));
             }
-            start.path = search_path();
             start.stamp = (dev.then(|| self.store.dev_stamp(name)).flatten()).unwrap_or_default();
         }
         let mut host = Host::new(

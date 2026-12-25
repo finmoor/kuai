@@ -46,6 +46,8 @@ fn 随_kuai_提供的_github_用主机上_cli_的登录() {
 if (auth === "auth" && token === "token" && flag === "--hostname") console.log("gho_" + host);
 else process.exit(1);"#;
     fake_program(&mut home, "gh", script);
+    // 只在登录 shell 的 PATH 里有：homebrew 这类装的，开机时起的常驻进程自己找不到
+    home.env.retain(|(name, _)| name != "PATH");
     let server = forge::github(Arc::default());
     let host = server.url.strip_prefix("http://").unwrap().to_string();
     let repo = app(&home, &format!("{}/team/app.git", server.url));
