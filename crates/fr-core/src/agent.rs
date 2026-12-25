@@ -522,6 +522,18 @@ pub fn unpicked(program: Program, command: &str, modes: &[Mode], root: bool) -> 
     }
 }
 
+/// 权限模式 `now` 比选的 `want` 宽松：`want` 里要问人、不让做的，它不问就做。有一个不认识的不算。
+pub fn looser(now: &str, want: &str) -> bool {
+    let rank = |mode: &str| {
+        ["plan", "supervised", "edits", "auto", "full"]
+            .iter()
+            .position(|one| *one == mode)
+    };
+    rank(now)
+        .zip(rank(want))
+        .is_some_and(|(now, want)| now > want)
+}
+
 impl Model {
     pub fn label(&self) -> &str {
         if self.name.is_empty() {
@@ -1547,6 +1559,16 @@ fn is_zero32(n: &u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 权限模式谁更宽松() {
+        assert!(looser("full", "plan") && looser("full", "auto") && looser("supervised", "plan"));
+        assert!(!looser("plan", "supervised") && !looser("edits", "edits"));
+        assert!(
+            !looser("full", "") && !looser("yolo", "plan"),
+            "不认识的不算"
+        );
+    }
 
     #[test]
     fn 自己写的提示两种语言各一句_原话不分语言() {

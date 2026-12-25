@@ -118,6 +118,9 @@ struct Begin {
     shell: Vec<String>,
     /// 第一句话
     text: String,
+    /// 选的权限模式：第一句话等程序起来、核对过生效了再交（[`Native::proves`]）。空着是不用核对
+    #[serde(default)]
+    mode: String,
 }
 
 /// 命令从哪来。
@@ -294,8 +297,9 @@ impl Begin {
             None => launch,
         };
         let mut launch = launch.carrying(&self.text);
-        // 附着图的等程序起来再贴：写进命令的只是一行路径，图没附上
-        if self.program.spec().term.attach && crate::native::pictured(&self.text) {
+        // 附着图的等程序起来再贴：写进命令的只是一行路径，图没附上。要核对权限模式的也等
+        let attached = self.program.spec().term.attach && crate::native::pictured(&self.text);
+        if attached || !self.mode.is_empty() {
             launch.prompt = PromptVia::Paste;
         }
         let held = launch.prompt_via(shell) == PromptVia::Paste && !self.text.trim().is_empty();
@@ -353,6 +357,17 @@ pub(crate) fn chat_open_native(
     let presets = fr_core::preset::resolved("", &shared.workspaces.get());
     let preset = presets.iter().find(|preset| preset.run() == base);
     let runner = chat_runner(shared, &open, preset);
+    // 选的权限模式，没选的看预设的命令里写着的
+    let mode = match open.mode.is_empty() {
+        true => (fr_core::task::own_confirm(program, base).flatten())
+            .and_then(|own| program.mode_of(own))
+            .unwrap_or_default(),
+        false => &open.mode,
+    };
+    let mode = match shared.native.proves(program, mode) {
+        true => mode.to_string(),
+        false => String::new(),
+    };
     // 没选权限模式的新对话照 Kuai 定的，接着旧对话的照程序自己的设置
     let mut shown = open.mode.clone();
     if open.mode.is_empty() && open.resume.is_empty() {
@@ -386,6 +401,7 @@ pub(crate) fn chat_open_native(
         cwd: open.cwd.clone(),
         shell: open.shell.clone(),
         text: open.text.clone(),
+        mode,
     };
     // 建工作树以前先看起不起得了。选了运行环境的要知道开在哪个目录才问得了计划：先看能不能包。没选的也要等
     // 工作树建好再问：OpenCode 答计划时就照问的那个目录建好了会话
@@ -479,6 +495,7 @@ pub(crate) fn term_open_native(
         cwd: open.cwd.clone(),
         shell: open.shell.clone(),
         text: String::new(),
+        mode: String::new(),
     };
     let ready = begin.ready(&shared.native, None)?;
     let presets = fr_core::preset::resolved("", &shared.workspaces.get());
@@ -538,6 +555,7 @@ pub(super) fn poise(
         cwd: params.cwd.clone(),
         shell: params.shell.clone(),
         text: first.prompt,
+        mode: String::new(),
     };
     let ready = begin.ready(&shared.native, None)?;
     env.extend(ready.env.iter().cloned());
@@ -575,6 +593,7 @@ impl Poised {
                 },
                 waited: false,
                 keys: 0,
+                told: false,
             },
             boxed: ready.boxed,
         }
@@ -632,6 +651,9 @@ struct Kept {
     waited: bool,
     /// 没起来的那时人在终端里敲过几次键
     keys: u64,
+    /// 说过选的权限模式没生效：点了「重新发送」就照现在的发
+    #[serde(default)]
+    told: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -674,6 +696,9 @@ impl Kept {
 
     /// 另起线程接着做。
     fn go(self, shared: &Arc<Shared>, session: Arc<Session>) {
+        if !self.told {
+            session.prove(&self.begin.mode);
+        }
         let (id, shared) = (session.id.clone(), shared.clone());
         let term = id.clone();
         let spawned = std::thread::Builder::new()
@@ -855,6 +880,9 @@ impl Typist<'_> {
             Err(err) => return self.fell(err.to_string(), None),
         };
         self.native.retried(&self.session.id, ready.held);
+        // 另起了一个，它的权限模式重新看
+        self.kept.told = false;
+        self.session.prove(&self.kept.begin.mode);
         if let Some(boxed) = ready.boxed {
             self.session.wrap(boxed.wrapped, &boxed.picked.label);
         }
@@ -934,6 +962,7 @@ impl Typist<'_> {
                 }
                 crate::daemon::log(&format!("会话 {term} 的第一句话没交给程序：{err:#}"));
                 let why = err.to_string();
+                kept.told = self.session.unproven().is_none();
                 kept.step = Step::Unsent(why.clone());
                 (Some(Came::Unsent(why)), Some(kept.note()))
             });

@@ -31,6 +31,35 @@ impl Work {
     }
 }
 
+/// 预设的命令是脚本，里面自己写着跳过确认：选了「只读」的不把提示词交给它，记成失败；换得过去的换好再交。
+#[test]
+fn 脚本里写着跳过确认_需要确认时没生效的不运行() {
+    let Some(work) = Work::new() else { return };
+    let home = &work.home;
+    let script = starts::skipping(home, &claude(home));
+    let config = home.dir.join("fake/config");
+    let add = ["preset", "add", "--name", "脚本", "--program", "claude"];
+    let more = ["--home", &*config.to_string_lossy(), "--command", &script];
+    home.kuai(&[&add[..], &more[..]].concat());
+    let run = |name: &str, confirm: &str| {
+        let more = ["--preset", "脚本", "--prompt", "你好", "--confirm", confirm];
+        work.add(name, &[&more[..], &["--trust", "yes"]].concat());
+        work.start(name)
+    };
+
+    let id = run("看一看", "read-only");
+    let done = work.done(&id);
+    assert_eq!(done["outcome"], "failed", "{done:#}");
+    let why = done["reason"].as_str().unwrap();
+    assert!(why.contains("「需要确认时」未生效"), "{why}");
+    let screen = home.kuai(&["task", "screen", &id]);
+    assert!(!screen.contains("你好"), "{screen}");
+    let left = home.json(&["session", "list"]);
+    assert!(left["items"].as_array().unwrap().is_empty(), "{left}");
+
+    work.answered(&run("改一改", "accept-edits"));
+}
+
 #[test]
 fn 自动回答_写明的照规则_没写明的等人_逐条记下() {
     let Some(work) = Work::new() else { return };

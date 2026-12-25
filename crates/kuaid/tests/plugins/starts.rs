@@ -5,6 +5,27 @@ use std::sync::atomic::AtomicBool;
 
 use super::*;
 
+/// 启动替身 `command` 的脚本，里面自己写着跳过确认，后面接上给它的参数。回脚本的路径。
+pub(super) fn skipping(home: &Home, command: &str) -> String {
+    const SKIP: &str = "--dangerously-skip-permissions";
+    match cfg!(windows) {
+        true => home.write("bin/yolo.cmd", &format!("@{command} {SKIP} %*\r\n")),
+        false => {
+            let script = home.write(
+                "bin/yolo",
+                &format!("#!/bin/sh\nexec {command} {SKIP} \"$@\"\n"),
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(&script, mode).unwrap();
+            }
+            script
+        }
+    }
+}
+
 /// 装着假的 Claude Code。
 pub(super) struct Starts {
     pub(super) home: Home,
@@ -621,6 +642,101 @@ fn 权限模式_没选的用完全访问_预设写着的照预设_选了别的�
     let (term, args) = open("写着跳过", SKIP, &["--mode", "edits"]);
     Events::new(home, &term).info("mode", "edits");
     assert_eq!(args, "--permission-mode acceptEdits");
+}
+
+/// 加上预设「脚本」：命令是启动替身的脚本，里面自己写着跳过确认。
+fn scripted(starts: &Starts) {
+    let home = &starts.home;
+    let script = skipping(home, &starts.command);
+    let config = home.dir.join("fake/config");
+    // 命令里看不出是替身：能选什么照样问它
+    std::fs::write(config.join("usage.json"), "{}").unwrap();
+    let add = ["preset", "add", "--name", "脚本", "--program", "claude"];
+    let more = ["--home", &*config.to_string_lossy(), "--command", &script];
+    home.kuai(&[&add[..], &more[..]].concat());
+}
+
+/// 选的权限模式不算数的（见 [`scripted`]）：换得过去的换好再发，换不过去的不发、写明原因。
+#[test]
+fn 脚本里写着跳过确认_选的权限模式没生效就不发第一句话() {
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    scripted(&starts);
+    let open = |mode: &str, text: &str| -> String {
+        let new = ["session", "new", "--chat", "脚本", "--mode", mode];
+        home.kuai(&[&new[..], &["--cwd", &starts.code, "-q", text]].concat())
+    };
+
+    let term = open("edits", "改一下");
+    starts.heard(&term, "改一下");
+    Events::new(home, &term).info("mode", "edits");
+
+    // 以「完全访问」启动的，「规划」里也不问：换过去也没用
+    let term = open("plan", "想一想");
+    let shown = home.talking(&term, "unsent");
+    let why = shown["talk"]["error"].as_str().unwrap();
+    assert!(
+        why.contains("以「完全访问」启动，所选的「规划」未生效"),
+        "{why}"
+    );
+    Events::new(home, &term).info("mode", "full");
+    let seen = home.kuai(&["session", "capture", &term, "--area", "screen"]);
+    assert!(!seen.contains("想一想"), "{seen}");
+    // 换了新程序还记得说过了；看过原因再点「重新发送」的照发
+    home.kuai(&["daemon", "restart", "--yes"]);
+    home.talking(&term, "unsent");
+    home.kuai(&["session", "restart", &term]);
+    starts.heard(&term, "想一想");
+    starts.heard_once(&term);
+}
+
+/// 没写第一句话的，头一次在对话里发话时核对；休眠前换过的，恢复后换回去，换不回去的不替人按回车。
+#[test]
+fn 脚本里写着跳过确认_头一次发话核对_恢复后换回休眠前的() {
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    scripted(&starts);
+    let open = |mode: &str, more: &[&str]| -> String {
+        let new = ["session", "new", "--chat", "脚本", "--mode", mode];
+        home.kuai(&[&new[..], &["--cwd", &starts.code, "-q"], more].concat())
+    };
+    let term = open("plan", &[]);
+    home.talking(&term, "idle");
+    let why = home.fails(&["session", "send", &term, "想一想"]);
+    assert!(why.contains("所选的「规划」未生效"), "{why}");
+    home.kuai(&["session", "send", &term, "想一想"]);
+    starts.heard(&term, "想一想");
+    starts.heard_once(&term);
+
+    let term = open("edits", &["改一下"]);
+    starts.heard(&term, "改一下");
+    home.talking(&term, "idle");
+    home.kuai(&["session", "sleep", &term]);
+    let say = |text: &str| {
+        home.api(
+            "term.send",
+            json!({ "term": term, "text": text, "enter": true }),
+        )
+    };
+    say("第二句");
+    starts.heard(&term, "第二句");
+    Events::new(home, &term).info("mode", "edits");
+
+    home.talking(&term, "idle");
+    home.api("chat.set", json!({ "id": term, "mode": "plan" }));
+    Events::new(home, &term).info("mode", "plan");
+    home.kuai(&["session", "sleep", &term]);
+    say("第三句");
+    let screen = || home.kuai(&["session", "capture", &term, "--area", "screen"]);
+    home.wait_or(
+        "字放进了输入框",
+        || screen().contains("❯ 第三句").then_some(()),
+        screen,
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    Events::new(home, &term).info("mode", "full");
+    let said = home.kuai(&["session", "capture", &term, "-n", "20"]);
+    assert!(!said.contains("第三句"), "{said}");
 }
 
 /// 第一句话比一条命令、一个环境变量放得下的还长：不放进去，程序起来以后再交给它。

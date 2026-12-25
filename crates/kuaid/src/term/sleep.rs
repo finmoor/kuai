@@ -57,6 +57,9 @@ pub struct Plan {
     pub resume: String,
     /// 恢复时在 shell 里输入的命令：带上了会话号、权限模式（钩子、代理由 `crate::doze` 输入时再加）
     pub command: String,
+    /// 休眠前状态行上的权限模式（编号同 [`fr_core::agent_view::MODES`]）：恢复后没换回来的换回去。读不出是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mode: String,
     /// AI 程序实际的工作目录（在终端里 `cd` 过再开的）：恢复时 shell 开在这里；没有的开在终端的目录
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -921,6 +924,7 @@ mod tests {
             program: "claude".into(),
             resume: "49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
             command: "claude --resume 49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
+            mode: String::new(),
             cwd: None,
             used: None,
             reason: SleepReason::Idle,
@@ -1516,6 +1520,7 @@ mod tests {
             program: "claude".into(),
             resume: "49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
             command: "claude --resume 49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
+            mode: String::new(),
             cwd: None,
             used: None,
             reason: SleepReason::Idle,
@@ -1540,6 +1545,7 @@ mod tests {
             program: "claude".into(),
             resume: "49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
             command: "claude --resume 49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
+            mode: String::new(),
             cwd: None,
             used: None,
             reason: SleepReason::Idle,

@@ -101,6 +101,9 @@ const RESUMED: Duration = Duration::from_secs(60);
 /// 提示词没送到的原因（记在运行记录的 `reason`）
 const NOT_DELIVERED: &str = fr_core::i18n::tr_key("提示词发送失败：程序未启动或已退出");
 const NOT_READY: &str = fr_core::i18n::tr_key("提示词发送失败：程序一直在忙或在等待确认");
+const TOO_LOOSE: &str = fr_core::i18n::tr_key(
+    "提示词未发送：程序以更高的权限启动，「需要确认时」未生效。请检查预设的命令、脚本或别名是否写有跳过确认的参数",
+);
 /// 工作树留着的原因（记在运行记录的 `reason`）
 const KEPT_UNKNOWN: &str = fr_core::i18n::tr_key("无法确认工作树是否有改动，已保留");
 const KEPT_IGNORED: &str = fr_core::i18n::tr_key("工作树中有新的被 Git 忽略的文件，已保留");
@@ -136,11 +139,21 @@ fn carrying(launch: task::Launch, prompt: &str) -> task::Launch {
     launch
 }
 
+/// 命令里选了「需要确认时」的，对应哪种权限模式：等程序起来、核对过生效了（[`Native::too_loose`]）再交提示词。运行完就
+/// 退出的核对不了。
+fn chosen_mode(native: &Native, launch: &task::Launch) -> Option<&'static str> {
+    let program = Program::of_command(&launch.command).filter(|_| !launch.exits)?;
+    let mode = program.mode_of(task::own_confirm(program, &launch.command)??)?;
+    native.proves(program, mode).then_some(mode)
+}
+
 /// 程序起来以后粘贴进去的提示词。
 pub(crate) struct Paste {
     text: String,
     /// 运行的程序（程序表里的命令名；表里没有的是 None）：等它起来、能收字
     program: Option<&'static str>,
+    /// 交以前要核对的权限模式（[`chosen_mode`]）
+    mode: Option<&'static str>,
 }
 
 impl Paste {
@@ -149,6 +162,7 @@ impl Paste {
         (launch.prompt_via(shell) == PromptVia::Paste).then(|| Paste {
             text,
             program: Program::of_command(&launch.command).map(Program::bin),
+            mode: None,
         })
     }
 
@@ -164,9 +178,14 @@ impl Paste {
     }
 
     /// 等程序能收字再粘贴、回车，回车没算数再补按（见 [`crate::deliver`]）。没有送到的返回原因：程序没起来、
-    /// 已经退出（不粘贴，免得粘进 shell 的提示词被当成命令执行），一直没闲下来（在等人确认，最多等 `asking`）。
+    /// 已经退出（不粘贴，免得粘进 shell 的提示词被当成命令执行），一直没闲下来（在等人确认，最多等 `asking`），
+    /// 权限比选的宽松。
     fn hand(self, session: &Session, native: &Native, asking: Duration) -> Option<&'static str> {
-        let Paste { text, program } = self;
+        let Paste {
+            text,
+            program,
+            mode,
+        } = self;
         let mut eye = deliver::eye(native, program);
         let look = || match eye.as_mut().and_then(|eye| eye.look(session)) {
             Some((Some(false), steady)) if steady >= deliver::STEADY => deliver::Look::Input,
@@ -175,6 +194,9 @@ impl Paste {
         let up = deliver::wait_ready(session, program, Instant::now(), asking, look);
         if up == deliver::Up::Gone {
             return Some(NOT_DELIVERED);
+        }
+        if mode.is_some_and(|mode| native.too_loose(session, eye.as_mut(), mode)) {
+            return Some(TOO_LOOSE);
         }
         let known = program.and_then(Program::by_bin);
         let said = match known {
@@ -1140,7 +1162,9 @@ impl Tasks {
             let Some(shared) = Weak::upgrade(&weak) else {
                 return;
             };
-            shared.tasks.delivered(&term, term_at, reason, &task);
+            shared
+                .tasks
+                .delivered(&shared, &term, term_at, reason, &task);
             shared.tasks.settle(&run);
             if hold {
                 shared.tasks.finish_job();
@@ -1404,21 +1428,26 @@ impl Tasks {
         }
         run.pending = true;
         // 带上状态钩子（见 `crate::hooks`）：程序做完了就知道，不用看屏幕猜
-        let (launch, line) = match launch {
+        let (launch, line, mode) = match launch {
             Some(launch) => {
                 let line = launch.line(shell);
-                (launch, line)
+                (launch, line, None)
             }
             None => {
                 let launch = crate::proxy::adjust(&task.launch);
                 let launch = crate::hooks::adjust(&launch, &session.cwd);
-                let launch = carrying(launch, &task.prompt);
+                let mut launch = carrying(launch, &task.prompt);
+                let mode = chosen_mode(&shared.native, &launch);
+                if mode.is_some() {
+                    launch.prompt = PromptVia::Paste;
+                }
                 let line = launch.typed_line(shell);
-                (launch, line)
+                (launch, line, mode)
             }
         };
         let line = session.typed_line(&line);
-        let paste = Paste::of(&launch, shell, task.prompt.clone());
+        let paste =
+            Paste::of(&launch, shell, task.prompt.clone()).map(|paste| Paste { mode, ..paste });
         Ok(Some(Typing {
             session,
             line: Some(line),
@@ -1469,21 +1498,43 @@ impl Tasks {
     }
 
     /// 命令输完了（`reason` 是没送到的原因）：这次运行（按终端编号和开出来的时刻找）去掉「还没
-    /// 输完」，补上说明；到点的一次性任务这时才用掉计划。
-    fn delivered(&self, term: &str, term_at: u64, reason: Option<&'static str>, task: &Task) {
+    /// 输完」，补上说明；到点的一次性任务这时才用掉计划。权限比选的宽松的算运行失败：什么都还没做，结束掉。
+    fn delivered(
+        &self,
+        shared: &Shared,
+        term: &str,
+        term_at: u64,
+        reason: Option<&'static str>,
+        task: &Task,
+    ) {
         let mut file = self.file.locked();
-        let Some(run) = file
-            .runs
-            .iter_mut()
+        let Some(id) = (file.runs.iter())
             .find(|run| run.term.as_deref() == Some(term) && run.term_at == term_at)
+            .map(|run| run.id.clone())
         else {
+            return;
+        };
+        let failed = reason == Some(TOO_LOOSE);
+        if failed {
+            self.close_run(shared, &mut file, &id, true);
+        }
+        let Some(run) = file.run_mut(&id) else {
             return;
         };
         run.pending = false;
         if let Some(reason) = reason {
             add_reason(run, tr(reason));
         }
-        let (id, spends) = (run.id.clone(), spends_once(run, task));
+        if failed {
+            run.outcome = Outcome::Failed;
+            let about = fr_core::notice::TaskRef {
+                id: task.id.clone(),
+                name: task.name.clone(),
+                run: id.clone(),
+            };
+            shared.native.task_failed(about, &run.reason);
+        }
+        let spends = spends_once(run, task);
         if spends {
             spend(&mut file, task);
         }

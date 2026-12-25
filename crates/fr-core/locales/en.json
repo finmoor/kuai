@@ -6152,5 +6152,7 @@
   "Kuai 依赖插件「{name}」，不能停用": "Kuai depends on plugin “{name}”, so it cannot be disabled",
   "插件「{name}」随 Kuai 提供，无需安装": "Plugin “{name}” comes with Kuai and does not need to be installed",
   "插件「{name}」随 Kuai 提供，随 Kuai 更新": "Plugin “{name}” comes with Kuai and is updated with it",
-  "用时不到 1 秒": "Took under 1 s"
+  "用时不到 1 秒": "Took under 1 s",
+  "程序以「{now}」启动，所选的「{want}」未生效。请检查预设的命令、脚本或别名是否写有跳过确认的参数。": "The program started in “{now}”, so “{want}” has no effect. Check whether the preset’s command, script or alias skips confirmation.",
+  "提示词未发送：程序以更高的权限启动，「需要确认时」未生效。请检查预设的命令、脚本或别名是否写有跳过确认的参数": "Prompt not sent: the program started with broader permissions, so “When confirmation is needed” has no effect. Check whether the preset’s command, script or alias skips confirmation"
 }

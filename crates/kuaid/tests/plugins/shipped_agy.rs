@@ -33,7 +33,9 @@ const model = () => `gemini-4-neon-${effort}`;
 const say = (more) => put({ type: "PLANNER_RESPONSE", response_id: "r", model: model(), input_tokens: 1000, ...more });
 const result = (text) => put({ type: "GENERIC", content: `Created At: ${new Date().toISOString()}\nCompleted At: ${new Date().toISOString()}\n${text}` });
 
-let effort = value("--effort") || "low", mode = args.includes("--dangerously-skip-permissions") ? "auto" : "";
+let effort = value("--effort") || "low", mode = args.includes("--dangerously-skip-permissions") ? "auto" : value("--mode") || "";
+// 和真的一样：「自动」要起来一阵才放进轮换里
+const born = Date.now(), modes = () => ["plan", "", "accept-edits", ...(mode === "auto" || Date.now() - born > 3000 ? ["auto"] : [])];
 let draft = "", pasting = false, state = "idle", shown = [];
 const submit = (text) => {
   draft = "";
@@ -55,6 +57,7 @@ const answer = (text) => {
 };
 const press = (key) => {
   if (key === "\x03") process.exit(0);
+  if (key === "\x1b[Z") return void (mode = modes()[(modes().indexOf(mode) + 1) % modes().length]);
   if (/^\x1b\[20[01]~$/.test(key)) return void (pasting = key === "\x1b[200~");
   if (pasting) return void (draft += key.replace("\r", "\n"));
   if (state === "ask") {
@@ -237,6 +240,17 @@ fn 随_kuai_提供的_agy_休眠_归档_列表_搜索_接着说() {
     assert!(kept(&term).contains("收到：记住这句"));
     home.kuai(&["session", "wake", &term]);
     home.talking(&term, "idle");
+    let mode = |want: &str| Events::new(home, &term).info("mode", want);
+    mode("supervised");
+    // 休眠前换过的，恢复后还是它。「每次询问」没有对应的参数，起来以后再换
+    for want in ["plan", "edits", "auto", "supervised"] {
+        home.api("chat.set", json!({ "id": term, "mode": want }));
+        mode(want);
+        home.kuai(&["session", "sleep", &term]);
+        home.kuai(&["session", "wake", &term]);
+        home.talking(&term, "idle");
+        mode(want);
+    }
     desk.send(&term, "醒了");
     desk.said(&term, "收到：醒了");
     desk.said(&term, "收到：记住这句");
