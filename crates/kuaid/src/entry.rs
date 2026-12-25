@@ -8,6 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
+#[cfg(windows)]
+use fr_core::release;
 use fr_core::tf;
 
 /// 入口所在的目录。
@@ -67,18 +69,11 @@ pub fn resolve(exe: &Path) -> Option<PathBuf> {
             same.then_some((name, program))
         })
         .collect();
-    found.sort_by_key(|(name, _)| (*name == current.trim(), version(name)));
+    found.sort_by_key(|(name, _)| {
+        let version = release::order(release::of_build(name));
+        (*name == current.trim(), version)
+    });
     found.pop().map(|(_, program)| program)
-}
-
-/// 目录名里的版本号（`1.43.0-<哈希>` 的 `1.43.0`），比大小用。
-#[cfg(windows)]
-fn version(build: &str) -> Vec<u64> {
-    let number = build.split('-').next().unwrap_or_default();
-    number
-        .split('.')
-        .map(|part| part.parse().unwrap_or(0))
-        .collect()
 }
 
 #[cfg(unix)]

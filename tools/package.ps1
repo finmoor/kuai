@@ -112,7 +112,9 @@ if (-not $iscc) {
 }
 $setup = Join-Path $Dist "$name-setup.exe"
 if (Test-Path $setup) { Remove-Item -Force $setup }
-& $iscc /Q "/DAppVersion=$version" "/DPackageDir=$out" "/DOutputDir=$Dist" tools\installer\kuai.iss
+# 文件属性里的版本号只能是数字：预览版 2.25.0-preview.3 写成 2.25.0.3
+$fileVersion = $version -replace '-\D*', '.'
+& $iscc /Q "/DAppVersion=$version" "/DFileVersion=$fileVersion" "/DPackageDir=$out" "/DOutputDir=$Dist" tools\installer\kuai.iss
 if ($LASTEXITCODE -ne 0) { throw '安装程序编译失败' }
 
 "打好了：$out"

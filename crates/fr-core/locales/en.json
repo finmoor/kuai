@@ -6123,5 +6123,10 @@
   "浏览器禁止访问端口 {port}，请换一个": "Browsers block port {port}. Choose another port",
   "等待登录": "Waiting for sign-in",
   "config 的 files 应为配置目录中的文件，如 settings.json：{file}": "files in config must be files in the config directory, such as settings.json: {file}",
-  "尚未填写：{names}": "Not filled in: {names}"
+  "尚未填写：{names}": "Not filled in: {names}",
+  "更新通道": "Update channel",
+  "正式版": "Stable",
+  "预览版": "Preview",
+  "预览版提前提供新功能，可能不稳定。换回正式版不会降级，下一个正式版发布后更新。": "Preview versions bring new features earlier and may be unstable. Switching back to Stable does not downgrade; Kuai updates when the next stable version is released.",
+  "启动时及每 2 小时检查。": "Checks at startup and every 2 hours."
 }

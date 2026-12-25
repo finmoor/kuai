@@ -218,7 +218,7 @@ Get it from [GitHub Releases](https://github.com/finmoor/kuai/releases/latest):
 | Linux | `kuai-<version>-linux-x64.tar.gz` | Portable; extract and run `kuai` in it |
 | Android | `kuai-android-<version>.apk` | Install it, then scan the QR code in Settings → Phone on the desktop app |
 
-The binaries are not code-signed: on first run Windows may show "Windows protected your PC"; choose "More info", then "Run anyway". You can check each download against the SHA-256 shown next to it on the Releases page. When a new version is out, a notice appears in the title bar and one click updates Kuai; `kuaid` on your hosts needs no separate update.
+The binaries are not code-signed: on first run Windows may show "Windows protected your PC"; choose "More info", then "Run anyway". You can check each download against the SHA-256 shown next to it on the Releases page. When a new version is out, a notice appears in the title bar and one click updates Kuai; `kuaid` on your hosts needs no separate update. To get new features earlier, switch the update channel to Preview in Settings → About.
 
 <details>
 <summary><b>Requirements and installation details</b></summary>

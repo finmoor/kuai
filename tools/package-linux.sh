@@ -63,6 +63,8 @@ if [ -n "$kuaid" ]; then
 fi
 
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+# apt 把 2.25.0-preview.3 看成 2.25.0 的修订，比 2.25.0 新；写成 ~ 才排在前面
+deb_version=$(printf '%s' "$version" | tr - '~')
 name="kuai-$version-linux-x64"
 out="$dist/$name/Kuai"
 target=${CARGO_TARGET_DIR:-target}
@@ -165,7 +167,7 @@ EOF
   installed_size=$(du -sk "$pkg/opt" "$pkg/usr" | awk '{s+=$1} END {print s}')
   cat > "$pkg/DEBIAN/control" <<EOF
 Package: kuai
-Version: $version
+Version: $deb_version
 Architecture: amd64
 Maintainer: Kuai <https://github.com/finmoor/kuai/issues>
 Installed-Size: $installed_size
