@@ -1,0 +1,28 @@
+# 文件、仓库、提交、分支的菜单里「复制网页链接」。功能点：命令（plugins/docs/command.md）、设置（plugins/docs/settings.md）。
+protocol = 4
+name = "permalink"
+version = "1.2.0"
+about = "复制文件、仓库、提交和分支的网页链接"
+about_en = "Copies web links to files, repositories, commits and branches"
+
+[uses]
+run = ["git", "ssh"]
+
+[[command]]
+id = "copy"
+name = "复制网页链接"
+name_en = "Copy web link"
+icon = "icon.svg"
+where = ["file", "repo", "commit", "branch"]
+
+[[setting]]
+id = "flavor"
+label = "托管平台"
+label_en = "Hosting platform"
+kind = "choice"
+options = ["auto", "github", "gitlab", "gitea", "gitee", "bitbucket"]
+option_names = ["自动", "GitHub", "GitLab", "Gitea / Forgejo", "Gitee", "Bitbucket"]
+option_names_en = ["Automatic", "GitHub", "GitLab", "Gitea / Forgejo", "Gitee", "Bitbucket"]
+default = "auto"
+hint = "自行搭建的服务器从地址上看不出是哪种平台时选择"
+hint_en = "For self-hosted servers whose address does not tell which platform they run"

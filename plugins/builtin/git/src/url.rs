@@ -235,6 +235,24 @@ pub fn component(text: &str) -> String {
     })
 }
 
+/// 整个路径（JavaScript 的 `encodeURI`），已经写好的 `%XX` 照原样。
+pub fn uri(text: &str) -> String {
+    let plain = |part: &str| {
+        escape(part, |c| {
+            c.is_ascii_alphanumeric() || "-_.!~*'();,/?:@&=+$#".contains(c)
+        })
+    };
+    let mut parts = text.split('%');
+    let mut out = plain(parts.next().unwrap_or_default());
+    for part in parts {
+        let hex = part.as_bytes().get(..2);
+        let hex = hex.is_some_and(|two| two.iter().all(u8::is_ascii_hexdigit));
+        out.push_str(if hex { "%" } else { "%25" });
+        out.push_str(&plain(part));
+    }
+    out
+}
+
 fn escape(text: &str, plain: impl Fn(char) -> bool) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -311,6 +329,12 @@ mod tests {
         }
         assert!(Url::parse("https://me:pw@git.example.com").unwrap().user);
         assert!(!Url::parse("https://@git.example.com").unwrap().user);
+    }
+
+    #[test]
+    fn 整个路径转义_写好的照原样() {
+        assert_eq!(uri("a b/我%20%2541%zz%"), "a%20b/%E6%88%91%20%2541%25zz%25");
+        assert_eq!(uri("~dev/a+b@c"), "~dev/a+b@c");
     }
 
     #[test]
