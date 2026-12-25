@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "plugins/builtin/*"]
 
 [workspace.package]
-version = "2.25.0-preview.1"
+version = "3.0.0-preview.1"
 edition = "2024"
 publish = false
 license = "GPL-3.0-or-later"
