@@ -275,14 +275,28 @@ pub(crate) fn start_of(
         .or_else(any)
 }
 
-/// 目录里有没有这家程序的配置（主目录下名字相近的目录不一定是它的）。
-fn configured(program: Program, dir: &Path) -> bool {
-    let files: &[&str] = match program.setup.status {
-        Some(Check::Claude) => &[".claude.json", ".credentials.json"],
-        Some(Check::Codex) => &["auth.json", "config.toml"],
-        _ => &[],
-    };
-    files.iter().any(|file| dir.join(file).is_file())
+/// 主目录 `home` 下，名字和默认的配置目录 `name`（`.claude`、`.pi/agent`）相近、里面有这家程序的配置
+/// （[`fr_core::program::Spec::config_files`]）的目录：`~/.claude-work`、`~/.pi-work`、`~/.pi/agent-work`。
+fn nearby(program: Program, home: &Path, name: &str) -> Vec<PathBuf> {
+    let first = name.split('/').next().unwrap_or(name);
+    let mut places = vec![(home.to_path_buf(), first)];
+    if let Some((parent, last)) = name.rsplit_once('/') {
+        places.push((home.join(parent), last));
+    }
+    let mut found: Vec<PathBuf> = (places.iter())
+        .flat_map(|(place, start)| {
+            let entries = std::fs::read_dir(place).into_iter().flatten().flatten();
+            entries.filter(move |entry| {
+                let file = entry.file_name();
+                let file = file.to_string_lossy();
+                file.len() > start.len() && file.starts_with(start)
+            })
+        })
+        .map(|entry| entry.path())
+        .filter(|dir| (program.config_files.iter()).any(|file| dir.join(file).is_file()))
+        .collect();
+    found.sort();
+    found
 }
 
 /// `preset.homes`。
@@ -292,20 +306,7 @@ pub fn homes(ask: &HomesAsk) -> Homes {
         return Homes::default();
     };
     let mut dirs = vec![default.clone()];
-    let mut found: Vec<PathBuf> = std::fs::read_dir(fr_core::dir::home())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            let file = entry.file_name();
-            let file = file.to_string_lossy();
-            file.len() > name.len() && file.starts_with(name)
-        })
-        .map(|entry| entry.path())
-        .filter(|dir| dir.is_dir() && configured(program, dir))
-        .collect();
-    found.sort();
-    dirs.extend(found);
+    dirs.extend(nearby(program, &PathBuf::from(fr_core::dir::home()), name));
     if let Some(asked) = resolve(&ask.home)
         && !dirs.iter().any(|dir| key(dir) == key(&asked))
     {
@@ -933,6 +934,44 @@ mod tests {
         assert_eq!(
             script_home(&full, "CLAUDE_CONFIG_DIR").as_deref(),
             Some("~/.cc")
+        );
+    }
+
+    #[test]
+    fn 名字相近_里面有它的配置的目录才列() {
+        let home = crate::files::tests::TempDir::new();
+        let put = |path: &str| {
+            let path = home.0.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "{}").unwrap();
+        };
+        for path in [
+            ".codebuddy/settings.json",
+            ".codebuddy-work/settings.json",
+            ".codebuddy-cache/index.db",
+            ".codex-team/auth.json",
+        ] {
+            put(path);
+        }
+        let near = |program: Program, name: &str| -> Vec<String> {
+            (nearby(program, &home.0, name).iter())
+                .map(|dir| dir.strip_prefix(&home.0).unwrap())
+                .map(|dir| dir.to_string_lossy().replace('\\', "/"))
+                .collect()
+        };
+        let program = |id: &str| Program::all().find(|one| one.id == id).unwrap();
+        assert_eq!(
+            near(program("codebuddy"), ".codebuddy"),
+            [".codebuddy-work"]
+        );
+        assert_eq!(near(Program::CODEX, ".codex"), [".codex-team"]);
+        // 默认的在下一层的（`.pi/agent`）：两层都看
+        for path in ["agent", "agent-work"] {
+            put(&format!(".codebuddy/{path}/settings.json"));
+        }
+        assert_eq!(
+            near(program("codebuddy"), ".codebuddy/agent"),
+            [".codebuddy/agent-work", ".codebuddy-work"]
         );
     }
 

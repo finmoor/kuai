@@ -105,6 +105,12 @@ internal class PluginActs(val store: PluginStore, private val scope: CoroutineSc
         }
     }
 
+    /** 启用；必填的设置还没填的，接着打开它。 */
+    fun enable(name: String, digest: String) = run {
+        store.enable(name, digest)
+        store.installed()?.plugins?.firstOrNull { it.name == name && it.settings?.lacks == true }?.let { setting = it }
+    }
+
     /** 装、更新的进度和没成的原因写在它那一行，别的照样能点。 */
     fun install(name: String, source: String) {
         scope.launch { call { store.install(name, source) } }

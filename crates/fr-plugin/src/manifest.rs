@@ -1478,12 +1478,14 @@ features = [
             let text = format!("{TEXT}\n[program]\nid = \"pi\"\nname = \"pi\"\n{more}");
             Manifest::parse(&text)
         };
-        let good = program(r#"config = { env = "PI_DIR", dir = ".pi/agent" }"#).unwrap();
+        let good = r#"config = { env = "PI_DIR", dir = ".pi/agent", files = ["settings.json"] }"#;
+        let good = program(good).unwrap();
         let config = good.program.unwrap().config.unwrap();
         assert_eq!((&*config.env, &*config.dir), ("PI_DIR", ".pi/agent"));
         for more in [
             r#"config = { env = "PI DIR", dir = ".pi/agent" }"#,
             r#"config = { env = "PI_DIR", dir = "~/.pi" }"#,
+            r#"config = { env = "PI_DIR", dir = ".pi", files = ["../x"] }"#,
             r#"config = { env = "PI_DIR" }"#,
             r#"resume = { last = "-c" }"#,
             r#"args = { model = "" }"#,

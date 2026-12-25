@@ -340,7 +340,7 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
         // 启用的是别人的代码：按钮不是红的，但要明确点「启用」
         Confirm(ask.title, ask.body, stringResource(R.string.enable), danger = false, onDismiss = { acts.enabling = null }) {
             acts.enabling = null
-            acts.run { store.enable(line.name, ask.digest) }
+            acts.enable(line.name, ask.digest)
         }
     }
     acts.asking?.let { asking ->

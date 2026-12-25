@@ -6121,5 +6121,7 @@
   "{name}：{text}": "{name}: {text}",
   "设置 {id} 看起来是此主机上的路径或命令。加上 local = true，则不同步到其他主机": "Setting {id} looks like a path or command on this host. Add local = true so that it is not synced to other hosts",
   "浏览器禁止访问端口 {port}，请换一个": "Browsers block port {port}. Choose another port",
-  "等待登录": "Waiting for sign-in"
+  "等待登录": "Waiting for sign-in",
+  "config 的 files 应为配置目录中的文件，如 settings.json：{file}": "files in config must be files in the config directory, such as settings.json: {file}",
+  "尚未填写：{names}": "Not filled in: {names}"
 }

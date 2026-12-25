@@ -69,6 +69,12 @@ export async function updateAsked(name: string): Promise<void> {
   if (await mayClose(name, "update")) await updatePlugin(name);
 }
 
+/** 启用；必填的设置还没填的，接着打开它。 */
+async function enable(name: string, digest: string): Promise<void> {
+  await runPlugin("plugin.enable", { name, digest });
+  if (pluginRow(name)?.settings?.lacks && !pluginDialogOpen()) pluginDialog("settings", name);
+}
+
 /** 启用前的确认：它能做什么、怎么运行、从哪来。回车不算，要点「启用」。 */
 function EnableDialog(props: { name: string; ask: Confirm; onClose: () => void }) {
   const { ask } = props;
@@ -102,7 +108,7 @@ function EnableDialog(props: { name: string; ask: Confirm; onClose: () => void }
           class="btn pri"
           onClick={() => {
             props.onClose();
-            void runPlugin("plugin.enable", { name: props.name, digest: ask.digest });
+            void enable(props.name, ask.digest);
           }}
         >
           {t("启用")}

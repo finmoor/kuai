@@ -347,7 +347,7 @@ pub fn check_fields(fields: &[Field]) -> Result<(), String> {
 }
 
 /// 值是空的（没填）。
-fn blank(value: Option<&Value>) -> bool {
+pub(crate) fn blank(value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => true,
         Some(Value::String(text)) => text.trim().is_empty(),

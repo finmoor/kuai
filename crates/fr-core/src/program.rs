@@ -56,6 +56,8 @@ pub struct Spec {
     pub config_env: Option<&'static str>,
     /// 没设 [`Self::config_env`] 时的配置目录，主目录下的这个（`.claude`）；没有这个变量的是 None
     pub config_dir: Option<&'static str>,
+    /// 里面有其中一个文件的目录才算它的配置目录：列名字和 [`Self::config_dir`] 相近的目录时看
+    pub config_files: &'static [&'static str],
     /// 另外几个指定目录的环境变量：记录另放在别处的（`PI_CODING_AGENT_SESSION_DIR`）。和
     /// [`Self::config_env`] 一样设进终端、交给插件，不拿来分账号
     pub config_also: &'static [&'static str],
@@ -593,13 +595,16 @@ pub struct ConfigDef {
     pub env: String,
     /// 没设它时的配置目录，主目录下的这个（`.pi/agent`）
     pub dir: String,
+    /// 配置目录里的文件，见 [`Spec::config_files`]；没写的不列别的目录
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     /// 另外几个指定目录的环境变量，见 [`Spec::config_also`]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<String>,
 }
 
 impl ConfigDef {
-    /// 写得对不对：`env`、`also` 是变量名，`dir` 是主目录下的一个目录。
+    /// 写得对不对：`env`、`also` 是变量名，`dir` 是主目录下的一个目录，`files` 是它里面的。
     pub fn check(&self) -> Result<(), String> {
         let name = |text: &str| {
             !text.is_empty()
@@ -620,16 +625,24 @@ impl ConfigDef {
                 text = bad
             ));
         }
-        let inside = !self.dir.starts_with('~')
-            && !self.dir.contains(['\\', ':'])
-            && (self.dir.split('/')).all(|part| !matches!(part, "" | "." | ".."));
-        match inside {
-            true => Ok(()),
-            false => Err(tf!(
+        let inside = |path: &str| {
+            !path.starts_with('~')
+                && !path.contains(['\\', ':'])
+                && (path.split('/')).all(|part| !matches!(part, "" | "." | ".."))
+        };
+        if !inside(&self.dir) {
+            return Err(tf!(
                 "config 的 dir 应为主目录下的目录，如 .pi/agent：{dir}",
                 dir = self.dir
-            )),
+            ));
         }
+        if let Some(bad) = self.files.iter().find(|file| !inside(file)) {
+            return Err(tf!(
+                "config 的 files 应为配置目录中的文件，如 settings.json：{file}",
+                file = bad
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -964,6 +977,7 @@ fn note(registry: &mut Registry, host: &str, hosted: &Hosted) {
             }),
             config_env: config.map(|config| keep(&config.env)),
             config_dir: config.map(|config| keep(&config.dir)),
+            config_files: config.map_or(&[], |config| keep_all(&config.files)),
             config_also: config.map_or(&[], |config| keep_all(&config.also)),
             ..only(
                 keep(&def.id),
@@ -1121,6 +1135,9 @@ fn config_def(spec: &Spec) -> Option<ConfigDef> {
     Some(ConfigDef {
         env: spec.config_env?.to_string(),
         dir: spec.config_dir?.to_string(),
+        files: (spec.config_files.iter())
+            .map(|one| one.to_string())
+            .collect(),
         also: spec.config_also.iter().map(|one| one.to_string()).collect(),
     })
 }
@@ -1199,6 +1216,7 @@ const fn only(id: &'static str, name: &'static str, bins: &'static [&'static str
         skills: None,
         config_env: None,
         config_dir: None,
+        config_files: &[],
         config_also: &[],
         settings: false,
         worktrees: None,
@@ -1349,6 +1367,7 @@ static SPECS: [Spec; 17] = [
         skills: Some(Skills::Config(".claude")),
         config_env: Some("CLAUDE_CONFIG_DIR"),
         config_dir: Some(".claude"),
+        config_files: &[".claude.json", ".credentials.json"],
         config_also: &[],
         settings: true,
         worktrees: Some("/.claude/worktrees/"),
@@ -1454,6 +1473,7 @@ static SPECS: [Spec; 17] = [
         skills: Some(Skills::Home(".agents/skills")),
         config_env: Some("CODEX_HOME"),
         config_dir: Some(".codex"),
+        config_files: &["auth.json", "config.toml"],
         config_also: &[],
         settings: false,
         worktrees: Some("/.codex/worktrees/"),
@@ -1555,6 +1575,7 @@ static SPECS: [Spec; 17] = [
         config_env: None,
         config_dir: None,
         config_also: &[],
+        config_files: &[],
         settings: false,
         worktrees: None,
     },
@@ -1641,6 +1662,7 @@ static SPECS: [Spec; 17] = [
         config_env: None,
         config_dir: None,
         config_also: &[],
+        config_files: &[],
         settings: false,
         worktrees: None,
     },
@@ -1694,6 +1716,7 @@ static SPECS: [Spec; 17] = [
             ..NO_TERM
         },
         config_dir: Some(".qwen"),
+        config_files: &["settings.json", "oauth_creds.json"],
         config_also: &[],
         ..cli(
             "qwen",
@@ -1753,6 +1776,7 @@ static SPECS: [Spec; 17] = [
         },
         config_env: Some("CODEBUDDY_CONFIG_DIR"),
         config_dir: Some(".codebuddy"),
+        config_files: &["settings.json", "user-state.json"],
         config_also: &[],
         ..cli("codebuddy", "CodeBuddy", None, None, "codebuddy --continue")
     },
@@ -1972,6 +1996,7 @@ mod tests {
         let config = ConfigDef {
             env: "PI_TEST_DIR".into(),
             dir: ".pi/agent".into(),
+            files: Vec::new(),
             also: vec!["PI_TEST_SESSIONS".into()],
         };
         let homed = Hosted {
@@ -2140,6 +2165,7 @@ mod tests {
             let config = ConfigDef {
                 env: env.to_string(),
                 dir: dir.to_string(),
+                files: Vec::new(),
                 also: vec!["PI_SESSIONS".to_string()],
             };
             let with = |also: &str| ConfigDef {
