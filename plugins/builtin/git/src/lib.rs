@@ -3,6 +3,7 @@
 //! - [`github`]、[`gitlab`]：托管平台的合并请求、检查、创建
 //! - [`publish`]：任务运行后提交、推送、创建合并请求（`git-publish`）
 //! - [`permalink`]：复制网页链接，[`pages`] 是各平台的网页怎么写
+//! - [`issues`]：识别工单号、`#12`、提交号（`issue-links`）
 //!
 //! 公用的：[`git`] 运行 git，[`http`] 问平台的接口，[`login`] 平台的登录，[`url`] 拆网址，[`words`] 提交说明
 //! 怎么写。
@@ -11,6 +12,7 @@ mod git;
 mod github;
 mod gitlab;
 mod http;
+mod issues;
 mod login;
 mod pages;
 mod permalink;
@@ -49,6 +51,16 @@ pub const PLUGINS: &[Builtin] = &[
         manifest: include_str!("../permalink.toml"),
         icons: &[("icon.svg", include_str!("../icons/permalink.svg"))],
         agent: || permalink::Permalink::new(),
+        shelf: true,
+    },
+    Builtin {
+        manifest: include_str!("../issue-links.toml"),
+        icons: &[
+            ("ticket.svg", include_str!("../icons/ticket.svg")),
+            ("issue.svg", include_str!("../icons/issue.svg")),
+            ("commit.svg", include_str!("../icons/commit.svg")),
+        ],
+        agent: || issues::Issues::new(),
         shelf: true,
     },
 ];
