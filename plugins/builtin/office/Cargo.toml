@@ -6,11 +6,18 @@ publish.workspace = true
 license.workspace = true
 repository.workspace = true
 
-# Word、Excel、PowerPoint、CSV 文件的预览：转成 Markdown、表格。编进 kuaid，由它另起进程
-# （`kuaid agent-impl office-official`）经插件协议说话。清单是同目录的 plugin.toml。
+# 看文件的几个插件：Word、Excel、PowerPoint、CSV 转成 Markdown、表格（清单 plugin.toml），压缩包当目录看
+# （archive.toml）。编进 kuaid，由它另起进程（`kuaid agent-impl office-official`）经插件协议说话。
 [dependencies]
 fr-core.workspace = true
 fr-plugin.workspace = true
 # Office 的文件都是 zip 包着的 XML
 zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
 roxmltree = "0.21"
+# 压缩包：自己认格式（要边解边写、认得坏的和自解压的），只解压用它。kuaid 里已有
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+# 旧的中文压缩软件写的名字
+encoding_rs.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

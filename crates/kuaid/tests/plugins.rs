@@ -55,6 +55,8 @@ mod screens;
 mod sessions;
 #[path = "plugins/shipped_agy.rs"]
 mod shipped_agy;
+#[path = "plugins/shipped_files.rs"]
+mod shipped_files;
 #[path = "plugins/shipped_git.rs"]
 mod shipped_git;
 #[path = "plugins/shipped_prompts.rs"]

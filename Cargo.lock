@@ -6668,9 +6668,12 @@ dependencies = [
 name = "plugin-office"
 version = "3.0.0-preview.1"
 dependencies = [
+ "encoding_rs",
+ "flate2",
  "fr-core",
  "fr-plugin",
  "roxmltree 0.21.2",
+ "serde_json",
  "zip",
 ]
 
