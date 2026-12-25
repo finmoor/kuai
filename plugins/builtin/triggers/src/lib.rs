@@ -14,11 +14,19 @@ use fr_plugin::proto::{
     Initialize, Initialized, Lanes, TriggerFired, TriggerUnwatch, TriggerWatch,
 };
 use fr_plugin::rpc::RpcError;
-use fr_plugin::serve::{Agent, Host, Reply};
+use fr_plugin::serve::{Agent, Builtin, Host, Reply};
 use serde_json::Value;
 
 /// 清单（`plugin.toml`）。
 pub const MANIFEST: &str = include_str!("../plugin.toml");
+
+/// 编进 kuaid 的。
+pub const PLUGINS: &[Builtin] = &[Builtin {
+    manifest: MANIFEST,
+    icons: &[],
+    agent: || Triggers::new(),
+    shelf: false,
+}];
 
 /// 告诉 kuaid 的。
 #[derive(Debug, Clone, PartialEq)]
@@ -198,11 +206,6 @@ impl Agent for Triggers {
             watched.flush();
         }
     }
-}
-
-/// 在标准输入输出上服务（`kuaid agent-impl triggers-official`）。
-pub fn serve() {
-    fr_plugin::serve::serve(Triggers::new());
 }
 
 #[cfg(test)]

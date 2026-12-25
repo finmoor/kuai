@@ -69,6 +69,7 @@ pub fn limit(method: &str, params: &Value) -> Limit {
 }
 
 /// 从哪来的。
+#[derive(Clone)]
 pub enum Origin {
     /// 编进来的
     Builtin {

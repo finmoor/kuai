@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::*;
 use fr_plugin::rpc::RpcError;
-use fr_plugin::serve::{Agent, Reply, cancelled};
+use fr_plugin::serve::{Agent, Builtin, Reply, cancelled};
 use serde_json::{Value, json};
 
 use http::Http;
@@ -34,6 +34,14 @@ use service::CALL_WAIT;
 
 /// 清单（`plugin.toml`）。
 pub const MANIFEST: &str = include_str!("../plugin.toml");
+
+/// 编进 kuaid 的。
+pub const PLUGINS: &[Builtin] = &[Builtin {
+    manifest: MANIFEST,
+    icons: &[],
+    agent: || OpenCode::new(),
+    shelf: false,
+}];
 
 /// 程序表里的编号。
 pub const PROGRAM: &str = "opencode";
@@ -907,11 +915,6 @@ impl Agent for OpenCode {
             _ => Err(RpcError::unsupported()),
         }
     }
-}
-
-/// 在标准输入输出上服务（`kuaid agent-impl opencode-official`）。
-pub fn serve() {
-    fr_plugin::serve::serve(OpenCode::new());
 }
 
 #[cfg(test)]

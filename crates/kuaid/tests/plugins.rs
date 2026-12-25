@@ -148,6 +148,13 @@ impl Home {
         })
     }
 
+    /// 同 [`Home::new`]，随 Kuai 提供的插件都在：别的测试里，插件库也有的那几个让开，好装上那一份来测。
+    fn shipped() -> Option<Home> {
+        let mut home = Home::new()?;
+        home.env.push(("FR_TEST_NO_BUILTIN".into(), String::new()));
+        Some(home)
+    }
+
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.exe);
         for name in PROXY_VARS {
@@ -156,6 +163,7 @@ impl Home {
         cmd.env("KUAI_LANG", "zh-CN")
             // 终端里不开 PowerShell：它把敲的命令记进用户的历史
             .env("FR_TEST_SHELL", "cmd.exe")
+            .env("FR_TEST_NO_BUILTIN", "*")
             .env("SHELL", "/bin/sh")
             .env("FR_PROFILE", "release")
             .env("FR_SETTINGS", self.dir.join("settings.json"))

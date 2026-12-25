@@ -12,11 +12,19 @@ use fr_core::form::Values;
 use fr_core::notice::Notice;
 use fr_plugin::proto::NotifySend;
 use fr_plugin::rpc::RpcError;
-use fr_plugin::serve::{Agent, Reply};
+use fr_plugin::serve::{Agent, Builtin, Reply};
 use serde_json::{Value, json};
 
 /// 清单（`plugin.toml`）。
 pub const MANIFEST: &str = include_str!("../plugin.toml");
+
+/// 编进 kuaid 的。
+pub const PLUGINS: &[Builtin] = &[Builtin {
+    manifest: MANIFEST,
+    icons: &[],
+    agent: || Notify::new(),
+    shelf: false,
+}];
 
 const TELEGRAM: &str = "https://api.telegram.org";
 
@@ -174,11 +182,6 @@ fn post(url: &str, body: &Value, auth: Option<&str>) -> Reply<()> {
         code if code.starts_with('2') => Ok(()),
         code => Err(RpcError::other(format!("HTTP {code}"))),
     }
-}
-
-/// 在标准输入输出上服务（`kuaid agent-impl notify-official`）。
-pub fn serve() {
-    fr_plugin::serve::serve(Notify::new());
 }
 
 #[cfg(test)]

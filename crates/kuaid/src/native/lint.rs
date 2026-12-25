@@ -400,15 +400,21 @@ mod tests {
         let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
         let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
         let mut seen = 0;
+        // 编进来的一个包里可以有几份清单
+        let manifests = |dir: &Path| {
+            let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+            let files = files.map(|file| file.path()).filter(|file| {
+                file.extension().is_some_and(|kind| kind == "toml") && !file.ends_with("Cargo.toml")
+            });
+            files.collect::<Vec<_>>()
+        };
         for of in ["official/plugins", "builtin"] {
-            for entry in std::fs::read_dir(plugins.join(of)).unwrap().flatten() {
-                let dir = entry.path();
-                let Ok(text) = std::fs::read_to_string(dir.join("plugin.toml")) else {
-                    continue;
-                };
-                let manifest = Manifest::parse(&text).unwrap();
+            let dirs = std::fs::read_dir(plugins.join(of)).unwrap().flatten();
+            for file in dirs.flat_map(|entry| manifests(&entry.path())) {
+                let dir = file.parent().unwrap();
+                let manifest = Manifest::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
                 let name = &manifest.name;
-                assert_eq!(undeclared(&dir, &manifest), Vec::<String>::new(), "{name}");
+                assert_eq!(undeclared(dir, &manifest), Vec::<String>::new(), "{name}");
                 assert_eq!(travels(&manifest), Vec::<String>::new(), "{name}");
                 assert!(
                     manifest.uses.is_some() || (of != "builtin" && manifest.run.is_empty()),

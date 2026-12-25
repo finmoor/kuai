@@ -19,6 +19,19 @@ use crate::rpc::{self, Incoming, Peer, RpcError};
 
 pub type Reply<T> = Result<T, RpcError>;
 
+/// 编进 kuaid 的一个插件。kuaid 用自己这个文件另起进程（`kuaid agent-impl <名字>`），在标准输入输出上和它
+/// 说插件协议。一个包里可以有几个，各包导出 `PLUGINS`。
+#[derive(Clone, Copy)]
+pub struct Builtin {
+    /// 清单（`plugin.toml`）
+    pub manifest: &'static str,
+    /// 清单里写的图标：文件名 → SVG
+    pub icons: &'static [(&'static str, &'static str)],
+    pub agent: fn() -> Arc<dyn Agent>,
+    /// 官方插件源里也有同名的：从那里装过的换成它，设置、令牌、数据接着用；从别处装的同名插件优先于它；能停用
+    pub shelf: bool,
+}
+
 /// 插件问 kuaid 的口。
 #[derive(Clone)]
 pub struct Host(Arc<Peer>);

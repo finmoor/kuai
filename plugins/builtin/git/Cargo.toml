@@ -1,0 +1,15 @@
+[package]
+name = "plugin-git"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Git 的几个插件：GitHub、GitLab、复制网页链接、识别工单号、`@` 引用提交、提交并创建合并请求。编进 kuaid，由它
+# 另起进程（`kuaid agent-impl github`）经插件协议说话。一个插件一份清单，是同目录的 <名字>.toml。
+[dependencies]
+fr-core.workspace = true
+fr-plugin.workspace = true
+serde.workspace = true
+serde_json.workspace = true
