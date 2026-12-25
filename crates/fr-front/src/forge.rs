@@ -1104,6 +1104,19 @@ mod tests {
         };
         let bad = row("令牌不可用", "bad", "令牌过期");
         assert_eq!(said(site(0, Some(expired))), bad);
+        // 主机的钟快 10 分钟：还有 5 分钟就写 5 分钟
+        let limited = Trouble {
+            why: Why::Limited,
+            retry: 1_900_000,
+            ..Trouble::default()
+        };
+        let board = Board {
+            sites: vec![site(5, Some(limited))],
+            now: 1_600_000,
+            ..Board::default()
+        };
+        let line = sites(&board.here(1_000_000), 1_000_000).remove(0);
+        assert_eq!(line.tip, "5 分钟后重试");
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use fr_core::forge::{
     self, Checks, ChecksAsk, Commits, Outcome, Place, Request, Requests, RequestsAsk, State,
-    Trouble, Why, method,
+    Trouble, Why, here, method,
 };
 use fr_core::i18n::tr;
 use fr_core::refs::{Branch, Refs};
@@ -229,14 +229,6 @@ pub struct ForgeBook {
     flights: BTreeMap<u64, Flight>,
     last: u64,
     marks: ForgeMarks,
-}
-
-/// 主机的时刻 `at` 换成本机的钟：那时主机上是 `host`，本机是 `now`。主机没说现在几点（0）的照原样。
-fn here(at: u64, host: u64, now: u64) -> u64 {
-    match (at, host) {
-        (0, _) | (_, 0) => at,
-        _ => (at + now).saturating_sub(host),
-    }
 }
 
 /// 限流到什么时候，换成本机的钟。

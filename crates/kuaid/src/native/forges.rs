@@ -921,7 +921,11 @@ impl Plugins {
                 }
             })
             .collect();
-        Board { kinds, sites }
+        Board {
+            kinds,
+            sites,
+            now: now_ms(),
+        }
     }
 
     /// `plugin.forge.list`。

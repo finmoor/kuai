@@ -195,17 +195,23 @@ impl Connection {
 
     /// 用到了哪些托管平台、能选哪几种；`check` 先把能登录的都试一次。
     pub fn forges(&self, check: bool) -> BoxFuture<'static, Result<Board>> {
-        self.read(forge::method::LIST, json!({ "check": check }))
+        self.board(forge::method::LIST, json!({ "check": check }))
     }
 
     /// 指定一个主机名是哪种平台、填它要的。
     pub fn set_forge(&self, ask: &SetAsk) -> BoxFuture<'static, Result<Board>> {
-        self.read(forge::method::SET, json!(ask))
+        self.board(forge::method::SET, json!(ask))
     }
 
     /// 主机名 `host` 指定过的、它的令牌都不要了。
     pub fn delete_forge(&self, host: &str) -> BoxFuture<'static, Result<Board>> {
-        self.read(forge::method::DELETE, json!({ "host": host }))
+        self.board(forge::method::DELETE, json!({ "host": host }))
+    }
+
+    /// 里面的时刻换成这台电脑的钟。
+    fn board(&self, method: &str, params: Value) -> BoxFuture<'static, Result<Board>> {
+        let read = self.read::<Board>(method, params);
+        async move { Ok(read.await?.here(fr_core::store::now_ms())) }.boxed()
     }
 
     /// 创建合并请求之前先看一眼。

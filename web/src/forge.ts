@@ -314,6 +314,10 @@ export interface ForgeSite {
 export interface ForgeBoard {
   kinds: ForgeKind[];
   sites: ForgeSite[];
+  /** 答的时候主机上几点，毫秒 */
+  now: number;
+  /** 这边的钟比主机的快多少，毫秒 */
+  ahead: number;
 }
 
 /** 「托管平台」页的一行（同核心 `SiteLine`）。 */
@@ -335,7 +339,12 @@ export const board = signal<{ now?: ForgeBoard; error?: string } | null>(null);
 export const checking = signal(false);
 
 export function siteLines(now: ForgeBoard): SiteLine[] {
-  return JSON.parse(forge_sites(JSON.stringify(now), Date.now())) as SiteLine[];
+  return JSON.parse(forge_sites(JSON.stringify(now), Date.now() - now.ahead)) as SiteLine[];
+}
+
+async function ask(method: string, params: object): Promise<ForgeBoard> {
+  const got = await call<ForgeBoard>(method, params);
+  return { ...got, ahead: Date.now() - got.now };
 }
 
 /** 读清单；`check` 先把能登录的都试一次。 */
@@ -343,7 +352,7 @@ export async function loadForges(check = false): Promise<ForgeBoard | null> {
   if (link.value.phase !== "live" || !can("forges")) return null;
   if (check) checking.value = true;
   try {
-    const now = await call<ForgeBoard>("plugin.forge.list", { check });
+    const now = await ask("plugin.forge.list", { check });
     board.value = { now };
     return now;
   } catch (err) {
@@ -356,13 +365,13 @@ export async function loadForges(check = false): Promise<ForgeBoard | null> {
 
 /** 指定 `host` 是哪种平台、填的值；没做成的抛出。 */
 export async function setForge(host: string, forge: string, values: FormValues): Promise<void> {
-  board.value = { now: await call<ForgeBoard>("plugin.forge.set", { host, forge, values }) };
+  board.value = { now: await ask("plugin.forge.set", { host, forge, values }) };
   forges()?.refresh();
   moved();
 }
 
 export async function deleteForge(host: string): Promise<void> {
-  board.value = { now: await call<ForgeBoard>("plugin.forge.delete", { host }) };
+  board.value = { now: await ask("plugin.forge.delete", { host }) };
   forges()?.refresh();
   moved();
 }
