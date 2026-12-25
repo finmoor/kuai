@@ -199,6 +199,40 @@ fn 主机信息一份份来_取消就停() {
 }
 
 #[test]
+fn 请求取消了_做完了_名下没答的提问不再等() {
+    let (registry, _) = fake_registry();
+    let shared = Shared::new(registry, None, String::new());
+    let mut client = connect(&shared);
+    client.call("hello", json!({ "api": protocol::API }));
+    let conn = shared.conns.locked().values().next().unwrap().clone();
+    let form = || protocol::AskForm {
+        title: "验证码".into(),
+        ..Default::default()
+    };
+    let begun = std::time::Instant::now();
+    // 取消了
+    let called = Called::new(&conn, 700, &Value::Null);
+    let asking = std::thread::spawn(called.wrap(move || {
+        let caller = caller::current().unwrap();
+        (caller.person.ask(form()), caller.stopped())
+    }));
+    let (asked, _) = client.next();
+    assert_eq!(asked.ask.unwrap().request, 700);
+    client.send("cancel", json!({ "id": 700 }), &[]);
+    assert_eq!(asking.join().unwrap(), (None, true));
+    // 插件没等人答就做完了
+    let called = Called::new(&conn, 701, &Value::Null);
+    let asking = called.wrap(|| {
+        let caller = caller::current().unwrap();
+        let asking = std::thread::spawn(move || caller.person.ask(form()));
+        assert_eq!(client.next().0.ask.unwrap().request, 701);
+        asking
+    })();
+    assert_eq!(asking.join().unwrap(), None);
+    assert!(begun.elapsed() < std::time::Duration::from_secs(60));
+}
+
+#[test]
 fn 握手和未知方法() {
     let dir = files::tests::TempDir::new();
     let file = dir.0.join("kuai").join("workspaces.json");

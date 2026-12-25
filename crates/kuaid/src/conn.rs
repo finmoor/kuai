@@ -135,8 +135,8 @@ pub struct Conn {
     out: Outbox,
     /// 还在跑的请求（git、ssh、跟着日志），按请求编号记，取消时停下
     running: Mutex<HashMap<u64, Stop>>,
-    /// 发给客户端、还没得到回答的密码请求，按询问的编号记
-    asks: Mutex<HashMap<u64, mpsc::Sender<Option<String>>>>,
+    /// 问了客户端、还没答的，按询问的编号记：引起它的请求、答复交给谁
+    asks: Mutex<HashMap<u64, (u64, mpsc::Sender<Option<String>>)>>,
     /// 正在替它向密钥来源取几个密码：同等着回答一样，不算进连接的时限
     fetching: AtomicU32,
     next_ask: AtomicU64,
@@ -316,6 +316,7 @@ impl Called {
             let _caller = caller::scoped(Some(self.caller));
             let done = job();
             self.conn.running.locked().remove(&self.request);
+            self.conn.unask(self.request);
             done
         }
     }
@@ -616,16 +617,21 @@ impl Conn {
     fn put(&self, ask: Ask) -> Option<String> {
         let id = self.next_ask.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
-        self.asks.locked().insert(id, tx);
+        self.asks.locked().insert(id, (ask.request, tx));
         let ask = Response {
             ask: Some(Ask { id, ..ask }),
             ..Default::default()
         };
         self.out.push(&ask, &[]);
-        // 客户端断开时登记的那一头被丢掉，这里马上返回
+        // 客户端断开、引起它的请求取消了或做完了，登记的那一头被丢掉，这里马上返回
         let answer = rx.recv_timeout(ASK_TIMEOUT).ok().flatten();
         self.asks.locked().remove(&id);
         answer
+    }
+
+    /// `request` 不做了、做完了：它名下没答的不等了，客户端已经把框收掉。
+    fn unask(&self, request: u64) {
+        self.asks.locked().retain(|_, (by, _)| *by != request);
     }
 
     /// 杀掉它正在跑的 git，结束替它连服务器的 ssh。
