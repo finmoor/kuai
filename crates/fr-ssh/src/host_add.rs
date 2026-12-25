@@ -161,7 +161,7 @@ impl HostAdd {
     }
 
     /// 右边：还没开始连时列主机要求，开始以后是连接到哪一步了。
-    fn render_progress(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_progress(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, border, panel, success, danger) = (
             theme.muted_foreground,
@@ -287,7 +287,7 @@ impl HostAdd {
                 )
             }
         };
-        beside(window).child(body).into_any_element()
+        beside().child(body).into_any_element()
     }
 }
 
@@ -303,7 +303,7 @@ impl Render for HostAdd {
             Some(form) => form.clone().into_any_element(),
             None => self.ssh.clone().into_any_element(),
         };
-        let progress = self.render_progress(window, cx);
+        let progress = self.render_progress(cx);
         div()
             .id("host-add")
             .size_full()
@@ -324,10 +324,11 @@ impl Render for HostAdd {
                             .child(tr("添加主机")),
                     )
                     .child(
-                        columns(window)
+                        columns()
                             .child(
                                 v_flex()
                                     .w(px(FORM_WIDTH))
+                                    .max_w_full()
                                     .flex_none()
                                     .gap(px(14.))
                                     .children(ways)

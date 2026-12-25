@@ -499,7 +499,7 @@ impl FormPage {
 }
 
 impl Render for FormPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (mut heading, mut card, mut left) = (SharedString::default(), Vec::new(), None);
         let mut fixed = false;
         match (self.way.is_empty(), self.ssh.clone(), self.plug().cloned()) {
@@ -525,7 +525,7 @@ impl Render for FormPage {
         }
         let theme = cx.theme();
         let (border, panel, background) = (theme.border, theme.sidebar, theme.background);
-        let card = beside(window).child(
+        let card = beside().child(
             v_flex()
                 .gap(px(10.))
                 .p(px(18.))
@@ -537,6 +537,7 @@ impl Render for FormPage {
         );
         let left = v_flex()
             .w(px(FORM_WIDTH))
+            .max_w_full()
             .flex_none()
             .gap(px(14.))
             .children(self.render_ways(fixed, cx))
@@ -576,7 +577,7 @@ impl Render for FormPage {
                                     .child(heading),
                             ),
                     )
-                    .child(columns(window).child(left).child(card)),
+                    .child(columns().child(left).child(card)),
             )
     }
 }

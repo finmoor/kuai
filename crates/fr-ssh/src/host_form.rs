@@ -55,26 +55,24 @@ const HOST_VIA_JUMP: &str = "跳板机能访问到的地址，例如内网 IP";
 /// 表单那一栏的宽度
 pub(crate) const FORM_WIDTH: f32 = 470.;
 
-/// 窗口窄：右边放不下的卡片排到表单下面，详情盖在列表上。
+/// 窗口窄：详情盖在列表上。
 pub(crate) fn tight(window: &Window) -> bool {
     window.viewport_size().width <= px(1000.)
 }
 
-/// 表单和 [`beside`] 那张卡片：并排，窗口窄时上下排。
-pub(crate) fn columns(window: &Window) -> Div {
-    match tight(window) {
-        true => v_flex().items_start().gap(px(20.)),
-        false => h_flex().items_start().gap(px(34.)),
-    }
+/// 表单和 [`beside`] 那张卡片：并排，放不下时卡片排到下面。
+pub(crate) fn columns() -> Div {
+    h_flex().flex_wrap().items_start().gap_x(px(34.))
 }
 
 /// 表单右边放卡片的那一栏。
-pub(crate) fn beside(window: &Window) -> Div {
-    match tight(window) {
-        true => v_flex().w(px(FORM_WIDTH)).max_w_full(),
+pub(crate) fn beside() -> Div {
+    v_flex()
+        .flex_1()
+        .min_w(px(280.))
+        .max_w(px(FORM_WIDTH))
         // 卡片和左边第一格的输入框顶上对齐（上面是那一格的标题）
-        false => v_flex().flex_1().min_w(px(280.)).pt(px(25.)),
-    }
+        .pt(px(25.))
 }
 
 #[derive(Clone, PartialEq, Eq)]
