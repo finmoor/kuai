@@ -4,7 +4,7 @@
 
 没有插件做这一组的程序，对话照样看得到，操作要到终端里。
 
-外挂插件：[`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)（确认框、两种面板、权限模式）、[`pi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/pi-agent)。随 Kuai 提供的 [`claude`](../builtin/claude)、[`codex`](../builtin/codex) 也用默认做法；[`opencode`](../builtin/opencode) 的动作交给程序的服务，由插件自己做。
+外挂插件：[`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)（确认框、两种面板、权限模式）、[`pi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/pi-agent)、[`antigravity-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/antigravity-agent)（选项编了号的确认框、批准计划）。随 Kuai 提供的 [`claude`](../builtin/claude)、[`codex`](../builtin/codex) 也用默认做法；[`opencode`](../builtin/opencode) 的动作交给程序的服务，由插件自己做。
 
 ## 清单
 
@@ -44,11 +44,13 @@ features = [
 | 键 | 哪个功能点 | |
 |---|---|---|
 | `clear` | `act.send` | 清掉输入框里没发的字，按一次清一行；清一行要按几个键的用空格隔开。光标可能停在哪一行的中间，上下左右都要清得到。不写的话框里有字就不发 |
-| `keys` | `act.interrupt` | 按哪个键打断，取第一个。不写是 `esc` |
+| `keys` | `act.interrupt` | 依次按哪几个键打断，停了就不再按。不写是 `["esc"]`；要连按两下才停的写 `["esc", "esc"]` |
 | `cycle` | `option:*` | 按这个键轮着换，按到 `status` 里是要的那个为止 |
 | `order` | `option:*` | `cycle` 照什么先后轮，写 `caps` 里的编号，不是每个会话都轮得到的也写上。权限模式里有「完全访问」的要写：干活时 kuaid 不替人途经它 |
 | `open` | `option:*` | 输入这句、回车打开面板，在面板里挪。和 `cycle` 写一个 |
 | `via` | `option:*` | `open` 先开出来的是别的面板时，是哪几个：照指着的那一项确认，走过去 |
+
+`view` 可以写 `colors = true`：每行带上 `style`，只变了颜色也再问一次。指着哪一项只靠颜色分得出的程序才用。
 
 键的写法：`esc`、`enter`、`tab`、`up`、`backspace`、`delete`、`ctrl+u`、`shift+tab`、`s`。
 
@@ -129,7 +131,7 @@ serve({
 问的（`screen`）：
 
 - `rev` 是第几版：字、光标、大小变了就加一；每行的 `at` 是它最后一次变在第几版。
-- `lines` 正好 `rows` 行。行尾的空白去掉了；写满了折到下一行的带 `wraps`；`faint` 是行尾这么多个字是淡色的（占位提示、灰字建议都是淡色的）。没有别的颜色和样式。变体选择符、连接符、泰文印地文的元音这类叠在前一个字上的附加字符也在 `text` 里，按格数截取时不占格。
+- `lines` 正好 `rows` 行。行尾的空白去掉了；写满了折到下一行的带 `wraps`；`faint` 是行尾这么多个字是淡色的（占位提示、灰字建议都是淡色的）；`style` 是头一个看得见的字的颜色和样式，写成转义序列里的参数（`1;38;2;40;184;148`），没有特别样子的不写，清单里写了 `colors = true` 才带。制表符换成了空格。变体选择符、连接符、泰文印地文的元音这类叠在前一个字上的附加字符也在 `text` 里，按格数截取时不占格。
 - `alt`：在备用屏里。`modes`：程序开着哪些终端模式（括号粘贴、鼠标、光标键）。`cursor` 的 `col` 按格算，宽字占两格。
 - `over`：滚出屏幕顶上的几行，要了才有，见 `above`。
 
@@ -140,8 +142,9 @@ serve({
 | `screen` | `input` 停在输入框（干活时也算，只要能打字）；`ask` 在问人；`terminal` 登录、设置页这类，要到终端操作；`starting` 还在启动；`unknown` 认不出 |
 | `noise` | 可以随便变的行（转圈、计时、上面的内容），每段 `[从, 到]`，含两头。kuaid 写键以前要有一次还作数的回答：别的行变过就不作数了 |
 | `busy` | 在不在干活：`yes`、`no`、`unknown`。被别的一屏盖住看不出的（见 `leave`）写 `unknown`，kuaid 照记录里这一轮写完没有算 |
+| `only_subtasks` | 在干活的只剩派出去的子任务，程序自己停在输入框上，打断的键停不了它们：点「停止」时不按键，请用户到终端处理 |
 | `can_send` | 现在发话收不收 |
-| `draft` | 输入框里的字。`state`：`empty`；`text`，字放 `text`；`folded` 程序把贴进去的折成了一行摘要，摘要里写着几行的放 `lines`；`partial` 只看得见一部分；`unknown`。图片换成了记号的，几个写 `images` |
+| `draft` | 输入框里的字。`state`：`empty`；`text`，字放 `text`；`folded` 程序把贴进去的折成了一行摘要，摘要里写着几行的放 `lines`，写着几个字的放 `chars`（框里另外还有字的加上）；`partial` 太长、在框里滚着，只看得见末尾那一截，放 `text`；`unknown`。图片换成了记号的，几个写 `images`。敲 `!` 会换掉提示符、进入运行命令的模式的，把它写在 `text` 开头：不写时 kuaid 当成空框，贴进去的话被当命令运行 |
 | `progress` | 在干活时：干了几秒 `secs`，在做什么 `why`（`work`、`compact` 压缩对话）。工具做完了才写进记录的，另给正在运行的命令、调用的工具 `what`（一行），写在「正在处理」后面 |
 | `ask` | 在问什么，见「[提问](#提问)」。`state`：`present` 在问；`none` 没在问；`unknown` 看不清，上一个提问留着；`unsupported` 这个版本认不了提问。没在问要写明 `none`：不写是 `unknown` |
 | `status` | 状态行上写的 `model`、`effort`、`mode`，写 `caps` 里报的编号；没写着的不给 |
@@ -197,9 +200,9 @@ serve({
 
 | `about` | |
 |---|---|
-| `command` | 运行命令：`body` 是命令，程序照窗口宽度折开的接回一行。不在会话的目录里运行的，目录写进 `cwd` |
+| `command` | 运行命令：`body` 是命令，程序照窗口宽度折开的接回一行，省略了的地方写 `…`（照两头在记录里找全文）。不在会话的目录里运行的，目录写进 `cwd` |
 | `edit` | 改文件：`detail` 第一行是文件。记录里要做完才写的，改动放进 `files`，写法同记录条目 `edit` 的 `files` |
-| `web` | 访问网址 |
+| `web` | 访问网址：`body` 写网址；程序没画网址的写它画的提示词，和记录条目的 `detail` 对 |
 | `tool` | 调工具：`title` 是工具，MCP 的写 `mcp__<服务>__<工具>`；`body` 是参数，一行一个 |
 
 - `title` 写成 `permissions`（要额外的权限）、`external_directory`（去项目外的目录）、`doom_loop`（反复做同一件事）的，问的不是做不做 `item` 那一条：各端照自己的语言问，范围写在 `detail`，定时任务不照规则替人答。
@@ -266,8 +269,8 @@ serve({
 
 kuaid 每写一步都等屏幕上出现结果：屏幕动过以后又 3 秒没动、一直没动过的 15 秒，还不是要的样子就停下，告诉用户。发话、打断、换选项以前先照 `leave` 退到输入框。要认得出的：
 
-- **发话**：`screen` 是 `input`、`can_send`、`ask` 是 `none`。框里有字先照 `clear` 清掉，把话贴进去，等 `draft` 就是这句（空白不比；折成摘要的比行数），按回车，等 `draft` 变空。附的图片是把路径接在话后面贴进去：程序换成附件的，`images` 要对得上。
-- **打断**：`busy` 是 `yes` 时按 `keys`，等它不是。
+- **发话**：`screen` 是 `input`、`can_send`、`ask` 是 `none`。框里有字先照 `clear` 清掉，把话贴进去，等 `draft` 就是这句（空白不比；折成摘要的比行数、字数；只看得见一截的比末尾），按回车，等 `draft` 变空。最后一个词带 `@`、`$` 的，末尾是反斜杠的，补一个空格：不补时程序的候选菜单还开着，回车选的是候选。写了 `newline` 的程序，开头是 `?` 的前面也补一个：空的框里按 `?` 常是看快捷键。附的图片：[`[program]`](program.md) 写了 `attach` 的，话贴好以后一张张单独贴路径，每贴一张等 `draft` 的 `images` 多一个；没写的把路径接在话后面。
+- **打断**：`busy` 是 `yes` 时依次按 `keys`，等它不是。按完还是 `yes` 的再来两遍，仍没停的报「程序未停止」。
 - **回答**：选项有 `key` 的按它；没有的照 `nav` 挪到 `selected` 是它，再按 `confirm`。多选的把 `checked` 对上再按 `submit` 那一项；自己写的挪到 `text` 那一项打进去。最后等 `mark` 变了。
 - **换选项**：`cycle` 的一下一下按，看 `status`，转了一圈没有就报没有这一项。途中会经过「完全访问」的（照 `order`），程序在干活时不换。`open` 的先清空输入框，输入那句、回车，等 `panel`（或 `panels` 里）出现要换的那个，挪到要的值，按 `apply`，等面板关掉；干活时不换。
 
@@ -278,12 +281,13 @@ kuaid 每写一步都等屏幕上出现结果：屏幕动过以后又 3 秒没�
 ```json
 {"jsonrpc": "2.0", "id": 22, "method": "act.send", "params": {
   "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1},
-  "text": "再跑一次测试"
+  "text": "照这张图改",
+  "images": ["/home/me/.kuai/drop/paste-1225-0910.png"]
 }}
 {"jsonrpc": "2.0", "id": 22, "result": {}}
 ```
 
-附的图片已经存成这台主机上的文件，路径接在话后面。
+`images` 是附的图片，已经存成这台主机上的文件；没附的不写。只附了图的，`text` 是空的。
 
 ### `act.interrupt`
 

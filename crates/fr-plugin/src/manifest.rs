@@ -266,7 +266,7 @@ pub struct Feature {
     pub ranges: Vec<Range>,
     #[serde(default)]
     pub os: Vec<Os>,
-    /// 打断用：按哪个键（取第一个；不写是 `esc`）
+    /// 打断用：依次按哪几个键（不写是一个 `esc`）。按到程序停下为止
     #[serde(default)]
     pub keys: Vec<String>,
     /// 发话用：输入框里有没发的字时按这个键清掉，按一次清一行（不写就不清、不发）。清一行要按几个键的
@@ -287,6 +287,9 @@ pub struct Feature {
     /// 确认、走过去
     #[serde(default)]
     pub via: Vec<String>,
+    /// 认画面用：每行带上头一个字的样子（[`crate::proto::Line::style`]），颜色变了也再问。指着哪一项只靠颜色分的程序用
+    #[serde(default)]
+    pub colors: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -311,6 +314,13 @@ pub struct ProgramDef {
     /// 配置目录（几套配置、几个账号各用各的）：预设里能填，请求的 `ctx.env` 里带着
     #[serde(default)]
     pub config: Option<fr_core::program::ConfigDef>,
+    /// Windows 上收不到粘贴标记、照按键来得快不快认粘贴的程序：几行的话，行与行之间按哪个键（只换行、不发送
+    /// 的，如 `alt+enter`）。见 [`fr_core::program::Term::newline`]
+    #[serde(default)]
+    pub newline: String,
+    /// 单独贴进去的一个图片路径，它换成附件（框里不再是那行路径）。见 [`fr_core::program::Term::attach`]
+    #[serde(default)]
+    pub attach: bool,
 }
 
 // ---------- 各种功能点 ----------
@@ -855,6 +865,9 @@ impl Manifest {
                 .map_or(Ok(()), |resume| resume.check())?;
             def.args.as_ref().map_or(Ok(()), |args| args.check())?;
             def.config.as_ref().map_or(Ok(()), |one| one.check())?;
+            if !def.newline.trim().is_empty() {
+                fr_core::keys::bytes(&def.newline, false).map_err(|err| err.to_string())?;
+            }
         }
         check_heads(&manifest.heads())?;
         manifest.uses.as_ref().map_or(Ok(()), Uses::check)?;
@@ -1360,6 +1373,13 @@ impl Manifest {
             .then_some(found)
     }
 
+    /// 认画面时要不要颜色（[`Feature::colors`]）。
+    pub fn colors(&self) -> bool {
+        (self.agent.iter().flat_map(|agent| &agent.groups))
+            .filter(|def| def.id == Group::Screen)
+            .any(|def| (def.features.iter()).any(|one| one.id == "view" && one.colors))
+    }
+
     /// 一个功能点由谁做。没列的、不在范围里的都是 [`By::None`]。
     pub fn does(&self, group: Group, feature: &str, version: Option<&Version>, os: Os) -> By {
         (self.feature(group, feature, version, os)).map_or(By::None, |one| one.by)
@@ -1449,6 +1469,19 @@ features = [
             manifest.does(Group::Session, "locate", None, Os::Linux),
             By::None
         );
+    }
+
+    #[test]
+    fn 认画面要不要颜色_只看认画面那一项() {
+        assert!(!Manifest::parse(TEXT).unwrap().colors());
+        let asks = TEXT.replace(r#"{ id = "view" }"#, r#"{ id = "view", colors = true }"#);
+        assert!(Manifest::parse(&asks).unwrap().colors());
+        // 写在别处的不算
+        let aside = TEXT.replace(
+            r#"{ id = "option:model" }"#,
+            r#"{ id = "option:model", colors = true }"#,
+        );
+        assert!(!Manifest::parse(&aside).unwrap().colors());
     }
 
     #[test]

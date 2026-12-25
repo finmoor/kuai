@@ -4,7 +4,7 @@
 
 有插件做这一组的程序才能开成「对话」：Kuai 不和程序的服务打交道，对话底下就是终端里的原生程序，显示的内容从它自己存的记录里读。没有的只在终端里用。往里发话、回答提问是另一组，见 [screen.md](screen.md)。
 
-外挂插件：[`pi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/pi-agent)、[`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)。随 Kuai 提供的三家在 [`claude`](../builtin/claude)、[`codex`](../builtin/codex)、[`opencode`](../builtin/opencode)。
+外挂插件：[`pi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/pi-agent)、[`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)、[`antigravity-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/antigravity-agent)（会话号用 kuaid 认出来的）。随 Kuai 提供的三家在 [`claude`](../builtin/claude)、[`codex`](../builtin/codex)、[`opencode`](../builtin/opencode)。
 
 ## 清单
 
@@ -135,8 +135,19 @@ bins = ["pi"]
   "title": ""
 }}
 {"jsonrpc": "2.0", "id": 5, "result": {"state": "pending"}}
+{"jsonrpc": "2.0", "id": 28, "method": "locate", "params": {
+  "at": {"session": "t15", "run": 1, "bind": 1, "serve": 1},
+  "title": "",
+  "conversation": "0f3c2f9e-6a35-4c1e-9d3b-0a1c5f7e2b44"
+}}
+{"jsonrpc": "2.0", "id": 28, "result": {
+  "state": "bound",
+  "conversation": "0f3c2f9e-6a35-4c1e-9d3b-0a1c5f7e2b44",
+  "sure": true
+}}
 ```
 
+- 参数里的 `conversation`：kuaid 照进程认出来的会话号，有就照它，不用自己再认。只有插件认不准的程序带着（现在是 `agy`），还没认出来时没有。
 - `state`：`bound` 认出来了；`pending` 还认不出，过会再问；`ambiguous` 分不清是哪个；`gone` 原来连着的没了。
 - `conversation` 是程序自己的会话号，恢复时照它。认出来以后又回了别的，就是在程序里换了对话。只能是字母、数字、`-`、`_`，最多 64 个字：要拼进命令行，别的样子不能休眠，归档的、定时任务的也不能继续。
 - `records` 写记录在哪，格式自己定，kuaid 不看，存着以后放进 `ref` 带回来。
@@ -212,7 +223,8 @@ bins = ["pi"]
   "tail": "2:1",
   "open_turn": true,
   "watched": true,
-  "info": {"turn": 2, "model": "acme/big"},
+  "info": {"turn": 2, "model": "acme/big",
+           "queued": [{"id": "q1", "at": 1797870205000, "text": "顺便把说明改了", "images": 1}]},
   "items": [
     {"id": "u2", "rev": 1, "turn": 2, "at": 1797870200000, "status": "done", "kind": "user", "text": "再跑一次"},
     {"id": "c2", "rev": 1, "turn": 2, "at": 1797870203000, "status": "running", "kind": "command", "command": "npm test"}
@@ -246,7 +258,7 @@ bins = ["pi"]
 - `gen` 是这份记录的代次。记录被重写、退回前面另起一支、插件重起以后换一个新的：kuaid 看到对不上，会丢掉手上的，重新 `open`。
 - `open_turn`：最后一轮还没写完。
 - `state`：`ok`；`busy` 暂时读不了（库锁着），过会再来；`cursor` 位置认不得了，会重新 `open`；`gone` 记录没了。
-- `info` 是对话的情况，知道几样写几样：到第几轮、模型、思考深度、权限模式、标题、工作目录、上下文用了多少（`max` 不知道写 0）。
+- `info` 是对话的情况，知道几样写几样：到第几轮、模型、思考深度、权限模式、标题、工作目录、上下文用了多少（`max` 不知道写 0）。`queued` 是干活时说的、排着队还没交给模型的话，先排的在前；`at` 是排上的时刻，`images` 是附了几张图。记录里看得出来的才写，没有在排的写 `[]`；不写的，经对话发出去的由 kuaid 记着。交给模型以后从这里去掉，另出一条 `user`。
 - `ref` 里的 `records` 不一定指着文件（休眠、归档了的，是 `config.resolve` 回的，没回就没有）：照会话号和 `origin` 去找，`cwd` 是开在哪个目录，`config_dir` 是 `config.resolve` 回的。找不到的 `state` 回 `gone`。
 
 每条是什么、各带什么见「[条目](#条目)」。
@@ -532,8 +544,8 @@ bins = ["pi"]
 | `tool` | 用别的工具 | `class`、工具名 `name`、对什么做 `target`、`output`；次要的参数 `detail`、参数原文 `input`、结果里的图 `images`、子任务做的事 `sub` |
 | `todo` | 待办清单 | `todos`：`text` 和 `state`（`pending`、`active`、`done`） |
 | `plan` | 提出的计划，Markdown | `text` |
-| `notice` | 提示：换了模型、压缩了对话 | `text`；要人留意的 `warn` |
-| `error` | 出错 | `text` 是程序的原话；归得了类的写 `fail` |
+| `notice` | 提示：换了模型、压缩了对话 | `text`；要人留意的 `warn`；自己写的提示另给一份英文 `text_en` |
+| `error` | 出错 | `text` 是程序的原话；归得了类的写 `fail`；自己写的另给一份英文 `text_en` |
 | `turn` | 一轮结束 | `ms` 用了多久，`stop` 怎么停的 |
 
 ```json RecItem
@@ -557,12 +569,13 @@ bins = ["pi"]
 {"id": "d1", "rev": 3, "turn": 3, "at": 1797870331000, "status": "done", "kind": "todo",
  "todos": [{"text": "改登录页", "state": "done"}, {"text": "补测试", "state": "active"}, {"text": "写说明", "state": "pending"}]}
 {"id": "p1", "rev": 1, "turn": 3, "at": 1797870332000, "status": "done", "kind": "plan", "text": "1. 先改接口\n2. 再改页面"}
-{"id": "n1", "rev": 1, "turn": 3, "at": 1797870333000, "status": "done", "kind": "notice", "text": "已压缩对话", "warn": false}
+{"id": "n1", "rev": 1, "turn": 3, "at": 1797870333000, "status": "done", "kind": "notice", "text": "对话已压缩", "text_en": "Conversation compacted", "warn": false}
 {"id": "x1", "rev": 1, "turn": 3, "at": 1797870334000, "status": "done", "kind": "error",
  "text": "You've hit your 5-hour limit", "fail": "limit", "limit": "5h", "resets": 1797886800, "retries": 2}
 {"id": "t3", "rev": 1, "turn": 3, "at": 1797870334000, "end": 1797870334000, "status": "done", "kind": "turn", "ms": 34000, "stop": "limit"}
 ```
 
+- 人自己在程序里运行的命令（`!npm test`）写两条：`user` 照敲的写，带感叹号；接着是 `command`。程序不接着答的，有了输出就写 `turn`。
 - `edit` 的 `op`：`add`、`update`、`delete`、`move`（改到哪写 `to`）。`hunks` 每行开头是 `+`、`-` 或空格；行号不知道写 0，几行对比给不出就空着。
 - `tool` 的 `class`：`read` 读文件、`list` 列目录、`search` 搜内容、`web` 搜网页、`fetch` 打开网页、`agent` 子任务、`mcp`、`other`。
 - `sub`：子任务一共用了几次工具，最近的若干步。每步是一条，只写画一行要的；它最后答的放 `output`。
@@ -678,13 +691,14 @@ serve(
 );
 ```
 
-- `new Books(reader)`：`reader(items)` 造一个从头读的，回 `{add, pick}`。
+- `new Books(reader)`：`reader(items, file)` 造一个从头读的，回 `{add, pick, end}`。`file` 是哪份文件：子任务的记录另放一个文件时，照它找。
   - `add(entry)` 收一条。回 `false` 是接不上（程序退回前面另起了一支），会从头再读一遍。
   - `pick(entries)` 可以不写：从头读时先问它哪几条算数、照什么先后。
+  - `end(stopped)` 可以不写：每次读到末尾叫它。程序出了错会自己再试的，那条错先留着：后面写了别的就不要了，`stopped`（程序停着，不会接着写了）是真的再放进去。
 - `items.put(item)`：放一条，写成「[条目](#条目)」那样，`rev` 不用写。编号没见过的接在最后，见过的换掉原来那条。
 - `items.get(id)`：现在的那一条，要改它就展开了再 `put`：`items.put({ ...items.get(id), output, status: "done" })`。
 - `items.info` 是对话的情况，改了就整个换；`items.open` 是最后一轮还没写完。
-- `books.read(file, ask)`：就是 `records.read` 的回答。
+- `books.read(file, ask, stopped)`：就是 `records.read` 的回答。`stopped` 可以不写，没在跑的算停着；在跑的，画面上看到停在输入框上有一会儿了（自己的 `view` 里记下）给 `true`。
 - `unwatch(session)`：不再盯这个会话的文件。
 - `search(ask, files, reader, about)`：就是 `sessions.search` 的回答。`files` 是各份记录，每个有 `file` 和 `updated`；`about(one)` 给有命中的那份的 `{ref, title}`，不算数的回空的。
 - `peek(file, bytes, {end, only})`：只看文件的开头，`end: true` 看末尾；`only(行)` 回假的不解析。找标题、认是不是这个目录的对话用它。

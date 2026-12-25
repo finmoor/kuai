@@ -107,7 +107,7 @@ serve({
 
 ## 限制
 
-- 里面要能运行 Kuai：Linux 要 x86_64 或 arm64，有 `sh`、`uname`、`gzip`；要用 Git 页的话里面要装 `git`。
+- 里面要能运行 Kuai：Linux 要 x86_64 或 arm64，有 `sh`、`uname`；要用 Git 页的话里面要装 `git`。
 - Windows 主机上从网页、手机、命令行第一次连接 Linux 容器会提示没有安装包：先用电脑版连一次，由它带过去。
 - 重建容器以后要重新安装 Kuai，里面的会话、设置也没了。要留着就把用户主目录下的 `.kuai` 挂成卷。
 - 和主机共用主目录的容器（distrobox、toolbox、`-v ~:/root`）另用一套会话和设置，放在 `~/.kuai/in/<容器>`。先在容器里用、后在主机上用的，要先在容器里运行 `kuai daemon stop`，主机才用得上自己的。

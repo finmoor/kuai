@@ -784,6 +784,40 @@ test("记录：接不上的从头再读，先挑哪几条算数", async () => {
   assert.deepEqual(texts(await books.read(file, { mode: "open" })), ["b1 乙", "c1 丙"]);
 });
 
+test("记录：先留着的，后面写了接着的不算，停下了再定", async () => {
+  // `maybe` 的可能还有下文：下一条顶掉它
+  const at = { session: "t1", run: 1 };
+  const books = new Books((items) => {
+    let held = null;
+    return {
+      add({ id, text, maybe }) {
+        held = maybe ? { id, text } : null;
+        if (!maybe) items.put({ id, text });
+      },
+      end(stopped) {
+        items.open = held !== null && !stopped;
+        if (held && stopped) items.put(held);
+      },
+    };
+  });
+  const file = record({ id: "a", text: "甲" }, { id: "b", text: "错了", maybe: true });
+  const first = await books.read(file, { mode: "open", at });
+  assert.deepEqual([texts(first), first.open_turn], [["a1 甲"], true]);
+  add(file, { id: "c", text: "丙" }, { id: "d", text: "又错了", maybe: true });
+  const second = await tail(books, file, first);
+  // 没说停没停的，照有没有在跑：没带 `at` 的算停着
+  assert.deepEqual([texts(second), second.open_turn], [["c1 丙", "d1 又错了"], false]);
+  add(file, { id: "e", text: "还是错", maybe: true });
+  const live = (last, stopped) => books.read(file, { mode: "tail", gen: last.gen, tail: last.tail, at }, stopped);
+  const third = await live(second);
+  assert.deepEqual([texts(third), third.open_turn], [[], true]);
+  // 文件没再变，画面上看到停了
+  const fourth = await live(third, true);
+  assert.deepEqual([texts(fourth), fourth.open_turn, fourth.gen], [["e1 还是错"], false, first.gen]);
+  assert.deepEqual(texts(await live(fourth, true)), []);
+  require("./jsonl.js").unwatch("t1");
+});
+
 test("记录：读到一半出了错，改好以后接得上", async () => {
   const seen = [];
   const books = new Books(plain(seen));
