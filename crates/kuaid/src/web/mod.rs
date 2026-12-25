@@ -171,6 +171,7 @@ impl Web {
         shared.web.auth.set(&set)?;
         if set.enabled == Some(true)
             && !cfg!(test)
+            && !crate::dirs::isolated()
             && !crate::autostart::enabled().unwrap_or(false)
             && let Err(err) = crate::autostart::set(true)
         {

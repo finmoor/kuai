@@ -40,6 +40,18 @@ pub struct Ui {
     inside: Option<PathBuf>,
 }
 
+/// 现在的 `PATH`，AI 程序找到的是 `dir` 里什么也不做的：连上主机就要问额度、模型，不能每条测试都起一遍
+/// 这台电脑上装着的。
+fn path_without_programs(dir: &Path) -> OsString {
+    std::fs::create_dir_all(dir).unwrap();
+    for name in ["claude", "codex", "opencode", "agy"] {
+        std::fs::write(dir.join(format!("{name}.cmd")), "@exit /b 9009\r\n").unwrap();
+    }
+    let now = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&now));
+    std::env::join_paths(dirs).unwrap()
+}
+
 impl Ui {
     /// 隔开的环境，初始化界面库。允许测试的调度器等外面的线程（kuaid 的连接、git 进程）。
     pub fn new(cx: &mut TestAppContext) -> Ui {
@@ -66,6 +78,7 @@ impl Ui {
             let key = r"Software\Kuai-test\ui\KuaidRun";
             vars.push(("FR_KUAID_AUTOSTART_KEY", key.into()));
             vars.push(("FR_TOAST_ID", "Finmoor.Kuai.Test.UI".into()));
+            vars.push(("FR_TEST_PATH", path_without_programs(&dir.join("absent"))));
         } else {
             let file = dir.join("autostart").join("kuai.desktop");
             vars.push(("FR_AUTOSTART_KEY", file.into()));
