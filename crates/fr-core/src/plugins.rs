@@ -791,6 +791,19 @@ pub struct Plugin {
 }
 
 impl Plugin {
+    /// 启用着的，必填的设置里还没填的几样。
+    fn unfilled(&self) -> Vec<&str> {
+        if self.state != State::Enabled {
+            return Vec::new();
+        }
+        let values = crate::form::filled(&self.settings, &self.values);
+        (self.settings.iter())
+            .filter(|field| field.required && !self.set.contains(&field.id))
+            .filter(|field| crate::form::blank(values.get(&field.id)))
+            .map(crate::form::Field::shown)
+            .collect()
+    }
+
     /// 另装的、清单里没写怎么运行：只声明了几样，不起进程。
     fn declares(&self) -> bool {
         !self.builtin && self.run.is_empty() && !self.offers.is_empty()
@@ -1246,6 +1259,8 @@ pub struct Settings {
     pub values: crate::form::Values,
     /// 密码类里已经填了的
     pub set: Vec<String>,
+    /// 插件启用着，必填的还没填全：刚启用的直接打开它
+    pub lacks: bool,
 }
 
 /// 卸载前的确认框。
@@ -1499,6 +1514,7 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
         },
     }
     };
+    let unfilled = plugin.unfilled();
     PluginRow {
         name: plugin.name.clone(),
         version: plugin.version.clone(),
@@ -1518,9 +1534,11 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
             State::Unconfirmed | State::Changed => "warn",
             State::Broken => "bad",
         },
-        note: match plugin.unchecked && plugin.note.is_empty() {
-            true => tr("无法访问来源，未检查更新").to_string(),
-            false => plugin.note.clone(),
+        note: match (plugin.note.as_str(), unfilled.as_slice()) {
+            ("", []) if plugin.unchecked => tr("无法访问来源，未检查更新").to_string(),
+            ("", []) => String::new(),
+            ("", names) => crate::tf!("尚未填写：{names}", names = names.join(tr("、")).as_str()),
+            (note, _) => note.to_string(),
         },
         builtin: plugin.builtin,
         enable: match plugin.state {
@@ -1546,6 +1564,7 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
             fields: plugin.settings.clone(),
             values: plugin.values.clone(),
             set: plugin.set.clone(),
+            lacks: !unfilled.is_empty(),
         }),
         remove: (!plugin.builtin).then(|| Remove {
             title: crate::tf!("卸载插件「{name}」？", name = plugin.name.as_str()),
@@ -1573,6 +1592,40 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 启用着的写明还没填的必填设置() {
+        use serde_json::json;
+        let field = |id: &str, more: serde_json::Value| {
+            let mut field = json!({ "id": id, "required": true });
+            (field.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
+            serde_json::from_value::<crate::form::Field>(field).unwrap()
+        };
+        let mut plugin = Plugin {
+            name: "ntfy".into(),
+            state: State::Enabled,
+            settings: vec![
+                field("topic", json!({ "label": "主题" })),
+                field("token", json!({ "label": "口令", "kind": "secret" })),
+                field("server", json!({ "default": "https://ntfy.sh" })),
+            ],
+            ..Plugin::default()
+        };
+        let said = |plugin: &Plugin| {
+            let row = plugin_row(plugin);
+            (row.note, row.settings.unwrap().lacks)
+        };
+        assert_eq!(said(&plugin), ("尚未填写：主题、口令".into(), true));
+        plugin.note = "起不来".into();
+        assert_eq!(said(&plugin), ("起不来".into(), true), "自己说了原因的照它");
+        plugin.note.clear();
+        plugin.state = State::Disabled;
+        assert_eq!(said(&plugin), (String::new(), false));
+        plugin.state = State::Enabled;
+        plugin.values.insert("topic".into(), json!("alerts"));
+        plugin.set.push("token".into());
+        assert_eq!(said(&plugin), (String::new(), false));
+    }
 
     #[test]
     fn 候选按哪一种给的分段_不认得的不列() {

@@ -429,14 +429,27 @@ impl HostPlugins {
                         .child(Button::new("ok").primary().label(tr("启用")).on_click(
                             move |_, window, cx| {
                                 window.close_dialog(cx);
-                                let ask = named(&name, &digest);
-                                page.update(cx, |page, cx| {
-                                    page.run(method::ENABLE, ask, window, cx)
-                                })
-                                .ok();
+                                page.update(cx, |page, cx| page.enable(&name, &digest, window, cx))
+                                    .ok();
                             },
                         )),
                 )
+        });
+    }
+
+    /// 启用；必填的设置还没填的，接着打开它。
+    fn enable(&mut self, name: &str, digest: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let asking = self.ask(method::ENABLE, named(name, digest), cx);
+        let name = name.to_string();
+        leave::wait(asking, window, cx, move |this, got, window, cx| {
+            if let Err(err) = got {
+                window.push_notification(crate::failure::from_text(&err), cx);
+                return;
+            }
+            let settings = this.row(&name).and_then(|row| row.settings.as_ref());
+            if settings.is_some_and(|settings| settings.lacks) && !window.has_active_dialog(cx) {
+                this.settings_dialog(&name, None, window, cx);
+            }
         });
     }
 

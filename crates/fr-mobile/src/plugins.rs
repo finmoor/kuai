@@ -69,6 +69,8 @@ pub struct PluginLine {
 pub struct PluginSettings {
     pub title: String,
     pub cells: Vec<FormCell>,
+    /// 启用着，必填的还没填全：刚启用的直接打开它
+    pub lacks: bool,
 }
 
 /// 「复制到…」列的一台主机。
@@ -197,6 +199,7 @@ pub(crate) fn plugin_list(view: View) -> PluginList {
                         .map(FormCell::from)
                         .collect(),
                     title: settings.title,
+                    lacks: settings.lacks,
                 }),
                 program: row.program,
                 groups: row.groups,
