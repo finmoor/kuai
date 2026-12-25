@@ -4,12 +4,12 @@
 //!   企业微信、钉钉的群机器人要的那种。
 //! - `telegram`：经机器人发给一个聊天。
 
-use std::io::Write as _;
-use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 
 use fr_core::form::Values;
 use fr_core::notice::Notice;
+use fr_plugin::curl;
 use fr_plugin::proto::NotifySend;
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::{Agent, Builtin, Reply};
@@ -113,74 +113,35 @@ pub fn request(
     }
 }
 
-/// 最多等这么久（秒）
-const TIMEOUT: &str = "20";
+/// 最多等这么久
+const TIMEOUT: Duration = Duration::from_secs(20);
+/// 对方的回答最多多少字节
+const MOST: usize = 32 << 20;
 
-/// POST 一段 JSON；对方回的不是 2xx 算没发出去。交给主机上的 curl 发：常驻进程是只依赖纯 Rust 库的
-/// 静态程序，不带 TLS。地址、请求头、内容从标准输入给它（`--config -`），不进命令行（进程列表里看得到
-/// 命令行，地址和头里有令牌）。代理照环境变量走。
+/// POST 一段 JSON；对方回的不是 2xx 算没发出去。
 fn post(url: &str, body: &Value, auth: Option<&str>) -> Reply<()> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        let err = RpcError::other("地址要以 http:// 或 https:// 开头")
-            .en("The address must start with http:// or https://");
-        return Err(err.en("The URL must start with http:// or https://"));
-    }
-    let mut config = String::new();
-    let mut set = |key: &str, value: &str| -> Reply<()> {
-        // 一项一行：值里带换行的不发（地址、头里混进别的头）
-        if value.contains(['\n', '\r']) {
-            let err = RpcError::other("地址、令牌中不能有换行")
-                .en("The address and token cannot contain line breaks");
-            return Err(err.en("The URL and token cannot contain line breaks"));
-        }
-        let quoted = value.replace('\\', "\\\\").replace('"', "\\\"");
-        config.push_str(&format!("{key} = \"{quoted}\"\n"));
-        Ok(())
-    };
-    set("url", url)?;
-    set("header", "Content-Type: application/json")?;
-    if let Some(auth) = auth {
-        set("header", &format!("Authorization: {auth}"))?;
-    }
-    set("user-agent", &format!("Kuai/{}", env!("CARGO_PKG_VERSION")))?;
-    set("data-binary", &body.to_string())?;
-
-    let mut command = std::process::Command::new("curl");
-    command
-        // 对方回的内容后面另起一行写状态码
-        .args(["--silent", "--show-error", "--max-time", TIMEOUT])
-        .args(["--write-out", "\\n%{http_code}", "--config", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW：这个进程没有控制台，不加就给 curl 新开一个
-        command.creation_flags(0x0800_0000);
-    }
-    let mut child = command.spawn().map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => {
-            RpcError::other("此主机上没有 curl").en("curl not found on this host")
-        }
-        _ => RpcError::other(err.to_string()),
+    let rest = url.strip_prefix("https://");
+    let rest = rest.or(url.strip_prefix("http://")).ok_or_else(|| {
+        RpcError::other("地址要以 http:// 或 https:// 开头")
+            .en("The URL must start with http:// or https://")
     })?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // curl 先退出了（参数不认）写不进去：原因在它的报错里
-        let _ = stdin.write_all(config.as_bytes());
-    }
-    let output = (child.wait_with_output()).map_err(|err| RpcError::other(err.to_string()))?;
-    if !output.status.success() {
-        let reason = String::from_utf8_lossy(&output.stderr);
-        return Err(RpcError::other(match reason.trim() {
-            "" => format!("curl: {}", output.status),
-            reason => reason.to_string(),
-        }));
-    }
-    let reply = String::from_utf8_lossy(&output.stdout);
-    match reply.trim_end().rsplit('\n').next().unwrap_or_default() {
-        code if code.starts_with('2') => Ok(()),
-        code => Err(RpcError::other(format!("HTTP {code}"))),
+    // 报错里只写主机名：地址里可能有令牌、密码
+    let host = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit('@').next().unwrap_or_default();
+    let agent = format!("Kuai/{}", env!("CARGO_PKG_VERSION"));
+    let mut headers = vec![("User-Agent", agent.as_str())];
+    headers.extend(auth.map(|auth| ("Authorization", auth)));
+    let answer = curl::send(&curl::Ask {
+        url,
+        host,
+        headers: &headers,
+        body: Some(&body.to_string()),
+        limit: TIMEOUT,
+        most: MOST,
+    })?;
+    match answer.status {
+        200..=299 => Ok(()),
+        status => Err(RpcError::other(format!("HTTP {status}"))),
     }
 }
 
@@ -302,5 +263,11 @@ mod tests {
                 .unwrap()
                 .contains("/bot123456:secret/sendMessage")
         );
+        // 连不上的只写主机名
+        let gone = "http://127.0.0.1:1/bot123456:secret/x";
+        let err = post(gone, &json!({}), None).unwrap_err();
+        assert!(err.message.starts_with("无法连接 127.0.0.1:1（"), "{err}");
+        assert!(!err.to_string().contains("secret"), "{err}");
+        assert!(post("ftp://x", &json!({}), None).is_err());
     }
 }

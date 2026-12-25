@@ -6,13 +6,14 @@
 //! - [`rpc`]：收发
 //! - [`serve`]：用 Rust 写插件时的架子
 //! - [`run`]：起自己那家程序问几句（能选什么、额度）
-//! - [`program`]：运行主机上的程序一次，读完它的输出
+//! - [`program`]：运行主机上的程序一次，读完它的输出；[`curl`]：让主机上的 curl 发一次请求
 //! - [`watch`]：盯记录文件，变了告诉 kuaid
 //! - [`shape`]：每个方法带什么、答什么；写错的找出来
 //! - [`unread`]：找出写了而没人读的键
 //!
 //! 官方的几家编进 kuaid，由它用同一个文件另起进程（`kuaid agent-impl <名字>`），走的是同一套消息。
 
+pub mod curl;
 pub mod manifest;
 pub mod program;
 pub mod proto;
