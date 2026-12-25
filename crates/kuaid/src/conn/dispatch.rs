@@ -25,6 +25,7 @@ pub(super) fn handle(
                 if let Some(running) = conn.running.locked().get(&target).cloned() {
                     running.stop();
                 }
+                conn.unask(target);
                 watchers.remove(&target);
                 shared.events.leave(conn.id, Some(target));
                 shared.repos.tidy();
@@ -1028,7 +1029,7 @@ pub(super) fn handle(
             let waiter = param("id")
                 .and_then(Value::as_u64)
                 .and_then(|ask| conn.asks.locked().remove(&ask));
-            if let Some(waiter) = waiter {
+            if let Some((_, waiter)) = waiter {
                 let answer = param("answer").and_then(Value::as_str).map(str::to_string);
                 let _ = waiter.send(answer);
             }
