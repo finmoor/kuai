@@ -26,14 +26,19 @@ impl Starts {
         })
     }
 
-    /// 用运行 `command` 的预设开一个对话。
-    pub(super) fn open(&self, command: &str, text: &str) -> String {
+    /// 加一个运行 `command` 的预设，叫「替身」。
+    fn preset(&self, command: &str) {
         // 配置目录另给：信任目录不写进用户自己的
         let config = self.home.dir.join("fake/config");
         let config = config.to_string_lossy();
         let add = ["preset", "add", "--name", "替身", "--program", "claude"];
         let home = ["--home", &*config, "--command", command];
         self.home.kuai(&[&add[..], &home[..]].concat());
+    }
+
+    /// 用运行 `command` 的预设开一个对话。
+    pub(super) fn open(&self, command: &str, text: &str) -> String {
+        self.preset(command);
         let new = ["session", "new", "--chat", "替身", "--cwd", &self.code];
         self.home.kuai(&[&new[..], &["-q", text]].concat())
     }
@@ -433,6 +438,89 @@ fn 以预设新建终端_能带首条消息() {
     starts.heard(&term, "第一行\n第二行");
     let refused = home.fails(&[&new[..], &["列目录", "看一下"]].concat());
     assert!(refused.contains("运行的不是 AI 程序"), "{refused}");
+}
+
+/// 开场的画面上一直有动画（节日的雪花）：首条消息、任务的提示词、休眠时输入的话照样马上交，对话里也发得出去。原来等
+/// 整个画面静下来，等满一分半才交。
+#[test]
+fn 开场一直有动画_话也马上交() {
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    std::fs::write(home.dir.join("fake/config/snow"), "").unwrap();
+    let soon = |what: &str, from: Instant| {
+        let took = from.elapsed();
+        assert!(took < Duration::from_secs(40), "{what}：{took:?}");
+    };
+
+    // 对话
+    let from = Instant::now();
+    let chat = starts.open(&starts.command, "第一句");
+    starts.heard(&chat, "第一句");
+    soon("新建对话的首条消息", from);
+    home.talking(&chat, "idle");
+
+    // 开成终端的，消息要粘贴
+    let from = Instant::now();
+    let new = ["session", "new", "-q", "--cwd", &starts.code, "--preset"];
+    let term = home.kuai(&[&new[..], &["替身", "第一行\n第二行"]].concat());
+    starts.heard(&term, "第一行\n第二行");
+    soon("新建终端的首条消息", from);
+    home.talking(&term, "idle");
+
+    // 休眠时输入的
+    home.kuai(&["session", "sleep", &term]);
+    let from = Instant::now();
+    let said = json!({ "term": term, "text": "第二句", "enter": true });
+    home.api("term.send", said);
+    starts.heard(&term, "第二句");
+    soon("休眠时输入的话", from);
+
+    // 定时任务
+    let from = Instant::now();
+    let add = ["task", "add", "--name", "下雪", "--repo", &starts.code];
+    let more = ["--preset", "替身", "--prompt", "做事\n再做一件"];
+    home.kuai(&[&add[..], &more].concat());
+    let run = home.kuai(&["task", "run", "下雪", "-q"]);
+    let term = home.wait("任务开了终端", || {
+        let runs = home.json(&["task", "runs"]);
+        let run = (runs["items"].as_array()?.iter()).find(|one| one["id"] == run.as_str())?;
+        run["term"].as_str().map(String::from)
+    });
+    starts.heard(&term, "做事\n再做一件");
+    soon("任务的提示词", from);
+
+    // 开着没说过话的：对话里发得出去
+    let term = home.kuai(&[&new[..], &["替身"]].concat());
+    home.talking(&term, "idle");
+    let from = Instant::now();
+    home.api("chat.send", json!({ "id": term, "text": "对话里说的" }));
+    starts.heard(&term, "对话里说的");
+    soon("对话里发的", from);
+}
+
+/// 开成终端的首条消息附着图：各端把路径接在话后面，一行一个。和话一起贴的程序不认，要一张张单独贴。
+#[test]
+fn 新建终端的首条消息附的图_程序收到的是图() {
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    let picture = |name: &str| {
+        let path = home.dir.join(name);
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    starts.preset(&starts.command);
+    let paths = [picture("a b.png"), picture("c.png")].join("\n");
+    let new = ["session", "new", "-q", "--cwd", &starts.code, "--preset"];
+    let open = |text: &str| home.kuai(&[&new[..], &["替身", text]].concat());
+    let term = open(&format!("看这两张\n第二行\n\n{paths}"));
+    starts.heard(&term, "看这两张\n第二行 [Image #1] [Image #2]");
+    starts.heard_once(&term);
+    // 只有图；程序不认的留成路径
+    let term = open(&paths);
+    starts.heard(&term, "[Image #1] [Image #2]");
+    std::fs::write(home.dir.join("fake/config/blind"), "").unwrap();
+    let term = open(&format!("看图\n\n{paths}"));
+    starts.heard(&term, &format!("看图 {}", paths.replace('\n', " ")));
 }
 
 /// 恢复以后程序停在要人答的框上（要登录、问信不信任目录、恢复前问要不要压缩）：马上换上去给人看，休眠时输入的话等人

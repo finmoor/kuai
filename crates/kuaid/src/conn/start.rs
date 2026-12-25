@@ -607,9 +607,10 @@ impl Poised {
             prompt: begin.text,
             ..first
         };
+        let (native, shell) = (&shared.native, &begin.shell);
         match step {
-            Step::Prep(prep) => type_prep(session, prep, Some(first), "", &begin.shell),
-            _ => type_first(session, first, "", &begin.shell),
+            Step::Prep(prep) => type_prep(native, session, prep, Some(first), "", shell),
+            _ => type_first(native, session, first, "", shell),
         }
     }
 }

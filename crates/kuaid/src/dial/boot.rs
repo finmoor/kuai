@@ -200,6 +200,7 @@ mod tests {
 
     /// 正式版的写法；开发版的见 [`开发版在主机上另起主目录_不碰正式版的`]
     const R: &Profile = &Profile::Release;
+    #[cfg(unix)]
     use std::io::Write as _;
     use std::process::{Command, Stdio};
 

@@ -441,17 +441,38 @@ enum Turn {
 #[derive(Clone, Debug)]
 struct Told {
     records: Records,
+    /// 照里面哪一条（见 [`Records::mine`]）；说不准的是 None，当没报
+    mine: Option<term_status::Record>,
     state: HookState,
     /// 最近一次停下（做完、开始等人）的时候；还没干过活是 None
     stopped: Option<Moment>,
+    /// 从什么时候起报的
+    from: Moment,
 }
 
 impl Told {
-    /// 报的变成 `records` 以后；什么都没有了是 None。
-    fn next(prev: Option<&Told>, records: Records, now: Moment) -> Option<Told> {
-        let top = records.top()?;
+    /// 报的变成 `records`、窗口标题是 `title` 以后；什么都没有了是 None。
+    fn next(
+        prev: Option<&Told>,
+        records: Records,
+        title: Option<&str>,
+        now: Moment,
+    ) -> Option<Told> {
+        if records.is_empty() {
+            return None;
+        }
         let (was, stopped) = prev.map_or((HookState::Ready, None), |one| (one.state, one.stopped));
-        let state = match top.state {
+        let from = prev.map_or(now, |one| one.from);
+        let Some(mine) = records.mine(title) else {
+            return Some(Told {
+                records,
+                mine: None,
+                state: was,
+                stopped,
+                from,
+            });
+        };
+        let state = match mine.state {
             term_status::State::Working => HookState::Working,
             term_status::State::Blocked => HookState::Asking,
             term_status::State::Done | term_status::State::Error => HookState::Done,
@@ -461,16 +482,18 @@ impl Told {
         };
         // 同一件事再报一次、做完的看过了改报闲着，不算又停下一次
         let same = was == state
-            && (top.state == term_status::State::Idle
-                || prev.and_then(|one| one.records.top()) == Some(top));
+            && (mine.state == term_status::State::Idle
+                || prev.and_then(|one| one.mine.as_ref()) == Some(&mine));
         let stopped = match state {
             HookState::Asking | HookState::Done if !same => Some(now),
             _ => stopped,
         };
         Some(Told {
+            records,
+            mine: Some(mine),
             state,
             stopped,
-            records,
+            from,
         })
     }
 
@@ -535,7 +558,7 @@ impl State {
             (Some(hook), _) => hook.work(now),
             (None, Some(Turn::Working)) => Some(now),
             (None, Some(Turn::Stopped(at))) => Some(at),
-            (None, None) => match &self.told {
+            (None, None) => match self.told() {
                 Some(told) => told.work(now),
                 None => self.activity.work,
             },
@@ -544,7 +567,8 @@ impl State {
 
     /// 程序自己往终端报的，用得上的（没有钩子、没连着对话）。
     fn told(&self) -> Option<&Told> {
-        (self.told.as_ref()).filter(|_| self.hook.is_none() && self.turn.is_none())
+        let free = self.hook.is_none() && self.turn.is_none();
+        (self.told.as_ref()).filter(|told| free && told.mine.is_some())
     }
 
     /// 程序自己报的状态：钩子报的，没有钩子、没连着对话的照往终端报的。
@@ -553,10 +577,20 @@ impl State {
         hook.or(self.told().map(|told| told.state))
     }
 
-    /// 往终端报的状态改成 `records`。
+    /// 往终端报的状态改成 `records`；窗口标题变了也重算一遍。
     fn tell(&mut self, records: Records) {
         let now = Moment::now();
-        let next = Told::next(self.told.as_ref(), records, now);
+        let mut next = Told::next(self.told.as_ref(), records, self.screen.title(), now);
+        // 说不准是哪条的那阵子（会话还没起名）问了它，已经答完了：照屏幕上看到的
+        if let (Some(prev), Some(next)) = (&self.told, &mut next)
+            && prev.mine.is_none()
+            && next.mine.is_some()
+            && next.state == HookState::Ready
+            && let Some(asked) = self.asked.filter(|asked| *asked > prev.from)
+            && let Some(work) = self.activity.work.filter(|work| *work >= asked)
+        {
+            (next.state, next.stopped) = (HookState::Done, Some(work));
+        }
         if let (Some(told), None) = (&self.told, &next) {
             self.activity.work = told.work(now);
         }
@@ -620,9 +654,15 @@ impl Session {
     pub fn output(&self, bytes: &[u8]) {
         let mut guard = self.state.locked();
         let state = &mut *guard;
+        let title = (state.told.is_some()).then(|| state.screen.title().map(str::to_string));
         let reply = state.screen.advance(bytes);
         let now = Moment::now();
         state.heard = Some(now);
+        if title.is_some_and(|title| title.as_deref() != state.screen.title())
+            && let Some(told) = &state.told
+        {
+            state.tell(told.records.clone());
+        }
         // SSH 会话里的不认：那边的程序什么时候退出的看不到，等人的会一直挂着
         let said = state.screen.take_said();
         let asked = self.ssh.is_none() && !said.is_empty() && state.hear(said);
@@ -1370,7 +1410,7 @@ impl Session {
             work_ms: work.map(ago),
             seen_ms,
             hook: state.hooked(),
-            told: state.told().and_then(|told| told.records.top().cloned()),
+            told: state.told().and_then(|told| told.mine.clone()),
             last: state.screen.last_text(),
             // 有程序在跑才找（Windows 上 npm 装的 AI 程序进程名是 node，这里认不出是不是 AI，客户端认）
             reply: match programs.is_empty() {
@@ -1547,7 +1587,7 @@ impl Session {
     /// 程序往终端报的，见 [`State::told`]。
     pub(crate) fn told(&self) -> Option<term_status::Record> {
         let state = self.state.locked();
-        state.told().and_then(|told| told.records.top().cloned())
+        state.told().and_then(|told| told.mine.clone())
     }
 
     /// 最后几行里有 AI 程序干活时、弹出确认框时写的提示（见 [`interrupt_hints`]）。
@@ -1564,6 +1604,11 @@ impl Session {
     /// 输入区里有字（打了没发出去的，见 [`State::draft`]）。
     pub(crate) fn has_draft(&self) -> bool {
         self.state.locked().draft()
+    }
+
+    /// 输入区里写着的字；认不出输入区是 None。
+    pub(crate) fn drafted(&self) -> Option<String> {
+        self.state.locked().screen.drafted()
     }
 
     /// Claude Code 状态行上写的权限模式（见 [`Screen::claude_mode`]）；读不出是 None。
@@ -2937,13 +2982,16 @@ impl Registry {
         activity.work = frozen.work;
         let before = Told {
             records: Records::default(),
+            mine: None,
             state: match frozen.work {
                 Some(_) => HookState::Done,
                 None => HookState::Ready,
             },
             stopped: frozen.work,
+            from: Moment::now(),
         };
-        let told = Told::next(Some(&before), frozen.told, Moment::now()).map(|told| Told {
+        let told = Told::next(Some(&before), frozen.told, screen.title(), Moment::now());
+        let told = told.map(|told| Told {
             stopped: frozen.work,
             ..told
         });
@@ -4186,6 +4234,54 @@ pub(crate) mod tests {
         assert_eq!(session.hook_state(), Some(HookState::Done), "又到提示符了");
         session.output(b"\x1bc");
         assert_eq!(session.hook_state(), None);
+    }
+
+    /// OpenCode 把所有会话标签的状态报给每个终端：别的会话在等批准，这个终端不算在等。
+    #[test]
+    fn 往终端报的是别的会话_不算这个终端的() {
+        let (registry, fakes) = fake_registry();
+        let (out, mut inbox) = mailbox();
+        open(&registry, "/repo", 1, 1, &out);
+        inbox.opened();
+        let fake = fakes.locked()[0].clone();
+        let session = fake.session.locked().clone().unwrap();
+        *fake.programs.locked() = vec!["opencode".to_string()];
+        let state = || {
+            let info = registry.list().remove(0);
+            (info.hook, info.told.map(|told| told.title))
+        };
+        let say =
+            |body: &str| session.output(format!("\x1b]7501;{body}:app=opencode\x07").as_bytes());
+        let title = |text: &str| session.output(format!("\x1b]2;{text}\x07").as_bytes());
+        // 首页，别处有一个在等批准：看屏幕
+        title("OpenCode");
+        say("state=blocked:kind=permission");
+        say("state=blocked:kind=permission:id=ses_a:title=5pen55qE");
+        assert_eq!(state(), (None, None));
+        // 没说过话就换到别的标签；回到首页说了话，还没起名就答完了
+        title("OC | 新的");
+        assert_eq!(state(), (Some(HookState::Ready), Some(String::new())));
+        title("OpenCode");
+        session.typed(b"\r".to_vec());
+        session.output(b"\x1b[Hhi\r\nhello");
+        session.tick();
+        title("OC | 新的");
+        assert_eq!(state().0, Some(HookState::Done));
+        // 它自己在干活、等批准、答完、做完
+        say("state=working:id=ses_b:title=5paw55qE");
+        assert_eq!(state(), (Some(HookState::Working), Some("新的".into())));
+        say("state=blocked:kind=question:id=ses_b:title=5paw55qE");
+        assert_eq!(state().0, Some(HookState::Asking));
+        say("state=clear:id=ses_b");
+        assert_eq!(state().0, Some(HookState::Done));
+        assert!(session.last_work().is_some());
+        // 换到旧的那个标签
+        title("OC | 旧的");
+        assert_eq!(state(), (Some(HookState::Asking), Some("旧的".into())));
+        let (_, mut frozen) = registry.freeze();
+        let (fresh, _) = fake_registry();
+        fresh.adopt(frozen.remove(0), Box::new(fake.clone()));
+        assert_eq!(fresh.list()[0].hook, Some(HookState::Asking));
     }
 
     #[test]

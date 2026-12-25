@@ -1085,7 +1085,8 @@ pub(super) fn handle(
                         .start
                         .as_ref()
                         .map_or("", |start| start.name.as_str());
-                    crate::tasks::type_first(session, first, name, &params.shell);
+                    let (native, shell) = (&shared.native, &params.shell);
+                    crate::tasks::type_first(native, session, first, name, shell);
                 }
                 Ok(())
             });

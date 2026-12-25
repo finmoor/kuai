@@ -23,8 +23,8 @@ use fr_core::program::Program;
 use fr_core::protocol::{HookState, Response};
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::{
-    AskChoice, AskView, At, BindSet, Ctx, Cursor, Line, LocateAsk, LocateState, Located, Modes,
-    Presence, ReadMode, RecInfo, Records, RecordsAsk, RecordsState, Screen, ScreenKind,
+    AskChoice, AskView, At, BindSet, Ctx, Cursor, Draft, Line, LocateAsk, LocateState, Located,
+    Modes, Presence, ReadMode, RecInfo, Records, RecordsAsk, RecordsState, Screen, ScreenKind,
     SessionClose, SessionOpen, Tri, User, View, ViewAsk,
 };
 use fr_plugin::rpc::RpcError;
@@ -398,17 +398,65 @@ impl Tracker {
     }
 }
 
-/// 问插件 `session` 这一屏是什么，不认对话。问不出来是 None。
-pub(super) fn peek(plugin: &Running, session: &Session) -> Option<ScreenKind> {
-    let ask = ViewAsk {
-        at: At {
-            session: session.id.clone(),
-            ..At::default()
-        },
-        screen: plain_screen(session.shot()?, plugin.colors)?,
-    };
-    let view: View = plugin.call("view", &ask).ok()?;
-    Some(view.screen)
+/// 不认对话，只看一个终端停在什么上：画面由插件认，它依据的那几行变了才再问。不算数的那几行（[`View::noise`]：
+/// 框以上的内容、转圈、计时）怎么变都不管：开场的动画会一直画下去。
+pub(crate) struct Eye {
+    plugin: Arc<Running>,
+    tracker: Tracker,
+    /// 认成的，依据的是第几屏，从什么时候起没变过
+    view: Option<(View, u64, Instant)>,
+    /// 上次没问出来的是第几屏：变了再问
+    missed: u64,
+}
+
+impl Eye {
+    pub(super) fn new(plugin: Arc<Running>) -> Eye {
+        Eye {
+            plugin,
+            tracker: Tracker::default(),
+            view: None,
+            missed: 0,
+        }
+    }
+
+    /// 看一眼：停在什么上（[`posing`]，记到 [`Session::posing`]），这个样子多久了。问不出来是 None。
+    pub fn look(&mut self, session: &Session) -> Option<(Option<bool>, Duration)> {
+        self.tracker.update(session.shot()?, self.plugin.colors);
+        // 没认出来的，哪一行变了都再问
+        let stands = |(view, rev, _): &(View, u64, Instant)| {
+            let noise = posing(view.screen).map_or(&[][..], |_| &view.noise);
+            !self.tracker.moved(*rev, noise)
+        };
+        if !self.view.as_ref().is_some_and(stands) {
+            let rev = self.tracker.rev;
+            if rev == self.missed {
+                return None;
+            }
+            let ask = ViewAsk {
+                at: At {
+                    session: session.id.clone(),
+                    ..At::default()
+                },
+                screen: self.tracker.screen()?,
+            };
+            self.view = None;
+            self.missed = rev;
+            let view: View = self.plugin.call("view", &ask).ok()?;
+            self.missed = 0;
+            self.view = Some((view, rev, Instant::now()));
+        }
+        let (view, _, since) = self.view.as_ref()?;
+        let posing = posing(view.screen);
+        session.poses(posing);
+        Some((posing, since.elapsed()))
+    }
+
+    /// 输入框里写着什么、附着几张图；问不出来、不停在输入框上的是 None。
+    pub fn draft(&mut self, session: &Session) -> Option<Draft> {
+        let (posing, _) = self.look(session)?;
+        let (view, ..) = self.view.as_ref().filter(|_| posing == Some(false))?;
+        Some(view.draft.clone())
+    }
 }
 
 /// 停在提问、菜单、登录这类上（[`Session::posing`]）；认不出是 None。

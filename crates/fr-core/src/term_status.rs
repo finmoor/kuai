@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
+use crate::program::Program;
 
 /// 问终端认不认（`OSC 7501 ; ?`）时答的。
 pub const ANSWER: &[u8] =
@@ -52,6 +53,12 @@ pub struct Record {
     /// 给人看的一行：在做什么、为什么停下
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub msg: String,
+    /// 哪个程序报的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app: String,
+    /// 这件活叫什么
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
 }
 
 impl Record {
@@ -82,6 +89,7 @@ pub fn parse(body: &str) -> Option<Report> {
         return Some(Report::Ask);
     }
     let (mut state, mut id, mut kind, mut msg) = ("", "", "", "");
+    let (mut app, mut title) = ("", String::new());
     for pair in body.split(':') {
         // 不是「键=值」的跳过，别的照认
         let Some((key, value)) = pair.split_once('=') else {
@@ -110,10 +118,8 @@ pub fn parse(body: &str) -> Option<Report> {
             "id" => id = value,
             "kind" => kind = value,
             "msg" => msg = value,
-            // 名字给人看的，这里用不着，不合规矩的照样整条不要
-            "title" => {
-                line(value, 192)?;
-            }
+            "app" => app = value,
+            "title" => title = line(value, 192)?,
             _ => {}
         }
     }
@@ -139,6 +145,8 @@ pub fn parse(body: &str) -> Option<Report> {
             _ => None,
         },
         msg: line(msg, 2048)?,
+        app: app.to_string(),
+        title,
     }))
 }
 
@@ -194,7 +202,31 @@ impl Records {
     }
 
     /// 整个终端照哪一条：先是等人的，再是在干活的、出错的、做完的、闲着的；一样的取最近报的。
-    pub fn top(&self) -> Option<&Record> {
+    ///
+    /// `shown` 是窗口标题。OpenCode 的会话标签所有窗口共用一套，每个终端都报全部标签里在忙的会话，不只照
+    /// 标题上写着的这个，没报着的就是闲着；标题上没写是哪个（首页、还没起名）、又有会话报着的，说不准，是 None。
+    pub fn mine(&self, shown: Option<&str>) -> Option<Record> {
+        let top = self.top(|_| true)?;
+        let tag = |one: &Record| Program::by_bin(&one.app)?.term.title_tag;
+        let Some(tag) = self.0.iter().find_map(tag) else {
+            return Some(top.clone());
+        };
+        let own = match shown.unwrap_or_default().strip_prefix(tag) {
+            Some(name) => self.top(|one| !one.id.is_empty() && named(&one.title, name)),
+            None if self.0.iter().any(|one| !one.id.is_empty()) => return None,
+            None => None,
+        };
+        Some(own.cloned().unwrap_or_else(|| Record {
+            id: String::new(),
+            state: State::Idle,
+            kind: None,
+            msg: String::new(),
+            app: top.app.clone(),
+            title: String::new(),
+        }))
+    }
+
+    fn top(&self, which: impl Fn(&Record) -> bool) -> Option<&Record> {
         let rank = |one: &Record| match one.state {
             State::Blocked => 4,
             State::Working => 3,
@@ -202,7 +234,22 @@ impl Records {
             State::Done => 1,
             State::Idle => 0,
         };
-        self.0.iter().max_by_key(|one| rank(one))
+        let some = self.0.iter().filter(|one| which(one));
+        some.max_by_key(|one| rank(one))
+    }
+}
+
+/// 窗口标题上写的 `shown` 是不是 `title`：长的截短了，末尾是 `…`。
+fn named(title: &str, shown: &str) -> bool {
+    let plain = |text: &str| {
+        let line = crate::printable::line(text);
+        line.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let (title, shown) = (plain(title), plain(shown));
+    match shown.strip_suffix('…') {
+        // 截在一个字中间的，剩下半个是 U+FFFD
+        Some(start) => title.starts_with(start.trim_end_matches('\u{fffd}').trim_end()),
+        None => !shown.is_empty() && title == shown,
     }
 }
 
@@ -283,8 +330,9 @@ mod tests {
     #[test]
     fn 几条一起时照哪一条() {
         let mut all = Records::default();
-        assert_eq!(all.top(), None);
-        let state = |all: &Records| all.top().map(|one| (one.id.clone(), one.state));
+        assert_eq!(all.mine(None), None);
+        // 标题上写着什么，只有各窗口共用一套标签的程序才看
+        let state = |all: &Records| all.mine(Some("OC | a")).map(|one| (one.id, one.state));
         let steps = [
             ("state=working", Some(("", State::Working))),
             ("state=working:id=a", Some(("a", State::Working))),
@@ -318,5 +366,35 @@ mod tests {
         }
         assert_eq!(all.0.len(), MOST);
         assert_eq!(all.0[0].id, "w36");
+    }
+
+    #[test]
+    fn 各个标签里的会话都报的_只照窗口标题上写着的() {
+        let long = "很长的名字，超过四十个字的会截短，末尾写省略号；一二三四五六七八九十，还没有完";
+        let cut = format!("OC | {}…", long.chars().take(37).collect::<String>());
+        let mut all = Records::default();
+        for (id, title, state) in [
+            ("", "", "blocked:kind=permission"),
+            ("ses_a", "修  登录\t页", "blocked:kind=permission"),
+            ("ses_b", long, "working"),
+        ] {
+            let title = msg(&title.replace(['\t'], " "));
+            all.set(set(&format!(
+                "state={state}:id={id}:app=opencode:title={title}"
+            )));
+        }
+        let mine = |shown: &str| all.mine(Some(shown)).map(|one| (one.id, one.state));
+        let of = |id: &str, state| Some((id.to_string(), state));
+        assert_eq!(mine("OC | 修 登录 页"), of("ses_a", State::Blocked));
+        assert_eq!(mine(&cut), of("ses_b", State::Working));
+        // 没报着的闲着；首页、还没起名的说不准
+        assert_eq!(mine("OC | 修"), of("", State::Idle));
+        assert_eq!(mine("OC | 别的"), of("", State::Idle));
+        assert_eq!((mine("OpenCode"), all.mine(None)), (None, None));
+        // 哪个会话都没在忙：首页的也是闲着
+        all.clear("ses_a");
+        all.clear("ses_b");
+        all.set(set("state=idle:app=opencode"));
+        assert_eq!(all.mine(None).map(|one| one.state), Some(State::Idle));
     }
 }

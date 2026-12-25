@@ -192,11 +192,13 @@ fn 定时任务_继续对话开成终端_算这次运行的() {
     let all = noted(home);
     let args = (all.iter()).filter_map(|(_, what)| what["args"].as_array());
     let args: Vec<_> = args.collect();
-    // 第一句话写在命令里还是起来后粘贴，看 shell
+    // 第一句话写在命令里（前面空一格，免得当成选项）还是起来后粘贴，看 shell
     let own = ["--model", "small", "--mode", "plan"];
     assert_eq!(json!(args[0][..4]), json!(own), "{all:?}");
     assert!(
-        all.iter().any(|(_, what)| what["text"] == "你好"),
+        (all.iter()).any(|(_, what)| what["text"]
+            .as_str()
+            .is_some_and(|text| text.trim() == "你好")),
         "{all:?}"
     );
     let again = [&own[..], &["--conversation", CONVERSATION]].concat();

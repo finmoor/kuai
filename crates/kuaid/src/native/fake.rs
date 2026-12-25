@@ -6,7 +6,8 @@
 //! （默认 1500）再回一句；话里有 `ask` 的先弹确认框，有 `slow` 的干 8 秒，有 `touch <路径>` 的记一次改那个
 //! 文件。写成几行（或用 ` // ` 隔开）`run: <命令>`、`edit: <路径>` 的依次要批准，批了哪些、拒绝了哪些
 //! 写在配置目录的 `acts.log`（并不真的做）；`full` 一行是额度用完了。问它额度的，照配置目录的
-//! `usage.json` 回。配置目录里有 `garble` 的，输入框里画的比打的少头一个字。
+//! `usage.json` 回。配置目录里有 `garble` 的，输入框里画的比打的少头一个字；有 `snow` 的，还没说过话时框上面
+//! 一直下雪（节日的开场动画）。
 //! Ctrl+U 清一行，Esc 打断，Shift+Tab 换模式，干活时交的排着。`/export` 开一个菜单，`/model`、`/effort`
 //! 开选项面板（按 s 只管这一个会话；答过话以后换模型先再问一句）。`/blur` 换成一屏谁也认不出的界面，按
 //! 回车复原。`--session-id <会话号>` 是给它定好的号，`--resume <会话号>` 接着这个目录里的那份记录写（没有的
@@ -444,6 +445,8 @@ struct Fake {
     drawn: Option<(u16, u16, String)>,
     /// 命令行上 `--` 后面带的第一句话：画出界面以后开始干
     first: Option<String>,
+    /// 雪下到第几下了
+    flakes: usize,
 }
 
 fn uuid(seed: u64) -> String {
@@ -568,7 +571,13 @@ impl Fake {
             work: Duration::from_millis(work),
             drawn: None,
             first,
+            flakes: 0,
         }
+    }
+
+    /// 开场的雪还在下：说过话就停了。
+    fn snows(&self) -> bool {
+        self.log.is_empty() && self.dir.join("snow").exists()
     }
 
     /// 登记这个进程现在的会话号、在不在干活。
@@ -1005,6 +1014,13 @@ impl Fake {
             format!("  ▘▘ ▝▝    {}", self.cwd),
             String::new(),
         ];
+        if self.snows() {
+            let flake = |row: usize, col: usize| (col * 7 + row * 3) % 23 == self.flakes % 23;
+            lines.extend((0..4).map(|row| -> String {
+                let row = |col| if flake(row, col) { '*' } else { ' ' };
+                (0..cols.min(60) as usize).map(row).collect()
+            }));
+        }
         lines.extend(
             self.log
                 .iter()
@@ -1410,7 +1426,8 @@ pub fn run() {
         fake.start(text);
     }
     loop {
-        match typed.recv_timeout(Duration::from_millis(200)) {
+        let tick = Duration::from_millis(if fake.snows() { 80 } else { 200 });
+        match typed.recv_timeout(tick) {
             Ok(bytes) => {
                 if !fake.typed(&bytes) {
                     break;
@@ -1422,6 +1439,7 @@ pub fn run() {
         if (fake.working.as_ref()).is_some_and(|(_, _, until)| Instant::now() >= *until) {
             fake.finish(false);
         }
+        fake.flakes = (fake.flakes + 1) * usize::from(fake.snows());
         fake.register();
         fake.draw();
     }

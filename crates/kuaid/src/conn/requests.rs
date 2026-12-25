@@ -931,9 +931,10 @@ pub(super) fn term_open_slow(
             .start
             .as_ref()
             .map_or("", |start| start.name.as_str());
+        let (native, shell) = (&shared.native, &params.shell);
         match (!prep.is_empty(), params.launch) {
-            (true, first) => crate::tasks::type_prep(session, prep, first, name, &params.shell),
-            (false, Some(first)) => crate::tasks::type_first(session, first, name, &params.shell),
+            (true, first) => crate::tasks::type_prep(native, session, prep, first, name, shell),
+            (false, Some(first)) => crate::tasks::type_first(native, session, first, name, shell),
             (false, None) => {}
         }
     }
