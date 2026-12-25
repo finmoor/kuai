@@ -2006,12 +2006,11 @@ mod tests {
             offers: serde_json::from_value(all).unwrap(),
             ..plugin("wsl-reach", "", &[], State::Enabled)
         };
-        let wsl = |kind: &str| json!({ "id": "x", "name": "WSL 发行版", "kind": kind });
-        let own = offers(json!([wsl("reach"), wsl("hosts")]));
+        let one = |name: &str, kind: &str| json!({ "plugin": "p", "id": "x", "name": name, "kind": kind });
+        let wsl = |kind: &str| one("WSL 发行版", kind);
+        let own = offers(json!([wsl("hosts"), wsl("reach")]));
         assert_eq!(own.shown(), ("接入方式".into(), "WSL 发行版".into()));
-        let more = offers(
-            json!([wsl("reach"), wsl("hosts"), { "id": "y", "name": "容器", "kind": "hosts" }]),
-        );
+        let more = offers(json!([wsl("hosts"), one("容器", "hosts"), wsl("reach")]));
         assert_eq!(more.shown().1, "WSL 发行版、容器");
     }
 
