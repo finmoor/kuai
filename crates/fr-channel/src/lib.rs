@@ -248,9 +248,8 @@ impl Stream for CopyStream {
     }
 }
 
-/// 一条端口转发：SSH 页监听在这台电脑上的转发在主机上的那一段（[`Connection::ssh_forward_open`]），
-/// 或者主机上的端口转到 kuaid 那台电脑上（[`Connection::host_forward`]）。开起来了来 kuaid 那边监听的
-/// 端口，之后一直开着；出了错以一个错误结束，那边的 ssh 自己退出了就到头。丢弃就是停下。
+/// 主机上的端口转到 kuaid 那台电脑上（[`Connection::host_forward`]）。开起来了来 kuaid 那边监听的端口，之后
+/// 一直开着；出了错以一个错误结束，那边的 ssh 自己退出了就到头。丢弃就是停下。
 pub struct ForwardStream {
     rx: mpsc::UnboundedReceiver<Result<u16>>,
     _cancel: Box<dyn Send>,
@@ -264,9 +263,9 @@ impl Stream for ForwardStream {
     }
 }
 
-/// 隔几秒一份的占用：主机信息（[`Connection::system_watch`]、[`Connection::system_hosts`]）、SSH 主机的负载
-/// （[`Connection::ssh_load`]）。连不上以一个错误结束，量不了的以 [`Unsupported`] 结束，那边的 ssh 自己退出了
-/// 就到头。丢弃就是停下。
+/// 隔一阵一份的：主机信息（[`Connection::system_watch`]、[`Connection::system_hosts`]）、SSH 主机的负载
+/// （[`Connection::ssh_load`]）、监听在这台电脑上的转发（[`Connection::ssh_forward_open`]）。连不上以一个错误结束，
+/// 量不了的以 [`Unsupported`] 结束，那边的 ssh 自己退出了就到头。丢弃就是停下。
 pub struct Samples<T> {
     rx: mpsc::UnboundedReceiver<Result<serde_json::Value>>,
     _cancel: Box<dyn Send>,

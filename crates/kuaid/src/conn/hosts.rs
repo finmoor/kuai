@@ -1,5 +1,6 @@
 //! 主机和 ssh：接通、测试、转发主机，ssh 会话，导入书签、主机密码，ssh 的转发、密钥、配对和 sftp。
 
+use fr_core::protocol::ForwardNow;
 use fr_core::secrets::SecretRef;
 use fr_plugin::proto::ReachCommand;
 
@@ -642,16 +643,16 @@ pub(super) fn ssh_forward_request(
             // 取消（`cancel`、客户端断开）时结束它
             let abort = Arc::new(Abort::default());
             (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
-            let mut up = |port: u16| {
-                let opened = Response {
+            let mut tell = |now: ForwardNow| {
+                let now = Response {
                     id,
                     chunk: true,
-                    result: Some(json!({ "port": port })),
+                    result: Some(json!(now)),
                     ..Default::default()
                 };
-                conn.send(&opened, &[]);
+                conn.send(&now, &[]);
             };
-            let ended = crate::sshx::forward::open(&dial, &forward, &abort, &mut up);
+            let ended = crate::sshx::forward::open(&dial, &forward, &abort, &mut tell);
             conn.running.locked().remove(&id);
             ended.map(|()| json!({}))
         }

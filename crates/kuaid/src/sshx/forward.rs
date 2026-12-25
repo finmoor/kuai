@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::exec::{Killer, Tree};
 use fr_core::i18n::tr;
-use fr_core::protocol::{ApiError, ErrorCode, ForwardState};
+use fr_core::protocol::{ApiError, ErrorCode, ForwardNow, ForwardState};
 use fr_core::store::{Forward, ForwardKind};
 use fr_core::{ssh, tf};
 
@@ -257,19 +257,28 @@ impl Slot {
         let mut state = self.state.locked();
         (state.on, state.reason) = (on, reason);
     }
-
-    /// 等 `wait` 这么久，中间被叫停就不等了。返回没被叫停。
-    fn pause(&self, wait: Duration) -> bool {
-        let until = Instant::now() + wait;
-        while Instant::now() < until && !self.stopped() {
-            std::thread::sleep(POLL);
-        }
-        !self.stopped()
-    }
 }
 
-/// 一直开着一条转发，直到被叫停或者没法再试。`quiet`：头一次也不问人（常驻进程启动时、改了设置）。
-fn keep(dial: &Dial, forward: &Forward, mut quiet: bool, slot: &Slot) {
+/// 等 `wait` 这么久，中间被叫停就不等了。返回没被叫停。
+fn pause(wait: Duration, stopped: &dyn Fn() -> bool) -> bool {
+    let until = Instant::now() + wait;
+    while Instant::now() < until && !stopped() {
+        std::thread::sleep(POLL);
+    }
+    !stopped()
+}
+
+/// 一直开着一条转发，断了重连，直到被叫停（None）或者没法再试（原因，是哪一种）。`quiet`：头一次也不问人（常驻进程
+/// 启动时、改了设置）。`running`：在跑的 ssh 和它的日志，结束了是 None；`told`：开起来了是 None，断了、正要重连的是
+/// 原因。
+fn hold(
+    dial: &Dial,
+    forward: &Forward,
+    mut quiet: bool,
+    running: &dyn Fn(Option<(Killer, &Path)>),
+    stopped: &dyn Fn() -> bool,
+    told: &mut dyn FnMut(Option<String>),
+) -> Option<(String, Why)> {
     let mut wait = RETRY.0;
     let mut opened = false;
     loop {
@@ -278,37 +287,31 @@ fn keep(dial: &Dial, forward: &Forward, mut quiet: bool, slot: &Slot) {
             dial,
             forward,
             (forward.port, quiet),
-            &|killer, log| {
-                let mut state = slot.state.locked();
-                (state.killer, state.log) = (Some(killer), log.to_path_buf());
-            },
-            &|| slot.stopped(),
+            &|killer, log| running(Some((killer, log))),
+            stopped,
             &mut || {
                 was_up = true;
-                slot.set(true, None);
+                told(None);
             },
         );
-        slot.state.locked().killer = None;
+        running(None);
         opened |= was_up;
         let (reason, why) = match end {
-            End::Stopped => return,
+            End::Stopped => return None,
             // 有人看着点开的、再试也没用的：不重试
             End::Failed(reason, why) if !quiet || matches!(why, Why::Taken | Why::Final) => {
-                slot.set(false, Some(reason));
-                let mut state = slot.state.locked();
-                (state.gave_up, state.taken) = (true, why == Why::Taken);
-                return;
+                return Some((reason, why));
             }
             End::Failed(reason, why) => (reason, why),
             End::Dropped(reason) => (reason, Why::Away),
         };
-        slot.set(false, Some(reason));
+        told(Some(reason));
         // 开起来过：下一次从头等起
         if was_up {
             wait = RETRY.0;
         }
-        if !slot.pause(wait) {
-            return;
+        if !pause(wait, stopped) {
+            return None;
         }
         let most = match why == Why::Held && !opened {
             true => HELD,
@@ -316,6 +319,26 @@ fn keep(dial: &Dial, forward: &Forward, mut quiet: bool, slot: &Slot) {
         };
         wait = (wait * 2).min(most);
         quiet = true;
+    }
+}
+
+/// 照 `slot` 一直开着（[`hold`]），怎么样了记在里面。
+fn keep(dial: &Dial, forward: &Forward, quiet: bool, slot: &Slot) {
+    let running = |now: Option<(Killer, &Path)>| {
+        let mut state = slot.state.locked();
+        match now {
+            Some((killer, log)) => {
+                (state.killer, state.log) = (Some(killer), log.to_path_buf());
+            }
+            None => state.killer = None,
+        }
+    };
+    let mut told = |lost: Option<String>| slot.set(lost.is_none(), lost);
+    let stopped = || slot.stopped();
+    if let Some((reason, why)) = hold(dial, forward, quiet, &running, &stopped, &mut told) {
+        slot.set(false, Some(reason));
+        let mut state = slot.state.locked();
+        (state.gave_up, state.taken) = (true, why == Why::Taken);
     }
 }
 
@@ -474,30 +497,47 @@ pub fn free_port() -> Result<u16> {
     Ok(port.port())
 }
 
-/// 监听在客户端的转发在这台的那一段：起在一个空闲端口上，开起来了用 `up` 报端口，然后等到 ssh 结束，
-/// 或者 `abort` 叫停。
-pub fn open(dial: &Dial, forward: &Forward, abort: &Abort, up: &mut dyn FnMut(u16)) -> Result<()> {
+/// 监听在客户端的转发在这台的那一段：起在一个空闲端口上，开起来了、断了、又连上了用 `tell` 报，直到 `abort` 叫停，
+/// 或者没法再试。
+pub fn open(
+    dial: &Dial,
+    forward: &Forward,
+    abort: &Abort,
+    tell: &mut dyn FnMut(ForwardNow),
+) -> Result<()> {
     if forward.kind == ForwardKind::Remote {
         bail!(tr("无法通过客户端设置远程转发"));
     }
-    for left in (0..PORTS).rev() {
+    let running = |now: Option<(Killer, &Path)>| {
+        if let Some((killer, _)) = now {
+            abort.hold(killer);
+        }
+    };
+    let stopped = || abort.fired();
+    let (mut opened, mut left) = (false, PORTS);
+    loop {
         let port = free_port()?;
-        let end = attempt(
-            dial,
-            forward,
-            (port, false),
-            &|killer, _| abort.hold(killer),
-            &|| abort.fired(),
-            &mut || up(port),
-        );
-        match end {
-            End::Stopped => break,
-            // 挑好以后、ssh 听上以前被别的程序占走了：换一个
-            End::Failed(_, Why::Taken) if left > 0 => {}
-            End::Failed(reason, _) | End::Dropped(reason) => bail!("{reason}"),
+        let forward = Forward {
+            port,
+            ..forward.clone()
+        };
+        let quiet = opened;
+        let mut told = |lost: Option<String>| {
+            (opened, left) = (true, PORTS);
+            tell(match lost {
+                None => ForwardNow::Port(port),
+                Some(reason) => ForwardNow::Lost(reason),
+            });
+        };
+        let ended = hold(dial, &forward, quiet, &running, &stopped, &mut told);
+        left -= 1;
+        match ended {
+            None => return Ok(()),
+            // 挑好以后、ssh 听上以前，或者断开的时候，被别的程序占走了：换一个
+            Some((_, Why::Taken)) if left > 0 => {}
+            Some((reason, _)) => bail!("{reason}"),
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fr_channel::Connection;
-use fr_core::protocol::{ForwardState, HostForward};
+use fr_core::protocol::{ForwardNow, ForwardState, HostForward};
 use fr_core::store::{Forward, ForwardKind, forward_target};
 use futures::StreamExt as _;
 use gpui_kit::component::Disableable as _;
@@ -32,6 +32,14 @@ const POLL: Duration = Duration::from_millis(1500);
 /// 重开监听在本机的一条时，等上一次的端口放开：隔多久试一次、试几次
 const REOPEN_WAIT: Duration = Duration::from_millis(500);
 const REOPEN_TRIES: u32 = 10;
+/// 监听在本机的一条，本机到主机的那一段断了：隔多久重连，一次比一次长。都没连上就等主机重新连接
+const RETRY: [Duration; 5] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+    Duration::from_secs(30),
+];
 
 /// 端口转发页的状态。
 #[derive(Default)]
@@ -70,7 +78,19 @@ struct Draft {
 enum NearState {
     Connecting,
     On,
+    /// 断了，正在重连
+    Lost(SharedString),
     Failed(SharedString),
+}
+
+/// 开着的一条不再是刚才那样了。
+enum Turn {
+    /// 到目标的那一段换了端口
+    Moved(u16),
+    /// 本机到主机的那一段断了
+    Near(String),
+    /// 到目标的那一段没法再连
+    Over(String),
 }
 
 /// 监听在本机的一条：丢掉就停（两段的流跟着丢弃，各自的 ssh 结束）。
@@ -247,7 +267,7 @@ impl SshPage {
                 None => Light::Off,
                 Some(NearState::Connecting) => Light::Connecting,
                 Some(NearState::On) => Light::On,
-                Some(NearState::Failed(why)) => Light::Failed(why.clone()),
+                Some(NearState::Lost(why) | NearState::Failed(why)) => Light::Failed(why.clone()),
             };
         }
         match forwards.setting.get(&forward.id) {
@@ -405,54 +425,98 @@ impl SshPage {
         });
         let task = cx.spawn_in(window, async move |this, cx| {
             let ended = async {
+                let gone = || tr("连接已断开").to_string();
                 // 本机的端口被占了就不用连了；重开的，上一次的可能正在放开
-                let mut tries = if again.is_some() { REOPEN_TRIES } else { 0 };
-                while TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
-                    if tries == 0 {
-                        return Err(tf!("端口 {port} 已被占用", port = port));
+                let free = async |mut tries: u32, cx: &mut AsyncWindowContext| {
+                    while TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
+                        if tries == 0 {
+                            return Err(tf!("端口 {port} 已被占用", port = port));
+                        }
+                        tries -= 1;
+                        cx.background_executor().timer(REOPEN_WAIT).await;
                     }
-                    tries -= 1;
-                    cx.background_executor().timer(REOPEN_WAIT).await;
-                }
+                    Ok(())
+                };
+                free(if again.is_some() { REOPEN_TRIES } else { 0 }, cx).await?;
                 let conn = connecting.await.map_err(|err| err.to_string())?;
                 let mut far = conn.ssh_forward_open(&id, BTreeMap::new());
                 let far_port = match far.next().await {
-                    Some(Ok(port)) => port,
+                    Some(Ok(ForwardNow::Port(port))) => port,
+                    Some(Ok(ForwardNow::Lost(why))) => return Err(why),
                     Some(Err(err)) => return Err(err.to_string()),
-                    None => return Err(tr("连接已断开").to_string()),
+                    None => return Err(gone()),
                 };
                 // 本机的那一段：点名要这个端口，用不了就算没成
                 let local = local.await.map_err(|err| err.to_string())?;
                 synced.await;
-                let ask = HostForward {
+                let mut ask = HostForward {
                     host: home,
                     port: far_port,
                     listen: Some(port),
                     strict: true,
-                    ..HostForward::default()
+                    // 那一段只听 127.0.0.1
+                    ipv4: true,
                 };
-                let mut near = local.host_forward(&ask, Some(&name), &jumps);
-                match near.next().await {
-                    Some(Ok(_)) => {}
-                    Some(Err(err)) => return Err(format!("{err:#}")),
-                    None => return Err(tr("连接已断开").to_string()),
-                }
-                this.update(cx, |this, cx| {
-                    if let Some(near) = this.forwards.near.get_mut(&id) {
-                        (near.state, near.on) = (NearState::On, Some(conn.clone()));
+                let tell = |state: NearState, cx: &mut AsyncWindowContext| {
+                    this.update(cx, |this, cx| {
+                        if let Some(near) = this.forwards.near.get_mut(&id) {
+                            if matches!(state, NearState::On) {
+                                near.on = Some(conn.clone());
+                            }
+                            near.state = state;
+                        }
+                        cx.notify();
+                    })
+                    .map_err(|err| err.to_string())
+                };
+                // 本机到主机的那一段连着没成的次数；开成过没有
+                let (mut tries, mut opened) = (0, false);
+                loop {
+                    let mut near = local.host_forward(&ask, Some(&name), &jumps);
+                    let turn = match near.next().await {
+                        Some(Ok(_)) => {
+                            (tries, opened) = (0, true);
+                            tell(NearState::On, cx)?;
+                            // 一直开着：到目标的那一段断了，那台主机自己重连
+                            loop {
+                                futures::select_biased! {
+                                    item = far.next().fuse() => match item {
+                                        Some(Ok(ForwardNow::Port(port))) if port == ask.port => {
+                                            tell(NearState::On, cx)?;
+                                        }
+                                        Some(Ok(ForwardNow::Port(port))) => break Turn::Moved(port),
+                                        Some(Ok(ForwardNow::Lost(why))) => {
+                                            tell(NearState::Lost(why.into()), cx)?;
+                                        }
+                                        Some(Err(err)) => break Turn::Over(err.to_string()),
+                                        None => break Turn::Over(gone()),
+                                    },
+                                    item = near.next().fuse() => match item {
+                                        Some(Err(err)) => break Turn::Near(format!("{err:#}")),
+                                        _ => break Turn::Near(gone()),
+                                    },
+                                }
+                            }
+                        }
+                        Some(Err(err)) => Turn::Near(format!("{err:#}")),
+                        None => Turn::Near(gone()),
+                    };
+                    drop(near);
+                    match turn {
+                        Turn::Moved(port) => ask.port = port,
+                        Turn::Over(why) => return Err::<(), String>(why),
+                        // 主机停用了、改了设置的，由本机的 kuaid 停掉，这一条跟着去掉（[`SshPage::check_near`]）
+                        Turn::Near(why) => {
+                            let Some(wait) = RETRY.get(tries).filter(|_| opened) else {
+                                return Err(why);
+                            };
+                            tries += 1;
+                            tell(NearState::Lost(why.into()), cx)?;
+                            cx.background_executor().timer(*wait).await;
+                        }
                     }
-                    cx.notify();
-                })
-                .map_err(|err| err.to_string())?;
-                // 一直开着：哪一段断了都算断了（主机停用、改了设置时本机的那一段由本机的 kuaid 停掉）
-                let ended = futures::select_biased! {
-                    item = far.next().fuse() => item,
-                    item = near.next().fuse() => item,
-                };
-                Err::<(), String>(match ended {
-                    Some(Err(err)) => err.to_string(),
-                    _ => tr("连接已断开").to_string(),
-                })
+                    free(REOPEN_TRIES, cx).await?;
+                }
             }
             .await;
             if let Err(why) = ended {

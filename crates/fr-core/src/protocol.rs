@@ -1900,6 +1900,16 @@ pub struct ForwardAsk {
     pub secrets: std::collections::BTreeMap<String, String>,
 }
 
+/// `ssh.forward.open` 陆续回的：那一段怎么样了。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForwardNow {
+    /// 开起来了，监听这个端口；断了又连上的也报，那个端口被占走了就换一个
+    Port(u16),
+    /// 断了的原因：正在重连
+    Lost(String),
+}
+
 /// 一条开着的端口转发现在怎么样（`ssh.forward.states`）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForwardState {

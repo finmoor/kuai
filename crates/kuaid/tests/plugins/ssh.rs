@@ -84,9 +84,23 @@ fn 自己挑的端口被占走_换一个再试() {
     std::fs::write(&fails, [taken; 2].join("\n\n")).unwrap();
     let ask = json!({ "id": id }).to_string();
     let opened = Opened::new(&home, &["api", "ssh.forward.open", &ask]);
-    let near = opened.next()["port"].as_u64().unwrap() as u16;
-    let listening = || TcpStream::connect(("127.0.0.1", near)).is_ok();
-    assert!(!fails.exists() && listening());
+    let mut near = opened.next()["port"].as_u64().unwrap() as u16;
+    let connects = |port: u16| TcpStream::connect(("127.0.0.1", port)).is_ok();
+    assert!(!fails.exists() && connects(near));
+    // 断了自己重连：还是那个端口，断开的时候被占走了就换一个
+    for said in ["", taken] {
+        if !said.is_empty() {
+            std::fs::write(&fails, said).unwrap();
+        }
+        std::fs::write(ssh.with_extension("drop"), "").unwrap();
+        let lost = opened.next();
+        assert!(lost["lost"].is_string(), "{lost}");
+        let now = opened.next()["port"].as_u64().unwrap() as u16;
+        assert_eq!(now == near, said.is_empty());
+        assert!(!fails.exists() && connects(now));
+        near = now;
+    }
+    let listening = || connects(near);
     // 问的人走了就停
     std::mem::drop(opened);
     home.wait("停了", || (!listening()).then_some(()));
