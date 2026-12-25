@@ -418,9 +418,33 @@ pub struct Board {
     pub kinds: Vec<Kind>,
     /// 指定过的，和各仓库的远程里用到的
     pub sites: Vec<Site>,
+    /// 答的时候主机上几点，毫秒（同 [`Requests::now`]）
+    #[serde(default)]
+    pub now: u64,
+}
+
+/// 主机的时刻 `at` 换成本机的钟：那时主机上是 `host`，本机是 `now`。主机没说现在几点（0）的照原样。
+pub fn here(at: u64, host: u64, now: u64) -> u64 {
+    match (at, host) {
+        (0, _) | (_, 0) => at,
+        _ => (at + now).saturating_sub(host),
+    }
 }
 
 impl Board {
+    /// 限流到什么时候，换成本机的钟：现在是 `now`。
+    pub fn here(mut self, now: u64) -> Board {
+        for trouble in self
+            .sites
+            .iter_mut()
+            .filter_map(|site| site.trouble.as_mut())
+        {
+            trouble.retry = here(trouble.retry, self.now, now);
+        }
+        self.now = now;
+        self
+    }
+
     pub fn kind(&self, key: &str) -> Option<&Kind> {
         self.kinds.iter().find(|kind| kind.key == key)
     }

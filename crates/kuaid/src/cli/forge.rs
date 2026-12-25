@@ -238,7 +238,7 @@ fn plain(got: &impl serde::Serialize) -> serde_json::Value {
 
 /// 时刻写成 RFC 3339。
 fn board_json(board: &Board) -> serde_json::Value {
-    let mut all = json!(board);
+    let mut all = plain(board);
     let millis = ["sites[].checked", "sites[].trouble.retry"];
     out::times(&mut all, &[], &millis);
     all
