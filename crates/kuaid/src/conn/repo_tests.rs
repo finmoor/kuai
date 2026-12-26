@@ -130,6 +130,26 @@ fn 仓库的其余读_diff_详情_追溯_文件() {
     );
     let cut = diff(result);
     assert!(cut.truncated && cut.files.iter().all(|f| f.omitted) && patch.is_empty());
+    // 没读完的也都列出来，增删的行数照样有；给得下的照给
+    let (result, patch) = call(
+        "repo.diff",
+        json!({ "repo": path, "to": { "commit": first } }),
+    );
+    let all = diff(result);
+    let counts = |diff: &fr_core::repo::DiffResult| {
+        let row = |f: &fr_core::diff::File| (f.path.clone(), f.status, f.added, f.removed);
+        diff.files.iter().map(row).collect::<Vec<_>>()
+    };
+    assert_eq!(counts(&cut), counts(&all));
+    let max = all.files[0].len + 5;
+    let (result, part) = call(
+        "repo.diff",
+        json!({ "repo": path, "to": { "commit": first }, "max_bytes": max }),
+    );
+    let some = diff(result);
+    assert_eq!(counts(&some), counts(&all));
+    assert!(some.truncated && !some.files[0].omitted && some.files[1].omitted);
+    assert_eq!(part, patch[..all.files[0].len as usize]);
 
     // 改动清单：已暂存的，带增删行数
     let files = call("repo.diff.files", json!({ "repo": path, "to": "index" })).0;
