@@ -1863,6 +1863,7 @@ mod tests {
             mode: String::new(),
             cwd: None,
             used: serde_json::from_str(r#"{"dirs":{"CLAUDE_CONFIG_DIR":"~/.claude-b"}}"#).unwrap(),
+            linked: false,
             reason: fr_core::protocol::SleepReason::Restart,
             freed: None,
             at: 1,

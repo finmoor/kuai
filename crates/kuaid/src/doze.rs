@@ -508,6 +508,7 @@ fn plan_for(
         mode: mode.unwrap_or_default().to_string(),
         cwd: dir,
         used,
+        linked: shared.native.term_resume(id.0).is_some(),
         reason,
         freed,
         at: unix_now(),
@@ -825,8 +826,11 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Came {
             }
         },
         None => {
-            let launch = crate::hooks::adjust(&crate::proxy::adjust(&launch), dir);
-            launch.typed_line(shell)
+            let launch = match plan.linked {
+                true => launch,
+                false => crate::proxy::adjust(&launch),
+            };
+            crate::hooks::adjust(&launch, dir).typed_line(shell)
         }
     };
     // 配置目录开终端时设进去了（见 `Registry::wake_begin`）
@@ -954,6 +958,7 @@ mod tests {
             mode: "auto".into(),
             cwd: None,
             used: None,
+            linked: false,
             reason: fr_core::protocol::SleepReason::Idle,
             freed: None,
             at: 0,

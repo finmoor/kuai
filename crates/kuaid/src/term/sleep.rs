@@ -66,6 +66,10 @@ pub struct Plan {
     /// AI 程序用着哪几个目录（哪个账号）：归档、「继续」照它（`command` 里已经带上了）；查不到是 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<Used>,
+    /// 当时连着对话：对话在共用的后台服务里的（OpenCode），恢复时不能让它自己另起一个（见 `crate::proxy::adjust`），
+    /// 不然对话页接不回去
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linked: bool,
     pub reason: SleepReason,
     /// 结束程序时释放的内存（字节）
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -927,6 +931,7 @@ mod tests {
             mode: String::new(),
             cwd: None,
             used: None,
+            linked: false,
             reason: SleepReason::Idle,
             freed: Some(512 << 20),
             at: now_secs(),
@@ -1523,6 +1528,7 @@ mod tests {
             mode: String::new(),
             cwd: None,
             used: None,
+            linked: false,
             reason: SleepReason::Idle,
             freed: None,
             at: now_secs(),
@@ -1548,6 +1554,7 @@ mod tests {
             mode: String::new(),
             cwd: None,
             used: None,
+            linked: false,
             reason: SleepReason::Idle,
             freed: None,
             at: now_secs(),

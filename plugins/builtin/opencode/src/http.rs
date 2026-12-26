@@ -9,6 +9,34 @@ use serde_json::Value;
 /// 连上最多等多久（服务没在听时快点知道）
 const CONNECT_WAIT: Duration = Duration::from_secs(2);
 
+/// 没问成。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failed {
+    /// 没连上：请求没有发出去
+    Away(String),
+    /// 发出去了，没等到回答（太慢、连接断了）：服务可能已经照做了
+    Lost(String),
+    /// 服务回的错：状态码、它的说法
+    Said(u16, String),
+}
+
+/// 地址后面写明在哪个目录里问：照那里的配置回。`dir` 空着是服务自己的默认目录。
+pub fn at_dir(path: &str, dir: &str) -> String {
+    if dir.is_empty() {
+        return path.to_string();
+    }
+    let mut out = format!("{path}?location[directory]=");
+    for byte in dir.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 #[derive(Clone)]
 pub struct Http {
     pub port: u16,
@@ -31,19 +59,19 @@ impl Http {
         (status < 400).then_some(bytes)
     }
 
-    /// 发一个请求，读回 JSON（空的回答是 `null`）。状态码 400 以上时报错：状态码和回答里的说法。
+    /// 发一个请求，读回 JSON（空的回答是 `null`）。状态码 400 以上的是 [`Failed::Said`]。
     pub fn call(
         &self,
         method: &str,
         path: &str,
         body: Option<&Value>,
         wait: Duration,
-    ) -> Result<Value, (u16, String)> {
-        let (status, bytes) =
-            (self.ask(method, path, body, wait)).map_err(|err| (0, err.to_string()))?;
+    ) -> Result<Value, Failed> {
+        let (status, bytes) = self.ask(method, path, body, wait)?;
         let value: Value = match bytes.iter().all(u8::is_ascii_whitespace) {
             true => Value::Null,
-            false => serde_json::from_slice(&bytes).map_err(|err| (status, err.to_string()))?,
+            false => serde_json::from_slice(&bytes)
+                .map_err(|err| Failed::Said(status, err.to_string()))?,
         };
         if status >= 400 {
             let message = (value["message"].as_str())
@@ -51,7 +79,7 @@ impl Http {
                 .or_else(|| value["data"]["message"].as_str())
                 .map(str::to_string)
                 .unwrap_or_else(|| value.to_string());
-            return Err((status, message));
+            return Err(Failed::Said(status, message));
         }
         Ok(value)
     }
@@ -63,9 +91,22 @@ impl Http {
         path: &str,
         body: Option<&Value>,
         wait: Duration,
-    ) -> std::io::Result<(u16, Vec<u8>)> {
+    ) -> Result<(u16, Vec<u8>), Failed> {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
-        let mut stream = TcpStream::connect_timeout(&addr, CONNECT_WAIT)?;
+        let stream = TcpStream::connect_timeout(&addr, CONNECT_WAIT)
+            .map_err(|err| Failed::Away(err.to_string()))?;
+        // 连上以后出的错，说不准服务收到了没有
+        (self.over(stream, method, path, body, wait)).map_err(|err| Failed::Lost(err.to_string()))
+    }
+
+    fn over(
+        &self,
+        mut stream: TcpStream,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        wait: Duration,
+    ) -> std::io::Result<(u16, Vec<u8>)> {
         stream.set_read_timeout(Some(wait))?;
         let body = match body {
             Some(body) => serde_json::to_vec(body).unwrap_or_default(),
