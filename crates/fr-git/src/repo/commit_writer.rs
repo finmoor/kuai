@@ -375,7 +375,7 @@ impl RepoView {
     /// 说明框下面那一行：写到哪了、没写成的原因，后面跟着能做的。
     pub(super) fn render_writing(&self, line: &WritingLine, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
-        let (muted, danger, link) = (theme.muted_foreground, theme.danger, theme.link);
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
         let act = line.act;
         h_flex()
             .flex_1()
@@ -390,15 +390,9 @@ impl RepoView {
             )
             .when(!line.button.is_empty(), |row| {
                 row.child(
-                    div()
-                        .id("commit-writing-act")
+                    ui::link_text("commit-writing-act", line.button.clone(), cx)
                         .test_support()
-                        .flex_none()
-                        .cursor_pointer()
                         .whitespace_nowrap()
-                        .text_color(link)
-                        .hover(|s| s.underline())
-                        .child(line.button.clone())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.writing_act(act, window, cx)
                         })),

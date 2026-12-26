@@ -108,12 +108,7 @@ impl TermOverview {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (panel, border, muted, accent) = (
-            theme.sidebar,
-            theme.sidebar_border,
-            theme.muted_foreground,
-            theme.primary,
-        );
+        let (panel, border, muted) = (theme.sidebar, theme.sidebar_border, theme.muted_foreground);
         // 重开 Kuai、重连以后离开期间有新输出的：顶上一条，可以全部标为已看
         let away = self.board.read(cx).away_count(&self.host);
         let away = (away > 0).then(|| {
@@ -125,9 +120,9 @@ impl TermOverview {
                 .py(px(6.))
                 .gap(px(6.))
                 .rounded(px(ROW_RADIUS))
-                .bg(accent.opacity(0.12))
+                .bg(cx.theme().list_hover)
                 .text_size(ui::text_px(12.))
-                .child(Icon::new(IconName::Bell).size(px(13.)).text_color(accent))
+                .child(Icon::new(IconName::Bell).size(px(13.)).text_color(muted))
                 .child(
                     div()
                         .flex_1()
@@ -135,18 +130,13 @@ impl TermOverview {
                         .child(tf!("离开期间 {n} 个终端有新输出", n = away.to_string())),
                 )
                 .child(
-                    div()
-                        .id("hub-clear-away")
-                        .flex_none()
-                        .text_color(accent)
-                        .cursor_pointer()
-                        .hover(|s| s.underline())
-                        .child(tr("全部标为已看"))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    ui::link_text("hub-clear-away", tr("全部标为已看"), cx).on_click(cx.listener(
+                        |this, _, _, cx| {
                             let host = this.host.clone();
                             this.board
                                 .update(cx, |board, cx| board.clear_away(&host, cx));
-                        })),
+                        },
+                    )),
                 )
         });
         // 勾了要并排查看的：底下一条「已选 n 个」「并排查看」「取消」

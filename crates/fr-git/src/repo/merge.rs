@@ -1186,9 +1186,9 @@ impl RepoView {
             theme.list_hover,
             theme.muted,
         );
-        // 当前是蓝，传入是紫，共同祖先是灰
-        let ours_bg = hsla(212. / 360., 0.75, 0.55, 0.12);
-        let theirs_bg = hsla(275. / 360., 0.6, 0.6, 0.13);
+        // 当前是绿，传入是蓝，共同祖先是灰
+        let tones = ui::tones(cx);
+        let (ours_bg, theirs_bg) = (tones.add, tones.fresh.opacity(0.12));
         let base_bg = panel.opacity(0.6);
         let Some(view) = &self.merge else {
             return Vec::new();

@@ -428,7 +428,7 @@ impl TaskEditor {
     fn model_list(editor: &Entity<Self>, cx: &mut App) -> AnyElement {
         let this = editor.read(cx);
         let theme = cx.theme();
-        let (muted, primary, border) = (theme.muted_foreground, theme.primary, theme.border);
+        let (muted, border) = (theme.muted_foreground, theme.border);
         let tint = ui::pick_tint(cx);
         let current = this.model_text(cx);
         let host = this.app.read(cx).machine_name(&this.machine).to_string();
@@ -630,16 +630,11 @@ impl TaskEditor {
                         })
                         .when(reload && !refreshing, |row| {
                             row.child(
-                                div()
-                                    .id("task-models-reload")
-                                    .flex_none()
-                                    .text_color(primary)
-                                    .cursor_pointer()
-                                    .hover(|s| s.underline())
-                                    .child(tr("重新读取"))
-                                    .on_click(move |_, _, cx| {
+                                ui::link_text("task-models-reload", tr("重新读取"), cx).on_click(
+                                    move |_, _, cx| {
                                         refresh.update(cx, |this, cx| this.reload_models(cx));
-                                    }),
+                                    },
+                                ),
                             )
                         }),
                 )

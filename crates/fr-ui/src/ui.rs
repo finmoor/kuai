@@ -45,27 +45,42 @@ pub fn tones(cx: &App) -> crate::palette::Tones {
 pub struct PickTint {
     /// 悬停
     pub hover: Hsla,
-    /// 选中的：主色的淡底
+    /// 选中的
     pub picked: Hsla,
     /// 选中的又悬停
     pub picked_hover: Hsla,
-    /// 勾：写字用的主色
+    /// 勾
     pub mark: Hsla,
 }
 
-/// 弹层里几选一的选项行（模型、思考深度这些）的颜色：选中的铺主色的淡底，和悬停的灰底分得开。
+/// 弹层里几选一的选项行（模型、思考深度这些）的颜色。
 pub fn pick_tint(cx: &App) -> PickTint {
     let theme = cx.theme();
-    let (picked, picked_hover) = match theme.is_dark() {
-        true => (0.2, 0.26),
-        false => (0.1, 0.14),
-    };
     PickTint {
         hover: theme.list_hover,
-        picked: theme.primary.opacity(picked),
-        picked_hover: theme.primary.opacity(picked_hover),
-        mark: theme.link,
+        picked: theme.list_active,
+        picked_hover: theme.secondary_hover,
+        mark: theme.foreground,
     }
+}
+
+/// 文字链接：次要文字的颜色加一道淡的下划线，悬停变成正文色。
+pub fn link_text(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (fg, muted) = (theme.foreground, theme.muted_foreground);
+    div()
+        .id(id)
+        .flex_none()
+        .cursor_pointer()
+        .text_color(muted)
+        .underline()
+        .text_decoration_color(muted.opacity(0.45))
+        .hover(|s| s.text_color(fg))
+        .child(label.into())
 }
 
 /// 界面字号是默认的几倍：估算文字宽度时乘上。
@@ -507,10 +522,9 @@ pub fn filter_field(state: &Entity<gpui_kit::component::input::InputState>, cx: 
 /// 计数的小块：侧栏「本地修改」后面的数字、分组里有几项。
 pub fn count_pill(count: usize, strong: bool, cx: &App) -> Div {
     let theme = cx.theme();
-    let (bg, fg) = if strong {
-        (theme.primary, theme.primary_foreground)
-    } else {
-        (theme.muted, theme.muted_foreground)
+    let (bg, fg) = match strong {
+        true => (theme.list_active, theme.foreground),
+        false => (theme.muted, theme.muted_foreground),
     };
     div()
         .flex_none()
@@ -527,24 +541,15 @@ pub fn count_pill(count: usize, strong: bool, cx: &App) -> Div {
         .child(count.to_string())
 }
 
-/// 按名字生成的头像：一个带颜色的圆，里面是名字的首字。同一个名字颜色不变。
+/// 头像：一个圆，里面是名字的首字。
 pub fn avatar(name: &str, size: f32, cx: &App) -> Div {
     let theme = cx.theme();
-    let colors = [
-        theme.blue,
-        theme.green,
-        theme.magenta,
-        theme.cyan,
-        theme.yellow,
-        theme.red,
-    ];
-    let color = colors[name_slot(name, colors.len())];
     div()
         .flex_none()
         .size(px(size))
         .rounded_full()
-        .bg(color.opacity(0.22))
-        .text_color(color)
+        .bg(theme.list_active)
+        .text_color(theme.muted_foreground)
         .flex()
         .items_center()
         .justify_center()
@@ -554,13 +559,7 @@ pub fn avatar(name: &str, size: f32, cx: &App) -> Div {
         .child(initial(name))
 }
 
-/// 文件夹图标的颜色：文件页、本地修改、提交详情、比较的树和侧栏里分支的文件夹都用它，一眼分得出
-/// 哪一行是文件夹。
-pub fn folder_color(cx: &App) -> Hsla {
-    cx.theme().info.opacity(0.85)
-}
-
-pub use fr_core::chip::{HUES, REPO_HUES, hue_slots, initial, initials, name_slot};
+pub use fr_core::chip::{HUES, hue_slots, initial, initials, name_slot};
 
 /// 第 `slot` 种工作区颜色（哪个工作区是第几种见 `AppState::workspace_hues`）。从当前主题的标志色
 /// 取，换主题跟着换。不用黄色：终端「已停下」是黄的；红色单用像出错，和黄、紫各混一半。
@@ -616,32 +615,15 @@ pub fn reach_mark(way: (&str, &str, bool), size: f32, color: Hsla) -> AnyElement
     }
 }
 
-/// 仓库色块的颜色（会话页左栏、顶栏）：按名字分，同一个名字颜色不变。深色用亮一档的，浅色用深一档的。
-pub(crate) fn repo_color(name: &str, cx: &App) -> Hsla {
-    const DARK: [u32; REPO_HUES] = [
-        0x34d399, 0xa78bfa, 0x2dd4bf, 0x818cf8, 0x38bdf8, 0xfb7185, 0xe879f9, 0xfb923c,
-    ];
-    const LIGHT: [u32; REPO_HUES] = [
-        0x059669, 0x7c3aed, 0x0d9488, 0x4f46e5, 0x0284c7, 0xe11d48, 0xc026d3, 0xea580c,
-    ];
-    let slot = name_slot(name, REPO_HUES);
-    let hex = if cx.theme().is_dark() {
-        DARK[slot]
-    } else {
-        LIGHT[slot]
-    };
-    rgb(hex).into()
-}
-
-/// 仓库的色块：名字的缩写，底色是仓库颜色的 15%。
+/// 仓库的小块：名字的缩写。
 pub fn repo_chip(name: &str, size: f32, cx: &App) -> Div {
-    let color = repo_color(name, cx);
+    let theme = cx.theme();
     div()
         .flex_none()
         .size(px(size))
         .rounded(px(size * 0.3))
-        .bg(color.opacity(0.15))
-        .text_color(color)
+        .bg(theme.list_active)
+        .text_color(theme.muted_foreground)
         .flex()
         .items_center()
         .justify_center()

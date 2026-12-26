@@ -17,29 +17,27 @@ pub fn term_name(row: &Row, _cx: &App) -> SharedString {
     row.label.clone()
 }
 
-/// 状态前面的圆点：运行中、有新回复实心主色，静默实心灰，空闲空心，状态未知淡一档的空心。要人处理的
-/// 由调用方画警示色。
+/// 状态前面的圆点：运行中是筷子的颜色，有新回复蓝色，静默实心灰，空闲空心，状态未知淡一档的空心。
+/// 要人处理的由调用方画警示色。
 pub fn dot(state: TermState, size: f32, cx: &App) -> Div {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
+    let muted = cx.theme().muted_foreground;
     let dot = div().flex_none().size(px(size)).rounded_full();
     match state {
-        TermState::Running => dot.bg(theme.primary),
-        TermState::Waiting => dot.bg(theme.primary),
+        TermState::Running => dot.bg(ui::tones(cx).stick_dark),
+        TermState::Waiting => dot.bg(ui::tones(cx).fresh),
         TermState::Quiet => dot.bg(muted.opacity(0.7)),
         TermState::Idle => dot.border_1().border_color(muted),
         TermState::Unknown => dot.border_1().border_color(muted.opacity(0.5)),
     }
 }
 
-/// 状态的颜色（行尾的字、格头）：没起来的红色，要人处理的警示色，有新回复、运行中主色，别的灰。
+/// 状态的颜色（行尾的字、格头）：停下了要人处理的红色，等着的琥珀，有新回复蓝色，别的灰。
 pub fn state_color(row: &Row, cx: &App) -> Hsla {
     let theme = cx.theme();
     match (row.needs(), row.unread()) {
         _ if row.failed().is_some() => theme.danger,
         (true, _) => theme.warning,
-        (false, true) => theme.primary,
-        _ if row.online && row.alive && row.state == TermState::Running => theme.primary,
+        (false, true) => ui::tones(cx).fresh,
         _ => theme.muted_foreground,
     }
 }
@@ -182,8 +180,8 @@ pub fn term_icon(row: &Row, cx: &App) -> Div {
     let color = match (row.alive && row.online, row.wants_look(), row.state) {
         _ if row.trouble() => theme.danger,
         _ if row.needs() => theme.warning,
-        (_, true, _) => theme.primary,
-        (true, false, TermState::Running) => theme.primary,
+        (_, true, _) => ui::tones(cx).fresh,
+        (true, false, TermState::Running) => theme.foreground,
         // 休眠的：淡一半
         (true, ..) if row.dimmed() => theme.muted_foreground.opacity(0.5),
         (true, ..) => theme.muted_foreground,

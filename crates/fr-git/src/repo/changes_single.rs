@@ -574,19 +574,14 @@ impl RepoView {
                     .flex_shrink(1.),
                 )
                 .child(
-                    div()
-                        .id("single-show-untracked")
-                        .flex_none()
-                        .text_color(c.info)
-                        .cursor_pointer()
-                        .hover(|s| s.underline())
-                        .child(tr("显示"))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    ui::link_text("single-show-untracked", tr("显示"), cx).on_click(cx.listener(
+                        |this, _, _, cx| {
                             this.app.update(cx, |app, cx| {
                                 app.update_settings(cx, |s| s.hide_untracked = false)
                             });
                             this.hide_untracked_changed(cx);
-                        })),
+                        },
+                    )),
                 )
         });
         v_flex()

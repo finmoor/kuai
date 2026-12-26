@@ -3803,7 +3803,9 @@ pub(crate) fn machine_status(state: &AppState, machine: &str, cx: &App) -> (Shar
         Some(loaded) if loaded.live => (tr("已连接").into(), theme.success),
         Some(_) => (tr("已断开").into(), theme.muted_foreground),
         None => match state.status(machine) {
-            fr_ui::app_state::ConnStatus::Connecting => (tr("正在连接…").into(), theme.primary),
+            fr_ui::app_state::ConnStatus::Connecting => {
+                (tr("正在连接…").into(), theme.muted_foreground)
+            }
             // 和服务器页一样写「连接失败」（原因在服务器页上）
             fr_ui::app_state::ConnStatus::Failed(_) => (tr("连接失败").into(), theme.danger),
             _ => (tr("未连接").into(), theme.muted_foreground),

@@ -469,7 +469,6 @@ impl TaskEditor {
                     .into_any_element(),
             );
         }
-        let accent = cx.theme().primary;
         v_flex()
             .gap(px(6.))
             .child(
@@ -477,14 +476,9 @@ impl TaskEditor {
                     .child(Self::label(tr("终端预设"), cx))
                     .child(div().flex_1())
                     .child(
-                        div()
-                            .id("task-manage-presets")
+                        ui::link_text("task-manage-presets", tr("管理预设…"), cx)
                             .test_support()
                             .text_xs()
-                            .text_color(accent)
-                            .cursor_pointer()
-                            .hover(|s| s.underline())
-                            .child(tr("管理预设…"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.leave(window, cx, |_, cx| {
                                     fr_ui::hooks::host_page(fr_ui::hooks::HostPage::Presets, cx)

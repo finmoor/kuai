@@ -565,8 +565,8 @@ impl TermOverview {
         let running = |row: &Row| row.online && row.alive && row.state == TermState::Running;
         let dot = match () {
             _ if hidden.iter().any(Row::needs) => Some((theme.warning, tr("有会话待查看"))),
-            _ if hidden.iter().any(Row::unread) => Some((theme.primary, tr("有新回复"))),
-            _ if hidden.iter().any(running) => Some((theme.info, tr("有会话正在运行"))),
+            _ if hidden.iter().any(Row::unread) => Some((ui::tones(cx).fresh, tr("有新回复"))),
+            _ if hidden.iter().any(running) => Some((theme.muted_foreground, tr("有会话正在运行"))),
             _ => None,
         };
         let count = (collapsed && !hidden.is_empty()).then(|| hidden.len().to_string());

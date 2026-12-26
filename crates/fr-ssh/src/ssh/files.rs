@@ -2292,7 +2292,7 @@ impl FilesView {
             true => theme.sidebar_accent,
             false => theme.list_active.opacity(0.5),
         };
-        let folder = ui::folder_color(cx);
+        let folder = cx.theme().muted_foreground;
         let fit = fit(self.width.get());
         let pane = self.pane(side);
         let now = Local::now();

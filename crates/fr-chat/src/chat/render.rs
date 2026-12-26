@@ -34,14 +34,6 @@ const SHOT_MANY: (f32, f32) = (240., 130.);
 /// 对比、命令输出最多显示这么多行
 pub(super) const MAX_LINES: usize = 80;
 
-/// 改动的底色：和 Git 页（`repo/changes.rs` 的 `colors`）一样
-pub(super) fn added_bg() -> Hsla {
-    hsla(135. / 360., 0.55, 0.45, 0.16)
-}
-pub(super) fn removed_bg() -> Hsla {
-    hsla(0., 0.7, 0.55, 0.15)
-}
-
 /// 一步前面的图标。
 pub(super) fn glyph(icon: Glyph) -> IconName {
     match icon {
@@ -1424,7 +1416,7 @@ impl ChatView {
             return div().into_any_element();
         };
         let theme = cx.theme();
-        let (muted, fg) = (theme.muted_foreground, theme.foreground);
+        let muted = theme.muted_foreground;
         let failed = now.kind == Kind::Fail;
         let color = match now.kind {
             Kind::Busy | Kind::Proxy => muted,
@@ -1498,15 +1490,7 @@ impl ChatView {
                 .into_any_element();
         }
         let link = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .test_support()
-                .flex_none()
-                .ml(px(4.))
-                .text_color(fg)
-                .cursor_pointer()
-                .hover(|s| s.underline())
-                .child(label)
+            ui::link_text(id, label, cx).test_support().ml(px(4.))
         };
         h_flex()
             .gap(px(9.))
@@ -1953,7 +1937,7 @@ fn head_lines(text: &str, max: usize) -> (String, usize) {
 
 /// 改文件的对比：每行前面是旧、新文件里的行号和加减号，加的、删的铺底色。
 pub(super) fn diff_view(hunks: &[Hunk], cx: &App) -> AnyElement {
-    let theme = cx.theme();
+    let (theme, tones) = (cx.theme(), ui::tones(cx));
     let (muted, hunk_bg, success, danger) = (
         theme.muted_foreground,
         theme.secondary,
@@ -2006,8 +1990,8 @@ pub(super) fn diff_view(hunks: &[Hunk], cx: &App) -> AnyElement {
                 }
             };
             let (bg, sign_color) = match sign {
-                '+' => (Some(added_bg()), success),
-                '-' => (Some(removed_bg()), danger),
+                '+' => (Some(tones.add), success),
+                '-' => (Some(tones.del), danger),
                 _ => (None, muted),
             };
             let number = |text: String| {

@@ -203,7 +203,7 @@ impl EventEmitter<TaskPageEvent> for TaskPage {}
 fn tone_color(tone: &str, cx: &App) -> Hsla {
     let theme = cx.theme();
     match tone {
-        "acc" => theme.primary,
+        "acc" => theme.foreground,
         "warn" => theme.warning,
         "ok" => theme.success,
         "bad" => theme.danger,
@@ -2587,7 +2587,7 @@ impl TaskPage {
                         _ => ("task-run-screen", tr("查看")),
                     };
                     Some(
-                        link_text((id, ix), label, accent)
+                        link_text((id, ix), label, cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 open(this, window, cx)
@@ -2596,12 +2596,12 @@ impl TaskPage {
                     )
                 }
                 "cancel" => Some(
-                    link_text(("task-run-cancel", ix), tr("取消"), accent)
+                    link_text(("task-run-cancel", ix), tr("取消"), cx)
                         .on_click(self.stop(machine, run, cx))
                         .into_any_element(),
                 ),
                 _ => detached.map(|id| {
-                    link_text(("task-run-session", ix), tr("打开会话"), accent)
+                    link_text(("task-run-session", ix), tr("打开会话"), cx)
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(TaskPageEvent::OpenTerminal(id.clone()))
                         }))
@@ -2870,7 +2870,6 @@ fn note_bar(
     link: Option<(&'static str, TaskPageEvent)>,
     cx: &Context<TaskPage>,
 ) -> AnyElement {
-    let accent = cx.theme().primary;
     let mut link = link;
     h_flex()
         .gap(px(8.))
@@ -2887,18 +2886,11 @@ fn note_bar(
         .child(div().min_w_0().whitespace_normal().child(text))
         .children(link.take().map(|(label, event)| {
             let event = std::cell::RefCell::new(Some(event));
-            div()
-                .id("task-note-link")
-                .flex_none()
-                .text_color(accent)
-                .cursor_pointer()
-                .hover(|s| s.underline())
-                .child(label)
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    if let Some(event) = event.borrow_mut().take() {
-                        cx.emit(event);
-                    }
-                }))
+            ui::link_text("task-note-link", label, cx).on_click(cx.listener(move |_, _, _, cx| {
+                if let Some(event) = event.borrow_mut().take() {
+                    cx.emit(event);
+                }
+            }))
         }))
         .into_any_element()
 }
@@ -2906,16 +2898,9 @@ fn note_bar(
 fn link_text(
     id: impl Into<ElementId>,
     label: &'static str,
-    color: Hsla,
+    cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
-    div()
-        .id(id)
-        .test_support()
-        .flex_none()
-        .text_color(color)
-        .cursor_pointer()
-        .hover(|s| s.underline())
-        .child(label)
+    ui::link_text(id, label, cx).test_support()
 }
 
 impl Render for TaskPage {

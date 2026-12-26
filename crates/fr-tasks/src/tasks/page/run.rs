@@ -398,7 +398,7 @@ impl TaskPage {
         let notice = task_run::notice(run, state, clock.as_ref());
         let notice = (!notice.is_empty()).then(|| {
             let retry = (cancel == "retry").then(|| {
-                link_text("task-run-unretry", tr("取消重试"), cx.theme().primary)
+                link_text("task-run-unretry", tr("取消重试"), cx)
                     .on_click(self.stop(machine, run, cx))
             });
             render_notice(notice, retry, cx)

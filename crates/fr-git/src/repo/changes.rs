@@ -374,17 +374,17 @@ struct Colors {
 }
 
 fn colors(cx: &App) -> Colors {
-    let t = cx.theme();
+    let (t, tones) = (cx.theme(), ui::tones(cx));
     Colors {
         border: t.border,
         muted: t.muted_foreground,
         selected: t.list_active,
         hover: t.list_hover,
-        added: hsla(135. / 360., 0.55, 0.45, 0.16),
-        removed: hsla(0., 0.7, 0.55, 0.15),
-        picked: hsla(212. / 360., 0.9, 0.55, 0.32),
-        added_mark: hsla(135. / 360., 0.6, 0.45, 0.34),
-        removed_mark: hsla(0., 0.75, 0.55, 0.32),
+        added: tones.add,
+        removed: tones.del,
+        picked: tones.fresh.opacity(0.28),
+        added_mark: tones.add_mark,
+        removed_mark: tones.del_mark,
         hunk: t.muted,
         success: t.success,
         warning: t.warning,
@@ -2490,19 +2490,14 @@ impl RepoView {
                     .flex_shrink(1.),
                 )
                 .child(
-                    div()
-                        .id("show-untracked")
-                        .flex_none()
-                        .text_color(c.info)
-                        .cursor_pointer()
-                        .hover(|s| s.underline())
-                        .child(tr("显示"))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    ui::link_text("show-untracked", tr("显示"), cx).on_click(cx.listener(
+                        |this, _, _, cx| {
                             this.app.update(cx, |app, cx| {
                                 app.update_settings(cx, |s| s.hide_untracked = false)
                             });
                             this.hide_untracked_changed(cx);
-                        })),
+                        },
+                    )),
                 )
         });
         let dim = ui::tones(cx).dim;

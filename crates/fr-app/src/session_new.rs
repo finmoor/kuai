@@ -1707,15 +1707,10 @@ fn chat_columns(
         Some(CapsState::Failed(err)) => {
             let text = tf!("模型列表读取失败：{err}", err);
             let view = view.clone();
-            let reload = div()
-                .id("new-caps-reload")
+            let reload = ui::link_text("new-caps-reload", tr("重新读取"), cx)
                 .px(px(10.))
                 .pb(px(7.))
                 .text_size(fonts::chat_px(13.))
-                .text_color(cx.theme().primary)
-                .cursor_pointer()
-                .hover(|s| s.underline())
-                .child(tr("重新读取"))
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| this.reload_caps(cx)).ok();
                 });

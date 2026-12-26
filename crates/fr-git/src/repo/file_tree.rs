@@ -64,7 +64,7 @@ pub(super) fn dir_cells(
             IconName::Folder
         })
         .flex_none()
-        .text_color(ui::folder_color(cx))
+        .text_color(cx.theme().muted_foreground)
         .into_any_element(),
         ui::clipped_with_tip(id, label.to_string(), path.to_string())
             .flex_1()
