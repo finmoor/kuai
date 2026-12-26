@@ -5,11 +5,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,11 +16,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -86,32 +86,29 @@ internal fun ShotRow(images: List<ImageRef>, modifier: Modifier = Modifier, end:
     }
 }
 
-/** 折起来的过程下面的一行图：只有一张的摆大，几张的一排、能横着滑，更早的 [hidden] 张合成「+N」。 */
+/** 折起来的过程下面的图：只有一张的摆大；几张的全部排在一行里，左右滑着看，滑到的才取。倒着排，位置从右边算起：
+ *  默认停在最右（最新的），左边的图陆续取回来、宽度变了，看着的不动。 */
 @Composable
-internal fun ShotStrip(images: List<ImageRef>, hidden: Int) {
+internal fun ShotStrip(images: List<ImageRef>) {
     val shots = LocalShots.current ?: return
-    val p = kuai
-    val nav = LocalFileNav.current
     if (images.size == 1) {
         ShotThumb(shots, images, 0, Modifier.padding(top = 6.dp, bottom = 10.dp), whole = true)
         return
     }
-    Row(
-        Modifier.padding(top = 6.dp, bottom = 10.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    val state = rememberLazyListState()
+    val count = remember { intArrayOf(images.size) }
+    SideEffect {
+        // 停在最右时来了新图，跟过去；往左看着的不动
+        if (count[0] != images.size && !state.canScrollBackward) state.requestScrollToItem(0)
+        count[0] = images.size
+    }
+    LazyRow(
+        Modifier.padding(top = 6.dp, bottom = 10.dp).fillMaxWidth().height(HEIGHT).clip(RoundedCornerShape(12.dp)),
+        state = state,
+        reverseLayout = true,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.Start),
     ) {
-        if (hidden > 0) {
-            Box(
-                Modifier
-                    .height(HEIGHT)
-                    .width(56.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(p.surf)
-                    .clickable { nav?.push(FilePage.Shot(shots, images, hidden - 1)) },
-                contentAlignment = Alignment.Center,
-            ) { Text("+$hidden", color = p.mute, fontSize = 14.sp) }
-        }
-        for (at in hidden until images.size) key(images[at].id) { ShotThumb(shots, images, at) }
+        items(images.size, key = { images.lastIndex - it }) { ShotThumb(shots, images, images.lastIndex - it) }
     }
 }
 
@@ -141,7 +138,7 @@ private fun ShotThumb(shots: Shots, images: List<ImageRef>, at: Int, modifier: M
         modifier
             .then(size)
             .clip(RoundedCornerShape(12.dp))
-            .background(p.surf)
+            .background(well)
             .border(1.dp, p.line, RoundedCornerShape(12.dp))
             .clickable(enabled = failed || shown != null) {
                 if (shown == null) {
@@ -166,7 +163,7 @@ private fun ShotThumb(shots: Shots, images: List<ImageRef>, at: Int, modifier: M
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
-            else -> Spinner(18.dp)
+            else -> Sticks(20.dp)
         }
     }
 }

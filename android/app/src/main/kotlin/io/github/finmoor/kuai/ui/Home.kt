@@ -7,31 +7,33 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -49,24 +51,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -82,11 +77,10 @@ import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.OutsideTalk
 import io.github.finmoor.kuai.front.GroupKind
-import io.github.finmoor.kuai.front.RowState
 import io.github.finmoor.kuai.front.SessionGroup
 import io.github.finmoor.kuai.front.SessionRow
 import io.github.finmoor.kuai.front.TalkOpen
-import io.github.finmoor.kuai.front.Tool
+import io.github.finmoor.kuai.front.TaskView
 import io.github.finmoor.kuai.front.ViewTab
 import io.github.finmoor.kuai.front.WaitWhy
 import io.github.finmoor.kuai.front.WaitingRow
@@ -160,6 +154,8 @@ fun App(app: Kuai) {
     // 打开着的插件页面（哪台主机上的、`插件/编号`）
     var pluginHost by rememberSaveable { mutableStateOf<String?>(null) }
     var pluginPage by rememberSaveable { mutableStateOf<String?>(null) }
+    // 插件库开着
+    var store by rememberSaveable { mutableStateOf(false) }
     // 从哪个会话里跳过去的：返回时回到它
     var pageFrom by rememberSaveable { mutableStateOf<String?>(null) }
     // 「搜索对话」页开着（在哪台主机上）；从它打开的：搜到的那一处，外部对话
@@ -167,10 +163,12 @@ fun App(app: Kuai) {
     var found by rememberSaveable(stateSaver = FoundSaver) { mutableStateOf<Found?>(null) }
     var outside by rememberSaveable(stateSaver = OutsideSaver) { mutableStateOf<OutsideTalk?>(null) }
     val core = app.core
-    // 当前主机的额度（顶栏的环）；弹层开着
+    // 当前主机的额度；弹层开着
     val quota = rememberQuota(core, host?.id, host?.status is HostStatus.Connected)
     var quotaOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // 首页各个标签滑到哪里：打开别的页面再回来还在原处
+    val scroll = remember(host?.id) { HomeScroll() }
 
     /** 切到别的主机上（首页「待查看」、点了通知）：关掉别的页面。 */
     fun leaveAll(hostId: String) {
@@ -190,6 +188,7 @@ fun App(app: Kuai) {
         sshTermId = null
         sshWeb = null
         pluginPage = null
+        store = false
         talksOn = null
         outside = null
         found = null
@@ -349,6 +348,7 @@ fun App(app: Kuai) {
             pairing && core != null -> PairScreen(app) { pairing = false }
             settings && core != null -> SettingsScreen(app, core, app.updater, app.notifier, onUpdate = { updating = true }) { settings = false }
             host == null -> NoHosts(app.updater, legacy = core?.legacyHosts() == true, onUpdate = { updating = true }) { pairing = true }
+            store && core != null -> PluginsScreen(core, host.id, library = true) { store = false }
             core != null && hostPage != null && hosts.any { it.id == hostPage } -> HostScreen(
                 core,
                 hosts.first { it.id == hostPage },
@@ -574,10 +574,11 @@ fun App(app: Kuai) {
                 updater = app.updater,
                 tab = homeTab,
                 onTab = { homeTab = it },
-                attention = tasks[host.id]?.sumOf { it.attention.toInt() } ?: 0,
+                scroll = scroll,
+                tasks = tasks[host.id].orEmpty(),
                 tasksContent = core?.let { c ->
-                    { modifier ->
-                        TasksTab(c, host, tasks[host.id], modifier) {
+                    { pad ->
+                        TasksTab(c, host, tasks[host.id], scroll.tasks, pad) {
                             taskHost = host.id
                             taskOpen = it
                             runOpen = null
@@ -586,12 +587,14 @@ fun App(app: Kuai) {
                     }
                 },
                 sshContent = core?.let { c ->
-                    { modifier ->
+                    { query, pad ->
                         SshHome(
                             c,
                             host,
                             sshPages[host.id],
-                            modifier,
+                            query,
+                            scroll.remote,
+                            pad,
                             onOpen = { one, term -> openRemote(host.id, one, term) },
                             onAdd = {
                                 sshEdit = ""
@@ -605,19 +608,48 @@ fun App(app: Kuai) {
                         )
                     }
                 },
+                onAddRemote = {
+                    sshEdit = ""
+                    sshPrefill = it
+                    sshAddOn = host.id
+                },
                 pages = places[host.id]?.pages.orEmpty().filter { it.bar },
                 onPage = {
                     pageFrom = null
                     pluginHost = host.id
                     pluginPage = it
                 },
-                others = hosts.any { it.id != host.id && it.waiting + it.unread > 0u },
+                onStore = { store = true },
                 hosts = hosts,
                 waiting = waiting.filter { !it.notice },
                 onWaiting = { if (it.run.isNotEmpty()) openRun(it.host, it.task, it.run) else openAt(it.host, it.session) },
-                onSwitch = {
-                    leaveAll(it)
-                    homeTab = HomeTab.SESSIONS
+                menu = { row, name, close ->
+                    if (core != null) {
+                        SessionMenu(
+                            core,
+                            host.id,
+                            row.id,
+                            row.title,
+                            row.runner,
+                            find = null,
+                            panels = emptyList(),
+                            onDismiss = close,
+                            onPanel = {},
+                            onChanges = {
+                                close()
+                                changesHost = host.id
+                                changesDir = it
+                                changesName = name
+                                diffFile = null
+                            },
+                            onOpen = {
+                                close()
+                                openHost = host.id
+                                openId = it
+                            },
+                            onGone = close,
+                        )
+                    }
                 },
                 optin = if (!decided && hub != null) {
                     { OptinCard(app.notifier, hub.name) }
@@ -633,6 +665,7 @@ fun App(app: Kuai) {
                     }
                 },
                 onReconnect = { app.core?.reconnect(it) },
+                onHub = { hub?.let { app.select(it.id) } },
                 onScan = { pairing = true },
                 onOpen = {
                     openHost = host.id
@@ -659,7 +692,7 @@ fun App(app: Kuai) {
         if (desk != null) {
             // 插件让打开的文件、本机网址
             desk.nav.pages.lastOrNull()?.let { FilePageHost(desk.nav, it) }
-            if (desk.covers == 0) DeskLayer(desk, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 52.dp))
+            if (desk.covers == 0) DeskLayer(desk, Modifier.align(Alignment.BottomCenter))
         }
         // 插件做到一半要人填的
         asked?.let { form -> if (core != null) key(form.id) { PluginAskSheet(core, form) } }
@@ -667,7 +700,7 @@ fun App(app: Kuai) {
         val prompt = prompts.firstOrNull()
         if (prompt != null && core != null) {
             val home = if (prompt.of.isEmpty()) host else hub
-            PromptDialog(prompt, home?.name ?: "") { app.board.answer(core, prompt.id, it) }
+            PromptSheet(prompt, home?.name ?: "") { app.board.answer(core, prompt.id, it) }
         }
         if (sheet && core != null) {
             HostSheet(
@@ -691,7 +724,6 @@ fun App(app: Kuai) {
         if (quotaOpen && core != null && host != null) {
             QuotaSheet(
                 quota,
-                host.name,
                 onRefresh = { scope.launch { quota.load(core, host.id, refresh = true) } },
                 onDismiss = { quotaOpen = false },
             )
@@ -699,36 +731,36 @@ fun App(app: Kuai) {
     } }
 }
 
+/** 首页各个标签滑到哪里。 */
+internal class HomeScroll {
+    val sessions = LazyListState()
+    val tasks = ScrollState(0)
+    val remote = LazyListState()
+    val plugins = LazyListState()
+
+    /** 回到顶部 */
+    suspend fun top(tab: HomeTab) = when (tab) {
+        HomeTab.SESSIONS -> sessions.animateScrollToItem(0)
+        HomeTab.TASKS -> tasks.animateScrollTo(0)
+        HomeTab.REMOTE -> remote.animateScrollToItem(0)
+        HomeTab.PLUGINS -> plugins.animateScrollToItem(0)
+    }
+}
+
 /** 还没有主机：Kuai 的标志，扫码的按钮，下面写二维码在哪。`legacy`：存着旧版逐台添加的主机，要在电脑上
  * 移除此手机后重新添加。 */
 @Composable
 private fun NoHosts(updater: Updater, legacy: Boolean, onUpdate: () -> Unit, onScan: () -> Unit) {
     val p = kuai
-    Box(Modifier.fillMaxSize().statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        UpdateLine(updater, onUpdate)
         Column(
-            Modifier
-                .fillMaxSize()
-                // 标志后面一团淡淡的主色光
-                .drawBehind {
-                    drawRect(
-                        Brush.radialGradient(
-                            listOf(p.accFill.copy(alpha = 0.17f), p.bg.copy(alpha = 0f)),
-                            center = Offset(size.width / 2, size.height * 0.4f),
-                            radius = size.width * 0.6f,
-                        ),
-                    )
-                }
-                .padding(horizontal = 32.dp),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            val shape = RoundedCornerShape(22.dp)
             Box(
-                Modifier
-                    .size(84.dp)
-                    .shadow(18.dp, shape, ambientColor = p.accGlow, spotColor = p.accGlow)
-                    .clip(shape)
-                    .background(colorResource(R.color.ic_launcher_background)),
+                Modifier.size(84.dp).clip(RoundedCornerShape(22.dp)).background(colorResource(R.color.ic_launcher_background)),
                 contentAlignment = Alignment.Center,
             ) {
                 // 自适应图标的前景是 108 格、中间 72 格可见：放大到让可见的部分填满
@@ -737,36 +769,20 @@ private fun NoHosts(updater: Updater, legacy: Boolean, onUpdate: () -> Unit, onS
             Text(
                 stringResource(R.string.no_hosts),
                 color = p.fg,
-                fontSize = 21.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 16.dp),
+                fontSize = 24.sp,
+                lineHeight = 34.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 22.dp),
             )
-            Row(
-                Modifier
-                    .padding(top = 18.dp)
-                    .height(50.dp)
-                    .shadow(6.dp, RoundedCornerShape(14.dp), ambientColor = p.accGlow, spotColor = p.accGlow)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Brush.verticalGradient(listOf(p.accHigh, p.accFill)))
-                    .clickable(onClick = onScan)
-                    .padding(horizontal = 24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Ico(R.drawable.ic_scan_line, p.onAcc, size = 20.dp)
-                Text(stringResource(R.string.scan_qr), color = p.onAcc, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
-            }
             Text(
                 stringResource(if (legacy) R.string.legacy_hosts_body else R.string.no_hosts_body),
                 color = p.mute,
-                fontSize = 13.5.sp,
-                lineHeight = 21.sp,
+                fontSize = 14.5.sp,
+                lineHeight = 23.sp,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 14.dp),
+                modifier = Modifier.padding(top = 6.dp, bottom = 26.dp),
             )
-        }
-        Row(Modifier.align(Alignment.TopEnd).height(56.dp).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            UpdatePill(updater, onUpdate)
+            Btn(stringResource(R.string.scan_qr), kind = Kind.MAIN, icon = R.drawable.ic_scan_line, onClick = onScan)
         }
     }
 }
@@ -803,6 +819,7 @@ private fun HubDown(hub: HostView, onReconnect: (String) -> Unit, onScan: () -> 
     }
 }
 
+/** 首页：四个标签（会话、任务、远程、插件）共用底部的一排，各有各的顶栏。没连上时哪个标签下都写为什么。 */
 @Composable
 private fun Home(
     host: HostView,
@@ -810,21 +827,25 @@ private fun Home(
     updater: Updater,
     tab: HomeTab,
     onTab: (HomeTab) -> Unit,
-    attention: Int,
-    tasksContent: (@Composable (Modifier) -> Unit)?,
-    sshContent: (@Composable (Modifier) -> Unit)?,
+    scroll: HomeScroll,
+    tasks: List<TaskView>,
+    tasksContent: (@Composable (PaddingValues) -> Unit)?,
+    sshContent: (@Composable (String, PaddingValues) -> Unit)?,
+    onAddRemote: (String) -> Unit,
     pages: List<ViewTab>,
     onPage: (String) -> Unit,
-    others: Boolean,
+    onStore: () -> Unit,
     hosts: List<HostView>,
     waiting: List<WaitingRow>,
     onWaiting: (WaitingRow) -> Unit,
-    onSwitch: (String) -> Unit,
+    // 按住一行会话：它的菜单（仓库的名称，关掉）
+    menu: @Composable (SessionRow, String, () -> Unit) -> Unit,
     optin: (@Composable () -> Unit)?,
     groups: List<SessionGroup>?,
     onHosts: () -> Unit,
     lack: @Composable () -> Unit,
     onReconnect: (String) -> Unit,
+    onHub: () -> Unit,
     onScan: () -> Unit,
     onOpen: (String) -> Unit,
     onNew: () -> Unit,
@@ -839,247 +860,208 @@ private fun Home(
     onQuota: () -> Unit,
 ) {
     val p = kuai
-    Column(
-        Modifier
-            .fillMaxSize()
-            // 顶上一点很淡的主色光
-            .drawBehind {
-                drawRect(
-                    Brush.radialGradient(
-                        listOf(p.tonal, p.bg.copy(alpha = 0f)),
-                        center = Offset(size.width * 0.2f, 0f),
-                        radius = size.width * 0.9f,
-                    ),
-                )
+    val scope = rememberCoroutineScope()
+    val status = host.status
+    val connected = status is HostStatus.Connected
+    // 重连时先照上次的显示；头一份还没到时空着的不算
+    val again = status is HostStatus.Connecting && host.listed && groups != null
+    val ready = connected || again
+    // 插件都停用了：回到会话
+    LaunchedEffect(connected && pages.isEmpty()) {
+        if (tab == HomeTab.PLUGINS && connected && pages.isEmpty()) onTab(HomeTab.SESSIONS)
+    }
+    val at = if (tab == HomeTab.PLUGINS && pages.isEmpty()) HomeTab.SESSIONS else tab
+    // 别的标签下按返回先回到会话
+    BackHandler(enabled = at != HomeTab.SESSIONS) { onTab(HomeTab.SESSIONS) }
+    var query by rememberSaveable(host.id) { mutableStateOf("") }
+    Page(
+        head = {
+            when (at) {
+                HomeTab.SESSIONS -> HomeBar(title = { HostTitle(host, hosts, busy = again, onHosts) }) {
+                    if (onSearch != null) BarButton(R.drawable.ic_search, stringResource(R.string.search_chats), onClick = onSearch)
+                    // 读到了、一个能查额度的账号都没有的不画
+                    if (connected && quota.board?.rows?.isEmpty() != true) BarButton(R.drawable.ic_circle_gauge, stringResource(R.string.quota), onClick = onQuota)
+                    BarButton(R.drawable.ic_settings, stringResource(R.string.settings), onClick = onSettings)
+                }
+                HomeTab.TASKS -> HomeBar(title = { RootTitle(stringResource(R.string.scheduled_tasks)) })
+                HomeTab.REMOTE -> HomeBar(title = { RootTitle(stringResource(R.string.tab_remote)) })
+                HomeTab.PLUGINS -> HomeBar(title = { RootTitle(stringResource(R.string.plugins)) })
             }
-            .statusBarsPadding(),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // 名字长的省略，右边的按钮不让它挤
-            Box(Modifier.weight(1f)) { HostButton(host, others, onHosts) }
-            UpdatePill(updater, onUpdate)
-            if (onSearch != null) {
-                val search = stringResource(R.string.search_chats)
-                Box(
-                    Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onSearch).semantics { contentDescription = search },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Ico(R.drawable.ic_search, p.fg)
+        },
+        foot = {
+            val attention = tasks.sumOf { it.attention.toInt() }
+            val failed = tasks.any { task -> task.runs.any { it.attention && it.tone == "bad" } }
+            val tabs = listOfNotNull(
+                HomeTab.SESSIONS to DockItem(R.drawable.ic_list_checks, stringResource(R.string.tab_sessions)),
+                HomeTab.TASKS to DockItem(
+                    R.drawable.ic_clock,
+                    stringResource(R.string.tab_tasks),
+                    dot = if (attention == 0) null else if (failed) p.bad else p.wait,
+                    note = if (attention == 0) "" else stringResource(R.string.waiting_count, attention),
+                ),
+                HomeTab.REMOTE to DockItem(R.drawable.ic_server, stringResource(R.string.tab_remote)),
+                (HomeTab.PLUGINS to DockItem(R.drawable.ic_plug, stringResource(R.string.plugins))).takeIf { pages.isNotEmpty() },
+            )
+            val add: (@Composable () -> Unit)? = when {
+                !connected -> null
+                at == HomeTab.SESSIONS -> ({ AddButton(R.drawable.ic_plus, R.string.new_session, onNew) })
+                at == HomeTab.REMOTE -> ({ AddButton(R.drawable.ic_plus, R.string.add_host) { onAddRemote(if (looksLikeAddress(query)) query.trim() else "") } })
+                at == HomeTab.PLUGINS -> ({ AddButton(R.drawable.ic_download, R.string.plugin_library, onStore) })
+                else -> null
+            }
+            FootColumn {
+                val find = at == HomeTab.REMOTE && ready
+                if (find) SearchField(query, stringResource(R.string.ssh_search_hint), modifier = Modifier.wide(), glass = true) { query = it }
+                // 打字时让给列表
+                if (!find || !typing()) {
+                    Dock(tabs.map { it.second }, tabs.indexOfFirst { it.first == at }, { i ->
+                        val to = tabs[i].first
+                        if (to == at) scope.launch { scroll.top(at) } else onTab(to)
+                    }, add)
                 }
             }
-            if (host.status is HostStatus.Connected) QuotaRing(quota, onQuota)
-            val settingsLabel = stringResource(R.string.settings)
-            Box(
-                Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onSettings).semantics { contentDescription = settingsLabel },
-                contentAlignment = Alignment.Center,
-            ) {
-                Ico(R.drawable.ic_settings, p.fg)
+        },
+    ) { pad ->
+        if (!ready) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(pad).wide()) {
+                Offline(host, hub, lack, onReconnect, onHub, onScan, onHostInfo)
             }
+            return@Page
         }
-        val status = host.status
-        val connected = status is HostStatus.Connected
-        // 重连时先照上次的显示，标签也留着；头一份还没到时空着的不算
-        val again = status is HostStatus.Connecting && host.listed && groups != null
-        val tabs = (connected || again) && sshContent != null && tasksContent != null
-        if (tabs) Box(Modifier.wide()) { HomeTabs(tab, attention, plugins = pages.isNotEmpty(), onTab) }
-        // 插件都停用了：回到会话
-        LaunchedEffect(connected && pages.isEmpty()) {
-            if (tab == HomeTab.PLUGINS && connected && pages.isEmpty()) onTab(HomeTab.SESSIONS)
-        }
-        if (again) Banner(stringResource(R.string.connecting_to, host.name))
-        // 别的标签下按返回先回到会话
-        BackHandler(enabled = tabs && tab != HomeTab.SESSIONS) { onTab(HomeTab.SESSIONS) }
-        when {
-            tabs && tab == HomeTab.REMOTE -> sshContent(Modifier.weight(1f))
-            tabs && tab == HomeTab.TASKS -> tasksContent(Modifier.weight(1f))
-            tabs && tab == HomeTab.PLUGINS && pages.isNotEmpty() -> PluginsTab(pages, Modifier.weight(1f), onPage)
-            groups != null && host.listed && (connected || again) -> Box(Modifier.weight(1f)) {
-                val header = @Composable {
-                    optin?.invoke()
-                    Inbox(waiting.filter { it.needs }, hosts, host.id, onWaiting)
-                    OtherNews(waiting, hosts, host.id, onSwitch)
-                }
-                // 顶部「待查看」里列了的这台的会话，下面不再列
-                val top = waiting.filter { it.needs && it.host == host.id && it.run.isEmpty() }.map { it.session }.toSet()
+        when (at) {
+            HomeTab.REMOTE -> sshContent?.invoke(query, pad)
+            HomeTab.TASKS -> tasksContent?.invoke(pad)
+            HomeTab.PLUGINS -> PluginsTab(pages, scroll.plugins, pad, onPage)
+            HomeTab.SESSIONS -> if (groups != null && host.listed) {
+                val needs = waiting.filter { it.needs }.distinctBy { Triple(it.host, it.session, it.run) }
+                // 「待查看」里列了的这台的会话，下面不再列
+                val top = needs.filter { it.host == host.id && it.run.isEmpty() }.map { it.session }.toSet()
                 val shown = groups.map { g -> g.copy(sessions = g.sessions.filter { it.id !in top }) }.filter { it.sessions.isNotEmpty() }
-                Sessions(shown, empty = groups.isEmpty(), onOpen, header = header) {
-                    if (archived > 0) ArchivesLine(archived, onArchives)
+                SessionList(
+                    scroll.sessions,
+                    pad,
+                    needs,
+                    { row -> hosts.firstOrNull { it.id == row.host }?.takeIf { it.id != host.id } },
+                    onWaiting,
+                    shown,
+                    all = groups,
+                    onOpen,
+                    menu,
+                    header = {
+                        UpdateLine(updater, onUpdate)
+                        optin?.invoke()
+                    },
+                ) {
+                    if (archived > 0) {
+                        RowItem(
+                            stringResource(R.string.archived),
+                            Modifier.padding(top = 18.dp),
+                            icon = R.drawable.ic_archive,
+                            onClick = onArchives,
+                        ) { Tail(archived.toString()) }
+                    }
                 }
-                if (connected) NewButton(Modifier.align(Alignment.BottomEnd), onClick = onNew)
+            } else {
+                Column(Modifier.padding(pad)) { Connecting(host.name) }
             }
-            lacking(host, hub) -> lack()
-            status is HostStatus.Connecting || connected -> Connecting(host.name)
-            // 电脑连不上：它自己和经它连接的主机都显示电脑的情况
-            hub != null && (host.hub || status is HostStatus.Unavailable) &&
-                hub.status !is HostStatus.Connected -> HubDown(hub, onReconnect, onScan)
-            status is HostStatus.KeyChanged -> Empty(
-                icon = R.drawable.ic_shield_alert,
-                title = stringResource(R.string.key_changed_title, host.name),
-                body = stringResource(R.string.key_changed_body),
-                bad = true,
-                action = stringResource(R.string.host_info),
-                onAction = onHostInfo,
-            )
-            status is HostStatus.Disabled -> Empty(
-                icon = R.drawable.ic_power,
-                title = stringResource(R.string.host_disabled_title),
-                action = stringResource(R.string.host_info),
-                onAction = onHostInfo,
-            )
-            status is HostStatus.Idle || (status is HostStatus.Failed && host.off) -> Empty(
-                icon = R.drawable.ic_power,
-                title = stringResource(if (host.off) R.string.host_off_title else R.string.host_idle_title, host.name),
-                body = (status as? HostStatus.Failed)?.reason,
-                action = stringResource(R.string.connect),
-                onAction = { onReconnect(host.id) },
-            )
-            status is HostStatus.Failed -> Empty(
-                icon = R.drawable.ic_cloud_off,
-                title = stringResource(R.string.unreachable_title, host.name),
-                body = listOfNotNull(status.reason, lastConnected(host.connectedAt)).joinToString(" · "),
-                action = stringResource(R.string.reconnect),
-                onAction = { onReconnect(host.id) },
-            )
-            else -> Connecting(hub?.name ?: host.name)
         }
     }
 }
 
-/** 首页「待查看」：各台要人处理的（等待确认、等待回答、出错）放在一起，新的在前；点了切到那台主机并打开。 */
+/** 输入法弹出着。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Inbox(rows: List<WaitingRow>, hosts: List<HostView>, current: String, onOpen: (WaitingRow) -> Unit) {
-    if (rows.isEmpty()) return
+private fun typing(): Boolean = WindowInsets.isImeVisible
+
+/** 底部右边的圆按钮：每个标签最多一个。 */
+@Composable
+private fun AddButton(icon: Int, label: Int, onClick: () -> Unit) {
+    RoundButton(icon, stringResource(label), kind = Round.MAIN, size = 56.dp, iconSize = 23.dp, onClick = onClick)
+}
+
+/** 大标题是当前主机的名称，点开是主机列表。`busy`：正在重新连接，下面还是上次读到的。别的主机上有待查看的，后面有个点。 */
+@Composable
+private fun RowScope.HostTitle(host: HostView, hosts: List<HostView>, busy: Boolean, onClick: () -> Unit) {
     val p = kuai
+    val small = LocalConfiguration.current.screenWidthDp <= 380
+    val others = hosts.filter { it.id != host.id }
     Row(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp),
+        Modifier.weight(1f, fill = false).tap(shape = RoundedCornerShape(12.dp), onClick = onClick).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (small) 6.dp else 8.dp),
     ) {
-        Ico(R.drawable.ic_bell, p.wait, size = 16.dp)
-        Text(stringResource(R.string.waiting_title), color = p.mute, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         Text(
-            rows.size.toString(),
-            color = p.waitText,
-            fontSize = 11.5.sp,
+            host.name,
+            color = p.fg,
+            fontSize = if (small) 21.sp else 27.sp,
+            lineHeight = if (small) 30.sp else 36.sp,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(p.waitBg).padding(horizontal = 7.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false).semantics { heading() },
         )
-    }
-    Column(
-        Modifier
-            .padding(horizontal = 12.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(p.surf),
-    ) {
-        rows.forEachIndexed { i, row ->
-            if (i > 0) Divider(ROW_INSET)
-            val other = hosts.firstOrNull { it.id == row.host }?.takeIf { it.id != current }
-            InboxLine(row, other) { onOpen(row) }
-        }
-    }
-}
-
-/** 一行要人处理的：图标、名称、（别的主机的写主机名）、在等什么。`other`：在别的主机上。 */
-@Composable
-private fun InboxLine(row: WaitingRow, other: HostView?, onClick: () -> Unit) {
-    val p = kuai
-    // 「等待确认 · 运行 npm test」只写前半句
-    val why = row.text.substringBefore(" · ")
-    val failed = row.why == WaitWhy.FAILED
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = ROW_HEIGHT)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(11.dp),
-    ) {
-        // 定时任务的运行：钟表，启动失败的标红
-        if (row.run.isNotEmpty()) {
-            Box(
-                Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (failed) p.red.copy(alpha = 0.12f) else p.waitBg),
-                contentAlignment = Alignment.Center,
-            ) {
-                Ico(R.drawable.ic_clock, if (failed) p.red else p.wait, size = 17.dp)
-            }
+        if (busy) {
+            val said = stringResource(R.string.connecting_to, host.name)
+            Sticks(20.dp, Modifier.padding(top = 3.dp).semantics { contentDescription = said })
         } else {
-            val state = if (failed) RowState.FAILED else RowState.WAITING
-            ToolTile(row.tool, state, terminal = row.tool != Tool.Shell, size = 32.dp, radius = 10.dp)
+            Ico(R.drawable.ic_chevron_down, p.mute, 19.dp, Modifier.padding(top = 3.dp))
         }
-        Box(Modifier.weight(1f)) {
-            TitleLine(row.title, FontWeight.SemiBold) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (other != null) HostTag(other)
-                    WaitPill(why, bad = failed)
-                }
-            }
+        when {
+            others.any { it.waiting > 0u } -> Dot(p.wait, stringResource(R.string.others_waiting), modifier = Modifier.padding(top = 3.dp))
+            others.any { it.unread > 0u } -> Dot(p.new, stringResource(R.string.others_new), modifier = Modifier.padding(top = 3.dp))
         }
     }
 }
 
-/** 会话所在的别的主机：图标和名字，淡色小字。 */
+/** 没连上：正在连、连不上的原因、没开着，和能做的一件事。 */
 @Composable
-private fun HostTag(host: HostView) {
-    val p = kuai
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        HostIcon(host, p.dim, 13.dp)
-        Text(host.name, color = p.dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-/** 别的主机上的新回复：一台一行「T14P · 3 条新回复」，点了切过去（要处理的在「待查看」里）。 */
-@Composable
-private fun OtherNews(rows: List<WaitingRow>, hosts: List<HostView>, current: String, onSwitch: (String) -> Unit) {
-    val p = kuai
-    val counts = rows.filter { !it.needs && it.host != current }.groupingBy { it.host }.eachCount()
-    for (h in hosts) {
-        val n = counts[h.id] ?: continue
-        Row(
-            Modifier
-                .padding(start = 12.dp, end = 12.dp, top = 10.dp)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(p.surf)
-                .clickable { onSwitch(h.id) }
-                .padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Ico(if (h.hub) R.drawable.ic_monitor else R.drawable.ic_server, p.mute, size = 16.dp)
-            // 名字长了省略，条数照写；箭头靠右
-            Row(
-                Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    h.name,
-                    color = p.fg,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Box(Modifier.size(8.dp).background(p.acc, CircleShape))
-                Text(
-                    pluralStringResource(R.plurals.new_replies, n, n),
-                    color = p.accText,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-            }
-            Ico(R.drawable.ic_chevron_right, p.dim, size = 16.dp)
-        }
+private fun Offline(
+    host: HostView,
+    hub: HostView?,
+    lack: @Composable () -> Unit,
+    onReconnect: (String) -> Unit,
+    onHub: () -> Unit,
+    onScan: () -> Unit,
+    onHostInfo: () -> Unit,
+) {
+    val status = host.status
+    when {
+        lacking(host, hub) -> lack()
+        status is HostStatus.Connecting -> Connecting(host.name)
+        // 电脑连不上：它自己和经它连接的主机都显示电脑的情况
+        hub != null && (host.hub || status is HostStatus.Unavailable) &&
+            hub.status !is HostStatus.Connected -> HubDown(hub, onReconnect, onScan)
+        status is HostStatus.KeyChanged -> Empty(
+            icon = R.drawable.ic_shield_alert,
+            title = stringResource(R.string.key_changed_title, host.name),
+            body = stringResource(R.string.key_changed_body),
+            bad = true,
+            action = stringResource(R.string.host_info),
+            onAction = onHostInfo,
+        )
+        status is HostStatus.Disabled -> Empty(
+            icon = R.drawable.ic_power,
+            title = stringResource(R.string.host_disabled_title),
+            action = stringResource(R.string.host_info),
+            onAction = onHostInfo,
+        )
+        status is HostStatus.Idle || (status is HostStatus.Failed && host.off) -> Empty(
+            icon = R.drawable.ic_power,
+            title = stringResource(if (host.off) R.string.host_off_title else R.string.host_idle_title, host.name),
+            body = (status as? HostStatus.Failed)?.reason,
+            action = stringResource(R.string.connect),
+            onAction = { onReconnect(host.id) },
+        )
+        status is HostStatus.Failed -> Empty(
+            icon = R.drawable.ic_cloud_off,
+            title = stringResource(R.string.unreachable_title, host.name),
+            body = listOfNotNull(status.reason, lastConnected(host.connectedAt)).joinToString(" · "),
+            action = stringResource(R.string.reconnect),
+            onAction = { onReconnect(host.id) },
+            more = if (hub == null || host.hub) null else stringResource(R.string.back_to_host, hub.name),
+            onMore = onHub,
+        )
+        else -> Connecting(hub?.name ?: host.name)
     }
 }
 
@@ -1088,44 +1070,19 @@ private fun OtherNews(rows: List<WaitingRow>, hosts: List<HostView>, current: St
 private fun OptinCard(notifier: Notifier, hub: String) {
     val p = kuai
     val enable = rememberNotifyEnabler(notifier)
-    Column(
-        Modifier
-            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(p.surf)
-            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(p.tonal), contentAlignment = Alignment.Center) {
-                Ico(R.drawable.ic_bell, p.accText, size = 20.dp)
-            }
-            Text(stringResource(R.string.notify_optin_title), color = p.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Text(
-            stringResource(R.string.notify_optin_body, hub),
-            color = p.mute,
-            fontSize = 14.sp,
-            lineHeight = 23.sp,
-            modifier = Modifier.padding(top = 10.dp),
-        )
-        Row(
-            Modifier.fillMaxWidth().padding(top = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-        ) {
-            Box(
-                Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(12.dp)).background(p.high).clickable { notifier.decide(false) }
-                    .padding(horizontal = 18.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(stringResource(R.string.notify_optin_no), color = p.fg, fontSize = 14.5.sp)
-            }
-            Box(
-                Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(12.dp)).background(p.accFill).clickable { enable(null) }
-                    .padding(horizontal = 18.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(stringResource(R.string.notify_optin_yes), color = p.onAcc, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+    Face(Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 6.dp)) {
+        Column(Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 16.dp)) {
+            Text(stringResource(R.string.notify_optin_title), color = p.fg, fontWeight = FontWeight.SemiBold)
+            Text(
+                stringResource(R.string.notify_optin_body, hub),
+                color = p.mute,
+                fontSize = 14.5.sp,
+                lineHeight = 23.sp,
+                modifier = Modifier.padding(top = 4.dp, bottom = 14.dp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Btn(stringResource(R.string.notify_optin_no), Modifier.weight(1f)) { notifier.decide(false) }
+                Btn(stringResource(R.string.notify_optin_yes), Modifier.weight(1f), Kind.MAIN) { enable(null) }
             }
         }
     }
@@ -1163,260 +1120,110 @@ internal fun rememberNotifyEnabler(notifier: Notifier): (NotifyLevel?) -> Unit {
 internal fun lastConnected(at: ULong): String? =
     if (at == 0uL) null else stringResource(R.string.last_connected, whenText(at))
 
-@Composable
-private fun HostButton(host: HostView, others: Boolean, onClick: () -> Unit) {
-    val p = kuai
-    Box(Modifier.padding(start = 10.dp)) {
-        Row(
-            Modifier
-                .height(40.dp)
-                .widthIn(max = 280.dp)
-                .clip(RoundedCornerShape(13.dp))
-                .background(p.surf)
-                .clickable(onClick = onClick)
-                .padding(start = 11.dp, end = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            HostIcon(host, p.accText, 20.dp)
-            Text(
-                host.name,
-                color = p.fg,
-                fontSize = 15.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Ico(R.drawable.ic_chevron_down, p.mute, size = 18.dp)
-        }
-        // 别的主机上有待查看的
-        if (others) {
-            Box(
-                Modifier
-                    .offset(25.dp, 7.dp)
-                    .size(9.dp)
-                    .background(p.surf, CircleShape)
-                    .padding(1.dp)
-                    .background(p.wait, CircleShape),
-            )
-        }
-    }
-}
 
 /**
- * 首页的会话列表：只列有会话的仓库。`header` 在最上面（待查看），`footer` 在最后（已归档）。`empty`：这台一个
- * 会话都没有（会话都列在「待查看」里时不写「暂无会话」）。
+ * 首页的会话列表：最上面是「待查看」（各台要人处理的，新的在前），下面一个仓库一组，只列有会话的。`other`：这一条在
+ * 哪台别的主机上。`all`：没去掉「待查看」里那些的，一个会话都没有时写「暂无会话」。`header` 在最上面，`footer` 在最后
+ * （已归档）。
  */
 @Composable
-private fun Sessions(
-    groups: List<SessionGroup>,
-    empty: Boolean,
-    onOpen: (String) -> Unit,
-    header: @Composable () -> Unit,
-    footer: @Composable () -> Unit,
-) {
-    val p = kuai
-    if (groups.isEmpty()) {
-        Column(Modifier.wide()) {
-            header()
-            if (empty) {
-                Text(
-                    stringResource(R.string.no_sessions),
-                    color = p.mute,
-                    fontSize = 14.5.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
-                )
-            }
-            footer()
-        }
-        return
-    }
-    // 横屏时内容限宽居中，滑动仍是整个宽度
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        SessionList(groups, onOpen, header, footer, sideOf(maxWidth))
-    }
-}
-
-@Composable
 private fun SessionList(
+    state: LazyListState,
+    pad: PaddingValues,
+    needs: List<WaitingRow>,
+    other: (WaitingRow) -> HostView?,
+    onWaiting: (WaitingRow) -> Unit,
     groups: List<SessionGroup>,
+    all: List<SessionGroup>,
     onOpen: (String) -> Unit,
+    menu: @Composable (SessionRow, String, () -> Unit) -> Unit,
     header: @Composable () -> Unit,
     footer: @Composable () -> Unit,
-    side: Dp,
 ) {
     val p = kuai
     val desk = LocalDesk.current
     val commands = if (desk == null) emptyList() else rememberCommands(desk.core, desk.host, CommandPlace.REPO)
     var more by remember { mutableStateOf<SessionGroup?>(null) }
     more?.let { RepoCommands(it.name, it.key, commands) { more = null } }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = side)) {
-        item(key = "header") { header() }
-        items(groups, key = { it.kind.name + it.key }) { group ->
-            GroupHeader(group, if (commands.isEmpty() || group.kind != GroupKind.REPO) null else ({ more = group }))
-            Column(
-                Modifier
-                    .padding(horizontal = 12.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(p.surf),
-            ) {
-                group.sessions.forEachIndexed { i, row ->
-                    if (i > 0) Divider(ROW_INSET)
-                    SessionLine(row) { onOpen(row.id) }
+    var held by remember { mutableStateOf<String?>(null) }
+    held?.let { id ->
+        val group = all.firstOrNull { g -> g.sessions.any { it.id == id } }
+        val row = group?.sessions?.firstOrNull { it.id == id }
+        if (row == null) LaunchedEffect(id) { held = null } else menu(row, group.name) { held = null }
+    }
+    // 横屏时内容限宽居中，滑动仍是整个宽度
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val side = sideOf(maxWidth)
+        val around = PaddingValues(start = side, end = side, top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding())
+        LazyColumn(Modifier.fillMaxSize(), state, around) {
+            item(key = "header") { Column { header() } }
+            if (needs.isNotEmpty()) {
+                item(key = "needs") { SectionLabel(stringResource(R.string.waiting_title), first = true) }
+                items(needs, key = { "need:" + it.host + it.session + it.run }) { row ->
+                    val here = other(row) == null && row.run.isEmpty()
+                    WaitingLine(row, other(row), if (here) ({ held = row.session }) else null) { onWaiting(row) }
                 }
             }
+            itemsIndexed(groups, key = { _, it -> it.kind.name + it.key }) { i, group ->
+                Column {
+                    val open = if (commands.isEmpty() || group.kind != GroupKind.REPO) null else ({ more = group })
+                    SectionLabel(group.name, group.workspace, first = i == 0 && needs.isEmpty(), onClick = open, trail = open?.let { { More(it) } })
+                    group.sessions.forEach { row -> SessionLine(row, onLong = { held = row.id }) { onOpen(row.id) } }
+                }
+            }
+            if (all.isEmpty() && needs.isEmpty()) item(key = "none") { Blank(R.drawable.ic_message_square, stringResource(R.string.no_sessions)) }
+            item(key = "footer") { Column { footer() } }
         }
-        item(key = "footer") { footer() }
-        item { Spacer(Modifier.height(96.dp).navigationBarsPadding()) }
     }
 }
 
+/** 分组标题右边的「⋯」：插件加在仓库上的命令。 */
 @Composable
-private fun Divider(inset: androidx.compose.ui.unit.Dp) {
-    Box(Modifier.fillMaxWidth().padding(start = inset).height(1.dp).background(kuai.line))
+private fun More(onClick: () -> Unit) {
+    RoundButton(R.drawable.ic_ellipsis, stringResource(R.string.more), Modifier.offset(x = 9.dp), Round.BARE, 36.dp, 18.dp, onClick = onClick)
 }
 
+/** 一行要人处理的：名称、在哪台别的主机上，右边写在等什么。 */
 @Composable
-private fun GroupHeader(group: SessionGroup, onMore: (() -> Unit)?) {
+private fun WaitingLine(row: WaitingRow, other: HostView?, onLong: (() -> Unit)?, onClick: () -> Unit) {
     val p = kuai
-    val icon = when (group.kind) {
-        GroupKind.SCRATCH -> R.drawable.ic_message_square
-        else -> R.drawable.ic_folder
-    }
-    val tint = when (group.kind) {
-        GroupKind.REPO -> p.hues[Math.floorMod(group.key.hashCode(), p.hues.size)]
-        else -> p.mute
-    }
-    Row(
-        when (onMore) {
-            null -> Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp)
-            // 「⋯」比字高：上下少留些，这一行还是那么高
-            else -> Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp, top = 10.dp)
-        },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    RowItem(
+        row.title,
+        onLong = onLong,
+        onClick = onClick,
+        beside = other?.let { host -> { Text(host.name, color = p.dim, fontSize = 14.sp, maxLines = 1, modifier = Modifier.padding(start = 9.dp)) } },
     ) {
-        Ico(icon, tint, size = 16.dp)
-        Text(
-            group.name,
-            color = p.mute,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (group.workspace.isNotEmpty()) {
-            Text(
-                group.workspace,
-                color = p.mute,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(p.surf)
-                    .padding(horizontal = 8.dp, vertical = 1.dp),
+        // 「等待确认 · 运行 npm test」只写前半句
+        Tail(row.text.substringBefore(" · "), if (row.why == WaitWhy.FAILED) p.bad else p.wait)
+    }
+}
+
+/** 一行会话：名称，在哪个运行环境里，右边一格（要处理的写字，运行中是筷子，有新回复是蓝点，休眠是月亮，别的是程序的标志）。 */
+@Composable
+private fun SessionLine(row: SessionRow, onLong: () -> Unit, onClick: () -> Unit) {
+    val p = kuai
+    val side = row.side
+    RowItem(
+        row.title,
+        off = side.tone != "fg",
+        onLong = onLong,
+        onClick = onClick,
+        beside = row.runner?.let { { Box(Modifier.padding(start = 8.dp)) { RunnerIcon(it, p.dim, 15.dp) } } },
+    ) {
+        when (side.cell) {
+            "word" -> Tail(
+                side.text,
+                when (side.tint) {
+                    "wait" -> p.wait
+                    "bad" -> p.bad
+                    else -> p.mute
+                },
             )
+            "run" -> Sticks(22.dp, Modifier.semantics { contentDescription = side.text })
+            "new" -> Dot(p.new, stringResource(R.string.new_reply), modifier = Modifier.padding(horizontal = 5.5.dp))
+            "moon" -> Glyph(R.drawable.ic_moon)
+            else -> Glyph(toolIcon(row.tool))
         }
-        if (onMore != null) {
-            val more = stringResource(R.string.more)
-            Box(
-                Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onMore).semantics { contentDescription = more },
-                contentAlignment = Alignment.Center,
-            ) { Ico(R.drawable.ic_ellipsis_vertical, p.mute, size = 17.dp) }
-        }
-    }
-}
-
-/** 首页一行会话的高度、行间分隔线左边空出的宽（图标右边对齐）。 */
-private val ROW_HEIGHT = 52.dp
-private val ROW_INSET = 57.dp
-
-/** 一行会话：图标、名称、状态或多久以前；有新回复的名称加粗。 */
-@Composable
-private fun SessionLine(row: SessionRow, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = ROW_HEIGHT)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(11.dp),
-    ) {
-        ToolTile(row.tool, row.state, terminal = row.tool != Tool.Shell, size = 32.dp, radius = 10.dp)
-        Box(Modifier.weight(1f)) {
-            val strong = row.state == RowState.UNREAD || row.state == RowState.WAITING || row.state == RowState.FAILED
-            TitleLine(row.title, if (strong) FontWeight.SemiBold else FontWeight.Medium) {
-                val runner = row.runner
-                if (runner == null) StateText(row) else {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RunnerIcon(runner)
-                        StateText(row)
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * 一行的标题和右边的状态。放得下都写全；放不下时标题至少留一半（本来就短的留它自己的宽），
- * 状态用剩下的、长了省略：字号调大时标题不被挤没。
- */
-@Composable
-private fun TitleLine(title: String, weight: FontWeight, state: @Composable () -> Unit) {
-    Layout(
-        content = {
-            Text(title, color = kuai.fg, fontSize = 15.5.sp, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            state()
-        },
-        modifier = Modifier.fillMaxWidth(),
-    ) { (titleM, stateM), constraints ->
-        val width = constraints.maxWidth
-        val room = (width - 8.dp.roundToPx()).coerceAtLeast(0)
-        val titleWant = titleM.maxIntrinsicWidth(constraints.maxHeight)
-        val stateWant = stateM.maxIntrinsicWidth(constraints.maxHeight)
-        val stateRoom = if (titleWant + stateWant <= room) stateWant else minOf(stateWant, room - minOf(titleWant, room / 2))
-        val stateP = stateM.measure(Constraints(maxWidth = stateRoom.coerceAtLeast(0)))
-        val titleP = titleM.measure(Constraints(maxWidth = (room - stateP.width).coerceAtLeast(0)))
-        val height = maxOf(titleP.height, stateP.height)
-        layout(width, height) {
-            titleP.placeRelative(0, (height - titleP.height) / 2)
-            stateP.placeRelative(width - stateP.width, (height - stateP.height) / 2)
-        }
-    }
-}
-
-@Composable
-private fun StateText(row: SessionRow) {
-    val p = kuai
-    val plain = @Composable { color: Color ->
-        Text(row.status, color = color, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-    when (row.state) {
-        RowState.WAITING -> WaitPill(row.status)
-        RowState.FAILED -> WaitPill(row.status, bad = true)
-        // 有新回复：蓝点加多久以前
-        RowState.UNREAD -> Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(Modifier.size(8.dp).background(p.acc, CircleShape))
-            Text(row.status, color = p.accText, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        RowState.RUNNING -> Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Pulse(p.accText)
-            Text(row.status, color = p.accText, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        else -> plain(p.dim)
     }
 }
 
@@ -1433,107 +1240,6 @@ fun whenText(secs: ULong): String {
     }
 }
 
+/** 正在连接。 */
 @Composable
-private fun Banner(text: String) {
-    val p = kuai
-    Row(
-        Modifier
-            .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
-            .fillMaxWidth()
-            .heightIn(min = 38.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(p.surf)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Spinner(14.dp)
-        Text(text, color = p.mute, fontSize = 13.sp)
-    }
-}
-
-@Composable
-private fun Connecting(name: String) {
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 36.dp, vertical = 64.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Spinner(22.dp)
-        Spacer(Modifier.height(14.dp))
-        Text(stringResource(R.string.connecting_to, name), color = kuai.mute, fontSize = 14.5.sp)
-    }
-}
-
-@Composable
-fun Empty(
-    icon: Int,
-    title: String,
-    body: String? = null,
-    bad: Boolean = false,
-    action: String? = null,
-    onAction: () -> Unit = {},
-) {
-    val p = kuai
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 36.dp, vertical = 64.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            Modifier
-                .clip(CircleShape)
-                .background(if (bad) p.red.copy(alpha = 0.13f) else p.surf)
-                .padding(16.dp),
-        ) {
-            Ico(icon, if (bad) p.red else p.mute, size = 36.dp)
-        }
-        Spacer(Modifier.height(16.dp))
-        Text(title, color = p.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-        if (!body.isNullOrEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            Text(body, color = p.mute, fontSize = 14.5.sp, lineHeight = 24.sp, textAlign = TextAlign.Center)
-        }
-        if (action != null) {
-            Spacer(Modifier.height(20.dp))
-            PrimaryButton(action, onAction)
-        }
-    }
-}
-
-@Composable
-fun PrimaryButton(text: String, onClick: () -> Unit) {
-    val p = kuai
-    Box(
-        Modifier
-            .height(46.dp)
-            .shadow(6.dp, RoundedCornerShape(14.dp), ambientColor = p.accGlow, spotColor = p.accGlow)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Brush.verticalGradient(listOf(p.accHigh, p.accFill)))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, color = p.onAcc, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@Composable
-internal fun NewButton(modifier: Modifier, text: Int = R.string.new_session, onClick: () -> Unit) {
-    val p = kuai
-    Row(
-        modifier
-            .navigationBarsPadding()
-            .padding(end = 16.dp, bottom = 18.dp)
-            .height(54.dp)
-            .shadow(12.dp, RoundedCornerShape(18.dp), ambientColor = p.accGlow, spotColor = p.accGlow)
-            .clip(RoundedCornerShape(18.dp))
-            .background(Brush.verticalGradient(listOf(p.accHigh, p.accFill)))
-            .border(0.dp, p.accFill, RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 20.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Ico(R.drawable.ic_plus, p.onAcc)
-        Text(stringResource(text), color = p.onAcc, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
+private fun Connecting(name: String) = Empty(0, stringResource(R.string.connecting_to, name))

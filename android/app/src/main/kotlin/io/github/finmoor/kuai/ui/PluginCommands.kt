@@ -45,9 +45,9 @@ internal fun CommandRows(commands: List<PluginCommand>, sep: Boolean = true, onD
     val desk = LocalDesk.current ?: return
     if (commands.isEmpty()) return
     if (sep) MenuSep()
-    val tint = kuai.fg
+    val tint = kuai.mute
     commands.forEach { one ->
-        MenuRow(0, one.name, lead = { PluginIcon(one.icon, "command", tint, 22.dp) }, trail = one.by) {
+        MenuRow(0, one.name, lead = { PluginIcon(one.icon, "command", tint, 20.dp) }, trail = one.by) {
             onDismiss()
             desk.run(one.name) { desk.core.runCommand(desk.host, one, on()) }
         }
@@ -65,8 +65,7 @@ internal fun FileCommands(nav: FileNav, file: FileRef, onDismiss: () -> Unit) {
 /** 一个仓库的菜单：只有插件的命令。 */
 @Composable
 internal fun RepoCommands(name: String, path: String, commands: List<PluginCommand>, onDismiss: () -> Unit) {
-    Sheet(onDismiss) {
-        MenuTitle(name)
+    Sheet(onDismiss, name) {
         CommandRows(commands, sep = false, onDismiss = onDismiss) { CommandOn.Repo(path) }
     }
 }
@@ -112,12 +111,12 @@ internal fun PressSheet(nav: FileNav, link: TermLink, onDismiss: () -> Unit) {
         Text(
             link.text,
             color = kuai.mute,
-            fontSize = 12.5.sp,
-            lineHeight = 18.sp,
+            fontSize = 13.5.sp,
+            lineHeight = 19.sp,
             fontFamily = FontFamily.Monospace,
             maxLines = 6,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 10.dp),
+            modifier = Modifier.padding(start = EDGE, end = EDGE, top = 4.dp, bottom = 10.dp),
         )
         when {
             rule != null -> MenuRow(R.drawable.ic_external_link, stringResource(R.string.open), trail = rule.by) {

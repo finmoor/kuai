@@ -1,27 +1,24 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -36,15 +33,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,117 +46,11 @@ import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.TriggerInfo
-import io.github.finmoor.kuai.front.RowState
 import io.github.finmoor.kuai.front.RunState
 import io.github.finmoor.kuai.front.RunView
 import io.github.finmoor.kuai.front.TaskView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-/** 待查看的小标签。 */
-@Composable
-internal fun WaitPill(text: String, bad: Boolean = false) {
-    val p = kuai
-    Text(
-        text,
-        color = if (bad) p.red else p.waitText,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.SemiBold,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(if (bad) p.red.copy(alpha = 0.14f) else p.waitBg)
-            .padding(horizontal = 9.dp, vertical = 2.dp),
-    )
-}
-
-/** 两行的顶栏：返回、标题、下面一行小字，左边可放程序图标，右边可以放按钮。横屏时矮一些、标题和小字排在一行，
- * 输入法弹出着时收起。 */
-@Composable
-internal fun TitleBar(
-    title: String,
-    sub: String?,
-    onBack: () -> Unit,
-    leading: (@Composable () -> Unit)? = null,
-    trailing: @Composable () -> Unit = {},
-) {
-    if (headerHidden()) return
-    val p = kuai
-    val back = stringResource(R.string.back)
-    val land = isLandscape()
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = if (land) 48.dp else 56.dp).padding(start = 4.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(
-            Modifier.size(if (land) 44.dp else 48.dp).clip(CircleShape).clickable(onClick = onBack).semantics { contentDescription = back },
-            contentAlignment = Alignment.Center,
-        ) {
-            Ico(R.drawable.ic_arrow_left, p.fg)
-        }
-        leading?.invoke()
-        val start = if (leading != null) 4.dp else 0.dp
-        if (land) {
-            Row(Modifier.weight(1f).padding(start = start), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    title,
-                    color = p.fg,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.alignByBaseline().weight(1f, fill = false),
-                )
-                if (!sub.isNullOrEmpty()) {
-                    Text(
-                        sub,
-                        color = p.mute,
-                        fontSize = 12.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.alignByBaseline().weight(1f, fill = false),
-                    )
-                }
-            }
-        } else {
-            Column(Modifier.weight(1f).padding(start = start)) {
-                Text(
-                    title,
-                    color = p.fg,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!sub.isNullOrEmpty()) {
-                    Text(sub, color = p.mute, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-        trailing()
-    }
-}
-
-@Composable
-internal fun Toggle(on: Boolean, label: String, enabled: Boolean = true, onChange: ((Boolean) -> Unit)?) {
-    val p = kuai
-    Switch(
-        checked = on,
-        onCheckedChange = onChange,
-        enabled = enabled,
-        modifier = Modifier.semantics { contentDescription = label },
-        colors = SwitchDefaults.colors(
-            checkedThumbColor = p.onAcc,
-            checkedTrackColor = p.accFill,
-            checkedBorderColor = p.accFill,
-            uncheckedThumbColor = p.mute,
-            uncheckedTrackColor = p.high,
-            uncheckedBorderColor = p.line,
-        ),
-    )
-}
 
 @Composable
 private fun enabledText(task: TaskView): String =
@@ -171,12 +59,11 @@ private fun enabledText(task: TaskView): String =
 /** 没成的（启动失败、步骤失败、运行失败…）。 */
 private fun RunView.bad() = tone == "bad"
 
-/** 状态的颜色：在跑的蓝、等人的黄、没成的红，别的灰。 */
+/** 状态的颜色：等人的琥珀、没成的红，别的是次要文字。 */
 @Composable
 private fun RunView.color(): Color = when (tone) {
-    "acc" -> kuai.accText
-    "warn" -> kuai.waitText
-    "bad" -> kuai.red
+    "warn" -> kuai.wait
+    "bad" -> kuai.bad
     else -> kuai.mute
 }
 
@@ -186,30 +73,23 @@ private fun stateText(run: RunView): String =
     if (run.took.isEmpty()) run.label else run.label + " · " + stringResource(R.string.took, run.took)
 
 /**
- * 首页「任务」标签：一个任务一张卡片，写最后一次运行，要处理的排在前面（核心排好的）；开关启用、暂停。
+ * 首页「任务」标签：一个任务一行，写最后一次运行，要处理的排在前面（核心排好的）；开关启用、暂停。
  * 任务在电脑版、网页版上添加、修改。
  */
 @Composable
-fun TasksTab(core: Core, host: HostView, tasks: List<TaskView>?, modifier: Modifier, onOpen: (String) -> Unit) {
-    val p = kuai
+fun TasksTab(core: Core, host: HostView, tasks: List<TaskView>?, scroll: ScrollState, pad: PaddingValues, onOpen: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     // 点了开关、主机还没推来新的：先照点的显示
     val pending = remember { mutableStateMapOf<String, Boolean>() }
     var error by remember { mutableStateOf<String?>(null) }
-    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).wide()) {
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(pad).wide()) {
         when {
-            tasks == null -> Box(Modifier.fillMaxWidth().padding(top = 64.dp), contentAlignment = Alignment.Center) { Spinner(22.dp) }
-            tasks.isEmpty() -> Text(
-                stringResource(R.string.no_tasks),
-                color = p.mute,
-                fontSize = 14.5.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 56.dp, bottom = 16.dp),
-            )
+            tasks == null -> Box(Modifier.fillMaxWidth().padding(top = 64.dp), contentAlignment = Alignment.Center) { Sticks(34.dp) }
+            tasks.isEmpty() -> Blank(R.drawable.ic_clock, stringResource(R.string.no_tasks))
             else -> tasks.forEach { task ->
                 if (pending[task.id] == task.enabled) pending.remove(task.id)
                 val on = pending[task.id] ?: task.enabled
-                TaskCard(task.copy(enabled = on), onClick = { onOpen(task.id) }) { want ->
+                TaskLine(task.copy(enabled = on), onClick = { onOpen(task.id) }) { want ->
                     pending[task.id] = want
                     error = null
                     scope.launch {
@@ -222,74 +102,47 @@ fun TasksTab(core: Core, host: HostView, tasks: List<TaskView>?, modifier: Modif
             }
         }
         ErrorLine(error)
-        if (tasks != null) {
-            Text(
-                stringResource(R.string.tasks_footer),
-                color = p.mute,
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 24.dp),
-            )
-        }
-        Spacer(Modifier.navigationBarsPadding())
+        if (tasks != null) Lead(stringResource(R.string.tasks_footer), Modifier.padding(top = 18.dp))
     }
 }
 
 /**
- * 一张任务卡片：运行什么、名字；什么时候运行、在哪；最后一次运行（要处理的标出来）；右边开关。有没跑完的、
- * 要处理的运行时写它：接着聊的对话在等确认的那一次不一定是最后一次。
+ * 一个任务：名称，下面是什么时候运行、在哪，再下面是最后一次运行（要处理的标出来）；右边开关。有没跑完的、要处理的运行时写
+ * 它：接着聊的对话在等确认的那一次不一定是最后一次。
  */
 @Composable
-private fun TaskCard(task: TaskView, onClick: () -> Unit, onToggle: (Boolean) -> Unit) {
+private fun TaskLine(task: TaskView, onClick: () -> Unit, onToggle: (Boolean) -> Unit) {
     val p = kuai
     val last = task.runs.firstOrNull { it.going || it.attention } ?: task.runs.firstOrNull()
-    val shape = RoundedCornerShape(20.dp)
     Row(
-        Modifier
-            .padding(start = 12.dp, end = 12.dp, top = 10.dp)
-            .fillMaxWidth()
-            .clip(shape)
-            .background(p.surf)
-            .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 10.dp, top = 13.dp, bottom = 13.dp),
+        Modifier.fillMaxWidth().rowTap(onClick = onClick).padding(horizontal = EDGE, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        val dim = if (task.enabled) 1f else 0.62f
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TaskIcon(task, p.fg.copy(alpha = dim), size = 18.dp)
-                Text(
-                    task.name,
-                    color = p.fg.copy(alpha = dim),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            val whenText = if (task.enabled) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(task.name, color = if (task.enabled) p.fg else p.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val time = if (task.enabled) {
                 if (task.next.isEmpty()) task.schedule else stringResource(R.string.task_when_next, task.schedule, task.next)
             } else {
                 stringResource(R.string.task_paused) + " · " + task.schedule
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    whenText + " · " + task.place,
-                    color = p.mute.copy(alpha = dim),
-                    fontSize = 13.sp,
+                    time + " · " + task.place,
+                    color = p.mute,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                task.runner?.let { RunnerIcon(it, p.mute.copy(alpha = dim)) }
+                task.runner?.let { RunnerIcon(it, p.dim) }
             }
             if (last == null) {
-                Text(stringResource(R.string.no_runs), color = p.mute.copy(alpha = dim), fontSize = 13.5.sp)
+                Text(stringResource(R.string.no_runs), color = p.dim, fontSize = 13.5.sp, lineHeight = 19.sp)
             } else {
-                val color = if (last.bad() || last.tone == "warn") last.color() else p.mute.copy(alpha = dim)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (last.attention) Ico(if (last.bad()) R.drawable.ic_circle_x else R.drawable.ic_shield, color, size = 14.dp)
+                    if (last.state == RunState.RUNNING) Sticks(16.dp)
                     val what = when {
                         last.failed.isNotEmpty() -> last.label + " · " + last.failed
                         last.bad() || last.state == RunState.SKIPPED ->
@@ -298,8 +151,9 @@ private fun TaskCard(task: TaskView, onClick: () -> Unit, onToggle: (Boolean) ->
                     }
                     Text(
                         last.at + " · " + what,
-                        color = color,
+                        color = if (last.bad() || last.tone == "warn") last.color() else p.dim,
                         fontSize = 13.5.sp,
+                        lineHeight = 19.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -328,35 +182,32 @@ fun TaskScreen(core: Core, host: HostView, task: TaskView, onBack: () -> Unit, o
         trigger = null
     }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        TitleBar(task.name, enabledText(task), onBack)
+        TopBar(task.name, onBack, sub = enabledText(task))
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
             if (task.prompt.isNotEmpty()) {
                 Text(
                     task.prompt,
                     color = p.fg,
-                    fontSize = 15.sp,
-                    lineHeight = 22.sp,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp),
+                    fontSize = 16.sp,
+                    lineHeight = 26.sp,
+                    modifier = Modifier.padding(start = EDGE, end = EDGE, top = 4.dp, bottom = 14.dp),
                 )
             }
             TaskLacks(core, host.id, task)
-            Group {
-                Field(stringResource(R.string.location), task.place + " · " + host.name)
-                Field(stringResource(if (task.job.isEmpty()) R.string.program else R.string.task_content), task.program.ifEmpty { "—" })
-                // 运行命令的写命令，别的种类写填了什么
-                if (task.job.isNotEmpty() && task.command.isNotEmpty()) Field(stringResource(R.string.will_run), task.commandLine, mono = true)
-                task.runner?.let { Field(stringResource(R.string.runner), it.tip) }
-                task.facts.forEach { Field(it.label, it.value) }
-                StepsField(stringResource(R.string.before_run), task.chain.takeWhile { !it.core })
-                StepsField(stringResource(R.string.after_run), task.chain.dropWhile { !it.core }.drop(1))
-                task.rules.forEach { Field(it.label, it.value) }
-                if (task.next.isNotEmpty()) Field(stringResource(R.string.next_run), task.next)
-                trigger?.let { Field(stringResource(R.string.trigger), it.text) }
-            }
+            Field(stringResource(R.string.location), task.place + " · " + host.name)
+            Field(stringResource(if (task.job.isEmpty()) R.string.program else R.string.task_content), task.program.ifEmpty { "—" })
+            // 运行命令的写命令，别的种类写填了什么
+            if (task.job.isNotEmpty() && task.command.isNotEmpty()) Field(stringResource(R.string.will_run), task.commandLine, mono = true)
+            task.runner?.let { Field(stringResource(R.string.runner), it.tip) }
+            task.facts.forEach { Field(it.label, it.value) }
+            StepsField(stringResource(R.string.before_run), task.chain.takeWhile { !it.core })
+            StepsField(stringResource(R.string.after_run), task.chain.dropWhile { !it.core }.drop(1))
+            task.rules.forEach { Field(it.label, it.value) }
+            if (task.next.isNotEmpty()) Field(stringResource(R.string.next_run), task.next)
+            trigger?.let { Field(stringResource(R.string.trigger), it.text) }
             trigger?.error?.takeIf { it.isNotEmpty() && task.enabled }?.let { ErrorLine(stringResource(R.string.trigger_error, it)) }
-            Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
-                SecondaryButton(stringResource(R.string.run_now), icon = R.drawable.ic_play, busy = busy) {
-                    if (busy) return@SecondaryButton
+            Box(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp)) {
+                Btn(stringResource(R.string.run_now), kind = Kind.MAIN, wide = true, busy = busy, icon = R.drawable.ic_play) {
                     busy = true
                     error = null
                     scope.launch {
@@ -368,18 +219,10 @@ fun TaskScreen(core: Core, host: HostView, task: TaskView, onBack: () -> Unit, o
             ErrorLine(error)
             SectionLabel(stringResource(R.string.runs))
             if (task.runs.isEmpty()) {
-                Text(
-                    stringResource(R.string.no_runs),
-                    color = p.mute,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                )
+                Lead(stringResource(R.string.no_runs))
             } else {
-                Group {
-                    task.runs.forEachIndexed { i, run ->
-                        if (i > 0) Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(1.dp).background(p.line))
-                        RunLine(run, onClick = if (opens(run)) ({ onRun(run) }) else null)
-                    }
+                task.runs.forEach { run ->
+                    RunLine(run, onClick = if (opens(run)) ({ onRun(run) }) else null)
                 }
             }
             Spacer(Modifier.height(16.dp).navigationBarsPadding())
@@ -393,105 +236,45 @@ private fun opens(run: RunView): Boolean =
     run.term != null || run.answer || run.screen || run.state == RunState.FAILED || run.canContinue || run.chat != null ||
         run.action == "open" || run.action == "view" || run.cancel.isNotEmpty()
 
-/** 浅底的按钮，占满一行。`tall`：和 [WideButton] 摆在一起，一样高；`fill`：弹层里底色和 `surf` 一样，另给一个。 */
-@Composable
-internal fun SecondaryButton(text: String, icon: Int? = null, busy: Boolean = false, tall: Boolean = false, fill: Color = kuai.surf, onClick: () -> Unit) {
-    val p = kuai
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(if (tall) 52.dp else 48.dp)
-            .clip(RoundedCornerShape(if (tall) 16.dp else 14.dp))
-            .background(fill)
-            .clickable(onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        if (busy) {
-            Spinner(18.dp)
-        } else {
-            if (icon != null) {
-                Ico(icon, p.fg, size = 17.dp)
-                Spacer(Modifier.size(8.dp))
-            }
-            Text(text, color = p.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
+/** 一次运行：时刻、右边是状态，下面是最后一行，有链接、要重试的再各写一行。 */
 @Composable
 private fun RunLine(run: RunView, onClick: (() -> Unit)?) {
     val p = kuai
     Column(
         Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+            .then(if (onClick != null) Modifier.rowTap(onClick = onClick) else Modifier)
+            .padding(horizontal = EDGE, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(run.at, color = p.fg, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-            RunStatus(run)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(run.at, color = p.fg, fontSize = 16.sp, lineHeight = 24.sp, modifier = Modifier.weight(1f))
+            if (run.state == RunState.RUNNING) Sticks(18.dp)
+            Tail(if (run.attention) run.label else stateText(run), run.color())
         }
         // 哪一步失败了写在原因前面；最后一行是程序的状态栏时核心给别的
         val line = if (run.failed.isEmpty()) run.line else listOf(run.failed, run.line).filter { it.isNotEmpty() }.joinToString(" · ")
         if (line.isNotEmpty()) {
-            Text(line, color = p.mute, fontSize = 13.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(line, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         val context = LocalContext.current
         if (run.linkUrl.isNotEmpty()) {
             Row(
-                Modifier.clip(RoundedCornerShape(8.dp)).clickable { openUrl(context, run.linkUrl) }.padding(vertical = 5.dp),
+                Modifier.tap(shape = RoundedCornerShape(8.dp)) { openUrl(context, run.linkUrl) }.padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                Ico(R.drawable.ic_external_link, p.accText, size = 14.dp)
-                Text(run.link, color = p.accText, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Ico(R.drawable.ic_external_link, p.mute, size = 15.dp)
+                Text(run.link, color = p.fg, fontSize = 14.sp, textDecoration = TextDecoration.Underline, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (run.retry.isNotEmpty()) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Ico(R.drawable.ic_hourglass, p.mute, size = 13.dp)
-                Text(run.retry, color = p.mute, fontSize = 13.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Ico(R.drawable.ic_hourglass, p.mute, size = 14.dp)
+                Text(run.retry, color = p.mute, fontSize = 13.5.sp)
             }
         }
     }
-}
-
-@Composable
-private fun RunStatus(run: RunView) {
-    val p = kuai
-    when {
-        run.attention -> WaitPill(run.label, bad = run.bad())
-        run.state == RunState.RUNNING -> Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Pulse(p.accText)
-            Text(stateText(run), color = p.accText, fontSize = 12.5.sp, maxLines = 1)
-        }
-        else -> Text(stateText(run), color = run.color(), fontSize = 12.5.sp, maxLines = 1)
-    }
-}
-
-/** 运行页、终端画面页顶栏左边的程序图标。 */
-@Composable
-private fun RunTile(task: TaskView?, run: RunView) {
-    val state = when (run.state) {
-        RunState.RUNNING -> RowState.RUNNING
-        RunState.ASKING -> RowState.WAITING
-        else -> null
-    }
-    // 这次运行的不一定是任务现在的内容（后来改过）
-    val mark = if (run.ai || task == null) null else run.steps.firstOrNull { it.part == "run" }?.mark ?: task.mark
-    ToolTile(
-        task?.tool ?: io.github.finmoor.kuai.front.Tool.Shell,
-        state,
-        terminal = false,
-        size = 34.dp,
-        radius = 10.dp,
-        icon = mark?.let { { tint -> MarkIcon(it, "job", tint, 17.dp) } },
-    )
 }
 
 /**
@@ -551,9 +334,8 @@ fun RunScreen(
         Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
             // 超时的带上等了多久（核心写成「· 1 小时内未回答」）
             val why = if (run.state == RunState.TIMEOUT && run.endedNote.isNotEmpty()) " " + run.endedNote else ""
-            TitleBar(task?.name ?: "", run.at + " · " + stateText(run) + why, onBack, leading = { RunTile(task, run) }) {
-                run.runner?.let { Box(Modifier.padding(end = 8.dp)) { RunnerIcon(it, p.mute, 18.dp) } }
-                if (exports || find.ready) BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { menu = true }
+            TopBar(task?.name ?: "", onBack, sub = run.at + " · " + stateText(run) + why, mark = run.runner?.let { { RunnerIcon(it, p.mute, 16.dp) } }) {
+                if (exports || find.ready) BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
             }
             val term = run.term
             RunNotice(run, stopping, stop)
@@ -584,8 +366,8 @@ fun RunScreen(
                         run.ended -> stringResource(R.string.run_no_screen)
                         else -> main.label
                     }
-                    val color = if (main?.state == "fail") p.red else p.mute
-                    Text(said, color = color, fontSize = 14.5.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(24.dp))
+                    val color = if (main?.state == "fail") p.bad else p.mute
+                    Text(said, color = color, fontSize = 15.sp, lineHeight = 23.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(30.dp))
                 }
             } }
             val note = when {
@@ -598,9 +380,10 @@ fun RunScreen(
                 Text(
                     note,
                     color = p.mute,
-                    fontSize = 13.sp,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = EDGE, vertical = 8.dp),
                 )
             }
             ErrorLine(error)
@@ -614,25 +397,20 @@ fun RunScreen(
                     Modifier
                         .fillMaxWidth()
                         .background(p.bg)
-                        .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp)
+                        .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 16.dp)
                         .navigationBarsPadding()
                         .wide(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (screen) {
                         Box(Modifier.weight(1f)) {
-                            SecondaryButton(stringResource(R.string.run_screen), icon = R.drawable.ic_terminal, onClick = onScreen)
+                            Btn(stringResource(R.string.run_screen), kind = Kind.SOFT, wide = true, icon = R.drawable.ic_terminal, onClick = onScreen)
                         }
                     }
                     if (next) {
                         Box(Modifier.weight(1f)) {
-                            AccentButton(
-                                stringResource(if (moved != null) R.string.open_chat else R.string.continue_chat),
-                                icon = R.drawable.ic_message_square,
-                                busy = continuing,
-                            ) {
-                                if (moved != null) return@AccentButton onChat(moved)
-                                if (continuing) return@AccentButton
+                            Btn(stringResource(if (moved != null) R.string.open_chat else R.string.continue_chat), kind = Kind.MAIN, wide = true, busy = continuing, icon = R.drawable.ic_message_square) {
+                                if (moved != null) return@Btn onChat(moved)
                                 continuing = true
                                 error = null
                                 scope.launch {
@@ -663,46 +441,18 @@ private fun FailBlock(reason: String) {
     val p = kuai
     Row(
         Modifier
-            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .padding(horizontal = 20.dp, vertical = 14.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(p.red.copy(alpha = 0.09f))
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .clip(RoundedCornerShape(20.dp))
+            .background(well)
+            .padding(horizontal = 18.dp, vertical = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Ico(R.drawable.ic_circle_x, p.red, size = 22.dp, modifier = Modifier.padding(top = 1.dp))
+        Ico(R.drawable.ic_circle_x, p.bad, size = 20.dp, modifier = Modifier.padding(top = 2.dp))
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(stringResource(R.string.run_failed), color = p.red, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
-            if (reason.isNotEmpty()) Text(reason, color = p.fg, fontSize = 14.5.sp, lineHeight = 23.sp)
-            Text(stringResource(R.string.run_failed_sub), color = p.mute, fontSize = 13.5.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 2.dp))
-        }
-    }
-}
-
-/** 主色渐变的按钮，占满所在的格子。 */
-@Composable
-internal fun AccentButton(text: String, icon: Int? = null, busy: Boolean = false, onClick: () -> Unit) {
-    val p = kuai
-    val shape = RoundedCornerShape(14.dp)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .shadow(6.dp, shape, ambientColor = p.accGlow, spotColor = p.accGlow)
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(p.accHigh, p.accFill)))
-            .clickable(onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        if (busy) {
-            Spinner(18.dp)
-        } else {
-            if (icon != null) {
-                Ico(icon, p.onAcc, size = 18.dp)
-                Spacer(Modifier.size(8.dp))
-            }
-            Text(text, color = p.onAcc, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(stringResource(R.string.run_failed), color = p.fg, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
+            if (reason.isNotEmpty()) Text(reason, color = p.fg, fontSize = 15.sp, lineHeight = 24.sp)
+            Text(stringResource(R.string.run_failed_sub), color = p.mute, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 2.dp))
         }
     }
 }
@@ -715,7 +465,7 @@ fun RunTermScreen(core: Core, host: HostView, task: TaskView?, run: RunView, onB
     val term = remember(run.id) { run.term }
     LinkHost(rememberFileNav(core, host, term ?: "run:${run.id}")) {
         Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-            TitleBar(stringResource(R.string.run_screen), listOfNotNull(task?.name, run.at).joinToString(" · "), onBack)
+            TopBar(stringResource(R.string.run_screen), onBack, sub = listOfNotNull(task?.name, run.at).joinToString(" · "))
             Box(Modifier.weight(1f)) {
                 if (term != null) TerminalBody(core, host.id, term) else RunScreenBody(core, host.id, run.id)
             }

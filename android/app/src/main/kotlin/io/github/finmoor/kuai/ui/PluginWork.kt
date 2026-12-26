@@ -4,19 +4,23 @@ import android.content.Context
 import android.graphics.Bitmap
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,20 +42,21 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -249,9 +254,9 @@ internal fun rememberDesk(
     return desk
 }
 
-/** 正在做的几件和提示：在顶上，不挡底下的按钮和输入框。弹层是单独的窗口，盖住主界面的，在里面另放一份。 */
+/** 正在做的几件和提示：浮在底部的控件上面，一会儿自己收起。弹层是单独的窗口，盖住主界面的，在里面另放一份（`inside`）。 */
 @Composable
-internal fun DeskLayer(desk: PluginDesk, modifier: Modifier = Modifier) {
+internal fun DeskLayer(desk: PluginDesk, modifier: Modifier = Modifier, inside: Boolean = false) {
     val app = LocalContext.current.applicationContext as Kuai
     val jobs by app.board.jobs.collectAsState()
     val shown by app.note.collectAsState()
@@ -272,7 +277,12 @@ internal fun DeskLayer(desk: PluginDesk, modifier: Modifier = Modifier) {
     }
     if (jobs.isEmpty() && note == null) return
     Column(
-        modifier.wide().padding(horizontal = 12.dp, vertical = 8.dp),
+        if (inside) {
+            modifier.wide().padding(horizontal = 16.dp, vertical = 6.dp)
+        } else {
+            modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)).wide().padding(start = 20.dp, end = 20.dp, bottom = 104.dp)
+        },
+        horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         jobs.forEach { JobCard(it) { desk.core.cancelJob(it.id) } }
@@ -285,116 +295,108 @@ internal fun DeskLayer(desk: PluginDesk, modifier: Modifier = Modifier) {
     }
 }
 
+/** 反过来的底色：深色的界面上是浅的，看得出是临时的。 */
 @Composable
-private fun DeskCard(content: @Composable () -> Unit) {
+private fun Modifier.toast(): Modifier {
     val p = kuai
-    val shape = RoundedCornerShape(16.dp)
-    Box(
-        Modifier.fillMaxWidth().shadow(10.dp, shape).clip(shape).background(p.raised).border(1.dp, p.line, shape),
-    ) { content() }
+    val shape = RoundedCornerShape(23.dp)
+    return dropShadow(shape, Shadow(radius = 34.dp, color = p.sh, offset = DpOffset(0.dp, 12.dp))).clip(shape).background(p.fg)
 }
 
+@Composable
+private fun ToastButton(text: String, onClick: () -> Unit) {
+    Text(
+        text,
+        color = kuai.bg,
+        fontSize = 14.5.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        modifier = Modifier.tap(onClick = onClick).background(kuai.bg.copy(alpha = 0.14f), CircleShape).padding(horizontal = 14.dp, vertical = 9.dp),
+    )
+}
+
+/** 正在做的一件：做什么、哪个插件的，做到哪了，能取消。 */
 @Composable
 private fun JobCard(job: JobView, onCancel: () -> Unit) {
     val p = kuai
-    DeskCard {
-        Column(Modifier.padding(start = 16.dp, end = 6.dp, bottom = 14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        job.name,
-                        color = p.fg,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Text(job.by, color = p.mute, fontSize = 13.sp, maxLines = 1)
-                }
-                TextLink(stringResource(R.string.cancel), onCancel)
+    val ink = p.bg.copy(alpha = 0.78f)
+    Column(Modifier.toast().fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 5.dp, bottom = 14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                job.name,
+                color = p.bg,
+                fontSize = 14.5.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(job.by, color = ink, fontSize = 13.5.sp, maxLines = 1)
+            Spacer(Modifier.weight(0.01f))
+            ToastButton(stringResource(R.string.cancel), onCancel)
+        }
+        val progress = job.progress
+        Row(Modifier.padding(end = 12.dp, top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(progress.text, color = ink, fontSize = 13.5.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
+            if (progress.count.isNotEmpty()) Text(progress.count, color = ink, fontSize = 13.5.sp)
+        }
+        progress.percent?.let {
+            Box(Modifier.padding(top = 8.dp, end = 12.dp).fillMaxWidth().height(5.dp).background(p.bg.copy(alpha = 0.18f), CircleShape)) {
+                Box(Modifier.fillMaxWidth(it.toInt().coerceIn(0, 100) / 100f).height(5.dp).background(p.bg, CircleShape))
             }
-            Box(Modifier.padding(end = 10.dp)) { ProgressLine(job.progress) }
         }
     }
 }
 
+/** 一条提示；点了收起。 */
 @Composable
 private fun NoteCard(note: DeskNote, where: String, onOpen: (() -> Unit)?, onClose: () -> Unit) {
     val p = kuai
-    val close = stringResource(R.string.close)
+    val ink = p.bg.copy(alpha = 0.78f)
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    DeskCard {
-        Row(Modifier.padding(start = 14.dp, end = 2.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Ico(
-                if (note.bad) R.drawable.ic_triangle_alert else R.drawable.ic_info,
-                if (note.bad) p.red else p.accText,
-                size = 18.dp,
-                modifier = Modifier.padding(top = 13.dp).size(18.dp),
-            )
-            Column(
-                Modifier.weight(1f).heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
-            ) {
-                Text(note.title, color = p.fg, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
-                if (note.text.isNotEmpty()) {
-                    Text(note.text, color = p.mute, fontSize = 13.5.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 2.dp))
-                }
-                if (where.isNotEmpty()) Text(where, color = p.dim, fontSize = 12.5.sp, modifier = Modifier.padding(top = 2.dp))
-                if (onOpen != null || note.copy.isNotEmpty()) {
-                    // 文字自己有 10 的左边距：和上面对齐
-                    Row(Modifier.offset(x = (-10).dp)) {
-                        if (onOpen != null) {
-                            TextLink(stringResource(R.string.open)) {
-                                onOpen()
-                                onClose()
-                            }
-                        }
-                        if (note.copy.isNotEmpty()) {
-                            TextLink(stringResource(R.string.copy)) {
-                                scope.launch { clipboard.put(note.copy) }
-                                onClose()
-                            }
-                        }
-                    }
-                }
+    val close = stringResource(R.string.close)
+    Row(
+        Modifier.toast().clickable(onClickLabel = close, onClick = onClose).heightIn(min = 46.dp).padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f, fill = false).heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 8.dp, end = 10.dp)) {
+            Text(note.title, color = p.bg, fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = if (note.text.isEmpty()) FontWeight.Normal else FontWeight.SemiBold)
+            if (note.text.isNotEmpty()) Text(note.text, color = ink, fontSize = 14.sp, lineHeight = 20.sp)
+            if (where.isNotEmpty()) Text(where, color = ink, fontSize = 13.5.sp, lineHeight = 19.sp)
+        }
+        if (onOpen != null) {
+            ToastButton(stringResource(R.string.open)) {
+                onOpen()
+                onClose()
             }
-            Box(
-                Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClose).semantics { contentDescription = close },
-                contentAlignment = Alignment.Center,
-            ) { Ico(R.drawable.ic_x, p.mute, size = 17.dp) }
+        }
+        if (note.copy.isNotEmpty()) {
+            ToastButton(stringResource(R.string.copy)) {
+                scope.launch { clipboard.put(note.copy) }
+                onClose()
+            }
         }
     }
-}
-
-/** 主色的文字按钮：放在一行字里。 */
-@Composable
-internal fun TextLink(text: String, onClick: () -> Unit) {
-    Text(
-        text,
-        color = kuai.accText,
-        fontSize = 14.sp,
-        fontWeight = FontWeight.Medium,
-        maxLines = 1,
-        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 11.dp),
-    )
 }
 
 /** 做到哪了：左边写在做什么，右边写几分之几，下面是条；不知道一共多少的只转。 */
 @Composable
 internal fun ProgressLine(progress: ViewProgress) {
     val p = kuai
+    val ink = p.mute
     Column {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (progress.percent == null) Spinner(14.dp)
-            Text(progress.text, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
-            if (progress.count.isNotEmpty()) Text(progress.count, color = p.mute, fontSize = 13.sp)
+            if (progress.percent == null) Sticks(18.dp)
+            Text(progress.text, color = ink, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.weight(1f))
+            if (progress.count.isNotEmpty()) Text(progress.count, color = ink, fontSize = 14.sp)
         }
         progress.percent?.let { percent ->
             Spacer(Modifier.height(8.dp))
-            Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(p.high)) {
-                Box(Modifier.fillMaxWidth(percent / 100f).height(5.dp).clip(CircleShape).background(p.accFill))
-            }
+            UsedBar(percent.toInt(), p.fg.copy(alpha = 0.74f))
         }
     }
 }
@@ -420,14 +422,4 @@ internal fun PluginIcon(svg: String, kind: String, tint: Color, size: Dp = 20.dp
     val px = with(LocalDensity.current) { size.roundToPx() }
     val mask = remember(svg, px) { if (svg.isEmpty()) null else maskOf(svg, px) }
     if (mask != null) Icon(mask, contentDescription = null, tint = tint, modifier = Modifier.size(size)) else Ico(offerDrawable(kind), tint, size)
-}
-
-/** 图标牌：圆角的底上一个图标。 */
-@Composable
-internal fun IconTile(size: Dp = 40.dp, icon: @Composable (Color) -> Unit) {
-    val p = kuai
-    Box(
-        Modifier.size(size).background(p.high, RoundedCornerShape(size * 0.3f)),
-        contentAlignment = Alignment.Center,
-    ) { icon(p.mute) }
 }

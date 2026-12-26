@@ -18,6 +18,7 @@
     <string name="unreachable_title">Cannot connect to %1$s</string>
     <string name="last_connected">Last connected %1$s</string>
     <string name="reconnect">Reconnect</string>
+    <string name="back_to_host">Back to %1$s</string>
     <string name="key_changed_title">The host key of %1$s has changed</string>
     <string name="key_changed_body">It doesn\'t match the key recorded when the host was added, so the connection was stopped. If the host was reinstalled, generate a new QR code on your computer.</string>
     <string name="host_disabled_title">Host disabled</string>
@@ -28,7 +29,6 @@
     <string name="host_idle_title">%1$s is not connected</string>
     <string name="host_off_title">%1$s is offline</string>
     <string name="host_revoked">Key removed</string>
-    <string name="via_hub">Via %1$s</string>
     <string name="hosts_synced">The host list follows %1$s</string>
     <string name="revoked_title">Cannot sign in to %1$s</string>
     <string name="revoked_body">This phone\'s key was removed.</string>
@@ -85,7 +85,6 @@
     <string name="more_lines">%1$d more lines</string>
     <string name="view_changes">View changes</string>
     <string name="export_chat">Export chat</string>
-    <string name="hide_changes">Hide</string>
     <string name="copy">Copy</string>
     <string name="stop">Stop</string>
     <string name="cancel">Cancel</string>
@@ -166,7 +165,6 @@
     <string name="user_name">Username</string>
     <string name="route">Route</string>
     <string name="route_direct">Direct</string>
-    <string name="route_via_jump">Via jump host</string>
     <string name="route_via">Via jump host %1$s</string>
     <string name="route_auto">Direct, or via jump host %1$s if unreachable</string>
     <string name="host_key">Host key</string>
@@ -336,6 +334,10 @@
     <string name="ssh_lost">Disconnected: %1$s</string>
     <!-- Batch 3: notifications, needs attention, switching in a session -->
     <string name="waiting_title">Needs attention</string>
+    <string name="new_reply">New reply</string>
+    <string name="others_waiting">Another host needs attention</string>
+    <string name="others_new">New replies on another host</string>
+    <string name="scheduled_tasks">Scheduled tasks</string>
     <string name="notify_optin_title">Turn on notifications</string>
     <string name="notify_optin_body">Get notified when a session needs attention, and allow or deny commands from the notification. Kuai stays connected to %1$s in the background.</string>
     <string name="notify_optin_no">Not now</string>
@@ -373,7 +375,6 @@
     <string name="session_show">Show AI sessions as</string>
     <string name="session_show_sub">Applies when an AI program in a terminal has a linked chat. Switch in the session\'s top bar.</string>
     <string name="switch_to_terminal">Switch to terminal</string>
-    <string name="current">Current</string>
     <string name="faster">Faster</string>
     <string name="smarter">Smarter</string>
     <string name="handoff">Hand off</string>
@@ -399,10 +400,10 @@
     <string name="locked_title">Kuai is locked</string>
     <string name="unlock">Unlock</string>
     <string name="quota">Quota</string>
-    <string name="quota_ring">Quota, %1$d%% used</string>
-    <string name="quota_read_now">Read just now</string>
-    <string name="quota_read_ago">Read %1$d min ago</string>
-    <string name="quota_failed">Could not read: %1$s</string>
+    <string name="quota_read_now">Updated just now</string>
+    <string name="quota_read_ago">Updated %1$d min ago</string>
+    <string name="quota_reading">Updating…</string>
+    <string name="quota_failed">Update failed: %1$s</string>
     <!-- Files and links in a session -->
     <string name="files_and_links">Files and links</string>
     <string name="files_group">Files</string>
@@ -506,7 +507,6 @@
     <string name="copy_to">Copy to…</string>
     <string name="copy_plugin_title">Copy plugin “%1$s” to other hosts</string>
     <string name="copy_plugin_note">The copy is “Not confirmed” and does not run until you enable it on that host.</string>
-    <string name="copying">Copying…</string>
     <string name="copied_plugin">Copied, not enabled yet</string>
     <string name="go_enable">Go to enable</string>
     <string name="plugin_install">Install plugin…</string>

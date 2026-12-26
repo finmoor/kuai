@@ -8,7 +8,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -19,8 +18,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,12 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -51,12 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
@@ -67,16 +55,9 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import io.github.finmoor.kuai.R
@@ -285,118 +266,28 @@ internal suspend fun shareFile(context: Context, core: Core, host: String, file:
     }
 }
 
-/** 文件前面的类型小块：扩展名，网页、图片、Markdown、代码各一种颜色；目录是文件夹。 */
-@Composable
-internal fun FileTile(name: String, dir: Boolean, size: Dp = 36.dp) {
-    val p = kuai
-    val shape = RoundedCornerShape(9.dp)
-    if (dir) {
-        Box(Modifier.size(size, size - 2.dp).background(p.wait.copy(alpha = 0.14f), shape), contentAlignment = Alignment.Center) {
-            Ico(R.drawable.ic_folder, p.waitText, size = 18.dp)
-        }
-        return
-    }
+/** 文件的图标，按扩展名分几种。 */
+private fun fileIcon(name: String): Int {
     val ext = name.substringAfterLast('.', "").lowercase()
-    val (fg, bg) = tileColors(ext, p)
-    Box(Modifier.size(size, size - 2.dp).background(bg, shape), contentAlignment = Alignment.Center) {
-        if (ext.isEmpty() || ext.length > 4) {
-            Ico(R.drawable.ic_file, fg, size = 18.dp)
-        } else {
-            // 系统字号调大时缩小到放得下
-            Text(
-                ext.uppercase(),
-                color = fg,
-                fontWeight = FontWeight.Bold,
-                // 行高跟着字（默认的 24sp 在字号调大时比小块还高，字落到底下）
-                lineHeight = 1.2.em,
-                maxLines = 1,
-                softWrap = false,
-                autoSize = TextAutoSize.StepBased(minFontSize = 5.sp, maxFontSize = 9.sp, stepSize = 0.5.sp),
-                modifier = Modifier.padding(horizontal = 3.dp),
-            )
-        }
+    return when {
+        fileKind(name) == FileKind.IMAGE -> R.drawable.ic_image
+        ext in setOf("md", "markdown", "mdx", "txt", "pdf", "doc", "docx") -> R.drawable.ic_file_text
+        ext in setOf("zip", "gz", "tgz", "7z", "rar", "tar") -> R.drawable.ic_file_archive
+        ext in CODE_EXTS -> R.drawable.ic_file_code
+        else -> R.drawable.ic_file
     }
 }
 
 private val CODE_EXTS = setOf(
     "kt", "kts", "rs", "ts", "tsx", "js", "jsx", "mjs", "py", "go", "java", "swift", "c", "h", "cpp", "hpp", "cs", "rb", "php",
-    "sh", "ps1", "vue", "svelte", "dart", "lua", "zig",
+    "sh", "ps1", "vue", "svelte", "dart", "lua", "zig", "html", "htm", "css", "json", "toml", "yaml", "yml", "xml", "sql",
 )
 
-private fun tileColors(ext: String, p: Palette): Pair<Color, Color> {
-    // 浅色主题用深一档的字
-    fun pick(dark: Long, light: Long, alpha: Float, tint: Long) =
-        Color(if (p.dark) dark else light) to Color(tint).copy(alpha = alpha)
-    return when {
-        ext == "html" || ext == "htm" -> pick(0xFFF09A5E, 0xFFC2621F, 0.16f, 0xFFF08C50)
-        ext == "md" || ext == "markdown" || ext == "mdx" -> pick(0xFF80ABFF, 0xFF2F6FE0, 0.18f, 0xFF3B7BF6)
-        fileKind("a.$ext") == FileKind.IMAGE -> pick(0xFF6FD184, 0xFF2E8B47, 0.15f, 0xFF58C26E)
-        ext in CODE_EXTS -> pick(0xFFB79BF5, 0xFF7C4DDB, 0.18f, 0xFFA078F0)
-        else -> p.mute to p.high
-    }
-}
-
-/** 一行文件（或网址）：类型小块、名字、下面一行小字，右边可放图标。 */
+/** 一行文件、目录：能进到里面的右边有箭头，忽略的（`dimmed`）淡一档。 */
 @Composable
-internal fun FileLine(
-    lead: @Composable () -> Unit,
-    name: String,
-    sub: String,
-    dimmed: Boolean = false,
-    trailing: Int? = null,
-    onLong: (() -> Unit)? = null,
-    onClick: () -> Unit,
-) {
-    val p = kuai
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .combinedClickable(onLongClick = onLong, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp)
-            .alpha(if (dimmed) 0.5f else 1f),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        lead()
-        Column(Modifier.weight(1f)) {
-            Text(name, color = p.fg, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (sub.isNotEmpty()) {
-                Text(sub, color = p.dim, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        if (trailing != null) Ico(trailing, p.dim, size = 18.dp)
-    }
-}
-
-/** 卡片里两行之间的线：从文字那里开始。 */
-@Composable
-private fun Divider(start: Dp = 62.dp) {
-    Box(Modifier.fillMaxWidth().padding(start = start).height(1.dp).background(kuai.line))
-}
-
-/** 顶栏上的圆形按钮（`dot`：右上角的小点，表示有更新）。 */
-@Composable
-internal fun BarButton(icon: Int, label: String, dot: Boolean = false, onClick: () -> Unit) {
-    val p = kuai
-    Box(
-        Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Ico(icon, p.fg, size = 21.dp)
-        if (dot) {
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 9.dp, end = 9.dp)
-                    .size(9.dp)
-                    .clip(CircleShape)
-                    .background(p.bg)
-                    .padding(1.5.dp)
-                    .clip(CircleShape)
-                    .background(p.accText),
-            )
-        }
+private fun FileLine(name: String, sub: String, dir: Boolean, into: Boolean = dir, dimmed: Boolean = false, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
+    RowItem(name, sub = sub, icon = if (dir) R.drawable.ic_folder else fileIcon(name), off = dimmed, onLong = onLong, onClick = onClick) {
+        if (into) Glyph(R.drawable.ic_chevron_right)
     }
 }
 
@@ -418,76 +309,51 @@ internal fun FilesSheet(nav: FileNav, session: String, onDismiss: () -> Unit) {
     LaunchedEffect(session) {
         call { nav.core.sessionMentions(nav.host, session) }.fold({ view = it }, { error = it.reason() })
     }
-    Sheet(onDismiss) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text(
-                stringResource(R.string.files_and_links),
-                color = p.fg,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 2.dp),
-            )
+    Sheet(onDismiss, stringResource(R.string.files_and_links), scroll = true) {
+        Column {
             val now = view
             when {
                 now == null && error == null -> Box(Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
-                    Spinner(20.dp)
+                    Sticks(20.dp)
                 }
                 now == null -> ErrorLine(error)
                 now.files.isEmpty() && now.urls.isEmpty() -> Text(
                     stringResource(R.string.no_files),
-                    color = p.dim,
-                    fontSize = 14.5.sp,
+                    color = p.mute,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
                 )
                 else -> {
                     if (now.files.isNotEmpty()) {
-                        GroupLabel(stringResource(R.string.files_group))
-                        Group {
-                            now.files.forEachIndexed { i, row ->
-                                if (i > 0) Divider()
-                                val sub = listOf(row.place, stringResource(actText(row.act)), atText(row.at))
-                                    .filter { it.isNotEmpty() }
-                                    .joinToString(" · ")
-                                FileLine({ FileTile(row.name, dir = false) }, row.name, sub) {
-                                    onDismiss()
-                                    nav.push(FilePage.View(row.file))
-                                }
+                        SectionLabel(stringResource(R.string.files_group), first = true)
+                        now.files.forEach { row ->
+                            val sub = listOf(row.place, stringResource(actText(row.act)), atText(row.at))
+                                .filter { it.isNotEmpty() }
+                                .joinToString(" · ")
+                            FileLine(row.name, sub, dir = false) {
+                                onDismiss()
+                                nav.push(FilePage.View(row.file))
                             }
                         }
                     }
                     if (now.urls.isNotEmpty()) {
-                        GroupLabel(stringResource(R.string.links_group))
-                        Group {
-                            now.urls.forEachIndexed { i, row ->
-                                if (i > 0) Divider()
-                                val sub = listOf(if (row.local) stringResource(R.string.local_url) else "", atText(row.at))
-                                    .filter { it.isNotEmpty() }
-                                    .joinToString(" · ")
-                                FileLine(
-                                    {
-                                        Box(Modifier.size(36.dp, 34.dp).background(p.high, RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
-                                            Ico(if (row.local) R.drawable.ic_monitor else R.drawable.ic_globe, p.mute, size = 18.dp)
-                                        }
-                                    },
-                                    row.shown,
-                                    sub,
-                                    trailing = if (row.local) null else R.drawable.ic_external_link,
-                                ) {
-                                    onDismiss()
-                                    if (row.local) nav.push(FilePage.Web(row.url)) else openUrl(context, row.url)
-                                }
-                            }
+                        SectionLabel(stringResource(R.string.links_group), first = now.files.isEmpty())
+                        now.urls.forEach { row ->
+                            val sub = listOf(if (row.local) stringResource(R.string.local_url) else "", atText(row.at))
+                                .filter { it.isNotEmpty() }
+                                .joinToString(" · ")
+                            RowItem(row.shown, sub = sub, icon = if (row.local) R.drawable.ic_monitor else R.drawable.ic_globe, onClick = {
+                                onDismiss()
+                                if (row.local) nav.push(FilePage.Web(row.url)) else openUrl(context, row.url)
+                            }) { if (!row.local) Glyph(R.drawable.ic_external_link) }
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            Group {
-                MenuRow(R.drawable.ic_folder, stringResource(R.string.browse_files)) {
-                    onDismiss()
-                    nav.browse()
-                }
+            MenuSep()
+            MenuRow(R.drawable.ic_folder, stringResource(R.string.browse_files)) {
+                onDismiss()
+                nav.browse()
             }
         }
     }
@@ -496,17 +362,6 @@ internal fun FilesSheet(nav: FileNav, session: String, onDismiss: () -> Unit) {
 /** 出现的时刻（毫秒）写短；不知道（终端里的字没有时刻）是空的。 */
 @Composable
 private fun atText(at: ULong): String = if (at == 0uL) "" else whenText(at / 1000u)
-
-@Composable
-private fun GroupLabel(text: String) {
-    Text(
-        text,
-        color = kuai.mute,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
-    )
-}
 
 /** 主机上的本机地址（localhost、127.0.0.1、[::1]）。 */
 internal fun isLoopback(url: String): Boolean {
@@ -549,7 +404,7 @@ private fun MissingScreen(nav: FileNav, page: FilePage.Missing) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        TitleBar(baseName(page.shown).ifEmpty { nav.hostName }, if (page.shown.isEmpty()) null else nav.hostName, { nav.pop() })
+        TopBar(baseName(page.shown).ifEmpty { nav.hostName }, { nav.pop() }, sub = if (page.shown.isEmpty()) null else nav.hostName)
         if (page.reason != null) {
             Empty(R.drawable.ic_triangle_alert, page.reason)
         } else {
@@ -599,14 +454,12 @@ private fun BrowseScreen(nav: FileNav, page: FilePage.Browse) {
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         val query = page.query
         if (query != null) {
-            SearchBar(query, onChange = { page.query = it }, onBack = { page.query = null }) {
-                if (query.isEmpty()) page.query = null else page.query = ""
-            }
+            SearchBar(query, onChange = { page.query = it }, onBack = { page.query = null })
             SearchResults(nav, page, query) { held = it }
         } else {
-            TitleBar(page.name, nav.hostName, { nav.pop() }) {
+            TopBar(page.name, { nav.pop() }, sub = nav.hostName) {
                 BarButton(R.drawable.ic_search, stringResource(R.string.search)) { page.query = "" }
-                BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { menu = true }
+                BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
             }
             Crumbs(page.name, page.dir) { go(it) }
             val dir = page.dir
@@ -621,18 +474,11 @@ private fun BrowseScreen(nav: FileNav, page: FilePage.Browse) {
                 is Listing.Done -> {
                     val rows = now.rows.filter { page.ignored || !it.ignored }
                     if (rows.isEmpty()) {
-                        Text(
-                            stringResource(R.string.no_files),
-                            color = p.dim,
-                            fontSize = 14.5.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                        )
+                        Blank(R.drawable.ic_folder, stringResource(R.string.no_files))
                     } else {
                         LazyColumn(Modifier.fillMaxSize(), state = page.listOf(dir), contentPadding = PaddingValues(bottom = 16.dp)) {
                             items(rows, key = { it.name }) { row ->
                                 val path = if (dir.isEmpty()) row.name else "$dir/${row.name}"
-                                if (row !== rows.first()) Divider(64.dp)
                                 val inside = row.dir || row.pack
                                 DirLine(row, onLong = { held = Held(fileAt(page.root, path), row.dir, row.pack) }) {
                                     if (inside) go(path) else nav.push(FilePage.View(fileAt(page.root, path)))
@@ -671,9 +517,6 @@ private fun BrowseScreen(nav: FileNav, page: FilePage.Browse) {
 /** 长按着的一个文件、目录 */
 private class Held(val file: FileRef, val dir: Boolean, val pack: Boolean)
 
-/** 点了进到里面的，右边放个箭头 */
-private fun intoIcon(into: Boolean): Int? = if (into) R.drawable.ic_chevron_right else null
-
 @Composable
 private fun DirLine(row: DirRow, onLong: () -> Unit, onClick: () -> Unit) {
     val sub = when {
@@ -681,7 +524,7 @@ private fun DirLine(row: DirRow, onLong: () -> Unit, onClick: () -> Unit) {
         row.dir -> if (row.mtime > 0u) whenText(row.mtime / 1000u) else ""
         else -> listOf(sizeText(row.size), if (row.mtime > 0u) whenText(row.mtime / 1000u) else "").filter { it.isNotEmpty() }.joinToString(" · ")
     }
-    FileLine({ FileTile(row.name, row.dir) }, row.name, sub, dimmed = row.ignored, trailing = intoIcon(row.dir || row.pack), onLong = onLong, onClick = onClick)
+    FileLine(row.name, sub, row.dir, into = row.dir || row.pack, dimmed = row.ignored, onLong = onLong, onClick = onClick)
 }
 
 /** 路径栏：范围的名字和各层，点了回到那一层；当前这层加粗。放不下时横着滑，停在最后。 */
@@ -692,56 +535,41 @@ private fun Crumbs(rootName: String, dir: String, onGo: (String) -> Unit) {
     val scroll = rememberScrollState()
     LaunchedEffect(dir) { scroll.scrollTo(scroll.maxValue) }
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(scroll).padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().horizontalScroll(scroll).padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val segs = listOf(rootName to "") + parts.mapIndexed { i, name -> name to parts.take(i + 1).joinToString("/") }
         segs.forEachIndexed { i, (name, path) ->
-            if (i > 0) Text("›", color = p.dim, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 1.dp))
+            if (i > 0) Text("›", color = p.dim, fontSize = 14.5.sp, modifier = Modifier.padding(horizontal = 1.dp))
             val current = i == segs.lastIndex
             Text(
                 name,
                 color = if (current) p.fg else p.mute,
-                fontSize = 14.sp,
-                fontWeight = if (current) FontWeight.SemiBold else null,
+                fontSize = 14.5.sp,
+                fontWeight = if (current) FontWeight.Medium else null,
                 maxLines = 1,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .then(if (current) Modifier else Modifier.clickable { onGo(path) })
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
             )
         }
     }
 }
 
-/** 搜索时的顶栏：返回、输入框、清除（空着时点它退出搜索）。 */
+/** 搜索时的顶栏：返回、输入框。 */
 @Composable
-private fun SearchBar(query: String, onChange: (String) -> Unit, onBack: () -> Unit, onClear: () -> Unit) {
-    val p = kuai
+private fun SearchBar(query: String, onChange: (String) -> Unit, onBack: () -> Unit) {
     val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) { focus.requestFocus() }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 8.dp),
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        BarButton(R.drawable.ic_arrow_left, stringResource(R.string.back), onClick = onBack)
-        Box(
-            Modifier.weight(1f).height(42.dp).clip(RoundedCornerShape(21.dp)).background(p.surf).padding(horizontal = 16.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            if (query.isEmpty()) Text(stringResource(R.string.search_by_name), color = p.dim, fontSize = 16.sp)
-            BasicTextField(
-                query,
-                onChange,
-                singleLine = true,
-                textStyle = TextStyle(color = p.fg, fontSize = 16.sp),
-                cursorBrush = SolidColor(p.accText),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
-            )
-        }
-        BarButton(R.drawable.ic_x, stringResource(R.string.clear), onClick = onClear)
+        RoundButton(R.drawable.ic_arrow_left, stringResource(R.string.back), onClick = onBack)
+        SearchField(query, stringResource(R.string.search_by_name), modifier = Modifier.weight(1f), focus = focus, onDone = { keyboard?.hide() }, onChange = onChange)
     }
 }
 
@@ -765,19 +593,12 @@ private fun SearchResults(nav: FileNav, page: FilePage.Browse, query: String, on
     when {
         query.isBlank() -> {}
         error != null -> ErrorLine(error)
-        rows == null -> Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) { Spinner(20.dp) }
-        rows.isEmpty() -> Text(
-            stringResource(R.string.no_match_files),
-            color = p.dim,
-            fontSize = 14.5.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
-        )
+        rows == null -> Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) { Sticks(20.dp) }
+        rows.isEmpty() -> Blank(R.drawable.ic_search, stringResource(R.string.no_match_files))
         else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
             items(rows, key = { it.path }) { row ->
-                if (row !== rows.first()) Divider(64.dp)
                 val hold = { onHold(Held(fileAt(page.root, row.path), row.isDir, row.pack)) }
-                FileLine({ FileTile(row.name, row.isDir) }, row.name, row.dir.ifEmpty { page.name }, trailing = intoIcon(row.isDir || row.pack), onLong = hold) {
+                FileLine(row.name, row.dir.ifEmpty { page.name }, row.isDir, into = row.isDir || row.pack, onLong = hold) {
                     if (row.isDir || row.pack) {
                         page.query = null
                         page.history.add(page.dir)

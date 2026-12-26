@@ -72,10 +72,10 @@ internal fun rememberForge(core: Core, host: String, dir: String): ForgeFeed {
 private fun RequestIcon(kind: RequestKind, size: Dp) {
     val p = kuai
     when (kind) {
-        RequestKind.OPEN -> Ico(R.drawable.ic_git_pull_request, p.green, size)
-        RequestKind.DRAFT -> Ico(R.drawable.ic_git_pull_request, p.mute, size)
-        RequestKind.MERGED -> Ico(R.drawable.ic_git_merge, p.hues[1], size)
-        RequestKind.CLOSED -> Ico(R.drawable.ic_git_pull_request_closed, p.red, size)
+        RequestKind.OPEN -> Ico(R.drawable.ic_git_pull_request, p.fg, size)
+        RequestKind.DRAFT -> Ico(R.drawable.ic_git_pull_request, p.dim, size)
+        RequestKind.MERGED -> Ico(R.drawable.ic_git_merge, p.mute, size)
+        RequestKind.CLOSED -> Ico(R.drawable.ic_git_pull_request_closed, p.mute, size)
     }
 }
 
@@ -84,9 +84,9 @@ private fun RequestIcon(kind: RequestKind, size: Dp) {
 private fun CheckIcon(kind: CheckKind, size: Dp) {
     val p = kuai
     when (kind) {
-        CheckKind.PASS -> Ico(R.drawable.ic_circle_check, p.green, size)
-        CheckKind.FAIL -> Ico(R.drawable.ic_circle_x, p.red, size)
-        CheckKind.RUNNING -> Box(Modifier.size(size), contentAlignment = Alignment.Center) { Spinner(size - 3.dp) }
+        CheckKind.PASS -> Ico(R.drawable.ic_check, p.mute, size)
+        CheckKind.FAIL -> Ico(R.drawable.ic_circle_x, p.bad, size)
+        CheckKind.RUNNING -> Sticks(size)
         CheckKind.SKIPPED -> Ico(R.drawable.ic_circle_minus, p.mute, size)
         CheckKind.NONE -> {}
     }
@@ -106,10 +106,10 @@ internal fun RequestStrip(strip: ForgeStrip, onOpen: () -> Unit, onRetry: () -> 
     val click = if (opens) onOpen else onRetry
     Row(
         Modifier
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp)
+            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 10.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(p.surf)
+            .clip(RoundedCornerShape(20.dp))
+            .background(well)
             .then(if (opens || strip.retry) Modifier.clickable(onClick = click) else Modifier)
             .heightIn(min = 60.dp)
             .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
@@ -117,7 +117,7 @@ internal fun RequestStrip(strip: ForgeStrip, onOpen: () -> Unit, onRetry: () -> 
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         when {
-            strip.trouble.isNotEmpty() -> Ico(troubleIcon(strip.trouble), p.waitText, size = 20.dp)
+            strip.trouble.isNotEmpty() -> Ico(troubleIcon(strip.trouble), p.wait, size = 20.dp)
             kind != null -> RequestIcon(kind, 20.dp)
             else -> CheckIcon(strip.checks, 20.dp)
         }
@@ -125,20 +125,21 @@ internal fun RequestStrip(strip: ForgeStrip, onOpen: () -> Unit, onRetry: () -> 
             Text(
                 strip.title,
                 color = p.fg,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.5.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.Medium,
                 maxLines = if (opens) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (strip.sub.isNotEmpty()) {
-                Text(strip.sub, color = p.mute, fontSize = 13.sp, maxLines = if (opens) 1 else 3, overflow = TextOverflow.Ellipsis)
+                Text(strip.sub, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = if (opens) 1 else 3, overflow = TextOverflow.Ellipsis)
             }
         }
         if (kind != null) CheckIcon(strip.checks, 18.dp)
         when {
             opens -> Ico(R.drawable.ic_chevron_right, p.mute, size = 16.dp)
-            strip.retry && strip.busy -> Spinner(16.dp)
-            strip.retry -> Text(stringResource(R.string.retry), color = p.accText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+            strip.retry && strip.busy -> Sticks(18.dp)
+            strip.retry -> Text(stringResource(R.string.retry), color = p.fg, fontSize = 15.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -164,7 +165,7 @@ internal fun RequestScreen(feed: ForgeFeed, name: String, request: String, commi
     val url = line?.url.orEmpty()
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         val title = request.ifEmpty { stringResource(R.string.checks) }
-        TitleBar(title, listOf(name, page?.site.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · "), onBack) {
+        TopBar(title, onBack, sub = listOf(name, page?.site.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")) {
             RefreshButton(busy = page?.busy == true) { feed.forge.refresh() }
         }
         if (page == null) return@Column
@@ -178,27 +179,24 @@ internal fun RequestScreen(feed: ForgeFeed, name: String, request: String, commi
                     fontSize = 19.sp,
                     lineHeight = 26.sp,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp),
+                    modifier = Modifier.padding(start = EDGE, end = EDGE, top = 6.dp),
                 )
                 Row(
-                    Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 14.dp),
+                    Modifier.padding(start = EDGE, end = EDGE, top = 8.dp, bottom = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     RequestIcon(line.kind, 17.dp)
-                    Text(page.about, color = p.mute, fontSize = 14.sp)
+                    Text(page.about, color = p.mute, fontSize = 14.5.sp, lineHeight = 21.sp)
                 }
-                Group {
-                    Field(stringResource(R.string.request_source), line.source)
-                    Field(stringResource(R.string.request_target), line.target)
-                    if (line.review.isNotEmpty()) {
-                        val tone = when (line.reviewTone) {
-                            "ok" -> p.green
-                            "warn" -> p.waitText
-                            else -> null
-                        }
-                        Field(stringResource(R.string.request_review), line.review, color = tone)
+                Field(stringResource(R.string.request_source), line.source)
+                Field(stringResource(R.string.request_target), line.target)
+                if (line.review.isNotEmpty()) {
+                    val tone = when (line.reviewTone) {
+                        "warn" -> p.wait
+                        else -> null
                     }
+                    Field(stringResource(R.string.request_review), line.review, color = tone)
                 }
             }
             if (page.hasChecks && !page.loading) {
@@ -207,22 +205,17 @@ internal fun RequestScreen(feed: ForgeFeed, name: String, request: String, commi
                     SectionLabel(if (count.isEmpty()) stringResource(R.string.checks) else stringResource(R.string.checks_count, count))
                 }
                 if (page.checks.items.isNotEmpty()) {
-                    Group {
-                        page.checks.items.forEachIndexed { i, one ->
-                            if (i > 0) Box(Modifier.fillMaxWidth().padding(start = 46.dp).height(1.dp).background(p.line))
-                            CheckRow(one) { openUrl(context, one.url) }
-                        }
-                    }
+                    page.checks.items.forEach { one -> CheckRow(one) { openUrl(context, one.url) } }
                 } else {
-                    Text(page.noChecks, color = p.mute, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                    Lead(page.noChecks)
                 }
             }
             Spacer(Modifier.height(16.dp))
             if (url.isEmpty()) Spacer(Modifier.navigationBarsPadding())
         }
         if (url.isNotEmpty()) {
-            Box(Modifier.navigationBarsPadding().wide().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp)) {
-                SecondaryButton(stringResource(R.string.open_in_browser), icon = R.drawable.ic_external_link) { openUrl(context, url) }
+            Box(Modifier.navigationBarsPadding().wide().padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 16.dp)) {
+                Btn(stringResource(R.string.open_in_browser), kind = Kind.SOFT, wide = true, icon = R.drawable.ic_external_link) { openUrl(context, url) }
             }
         }
     }
@@ -230,20 +223,7 @@ internal fun RequestScreen(feed: ForgeFeed, name: String, request: String, commi
 
 @Composable
 private fun CheckRow(one: CheckLine, onClick: () -> Unit) {
-    val p = kuai
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .then(if (one.url.isEmpty()) Modifier else Modifier.clickable(onClick = onClick))
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 16.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        CheckIcon(one.kind, 18.dp)
-        Text(one.name, color = p.fg, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        Text(one.note, color = p.mute, fontSize = 13.sp)
-    }
+    RowItem(one.name, lines = 2, lead = { CheckIcon(one.kind, 18.dp) }, onClick = if (one.url.isEmpty()) null else onClick) { Tail(one.note) }
 }
 
 /** 读不到新的：原因，能重试的带「重试」，要去别处设置的写去哪里。 */
@@ -251,23 +231,17 @@ private fun CheckRow(one: CheckLine, onClick: () -> Unit) {
 private fun TroubleStrip(trouble: ForgeTrouble, onRetry: () -> Unit) {
     val p = kuai
     Row(
-        Modifier.fillMaxWidth().background(p.waitBg).padding(horizontal = 16.dp, vertical = 9.dp),
+        Modifier.wide().padding(horizontal = 20.dp, vertical = 6.dp).fillMaxWidth().background(well, RoundedCornerShape(20.dp)).padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Ico(troubleIcon(trouble.icon), p.waitText, size = 17.dp)
+        Ico(troubleIcon(trouble.icon), p.wait, size = 17.dp)
         Column(Modifier.weight(1f)) {
-            Text(trouble.title, color = p.fg, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-            if (trouble.text.isNotEmpty()) Text(trouble.text, color = p.mute, fontSize = 13.sp)
+            Text(trouble.title, color = p.fg, fontSize = 15.sp, lineHeight = 22.sp)
+            if (trouble.text.isNotEmpty()) Text(trouble.text, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp)
         }
         if (trouble.retry) {
-            Text(
-                stringResource(R.string.retry),
-                color = p.accText,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onRetry).padding(horizontal = 8.dp, vertical = 6.dp),
-            )
+            TextLink(stringResource(R.string.retry), onClick = onRetry)
         }
     }
 }

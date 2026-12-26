@@ -17,6 +17,7 @@
     <string name="unreachable_title">无法连接 %1$s</string>
     <string name="last_connected">上次连接 %1$s</string>
     <string name="reconnect">重新连接</string>
+    <string name="back_to_host">返回 %1$s</string>
     <string name="key_changed_title">%1$s 的主机密钥已变化</string>
     <string name="key_changed_body">与添加时记录的不一致，已停止连接。如主机重装过系统，请在电脑上重新生成二维码。</string>
     <string name="host_disabled_title">主机已停用</string>
@@ -27,7 +28,6 @@
     <string name="host_idle_title">%1$s 未连接</string>
     <string name="host_off_title">%1$s 离线</string>
     <string name="host_revoked">公钥已被移除</string>
-    <string name="via_hub">经 %1$s 连接</string>
     <string name="hosts_synced">主机列表与 %1$s 同步</string>
     <string name="revoked_title">无法登录 %1$s</string>
     <string name="revoked_body">此手机的公钥已被移除。</string>
@@ -84,7 +84,6 @@
     <string name="more_lines">%1$d 行未显示</string>
     <string name="view_changes">查看改动</string>
     <string name="export_chat">导出对话</string>
-    <string name="hide_changes">收起</string>
     <string name="copy">复制</string>
     <string name="stop">停止</string>
     <string name="cancel">取消</string>
@@ -165,7 +164,6 @@
     <string name="user_name">用户名</string>
     <string name="route">线路</string>
     <string name="route_direct">直连</string>
-    <string name="route_via_jump">经跳板机</string>
     <string name="route_via">经跳板机 %1$s</string>
     <string name="route_auto">直连，连不上时经跳板机 %1$s</string>
     <string name="host_key">主机密钥</string>
@@ -335,6 +333,10 @@
     <string name="ssh_lost">连接已断开：%1$s</string>
     <!-- 第三批：通知、待查看、会话中切换 -->
     <string name="waiting_title">待查看</string>
+    <string name="new_reply">新回复</string>
+    <string name="others_waiting">其他主机有待查看</string>
+    <string name="others_new">其他主机有新回复</string>
+    <string name="scheduled_tasks">定时任务</string>
     <string name="notify_optin_title">开启通知</string>
     <string name="notify_optin_body">会话待查看时发送通知，等待确认的命令可在通知上直接允许或拒绝。Kuai 将在后台保持与 %1$s 的连接。</string>
     <string name="notify_optin_no">不开启</string>
@@ -372,7 +374,6 @@
     <string name="session_show">AI 会话默认显示</string>
     <string name="session_show_sub">终端中的 AI 程序关联了对话时生效，可在会话顶栏切换</string>
     <string name="switch_to_terminal">切换到终端</string>
-    <string name="current">当前</string>
     <string name="faster">更快</string>
     <string name="smarter">更聪明</string>
     <string name="handoff">转交</string>
@@ -398,10 +399,10 @@
     <string name="locked_title">Kuai 已锁定</string>
     <string name="unlock">解锁</string>
     <string name="quota">额度</string>
-    <string name="quota_ring">额度，已用 %1$d%%</string>
-    <string name="quota_read_now">刚刚读取</string>
-    <string name="quota_read_ago">%1$d 分钟前读取</string>
-    <string name="quota_failed">读取失败：%1$s</string>
+    <string name="quota_read_now">刚刚更新</string>
+    <string name="quota_read_ago">%1$d 分钟前更新</string>
+    <string name="quota_reading">正在更新…</string>
+    <string name="quota_failed">更新失败：%1$s</string>
     <!-- 会话中的文件和网址 -->
     <string name="files_and_links">文件和网址</string>
     <string name="files_group">文件</string>
@@ -505,7 +506,6 @@
     <string name="copy_to">复制到…</string>
     <string name="copy_plugin_title">复制插件「%1$s」到其他主机</string>
     <string name="copy_plugin_note">复制后为「未确认」，在该主机上启用前不会运行。</string>
-    <string name="copying">正在复制…</string>
     <string name="copied_plugin">已复制，尚未启用</string>
     <string name="go_enable">前往启用</string>
     <string name="plugin_install">安装插件…</string>

@@ -9,8 +9,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -60,7 +58,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -68,18 +65,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -93,17 +88,17 @@ import io.github.finmoor.kuai.core.SendFile
 import io.github.finmoor.kuai.core.SendListener
 import io.github.finmoor.kuai.core.SendSource
 import io.github.finmoor.kuai.core.TermHandle
-import io.github.finmoor.kuai.core.TermLink
 import io.github.finmoor.kuai.core.TermKey
+import io.github.finmoor.kuai.core.TermLink
 import io.github.finmoor.kuai.core.TermListener
 import io.github.finmoor.kuai.core.TermPhase
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.floor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 核心推来的画面和连接状态（在 Rust 的线程上写）。 */
 private class TermFeed : TermListener {
@@ -218,7 +213,7 @@ private fun StillBody(host: String, key: String, cover: (@Composable () -> Unit)
     when {
         shown != null -> TermView(shown, feed, draftKey = null, transcript = cover)
         failed != null -> Empty(R.drawable.ic_cloud_off, failed)
-        else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Spinner(22.dp) }
+        else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Sticks(34.dp) }
     }
 }
 
@@ -516,22 +511,19 @@ internal fun Strip(
 ) {
     val p = kuai
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 34.dp).background(p.surf).padding(horizontal = 16.dp, vertical = 6.dp),
+        Modifier
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .background(well, RoundedCornerShape(16.dp))
+            .padding(start = 14.dp, end = if (action != null) 4.dp else 14.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (spin) Spinner(14.dp) else if (icon != null) Ico(icon, p.dim, size = 16.dp)
-        Text(text, color = p.mute, fontSize = 12.5.sp, maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        if (trailing != null) Text(trailing, color = p.mute, fontSize = 12.5.sp)
-        if (action != null) {
-            Text(
-                action,
-                color = p.accText,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAction).padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-        }
+        if (spin) Sticks(18.dp) else if (icon != null) Ico(icon, p.mute, size = 17.dp)
+        Text(text, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
+        if (trailing != null) Text(trailing, color = p.mute, fontSize = 14.sp)
+        if (action != null) TextLink(action, onClick = onAction)
     }
 }
 
@@ -698,41 +690,33 @@ private class TermColors(val bg: Color, val cursor: Int)
 
 @Composable
 private fun termColors(p: Palette) = remember(p) {
-    TermColors(p.termBg, if (p.dark) 0xFFD7DAE0.toInt() else 0xFF383A42.toInt())
+    TermColors(p.bg, p.fg.toArgb())
 }
 
 /** 按键栏：竖屏时占满一行；[compact]（横屏，和输入框并排）时每个键定宽。 */
 @Composable
 private fun KeyBar(enabled: Boolean, compact: Boolean = false, onKey: (TermKey) -> Unit) {
     val p = kuai
-    val key = if (p.dark) Color(0xFF23252A) else Color.White
-    val keyLine = if (p.dark) Color(0xFF33363D) else Color(0xFFD9DCE2)
     Row(
         if (compact) Modifier else Modifier.fillMaxWidth().background(p.bg).padding(start = 10.dp, end = 10.dp, top = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         KEYS.forEach { k ->
             Box(
                 Modifier
                     .then(if (compact) Modifier.width(48.dp * k.weight) else Modifier.weight(k.weight))
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(key)
-                    .border(1.dp, keyLine, RoundedCornerShape(10.dp))
-                    .clickable(enabled = enabled) { onKey(k.key) }
-                    .semantics { contentDescription = k.name },
+                    .tap(k.name, enabled, RoundedCornerShape(12.dp)) { onKey(k.key) }
+                    .height(44.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                val tint = if (enabled) p.fg else p.mute
+                val tint = if (enabled) p.mute else p.dim
                 if (k.label.isEmpty()) {
                     Ico(R.drawable.ic_corner_down_left, tint, size = 18.dp)
                 } else {
                     // 字号调大时也排在一行：放不下就缩小。箭头只有一个字，画大一点
-                    val largest = if (k.label.length == 1) 15.sp else 11.5.sp
+                    val largest = if (k.label.length == 1) 17.sp else 14.sp
                     Text(
                         k.label,
                         color = tint,
-                        fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         softWrap = false,
@@ -762,33 +746,30 @@ private fun InputBar(
     val p = kuai
     val send = stringResource(R.string.send)
     val start = when {
-        onAttach != null -> if (compact) 3.dp else 4.dp
+        onAttach != null -> if (compact) 4.dp else 6.dp
         compact -> 16.dp
         else -> 18.dp
     }
     Row(
         modifier
-            .then(if (compact) Modifier else Modifier.background(p.bg).padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp))
+            .then(if (compact) Modifier else Modifier.background(p.bg).padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 14.dp))
             .fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp))
-            .background(p.surf)
-            .border(1.dp, p.line, RoundedCornerShape(26.dp))
-            .padding(start = start, end = if (compact) 5.dp else 6.dp, top = if (compact) 4.dp else 6.dp, bottom = if (compact) 4.dp else 6.dp),
+            .glass(RoundedCornerShape(30.dp))
+            .padding(start = start, end = if (compact) 4.dp else 6.dp, top = if (compact) 4.dp else 6.dp, bottom = if (compact) 4.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onAttach != null) {
             val attach = stringResource(R.string.term_attach)
             Box(
                 Modifier
-                    .size(if (compact) 34.dp else 40.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = attachable, onClick = onAttach)
-                    .semantics { contentDescription = attach },
+                    .tap(attach, attachable, onClick = onAttach)
+                    .size(if (compact) 34.dp else 46.dp)
+                    .background(p.fg.copy(alpha = 0.08f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Ico(R.drawable.ic_paperclip, p.mute.copy(alpha = if (attachable) 1f else 0.45f), size = if (compact) 18.dp else 20.dp)
+                Ico(R.drawable.ic_plus, if (attachable) p.fg else p.dim, size = if (compact) 18.dp else 20.dp)
             }
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(12.dp))
         }
         val hint = stringResource(R.string.term_input_hint)
         BasicTextField(
@@ -796,14 +777,14 @@ private fun InputBar(
             onValueChange = onChange,
             enabled = enabled,
             singleLine = true,
-            textStyle = TextStyle(color = p.fg, fontSize = if (compact) 14.sp else 15.sp, fontFamily = FontFamily.Monospace),
-            cursorBrush = SolidColor(p.acc),
+            textStyle = TextStyle(color = p.fg, fontSize = if (compact) 14.sp else 16.sp, fontFamily = FontFamily.Monospace),
+            cursorBrush = SolidColor(p.fg),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, autoCorrectEnabled = false),
             keyboardActions = KeyboardActions(onSend = { onSend() }),
             modifier = Modifier.weight(1f).focusRequester(focus),
             decorationBox = { field ->
-                Box(Modifier.heightIn(min = if (compact) 34.dp else 40.dp), contentAlignment = Alignment.CenterStart) {
-                    if (value.isEmpty()) Text(hint, color = p.mute, fontSize = if (compact) 14.sp else 15.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+                Box(Modifier.heightIn(min = if (compact) 34.dp else 46.dp), contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) Text(hint, color = p.mute, fontSize = if (compact) 14.sp else 16.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
                     field()
                 }
             },
@@ -811,14 +792,12 @@ private fun InputBar(
         Spacer(Modifier.width(8.dp))
         Box(
             Modifier
-                .size(if (compact) 32.dp else 40.dp)
-                .clip(CircleShape)
-                .background(if (enabled) p.accFill else p.high)
-                .clickable(enabled = enabled, onClick = onSend)
-                .semantics { contentDescription = send },
+                .tap(send, enabled, onClick = onSend)
+                .size(if (compact) 34.dp else 46.dp)
+                .background(if (enabled) p.pri else p.f2, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Ico(R.drawable.ic_arrow_up, if (enabled) p.onAcc else p.mute, size = if (compact) 17.dp else 20.dp)
+            Ico(R.drawable.ic_arrow_up, if (enabled) p.on else p.dim, size = if (compact) 17.dp else 20.dp)
         }
     }
 }

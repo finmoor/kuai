@@ -2,19 +2,15 @@ package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -25,14 +21,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
@@ -95,36 +87,22 @@ internal fun SourcesScreen(acts: SourceActs, turn: Int, host: String, live: Bool
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     var asking by remember { mutableStateOf<SourceRow?>(null) }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding().navigationBarsPadding()) {
-        TitleBar(stringResource(R.string.plugin_sources), host, onBack)
+        TopBar(stringResource(R.string.plugin_sources), onBack, sub = host)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
             Column(Modifier.wide()) {
                 ErrorLine(acts.error)
                 if (rows.isEmpty()) {
-                    Text(
-                        stringResource(if (live) R.string.reading else R.string.host_not_connected),
-                        color = p.mute,
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                    )
+                    Lead(stringResource(if (live) R.string.reading else R.string.host_not_connected))
                 } else {
-                    Group {
-                        rows.forEachIndexed { index, row ->
-                            if (index > 0) RowLine(start = 68.dp)
-                            SourceLine(row, live, reading, onRead) { open = row.url }
-                        }
+                    rows.forEach { row ->
+                        SourceLine(row, live, reading, onRead) { open = row.url }
                     }
                 }
-                Text(
-                    stringResource(R.string.plugin_sources_note),
-                    color = p.mute,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                )
+                Lead(stringResource(R.string.plugin_sources_note), Modifier.padding(top = 18.dp))
             }
         }
-        Box(Modifier.wide().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp)) {
-            WideButton(stringResource(R.string.plugin_source_add), enabled = live, busy = false) {
+        Box(Modifier.wide().padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 16.dp)) {
+            Btn(stringResource(R.string.plugin_source_add), kind = Kind.MAIN, wide = true, enabled = live) {
                 acts.error = null
                 acts.adding = true
             }
@@ -146,52 +124,24 @@ internal fun SourcesScreen(acts: SourceActs, turn: Int, host: String, live: Bool
     if (acts.adding) AddSource(acts, live) { acts.adding = false }
 }
 
-/** 一个源：名字，几个插件、什么时候读的；没读成的是原因和「重试」。长的在菜单里看全。 */
+/** 一个源：名称，几个插件、什么时候读的；没读成的是原因和「重试」。长的在菜单里看全。 */
 @Composable
 private fun SourceLine(row: SourceRow, live: Boolean, reading: Boolean, onRead: () -> Unit, onClick: () -> Unit) {
     val p = kuai
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 64.dp).padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    RowItem(
+        row.label,
+        sub = row.note,
+        subLines = 4,
+        icon = if (row.removable) R.drawable.ic_folder_git_2 else R.drawable.ic_package,
+        beside = if (row.chip.isEmpty()) null else ({ Text(row.chip, color = p.dim, fontSize = 14.sp, maxLines = 1, modifier = Modifier.padding(start = 9.dp)) }),
+        onClick = onClick,
     ) {
-        IconTile { Ico(if (row.removable) R.drawable.ic_folder_git_2 else R.drawable.ic_package, it, size = 20.dp) }
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    row.label,
-                    color = p.fg,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (row.chip.isNotEmpty()) {
-                    Text(
-                        row.chip,
-                        color = p.mute,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(p.high).padding(horizontal = 7.dp, vertical = 1.dp),
-                    )
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    row.note,
-                    color = if (row.bad) p.red else p.mute,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (row.bad && reading) Spinner(16.dp)
-                if (row.bad && !reading && live) TextLink(stringResource(R.string.retry), onRead)
-            }
+        when {
+            row.bad && reading -> Sticks(20.dp)
+            row.bad && live -> TextLink(stringResource(R.string.retry), onClick = onRead)
+            row.bad -> Ico(R.drawable.ic_triangle_alert, p.bad, 18.dp)
+            else -> Ico(R.drawable.ic_chevron_right, p.dim, 16.dp)
         }
-        Ico(R.drawable.ic_ellipsis_vertical, p.dim, size = 18.dp)
     }
 }
 
@@ -200,12 +150,11 @@ private fun SourceMenu(row: SourceRow, live: Boolean, onDismiss: () -> Unit, onR
     val p = kuai
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    Sheet(onDismiss) {
-        Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(row.label, color = p.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            Text(row.url, color = p.mute, fontSize = 13.sp, lineHeight = 18.sp, fontFamily = FontFamily.Monospace)
+    Sheet(onDismiss, row.label, scroll = true) {
+        Column(Modifier.padding(start = EDGE, end = EDGE, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(row.url, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp, fontFamily = FontFamily.Monospace)
             if (row.bad) {
-                SelectionContainer { Text(row.note, color = p.red, fontSize = 13.sp, lineHeight = 19.sp) }
+                SelectionContainer { Text(row.note, color = p.bad, fontSize = 14.sp, lineHeight = 20.sp) }
             }
         }
         MenuRow(R.drawable.ic_copy, stringResource(R.string.copy_address)) {
@@ -220,15 +169,8 @@ private fun SourceMenu(row: SourceRow, live: Boolean, onDismiss: () -> Unit, onR
 @Composable
 private fun AddSource(acts: SourceActs, live: Boolean, onDismiss: () -> Unit) {
     val p = kuai
-    Sheet(onDismiss, color = p.bg) {
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-            Text(
-                stringResource(R.string.plugin_source_add),
-                color = p.fg,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp),
-            )
+    Sheet(onDismiss, stringResource(R.string.plugin_source_add)) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = EDGE)) {
             FormField(
                 stringResource(R.string.plugin_source_url),
                 acts.url,
@@ -244,22 +186,16 @@ private fun AddSource(acts: SourceActs, live: Boolean, onDismiss: () -> Unit) {
             SelectionContainer {
                 Text(
                     bad ?: stringResource(R.string.plugin_source_add_note),
-                    color = if (bad == null) p.mute else p.red,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp),
+                    color = if (bad == null) p.mute else p.bad,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    modifier = Modifier.padding(top = 8.dp),
                 )
             }
         }
-        Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.weight(1f)) { PlainButton(stringResource(R.string.cancel), on = true, onClick = onDismiss) }
-            Box(Modifier.weight(1f)) {
-                if (acts.reading) {
-                    PlainButton(stringResource(R.string.reading), on = false, busy = true) {}
-                } else {
-                    WideButton(stringResource(R.string.add), enabled = live && acts.url.isNotBlank(), busy = false, onClick = acts::add)
-                }
-            }
+        Btns {
+            Btn(stringResource(R.string.cancel), Modifier.weight(1f), onClick = onDismiss)
+            Btn(stringResource(R.string.add), Modifier.weight(1f), Kind.MAIN, enabled = live && acts.url.isNotBlank(), busy = acts.reading, onClick = acts::add)
         }
     }
 }

@@ -2,8 +2,6 @@ package io.github.finmoor.kuai.ui
 
 import android.content.Context
 import android.content.Intent
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -11,12 +9,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
@@ -50,8 +44,7 @@ internal fun ExportSheet(core: Core, host: String, term: String, onDismiss: () -
     var busy by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(host) { call { core.exportFormats(host) }.fold({ formats = it }, { error = it.reason() }) }
-    Sheet(onDismiss) {
-        MenuTitle(stringResource(R.string.export_chat))
+    Sheet(onDismiss, stringResource(R.string.export_chat)) {
         formats.forEach { format ->
             MenuRow(R.drawable.ic_file, format.label, busy = busy == format.id) {
                 if (busy != null) return@MenuRow
@@ -105,9 +98,4 @@ internal fun ExportRow(core: Core, host: String, term: String, onDismiss: () -> 
             busy = false
         }
     }
-}
-
-@Composable
-internal fun MenuTitle(text: String) {
-    Text(text, color = kuai.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
 }

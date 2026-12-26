@@ -40,7 +40,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -65,13 +64,7 @@ internal fun ColumnScope.PreviewDiffBody(view: PreviewDiffView, sided: Boolean, 
     val lines = view.lines
     val only = view.only
     when {
-        view.empty.isNotEmpty() -> Text(
-            view.empty,
-            color = kuai.mute,
-            fontSize = 14.5.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
-        )
+        view.empty.isNotEmpty() -> Blank(R.drawable.ic_file, view.empty)
         view.sheets.isNotEmpty() -> SheetsDiff(view.sheets, view.note)
         lines != null -> {
             val head = listOf(if (sided) "" else stringResource(R.string.converted_text), view.note).filter { it.isNotEmpty() }
@@ -87,12 +80,12 @@ internal fun ColumnScope.PreviewDiffBody(view: PreviewDiffView, sided: Boolean, 
 private fun Said(text: String, bad: Boolean, onRetry: () -> Unit) {
     val p = kuai
     Row(
-        Modifier.wide().padding(start = 20.dp, end = if (bad) 8.dp else 20.dp, bottom = if (bad) 0.dp else 6.dp),
+        Modifier.wide().padding(start = EDGE, end = if (bad) 14.dp else EDGE, bottom = if (bad) 0.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(text, color = if (bad) p.red else p.mute, fontSize = 13.5.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
-        if (bad) TextLink(stringResource(R.string.retry), onRetry)
+        Text(text, color = if (bad) p.bad else p.mute, fontSize = 14.5.sp, lineHeight = 21.sp, modifier = Modifier.weight(1f))
+        if (bad) TextLink(stringResource(R.string.retry), onClick = onRetry)
     }
 }
 
@@ -101,10 +94,9 @@ private fun Summary(text: String) {
     Text(
         text,
         color = kuai.mute,
-        fontSize = 13.sp,
-        lineHeight = 19.sp,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier.wide().padding(horizontal = 20.dp, vertical = 6.dp),
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        modifier = Modifier.wide().padding(horizontal = EDGE, vertical = 6.dp),
     )
 }
 
@@ -130,7 +122,7 @@ private fun PreviewOne(view: PreviewView) {
             CutBand(view.cut)
             CompositionLocalProvider(LocalUriHandler provides handler) {
                 BoxWithConstraints(Modifier.fillMaxSize()) {
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp + sideOf(maxWidth), vertical = 12.dp)) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp + sideOf(maxWidth), vertical = 12.dp)) {
                         Markdown(view.blocks)
                         Spacer(Modifier.height(24.dp).navigationBarsPadding())
                     }
@@ -155,13 +147,7 @@ private fun SheetsDiff(sheets: List<SheetChanges>, note: String) {
     var picked by remember(sheet) { mutableStateOf<CellChange?>(null) }
     when {
         whole != null -> key(at) { SheetTable(whole) }
-        sheet.rows.isEmpty() -> Text(
-            stringResource(R.string.no_change_in_sheet),
-            color = p.mute,
-            fontSize = 14.5.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
-        )
+        sheet.rows.isEmpty() -> Blank(R.drawable.ic_file, stringResource(R.string.no_change_in_sheet))
         else -> key(at) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 LazyColumn(
@@ -182,9 +168,9 @@ private fun SheetsDiff(sheets: List<SheetChanges>, note: String) {
 @Composable
 private fun RowCard(row: RowChange, onCell: (CellChange) -> Unit) {
     val p = kuai
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.surf).padding(vertical = 10.dp)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(well).padding(vertical = 12.dp)) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -198,14 +184,14 @@ private fun RowCard(row: RowChange, onCell: (CellChange) -> Unit) {
                 modifier = Modifier.weight(1f),
             )
             val tone = when (row.tone) {
-                ChangeTone.ADDED -> p.green
-                ChangeTone.REMOVED -> p.red
+                ChangeTone.ADDED -> p.ga
+                ChangeTone.REMOVED -> p.gd
                 ChangeTone.CHANGED -> p.mute
             }
             Text(row.mark, color = tone, fontSize = 13.sp)
         }
         if (row.text.isNotEmpty()) {
-            Text(row.text, color = p.mute, fontSize = 13.5.sp, lineHeight = 20.sp, modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp))
+            Text(row.text, color = p.mute, fontSize = 13.5.sp, lineHeight = 20.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp))
         }
         row.cells.forEach { CellLine(it) { onCell(it) } }
     }
@@ -217,7 +203,7 @@ private fun CellLine(cell: CellChange, onClick: () -> Unit) {
     val p = kuai
     val empty = stringResource(R.string.empty_cell)
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 5.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
@@ -234,13 +220,13 @@ private fun CellLine(cell: CellChange, onClick: () -> Unit) {
                 if (cell.old.isEmpty()) {
                     withStyle(SpanStyle(color = p.dim)) { append(empty) }
                 } else {
-                    withStyle(SpanStyle(color = p.delFg, background = p.delBg, textDecoration = TextDecoration.LineThrough)) { append(oneLine(cell.old)) }
+                    withStyle(SpanStyle(color = p.gd, background = p.del, textDecoration = TextDecoration.LineThrough)) { append(oneLine(cell.old)) }
                 }
                 withStyle(SpanStyle(color = p.dim)) { append("  →  ") }
                 if (cell.new.isEmpty()) {
                     withStyle(SpanStyle(color = p.dim)) { append(empty) }
                 } else {
-                    withStyle(SpanStyle(color = p.addFg, background = p.addBg)) { append(oneLine(cell.new)) }
+                    withStyle(SpanStyle(color = p.ga, background = p.add)) { append(oneLine(cell.new)) }
                 }
             },
             fontSize = 14.sp,
@@ -258,10 +244,9 @@ private fun CellSheet(cell: CellChange, onDismiss: () -> Unit) {
     val p = kuai
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    Sheet(onDismiss) {
-        MenuTitle(cell.column)
+    Sheet(onDismiss, cell.column) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
-            listOf(cell.old to (p.delFg to p.delBg), cell.new to (p.addFg to p.addBg)).forEach { (text, tint) ->
+            listOf(cell.old to (p.gd to p.del), cell.new to (p.ga to p.add)).forEach { (text, tint) ->
                 Text(
                     text.ifEmpty { stringResource(R.string.empty_cell) },
                     color = if (text.isEmpty()) p.dim else tint.first,
@@ -270,9 +255,9 @@ private fun CellSheet(cell: CellChange, onDismiss: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 8.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (text.isEmpty()) p.surf else tint.second)
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (text.isEmpty()) well else tint.second)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                 )
             }
         }

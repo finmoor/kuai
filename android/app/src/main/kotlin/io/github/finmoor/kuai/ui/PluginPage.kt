@@ -2,34 +2,31 @@ package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -48,16 +45,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -97,27 +90,16 @@ internal class ViewFeed : ViewListener {
 
 /** 首页「插件」标签：一行一个页面。 */
 @Composable
-internal fun PluginsTab(pages: List<ViewTab>, modifier: Modifier, onOpen: (String) -> Unit) {
+internal fun PluginsTab(pages: List<ViewTab>, state: LazyListState, pad: PaddingValues, onOpen: (String) -> Unit) {
     val p = kuai
-    BoxWithConstraints(modifier) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp + sideOf(maxWidth), end = 12.dp + sideOf(maxWidth), top = 2.dp, bottom = 24.dp)) {
-            itemsIndexed(pages, key = { _, page -> page.key }) { index, page ->
-                CardPart(index == 0, index == pages.lastIndex, inset = 66.dp) {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { onOpen(page.key) }.heightIn(min = 64.dp).padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        IconTile { PluginIcon(page.icon, "page", it) }
-                        Column(Modifier.weight(1f)) {
-                            Text(page.name, color = p.fg, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (page.by.isNotEmpty()) Text(page.by, color = p.mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Ico(R.drawable.ic_chevron_right, p.dim, size = 18.dp)
-                    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val side = sideOf(maxWidth)
+        LazyColumn(Modifier.fillMaxSize(), state, PaddingValues(side, pad.calculateTopPadding(), side, pad.calculateBottomPadding())) {
+            items(pages, key = { it.key }) { page ->
+                RowItem(page.name, sub = page.by, lead = { PluginIcon(page.icon, "page", p.mute, 20.dp) }, onClick = { onOpen(page.key) }) {
+                    Ico(R.drawable.ic_chevron_right, p.dim, size = 16.dp)
                 }
             }
-            item { Spacer(Modifier.windowInsetsPadding(WindowInsets.navigationBars)) }
         }
     }
 }
@@ -142,7 +124,7 @@ internal fun PluginPageScreen(core: Core, host: HostView, page: String, places: 
                 tab != null -> key(tab.key) { PageOpen(core, host, tab, desk, onManage = { managing = true }, onBack) }
                 places == null || host.status !is HostStatus.Connected -> {
                     BackHandler(onBack = onBack)
-                    TitleBar(host.name, null, onBack)
+                    TopBar(host.name, onBack)
                     Strip(null, stringResource(R.string.term_connecting), spin = true)
                 }
                 else -> PageBlocked(core, host.id, page.substringBefore('/'), places, onManage = { managing = true }, onBack)
@@ -164,7 +146,7 @@ private fun PageBlocked(core: Core, host: String, plugin: String, places: Plugin
         call { core.viewBlocked(host, plugin) }.fold({ why = it }, { error = it.reason() })
         call { core.plugins(host) }.onSuccess { list -> line = list.plugins.firstOrNull { it.name == plugin } }
     }
-    TitleBar(plugin, null, onBack)
+    TopBar(plugin, onBack)
     val now = why
     if (now == null) {
         error?.let { Empty(R.drawable.ic_triangle_alert, stringResource(R.string.read_failed, it)) }
@@ -201,21 +183,23 @@ private fun PageBlocked(core: Core, host: String, plugin: String, places: Plugin
 internal fun ViewNotes(icon: Int, title: String, text: String, actions: List<Pair<String, () -> Unit>>) {
     val p = kuai
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 36.dp, vertical = 56.dp),
+        Modifier.fillMaxWidth().padding(start = 30.dp, end = 30.dp, top = 62.dp, bottom = 30.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.clip(CircleShape).background(p.surf).padding(16.dp)) { Ico(icon, p.mute, size = 36.dp) }
-        Spacer(Modifier.height(16.dp))
-        Text(title, color = p.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-        if (text.isNotEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            Text(text, color = p.mute, fontSize = 14.5.sp, lineHeight = 22.sp, textAlign = TextAlign.Center)
-        }
-        Spacer(Modifier.height(20.dp))
-        Column(Modifier.widthIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            actions.forEachIndexed { index, (label, run) ->
-                if (index == 0 && actions.size > 1) AccentButton(label, onClick = run) else SecondaryButton(label, onClick = run)
-            }
+        Ico(icon, p.mute, size = 30.dp)
+        Text(
+            title,
+            color = p.fg,
+            fontSize = 19.sp,
+            lineHeight = 28.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 18.dp, bottom = 4.dp),
+        )
+        if (text.isNotEmpty()) Text(text, color = p.mute, fontSize = 14.5.sp, lineHeight = 23.sp, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(22.dp))
+        actions.forEachIndexed { index, (label, run) ->
+            if (index == 0) Btn(label, kind = Kind.SOFT, onClick = run) else TextLink(label, p.mute, onClick = run)
         }
     }
 }
@@ -252,10 +236,10 @@ private fun ColumnScope.PageOpen(core: Core, host: HostView, tab: ViewTab, desk:
         state.moving -> chosen?.text ?: tab.name
         else -> drawn.title.ifEmpty { chosen?.text ?: tab.name }
     }
-    TitleBar(title, tab.name.takeIf { it != title }, back) {
+    TopBar(title, back, sub = tab.name.takeIf { it != title }) {
         if (drawn?.web != null && !listing && state.error.isEmpty()) {
             BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.reload)) { turn++ }
-            BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { menu = true }
+            BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
         }
     }
     if (drawn != null && state.lost) Strip(null, stringResource(R.string.term_connecting), spin = true)
@@ -273,14 +257,9 @@ private fun ColumnScope.PageOpen(core: Core, host: HostView, tab: ViewTab, desk:
             drawn.web != null -> PluginWeb(core, host.id, drawn.view, drawn.web!!, turn, { webUrl = it }) { turn++ }
             else -> key(drawn.item) {
                 BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val edge = 16.dp + sideOf(maxWidth)
+                    val edge = 20.dp + sideOf(maxWidth)
                     if (drawn.blocks.isEmpty()) {
-                        Text(
-                            stringResource(R.string.no_content),
-                            color = kuai.mute,
-                            fontSize = 14.5.sp,
-                            modifier = Modifier.align(Alignment.Center),
-                        )
+                        Text(stringResource(R.string.no_content), color = kuai.mute, modifier = Modifier.align(Alignment.Center))
                     }
                     ViewBlocks(ui, drawn.blocks, state.ready, Modifier.fillMaxSize(), rememberLazyListState(), PaddingValues(start = edge, end = edge, bottom = 24.dp))
                 }
@@ -291,7 +270,7 @@ private fun ColumnScope.PageOpen(core: Core, host: HostView, tab: ViewTab, desk:
         if (drawn.attempt > 0u) Strip(null, stringResource(R.string.plugin_restarting), spin = true, trailing = drawn.trying)
         // 键盘开着时收起，留给正在填的
         if (drawn.buttons.isNotEmpty() && !WindowInsets.isImeVisible) {
-            Box(Modifier.wide().alpha(if (state.ready) 1f else 0.5f).padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp)) {
+            Box(Modifier.wide().alpha(if (state.ready) 1f else 0.5f).padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 16.dp)) {
                 ButtonRows(drawn.buttons.sortedBy { it.style == "primary" }, ui, state.ready, height = 52.dp)
             }
         }
@@ -332,9 +311,9 @@ internal fun Waiting(text: String) {
     }
     if (!shown) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 36.dp, vertical = 72.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Spinner(22.dp)
+        Sticks(34.dp)
         Spacer(Modifier.height(14.dp))
-        Text(text, color = kuai.mute, fontSize = 14.5.sp, textAlign = TextAlign.Center)
+        Text(text, color = kuai.mute, fontSize = 15.sp, lineHeight = 23.sp, textAlign = TextAlign.Center)
     }
 }
 
@@ -370,8 +349,8 @@ private fun OpenFailed(core: Core, host: String, tab: ViewTab, why: String, live
     }
 }
 
-/** 左栏摊成一行行：第几层、是不是这一段（卡片）的头一行、末一行。 */
-private class SideLine(val item: ViewItem, val depth: Int, val head: String, val first: Boolean, val last: Boolean)
+/** 左栏摊成一行行：第几层、这一段的标题。 */
+private class SideLine(val item: ViewItem, val depth: Int)
 
 private fun sideLines(items: List<ViewItem>, shut: Set<String>): List<SideLine> {
     val flat = ArrayList<Pair<ViewItem, Int>>()
@@ -380,32 +359,20 @@ private fun sideLines(items: List<ViewItem>, shut: Set<String>): List<SideLine> 
         if (item.key !in shut) item.children.forEach { add(it, depth + 1) }
     }
     items.forEach { add(it, 0) }
-    return flat.mapIndexed { index, (item, depth) ->
-        SideLine(item, depth, item.head, index == 0 || item.head.isNotEmpty(), flat.getOrNull(index + 1)?.first?.head?.isNotEmpty() ?: true)
-    }
+    return flat.map { (item, depth) -> SideLine(item, depth) }
 }
 
-/** 左栏单独一屏：带小标题的一段一张卡片，下级缩进；带下级的右边能收起。 */
+/** 左栏单独一屏：几段各有标题，下级缩进；带下级的右边能收起。 */
 @Composable
 private fun SideList(side: List<ViewItem>, live: Boolean, onPick: (String) -> Unit) {
     val shut = remember { mutableStateMapOf<String, Boolean>() }
     val lines = sideLines(side, shut.filterValues { it }.keys)
     BoxWithConstraints(Modifier.fillMaxSize().alpha(if (live) 1f else 0.5f)) {
-        val edge = 12.dp + sideOf(maxWidth)
+        val edge = sideOf(maxWidth)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = edge, end = edge, bottom = 24.dp)) {
             itemsIndexed(lines) { index, line ->
-                if (line.head.isNotEmpty()) {
-                    Text(
-                        line.head,
-                        color = kuai.mute,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(start = 8.dp, top = if (index == 0) 10.dp else 20.dp, bottom = 8.dp),
-                    )
-                } else if (line.first) {
-                    Spacer(Modifier.height(if (index == 0) 4.dp else 14.dp))
-                }
-                CardPart(line.first, line.last, inset = 57.dp) {
+                Column {
+                    if (line.item.head.isNotEmpty()) SectionLabel(line.item.head, first = index == 0)
                     SideRow(line, live, shut[line.item.key] == true, onToggle = { shut[line.item.key] = shut[line.item.key] != true }) { onPick(line.item.id) }
                 }
             }
@@ -420,41 +387,30 @@ private fun SideRow(line: SideLine, live: Boolean, shut: Boolean, onToggle: () -
     val parent = item.children.isNotEmpty()
     // 自己没有内容、只有下级的：点了收起、展开
     val opens = item.id.isNotEmpty()
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(enabled = live && (opens || parent), onClick = if (opens) onPick else onToggle)
-            .heightIn(min = 52.dp)
-            .padding(start = 14.dp + INDENT * line.depth.coerceAtMost(6), end = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(11.dp),
+    RowItem(
+        item.text,
+        Modifier.padding(start = INDENT * line.depth.coerceAtMost(6)),
+        lines = 2,
+        lead = when {
+            item.icon.isNotEmpty() -> ({ Ico(PLUGIN_ICONS[item.icon] ?: R.drawable.ic_package, p.mute, size = 20.dp) })
+            item.status.isNotEmpty() -> ({ StatusDot(item.status, item.state) })
+            else -> null
+        },
+        onClick = if (live && (opens || parent)) (if (opens) onPick else onToggle) else null,
     ) {
-        if (item.icon.isNotEmpty()) {
-            IconTile(32.dp) { Ico(PLUGIN_ICONS[item.icon] ?: R.drawable.ic_package, it, size = 17.dp) }
-        } else {
-            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) { StatusDot(item.status, item.state) }
-        }
-        Text(
-            item.text,
-            color = p.fg,
-            fontSize = 15.5.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(vertical = 8.dp),
-        )
         if (item.icon.isNotEmpty()) StatusDot(item.status, item.state)
-        if (item.detail.isNotEmpty()) {
-            Text(item.detail, color = p.dim, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
-        }
+        Tail(item.detail)
         if (parent) {
             val label = stringResource(if (shut) R.string.expand else R.string.collapse)
-            Box(
-                Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onToggle).semantics { contentDescription = label },
-                contentAlignment = Alignment.Center,
-            ) { Ico(if (shut) R.drawable.ic_chevron_right else R.drawable.ic_chevron_down, p.dim, size = 18.dp) }
-        } else {
-            Box(Modifier.size(width = 26.dp, height = 40.dp), contentAlignment = Alignment.Center) { Ico(R.drawable.ic_chevron_right, p.dim, size = 18.dp) }
+            RoundButton(
+                if (shut) R.drawable.ic_chevron_right else R.drawable.ic_chevron_down,
+                label,
+                Modifier.offset(x = 9.dp),
+                Round.BARE,
+                36.dp,
+                16.dp,
+                onClick = onToggle,
+            )
         }
     }
 }

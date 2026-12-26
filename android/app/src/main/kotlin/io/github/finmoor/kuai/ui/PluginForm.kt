@@ -1,6 +1,5 @@
 package io.github.finmoor.kuai.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,11 +31,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +41,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
@@ -106,9 +102,7 @@ internal fun PluginForm(
         val error = errors[cell.id]
         when {
             cell.kind == "bool" -> Column(Modifier.padding(top = 14.dp)) {
-                Box(Modifier.clip(RoundedCornerShape(14.dp)).background(kuai.surf)) {
-                    SwitchRow(cell.label, value == "true", sub = cell.hint.ifEmpty { null }) { put(cell, it.toString()) }
-                }
+                Box(Modifier.outdent()) { SwitchRow(cell.label, value == "true", sub = cell.hint.ifEmpty { null }) { put(cell, it.toString()) } }
                 if (error != null) FieldError(error)
             }
             cell.kind == "secret" -> SecretField(cell, value, error, side, sources, { put(cell, it) }) {
@@ -147,27 +141,24 @@ internal fun PluginForm(
             Row(
                 Modifier
                     .padding(top = 10.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { open = !spread }
+                    .tap(shape = RoundedCornerShape(12.dp)) { open = !spread }
                     .heightIn(min = 44.dp)
-                    .padding(start = 4.dp, end = 10.dp),
+                    .padding(end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Ico(if (spread) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, p.mute, size = 16.dp)
-                Text(stringResource(R.string.advanced_options), color = p.mute, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(stringResource(R.string.advanced_options), color = p.mute, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
             }
             if (spread) more.forEach { line(it) }
         }
     }
     picking?.let { cell ->
         PickSheet(cell.label, onDismiss = { picking = null }) {
-            LazyColumn {
-                items(cell.options) { option ->
-                    PickLine(option.label, on = option.value == typed[cell.id].orEmpty()) {
-                        picking = null
-                        put(cell, option.value)
-                    }
+            cell.options.forEach { option ->
+                PickLine(option.label, on = option.value == typed[cell.id].orEmpty()) {
+                    picking = null
+                    put(cell, option.value)
                 }
             }
         }
@@ -227,29 +218,23 @@ private fun FieldBox(
 ) {
     val p = kuai
     Column(Modifier.padding(top = 14.dp)) {
-        Text(
-            if (cell.required) cell.label + " *" else cell.label,
-            color = p.mute,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
-        )
+        FieldName(if (cell.required) cell.label + " *" else cell.label)
         Box(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(p.surf)
-                .then(if (error != null) Modifier.border(1.5.dp, p.red, RoundedCornerShape(14.dp)) else Modifier),
+                .field()
+                .then(if (error != null) Modifier.border(1.5.dp, p.bad, RoundedCornerShape(17.dp)) else Modifier),
         ) { content() }
         if (error != null) FieldError(error)
-        if (note.isNotEmpty()) Text(note, color = p.mute, fontSize = 12.5.sp, lineHeight = 18.sp, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+        if (note.isNotEmpty()) Text(note, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 6.dp))
         // 小按钮的点按区比字大：往左挪，字和框对齐
-        if (aside != null) FlowRow(Modifier.offset(x = (-6).dp)) { aside() }
+        if (aside != null) FlowRow(Modifier.offset(x = (-10).dp)) { aside() }
     }
 }
 
 @Composable
 private fun FieldError(text: String) {
-    Text(text, color = kuai.red, fontSize = 12.5.sp, lineHeight = 18.sp, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+    Text(text, color = kuai.bad, fontSize = 13.5.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 6.dp))
 }
 
 /** 一格文字、数字；`trailing` 在框里的右边。 */
@@ -281,19 +266,19 @@ private fun Input(
         value = value,
         onValueChange = onChange,
         singleLine = true,
-        textStyle = TextStyle(color = p.fg, fontSize = 15.5.sp, fontFamily = if (secret) null else FontFamily.Monospace),
-        cursorBrush = SolidColor(p.accText),
+        textStyle = TextStyle(color = p.fg, fontSize = 16.sp, fontFamily = if (secret) null else FontFamily.Monospace),
+        cursorBrush = SolidColor(p.fg),
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = false),
         modifier = Modifier.fillMaxWidth(),
         decorationBox = { inner ->
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(start = 14.dp, end = if (trailing != null) 3.dp else 14.dp),
+                Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(start = 16.dp, end = if (trailing != null) 4.dp else 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty() && hint.isNotEmpty()) {
-                        Text(hint, color = p.dim, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(hint, color = p.mute, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     inner()
                 }
@@ -311,12 +296,12 @@ private fun Lines(value: String, hint: String, onChange: (String) -> Unit) {
         value = value,
         onValueChange = onChange,
         minLines = 4,
-        textStyle = TextStyle(color = p.fg, fontSize = 15.5.sp, lineHeight = 23.sp),
-        cursorBrush = SolidColor(p.accText),
+        textStyle = TextStyle(color = p.fg, fontSize = 16.sp, lineHeight = 24.sp),
+        cursorBrush = SolidColor(p.fg),
         modifier = Modifier.fillMaxWidth(),
         decorationBox = { inner ->
-            Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp)) {
-                if (value.isEmpty() && hint.isNotEmpty()) Text(hint, color = p.dim, fontSize = 15.sp, lineHeight = 23.sp)
+            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
+                if (value.isEmpty() && hint.isNotEmpty()) Text(hint, color = p.mute, fontSize = 16.sp, lineHeight = 24.sp)
                 inner()
             }
         },
@@ -326,7 +311,7 @@ private fun Lines(value: String, hint: String, onChange: (String) -> Unit) {
 @Composable
 internal fun FieldButton(icon: Int, label: String, onClick: () -> Unit) {
     Box(
-        Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = label },
+        Modifier.tap(label, onClick = onClick).size(44.dp),
         contentAlignment = Alignment.Center,
     ) { Ico(icon, kuai.mute, size = 18.dp) }
 }
@@ -397,21 +382,21 @@ private fun SecretField(
             }
             if (pickable) {
                 val one = sources.singleOrNull()
-                TextLink(if (one != null) stringResource(R.string.secret_from, one.name) else stringResource(R.string.secret_from_source), onPick)
+                TextLink(if (one != null) stringResource(R.string.secret_from, one.name) else stringResource(R.string.secret_from_source), onClick = onPick)
             }
         }
     }
     FieldBox(cell, error ?: unread, aside = aside) {
         if (ref != null) {
             Row(
-                Modifier.fillMaxWidth().clickable(enabled = sources.isNotEmpty(), onClick = onPick).heightIn(min = 50.dp).padding(horizontal = 14.dp),
+                Modifier.fillMaxWidth().clickable(enabled = sources.isNotEmpty(), onClick = onPick).heightIn(min = 50.dp).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 Ico(R.drawable.ic_key_round, p.mute, size = 17.dp)
                 val source = remember(ref) { side?.core?.secretSource(side.host, ref.from) ?: ref.from }
-                Text(source, color = p.mute, fontSize = 14.5.sp, maxLines = 1)
-                Text(ref.name, color = p.fg, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f))
+                Text(source, color = p.mute, fontSize = 15.sp, maxLines = 1)
+                Text(ref.name, color = p.fg, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f))
             }
         } else {
             Input(
@@ -452,35 +437,33 @@ private fun ItemSheet(
         if (query.isNotEmpty()) delay(300)
         value = call { load(query.trim()) }
     }
-    PickSheet(title, onDismiss) {
+    PickSheet(title, onDismiss, scroll = false) {
         SearchField(query, hint) { query = it }
         val items = found?.getOrNull()
         val error = found?.exceptionOrNull()
         val typed = query.trim()
         val mine = typed.takeIf { own.isNotEmpty() && it.isNotEmpty() && items != null && items.none { one -> one.value == it } }
         when {
-            error != null -> Row(Modifier.padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            error != null -> Row(Modifier.padding(start = EDGE, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     stringResource(R.string.read_failed, error.reason()),
-                    color = p.red,
+                    color = p.bad,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
                     modifier = Modifier.weight(1f).padding(vertical = 10.dp),
                 )
                 TextLink(stringResource(R.string.retry)) { round++ }
             }
-            items == null -> Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Spinner(16.dp)
-                Text(stringResource(R.string.reading), color = p.mute, fontSize = 14.sp)
+            items == null -> Row(Modifier.padding(horizontal = EDGE, vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Sticks(20.dp)
+                Text(stringResource(R.string.reading), color = p.mute, fontSize = 15.sp)
             }
-            items.isEmpty() && mine == null -> Text(none, color = p.mute, fontSize = 14.sp, modifier = Modifier.padding(16.dp))
+            items.isEmpty() && mine == null -> Lead(none, Modifier.padding(top = 10.dp))
             else -> LazyColumn {
                 items(items) { one -> PickLine(one.text, on = one.value == chosen, sub = one.detail) { onPick(one) } }
                 if (mine != null) item { PickLine(mine, on = false, sub = own) { onPick(PickItem(mine, mine, "")) } }
                 if (note.isNotEmpty()) {
-                    item {
-                        Text(note, color = p.mute, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp))
-                    }
+                    item { Lead(note, Modifier.padding(top = 10.dp)) }
                 }
             }
         }
@@ -492,10 +475,10 @@ private fun ItemSheet(
 private fun PickBox(value: String, onClick: () -> Unit) {
     val p = kuai
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 50.dp).padding(start = 14.dp, end = 10.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 50.dp).padding(start = 16.dp, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(value, color = p.fg, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        Ico(R.drawable.ic_chevron_down, p.mute, size = 18.dp)
+        Text(value, color = p.fg, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Ico(R.drawable.ic_chevron_down, p.dim, size = 16.dp)
     }
 }

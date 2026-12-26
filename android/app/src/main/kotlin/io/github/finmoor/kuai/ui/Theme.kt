@@ -2,6 +2,7 @@ package io.github.finmoor.kuai.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -9,131 +10,143 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
 
-/** 配色，照原型第三版（docs 的 design/android/design-demos/v3.css 两套 `.ph[data-th]`）。 */
+/**
+ * 配色：中性灰，有颜色的只有等待处理、失败、新回复。名字和数值同一张表：网页 `web/src/styles.css`、电脑版 `fr-ui` 的
+ * `palette.rs`，三处一起改；终端默认的字色、底色在 `fr-mobile` 的 `term.rs`。
+ */
 @Immutable
 data class Palette(
     val dark: Boolean,
     val bg: Color,
-    val surf: Color,
-    val raised: Color,
-    val high: Color,
-    val line: Color,
+    /** 正文、次要、最弱的字。`dim` 不放在 `f2` 上：对比度不够 */
     val fg: Color,
     val mute: Color,
     val dim: Color,
-    val press: Color,
-    val sel: Color,
-    val acc: Color,
-    val accText: Color,
-    val accFill: Color,
-    val accHigh: Color,
-    val onAcc: Color,
-    val tonal: Color,
-    val accGlow: Color,
-    val red: Color,
-    val green: Color,
+    /** 圆角的面、输入框、弹层，和比它高一档的 */
+    val f1: Color,
+    val f2: Color,
+    /** 浮在页面上的小菜单 */
+    val pop: Color,
+    /** 代码块 */
+    val code: Color,
+    /** 圆的图标按钮、开关、勾，和它上面的图标 */
+    val pri: Color,
+    val on: Color,
+    /** 长条的主按钮和上面的字 */
+    val pw: Color,
+    val pwo: Color,
+    /** 新回复、等待处理、失败 */
+    val new: Color,
     val wait: Color,
-    val waitText: Color,
-    val waitBg: Color,
-    val waitLine: Color,
-    /** 对比里加的、删的行，段头 */
-    val addBg: Color,
-    val addFg: Color,
-    val delBg: Color,
-    val delFg: Color,
-    val hunkBg: Color,
-    /** 终端的底色、亮字、暗字（确认卡里的命令也用） */
-    val termBg: Color,
-    val termBright: Color,
-    val termDim: Color,
-    val hues: List<Color>,
-    val scrim: Color,
-    /** 分段控件的底（首页的三个标签） */
-    val track: Color,
+    val bad: Color,
+    /** 两根筷子；第二根的颜色也是代码里的关键字 */
+    val sa: Color,
+    val sb: Color,
+    /** 代码里的字符串、注释 */
+    val str: Color,
+    val cmt: Color,
+    /** 线、悬停、选中：叠在哪一层上都看得出 */
+    val line: Color,
+    val hov: Color,
+    val cur: Color,
+    /** 加的、删的行：底色，逐字的部分，字 */
+    val add: Color,
+    val del: Color,
+    val add2: Color,
+    val del2: Color,
+    val ga: Color,
+    val gd: Color,
+    /** 浮着的控件：底色，描边从亮到暗的三段，影子 */
+    val gl: Color,
+    val e1: Color,
+    val e2: Color,
+    val e3: Color,
+    val sh: Color,
 )
 
 val DarkPalette = Palette(
     dark = true,
-    bg = Color(0xFF17181B),
-    surf = Color(0xFF202226),
-    raised = Color(0xFF272A2F),
-    high = Color(0xFF30333A),
-    line = Color(0xFF2C2F35),
-    fg = Color(0xFFE0E3E8),
-    mute = Color(0xFF9AA0AA),
-    dim = Color(0xFF6C727C),
-    press = Color(0xFF2A2D33),
-    sel = Color(0xFF253961),
-    acc = Color(0xFF3B7BF6),
-    accText = Color(0xFF80ABFF),
-    accFill = Color(0xFF2D69E6),
-    accHigh = Color(0xFF4A88FB),
-    onAcc = Color(0xFFF4F7FF),
-    tonal = Color(0x2B3B7BF6),
-    accGlow = Color(0x662D69E6),
-    red = Color(0xFFF0635C),
-    green = Color(0xFF58C26E),
-    wait = Color(0xFFE2AA3E),
-    waitText = Color(0xFFEFBF5F),
-    waitBg = Color(0x24E2AA3E),
-    waitLine = Color(0x66E2AA3E),
-    addBg = Color(0xFF213326),
-    addFg = Color(0xFFB9E3C0),
-    delBg = Color(0xFF3A2426),
-    delFg = Color(0xFFF0B8B8),
-    hunkBg = Color(0xFF232C3A),
-    termBg = Color(0xFF121315),
-    termBright = Color(0xFFF2F3F5),
-    termDim = Color(0xFF8E939C),
-    hues = listOf(
-        Color(0xFF5AA2F7), Color(0xFFB68AF2), Color(0xFF41BFC9),
-        Color(0xFF5DB563), Color(0xFFE2834C), Color(0xFFD377A7),
-    ),
-    scrim = Color(0x99000000),
-    track = Color(0xFF0F1012),
+    bg = Color(0xFF171716),
+    fg = Color(0xFFECEBE7),
+    mute = Color(0xFFA5A39C),
+    dim = Color(0xFF908E86),
+    f1 = Color(0xFF232321),
+    f2 = Color(0xFF32312E),
+    pop = Color(0xFF282724),
+    code = Color(0xFF1D1D1B),
+    pri = Color(0xFFE9E6DE),
+    on = Color(0xFF1A1917),
+    pw = Color(0xFF5B5851),
+    pwo = Color(0xFFFBF9F4),
+    new = Color(0xFF6BA3F3),
+    wait = Color(0xFFE6AD4D),
+    bad = Color(0xFFF0746B),
+    sa = Color(0xFFECE3CF),
+    sb = Color(0xFFCFA36B),
+    str = Color(0xFFA9BF98),
+    cmt = Color(0xFF908E86),
+    line = Color(255, 250, 240).copy(alpha = 0.08f),
+    hov = Color(255, 250, 240).copy(alpha = 0.055f),
+    cur = Color(255, 250, 240).copy(alpha = 0.105f),
+    add = Color(126, 190, 120).copy(alpha = 0.11f),
+    del = Color(240, 116, 107).copy(alpha = 0.11f),
+    add2 = Color(126, 190, 120).copy(alpha = 0.27f),
+    del2 = Color(240, 116, 107).copy(alpha = 0.28f),
+    ga = Color(0xFF8FC18A),
+    gd = Color(0xFFEE8D85),
+    gl = Color(58, 57, 54).copy(alpha = 0.62f),
+    e1 = Color.White.copy(alpha = 0.30f),
+    e2 = Color.White.copy(alpha = 0.06f),
+    e3 = Color.White.copy(alpha = 0.18f),
+    sh = Color.Black.copy(alpha = 0.34f),
 )
 
 val LightPalette = Palette(
     dark = false,
-    bg = Color(0xFFF1F2F5),
-    surf = Color(0xFFFFFFFF),
-    raised = Color(0xFFFFFFFF),
-    high = Color(0xFFE9ECF1),
-    line = Color(0xFFE7E9ED),
-    fg = Color(0xFF1B1F25),
-    mute = Color(0xFF5B6470),
-    dim = Color(0xFF8B929C),
-    press = Color(0xFFEDEFF3),
-    sel = Color(0xFFDBE7FF),
-    acc = Color(0xFF2563EB),
-    accText = Color(0xFF1F55D6),
-    accFill = Color(0xFF2360E6),
-    accHigh = Color(0xFF3A78F6),
-    onAcc = Color(0xFFFFFFFF),
-    tonal = Color(0x1A2563EB),
-    accGlow = Color(0x472563EB),
-    red = Color(0xFFCF222E),
-    green = Color(0xFF1A7F37),
-    wait = Color(0xFFB07800),
-    waitText = Color(0xFF8A5D00),
-    waitBg = Color(0xFFFCF0CD),
-    waitLine = Color(0xFFE6C36B),
-    addBg = Color(0xFFE6FFEC),
-    addFg = Color(0xFF116329),
-    delBg = Color(0xFFFFEBE9),
-    delFg = Color(0xFFA40E26),
-    hunkBg = Color(0xFFDDF4FF),
-    termBg = Color(0xFFFAFBFC),
-    termBright = Color(0xFF1F2328),
-    termDim = Color(0xFF6A6E7A),
-    hues = listOf(
-        Color(0xFF0969DA), Color(0xFF8250DF), Color(0xFF1B7C83),
-        Color(0xFF1A7F37), Color(0xFFB54417), Color(0xFFA93987),
-    ),
-    scrim = Color(0x5C0F172A),
-    track = Color(0xFFE3E6EB),
+    bg = Color(0xFFFBFAF8),
+    fg = Color(0xFF1C1B19),
+    mute = Color(0xFF66645E),
+    dim = Color(0xFF6E6B64),
+    f1 = Color(0xFFF0EEEA),
+    f2 = Color(0xFFE4E1DA),
+    pop = Color(0xFFFFFFFF),
+    code = Color(0xFFF5F3EF),
+    pri = Color(0xFF1E1D1B),
+    on = Color(0xFFFBFAF8),
+    pw = Color(0xFF1E1D1B),
+    pwo = Color(0xFFFBFAF8),
+    new = Color(0xFF2A66CF),
+    wait = Color(0xFF8F5A00),
+    bad = Color(0xFFC0342C),
+    sa = Color(0xFFC9A36A),
+    sb = Color(0xFF8A5A26),
+    str = Color(0xFF4D6B36),
+    cmt = Color(0xFF6E6B64),
+    line = Color(40, 34, 22).copy(alpha = 0.10f),
+    hov = Color(40, 34, 22).copy(alpha = 0.045f),
+    cur = Color(40, 34, 22).copy(alpha = 0.085f),
+    add = Color(40, 130, 60).copy(alpha = 0.09f),
+    del = Color(200, 50, 40).copy(alpha = 0.08f),
+    add2 = Color(40, 130, 60).copy(alpha = 0.22f),
+    del2 = Color(200, 50, 40).copy(alpha = 0.20f),
+    ga = Color(0xFF2F7A3D),
+    gd = Color(0xFFB8382F),
+    gl = Color.White.copy(alpha = 0.72f),
+    e1 = Color.White.copy(alpha = 0.95f),
+    e2 = Color(30, 28, 24).copy(alpha = 0.10f),
+    e3 = Color(30, 28, 24).copy(alpha = 0.14f),
+    sh = Color(40, 34, 22).copy(alpha = 0.12f),
 )
+
+/** 搜到的字垫的底，现在停着的那一处和它的字 */
+val Palette.findBack: Color get() = wait.copy(alpha = 0.34f)
+val Palette.findNow: Color get() = if (dark) wait else Color(0xFFE6AD4D)
+val FIND_INK = Color(0xFF1A1408)
+
+/** 弹层下面压暗的一层，深浅一样 */
+val VEIL = Color.Black.copy(alpha = 0.46f)
 
 val LocalPalette = staticCompositionLocalOf { DarkPalette }
 
@@ -141,28 +154,22 @@ val LocalPalette = staticCompositionLocalOf { DarkPalette }
 val kuai: Palette
     @Composable get() = LocalPalette.current
 
+/** 没写字号的字：17、行高 24，不加字距（Material 默认的加）。 */
+private val TYPE = Typography().let { it.copy(bodyLarge = it.bodyLarge.copy(fontSize = 17.sp, lineHeight = 24.sp, letterSpacing = 0.sp)) }
+
 @Composable
 fun KuaiTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     val p = if (dark) DarkPalette else LightPalette
-    // 系统组件（弹层、波纹、输入框）用 Material 的配色，对上同一套颜色
-    val scheme = if (dark) {
-        darkColorScheme(
-            primary = p.acc, onPrimary = p.onAcc, background = p.bg, onBackground = p.fg,
-            surface = p.surf, onSurface = p.fg, surfaceContainerLow = p.raised,
-            surfaceContainer = p.raised, surfaceContainerHigh = p.raised,
-            onSurfaceVariant = p.mute, outline = p.line, outlineVariant = p.line, error = p.red,
-            scrim = p.scrim,
-        )
-    } else {
-        lightColorScheme(
-            primary = p.acc, onPrimary = p.onAcc, background = p.bg, onBackground = p.fg,
-            surface = p.surf, onSurface = p.fg, surfaceContainerLow = p.raised,
-            surfaceContainer = p.raised, surfaceContainerHigh = p.raised,
-            onSurfaceVariant = p.mute, outline = p.line, outlineVariant = p.line, error = p.red,
-            scrim = p.scrim,
-        )
-    }
+    // 系统组件（弹层、波纹、选中文字）用 Material 的配色，对上同一套颜色
+    val base = if (dark) darkColorScheme() else lightColorScheme()
+    val scheme = base.copy(
+        primary = p.pri, onPrimary = p.on, background = p.bg, onBackground = p.fg,
+        surface = p.bg, onSurface = p.fg, surfaceContainerLow = p.f1,
+        surfaceContainer = p.f1, surfaceContainerHigh = p.f1, surfaceContainerHighest = p.f2,
+        onSurfaceVariant = p.mute, outline = p.dim, outlineVariant = p.line, error = p.bad,
+        scrim = VEIL,
+    )
     CompositionLocalProvider(LocalPalette provides p) {
-        MaterialTheme(colorScheme = scheme, content = content)
+        MaterialTheme(colorScheme = scheme, typography = TYPE, content = content)
     }
 }

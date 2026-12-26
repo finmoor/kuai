@@ -31,8 +31,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
@@ -65,53 +63,35 @@ internal fun PluginPanelSheet(core: Core, host: String, session: String, tab: Vi
         onDispose { desk.covers-- }
     }
     val most = LocalConfiguration.current.screenHeightDp.dp * 0.72f
-    // 里面是一张张卡片：底色同页面
-    Sheet(onDismiss, p.bg) {
-        Row(
-            Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            PluginIcon(tab.icon, "panel", p.mute)
-            Text(
-                drawn?.title?.ifEmpty { null } ?: tab.name,
-                color = p.fg,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Text(tab.by, color = p.mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        DeskLayer(desk)
+    Sheet(onDismiss, drawn?.title?.ifEmpty { null } ?: tab.name, trail = { Tail(tab.by) }) {
+        DeskLayer(desk, inside = true)
         if (drawn != null && state.lost) Strip(null, stringResource(R.string.term_connecting), spin = true)
         CompositionLocalProvider(LocalUriHandler provides links) {
             when {
                 state.error.isNotEmpty() -> Row(
-                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 10.dp),
+                    Modifier.fillMaxWidth().padding(start = EDGE, end = 14.dp, top = 6.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         stringResource(R.string.read_failed, state.error),
                         color = p.mute,
                         fontSize = 14.5.sp,
-                        lineHeight = 21.sp,
+                        lineHeight = 23.sp,
                         modifier = Modifier.weight(1f),
                     )
                     TextLink(stringResource(R.string.retry)) { handle.retry() }
                 }
                 drawn == null -> Row(
-                    Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                    Modifier.padding(horizontal = EDGE, vertical = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Spinner(16.dp)
-                    Text(stringResource(if (state.lost) R.string.term_connecting else R.string.reading), color = p.mute, fontSize = 14.5.sp)
+                    Sticks(20.dp)
+                    Text(stringResource(if (state.lost) R.string.term_connecting else R.string.reading), color = p.mute, fontSize = 15.sp)
                 }
                 else -> Column(Modifier.imePadding()) {
                     val web = drawn.web
-                    val pane = Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(14.dp))
+                    val pane = Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(20.dp))
                     when {
                         web != null -> Box(pane.height(if (web.height > 0u) web.height.toInt().dp else PANE)) {
                             PluginWeb(core, host, drawn.view, web, turn, onUrl = {}) { turn++ }
@@ -127,12 +107,7 @@ internal fun PluginPanelSheet(core: Core, host: String, session: String, tab: Vi
                             rememberLazyListState(),
                             PaddingValues(start = 16.dp, end = 16.dp, bottom = 12.dp),
                         )
-                        drawn.buttons.isEmpty() -> Text(
-                            stringResource(R.string.no_content),
-                            color = p.mute,
-                            fontSize = 14.5.sp,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                        )
+                        drawn.buttons.isEmpty() -> Lead(stringResource(R.string.no_content), Modifier.padding(top = 10.dp))
                     }
                     if (drawn.attempt > 0u) Strip(null, stringResource(R.string.plugin_restarting), spin = true, trailing = drawn.trying)
                     if (drawn.buttons.isNotEmpty()) {

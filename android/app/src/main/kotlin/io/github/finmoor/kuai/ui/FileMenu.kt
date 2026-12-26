@@ -38,7 +38,7 @@ internal fun FileSheet(nav: FileNav, file: FileRef, dir: Boolean, pack: Boolean,
             fontSize = 12.5.sp,
             lineHeight = 18.sp,
             fontFamily = FontFamily.Monospace,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 10.dp),
+            modifier = Modifier.padding(start = EDGE, end = EDGE, top = 4.dp, bottom = 10.dp),
         )
         MenuRow(if (dir || pack) R.drawable.ic_folder_open else R.drawable.ic_file_text, stringResource(R.string.open), onClick = onOpen)
         if (!dir && by.choices.size > 1) OpenerRow(by) { opening = true }

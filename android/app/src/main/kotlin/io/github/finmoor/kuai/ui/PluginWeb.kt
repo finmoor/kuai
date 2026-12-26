@@ -107,7 +107,7 @@ internal fun PluginWeb(
     }
     Box(Modifier.fillMaxSize().alpha(if (up) 1f else 0.5f)) {
         if (now != null) SandboxPage(now.url(), keys, onLoaded = { loaded = true }) { error = it }
-        if (!loaded || !up) Box(Modifier.align(Alignment.Center)) { Spinner(22.dp) }
+        if (!loaded || !up) Box(Modifier.align(Alignment.Center)) { Sticks(34.dp) }
     }
 }
 

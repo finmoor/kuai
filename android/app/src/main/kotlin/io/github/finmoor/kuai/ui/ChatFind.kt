@@ -2,14 +2,12 @@ package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,18 +32,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -162,10 +155,6 @@ internal fun pieceCount(block: MdBlock): Int = when (block.kind) {
     else -> 1
 }
 
-/** 匹配的字、停着的那一处（同网页） */
-internal val FIND_BACK = Color(0x61F0B428)
-private val FIND_NOW = SpanStyle(background = Color(0xFFF0A020), color = Color(0xFF1A1A1A))
-
 /** 标好的一段字，连同停着的那一处滚出来要用的。 */
 internal class Marked(val text: AnnotatedString, val modifier: Modifier, val onLayout: (TextLayoutResult) -> Unit)
 
@@ -176,11 +165,13 @@ internal fun marked(text: AnnotatedString, piece: Int = 0): Marked {
     if (mark == null) return remember(text) { Marked(text, Modifier) {} }
     val spots = remember(text, mark.word) { findMarks(mark.word, text.text).map { it.toInt() } }
     val now = mark.nth.takeIf { mark.piece == piece && it * 2 + 1 < spots.size }
-    val shown = remember(text, spots, now) {
+    val p = kuai
+    val shown = remember(text, spots, now, p) {
+        val (back, stop) = SpanStyle(background = p.findBack) to SpanStyle(background = p.findNow, color = FIND_INK)
         buildAnnotatedString {
             append(text)
             for (nth in 0 until spots.size / 2) {
-                addStyle(if (nth == now) FIND_NOW else SpanStyle(background = FIND_BACK), spots[nth * 2], spots[nth * 2 + 1])
+                addStyle(if (nth == now) stop else back, spots[nth * 2], spots[nth * 2 + 1])
             }
         }
     }
@@ -235,9 +226,15 @@ internal fun FindBar(find: ChatFind, handle: ChatHandle, look: FindLook?, from: 
         }
     }
     LaunchedEffect(find.turn) { if (find.turn > 0) focus.requestFocus() }
-    Column(Modifier.fillMaxWidth().background(p.surf)) {
+    Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().wide().heightIn(min = 48.dp).padding(start = 16.dp, end = 6.dp),
+            Modifier
+                .wide()
+                .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 8.dp)
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .background(well, CircleShape)
+                .padding(start = 18.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -245,46 +242,30 @@ internal fun FindBar(find: ChatFind, handle: ChatHandle, look: FindLook?, from: 
                 value = find.field,
                 onValueChange = { find.field = it },
                 singleLine = true,
-                textStyle = TextStyle(color = p.fg, fontSize = 15.sp),
-                cursorBrush = SolidColor(p.accText),
+                textStyle = TextStyle(color = p.fg, fontSize = 16.sp),
+                cursorBrush = SolidColor(p.fg),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
                 modifier = Modifier.weight(1f).focusRequester(focus).onFocusChanged { find.typing = it.isFocused },
                 decorationBox = { inner ->
                     Box(Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
-                        if (word.isEmpty()) Text(stringResource(R.string.find_in_chat), color = p.mute, fontSize = 15.sp, maxLines = 1)
+                        if (word.isEmpty()) Text(stringResource(R.string.find_in_chat), color = p.mute, fontSize = 16.sp, maxLines = 1)
                         inner()
                     }
                 },
             )
-            if (look?.busy == true) Spinner(14.dp)
+            if (look?.busy == true) Sticks(18.dp)
             if (!look?.count.isNullOrEmpty()) Text(look.count, color = p.mute, fontSize = 13.sp, maxLines = 1)
             val any = look?.any == true
             Row {
-                FindButton(R.drawable.ic_chevron_up, stringResource(R.string.find_prev), any) { handle.findStep(-1) }
-                FindButton(R.drawable.ic_chevron_down, stringResource(R.string.find_next), any) { handle.findStep(1) }
-                FindButton(R.drawable.ic_x, stringResource(R.string.close)) { find.close() }
+                RoundButton(R.drawable.ic_chevron_up, stringResource(R.string.find_prev), kind = Round.BARE, size = 40.dp, iconSize = 19.dp, enabled = any) { handle.findStep(-1) }
+                RoundButton(R.drawable.ic_chevron_down, stringResource(R.string.find_next), kind = Round.BARE, size = 40.dp, iconSize = 19.dp, enabled = any) { handle.findStep(1) }
+                RoundButton(R.drawable.ic_x, stringResource(R.string.close), kind = Round.BARE, size = 40.dp, iconSize = 18.dp) { find.close() }
             }
         }
         val failed = look?.failed.orEmpty()
         if (failed.isNotEmpty()) {
             Strip(R.drawable.ic_triangle_alert, failed, action = stringResource(R.string.retry), onAction = { handle.findAgain() })
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
-    }
-}
-
-@Composable
-private fun FindButton(icon: Int, label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .size(42.dp)
-            .clip(CircleShape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .alpha(if (enabled) 1f else 0.4f)
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Ico(icon, kuai.fg, size = 20.dp)
     }
 }

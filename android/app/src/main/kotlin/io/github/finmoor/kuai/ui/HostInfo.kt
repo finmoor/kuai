@@ -4,13 +4,10 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,8 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,15 +29,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -50,7 +42,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -126,30 +117,19 @@ internal fun rememberLoad(host: String, on: Boolean, more: Boolean = false, star
 
 private fun per(part: UInt?) = if (part == null) "—" else "$part%"
 
-/** 一条横条：用了 [part] 份。 */
-@Composable
-private fun Bar(part: UInt?, high: Boolean, height: Dp = 5.dp) {
-    val p = kuai
-    val shape = RoundedCornerShape(3.dp)
-    Box(Modifier.fillMaxWidth().height(height).clip(shape).background(p.mute.copy(alpha = 0.2f))) {
-        val share = (part?.toInt() ?: 0).coerceIn(0, 100) / 100f
-        Box(Modifier.fillMaxWidth(share).fillMaxHeight().background(if (high) p.wait else p.acc, shape))
-    }
-}
-
 /** CPU、内存、用得最满的那个分区，一排三格；点了看全部。 */
 @Composable
 internal fun LoadCard(feed: LoadFeed, onClick: () -> Unit) {
     val info by feed.info.collectAsState()
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp, end = 10.dp, top = 11.dp, bottom = 14.dp),
+        Modifier.fillMaxWidth().rowTap(onClick = onClick).padding(start = EDGE, end = EDGE, top = 8.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         LoadCell("CPU", info?.cpu, false, Modifier.weight(1f))
         LoadCell(stringResource(R.string.memory), info?.mem?.percent, info?.mem?.high == true, Modifier.weight(1f))
         LoadCell(stringResource(R.string.disk), info?.disk?.percent, info?.disk?.high == true, Modifier.weight(1f))
-        Ico(R.drawable.ic_chevron_right, kuai.mute, size = 18.dp)
+        Ico(R.drawable.ic_chevron_right, kuai.dim, size = 16.dp)
     }
 }
 
@@ -157,17 +137,17 @@ internal fun LoadCard(feed: LoadFeed, onClick: () -> Unit) {
 private fun LoadCell(label: String, part: UInt?, high: Boolean, modifier: Modifier) {
     val p = kuai
     Column(modifier) {
-        Text(label, color = p.mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, color = p.mute, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
             per(part),
-            color = if (high) p.waitText else p.fg,
+            color = if (high) p.wait else p.fg,
             fontSize = 18.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             style = TABULAR,
             modifier = Modifier.padding(bottom = 6.dp),
         )
-        Bar(part, high, 4.dp)
+        UsedBar(part?.toInt(), if (high) p.wait else p.fg.copy(alpha = 0.74f))
     }
 }
 
@@ -194,39 +174,31 @@ internal fun LoadScreen(title: String, host: String, connected: Boolean, feed: L
         }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
             Column(Modifier.wide()) {
-                Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp)) {
+                Column(Modifier.padding(start = EDGE, end = EDGE, top = 4.dp, bottom = 12.dp)) {
                     // 系统、内核、架构一行，主机名、已运行多久一行
                     val lines = info?.system?.chunked(3)?.map { it.joinToString(" · ") } ?: listOf(stringResource(R.string.reading))
-                    lines.forEach { Text(it, color = p.mute, fontSize = 13.sp, lineHeight = 19.sp) }
+                    lines.forEach { Text(it, color = p.mute, fontSize = 14.5.sp, lineHeight = 23.sp) }
                     // 读到了多半是两行：先占着
-                    if (info == null) Text("", fontSize = 13.sp, lineHeight = 19.sp)
+                    if (info == null) Text("", fontSize = 14.5.sp, lineHeight = 23.sp)
                 }
-                Group { Cpu(info, past) }
+                Cpu(info, past)
                 SectionLabel(stringResource(R.string.memory))
-                Group {
-                    MeterRow(stringResource(R.string.used), info?.mem)
-                    info?.swap?.let { MeterRow(it.name, it) }
-                }
+                MeterRow(stringResource(R.string.used), info?.mem)
+                info?.swap?.let { MeterRow(it.name, it) }
                 if (info == null || info.disks.isNotEmpty()) {
                     SectionLabel(stringResource(R.string.disk))
-                    Group {
-                        if (info == null) MeterRow("", null)
-                        info?.disks?.forEach { MeterRow(it.name, it, mono = true) }
-                    }
+                    if (info == null) MeterRow("", null)
+                    info?.disks?.forEach { MeterRow(it.name, it, mono = true) }
                 }
                 SectionLabel(stringResource(R.string.network))
-                Group {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Rate(R.drawable.ic_arrow_down_to_line, stringResource(R.string.net_down), info?.down, Modifier.weight(1f))
-                        Rate(R.drawable.ic_arrow_up_from_line, stringResource(R.string.net_up), info?.up, Modifier.weight(1f))
-                    }
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = EDGE), verticalAlignment = Alignment.CenterVertically) {
+                    Rate(R.drawable.ic_arrow_down_to_line, stringResource(R.string.net_down), info?.down, Modifier.weight(1f))
+                    Rate(R.drawable.ic_arrow_up_from_line, stringResource(R.string.net_up), info?.up, Modifier.weight(1f))
                 }
                 info?.gpus?.forEach { gpu ->
                     SectionLabel(stringResource(R.string.gpu), listOf(gpu.name, gpu.temp).filter { it.isNotEmpty() }.joinToString(" · "))
-                    Group {
-                        MeterRow(stringResource(R.string.gpu_busy), Meter("", gpu.percent, "", "", false))
-                        MeterRow(gpu.mem.name, gpu.mem)
-                    }
+                    MeterRow(stringResource(R.string.gpu_busy), Meter("", gpu.percent, "", "", false))
+                    MeterRow(gpu.mem.name, gpu.mem)
                 }
                 Processes(info, byMemory) { byMemory = it }
                 Spacer(Modifier.height(24.dp).navigationBarsPadding())
@@ -239,12 +211,12 @@ internal fun LoadScreen(title: String, host: String, connected: Boolean, feed: L
 @Composable
 private fun Cpu(info: InfoView?, past: List<CpuSample>) {
     val p = kuai
-    Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 13.dp, bottom = 9.dp)) {
+    Column(Modifier.padding(start = EDGE, end = EDGE, top = 10.dp, bottom = 9.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("CPU", color = p.fg, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text("CPU", color = p.fg, modifier = Modifier.weight(1f))
             Text(per(info?.cpu), color = p.fg, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, style = TABULAR)
         }
-        Text(info?.cpuModel ?: "", color = p.mute, fontSize = 13.sp, lineHeight = 18.sp)
+        Text(info?.cpuModel ?: "", color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp)
         Curve(past)
         if (info?.load?.isNotEmpty() == true) {
             Row(Modifier.fillMaxWidth().heightIn(min = 30.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -282,8 +254,8 @@ private fun Curve(past: List<CpuSample>) {
                 lineTo(run[0].x, size.height)
                 close()
             }
-            drawPath(area, p.acc.copy(alpha = 0.13f))
-            drawPath(line, p.acc, style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(area, p.fg.copy(alpha = 0.09f))
+            drawPath(line, p.fg.copy(alpha = 0.74f), style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         drawLine(p.line, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())
     }
@@ -294,35 +266,34 @@ private fun Curve(past: List<CpuSample>) {
 private fun MeterRow(name: String, meter: Meter?, mono: Boolean = false) {
     val p = kuai
     val high = meter?.high == true
-    Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 11.dp, bottom = 13.dp)) {
+    Column(Modifier.padding(start = EDGE, end = EDGE, top = 8.dp, bottom = 11.dp)) {
         Row(Modifier.padding(bottom = 7.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 name,
                 color = p.fg,
-                fontSize = if (mono) 14.sp else 15.sp,
+                fontSize = if (mono) 14.sp else 15.5.sp,
                 fontFamily = if (mono) FontFamily.Monospace else null,
                 modifier = Modifier.weight(1f).alignByBaseline(),
             )
             Text(
                 meter?.size ?: "",
-                color = if (high) p.waitText else p.mute,
-                fontSize = 13.sp,
+                color = if (high) p.wait else p.mute,
+                fontSize = 13.5.sp,
                 maxLines = 1,
                 style = TABULAR,
                 modifier = Modifier.alignByBaseline(),
             )
             Text(
                 per(meter?.percent),
-                color = if (high) p.waitText else p.fg,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
+                color = if (high) p.wait else p.fg,
+                fontSize = 15.5.sp,
                 textAlign = TextAlign.End,
                 maxLines = 1,
                 style = TABULAR,
                 modifier = Modifier.widthIn(min = 40.dp).alignByBaseline(),
             )
         }
-        Bar(meter?.percent, high)
+        UsedBar(meter?.percent?.toInt(), if (high) p.wait else p.fg.copy(alpha = 0.74f))
     }
 }
 
@@ -343,45 +314,26 @@ private fun Rate(icon: Int, label: String, rate: String?, modifier: Modifier) {
 @Composable
 private fun Processes(info: InfoView?, byMemory: Boolean, onPick: (Boolean) -> Unit) {
     val p = kuai
-    Row(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(stringResource(R.string.top_processes), color = p.mute, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-        Row(Modifier.background(p.track, RoundedCornerShape(10.dp)).padding(2.dp)) {
-            listOf(false to "CPU", true to stringResource(R.string.memory)).forEach { (memory, text) ->
-                val on = byMemory == memory
-                Box(
-                    Modifier
-                        .heightIn(min = 30.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (on) p.raised else Color.Transparent)
-                        .selectable(selected = on, role = Role.RadioButton) { onPick(memory) }
-                        .padding(horizontal = 13.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(text, color = if (on) p.fg else p.mute, fontSize = 13.sp)
-                }
-            }
-        }
+    Spacer(Modifier.height(4.dp))
+    SectionLabel(stringResource(R.string.top_processes)) {
+        Segments(listOf("CPU", stringResource(R.string.memory)), if (byMemory) 1 else 0, small = true) { onPick(it == 1) }
     }
-    Group {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-            val rows: List<ProcessView?> = info?.let { if (byMemory) it.byMem else it.byCpu }?.ifEmpty { null } ?: List(TOP) { null }
-            rows.forEach { row ->
-                Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(row?.name ?: "", color = p.fg, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    listOf(row?.cpu to !byMemory, row?.mem to byMemory).forEach { (text, on) ->
-                        Text(
-                            text ?: "",
-                            color = if (on) p.fg else p.mute,
-                            fontSize = 14.5.sp,
-                            textAlign = TextAlign.End,
-                            maxLines = 1,
-                            style = TABULAR,
-                            modifier = Modifier.widthIn(min = 76.dp),
-                        )
-                    }
+    Spacer(Modifier.height(4.dp))
+    Column(Modifier.padding(horizontal = EDGE, vertical = 4.dp)) {
+        val rows: List<ProcessView?> = info?.let { if (byMemory) it.byMem else it.byCpu }?.ifEmpty { null } ?: List(TOP) { null }
+        rows.forEach { row ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(row?.name ?: "", color = p.fg, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                listOf(row?.cpu to !byMemory, row?.mem to byMemory).forEach { (text, on) ->
+                    Text(
+                        text ?: "",
+                        color = if (on) p.fg else p.mute,
+                        fontSize = 14.5.sp,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        style = TABULAR,
+                        modifier = Modifier.widthIn(min = 76.dp),
+                    )
                 }
             }
         }
