@@ -6,9 +6,13 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { gitUrl } from "./gitState";
 import { blameUrl, fileHistoryUrl } from "./gitHistory";
 import { useVisible } from "./GitFileDiff";
+import { PathBar } from "./GitLog";
+import { dayOf } from "./gitTime";
+import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { Note } from "./lay";
 import { connection, go, route, via } from "./state";
-import { copyText, menu, type MenuEntry, reason, say } from "./ui";
+import { copyText, menu, type MenuEntry, reason, say, useWidth } from "./ui";
 
 interface BlameCommit {
   id: string;
@@ -61,13 +65,6 @@ function uncommitted(commit: BlameCommit): boolean {
   return /^0+$/.test(commit.id);
 }
 
-/** 年月日（同电脑版 `format_date`）。 */
-function day(secs: number): string {
-  const at = new Date(secs * 1000);
-  const two = (n: number) => String(n).padStart(2, "0");
-  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
-}
-
 export function BlamePane(props: { repo: string; path: string; rev?: string }) {
   const { repo, path, rev } = props;
   const [data, setData] = useState<{ commits: BlameCommit[]; lines: Line[] } | null>(null);
@@ -76,6 +73,9 @@ export function BlamePane(props: { repo: string; path: string; rev?: string }) {
   const pane = useRef<HTMLDivElement | null>(null);
   const box = useRef<HTMLDivElement | null>(null);
   const [attach, first, last] = useVisible(data?.lines.length ?? 0, ROW);
+  // 窄时只写作者和说明
+  const [width, measure] = useWidth();
+  const wide = width >= 700;
   // 刚打开就把键盘焦点拿过来，上下键马上能用
   useEffect(() => pane.current?.focus(), [repo, path, rev]);
   useEffect(() => {
@@ -239,34 +239,35 @@ export function BlamePane(props: { repo: string; path: string; rev?: string }) {
     if (el && next * ROW < el.scrollTop) el.scrollTop = next * ROW;
     else if (el && (next + 1) * ROW > el.scrollTop + el.clientHeight) el.scrollTop = (next + 1) * ROW - el.clientHeight;
   };
-  const steps = trail.filter((one) => one.repo === repo).length;
+  const stepped = trail.some((one) => one.repo === repo);
   return (
     <div class="blame" tabIndex={-1} ref={pane} onKeyDown={keys}>
-      <div class="bl-bar">
-        <span class="bl-title">{t("逐行追溯")}</span>
-        <span class="bl-path" title={path}>
-          {path}
-        </span>
-        {/* 追溯的是哪个版本：提交里的写短哈希，工作区写「当前版本」 */}
-        <span class="bl-rev">{rev ? tf("提交 {rev}", { rev: rev.slice(0, 8) }) : t("当前版本")}</span>
-        {steps > 0 && <span class="bl-rev">{tf("已追溯 {steps} 步", { steps })}</span>}
-        <button class="bl-btn" disabled={!data} title={t("追溯选中行的上一次修改；未选中时，查看文件上次修改前的版本")} onClick={() => older()}>
-          {t("更早的版本")}
-        </button>
-        <button class="bl-btn" disabled={steps === 0} title={t("返回上一步")} onClick={newer}>
-          {t("较新的版本")}
-        </button>
-        <button class="bl-btn" onClick={close}>
-          {t("关闭")}
-        </button>
+      <div class="lg-bar file" ref={measure}>
+        <PathBar
+          repo={repo}
+          file={path}
+          back={close}
+          versions={
+            // 追溯的是哪个版本，往前、往后换
+            <span class="bl-vs">
+              <span>{rev ? tf("提交 {rev}", { rev: rev.slice(0, 8) }) : t("当前版本")}</span>
+              <button class="ib" disabled={!data} title={t("更早的版本：选中行上一次修改之前")} onClick={() => older()}>
+                <Icon name="arrowL" />
+              </button>
+              <button class="ib" disabled={!stepped} title={t("较新的版本")} onClick={newer}>
+                <Icon name="arrowR" />
+              </button>
+            </span>
+          }
+        />
       </div>
       {error ? (
-        <div class="bl-note bad">{error}</div>
+        <Note text={error} bad />
       ) : !data ? (
-        <div class="bl-note">{t("正在读取…")}</div>
+        <Note text={t("正在读取…")} />
       ) : (
         <div
-          class="bl-body"
+          class={`bl-body ${wide ? "wide" : ""}`}
           ref={(el) => {
             box.current = el;
             attach(el);
@@ -277,9 +278,6 @@ export function BlamePane(props: { repo: string; path: string; rev?: string }) {
               const index = first + offset;
               const commit = data.commits[line.commit];
               const fresh = commit && uncommitted(commit);
-              // 提交信息只在一段的第一行显示
-              const who = line.first && commit && !fresh ? `${commit.id.slice(0, 8)} ${day(commit.time)}` : "";
-              const what = line.first && commit ? (fresh ? t("未提交") : `${commit.author} · ${commit.summary}`) : "";
               return (
                 <div
                   key={index}
@@ -288,9 +286,17 @@ export function BlamePane(props: { repo: string; path: string; rev?: string }) {
                   onClick={() => jump(index)}
                   onContextMenu={(event) => menu(event, lineMenu(index))}
                 >
-                  <span class="bl-who">{who}</span>
-                  <span class="bl-what" title={what || undefined}>
-                    {what}
+                  <span class="bl-who">
+                    {/* 提交信息只在一段的第一行显示 */}
+                    {line.first && commit && (
+                      <>
+                        {!fresh && (
+                          <b title={commit.author}>{commit.author}</b>
+                        )}
+                        <span title={fresh ? undefined : commit.summary}>{fresh ? t("未提交") : commit.summary}</span>
+                        {wide && !fresh && <i>{dayOf(commit.time)}</i>}
+                      </>
+                    )}
                   </span>
                   <span class="bl-no">{index + 1}</span>
                   <span class="bl-tx">{line.text}</span>

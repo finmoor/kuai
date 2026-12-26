@@ -1,0 +1,34 @@
+/* Git、文件各页共用的几样（同电脑版 fr-ui/src/lay.rs、history/view.rs） */
+
+/* 看内容的一块圆角的面 */
+.ly-sheet { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; border-radius: 14px; background: var(--code); overflow: hidden; }
+.ly-sheet .dcard { border-radius: 0; background: none; }
+/* 没有东西可列时居中一句 */
+.ly-note { flex: 1; min-height: 0; height: 100%; display: flex; align-items: center; justify-content: center; padding: 0 24px; font: calc(13px * var(--k)) var(--ui); line-height: 1.5; color: var(--mute); text-align: center; overflow-wrap: anywhere; }
+.ly-note.bad { color: var(--bad); }
+/* 面里的一行工具：左边是名字或分段，右边是图标按钮；放不下时按钮另起一行 */
+.ly-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 44px; padding: 6px 10px 6px 20px; font-size: var(--t); }
+.ly-barn { flex: 1 1 200px; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.ly-barn > .ib { margin-right: -2px; }
+.ly-barn .fname, .dfh .fname { flex: 0 1 auto; min-width: 40px; }
+.ly-bart { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; }
+/* 34 高的一行：提交、比较的文件、找回的记录 */
+.ly-line { display: flex; align-items: center; gap: 10px; height: 34px; margin: 0 8px; padding: 0 12px; border-radius: 10px; font-size: var(--t); white-space: nowrap; cursor: pointer; user-select: none; }
+.ly-line:hover { background: var(--hov); }
+.ly-line.on { background: var(--cur); }
+.ly-line .tx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ly-line .mu { flex: none; font-size: var(--s); color: var(--mute); }
+.ly-line .id { flex: none; font: var(--s) var(--mono); color: var(--dim); }
+/* 选范围、选条件的按钮：两头圆的，正筛着的深一档 */
+.ly-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 240px; height: 26px; padding: 0 9px; border-radius: 13px; background: var(--hov); font-size: calc(12.5px * var(--k)); color: var(--mute); white-space: nowrap; }
+.ly-chip:hover { color: var(--fg); }
+.ly-chip.on { background: var(--cur); color: var(--fg); }
+.ly-chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ly-chip svg { width: 14px; height: 14px; }
+.ly-chip svg.cv { width: 12px; height: 12px; }
+@media (max-width: 760px) {
+  .ly-sheet { border-radius: 0; }
+  .ly-bar { padding: 6px 8px 6px 14px; }
+  .ly-line { height: 44px; font-size: calc(14.5px * var(--k)); }
+  .ly-chip { height: 32px; border-radius: 16px; padding: 0 12px; }
+}

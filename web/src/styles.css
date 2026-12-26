@@ -58,7 +58,7 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font-family: var(--ui); -webkit-text-size-adjust: 100%; }
 /* 换了 --k 的地方，两个字号重算一次 */
-.dview, .bl-tx, .mg-compare, .term { --k: 1; --t: 13.5px; --s: 12px; }
+.dview, .mg-compare, .term { --k: 1; --t: 13.5px; --s: 12px; }
 svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
 button:disabled { cursor: default; }

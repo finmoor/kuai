@@ -1,8 +1,10 @@
 // 文件历史、逐行追溯共用的（同电脑版 fr-git/src/repo/file_picker.rs、restore.rs）：网址里的路径、恢复文件到某个版本。
+import { openInFiles } from "./filesState";
+import { customItems } from "./gitCustom";
 import { gitUrl, statusEntryOf, undoable, writeCall, write } from "./gitState";
 import { t, tf } from "./i18n";
 import { connection, go } from "./state";
-import { confirm, fail, reason, say } from "./ui";
+import { confirm, copyText, fail, type MenuEntry, reason, say } from "./ui";
 
 /** 仓库里的路径放进网址：每一段各自编码，`/` 留着。 */
 export function encodePath(path: string): string {
@@ -15,6 +17,27 @@ export function fileHistoryUrl(repo: string, path: string, commit?: string): str
 
 export function blameUrl(repo: string, path: string, rev?: string): string {
   return gitUrl(repo, `/blame/${encodePath(path)}${rev ? `?rev=${encodeURIComponent(rev)}` : ""}`);
+}
+
+/**
+ * git 跟踪的文件的右键菜单（同电脑版 tracked_file_menu）。`rev`：看着的是这个提交里的版本，`deleted` 时它已在那个提交
+ * 里删除、`rev` 是删除前的（没有父提交时没有）；`restore`：能恢复成这个提交里的样子。
+ */
+export function trackedFileMenu(repo: string, path: string, at: { rev?: string; deleted?: boolean; restore: string }): MenuEntry[] {
+  return [
+    { text: t("在文件页中打开"), run: () => openInFiles(repo, path) },
+    { text: t("文件历史"), run: () => go(fileHistoryUrl(repo, path)) },
+    ...(at.rev ? [{ text: at.deleted ? t("逐行追溯删除前的版本") : t("逐行追溯此版本"), run: () => go(blameUrl(repo, path, at.rev)) } as MenuEntry] : []),
+    // 删掉的文件工作区里一般没有，不给「当前版本」
+    ...(at.deleted ? [] : [{ text: t("逐行追溯当前版本"), run: () => go(blameUrl(repo, path)) } as MenuEntry]),
+    { sep: true },
+    { text: t("复制路径"), run: () => void copyText(path) },
+    // `$sha` 是看着的那个提交
+    ...customItems("file", { sha: at.rev, file: path }),
+    { sep: true },
+    { text: t("恢复到此提交中的版本…"), run: () => void restoreFile(repo, path, at.restore, false) },
+    { text: t("恢复到此提交之前的版本…"), run: () => void restoreFile(repo, path, at.restore, true) },
+  ];
 }
 
 function short(id: string): string {

@@ -14,9 +14,20 @@ import { lineKey, NotesAfter, startNote, useFileNotes, type Note } from "./gitNo
 /** 一份改动一次最多画这么多行，再多的点「显示全部」。 */
 const MAX_ROWS = 3000;
 
-/** 改动的种类：灰的一个字母，冲突写成字。 */
-export function Badge(props: { letter: string }) {
-  return props.letter === "!" ? <span class="km w">{t("冲突")}</span> : <span class="sb">{props.letter}</span>;
+/** 改动的种类：灰的一个字母，冲突写成字（同电脑版 kind_mark）。 */
+export function KindMark(props: { letter: string }) {
+  return props.letter === "!" ? <span class="km w">{t("冲突")}</span> : <span class="km">{props.letter}</span>;
+}
+
+/** 增加、删除了几行；没有的那边不写（同电脑版 plus_minus）。 */
+export function PlusMinus(props: { added?: number; removed?: number }) {
+  if (!props.added && !props.removed) return null;
+  return (
+    <span class="pms">
+      {!!props.added && <span class="plus">+{props.added}</span>}
+      {!!props.removed && <span class="minus">−{props.removed}</span>}
+    </span>
+  );
 }
 
 /** 一行里的文件（同电脑版 file_name）：目录淡，放不下时先省略目录，文件名一直看得全。`bare` 只写文件名（按目录排时）。 */
@@ -31,7 +42,7 @@ export function FileName(props: { path: string; oldPath?: string; bare?: boolean
   );
 }
 
-/** `repo.diff` 里文件的状态写成方块里的字母。 */
+/** `repo.diff` 里文件的状态写成一个字母。 */
 export function statusLetter(status: string): string {
   return (
     { added: "A", deleted: "D", renamed: "R", copied: "C", type_changed: "T", unmerged: "!", modified: "M" }[status] ?? "M"
@@ -491,12 +502,7 @@ export function DiffHead(props: {
       )}
       <span class="dhl">
         <FileName path={props.path} oldPath={props.oldPath} />
-        {(!!props.added || !!props.removed) && (
-          <span class="pms">
-            {!!props.added && <span class="plus">+{props.added}</span>}
-            {!!props.removed && <span class="minus">−{props.removed}</span>}
-          </span>
-        )}
+        <PlusMinus added={props.added} removed={props.removed} />
         {props.lead}
       </span>
       {/* 放不下时按钮另起一行。窄屏一律单独一行：选中行前后头部一样高，下面的行不跟着跳 */}

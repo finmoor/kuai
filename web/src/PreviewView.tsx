@@ -242,7 +242,7 @@ function Sheets(props: { shown: Shown; at: number; onSheet: (at: number) => void
         <div class="sg-tabs" role="tablist">
           {names.map((one, index) => (
             <button key={index} role="tab" aria-selected={index === at} class={index === at ? "on" : ""} title={one.name} onClick={() => props.onSheet(index)}>
-              {one.name}
+              <span>{one.name}</span>
             </button>
           ))}
         </div>

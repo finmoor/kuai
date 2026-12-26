@@ -1,14 +1,14 @@
 // 一个文件的改动（提交详情、比较、文件历史共用）：文本看补丁；图片（SVG 除外）看新旧两张图，并排、滑动、叠加三种
 // 看法（同电脑版 fr-git/src/repo/image_diff.rs）；主机上的插件能预览的，比两版的预览（PreviewDiff.tsx）。
-import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Diff, image_limit, image_mime, ws_note } from "./core/fr_web";
 import { readAll, sizeText } from "./filesState";
-import { ChangeNav, DiffBody, DiffHead, SplitToggle, statusLetter, useFitSplit, useSplit } from "./GitDiff";
+import { ChangeNav, DiffBody, FileName, KindMark, PlusMinus, SplitToggle, statusLetter, useFitSplit, useSplit } from "./GitDiff";
 import { FindBar, FindToggle, useFind, type Find } from "./GitFind";
 import { diffWhole, diffWs, toggleDiffWhole, toggleDiffWs, WHOLE_FILE, type DiffView, type FileView } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { Note } from "./lay";
 import { FaceBar, PreviewDiff, useFace, type Face } from "./PreviewDiff";
 import { connection, generation } from "./state";
 import { reason } from "./ui";
@@ -48,7 +48,21 @@ export function sidesOf(ends: DiffEnds, file: Changed, base?: string): { old: So
   };
 }
 
-/** 文件的改动卡片：头部（名字、增删数、并排开关、调用方加的按钮）、下面补丁或图片。 */
+/** 两个开关：忽略空白、显示整个文件。和「本地修改」共用（同电脑版：一个仓库标签页里三处改动一起变）。 */
+export function DiffOptions() {
+  return (
+    <>
+      <button class={`ib ${diffWs.value ? "on" : ""}`} aria-pressed={diffWs.value} title={t("忽略空白")} onClick={toggleDiffWs}>
+        <Icon name="pilcrow" />
+      </button>
+      <button class={`ib ${diffWhole.value ? "on" : ""}`} aria-pressed={diffWhole.value} title={t("显示整个文件")} onClick={toggleDiffWhole}>
+        <Icon name="unfold" />
+      </button>
+    </>
+  );
+}
+
+/** 单看一个文件的改动：标题（返回、名字、增删几行、改动的种类）和右边的工具，下面补丁、图片或预览的对比。 */
 export function FileDiffCard(props: {
   repo: string;
   ends: DiffEnds;
@@ -59,9 +73,8 @@ export function FileDiffCard(props: {
   loading?: string;
   /** 插件能预览的：不管上次看的哪一面，先看预览 */
   asPreview?: boolean;
-  onClose?: () => void;
+  back?: { title: string; run: () => void };
   onMenu?: (event: MouseEvent) => void;
-  children?: ComponentChildren;
 }) {
   const { repo, ends, file } = props;
   const [wanted, toggleSplit] = useSplit();
@@ -73,7 +86,6 @@ export function FileDiffCard(props: {
     const live = connection();
     if (!live) return;
     let gone = false;
-    // 忽略空白、显示整个文件和「本地修改」共用（同电脑版：一个仓库标签页里三处改动一起变）
     const params = {
       repo,
       ...ends,
@@ -107,33 +119,25 @@ export function FileDiffCard(props: {
   const lines = !image && (!viewed || !!viewed.text);
   return (
     <div class="dcard" ref={fit} tabIndex={-1} onKeyDown={image ? undefined : (event) => cardKeys(event, viewed, find)}>
-      <div onContextMenu={props.onMenu}>
-        <DiffHead
-          path={file.path}
-          oldPath={file.old_path}
-          added={viewed ? viewed.text?.added : file.added}
-          removed={viewed ? viewed.text?.removed : file.removed}
-          onClose={props.onClose}
-        >
-          {props.children}
-          {lines && (
-            <>
-              <ChangeNav />
-              <FindToggle find={find} />
-              {!viewed && (
-                <>
-                  <button class={`ib ${diffWs.value ? "on" : ""}`} aria-pressed={diffWs.value} title={t("忽略空白")} onClick={toggleDiffWs}>
-                    <Icon name="pilcrow" />
-                  </button>
-                  <button class={`ib ${diffWhole.value ? "on" : ""}`} aria-pressed={diffWhole.value} title={t("显示整个文件")} onClick={toggleDiffWhole}>
-                    <Icon name="unfold" />
-                  </button>
-                </>
-              )}
-              <SplitToggle split={wanted} toggle={toggleSplit} />
-            </>
+      <div class="ly-bar">
+        <div class="ly-barn" onContextMenu={props.onMenu}>
+          {props.back && (
+            <button class="ib" title={props.back.title} onClick={props.back.run}>
+              <Icon name="arrowL" />
+            </button>
           )}
-        </DiffHead>
+          <FileName path={file.path} oldPath={file.old_path} />
+          <PlusMinus added={viewed ? viewed.text?.added : file.added} removed={viewed ? viewed.text?.removed : file.removed} />
+          <KindMark letter={statusLetter(file.status)} />
+        </div>
+        {lines && (
+          <div class="ly-bart">
+            <ChangeNav />
+            <FindToggle find={find} />
+            {!viewed && <DiffOptions />}
+            <SplitToggle split={wanted} toggle={toggleSplit} />
+          </div>
+        )}
       </div>
       {!viewed && face && <FaceBar face={face} />}
       {!image && !viewed && (
@@ -149,10 +153,14 @@ export function FileDiffCard(props: {
         <PreviewDiff face={viewed} path={file.path} split={split} wanted={wanted} toggleSplit={toggleSplit} strip={strip} find={find} loading={props.loading} />
       ) : (
         <div class={`dview ${split ? "split" : ""}`}>
-          {!current && <div class="dnote">{props.loading ?? t("正在读取…")}</div>}
-          {current?.error && <div class="dnote bad">{current.error}</div>}
-          {current && !current.error && !current.view && <div class="dnote">{diffWs.value ? t("忽略空白后无差异") : t("两端没有差异。")}</div>}
-          {current?.view && <DiffBody file={current.view} split={split} find={find.marks} />}
+          {!current?.view ? (
+            <Note
+              text={!current ? (props.loading ?? t("正在读取…")) : (current.error ?? (diffWs.value ? t("忽略空白后无差异") : t("两端没有差异。")))}
+              bad={!!current?.error}
+            />
+          ) : (
+            <DiffBody file={current.view} split={split} find={find.marks} />
+          )}
         </div>
       )}
     </div>
@@ -276,8 +284,8 @@ function ImageDiff(props: { repo: string; path: string; oldPath: string; sides: 
   const { repo, path, oldPath, sides, mime } = props;
   const [pics, setPics] = useState<{ old: Picture | null; new: Picture | null } | null>(null);
   const [mode, setMode] = useState<Mode>((localStorage.getItem(MODE) as Mode) || "side");
-  const [cut, setCut] = useState(50);
-  const [fade, setFade] = useState(50);
+  /** 滑动的分界线、叠加的透明度，共用一个滑块：0 全是旧的，100 全是新的 */
+  const [ratio, setRatio] = useState(50);
   const key = JSON.stringify([repo, path, oldPath, sides]);
   useEffect(() => {
     let gone = false;
@@ -297,109 +305,133 @@ function ImageDiff(props: { repo: string; path: string; oldPath: string; sides: 
     localStorage.setItem(MODE, next);
     setMode(next);
   };
-  if (!pics) return <div class="dview"><div class="dnote">{t("正在读取图片…")}</div></div>;
+  if (!pics) return <Note text={t("正在读取图片…")} />;
   const { old, new: fresh } = pics;
-  const sized = (pic: Picture) => (pic.width ? `${pic.width} × ${pic.height} · ${sizeText(pic.bytes)}` : sizeText(pic.bytes));
+  const failed = old?.error ?? fresh?.error;
+  const size = (pic: Picture | null) =>
+    pic && !pic.error ? (pic.big && !pic.bytes ? tf("超过 {limit}", { limit: sizeText(image_limit()) }) : pic.width ? `${pic.width} × ${pic.height} · ${sizeText(pic.bytes)}` : sizeText(pic.bytes)) : null;
+  const [was, is] = [size(old), size(fresh)];
+  const info = was && is ? (was === is ? tf("同为 {size}", { size: was }) : `${was}  →  ${is}`) : was ? tf("旧：{size}", { size: was }) : is ? tf("新：{size}", { size: is }) : "";
   const measure = (which: "old" | "new") => (event: Event) => {
     const img = event.currentTarget as HTMLImageElement;
     setPics((now) => (now && now[which] ? { ...now, [which]: { ...now[which]!, width: img.naturalWidth, height: img.naturalHeight } } : now));
   };
   const broken = (which: "old" | "new") => () =>
     setPics((now) => (now && now[which] ? { ...now, [which]: { ...now[which]!, url: "", error: t("不是图片文件") } } : now));
-  const pane = (pic: Picture | null, which: "old" | "new") => (
-    <div class="imgpane">
-      <div class="imgcap">
-        <b>{which === "old" ? t("旧") : t("新")}</b>
-        {pic && <span>{pic.big ? tf("超过 {limit}", { limit: sizeText(image_limit()) }) : sized(pic)}</span>}
-      </div>
-      <div class="imgbox checker">
-        {!pic ? (
-          <span class="dnote">{t("暂无图片")}</span>
-        ) : pic.error ? (
-          <span class="dnote bad">{pic.error}</span>
-        ) : pic.big ? (
-          <span class="dnote">{sizeText(pic.bytes)}</span>
-        ) : (
+  const framed = (pic: Picture, which: "old" | "new", label: string) => (
+    <figure class="imgf">
+      {pic.big ? (
+        <p>{tf("图片超过 {limit}，无法显示", { limit: sizeText(image_limit()) })}</p>
+      ) : (
+        <div>
           <img src={pic.url} alt="" onLoad={measure(which)} onError={broken(which)} />
-        )}
-      </div>
-    </div>
+        </div>
+      )}
+      <figcaption>{label}</figcaption>
+    </figure>
   );
   const both = !!old?.url && !!fresh?.url;
-  const only = !old ? t("新增的图片") : !fresh ? t("已删除的图片") : "";
+  const modes: [Mode, string, string][] = [
+    ["side", t("并排"), t("左侧旧图，右侧新图")],
+    ["slide", t("滑动"), t("分界线左侧旧图，右侧新图")],
+    ["fade", t("叠加"), t("拖动滑块调整透明度")],
+  ];
   return (
-    <div class="imgdiff">
-      <div class="imgbar">
-        {only ? (
-          <span class="imgonly">{only}</span>
-        ) : (
+    <div class="imgd">
+      <div class="imgd-bar">
+        <span class="tx" title={info}>
+          {info}
+        </span>
+        {both && (
           <div class="seg">
-            {(["side", "slide", "fade"] as Mode[]).map((one) => (
-              <button key={one} class={mode === one ? "on" : ""} onClick={() => pick(one)}>
-                {one === "side" ? t("并排") : one === "slide" ? t("滑动") : t("叠加")}
+            {modes.map(([one, label, tip]) => (
+              <button key={one} class={mode === one ? "on" : ""} aria-pressed={mode === one} title={tip} onClick={() => pick(one)}>
+                {label}
               </button>
             ))}
           </div>
         )}
-        <span class="sp" />
-        {old && fresh && old.width && fresh.width && (
-          <span class="imgsz">
-            {old.width === fresh.width && old.height === fresh.height && old.bytes === fresh.bytes
-              ? tf("同为 {size}", { size: sized(old) })
-              : `${tf("旧：{size}", { size: sized(old) })}  ${tf("新：{size}", { size: sized(fresh) })}`}
-          </span>
-        )}
       </div>
-      {!both || mode === "side" ? (
-        <div class="imgside">
-          {(old || !fresh) && pane(old, "old")}
-          {(fresh || !old) && pane(fresh, "new")}
-        </div>
-      ) : mode === "slide" ? (
-        <div class="imgstack" title={t("分界线左侧旧图，右侧新图")}>
-          <div class="imglayer checker">
-            <img src={fresh!.url} alt="" onLoad={measure("new")} />
-          </div>
-          <div class="imglayer checker" style={{ clipPath: `inset(0 ${100 - cut}% 0 0)` }}>
-            <img src={old!.url} alt="" onLoad={measure("old")} />
-          </div>
-          <div class="imgcut" style={{ left: `${cut}%` }} />
-          <input type="range" min={0} max={100} value={cut} class="imgrange" aria-label={t("分界线")} onInput={(event) => setCut(Number(event.currentTarget.value))} />
-        </div>
+      {failed ? (
+        <Note text={failed} bad />
+      ) : !old && !fresh ? (
+        <Note text={t("暂无图片")} />
+      ) : both && mode !== "side" ? (
+        <Stacked old={old} fresh={fresh} mode={mode} ratio={ratio} setRatio={setRatio} onLoad={measure} onError={broken} />
       ) : (
-        <div class="imgstack" title={t("拖动滑块调整透明度")}>
-          <div class="imglayer checker">
-            <img src={old!.url} alt="" onLoad={measure("old")} />
-          </div>
-          <div class="imglayer" style={{ opacity: fade / 100 }}>
-            <img src={fresh!.url} alt="" onLoad={measure("new")} />
-          </div>
-          <input type="range" min={0} max={100} value={fade} class="imgrange" aria-label={t("透明度")} onInput={(event) => setFade(Number(event.currentTarget.value))} />
+        <div class="imgd-side">
+          {old && framed(old, "old", fresh ? t("旧") : t("已删除的图片"))}
+          {fresh && framed(fresh, "new", old ? t("新") : t("新增的图片"))}
         </div>
       )}
     </div>
   );
 }
 
-/** 文件列表的一行（提交详情、比较、文件历史共用）。 */
+/** 滑动、叠加：两张图叠在同一个框里，下面一个滑块。框按两张里大的那张定，放不下就等比缩小；两张用同一个比例，大小
+ *  不一样时看得出来。 */
+function Stacked(props: {
+  old: Picture;
+  fresh: Picture;
+  mode: Mode;
+  ratio: number;
+  setRatio: (to: number) => void;
+  onLoad: (which: "old" | "new") => (event: Event) => void;
+  onError: (which: "old" | "new") => () => void;
+}) {
+  const { old, fresh, ratio } = props;
+  const [[roomW, roomH], setRoom] = useState([0, 0]);
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = box.current!;
+    const measure = () => setRoom([el.clientWidth, el.clientHeight]);
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  const [oldW, oldH, newW, newH] = [old.width ?? 640, old.height ?? 420, fresh.width ?? 640, fresh.height ?? 420];
+  const [width, height] = [Math.max(oldW, newW, 1), Math.max(oldH, newH, 1)];
+  const scale = Math.min(Math.max(roomW - 48, 80) / width, Math.max(roomH - 96, 60) / height, 1);
+  const [boxW, boxH] = [Math.round(width * scale), Math.round(height * scale)];
+  const slide = props.mode === "slide";
+  return (
+    <div class="imgd-room" ref={box}>
+      <div class="imgd-box" style={{ width: `${boxW}px`, height: `${boxH}px` }}>
+        <div>
+          <img src={fresh.url} alt="" style={{ width: `${newW * scale}px`, height: `${newH * scale}px` }} onLoad={props.onLoad("new")} onError={props.onError("new")} />
+        </div>
+        <div class={slide ? "cut" : ""} style={slide ? { clipPath: `inset(0 ${100 - ratio}% 0 0)` } : { opacity: 1 - ratio / 100 }}>
+          <img src={old.url} alt="" style={{ width: `${oldW * scale}px`, height: `${oldH * scale}px` }} onLoad={props.onLoad("old")} onError={props.onError("old")} />
+        </div>
+        {slide && <i style={{ left: `${ratio}%` }} />}
+      </div>
+      <label class="imgd-range">
+        {t("旧")}
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={ratio}
+          style={{ width: `${Math.min(320, Math.max(160, boxW))}px` }}
+          aria-label={slide ? t("分界线") : t("透明度")}
+          onInput={(event) => props.setRatio(Number(event.currentTarget.value))}
+        />
+        {t("新")}
+      </label>
+    </div>
+  );
+}
+
+/** 文件清单里的一行（同电脑版 small_row）：文件名、增删几行、改动的种类。`depth`：按目录排时是第几层。 */
 export function FileRow(props: { file: Changed; on: boolean; onClick: () => void; onMenu?: (event: MouseEvent) => void; depth?: number | null }) {
   const { file } = props;
   const tree = props.depth !== null && props.depth !== undefined;
-  const letter = statusLetter(file.status);
-  // 22 高、12 号；前面一个加粗的字母（新增绿、删除红、别的黄），平铺写全路径、放不下省略开头，后面「+增 −删」
   return (
-    <div
-      class={`cfr ${props.on ? "on" : ""} ${tree ? "tree" : ""}`}
-      style={tree ? { paddingLeft: `${4 + props.depth! * 14 + 12 + 7}px` } : undefined}
-      title={file.old_path ? `${file.old_path} → ${file.path}` : file.path}
-      onClick={props.onClick}
-      onContextMenu={props.onMenu}
-    >
-      <span class={`lt ${letter === "A" ? "ka" : letter === "D" ? "kd" : ""}`}>{letter}</span>
-      <span class="nm">
-        <bdi>{tree ? file.path.slice(file.path.lastIndexOf("/") + 1) : file.path}</bdi>
-      </span>
-      {file.added !== undefined && <span class="pm">{`+${file.added} −${file.removed ?? 0}`}</span>}
+    <div class={`ftrow ${props.on ? "on" : ""}`} style={{ paddingLeft: `${tree ? 32 + props.depth! * 14 : 12}px` }} onClick={props.onClick} onContextMenu={props.onMenu}>
+      <FileName path={file.path} oldPath={file.old_path} bare={tree} />
+      <PlusMinus added={file.added} removed={file.removed} />
+      <KindMark letter={statusLetter(file.status)} />
     </div>
   );
 }

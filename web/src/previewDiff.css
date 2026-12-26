@@ -1,15 +1,13 @@
 /* 看改动时两版预览的对比（原型 merge-requests.html 第 ⑥ 屏，同电脑版 preview_diff.rs）：头下面一条工具栏、表格、
    选中那一格的旧值和新值、工作表。格子的样式在 files.css（.sg） */
-.pd-bar { min-height: 40px; padding: 6px 8px 6px 12px; }
+.pd-bar { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 6px 8px 6px 20px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .pd-bar > * { flex: none; }
 .pd-bar > .sp { flex: 1; }
-.pd-bar .imgsz, .pd-bar .imgonly { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pd-bar .imgonly.bad { color: var(--bad); }
+.pd-bar .pd-said { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pd-bar .pd-said.bad { color: var(--bad); }
 .pd-bar .ib { width: 26px; height: 26px; }
 .pd-bar .ib + .ib { margin-left: -4px; }
 .pd-bar .ib svg { width: 14px; height: 14px; }
-.pd-bar + .dview, .dcard > .sg, .dcard > .pd-two, .dcard > .pv { border-top: 1px solid var(--line); }
-.dcard > .sg, .pd-two > .sg, .dcard > .pv { background: var(--bg); }
 .dcard > .dfind { position: static; flex: none; height: 34px; }
 .pd-none { flex: 1; display: grid; place-items: center; color: var(--mute); font-size: calc(13px * var(--k)); }
 .pd-bad { display: flex; align-items: center; gap: 10px; }
@@ -51,12 +49,12 @@
 .pd-cell .plus { color: var(--ga); }
 .pd-cell .minus { color: var(--gd); }
 
-.sg-tabs .tn { display: inline-block; min-width: 18px; margin-left: 7px; padding: 0 5px; border-radius: 8px; background: var(--cur); color: var(--mute); font-size: calc(11px * var(--k)); line-height: 16px; text-align: center; }
-.sg-tabs .tn.added { background: var(--add); color: var(--ga); }
-.sg-tabs .tn.removed { background: var(--del); color: var(--gd); }
+.sg-tabs .tn { flex: none; margin-left: 7px; color: var(--mute); font-size: var(--s); }
+.sg-tabs .tn.added { color: var(--ga); }
+.sg-tabs .tn.removed { color: var(--gd); }
 
 /* 窄屏：改了多少单独一行 */
 @media (max-width: 760px) {
   .pd-bar { flex-wrap: wrap; row-gap: 4px; }
-  .pd-bar .imgsz { order: 9; flex-basis: 100%; }
+  .pd-bar .pd-size { order: 9; flex-basis: 100%; }
 }

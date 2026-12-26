@@ -1,21 +1,49 @@
-// 提交详情左栏、比较左栏的宽度（同电脑版 fr-git/src/repo/layout.rs 的 details_width，两处共用一个数）：存用户拖出来的，
-// 没拖过的按窗宽三成、夹在 250～380；用的时候再按主区收一收：最窄 200，右边至少留 260。双击分隔条回到默认。
-import { signal } from "@preact/signals";
+// Git 页几块的宽高（同电脑版 fr-git/src/repo/layout.rs）：存用户拖出来的，没拖过的按默认；用的时候再按现在的地方收一收。
+// 双击分隔条回到默认。
+import { signal, type Signal } from "@preact/signals";
 
-const KEY = "kuai.git.detailsW";
+/** 右边窄于这么多时，提交列表和详情上下排 */
+export const LOG_STACK_BELOW = 780;
+/** 提交列表、旁边的详情各至少这么宽 */
+export const LOG_LIST_MIN = 320;
+export const LOG_PANE_MIN = 380;
+/** 上下排时提交列表至少留这么高（三行） */
+export const LOG_LIST_LOW = 102;
 
-/** 拖出来的宽度；没拖过是 null。 */
-export const detailsSaved = signal<number | null>(Number(localStorage.getItem(KEY)) || null);
+function saved(key: string): Signal<number | null> {
+  return signal<number | null>(Number(localStorage.getItem(key)) || null);
+}
 
-/** 主区宽 `main` 时左栏多宽。 */
+function save(key: string, at: Signal<number | null>, px: number | null): void {
+  at.value = px === null ? null : Math.round(px);
+  if (px === null) localStorage.removeItem(key);
+  else localStorage.setItem(key, String(Math.round(px)));
+}
+
+const fit = (px: number, min: number, max: number) => Math.round(Math.max(min, Math.min(px, Math.max(min, max))));
+
+// 比较左栏
+const DETAILS = "kuai.git.detailsW";
+const details = saved(DETAILS);
+/** 比较的左栏：默认窗宽三成；最窄 200，右边至少留 260。`main` 是主区多宽，下同。 */
 export function detailsWidth(main: number): number {
-  const want = detailsSaved.value ?? Math.min(380, Math.max(250, window.innerWidth * 0.3));
-  return Math.round(Math.max(200, Math.min(want, main - 260)));
+  return fit(details.value ?? fit(window.innerWidth * 0.3, 250, 380), 200, main - 260);
 }
+export const saveDetailsWidth = (px: number | null): void => save(DETAILS, details, px);
 
-/** 拖分隔条时存；`null` 回到默认。 */
-export function saveDetailsWidth(px: number | null): void {
-  detailsSaved.value = px === null ? null : Math.round(px);
-  if (px === null) localStorage.removeItem(KEY);
-  else localStorage.setItem(KEY, String(Math.round(px)));
+// 提交列表
+const LIST = "kuai.git.logW";
+const list = saved(LIST);
+export function logWidth(main: number): number {
+  return fit(list.value ?? main * 0.56, LOG_LIST_MIN, main - LOG_PANE_MIN);
 }
+export const saveLogWidth = (px: number | null): void => save(LIST, list, px);
+
+// 上下排时的提交详情
+const HEIGHT = "kuai.git.detailH";
+const height = saved(HEIGHT);
+/** 默认窗高四成；最矮 100。`room` 是列表和详情一共多高。 */
+export function logDetailHeight(room: number): number {
+  return fit(height.value ?? fit(window.innerHeight * 0.4, 150, 460), 100, room - LOG_LIST_LOW);
+}
+export const saveLogDetailHeight = (px: number | null): void => save(HEIGHT, height, px);

@@ -15,6 +15,7 @@ import { CardPop, CreateRequest, HeadMark, RequestsPane, SideMark } from "./GitR
 import { HistoryPane, hiddenRefs, historyPick, onlyRef, scopeItems } from "./GitLog";
 import { BlamePane } from "./GitBlame";
 import { compareItems, ComparePane } from "./GitCompare";
+import { pickingFile } from "./GitFilePicker";
 import { RecoverPane } from "./RecoverPane";
 import { CuratePane } from "./CuratePane";
 import { NewTreeDialog, SubreposPane, WorktreesPane } from "./TreesPane";
@@ -444,7 +445,7 @@ export function tagMenu(tag: { name: string; target: string }): MenuEntry[] {
 
 
 /** 一个贮藏（同电脑版）：先导出、复制成补丁，再应用、弹出，最后重命名、转为分支、删除。 */
-function stashMenu(stash: StashRow): MenuEntry[] {
+export function stashMenu(stash: StashRow): MenuEntry[] {
   return [
     ...patchItems({ kind: "stash", id: stash.target }),
     { sep: true },
@@ -1357,6 +1358,7 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
                 { text: t("从剪贴板应用补丁"), run: () => void applyFromClipboard() },
               ],
             } as MenuEntry,
+            { text: t("文件历史…"), icon: "fileClock", disabled: !ready || !now.head, run: () => (pickingFile.value = path) } as MenuEntry,
             { text: t("整理待推送的提交…"), icon: "listOrdered", disabled: !ready || !now.ahead, run: () => openCurate() } as MenuEntry,
             { text: t("清理上游已删除的分支…"), icon: "brushCleaning", disabled: goneBranches().length === 0, run: () => void sweepGone() } as MenuEntry,
             { text: t("设置提交作者…"), icon: "pencil", run: () => void editAuthor() } as MenuEntry,

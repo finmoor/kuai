@@ -168,10 +168,11 @@ html.noside .fframe { margin-left: 10px; }
 .sg-tail { position: absolute; left: 0; right: 0; height: 26px; line-height: 26px; font-size: var(--s); color: var(--mute); white-space: nowrap; }
 .sg-tail > span { position: sticky; left: 0; display: inline-block; padding: 0 14px; }
 .sg-none { padding: 10px 14px; font-size: var(--s); color: var(--mute); }
-.sg-tabs { flex: none; display: flex; height: 32px; padding-left: 8px; border-top: 1px solid var(--line); background: var(--bg); overflow-x: auto; scrollbar-width: none; font-size: calc(13px * var(--k)); }
-.sg-tabs button { flex: none; max-width: 240px; padding: 0 14px; border-top: 2px solid transparent; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sg-tabs button:hover { color: var(--fg); }
-.sg-tabs button.on { color: var(--fg); background: var(--cur); }
+.sg-tabs { flex: none; display: flex; align-items: center; gap: 2px; height: 38px; padding: 0 10px; overflow-x: auto; scrollbar-width: none; font-size: calc(13px * var(--k)); }
+.sg-tabs button { flex: none; display: inline-flex; align-items: center; height: 26px; max-width: 240px; padding: 0 12px; border-radius: 8px; color: var(--mute); white-space: nowrap; }
+.sg-tabs button > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sg-tabs button:hover { background: var(--hov); color: var(--fg); }
+.sg-tabs button.on { background: var(--cur); color: var(--fg); }
 
 /* Markdown 预览：左右 36、上下 20 */
 .mdv { flex: 1; min-width: 0; overflow: auto; padding: 20px 36px; }

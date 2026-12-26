@@ -8,7 +8,7 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { connection } from "./state";
 import { Dialog, fail } from "./ui";
-import { when } from "./GitLog";
+import { dayOf } from "./gitTime";
 
 interface FixupRow {
   id: string;
@@ -88,7 +88,7 @@ export function FixupDialog() {
             <span class="fx-subj" title={row.subject}>
               {row.subject}
             </span>
-            <span class="fx-note">{row.blocked ?? `${row.author} · ${when(row.time)}`}</span>
+            <span class="fx-note">{row.blocked ?? `${row.author} · ${dayOf(row.time)}`}</span>
           </label>
         ))}
       </div>

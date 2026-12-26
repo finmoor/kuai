@@ -26,7 +26,7 @@ import { spot } from "./forge";
 import { createRequest, createWay, requestName, requestUrl, webMenu } from "./gitWeb";
 import { changes, current, gitUrl, head, repoPath, repos, type Branch, type Node } from "./gitState";
 import { openInFiles, filesUrl } from "./filesState";
-import { FilePicker } from "./GitFilePicker";
+import { FilePicker, pickingFile } from "./GitFilePicker";
 import { pinnedBranches, togglePin } from "./GitPage";
 import { commandsAt, runCommand } from "./pluginCommands";
 import { PluginMark } from "./pluginMark";
@@ -38,8 +38,6 @@ import { copyText, Dialog, type MenuEntry, reason } from "./ui";
 import "./palette.css";
 
 export const paletteOpen = signal(false);
-/** 「文件历史…」命令：选文件的框（面板关了以后开） */
-const picking = signal<string | null>(null);
 
 type Group = "repos" | "commands" | "refs" | "files";
 type Line =
@@ -173,7 +171,7 @@ function commands(): Cmd[] {
     { id: "git.compare", name: t("比较…"), group: "Git", off: offPage, run: () => go(gitUrl(repo, "/compare")) },
     { id: "git.recover", name: t("找回提交"), group: "Git", off: offPage, run: () => go(gitUrl(repo, "/recover")) },
     ...(repo && spot.value?.page ? [{ id: "git.requests", name: spot.value.heading, group: "Git", run: () => go(requestUrl(repo)) }] : []),
-    { id: "git.file_history", name: t("文件历史…"), group: "Git", off: offPage, run: () => (picking.value = repo) },
+    { id: "git.file_history", name: t("文件历史…"), group: "Git", off: offPage, run: () => (pickingFile.value = repo) },
     {
       id: "git.graph.stashes",
       name: graphOption("stashes") ? t("提交图：隐藏贮藏") : t("提交图：显示贮藏"),
@@ -311,7 +309,7 @@ export function CommandPaletteRoot() {
   return (
     <>
       {paletteOpen.value && <CommandPalette onClose={() => (paletteOpen.value = false)} />}
-      {picking.value && <FilePicker repo={picking.value} onClose={() => (picking.value = null)} />}
+      {pickingFile.value && <FilePicker repo={pickingFile.value} onClose={() => (pickingFile.value = null)} />}
     </>
   );
 }

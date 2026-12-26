@@ -161,7 +161,7 @@ export function SideMark(props: { branch: string; remote: boolean }) {
 export function markWidth(id: string): number {
   const mark = marks.value.commits[id];
   if (!mark) return 0;
-  return mark.request ? 44 + mark.request.id.length * 7 : 26;
+  return mark.request ? 48 + mark.request.id.length * 7 : 26;
 }
 
 /** 提交行的引用牌子后面。 */

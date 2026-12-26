@@ -4,17 +4,18 @@
 import { signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { allRefs, changes, gitUrl, head, type RefsView } from "./gitState";
-import { filesUrl } from "./filesState";
+import { openInFiles } from "./filesState";
 import { blameUrl, fileHistoryUrl } from "./gitHistory";
 import { customItems } from "./gitCustom";
 import { detailsWidth, saveDetailsWidth } from "./gitLayout";
 import { patchItems } from "./gitPatch";
 import { stamp } from "./gitTime";
 import { FileDiffCard, sidesOf, type Changed, type DiffEnds, type End } from "./GitFileDiff";
-import { Badge, statusLetter } from "./GitDiff";
-import { FileList, fileTree, TreeToggle } from "./GitTree";
+import { FileName, KindMark, PlusMinus, statusLetter } from "./GitDiff";
+import { FileList, TreeToggle } from "./GitTree";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { FilterField, Note } from "./lay";
 import { connection, go, narrow } from "./state";
 import { copyText, fail, input, menu, type MenuEntry, reason, Sash } from "./ui";
 
@@ -34,8 +35,10 @@ const pairs = signal<Record<string, Pair>>({});
 const COMMITS_MAX = 300;
 /** 下拉里分支、标签各最多列这么多个，再多的填名字 */
 const MENU_MAX = 200;
-/** 下拉最宽（最窄 96 在 git.css） */
+/** 下拉最宽（最窄 96 在 log.css） */
 const END_MAX = 260;
+/** 主区这么宽时「文件｜提交」放在顶上那一行，再窄放在左栏上面 */
+const TABS_ABOVE = 760;
 
 function short(id: string): string {
   return id.slice(0, 8);
@@ -206,11 +209,10 @@ async function askRev(repo: string, pick: (side: Side) => void): Promise<void> {
 }
 
 /** 一端的下拉：现在是什么（名字、短哈希；分支、标签已不在时划掉），点开换成别的。 */
-function EndButton(props: { repo: string; side: Side; onPick: (side: Side) => void }) {
+function EndButton(props: { repo: string; label: string; side: Side; onPick: (side: Side) => void }) {
   const { side } = props;
   const sha = "worktree" in side || side.kind === "commit" ? undefined : shaOf(side);
   const gone = !("worktree" in side) && !shaOf(side);
-  const icon = "worktree" in side ? "fileDiff" : side.kind === "tag" ? "tag" : side.kind === "head" || side.kind === "commit" ? "commit" : "branch";
   const open = (event: MouseEvent) => {
     const all = names(allRefs.value);
     // 标签按名字排的，新的多半在后面：倒过来列
@@ -239,8 +241,10 @@ function EndButton(props: { repo: string; side: Side; onPick: (side: Side) => vo
   };
   return (
     <button class="cmp-end" onClick={open}>
-      <Icon name={icon} class="ic" />
-      <span class={`lb ${gone ? "gone" : ""}`}>{sideName(side)}</span>
+      <span class="of">{props.label}</span>
+      <span class={`lb ${gone ? "gone" : ""}`} title={sideName(side)}>
+        {sideName(side)}
+      </span>
       {sha && <span class="sha">{short(sha)}</span>}
       <Icon name="down" class="cv" />
     </button>
@@ -249,7 +253,7 @@ function EndButton(props: { repo: string; side: Side; onPick: (side: Side) => vo
 
 export function ComparePane(props: { repo: string }) {
   // 两端还没定时等分支读到再挑，免得先拿「HEAD 对本地修改」读一遍
-  if (!pairs.value[props.repo] && !allRefs.value) return <div class="empty">{t("正在读取…")}</div>;
+  if (!pairs.value[props.repo] && !allRefs.value) return <Note text={t("正在读取…")} />;
   return <Compare repo={props.repo} />;
 }
 
@@ -339,7 +343,7 @@ function Compare(props: { repo: string }) {
   // 没选文件时选清单里显示的第一个（树形里目录在前）
   useLayoutEffect(() => {
     if (file || narrow.value || !files || files.length === 0) return;
-    const first = list.current?.querySelector<HTMLElement>(".cmp-f")?.dataset.path;
+    const first = list.current?.querySelector<HTMLElement>("[data-path]")?.dataset.path;
     if (first) setFile(first);
   }, [files, file]);
   const selected = files?.find((one) => one.path === file);
@@ -356,7 +360,7 @@ function Compare(props: { repo: string }) {
   const fileMenu = (one: Changed): MenuEntry[] => {
     const at = blameAt(one.status === "deleted");
     const items: MenuEntry[] = [
-      { text: t("在文件页中打开"), run: () => go(filesUrl(repo, one.path)) },
+      { text: t("在文件页中打开"), run: () => openInFiles(repo, one.path) },
       { text: t("文件历史"), run: () => go(fileHistoryUrl(repo, one.path)) },
     ];
     if (at) {
@@ -373,13 +377,13 @@ function Compare(props: { repo: string }) {
   const fileKeys = (event: KeyboardEvent) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
-    const paths = [...(list.current?.querySelectorAll<HTMLElement>(".cmp-f") ?? [])].map((el) => el.dataset.path ?? "");
+    const paths = [...(list.current?.querySelectorAll<HTMLElement>("[data-path]") ?? [])].map((el) => el.dataset.path ?? "");
     if (paths.length === 0) return;
     const at = file ? paths.indexOf(file) : -1;
     const next = at < 0 ? 0 : event.key === "ArrowDown" ? at + 1 : at - 1;
     if (next < 0 || next >= paths.length) return;
     setFile(paths[next]);
-    list.current?.querySelector(`.cmp-f[data-path="${CSS.escape(paths[next])}"]`)?.scrollIntoView({ block: "nearest" });
+    list.current?.querySelector(`[data-path="${CSS.escape(paths[next])}"]`)?.scrollIntoView({ block: "nearest" });
   };
 
   // 左栏宽同提交详情左栏；顶上那句话放不放得下按这一条的宽度算
@@ -394,34 +398,33 @@ function Compare(props: { repo: string }) {
   }, []);
   const left = detailsWidth(width || window.innerWidth);
 
-  // 右边那句话：差几个提交、几个文件、增删多少行。地方不够时依次换短的写法，都放不下就不写（同电脑版 `pick_summary`）
+  // 后面那句话：差几个提交、增删多少行。地方不够时依次换短的写法，都放不下就不写（同电脑版 `pick_summary`）
   const loading = files === null && !error;
   const totals = (files ?? []).reduce<[number, number]>(([a, r], one) => [a + (one.added ?? 0), r + (one.removed ?? 0)], [0, 0]);
-  const fileCount = tf("{n} 个文件", { n: files?.length ?? 0 });
+  const apart = counts && tf("领先 {ahead} · 落后 {behind}", { ahead: counts.ahead, behind: counts.behind });
   const forms: [string, boolean][] = loading
-    ? [[t("正在读取…"), false]]
+    ? bothWork
+      ? []
+      : [[t("正在读取…"), false]]
     : error || bothWork
       ? []
-      : counts
+      : apart
         ? [
-            [tf("领先 {ahead} · 落后 {behind} · {files}", { ahead: counts.ahead, behind: counts.behind, files: fileCount }), true],
-            [`↑${counts.ahead} ↓${counts.behind} · ${fileCount}`, true],
-            [`↑${counts.ahead} ↓${counts.behind}`, true],
+            [apart, true],
+            [apart, false],
             [`↑${counts.ahead} ↓${counts.behind}`, false],
           ]
-        : [
-            [fileCount, true],
-            ["", true],
-          ];
+        : [["", true]];
   const numbers = !loading && !error && !bothWork ? ([`+${totals[0]}`, `−${totals[1]}`] as const) : null;
-  const fixed =
-    24 + 24 + 14 + textWidth(t("比较"), 14) + textWidth(t("基准"), 12) + textWidth(t("对比"), 12) + 24 + (30 + textWidth(t("关闭"), 14)) + 8 * 9;
+  const main = width || window.innerWidth;
+  const wide = main >= TABS_ABOVE;
+  // 两边的内边距、四个图标按钮、各样之间，「文件｜提交」
+  const fixed = 32 + 28 * 4 + 6 * 8 + (wide ? 52 + textWidth(t("文件"), 12.5) + textWidth(t("提交|分栏"), 12.5) + 56 : 0);
   const numbersWidth = numbers ? textWidth(numbers[0], 12) + textWidth(numbers[1], 12) + 16 : 0;
   const need = (side: Side) =>
-    26 + 14 + 6 + textWidth(sideName(side), 15) + ("worktree" in side || side.kind === "commit" ? 0 : 6 + textWidth("00000000", 12)) + 6 + 16;
-  const room = (width || window.innerWidth) - fixed;
-  const ends2 = Math.min(need(pair.base), END_MAX) + Math.min(need(pair.other), END_MAX);
-  const chosen = forms.findIndex(([text, nums]) => ends2 + textWidth(text, 12) + (nums ? numbersWidth : 0) <= room);
+    22 + textWidth(t("基准"), 12) + 6 + textWidth(sideName(side), 13.5) + ("worktree" in side || side.kind === "commit" ? 0 : 6 + textWidth("00000000", 12)) + 6 + 14;
+  const both = Math.min(need(pair.base), END_MAX) + Math.min(need(pair.other), END_MAX);
+  const chosen = forms.findIndex(([text, nums]) => both + textWidth(text, 12) + (nums ? numbersWidth : 0) <= main - fixed);
   const tip = numbers ? tf("{other} 相对 {base}：领先／落后提交数", { other: commitName(pair.other), base: commitName(pair.base) }) : "";
   const full = numbers ? (forms[0]?.[0] ? `${forms[0][0]} · ${numbers[0]} ${numbers[1]}` : `${numbers[0]} ${numbers[1]}`) : "";
   const summary = error ? (
@@ -431,12 +434,7 @@ function Compare(props: { repo: string }) {
   ) : chosen >= 0 ? (
     <span class="cmp-sum" title={numbers ? (chosen === 0 ? tip : `${full}\n${tip}`) : undefined}>
       {forms[chosen][0] && <span>{forms[chosen][0]}</span>}
-      {forms[chosen][1] && numbers && (
-        <>
-          <span class="add">{numbers[0]}</span>
-          <span class="del">{numbers[1]}</span>
-        </>
-      )}
+      {forms[chosen][1] && <PlusMinus added={totals[0]} removed={totals[1]} />}
     </span>
   ) : null;
 
@@ -444,16 +442,14 @@ function Compare(props: { repo: string }) {
   const commitGroup = (title: string, rows: CommitRow[], total: number) => (
     <>
       <div class="cmp-cg">
-        <span class="tt" title={title}>
-          {title}
-        </span>
+        <span title={title}>{title}</span>
         <span class="n">{Math.max(total, rows.length)}</span>
       </div>
-      {rows.length === 0 && <div class="cmp-none">{t("无")}</div>}
+      {rows.length === 0 && <div class="cmp-cg dim">{t("无")}</div>}
       {rows.map((row) => (
         <div
           key={row.id}
-          class={`cmp-commit ${picked === row.id ? "on" : ""}`}
+          class={`ly-line ${picked === row.id ? "on" : ""}`}
           title={`${row.subject}\n${row.author} · ${stamp(row.time)}`}
           onClick={() => setPicked(row.id)}
           onDblClick={() => go(gitUrl(repo, `/commit/${row.id}`))}
@@ -465,43 +461,63 @@ function Compare(props: { repo: string }) {
             ])
           }
         >
-          <i class="dot" />
           <span class="tx">{row.subject}</span>
           <span class="id">{short(row.id)}</span>
         </div>
       ))}
-      {total > rows.length && rows.length > 0 && <div class="cmp-more">{tf("仅列出最近 {n} 个", { n: rows.length })}</div>}
+      {total > rows.length && rows.length > 0 && <div class="cmp-cg dim">{tf("仅列出最近 {n} 个", { n: rows.length })}</div>}
     </>
   );
-  const fileNote = error
+  const fileNote: [string, boolean] | null = error
     ? [error, true]
-    : files === null
-      ? bothWork
-        ? [t("两端均为本地修改，无法比较。"), false]
-        : [t("正在读取…"), false]
-      : bothWork
-        ? [t("两端均为本地修改，无法比较。"), false]
+    : bothWork
+      ? [t("两端均为本地修改，无法比较。"), false]
+      : files === null
+        ? [t("正在读取…"), false]
         : files.length === 0
           ? [t("两端没有差异。"), false]
           : shown.length === 0
             ? [t("没有匹配的文件"), false]
             : null;
-  const tree = fileTree.value;
+  const tabs = (
+    <div class="seg">
+      <button class={tab === "files" ? "on" : ""} aria-pressed={tab === "files"} onClick={() => setTab("files")}>
+        {`${t("文件")} ${files?.length ?? 0}`}
+      </button>
+      <button class={tab === "commits" ? "on" : ""} aria-pressed={tab === "commits"} onClick={() => setTab("commits")}>
+        {`${t("提交|分栏")} ${commitTotal}`}
+      </button>
+    </div>
+  );
+  const drawFile = (one: Changed, depth: number | null) => (
+    <div
+      key={one.path}
+      data-path={one.path}
+      class={`ly-line ${one.path === file ? "on" : ""}`}
+      style={{ paddingLeft: `${depth === null ? 10 : 32 + depth * 14}px` }}
+      onClick={() => {
+        setFile(one.path);
+        list.current?.focus();
+      }}
+      onContextMenu={one.untracked ? undefined : (event) => menu(event, fileMenu(one))}
+    >
+      <FileName path={one.path} oldPath={one.old_path} bare={depth !== null} />
+      {one.untracked || one.added === undefined ? <span class="mu">{one.untracked ? t("未跟踪") : t("二进制")}</span> : <PlusMinus added={one.added} removed={one.removed} />}
+      <KindMark letter={statusLetter(one.status)} />
+    </div>
+  );
   return (
     <div class={`cmp ${selected ? "has-file" : ""}`} ref={root}>
       <div class="cmp-bar">
-        <Icon name="compare" class="cmp-ic" />
-        <span class="cmp-title">{t("比较")}</span>
-        <span class="cmp-l">{t("基准")}</span>
-        <EndButton repo={repo} side={pair.base} onPick={(base) => setSide("base", base)} />
-        <button class="cmp-ib" title={t("交换两边")} onClick={() => set({ base: pair.other, other: pair.base })}>
+        <EndButton repo={repo} label={t("基准")} side={pair.base} onPick={(base) => setSide("base", base)} />
+        <button class="ib" title={t("交换两边")} onClick={() => set({ base: pair.other, other: pair.base })}>
           <Icon name="arrowLR" />
         </button>
-        <span class="cmp-l">{t("对比")}</span>
-        <EndButton repo={repo} side={pair.other} onPick={(other) => setSide("other", other)} />
+        <EndButton repo={repo} label={t("对比")} side={pair.other} onPick={(other) => setSide("other", other)} />
         {/* 只看对比引入的改动：两端都是提交才有共同祖先可比 */}
         <button
-          class={`cmp-ib ${fromBase ? "on" : ""}`}
+          class={`ib ${fromBase ? "on" : ""}`}
+          aria-pressed={fromBase}
           disabled={!bothRevs}
           title={
             bothRevs
@@ -514,16 +530,19 @@ function Compare(props: { repo: string }) {
         </button>
         {summary}
         <span class="sp" />
+        {wide && tabs}
         {!bothWork && (
-          <button class="cmp-gb" onClick={(event) => menu(event.currentTarget, patchItems({ kind: "range", from: ends.from, to: ends.to, merge_base: ends.merge_base }))}>
-            <Icon name="fileDiff" />
-            {t("补丁")}
-            <Icon name="down" class="cv" />
+          <button
+            class="ib"
+            title={t("更多")}
+            onClick={(event) => menu(event.currentTarget, patchItems({ kind: "range", from: ends.from, to: ends.to, merge_base: ends.merge_base }), { end: true })}
+          >
+            <Icon name="more" />
           </button>
         )}
         <button
-          class="cmp-close"
-          title={t("返回「所有提交」")}
+          class="ib"
+          title={t("关闭")}
           onClick={() => {
             const next = { ...pairs.value };
             delete next[repo];
@@ -532,86 +551,27 @@ function Compare(props: { repo: string }) {
           }}
         >
           <Icon name="x" />
-          {t("关闭")}
         </button>
       </div>
       <div class="cmp-main">
         <div class="cmp-side" style={narrow.value ? undefined : { width: `${left}px` }}>
-          <div class="cmp-tabs">
-            <button class={tab === "files" ? "on" : ""} onClick={() => setTab("files")}>
-              {t("文件")}
-              <span class="n">{files?.length ?? 0}</span>
-            </button>
-            <button class={tab === "commits" ? "on" : ""} onClick={() => setTab("commits")}>
-              {t("提交|分栏")}
-              <span class="n">{commitTotal}</span>
-            </button>
-          </div>
+          {!wide && <div class="cmp-fbar">{tabs}</div>}
           {tab === "files" ? (
             <>
               <div class="cmp-fbar">
-                <label class="cmp-filter">
-                  <Icon name="search" />
-                  <input type="text" placeholder={t("过滤文件…")} value={filter} spellcheck={false} onInput={(event) => setFilter(event.currentTarget.value)} />
-                  {filter && (
-                    <button class="cmp-clear" title={t("清除")} onClick={() => setFilter("")}>
-                      <Icon name="x" />
-                    </button>
-                  )}
-                </label>
+                <FilterField value={filter} placeholder={t("过滤文件…")} onInput={setFilter} />
                 <TreeToggle />
               </div>
-              <div class={`cmp-list cmp-files ${tree ? "tree" : ""}`} ref={list} tabIndex={0} onKeyDown={fileKeys}>
-                {fileNote ? (
-                  <div class={`cmp-note ${fileNote[1] ? "bad" : ""}`}>{fileNote[0]}</div>
-                ) : (
-                  <FileList
-                    items={shown}
-                    filtering={needle !== ""}
-                    render={(one, depth) => {
-                      const at = one.path.lastIndexOf("/");
-                      const name = at < 0 ? one.path : one.path.slice(at + 1);
-                      const dir = at < 0 ? "" : one.path.slice(0, at);
-                      const letter = one.untracked ? "A" : statusLetter(one.status);
-                      return (
-                        <div
-                          key={one.path}
-                          data-path={one.path}
-                          class={`cmp-f ${one.path === file ? "on" : ""}`}
-                          style={{ paddingLeft: `${8 + (depth ?? 0) * 14}px` }}
-                          title={one.old_path ? `${one.old_path} → ${one.path}` : one.path}
-                          onClick={() => {
-                            setFile(one.path);
-                            list.current?.focus();
-                          }}
-                          onContextMenu={one.untracked ? undefined : (event) => menu(event, fileMenu(one))}
-                        >
-                          {depth !== null && <i class="lead" />}
-                          <Badge letter={one.untracked ? (one.status === "deleted" ? "D" : "A") : letter} />
-                          <span class="nm">{name}</span>
-                          <span class="dir">{depth === null ? dir : ""}</span>
-                          {one.untracked ? (
-                            <span class="st">{t("未跟踪")}</span>
-                          ) : one.added === undefined ? (
-                            <span class="st">{t("二进制")}</span>
-                          ) : (
-                            <span class="st">
-                              <span class="add">+{one.added}</span> <span class="del">−{one.removed ?? 0}</span>
-                            </span>
-                          )}
-                        </div>
-                      );
-                    }}
-                  />
-                )}
+              <div class="cmp-list" ref={list} tabIndex={0} onKeyDown={fileKeys}>
+                {fileNote ? <Note text={fileNote[0]} bad={fileNote[1]} /> : <FileList items={shown} filtering={needle !== ""} render={drawFile} />}
               </div>
             </>
           ) : (
             <div class="cmp-list">
               {commitsError ? (
-                <div class="cmp-note bad">{commitsError}</div>
+                <Note text={commitsError} bad />
               ) : !counts ? (
-                <div class="cmp-note">{t("正在读取…")}</div>
+                <Note text={t("正在读取…")} />
               ) : (
                 <>
                   {commitGroup(tf("仅 {name} 有", { name: commitName(pair.other) }), counts.ahead_commits, counts.ahead)}
@@ -620,11 +580,11 @@ function Compare(props: { repo: string }) {
               )}
             </div>
           )}
-          {!narrow.value && (
-            <Sash axis="x" value={left} min={200} max={Math.max(200, (width || window.innerWidth) - 260)} onChange={saveDetailsWidth} onReset={() => saveDetailsWidth(null)} />
-          )}
         </div>
-        <div class="cmp-diff">
+        {!narrow.value && (
+          <Sash axis="x" value={left} min={200} max={Math.max(200, main - 260)} onChange={saveDetailsWidth} onReset={() => saveDetailsWidth(null)} />
+        )}
+        <section class="ly-sheet cmp-diff">
           {selected ? (
             <FileDiffCard
               key={`${pairKey}:${selected.path}`}
@@ -632,12 +592,12 @@ function Compare(props: { repo: string }) {
               ends={fileEnds(selected)}
               file={selected}
               sides={sidesOf(fileEnds(selected), selected, fromBase ? counts?.merge_base : undefined)}
-              onClose={() => setFile(null)}
+              back={narrow.value ? { title: t("返回"), run: () => setFile(null) } : undefined}
             />
           ) : (
-            <div class="cmp-pick">{files && files.length > 0 && !error ? t("选择文件以查看改动") : ""}</div>
+            <Note text={files && files.length > 0 && !error ? t("选择文件以查看改动") : ""} />
           )}
-        </div>
+        </section>
       </div>
     </div>
   );

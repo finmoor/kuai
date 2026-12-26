@@ -26,9 +26,8 @@ svg.px-pr.closed { color: var(--dim); }
 .px-mk { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 3px; border-radius: 5px; cursor: pointer; }
 .px-mk:hover, .px-mk.on { background: var(--cur); }
 .tr .px-mk svg, .hr .px-mk svg { width: 13px; height: 13px; }
-.rchip.px-rmr { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--mute); cursor: pointer; line-height: 16px; }
+.rchip.px-rmr { cursor: pointer; }
 .rchip.px-rmr:hover, .rchip.px-rmr.on { color: var(--fg); }
-.rchip.px-rmr svg { width: 11px; height: 11px; margin: 0; vertical-align: 0; }
 
 /* 左栏「合并请求」：读不到，要处理 */
 .gnav .nr svg.px-off { flex: none; width: 13px; height: 13px; color: var(--wait); }

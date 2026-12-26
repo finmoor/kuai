@@ -230,7 +230,7 @@ function Sides(props: { face: Face }) {
 export function FaceBar(props: { face: Face }) {
   if (!props.face.both) return null;
   return (
-    <div class="imgbar pd-bar">
+    <div class="pd-bar">
       <Sides face={props.face} />
     </div>
   );
@@ -268,9 +268,9 @@ export function PreviewDiff(props: { face: Face; path: string; split: boolean; w
   if (face.text) {
     return (
       <>
-        <div class="imgbar pd-bar">
+        <div class="pd-bar">
           <Sides face={face} />
-          {!face.both && <span class="imgonly">{t("转换后的文字")}</span>}
+          {!face.both && <span class="pd-said">{t("转换后的文字")}</span>}
           <span class="sp" />
           <Said text={lines([data.old.note, data.new.note])} />
         </div>
@@ -290,7 +290,7 @@ export function PreviewDiff(props: { face: Face; path: string; split: boolean; w
 function Said(props: { text: string }) {
   if (!props.text) return null;
   return (
-    <span class="imgsz" title={props.text}>
+    <span class="pd-said pd-size" title={props.text}>
       {props.text}
     </span>
   );
@@ -336,9 +336,9 @@ function OnePane(props: { face: Face; path: string; data: Compared; only: Previe
   face.keys.current = find;
   return (
     <>
-      <div class="imgbar pd-bar">
+      <div class="pd-bar">
         <Sides face={face} />
-        <span class={`imgonly ${failed ? "bad" : ""}`} title={said}>
+        <span class={`pd-said ${failed ? "bad" : ""}`} title={said}>
           {said}
         </span>
         {failed && (
@@ -574,10 +574,10 @@ function SheetPane(props: {
   const said = made.summary || (whole ? "" : t("无改动"));
   return (
     <>
-      <div class="imgbar pd-bar">
+      <div class="pd-bar">
         <Sides face={face} />
         {whole ? (
-          <span class="imgonly">{sheet.state === "added" ? t("新增的工作表") : t("已删除的工作表")}</span>
+          <span class="pd-said">{sheet.state === "added" ? t("新增的工作表") : t("已删除的工作表")}</span>
         ) : (
           <div class="seg">
             <button class={only ? "" : "on"} aria-pressed={!only} onClick={() => chooseOnly(false)}>
@@ -627,7 +627,7 @@ function SheetPane(props: {
                   setSpot(null);
                 }}
               >
-                {one.name}
+                <span>{one.name}</span>
                 {chip !== "" && <span class={`tn ${one.state ?? ""}`}>{chip}</span>}
               </button>
             );

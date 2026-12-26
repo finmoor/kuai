@@ -4,6 +4,8 @@ import "./shell.css";
 import "./app.css";
 import "./chat.css";
 import "./talk.css";
+import "./lay.css";
+import "./log.css";
 import "./git.css";
 import "./files.css";
 import "./ssh.css";

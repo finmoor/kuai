@@ -20,7 +20,7 @@ import {
   type CurateKind,
   type Preset,
 } from "./gitCurate";
-import { Detail } from "./GitLog";
+import { CommitPane } from "./CommitPane";
 import { busy, changes, gitUrl, head, round, write, writeCall } from "./gitState";
 import { Icon } from "./icons";
 import { sentences, t, tf } from "./i18n";
@@ -402,12 +402,11 @@ export function CuratePane(props: { repo: string }) {
         {!narrow.value && (
           <div class="cu-preview">
             {picked && (
-              <Detail
-                key={picked.id}
+              <CommitPane
                 path={repo}
+                compact={false}
                 row={{
                   id: picked.id,
-                  short: picked.id.slice(0, 7),
                   parents: [parentOf.get(picked.id) ?? loaded.base],
                   author: picked.author,
                   time: picked.time,

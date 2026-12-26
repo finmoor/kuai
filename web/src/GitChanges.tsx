@@ -47,7 +47,7 @@ import { COMMIT_HOOKS, commitFailedWithoutHook, conflictTake, hooksPresent, newB
 import { activityOpen } from "./gitActivity";
 import { commitMessage, notifyWritten, undoPoint } from "./gitCurate";
 import { openFixup } from "./FixupDialog";
-import { DiffBody, DiffHead, FileName, SplitToggle, useFitSplit, useSplit } from "./GitDiff";
+import { DiffBody, DiffHead, FileName, KindMark, SplitToggle, useFitSplit, useSplit } from "./GitDiff";
 import { FindBar, FindToggle, useFind } from "./GitFind";
 import { FileList, fileTree, setFileTree } from "./GitTree";
 import { notesOf } from "./gitNotes";
@@ -320,11 +320,6 @@ function rowItems(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
   return items;
 }
 
-/** 行尾一个字母是改动的种类；有冲突的写「冲突」（同电脑版 kind_mark）。 */
-function KindMark(props: { row: FileRow; conflict: boolean }) {
-  return props.conflict ? <span class="km w">{t("冲突")}</span> : <span class="km">{props.row.letter}</span>;
-}
-
 /** 这个文件有几条批注。 */
 function NoteBadge(props: { path: string }) {
   const count = notesOf(repoPath.value).filter((note) => note.path === props.path).length;
@@ -371,7 +366,7 @@ function SingleRow(props: { one: Merged; on: boolean; multi: boolean; depth: num
           {part[0]}
         </span>
       )}
-      <KindMark row={row} conflict={conflict} />
+      <KindMark letter={conflict ? "!" : row.letter} />
     </div>
   );
 }
@@ -407,7 +402,7 @@ function Row(props: {
       />
       <FileName path={row.path} oldPath={row.old_path} bare={props.depth != null} />
       {props.noted && <NoteBadge path={row.path} />}
-      <KindMark row={row} conflict={conflict} />
+      <KindMark letter={conflict ? "!" : row.letter} />
     </div>
   );
 }

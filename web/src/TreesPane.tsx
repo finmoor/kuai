@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { worktree_default_path } from "./core/fr_web";
 import { dirtyIn, openInFiles } from "./filesState";
-import { stamp } from "./GitLog";
+import { stamp } from "./gitTime";
 import {
   addTree,
   bulkSubs,

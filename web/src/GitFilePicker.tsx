@@ -1,5 +1,6 @@
 // 选择文件（同电脑版 fr-git/src/repo/file_picker.rs）：在仓库跟踪的文件和各级目录里找，回车或点一下看历史，
 // 文件行尾「逐行追溯」。清单和筛选同电脑版（fr_core::file_pick）。
+import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { PickIndex } from "./core/fr_web";
 import { blameUrl, fileHistoryUrl } from "./gitHistory";
@@ -7,6 +8,9 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { connection, go } from "./state";
 import { autofocus, Dialog, reason } from "./ui";
+
+/** 「文件历史…」：给哪个仓库选文件（框画在 CommandPalette.tsx） */
+export const pickingFile = signal<string | null>(null);
 
 export function FilePicker(props: { repo: string; onClose: () => void }) {
   const [index, setIndex] = useState<PickIndex | null>(null);
