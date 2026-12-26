@@ -32,14 +32,18 @@ const OTHER: [&str; 3] = ["config", "environment", "rc"];
 /// 私钥文件不会比这个大
 const MAX: u64 = 64 << 10;
 
-/// 在主机上执行的：标准输入来的那一行公钥加进 `authorized_keys`；已有的（类型和内容一样）不重复加，
-/// 原来最后一行没换行的先补上。
+/// 在主机上执行的：标准输入来的那一行公钥加进 `authorized_keys`；已有的（类型和内容一样，注释掉的不算）
+/// 不重复加，原来最后一行没换行的先补上。已有的那一行带着限制（`command=`、`restrict` 这类写在前面的）时
+/// 以 [`LIMITED`] 退出：sshd 用头一个对得上的，再加一行也没用。
 const INSTALL: &str = concat!(
     r#"sh -c 'umask 077; set -f; mkdir -p "$HOME/.ssh" || exit 1; "#,
     r#"f="$HOME/.ssh/authorized_keys"; IFS= read -r key; set -- $key; [ -n "$2" ] || exit 1; "#,
-    r#"grep -qF -- "$1 $2" "$f" 2>/dev/null && exit 0; "#,
+    r#"own=$(sed "s/^[[:space:]]*//; /^#/d" "$f" 2>/dev/null | grep -F -- "$1 $2" | head -n 1); "#,
+    r#"case "$own" in "") ;; "$1 "*) exit 0 ;; *) exit 3 ;; esac; "#,
     r#"[ -s "$f" ] && [ -n "$(tail -c1 "$f")" ] && echo >> "$f"; printf "%s\n" "$key" >> "$f"'"#,
 );
+
+const LIMITED: i32 = 3;
 
 /// 这台电脑放密钥的目录。ssh 认的是用户真正的主目录（测试用的 `FR_KUAID_HOME` 管不到它）。
 pub fn dir() -> PathBuf {
@@ -413,8 +417,10 @@ fn push(mut cmd: Command, run: &Path, public: &str) -> Result<()> {
         if let Some(mut stdin) = pipes.stdin {
             let _ = stdin.write_all(format!("{public}\n").as_bytes());
         }
-        if tree.wait().context(tr("无法启动 ssh"))?.success() {
-            return Ok(());
+        match tree.wait().context(tr("无法启动 ssh"))?.code() {
+            Some(0) => return Ok(()),
+            Some(LIMITED) => bail!(tr("主机上此公钥已设有使用限制，未作更改")),
+            _ => {}
         }
         let text = std::fs::read(&log).unwrap_or_default();
         match ssh::failure(&String::from_utf8_lossy(&text)) {
@@ -452,6 +458,49 @@ mod tests {
         assert_eq!(parsed("4096 SHA256:x no comment (RSA)").0, "RSA 4096");
         assert_eq!(parsed("256 SHA256:x a (b) c (ECDSA)\n").0, "ECDSA 256");
         assert_eq!(parse_print("not a key"), None);
+    }
+
+    /// 装公钥的脚本真交给 sh 跑：退出码和装完以后文件的内容。
+    #[cfg(unix)]
+    #[test]
+    fn 装公钥_注释掉的不算已有_带限制的说出来() {
+        let home = scratch("install");
+        let file = home.join(".ssh/authorized_keys");
+        let key = "ssh-ed25519 AAAAC3+a/b= me@pc";
+        let run = |had: Option<&str>| {
+            let _ = std::fs::remove_dir_all(&home);
+            std::fs::create_dir_all(&home).unwrap();
+            if let Some(had) = had {
+                std::fs::create_dir_all(home.join(".ssh")).unwrap();
+                std::fs::write(&file, had).unwrap();
+            }
+            let mut sh = Command::new("sh");
+            sh.args(["-c", INSTALL]).env("HOME", &home);
+            let mut child = sh.stdin(Stdio::piped()).spawn().unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(format!("{key}\n").as_bytes()).unwrap();
+            drop(stdin);
+            let code = child.wait().unwrap().code().unwrap();
+            (code, std::fs::read_to_string(&file).unwrap_or_default())
+        };
+        let added = |before: &str| (0, format!("{before}{key}\n"));
+        assert_eq!(run(None), added(""));
+        // 最后一行没换行的先补上
+        assert_eq!(run(Some("ssh-rsa BBBB x")), added("ssh-rsa BBBB x\n"));
+        // 有了的不重复加（后面的说明不一样也是它）
+        for had in [
+            "ssh-ed25519 AAAAC3+a/b= old\n",
+            "  ssh-ed25519 AAAAC3+a/b=\n",
+        ] {
+            assert_eq!(run(Some(had)), (0, had.to_string()));
+        }
+        // 注释掉的不算
+        let off = "# ssh-ed25519 AAAAC3+a/b= me@pc\n";
+        assert_eq!(run(Some(off)), added(off));
+        // 带着限制的：加了也没用，不动
+        let limited = "restrict,command=\"date\" ssh-ed25519 AAAAC3+a/b= me@pc\n";
+        assert_eq!(run(Some(limited)), (LIMITED, limited.to_string()));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

@@ -1088,20 +1088,24 @@ impl Channel {
         }
     }
 
-    /// 改名，`to` 已经有就盖掉（目录只能盖空目录，见 [`fr_core::files::rename_over`]）。
+    /// 改名，`to` 已经有就盖掉（目录只能盖空目录；`keep`：权限照被盖掉的，见
+    /// [`fr_core::files::rename_over`]）。
     pub fn fs_rename_over(
         &self,
         repo: &str,
         from: &str,
         to: &str,
+        keep: bool,
     ) -> BoxFuture<'static, Result<()>> {
         match self {
             Channel::Local => {
                 let (repo, from, to) = (repo.to_string(), from.to_string(), to.to_string());
-                local::blocking(move || fr_core::files::rename_over(&repo, &from, &to))
+                local::blocking(move || fr_core::files::rename_over(&repo, &from, &to, keep))
             }
             Channel::Remote(conn) => {
-                let params = json!({ "repo": repo, "path": from, "to": to, "replace": true });
+                let params = json!({
+                    "repo": repo, "path": from, "to": to, "replace": true, "keep": keep,
+                });
                 conn.fs_simple(m::FS_RENAME, params)
             }
         }

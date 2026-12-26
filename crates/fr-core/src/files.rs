@@ -447,10 +447,10 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
 /// 在 `target` 旁边独占地建一个临时文件：那个名字已经有东西了就换个序号，不截断、不顺着别人放的
 /// 链接写，也不会删掉不是自己建的。
 fn create_temp(target: &Path) -> std::io::Result<(PathBuf, File)> {
-    let name = target.file_name().unwrap_or_default().to_string_lossy();
     for _ in 0..100 {
         let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let temp = target.with_file_name(format!(".{name}.kuai-{}-{seq}.tmp", std::process::id()));
+        // 不带原名：Linux 上一个名字最多 255 字节，长的原名再加几个字就建不成
+        let temp = target.with_file_name(format!(".kuai-{}-{seq}.tmp", std::process::id()));
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -677,6 +677,19 @@ pub fn remove(repo: &str, path: &str) -> Result<()> {
     .with_context(failed)
 }
 
+/// 两个路径是不是同一个东西。链接不跟着走：指向 `b` 的链接 `a` 和 `b` 是两个。
+#[cfg(unix)]
+fn same_entry(a: &Path, b: &Path) -> bool {
+    let id = |path: &Path| fs::symlink_metadata(path).ok().map(|meta| identity(&meta));
+    id(a).is_some_and(|own| Some(own) == id(b))
+}
+
+/// Windows 上名字只差大小写的就是同一个，看它们走到底是不是一处就够了。
+#[cfg(not(unix))]
+fn same_entry(a: &Path, b: &Path) -> bool {
+    fs::canonicalize(a).is_ok_and(|a| fs::canonicalize(b).is_ok_and(|b| a == b))
+}
+
 /// 改名（也可以挪到别的目录，缺的目录一起建）；`to` 已经有了就失败，不盖掉别的文件。
 pub fn rename(repo: &str, from: &str, to: &str) -> Result<()> {
     let source = resolve_inside(repo, from)?;
@@ -684,9 +697,8 @@ pub fn rename(repo: &str, from: &str, to: &str) -> Result<()> {
     let exists = || tf!("{path} 已存在", path = to);
     // 只改大小写、而且真是同一个文件（Windows 上不分大小写）：不算已存在。只看名字转成小写一样
     // 不够：Linux 上 readme.md 和 README.md 是两个文件，原来会把另一个盖掉
-    let same = from.to_lowercase() == to.to_lowercase()
-        && from != to
-        && fs::canonicalize(&source).is_ok_and(|a| fs::canonicalize(&target).is_ok_and(|b| a == b));
+    let same =
+        from.to_lowercase() == to.to_lowercase() && from != to && same_entry(&source, &target);
     if !same && fs::symlink_metadata(&target).is_ok() {
         bail!("{}", exists());
     }
@@ -875,9 +887,10 @@ pub fn space(repo: &str) -> Result<FsSpace> {
 /// 「目录不是空的」，文件、目录互相盖不了。Linux 上系统本来就是这样，一步完成；Windows 上系统盖不了
 /// 目录，空目录先删掉再改名。
 ///
-/// 盖掉的是普通文件时，权限和属主照被盖掉的那个（同 [`replace`]）：Windows 上的程序存盘常常是
-/// 先写一个临时文件、再改名盖过去（映射到本机的盘上就走到这里），不然脚本的可执行位就没了。
-pub fn rename_over(repo: &str, from: &str, to: &str) -> Result<()> {
+/// `keep`：盖掉的是普通文件时，权限和属主照被盖掉的那个（同 [`replace`]）。Windows 上的程序存盘常常是
+/// 先写一个临时文件、再改名盖过去（映射到本机的盘上就走到这里），不然脚本的可执行位就没了。Linux 上的
+/// 程序自己管权限，照系统的改名来。
+pub fn rename_over(repo: &str, from: &str, to: &str, keep: bool) -> Result<()> {
     let source = resolve_inside(repo, from)?;
     let target = resolve_inside(repo, to)?;
     #[cfg(any(windows, unix))]
@@ -899,13 +912,15 @@ pub fn rename_over(repo: &str, from: &str, to: &str) -> Result<()> {
             .with_context(|| tf!("无法创建 {path}", path = parent.display()))?;
     }
     #[cfg(unix)]
-    if let Some(meta) = existing.filter(|meta| meta.is_file())
+    if let Some(meta) = existing.filter(|meta| keep && meta.is_file())
         && source != target
         && fs::symlink_metadata(&source).is_ok_and(|own| own.is_file())
     {
         let _ = fs::set_permissions(&source, meta.permissions());
         keep_owner(&source, &meta);
     }
+    #[cfg(not(unix))]
+    let _ = keep;
     fs::rename(&source, &target).with_context(|| tf!("无法重命名 {path}", path = from))
 }
 
@@ -1514,18 +1529,18 @@ mod tests {
         // 目录盖空目录可以；不空的不行，报「目录不是空的」（映射盘上换成 ENOTEMPTY）
         fs::create_dir_all(repo.0.join("src/inner")).unwrap();
         fs::create_dir(repo.0.join("empty")).unwrap();
-        rename_over(root, "src", "empty").unwrap();
+        rename_over(root, "src", "empty", true).unwrap();
         assert!(repo.0.join("empty/inner").is_dir());
         assert!(!repo.0.join("src").exists());
         fs::create_dir(repo.0.join("other")).unwrap();
-        let err = rename_over(root, "other", "empty").unwrap_err();
+        let err = rename_over(root, "other", "empty", true).unwrap_err();
         #[cfg(unix)]
         assert_eq!(os_code(&err), Some(libc::ENOTEMPTY));
         #[cfg(windows)]
         assert_eq!(os_code(&err), Some(145));
         // 文件盖不了目录
         fs::write(repo.0.join("f.txt"), b"x").unwrap();
-        assert!(rename_over(root, "f.txt", "other").is_err());
+        assert!(rename_over(root, "f.txt", "other", true).is_err());
         assert!(repo.0.join("f.txt").is_file() && repo.0.join("other").is_dir());
         // 追加：接在主机上这时候的末尾
         fs::write(repo.0.join("log"), b"12345").unwrap();
@@ -1579,11 +1594,11 @@ mod tests {
         assert_eq!(names(true), [".git", "a.txt", "b.txt"]);
         // 改名盖掉已有的文件；目标是目录就不盖
         assert!(rename(root, "a.txt", "b.txt").is_err());
-        rename_over(root, "a.txt", "b.txt").unwrap();
+        rename_over(root, "a.txt", "b.txt", true).unwrap();
         assert_eq!(fs::read(repo.0.join("b.txt")).unwrap(), b"a");
         assert!(!repo.0.join("a.txt").exists());
         fs::create_dir_all(repo.0.join("d/sub")).unwrap();
-        assert!(rename_over(root, "b.txt", "d").is_err());
+        assert!(rename_over(root, "b.txt", "d", true).is_err());
         // 只删空目录和文件
         assert!(remove_shallow(root, "d").is_err());
         remove_shallow(root, "d/sub").unwrap();
@@ -1852,6 +1867,22 @@ mod tests {
             assert!(rename(root, "x.md", "X.md").is_err());
             assert_eq!(fs::read(path("X.md")).unwrap(), b"upper");
             assert_eq!(fs::read(path("x.md")).unwrap(), b"lower");
+            // 指向它的链接也是另一个
+            std::os::unix::fs::symlink("Y.md", path("y.md")).unwrap();
+            temp.write("Y.md", b"real");
+            assert!(rename(root, "y.md", "Y.md").is_err());
+            assert_eq!(fs::read(path("Y.md")).unwrap(), b"real");
+            // 名字快到 255 字节的照样存得了
+            let long = format!("{}.md", "长".repeat(84));
+            temp.write(&long, b"old");
+            let params = FsWrite {
+                repo: root.into(),
+                path: long.clone(),
+                force: true,
+                ..Default::default()
+            };
+            super::write(&params, b"new").unwrap();
+            assert_eq!(fs::read(path(&long)).unwrap(), b"new");
         }
     }
 
@@ -1984,14 +2015,19 @@ mod tests {
         set("run.sh", 0o750);
         fs::write(path("run.sh.tmp"), "#!/bin/sh\necho hi\n").unwrap();
         set("run.sh.tmp", 0o644);
-        rename_over(temp.repo(), "run.sh.tmp", "run.sh").unwrap();
+        rename_over(temp.repo(), "run.sh.tmp", "run.sh", true).unwrap();
         assert_eq!(fs::read(path("run.sh")).unwrap(), b"#!/bin/sh\necho hi\n");
         assert_eq!(mode("run.sh"), 0o750);
         // 改到一个没有的名字上：权限是它自己的
         fs::write(path("new.txt"), "x").unwrap();
         set("new.txt", 0o600);
-        rename_over(temp.repo(), "new.txt", "moved.txt").unwrap();
+        rename_over(temp.repo(), "new.txt", "moved.txt", true).unwrap();
         assert_eq!(mode("moved.txt"), 0o600);
+        // 不照它的：是改名过来的那个自己的
+        fs::write(path("next.sh"), "#!/bin/sh\n").unwrap();
+        set("next.sh", 0o700);
+        rename_over(temp.repo(), "next.sh", "moved.txt", false).unwrap();
+        assert_eq!(mode("moved.txt"), 0o700);
     }
 
     /// 网页服务、Markdown 预览读的：跟着链接出了仓库、进了 `.git` 的都不给，指回仓库里的照常。

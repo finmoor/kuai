@@ -740,7 +740,7 @@ pub(super) fn fs_request(request: Request, payload: &[u8]) -> Result<(Value, Vec
         }
         .and_then(|()| done(json!({}))),
         "fs.rename" => match flag("replace") {
-            true => files::rename_over(repo, path, text("to")),
+            true => files::rename_over(repo, path, text("to"), flag("keep")),
             false => files::rename(repo, path, text("to")),
         }
         .and_then(|()| done(json!({}))),

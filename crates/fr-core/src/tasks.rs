@@ -1646,14 +1646,14 @@ pub fn load_backup(path: &Path) -> TaskFile {
 }
 
 fn read(path: &Path) -> Result<Option<TaskFile>> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match std::fs::read(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
             return Err(err).with_context(|| tf!("无法读取 {path}", path = path.display()));
         }
     };
-    serde_json::from_str(&text)
+    serde_json::from_slice(&text)
         .map(Some)
         .with_context(|| tf!("{path} 格式错误", path = path.display()))
 }
