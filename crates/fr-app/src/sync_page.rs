@@ -150,8 +150,9 @@ impl SyncPage {
             .child(head)
             .child(
                 v_flex()
-                    .pl(px(58.))
+                    .pl(px(42.))
                     .pr(px(16.))
+                    .pt(px(4.))
                     .pb(px(14.))
                     .gap(px(10.))
                     .children(hosts)
@@ -159,6 +160,7 @@ impl SyncPage {
                     .when(!changes.is_empty(), |part| {
                         part.child(
                             v_flex()
+                                .pl(px(28.))
                                 .pt(px(4.))
                                 .gap(px(6.))
                                 .child(
@@ -197,6 +199,7 @@ impl SyncPage {
         };
         h_flex()
             .w_full()
+            .pl(px(28.))
             .gap(px(10.))
             .child(
                 lay::words(("sync-odd", at), odd.name.clone(), odd.text.clone(), look)

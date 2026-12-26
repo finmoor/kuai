@@ -297,6 +297,9 @@ pub fn class_switch(sync: &Entity<HostSync>, class: Class, on: bool, id: &'stati
         })
 }
 
+/// 一台主机的点占的宽：「同步」页里和上面那一类的图标对齐
+const DOT: f32 = 16.;
+
 /// 一台主机：点、名称和一行小字、开关；它改的要核对设备码的多一个按钮，不用了的能去掉。
 ///
 /// `whole`：整类开着没有，关着的单独一台拨不动。
@@ -373,8 +376,15 @@ pub fn host_line(
     };
     h_flex()
         .w_full()
-        .gap(px(10.))
-        .child(dot(row, look.muted))
+        .gap(px(12.))
+        .child(
+            div()
+                .w(px(DOT))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .child(dot(row, look.muted)),
+        )
         .child(
             v_flex()
                 .flex_1()
@@ -545,7 +555,8 @@ fn card(
     let list = whole.then(|| {
         v_flex().children((rows.iter().enumerate()).map(|(ix, row)| {
             div()
-                .px(px(14.))
+                .pl(px(9.))
+                .pr(px(14.))
                 .py(px(6.))
                 .child(host_line(sync, class, ix, row, whole, cx))
         }))

@@ -555,6 +555,8 @@ pub fn list_row(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         .px(px(16.))
         .py(px(6.))
         .gap(px(12.))
+        // 和 [`list`] 一样圆：裁不出圆角，悬停的底色在头尾两行会漏出去
+        .rounded(px(14.))
         .hover(move |s| s.bg(hover))
 }
 

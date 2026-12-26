@@ -6270,5 +6270,6 @@
   "{hosts} 上的也将卸载，已保存的数据保留。": "Also uninstalled from {hosts}; saved data is kept there.",
   "{hosts} 上的也将删除。": "Also deleted from {hosts}.",
   "其他 {n} 台主机": "{n} other hosts",
-  "删除预设「{name}」？": "Delete preset \"{name}\"?"
+  "删除预设「{name}」？": "Delete preset \"{name}\"?",
+  "暂无": "None"
 }

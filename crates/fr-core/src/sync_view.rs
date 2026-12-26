@@ -141,7 +141,7 @@ pub fn counts(store: &Store, status: &Status, class: Class) -> Vec<String> {
     let some = |n: usize, text: fn(usize) -> String| (n > 0).then(|| text(n));
     let all = match class {
         Class::Ssh => vec![
-            Some(tf!("{n} 台主机", n = store.hosts.len())),
+            some(store.hosts.len(), |n| tf!("{n} 台主机", n)),
             some(store.snippets.len(), |n| tf!("{n} 条快捷命令", n)),
             some(store.forwards.len(), |n| tf!("{n} 条端口转发", n)),
             some(secrets, |n| tf!("{n} 个密码", n)),
@@ -149,7 +149,7 @@ pub fn counts(store: &Store, status: &Status, class: Class) -> Vec<String> {
         ],
         Class::Plugins => vec![
             some(count(SOURCE), |n| tf!("{n} 个插件源", n)),
-            Some(tf!("{n} 个插件", n = count(PLUGIN))),
+            some(count(PLUGIN), |n| tf!("{n} 个插件", n)),
             tokens,
         ],
         Class::Presets => {
@@ -157,15 +157,19 @@ pub fn counts(store: &Store, status: &Status, class: Class) -> Vec<String> {
             let presets = crate::preset::resolved(&status.me, store);
             let named = (presets.iter()).find(|preset| preset.id == store.preset_default);
             vec![
-                Some(tf!("{n} 个自定义预设", n = count(PRESET))),
+                some(count(PRESET), |n| tf!("{n} 个自定义预设", n)),
                 named.map(|preset| tf!("默认 {name}", name = preset.name.as_str())),
             ]
         }
-        Class::Notify => vec![Some(tf!("{n} 个通知渠道", n = count(CHANNEL))), tokens],
-        Class::Forges => vec![Some(tf!("{n} 个网址", n = count(FORGE))), tokens],
+        Class::Notify => vec![some(count(CHANNEL), |n| tf!("{n} 个通知渠道", n)), tokens],
+        Class::Forges => vec![some(count(FORGE), |n| tf!("{n} 个网址", n)), tokens],
         Class::Look => vec![Some(tr("外观、终端、快捷键").to_string())],
     };
-    all.into_iter().flatten().collect()
+    let all: Vec<String> = all.into_iter().flatten().collect();
+    match all.is_empty() {
+        true => vec![tr("暂无").to_string()],
+        false => all,
+    }
 }
 
 /// 一台下面那行小字；`when` 把毫秒时刻写成字。
