@@ -164,6 +164,13 @@ pub fn lack(plugins: &Plugins, name: &str, way: &str) -> RemoteLack {
     lacking(plugins, "reach", name, way)
 }
 
+/// 内置的来源 `found` 没什么可列的（没装 WSL）：没用过的人不用看见它。
+fn unused(machine: &str, found: &Found) -> bool {
+    found.servers.is_empty()
+        && found.error.is_empty()
+        && (offers::of(machine, "hosts").iter()).any(|one| one.builtin && one.key() == found.id)
+}
+
 /// 主机菜单里的各段。来源现在没开着的排在自己那段的最后；一台也没列出来的来源留着名字，写一句为什么。
 pub fn menu(store: &Store, machine: &str) -> Vec<ServerGroup> {
     let item = |server: &Server, off: bool| ServerItem {
@@ -182,6 +189,7 @@ pub fn menu(store: &Store, machine: &str) -> Vec<ServerGroup> {
     };
     let mut found: Vec<&Found> = (store.found.iter())
         .filter(|one| !one.servers.is_empty() || !lists_hosts(machine, one))
+        .filter(|one| !unused(machine, one))
         .collect();
     found.sort_by(|a, b| a.id.cmp(&b.id));
     let listed = found.into_iter().map(|one| {
@@ -345,6 +353,19 @@ mod tests {
         );
     }
 
+    fn source(servers: Vec<Server>, off: &[&str], error: &str, pending: bool) -> Found {
+        let id = |name: &&str| format!("docker-reach.containers.{name}");
+        Found {
+            id: "docker-reach/containers".into(),
+            name: "Docker 容器".into(),
+            servers,
+            off: off.iter().map(id).collect(),
+            error: error.into(),
+            pending,
+            ..Found::default()
+        }
+    }
+
     fn container(id: &str, values: serde_json::Value) -> Server {
         Server {
             id: id.into(),
@@ -377,15 +398,6 @@ mod tests {
     fn 主机菜单_自己的在前_来源一个一段_没开着的在最后() {
         install("servers-menu", &[DOCKER, LIST]);
         let id = |name: &str| format!("docker-reach.containers.{name}");
-        let source = |servers: Vec<Server>, off: &[&str], error: &str, pending: bool| Found {
-            id: "docker-reach/containers".into(),
-            name: "Docker 容器".into(),
-            servers,
-            off: off.iter().map(|name| id(name)).collect(),
-            error: error.into(),
-            pending,
-            ..Found::default()
-        };
         let ssh = Server {
             id: "s1".into(),
             destination: "dev@10.0.0.5".into(),
@@ -428,6 +440,29 @@ mod tests {
         // 只列「远程」页主机的来源不在这里
         store.found[0].id = "tailscale-hosts/tailnet".into();
         assert_eq!(menu(&store, "servers-menu").len(), 1);
+    }
+
+    #[test]
+    fn 内置的来源_没有可列的不写_出错的写() {
+        let mut distros = LIST.replace("docker-reach", "wsl-reach");
+        distros = distros.replace(r#""kind":"hosts""#, r#""kind":"hosts","builtin":true"#);
+        install("servers-unused", &[WSL, &distros]);
+        let groups = |servers: Vec<Server>, error: &str, pending: bool| {
+            let found = Found {
+                id: "wsl-reach/containers".into(),
+                ..source(servers, &[], error, pending)
+            };
+            let store = Store {
+                found: vec![found],
+                ..Store::default()
+            };
+            menu(&store, "servers-unused").len()
+        };
+        assert_eq!(groups(Vec::new(), "", false), 1);
+        assert_eq!(groups(Vec::new(), "", true), 1);
+        assert_eq!(groups(Vec::new(), "wsl.exe 未响应", false), 2);
+        let distro = container("wsl-reach.containers.Ubuntu", json!({}));
+        assert_eq!(groups(vec![distro], "", false), 2);
     }
 
     #[test]
