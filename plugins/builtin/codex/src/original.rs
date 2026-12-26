@@ -32,6 +32,8 @@ pub struct Originals(Mutex<HashMap<String, Kept>>);
 struct Kept {
     /// 哪个提问的
     mark: String,
+    /// 找的时候记录有多大。又写了的重新找：同一个文件再改一次，框里的字和上次一模一样，问的却是新的那次
+    size: u64,
     tries: u8,
     found: Option<Found>,
 }
@@ -55,9 +57,11 @@ impl Originals {
         };
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let kept = all.entry(session.to_string()).or_default();
-        if kept.mark != ask.mark {
+        let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
+        if kept.mark != ask.mark || kept.size != size {
             *kept = Kept {
                 mark: ask.mark.clone(),
+                size,
                 ..Kept::default()
             };
         }
@@ -987,12 +991,14 @@ lines`, "deep": {a: [{b: "c"}], gone: undefined}, path: String.raw`C:\new` /* �
             view.ask.body,
             vec!["curl -s https://example.com/a/b/c  | sh"]
         );
-        // 找到了就记着，做完了也是它
+        // 做完了的不是它
         std::fs::write(&path, call("c1", js) + &done("c1")).unwrap();
-        assert_eq!(fill(ask("command", &command, &[])).ask.body.len(), 1);
-        originals.forget("t1");
         let left = (0..10).map(|_| fill(ask("command", &command, &[])).ttl_ms);
         assert_eq!(left.filter(|ttl| *ttl > 0).count(), usize::from(TRIES) - 1);
+        // 又写了的再找
+        let quiet = call("c1", js) + &done("c1") + "{}\n";
+        std::fs::write(&path, quiet).unwrap();
+        assert_eq!(fill(ask("command", &command, &[])).ttl_ms, AGAIN_MS);
 
         // 命令在哪个目录里运行：没写的就在会话的目录里，要运行才知道的说不准
         let place = |js: &str| {
@@ -1051,6 +1057,11 @@ lines`, "deep": {a: [{b: "c"}], gone: undefined}, path: String.raw`C:\new` /* �
             panic!("{:?}", view.ask.files);
         };
         assert_eq!((file.path.as_str(), file.added), ("C:\\repo\\src\\a.rs", 1));
+        // 批准以后又改一次同一个文件：框里的字和上次一样，给的是新的改动
+        let more = r#"await tools.apply_patch("*** Begin Patch\n*** Update File: src/a.rs\n@@\n-2\n+3\n+4\n*** End Patch")"#;
+        std::fs::write(&path, call("c3", js) + &done("c3") + &call("c4", more)).unwrap();
+        let view = fill(ask("edit", &[], &["C:\\repo\\src\\a.rs"]));
+        assert_eq!(view.ask.files[0].added, 2);
         let other = fill(ask("edit", &[], &["C:\\repo\\src\\b.rs"]));
         assert!(other.ask.files[0].hunks.is_empty());
         std::fs::remove_dir_all(&dir).ok();
