@@ -5,11 +5,13 @@
 //!
 //! 测试时设 `FR_KUAID_CLOCK=2026-11-27 08:59:50`：钟从这一刻开始走（UTC+0），不用真的等到点。
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use fr_core::schedule::Wall;
 use fr_core::tasks::Clock;
+
+use crate::sync::LockExt as _;
 
 /// 现在：哪一分钟，和时区。
 pub struct Now {
@@ -29,10 +31,101 @@ pub fn now() -> Now {
             now: wall,
             second,
             offset,
+            shifts: shifts(),
             zone: zone(),
             ..Default::default()
         },
     }
+}
+
+/// 前后一年里各段比 UTC 快几分钟（[`Clock::shifts`]）；一直不变的是空的。一小时算一次。
+fn shifts() -> Vec<(i64, i32)> {
+    static KEPT: Mutex<Option<(i64, Vec<(i64, i32)>)>> = Mutex::new(None);
+    let now = (fr_core::store::now_ms() / 1000) as i64;
+    let mut kept = KEPT.locked();
+    match &*kept {
+        Some((hour, shifts)) if *hour == now / 3600 => shifts.clone(),
+        _ => {
+            let shifts = shifts_around(now, offset_at);
+            *kept = Some((now / 3600, shifts.clone()));
+            shifts
+        }
+    }
+}
+
+/// 隔一周看一次（最短的夏令时也有几周），变了的两次之间折半找到是哪一分钟。
+fn shifts_around(now: i64, offset_at: impl Fn(i64) -> i32) -> Vec<(i64, i32)> {
+    const WEEK: i64 = 7 * 86_400;
+    let first = (now - 53 * WEEK).div_euclid(60) * 60;
+    let mut shifts = vec![(first, offset_at(first))];
+    for (mut low, mut high) in (0..106).map(|n| (first + n * WEEK, first + (n + 1) * WEEK)) {
+        let (before, after) = (offset_at(low), offset_at(high));
+        if before == after {
+            continue;
+        }
+        while high - low > 60 {
+            let middle = (low + high) / 120 * 60;
+            match offset_at(middle) == before {
+                true => low = middle,
+                false => high = middle,
+            }
+        }
+        shifts.push((high, after));
+    }
+    match shifts.len() {
+        1 => Vec::new(),
+        _ => shifts,
+    }
+}
+
+/// 1970 年以来第 `secs` 秒那一刻，本地时间比 UTC 快几分钟。
+#[cfg(unix)]
+fn offset_at(secs: i64) -> i32 {
+    // SAFETY：`localtime_r` 只写传进去的结构
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&(secs as libc::time_t), &mut tm);
+        tm
+    };
+    (tm.tm_gmtoff / 60) as i32
+}
+
+#[cfg(windows)]
+fn offset_at(secs: i64) -> i32 {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::Time::{
+        GetTimeZoneInformationForYear, SystemTimeToTzSpecificLocalTime, TIME_ZONE_INFORMATION,
+    };
+    let utc = Wall::from_minutes(secs.div_euclid(60));
+    let st = SYSTEMTIME {
+        wYear: utc.year as u16,
+        wMonth: utc.month as u16,
+        wDayOfWeek: 0,
+        wDay: utc.day as u16,
+        wHour: utc.hour as u16,
+        wMinute: utc.minute as u16,
+        wSecond: 0,
+        wMilliseconds: 0,
+    };
+    // SAFETY：几个函数都只写传进去的结构；头一个参数是空指针，是系统现在的时区
+    let there = unsafe {
+        let mut tzi: TIME_ZONE_INFORMATION = std::mem::zeroed();
+        let mut there: SYSTEMTIME = std::mem::zeroed();
+        let ok = GetTimeZoneInformationForYear(st.wYear, std::ptr::null(), &mut tzi) != 0
+            && SystemTimeToTzSpecificLocalTime(&tzi, &st, &mut there) != 0;
+        ok.then_some(there)
+    };
+    let Some(there) = there else {
+        return local().2;
+    };
+    let wall = Wall::new(
+        i32::from(there.wYear),
+        u32::from(there.wMonth),
+        u32::from(there.wDay),
+        u32::from(there.wHour),
+        u32::from(there.wMinute),
+    );
+    (wall.minutes() - utc.minutes()) as i32
 }
 
 /// `FR_KUAID_CLOCK` 设的假钟：从设的那一刻起，按真实流逝的时间往后走。
@@ -161,6 +254,24 @@ fn zone() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 找到前后一年里换夏令时的时刻() {
+        let (fast, back) = (1_772_953_200, 1_793_512_800);
+        let york = |secs| match (fast..back).contains(&secs) {
+            true => -240,
+            false => -300,
+        };
+        let found = shifts_around(1_785_000_000, york);
+        assert_eq!(found[1..], [(fast, -240), (back, -300)]);
+        assert_eq!(found[0].1, -300);
+        assert_eq!(shifts_around(1_785_000_000, |_| 480), []);
+        // 这台电脑上问得出来，和现在用的一样
+        assert_eq!(
+            offset_at((fr_core::store::now_ms() / 1000) as i64),
+            local().2
+        );
+    }
 
     #[test]
     fn 本地时间是真的时间() {

@@ -388,7 +388,8 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
                     _ => String::new(),
                 },
                 next_minutes: next_at.map(|at| at.minutes()),
-                offset: file.clock.as_ref().map_or(0, |clock| clock.offset),
+                offset: (file.clock.as_ref().zip(next_at))
+                    .map_or(0, |(clock, at)| clock.offset_for(&at)),
                 badge,
                 badge_tone,
                 badge_dot,

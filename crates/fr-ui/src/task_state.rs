@@ -156,11 +156,11 @@ pub fn host_now(clock: &Clock) -> Wall {
     clock.host_now()
 }
 
-/// 主机上的 `at`（本地时间）换成这台电脑的本地时间：先按主机现在的偏移换成 UTC，再按这台电脑在那一
-/// 刻的偏移（含夏令时）换回来。主机在那一刻前后换夏令时的，kuaid 没有报，偏移按现在的算。
+/// 主机上的 `at`（本地时间）换成这台电脑的本地时间：先按主机在那一刻的偏移（含夏令时）换成 UTC，再按这台
+/// 电脑的换回来。
 pub fn local_of(at: &Wall, clock: &Clock) -> Wall {
     use chrono::{Datelike as _, TimeZone as _, Timelike as _};
-    let utc = (at.minutes() - i64::from(clock.offset)) * 60;
+    let utc = (at.minutes() - i64::from(clock.offset_for(at))) * 60;
     match chrono::Local.timestamp_opt(utc, 0).single() {
         Some(time) => Wall::new(
             time.year(),
