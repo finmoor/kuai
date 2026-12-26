@@ -178,7 +178,7 @@ function SiteForm(props: { open: SiteDialog; close: (forge: string | null) => vo
         {bad && <p class="dbad">{bad}</p>}
         <div class="dbtns">
           {saved && (
-            <button type="button" class="btn bgh dgr px-left" disabled={waiting} onClick={() => void remove()}>
+            <button type="button" class="btn ghost dgr px-left" disabled={waiting} onClick={() => void remove()}>
               {t("删除")}
             </button>
           )}

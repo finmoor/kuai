@@ -442,7 +442,7 @@ function UsageBanner(props: { info: ChatInfo; session: string }) {
       {bar(hot.used, true)}
       <span class="ubt">{text}</span>
       {hot.used >= 100 && canHandOff() && (
-        <button class="btn bgh bsm ubh" onClick={(event) => menu(event.currentTarget, handoffItems(props.session), HANDOFF_SIZE)}>
+        <button class="btn ghost sm ubh" onClick={(event) => menu(event.currentTarget, handoffItems(props.session), HANDOFF_SIZE)}>
           <Icon name="arrowLR" />
           {t("转交")}
           <Icon name="down" class="hcar" />

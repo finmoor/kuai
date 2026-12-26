@@ -588,7 +588,7 @@ function Panel(props: { tab: ViewTab; session: string }) {
           {drawn.buttons.length > 0 && (
             <div class="pv-row">
               {drawn.buttons.map((button) => (
-                <ViewButtonOne key={button.id} button={button} on={on} class="bsm" />
+                <ViewButtonOne key={button.id} button={button} on={on} class="sm" />
               ))}
             </div>
           )}

@@ -181,7 +181,7 @@ export function SessionSplit(props: { focus: string }) {
           {typingNow ? tf("输入中 · {key} 回到侧栏", { key: "F6" }) : tf("按 {key} 或点击格子输入", { key: "F6" })}
         </span>
         <button
-          class="btn bsm"
+          class="btn sm"
           disabled={full || !more}
           title={full ? tf("最多并排查看 {n} 个终端", { n: MAX_CELLS }) : !more ? t("没有其他终端可并排查看") : undefined}
           onClick={(event) => menu(event.currentTarget, choiceMenu(null), { min: 240 })}
@@ -190,7 +190,7 @@ export function SessionSplit(props: { focus: string }) {
           {t("添加")}
           <Icon name="down" class="pcaret" />
         </button>
-        <button class="btn bsm" title={t("仅显示焦点终端")} onClick={exitSplit}>
+        <button class="btn sm" title={t("仅显示焦点终端")} onClick={exitSplit}>
           <Icon name="max" />
           {t("退出并排")}
         </button>

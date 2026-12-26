@@ -235,7 +235,7 @@ function apply(ops: unknown): Promise<boolean> {
 
 interface ReposPage {
   total: number;
-  filters: { key: string; name: string; count: number; hue?: number | null }[];
+  filters: { key: string; name: string; count: number }[];
   rows: RepoRow[];
 }
 
@@ -244,7 +244,7 @@ interface RepoRow {
   name: string;
   dir: string;
   named: boolean;
-  workspaces: { id: string; name: string; hue: number }[];
+  workspaces: { id: string; name: string }[];
   terms: number;
   /** 终端徽标的圆点（见核心 `term_dot`） */
   term_dot: string;
@@ -493,7 +493,6 @@ function ReposSection() {
       go(`/git/${encodeURIComponent(slugOf(roots[roots.length - 1]))}`);
     }
   };
-  const mark = (hue?: number | null) => <i class={`whm ${hue != null ? `whue${hue}` : ""}`} />;
   /** 「添加到工作区」那几项（同电脑版 ws_links::add_items）：能放进去的工作区，下面「新建工作区并添加…」。 */
   const addItems = (path: string, mine: string[]): MenuEntry[] => {
     const others = workspaces.filter((ws) => !mine.includes(ws.key));
@@ -502,7 +501,7 @@ function ReposSection() {
         ? [{ text: t("暂无可加入的工作区"), head: true } as MenuEntry]
         : others.map((ws) => ({
             text: ws.name,
-            lead: mark(ws.hue),
+            icon: "layers",
             trail: hostName(),
             disabled: !live,
             run: () => void apply(JSON.parse(host.workspace_member(ws.key, path, true))),
@@ -516,7 +515,7 @@ function ReposSection() {
     { text: t("所属工作区"), head: true },
     ...workspaces.map((ws) => {
       const on = row.workspaces.some((mine) => mine.id === ws.key);
-      return { text: ws.name, lead: mark(ws.hue), on, disabled: !live, run: () => void apply(JSON.parse(host.workspace_member(ws.key, row.path, !on))) };
+      return { text: ws.name, icon: "layers", on, disabled: !live, run: () => void apply(JSON.parse(host.workspace_member(ws.key, row.path, !on))) };
     }),
     { sep: true },
     { text: t("新建工作区…"), disabled: !live, run: () => void newWorkspace(row.path) },
@@ -536,7 +535,7 @@ function ReposSection() {
         else
           items.push({
             text: t("打开工作区"),
-            children: sub.workspaces.map((ws) => ({ text: ws.name, lead: mark(ws.hue), trail: hostName(), run: () => openWorkspace(ws.id) })),
+            children: sub.workspaces.map((ws) => ({ text: ws.name, icon: "layers", trail: hostName(), run: () => openWorkspace(ws.id) })),
           });
         items.push({ text: t("添加到其他工作区"), children: addItems(path, mine) });
       }
@@ -609,7 +608,6 @@ function ReposSection() {
           <div class="mchips">
             {page.filters.map((one) => (
               <button key={one.key} class={`mchip ${current === one.key ? "on" : ""}`} onClick={() => setFilter(one.key)}>
-                {one.hue != null && mark(one.hue)}
                 {one.name}
                 <span class="n">{one.count}</span>
               </button>
@@ -620,7 +618,7 @@ function ReposSection() {
           </div>
           {workspace && (
             <div class="mwsbar">
-              {mark(workspace.hue)}
+              <Icon name="layers" />
               <b>{workspace.name}</b>
               <span class="sp" />
               <button class="btn xs ghost" onClick={() => void renameWorkspace(workspace.key, workspace.name)}>
@@ -678,7 +676,6 @@ function ReposSection() {
                           title={tf("工作区「{name}」 · 存于 {machine}", { name: ws.name, machine: hostName() })}
                           onClick={(event) => menu(event.currentTarget, wsMenu(row), { min: 200 })}
                         >
-                          {mark(ws.hue)}
                           <span>{ws.name}</span>
                         </button>
                       ))}

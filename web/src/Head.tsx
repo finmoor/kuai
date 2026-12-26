@@ -1,6 +1,5 @@
 // 主区顶上的一条：在哪个仓库 / 会话叫什么，右边是这一页的按钮和「更多」。
 import type { ComponentChildren } from "preact";
-import { repo_chip } from "./core/fr_web";
 import { Icon } from "./icons";
 import { HANDOFF_SIZE, canHandOff, handoffItems } from "./handoff";
 import { t } from "./i18n";
@@ -11,17 +10,9 @@ import { rowMenu } from "./sessionMenu";
 import { showsTalk, toggleTalk } from "./termPrefs";
 import { menu } from "./ui";
 
-/** 仓库名前面的小方块：缩写，颜色照名字定（同电脑版 `repo_chip`，两端一样）。 */
-export function Avatar(props: { name: string; kind: SessionGroup["kind"] }) {
-  // 临时会话：虚线框（同电脑版 `temp_chip`）
-  if (props.kind === "scratch") return <span class="av tchip" />;
-  const chip = JSON.parse(repo_chip(props.name)) as { initials: string; color: number };
-  return <span class={`av rc${chip.color}`}>{chip.initials}</span>;
-}
-
-/** 仓库色块：缩写和颜色由核心算好的（仓库标签行）。 */
-export function RepoChip(props: { initials: string; color: number }) {
-  return <span class={`rc rc${props.color}`}>{props.initials}</span>;
+/** 一组会话的图标：仓库、目录、临时会话。 */
+export function GroupIcon(props: { kind: SessionGroup["kind"]; class?: string }) {
+  return <Icon name={props.kind === "scratch" ? "chat" : props.kind === "dir" ? "folder" : "folderGit"} class={`gic ${props.class ?? ""}`} />;
 }
 
 export function groupName(group: Pick<SessionGroup, "kind" | "name">): string {
@@ -52,7 +43,7 @@ export function Head(props: {
         <Back to={props.back ?? "/"} />
         {group && (
           <>
-            <Avatar name={groupName(group)} kind={group.kind} />
+            <GroupIcon kind={group.kind} />
             <span class="rp" title={group.kind === "scratch" ? undefined : group.key}>
               {groupName(group)}
             </span>
@@ -74,7 +65,7 @@ function HandoffButton(props: { row: SessionRow }) {
   const { row } = props;
   if (!canHandOff(row)) return null;
   return (
-    <button class="btn bgh hof" onClick={(event) => menu(event.currentTarget, handoffItems(row.id), HANDOFF_SIZE)}>
+    <button class="btn ghost hof" onClick={(event) => menu(event.currentTarget, handoffItems(row.id), HANDOFF_SIZE)}>
       <Icon name="arrowLR" />
       {t("转交")}
       <Icon name="down" class="hcar" />

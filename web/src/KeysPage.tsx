@@ -6,7 +6,7 @@ import { useEffect, useState } from "preact/hooks";
 import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { browserTakes, changed, check, comboOf, display, ENTRIES, GROUPS, keymap, keysOf, ownerOf, recording, resetAll, setKeys, split, terminalUse, type KeyEntry, type KeyGroup } from "./keys";
+import { browserTakes, changed, check, comboOf, display, ENTRIES, GROUPS, keymap, keysOf, ownerOf, recording, resetAll, setKeys, split, terminalUse, type KeyEntry } from "./keys";
 import { narrow } from "./state";
 import "./keys.css";
 
@@ -138,17 +138,6 @@ function holds(layer: Layer, cap: string): boolean {
   if (cap === "Alt") return layer === "alt-" || layer === "ctrl-alt-";
   return false;
 }
-
-/** 每一组在键盘图上的颜色（同电脑版 group_color，工作区那一组颜色里挑；终端里的用次要文字色）。 */
-const GROUP_HUE: Record<KeyGroup, string> = {
-  window: "var(--whue0)",
-  page: "var(--whue1)",
-  new: "var(--whue4)",
-  hub: "var(--whue2)",
-  git: "var(--whue3)",
-  file: "var(--whue5)",
-  terminal: "var(--mute)",
-};
 
 /** 键帽：Ctrl、Shift、B 一个一块；`big` 是录键时的大号。 */
 function Caps(props: { keys: string; big?: boolean }) {
@@ -344,7 +333,6 @@ export function KeysPage() {
                       class={`kk ${owner ? "used" : pass ? "tu" : ""} ${lit ? "lit" : ""} ${recHere ? `rec ${recTone}` : ""}`}
                       style={{
                         ...width,
-                        ...(owner ? { "--kc": GROUP_HUE[owner.group] } : {}),
                       }}
                       title={keyTip(keys)}
                       onClick={() => {
@@ -425,7 +413,6 @@ export function KeysPage() {
               return (
                 <div key={group.key} class="kp-grp">
                   <h5>
-                    <i style={{ background: GROUP_HUE[group.key] }} />
                     {t(group.title)}
                     {group.note && <span>{t(group.note)}</span>}
                   </h5>

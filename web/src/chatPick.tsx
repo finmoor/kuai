@@ -74,7 +74,7 @@ export function ContextChip(props: { used: number; max: number; compact: boolean
           </div>
           {props.compact && (
             <button
-              class="btn bsm"
+              class="btn sm"
               onClick={() => {
                 close();
                 props.onCompact();

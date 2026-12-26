@@ -2,7 +2,7 @@
 // 行的样子由核心算好（`SessionRow.side`，同电脑版 `agent_icon`、`row_status`）。
 import { useEffect, useRef } from "preact/hooks";
 import { worktree_same_path as same_dir } from "./core/fr_web";
-import { Avatar, groupName } from "./Head";
+import { GroupIcon, groupName } from "./Head";
 import { Icon, Logo } from "./icons";
 import { t, tf } from "./i18n";
 import { openDir } from "./openPath";
@@ -248,7 +248,7 @@ function GroupHead(props: { group: SessionGroup; shut: boolean; hidden: SessionR
       onDblClick={() => (repo ? openRepo(group.key) : group.kind === "dir" && void openDir(group.key, true))}
       onContextMenu={(event) => menu(event, items())}
     >
-      <Avatar name={name} kind={group.kind} />
+      <GroupIcon kind={group.kind} />
       <span class="nm">{name}</span>
       {shut && dot && <i class={`rdot ${dot[0]}`} title={dot[1]} />}
       <span class="rslot">
@@ -302,7 +302,7 @@ function Offline() {
   return (
     <div class="soff">
       {t("主机未连接")}
-      <button class="btn bsm" disabled={connecting} onClick={() => reconnect(true)}>
+      <button class="btn sm" disabled={connecting} onClick={() => reconnect(true)}>
         {connecting ? <span class="spin" /> : <Icon name="plug" />}
         {tf("连接 {name}", { name: hostName() })}
       </button>

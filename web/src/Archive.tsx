@@ -3,8 +3,7 @@
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ChatPane, type Found } from "./Chat";
-import { repo_chip } from "./core/fr_web";
-import { Back, groupName } from "./Head";
+import { Back, GroupIcon, groupName } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { pluginDialog } from "./PluginDialogs";
@@ -128,13 +127,6 @@ export function ArchivePage(props: { id?: string; found?: Found }) {
   return <ArchiveList />;
 }
 
-/** 仓库的色块（同电脑版 `repo_chip`）；临时会话是虚线框。 */
-export function Chip(props: { group: Pick<ArchiveGroup, "kind" | "name"> }) {
-  if (props.group.kind === "scratch") return <span class="arc-tchip" />;
-  const chip = JSON.parse(repo_chip(groupName(props.group))) as { initials: string; color: number };
-  return <span class={`rc rc${chip.color}`}>{chip.initials}</span>;
-}
-
 function ArchiveList() {
   const list = useRef<HTMLDivElement>(null);
   const words = query.value.trim();
@@ -220,7 +212,7 @@ function ArchiveList() {
           return (
             <div key={groupKey(group)} class="arc-card">
               <div class={`arc-gh ${shown ? "" : "shut"}`} onClick={() => toggle(group)}>
-                <Chip group={group} />
+                <GroupIcon kind={group.kind} />
                 <span class="arc-gn" title={group.kind === "scratch" ? groupName(group) : group.key}>
                   {groupName(group)}
                 </span>
@@ -258,7 +250,7 @@ function ArchiveList() {
                     <span class="arc-acts">
                       {row.resume && (
                         <button
-                          class="btn bsm pri"
+                          class="btn sm pri"
                           disabled={resuming.value}
                           onClick={(event) => {
                             event.stopPropagation();
@@ -269,7 +261,7 @@ function ArchiveList() {
                         </button>
                       )}
                       <button
-                        class="btn bsm"
+                        class="btn sm"
                         onClick={(event) => {
                           event.stopPropagation();
                           void remove(row, false);
@@ -344,7 +336,7 @@ function ArchiveView(props: { id: string; found?: Found }) {
           {t("已归档")}
         </button>
         <span class="arcv-sl">/</span>
-        {group && <Chip group={group} />}
+        {group && <GroupIcon kind={group.kind} />}
         <span class="arcv-place" title={group?.kind === "scratch" ? place : group?.key}>
           {place}
         </span>
@@ -385,21 +377,21 @@ function Banner(props: { row: ArchivedRow }) {
         {detail}
       </span>
       {exports(row) && (
-        <button class="btn bsm bgh" onClick={() => exportArchive(row)}>
+        <button class="btn sm ghost" onClick={() => exportArchive(row)}>
           {t("导出…")}
         </button>
       )}
-      <button class="btn bsm bgh" onClick={() => void remove(row, true)}>
+      <button class="btn sm ghost" onClick={() => void remove(row, true)}>
         {t("删除")}
       </button>
       {row.resume && lack?.action && (
-        <button class="btn bsm" onClick={() => (lack.action === "install" ? go(introUrl("store", name)) : pluginDialog("enable", name))}>
+        <button class="btn sm" onClick={() => (lack.action === "install" ? go(introUrl("store", name)) : pluginDialog("enable", name))}>
           {lack.button}
         </button>
       )}
       {row.resume && (
         <button
-          class="btn bsm pri"
+          class="btn sm pri"
           disabled={Boolean(lack) || resuming.value}
           title={lack?.text || (row.runner ? tf("在「{place}」中新建会话并继续对话", { place: row.runner.tip }) : t("在原目录新建会话并继续对话"))}
           onClick={() => void resume(row)}

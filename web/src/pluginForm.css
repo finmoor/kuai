@@ -1,21 +1,21 @@
 /* 插件的表单（同电脑版 plugin_form.rs）：左边名字 128 宽，右边是框，行距 10；`above` 是名字在上面、小号的框（任务编辑） */
 .pfm { display: flex; flex-direction: column; gap: 10px; }
-.pfm-r { display: flex; align-items: flex-start; gap: 12px; font-size: calc(14px * var(--k)); }
+.pfm-r { display: flex; align-items: flex-start; gap: 12px; font-size: var(--t); }
 .pfm-l { flex: none; width: 146px; min-height: 32px; display: flex; align-items: center; gap: 3px; color: var(--mute); }
-.pfm-l i { font-style: normal; color: var(--del); }
+.pfm-l i { font-style: normal; color: var(--bad); }
 .pfm-c { flex: 1; min-width: 0; min-height: 32px; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 4px; }
-.pfm-c > small { font-size: calc(12px * var(--k)); color: var(--mute); }
-.pfm-c .field { width: 100%; min-width: 0; height: 32px; padding: 0 10px; border-radius: 6px; font-size: calc(14px * var(--k)); }
-.pfm-c .btn.pickb { height: 32px; padding: 0 10px; font-size: calc(14px * var(--k)); }
-.pfm .pfm-c textarea.field { height: auto; min-height: 96px; max-height: 40vh; padding: 7px 10px; line-height: 1.5; resize: vertical; field-sizing: content; }
-.pfm.above .pfm-c textarea.field { min-height: 72px; padding: 4px 8px; }
+.pfm-c > small { font-size: var(--s); color: var(--mute); }
+.pfm-c .field { width: 100%; min-width: 0; }
+.pfm-c .btn.pickb { height: 32px; padding: 0 10px; font-size: var(--t); }
+.pfm .pfm-c textarea.field { height: auto; min-height: 96px; max-height: 40vh; line-height: 1.5; resize: vertical; field-sizing: content; }
+.pfm.above .pfm-c textarea.field { min-height: 72px; }
 .pfm-s { position: relative; width: 100%; display: flex; align-items: center; }
 .pfm-s .field { padding-right: 32px; }
 .pfm-s .ib { position: absolute; right: 6px; width: 20px; height: 20px; border-radius: 6px; }
 .pfm-s .ib svg { width: 12px; height: 12px; }
 .pfm.above { gap: 8px; }
 .pfm.above .pfm-r { flex-direction: column; align-items: stretch; gap: 4px; }
-.pfm.above .pfm-l { width: auto; min-height: 0; font-size: calc(12px * var(--k)); }
+.pfm.above .pfm-l { width: auto; min-height: 0; font-size: var(--s); }
 .pfm.above .pfm-c { min-height: 24px; }
 .pfm.above .field, .pfm.above .btn.pickb { height: 24px; padding: 0 8px; }
 .pfm.above .pfm-s .field { padding-right: 32px; }
@@ -29,10 +29,10 @@
 .pfm.stack .pfm-l { width: auto; min-height: 0; font-size: calc(13px * var(--k)); }
 .pfm.stack .pfm-c { min-height: 0; }
 /* 名字右边（名字在左边时是框下面）的小按钮 */
-.pfm-x { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: calc(12px * var(--k)); line-height: 1.4; }
+.pfm-x { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: var(--s); line-height: 1.4; }
 .pfm.stack .pfm-x, .pfm.above .pfm-x { position: absolute; top: 0; right: 0; }
 .pfm.above .pfm-r { position: relative; }
-.pfm-c > .pfm-e { color: var(--del); overflow-wrap: anywhere; }
+.pfm-c > .pfm-e { color: var(--bad); overflow-wrap: anywhere; }
 /* 写成引用的密码 */
 .pfm-c .field.pfm-ref { display: flex; align-items: center; gap: 8px; text-align: left; cursor: pointer; }
 .pfm-ref:disabled { cursor: default; }
@@ -46,14 +46,14 @@
 .pfm-in > .ib { position: absolute; right: 3px; top: 50%; width: 26px; height: 26px; margin-top: -13px; border-radius: 6px; }
 .pfm-in > .ib svg { width: 13px; height: 13px; }
 .pfm.above .pfm-in > .ib { width: 20px; height: 20px; margin-top: -10px; }
-.pfm-combo > small { font-size: calc(12px * var(--k)); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pfm-combo > small { font-size: var(--s); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pop.pfm-pop { position: fixed; right: auto; min-width: 0; max-width: none; max-height: 212px; padding: 4px; }
-.pfm-pop .prow { min-height: 32px; padding: 5px 9px; font-size: calc(13.5px * var(--k)); }
+.pfm-pop .prow { min-height: 32px; padding: 5px 9px; font-size: var(--t); }
 .pfm-pop .prow .pn { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pfm-pop .prow .psub { flex: none; max-width: 45%; }
 .pfm-msg { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 9px; font-size: calc(13px * var(--k)); color: var(--mute); }
 .pfm-msg span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.pfm-msg svg { flex: none; width: 14px; height: 14px; color: var(--warn); }
+.pfm-msg svg { flex: none; width: 14px; height: 14px; color: var(--wait); }
 .pfm-msg .btn { flex: none; }
 .pfm-more { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 24px; font-size: calc(13px * var(--k)); color: var(--mute); }
 .pfm-more:hover { color: var(--fg); }
@@ -63,13 +63,13 @@
 .spk-list { height: 236px; margin: 0 -4px; overflow-y: auto; }
 .spk-none { height: 236px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; font-size: calc(13px * var(--k)); color: var(--mute); text-align: center; overflow-wrap: anywhere; }
 .spk-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; padding: 4px 10px; border-radius: 8px; text-align: left; }
-.spk-row:hover { background: var(--hover); }
-.spk-row.on { background: color-mix(in srgb, var(--acc) 20%, transparent); }
+.spk-row:hover { background: var(--hov); }
+.spk-row.on { background: var(--cur); }
 .spk-row > svg { width: 15px; height: 15px; flex: none; color: var(--mute); }
-.spk-row > svg.tick { color: var(--acc-t); }
+.spk-row > svg.tick { color: var(--fg); }
 .spk-row span { flex: 1; min-width: 0; }
-.spk-row b { display: block; font-weight: 500; font-size: calc(13.5px * var(--k)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.spk-row small { display: block; font-size: calc(12px * var(--k)); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spk-row b { display: block; font-weight: 500; font-size: var(--t); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spk-row small { display: block; font-size: var(--s); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 插件途中问人：标题下面写是哪个插件 */
 .pask-who { margin: -8px 0 12px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .pask-bad { margin: 10px 0 0; }
@@ -86,8 +86,8 @@
 .pfm-two > .pfm-r:last-child { flex: none; width: 96px; }
 :lang(en) .pfm-two > .pfm-r:last-child { width: 112px; }
 .pfm-pair { display: flex; flex-direction: column; gap: 5px; }
-.pfm-pair > small { font-size: calc(12px * var(--k)); color: var(--mute); }
-.pfm-pair > .pfm-e { color: var(--del); overflow-wrap: anywhere; }
+.pfm-pair > small { font-size: var(--s); color: var(--mute); }
+.pfm-pair > .pfm-e { color: var(--bad); overflow-wrap: anywhere; }
 .pfm-chk { display: flex; flex-direction: column; gap: 4px; }
-.pfm-chk > small { padding-left: 23px; font-size: calc(12px * var(--k)); color: var(--mute); }
-.pfm-chk > .pfm-e { color: var(--del); overflow-wrap: anywhere; }
+.pfm-chk > small { padding-left: 23px; font-size: var(--s); color: var(--mute); }
+.pfm-chk > .pfm-e { color: var(--bad); overflow-wrap: anywhere; }

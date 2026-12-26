@@ -10,7 +10,6 @@ import { t, tf } from "./i18n";
 import { busy, gitUrl, isPlain, loadStatuses, markPlain, pathOf, repoPath, repos, slugOf, statusOf } from "./gitState";
 import { dropDocs, filesUrl, unsavedIn } from "./filesState";
 import { entered, findSubrepos, subPath, subrepos } from "./gitTrees";
-import { RepoChip } from "./Head";
 import { AddRepoDialogs, askAdd } from "./RepoAdd";
 import { account, call, core, failure, generation, go, hostName, keyed, link, reconnect, revealGroup, route, tick, via, viaName, type Route } from "./state";
 import { openWorkspace } from "./Manage";
@@ -22,13 +21,11 @@ import "./tabs.css";
 interface Choice {
   pick: string;
   name: string;
-  hue?: number;
   count: number;
 }
 interface Tab {
   path: string;
   name: string;
-  initials: string;
   color: number;
   pinned: boolean;
   root?: string;
@@ -249,14 +246,14 @@ async function pickInto(page: Page, id: string, name: string): Promise<void> {
 }
 
 /** 仓库属于哪些工作区（右键菜单「打开工作区」「添加到工作区」用）。 */
-function homesOf(path: string): { id: string; name: string; hue?: number | null; on: boolean }[] {
+function homesOf(path: string): { id: string; name: string; on: boolean }[] {
   const host = core();
   if (!host) return [];
-  const page = JSON.parse(host.repos_page("")) as { rows: { path: string; workspaces: { id: string }[] }[]; filters: { key: string; name: string; hue?: number | null }[] };
+  const page = JSON.parse(host.repos_page("")) as { rows: { path: string; workspaces: { id: string }[] }[]; filters: { key: string; name: string }[] };
   const mine = page.rows.find((row) => row.path === path)?.workspaces.map((ws) => ws.id) ?? [];
   return page.filters
     .filter((one) => one.key !== "" && one.key !== "-")
-    .map((one) => ({ id: one.key, name: one.name, hue: one.hue, on: mine.includes(one.key) }));
+    .map((one) => ({ id: one.key, name: one.name, on: mine.includes(one.key) }));
 }
 
 function tabMenu(page: Page, row: Row, tab: Tab, inner: string | null): MenuEntry[] {
@@ -272,7 +269,7 @@ function tabMenu(page: Page, row: Row, tab: Tab, inner: string | null): MenuEntr
   const others = homes.filter((one) => !one.on);
   const add = (id: string) => void (host && apply(JSON.parse(host.workspace_member(id, tab.path, true))));
   const addItems: MenuEntry[] = [
-    ...others.map((one) => ({ text: one.name, lead: <i class={`whm ${one.hue != null ? `whue${one.hue}` : ""}`} />, trail: hostName(), run: () => add(one.id) })),
+    ...others.map((one) => ({ text: one.name, icon: "layers", trail: hostName(), run: () => add(one.id) })),
     ...(others.length > 0 ? [{ sep: true } as MenuEntry] : []),
     {
       text: t("新建工作区并添加…"),
@@ -295,7 +292,7 @@ function tabMenu(page: Page, row: Row, tab: Tab, inner: string | null): MenuEntr
   } else {
     // 同电脑版 ws_links::open：到管理页的仓库一节，选中这个工作区
     if (mine.length === 1) items.push({ text: t("打开工作区"), run: () => openWorkspace(mine[0].id) });
-    else items.push({ text: t("打开工作区"), children: mine.map((one) => ({ text: one.name, lead: <i class={`whm ${one.hue != null ? `whue${one.hue}` : ""}`} />, trail: hostName(), run: () => openWorkspace(one.id) })) });
+    else items.push({ text: t("打开工作区"), children: mine.map((one) => ({ text: one.name, icon: "layers", trail: hostName(), run: () => openWorkspace(one.id) })) });
     if (!sub) items.push({ text: t("添加到其他工作区"), children: addItems });
   }
   if (!plain) items.push({ sep: true });
@@ -340,19 +337,9 @@ function tipOf(tab: Tab): string {
   return `${tab.name}\n${parts.join(" · ")}`;
 }
 
-/** 标签前面的：仓库是色块，不是仓库的目录画文件夹（同电脑版 `tab_mark`）。 */
+/** 标签前面的：不是仓库的目录画文件夹，仓库不画。 */
 function TabMark(props: { tab: Tab }) {
-  const { tab } = props;
-  return isPlain(tab.path) ? <Icon name="folder" class="rtb-dir" /> : <RepoChip initials={tab.initials} color={tab.color} />;
-}
-
-/** 工作区的图标：工作区的颜色；全部仓库、未加入工作区是灰的。 */
-function WsIcon(props: { hue?: number }) {
-  return (
-    <span class={`rtb-wsi ${props.hue !== undefined ? `whue${props.hue}` : ""}`}>
-      <Icon name="layers" />
-    </span>
-  );
+  return isPlain(props.tab.path) ? <Icon name="folder" class="rtb-dir" /> : null;
 }
 
 export function RepoTabs(props: { at: Route }) {
@@ -438,7 +425,7 @@ export function RepoTabs(props: { at: Route }) {
       [
         ...row.choices.map((one) => ({
           text: one.name,
-          lead: <WsIcon hue={one.hue} />,
+          icon: "layers",
           on: one.pick === row.pick,
           trail: String(one.count),
           run: () => pickGroup(page, one.pick),
@@ -503,7 +490,7 @@ export function RepoTabs(props: { at: Route }) {
   return (
     <div class="rtb">
       <button class="rtb-ws" title={t("切换工作区")} onClick={wsMenu}>
-        <WsIcon hue={choice?.hue} />
+        <Icon name="layers" />
         <span class="nm">{choice?.name ?? t("未加入工作区")}</span>
         <Icon name="down" class="cv" />
       </button>

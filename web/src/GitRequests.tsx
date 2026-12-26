@@ -320,17 +320,17 @@ function CardBody(props: { card: Card; repo: string }) {
       <div class="px-mf">
         {request ? (
           <>
-            <button class="btn bsm" onClick={() => (close(), go(requestUrl(repo, request.id)))}>
+            <button class="btn sm" onClick={() => (close(), go(requestUrl(repo, request.id)))}>
               {t("查看详情")}
             </button>
-            <button class="btn bsm" onClick={() => (close(), void compareRequest(repo, request))}>
+            <button class="btn sm" onClick={() => (close(), void compareRequest(repo, request))}>
               {t("查看改动")}
             </button>
           </>
         ) : (
           here?.local &&
           here.local !== mainOf && (
-            <button class="btn bsm pri" onClick={() => (close(), void createRequest(here.local))}>
+            <button class="btn sm pri" onClick={() => (close(), void createRequest(here.local))}>
               {tf("创建{request}…", { request: home?.request ?? "" })}
             </button>
           )
@@ -530,12 +530,12 @@ function Detail(props: { repo: string; line: RequestLine }) {
         </div>
         <div class="px-dbt">
           {switchable(line) && (
-            <button class="btn bsm" onClick={() => switchTo(line)}>
+            <button class="btn sm" onClick={() => switchTo(line)}>
               {t("切换到此分支")}
             </button>
           )}
           {line.url && (
-            <button class="btn bsm" onClick={() => openUrl(line.url)}>
+            <button class="btn sm" onClick={() => openUrl(line.url)}>
               <Icon name="ext" />
               {t("在网页上查看")}
             </button>
@@ -580,13 +580,13 @@ function Detail(props: { repo: string; line: RequestLine }) {
             <div class="px-none">
               {files.error ?? t("正在读取…")}
               {files.missing ? (
-                <button class="btn bsm" disabled={!!busy.value} onClick={() => void fetchRequest(line).then((ok) => ok && again())}>
+                <button class="btn sm" disabled={!!busy.value} onClick={() => void fetchRequest(line).then((ok) => ok && again())}>
                   {busy.value?.label === t("获取") && <i class="spin sm" />}
                   {t("获取")}
                 </button>
               ) : (
                 files.error && (
-                  <button class="btn bsm" onClick={again}>
+                  <button class="btn sm" onClick={again}>
                     {t("重试")}
                   </button>
                 )
@@ -844,7 +844,7 @@ export function RequestsPane(props: { repo: string; request?: string }) {
                       {t("正在读取…")}
                     </>
                   ) : (
-                    <button class="btn bsm" onClick={() => moreOf(tab)}>
+                    <button class="btn sm" onClick={() => moreOf(tab)}>
                       {t("加载更多")}
                     </button>
                   )}
@@ -1123,7 +1123,7 @@ function CreateDialog(props: { repo: string; remote: string; source: string; onC
           {!exists && (
             <button
               type="button"
-              class="btn bgh px-left"
+              class="btn ghost px-left"
               disabled={making || reading || !draft || draft.fresh}
               title={draft?.fresh ? t("分支尚未推送") : undefined}
               onClick={() => {

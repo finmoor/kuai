@@ -30,7 +30,7 @@ export interface Exit {
   reason?: string | null;
 }
 
-/** 终端的颜色（同电脑版 `terminal/colors.rs`）：底色、字色、光标用界面主题的，选区是主色 40%，16 个基本色由核心给。 */
+/** 终端的颜色（同电脑版 `terminal/colors.rs`）：底色、字色、光标用界面主题的，选区是 --new 的 30%，16 个基本色由核心给。 */
 function palette(): ITheme {
   const css = getComputedStyle(document.documentElement);
   const pick = (name: string) => css.getPropertyValue(name).trim();
@@ -43,11 +43,11 @@ function palette(): ITheme {
     colors[`bright${name[0].toUpperCase()}${name.slice(1)}`] = base[index + 8];
   });
   return {
-    background: pick("--main"),
+    background: pick("--bg"),
     foreground: pick("--fg"),
     cursor: pick("--fg"),
-    cursorAccent: pick("--main"),
-    selectionBackground: light ? "rgba(47,91,216,.4)" : "rgba(59,108,240,.4)",
+    cursorAccent: pick("--bg"),
+    selectionBackground: `${pick("--new")}4d`,
     ...colors,
   };
 }
@@ -894,7 +894,7 @@ function Pinned(props: { terminal: Terminal; fixed: { top: number; len: number }
   const width = props.width / terminal.cols;
   const css = getComputedStyle(document.documentElement);
   const fg = css.getPropertyValue("--fg").trim();
-  const bg = css.getPropertyValue("--main").trim();
+  const bg = css.getPropertyValue("--bg").trim();
   const rows = [];
   for (let row = 0; row < props.fixed.len; row++) {
     const line = buffer.getLine(buffer.baseY + props.fixed.top + row);
@@ -1163,10 +1163,10 @@ function SleepBanner(props: { id: string }) {
           <Icon name="triangleAlert" class="warn" />
           <span class="sbt">{t("恢复失败")}</span>
           <span class="sbd">{tf("· {why}", { why: first(slept.failed) })}</span>
-          <button class="btn bgh bsm" onClick={() => setOpen(!open)}>
+          <button class="btn ghost sm" onClick={() => setOpen(!open)}>
             {open ? t("收起") : t("查看输出")}
           </button>
-          <button class="btn pri bsm" onClick={wake}>
+          <button class="btn pri sm" onClick={wake}>
             {t("重试")}
           </button>
         </div>
@@ -1186,7 +1186,7 @@ function SleepBanner(props: { id: string }) {
       <Icon name="moon" />
       <span class="sbt">{t("已休眠")}</span>
       <span class="sbd">{slept.at ? detail : ""}</span>
-      <button class="btn pri bsm" title={t("恢复会话")} onClick={wake}>
+      <button class="btn pri sm" title={t("恢复会话")} onClick={wake}>
         {t("继续")}
       </button>
     </div>

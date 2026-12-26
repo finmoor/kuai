@@ -5,11 +5,11 @@
 
 import { effect, signal } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { Chip, fullWhen, resumeBy, resuming, shortWhen } from "./Archive";
+import { fullWhen, resumeBy, resuming, shortWhen } from "./Archive";
 import { ChatPane } from "./Chat";
 import { Disconnected, type Stream } from "./conn";
 import { TalkSearch } from "./core/fr_web";
-import { Back, groupName } from "./Head";
+import { Back, GroupIcon, groupName } from "./Head";
 import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
 import { RunnerTag, type RunnerMark } from "./Runner";
@@ -317,7 +317,7 @@ export function SearchPage(props: { q: string; p: string }) {
           <Icon name="alert" />
           <div class="nt2">{line}</div>
           {nth === 0 && (
-            <button class="btn bsm" onClick={retry}>
+            <button class="btn sm" onClick={retry}>
               {t("重试")}
             </button>
           )}
@@ -366,7 +366,7 @@ function CardView(props: { card: Card; hits: Hit[]; on: Hit | null; onOpen: (ite
           </span>
         )}
         <span class="tks-place" title={card.kind === "scratch" ? undefined : card.dir}>
-          <Chip group={{ kind: card.kind, name: card.place }} />
+          <GroupIcon kind={card.kind} />
           <span>{groupName({ kind: card.kind, name: card.place })}</span>
         </span>
         <span class="arc-gc" title={fullWhen(card.updated)}>
@@ -449,7 +449,7 @@ export function OutsidePage(props: { talk: string; find?: string; item?: string 
           {detail}
         </span>
         <button
-          class="btn bsm pri"
+          class="btn sm pri"
           disabled={!start || resuming.value}
           title={start ? t("在原目录新建会话并继续对话") : t("此对话无法继续")}
           onClick={() => void resumeBy((keys, cols, rows) => core()!.continue_outside(JSON.stringify(now.talk), keys, cols, rows))}

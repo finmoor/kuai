@@ -1,20 +1,20 @@
 /* Git、文件两页的详情面板（同电脑版 details.rs、会话页第五版 .card）：宽 280，浮在内容右上角 */
 .ghd, .fhd { position: relative; }
-.rdet { position: absolute; top: calc(100% + 2px); right: 12px; z-index: 15; width: 280px; max-height: 70vh; font-weight: 400; overflow-y: auto; border: 1px solid var(--line); border-radius: 16px; background: var(--card); box-shadow: 0 10px 30px rgba(0, 0, 0, .14); font-size: calc(13.5px * var(--k)); }
+.rdet { position: absolute; top: calc(100% + 2px); right: 12px; z-index: 15; width: 280px; max-height: 70vh; font-weight: 400; overflow-y: auto; border-radius: 14px; background: var(--pop); box-shadow: var(--float); font-size: var(--t); }
 /* Git 页：挂在内容区（操作横幅下面），上 2、最高到内容区底（同电脑版 details.rs） */
-.rdet.inside { top: 2px; max-height: calc(100% - 4px); box-shadow: 0 10px 15px -3px rgba(0,0,0,.1), 0 4px 6px -4px rgba(0,0,0,.1); }
+.rdet.inside { top: 2px; max-height: calc(100% - 4px); box-shadow: var(--float); }
 .rdet .sec { padding: 6px; display: flex; flex-direction: column; }
 .rdet .sec + .sec { border-top: 1px solid var(--line); }
 .rdet .cr { display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 10px; border-radius: 9px; text-align: left; color: var(--fg); min-width: 0; }
 .rdet .cr > svg { width: 16px; height: 16px; flex: none; color: var(--mute); }
-.rdet .cr > svg.cl { color: var(--claude); }
-.rdet .cr.act:hover { background: var(--hover); }
+.rdet .cr > svg.cl { color: var(--mute); }
+.rdet .cr.act:hover { background: var(--hov); }
 .rdet .cr.head { height: 30px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .rdet .cr.rdet-new { color: var(--mute); }
 .rdet .place { flex: none; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rdet .path { flex: 1; min-width: 0; font: calc(12px * var(--k)) var(--mono); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rdet .path { flex: 1; min-width: 0; font: var(--s) var(--mono); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rdet .cp { flex: none; border: 0; background: none; width: 26px; height: 26px; margin-right: -6px; border-radius: 7px; display: grid; place-items: center; color: var(--mute); }
-.rdet .cp:hover { background: var(--hover); color: var(--fg); }
+.rdet .cp:hover { background: var(--hov); color: var(--fg); }
 .rdet .cp svg { width: 14px; height: 14px; }
 .rdet .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rdet .end { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
@@ -22,18 +22,15 @@
 .rdet .cr.by { height: 28px; }
 .rdet .cr.by .end { flex: 0 1 auto; min-width: 0; }
 .rdet .cr.by .byw { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rdet .cr.by code { flex: none; font: calc(12px * var(--k)) var(--mono); color: var(--dim); }
+.rdet .cr.by code { flex: none; font: var(--s) var(--mono); color: var(--dim); }
 .rdet .cv { width: 12px !important; height: 12px !important; }
-.rdet .hm { width: 7px; height: 7px; border-radius: 2px; flex: none; }
-.rdet .hm.whue0 { background: #4f8ff7; } .rdet .hm.whue1 { background: #c26ad8; } .rdet .hm.whue2 { background: #22b8cf; }
-.rdet .hm.whue3 { background: #3fb950; } .rdet .hm.whue4 { background: #e8833a; } .rdet .hm.whue5 { background: #e05d8a; }
-.rdet .st { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: calc(12px * var(--k)); color: var(--mute); }
+.rdet .st { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: var(--s); color: var(--mute); }
 /* 会话页的（同电脑版 term_overview/details.rs）：宽时排在会话右边（上 2、右 12），窄时浮在上面 */
 .rdet.sdet { position: static; z-index: auto; flex: none; align-self: flex-start; margin: 2px 12px 0 0; max-height: calc(100% - 14px); box-shadow: none; }
-.rdet.sdet.float { position: absolute; z-index: 15; top: 2px; right: 12px; margin: 0; box-shadow: 0 10px 30px rgba(0, 0, 0, .14); }
-.rdet .cr.on { background: var(--sel); cursor: default; }
+.rdet.sdet.float { position: absolute; z-index: 15; top: 2px; right: 12px; margin: 0; box-shadow: var(--float); }
+.rdet .cr.on { background: var(--cur); cursor: default; }
 .rdet .cr .mono { font: calc(13px * var(--k)) var(--mono); }
 .rdet .cr .nm.half { color: color-mix(in srgb, var(--fg) 50%, transparent); } .rdet .cr .nm.mute { color: var(--mute); } .rdet .cr .nm.b { font-weight: 600; }
 .rdet .end .lines { display: inline-flex; gap: 6px; font-family: var(--mono); }
-.rdet .end .add { color: var(--ok); } .rdet .end .del { color: var(--del); } .rdet .end .nil { color: var(--dim); }
+.rdet .end .add { color: var(--ga); } .rdet .end .del { color: var(--gd); } .rdet .end .nil { color: var(--dim); }
 @media (max-width: 760px) { .rdet { left: 12px; width: auto; } }

@@ -7,7 +7,7 @@ import type { CommandView, ModelView, ModeView } from "./chat-types";
 import { ModeChip, modelHit, ModeKept, SEARCH_FROM, Trigger } from "./chatPick";
 import { effort_name } from "./core/fr_web";
 import { DirBrowser } from "./DirBrowser";
-import { Avatar } from "./Head";
+import { GroupIcon } from "./Head";
 import { recognizeDir, statusOf } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf, tk } from "./i18n";
@@ -530,7 +530,7 @@ export function NewPage(props: { dir?: string }) {
         {/* 卡片下面：在哪个仓库或目录（同电脑版 `render_where`）：仓库写分支，目录写完整路径，都不选是临时会话 */}
         <div class="ns-where">
           <button class="ns-repo" title={t("仓库或目录")} onClick={() => setDialog("repo")}>
-            {dir ? <Avatar name={repo?.name ?? baseName(dir)} kind="repo" /> : <i class="ns-tchip" />}
+            <GroupIcon kind={repo ? "repo" : dir ? "dir" : "scratch"} />
             {repo ? repo.name : dir ? baseName(dir) : t("临时会话")}
             <Icon name="down" class="cv" />
           </button>
@@ -830,7 +830,7 @@ function Pick3(props: {
 }
 
 interface ReposPage {
-  filters: { key: string; name: string; count: number; hue: number | null }[];
+  filters: { key: string; name: string; count: number }[];
   rows: { path: string; name: string; workspaces: { id: string; name: string }[] }[];
 }
 
@@ -891,8 +891,6 @@ function RepoPick(props: { dir: string; onPick: (dir: string) => void; onOther: 
                   localStorage.setItem(WS_KEY, one.key);
                 }}
               >
-                {one.hue != null && <i class={`whm whue${one.hue}`} />}
-                {one.key === "-" && <i class="whm ns-unb" />}
                 {one.name}
                 <small>{one.count}</small>
               </button>

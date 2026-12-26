@@ -2,7 +2,7 @@
 .ns-env { flex: 0 1 auto; }
 .ns-env > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ns-env .pmark { width: 13px; height: 13px; }
-.ns-env.bad, .ns-env.bad:hover { color: var(--del); }
+.ns-env.bad, .ns-env.bad:hover { color: var(--bad); }
 /* 选项的列表要伸出弹层；格子多、窗口矮时在里面滚 */
 .pop.ns-place.ns-envp { overflow: visible; }
 .ns-envp .plist { max-height: var(--room, none); }
@@ -10,7 +10,7 @@
 .ns-envp .prow > svg:first-child, .ns-envp .prow > .pmark { color: var(--mute); }
 .ns-envf { gap: 8px; }
 .ns-envf .ns-pnote { margin-top: 0; }
-.ns-envf .ns-pnote.bad { color: var(--del); }
+.ns-envf .ns-pnote.bad { color: var(--bad); }
 .ns-pnote.ns-envw { margin: 4px 10px 8px 31px; }
 .ns-envf .pfm .field, .ns-envf .pfm .btn.pickb { height: 28px; }
 .ns-lack { display: flex; align-items: center; gap: 8px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
@@ -21,16 +21,16 @@
 .ns-p3 .prow .rnr-i { margin-left: auto; }
 .ns-p3 .prow .rnr-i + .ns-tag, .ns-p3 .prow .rnr-i + .pck { margin-left: 2px; }
 /* 标题栏的小牌：窄的时候只留图标 */
-.rnr-t { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 22px; max-width: 200px; padding: 0 8px; border: 1px solid var(--line2); border-radius: 6px; font-size: calc(12px * var(--k)); color: var(--mute); }
+.rnr-t { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 22px; max-width: 200px; padding: 0 8px; border-radius: 6px; font-size: var(--s); color: var(--mute); background: var(--hov); }
 .rnr-t svg, .rnr-t .pmark { flex: none; width: 13px; height: 13px; }
 .rnr-t > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 1000px) { .rnr-t { padding: 0 5px; } .rnr-t > span { display: none; } }
 /* 预设的编辑框、列表 */
 .penv .psel > svg:first-child, .penv .psel .pmark { flex: none; width: 14px; height: 14px; }
-.pf.penv > small.bad { color: var(--del); }
+.pf.penv > small.bad { color: var(--bad); }
 .penv .ns-lack .ted-w { font-size: calc(13px * var(--k)); }
 .penv .pfm.stack .pfm-r, .penv + .pfm.stack .pfm-r { gap: 4px; }
-.penv .pfm.stack .pfm-l, .penv + .pfm.stack .pfm-l { font-size: calc(14px * var(--k)); color: var(--fg); }
+.penv .pfm.stack .pfm-l, .penv + .pfm.stack .pfm-l { font-size: var(--t); color: var(--fg); }
 .pnm .l2.pl2 { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .pl2 svg, .pl2 .pmark { flex: none; width: 12px; height: 12px; }
 .pl2 > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

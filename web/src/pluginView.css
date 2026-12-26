@@ -17,12 +17,11 @@
 /* ---------- 页头、左栏 ---------- */
 .pv-pi { display: inline-flex; color: var(--mute); }
 .pv-pi .pmark, .pv-pi svg { width: 16px; height: 16px; }
-.pv-hd .btn .spin, .pv-row .btn .spin, .pv-send .btn .spin, .pv-table .btn .spin { width: 12px; height: 12px; }
 .pv-side { padding: 8px 8px 12px; }
 .pv-side .gh2 { margin-top: 6px; }
 .pv-side > .pv-node:first-child > .gh2 { margin-top: 0; }
 .pv-side .tr { gap: 0; padding: 0; }
-.pv-side .tr.on { background: var(--sel); }
+.pv-side .tr.on { background: var(--cur); }
 .pv-side .tfold { flex: none; width: 18px; height: 30px; margin-left: -4px; display: grid; place-items: center; }
 .pv-side .tfold.none { pointer-events: none; }
 .pv-side .tfold svg { width: 12px; height: 12px; color: var(--dim); }
@@ -31,7 +30,7 @@
 .pv-side .pv-it .n { padding-right: 0; }
 .pv-side .sd { margin: 0 1.5px 0 3.5px; }
 .pv-side .sd.ing { margin: 0 0 0 2px; }
-.sd.warn { background: var(--warn); }
+.sd.warn { background: var(--wait); }
 
 /* ---------- 内容 ---------- */
 .pv-page { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
@@ -40,40 +39,40 @@
 .pv-stale { pointer-events: none; }
 .pv-stale > * { opacity: .5; transition: opacity .15s .25s; }
 .pv-doc { max-width: 900px; padding: 6px 20px 28px; display: flex; flex-direction: column; gap: 14px; }
-.pv-doc .md.sm { font-size: calc(14px * var(--k)); }
-.pv-plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: calc(13.5px * var(--k)); }
-.pv-none { padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; font-size: calc(13px * var(--k)); color: var(--mute); }
+.pv-doc .md.sm { font-size: var(--t); }
+.pv-plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--t); }
+.pv-none { padding: 10px 14px; border-radius: 10px; font-size: calc(13px * var(--k)); color: var(--mute); background: var(--hov); }
 
-.pv-group > button { display: inline-flex; align-items: center; gap: 6px; height: 28px; margin-left: -4px; padding: 0 8px 0 4px; border-radius: 7px; font-size: calc(13.5px * var(--k)); font-weight: 600; color: var(--fg); }
-.pv-group > button:hover { background: var(--hover); }
+.pv-group > button { display: inline-flex; align-items: center; gap: 6px; height: 28px; margin-left: -4px; padding: 0 8px 0 4px; border-radius: 7px; font-size: var(--t); font-weight: 600; color: var(--fg); }
+.pv-group > button:hover { background: var(--hov); }
 .pv-group > button svg { width: 13px; height: 13px; color: var(--mute); }
 .pv-group > div { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
 
 /* 进度：页面里的，右下角卡片里的 */
-.pgoing { font-size: calc(13.5px * var(--k)); }
+.pgoing { font-size: var(--t); }
 .pgoing-t { display: flex; align-items: center; gap: 8px; min-height: 20px; }
 .pgoing-t span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pgoing-t .n { flex: none; margin-left: auto; font-style: normal; font-size: calc(12.5px * var(--k)); color: var(--mute); }
-.pgoing-b { height: 5px; margin-top: 5px; border-radius: 3px; background: var(--track); overflow: hidden; }
-.pgoing-b i { display: block; height: 100%; border-radius: 3px; background: var(--acc); transition: width .2s; }
+.pgoing-b { height: 5px; margin-top: 5px; border-radius: 3px; background: var(--hov); overflow: hidden; }
+.pgoing-b i { display: block; height: 100%; border-radius: 3px; background: var(--mute); transition: width .2s; }
 .pworks { position: fixed; right: 16px; bottom: calc(16px + var(--dock, 0px)); z-index: 29; display: flex; flex-direction: column; gap: 8px; width: min(312px, calc(100vw - 32px)); }
 /* 有提示时让到它上面 */
 body:has(.toast) .pworks { bottom: calc(104px + var(--dock, 0px)); }
-.pwork { padding: 12px 14px; border: 1px solid var(--line2); border-radius: 10px; background: var(--pop); box-shadow: var(--shadow); }
+.pwork { padding: 12px 14px; border-radius: 10px; background: var(--pop); box-shadow: var(--float); }
 .pwork header { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.pwork header b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(13.5px * var(--k)); font-weight: 600; }
-.pwork header small { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12px * var(--k)); color: var(--mute); }
+.pwork header b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t); font-weight: 600; }
+.pwork header small { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); color: var(--mute); }
 .pwork .pgoing { font-size: calc(13px * var(--k)); }
 
-.pv-pairs { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 24px; font-size: calc(13.5px * var(--k)); }
+.pv-pairs { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 24px; font-size: var(--t); }
 .pv-pairs div { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 26px; }
 .pv-pairs span { flex: none; min-width: 72px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mute); }
 .pv-pairs b { min-width: 0; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.pv-list, .pv-table, .pv-form, .pv-diff { border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; }
-.pv-li { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 14px; font-size: calc(13.5px * var(--k)); text-align: left; color: var(--fg); text-decoration: none; border-top: 1px solid var(--line); }
+.pv-list, .pv-table, .pv-form, .pv-diff { border-radius: 12px; background: var(--code); overflow: hidden; }
+.pv-li { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 14px; font-size: var(--t); text-align: left; color: var(--fg); text-decoration: none; border-top: 1px solid var(--line); }
 .pv-li:first-child { border-top: 0; }
-button.pv-li:hover, a.pv-li:hover { background: var(--hover); }
+button.pv-li:hover, a.pv-li:hover { background: var(--hov); }
 .pv-li > svg { flex: none; width: 15px; height: 15px; color: var(--mute); }
 .pv-li > svg.go { width: 13px; height: 13px; color: var(--dim); }
 .pv-li > .sd { margin: 0 4px; }
@@ -82,8 +81,8 @@ button.pv-li:hover, a.pv-li:hover { background: var(--hover); }
 .pv-li .dt { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 
 .pv-table { overflow-x: auto; }
-.pv-table table { width: 100%; border-collapse: collapse; font-size: calc(13.5px * var(--k)); }
-.pv-table th { height: 32px; padding: 0 14px; text-align: left; font-weight: 400; font-size: calc(12px * var(--k)); color: var(--mute); background: var(--side); white-space: nowrap; }
+.pv-table table { width: 100%; border-collapse: collapse; font-size: var(--t); }
+.pv-table th { height: 32px; padding: 0 14px; text-align: left; font-weight: 400; font-size: var(--s); color: var(--mute); background: var(--bg); white-space: nowrap; }
 .pv-table td { height: 40px; padding: 0 14px; border-top: 1px solid var(--line); white-space: nowrap; }
 .pv-table .right { text-align: right; }
 .pv-table .center { text-align: center; }
@@ -100,7 +99,7 @@ button.pv-li:hover, a.pv-li:hover { background: var(--hover); }
 .pv-form .pfm { max-width: 560px; }
 .pv-form .btn.pickb { min-width: 160px; justify-content: space-between; }
 .pv-send { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
-.pv-bad { min-width: 0; font-size: calc(13px * var(--k)); color: var(--del); }
+.pv-bad { min-width: 0; font-size: calc(13px * var(--k)); color: var(--bad); }
 /* 只有一格的：按钮接在右边 */
 .pv-form.one { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
 .pv-form.one .pfm { flex: 0 1 560px; min-width: 200px; }
@@ -108,7 +107,7 @@ button.pv-li:hover, a.pv-li:hover { background: var(--hover); }
 .pv-form.one .pfm-l { width: auto; margin-right: 6px; }
 
 .pv-code { position: relative; }
-.pv-code pre { margin: 0; padding: 11px 44px 11px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); overflow-x: auto; font: calc(12.5px * var(--k))/1.6 var(--mono); }
+.pv-code pre { margin: 0; padding: 11px 44px 11px 14px; border-radius: 10px; background: var(--code); overflow-x: auto; font: calc(12.5px * var(--k))/1.6 var(--mono); }
 .pv-code code { font: inherit; }
 .pv-code .ib { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; }
 .pv-code .ib svg { width: 14px; height: 14px; }
@@ -116,18 +115,18 @@ button.pv-li:hover, a.pv-li:hover { background: var(--hover); }
 .pv-diff header { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; font: calc(12.5px * var(--k)) var(--mono); }
 .pv-diff header svg { flex: none; width: 14px; height: 14px; color: var(--mute); }
 .pv-diff header span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pv-diff header em { flex: none; font-style: normal; font-size: calc(12px * var(--k)); }
-.pv-diff .plus { color: var(--ok); }
-.pv-diff .minus { color: var(--del); }
-.pv-diff .dbox { margin: 0; border: 0; border-radius: 0; max-height: none; background: var(--main); }
+.pv-diff header em { flex: none; font-style: normal; font-size: var(--s); }
+.pv-diff .plus { color: var(--ga); }
+.pv-diff .minus { color: var(--gd); }
+.pv-diff .dbox { margin: 0; border: 0; border-radius: 0; max-height: none; background: var(--bg); }
 
 .pv-img { margin: 0; }
 .pv-img button { display: block; max-width: 420px; padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; cursor: zoom-in; }
 .pv-img img { display: block; max-width: 100%; height: auto; }
-.pv-img figcaption { margin-top: 6px; font-size: calc(12px * var(--k)); color: var(--mute); }
+.pv-img figcaption { margin-top: 6px; font-size: var(--s); color: var(--mute); }
 
 /* ---------- 网页 ---------- */
-.pv-web { flex: 1; min-height: 0; position: relative; display: grid; margin: 2px 12px 12px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.pv-web { flex: 1; min-height: 0; position: relative; display: grid; margin: 2px 12px 12px; border-radius: 12px; overflow: hidden; background: var(--hov); }
 /* 没写深浅的网页，浏览器自己铺白底；写了深色的跟着深色，不能垫白 */
 .pv-web iframe { width: 100%; height: 100%; border: 0; background: Canvas; }
 .pv-web iframe.wait { visibility: hidden; }
@@ -137,14 +136,14 @@ button.pv-li:hover, a.pv-li:hover { background: var(--hover); }
 .pv-wait { display: inline-flex; align-items: center; gap: 9px; color: var(--mute); opacity: 0; animation: pv-in 0s .3s forwards; }
 @keyframes pv-in { to { opacity: 1; } }
 .snohost .pv-why { max-width: 640px; font: calc(12.5px * var(--k))/1.6 var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
-.pv-strip { flex: none; display: flex; align-items: center; gap: 10px; height: 44px; margin: 0 12px 12px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); font-size: calc(13px * var(--k)); }
+.pv-strip { flex: none; display: flex; align-items: center; gap: 10px; height: 44px; margin: 0 12px 12px; padding: 0 14px; border-radius: 12px; background: var(--code); font-size: calc(13px * var(--k)); }
 .pv-strip b { font-weight: 500; }
 .pv-strip span { color: var(--mute); }
-.pv-ended { position: absolute; right: 12px; bottom: 10px; z-index: 7; padding: 4px 10px; border-radius: 7px; background: var(--card); border: 1px solid var(--line); font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.pv-ended { position: absolute; right: 12px; bottom: 10px; z-index: 7; padding: 4px 10px; border-radius: 7px; background: var(--code); font-size: calc(12.5px * var(--k)); color: var(--mute); }
 
 /* ---------- 会话详情里的面板：280 宽 ---------- */
 .pv-panel .cr.head { cursor: pointer; }
-.pv-panel .cr.head:hover { background: var(--hover); }
+.pv-panel .cr.head:hover { background: var(--hov); }
 .pv-panel .cr.head .cv { width: 12px; height: 12px; }
 .pv-body .pv-msg { padding: 0; }
 .pv-msg { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 10px 4px; font-size: calc(13px * var(--k)); color: var(--mute); }
@@ -163,8 +162,8 @@ button.pv-li:hover, a.pv-li:hover { background: var(--hover); }
 .pv-body .pv-pairs { grid-template-columns: minmax(0, 1fr); gap: 0; }
 .pv-body .pv-form { padding: 10px 12px; }
 .pv-body .pv-form .pfm { max-width: none; }
-.pv-body .pv-code pre { padding: 8px 34px 8px 10px; font-size: calc(12px * var(--k)); }
-.pv-webbox { display: flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.pv-body .pv-code pre { padding: 8px 34px 8px 10px; font-size: var(--s); }
+.pv-webbox { display: flex; border-radius: 10px; overflow: hidden; background: var(--hov); }
 .pv-webbox .pv-web { margin: 0; border: 0; border-radius: 0; }
 
 /* ---------- 窄屏 ---------- */
