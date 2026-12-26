@@ -44,6 +44,9 @@ pub struct Tree {
     ended: Condvar,
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
+    /// 见 [`Tree::spawn_tied`]
+    #[cfg(windows)]
+    tied: bool,
 }
 
 struct Proc {
@@ -64,6 +67,18 @@ impl Tree {
     /// 启动 `cmd`：Unix 上让它自己一个进程组；Windows 上马上放进一个新建的作业，放不进（极少见）
     /// 就只按父子关系杀。
     pub fn spawn(cmd: &mut Command) -> io::Result<(Arc<Tree>, Pipes)> {
+        Self::start(cmd, false)
+    }
+
+    /// 同 [`Self::spawn`]；我们自己没了（崩溃、被结束），最外层还没结束的，Windows 上由系统连同它起的
+    /// 一起结束。Unix 上没有这样的办法，要自己记下进程号，下次启动时结束。
+    pub fn spawn_tied(cmd: &mut Command) -> io::Result<(Arc<Tree>, Pipes)> {
+        Self::start(cmd, true)
+    }
+
+    fn start(cmd: &mut Command, tied: bool) -> io::Result<(Arc<Tree>, Pipes)> {
+        #[cfg(not(windows))]
+        let _ = tied;
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -76,6 +91,10 @@ impl Tree {
         let mut child = crate::exe::launch(cmd)?;
         #[cfg(windows)]
         let job = job.filter(|job| job::assign(job, &child));
+        #[cfg(windows)]
+        if let Some(job) = job.as_ref().filter(|_| tied) {
+            job::tie(job, true);
+        }
         let pipes = Pipes {
             stdin: child.stdin.take(),
             stdout: child.stdout.take(),
@@ -89,6 +108,8 @@ impl Tree {
             ended: Condvar::new(),
             #[cfg(windows)]
             job,
+            #[cfg(windows)]
+            tied,
         };
         Ok((Arc::new(tree), pipes))
     }
@@ -105,6 +126,11 @@ impl Tree {
                 let mut proc = self.proc();
                 if let Some(status) = proc.child.try_wait()? {
                     proc.reaped = true;
+                    // 还在的是有意留在后台的，不跟着我们结束
+                    #[cfg(windows)]
+                    if let Some(job) = self.job.as_ref().filter(|_| self.tied) {
+                        job::tie(job, false);
+                    }
                     self.ended.notify_all();
                     return Ok(status);
                 }
@@ -358,6 +384,48 @@ mod job {
         fn CreateJobObjectW(attributes: *const core::ffi::c_void, name: *const u16) -> RawHandle;
         fn AssignProcessToJobObject(job: RawHandle, process: RawHandle) -> i32;
         fn TerminateJobObject(job: RawHandle, code: u32) -> i32;
+        fn SetInformationJobObject(
+            job: RawHandle,
+            class: i32,
+            info: *const core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    /// `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`。
+    #[repr(C)]
+    #[derive(Default)]
+    struct Limits {
+        process_time: i64,
+        job_time: i64,
+        flags: u32,
+        min_set: usize,
+        max_set: usize,
+        processes: u32,
+        affinity: usize,
+        priority: u32,
+        scheduling: u32,
+        io: [u64; 6],
+        memory: [usize; 4],
+    }
+
+    /// 作业的句柄都关掉时（我们退出了也算），要不要结束里面还在的进程。
+    pub fn tie(job: &OwnedHandle, on: bool) {
+        const EXTENDED: i32 = 9;
+        const KILL_ON_CLOSE: u32 = 0x2000;
+        let limits = Limits {
+            flags: if on { KILL_ON_CLOSE } else { 0 },
+            ..Limits::default()
+        };
+        // SAFETY: 句柄开着；结构和大小照系统的定义，只在这次调用里读
+        unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                EXTENDED,
+                (&raw const limits).cast(),
+                size_of::<Limits>() as u32,
+            );
+        }
     }
 
     /// 新建一个什么限制也不设的作业。不许里面的进程离开：Git 带的 sh、ssh 这类 MSYS2 程序看到
@@ -624,6 +692,33 @@ mod tests {
         let (out, finished) = running.collect().unwrap();
         assert_eq!(finished.code, Some(0));
         assert!(String::from_utf8_lossy(&out).starts_with("git version"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 绑在一起的_我们没了跟着结束_自己做完的后台不动() {
+        let start = |line: &str| {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/d", "/c", line]).stdin(Stdio::null());
+            cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+            let (tree, pipes) = Tree::spawn_tied(&mut cmd).unwrap();
+            (tree, pipes.stdout.unwrap())
+        };
+        // 句柄关掉和进程退出是一回事
+        let (tree, mut out) = start("ping -n 60 127.0.0.1");
+        let since = Instant::now();
+        out.read_exact(&mut [0u8; 1]).unwrap();
+        drop(tree);
+        out.read_to_end(&mut Vec::new()).unwrap();
+        assert!(since.elapsed() < Duration::from_secs(20));
+        // 最外层自己退了，留在后台的接着跑完
+        let (tree, mut out) = start("start /b ping -n 3 127.0.0.1");
+        assert!(tree.wait().unwrap().success());
+        drop(tree);
+        let mut said = Vec::new();
+        out.read_to_end(&mut said).unwrap();
+        let said = String::from_utf8_lossy(&said).into_owned();
+        assert!(said.matches("127.0.0.1").count() >= 5, "{said}");
     }
 
     #[test]

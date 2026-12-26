@@ -701,6 +701,33 @@ impl Run {
         self.limit = None;
     }
 
+    /// 开了终端、命令还没输完就断了的：回到运行前的步骤都做完、还没开终端的样子。
+    pub fn reopen(&mut self) {
+        let old = std::mem::take(self);
+        *self = Run {
+            id: old.id,
+            task: old.task,
+            at: old.at,
+            started: old.started,
+            trigger: old.trigger,
+            outcome: Outcome::Waiting,
+            worktree: old.worktree,
+            branch: old.branch,
+            base: old.base,
+            trusted: old.trusted,
+            trust_file: old.trust_file,
+            repo: old.repo,
+            command: old.command,
+            cause: old.cause,
+            inside: old.inside,
+            launch: old.launch,
+            stays: old.stays,
+            steps: old.steps,
+            attempt: old.attempt,
+            ..Run::default()
+        };
+    }
+
     /// 没做到的步骤不做了。
     pub fn skip_rest(&mut self) {
         for step in &mut self.steps {
@@ -1268,13 +1295,17 @@ impl TaskFile {
         self.owed.len() != before
     }
 
-    /// 做完了的、运行记录已经没有了的，启动时的任务不再留着。
+    /// 做完了的、运行记录已经没有了的，启动时的任务不再留着。命令还没输完的留着（[`Self::resumable`]）。
     pub fn trim_snaps(&mut self) {
         let runs = &self.runs;
         (self.snaps).retain(|snap| {
-            runs.iter()
-                .any(|run| run.id == snap.run && run.unfinished())
+            (runs.iter()).any(|run| run.id == snap.run && (run.unfinished() || run.pending))
         });
+    }
+
+    /// 命令没输完常驻进程就退出了的运行，记着启动时的任务：接着原来那次开终端，做过的步骤不重做。
+    pub fn resumable(&self, run: &Run) -> bool {
+        run.pending && run.ended.is_none() && self.snap(&run.id).is_some()
     }
 
     pub fn snap(&self, run: &str) -> Option<&Snap> {
@@ -1330,9 +1361,11 @@ impl TaskFile {
         id
     }
 
-    /// 有没有启用的、会按时运行的任务：有就不该因为空闲退出。
+    /// 有没有启用的、会按时运行的任务，步骤还没做完的运行：有就不该因为空闲退出。
     pub fn has_scheduled(&self) -> bool {
-        !self.owed.is_empty() || self.tasks.iter().any(|task| task.enabled && task.timed())
+        !self.owed.is_empty()
+            || self.tasks.iter().any(|task| task.enabled && task.timed())
+            || self.runs.iter().any(Run::unfinished)
     }
 
     /// 运行 `id` 没成：照任务的规则排一次重试。不用重试了的是 false。
@@ -2035,6 +2068,29 @@ mod tests {
         file.trim_snaps();
         assert_eq!(file.runs.len(), RUNS_KEPT + 1);
         assert!(file.snap("r1").is_some());
+        // 任务自己不按时运行，步骤还在做：不空闲退出
+        file.tasks[0].enabled = false;
+        assert!(file.has_scheduled());
+        // 步骤做完、开了终端，命令还没输完就断了：启动时的任务留着，回到还没开终端的样子
+        let mut cut = Run {
+            outcome: Outcome::Started,
+            term: Some("t1".into()),
+            term_at: 7,
+            pending: true,
+            worktree: Some("/w".into()),
+            attempt: 2,
+            ..run.clone()
+        };
+        cut.steps[0].state = StepState::Ok;
+        *file.run_mut("r1").unwrap() = cut.clone();
+        file.trim_snaps();
+        assert!(file.resumable(&cut));
+        cut.reopen();
+        assert_eq!(cut.outcome, Outcome::Waiting);
+        assert!(cut.unfinished() && !cut.pending && cut.term.is_none() && cut.term_at == 0);
+        assert_eq!((cut.worktree.as_deref(), cut.attempt), (Some("/w"), 2));
+        assert_eq!(cut.steps[0].state, StepState::Ok);
+        *file.run_mut("r1").unwrap() = run.clone();
         // 终端结束了、运行后的步骤还没做完：还在运行
         run.outcome = Outcome::Started;
         run.steps[0].state = StepState::Ok;
@@ -2050,6 +2106,7 @@ mod tests {
         *file.run_mut("r1").unwrap() = run.clone();
         file.trim_snaps();
         assert!(file.snaps.is_empty());
+        assert!(!file.has_scheduled());
         for (end, wanted) in [
             (End::Ok, RunState::Ended),
             (End::Failed, RunState::RunFailed),
