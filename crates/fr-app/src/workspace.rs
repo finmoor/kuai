@@ -55,13 +55,13 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 pub(crate) use self::plugin_tabs::{plugin_insert, plugin_open, plugin_place};
+use crate::host_load::{HostLoad, ShowOverview};
 use crate::manager::{ManagerEvent, ManagerView};
 use crate::prompt::{self, Prompts};
 use crate::settings_page::SettingsPage;
@@ -71,9 +71,11 @@ use crate::update::{UpdateEvent, Updater};
 /// 「待查看」提示里会话的名字最多写这么多字
 const NOTE_NAME_MAX: usize = 24;
 /// 标题栏的高度。标签页 28 高，上下各留 5。
-const TITLE_HEIGHT: f32 = 40.;
+const TITLE_HEIGHT: f32 = 44.;
+/// 标题栏两行左边留多少
+const BAR_LEFT: f32 = 10.;
 /// 窗口比这窄时，标题栏上的主机按钮和三个页面只留图标
-const NARROW_WIDTH: f32 = 760.;
+const NARROW_WIDTH: f32 = 980.;
 /// 看过的仓库页最多留这么多个，再多就放掉最久没看的
 const KEEP_REPOS: usize = 8;
 
@@ -361,6 +363,8 @@ pub struct Workspace {
     board: Entity<TermBoard>,
     /// 会话页（标题栏上的「会话」，Ctrl+Shift+A）
     overview: Entity<TermOverview>,
+    /// 各台主机的占用（标题栏、主机菜单）
+    load: Entity<HostLoad>,
     /// 上一次告诉 `board` 的「正显示着哪个终端」
     told_shown: Option<Shown>,
     /// Kuai 不在前台时发的系统通知（终端停下了）
@@ -413,6 +417,7 @@ impl Workspace {
         fr_ui::plugin_work::now_on(window, &host, cx);
         let overview =
             cx.new(|cx| TermOverview::new(app.clone(), board.clone(), host.clone(), window, cx));
+        let load = cx.new(|cx| HostLoad::new(app.clone(), host.clone(), cx));
         let tasks_page =
             cx.new(|cx| TaskPage::new(app.clone(), board.clone(), host.clone(), window, cx));
         let ssh_page = cx.new(|cx| {
@@ -431,6 +436,9 @@ impl Workspace {
         };
         let group = app.read(cx).host_view(&host).group;
         let subscriptions = vec![
+            cx.subscribe_in(&load, window, |this, _, _: &ShowOverview, window, cx| {
+                this.open_host_section(crate::manager::Section::Overview, window, cx)
+            }),
             cx.subscribe_in(&manager, window, |this, _, event, window, cx| match event {
                 ManagerEvent::Open(entry) => this.open(entry.clone(), window, cx),
                 ManagerEvent::Rename(entry) => this.rename_repo(entry.clone(), window, cx),
@@ -549,12 +557,20 @@ impl Workspace {
                 cx.notify()
             }),
             cx.observe(&overview, |_, _, cx| cx.notify()),
+            // Git、文件页空着时的引导是它画的（`render_first_repo`）
+            cx.observe(&manager, |_, _, cx| cx.notify()),
             cx.observe(&tasks_page, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &overview,
                 window,
                 |this, _, event: &Go, window, cx| match event {
                     Go::Repo(entry) => this.open_repo_git(entry, window, cx),
+                    Go::Change(entry, path) => {
+                        this.open_repo_git(entry, window, cx);
+                        if let Some(view) = this.active_repo().map(|tab| tab.view.clone()) {
+                            view.update(cx, |view, cx| view.show_change_of(path, window, cx));
+                        }
+                    }
                     Go::File {
                         entry,
                         path,
@@ -601,7 +617,6 @@ impl Workspace {
                             .update(cx, |overview, cx| overview.compose(None, window, cx));
                     }
                     Go::Provider { program } => this.swap_provider(program, window, cx),
-                    Go::Host(host) => this.glance_host(host.clone(), window, cx),
                 },
             ),
             cx.subscribe_in(&board, window, |this, _, event: &Waiting, window, cx| {
@@ -873,6 +888,7 @@ impl Workspace {
             showing_settings: false,
             board,
             overview,
+            load,
             told_shown: None,
             toasts,
             toast_jobs,
@@ -2184,6 +2200,12 @@ impl Workspace {
             RepoEvent::Open(entry) => this.open_in_side(entry.clone(), window, cx),
             RepoEvent::Rename(entry) => this.rename_repo(entry.clone(), window, cx),
             RepoEvent::Sessions(entry) => this.show_terminals_of(entry, window, cx),
+            RepoEvent::NewSession(entry) => {
+                this.show_terms(window, cx);
+                let entry = entry.clone();
+                this.overview
+                    .update(cx, |overview, cx| overview.compose(Some(entry), window, cx));
+            }
             RepoEvent::Window(entry) => {
                 let files = this.side(cx) == Some(bar::Side::Files);
                 let host = this.host.clone();
@@ -3735,64 +3757,6 @@ impl Workspace {
     }
 }
 
-/// 标签页的外形。选中的是一块浮起来的底，没选中的只有字。
-fn tab_shell(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
-    let theme = cx.theme();
-    let (selected_bg, fg, muted, hover) = (
-        theme.sidebar_accent,
-        theme.foreground,
-        theme.muted_foreground,
-        theme.accent,
-    );
-    // 第五版（照 T3 Code）：没有边框，选中的垫一层浅底
-    h_flex()
-        .id(id)
-        .group("tab")
-        // 标题栏整条是「拖动窗口」的区域，上面的控件要自己接住鼠标。
-        // 不能用「挡鼠标但放过滚轮」的那种：系统问这一点是不是标题栏时，gpui 把被它挡住的
-        // 拖动区也算上，真实鼠标点标签页就成了拖窗口
-        .occlude()
-        .relative()
-        .h(px(28.))
-        .px(px(12.))
-        .gap(px(6.))
-        .rounded(px(7.))
-        .text_size(fr_ui::ui::text_px(13.))
-        .cursor_pointer()
-        .when(selected, |tab| tab.bg(selected_bg).text_color(fg))
-        .when(!selected, |tab| {
-            tab.text_color(muted).hover(|s| s.bg(hover).text_color(fg))
-        })
-}
-
-/// 标签页上的关闭按钮：选中的一直显示；没选中的鼠标移上去才显示，浮在标签页右边
-/// （不占名字的地方，标签页窄的时候名字能多露几个字）。
-fn tab_close(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
-    let theme = cx.theme();
-    let (muted, hover, tab_hover) = (theme.muted_foreground, theme.secondary, theme.accent);
-    div()
-        .id(id)
-        .flex_none()
-        .size(px(16.))
-        .rounded(px(4.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(muted)
-        .hover(|s| s.bg(hover))
-        .when(!selected, |close| {
-            close
-                .absolute()
-                .right(px(6.))
-                .top(px(5.))
-                // 底色和悬停时的标签页一样，盖住下面的字
-                .bg(tab_hover)
-                .invisible()
-                .group_hover("tab", |s| s.visible())
-        })
-        .child(ui::icon_small(IconName::X))
-}
-
 /// 服务器连没连上：一句话和圆点的颜色。
 pub(crate) fn machine_status(state: &AppState, machine: &str, cx: &App) -> (SharedString, Hsla) {
     let theme = cx.theme();
@@ -3803,7 +3767,9 @@ pub(crate) fn machine_status(state: &AppState, machine: &str, cx: &App) -> (Shar
         Some(loaded) if loaded.live => (tr("已连接").into(), theme.success),
         Some(_) => (tr("已断开").into(), theme.muted_foreground),
         None => match state.status(machine) {
-            fr_ui::app_state::ConnStatus::Connecting => (tr("正在连接…").into(), theme.primary),
+            fr_ui::app_state::ConnStatus::Connecting => {
+                (tr("正在连接…").into(), theme.muted_foreground)
+            }
             // 和服务器页一样写「连接失败」（原因在服务器页上）
             fr_ui::app_state::ConnStatus::Failed(_) => (tr("连接失败").into(), theme.danger),
             _ => (tr("未连接").into(), theme.muted_foreground),
@@ -3886,7 +3852,8 @@ impl Render for Workspace {
         let repo_tabs = (!welcome
             && !self.showing_settings
             && matches!(self.page, Page::Repo(_) | Page::Empty))
-        .then(|| self.render_repo_tabs(cx));
+        .then(|| self.render_repo_tabs(window, cx));
+        let conn = (!welcome).then(|| self.render_conn(cx)).flatten();
         v_flex()
             .relative()
             .size_full()
@@ -3922,6 +3889,7 @@ impl Render for Workspace {
             .child(ui::tooltip_guard())
             .child(title_bar)
             .children(repo_tabs)
+            .children(conn)
             .child(div().flex_1().min_h_0().child(content))
             // 插件正做着的事：右下角的卡片
             .child(fr_ui::plugin_work::cards(window, cx))

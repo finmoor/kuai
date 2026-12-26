@@ -49,6 +49,8 @@ const SUB_STEPS: usize = 20;
 const SPEAK_MAX: u64 = 10 * 60 * 1000;
 /// 对话里的一张图最大多少字节
 const IMAGE_MAX: u64 = 32 << 20;
+/// 生成图片的工具
+const DRAW: &str = "generate_image";
 
 fn tail(text: &str, max: usize) -> String {
     match text.char_indices().rev().nth(max.saturating_sub(1)) {
@@ -295,6 +297,12 @@ fn tool_body(name: &str, args: Map<String, Value>) -> Body {
                 })
                 .collect(),
         },
+        DRAW => tool(
+            ToolClass::Other,
+            arg(&["ImageName"]),
+            none(),
+            arg(&["Prompt"]),
+        ),
         "ask_question" => {
             let asked = each(args.get("questions"))
                 .map(|one| text_of(&one["question"]).unwrap_or_default());
@@ -433,6 +441,31 @@ fn steps(log: &str, turn: u32) -> Option<Sub> {
         total: total as u32,
         steps: calls.split_off(total.saturating_sub(SUB_STEPS)),
     })
+}
+
+/// 子代理生成的图（模型派专门的一个去画，图记在它自己的记录里）：编号前面写着是哪个子代理的。
+fn drawn(agent: &Agent) -> Vec<Image> {
+    if !agent.log.starts_with("file:") || !sessions::proper(&agent.id) {
+        return Vec::new();
+    }
+    let entries = peek(&sessions::local(&agent.log), SUB_PEEK, false);
+    let asked: Vec<i64> = (entries.iter())
+        .filter_map(|entry| Some((entry["step_index"].as_i64()?, entry.get("tool_calls"))))
+        .flat_map(|(step, calls)| {
+            let calls = each(calls).zip(step + 1..);
+            calls.filter_map(|(call, back)| (call["name"] == DRAW).then_some(back))
+        })
+        .collect();
+    let backs = entries.iter().filter(|entry| {
+        entry["type"] == "GENERIC"
+            && (entry["step_index"].as_i64()).is_some_and(|step| asked.contains(&step))
+    });
+    (backs.flat_map(pictures))
+        .map(|image| Image {
+            id: format!("{}/{}", agent.id, image.id),
+            ..image
+        })
+        .collect()
 }
 
 /// 出错的原话 → 归哪一类、这一轮怎么停的。
@@ -905,8 +938,16 @@ impl Reader {
         if let Some((agent, reply)) = from {
             let more = self.agents.iter().any(|one| one.item == agent.item);
             let made = steps(&agent.log, self.turn);
+            let shots = drawn(&agent);
             items.change(&agent.item, |item| {
-                if let Body::Tool { output, sub, .. } = &mut item.body {
+                if let Body::Tool {
+                    output,
+                    sub,
+                    images,
+                    ..
+                } = &mut item.body
+                {
+                    images.extend(shots);
                     let parts = [&**output, &*reply]
                         .into_iter()
                         .filter(|text| !text.is_empty());
@@ -1001,11 +1042,19 @@ fn notice(text: String, text_en: String) -> Body {
     }
 }
 
-/// 对话里的一张图：编号是第几步的第几张，图在哪写在记录里。
+/// 对话里的一张图：编号是第几步的第几张，子代理生成的前面写着是哪个子代理；图在哪写在记录里。
 pub fn image(file: Option<&Path>, id: &str) -> Reply<ImageData> {
     let missing = || RpcError::new(RpcError::MISSING, "未找到图片").en("Image not found");
     let found = id.split_once('#').and_then(|(step, nth)| {
-        let media = book::media(file?, step.parse().ok()?)?;
+        let (file, step) = match step.split_once('/') {
+            // `brain/<会话号>/.system_generated/logs/<记录>`
+            Some((agent, step)) => {
+                let brain = file?.ancestors().nth(4)?;
+                (sessions::logged(brain, agent)?, step)
+            }
+            None => (file?.to_path_buf(), step),
+        };
+        let media = book::media(&file, step.parse().ok()?)?;
         let one = media.into_iter().nth(nth.parse().ok()?)?;
         let mime = one["mime_type"]
             .as_str()

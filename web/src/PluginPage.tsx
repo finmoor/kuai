@@ -97,19 +97,20 @@ export function PluginTabs(props: { at: Route }) {
       for (const one of bar.children) {
         if (one === group || one.classList.contains("sp")) continue;
         const css = getComputedStyle(one);
-        used += one.getBoundingClientRect().width + parseFloat(css.marginLeft) + parseFloat(css.marginRight) + 2;
+        used += one.getBoundingClientRect().width + parseFloat(css.marginLeft) + parseFloat(css.marginRight) + 4;
       }
-      const room = bar.clientWidth - used - 40;
+      const room = bar.clientWidth - used - 44;
       setFits((old) => {
         const next = fitTabs(full, icon, on, room, 34);
         return old.join() === next.join() ? old : next;
       });
     };
     measure();
-    const watch = new ResizeObserver(measure);
+    // 下一帧再量：量完这一组变宽变窄，空白跟着变，当场量会没完
+    const watch = new ResizeObserver(() => requestAnimationFrame(measure));
     watch.observe(bar);
-    // 主机名、「管理」标签变了宽，这一组要跟着让
-    for (const one of bar.children) if (one !== group && !one.classList.contains("sp")) watch.observe(one);
+    // 主机名、占用、「管理」标签变了宽，空白跟着变，这一组要跟着让
+    for (const one of bar.children) if (one !== group) watch.observe(one);
     return () => watch.disconnect();
   }, [names, on, props.at.page === "manage", props.at.page === "settings"]);
   if (tabs.length === 0) return null;
@@ -552,9 +553,9 @@ function Panel(props: { tab: ViewTab; session: string }) {
     localStorage.setItem(PANELS_SHUT, JSON.stringify(shutPanels.value));
   };
   return (
-    <div class="sec pv-panel">
-      <button class="cr head" aria-expanded={open} onClick={toggle}>
-        <span class="grow">{tab.name}</span>
+    <section class="pv-panel">
+      <button class="ph" aria-expanded={open} onClick={toggle}>
+        <span title={tab.name}>{tab.name}</span>
         <Icon name={open ? "down" : "right"} class="cv" />
       </button>
       {!open ? null : view.error ? (
@@ -588,12 +589,12 @@ function Panel(props: { tab: ViewTab; session: string }) {
           {drawn.buttons.length > 0 && (
             <div class="pv-row">
               {drawn.buttons.map((button) => (
-                <ViewButtonOne key={button.id} button={button} on={on} class="bsm" />
+                <ViewButtonOne key={button.id} button={button} on={on} class="sm" />
               ))}
             </div>
           )}
         </div>
       )}
-    </div>
+    </section>
   );
 }

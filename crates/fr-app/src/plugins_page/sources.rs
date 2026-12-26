@@ -346,15 +346,10 @@ impl Render for Sources {
                     .child(
                         Button::new("source-add")
                             .primary()
-                            .label(match self.adding {
-                                true => tr("正在读取…"),
-                                false => tr("添加"),
+                            .map(|button| match self.adding {
+                                true => ui::busy(button, IconName::Plus, tr("正在读取…"), true),
+                                false => button.label(tr("添加")),
                             })
-                            // 有图标的才画得出转圈
-                            .when(self.adding, |button| {
-                                button.icon(ui::icon(IconName::LoaderCircle))
-                            })
-                            .loading(self.adding)
                             .disabled(!ready)
                             .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                     ),

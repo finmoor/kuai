@@ -47,7 +47,7 @@ export function SshSide(props: { at: SshRoute }) {
   const nav = (on: boolean, icon: string, text: string, to: string, n?: number) => (
     <button class={`nr ${on ? "on" : ""}`} onClick={() => go(to)}>
       <Icon name={icon} />
-      {text}
+      <span class="nt">{text}</span>
       {n ? <span class="n">{n}</span> : null}
     </button>
   );
@@ -101,33 +101,31 @@ export function SshSide(props: { at: SshRoute }) {
             {nav(at.view === "snippets", "zap", t("快捷命令"), "/ssh/snippets")}
             {nav(at.view === "keys", "keyRound", t("密钥|列表"), "/ssh/keys")}
           </div>
-          <div class="sbody slist" tabIndex={0} onKeyDown={keys} onMouseDown={() => (S.side.keep = false)}>
+          <div class="sbody" tabIndex={0} onKeyDown={keys} onMouseDown={() => (S.side.keep = false)}>
             {hosts.map((host) => (
               <div key={host.id}>
                 {/* 主机一行：点了打开（同电脑版 `connect_host`），悬停时行尾盖上「+」 */}
-                <div class="rr sh" title={[host.name, host.way.name].filter(Boolean).join(" · ")} onClick={() => S.connectHost(host.id)}>
+                <div class="rr" title={[host.name, host.way.name].filter(Boolean).join(" · ")} onClick={() => S.connectHost(host.id)}>
                   <Chip color={host.color} size={16} way={host.way} />
                   <span class="nm">{host.name}</span>
                   {host.many && (
-                    <span class="sadd">
-                      <button
-                        class="ib"
-                        title={t("新建终端")}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          S.newTerminal(host.id);
-                        }}
-                      >
-                        <Icon name="plus" />
-                      </button>
-                    </span>
+                    <button
+                      class="ib"
+                      title={t("新建终端")}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        S.newTerminal(host.id);
+                      }}
+                    >
+                      <Icon name="plus" />
+                    </button>
                   )}
                 </div>
                 {host.terms.map((row) => (
                   <div
                     key={row.number}
                     class={`sr ${S.keyOf(row.host, row.number) === shown ? "on" : ""}`}
-                    style={{ paddingLeft: `${layered ? 22 : 36}px` }}
+                    style={{ paddingLeft: `${layered ? 16 : 26}px` }}
                     title={`${row.label} · ${host.name} · ${t(MARK_TIP[row.state])}`}
                     onClick={() => go(to(row))}
                     onContextMenu={(event) => menu(event, rowMenu(row, host.name))}
@@ -138,18 +136,16 @@ export function SshSide(props: { at: SshRoute }) {
                       <i class={`sd ${DOT[row.state]}`} />
                     </span>
                     {/* 悬停时 × 换掉状态点（同电脑版） */}
-                    <span class="sact">
-                      <button
-                        class="ib"
-                        title={S.isTerm(row) ? t("结束终端") : t("关闭连接")}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void S.endRow(row, host.name);
-                        }}
-                      >
-                        <Icon name="x" />
-                      </button>
-                    </span>
+                    <button
+                      class="ib"
+                      title={S.isTerm(row) ? t("结束终端") : t("关闭连接")}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void S.endRow(row, host.name);
+                      }}
+                    >
+                      <Icon name="x" />
+                    </button>
                   </div>
                 ))}
               </div>

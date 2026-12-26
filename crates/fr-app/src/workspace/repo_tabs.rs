@@ -1,11 +1,11 @@
-//! Git、文件页标题栏下面的一行仓库标签（`docs/design/git-switcher/` 方向 D，照 Fork）：最左工作区
-//! 按钮（换工作区、新建、管理），后面这一组的仓库一个仓库一个标签，最右「+」添加仓库。左栏收起时
-//! 这一行照旧在。
+//! 标题栏的第二行，只在 Git、文件页有（原型 `docs/design/visual-refresh/`，规则照 `docs/design/git-switcher/`
+//! 方向 D）：最左工作区按钮（换工作区、新建、管理），和左栏一样宽；后面这一组的仓库一个仓库一个标签，
+//! 最右「+」添加仓库。左栏收起时这一行照旧在。
 //!
-//! - 标签：色块、名字（看着的是它的子仓库时后面带上）、有改动的点、正在做的转圈，固定的带图钉；
-//!   当前的浮起来（同标题栏选中的页）。当前标签有子仓库的带「⌄」：列出子仓库，也在这里把子仓库
-//!   固定到标签行上。标签上没有关闭，移出工作区在「管理仓库」里；单独开着的（列表里没有的目录、工作
-//!   树）右键能关。
+//! - 标签：名字（看着的是它的子仓库时后面带上），有几个改动（有冲突的写「冲突」，只有子仓库有改动的是一个
+//!   点），正在做的是筷子，固定的前面带图钉；当前的垫一层浅底。当前标签有子仓库的带「⌄」：列出子仓库，
+//!   也在这里把子仓库固定到标签行上。标签上没有关闭，移出工作区在「管理仓库」里；单独开着的（列表里没有的
+//!   目录、工作树）右键能关。
 //! - 先后（[`tab_list`]）：固定的在前，按固定的先后；后面没固定的，拖动排过的按排过的先后，没排过
 //!   的照这一组里的先后。拖着排（[`move_tab`]），落进固定的那一段就固定，落进没固定的那一段就取消
 //!   固定；右键也能固定、取消固定。各组各记各的，记在这台电脑上（`HostView::tabs`）。
@@ -13,8 +13,8 @@
 //!   右边的下拉，按钮上写收起了几个。
 
 use fr_core::repo_tabs;
+use fr_ui::marks;
 use fr_ui::settings::{TabOrder, WsPick};
-use gpui_kit::component::spinner::Spinner;
 
 use super::bar::Side;
 use super::*;
@@ -36,7 +36,8 @@ pub(super) type TabSpot = repo_tabs::TabSpot<RepoEntry>;
 /// 放不下、收进「更多仓库」下拉的一个标签。
 struct HiddenTab {
     entry: RepoEntry,
-    changed: bool,
+    /// 右边写什么：改动、待推送拉取
+    said: String,
     pinned: bool,
     plain: bool,
     /// 固定的子仓库所在的仓库（名字前面带上它，同名的子仓库分得清）
@@ -120,7 +121,7 @@ impl Render for DragTab {
         let card = h_flex()
             .h(px(TAB_HEIGHT))
             .max_w(px(320.))
-            .pl(px(8.))
+            .pl(px(10.))
             .pr(px(if pin.is_some() { 4. } else { 10. }))
             .gap(px(7.))
             .rounded(px(8.))
@@ -130,16 +131,8 @@ impl Render for DragTab {
             .shadow_md()
             .text_size(ui::text_px(13.))
             .text_color(theme.foreground)
-            .child(ui::repo_chip(&self.name, 16., cx))
+            .children(self.pinned.then(|| pin_mark(cx)))
             .child(div().min_w_0().truncate().child(self.name.clone()))
-            .when(self.pinned, |card| {
-                card.child(
-                    Icon::new(IconName::Pin)
-                        .size(px(11.))
-                        .flex_none()
-                        .text_color(theme.muted_foreground),
-                )
-            })
             .children(pin.map(|pin| {
                 h_flex()
                     .flex_none()
@@ -168,6 +161,8 @@ impl Render for DragTab {
 struct Brief {
     /// 有改动的文件数
     changes: usize,
+    /// 有没解决的冲突（打开过的才知道）
+    conflict: bool,
     /// 子仓库里有改动
     sub_changes: bool,
     ahead: u32,
@@ -177,8 +172,27 @@ struct Brief {
 }
 
 impl Brief {
-    fn changed(&self) -> bool {
-        self.changes > 0 || self.sub_changes
+    /// 标签上名字后面的：几个改动、「冲突」、子仓库有改动的点。
+    fn mark(&self, cx: &App) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let said = |text: String, color: Hsla| {
+            (div().flex_none())
+                .text_size(ui::text_px(12.))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(color)
+                .child(text)
+                .into_any_element()
+        };
+        match (self.conflict, self.changes, self.sub_changes) {
+            (true, ..) => Some(said(tr("冲突").into(), theme.warning)),
+            (false, 1.., _) => Some(said(self.changes.to_string(), theme.muted_foreground)),
+            (false, 0, true) => Some(
+                (div().flex_none().size(px(5.)).rounded_full())
+                    .bg(theme.muted_foreground)
+                    .into_any_element(),
+            ),
+            _ => None,
+        }
     }
 
     /// 提示里路径后面的：改动、待推送拉取
@@ -199,39 +213,28 @@ impl Brief {
     }
 }
 
-/// 工作区的图标（第五版 `.wsi`）：工作区的颜色；全部仓库、未加入工作区是灰的。
-fn ws_icon(hue: Option<Hsla>, cx: &App) -> Div {
-    let dim = ui::tones(cx).dim;
-    div()
+/// 工作区的图标。
+fn ws_icon(cx: &App) -> Icon {
+    Icon::new(IconName::Layers)
+        .size(px(15.))
         .flex_none()
-        .size(px(17.))
-        .rounded(px(5.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .when_some(hue, |icon, hue| icon.bg(hue.opacity(0.14)))
-        .child(
-            Icon::new(IconName::Layers)
-                .size(px(12.))
-                .text_color(hue.unwrap_or(dim)),
-        )
+        .text_color(cx.theme().muted_foreground)
 }
 
-/// 状态点（有改动）。
-fn dot(color: Hsla) -> Div {
-    div().flex_none().size(px(6.)).rounded_full().bg(color)
+/// 固定着的图钉。
+fn pin_mark(cx: &App) -> Icon {
+    Icon::new(IconName::Pin)
+        .size(px(12.))
+        .flex_none()
+        .text_color(cx.theme().muted_foreground)
 }
 
-/// 标签前面的：仓库是色块，不是仓库的目录画文件夹。
-fn tab_mark(name: &str, plain: bool, cx: &App) -> AnyElement {
-    match plain {
-        true => Icon::new(IconName::Folder)
-            .size(px(15.))
-            .flex_none()
-            .text_color(cx.theme().muted_foreground)
-            .into_any_element(),
-        false => ui::repo_chip(name, 16., cx).into_any_element(),
-    }
+/// 不是仓库的目录：标签前面画文件夹。
+fn plain_mark(cx: &App) -> Icon {
+    Icon::new(IconName::Folder)
+        .size(px(14.))
+        .flex_none()
+        .text_color(cx.theme().muted_foreground)
 }
 
 /// 标签右键菜单里跟着标签的情况变的。
@@ -254,6 +257,7 @@ impl Workspace {
             let (ahead, behind) = view.ahead_behind();
             return Brief {
                 changes: view.change_count(),
+                conflict: view.conflicted(),
                 sub_changes: view.change_count_with_subs() > view.change_count(),
                 ahead,
                 behind,
@@ -266,6 +270,7 @@ impl Workspace {
         let own = scanned.own();
         Brief {
             changes: own.map_or(0, |own| own.changes),
+            conflict: false,
             sub_changes: scanned
                 .states
                 .iter()
@@ -447,8 +452,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// 标题栏下面的一行：工作区按钮、标签、收起的标签的下拉、「+」。
-    pub(super) fn render_repo_tabs(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// 标题栏的第二行：工作区按钮、标签、收起的标签的下拉、「+」。
+    pub(super) fn render_repo_tabs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let tabs = self.tab_spots(cx);
         // 进着子仓库、工作树时按里面那个选中（固定了的子仓库的标签亮，不是它所在的仓库的）
         let current = self.shown_repo(cx);
@@ -564,8 +573,6 @@ impl Workspace {
                     .on_children_prepainted(measure)
                     .children(drawn),
             );
-        let theme = cx.theme();
-        let (bg, border) = (theme.title_bar, theme.title_bar_border);
         // 收起的：连同固定没有、固定的子仓库所在的仓库（同标签上的写法，见 `render_repo_tab`）
         let hidden_tabs: Vec<HiddenTab> = hidden
             .iter()
@@ -577,31 +584,38 @@ impl Workspace {
                     .cloned();
                 HiddenTab {
                     entry: tab.entry.clone(),
-                    changed: briefs[*ix].changed(),
+                    said: briefs[*ix].summary().join(" · "),
                     pinned: tab.pinned,
                     plain: self.opened_plain(&tab.entry, cx),
                     root,
                 }
             })
             .collect();
-        h_flex()
-            .flex_none()
-            .h(px(TABS_HEIGHT))
-            .pl(px(8.))
-            .pr(px(6.))
-            .bg(bg)
-            .border_b_1()
-            .border_color(border)
-            .child(self.render_ws_button(&pick, cx))
-            .child(
+        // 左边这一段和左栏一样宽；没有左栏时后面画一道竖线隔开
+        let edge = self.side_edge(window, cx);
+        let line = cx.theme().border;
+        let button = self.render_ws_button(&pick, cx);
+        let head = match edge {
+            Some(edge) => (h_flex().flex_none())
+                .w(px(edge - BAR_LEFT + 9.))
+                .child(button),
+            None => h_flex().flex_none().child(button).child(
                 div()
                     .flex_none()
                     .w(px(1.))
-                    .h(px(18.))
-                    .ml(px(5.))
-                    .mr(px(6.))
-                    .bg(border),
-            )
+                    .h(px(16.))
+                    .ml(px(6.))
+                    .mr(px(5.))
+                    .bg(line),
+            ),
+        };
+        h_flex()
+            .flex_none()
+            .h(px(TABS_HEIGHT))
+            .pl(px(BAR_LEFT))
+            .pr(px(12.))
+            .gap(px(TAB_GAP))
+            .child(head)
             .child(strip)
             .when(more, |row| {
                 row.child(self.render_tabs_more(hidden_tabs, cx))
@@ -615,46 +629,34 @@ impl Workspace {
         let app = self.app.read(cx);
         let host = self.host.clone();
         let groups = scope::groups(app, &host);
-        let hues = app.workspace_hues();
-        let hue_of = |key: &WorkspaceKey, name: &str| {
-            let slot = hues
-                .get(key)
-                .copied()
-                .unwrap_or_else(|| ui::name_slot(name, ui::HUES));
-            ui::hue(slot, cx)
-        };
-        // 菜单里的各项：哪一组、名字、颜色、有几个仓库
-        let mut choices: Vec<(WsPick, SharedString, Option<Hsla>, usize)> = vec![(
+        // 菜单里的各项：哪一组、名字、有几个仓库
+        let mut choices: Vec<(WsPick, SharedString, usize)> = vec![(
             WsPick::All,
             tr("全部仓库").into(),
-            None,
             scope::candidates(app, &host).len(),
         )];
         for (key, name) in &groups {
             choices.push((
                 WsPick::Workspace(key.id.clone()),
                 name.clone().into(),
-                Some(hue_of(key, name)),
                 app.members(key).len(),
             ));
         }
         let unbound = scope::unbound(app, &host).len();
         if unbound > 0 || *pick == WsPick::Unbound {
-            choices.push((WsPick::Unbound, tr("未加入工作区").into(), None, unbound));
+            choices.push((WsPick::Unbound, tr("未加入工作区").into(), unbound));
         }
-        let (name, hue) = choices
-            .iter()
+        let name = (choices.iter())
             .find(|(choice, ..)| choice == pick)
-            .map(|(_, name, hue, _)| (name.clone(), *hue))
-            .unwrap_or_else(|| (tr("未加入工作区").into(), None));
+            .map_or_else(|| tr("未加入工作区").into(), |(_, name, _)| name.clone());
         let muted = cx.theme().muted_foreground;
         let this = cx.entity().downgrade();
         let current = pick.clone();
         let menu = move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
-            menu = menu.min_w(px(240.));
-            for (choice, name, hue, count) in choices.iter() {
-                let (this, choice, name, hue, count) =
-                    (this.clone(), choice.clone(), name.clone(), *hue, *count);
+            menu = menu.min_w(px(236.));
+            for (choice, name, count) in choices.iter() {
+                let (this, choice, name, count) =
+                    (this.clone(), choice.clone(), name.clone(), *count);
                 let on = choice == current;
                 menu = menu.item(
                     PopupMenuItem::element(move |_, cx| {
@@ -662,7 +664,7 @@ impl Workspace {
                         h_flex()
                             .w_full()
                             .gap(px(9.))
-                            .child(ws_icon(hue, cx))
+                            .child(ws_icon(cx))
                             .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                             .child(
                                 div()
@@ -700,15 +702,16 @@ impl Workspace {
         Button::new("tabs-ws")
             .ghost()
             .flex_none()
-            .max_w(px(220.))
+            .max_w(px(170.))
             .h(px(TAB_HEIGHT))
-            .px(px(7.))
+            .pl(px(8.))
+            .pr(px(7.))
             .rounded(px(8.))
             .child(
                 h_flex()
                     .min_w_0()
-                    .gap(px(8.))
-                    .child(ws_icon(hue, cx))
+                    .gap(px(6.))
+                    .child(ws_icon(cx))
                     .child(
                         div()
                             .min_w_0()
@@ -736,14 +739,15 @@ impl Workspace {
     ) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let add_local = self.host == LOCAL;
-        div().flex_none().ml(px(4.)).child(
+        let muted = cx.theme().muted_foreground;
+        div().flex_none().ml(px(3.)).child(
             Button::new("tabs-add")
                 .ghost()
                 .small()
                 .w(px(28.))
                 .h(px(28.))
                 .rounded(px(7.))
-                .icon(ui::icon(IconName::Plus))
+                .icon(Icon::new(IconName::Plus).size(px(16.)).text_color(muted))
                 .tooltip(tr("添加仓库"))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                     // 看着的是工作区：加的仓库也放进来，成为一个标签
@@ -796,7 +800,12 @@ impl Workspace {
     }
 
     /// 「+」里的「此主机上的仓库…」：选这台主机上还不在工作区 `key` 里的仓库，放进来并打开。
-    fn pick_into(&mut self, key: WorkspaceKey, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick_into(
+        &mut self,
+        key: WorkspaceKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (app, host) = (self.app.clone(), self.host.clone());
         let name = app.read(cx).workspace_name(&key);
         let into = key.clone();
@@ -821,7 +830,7 @@ impl Workspace {
     /// 仓库所在的仓库、带图钉；最下面「取消固定」不用先切过去。
     fn render_tabs_more(&self, hidden: Vec<HiddenTab>, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.app.read(cx);
-        let rows: Vec<(RepoEntry, SharedString, bool, bool, bool)> = hidden
+        let rows: Vec<(RepoEntry, SharedString, SharedString, bool, bool)> = hidden
             .into_iter()
             .map(|tab| {
                 let name = app.repo_name(&tab.entry);
@@ -829,7 +838,7 @@ impl Workspace {
                     Some(root) => format!("{} / {name}", app.repo_name(root)).into(),
                     None => name,
                 };
-                (tab.entry, name, tab.changed, tab.pinned, tab.plain)
+                (tab.entry, name, tab.said.into(), tab.pinned, tab.plain)
             })
             .collect();
         let count = rows.len();
@@ -851,27 +860,31 @@ impl Workspace {
                 .tooltip(tr("更多仓库"))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, cx| {
                     menu = menu.min_w(px(240.)).max_h(px(480.)).scrollable(true);
-                    for (entry, name, changed, pinned, plain) in rows.iter() {
+                    for (entry, name, said, pinned, plain) in rows.iter() {
                         let (this, entry, name) = (this.clone(), entry.clone(), name.clone());
-                        let (changed, pinned, plain) = (*changed, *pinned, *plain);
+                        let (said, pinned, plain) = (said.clone(), *pinned, *plain);
                         menu = menu.item(
                             PopupMenuItem::element(move |_, cx| {
-                                let (warning, muted) =
-                                    (cx.theme().warning, cx.theme().muted_foreground);
+                                let muted = cx.theme().muted_foreground;
                                 h_flex()
                                     .w_full()
                                     .gap(px(9.))
-                                    .child(tab_mark(&name, plain, cx))
-                                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                                    .when(changed, |row| row.child(dot(warning)))
-                                    .when(pinned, |row| {
-                                        row.child(
-                                            Icon::new(IconName::Pin)
-                                                .size(px(11.))
-                                                .flex_none()
-                                                .text_color(muted),
-                                        )
+                                    .child(match (pinned, plain) {
+                                        (true, _) => pin_mark(cx),
+                                        (false, true) => plain_mark(cx),
+                                        (false, false) => Icon::new(IconName::FolderGit2)
+                                            .size(px(14.))
+                                            .flex_none()
+                                            .text_color(muted),
                                     })
+                                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(ui::text_px(12.))
+                                            .text_color(muted)
+                                            .child(said.clone()),
+                                    )
                             })
                             .on_click(move |_, window, cx| {
                                 let entry = entry.clone();
@@ -910,8 +923,8 @@ impl Workspace {
         )
     }
 
-    /// 一个标签：色块、名字（看着的是它的子仓库时后面带上）、有改动的点、正在做的转圈、固定的图钉；
-    /// 当前的浮起来，有子仓库时带「⌄」。点了打开它，右键固定、取消固定和仓库的那些操作，能拖着排。
+    /// 一个标签：固定的图钉、名字（看着的是它的子仓库时后面带上）、有几个改动，正在做的是筷子；当前的垫一层
+    /// 浅底，有子仓库时带「⌄」。点了打开它，右键固定、取消固定和仓库的那些操作，能拖着排。
     /// `root`：固定的子仓库所在的仓库（名字前面带上它）。
     #[allow(clippy::too_many_arguments)]
     fn render_repo_tab(
@@ -927,16 +940,13 @@ impl Workspace {
     ) -> AnyElement {
         let app = self.app.read(cx);
         let theme = cx.theme();
-        let (fg, muted, hover, warning, blue, ring, primary) = (
+        let (fg, muted, hover, current_bg) = (
             theme.foreground,
             theme.muted_foreground,
             theme.list_hover,
-            theme.warning,
-            theme.blue,
-            theme.border,
-            theme.primary,
+            theme.sidebar_accent,
         );
-        let lift = ui::tones(cx).lift;
+        let fresh = ui::tones(cx).fresh;
         let repo = &tab.entry;
         let name = app.repo_name(repo);
         let root_name = root.map(|root| app.repo_name(root));
@@ -979,11 +989,11 @@ impl Workspace {
             .map(|aim| {
                 let line = div()
                     .absolute()
-                    .top(px(4.))
-                    .bottom(px(4.))
+                    .top(px(5.))
+                    .bottom(px(5.))
                     .w(px(2.))
                     .rounded_full()
-                    .bg(primary);
+                    .bg(fresh);
                 match aim.after {
                     true => line.right(px(-2.5)),
                     false => line.left(px(-2.5)),
@@ -1018,7 +1028,7 @@ impl Workspace {
                         .min_w_0()
                         .truncate()
                         .text_color(muted)
-                        .child(format!("/ {inner}")),
+                        .child(format!("› {inner}")),
                 )
             });
         let subs_button = (!subs.is_empty()).then(|| {
@@ -1049,35 +1059,21 @@ impl Workspace {
             .flex_none()
             .max_w(px(TAB_MAX))
             .h(px(TAB_HEIGHT))
-            .pl(px(8.))
-            .pr(px(if has_subs { 3. } else { 9. }))
+            .pl(px(10.))
+            .pr(px(if has_subs { 3. } else { 10. }))
             .gap(px(7.))
             .rounded(px(8.))
             .text_size(ui::text_px(13.))
             .cursor_pointer()
-            .when(on, |tab| {
-                tab.bg(lift).text_color(fg).shadow(vec![
-                    BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.28)).blur_radius(px(2.)),
-                    BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(1.)),
-                ])
-            })
+            .when(on, |tab| tab.bg(current_bg).text_color(fg))
             .when(!on, |tab| {
                 tab.text_color(muted).hover(|s| s.bg(hover).text_color(fg))
             })
-            .child(tab_mark(&name, plain, cx))
+            .children(tab.pinned.then(|| pin_mark(cx).ml(px(-2.))))
+            .children(plain.then(|| plain_mark(cx).ml(px(-2.))))
             .child(label)
-            .when(brief.changed(), |tab| tab.child(dot(warning)))
-            .when(brief.busy, |tab| {
-                tab.child(Spinner::new().with_size(px(12.)).color(blue))
-            })
-            .when(tab.pinned, |tab| {
-                tab.child(
-                    Icon::new(IconName::Pin)
-                        .size(px(11.))
-                        .flex_none()
-                        .text_color(muted),
-                )
-            })
+            .children(brief.mark(cx))
+            .children(brief.busy.then(|| marks::sticks(14.)))
             .children(subs_button)
             .children(aim_line)
             .tooltip(move |window, cx| {

@@ -301,12 +301,19 @@ fn kind(line: &[u8]) -> Option<&str> {
     std::str::from_utf8(&head[from..from + len]).ok()
 }
 
-/// 一行里的图：`response_item` 的原文（`input_image`，`data:` 网址），或者 MCP 工具的结果。给类型和
+/// 一行里的图：`response_item` 的原文（`input_image`，`data:` 网址），MCP 工具的结果，或者生成的图。给类型和
 /// base64 的数据。
 fn shots(payload: &Value) -> impl Iterator<Item = (&str, &str)> {
     let parts = (payload["output"].as_array())
         .or_else(|| payload["content"].as_array())
         .or_else(|| payload["item"]["result"]["content"].as_array());
+    let made = (payload["item"]["result"].as_str())
+        .filter(|data| payload["item"]["kind"] == MADE && !data.is_empty())
+        .map(|data| (mime_of(data), data));
+    made.into_iter().chain(shown(parts))
+}
+
+fn shown(parts: Option<&Vec<Value>>) -> impl Iterator<Item = (&str, &str)> {
     parts
         .into_iter()
         .flatten()
@@ -320,6 +327,15 @@ fn shots(payload: &Value) -> impl Iterator<Item = (&str, &str)> {
             "image" => Some((part["mimeType"].as_str()?, part["data"].as_str()?)),
             _ => None,
         })
+}
+
+/// 生成的图是什么格式：记录里没写，看开头几个字节（base64 之后的）。
+fn mime_of(data: &str) -> &'static str {
+    match data.as_bytes() {
+        [b'/', b'9', b'j', ..] => "image/jpeg",
+        [b'U', b'k', b'l', b'G', ..] => "image/webp",
+        _ => "image/png",
+    }
 }
 
 /// `records.image`：编号是「这一行从哪里开始:第几张」。
@@ -375,7 +391,9 @@ impl Reader {
             let Some(entry) = entry else {
                 return;
             };
-            if let Body::Tool { images, .. } = &mut entry.rec.item.body {
+            if let Body::Tool { images, .. } = &mut entry.rec.item.body
+                && images.is_empty()
+            {
                 images.push(shot);
                 entry.rec.rev += 1;
                 entry.changed = self.epoch;
@@ -505,7 +523,7 @@ impl Reader {
                 }
                 *images = sent;
             }
-            Body::Tool { images, .. } if item["type"] == "McpToolCall" => {
+            Body::Tool { images, .. } if item["type"] == "McpToolCall" || item["kind"] == MADE => {
                 *images = self.shots(payload);
             }
             _ => {}
@@ -531,7 +549,8 @@ impl Reader {
             let id = id.as_ref().map(|id| format!("{id}:said"));
             self.push(id, started, started, ItemStatus::Done, said);
         }
-        if item["type"] == "ImageView" {
+        // 生成的图随后在原文里又写一遍：照样排着，免得算成下一张看的图
+        if item["type"] == "ImageView" || (item["kind"] == MADE && status == ItemStatus::Done) {
             self.views.push_back(self.items.len());
         }
         self.push(id, started, ended, status, body);
@@ -611,6 +630,8 @@ impl Reader {
     }
 }
 
+/// 生成图片的那种扩展
+const MADE: &str = "image_gen.generation";
 /// 用户只发了图、图又没读到时写的
 const NO_TEXT: &str = tr_key("[图片]");
 
@@ -802,7 +823,7 @@ fn item_body(item: &Value) -> Option<(Body, ItemStatus)> {
                     };
                     (ToolClass::Web, target)
                 }
-                "image_gen.generation" => (ToolClass::Other, text("savedPath")),
+                MADE => (ToolClass::Other, plain_path(&text("savedPath"))),
                 _ => (ToolClass::Other, String::new()),
             };
             let body = Body::Tool {
@@ -810,7 +831,7 @@ fn item_body(item: &Value) -> Option<(Body, ItemStatus)> {
                 name: kind,
                 target,
                 detail: String::new(),
-                input: String::new(),
+                input: text("revisedPrompt"),
                 output: String::new(),
                 images: Vec::new(),
                 sub: None,

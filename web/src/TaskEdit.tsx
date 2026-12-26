@@ -380,7 +380,7 @@ function ContentPage(props: {
             <div class="te-sec">
               <Label>{t("运行环境|字段")}</Label>
               <button
-                class="btn bsm te-drop"
+                class="btn sm te-drop"
                 disabled={!box.key && Boolean(box.blocked)}
                 title={box.name}
                 aria-label={`${t("运行环境|字段")} ${box.name}`}

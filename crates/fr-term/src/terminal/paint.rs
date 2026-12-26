@@ -118,18 +118,18 @@ impl Render for TerminalView {
                         .child(notice),
                 )
             });
-        // 休眠的：上面一条横幅（画面照常显示存下的）
+        // 休眠的：下面一条横幅（画面照常显示存下的）
         let asleep = self.render_asleep(cx);
         // 右键菜单：点在网址、路径上，或者设置里选了菜单时才弹（不弹的在 `on_right_click` 里拦下）
         v_flex()
             .size_full()
             .children(missing)
-            .children(asleep)
             .child(
                 panel.context_menu(move |menu, window, cx| {
                     links::open_menu(&view, menu, window, cx)
                 }),
             )
+            .children(asleep)
             .children(tip)
             .into_any_element()
     }

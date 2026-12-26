@@ -139,9 +139,6 @@ pub fn shots(item: &Item) -> &[crate::agent::Image] {
     }
 }
 
-/// 折成一行的过程下面摆几张图：最新的几张，更早的合成「+N」。
-pub const SHOTS: usize = 4;
-
 /// 这几步的结果里的图，照先后。
 pub fn step_shots<'a>(
     items: &[Item],
@@ -676,9 +673,41 @@ impl Line {
 pub fn tool_name(name: &str) -> String {
     match name.strip_prefix("mcp__") {
         Some(rest) => rest.replacen("__", " · ", 1),
+        // Codex、Antigravity 的写法
+        None if matches!(name, "image_gen.generation" | "generate_image") => {
+            tr("生成图片").to_string()
+        }
         None => name.to_string(),
     }
 }
+
+/// 一段思考露在那一行上的：开头的标题（整行加粗的），没有就是第一行；全是标题的连成一行。后一个是「还有
+/// 别的字，值得点开看」。
+pub fn gist(text: &str) -> (String, bool) {
+    fn title(line: &str) -> Option<&str> {
+        let bold = (line.strip_prefix("**")).and_then(|rest| rest.strip_suffix("**"));
+        let title = bold.or_else(|| line.trim_start_matches('#').strip_prefix(' '))?;
+        (!title.contains("**")).then(|| title.trim())
+    }
+    let lines: Vec<&str> = (text.lines().map(str::trim))
+        .filter(|line| !line.is_empty())
+        .collect();
+    if let Some(titles) = (lines.iter().map(|line| title(line))).collect::<Option<Vec<_>>>() {
+        return (titles.join(" · "), false);
+    }
+    match title(lines[0]) {
+        Some(title) => (title.to_string(), true),
+        None => {
+            let first: String = lines[0].chars().take(GIST_MAX).collect();
+            let more = lines.len() > 1 || first.chars().count() > GIST_SHORT;
+            (first.replace("**", "").replace('`', ""), more)
+        }
+    }
+}
+
+/// 露出来的最多这么多个字；不超过后一个数的一行放得下，不用点开
+const GIST_MAX: usize = 300;
+const GIST_SHORT: usize = 40;
 
 /// 读取、搜索这类工具：图标、做的事。
 pub fn read_verb(class: ToolClass, name: &str) -> (Glyph, &'static str) {
@@ -1040,7 +1069,7 @@ impl Ctx<'_> {
                     ..Line::new(Glyph::ListTodo, tr("待办"), target)
                 }
             }
-            Body::Reasoning { .. } => Line {
+            Body::Reasoning { text } => Line {
                 mono: false,
                 busy,
                 ..Line::new(
@@ -1049,7 +1078,7 @@ impl Ctx<'_> {
                         true => tr("正在思考"),
                         false => tr("思考"),
                     },
-                    "",
+                    gist(text).0,
                 )
             },
             Body::Tool {
@@ -1468,6 +1497,26 @@ pub fn tier_in(model: &Model, wanted: &str, fallback: &str) -> String {
 mod tests {
     use super::*;
     use crate::agent::{FileEdit, Todo};
+
+    #[test]
+    fn 思考露出开头_标题连成一行_有别的字才点得开() {
+        let gist = |text: &str| gist(text);
+        assert_eq!(gist("**Checking DHCP**"), ("Checking DHCP".into(), false));
+        let titles = "**Defining extraction**\n\n**Verifying text**\n";
+        assert_eq!(
+            gist(titles),
+            ("Defining extraction · Verifying text".into(), false)
+        );
+        assert_eq!(gist("**先看配置**\n\n再改。"), ("先看配置".into(), true));
+        assert_eq!(gist("## 核对\n\n正文"), ("核对".into(), true));
+        assert_eq!(gist("想一想"), ("想一想".into(), false));
+        assert_eq!(
+            gist("The `run` helper is **odd**; reading it again."),
+            ("The run helper is odd; reading it again.".into(), true)
+        );
+        assert_eq!(gist("**a** 和 **b**").0, "a 和 b");
+        assert_eq!(gist("  "), (String::new(), false));
+    }
 
     fn item(id: &str, body: Body) -> Item {
         Item {

@@ -24,7 +24,6 @@ use gpui_kit::component::input::{
     Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState,
 };
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -844,7 +843,7 @@ impl PluginForm {
         let body: Vec<AnyElement> = match open.and_then(|open| open.found.as_ref()) {
             None => vec![
                 message()
-                    .child(Spinner::new().small())
+                    .child(crate::marks::sticks(15.))
                     .child(tr("正在读取…"))
                     .into_any_element(),
             ],
@@ -1191,17 +1190,16 @@ impl PluginForm {
                     true => (IconName::EyeOff, trc("按钮", "隐藏")),
                     false => (IconName::Eye, tr("显示")),
                 };
-                let eye = Button::new(("plugin-secret-eye", index))
-                    .icon(icon)
-                    .accessibility_label(tip)
-                    .xsmall()
-                    .text()
-                    .tab_stop(false)
-                    .loading(reading)
-                    .tooltip(tip)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.toggle_bare(index, window, cx);
-                    }));
+                let eye =
+                    crate::ui::busy(Button::new(("plugin-secret-eye", index)), icon, "", reading)
+                        .accessibility_label(tip)
+                        .xsmall()
+                        .text()
+                        .tab_stop(false)
+                        .tooltip(tip)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_bare(index, window, cx);
+                        }));
                 div()
                     .id(("plugin-field", index))
                     .test_support()

@@ -813,7 +813,7 @@ impl ImportDialog {
                 .child(
                     h_flex()
                         .gap(px(8.))
-                        .child(Spinner::new().small())
+                        .child(fr_ui::marks::sticks(15.))
                         .child(tr("正在读取…")),
                 )
                 .into_any_element();
@@ -945,7 +945,7 @@ impl ImportDialog {
                     .flex_none()
                     .w(px(200.))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(ui::filter_field(&self.search, cx)),
+                    .child(ui::search_field(&self.search, cx)),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 let on = toggle_all.iter().filter(|at| this.on[**at]).count() < toggle_all.len();

@@ -727,7 +727,7 @@ fn diff_file(key: &str, file: &FileView, cx: &App) -> Div {
 }
 
 fn diff_lines(file: &FileView, cx: &App) -> Div {
-    let theme = cx.theme();
+    let (theme, tones) = (cx.theme(), ui::tones(cx));
     let (muted, hunk, success, danger) = (
         theme.muted_foreground,
         theme.secondary,
@@ -759,8 +759,8 @@ fn diff_lines(file: &FileView, cx: &App) -> Div {
                         .child(line.text.clone()),
                 );
             }
-            DiffKind::Add => ("+", Some(hsla(135. / 360., 0.55, 0.45, 0.16)), success),
-            DiffKind::Remove => ("-", Some(hsla(0., 0.7, 0.55, 0.15)), danger),
+            DiffKind::Add => ("+", Some(tones.add), success),
+            DiffKind::Remove => ("-", Some(tones.del), danger),
             _ => ("", None, muted),
         };
         Some(

@@ -1048,7 +1048,7 @@ impl KeysPage {
                         .find(|p| p.id == *preset)
                     {
                         Some(p) => fr_ui::presets::icon(&p.icon)
-                            .text_color(fr_ui::presets::color(&p.icon, p.hue, cx)),
+                            .text_color(fr_ui::presets::color(p.hue, cx)),
                         None => ui::icon_small(IconName::SquareTerminal).text_color(muted),
                     }
                 });
@@ -1201,7 +1201,7 @@ impl KeysPage {
             {
                 Some(p) => fr_ui::presets::icon(&p.icon)
                     .size_4()
-                    .text_color(fr_ui::presets::color(&p.icon, p.hue, cx)),
+                    .text_color(fr_ui::presets::color(p.hue, cx)),
                 None => ui::icon(IconName::SquareTerminal).text_color(muted),
             }
         });

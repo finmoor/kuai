@@ -822,7 +822,7 @@ impl SshPage {
                 h_flex()
                     .h(px(40.))
                     .px(px(12.))
-                    .child(Spinner::new().small().color(muted))
+                    .child(fr_ui::marks::sticks(15.))
                     .into_any_element(),
             ),
             (Some(loose), None) if !loose.is_empty() => {

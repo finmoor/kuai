@@ -194,6 +194,10 @@ export interface SideLook {
   dot: "run" | "quiet" | "idle" | "unknown";
   badge: "offline" | "exited" | "proxy" | "trouble" | "ask" | "question" | "unread" | "running" | "waking" | "ago";
   text: string;
+  /** 行尾那一格画什么：`word` 写 `text`，`run` 筷子，`new` 蓝点，`moon` 休眠，`logo` 程序图标 */
+  cell: "word" | "run" | "new" | "moon" | "logo";
+  /** 写字时的颜色；空的是次要文字 */
+  tint: "wait" | "bad" | "";
   last: string;
   tip: string;
 }
@@ -808,7 +812,7 @@ async function connect(attempt: number, redial = false): Promise<void> {
       api: 1,
       client: `kuai-web/${__VERSION__}`,
       lang: lang.value,
-      // 经登录的这台连它名单里的另一台；重连时不再问密码（要问的失败，等人点「立即重试」）
+      // 经登录的这台连它名单里的另一台；重连时不再问密码（要问的失败，等人点「重试」）
       ...(via ? { host: via, quiet: attempt > 1, ...(redial ? { redial: true } : {}) } : {}),
     });
     if (mine !== tries) return next.close();
@@ -865,7 +869,7 @@ async function connect(attempt: number, redial = false): Promise<void> {
 
 function lost(attempt: number): void {
   link.value = { phase: "lost", attempt };
-  // 另一台主机说了连不上的原因（要密码、地址不对）：试几次就停，等人点「立即重试」
+  // 另一台主机说了连不上的原因（要密码、地址不对）：试几次就停，等人点「重试」
   held.value = failure.value !== null && attempt >= 5;
   if (held.value) return;
   // 1、2、4、8 秒，之后每 15 秒一次
@@ -873,7 +877,7 @@ function lost(attempt: number): void {
   retry = window.setTimeout(() => void connect(attempt + 1), delay);
 }
 
-/** 马上再连一次（横幅上的「立即重试」）：人点的，要密码就问。`redial`：到主机的 ssh 也重新建（「重新连接」）。 */
+/** 马上再连一次（横幅上的「重试」）：人点的，要密码就问。`redial`：到主机的 ssh 也重新建（「重新连接」）。 */
 export function reconnect(redial = false): void {
   held.value = false;
   window.clearTimeout(retry);

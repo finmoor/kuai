@@ -67,8 +67,7 @@ pub(super) fn items(
     }
     let mut menu = menu.separator();
     for preset in commands {
-        let icon =
-            presets::icon(&preset.icon).text_color(presets::color(&preset.icon, preset.hue, cx));
+        let icon = presets::icon(&preset.icon).text_color(presets::color(preset.hue, cx));
         let (view, at) = (view.clone(), at.clone());
         menu = menu.item(PopupMenuItem::new(preset.name.clone()).icon(icon).on_click(
             move |_, window, cx| {

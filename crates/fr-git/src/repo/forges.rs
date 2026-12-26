@@ -25,9 +25,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{Align, POPUP_PRIORITY, Placement, Positioner};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::NotificationType;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -134,13 +133,7 @@ pub(super) fn check_icon(kind: CheckKind, size: f32, cx: &App) -> Option<AnyElem
         CheckKind::Fail => (IconName::CircleX, theme.danger),
         CheckKind::Skipped => (IconName::CircleMinus, ui::tones(cx).dim),
         CheckKind::Running => {
-            return Some(
-                Spinner::new()
-                    .icon(IconName::LoaderCircle)
-                    .with_size(px(size))
-                    .color(theme.info)
-                    .into_any_element(),
-            );
+            return Some(fr_ui::marks::sticks(size).into_any_element());
         }
     };
     let icon = Icon::new(icon).size(px(size)).flex_none().text_color(color);
@@ -1075,11 +1068,7 @@ pub(super) fn turning(
         .disabled(off)
         .tooltip(tr("刷新"))
         .child(match turn {
-            true => Spinner::new()
-                .icon(IconName::RefreshCw)
-                .with_size(px(glyph))
-                .color(muted)
-                .into_any_element(),
+            true => fr_ui::marks::sticks(glyph).into_any_element(),
             false => Icon::new(IconName::RefreshCw)
                 .size(px(glyph))
                 .text_color(muted)

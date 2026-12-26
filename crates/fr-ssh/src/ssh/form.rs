@@ -65,7 +65,7 @@ pub(super) fn chain(stops: Vec<(SharedString, SharedString, Stop)>, cx: &App) ->
     let mut column = v_flex();
     for (at, (name, note, stop)) in stops.into_iter().enumerate() {
         let mark = match stop {
-            Stop::Now => Spinner::new().xsmall().into_any_element(),
+            Stop::Now => fr_ui::marks::sticks(13.).into_any_element(),
             Stop::Done => dot(theme.success),
             Stop::Bad => dot(theme.danger),
             Stop::Idle => div()
@@ -478,7 +478,7 @@ impl FormPage {
                 let name = tf!("正在连接 {name}…", name = outline.address.as_ref());
                 let stage = Some(outline.stage.unwrap_or(0));
                 vec![
-                    head(Spinner::new().small().into_any_element(), name).into_any_element(),
+                    head(fr_ui::marks::sticks(15.).into_any_element(), name).into_any_element(),
                     (div().text_sm().text_color(muted).child(text)).into_any_element(),
                     self.ssh_chain(&outline, stage, false, cx)
                         .into_any_element(),

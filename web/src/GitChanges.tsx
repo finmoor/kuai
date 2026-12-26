@@ -32,6 +32,7 @@ import {
   report,
   rtick,
   selected,
+  wantedChange,
   stage,
   stageAll,
   undoLast,
@@ -1089,6 +1090,15 @@ export function ChangesPane() {
     loadCounts();
     // 隐藏了未跟踪的：选中的被藏起来就换一个（同电脑版）
     const rows = (area: Area) => (area === "unstaged" ? list.unstaged.filter((row) => !hideUntracked.value || row.kind !== "untracked") : list.staged);
+    const wanted = wantedChange.value;
+    if (wanted?.repo === repoPath.value) {
+      wantedChange.value = null;
+      const area = (["unstaged", "staged"] as Area[]).find((one) => rows(one).some((row) => row.path === wanted.path));
+      if (area && (pick?.area !== area || pick.path !== wanted.path)) {
+        selected.value = { area, path: wanted.path };
+        return;
+      }
+    }
     const index = pick ? rows(pick.area).findIndex((row) => row.path === pick.path) : -1;
     if (pick && index >= 0) {
       at.current = index;

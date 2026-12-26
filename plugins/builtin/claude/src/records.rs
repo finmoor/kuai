@@ -65,6 +65,16 @@ impl Books {
     }
 }
 
+/// 模型说的话：文字块，和干活途中说的（记成思考块，这一行的 `thinkingDisplay` 是 `updates`）。`row` 是
+/// 整行，`block` 是里面的一块。别的思考块不是。
+pub(crate) fn spoken<'a>(row: &Value, block: &'a Value) -> Option<&'a str> {
+    match block["type"].as_str()? {
+        "text" => block["text"].as_str(),
+        "thinking" if row["thinkingDisplay"] == "updates" => block["thinking"].as_str(),
+        _ => None,
+    }
+}
+
 /// 现在这一支上，原文里 `wanted` 认的那几行出的条目；会话信息只有标题（没有的是头一句话）、目录。搜对话
 /// 用：记录能有几百 MB，别的行只看接在哪，不解析。
 pub fn matching(path: &Path, wanted: impl Fn(&[u8]) -> bool) -> (Vec<Item>, RecInfo) {
@@ -1006,18 +1016,18 @@ impl Reader {
         self.replied = true;
         for (index, block) in (message["content"].as_array().into_iter().flatten()).enumerate() {
             let id = format!("{line}:{index}");
-            match block["type"].as_str() {
-                Some("text") => {
-                    let text = block["text"].as_str().unwrap_or_default();
-                    if text.trim().is_empty() {
-                        continue;
-                    }
-                    let text = match local {
-                        true => tools::keep_lines(text),
-                        false => text.to_string(),
-                    };
-                    self.push(Some(id), at, ItemStatus::Done, Body::Assistant { text });
+            if let Some(text) = spoken(value, block) {
+                if text.trim().is_empty() {
+                    continue;
                 }
+                let text = match local {
+                    true => tools::keep_lines(text),
+                    false => text.trim_end().to_string(),
+                };
+                self.push(Some(id), at, ItemStatus::Done, Body::Assistant { text });
+                continue;
+            }
+            match block["type"].as_str() {
                 Some("thinking") => {
                     let text = block["thinking"].as_str().unwrap_or_default();
                     if text.trim().is_empty() {

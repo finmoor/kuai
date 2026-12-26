@@ -112,9 +112,10 @@ impl Workspace {
         }
     }
 
-    /// 标题栏上的那一组；没有页面的是 None。
+    /// 标题栏上的那一组；没有页面的是 None。`narrow`：窗口窄，都只留图标。
     pub(super) fn render_plugin_tabs(
         &mut self,
+        narrow: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
@@ -145,26 +146,24 @@ impl Workspace {
                 len: tab.name.len(),
                 ..style.to_run(tab.name.len())
             };
-            let size = ui::text_px(13.).to_pixels(window.rem_size());
+            let size = ui::text_px(13.5).to_pixels(window.rem_size());
             let text = SharedString::from(tab.name.clone());
             f32::from((window.text_system().shape_line(text, size, &[run], None)).width)
         };
-        // 图标 15、空隙 7、左 9 右 11；只有图标的两边各 8。另有格子之间的 2
+        // 图标 16、空隙 7、两边各 11；只有图标的两边各 9。另有格子之间的 2
+        let bare = 16. + 18. + 2.;
         let widths: Vec<(f32, f32)> = (tabs.iter())
-            .map(|tab| (name(tab).ceil() + 15. + 7. + 20. + 2., 15. + 16. + 2.))
+            .map(|tab| match narrow {
+                true => (bare, bare),
+                false => (name(tab).ceil() + 16. + 7. + 22. + 2., bare),
+            })
             .collect();
         let room = self.plugin_room();
         let fits = fit(&widths, on, room, MORE);
-        let track = cx.theme().muted;
         let mut group = h_flex()
             .relative()
-            .occlude()
             .flex_none()
-            .ml(px(6.))
-            .p(px(2.))
             .gap(px(2.))
-            .rounded(px(9.))
-            .bg(track)
             .child(gauge(&self.bar_fit.group, cx.entity().downgrade()));
         let mut hidden: Vec<(usize, ViewTab, bool)> = Vec::new();
         for (index, (tab, fit)) in tabs.into_iter().zip(fits).enumerate() {
@@ -172,7 +171,8 @@ impl Workspace {
             match fit {
                 Fit::Hidden => hidden.push((index, tab, selected)),
                 fit => {
-                    let tab = self.render_plugin_tab(index, tab, selected, fit == Fit::Icon, cx);
+                    let bare = narrow || fit == Fit::Icon;
+                    let tab = self.render_plugin_tab(index, tab, selected, bare, cx);
                     group = group.child(tab);
                 }
             }
@@ -191,7 +191,7 @@ impl Workspace {
             return f32::MAX;
         }
         let admin = match self.showing_settings || self.page == Page::Servers {
-            true => fit.admin.get().1 + 6.,
+            true => fit.admin.get().1 + 2.,
             false => 0.,
         };
         bar + whole - left - admin - tail - SPARE
@@ -219,11 +219,8 @@ impl Workspace {
         );
         segment(("page-plugin", index), selected, cx)
             .test_support()
-            .map(|seg| match bare {
-                true => seg.px(px(8.)),
-                false => seg.pl(px(9.)).pr(px(11.)),
-            })
-            .child(parts::mark(&tab.icon, 15., color))
+            .px(px(if bare { 9. } else { 11. }))
+            .child(parts::mark(&tab.icon, 16., color))
             .when(!bare, |seg| seg.child(tab.name.clone()))
             .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -243,24 +240,25 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let (fg, muted, border) = (theme.foreground, theme.muted_foreground, theme.border);
-        let lift = ui::tones(cx).lift;
+        let (fg, muted, current) = (
+            theme.foreground,
+            theme.muted_foreground,
+            theme.sidebar_accent,
+        );
         let inside = (hidden.iter().find(|(.., on)| *on)).map(|(_, tab, _)| tab.icon.clone());
         let icon = match &inside {
-            Some(icon) => parts::mark(icon, 15., fg),
-            None => (Icon::new(IconName::Ellipsis).size(px(15.)))
+            Some(icon) => parts::mark(icon, 16., fg),
+            None => (Icon::new(IconName::Ellipsis).size(px(16.)))
                 .text_color(muted)
                 .into_any_element(),
         };
         let this = cx.entity().downgrade();
         Button::new("page-plugin-more")
             .ghost()
-            .h(px(26.))
-            .w(px(31.))
-            .rounded(px(7.))
-            .when(inside.is_some(), |button| {
-                button.bg(lift).shadow(super::bar::lifted(border))
-            })
+            .h(px(30.))
+            .w(px(32.))
+            .rounded(px(8.))
+            .when(inside.is_some(), |button| button.bg(current))
             .tooltip(tr("更多页面"))
             .child(icon)
             .dropdown_menu(move |menu, _, _| {

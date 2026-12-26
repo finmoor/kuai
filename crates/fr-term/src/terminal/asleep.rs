@@ -13,7 +13,7 @@ use fr_ui::kinds::Lacks;
 use fr_ui::{runner, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -95,7 +95,7 @@ impl TerminalView {
         .detach();
     }
 
-    /// 画面里最上面的横幅；没休眠、横幅画在外面时是 None。每帧画的时候调：顺带记下敲的字送不送出
+    /// 画面底下的横幅；没休眠、横幅画在外面时是 None。每帧画的时候调：顺带记下敲的字送不送出
     /// （[`Self::dormant`]），休眠着时敲了字的提示点「继续」。
     pub(super) fn render_asleep(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let slept = self.slept(cx);
@@ -111,13 +111,7 @@ impl TerminalView {
         if self.banner_outside {
             return None;
         }
-        Some(
-            div()
-                .flex_none()
-                .pt(px(8.))
-                .child(self.sleep_banner(&slept, cx))
-                .into_any_element(),
-        )
+        Some(self.sleep_banner(&slept, cx))
     }
 
     /// 它的运行环境不在了（插件停用、没装）：接不回去，写缺什么、怎么办。
@@ -148,7 +142,7 @@ impl TerminalView {
             None => (String::new(), None),
         };
         let theme = cx.theme();
-        let (fg, border, warning) = (theme.foreground, theme.border, theme.warning);
+        let (fg, warning) = (theme.foreground, theme.warning);
         let icon = |name: IconName| Icon::new(name).size(px(14.));
         let first = |text: &str| text.lines().next().unwrap_or_default().to_string();
         match (slept.waking, slept.failed.clone()) {
@@ -160,8 +154,8 @@ impl TerminalView {
                     (false, true) => tf!("· 就绪后发送：{text}", text = typed),
                     (false, false) => tf!("· 就绪后交给程序：{text}", text = typed),
                 };
-                let spinner = icon(IconName::LoaderCircle);
-                ui::banner("asleep-detail", spinner, tr("正在恢复…"), detail, cx).into_any_element()
+                let sticks = fr_ui::marks::sticks(16.);
+                ui::banner("asleep-detail", sticks, tr("正在恢复…"), detail, cx).into_any_element()
             }
             (false, Some(why)) => {
                 let open = self.asleep_output;
@@ -205,8 +199,7 @@ impl TerminalView {
                                 .max_h(px(160.))
                                 .overflow_y_scroll()
                                 .rounded(px(12.))
-                                .border_1()
-                                .border_color(border)
+                                .bg(ui::tones(cx).sheet)
                                 .font_family(fr_ui::fonts::mono())
                                 .text_size(ui::text_px(12.5))
                                 .text_color(fg)
@@ -262,7 +255,10 @@ impl TerminalView {
 pub fn banner(view: &Entity<TerminalView>, cx: &mut App) -> Option<AnyElement> {
     view.update(cx, |view, cx| {
         let slept = view.slept(cx)?;
-        Some(view.sleep_banner(&slept, cx))
+        let banner = view.sleep_banner(&slept, cx);
+        let column = div().w_full().max_w(px(760.)).child(banner);
+        let row = h_flex().flex_none().justify_center().px(px(12.)).pt(px(4.));
+        Some(row.child(column).into_any_element())
     })
 }
 

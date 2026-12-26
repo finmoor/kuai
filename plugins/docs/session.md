@@ -552,7 +552,7 @@ bins = ["pi"]
 |---|---|---|
 | `user` | 用户说的 | `text`，附的图 `images` |
 | `assistant` | 程序说的，Markdown | `text` |
-| `reasoning` | 思考 | `text` |
+| `reasoning` | 思考，Markdown | `text`：开头的标题（整行加粗）或第一行直接露出来 |
 | `command` | 运行命令 | `command`、`output`；`cwd`、一句说明 `detail`、退出码 `exit`、放到后台的 `background` |
 | `edit` | 改文件 | `files`；出错时程序说的 `output` |
 | `tool` | 用别的工具 | `class`、工具名 `name`、对什么做 `target`、`output`；次要的参数 `detail`、参数原文 `input`、结果里的图 `images`、子任务做的事 `sub` |
@@ -595,7 +595,8 @@ bins = ["pi"]
 - `sub`：子任务一共用了几次工具，最近的若干步。每步是一条，只写画一行要的；它最后答的放 `output`。
 - `error` 的 `fail`：`overloaded` 服务器过载、`rate_limited` 请求太频繁、`server` 服务器出错、`network` 网络断了、`auth` 登录失效、`context_full` 上下文满了、`limit` 额度用完（另写是哪一项 `limit`、什么时候重置 `resets`，这一处是秒）、`compaction` 压缩失败、`refused` 被拒绝、`execution` 程序自己出错、`other`。程序重试过几次写 `retries`。各端照它写提示、给按钮。
 - `turn` 的 `stop`：`done`（不写就是它）、`interrupted` 用户打断、`limit` 额度用完、`auth` 没登录、`error`。后三样都显示「失败」，原因在前面另写一条 `error`。
-- 图只写编号和格式，要看时来取（`records.image`）。
+- 干活途中说给用户听的写 `assistant`，程序记在思考里的也是。
+- 图只写编号和格式，要看时来取（`records.image`）。工具读到的、截的、生成的都给，对话里直接摆出来。
 
 ## 用 jsonl.js 读
 

@@ -518,9 +518,9 @@ impl TermOverview {
         let (app, overview) = (self.app.clone(), cx.entity().downgrade());
         cx.new(|cx| {
             let mut page = crate::session_new::NewSession::new(app, host, repo, window, cx);
-            // 下面写仓库现在的分支：会话页读过的（详情面板）
-            page.set_branch_of(std::rc::Rc::new(move |entry: &RepoEntry, cx: &App| {
-                overview.upgrade()?.read(cx).branch_name(entry)
+            // 仓库现在的分支、改动：会话页读过的（详情面板）
+            page.set_look_of(std::rc::Rc::new(move |entry: &RepoEntry, cx: &App| {
+                overview.upgrade()?.read(cx).repo_look(entry)
             }));
             page
         })

@@ -130,7 +130,7 @@ impl SshPage {
                     .gap(px(7.))
                     .text_size(ui::text_px(12.5))
                     .text_color(muted)
-                    .when(busy, |row| row.child(Spinner::new().with_size(px(12.))))
+                    .when(busy, |row| row.child(fr_ui::marks::sticks(13.)))
                     .child(when),
             )
             .child(

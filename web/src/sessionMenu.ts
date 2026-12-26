@@ -204,7 +204,7 @@ export function sendFiles(row: SessionRow): void {
 export const chatAttach = new Map<string, (files: File[]) => void>();
 
 /** 显示着的对话登记的「打开查找栏」（会话 id → 打开）。 */
-export const chatFinds = new Map<string, () => void>();
+export const chatFinds = signal<Record<string, () => void>>({});
 
 async function upload(row: SessionRow, files: File[]): Promise<void> {
   if (files.length === 0) return;
@@ -252,7 +252,7 @@ export function sessionMenu(row: SessionRow, hooks: MenuHooks): MenuEntry[] {
   const beside = splitEntry(row, at.page === "session" ? at.id : null);
   if (beside) items.push(beside);
   items.push({ text: pinned ? t("取消固定") : t("固定"), run: () => togglePinTerm(row.id) });
-  const find = chatFinds.get(row.id);
+  const find = chatFinds.value[row.id];
   if (find) items.push({ text: t("在此对话中搜索…"), trail: hint("git.find"), run: find });
   items.push({ sep: true }, { text: t("重命名…"), trail: "F2", run: hooks.rename }, { text: t("发送图片或文件…"), run: () => sendFiles(row) });
   const query = new URLSearchParams({ from: row.id, repo: group?.kind === "repo" ? group.key : "" });

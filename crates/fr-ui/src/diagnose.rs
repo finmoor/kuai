@@ -21,9 +21,8 @@ use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -1355,10 +1354,7 @@ fn steps_box(steps: &[Step], cx: &App) -> Div {
         .border_color(border)
         .children(steps.iter().enumerate().map(|(ix, step)| {
             let icon: AnyElement = match step.state {
-                State::Wait => Spinner::new()
-                    .icon(Icon::new(IconName::LoaderCircle))
-                    .with_size(px(14.))
-                    .into_any_element(),
+                State::Wait => crate::marks::sticks(14.).into_any_element(),
                 State::Ok => ui::icon(IconName::CircleCheck)
                     .text_color(success)
                     .into_any_element(),

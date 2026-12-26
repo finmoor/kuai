@@ -1,5 +1,5 @@
 //! 主机占用的画法：一条用量、CPU 曲线、网速、占用最多的进程，和「看得见才读」。SSH 主机的「负载」、「管理
-//! 此主机」的「概览」、会话页左栏底部的那一行共用；写成什么字、哪里换颜色在 [`fr_front::system`]。
+//! 此主机」的「概览」、标题栏上点开的弹层共用；写成什么字、哪里换颜色在 [`fr_front::system`]。
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -137,6 +137,8 @@ pub struct Bar {
     label: SharedString,
     percent: Option<u32>,
     value: SharedString,
+    /// 地方窄时用的
+    pair: SharedString,
     high: bool,
     path: bool,
     tip: Option<SharedString>,
@@ -148,6 +150,7 @@ impl Bar {
             label: label.into(),
             percent,
             value: SharedString::default(),
+            pair: SharedString::default(),
             high: false,
             path: false,
             tip: None,
@@ -159,6 +162,7 @@ impl Bar {
         let mut bar = Self::new(label, meter.and_then(|meter| meter.percent));
         if let Some(meter) = meter {
             bar.value = meter.size.clone().into();
+            bar.pair = meter.pair.clone().into();
             bar.high = meter.high;
         }
         bar
@@ -194,7 +198,7 @@ impl Bar {
             true => cx.theme().warning,
             false => cx.theme().foreground,
         };
-        self.row(index, 52., 5., cx)
+        self.row(index, 52., cx)
             .when_some(tip, |row, tip| {
                 row.tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
             })
@@ -209,18 +213,42 @@ impl Bar {
             true => (theme.warning, theme.warning),
             false => (theme.foreground, theme.muted_foreground),
         };
-        self.row(index, label, 6., cx)
+        self.row(index, label, cx)
             .child(Self::cell(percent(self.percent).into(), 36., part))
             .child(Self::cell(self.value.clone(), 116., size))
             .into_any_element()
     }
 
-    fn row(&self, index: usize, label: f32, height: f32, cx: &App) -> Stateful<Div> {
+    /// 标题栏上点开的弹层里的一条：百分比单列一栏，右边写短的。
+    pub fn brief(mut self, index: usize, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let part = match self.high {
+            true => theme.warning,
+            false => theme.foreground,
+        };
+        let tip = self.tip.take();
+        let value = match self.pair.is_empty() {
+            true => self.value.clone(),
+            false => self.pair.clone(),
+        };
+        self.row(index, 42., cx)
+            .h(px(27.))
+            .text_size(ui::text_px(13.))
+            .when_some(tip, |row, tip| {
+                row.tooltip(move |window, cx| ui::full_text_tip(tip.clone(), window, cx))
+            })
+            .child(Self::cell(percent(self.percent).into(), 34., part))
+            .child(Self::cell(value, 88., muted).text_size(ui::text_px(12.)))
+            .into_any_element()
+    }
+
+    fn row(&self, index: usize, label: f32, cx: &App) -> Stateful<Div> {
         let theme = cx.theme();
         let filled = self.percent.unwrap_or(0).min(100) as f32 / 100.;
         let color = match self.high {
             true => theme.warning,
-            false => theme.primary,
+            false => theme.muted_foreground,
         };
         h_flex()
             .id(("load-bar", index))
@@ -239,11 +267,11 @@ impl Bar {
                 div()
                     .flex_1()
                     .min_w(px(24.))
-                    .h(px(height))
-                    .rounded(px(3.))
-                    .bg(theme.secondary)
+                    .h(px(4.))
+                    .rounded(px(2.))
+                    .bg(theme.foreground.opacity(0.14))
                     .overflow_hidden()
-                    .child(div().h_full().w(relative(filled)).rounded(px(3.)).bg(color)),
+                    .child(div().h_full().w(relative(filled)).rounded(px(2.)).bg(color)),
             )
     }
 
@@ -427,36 +455,16 @@ pub fn by_seg(
     cx: &App,
     pick: impl Fn(By, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    let theme = cx.theme();
-    let (secondary, background, muted) =
-        (theme.secondary, theme.background, theme.muted_foreground);
     let one = |by: By, id: &'static str, label: &'static str| {
         let (on, pick) = (now == by, pick.clone());
-        div()
-            .id(id)
+        ui::seg(id, label, on, cx)
             .test_support()
-            .flex()
-            .items_center()
             .h(px(height))
-            .px(px(if height < 24. { 8. } else { 10. }))
-            .rounded(px(4.))
-            .text_size(ui::text_px(12.))
-            .cursor_pointer()
-            .when(on, |seg| {
-                seg.bg(background)
-                    .shadow_xs()
-                    .font_weight(FontWeight::MEDIUM)
+            .when(!on, |seg| {
+                seg.on_click(move |_, window, cx| pick(by, window, cx))
             })
-            .when(!on, |seg| seg.text_color(muted))
-            .on_click(move |_, window, cx| pick(by, window, cx))
-            .child(label)
     };
-    h_flex()
-        .flex_none()
-        .p(px(2.))
-        .gap(px(2.))
-        .rounded(px(ui::RADIUS))
-        .bg(secondary)
+    ui::segs(cx)
         .child(one(By::Cpu, "load-by-cpu", "CPU"))
         .child(one(By::Mem, "load-by-mem", tr("内存")))
 }
@@ -475,7 +483,7 @@ pub fn processes(info: Option<&InfoView>, by: By, wide: bool, cx: &App) -> Div {
     // 窄窗口里两列并排，数字几列只占够用的宽，留给名称
     let (pid_width, cpu_width, mem_width) = match wide {
         true => (52., 54., 68.),
-        false => (0., 54., 62.),
+        false => (0., 64., 64.),
     };
     let cell = |width: f32, text: SharedString, on: bool| {
         div()
@@ -514,7 +522,7 @@ pub fn processes(info: Option<&InfoView>, by: By, wide: bool, cx: &App) -> Div {
                 .text_size(ui::text_px(if wide { 13. } else { 12.5 }))
                 .map(|line| match wide {
                     true => line.flex_1().min_h(px(27.)).max_h(px(36.)),
-                    false => line.flex_none().h(px(25.)),
+                    false => line.flex_none().h(px(23.)),
                 })
                 .child(
                     ui::clipped(("load-process", index), text(|row| &row.name))

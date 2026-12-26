@@ -15,9 +15,10 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -45,27 +46,42 @@ pub fn tones(cx: &App) -> crate::palette::Tones {
 pub struct PickTint {
     /// 悬停
     pub hover: Hsla,
-    /// 选中的：主色的淡底
+    /// 选中的
     pub picked: Hsla,
     /// 选中的又悬停
     pub picked_hover: Hsla,
-    /// 勾：写字用的主色
+    /// 勾
     pub mark: Hsla,
 }
 
-/// 弹层里几选一的选项行（模型、思考深度这些）的颜色：选中的铺主色的淡底，和悬停的灰底分得开。
+/// 弹层里几选一的选项行（模型、思考深度这些）的颜色。
 pub fn pick_tint(cx: &App) -> PickTint {
     let theme = cx.theme();
-    let (picked, picked_hover) = match theme.is_dark() {
-        true => (0.2, 0.26),
-        false => (0.1, 0.14),
-    };
     PickTint {
         hover: theme.list_hover,
-        picked: theme.primary.opacity(picked),
-        picked_hover: theme.primary.opacity(picked_hover),
-        mark: theme.link,
+        picked: theme.list_active,
+        picked_hover: theme.secondary_hover,
+        mark: theme.foreground,
     }
+}
+
+/// 文字链接：次要文字的颜色加一道淡的下划线，悬停变成正文色。
+pub fn link_text(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (fg, muted) = (theme.foreground, theme.muted_foreground);
+    div()
+        .id(id)
+        .flex_none()
+        .cursor_pointer()
+        .text_color(muted)
+        .underline()
+        .text_decoration_color(muted.opacity(0.45))
+        .hover(|s| s.text_color(fg))
+        .child(label.into())
 }
 
 /// 界面字号是默认的几倍：估算文字宽度时乘上。
@@ -169,6 +185,29 @@ pub fn clipped_with_tip(
                 no_tip(cx)
             }
         })
+}
+
+/// 一条路径：目录淡、放不下时省略，文件名一直看得全；悬停看整条。
+pub fn path_text(id: impl Into<ElementId>, path: &str, cx: &App) -> Stateful<Div> {
+    let path = one_line(path.to_string());
+    let cut = path.rfind(['/', '\\']).map_or(0, |at| at + 1);
+    let (dir, name) = (path[..cut].to_string(), path[cut..].to_string());
+    h_flex()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .whitespace_nowrap()
+        .when(!dir.is_empty(), |line| {
+            line.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(dir),
+            )
+        })
+        .child(div().flex_none().max_w_full().truncate().child(name))
+        .tooltip(move |window, cx| full_text_tip(path.clone(), window, cx))
 }
 
 /// 最多画 `lines` 行的说明，多的省略；放不下时悬停才显示全文。
@@ -353,6 +392,12 @@ pub fn tip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> 
     tracked(tip, cx)
 }
 
+/// 菜单里一行的提示：菜单开着时也弹。
+pub fn menu_tip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
+    let tip = Tooltip::new(text.into()).build(window, cx);
+    tracked(tip, cx)
+}
+
 /// 带一个按钮的通知。文字和按钮一行放得下时并排；放不下时按钮换到下一行、靠右，文字占满整行。
 /// 组件自带的 `Notification::action` 总把按钮放在文字右边，文字那一栏只剩一百来宽，稍长的句子
 /// 会折成四五行。和 `action` 一样默认不自动消失，要自动消失的在后面接 `.autohide(true)`。
@@ -446,6 +491,142 @@ fn sized_button(button: Button, label: SharedString, height: f32, pad: f32, text
         .child(div().text_size(text_px(text)).child(label))
 }
 
+/// 按钮的图标和字；忙着时图标换成筷子，点不动。`label` 空着是只有图标的。
+pub fn busy(button: Button, icon: IconName, label: &'static str, busy: bool) -> Button {
+    match (busy, label.is_empty()) {
+        (false, true) => button.icon(self::icon(icon)),
+        (false, false) => button.icon(self::icon(icon)).label(label),
+        (true, true) => (button.loading(true)).child(crate::marks::sticks(15.)),
+        (true, false) => (button.loading(true).accessibility_label(label))
+            .child(crate::marks::sticks(15.))
+            .child(label),
+    }
+}
+
+/// 长条的主按钮带下拉（「提交 ⌄」）：两半挨着，中间一道缝。`off` 时左半边点不动、两半都变灰，菜单照样能开。
+pub fn split_primary(
+    id: &'static str,
+    main: Button,
+    off: bool,
+    menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+) -> Div {
+    let look = |button: Button| match off {
+        true => button.secondary(),
+        false => button.primary(),
+    };
+    h_flex()
+        .flex_none()
+        .gap(px(1.))
+        .child(
+            look(main)
+                .h(px(30.))
+                .pl(px(13.))
+                .pr(px(10.))
+                .rounded_l(px(9.))
+                .rounded_r(px(0.))
+                .disabled(off),
+        )
+        .child(
+            look(Button::new(id))
+                .h(px(30.))
+                .w(px(26.))
+                .p_0()
+                .rounded_l(px(0.))
+                .rounded_r(px(9.))
+                .icon(Icon::new(IconName::ChevronDown).size(px(12.)))
+                .accessibility_label(tr("更多"))
+                // 按钮多在窗口底下，菜单往上开
+                .dropdown_menu_with_anchor(Anchor::BottomRight, menu),
+        )
+}
+
+/// 加了几行、删了几行（「+12 −3」）；没有的那一半不写。
+pub fn plus_minus(added: usize, removed: usize, cx: &App) -> Div {
+    let tones = tones(cx);
+    let one = |sign: &str, n: usize, color: Hsla| {
+        (n > 0).then(|| div().text_color(color).child(format!("{sign}{n}")))
+    };
+    h_flex()
+        .flex_none()
+        .gap(px(6.))
+        .font_family(crate::fonts::mono())
+        .text_size(text_px(12.))
+        .children(one("+", added, tones.add_fg))
+        .children(one("−", removed, tones.del_fg))
+}
+
+/// 三态的勾选框：`Some(true)` 是勾，`None` 是一部分（「—」），`Some(false)` 是空的。
+pub fn check_box(
+    id: impl Into<ElementId>,
+    state: Option<bool>,
+    enabled: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (primary, on_primary, fg, muted) = (
+        theme.primary,
+        theme.primary_foreground,
+        theme.foreground,
+        theme.muted_foreground,
+    );
+    let empty = state == Some(false);
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(16.))
+        .rounded(px(5.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .map(|el| match empty {
+            true => (el.border(px(1.5)).border_color(fg.opacity(0.34)))
+                .when(enabled, |el| el.hover(|s| s.border_color(muted))),
+            false => el.bg(primary).text_color(on_primary),
+        })
+        .when(enabled, |el| el.cursor_pointer())
+        .when(!enabled, |el| el.opacity(0.4))
+        .children(match state {
+            Some(true) => Some(Icon::new(IconName::Check).size(px(12.))),
+            None => Some(Icon::new(IconName::Minus).size(px(12.))),
+            Some(false) => None,
+        })
+}
+
+/// 分段控件的底：里面放几个 [`seg`]。
+pub fn segs(cx: &App) -> Div {
+    h_flex()
+        .flex_none()
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(px(8.))
+        .bg(cx.theme().list_hover)
+}
+
+/// 分段控件里的一格；选中的（`on`）不用接点击。
+pub fn seg(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (fg, muted, lift) = (theme.foreground, theme.muted_foreground, tones(cx).lift);
+    h_flex()
+        .id(id)
+        .flex_none()
+        .h(px(24.))
+        .px(px(10.))
+        .gap(px(5.))
+        .rounded(px(6.))
+        .whitespace_nowrap()
+        .text_size(text_px(12.5))
+        .map(|el| match on {
+            true => el.bg(lift).text_color(fg),
+            false => (el.text_color(muted).cursor_pointer()).hover(|s| s.text_color(fg)),
+        })
+        .child(label.into())
+}
+
 /// 顶栏上的图标按钮（第五版 `.ib`，28 见方）；`on` 是它管的东西开着。会话页、Git、文件三页的顶栏
 /// 共用。
 pub fn head_button(id: impl Into<ElementId>, icon: IconName, on: bool, cx: &App) -> Stateful<Div> {
@@ -482,8 +663,21 @@ pub fn icon_button(
         .child(Icon::new(icon).size(px(glyph)))
 }
 
-/// 左栏的过滤框（第五版 `.flt`）：浅底、圆角，前面放大镜，没有边框。
+/// 左栏的过滤框：浅底、圆角，没有边框。
 pub fn filter_field(state: &Entity<gpui_kit::component::input::InputState>, cx: &App) -> Div {
+    bare_field(state, IconName::ListFilter, cx)
+}
+
+/// 搜索框：和 [`filter_field`] 一样，前面是放大镜。
+pub fn search_field(state: &Entity<gpui_kit::component::input::InputState>, cx: &App) -> Div {
+    bare_field(state, IconName::Search, cx)
+}
+
+fn bare_field(
+    state: &Entity<gpui_kit::component::input::InputState>,
+    icon: IconName,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     div()
         .h(px(30.))
@@ -496,21 +690,16 @@ pub fn filter_field(state: &Entity<gpui_kit::component::input::InputState>, cx: 
                 .appearance(false)
                 .small()
                 .cleanable(true)
-                .prefix(
-                    Icon::new(IconName::Search)
-                        .size(px(14.))
-                        .text_color(tones(cx).dim),
-                ),
+                .prefix(Icon::new(icon).size(px(14.)).text_color(tones(cx).dim)),
         )
 }
 
 /// 计数的小块：侧栏「本地修改」后面的数字、分组里有几项。
 pub fn count_pill(count: usize, strong: bool, cx: &App) -> Div {
     let theme = cx.theme();
-    let (bg, fg) = if strong {
-        (theme.primary, theme.primary_foreground)
-    } else {
-        (theme.muted, theme.muted_foreground)
+    let (bg, fg) = match strong {
+        true => (theme.list_active, theme.foreground),
+        false => (theme.muted, theme.muted_foreground),
     };
     div()
         .flex_none()
@@ -527,24 +716,15 @@ pub fn count_pill(count: usize, strong: bool, cx: &App) -> Div {
         .child(count.to_string())
 }
 
-/// 按名字生成的头像：一个带颜色的圆，里面是名字的首字。同一个名字颜色不变。
+/// 头像：一个圆，里面是名字的首字。
 pub fn avatar(name: &str, size: f32, cx: &App) -> Div {
     let theme = cx.theme();
-    let colors = [
-        theme.blue,
-        theme.green,
-        theme.magenta,
-        theme.cyan,
-        theme.yellow,
-        theme.red,
-    ];
-    let color = colors[name_slot(name, colors.len())];
     div()
         .flex_none()
         .size(px(size))
         .rounded_full()
-        .bg(color.opacity(0.22))
-        .text_color(color)
+        .bg(theme.list_active)
+        .text_color(theme.muted_foreground)
         .flex()
         .items_center()
         .justify_center()
@@ -554,13 +734,7 @@ pub fn avatar(name: &str, size: f32, cx: &App) -> Div {
         .child(initial(name))
 }
 
-/// 文件夹图标的颜色：文件页、本地修改、提交详情、比较的树和侧栏里分支的文件夹都用它，一眼分得出
-/// 哪一行是文件夹。
-pub fn folder_color(cx: &App) -> Hsla {
-    cx.theme().info.opacity(0.85)
-}
-
-pub use fr_core::chip::{HUES, REPO_HUES, hue_slots, initial, initials, name_slot};
+pub use fr_core::chip::{HUES, hue_slots, initial, initials, name_slot};
 
 /// 第 `slot` 种工作区颜色（哪个工作区是第几种见 `AppState::workspace_hues`）。从当前主题的标志色
 /// 取，换主题跟着换。不用黄色：终端「已停下」是黄的；红色单用像出错，和黄、紫各混一半。
@@ -616,32 +790,15 @@ pub fn reach_mark(way: (&str, &str, bool), size: f32, color: Hsla) -> AnyElement
     }
 }
 
-/// 仓库色块的颜色（会话页左栏、顶栏）：按名字分，同一个名字颜色不变。深色用亮一档的，浅色用深一档的。
-pub(crate) fn repo_color(name: &str, cx: &App) -> Hsla {
-    const DARK: [u32; REPO_HUES] = [
-        0x34d399, 0xa78bfa, 0x2dd4bf, 0x818cf8, 0x38bdf8, 0xfb7185, 0xe879f9, 0xfb923c,
-    ];
-    const LIGHT: [u32; REPO_HUES] = [
-        0x059669, 0x7c3aed, 0x0d9488, 0x4f46e5, 0x0284c7, 0xe11d48, 0xc026d3, 0xea580c,
-    ];
-    let slot = name_slot(name, REPO_HUES);
-    let hex = if cx.theme().is_dark() {
-        DARK[slot]
-    } else {
-        LIGHT[slot]
-    };
-    rgb(hex).into()
-}
-
-/// 仓库的色块：名字的缩写，底色是仓库颜色的 15%。
+/// 仓库的小块：名字的缩写。
 pub fn repo_chip(name: &str, size: f32, cx: &App) -> Div {
-    let color = repo_color(name, cx);
+    let theme = cx.theme();
     div()
         .flex_none()
         .size(px(size))
         .rounded(px(size * 0.3))
-        .bg(color.opacity(0.15))
-        .text_color(color)
+        .bg(theme.list_active)
+        .text_color(theme.muted_foreground)
         .flex()
         .items_center()
         .justify_center()
@@ -661,7 +818,7 @@ pub fn banner(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
-    let (border, muted, fg) = (theme.border, theme.muted_foreground, theme.foreground);
+    let (muted, fg) = (theme.muted_foreground, theme.foreground);
     let detail: SharedString = detail.into();
     h_flex()
         .flex_none()
@@ -672,8 +829,6 @@ pub fn banner(
         .pr(px(6.))
         .gap(px(8.))
         .rounded(px(12.))
-        .border_1()
-        .border_color(border)
         .bg(tones(cx).card)
         .text_size(text_px(13.))
         .text_color(muted)
@@ -975,28 +1130,36 @@ pub fn new_workspace_dialog(
     });
 }
 
-/// 「⋯」：收起来的工具（会话页、仓库终端页的并排查看、发送文件、重启，设计见
-/// `docs/design/session-tabs/` 方案 B）。只有图标，菜单往左下展开。悬停提示用 [`tip`]：
-/// 菜单开着时不弹，组件自带的提示会盖住菜单的第一项。
+/// 「⋯」：收起来的工具。菜单往左下展开。
 pub fn more_tools(
     id: &'static str,
-    menu: impl Fn(
-        gpui_kit::component::menu::PopupMenu,
-        &mut Window,
-        &mut Context<gpui_kit::component::menu::PopupMenu>,
-    ) -> gpui_kit::component::menu::PopupMenu
-    + 'static,
+    menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+) -> impl IntoElement {
+    tool_menu(id, IconName::Ellipsis, tr("更多"), Anchor::TopRight, menu)
+}
+
+/// 只有图标、点开是菜单的按钮。悬停提示用 [`tip`]：菜单开着时不弹，组件自带的提示会盖住菜单的第一项。
+pub fn tool_menu(
+    id: &'static str,
+    glyph: IconName,
+    name: &'static str,
+    anchor: Anchor,
+    menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
 ) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("{id}-tip")))
         .flex_none()
-        .tooltip(|window, cx| tip(tr("更多"), window, cx))
+        .tooltip(move |window, cx| tip(name, window, cx))
         .child(
             Button::new(id)
                 .ghost()
                 .small()
-                .icon(icon(IconName::Ellipsis))
-                .dropdown_menu_with_anchor(Anchor::TopRight, menu),
+                .size(px(28.))
+                .p_0()
+                .rounded(px(7.))
+                .accessibility_label(name)
+                .icon(icon(glyph))
+                .dropdown_menu_with_anchor(anchor, menu),
         )
 }
 

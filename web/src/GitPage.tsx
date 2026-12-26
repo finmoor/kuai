@@ -748,10 +748,11 @@ function Section(props: {
         onClick={() => !props.filtering && props.toggle(props.id)}
         onContextMenu={items ? (event) => menu(event, items()) : undefined}
       >
-        <Icon name={closed ? "right" : "down"} />
         <span class="ght">{props.title}</span>
-        {props.extra}
         <span class="n">{props.count}</span>
+        <Icon name={closed ? "right" : "down"} class={closed ? "" : "rcv"} />
+        <span class="sp" />
+        {props.extra}
       </button>
       {!closed && props.children}
     </>

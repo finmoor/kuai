@@ -70,16 +70,19 @@ pub fn drag(
     });
 }
 
-/// 侧栏不拖时的宽度（同会话页左栏）
-pub const SIDEBAR_DEFAULT: f32 = 272.;
+/// 侧栏不拖时的宽度；窗口不到 [`SLIM_BELOW`] 宽时窄一些
+pub const SIDEBAR_DEFAULT: f32 = 264.;
+const SIDEBAR_SLIM: f32 = 242.;
+const SLIM_BELOW: f32 = 1180.;
 
 /// 侧栏展开着时多宽（窗口宽 `vw`）：右边至少留 560 给提交列表或文件列表加改动。
 ///
 /// 会话页左边的列表也用它，右边的画面才和仓库的终端页一样大。
 pub fn sidebar_open(layout: &Layout, vw: f32) -> f32 {
     let max = (vw - 560.).min(480.);
-    layout
-        .sidebar
-        .unwrap_or(SIDEBAR_DEFAULT)
-        .clamp(160., max.max(160.))
+    let default = match vw <= SLIM_BELOW {
+        true => SIDEBAR_SLIM,
+        false => SIDEBAR_DEFAULT,
+    };
+    layout.sidebar.unwrap_or(default).clamp(160., max.max(160.))
 }

@@ -1,110 +1,94 @@
-//! 左栏列什么：按工作区、仓库排好的 [`Side`]，键盘上下走的那串 [`Pick`]，以及该亮哪一行。
+//! 左栏列什么：排好的 [`Side`]，键盘上下走的那串 [`Pick`]，以及该亮哪一行。
 
 use super::*;
 
 impl TermOverview {
-    /// 左栏里要画的：最上面固定的会话、固定的仓库，下面一个仓库一层，最后是临时会话。收起的一层
-    /// 只列正在看的那条。只列有会话的仓库（[`Self::hub`]）：归档在归档页里，不在这里。
+    /// 左栏里要画的：等着处理的、固定的单独在上面（每个会话只列一处），下面一个仓库一层，最后是临时
+    /// 会话。收起的一层只列正在看的那条。
     pub(super) fn side(&self, hub: &[RepoGroup], cx: &App) -> Side {
         let app = self.app.read(cx);
         let pins = &app.settings.term_hub;
         let looking = self.focused_slot().cloned();
         let temp_collapsed = pins.collapsed_temp.contains(&self.host);
         let repo = |(entry, rows): &Repo| {
-            let (pinned, own) = ordered(rows, &pins.pinned_terms, &pins.order);
-            let all: Vec<Row> = pinned.into_iter().chain(own).collect();
+            let (_, mut own) = ordered(rows, &pins.pinned_terms, &pins.order);
+            own.retain(|row| !row.needs());
             let temp = fr_core::protocol::is_session_dir(&entry.path);
             let collapsed = match temp {
                 true => temp_collapsed,
                 false => pins.collapsed_repos.contains(entry),
             };
+            // 会话都列在上面了的不占位置
+            if own.is_empty() && !rows.is_empty() {
+                return None;
+            }
             let (listed, hidden) = match collapsed {
-                true => {
-                    (all.iter().cloned()).partition(|row| looking.as_ref() == Some(&row.slot()))
-                }
-                false => (all.clone(), Vec::new()),
+                true => (own.into_iter()).partition(|row| looking.as_ref() == Some(&row.slot())),
+                false => (own, Vec::new()),
             };
-            SideRepo {
+            Some(SideRepo {
                 entry: entry.clone(),
-                all,
                 listed,
                 hidden,
                 collapsed,
-            }
+                pinned: pins.pinned_repos.contains(entry),
+            })
         };
-        let pinned_terms: Vec<Row> = pins
-            .pinned_terms
-            .iter()
+        let waiting: Vec<Row> = rows_in(hub).filter(|row| row.needs()).cloned().collect();
+        let pinned: Vec<Row> = (pins.pinned_terms.iter())
             .filter_map(|slot| row_in(hub, slot))
+            .filter(|row| !row.needs())
             .cloned()
             .collect();
-        let pinned_repos: Vec<SideRepo> = pins
-            .pinned_repos
-            .iter()
+        let mut repos: Vec<SideRepo> = (pins.pinned_repos.iter())
             .filter_map(|entry| repo_in(hub, entry))
-            .map(repo)
+            .filter_map(repo)
             .collect();
-        let (mut repos, mut temp) = (Vec::new(), Vec::new());
+        let mut temp = Vec::new();
         for item in hub.iter().flat_map(|group| &group.repos) {
             if pins.pinned_repos.contains(&item.0) {
                 continue;
             }
             match fr_core::protocol::is_session_dir(&item.0.path) {
-                true => temp.push(repo(item)),
-                false => repos.push(repo(item)),
+                true => temp.extend(repo(item)),
+                false => repos.extend(repo(item)),
             }
         }
-        temp.retain(|repo| !repo.all.is_empty());
-        // 窗口的主机没连着：没有会话可列时（断开后还留着列表的照常列）左栏里给「连接」
-        let offline = self.host != LOCAL && {
-            let board = self.board.read(cx);
-            let empty = repos.is_empty() && temp.is_empty() && pinned_terms.is_empty();
-            !board.watching(&self.host) && (!board.is_offline(&self.host) || empty)
-        };
+        temp.retain(|repo| !repo.listed.is_empty() || !repo.hidden.is_empty());
         Side {
-            pinned_terms,
-            pinned_repos,
+            waiting,
+            pinned,
             repos,
             temp,
             temp_collapsed,
-            offline,
         }
     }
 
     /// 左栏里从上到下能选的行（「临时会话」那一层不能选，直接是它的会话）：和画的一样。
     pub(super) fn picks(side: &Side) -> Vec<Pick> {
-        let pinned = side.pinned_terms.iter();
-        let mut picks: Vec<Pick> = pinned.map(|row| Pick::Pinned(row.slot())).collect();
-        for repo in side.pinned_repos.iter().chain(&side.repos) {
-            if !fr_core::protocol::is_session_dir(&repo.entry.path) {
-                picks.push(Pick::Repo(repo.entry.clone()));
-            }
-            picks.extend(repo.listed.iter().map(|row| Pick::Term(row.slot())));
+        let term = |row: &Row| Pick::Term(row.slot());
+        let mut picks: Vec<Pick> = side.waiting.iter().chain(&side.pinned).map(term).collect();
+        for repo in &side.repos {
+            picks.push(Pick::Repo(repo.entry.clone()));
+            picks.extend(repo.listed.iter().map(term));
         }
-        for repo in &side.temp {
-            picks.extend(repo.listed.iter().map(|row| Pick::Term(row.slot())));
-        }
+        picks.extend(side.temp.iter().flat_map(|repo| &repo.listed).map(term));
         picks
     }
 
-    /// 左栏里高亮哪一行：上一次选的是会话，就是显示着的那个会话的那一行（「已固定」里的，或者
-    /// 仓库下面的）；那一行没列着，或者选的是仓库，就是选中的仓库。
+    /// 左栏里高亮哪一行：上一次选的是会话，就是显示着的那个会话的那一行；那一行没列着，或者选的是仓库，
+    /// 就是选中的仓库。
     pub(super) fn highlight(&self, side: &Side) -> Option<Pick> {
         let picks = Self::picks(side);
         let listed = |pick: Pick| picks.contains(&pick).then_some(pick);
         if let Some(split) = &self.split {
             let slot = split.cells.get(split.focus).map(|cell| cell.slot.clone())?;
-            return listed(Pick::Term(slot.clone())).or(listed(Pick::Pinned(slot)));
+            return listed(Pick::Term(slot));
         }
-        let term = || self.shown.clone().map(Pick::Term).and_then(listed);
-        let on = match self.cursor {
-            Cursor::Repo => None,
-            Cursor::Pinned => {
-                let pinned = self.shown.clone().map(Pick::Pinned);
-                pinned.and_then(listed).or_else(term)
-            }
-            Cursor::Term => term(),
-        };
-        on.or(self.repo.clone().map(Pick::Repo))
+        let term = (self.shown.clone())
+            .filter(|_| self.cursor == Cursor::Term)
+            .map(Pick::Term)
+            .and_then(listed);
+        term.or(self.repo.clone().map(Pick::Repo))
     }
 }

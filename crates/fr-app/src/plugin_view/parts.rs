@@ -6,8 +6,7 @@ use fr_core::i18n::tr;
 use fr_front::view::ViewItem;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -26,7 +25,7 @@ pub fn status_dot(id: impl Into<ElementId>, item: &ViewItem, cx: &App) -> Option
         "warn" => theme.warning,
         "error" => theme.danger,
         "busy" => {
-            let ring = Spinner::new().with_size(px(10.)).color(theme.info);
+            let ring = fr_ui::marks::sticks(13.);
             return Some(tipped(div().id(id).flex_none().child(ring), &item.state));
         }
         _ => return None,

@@ -144,10 +144,7 @@ pub enum StepDetail {
         cut: u32,
         images: Vec<ImageRef>,
     },
-    /// 思考的内容
-    Text {
-        text: String,
-    },
+    /// 思考、计划的内容
     Markdown {
         md: String,
     },
@@ -288,11 +285,10 @@ pub enum ChatRow {
         line: LineView,
         steps: Vec<StepView>,
     },
-    /// 上面那一行过程里的图：摆出最后几张，前 `hidden` 张合成「+N」；点开在 `images` 里换着看
+    /// 上面那一行过程里的图，排在一行里左右滑；点开在 `images` 里换着看
     Shots {
         key: String,
         images: Vec<ImageRef>,
-        hidden: u32,
     },
     Answer {
         key: String,
@@ -1073,7 +1069,6 @@ fn shots_row<'a>(
         .collect();
     (!images.is_empty()).then(|| ChatRow::Shots {
         key: format!("{key}~shots"),
-        hidden: images.len().saturating_sub(view::SHOTS) as u32,
         images,
     })
 }
@@ -1153,8 +1148,8 @@ fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
                     error: true,
                 },
                 Body::Reasoning { text } => {
-                    line((!text.trim().is_empty()).then(|| StepDetail::Text {
-                        text: text.trim().to_string(),
+                    line(view::gist(text).1.then(|| StepDetail::Markdown {
+                        md: linker.md(&item.id, text.trim()),
                     }))
                 }
                 Body::Todo { todos } => line((!todos.is_empty()).then(|| {
@@ -2178,14 +2173,10 @@ mod tests {
                 },
             )
         };
-        let shots = |items: Vec<Item>| -> Vec<(String, usize, u32)> {
+        let shots = |items: Vec<Item>| -> Vec<(String, usize)> {
             (rows_of(&mut state(items)).into_iter())
                 .filter_map(|row| match row {
-                    ChatRow::Shots {
-                        key,
-                        images,
-                        hidden,
-                    } => Some((key, images.len(), hidden)),
+                    ChatRow::Shots { key, images } => Some((key, images.len())),
                     _ => None,
                 })
                 .collect()
@@ -2212,7 +2203,7 @@ mod tests {
             said("t2"),
             ended.clone(),
         ];
-        assert_eq!(shots(done), [("u1~fold~shots".to_string(), 5, 1)]);
+        assert_eq!(shots(done), [("u1~fold~shots".to_string(), 5)]);
         let none = vec![asked, read("r1", &[]), said("t1"), ended];
         assert!(shots(none).is_empty());
     }

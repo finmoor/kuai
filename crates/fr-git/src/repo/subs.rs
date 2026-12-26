@@ -542,6 +542,7 @@ impl RepoView {
                 cx.subscribe(&view, |_, _, event: &RepoEvent, cx| match event {
                     RepoEvent::Open(entry) => cx.emit(RepoEvent::Open(entry.clone())),
                     RepoEvent::Sessions(entry) => cx.emit(RepoEvent::Sessions(entry.clone())),
+                    RepoEvent::NewSession(entry) => cx.emit(RepoEvent::NewSession(entry.clone())),
                     RepoEvent::NewTerminal { entry, dir, start } => {
                         cx.emit(RepoEvent::NewTerminal {
                             entry: entry.clone(),

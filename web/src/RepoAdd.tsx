@@ -199,19 +199,19 @@ export function CloneDialog(props: { onDone: (root: string) => void; onClose: ()
     <Dialog title={tf("克隆到 {name}", { name: hostName() })} onClose={props.onClose} width={620} closable={!busy} class="mdlg">
       <div class="radd" ref={box} onKeyDown={onEnter(box, () => void start())}>
         <label class="rfield">
-          <span class="rlab">
-            {t("地址")}
-            <span>{t("从仓库页的「Code」按钮复制 HTTPS 或 SSH 地址")}</span>
-          </span>
-          <input
-            class="field"
-            ref={autofocus}
-            disabled={busy}
-            spellcheck={false}
-            placeholder={t("例如 git@example.com:team/project.git")}
-            value={url}
-            onInput={(event) => typeUrl(event.currentTarget.value)}
-          />
+          <span class="rlab">{t("地址")}</span>
+          <div>
+            <input
+              class="field"
+              ref={autofocus}
+              disabled={busy}
+              spellcheck={false}
+              placeholder={t("例如 git@example.com:team/project.git")}
+              value={url}
+              onInput={(event) => typeUrl(event.currentTarget.value)}
+            />
+            <small>{t("从仓库页的「Code」按钮复制 HTTPS 或 SSH 地址")}</small>
+          </div>
         </label>
         <label class="rfield">
           <span class="rlab">{t("存放位置")}</span>
@@ -248,9 +248,14 @@ export function CloneDialog(props: { onDone: (root: string) => void; onClose: ()
           {shownTarget && <div>{tf("克隆到：{target}", { target: shownTarget })}</div>}
           <div>{t("目录不存在时自动创建。私有仓库在主机上认证：SSH 使用主机上的密钥，HTTPS 提示输入用户名和访问令牌。")}</div>
         </div>
-        {status && <p class={`rstatus ${status.bad ? "bad" : ""}`}>{status.text}</p>}
+        {status && (
+          <p class={`rstatus ${status.bad ? "bad" : ""}`}>
+            {busy && <i class="spin" />}
+            {status.text}
+          </p>
+        )}
         {busy && confirming ? (
-          <div class="dbtns rbtns">
+          <div class="dbtns">
             <span class="rask">{t("中止克隆？已下载的内容将删除。")}</span>
             <button class="btn" onClick={() => setConfirming(false)}>
               {t("继续克隆")}
@@ -260,7 +265,7 @@ export function CloneDialog(props: { onDone: (root: string) => void; onClose: ()
             </button>
           </div>
         ) : (
-          <div class="dbtns rbtns">
+          <div class="dbtns">
             {busy ? (
               <button class="btn" onClick={() => setConfirming(true)}>
                 {t("中止…")}
@@ -271,7 +276,6 @@ export function CloneDialog(props: { onDone: (root: string) => void; onClose: ()
               </button>
             )}
             <button class="btn pri" disabled={busy} onClick={() => void start()}>
-              {busy && <i class="rspin" />}
               {t("克隆")}
             </button>
           </div>
@@ -395,14 +399,14 @@ export function NewProjectDialog(props: { onDone: (root: string) => void; onClos
             </button>
           </div>
         </label>
-        <p class={`rline ${line.bad ? "bad" : ""}`}>{line.text}</p>
-        <p class="rline">{t("新建同名文件夹并初始化为 Git 仓库。")}</p>
-        <div class="dbtns rbtns">
+        <p class={`rnote ${line.bad ? "bad" : ""}`}>{line.text}</p>
+        <p class="rnote">{t("新建同名文件夹并初始化为 Git 仓库。")}</p>
+        <div class="dbtns">
           <button class="btn" onClick={props.onClose}>
             {t("取消")}
           </button>
           <button class="btn pri" disabled={busy || !target} onClick={() => void create()}>
-            {busy && <i class="rspin" />}
+            {busy && <i class="spin" />}
             {t("创建并打开")}
           </button>
         </div>
@@ -427,7 +431,7 @@ export function NewProjectDialog(props: { onDone: (root: string) => void; onClos
 // ---------- 「+」：添加仓库（同电脑版仓库标签栏最右的「+」） ----------
 
 /** 新加的仓库：登记进列表（看着的工作区 `workspace` 也放进去），在这一页打开最后一个。 */
-async function addRepos(roots: string[], workspace: string): Promise<void> {
+export async function addRepos(roots: string[], workspace: string): Promise<void> {
   const host = core();
   if (!host || roots.length === 0) return;
   const ops: unknown[] = roots.map((path) => ({ op: "add_repo", path }));

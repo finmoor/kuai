@@ -519,6 +519,44 @@ fn 正文里图片的记号只去掉程序写的() {
 }
 
 #[test]
+fn 生成的图直接摆出来_原文里那一份不算成下一张看的() {
+    let mut log = Log::new("made");
+    log.start("turn-1");
+    log.item(
+        json!({"type": "UserMessage", "id": "u1", "content": [{"type": "text", "text": "画一张"}]}),
+    );
+    let made = fr_core::b64::encode(b"\xff\xd8\xffmade");
+    log.item(
+        json!({"type": "Extension", "kind": "image_gen.generation", "id": "g1",
+        "status": "completed", "revisedPrompt": "一张封面", "result": made,
+        "savedPath": "C:\\x\\g1.png"}),
+    );
+    log.item(json!({"type": "ImageView", "id": "v1", "path": "C:\\x\\a.png"}));
+    let part = |data: &str| json!({"type": "input_image", "image_url": format!("data:image/png;base64,{data}")});
+    let seen = fr_core::b64::encode(b"seen");
+    log.raw(
+        "custom_tool_call_output",
+        r#""call_id":"c1","output""#,
+        json!([part(&made), part(&seen)]),
+    );
+    log.item(
+        json!({"type": "Extension", "kind": "image_gen.generation", "id": "g2",
+        "status": "failed", "result": "", "failure": "blocked"}),
+    );
+    let all = log.books.read(Some(&log.path), &RecordsAsk::default());
+    let shot = |at: usize| match &all.items[at].item.body {
+        Body::Tool { images, input, .. } => (images.clone(), input.clone()),
+        other => panic!("{other:?}"),
+    };
+    let get = |at: usize| image(&log.path, &shot(at).0[0].id).unwrap();
+    assert_eq!((get(1).mime.as_str(), get(1).data), ("image/jpeg", made));
+    assert_eq!(shot(1).1, "一张封面");
+    assert_eq!(shot(1).0.len(), 1);
+    assert_eq!(get(2).data, seen);
+    assert!(shot(3).0.is_empty());
+}
+
+#[test]
 fn 看的图_发的图从原文里取() {
     let png = |text: &str| {
         let data = fr_core::b64::encode(text.as_bytes());

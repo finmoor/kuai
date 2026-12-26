@@ -1396,6 +1396,19 @@ impl TermBoard {
         rows
     }
 
+    /// 主机 `machine` 上等着处理的、有新回复的会话各有几个。
+    pub fn attention(&self, machine: &str) -> (usize, usize) {
+        (self.lists.get(machine).into_iter().flatten())
+            .map(|listed| self.make_row(machine, listed))
+            .filter(|row| row.task.is_none() && row.ssh.is_none())
+            .fold((0, 0), |(needs, unread), row| {
+                (
+                    needs + usize::from(row.needs()),
+                    unread + usize::from(row.unread()),
+                )
+            })
+    }
+
     pub fn row(&self, id: &TermId) -> Option<Row> {
         let listed = self
             .lists

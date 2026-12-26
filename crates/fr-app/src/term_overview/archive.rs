@@ -1,18 +1,17 @@
 //! 会话归档在会话页里的样子（`docs/design/session-archive/`，2026-12-13 选的方向 C）：左栏顶上
 //! 「已归档」和条数，点了右边换成归档页：全部归档按仓库（目录）分组，最近归档的在前，临时会话合成一组
-//! 放最后；可搜索；一行是程序图标、名称、最后一句话、归档原因、结束时间，悬停出「继续对话」「删除」。
-//! 左栏只列有会话的仓库，归档不再挂在各自仓库下面。
+//! 放最后；可搜索；一行是程序图标、名称、结束时间。左栏只列有会话的仓库，归档不再挂在各自仓库下面。
 //!
-//! 点一条右边显示存下的画面，读得出程序的对话的盖上对话（只读），顶栏「已归档 / 仓库 / 名称」，点
-//! 「已归档」、标题栏的后退、Esc 回到归档页；「继续」在原目录新开会话接着对话，会话回到左栏它的仓库下；
-//! 「删除」不留。仓库行右键「查看归档」到归档页、露出它那一组。
+//! 归档页右边够宽时（[`WIDE_MIN`]）分两栏：左边列表，右边是选着的那条：名称、哪个程序、哪个仓库、为什么
+//! 归档，「继续对话」「导出…」「删除…」，下面是存下的画面，读得出程序的对话的盖上对话（只读）。窄了先列表，
+//! 点一条整页看它，顶栏的「‹」、标题栏的后退、Esc 回到列表。「继续」在原目录新开会话接着对话，会话回到
+//! 左栏它的仓库下；「删除」不留。仓库行右键「查看归档」到归档页、露出它那一组。
 //!
 //! 右键「归档」、点 AI 会话那一行上的 × 时请 kuaid 存下再结束（`session.archive`）；程序自己退出、
 //! kuaid 停下时 kuaid 自己存（见 kuaid 的 `archive.rs`）。
 
 use chrono::{Datelike as _, TimeZone as _};
 use fr_core::protocol::Archived;
-use fr_term::term_board::Program;
 
 use super::*;
 
@@ -62,15 +61,17 @@ type Listed = (Place, SharedString, Vec<(SideArchive, SharedString)>);
 
 /// 「查看归档」露出来的那一组亮多久
 const LIT_FOR: Duration = Duration::from_millis(1500);
-/// 归档页一行的高度（组的头也是）
-const PAGE_ROW: f32 = 40.;
+/// 归档页一行的高度
+const PAGE_ROW: f32 = 34.;
+/// 归档页一组的小标题的高度
+const GROUP_HEAD: f32 = 30.;
 /// 归档页两组之间的空
-const GROUP_GAP: f32 = 12.;
-/// 归档页一张卡片的圆角；里面的头、最后一行贴着边线，圆角小一个边线的宽
-const CARD_ROUND: f32 = 10.;
+const GROUP_GAP: f32 = 10.;
+/// 分两栏时列表的宽
+const LIST_WIDTH: f32 = 320.;
 /// 方向键选着的那条离滚动区上下边至少这么远
 const FOLLOW_GAP: f32 = 8.;
-/// 右边至少这么宽，归档页的一行才排「最后一句话」那一列；窄了只排名称、原因、时刻，名称不被挤短
+/// 右边至少这么宽，归档页才分两栏：窄了列表和内容各占整页
 pub(super) const WIDE_MIN: f32 = 740.;
 
 /// 归档按仓库（目录）分组。`list` 最近结束的在前，组按各自最近的那条排；不绑仓库的会话的归档合成
@@ -257,7 +258,7 @@ impl TermOverview {
             .flatten();
         match icon {
             Some(icon) => {
-                let color = presets::color(&icon, None, cx);
+                let color = presets::color(None, cx);
                 slot.child(presets::icon(&icon).size(px(13.)).text_color(color))
             }
             None => slot.child(
@@ -385,7 +386,7 @@ impl TermOverview {
         }));
     }
 
-    /// 归档页里第 `at` 组那张卡片的顶在滚动内容里的位置（按高度算，同 [`Self::follow_archive_cursor`]）。
+    /// 归档页里第 `at` 组的顶在滚动内容里的位置（按高度算，同 [`Self::follow_archive_cursor`]）。
     fn archive_group_top(&self, at: usize, cx: &App) -> f32 {
         let Some(browse) = &self.archive_page else {
             return 0.;
@@ -397,8 +398,7 @@ impl TermOverview {
                     true => items.len(),
                     false => 0,
                 };
-                // 上下边线、头、各行，再加和下一组之间的空
-                2. + PAGE_ROW * (1 + rows) as f32 + GROUP_GAP
+                GROUP_HEAD + PAGE_ROW * rows as f32 + GROUP_GAP
             })
             .sum()
     }
@@ -412,15 +412,21 @@ impl TermOverview {
         }
     }
 
-    /// 后退一步（标题栏的 ←、Esc、顶栏的「已归档」）：看着一条归档时回到归档页，在归档页时回到会话。
-    /// 没在看归档是 false。
+    /// 归档页分两栏：列表和选着的那条都看得到。
+    fn two_panes(&self) -> bool {
+        self.archive_page.is_some() && self.archive_wide
+    }
+
+    /// 后退一步（标题栏的 ←、Esc、顶栏的「‹」）：整页看着一条归档时回到列表，在归档页时回到会话。没在看
+    /// 归档是 false。
     pub(super) fn back_from_archive(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         self.from_search = false;
-        if self.archive.take().is_some() && self.archive_page.is_some() {
+        let whole = !self.two_panes();
+        if self.archive.take().is_some() && self.archive_page.is_some() && whole {
             self.focus_archive_search(window, cx);
             cx.notify();
             return true;
@@ -433,11 +439,11 @@ impl TermOverview {
         false
     }
 
-    /// 后退会回到哪（标题栏后退按钮的提示）：看着一条归档时是归档页，在归档页时是会话。
+    /// 后退会回到哪（标题栏后退按钮的提示）：整页看着一条归档时是归档页，在归档页时是会话。
     pub(super) fn archive_back_label(&self) -> Option<SharedString> {
         match (&self.archive, &self.archive_page) {
-            (Some(_), Some(_)) => Some(tr("已归档").into()),
-            (None, Some(_)) => Some(fr_core::i18n::trc("页面", "会话").into()),
+            (Some(_), Some(_)) if !self.two_panes() => Some(tr("已归档").into()),
+            (_, Some(_)) => Some(fr_core::i18n::trc("页面", "会话").into()),
             _ => None,
         }
     }
@@ -481,8 +487,8 @@ impl TermOverview {
             .collect()
     }
 
-    /// 归档页上的 ↑↓：选上一条、下一条。
-    fn step_archive(&mut self, down: bool, cx: &mut Context<Self>) {
+    /// 归档页上的 ↑↓：选上一条、下一条；分两栏时右边跟着换。
+    fn step_archive(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
         let picks = self.archive_picks(cx);
         let Some(browse) = &mut self.archive_page else {
             return;
@@ -497,15 +503,17 @@ impl TermOverview {
             (Some(at), false) => at.saturating_sub(1),
             (None, _) => 0,
         };
-        browse.cursor = picks
-            .get(next)
-            .map(|item| (item.machine.clone(), item.info.id.clone()));
+        let next = picks.get(next);
+        browse.cursor = next.map(|item| (item.machine.clone(), item.info.id.clone()));
         self.follow_archive_cursor(cx);
+        if let Some(item) = next.filter(|_| self.two_panes()) {
+            self.peek_archive(item, window, cx);
+        }
         cx.notify();
     }
 
     /// 选着的那条滚进视野，离上下边留一点空；它是组里第一条时连组的头一起露出来。滚动的那一层只认得
-    /// 它的子元素（一组一张卡片），行的位置按高度自己算。
+    /// 它的子元素（一组一块），行的位置按高度自己算。
     fn follow_archive_cursor(&self, cx: &App) {
         let Some(browse) = &self.archive_page else {
             return;
@@ -517,8 +525,7 @@ impl TermOverview {
         let (mut y, mut found) = (0., None);
         for (place, _, items) in self.listed_archives(cx) {
             let head = y;
-            // 卡片的边线、头
-            y += 1. + PAGE_ROW;
+            y += GROUP_HEAD;
             if searching || !browse.shut.contains(&place) {
                 for (at, (item, _)) in items.iter().enumerate() {
                     if item.machine == *machine && item.info.id == *id {
@@ -530,7 +537,7 @@ impl TermOverview {
             if found.is_some() {
                 break;
             }
-            y += 1. + GROUP_GAP;
+            y += GROUP_GAP;
         }
         let height = f32::from(browse.scroll.bounds().size.height);
         let Some((top, bottom)) = found.filter(|_| height > PAGE_ROW * 3.) else {
@@ -556,12 +563,12 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.archive_page.is_none() || self.archive.is_some() {
+        if self.archive_page.is_none() || (self.archive.is_some() && !self.two_panes()) {
             return false;
         }
         match key {
-            "down" => self.step_archive(true, cx),
-            "up" => self.step_archive(false, cx),
+            "down" => self.step_archive(true, window, cx),
+            "up" => self.step_archive(false, window, cx),
             "enter" => self.open_archive_cursor(window, cx),
             _ => return false,
         }
@@ -608,8 +615,8 @@ impl TermOverview {
             return;
         }
         match event.keystroke.key.as_str() {
-            "down" => self.step_archive(true, cx),
-            "up" => self.step_archive(false, cx),
+            "down" => self.step_archive(true, window, cx),
+            "up" => self.step_archive(false, window, cx),
             "escape" => {
                 let search = (self.archive_page.as_ref()).map(|browse| browse.search.clone());
                 match search.filter(|search| !search.read(cx).value().is_empty()) {
@@ -632,21 +639,25 @@ impl TermOverview {
         }
     }
 
-    /// 归档页（右边整页）：上面标题、条数和搜索框，下面一组一张卡片。
-    pub(super) fn render_archive_page(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// 归档页（右边整页）：顶栏是标题、条数和搜索框，下面是列表；够宽时右边是选着的那条。
+    pub(super) fn render_archive_page(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let browse = self.archive_page.as_ref()?;
         let theme = cx.theme();
-        let (bg, muted, fg) = (theme.background, theme.muted_foreground, theme.foreground);
+        let (bg, border, muted) = (theme.background, theme.border, theme.muted_foreground);
         let total = self.archive_count(cx);
         let searching = !browse.search.read(cx).value().trim().is_empty();
         let groups = self.listed_archives(cx);
         let mut index = 0;
-        let mut cards: Vec<AnyElement> = Vec::new();
+        let mut list: Vec<AnyElement> = Vec::new();
         for (at, (place, name, items)) in groups.iter().enumerate() {
             let open = searching || !browse.shut.contains(place);
-            cards.push(self.render_archive_group(at, place, name, items, open, &mut index, cx));
+            list.push(self.render_archive_group(at, place, name, items, open, &mut index, cx));
         }
-        let empty = cards.is_empty().then(|| {
+        let empty = list.is_empty().then(|| {
             div()
                 .py(px(48.))
                 .text_center()
@@ -659,37 +670,59 @@ impl TermOverview {
         });
         let header = h_flex()
             .flex_none()
-            .px(px(28.))
-            .pt(px(22.))
-            .pb(px(10.))
-            .gap(px(12.))
+            .h(px(HEAD_HEIGHT))
+            .pl(px(24.))
+            .pr(px(14.))
+            .gap(px(14.))
+            .capture_key_down(cx.listener(Self::on_archive_key))
             .child(
-                v_flex()
+                h_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(2.))
+                    .items_baseline()
+                    .gap(px(10.))
                     .child(
                         div()
-                            .text_size(ui::text_px(18.))
+                            .text_size(ui::text_px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
                             .child(tr("已归档")),
                     )
                     .child(
                         div()
-                            .text_size(ui::text_px(12.))
+                            .text_size(ui::text_px(12.5))
                             .text_color(muted)
                             .child(tf!("{n} 个会话", n = total)),
                     ),
             )
-            .child(
-                div().flex_none().w(px(260.)).child(
-                    Input::new(&browse.search)
-                        .small()
-                        .cleanable(true)
-                        .prefix(ui::icon_small(IconName::Search).text_color(muted)),
-                ),
-            );
+            .child(ui::search_field(&browse.search, cx).flex_none().w(px(220.)));
+        let detail = self
+            .archive_wide
+            .then(|| self.archive_detail(false, window, cx));
+        let list = v_flex()
+            .id("archive-groups")
+            .min_h_0()
+            .capture_key_down(cx.listener(Self::on_archive_key))
+            .overflow_y_scroll()
+            .track_scroll(&browse.scroll)
+            .px(px(8.))
+            .pb(px(20.))
+            .gap(px(GROUP_GAP))
+            .children(list)
+            .children(empty)
+            .map(|list| match detail.is_some() {
+                true => list.flex_none().w(px(LIST_WIDTH)).h_full(),
+                false => list.flex_1().min_w_0().h_full(),
+            })
+            .test_support();
+        let detail = detail.map(|detail| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .border_l_1()
+                .border_color(border)
+                .children(detail)
+        });
         Some(
             v_flex()
                 .id("archive-page")
@@ -697,27 +730,20 @@ impl TermOverview {
                 .min_w_0()
                 .h_full()
                 .bg(bg)
-                .capture_key_down(cx.listener(Self::on_archive_key))
                 .child(header)
                 .child(
-                    v_flex()
-                        .id("archive-groups")
+                    h_flex()
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&browse.scroll)
-                        .px(px(22.))
-                        .pb(px(24.))
-                        .gap(px(GROUP_GAP))
-                        .children(cards)
-                        .children(empty)
-                        .test_support(),
+                        .items_stretch()
+                        .child(list)
+                        .children(detail),
                 )
                 .into_any_element(),
         )
     }
 
-    /// 归档页里的一组（一张卡片）：头是色块、仓库名、条数、箭头，点一下收起、展开；下面一条一行。
+    /// 归档页里的一组：小标题是仓库名、条数，点一下收起、展开；下面一条一行。
     #[allow(clippy::too_many_arguments)]
     fn render_archive_group(
         &self,
@@ -730,215 +756,115 @@ impl TermOverview {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (border, hover, muted, fg, accent) = (
-            theme.border,
-            theme.list_hover,
-            theme.muted_foreground,
-            theme.foreground,
-            theme.primary,
-        );
-        let card = ui::tones(cx).card;
+        let (muted, fg, active) = (theme.muted_foreground, theme.foreground, theme.list_active);
+        let dim = ui::tones(cx).dim;
         let lit = (self.archive_page.as_ref()).is_some_and(|page| page.lit.as_ref() == Some(place));
-        let (chip, tip) = match place {
-            Place::Temp => (ui::temp_chip(16., cx), name.to_string()),
-            Place::Repo(entry) => {
-                let tip = match entry.server.is_some() {
-                    true => tf!(
-                        "{path}（{place}）",
-                        path = &entry.path,
-                        place = Self::place(self.app.read(cx), entry)
-                    ),
-                    false => entry.path.clone(),
-                };
-                (ui::repo_chip(name, 16., cx), tip)
-            }
+        let tip = match place {
+            Place::Temp => name.to_string(),
+            Place::Repo(entry) => match entry.server.is_some() {
+                true => tf!(
+                    "{path}（{place}）",
+                    path = &entry.path,
+                    place = Self::place(self.app.read(cx), entry)
+                ),
+                false => entry.path.clone(),
+            },
         };
         let for_click = place.clone();
         let head = h_flex()
             .id(("archive-group", at))
             .test_support()
             .flex_none()
-            .h(px(PAGE_ROW))
-            .px(px(14.))
-            .gap(px(10.))
+            .h(px(GROUP_HEAD))
+            .px(px(10.))
+            .gap(px(6.))
+            .rounded(px(8.))
             .cursor_pointer()
-            // 底色不出卡片的圆角：头在最上面，收起时它也是最下面
-            .rounded_t(px(CARD_ROUND - 1.))
-            .when(!open || items.is_empty(), |el| {
-                el.rounded_b(px(CARD_ROUND - 1.))
-            })
-            .when(lit, |el| el.bg(accent.opacity(0.18)))
-            .when(!lit, |el| el.hover(|s| s.bg(hover)))
-            .child(chip)
+            .text_size(ui::text_px(12.))
+            .text_color(muted)
+            .when(lit, |el| el.bg(active).text_color(fg))
+            .when(!lit, |el| el.hover(|s| s.text_color(fg)))
             .child(
-                ui::clipped_with_tip(("archive-group-name", at), name.clone(), tip)
-                    .flex_1()
-                    .text_size(ui::text_px(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg),
+                ui::clipped_with_tip(("archive-group-name", at), name.clone(), tip).flex_shrink(1.),
             )
             .child(
                 div()
                     .flex_none()
-                    .text_size(ui::text_px(12.))
-                    .text_color(muted)
+                    .text_color(dim)
                     .child(items.len().to_string()),
             )
-            .child(
-                Icon::new(match open {
-                    true => IconName::ChevronDown,
-                    false => IconName::ChevronRight,
-                })
-                .size(px(12.))
-                .flex_none()
-                .text_color(muted),
-            )
+            .when(!open, |el| {
+                el.child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(px(12.))
+                        .flex_none()
+                        .text_color(dim),
+                )
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_archive_group(&for_click, cx)));
         let mut rows: Vec<AnyElement> = Vec::new();
         if open {
-            for (at, (item, label)) in items.iter().enumerate() {
-                let last = at + 1 == items.len();
-                rows.push(self.render_archive_row(*index, item, label.clone(), last, cx));
+            for (item, label) in items {
+                rows.push(self.render_archive_row(*index, item, label.clone(), cx));
                 *index += 1;
             }
         }
         v_flex()
             .flex_none()
-            .rounded(px(CARD_ROUND))
-            .border_1()
-            .border_color(border)
-            .bg(card)
-            .overflow_hidden()
             .child(head)
             .children(rows)
             .into_any_element()
     }
 
-    /// 归档页里的一行：程序图标、名称、最后一句话（右边够宽时才排，见 [`WIDE_MIN`]）、归档原因、结束的
-    /// 时刻；悬停时后两样换成「继续对话」「删除」。点一行右边显示存下的画面。`last` 是它在组里最后一行
-    /// （底色跟着卡片的圆角）。
+    /// 归档页里的一行：程序图标、名称、结束的时刻；别的在它的详情里。
     fn render_archive_row(
         &self,
         index: usize,
         item: &SideArchive,
         label: SharedString,
-        last: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (border, hover, selected, muted, fg) = (
-            theme.border,
-            theme.list_hover,
-            theme.list_active,
-            theme.muted_foreground,
-            theme.foreground,
-        );
-        let on = (self.archive_page.as_ref())
-            .and_then(|page| page.cursor.as_ref())
-            .is_some_and(|(machine, id)| *machine == item.machine && *id == item.info.id);
-        let resume = can_continue(&item.machine, &item.info, cx);
-        let wide = self.archive_wide;
-        let reason = item.info.reason_text().unwrap_or_default();
+        let (hover, selected, muted) =
+            (theme.list_hover, theme.list_active, theme.muted_foreground);
+        let is = |machine: &str, id: &str| machine == item.machine && id == item.info.id;
+        let shown = (self.archive.as_ref()).filter(|_| self.two_panes());
+        let on = match shown {
+            Some(peek) => is(&peek.machine, &peek.id),
+            None => (self.archive_page.as_ref())
+                .and_then(|page| page.cursor.as_ref())
+                .is_some_and(|(machine, id)| is(machine, id)),
+        };
         let ended = tf!("{when} 结束", when = full_when(item.info.ended));
-        let (for_open, for_go, for_delete, for_menu) =
-            (item.clone(), item.clone(), item.clone(), item.clone());
+        let (for_open, for_menu) = (item.clone(), item.clone());
         let view = cx.entity().downgrade();
-        // 原因和时刻：悬停时让给按钮（按钮一直占着位置，只是平时不画）
-        let tail = h_flex()
-            .flex_none()
-            .gap(px(10.))
-            .text_size(ui::text_px(12.))
-            .text_color(muted)
-            .group_hover("archive-row", |s| s.invisible())
-            .child(ui::clipped(("archive-row-why", index), reason).w(px(132.)))
-            .child(
-                div()
-                    .id(("archive-row-when", index))
-                    // 英文的「Yesterday 18:08」最长：排得下、不折行
-                    .w(px(100.))
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .text_right()
-                    .tooltip(move |window, cx| ui::tip(ended.clone(), window, cx))
-                    .child(short_when(item.info.ended)),
-            );
-        let actions = h_flex()
-            .absolute()
-            .top_0()
-            .right(px(10.))
-            .h(px(PAGE_ROW))
-            .gap(px(6.))
-            .invisible()
-            .group_hover("archive-row", |s| s.visible())
-            .when(resume, |el| {
-                el.child(
-                    Button::new(("archive-row-continue", index))
-                        .small()
-                        .primary()
-                        .label(tr("继续对话"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_archive(&for_go, window, cx);
-                            this.continue_archive(window, cx);
-                        })),
-                )
-            })
-            .child(
-                Button::new(("archive-row-delete", index))
-                    .small()
-                    .label(tr("删除"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        let (machine, id) = (&for_delete.machine, &for_delete.info.id);
-                        this.delete_archive(machine, id, window, cx);
-                    })),
-            );
         h_flex()
             .id(("archive-row", index))
-            .group("archive-row")
             .test_support()
-            .relative()
             .flex_none()
             .h(px(PAGE_ROW))
-            .pl(px(40.))
-            .pr(px(14.))
+            .px(px(10.))
             .gap(px(10.))
-            .border_t_1()
-            .border_color(border)
+            .rounded(px(8.))
             .cursor_pointer()
-            .text_size(ui::text_px(14.))
-            .when(last, |el| el.rounded_b(px(CARD_ROUND - 1.)))
+            .text_size(ui::text_px(13.5))
             .when(on, |el| el.bg(selected))
             .when(!on, |el| el.hover(|s| s.bg(hover)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_archive(&for_open, window, cx);
             }))
             .child(Self::archive_icon(&item.machine, &item.info, cx))
+            .child(ui::clipped(("archive-row-name", index), label).flex_1())
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(10.))
-                    .child(match wide {
-                        true => ui::clipped(("archive-row-name", index), label)
-                            .flex_none()
-                            .w(relative(0.42))
-                            .text_color(fg),
-                        false => ui::clipped(("archive-row-name", index), label)
-                            .flex_1()
-                            .text_color(fg),
-                    })
-                    .when(wide, |el| {
-                        el.child(
-                            ui::clipped(("archive-row-last", index), item.info.last.clone())
-                                .flex_1()
-                                .text_size(ui::text_px(13.))
-                                .text_color(muted),
-                        )
-                    }),
+                div()
+                    .id(("archive-row-when", index))
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_size(ui::text_px(12.))
+                    .text_color(muted)
+                    .tooltip(move |window, cx| ui::tip(ended.clone(), window, cx))
+                    .child(short_when(item.info.ended)),
             )
-            .child(tail)
-            .child(actions)
             .context_menu(move |menu, _, cx| {
                 let resume = can_continue(&for_menu.machine, &for_menu.info, cx);
                 let (go, del, export) = (view.clone(), view.clone(), view.clone());
@@ -978,13 +904,22 @@ impl TermOverview {
             .into_any_element()
     }
 
-    /// 右边显示一条归档存下的画面（都是从归档页点开的）。
+    /// 看一条归档，焦点放到会话页上：搜索框不画了，Esc、F6 这些键才有人接。
     pub(super) fn open_archive(
         &mut self,
         item: &SideArchive,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.peek_archive(item, window, cx);
+        self.focus.focus(window, cx);
+    }
+
+    /// 右边显示一条归档存下的画面。
+    fn peek_archive(&mut self, item: &SideArchive, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(browse) = &mut self.archive_page {
+            browse.cursor = Some((item.machine.clone(), item.info.id.clone()));
+        }
         if self
             .archive
             .as_ref()
@@ -1010,8 +945,6 @@ impl TermOverview {
             view,
             cover,
         });
-        // 搜索框不画了：焦点放到这一页上，Esc 回归档页、F6 这些键才有人接
-        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -1084,10 +1017,27 @@ impl TermOverview {
             .cloned()
     }
 
-    /// 画之前：显示着的归档已经不在了（删了、超出条数被删了）就不显示。
-    pub(super) fn sync_archive(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    /// 画之前：显示着的归档已经不在了（删了、超出条数被删了）就不显示。分两栏时右边不空着：没选的显示
+    /// 选到过的那条，不然是第一条。
+    pub(super) fn sync_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.archive.is_some() && self.shown_archive(cx).is_none() {
             self.archive = None;
+        }
+        if !self.two_panes() || self.archive.is_some() || self.aside.is_some() {
+            return;
+        }
+        let picks = self.archive_picks(cx);
+        let cursor = (self.archive_page.as_ref()).and_then(|browse| browse.cursor.clone());
+        let item = picks
+            .iter()
+            .find(|item| {
+                (cursor.as_ref())
+                    .is_some_and(|(machine, id)| *machine == item.machine && *id == item.info.id)
+            })
+            .or_else(|| picks.first());
+        let live = |item: &&SideArchive| self.board.read(cx).archive_conn(&item.machine).is_some();
+        if let Some(item) = item.filter(live).cloned() {
+            self.peek_archive(&item, window, cx);
         }
     }
 
@@ -1173,7 +1123,13 @@ impl TermOverview {
             .as_ref()
             .is_some_and(|peek| peek.id == id && peek.machine == machine)
         {
-            // 删的是显示着的那条：回到归档页
+            // 删的是显示着的那条：分两栏时接着看它下面的（没有就上面的），不然回到列表
+            let picks = self.archive_picks(cx);
+            let at = (picks.iter()).position(|one| one.info.id == id && one.machine == machine);
+            let next = at.and_then(|at| picks.get(at + 1).or(picks.get(at.checked_sub(1)?)));
+            if let Some(browse) = &mut self.archive_page {
+                browse.cursor = next.map(|one| (one.machine.clone(), one.info.id.clone()));
+            }
             self.archive = None;
             match self.archive_page.is_some() {
                 true => self.focus_archive_search(window, cx),
@@ -1199,24 +1155,6 @@ impl TermOverview {
         self.board.read(cx).conn(&row.id.machine).is_some()
     }
 
-    /// 点行上的 × 是归档：在跑 AI 程序的会话（主机的 kuaid 能归档的话）。别的是结束。
-    pub(super) fn closes_by_archive(&self, row: &Row, cx: &App) -> bool {
-        row.alive && row.program() == Program::Agent && self.can_archive(row, cx)
-    }
-
-    /// 左栏行上的 ×。
-    pub(super) fn close_tab(
-        &mut self,
-        slot: &TermSlot,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.find(slot, cx) {
-            Some(row) if self.closes_by_archive(&row, cx) => self.archive_term(slot, window, cx),
-            _ => self.end(slot, window, cx),
-        }
-    }
-
     /// 右键「归档」：请 kuaid 存下再结束。
     pub(super) fn archive_term(
         &mut self,
@@ -1234,10 +1172,23 @@ impl TermOverview {
         self.finish_term(slot, &row.id, true, window, cx);
     }
 
-    /// 右边显示着一条归档时画的（顶栏和会话的一样，第五版 `.mh`）：「已归档 / 仓库 / 名字」（点
-    /// 「已归档」回到归档页），横幅（什么时候、为什么归档，「继续」「删除」），存下的画面或对话。
+    /// 整页看着一条归档时画的：分两栏时它在归档页里（[`Self::render_archive_page`]）。
     pub(super) fn render_archive(
         &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        match self.two_panes() {
+            true => None,
+            false => self.archive_detail(true, window, cx),
+        }
+    }
+
+    /// 选着的那条归档：名称（`whole` 整页看时在顶栏里，前面能后退），哪个程序、哪个仓库、为什么归档，几个
+    /// 操作，下面是存下的画面或对话。
+    fn archive_detail(
+        &self,
+        whole: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -1246,7 +1197,7 @@ impl TermOverview {
         let picked = info.start.as_ref().and_then(|start| start.runner.clone());
         let mark = runner::mark_on(self.app.read(cx), &peek.machine, picked.as_ref());
         let resume = can_continue(&peek.machine, &info, cx);
-        // 开着它的插件不在了：继续不了，先写这个
+        // 开着它的插件不在了：继续不了，写明
         let gone = match resume {
             true => runner::gone(&self.lacks, &peek.machine, picked.as_ref(), cx),
             false => None,
@@ -1256,171 +1207,146 @@ impl TermOverview {
             None => (String::new(), None),
         };
         let theme = cx.theme();
-        let (bg, border, muted, fg, hover) = (
+        let (bg, muted, warning, danger) = (
             theme.background,
-            theme.border,
             theme.muted_foreground,
-            theme.foreground,
-            theme.list_hover,
+            theme.warning,
+            theme.danger,
         );
-        let tones = ui::tones(cx);
-        let back = self.archive_page.is_some().then(|| {
-            h_flex()
-                .flex_none()
-                // 链接右边自己有 6 的空，加上这 2 和别的「/」两边一样宽
-                .gap(px(2.))
+        let label = Self::archive_label(&peek.machine, &info, cx);
+        let tag = (mark.as_ref()).map(|mark| runner::tag("archive-in", mark, window, cx));
+        let title = ui::clipped("archive-title", label.clone())
+            .test_support()
+            .aria_label(label)
+            .flex_shrink(1.)
+            .font_weight(FontWeight::SEMIBOLD);
+        let bar = |id: &'static str| h_flex().id(id).flex_none().gap(px(10.));
+        let head = match whole {
+            true => bar("archive-head")
+                .h(px(HEAD_HEIGHT))
+                .pl(px(14.))
+                .pr(px(14.))
                 .child(
-                    div()
-                        .id("archive-back")
+                    ui::head_button("archive-back", IconName::ChevronLeft, false, cx)
                         .test_support()
-                        .flex_none()
-                        .ml(px(-6.))
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded(px(6.))
-                        .text_color(muted)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(hover).text_color(fg))
-                        .child(tr("已归档"))
+                        .tooltip(|window, cx| ui::tip(tr("后退"), window, cx))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.back_from_archive(window, cx);
+                            this.back_step(window, cx);
                         })),
                 )
-                .child(div().flex_none().text_color(tones.dim).child("/"))
+                .child(title.text_size(ui::text_px(15.)))
+                .children(tag),
+            false => bar("archive-head")
+                .px(px(24.))
+                .pt(px(12.))
+                .child(title.text_size(ui::text_px(17.)))
+                .children(tag),
+        };
+        let place = match fr_core::protocol::is_session_dir(&peek.entry.path) {
+            true => tr("临时会话").to_string(),
+            false => self.app.read(cx).repo_name(&peek.entry).to_string(),
+        };
+        let program = fr_core::program::Program::by_bin(&info.program);
+        let detail = [
+            program.map(|program| program.name.to_string()),
+            Some(place),
+            info.reason_text().map(|reason| reason.to_string()),
+            Some(tf!("{when} 结束", when = full_when(info.ended))),
+        ];
+        let detail = detail.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let detail = ui::clipped("archive-detail", detail.clone())
+            .test_support()
+            .aria_label(detail)
+            .text_size(ui::text_px(12.5))
+            .text_color(muted);
+        let lack = (!lost.is_empty()).then(|| {
+            h_flex()
+                .mt(px(6.))
+                .gap(px(7.))
+                .text_size(ui::text_px(12.5))
+                .child(
+                    ui::icon_small(IconName::TriangleAlert)
+                        .flex_none()
+                        .text_color(warning),
+                )
+                .child(
+                    ui::clipped("archive-lost", lost.clone())
+                        .test_support()
+                        .aria_label(lost.clone()),
+                )
         });
-        let temp = fr_core::protocol::is_session_dir(&peek.entry.path);
-        let place: SharedString = match temp {
-            true => tr("临时会话").into(),
-            false => self.app.read(cx).repo_name(&peek.entry),
-        };
-        let chip = match temp {
-            true => ui::temp_chip(17., cx),
-            false => ui::repo_chip(&place, 17., cx),
-        };
-        let label = Self::archive_label(&peek.machine, &info, cx);
-        // 存下的画面和程序存的对话能切换着看：图标是换过去的那一种（同会话顶栏的）
-        let talk = info.switches().then(|| {
-            let term = archive_term(&peek.machine, &info.id);
-            let (icon, tip) = match self.wants_talk(&term, info.chat_first(), cx) {
-                true => (IconName::SquareTerminal, tr("切换到终端")),
-                false => (IconName::MessageSquare, tr("切换到对话")),
-            };
-            ui::head_button("archive-talk", icon, false, cx)
-                .test_support()
-                .tooltip(move |window, cx| ui::tip(tip, window, cx))
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_archive_talk(window, cx)))
-        });
-        let header = h_flex()
-            .h(px(HEAD_HEIGHT))
-            .flex_none()
-            .pl(px(20.))
-            .pr(px(12.))
-            .gap(px(6.))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(8.))
-                    .text_size(ui::text_px(14.))
-                    .children(back)
-                    .child(chip)
-                    .child(
-                        ui::clipped("archive-place", place)
-                            .flex_none()
-                            .max_w(px(240.))
-                            .text_color(muted),
-                    )
-                    .child(div().flex_none().text_color(tones.dim).child("/"))
-                    .child(
-                        ui::clipped("archive-title", label)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(fg),
-                    )
-                    .children(
-                        mark.as_ref()
-                            .map(|mark| runner::tag("archive-in", mark, window, cx)),
-                    ),
-            )
-            .children(talk);
-        let detail = match info.reason_text() {
-            Some(reason) => tf!(
-                "· {when} 结束 · {reason}",
-                when = full_when(info.ended),
-                reason
-            ),
-            None => tf!("· {when} 结束", when = full_when(info.ended)),
-        };
-        let detail = match lost.is_empty() {
-            true => detail,
-            false => format!("· {lost} {detail}"),
-        };
         let go_tip = match (&mark, lost.is_empty()) {
             (_, false) => lost.clone(),
             (Some(mark), _) => tf!("在「{place}」中新建会话并继续对话", place = mark.tip),
             (None, _) => tr("在原目录新建会话并继续对话").to_string(),
         };
+        // 存下的画面和程序存的对话能切换着看
+        let talk = info.switches().then(|| {
+            let term = archive_term(&peek.machine, &info.id);
+            let text = match self.wants_talk(&term, info.chat_first(), cx) {
+                true => tr("切换到终端"),
+                false => tr("切换到对话"),
+            };
+            ui::page_button(Button::new("archive-talk"), text)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_archive_talk(window, cx)))
+        });
+        let export = info.talk().map(|_| {
+            let (machine, info) = (peek.machine.clone(), info.clone());
+            ui::page_button(Button::new("archive-export"), tr("导出…")).on_click(cx.listener(
+                move |this, _, window, cx| this.export_archive(&machine, &info, window, cx),
+            ))
+        });
         let (machine, archive_id) = (peek.machine.clone(), peek.id.clone());
-        let icon = Icon::new(IconName::Archive).size(px(14.));
-        // 和定时任务结束的横幅一样：次要的在前，主操作「继续对话」在最右
-        let export = info.talk().map(|_| (peek.machine.clone(), info.clone()));
-        let banner = ui::banner("archive-detail", icon, tr("已归档"), detail, cx)
-            .when_some(export, |banner, (machine, info)| {
-                banner.child(
-                    Button::new("archive-export")
-                        .small()
-                        .ghost()
-                        .label(tr("导出…"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.export_archive(&machine, &info, window, cx)
-                        })),
-                )
-            })
-            .child(
-                Button::new("archive-delete")
-                    .small()
-                    .ghost()
-                    .label(tr("删除"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.delete_archive(&machine, &archive_id, window, cx)
-                    })),
-            )
-            .children(mend)
-            .when(resume, |banner| {
-                banner.child(
-                    Button::new("archive-continue")
-                        .small()
-                        .primary()
-                        .label(tr("继续对话"))
+        let acts = h_flex()
+            .flex_wrap()
+            .mt(px(12.))
+            .gap(px(6.))
+            .when(resume, |acts| {
+                acts.child(
+                    ui::page_button(Button::new("archive-continue").primary(), tr("继续对话"))
                         .disabled(!lost.is_empty())
                         .tooltip(go_tip)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.continue_archive(window, cx)),
                         ),
                 )
-            });
-        // 存下的画面和会话的终端一样放在圆角框里
-        let body = div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .mx(px(12.))
-            .mb(px(12.))
-            .p(px(4.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(border)
-            .bg(bg)
-            .overflow_hidden()
-            .child(peek.view.clone());
+            })
+            .children(mend)
+            .children(talk)
+            .children(export)
+            .child(
+                ui::page_button(Button::new("archive-delete").ghost(), tr("删除…"))
+                    .text_color(danger)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.delete_archive(&machine, &archive_id, window, cx)
+                    })),
+            );
         Some(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .h_full()
+                .size_full()
                 .bg(bg)
-                .child(header)
-                .child(banner)
-                .child(body)
+                .child(head)
+                .child(
+                    v_flex()
+                        .flex_none()
+                        .px(px(24.))
+                        .pb(px(12.))
+                        .child(detail)
+                        .children(lack)
+                        .child(acts),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .px(px(12.))
+                        .pb(px(8.))
+                        .overflow_hidden()
+                        .child(peek.view.clone()),
+                )
                 .into_any_element(),
         )
     }

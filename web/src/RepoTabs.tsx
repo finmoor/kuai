@@ -10,9 +10,9 @@ import { t, tf } from "./i18n";
 import { busy, gitUrl, isPlain, loadStatuses, markPlain, pathOf, repoPath, repos, slugOf, statusOf } from "./gitState";
 import { dropDocs, filesUrl, unsavedIn } from "./filesState";
 import { entered, findSubrepos, subPath, subrepos } from "./gitTrees";
-import { RepoChip } from "./Head";
-import { AddRepoDialogs, askAdd } from "./RepoAdd";
-import { account, call, core, failure, generation, go, hostName, keyed, link, reconnect, revealGroup, route, tick, via, viaName, type Route } from "./state";
+import { addRepos, AddRepoDialogs, askAdd } from "./RepoAdd";
+import { NextSteps } from "./NextSteps";
+import { call, core, generation, go, hostName, keyed, link, revealGroup, route, tick, type Route } from "./state";
 import { openWorkspace } from "./Manage";
 import { useKey } from "./keys";
 import { commandItems } from "./pluginCommands";
@@ -22,13 +22,11 @@ import "./tabs.css";
 interface Choice {
   pick: string;
   name: string;
-  hue?: number;
   count: number;
 }
 interface Tab {
   path: string;
   name: string;
-  initials: string;
   color: number;
   pinned: boolean;
   root?: string;
@@ -44,9 +42,9 @@ interface Order {
   order: string[];
 }
 
-/** 一个标签的高度以外：标签之间的空、收起的下拉按钮占的宽（同电脑版） */
+/** 标签之间的空、收起的下拉按钮占的宽 */
 const GAP = 3;
-const MORE = 54;
+const MORE = 58;
 
 const PICK = "kuai.tabs.pick";
 /** 改了先后、选了别的组：重画 */
@@ -175,6 +173,13 @@ function pickGroup(page: Page, pick: string): void {
   go(next ? (page === "git" ? gitUrl(next) : filesUrl(next)) : `/${page}`);
 }
 
+/** 能换到的工作区（命令面板用）：看着的那一组不列。 */
+export function otherGroups(): { pick: string; name: string; run: () => void }[] {
+  const row = rowOf(null);
+  const page: Page = route.value.page === "files" ? "files" : "git";
+  return row.choices.filter((one) => one.pick !== row.pick).map((one) => ({ pick: one.pick, name: one.name, run: () => pickGroup(page, one.pick) }));
+}
+
 /** 固定、取消固定。 */
 function togglePin(pick: string, path: string): void {
   const now = orderOf(pick);
@@ -249,14 +254,14 @@ async function pickInto(page: Page, id: string, name: string): Promise<void> {
 }
 
 /** 仓库属于哪些工作区（右键菜单「打开工作区」「添加到工作区」用）。 */
-function homesOf(path: string): { id: string; name: string; hue?: number | null; on: boolean }[] {
+function homesOf(path: string): { id: string; name: string; on: boolean }[] {
   const host = core();
   if (!host) return [];
-  const page = JSON.parse(host.repos_page("")) as { rows: { path: string; workspaces: { id: string }[] }[]; filters: { key: string; name: string; hue?: number | null }[] };
+  const page = JSON.parse(host.repos_page("")) as { rows: { path: string; workspaces: { id: string }[] }[]; filters: { key: string; name: string }[] };
   const mine = page.rows.find((row) => row.path === path)?.workspaces.map((ws) => ws.id) ?? [];
   return page.filters
     .filter((one) => one.key !== "" && one.key !== "-")
-    .map((one) => ({ id: one.key, name: one.name, hue: one.hue, on: mine.includes(one.key) }));
+    .map((one) => ({ id: one.key, name: one.name, on: mine.includes(one.key) }));
 }
 
 function tabMenu(page: Page, row: Row, tab: Tab, inner: string | null): MenuEntry[] {
@@ -272,7 +277,7 @@ function tabMenu(page: Page, row: Row, tab: Tab, inner: string | null): MenuEntr
   const others = homes.filter((one) => !one.on);
   const add = (id: string) => void (host && apply(JSON.parse(host.workspace_member(id, tab.path, true))));
   const addItems: MenuEntry[] = [
-    ...others.map((one) => ({ text: one.name, lead: <i class={`whm ${one.hue != null ? `whue${one.hue}` : ""}`} />, trail: hostName(), run: () => add(one.id) })),
+    ...others.map((one) => ({ text: one.name, icon: "layers", trail: hostName(), run: () => add(one.id) })),
     ...(others.length > 0 ? [{ sep: true } as MenuEntry] : []),
     {
       text: t("新建工作区并添加…"),
@@ -295,7 +300,7 @@ function tabMenu(page: Page, row: Row, tab: Tab, inner: string | null): MenuEntr
   } else {
     // 同电脑版 ws_links::open：到管理页的仓库一节，选中这个工作区
     if (mine.length === 1) items.push({ text: t("打开工作区"), run: () => openWorkspace(mine[0].id) });
-    else items.push({ text: t("打开工作区"), children: mine.map((one) => ({ text: one.name, lead: <i class={`whm ${one.hue != null ? `whue${one.hue}` : ""}`} />, trail: hostName(), run: () => openWorkspace(one.id) })) });
+    else items.push({ text: t("打开工作区"), children: mine.map((one) => ({ text: one.name, icon: "layers", trail: hostName(), run: () => openWorkspace(one.id) })) });
     if (!sub) items.push({ text: t("添加到其他工作区"), children: addItems });
   }
   if (!plain) items.push({ sep: true });
@@ -319,10 +324,12 @@ function subsChanged(path: string): boolean {
   return subsOf(path).some((sub) => (statusOf(sub)?.changes ?? 0) > 0);
 }
 
-/** 标签上要不要画改动点：自己或子仓库有改动（同电脑版 Brief::changed）。 */
-function changedOf(path: string): boolean {
-  const status = statusOf(path);
-  return Boolean(status?.changes || status?.conflicted) || subsChanged(path);
+/** 标签名字后面的：有冲突写「冲突」，有改动写几个，只有子仓库有改动的是一个点。 */
+function TabNote(props: { path: string }) {
+  const status = statusOf(props.path);
+  if (status?.conflicted) return <em class="wait">{t("冲突")}</em>;
+  if (status?.changes) return <em>{status.changes}</em>;
+  return subsChanged(props.path) ? <i class="rtb-dot" /> : null;
 }
 
 /** 拖动时不用浏览器的拖影（改不了字），自己画一块跟着鼠标。 */
@@ -340,19 +347,9 @@ function tipOf(tab: Tab): string {
   return `${tab.name}\n${parts.join(" · ")}`;
 }
 
-/** 标签前面的：仓库是色块，不是仓库的目录画文件夹（同电脑版 `tab_mark`）。 */
+/** 标签前面的：不是仓库的目录画文件夹，仓库不画。 */
 function TabMark(props: { tab: Tab }) {
-  const { tab } = props;
-  return isPlain(tab.path) ? <Icon name="folder" class="rtb-dir" /> : <RepoChip initials={tab.initials} color={tab.color} />;
-}
-
-/** 工作区的图标：工作区的颜色；全部仓库、未加入工作区是灰的。 */
-function WsIcon(props: { hue?: number }) {
-  return (
-    <span class={`rtb-wsi ${props.hue !== undefined ? `whue${props.hue}` : ""}`}>
-      <Icon name="layers" />
-    </span>
-  );
+  return isPlain(props.tab.path) ? <Icon name="folder" class="rtb-dir" /> : null;
 }
 
 export function RepoTabs(props: { at: Route }) {
@@ -389,7 +386,9 @@ export function RepoTabs(props: { at: Route }) {
     if (!el) return;
     const widths = [...el.querySelectorAll<HTMLElement>(".rtb-tab")].map((tab) => tab.getBoundingClientRect().width);
     if (widths.length !== row.tabs.length) return;
-    const room = el.getBoundingClientRect().width + (shown && shown.length < row.tabs.length ? MORE : 0);
+    // 这一行减去两头固定的（工作区按钮、「+」）
+    const line = el.parentElement!;
+    const room = [...line.querySelectorAll<HTMLElement>("[data-fix]")].reduce((left, one) => left - one.offsetWidth - 6, line.clientWidth - 8);
     const fits = Array.from(fit_tabs(new Float32Array(widths), row.active ?? -1, room, MORE, GAP));
     const next = fits.length < row.tabs.length ? fits : null;
     if (JSON.stringify(next) !== JSON.stringify(shown)) setShown(next);
@@ -438,7 +437,7 @@ export function RepoTabs(props: { at: Route }) {
       [
         ...row.choices.map((one) => ({
           text: one.name,
-          lead: <WsIcon hue={one.hue} />,
+          icon: "layers",
           on: one.pick === row.pick,
           trail: String(one.count),
           run: () => pickGroup(page, one.pick),
@@ -469,8 +468,8 @@ export function RepoTabs(props: { at: Route }) {
   const hidden = shown ? row.tabs.map((_, ix) => ix).filter((ix) => !shown.includes(ix)) : [];
   const moreMenu = (event: MouseEvent) => {
     const pinned = hidden.filter((ix) => row.tabs[ix].pinned);
-    const label = (tab: Tab) => (tab.root ? `${tab.root} / ${tab.name}` : tab.name);
-    // 同电脑版 render_tabs_more：仓库色块、名字、改动点、图钉；最下面「取消固定」
+    const label = (tab: Tab) => (tab.root ? `${tab.root} › ${tab.name}` : tab.name);
+    // 同电脑版 render_tabs_more：名字、改动数，固定的画图钉；最下面「取消固定」
     menu(
       event.currentTarget as HTMLElement,
       [
@@ -478,12 +477,11 @@ export function RepoTabs(props: { at: Route }) {
           const tab = row.tabs[ix];
           return {
             text: label(tab),
-            lead: <TabMark tab={tab} />,
+            icon: tab.pinned ? "pin" : isPlain(tab.path) ? "folder" : "folderGit",
             tail: (
-              <>
-                {changedOf(tab.path) && <i class="rtb-mdot" />}
-                {tab.pinned && <Icon name="pin" class="rtb-mpin" />}
-              </>
+              <span class="trail">
+                <TabNote path={tab.path} />
+              </span>
             ),
             run: () => open(page, tab.path),
           };
@@ -502,18 +500,19 @@ export function RepoTabs(props: { at: Route }) {
 
   return (
     <div class="rtb">
-      <button class="rtb-ws" title={t("切换工作区")} onClick={wsMenu}>
-        <WsIcon hue={choice?.hue} />
-        <span class="nm">{choice?.name ?? t("未加入工作区")}</span>
-        <Icon name="down" class="cv" />
-      </button>
-      <i class="rtb-sep" />
+      <span class="rtb-ws" data-fix>
+        <button class="wsb" title={t("切换工作区")} onClick={wsMenu}>
+          <Icon name="layers" />
+          <b>{choice?.name ?? t("未加入工作区")}</b>
+          <Icon name="down" />
+        </button>
+        <i class="vl" />
+      </span>
       <div class="rtb-strip" ref={strip}>
         {row.tabs.map((tab, ix) => {
           const on = ix === row.active;
           const folded = shown !== null && !shown.includes(ix);
           const inner = on && current && path_within(tab.path, current) ? current : null;
-          const changed = changedOf(tab.path);
           // 正在做写操作的是它或它的子仓库
           const working = opBusy && (repoPath.value === tab.path || subsOf(tab.path).includes(repoPath.value));
           const subs = on && !tab.root && !inner ? (subrepos.value[tab.path]?.repos ?? []) : on && inner ? (subrepos.value[tab.path]?.repos ?? []) : [];
@@ -554,15 +553,14 @@ export function RepoTabs(props: { at: Route }) {
                 setAim(null);
               }}
             >
+              {tab.pinned && <Icon name="pin" class="pinned" />}
               <TabMark tab={tab} />
               <span class="lb">
-                {tab.root && <span class="rt">{tab.root} /</span>}
+                {tab.root && <span class="rt">{tab.root} ›</span>}
                 <span class="nm">{tab.name}</span>
-                {inner && <span class="rt">/ {inner.split(/[\\/]/).pop()}</span>}
+                {inner && <span class="rt">› {inner.split(/[\\/]/).pop()}</span>}
               </span>
-              {changed && <i class="rtb-dot" />}
-              {working && <i class="spin" />}
-              {tab.pinned && <Icon name="pin" class="pinned" />}
+              {working ? <i class="spin" /> : <TabNote path={inner ?? tab.path} />}
               {subs.length > 0 && (
                 <button
                   class="subs"
@@ -614,23 +612,25 @@ export function RepoTabs(props: { at: Route }) {
           <Icon name="down" />
         </button>
       )}
-      <button class="rtb-add" title={t("添加仓库")} disabled={!live} onClick={addMenu}>
-        <Icon name="plus" />
-      </button>
+      <span data-fix>
+        <button class="ib" title={t("添加仓库")} disabled={!live} onClick={addMenu}>
+          <Icon name="plus" />
+        </button>
+      </span>
       <AddRepoDialogs />
       {drag && ghostAt && <DragGhost tab={row.tabs.find((one) => one.path === drag)} at={ghostAt} pin={aim?.moves ? aim.pin : null} />}
     </div>
   );
 }
 
-/** 拖着的标签（同电脑版 DragTab）：28 高、最宽 320、圆角 8，描边加阴影；放下后固定与否会变时写在上面。 */
+/** 拖着的标签；放下后固定与否会变时写在上面。 */
 function DragGhost(props: { tab?: Tab; at: { x: number; y: number }; pin: boolean | null }) {
   const tab = props.tab;
   if (!tab) return null;
   return (
-    <div class={`rtb-ghost ${props.pin !== null ? "pinning" : ""}`} style={{ left: `${props.at.x - 12}px`, top: `${props.at.y + 20}px` }}>
+    <div class="rtb-ghost" style={{ left: `${props.at.x - 12}px`, top: `${props.at.y + 20}px` }}>
       <TabMark tab={tab} />
-      <span class="nm">{tab.root ? `${tab.root} / ${tab.name}` : tab.name}</span>
+      <span class="nm">{tab.root ? `${tab.root} › ${tab.name}` : tab.name}</span>
       {tab.pinned && <Icon name="pin" class="pinned" />}
       {props.pin !== null && (
         <span class="rtb-gpin">
@@ -643,51 +643,51 @@ function DragGhost(props: { tab?: Tab; at: { x: number; y: number }; pin: boolea
 }
 
 /**
- * Git、文件页没有仓库可看（同电脑版 `render_no_repo`）：主机没连上的说没连上、给「连接」；连着的分清是这个
- * 工作区没有仓库还是整台主机都没有，给「添加仓库…」「管理仓库…」；指着的仓库不在了写出路径。
+ * Git、文件页没有仓库可看（同电脑版 `render_no_repo`）：主机没连上的说没连上，连接在上面那一条里；连着的分清是
+ * 这个工作区没有仓库（给「添加仓库…」「管理仓库…」）还是整台主机都没有（给三种添加的办法）；指着的仓库不在了
+ * 写出路径。
  */
 export function NoRepo(props: { asked?: string }) {
   const state = link.value;
   // 刚打开页面正在连：先空着，免得一闪「未连接」
   if (state.phase === "connecting") return <div class="empty" />;
   if (state.phase !== "live") {
-    const me = account.value;
-    const name = via ? viaName() : me.phase === "in" ? me.me.host : "";
     return (
       <div class="empty">
         <div class="norepo">
-          <Icon name="plug" />
+          <Icon name="cloudOff" />
           <span>{t("主机未连接")}</span>
-          {failure.value && (
-            <div class="nr-bad">
-              {t("连接失败")}
-              <small>{failure.value}</small>
-            </div>
-          )}
-          <button class="btn pri sm" onClick={() => reconnect()}>
-            <Icon name="plug" />
-            {tf("连接 {name}", { name })}
-          </button>
         </div>
       </div>
     );
   }
   if (props.asked) return <div class="empty">{tf("仓库不存在：{path}", { path: props.asked })}</div>;
-  const any = repos.value.length > 0;
+  if (repos.value.length === 0) {
+    return (
+      <div class="first">
+        <div>
+          <h2>{tf("{name} 暂无仓库", { name: hostName() })}</h2>
+          <NextSteps adds={(what) => askAdd(what, "")} onRepos={(roots) => void addRepos(roots, "")} />
+        </div>
+      </div>
+    );
+  }
+  // 「未加入工作区」没有工作区可加
+  const { pick } = rowOf(null);
   return (
     <div class="empty">
       <div class="norepo">
         <Icon name="folderGit" />
-        <span>{any ? t("此工作区暂无仓库") : t("此主机暂无仓库")}</span>
+        <span>{t("此工作区暂无仓库")}</span>
         <div class="nr-acts">
-          <button class="btn pri sm" onClick={() => askAdd("open", "")}>
-            {t("添加仓库…")}
-          </button>
-          {any && (
-            <button class="btn sm" onClick={() => go("/manage/repos")}>
-              {t("管理仓库…")}
+          {pick !== "*" && pick !== "-" && (
+            <button class="btn sm pri" onClick={() => askAdd("open", pick)}>
+              {t("添加仓库…")}
             </button>
           )}
+          <button class="btn sm" onClick={() => go("/manage/repos")}>
+            {t("管理仓库…")}
+          </button>
         </div>
       </div>
     </div>

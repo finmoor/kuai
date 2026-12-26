@@ -1,51 +1,48 @@
-/* 仓库标签行（同电脑版 fr-app/src/workspace/repo_tabs.rs：高 38，标签高 28、最宽 220、间隔 3） */
-.rtb { height: 38px; flex: none; display: flex; align-items: center; padding: 0 6px 0 8px; background: var(--side); border-bottom: 1px solid var(--line); min-width: 0; }
-.rtb-ws { flex: none; max-width: 220px; height: 28px; padding: 0 7px; border-radius: 8px; display: inline-flex; align-items: center; gap: 8px; font-size: calc(13px * var(--k)); font-weight: 500; }
-.rtb-ws:hover { background: var(--hover); }
-.rtb-ws .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rtb-ws .cv { width: 12px; height: 12px; color: var(--mute); flex: none; }
-.rtb-wsi { flex: none; width: 17px; height: 17px; border-radius: 5px; display: inline-grid; place-items: center; color: var(--dim); }
-.rtb-wsi svg { width: 12px; height: 12px; }
-/* 工作区的颜色：主题的六种（同电脑版 ui::hue，深浅主题各一套，见 manage.css 的 --whue*） */
-.rtb-wsi[class*="whue"] { color: var(--hue); background: color-mix(in srgb, var(--hue) 14%, transparent); }
-.rtb-sep { flex: none; width: 1px; height: 18px; margin: 0 6px 0 5px; background: var(--line); }
-.rtb-strip { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 3px; overflow: hidden; }
-.rtb-tab { position: relative; flex: none; max-width: 220px; height: 28px; padding: 0 9px 0 8px; display: flex; align-items: center; gap: 7px; border-radius: 8px; font-size: calc(13px * var(--k)); color: var(--mute); cursor: pointer; user-select: none; }
-.rtb-tab.has-subs { padding-right: 3px; }
-.rtb-tab:hover { background: var(--hover); color: var(--fg); }
-.rtb-tab.on { background: var(--seg-on); color: var(--fg); box-shadow: 0 1px 4px rgba(0,0,0,.28), 0 0 0 1px var(--line); }
-.rtb-tab.on .nm { font-weight: 500; }
+/* 仓库标签行（Git、文件页）：标题栏的第二行，工作区按钮的那一格和左栏对齐 */
+.rtb { position: relative; z-index: 7; flex: none; height: 38px; min-width: 0; padding: 0 12px 0 10px; display: flex; align-items: center; gap: 3px; }
+.rtb > [data-fix] { flex: none; display: inline-flex; align-items: center; }
+html:not(.noside) .rtb-ws { width: calc(var(--side-w) - 1px); }
+.wsb { height: 28px; max-width: 170px; min-width: 0; padding: 0 7px 0 8px; display: inline-flex; align-items: center; gap: 6px; border-radius: 8px; font-size: calc(13px * var(--k)); white-space: nowrap; }
+.wsb:hover { background: var(--hov); }
+.wsb b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.wsb svg { width: 15px; height: 15px; color: var(--mute); }
+.wsb svg:last-child { width: 12px; height: 12px; }
+.vl { flex: none; width: 1px; height: 16px; margin: 0 5px 0 6px; background: var(--line); }
+html:not(.noside) .rtb-ws .vl { display: none; }
+.rtb-strip { flex: 0 1 auto; min-width: 0; height: 100%; display: flex; align-items: center; gap: 3px; overflow: hidden; }
+.rtb-tab { position: relative; flex: none; max-width: 220px; height: 28px; padding: 0 10px; display: inline-flex; align-items: center; gap: 7px; border-radius: 8px; font-size: calc(13px * var(--k)); color: var(--mute); white-space: nowrap; outline-offset: -2px; cursor: pointer; user-select: none; }
+.rtb-tab:hover { background: var(--hov); color: var(--fg); }
+.rtb-tab.on { background: var(--cur); color: var(--fg); font-weight: 500; }
 /* 放不下的：照样量宽，不显示 */
 .rtb-tab.folded { position: absolute; visibility: hidden; pointer-events: none; }
 .rtb-tab .lb { display: flex; gap: 4px; min-width: 0; flex-shrink: 1; }
-.rtb-tab .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 1; }
-.rtb-tab .rt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 2; color: var(--mute); }
-.rtb-tab .rtb-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
-.rtb-tab .pinned { flex: none; width: 11px; height: 11px; color: var(--mute); }
-/* 不是仓库的目录：文件夹（同电脑版 tab_mark） */
-.rtb-dir { flex: none; width: 15px; height: 15px; color: var(--mute); }
-.rtb-tab .spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--info); border-right-color: transparent; animation: rtb-spin .8s linear infinite; }
-@keyframes rtb-spin { to { transform: rotate(360deg); } }
-.rtb-tab .subs { flex: none; width: 20px; height: 20px; border-radius: 5px; display: inline-grid; place-items: center; color: var(--mute); }
-.rtb-tab .subs:hover { background: var(--hover); color: var(--fg); }
-.rtb-tab .subs svg { width: 12px; height: 12px; }
+.rtb-tab .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; }
+.rtb-tab .rt { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex-shrink: 2; color: var(--mute); }
+.rtb-tab em, .mi .trail em { flex: none; font-size: var(--s); font-style: normal; font-weight: 400; color: var(--mute); font-variant-numeric: tabular-nums; }
+.rtb-tab em.wait, .mi .trail em.wait { color: var(--wait); }
+.rtb-dot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--mute); }
+.rtb-tab .pinned { width: 12px; height: 12px; margin-left: -2px; color: var(--mute); }
+/* 不是仓库的目录 */
+.rtb-dir { width: 14px; height: 14px; margin-left: -2px; color: var(--mute); }
+.rtb-tab .spin { width: 14px; height: 14px; }
+.rtb-tab .subs { flex: none; width: 18px; height: 20px; margin: 0 -6px 0 -4px; display: grid; place-items: center; border-radius: 6px; color: var(--mute); }
+.rtb-tab .subs:hover { background: var(--cur); color: var(--fg); }
+.rtb-tab .subs svg { width: 11px; height: 11px; }
 /* 拖着排：放下的位置 */
-.rtb-tab.before::before, .rtb-tab.after::after { content: ""; position: absolute; top: 4px; bottom: 4px; width: 2px; border-radius: 1px; background: var(--acc); }
-.rtb-tab.before::before { left: -2.5px; } .rtb-tab.after::after { right: -2.5px; }
-.rtb-more { flex: none; width: 48px; margin-left: 6px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 3px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
-.rtb-more:hover { background: var(--hover); color: var(--fg); }
-.rtb-more svg { width: 12px; height: 12px; }
-.rtb-add { flex: none; margin-left: 4px; width: 28px; height: 28px; border-radius: 7px; display: inline-grid; place-items: center; color: var(--mute); }
-.rtb-add:hover { background: var(--hover); color: var(--fg); }
-.rtb-add svg { width: 15px; height: 15px; }
-/* 菜单里的改动点、图钉（更多仓库） */
-.rtb-mdot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); margin-left: 8px; }
-.mi .rtb-mpin { flex: none; width: 11px; height: 11px; color: var(--mute); margin-left: 8px; }
-.mi .rc { flex: none; }
+.rtb-tab.before::before, .rtb-tab.after::after { content: ""; position: absolute; top: 5px; bottom: 5px; width: 2px; border-radius: 1px; background: var(--new); }
+.rtb-tab.before::before { left: -3px; } .rtb-tab.after::after { right: -3px; }
+.rtb-more { flex: none; height: 28px; padding: 0 8px; display: inline-flex; align-items: center; gap: 4px; border-radius: 8px; font-size: calc(13px * var(--k)); color: var(--mute); font-variant-numeric: tabular-nums; }
+.rtb-more:hover { background: var(--hov); color: var(--fg); }
+.rtb-more svg { width: 11px; height: 11px; }
 /* 拖着的标签 */
-.rtb-ghost { position: fixed; z-index: 60; pointer-events: none; height: 28px; max-width: 320px; padding: 0 10px 0 8px; display: flex; align-items: center; gap: 7px; border-radius: 8px; border: 1px solid var(--line); background: var(--main); box-shadow: var(--shadow); font-size: calc(13px * var(--k)); color: var(--fg); white-space: nowrap; }
-.rtb-ghost.pinning { padding-right: 4px; }
+.rtb-ghost { position: fixed; z-index: 70; pointer-events: none; max-width: 320px; padding: 7px 13px; display: flex; align-items: center; gap: 9px; border-radius: 11px; background: var(--pop); box-shadow: 0 0 0 1px var(--line), 0 10px 30px var(--sh); font-size: calc(13px * var(--k)); line-height: 19px; white-space: nowrap; }
 .rtb-ghost .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.rtb-ghost .pinned { flex: none; width: 11px; height: 11px; color: var(--mute); }
-.rtb-gpin { flex: none; height: 22px; padding: 0 7px; display: inline-flex; align-items: center; gap: 4px; border-radius: 6px; background: var(--acc); color: #fff; font-size: calc(12px * var(--k)); }
-.rtb-gpin svg { width: 11px; height: 11px; }
+.rtb-ghost .pinned { width: 12px; height: 12px; color: var(--mute); }
+.rtb-gpin { flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--new); }
+.rtb-gpin svg { width: 12px; height: 12px; }
+@media (max-width: 760px) {
+  .rtb { height: 46px; padding: 0 8px; }
+  .wsb, .rtb-tab, .rtb-more { height: 38px; border-radius: 10px; font-size: calc(15px * var(--k)); }
+  .wsb { max-width: 34vw; }
+  .rtb .ib { width: 38px; height: 38px; }
+}

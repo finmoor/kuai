@@ -82,12 +82,11 @@ async fn 过程里的图直接摆出来_大图能换上一张下一张(cx: &mut 
         window.click(("search-hit", 0usize), cx)
     });
 
-    // 六张：摆最后四张，前两张合成「+2」；过程还折着
+    // 六张都摆出来；过程还折着
     let key = "q0~fold~shots";
     let shot = |at: usize| SharedString::from(format!("chat-shown-{key}-{at}"));
-    let more = SharedString::from(format!("chat-more-{key}"));
     until(cx, handle, "图摆出来了", {
-        let ids = [more.clone(), shot(2), shot(5)];
+        let ids = [shot(0), shot(2), shot(5)];
         let mut last = Vec::new();
         move |window, _| {
             let now: Vec<_> = (ids.iter())
@@ -102,17 +101,16 @@ async fn 过程里的图直接摆出来_大图能换上一张下一张(cx: &mut 
     })
     .await;
     in_window(cx, handle, |window, _| {
-        assert!(!shown(window, shot(1)));
         assert!(!shown(window, "zoom-next"));
     });
 
-    // 从「+2」点开的是第二张；左右键换，到头了没有那边的箭头；Esc 关掉
+    // 点第二张；左右键换，到头了没有那边的箭头；Esc 关掉
     let arrows = |prev: bool, next: bool| {
         move |window: &mut Window, _: &mut App| {
             (shown(window, "zoom-prev"), shown(window, "zoom-next")) == (prev, next)
         }
     };
-    in_window(cx, handle, |window, cx| window.click(more, cx));
+    in_window(cx, handle, |window, cx| window.click(shot(1), cx));
     until(cx, handle, "第二张", arrows(true, true)).await;
     in_window(cx, handle, |window, cx| window.press("left", cx));
     until(cx, handle, "第一张", arrows(false, true)).await;

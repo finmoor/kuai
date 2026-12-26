@@ -13,7 +13,6 @@ use fr_front::find::{TalkFind, drawn};
 use fr_ui::find_bar::{FindAct, FindLook, find_bar};
 use fr_ui::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::spinner::Spinner as Busy;
 use gpui_kit::component::text::{RangeHighlight, RenderedText, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
@@ -365,10 +364,10 @@ impl ChatView {
     pub(super) fn render_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let bar = self.find.as_ref().filter(|_| self.findable())?;
         let look = bar.find.look();
-        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
+        let danger = cx.theme().danger;
         let mut more: Vec<AnyElement> = Vec::new();
         if look.busy || (look.reach && bar.failed != Some(look.turn)) {
-            more.push(Busy::new().xsmall().color(muted).into_any_element());
+            more.push(fr_ui::marks::sticks(13.).into_any_element());
         }
         if !look.failed.is_empty() {
             more.push(

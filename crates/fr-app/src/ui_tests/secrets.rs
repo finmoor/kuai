@@ -192,12 +192,9 @@ async fn 窗口的主机_密码取自来源_放弃修改_存成引用(cx: &mut T
     })
     .await;
     in_window(cx, handle, |window, cx| window.click("host", cx));
-    cx.wait_for(handle, WAIT, |window, _| {
-        (window.elements().iter())
-            .any(|one| one.visible() && one.label().is_some_and(|label| *label == *"网站"))
-    })
-    .await;
-    in_window(cx, handle, |window, cx| click_label(window, "网站", cx));
+    cx.wait_for(handle, WAIT, |window, _| host_row(window, "网站").is_some())
+        .await;
+    in_window(cx, handle, |window, cx| click_host(window, "网站", cx));
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| ws.open_host_section(Section::Conn, window, cx))
     });

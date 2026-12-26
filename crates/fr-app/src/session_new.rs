@@ -1,13 +1,13 @@
-//! 新建会话页（会话页左边的「新建」；原型见 `docs/design/chat-view/design-demos/chat-view-v6.html`
-//! 的新建页）。
+//! 新建会话页（会话页左边的「新建」；原型见 `docs/design/visual-refresh/` 的新建页）。
 //!
-//! 主体是输入框，能贴图、拖文件；左下角选开成「对话」还是「终端」，右下角一个按钮选程序、模型、
-//! 思考深度（三栏），下面选仓库。都记住上次选的（按主机记在 `HostView::form`），默认对话。
+//! 从上到下：预设、仓库或目录、位置、运行环境，都直接摆着选；最下面是首条消息，能贴图、拖文件，模型、
+//! 思考深度和模式在输入框底下。顶栏右边选开成「对话」还是「终端」。都记住上次选的（按主机记在
+//! `HostView::form`），默认对话。
 //!
 //! - 对话：Claude、Codex、OpenCode 由主机上的 kuaid 直接驱动（见 [`fr_chat::chat`]）。模型、
-//!   思考深度列主机上的程序报的（`chat.caps`），第一句话和附件一起交给程序。别的程序只能开终端。
+//!   思考深度列主机上的程序报的（`chat.caps`），首条消息和附件一起交给程序。别的程序只能开终端。
 //! - 终端：照预设开终端。命令照定时任务的拼法（`fr_core::task::compose`），模型、思考深度是命令的
-//!   参数；写了第一句话的交给 kuaid 输入（`TermOpen::launch`），附件的路径接在后面。
+//!   参数；写了首条消息的交给 kuaid 输入（`TermOpen::launch`），附件的路径接在后面。
 
 use std::rc::Rc;
 
@@ -17,7 +17,7 @@ use fr_chat::chat::kept;
 use fr_chat::chat::menu::{self, MenuHost, TokenMenu};
 use fr_chat::chat::picker::{self, Trigger};
 use fr_core::agent::{Caps, Model};
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, trc};
 use fr_core::program::Program;
 use fr_core::protocol::TermLaunch;
 use fr_core::runners::Picked;
@@ -26,36 +26,45 @@ use fr_core::tf;
 use fr_tasks::tasks::Models;
 use fr_ui::app_state::AppState;
 use fr_ui::plugin_form::Layout;
+use fr_ui::presets::effort_levels;
 use fr_ui::presets::{self, Preset, Start};
-use fr_ui::presets::{effort_levels, program_name};
-use fr_ui::runner::{self, RunnerField};
+use fr_ui::runner::RunnerField;
 use fr_ui::settings::RepoEntry;
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{
     Enter as InputEnter, InputEvent, InputState, Textarea, TextareaState,
 };
-use gpui_kit::component::popover::{Popover, PopoverState};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::workspace::scope;
 
+#[path = "session_parts.rs"]
+mod parts;
 #[path = "session_place.rs"]
 mod place;
 #[path = "session_runner.rs"]
 mod session_runner;
+pub use parts::{LookOf, RepoLook};
 pub use place::Place;
 use place::Spot;
 
 /// 最近用过的仓库记几个。
 const RECENT: usize = 4;
-/// 输入框这么宽（和对话页的一样）
-const COLUMN: f32 = 736.;
+/// 内容最宽
+const COLUMN: f32 = 720.;
+/// 顶栏的高度，同会话页的
+const HEAD_HEIGHT: f32 = 48.;
 
-/// 仓库现在在哪个分支（会话页知道的话）。
-pub type BranchOf = Rc<dyn Fn(&RepoEntry, &App) -> Option<SharedString>>;
+/// 页面里的一节：滚过去让它露出来时用（[`NewSession::show_part`]）。
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Runner,
+    Message,
+}
 
 /// 对话会话交给程序的模型、思考深度（见 [`NewSession::chat_used`]）：记着的模型 `model` 不在主机报的
 /// 列表里的发空的（程序的默认）；思考深度只发显示的模型（记着的，不然是默认的）有的一档。
@@ -199,18 +208,23 @@ pub struct NewSession {
     placeholder: Option<SharedString>,
     /// `/ $ @` 菜单（开成对话时）
     menu: TokenMenu,
-    branch_of: Option<BranchOf>,
+    look_of: Option<LookOf>,
+    /// 在「其他…」里选的仓库、目录：换选别的以后卡片还摆着
+    picked: Option<RepoEntry>,
     /// 在哪里工作（见 `session_place.rs`）
     spot: Spot,
     /// 新工作树的分支名、没填时用的默认名、从哪个提交开
     branch: Entity<InputState>,
     branch_default: String,
     base: fr_core::tasks::WorktreeBase,
-    /// 运行环境（见 `session_runner.rs`），它的弹层开着
+    /// 运行环境（见 `session_runner.rs`）
     runner: Entity<RunnerField>,
-    runner_open: bool,
-    /// 读到的仓库的工作树（哪个仓库的）
+    /// 读到的仓库的工作树（哪个仓库的），和问过哪个仓库的
     trees: Option<(RepoEntry, Vec<fr_core::worktree::Row>)>,
+    trees_asked: Option<RepoEntry>,
+    scroll: ScrollHandle,
+    /// 下次画完滚到这一节
+    show_part: Option<Part>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -316,7 +330,7 @@ impl NewSession {
                         cx.notify();
                     }
                 }),
-                // 分支名改了：弹层里的位置、仓库后面写的跟着变
+                // 分支名改了：下面写的位置跟着变
                 cx.subscribe(&branch, |_, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
                         cx.notify();
@@ -334,6 +348,9 @@ impl NewSession {
                 }),
                 cx.observe(&app, |_, _, cx| cx.notify()),
                 cx.on_focus(&focus, window, |this, window, cx| {
+                    // 又打开了这一页：工作树重新读
+                    this.trees_asked = None;
+                    this.show_part = Some(Part::Message);
                     this.focus_input(window, cx)
                 }),
             ];
@@ -359,14 +376,17 @@ impl NewSession {
             looked: None,
             placeholder: None,
             menu: TokenMenu::default(),
-            branch_of: None,
+            look_of: None,
+            picked: None,
             spot: Spot::Here,
             branch,
             branch_default,
             base: fr_core::tasks::WorktreeBase::Head,
             runner,
-            runner_open: false,
             trees: None,
+            trees_asked: None,
+            scroll: ScrollHandle::new(),
+            show_part: Some(Part::Message),
             focus,
             _subscriptions: subscriptions,
         };
@@ -397,9 +417,9 @@ impl NewSession {
         self.input.read(cx).value().to_string()
     }
 
-    /// 仓库的分支从哪里读（会话页给）。
-    pub fn set_branch_of(&mut self, branch_of: BranchOf) {
-        self.branch_of = Some(branch_of);
+    /// 仓库的分支、改动从哪里读（会话页给）。
+    pub fn set_look_of(&mut self, look_of: LookOf) {
+        self.look_of = Some(look_of);
     }
 
     /// 焦点放进输入框（没有输入框时留在这一页上，回车照样开始）。
@@ -416,7 +436,17 @@ impl NewSession {
 
     /// 选仓库的框里选好了（空路径是「不选仓库」）。
     pub fn set_repo(&mut self, entry: RepoEntry, cx: &mut Context<Self>) {
-        self.repo = (!entry.path.is_empty()).then_some(entry);
+        self.picked = (!entry.path.is_empty()).then(|| entry.clone());
+        self.choose_repo(entry, cx);
+    }
+
+    /// 换成这个仓库、目录；空路径是临时会话。
+    fn choose_repo(&mut self, entry: RepoEntry, cx: &mut Context<Self>) {
+        let entry = (!entry.path.is_empty()).then_some(entry);
+        if self.repo == entry {
+            return;
+        }
+        self.repo = entry;
         self.menu.reset_files();
         self.reset_place();
         cx.notify();
@@ -928,7 +958,7 @@ impl NewSession {
         self.add_attachments(items, cx);
     }
 
-    /// 点了回形针：选文件，附到输入框里。
+    /// 选文件，附到输入框里。
     fn pick_files(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -985,141 +1015,108 @@ impl NewSession {
         }
     }
 
-    /// 左下角的「对话」「终端」（第六版 `.seg2`）。程序只能开终端、主机的 kuaid 太旧时「对话」灰着。
+    /// 顶栏右边的「对话」「终端」。程序只能开终端、主机的 kuaid 太旧时「对话」灰着。
     fn render_mode(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
-        let lift = ui::tones(cx).lift;
         let chat_on = self.chat_on(cx);
         let why_not = self.no_chat(cx);
-        let item =
-            |id: &'static str, icon: IconName, label: &'static str, on: bool, enabled: bool| {
-                // `label` 已经翻译过
-                h_flex()
-                    .id(id)
-                    .test_support()
-                    .h(px(28.))
-                    .px(px(10.))
-                    .gap(px(6.))
-                    .rounded(px(7.))
-                    .text_size(fonts::chat_px(13.))
-                    .text_color(if on { fg } else { muted })
-                    .when(on, |el| el.bg(lift))
-                    .when(enabled && !on, |el| {
-                        el.cursor_pointer().hover(|s| s.text_color(fg))
-                    })
-                    .when(!enabled, |el| el.opacity(0.4))
-                    .child(Icon::new(icon).size(px(14.)))
-                    .child(label)
-            };
-        let chat = item(
-            "new-mode-chat",
-            IconName::MessageSquare,
-            tr("对话"),
-            chat_on,
-            why_not.is_none(),
-        )
-        .when_some(why_not.clone(), |el, why| {
-            el.tooltip(move |window, cx| ui::tip(why.clone(), window, cx))
-        })
-        .when(why_not.is_none(), |el| {
-            el.on_click(cx.listener(|this, _, window, cx| this.set_chat(true, window, cx)))
-        });
-        let terminal = item(
-            "new-mode-term",
-            IconName::SquareTerminal,
-            tr("终端"),
-            !chat_on,
-            true,
-        )
-        .on_click(cx.listener(|this, _, window, cx| this.set_chat(false, window, cx)));
-        h_flex()
-            .flex_none()
-            .p(px(2.))
-            .gap(px(2.))
-            .mr(px(4.))
-            .rounded(px(9.))
-            .bg(hover)
-            .child(chat)
-            .child(terminal)
-            .into_any_element()
+        let view = cx.entity().downgrade();
+        let set = |chat: bool| {
+            let view = view.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| this.set_chat(chat, window, cx))
+                    .ok();
+            }
+        };
+        let chat = ui::seg("new-mode-chat", tr("对话"), chat_on, cx)
+            .test_support()
+            .when(why_not.is_none() && !chat_on, |el| el.on_click(set(true)))
+            .when_some(why_not, |el, why| {
+                el.opacity(0.42)
+                    .tooltip(move |window, cx| ui::tip(why.clone(), window, cx))
+            });
+        let terminal = ui::seg("new-mode-term", tr("终端"), !chat_on, cx)
+            .test_support()
+            .when(chat_on, |el| el.on_click(set(false)));
+        ui::segs(cx).child(chat).child(terminal).into_any_element()
     }
 
-    /// 右下角的按钮（第六版 `.ctlb`）：对话是「图标 模型 思考深度」（不是标准速度时加个闪电），终端是
-    /// 「图标 程序 模型」。点开选程序、模型、思考深度、速度。
-    fn render_pick(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// 输入框底下的模型按钮：图标、模型、思考深度，不是标准速度时加个闪电。点开选模型、思考深度、
+    /// 速度。只开 shell、程序不能指定模型的没有。
+    fn render_pick(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let muted = cx.theme().muted_foreground;
-        let chosen = self.chosen(cx);
-        let content = match (&chosen, self.chat_on(cx)) {
-            (Some(preset), true) => {
+        let preset = self.chosen(cx)?;
+        let unset = || tr("默认模型").to_string();
+        let (icon, name, effort, tier) = match self.chat_on(cx) {
+            true => {
                 let agent = self.agent(cx).unwrap_or_default();
-                let (name, effort, tier) = match self.caps(cx) {
+                let icon = picker::chat_icon(agent, &preset.icon, preset.hue, 14., cx);
+                match self.caps(cx) {
                     Some(CapsState::Ready(caps)) => match self.chat_model_in(&caps) {
                         Some(model) => {
                             let tier = match model.tiers.is_empty() {
                                 true => String::new(),
                                 false => self.chat_tier_in(model, &caps),
                             };
-                            (model.label().to_string(), self.chat_effort_in(model), tier)
+                            let effort = self.chat_effort_in(model);
+                            (icon, model.label().to_string(), effort, tier)
                         }
-                        None => (program_name(preset, true), String::new(), String::new()),
+                        None => (icon, unset(), String::new(), String::new()),
                     },
-                    _ => (program_name(preset, true), String::new(), String::new()),
+                    _ => (icon, unset(), String::new(), String::new()),
+                }
+            }
+            false => {
+                if !self.takes_model(cx) {
+                    return None;
+                }
+                let icon = presets::icon(&preset.icon)
+                    .size(px(14.))
+                    .text_color(presets::color(preset.hue, cx));
+                let name = match self.model.is_empty() {
+                    true => unset(),
+                    false => self.model.clone(),
                 };
-                h_flex()
-                    .min_w_0()
-                    .gap(px(7.))
-                    .child(picker::chat_icon(agent, &preset.icon, preset.hue, 13., cx))
-                    .child(div().min_w_0().truncate().child(name))
-                    .when(!effort.is_empty(), |el| {
-                        let effort = picker::effort_label(&effort);
-                        el.child(div().flex_none().text_color(muted).child(effort))
-                    })
-                    .children(picker::tier_mark(&tier, cx))
+                let effort = self.effort_used(cx).to_string();
+                (icon, name, effort, String::new())
             }
-            (Some(preset), false) => {
-                let color = presets::color(&preset.icon, preset.hue, cx);
-                h_flex()
-                    .min_w_0()
-                    .gap(px(7.))
-                    .child(presets::icon(&preset.icon).size(px(13.)).text_color(color))
-                    .child(div().min_w_0().truncate().child(preset.name.clone()))
-                    .when(self.takes_model(cx) && !self.model.is_empty(), |el| {
-                        let model = self.model.clone();
-                        el.child(div().min_w_0().truncate().text_color(muted).child(model))
-                    })
-            }
-            (None, _) => h_flex()
-                .gap(px(7.))
-                .child(Icon::new(IconName::SquareTerminal).size(px(13.)))
-                .child(tr("终端")),
         };
+        let content = h_flex()
+            .min_w_0()
+            .gap(px(6.))
+            .child(icon.flex_none())
+            .child(div().min_w_0().truncate().child(name))
+            .when(!effort.is_empty(), |el| {
+                let effort = picker::effort_label(&effort);
+                el.child(div().flex_none().text_color(muted).child(effort))
+            })
+            .children(picker::tier_mark(&tier, cx));
         let view = cx.entity().downgrade();
         // 模型多时有搜索框：打开就能打字，关上时清空
         let search = self.model_rows(cx) > picker::SEARCH_FROM;
         let (query, closed) = (self.model_query.clone(), view.clone());
-        Popover::new("new-pick")
-            .anchor(Anchor::BottomRight)
-            .p_0()
-            .when(search, |popover| {
-                popover.track_focus(&self.model_query.focus_handle(cx))
-            })
-            .on_open_change(move |open, window, cx| {
-                if !*open {
-                    query.update(cx, |state, cx| state.set_value("", window, cx));
-                    closed.update(cx, |this, _| this.search_focus = false).ok();
-                }
-            })
-            // 名字太长时省略，发送按钮不被挤出去
-            .trigger_style(StyleRefinement::default().min_w_0())
-            .trigger(Trigger::new("new-pick-button", content.into_any_element()))
-            .content(move |state, window, cx| {
-                let popover = cx.entity();
-                // 弹层这时正在更新：焦点句柄从这里拿，不能再读它
-                let focus = state.focus_handle(cx);
-                pick3(&view, &popover, focus, window, cx)
-            })
-            .into_any_element()
+        Some(
+            Popover::new("new-pick")
+                .anchor(Anchor::BottomLeft)
+                .p_0()
+                .when(search, |popover| {
+                    popover.track_focus(&self.model_query.focus_handle(cx))
+                })
+                .on_open_change(move |open, window, cx| {
+                    let open = *open;
+                    if !open {
+                        query.update(cx, |state, cx| state.set_value("", window, cx));
+                    }
+                    // 列表还在读：读到后有搜索框就把焦点给它（见 `render`）
+                    closed
+                        .update(cx, |this, _| this.search_focus = open && !search)
+                        .ok();
+                })
+                // 名字太长时省略，发送按钮不被挤出去
+                .trigger_style(StyleRefinement::default().min_w_0())
+                .trigger(Trigger::new("new-pick-button", content.into_any_element()))
+                .content(move |_, _, cx| model_picker(&view, cx))
+                .into_any_element(),
+        )
     }
 
     /// 对话的模式按钮（程序能切两种以上时，同对话页输入框旁的）：点开选模式。
@@ -1142,7 +1139,7 @@ impl NewSession {
         let view = cx.entity().downgrade();
         Some(
             Popover::new("new-mode-pick")
-                .anchor(Anchor::BottomRight)
+                .anchor(Anchor::BottomLeft)
                 .p_0()
                 .trigger(picker::mode_trigger("new-mode", &mode, tr("按预设")))
                 .content(move |_, _, cx| {
@@ -1160,9 +1157,7 @@ impl NewSession {
                     });
                     div()
                         .w(px(300.))
-                        .px(px(12.))
-                        .pt(px(10.))
-                        .pb(px(12.))
+                        .p(px(5.))
                         .child(picker::modes_section(
                             "new", agent, &current, &modes, on_pick, cx,
                         ))
@@ -1192,85 +1187,119 @@ impl NewSession {
         }
     }
 
-    /// 输入框下面一行（第六版 `.where`）：仓库（点了弹选仓库的框）和它的分支；临时会话写「临时目录」。
-    fn render_where(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// 首条消息：输入框和它底下的按钮。写不了首条消息时（只开 shell）写一句会怎样。
+    fn render_message(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
-        let app = self.app.read(cx);
-        let known = scope::candidates(app, &self.host);
-        let (chip, label, tail): (Div, SharedString, Option<AnyElement>) = match &self.repo {
-            Some(entry) => {
-                let name = app.repo_name(entry);
-                let chip = ui::repo_chip(&name, 15., cx);
-                let branch = (self.branch_of.as_ref())
-                    .and_then(|branch_of| branch_of(entry, cx))
-                    .filter(|branch| !branch.is_empty());
-                let tail = match known.contains(entry) {
-                    // 仓库：写分支（会话页知道的话），主机能开工作树的点开选在哪里工作
-                    true => self.render_place(branch.clone(), cx).or_else(|| {
-                        branch.map(|branch| {
-                            h_flex()
-                                .h(px(28.))
-                                .px(px(8.))
-                                .gap(px(6.))
-                                .child(Icon::new(IconName::GitBranch).size(px(13.)))
-                                .child(branch)
-                                .into_any_element()
-                        })
-                    }),
-                    // 不是仓库的目录：写完整路径
-                    false => Some(
-                        div()
-                            .h(px(28.))
-                            .px(px(8.))
-                            .flex()
-                            .items_center()
-                            .child(entry.path.clone())
-                            .into_any_element(),
-                    ),
+        let (border, muted, primary, on_primary) = (
+            theme.border,
+            theme.muted_foreground,
+            theme.primary,
+            theme.primary_foreground,
+        );
+        let tones = ui::tones(cx);
+        let takes_text = self.takes_text(cx);
+        let focused = self.input.focus_handle(cx).is_focused(window);
+        let view = cx.entity().downgrade();
+        let body: AnyElement = match takes_text {
+            true => Textarea::new(&self.input)
+                .appearance(false)
+                .bordered(false)
+                .w_full()
+                .p_0()
+                .text_size(fonts::chat_px(14.5))
+                .aria_label(self.placeholder.clone().unwrap_or_default())
+                .on_paste({
+                    let view = view.clone();
+                    move |item, _, cx| {
+                        view.update(cx, |this, cx| this.paste(item, cx))
+                            .unwrap_or(false)
+                    }
+                })
+                .into_any_element(),
+            false => {
+                let app = self.app.read(cx);
+                let text = match &self.repo {
+                    Some(entry) => tf!("在 {repo} 中打开终端。", repo = app.repo_name(entry)),
+                    None => tr("在临时目录中打开终端。").to_string(),
                 };
-                (chip, name, tail)
+                div()
+                    .text_size(fonts::chat_px(14.5))
+                    .text_color(muted)
+                    .child(text)
+                    .into_any_element()
             }
-            None => (
-                ui::temp_chip(15., cx),
-                tr("临时会话").into(),
-                Some(
-                    div()
-                        .h(px(28.))
-                        .px(px(8.))
-                        .flex()
-                        .items_center()
-                        .child(tr("主机临时目录"))
-                        .into_any_element(),
-                ),
-            ),
         };
-        let repo = h_flex()
-            .id("new-repo")
-            .h(px(28.))
-            .px(px(8.))
-            .gap(px(6.))
-            .rounded(px(8.))
+        let drafts = {
+            let list = self.drafts.read(cx).0.clone();
+            let view = view.clone();
+            attach::strip(
+                "new-draft",
+                &list,
+                {
+                    let view = view.clone();
+                    move |at, _, cx| {
+                        view.update(cx, |this, cx| this.remove_draft(at, cx)).ok();
+                    }
+                },
+                move |image, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.zoom = Some(image);
+                        cx.notify();
+                    })
+                    .ok();
+                },
+                cx,
+            )
+        };
+        let add = takes_text.then(|| menu::add_button("new-attach", self, Self::pick_files, cx));
+        let send = div()
+            .id("new-begin")
+            .test_support()
+            .size(px(30.))
+            .flex_none()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(primary)
+            .text_color(on_primary)
             .cursor_pointer()
-            .text_color(muted)
-            .hover(|s| s.bg(hover).text_color(fg))
-            .child(chip)
-            .child(label)
-            .child(Icon::new(IconName::ChevronDown).size(px(13.)))
-            .tooltip(|window, cx| ui::tip(tr("仓库或目录"), window, cx))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(NewSessionEvent::PickRepo)));
-        h_flex()
-            .mt(px(10.))
-            .mx(px(4.))
-            .gap(px(4.))
-            .flex_wrap()
-            .text_size(fonts::chat_px(13.))
-            .child(repo)
-            .children(tail.map(|tail| {
-                // 高度、边距各自带着：「在哪里工作」那块悬停时铺底色，要和字对齐
-                h_flex().min_w_0().text_color(muted).child(tail)
-            }))
-            .children(self.render_runner(cx))
+            .hover(|s| s.bg(primary.opacity(0.88)))
+            .child(Icon::new(IconName::ArrowUp).size(px(17.)))
+            .tooltip(|window, cx| ui::tip(tr("开始（Enter）"), window, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.begin(window, cx)));
+        let menu = menu::render(self, menu::Side::Above, cx);
+        v_flex()
+            .relative()
+            .w_full()
+            .rounded(px(18.))
+            .border_1()
+            .border_color(if focused { tones.line_strong } else { border })
+            .bg(tones.card)
+            .child(fr_ui::plugin_work::floor())
+            .children(menu)
+            .child(
+                v_flex()
+                    .w_full()
+                    .px(px(16.))
+                    .pt(px(12.))
+                    .pb(px(6.))
+                    .children(drafts)
+                    .child(body),
+            )
+            .child(
+                h_flex()
+                    .gap(px(1.))
+                    .pl(px(if takes_text { 8. } else { 16. }))
+                    .pr(px(8.))
+                    .pt(px(2.))
+                    .pb(px(8.))
+                    .children(add)
+                    .children(self.render_pick(cx))
+                    .children(self.render_mode_pick(cx))
+                    .child(div().flex_1())
+                    .child(send),
+            )
             .into_any_element()
     }
 }
@@ -1327,129 +1356,8 @@ impl Render for NewSession {
                     .update(cx, |state, cx| state.focus(window, cx))
             });
         }
-        let theme = cx.theme();
-        let (border, bg, muted, fg, hover) = (
-            theme.border,
-            theme.background,
-            theme.muted_foreground,
-            theme.foreground,
-            theme.list_hover,
-        );
-        let tones = ui::tones(cx);
-        let takes_text = self.takes_text(cx);
-        let focused = self.input.focus_handle(cx).is_focused(window);
-        let view = cx.entity().downgrade();
-        // 写不了第一句话时（只开 shell、kuaid 太旧）框里写一句会怎样
-        let body: AnyElement = match takes_text {
-            true => Textarea::new(&self.input)
-                .appearance(false)
-                .bordered(false)
-                .w_full()
-                .p_0()
-                .text_size(fonts::chat_px(15.))
-                .aria_label(self.placeholder.clone().unwrap_or_default())
-                .on_paste({
-                    let view = view.clone();
-                    move |item, _, cx| {
-                        view.update(cx, |this, cx| this.paste(item, cx))
-                            .unwrap_or(false)
-                    }
-                })
-                .into_any_element(),
-            false => {
-                let app = self.app.read(cx);
-                let text = match &self.repo {
-                    Some(entry) => tf!("在 {repo} 中打开终端。", repo = app.repo_name(entry)),
-                    None => tr("在临时目录中打开终端。").to_string(),
-                };
-                div()
-                    .min_h(px(66.))
-                    .text_size(fonts::chat_px(15.))
-                    .text_color(muted)
-                    .child(text)
-                    .into_any_element()
-            }
-        };
-        let drafts = {
-            let list = self.drafts.read(cx).0.clone();
-            let view = view.clone();
-            attach::strip(
-                "new-draft",
-                &list,
-                {
-                    let view = view.clone();
-                    move |at, _, cx| {
-                        view.update(cx, |this, cx| this.remove_draft(at, cx)).ok();
-                    }
-                },
-                move |image, _, cx| {
-                    view.update(cx, |this, cx| {
-                        this.zoom = Some(image);
-                        cx.notify();
-                    })
-                    .ok();
-                },
-                cx,
-            )
-        };
-        let clip = takes_text.then(|| {
-            div()
-                .id("new-attach")
-                .flex_none()
-                .size(px(28.))
-                .rounded(px(7.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(muted)
-                .cursor_pointer()
-                .hover(|s| s.bg(hover).text_color(fg))
-                .child(Icon::new(IconName::Paperclip).size(px(16.)))
-                .tooltip(|window, cx| ui::tip(tr("添加图片或文件"), window, cx))
-                .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
-        });
-        let send = div()
-            .id("new-begin")
-            .test_support()
-            .size(px(32.))
-            .flex_none()
-            .ml(px(4.))
-            .rounded_full()
-            .bg(tones.send)
-            .text_color(fg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(Icon::new(IconName::ArrowUp).size(px(16.)))
-            .tooltip(|window, cx| ui::tip(tr("开始（Enter）"), window, cx))
-            .on_click(cx.listener(|this, _, window, cx| this.begin(window, cx)));
-        let menu = menu::render(self, menu::Side::Below, cx);
-        let card = v_flex()
-            .relative()
-            .w_full()
-            .pt(px(14.))
-            .px(px(16.))
-            .pb(px(10.))
-            .rounded(px(18.))
-            .border_1()
-            .border_color(if focused { tones.line_strong } else { border })
-            .bg(tones.card)
-            .child(fr_ui::plugin_work::floor())
-            .children(menu)
-            .children(drafts)
-            .child(body)
-            .child(
-                h_flex()
-                    .gap(px(4.))
-                    .mt(px(4.))
-                    .children(clip)
-                    .child(self.render_mode(cx))
-                    .child(div().flex_1())
-                    .children(self.render_mode_pick(cx))
-                    .child(self.render_pick(cx))
-                    .child(send),
-            );
+        self.sync_trees(cx);
+        let message = self.render_message(window, cx);
         let zoom = self.zoom.clone().map(|image| {
             let view = cx.weak_entity();
             attach::zoom("new-zoom", image, move |_, cx| {
@@ -1460,15 +1368,55 @@ impl Render for NewSession {
                 .ok();
             })
         });
-        let page = div()
-            .id("new-session")
-            .track_focus(&self.focus)
+        let head = h_flex()
+            .h(px(HEAD_HEIGHT))
+            .flex_none()
+            .pl(px(24.))
+            .pr(px(14.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(ui::text_px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("新建会话")),
+            )
+            .child(self.render_mode(cx));
+        let part = |title: &'static str, body: AnyElement, cx: &App| {
+            v_flex()
+                .flex_none()
+                .w_full()
+                .max_w(px(COLUMN + 48.))
+                .px(px(24.))
+                .child(parts::head(title, cx))
+                .child(body)
+        };
+        let mut list = vec![
+            (None, part(tr("预设"), self.render_presets(cx), cx)),
+            (None, part(tr("仓库或目录"), self.render_repos(cx), cx)),
+        ];
+        if let Some(places) = self.render_places(cx) {
+            list.push((None, part(tr("位置"), places, cx)));
+        }
+        if let Some(runners) = self.render_runner(cx) {
+            let one = part(trc("字段", "运行环境"), runners, cx);
+            list.push((Some(Part::Runner), one));
+        }
+        let title = match self.takes_text(cx) {
+            true => tr("首条消息"),
+            false => tr("终端"),
+        };
+        list.push((Some(Part::Message), part(title, message, cx)));
+        // 要露出来的那一节：滚过去
+        if let Some(show) = self.show_part.take()
+            && let Some(at) = list.iter().position(|(part, _)| *part == Some(show))
+        {
+            self.scroll.scroll_to_item(at);
+        }
+        let page = v_flex()
             .size_full()
-            .overflow_y_scroll()
-            .bg(bg)
-            .flex()
-            .flex_col()
-            .justify_center()
+            .track_focus(&self.focus)
             // 弹着 `/ $ @` 菜单时：上下、回车、Tab、Esc 归菜单
             .map(|el| menu::keys(el, cx))
             // 没有输入框时回车也开始；Esc 回到会话
@@ -1483,151 +1431,41 @@ impl Render for NewSession {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_files(paths.paths().to_vec(), cx);
             }))
+            .child(head)
             .child(
-                v_flex()
+                div()
+                    .id("new-session")
+                    .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .max_w(px(COLUMN + 48.))
-                    .mx_auto()
-                    .px(px(24.))
-                    .pt(px(24.))
-                    .pb(px(84.))
-                    .child(
-                        div()
-                            .ml(px(6.))
-                            .mb(px(18.))
-                            .text_size(fonts::chat_px(26.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("新建会话")),
-                    )
-                    .child(card)
-                    .child(self.render_where(cx)),
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .pb(px(32.))
+                    .children(list.into_iter().map(|(_, part)| part)),
             );
         div().size_full().relative().child(page).children(zoom)
     }
 }
 
-/// 选程序、模型、思考深度的弹层（第六版 `.pick3`）：三栏。选程序、模型不关弹层，选了思考深度关。
-/// `popover_focus` 是弹层自己的焦点。
-fn pick3(
-    view: &WeakEntity<NewSession>,
-    popover: &Entity<PopoverState>,
-    popover_focus: FocusHandle,
-    _: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
+/// 选模型、思考深度、速度的弹层，选了不关：常几样一起选。
+fn model_picker(view: &WeakEntity<NewSession>, cx: &mut App) -> AnyElement {
     let Some(entity) = view.upgrade() else {
         return div().into_any_element();
     };
     let this = entity.read(cx);
-    let theme = cx.theme();
-    let border = theme.border;
     let chat_on = this.chat_on(cx);
-    let now = this.preset.clone();
-    let host = this.on(cx);
-    let list: Vec<Preset> = presets::all(&this.target(), cx)
-        .into_iter()
-        .filter(|preset| preset.shown || Some(&preset.id) == now.as_ref())
-        .collect();
-    let pick_preset = |id: Option<String>| {
-        let (view, popover_focus) = (view.clone(), popover_focus.clone());
-        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            let id = id.clone();
-            view.update(cx, |this, cx| {
-                if this.preset == id {
-                    return;
-                }
-                // 换了程序，模型列表换了：搜索框清空。焦点可能在搜索框里，新程序的模型少、没有
-                // 搜索框时焦点交给弹层（不然 Esc 关不掉）
-                this.model_query
-                    .update(cx, |state, cx| state.set_value("", window, cx));
-                this.pick_preset(id, cx);
-                let search = this.model_rows(cx) > picker::SEARCH_FROM;
-                match search {
-                    true => this
-                        .model_query
-                        .update(cx, |state, cx| state.focus(window, cx)),
-                    false => popover_focus.focus(window, cx),
-                }
-                // 列表可能还在读：读到后再看要不要给搜索框（见 `render`）
-                this.search_focus = !search;
-            })
-            .ok();
-        }
-    };
-    // 程序：只能开终端的写个「终端」
-    let terminal_tag = |cx: &App| {
-        div()
-            .ml_auto()
-            .flex_none()
-            .text_size(fonts::chat_px(11.5))
-            .text_color(ui::tones(cx).dim)
-            .child(tr("终端"))
-    };
-    let marks = runner::on_host(this.app.read(cx), &this.target()).runners;
-    let mut programs = v_flex()
-        .id("new-pick-programs")
-        .p(px(6.))
-        .max_h(px(360.))
-        .overflow_y_scroll();
-    for (index, preset) in list.iter().enumerate() {
-        let color = presets::color(&preset.icon, preset.hue, cx);
-        let chats = preset.chat_program(&host).is_some();
-        let on = now.as_ref() == Some(&preset.id);
-        // 选着运行环境：命令放不进去的不能选
-        let bound = this.bound(preset, cx);
-        let inside = marks.mark(preset.runner.as_ref());
-        programs = programs.child(
-            picker::row(("new-pick-program", index), bound.is_none(), on, cx)
-                .test_support()
-                .aria_label(program_name(preset, chat_on))
-                .child(presets::icon(&preset.icon).size(px(13.)).text_color(color))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(program_name(preset, chat_on)),
-                )
-                .when_some(inside, |el, mark| {
-                    el.child(div().ml_auto().child(runner::icon(
-                        ("new-pick-runner", index),
-                        &mark,
-                        cx,
-                    )))
-                })
-                .when(!chats, |el| {
-                    el.child(terminal_tag(cx).when(preset.runner.is_some(), |tag| tag.ml(px(2.))))
-                })
-                // 有「终端」两个字时勾跟在它后面
-                .when(on, |el| {
-                    let after = !chats || preset.runner.is_some();
-                    el.child(picker::check(cx).when(after, |check| check.ml(px(2.))))
-                })
-                .when_some(bound.clone(), |el, why| {
-                    el.tooltip(move |window, cx| ui::tip(why.clone(), window, cx))
-                })
-                .when(bound.is_none(), |el| {
-                    el.on_click(pick_preset(Some(preset.id.clone())))
-                }),
-        );
-    }
-    // 只开 shell
-    programs = programs.child(
-        picker::row("new-pick-shell", true, now.is_none(), cx)
-            .child(Icon::new(IconName::SquareTerminal).size(px(13.)))
-            .child(tr("终端"))
-            .when(now.is_none(), |el| el.child(picker::check(cx)))
-            .on_click(pick_preset(None)),
-    );
-    let (models, efforts, first) = match chat_on {
-        true => chat_columns(view, popover, this, cx),
-        false => terminal_columns(view, popover, this, cx),
+    let Sections {
+        models,
+        efforts,
+        first,
+    } = match chat_on {
+        true => chat_sections(view, this, cx),
+        false => terminal_sections(view, this, cx),
     };
     let search = this.model_rows(cx) > picker::SEARCH_FROM;
-    let models = v_flex()
-        .when(search, |el| {
-            el.child(picker::search_box(&this.model_query, cx))
-        })
-        .child(models);
     // 搜索框里按 Enter：选第一个（输入框先处理按键动作，在捕获阶段截下）
     let enter = {
         let view = view.clone();
@@ -1647,163 +1485,110 @@ fn pick3(
         }
     };
     v_flex()
-        .w(px(640.))
+        .w(px(300.))
+        .p(px(5.))
         .when(search, |el| el.capture_action(enter))
+        .child(picker::section_head(tr("模型"), cx))
+        .when(search, |el| {
+            el.child(picker::search_box(&this.model_query, cx))
+        })
         .child(
-            h_flex()
-                // 三栏一样高：中间两条分隔线画到底
-                .items_stretch()
-                .child(
-                    v_flex()
-                        .w(px(170.))
-                        .flex_none()
-                        .child(picker::column_head(tr("程序"), None, cx))
-                        .child(programs),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .border_l_1()
-                        .border_color(border)
-                        .child(picker::column_head(tr("模型"), None, cx))
-                        .child(models),
-                )
-                .child(
-                    v_flex()
-                        .w(px(150.))
-                        .flex_none()
-                        .border_l_1()
-                        .border_color(border)
-                        .child(picker::column_head(tr("思考深度"), None, cx))
-                        .child(efforts),
-                ),
+            v_flex()
+                .id("new-pick-models")
+                .max_h(picker::list_high(search))
+                .overflow_y_scroll()
+                .children(models),
         )
+        .children(efforts)
         .into_any_element()
 }
 
-/// 模型栏、思考深度栏，和搜索框里按 Enter 时选的那个模型（筛出来的第一个）。
-type Columns = (AnyElement, AnyElement, Option<String>);
+/// 弹层里的几节。
+struct Sections {
+    /// 模型的各行
+    models: Vec<AnyElement>,
+    /// 思考深度、速度
+    efforts: Vec<AnyElement>,
+    /// 搜索框里按 Enter 时选的那个模型（筛出来的第一个）
+    first: Option<String>,
+}
 
-/// 对话会话的模型、思考深度（和速度）两栏：主机上的程序报的。
-fn chat_columns(
-    view: &WeakEntity<NewSession>,
-    popover: &Entity<PopoverState>,
-    this: &NewSession,
-    cx: &App,
-) -> Columns {
-    let agent = this.agent(cx).unwrap_or_default();
-    let (icon, hue) = (this.chosen(cx))
-        .map(|preset| (preset.icon, preset.hue))
-        .unwrap_or_default();
-    let mut models = v_flex()
-        .id("new-pick-models")
-        .p(px(6.))
-        .max_h(picker::list_high(this.model_rows(cx) > picker::SEARCH_FROM))
-        .overflow_y_scroll();
-    let mut efforts = v_flex().p(px(6.));
+impl Sections {
+    /// 只写一句（没有模型可选、正在读）。
+    fn says(text: impl Into<SharedString>, cx: &App) -> Self {
+        Self {
+            models: vec![picker::empty(text, cx).into_any_element()],
+            efforts: Vec::new(),
+            first: None,
+        }
+    }
+}
+
+/// 对话会话的模型、思考深度和速度：主机上的程序报的。
+fn chat_sections(view: &WeakEntity<NewSession>, this: &NewSession, cx: &App) -> Sections {
     let caps = match this.caps(cx) {
         Some(CapsState::Ready(caps)) => caps,
         Some(CapsState::Failed(err)) => {
-            let text = tf!("模型列表读取失败：{err}", err);
+            let mut says = Sections::says(tf!("模型列表读取失败：{err}", err), cx);
             let view = view.clone();
-            let reload = div()
-                .id("new-caps-reload")
+            let reload = ui::link_text("new-caps-reload", tr("重新读取"), cx)
                 .px(px(10.))
                 .pb(px(7.))
                 .text_size(fonts::chat_px(13.))
-                .text_color(cx.theme().primary)
-                .cursor_pointer()
-                .hover(|s| s.underline())
-                .child(tr("重新读取"))
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| this.reload_caps(cx)).ok();
                 });
-            return (
-                models
-                    .child(picker::empty(text, cx))
-                    .child(reload)
-                    .into_any_element(),
-                efforts.child(picker::empty("—", cx)).into_any_element(),
-                None,
-            );
+            says.models.push(reload.into_any_element());
+            return says;
         }
         // 正在问，或者还没连上主机
-        _ => {
-            return (
-                models
-                    .child(picker::empty(tr("正在读取模型列表…"), cx))
-                    .into_any_element(),
-                efforts.child(picker::empty("—", cx)).into_any_element(),
-                None,
-            );
-        }
+        _ => return Sections::says(tr("正在读取模型列表…"), cx),
     };
+    if caps.models.is_empty() {
+        return Sections::says(tr("无模型可选"), cx);
+    }
     let current = this.chat_model_in(&caps).cloned();
     let query = this.model_filter(cx);
+    let many = caps.models.len() > picker::SEARCH_FROM;
     let shown: Vec<(usize, &Model)> = caps
         .models
         .iter()
         .enumerate()
         .filter(|(_, model)| picker::model_hit(&query, &model.id, &model.name, &model.detail))
         .collect();
-    if caps.models.is_empty() {
-        models = models.child(picker::empty(tr("无模型可选"), cx));
-    } else if shown.is_empty() {
-        models = models.child(picker::empty(tr("没有匹配的模型"), cx));
-    }
-    let first = shown.first().map(|(_, model)| model.id.clone());
+    let mut sections = match shown.is_empty() {
+        true => Sections::says(tr("没有匹配的模型"), cx),
+        false => Sections {
+            models: Vec::new(),
+            efforts: Vec::new(),
+            first: shown.first().map(|(_, model)| model.id.clone()),
+        },
+    };
     for &(index, model) in &shown {
         let on = current.as_ref().is_some_and(|now| now.id == model.id);
-        let id = model.id.clone();
-        let view = view.clone();
-        models = models.child(
-            picker::row(("new-pick-model", index), true, on, cx)
-                .child(picker::chat_icon(agent, &icon, hue, 13., cx))
-                .child(div().flex_none().child(model.label().to_string()))
-                .when(!model.detail.is_empty(), |el| {
-                    el.child(picker::sub(model.detail.clone(), cx))
-                })
-                .when(on, |el| el.child(picker::check(cx)))
-                .on_click(move |_, _, cx| {
-                    let id = id.clone();
-                    view.update(cx, |this, cx| this.pick_chat_model(id, cx))
-                        .ok();
-                }),
-        );
+        let (id, view) = (model.id.clone(), view.clone());
+        let name = model.label().to_string();
+        let row = picker::row(("new-pick-model", index), true, on, cx)
+            .child(picker::model_line(name, &model.detail, many, cx))
+            .when(on, |el| el.child(picker::check(cx)))
+            .on_click(move |_, _, cx| {
+                let id = id.clone();
+                view.update(cx, |this, cx| this.pick_chat_model(id, cx))
+                    .ok();
+            });
+        sections.models.push(row.into_any_element());
     }
     let levels = current.as_ref().map(effort_levels).unwrap_or_default();
-    if levels.is_empty() {
-        efforts = efforts.child(picker::empty("—", cx));
+    if let Some(model) = current.as_ref().filter(|_| !levels.is_empty()) {
+        let view = view.clone();
+        let on_pick: picker::PickEffort = Rc::new(move |level, _, cx| {
+            view.update(cx, |this, cx| this.pick_chat_effort(level, cx))
+                .ok();
+        });
+        let now = this.chat_effort_in(model);
+        let effort = picker::effort_section("new", &levels, &now, on_pick, cx);
+        sections.efforts.push(effort.into_any_element());
     }
-    let effort = current
-        .as_ref()
-        .map(|model| this.chat_effort_in(model))
-        .unwrap_or_default();
-    for level in levels {
-        let on = level == effort;
-        let (view, popover) = (view.clone(), popover.downgrade());
-        let value = level.clone();
-        efforts = efforts.child(
-            picker::row(
-                SharedString::from(format!("new-effort-{level}")),
-                true,
-                on,
-                cx,
-            )
-            .child(picker::effort_label(&level))
-            .when(on, |el| el.child(picker::check(cx)))
-            .on_click(move |_, window, cx| {
-                let value = value.clone();
-                view.update(cx, |this, cx| this.pick_chat_effort(value, cx))
-                    .ok();
-                popover
-                    .update(cx, |popover, cx| popover.dismiss(window, cx))
-                    .ok();
-            }),
-        );
-    }
-    // 速度：选了不关弹层（和选模型一样，常和思考深度一起选）
     let tiers = picker::tier_rows(&caps.models, current.as_ref());
     if !tiers.is_empty() {
         let now = current
@@ -1814,33 +1599,14 @@ fn chat_columns(
         let on_pick = Rc::new(move |id: String, _: &mut Window, cx: &mut App| {
             view.update(cx, |this, cx| this.pick_chat_tier(id, cx)).ok();
         });
-        efforts = efforts.child(picker::tier_section("new", &tiers, &now, on_pick, cx));
+        let speed = picker::tier_section("new", &tiers, &now, on_pick, cx);
+        sections.efforts.push(speed.into_any_element());
     }
-    (models.into_any_element(), efforts.into_any_element(), first)
+    sections
 }
 
-/// 终端的模型、思考深度两栏：命令的参数（Claude Code 是别名，别的读主机上的）。
-fn terminal_columns(
-    view: &WeakEntity<NewSession>,
-    popover: &Entity<PopoverState>,
-    this: &NewSession,
-    cx: &App,
-) -> Columns {
-    let mut models = v_flex()
-        .id("new-pick-models")
-        .p(px(6.))
-        .max_h(picker::list_high(this.model_rows(cx) > picker::SEARCH_FROM))
-        .overflow_y_scroll();
-    let mut efforts = v_flex().p(px(6.));
-    if !this.takes_model(cx) {
-        return (
-            models
-                .child(picker::empty(tr("无模型可选"), cx))
-                .into_any_element(),
-            efforts.child(picker::empty("—", cx)).into_any_element(),
-            None,
-        );
-    }
+/// 终端的模型、思考深度：命令的参数（Claude Code 是别名，别的读主机上的）。
+fn terminal_sections(view: &WeakEntity<NewSession>, this: &NewSession, cx: &App) -> Sections {
     let (choices, note) = this.model_choices(cx);
     let query = this.model_filter(cx);
     let all = choices.len();
@@ -1848,7 +1614,11 @@ fn terminal_columns(
         .into_iter()
         .filter(|(id, name)| picker::model_hit(&query, id, name, ""))
         .collect();
-    let first = choices.first().map(|(id, _)| id.clone());
+    let mut sections = Sections {
+        models: Vec::new(),
+        efforts: Vec::new(),
+        first: choices.first().map(|(id, _)| id.clone()),
+    };
     let now = this.model.clone();
     let pick_model = |model: String| {
         let view = view.clone();
@@ -1864,14 +1634,14 @@ fn terminal_columns(
     // 搜索时只列对得上的
     let filtering = !query.is_empty();
     if !filtering {
-        models = models.child(
-            picker::row("new-pick-model-default", true, now.is_empty(), cx)
-                .child(tr("默认"))
-                .when(now.is_empty(), |el| el.child(picker::check(cx)))
-                .on_click(pick_model(String::new())),
-        );
+        let row = picker::row("new-pick-model-default", true, now.is_empty(), cx)
+            .child(tr("默认"))
+            .when(now.is_empty(), |el| el.child(picker::check(cx)))
+            .on_click(pick_model(String::new()));
+        sections.models.push(row.into_any_element());
     } else if choices.is_empty() && all > 0 {
-        models = models.child(picker::empty(tr("没有匹配的模型"), cx));
+        let none = picker::empty(tr("没有匹配的模型"), cx);
+        sections.models.push(none.into_any_element());
     }
     // 上次选的不在列表里（列表还没读到、主机上没有了）：照样列出来，看得出选的是它
     let mut rows = choices;
@@ -1880,64 +1650,45 @@ fn terminal_columns(
     }
     for (index, (id, name)) in rows.into_iter().enumerate() {
         let on = id == now;
-        models = models.child(
-            picker::row(("new-pick-model", index), true, on, cx)
-                .child(
-                    div()
-                        .flex_none()
-                        .font_family(fonts::mono())
-                        .text_size(fonts::chat_px(13.))
-                        .child(id.clone()),
-                )
-                .when(!name.is_empty() && name != id, |el| {
-                    el.child(picker::sub(name, cx))
-                })
-                .when(on, |el| el.child(picker::check(cx)))
-                .on_click(pick_model(id)),
-        );
+        let detail = match name == id {
+            true => String::new(),
+            false => name,
+        };
+        let row = picker::row(("new-pick-model", index), true, on, cx)
+            .child(picker::model_line(id.clone(), &detail, true, cx))
+            .when(on, |el| el.child(picker::check(cx)))
+            .on_click(pick_model(id));
+        sections.models.push(row.into_any_element());
     }
     if let Some(note) = note {
-        models = models.child(picker::empty(note, cx));
+        let note = picker::empty(note, cx);
+        sections.models.push(note.into_any_element());
     }
-    let in_model = this
-        .program(cx)
-        .and_then(|program| program.effort_in_model(&this.model));
-    if in_model.is_some() {
-        efforts = efforts.child(picker::empty(tr("模型名称已含思考深度。"), cx));
-        return (models.into_any_element(), efforts.into_any_element(), first);
-    }
-    if let Some(program) = this.program(cx).filter(|program| !program.term_effort()) {
-        let note = tf!("{program} 不支持指定思考深度。", program = program.name);
-        efforts = efforts.child(picker::empty(note, cx));
-        return (models.into_any_element(), efforts.into_any_element(), first);
-    }
-    for effort in std::iter::once("").chain(EFFORTS) {
-        let on = this.effort == effort;
-        let (view, popover) = (view.clone(), popover.downgrade());
-        let value = effort.to_string();
-        efforts = efforts.child(
-            picker::row(
-                SharedString::from(format!("new-effort-{effort}")),
-                true,
-                on,
-                cx,
-            )
-            .child(picker::effort_label(effort))
-            .when(on, |el| el.child(picker::check(cx)))
-            .on_click(move |_, window, cx| {
-                let value = value.clone();
+    let program = this.program(cx);
+    let in_model = program.and_then(|program| program.effort_in_model(&this.model));
+    let effort = match (in_model, program.filter(|program| !program.term_effort())) {
+        (Some(_), _) => picker::empty(tr("模型名称已含思考深度。"), cx),
+        (None, Some(program)) => {
+            let note = tf!("{program} 不支持指定思考深度。", program = program.name);
+            picker::empty(note, cx)
+        }
+        (None, None) => {
+            let view = view.clone();
+            let on_pick: picker::PickEffort = Rc::new(move |level, _, cx| {
                 view.update(cx, |this, cx| {
-                    this.effort = value;
+                    this.effort = level;
                     cx.notify();
                 })
                 .ok();
-                popover
-                    .update(cx, |popover, cx| popover.dismiss(window, cx))
-                    .ok();
-            }),
-        );
-    }
-    (models.into_any_element(), efforts.into_any_element(), first)
+            });
+            let levels: Vec<String> = (std::iter::once("").chain(EFFORTS))
+                .map(str::to_string)
+                .collect();
+            picker::effort_section("new", &levels, &this.effort, on_pick, cx)
+        }
+    };
+    sections.efforts.push(effort.into_any_element());
+    sections
 }
 
 #[cfg(test)]

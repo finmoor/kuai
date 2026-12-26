@@ -26,7 +26,6 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::radio::Radio;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -650,7 +649,7 @@ impl PhonesPage {
         let hint = match &local.check {
             Check::Running => h_flex()
                 .gap_2()
-                .child(Spinner::new().small())
+                .child(fr_ui::marks::sticks(15.))
                 .child(muted_text(tr("正在检查…"), cx)),
             Check::Bad(why) => danger_text(why.clone(), cx),
             Check::Ok => {
@@ -1181,7 +1180,7 @@ impl Render for JumpPicker {
         let check = match &self.check {
             None => h_flex()
                 .gap_2()
-                .child(Spinner::new().small())
+                .child(fr_ui::marks::sticks(15.))
                 .child(muted_text(tr("正在检查…"), cx)),
             Some(Ok(user)) if user.is_empty() => div(),
             Some(Ok(user)) => h_flex()
@@ -2261,7 +2260,7 @@ impl AddPhone {
             (true, Check::Running) => Some(
                 h_flex()
                     .gap_2()
-                    .child(Spinner::new().small())
+                    .child(fr_ui::marks::sticks(15.))
                     .child(muted_text(tr("正在检查…"), cx))
                     .into_any_element(),
             ),
@@ -2536,7 +2535,7 @@ impl AddPhone {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(Spinner::new().small())
+                            .child(fr_ui::marks::sticks(15.))
                             .child(muted_text(tr("正在等待手机…"), cx)),
                     ),
             });
@@ -2609,7 +2608,7 @@ impl AddPhone {
                             .into_any_element(),
                         Some(tr("手机未完成，或已过期").to_string()),
                     ),
-                    _ => (Spinner::new().small().into_any_element(), None),
+                    _ => (fr_ui::marks::sticks(15.).into_any_element(), None),
                 };
                 v_flex()
                     .child(

@@ -15,8 +15,7 @@ use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -447,7 +446,7 @@ impl PluginPage {
                 el.gap(px(9.))
                     .text_size(ui::text_px(13.))
                     .text_color(muted)
-                    .child(Spinner::new().small())
+                    .child(fr_ui::marks::sticks(15.))
                     .child(tf!("正在启动插件 {name}…", name = plugin))
             })
             .into_any_element()
@@ -468,7 +467,7 @@ impl PluginPage {
             .rounded(px(12.))
             .bg(ui::tones(cx).card)
             .text_size(ui::text_px(13.))
-            .child(Spinner::new().small())
+            .child(fr_ui::marks::sticks(15.))
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)

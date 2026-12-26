@@ -1,11 +1,11 @@
 //! 并排查看几个终端（会话页、仓库终端页；`docs/design/sessions-status/` 第 5 节方向 C）：
-//! 侧栏里勾上 2～4 个，点「并排查看」；或者右键一个终端「与「…」并排」、点工具栏的「并排」挑一个，
+//! 侧栏里按住 Ctrl 单击 2～4 个，点「并排查看」；或者右键一个终端「与「…」并排」、点工具栏的「并排」挑一个，
 //! 直接并排（并排着时用「添加」、右键「加入并排」再加，见 `docs/design/sandbox-1126/` 第 2 题方向 B）。
 //! 2 个左右分，3 个左边一大、右边两小，4 个四格；双击格头放大、
-//! 再双击还原；格头的 × 把它移出，只剩一个时回到单个。焦点格蓝框，输入只进焦点格（点格子、
+//! 再双击还原；格头的 × 把它移出，只剩一个时回到单个。焦点格的框亮一些，输入只进焦点格（点格子、
 //! Ctrl+Alt+方向键换）。
 //!
-//! 这里只管排版、格头和底下那一条的样子；哪几个、焦点在哪由各页自己记。
+//! 这里只管排版、格头的样子；哪几个、焦点在哪由各页自己记。
 
 use std::rc::Rc;
 
@@ -26,9 +26,7 @@ pub const MIN_CELLS: usize = 2;
 /// 格子之间的空
 const GAP: f32 = 6.;
 /// 格头的高度
-const HEAD: f32 = 26.;
-/// 格子比这小时底下提示放大了再操作（宽、高）
-const SMALL: (f32, f32) = (420., 260.);
+const HEAD: f32 = 40.;
 
 pub type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -135,19 +133,19 @@ pub struct Head {
     pub name: SharedString,
     /// 仓库（和主机）
     pub place: SharedString,
-    /// 状态（静默、待查看的带多久）
+    /// 最前面：正在运行是筷子，别的是程序图标
+    pub mark: AnyElement,
+    /// 要人处理的写原因，别的空着
     pub state: SharedString,
     pub state_color: Hsla,
-    /// 前面那个圆点的颜色
-    pub dot: Hsla,
     /// 输入进这一格
     pub focused: bool,
     /// 放大着
     pub zoomed: bool,
 }
 
-/// 一格：格头（圆点、名字、仓库、状态，放大着时有「还原」，× 移出）和下面的画面。点格子换焦点，
-/// 双击格头放大、还原。
+/// 一格：格头（图标、名字、仓库、状态，放大、移出）和下面的画面。点哪儿焦点就到这一格；双击格头放大、
+/// 还原。
 pub fn cell(
     id: impl Into<ElementId>,
     head: Head,
@@ -158,55 +156,36 @@ pub fn cell(
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let (border, primary, muted, fg, bg, panel, hover) = (
+    let (border, muted, fg, bg) = (
         theme.border,
-        theme.primary,
         theme.muted_foreground,
         theme.foreground,
         theme.background,
-        theme.secondary,
-        theme.list_hover,
     );
     let id: ElementId = id.into();
     let button = |name: &'static str, icon: IconName, tip: &'static str, run: Handler| {
-        div()
-            .id(name)
-            .flex_none()
-            .size(px(20.))
-            .rounded(px(4.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(muted)
-            .hover(|s| s.bg(hover).text_color(fg))
-            .child(ui::icon_small(icon))
+        ui::icon_button(name, icon, false, (26., 15.), cx)
             .tooltip(move |window, cx| ui::tip(tip, window, cx))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 run(window, cx);
             })
     };
-    let zoom_tip = match head.zoomed {
-        true => tr("还原"),
-        false => tr("放大"),
-    };
-    let zoom_icon = match head.zoomed {
-        true => IconName::Minimize2,
-        false => IconName::Maximize2,
+    let (zoom_tip, zoom_icon) = match head.zoomed {
+        true => (tr("还原"), IconName::Minimize2),
+        false => (tr("放大"), IconName::Maximize2),
     };
     let (focus_head, zoom_head) = (on_focus.clone(), on_zoom.clone());
     let header = h_flex()
         .id("cell-head")
         .h(px(HEAD))
         .flex_none()
-        .px(px(8.))
-        .gap(px(7.))
-        .bg(panel)
-        .border_b_1()
-        .border_color(border)
-        .text_size(fr_ui::ui::text_px(12.))
+        .pl(px(14.))
+        .pr(px(6.))
+        .gap(px(9.))
+        .text_size(fr_ui::ui::text_px(13.5))
         .cursor_pointer()
-        .child(div().flex_none().size(px(7.)).rounded_full().bg(head.dot))
+        .child(div().flex_none().child(head.mark))
         .child(
             div()
                 .flex_shrink(1.)
@@ -221,18 +200,18 @@ pub fn cell(
                 .flex_shrink(10.)
                 .min_w_0()
                 .truncate()
-                .text_size(fr_ui::ui::text_px(11.))
+                .text_size(fr_ui::ui::text_px(12.))
                 .text_color(muted)
                 .child(head.place.clone()),
         )
-        .child(div().flex_1())
         .child(
             div()
                 .flex_none()
-                .text_size(fr_ui::ui::text_px(11.))
+                .text_size(fr_ui::ui::text_px(12.))
                 .text_color(head.state_color)
                 .child(head.state.clone()),
         )
+        .child(div().flex_1())
         .child(button("cell-zoom", zoom_icon, zoom_tip, on_zoom))
         .child(button(
             "cell-close",
@@ -252,16 +231,17 @@ pub fn cell(
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .rounded(px(ui::RADIUS))
+        .rounded(px(12.))
         .overflow_hidden()
         .bg(bg)
         .border_1()
-        .border_color(if head.focused { primary } else { border })
-        // 焦点格的蓝框粗一档：一眼看得出输入进哪一格
-        .when(head.focused, |el| el.border_2())
+        .border_color(match head.focused && !head.zoomed {
+            true => fg.opacity(0.34),
+            false => border,
+        })
         .on_any_mouse_down(move |_, window, cx| on_focus(window, cx))
         .child(header)
-        .child(div().flex_1().min_h_0().relative().child(body))
+        .child(div().flex_1().min_h_0().relative().pl(px(10.)).child(body))
 }
 
 /// 格子里没有画面时（主机没连着、正在连接）写的一句。
@@ -275,62 +255,6 @@ pub fn placeholder(text: SharedString, cx: &App) -> AnyElement {
         .text_color(cx.theme().muted_foreground)
         .child(div().text_center().child(text))
         .into_any_element()
-}
-
-/// 底下那一条：怎么换格子、放大，右边写输入进哪一格。格子小了（`size` 是最小的那格的宽、高）提示
-/// 放大了再操作。
-pub fn foot(target: Option<SharedString>, size: Option<(f32, f32)>, cx: &App) -> Div {
-    let theme = cx.theme();
-    let (border, muted, fg, warning) = (
-        theme.border,
-        theme.muted_foreground,
-        theme.foreground,
-        theme.warning,
-    );
-    let small = size.is_some_and(|(w, h)| w < SMALL.0 || h < SMALL.1);
-    let keys = |keys: &'static str, text: &'static str| {
-        h_flex()
-            .flex_none()
-            .gap(px(4.))
-            .child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg)
-                    .child(keys),
-            )
-            .child(text)
-    };
-    h_flex()
-        .h(px(26.))
-        .flex_none()
-        .px(px(12.))
-        .gap(px(14.))
-        .border_t_1()
-        .border_color(border)
-        .overflow_hidden()
-        .text_size(fr_ui::ui::text_px(11.))
-        .text_color(muted)
-        .child(keys("F6", tr("在侧栏和窗格之间切换")))
-        .child(keys("Ctrl+Alt+←→", tr("换格子")))
-        .child(keys(tr("双击格头"), tr("放大")))
-        .when(small, |el| {
-            el.child(
-                div()
-                    .flex_none()
-                    .text_color(warning)
-                    .child(tr("窗格较小，建议放大")),
-            )
-        })
-        .child(div().flex_1())
-        .children(target.map(|name| {
-            div()
-                .flex_shrink(1.)
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(fg)
-                .child(tf!("输入目标：{name}", name))
-        }))
 }
 
 #[cfg(test)]

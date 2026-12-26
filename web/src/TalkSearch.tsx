@@ -1,11 +1,11 @@
-// 搜索对话（同电脑版）：在这台主机的全部对话里找，归档了的、不是在 Kuai 里开的都在内。搜到的一个对话一张卡片，
+// 搜索对话（同电脑版）：在这台主机的全部对话里找，归档了的、不是在 Kuai 里开的都在内。搜到的一个对话一段，
 // 点一处就打开它、停在那里。一页页往下搜、画什么由核心定（fr_front::talks）；这里管问主机、键盘和滚动。
 //
 // 看完一个回来还是原样：搜着的这一份、滚到哪、选着哪一处都留在这个文件里。离开了就不接着搜，回来再接。
 
 import { effect, signal } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { Chip, fullWhen, resumeBy, resuming, shortWhen } from "./Archive";
+import { fullWhen, resumeBy, resuming, shortWhen } from "./Archive";
 import { ChatPane } from "./Chat";
 import { Disconnected, type Stream } from "./conn";
 import { TalkSearch } from "./core/fr_web";
@@ -17,7 +17,7 @@ import { ProgramIcon } from "./Shell";
 import { connection, core, generation, go, hostName, keyed, route, tick, type SessionGroup } from "./state";
 import { showTalk } from "./termPrefs";
 import { autofocus, reason } from "./ui";
-import "./palette.css";
+import "./archive.css";
 import "./talkSearch.css";
 
 /** 核心给的（`TalkPage`）。 */
@@ -255,16 +255,16 @@ export function SearchPage(props: { q: string; p: string }) {
     pump();
   };
   return (
-    <div class="arcp tks" onKeyDown={key}>
-      <div class="arcp-head">
+    <div class="arcp" onKeyDown={key}>
+      <div class="hd phd">
         <Back to="/" />
-        <div class="arcp-tt">
-          <b>{t("搜索对话")}</b>
-          <span>{tf("{host} 上的全部对话，包括已归档的", { host: hostName() })}</span>
+        <div class="htx">
+          <span class="tt">{t("搜索对话")}</span>
+          <span class="hsub one">{tf("{host} 上的全部对话，包括已归档的", { host: hostName() })}</span>
         </div>
       </div>
-      <div class="tks-bar">
-        <label class="cpal-in">
+      <div class="tks-col tks-bar">
+        <label class="st-search">
           <Icon name="search" />
           <input
             ref={input}
@@ -280,7 +280,7 @@ export function SearchPage(props: { q: string; p: string }) {
           />
           {text && (
             <button
-              class="arcp-clr"
+              class="sclr"
               title={t("清除")}
               onClick={() => {
                 type("", 0);
@@ -292,7 +292,7 @@ export function SearchPage(props: { q: string; p: string }) {
           )}
         </label>
         {page.programs.length > 0 && (
-          <div class="cpal-scopes">
+          <div class="tks-chips">
             {page.programs.map((one) => (
               <button
                 key={one.id}
@@ -313,17 +313,20 @@ export function SearchPage(props: { q: string; p: string }) {
         )}
       </div>
       {page.failed.map((line, nth) => (
-        <div key={line} class="nrow warn tks-bad">
-          <Icon name="alert" />
-          <div class="nt2">{line}</div>
-          {nth === 0 && (
-            <button class="btn bsm" onClick={retry}>
-              {t("重试")}
-            </button>
-          )}
+        <div key={line} class="tks-col">
+          <div class="tks-bad">
+            <Icon name="alert" />
+            <span title={line}>{line}</span>
+            {nth === 0 && (
+              <button class="btn sm" onClick={retry}>
+                {t("重试")}
+              </button>
+            )}
+          </div>
         </div>
       ))}
-      <div class="arcp-list" ref={list} onScroll={fill}>
+      <div class="tks-list" ref={list} onScroll={fill}>
+        <div class="tks-col">
         {page.cards.map((card) => (
           <CardView
             key={card.key}
@@ -339,47 +342,45 @@ export function SearchPage(props: { q: string; p: string }) {
           />
         ))}
         {page.end && (
-          <div class={page.cards.length > 0 || page.busy ? "tks-end" : "arcp-none"}>
+          <div class={page.cards.length > 0 || page.busy ? "tks-end" : "arc-none"}>
             {page.busy && <i class="spin sm" />}
             {page.end}
           </div>
         )}
+        </div>
       </div>
     </div>
   );
 }
 
+/** 搜到的一个对话（同电脑版 `render_card`）：头是程序图标、名字、运行环境，小字是哪个仓库、「已归档」这些，右边
+ *  什么时候；下面一处一行。 */
 function CardView(props: { card: Card; hits: Hit[]; on: Hit | null; onOpen: (item: string) => void; onMore: () => void }) {
   const { card, hits } = props;
   const more = card.hits.length - hits.length + card.more;
   return (
-    <div class="arc-card">
-      <div class="arc-gh" onClick={() => props.onOpen(card.hits[0]?.item ?? "")}>
+    <div class="tks-card">
+      <button class="tks-head" onClick={() => props.onOpen(card.hits[0]?.item ?? "")}>
         <ProgramIcon icon={card.icon} color={card.icon_color} />
-        <span class="arc-gn" title={card.title}>
+        <span class="tks-tt" title={card.title}>
           {card.title}
         </span>
         {card.runner && <RunnerTag runner={card.runner} />}
-        {card.tag && (
-          <span class="ptag" title={card.tag_tip || undefined}>
-            {card.tag}
-          </span>
-        )}
-        <span class="tks-place" title={card.kind === "scratch" ? undefined : card.dir}>
-          <Chip group={{ kind: card.kind, name: card.place }} />
-          <span>{groupName({ kind: card.kind, name: card.place })}</span>
+        <span class="tks-place">
+          <span title={card.kind === "scratch" ? undefined : card.dir}>{groupName({ kind: card.kind, name: card.place })}</span>
+          {card.tag && <i title={card.tag_tip || undefined}>· {card.tag}</i>}
         </span>
-        <span class="arc-gc" title={fullWhen(card.updated)}>
+        <span class="arc-when" title={fullWhen(card.updated)}>
           {shortWhen(card.updated)}
         </span>
-      </div>
+      </button>
       {hits.map((hit) => (
         <button key={hit.item} class={`tks-hit ${hit === props.on ? "on" : ""}`} onClick={() => props.onOpen(hit.item)}>
           <span>{hit.parts.map((part, nth) => (part.hit ? <mark key={nth}>{part.text}</mark> : part.text))}</span>
         </button>
       ))}
       {more > 0 && (
-        <button class="tks-more" onClick={props.onMore}>
+        <button class="lnk tks-more" onClick={props.onMore}>
           {tf("另有 {n} 处", { n: more })}
         </button>
       )}
@@ -428,35 +429,31 @@ export function OutsidePage(props: { talk: string; find?: string; item?: string 
   }, [moved]);
   if (!now || moved) return <div class="empty" />;
   const { title, updated, start, cwd } = now.talk;
-  const detail = `· ${now.program} · ${now.dir} · ${fullWhen(updated)}`;
+  const detail = [now.program, t("外部对话"), now.dir, fullWhen(updated)].join(" · ");
   return (
-    <>
-      <div class="hd arcv-hd">
-        <Back to={lastSearch()} />
-        <button class="arcv-back" onClick={() => go(lastSearch())}>
-          {t("搜索对话")}
-        </button>
-        <span class="arcv-sl">/</span>
+    <div class="arcd">
+      <div class="hd phd">
+        <Back to={lastSearch()} always />
         <ProgramIcon icon={now.icon} color={now.icon_color} />
-        <span class="arcv-tt" title={title}>
+        <span class="tt" title={title}>
           {title}
         </span>
       </div>
-      <div class="arcb">
-        <Icon name="chat" />
-        <span class="arcb-t">{t("外部对话")}</span>
-        <span class="arcb-d" title={detail}>
+      <div class="arcd-info">
+        <div class="arcd-tx" title={detail}>
           {detail}
-        </span>
-        <button
-          class="btn bsm pri"
-          disabled={!start || resuming.value}
-          title={start ? t("在原目录新建会话并继续对话") : t("此对话无法继续")}
-          onClick={() => void resumeBy((keys, cols, rows) => core()!.continue_outside(JSON.stringify(now.talk), keys, cols, rows))}
-        >
-          {resuming.value && <i class="spin sm" />}
-          {t("继续对话")}
-        </button>
+        </div>
+        <div class="arcd-acts">
+          <button
+            class="btn pri"
+            disabled={!start || resuming.value}
+            title={start ? t("在原目录新建会话并继续对话") : t("此对话无法继续")}
+            onClick={() => void resumeBy((keys, cols, rows) => core()!.continue_outside(JSON.stringify(now.talk), keys, cols, rows))}
+          >
+            {resuming.value && <i class="spin sm" />}
+            {t("继续对话")}
+          </button>
+        </div>
       </div>
       <div class="chatcol">
         <ChatPane
@@ -465,6 +462,6 @@ export function OutsidePage(props: { talk: string; find?: string; item?: string 
           onFound={() => go(talkUrl(talk, { kind: "outside" }), true)}
         />
       </div>
-    </>
+    </div>
   );
 }

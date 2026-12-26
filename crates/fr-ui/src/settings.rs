@@ -90,9 +90,6 @@ pub struct Layout {
     /// 收起了（`details_hidden`，默认展开），读的时候忽略
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub details_shown: bool,
-    /// 会话页左栏底部的「额度」收起了：每个订阅只写 5 小时、本周两个数（见 `term_overview::quota`）
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub quota_collapsed: bool,
     // 1.3～1.6 还有 terminal_height（仓库页底下终端的高度）。1.7 起终端单独一页、占满，
     // 不再要它；旧设置文件里的这一项读的时候忽略，下次保存就没了。1.16 以前的 all_repos
     // （仓库页上「全部仓库」展开着）也一样，改成服务器页以后不要了

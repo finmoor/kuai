@@ -101,12 +101,11 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (bar, fg, muted, border, warning) = (
+        let (bar, fg, muted, border) = (
             theme.secondary,
             theme.foreground,
             theme.muted_foreground,
             theme.border,
-            theme.warning,
         );
         let text = match wait.run.is_empty() {
             true => tf!(
@@ -134,12 +133,7 @@ impl TerminalView {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(
-                        gpui_kit::component::Icon::new(gpui_kit::assets::IconName::LoaderCircle)
-                            .size(px(13.))
-                            .flex_none()
-                            .text_color(warning),
-                    )
+                    .child(fr_ui::marks::sticks(15.))
                     .child(div().flex_1().min_w_0().whitespace_normal().child(text))
                     .child(
                         div()

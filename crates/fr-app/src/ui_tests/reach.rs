@@ -93,9 +93,11 @@ fn live(app: &Entity<AppState>, id: &str) -> impl FnMut(&App) -> bool + use<> {
 async fn pick(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &str) {
     in_window(cx, handle, |window, cx| window.click("host", cx));
     let item = name.to_string();
-    cx.wait_for(handle, WAIT, move |window, _| there(window, &item))
-        .await;
-    in_window(cx, handle, |window, cx| click_label(window, name, cx));
+    cx.wait_for(handle, WAIT, move |window, _| {
+        host_row(window, &item).is_some()
+    })
+    .await;
+    in_window(cx, handle, |window, cx| click_host(window, name, cx));
 }
 
 #[gpui_kit::test]
@@ -103,17 +105,20 @@ async fn 自动列出的主机_菜单里分段_换过去_另存一份(cx: &mut T
     let (ui, handle, ws, app) = open(cx).await;
     in_window(cx, handle, |window, cx| window.click("host", cx));
     cx.wait_for(handle, WAIT, |window, _| {
-        shown(window, "source-nest/list") && there(window, "甲")
+        shown(window, "source-nest/list") && host_row(window, "甲").is_some()
     })
     .await;
     in_window(cx, handle, |window, _| {
         // 没开着的在后面；一台也没列出来的来源留着名字，写一句
-        let top = |name: &str| window.find_by_label(name).bounds().top();
-        assert!(top("甲") < top("乙"), "{}", dump(window));
+        assert!(
+            host_row(window, "甲") < host_row(window, "乙"),
+            "{}",
+            dump(window)
+        );
         assert!(shown(window, "source-nest/bare"), "{}", dump(window));
         assert!(shown(window, "source-note"), "{}", dump(window));
     });
-    in_window(cx, handle, |window, cx| click_label(window, "甲", cx));
+    in_window(cx, handle, |window, cx| click_host(window, "甲", cx));
     wait(cx, "连上了甲", live(&app, "nest.list.a")).await;
     assert_eq!(
         cx.update(|cx| ws.read(cx).host().to_string()),

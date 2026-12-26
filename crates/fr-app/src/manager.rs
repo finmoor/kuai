@@ -30,7 +30,6 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -745,7 +744,19 @@ impl ManagerView {
         cx: &mut Context<Self>,
     ) {
         let key = self.host_key(cx);
-        let server = (key != LOCAL).then(|| key.clone());
+        self.add_repo_on(&key, what, into, window, cx)
+    }
+
+    /// 同上，指明是哪台主机。
+    fn add_repo_on(
+        &mut self,
+        key: &str,
+        what: AddRepo,
+        into: Option<WorkspaceKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let server = (key != LOCAL).then(|| key.to_string());
         match (what, server) {
             (AddRepo::Open, None) => self.add_local(into, window, cx),
             (AddRepo::Open, Some(server)) => self.open_remote_dialog(server, into, window, cx),
@@ -1982,7 +1993,7 @@ impl ManagerView {
             (None, false) => detail,
         };
         let mark = match connecting {
-            true => Spinner::new().small().into_any_element(),
+            true => fr_ui::marks::sticks(15.).into_any_element(),
             false => div().size(px(8.)).rounded_full().bg(dot).into_any_element(),
         };
         // 正在转发的端口（终端里点了主机上的 localhost 网址转过来的）：列出来，可以停掉
@@ -2256,9 +2267,9 @@ impl ManagerView {
         chips
     }
 
-    /// 一个仓库都没有时：「下一步」三张卡片（打开仓库…、克隆…、新建项目…），主机上的下面再列出主目录
-    /// 下找到的仓库，一个个打开或全部打开。
-    fn render_next_steps(&self, key: &str, colors: Colors, cx: &mut Context<Self>) -> AnyElement {
+    /// 一个仓库都没有时（管理主机的「仓库」、Git 页、文件页）：打开、克隆、新建三张卡片，主机上的下面再列出
+    /// 主目录下找到的仓库，一个个打开或全部打开。
+    pub(crate) fn render_first_steps(&self, key: &str, cx: &mut Context<Self>) -> AnyElement {
         let local = key == LOCAL;
         // 还没找过主目录下的仓库：画完这一帧去找（连着才找）
         let ready = matches!(self.app.read(cx).status(key), ConnStatus::Ready(_));
@@ -2270,252 +2281,179 @@ impl ManagerView {
             .detach();
         }
         let theme = cx.theme();
-        let (primary, fg, secondary, list_hover) = (
-            theme.primary,
-            theme.foreground,
-            theme.secondary,
+        let (muted, hover, current, accent) = (
+            theme.muted_foreground,
             theme.list_hover,
+            theme.sidebar_accent,
+            theme.primary,
         );
-        let card = |id: &'static str,
-                    icon: IconName,
-                    title: &'static str,
-                    desc: &'static str,
-                    main: bool| {
-            div()
+        let ways = [
+            (
+                "first-open",
+                IconName::FolderSearch,
+                match local {
+                    true => tr("添加本机仓库…"),
+                    false => tr("打开仓库…"),
+                },
+                match local {
+                    true => tr("可一次选择多个仓库。"),
+                    false => tr("选择主机上的仓库。"),
+                },
+                AddRepo::Open,
+            ),
+            (
+                "first-clone",
+                IconName::Download,
+                tr("克隆…"),
+                tr("从网址克隆仓库。"),
+                AddRepo::Clone,
+            ),
+            (
+                "first-new",
+                IconName::FolderPlus,
+                tr("新建项目…"),
+                tr("新建文件夹并初始化为 Git 仓库。"),
+                AddRepo::New,
+            ),
+        ];
+        let cards = ways.map(|(id, icon, title, says, what)| {
+            let key = key.to_string();
+            v_flex()
                 .id(id)
+                .test_support()
                 .flex_1()
-                .min_w(px(190.))
-                .p(px(16.))
-                .rounded(px(12.))
-                .border_1()
-                .border_color(if main {
-                    primary.opacity(0.55)
-                } else {
-                    colors.border
+                .min_w(px(180.))
+                .px(px(16.))
+                .pt(px(16.))
+                .pb(px(15.))
+                .rounded(px(14.))
+                .border(px(1.5))
+                .border_color(match what {
+                    AddRepo::Open => accent.opacity(0.62),
+                    _ => gpui_kit::transparent_black(),
                 })
-                .bg(if main {
-                    primary.opacity(0.07)
-                } else {
-                    colors.panel
-                })
+                .bg(hover)
+                .hover(|s| s.bg(current))
                 .cursor_pointer()
-                .hover(|s| s.border_color(primary))
+                .child(Icon::new(icon).size(px(20.)).text_color(muted))
                 .child(
                     div()
-                        .size(px(38.))
-                        .mb(px(12.))
-                        .rounded(px(10.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(if main { primary } else { secondary })
-                        .text_color(if main { gpui_kit::white() } else { fg })
-                        .child(Icon::new(icon).size(px(20.))),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .mb(px(4.))
+                        .mt(px(10.))
+                        .text_size(ui::text_px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(colors.muted)
+                        .mt(px(2.))
+                        .text_size(ui::text_px(12.5))
+                        .text_color(muted)
                         .whitespace_normal()
-                        .child(desc),
+                        .child(says),
                 )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.add_repo_on(&key, what, None, window, cx)
+                }))
+        });
+        // 不用 h_flex（它把孩子竖着居中）：三张卡片一样高
+        let cards = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(10.))
+            .children(cards);
+        let note = |text: SharedString| {
+            div()
+                .mt(px(18.))
+                .text_size(ui::text_px(13.))
+                .text_color(muted)
+                .child(text)
         };
-        let (open_key, clone_key, new_key) = (key.to_string(), key.to_string(), key.to_string());
-        let open = match local {
-            true => card(
-                "next-add-local",
-                IconName::FolderGit2,
-                tr("添加本机仓库…"),
-                tr("可一次选择多个仓库。"),
-                true,
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.add_local(None, window, cx))),
-            false => card(
-                "next-open",
-                IconName::FolderGit2,
-                tr("打开仓库…"),
-                tr("选择主机上的仓库。"),
-                true,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_remote_dialog(open_key.clone(), None, window, cx)
-            })),
-        };
-        let clone = card(
-            "next-clone",
-            IconName::Download,
-            if local {
-                tr("克隆到本机…")
-            } else {
-                tr("克隆到此主机…")
-            },
-            tr("从网址克隆仓库。"),
-            false,
-        )
-        .on_click(cx.listener(move |this, _, window, cx| {
-            let server = (clone_key != LOCAL).then(|| clone_key.clone());
-            this.clone_dialog(server, None, window, cx)
-        }));
-        let new = card(
-            "next-new",
-            IconName::FolderPlus,
-            tr("新建项目…"),
-            tr("新建文件夹并初始化为 Git 仓库。"),
-            false,
-        )
-        .on_click(cx.listener(move |this, _, window, cx| {
-            let server = (new_key != LOCAL).then(|| new_key.clone());
-            this.new_project_dialog(server, None, window, cx)
-        }));
-        let cards = v_flex()
-            .gap(px(8.))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(colors.muted)
-                    .child(tr("下一步")),
-            )
-            // 不用 h_flex（它把孩子竖着居中）：三张卡片一样高
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(12.))
-                    .child(open)
-                    .child(clone)
-                    .child(new),
-            );
         // 主目录下找到的仓库
-        let found = self.discovered.get(key).map(|found| {
-            let head = |text: SharedString| {
-                h_flex()
-                    .gap(px(8.))
-                    .px(px(14.))
-                    .py(px(10.))
-                    .bg(colors.panel)
-                    .border_b_1()
-                    .border_color(colors.border)
-                    .child(ui::icon_small(IconName::Search).text_color(colors.muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(text),
-                    )
-            };
-            let box_ = v_flex()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(colors.border)
-                .overflow_hidden();
-            match &found.repos {
-                None => box_
-                    .child(head(tr("正在查找主目录下的仓库…").into()))
-                    .into_any_element(),
-                Some(repos) if repos.is_empty() => div()
-                    .px(px(4.))
-                    .text_xs()
-                    .text_color(colors.muted)
-                    .child(match found.failed {
-                        true => tr("无法查找主目录中的仓库。请使用「打开仓库…」。"),
-                        false => tr("主目录中未找到仓库。"),
-                    })
-                    .into_any_element(),
-                Some(repos) => {
-                    let shown: Vec<String> = repos.iter().take(8).cloned().collect();
-                    let more = repos.len() - shown.len();
-                    let server = key.to_string();
-                    let all: Vec<RepoEntry> = repos
-                        .iter()
-                        .map(|path| RepoEntry {
-                            server: Some(server.clone()),
-                            path: path.clone(),
-                        })
-                        .collect();
-                    let title: SharedString = match found.truncated {
-                        true => tf!("主目录：{n}+ 个仓库", n = repos.len()).into(),
-                        false => tf!("主目录：{n} 个仓库", n = repos.len()).into(),
-                    };
-                    let mut list = box_.child(
-                        head(title).child(
-                            Button::new("discovered-all")
-                                .small()
-                                .label(tr("全部打开"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.add_and_open(all.clone(), None, cx)
-                                })),
-                        ),
-                    );
-                    for (ix, path) in shown.into_iter().enumerate() {
-                        let entry = RepoEntry {
-                            server: Some(server.clone()),
-                            path: path.clone(),
-                        };
-                        list =
-                            list.child(
-                                h_flex()
-                                    .id(("discovered", ix))
-                                    .gap(px(12.))
-                                    .px(px(14.))
-                                    .py(px(8.))
-                                    .border_t_1()
-                                    .border_color(colors.border.opacity(0.5))
-                                    .hover(|s| s.bg(list_hover))
-                                    .child(ui::icon(IconName::FolderGit2).text_color(colors.muted))
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(div().text_sm().child(
-                                                fr_ui::settings::base_name(&path).to_string(),
-                                            ))
-                                            .child(
-                                                ui::clipped(("discovered-path", ix), path.clone())
-                                                    .text_xs()
-                                                    .text_color(colors.muted),
-                                            ),
-                                    )
-                                    .child(
-                                        Button::new(("discovered-open", ix))
-                                            .small()
-                                            .label(tr("打开"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.add_and_open(vec![entry.clone()], None, cx)
-                                            })),
-                                    ),
-                            );
-                    }
-                    list.when(more > 0, |list| {
-                        list.child(
-                            div()
-                                .px(px(14.))
-                                .py(px(9.))
-                                .border_t_1()
-                                .border_color(colors.border)
-                                .text_xs()
-                                .text_color(colors.muted)
-                                .child(tf!("{n} 个仓库未列出", n = more)),
+        let found = (self.discovered.get(key)).map(|found| match &found.repos {
+            None => h_flex()
+                .mt(px(22.))
+                .gap(px(9.))
+                .text_size(ui::text_px(13.))
+                .text_color(muted)
+                .child(fr_ui::marks::sticks(17.))
+                .child(tr("正在查找主目录下的仓库…"))
+                .into_any_element(),
+            Some(repos) if repos.is_empty() => note(match found.failed {
+                true => tr("无法查找主目录中的仓库。请使用「打开仓库…」。").into(),
+                false => tr("主目录中未找到仓库。").into(),
+            })
+            .into_any_element(),
+            Some(repos) => {
+                let entry = |path: &String| RepoEntry {
+                    server: Some(key.to_string()),
+                    path: path.clone(),
+                };
+                let all: Vec<RepoEntry> = repos.iter().map(entry).collect();
+                let title: SharedString = match found.truncated {
+                    true => tf!("主目录：{n}+ 个仓库", n = repos.len()).into(),
+                    false => tf!("主目录：{n} 个仓库", n = repos.len()).into(),
+                };
+                let more = repos.len().saturating_sub(8);
+                let rows = repos.iter().take(8).enumerate().map(|(ix, path)| {
+                    let entry = entry(path);
+                    h_flex()
+                        .min_h(px(48.))
+                        .gap(px(12.))
+                        .child(ui::icon(IconName::FolderGit2).text_color(muted))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(ui::text_px(13.5))
+                                        .child(fr_ui::settings::base_name(path).to_string()),
+                                )
+                                .child(
+                                    ui::clipped(("discovered-path", ix), path.clone())
+                                        .text_size(ui::text_px(12.))
+                                        .text_color(muted),
+                                ),
                         )
+                        .child(
+                            Button::new(("discovered-open", ix))
+                                .small()
+                                .label(tr("打开"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.add_and_open(vec![entry.clone()], None, cx)
+                                })),
+                        )
+                });
+                v_flex()
+                    .mt(px(22.))
+                    .child(
+                        h_flex()
+                            .min_h(px(30.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(ui::text_px(12.5))
+                                    .text_color(muted)
+                                    .child(title),
+                            )
+                            .child(
+                                Button::new("discovered-all")
+                                    .small()
+                                    .label(tr("全部打开"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.add_and_open(all.clone(), None, cx)
+                                    })),
+                            ),
+                    )
+                    .children(rows)
+                    .when(more > 0, |list| {
+                        list.child(note(tf!("{n} 个仓库未列出", n = more).into()))
                     })
                     .into_any_element()
-                }
             }
         });
-        v_flex()
-            .gap(px(14.))
-            .child(cards)
-            .children(found)
-            .into_any_element()
+        v_flex().child(cards).children(found).into_any_element()
     }
 
     /// 「仓库」那一行：个数、一句说明，右边克隆、打开（本机是添加本机仓库）。`into`：下面筛着的工作区，
@@ -2616,14 +2554,16 @@ impl ManagerView {
                     .child(tr("主机未连接")),
             )
             .child(
-                Button::new("server-connect-blank")
-                    .small()
-                    .primary()
-                    .icon(ui::icon(IconName::Plug))
-                    .label(tr("连接"))
-                    .loading(connecting)
-                    .disabled(connecting)
-                    .on_click(cx.listener(move |this, _, _, cx| this.connect(&id, cx))),
+                ui::busy(
+                    Button::new("server-connect-blank"),
+                    IconName::Plug,
+                    tr("连接"),
+                    connecting,
+                )
+                .small()
+                .primary()
+                .disabled(connecting)
+                .on_click(cx.listener(move |this, _, _, cx| this.connect(&id, cx))),
             )
             .into_any_element()
     }
@@ -3029,7 +2969,7 @@ impl ManagerView {
             return v_flex()
                 .gap(px(10.))
                 .child(bar)
-                .child(self.render_next_steps(key, colors, cx))
+                .child(self.render_first_steps(key, cx))
                 .into_any_element();
         }
         let empty = blocks.is_empty().then(|| {

@@ -191,6 +191,26 @@ fn 跟着记录一步步出条目_一轮结束认专门的那一行() {
 }
 
 #[test]
+fn 干活途中说的话记成了思考_照样当正文() {
+    let mut log = Log::new("updates");
+    log.user("u1", None, "左边的图怎么看不全");
+    let think = |uuid: &str, parent: &str, display: &str, text: &str| {
+        json!({"type": "assistant", "uuid": uuid, "parentUuid": parent,
+            "thinkingDisplay": display,
+            "message": {"role": "assistant", "model": "claude-opus-5-6",
+                "content": [{"type": "thinking", "thinking": text, "signature": "x"}]}})
+    };
+    log.add(think("a1", "u1", "updates", "先看现在的写法。\n\n"));
+    log.add(think("a2", "a1", "updates", ""));
+    log.add(think("a3", "a2", "summarized", "用户想看全部的图"));
+    log.call("a4", "a3", "toolu_1", "ls");
+    let records = log.open();
+    let kinds = kinds(&records);
+    assert_eq!(kinds[1..], ["say:先看现在的写法。", "other", "run:ls="]);
+    assert!(matches!(records.items[2].item.body, Body::Reasoning { .. }));
+}
+
+#[test]
 fn 同时发出的几个调用_结果不在这一支上也对得回去() {
     let mut log = Log::new("parallel");
     log.user("u1", None, "看两个文件");

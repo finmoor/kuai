@@ -57,7 +57,6 @@ export interface TodoView {
 
 export type StepDetail =
   | { kind: "output"; command: string; output: string; note: string; images: ImageRef[] }
-  | { kind: "text"; text: string }
   | { kind: "markdown"; md: string }
   | { kind: "agent"; lines: LineView[]; note: string; md: string }
   | { kind: "diff"; files: FileView[] }
@@ -79,7 +78,7 @@ export type ChatRow =
   | { kind: "fold"; key: string; label: string; failed: boolean; steps: StepView[] }
   | { kind: "step"; key: string; step: StepView }
   | { kind: "run"; key: string; line: LineView; steps: StepView[] }
-  | { kind: "shots"; key: string; images: ImageRef[]; hidden: number }
+  | { kind: "shots"; key: string; images: ImageRef[] }
   | { kind: "answer"; key: string; md: string }
   | { kind: "plan"; key: string; md: string }
   | { kind: "copy"; key: string; text: string; item: string }

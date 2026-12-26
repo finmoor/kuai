@@ -15,7 +15,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Editor;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -1149,7 +1148,7 @@ impl RepoView {
             .rounded(px(8.))
             .text_size(ui::text_px(13.5))
             .child(match saving {
-                true => Spinner::new().small().into_any_element(),
+                true => fr_ui::marks::sticks(15.).into_any_element(),
                 false => Icon::new(IconName::Save)
                     .size(px(15.))
                     .text_color(muted)
@@ -1726,7 +1725,7 @@ impl RepoView {
                         .gap(px(8.))
                         .text_xs()
                         .text_color(muted)
-                        .child(Spinner::new().with_size(px(12.)))
+                        .child(fr_ui::marks::sticks(13.))
                         .child(div().flex_1().child(match total {
                             0 => label.to_string(),
                             total => format!(
@@ -1917,8 +1916,7 @@ impl RepoView {
         let hover = cx.theme().list_hover;
         let rows: Vec<AnyElement> = (changed.iter().take(EMPTY_MAX).enumerate())
             .map(|(ix, (path, kind))| {
-                let (letter, color) = mark_of(*kind, cx);
-                let (dir, name) = super::files::split(path);
+                let (letter, _) = mark_of(*kind, cx);
                 let open = path.clone();
                 h_flex()
                     .id(("files-empty-changed", ix))
@@ -1929,24 +1927,14 @@ impl RepoView {
                     .cursor_pointer()
                     .hover(|s| s.bg(hover))
                     .text_size(ui::text_px(13.5))
-                    .child(file_tree::kind_badge(letter, color))
-                    .child(
-                        div()
-                            .flex_shrink(1.)
-                            .min_w_0()
-                            .truncate()
-                            .text_color(fg)
-                            .child(ui::one_line(name.to_string())),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(ui::text_px(12.))
-                            .text_color(dim)
-                            .child(ui::one_line(dir.to_string())),
-                    )
+                    .child(file_tree::file_name(
+                        ("files-empty-name", ix),
+                        path,
+                        path.clone(),
+                        false,
+                        cx,
+                    ))
+                    .child(file_tree::kind_mark(letter, *kind == Kind::Conflicted, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_file(open.clone(), true, window, cx)
                     }))

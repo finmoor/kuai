@@ -40,13 +40,11 @@ pub fn forget(gone: impl Fn(&String) -> bool, cx: &mut App) {
     }
 }
 
-pub use fr_core::quota::span_used;
-
 /// 主机 `host` 上预设 `name` 所用订阅本周已用多少（转交的菜单里写）；还没问到、没有每周一档的是
 /// None。
 pub fn weekly_used(host: &str, name: &str, cx: &App) -> Option<u8> {
     let (quota, _) = cx.try_global::<Book>()?.0.get(host)?.quota.as_ref()?;
     let account = (quota.accounts.iter())
         .find(|account| account.name == name || account.also.iter().any(|also| also == name))?;
-    span_used(account, true)
+    fr_core::quota::span_used(account, true)
 }

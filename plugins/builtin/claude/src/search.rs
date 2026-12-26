@@ -106,8 +106,8 @@ fn said(needle: &Needle, line: &[u8]) -> bool {
     match &value["message"]["content"] {
         Value::String(text) => needle.is_in(text),
         Value::Array(blocks) => (blocks.iter())
-            .filter(|block| block["type"] == "text")
-            .any(|block| needle.is_in(block["text"].as_str().unwrap_or_default())),
+            .filter_map(|block| crate::records::spoken(&value, block))
+            .any(|text| needle.is_in(text)),
         _ => false,
     }
 }

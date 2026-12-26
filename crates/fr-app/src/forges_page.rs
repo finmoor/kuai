@@ -283,14 +283,17 @@ impl Render for ForgesPage {
                     .child(tr("托管平台")),
             )
             .child(
-                Button::new("forges-refresh")
-                    .small()
-                    .ghost()
-                    .icon(ui::icon_small(IconName::RefreshCw))
-                    .tooltip(tr("刷新"))
-                    .loading(self.checking)
-                    .disabled(off || self.checking)
-                    .on_click(cx.listener(|this, _, _, cx| this.read(true, cx))),
+                ui::busy(
+                    Button::new("forges-refresh"),
+                    IconName::RefreshCw,
+                    "",
+                    self.checking,
+                )
+                .small()
+                .ghost()
+                .tooltip(tr("刷新"))
+                .disabled(off || self.checking)
+                .on_click(cx.listener(|this, _, _, cx| this.read(true, cx))),
             )
             .child(
                 Button::new("forges-add")

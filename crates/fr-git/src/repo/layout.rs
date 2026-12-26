@@ -79,7 +79,7 @@ pub(super) const SPLIT_HIDE_BELOW: f32 = 680.;
 pub(super) const SPLIT_MIN: f32 = 560.;
 /// 拖侧栏的分隔条：离左边不到这么远就藏起
 const COLLAPSE_AT: f32 = 100.;
-pub(super) const CHANGES_LIST_DEFAULT: f32 = 340.;
+pub(super) const CHANGES_LIST_DEFAULT: f32 = 300.;
 /// 标题栏、仓库标签栏、顶栏、搜索行、列标题、状态行加起来的高度：详情区上面不归提交列表的部分
 const HISTORY_CHROME: f32 = 40. + 38. + 48. + 40. + 24. + 26.;
 /// 提交列表至少留这么高（三行）
@@ -206,8 +206,8 @@ impl RepoView {
         };
         let view = cx.entity().downgrade();
         let sidebar = self.app.read(cx).settings.layout.sidebar;
-        // 挨着圆角框的两条（文件列表、提交详情左栏的右边）：框自己有边，平时不画线
-        let quiet = matches!(split, Split::ChangesList | Split::DetailsWidth);
+        // 哪一条平时都不画线
+        let quiet = true;
         resize_handle::<DragSplit, DragSplit>(("split", split as usize), axis)
             .when(quiet, |handle| handle.with_appearance(quiet_line()))
             .inside(edge)
@@ -374,23 +374,23 @@ mod tests {
 
     #[test]
     fn 并排对比时改动区不够宽_侧栏先藏起() {
-        // 1400 宽：侧栏 272、文件列表 340，改动区 788，够，不动
+        // 1400 宽：侧栏 264、文件列表 300，改动区 836，够，不动
         let (s, diff) = split_at(Layout::default(), 1400.);
-        assert_eq!((s.sidebar, diff), (272., 788.));
-        // 1180 宽：改动区本来只有 568，侧栏藏起后 840
+        assert_eq!((s.sidebar, diff), (264., 836.));
+        // 1180 宽：改动区本来只有 616，侧栏藏起后 880
         let (s, diff) = split_at(Layout::default(), 1180.);
-        assert_eq!((s.sidebar, diff), (0., 840.));
+        assert_eq!((s.sidebar, diff), (0., 880.));
         // 不并排时 1180 宽不藏
-        assert_eq!(at(Layout::default(), 1180., 752.).sidebar, 272.);
+        assert_eq!(at(Layout::default(), 1180., 752.).sidebar, 264.);
         // 手动展开了就不再藏（只在这次运行里记着）
         let open = Layout {
             narrow_open: true,
             ..Layout::default()
         };
-        assert_eq!(split_at(open, 1180.).0.sidebar, 272.);
-        // 790 宽：侧栏本来就藏着，改动区 550，不足并排的下限（暂以上下排显示）
+        assert_eq!(split_at(open, 1180.).0.sidebar, 264.);
+        // 790 宽：侧栏本来就藏着，改动区 490，不足并排的下限（暂以上下排显示）
         let (s, diff) = split_at(Layout::default(), 790.);
-        assert_eq!((s.sidebar, diff), (0., 550.));
+        assert_eq!((s.sidebar, diff), (0., 490.));
         assert!(diff < SPLIT_MIN);
         // 窄到上下排：改动区占满右边，又够并排了
         let (_, diff) = split_at(Layout::default(), 750.);
@@ -408,8 +408,8 @@ mod tests {
     #[test]
     fn 没拖过时用默认值() {
         let s = at(Layout::default(), 1400., 900.);
-        assert_eq!(s.sidebar, 272.);
-        assert_eq!(s.changes_list, 340.);
+        assert_eq!(s.sidebar, 264.);
+        assert_eq!(s.changes_list, 300.);
         assert_eq!(s.details_height, 360.);
         assert_eq!(s.details_width, 380.);
         // 窄的窗口：侧栏自动藏起，手动展开了是原来的宽度
@@ -421,7 +421,7 @@ mod tests {
             narrow_open: true,
             ..Layout::default()
         };
-        assert_eq!(at(open, 900., 560.).sidebar, 272.);
+        assert_eq!(at(open, 900., 560.).sidebar, 264.);
     }
 
     #[test]

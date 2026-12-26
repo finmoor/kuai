@@ -597,7 +597,7 @@ impl SshPage {
                     .unwrap_or_else(|| tr("正在连接…").into());
                 let inner =
                     v_flex()
-                        .child(busy_title(tf!("正在连接 {name}…", name = address), cx))
+                        .child(busy_title(tf!("正在连接 {name}…", name = address)))
                         .child(graph(note, false, cx))
                         .child(Button::new("ssh-view-cancel").label(tr("取消")).on_click(
                             cx.listener(move |this, _, window, cx| close(this, window, cx)),
@@ -732,8 +732,8 @@ fn title_row(mark: impl IntoElement, text: impl Into<SharedString>) -> Div {
 }
 
 /// 「正在连接 X…」。
-pub(super) fn busy_title(text: impl Into<SharedString>, cx: &App) -> Div {
-    title_row(Spinner::new().small().color(cx.theme().primary), text)
+pub(super) fn busy_title(text: impl Into<SharedString>) -> Div {
+    title_row(fr_ui::marks::sticks(15.), text)
 }
 
 /// 前面一个圆点的一句，如「无法连接 X」。

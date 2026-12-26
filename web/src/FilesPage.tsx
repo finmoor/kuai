@@ -416,9 +416,9 @@ function Group(props: { id: string; title: string; count?: number }) {
   const shut = folded.value.has(props.id);
   return (
     <button class="gh2 fgh" onClick={() => setFold(props.id, !shut)}>
-      <Icon name={shut ? "right" : "down"} />
       <span class="ght">{props.title}</span>
       {props.count !== undefined && <span class="n">{props.count}</span>}
+      <Icon name={shut ? "right" : "down"} class={shut ? "" : "rcv"} />
     </button>
   );
 }

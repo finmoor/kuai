@@ -91,11 +91,15 @@ pub fn proper(id: &str) -> bool {
 
 /// 一个会话的记录文件；还没有的是 None。
 pub fn transcript(config: &Path, id: &str) -> Option<PathBuf> {
+    logged(&data_dir(config).join("brain"), id)
+}
+
+/// 同 [`transcript`]，`brain` 是放着各个会话的那个目录。
+pub fn logged(brain: &Path, id: &str) -> Option<PathBuf> {
     if !proper(id) {
         return None;
     }
-    let dir = data_dir(config).join("brain").join(id);
-    let dir = dir.join(".system_generated").join("logs");
+    let dir = brain.join(id).join(".system_generated").join("logs");
     (["transcript_full.jsonl", "transcript.jsonl"].iter())
         .map(|name| dir.join(name))
         .find(|file| file.exists())

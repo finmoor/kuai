@@ -11,9 +11,8 @@ use fr_core::tf;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -229,10 +228,7 @@ impl RepoView {
         };
         let state: Option<(AnyElement, SharedString)> = op.as_ref().map(|_| match outcome {
             Outcome::Running => (
-                Spinner::new()
-                    .icon(Icon::new(IconName::LoaderCircle))
-                    .with_size(px(13.))
-                    .into_any_element(),
+                fr_ui::marks::sticks(13.).into_any_element(),
                 tr("正在执行…").into(),
             ),
             Outcome::Done => (

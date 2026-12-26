@@ -45,7 +45,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::ObservedElement;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -203,7 +202,7 @@ impl EventEmitter<TaskPageEvent> for TaskPage {}
 fn tone_color(tone: &str, cx: &App) -> Hsla {
     let theme = cx.theme();
     match tone {
-        "acc" => theme.primary,
+        "acc" => theme.foreground,
         "warn" => theme.warning,
         "ok" => theme.success,
         "bad" => theme.danger,
@@ -2587,7 +2586,7 @@ impl TaskPage {
                         _ => ("task-run-screen", tr("查看")),
                     };
                     Some(
-                        link_text((id, ix), label, accent)
+                        link_text((id, ix), label, cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 open(this, window, cx)
@@ -2596,12 +2595,12 @@ impl TaskPage {
                     )
                 }
                 "cancel" => Some(
-                    link_text(("task-run-cancel", ix), tr("取消"), accent)
+                    link_text(("task-run-cancel", ix), tr("取消"), cx)
                         .on_click(self.stop(machine, run, cx))
                         .into_any_element(),
                 ),
                 _ => detached.map(|id| {
-                    link_text(("task-run-session", ix), tr("打开会话"), accent)
+                    link_text(("task-run-session", ix), tr("打开会话"), cx)
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(TaskPageEvent::OpenTerminal(id.clone()))
                         }))
@@ -2666,11 +2665,7 @@ impl TaskPage {
                             .items_center()
                             .text_color(color)
                             .child(match state {
-                                RunState::Proxy => Spinner::new()
-                                    .icon(Icon::new(IconName::LoaderCircle))
-                                    .color(color)
-                                    .with_size(px(11.))
-                                    .into_any_element(),
+                                RunState::Proxy => fr_ui::marks::sticks(13.).into_any_element(),
                                 _ => run::state_dot(state, color),
                             })
                             .child(state.label()),
@@ -2733,7 +2728,7 @@ fn job_icon(kit: &Kit, task: &TaskDef, size: f32, cx: &App) -> AnyElement {
     }
     let (icon, hue) = (&task.preset.icon, task.preset.hue);
     (fr_ui::presets::icon(icon).size(px(size)).flex_none())
-        .text_color(fr_ui::presets::color(icon, hue, cx))
+        .text_color(fr_ui::presets::color(hue, cx))
         .into_any_element()
 }
 
@@ -2870,7 +2865,6 @@ fn note_bar(
     link: Option<(&'static str, TaskPageEvent)>,
     cx: &Context<TaskPage>,
 ) -> AnyElement {
-    let accent = cx.theme().primary;
     let mut link = link;
     h_flex()
         .gap(px(8.))
@@ -2887,18 +2881,11 @@ fn note_bar(
         .child(div().min_w_0().whitespace_normal().child(text))
         .children(link.take().map(|(label, event)| {
             let event = std::cell::RefCell::new(Some(event));
-            div()
-                .id("task-note-link")
-                .flex_none()
-                .text_color(accent)
-                .cursor_pointer()
-                .hover(|s| s.underline())
-                .child(label)
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    if let Some(event) = event.borrow_mut().take() {
-                        cx.emit(event);
-                    }
-                }))
+            ui::link_text("task-note-link", label, cx).on_click(cx.listener(move |_, _, _, cx| {
+                if let Some(event) = event.borrow_mut().take() {
+                    cx.emit(event);
+                }
+            }))
         }))
         .into_any_element()
 }
@@ -2906,16 +2893,9 @@ fn note_bar(
 fn link_text(
     id: impl Into<ElementId>,
     label: &'static str,
-    color: Hsla,
+    cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
-    div()
-        .id(id)
-        .test_support()
-        .flex_none()
-        .text_color(color)
-        .cursor_pointer()
-        .hover(|s| s.underline())
-        .child(label)
+    ui::link_text(id, label, cx).test_support()
 }
 
 impl Render for TaskPage {

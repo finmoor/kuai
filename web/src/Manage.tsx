@@ -4,6 +4,7 @@ import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 import { host_join } from "./core/fr_web";
 import { DirBrowser } from "./DirBrowser";
+import { NextSteps } from "./NextSteps";
 import { OverviewSection } from "./HostInfo";
 import { CloneDialog, NewProjectDialog } from "./RepoAdd";
 import { WorktreePage } from "./ManageWorktrees";
@@ -235,7 +236,7 @@ function apply(ops: unknown): Promise<boolean> {
 
 interface ReposPage {
   total: number;
-  filters: { key: string; name: string; count: number; hue?: number | null }[];
+  filters: { key: string; name: string; count: number }[];
   rows: RepoRow[];
 }
 
@@ -244,7 +245,7 @@ interface RepoRow {
   name: string;
   dir: string;
   named: boolean;
-  workspaces: { id: string; name: string; hue: number }[];
+  workspaces: { id: string; name: string }[];
   terms: number;
   /** 终端徽标的圆点（见核心 `term_dot`） */
   term_dot: string;
@@ -413,7 +414,7 @@ function ReposSection() {
             <Icon name="plug" />
             <b>{t("主机未连接")}</b>
             <button class="btn sm pri" disabled={connecting} onClick={() => reconnect(true)}>
-              {connecting ? <i class="rspin" /> : <Icon name="plug" />}
+              {connecting ? <i class="spin" /> : <Icon name="plug" />}
               {t("连接")}
             </button>
           </div>
@@ -493,7 +494,6 @@ function ReposSection() {
       go(`/git/${encodeURIComponent(slugOf(roots[roots.length - 1]))}`);
     }
   };
-  const mark = (hue?: number | null) => <i class={`whm ${hue != null ? `whue${hue}` : ""}`} />;
   /** 「添加到工作区」那几项（同电脑版 ws_links::add_items）：能放进去的工作区，下面「新建工作区并添加…」。 */
   const addItems = (path: string, mine: string[]): MenuEntry[] => {
     const others = workspaces.filter((ws) => !mine.includes(ws.key));
@@ -502,7 +502,7 @@ function ReposSection() {
         ? [{ text: t("暂无可加入的工作区"), head: true } as MenuEntry]
         : others.map((ws) => ({
             text: ws.name,
-            lead: mark(ws.hue),
+            icon: "layers",
             trail: hostName(),
             disabled: !live,
             run: () => void apply(JSON.parse(host.workspace_member(ws.key, path, true))),
@@ -516,7 +516,7 @@ function ReposSection() {
     { text: t("所属工作区"), head: true },
     ...workspaces.map((ws) => {
       const on = row.workspaces.some((mine) => mine.id === ws.key);
-      return { text: ws.name, lead: mark(ws.hue), on, disabled: !live, run: () => void apply(JSON.parse(host.workspace_member(ws.key, row.path, !on))) };
+      return { text: ws.name, icon: "layers", on, disabled: !live, run: () => void apply(JSON.parse(host.workspace_member(ws.key, row.path, !on))) };
     }),
     { sep: true },
     { text: t("新建工作区…"), disabled: !live, run: () => void newWorkspace(row.path) },
@@ -536,7 +536,7 @@ function ReposSection() {
         else
           items.push({
             text: t("打开工作区"),
-            children: sub.workspaces.map((ws) => ({ text: ws.name, lead: mark(ws.hue), trail: hostName(), run: () => openWorkspace(ws.id) })),
+            children: sub.workspaces.map((ws) => ({ text: ws.name, icon: "layers", trail: hostName(), run: () => openWorkspace(ws.id) })),
           });
         items.push({ text: t("添加到其他工作区"), children: addItems(path, mine) });
       }
@@ -609,7 +609,6 @@ function ReposSection() {
           <div class="mchips">
             {page.filters.map((one) => (
               <button key={one.key} class={`mchip ${current === one.key ? "on" : ""}`} onClick={() => setFilter(one.key)}>
-                {one.hue != null && mark(one.hue)}
                 {one.name}
                 <span class="n">{one.count}</span>
               </button>
@@ -620,7 +619,7 @@ function ReposSection() {
           </div>
           {workspace && (
             <div class="mwsbar">
-              {mark(workspace.hue)}
+              <Icon name="layers" />
               <b>{workspace.name}</b>
               <span class="sp" />
               <button class="btn xs ghost" onClick={() => void renameWorkspace(workspace.key, workspace.name)}>
@@ -678,7 +677,6 @@ function ReposSection() {
                           title={tf("工作区「{name}」 · 存于 {machine}", { name: ws.name, machine: hostName() })}
                           onClick={(event) => menu(event.currentTarget, wsMenu(row), { min: 200 })}
                         >
-                          {mark(ws.hue)}
                           <span>{ws.name}</span>
                         </button>
                       ))}
@@ -776,90 +774,3 @@ function loadHome(): void {
 /** 各仓库下的子仓库（工作树不算），按仓库路径；读不到时留着上次的。 */
 const subs = new Map<string, { repos: { rel: string; path: string }[]; truncated: boolean }>();
 
-/** 主目录下找到的仓库（列表还空着时找一次）：找法同子仓库，`.` 开头的和 node_modules 不进去。 */
-const found = new Map<string, { repos: string[] | null; truncated: boolean; failed: boolean }>();
-
-/** 一个仓库都没有时：「下一步」三张卡片（打开仓库是主卡），下面列出主目录中找到的仓库。 */
-function NextSteps(props: { adds: (what: "open" | "clone" | "new") => void; onRepos: (roots: string[]) => void }) {
-  const home = handshake()?.home ?? "";
-  const key = `${hostName()}\n${home}`;
-  const [, redraw] = useState(0);
-  useEffect(() => {
-    if (!home || found.has(key)) return;
-    found.set(key, { repos: null, truncated: false, failed: false });
-    void call<{ repos: string[]; truncated?: boolean }>("repo.subrepos", { repo: home }).then(
-      (got) => {
-        const repos = got.repos.map((rel) => host_join(home, rel, handshake()?.os ?? ""));
-        found.set(key, { repos, truncated: Boolean(got.truncated), failed: false });
-        redraw((n) => n + 1);
-      },
-      () => {
-        found.set(key, { repos: [], truncated: false, failed: true });
-        redraw((n) => n + 1);
-      },
-    );
-  }, [key]);
-  const here = found.get(key);
-  const card = (icon: string, title: string, text: string, run: () => void, main = false) => (
-    <button class={`mcard ${main ? "main" : ""}`} onClick={run}>
-      <span class="mcic">
-        <Icon name={icon} />
-      </span>
-      <b>{title}</b>
-      <span>{text}</span>
-    </button>
-  );
-  const shown = here?.repos?.slice(0, 8) ?? [];
-  const more = (here?.repos?.length ?? 0) - shown.length;
-  return (
-    <div class="mnext">
-      <div class="mnext-c">
-        <h4>{t("下一步")}</h4>
-        <div class="mcards">
-          {card("folderGit", t("打开仓库…"), t("选择主机上的仓库。"), () => props.adds("open"), true)}
-          {card("dl", t("克隆到此主机…"), t("从网址克隆仓库。"), () => props.adds("clone"))}
-          {card("folderPlus", t("新建项目…"), t("新建文件夹并初始化为 Git 仓库。"), () => props.adds("new"))}
-        </div>
-      </div>
-      {here && here.repos === null && (
-        <div class="mfound">
-          <div class="mfh">
-            <Icon name="search" />
-            <b>{t("正在查找主目录下的仓库…")}</b>
-          </div>
-        </div>
-      )}
-      {here?.repos && here.repos.length === 0 && (
-        <p class="mfnone">{here.failed ? t("无法查找主目录中的仓库。请使用「打开仓库…」。") : t("主目录中未找到仓库。")}</p>
-      )}
-      {here?.repos && here.repos.length > 0 && (
-        <div class="mfound">
-          <div class="mfh">
-            <Icon name="search" />
-            <b>
-              {here.truncated
-                ? tf("主目录：{n}+ 个仓库", { n: here.repos.length })
-                : tf("主目录：{n} 个仓库", { n: here.repos.length })}
-            </b>
-            <button class="btn sm" onClick={() => props.onRepos(here.repos ?? [])}>
-              {t("全部打开")}
-            </button>
-          </div>
-          {shown.map((path) => (
-            <div key={path} class="mfr">
-              <Icon name="folderGit" />
-              <span class="tx">
-                <span>{path.replace(/[/\\]+$/, "").split(/[/\\]/).pop()}</span>
-                <small title={path}>{path}</small>
-              </span>
-              <button class="btn sm" onClick={() => props.onRepos([path])}>
-                {t("打开")}
-              </button>
-            </div>
-          ))}
-          {more > 0 && <div class="mfmore">{tf("{n} 个仓库未列出", { n: more })}</div>}
-        </div>
-      )}
-    </div>
-  );
-}

@@ -27,6 +27,7 @@ pub mod link_open;
 pub mod linked_text;
 pub mod machines;
 pub mod mapping;
+pub mod marks;
 pub mod menu_at;
 pub mod notes;
 pub mod open_dir;

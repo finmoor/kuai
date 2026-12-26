@@ -13,7 +13,6 @@ use fr_front::resume;
 use fr_front::talks::{
     Outside, PAGE, SHOWN, TalkCard, TalkFinder, TalkHit, TalkOpen, TalkPage, TalkProgram, opened,
 };
-use gpui_kit::component::spinner::Spinner;
 
 use super::archive::full_when;
 use super::*;
@@ -24,9 +23,8 @@ const PAUSE: Duration = Duration::from_millis(250);
 const AHEAD: f32 = 400.;
 /// 选着的那一处离列表上下边至少这么远
 const FOLLOW_GAP: f32 = 8.;
-/// 卡片的圆角、头的高度，同归档页
-const CARD_ROUND: f32 = 10.;
-const CARD_HEAD: f32 = 40.;
+/// 内容最宽（两边各留 24）
+const COLUMN: f32 = 768.;
 
 /// 搜着的这一份。
 pub(super) struct Search {
@@ -476,7 +474,7 @@ impl TermOverview {
                 self.talk_show.insert(term.clone(), true);
                 self.leave_split(cx);
                 self.unfold(&row.entry, cx);
-                self.click_term(row.slot(), false, window, cx);
+                self.click_term(row.slot(), window, cx);
             }
             TalkOpen::Run { task, id } => {
                 self.outside = None;
@@ -715,41 +713,57 @@ impl TermOverview {
         }
         let search = self.search.as_ref()?;
         let theme = cx.theme();
-        let (bg, muted, fg) = (theme.background, theme.muted_foreground, theme.foreground);
+        let (bg, muted, hover) = (theme.background, theme.muted_foreground, theme.list_hover);
         let host = self.app.read(cx).machine_name(&self.host);
-        let header = v_flex()
+        let header = h_flex()
             .flex_none()
-            .px(px(28.))
-            .pt(px(22.))
-            .pb(px(12.))
-            .gap(px(2.))
+            .h(px(HEAD_HEIGHT))
+            .px(px(24.))
+            .items_center()
             .child(
-                div()
-                    .text_size(ui::text_px(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child(tr("搜索对话")),
-            )
-            .child(
-                ui::clipped(
-                    "search-host",
-                    tf!("{host} 上的全部对话，包括已归档的", host),
-                )
-                .text_size(ui::text_px(12.))
-                .text_color(muted),
+                h_flex()
+                    .min_w_0()
+                    .items_baseline()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(ui::text_px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr("搜索对话")),
+                    )
+                    .child(
+                        ui::clipped(
+                            "search-host",
+                            tf!("{host} 上的全部对话，包括已归档的", host),
+                        )
+                        .text_size(ui::text_px(12.5))
+                        .text_color(muted),
+                    ),
             );
         let page = &search.page;
-        let bar = v_flex()
+        // 内容排在中间一栏里
+        let column = || v_flex().w_full().max_w(px(COLUMN)).mx_auto().px(px(24.));
+        let bar = column()
             .flex_none()
-            .px(px(22.))
+            .pt(px(6.))
             .pb(px(12.))
             .gap(px(10.))
             .child(
-                Input::new(&search.input)
-                    .aria_label(tr("搜索对话内容"))
-                    .h(px(36.))
-                    .cleanable(true)
-                    .prefix(ui::icon(IconName::Search).text_color(muted)),
+                div()
+                    .h(px(38.))
+                    .px(px(4.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(10.))
+                    .bg(hover)
+                    .child(
+                        Input::new(&search.input)
+                            .appearance(false)
+                            .aria_label(tr("搜索对话内容"))
+                            .cleanable(true)
+                            .prefix(ui::icon(IconName::Search).text_color(muted)),
+                    ),
             )
             .when(!page.programs.is_empty(), |bar| {
                 let chips = (page.programs.iter().enumerate())
@@ -760,12 +774,15 @@ impl TermOverview {
             let warn = cx.theme().warning;
             h_flex()
                 .flex_none()
-                .mx(px(22.))
                 .mb(px(12.))
-                .gap(px(6.))
+                .gap(px(7.))
                 .text_size(ui::text_px(13.))
-                .text_color(warn)
-                .child(Icon::new(IconName::TriangleAlert).size(px(14.)).flex_none())
+                .child(
+                    Icon::new(IconName::TriangleAlert)
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(warn),
+                )
                 .child(
                     ui::clipped(("search-bad", at), line.clone())
                         .test_support()
@@ -804,9 +821,7 @@ impl TermOverview {
                 true => row.py(px(48.)).text_size(ui::text_px(13.)),
                 false => row.pt(px(10.)).pb(px(4.)).text_size(ui::text_px(12.5)),
             }
-            .when(page.busy, |row| {
-                row.child(Spinner::new().xsmall().color(muted))
-            })
+            .when(page.busy, |row| row.child(fr_ui::marks::sticks(13.)))
             .child(page.end.clone())
         });
         // 画到列表末尾时看离视野底下多远：近了再要一些
@@ -835,20 +850,22 @@ impl TermOverview {
                 .capture_key_down(cx.listener(Self::on_search_key))
                 .child(header)
                 .child(bar)
-                .children(failed)
+                .child(column().flex_none().children(failed))
                 .child(
-                    v_flex()
+                    div()
                         .id("search-cards")
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&search.scroll)
-                        .px(px(22.))
-                        .pb(px(24.))
-                        .gap(px(12.))
-                        .children(cards)
-                        .children(end)
-                        .children(more)
+                        .child(
+                            column()
+                                .pb(px(24.))
+                                .gap(px(14.))
+                                .children(cards)
+                                .children(end)
+                                .children(more),
+                        )
                         .test_support(),
                 )
                 .into_any_element(),
@@ -858,9 +875,9 @@ impl TermOverview {
     /// 只搜哪一家的小块（同「快速打开」的范围）。
     fn render_program(at: usize, one: &TalkProgram, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (border, primary, hover, active) = (
-            theme.border,
-            theme.primary,
+        let (fg, muted, hover, active) = (
+            theme.foreground,
+            theme.muted_foreground,
             theme.list_hover,
             theme.list_active,
         );
@@ -874,12 +891,11 @@ impl TermOverview {
             .aria_label(one.name.clone())
             .aria_selected(on)
             .h(px(26.))
-            .px_2()
-            .gap_1()
-            .rounded(px(ui::RADIUS))
-            .border_1()
-            .border_color(if on { primary } else { border })
-            .text_size(ui::text_px(12.))
+            .px(px(10.))
+            .gap(px(6.))
+            .rounded(px(13.))
+            .text_size(ui::text_px(12.5))
+            .text_color(if on { fg } else { muted })
             .when(on, |chip| chip.bg(active))
             .when(!usable, |chip| {
                 chip.opacity(0.45)
@@ -887,7 +903,7 @@ impl TermOverview {
             })
             .when(usable, |chip| {
                 chip.cursor_pointer()
-                    .when(!on, |chip| chip.hover(|s| s.bg(hover)))
+                    .when(!on, |chip| chip.hover(|s| s.bg(hover).text_color(fg)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.search_for(&id, cx);
                         this.focus_search(window, cx);
@@ -900,14 +916,15 @@ impl TermOverview {
 
     /// 程序的图标。
     fn program_mark(icon: &str, size: f32, cx: &App) -> Icon {
-        let color = presets::color(icon, None, cx);
+        let color = presets::color(None, cx);
         presets::icon(icon)
             .size(px(size))
             .flex_none()
             .text_color(color)
     }
 
-    /// 搜到的一个对话：头是程序图标、名字、运行环境、「已归档」这些、哪个仓库、什么时候；下面一处一行。
+    /// 搜到的一个对话：头是程序图标、名字、运行环境，小字是哪个仓库、「已归档」这些，右边什么时候；下面一处
+    /// 一行。
     /// `first` 是它的头一处在全部里排第几，`on` 是选着的第几处。
     #[allow(clippy::too_many_arguments)]
     fn render_card(
@@ -921,13 +938,11 @@ impl TermOverview {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (border, hover, active, muted, fg, accent) = (
-            theme.border,
+        let (hover, active, muted, fg) = (
             theme.list_hover,
             theme.list_active,
             theme.muted_foreground,
             theme.foreground,
-            theme.primary,
         );
         let hits = search.listed(card);
         let more = card.hits.len() - hits.len() + card.more as usize;
@@ -936,10 +951,6 @@ impl TermOverview {
         let place = match scratch {
             true => tr("临时会话").to_string(),
             false => card.place.clone(),
-        };
-        let chip = match scratch {
-            true => ui::temp_chip(15., cx),
-            false => ui::repo_chip(&place, 15., cx),
         };
         let dir = match scratch {
             true => place.clone(),
@@ -953,14 +964,8 @@ impl TermOverview {
                 .test_support()
                 .aria_label(card.tag.clone())
                 .flex_none()
-                .px(px(4.))
-                .border_1()
-                .border_color(border)
-                .rounded(px(3.))
-                .text_size(ui::text_px(12.))
-                .text_color(muted)
                 .whitespace_nowrap()
-                .child(card.tag.clone())
+                .child(format!("· {}", card.tag))
                 .when(!tip.is_empty(), |tag| {
                     tag.tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
                 })
@@ -969,11 +974,11 @@ impl TermOverview {
             .id(("search-card", at))
             .test_support()
             .flex_none()
-            .h(px(CARD_HEAD))
-            .px(px(14.))
+            .h(px(30.))
+            .px(px(10.))
             .gap(px(9.))
             .cursor_pointer()
-            .rounded_t(px(CARD_ROUND - 1.))
+            .rounded(px(8.))
             .hover(|s| s.bg(hover))
             .on_click(cx.listener(move |this, _, window, cx| this.open_hit(at, 0, window, cx)))
             .child(Self::program_mark(&card.icon, 15., cx))
@@ -981,39 +986,34 @@ impl TermOverview {
                 ui::clipped(("search-title", at), card.title.clone())
                     .test_support()
                     .aria_label(card.title.clone())
-                    .flex_1()
-                    .text_size(ui::text_px(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg),
+                    .flex_shrink(1.)
+                    .text_size(ui::text_px(13.5))
+                    .font_weight(FontWeight::MEDIUM),
             )
             .children(
                 (card.runner.as_ref())
                     .map(|mark| fr_ui::runner::tag(("search-in", at), mark, window, cx)),
             )
-            .children(tag)
             .child(
                 h_flex()
-                    .min_w_0()
-                    .max_w(px(200.))
-                    .gap(px(6.))
-                    .text_size(ui::text_px(12.))
+                    .flex_1()
+                    .min_w(px(60.))
+                    .gap(px(5.))
+                    .text_size(ui::text_px(12.5))
                     .text_color(muted)
-                    .child(chip)
-                    .child(ui::clipped_with_tip(("search-place", at), place, dir)),
+                    .child(ui::clipped_with_tip(("search-place", at), place, dir).flex_shrink(1.))
+                    .children(tag),
             )
             .child(
                 div()
                     .id(("search-when", at))
                     .flex_none()
-                    .min_w(px(74.))
-                    .text_right()
                     .whitespace_nowrap()
                     .text_size(ui::text_px(12.))
                     .text_color(muted)
                     .tooltip(move |window, cx| ui::tip(full.clone(), window, cx))
                     .child(archive::short_when(card.updated)),
             );
-        let last = hits.len();
         let rows = (hits.iter().enumerate()).map(|(nth, hit)| {
             let on = on == Some(nth);
             let follow = (search.follow.clone(), search.scroll.clone());
@@ -1023,18 +1023,14 @@ impl TermOverview {
                 .aria_selected(on)
                 .relative()
                 .flex_none()
-                .pl(px(38.))
-                .pr(px(14.))
-                .py(px(7.))
-                .border_t_1()
-                .border_color(border)
+                .pl(px(34.))
+                .pr(px(10.))
+                .py(px(3.))
+                .rounded(px(8.))
                 .cursor_pointer()
                 .text_size(ui::text_px(13.))
                 .line_height(relative(1.55))
                 .text_color(if on { fg } else { muted })
-                .when(more == 0 && nth + 1 == last, |row| {
-                    row.rounded_b(px(CARD_ROUND - 1.))
-                })
                 .when(on, |row| row.bg(active).child(follow_mark(follow)))
                 .when(!on, |row| row.hover(|s| s.bg(hover)))
                 .on_click(
@@ -1046,22 +1042,14 @@ impl TermOverview {
         let key = card.key.clone();
         let end = card.hits.len().saturating_sub(1);
         let more = (more > 0).then(|| {
-            div()
-                .id(("search-more", at))
+            let text = tf!("另有 {n} 处", n = more);
+            ui::link_text(("search-more", at), text, cx)
                 .test_support()
                 .flex_none()
-                .pl(px(38.))
-                .pr(px(14.))
-                .pt(px(6.))
-                .pb(px(7.))
-                .border_t_1()
-                .border_color(border)
-                .rounded_b(px(CARD_ROUND - 1.))
-                .cursor_pointer()
-                .hover(|s| s.bg(hover))
-                .text_size(ui::text_px(12.))
-                .text_color(accent)
-                .child(tf!("另有 {n} 处", n = more))
+                .self_start()
+                .ml(px(34.))
+                .mt(px(2.))
+                .text_size(ui::text_px(12.5))
                 .on_click(cx.listener(move |this, _, window, cx| match open {
                     // 列出来的都列了：到对话里接着找
                     true => this.open_hit(at, end, window, cx),
@@ -1075,91 +1063,66 @@ impl TermOverview {
         });
         v_flex()
             .flex_none()
-            .rounded(px(CARD_ROUND))
-            .border_1()
-            .border_color(border)
-            .bg(ui::tones(cx).card)
-            .overflow_hidden()
             .child(head)
             .children(rows)
             .children(more)
             .into_any_element()
     }
 
-    /// 右边显示着一个外部对话时画的：顶栏「搜索对话 / 标题」（点「搜索对话」回去），横幅，对话。
+    /// 右边显示着一个外部对话时画的：标题前面能回到搜索页，下面是哪个程序、哪个目录，「继续对话」，对话。
     fn render_outside(&self, peek: &OutsidePeek, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (bg, muted, fg, hover) = (
-            theme.background,
-            theme.muted_foreground,
-            theme.foreground,
-            theme.list_hover,
-        );
+        let (bg, muted) = (theme.background, theme.muted_foreground);
+        let title = peek.talk.title.clone();
         let header = h_flex()
             .h(px(HEAD_HEIGHT))
             .flex_none()
-            .pl(px(20.))
-            .pr(px(12.))
-            .gap(px(8.))
-            .text_size(ui::text_px(14.))
+            .px(px(14.))
+            .gap(px(10.))
             .child(
-                h_flex()
-                    .flex_none()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .id("outside-back")
-                            .test_support()
-                            .flex_none()
-                            .ml(px(-6.))
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(6.))
-                            .text_color(muted)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(hover).text_color(fg))
-                            .child(tr("搜索对话"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_search(None, window, cx)
-                            })),
-                    )
-                    .child(div().flex_none().text_color(ui::tones(cx).dim).child("/")),
+                ui::head_button("outside-back", IconName::ChevronLeft, false, cx)
+                    .test_support()
+                    .tooltip(|window, cx| ui::tip(tr("后退"), window, cx))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.show_search(None, window, cx)),
+                    ),
             )
             .child(Self::program_mark(&peek.icon, 15., cx))
             .child(
-                ui::clipped("outside-title", peek.talk.title.clone())
+                ui::clipped("outside-title", title.clone())
                     .test_support()
-                    .aria_label(peek.talk.title.clone())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg),
+                    .aria_label(title)
+                    .text_size(ui::text_px(15.))
+                    .font_weight(FontWeight::SEMIBOLD),
             );
-        let detail = format!(
-            "· {} · {} · {}",
-            peek.program,
-            peek.dir,
-            full_when(peek.talk.updated)
-        );
-        let icon = Icon::new(IconName::MessageSquare).size(px(14.));
+        let when = full_when(peek.talk.updated);
+        let detail = [&peek.program, tr("外部对话"), &peek.dir, &when].join(" · ");
         let resume = peek.talk.start.is_some();
-        let banner = ui::banner("outside-detail", icon, tr("外部对话"), detail, cx).child(
-            Button::new("outside-continue")
-                .small()
-                .primary()
-                .label(tr("继续对话"))
-                .disabled(!resume)
-                .tooltip(match resume {
-                    true => tr("在原目录新建会话并继续对话"),
-                    false => tr("此对话无法继续"),
-                })
-                .on_click(cx.listener(|this, _, window, cx| this.continue_outside(window, cx))),
-        );
+        let go = ui::page_button(Button::new("outside-continue").primary(), tr("继续对话"))
+            .disabled(!resume)
+            .tooltip(match resume {
+                true => tr("在原目录新建会话并继续对话"),
+                false => tr("此对话无法继续"),
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.continue_outside(window, cx)));
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .bg(bg)
             .child(header)
-            .child(banner)
+            .child(
+                v_flex()
+                    .flex_none()
+                    .px(px(24.))
+                    .pb(px(12.))
+                    .child(
+                        ui::clipped("outside-detail", detail)
+                            .text_size(ui::text_px(12.5))
+                            .text_color(muted),
+                    )
+                    .child(h_flex().mt(px(12.)).child(go)),
+            )
             .child(div().flex_1().min_h_0().child(peek.view.clone()))
             .into_any_element()
     }

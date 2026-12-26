@@ -62,28 +62,28 @@ fn row(number: u32) -> Row {
 }
 
 #[test]
-fn 左栏能选的行_只有会话和仓库_没有归档() {
+fn 左栏能选的行_等待处理的在前_收起的不算() {
     use super::{Pick, Side, SideRepo, TermOverview};
     let entry = RepoEntry {
         server: None,
         path: "/repo".into(),
     };
     let side = Side {
-        pinned_terms: Vec::new(),
-        pinned_repos: Vec::new(),
+        waiting: vec![row(3)],
+        pinned: Vec::new(),
         repos: vec![SideRepo {
             entry: entry.clone(),
-            all: vec![row(1), row(2)],
             listed: vec![row(1), row(2)],
-            hidden: Vec::new(),
+            hidden: vec![row(4)],
             collapsed: false,
+            pinned: false,
         }],
         temp: Vec::new(),
         temp_collapsed: false,
-        offline: false,
     };
     let picks = TermOverview::picks(&side);
     let all = [
+        Pick::Term(row(3).slot()),
         Pick::Repo(entry),
         Pick::Term(row(1).slot()),
         Pick::Term(row(2).slot()),

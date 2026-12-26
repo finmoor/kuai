@@ -14,9 +14,9 @@ use fr_core::repo::DiffAsk;
 use fr_core::{patch, tf};
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::diff::{DiffFile, DiffState};
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -110,15 +110,30 @@ pub(super) fn info_strip(id: &'static str, text: SharedString, cx: &App) -> AnyE
     h_flex()
         .h(px(26.))
         .flex_none()
-        .px_3()
+        .px(px(18.))
         .gap_2()
-        .bg(theme.secondary)
-        .border_b_1()
-        .border_color(theme.border)
         .text_xs()
         .text_color(theme.muted_foreground)
         .child(ui::icon_small(IconName::Info).flex_none())
         .child(ui::clipped(id, text).flex_1())
+        .into_any_element()
+}
+
+/// 改动上方的图标按钮；`on` 是它管的开着。
+pub(super) fn tool(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    on: bool,
+    tip: impl Into<SharedString>,
+    cx: &App,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let tip: SharedString = tip.into();
+    ui::head_button(id, icon, on, cx)
+        .aria_label(tip.clone())
+        .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+        .on_click(click)
+        .test_support()
         .into_any_element()
 }
 
@@ -133,12 +148,10 @@ pub(super) fn narrow_strip(
     h_flex()
         .h(px(28.))
         .flex_none()
-        .px_3()
+        .px(px(18.))
         .gap_2()
-        .bg(theme.warning.opacity(0.1))
-        .border_b_1()
-        .border_color(theme.border)
         .text_xs()
+        .text_color(theme.muted_foreground)
         .child(
             ui::icon_small(IconName::Info)
                 .flex_none()
@@ -238,14 +251,16 @@ impl RepoView {
     }
 
     /// 改动上方「忽略空白」的开关。
-    pub(super) fn ws_toggle(&self, id: &'static str, cx: &mut Context<Self>) -> Button {
-        Button::new(id)
-            .xsmall()
-            .ghost()
-            .icon(ui::icon(IconName::Pilcrow))
-            .selected(self.ignore_ws)
-            .tooltip(tr("忽略空白"))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_ignore_ws(cx)))
+    pub(super) fn ws_toggle(&self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let on = cx.listener(|this, _, _, cx| this.toggle_ignore_ws(cx));
+        tool(
+            id,
+            IconName::Pilcrow,
+            self.ignore_ws,
+            tr("忽略空白"),
+            cx,
+            on,
+        )
     }
 }
 

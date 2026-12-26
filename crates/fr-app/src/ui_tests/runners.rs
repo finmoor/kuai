@@ -3,7 +3,7 @@
 //! 替身的运行环境把命令原样交回去，名字写成填的镜像。
 
 use fr_term::term_board::{BoardHandle, TermId};
-use gpui_kit::{App, ElementId, TestAppContext, Window, px, size};
+use gpui_kit::{App, ElementId, TestAppContext, Window};
 use serde_json::Value;
 
 use super::*;
@@ -122,8 +122,12 @@ async fn 新会话开在运行环境里_没填的先说_各处标出来_插件�
         window.click("overview-new-repo", cx)
     });
 
-    // 选「盒子」：小块写着它；没填镜像就开始，弹开、写在那一格下面、光标在里面
-    until(cx, handle, "选运行环境的小块", settled("new-runner-chip")).await;
+    // 选「盒子」；没填镜像就开始：写在那一格下面、光标在里面
+    const BOX: (&str, usize) = ("new-runner-choice", 1);
+    until(cx, handle, "列着盒子", |window, _| {
+        ready(window, BOX) && label(window, BOX) == "盒子"
+    })
+    .await;
     // 窗口不在前台时光标不会自己进输入框
     in_window(cx, handle, |window, cx| {
         let all = window.elements();
@@ -138,20 +142,9 @@ async fn 新会话开在运行环境里_没填的先说_各处标出来_插件�
         said.read(cx).typed(cx) == "kuai-box-test"
     })
     .await;
-    in_window(cx, handle, |window, cx| window.click("new-runner-chip", cx));
-    let choice = ("new-runner-choice", 1usize);
-    until(cx, handle, "列着盒子", move |window, _| {
-        label(window, choice) == "盒子"
-    })
-    .await;
-    in_window(cx, handle, |window, cx| window.click(choice, cx));
+    in_window(cx, handle, |window, cx| window.click(BOX, cx));
     until(cx, handle, "盒子要填的", |window, _| {
         shown(window, ("plugin-field", 0usize)) && !shown(window, ("plugin-field-error", 0usize))
-    })
-    .await;
-    in_window(cx, handle, |window, cx| window.press("escape", cx));
-    until(cx, handle, "弹层收起了", |window, _| {
-        !shown(window, ("plugin-field", 0usize)) && label(window, "new-runner-chip") == "盒子"
     })
     .await;
     in_window(cx, handle, |window, cx| window.click("new-begin", cx));
@@ -162,8 +155,7 @@ async fn 新会话开在运行环境里_没填的先说_各处标出来_插件�
     assert!(ui.kuai(&["session", "list", "-q"]).trim().is_empty());
     in_window(cx, handle, |window, cx| window.input("one", cx));
     until(cx, handle, "填上以后不再写", |window, _| {
-        !shown(window, ("plugin-field-error", 0usize))
-            && label(window, "new-runner-chip") == "盒子 · one"
+        !shown(window, ("plugin-field-error", 0usize)) && label(window, BOX) == "盒子 · one"
     })
     .await;
     in_window(cx, handle, |window, cx| window.press("enter", cx));
@@ -174,25 +166,13 @@ async fn 新会话开在运行环境里_没填的先说_各处标出来_插件�
         fake_recorded(&config, "收到：kuai-box-test")
     })
     .await;
-    // 左栏、标题栏、详情（插件和版本在「提供方」里）
+    // 标题栏、详情（插件和版本在「提供方」里）
     until(cx, handle, "各处标着在盒子里", |window, _| {
-        let row = first_row(window).map(|at| label(window, ("hub-term-in", at)));
-        [
-            row.unwrap_or_default(),
-            label(window, "hub-in"),
-            label(window, "details-runner"),
-        ]
-        .iter()
-        .all(|said| said.contains("盒子") && said.contains("one"))
+        [label(window, "hub-in"), label(window, "details-runner")]
+            .iter()
+            .all(|said| said.contains("盒子") && said.contains("one"))
     })
     .await;
-    // 左栏窄时那一行不画图标，让给名字
-    cx.simulate_window_resize(handle, size(px(720.), px(700.)));
-    until(cx, handle, "窄左栏里没有图标", |window, _| {
-        first_row(window).is_some_and(|at| !shown(window, ("hub-term-in", at)))
-    })
-    .await;
-    cx.simulate_window_resize(handle, size(px(1400.), px(900.)));
 
     // 休眠着、插件停用：横幅写明，不能继续，从这里启用以后接得回去
     wait(cx, "答完了", |_| {
@@ -251,7 +231,7 @@ async fn 新会话开在运行环境里_没填的先说_各处标出来_插件�
     until(cx, handle, "归档继续不了", |window, _| {
         shown(window, mend)
             && !ready(window, "archive-continue")
-            && label(window, "archive-detail").contains("插件「box」已停用")
+            && label(window, "archive-lost").contains("插件「box」已停用")
     })
     .await;
     switch(&ui, "enable");

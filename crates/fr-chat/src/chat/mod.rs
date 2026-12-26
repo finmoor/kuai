@@ -24,6 +24,7 @@ pub mod menu;
 mod model;
 pub mod picker;
 mod render;
+mod strip;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -450,6 +451,8 @@ pub struct ChatView {
     copied: Option<String>,
     copy_task: Option<Task<()>>,
     pictures: HashMap<String, Picture>,
+    /// 每一行图滑到了哪，按行的名字
+    strips: HashMap<String, strip::Strip>,
     /// 每张图最近一次要画的序号（淘汰最久没看的）和下一个序号
     picture_used: HashMap<String, u64>,
     picture_tick: u64,
@@ -720,6 +723,7 @@ impl ChatView {
             copied: None,
             copy_task: None,
             pictures: HashMap::new(),
+            strips: HashMap::new(),
             picture_used: HashMap::new(),
             picture_tick: 0,
             zoom: None,

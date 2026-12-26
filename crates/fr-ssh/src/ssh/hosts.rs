@@ -995,7 +995,7 @@ impl SshPage {
         let tail = match (self.listing(source), source.error.is_empty()) {
             (true, _) => div()
                 .mr(px(4.))
-                .child(Spinner::new().with_size(px(12.)))
+                .child(fr_ui::marks::sticks(13.))
                 .into_any_element(),
             (false, true) => Self::tree_count(source.count as usize, cx).into_any_element(),
             (false, false) => {
@@ -1568,9 +1568,7 @@ impl SshPage {
                         h_flex()
                             .flex_none()
                             .my(px(-3.))
-                            .when(reading, |row| {
-                                row.child(Spinner::new().small().color(muted))
-                            })
+                            .when(reading, |row| row.child(fr_ui::marks::sticks(15.)))
                             .when(!reading, |row| row.child(see))
                             .child(copy),
                     ),
@@ -2537,7 +2535,7 @@ impl SshPage {
                         div()
                             .flex_1()
                             .max_w(px(560.))
-                            .child(ui::filter_field(&self.search, cx)),
+                            .child(ui::search_field(&self.search, cx)),
                     ),
                 )
                 .child(middle)
@@ -2645,7 +2643,7 @@ impl SshPage {
                         div()
                             .flex_1()
                             .max_w(px(560.))
-                            .child(ui::filter_field(&self.search, cx)),
+                            .child(ui::search_field(&self.search, cx)),
                     )
                     .child(
                         h_flex()

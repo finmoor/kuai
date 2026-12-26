@@ -1,10 +1,11 @@
 // 会话页的并排查看（同电脑版 term_overview/split.rs、fr-term 的 term_split.rs）：2～4 个终端排在一起，
-// 格间距 6、格头 26；地址里是焦点格的那个会话，左栏点了不在并排里的就不并排了。对话会话不并排。
+// 格间距 6、格头 40；地址里是焦点格的那个会话，左栏点了不在并排里的就不并排了。对话会话不并排。
 import { signal } from "@preact/signals";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect } from "preact/hooks";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { AgentIcon, RowBadge } from "./SideList";
+import { Back, groupName } from "./Head";
+import { AgentIcon } from "./SideList";
 import { go, groups, rowOf, sessionInfo, tick, type SessionRow } from "./state";
 import { focusTerm, TermView } from "./Term";
 import { menu, say, type MenuEntry } from "./ui";
@@ -127,29 +128,16 @@ function typing(): boolean {
 export function SessionSplit(props: { focus: string }) {
   void tick.value;
   const now = split.value!;
-  const [typingNow, setTyping] = useState(typing());
   // 并排里的会话没了（结束、归档）：移出，剩一格回到单个
   const gone = now.cells.filter((id) => !rowOf(id));
   useEffect(() => {
     for (const id of gone) removeCell(id, props.focus);
   }, [gone.join(",")]);
-  useEffect(() => {
-    const update = () => setTyping(typing());
-    // 格子里的终端比这里先拿到焦点
-    update();
-    document.addEventListener("focusin", update);
-    document.addEventListener("focusout", update);
-    return () => {
-      document.removeEventListener("focusin", update);
-      document.removeEventListener("focusout", update);
-    };
-  }, []);
   const cells = now.cells.filter((id) => rowOf(id));
   const focus = Math.max(0, cells.indexOf(props.focus));
   const shown = now.zoom !== null && now.zoom < cells.length ? [now.zoom] : cells.map((_, at) => at);
   const full = cells.length >= MAX_CELLS;
   const more = choices(null).length > 0;
-  const target = rowOf(cells[focus] ?? "")?.title;
   // 点格子、放大：焦点格换成它，光标进去（同电脑版 `focus_cell`）
   const pick = (at: number) => {
     if (cells[at] !== props.focus) go(url(cells[at]), true);
@@ -172,46 +160,27 @@ export function SessionSplit(props: { focus: string }) {
   ));
   return (
     <div class="sp-page">
-      <div class="sp-bar">
-        <Icon name="cols" />
-        <span class="sp-title">{t("并排查看")}</span>
-        <span class="sp-count">{tf("{n} 个", { n: cells.length })}</span>
-        <span class="sp" />
-        <span class={`sp-hint ${typingNow ? "on" : ""}`}>
-          {typingNow ? tf("输入中 · {key} 回到侧栏", { key: "F6" }) : tf("按 {key} 或点击格子输入", { key: "F6" })}
-        </span>
+      <div class="hd phd">
+        <Back to="/" />
+        <div class="htx">
+          <span class="tt">{t("并排查看")}</span>
+          <span class="hsub one">{tf("{n} 个", { n: cells.length })}</span>
+        </div>
         <button
-          class="btn bsm"
+          class="btn sm"
           disabled={full || !more}
           title={full ? tf("最多并排查看 {n} 个终端", { n: MAX_CELLS }) : !more ? t("没有其他终端可并排查看") : undefined}
           onClick={(event) => menu(event.currentTarget, choiceMenu(null), { min: 240 })}
         >
           <Icon name="plus" />
           {t("添加")}
-          <Icon name="down" class="pcaret" />
         </button>
-        <button class="btn bsm" title={t("仅显示焦点终端")} onClick={exitSplit}>
-          <Icon name="max" />
+        <button class="btn sm" title={t("仅显示焦点终端")} onClick={exitSplit}>
+          <Icon name="shrink" />
           {t("退出并排")}
         </button>
       </div>
       <div class="sp-body">{layout(grid)}</div>
-      <div class="sp-foot">
-        <span>
-          <b>F6</b>
-          {t("在侧栏和窗格之间切换")}
-        </span>
-        <span>
-          <b>Ctrl+Alt+←→</b>
-          {t("换格子")}
-        </span>
-        <span>
-          <b>{t("双击格头")}</b>
-          {t("放大")}
-        </span>
-        <span class="sp" />
-        {target && <span class="sp-target">{tf("输入目标：{name}", { name: target })}</span>}
-      </div>
     </div>
   );
 }
@@ -235,14 +204,14 @@ function layout(cells: preact.JSX.Element[]) {
   );
 }
 
-/** 一格（同电脑版 `cell`）：格头（圆点、名字、仓库、状态、放大或还原、移出）和下面的终端；点格子换焦点，
- *  双击格头放大、还原。 */
+/** 一格（同电脑版 `cell`）：格头（正在运行是筷子，别的是程序图标；名字、仓库、要处理的写原因，放大或还原、移出）
+ *  和下面的终端；点格子换焦点，双击格头放大、还原。 */
 function Cell(props: { id: string; focused: boolean; zoomed: boolean; onFocus: () => void; onZoom: () => void; onClose: () => void }) {
   const row = rowOf(props.id);
   const group = groups.value.find((one) => one.sessions.some((other) => other.id === props.id));
   if (!row) return null;
   return (
-    <div class={`sp-cell ${props.focused ? "on" : ""}`} onMouseDown={props.onFocus}>
+    <div class={`sp-cell ${props.focused && !props.zoomed ? "on" : ""}`} onMouseDown={props.onFocus}>
       <div
         class="sp-head"
         title={t("单击选中，双击放大或还原")}
@@ -251,20 +220,20 @@ function Cell(props: { id: string; focused: boolean; zoomed: boolean; onFocus: (
           props.onZoom();
         }}
       >
-        <AgentIcon look={row.side} />
+        {row.side.cell === "run" ? <i class="spin" /> : <AgentIcon look={row.side} />}
         <span class="sp-name">{row.title}</span>
-        <span class="sp-place">{group?.kind === "scratch" ? "" : group?.name}</span>
+        <span class="sp-place">{group && groupName(group)}</span>
+        {row.side.cell === "word" && row.side.tint && <span class={`sp-why ${row.side.tint}`}>{row.side.text}</span>}
         <span class="sp" />
-        <RowBadge look={row.side} />
         <button
-          class="sp-tool"
+          class="ib"
           title={props.zoomed ? t("还原") : t("放大")}
           onMouseDown={(event) => event.stopPropagation()}
           onClick={props.onZoom}
         >
-          <Icon name={props.zoomed ? "min" : "full"} />
+          <Icon name={props.zoomed ? "shrink" : "expand"} />
         </button>
-        <button class="sp-tool" title={t("从并排中移除")} onMouseDown={(event) => event.stopPropagation()} onClick={props.onClose}>
+        <button class="ib" title={t("从并排中移除")} onMouseDown={(event) => event.stopPropagation()} onClick={props.onClose}>
           <Icon name="x" />
         </button>
       </div>

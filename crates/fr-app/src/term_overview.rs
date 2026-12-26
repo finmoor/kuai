@@ -61,8 +61,9 @@ use fr_term::terminal::{self, LinkBase, TerminalEvent, TerminalView};
 use fr_ui::app_state::AppState;
 use fr_ui::kinds::Lacks;
 use fr_ui::machines::{LOCAL, WorkspaceKey, machine_of, split_relay};
+use fr_ui::menu_at::MenuAt;
 use fr_ui::settings::{RepoEntry, TermSlot};
-use fr_ui::side_row::{self, FOLDER_HEIGHT, INDENT, ROW_HEIGHT, ROW_RADIUS};
+use fr_ui::side_row::{self, FOLDER_HEIGHT, PAD_LEFT, PAD_RIGHT, ROW_LEFT, ROW_RADIUS, ROW_RIGHT};
 use fr_ui::ui;
 use fr_ui::{presets, runner};
 use gpui_kit::assets::IconName;
@@ -85,7 +86,6 @@ mod create;
 mod details;
 mod drag;
 mod export;
-mod hosts;
 mod keys;
 mod lifecycle;
 mod menus;
@@ -105,10 +105,6 @@ use menus::{SplitEntry, repo_menu, split_menu, term_menu};
 const HEAD_HEIGHT: f32 = 48.;
 /// 会话行下面多一行最后一行字时的高度
 const TALL_ROW: f32 = 50.;
-/// 左栏不拖时的宽度
-const SIDE_DEFAULT: f32 = 272.;
-/// 左栏窄于它：会话那一行的图钉、运行环境不画，状态只画图标，让给名字。
-const ROW_SLIM: f32 = 200.;
 /// 固定的终端不在列表里了，等这么久还不在才取消固定：重启时列表里会空一下
 const UNPIN_AFTER: Duration = Duration::from_secs(3);
 
@@ -117,6 +113,8 @@ const UNPIN_AFTER: Duration = Duration::from_secs(3);
 pub enum Go {
     /// 打开这个仓库的标签页，显示 Git 页
     Repo(RepoEntry),
+    /// 同上，停在本地修改里的这个文件
+    Change(RepoEntry, String),
     /// 在文件页打开文件、目录（终端里按住 Ctrl 单击的、对话里点的，见 [`TerminalEvent::OpenFile`]）：
     /// `entry` 是会话所在的仓库、目录，`path` 相对它；在它外面的是绝对路径
     File {
@@ -145,8 +143,6 @@ pub enum Go {
     Compose(String),
     /// 到「管理此主机 → AI 程序」改程序 `program` 的「画面和操作」由谁提供
     Provider { program: String },
-    /// 左栏底部的弹窗里点了这台主机：窗口所在的看它的「概览」，别的同主机菜单
-    Host(String),
 }
 
 /// 右边的画面。
@@ -213,18 +209,13 @@ impl Split {
 /// 侧栏里能选中的一行。
 #[derive(Clone, PartialEq)]
 enum Pick {
-    /// 「已固定」里的终端
-    Pinned(TermSlot),
     Repo(RepoEntry),
-    /// 仓库下面的终端
     Term(TermSlot),
 }
 
-/// 侧栏里上一次选的是哪种行。固定的终端在侧栏里有两行（「已固定」里一行、仓库下面一行），仓库
-/// 选中时右边显示的也是它的某个终端：只看右边显示着谁，分不出该高亮哪一行。
+/// 侧栏里上一次选的是哪种行：选的是仓库时右边显示的也是它的某个终端，只看右边分不出该高亮哪一行。
 #[derive(Clone, Copy, PartialEq)]
 enum Cursor {
-    Pinned,
     Repo,
     Term,
 }
@@ -234,35 +225,32 @@ type Repo = (RepoEntry, Vec<Row>);
 /// 左栏里的一个仓库（目录）。
 struct SideRepo {
     entry: RepoEntry,
-    /// 它的全部会话，固定的在前
-    all: Vec<Row>,
     /// 下面列出来的：收起时只剩正在看的那条
     listed: Vec<Row>,
     /// 收起来没列的
     hidden: Vec<Row>,
     collapsed: bool,
+    pinned: bool,
 }
 
 /// 左栏里要画的东西。
 struct Side {
-    pinned_terms: Vec<Row>,
-    pinned_repos: Vec<SideRepo>,
-    /// 一个仓库一层（固定了的仓库不在这里）
+    /// 等着处理的（[`Row::needs`]），不分仓库
+    waiting: Vec<Row>,
+    /// 固定的会话
+    pinned: Vec<Row>,
+    /// 一个仓库一层，固定的仓库在前
     repos: Vec<SideRepo>,
     /// 临时会话（不绑仓库）：合在「临时会话」一层里
     temp: Vec<SideRepo>,
     temp_collapsed: bool,
-    /// 窗口的主机这次还没连上
-    offline: bool,
 }
 
 impl Side {
-    /// 从上到下的仓库（含临时会话的目录）。
-    fn repos(&self) -> impl Iterator<Item = &SideRepo> {
-        self.pinned_repos
-            .iter()
-            .chain(&self.repos)
-            .chain(&self.temp)
+    /// 从上到下列着的会话。
+    fn rows(&self) -> impl Iterator<Item = &Row> {
+        let folders = self.repos.iter().chain(&self.temp);
+        (self.waiting.iter().chain(&self.pinned)).chain(folders.flat_map(|repo| &repo.listed))
     }
 }
 
@@ -317,8 +305,9 @@ pub struct TermOverview {
     details_inline: bool,
     /// 右边够宽、归档页的一行里排得下「最后一句话」那一列（每次画的时候按宽度定）
     archive_wide: bool,
-    /// 左栏窄于 [`ROW_SLIM`]（每次画的时候按宽度定）
-    slim: bool,
+    /// 行尾的「⋯」点开的菜单，和它是哪一行的
+    menu: MenuAt,
+    menu_of: Option<Pick>,
     /// 详情面板里的改动行数（[`details`]）
     diffstat: details::DiffStats,
     /// 详情面板里插件的面板
@@ -364,12 +353,10 @@ pub struct TermOverview {
     from_search: bool,
     /// 从搜索结果打开的对话还没建好：建好以后在里面接着找
     find_next: Option<search::FindNext>,
-    /// 左栏底部的「额度」
+    /// 左栏底部的额度
     quota: Entity<quota::QuotaPanel>,
-    /// 左栏底部、额度上面的主机占用
-    hosts: Entity<hosts::HostsPanel>,
     focus: FocusHandle,
-    _observe: [Subscription; 3],
+    _observe: [Subscription; 2],
 }
 
 impl EventEmitter<Go> for TermOverview {}
@@ -510,13 +497,7 @@ impl TermOverview {
             this.search_turned(cx);
             cx.notify();
         });
-        let hosts = cx.new(|cx| hosts::HostsPanel::new(app.clone(), host.clone(), cx));
-        let pick = cx.subscribe(&hosts, |_, _, event: &hosts::PickHost, cx| {
-            cx.emit(Go::Host(event.0.clone()))
-        });
-        let above = hosts.clone();
-        let quota = cx
-            .new(|cx| quota::QuotaPanel::new(app.clone(), board.clone(), host.clone(), above, cx));
+        let quota = cx.new(|cx| quota::QuotaPanel::new(board.clone(), host.clone(), cx));
         let panels = cx.new(|_| crate::plugin_panels::PluginPanels::new(&app));
         let lacks = cx.new(|_| Lacks::new(app.clone()));
         let mended = cx.observe(&lacks, |_, _, cx| cx.notify());
@@ -548,7 +529,8 @@ impl TermOverview {
             details_float: false,
             details_inline: true,
             archive_wide: true,
-            slim: false,
+            menu: MenuAt::default(),
+            menu_of: None,
             diffstat: details::DiffStats::default(),
             panels,
             lacks,
@@ -572,9 +554,8 @@ impl TermOverview {
             find_next: None,
             tree_clip: None,
             quota,
-            hosts,
             focus: cx.focus_handle(),
-            _observe: [observe, pick, mended],
+            _observe: [observe, mended],
         }
     }
 
@@ -625,9 +606,7 @@ impl TermOverview {
             None => self.left.remove(&old),
         };
         self.back_to = self.left.get(&host).cloned();
-        self.quota
-            .update(cx, |quota, cx| quota.set_host(host.clone(), cx));
-        self.hosts.update(cx, |hosts, cx| hosts.set_host(host, cx));
+        self.quota.update(cx, |quota, cx| quota.set_host(host, cx));
         self.repo = None;
         self.shown = None;
         self.opening = None;
@@ -1283,26 +1262,11 @@ impl TermOverview {
         }
     }
 
-    /// 显示一个固定的终端（点「已固定」里它那一行）：高亮留在那一行上。
-    fn select_pinned(&mut self, slot: TermSlot, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_term(slot, window, cx);
-        self.cursor = Cursor::Pinned;
-    }
-
-    /// 点了侧栏里的一个会话（`pinned`：「已固定」里那一行）：显示它、焦点进去，马上算看过。程序自动
-    /// 选中的要等选到别的、离开这一页才算（见 [`fr_term::term_board`] 的说明）。
-    fn click_term(
-        &mut self,
-        slot: TermSlot,
-        pinned: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// 点了侧栏里的一个会话：显示它、焦点进去，马上算看过。程序自动选中的要等选到别的、离开这一页才算
+    /// （见 [`fr_term::term_board`] 的说明）。
+    fn click_term(&mut self, slot: TermSlot, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
-        match pinned {
-            true => self.select_pinned(slot.clone(), window, cx),
-            false => self.select_term(slot.clone(), window, cx),
-        }
+        self.select_term(slot.clone(), window, cx);
         self.type_in(window, cx);
         if let Some(row) = self.find(&slot, cx) {
             self.board
@@ -1312,7 +1276,6 @@ impl TermOverview {
 
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         match pick {
-            Pick::Pinned(slot) => self.select_pinned(slot, window, cx),
             Pick::Term(slot) => self.select_term(slot, window, cx),
             Pick::Repo(entry) => self.select_repo(entry, window, cx),
         }

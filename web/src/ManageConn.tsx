@@ -758,7 +758,7 @@ export function ConnSection() {
               {card.disable && (
                 <>
                   <span class="sp" />
-                  <button class="btn sm cgh" onClick={() => void disable(id, true)}>
+                  <button class="btn sm ghost" onClick={() => void disable(id, true)}>
                     {t("停用")}
                   </button>
                 </>

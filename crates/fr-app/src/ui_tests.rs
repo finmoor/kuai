@@ -10,7 +10,7 @@ use fr_ui::settings::{HostView, Settings};
 use gpui_kit::test::{
     TestAppContextExt as _, TestEventExt as _, TestQueryExt as _, TestWindowExt as _,
 };
-use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
+use gpui_kit::{AnyWindowHandle, Entity, TestAppContext, px, size};
 
 use crate::testkit::{
     Ui, WAIT, click_label, closed, cut, dump, find_in, git, in_window, ready, settled, shown, wait,
@@ -170,21 +170,11 @@ fn seed_archive(ui: &Ui, dir: &Path, number: u32, ended: u64) {
     std::fs::write(root.join(format!("{}.bin", info.id)), b"seed\r\n").unwrap();
 }
 
-/// 鼠标移到左栏第一个会话行上，点它的 ×（结束）；问「还在运行」时确认。
+/// 左栏第一个会话：右键「结束并删除」；问「还在运行」时确认。
 async fn end_first_term(handle: AnyWindowHandle, cx: &mut TestAppContext) {
     let rows = in_window(cx, handle, |window, _| term_rows(window));
     let (index, before) = (*rows.first().expect("左栏里没有会话"), rows.len());
-    in_window(cx, handle, |window, cx| {
-        let at = window.find(("hub-term", index)).bounds().center();
-        window.pointer_move(at, None, cx);
-    });
-    cx.wait_for(handle, WAIT, move |window, _| {
-        shown(window, ("hub-end-term", index))
-    })
-    .await;
-    in_window(cx, handle, |window, cx| {
-        window.click(("hub-end-term", index), cx)
-    });
+    end_from_menu(handle, index, cx).await;
     // shell 刚画完提示符时还算「运行中」，结束前先问一句
     cx.wait_for(handle, WAIT, move |window, _| {
         shown(window, "ok") || term_rows(window).len() < before
@@ -193,6 +183,18 @@ async fn end_first_term(handle: AnyWindowHandle, cx: &mut TestAppContext) {
     if in_window(cx, handle, |window, _| shown(window, "ok")) {
         in_window(cx, handle, |window, cx| window.click("ok", cx));
     }
+}
+
+/// 左栏第 `row` 行的会话：右键菜单里点「结束并删除」。
+async fn end_from_menu(handle: AnyWindowHandle, row: usize, cx: &mut TestAppContext) {
+    in_window(cx, handle, |window, cx| {
+        window.right_click(("hub-term", row), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "menu-rename"))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        click_label(window, "结束并删除", cx)
+    });
 }
 
 /// 在显示着的仓库里新建一个终端会话（新建页上次选的是只开终端），等它出现在 kuaid 里、左栏里，返回
@@ -215,6 +217,23 @@ async fn new_terminal(
     })
     .await;
     id
+}
+
+/// 主机菜单里叫 `name` 的在第几行（后面还写着系统、占用）。
+fn host_row(window: &gpui_kit::Window, name: &str) -> Option<usize> {
+    (0..20usize).find(|at| {
+        let row = window.try_find(("host-row", *at));
+        row.filter(|row| row.visible()).is_some_and(|row| {
+            let label = row.label().unwrap_or_default();
+            label.split('　').next() == Some(name)
+        })
+    })
+}
+
+/// 点主机菜单里叫 `name` 的。
+fn click_host(window: &mut gpui_kit::Window, name: &str, cx: &mut gpui_kit::App) {
+    let at = host_row(window, name).expect("菜单里没有这台主机");
+    window.click(("host-row", at), cx);
 }
 
 #[gpui_kit::test]
@@ -643,9 +662,6 @@ async fn 新建会话开在新工作树_结束时问删不删_删了分支还在
     in_window(cx, handle, |window, cx| {
         window.click("overview-new-repo", cx)
     });
-    cx.wait_for(handle, WAIT, |window, _| shown(window, "new-place-chip"))
-        .await;
-    in_window(cx, handle, |window, cx| window.click("new-place-chip", cx));
     cx.wait_for(handle, WAIT, |window, _| shown(window, "place-new"))
         .await;
     in_window(cx, handle, |window, cx| {
@@ -668,26 +684,15 @@ async fn 新建会话开在新工作树_结束时问删不删_删了分支还在
     })
     .await;
 
-    // 点行上的 × 结束：问删不删，删除。行的序号按左栏的行数（仓库那一行也算）
+    // 结束：问删不删，删除。行的序号按左栏的行数（仓库那一行也算）
     let index = std::rc::Rc::new(std::cell::Cell::new(None));
     let found = index.clone();
     cx.wait_for(handle, WAIT, move |window, _| {
-        found.set((0..20usize).find(|at| window.try_find(("hub-term", *at)).is_some()));
+        found.set(term_rows(window).first().copied());
         found.get().is_some()
     })
     .await;
-    let index = index.get().unwrap_or_default();
-    in_window(cx, handle, |window, cx| {
-        let at = window.find(("hub-term", index)).bounds().center();
-        window.pointer_move(at, None, cx);
-    });
-    cx.wait_for(handle, WAIT, |window, _| {
-        shown(window, ("hub-end-term", index))
-    })
-    .await;
-    in_window(cx, handle, |window, cx| {
-        window.click(("hub-end-term", index), cx)
-    });
+    end_from_menu(handle, index.get().unwrap_or_default(), cx).await;
     // shell 刚画完提示符时还算「运行中」，结束前先问一句
     cx.wait_for(handle, WAIT, |window, _| {
         shown(window, "wt-remove") || shown(window, "ok")
@@ -802,7 +807,7 @@ async fn 归档的会话不占左栏_在归档页里查看_后退_右键查看�
     })
     .await;
 
-    // 点「已归档」：右边是归档页，一组一条。点那一条看存下的画面
+    // 点「已归档」：右边是归档页，左边一组一条，旁边是那一条存下的画面
     in_window(cx, handle, |window, cx| {
         window.click("overview-archives", cx)
     });
@@ -811,11 +816,17 @@ async fn 归档的会话不占左栏_在归档页里查看_后退_右键查看�
         shown(window, ("archive-group", 0usize)) && shown(window, first)
     })
     .await;
-    in_window(cx, handle, |window, cx| window.click(first, cx));
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "archive-delete"))
+        .await;
+    assert!(!in_window(cx, handle, |window, _| shown(
+        window,
+        "archive-back"
+    )));
+
+    // 窗口窄了：整页看它；后退先回到列表，再回到会话
+    cx.simulate_window_resize(handle, size(px(900.), px(700.)));
     cx.wait_for(handle, WAIT, |window, _| shown(window, "archive-back"))
         .await;
-
-    // 标题栏的后退：先回到归档页，再回到会话
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| ws.go_back(window, cx))
     });
@@ -853,15 +864,11 @@ async fn 归档的会话不占左栏_在归档页里查看_后退_右键查看�
         "组头 {head:?} 不在滚动区 {area:?} 里"
     );
 
-    // 悬停那一行才出「删除」。确认后这一条没了，主机上也没了
-    in_window(cx, handle, |window, cx| {
-        let at = window.find(first).bounds().center();
-        window.pointer_move(at, None, cx);
-    });
-    let delete = ("archive-row-delete", 0usize);
-    cx.wait_for(handle, WAIT, move |window, _| shown(window, delete))
+    // 点开，「删除…」，确认后这一条没了，主机上也没了
+    in_window(cx, handle, |window, cx| window.click(first, cx));
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "archive-delete"))
         .await;
-    in_window(cx, handle, |window, cx| window.click(delete, cx));
+    in_window(cx, handle, |window, cx| window.click("archive-delete", cx));
     cx.wait_for(handle, WAIT, |window, _| shown(window, "ok"))
         .await;
     in_window(cx, handle, |window, cx| window.click("ok", cx));
@@ -928,7 +935,6 @@ async fn 归档多得要滚动_右键查看归档_那一组贴着滚动区的顶
         let head = window.find(group).bounds();
         (head, window.find("archive-groups").bounds())
     });
-    // 头在卡片的边线里面，离滚动区的顶就是那条边线
     let gap = f32::from(head.top() - area.top());
     assert!(
         (0. ..=2.).contains(&gap),
@@ -1039,9 +1045,6 @@ async fn 归档的全屏_claude_code_盖上它存的对话_主屏的照选的展
                 .await;
             }
         }
-        in_window(cx, handle, |window, cx| {
-            ws.update(cx, |ws, cx| ws.go_back(window, cx))
-        });
     }
     ui.finish(cx);
 }
@@ -1510,7 +1513,7 @@ async fn 结束仓库里最后一个会话_右边换到别处的会话_都结束
     })
     .await;
 
-    // 点仓库里那个会话行上的 ×：仓库里没有别的会话，右边换到不绑仓库的那个，仓库不在左栏了
+    // 结束仓库里那个会话：仓库里没有别的会话，右边换到不绑仓库的那个，仓库不在左栏了
     end_first_term(handle, cx).await;
     cx.wait_for(handle, WAIT, |window, cx| {
         ws.read(cx).shown_term_id(cx).as_deref() == Some(other.as_str())

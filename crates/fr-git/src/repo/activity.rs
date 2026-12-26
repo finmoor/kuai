@@ -13,8 +13,7 @@ use fr_core::tf;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -318,10 +317,7 @@ impl Render for ActivityPanel {
                 let id = entry.id;
                 let open = self.open.contains(&id);
                 let glyph = match entry.outcome {
-                    Outcome::Running => Spinner::new()
-                        .icon(Icon::new(IconName::LoaderCircle))
-                        .with_size(px(14.))
-                        .into_any_element(),
+                    Outcome::Running => fr_ui::marks::sticks(14.).into_any_element(),
                     Outcome::Done => ui::icon(IconName::CircleCheck)
                         .text_color(success)
                         .into_any_element(),

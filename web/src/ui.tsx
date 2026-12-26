@@ -286,6 +286,21 @@ export function MidName(props: { text: string; class?: string }) {
   );
 }
 
+/** 主区（左栏右边）至少 `min` 宽：详情面板排在会话旁边、归档分两栏。 */
+export function useWide(min: number): boolean {
+  const main = () => document.querySelector(".col2")?.clientWidth || window.innerWidth;
+  const [wide, setWide] = useState(() => main() >= min);
+  useEffect(() => {
+    const check = () => setWide(main() >= min);
+    const watch = new ResizeObserver(check);
+    const el = document.querySelector(".col2");
+    if (el) watch.observe(el);
+    check();
+    return () => watch.disconnect();
+  }, [min]);
+  return wide;
+}
+
 /** 量一个元素多宽：返回的 ref 挂到元素上，还没量到是 0。 */
 export function useWidth(): [number, (el: HTMLElement | null) => void] {
   const [width, setWidth] = useState(0);
@@ -816,10 +831,10 @@ export type MenuEntry =
       disabled?: boolean;
       /** 行尾一段弱化的字（个数） */
       trail?: string;
-      /** 名称下面一行小字（连接路径的上次结果） */
-      desc?: string;
-      /** 行尾那段字前面的状态点：`ok` 绿、`bad` 红、`busy` 主色，其余灰（主机菜单的连接状态，同电脑版） */
-      dot?: "ok" | "bad" | "busy" | "off";
+      /** 名称下面一行小字（连接路径的上次结果，主机的系统） */
+      desc?: ComponentChildren;
+      /** 名称后面带个勾（主机菜单里当前这台，行尾留给占用） */
+      mark?: boolean;
       /** 子菜单：悬停或点这一项时在旁边弹出（窄屏上就地展开） */
       children?: MenuEntry[];
       /** 图标的位置画这个（色块、状态点这些），代替 `icon` */
@@ -913,7 +928,10 @@ function MenuRows(props: { items: MenuEntry[]; close: () => void; hover: (index:
             {item.lead ?? (item.icon ? <Icon name={item.icon} /> : icons && <span class="noic" />)}
             {item.desc ? (
               <span class="mt">
-                <span>{item.text}</span>
+                <span>
+                  {item.text}
+                  {item.mark && <Icon name="check" />}
+                </span>
                 <small>{item.desc}</small>
               </span>
             ) : (
@@ -922,7 +940,6 @@ function MenuRows(props: { items: MenuEntry[]; close: () => void; hover: (index:
             {item.tail}
             {item.trail && (
               <span class="trail">
-                {item.dot && <i class={`sdot ${item.dot}`} />}
                 {item.trail}
               </span>
             )}
@@ -1151,20 +1168,4 @@ export function useDismiss(open: boolean, inside: string, close: () => void): vo
       document.removeEventListener("keydown", key, true);
     };
   }, [open, inside]);
-}
-
-/** 弹窗 `.qpop` 的宽 */
-const POP = 324;
-
-/** 左栏底部的一行点开的弹窗摆在哪：左栏右边 8 像素，底边对齐那一行；放不下（窄屏）的在那一行上面。 */
-export function besideRow(row: Element): { left: string; bottom: string; maxHeight: string } {
-  const box = row.getBoundingClientRect();
-  const right = row.closest(".side")?.getBoundingClientRect().right ?? box.right;
-  const beside = right + 8 + POP <= window.innerWidth;
-  const bottom = Math.max(8, window.innerHeight - (beside ? box.bottom : box.top - 6));
-  return {
-    left: `${beside ? right + 8 : 8}px`,
-    bottom: `${bottom}px`,
-    maxHeight: `min(640px, ${window.innerHeight - bottom - 52}px)`,
-  };
 }
