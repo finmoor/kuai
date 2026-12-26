@@ -67,7 +67,7 @@ const SECTIONS: {
 }[] = [
   { key: "overview", icon: "activity", text: () => t("概览"), when: () => can("system") },
   { key: "repos", icon: "folderGit", text: () => t("仓库|列表"), count: () => countOf((host) => (JSON.parse(host.repos_page("")) as { total: number }).total) },
-  { key: "presets", icon: "rocket", text: () => t("预设|列表"), count: () => countOf((host) => (JSON.parse(host.presets_page()) as { rows: unknown[] }).rows.length) },
+  { key: "presets", icon: "rocket", text: () => t("预设"), count: () => countOf((host) => (JSON.parse(host.presets_page()) as { rows: unknown[] }).rows.length) },
   { key: "programs", icon: "bot", text: () => t("AI 程序"), when: () => can("programs") },
   // 等着确认的插件有几个（未确认、文件变了）
   { key: "plugins", icon: "plug", text: () => t("插件|列表"), when: () => can("plugins"), wait: () => plugins.value?.view?.waiting ?? 0 },
@@ -75,7 +75,7 @@ const SECTIONS: {
   { key: "forges", icon: "pr", text: () => t("托管平台"), when: () => can("forges"), count: () => board.value?.now?.sites.length || undefined },
   { key: "sync", icon: "refresh", text: () => t("同步"), when: () => can("sync") },
   // 经由转接看的这台：它在上一台名单里的连接设置（登录的这台没有）
-  { key: "conn", icon: "network", text: () => t("连接"), when: () => Boolean(via) },
+  { key: "conn", icon: "network", text: () => t("连接|标题"), when: () => Boolean(via) },
   { key: "daemon", icon: "cpu", text: () => t("常驻进程") },
   { key: "web", icon: "globe", text: () => t("网页"), when: () => can("web") },
 ];

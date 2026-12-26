@@ -1606,7 +1606,10 @@ impl ManagerView {
             );
         }
         if !local {
-            rows.push(item(Section::Conn, IconName::Network, tr("连接"), None).into_any_element());
+            rows.push(
+                item(Section::Conn, IconName::Network, trc("标题", "连接"), None)
+                    .into_any_element(),
+            );
         }
         rows.push(item(Section::Daemon, IconName::Cpu, tr("常驻进程"), None).into_any_element());
         if web {
@@ -2688,7 +2691,8 @@ impl ManagerView {
                 let form = self.conn_form(host, cx);
                 let card = self.render_conn_card(host, cx);
                 let form = div().children(form);
-                lay::form_page("server-main", tr("连接"), none(), form, card, cx).into_any_element()
+                lay::form_page("server-main", trc("标题", "连接"), none(), form, card, cx)
+                    .into_any_element()
             }
             Section::Daemon => {
                 let head = lay::page_head(

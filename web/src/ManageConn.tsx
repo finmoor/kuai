@@ -601,7 +601,7 @@ export function ConnSection() {
     };
   }, [round]);
   const plain = (body: ComponentChildren) => (
-    <PrefPage title={t("连接")} back="/manage" wide>
+    <PrefPage title={t("连接|标题")} back="/manage" wide>
       {body}
     </PrefPage>
   );
@@ -666,7 +666,7 @@ export function ConnSection() {
   const { notice } = card;
   return (
     <div class="ly-form">
-      <PageHead title={t("连接")} onBack={narrow.value ? () => go("/manage") : undefined} />
+      <PageHead title={t("连接|标题")} onBack={narrow.value ? () => go("/manage") : undefined} />
       <div class="ly-fscroll">
         <div class="ly-fbody">
           <div class="ly-fields">
